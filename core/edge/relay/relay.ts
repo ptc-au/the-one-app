@@ -1,9 +1,9 @@
 // Edge relay, device links (`/relay/link`, `/relay/call/*`), presence query (`/presence`),
-// update status (`/relay/update`), and release hook (`/relay/released`).
+// and update status (`/relay/update`).
 import { syncAccessStamp } from "../access.ts";
 import { isKey, unsigned, verifiedKey } from "../ask.ts";
 import { admits, cachedDevice, signedMembers } from "../network.ts";
-import { followCore } from "../updater/core.ts";
+import { latestBuildsStatus } from "../releases.ts";
 import { durable } from "../durable.ts";
 import { presence, SPEAKS } from "./common.ts";
 import { callDevice } from "./link.ts";
@@ -29,7 +29,6 @@ export default {
     if (url.pathname === "/relay/members") return handleMembers(env, request);
     if (url.pathname.startsWith("/relay/call/")) return handleCall(env, request, url);
     if (url.pathname === "/relay/update") return handleUpdate(env, request);
-    if (url.pathname === "/relay/released") return handleReleased(env, request);
     if (url.pathname === "/ping") return new Response(null, { headers: { "access-control-allow-origin": "*" } });
     if (url.pathname === "/relay") return durable(env.RELAY, "network", (relay) => relay.fetch(request), { repeat: false });
     return refuse(404, "The relay is at /relay");
@@ -137,10 +136,5 @@ async function split(stream: ReadableStream<Uint8Array>) {
 async function handleUpdate(env: Env, request: Request) {
   const admitted = await admit(env, request, "");
   if (admitted instanceof Response) return admitted;
-  return Response.json(await durable(env.PRESENCE, "network", (p) => p.updated({ status: true })), { headers: { "one-version": env.VERSION } });
-}
-
-async function handleReleased(env: Env, request: Request) {
-  if (request.method !== "POST") return refuse(405, "A release says it has published with a POST");
-  return Response.json({ published: (await followCore(env)) ?? null }, { headers: { "one-version": env.VERSION } });
+  return Response.json(await latestBuildsStatus(env), { headers: { "one-version": env.VERSION } });
 }

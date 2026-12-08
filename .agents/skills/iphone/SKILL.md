@@ -17,9 +17,8 @@ Work in a checkout of your own there under `~/scratch/`, at your commit. Clone i
 version and build number are `tooling/version`'s count of commits, so a shallow clone builds an app numbered 1.
 
 What's built is the One App, plain, and a network's app is that build finished for it (`clients/app/README.md`):
-its settings, in its repo's `app/` as its main has it on the remote (`git -C <the network's repo> fetch origin main &&
-git -C <it> archive origin/main app`), never go in this repo, its GitHub runs or a checkout's files, which may be
-behind. `tooling/testflight` is how a build is finished; this is what it and the README don't say.
+its settings come from the network repo's `app/` on `main`. `.github/workflows/release.yml` (via `tooling/release-lib.ts testflight`)
+builds, signs, and uploads both networks' apps to TestFlight; this is what it and the README don't say.
 
 ## What exists
 
@@ -81,19 +80,16 @@ refuses (`Locked`). `one builds` shows the phone's new build only once the app h
 ## TestFlight
 
 The owner's phone takes the One App from TestFlight, which updates it by itself; its Update Required's Update opens
-TestFlight. `tooling/testflight <the network's repo>` publishes main, as `tooling/release client` does whenever the
-phone's native code changed: a Mac builds it plain once for every network (`tooling/on-mac`: the Mac's checkout `~/scratch/one-release`,
-which builds only what changed, in about 2 minutes, or GitHub's macOS runner, in about 15), and the script
-finishes it on Linux, signs it with rcodesign, the App Store profiles and Apple Distribution, and uploads it with the
-API key (App Store Connect's `buildUploads`), with no Mac. Apple processes it by itself in a few minutes, which
-nothing waits for: then the internal group "The One App" has the build (`hasAccessToAllBuilds`) and its testers take
-it automatically. App Store Connect's `processingState` says where it is, and Apple emails if it rejects it.
+TestFlight. `tooling/release ios` (or `tooling/release client`) runs `.github/workflows/release.yml` on GitHub Actions:
+`build-ios` archives the unsigned app once on `xcode-27`, then `package-ios` runs `tooling/release-lib.ts testflight`
+for each network in `tooling/networks.json` (compiling its icon catalog with `xcrun actool`, patching Info.plist and
+entitlements, signing with `rcodesign` + App Store profiles, and uploading via App Store Connect `buildUploads`). Apple
+processes it in a few minutes and internal testers get it automatically.
 
-A network's own people (the PTC team, in its external group "PTC staff") get a build only at a milestone, through the
-group's public link, which the network's download page offers: `tooling/testflight --milestone <the network's repo>`
-(Andre, 23 Nov). It takes the newest build there, adds it to the external group, submits it to Apple's beta review,
-which takes a day or so, turns on the group's public link and sets it as the download page's. A release never does it:
-each build's review is its own.
+A network's external testers (e.g. PTC staff) get a build only at a milestone, through the group's public link on the
+network's download page: run `bun tooling/release-lib.ts testflight-milestone --app-dir <network-repo>/app` with
+`ASC_API_KEY_P8` (and `ONE_DEVICE_KEY` to update `software-update_set_testflight_link`). It adds the newest processed
+build to the external group, submits it for Apple beta review, enables the public link, and updates the download page.
 
 ## Memory
 

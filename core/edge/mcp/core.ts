@@ -7,7 +7,7 @@ import * as bucket from "../bucket.ts";
 import { blob as blobUrl, presigner, readBlob } from "../network.ts";
 import { hex } from "../ask.ts";
 import { presence, SPEAKS } from "../relay/common.ts";
-import { RELEASES } from "../updater/releases.ts";
+import { latestBuildsStatus, RELEASES } from "../releases.ts";
 import { isService, service } from "../service.ts";
 import { searchOf, skillsOf } from "../deploy/service.ts";
 import { deployTool, updateTool } from "../deploy/authorize.ts";
@@ -611,7 +611,7 @@ async function buildsInfo(env: Env, who: Principal): Promise<Json> {
 
   const [here, updateRaw, latest] = await Promise.all([
     presence(env, deviceIds).catch(() => ({} as Record<string, Json>)),
-    durable(env.PRESENCE, "network", (p) => p.updated({ status: true })).catch(() => null),
+    latestBuildsStatus(env).catch(() => null),
     latestReleases(),
   ]);
 
@@ -644,34 +644,13 @@ async function buildsInfo(env: Env, who: Principal): Promise<Json> {
   };
 }
 
-/** Formats network update status as Software Update displays it. */
-function softwareUpdateText(update: Json): string {
-  if (!update || typeof update !== "object") return "This network's edge has no updater yet.";
-  const version = typeof update.build === "string" ? update.build.split("+")[0] : "";
-  const parts = [update.network_update_status === "up_to_date" ? `Up to date · ${version}` : `Updating…`];
-  const edge = update.edge_update;
-  if (edge?.status === "needs_setup" && edge?.why) parts.push(`The network's address needs setting up to update itself: ${edge.why}`);
-  else if (edge?.status === "failed" && edge?.why) parts.push(`The network's address didn't update: ${edge.why}`);
-  return parts.join(" · ");
-}
-
-/** `update`: triggers Update Now on the network's updater and waits briefly for completion. */
-async function updateNow(env: Env, who: Principal, signal?: AbortSignal): Promise<Json> {
+/** `update`: returns current edge and latest build status (edges deploy via GitHub Actions). */
+async function updateNow(env: Env, who: Principal, _signal?: AbortSignal): Promise<Json> {
   const denied = await ownsNetwork(env, who);
   if (denied) throw new Error(denied);
-  let network = (await durable(env.PRESENCE, "network", (p) => p.updated({ now: true }))) as Json;
-  const deadline = Date.now() + 120_000;
-  while (
-    network?.network_update_status &&
-    network.network_update_status !== "up_to_date" &&
-    network.network_update_status !== "held" &&
-    Date.now() < deadline &&
-    !signal?.aborted
-  ) {
-    await new Promise((resolve) => setTimeout(resolve, 2_000));
-    network = (await durable(env.PRESENCE, "network", (p) => p.updated({ status: true }))) as Json;
-  }
-  return { content: [{ type: "text", text: softwareUpdateText(network) }], structuredContent: { network } };
+  const network = await latestBuildsStatus(env);
+  const version = typeof network.build === "string" ? network.build.split("+")[0] : "";
+  return { content: [{ type: "text", text: `Up to date · ${version}` }], structuredContent: { network } };
 }
 
 /** `apps_snapshot` / `apps_restore`: snapshots or restores each Actor DO of an app or core service. */

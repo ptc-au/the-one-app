@@ -1,10 +1,8 @@
 // Tracks connected devices (Relay DO and DeviceLink), emits `one_relay_devices` metrics,
-// delivers edge outage alerts, and forwards release notifications to `NetworkUpdater`.
+// and delivers edge outage alerts.
 import { DurableObject } from "cloudflare:workers";
 import { hex } from "../ask.ts";
-import { durable } from "../durable.ts";
 import { FORBIDDEN_ENV_KEYS } from "../system.ts";
-import type { Input } from "../updater/rules.ts";
 import type { Presence as Here } from "./common.ts";
 import { FAILING, FAILING_HOLD, failing, type Outage } from "./outage.ts";
 
@@ -149,16 +147,6 @@ export class Presence extends DurableObject<Env> {
       for (const device of [...gone, ...changed.filter(([device]) => !was.has(device)).map(([device]) => device)]) this.#moved(device);
     });
     await this.ensureMetricAlarm();
-  }
-
-  async updated(input: Input): Promise<object | null> {
-    try {
-      using answered = await durable(this.env.UPDATER, "network", (updater) => updater.update(input));
-      return answered.status;
-    } catch (error) {
-      console.log(JSON.stringify({ telemetry: { start: Date.now(), end: Date.now(), attributes: { "one.updater": Object.keys(input)[0] }, error: `The network's updater wasn't told: ${error}` } }));
-      return null;
-    }
   }
 
   async look() {

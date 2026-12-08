@@ -9,17 +9,16 @@
   // Let long Workers jobs (backups, restores, checks) make more R2 subrequests in a single invocation.
   "limits": { "subrequests": 200000 },
   "workers_dev": false,
-  // A release tells the edge it has published (`/relay/released`), and every five minutes it reads what the core has
-  // released anyway, which the network's servers take (`updater/core.ts`): a network the release doesn't know of hears so.
+  // Runs periodic maintenance: deployed app catch-up and scheduled app jobs.
   "triggers": { "crons": ["*/5 * * * *"] },
   // The rules every agent is told first (`mcp/rules.md`), Vault's sign-in callback page (`vault/page/index.html`) and the
   // modules an app's Dynamic Worker is given beside its own code (`actor/*.dynamic.js`, and the `one` package,
   // `core/runtime/js/one.js`), as text.
   "rules": [{ "type": "Text", "globs": ["**/*.md", "**/*.html", "**/*.dynamic.js"] }],
-  // The network's updater (`updater/updater.ts`), which takes a deploy's code once it's idle, or after 5 seconds where it's busy; who's here (`relay/presence.ts`), each device's link, down which a Worker calls a binding only the device has (`relay/link.ts`), and the network's own services (`encryption/keeper.ts`, `permissions/permissions.ts`, `soft-delete/soft-delete.ts`, `vault/vault.ts`, `mcp/writes.ts`, `mcp/tasks.ts`, `mcp/schedules.ts`).
+  // Core edge Durable Objects: device presence and outage alerts (`relay/presence.ts`), relay and per-device links
+  // (`relay/forward.ts`, `relay/link.ts`), app actors, and core services.
   "durable_objects": {
     "bindings": [
-      { "name": "UPDATER", "class_name": "NetworkUpdater" },
       { "name": "PRESENCE", "class_name": "Presence" },
       { "name": "ACTORS", "class_name": "AppActor" },
       { "name": "RELAY", "class_name": "Relay" },
@@ -51,12 +50,12 @@
     { "tag": "v12-writes-tasks", "new_sqlite_classes": ["Writes", "Tasks"] },
     { "tag": "v13-schedules", "new_sqlite_classes": ["Schedules"] },
     { "tag": "v14-vault", "new_sqlite_classes": ["Vault"] },
-    { "tag": "v15-delete-seen", "deleted_classes": ["Seen"] }
+    { "tag": "v15-delete-seen", "deleted_classes": ["Seen"] },
+    { "tag": "v16-delete-updater", "deleted_classes": ["NetworkUpdater"] }
   ],
   "worker_loaders": [{ "binding": "LOADER" }],
   "artifacts": [{ "binding": "ARTIFACTS", "namespace": "one" }],
-  // The network's bucket, bound natively. The deploy names the bucket (`deployer/deploy.ts`'s `bucketName`); the name
-  // here is only for `wrangler dev`'s local bucket.
+  // The network's R2 bucket, bound natively. `wrangler-deploy.ts` rewrites `bucket_name` per network; the name here is for `wrangler dev`.
   "r2_buckets": [{ "binding": "R2", "bucket_name": "network" }],
   // Bucket S3 endpoint and credentials, kept for the presigned links a browser reads and writes a blob by, and for the
   // bucket's name. `wrangler dev` takes them from its environment.

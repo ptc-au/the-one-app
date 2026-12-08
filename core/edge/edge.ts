@@ -6,13 +6,11 @@ import relay from "./relay/relay.ts";
 import vault from "./vault/worker.ts";
 import privacy from "./privacy/privacy.ts";
 import web, { browsing, page as clientPage } from "./web/web.ts";
-import { followCore } from "./updater/core.ts";
 import { tallied, type Tally } from "./relay/outage.ts";
 import { durable } from "./durable.ts";
 import { withAccessScope } from "./access.ts";
 
 export { Network, Own } from "./network.ts";
-export { NetworkUpdater } from "./updater/updater.ts";
 export { Presence } from "./relay/presence.ts";
 export { Relay } from "./relay/forward.ts";
 export { DeviceLink } from "./relay/link.ts";
@@ -55,9 +53,9 @@ declare global {
     PARTS: Record<string, string>;
     /** Static web client and UI library assets. */
     ASSETS: Fetcher;
-    /** Network HTTPS origin (`https://<host>`), set by `deployer/deploy.ts`. */
+    /** Network HTTPS origin (`https://<host>`), set by `wrangler-deploy.ts`. */
     ADDRESS?: string;
-    /** Device presence, outage alerting, and update coordination (`relay/presence.ts`). */
+    /** Device presence and outage alerting (`relay/presence.ts`). */
     PRESENCE: DurableObjectNamespace<import("./relay/presence.ts").Presence>;
     /** Hibernating iroh-relay Durable Object (`relay/forward.ts`). */
     RELAY: DurableObjectNamespace<import("./relay/forward.ts").Relay>;
@@ -112,7 +110,6 @@ export default {
     }
   },
   scheduled(_controller, env, ctx) {
-    ctx.waitUntil(followCore(env));
     ctx.waitUntil(durable(env.DEPLOY, "network", (deploy) => deploy.catchUp()));
     ctx.waitUntil(durable(env.SCHEDULES, "network", (schedules) => schedules.wake()));
   },

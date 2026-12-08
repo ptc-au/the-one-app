@@ -1025,6 +1025,7 @@ jobs:
       - plan
       - test-ts
       - test-rust
+      - build-edge
       - deploy-edge
       - record-edge
       - build-linux

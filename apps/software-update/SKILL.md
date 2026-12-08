@@ -8,25 +8,12 @@ metadata:
   category: Admin
 ---
 
-The network's update takes its servers to each build. Once they're all up to date on one, the edge, the part of the
-network at its address, deploys that build of itself (`core/edge/deployer/`): the edge's own update, `edge_update` in
-`one builds`, which never holds the servers'. Its deployer takes the edge from the core's release of that build only
-as the platform signed it, and deploys it in a Cloudflare Container of its own, with the network's Cloudflare token, a
-secret of the deployer's Worker alone: no server of the network holds a token that can change the edge. The deploy
-checks Cloudflare says the edge is live as that build and rolls every Worker back if not. `edge_update` says `needs_setup`
-where the deployer has no token, or isn't deployed yet (Update Now tries again), and `failed`, with why, where the
-deploy went back, ran out of time or its Container stopped, or a step after the edge was live (the Cloudflare server, the
-Logpush job, the deployer) failed, which leaves the edge on the build and still `failed`: it's tried again by itself, after 1 min, then 5, then every
-15, with `retry_at` saying when. One deploys at a time, whatever build it is: a newer build's waits
-until the one under way ends, or its time is up, by which it's stopped, rolled back or not.
+Edges deploy directly via Wrangler from `.github/workflows/release.yml` (`tooling/release edge`), using each network's
+`CLOUDFLARE_API_TOKEN` in its GitHub Environment (`one`, `ptc`). A network's first deploy can also be run manually with
+`bun core/edge/edge.js deploy https://<address>`.
 
-A network's first deploy is by hand, where the network's releases are made: `bun core/edge/edge.js deploy https://<address>`, with the token
-from the network repo's `.env.schema`. It's refused while the edge's own deploy is under way, and gives the deployer
-the token it deploys with. A new token reaches the deployer with `wrangler secret put CLOUDFLARE_API_TOKEN --name
-network-deployer`.
-
-Its section of Settings, Updates, shows whether this device's app has a newer build ready, with Update, which updates
-it as the app's own Check for Updates does. An app's update is on its page in Settings.
+Settings → Updates shows whether this device's app has a newer build ready, with Update, which updates it just like
+Check for Updates. An app's update is on its page in Settings.
 
 ## Dev builds
 
@@ -55,9 +42,9 @@ network's app, its disk image), `windows-x86_64` (its program) and `linux-x86_64
 `windows-x86_64-program` and `linux-x86_64-program` (the platform's program, for an app that isn't the network's
 own), each with `url`, `version`, `sha256`, `size` and the
 platform's `signature`, which the app checks with the key built into it before it downloads anything. Its shape never
-changes, so no app of any build is stranded by it. `tooling/installers` publishes each entry (`publish_update`) once
-the installers are, and the files it names that this app keeps are served at <address>/download/update/<name>, public
-the same way.
+changes, so no app of any build is stranded by it. `.github/workflows/release.yml` (`tooling/release-lib.ts publish-feed`)
+publishes each entry (`publish_update`) once the installers are published, and the files it names that this app keeps
+are served at <address>/download/update/<name>, public the same way.
 
 ## The oldest build
 

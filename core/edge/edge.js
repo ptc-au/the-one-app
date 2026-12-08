@@ -44,7 +44,7 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statS
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { $, Glob } from "bun";
-import { RELEASES } from "./updater/releases.ts";
+import { RELEASES } from "./releases.ts";
 
 const here = import.meta.dir;
 const root = resolve(here, "../..");
@@ -64,20 +64,6 @@ async function networkRepo(/** @type {URL} */ at) {
   return null;
 }
 const repo = at && (await networkRepo(at));
-// A network's edge deploys itself, one deploy at a time, as its update says after each server release
-// (`updater/rules.ts`, `deployer/`): one by hand beside its own rolled one back over the other (both networks, 3 Dec).
-// So a deploy by hand, as a network's first is, is refused while the edge's own is under way, which this machine's client of it says (`one builds`).
-if (repo) {
-  // This machine's client of it: a folder in ~/.local/share, or a `client` folder in a home folder, whose `network` file has its address.
-  const home = [".local/share/*/network", "*/client/network"]
-    .flatMap((pattern) => [...new Glob(pattern).scanSync({ cwd: homedir(), dot: true })])
-    .map((file) => join(homedir(), dirname(file)))
-    .find((folder) => JSON.parse(readFileSync(join(folder, "network"), "utf8")).address === at.origin);
-  const builds = home ? await $`one builds`.env({ ...process.env, ONE_HOME: home }).quiet().nothrow() : null;
-  const deploying = builds?.exitCode === 0 ? JSON.parse(builds.text()).edge_update : null;
-  if (deploying?.status === "deploying")
-    throw new Error(`${at.host}'s edge is deploying ${deploying.build} itself until ${new Date(deploying.until).toISOString()}, so nothing was deployed: deploy once it's ended`);
-}
 // Each network's edge is in its own Cloudflare account, which only its own token reaches: `CLOUDFLARE_API_TOKEN`
 // resolved from that network's repo `.env.schema` via `varlock`, or set in the environment.
 if (at && !process.env.CLOUDFLARE_API_TOKEN) {
@@ -319,11 +305,6 @@ const full = logged({
 await Bun.write(`${built}/edge.jsonc`, JSON.stringify(full, null, 2));
 const edgeConfig = relative(here, `${built}/edge.jsonc`);
 const partConfigs = workers.map(({ part }) => relative(here, `${part}/wrangler.jsonc`));
-// The network's deployer (`deployer/`), which the edge deploys itself from, only deployed.
-const deployerWorker = (await import(`${here}/deployer/wrangler.jsonc`)).default;
-const deployer = logged({ ...deployerWorker, main: relative(built, `${here}/deployer/${deployerWorker.main}`) });
-await Bun.write(`${built}/deployer.jsonc`, JSON.stringify(deployer, null, 2));
-const deployerConfig = relative(here, `${built}/deployer.jsonc`);
 
 const wrangler = (...args) => Bun.spawn(["bun", "x", "wrangler", ...args], { cwd: here, env: process.env, stdio: ["inherit", "inherit", "inherit"] }).exited;
 // Each Worker bundled as Wrangler bundles it as it deploys (`--dry-run --outdir`), in `<out>/workers/<its name>`, with a
@@ -371,9 +352,6 @@ const out = what === "build" ? resolve(rest[0]) : `${built}/edge`;
 rmSync(out, { recursive: true, force: true });
 mkdirSync(`${out}/workers`, { recursive: true });
 cpSync(web, `${out}/web`, { recursive: true });
-// Its deploy, bundled to run where it's unpacked (`edge.js deploy`).
-const bundled = await Bun.build({ entrypoints: [`${here}/deploy.js`], target: "bun", outdir: out, naming: "deploy.js" });
-if (!bundled.success) throw new AggregateError(bundled.logs, "The deploy didn't bundle");
 const listed = [];
 const ship = async (/** @type {string} */ config, /** @type {any} */ worker, /** @type {string} */ kind, /** @type {string} */ from) => {
   const { at, shipped } = await bundle(out, config, worker, kind, from);
@@ -383,16 +361,8 @@ const ship = async (/** @type {string} */ config, /** @type {any} */ worker, /**
   for (const file of [...new Glob("**/*").scanSync(`${at}/bundle`)].sort()) hash.update(file).update(await Bun.file(`${at}/bundle/${file}`).bytes());
   listed.push({ name: worker.name, kind, tag: hash.digest("hex").slice(0, 24), containers: Boolean(shipped.containers) });
 };
-for (const worker of [...all, [deployerConfig, deployer, "deployer", built]]) await ship(...worker);
+for (const worker of all) await ship(...worker);
 await Bun.write(`${out}/workers.json`, JSON.stringify({ version, releases: RELEASES, workers: listed }, null, 2));
 if (what === "build") process.exit(0);
 
-// Deployed from here, each Worker is given its secrets if it has any: a file `secrets` beside its `wrangler.jsonc`,
-// which only it holds, such as the edge's keys to the bucket and an app's part's to an outside service, as a network's
-// first deploy needs them. A build never has them.
-if (existsSync(`${here}/secrets`)) cpSync(`${here}/secrets`, `${out}/workers/${edge.name}/secrets`);
-for (const { app, worker } of workers) {
-  const secrets = `${sources.find((source) => source.app === app).from}/secrets`;
-  if (existsSync(secrets)) cpSync(secrets, `${out}/workers/${worker.name}/secrets`);
-}
-process.exit(await Bun.spawn(["bun", "deploy.js", at.href, ...rest.slice(1)], { cwd: out, env: process.env, stdio: ["inherit", "inherit", "inherit"] }).exited);
+process.exit(await Bun.spawn(["bun", `${here}/wrangler-deploy.ts`, at.href, out, ...rest.slice(1)], { cwd: root, env: process.env, stdio: ["inherit", "inherit", "inherit"] }).exited);

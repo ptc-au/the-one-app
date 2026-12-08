@@ -800,6 +800,80 @@ for eb in (bundle / "PlugIns").glob("*.appex"):
   }
 }
 
+// --- Subcommand: testflight-milestone ---
+async function cmdTestflightMilestone(args: string[]) {
+  const appDir = flag(args, "--app-dir");
+  const ascKey = process.env.ASC_API_KEY_P8;
+  if (!appDir) throw new Error("Usage: release-lib.ts testflight-milestone --app-dir <dir>");
+  if (!ascKey) throw new Error("ASC_API_KEY_P8 is required");
+
+  const root = resolve(import.meta.dir, "..");
+  const asc = async (path: string, method = "GET", body?: unknown) => {
+    const part = (obj: unknown) => Buffer.from(JSON.stringify(obj)).toString("base64url");
+    const now = Math.floor(Date.now() / 1000);
+    const unsigned = `${part({ alg: "ES256", kid: ASC_KEY_ID, typ: "JWT" })}.${part({ iss: ASC_ISSUER, iat: now, exp: now + 1200, aud: "appstoreconnect-v1" })}`;
+    const sig = sign("sha256", Buffer.from(unsigned), { key: createPrivateKey(ascKey), dsaEncoding: "ieee-p1363" }).toString("base64url");
+    const res = await fetch(`https://api.appstoreconnect.apple.com${path}`, {
+      method,
+      headers: { authorization: `Bearer ${unsigned}.${sig}`, "content-type": "application/json" },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    const text = await res.text();
+    if (!res.ok) throw new Error(`App Store Connect ${method} ${path} failed (${res.status}): ${text}`);
+    return text ? JSON.parse(text) : {};
+  };
+
+  const config = JSON.parse(readFileSync(join(appDir, "tauri.conf.json"), "utf8")) as Record<string, any>;
+  const defaultId = (JSON.parse(readFileSync(join(root, "clients/app/app.json"), "utf8")) as { identifier: string }).identifier;
+  const identifier: string = config.identifier || defaultId;
+  const address = readFileSync(join(appDir, "address"), "utf8").trim();
+
+  const apps = await asc(`/v1/apps?filter%5BbundleId%5D=${encodeURIComponent(identifier)}`);
+  const appId: string | undefined = apps.data?.[0]?.id;
+  if (!appId) throw new Error(`App Store Connect has no app for ${identifier}`);
+
+  let latest: any;
+  for (;;) {
+    const builds = await asc(`/v1/builds?filter%5Bapp%5D=${appId}&sort=-uploadedDate&limit=1&fields%5Bbuilds%5D=version,processingState`);
+    latest = builds.data?.[0];
+    if (latest && latest.attributes?.processingState !== "PROCESSING") break;
+    await Bun.sleep(15_000);
+  }
+  if (latest.attributes?.processingState !== "VALID") {
+    throw new Error(`Apple did not accept build ${latest.attributes?.version} (${latest.attributes?.processingState})`);
+  }
+
+  const groupsRes = await asc(`/v1/apps/${appId}/betaGroups?limit=200`);
+  const external = (groupsRes.data ?? []).filter((g: any) => !g.attributes?.isInternalGroup);
+  if (external.length !== 1) {
+    throw new Error(`Expected 1 external beta group for ${identifier}, found ${external.length}`);
+  }
+  const group = external[0];
+  await asc(`/v1/betaGroups/${group.id}/relationships/builds`, "POST", { data: [{ type: "builds", id: latest.id }] });
+
+  const existingReview = await asc(`/v1/builds/${latest.id}/betaAppReviewSubmission`);
+  if (existingReview.data) {
+    console.log(`${latest.attributes.version} is already in ${group.attributes.name}'s beta review`);
+  } else {
+    await asc("/v1/betaAppReviewSubmissions", "POST", {
+      data: { type: "betaAppReviewSubmissions", attributes: {}, relationships: { build: { data: { type: "builds", id: latest.id } } } },
+    });
+    console.log(`Submitted ${latest.attributes.version} to beta review for ${group.attributes.name}`);
+  }
+
+  const updated = await asc(`/v1/betaGroups/${group.id}`, "PATCH", {
+    data: { type: "betaGroups", id: group.id, attributes: { publicLinkEnabled: true } },
+  });
+  const link: string = updated.data.attributes.publicLink;
+  if (process.env.ONE_DEVICE_KEY) {
+    const current = (await callMcp(address, "software-update_installers", {})) as { testflight?: string };
+    if (current.testflight !== link) {
+      await callMcp(address, "software-update_set_testflight_link", { link });
+    }
+  }
+  console.log(`TestFlight public link: ${link}`);
+}
+
 const [cmd, ...rest] = process.argv.slice(2);
 switch (cmd) {
   case "mcp":
@@ -817,6 +891,9 @@ switch (cmd) {
   case "testflight":
     await cmdTestflight(rest);
     break;
+  case "testflight-milestone":
+    await cmdTestflightMilestone(rest);
+    break;
   default:
-    throw new Error(`Unknown subcommand ${cmd ?? "(none)"}. Expected: mcp | publish-release | publish-feed | windows-sign | testflight`);
+    throw new Error(`Unknown subcommand ${cmd ?? "(none)"}. Expected: mcp | publish-release | publish-feed | windows-sign | testflight | testflight-milestone`);
 }
