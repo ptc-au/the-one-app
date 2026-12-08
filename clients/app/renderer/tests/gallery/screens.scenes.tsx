@@ -188,7 +188,7 @@ export default {
     render: () => <View style={look.window}>{toolbar()}</View>,
   },
   // A phone's floating actions, over what scrolls and clear of the home indicator; the last row scrolls clear of them,
-  // and they're gone while a field has the keyboard.
+  // and they give way only to an on-screen keyboard.
   "Screens/Floating actions on a phone": {
     alone: true,
     layout: "fullscreen",
@@ -198,7 +198,8 @@ export default {
     checks: {
       "They're in view, clear of the home indicator": [{ expect: { shown: { role: "button", name: "Scan" } } }, { expect: { shown: { role: "button", name: "Complete" } } }, { expect: { shown: { role: "button", name: "Add receipt" } } }],
       "The last row scrolls clear of them": [{ trace: "traces/finger-pans-up.json" }, { trace: "traces/finger-pans-up.json" }, { trace: "traces/finger-pans-up.json" }, { trace: "traces/finger-pans-up.json" }, { trace: "traces/finger-pans-up.json" }, { trace: "traces/finger-pans-up.json" }, { trace: "traces/finger-pans-up.json" }, { trace: "traces/finger-pans-up.json" }, { trace: "traces/finger-pans-up.json" }, { trace: "traces/finger-pans-up.json" }, { trace: "traces/finger-pans-up.json" }, { trace: "traces/finger-pans-up.json" }, { trace: "traces/finger-pans-up.json" }, { trace: "traces/finger-pans-up.json" }, { expect: { apart: { of: { text: "Note 30" }, from: { role: "button", name: "Scan" } } } }],
-      "Away while a field has the keyboard": [{ role: "textbox", name: "Note" }, { expect: { gone: { role: "button", name: "Scan" } } }],
+      // A field with the keyboard and no on-screen keyboard over the window (a hardware one): nothing covers them.
+      "In view while a field has a hardware keyboard": [{ role: "textbox", name: "Note" }, { expect: { focused: { role: "textbox", name: "Note" } } }, { expect: { shown: { role: "button", name: "Scan" } } }],
     },
   },
   "Screens/Floating actions with the keyboard": {
