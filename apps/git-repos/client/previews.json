@@ -273,6 +273,20 @@
       "Add packing list"
     ]
   },
+  "Commit loading": {
+    "like": "Code",
+    "taps": [
+      "sam/notes",
+      "History",
+      "Add packing list"
+    ],
+    "answers": {
+      "git-repos_commit": {
+        "$pending": true
+      }
+    },
+    "wait": 1000
+  },
   "File": {
     "like": "Code",
     "taps": [
