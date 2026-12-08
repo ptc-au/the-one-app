@@ -179,7 +179,7 @@ pub(crate) async fn opens() {
                             Changed::App(app) => app.clone(),
                             Changed::Tools(tools) => tools.join(" "),
                         };
-                        said.push(format!("{} {named}{}", &server[..8], if again { " again" } else { "" }));
+                        said.push(format!("{server} {named}{}", if again { " again" } else { "" }));
                         if !again {
                             if changed["app"].is_null() {
                                 last = Some((changed.clone(), Instant::now()));

@@ -6,7 +6,8 @@
 //! server's (`signed`); its answer is a text frame, `{id, response, bytes?}`. Where `bytes` is true, binary frames
 //! follow, each `<id: u32 big-endian><bytes>`, and an empty one, only the id, ends them. The bytes are the call's `body`
 //! as `runtime_op` takes it (`args.body`, base64 to the tool) and answers it (`structuredContent.body`), so what crosses
-//! is never base64 in JSON. `{id, cancel: true}` from the edge drops a call.
+//! is never base64 in JSON. `{id, cancel: true}` from the edge drops a call, and `{notification}` is something it says
+//! unasked, a JSON-RPC notification (`notifications/one/changed`) the client's views and list of apps read again on.
 //!
 //! The link is of the run's token (`Network::shown`), which the edge admits it by and for as long as it lasts, so it's
 //! made again when the run is (`Client::relink`), and when it ends or the edge can't be reached, after a wait that
@@ -170,6 +171,11 @@ async fn hold(client: &Arc<Client>) -> Result<Ended> {
                         // Apply before reading the next frame so the initial member list is in place
                         // before any call frame that arrives right behind it on the same socket.
                         client.apply_access_push(members, revoked).await;
+                        continue;
+                    }
+                    // What the edge says unasked, as a server did (`notifications/one/changed`): the views ask again.
+                    if said["notification"].is_object() {
+                        let _ = client.notifications.send(("edge".to_owned(), said["notification"].clone()));
                         continue;
                     }
                     let Some(id) = said["id"].as_u64() else { continue };
