@@ -570,7 +570,7 @@ async function openBrowser(
 export const open = mutation({
   taskSupport: "optional",
   description:
-    "Open a browser: a Google Chrome of yours, hidden on your own computer where the One App is open there, signed in to nothing, or with a `profile`, as the profile was last saved, signed in to what it is. Opening one that's open already, or that was stopped after going unused, carries on with it. It takes a second or two. A browser on a profile is closed with `save_profile`, which saves it back to the profile, or `discard_profile`; with `save` false it's a throwaway, which `close` closes. Two browsers on one profile each start from its last save, and the last saved is what's kept.",
+    "Open a browser: a Google Chrome of yours, hidden on your own computer where the One App is open there, signed in to nothing, or with a `profile`, as the profile was last saved, signed in to what it is. Opening one that's open already, or that was stopped after going unused, carries on with it. It takes a second or two. A browser on a profile is closed with `save_profile`, which saves it back to the profile, or `discard_profile`; with `save` false it's a throwaway, which `close` closes. A profile is in one browser at a time, and its sign-ins are kept as the browser goes (a site renews them as it's used), so the next browser on it starts from them even if this one is never saved.",
   args: {
     type: "object",
     required: ["session", "description"],
@@ -1221,7 +1221,7 @@ export const save_profile = mutation({
 
 export const discard_profile = mutation({
   description:
-    "Close a profile's browser without saving it: the one your person is updating it in, or one you opened on it, by its session. The profile stays as it was last saved.",
+    "Close a profile's browser without saving it: the one your person is updating it in, or one you opened on it, by its session. The profile stays as it was last saved, apart from the sign-ins kept as the browser went.",
   args: { type: "object", required: ["profile"], properties: { profile: profileArg, session: browserArg } },
   returns: profileOut,
   handler: async (args, env: Dependencies, ctx) => {

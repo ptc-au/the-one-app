@@ -62,8 +62,11 @@ copy of it, already signed in as them; then use the other tools with its session
 - `open` takes the `profile`, a `session` and what it's for. Once you're done, `save_profile` with the `profile` and
   its `session` saves the browser back to the profile (sites renew their sign-ins as they're used) and closes it;
   `discard_profile` closes it without saving. Say `save: false` for a throwaway, where nothing you do should stay, and
-  `close` closes it. Two browsers on one profile each start from its last save, and whichever is saved last is what's
-  kept. A browser left to stop by itself isn't saved.
+  `close` closes it. A profile is in one browser at a time: `open` and `update_profile` refuse while another
+  browser is running on it. Sites renew a sign-in as it's used, and the renewed one is the only one that keeps working,
+  so a browser's sign-ins are kept every 5 minutes, and the next browser on the profile starts from them, whether the
+  last one was saved, discarded or lost when its computer restarted. The rest of the profile (history, extensions) is
+  kept only by `save_profile`.
 - Signing in is your person's. Never ask for, read out or type their password, a code or a passkey, even if they
   offer. When a site wants them signed in, `update_profile` opens the profile's browser for them (with a `url`, at that
   site's sign-in page), and you tell them: sign in on it under your call, where your chat shows apps' pages, or open
