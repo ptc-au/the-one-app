@@ -1,4 +1,3 @@
-import { Show } from "solid-js";
 import type { RouteSectionProps } from "one";
 import { BoardShell } from "../../../board.tsx";
 
@@ -15,14 +14,6 @@ export const args = {
   },
 } as const;
 
-// The layout of `reply`, beside it in `[id]/`: the thread with its reply filled in is that route's to draw.
 export default function ThreadRoute(props: RouteSectionProps<typeof args>) {
-  return (
-    <Show
-      when={props.children !== undefined}
-      fallback={<BoardShell route={{ id: props.params.id, channel: props.params.channel, state: props.params.state, subject: props.params.subject }} />}
-    >
-      {props.children as never}
-    </Show>
-  );
+  return <BoardShell route={{ id: props.params.id, channel: props.params.channel, state: props.params.state, subject: props.params.subject }} />;
 }
