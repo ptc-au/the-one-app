@@ -290,7 +290,8 @@ pub fn home() -> Result<PathBuf> {
 }
 
 /// What the app is to the system it's on: the name of its folder, and of the app among a phone's. On a Mac it's the
-/// identifier of the bundle its program is in, as the system knows it, which a network's finishing sets
+/// identifier of the bundle its program is in (`ONE_PROGRAM`'s, where another runs for it, as an app's own bundle's
+/// does, `clients/app/src/app_shim.rs`), as the system knows it, which a network's finishing sets
 /// (`tooling/mac-app`), so a network's own app keeps its own folder beside the One App's, and is never compiled
 /// in. Elsewhere, or out of a bundle, it's the build's Tauri identifier (`build.rs`). The app before this one is
 /// `one` and `the One App` there, and this is neither. A debug build's has `.dev` after it (`build.rs`): a client of
@@ -314,6 +315,16 @@ pub fn command() -> &'static str {
     &bundle().command
 }
 
+/// For a macOS app shim bundle, returns `(OneAppEntrypoint, OneAppProgram)` from its `Info.plist`.
+/// Storing these as plain plist keys avoids `LSEnvironment`, which LaunchServices rejects in unsigned bundles (error -54).
+#[cfg(target_os = "macos")]
+pub fn shim_info() -> Option<(String, PathBuf)> {
+    let info = env::current_exe().ok().and_then(|program| system::bundle_info(&program))?;
+    let entrypoint = info.get("OneAppEntrypoint")?.as_string()?.to_owned();
+    let program = info.get("OneAppProgram")?.as_string().map(PathBuf::from)?;
+    Some((entrypoint, program))
+}
+
 struct Bundle {
     identifier: String,
     name: String,
@@ -324,7 +335,12 @@ fn bundle() -> &'static Bundle {
     static BUNDLE: std::sync::OnceLock<Bundle> = std::sync::OnceLock::new();
     BUNDLE.get_or_init(|| {
         #[cfg(target_os = "macos")]
-        if let Some(info) = env::current_exe().ok().and_then(|program| system::bundle_info(&program)) {
+        if let Some(info) = env::var_os("ONE_PROGRAM")
+            .map(PathBuf::from)
+            .or_else(|| shim_info().map(|(_, program)| program))
+            .or_else(|| env::current_exe().ok())
+            .and_then(|program| system::bundle_info(&program))
+        {
             let said = |key: &str| info.get(key).and_then(|value| value.as_string()).map(str::to_owned);
             if let (Some(identifier), Some(name), Some(command)) =
                 (said("CFBundleIdentifier"), said("CFBundleName"), said("CFBundleExecutable"))

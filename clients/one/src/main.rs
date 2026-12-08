@@ -5,10 +5,15 @@ use std::process::ExitCode;
 /// only argument.
 fn main() -> ExitCode {
     client::set_build(env!("ONE_BUILD"));
-    // An app's own window, as the app's window or the system starts it (`app::host`).
+    // App window or macOS app shim started from its shortcut bundle (`app::host`).
     #[cfg(feature = "window")]
-    if let (Some(entrypoint), 1) = (std::env::var("ONE_APP").ok(), std::env::args().len()) {
-        return app::host::run(entrypoint.clone(), std::env::var("ONE_SUBJECT").ok(), entrypoint);
+    if std::env::args().len() == 1 {
+        let entrypoint = std::env::var("ONE_APP").ok();
+        #[cfg(target_os = "macos")]
+        let entrypoint = entrypoint.or_else(|| client::shim_info().map(|(entrypoint, _)| entrypoint));
+        if let Some(entrypoint) = entrypoint {
+            return app::host::run(entrypoint.clone(), std::env::var("ONE_SUBJECT").ok(), entrypoint);
+        }
     }
     #[cfg(feature = "window")]
     if std::env::args().len() == 1 || std::env::args().len() == 2 && std::env::args().nth(1).is_some_and(|arg| arg.starts_with("one:")) {

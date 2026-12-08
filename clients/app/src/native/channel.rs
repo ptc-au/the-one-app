@@ -355,13 +355,8 @@ pub(super) fn respond(
             Some(unopened) => {
                 let (unopened, launcher, window) = (unopened.clone(), state.launcher, state.window.clone());
                 crate::spawn(async move {
-                    match crate::views() {
-                        Ok(views) => {
-                            if let Err(error) = views.relist(unopened.subject.as_deref()).await {
-                                eprintln!("{} couldn't be listed again: {error:#}", unopened.entrypoint);
-                            }
-                        }
-                        Err(error) => eprintln!("{} couldn't be listed again: {error}", unopened.entrypoint),
+                    if let Err(error) = crate::relist(unopened.subject.clone()).await {
+                        eprintln!("{} couldn't be listed again: {error}", unopened.entrypoint);
                     }
                     if launcher {
                         return computer::reload_native();
@@ -623,6 +618,12 @@ pub(super) fn channel(
                 None => Ok(message["result"].clone()),
             };
             match waiting {
+                Asked::File(answer) => {
+                    let file = result
+                        .map(|file| BASE64.decode(file["body"].as_str().unwrap_or_default().as_bytes()).unwrap_or_default())
+                        .map_err(|error| error.as_str().map_or_else(|| error.to_string(), str::to_owned));
+                    let _ = answer.send(file);
+                }
                 Asked::Start(answer) => drop(answer.send(result.unwrap_or_default())),
                 Asked::Picture(src) => {
                     let data = result.ok().and_then(|file| Some(format!("data:{};base64,{}", file["kind"].as_str()?, file["body"].as_str()?)));

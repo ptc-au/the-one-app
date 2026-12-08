@@ -53,9 +53,10 @@ pub(crate) use snapshots::*;
 use start::*;
 pub(crate) use unopened::*;
 
-/// Something asked of the app's window that it hasn't answered: what the app's JS asked, by its JSON-RPC id, or
-/// `start`.
+/// Something asked of the app's window that it hasn't answered: a file the sandbox waits for, what the app's JS
+/// asked, by its JSON-RPC id, or `start`.
 enum Asked {
+    File(mpsc::Sender<Result<Vec<u8>, String>>),
     /// A picture its page draws by its address, as it names it.
     Picture(String),
     Message(Value),
@@ -393,6 +394,16 @@ async fn window(started: Instant, entrypoint: &str, subject: Option<&str>, link:
     Opening::step(&view, "options");
     let title_row = options.title_row;
     let on_event = events(&kind, &to, entrypoint, subject, link, &window, started);
+    // An app shim runs for as long as its app's window is open (`app_shim::KeepAlive`).
+    #[cfg(target_os = "macos")]
+    let on_event = {
+        let alive = matches!(kind, Kind::App(_) | Kind::Unopened(_)).then(crate::app_shim::KeepAlive::new);
+        let mut on_event = on_event;
+        move |event| {
+            let _alive = &alive;
+            on_event(event)
+        }
+    };
     let told = match &mut kind {
         Kind::Launcher(told, _) | Kind::MenuBarExtra(told) => told.take(),
         Kind::App(_) | Kind::Sheet(_) | Kind::Unopened(_) => None,
@@ -780,17 +791,28 @@ fn open_window(view: &str, options: WindowOptions, on_event: impl FnMut(Event) +
 }
 
 /// Starts `page`, its `module` and `tables`, over its window's channel `to`: its tables loaded, its JS on a thread of
-/// its own, and the device's chosen Colour Mode (read directly in-process).
+/// its own, and the device's chosen Colour Mode (read directly in-process, or via `start` for a macOS app shim).
 #[allow(clippy::too_many_arguments)]
 async fn start_page(view: &str, entrypoint: &str, subject: Option<&str>, module: &Url, page: Url, tables: &[Table], to: &UnboundedSender<Value>, asked: &Arc<Mutex<HashMap<String, Asked>>>) -> anyhow::Result<(Started, u32, Option<String>)> {
     let tokens_page = load(tables)?;
     Opening::step(view, "tables loaded");
     let begun = self::started(entrypoint, subject, to.clone(), asked.clone(), module, page, next_page());
     Opening::step(view, "JS thread started");
-    let chosen = crate::app().chosen.lock().expect("nothing panics holding it").flatten().map(|theme| match theme {
-        crate::Theme::Light => "light".to_owned(),
-        crate::Theme::Dark => "dark".to_owned(),
-    });
+    #[cfg(target_os = "macos")]
+    let via_channel = crate::app_shim::upstream().is_some();
+    #[cfg(not(target_os = "macos"))]
+    let via_channel = false;
+    let chosen = if via_channel {
+        let (start_to, start) = tokio::sync::oneshot::channel();
+        asked.lock().expect("nothing panics holding it").insert("start".into(), Asked::Start(start_to));
+        let _ = to.send(json!({"id": "start", "command": "start", "args": {"entrypoint": entrypoint}}));
+        start.await?["theme"].as_str().map(str::to_owned)
+    } else {
+        crate::app().chosen.lock().expect("nothing panics holding it").flatten().map(|theme| match theme {
+            crate::Theme::Light => "light".to_owned(),
+            crate::Theme::Dark => "dark".to_owned(),
+        })
+    };
     Opening::step(view, "started");
     Ok((begun, tokens_page, chosen))
 }

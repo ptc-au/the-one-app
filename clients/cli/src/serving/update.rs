@@ -83,9 +83,12 @@ async fn take_own(client: &Client) -> Result<Option<String>> {
     Ok(Some(latest))
 }
 
-/// Path to the executable that updates replace (honors `ONE_PROGRAM` and strips Linux's ` (deleted)` suffix).
+/// Path to the executable that updates replace (honors `ONE_PROGRAM`, macOS shim `OneAppProgram`, and strips Linux's ` (deleted)` suffix).
 pub fn program() -> std::io::Result<PathBuf> {
-    env::var_os("ONE_PROGRAM").map(PathBuf::from).map_or_else(env::current_exe, Ok).map(|program| {
+    let explicit = env::var_os("ONE_PROGRAM").map(PathBuf::from);
+    #[cfg(target_os = "macos")]
+    let explicit = explicit.or_else(|| client::shim_info().map(|(_, program)| program));
+    explicit.map_or_else(env::current_exe, Ok).map(|program| {
         let named = program.to_string_lossy();
         named.strip_suffix(" (deleted)").map(PathBuf::from).unwrap_or(program)
     })

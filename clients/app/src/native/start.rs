@@ -57,21 +57,32 @@ pub(super) fn started(entrypoint: &str, subject: Option<&str>, to: UnboundedSend
         });
     });
     let cache = kept.join(renderer::js::QUICKJS);
-    let files_view = format!("{}|{entrypoint}", subject.unwrap_or_default());
+    let (files_to, files_asked, files_view) = (to.clone(), asked.clone(), format!("{}|{entrypoint}", subject.unwrap_or_default()));
     let next = std::sync::atomic::AtomicU64::new(0);
     let files: Files = Box::new(move |url: &Url| {
         let id = format!("f{number}.{}", next.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
         Opening::asked(&files_view, &id, "file".to_owned());
-        let (answer_to, answer) = mpsc::channel();
-        let address = url.as_str().to_owned();
-        let view = files_view.clone();
-        let id_done = id.clone();
-        crate::spawn(async move {
-            let res = crate::hosts::file_raw(&address).await.map(|(_, bytes)| bytes);
-            Opening::answered(&view, &id_done);
-            let _ = answer_to.send(res);
-        });
-        let file = answer.recv()?.map_err(|error| anyhow::anyhow!("{error}"))?;
+        #[cfg(target_os = "macos")]
+        let via_channel = crate::app_shim::upstream().is_some();
+        #[cfg(not(target_os = "macos"))]
+        let via_channel = false;
+        let file = if via_channel {
+            let (answer_to, answer) = mpsc::channel();
+            files_asked.lock().expect("nothing panics holding it").insert(id.clone(), Asked::File(answer_to));
+            let _ = files_to.send(json!({"id": id, "file": url.as_str()}));
+            answer.recv()?.map_err(|error| anyhow::anyhow!("{error}"))?
+        } else {
+            let (answer_to, answer) = mpsc::channel();
+            let address = url.as_str().to_owned();
+            let view = files_view.clone();
+            let id_done = id.clone();
+            crate::spawn(async move {
+                let res = crate::hosts::file_raw(&address).await.map(|(_, bytes)| bytes);
+                Opening::answered(&view, &id_done);
+                let _ = answer_to.send(res);
+            });
+            answer.recv()?.map_err(|error| anyhow::anyhow!("{error}"))?
+        };
         Ok(String::from_utf8(file)?)
     });
     let js = Thread::start(module, files, Some(cache), Clock::real(), Native::phone());

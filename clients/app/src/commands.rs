@@ -12,6 +12,11 @@ use crate::*;
 /// lists (`Client::fresh`), so with no server up an app opens whole, even one that was never opened. The user's
 /// apps with a screen are where the device lists its own apps too (`shortcuts`).
 pub(crate) async fn apps(subject: Option<String>) -> Result<Value, String> {
+    // An app shim's window asks through the One App, which lists them.
+    #[cfg(target_os = "macos")]
+    if let Some(upstream) = crate::app_shim::upstream() {
+        return upstream.command("apps", json!({"subject": subject})).await.map_err(|error| error.as_str().map_or_else(|| error.to_string(), str::to_owned));
+    }
     let views = views()?;
     // A person is told what went wrong, and not what was behind it.
     let mut listed = views.listed(subject.as_deref()).await.map_err(|error| error.to_string())?;
@@ -26,10 +31,23 @@ pub(crate) async fn apps(subject: Option<String>) -> Result<Value, String> {
     Ok(listed)
 }
 
+/// Re-fetches the app resource listing from the network so Try Again sees newly deployed fixes.
+pub(crate) async fn relist(subject: Option<String>) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    if let Some(upstream) = crate::app_shim::upstream() {
+        return upstream.command("relist", json!({"subject": subject})).await.map(|_| ()).map_err(|error| error.as_str().map_or_else(|| error.to_string(), str::to_owned));
+    }
+    views()?.relist(subject.as_deref()).await.map_err(|error| format!("{error:#}"))
+}
+
 /// Answers what a view asks, in MCP's words: the result of `method`.
 /// What it couldn't answer is the JSON-RPC error a server said, as it said it, with what kind of error it is
 /// (`client::RpcError::answer`).
 pub(crate) async fn request(view: String, method: String, params: Value) -> Result<Value, Value> {
+    #[cfg(target_os = "macos")]
+    if let Some(upstream) = crate::app_shim::upstream() {
+        return upstream.command("request", json!({"view": view, "method": method, "params": params})).await;
+    }
     let subscription = views()?.subscription(&view);
     let Some(tool) = params["name"].as_str().filter(|_| method == "tools/call") else {
         return subscription.request(&method, params).await.map_err(|error| ::client::RpcError::answer(&error));
@@ -44,6 +62,11 @@ pub(crate) async fn request(view: String, method: String, params: Value) -> Resu
 /// A view's page had a spinner in sight for `ms`, on the screen its page is at (`place`): Telemetry is told, with the
 /// tool it waited on (`waited`).
 pub(crate) fn waited(view: String, place: String, ms: u64) {
+    // An app shim's view asks through the One App, which knows what it waited on.
+    #[cfg(target_os = "macos")]
+    if let Some(upstream) = crate::app_shim::upstream() {
+        return upstream.tell("waited", json!({"view": view, "place": place, "ms": ms}));
+    }
     waited::waited(&view, &place, ms);
 }
 
@@ -61,6 +84,10 @@ pub(crate) async fn refresh(view: String) -> Result<(), String> {
 /// (`computer::shortcut_now`) and every network's app running there (`networks`), and the runtime version its
 /// renderer draws (`renderer::RUNTIME_VERSION`).
 pub(crate) fn client() -> Result<Value, String> {
+    #[cfg(target_os = "macos")]
+    if let Some(upstream) = crate::app_shim::upstream() {
+        return upstream.client();
+    }
     let views = views()?;
     Ok(json!({
         "device": views.client.key(),
@@ -248,6 +275,11 @@ pub(crate) fn listen() -> Result<(), String> {
 /// An app's window was drawn: if a server said the app was deployed in the last minute, how long from when its deploy
 /// began to this, as the app's log says and Telemetry hears (`one.client.deploy.window`), whose budget is 500 ms.
 pub(crate) fn deployed(app: &str) {
+    // An app shim's window was drawn: the One App knows when its deploy began.
+    #[cfg(target_os = "macos")]
+    if let Some(upstream) = crate::app_shim::upstream() {
+        return upstream.tell("deployed", json!({"app": app}));
+    }
     let Ok(views) = views() else { return };
     let Some(began) = views.deploys.lock().expect("no view panics").remove(app) else { return };
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |now| now.as_millis() as u64);
@@ -283,7 +315,12 @@ pub(crate) fn chose(theme: Option<Theme>) {
 }
 
 /// Tells Telemetry `record` (`Client::report`), once the client has opened.
+/// App shims forward telemetry through the main app.
 pub(crate) fn report(record: Value) {
+    #[cfg(target_os = "macos")]
+    if let Some(upstream) = crate::app_shim::upstream() {
+        return upstream.tell("report", json!({"record": record}));
+    }
     if let Some(views) = opened_views() {
         views.client.report(record);
     }

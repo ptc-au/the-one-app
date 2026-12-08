@@ -410,11 +410,12 @@ mod device {
     }
 }
 
-/// A Mac's are app bundles in `~/Applications/<this app's name>/`, each with the app's name and icon and a script that
-/// runs this program as that app's window (`ONE_APP`, `host`), which hands over to the One App and ends, so Spotlight
-/// and Launchpad find the app and open it. It has no Dock tile of its own (`LSUIElement`): the window is the One
-/// App's. A bundle already as it would be made is left as it is. (`LSEnvironment` would pass `ONE_APP`, but
-/// LaunchServices refuses an unsigned bundle that has one, error -54.)
+/// macOS app shims in `~/Applications/<app name>/`: each bundle holds an APFS clone of an ad-hoc-signed copy of
+/// this binary (`unbundled`) with its own Mach-O UUID (`own_uuid`), icon, and `Info.plist`. Running each app in its
+/// own bundle gives it its own Dock tile, Cmd-Tab entry, and menu bar (`app_shim`). Entrypoint and parent binary path
+/// are stored as plain `Info.plist` keys (`OneAppEntrypoint`, `OneAppProgram`) rather than `LSEnvironment`, which
+/// LaunchServices rejects in unsigned bundles (error -54). Bundles are regenerated when `CFBundleVersion` or the icon
+/// changes (including after self-updates).
 #[cfg(target_os = "macos")]
 mod device {
     use std::path::{Path, PathBuf};
@@ -434,13 +435,14 @@ mod device {
         }
         std::fs::create_dir_all(&folder)?;
         let program = cli::serving::program()?;
+        let copy = unbundled(&program)?;
         let mut made = Vec::new();
         for shortcut in shortcuts {
             let bundle = bundle(&folder, &super::titled(&shortcut.name));
             if made.contains(&bundle) {
                 continue;
             }
-            match make(&bundle, shortcut, &program) {
+            match make(&bundle, shortcut, &program, &copy) {
                 Ok(()) => made.push(bundle),
                 Err(error) => eprintln!("{} isn't one of this Mac's apps: {error:#}", shortcut.entrypoint),
             }
@@ -469,32 +471,118 @@ mod device {
         Ok(home.join("Applications").join(::client::app_name()))
     }
 
-    fn make(bundle: &Path, shortcut: &Shortcut, program: &Path) -> anyhow::Result<()> {
+    /// This program signed on its own, ad hoc, which each app's bundle has a copy of: it's signed in the One App's
+    /// bundle (`cli::serving::bundled`), and macOS kills it in any other, but signed on its own it runs in any. It's
+    /// one copy for every bundle's clone of it, where signing each for its own bundle took a whole program's room.
+    fn unbundled(program: &Path) -> anyhow::Result<PathBuf> {
+        let folder = ::client::home()?.join("shortcuts");
+        let copy = folder.join(format!("one-{}", ::client::build()));
+        if !copy.exists() {
+            let _ = std::fs::remove_dir_all(&folder);
+            std::fs::create_dir_all(&folder)?;
+            let signing = folder.join("one.signing");
+            std::fs::copy(program, &signing)?;
+            let signed = std::process::Command::new("/usr/bin/codesign").args(["--force", "--sign", "-"]).arg(&signing).output()?;
+            anyhow::ensure!(signed.status.success(), "codesign didn't sign it: {}", String::from_utf8_lossy(&signed.stderr).trim());
+            std::fs::rename(&signing, &copy)?;
+        }
+        Ok(copy)
+    }
+
+    /// Gives a clone of the program a UUID of its own, a name's, as macOS's local network privacy uses a program's UUID
+    /// to know it and wants it unique (https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy).
+    /// It's patched in the clone and the ad-hoc signature's hash of the page it's in, which are two blocks that stop being
+    /// shared, where signing it again would write the whole program, 60 MB, for each bundle.
+    fn own_uuid(program: &Path, name: &str) -> anyhow::Result<()> {
+        use std::os::unix::fs::FileExt;
+
+        use sha2::{Digest, Sha256};
+
+        const LC_UUID: u32 = 0x1b;
+        const LC_CODE_SIGNATURE: u32 = 0x1d;
+        const CODE_DIRECTORY: u32 = 0;
+        let file = std::fs::OpenOptions::new().read(true).write(true).open(program)?;
+        let word = |bytes: &[u8], at: usize, big: bool| {
+            let bytes = bytes[at..at + 4].try_into().unwrap();
+            if big { u32::from_be_bytes(bytes) } else { u32::from_le_bytes(bytes) }
+        };
+        // An arm64 or x86-64 Mach-O: a 32-byte header, whose 4th word's after the magic is the load commands' size.
+        let mut header = [0; 32];
+        file.read_exact_at(&mut header, 0)?;
+        anyhow::ensure!(word(&header, 0, false) == 0xfeed_facf, "not a 64-bit Mach-O");
+        let mut commands = vec![0; word(&header, 20, false) as usize];
+        file.read_exact_at(&mut commands, 32)?;
+        let (mut uuid, mut signature) = (None, None);
+        let mut at = 0;
+        while at + 8 <= commands.len() {
+            let (command, size) = (word(&commands, at, false), word(&commands, at + 4, false) as usize);
+            match command {
+                LC_UUID => uuid = Some(32 + at as u64 + 8),
+                LC_CODE_SIGNATURE => signature = Some((word(&commands, at + 8, false) as u64, word(&commands, at + 12, false) as usize)),
+                _ => {}
+            }
+            at += size.max(8);
+        }
+        let (uuid, (offset, size)) = uuid.zip(signature).ok_or_else(|| anyhow::anyhow!("no UUID or signature"))?;
+        // A name-based UUID (RFC 9562's version 5, with SHA-256).
+        let mut own: [u8; 16] = Sha256::digest(name.as_bytes())[..16].try_into().unwrap();
+        own[6] = own[6] & 0x0f | 0x50;
+        own[8] = own[8] & 0x3f | 0x80;
+        file.write_all_at(&own, uuid)?;
+        // Its code directory has a SHA-256 hash for each page of the program.
+        let mut blob = vec![0; size];
+        file.read_exact_at(&mut blob, offset)?;
+        let entries = word(&blob, 8, true) as usize;
+        let directory = (0..entries)
+            .find(|entry| word(&blob, 12 + entry * 8, true) == CODE_DIRECTORY)
+            .map(|entry| word(&blob, 16 + entry * 8, true) as usize)
+            .ok_or_else(|| anyhow::anyhow!("no code directory"))?;
+        let directory = &blob[directory..];
+        anyhow::ensure!(word(directory, 0, true) == 0xfade_0c02 && directory[37] == 2, "not an ad-hoc SHA-256 signature");
+        let hashes = word(directory, 16, true) as usize;
+        let page = if directory[39] == 0 { u64::from(word(directory, 32, true)) } else { 1 << directory[39] };
+        let (first, last) = (uuid / page, (uuid + 15) / page);
+        anyhow::ensure!(first == last, "its UUID is across two pages");
+        let start = first * page;
+        let mut bytes = vec![0; (page.min(u64::from(word(directory, 32, true)) - start)) as usize];
+        file.read_exact_at(&mut bytes, start)?;
+        let slot = (hashes + first as usize * 32) as u64
+            + (directory.as_ptr() as usize - blob.as_ptr() as usize) as u64
+            + offset;
+        file.write_all_at(&Sha256::digest(&bytes), slot)?;
+        Ok(())
+    }
+
+    fn make(bundle: &Path, shortcut: &Shortcut, program: &Path, copy: &Path) -> anyhow::Result<()> {
         let text = |text: &str| text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
         let plist = format!(
             r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleExecutable</key><string>open</string>
+  <key>CFBundleExecutable</key><string>one</string>
   <key>CFBundleIdentifier</key><string>{id}</string>
   <key>CFBundleName</key><string>{name}</string>
   <key>CFBundleDisplayName</key><string>{name}</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>LSUIElement</key><true/>
+  <key>CFBundleVersion</key><string>{build}</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>OneAppEntrypoint</key><string>{entrypoint}</string>
+  <key>OneAppProgram</key><string>{program}</string>
 </dict>
 </plist>
 "#,
             id = text(&super::app_id(&shortcut.entrypoint, None)),
             name = text(&super::titled(&shortcut.name)),
+            build = text(::client::build()),
+            entrypoint = text(&shortcut.entrypoint),
+            program = text(&program.to_string_lossy()),
         );
-        let quoted = |text: &str| format!("'{}'", text.replace('\'', r"'\''"));
-        let script = format!("#!/bin/sh\nONE_APP={} exec {}\n", quoted(&shortcut.entrypoint), quoted(&program.to_string_lossy()));
         let icon = icns(&shortcut.icon)?;
         let made = std::fs::read_to_string(bundle.join("Contents/Info.plist")).is_ok_and(|was| was == plist)
-            && std::fs::read_to_string(bundle.join("Contents/MacOS/open")).is_ok_and(|was| was == script)
-            && std::fs::read(bundle.join("Contents/Resources/AppIcon.icns")).is_ok_and(|was| was == icon);
+            && std::fs::read(bundle.join("Contents/Resources/AppIcon.icns")).is_ok_and(|was| was == icon)
+            && bundle.join("Contents/MacOS/one").exists();
         if made {
             return Ok(());
         }
@@ -502,14 +590,14 @@ mod device {
         let _ = std::fs::remove_dir_all(&making);
         std::fs::create_dir_all(making.join("Contents/MacOS"))?;
         std::fs::create_dir_all(making.join("Contents/Resources"))?;
-        let launcher = making.join("Contents/MacOS/open");
-        std::fs::write(&launcher, script)?;
-        std::fs::set_permissions(&launcher, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
+        // APFS clone shares blocks with `copy` except the two pages `own_uuid` patches; bundles rebuild when `CFBundleVersion` changes.
+        let program = making.join("Contents/MacOS/one");
+        std::fs::copy(copy, &program)?;
+        own_uuid(&program, &super::app_id(&shortcut.entrypoint, None))?;
         std::fs::write(making.join("Contents/Resources/AppIcon.icns"), icon)?;
         std::fs::write(making.join("Contents/Info.plist"), plist)?;
         let _ = std::fs::remove_dir_all(bundle);
         std::fs::rename(&making, bundle)?;
-        // LaunchServices reads a bundle's LSEnvironment as it registers it, so it's told of the new one at once.
         register(bundle, "-f");
         Ok(())
     }
@@ -623,6 +711,20 @@ pub fn titled(name: &str) -> String {
     let network = ::client::app_name();
     let network = network.strip_prefix("the ").or_else(|| network.strip_prefix("The ")).unwrap_or(network);
     format!("{network} · {name}")
+}
+
+/// An app's screen's name, as its shortcut has it, once this device has listed them.
+#[cfg(target_os = "macos")]
+fn name(entrypoint: &str) -> Option<String> {
+    let kept = KEPT.lock().expect("no keep panics");
+    kept.iter().flatten().find(|shortcut| shortcut.entrypoint == entrypoint).map(|shortcut| shortcut.name.clone())
+}
+
+/// `entrypoint`'s app bundle on a Mac, where this device has made it (`device::keep`).
+#[cfg(target_os = "macos")]
+pub fn bundle(entrypoint: &str) -> Option<std::path::PathBuf> {
+    let name = name(entrypoint)?;
+    Some(device::bundle(&device::folder().ok()?, &titled(&name))).filter(|bundle| bundle.exists())
 }
 
 /// Where this user's data is (Linux's `~/.local/share`, Windows' roaming AppData), as Tauri said it.

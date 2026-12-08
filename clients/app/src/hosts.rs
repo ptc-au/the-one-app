@@ -48,6 +48,30 @@ struct Host {
     /// Where to send it a message, once it's said hello; until then, the link it opens once it has.
     to: Option<UnboundedSender<Value>>,
     link: Option<String>,
+    /// Its channel's number, where it's an app shim's window, which the One App asks what the inspector asks of it.
+    shim: Option<u64>,
+}
+
+/// What the One App asked app shims (`ask_shim`), by its id, with the channel it was asked on, that isn't answered yet.
+type AskedShims = HashMap<String, (UnboundedSender<Value>, tokio::sync::oneshot::Sender<Result<Value, Value>>)>;
+static ASKED_SHIMS: LazyLock<Mutex<AskedShims>> = LazyLock::new(Default::default);
+
+/// The app shims' windows' channels, each by its number (`Host::shim`).
+#[cfg(target_os = "macos")]
+pub(crate) fn shims() -> Vec<(u64, UnboundedSender<Value>)> {
+    let open = HOSTS.open.lock().expect("no host panics");
+    open.values().filter_map(|host| Some((host.shim?, host.to.clone()?))).collect()
+}
+
+/// Asks an app shim, over its channel `to`, `message`, and waits for its answer, or for it to end.
+#[cfg(target_os = "macos")]
+pub(crate) async fn ask_shim(to: &UnboundedSender<Value>, mut message: Value) -> Result<Value, Value> {
+    let id = format!("shim-{}", HOSTS.next.fetch_add(1, Ordering::Relaxed));
+    let (answer_to, answer) = tokio::sync::oneshot::channel();
+    ASKED_SHIMS.lock().expect("no host panics").insert(id.clone(), (to.clone(), answer_to));
+    message["id"] = json!(id);
+    let _ = to.send(message);
+    answer.await.unwrap_or_else(|_| Err(json!("its app ended")))
 }
 
 /// Where the channel is, named after the client's folder, so a client of each folder has its own: a Unix socket in
@@ -218,7 +242,7 @@ pub async fn open_window_at(
             }
             return Ok(true);
         }
-        open.insert(key.clone(), Host { to: None, link: None });
+        open.insert(key.clone(), Host { to: None, link: None, shim: None });
     }
     let opened = crate::native::open_at(started, &entrypoint, subject.as_deref(), &link, icon).await;
     if opened != Ok(true) {
@@ -257,7 +281,13 @@ fn claim(entrypoint: &str, subject: Option<&str>, link: &str) -> Result<Option<S
         }
         return Ok(None);
     }
-    open.insert(key.clone(), Host { to: None, link: None });
+    // On a Mac an app with a bundle of its own runs in its own process, which says hello for its window (`app_shim`).
+    #[cfg(target_os = "macos")]
+    if crate::app_shim::upstream().is_none() && crate::app_shim::launch(entrypoint, subject) {
+        open.insert(key, Host { to: None, link: Some(link.to_owned()), shim: None });
+        return Ok(None);
+    }
+    open.insert(key.clone(), Host { to: None, link: None, shim: None });
     Ok(Some(key))
 }
 
@@ -265,7 +295,11 @@ fn claim(entrypoint: &str, subject: Option<&str>, link: &str) -> Result<Option<S
 /// says why it couldn't.
 #[cfg(not(mobile))]
 fn draw(key: String, entrypoint: String, subject: Option<String>, link: String) -> impl std::future::Future<Output = ()> + Send + 'static {
+    #[cfg(target_os = "macos")]
+    let alive = crate::app_shim::KeepAlive::new();
     async move {
+        #[cfg(target_os = "macos")]
+        let _alive = alive;
         let started = std::time::Instant::now();
         let why = match crate::native::open(&entrypoint, subject.as_deref(), &link, None).await {
             Ok(true) => return,
@@ -279,6 +313,22 @@ fn draw(key: String, entrypoint: String, subject: Option<String>, link: String) 
         HOSTS.open.lock().expect("no host panics").remove(&key);
         crate::native::unopened(entrypoint, subject, link, why, false);
     }
+}
+
+/// An app's bundle started to open its window ended (`app_shim::launch`): where it didn't say hello, its window is
+/// forgotten, and where it didn't start, it opens here, so it opens all the same.
+#[cfg(target_os = "macos")]
+pub(crate) fn unlaunched(entrypoint: &str, subject: Option<String>, started: bool) {
+    let key = format!("{}|{entrypoint}", subject.as_deref().unwrap_or_default());
+    let mut open = HOSTS.open.lock().expect("no host panics");
+    let Some(host) = open.get_mut(&key).filter(|host| host.to.is_none()) else { return };
+    let link = host.link.take().unwrap_or_else(|| entrypoint.to_owned());
+    if started {
+        open.remove(&key);
+        return;
+    }
+    drop(open);
+    crate::spawn(draw(key, entrypoint.to_owned(), subject, link));
 }
 
 /// Talks with one app's window until it ends, or with a second start of the app (`again`).
@@ -321,6 +371,7 @@ pub(crate) async fn talk(stream: impl AsyncRead + AsyncWrite + Send + 'static) {
             let entrypoint = hello["entrypoint"].as_str().unwrap_or_default();
             let subject = hello["subject"].as_str();
             let at = format!("{}|{entrypoint}", subject.unwrap_or_default());
+            let shim = (hello["appShim"] == true).then_some(number);
             let mut open = HOSTS.open.lock().expect("no host panics");
             match open.get_mut(&at) {
                 // Its window is open already, as when its app was opened from the system while it was: that one comes
@@ -333,16 +384,24 @@ pub(crate) async fn talk(stream: impl AsyncRead + AsyncWrite + Send + 'static) {
                 Some(host) => {
                     let link = host.link.take();
                     host.to = Some(to.clone());
+                    host.shim = shim;
                     if let Some(link) = link {
                         let _ = to.send(json!({"event": "open", "payload": link}));
                     }
                 }
-                None => drop(open.insert(at.clone(), Host { to: Some(to.clone()), link: None })),
+                None => drop(open.insert(at.clone(), Host { to: Some(to.clone()), link: None, shim })),
             }
             key = Some(at);
             continue;
         }
         let Some(id) = message.get("id").cloned() else { continue };
+        // An app shim's answer to what it was asked (`ask_shim`).
+        if message.get("result").is_some() || message.get("error").is_some() {
+            if let Some((_, answer)) = id.as_str().and_then(|id| ASKED_SHIMS.lock().expect("no host panics").remove(id)) {
+                let _ = answer.send(message.get("error").cloned().map_or_else(|| Ok(message["result"].clone()), Err));
+            }
+            continue;
+        }
         let (to, label) = (to.clone(), label.clone());
         crate::spawn(async move {
             let answer = match message.get("file").and_then(Value::as_str) {
@@ -356,6 +415,8 @@ pub(crate) async fn talk(stream: impl AsyncRead + AsyncWrite + Send + 'static) {
         });
     }
     HOSTS.frames.lock().expect("no host panics").remove(&label);
+    // What it was asked and won't answer is answered so.
+    ASKED_SHIMS.lock().expect("no host panics").retain(|_, (asked, _)| !asked.same_channel(&to));
     // It's forgotten, unless another window has taken its place.
     if let Some(key) = key {
         let mut open = HOSTS.open.lock().expect("no host panics");
@@ -375,12 +436,24 @@ include!(concat!(env!("OUT_DIR"), "/ui.rs"));
 
 /// One file of an app's, for an app's window, as the launcher's page loads one (`Views::file`).
 pub(crate) async fn file(address: &str) -> Result<Value, String> {
+    // An app shim asks the One App, which keeps the network's UI library.
+    #[cfg(target_os = "macos")]
+    if let Some(upstream) = crate::app_shim::upstream() {
+        return upstream.ask(json!({"file": address})).await.map_err(|error| error.as_str().map_or_else(|| error.to_string(), str::to_owned));
+    }
     let (kind, bytes) = file_raw(address).await?;
     Ok(json!({"kind": kind, "body": BASE64.encode(&bytes)}))
 }
 
 /// Returns `(mime_type, bytes)` for an in-process app or client file without base64 or IPC round-trips.
 pub(crate) async fn file_raw(address: &str) -> Result<(String, Vec<u8>), String> {
+    #[cfg(target_os = "macos")]
+    if let Some(upstream) = crate::app_shim::upstream() {
+        let res = upstream.ask(json!({"file": address})).await.map_err(|error| error.as_str().map_or_else(|| error.to_string(), str::to_owned))?;
+        let kind = res["kind"].as_str().unwrap_or_default().to_owned();
+        let bytes = BASE64.decode(res["body"].as_str().unwrap_or_default().as_bytes()).map_err(|error| error.to_string())?;
+        return Ok((kind, bytes));
+    }
     if let Some(path) = address.strip_prefix(crate::native::CLIENT) {
         let kind = if path.ends_with(".json") { "application/json" } else { "text/javascript" }.to_owned();
         let page = crate::native::PAGES.iter().find(|(page, _)| *page == path).map(|(_, file)| file.to_vec());
@@ -430,6 +503,11 @@ async fn open_file(address: &str) -> Result<(), String> {
 /// (`Views::resource`), or for the client's own pages, the client's, with the network's page it keeps, which is
 /// another as a phone's window reloads on a newer one (`page::load`).
 pub(crate) async fn resource(address: &str) -> Result<String, String> {
+    #[cfg(target_os = "macos")]
+    if let Some(upstream) = crate::app_shim::upstream() {
+        let resource = upstream.command("resource", json!({"address": address})).await;
+        return resource.map(|resource| resource.as_str().unwrap_or_default().to_owned()).map_err(|error| error.to_string());
+    }
     if address.starts_with(crate::native::CLIENT) {
         return Ok(address.to_owned());
     }
@@ -493,6 +571,12 @@ async fn change(args: &Value) -> Result<Value, String> {
 
 /// What the launcher's page (`main`) or an app's window (`label`) asks, by the page's commands (`invoke`).
 pub(crate) async fn command(label: &str, command: &str, args: Value) -> Result<Value, Value> {
+    // App shims hold no client of their own; forward commands to the main app
+    // except `recovery`, which opens a sheet on the shim's own window.
+    #[cfg(target_os = "macos")]
+    if let Some(upstream) = crate::app_shim::upstream().filter(|_| command != "recovery") {
+        return upstream.command(command, args).await;
+    }
     match command {
         // What a page asks the network, answered with the JSON-RPC error its server, or the client, said
         // (`commands::request`), where every other command's error is a message.
@@ -569,6 +653,13 @@ async fn answered(label: &str, command: &str, args: Value) -> Result<Value, Stri
         "opened" => opened(text("view").unwrap_or_default(), args["ms"].as_u64().unwrap_or_default() as u32).map(done),
         "report" => Ok(done(report(args["record"].clone()))),
         "waited" => Ok(done(waited(text("view").unwrap_or_default(), text("place").unwrap_or_default(), args["ms"].as_u64().unwrap_or_default()))),
+        // Commands forwarded from macOS app shims that only the main app handles.
+        "resource" => resource(&text("address").unwrap_or_default()).await.map(Value::from),
+        "relist" => relist(text("subject")).await.map(done),
+        "deployed" => Ok(done(deployed(&text("app").unwrap_or_default()))),
+        "snapshot_file" => Ok(json!(crate::native::snapshot_file(&text("entrypoint").unwrap_or_default(), text("subject").as_deref()))),
+        #[cfg(not(mobile))]
+        "menu_bar_extra" => Ok(done(computer::menu_bar(&text("app").unwrap_or_default(), args["change"].clone()))),
         // A phone's status bar and haptics, and the web view's own back and forward, which the launcher has none of.
         "status_bar" | "navigation_gestures" => Ok(Value::Null),
         command if command.starts_with("plugin:") => Ok(Value::Null),
