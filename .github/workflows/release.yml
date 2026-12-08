@@ -645,6 +645,7 @@ jobs:
           DEVELOPER_ID_P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
           ASC_API_KEY_P8: ${{ secrets.ASC_API_KEY_P8 }}
           ONE_DEVICE_KEY: ${{ secrets.ONE_DEVICE_KEY }}
+          BUILD_SIGNING_KEY: ${{ secrets.BUILD_SIGNING_KEY }}
         run: |
           set -euo pipefail
           work=$(umask 077 && mktemp -d)
@@ -722,6 +723,7 @@ jobs:
           sha=$(shasum -a 256 "$work/$name.dmg" | cut -d' ' -f1)
           args=$(jq -nc --arg name "$name.dmg" --arg build "$build" --arg sha "$sha" '{platform: "mac", name: $name, build: $build, sha256: $sha}')
           bun tooling/release-lib.ts mcp "$ADDRESS" software-update_publish_installer "$args" --upload "file=$work/$name.dmg" >/dev/null
+          bun tooling/release-lib.ts publish-feed --address "$ADDRESS" --name "$(jq -r '.productName // empty' _network/app/tauri.conf.json)" --only mac
           echo "mac: published $name.dmg, $build"
 
   package-windows:
@@ -764,6 +766,7 @@ jobs:
           ADDRESS: ${{ matrix.address }}
           JSIGN_JAR: ${{ runner.temp }}/jsign.jar
           ONE_DEVICE_KEY: ${{ secrets.ONE_DEVICE_KEY }}
+          BUILD_SIGNING_KEY: ${{ secrets.BUILD_SIGNING_KEY }}
           ARTIFACT_SIGNING_ACCOUNT: ${{ secrets.ARTIFACT_SIGNING_ACCOUNT }}
           ARTIFACT_SIGNING_ENDPOINT: ${{ secrets.ARTIFACT_SIGNING_ENDPOINT }}
           ARTIFACT_SIGNING_PROFILE: ${{ secrets.ARTIFACT_SIGNING_PROFILE }}
@@ -831,6 +834,7 @@ jobs:
           prog_sha=$(sha256sum "$program" | cut -d' ' -f1)
           prog_args=$(jq -nc --arg name "$cmd.exe" --arg build "$build" --arg sha "$prog_sha" '{platform: "windows-program", name: $name, build: $build, sha256: $sha}')
           bun tooling/release-lib.ts mcp "$ADDRESS" software-update_publish_installer "$prog_args" --upload "file=$program" >/dev/null
+          bun tooling/release-lib.ts publish-feed --address "$ADDRESS" --name "$(jq -r '.productName // empty' _network/app/tauri.conf.json)" --only windows-program
 
           setup_args=$(jq -nc --arg name "$name Setup.exe" --arg build "$build" '{platform: "windows", name: $name, build: $build}')
           bun tooling/release-lib.ts mcp "$ADDRESS" software-update_publish_installer "$setup_args" --upload "file=$setup" >/dev/null

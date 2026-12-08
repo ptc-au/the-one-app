@@ -342,6 +342,9 @@ async function cmdPublishFeed(args: string[]) {
   const address = flag(args, "--address");
   // The network's `productName`, which each entry carries so an app that updates in place takes a name its network changed.
   const productName = flag(args, "--name");
+  // An installer's platform (`mac`, `windows-program`): publishes only its entry, which its job does as soon as its file is
+  // up, as the file is served by its name and the entry before it says the file before's SHA-256.
+  const only = flag(args, "--only");
   const deviceKey = process.env.ONE_DEVICE_KEY;
   const buildKey = process.env.BUILD_SIGNING_KEY;
   if (!address) throw new Error("Usage: release-lib.ts publish-feed --address <https://...> [--name <productName>]");
@@ -426,8 +429,9 @@ async function cmdPublishFeed(args: string[]) {
     console.log(`update: ${feedTarget} is ${one.build}`);
   };
 
-  await publishInstalled("mac", "darwin-aarch64", "one/macos-aarch64");
-  await publishInstalled("windows-program", "windows-x86_64", "one/windows-x86_64");
+  if (!only || only === "mac") await publishInstalled("mac", "darwin-aarch64", "one/macos-aarch64");
+  if (!only || only === "windows-program") await publishInstalled("windows-program", "windows-x86_64", "one/windows-x86_64");
+  if (only) return;
   await publishReleased("macos-aarch64", "darwin-aarch64-program");
   await publishReleased("windows-x86_64", "windows-x86_64-program");
   await publishReleased("linux-x86_64", "linux-x86_64-program");
