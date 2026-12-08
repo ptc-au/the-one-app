@@ -5343,5 +5343,138 @@
         "hold": 600
       }
     ]
+  },
+  "Home, an app opened from its icon": {
+    "like": "Home, two pages",
+    "touch": true,
+    "opens": {
+      "notes": "git-repos"
+    },
+    "motions": {
+      "Open Notes": {
+        "from": {
+          "role": "button",
+          "name": "Notes",
+          "nth": 0
+        },
+        "gesture": {
+          "moves": [
+            {
+              "ms": 90
+            }
+          ]
+        },
+        "follow": {
+          "role": "button",
+          "name": "Notes",
+          "nth": 0
+        }
+      },
+      "Open Notes with less motion": {
+        "from": {
+          "role": "button",
+          "name": "Notes",
+          "nth": 0
+        },
+        "gesture": {
+          "moves": [
+            {
+              "ms": 90
+            }
+          ]
+        },
+        "follow": {
+          "role": "button",
+          "name": "Notes",
+          "nth": 0
+        },
+        "reducedMotion": true
+      },
+      "Pulled home by the rail": {
+        "before": [
+          {
+            "role": "button",
+            "name": "Notes",
+            "nth": 0
+          },
+          {
+            "wait": 1000
+          }
+        ],
+        "from": {
+          "x": 389,
+          "y": 420
+        },
+        "gesture": {
+          "swipe": [
+            -220,
+            0
+          ],
+          "speed": 800
+        },
+        "follow": {
+          "role": "heading",
+          "name": "Git Repos"
+        }
+      },
+      "Flicked home by the rail": {
+        "before": [
+          {
+            "role": "button",
+            "name": "Notes",
+            "nth": 0
+          },
+          {
+            "wait": 1000
+          }
+        ],
+        "from": {
+          "x": 389,
+          "y": 420
+        },
+        "gesture": {
+          "fling": [
+            -120,
+            0
+          ]
+        },
+        "follow": {
+          "role": "heading",
+          "name": "Git Repos"
+        }
+      },
+      "Pulled in a little and let go": {
+        "before": [
+          {
+            "role": "button",
+            "name": "Notes",
+            "nth": 0
+          },
+          {
+            "wait": 1000
+          }
+        ],
+        "from": {
+          "x": 389,
+          "y": 420
+        },
+        "gesture": {
+          "moves": [
+            {
+              "dx": -50,
+              "ms": 300
+            },
+            {
+              "ms": 150
+            }
+          ],
+          "lift": true
+        },
+        "follow": {
+          "role": "heading",
+          "name": "Git Repos"
+        }
+      }
+    }
   }
 }

@@ -129,7 +129,7 @@ pub(crate) fn replay(windows: &mut Windows, id: renderer::platform::WindowId, re
         }
         windows.run((read - elapsed()).max(0.0));
         // How many frames it drew for this refresh, which shows one of them.
-        let frames_drawn = windows.frames(id) - drawn;
+        let frames_drawn = windows.frames(id).saturating_sub(drawn);
         let drew = frames_drawn > 0;
         drawn = windows.frames(id);
         // Drawn, and presented: one drawn the same as the frame on the screen presented none, and cost no GPU.
@@ -218,7 +218,8 @@ pub(crate) fn replay(windows: &mut Windows, id: renderer::platform::WindowId, re
         if phone {
             frame["windows"] = stacked.clone();
         }
-        if snaps && let Some((w, h, rgba)) = if phone { windows.screen() } else { windows.presented(id) } {
+        // A window that closed as it played (an app pulled home) leaves the screen it was over, which is what shows now.
+        if snaps && let Some((w, h, rgba)) = if phone { windows.screen() } else { windows.presented(id).or_else(|| windows.screen()) } {
             for (name, value) in renderer::inspect::png(w, h, rgba)?.as_object().into_iter().flatten() {
                 frame[name] = value.clone();
             }

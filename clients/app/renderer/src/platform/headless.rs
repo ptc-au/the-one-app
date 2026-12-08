@@ -486,7 +486,7 @@ impl Windows {
         if self.wait() {
             self.turn();
         }
-        let busy = self.display.frame_ms() * (frames(self) - drawn) as f64;
+        let busy = self.display.frame_ms() * frames(self).saturating_sub(drawn) as f64;
         if busy > 0.0 {
             self.display.busy_until(fake::time() + busy);
         }
