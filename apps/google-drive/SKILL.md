@@ -17,5 +17,8 @@ Google Drive is the person's Drive, through Drive's own API (v3) by its own name
 - `files_create` makes a folder, `files_upload` uploads a file (`upload`, the name the `upload` tool gave it,
   or `data` in base64 for a small one), and `files_update` renames, moves (addParents, removeParents) or trashes
   one. `generate_ids` gives ids to make files with, so a retry never makes two.
-- A Google Doc, Sheet or Slides presentation's contents are read with `google-docs`, `google-sheets` and `google-slides`.
+- `files_download` gives a file's contents as a file, so a PDF, image, .docx or .xlsx can be read
+  (`one google-drive files_download --fileId ... > contract.pdf`). A Google Doc, Sheet or Slides presentation is
+  exported as `mimeType` (PDF if left out; `text/csv`, `text/plain`, .docx and .xlsx are others).
+- A Google Doc, Sheet or Slides presentation's text can also be read with `google-docs`, `google-sheets` and `google-slides`.
 - With several accounts, each tool takes `account`. `google-account_accounts` lists them.

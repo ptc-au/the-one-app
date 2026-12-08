@@ -78,7 +78,7 @@ function decodeBase64(data: string): Uint8Array<ArrayBuffer> {
 }
 
 export const files_get = query({
-  description: `One file's or folder's metadata, as Drive's files.get gives it: ${ONE_FILE} if fields is left out (webViewLink opens it, size is in bytes, times are ISO 8601). Google Docs and Sheets read their contents; other files' contents aren't read here.`,
+  description: `One file's or folder's metadata, as Drive's files.get gives it: ${ONE_FILE} if fields is left out (webViewLink opens it, size is in bytes, times are ISO 8601). files_download gives a file's contents.`,
   args: { type: "object", properties: { account, fileId, fields: fieldsArg(ONE_FILE) }, required: ["fileId"] },
   returns: fileSchema,
   handler(args, env: Env<"FETCH">) {
@@ -87,6 +87,46 @@ export const files_get = query({
       missing: noFile(args.fileId),
       hint: FIELDS_HINT,
     });
+  },
+});
+
+const NATIVE = "application/vnd.google-apps.";
+const EXPORT_DEFAULT = "application/pdf";
+
+export const files_download = query({
+  description: `One file's contents, as a file: an agent sees it, and the command writes it out (one google-drive files_download --fileId ... > contract.pdf). A PDF, image, .docx or .xlsx comes as it is stored (files.get with alt=media). A Google Doc, Sheet or Slides presentation is exported (files.export) as mimeType: ${EXPORT_DEFAULT} if left out. Docs export as application/pdf, text/plain, text/html, text/markdown, application/rtf, application/vnd.oasis.opendocument.text, application/vnd.openxmlformats-officedocument.wordprocessingml.document or application/epub+zip; Sheets as application/pdf, text/csv (the first sheet), text/tab-separated-values, application/vnd.openxmlformats-officedocument.spreadsheetml.sheet or application/vnd.oasis.opendocument.spreadsheet; Slides as application/pdf, application/vnd.openxmlformats-officedocument.presentationml.presentation, application/vnd.oasis.opendocument.presentation or text/plain; Drawings as application/pdf, image/png, image/jpeg or image/svg+xml. Drive's own limit applies: 10 MB for an export.`,
+  args: {
+    type: "object",
+    properties: {
+      account,
+      fileId,
+      mimeType: { type: "string", description: `What to export a Google Doc, Sheet or Slides file as, like application/pdf (the default) or text/csv. Not for a file stored as it is` },
+    },
+    required: ["fileId"],
+  },
+  returns: {
+    type: "object",
+    description: "The file: an agent sees it, and the command writes it out",
+    properties: { mimeType: { type: "string" } },
+    required: ["mimeType"],
+  },
+  async handler(args, env: Env<"FETCH">) {
+    const id = segment(args.fileId);
+    const { mimeType: stored } = await drive<{ mimeType: string }>(env, args.account, "GET", `files/${id}`, {
+      query: { fields: "mimeType", supportsAllDrives: true },
+      missing: noFile(args.fileId),
+    });
+    const exported = stored.startsWith(NATIVE) && stored !== `${NATIVE}folder`;
+    if (!exported && args.mimeType) {
+      throw new RefusedError(`mimeType is for a Google Doc, Sheet or Slides file; this one is stored as ${stored}, and comes as it is.`);
+    }
+    const type = exported ? (args.mimeType ?? EXPORT_DEFAULT) : stored;
+    const response = await googleFetch(env, "Google Drive", args.account, "GET", API + (exported ? `files/${id}/export` : `files/${id}`), {
+      query: exported ? { mimeType: type } : { alt: "media", supportsAllDrives: true },
+      missing: noFile(args.fileId),
+      hint: exported ? `mimeType is a format Drive exports it as, like ${EXPORT_DEFAULT}` : undefined,
+    });
+    return new Response(response.body, { headers: { "content-type": type } });
   },
 });
 
