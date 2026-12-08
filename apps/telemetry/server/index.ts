@@ -45,6 +45,9 @@ export const app = defineApp({
     "alter table alert_rules add column last_evaluated_at integer",
     "alter table alert_settings add column last_telemetry_at integer",
     "alter table alert_settings add column last_arriving_check_at integer",
+    "alter table alert_settings add column stopped_at integer",
+    "alter table alert_settings add column stopped_minutes integer",
+    "alter table alert_settings add column stopped_rules text",
   ],
   // Alerts, as Prometheus's alerting rules fire and resolve them, each once per incident.
   events: [
@@ -153,7 +156,7 @@ export const setAlertRule = mutation({
     type: "object",
     required: ["name", "sql", "description"],
     properties: {
-      name: { type: "string", description: "What it finds, in a few words: server crash loop" },
+      name: { type: "string", description: "What it finds, in a few words: errors above normal" },
       sql: { type: "string" },
       for: { type: "integer", minimum: 0, description: "Seconds a row shows before it's a candidate" },
       keep_firing_for: { type: "integer", minimum: 0, description: "Seconds a row is gone before its alert is over" },

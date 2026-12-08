@@ -75,6 +75,10 @@ const ARRIVING: RuleRow = {
 // The other rule no query can be: rules that haven't run for three of their intervals. Evaluation has two starts, the
 // Durable Object's alarm and the edge's 5-minute cron through this app's schedule, so one that works says so for the
 // other that stopped (7 and 8 Dec: the alarm stopped twice, for hours, and nothing said so).
+//
+// The gap is kept (`recordStopped`) rather than read from the rules: the evaluation that ends it is the one that would
+// take its row away, and a candidate whose row goes is dropped, not judged (`alerts.ts`). Kept once, it outlives the
+// release that ended the gap (a deploy is the usual way they end) and is judged after that release has settled.
 const STALLED: RuleRow = {
   name: "alert rules stopped",
   sql: null,
@@ -82,8 +86,12 @@ const STALLED: RuleRow = {
   keep_firing_for: 1200,
   interval: ARRIVING_INTERVAL,
   description:
-    "Alert rules haven't been evaluated for three times their interval, so nothing was watching for that long (value: minutes since the longest-waiting rule last ran; detail: which rules). It fires when evaluation starts again.",
+    "Alert rules haven't been evaluated for three times their interval, so nothing was watching for that long (value: minutes since the longest-waiting rule last ran; detail: which rules). It fires when evaluation starts again, and stays for 30 minutes after the gap, long enough to be judged once the release that ended it has settled.",
 };
+
+/** How long after a gap in evaluation ended `alert rules stopped` keeps saying so, in seconds: past `PATIENCE` (900). */
+const STOPPED_KEPT = 1800;
+
 
 const BUILT_IN = [ARRIVING, STALLED];
 
@@ -326,12 +334,46 @@ async function rows(sql: Sql, statement: string): Promise<{ ok: Row[] } | { erro
 const arrivingRows = ([minutes, why]: readonly [number, string]): Row[] =>
   minutes >= BEHIND ? [{ labels: { app: "telemetry" }, value: minutes, detail: why }] : [];
 
-// `alert rules stopped`'s rows: the rules that last ran over three intervals ago. A rule not yet run, as a new one is, isn't one.
-function stalledRows(rules: readonly RuleRow[], at: number): Row[] {
+/** A gap in evaluation: when it was last seen (seconds since 1970), how long it had lasted, and the rules it left late. */
+interface Gap {
+  at: number;
+  minutes: number;
+  rules: string;
+}
+
+// `alert rules stopped`'s rows: the gap kept in the last `STOPPED_KEPT` seconds.
+const stoppedRows = (gap: Gap | null, at: number): Row[] =>
+  gap && at - gap.at <= STOPPED_KEPT ? [{ labels: { app: "telemetry" }, value: gap.minutes, detail: gap.rules }] : [];
+
+const stoppedGap = (db: ActorStorage): Gap | null => {
+  const row = all(db, "select stopped_at, stopped_minutes, stopped_rules from alert_settings where id = 1")[0];
+  if (row?.stopped_at == null) return null;
+  return {
+    at: row.stopped_at as number,
+    minutes: (row.stopped_minutes as number | null) ?? 0,
+    rules: (row.stopped_rules as string | null) ?? "",
+  };
+};
+
+// The rules that last ran over three intervals ago, as a gap, or null where none: a rule not yet run, as a new one is, isn't one.
+function stopped(rules: readonly RuleRow[], at: number): Omit<Gap, "at"> | null {
   const late = rules.filter((rule) => rule.last_evaluated_at != null && at - rule.last_evaluated_at > 3 * rule.interval);
-  if (!late.length) return [];
-  const minutes = Math.floor(Math.max(...late.map((rule) => at - rule.last_evaluated_at!)) / 60);
-  return [{ labels: { app: "telemetry" }, value: minutes, detail: late.map((rule) => rule.name).join(", ") }];
+  if (!late.length) return null;
+  return {
+    minutes: Math.floor(Math.max(...late.map((rule) => at - rule.last_evaluated_at!)) / 60),
+    rules: late.map((rule) => rule.name).join(", "),
+  };
+}
+
+function recordStopped(db: ActorStorage, at: number, gap: Omit<Gap, "at">) {
+  all(
+    db,
+    `insert into alert_settings (id, stopped_at, stopped_minutes, stopped_rules) values (1, ?, ?, ?)
+     on conflict(id) do update set stopped_at = excluded.stopped_at, stopped_minutes = excluded.stopped_minutes, stopped_rules = excluded.stopped_rules`,
+    at,
+    gap.minutes,
+    gap.rules,
+  );
 }
 
 // When the network took a build in the last 30 minutes: none where the query fails, as nothing is known of releases
@@ -387,6 +429,9 @@ export async function evaluate(
     (r) => r.rule as string,
   );
   const allRules = sql ? all(db, "select * from alert_rules").map(shown) : [];
+  // Kept before this evaluation runs a rule, so the gap that ends below is still judged after the release that ended it.
+  const gap = sql ? stopped(allRules, at) : null;
+  if (gap) recordStopped(db, at, gap);
   const rules = allRules.filter((rule) => {
     if (force) return true;
     const alerts = (instances[rule.name] ?? []).map((r) => JSON.parse(r.alert as string) as Alert);
@@ -395,7 +440,7 @@ export async function evaluate(
   const built: [RuleRow, () => Promise<{ ok: Row[] } | { error: string }>][] = [
     ...rules.map((rule): [RuleRow, () => Promise<{ ok: Row[] } | { error: string }>] => [rule, () => rows(sql!, rule.sql!)]),
     ...(arriving ? [[ARRIVING, async () => ({ ok: arrivingRows(arriving) })] as [RuleRow, () => Promise<{ ok: Row[] }>]] : []),
-    ...(arriving && sql ? [[STALLED, async () => ({ ok: stalledRows(allRules, at) })] as [RuleRow, () => Promise<{ ok: Row[] }>]] : []),
+    ...(sql ? [[STALLED, async () => ({ ok: stoppedRows(stoppedGap(db), at) })] as [RuleRow, () => Promise<{ ok: Row[] }>]] : []),
   ];
   if (!built.length) return { rules: 0, judged: 0 };
 
