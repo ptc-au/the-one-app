@@ -163,6 +163,13 @@ async function read(env: Run, name: string) {
   return { art, state, refs, repo: env.GIT.get(state.artifact) };
 }
 
+/** The repo of a name, for a tool that asks nothing of its refs: reading them is a round trip to git. */
+async function bare(env: Run, name: string) {
+  const art = await reach(env, name);
+  const { state } = await Artifacts.requireState(art);
+  return { state, repo: env.GIT.get(state.artifact) };
+}
+
 // ---- Tools
 
 const repoAnswer = (more: object) => ({ type: "object", required: ["repo", "clone"], properties: { repo: repoArg, clone: cloneArg, ...more } }) as const;
@@ -633,8 +640,12 @@ export const commit = query({
     },
   },
   async handler(args, env: Run) {
-    const { refs, repo } = await read(env, await named(env, args.repo));
-    const { commit } = await Artifacts.resolveCommit(repo, refs, args.sha);
+    const name = await named(env, args.repo);
+    // A commit's own sha is read without the repo's refs, which nothing here else needs.
+    const full = /^[0-9a-f]{40}$/i.test(args.sha);
+    const { refs, repo } = full ? { refs: null, repo: (await bare(env, name)).repo } : await read(env, name);
+    const commit = full ? await repo.readCommit(args.sha.toLowerCase()) : (await Artifacts.resolveCommit(repo, refs!, args.sha)).commit;
+    if (!commit) throw new RefusedError(`${args.sha} isn't in this repo`);
     const files = await Artifacts.commitFiles(repo, commit);
     return {
       sha: commit.hash,
@@ -681,9 +692,7 @@ export const patches = query({
     },
   },
   async handler(args, env: Run) {
-    // The blobs are all a patch needs, so this skips the refs a page's other tools read.
-    const { state } = await Artifacts.requireState(await reach(env, await named(env, args.repo)));
-    const repo = env.GIT.get(state.artifact);
+    const { repo } = await bare(env, await named(env, args.repo));
     const read = await Promise.all(
       args.files.map(async (file) => {
         const patch = await Artifacts.patchOf(repo, { path: file.path, oldHash: file.before, newHash: file.after, oldMode: null, newMode: null });

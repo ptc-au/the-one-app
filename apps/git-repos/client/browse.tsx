@@ -784,9 +784,10 @@ function CommitScreen(props: { repo: string; commit: Commit }) {
   )
 }
 
-/// How many files' patches a commit's page asks for at once: enough that the first lines come at once, few enough that
-/// each answer is quick.
-const PATCHES = 8
+/// How many files' patches a commit's page asks for at once: the first enough to fill a screen, then more at a time so
+/// the diff grows in few round trips.
+const FIRST_PATCHES = 16
+const MORE_PATCHES = 64
 
 /// What a commit says beyond its first line, and what it changed: the files it changed at once, and their diffs a few
 /// files at a time as they come, each line coloured as added or removed.
@@ -808,7 +809,7 @@ function Changes(props: { repo: string; sha: string }) {
 }
 
 /// The files a commit changed, as `commit` lists them, each with what its patch added and removed once it has come, and
-/// their patches under it: asked for a few files at a time, in the commit's order, so the page fills in as they arrive.
+/// their patches under it: in the commit's order, a first few at once and then more, so the page fills in as they come.
 function Touched(props: { repo: string; files: readonly Changed[] }) {
   const [patches, setPatches] = createSignal<readonly Patch[]>([])
   createEffect(
@@ -817,15 +818,19 @@ function Touched(props: { repo: string; files: readonly Changed[] }) {
       let live = true
       setPatches([])
       void (async () => {
-        for (let from = 0; from < files.length; from += PATCHES) {
+        let from = 0
+        let size = FIRST_PATCHES
+        while (from < files.length) {
           try {
-            const { patches: page } = await fetchPatches({ repo: props.repo, files: files.slice(from, from + PATCHES) })
+            const { patches: page } = await fetchPatches({ repo: props.repo, files: files.slice(from, from + size) })
             if (!live) return
             setPatches((now) => [...now, ...page])
           } catch (error) {
             if (live) toast(error as Error)
             return
           }
+          from += size
+          size = MORE_PATCHES
         }
       })()
       return () => (live = false)
