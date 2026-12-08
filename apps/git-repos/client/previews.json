@@ -281,6 +281,13 @@
       "sam/notes"
     ]
   },
+  "File": {
+    "like": "Code",
+    "taps": [
+      "sam/notes",
+      "todo.txt"
+    ]
+  },
   "History": {
     "like": "Code",
     "taps": [
@@ -331,12 +338,29 @@
     },
     "wait": 1000
   },
-  "File": {
+  "Commit that changed nothing": {
     "like": "Code",
     "taps": [
       "sam/notes",
-      "todo.txt"
-    ]
+      "History",
+      "Add packing list"
+    ],
+    "answers": {
+      "git-repos_commit": {
+        "sha": "a1b2c3d4e5f6",
+        "parents": [
+          "f6e5d4c3b2a1"
+        ],
+        "email": "sam@example.com",
+        "author": "Sam",
+        "at": 1767218400000,
+        "message": "Add packing list",
+        "files": []
+      },
+      "git-repos_patches": {
+        "patches": []
+      }
+    }
   },
   "New repo": {
     "like": "Code",

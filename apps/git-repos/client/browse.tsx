@@ -853,11 +853,13 @@ function Touched(props: { repo: string; files: readonly Changed[] }) {
           {(file) => <Row heading={<Text style={[look.oneLine, look.path]}>{file().path}</Text>} text={file().status === "changed" ? undefined : file().status} meta={counts(counted().get(file().path))} />}
         </List>
       </View>
-      <View style={look.card}>
-        <Show when={patches().length} fallback={<View style={look.waiting}><Spinner delay /></View>}>
-          <Lines lines={lines()} />
-        </Show>
-      </View>
+      <Show when={props.files.length}>
+        <View style={look.card}>
+          <Show when={patches().length} fallback={<View style={look.waiting}><Spinner delay /></View>}>
+            <Lines lines={lines()} />
+          </Show>
+        </View>
+      </Show>
     </>
   )
 }
