@@ -480,7 +480,7 @@ export function Row(props: RowProps): JSX.Element {
       <View
         role={inListbox ? undefined : "listitem"}
         {...together(hold.gesture, swipe.gesture)}
-        onContextMenu={(event) => menu()?.open(at(event))}
+        onContextMenu={menu() ? (event) => menu()?.open(at(event)) : undefined}
         onPointerEnter={() => setHovered(true)}
         onPointerLeave={() => setHovered(false)}
         style={[look.row, ((!touch() && !grouped()) || style === "inset") && look.flatRow, grouped() && look.groupedRow, !!props.action && look.wraps, props.current && !grouped() && look.current, !!menu() && look.held]}
