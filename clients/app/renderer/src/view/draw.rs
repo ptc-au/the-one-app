@@ -852,7 +852,7 @@ fn message(words: &str, appearance: Appearance, size: Size<Pixels>, scale: f32, 
     let paragraph = text.paragraph(words, &body.style, &[], Some(width), None);
     let top = (window.size.height - paragraph.size().height) / 2.0;
     let muted = colour_token("secondary-label", conditions);
-    let _ = text.paint(&paragraph, point(px(16.0), px(top)), width, 0.5, &|_| muted, scale, 1.0, mask, TransformationMatrix::unit(), atlas, scene);
+    let _ = text.paint(&paragraph, 0..usize::MAX, point(px(16.0), px(top)), width, 0.5, &|_| muted, scale, 1.0, mask, TransformationMatrix::unit(), atlas, scene);
 }
 
 /// Paints a window whose page isn't there yet, `opened` ago, as iOS's launch screen is: the app's background, and once
@@ -896,7 +896,7 @@ pub(crate) fn paint_loading(opened: Duration, quiet: Duration, fades: Duration, 
     let colour = colour_token("label", conditions);
     let colour = Hsla { a: colour.a * opacity, ..colour };
     let left = (size.width.0 - paragraph.size().width) / 2.0;
-    let _ = text.paint(&paragraph, point(px(left), px(top + icon + gap)), paragraph.size().width, 0.0, &|_| colour, scale, 1.0, mask, TransformationMatrix::unit(), atlas, scene);
+    let _ = text.paint(&paragraph, 0..usize::MAX, point(px(left), px(top + icon + gap)), paragraph.size().width, 0.0, &|_| colour, scale, 1.0, mask, TransformationMatrix::unit(), atlas, scene);
     scene.finish();
 }
 

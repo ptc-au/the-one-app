@@ -219,6 +219,18 @@ impl Paragraph {
     pub fn spans(&self, start: usize, end: usize) -> Vec<(usize, f32, f32)> {
         let mut spans: Vec<(usize, f32, f32)> = Vec::new();
         for (at, line) in self.lines.iter().enumerate() {
+            // A line the bytes don't reach has none of them, and one they cover is drawn from its first glyph to its
+            // last: so a long text's every line isn't looked into glyph by glyph each time they're asked for.
+            if line.end <= start || line.start >= end {
+                continue;
+            }
+            if start <= line.start && line.end <= end {
+                if let (Some((_, _, first)), Some((_, _, last))) = (line.glyphs.first(), line.glyphs.last()) {
+                    let (x0, x1) = (first.position.x.0.min(last.position.x.0), (first.position.x.0 + first.advance).max(last.position.x.0 + last.advance));
+                    spans.push((at, x0, x1));
+                }
+                continue;
+            }
             let mut covered: Vec<(f32, f32)> = line
                 .glyphs
                 .iter()
@@ -557,6 +569,7 @@ impl TextSystem {
     pub fn paint(
         &mut self,
         paragraph: &Paragraph,
+        lines: std::ops::Range<usize>,
         origin: Point<Pixels>,
         width: f32,
         align: f32,
@@ -571,7 +584,7 @@ impl TextSystem {
         // Grown, its glyphs are rasterized at the nearest 32nd of the size, each placed where it is: one growing
         // draws as sharp as at rest, and each glyph is kept at a few dozen sizes, not one more each frame it grows.
         let (scale_factor, raster_scale) = (scale_factor * grown, scale_factor * (grown * 32.0).round().max(1.0) / 32.0);
-        for (at, line) in paragraph.lines.iter().enumerate() {
+        for (at, line) in paragraph.lines.iter().enumerate().skip(lines.start).take(lines.len()) {
             // The line's baseline, with half its leading above, as CSS sets a line box.
             let leading = paragraph.line_height - (line.ascent + line.descent);
             let baseline = origin.y.0 + at as f32 * paragraph.line_height + leading / 2.0 + line.ascent;

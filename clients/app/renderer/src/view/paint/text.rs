@@ -128,7 +128,39 @@ impl Painter<'_> {
         // Glyphs grown with their box are rasterized at that size (`TextSystem::paint`), so they stay sharp.
         let origin = point(px(content.origin.x / grown), px(content.origin.y / grown));
         let color = |index: usize| ranges.iter().find(|(start, end, _)| (*start..*end).contains(&index)).map_or(text.color, |(_, _, run)| run.color).opacity(opacity);
-        if let Err(error) = self.text.paint(paragraph, origin, width, text.align, &color, self.scale, grown, scaled_mask, self.turn.scaled(self.scale), self.atlas, self.scene) {
+        // Only the lines that show are drawn (a long text in a scroll view is painted whole but for its tiles that
+        // show): a line, with another each side for ink past its box, as it's drawn if it meets both what it's cut to
+        // and what shows, as the whole text's box is judged.
+        let count = paragraph.lines.len();
+        let line_box = |line: usize| self.turned(Bounds { origin: point(content.origin.x, content.origin.y + (line as f32 - 1.0) * line_height * grown), size: Size { width: width * grown, height: 3.0 * line_height * grown } });
+        let seen = |line: usize| line_box(line).intersects(&mask.bounds) && line_box(line).intersects(&self.shows);
+        let [[across, up], [down, along]] = self.turn.rotation_scale;
+        let (first, last) = if count > 64 && up == 0.0 && down == 0.0 && across > 0.0 && along > 0.0 {
+            // Only moved and grown, each line is below the one before, so the lines that show are found by halving.
+            let (top, bottom) = {
+                let shown = mask.bounds.intersect(&self.shows);
+                (shown.origin.y, shown.origin.y + shown.size.height)
+            };
+            let halve = |before: &dyn Fn(usize) -> bool| {
+                let (mut low, mut high) = (0, count);
+                while low < high {
+                    let middle = (low + high) / 2;
+                    if before(middle) {
+                        low = middle + 1;
+                    } else {
+                        high = middle;
+                    }
+                }
+                low
+            };
+            let first = halve(&|line| line_box(line).origin.y + line_box(line).size.height < top);
+            let last = halve(&|line| line_box(line).origin.y <= bottom);
+            (first, last.max(first))
+        } else {
+            let first = (0..count).find(|line| seen(*line)).unwrap_or(0);
+            (first, (first..count).rev().find(|line| seen(*line)).map_or(first, |line| line + 1))
+        };
+        if let Err(error) = self.text.paint(paragraph, first..last, origin, width, text.align, &color, self.scale, grown, scaled_mask, self.turn.scaled(self.scale), self.atlas, self.scene) {
             log::warn!("text didn't draw: {error:#}");
         }
         for (start, end, run) in &ranges {

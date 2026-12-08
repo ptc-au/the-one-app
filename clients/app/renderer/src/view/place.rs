@@ -474,6 +474,10 @@ impl Placer<'_> {
                 self.out.tab_order.push(span.id);
             }
             for rect in rects {
+                // A stretch cut off wholly by what it's in (a long text's lines scrolled out of sight) is found by nothing.
+                if rect.intersect(&mask.bounds).is_empty() {
+                    continue;
+                }
                 let focus = if tabindex.is_some() { Clicked::Takes } else { Clicked::Passes };
                 let placed = Placed { parent: Some(parent), shown: rect.intersect(&mask.bounds), opacity, pointer, cursor: span.cursor, pressable, input: false, focus, scroll: None, touch_action: None };
                 self.out.placed.push((span.id, placed));
