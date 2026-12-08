@@ -207,6 +207,7 @@ impl Chrome {
             }
         }
         downloads_to(&profile, &folder.join("Downloads")).map_err(io)?;
+        link_native_messaging_hosts(&profile);
         let _ = std::fs::remove_file(profile.join("DevToolsActivePort"));
         let log = folder.join("chrome.log");
         let mut command = Command::new(&chrome);
@@ -564,6 +565,58 @@ fn downloads_to(profile: &Path, downloads: &Path) -> std::io::Result<()> {
         std::fs::read(&file).ok().and_then(|was| serde_json::from_slice(&was).ok()).unwrap_or_else(|| json!({}));
     preferences["download"] = json!({ "default_directory": downloads, "prompt_for_download": false });
     std::fs::write(&file, preferences.to_string())
+}
+
+/// Symlinks user-level native messaging host manifests from Chrome's default user data
+/// directory into `<profile>/NativeMessagingHosts`. Chrome looks there when started with
+/// `--user-data-dir` on macOS and Linux; Windows uses the registry instead.
+#[cfg(unix)]
+fn link_native_messaging_hosts(profile: &Path) {
+    let Some(source) = user_native_messaging_hosts() else { return };
+    let Ok(entries) = std::fs::read_dir(&source) else { return };
+    let dest = profile.join("NativeMessagingHosts");
+    if dest.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()) {
+        let _ = std::fs::remove_file(&dest);
+    }
+    if std::fs::create_dir_all(&dest).is_err() {
+        return;
+    }
+    if let Ok(existing) = std::fs::read_dir(&dest) {
+        for entry in existing.flatten() {
+            let path = entry.path();
+            if path.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()) && !path.exists() {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+    for entry in entries.flatten() {
+        let target = entry.path();
+        if target.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let link = dest.join(entry.file_name());
+        if link.symlink_metadata().is_ok() {
+            let _ = std::fs::remove_file(&link);
+        }
+        let _ = std::os::unix::fs::symlink(&target, &link);
+    }
+}
+
+#[cfg(not(unix))]
+fn link_native_messaging_hosts(_profile: &Path) {}
+
+#[cfg(unix)]
+fn user_native_messaging_hosts() -> Option<PathBuf> {
+    if cfg!(target_os = "macos") {
+        let home = std::env::var_os("HOME")?;
+        Some(Path::new(&home).join("Library/Application Support/Google/Chrome/NativeMessagingHosts"))
+    } else {
+        let config = std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".config")))?;
+        Some(config.join("google-chrome/NativeMessagingHosts"))
+    }
 }
 
 fn session(args: &Value) -> Result<&str, String> {
