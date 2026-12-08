@@ -16,7 +16,7 @@ use crate::select::{ask, nth, point_of};
 /// (`appearance`), the window resized or hidden (`resize`, `hide`), its last frame beside one drawn afresh (`fresh`)
 /// and the same drawn moved by whole device pixels (`moved`), and what its windows hold (`memory`, `Windows::memory`).
 /// Files from the system dragged over what it selects or a point (`files`), or dropped there where `files` are paths.
-pub(crate) const INPUT: [&str; 24] = ["moved", "tap", "hover", "files", "down", "up", "key", "scroll", "drag", "replay", "trace", "clock", "wait_for", "away", "put_away", "summon", "hide", "back", "keyboard", "text_selection", "appearance", "resize", "fresh", "memory"];
+pub(crate) const INPUT: [&str; 25] = ["moved", "tap", "hover", "files", "down", "up", "key", "scroll", "drag", "replay", "trace", "clock", "wait_for", "away", "background", "put_away", "summon", "hide", "back", "keyboard", "text_selection", "appearance", "resize", "fresh", "memory"];
 
 /// How long a click holds the button down, as a person's does.
 pub(crate) const CLICK_MS: f64 = 80.0;
@@ -92,6 +92,13 @@ pub(crate) fn input(windows: &mut Windows, id: renderer::platform::WindowId, req
         // The app goes to the background for `ms` and comes back, as a phone's does (`Windows::away`): `drawn` is how
         // many frames it drew meanwhile, which a phone's GPU refuses.
         "away" => Ok(json!({"drawn": windows.away(request.f64("ms").unwrap_or(1000.0))})),
+        // The app in the background (`on`) or back (`Windows::background`), and left there while the next steps ask what it
+        // holds: a phone's system ends an app that holds much there.
+        "background" => {
+            windows.background(request.bool("on"));
+            windows.run(0.0);
+            Ok(json!({}))
+        }
         // The system's appearance switched to Dark (`dark`) or Light, as a person or their schedule does.
         "appearance" => {
             windows.appearance(if request.bool("dark") { Appearance::Dark } else { Appearance::Light });
