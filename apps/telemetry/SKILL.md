@@ -20,8 +20,13 @@ rule's window cadence — no server or database container is needed.
 `took_ms`, `bytes_scanned`, and `files_scanned`. Queries run in Cloudflare Basin SQL (DataFusion, read-only, UTC
 timestamps):
 
-- **Always bound `timestamp`** (`WHERE timestamp > now() - INTERVAL '...'`) on every table reference and join so Basin
-  SQL prunes to the matching hour partitions instead of scanning all history (Basin SQL bills by bytes scanned).
+- **Always bound `timestamp`** (`WHERE timestamp > now() - INTERVAL '...'`) on every table reference and join, as
+  Basin SQL bills by bytes scanned.
+- **Never bound it with a literal** (`timestamp > TIMESTAMP '2026-12-08 09:30:00'`): the table's `hour(timestamp)`
+  partitions are only right for files Cloudflare's compaction wrote (about every 90 minutes). The pipeline's sink
+  appends files in between with the ingest day in the hour field, so a query that prunes on a literal skips them and
+  reads as if telemetry stopped at the last compaction (8 Dec: it showed 45 minutes of nothing while spans kept
+  arriving). `now() - INTERVAL` isn't pruned, so it sees them.
 
 - Bare table names (`opentelemetry_traces`, `opentelemetry_logs`, `opentelemetry_metrics`) are automatically aliased to
   `telemetry.opentelemetry_*`.
