@@ -671,7 +671,7 @@ export type Expect = { shown?: Tap; gone?: Tap; focused?: Tap; text?: string; st
 /** A press that goes down on what `from` names (as a tap does) and moves as `gesture` says, or input played as a device
  * delivered it (a `trace` file of events, as a check's `trace`), with what's watched move (`follow`, named as a tap is;
  * what scrolls under it is always watched). `steady`: what moves never goes back against its way before its input
- * ends, as a swipe that bounces does. `smooth`: a wheel's or trackpad's `trace`, which `screenshot.js --web` also plays in Chromium on the page's
+ * ends, as a swipe that bounces does. `still`: every drawing of what `apart` names is where the first was, in every frame, as a list is that a screen opens beside. `smooth`: a wheel's or trackpad's `trace`, which `screenshot.js --web` also plays in Chromium on the page's
  * own clock, the events at their times as a browser gets them, and fails where what's shown changed less often than a display refreshes (its median gap over 33 ms
  * or its 90th percentile over 100), as a scroll that lags. `frameMs`: its frames drawn only that often,
  * as a device others load draws them (Telemetry's frame interval), which presses it as a window's late frames do.
@@ -688,7 +688,7 @@ export type Expect = { shown?: Tap; gone?: Tap; focused?: Tap; text?: string; st
  * However it's played, what it takes out is gone once it settles, and what a press lets go moves on from where the
  * finger last showed it, no frame as it's let go jumping further than the finger moved in a refresh or the frame after
  * goes on, as UIScrollView's deceleration and SwiftUI's spring do. */
-export type Motion = { from?: Tap; gesture: Gesture; before?: CheckStep[]; follow?: Tap; frameMs?: number; smooth?: boolean; blurred?: boolean; steady?: boolean; keeps?: string; opensFrom?: Tap; once?: Tap; shows?: Tap; holds?: Tap; apart?: Tap; seamless?: boolean; sized?: boolean; located?: boolean; sharp?: boolean; reducedMotion?: boolean; onward?: boolean; tracks?: boolean; named?: Tap }
+export type Motion = { from?: Tap; gesture: Gesture; before?: CheckStep[]; follow?: Tap; frameMs?: number; smooth?: boolean; blurred?: boolean; steady?: boolean; still?: boolean; keeps?: string; opensFrom?: Tap; once?: Tap; shows?: Tap; holds?: Tap; apart?: Tap; seamless?: boolean; sized?: boolean; located?: boolean; sharp?: boolean; reducedMotion?: boolean; onward?: boolean; tracks?: boolean; named?: Tap }
 /** How a press moves, in points and points a second: swiped at a steady `speed` (800 unless said) and let go; flung,
  * a short quick flick; dragged with `pauses` of a fifth of a second along the way; a sheet pulled down and let go; or
  * each stretch it moves (`moves`, a stretch with neither `dx` nor `dy` holding still), held at the end unless `lift`. */

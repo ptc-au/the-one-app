@@ -202,6 +202,15 @@ async function play(built, scene, name, motion, hz, folder) {
   // What `onward` follows never goes back against the way it's going, in any frame, as a frame that draws it where it began
   // for one refresh does.
   const onward = motion.onward ? values.findIndex((value, n) => n > 1 && (value - values[n - 1]) * Math.sign(values.at(-1) - values[0]) < -1) : -1
+  // What `apart` names is where it was at first in every frame, each one the screens that come and go draw: a list that a
+  // screen opens beside doesn't move, whichever drawing of it is on show.
+  if (motion.still) {
+    const first = frames.find((frame) => frame.apart?.length)?.apart[0]
+    const moved = first && frames.findIndex((frame) => frame.apart?.some((box) => Math.abs(box.x - first.x) >= 0.5 || Math.abs(box.y - first.y) >= 0.5))
+    if (!motion.apart) failed.push("`still` reads `apart`, which it hasn't")
+    else if (!first) failed.push("what's apart is never drawn")
+    else if (moved >= 0) failed.push(`${JSON.stringify(motion.apart)} is drawn at ${frames[moved].apart.map((box) => `${box.x.toFixed(1)}, ${box.y.toFixed(1)}`).join(" and ")} at frame ${moved + 1} (${frames[moved].at} ms), from ${first.x.toFixed(1)}, ${first.y.toFixed(1)}, where it should stay`)
+  }
   if (onward >= 0) failed.push(`it went back ${Math.abs(values[onward] - values[onward - 1]).toFixed(0)} pt at frame ${onward + 1} (${frames[onward].at} ms)`)
   if (back >= 0) failed.push(`it went back ${Math.abs(values[back] - values[back - 1]).toFixed(0)} pt at frame ${back + 1} (${frames[back].at} ms)`)
   // A press let go moves on from where the finger last showed it, as UIScrollView's deceleration and SwiftUI's spring
@@ -414,7 +423,8 @@ async function play(built, scene, name, motion, hz, folder) {
   }
   // No two icons of what `apart` names (apps, each box's middle three fifths across, at its top, as wide as that) cover each
   // other by more than a tenth of the smaller, in any frame: apps flying from one place to another don't cross over each other.
-  if (motion.apart) {
+  // Not where `still` reads them: a screen that's replaced is under the one that replaces it as it fades out.
+  if (motion.apart && !motion.still) {
     const icon = (box) => ({ x: box.x + box.width * 0.2, y: box.y, width: box.width * 0.6, height: box.width * 0.6 })
     const covers = (a, b) => (Math.max(0, Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x)) * Math.max(0, Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y))) / Math.min(a.width * a.height, b.width * b.height)
     let worst = { by: 0 }

@@ -139,6 +139,32 @@ const Replaced = (props: { beside?: boolean }) => {
   )
 }
 
+/// A list with a receipt opened beside it by `navigate`, as Claims' is: the route that opens it draws the split again, so
+/// the screen that replaces the list's is a split with the same list, and only what's beside it is new.
+const Beside = () => {
+  const opened = () => toolInput("claims_draft").name === "claims_receipt"
+  const list = () => (
+    <Screen heading="Claims">
+      <List>
+        <Row heading="BP Dalby" text="$56.83" onPress={() => navigate("claims_receipt")} />
+        <Row heading="Kmart" text="$22.00" onPress={() => navigate("claims_receipt")} />
+      </List>
+    </Screen>
+  )
+  return (
+    <View style={look.window}>
+      <Switch>
+        <Match when={!opened()}>
+          <Split pick="Pick a receipt to see it.">{list()}</Split>
+        </Match>
+        <Match when={opened()}>
+          <Split open onClose={() => navigate("claims_draft")} detail={<Screen heading="BP Dalby" back><Text>Its page.</Text></Screen>}>{list()}</Split>
+        </Match>
+      </Switch>
+    </View>
+  )
+}
+
 // What moves under a pointer or a finger, each with the gestures animation.js plays on it, frame by frame.
 export default {
   "Motion/Card dragged along": {
@@ -245,6 +271,14 @@ export default {
     checks: {
       "Opened and back, nothing is left drawn going": [{ role: "button", name: "Your Details" }, { wait: 1000 }, { expect: { shown: { role: "heading", name: "Your Claim Details" } } }, { role: "button", name: "Back" }, { wait: 1000 }, { expect: { shown: { role: "heading", name: "Claims" } } }],
     },
+  },
+  // The list and its heading stay where they are as a receipt opens beside them: only what's beside the list is new.
+  "Motion/A receipt opened beside its list": {
+    size: [1100, 340],
+    motions: {
+      "Open BP Dalby": { from: "BP Dalby", gesture: { moves: [{ ms: 90 }] }, follow: { role: "heading", name: "Claims" }, apart: { role: "heading", name: "Claims" }, still: true },
+    },
+    render: () => <Beside />,
   },
   "Motion/A screen replaced, under a finger": {
     touch: true,

@@ -245,11 +245,15 @@ export function History(props: { value: Went; children?: JSX.Element }) {
 }
 /** Whether it's in another screen, a split or a layer over the page, which moves it, so it doesn't move itself. */
 export const Within = createContext<() => boolean>(() => false)
+/** Whether the last screen made in the window, not in another, was a split. */
+let afterSplit = false
 /** How a screen or a split that isn't in another comes in and goes as `navigate` and `go` change which one shows: the
- * style it's drawn in, and what tells it how big it is. */
-function replaces() {
+ * style it's drawn in, and what tells it how big it is. A split that replaces a split (a route that opens what's
+ * beside the list draws it again) stays where it is: only what's beside the list is new. */
+function replaces(split = false) {
   if (useContext(Within)()) return undefined
-  const way = arrived()
+  const way = split && afterSplit ? (arrived(), 0) : arrived()
+  afterSplit = split
   const [size, setSize] = createSignal({ width: 0, height: 0 })
   return {
     style: () => [look.replacing, look.held({ exiting: size().width }, { exiting: size().height }), look.comes({ default: 0, entering: reducedMotion() ? 0 : way * pixels(tokens.grid[8]) }, { default: 1, entering: way ? 0 : 1, exiting: 0 })],
@@ -655,7 +659,7 @@ export function Split(props: { open?: boolean; onClose?: () => void; pick?: stri
   const beside = () => room() >= wide && !inDetail()
   // A split in another's detail is under that one's ? at the window's end, and so is what it pushes over its list.
   const outerTips = useContext(TipsDrawn)
-  const replacing = replaces()
+  const replacing = replaces(true)
   // A sidebar's list is a sidebar's width (`ListStyle`), and the detail has the rest.
   const sidebar = useContext(ListStyle) === "sidebar"
   const listWidth = () => (sidebar ? sidebarWidth : Math.min(column, Math.max(columnMin, room() * 0.38)))
