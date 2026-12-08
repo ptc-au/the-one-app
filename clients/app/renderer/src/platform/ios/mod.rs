@@ -161,6 +161,8 @@ thread_local! {
     static TAPPED: RefCell<Vec<WindowId>> = const { RefCell::new(Vec::new()) };
     /// What each window's picker chose, for which node, until the windows hear it (`device.mm`).
     static PICKED: RefCell<Vec<(WindowId, crate::tree::Id, String)>> = const { RefCell::new(Vec::new()) };
+    /// Each window that closed and is detached from UIKit as the next turn of the run loop starts (`detach_closed`).
+    static CLOSED: RefCell<Vec<Retained<UIWindow>>> = const { RefCell::new(Vec::new()) };
     /// The display link, once a frame's been wanted, and when the frame begun at its last tick shows.
     static LINK: RefCell<Option<Retained<CADisplayLink>>> = const { RefCell::new(None) };
     static FRAMED: Cell<Option<Instant>> = const { Cell::new(None) };
@@ -181,6 +183,9 @@ pub fn event<T>(event: &Event<'_, T>, target: &EventLoopWindowTarget<T>) -> bool
 }
 
 fn handle<T>(event: &Event<'_, T>) -> bool {
+    if matches!(event, Event::NewEvents(_)) {
+        Display::detach_closed();
+    }
     let jobs: Vec<Job> = JOBS.lock().expect("nothing panics holding it").as_ref().map(|queue| queue.try_iter().collect()).unwrap_or_default();
     let window = match event {
         Event::WindowEvent { window_id, event, .. } => IDS.with(|ids| ids.borrow().get(window_id).copied()).map(|id| (id, event)),
@@ -453,12 +458,23 @@ impl Display {
         {
             behind.makeKeyWindow();
         }
-        // tao's iOS Window::drop never detaches a UIWindow from its UIWindowScene when other
-        // windows remain in the scene, so UIWindowScene retains every closed UIWindow (and its
-        // view hierarchy and CAMetalLayer) forever. Detach here so UIKit deallocates it on drop.
-        ui_window.setRootViewController(None);
-        if ui_window.windowScene().is_some_and(|scene| scene.windows().count() > 1) {
-            ui_window.setWindowScene(None);
+        // Not detached yet: tao may hold events for this window that it sends to it once this job returns, and
+        // it asks the window's root view controller for its view, which a window with none answers with nil (a
+        // panic in a debug build). It's detached as the next run loop turn starts (`detach_closed`).
+        let ui_window = unsafe { Retained::retain(native.window.ui_window() as *mut UIWindow) }.expect("a window has a UIWindow");
+        CLOSED.with(|closed| closed.borrow_mut().push(ui_window));
+    }
+
+    /// Detaches each window closed in an earlier turn of the run loop, once tao has sent what it held for it. tao's iOS
+    /// Window::drop never detaches a UIWindow from its UIWindowScene when other windows remain in the scene, so
+    /// UIWindowScene retains every closed UIWindow (and its view hierarchy and CAMetalLayer) forever: detached here,
+    /// UIKit deallocates it as it's let go.
+    fn detach_closed() {
+        for ui_window in CLOSED.with(|closed| std::mem::take(&mut *closed.borrow_mut())) {
+            ui_window.setRootViewController(None);
+            if ui_window.windowScene().is_some_and(|scene| scene.windows().count() > 1) {
+                ui_window.setWindowScene(None);
+            }
         }
     }
 
