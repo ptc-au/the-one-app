@@ -120,6 +120,8 @@ const actorOf = (caller: Caller) => caller?.user ?? caller?.link ?? null;
 /** Multiplexes the app's own alarm with periodic snapshot alarms on the DO's single alarm slot. */
 class Timers {
   readonly snapshots: Snapshots;
+  /** The app's alarm that's being run. It stays stored until the run ends, so a run that's cut short runs again. */
+  running: number | null = null;
   constructor(private storage: DurableObjectStorage) {
     this.snapshots = new Snapshots(storage, () => this.app());
   }
@@ -140,8 +142,10 @@ class Alarm extends RpcTarget {
   constructor(private timers: Timers) {
     super();
   }
-  get() {
-    return this.timers.app();
+  /** What the app sees while its alarm runs: none, as in Cloudflare, until it sets one. */
+  async get() {
+    const at = await this.timers.app();
+    return at === this.timers.running ? null : at;
   }
   set(at: number) {
     return this.timers.setApp(at);
@@ -353,7 +357,7 @@ export class AppActor extends DurableObject<Env> {
             prefix: actor.prefix,
             descriptor,
           };
-          await this.ctx.storage.delete("alarm");
+          this.#timers.running = at;
           let failed: string | null = null;
           try {
             facet = this.#facet(actor.app, actor.code, actor.owner ?? descriptor.owner);
@@ -368,11 +372,15 @@ export class AppActor extends DurableObject<Env> {
           } catch (error) {
             failed = error instanceof Error ? error.message : String(error);
           }
+          // The run is over: the alarm it ran is done, unless the run set another (or cleared it).
+          const replaced = (await this.#timers.app()) !== at;
+          this.#timers.running = null;
+          if (failed === null && !replaced) await this.#timers.setApp(null);
           if (failed !== null) {
             const fails = (await this.ctx.storage.get<number>("alarm fails")) ?? 0;
             const delay = Math.min(15 * 60_000, 60_000 * 2 ** Math.min(fails, 4));
             await this.ctx.storage.put("alarm fails", fails + 1);
-            if ((await this.#timers.app()) === null) await this.#timers.setApp(Date.now() + delay);
+            if (!replaced) await this.#timers.setApp(Date.now() + delay);
             console.log(JSON.stringify({ telemetry: { name: `${actor.app} alarm`, start: Date.now(), end: Date.now(), attributes: { "one.app": actor.app, ...(subject && { "one.for": subject }), "one.actor": actor.name, "one.outcome": "error" }, error: failed.slice(0, 1000) } }));
           } else {
             await this.ctx.storage.delete("alarm fails");

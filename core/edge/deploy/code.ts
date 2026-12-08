@@ -41,15 +41,10 @@ export async function ownerOf(env: Env, id: string): Promise<string | null> {
   return null;
 }
 
-/** The listing of `owner`'s app `name`, or null where there's none. */
+/** The listing of `owner`'s app `name`, or null where there's none. A read that fails, or a listing that isn't JSON, throws. */
 export async function listing(env: Env, owner: string, name: string): Promise<Listing | null> {
   const bytes = await read(env, `network/deployed/${owner}/${name}`);
-  if (!bytes) return null;
-  try {
-    return JSON.parse(new TextDecoder().decode(bytes)) as Listing;
-  } catch {
-    return null;
-  }
+  return bytes && (JSON.parse(new TextDecoder().decode(bytes)) as Listing);
 }
 
 /** The files of a build kept as a zip, by path. */

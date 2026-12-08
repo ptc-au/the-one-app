@@ -247,6 +247,8 @@ export class Relay extends DurableObject<Env> {
   /** Closes a connection that's quiet for two of iroh's ping intervals, and one whose token ended, as the network's relay does. */
   async alarm() {
     const now = Date.now();
+    // Armed first: where a look below throws, the next one is still set.
+    if (this.ctx.getWebSockets().length) await this.ctx.storage.setAlarm(now + LOOK);
     let closed = false;
     for (const socket of this.ctx.getWebSockets()) {
       const attached = socket.deserializeAttachment() as Attached | null;
@@ -263,6 +265,5 @@ export class Relay extends DurableObject<Env> {
       }
     }
     if (closed) await this.report();
-    if (this.ctx.getWebSockets().length) await this.ctx.storage.setAlarm(now + LOOK);
   }
 }

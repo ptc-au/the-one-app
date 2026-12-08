@@ -59,9 +59,10 @@ export class Schedules extends DurableObject<Env> {
       checkDue(job.service, job.export, job.cron, () => this.#callCore(job));
     }
 
-    await Promise.all(calls);
+    // Armed before the calls run, so a run that's cut short (a deploy) still leaves the next one set.
     if (next !== Infinity) await this.ctx.storage.setAlarm(next);
     else await this.ctx.storage.deleteAlarm();
+    await Promise.all(calls);
   }
 
   async #call(app: Built, trigger: Record<string, any>) {
