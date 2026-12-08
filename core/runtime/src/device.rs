@@ -6,6 +6,7 @@
 //! A command writes what it prints to files, not to a pipe, so one it starts in the background (`nohup … &`,
 //! `start /b …`) doesn't hold the call open and runs on after it. Only where the command itself outlives its timeout
 //! is its process group stopped, and on Windows, which has none, its tree.
+mod agent_files;
 mod blobs;
 pub mod host;
 pub use host::OnDevice;
@@ -82,6 +83,17 @@ impl Device {
                     .map_err(|e| e.to_string())?
                     .map(|v| (v, None))
             }),
+            what if what.starts_with("files.agent.") => Box::pin(async move {
+                me.require_system_app(&call.app).await?;
+                tokio::task::spawn_blocking(move || agent_files::run(&call.what, &call.args))
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .map(|v| (v, None))
+            }),
+            "telemetry.record" => Box::pin(async move {
+                me.record_telemetry(&call.args);
+                Ok((Value::Null, None))
+            }),
             what if what.starts_with("program.") => Box::pin(async move { me.programs.answer(&call).await }),
             what if what.starts_with("blobs.") || what.starts_with("artifacts.") => Box::pin(me.blobs(call)),
             "device.open" => Box::pin(async move { plain(json!(me.open(&call.args)?)) }),
@@ -91,6 +103,37 @@ impl Device {
             }
             _ => return Err(call),
         })
+    }
+
+    /// Checks that `app` is approved as a system app on this network before allowing scoped agent-folder access.
+    async fn require_system_app(&self, app: &str) -> Result<(), String> {
+        let Some(client) = self.client.get() else {
+            return Err(refused(format!("{app} cannot access agent files: device client is not open.")));
+        };
+        if !client.is_system_app(app).await {
+            return Err(refused(format!("{app} cannot access agent files: requires system app approval in Settings.")));
+        }
+        Ok(())
+    }
+
+    /// Forwards `env.TELEMETRY.record` calls from a device function to `client.report`.
+    fn record_telemetry(&self, args: &Value) {
+        let Some(client) = self.client.get() else { return };
+        let shared = args["attributes"].as_object();
+        for record in args["records"].as_array().into_iter().flatten() {
+            let mut item = record.clone();
+            if let Some(shared) = shared
+                && let Some(obj) = item.as_object_mut()
+            {
+                let attrs = obj.entry("attributes").or_insert_with(|| json!({})).as_object_mut();
+                if let Some(attrs) = attrs {
+                    for (k, v) in shared {
+                        attrs.entry(k.clone()).or_insert_with(|| v.clone());
+                    }
+                }
+            }
+            client.report(item);
+        }
     }
 
     /// `env.MCP.call`: the tool of the helper the app brings, run as its own, and its answer's `result`, or a refusal

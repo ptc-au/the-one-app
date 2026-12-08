@@ -11,6 +11,7 @@ import type { Answer } from "../actor/actor.ts";
 import { callDeviceFunction, callDeviceTool, onDevice, pickOnlineDevice, prepareDirectCall, type DirectHandoffSpec } from "../actor/devices.ts";
 import { cachedDeployedApp, cachedDeployedApps, clearDeployCache, DEVICE_EVENTS, eventsEmit, ownerOfApp, reaches, stored, Viewer } from "../platform.ts";
 export { clearDeployCache };
+import { pushAgentFiles } from "../agent-files.ts";
 import { systemGrantFor } from "../system.ts";
 import { asked as hashed, made, type Claim, type Write } from "./writes.ts";
 import { capable, EXTENSION, named, required, type Handled } from "./tasks.ts";
@@ -353,7 +354,7 @@ async function outcome(env: Env, input: Input, who: Principal, link: boolean, to
     if (tool.def.noStore === true) mcp.meta(result).noStore = true;
     if (result.isError !== true && tool.def.kind === "mutation") {
       if (tool.app) notifyChanged(env, input, tool.app, undefined, who, false, false);
-      else if (tool.core === "library_add" || tool.core === "library_remove") notifyChanged(env, input, "app-store", undefined, who, false, false);
+      else if (tool.core === "library_add" || tool.core === "library_remove") notifyChanged(env, input, "app-store", undefined, who, true, false);
     }
     return { result };
   }
@@ -539,7 +540,12 @@ function span(_env: Env, input: Input, app: string, tool: string, who: Principal
   step(input.traceparent, `${app} ${tool}`, began, { "one.app": app, "one.tool": tool, "one.for": isLink(who.actor) ? "link" : who.subject, "one.outcome": outcome }, error);
 }
 
-function notifyChanged(_env: Env, _input: Input, _app: string, _changes: unknown, _who: Principal, _agentFiles: boolean, _ownNetwork: boolean) {}
+function notifyChanged(env: Env, input: Input, _app: string, _changes: unknown, who: Principal, agentFiles: boolean, ownNetwork: boolean) {
+  if (!agentFiles) return;
+  const scope = ownNetwork || who.subject === "network" ? { all: true } : { subject: who.subject };
+  const push = pushAgentFiles(env, scope).catch(() => {});
+  if (input.ctx) input.ctx.waitUntil(push);
+}
 
 function changed(env: Env, input: Input, app: Built, def: Tool, who: Principal) {
   if (def.kind !== "mutation") return;

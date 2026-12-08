@@ -5,6 +5,8 @@
 // `idOf` (its name where the network owns it), so two owners' apps of a name never meet.
 import { DurableObject } from "cloudflare:workers";
 import { unzipSync } from "fflate";
+import { pushAgentFiles } from "../agent-files.ts";
+import { clearDeployCache } from "../platform.ts";
 import CORE_TOOLS from "../mcp/tools.json";
 import { list, read as readBucket } from "../bucket.ts";
 import { build, idOf, kept, listing, nameOf, type Listing } from "./code.ts";
@@ -165,6 +167,8 @@ export class Deploy extends DurableObject<Env> {
       const value = await this.#alone(async () => deploy(this.env, await this.#tools(), call));
       this.changed();
       await this.refresh();
+      clearDeployCache();
+      this.ctx.waitUntil(pushAgentFiles(this.env, { all: true }).catch(() => {}));
       return { value };
     } catch (error) {
       if (error instanceof Refused) return { refused: error.message };
@@ -178,6 +182,8 @@ export class Deploy extends DurableObject<Env> {
       const value = await this.#alone(() => deployBuilt(this.env, call, source, build));
       this.changed();
       await this.refresh();
+      clearDeployCache();
+      this.ctx.waitUntil(pushAgentFiles(this.env, { all: true }).catch(() => {}));
       return { value };
     } catch (error) {
       if (error instanceof Refused) return { refused: error.message };
@@ -217,6 +223,10 @@ export class Deploy extends DurableObject<Env> {
       for (const [name, why] of Object.entries(failed)) console.log(`${name} wasn't deployed for the network at the core's ${short}: ${why}`);
       this.changed();
       await this.refresh();
+      if (deployed.length > 0) {
+        clearDeployCache();
+        this.ctx.waitUntil(pushAgentFiles(this.env, { all: true }).catch(() => {}));
+      }
     }
     await this.ctx.storage.put("core", version);
   }

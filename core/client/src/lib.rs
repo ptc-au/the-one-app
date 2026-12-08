@@ -620,6 +620,11 @@ impl Client {
         self.notifications.subscribe()
     }
 
+    /// Returns whether `app` is currently approved as a system app on this network.
+    pub async fn is_system_app(&self, app: &str) -> bool {
+        self.peer.is_system_app(self, app).await
+    }
+
     /// Flushes any pending telemetry and closes the on-demand iroh endpoint before shutting down.
     pub async fn close(&self) {
         self.peer.close().await;

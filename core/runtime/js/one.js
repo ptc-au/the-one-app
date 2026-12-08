@@ -410,6 +410,16 @@ function deviceBindings(app) {
       },
       copy: (from, to) => call("files.copy", { from, to }),
       append: async (path, text) => void (await call("files.append", { path, text })),
+      agent: Object.freeze({
+        stat: (path) => call("files.agent.stat", { path }),
+        readText: async (path) => (await call("files.agent.readText", { path })) ?? null,
+        writeText: async (path, text) => void (await call("files.agent.writeText", { path, text })),
+        symlink: async (target, link) => void (await call("files.agent.symlink", { target, link })),
+        listDir: (path) => call("files.agent.listDir", { path }),
+        readTree: async (path) => (await call("files.agent.readTree", { path })) ?? null,
+        replaceTree: async (path, files) => void (await call("files.agent.replaceTree", { path, files })),
+        removeDir: async (path) => void (await call("files.agent.removeDir", { path })),
+      }),
       get folder() { return `${itself("FILES").folder}/${app}`; },
     }),
     MCP: Object.freeze({

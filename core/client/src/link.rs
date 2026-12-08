@@ -167,10 +167,9 @@ async fn hold(client: &Arc<Client>) -> Result<Ended> {
                             .flatten()
                             .filter_map(|v| v.as_str().map(str::to_owned))
                             .collect();
-                        let client = client.clone();
-                        tokio::spawn(async move {
-                            client.apply_access_push(members, revoked).await;
-                        });
+                        // Apply before reading the next frame so the initial member list is in place
+                        // before any call frame that arrives right behind it on the same socket.
+                        client.apply_access_push(members, revoked).await;
                         continue;
                     }
                     let Some(id) = said["id"].as_u64() else { continue };

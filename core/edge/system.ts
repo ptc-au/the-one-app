@@ -31,6 +31,7 @@ export const FORBIDDEN_ENV_KEYS = new Set([
  */
 export const DEFAULT_SYSTEM_APPS: Record<string, readonly string[]> = {
   "agent-board": [],
+  "agent-files": [],
   "app-store": [],
   "backups": ["BACKUPS_BUCKET", "BACKUPS_ACCESS_KEY_ID", "BACKUPS_SECRET_ACCESS_KEY"],
   "chrome": [],

@@ -11,6 +11,7 @@
 // answered), which a device's tools take and give as base64 JSON, so none of the edge's memory, nor the frames, hold
 // it so. `{id, cancel: true}` from here has the device drop a call. Each call's frames are `calls.ts`'s.
 import { DurableObject } from "cloudflare:workers";
+import { pushAgentFilesToDevice } from "../agent-files.ts";
 import { durable } from "../durable.ts";
 import { cachedDevice, cachedOwners, signedMembers } from "../network.ts";
 import { step, type Calls, type Do, type Event } from "./calls.ts";
@@ -92,6 +93,7 @@ export class DeviceLink extends DurableObject<Env> {
     }
     say("edge link opened", { "one.device": attached.device, "one.run": attached.run, "link.until": attached.until, "link.sockets": this.ctx.getWebSockets().length });
     this.ctx.waitUntil(durable(this.env.PRESENCE, "network", (presence) => presence.linked(attached.device, true)).catch(() => {}));
+    this.ctx.waitUntil(pushAgentFilesToDevice(this.env, attached.device, (asked) => this.call(asked)).catch(() => {}));
     return new Response(null, { status: 101, webSocket: client });
   }
 

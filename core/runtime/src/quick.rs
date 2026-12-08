@@ -285,12 +285,29 @@ impl App {
     fn is_idle(&self) -> bool {
         self.calls.borrow().is_empty() && self.live_calls.borrow().is_empty() && self.asks.borrow().is_empty()
     }
+
+    /// True when no tool calls or non-timer host ops are active (only background `setInterval`/`setTimeout` sleeps remain).
+    fn only_timers(&self) -> bool {
+        self.calls.borrow().is_empty()
+            && self.live_calls.borrow().is_empty()
+            && self.asks.borrow().values().all(|a| a.is_sleep)
+    }
 }
 
 /// StatusError payload for bindings not available on a device host.
 fn elsewhere(what: &str) -> String {
     json!({ "name": "StatusError", "code": "failed_precondition", "reason": "ELSEWHERE", "message": format!("This device has no {what}: a function that reaches it is placed where it is (its placement).") })
         .to_string()
+}
+
+/// Clears pending handles and runs GC before dropping an `App` so QuickJS frees any cyclic closures
+/// (such as a cancelled `setInterval` timer) before `JS_FreeRuntime` runs.
+fn drop_app(loaded: App) {
+    loaded.asks.borrow_mut().clear();
+    loaded.blobs.borrow_mut().clear();
+    loaded.live_calls.borrow_mut().clear();
+    block_on(loaded.runtime.run_gc());
+    drop(loaded);
 }
 
 /// Fails all in-flight calls for `generation` with `message` and evicts its runtime so the
@@ -301,10 +318,7 @@ fn fail_and_evict(apps: &mut HashMap<u64, App>, current: &mut HashMap<String, u6
         for (_, reply) in loaded.calls.borrow_mut().drain() {
             let _ = reply.send(Some(Err(error.clone())));
         }
-        // Clear callbacks (aborting pending tasks) and blobs before the runtime drops.
-        loaded.asks.borrow_mut().clear();
-        loaded.blobs.borrow_mut().clear();
-        loaded.live_calls.borrow_mut().clear();
+        drop_app(loaded);
     }
     current.retain(|_, g| *g != generation);
 }
@@ -331,7 +345,9 @@ async fn run(device: Arc<Device>, own: mpsc::UnboundedSender<Command>, mut rx: m
                     .map(|(g, _)| *g)
                     .collect();
                 for g in expired {
-                    apps.remove(&g);
+                    if let Some(loaded) = apps.remove(&g) {
+                        drop_app(loaded);
+                    }
                     current.retain(|_, cur| *cur != g);
                 }
                 continue;
@@ -344,9 +360,11 @@ async fn run(device: Arc<Device>, own: mpsc::UnboundedSender<Command>, mut rx: m
                 let _ = done.send(loaded.map(|(loaded, described)| {
                     apps.insert(generations, loaded);
                     if let Some(old) = current.insert(app, generations) {
-                        // Drop a replaced version once it has no in-flight calls or pending host asks.
-                        if apps.get(&old).is_some_and(App::is_idle) {
-                            apps.remove(&old);
+                        // Drop a replaced version once it has no active calls (dropping cancels any background timers).
+                        if apps.get(&old).is_some_and(App::only_timers)
+                            && let Some(loaded) = apps.remove(&old)
+                        {
+                            drop_app(loaded);
                         }
                     }
                     described
@@ -517,12 +535,18 @@ async fn run(device: Arc<Device>, own: mpsc::UnboundedSender<Command>, mut rx: m
                 }
 
                 maybe_gc(loaded);
-                // Drop a replaced version once its remaining work finishes.
-                if current.values().all(|g| *g != generation) && apps.get(&generation).is_some_and(App::is_idle) {
-                    apps.remove(&generation);
+                // Drop a replaced version once its active calls finish (cancelling any background timers).
+                if current.values().all(|g| *g != generation)
+                    && apps.get(&generation).is_some_and(App::only_timers)
+                    && let Some(loaded) = apps.remove(&generation)
+                {
+                    drop_app(loaded);
                 }
             }
         }
+    }
+    for (_, loaded) in apps.drain() {
+        drop_app(loaded);
     }
 }
 
@@ -552,10 +576,13 @@ fn settle(app: &App) -> Result<(), SettleError> {
     }
 }
 
-/// Runs QuickJS GC and clears any leftover unscoped blobs once an app has no active work.
+/// Runs QuickJS GC and clears any leftover unscoped blobs once an app has no active calls or non-timer ops.
 fn maybe_gc(app: &App) {
     if app.is_idle() {
         app.blobs.borrow_mut().clear();
+        block_on(app.runtime.run_gc());
+    } else if app.only_timers() {
+        app.blobs.borrow_mut().clear_unscoped();
         block_on(app.runtime.run_gc());
     }
 }

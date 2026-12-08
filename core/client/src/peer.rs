@@ -369,6 +369,19 @@ impl PeerTransport {
         Ok(verified)
     }
 
+    /// Returns whether `app` is on the verified edge-signed `system_apps` list.
+    /// Uses the in-memory list pushed over `/relay/link` (zero network calls, works offline after connect)
+    /// and fetches from `/relay/members` if none has been received yet, failing closed on error.
+    pub(crate) async fn is_system_app(&self, client: &Client, app: &str) -> bool {
+        if let Some(m) = self.members.read().unwrap_or_else(|e| e.into_inner()).clone() {
+            return m.list.system_apps.iter().any(|a| a == app);
+        }
+        match self.fresh_members_for_receiver(client).await {
+            Ok(m) => m.list.system_apps.iter().any(|a| a == app),
+            Err(_) => false,
+        }
+    }
+
     /// Authoritative member list for a **receiving** device:
     /// - When `/relay/link` is connected and synced, returns the live pushed list in memory (0 edge calls).
     /// - Otherwise (device was offline or link hasn't synced yet), fetches a fresh signed list from the edge

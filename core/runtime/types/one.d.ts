@@ -663,6 +663,31 @@ export interface DeviceFile {
   readonly bytes: number;
 }
 
+/** Metadata returned by `env.FILES.agent.stat`. */
+export interface AgentFileStat {
+  readonly kind: "missing" | "file" | "dir" | "symlink" | "other";
+  /** Resolved OS path on this device. */
+  readonly path: string;
+  /** Raw symlink target when `kind === "symlink"`. */
+  readonly target?: string | null;
+}
+
+/**
+ * `env.FILES.agent` (device only, system-approved apps only): file and directory operations
+ * scoped strictly to the user's agent-tool config folders (`$CLAUDE_CONFIG_DIR`, `$CODEX_HOME`,
+ * `~/.agents`, `~/.claude`, `~/.codex`, `~/.config/opencode`, `~/.config/amp`, `~/.fx`, `~/.gemini`).
+ */
+export interface AgentFiles {
+  stat(path: string): Promise<AgentFileStat>;
+  readText(path: string): Promise<string | null>;
+  writeText(path: string, text: string): Promise<void>;
+  symlink(target: string, link: string): Promise<void>;
+  listDir(path: string): Promise<readonly { readonly name: string; readonly kind: "file" | "dir" | "symlink" | "other" }[]>;
+  readTree(path: string): Promise<Readonly<Record<string, string | null>> | null>;
+  replaceTree(path: string, files: Readonly<Record<string, string>>): Promise<void>;
+  removeDir(path: string): Promise<void>;
+}
+
 /**
  * `env.FILES` (device only): the files of the person the One App runs as. A path is as a person gives it: `~` is
  * their home folder, a relative path is from it. What can't be done is a `RefusedError` in a person's words ("There's
@@ -685,6 +710,8 @@ export interface Files {
   copy(from: string, to: string): Promise<DeviceFile & { readonly from: string; readonly to: string }>;
   /** Adds `text` to the end of the file at `path`, made with its folders if it isn't there. */
   append(path: string, text: string): Promise<void>;
+  /** Scoped operations on the user's agent-tool config folders (requires system app approval). */
+  readonly agent: AgentFiles;
   /** This app's folder on this device, kept across updates and removed with the app. */
   readonly folder: string;
 }

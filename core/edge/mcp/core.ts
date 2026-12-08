@@ -9,7 +9,7 @@ import { hex } from "../ask.ts";
 import { presence, SPEAKS } from "../relay/common.ts";
 import { RELEASES } from "../updater/releases.ts";
 import { isService, service } from "../service.ts";
-import { agentSkillsOf, searchOf, skillsOf } from "../deploy/service.ts";
+import { searchOf, skillsOf } from "../deploy/service.ts";
 import { deployTool, updateTool } from "../deploy/authorize.ts";
 import { path } from "../search/search.ts";
 import type { Built } from "../deploy/deploy.ts";
@@ -18,13 +18,13 @@ import {
   DEVICE_EVENTS,
   firstOwner,
   heard,
-  originOf,
   ownerOfApp,
   ownsNamespace,
   reaches,
   stored,
   Viewer,
 } from "../platform.ts";
+import { collectAgentFiles, pushAgentFiles } from "../agent-files.ts";
 import { listSystemApps, setSystemApp, systemGrantFor } from "../system.ts";
 import { clearDeployCache, isLink, type Input, type Principal } from "./front.ts";
 import { execute, texts, value } from "./codemode.ts";
@@ -132,7 +132,7 @@ export async function core(env: Env, name: string, args: Json, ctx: Context): Pr
       return runRefusable(() => systemAppsList(env, typeof args.app === "string" ? args.app : undefined));
     case "apps_system_set":
       try {
-        return mcp.answered(await systemAppSetTool(env, args, ctx.who));
+        return mcp.answered(await systemAppSetTool(env, args, ctx));
       } catch (error) {
         return mcp.failure(error instanceof Error ? error.message : String(error));
       }
@@ -294,9 +294,9 @@ async function systemAppsList(env: Env, appName: string | undefined): Promise<Js
 }
 
 /** `apps_system_set`: network-owner-only tool to approve or revoke a system app and its exact granted env keys. */
-async function systemAppSetTool(env: Env, args: Json, who: Principal): Promise<Json> {
+async function systemAppSetTool(env: Env, args: Json, ctx: Context): Promise<Json> {
   const fail = (why: string) => new Error(JSON.stringify({ name: "RefusedError", message: why }));
-  const denied = await ownsNetwork(env, who);
+  const denied = await ownsNetwork(env, ctx.who);
   if (denied) throw fail(denied);
   const name = String(args.app ?? "");
   const { apps } = await deployDo(env, (d) => d.apps());
@@ -308,7 +308,13 @@ async function systemAppSetTool(env: Env, args: Json, who: Principal): Promise<J
     : system
       ? (await systemGrantFor(env, built)).env
       : [];
-  return setSystemApp(env, name, system, grantedEnv);
+  const result = await setSystemApp(env, name, system, grantedEnv);
+  if (name === "agent-files" && system) {
+    const sync = pushAgentFiles(env, { all: true }).catch(() => {});
+    if (ctx.input.ctx) ctx.input.ctx.waitUntil(sync);
+    else await sync;
+  }
+  return result;
 }
 
 /** `open`: records opening an app and its requirements, persists denied permissions, and collects permission prompts. */
@@ -549,45 +555,7 @@ async function eventsRead(env: Env, id: string, who: Principal): Promise<Json> {
 /** `agent_files`: collects network skill sets from Deploy DO and any `agent_files` hooks from visible apps. */
 async function agentFiles(env: Env, ctx: Context): Promise<Json> {
   const seen = (await ctx.seen()).map((a) => a.id);
-  const files: Json[] = [];
-  const skillSets: Json[] = [];
-  const errors: string[] = [];
-
-  const address = await originOf(env).catch(() => undefined);
-  try {
-    const network = await agentSkillsOf(env, { address: address === "https://edge.invalid" ? undefined : address, seen });
-    if (network) skillSets.push(network);
-  } catch (error) {
-    errors.push(error instanceof Error ? error.message : String(error));
-  }
-
-  try {
-    const { answer, unheard } = await heard(
-      env,
-      "collect",
-      "agent_files",
-      {},
-      { app: "core", subject: ctx.who.subject, actor: ctx.who.actor, caller: ctx.who.caller },
-    );
-    if (answer && typeof answer === "object") {
-      for (const part of Object.values(answer as Record<string, Json>)) {
-        if (Array.isArray(part?.files)) {
-          for (const f of part.files) if (f && typeof f === "object" && !Array.isArray(f)) files.push(f);
-        }
-        if (part?.skills && typeof part.skills === "object" && !Array.isArray(part.skills)) {
-          skillSets.push(part.skills);
-        }
-        if (Array.isArray(part?.skillSets)) {
-          for (const s of part.skillSets) if (s && typeof s === "object" && !Array.isArray(s)) skillSets.push(s);
-        }
-      }
-    }
-    for (const [app, why] of unheard) errors.push(`${app}: ${why}`);
-  } catch (error) {
-    errors.push(error instanceof Error ? error.message : String(error));
-  }
-
-  return { files, skillSets, errors };
+  return collectAgentFiles(env, ctx.who.subject, { seen, actor: ctx.who.actor, caller: ctx.who.caller });
 }
 
 /** Reads the GitHub latest release manifest for `target`, stripping the deprecated `server` key. */
