@@ -748,12 +748,22 @@
       },
       "sign-in_pictures": {
         "$ref": "#/$defs/d42"
-      }
+      },
+      "sign-in_devices": {
+        "$ref": "#/$defs/d46"
+      },
+      "encryption_key": {
+        "slot": 1
+      },
+      "sign-in_encrypt_for_passkeys": {}
     },
     "page": "client/index.html#/",
     "size": [
       1100,
       720
+    ],
+    "uses": [
+      "sign-in"
     ]
   },
   "Settings, on a phone": {
@@ -1003,26 +1013,16 @@
     "like": "Settings",
     "page": "client/index.html#/sign-in/devices",
     "answers": {
-      "sign-in_devices": {
-        "$ref": "#/$defs/d46"
-      },
       "builds": {
         "$ref": "#/$defs/d56"
       },
       "services": {
         "$ref": "#/$defs/d61"
-      },
-      "encryption_key": {
-        "slot": 1
-      },
-      "sign-in_encrypt_for_passkeys": {}
+      }
     },
     "size": [
       1100,
       720
-    ],
-    "uses": [
-      "sign-in"
     ]
   },
   "A device": {

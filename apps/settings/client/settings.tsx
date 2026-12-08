@@ -331,7 +331,7 @@ export function SettingsShell(props: { opened?: { readonly kind: "section"; read
       <Loading fallback={<Screen heading="Settings"><Spinner delay /></Screen>}>
         <ListStyle value="sidebar">
           <Split
-            open={!!openedId()}
+            open={!!shown()}
             onClose={() => setOpen()}
             pick="Choose a section."
             detail={
