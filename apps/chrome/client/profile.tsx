@@ -97,8 +97,9 @@ function Updating(props: { profile: Profile; subject?: string; finish: Finish; r
   const { busy, finish } = props.finish
   const again = () => call("chrome_update_profile", { profile: p().profile }, subject).catch(toast).finally(props.reload)
   const session = u().session
-  // A window closing tells nobody, so while this is shown it asks again whether the browser is still open.
-  const asking = setInterval(props.reload, 5000)
+  // A window closing tells nobody, and a scheduled job doesn't run for this person, so while this is shown it has
+  // `save_updates` find out whether the browser is still open, which moves the update to closed where it isn't.
+  const asking = setInterval(() => void call("chrome_save_updates", {}, subject).catch(toast).finally(props.reload), 5000)
   onCleanup(() => clearInterval(asking))
   // One function for as long as it's ready, so the list asked again doesn't connect to it again.
   const screen = (inputs: { action: string }) => call("chrome_screen", { session, ...inputs }, subject)
