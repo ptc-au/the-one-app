@@ -2,7 +2,7 @@
 // counts, how long ago, sorting, the first day of the week), in English only, with each English region's own way of
 // writing a date, a time and a list (en-US, en-AU, en-GB, en-CA, en-IN; any other region is the world's, en-001).
 // A language that isn't English falls back to the device's, or en-US. Time zones come from the host (`__intl`).
-// Not here: currencies, compact numbers, calendars other than the Gregorian, eras, formatToParts, formatRange, Segmenter,
+// Not here: compact numbers, calendars other than the Gregorian, eras, formatToParts, formatRange, Segmenter,
 // DisplayNames and DurationFormat. An app that asks for one gets an error, never a different answer.
 ;(() => {
   const native = globalThis.__intl
@@ -125,9 +125,12 @@
     #format
     constructor(locales, given) {
       given = options(given)
-      refuse(given, "currency", "currencyDisplay", "currencySign", "compactDisplay", "roundingMode", "roundingPriority", "roundingIncrement", "trailingZeroDisplay", "numberingSystem")
+      refuse(given, "compactDisplay", "roundingMode", "roundingPriority", "roundingIncrement", "trailingZeroDisplay", "numberingSystem")
       const { locale, ...rest } = resolve(locales)
-      const style = option(given, "style", ["decimal", "percent", "unit"], "decimal")
+      const style = option(given, "style", ["decimal", "percent", "currency", "unit"], "decimal")
+      const currency = given.currency === undefined ? undefined : String(given.currency).toUpperCase()
+      if (currency !== undefined && !/^[A-Z]{3}$/.test(currency)) throw new RangeError(`Invalid currency code : ${given.currency}`)
+      if (style === "currency" && currency === undefined) throw new TypeError("Currency code is required with currency style.")
       if (given.notation !== undefined && given.notation !== "standard") throw unsupported(`The ${given.notation} notation`)
       const unit = option(given, "unit", Object.keys(unitNames), undefined)
       if (style === "unit" && unit === undefined) throw new TypeError("Unit is required with unit style.")
@@ -136,6 +139,11 @@
         numberingSystem: "latn",
         style,
         ...(style === "unit" && { unit, unitDisplay: option(given, "unitDisplay", ["short", "narrow", "long"], "short") }),
+        ...(style === "currency" && {
+          currency,
+          currencyDisplay: option(given, "currencyDisplay", ["symbol", "narrowSymbol", "code", "name"], "symbol"),
+          currencySign: option(given, "currencySign", ["standard", "accounting"], "standard"),
+        }),
         minimumIntegerDigits: integer(given, "minimumIntegerDigits", 1, 21, 1),
       }
       const significant = given.minimumSignificantDigits !== undefined || given.maximumSignificantDigits !== undefined
@@ -145,8 +153,8 @@
       } else {
         let min = integer(given, "minimumFractionDigits", 0, 100, undefined)
         let max = integer(given, "maximumFractionDigits", 0, 100, undefined)
-        const fallback = style === "percent" ? 0 : 3
-        if (min === undefined) min = Math.min(0, max ?? fallback)
+        const fallback = style === "percent" ? 0 : style === "currency" ? currencyDigits(currency) : 3
+        if (min === undefined) min = Math.min(style === "currency" ? fallback : 0, max ?? fallback)
         if (max === undefined) max = Math.max(fallback, min)
         if (min > max) throw new RangeError("maximumFractionDigits value is out of range.")
         Object.assign(resolved, { minimumFractionDigits: min, maximumFractionDigits: max })
@@ -186,6 +194,7 @@
       const digits = number.fraction ? `${whole}.${number.fraction}` : whole
       if (r.style === "percent") return `${sign}${digits}%`
       if (r.style === "unit") return sign + unitText(digits, r, number.whole === "1" && !number.fraction, this.#profile.us)
+      if (r.style === "currency") return currencyText(sign, digits, r, this.#profile.region, number.whole === "1" && !number.fraction)
       return sign + digits
     }
     resolvedOptions() {
@@ -193,6 +202,38 @@
     }
   }
   named(NumberFormat, "Intl.NumberFormat")
+
+  // Money, as English writes it: each currency's symbol (CLDR's `en`), a region's own dollar as plain `$` (A$ is `$` in
+  // Australia), its name, its digits after the point, and accounting's brackets for a negative amount.
+  const currencies = {
+    USD: ["$", "$", "US dollar", "US dollars"],
+    AUD: ["A$", "$", "Australian dollar", "Australian dollars"],
+    NZD: ["NZ$", "$", "New Zealand dollar", "New Zealand dollars"],
+    CAD: ["CA$", "$", "Canadian dollar", "Canadian dollars"],
+    SGD: ["SGD", "$", "Singapore dollar", "Singapore dollars"],
+    HKD: ["HK$", "$", "Hong Kong dollar", "Hong Kong dollars"],
+    EUR: ["€", "€", "euro", "euros"],
+    GBP: ["£", "£", "British pound", "British pounds"],
+    JPY: ["¥", "¥", "Japanese yen", "Japanese yen"],
+    CNY: ["CN¥", "¥", "Chinese yuan", "Chinese yuan"],
+    INR: ["₹", "₹", "Indian rupee", "Indian rupees"],
+    PHP: ["₱", "₱", "Philippine peso", "Philippine pesos"],
+    ZAR: ["ZAR", "R", "South African rand", "South African rand"],
+  }
+  const localCurrency = { US: "USD", AU: "AUD", NZ: "NZD", CA: "CAD", SG: "SGD", HK: "HKD", GB: "GBP", IN: "INR", PH: "PHP", ZA: "ZAR", IE: "EUR" }
+  const currencyDigits = (code) => (["JPY", "KRW", "VND", "CLP", "ISK"].includes(code) ? 0 : 2)
+  const currencyText = (sign, digits, r, region, one) => {
+    const known = currencies[r.currency]
+    const accounting = r.currencySign === "accounting" && sign === "-"
+    const signed = (text) => (accounting ? `(${text})` : sign + text)
+    if (r.currencyDisplay === "name") return `${sign}${digits} ${known ? known[one ? 2 : 3] : r.currency}`
+    if (r.currencyDisplay === "code") return signed(`${r.currency}\u00a0${digits}`)
+    const local = localCurrency[region ?? "US"] === r.currency
+    // Australia writes another country's money by its code (USD 5.00); English outside the US says US$ and JP¥.
+    const world = region === undefined || region === "US" || region === "IN" ? known?.[0] : region === "AU" ? r.currency : ({ USD: "US$", JPY: "JP¥" })[r.currency] ?? known?.[0]
+    const symbol = !known ? r.currency : r.currencyDisplay === "narrowSymbol" || local ? known[1] : world
+    return signed(/^[A-Z]{3}$/.test(symbol) ? `${symbol}\u00a0${digits}` : symbol + digits)
+  }
 
   // How English writes each unit: long (singular, plural), short (singular, plural in the US, in the world), narrow.
   const unitNames = {
