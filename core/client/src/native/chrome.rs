@@ -18,7 +18,8 @@ use tokio_tungstenite::tungstenite::Message;
 
 /// How long a browser may go unused before it's stopped: its folder, so its profile, stays.
 const IDLE: Duration = Duration::from_secs(2 * 60 * 60);
-/// What keeps Chrome from work nobody asked it for.
+/// What keeps a hidden Chrome from work nobody asked it for. A window its person uses runs as their own Chrome does,
+/// without these (a renderer limit, no component updates), so what its extensions need is as in any Chrome.
 const QUIET: &[&str] = &[
     "--disable-background-networking",
     "--disable-component-update",
@@ -240,7 +241,7 @@ impl Chrome {
             command.arg("--new-window");
         } else {
             command.args(["--headless=new", "--disable-blink-features=AutomationControlled"]);
-            command.arg(format!("--user-agent={}", agent(&chrome).await));
+            command.arg(format!("--user-agent={}", agent(&chrome).await)).args(QUIET);
         }
         // Its profile is the One App's, whose cookies travel as DevTools gives them, so it keeps them with no key of
         // the computer's: a Mac's keychain must never prompt on its person's screen for a browser they didn't open, and
@@ -250,7 +251,7 @@ impl Chrome {
         } else if cfg!(target_os = "linux") {
             command.arg("--password-store=basic");
         }
-        command.args(QUIET).arg("about:blank");
+        command.arg("about:blank");
         command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
