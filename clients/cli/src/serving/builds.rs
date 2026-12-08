@@ -9,13 +9,13 @@ use client::builds::download_to;
 /// and the server's `one serve run` each take the same build at once, which on Windows one couldn't write while the
 /// other held it (os error 32). A network's own app takes its network's own build (`networks_build`), as its name and
 /// icon are in it, and otherwise it's the platform's.
-pub(super) async fn fetched_program(client: &Client, one: &Value, program: &Path) -> Result<Fetched> {
+pub(super) async fn fetched_program(one: &Value, program: &Path) -> Result<Fetched> {
     let build = one["build"].as_str().context("a build says which it is")?;
     ensure!(count(build) >= count(client::build()), "The network's build of one, {build}, is older than this one, {}.", client::build());
     let program = program.canonicalize()?;
     let staging = Staging::start(&program)?;
     let new = match networks_own(&program) {
-        true => networks_build(client, build, &program).await?,
+        true => networks_build(one, &program).await?,
         false => unpacked(one, &program).await?,
     };
     let started = checked(&new, &program).await;
@@ -183,13 +183,6 @@ async fn checked(new: &Path, program: &Path) -> Result<Option<String>> {
     };
 }
 
-/// The kind of computer a network's own app is published for, as its Software Update names it: a Mac's `mac`, and
-/// Windows' `windows-program`, which its app updates to where the installer itself would close it (`tooling/installers`).
-#[cfg(target_os = "macos")]
-const PLATFORM: &str = "mac";
-#[cfg(windows)]
-const PLATFORM: &str = "windows-program";
-
 /// The network's update feed, `<address>/download/latest.json` (`feed` in `apps/software-update/server/index.ts`, which
 /// says its shape and that it never changes): a plain GET, with no sign-in and no server, as Sparkle's appcast and Tauri's
 /// `latest.json` are read. Its entry for `target`, as `fetch` and `download_to` take a build, checked it's signed by the
@@ -238,17 +231,6 @@ async fn networks_published(client: &Client) -> Result<Option<Value>> {
     entry(client, &feed_target()).await
 }
 
-/// The network's own build `build` of its app for this kind of computer, `networks_published`'s: a network's own
-/// app's latest is its network's installer's build (`download`), so it's there.
-#[cfg(any(target_os = "macos", windows))]
-async fn networks_published_build(client: &Client, build: &str) -> Result<Value> {
-    let published = networks_published(client).await?;
-    let published = published.with_context(|| format!("The network's Software Update has no {PLATFORM} for this app to take its build from."))?;
-    let has = published["build"].as_str().unwrap_or_default();
-    ensure!(has == build, "The network's {PLATFORM} is the build {has}, not {build}: this app takes the build its network's is.");
-    Ok(published)
-}
-
 /// Never a network's own app, which a Mac's bundle and Windows' `network` say (`networks_own`).
 #[cfg(not(any(target_os = "macos", windows)))]
 async fn networks_published(_: &Client) -> Result<Option<Value>> {
@@ -260,11 +242,10 @@ async fn networks_published(_: &Client) -> Result<Option<Value>> {
 /// keeps the app's name and icon, where the platform's `one.exe` took them (Task Manager and Explorer said the One App).
 /// The installer itself isn't the update: it closes the app and its server, the updater among them.
 #[cfg(windows)]
-async fn networks_build(client: &Client, build: &str, program: &Path) -> Result<PathBuf> {
-    let published = networks_published_build(client, build).await?;
+async fn networks_build(published: &Value, program: &Path) -> Result<PathBuf> {
     ensure!(published["sha256"].is_string(), "The network's program for Windows says no SHA-256 to check it by.");
     let new = beside(program)?;
-    download_to(&published, &new).await?;
+    download_to(published, &new).await?;
     Ok(new)
 }
 
@@ -299,7 +280,7 @@ async fn signer(program: &Path) -> Result<Option<String>> {
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
-async fn networks_build(_: &Client, _: &str, _: &Path) -> Result<PathBuf> {
+async fn networks_build(_: &Value, _: &Path) -> Result<PathBuf> {
     bail!("A network's own app updates itself only on a Mac and on Windows.")
 }
 
@@ -322,12 +303,11 @@ pub(super) fn bundle_of(program: &Path) -> Option<PathBuf> {
 /// another bundle ("Code Signature Invalid", on Andre's Mac on 23 Nov 2026). It's put beside the app it replaces
 /// (`beside`), on the same volume, to be swapped with it in one step (`put`).
 #[cfg(target_os = "macos")]
-async fn networks_build(client: &Client, build: &str, program: &Path) -> Result<PathBuf> {
-    let published = networks_published_build(client, build).await?;
+async fn networks_build(published: &Value, program: &Path) -> Result<PathBuf> {
     let name = published["name"].as_str().context("an installer has a name")?.to_owned();
     let image = env::temp_dir().join(format!("one.{}.dmg", std::process::id()));
     let volume = env::temp_dir().join(format!("one.{}.volume", std::process::id()));
-    let downloaded = download_to(&published, &image).await;
+    let downloaded = download_to(published, &image).await;
     let new = beside(program)?;
     let taken = async {
         downloaded?;

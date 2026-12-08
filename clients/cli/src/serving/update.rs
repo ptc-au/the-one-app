@@ -79,7 +79,7 @@ async fn take_own(client: &Client) -> Result<Option<String>> {
     if count(&latest) <= count(client::build()).max(count(&there)) {
         return Ok(None);
     }
-    put(&fetched_program(client, &one, &program).await?, &program)?;
+    put(&fetched_program(&one, &program).await?, &program)?;
     Ok(Some(latest))
 }
 
