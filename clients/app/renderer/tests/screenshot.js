@@ -856,22 +856,36 @@ function squeezedWords(nodes, window) {
 }
 
 /// Words drawn past the side of what they're in, or of the window, where nothing scrolls them there: a line that didn't
-/// wrap in the width it was given. → what's wrong, a line each.
+/// wrap in the width it was given. Its pieces of text say where its words are, as they're as wide as their ink, where its
+/// own box is as wide as what it's in (a strip meant to be dragged wider than the window stretches its text with it),
+/// and what clips it shows none of them past its box (an event's title in a calendar's block of its time). → what's
+/// wrong, a line each.
 const MOVED = ["transform", "translateX", "translateY", "scale", "scaleX", "scaleY", "rotate"]
 function overflowingWords(nodes, width) {
   const parent = new Map(nodes.flatMap((node) => (node.children ?? []).map((child) => [child, node])))
+  const byId = new Map(nodes.map((node) => [node.node, node]))
   return nodes.flatMap((node) => {
-    if (node.kind !== "text" || !node.rect || !(node.opacity > 0) || !(node.seen > 0) || node.rect.width <= 0) return []
+    if (node.kind !== "text" || !node.rect || !(node.opacity > 0) || !(node.seen > 0)) return []
     const above = []
     for (let up = parent.get(node.node); up; up = parent.get(up.node)) above.push(up)
     // What scrolls sideways shows the rest as it's scrolled, and a transform moves words where it's meant to, by its
     // style or by keyframes (a list under a screen pushed over it, by the screen's timeline).
     const frames = (up) => (typeof up.resolved?.animationName === "object" ? Object.values(up.resolved.animationName) : [])
     if ([node, ...above].some((up) => up.kind === "scroll" || MOVED.some((key) => up.resolved?.[key] !== undefined || frames(up).some((frame) => key in frame)))) return []
-    const { x, width: wide } = node.rect
-    if (x < -0.5 || x + wide > width + 0.5) return [`"${node.name}" is drawn from x ${Math.round(x)} to ${Math.round(x + wide)}, past the window's ${width}`]
+    const ink = (node.children ?? []).map((child) => byId.get(child)).filter((piece) => piece?.kind === "raw-text" && piece.rect?.width > 0)
+    let x = ink.length ? Math.min(...ink.map((piece) => piece.rect.x)) : node.rect.x
+    let right = ink.length ? Math.max(...ink.map((piece) => piece.rect.x + piece.rect.width)) : node.rect.x + node.rect.width
+    const clips = [node, ...above].filter((up) => up.resolved?.overflow === "hidden" && up.rect)
+    for (const clip of clips) {
+      x = Math.max(x, clip.rect.x)
+      right = Math.min(right, clip.rect.x + clip.rect.width)
+    }
+    if (right - x <= 0) return []
+    if (x < -0.5 || right > width + 0.5) return [`"${node.name}" is drawn from x ${Math.round(x)} to ${Math.round(right)}, past the window's ${width}`]
+    // What's in a clip is drawn no further than that clip's box, whatever its own parent's.
+    if (clips.length) return []
     const box = above.find((up) => up.rect)?.rect
-    if (box && (x < box.x - 0.5 || x + wide > box.x + box.width + 0.5)) return [`"${node.name}" is drawn from x ${Math.round(x)} to ${Math.round(x + wide)}, past what it's in, from ${Math.round(box.x)} to ${Math.round(box.x + box.width)}`]
+    if (box && (x < box.x - 0.5 || right > box.x + box.width + 0.5)) return [`"${node.name}" is drawn from x ${Math.round(x)} to ${Math.round(right)}, past what it's in, from ${Math.round(box.x)} to ${Math.round(box.x + box.width)}`]
     return []
   })
 }
