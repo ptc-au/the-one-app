@@ -300,10 +300,13 @@ async function main() {
     }
 
     await Bun.sleep(POLL_MS);
-    git("fetch", "-q", "origin", "main");
-    const runs = queryRuns(current.oid);
-    const updated = runs.find((r) => r.id === current!.id);
-    if (updated) current = updated;
+    try {
+      const runs = queryRuns(current.oid);
+      const updated = runs.find((r) => r.id === current!.id);
+      if (updated) current = updated;
+    } catch (error) {
+      console.error(`Poll error (will retry in ${POLL_MS / 1000}s): ${error instanceof Error ? error.message : error}`);
+    }
   }
 }
 

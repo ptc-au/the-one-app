@@ -611,6 +611,7 @@ jobs:
     runs-on: macos-15
     strategy:
       fail-fast: false
+      max-parallel: 1
       matrix:
         include: ${{ fromJson(needs.plan.outputs.networks) }}
     environment: ${{ matrix.name }}
