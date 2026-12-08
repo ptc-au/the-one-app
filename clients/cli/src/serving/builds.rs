@@ -18,10 +18,10 @@ pub(super) async fn fetched_program(one: &Value, program: &Path) -> Result<Fetch
         true => networks_build(one, &program).await?,
         false => unpacked(one, &program).await?,
     };
-    let started = checked(&new, &program).await;
-    if !started.as_ref().is_ok_and(|started| started.as_deref() == Some(build)) {
-        started?;
-        bail!("The build {build} of one doesn't start here.")
+    match checked(&new, &program).await? {
+        Stated::Build(said) if said == build => {}
+        Stated::Build(said) => bail!("The build {build} of one starts as {said} instead."),
+        Stated::Failed(why) => bail!("The build {build} of one doesn't start here: {why}"),
     }
     Ok(Fetched { new, _staging: staging })
 }
@@ -171,7 +171,7 @@ pub(super) fn remove(path: &Path) {
 
 /// The build the build `new` says it is, as `program` is to run it, once it's checked it may: on a Mac, signed by the
 /// platform for its bundle (`bundled`); on Windows, signed by whoever signed the program in place (`signed_alike`).
-async fn checked(new: &Path, program: &Path) -> Result<Option<String>> {
+async fn checked(new: &Path, program: &Path) -> Result<Stated> {
     #[cfg(target_os = "macos")]
     return bundled(new, program).await;
     #[cfg(windows)]
@@ -334,7 +334,7 @@ async fn networks_build(published: &Value, program: &Path) -> Result<PathBuf> {
 /// (`networks_build`) signed by the platform as this app, by its identifier, and notarised (`checked_app`). A program
 /// that isn't in a bundle is only run.
 #[cfg(target_os = "macos")]
-pub(super) async fn bundled(new: &Path, program: &Path) -> Result<Option<String>> {
+pub(super) async fn bundled(new: &Path, program: &Path) -> Result<Stated> {
     if bundle_of(program).is_none() {
         return build_of(new).await;
     }
@@ -368,18 +368,61 @@ pub(super) fn checked_app(new: &Path, program: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The build the program `program` says it is (`one --version`), if it starts. It's run as `tar` is (`ran`), on a
-/// thread of its own and with a minute, and the one thread all of `one serve` runs on goes on meanwhile: a build of
-/// `one` that hangs as it starts fails the update that asked for it, saying so, where it held the server for hours.
-pub async fn build_of(program: &Path) -> Result<Option<String>> {
+/// What running a program with `--version` said (`build_of`): the build it says it is, or, where it didn't start, why.
+pub enum Stated {
+    /// The build it says it is.
+    Build(String),
+    /// Why it didn't start: what running it failed with, or the status it ended with and the last of its stderr.
+    Failed(String),
+}
+
+impl Stated {
+    /// The build, where it says one: a program that doesn't start here is no build to whoever asks what's installed.
+    pub fn build(self) -> Option<String> {
+        match self {
+            Stated::Build(build) => Some(build),
+            Stated::Failed(_) => None,
+        }
+    }
+}
+
+/// The build the program `program` says it is (`one --version`), or why it didn't start: what running it failed with,
+/// or the status it ended with and the last of what it said on stderr. It's run as `tar` is (`ran`), on a thread of
+/// its own and with a minute, and the one thread all of `one serve` runs on goes on meanwhile: a build of `one` that
+/// hangs as it starts fails the update that asked for it, saying so, where it held the server for hours.
+pub async fn build_of(program: &Path) -> Result<Stated> {
     let mut version = command(program);
     version.arg("--version");
     let output = match ran(version, Duration::from_secs(60)).await {
-        // One that doesn't start here says no build, which whoever asked says in its own words (`fetched_program`).
-        Err(error) if error.downcast_ref::<std::io::Error>().is_some() => return Ok(None),
-        output => output?,
+        Ok(output) => output,
+        // One that can't be run at all, as a build for another computer, or one whose libraries went, says why.
+        Err(error) => {
+            let why = match error.downcast_ref::<std::io::Error>() {
+                Some(error) => format!("{} couldn't run: {error}", program.display()),
+                None => format!("{error}"),
+            };
+            return Ok(Stated::Failed(why));
+        }
     };
-    Ok(String::from_utf8_lossy(&output.stdout).split_whitespace().nth(1).map(str::to_owned))
+    let said = String::from_utf8_lossy(&output.stdout);
+    let build = said.split_whitespace().nth(1).map(str::to_owned);
+    match (output.status.success(), build) {
+        (true, Some(build)) => Ok(Stated::Build(build)),
+        (true, None) => Ok(Stated::Failed(format!("it ended ({}) and said nothing of a build", output.status))),
+        (false, _) => Ok(Stated::Failed(ended(&output))),
+    }
+}
+
+/// What a program that didn't start said, for the error on it: the status it ended with (`exit status: 101`) and the
+/// last of its stderr, which is where a failure says what stopped it, rather than the whole of what it printed.
+fn ended(output: &std::process::Output) -> String {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let lines: Vec<&str> = stderr.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
+    let last = lines[lines.len().saturating_sub(5)..].join("\n");
+    match last.is_empty() {
+        true => format!("it ended ({}) and said nothing", output.status),
+        false => format!("it ended ({}) and said:\n{last}", output.status),
+    }
 }
 
 /// Puts the build `new` in place of `program`, in one step: a program, or on a Mac its whole app, swapped with

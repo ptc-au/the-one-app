@@ -28,7 +28,7 @@ pub async fn take_latest(client: &Client) -> Result<Option<String>> {
         && let Some(latest) = client.latest().await?
     {
         let newest = latest.get(&name()).and_then(Value::as_str).unwrap_or_default();
-        let there = build_of(&program()?).await?.unwrap_or_default();
+        let there = build_of(&program()?).await?.build().unwrap_or_default();
         if count(newest) <= count(client::build()).max(count(&there)) {
             return Ok(None);
         }
@@ -60,7 +60,7 @@ async fn in_place() -> Option<String> {
     if cfg!(debug_assertions) {
         return None;
     }
-    let there = build_of(&program().ok()?).await.ok()??;
+    let there = build_of(&program().ok()?).await.ok()?.build()?;
     (count(&there) > count(client::build())).then_some(there)
 }
 
@@ -75,7 +75,7 @@ async fn take_own(client: &Client) -> Result<Option<String>> {
         builds.remove(PROGRAM).with_context(|| format!("The network has no build of {PROGRAM} for {} yet.", target()))?
     };
     let latest = one["build"].as_str().context("The network's latest build says no build")?.to_owned();
-    let there = build_of(&program).await?.unwrap_or_default();
+    let there = build_of(&program).await?.build().unwrap_or_default();
     if count(&latest) <= count(client::build()).max(count(&there)) {
         return Ok(None);
     }
