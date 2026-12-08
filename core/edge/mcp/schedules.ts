@@ -1,4 +1,6 @@
 // Runs cron schedules (`schedule({ cron })`) for all trusted apps and core services (Encryption's check) from one network-scoped Durable Object alarm.
+// A schedule without `permissions` runs once for each subject with data, as that subject: the subjects an Actor has told `list` it
+// has data for (its first write), and the app's owner. One with `permissions` runs once, with no subject.
 import { DurableObject } from "cloudflare:workers";
 import { Cron } from "croner";
 import { durable } from "../durable.ts";
@@ -18,7 +20,15 @@ const CORE_SCHEDULES: readonly { service: "encryption"; export: string; tool: st
 export class Schedules extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
-    ctx.blockConcurrencyWhile(async () => void ctx.storage.sql.exec("create table if not exists scheduled (app text not null, export text not null, at integer not null, primary key (app, export))"));
+    ctx.blockConcurrencyWhile(async () => {
+      ctx.storage.sql.exec("create table if not exists scheduled (app text not null, export text not null, at integer not null, primary key (app, export))");
+      ctx.storage.sql.exec("create table if not exists subjects (app text not null, subject text not null, primary key (app, subject))");
+    });
+  }
+
+  /** An app's Actor for `subject` has data, so the app's schedules run for it. */
+  list(app: string, subject: string) {
+    this.ctx.storage.sql.exec("insert or ignore into subjects values (?, ?)", app, subject);
   }
 
   /** Evaluates due schedules and arms the alarm for the next run. */
@@ -51,7 +61,7 @@ export class Schedules extends DurableObject<Env> {
 
     for (const app of apps.filter((a) => !stored(a) && a.trusted && a.described)) {
       for (const trigger of app.described!.triggers.filter((t) => t.kind === "schedule")) {
-        checkDue(app.id, String(trigger.export), String(trigger.cron), () => this.#call(app, trigger));
+        checkDue(app.id, String(trigger.export), String(trigger.cron), () => this.#run(app, trigger));
       }
     }
 
@@ -65,8 +75,17 @@ export class Schedules extends DurableObject<Env> {
     await Promise.all(calls);
   }
 
-  async #call(app: Built, trigger: Record<string, any>) {
-    const [subject, caller] = trigger.permissions == null ? [app.owner, { kind: "housekeeping", permissions: [] }] : [null, { kind: "housekeeping", permissions: trigger.permissions }];
+  /** One call for each subject with data, or one for housekeeping or an app whose data is the network's. */
+  async #run(app: Built, trigger: Record<string, any>) {
+    if (trigger.permissions != null) return this.#call(app, trigger, null);
+    if (app.described!.app.own === "network") return this.#call(app, trigger, app.owner);
+    const subjects = new Set(this.ctx.storage.sql.exec("select subject from subjects where app = ?", app.id).toArray().map((r) => r.subject as string));
+    if (app.owner !== "network") subjects.add(app.owner);
+    await Promise.all([...subjects].map((subject) => this.#call(app, trigger, subject)));
+  }
+
+  async #call(app: Built, trigger: Record<string, any>, subject: string | null) {
+    const caller = { kind: "housekeeping", permissions: trigger.permissions ?? [] };
     const name = app.described!.app.own === "network" ? "network" : (subject ?? "network");
     const call = {
       app: app.id,
@@ -91,7 +110,7 @@ export class Schedules extends DurableObject<Env> {
     } catch (caught) {
       error = String(caught);
     }
-    step(trace, `${app.id} ${trigger.export}`, began, { "one.app": app.id, "one.hook": trigger.export, "one.outcome": error ? "error" : "ok" }, error?.slice(0, 1000));
+    step(trace, `${app.id} ${trigger.export}`, began, { "one.app": app.id, "one.hook": trigger.export, ...(subject && { "one.for": subject }), "one.outcome": error ? "error" : "ok" }, error?.slice(0, 1000));
   }
 
   async #callCore(job: (typeof CORE_SCHEDULES)[number]) {

@@ -189,6 +189,7 @@ export class AppActor extends DurableObject<Env> {
   #idleGeneration = 0;
   #kept?: { app: string; subject: string };
   #actor?: Kept;
+  #told = false;
   #timers = new Timers(this.ctx.storage);
   #snapshots = new Snapshots(this.ctx.storage);
 
@@ -234,7 +235,10 @@ export class AppActor extends DurableObject<Env> {
         }
         pending = res.pending === true;
         const { wrote, pending: _pending, ...answer } = res;
-        if (wrote) await this.#timers.snapshots.changed();
+        if (wrote) {
+          await this.#timers.snapshots.changed();
+          await this.#listed(call);
+        }
         return answer;
       } finally {
         this.#inFlight--;
@@ -489,6 +493,16 @@ export class AppActor extends DurableObject<Env> {
     if (this.#address !== undefined) return this.#address;
     this.#address = await durable(this.env.PRESENCE, "network", (p) => p.networkAddress()).catch(() => null);
     return this.#address;
+  }
+
+  /** Tells Schedules, once, that this subject has data for the app, so the app's schedules run for it. */
+  async #listed(call: ActorCall): Promise<void> {
+    if (call.name === "network" || this.#told) return;
+    if ((await this.ctx.storage.get("scheduled")) === undefined) {
+      await durable(this.env.SCHEDULES, "network", (schedules) => schedules.list(call.app, call.name));
+      await this.ctx.storage.put("scheduled", true);
+    }
+    this.#told = true;
   }
 
   async #remember(call: Kept): Promise<void> {
