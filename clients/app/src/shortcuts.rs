@@ -435,6 +435,7 @@ mod device {
         }
         std::fs::create_dir_all(&folder)?;
         let program = cli::serving::program()?;
+        forget_under_other_names(&folder, &program);
         let copy = unbundled(&program)?;
         let mut made = Vec::new();
         for shortcut in shortcuts {
@@ -457,6 +458,28 @@ mod device {
             std::fs::remove_dir(&folder)?;
         }
         Ok(())
+    }
+
+    /// Removes the shortcuts this program made when its app had another name, which a rename leaves in a folder of that
+    /// name beside `folder`: the bundles that say it's their program (`OneAppProgram`), and their folder once it's empty.
+    fn forget_under_other_names(folder: &Path, program: &Path) {
+        let Some(applications) = folder.parent() else { return };
+        let ours = format!("<key>OneAppProgram</key><string>{}</string>", program.to_string_lossy().replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;"));
+        for other in std::fs::read_dir(applications).into_iter().flatten().flatten().map(|entry| entry.path()) {
+            if other == folder || !other.is_dir() || other.extension().is_some() {
+                continue;
+            }
+            let mut removed = false;
+            for bundle in std::fs::read_dir(&other).into_iter().flatten().flatten().map(|entry| entry.path()) {
+                if std::fs::read_to_string(bundle.join("Contents/Info.plist")).is_ok_and(|info| info.contains(&ours)) {
+                    register(&bundle, "-u");
+                    removed |= std::fs::remove_dir_all(&bundle).is_ok();
+                }
+            }
+            if removed {
+                let _ = std::fs::remove_dir(&other);
+            }
+        }
     }
 
     /// Where an app's bundle is.
@@ -705,7 +728,7 @@ pub fn app_id(entrypoint: &str, subject: Option<&str>) -> String {
 }
 
 /// An app's screen's name where the computer lists it beside other networks' apps (its windows, Spotlight, Raycast,
-/// the Start menu): after the name of its network's app, "the" left off, as `PTC App · Virtual Office`. It's a middle
+/// the Start menu): after the name of its network's app, "the" left off, as `One App · Virtual Office`. It's a middle
 /// dot, as a Mac's and Windows' file names, which a shortcut is, can't have a colon.
 pub fn titled(name: &str) -> String {
     let network = ::client::app_name();

@@ -143,7 +143,7 @@ pub(super) fn installed(program: &Path) -> Result<PathBuf> {
 }
 
 /// Where a build to put in place of `program` is put first, beside what it replaces (`installed`), as it's moved
-/// there in one step: `.ptc.<pid>.new`, `.The PTC App.app.<pid>.new`. A dot first keeps Spotlight and launchers from listing it.
+/// there in one step: `.ptc.<pid>.new`, `.PTC.app.<pid>.new`. A dot first keeps Spotlight and launchers from listing it.
 pub(super) fn beside(program: &Path) -> Result<PathBuf> {
     let installed = installed(program)?;
     let name = installed.file_name().context("what's installed has a name")?.to_string_lossy();

@@ -29,7 +29,7 @@ server needs it, and it's no row to switch.
 
 The network's own installers, its app as a person installs it the first time on a Mac, Windows, Linux or Android, are
 kept here: `installers` lists them, and `tooling/release client` publishes each (`publish_installer`, the file sent as
-an upload: `one software-update publish_installer --platform mac --name "the PTC App.dmg" --build <build> --file-from
+an upload: `one software-update publish_installer --platform mac --name "PTC.dmg" --build <build> --file-from
 <path>`), in place of the one before, and `installer` gives one with a link that downloads it. From then on the app
 updates itself, from the update feed.
 

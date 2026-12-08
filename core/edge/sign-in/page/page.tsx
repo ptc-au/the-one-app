@@ -30,7 +30,7 @@ const markDark = "/Logo-dark.png"
 /// The network's name, as its manifest says it (`../worker.ts`): the app its notes send someone back to, and the tab's,
 /// which a password manager may name what it saves here by.
 const [app, setApp] = createSignal("the One App")
-/// The network as people call it for short, "PTC" for "the PTC App": its name without the article and the word App.
+/// The network as people call it for short, "One" for "the One App": its name without the article and the word App.
 const short = () => app().replace(/^the /i, "").replace(/ App$/, "")
 fetch("/manifest.webmanifest")
   .then((response) => response.json())

@@ -51,7 +51,7 @@ export const [device, setDevice] = createSignal<{ target?: string; web?: boolean
 client().then(({ pinsShortcuts, launcher, target, web, network, mac }) => (setPins(!!pinsShortcuts), setLauncher(!!launcher), setDevice({ target, web, network, mac: !!mac })), () => {})
 
 /// Every network's app running on this computer, which the launcher switches between, over its search, where there's
-/// more than one (the One App and the PTC App), each by its logo and name and its key (⌘1, ⌘2); asked each time the
+/// more than one (the One App and PTC), each by its logo and name and its key (⌘1, ⌘2); asked each time the
 /// launcher's shown, as one may have started or quit (`askNetworks`).
 export type Network = NonNullable<Client["networks"]>[number]
 export const [networks, setNetworks] = createSignal<Network[]>([])

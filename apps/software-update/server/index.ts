@@ -171,7 +171,7 @@ export const publish_installer = mutation({
     required: ["platform", "name", "build", "file"],
     properties: {
       platform: { type: "string", enum: PLATFORMS },
-      name: { type: "string", description: "Its file's name, as it's downloaded: the PTC App.dmg" },
+      name: { type: "string", description: "Its file's name, as it's downloaded: PTC.dmg" },
       build: { type: "string", description: "The build of the network's app it installs, as `one builds` names it" },
       file: { type: "string", format: "upload", description: "The installer" },
       sha256: { type: "string", description: "Its SHA-256, in hex, which whatever downloads it checks" },
@@ -181,7 +181,7 @@ export const publish_installer = mutation({
   changes: ["installers", "installer"],
   async handler(args, env: Env<"DB" | "BLOBS">) {
     if (args.name.includes("/") || args.name.includes("\\") || args.name.trim() !== args.name || args.name === "") {
-      throw new RefusedError("An installer's name is a file's name, with no folder: the PTC App.dmg");
+      throw new RefusedError("An installer's name is a file's name, with no folder: PTC.dmg");
     }
     const meta = await env.BLOBS.head(args.file);
     if (!meta) throw new RefusedError(`${args.file} didn't arrive: send the installer to its upload's link first.`);

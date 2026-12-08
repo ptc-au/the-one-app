@@ -69,7 +69,7 @@ function device(request: Request, url: URL): Device | null {
 /** Text as HTML says it. */
 const text = (words: string) => words.replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`);
 const logo = (device: Device) => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${DEVICES[device].logo}"/></svg>`;
-/** The file a link downloads, by the last part of its path: `the PTC App.dmg`. */
+/** The file a link downloads, by the last part of its path: `PTC.dmg`. */
 const file = (link: string) => decodeURIComponent(new URL(link).pathname.split("/").pop() || "") || link;
 
 /** What each kind of installer is, by its file's ending, as a browser is told. */

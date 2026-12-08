@@ -42,6 +42,8 @@ ManifestDPIAware true
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
 InstallDir "$LOCALAPPDATA\Programs\${NAME}"
+; An app already installed is installed over where it is, whatever its name was.
+InstallDirRegKey HKCU "${UNINSTALL}" InstallLocation
 BrandingText "${NAME} ${VERSION}"
 
 VIProductVersion "${VERSION}.0"
@@ -91,6 +93,20 @@ Section
     File "/oname=icon.ico" "${ICON}"
   !endif
   WriteUninstaller "$INSTDIR\uninstall.exe"
+
+  ; An app that was called something else has its entries made for that name moved to this one: its Start menu entry and
+  ; folder of apps' shortcuts, and its start at login.
+  ReadRegStr $1 HKCU "${UNINSTALL}" DisplayName
+  ${If} $1 != ""
+  ${AndIf} $1 != "${NAME}"
+    Delete "$SMPROGRAMS\$1.lnk"
+    RMDir /r "$SMPROGRAMS\$1"
+    ReadRegStr $2 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "$1"
+    ${If} $2 != ""
+      DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "$1"
+      WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${NAME}" "$2"
+    ${EndIf}
+  ${EndIf}
 
   ; Beside the folder of the app's apps' shortcuts, which the app keeps (`clients/app/src/shortcuts.rs`).
   CreateShortcut "$SMPROGRAMS\${NAME}.lnk" "$INSTDIR\${COMMAND}.exe" "" "${SHOWN}"

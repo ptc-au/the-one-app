@@ -83,7 +83,7 @@ const look = styles({
   go: { alignSelf: "stretch" },
 })
 
-/// The network as Welcome shows it: its name ("the PTC App") and its logo, light and dark, as data where it has one
+/// The network as Welcome shows it: its name ("PTC") and its logo, light and dark, as data where it has one
 /// of its own, which a native window draws (only an app's own files load there), or else the One App's. It's asked as
 /// an onboarding step first draws it, not as the Home Screen opens, which only onboarding's steps need it for; and once
 /// asked it stays, as nothing owns it.

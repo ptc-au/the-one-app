@@ -1,5 +1,5 @@
 //! The launcher's shortcut, which shows it from anywhere, or puts it away: one for every network's app on this
-//! computer (the One App, and a network's own, as the PTC App beside it), as a person has one keyboard. The computer
+//! computer (the One App, and a network's own, as PTC beside it), as a person has one keyboard. The computer
 //! keeps it in one folder they share (`shared`): the shortcut chosen, which network was used last (`last`), where the
 //! launcher was dragged to (`places`), and where each app running listens (`apps/<identifier>`, its channel,
 //! `hosts::address`). The first of them running has it

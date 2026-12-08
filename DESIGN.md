@@ -49,7 +49,7 @@ Visual design system and owner-decided UI principles for the One App. Exact toke
 - **Problems show in place.** Show one problem box (symbol, title, one sentence, the action that fixes it). Trace IDs belong in CLI/MCP, never on a user's screen.
 - **Empty states.** One grey line centred in its space (like iOS `ContentUnavailableView`), with a button only for an obvious first step.
 - **Short text.** One idea per sentence, fewest words that still say it. List real items instead of counts ("on You and Work", not "2 pages"). Version numbers show only in the App Store (and a device's About page).
-- **The product's name.** Always spelled **the One App** with a lowercase "the", even at the start of a sentence or title ("the PTC App").
+- **The product's name.** Always spelled **the One App** with a lowercase "the", even at the start of a sentence or title.
 
 ## Colour, Dark Mode & Glass
 

@@ -1,6 +1,6 @@
 //! A Mac app's own process, as Chrome's app shims are for its installed web apps: each app's bundle in
 //! `~/Applications/<this app's name>/` (`shortcuts`) starts this program, which draws that app's window itself, so
-//! macOS gives it its own Dock tile, Cmd-Tab entry and menu bar, named and drawn as its bundle is ("PTC App · Git
+//! macOS gives it its own Dock tile, Cmd-Tab entry and menu bar, named and drawn as its bundle is ("One App · Git
 //! Repos"). It holds no client of its own: what its window asks of the network, and what the client keeps, it asks the
 //! One App, over the channel every app's window talks on (`hosts`), started if it isn't running, which tells it what
 //! every window hears. It ends as its last window closes, as a Mac app whose windows are its documents does, and as

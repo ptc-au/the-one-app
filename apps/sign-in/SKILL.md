@@ -30,7 +30,7 @@ that one question for it, and a new device when they also say the code it shows 
 - `network` says the network's name, icon and logo, and `set_network` sets them, for whoever invites: null is the One App's. Its icon,
   on a tile of its own, is its web app's tab, Home Screen icon and manifest, and its own apps' icon; its logo, its mark
   alone, is what its sign-in page draws, one for a light page and one for a dark, either alone shown on both (`--name
-  "the PTC App" --icon-from icon.b64 --logo-from logo/`, square PNGs as base64, `logo/` holding `light` and `dark`). A
+  "PTC" --icon-from icon.b64 --logo-from logo/`, square PNGs as base64, `logo/` holding `light` and `dark`). A
   network's own app is finished with the same. Its `apple_app` and `android_package`, which `tooling/installers` sets as it publishes
   the network's installers, are trusted with its passkeys and links (`/.well-known/apple-app-site-association`,
   `/.well-known/assetlinks.json`). Its `sleep_after` is how many minutes its Cloudflare server, which runs while none of

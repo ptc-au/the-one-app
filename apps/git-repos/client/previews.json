@@ -22,7 +22,7 @@
             "name": "the-ptc-app",
             "visibility": "everyone",
             "group": null,
-            "description": "The PTC App's network repo, synced with GitHub",
+            "description": "PTC's network repo, synced with GitHub",
             "pushed": 1767225300000,
             "pushes": true,
             "clone": "one::network/made/git-repos/the-ptc-app"
