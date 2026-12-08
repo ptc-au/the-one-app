@@ -256,6 +256,7 @@ impl Browsers {
         command.arg(format!("--user-data-dir={}", profile.display())).arg("--remote-debugging-port=0");
         command.args(["--no-first-run", "--no-default-browser-check", "--window-size=1280,800"]);
         if headed {
+            messaging_hosts(&profile)?;
             command.arg("--new-window");
         } else {
             command.args(["--headless=new", "--disable-blink-features=AutomationControlled"]);
@@ -505,6 +506,28 @@ async fn devtools(profile: &Path, chrome: &mut Child, log: &Path) -> Result<u16>
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     bail!("Chrome's DevTools didn't start in 30 seconds")
+}
+
+/// Lets the person's own apps' extensions reach them in a browser they use (1Password's reaching the 1Password app,
+/// for a passkey): Chrome started with its own `--user-data-dir` looks for a user's native messaging hosts in that
+/// folder's `NativeMessagingHosts` on a Mac and on Linux, rather than where the apps installed them
+/// (developer.chrome.com/docs/extensions/develop/concepts/native-messaging#native-messaging-host-location). Windows
+/// finds them in the registry, wherever the folder is. A hidden browser an agent uses has none, so no app of the
+/// person's answers it.
+fn messaging_hosts(profile: &Path) -> Result<()> {
+    let installed = match std::env::consts::OS {
+        "macos" => "Library/Application Support/Google/Chrome/NativeMessagingHosts",
+        "linux" => ".config/google-chrome/NativeMessagingHosts",
+        _ => return Ok(()),
+    };
+    let Some(home) = std::env::var_os("HOME") else { return Ok(()) };
+    let Ok(hosts) = std::fs::read_dir(Path::new(&home).join(installed)) else { return Ok(()) };
+    let here = profile.join("NativeMessagingHosts");
+    std::fs::create_dir_all(&here)?;
+    for host in hosts.flatten() {
+        std::fs::copy(host.path(), here.join(host.file_name()))?;
+    }
+    Ok(())
 }
 
 /// Has Chrome save what it downloads in the browser's own folder, where `gather` and `remove_download` find it.
