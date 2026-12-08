@@ -76,7 +76,7 @@ async function split(data: Uint8Array, page: number) {
 let bucket: Bucket;
 let store: Store;
 let sql: ReturnType<typeof sqlStorage>;
-const run = () => new Run({ sql: sql as never, artifacts: bucket as never, storage: () => store as never, changing: async () => [], own: "network/", server: "test", progress: () => {}, split });
+const run = () => new Run({ sql: sql as never, artifacts: bucket as never, storage: () => store as never, own: "network/", server: "test", progress: () => {}, split });
 const prefix = "users/alice/";
 const original = new Map<string, Uint8Array>([
   ["users/alice/made/notes/7/text", bytes("Call Bob")],

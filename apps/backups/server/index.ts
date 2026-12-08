@@ -4,7 +4,7 @@
 // this is when, and what the network's owners see and hear of it. Backups are the network's: only its owners see and
 // change them.
 import { Actor, defineApp, mutation, query, RefusedError, schedule, type CallContext, type Database, type Env, type ObjectSchema } from "one";
-import { check as checked, type Made, MIGRATIONS, restore as restored, Run } from "./run.ts";
+import { check as checked, fell, type Made, MIGRATIONS, restore as restored, Run } from "./run.ts";
 import { ENVIRONMENT, storage } from "./storage.ts";
 
 // How often each schedule backs up, in ms.
@@ -123,14 +123,16 @@ export class Backups extends Actor<Bound> {
     const tell = standing.needs && sql.exec("select at from told").toArray().length === 0;
     if (tell) sql.exec("insert or replace into told (id, at) values (1, ?)", Date.now());
     else if (!standing.needs) sql.exec("delete from told");
-    // A backup that holds far less than the one before (the alert rule "backup holds far less") left out what a person made.
-    const [newest, before] = sql.exec<{ blobs: number; bytes: number }>("select blobs, bytes from backups order by at desc limit 2").toArray();
+    // A backup that holds far less than the one before (the alert rule "backup holds far less") left out what a person made,
+    // or the network deleted it: the record names the groups of keys that fell, for the alert to say which.
+    const [newest, before] = sql.exec<{ blobs: number; bytes: number; groups: string | null }>("select blobs, bytes, groups from backups order by at desc limit 2").toArray();
     const attributes = Object.fromEntries(
       Object.entries({
         "one.backup.blobs": newest?.blobs,
         "one.backup.bytes": newest?.bytes,
         "one.backup.blobs_before": before?.blobs,
         "one.backup.bytes_before": before?.bytes,
+        "one.backup.fell": fell(before?.groups ?? null, newest?.groups ?? null),
         "one.backup.last": standing.since,
         "one.backup.every": (standing.every ?? 0) / 1000,
         "one.outcome": standing.needs ? "failed" : "ok",

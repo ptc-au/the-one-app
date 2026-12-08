@@ -43,6 +43,8 @@ export const MIGRATIONS = [
   "create table blobs (key text primary key, tag text not null, object text not null, size integer not null, sha256 text not null, pass text not null)",
   "create table checked (backup text not null, object text primary key, bytes integer not null, digest text, began integer not null)",
   "create index blobs_by_object on blobs (object)",
+  // How many blobs a backup holds under each group of keys (`group`), as a JSON object: what `fell` compares.
+  "alter table backups add column groups text",
 ];
 
 // How many blobs a page of the bucket's listing holds, and how many of those are read from the bucket at once: it's
@@ -92,6 +94,26 @@ export interface Made {
 }
 
 type Blob = { key: string; tag: string; object: string; size: number; sha256: string };
+
+/** The part of a key a backup counts its blobs by: `users/<name>/made/<app>`, `network/own/<app>`, that is four parts under a person or a group and three elsewhere. */
+export const group = (key: string) => key.split("/").slice(0, /^(users|groups)\//.test(key) ? 4 : 3).join("/");
+
+/** How many blobs a group holds to be kept in a backup's counts, and how many it loses between backups to be named in `fell`. */
+const FALL = 100;
+const NAMED = 5;
+
+/** The groups that fell most from backup `before` to backup `now` (JSON objects of group to blobs), as `<group> <before> → <now>`, or `null` where none fell by `FALL` blobs. */
+export function fell(before: string | null, now: string | null): string | null {
+  if (!before || !now) return null;
+  const was = JSON.parse(before) as Record<string, number>;
+  const is = JSON.parse(now) as Record<string, number>;
+  const lost = Object.entries(was)
+    .map(([name, count]) => ({ name, count, now: is[name] ?? 0 }))
+    .filter((one) => one.count - one.now >= FALL)
+    .sort((a, b) => b.count - b.now - (a.count - a.now))
+    .slice(0, NAMED);
+  return lost.length ? lost.map((one) => `${one.name} ${one.count} → ${one.now}`).join("; ") : null;
+}
 
 /** Whether a key is an Actor's R2 snapshot (`workers/snapshot`, which points at its versions, `workers/snapshots/<time>`) or a database's log/snapshot, which are listed last. */
 const logged = (key: string) => /\/(log|snapshot)\/\d+$|\/workers\/snapshot$|\/workers\/snapshots\/\d+$/.test(key);
@@ -212,6 +234,7 @@ export class Run {
     const parts: string[] = [];
     let blobs = 0;
     let bytes = 0;
+    const groups = new Map<string, number>();
     for (let after = ""; after !== END; await turn()) {
       const end = this.nth("select key as at from blobs where key > ? order by key", after);
       const page = this.sql
@@ -223,6 +246,9 @@ export class Run {
         )
         .one();
       if (page.n) parts.push(page.part.slice(1, -1));
+      for (const { key } of this.sql.exec<{ key: string }>("select key from blobs where key > ? and key <= ? order by key", after, end).toArray()) {
+        groups.set(group(key), (groups.get(group(key)) ?? 0) + 1);
+      }
       blobs += page.n;
       bytes += page.bytes;
       after = end;
@@ -235,8 +261,9 @@ export class Run {
     const run = this.sql.exec<{ first: number; sent: number; sent_bytes: number }>("select first, sent, sent_bytes from run").one();
     const made = { name, at: began, took: Date.now() - run.first, blobs, bytes, sent: run.sent, sent_bytes: run.sent_bytes };
     this.sql.exec(
-      "insert into backups (name, at, took, blobs, bytes, sent, sent_bytes, stored, digest) values (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "insert into backups (name, at, took, blobs, bytes, sent, sent_bytes, stored, digest, groups) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       name, began, made.took, made.blobs, made.bytes, made.sent, made.sent_bytes, list.length, sum,
+      JSON.stringify(Object.fromEntries([...groups].filter(([, count]) => count >= FALL))),
     );
     this.set("held", began);
     this.sql.exec("delete from problem");
