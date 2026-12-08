@@ -162,7 +162,7 @@ pub async fn caught_up() {
 async fn apk() {
     static ASKING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _one = ASKING.lock().await;
-    if cfg!(debug_assertions) || APK.lock().expect("nothing panics holding it").is_some() {
+    if cfg!(debug_assertions) || from_play() || APK.lock().expect("nothing panics holding it").is_some() {
         return;
     }
     match downloaded().await {
@@ -209,6 +209,9 @@ async fn downloaded() -> anyhow::Result<Option<(String, std::path::PathBuf)>> {
 /// Downloads and installs a newer Android APK immediately when the user taps Update.
 #[cfg(target_os = "android")]
 pub async fn update_now() -> Result<String, String> {
+    if from_play() {
+        return Ok("Google Play updates this app.".to_owned());
+    }
     if let Some(apk) = APK.lock().expect("nothing panics holding it").take() {
         install(&apk).map_err(|error| format!("Android didn't install it: {error}"))?;
         return Ok(String::new());
@@ -220,6 +223,26 @@ pub async fn update_now() -> Result<String, String> {
         }
         None => Ok("This app is already on the latest build.".to_owned()),
     }
+}
+
+/// Whether Google Play installed this app, which updates it itself, so the network's APK isn't installed over it.
+#[cfg(target_os = "android")]
+fn from_play() -> bool {
+    use jni::objects::{JClass, JObject};
+    let (vm, context) = ::client::android_context();
+    let Ok(vm) = (unsafe { jni::JavaVM::from_raw(vm.cast()) }) else { return false };
+    let Ok(mut env) = vm.attach_current_thread() else { return false };
+    let context = unsafe { JObject::from_raw(context.cast()) };
+    let mut asked = || -> jni::errors::Result<bool> {
+        let loader = env.call_method(&context, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?.l()?;
+        let name = env.new_string("app.theone.client.Updates")?;
+        let class = env.call_method(&loader, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;", &[(&name).into()])?.l()?;
+        env.call_static_method(JClass::from(class), "fromPlay", "(Landroid/content/Context;)Z", &[(&context).into()])?.z()
+    };
+    asked().unwrap_or_else(|_| {
+        let _ = env.exception_clear();
+        false
+    })
 }
 
 /// Installs `apk` in place of this app with Android's PackageInstaller (`Updates.kt`), which ends this process.

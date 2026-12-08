@@ -15,6 +15,18 @@ import java.io.File
  * (UPDATE_PACKAGES_WITHOUT_USER_ACTION), as an app store's updates go. Android ends the app as it replaces it.
  */
 object Updates {
+  /** Whether Google Play installed this app, which updates it itself. */
+  @JvmStatic
+  fun fromPlay(context: Context): Boolean {
+    val installer = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+      context.packageManager.getInstallSourceInfo(context.packageName).installingPackageName
+    } else {
+      @Suppress("DEPRECATION")
+      context.packageManager.getInstallerPackageName(context.packageName)
+    }
+    return installer == "com.android.vending"
+  }
+
   @JvmStatic
   fun install(context: Context, apk: String) {
     val installer = context.packageManager.packageInstaller

@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# Builds a network's Android app bundle (.aab) for Google Play, as `tooling/android-apk` finishes its APK: the One App
+# built again by Gradle with the network's own application ID, name, icon, app links and address, which Play takes only
+# as a bundle. Everything comes from the network's `app/` in Tauri's config (`tauri.conf.json`, with
+# `tauri.android.conf.json` over it), as android-apk reads it.
+#
+# The bundle has no permission to install APKs, which Google Play refuses, and the app leaves its updates to Play
+# (`Updates.fromPlay`).
+#
+# The bundle is signed with the upload key (Play App Signing re-signs what it's given with the app's own key):
+# `PLAY_UPLOAD_KEYSTORE_B64` and `PLAY_UPLOAD_KEYSTORE_PASSWORD`, or the PKCS12 keystore given, whose alias is `upload`.
+#
+#     tooling/android-bundle <the network's repo> <the bundle> [<keystore>]
+set -euo pipefail
+(($# == 2 || $# == 3)) || { echo "tooling/android-bundle <the network's repo> <the bundle> [<keystore>]" >&2 && exit 1; }
+network=$1 out=$(realpath -m "$2")
+root=$(cd "$(dirname "$0")/.." && pwd)
+gradle=$root/clients/app/gen/android
+work=$(mktemp -d) && trap 'rm -rf "$work"' EXIT
+
+if [[ -n ${3:-} ]]; then
+  keystore=$3
+else
+  keystore=$work/upload.p12
+  base64 -d <<<"$PLAY_UPLOAD_KEYSTORE_B64" >"$keystore"
+fi
+
+if [[ -f $network/tauri.conf.json ]]; then
+  cp -R "$network" "$work/app"
+else
+  git -C "$network" fetch -q origin main
+  git -C "$network" archive origin/main app | tar -x -C "$work"
+fi
+config=$(jq -s '.[0] * (.[1] // {})' "$work/app/tauri.conf.json" $([[ -f $work/app/tauri.android.conf.json ]] && echo "$work/app/tauri.android.conf.json"))
+id=$(jq -er .identifier <<<"$config")
+name=$(jq -er .productName <<<"$config")
+
+# What Gradle puts over the plain build's, in the release source set: its name, icon, app links and address.
+overlay=$work/overlay
+mkdir -p "$overlay/res/values" "$overlay/assets"
+strings=$(<"$gradle/app/src/main/res/values/strings.xml")
+printf '%s\n' "${strings//the One App/${name//\'/\\\'}}" >"$overlay/res/values/strings.xml"
+icon=$work/app/icons/icon.png
+for file in "$gradle"/app/src/main/res/mipmap-*/ic_launcher*.png; do
+  dir=$overlay/res/$(basename "$(dirname "$file")")
+  mkdir -p "$dir"
+  convert "$icon" -resize "$(identify -format '%wx%h' "$file")!" "$dir/$(basename "$file")"
+done
+# The adaptive icon's background is the icon's own colour, at its corner, so its edge doesn't show.
+printf '<resources><color name="ic_launcher_background">#%s</color></resources>\n' \
+  "$(convert "$icon" -format '%[hex:p{0,0}]' info: | cut -c1-6)" >"$overlay/res/values/ic_launcher_background.xml"
+jq -nc --arg address "$(cat "$work/app/address")" '{address: $address}' >"$overlay/assets/network"
+data() { jq -r --arg attribute "$1" '.[] | "<data android:\($attribute)=\"\(.)\"/>"' <<<"$2" | tr -d '\n'; }
+{
+  echo '<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">'
+  # Google Play updates the app itself and refuses a bundle that can install other APKs (`Updates.fromPlay`).
+  echo '<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" tools:node="remove"/>'
+  echo '<uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" tools:node="remove"/>'
+  echo '<application><activity android:name=".Links">'
+  jq -c '.plugins["deep-link"].mobile // [] | .[] | select(.appLink and .host)' <<<"$config" | while read -r link; do
+    echo '<intent-filter android:autoVerify="true"><action android:name="android.intent.action.VIEW"/>' \
+      '<category android:name="android.intent.category.DEFAULT"/><category android:name="android.intent.category.BROWSABLE"/>' \
+      "$(data scheme "$(jq -c '.scheme // ["https"]' <<<"$link")")$(data host "$(jq -c '[.host]' <<<"$link")")</intent-filter>"
+  done
+  echo '</activity></application></manifest>'
+} >"$overlay/AndroidManifest.xml"
+
+(cd "$gradle" && ./gradlew bundleUniversalRelease -PabiList=arm64-v8a -ParchList=arm64 -PtargetList=aarch64 \
+  -PapplicationId="$id" -PnetworkOverlay="$overlay")
+mkdir -p "$(dirname "$out")"
+cp "$gradle/app/build/outputs/bundle/universalRelease/app-universal-release.aab" "$out"
+# Play takes a bundle signed as a JAR is.
+jarsigner -keystore "$keystore" -storepass:env PLAY_UPLOAD_KEYSTORE_PASSWORD -sigalg SHA256withRSA -digestalg SHA-256 "$out" upload >/dev/null
+jarsigner -verify "$out" >/dev/null

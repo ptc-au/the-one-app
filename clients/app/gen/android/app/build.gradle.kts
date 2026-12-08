@@ -13,7 +13,9 @@ android {
     namespace = "app.theone.client"
     defaultConfig {
         manifestPlaceholders["usesCleartextTraffic"] = "false"
-        applicationId = "app.theone.client"
+        // A network's own app (`tooling/android-bundle`) is this build with its application ID; the classes keep their
+        // package, which the Rust finds them by.
+        applicationId = providers.gradleProperty("applicationId").getOrElse("app.theone.client")
         minSdk = 26
         targetSdk = 37
         // The build's name, as `tooling/version` says it, and its number, its count of commits, which Google Play takes as
@@ -49,6 +51,12 @@ android {
     buildFeatures {
         buildConfig = true
         compose = true
+    }
+    // A network's name, icon, app links and address, over the plain build's (`tooling/android-bundle`).
+    providers.gradleProperty("networkOverlay").orNull?.let { overlay ->
+        sourceSets["release"].res.srcDir("$overlay/res")
+        sourceSets["release"].assets.srcDir("$overlay/assets")
+        sourceSets["release"].manifest.srcFile("$overlay/AndroidManifest.xml")
     }
     // An app's native window, drawn by the renderer crate: its view, and Flutter's keyboard bridge.
     sourceSets["main"].java.srcDir("../../../renderer/android/src/main/java")
