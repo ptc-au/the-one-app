@@ -9,6 +9,7 @@ const look = styles({
   phone: { height: 844 },
   line: { paddingInline: 8 },
   code: { whiteSpace: "nowrap" },
+  card: { borderWidth: 1, borderRadius: 12, overflow: "hidden", padding: 12 },
 })
 
 const rows = Array.from({ length: 40000 }, (_, at) => ({ id: at, heading: `Row ${at}`, text: `The ${at}th of a long list` }))
@@ -33,6 +34,57 @@ const Pushed = (props: { heading: string; children: () => import("solid-js").JSX
         <Screen heading="Pages">
           <List>
             <Row heading="Open it" onPress={() => setOpen(true)} />
+          </List>
+        </Screen>
+      </Split>
+    </View>
+  )
+}
+
+/// A commit's page as Git Repos draws it: pushed over its repo, which is in the detail of the list of repos, with its title at
+/// once and its diff in a card of lines under it.
+const Commit = () => {
+  const [repo, setRepo] = createSignal(false)
+  const [commit, setCommit] = createSignal(false)
+  return (
+    <View style={look.phone}>
+      <Split
+        open={repo()}
+        onClose={() => setRepo(false)}
+        detail={
+          <Split
+            open={commit()}
+            onClose={() => setCommit(false)}
+            detail={
+              <Screen heading="Commit f2fa2e9" back>
+                <View style={look.card}>
+                  <Text>Drop the docs site</Text>
+                </View>
+                <View style={look.card}>
+                  <VirtualizedList
+                    data={lines}
+                    estimatedItemSize={18}
+                    renderItem={(row) => (
+                      <View style={look.line}>
+                        <Text style={look.code}>{row.item}</Text>
+                      </View>
+                    )}
+                  />
+                </View>
+              </Screen>
+            }
+          >
+            <Screen heading="global" back>
+              <List>
+                <Row heading="Open the commit" onPress={() => setCommit(true)} />
+              </List>
+            </Screen>
+          </Split>
+        }
+      >
+        <Screen heading="Repos">
+          <List>
+            <Row heading="Open the repo" onPress={() => setRepo(true)} />
           </List>
         </Screen>
       </Split>
@@ -69,6 +121,14 @@ export default {
       </Pushed>
     ),
     motions: { "Open": open("Code"), "Flung": { before: [{ role: "button", name: "Open it" }, { wait: 1000 }], ...flung } },
+  },
+  "Long/A commit of 40,000 lines pushed over its repo": {
+    ...phone,
+    render: () => <Commit />,
+    motions: {
+      "Open": { before: [{ role: "button", name: "Open the repo" }, { wait: 1000 }], from: { role: "button", name: "Open the commit" }, gesture: press, follow: { role: "heading", name: "Commit f2fa2e9" }, keeps: "older iPhone" },
+      "Flung": { before: [{ role: "button", name: "Open the repo" }, { wait: 1000 }, { role: "button", name: "Open the commit" }, { wait: 1000 }], ...flung },
+    },
   },
   "Long/A log of 3,000 lines in one text": {
     ...phone,
