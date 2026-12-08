@@ -119,6 +119,9 @@ mod shell {
         if link.is_empty() {
             return;
         }
+        if link == crate::demo::PATH {
+            return crate::demo::enter();
+        }
         let home_open = ROOT.lock().expect("nothing panics holding it").is_some_and(|(_, shows)| shows == Shows::Home);
         if home_open {
             crate::spawn(crate::native::go(link, None, None));
@@ -322,7 +325,10 @@ mod shell {
     pub(super) fn boot(home: PathBuf, initial_link: Option<String>, started: Instant) {
         ::client::set_build(env!("ONE_BUILD"));
         let _ = HOME.set(home.clone());
-        if let Some(link) = initial_link.filter(|link| !link.is_empty()) {
+        // A link to the demo opens the app in it, before its client asks its network anything.
+        if initial_link.as_deref() == Some(crate::demo::PATH) {
+            crate::demo::enter();
+        } else if let Some(link) = initial_link.filter(|link| !link.is_empty()) {
             *OPENED.lock().expect("nothing panics holding it") = Some(link);
         }
         let saved_theme = load_theme(&home);

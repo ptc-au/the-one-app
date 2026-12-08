@@ -102,6 +102,7 @@ struct Incoming {
 
 /// Opens the link and answers what the edge asks down it, until it ends, or this run's token is replaced.
 async fn hold(client: &Arc<Client>) -> Result<Ended> {
+    anyhow::ensure!(crate::demonstrating().is_none(), "nothing leaves this device in demo mode");
     let link = client.link();
     let network = link.shown.context("this device isn't in a network")?;
     let path = "/relay/link";

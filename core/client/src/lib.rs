@@ -16,6 +16,7 @@ pub mod ai_usage;
 pub mod builds;
 mod auth;
 mod cache;
+mod demo;
 /// Wake-ups: the events this device's person subscribed it to, sent to destinations on this computer.
 pub mod events;
 /// How busy a computer or server is, which a phone isn't asked.
@@ -55,6 +56,7 @@ use iroh::SecretKey;
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, broadcast, watch};
 
+pub use demo::{Demo, demonstrate_from_start, demonstrating};
 pub use resolve::{InputResolver, Input};
 pub use cache::{Changed, Subscription};
 pub use state::{State, Connection};
@@ -249,6 +251,7 @@ static WITHOUT_WINDOW: std::sync::OnceLock<(usize, usize)> = std::sync::OnceLock
 /// builds every update downloads. Its TLS is the one iroh reaches the relay with. One client is built and shared, so
 /// requests reuse its connections (cloning a `reqwest::Client` shares its pool).
 pub fn web() -> Result<reqwest::Client> {
+    anyhow::ensure!(demonstrating().is_none(), "nothing leaves this device in demo mode");
     static WEB: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
     if let Some(client) = WEB.get() {
         return Ok(client.clone());
@@ -559,6 +562,8 @@ impl Client {
                 None => (None, None, config.edge.clone(), State::Opening { connection }),
             },
         };
+        // A client that opens in demo mode is in at once, and asks no network.
+        let state = if demonstrating().is_some() { State::SignedIn { connection: Connection::Online } } else { state };
         let link = Link::run(&key, network, who, edge, !tools.is_empty());
         let says = [("as", "ONE_AS"), ("link", "ONE_LINK"), ("subject", "ONE_SUBJECT")];
         let says = says.into_iter().filter_map(|(says, variable)| Some((says, env::var(variable).ok()?))).collect();
@@ -584,12 +589,7 @@ impl Client {
         tokio::spawn(reconnecting(Arc::downgrade(&client)));
         if !client.tools.is_empty() {
             tokio::spawn(link::run(Arc::downgrade(&client)));
-            if client.link().network.is_some() {
-                let starting = client.clone();
-                tokio::spawn(async move {
-                    let _ = starting.peer.start_listener(&starting).await;
-                });
-            }
+            client.start_peer();
         }
         tokio::spawn(cache::evicting(Arc::downgrade(&client)));
         client.warm_listed();

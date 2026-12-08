@@ -290,7 +290,7 @@ for (const { part, worker, logpush } of workers.sort((a, b) => (b.app === who?.a
 const own = {
   ...edge,
   main: relative(built, `${here}/${edge.main}`),
-  assets: { directory: "web", binding: "ASSETS", run_worker_first: [...Object.keys(paths).flatMap((path) => [`/${path}`, `/${path}/*`]), "/renderer/*", "/", "/unsupported"] },
+  assets: { directory: "web", binding: "ASSETS", run_worker_first: [...Object.keys(paths).flatMap((path) => [`/${path}`, `/${path}/*`]), "/renderer/*", "/", "/unsupported", "/demo"] },
   vars: { VERSION: version, PARTS: parts, ...(what === "dev" ? { BUILDING: true } : {}) },
 };
 const full = logged({

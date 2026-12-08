@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+  <title>Demo</title>
+  <link rel="stylesheet" href="tokens.css">
+  <link rel="stylesheet" href="client.css">
+</head>
+<body>
+  <!-- Where the demo's link (`/demo`) goes in a browser: the demo is the app's (clients/app/src/demo.rs), so a device with
+       the app opens it there, and one without is told to get it, in the window's own message box (index.html's #state). -->
+  <div id="state" class="ui-state middle">
+    <div class="problem" role="alert">
+      <svg class="ui-icon" viewBox="0 0 256 256" aria-hidden="true"><path d="M128,24A104,104,0,1,0,232,128,104.11,104.11,0,0,0,128,24Zm-8,56a8,8,0,0,1,16,0v56a8,8,0,0,1-16,0Zm8,104a12,12,0,1,1,12-12A12,12,0,0,1,128,184Z"/></svg>
+      <div class="body"><div class="words">
+        <strong>Open the demo in <span data-name>the One App</span></strong>
+        <p>Install the app on this device, then open this link again.</p>
+      </div></div>
+    </div>
+  </div>
+</body>
+</html>

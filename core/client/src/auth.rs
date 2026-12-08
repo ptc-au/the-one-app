@@ -621,6 +621,9 @@ impl Client {
     /// An app's file, `ui://<app>/<version>/<path>`, as the edge serves it over plain HTTP (`/resources/…`), signed by this
     /// device's key as every ask of the edge is: its type and its bytes. `subject` is the group or network it's read for.
     pub(crate) async fn fetched(&self, uri: &str, subject: Option<&str>) -> Result<(String, Vec<u8>)> {
+        if let Some(demo) = crate::demonstrating() {
+            return demo.file(uri).with_context(|| format!("the demo has no {uri}"));
+        }
         let address = self.address.as_deref().ok_or_else(|| anyhow::Error::from(crate::rpc::unanswered()))?;
         let mut url: reqwest::Url = address.parse().with_context(|| format!("{address} isn't an address"))?;
         let path = uri.strip_prefix("ui://").with_context(|| format!("{uri} isn't an app's file"))?;
@@ -657,6 +660,11 @@ impl Client {
     /// Signs this device out, as its person does once they've removed it from their devices: what it kept of
     /// theirs goes now, as it would for someone else signing in on it, and it opens again as a device that isn't in.
     pub async fn sign_out(&self) -> Result<()> {
+        // In demo mode it's the demo that's left, and the device opens as it did before it.
+        if crate::demonstrating().is_some() {
+            self.leave_demo();
+            return Ok(());
+        }
         let _one = self.admitting.lock().await;
         let mut config = self.config().context("A device signs out of a network with an address")?;
         (config.token, config.who) = (None, None);
@@ -668,6 +676,10 @@ impl Client {
     /// What this client keeps of its network, as it is now in its home, where every client of the device keeps
     /// it: nothing for a network on one machine.
     fn config(&self) -> Option<NetworkConfig> {
+        // In demo mode it has no network to ask.
+        if crate::demonstrating().is_some() {
+            return None;
+        }
         let address = self.address.as_deref()?;
         Some(NetworkConfig::read(&self.home).ok().flatten().unwrap_or_else(|| NetworkConfig::at(address)))
     }

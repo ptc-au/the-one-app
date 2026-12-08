@@ -86,7 +86,9 @@ impl Client {
 
     fn cache_file(&self, method: &str, params: &Value) -> PathBuf {
         let key = json!([self.link().who, self.says, method, params]);
-        self.home.join("cache").join(crate::hex(&Sha256::digest(key.to_string())))
+        // What a demo answered is kept apart from what a network did, and goes as the demo does (`leave_demo`).
+        let folder = if crate::demonstrating().is_some() { "demo-cache" } else { "cache" };
+        self.home.join(folder).join(crate::hex(&Sha256::digest(key.to_string())))
     }
 
     /// Fetches each large file a tool answered with, by its link, and keeps it, unless it's kept already: a blob

@@ -1059,6 +1059,9 @@ async fn resolve_path(raw: &str, subject: Option<&str>) -> Option<String> {
 /// Opens what a `one:` link says (`<app>[/<page>][#<fragment>]`), for `subject`, in its own window.
 #[cfg(not(mobile))]
 pub(crate) async fn go(link: String, subject: Option<String>) {
+    if link == crate::demo::PATH {
+        return crate::demo::enter();
+    }
     let began = Instant::now();
     let (entrypoint, fragment) = link.split_once('#').map_or((link.as_str(), None), |(page, fragment)| (page, Some(fragment)));
     let page = match entrypoint.contains('/') {

@@ -31,6 +31,7 @@ pub mod host;
 #[cfg(target_os = "macos")]
 pub mod app_shim;
 mod hosts;
+mod demo;
 mod exited;
 mod logo;
 mod memory;

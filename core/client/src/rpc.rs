@@ -275,6 +275,10 @@ impl Client {
     }
 
     async fn ask_once(&self, message: &[u8], notified: &(dyn Fn(&[u8]) + Sync)) -> Result<Vec<u8>> {
+        if let Some(demo) = crate::demonstrating() {
+            let request: Value = serde_json::from_slice(message).context("the request isn't JSON")?;
+            return Ok(crate::demo::respond(&*demo, &request));
+        }
         // Only a device that's in asks its servers, and behind them, nothing they'd refuse it for that. One that's
         // opening is asked once it's in or isn't, unless its network doesn't answer, which leaves it unable to say
         // which.
