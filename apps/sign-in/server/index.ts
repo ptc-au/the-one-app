@@ -176,24 +176,19 @@ function pictureBlobs(subject: string): [source: "own" | "google" | "network", b
 }
 
 /**
- * The picture each subject is shown by, as its source and its `data:` address, or none: their own before Google's,
- * which is read only for whoever has no picture of their own.
+ * The picture each subject is shown by, as its source and its `data:` address, or none: their own before Google's.
  */
 async function kept(env: Env<"BLOBS">, subjects: readonly string[]) {
-  const found = new Map<string, { source: string; data: string }>();
-  const read = async (wanted: [string, string, string][]) =>
-    Promise.all(
-      wanted.map(async ([subject, source, key]) => {
-        const blob = await env.BLOBS.get(key);
-        if (blob && !found.has(subject)) {
-          const { type, data } = await blob.json<{ type: string; data: string }>();
-          found.set(subject, { source, data: `data:${type};base64,${data}` });
-        }
-      }),
-    );
   const wanted = subjects.flatMap((subject) => pictureBlobs(subject).map(([source, key]): [string, string, string] => [subject, source, key]));
-  await read(wanted.filter(([, source]) => source !== "google"));
-  await read(wanted.filter(([subject, source]) => source === "google" && !found.has(subject)));
+  // Every blob is asked at once. A person's own picture comes before their Google one, as `pictureBlobs` orders them.
+  const blobs = await Promise.all(wanted.map(([, , key]) => env.BLOBS.get(key)));
+  const found = new Map<string, { source: string; data: string }>();
+  for (const [at, [subject, source]] of wanted.entries()) {
+    const blob = blobs[at];
+    if (!blob || found.has(subject)) continue;
+    const { type, data } = await blob.json<{ type: string; data: string }>();
+    found.set(subject, { source, data: `data:${type};base64,${data}` });
+  }
   return found;
 }
 
@@ -569,10 +564,8 @@ export const people = query({
     const users = args.users ?? (who?.startsWith("users/") ? [who] : null);
     if (!users) throw new RefusedError("This is a person's to ask: name the `users` you want, as no person is asking.");
     if (users.some((user) => user !== who)) refuseOutsiders(ctx, "Only a member of the network sees who's in it.");
-    const pictures = await kept(env, users);
-    return {
-      people: await Promise.all(users.map(async (user) => ({ who: user, ...(await stored(env, user as User)), picture: source(pictures.get(user)) }))),
-    };
+    const [pictures, named] = await Promise.all([kept(env, users), Promise.all(users.map((user) => stored(env, user as User)))]);
+    return { people: users.map((user, at) => ({ who: user, ...named[at], picture: source(pictures.get(user)) })) };
   },
 });
 

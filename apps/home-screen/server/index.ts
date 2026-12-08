@@ -223,20 +223,16 @@ async function userGroups(env: Env<"APPS">): Promise<Subject[]> {
   }
 }
 
-async function buildLibrary(env: Env<"APPS">, ctx: CallContext, subject: Subject) {
-  const admins = await ctx.owns("network");
-  const scopes: Subject[] =
-    subject === "network"
-      ? ["network"]
-      : isPerson(subject)
-        ? [subject, ...(await userGroups(env)), "network"]
-        : [subject, "network"];
+/** `installed` is `subject`'s own `APPS.list()`, which its scope of the library is too. */
+async function buildLibrary(env: Env<"APPS">, ctx: CallContext, subject: Subject, installed: Promise<readonly InstalledApp[]>) {
+  const [admins, groups] = await Promise.all([ctx.owns("network"), isPerson(subject) ? userGroups(env) : []]);
+  const scopes: Subject[] = subject === "network" ? ["network"] : isPerson(subject) ? [subject, ...groups, "network"] : [subject, "network"];
+  const lists = await Promise.all(scopes.map((scope) => (scope === subject ? installed : env.APPS.list({ subject: scope }))));
 
   const seen = new Set<string>();
   const entries: ListedEntry[] = [];
-  for (const scope of scopes) {
-    const scopedApps = await env.APPS.list({ subject: scope });
-    for (const a of scopedApps) {
+  for (const [at, scope] of scopes.entries()) {
+    for (const a of lists[at]!) {
       if (!a.library) continue;
       const eps = a.entrypoints ?? [];
       const shown: (Omit<Entry, "entrypoint"> & { entrypoint: string | null })[] =
@@ -281,7 +277,7 @@ export const library = query({
   args: { type: "object" },
   returns: { type: "object", required: ["library"], properties: { library: { type: "array", items: { type: "object" } } } },
   async handler(_args, env: Env<"APPS">, ctx) {
-    return { library: await buildLibrary(env, ctx, requireSubject(ctx)) };
+    return { library: await buildLibrary(env, ctx, requireSubject(ctx), env.APPS.list()) };
   },
 });
 
@@ -334,7 +330,8 @@ export const pages = query({
   },
   async handler(_args, env: Env<"DB" | "APPS">, ctx) {
     const subject = requireSubject(ctx);
-    const [installed, lib, arranges] = await Promise.all([env.APPS.list(), buildLibrary(env, ctx, subject), ctx.owns(subject)]);
+    const listed = env.APPS.list();
+    const [installed, lib, arranges] = await Promise.all([listed, buildLibrary(env, ctx, subject, listed), ctx.owns(subject)]);
     const stored = readJson<StoredPage[]>(env, "pages", []);
     const order = readJson<string[]>(env, "order", []);
     const openable = openableMap(installed);
