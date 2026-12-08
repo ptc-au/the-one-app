@@ -44,7 +44,6 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statS
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { $, Glob } from "bun";
-import { RELEASES } from "./releases.ts";
 
 const here = import.meta.dir;
 const root = resolve(here, "../..");
@@ -362,7 +361,7 @@ const ship = async (/** @type {string} */ config, /** @type {any} */ worker, /**
   listed.push({ name: worker.name, kind, tag: hash.digest("hex").slice(0, 24), containers: Boolean(shipped.containers) });
 };
 for (const worker of all) await ship(...worker);
-await Bun.write(`${out}/workers.json`, JSON.stringify({ version, releases: RELEASES, workers: listed }, null, 2));
+await Bun.write(`${out}/workers.json`, JSON.stringify({ version, workers: listed }, null, 2));
 if (what === "build") process.exit(0);
 
 process.exit(await Bun.spawn(["bun", `${here}/wrangler-deploy.ts`, at.href, out, ...rest.slice(1)], { cwd: root, env: process.env, stdio: ["inherit", "inherit", "inherit"] }).exited);
