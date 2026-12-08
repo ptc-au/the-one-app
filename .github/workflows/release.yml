@@ -311,7 +311,8 @@ jobs:
   build-linux:
     needs: plan
     if: needs.plan.outputs.run_linux == 'true'
-    runs-on: ubuntu-latest
+    # Ubuntu 24.04, not ubuntu-latest: a program links against the glibc it was built with, and 26.04's 2.43 starts on no 24.04 machine.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
