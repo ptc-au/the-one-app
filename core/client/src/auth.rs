@@ -342,7 +342,7 @@ async fn ask(
         let sent = ask.send().await?;
         let status = sent.status();
         let date = sent.headers().get(reqwest::header::DATE).and_then(|date| httpdate::parse_http_date(date.to_str().ok()?).ok());
-        let response = answer(sent, progress).await?;
+        let response = answer(sent, status, progress).await?;
         // The edge's `Date` is to the second, so its time is taken as the middle of that second.
         if let Some(edge) = date.filter(|_| again && response["code"] == "RequestTimeTooSkewed") {
             SKEW.store(millis(edge)? + 500 - millis(SystemTime::now())?, Ordering::Relaxed);
@@ -354,14 +354,17 @@ async fn ask(
 }
 
 /// Decodes the edge's response: empty/202/204 for notifications, JSON, or an SSE stream of progress events + final result.
-async fn answer(mut sent: reqwest::Response, progress: &(dyn Fn(&[u8]) + Sync)) -> Result<Value> {
+async fn answer(mut sent: reqwest::Response, status: reqwest::StatusCode, progress: &(dyn Fn(&[u8]) + Sync)) -> Result<Value> {
     let streamed = sent.headers().get(reqwest::header::CONTENT_TYPE).is_some_and(|kind| kind.as_bytes().starts_with(b"text/event-stream"));
     if !streamed {
         let bytes = sent.bytes().await?;
         if bytes.is_empty() {
             return Ok(Value::Null);
         }
-        return Ok(serde_json::from_slice(&bytes)?);
+        // What isn't JSON from a refusal is a page from Cloudflare or a proxy: say what status it answered.
+        return serde_json::from_slice(&bytes).or_else(|error| {
+            if status.is_success() { Err(error.into()) } else { Err(anyhow::anyhow!("the edge answered {status}")) }
+        });
     }
     let mut read = Vec::new();
     while let Some(chunk) = sent.chunk().await? {
@@ -609,9 +612,11 @@ impl Client {
     pub(crate) async fn held(&self, message: &[u8], notified: &(dyn Fn(&[u8]) + Sync)) -> Result<Vec<u8>> {
         let Some(address) = self.address.as_deref() else { return Err(crate::rpc::unanswered().into()) };
         let url = format!("{}/mcp", address.trim_end_matches('/'));
+        // Only a request that never got an answer says the network is unreachable. One the edge answered, with a 5xx
+        // page or a body that isn't JSON-RPC, failed for its own sake: its caller is told so, and it isn't asked again.
         let (_, response) = ask_edge_within(&url, &self.key, "application/json", String::from_utf8(message.to_vec())?, None, notified)
             .await
-            .map_err(|_| crate::rpc::unanswered())?;
+            .map_err(|why| if why.downcast_ref::<reqwest::Error>().is_some() { crate::rpc::unanswered().into() } else { why })?;
         if response.is_null() {
             return Ok(Vec::new());
         }

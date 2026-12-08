@@ -243,7 +243,9 @@ impl Client {
         let mut state = self.state();
         loop {
             match self.ask_once(message, &notified).await {
-                Err(why) if held && unavailable(&why) => {
+                // A held call waits only while the connection is down. If it says it answers, it's this call that failed:
+                // its caller is told, rather than it being asked again for as long as the connection stays up.
+                Err(why) if held && unavailable(&why) && !self.state.borrow().connection().answers() => {
                     if !self.background_offline.swap(true, Ordering::Relaxed) {
                         self.report(json!({
                             "name": "one.client.background",
@@ -259,19 +261,15 @@ impl Client {
 
     /// Waits for the network to become reachable again after a background call failed with `UNAVAILABLE`.
     async fn wait_reachable(&self, state: &mut tokio::sync::watch::Receiver<State>) {
-        if !state.borrow_and_update().connection().answers() {
-            let back = state.wait_for(|now| now.connection().answers());
-            if self.watching.load(Ordering::Relaxed) {
-                let _ = back.await;
-            } else {
-                let _ = tokio::select! {
-                    _ = back => {}
-                    _ = tokio::time::sleep(PROBE) => {}
-                };
-            }
-            return;
+        let back = state.wait_for(|now| now.connection().answers());
+        if self.watching.load(Ordering::Relaxed) {
+            let _ = back.await;
+        } else {
+            let _ = tokio::select! {
+                _ = back => {}
+                _ = tokio::time::sleep(PROBE) => {}
+            };
         }
-        tokio::time::sleep(PROBE).await;
     }
 
     async fn ask_once(&self, message: &[u8], notified: &(dyn Fn(&[u8]) + Sync)) -> Result<Vec<u8>> {
@@ -354,7 +352,8 @@ impl Client {
             self.report(json!({"name": "one.client.background", "attributes": {"state": "back"}}));
         }
         self.moved(|now| match &response {
-            Err(_) => now.with(Connection::Offline),
+            Err(why) if unavailable(why) => now.with(Connection::Offline),
+            Err(_) => None,
             Ok(response) if !updates(&message) => now.with(left_behind(response).map_or(Connection::Online, Connection::Behind)),
             Ok(_) => now.with(match now.connection() {
                 Connection::Behind(why) => Connection::Behind(why),
