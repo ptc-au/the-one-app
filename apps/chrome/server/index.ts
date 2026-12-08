@@ -466,10 +466,11 @@ async function startFrom(env: Dependencies, ctx: CallContext, session: string): 
   if (!note || !item) return undefined;
   if (note.state === "starting") await step(env, ctx, session, "opening");
   const read = (name: string) => vault<{ artifact: string; key: string } | null>(env, "contents_read", { item: ITEM + note.profile, name });
-  const saved = await read("profile");
-  if (!saved) return undefined;
-  const kept = item.contents.cookies && item.contents.cookies.at > item.contents.profile.at ? await read("cookies") : null;
-  return { userData: { artifact: saved.artifact, key: saved.key }, ...(kept ? { cookies: { artifact: kept.artifact, key: kept.key } } : {}) };
+  const { profile, cookies } = item.contents;
+  const saved = profile ? await read("profile") : null;
+  const kept = cookies && cookies.at > (profile?.at ?? 0) ? await read("cookies") : null;
+  if (!saved && !kept) return undefined;
+  return { ...(saved ? { userData: { artifact: saved.artifact, key: saved.key } } : {}), ...(kept ? { cookies: { artifact: kept.artifact, key: kept.key } } : {}) };
 }
 
 // Google renews a sign-in in whichever browser is using it, and only the renewed one keeps working: the copy a profile's
