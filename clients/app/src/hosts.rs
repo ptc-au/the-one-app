@@ -391,6 +391,22 @@ pub(crate) async fn file_raw(address: &str) -> Result<(String, Vec<u8>), String>
     crate::views()?.file(address).await.map_err(|error| format!("{error:#}"))
 }
 
+/// An app's icon as a `data:` address, from how its server lists it: one already, or a file it keeps
+/// (`ui://icons/<sha256>/icon.svg`), which is read as the file `icon.svg` of the version `<sha256>` of `icons`
+/// (`Views::resource`).
+pub(crate) async fn icon_data(icon: &str) -> Result<String, String> {
+    use data_encoding::BASE64;
+    if icon.starts_with("data:") {
+        return Ok(icon.to_owned());
+    }
+    let address = match icon.strip_prefix("ui://icons/").and_then(|rest| rest.split_once('/')) {
+        Some((sha256, file)) => format!("oneapp://files.localhost/icons@{sha256}/{file}"),
+        None => icon.to_owned(),
+    };
+    let (kind, bytes) = file_raw(&address).await?;
+    Ok(format!("data:{kind};base64,{}", BASE64.encode(&bytes)))
+}
+
 /// A file a tool answered with, a `data:` address or where this client keeps it (`/.file/<name>/<type>`), written to a
 /// file of its own in the temporary folder and opened by the app the device has for its kind of file.
 async fn open_file(address: &str) -> Result<(), String> {

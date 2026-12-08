@@ -206,11 +206,7 @@ async fn read(entrypoint: &str, subject: Option<&str>, resource: &Value) -> anyh
     let table_urls = [page.join("/ui/client/tokens.json")?, page.join("/ui/client/styles.json")?, page.join("styles.json")?];
     let icon_src = resource["icons"][0]["src"].as_str().map(str::to_owned);
     let icon_fut = async move {
-        match icon_src.as_deref() {
-            Some(src) if src.starts_with("data:") => Some(src.to_owned()),
-            Some(src) => crate::hosts::file_raw(src).await.ok().map(|(kind, bytes)| format!("data:{kind};base64,{}", BASE64.encode(&bytes))),
-            None => None,
-        }
+        crate::hosts::icon_data(icon_src.as_deref()?).await.ok()
     };
     let html_fut = async {
         let (_, html) = crate::hosts::file_raw(page.as_str()).await.map_err(|error| anyhow::anyhow!(error))?;
