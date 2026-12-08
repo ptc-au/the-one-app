@@ -21,9 +21,9 @@ export interface Machine {
 }
 
 /** Asks a machine, its name first in what went wrong. */
-export async function ask<T>(env: Env<"DEVICES">, machine: Machine, tool: string, args: JsonObject = {}, options?: { readonly direct?: boolean }): Promise<T> {
+export async function ask<T>(env: Env<"DEVICES">, machine: Machine, tool: string, args: JsonObject = {}): Promise<T> {
   try {
-    return await env.DEVICES.call<T>(machine.id, tool, args, options);
+    return await env.DEVICES.call<T>(machine.id, tool, args);
   } catch (why) {
     if (why instanceof RefusedError) throw why;
     throw new RefusedError(`${machine.name}: ${said(why)}`);

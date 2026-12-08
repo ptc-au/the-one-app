@@ -124,7 +124,7 @@ async function callDeviceEvents(env: Env<"DEVICES">, deviceId: string, tool: str
   return env.DEVICES.call<{
     readonly off: boolean;
     readonly subscriptions: readonly { readonly name: string; readonly arguments?: Record<string, unknown>; readonly for?: string | null; readonly to: string }[];
-  }>(deviceId, tool, args, { direct: true });
+  }>(deviceId, tool, args);
 }
 
 const listApps = (installed: readonly InstalledApp[]) =>

@@ -150,7 +150,7 @@ export const windows = query({
 // What a tool of the protocol gives: the result, with each picture after it, as an agent sees pictures.
 async function drive(env: Env<"DEVICES">, args: { readonly device?: string } & JsonObject, op: string) {
   const { device: named, ...rest } = args;
-  return env.DEVICES.call(await pick(env, named as string | undefined), "inspect", { op, args: rest, format: "drive" }, { direct: true });
+  return env.DEVICES.call(await pick(env, named as string | undefined), "inspect", { op, args: rest, format: "drive" });
 }
 
 type Properties = { readonly [key: string]: JsonSchema };
@@ -191,7 +191,7 @@ export const snap = query({
   args: { type: "object", properties: { device, window } },
   returns: { type: "object", properties: { mimeType: { type: "string" }, size: { type: "integer" } }, required: ["mimeType"] },
   handler: async (args, env: Env<"DEVICES">) =>
-    env.DEVICES.call(await pick(env, args.device), "inspect", { op: "snap", args: args.window === undefined ? {} : { window: args.window }, format: "snap" }, { direct: true }),
+    env.DEVICES.call(await pick(env, args.device), "inspect", { op: "snap", args: args.window === undefined ? {} : { window: args.window }, format: "snap" }),
 });
 
 export const profile = mutation({

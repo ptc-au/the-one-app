@@ -398,7 +398,7 @@ function workerEnv(appName, actorName, reading = false) {
     DEVICES: Object.freeze({
       list: (options = {}) => rpc(sys("DEVICES", "devices.list").list(options)),
       owner: (device) => rpc(sys("DEVICES", "devices.owner").owner(device)),
-      call: (device, tool, args = {}, options) => rpc(sys("DEVICES", "devices.call").call(device, tool, args, options?.direct === true)),
+      call: (device, tool, args = {}) => rpc(sys("DEVICES", "devices.call").call(device, tool, args)),
     }),
     NETWORK: Object.freeze({
       get address() { return call().address ?? null; },

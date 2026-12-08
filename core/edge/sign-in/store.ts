@@ -32,7 +32,6 @@ import {
   machine,
   mine,
   owners,
-  peerGrant,
   sealedTo,
   secretInfo,
   secretOpened,
@@ -422,10 +421,6 @@ export class SignIn extends DurableObject<Cloudflare.Env> {
   // Pure crypto helpers exposed on the DO for local dev when `EDGE_SECRET` Worker secret isn't set.
   attest(userWho: string, device: string, name: string, args: Record<string, unknown>): Promise<SignedCall> {
     return this.#in(() => attest(userWho, device, name, args), "Who/attest");
-  }
-
-  peerGrant(caller: string, target: string, userWho: string, stamp: string): Promise<SignedCall> {
-    return this.#in(() => peerGrant(caller, target, userWho, stamp), "Who/peerGrant");
   }
 
   signMembers(payload: string): Promise<SignedCall> {

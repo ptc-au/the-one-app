@@ -234,9 +234,9 @@ export class DevicesBinding extends WorkerEntrypoint<Env, Whose> {
     requireSystem(this.ctx.props, "devices.owner");
     return withAccessScope(() => deviceOwner(this.env, device));
   }
-  call(device: string, named: string, args: unknown, direct = false) {
+  call(device: string, named: string, args: unknown) {
     requireSystem(this.ctx.props, "devices.call");
-    return withAccessScope(() => this.#call(device, named, args, direct));
+    return withAccessScope(() => this.#call(device, named, args));
   }
   op(what: string, args: unknown, body?: Uint8Array, stream?: ReadableStream<Uint8Array>) {
     requireSystem(this.ctx.props, what);
@@ -244,26 +244,11 @@ export class DevicesBinding extends WorkerEntrypoint<Env, Whose> {
     return withAccessScope(() => callDeviceOp(this.env, what, args, body, stream, this.ctx.props));
   }
 
-  async #call(device: string, named: string, args: unknown, direct: boolean): Promise<unknown> {
+  async #call(device: string, named: string, args: unknown): Promise<unknown> {
     const built = await cachedDeployedApp(this.env, this.ctx.props.app);
     const def = built?.described?.tools.find((t) => t.export === named);
-    const canDirect = direct && this.ctx.props.caller?.client?.direct === true && Boolean(this.ctx.props.caller?.device);
     if (built && def) {
       if (onDevice(built, def)) {
-        if (canDirect) {
-          return {
-            $handoff: {
-              kind: "function",
-              device,
-              app: built.id,
-              export: def.export,
-              code: built.ui,
-              args: args ?? {},
-              subject: this.ctx.props.subject,
-              caller: this.ctx.props.caller ?? null,
-            },
-          };
-        }
         return callDeviceFunction(this.env, built, def.export, args ?? {}, device, this.ctx.props);
       }
       // Mixed function (uses both device bindings and BLOBS/ASSETS, no DB): run in a stateless Dynamic Worker
@@ -282,9 +267,6 @@ export class DevicesBinding extends WorkerEntrypoint<Env, Whose> {
       );
       if ("error" in answer) throw new Error(answer.error);
       return answer.value;
-    }
-    if (canDirect) {
-      return { $handoff: { kind: "tool", device, app: this.ctx.props.app, tool: named, args: args ?? {} } };
     }
     return callDeviceTool(this.env, named, args ?? {}, device, this.ctx.props);
   }

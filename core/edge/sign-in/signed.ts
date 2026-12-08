@@ -29,12 +29,6 @@ export const SIGNED = "one/signed/1\n";
 /** Domain prefix for edge-signed network member & device-access lists pushed to devices (`one/members/1`). */
 export const MEMBERS = "one/members/1\n";
 
-/** Domain prefix for edge-signed peer grants allowing one device to call another directly over iroh. */
-export const PEER_GRANT = "one/peer-grant/1\n";
-
-/** Peer grant lifetime in ms (revocations also invalidate earlier grants immediately via the R2 access stamp). */
-const PEER_GRANT_TTL = 5 * 60_000;
-
 /** Domain prefix for signing the recovery-key-wrapped edge secret backup (`edge-secret.json`). */
 export const EDGE_SECRET_PREFIX = "one/sign-in/edge-secret/1\n";
 
@@ -145,15 +139,6 @@ export async function attest(who: string, device: string, name: string, args: Re
 export async function signMembers(payload: string): Promise<Signed> {
   const { key, public: by } = await edgeKey();
   const signature = bytesToHex(new Uint8Array(await crypto.subtle.sign("Ed25519", key, new TextEncoder().encode(MEMBERS + payload))));
-  return { by, payload, signature };
-}
-
-/** Signs a short-lived peer grant authorizing `caller` to invoke device tools on `target` over iroh. */
-export async function peerGrant(caller: string, target: string, who: string, stamp: string): Promise<Signed> {
-  const { key, public: by } = await edgeKey();
-  const at = Date.now();
-  const payload = JSON.stringify({ caller, target, who, stamp, at, exp: at + PEER_GRANT_TTL, nonce: bytesToHex(randomBytes(16)) });
-  const signature = bytesToHex(new Uint8Array(await crypto.subtle.sign("Ed25519", key, new TextEncoder().encode(PEER_GRANT + payload))));
   return { by, payload, signature };
 }
 

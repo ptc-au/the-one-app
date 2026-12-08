@@ -334,12 +334,12 @@ async function use(env: Dependencies, ctx: CallContext, screenName: string, acti
   const used = !LOOKS.includes(action) || doing ? { by: ctx.caller.kind === "person" ? ctx.caller.user : null, doing: doing ?? null } : undefined;
   const aimed = ["pid", "window_id", "element_token"].some((name) => inputs[name] !== undefined);
   if (s.kind === "desktop") {
-    return env.DEVICES.call(s.device!, "desktopAct", { action, inputs, ...(used && { used }) }, { direct: true });
+    return env.DEVICES.call(s.device!, "desktopAct", { action, inputs, ...(used && { used }) });
   }
   if (["windows", "elements", "set_value"].includes(action) || aimed) throw new RefusedError(`Only a computer's own screen has windows and elements to aim at: ${s.name} is used whole`);
   if (["click", "double_click", "scroll"].includes(action) && (inputs.x === undefined || inputs.y === undefined)) throw new RefusedError(`Give x and y: on ${s.name} it's at a point`);
   if (s.kind === "phone") {
-    return env.DEVICES.call(s.device!, "phoneAct", { action, inputs, ...(used && { used }) }, { direct: true });
+    return env.DEVICES.call(s.device!, "phoneAct", { action, inputs, ...(used && { used }) });
   }
   // Another app's screen, acted on by its own tool, as the same caller. Its use is noted by an action, which is a
   // mutation; a look (a query) only reads.
@@ -646,7 +646,7 @@ export const stream = mutation({
     const ice = await env.APPS.call<JsonObject>("webrtc", "ice_servers");
     if (args.offer === undefined) return ice;
     const sender = await env.APPS.call<JsonObject>("webrtc", "sender");
-    return env.DEVICES.call<JsonObject>(s.device!, "desktopStream", { request: { ...ice, offer: args.offer, sender } }, { direct: true });
+    return env.DEVICES.call<JsonObject>(s.device!, "desktopStream", { request: { ...ice, offer: args.offer, sender } });
   },
 });
 

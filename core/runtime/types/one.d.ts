@@ -491,7 +491,7 @@ export interface Devices {
     readonly command?: string | null;
     readonly target?: string | null;
   }[]>;
-  call<T = JsonValue>(device: string, tool: string, args?: JsonObject, options?: { readonly direct?: boolean }): Promise<T>;
+  call<T = JsonValue>(device: string, tool: string, args?: JsonObject): Promise<T>;
 }
 
 /** A phone or browser to wake through its push service (`apns`, `fcm`, `webpush`), by its token there. */

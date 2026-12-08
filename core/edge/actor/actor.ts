@@ -29,7 +29,7 @@ export type Caller = {
   agent?: boolean;
   app?: string;
   xWing?: string;
-  client?: { name?: string | null; web?: boolean; direct?: boolean; signed?: unknown };
+  client?: { name?: string | null; web?: boolean; signed?: unknown };
   calling?: { screen?: boolean; cli?: boolean };
   permissions?: string[];
 } | null;

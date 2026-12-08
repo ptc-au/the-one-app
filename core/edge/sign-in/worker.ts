@@ -10,7 +10,6 @@ import {
   environmentOpened,
   environmentSealed,
   machine,
-  peerGrant,
   sealedTo,
   secretInfo,
   signMembers,
@@ -167,10 +166,6 @@ export class Who extends WorkerEntrypoint {
 
   attest(who: string, device: string, name: string, args: Record<string, unknown>): Promise<SignedCall> {
     return env.EDGE_SECRET ? attest(who, device, name, args) : signIn((s) => s.attest(who, device, name, args));
-  }
-
-  peerGrant(caller: string, target: string, who: string, stamp: string): Promise<SignedCall> {
-    return env.EDGE_SECRET ? peerGrant(caller, target, who, stamp) : signIn((s) => s.peerGrant(caller, target, who, stamp));
   }
 
   signMembers(payload: string): Promise<SignedCall> {

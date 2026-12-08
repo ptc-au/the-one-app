@@ -173,8 +173,8 @@ async function pick(env: Env<"DEVICES">, name: string | undefined, needAbout = t
   );
 }
 
-const call = <T>(env: Env<"DEVICES">, device: Device, tool: string, args: JsonObject, options?: { readonly direct?: boolean }) =>
-  env.DEVICES.call<T>(device.id, tool, args, options).catch((why: unknown) => {
+const call = <T>(env: Env<"DEVICES">, device: Device, tool: string, args: JsonObject) =>
+  env.DEVICES.call<T>(device.id, tool, args).catch((why: unknown) => {
     if (why instanceof RefusedError) throw why;
     throw new RefusedError(`${device.name}: ${why instanceof Error ? why.message : String(why)}`);
   });
@@ -255,7 +255,6 @@ export const run = mutation({
         timeout: args.timeout ?? 60,
         secrets: hasSecrets ? await sealed(env, (args.secrets ?? {}) as Record<string, string>, device) : {},
       },
-      { direct: true },
     );
   },
 });

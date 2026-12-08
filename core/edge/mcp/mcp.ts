@@ -51,8 +51,6 @@ declare global {
       }>;
       /** A tool call the browser or assistant `device`, which is `who`'s, makes, signed for it (`client::signed`). */
       attest?(who: string, device: string, name: string, args: Record<string, unknown>): Promise<unknown>;
-      /** A short-lived edge-signed grant allowing `caller` to call `target` directly over iroh. */
-      peerGrant?(caller: string, target: string, who: string, stamp: string): Promise<unknown>;
       /** Signs a network member & device-access directory payload with the edge signing key (`one/members/1`). */
       signMembers?(payload: string): Promise<{ by: string; payload: string; signature: string }>;
       /** A value of the servers' environment sealed to the edge's key, and opened, for its name (`relay/presence.ts`). */

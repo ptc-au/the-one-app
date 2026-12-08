@@ -8,7 +8,7 @@ import { signedBy, step } from "../ask.ts";
 import { build as readBuild } from "../deploy/code.ts";
 import type { Built } from "../deploy/deploy.ts";
 import type { Answer } from "../actor/actor.ts";
-import { callDeviceFunction, callDeviceTool, onDevice, pickOnlineDevice, prepareDirectCall, type DirectHandoffSpec } from "../actor/devices.ts";
+import { callDeviceFunction, onDevice, pickOnlineDevice } from "../actor/devices.ts";
 import { cachedDeployedApp, cachedDeployedApps, clearDeployCache, DEVICE_EVENTS, eventsEmit, ownerOfApp, reaches, stored, Viewer } from "../platform.ts";
 export { clearDeployCache };
 import { pushAgentFiles } from "../agent-files.ts";
@@ -82,7 +82,6 @@ async function principal(input: Input): Promise<Principal | { refused: string } 
   caller.client = {
     name: said ?? null,
     web: input.web !== false,
-    direct: input.web === false && meta?.direct === true,
     signed: typeof meta?.["one/signed"] === "object" && meta["one/signed"] !== null ? meta["one/signed"] : null,
   };
   const xWing = device ? await published(device, meta?.x_wing) : null;
@@ -400,10 +399,6 @@ async function answering(env: Env, input: Input, who: Principal, link: boolean, 
   }
   changed(env, input, app, def!, who);
   const answer = called.value;
-  if (answer && typeof answer === "object" && "$direct" in answer) {
-    const result: Json = { content: [], _meta: { "one/direct": answer.$direct, noStore: true } };
-    return result;
-  }
   const refresh = typeof answer?.refresh === "number" && answer.refresh > 0 ? answer.refresh : undefined;
   const result = unkept(mcp.answered(answer));
   const widget = widgetOf(app, def!);
@@ -459,7 +454,6 @@ async function run(env: Env, input: Input, who: Principal, link: boolean, app: B
     if (why) return { error: refused(why) };
   }
   let answer: Answer;
-  const timeoutMs = typeof input.meta?.timeout === "number" ? input.meta.timeout : undefined;
   if (onDevice(app, def)) {
     const grant = await systemGrantFor(env, app);
     if (!grant.system) {
@@ -468,9 +462,7 @@ async function run(env: Env, input: Input, who: Principal, link: boolean, app: B
     const whose = { app: app.id, subject: who.subject, actor: who.actor, caller: who.caller };
     try {
       const device = await pickOnlineDevice(env, whose, name, args);
-      const spec: DirectHandoffSpec = { kind: "function", device, app: app.id, export: def.export, code: app.ui, args, subject: who.subject, caller: who.caller };
-      const handoff = who.caller?.client?.direct === true ? await prepareDirectCall(env, whose, spec, timeoutMs) : null;
-      answer = handoff ? { value: { $direct: handoff } } : { value: await callDeviceFunction(env, app, def.export, args, device, whose, input.signal) };
+      answer = { value: await callDeviceFunction(env, app, def.export, args, device, whose, input.signal) };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       answer = { error: message.startsWith("{") ? message : JSON.stringify({ name: "Error", message }) };
@@ -494,27 +486,9 @@ async function run(env: Env, input: Input, who: Principal, link: boolean, app: B
     answer = await durable(env.ACTORS, `${app.id}/${actor}`, (a) => a.run(call) as unknown as Promise<Answer>, { repeat: false }).catch((error: Error): Answer => ({
       error: JSON.stringify({ name: "Error", message: `${app.id}'s Actor on Workers failed: ${error.message}` }),
     }));
-    if ("value" in answer && answer.value && typeof answer.value === "object" && "$handoff" in (answer.value as Record<string, unknown>)) {
-      const spec = (answer.value as { $handoff: DirectHandoffSpec }).$handoff;
-      const whose = { app: app.id, subject: who.subject, actor: who.actor, caller: who.caller };
-      try {
-        const handoff = await prepareDirectCall(env, whose, spec, timeoutMs);
-        if (handoff) {
-          answer = { value: { $direct: handoff } };
-        } else if (spec.kind === "function") {
-          answer = { value: await callDeviceFunction(env, app, spec.export, spec.args, spec.device, whose, input.signal) };
-        } else {
-          answer = { value: await callDeviceTool(env, spec.tool, spec.args, spec.device, whose, input.signal) };
-        }
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        answer = { error: message.startsWith("{") ? message : JSON.stringify({ name: "Error", message }) };
-      }
-    }
   }
   if ("error" in answer) return answer;
   const value = answer.value as Json;
-  if (value && typeof value === "object" && "$direct" in value) return { value };
   if (def.returns && typeof def.returns === "object" && !(value && typeof value === "object" && "$file" in value)) {
     const structured = value && typeof value === "object" && "$result" in value ? value.$result.structuredContent : typeof value === "string" ? { text: value } : value;
     const wrong = mcp.check(def.returns, structured);
@@ -732,11 +706,7 @@ async function keyed(env: Env, id: unknown, write: Write, answer: () => Promise<
       return notRun(14, "WRITE_NOT_RUN", `This wasn't done, as its idempotency key couldn't be kept: ${claim.why}`);
   }
   const response = await answer();
-  const parsed = JSON.parse(response) as { result?: { _meta?: Record<string, unknown> }; error?: unknown };
-  if (parsed.result?._meta?.["one/direct"]) {
-    await durable(env.WRITES, write.actor || "network", (w) => w.release(write.key, write.actor)).catch(() => {});
-    return response;
-  }
+  const parsed = JSON.parse(response) as { result?: unknown; error?: unknown };
   const answered = { ...(parsed.result !== undefined && { result: parsed.result }), ...(parsed.error !== undefined && { error: parsed.error }) };
   const sealed = write.secret && write.to && env.WHO?.sealedTo ? await env.WHO.sealedTo(write.to.device, write.to.xWing ?? "", `one/writes/1/answer\n${write.key}`, JSON.stringify(answered)).catch(() => null) : null;
   await durable(env.WRITES, write.actor || "network", (w) => w.keep(write.key, write.actor, asked, write.secret ? null : answered, sealed)).catch((error) => console.log(`edge: what a write answered wasn't kept, so asked again it says it's still running: ${error}`));

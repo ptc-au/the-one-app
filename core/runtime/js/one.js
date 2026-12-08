@@ -587,7 +587,7 @@ export function env(ns, app, subject, reading = false) {
     DEVICES: Object.freeze({
       list: (options = {}) => call("devices.list", options),
       owner: (device) => call("devices.owner", { device }),
-      call: (device, tool, args = {}, options) => call("devices.call", { device, tool, args, ...(options?.direct ? { direct: true } : {}) }),
+      call: (device, tool, args = {}) => call("devices.call", { device, tool, args }),
     }),
     NETWORK: Object.freeze({
       address: NETWORK.address,

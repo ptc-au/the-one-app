@@ -247,8 +247,8 @@ const running = (env: Env<"DB">, name: string): Browser => {
   return found;
 };
 
-const ask = <T>(env: Env<"DEVICES">, browser: Pick<Browser, "device" | "machine">, tool: string, args: JsonObject = {}, options?: { readonly direct?: boolean }): Promise<T> =>
-  askMachine<T>(env, { id: browser.device, name: browser.machine }, tool, args, options);
+const ask = <T>(env: Env<"DEVICES">, browser: Pick<Browser, "device" | "machine">, tool: string, args: JsonObject = {}): Promise<T> =>
+  askMachine<T>(env, { id: browser.device, name: browser.machine }, tool, args);
 
 // Where a new browser starts: the computer named, else the one the caller is asking from where it has Chrome, else
 // (unless it's headed, which opens only on the screen its person is looking at) the first of theirs that does.
@@ -273,7 +273,7 @@ async function place(env: Env<"DEVICES">, ctx: CallContext, name: string | undef
 async function drives<T = JsonObject>(env: Env<"DB" | "DEVICES">, name: string, tool: string, args: JsonObject): Promise<T> {
   const browser = running(env, name);
   const { session: _, ...rest } = args;
-  return ask<T>(env, browser, "drive", { session: name, tool, args: rest }, { direct: true });
+  return ask<T>(env, browser, "drive", { session: name, tool, args: rest });
 }
 
 // ---- Profiles ----

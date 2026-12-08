@@ -27,7 +27,6 @@ export default {
     if (url.pathname === "/presence" || url.pathname === "/relay/seen") return handleSeen(env, request, url);
     if (url.pathname === "/relay/link") return handleLink(env, request);
     if (url.pathname === "/relay/members") return handleMembers(env, request);
-    if (url.pathname === "/relay/stamp") return handleStamp(env, request);
     if (url.pathname.startsWith("/relay/call/")) return handleCall(env, request, url);
     if (url.pathname === "/relay/update") return handleUpdate(env, request);
     if (url.pathname === "/relay/released") return handleReleased(env, request);
@@ -65,13 +64,6 @@ async function handleMembers(env: Env, request: Request) {
   const members = await signedMembers(env, device);
   if (!members) return refuse(403, "This device isn't authorized on this network");
   return Response.json({ members }, { headers: { "cache-control": "no-store" } });
-}
-
-async function handleStamp(env: Env, request: Request) {
-  const admitted = await admit(env, request, "");
-  if (admitted instanceof Response) return admitted;
-  const stamp = await syncAccessStamp(env);
-  return Response.json({ stamp }, { headers: { "cache-control": "no-store" } });
 }
 
 async function handleCall(env: Env, request: Request, url: URL) {
