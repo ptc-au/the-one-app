@@ -1,6 +1,6 @@
 // Git Repos: the repos someone may read, and each one opening beside them as GitHub shows a repo: its files at a branch
 // with the newest commit and its README, its history, and its pull requests, which whoever pushes merges or
-// closes. A file opens in the repo's place, with Back, and a commit is pushed over it. Each route (`routes/index.tsx` the list, `routes/[owner]/[name].tsx`
+// closes. A commit is pushed over the repo, and a file over the folder it's in. Each route (`routes/index.tsx` the list, `routes/[owner]/[name].tsx`
 // a repo, as GitHub's address has it) draws this shell with its repo open or none.
 import { createEffect, createMemo, createProjection, createSignal, For, refresh, Show } from "solid-js"
 import { marked, type Token, type Tokens } from "marked"
@@ -784,10 +784,10 @@ function CommitScreen(props: { repo: string; commit: Commit }) {
   )
 }
 
-/// How many files' patches a commit's page asks for at once: the first enough to fill a screen, then more at a time so
-/// the diff grows in few round trips.
+/// How many files' patches a commit's page asks for at once: the first enough to fill a screen, then the rest a wave
+/// at a time, since a call costs some whatever is in it.
 const FIRST_PATCHES = 16
-const MORE_PATCHES = 64
+const MORE_PATCHES = 128
 
 /// What a commit says beyond its first line, and what it changed: the files it changed at once, and their diffs a few
 /// files at a time as they come, each line coloured as added or removed.
