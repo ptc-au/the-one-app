@@ -360,37 +360,36 @@ interface FileDiff {
   newMode: string | null;
 }
 
-async function diffTrees(
-  repo: GitRepo,
-  oldTree: string | null,
-  newTree: string | null,
-  prefix: string,
-  out: FileDiff[],
-  cache: TreeCache,
-): Promise<void> {
-  if (oldTree === newTree) return;
-  const oldEntries = oldTree ? await cachedTree(repo, oldTree, cache) : [];
-  const newEntries = newTree ? await cachedTree(repo, newTree, cache) : [];
+/** What differs between two trees, in path order. Folders are read at once, not one after another. */
+async function diffTrees(repo: GitRepo, oldTree: string | null, newTree: string | null, prefix: string, cache: TreeCache): Promise<FileDiff[]> {
+  if (oldTree === newTree) return [];
+  const [oldEntries, newEntries] = await Promise.all([
+    oldTree ? cachedTree(repo, oldTree, cache) : [],
+    newTree ? cachedTree(repo, newTree, cache) : [],
+  ]);
   const oldMap = new Map(oldEntries.map((e) => [e.name, e]));
   const newMap = new Map(newEntries.map((e) => [e.name, e]));
   const names = [...new Set([...oldMap.keys(), ...newMap.keys()])].sort();
-  for (const name of names) {
-    const o = oldMap.get(name);
-    const n = newMap.get(name);
-    if (o && n && o.hash === n.hash && o.mode === n.mode) continue;
-    const p = prefix ? `${prefix}/${name}` : name;
-    if (o?.type === "tree" && n?.type === "tree") {
-      await diffTrees(repo, o.hash, n.hash, p, out, cache);
-    } else if (o?.type === "tree") {
-      await diffTrees(repo, o.hash, null, p, out, cache);
-      if (n) out.push({ path: p, oldHash: null, newHash: n.hash, oldMode: null, newMode: n.mode });
-    } else if (n?.type === "tree") {
-      if (o) out.push({ path: p, oldHash: o.hash, newHash: null, oldMode: o.mode, newMode: null });
-      await diffTrees(repo, null, n.hash, p, out, cache);
-    } else {
-      out.push({ path: p, oldHash: o?.hash ?? null, newHash: n?.hash ?? null, oldMode: o?.mode ?? null, newMode: n?.mode ?? null });
-    }
-  }
+  const changes = await Promise.all(
+    names.map(async (name): Promise<FileDiff[]> => {
+      const o = oldMap.get(name);
+      const n = newMap.get(name);
+      if (o && n && o.hash === n.hash && o.mode === n.mode) return [];
+      const p = prefix ? `${prefix}/${name}` : name;
+      const file = (): FileDiff[] => [{ path: p, oldHash: o?.hash ?? null, newHash: n?.hash ?? null, oldMode: o?.mode ?? null, newMode: n?.mode ?? null }];
+      if (o?.type === "tree" && n?.type === "tree") return diffTrees(repo, o.hash, n.hash, p, cache);
+      if (o?.type === "tree") {
+        const inside = await diffTrees(repo, o.hash, null, p, cache);
+        return n ? [...inside, { path: p, oldHash: null, newHash: n.hash, oldMode: null, newMode: n.mode }] : inside;
+      }
+      if (n?.type === "tree") {
+        const inside = await diffTrees(repo, null, n.hash, p, cache);
+        return o ? [{ path: p, oldHash: o.hash, newHash: null, oldMode: o.mode, newMode: null }, ...inside] : inside;
+      }
+      return file();
+    }),
+  );
+  return changes.flat();
 }
 
 function decodeText(bytes: Uint8Array): string | null {
@@ -402,62 +401,53 @@ function decodeText(bytes: Uint8Array): string | null {
   }
 }
 
+/** How many files of a commit are read at once. */
+const AT_ONCE = 16;
+
+/** One changed file's line of the stat, its patch, and how many lines it added and removed. */
+async function fileDiff(repo: GitRepo, ch: FileDiff): Promise<{ stat: string; patch: string; ins: number; del: number }> {
+  const [oldBlob, newBlob] = await Promise.all([ch.oldHash ? repo.readBlob(ch.oldHash) : null, ch.newHash ? repo.readBlob(ch.newHash) : null]);
+  const tooBig = (oldBlob?.size ?? 0) > SHOWN || (newBlob?.size ?? 0) > SHOWN;
+  const [oldBytes, newBytes] = await Promise.all([!tooBig && oldBlob ? oldBlob.bytes() : null, !tooBig && newBlob ? newBlob.bytes() : null]);
+  const oldText = oldBytes ? decodeText(oldBytes) : ch.oldHash ? null : "";
+  const newText = newBytes ? decodeText(newBytes) : ch.newHash ? null : "";
+  if (tooBig || oldText === null || newText === null) {
+    const patch = `diff --git a/${ch.path} b/${ch.path}\nBinary files ${ch.oldHash ? `a/${ch.path}` : "/dev/null"} and ${ch.newHash ? `b/${ch.path}` : "/dev/null"} differ\n`;
+    return { stat: ` ${ch.path} | Bin ${oldBlob?.size ?? 0} -> ${newBlob?.size ?? 0} bytes`, patch, ins: 0, del: 0 };
+  }
+  const body = createTwoFilesPatch(ch.oldHash ? `a/${ch.path}` : "/dev/null", ch.newHash ? `b/${ch.path}` : "/dev/null", oldText, newText, "", "", { context: 3 }).replace(/^===+\n/, "");
+  let ins = 0;
+  let del = 0;
+  for (const line of body.split("\n")) {
+    if (line.startsWith("+") && !line.startsWith("+++ ")) ins++;
+    else if (line.startsWith("-") && !line.startsWith("--- ")) del++;
+  }
+  const total = ins + del;
+  const bar = total > 0 ? `${"+".repeat(Math.min(ins, 40))}${"-".repeat(Math.min(del, 40))}` : "";
+  return { stat: ` ${ch.path} | ${total} ${bar}`.trimEnd(), patch: `diff --git a/${ch.path} b/${ch.path}\n${body}`, ins, del };
+}
+
 /** Builds a `git show --stat --patch`-style diff between a commit and its first parent. */
 export async function formatCommitDiff(repo: GitRepo, commit: GitCommitMetadata): Promise<string> {
   const parentTree = commit.parents[0] ? ((await repo.readCommit(commit.parents[0]))?.treeHash ?? null) : null;
-  const changes: FileDiff[] = [];
-  await diffTrees(repo, parentTree, commit.treeHash, "", changes, new Map());
+  const changes = await diffTrees(repo, parentTree, commit.treeHash, "", new Map());
   if (changes.length === 0) return "";
   const statLines: string[] = [];
   const patchParts: string[] = [];
   let totalIns = 0;
   let totalDel = 0;
   let bytesUsed = 0;
-  for (const ch of changes) {
-    const [oldBlob, newBlob] = await Promise.all([
-      ch.oldHash ? repo.readBlob(ch.oldHash) : Promise.resolve(null),
-      ch.newHash ? repo.readBlob(ch.newHash) : Promise.resolve(null),
-    ]);
-    const tooBig = (oldBlob?.size ?? 0) > SHOWN || (newBlob?.size ?? 0) > SHOWN;
-    const oldBytes = !tooBig && oldBlob ? await oldBlob.bytes() : null;
-    const newBytes = !tooBig && newBlob ? await newBlob.bytes() : null;
-    const oldText = oldBytes ? decodeText(oldBytes) : ch.oldHash ? null : "";
-    const newText = newBytes ? decodeText(newBytes) : ch.newHash ? null : "";
-    if (tooBig || oldText === null || newText === null) {
-      statLines.push(` ${ch.path} | Bin ${oldBlob?.size ?? 0} -> ${newBlob?.size ?? 0} bytes`);
+  // The files are read a few at once, which is what takes the time (each is a call), and put together in order.
+  for (let from = 0; from < changes.length; from += AT_ONCE) {
+    const done = await Promise.all(changes.slice(from, from + AT_ONCE).map((ch) => fileDiff(repo, ch)));
+    for (const { stat, patch, ins, del } of done) {
+      statLines.push(stat);
+      totalIns += ins;
+      totalDel += del;
       if (bytesUsed < SHOWN) {
-        const chunk = `diff --git a/${ch.path} b/${ch.path}\nBinary files ${ch.oldHash ? `a/${ch.path}` : "/dev/null"} and ${ch.newHash ? `b/${ch.path}` : "/dev/null"} differ\n`;
-        patchParts.push(chunk);
-        bytesUsed += chunk.length;
+        patchParts.push(patch);
+        bytesUsed += patch.length;
       }
-      continue;
-    }
-    const patch = createTwoFilesPatch(
-      ch.oldHash ? `a/${ch.path}` : "/dev/null",
-      ch.newHash ? `b/${ch.path}` : "/dev/null",
-      oldText,
-      newText,
-      "",
-      "",
-      { context: 3 },
-    );
-    const body = patch.replace(/^===+\n/, "");
-    let ins = 0;
-    let del = 0;
-    for (const line of body.split("\n")) {
-      if (line.startsWith("+") && !line.startsWith("+++ ")) ins++;
-      else if (line.startsWith("-") && !line.startsWith("--- ")) del++;
-    }
-    totalIns += ins;
-    totalDel += del;
-    const total = ins + del;
-    const bar = total > 0 ? `${"+".repeat(Math.min(ins, 40))}${"-".repeat(Math.min(del, 40))}` : "";
-    statLines.push(` ${ch.path} | ${total} ${bar}`.trimEnd());
-    if (bytesUsed < SHOWN) {
-      const header = `diff --git a/${ch.path} b/${ch.path}\n`;
-      const chunk = `${header}${body}`;
-      patchParts.push(chunk);
-      bytesUsed += chunk.length;
     }
   }
   const summary = ` ${changes.length} file${changes.length === 1 ? "" : "s"} changed${totalIns ? `, ${totalIns} insertion${totalIns === 1 ? "" : "s"}(+)` : ""}${totalDel ? `, ${totalDel} deletion${totalDel === 1 ? "" : "s"}(-)` : ""}`;
