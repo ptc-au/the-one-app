@@ -472,7 +472,7 @@ const place = (at: string, replace = false) => {
  * last, which isn't drawn over the page as a sheet or a menu is (a layer), as the DOM's history step isn't one. */
 export const step = (close: () => void): (() => void) => covers(close, { layer: false })
 /** How many screens deep the page is: a step for each `navigate` that opens one, and back for each that goes back. */
-const [depth, setDepth] = createSignal(0)
+export const [depth, setDepth] = createSignal(0)
 /** How deep it was when a screen was last drawn. */
 let drawn = 0
 /** Which way the screen being drawn came since the last: `1` from the end, opened; `-1` from the start, Back; `0` where
@@ -701,10 +701,13 @@ const linkOfShown = () => {
   const now = shownCall()
   return typeof now === "string" ? now : linkTo(now.name, now.arguments)
 }
+/** Whether two links are the same screen: a page's first screen is `""` where it's shown from its app's name and `/` where
+ * it's a route's, as an address has them. */
+const atSame = (a: string, b: string) => (a || "/") === (b || "/")
 /** A link the page is told: Back to the screen it navigated from, or anywhere else, from where nothing is navigated. */
 function linked(to: string) {
   const last = navigated.at(-1)
-  if (last?.from === to) (navigated.pop(), last.done(), setDepth((now) => now - 1))
+  if (last && atSame(last.from, to)) (navigated.pop(), last.done(), setDepth((now) => now - 1))
   else {
     const gone = navigated.splice(0)
     for (const one of gone) one.done()
@@ -741,14 +744,14 @@ export const toolInput: typeof Page.toolInput = (first) => {
 export const navigate: typeof Page.navigate = (name, inputs = {}, { replace = false } = {}) => {
   if (name.startsWith("/") && registered && !match(registered, name.split("?")[0]!)) throw new Error(`No route at ${name}`)
   const [from, to] = [linkOfShown(), name === firstScreen && !Object.values(inputs).some((value) => value !== undefined) ? "" : linkTo(name, inputs)]
-  if (from === to) return
+  if (atSame(from, to)) return
   if (replace) {
     setShownCall(to)
     return place(to, true)
   }
   // To the screen it last navigated from is Back to it, as a split's detail closing goes back to its list.
   const last = navigated.at(-1)
-  if (last?.from === to) {
+  if (last && atSame(last.from, to)) {
     navigated.pop()
     last.done()
     setDepth((now) => now - 1)

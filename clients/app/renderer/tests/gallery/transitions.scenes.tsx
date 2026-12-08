@@ -195,6 +195,8 @@ export default {
       "Back by the edge swipe": { before: pushed, from: { x: 4, y: 400 }, gesture: { swipe: [330, 0], speed: 700 }, follow: { role: "button", name: "Back" } },
       "Back by a quick flick from the edge": { before: pushed, from: { x: 4, y: 400 }, gesture: { fling: [180, 0] }, follow: page },
       "Edge swipe let go a third across, held still, it stays": { before: pushed, from: { x: 4, y: 400 }, gesture: { moves: [{ dx: 130, ms: 500 }, { ms: 200 }], lift: true }, follow: page },
+      "Edge swipe let go past half, held still, it goes": { before: pushed, from: { x: 4, y: 400 }, gesture: { moves: [{ dx: 230, ms: 500 }, { ms: 200 }], lift: true }, follow: page },
+      "Back by a short quick flick from the edge": { before: pushed, from: { x: 4, y: 400 }, gesture: { fling: [60, 0] }, follow: page },
       "Back pressed while it is still coming in": { before: [{ role: "button", name: "Device 2" }, { wait: 100 }], from: { role: "button", name: "Back" }, gesture: press, follow: page },
       "Pushed again while it is going out": { before: [...pushed, { role: "button", name: "Back" }, { wait: 100 }], from: { role: "button", name: "Device 3" }, gesture: press, follow: { role: "heading", name: "Device 3" } },
       "Edge swipe pulled back, then let go": { before: pushed, from: { x: 4, y: 400 }, gesture: { moves: [{ dx: 250, ms: 400 }, { dx: -200, ms: 300 }, { ms: 100 }], lift: true }, follow: page },

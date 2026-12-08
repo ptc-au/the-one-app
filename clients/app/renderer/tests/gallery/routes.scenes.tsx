@@ -1,3 +1,4 @@
+import { onSettled } from "solid-js"
 import { Button, Input, List, navigate, Row, Router, type Route, type Scenes, Screen, styles, Text, View } from "ui"
 
 const look = styles({ phone: { height: 844 } })
@@ -19,7 +20,7 @@ const routes: Route[] = [
   {
     path: "/claims/[id]",
     component: (props) => (
-      <Screen heading={`Claim ${props.params.id}`} back>
+      <Screen heading={`Claim ${props.params.id}`} back onBack={() => navigate("/")}>
         <Input value={`Note on ${props.params.id}`} placeholder="Note" />
         <Text>{`Status: ${props.params.status ?? "open"}`}</Text>
         <Button onPress={() => navigate(props.params.id === "c_123" ? "/claims/c_456" : "/claims/c_123", {}, { replace: true })}>Open the other claim</Button>
@@ -49,9 +50,25 @@ const sectioned: Route[] = [
 /// The gallery opens a scene by its name, not a path, so the Router starts at its first screen.
 const App = () => <View style={look.phone}><Router routes={routes} /></View>
 
+/// The same, at its path as an app opened by its name is, so a screen's Back to it goes back, as `navigate` has it.
+const Opened = () => {
+  onSettled(() => void navigate("/", {}, { replace: true }))
+  return <App />
+}
+
 export default {
   "Routes/The first screen": { render: () => <App /> },
   "Routes/Opened by a path": { render: () => <App />, taps: [{ role: "button", name: "Claim c_123" }] },
+  "Routes/A route opened and left on a phone": {
+    touch: true,
+    layout: "fullscreen",
+    safeArea: [47, 0, 34, 0],
+    render: () => <Opened />,
+    motions: {
+      "Open a claim": { from: { role: "button", name: "Claim c_123" }, gesture: { moves: [{ ms: 90 }] }, follow: { role: "heading", name: "Claim c_123" } },
+      "Back from it": { before: [{ role: "button", name: "Claim c_123" }, { wait: 1000 }], from: { role: "button", name: "Back" }, gesture: { moves: [{ ms: 90 }] }, follow: { role: "button", name: "Back" } },
+    },
+  },
   "Routes/Opened with a query": { render: () => <App />, taps: [{ role: "button", name: "Claim c_456" }] },
   "Routes/Reopened with other params": {
     render: () => <App />,

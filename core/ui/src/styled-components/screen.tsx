@@ -4,7 +4,7 @@
 import { children, createContext, createEffect, createSignal, For, onSettled, Show, untrack, useContext } from "solid-js"
 import type { JSX } from "@solidjs/web"
 import { Pressable, ScrollView, Text, View } from "#primitives"
-import { arrived, back as goBack, covers, keydown, reducedMotion, safeArea, step, titled, touch, viewport } from "#bridge"
+import { arrived, back as goBack, covers, depth, keydown, reducedMotion, safeArea, step, titled, touch, viewport } from "#bridge"
 import { BarEnd, Button, Icon, type IconName } from "./button.tsx"
 import { messages } from "../words.ts"
 import { createButton } from "../headless-components/button.ts"
@@ -137,6 +137,17 @@ const look = styles({
   },
   // Out of the flow it keeps the size it had in it (`held`), so what's in it stays where it was.
   held: (width: { exiting: number }, height: { exiting: number }) => ({ width, height }),
+  // Under a finger, a screen that opens or goes back is pushed or popped as UINavigationController's is: from the end,
+  // the one before it going a third of the way the other way, and the other way for Back, where the one going is on top.
+  // Each is opaque, with the edge's shadow (`pushed`).
+  stacked: (width: number, way: number, out: number) => ({
+    backgroundColor: tokens.colour.background,
+    boxShadow: tokens.shadow.pushed,
+    zIndex: { default: way > 0 ? 1 : 0, exiting: out < 0 ? 1 : 0 },
+    translateX: { default: 0, entering: way > 0 ? width : way < 0 ? -width / 3 : 0, exiting: out > 0 ? -width / 3 : out < 0 ? width : 0 },
+    transitionProperty: ["translateX"],
+    transition: tokens.motion.smooth,
+  }),
   comes: (translateX: { default: number; entering: number }, opacity: { default: number; entering: number; exiting: number }) => ({ translateX, opacity }),
   out: { pointerEvents: "none" },
   whole: { flexGrow: 1, flexShrink: 1, minHeight: 0, minWidth: 0 },
@@ -255,8 +266,18 @@ function replaces(split = false) {
   const way = split && afterSplit ? (arrived(), 0) : arrived()
   afterSplit = split
   const [size, setSize] = createSignal({ width: 0, height: 0 })
+  // How deep the window was as this screen was drawn: where it's deeper, a screen was opened, and where it's less, this
+  // one was left by Back, which it, drawn going, is the one to know.
+  const mine = untrack(depth)
+  const out = () => Math.sign(depth() - mine)
+  // A split replacing a split stays where it is, as it has no way of its own to go.
+  const pushed = () => !split && touch() && !reducedMotion() && (way !== 0 || out() !== 0)
   return {
-    style: () => [look.replacing, look.held({ exiting: size().width }, { exiting: size().height }), look.comes({ default: 0, entering: reducedMotion() ? 0 : way * pixels(tokens.grid[8]) }, { default: 1, entering: way ? 0 : 1, exiting: 0 })],
+    style: () => [
+      look.replacing,
+      look.held({ exiting: size().width }, { exiting: size().height }),
+      pushed() ? look.stacked(viewport().width, way, out()) : look.comes({ default: 0, entering: reducedMotion() ? 0 : way * pixels(tokens.grid[8]) }, { default: 1, entering: way ? 0 : 1, exiting: 0 }),
+    ],
     onLayout: (event: { currentTarget: { getBoundingClientRect(): Rect } }) => setSize(event.currentTarget.getBoundingClientRect()),
   }
 }
