@@ -295,9 +295,6 @@ async fn open(home: std::path::PathBuf) -> anyhow::Result<Arc<Client>> {
         #[cfg(not(target_os = "android"))]
         device.opened(client.clone());
         remote_shell_client::set(&client);
-        // The files its person's agent tools read, kept as their network says.
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        ::client::agent_files::keep(client.clone());
         // The wake-ups its person subscribed it to, sent to destinations on this computer.
         #[cfg(not(mobile))]
         ::client::events::send(client.clone());

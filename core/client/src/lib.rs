@@ -10,9 +10,6 @@
 //! when there's something to say. A server acting for its person asks a watching client to call a tool of the device's
 //! own the same way too, as MCP has a server send requests to its client (`DeviceTools`).
 
-/// The files agent tools read in their person's home folder, kept as their network says.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-pub mod agent_files;
 /// The AI plans signed in on a computer, read from their providers.
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod ai_usage;

@@ -203,10 +203,6 @@ async fn run(args: Vec<String>) -> Result<ExitCode> {
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     device.opened(client.clone());
     remote_shell_client::set(&client);
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    if service == "daemon" {
-        client::agent_files::keep(client.clone());
-    }
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     if service == "daemon" {
         client::events::send(client.clone());
