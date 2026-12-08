@@ -27,9 +27,9 @@ impl Windows {
         screens.chain(showing).chain(incoming).chain(splash).chain(blank).chain(unseen).chain(frame).chain(check).chain(idle).chain(hang).min()
     }
 
-    /// Whether nothing's wanted of a window on screen, or one is on screen and has drawn a frame (`expect`).
+    /// Whether nothing's wanted of a window on screen, or a frame has been presented since the app came back (`expect`).
     fn seen(&self) -> bool {
-        self.background || !self.expecting || self.windows.values().any(|window| window.on_screen() && window.drawn)
+        self.background || !self.expecting || self.presented
     }
 
     /// Whether its windows are a phone's: each the whole screen, an app's over the Home Screen, which it opens out of.
@@ -625,6 +625,7 @@ impl Windows {
             // One that drew the same as the frame on the screen (`Draw::Unchanged`) is a frame of its own for the loop,
             // presenting none.
             window.presents += u64::from(arranged == Draw::Presented);
+            self.presented |= arranged == Draw::Presented && window.on_screen();
             #[cfg(feature = "fake")]
             if let Ok(screen) = &mut window.screen {
                 screen.presented();

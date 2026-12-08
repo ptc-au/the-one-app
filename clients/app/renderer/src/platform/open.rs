@@ -27,7 +27,7 @@ impl Windows {
             let mut text = TextSystem::new(crate::FONT, fonts, !cfg!(feature = "fake") || cfg!(target_vendor = "apple"));
             #[cfg(any(feature = "fake", target_arch = "wasm32"))]
             text.monospace(crate::view::MONOSPACE.0);
-            Ok(Windows { display, context, atlas, text, windows: HashMap::new(), next: 1, clock: Default::default(), check: None, record: Default::default(), recording: None, deadlines: Default::default(), pressure: Pressure::Nominal, system: (now(), Pressure::Nominal), background: false, expecting: false, unseen: now(), unseen_told: false, on_blank: None, tip: false })
+            Ok(Windows { display, context, atlas, text, windows: HashMap::new(), next: 1, clock: Default::default(), check: None, record: Default::default(), recording: None, deadlines: Default::default(), pressure: Pressure::Nominal, system: (now(), Pressure::Nominal), background: false, expecting: false, presented: false, unseen: now(), unseen_told: false, on_blank: None, tip: false })
         })();
         if let Err(error) = &made {
             *UNSTARTED.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(format!("{error:#}"));
@@ -283,6 +283,7 @@ impl Windows {
             return;
         }
         self.background = background;
+        self.presented = false;
         self.unseen = now();
         // Its pages aren't seen meanwhile, as a browser's page in a tab behind isn't, so what each does only while it's
         // seen waits (a toast's time, a refresh).

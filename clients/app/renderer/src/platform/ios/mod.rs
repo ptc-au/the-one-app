@@ -648,15 +648,13 @@ impl NativeWindow {
         unsafe { &*(self.window.ui_view() as *const UIView) }
     }
 
-    /// Drops CAMetalLayer's backing IOSurface drawables and presented image immediately; wgpu-hal's
-    /// Metal `Surface::unconfigure` is a no-op, so without this the layer retains its 3 drawables.
+    /// Drops CAMetalLayer's backing IOSurface drawables immediately; wgpu-hal's Metal `Surface::unconfigure` is a
+    /// no-op, so without this the layer retains its 3 drawables. The layer's `contents` stay: once set to nil by hand,
+    /// a CAMetalLayer shows none of the drawables a new surface presents, and the window stays black after the app
+    /// comes back (the simulator and TestFlight build 8410).
     fn clear_layer(&self) {
         if let Ok(layer) = self.card.layer().downcast::<CAMetalLayer>() {
             layer.setDrawableSize(CGSize::new(0.0, 0.0));
-            unsafe {
-                let _: () = msg_send![&*layer, setContents: std::ptr::null::<AnyObject>()];
-                let _: () = msg_send![&*layer, setDevice: std::ptr::null::<AnyObject>()];
-            }
         }
     }
 
