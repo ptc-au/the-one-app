@@ -42,7 +42,7 @@ fn refused(error: &anyhow::Error) -> bool {
 /// nothing coming, and nothing else ends it.
 const STALLED: Duration = Duration::from_secs(30);
 
-/// Downloads `build` by its link into `file`, and checks it's the size and SHA-256 it said.
+/// Downloads `build` by its link into `file`, and checks it's the size and SHA-256 it said, or it's removed and no build.
 pub async fn download_to(build: &Value, file: &Path) -> Result<()> {
     let link = &build["link"];
     let method = reqwest::Method::from_bytes(link["method"].as_str().unwrap_or("GET").as_bytes())?;
@@ -64,7 +64,7 @@ pub async fn download_to(build: &Value, file: &Path) -> Result<()> {
     let hashed = data_encoding::HEXLOWER.encode(&hash.finalize());
     if build["sha256"].as_str().is_some_and(|said| said != hashed) || build["size"] != size {
         std::fs::remove_file(file)?;
-        bail!("The build {} didn't download whole.", build["build"]);
+        bail!("The download of the build {} didn't match the feed: it isn't the size and SHA-256 the feed gives.", build["build"].as_str().unwrap_or_default());
     }
     Ok(())
 }

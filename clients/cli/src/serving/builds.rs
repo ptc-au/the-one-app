@@ -121,7 +121,9 @@ async fn unpacked(one: &Value, program: &Path) -> Result<PathBuf> {
 /// program is the platform's, as nothing of its network is in it, and its `network` stays beside it as it's replaced.
 pub(super) fn networks_own(program: &Path) -> bool {
     #[cfg(target_os = "macos")]
-    return bundle_of(program).is_some();
+    // `program` may be a link to the app's program (`~/.local/bin/one`, which `one mcp` is started by), as macOS's
+    // `current_exe` says the path it was started by, so it's the bundle's it's asked of.
+    return program.canonicalize().ok().and_then(|program| bundle_of(&program)).is_some();
     #[cfg(windows)]
     return program.with_file_name("network").exists();
     #[cfg(not(any(target_os = "macos", windows)))]
