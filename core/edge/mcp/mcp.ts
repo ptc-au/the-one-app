@@ -590,6 +590,32 @@ async function issued(env: Env, call: Call, device: string, client?: { ctx?: Exe
 
 const CORE_SERVICES = ["permissions", "soft-delete", "encryption", "vault"];
 
+/** Stands where a streamed blob's base64 goes in a reply (`base64Reply`). */
+const BODY = crypto.randomUUID();
+
+/**
+ * `reply` as JSON with `stream` as its `body`, base64 as it passes: a blob read whole, then base64 and JSON copies of
+ * it, is over a Worker's memory for one a few tens of MB (8 Dec: an app zip took 2,700 of the edge's isolates down).
+ */
+function base64Reply(reply: unknown, stream: ReadableStream<Uint8Array>): Response {
+  const [head, tail] = JSON.stringify(reply).split(`"${BODY}"`) as [string, string];
+  // Base64 is made of 3 bytes at a time, so what doesn't fill a group waits for the next chunk.
+  let rest = new Uint8Array(0);
+  const encode = new TransformStream<Uint8Array, string>({
+    start: (out) => void out.enqueue(`${head}"`),
+    transform(chunk, out) {
+      const all = new Uint8Array(rest.length + chunk.length);
+      all.set(rest);
+      all.set(chunk, rest.length);
+      const whole = all.length - (all.length % 3);
+      out.enqueue(all.subarray(0, whole).toBase64());
+      rest = all.subarray(whole);
+    },
+    flush: (out) => void out.enqueue(`${rest.toBase64()}"${tail}`),
+  });
+  return new Response(stream.pipeThrough(encode).pipeThrough(new TextEncoderStream()), { headers: { "content-type": "application/json" } });
+}
+
 /** `one/platform` asked directly by a device running a device function (`core/runtime/src/device/blobs.rs`), answered on the edge. */
 async function platformed(env: Env, call: Call, device: string, client?: { user?: () => Promise<string | undefined> }) {
   const user = await client?.user?.();
@@ -624,8 +650,8 @@ async function platformed(env: Env, call: Call, device: string, client?: { user?
       (params.args ?? {}) as Record<string, any>,
       body,
     );
-    const bytes = res.body ?? (res.stream ? new Uint8Array(await new Response(res.stream).arrayBuffer()) : undefined);
-    return Response.json(shape.reply(call.id, { value: res.value, ...(bytes !== undefined && { body: bytes.toBase64() }) }));
+    if (res.stream) return base64Reply(shape.reply(call.id, { value: res.value, body: BODY }), res.stream);
+    return Response.json(shape.reply(call.id, { value: res.value, ...(res.body !== undefined && { body: res.body.toBase64() }) }));
   } catch (error) {
     return Response.json(shape.error(call.id, -32000, error instanceof Error ? error.message : String(error)));
   }
