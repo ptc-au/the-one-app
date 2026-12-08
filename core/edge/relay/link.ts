@@ -215,7 +215,6 @@ export class DeviceLink extends DurableObject<Env> {
   async webSocketError(socket: WebSocket, error: unknown) {
     const attached = socket.deserializeAttachment() as Attached | null;
     say("edge link error", { "one.device": attached?.device ?? "", "link.error": String(error) });
-    this.#dropPeerWaits(socket);
     this.#apply(socket, { kind: "close" });
     if (attached?.device && !this.connected()) {
       this.ctx.waitUntil(durable(this.env.PRESENCE, "network", (presence) => presence.linked(attached.device, false)).catch(() => {}));
