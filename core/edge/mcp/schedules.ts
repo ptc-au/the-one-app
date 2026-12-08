@@ -85,7 +85,8 @@ export class Schedules extends DurableObject<Env> {
   }
 
   async #call(app: Built, trigger: Record<string, any>, subject: string | null) {
-    const caller = { kind: "housekeeping", permissions: trigger.permissions ?? [] };
+    // As that person, as a webhook is: an app reaches their devices only as they, or it has no devices.
+    const caller = subject?.startsWith("users/") && trigger.permissions == null ? { kind: "person", user: subject } : { kind: "housekeeping", permissions: trigger.permissions ?? [] };
     const name = app.described!.app.own === "network" ? "network" : (subject ?? "network");
     const call = {
       app: app.id,
