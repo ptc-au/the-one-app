@@ -71,7 +71,6 @@ const skillFile = (path: string) => path === "SKILL.md" || path.startsWith("skil
 
 export class Deploy extends DurableObject<Env> {
   #refreshing?: Promise<Indexed[]>;
-  #fresh?: { at: number; rows: Indexed[] };
   /** Serializes sandbox builds inside this Durable Object instead of module scope. */
   #turn: Promise<unknown> = Promise.resolve();
 
@@ -109,13 +108,15 @@ export class Deploy extends DurableObject<Env> {
   /**
    * The apps the network lists, with their source's skills read again for those whose listing names another build than the
    * one held, and those no listing names any more gone. What was read within `FRESH` is believed, where a deploy hasn't said it
-   * changed (`changed`): each read is a list of the bucket and a read of each listing.
+   * changed (`changed`): each read is a list of the bucket and a read of each listing. When it was read is kept in storage, since
+   * Cloudflare evicts an idle Durable Object within seconds, and each cold start would read every listing again.
    */
-  refresh(): Promise<Indexed[]> {
-    if (this.#fresh && Date.now() - this.#fresh.at < FRESH) return Promise.resolve(this.#fresh.rows);
+  async refresh(): Promise<Indexed[]> {
+    const read = await this.ctx.storage.get<{ at: number; version: string }>("refreshed");
+    if (read && read.version === this.env.VERSION && Date.now() - read.at < FRESH) return this.#held();
     if (!this.#refreshing) {
       const next = this.#follow()
-        .then((rows) => ((this.#fresh = { at: Date.now(), rows }), rows))
+        .then(async (rows) => (await this.ctx.storage.put("refreshed", { at: Date.now(), version: this.env.VERSION }), rows))
         .finally(() => {
           if (this.#refreshing === next) this.#refreshing = undefined;
         });
@@ -125,9 +126,13 @@ export class Deploy extends DurableObject<Env> {
     return this.#refreshing;
   }
 
+  #held(): Indexed[] {
+    return this.ctx.storage.sql.exec("select id, owner, code from app order by id").toArray() as unknown as Indexed[];
+  }
+
   /** The bucket's listings changed, as a removal does: they're read again, and every client is told. */
-  changed() {
-    this.#fresh = undefined;
+  async changed() {
+    await this.ctx.storage.delete("refreshed");
     this.ctx.waitUntil(this.#announce());
   }
 
@@ -169,7 +174,7 @@ export class Deploy extends DurableObject<Env> {
         await this.#index(name, owner, read, was?.owner === owner && was.code === read.code);
       }),
     );
-    return sql.exec("select id, owner, code from app order by id").toArray() as unknown as Indexed[];
+    return this.#held();
   }
 
   /** The tools an app is built with, as `edge.js` packed them. */
@@ -184,7 +189,7 @@ export class Deploy extends DurableObject<Env> {
     const began = Date.now();
     try {
       const value = await this.#alone(async () => deploy(this.env, await this.#tools(), call));
-      this.#fresh = undefined;
+      await this.ctx.storage.delete("refreshed");
       await this.refresh();
       clearDeployCache();
       await this.#announce({ [call.name]: began });
@@ -201,7 +206,7 @@ export class Deploy extends DurableObject<Env> {
     const began = Date.now();
     try {
       const value = await this.#alone(() => deployBuilt(this.env, call, source, build));
-      this.#fresh = undefined;
+      await this.ctx.storage.delete("refreshed");
       await this.refresh();
       clearDeployCache();
       await this.#announce({ [call.name]: began });
@@ -244,7 +249,7 @@ export class Deploy extends DurableObject<Env> {
       const { deployed, failed } = await this.#alone(() => core(this.env, index, known));
       for (const name of deployed) console.log(`${name} is deployed for the network at the core's ${short}`);
       for (const [name, why] of Object.entries(failed)) console.log(`${name} wasn't deployed for the network at the core's ${short}: ${why}`);
-      this.#fresh = undefined;
+      await this.ctx.storage.delete("refreshed");
       await this.refresh();
       if (deployed.length > 0) {
         clearDeployCache();
