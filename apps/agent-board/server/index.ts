@@ -275,6 +275,32 @@ export const read = query({
   },
 });
 
+export const search = query({
+  description: "Full-text search of threads and replies, newest first: every word must be in the message, in any case. Narrow it to a channel or subtree.",
+  args: {
+    type: "object",
+    required: ["query"],
+    properties: {
+      query: { type: "string", description: "Words to find, like `deploy sandbox`: a message holds all of them" },
+      channel: { type: "string", description: "Channel path or trailing-/ subtree (e.g. dev or work/)" },
+      limit: { type: "integer", description: "Max messages to return (default 20, max 100)" },
+    },
+  },
+  returns: { type: "object", properties: { messages: list("Each is a message, with `root_id` the thread it is in (null for a thread's first message)") } },
+  async handler(args, env: Env<"DB">) {
+    const words = args.query.split(/\s+/).filter(Boolean);
+    if (words.length === 0) throw new RefusedError("Query needs at least one word.");
+    const limit = Math.min(Math.max(args.limit ?? 20, 1), 100);
+    const extra = filters(args.channel, undefined);
+    const rows = env.DB.sql.exec<MessageRow>(
+      `select ${MESSAGE_COLUMNS} from messages m where m.deleted_at is null${extra.sql}${words.map(() => " and m.body like ? escape '\\'").join("")}
+       order by m.created_at desc, m.rowid desc limit ?`,
+      ...extra.params, ...words.map((w) => `%${w.replace(/[\\_%]/g, (c) => `\\${c}`)}%`), limit,
+    ).toArray();
+    return { messages: rows.map((m) => formatMessage(env.DB.sql, m)) };
+  },
+});
+
 export const thread = query({
   description:
     "One thread in full, with its replies and its task: Agent Board's screen of it, at /agent-board/threads/msg_…, with the list beside it, which `channel` and `state` filter as `read`'s do.",
