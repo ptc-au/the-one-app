@@ -495,7 +495,6 @@ async function invokeBuilt(env: Env, app: Built, exportName: string, args: Json,
     subject: who.subject,
     caller,
     ...(who.device && { device: who.device }),
-    ...(who.traceparent && { traceparent: who.traceparent }),
   };
   const answer = (await durable(env.ACTORS, `${app.id}/${actorName}`, (a) => a.run(call), { repeat: false })) as Answer;
   if ("error" in answer) throw new Error(answer.error);

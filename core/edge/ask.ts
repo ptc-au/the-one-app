@@ -88,13 +88,3 @@ export function step(parent: string | undefined, name: string, start: number, at
   const traceparent = `00-${trace}-${hex.encode(crypto.getRandomValues(new Uint8Array(8)))}-01`;
   console.log(JSON.stringify({ telemetry: { name, traceparent, parent, start, end: Date.now(), attributes, ...(error && { error }) } }));
 }
-
-/** Runs `fn` and emits what it took as a child span of `parent`. */
-export async function timed<T>(parent: string | undefined, name: string, attributes: Record<string, string | number | boolean>, fn: () => Promise<T>): Promise<T> {
-  const start = Date.now();
-  try {
-    return await fn();
-  } finally {
-    step(parent, name, start, attributes);
-  }
-}

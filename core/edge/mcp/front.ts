@@ -482,7 +482,6 @@ async function run(env: Env, input: Input, who: Principal, link: boolean, app: B
       args,
       subject: who.subject,
       caller: who.caller,
-      ...(input.traceparent && { traceparent: input.traceparent }),
     };
     answer = await durable(env.ACTORS, `${app.id}/${actor}`, (a) => a.run(call) as unknown as Promise<Answer>, { repeat: false }).catch((error: Error): Answer => ({
       error: JSON.stringify({ name: "Error", message: `${app.id}'s Actor on Workers failed: ${error.message}` }),

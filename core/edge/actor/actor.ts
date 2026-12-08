@@ -9,7 +9,6 @@
 import { DurableObject, RpcTarget } from "cloudflare:workers";
 import { currentAccessStamp, withAccessScope } from "../access.ts";
 import { durable } from "../durable.ts";
-import { step, timed } from "../ask.ts";
 import { dumpMove } from "./move.js";
 import { moved, restore, keep, Snapshots, type Folder } from "../snapshots.ts";
 import { build, listing, modules as moduled, nameOf, ownerOf } from "../deploy/code.ts";
@@ -60,7 +59,6 @@ export type ActorCall = {
   subject: string | null;
   caller: Caller;
   device?: string;
-  traceparent?: string;
 };
 
 /** Tool execution answer or JSON-serialized error payload. */
@@ -82,7 +80,6 @@ export type Whose = {
   caller?: Caller;
   device?: string;
   descriptor?: AppDescriptor;
-  traceparent?: string;
 };
 
 const COMPATIBILITY = "2026-11-01";
@@ -208,13 +205,10 @@ export class AppActor extends DurableObject<Env> {
     console.log(JSON.stringify({ telemetry: { attributes: { "one.app": call.app, ...(subject && { "one.for": subject }), "one.actor": call.name } } }));
     if (call.name.startsWith("events/")) return this.#events(call);
     return withAccessScope(async () => {
-      const t0 = Date.now();
       await this.#remember(call);
       await this.#timers.snapshots.ensure();
       const { descriptor, grant } = await this.#resolveApp(call.app, call);
-      step(call.traceparent, "actor setup", t0, { "one.app": call.app });
       const whose: Whose = {
-        ...(call.traceparent && { traceparent: call.traceparent }),
         app: call.app,
         subject: call.subject,
         actor: actorOf(call.caller),
@@ -226,18 +220,16 @@ export class AppActor extends DurableObject<Env> {
       let facet: Facet | undefined;
       let pending = false;
       const invoke = async () => {
-        const t1 = Date.now();
         facet = this.#facet(call.app, call.code, call.owner ?? descriptor.owner);
         const [env, address] = await Promise.all([
           this.#env(facet, grant),
           this.#networkAddress(),
         ]);
-        step(call.traceparent, "actor env", t1, { "one.app": call.app });
-        return timed(call.traceparent, "actor facet", { "one.app": call.app, "one.tool": call.export }, () => facet!.call(
+        return facet.call(
           { name: call.export, args: call.args, subject: call.subject, actorName: call.name, caller: call.caller, env, address },
           bindingsFor(this.ctx.exports, whose),
           new Alarm(this.#timers),
-        ));
+        );
       };
       this.#cancelIdle();
       this.#inFlight++;

@@ -7,7 +7,6 @@
 // privileged entrypoint/method enforces `requireSystem` on the host side as defense-in-depth.
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { withAccessScope } from "../access.ts";
-import { timed } from "../ask.ts";
 import { durable } from "../durable.ts";
 import {
   appsCallForSubject,
@@ -136,12 +135,12 @@ export class ArtifactsBinding extends WorkerEntrypoint<Env, Whose> {
 
 export class AppsBinding extends WorkerEntrypoint<Env, Whose> {
   call(app: string, tool: string, args: unknown, options?: { subject?: string; idempotencyKey?: string; reading?: boolean }) {
-    return timed(this.ctx.props.traceparent, "binding apps.call", { "one.app": app, "one.tool": tool }, () => withAccessScope(() => appsCallForSubject(this.env, this.ctx.props, app, tool, args, options)));
+    return withAccessScope(() => appsCallForSubject(this.env, this.ctx.props, app, tool, args, options));
   }
   list(options?: { subject?: string }) {
     requireSystem(this.ctx.props, "apps.list");
     const subject = typeof options?.subject === "string" ? options.subject : this.ctx.props.subject;
-    return timed(this.ctx.props.traceparent, "binding apps.list", { "one.app": this.ctx.props.app }, () => withAccessScope(() => appsList(this.env, subject)));
+    return withAccessScope(() => appsList(this.env, subject));
   }
   deployed() {
     requireSystem(this.ctx.props, "apps.deployed");
@@ -207,7 +206,7 @@ export class TelemetryBinding extends WorkerEntrypoint<Env, Whose> {
 
 export class AccessBinding extends WorkerEntrypoint<Env, Whose> {
   owns(subject: string) {
-    return timed(this.ctx.props.traceparent, "binding access.owns", { "one.app": this.ctx.props.app }, () => withAccessScope(() => owns(this.env, this.ctx.props, subject)));
+    return withAccessScope(() => owns(this.env, this.ctx.props, subject));
   }
 }
 
