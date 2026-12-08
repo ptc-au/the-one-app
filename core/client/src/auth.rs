@@ -719,22 +719,30 @@ impl Client {
         AGAIN
     }
 
-    /// Rotates the run's ephemeral key and token after renewal, notifying `/relay/link` and restarting any peer endpoint.
+    /// Rotates the run's ephemeral key and token after renewal, notifying `/relay/link` and restarting a
+    /// listener peer endpoint when its user or token actually changed. Caller-only (CLI) endpoints are never
+    /// torn down mid-call by a background `build` refresh.
     fn relink(&self, config: &NetworkConfig) -> Result<()> {
         let token = config.token.clone().context("this device was given no token")?;
-        let network = Network { address: config.address.clone(), token };
+        let (prev_who, prev_token) = {
+            let link = self.link.read().expect("no renewal panics");
+            (link.who.clone(), link.network.as_ref().map(|n| n.token.clone()))
+        };
+        let network = Network { address: config.address.clone(), token: token.clone() };
         let new = Link::run(&self.key, Some(network), config.who.clone(), config.edge.clone(), !self.tools.is_empty());
         *self.link.write().expect("no renewal panics") = new;
         self.relinked.notify_one();
-        let peer = self.peer.clone();
-        let me = self.me.clone();
         let is_listener = !self.tools.is_empty();
-        self.runtime.spawn(async move {
-            peer.close().await;
-            if is_listener && let Some(client) = me.upgrade() {
-                let _ = peer.start_listener(&client).await;
-            }
-        });
+        if is_listener && (prev_who != config.who || prev_token.as_deref() != Some(token.as_str())) {
+            let peer = self.peer.clone();
+            let me = self.me.clone();
+            self.runtime.spawn(async move {
+                peer.close().await;
+                if let Some(client) = me.upgrade() {
+                    let _ = peer.start_listener(&client).await;
+                }
+            });
+        }
         Ok(())
     }
 

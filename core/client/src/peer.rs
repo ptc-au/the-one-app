@@ -47,6 +47,9 @@ const LIMIT: usize = 64 << 20;
 /// Maximum time to wait for a peer QUIC connection to establish.
 const DIAL_TIMEOUT: Duration = Duration::from_secs(4);
 
+/// Maximum time to wait for the endpoint to register at our Relay DO on a cold dial with no cached LAN address.
+const RELAY_ONLINE_TIMEOUT: Duration = Duration::from_secs(2);
+
 /// Brief grace window on a newly opened relayed connection to let iroh's hole-punching upgrade to direct UDP.
 const DIRECT_UPGRADE_WAIT: Duration = Duration::from_millis(300);
 
@@ -631,18 +634,39 @@ impl PeerTransport {
             }
         }
 
-        let mut dial_addr = EndpointAddr::new(target);
-        if let Some(url) = relay {
-            dial_addr = dial_addr.with_relay_url(url);
-        }
-        for ip in load_peer_addrs(home, &target.to_string()) {
-            dial_addr = dial_addr.with_ip_addr(ip);
+        let cached_ips = load_peer_addrs(home, &target.to_string());
+        // If we have no remembered LAN/Tailscale IP for this peer yet, wait briefly for our Relay DO
+        // socket so the first cold dial has a live relay path (and then remembers the direct IP).
+        if cached_ips.is_empty() && relay.is_some() && !is_relay_connected(&active.endpoint) {
+            let _ = timeout(RELAY_ONLINE_TIMEOUT, active.endpoint.online()).await;
         }
 
-        let connection = timeout(DIAL_TIMEOUT, active.endpoint.connect(dial_addr, PEER_ALPN))
-            .await
-            .context("timed out connecting to peer over iroh")?
-            .context("failed to connect to peer over iroh")?;
+        let make_addr = |ips: &[SocketAddr]| {
+            let mut addr = EndpointAddr::new(target);
+            if let Some(url) = &relay {
+                addr = addr.with_relay_url(url.clone());
+            }
+            for ip in ips {
+                addr = addr.with_ip_addr(*ip);
+            }
+            addr
+        };
+
+        let first = timeout(DIAL_TIMEOUT, active.endpoint.connect(make_addr(&cached_ips), PEER_ALPN)).await;
+        let connection = match first {
+            Ok(Ok(conn)) => conn,
+            err if !cached_ips.is_empty() && relay.is_some() && !is_relay_connected(&active.endpoint) => {
+                // Cached IP may be stale (peer switched Wi-Fi) while Relay DO was still connecting; wait and retry via relay.
+                let _ = timeout(RELAY_ONLINE_TIMEOUT, active.endpoint.online()).await;
+                let _ = err;
+                timeout(DIAL_TIMEOUT, active.endpoint.connect(make_addr(&[]), PEER_ALPN))
+                    .await
+                    .context("timed out connecting to peer over iroh")?
+                    .context("failed to connect to peer over iroh")?
+            }
+            Ok(Err(e)) => return Err(e).context("failed to connect to peer over iroh"),
+            Err(_) => bail!("timed out connecting to peer over iroh"),
+        };
 
         // If the handshake completed over our Relay DO, allow a brief window for direct hole-punch upgrade.
         if selected_path(&connection) != "direct" {
@@ -918,6 +942,10 @@ pub(crate) fn selected_path(connection: &Connection) -> &'static str {
         Some(p) if !p.is_relay() => "direct",
         _ => "relay",
     }
+}
+
+fn is_relay_connected(endpoint: &Endpoint) -> bool {
+    endpoint.addr().relay_urls().next().is_some()
 }
 
 /// Accepts incoming `PEER_ALPN` connections and dispatches each bidirectional stream.
