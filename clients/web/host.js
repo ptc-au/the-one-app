@@ -990,6 +990,13 @@ export const address = (view) => {
   return `${location.origin}/renderer/?runtime=${runtime}#${at}`
 }
 
+/// Where a file of an app's page is, by its resource's `ui://<app>/<version>/<path>`, beside the page's own: an app's icon.
+/** @type {typeof import("./page/host.d.ts").fileAt} */
+export const fileAt = ({ host }, uri) => {
+  const [app, version, ...path] = uri.slice("ui://".length).split("/")
+  return `${apps}/${host}/${app}@${version}/${path.join("/")}`
+}
+
 /// The files of apps' versions this tab has asked for ahead of their pages, by address, each once.
 /** @type {Set<string>} */
 const preloaded = new Set()

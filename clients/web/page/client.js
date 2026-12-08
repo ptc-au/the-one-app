@@ -8,7 +8,7 @@
 // The launcher is an app too, which reaches this client from a server as every app's does: the app in the category
 // `launcher`, which a network has exactly one of. It's the one this page shows first, under every other, and it
 // opens the rest (`one/open`).
-import { address, asksToReload, invoke, listen, pathOf, sandbox } from "./host.js"
+import { address, asksToReload, fileAt, invoke, listen, pathOf, sandbox } from "./host.js"
 import { bySubject, icons, launcher, list, listed, names, needs, settings } from "./apps.js"
 import { post } from "./bridge.js"
 import { linkOf, opens } from "./path.js"
@@ -169,16 +169,31 @@ function load(entrypoint, subject, fragment) {
   // and shows a part of itself full screen (a live screen's Full Screen). Never the microphone: a call (the UI library's
   // `Voice`) takes it in this page, for a trusted app only (`one/voice`, bridge.js). Its sounds (`play`) are its own.
   view.frame.allow = "autoplay; clipboard-write; web-share; fullscreen"
-  // Its app's icon in the middle of it while its renderer loads, as a phone's launch screen shows an app's, until its
-  // first frame draws over it (`notifications/one/seen`, bridge.js).
-  // Rounded as the launcher draws it, in a picture of its own, as a background can't be clipped.
-  const icon = icons.get(entrypoint)
-  const rounded = icon && `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><clipPath id="c"><rect width="100" height="100" rx="22.5"/></clipPath><image href="${icon}" width="100" height="100" clip-path="url(#c)"/></svg>`
-  if (rounded) view.frame.style.setProperty("--splash", `url("data:image/svg+xml,${encodeURIComponent(rounded)}")`)
+  splash(view)
   open.set(at, view)
   document.body.append(view.frame)
   on({ type: "load", view })
   return view
+}
+
+/// Its app's icon in the middle of its frame while its renderer loads, as a phone's launch screen shows an app's, until its
+/// first frame draws over it (`notifications/one/seen`, bridge.js). Rounded as the launcher draws it, in a picture of its
+/// own, as a background can't be clipped. A picture used as a background loads nothing from outside it, so the icon's
+/// file goes inside, and an icon that doesn't load shows nothing.
+/** @param {View} view */
+async function splash(view) {
+  const icon = icons.get(view.entrypoint)
+  if (!icon) return
+  try {
+    const file = await (await fetch(fileAt(view, icon))).blob()
+    const href = await new Promise((resolve) => {
+      const reader = new FileReader()
+      reader.onload = () => resolve(reader.result)
+      reader.readAsDataURL(file)
+    })
+    const rounded = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><clipPath id="c"><rect width="100" height="100" rx="22.5"/></clipPath><image href="${href}" width="100" height="100" clip-path="url(#c)"/></svg>`
+    view.frame.style.setProperty("--splash", `url("data:image/svg+xml,${encodeURIComponent(rounded)}")`)
+  } catch {}
 }
 
 /// The app showing, or the launcher: what goes as another shows.

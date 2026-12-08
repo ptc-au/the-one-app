@@ -8,6 +8,8 @@ export declare const invoke: Invoke
 export declare const listen: Listen
 /** Where an app's page is. */
 export declare const address: Address
+/** Where a file of an app's page is, by its resource's `ui://<app>/<version>/<path>`. */
+export declare const fileAt: (view: { host: string }, uri: string) => string
 /** What an app's frame may do. */
 export declare const sandbox: string
 /** Whether a page whose app was updated under it asks its person to reload it ("Updated · Reload"), as a web app in a browser does, or loads again by itself once it isn't in use, as a desktop app or a phone's does. */
