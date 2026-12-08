@@ -1,5 +1,5 @@
 import { createSignal, For, onCleanup, Show } from "solid-js"
-import { Button, List, Row, Screen, Sheet, Split, styles, Tabs, Text, View, type Scenes } from "ui"
+import { Button, List, Row, Screen, Sheet, Split, styles, Tabs, Text, View, VirtualizedList, type Scenes } from "ui"
 
 // The page transitions of an app, as a person meets them: a page pushed over its list and popped, by Back and by the
 // edge swipe (finished and let go half-way), a detail beside its list, a page whose content comes after it, a sheet.
@@ -8,6 +8,8 @@ const look = styles({
   phone: { height: 844 },
   window: { height: 560 },
   card: { gap: 8 },
+  diffLine: { paddingInline: 8, flexDirection: "row" },
+  code: { whiteSpace: "nowrap" },
 })
 
 const devices = Array.from({ length: 40 }, (_, at) => `Device ${at + 1}`)
@@ -46,6 +48,39 @@ const Stack = (props: { slow?: boolean }) => {
         <Screen heading="Devices">
           <List>
             <For each={devices}>{(name) => <Row heading={name} onPress={() => pick(name)} />}</For>
+          </List>
+        </Screen>
+      </Split>
+    </View>
+  )
+}
+
+/// A repo opened over the list of repos, its page a commit's diff of 40,000 lines, only those near the window drawn.
+const Diff = () => {
+  const [open, setOpen] = createSignal(false)
+  const lines = Array.from({ length: 40000 }, (_, at) => ({ added: at % 3 === 0, text: `${at % 3 ? "-" : "+"}export const workspace${at} = query({ description: "The Workspaces a person has", args: object({ id: string() }) })` }))
+  return (
+    <View style={look.phone}>
+      <Split
+        open={open()}
+        onClose={() => setOpen(false)}
+        detail={
+          <Screen heading="james.woollett/clickup" back>
+            <VirtualizedList
+              data={lines}
+              estimatedItemSize={18}
+              renderItem={(row) => (
+                <View style={look.diffLine}>
+                  <Text style={look.code}>{row.item.text}</Text>
+                </View>
+              )}
+            />
+          </Screen>
+        }
+      >
+        <Screen heading="Repos">
+          <List>
+            <For each={devices.slice(0, 8)}>{(name) => <Row heading={name} onPress={() => setOpen(true)} />}</For>
           </List>
         </Screen>
       </Split>
@@ -166,6 +201,13 @@ export default {
     },
     checks: {
       "Pushed, then back by its button, nothing is left drawn going": [...pushed, { expect: { shown: page } }, { role: "button", name: "Back" }, { wait: 1000 }, { expect: { shown: { role: "heading", name: "Devices" } } }],
+    },
+  },
+  "Transitions/A long diff pushed over its list": {
+    ...phone,
+    render: () => <Diff />,
+    motions: {
+      "Push": { from: { role: "button", name: "Device 1" }, gesture: press, follow: { role: "heading", name: "james.woollett/clickup" } },
     },
   },
   "Transitions/A page pushed two deep": {

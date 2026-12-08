@@ -4,7 +4,7 @@
 // a repo, as GitHub's address has it) draws this shell with its repo open or none.
 import { createMemo, createProjection, createSignal, For, refresh, Show } from "solid-js"
 import { marked, type Token, type Tokens } from "marked"
-import { Avatar, Badge, Button, call, changed, confirm, Empty, Errored, Field, go, Icon, Input, List, Loading, Menu, navigate, Path, plural, Pressable, Row, Screen, ScrollView, Search, Section, Select, share, Sheet, Shelf, since, size, Spinner, Split, styles, Svg, Tabs, Text, toast, tokens, View, viewport } from "ui"
+import { Avatar, Badge, Button, call, changed, confirm, Empty, Errored, Field, go, Icon, Input, List, Loading, Menu, navigate, Path, plural, Pressable, Row, Screen, ScrollView, Search, Section, Select, share, Sheet, Shelf, since, size, Spinner, Split, styles, Svg, Tabs, Text, toast, tokens, View, viewport, VirtualizedList } from "ui"
 import { branches, close as closePullRequest, commit as fetchCommit, create, file as fetchFile, list, log as fetchLog, merge as mergePullRequest, pullRequests as fetchPullRequests, remove as removeRepo, treeOf } from "../server/index.ts"
 
 type Commit = Awaited<ReturnType<typeof fetchLog>>["commits"][number]
@@ -124,7 +124,9 @@ const look = styles({
   cell: { flexGrow: 1, flexBasis: 0 },
   scroll: { flexDirection: "row" },
   lines: { flexGrow: 1, flexShrink: 0, paddingBlock: tokens.grid[2] },
-  line: { flexDirection: "row", gap: tokens.grid[4], paddingInline: tokens.grid[4] },
+  across: (width: number) => ({ minWidth: width }),
+  line: { alignItems: "flex-start" },
+  content: { flexDirection: "row", gap: tokens.grid[4], paddingInline: tokens.grid[4], flexShrink: 0 },
   number: { width: tokens.grid[8], flexShrink: 0, textAlign: "end" },
   lineText: { flexShrink: 0, color: tokens.colour.label, fontFamily: tokens.font.mono, whiteSpace: "nowrap" },
   message: { padding: tokens.grid[4] },
@@ -690,25 +692,36 @@ function File(props: { repo: string; about: About; branch: string; path: string 
   )
 }
 
+/** How tall a line of code is, in CSS pixels, before one is drawn. */
+const LINE = 18
+
 // Whitespace is kept as no-break spaces, which a host that collapses it leaves alone.
 const kept = (text: string) => text.replace(/^[ \t]+/, (space) => space.replace(/\t/g, "    ").replace(/ /g, "\u00a0")) || "\u00a0"
 
 /// Lines of code, each with its number where it has one, in the device's monospace on one line each: wider than the
-/// card, they scroll sideways. A diff's added and removed lines are tinted across the card.
+/// card, they scroll sideways. A diff's added and removed lines are tinted across the card. Only the lines near the
+/// window are drawn, so a diff of 40,000 lines opens as quick as one of 40; the card is as wide as the widest line
+/// drawn so far.
 function Lines(props: { lines: { text: string; number?: number; added?: boolean; removed?: boolean; muted?: boolean }[] }) {
+  const [wide, setWide] = createSignal(0)
   return (
     <ScrollView style={look.scroll}>
       <View style={look.lines}>
-        <For each={props.lines}>
-          {(line) => (
-            <View style={[look.line, line.added && look.added, line.removed && look.removed]}>
-              <Show when={line.number}>
-                <Text style={[look.footnote, look.number]}>{line.number}</Text>
-              </Show>
-              <Text style={[look.footnote, look.lineText, line.muted && look.quiet]}>{kept(line.text)}</Text>
+        <VirtualizedList
+          style={look.across(wide())}
+          data={props.lines}
+          estimatedItemSize={LINE}
+          renderItem={(row) => (
+            <View style={[look.line, row.item.added && look.added, row.item.removed && look.removed]}>
+              <View style={look.content} onLayout={(event) => setWide((now) => Math.max(now, event.currentTarget.getBoundingClientRect().width))}>
+                <Show when={row.item.number}>
+                  <Text style={[look.footnote, look.number]}>{row.item.number}</Text>
+                </Show>
+                <Text style={[look.footnote, look.lineText, row.item.muted && look.quiet]}>{kept(row.item.text)}</Text>
+              </View>
             </View>
           )}
-        </For>
+        />
       </View>
     </ScrollView>
   )
