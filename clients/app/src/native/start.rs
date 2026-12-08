@@ -25,7 +25,8 @@ pub(super) struct Started {
 pub(super) fn start(entrypoint: &str, subject: Option<&str>, link: &str, launcher: bool, place: Place, module: &Url, page: Url, number: u64) -> anyhow::Result<Started> {
     let native = Native::get()?;
     let asked: Arc<Mutex<HashMap<String, Asked>>> = Arc::default();
-    let to = channel(entrypoint, subject, link, launcher, false, asked.clone(), native, place)?;
+    let at = Arc::new(Mutex::new(link.split_once('#').map(|(_, fragment)| fragment.to_owned()).unwrap_or_default()));
+    let to = channel(entrypoint, subject, link, launcher, false, asked.clone(), native, place, at)?;
     Ok(started(entrypoint, subject, to, asked, module, page, number))
 }
 

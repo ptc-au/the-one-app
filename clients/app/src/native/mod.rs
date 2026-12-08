@@ -388,7 +388,8 @@ async fn window(started: Instant, entrypoint: &str, subject: Option<&str>, link:
     let window: Arc<OnceLock<WindowId>> = Arc::default();
     let asked: Arc<Mutex<HashMap<String, Asked>>> = Arc::default();
     let native = Native::get()?;
-    let to = channel(entrypoint, subject, link, launcher, menu_bar, asked.clone(), native, Place::Window(window.clone()))?;
+    let at = Arc::new(Mutex::new(link.split_once('#').map(|(_, fragment)| fragment.to_owned()).unwrap_or_default()));
+    let to = channel(entrypoint, subject, link, launcher, menu_bar, asked.clone(), native, Place::Window(window.clone()), at.clone())?;
     Opening::step(&view, "channel");
     let options = options(&kind, entrypoint, subject, &name);
     Opening::step(&view, "options");
@@ -466,7 +467,7 @@ async fn window(started: Instant, entrypoint: &str, subject: Option<&str>, link:
     let behind = matches!(kind, Kind::Launcher(_, Some(Instead::Behind)));
     // A page of the client's own in the launcher's place floats nothing of its own: the whole panel is its card.
     let instead = matches!(kind, Kind::Launcher(_, Some(_)));
-    let state = State { chosen: chosen.clone(), trusted, entrypoint: entrypoint.to_owned(), subject: subject.map(str::to_owned), view: view.clone(), page: 0, next: 0, launcher, menu_bar, framed: false, place: fragment.clone().unwrap_or_default(), fragment, sheet, unopened, signing_in, behind, window: window.clone() };
+    let state = State { chosen: chosen.clone(), trusted, entrypoint: entrypoint.to_owned(), subject: subject.map(str::to_owned), view: view.clone(), page: 0, next: 0, launcher, menu_bar, framed: false, place: at, fragment, sheet, unopened, signing_in, behind, window: window.clone() };
     // Its title bar, which its page keeps clear, as its host context's `safeAreaInsets` tells it. A panel has none.
     let top = if launcher || menu_bar { 0.0 } else { BAR.0 as f32 };
     let insets = renderer::geometry::Edges { top, right: 0.0, bottom: 0.0, left: 0.0 };
@@ -902,7 +903,7 @@ fn frames(window: Arc<OnceLock<WindowId>>, parent: u64) -> renderer::MakeFrame {
 /// new page starts over the window's channel, `to`, beside the one it shows, which keeps running until the new one
 /// takes its place in the same window (`Windows::reload`). What either asks is answered to it alone, by its number
 /// (`Windows::with_page`). → whether its window was open.
-async fn reloaded(window: Arc<OnceLock<WindowId>>, entrypoint: String, subject: Option<String>, link: String, menu_bar: bool, to: UnboundedSender<Value>, asked: Arc<Mutex<HashMap<String, Asked>>>) -> anyhow::Result<bool> {
+async fn reloaded(window: Arc<OnceLock<WindowId>>, entrypoint: String, subject: Option<String>, at: Arc<Mutex<String>>, menu_bar: bool, to: UnboundedSender<Value>, asked: Arc<Mutex<HashMap<String, Asked>>>) -> anyhow::Result<bool> {
     let view = format!("{}|{entrypoint}", subject.as_deref().unwrap_or_default());
     Opening::begin(&view, Instant::now());
     let Some(Page { page, module, trusted, tables, .. }) = probe(&entrypoint, subject.as_deref()).await? else {
@@ -918,8 +919,8 @@ async fn reloaded(window: Arc<OnceLock<WindowId>>, entrypoint: String, subject: 
     let start = start.await?;
     Opening::step(&view, "started");
     let chosen = start["theme"].as_str().map(str::to_owned);
-    let fragment = link.split_once('#').map(|(_, fragment)| fragment.to_owned());
-    let state = State { chosen: chosen.clone(), trusted, entrypoint: entrypoint.clone(), subject: subject.clone(), view, page: 0, next: 0, launcher: false, menu_bar, framed: false, place: fragment.clone().unwrap_or_default(), fragment, sheet: None, unopened: None, signing_in: false, behind: false, window: window.clone() };
+    let fragment = Some(at.lock().expect("nothing panics holding it").clone()).filter(|place| !place.is_empty());
+    let state = State { chosen: chosen.clone(), trusted, entrypoint: entrypoint.clone(), subject: subject.clone(), view, page: 0, next: 0, launcher: false, menu_bar, framed: false, place: at, fragment, sheet: None, unopened: None, signing_in: false, behind: false, window: window.clone() };
     let (reloaded_to, reloaded) = tokio::sync::oneshot::channel::<anyhow::Result<bool>>();
     Native::get()?.run(move |windows| {
         let Some(id) = window.get().copied() else { return drop(reloaded_to.send(Ok(false))) };
@@ -947,7 +948,7 @@ async fn frame(window: Arc<OnceLock<WindowId>>, parent: u64, node: renderer::tre
     let started = start(entrypoint, subject, src, false, Place::Frame(window.clone(), number), &module, page, number)?;
     let view = format!("{}|{entrypoint}", subject.unwrap_or_default());
     let fragment = src.split_once('#').map(|(_, fragment)| fragment.to_owned());
-    let state = State { chosen: None, trusted, entrypoint: entrypoint.to_owned(), subject: subject.map(str::to_owned), view, page: 0, next: 0, launcher: false, menu_bar: false, framed: true, place: fragment.clone().unwrap_or_default(), fragment, sheet: None, unopened: None, signing_in: false, behind: false, window: window.clone() };
+    let state = State { chosen: None, trusted, entrypoint: entrypoint.to_owned(), subject: subject.map(str::to_owned), view, page: 0, next: 0, launcher: false, menu_bar: false, framed: true, place: Arc::new(Mutex::new(fragment.clone().unwrap_or_default())), fragment, sheet: None, unopened: None, signing_in: false, behind: false, window: window.clone() };
     let src = src.to_owned();
     Native::get()?.run(move |windows| {
         let Some(id) = window.get() else { return };

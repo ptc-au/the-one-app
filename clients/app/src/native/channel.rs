@@ -13,8 +13,9 @@ pub(super) struct State {
     pub(super) framed: bool,
     /// The place in its page the link it was opened at names: what follows its `#`.
     pub(super) fragment: Option<String>,
-    /// The place its page says it's at now (`notifications/one/place`), at first `fragment`'s.
-    pub(super) place: String,
+    /// The place its page says it's at now (`notifications/one/place`), at first `fragment`'s. A reload of the page
+    /// starts it there (`channel`).
+    pub(super) place: Arc<Mutex<String>>,
     pub(super) trusted: bool,
     pub(super) entrypoint: String,
     /// Who it was opened for, a group or the network, or none for its person: whoever its requests are for.
@@ -138,14 +139,14 @@ pub(super) fn respond(
     // Where its page is in itself, as the UI library's `place` says it, and how long a spinner was in sight there.
     if method == "notifications/one/place" {
         if let Some(place) = message["params"]["place"].as_str() {
-            state.lock().expect("nothing panics holding it").place = place.to_owned();
+            *state.lock().expect("nothing panics holding it").place.lock().expect("nothing panics holding it") = place.to_owned();
         }
         return None;
     }
     if method == "notifications/one/waited" {
         let (view, place) = {
             let state = state.lock().expect("nothing panics holding it");
-            (state.view.clone(), state.place.clone())
+            (state.view.clone(), state.place.lock().expect("nothing panics holding it").clone())
         };
         crate::waited(view, place, message["params"]["ms"].as_u64().unwrap_or_default());
         return None;
@@ -449,6 +450,7 @@ pub(super) fn channel(
     asked: Arc<Mutex<HashMap<String, Asked>>>,
     native: Native,
     place: Place,
+    at: Arc<Mutex<String>>,
 ) -> anyhow::Result<UnboundedSender<Value>> {
     let view = format!("{}|{entrypoint}", subject.unwrap_or_default());
     // A frame's page's channel is its alone, by its number; a window's is each page it shows in turn.
@@ -480,7 +482,7 @@ pub(super) fn channel(
     // its system's close too, drops what it holds, and the channel ends with it. Held strongly, it kept it open, so
     // its app's window was never forgotten and wouldn't open again (21 Nov).
     let (to_page, asked_page) = (to.downgrade(), asked.clone());
-    let (entrypoint, subject, link) = (entrypoint.to_owned(), subject.map(str::to_owned), link.to_owned());
+    let (entrypoint, subject) = (entrypoint.to_owned(), subject.map(str::to_owned));
     // Its app's host, as a server says which were loaded against what's gone (`stale`): `<app>[.<subject, last part first>]`.
     let app_host = origin(&entrypoint, subject.as_deref()).trim_start_matches("oneapp://").trim_end_matches(".localhost/").to_owned();
     crate::spawn(async move {
@@ -489,7 +491,7 @@ pub(super) fn channel(
         // (`reloaded`), and one whose new version this host can't draw opens again, as a new window would, saying why.
         let reload = {
             let (native, window) = (native.clone(), window.clone());
-            let (entrypoint, subject, link) = (entrypoint.clone(), subject.clone(), link.clone());
+            let (entrypoint, subject) = (entrypoint.clone(), subject.clone());
             move || {
                 // The launcher's main thread closes it and opens it again, shown again if it was (`Told::Reload`).
                 if launcher {
@@ -504,11 +506,11 @@ pub(super) fn channel(
                         }
                     });
                 }
-                let (entrypoint, subject, link) = (entrypoint.clone(), subject.clone(), link.clone());
+                let (entrypoint, subject, at) = (entrypoint.clone(), subject.clone(), at.clone());
                 let (window, native, asked) = (window.clone(), native.clone(), asked_page.clone());
                 let Some(to) = to_page.upgrade() else { return };
                 crate::spawn(async move {
-                    match reloaded(window.clone(), entrypoint.clone(), subject.clone(), link.clone(), menu_bar, to, asked).await {
+                    match reloaded(window.clone(), entrypoint.clone(), subject.clone(), at.clone(), menu_bar, to, asked).await {
                         Ok(_) => {}
                         Err(error) => {
                             eprintln!("{entrypoint} didn't load again in its window, which opens again: {error:#}");
@@ -516,6 +518,8 @@ pub(super) fn channel(
                                 if let Some(id) = window.get() {
                                     close_window(windows, *id);
                                 }
+                                let place = at.lock().expect("nothing panics holding it").clone();
+                                let link = if place.is_empty() { entrypoint.clone() } else { format!("{entrypoint}#{place}") };
                                 if let Err(error) = crate::hosts::reopen(entrypoint, subject, link) {
                                     eprintln!("{error}");
                                 }

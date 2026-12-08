@@ -103,11 +103,12 @@ export const located = (view) => {
 }
 
 /// Loads an app's page again, in place, so the way back still leads out of the app: told first, as an MCP App is
-/// before its host takes it down, and what it was answered forgotten.
+/// before its host takes it down, and what it was answered forgotten. It opens on the place it was in, as a browser's
+/// reload keeps the address (`notifications/one/place`).
 /** @param {View} view */
 export function reloadPage(view) {
   post(view, { id: "teardown", method: "ui/resource-teardown", params: { reason: "A new version" } })
-  invoke("close", { view: view.key }).finally(() => /** @type {Window} */ (view.frame.contentWindow).location.replace(located(view)))
+  invoke("close", { view: view.key }).finally(() => /** @type {Window} */ (view.frame.contentWindow).location.replace(`${located(view)}${view.place ? `#${view.place}` : ""}`))
 }
 
 /// Says over the app that's showing what its page needs of its person, if anything: that it's been updated, with
