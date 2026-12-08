@@ -42,6 +42,12 @@ const TROUBLE: Record<string, Question> = {
     "It is not about telemetry",
   ],
   backups: ["backups", "Is this about backups failing or not reporting?", "Backups are not working", "Not about backups"],
+  update_failure: [
+    "failed update",
+    "Does a device, server or the edge fail to take, check or start a new build of the One App (a build that doesn't start there, a download, signature or Gatekeeper check refused, an update rolled back)? Not: a device or app restarting as it takes an update that then works.",
+    "An update is failing",
+    "Not a failing update",
+  ],
 };
 
 // Noise categories. `release_burst` and `release` only apply when code has already verified a recent edge release
