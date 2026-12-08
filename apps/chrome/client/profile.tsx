@@ -28,25 +28,27 @@ interface Props {
 }
 
 /** An update's state, as the server keeps it (`STEPS` in the server's index.ts). */
-type State = "starting" | "opening" | "ready" | "saving" | "discarding" | "failed"
+type State = "starting" | "opening" | "ready" | "saving" | "discarding" | "failed" | "closed"
 // What a profile's row says while it's being updated.
-const SAYS: Record<State, string> = { starting: "Opening…", opening: "Opening…", ready: "Open now, save when you're done", saving: "Saving…", discarding: "Closing…", failed: "Couldn't open" }
+const SAYS: Record<State, string> = { starting: "Opening…", opening: "Opening…", ready: "Open now, save when you're done", saving: "Saving…", discarding: "Closing…", failed: "Couldn't open", closed: "Chrome was closed" }
 /// A time of day, as "3:45 pm".
 const time = (at: number) => {
   const date = new Date(at)
   return `${date.getHours() % 12 || 12}:${String(date.getMinutes()).padStart(2, "0")} ${date.getHours() < 12 ? "am" : "pm"}`
 }
-/// The profile, as `chrome_profiles` answers it now, asked again whenever something changed.
+/// The profile, as `chrome_profiles` answers it now, asked again whenever something changed, and by `reload`, which what's
+/// done to the profile calls once it's done, so its screen follows it whatever else it was told.
 function useProfile(props: Props) {
   const profilesAnswer = createProjection(() => call("chrome_profiles", {}, { subject: props.subject }).then((text): { profiles: Profile[] } => JSON.parse(text)))
   const profiles = () => profilesAnswer.profiles
-  changed(() => refresh(profilesAnswer))
-  return () => profiles().find((p) => p.profile === props.item)
+  const reload = () => refresh(profilesAnswer)
+  changed(reload)
+  return { profile: () => profiles().find((p) => p.profile === props.item), reload }
 }
 
 /// Its row's line in the Vault: what it's doing while it's being updated, else when it was saved.
 export function Summary(props: Props) {
-  const profile = useProfile(props)
+  const { profile } = useProfile(props)
   const line = () => {
     const p = profile()
     if (!p) return ""
@@ -60,7 +62,7 @@ export function Summary(props: Props) {
 type Finish = { busy: () => "save" | "discard" | undefined; finish: (tool: "save" | "discard") => Promise<void> }
 
 /// Saves or discards the profile's update, saying which is under way.
-function useFinish(profile: () => string, subject?: string): Finish {
+function useFinish(profile: () => string, reload: () => void, subject?: string): Finish {
   const [busy, setBusy] = createSignal<"save" | "discard">()
   const finish = async (tool: "save" | "discard") => {
     setBusy(tool)
@@ -69,6 +71,7 @@ function useFinish(profile: () => string, subject?: string): Finish {
       // A save that fails says so on the update itself, with Try Again.
       .catch(tool === "save" ? () => {} : toast)
     setBusy()
+    reload()
   }
   return { busy, finish }
 }
@@ -77,7 +80,7 @@ function useFinish(profile: () => string, subject?: string): Finish {
 function Save(props: { profile: Profile; finish: Finish }) {
   const u = () => props.profile.updating!
   return (
-    <Show when={u().state !== "failed" && !u().why}>
+    <Show when={!["failed", "closed"].includes(u().state) && !u().why}>
       <Button loading={props.finish.busy() === "save" || u().state === "saving"} disabled={u().state !== "ready" || !!props.finish.busy()} onPress={() => props.finish.finish("save")}>
         Save
       </Button>
@@ -87,12 +90,12 @@ function Save(props: { profile: Profile; finish: Finish }) {
 
 /// The profile's browser, open for its person, in the state its update is in: its steps while it starts, then the
 /// browser as it is, Chrome's own window with its tabs, address bar and extensions, which they save from the screen's bar.
-function Updating(props: { profile: Profile; subject?: string; finish: Finish }) {
+function Updating(props: { profile: Profile; subject?: string; finish: Finish; reload: () => void }) {
   const p = () => props.profile
   const u = () => p().updating!
   const subject = { subject: props.subject }
   const { busy, finish } = props.finish
-  const again = () => call("chrome_update_profile", { profile: p().profile }, subject).catch(toast)
+  const again = () => call("chrome_update_profile", { profile: p().profile }, subject).catch(toast).finally(props.reload)
   const session = u().session
   // One function for as long as it's ready, so the list asked again doesn't connect to it again.
   const screen = (inputs: { action: string }) => call("chrome_screen", { session, ...inputs }, subject)
@@ -105,6 +108,9 @@ function Updating(props: { profile: Profile; subject?: string; finish: Finish })
         </Show>
         <Show when={u().state === "failed"}>
           <Problem heading="Couldn't start the browser" text={u().why} action={<Button onPress={again}>Try Again</Button>} />
+        </Show>
+        <Show when={u().state === "closed"}>
+          <Problem heading="Chrome was closed" text={`${p().profile} is as it was last saved, so nothing is lost.`} action={<Button onPress={again}>Open Again</Button>} />
         </Show>
         <Show when={u().state === "starting" || u().state === "opening"}>
           <Steps
@@ -124,11 +130,11 @@ function Updating(props: { profile: Profile; subject?: string; finish: Finish })
           action={<Button loading={busy() === "save"} disabled={!!busy()} onPress={() => finish("save")}>Try Again</Button>}
         />
       </Show>
-      <Show when={u().state !== "failed" && !(u().state === "ready" && u().why)}>
+      <Show when={!["failed", "closed"].includes(u().state) && !(u().state === "ready" && u().why)}>
         <Text style={look.note}>Use it as you would Chrome: sign in to any sites you like. It's saved by itself at {time(u().until)}.</Text>
       </Show>
       <View style={look.buttons}>
-        <Button variant="outline" loading={busy() === "discard" || u().state === "discarding"} disabled={!["ready", "failed"].includes(u().state) || !!busy()} onPress={() => finish("discard")}>
+        <Button variant="outline" loading={busy() === "discard" || u().state === "discarding"} disabled={!["ready", "failed", "closed"].includes(u().state) || !!busy()} onPress={() => finish("discard")}>
           Discard
         </Button>
       </View>
@@ -137,12 +143,13 @@ function Updating(props: { profile: Profile; subject?: string; finish: Finish })
 }
 
 /// Opens the profile's browser for its person to update.
-function Update(props: { profile: string; subject?: string }) {
+function Update(props: { profile: string; subject?: string; reload: () => void }) {
   const [busy, setBusy] = createSignal(false)
   const update = async () => {
     setBusy(true)
     await call("chrome_update_profile", { profile: props.profile }, { subject: props.subject }).catch(toast)
     setBusy(false)
+    props.reload()
   }
   return (
     <View style={look.buttons}>
@@ -179,8 +186,8 @@ function Rename(props: Props) {
 
 /// The profile: updating it.
 export default function ChromeProfile(props: Props) {
-  const profile = useProfile(props)
-  const finish = useFinish(() => props.item, props.subject)
+  const { profile, reload } = useProfile(props)
+  const finish = useFinish(() => props.item, reload, props.subject)
   // Deleting says so at once, on its row, until it's gone.
   const [deleting, setDeleting] = createSignal(false)
   const remove = async () => {
@@ -195,8 +202,8 @@ export default function ChromeProfile(props: Props) {
       <Show when={profile()}>
         {(p) => (
           <>
-            <Show when={p().updating?.session} keyed fallback={<Update profile={p().profile} subject={props.subject} />}>
-              <Updating profile={p()} subject={props.subject} finish={finish} />
+            <Show when={p().updating?.session} keyed fallback={<Update profile={p().profile} subject={props.subject} reload={reload} />}>
+              <Updating profile={p()} subject={props.subject} finish={finish} reload={reload} />
             </Show>
             <List>
               <Row heading="Rename…" onPress={() => props.sheeted?.("rename")} />

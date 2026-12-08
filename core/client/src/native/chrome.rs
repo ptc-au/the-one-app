@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as Std};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::process::{Child, Command};
-use tokio::sync::{Mutex, mpsc, oneshot};
+use tokio::sync::{Mutex, OnceCell, mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::Message;
 
 /// How long a browser may go unused before it's stopped: its folder, so its profile, stays.
@@ -53,6 +53,8 @@ type Answer = Result<Value, String>;
 #[derive(Default)]
 pub struct Chrome {
     running: Mutex<HashMap<String, Arc<Browser>>>,
+    /// Whether the browsers a client before this one left running are closed yet.
+    swept: OnceCell<()>,
 }
 
 struct Browser {
@@ -61,6 +63,7 @@ struct Browser {
     folder: PathBuf,
     created: u128,
     used: Std<Instant>,
+    headed: bool,
 }
 
 impl Browser {
@@ -68,12 +71,27 @@ impl Browser {
         *self.used.lock().expect("no panics") = Instant::now();
     }
 
+    /// Whether its person can use it: Chrome runs, and a window of its own is open if it has one. Chrome on a Mac keeps
+    /// running after its last window closes, which is a browser its person has closed.
     async fn alive(&self) -> bool {
-        self.cdp.open() && matches!(self.child.lock().await.try_wait(), Ok(None))
+        self.cdp.open()
+            && matches!(self.child.lock().await.try_wait(), Ok(None))
+            && (!self.headed || self.cdp.pages().await.is_ok_and(|pages| pages > 0))
     }
 
     async fn stop(&self) {
         let _ = self.child.lock().await.kill().await;
+    }
+
+    /// Quits Chrome as a person would, so it writes everything down, cookies included.
+    async fn quit(&self) -> Result<(), String> {
+        cookies_out(&self.cdp, &self.folder.join("profile")).await?;
+        let _ = self.cdp.send(None, "Browser.close", json!({})).await;
+        let mut chrome = self.child.lock().await;
+        if tokio::time::timeout(Duration::from_secs(10), chrome.wait()).await.is_err() {
+            let _ = chrome.kill().await;
+        }
+        Ok(())
     }
 }
 
@@ -82,6 +100,8 @@ impl Chrome {
     pub async fn call(self: Arc<Self>, base: PathBuf, call: PlatformCall) -> PlatformAnswer {
         let op = call.what.strip_prefix("chrome.").unwrap_or_default().to_owned();
         let args = &call.args;
+        // A browser lives as long as the client that started it: what an earlier one left is closed before any call.
+        self.swept.get_or_init(|| sweep(base.parent().map(Path::to_owned).unwrap_or_default())).await;
         let plain = |v: Value| Ok((v, None));
         let key = |session: &str| format!("{}/{session}", call.app);
         match op.as_str() {
@@ -179,12 +199,15 @@ impl Chrome {
         headed: bool,
         user_data: Option<&[u8]>,
     ) -> Result<(), String> {
-        if let Some(browser) = self.running.lock().await.get(key).cloned() {
+        let there = self.running.lock().await.get(key).cloned();
+        if let Some(browser) = there {
             if browser.alive().await {
                 browser.used();
                 return Ok(());
             }
-            browser.stop().await;
+            // Gone, or with no window left: it starts again from its folder.
+            let _ = browser.quit().await;
+            self.running.lock().await.remove(key);
         }
         let chrome = chrome()
             .ok_or_else(|| refused("Google Chrome isn't installed on this computer: google.com/chrome has it."))?;
@@ -241,7 +264,7 @@ impl Chrome {
                 return Err(refused(why));
             }
         };
-        let cdp = match Cdp::connect(port).await {
+        let cdp = match Cdp::connect(port, None).await {
             Ok(cdp) => cdp,
             Err(why) => {
                 let _ = child.kill().await;
@@ -262,6 +285,7 @@ impl Chrome {
             folder: folder.to_owned(),
             created: millis(SystemTime::now()),
             used: Std::new(Instant::now()),
+            headed,
         });
         self.running.lock().await.insert(key.to_owned(), browser.clone());
         // It stops once unused for `IDLE`, whether or not anything's asked after, and starts again from its folder.
@@ -271,10 +295,9 @@ impl Chrome {
                 tokio::time::sleep(IDLE).await;
                 let (Some(me), Some(browser)) = (me.upgrade(), unused.upgrade()) else { return };
                 if browser.used.lock().expect("no panics").elapsed() >= IDLE {
-                    // Its cookies are written down first, as `quit` does: else a sign-in that's only a session cookie is gone.
-                    let _ = cookies_out(&browser).await;
+                    let _ = browser.quit().await;
                     me.running.lock().await.remove(&key);
-                    return browser.stop().await;
+                    return;
                 }
             }
         });
@@ -305,14 +328,7 @@ impl Chrome {
         let session = key.split('/').next_back().unwrap_or(key);
         let browser = self.running(key, session).await?;
         let profile = folder.join("profile");
-        cookies_out(&browser).await.map_err(refused)?;
-        let _ = browser.cdp.send(None, "Browser.close", json!({})).await;
-        {
-            let mut chrome = browser.child.lock().await;
-            if tokio::time::timeout(Duration::from_secs(10), chrome.wait()).await.is_err() {
-                let _ = chrome.kill().await;
-            }
-        }
+        browser.quit().await.map_err(refused)?;
         self.running.lock().await.remove(key);
         let preferences = profile.join("Default/Preferences");
         if let Ok(was) = std::fs::read_to_string(&preferences) {
@@ -340,14 +356,33 @@ impl Chrome {
     }
 }
 
+/// Closes the browsers that a client before this one started and left running, as a Mac's Chrome does when its client
+/// restarts: each has its DevTools port in its profile's `DevToolsActivePort`, with the path that only that browser
+/// answers on, so a port another program has taken since isn't one.
+async fn sweep(apps: PathBuf) {
+    for app in std::fs::read_dir(&apps).into_iter().flatten().flatten() {
+        for session in std::fs::read_dir(app.path().join("browsers")).into_iter().flatten().flatten() {
+            let profile = session.path().join("profile");
+            let said = std::fs::read_to_string(profile.join("DevToolsActivePort")).unwrap_or_default();
+            let mut lines = said.lines();
+            let (Some(port), Some(path)) = (lines.next().and_then(|l| l.trim().parse().ok()), lines.next()) else {
+                continue;
+            };
+            let Ok(cdp) = Cdp::connect(port, Some(path.trim())).await else { continue };
+            let _ = cookies_out(&cdp, &profile).await;
+            let _ = cdp.send(None, "Browser.close", json!({})).await;
+            let _ = tokio::time::timeout(Duration::from_secs(10), cdp.ended()).await;
+        }
+    }
+}
+
 /// Writes the browser's cookies into its profile (`COOKIES`), for whatever starts from it next.
-async fn cookies_out(browser: &Browser) -> Result<(), String> {
-    let got = browser
-        .cdp
+async fn cookies_out(cdp: &Cdp, profile: &Path) -> Result<(), String> {
+    let got = cdp
         .send(None, "Storage.getCookies", json!({}))
         .await
         .map_err(|why| format!("Couldn't read the browser's cookies: {why}"))?;
-    std::fs::write(browser.folder.join("profile").join(COOKIES), got["cookies"].to_string()).map_err(|e| e.to_string())
+    std::fs::write(profile.join(COOKIES), got["cookies"].to_string()).map_err(|e| e.to_string())
 }
 
 /// DevTools' cookies as `Storage.setCookies` takes them: a host-only cookie by the URL it's for, a domain cookie by its
@@ -385,11 +420,13 @@ struct Cdp {
     /// The sessions attached to pages (`Target.attachToTarget`, flattened), by target: a page's state (its DOM's node
     /// ids) is its session's, so a page keeps one across commands until it's gone.
     attached: Arc<Mutex<HashMap<String, String>>>,
-    open: Arc<std::sync::atomic::AtomicBool>,
+    /// Whether Chrome's WebSocket has closed, which it does as Chrome ends.
+    ended: watch::Receiver<bool>,
 }
 
 impl Cdp {
-    async fn connect(port: u16) -> Result<Self, String> {
+    /// Connects to the browser on `port`, which must be the one whose DevTools path is `path`, if that's given.
+    async fn connect(port: u16, path: Option<&str>) -> Result<Self, String> {
         let version: Value = reqwest::get(format!("http://127.0.0.1:{port}/json/version"))
             .await
             .map_err(|e| format!("Chrome's DevTools didn't answer: {e}"))?
@@ -397,6 +434,9 @@ impl Cdp {
             .await
             .map_err(|e| format!("Chrome's DevTools said what isn't JSON: {e}"))?;
         let url = version["webSocketDebuggerUrl"].as_str().ok_or("Chrome's DevTools gave no WebSocket.")?;
+        if path.is_some_and(|path| !url.ends_with(path)) {
+            return Err("That port is another browser's.".into());
+        }
         let (socket, _) = tokio_tungstenite::connect_async(url)
             .await
             .map_err(|e| format!("Couldn't connect to Chrome's DevTools: {e}"))?;
@@ -404,7 +444,7 @@ impl Cdp {
         let (to, mut out) = mpsc::unbounded_channel::<String>();
         let waiting: Arc<Std<HashMap<u64, oneshot::Sender<Value>>>> = Default::default();
         let attached: Arc<Mutex<HashMap<String, String>>> = Default::default();
-        let open = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let (over, ended) = watch::channel(false);
         tokio::spawn(async move {
             while let Some(line) = out.recv().await {
                 if write.send(Message::text(line)).await.is_err() {
@@ -412,7 +452,7 @@ impl Cdp {
                 }
             }
         });
-        let (answers, gone, alive) = (waiting.clone(), attached.clone(), open.clone());
+        let (answers, gone) = (waiting.clone(), attached.clone());
         tokio::spawn(async move {
             while let Some(Ok(message)) = read.next().await {
                 let Message::Text(text) = message else { continue };
@@ -431,18 +471,32 @@ impl Cdp {
                 }
             }
             // Chrome ended: whatever was asked is answered by the dropped senders.
-            alive.store(false, Ordering::Relaxed);
+            let _ = over.send(true);
             answers.lock().expect("no panics").clear();
         });
-        Ok(Self { to, waiting, next: AtomicU64::new(1), attached, open })
+        Ok(Self { to, waiting, next: AtomicU64::new(1), attached, ended })
     }
 
     fn open(&self) -> bool {
-        self.open.load(Ordering::Relaxed)
+        !*self.ended.borrow()
+    }
+
+    /// Waits until Chrome has ended.
+    async fn ended(&self) {
+        let _ = self.ended.clone().wait_for(|ended| *ended).await;
+    }
+
+    /// How many pages (tabs, not workers or extensions) the browser has open.
+    async fn pages(&self) -> Result<usize, String> {
+        let targets = self.send(None, "Target.getTargets", json!({})).await?;
+        Ok(targets["targetInfos"].as_array().into_iter().flatten().filter(|t| t["type"] == "page").count())
     }
 
     /// `method` with `params` to the browser, or to the page `session` is attached to: its `result`, or what DevTools said.
     async fn send(&self, session: Option<&str>, method: &str, params: Value) -> Result<Value, String> {
+        if !self.open() {
+            return Err("Chrome has ended.".to_owned());
+        }
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (sender, answer) = oneshot::channel();
         self.waiting.lock().expect("no panics").insert(id, sender);

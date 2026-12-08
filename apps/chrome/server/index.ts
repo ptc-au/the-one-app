@@ -21,7 +21,9 @@
 //
 // An update's note also holds its `state`, so every app and agent sees the same one. It changes only as `STEPS` says:
 // `starting` (its browser started, which may mean fetching Chrome), `opening` (the profile going in), `ready`, then
-// `saving` or `discarding`, and the note is gone once it's closed. `failed`, with `why`, is one that couldn't start. Each
+// `saving` or `discarding`, and the note is gone once it's closed. `failed`, with `why`, is one that couldn't start, and
+// `closed` is one whose browser is gone or has no window left (its person closed it; a Mac's Chrome stays running with
+// none), which `save_updates` finds, and its person can Open Again (`update_profile`) or Discard. Each
 // call is one step from the state it finds, so a step that isn't one (Save while it's starting, Update while it's
 // saving) is refused. A save that fails leaves the browser as it was, with why, so nothing in it is lost, and it's saved
 // once its person tries again. So does one `save_updates` finds with its browser gone, or that hasn't moved in
@@ -286,11 +288,12 @@ const UPDATE_MINUTES = 15;
 const LOST_MINUTES = 10;
 
 // An update's states, by the state it's in and what happens. `update` is `update` on a browser that's ready, `start` on
-// any other, and `expire` is `save_updates`.
+// any other, and `expire` and `closed` are `save_updates`.
 const STEPS: Readonly<Record<string, string>> = {
   "-/start": "starting",
   "failed/start": "starting",
   "ready/start": "starting",
+  "closed/start": "starting",
   "ready/update": "ready",
   "starting/opening": "opening",
   "starting/opened": "ready",
@@ -300,6 +303,8 @@ const STEPS: Readonly<Record<string, string>> = {
   "opening/fail": "failed",
   "ready/save": "saving",
   "ready/discard": "discarding",
+  "closed/discard": "discarding",
+  "ready/closed": "closed",
   "failed/discard": "discarding",
   "saving/fail": "ready",
   "discarding/fail": "ready",
@@ -307,6 +312,7 @@ const STEPS: Readonly<Record<string, string>> = {
   "starting/expire": "discarding",
   "opening/expire": "discarding",
   "failed/expire": "discarding",
+  "closed/expire": "discarding",
   "saving/expire": "saving",
   "discarding/expire": "discarding",
 };
@@ -385,11 +391,12 @@ async function step(env: Dependencies, ctx: CallContext, session: string, event:
 
 // Which of the Vault's three states the profile is in, from its update's own, said only of a profile that's there: busy
 // while its browser starts, is open for its person, saves or closes; needs_action, with Try Again, where it couldn't
-// start or couldn't save; ready with no update. Its person isn't notified: they're in the update, which shows what went wrong.
+// start or couldn't save, or where it's closed, with Open Again; ready with no update. Its person isn't notified: they're in the update, which shows what went wrong.
 async function shown(env: Dependencies, note: Note) {
   if (note.until === null) return;
   const item = ITEM + note.profile;
   if (note.state === "failed") await vault(env, "state", { item, state: "needs_action", message: "Couldn't start its browser", action: { label: "Try Again", tool: "update_profile", inputs: { profile: note.profile } } });
+  else if (note.state === "closed") await vault(env, "state", { item, state: "needs_action", message: "Chrome was closed", action: { label: "Open Again", tool: "update_profile", inputs: { profile: note.profile } } });
   else if (note.state === "ready" && note.why !== null) await vault(env, "state", { item, state: "needs_action", message: "Couldn't save", action: { label: "Try Again", tool: "save_profile", inputs: { profile: note.profile } } });
   else await vault(env, "state", { item, state: "busy", message: note.state === "ready" ? "Updating" : note.state === "saving" ? "Saving…" : note.state === "discarding" ? "Closing…" : "Starting…" });
 }
@@ -549,9 +556,9 @@ async function browsers(env: Env<"DB" | "DEVICES">) {
   const records = env.DB.sql.exec("SELECT * FROM browsers ORDER BY created").toArray() as unknown as Browser[];
   // A computer that's off has no browsers running, so its browsers are exited.
   const online = new Set((await env.DEVICES.list()).filter((d) => d.online).map((d) => d.id));
-  const asked = new Map<string, Promise<readonly { session: string; running: boolean; created: number; lastUsed: number }[]>>();
+  const asked = new Map<string, Promise<readonly { session: string; running: boolean; created: number; lastUsed: number }[] | undefined>>();
   for (const r of records) {
-    if (online.has(r.device) && !asked.has(r.device)) asked.set(r.device, ask<never>(env, r, "folders").catch(() => []));
+    if (online.has(r.device) && !asked.has(r.device)) asked.set(r.device, ask<never>(env, r, "folders").catch(() => undefined));
   }
   const answers = new Map(await Promise.all([...asked].map(async ([id, p]) => [id, await p] as const)));
   return records.map((r) => {
@@ -560,6 +567,8 @@ async function browsers(env: Env<"DB" | "DEVICES">) {
       session: r.session,
       description: r.description,
       state: state?.running ? "running" : "exited",
+      // Whether its device answered, which a computer that's off or asleep doesn't, so a browser of its is only exited.
+      reached: answers.get(r.device) !== undefined,
       machine: r.machine,
       created: state?.created ?? r.created,
       last_used: state?.lastUsed ?? r.created,
@@ -592,7 +601,7 @@ export const list = query({
     },
     required: ["browsers"],
   },
-  handler: async (_args, env: Env<"DB" | "DEVICES">) => ({ browsers: await browsers(env) }),
+  handler: async (_args, env: Env<"DB" | "DEVICES">) => ({ browsers: (await browsers(env)).map(({ reached: _, ...browser }) => browser) }),
 });
 
 export const upload = mutation({
@@ -1153,7 +1162,7 @@ export const discard_profile = mutation({
   },
 });
 
-// One past its end is saved, or closed if it never started. One that couldn't be saved waits for its person to try again,
+// One past its end is saved, or closed if it never started or its browser was closed. One that couldn't be saved waits for its person to try again,
 // and is tried again only once it hasn't moved in LOST_MINUTES, as a close a device lost midway is. A save whose browser is
 // gone, or that hasn't moved in LOST_MINUTES, is ended as one that couldn't be, saying why.
 async function saveUpdates(env: Dependencies, ctx: CallContext) {
@@ -1174,10 +1183,17 @@ async function saveUpdates(env: Dependencies, ctx: CallContext) {
     await step(env, ctx, note.session, "fail", { why });
     stopped.push(note.session);
   }
+  // An update whose browser its device says is gone, or has no window left, is closed: its person can open it again.
+  const open = present.filter((n) => n.state === "ready" && n.until !== null);
+  const found = open.length === 0 ? [] : await browsers(env);
+  for (const note of open) {
+    const browser = found.find((b) => b.session === note.session);
+    if (browser?.reached && browser.state !== "running") await step(env, ctx, note.session, "closed");
+  }
   const saved: string[] = [];
-  for (const note of present) {
+  for (const note of notes(env).filter((n) => kept.includes(n.profile))) {
     if (note.state === "saving" || note.until === null || note.until >= now) continue;
-    if (["starting", "opening", "failed"].includes(note.state) || (note.state === "ready" && note.why === null) || note.at < lost) {
+    if (["starting", "opening", "failed", "closed"].includes(note.state) || (note.state === "ready" && note.why === null) || note.at < lost) {
       await finish(env, ctx, note.profile, note.session, "expire");
       saved.push(note.session);
     }
@@ -1187,7 +1203,7 @@ async function saveUpdates(env: Dependencies, ctx: CallContext) {
 
 export const save_updates = mutation({
   taskSupport: "optional",
-  description: `Save and close the updates past their ${UPDATE_MINUTES} minutes, and end as couldn't be saved, saying why, a save whose browser is gone or that hasn't moved in ${LOST_MINUTES} minutes, so its person can try again or discard it. It's run every minute.`,
+  description: `Save and close the updates past their ${UPDATE_MINUTES} minutes, mark closed the updates whose browser is gone or has no window left, and end as couldn't be saved, saying why, a save whose browser is gone or that hasn't moved in ${LOST_MINUTES} minutes, so its person can try again or discard it. It's run every minute.`,
   args: { type: "object" },
   returns: {
     type: "object",
