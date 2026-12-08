@@ -694,8 +694,14 @@ impl Transitions {
         match &computed.look.translate_timeline {
             Some((name, along)) => {
                 let (moved, room) = if *along { (computed.look.translate.0.of(size.width), size.width) } else { (computed.look.translate.1.of(size.height), size.height) };
-                let at = if room > 0.0 { (moved / room).clamp(0.0, 1.0) } else { 0.0 };
-                self.timelines.insert(name.clone(), (id, at));
+                // A node not laid out yet has no size to say how far it's moved by: it names nothing for that frame, rather
+                // than 0, which put what goes by it at its start (a page pushed over a list drew the list a third of the
+                // way back, dimmed, for the frame before the page's first).
+                if room > 0.0 {
+                    self.timelines.insert(name.clone(), (id, (moved / room).clamp(0.0, 1.0)));
+                } else {
+                    self.timelines.remove(name);
+                }
             }
             None => self.timelines.retain(|_, (leader, _)| *leader != id),
         }
