@@ -684,10 +684,6 @@ jobs:
           with open(to, "wb") as f:
               plistlib.dump(info, f)
           PY
-          # Finder and Spotlight show this name, not the file's, so an app installed as "The PTC App.app" before it was PTC
-          # (an update puts the new app in the same place) is PTC there too.
-          mkdir "$app/Contents/Resources/en.lproj"
-          printf 'CFBundleDisplayName = "%s";\nCFBundleName = "%s";\n' "$name" "$name" > "$app/Contents/Resources/en.lproj/InfoPlist.strings"
 
           if [[ -f _network/app/icons/icon.png ]]; then
             magick _network/app/icons/icon.png -resize 824x824! "$work/body.png"

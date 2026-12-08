@@ -323,6 +323,10 @@ impl crate::Shell for Computer {
 /// until it's quit.
 pub fn run() {
     let started = std::time::Instant::now();
+    #[cfg(all(target_os = "macos", not(debug_assertions)))]
+    if let Err(error) = take_its_name() {
+        eprintln!("this app's bundle keeps the name it was installed under: {error:#}");
+    }
     // A Mac gives an app 256 open files, which its connections and the files its windows draw from ran out of while
     // its network went away and came back every few seconds ("Too many open files", Andre's Mac, 2 Dec). So it takes
     // as many as the system lets it, as the server does (`clients/cli/src/serving/daemon.rs`).
@@ -900,6 +904,37 @@ pub(crate) fn opened() {
             let _ = unsafe { windows::Win32::System::Console::SetStdHandle(windows::Win32::System::Console::STD_OUTPUT_HANDLE, handle) };
         }
     }
+}
+
+/// A Mac app installed under another name than its network gives it now (`The PTC App.app` before it was PTC) is moved
+/// to the name its bundle says (`CFBundleName`), as Finder and Spotlight list it by its file's, and starts again from
+/// there, as an update starts it (`restart`). It starts at login again if it did, which the system keeps by the app's
+/// place, and its command on the PATH is made again (`on_path`) as the app starts, a link to the place it was.
+#[cfg(all(target_os = "macos", not(debug_assertions)))]
+fn take_its_name() -> anyhow::Result<()> {
+    if let Some(moved) = std::env::var_os("ONE_MOVED") {
+        // The one thread there is yet, so nothing reads the environment as it's changed. It's gone before this
+        // app's children and restarts, which would start at login again what its person has turned off since.
+        unsafe { std::env::remove_var("ONE_MOVED") };
+        if moved == "login" {
+            crate::login::set(true)?;
+        }
+        return Ok(());
+    }
+    let program = cli::serving::program()?.canonicalize()?;
+    let Some(bundle) = program.parent().filter(|folder| folder.ends_with("Contents/MacOS")).and_then(|folder| folder.parent()?.parent()) else {
+        return Ok(());
+    };
+    let named = bundle.with_file_name(format!("{}.app", ::client::app_name()));
+    if named == bundle || named.exists() {
+        return Ok(());
+    }
+    let login = crate::login::enabled() == Some(true);
+    std::fs::rename(bundle, &named)?;
+    let moved = named.join("Contents/MacOS").join(program.file_name().ok_or_else(|| anyhow::anyhow!("a program has a name"))?);
+    let mut command = std::process::Command::new(moved);
+    command.args(std::env::args_os().skip(1)).env("ONE_MOVED", if login { "login" } else { "" });
+    anyhow::bail!("{}", std::os::unix::process::CommandExt::exec(&mut command))
 }
 
 /// Puts this app's command on the PATH, as Windows' installer does (`installer.nsi`): `~/.local/bin/<command>`, a link to

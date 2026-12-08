@@ -435,7 +435,7 @@ mod device {
         }
         std::fs::create_dir_all(&folder)?;
         let program = cli::serving::program()?;
-        forget_under_other_names(&folder, &program);
+        forget_under_other_names(&folder);
         let copy = unbundled(&program)?;
         let mut made = Vec::new();
         for shortcut in shortcuts {
@@ -460,11 +460,11 @@ mod device {
         Ok(())
     }
 
-    /// Removes the shortcuts this program made when its app had another name, which a rename leaves in a folder of that
-    /// name beside `folder`: the bundles that say it's their program (`OneAppProgram`), and their folder once it's empty.
-    fn forget_under_other_names(folder: &Path, program: &Path) {
+    /// Removes the shortcuts this app made when it had another name, which a rename leaves in a folder of that name
+    /// beside `folder`: the bundles whose identifier is one of its apps' (`app_id`), and their folder once it's empty.
+    fn forget_under_other_names(folder: &Path) {
         let Some(applications) = folder.parent() else { return };
-        let ours = format!("<key>OneAppProgram</key><string>{}</string>", program.to_string_lossy().replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;"));
+        let ours = format!("<key>CFBundleIdentifier</key><string>{}.", ::client::identifier());
         for other in std::fs::read_dir(applications).into_iter().flatten().flatten().map(|entry| entry.path()) {
             if other == folder || !other.is_dir() || other.extension().is_some() {
                 continue;
