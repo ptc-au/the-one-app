@@ -120,6 +120,7 @@
   --radius-icon: 22.5%;
   --shadow-glass: 0px 0px 0px 0.5px oklch(0 0 0 / 12%), 0px 1px 3px 0px oklch(0 0 0 / 6%), inset 0px 0.5px 0px 0px oklch(1 0 0 / 90%), 0px 8px 24px 0px oklch(0 0 0 / 18%);
   --shadow-lifted: 0px 12px 28px -6px oklch(0 0 0 / 30%);
+  --shadow-pushed: -4px 0px 14px 0px oklch(0 0 0 / 16%);
   --shadow-focus: inset 0px 0px 0px 1px oklch(0.51 0.199 261.84), 0px 0px 0px 3px oklch(0.51 0.199 261.84 / 30%);
   --shadow-window: 0px 0px 0px 0.5px oklch(0 0 0 / 16%), 0px 4px 8px 0px oklch(0 0 0 / 6%), 0px 12px 32px 0px oklch(0 0 0 / 14%), 0px 16px 48px 8px oklch(0 0 0 / 6%), inset 0px 0px 0px 0.5px oklch(0 0 0 / 10%), inset 0px 0.5px 0px 0px oklch(1 0 0 / 90%);
   --shadow-pill: 0px 0px 0px 0.5px oklch(0 0 0 / 12%), 0px 1px 3px 0px oklch(0 0 0 / 6%), inset 0px 0.5px 0px 0px oklch(1 0 0 / 90%);
@@ -163,6 +164,7 @@
 }
 :root.dark {
   --shadow-glass: inset 0px 0px 0px 0.5px oklch(1 0 0 / 14%), inset 0px 0.5px 0px 0px oklch(1 0 0 / 18%), 0px 8px 24px 0px oklch(0 0 0 / 25%);
+  --shadow-pushed: -4px 0px 14px 0px oklch(0 0 0 / 45%);
   --shadow-focus: inset 0px 0px 0px 1px oklch(0.714 0.139 249.06), 0px 0px 0px 3px oklch(0.714 0.139 249.06 / 30%);
   --shadow-window: 0px 0px 0px 0.5px oklch(0 0 0 / 75%), 0px 4px 8px 0px oklch(0 0 0 / 40%), 0px 12px 32px 0px oklch(0 0 0 / 60%), 0px 16px 48px 8px oklch(0 0 0 / 20%), inset 0px 0px 0px 0.5px oklch(1 0 0 / 14%), inset 0px 0.5px 0px 0px oklch(1 0 0 / 12%);
   --shadow-pill: inset 0px 0px 0px 0.5px oklch(1 0 0 / 12%), inset 0px 0.5px 0px 0px oklch(1 0 0 / 18%);
@@ -178,6 +180,7 @@
 @media (prefers-color-scheme: dark) {
   :root:not(.light) {
     --shadow-glass: inset 0px 0px 0px 0.5px oklch(1 0 0 / 14%), inset 0px 0.5px 0px 0px oklch(1 0 0 / 18%), 0px 8px 24px 0px oklch(0 0 0 / 25%);
+    --shadow-pushed: -4px 0px 14px 0px oklch(0 0 0 / 45%);
     --shadow-focus: inset 0px 0px 0px 1px oklch(0.714 0.139 249.06), 0px 0px 0px 3px oklch(0.714 0.139 249.06 / 30%);
     --shadow-window: 0px 0px 0px 0.5px oklch(0 0 0 / 75%), 0px 4px 8px 0px oklch(0 0 0 / 40%), 0px 12px 32px 0px oklch(0 0 0 / 60%), 0px 16px 48px 8px oklch(0 0 0 / 20%), inset 0px 0px 0px 0.5px oklch(1 0 0 / 14%), inset 0px 0.5px 0px 0px oklch(1 0 0 / 12%);
     --shadow-pill: inset 0px 0px 0px 0.5px oklch(1 0 0 / 12%), inset 0px 0.5px 0px 0px oklch(1 0 0 / 18%);

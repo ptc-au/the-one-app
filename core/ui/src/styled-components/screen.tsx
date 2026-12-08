@@ -120,7 +120,7 @@ const look = styles({
   below: { position: "relative", flexGrow: 1, flexShrink: 1 },
   // With less motion, it fades in over the list and out, which stays where it is.
   sliding: { transitionProperty: ["translateX", "opacity"], transition: tokens.motion.smooth },
-  pushed: (translateX: { default: number; entering: number; exiting: number }) => ({ translateX }),
+  pushed: (translateX: { default: number; entering: number; exiting: number }) => ({ translateX, boxShadow: tokens.shadow.pushed }),
   timeline: (name: `--${string}`) => ({ translateTimelineName: name, translateTimelineAxis: "x" }),
   fades: { opacity: { default: 1, entering: 0, exiting: 0 } },
   // A screen that replaces another (`replaces`) comes in from the end, or from the start where it's Back, fading in, as

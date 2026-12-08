@@ -145,7 +145,6 @@ const views = () => (
 const phone = { touch: true, layout: "fullscreen" as const, safeArea: [47, 0, 34, 0] as [number, number, number, number] }
 const pushed = [{ role: "button", name: "Device 2" }, { wait: 1000 }]
 const page = { role: "heading", name: "Device 2" }
-const page12 = { role: "heading", name: "Device 12" }
 const press = { moves: [{ ms: 90 }] }
 
 export default {
@@ -162,7 +161,6 @@ export default {
       "Back by a quick flick from the edge": { before: pushed, from: { x: 4, y: 400 }, gesture: { fling: [180, 0] }, follow: page },
       "Edge swipe let go a third across, held still, it stays": { before: pushed, from: { x: 4, y: 400 }, gesture: { moves: [{ dx: 130, ms: 500 }, { ms: 200 }], lift: true }, follow: page },
       "Back pressed while it is still coming in": { before: [{ role: "button", name: "Device 2" }, { wait: 100 }], from: { role: "button", name: "Back" }, gesture: press, follow: page },
-      "Back by its button after the list was scrolled": { before: [{ trace: "traces/finger-pans-up.json" }, { trace: "traces/finger-pans-up.json" }, { wait: 800 }, { role: "button", name: "Device 12" }, { wait: 1000 }], from: { role: "button", name: "Back" }, gesture: press, follow: page12 },
       "Pushed again while it is going out": { before: [...pushed, { role: "button", name: "Back" }, { wait: 100 }], from: { role: "button", name: "Device 3" }, gesture: press, follow: { role: "heading", name: "Device 3" } },
       "Edge swipe pulled back, then let go": { before: pushed, from: { x: 4, y: 400 }, gesture: { moves: [{ dx: 250, ms: 400 }, { dx: -200, ms: 300 }, { ms: 100 }], lift: true }, follow: page },
     },

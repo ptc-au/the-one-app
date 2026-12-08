@@ -369,6 +369,8 @@ export const tokens = {
     ),
     /** What's carried by a finger: a soft drop shadow. */
     lifted: shadow({ x: 0, y: 12, blur: 28, spread: -6, colour: opacity(black, 30) }),
+    /** A page pushed over another's leading edge, as UINavigationController casts it on what's under: soft, to the side. */
+    pushed: lightDark([{ x: -4, y: 0, blur: 14, spread: 0, colour: opacity(black, 16) }], [{ x: -4, y: 0, blur: 14, spread: 0, colour: opacity(black, 45) }]),
     /** Where the keyboard is: a blue edge and a ring of its tint. */
     focus: lightDark(
       [{ x: 0, y: 0, blur: 0, spread: 1, colour: blue[510], inset: true }, { x: 0, y: 0, blur: 0, spread: 3, colour: opacity(blue[510], 30) }],
