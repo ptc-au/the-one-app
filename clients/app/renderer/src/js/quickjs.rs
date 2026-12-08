@@ -102,8 +102,10 @@ fn device_memory() -> usize {
     unsafe { GlobalMemoryStatusEx(&raw mut status) }.map_or(0, |()| usize::try_from(status.ullTotalPhys).unwrap_or(usize::MAX))
 }
 
-/// How much stack an app's JS may have.
-const STACK: usize = 1 << 20;
+/// How much stack an app's JS may have. Solid walks its graph by recursion, so a page's depth depends on its data, and
+/// QuickJS's C frame per JS call is several times bigger built by MSVC than by clang or gcc: Git Repos' list needs
+/// between 256 and 512 KiB on Linux and ran out of 1 MiB on Windows (8 Dec).
+const STACK: usize = 8 << 20;
 
 /// What a node of a page's tree costs its window, in bytes: the node, its layout, styles and text as drawn. 20 Nov:
 /// 100,000 nodes (a box holding a line of text, each) took the headless renderer's window 323 MB more.
@@ -501,8 +503,8 @@ fn ran_away(turn: &Mutex<Option<Instant>>) -> bool {
 /// time is.
 const IDLE: Duration = Duration::from_millis(250);
 
-/// How much stack its thread has: the sandbox's, and room for Rust's around it.
-const THREAD_STACK: usize = STACK * 4;
+/// How much stack its thread has: the sandbox's, and room for Rust's around it. The OS only commits what's used.
+const THREAD_STACK: usize = STACK * 2;
 
 impl Thread {
     /// Starts the module at `page` on a thread of its own, as `Sandbox::start` says, for a finger where `touch`.
