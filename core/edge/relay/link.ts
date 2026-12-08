@@ -9,7 +9,8 @@
 // `{id, response, bytes?}`. Where `bytes` is true, binary frames follow, each `<id: u32 big-endian><bytes>`, and an
 // empty one (just the id) ends them. The bytes are the call's `body` (`args.body` going, `structuredContent.body`
 // answered), which a device's tools take and give as base64 JSON, so none of the edge's memory, nor the frames, hold
-// it so. `{id, cancel: true}` from here has the device drop a call. Each call's frames are `calls.ts`'s.
+// it so. `{id, cancel: true}` from here has the device drop a call. `{notification}` is a JSON-RPC notification the edge says
+// unasked (`notify`, `notices.ts`). Each call's frames are `calls.ts`'s.
 import { DurableObject } from "cloudflare:workers";
 import { pushAgentFilesToDevice } from "../agent-files.ts";
 import { durable } from "../durable.ts";
@@ -104,6 +105,17 @@ export class DeviceLink extends DurableObject<Env> {
       .getWebSockets()
       .filter((socket) => socket.readyState === WebSocket.OPEN && (socket.deserializeAttachment() as Attached).until > now)
       .sort((a, b) => (b.deserializeAttachment() as Attached).at - (a.deserializeAttachment() as Attached).at)[0];
+  }
+
+  /**
+   * Tells the device's connected clients something unasked: `message` is a JSON-RPC notification (`{notification}` frame,
+   * `core/client/src/link.rs`), which they treat as a server's, as `notifications/one/changed` has their views read again.
+   */
+  notify(message: string): void {
+    const now = Date.now();
+    for (const socket of this.ctx.getWebSockets()) {
+      if (socket.readyState === WebSocket.OPEN && (socket.deserializeAttachment() as Attached).until > now) socket.send(message);
+    }
   }
 
   /** Whether a run of the device's client is connected, as a call would find it. */

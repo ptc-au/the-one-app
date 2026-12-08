@@ -5,7 +5,9 @@
 // `idOf` (its name where the network owns it), so two owners' apps of a name never meet.
 import { DurableObject } from "cloudflare:workers";
 import { unzipSync } from "fflate";
+import { bumpAccessStamp } from "../access.ts";
 import { pushAgentFiles } from "../agent-files.ts";
+import { notifyDevices } from "../notices.ts";
 import { clearDeployCache } from "../platform.ts";
 import CORE_TOOLS from "../mcp/tools.json";
 import { list, read as readBucket } from "../bucket.ts";
@@ -123,8 +125,24 @@ export class Deploy extends DurableObject<Env> {
     return this.#refreshing;
   }
 
+  /** The bucket's listings changed, as a removal does: they're read again, and every client is told. */
   changed() {
     this.#fresh = undefined;
+    this.ctx.waitUntil(this.#announce());
+  }
+
+  /**
+   * Has every isolate's cache of the deployed apps go (the access stamp, `access.ts`), then tells the network's connected
+   * devices that what's listed changed, and when each app in `began` started deploying. The stamp comes first, so
+   * the list a device then asks for is the new one.
+   */
+  async #announce(began?: Record<string, number>) {
+    try {
+      await bumpAccessStamp(this.env);
+      await notifyDevices(this.env, { all: true }, { deployed: began });
+    } catch (error) {
+      console.error(`The network's devices weren't told its apps changed: ${(error as Error).message}`);
+    }
   }
 
   async #follow(): Promise<Indexed[]> {
@@ -163,11 +181,13 @@ export class Deploy extends DurableObject<Env> {
 
   /** `deploy` and `apps_update`, as a server decided them: builds the app in the sandbox and lists it, or says `refused` why not. */
   async ship(call: Ask): Promise<{ value: unknown } | { refused: string }> {
+    const began = Date.now();
     try {
       const value = await this.#alone(async () => deploy(this.env, await this.#tools(), call));
-      this.changed();
+      this.#fresh = undefined;
       await this.refresh();
       clearDeployCache();
+      await this.#announce({ [call.name]: began });
       this.ctx.waitUntil(pushAgentFiles(this.env, { all: true }).catch(() => {}));
       return { value };
     } catch (error) {
@@ -178,11 +198,13 @@ export class Deploy extends DurableObject<Env> {
 
   /** `deploy` of an app built on the deploying machine: lists `build` of `source`, or says `refused` why not. */
   async shipBuilt(call: Ask, source: Source, build: Uint8Array): Promise<{ value: unknown } | { refused: string }> {
+    const began = Date.now();
     try {
       const value = await this.#alone(() => deployBuilt(this.env, call, source, build));
-      this.changed();
+      this.#fresh = undefined;
       await this.refresh();
       clearDeployCache();
+      await this.#announce({ [call.name]: began });
       this.ctx.waitUntil(pushAgentFiles(this.env, { all: true }).catch(() => {}));
       return { value };
     } catch (error) {
@@ -218,13 +240,15 @@ export class Deploy extends DurableObject<Env> {
         known[name] = !repo || !from?.commit ? { kind: "nocommit" } : repo === repoOf({ source: CORE_REPO }) ? { kind: "core", commit: from.commit, tree: from.tree, at: from.at } : { kind: "other" };
       }
       const short = index.commit.slice(0, 12);
+      const began = Date.now();
       const { deployed, failed } = await this.#alone(() => core(this.env, index, known));
       for (const name of deployed) console.log(`${name} is deployed for the network at the core's ${short}`);
       for (const [name, why] of Object.entries(failed)) console.log(`${name} wasn't deployed for the network at the core's ${short}: ${why}`);
-      this.changed();
+      this.#fresh = undefined;
       await this.refresh();
       if (deployed.length > 0) {
         clearDeployCache();
+        await this.#announce(Object.fromEntries(deployed.map((name) => [name, began])));
         this.ctx.waitUntil(pushAgentFiles(this.env, { all: true }).catch(() => {}));
       }
     }

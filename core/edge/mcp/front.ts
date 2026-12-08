@@ -12,6 +12,7 @@ import { callDeviceFunction, callDeviceTool, onDevice, pickOnlineDevice, prepare
 import { cachedDeployedApp, cachedDeployedApps, clearDeployCache, DEVICE_EVENTS, eventsEmit, ownerOfApp, reaches, stored, Viewer } from "../platform.ts";
 export { clearDeployCache };
 import { pushAgentFiles } from "../agent-files.ts";
+import { notifyDevices } from "../notices.ts";
 import { systemGrantFor } from "../system.ts";
 import { asked as hashed, made, type Claim, type Write } from "./writes.ts";
 import { capable, EXTENSION, named, required, type Handled } from "./tasks.ts";
@@ -353,8 +354,8 @@ async function outcome(env: Env, input: Input, who: Principal, link: boolean, to
     if (!result) return { result: mcp.failed(`There's no tool ${tool.core}.`, 2) };
     if (tool.def.noStore === true) mcp.meta(result).noStore = true;
     if (result.isError !== true && tool.def.kind === "mutation") {
-      if (tool.app) notifyChanged(env, input, tool.app, undefined, who, false, false);
-      else if (tool.core === "library_add" || tool.core === "library_remove") notifyChanged(env, input, "app-store", undefined, who, true, false);
+      if (tool.app) notifyChanged(env, input, tool.app, tool.def.changes, who, false, false);
+      else if (tool.core === "library_add" || tool.core === "library_remove") notifyChanged(env, input, undefined, undefined, who, true, false);
     }
     return { result };
   }
@@ -540,11 +541,17 @@ function span(_env: Env, input: Input, app: string, tool: string, who: Principal
   step(input.traceparent, `${app} ${tool}`, began, { "one.app": app, "one.tool": tool, "one.for": isLink(who.actor) ? "link" : who.subject, "one.outcome": outcome }, error);
 }
 
-function notifyChanged(env: Env, input: Input, _app: string, _changes: unknown, who: Principal, agentFiles: boolean, ownNetwork: boolean) {
-  if (!agentFiles) return;
+/**
+ * Tells the connected devices that a mutation of `app` changed what its tools answer: `changes` of its tools, or all of them, or
+ * anything where it isn't an app's (a library change), to the devices of whose data it is, or all if it's the network's.
+ * A device's own writes are asked again by its client; this is for the person's others.
+ */
+function notifyChanged(env: Env, input: Input, app: string | undefined, changes: string[] | undefined, who: Principal, agentFiles: boolean, ownNetwork: boolean) {
   const scope = ownNetwork || who.subject === "network" ? { all: true } : { subject: who.subject };
-  const push = pushAgentFiles(env, scope).catch(() => {});
-  if (input.ctx) input.ctx.waitUntil(push);
+  const tools = app && changes?.map((tool) => `${app}_${tool}`);
+  const told = notifyDevices(env, scope, tools ? { tools } : app ? { app } : {}).catch(() => {});
+  const pushed = agentFiles ? pushAgentFiles(env, scope).catch(() => {}) : undefined;
+  if (input.ctx) input.ctx.waitUntil(Promise.all([told, pushed]));
 }
 
 function changed(env: Env, input: Input, app: Built, def: Tool, who: Principal) {

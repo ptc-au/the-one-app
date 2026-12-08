@@ -130,8 +130,9 @@ export function clearDeployCache(): void {
   appsCache = undefined;
 }
 
-/** Returns deployed apps metadata from `Deploy` DO, cached per isolate for 30 s. */
+/** Returns deployed apps metadata from `Deploy` DO, cached per isolate for 30 s, or until a deploy bumps the access stamp. */
 export async function cachedDeployedApps(env: Env): Promise<{ apps: Built[]; workers: string[] }> {
+  await syncAccessStamp(env);
   const now = Date.now();
   if (appsCache && appsCache.until > now) return appsCache.value;
   const value = await deployDo(env, (d) => d.apps());
@@ -156,6 +157,7 @@ const allowedCache = new LruCache<string, true>(PERM_CAP);
 const groupsCache = new LruCache<string, string[]>(PERM_CAP);
 
 onAccessChange(() => {
+  clearDeployCache();
   allowedCache.clear();
   groupsCache.clear();
 });
