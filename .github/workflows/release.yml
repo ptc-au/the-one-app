@@ -413,7 +413,7 @@ jobs:
           bun "$(cygpath -w "$PWD/tooling/release-lib.ts")" windows-sign %*
           EOF
 
-          makensis /V2 \
+          MSYS2_ARG_CONV_EXCL="*" makensis /V2 \
             "/DVERSION=${BUILD%%+*}" \
             "/DPROGRAM=$(cygpath -w "$PWD/stage/one.exe")" \
             "/DOUTFILE=$(cygpath -w "$PWD/out/one-setup-windows-x86_64.exe")" \
@@ -814,7 +814,7 @@ jobs:
           EOF
 
           setup="$work/$name Setup.exe"
-          makensis /V2 \
+          MSYS2_ARG_CONV_EXCL="*" makensis /V2 \
             "/DVERSION=${build%%+*}" \
             "/DPROGRAM=$(cygpath -w "$program")" \
             "${named[@]}" \
