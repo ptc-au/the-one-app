@@ -36,6 +36,7 @@ import {
   tokens,
   View,
   viewport,
+  VirtualizedList,
 } from "ui";
 
 export interface RouteState {
@@ -136,6 +137,9 @@ interface Board {
   readonly name: string;
 }
 
+/** How tall a reply's card is, in CSS pixels, before one is drawn. */
+const REPLY = 110;
+
 const look = styles({
   chips: { flexDirection: "row", flexWrap: "wrap", gap: tokens.grid[1.5], paddingHorizontal: tokens.grid[4], paddingBottom: tokens.grid[2] },
   topic: { color: tokens.colour.secondaryLabel, paddingHorizontal: tokens.grid[4], paddingBottom: tokens.grid[1], lineClamp: 2 },
@@ -160,6 +164,7 @@ const look = styles({
   },
   schemaHead: { fontWeight: tokens.weight.medium, color: tokens.colour.secondaryLabel },
   mono: { fontFamily: tokens.font.mono, color: tokens.colour.label },
+  reply: { paddingBottom: tokens.grid[1.5] },
   composer: { gap: tokens.grid[2], paddingTop: tokens.grid[2] },
   actions: { flexDirection: "row", justifyContent: "flex-end", gap: tokens.grid[2] },
   syncBanner: {
@@ -585,7 +590,15 @@ function ThreadDetail(props: { id: string }) {
 
                 <Section heading="Thread">
                   <MessageCard msg={thread()} />
-                  <For each={data().replies}>{(reply) => <MessageCard msg={reply} />}</For>
+                  <VirtualizedList
+                    data={data().replies}
+                    estimatedItemSize={REPLY}
+                    renderItem={(row) => (
+                      <View style={row.index < data().replies.length - 1 && look.reply}>
+                        <MessageCard msg={row.item} />
+                      </View>
+                    )}
+                  />
                   <View style={look.composer}>
                     <Textarea value={replyText()} onChangeText={setReplyText} placeholder="Reply in thread…" />
                     <View style={look.actions}>

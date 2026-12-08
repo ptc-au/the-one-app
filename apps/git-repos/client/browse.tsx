@@ -491,25 +491,26 @@ function Code(props: { repo: string; about: About; branch: string }) {
                 </Pressable>
               )}
             </Show>
-            <View role="list">
-              <For each={tree.tree!.entries}>
-                {(entry, index) => (
-                  <View role="listitem" style={[index() > 0 && look.between]}>
-                    <Pressable
-                      role="button"
-                      onPress={() => to(entry.type === "tree" ? { tab: "code", path: [at().path, entry.name].filter(Boolean).join("/") } : { tab: "code", path: at().path, file: [at().path, entry.name].filter(Boolean).join("/") })}
-                      style={look.entry}
-                    >
-                      <View style={look.quiet}>
-                        {entry.type === "tree" ? <Folder /> : <Icon name="file" />}
-                      </View>
-                      <Text style={[look.shrinks, look.oneLine]}>{entry.name}</Text>
-                      <Text style={look.footnote}>{entry.size != null ? size(entry.size) : ""}</Text>
-                    </Pressable>
-                  </View>
-                )}
-              </For>
-            </View>
+            <VirtualizedList
+              role="list"
+              data={tree.tree!.entries}
+              estimatedItemSize={ENTRY}
+              renderItem={(row) => (
+                <View role="listitem" style={[row.index > 0 && look.between]}>
+                  <Pressable
+                    role="button"
+                    onPress={() => to(row.item.type === "tree" ? { tab: "code", path: [at().path, row.item.name].filter(Boolean).join("/") } : { tab: "code", path: at().path, file: [at().path, row.item.name].filter(Boolean).join("/") })}
+                    style={look.entry}
+                  >
+                    <View style={look.quiet}>
+                      {row.item.type === "tree" ? <Folder /> : <Icon name="file" />}
+                    </View>
+                    <Text style={[look.shrinks, look.oneLine]}>{row.item.name}</Text>
+                    <Text style={look.footnote}>{row.item.size != null ? size(row.item.size) : ""}</Text>
+                  </Pressable>
+                </View>
+              )}
+            />
           </View>
           <Show when={!at().path}>
             <Text style={look.footnote}>
@@ -691,6 +692,9 @@ function File(props: { repo: string; about: About; branch: string; path: string 
     </View>
   )
 }
+
+/** How tall a file's row is, in CSS pixels, before one is drawn. */
+const ENTRY = 40
 
 /** How tall a line of code is, in CSS pixels, before one is drawn. */
 const LINE = 18
