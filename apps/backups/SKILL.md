@@ -16,14 +16,17 @@ in the bucket. They're the network's: only its owners use these tools.
 
 - A backup holds the network's blobs as they are, so it's trusted as the network's own storage is: what's encrypted
   there, like a Vault item, is encrypted in the backup too, and the rest isn't. Whoever can reach the storage
-  restores from it; no key is needed. What's in Recently Deleted as a backup begins or ends isn't in it, since it may
-  be moving or being erased a blob at a time, and a restore would bring back part of it.
+  restores from it; no key is needed. A deleted item in Recently Deleted stays where it is until it's purged, so a
+  backup holds it too.
 - `status` says when the last backup finished, how long it took, how big the backups are, how many Actor snapshots are
   in the newest backup, the backups, and what's wrong if anything is. It says how often backups are made and which are
   kept.
 - `now` backs up at once and answers with what was sent. `schedule` sets how often it happens by itself: every
   `hour`, `day` (the usual) or `week`, or `never`. Every backup is kept for a day, then one a day for a week, one
   a week for a month and one a month for a year.
+- Each backup counts its blobs by group of keys, and the telemetry alert "backup holds far less" (the newest holds
+  under half the blobs or bytes of the one before) names the groups that fell most (`one.backup.fell`), so a fall from
+  the network deleting or moving what it no longer needs shows as that and not as a loss.
 - `check` reads the newest backup back whole and compares every object with what was sent. A problem it
   finds, or a backup that failed, shows in `status`.
 - `restore` brings back what a backup holds that's gone from the network, by how its names start: `users/alice/`
