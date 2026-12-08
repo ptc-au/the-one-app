@@ -355,17 +355,9 @@ type RowProps = {
   chevron?: boolean
 }
 
-function RowText(props: { style: Parameters<typeof Text>[0]["style"]; children?: JSX.Element }) {
-  const inside = children(() => props.children)
-  const isText = (part: unknown) =>
-    typeof part === "string" || typeof part === "number" || (part != null && typeof part === "object" && ((part as { type?: string }).type === "text" || (part as { type?: string }).type === "raw-text"))
-  const words = () => inside.toArray().every(isText)
-  return (
-    <Show when={words()} fallback={<View style={props.style}>{inside()}</View>}>
-      <Text style={props.style}>{inside()}</Text>
-    </Show>
-  )
-}
+/// Whether a row's `text` is words alone, which are a `Text`, or holds a picture or a dot, which a `View` lays out.
+const isWords = (part: unknown): boolean =>
+  Array.isArray(part) ? part.every(isWords) : typeof part === "string" || typeof part === "number" || (part != null && typeof part === "object" && ((part as { type?: string }).type === "text" || (part as { type?: string }).type === "raw-text"))
 
 /// `<Row heading="Remove Device…" destructive onPress={remove} />` is a row that does something destructive, its
 /// heading red, as iOS's Settings has one at the foot of a page.
@@ -421,6 +413,7 @@ export function Row(props: RowProps): JSX.Element {
   const flat = () => !touch() && plain
   const stacked = () => !!props.badge || !!props.meta
   const beside = () => flat() && room() >= ROOMY && !stacked()
+  const textStyle = () => [look.text, beside() && look.flatText, !plain && !touch() && look.groupedText]
   const grouped = () => !touch() && style === "insetGrouped"
   const sidebar = () => !touch() && style === "sidebar"
   // Under a finger in a narrow room an action goes under the words, which keep the row's width, never beside them.
@@ -443,7 +436,13 @@ export function Row(props: RowProps): JSX.Element {
             </View>
           )}
         </Show>
-        <Show when={props.text}>{(text) => <RowText style={[look.text, beside() && look.flatText, !plain && !touch() && look.groupedText]}>{text()}</RowText>}</Show>
+        <Show when={props.text}>
+          {(text) => (
+            <Show when={isWords(text())} fallback={<View style={textStyle()}>{text()}</View>}>
+              <Text style={textStyle()}>{text()}</Text>
+            </Show>
+          )}
+        </Show>
         <Show when={props.meta}>{(meta) => <Text style={look.meta}>{meta()}</Text>}</Show>
       </View>
       <Show when={props.end || (props.hover && !touch())}>
