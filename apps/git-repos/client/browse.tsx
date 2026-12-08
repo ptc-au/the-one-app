@@ -1,6 +1,6 @@
 // Git Repos: the repos someone may read, and each one opening beside them as GitHub shows a repo: its files at a branch
 // with the newest commit and its README, its history, and its pull requests, which whoever pushes merges or
-// closes. A file and a commit open in the repo's place, with Back. Each route (`routes/index.tsx` the list, `routes/[owner]/[name].tsx`
+// closes. A file opens in the repo's place, with Back, and a commit is pushed over it. Each route (`routes/index.tsx` the list, `routes/[owner]/[name].tsx`
 // a repo, as GitHub's address has it) draws this shell with its repo open or none.
 import { createMemo, createProjection, createSignal, For, refresh, Show } from "solid-js"
 import { marked, type Token, type Tokens } from "marked"
@@ -24,7 +24,8 @@ interface At {
   tab: string
   path?: string
   file?: string
-  commit?: string
+  /** A commit open over the repo, as its history row has it: what its screen draws before the rest has come. */
+  commit?: Commit
 }
 
 /** Another app's tool, as its answer's JSON says. */
@@ -86,6 +87,8 @@ async function does<T>(write: () => Promise<T>) {
 
 /// Goes somewhere in the open repo, as a move.
 const to = (where: At, back?: boolean) => go(() => setAt(where), { back })
+/// Opens a commit over the repo, with what its row says of it.
+const see = (commit: Commit) => to({ tab: "history", commit: { sha: commit.sha, subject: commit.subject, author: commit.author, at: commit.at } })
 
 const look = styles({
   // What a repo's page is laid out with: a bordered card the readable width, and a bar of what's where.
@@ -130,7 +133,6 @@ const look = styles({
   number: { width: tokens.grid[8], flexShrink: 0, textAlign: "end" },
   lineText: { flexShrink: 0, color: tokens.colour.label, fontFamily: tokens.font.mono, whiteSpace: "nowrap" },
   message: { padding: tokens.grid[4] },
-  messageMore: { paddingBottom: tokens.grid[2] },
   owned: { flexDirection: "row", alignItems: "center", gap: tokens.grid[2] },
   // A repo's row: its owner's mark, its name with who can see it, and what it is and when it was pushed to.
   owner: { fontWeight: tokens.weight.regular, color: tokens.colour.secondaryLabel },
@@ -343,7 +345,16 @@ function GitRepos() {
 /// A repo, as GitHub's page has it: what it is and how to clone it, then its code, history and pull_requests.
 type About = Awaited<ReturnType<typeof branches>>
 
+/// A repo, with a commit pushed over it while one is open, as a phone pushes any detail and swipes it back.
 function Repo(props: { repo: string }) {
+  return (
+    <Split open={!!at().commit} onClose={() => to({ tab: "history" }, true)} detail={<Show when={at().commit}>{(commit) => <CommitScreen repo={props.repo} commit={commit()} />}</Show>}>
+      <RepoScreen repo={props.repo} />
+    </Split>
+  )
+}
+
+function RepoScreen(props: { repo: string }) {
   const about = createProjection(() => branches({ repo: props.repo }))
   const branch = () => ref() ?? about.head
   const clone = async () => (await share(`git clone ${about.clone}`)) === "copied" && toast("Copied the clone command.")
@@ -482,7 +493,7 @@ function Code(props: { repo: string; about: About; branch: string }) {
           <View style={look.card}>
             <Show when={tree.tree!.commit}>
               {(commit) => (
-                <Pressable role="button" onPress={() => to({ tab: "history", commit: commit().sha })} style={[look.head, look.commitHead]}>
+                <Pressable role="button" onPress={() => see(commit())} style={[look.head, look.commitHead]}>
                   <Text style={[look.strong, look.oneLine]}>{commit().author}</Text>
                   <Text style={[look.footnote, look.oneLine, look.shrinks]}>{commit().subject}</Text>
                   <Text style={[look.footnote, look.oneLine]}>
@@ -736,47 +747,61 @@ function History(props: { repo: string; branch: string }) {
   const log = createProjection(() => Promise.all(Array.from({ length: pages() }, (_, page) => fetchLog({ repo: props.repo, ref: props.branch, page }))).then((pages) => ({ pages })))
   const commits = () => log.pages.flatMap((page) => page.commits)
   return (
-    <Show when={!at().commit} fallback={<CommitScreen repo={props.repo} sha={at().commit!} />}>
-      <Show when={commits().length} fallback={<Empty>No commits yet.</Empty>}>
-        <List each={commits()}>{(commit) => <Row heading={commit().subject} text={`${commit().author} · ${since(commit().at)} · ${commit().sha.slice(0, 7)}`} onPress={() => to({ tab: "history", commit: commit().sha })} />}</List>
-        <Show when={log.pages.at(-1)!.more}>
-          <Button variant="outline" onPress={() => setPages(pages() + 1)}>
-            Older
-          </Button>
-        </Show>
+    <Show when={commits().length} fallback={<Empty>No commits yet.</Empty>}>
+      <List each={commits()}>{(commit) => <Row heading={commit().subject} text={`${commit().author} · ${since(commit().at)} · ${commit().sha.slice(0, 7)}`} onPress={() => see(commit())} />}</List>
+      <Show when={log.pages.at(-1)!.more}>
+        <Button variant="outline" onPress={() => setPages(pages() + 1)}>
+          Older
+        </Button>
       </Show>
     </Show>
   )
 }
 
-/// A commit: its message and what it changed, with each line of the diff coloured as added or removed.
-function CommitScreen(props: { repo: string; sha: string }) {
+/// A commit pushed over the repo: who made it and when at once, from its row, and what it changed as it comes, with each
+/// line of the diff coloured as added or removed.
+function CommitScreen(props: { repo: string; commit: Commit }) {
+  return (
+    <Screen heading={`Commit ${props.commit.sha.slice(0, 7)}`} back>
+      <View style={look.page}>
+        <View style={look.card}>
+          <Text role="heading" aria-level={2} style={[look.strong, look.message]}>
+            {props.commit.subject}
+          </Text>
+          <Text style={[look.head, look.footnote, look.foot]}>
+            {props.commit.author} committed {since(props.commit.at)} · {props.commit.sha.slice(0, 7)}
+          </Text>
+        </View>
+        <Loading fallback={<Spinner delay />}>
+          <Changes repo={props.repo} sha={props.commit.sha} />
+        </Loading>
+      </View>
+    </Screen>
+  )
+}
+
+/// What a commit says beyond its first line, and what it changed.
+function Changes(props: { repo: string; sha: string }) {
   const commit = createProjection(() => fetchCommit({ repo: props.repo, sha: props.sha }))
   const line = (text: string) => {
     if (/^(\+\+\+|---|diff |index )/.test(text) || text.startsWith("@@")) return { text, muted: true }
     return { text, added: text[0] === "+", removed: text[0] === "-" }
   }
   const more = () => commit.message.split("\n").slice(1).join("\n").trim()
+  const lines = createMemo(() => commit.diff.replace(/^---\n/, "").split("\n").map(line))
   return (
-    <View style={look.page}>
-      <View style={look.bar}>
-        <Button variant="ghost" onPress={() => to({ tab: "history" }, true)}>
-          <Icon name="caret-left" along /> History
-        </Button>
-      </View>
+    <>
+      <Show when={more()}>
+        {(more) => (
+          <View style={look.card}>
+            <Plain text={more()} />
+          </View>
+        )}
+      </Show>
       <View style={look.card}>
-        <Text role="heading" aria-level={2} style={[look.strong, look.message, !!more() && look.messageMore]}>
-          {commit.message.split("\n")[0]}
-        </Text>
-        <Show when={more()}>{(more) => <Plain text={more()} />}</Show>
-        <Text style={[look.head, look.footnote, look.foot]}>
-          {commit.author} committed {since(commit.at)} · {commit.sha.slice(0, 7)}
-        </Text>
+        <Lines lines={lines()} />
       </View>
-      <View style={look.card}>
-        <Lines lines={commit.diff.replace(/^---\n/, "").split("\n").map(line)} />
-      </View>
-    </View>
+    </>
   )
 }
 
