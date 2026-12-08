@@ -183,6 +183,7 @@ impl Screen {
         if self.video_frames(atlas) {
             self.pictures.decoded += 1;
         }
+        crate::render::watchdog::doing("laying out and painting");
         let started = crate::platform::on_cpu();
         self.cost.script += self.js.script();
         // A frame that changes nothing paints nothing: the scene drawn last is kept.

@@ -163,6 +163,7 @@ impl Windows {
 
     /// After each wait for what's due, a turn of the loop (`turned`), whose time each window's frame timing hears.
     pub fn turn(&mut self) {
+        let _turning = crate::render::watchdog::turning();
         let started = web_time::Instant::now();
         self.turned();
         for window in self.windows.values_mut() {
@@ -230,6 +231,7 @@ impl Windows {
         // the headless renderer's own turns too, as well as the windows' thread woken as they are (`Context::prepare`).
         #[cfg(not(target_arch = "wasm32"))]
         self.compiled();
+        crate::render::watchdog::doing("input");
         for (id, part, input) in self.display.events() {
             // The fake platform's pages are as quick as what comes, the same each time: each has run what came before it
             // (`wait`), unless a seed has it busy (`Thread::seed`).

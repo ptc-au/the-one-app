@@ -69,6 +69,15 @@ pub(crate) fn begin(shell: impl Shell, started: Instant) {
         panic!("the app starts once");
     }
     crate::suspended::watch();
+    // A turn of the windows' loop that takes over a second is told as it goes on, with what it was doing, so a frozen
+    // app says so without anyone telling us it froze.
+    renderer::render::watchdog::when_stalled(|stall| {
+        let error = format!("the app didn't answer for {} ms: {}", stall.ms, stall.doing);
+        eprintln!("{error}");
+        if let Some(views) = opened_views() {
+            views.client.report(serde_json::json!({"name": "one.client.native.stall", "value": stall.ms, "error": error, "attributes": {"one.stall.doing": stall.doing}}));
+        }
+    });
 }
 
 /// The app's views, if it has started and its client has opened.

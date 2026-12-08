@@ -153,6 +153,7 @@ impl Screen {
     /// Applies what the app's JS has posted since it was last asked, all at once, as it's one turn's or more, and
     /// answers what it asked that the host answers at once. → whether anything came.
     pub fn pump(&mut self) -> bool {
+        crate::render::watchdog::doing("applying the page's changes");
         let arrived = std::mem::take(&mut *self.arrived.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
         let fetched = !arrived.is_empty();
         for (src, data) in arrived {
