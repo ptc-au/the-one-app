@@ -917,7 +917,7 @@ fn take_its_name() -> anyhow::Result<()> {
         // app's children and restarts, which would start at login again what its person has turned off since.
         unsafe { std::env::remove_var("ONE_MOVED") };
         if moved == "login" {
-            crate::login::set(true)?;
+            crate::login::moved()?;
         }
         return Ok(());
     }

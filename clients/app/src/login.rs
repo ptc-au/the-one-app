@@ -72,6 +72,16 @@ pub fn set(on: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Makes the app start at login again from where it is, as a Mac keeps it by the app's place: what it still lists at the
+/// place the app was is let go of, as `set` finds a login item that says it's on and leaves it.
+#[cfg(target_os = "macos")]
+pub fn moved() -> anyhow::Result<()> {
+    let _ = change(false);
+    change(true)?;
+    *kept() = Some(true);
+    Ok(())
+}
+
 /// A new install opens at login, once: after that it's what its person chose, which the system keeps.
 pub fn begin(home: &std::path::Path) {
     if !available() {
