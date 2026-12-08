@@ -41,10 +41,17 @@ export async function ownerOf(env: Env, id: string): Promise<string | null> {
   return null;
 }
 
-/** The listing of `owner`'s app `name`, or null where there's none. A read that fails, or a listing that isn't JSON, throws. */
+/** The listing of `owner`'s app `name`, or null where there's none. A read that fails throws. */
 export async function listing(env: Env, owner: string, name: string): Promise<Listing | null> {
   const bytes = await read(env, `network/deployed/${owner}/${name}`);
-  return bytes && (JSON.parse(new TextDecoder().decode(bytes)) as Listing);
+  if (!bytes) return null;
+  try {
+    return JSON.parse(new TextDecoder().decode(bytes)) as Listing;
+  } catch {
+    // Older builds left records here that aren't listings (personal network, 8 Dec: one reading "network/plu…"),
+    // and every call naming that app failed when this threw; they read as no listing.
+    return null;
+  }
 }
 
 /** The files of a build kept as a zip, by path. */
