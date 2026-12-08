@@ -156,7 +156,8 @@ function queryRuns(trackedOid: string): Run[] {
         createdAt: wr.createdAt,
         status: suite.status,
         conclusion: suite.conclusion,
-        jobs: suite.checkRuns?.nodes ?? [],
+        // GitHub's GraphQL connections list a node it can't return (a job of a run being superseded) as null.
+        jobs: (suite.checkRuns?.nodes ?? []).filter((job) => job !== null),
       });
     }
   }
