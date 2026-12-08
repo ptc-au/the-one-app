@@ -861,7 +861,6 @@ export type Client = {
     server_membership_stage?: "registering" | "downloading" | "installing" | "starting" | "draining" | "deregistering" | "uninstalling" | null
   }
   push?: { state: "notAsked" | "denied" | "registering" | "registered" | "homeScreen" } | { state: "failed"; why: string }
-  computerUse?: { on: boolean }
   /** Whether a computer's app opens when its person logs in, as the system says; null where this device or build has none. */
   login?: boolean | null
   /** A computer's launcher's shortcut, in global-hotkey's words (`alt+Space`, `shift+control+KeyK`): what it is now,
@@ -906,7 +905,7 @@ export type ClientChange = {
   network?: string
   update?: boolean
   push?: boolean
-  settings?: "accessibility" | "app"
+  settings?: "app"
 }
 export declare function client(): Promise<Client>
 export declare function client(change: ClientChange): Promise<{ message: string }>

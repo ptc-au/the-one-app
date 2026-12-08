@@ -53,7 +53,7 @@ pub(super) fn open_file(path: &Path) -> Result<(), String> {
 }
 
 pub(super) fn open_settings(which: &str) -> Result<(), String> {
-    if which == "app" || which == "accessibility" {
+    if which == "app" {
         call_string_method("openSettings", Some(which))
     } else {
         Err("This device has no Settings to open here.".to_owned())

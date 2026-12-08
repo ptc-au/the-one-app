@@ -357,7 +357,7 @@ export function network({ address = null, key = null, folder = null, device = nu
 }
 
 /**
- * A device's own bindings (`env.INSPECTOR`, `env.CHROME`, `env.DESKTOP`, `env.ACCESSIBILITY`, `env.SHELL`,
+ * A device's own bindings (`env.INSPECTOR`, `env.CHROME`, `env.DESKTOP`, `env.SHELL`,
  * `env.FILES`, `env.MCP`, `env.DEVICE`), which a device runs, as this host does where it's the device's, and a server
  * asks one of its person's for (`runtime_op`). What only the device itself knows, its folder, name, system and key, is
  * refused where this host isn't a device's.
@@ -391,10 +391,6 @@ function deviceBindings(app) {
       openSettings: (link) => call("desktop.openSettings", { link }),
       secureInput: () => call("desktop.secureInput"),
       stream: (request) => call("desktop.stream", { request }),
-    }),
-    ACCESSIBILITY: Object.freeze({
-      screen: () => call("accessibility.screen"),
-      perform: (action, inputs = {}) => call("accessibility.perform", { action, inputs }),
     }),
     SHELL: Object.freeze({
       run: (command, options = {}) => call("shell.run", { command, ...options }),

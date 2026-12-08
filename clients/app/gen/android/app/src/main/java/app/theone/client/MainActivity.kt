@@ -67,7 +67,6 @@ class MainActivity : AppCompatActivity() {
 
   override fun onDestroy() {
     if (current === this) current = null
-    if (focused === this) focused = null
     super.onDestroy()
   }
 
@@ -108,12 +107,6 @@ class MainActivity : AppCompatActivity() {
     visible(false)
     super.onStop()
     Widgets.redraw(this)
-  }
-
-  /** Whether a key pressed now comes here, as a remote's does: Computer Use presses keys here as one (`ComputerUse.kt`). */
-  override fun onWindowFocusChanged(hasFocus: Boolean) {
-    super.onWindowFocusChanged(hasFocus)
-    if (hasFocus) focused = this else if (focused === this) focused = null
   }
 
   /** Its home-screen widgets are drawn again as it opens and as it's left (`onStop`), so they show what was just seen in it. */
@@ -180,10 +173,6 @@ class MainActivity : AppCompatActivity() {
     @Volatile var current: MainActivity? = null
       private set
 
-    /** The app's window while keys come to it. */
-    @Volatile var focused: MainActivity? = null
-      private set
-
     @JvmStatic external fun start(context: Context, home: String, link: String?, tap: String?)
     @JvmStatic external fun openLink(url: String)
     @JvmStatic external fun tapped(app: String)
@@ -233,13 +222,9 @@ class MainActivity : AppCompatActivity() {
     @JvmStatic
     fun openSettings(which: String) {
       val activity = current ?: return
+      if (which != "app") return
       activity.runOnUiThread {
-        val intent = when (which) {
-          "accessibility" -> Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-          "app" -> Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", activity.packageName, null))
-          else -> return@runOnUiThread
-        }
-        activity.startActivity(intent)
+        activity.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", activity.packageName, null)))
       }
     }
 

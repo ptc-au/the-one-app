@@ -35,7 +35,7 @@ class Notifications : FirebaseMessagingService() {
   }
 
   override fun onMessageReceived(message: RemoteMessage) {
-    // A server asks the app something while it isn't running, as Computer Use does of this phone's screen: its
+    // A server asks the app something while it isn't running: its
     // client starts without its window, which Android allows for a high-priority message, and answers.
     if (message.data["wake"] != null) return wake(this, dataDir.absolutePath)
     val sealed = message.data["n"] ?: return

@@ -215,8 +215,8 @@ async function respond(view, method, params) {
     }
     // A phone whose push failed tries again.
     if (params.push) return invoke("push")
-    // A phone's own Settings page, where its person turns on what only they may: Android's Accessibility, or the
-    // app's App Info, and an iPhone's page for the app.
+    // A phone's own Settings page, where its person allows what only they may: the app's App Info on Android,
+    // and an iPhone's page for the app.
     if (params.settings) {
       if (globalThis.androidSettings) globalThis.androidSettings.postMessage(params.settings)
       else if (params.settings === "app") await invoke("settings")

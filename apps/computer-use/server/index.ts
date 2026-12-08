@@ -1,15 +1,14 @@
 // Computer Use: an agent looks at a screen and acts on it, and its person watches.
 //
 // Its own screens are computers' own (a Mac, Linux or Windows desktop where the One App is open: Cua Driver on the
-// device, `env.DESKTOP`, in `desktop.ts`) and Android phones' own (the app's accessibility service,
-// `env.ACCESSIBILITY`). Other apps bring theirs: it offers the hook `computer-use.screens`, which an app with screens
+// device, `env.DESKTOP`, in `desktop.ts`). Other apps bring theirs: it offers the hook `computer-use.screens`, which an app with screens
 // answers: the screens the caller may use, and why each of its machines that couldn't list its own couldn't, so lists from
 // many apps sit side by side, and one app, or one of an app's machines, that can't answer takes away only its own. Each
 // screen there says which of that app's tools acts on it and with what inputs; acting is a call of that tool, as the same
 // caller, with the action's inputs added. So who may use a screen is the app's to decide, and nothing here checks it again.
 //
 // The devices are those `env.DEVICES.list()` gives: the caller's own, and for a network's owner, every one. What a
-// computer's or a phone's screen was last used for, by whom, is kept on that device, written by the action that used it;
+// computer's screen was last used for, by whom, is kept on that device, written by the action that used it;
 // another app's, in this app's database, written by an action (a mutation), so a query only reads.
 import { defineApp, mutation, query, RefusedError, ToolResult, type CallContext, type Env, type JsonObject, type JsonSchema } from "one";
 import * as Desktop from "./desktop.ts";
@@ -109,29 +108,6 @@ export const desktopStream = mutation({
   handler: (args, env: Env<"DESKTOP">) => env.DESKTOP.stream(args.request as JsonObject),
 });
 
-/** This phone's screen, as its accessibility service sees it, and its last use. */
-export const phoneStatus = query({
-  internal: true,
-  args: { type: "object" },
-  handler: async (_args, env: Env<"ACCESSIBILITY" | "FILES">) => ({ ...(await env.ACCESSIBILITY.screen()), used: await lastUse(env) }),
-});
-
-/** One of Computer Use's actions on this phone's screen, noting its use and formatting its result directly on the device. */
-export const phoneAct = mutation({
-  internal: true,
-  args: { type: "object", required: ["action"], properties: { action: { type: "string" }, inputs: { type: "object" }, used } },
-  handler: async (args, env: Env<"ACCESSIBILITY" | "FILES">, ctx) => {
-    const { action, inputs, used: useInfo, waitSeconds } = directAction(args as JsonObject, ctx);
-    const aimed = ["pid", "window_id", "element_token"].some((name) => inputs[name] !== undefined);
-    if (["windows", "elements", "set_value"].includes(action) || aimed) throw new RefusedError("Only a computer's own screen has windows and elements to aim at.");
-    if (["click", "double_click", "scroll"].includes(action) && (inputs.x === undefined || inputs.y === undefined)) throw new RefusedError("Give x and y: on a phone it's at a point.");
-    if (waitSeconds !== undefined) await new Promise((resolve) => setTimeout(resolve, Math.round(waitSeconds * 1000)));
-    await noteUse(env, useInfo);
-    const done = (await env.ACCESSIBILITY.perform(action, inputs)) as { png?: string; done?: string };
-    return action === "screenshot" ? picture(done.png!) : { done: done.done ?? did(action, inputs as Parameters<typeof did>[1]) };
-  },
-});
-
 // ---- On the server ----
 
 interface Screen {
@@ -141,9 +117,9 @@ interface Screen {
   readonly width: number;
   readonly height: number;
   readonly used?: { readonly at: number; readonly by?: string | null; readonly doing?: string | null } | null;
-  // How it's acted on: a computer's own or a phone's by its device, another app's by its tool and inputs.
+  // How it's acted on: a computer's own by its device, another app's by its tool and inputs.
   readonly device?: string;
-  readonly kind?: "desktop" | "phone";
+  readonly kind?: "desktop";
   readonly os?: string;
   readonly tool?: string;
   readonly look?: string;
@@ -212,49 +188,14 @@ async function desktops(env: Env<"DEVICES">, status: boolean) {
   return { screens: screens.filter((s): s is Screen => s !== null), failed };
 }
 
-// Each Android device listed: one that answers as it says, and one that sleeps or is off still listed, saying so.
-async function phones(env: Env<"DEVICES">, status: boolean) {
-  const found = (await env.DEVICES.list()).filter((d) => d.os === "android");
-  const failed: Record<string, string> = {};
-  const screens: Screen[] = [];
-  await Promise.all(
-    found.map(async (d) => {
-      let phone: { width: number; height: number; on: boolean; tv: boolean; used: Screen["used"] } | null = null;
-      if (d.online && status) {
-        try {
-          phone = await env.DEVICES.call(d.id, "phoneStatus");
-        } catch (why) {
-          failed[d.name] = message(why);
-        }
-      }
-      screens.push({
-        name: d.name,
-        app: "computer-use",
-        description:
-          `${d.name}'s own screen, ` +
-          (phone?.tv ? "an Android TV, which its remote's D-pad drives: `key` Up, Down, Left and Right move the focus, and Return presses what has it" : "an Android phone") +
-          ", as its person sees it" +
-          (!status || phone ? (phone?.on === false ? "; its person hasn't turned on the One App in Settings → Accessibility yet" : "") : "; its app isn't running, and it's woken as it's used"),
-        width: phone?.width ?? 0,
-        height: phone?.height ?? 0,
-        device: d.id,
-        kind: "phone",
-        used: phone?.used ?? null,
-      });
-    }),
-  );
-  return { screens, failed };
-}
-
-// Every screen the caller may use, each with the app it's from, its own computers' and phones' first, and why each app, or
-// each of its own computers or another app's machines (`<app>/<name>`), that couldn't say its own couldn't. The apps, the
-// computers and the phones are asked at once, and all of them under LISTING_MS, so none waits for another's slowest.
-// For an action, which needs only their names, the computers and phones aren't asked for their sizes.
+// Every screen the caller may use, each with the app it's from, its own computers' first, and why each app, or
+// each of its own computers or another app's machines (`<app>/<name>`), that couldn't say its own couldn't. The apps and the
+// computers are asked at once, and all of them under LISTING_MS, so none waits for another's slowest.
+// For an action, which needs only their names, the computers aren't asked for their sizes.
 async function everyScreen(env: Dependencies, status: boolean) {
   const stages: Record<string, () => Promise<unknown>> = {
     apps: () => env.HOOKS.collect("computer-use.screens", {}),
     computers: () => desktops(env, status),
-    phones: () => phones(env, status),
   };
   const answers = await Promise.all(
     Object.entries(stages).map(async ([stage, ask]) => {
@@ -279,14 +220,12 @@ async function everyScreen(env: Dependencies, status: boolean) {
       } else failed[name] = "its answer isn't `screens` and `failed`, as `computer-use.screens` is answered";
     }
   const own: Screen[] = [];
-  for (const stage of ["computers", "phones"] as const) {
-    const part = answered[stage];
-    if (part instanceof Error) failed[`computer-use/${stage}`] = part.message;
-    else {
-      const listed = part as { screens: Screen[]; failed: Record<string, string> };
-      own.push(...listed.screens);
-      for (const [name, why] of Object.entries(listed.failed)) failed[`computer-use/${name}`] = why;
-    }
+  const computers = answered.computers;
+  if (computers instanceof Error) failed["computer-use/computers"] = computers.message;
+  else {
+    const listed = computers as { screens: Screen[]; failed: Record<string, string> };
+    own.push(...listed.screens);
+    for (const [name, why] of Object.entries(listed.failed)) failed[`computer-use/${name}`] = why;
   }
   return { screens: [...own, ...theirs], failed };
 }
@@ -338,9 +277,6 @@ async function use(env: Dependencies, ctx: CallContext, screenName: string, acti
   }
   if (["windows", "elements", "set_value"].includes(action) || aimed) throw new RefusedError(`Only a computer's own screen has windows and elements to aim at: ${s.name} is used whole`);
   if (["click", "double_click", "scroll"].includes(action) && (inputs.x === undefined || inputs.y === undefined)) throw new RefusedError(`Give x and y: on ${s.name} it's at a point`);
-  if (s.kind === "phone") {
-    return env.DEVICES.call(s.device!, "phoneAct", { action, inputs, ...(used && { used }) });
-  }
   // Another app's screen, acted on by its own tool, as the same caller. Its use is noted by an action, which is a
   // mutation; a look (a query) only reads.
   if (used && !LOOKS.includes(action)) note(env, s, used);
@@ -484,19 +420,11 @@ const drive = (action: string) => (args: { screen: string; doing?: string } & Js
   return use(env, ctx, name, action, inputs, doing);
 };
 
-const directDesktop = (action: string) => ({
-  arg: "screen",
-  prefix: "computer-use/",
-  required: true,
-  export: { macos: "desktopAct", linux: "desktopAct", windows: "desktopAct" },
-  with: { action },
-}) as const;
-
 const directScreen = (action: string) => ({
   arg: "screen",
   prefix: "computer-use/",
   required: true,
-  export: { macos: "desktopAct", linux: "desktopAct", windows: "desktopAct", android: "phoneAct" },
+  export: { macos: "desktopAct", linux: "desktopAct", windows: "desktopAct" },
   with: { action },
 }) as const;
 
@@ -512,7 +440,7 @@ export const screenshot = query({
 export const windows = query({
   description:
     "A computer's own screen's windows, as Cua Driver's `list_windows` gives them: each one's `window_id`, `pid`, `app_name`, `title`, `bounds` and `z_index` (the highest is in front). Give `app` or `pid`: without either it lists every window on the computer.",
-  direct: directDesktop("windows"),
+  direct: directScreen("windows"),
   args: act({
     app: { type: "string", description: "only the windows of apps whose name has this in it" },
     pid: { type: "integer", description: "only this process's windows" },
@@ -525,7 +453,7 @@ export const windows = query({
 export const elements = query({
   description:
     "One window's elements, read through accessibility in the background, as Cua Driver's `get_window_state` gives them: `tree_markdown`, a row `[N]` for each element you can act on, whose `element_token` is `<snapshot_id>:N`. A new read of the window replaces the last, and its tokens. Narrow a large window with `query`.",
-  direct: directDesktop("elements"),
+  direct: directScreen("elements"),
   args: act(
     {
       ...window,
@@ -617,7 +545,7 @@ export const key = mutation({
 export const set_value = mutation({
   description:
     "Set an element's value in the background, as Cua Driver's `set_value` does: a text field's text, a slider's or a date's value, or the option of a pop-up menu whose title is `value`.",
-  direct: directDesktop("set_value"),
+  direct: directScreen("set_value"),
   args: act({ ...element, value: { type: "string" } }, ["element_token", "value"]),
   returns: doneOut,
   handler: drive("set_value"),
@@ -641,7 +569,6 @@ export const stream = mutation({
   },
   handler: async (args, env: Dependencies) => {
     const s = await find(env, args.screen);
-    if (s.kind === "phone") throw new RefusedError("A phone's screen has no live video yet.");
     if (s.kind !== "desktop") return env.APPS.call<JsonObject>(s.app, s.tool!, { ...s.inputs, action: "stream", ...(args.offer === undefined ? {} : { offer: args.offer }) });
     const ice = await env.APPS.call<JsonObject>("webrtc", "ice_servers");
     if (args.offer === undefined) return ice;

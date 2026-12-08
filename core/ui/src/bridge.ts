@@ -333,9 +333,8 @@ function requested<T>(tool: string, attempt: () => Promise<T>): Promise<T> {
 /// failed try again, or a browser turn its notifications on, from its person's tap: each answers `{ message }`, what it did, or throws why it couldn't. `client({ statusBar: false })`
 /// hides the device's status bar while this app is showing, as an iPhone's Home Screen does while it's edited, and
 /// `true` shows it again; a device with none, or whose app can't, keeps what it has. An update shows over every app
-/// as it's under way, and the app starts again on the new build. On Android, `client({ settings: "accessibility" })`
-/// opens its Accessibility settings, and `"app"` the app's App Info, on an iPhone its page in Settings, where its
-/// person allows what only they may.
+/// as it's under way, and the app starts again on the new build. `client({ settings: "app" })` opens the app's App Info
+/// on Android, and on an iPhone its page in Settings, where its person allows what only they may.
 export const client = (async (change: Page.ClientChange = {}) => {
   await greeted
   return ask("one/client", change)

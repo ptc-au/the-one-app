@@ -40,27 +40,7 @@
         "device": "iPhone",
         "build": "0.26.0",
         "theme": null,
-        "settings": true,
-        "computerUse": {
-          "on": true
-        }
-      }
-    }
-  },
-  "Screens, a phone not allowed yet": {
-    "touch": true,
-    "answers": {
-      "computer-use_screens": {
-        "screens": []
-      },
-      "one/client": {
-        "device": "Android",
-        "build": "0.26.0",
-        "theme": null,
-        "settings": true,
-        "computerUse": {
-          "on": false
-        }
+        "settings": true
       }
     }
   },

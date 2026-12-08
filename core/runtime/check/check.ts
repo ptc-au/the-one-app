@@ -22,7 +22,7 @@ interface ParsedFile {
 
 const TOOLS = ["query", "mutation"];
 /** The bindings only a device gives, where a function runs by its bindings (`DeviceBinding` in `one.d.ts`). */
-const DEVICE_BINDINGS = ["INSPECTOR", "CHROME", "DESKTOP", "ACCESSIBILITY", "SHELL", "FILES", "MCP", "DEVICE"];
+const DEVICE_BINDINGS = ["INSPECTOR", "CHROME", "DESKTOP", "SHELL", "FILES", "MCP", "DEVICE"];
 const FUNCTIONS = [...TOOLS, "schedule", "onEvent", "onHook", "webhook"];
 
 function lineAt(code: string, offset: number): number {

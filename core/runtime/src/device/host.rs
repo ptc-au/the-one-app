@@ -16,7 +16,7 @@ use std::path::Path;
 use std::sync::{Arc, OnceLock, RwLock};
 
 /// Bindings that only a device provides (`one.d.ts`'s `DeviceBinding`).
-const DEVICE_BINDINGS: [&str; 8] = ["INSPECTOR", "CHROME", "DESKTOP", "ACCESSIBILITY", "SHELL", "FILES", "MCP", "DEVICE"];
+const DEVICE_BINDINGS: [&str; 7] = ["INSPECTOR", "CHROME", "DESKTOP", "SHELL", "FILES", "MCP", "DEVICE"];
 
 /// Loaded app metadata for device-side function execution.
 pub struct Served {

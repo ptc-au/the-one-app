@@ -1,6 +1,6 @@
 //! A device's own bindings, which only a runtime on a person's device gives its apps' code: `env.SHELL` (a command
 //! line as the person runs one), `env.FILES` (their files), `env.MCP` (the helpers its apps bring), `env.DEVICE` (this
-//! device, and the secrets the Vault seals to it); `env.CHROME`, `env.DESKTOP`, `env.ACCESSIBILITY` and `env.INSPECTOR` are `native`'s. Each is a platform call
+//! device, and the secrets the Vault seals to it); `env.CHROME`, `env.DESKTOP` and `env.INSPECTOR` are `native`'s. Each is a platform call
 //! (`shell.run`, `files.read`, ...) that the device's platform answers here, before anything goes to its server.
 //!
 //! A command writes what it prints to files, not to a pipe, so one it starts in the background (`nohup … &`,
@@ -98,7 +98,7 @@ impl Device {
             what if what.starts_with("blobs.") || what.starts_with("artifacts.") => Box::pin(me.blobs(call)),
             "device.open" => Box::pin(async move { plain(json!(me.open(&call.args)?)) }),
             "mcp.call" => Box::pin(async move { plain(me.helper(&call).await?) }),
-            what if ["inspector.", "chrome.", "desktop.", "accessibility."].iter().any(|b| what.starts_with(b)) => {
+            what if ["inspector.", "chrome.", "desktop."].iter().any(|b| what.starts_with(b)) => {
                 me.native.call(call)
             }
             _ => return Err(call),

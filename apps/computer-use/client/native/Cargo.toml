@@ -1,6 +1,6 @@
 [package]
 name = "computer_use_client"
-description = "Computer Use's client-side code that's built into the app: the screen of the computer or phone it runs on, which its servers use through it."
+description = "Computer Use's client-side code that's built into the app: the screen of the computer it runs on, which its servers use through it."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -15,8 +15,3 @@ tokio.workspace = true
 # A computer's screen is Cua Driver's, downloaded and checked by its SHA-256.
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 sha2 = "0.10"
-
-# Android's accessibility service is Kotlin (`clients/app/gen/android/.../ComputerUse.kt`), which this calls.
-[target.'cfg(target_os = "android")'.dependencies]
-data-encoding = "2"
-jni = "0.21"

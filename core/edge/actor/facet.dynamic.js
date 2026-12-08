@@ -306,10 +306,6 @@ function deviceBindings() {
       secureInput: async () => (await deviceOp("desktop.secureInput")).value,
       stream: async (request) => (await deviceOp("desktop.stream", { request })).value,
     }),
-    ACCESSIBILITY: Object.freeze({
-      screen: async () => (await deviceOp("accessibility.screen")).value,
-      perform: async (action, inputs = {}) => (await deviceOp("accessibility.perform", { action, inputs })).value,
-    }),
     SHELL: Object.freeze({
       run: async (command, options = {}) => (await deviceOp("shell.run", { command, ...options })).value,
     }),

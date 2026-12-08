@@ -1,7 +1,5 @@
 //! What a device's program gives the runtime's device bindings beyond files and a shell (`device::Native`): Chrome
-//! over the DevTools Protocol (`chrome`), the screen through Cua Driver (`desktop`), an Android phone's through its
-//! accessibility service (`accessibility`), and the native windows of whatever program draws them (`inspector`).
-pub mod accessibility;
+//! over the DevTools Protocol (`chrome`), the screen through Cua Driver (`desktop`), and the native windows of whatever program draws them (`inspector`).
 pub mod chrome;
 pub mod desktop;
 pub mod inspector;
@@ -26,8 +24,7 @@ pub struct PlatformCall {
 pub type PlatformAnswer = Result<(serde_json::Value, Option<bytes::Bytes>), String>;
 
 /// What of the device goes beyond its files and shell: its native windows (`inspector.call`, the renderer's inspector
-/// protocol), its Chrome over the DevTools Protocol (`chrome.*`), its screen through Cua Driver (`desktop.*`) and a
-/// phone's through Android's AccessibilityService (`accessibility.*`), as `one.d.ts` says each. A call is the binding's
+/// protocol), its Chrome over the DevTools Protocol (`chrome.*`), its screen through Cua Driver (`desktop.*`), as `one.d.ts` says each. A call is the binding's
 /// `what` and its args, with a request's body; its answer is a platform call's.
 pub trait Native: Send + Sync {
     fn call(&self, call: PlatformCall) -> BoxFuture<'static, PlatformAnswer>;
@@ -59,7 +56,6 @@ impl Native for Natives {
         match call.what.split('.').next().unwrap_or_default() {
             "chrome" => Box::pin(self.chrome.clone().call(base, call)),
             "desktop" => Box::pin(self.desktop.clone().call(base, call)),
-            "accessibility" => Box::pin(accessibility::call(call)),
             _ => {
                 let (name, windows) = (self.name.clone(), self.windows.clone());
                 Box::pin(async move { inspector::call(&name, windows.as_deref(), call).await })

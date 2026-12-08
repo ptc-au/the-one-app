@@ -780,18 +780,6 @@ export interface Desktop {
   stream(request: JsonObject): Promise<{ readonly answer: string }>;
 }
 
-/**
- * `env.ACCESSIBILITY` (device only): this phone's screen, as Android's AccessibilityService sees and touches it, once
- * its person turns it on in Settings → Accessibility (Android 11 and later). Throws a `RefusedError` saying what's
- * missing, or what it can't do (a phone has no pointer: `move` refuses; `type` refuses a password field).
- */
-export interface Accessibility {
-  /** Its size in pixels, whether the service is on, and whether it's a TV, which its remote's D-pad drives. */
-  screen(): Promise<{ readonly width: number; readonly height: number; readonly on: boolean; readonly tv: boolean }>;
-  /** `screenshot` gives a PNG (base64); any other action of Computer Use's gives what it did, in a few words. */
-  perform(action: string, inputs?: JsonObject): Promise<{ readonly png?: string; readonly done?: string }>;
-}
-
 /** A program an app brings for a device's own system: a build the device fetches from `url`, checks against `sha256`, and runs as `program` in it. */
 export interface McpBuild {
   readonly url: string;
@@ -1037,7 +1025,6 @@ export interface Bindings<D extends Actor<any> = Actor> {
   readonly INSPECTOR: Inspector;
   readonly CHROME: Chrome;
   readonly DESKTOP: Desktop;
-  readonly ACCESSIBILITY: Accessibility;
   readonly SHELL: Shell;
   readonly FILES: Files;
   readonly MCP: Mcp;
@@ -1045,7 +1032,7 @@ export interface Bindings<D extends Actor<any> = Actor> {
 }
 
 export type BindingName = keyof Bindings;
-export type DeviceBinding = "INSPECTOR" | "CHROME" | "DESKTOP" | "ACCESSIBILITY" | "SHELL" | "FILES" | "MCP" | "DEVICE";
+export type DeviceBinding = "INSPECTOR" | "CHROME" | "DESKTOP" | "SHELL" | "FILES" | "MCP" | "DEVICE";
 /**
  * Where a function runs is where its bindings are: here if this peer has all of them, else on the one peer that does
  * (a device with the device's own, called directly), else on the active server. A device has these and a device's own

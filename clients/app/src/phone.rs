@@ -288,7 +288,7 @@ mod shell {
         });
     }
 
-    /// Opens the device's Settings page (`"app"` on iOS & Android, `"accessibility"` on Android).
+    /// Opens the device's Settings page (`"app"`).
     pub(crate) fn open_settings(which: &str) -> Result<(), String> {
         platform::open_settings(which)
     }

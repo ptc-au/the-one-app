@@ -14,10 +14,10 @@ import type { Tool } from "../mcp/shape.ts";
 import type { Caller, Whose } from "./actor.ts";
 
 /** The bindings only a device gives (`core/runtime/src/serve/mod.rs`'s `DEVICE_BINDINGS`). */
-export const DEVICE_BINDINGS = ["INSPECTOR", "CHROME", "DESKTOP", "ACCESSIBILITY", "SHELL", "FILES", "MCP", "DEVICE"] as const;
+export const DEVICE_BINDINGS = ["INSPECTOR", "CHROME", "DESKTOP", "SHELL", "FILES", "MCP", "DEVICE"] as const;
 
 /** The platform ops only a device answers (`core/runtime/src/serve/mod.rs`'s `DEVICE_OPS`). */
-export const DEVICE_OPS = ["inspector.", "chrome.", "desktop.", "accessibility.", "shell.", "files.", "mcp.", "device."] as const;
+export const DEVICE_OPS = ["inspector.", "chrome.", "desktop.", "shell.", "files.", "mcp.", "device."] as const;
 
 const PORTABLE = ["FETCH", "IMAGES"] as const;
 

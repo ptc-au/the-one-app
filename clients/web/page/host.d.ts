@@ -195,7 +195,7 @@ export interface Commands {
   request(args: { view: string; method: string; params: Record<string, unknown> }): unknown
   refresh(args: { view: string }): void
   close(args: { view: string }): void
-  client(): { device: string; network?: string; build?: string; target?: string; server?: string; push?: Push; settings?: boolean; computerUse?: unknown; web?: boolean; os?: string }
+  client(): { device: string; network?: string; build?: string; target?: string; server?: string; push?: Push; settings?: boolean; web?: boolean; os?: string }
   upload(file: ArrayBuffer, options: { headers: { app: string } }): { upload: string }
   /** A large file this client keeps, by the address a tool's answer gave an app for it (`/.file/<name>/<type>`): its kind, and the file in base64. */
   file(args: { address: string }): { kind: string; body: string }
@@ -302,7 +302,7 @@ declare global {
   var androidBack: { postMessage(message: string): void } | undefined
   /** Where Android's app plays a haptic, by its name (`MainActivity`). */
   var androidHaptic: { postMessage(message: string): void } | undefined
-  /** Where Android's app opens its own Settings page, `accessibility` or `app` (`MainActivity`). */
+  /** Where Android's app opens its own Settings page, `app` (`MainActivity`). */
   var androidSettings: { postMessage(message: string): void } | undefined
   /** Where Android's app hears where the rail's line is, `left,top,right,bottom` in the page's pixels, or "" while
    * it's not there, which its back gesture leaves to it (`MainActivity`). */

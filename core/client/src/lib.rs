@@ -109,7 +109,7 @@ fn device_info(command: Option<&str>) -> Value {
 }
 
 /// What an app's native code does on the device itself, when a server acting for the device's person asks: a call of
-/// one of the app's tools that act on the device, as Computer Use's on a phone's own screen. A server asks it as MCP's
+/// one of the app's tools that act on the device, as Computer Use's on a computer's own screen. A server asks it as MCP's
 /// `tools/call`, the tool named as the network names its tools (`computer-use_screenshot`), and it's answered as a
 /// tool's call is. Only a client that's watching is asked, as the app is while it runs.
 pub trait DeviceTools: Send + Sync {

@@ -1,6 +1,6 @@
 // Computer Use: the screens your agents can use, and one of them as it is now, with who last used it and for what.
-import { createEffect, createMemo, createProjection, refresh, Show } from "solid-js"
-import { Button, call, changed, client, Empty, Errored, List, LiveScreen, Loading, navigate, Problem, Row, Screen, Section, since, Spinner, Split, styles, Text, tokens, visible } from "ui"
+import { createProjection, refresh, Show } from "solid-js"
+import { call, changed, Empty, Errored, List, LiveScreen, Loading, navigate, Row, Screen, Section, since, Spinner, Split } from "ui"
 import { screens as listScreens } from "../server/index.ts"
 
 /** A screen agents can use, as `computer-use_screens` answers it. */
@@ -12,11 +12,6 @@ interface AgentScreen {
   height: number
   used?: { doing?: string; by?: string; at: number }
 }
-
-const look = styles({
-  // A link in a sentence's words, in the accent, as the gallery's Text/Inline link is.
-  link: { color: tokens.colour.blue, fontWeight: tokens.weight.medium },
-})
 
 const address = (screen: AgentScreen) => `${screen.app}/${screen.name}`
 const name = (who?: string) => who?.split("/").pop()
@@ -56,42 +51,6 @@ function Detail(props: { screen: AgentScreen }) {
   )
 }
 
-/// On a phone whose person hasn't turned Computer Use on, how they do, in Android's own Settings: the One App in
-/// Accessibility, after allowing restricted settings in its App Info on Android 13 and later, for an app that didn't
-/// come from a store. Nothing once it's on, or on a device that has none.
-function ThisPhone() {
-  const phone = createMemo(() => client().then(({ computerUse }) => computerUse))
-  // Its person comes back from Settings to here.
-  createEffect(visible, (now, was) => {
-    if (now && was === false) refresh(phone)
-  })
-  return (
-    <Loading>
-      <Show when={phone() && !phone()!.on}>
-        <Problem
-          warn
-          heading="Your AI can't use this phone yet"
-          text="Turn on the One App in Accessibility settings."
-          action={<Button onPress={() => client({ settings: "accessibility" })}>Open Settings</Button>}
-        />
-        <List>
-          <Row
-            text={
-              <>
-                Restricted setting? Allow it under ⋮ in{" "}
-                <Text role="link" tabIndex={0} onPress={() => client({ settings: "app" })} style={look.link}>
-                  App Info
-                </Text>
-                .
-              </>
-            }
-          />
-        </List>
-      </Show>
-    </Loading>
-  )
-}
-
 const screensAnswer = createProjection(async () => (await listScreens({})) as { screens: AgentScreen[] })
 const screens = () => screensAnswer.screens
 changed(() => refresh(screensAnswer))
@@ -105,14 +64,12 @@ export function Screens(props: { open?: string }) {
       when={screens().length}
       fallback={
         <Screen heading="Computer Use">
-          <ThisPhone />
           <Empty>No screens. Your agents' desktops show here once they make one.</Empty>
         </Screen>
       }
     >
       <Split open={!!opened()} onClose={() => setOpen()} pick="Pick a screen to watch it." detail={<Show when={opened()}><Detail screen={opened()!} /></Show>}>
         <Screen heading="Computer Use">
-          <ThisPhone />
           <List each={screens()} keyed={address}>
             {(screen) => <Row heading={screen().name} text={usage(screen().used)} current={open() === address(screen())} onPress={() => setOpen(address(screen()))} />}
           </List>
