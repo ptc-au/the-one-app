@@ -3,7 +3,7 @@
 // Subcommands:
 //   mcp <address> <tool> [json-args] [--upload <field>=<path>]
 //   publish-release --build <build> --commit <commit> --part <edge|client> [--edge-inputs <sha>] [--ios-inputs <json>] [dir...]
-//   publish-feed --address <address>
+//   publish-feed --address <address> [--name <productName>]
 //   windows-sign <file>...
 //   testflight --app-dir <dir> --iphone-zip <zip> --build <build> [--jsign-out] [--force]
 import { createHash, createPrivateKey, createPublicKey, sign } from "node:crypto";
@@ -340,9 +340,11 @@ async function cmdPublishRelease(args: string[]) {
 // --- Subcommand: publish-feed ---
 async function cmdPublishFeed(args: string[]) {
   const address = flag(args, "--address");
+  // The network's `productName`, which each entry carries so an app that updates in place takes a name its network changed.
+  const productName = flag(args, "--name");
   const deviceKey = process.env.ONE_DEVICE_KEY;
   const buildKey = process.env.BUILD_SIGNING_KEY;
-  if (!address) throw new Error("Usage: release-lib.ts publish-feed --address <https://...>");
+  if (!address) throw new Error("Usage: release-lib.ts publish-feed --address <https://...> [--name <productName>]");
   if (!deviceKey) throw new Error("ONE_DEVICE_KEY is not set");
   if (!buildKey) throw new Error("BUILD_SIGNING_KEY is not set");
 
@@ -388,6 +390,7 @@ async function cmdPublishFeed(args: string[]) {
         sha256: row.sha256,
         signature: signEntry(signName, row.build, row.sha256),
         size: row.size,
+        ...(productName ? { productName } : {}),
       },
       deviceKey,
     );
@@ -416,6 +419,7 @@ async function cmdPublishFeed(args: string[]) {
         signature: one.signature,
         size: one.size,
         ...(one.bundle ? { bundle: one.bundle } : {}),
+        ...(productName ? { productName } : {}),
       },
       deviceKey,
     );

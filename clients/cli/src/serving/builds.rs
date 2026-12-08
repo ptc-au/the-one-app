@@ -210,6 +210,7 @@ async fn entry(client: &Client, key: &str) -> Result<Option<Value>> {
         "sha256": found["sha256"],
         "signature": found["signature"],
         "link": {"url": url},
+        "productName": found["productName"],
     });
     signed(&name(), &build)?;
     Ok(Some(build))

@@ -142,6 +142,15 @@ mod system {
         unsafe { RegGetValueW(HKEY_CURRENT_USER, &HSTRING::from(RUN), &HSTRING::from(super::key()), RRF_RT_REG_SZ, None, None, None) }.is_ok()
     }
 
+    /// Moves the value kept under the name the app had (`was`) to the name it has.
+    pub fn renamed(was: &str) -> anyhow::Result<()> {
+        if unsafe { RegGetValueW(HKEY_CURRENT_USER, &HSTRING::from(RUN), &HSTRING::from(was), RRF_RT_REG_SZ, None, None, None) }.is_err() {
+            return Ok(());
+        }
+        unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, &HSTRING::from(RUN), &HSTRING::from(was)) }.ok()?;
+        change(true)
+    }
+
     pub fn change(on: bool) -> anyhow::Result<()> {
         if on {
             let program = cli::serving::program()?;
@@ -166,6 +175,15 @@ mod system {
         entry().is_ok_and(|entry| entry.exists())
     }
 
+    /// Writes the entry again where it names the app as it was called.
+    pub fn renamed() -> anyhow::Result<()> {
+        let Ok(kept) = std::fs::read_to_string(entry()?) else { return Ok(()) };
+        if kept.lines().any(|line| line == format!("Name={}", super::key())) {
+            return Ok(());
+        }
+        change(true)
+    }
+
     pub fn change(on: bool) -> anyhow::Result<()> {
         let entry = entry()?;
         if on {
@@ -180,3 +198,17 @@ mod system {
 }
 
 use system::{change, is_on};
+
+/// Moves what the system keeps of the app's start at login to the name it has now, where it's kept under its name:
+/// Windows' `Run` value from `was`, and a Linux entry's `Name`. An update leaves what its installer made, so it's moved
+/// as the app starts under a name its network changed.
+#[cfg(any(windows, target_os = "linux"))]
+pub fn renamed(#[cfg(windows)] was: &str) -> anyhow::Result<()> {
+    if !available() {
+        return Ok(());
+    }
+    #[cfg(windows)]
+    return system::renamed(was);
+    #[cfg(target_os = "linux")]
+    system::renamed()
+}

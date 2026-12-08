@@ -1072,13 +1072,19 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.plan.outputs.commit }}
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ matrix.repo }}
+          ssh-key: ${{ secrets.NETWORK_REPO_SSH_KEY }}
+          sparse-checkout: app
+          path: _network
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ env.BUN_VERSION }}
       - env:
           ONE_DEVICE_KEY: ${{ secrets.ONE_DEVICE_KEY }}
           BUILD_SIGNING_KEY: ${{ secrets.BUILD_SIGNING_KEY }}
-        run: bun tooling/release-lib.ts publish-feed --address "${{ matrix.address }}"
+        run: bun tooling/release-lib.ts publish-feed --address "${{ matrix.address }}" --name "$(jq -r '.productName // empty' _network/app/tauri.conf.json)"
 
   verify-all:
     needs:

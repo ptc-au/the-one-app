@@ -44,7 +44,7 @@ static FOCUSED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 static CALLING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 /// A newer build or page is in place, to start again on, or reload, once nothing typed is in the way.
 static DUE: AtomicBool = AtomicBool::new(false);
-/// What's due is a newer build of this program, which it starts again on.
+/// What's due is a newer build of this program, or the name its network gave its app, which it starts again on.
 #[cfg(not(mobile))]
 static PROGRAM: AtomicBool = AtomicBool::new(false);
 /// One build taken at a time.
@@ -149,9 +149,31 @@ pub async fn caught_up() {
             Ok(None) => {}
             Err(error) => eprintln!("couldn't ask the network for its latest build: {error:#}"),
         }
+        #[cfg(any(windows, target_os = "linux"))]
+        named(&views.client).await;
     }
     #[cfg(target_os = "android")]
     apk().await;
+}
+
+/// Asks the network's feed for the name its app has now, which the app takes by starting again (`cli::serving::take_name`):
+/// once while it runs, as a name changes with a release, which starts it again anyway.
+#[cfg(all(not(mobile), any(windows, target_os = "linux")))]
+async fn named(client: &::client::Client) {
+    static ASKED: AtomicBool = AtomicBool::new(false);
+    if ASKED.load(Ordering::Relaxed) {
+        return;
+    }
+    match cli::serving::take_name(client).await {
+        Ok(changed) => {
+            ASKED.store(true, Ordering::Relaxed);
+            if changed && !PROGRAM.swap(true, Ordering::Relaxed) {
+                report("one.client.update.due", json!({"one.name": ::client::app_name()}));
+                due().await
+            }
+        }
+        Err(error) => eprintln!("couldn't ask the network for its app's name: {error:#}"),
+    }
 }
 
 /// Downloads the network's APK of the app into its home, if it's a newer build than this one, which is then due. It's

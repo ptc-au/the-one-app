@@ -83,6 +83,28 @@ async fn take_own(client: &Client) -> Result<Option<String>> {
     Ok(Some(latest))
 }
 
+/// The name a network's own app on Windows or Linux has is in its `network`, beside its program, which its installer
+/// wrote and an update leaves as it is. The network's feed says the name its app has now (`productName`), and this
+/// writes it there when it differs, as the installer would: the app takes it as it starts again (`app_name` in
+/// core/client). → whether it changed.
+#[cfg(any(windows, target_os = "linux"))]
+pub async fn take_name(client: &Client) -> Result<bool> {
+    let program = program()?.canonicalize()?;
+    let file = program.with_file_name("network");
+    let Ok(kept) = fs::read(&file) else { return Ok(false) };
+    let Some(name) = feed(client, &program).await?.and_then(|one| one["productName"].as_str().map(str::to_owned)) else { return Ok(false) };
+    let mut network: Value = serde_json::from_slice(&kept).context("the app's own `network` isn't JSON")?;
+    if network["name"] == name {
+        return Ok(false);
+    }
+    network["name"] = name.into();
+    // Moved into place in one step, as an update's program is.
+    let new = file.with_extension("new");
+    fs::write(&new, serde_json::to_vec(&network)?)?;
+    fs::rename(new, file)?;
+    Ok(true)
+}
+
 /// Path to the executable that updates replace (honors `ONE_PROGRAM`, macOS shim `OneAppProgram`, and strips Linux's ` (deleted)` suffix).
 pub fn program() -> std::io::Result<PathBuf> {
     let explicit = env::var_os("ONE_PROGRAM").map(PathBuf::from);

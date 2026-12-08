@@ -214,7 +214,7 @@ const installersBlob = (env: Env<"DB">) =>
  * was last written (RFC 3339), and `platforms` has an entry for each target (`darwin-aarch64`, `windows-x86_64`,
  * `linux-x86_64`): `url` (relative to `<address>/download/`, or absolute), `signature` (the platform's Ed25519 signature,
  * base64, of `one/<os>-<arch> <version> <sha256>`, checked with the key built into `core/client/src/builds.rs`),
- * `version`, `sha256` and `size`. Each target's `-program` is the platform's program, a gzip, for an app that isn't its
+ * `version`, `sha256`, `size` and `productName`, the name the network's app has now. Each target's `-program` is the platform's program, a gzip, for an app that isn't its
  * network's own (a Mac's with its `bundle`), which `linux-x86_64` is too, for apps that read no `-program`.
  */
 const feedBlob = (env: Env<"DB">) => {
@@ -242,6 +242,7 @@ export const publish_update = mutation({
       signature: { type: "string", description: "The platform's Ed25519 signature of `one/<os>-<arch> <version> <sha256>`, in base64" },
       size: { type: "integer", description: "In bytes" },
       bundle: { type: "object", description: "A Mac program's Info.plist and seal, by path in base64, as its release lists them" },
+      productName: { type: "string", description: "The name the network's app has now, Tauri's `productName`, which an app on Windows or Linux that updates in place takes as its own" },
     },
   },
   returns: { type: "object", required: ["targets"], properties: { targets: { type: "array", items: { type: "string" } } } },

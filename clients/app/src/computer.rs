@@ -323,9 +323,9 @@ impl crate::Shell for Computer {
 /// until it's quit.
 pub fn run() {
     let started = std::time::Instant::now();
-    #[cfg(all(target_os = "macos", not(debug_assertions)))]
+    #[cfg(not(debug_assertions))]
     if let Err(error) = take_its_name() {
-        eprintln!("this app's bundle keeps the name it was installed under: {error:#}");
+        eprintln!("this app keeps the name it was installed under: {error:#}");
     }
     // A Mac gives an app 256 open files, which its connections and the files its windows draw from ran out of while
     // its network went away and came back every few seconds ("Too many open files", Andre's Mac, 2 Dec). So it takes
@@ -935,6 +935,56 @@ fn take_its_name() -> anyhow::Result<()> {
     let mut command = std::process::Command::new(moved);
     command.args(std::env::args_os().skip(1)).env("ONE_MOVED", if login { "login" } else { "" });
     anyhow::bail!("{}", std::os::unix::process::CommandExt::exec(&mut command))
+}
+
+/// What Windows' installer made of an app, its Start menu entry and its folder of apps' shortcuts, its entry in Settings
+/// > Apps and its start at login, is under the name it was installed by, which an update leaves, as it leaves the
+/// `network` that says the app's name (`take_name` in clients/cli). As the app starts under another name, they move to
+/// it, as running the installer does (`installer.nsi`). Its install folder keeps its name: moving it is not how Windows
+/// renames an app, and the PATH and the program's other places name it.
+#[cfg(all(windows, not(debug_assertions)))]
+fn take_its_name() -> anyhow::Result<()> {
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegGetValueW, RegSetKeyValueW};
+    use windows::core::HSTRING;
+    let name = ::client::app_name();
+    let uninstall = HSTRING::from(format!(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{}", ::client::identifier()));
+    let display = HSTRING::from("DisplayName");
+    let mut size = 0u32;
+    if unsafe { RegGetValueW(HKEY_CURRENT_USER, &uninstall, &display, RRF_RT_REG_SZ, None, None, Some(&mut size)) }.is_err() {
+        return Ok(());
+    }
+    let mut text = vec![0u16; size as usize / 2];
+    unsafe { RegGetValueW(HKEY_CURRENT_USER, &uninstall, &display, RRF_RT_REG_SZ, None, Some(text.as_mut_ptr().cast()), Some(&mut size)) }.ok()?;
+    let was = String::from_utf16_lossy(&text).trim_end_matches('\0').to_owned();
+    if was == name {
+        return Ok(());
+    }
+    let programs = dirs::data_dir().ok_or_else(|| anyhow::anyhow!("this user has no data folder"))?.join("Microsoft/Windows/Start Menu/Programs");
+    // A name is a file's name there, with none of what Windows keeps out of one.
+    let file = |name: &str| -> String { name.chars().filter(|c| !r#"<>:"/\|?*"#.contains(*c) && !c.is_control()).collect() };
+    let (was_file, file) = (file(&was), file(name));
+    let (entry, shortcuts) = (programs.join(format!("{was_file}.lnk")), programs.join(&was_file));
+    if entry.exists() {
+        std::fs::rename(entry, programs.join(format!("{file}.lnk")))?;
+    }
+    // Its shortcuts are made again under the new folder (`shortcuts`), which a new one has none of yet.
+    if shortcuts.exists() {
+        std::fs::remove_dir_all(shortcuts)?;
+    }
+    crate::login::renamed(&was)?;
+    for field in ["DisplayName", "Publisher"] {
+        let value: Vec<u16> = name.encode_utf16().chain([0]).collect();
+        unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, &uninstall, &HSTRING::from(field), REG_SZ.0, Some(value.as_ptr().cast()), (value.len() * 2) as u32) }.ok()?;
+    }
+    Ok(())
+}
+
+/// What a Linux install made of an app under its name is its start at login's desktop entry, which an update leaves, as
+/// it leaves the `network` that says the app's name (`take_name` in clients/cli): the others are made again as the app
+/// starts (`links`, `shortcuts`).
+#[cfg(all(target_os = "linux", not(debug_assertions)))]
+fn take_its_name() -> anyhow::Result<()> {
+    crate::login::renamed()
 }
 
 /// Puts this app's command on the PATH, as Windows' installer does (`installer.nsi`): `~/.local/bin/<command>`, a link to

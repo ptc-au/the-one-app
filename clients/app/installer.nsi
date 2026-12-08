@@ -129,10 +129,17 @@ SectionEnd
 ; their network's, as an app's is when it's uninstalled.
 Section Uninstall
   nsExec::Exec `taskkill /f /t /im ${COMMAND}.exe`
-  Delete "$SMPROGRAMS\${NAME}.lnk"
+  ; Its entries are under the name Settings > Apps lists it by, which the app moves them to if its network renames it
+  ; (`take_its_name` in clients/app/src/computer.rs), so it's not necessarily the name this was built for.
+  ReadRegStr $0 HKCU "${UNINSTALL}" DisplayName
+  ${If} $0 == ""
+    StrCpy $0 "${NAME}"
+  ${EndIf}
+  Delete "$SMPROGRAMS\$0.lnk"
   ; The shortcuts to the network's apps and the `one:` links the app keeps (`clients/app/src/shortcuts.rs`,
   ; `computer.rs`).
-  RMDir /r "$SMPROGRAMS\${NAME}"
+  RMDir /r "$SMPROGRAMS\$0"
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "$0"
   RMDir /r "$LOCALAPPDATA\${IDENTIFIER}\shortcuts"
   DeleteRegKey HKCU "Software\Classes\one"
   nsExec::Exec `powershell -NoProfile -NonInteractive -Command "$$d = '$INSTDIR'; $$p = [Environment]::GetEnvironmentVariable('Path', 'User'); [Environment]::SetEnvironmentVariable('Path', (($$p -split ';') | ? { $$_ -and $$_ -ne $$d }) -join ';', 'User')"`
