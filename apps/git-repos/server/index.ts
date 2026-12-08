@@ -593,12 +593,35 @@ export const log = query({
   },
 });
 
+/** One file a commit changed, as `commit` lists it: where it is, whether it's there at either end, and the blob either
+ * side of it. */
+const blobArg = { type: ["string", "null"], description: "The blob's SHA, or null where the file isn't there" } as const;
+const changedFileArg = {
+  type: "object",
+  required: ["path", "before", "after"],
+  properties: {
+    path: { type: "string" },
+    before: blobArg,
+    after: blobArg,
+  },
+} as const;
+const changedFileSchema = {
+  type: "object",
+  required: ["path", "status", "before", "after"],
+  properties: {
+    path: { type: "string" },
+    status: str("added, removed or changed"),
+    before: blobArg,
+    after: blobArg,
+  },
+} as const;
+
 export const commit = query({
-  description: "One commit: its message, author, time, parents, and what it changed, as a diff",
+  description: "One commit: its message, author, time, parents, and the files it changed. `patches` has their diffs, a few at a time",
   args: { type: "object", required: ["repo", "sha"], properties: { repo: repoArg, sha: str("The commit's sha, or its start") } },
   returns: {
     type: "object",
-    required: ["sha", "parents", "author", "email", "at", "message", "diff"],
+    required: ["sha", "parents", "author", "email", "at", "message", "files"],
     properties: {
       sha: { type: "string" },
       parents: { type: "array", items: { type: "string" } },
@@ -606,13 +629,13 @@ export const commit = query({
       email: { type: "string" },
       at: ms("When"),
       message: { type: "string" },
-      diff: str("What it changed, cut short where it's long"),
+      files: { type: "array", description: "What it changed, in path order", items: changedFileSchema },
     },
   },
   async handler(args, env: Run) {
     const { refs, repo } = await read(env, await named(env, args.repo));
     const { commit } = await Artifacts.resolveCommit(repo, refs, args.sha);
-    const diff = await Artifacts.formatCommitDiff(repo, commit);
+    const files = await Artifacts.commitFiles(repo, commit);
     return {
       sha: commit.hash,
       parents: [...commit.parents],
@@ -620,8 +643,54 @@ export const commit = query({
       email: commit.author.email,
       at: commit.committedAt * 1000,
       message: commit.message.trim(),
-      diff,
+      files: files.map((file) => ({
+        path: file.path,
+        status: !file.oldHash ? "added" : !file.newHash ? "removed" : "changed",
+        before: file.oldHash,
+        after: file.newHash,
+      })),
     };
+  },
+});
+
+export const patches = query({
+  description: "The patches of some of a commit's files, as `commit` lists them, and how many lines each added and removed: a few at once, so its page fills in as they come",
+  args: {
+    type: "object",
+    required: ["repo", "files"],
+    properties: { repo: repoArg, files: { type: "array", description: "Files of one commit, as `commit` lists them", items: changedFileArg } },
+  },
+  returns: {
+    type: "object",
+    required: ["patches"],
+    properties: {
+      patches: {
+        type: "array",
+        items: {
+          type: "object",
+          required: ["path", "patch", "ins", "del"],
+          properties: {
+            path: { type: "string" },
+            patch: { type: "string" },
+            ins: { type: "integer", description: "How many lines it added" },
+            del: { type: "integer", description: "How many lines it removed" },
+            binary: { type: "boolean", description: "True where it isn't text, or is too large to read" },
+          },
+        },
+      },
+    },
+  },
+  async handler(args, env: Run) {
+    // The blobs are all a patch needs, so this skips the refs a page's other tools read.
+    const { state } = await Artifacts.requireState(await reach(env, await named(env, args.repo)));
+    const repo = env.GIT.get(state.artifact);
+    const read = await Promise.all(
+      args.files.map(async (file) => {
+        const patch = await Artifacts.patchOf(repo, { path: file.path, oldHash: file.before, newHash: file.after, oldMode: null, newMode: null });
+        return { path: file.path, ...patch };
+      }),
+    );
+    return { patches: read };
   },
 });
 

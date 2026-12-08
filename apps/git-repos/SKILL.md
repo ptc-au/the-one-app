@@ -26,8 +26,8 @@ a short-lived Bearer token directly.
 - `create --name notes` makes an empty repo, yours, or a group's with `ONE_SUBJECT=groups/<name>`. Then push to it from a
   repo you have: `git remote add origin one::users/alice/made/git-repos/notes` and `git push -u origin main`.
 - `list` lists every repo you may read, with who can see it (`private`, `everyone` or a `group`), its description (its
-  README's first line). `branches`, `tree`, `file`, `log` and `commit` read one without cloning it:
-  a folder or a file at a ref, the history, one commit's diff.
+  README's first line). `branches`, `tree`, `file`, `log`, `commit` and `patches` read one without cloning it:
+  a folder or a file at a ref, the history, one commit and the files it changed, and their diffs.
 - Who reads and who pushes is sharing, as for anything: `permissions share --artifact <repo> --relation viewer` (reads
   and clones, and opens pull requests) or `editor` (pushes, and merges pull requests). A group's members push to its
   repos. Share only when asked.

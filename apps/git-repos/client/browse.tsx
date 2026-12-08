@@ -2,12 +2,15 @@
 // with the newest commit and its README, its history, and its pull requests, which whoever pushes merges or
 // closes. A file opens in the repo's place, with Back, and a commit is pushed over it. Each route (`routes/index.tsx` the list, `routes/[owner]/[name].tsx`
 // a repo, as GitHub's address has it) draws this shell with its repo open or none.
-import { createMemo, createProjection, createSignal, For, refresh, Show } from "solid-js"
+import { createEffect, createMemo, createProjection, createSignal, For, refresh, Show } from "solid-js"
 import { marked, type Token, type Tokens } from "marked"
 import { Avatar, Badge, Button, call, changed, confirm, Empty, Errored, Field, go, Icon, Input, List, Loading, Menu, navigate, Path, plural, Pressable, Row, Screen, ScrollView, Search, Section, Select, share, Sheet, Shelf, since, size, Spinner, Split, styles, Svg, Tabs, Text, toast, tokens, View, viewport, VirtualizedList } from "ui"
-import { branches, close as closePullRequest, commit as fetchCommit, create, file as fetchFile, list, log as fetchLog, merge as mergePullRequest, pullRequests as fetchPullRequests, remove as removeRepo, treeOf } from "../server/index.ts"
+import { branches, close as closePullRequest, commit as fetchCommit, create, file as fetchFile, list, log as fetchLog, merge as mergePullRequest, patches as fetchPatches, pullRequests as fetchPullRequests, remove as removeRepo, treeOf } from "../server/index.ts"
 
 type Commit = Awaited<ReturnType<typeof fetchLog>>["commits"][number]
+/** A file of a commit, as `commit` lists it, and its patch and counts, as `patches` answers them. */
+type Changed = Awaited<ReturnType<typeof fetchCommit>>["files"][number]
+type Patch = Awaited<ReturnType<typeof fetchPatches>>["patches"][number]
 /** A pull request, as `pull_requests` answers it (its query's answer is typed `never`: the server casts its sorted list). */
 interface PullRequest {
   readonly name: string
@@ -133,6 +136,8 @@ const look = styles({
   number: { width: tokens.grid[8], flexShrink: 0, textAlign: "end" },
   lineText: { flexShrink: 0, color: tokens.colour.label, fontFamily: tokens.font.mono, whiteSpace: "nowrap" },
   message: { padding: tokens.grid[4] },
+  path: { fontFamily: tokens.font.mono },
+  waiting: { alignItems: "center", justifyContent: "center", paddingBlock: tokens.grid[6] },
   owned: { flexDirection: "row", alignItems: "center", gap: tokens.grid[2] },
   // A repo's row: its owner's mark, its name with who can see it, and what it is and when it was pushed to.
   owner: { fontWeight: tokens.weight.regular, color: tokens.colour.secondaryLabel },
@@ -345,18 +350,24 @@ function GitRepos() {
 /// A repo, as GitHub's page has it: what it is and how to clone it, then its code, history and pull_requests.
 type About = Awaited<ReturnType<typeof branches>>
 
-/// A repo, with a commit pushed over it while one is open, as a phone pushes any detail and swipes it back.
+/// A repo, with a commit pushed over it while one is open, as a phone pushes any detail and swipes it back, and a file
+/// pushed over the folder it's in inside that.
 function Repo(props: { repo: string }) {
+  const about = createProjection(() => branches({ repo: props.repo }))
+  const branch = () => ref() ?? about.head
+  // Back from a file is the folder it's in.
+  const folder = () => (at().file ?? "").split("/").slice(0, -1).join("/")
   return (
     <Split open={!!at().commit} onClose={() => to({ tab: "history" }, true)} detail={<Show when={at().commit}>{(commit) => <CommitScreen repo={props.repo} commit={commit()} />}</Show>}>
-      <RepoScreen repo={props.repo} />
+      <Split open={!!at().file} onClose={() => to({ tab: "code", path: folder() }, true)} detail={<Show when={at().file}>{(file) => <File repo={props.repo} about={about} branch={branch()} path={file()} />}</Show>}>
+        <RepoScreen repo={props.repo} about={about} branch={branch} />
+      </Split>
     </Split>
   )
 }
 
-function RepoScreen(props: { repo: string }) {
-  const about = createProjection(() => branches({ repo: props.repo }))
-  const branch = () => ref() ?? about.head
+function RepoScreen(props: { repo: string; about: About; branch: () => string }) {
+  const about = props.about
   const clone = async () => (await share(`git clone ${about.clone}`)) === "copied" && toast("Copied the clone command.")
   const remove = async () => {
     if (!(await confirm({ heading: `Remove ${short(props.repo)}?`, text: "Nobody can read, clone or push to it until you restore it.", action: "Remove", destructive: true }))) return
@@ -398,12 +409,12 @@ function RepoScreen(props: { repo: string }) {
         </Tabs.List>
         <Tabs.Content value="code">
           <Loading fallback={<Spinner delay />}>
-            <Code repo={props.repo} about={about} branch={branch()} />
+            <Code repo={props.repo} about={about} branch={props.branch()} />
           </Loading>
         </Tabs.Content>
         <Tabs.Content value="history">
           <Loading fallback={<Spinner delay />}>
-            <History repo={props.repo} branch={branch()} />
+            <History repo={props.repo} branch={props.branch()} />
           </Loading>
         </Tabs.Content>
         <Tabs.Content value="pull_requests">
@@ -479,58 +490,54 @@ interface Tree {
 }
 
 function Code(props: { repo: string; about: About; branch: string }) {
-  const tree = createProjection((): Promise<{ tree: Tree | null }> => (at().file ? Promise.resolve({ tree: null }) : (treeOf({ repo: props.repo, ref: props.branch, path: at().path }) as Promise<Tree>).then((tree) => ({ tree }))))
+  const tree = createProjection((): Promise<Tree> => treeOf({ repo: props.repo, ref: props.branch, path: at().path }) as Promise<Tree>)
   return (
-    <Show when={!at().file} fallback={<File repo={props.repo} about={props.about} branch={props.branch} path={at().file!} />}>
-      <Show when={!tree.tree!.empty} fallback={<Empty>Nothing's been pushed yet. Clone it, commit and push.</Empty>}>
-        <View style={look.page}>
-          <View style={look.bar}>
-            <Branch about={props.about} branch={props.branch} />
-            <Show when={at().path}>
-              <Crumbs repo={props.repo} path={at().path!} folder />
-            </Show>
-          </View>
-          <View style={look.card}>
-            <Show when={tree.tree!.commit}>
-              {(commit) => (
-                <Pressable role="button" onPress={() => see(commit())} style={[look.head, look.commitHead]}>
-                  <Text style={[look.strong, look.oneLine]}>{commit().author}</Text>
-                  <Text style={[look.footnote, look.oneLine, look.shrinks]}>{commit().subject}</Text>
-                  <Text style={[look.footnote, look.oneLine]}>
-                    {commit().sha.slice(0, 7)} · {since(commit().at)}
-                  </Text>
-                </Pressable>
-              )}
-            </Show>
-            <VirtualizedList
-              role="list"
-              data={tree.tree!.entries}
-              estimatedItemSize={ENTRY}
-              renderItem={(row) => (
-                <View role="listitem" style={[row.index > 0 && look.between]}>
-                  <Pressable
-                    role="button"
-                    onPress={() => to(row.item.type === "tree" ? { tab: "code", path: [at().path, row.item.name].filter(Boolean).join("/") } : { tab: "code", path: at().path, file: [at().path, row.item.name].filter(Boolean).join("/") })}
-                    style={look.entry}
-                  >
-                    <View style={look.quiet}>
-                      {row.item.type === "tree" ? <Folder /> : <Icon name="file" />}
-                    </View>
-                    <Text style={[look.shrinks, look.oneLine]}>{row.item.name}</Text>
-                    <Text style={look.footnote}>{row.item.size != null ? size(row.item.size) : ""}</Text>
-                  </Pressable>
-                </View>
-              )}
-            />
-          </View>
-          <Show when={!at().path}>
-            <Text style={look.footnote}>
-              {plural(tree.tree!.commits, "commit")} on {props.branch}
-            </Text>
+    <Show when={!tree.empty} fallback={<Empty>Nothing's been pushed yet. Clone it, commit and push.</Empty>}>
+      <View style={look.page}>
+        <View style={look.bar}>
+          <Branch about={props.about} branch={props.branch} />
+          <Show when={at().path}>
+            <Crumbs repo={props.repo} path={at().path!} folder />
           </Show>
-          <Show when={tree.tree!.readme}>{(readme) => <Readme readme={readme()} />}</Show>
         </View>
-      </Show>
+        <View style={look.card}>
+          <Show when={tree.commit}>
+            {(commit) => (
+              <Pressable role="button" onPress={() => see(commit())} style={[look.head, look.commitHead]}>
+                <Text style={[look.strong, look.oneLine]}>{commit().author}</Text>
+                <Text style={[look.footnote, look.oneLine, look.shrinks]}>{commit().subject}</Text>
+                <Text style={[look.footnote, look.oneLine]}>
+                  {commit().sha.slice(0, 7)} · {since(commit().at)}
+                </Text>
+              </Pressable>
+            )}
+          </Show>
+          <VirtualizedList
+            role="list"
+            data={tree.entries}
+            estimatedItemSize={ENTRY}
+            renderItem={(row) => (
+              <View role="listitem" style={[row.index > 0 && look.between]}>
+                <Pressable
+                  role="button"
+                  onPress={() => to(row.item.type === "tree" ? { tab: "code", path: [at().path, row.item.name].filter(Boolean).join("/") } : { tab: "code", path: at().path, file: [at().path, row.item.name].filter(Boolean).join("/") })}
+                  style={look.entry}
+                >
+                  <View style={look.quiet}>{row.item.type === "tree" ? <Folder /> : <Icon name="file" />}</View>
+                  <Text style={[look.shrinks, look.oneLine]}>{row.item.name}</Text>
+                  <Text style={look.footnote}>{row.item.size != null ? size(row.item.size) : ""}</Text>
+                </Pressable>
+              </View>
+            )}
+          />
+        </View>
+        <Show when={!at().path}>
+          <Text style={look.footnote}>
+            {plural(tree.commits, "commit")} on {props.branch}
+          </Text>
+        </Show>
+        <Show when={tree.readme}>{(readme) => <Readme readme={readme()} />}</Show>
+      </View>
     </Show>
   )
 }
@@ -676,31 +683,28 @@ function Span(props: { token: Token }) {
   }
 }
 
-/// A file, its lines numbered.
+/// A file, pushed over the folder it's in, its lines numbered.
 function File(props: { repo: string; about: About; branch: string; path: string }) {
   const file = createProjection(() => fetchFile({ repo: props.repo, ref: props.branch, path: props.path }))
   const lines = () => file.text!.replace(/\n$/, "").split("\n")
-  // Back goes to the folder it's in.
-  const folder = () => props.path.split("/").slice(0, -1).join("/")
   return (
-    <View style={look.page}>
-      <View style={look.bar}>
-        <Button variant="ghost" onPress={() => to({ tab: "code", path: folder() }, true)}>
-          <Icon name="caret-left" along /> {folder().split("/").pop() || short(props.repo)}
-        </Button>
-        <Branch about={props.about} branch={props.branch} />
-        <Crumbs repo={props.repo} path={props.path} />
+    <Screen heading={props.path.split("/").pop()!} back>
+      <View style={look.page}>
+        <View style={look.bar}>
+          <Branch about={props.about} branch={props.branch} />
+          <Crumbs repo={props.repo} path={props.path} />
+        </View>
+        <View style={look.card}>
+          <Text style={[look.head, look.footnote]}>
+            {file.text != null ? `${plural(lines().length, "line")} · ` : ""}
+            {size(file.size)}
+          </Text>
+          <Show when={file.text != null} fallback={<Empty>{file.binary ? "It isn't text. Clone the repo to open it." : "It's too large to show. Clone the repo to open it."}</Empty>}>
+            <Lines lines={lines().map((text, index) => ({ text, number: index + 1 }))} />
+          </Show>
+        </View>
       </View>
-      <View style={look.card}>
-        <Text style={[look.head, look.footnote]}>
-          {file.text != null ? `${plural(lines().length, "line")} · ` : ""}
-          {size(file.size)}
-        </Text>
-        <Show when={file.text != null} fallback={<Empty>{file.binary ? "It isn't text. Clone the repo to open it." : "It's too large to show. Clone the repo to open it."}</Empty>}>
-          <Lines lines={lines().map((text, index) => ({ text, number: index + 1 }))} />
-        </Show>
-      </View>
-    </View>
+    </Screen>
   )
 }
 
@@ -780,15 +784,15 @@ function CommitScreen(props: { repo: string; commit: Commit }) {
   )
 }
 
-/// What a commit says beyond its first line, and what it changed.
+/// How many files' patches a commit's page asks for at once: enough that the first lines come at once, few enough that
+/// each answer is quick.
+const PATCHES = 8
+
+/// What a commit says beyond its first line, and what it changed: the files it changed at once, and their diffs a few
+/// files at a time as they come, each line coloured as added or removed.
 function Changes(props: { repo: string; sha: string }) {
   const commit = createProjection(() => fetchCommit({ repo: props.repo, sha: props.sha }))
-  const line = (text: string) => {
-    if (/^(\+\+\+|---|diff |index )/.test(text) || text.startsWith("@@")) return { text, muted: true }
-    return { text, added: text[0] === "+", removed: text[0] === "-" }
-  }
   const more = () => commit.message.split("\n").slice(1).join("\n").trim()
-  const lines = createMemo(() => commit.diff.replace(/^---\n/, "").split("\n").map(line))
   return (
     <>
       <Show when={more()}>
@@ -798,12 +802,63 @@ function Changes(props: { repo: string; sha: string }) {
           </View>
         )}
       </Show>
+      <Show when={commit.files}>{(files) => <Touched repo={props.repo} files={files()} />}</Show>
+    </>
+  )
+}
+
+/// The files a commit changed, as `commit` lists them, each with what its patch added and removed once it has come, and
+/// their patches under it: asked for a few files at a time, in the commit's order, so the page fills in as they arrive.
+function Touched(props: { repo: string; files: readonly Changed[] }) {
+  const [patches, setPatches] = createSignal<readonly Patch[]>([])
+  createEffect(
+    () => props.files,
+    (files) => {
+      let live = true
+      setPatches([])
+      void (async () => {
+        for (let from = 0; from < files.length; from += PATCHES) {
+          try {
+            const { patches: page } = await fetchPatches({ repo: props.repo, files: files.slice(from, from + PATCHES) })
+            if (!live) return
+            setPatches((now) => [...now, ...page])
+          } catch (error) {
+            if (live) toast(error as Error)
+            return
+          }
+        }
+      })()
+      return () => (live = false)
+    },
+  )
+  const line = (text: string) => {
+    if (/^(\+\+\+|---|diff |index )/.test(text) || text.startsWith("@@")) return { text, muted: true }
+    return { text, added: text[0] === "+", removed: text[0] === "-" }
+  }
+  const lines = createMemo(() => patches().flatMap((one) => one.patch.replace(/\n$/, "").split("\n").map(line)))
+  /// Each file's patch, by its path, once it has come.
+  const counted = createMemo(() => new Map(patches().map((one) => [one.path, one])))
+  return (
+    <>
       <View style={look.card}>
-        <Lines lines={lines()} />
+        <Text role="heading" aria-level={2} style={[look.head, look.footnote, look.strong]}>
+          {plural(props.files.length, "file")} changed
+        </Text>
+        <List each={props.files} keyed={(file) => file.path}>
+          {(file) => <Row heading={<Text style={[look.oneLine, look.path]}>{file().path}</Text>} text={file().status === "changed" ? undefined : file().status} meta={counts(counted().get(file().path))} />}
+        </List>
+      </View>
+      <View style={look.card}>
+        <Show when={patches().length} fallback={<View style={look.waiting}><Spinner delay /></View>}>
+          <Lines lines={lines()} />
+        </Show>
       </View>
     </>
   )
 }
+
+/// What a file's patch added and removed, as GitHub says it under a file's name: nothing until its patch has come.
+const counts = (patch?: Patch) => (patch === undefined ? undefined : patch.binary ? "Binary" : `+${patch.ins} −${patch.del}`)
 
 function PullRequests(props: { repo: string; pushes: boolean }) {
   const pullRequests = createProjection(() => fetchPullRequests({ repo: props.repo }) as Promise<{ pull_requests: PullRequest[] }>)

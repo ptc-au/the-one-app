@@ -175,11 +175,41 @@
       },
       "git-repos_commit": {
         "sha": "a1b2c3d4e5f6",
-        "subject": "Add packing list",
+        "parents": ["f6e5d4c3b2a1"],
+        "email": "sam@example.com",
         "author": "Sam",
         "at": 1767218400000,
         "message": "Add packing list\n\nFor the June trip.",
-        "diff": "diff --git a/todo.txt b/todo.txt\nindex 111..222 100644\n--- a/todo.txt\n+++ b/todo.txt\n@@ -1,2 +1,3 @@\n tent\n-stove\n+gas stove\n+torch\n"
+        "files": [
+          {
+            "path": "todo.txt",
+            "status": "changed",
+            "before": "1111111111111111111111111111111111111111",
+            "after": "2222222222222222222222222222222222222222"
+          },
+          {
+            "path": "trips/june.md",
+            "status": "added",
+            "before": null,
+            "after": "3333333333333333333333333333333333333333"
+          }
+        ]
+      },
+      "git-repos_patches": {
+        "patches": [
+          {
+            "path": "todo.txt",
+            "patch": "diff --git a/todo.txt b/todo.txt\nindex 111..222 100644\n--- a/todo.txt\n+++ b/todo.txt\n@@ -1,2 +1,3 @@\n tent\n-stove\n+gas stove\n+torch\n",
+            "ins": 2,
+            "del": 1
+          },
+          {
+            "path": "trips/june.md",
+            "patch": "diff --git a/trips/june.md b/trips/june.md\nnew file mode 100644\n--- /dev/null\n+++ b/trips/june.md\n@@ -0,0 +1,3 @@\n+# June\n+\n+Two nights at the lake.\n",
+            "ins": 3,
+            "del": 0
+          }
+        ]
       },
       "git-repos_file": {
         "text": "tent\ngas stove\ntorch\n",
@@ -282,6 +312,20 @@
     ],
     "answers": {
       "git-repos_commit": {
+        "$pending": true
+      }
+    },
+    "wait": 1000
+  },
+  "Commit files first": {
+    "like": "Code",
+    "taps": [
+      "sam/notes",
+      "History",
+      "Add packing list"
+    ],
+    "answers": {
+      "git-repos_patches": {
         "$pending": true
       }
     },

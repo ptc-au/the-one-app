@@ -352,7 +352,8 @@ export async function describeReadme(repo: GitRepo, headSha: string): Promise<st
 
 // ---- Commit Diff (pure JS over Merkle trees + jsdiff) ----
 
-interface FileDiff {
+/** One file a commit changed: where it is, and the blob either side of it, null where it wasn't there. */
+export interface FileDiff {
   path: string;
   oldHash: string | null;
   newHash: string | null;
@@ -401,11 +402,16 @@ function decodeText(bytes: Uint8Array): string | null {
   }
 }
 
-/** How many files of a commit are read at once. */
-const AT_ONCE = 16;
+/** What a commit changed from its first parent, in path order: each file with the blob on either side of it. Trees are
+ * read a folder at a time, so this is the cheap half of a commit's page. */
+export async function commitFiles(repo: GitRepo, commit: GitCommitMetadata): Promise<FileDiff[]> {
+  const parentTree = commit.parents[0] ? ((await repo.readCommit(commit.parents[0]))?.treeHash ?? null) : null;
+  return diffTrees(repo, parentTree, commit.treeHash, "", new Map());
+}
 
-/** One changed file's line of the stat, its patch, and how many lines it added and removed. */
-async function fileDiff(repo: GitRepo, ch: FileDiff): Promise<{ stat: string; patch: string; ins: number; del: number }> {
+/** One file's patch, as `git diff` writes it, and how many lines it added and removed. A file too large to read, or
+ * that isn't text, says it's binary. A patch longer than SHOWN is cut short. */
+export async function patchOf(repo: GitRepo, ch: FileDiff): Promise<{ patch: string; ins: number; del: number; binary: boolean }> {
   const [oldBlob, newBlob] = await Promise.all([ch.oldHash ? repo.readBlob(ch.oldHash) : null, ch.newHash ? repo.readBlob(ch.newHash) : null]);
   const tooBig = (oldBlob?.size ?? 0) > SHOWN || (newBlob?.size ?? 0) > SHOWN;
   const [oldBytes, newBytes] = await Promise.all([!tooBig && oldBlob ? oldBlob.bytes() : null, !tooBig && newBlob ? newBlob.bytes() : null]);
@@ -413,7 +419,7 @@ async function fileDiff(repo: GitRepo, ch: FileDiff): Promise<{ stat: string; pa
   const newText = newBytes ? decodeText(newBytes) : ch.newHash ? null : "";
   if (tooBig || oldText === null || newText === null) {
     const patch = `diff --git a/${ch.path} b/${ch.path}\nBinary files ${ch.oldHash ? `a/${ch.path}` : "/dev/null"} and ${ch.newHash ? `b/${ch.path}` : "/dev/null"} differ\n`;
-    return { stat: ` ${ch.path} | Bin ${oldBlob?.size ?? 0} -> ${newBlob?.size ?? 0} bytes`, patch, ins: 0, del: 0 };
+    return { patch, ins: 0, del: 0, binary: true };
   }
   const body = createTwoFilesPatch(ch.oldHash ? `a/${ch.path}` : "/dev/null", ch.newHash ? `b/${ch.path}` : "/dev/null", oldText, newText, "", "", { context: 3 }).replace(/^===+\n/, "");
   let ins = 0;
@@ -422,39 +428,9 @@ async function fileDiff(repo: GitRepo, ch: FileDiff): Promise<{ stat: string; pa
     if (line.startsWith("+") && !line.startsWith("+++ ")) ins++;
     else if (line.startsWith("-") && !line.startsWith("--- ")) del++;
   }
-  const total = ins + del;
-  const bar = total > 0 ? `${"+".repeat(Math.min(ins, 40))}${"-".repeat(Math.min(del, 40))}` : "";
-  return { stat: ` ${ch.path} | ${total} ${bar}`.trimEnd(), patch: `diff --git a/${ch.path} b/${ch.path}\n${body}`, ins, del };
+  const patch = `diff --git a/${ch.path} b/${ch.path}\n${body}`;
+  return { patch: patch.length > SHOWN ? `${patch.slice(0, SHOWN)}\n…` : patch, ins, del, binary: false };
 }
-
-/** Builds a `git show --stat --patch`-style diff between a commit and its first parent. */
-export async function formatCommitDiff(repo: GitRepo, commit: GitCommitMetadata): Promise<string> {
-  const parentTree = commit.parents[0] ? ((await repo.readCommit(commit.parents[0]))?.treeHash ?? null) : null;
-  const changes = await diffTrees(repo, parentTree, commit.treeHash, "", new Map());
-  if (changes.length === 0) return "";
-  const statLines: string[] = [];
-  const patchParts: string[] = [];
-  let totalIns = 0;
-  let totalDel = 0;
-  let bytesUsed = 0;
-  // The files are read a few at once, which is what takes the time (each is a call), and put together in order.
-  for (let from = 0; from < changes.length; from += AT_ONCE) {
-    const done = await Promise.all(changes.slice(from, from + AT_ONCE).map((ch) => fileDiff(repo, ch)));
-    for (const { stat, patch, ins, del } of done) {
-      statLines.push(stat);
-      totalIns += ins;
-      totalDel += del;
-      if (bytesUsed < SHOWN) {
-        patchParts.push(patch);
-        bytesUsed += patch.length;
-      }
-    }
-  }
-  const summary = ` ${changes.length} file${changes.length === 1 ? "" : "s"} changed${totalIns ? `, ${totalIns} insertion${totalIns === 1 ? "" : "s"}(+)` : ""}${totalDel ? `, ${totalDel} deletion${totalDel === 1 ? "" : "s"}(-)` : ""}`;
-  const full = `${statLines.join("\n")}\n${summary}\n\n${patchParts.join("\n")}`;
-  return enc.encode(full).length > SHOWN ? `${full.slice(0, SHOWN)}\n…` : full.trim();
-}
-
 // ---- Ancestry, Merge-Base, 3-Way Merge, and Git v2 Pack Builder ----
 
 /** Returns commits reachable from `tip` and not from `base` (up to `limit`). */
