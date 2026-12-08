@@ -1,0 +1,82 @@
+import { createSignal } from "solid-js"
+import { List, Row, Screen, Split, styles, Text, View, VirtualizedList, type Scenes } from "ui"
+
+// Content far longer than a window, as a person meets it: 40,000 rows of a list, 40,000 lines of code, and a log of
+// thousands of lines in one text, opened as a page is pushed and scrolled. Each stays as quick as a short one, which
+// the worst frame of each (`keeps`) holds, so no app can freeze a phone by drawing something long.
+
+const look = styles({
+  phone: { height: 844 },
+  line: { paddingInline: 8 },
+  code: { whiteSpace: "nowrap" },
+})
+
+const rows = Array.from({ length: 40000 }, (_, at) => ({ id: at, heading: `Row ${at}`, text: `The ${at}th of a long list` }))
+const lines = Array.from({ length: 40000 }, (_, at) => `${at % 3 ? "-" : "+"}export const workspace${at} = query({ description: "The Workspaces a person has", args: object({ id: string() }) })`)
+// A text's words are shaped once, as long as they are, so this one is as long as a log a screen is likely to be given.
+const log = Array.from({ length: 3000 }, (_, at) => `2026-12-08T10:${String(at % 60).padStart(2, "0")}:00Z INFO request ${at} answered in ${at % 97} ms`).join("\n")
+
+/// A page opened over a short list, whose content is `children`.
+const Pushed = (props: { heading: string; children: () => import("solid-js").JSX.Element }) => {
+  const [open, setOpen] = createSignal(false)
+  return (
+    <View style={look.phone}>
+      <Split
+        open={open()}
+        onClose={() => setOpen(false)}
+        detail={
+          <Screen heading={props.heading} back>
+            {props.children()}
+          </Screen>
+        }
+      >
+        <Screen heading="Pages">
+          <List>
+            <Row heading="Open it" onPress={() => setOpen(true)} />
+          </List>
+        </Screen>
+      </Split>
+    </View>
+  )
+}
+
+const phone = { touch: true, layout: "fullscreen" as const, safeArea: [47, 0, 34, 0] as [number, number, number, number] }
+const press = { moves: [{ ms: 90 }] }
+const open = (heading: string) => ({ from: { role: "button" as const, name: "Open it" }, gesture: press, follow: { role: "heading" as const, name: heading }, keeps: "older iPhone" })
+const flung = { from: { x: 195, y: 600 }, gesture: { fling: [0, -300] as [number, number] }, keeps: "older iPhone" }
+
+export default {
+  "Long/40,000 rows in a list": {
+    ...phone,
+    render: () => <Pushed heading="Rows">{() => <List each={rows} keyed={(row) => row.id}>{(row) => <Row heading={row().heading} text={row().text} />}</List>}</Pushed>,
+    motions: { "Open": { ...open("Rows"), keeps: undefined }, "Flung": { before: [{ role: "button", name: "Open it" }, { wait: 1000 }], ...flung } },
+  },
+  "Long/40,000 lines of code": {
+    ...phone,
+    render: () => (
+      <Pushed heading="Code">
+        {() => (
+          <VirtualizedList
+            data={lines}
+            estimatedItemSize={18}
+            renderItem={(row) => (
+              <View style={look.line}>
+                <Text style={look.code}>{row.item}</Text>
+              </View>
+            )}
+          />
+        )}
+      </Pushed>
+    ),
+    motions: { "Open": open("Code"), "Flung": { before: [{ role: "button", name: "Open it" }, { wait: 1000 }], ...flung } },
+  },
+  "Long/A log of 3,000 lines in one text": {
+    ...phone,
+    render: () => (
+      <Screen heading="Log">
+        <Text>{log}</Text>
+      </Screen>
+    ),
+    motions: { "Flung": flung },
+  },
+} satisfies Scenes

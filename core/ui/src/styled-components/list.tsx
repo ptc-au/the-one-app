@@ -129,34 +129,60 @@ const look = styles({
 /** How long a row takes to open up or close up, in milliseconds: the settle pace's (tokens.ts). */
 const settle = duration(tokens.motion.settle)
 
-/** A row as the list draws it: what it shows (a row's node, or an item), coming (its height opening up from none),
- * there, or going (closing up), and the height it's held at while it does. */
-type Slot<X> = {
-  value: () => X
-  key: unknown
-  /** Which of the items with its key it is, by their order, where two have the same. */
-  nth: number
-  state: () => State
-  setState: (state: State) => void
-  to: () => number | undefined
-  setTo: (to: number | undefined) => void
-  height?: number
-}
 type State = "coming" | "there" | "going"
 
-// What a slot shows is read from the list's items as they are now, by its key, in the same pass as everything else that
-// reads them, so a change made inside an action (an optimistic one) shows in its row at once. Written into a signal by
-// the effect, it was held until the action ended, as Solid 2 holds what an effect writes there. One taken out shows the
-// item it last had.
-const slot = <X,>(items: () => Map<unknown, X[]>, value: X, key: unknown, nth: number, state: State, to?: number): Slot<X> => {
-  const [now, setState] = createSignal(state)
-  const [held, setTo] = createSignal(to)
-  let last = value
-  const shown = () => {
-    const all = items().get(key)
-    return all && nth < all.length ? (last = all[nth]) : last
+/** A row as the list draws it: what it shows (a row's node, or an item), coming (its height opening up from none),
+ * there, or going (closing up), and the height it's held at while it does.
+ *
+ * What a slot shows is read from the list's items as they are now, by its key, in the same pass as everything else that
+ * reads them, so a change made inside an action (an optimistic one) shows in its row at once. Written into a signal by
+ * the effect, it was held until the action ended, as Solid 2 holds what an effect writes there. One taken out shows the
+ * item it last had.
+ *
+ * A list of thousands makes a slot for each, so a slot is one object, whose signals are made when something reads them:
+ * of them, only the rows that show do. */
+class Slot<X> {
+  height?: number
+  private phase: State
+  private held?: number
+  private phased?: ReturnType<typeof createSignal<State>>
+  private heldSignal?: ReturnType<typeof createSignal<number | undefined>>
+  private last: X
+  constructor(
+    private items: () => Map<unknown, X[]>,
+    value: X,
+    readonly key: unknown,
+    /** Which of the items with its key it is, by their order, where two have the same. */
+    readonly nth: number,
+    state: State,
+    to?: number,
+  ) {
+    this.last = value
+    this.phase = state
+    this.held = to
   }
-  return { value: shown, key, nth, state: now, setState, to: held, setTo }
+  value() {
+    const all = this.items().get(this.key)
+    return all && this.nth < all.length ? (this.last = all[this.nth]) : this.last
+  }
+  /** Whether it's closing up, which doesn't track as `state` does. */
+  going() {
+    return this.phase === "going"
+  }
+  state() {
+    return (this.phased ??= createSignal(this.phase))[0]()
+  }
+  setState(state: State) {
+    this.phase = state
+    this.phased?.[1](state)
+  }
+  to() {
+    return (this.heldSignal ??= createSignal(this.held))[0]()
+  }
+  setTo(to: number | undefined) {
+    this.held = to
+    this.heldSignal?.[1](to)
+  }
 }
 
 /** Each of `keys` with which of that key it is, by their order: 0 for the first, 1 for a second with the same key. */
@@ -179,26 +205,38 @@ function createSlots<X>(values: () => readonly X[], key: (value: X) => unknown) 
     const all = new Map<unknown, X[]>()
     for (const value of values()) {
       const one = key(value)
-      all.set(one, [...(all.get(one) ?? []), value])
+      const same = all.get(one)
+      if (same) same.push(value)
+      else all.set(one, [value])
     }
     return all
   })
   createEffect(
     () => [...values()],
     (next) => {
-      const before = slots().filter((one) => one.state() !== "going")
+      const before = slots().filter((one) => !one.going())
       const keys = next.map(key)
       const nths = counted(keys)
+      // First filled: every row is new and there, as a long list is made in one frame.
+      if (!before.length) {
+        const made = next.map((value, at) => new Slot(items, value, keys[at], nths[at], "there"))
+        if (made.length) setSlots(made)
+        return
+      }
       const was = new Map<unknown, Slot<X>[]>()
-      for (const one of before) was.set(one.key, [...(was.get(one.key) ?? []), one])
+      for (const one of before) {
+        const same = was.get(one.key)
+        if (same) same.push(one)
+        else was.set(one.key, [one])
+      }
       const reused = (at: number) => was.get(keys[at])?.[nths[at]]
       const stays = new Set(keys.map((_, at) => reused(at)).filter((one) => one !== undefined))
       const gone = before.filter((one) => !stays.has(one))
       const come = keys.filter((_, at) => !reused(at))
-      // First filled, or some gone and some come (a row changed, another list's rows): a plain swap.
-      const plain = !before.length || (gone.length > 0 && come.length > 0)
+      // Some gone and some come (a row changed, another list's rows): a plain swap.
+      const plain = gone.length > 0 && come.length > 0
       const still = reducedMotion()
-      const made: Slot<X>[] = next.map((value, at) => reused(at) ?? slot(items, value, keys[at], nths[at], plain ? "there" : "coming", plain || still ? undefined : 0))
+      const made: Slot<X>[] = next.map((value, at) => reused(at) ?? new Slot(items, value, keys[at], nths[at], plain ? "there" : "coming", plain || still ? undefined : 0))
       if (!plain && !still)
         for (const one of gone) {
           const after = before.slice(before.indexOf(one) + 1).find((other) => stays.has(other))
@@ -222,7 +260,7 @@ function createSlots<X>(values: () => readonly X[], key: (value: X) => unknown) 
       requestAnimationFrame(() => requestAnimationFrame(() => one.setTo(height)))
       setTimeout(() => (one.setState("there"), one.setTo(undefined)), settle)
     }
-    if (one.state() !== "going") one.height = height
+    if (!one.going()) one.height = height
   }
   return { slots, laid }
 }
@@ -279,7 +317,7 @@ export function List<T>(props: { listbox?: Listbox; label?: string; each?: reado
   const { slots, laid } = createSlots(values, (value) => (each && props.keyed ? props.keyed(value as T) : value))
   // Home and End reach a long list's real ends, which its rows are placed by their index in.
   if (each && keys) keys.keys.sized(keys.list, () => slots().length)
-  createEffect(() => slots().filter((one) => one.state() !== "going").length, (count) => void (props.listbox && insides.get(props.listbox)!.rows(count)))
+  createEffect(() => (props.listbox ? slots().filter((one) => one.state() !== "going").length : 0), (count) => void (props.listbox && insides.get(props.listbox)!.rows(count)))
   /// A row, held as it opens up or closes up, and as a listbox's option, by where it is in the list. In a long list a
   /// row is reused for another as it goes out of sight (`VirtualizedList`), so what it shows is its slot as that changes
   /// (`one`), and `each`'s rows are given their item as an accessor, as `For`'s are by a key.
