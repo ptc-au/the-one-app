@@ -1,7 +1,7 @@
 // A Chrome profile, as the Vault draws it beside its list (the item type `vault.types` gives): updating it yourself,
 // its browser drawn here, which you click and type on as you would Chrome, then save. `Summary` is its row's line in
 // the Vault's list.
-import { createEffect, createProjection, createSignal, refresh, Show } from "solid-js"
+import { createEffect, createProjection, createSignal, onCleanup, refresh, Show } from "solid-js"
 import { Button, call, changed, confirm, Field, Input, List, LiveScreen, Problem, Row, Screen, Section, Sheet, since, Spinner, Status, Steps, styles, Text, toast, tokens, View } from "ui"
 
 const look = styles({
@@ -97,6 +97,9 @@ function Updating(props: { profile: Profile; subject?: string; finish: Finish; r
   const { busy, finish } = props.finish
   const again = () => call("chrome_update_profile", { profile: p().profile }, subject).catch(toast).finally(props.reload)
   const session = u().session
+  // A window closing tells nobody, so while this is shown it asks again whether the browser is still open.
+  const asking = setInterval(props.reload, 5000)
+  onCleanup(() => clearInterval(asking))
   // One function for as long as it's ready, so the list asked again doesn't connect to it again.
   const screen = (inputs: { action: string }) => call("chrome_screen", { session, ...inputs }, subject)
   return (
