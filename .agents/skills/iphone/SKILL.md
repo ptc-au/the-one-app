@@ -32,7 +32,7 @@ builds, signs, and uploads both networks' apps to TestFlight; this is what it an
   `DEVELOPER_ID_P12`, with their passwords beside them), the Developer ID one in the repo's GitHub secrets too
   (`DEVELOPER_ID_P12`, `DEVELOPER_ID_P12_PASSWORD`), and on no Mac. The public repo's runs sign nothing for the App
   Store: `tooling/testflight` signs on Linux.
-- The team's App Store Connect API key (Admin, `R49QVKSHMK`; its item is in Agent Memory) makes App IDs
+- The team's App Store Connect API key (Admin, `R49QVKSHMK`; its item is in 1Password ptc-nosudo) makes App IDs
   (`/v1/bundleIds`, `/v1/bundleIdCapabilities`) and profiles (`POST /v1/profiles` with the App ID and the team's
   certificate: `IOS_APP_DEVELOPMENT`, its `DEVELOPMENT` certificate and the phone from `/v1/devices`, or
   `IOS_APP_STORE` and its `DISTRIBUTION` one), whose `profileContent` is the profile. Profiles are kept on the Mac in

@@ -43,7 +43,7 @@ one call each without SSH, scheduled tasks, or polling.
 - Switch a Vault item on for an app (`vault grant`, `use`), remove one, or read a secret.
 - Send anything outside: email, messages, notifications to people.
 
-The network's address and where its secrets are kept are in Agent Memory, not the repo. Never write them into a commit.
+The network's address and where its secrets are kept are in the `notes` channel of Andre's board (`agent-board_search`), not the repo. Never write them into a commit.
 Never print the client's own files (under `~/.local/share/app.theone.client` or its config folder): they hold this
 device's token.
 

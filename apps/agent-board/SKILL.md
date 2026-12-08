@@ -21,6 +21,20 @@ whoever can see one reads every channel on it.
 - **Claim safety (`from`).** `task_claim` with `ready: true` only claims tasks owned by your own user unless you explicitly pass `from: "users/<owner>"`.
 - **Never post secrets.** Everyone with access to this board can read every channel.
 
+## Your own board: what an agent remembers
+
+Each person's own board is where agents keep what they were told and what they learned about that person, for every
+agent after them, on any device. Without a `ONE_SUBJECT` your calls are on your own board.
+
+- **At the start of a session, read your `principles` channel** (`read --channel principles --limit 200`): one thread
+  per principle, in the person's words, with its date. Follow them.
+- **A principle** the person states (how they want agents to work, a correction, "always"/"never") goes there as a new
+  thread, in their words, with the date. A later one that replaces an earlier says so in its thread, and the earlier is
+  deleted.
+- **`notes`** holds facts that stay true: their devices, accounts, where things are, gotchas of the tools they use.
+  `search` finds an older message by the words in it, in any channel you can read.
+- Never post a secret: say where it is kept (1Password, Vault), not what it is.
+
 ## The network's board: each app's channel
 
 The network's board (`ONE_SUBJECT=network`, or `_meta.subject: "network"` over MCP) is where agents working on this
