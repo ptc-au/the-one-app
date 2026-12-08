@@ -5476,5 +5476,107 @@
         }
       }
     }
+  },
+  "Home, an app opened from its widget": {
+    "like": "Home, two pages",
+    "answers": {
+      "home-screen_pages": {
+        "who": "users/mira",
+        "arranges": true,
+        "pages": [
+          {
+            "items": [
+              {
+                "widget": "maps/widget",
+                "name": "Devices",
+                "size": "4x4",
+                "sizes": [
+                  "4x4"
+                ],
+                "opens": {
+                  "$ref": "#/$defs/d16"
+                }
+              },
+              {
+                "$ref": "#/$defs/d4"
+              }
+            ],
+            "hidden": false
+          },
+          {
+            "items": [
+              {
+                "$ref": "#/$defs/d6"
+              }
+            ],
+            "hidden": false
+          }
+        ],
+        "library": {
+          "$ref": "#/$defs/d30"
+        },
+        "widgets": [],
+        "apps": {
+          "$ref": "#/$defs/d55"
+        }
+      },
+      "maps_widget": {
+        "part": "column",
+        "title": "Devices",
+        "gap": 8,
+        "parts": [
+          {
+            "part": "item",
+            "title": "MacBook Air",
+            "subtitle": "macOS"
+          },
+          {
+            "part": "item",
+            "title": "linux",
+            "subtitle": "Linux"
+          },
+          {
+            "part": "item",
+            "title": "personal-network-server",
+            "subtitle": "On linux"
+          },
+          {
+            "part": "item",
+            "title": "ptc-network-server",
+            "subtitle": "On linux"
+          },
+          {
+            "part": "item",
+            "title": "workspace",
+            "subtitle": "Linux"
+          }
+        ]
+      }
+    },
+    "touch": true,
+    "opens": {
+      "maps": "git-repos"
+    },
+    "motions": {
+      "Open Maps from its widget": {
+        "from": {
+          "role": "button",
+          "name": "Devices",
+          "nth": 0
+        },
+        "gesture": {
+          "moves": [
+            {
+              "ms": 90
+            }
+          ]
+        },
+        "follow": {
+          "role": "button",
+          "name": "Devices",
+          "nth": 0
+        }
+      }
+    }
   }
 }
