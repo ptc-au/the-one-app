@@ -10,9 +10,11 @@ metadata:
 
 The network's telemetry flows from the edge (Logpush), clients and servers through Cloudflare Basin Pipelines into
 Apache Iceberg tables in the network's R2 bucket (`telemetry.opentelemetry_traces`, `telemetry.opentelemetry_logs`,
-`telemetry.opentelemetry_metrics`), partitioned by `hour(timestamp)` with a 60-second pipeline roll (~90 s end-to-end
-visibility). Queries run via Cloudflare Basin SQL on Workers, and alert rules evaluate in a Durable Object alarm on each
-rule's window cadence — no server or database container is needed.
+`telemetry.opentelemetry_metrics`), partitioned by `day(__ingest_ts)` (the sink's own default, which a table must keep:
+Basin SQL rejects a table whose files have different partition specs, and the sink breaks if the partition spec is
+changed) with a 60-second pipeline roll (~90 s end-to-end visibility). Queries run via Cloudflare Basin SQL on Workers,
+and alert rules evaluate in a Durable Object alarm on each rule's window cadence — no server or database container is
+needed.
 
     one telemetry sql --sql "SELECT count(*) FROM opentelemetry_traces WHERE timestamp > now() - INTERVAL '1 hour'"
 
@@ -22,12 +24,6 @@ timestamps):
 
 - **Always bound `timestamp`** (`WHERE timestamp > now() - INTERVAL '...'`) on every table reference and join, as
   Basin SQL bills by bytes scanned.
-- **Never bound it with a literal** (`timestamp > TIMESTAMP '2026-12-08 09:30:00'`): the table's `hour(timestamp)`
-  partitions are only right for files Cloudflare's compaction wrote (about every 90 minutes). The pipeline's sink
-  appends files in between with the ingest day in the hour field, so a query that prunes on a literal skips them and
-  reads as if telemetry stopped at the last compaction (8 Dec: it showed 45 minutes of nothing while spans kept
-  arriving). `now() - INTERVAL` isn't pruned, so it sees them.
-
 - Bare table names (`opentelemetry_traces`, `opentelemetry_logs`, `opentelemetry_metrics`) are automatically aliased to
   `telemetry.opentelemetry_*`.
 - Time bucket: `date_bin(INTERVAL '1 hour', timestamp)` or `date_trunc('hour', timestamp)`.
