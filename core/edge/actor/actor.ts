@@ -258,6 +258,16 @@ export class AppActor extends DurableObject<Env> {
   async move(call: Move): Promise<Record<string, unknown>> {
     const subject = call.name === "network" ? "network" : (call.subject ?? call.name.replace(/^events\//, ""));
     console.log(JSON.stringify({ telemetry: { attributes: { "one.app": call.app, ...(subject && { "one.for": subject }), "one.actor": call.name } } }));
+    if (call.message.op === "clear") {
+      this.#resetFacet(`${call.app}'s data moved`);
+      this.ctx.facets.delete(FACET_NAME);
+      await this.ctx.storage.deleteAll();
+      await this.ctx.storage.deleteAlarm();
+      this.#kept = undefined;
+      this.#actor = undefined;
+      this.#told = false;
+      return { ok: true, cleared: true };
+    }
     if (call.name.startsWith("events/")) return moved(this.env, this.ctx.storage, this.#snapshots, call.app, { ...call.message, prefix: call.prefix, name: call.name });
     await this.#remember(call);
     await this.#timers.snapshots.ensure();

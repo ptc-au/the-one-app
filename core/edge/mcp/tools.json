@@ -831,6 +831,39 @@
   }
  },
  {
+  "name": "apps_move",
+  "description": "Moves an app's data from an owner it ran as to the owner it runs as now, when the same app name was deployed again for another owner and its Actors (its people's databases) stayed under the old id. Each Actor keeps its subject and its events, its database is snapshotted from the old id and restored into the new one checked row by row, and the old one is cleared. One of the network's owners chooses it. An app can't do this itself: it has no view of another id's Actors.\n",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "app",
+    "from"
+   ],
+   "properties": {
+    "app": {
+     "type": "string",
+     "description": "The name it runs by"
+    },
+    "from": {
+     "type": "string",
+     "description": "The owner it ran as before: network, users/<name> or groups/<name>"
+    },
+    "to": {
+     "type": "string",
+     "description": "The owner it runs as now, where it's not the only app of that name under another owner"
+    },
+    "subject": {
+     "type": "string",
+     "description": "Just one Actor's data: users/<name>, groups/<name>, network, or events/<subject>"
+    }
+   }
+  },
+  "annotations": {
+   "idempotentHint": false,
+   "readOnlyHint": false
+  }
+ },
+ {
   "name": "library_add",
   "description": "Adds an app from the App Store to your App Library, as an iPhone's Get does: at once, with nothing built. Asked for a group or for the network, to theirs, by one of their owners. An app is in the App Library of whoever it's deployed for already; one added to the App Store from outside the network (`deploy`'s `store`) runs only for whoever's App Library has it, theirs, a group's of theirs or everyone's. Home Screen's `add` then puts it on a page.\n",
   "inputSchema": {

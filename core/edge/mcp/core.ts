@@ -1,6 +1,6 @@
 // One Core's own tools, answered directly on the edge: search, skills, call, execute, apps, deploy, apps_update,
 // open, upload, library_add, library_remove, events_read, agent_files, builds, download, update,
-// apps_snapshot, apps_restore, and the four core services (encryption, vault, permissions, soft-delete).
+// apps_snapshot, apps_restore, apps_move, and the four core services (encryption, vault, permissions, soft-delete).
 import { durable } from "../durable.ts";
 import CORE_TOOLS from "./tools.json";
 import { bumpAccessStamp } from "../access.ts";
@@ -12,6 +12,8 @@ import { latestBuildsStatus, RELEASES } from "../releases.ts";
 import { isService, service } from "../service.ts";
 import { searchOf, skillsOf } from "../deploy/service.ts";
 import { deployTool, updateTool } from "../deploy/authorize.ts";
+import { idOf } from "../deploy/code.ts";
+import { moveApp } from "../actor/move-app.ts";
 import { path } from "../search/search.ts";
 import type { Built } from "../deploy/deploy.ts";
 import {
@@ -182,6 +184,12 @@ export async function core(env: Env, name: string, args: Json, ctx: Context): Pr
     case "apps_restore":
       try {
         return mcp.answered(await snapshotTool(env, args, ctx.who, name === "apps_restore"));
+      } catch (error) {
+        return mcp.failure(error instanceof Error ? error.message : String(error));
+      }
+    case "apps_move":
+      try {
+        return mcp.answered(await moveTool(env, args, ctx.who));
       } catch (error) {
         return mcp.failure(error instanceof Error ? error.message : String(error));
       }
@@ -731,4 +739,27 @@ async function snapshotTool(env: Env, args: Json, who: Principal, restore: boole
     done.push({ actor, answer });
   }
   return { app: name, actors: done };
+}
+
+/** `apps_move`: moves an app's Actors from an owner it ran as to the owner it runs as now. */
+async function moveTool(env: Env, args: Json, who: Principal): Promise<Json> {
+  const fail = (why: string) => new Error(JSON.stringify({ name: "RefusedError", message: why }));
+  const denied = await ownsNetwork(env, who);
+  if (denied) throw fail(denied);
+
+  const name = String(args.app ?? "");
+  const from = String(args.from ?? "");
+  if (!name || !from) throw fail("apps_move takes the app's name and the owner it moved from");
+  let to = args.to === undefined ? null : String(args.to);
+  if (to === null) {
+    const { apps } = await deployDo(env, (d) => d.apps());
+    const found = apps.filter((a) => a.name === name && a.owner !== from);
+    if (found.length !== 1) throw fail(`There ${found.length === 0 ? "isn't an app" : `are ${found.length} apps`} named ${name} under an owner other than ${from}, so give the owner it runs as now (to)`);
+    to = found[0]!.owner;
+  }
+  const app = await deployDo(env, (d) => d.app(idOf(to, name)));
+  if (!app?.described) throw fail(`There's no app ${name} under ${to} on this network`);
+  const moved = await moveApp(env, { owner: from, name }, { owner: app.owner, name: app.name, code: app.code }, typeof args.subject === "string" ? args.subject : undefined);
+  if (moved.length === 0) throw fail(`${name} has no Actor under ${from} to move`);
+  return { app: name, from, to: app.owner, moved };
 }

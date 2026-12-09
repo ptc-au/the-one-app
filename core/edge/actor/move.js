@@ -67,6 +67,16 @@ export async function takeMove(storage, message) {
   const set = (key, value) =>
     sql.exec(`insert into ${OWN} (key, value) values (?, ?) on conflict (key) do update set value = excluded.value`, key, value);
 
+  if (message.op === "inspect") {
+    const tables = [];
+    for (const { name } of sql
+      .exec("select name from sqlite_schema where type = 'table' and name not like 'sqlite_%' and name not like '_cf_%' and name not like ? and name != 'migrations_ran' order by name", `${OWN}%`)
+      .toArray()) {
+      const rows = Number(sql.exec(`select count(*) as n from ${quoteName(name)}`).toArray()[0]?.n ?? 0);
+      tables.push(message.hash === true ? { name, rows, sha256: await tableHash(sql, String(name)) } : { name, rows });
+    }
+    return { tables };
+  }
   if (message.op === "begin") {
     const { from, manifest } = message;
     if (get("done") === from) return { done: true };
@@ -134,6 +144,23 @@ export async function takeMove(storage, message) {
   if (manifest.alarm !== null) await storage.setAlarm(manifest.alarm);
   else await storage.deleteAlarm();
   return { ok: true, found };
+}
+
+/** A table's rows as one SHA-256, in its key's order, each value as `quote` writes it exactly (a blob as hex). */
+async function tableHash(sql, name) {
+  const columns = sql.exec("select name from pragma_table_xinfo(?) where hidden = 0", name).toArray().map((c) => c.name);
+  const quoted = (column) => quoteName(column);
+  const tuple = columns.map((column) => `case typeof(${quoted(column)}) when 'blob' then 'b:' || hex(${quoted(column)}) else quote(${quoted(column)}) end`).join(" || '|' || ");
+  let key;
+  try {
+    sql.exec(`select rowid from ${quoted(name)} limit 0`).toArray();
+    key = ["rowid"];
+  } catch {
+    key = sql.exec("select name from pragma_table_info(?) where pk > 0 order by pk", name).toArray().map((c) => quoted(c.name));
+  }
+  const text = sql.exec(`select ${tuple} as "__t" from ${quoted(name)} order by ${key.join(", ")}`).toArray().map((row) => row.__t).join("\n");
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
+  return [...digest].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 const bytes = (base64) => Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)).buffer;

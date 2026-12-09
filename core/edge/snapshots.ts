@@ -140,6 +140,13 @@ export async function keep(env: BucketEnv, folder: Folder, dump: () => Promise<R
   return { key, at, size };
 }
 
+/** Removes an Actor's snapshots (`forget`), once its data has moved to another Actor and the old ones are stale. */
+export async function forget(env: BucketEnv, folder: Folder): Promise<void> {
+  const pointer = await pointerOf(env, folder);
+  for (const key of new Set([...(pointer?.versions ?? []), ...(pointer ? [pointer.key] : [])])) await remove(env, key);
+  await remove(env, keyOf(folder));
+}
+
 /** The lines of a gzipped stream of text. A last line with no newline after it is a stream that was cut short. */
 async function* linesOf(body: ReadableStream<Uint8Array>): AsyncGenerator<string> {
   const reader = body.pipeThrough(new DecompressionStream("gzip")).pipeThrough(new TextDecoderStream()).getReader();
