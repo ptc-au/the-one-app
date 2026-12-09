@@ -45,11 +45,12 @@ const alike = (one: Table[], other: Table[]) =>
 
 /**
  * Moves every Actor of `from.owner`'s app `from.name` to `to.owner`'s, where it now runs at `code`, and clears the old
- * ones. `subject` moves just that one Actor (`groups/ptc-systems`, or `events/network`). Refuses where the new Actor holds
- * rows already: it would overwrite them, and two databases aren't merged here.
+ * ones. `subject` moves just that one Actor (`groups/ptc-systems`, or `events/network`). `fromId` names the id it ran as
+ * where that isn't the owner-keyed one (`deploy/code.ts`), as an app the edge keyed by its name alone used to. Refuses
+ * where the new Actor holds rows already: it would overwrite them, and two databases aren't merged here.
  */
-export async function moveApp(env: Env, from: Owner, to: Owner & { code: string }, subject?: string): Promise<Moved[]> {
-  const oldId = idOf(from.owner, from.name);
+export async function moveApp(env: Env, from: Owner, to: Owner & { code: string }, subject?: string, fromId?: string): Promise<Moved[]> {
+  const oldId = fromId ?? idOf(from.owner, from.name);
   const newId = idOf(to.owner, to.name);
   if (oldId === newId) throw new Error(`${from.name} already runs as ${newId}; there's nothing to move`);
   const folders = subject ? [{ prefix: "", name: subject, app: oldId }] : await actorFolders(env, oldId);

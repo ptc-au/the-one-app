@@ -855,6 +855,10 @@
     "subject": {
      "type": "string",
      "description": "Just one Actor's data: users/<name>, groups/<name>, network, or events/<subject>"
+    },
+    "fromId": {
+     "type": "string",
+     "description": "The id it ran as before, where that isn't <owner>_<name>: an app the edge keyed by its name alone, such as my-tasks"
     }
    }
   },

@@ -759,7 +759,7 @@ async function moveTool(env: Env, args: Json, who: Principal): Promise<Json> {
   }
   const app = await deployDo(env, (d) => d.app(idOf(to, name)));
   if (!app?.described) throw fail(`There's no app ${name} under ${to} on this network`);
-  const moved = await moveApp(env, { owner: from, name }, { owner: app.owner, name: app.name, code: app.code }, typeof args.subject === "string" ? args.subject : undefined);
+  const moved = await moveApp(env, { owner: from, name }, { owner: app.owner, name: app.name, code: app.code }, typeof args.subject === "string" ? args.subject : undefined, typeof args.fromId === "string" ? args.fromId : undefined);
   if (moved.length === 0) throw fail(`${name} has no Actor under ${from} to move`);
   return { app: name, from, to: app.owner, moved };
 }
