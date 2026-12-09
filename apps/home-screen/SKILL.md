@@ -23,6 +23,9 @@ Its words:
   the next. It holds only what was put there. A page can be hidden, kept but not shown, and a page with nothing on it
   goes. An owner's pages are one layout, so arranging everyone's or a group's arranges it for everyone who sees it.
   The user themselves arranges theirs, and a group's or the network's `owner`s theirs (`arranges`).
+  An entry names an app by its name, which the app keeps when it moves to another owner: an app moved to a group keeps
+  its place on people's pages, and its widget's, under the id it has now. One that names an app that's gone is left off,
+  and doesn't ask for it. A group's own app's widget is drawn for the group, on anyone's page.
 - **App Library**: an owner's apps, by category, as an iPhone's: what's deployed for them, and what was added for them
   from the App Store (`library_add`, `added`), at once, with nothing built, which Remove App takes out again
   (`library_remove`). A user's, the one a person sees, shows theirs, their groups' and everyone's; asked for a group

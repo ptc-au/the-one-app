@@ -15,13 +15,15 @@ import { json, type Owner, type From, launch } from "./owners.ts"
 /// opens its app.
 export function Card(props: { item: WidgetItem; owner: Owner; still?: boolean }) {
   const tool = () => props.item.widget.replace("/", "_")
-  const layout = createProjection(() => json<Layout & { refresh?: number }>(tool(), { size: props.item.size }, props.owner.subject))
+  // A group's own app runs for the group, wherever its widget sits.
+  const forWhom = () => props.item.subject ?? props.owner.subject
+  const layout = createProjection(() => json<Layout & { refresh?: number }>(tool(), { size: props.item.size }, forWhom()))
   const [problem, setProblem] = createSignal<string>()
   const again = () => refresh(layout)
   onSettled(() => changed(again))
   const act = async (name: string | undefined, inputs: Record<string, unknown>) => {
     try {
-      await call(`${props.item.widget.split("/")[0]}_${name}`, inputs, { subject: props.owner.subject })
+      await call(`${props.item.widget.split("/")[0]}_${name}`, inputs, { subject: forWhom() })
     } catch (error) {
       return setProblem(`${(error as Error).message ?? error} Tap to try again.`)
     }

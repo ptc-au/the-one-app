@@ -28,10 +28,12 @@ enum Network {
         return .result(answer["result"] ?? NSNull())
     }
 
-    /// Calls the app's tool `name` with `arguments`, and gives what it answered: its structured content, or the JSON
-    /// its text is, as the Home Screen reads it.
-    static func call(_ name: String, _ arguments: [String: Any]) async -> Answer {
-        switch await request("tools/call", ["name": name, "arguments": arguments]) {
+    /// Calls the app's tool `name` with `arguments`, as the group `subject` where the tool is the group's own app's,
+    /// and gives what it answered: its structured content, or the JSON its text is, as the Home Screen reads it.
+    static func call(_ name: String, _ arguments: [String: Any], _ subject: String? = nil) async -> Answer {
+        var params: [String: Any] = ["name": name, "arguments": arguments]
+        if let subject { params["_meta"] = ["subject": subject] }
+        switch await request("tools/call", params) {
         case .result(let result):
             let result = result as? [String: Any] ?? [:]
             let text = ((result["content"] as? [[String: Any]])?.first?["text"] as? String) ?? ""

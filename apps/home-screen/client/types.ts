@@ -14,12 +14,15 @@ export interface Entrypoint {
   badge?: string
 }
 
-/** A widget on a page, or one that could go on one: its tool, the sizes it comes in, and the app pressing it opens. */
+/** A widget on a page, or one that could go on one: its tool, the sizes it comes in, who it runs for, and the app
+ * pressing it opens. */
 export interface Widget {
   widget: string
   name: string
   size?: Size
   sizes: Size[]
+  /** The group it's drawn for, where it's its own app's, on anyone's page; else it's drawn for whoever sees it. */
+  subject?: `groups/${string}`
   opens: Entrypoint | null
 }
 

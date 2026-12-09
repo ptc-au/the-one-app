@@ -92,8 +92,9 @@ import kotlin.math.roundToInt
 // app. Each asks through the app's client (`Widgets_request` in src/session.rs), and is drawn again as Android's
 // schedule says (`updatePeriodMillis`) and as the app opens and is left.
 
-/** A widget there is to pick: one of the Home Screen's (`home-screen_pages`' `widgets`), by its `<app>/<tool>`. */
-class Listed(val widget: String, val name: String, val sizes: List<String>, val entrypoint: String?, val app: String?) {
+/** A widget there is to pick: one of the Home Screen's (`home-screen_pages`' `widgets`), by its `<app>/<tool>`, with its
+ * app by its artifact and, where it's a group's own app's, the group it runs for. */
+class Listed(val widget: String, val name: String, val sizes: List<String>, val entrypoint: String?, val app: String?, val opens: String?, val subject: String?) {
   val tool get() = widget.replace("/", "_")
 
   /** The size to draw it at for a widget `columns` by `rows`: that, or the nearest it comes in. */
@@ -109,7 +110,23 @@ class Listed(val widget: String, val name: String, val sizes: List<String>, val 
       val widget = widgets.getJSONObject(index)
       val opens = widget.optJSONObject("opens")
       val sizes = widget.optJSONArray("sizes") ?: JSONArray()
-      Listed(widget.getString("widget"), widget.optString("name"), (0 until sizes.length()).map(sizes::getString), opens?.optString("entrypoint"), opens?.optString("name"))
+      Listed(
+        widget.getString("widget"), widget.optString("name"), (0 until sizes.length()).map(sizes::getString),
+        opens?.optString("entrypoint"), widget.optString("app").ifEmpty { null }, opens?.optString("name"), widget.optString("subject").ifEmpty { null },
+      )
+    }
+
+    /** The widget `id` names, as it is now: an app that moves to another owner keeps its name, so the widget it has keeps
+     * its place in someone's, though the id changes with the owner. */
+    fun named(id: String, listed: List<Listed>): Listed? {
+      listed.firstOrNull { it.widget == id }?.let { return it }
+      val parts = id.split("/", limit = 2)
+      if (parts.size != 2) return null
+      return listed.filter { one ->
+        val theirs = one.widget.split("/", limit = 2)
+        val name = one.app?.substringAfterLast('/')
+        name != null && theirs.size == 2 && theirs[1] == parts[1] && (parts[0] == name || parts[0].endsWith("_$name"))
+      }.singleOrNull()
     }
   }
 }
@@ -167,9 +184,10 @@ class Widgets : GlanceAppWidget() {
       }
     }
 
-    /** Calls the app's tool `name` with `arguments`: what it answered, its structured content or the JSON its text is. */
-    fun call(context: Context, name: String, arguments: JSONObject): Answer =
-      when (val answer = ask(context, "tools/call", JSONObject().put("name", name).put("arguments", arguments))) {
+    /** Calls the app's tool `name` with `arguments`, as the group `subject` where the tool is the group's own app's:
+     * what it answered, its structured content or the JSON its text is. */
+    fun call(context: Context, name: String, arguments: JSONObject, subject: String? = null): Answer =
+      when (val answer = ask(context, "tools/call", JSONObject().put("name", name).put("arguments", arguments).apply { if (subject != null) put("_meta", JSONObject().put("subject", subject)) })) {
         is Answer.Result -> {
           val result = answer.result as? JSONObject ?: JSONObject()
           val text = result.optJSONArray("content")?.optJSONObject(0)?.optString("text") ?: ""
@@ -207,20 +225,20 @@ class Widgets : GlanceAppWidget() {
     fun draw(context: Context, widgetId: Int, columns: Int, rows: Int): Drawn {
       val chosen = chosen(context, widgetId)
       var listed = kept(context).getString("listed", null)?.let { Listed.read(JSONArray(it)) } ?: emptyList()
-      if (listed.isEmpty() || (chosen != null && listed.none { it.widget == chosen })) {
+      if (listed.isEmpty() || (chosen != null && Listed.named(chosen, listed) == null)) {
         val (now, problem) = list(context)
         listed = now ?: return Drawn(problem = problem)
       }
-      val widget = (if (chosen != null) listed.firstOrNull { it.widget == chosen } else listed.firstOrNull())
+      val widget = (if (chosen != null) Listed.named(chosen, listed) else listed.firstOrNull())
         ?: return Drawn(problem = if (chosen == null) NONE else GONE)
       kept(context).getString("failed", null)?.let { failed(context, null); return Drawn(widget, problem = "This widget stopped working. $it") }
-      return when (val layout = call(context, widget.tool, JSONObject().put("size", widget.size(columns, rows)))) {
+      return when (val layout = call(context, widget.tool, JSONObject().put("size", widget.size(columns, rows)), widget.subject)) {
         is Answer.Result -> Drawn(widget, layout.result as? JSONObject)
         is Answer.SignedOut -> Drawn(widget, problem = signedOut(context))
         is Answer.Failed -> {
           // A widget whose app is gone fails as its tool does: it's gone if it's no longer listed.
           val now = list(context).first
-          if (now != null && now.none { it.widget == widget.widget }) Drawn(problem = GONE)
+          if (now != null && Listed.named(widget.widget, now) == null) Drawn(problem = GONE)
           else Drawn(widget, problem = "This widget stopped working. ${layout.why}")
         }
       }
@@ -252,15 +270,17 @@ class WidgetsReceiver : GlanceAppWidgetReceiver() {
 
 private val TOOL = ActionParameters.Key<String>("tool")
 private val INPUTS = ActionParameters.Key<String>("inputs")
+private val SUBJECT = ActionParameters.Key<String>("subject")
 
-/** What a widget's button, switch or row calls: its app's tool, with its inputs; then every widget is drawn again. */
+/** What a widget's button, switch or row calls: its app's tool, with its inputs, as the group where its app is the
+ * group's own; then every widget is drawn again. */
 class CallTool : ActionCallback {
   override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
     val tool = parameters[TOOL] ?: return
     val inputs = JSONObject(parameters[INPUTS] ?: "{}")
     // A switch says its new state, which Glance gives it.
     parameters[androidx.glance.appwidget.action.ToggleableStateKey]?.let { inputs.put("on", it) }
-    val answer = withContext(Dispatchers.IO) { Widgets.call(context, tool, inputs) }
+    val answer = withContext(Dispatchers.IO) { Widgets.call(context, tool, inputs, parameters[SUBJECT]) }
     Widgets.failed(context, when (answer) {
       is Answer.Result -> null
       is Answer.SignedOut -> Widgets.signedOut(context)
@@ -285,7 +305,7 @@ class WidgetChooser : Activity() {
         if (listed.isNullOrEmpty()) {
           dialog.setMessage(problem ?: Widgets.NONE).setPositiveButton("OK") { _, _ -> finish() }
         } else {
-          dialog.setItems(listed.map { listOfNotNull(it.name, it.app).distinct().joinToString(" · ") }.toTypedArray()) { _, index ->
+          dialog.setItems(listed.map { listOfNotNull(it.name, it.opens).distinct().joinToString(" · ") }.toTypedArray()) { _, index ->
             Widgets.choose(this, widgetId, listed[index].widget)
             setResult(RESULT_OK, Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId))
             Widgets.redraw(this)
@@ -334,9 +354,9 @@ private fun number(value: Any?): Double? = when (value) {
 
 private fun share(value: Any?) = max(0.0, min(1.0, number(value) ?: 0.0))
 
-/** What a part's drawn with: its widget's app, how wide the widget is, the colour its tone gives what's in it, and
- * whether it's faded. */
-private class Drawing(val context: Context, val app: String, val width: Int, val colour: Tint, val dim: Boolean) {
+/** What a part's drawn with: its widget's app, who it runs for, how wide the widget is, the colour its tone gives what's
+ * in it, and whether it's faded. */
+private class Drawing(val context: Context, val app: String, val width: Int, val colour: Tint, val dim: Boolean, val subject: String?) {
   fun paint(tint: Tint) = tint.provider(dim)
 }
 
@@ -355,7 +375,7 @@ private fun Card(context: Context, drawn: Widgets.Drawn, width: Int) {
     }
     if (drawn.problem != null) Text(drawn.problem, style = TextStyle(color = LABEL.provider(), fontSize = 13.sp))
     else if (layout != null) {
-      Part(layout, Drawing(context, drawn.listed?.widget?.substringBefore("/") ?: "", width, LABEL, false), GlanceModifier, root = true)
+      Part(layout, Drawing(context, drawn.listed?.widget?.substringBefore("/") ?: "", width, LABEL, false, drawn.listed?.subject), GlanceModifier, root = true)
     }
   }
 }
@@ -365,7 +385,7 @@ private fun Card(context: Context, drawn: Widgets.Drawn, width: Int) {
 @Composable
 private fun Part(part: JSONObject, drawing: Drawing, room: GlanceModifier, root: Boolean = false, row: Boolean = false, first: Boolean = false) {
   val dim = drawing.dim || part.optBoolean("dim")
-  val here = Drawing(drawing.context, drawing.app, drawing.width, tone(part) ?: drawing.colour, dim)
+  val here = Drawing(drawing.context, drawing.app, drawing.width, tone(part) ?: drawing.colour, dim, drawing.subject)
   val width = number(part.opt("width"))?.dp
   val sized = if (width != null) room.width(width) else room
   val colour = here.paint(here.colour)
@@ -447,14 +467,14 @@ private fun Part(part: JSONObject, drawing: Drawing, room: GlanceModifier, root:
       Spacer(GlanceModifier.height(4.dp))
     }
     "button" -> Box(
-      sized.height(32.dp).padding(horizontal = 12.dp).cornerRadius(16.dp).background(QUINARY.provider()).clickable(calls(drawing.app, part, part.optJSONObject("inputs") ?: JSONObject())),
+      sized.height(32.dp).padding(horizontal = 12.dp).cornerRadius(16.dp).background(QUINARY.provider()).clickable(calls(drawing, part, part.optJSONObject("inputs") ?: JSONObject())),
       contentAlignment = Alignment.Center,
     ) {
       Text(part.optString("label"), maxLines = 1, style = TextStyle(color = colour, fontSize = 15.sp, fontWeight = FontWeight.Medium))
     }
     "switch" -> Switch(
       checked = part.optBoolean("on"),
-      onCheckedChange = calls(drawing.app, part, part.optJSONObject("inputs") ?: JSONObject()),
+      onCheckedChange = calls(drawing, part, part.optJSONObject("inputs") ?: JSONObject()),
       text = part.optString("label"),
       modifier = sized,
       style = TextStyle(color = colour, fontSize = 15.sp),
@@ -468,8 +488,14 @@ private fun Part(part: JSONObject, drawing: Drawing, room: GlanceModifier, root:
 }
 
 /** What a control calls: its app's tool, with its inputs. */
-private fun calls(app: String, part: JSONObject, inputs: JSONObject) =
-  actionRunCallback<CallTool>(actionParametersOf(TOOL to "${app}_${part.optString("tool")}", INPUTS to inputs.toString()))
+private fun calls(drawing: Drawing, part: JSONObject, inputs: JSONObject) =
+  actionRunCallback<CallTool>(
+    actionParametersOf(
+      TOOL to "${drawing.app}_${part.optString("tool")}",
+      INPUTS to inputs.toString(),
+      SUBJECT to drawing.subject,
+    ),
+  )
 
 /** A column or row with `from` is dropped where the widget is narrower than 15 or 18 rem, whole. */
 private fun fits(part: JSONObject, width: Int) = when (part.optString("from")) {
@@ -559,7 +585,7 @@ private fun Small(text: String, drawing: Drawing) = Text(text, maxLines = 1, sty
 private fun Item(part: JSONObject, drawing: Drawing, room: GlanceModifier, first: Boolean) {
   val colour = drawing.paint(drawing.colour)
   val pressed = if (part.has("tool")) {
-    room.clickable(calls(drawing.app, part, JSONObject((part.optJSONObject("inputs") ?: JSONObject()).toString()).put("on", !part.optBoolean("on"))))
+    room.clickable(calls(drawing, part, JSONObject((part.optJSONObject("inputs") ?: JSONObject()).toString()).put("on", !part.optBoolean("on"))))
   } else room
   Column(pressed.fillMaxWidth()) {
     if (!first) Box(GlanceModifier.fillMaxWidth().height(1.dp).background(QUINARY.provider())) {}

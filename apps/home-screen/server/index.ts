@@ -7,6 +7,7 @@ import {
   query,
   RefusedError,
   type AppEntrypoint,
+  type AppWidget,
   type CallContext,
   type Env,
   type InstalledApp,
@@ -65,6 +66,8 @@ interface WidgetEntry {
   readonly name: string;
   readonly tool: string;
   readonly sizes: readonly ("2x2" | "4x2" | "4x4")[];
+  readonly app: string;
+  readonly subject?: string;
   readonly opens: Entry | null;
 }
 
@@ -114,13 +117,15 @@ const listedSchema = {
 
 const widgetSchema = {
   type: "object",
-  required: ["widget", "name", "tool", "sizes", "opens"],
+  required: ["widget", "name", "tool", "sizes", "app", "opens"],
   properties: {
     widget: { type: "string", description: "Its app's name and its tool: notes/glance" },
     name: { type: "string" },
     tool: { type: "string" },
     sizes: { type: "array", items: { type: "string", enum: ["2x2", "4x2", "4x4"] } },
     size: { type: "string", enum: ["2x2", "4x2", "4x4"], description: "Its size on the page" },
+    app: { type: "string", description: "Its app, by its artifact: users/alice/apps/notes" },
+    subject: { type: "string", description: "The group it's drawn for, where it's its own app's; else it's drawn for whoever sees it" },
     opens: { anyOf: [entrypointSchema, { type: "null" }], description: "The app pressing it opens" },
   },
 } as const;
@@ -185,6 +190,56 @@ function entryOf(a: InstalledApp, ep: AppEntrypoint): Entry {
   };
 }
 
+/** The app `of` names, by the id a page keeps (`groups_ptc-systems_systems-dashboard`) or, where that one is gone, by
+ * the name it kept when it moved to another owner (`systems-dashboard`): an app that moves to a group keeps its place on
+ * people's pages and its widget's. A name two apps of the person's share names none of them. */
+function appNamed(apps: readonly InstalledApp[], of: string): InstalledApp | undefined {
+  const exact = apps.find((a) => a.name === of);
+  if (exact) return exact;
+  const named = apps.filter((a) => {
+    const name = a.app.slice(a.app.lastIndexOf("/") + 1);
+    return of === name || of.endsWith(`_${name}`);
+  });
+  return named.length === 1 ? named[0] : undefined;
+}
+
+/** What a page's entrypoint `id` names, as it is now, wherever its app's owner moved it to. */
+function entryShown(apps: readonly InstalledApp[], id: string): Entry | undefined {
+  const slash = id.indexOf("/");
+  if (slash < 0) return undefined;
+  const app = appNamed(apps, id.slice(0, slash));
+  const page = id.slice(slash + 1);
+  const ep = (app?.entrypoints ?? []).find((one) => one.category !== "launcher" && one.page === page);
+  return app && ep ? entryOf(app, ep) : undefined;
+}
+
+/** What a page's widget `id` (`notes/glance`) names, as it is now. */
+function widgetShown(apps: readonly InstalledApp[], id: string): WidgetEntry | undefined {
+  const slash = id.indexOf("/");
+  if (slash < 0) return undefined;
+  const app = appNamed(apps, id.slice(0, slash));
+  const tool = id.slice(slash + 1);
+  const w = (app?.widgets ?? []).find((one) => one.tool.slice(app!.name.length + 1) === tool);
+  return app && w ? widgetEntry(app, w) : undefined;
+}
+
+/** A widget on a page: its id as the app writes it, who it runs for, and the app pressing it opens. */
+function widgetEntry(a: InstalledApp, w: AppWidget): WidgetEntry {
+  const first = (a.entrypoints ?? []).find((ep) => ep.category !== "launcher");
+  return {
+    name: w.name ?? a.title,
+    tool: w.tool,
+    sizes: w.sizes,
+    // Its id names the app and the tool as the app wrote it (`notes/glance`), as pages keep it; `tool` is the MCP name.
+    widget: `${a.name}/${w.tool.slice(a.name.length + 1)}`,
+    // The app it's its own widget of, which keeps its name when it moves to another owner.
+    app: a.app,
+    // A group's own app runs for the group, on anyone's page, so its widget asks for the group's, not theirs.
+    ...(a.for.startsWith("groups/") && a.app.startsWith(`${a.for}/apps/`) ? { subject: a.for } : {}),
+    opens: first ? entryOf(a, first) : null,
+  };
+}
+
 function openableMap(apps: readonly InstalledApp[]): Map<string, Entry> {
   const map = new Map<string, Entry>();
   for (const a of apps) {
@@ -196,21 +251,19 @@ function openableMap(apps: readonly InstalledApp[]): Map<string, Entry> {
 }
 
 function namedEntry(apps: readonly InstalledApp[], id: string): { app: InstalledApp; ep: AppEntrypoint } | null {
-  for (const a of apps) {
-    const eps = (a.entrypoints ?? []).filter((ep) => ep.category !== "launcher");
-    const exact = eps.find((ep) => `${a.name}/${ep.page}` === id);
-    if (exact) return { app: a, ep: exact };
-    if ((id === a.name || id === a.app) && eps.length > 0) return { app: a, ep: eps[0]! };
-  }
-  return null;
+  const app = apps.find((a) => a.name === id || a.app === id) ?? appNamed(apps, id.split("/")[0]!);
+  const eps = (app?.entrypoints ?? []).filter((ep) => ep.category !== "launcher");
+  const exact = eps.find((ep) => `${app!.name}/${ep.page}` === id);
+  if (app && exact) return { app, ep: exact };
+  return app && eps.length > 0 ? { app, ep: eps[0]! } : null;
 }
 
 function unopenable(apps: readonly InstalledApp[], id: string, subject: Subject): string {
-  const head = id.split("/")[0];
-  const found = apps.find((a) => head === a.name || head === a.app);
+  const found = appNamed(apps, id.split("/")[0]!);
   if (found && (found.entrypoints ?? []).length === 0) {
     return `${found.title} is a background app, with no screen of its own, so it can't go on a page: it's only in the App Library, under Background Apps.`;
   }
+  if (found) return `${id} isn't a screen of ${found.title}, so it can't go on a page: \`pages\` gives each as it is.`;
   return `${id} isn't in ${subject}'s App Library, so it can't go on a page. Add it from the App Store first (\`library_add\`).`;
 }
 
@@ -335,29 +388,32 @@ export const pages = query({
     const stored = readJson<StoredPage[]>(env, "pages", []);
     const order = readJson<string[]>(env, "order", []);
     const openable = openableMap(installed);
+    const entryOfId = (id: string) => openable.get(id) ?? entryShown(installed, id);
     const inLibrary = new Set(lib.flatMap((g) => g.entrypoints.map((e) => e.app)));
-    const onPages = new Set(stored.flatMap((p) => p.items.flatMap((i) => (i.entrypoint ? (openable.get(i.entrypoint)?.app ?? []) : []))));
+    const onPages = new Set<string>();
+    for (const p of stored) {
+      for (const i of p.items) {
+        const found = i.entrypoint ? entryOfId(i.entrypoint) : undefined;
+        if (found) onPages.add(found.app);
+      }
+    }
 
     const widgets: WidgetEntry[] = [];
     for (const a of installed) {
       if (a.for !== subject && !inLibrary.has(a.app) && !onPages.has(a.app)) continue;
-      const firstEp = (a.entrypoints ?? []).find((ep) => ep.category !== "launcher");
-      const opens = firstEp ? entryOf(a, firstEp) : null;
-      for (const w of a.widgets ?? []) {
-        // Its id names the app and the tool as the app wrote it (`notes/glance`), as pages keep it; `tool` is the MCP name.
-        widgets.push({ ...w, widget: `${a.name}/${w.tool.slice(a.name.length + 1)}`, opens });
-      }
+      for (const w of a.widgets ?? []) widgets.push(widgetEntry(a, w));
     }
 
     const resolvedPages = stored
       .map((p) => {
         const items = p.items.flatMap<Entry | (WidgetEntry & { readonly size: "2x2" | "4x2" | "4x4" })>((i) => {
           if (i.entrypoint) {
-            const found = openable.get(i.entrypoint);
+            const found = entryOfId(i.entrypoint);
             return found ? [found] : [];
           }
           if (i.widget) {
-            const w = widgets.find((one) => one.widget === i.widget);
+            // An app that moved to another owner keeps its widget here, under the id it has now.
+            const w = widgets.find((one) => one.widget === i.widget) ?? widgetShown(installed, i.widget);
             if (!w) return [];
             const size = i.size && w.sizes.includes(i.size) ? i.size : w.sizes[0]!;
             return [{ ...w, size }];
@@ -474,15 +530,24 @@ export const arrange = mutation({
     }
 
     const skipped: { entrypoint: string; why: string }[] = [];
-    for (const p of draft) {
-      for (const i of p.items) {
-        if (i.entrypoint && !openable.has(i.entrypoint)) skipped.push({ entrypoint: i.entrypoint, why: unopenable(installed, i.entrypoint, subject) });
-      }
-    }
-    const gone = new Set(skipped.map((s) => s.entrypoint));
-    const kept = draft
-      .map((p) => ({ ...p, items: p.items.filter((i) => !i.entrypoint || !gone.has(i.entrypoint)) }))
-      .filter((p) => p.items.length > 0);
+    const settled = draft.map((p) => ({
+      ...p,
+      items: p.items.flatMap((i) => {
+        if (i.widget) {
+          // An app that moved to another owner is kept under the id it has now.
+          const shown = widgetShown(installed, i.widget);
+          return shown ? [{ ...i, widget: shown.widget }] : [i];
+        }
+        if (!i.entrypoint) return [i];
+        const shown = openable.get(i.entrypoint) ?? entryShown(installed, i.entrypoint);
+        if (!shown) {
+          skipped.push({ entrypoint: i.entrypoint, why: unopenable(installed, i.entrypoint, subject) });
+          return [];
+        }
+        return [{ ...i, entrypoint: shown.entrypoint }];
+      }),
+    }));
+    const kept = settled.filter((p) => p.items.length > 0);
 
     writeJson(env, "pages", kept);
     return { pages: kept, skipped };
@@ -505,12 +570,14 @@ export const add = mutation({
   async handler(args, env: Env<"DB" | "APPS">, ctx) {
     const subject = await requireOwner(ctx);
     const installed = await env.APPS.list();
+    const openable = openableMap(installed);
     const found = namedEntry(installed, args.entrypoint);
     if (!found) throw new RefusedError(unopenable(installed, args.entrypoint, subject));
 
     const id = `${found.app.name}/${found.ep.page}`;
     const stored = readJson<StoredPage[]>(env, "pages", []);
-    const already = stored.some((p) => p.items.some((i) => i.entrypoint === id));
+    // An app that moved to another owner is on a page under the id it had then.
+    const already = stored.some((p) => p.items.some((i) => (i.entrypoint ? (openable.get(i.entrypoint) ?? entryShown(installed, i.entrypoint))?.entrypoint === id : false)));
     if (!already) {
       const shownIdx = stored.map((p, idx) => (p.hidden ? -1 : idx)).filter((idx) => idx >= 0).at(-1);
       const next =
@@ -534,13 +601,19 @@ export const remove = mutation({
   changes: ["pages"],
   async handler(args, env: Env<"DB" | "APPS">, ctx) {
     const subject = await requireOwner(ctx);
-    const found = namedEntry(await env.APPS.list(), args.entrypoint);
+    const installed = await env.APPS.list();
+    const openable = openableMap(installed);
+    const found = namedEntry(installed, args.entrypoint);
     if (!found) throw new RefusedError(`${args.entrypoint} isn't on ${subject}'s pages.`);
 
     const id = `${found.app.name}/${found.ep.page}`;
     const stored = readJson<StoredPage[]>(env, "pages", []);
+    // An app that moved to another owner is on a page under the id it had then.
     const next = stored
-      .map((p) => ({ ...p, items: p.items.filter((i) => i.entrypoint !== id) }))
+      .map((p) => ({
+        ...p,
+        items: p.items.filter((i) => !i.entrypoint || (openable.get(i.entrypoint) ?? entryShown(installed, i.entrypoint))?.entrypoint !== id),
+      }))
       .filter((p) => p.items.length > 0);
     writeJson(env, "pages", next);
     return { entrypoint: id };

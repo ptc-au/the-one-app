@@ -10,6 +10,8 @@ enum Look {
         let app: String
         /// How wide the widget is, under which a column or row with `from` is dropped.
         let width: CGFloat
+        /// The group the widget is drawn for, where its app is the group's own: its controls call as the group.
+        let subject: String?
     }
 
     /// The tokens' colours, light and dark.
@@ -110,7 +112,7 @@ struct Part: View {
         case "divider":
             Rectangle().fill(Look.quaternary).frame(height: 1).padding(.vertical, 4)
         case "button":
-            Button(intent: CallTool(tool: "\(context.app)_\(part["tool"] as? String ?? "")", inputs: part["inputs"] as? [String: Any] ?? [:])) {
+            Button(intent: CallTool(tool: "\(context.app)_\(part["tool"] as? String ?? "")", inputs: part["inputs"] as? [String: Any] ?? [:], subject: context.subject)) {
                 Text(part["label"] as? String ?? "").font(Look.font(15, .medium)).lineLimit(1)
                     .frame(minHeight: 32).padding(.horizontal, 12).frame(maxWidth: width)
                     .background(Capsule().fill(Look.quinary))
@@ -121,7 +123,7 @@ struct Part: View {
             // toggle styled as one doesn't call its intent.
             let on = part["on"] as? Bool ?? false
             let inputs = (part["inputs"] as? [String: Any] ?? [:]).merging(["on": !on]) { $1 }
-            Button(intent: CallTool(tool: "\(context.app)_\(part["tool"] as? String ?? "")", inputs: inputs)) {
+            Button(intent: CallTool(tool: "\(context.app)_\(part["tool"] as? String ?? "")", inputs: inputs, subject: context.subject)) {
                 HStack(spacing: 8) {
                     Text(part["label"] as? String ?? "").font(Look.font(15)).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
                     Flip(on: on)
@@ -371,7 +373,7 @@ struct Item: View {
     var body: some View {
         if let tool = part["tool"] as? String {
             let inputs = (part["inputs"] as? [String: Any] ?? [:]).merging(["on": !(part["on"] as? Bool ?? false)]) { $1 }
-            Button(intent: CallTool(tool: "\(context.app)_\(tool)", inputs: inputs)) { row }.buttonStyle(.plain)
+            Button(intent: CallTool(tool: "\(context.app)_\(tool)", inputs: inputs, subject: context.subject)) { row }.buttonStyle(.plain)
         } else {
             row
         }

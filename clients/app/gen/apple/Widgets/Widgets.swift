@@ -11,6 +11,10 @@ struct Listed: Codable {
     let widget: String
     let name: String
     let sizes: [String]
+    /// Its app, by its artifact (`users/alice/apps/notes`), whose name it keeps when it moves to another owner.
+    let app: String?
+    /// The group it's drawn for, where it's its own app's: it asks for the group's, not whoever sees it.
+    let subject: String?
     let opens: Opens?
 
     struct Opens: Codable {
@@ -38,6 +42,20 @@ struct Listed: Codable {
         case .failed(let why):
             return .failure(.failed(why))
         }
+    }
+
+    /// The widget `id` names, as it is now: an app that moves to another owner keeps its name, so the widget it has keeps
+    /// its place in someone's, though the id changes with the owner.
+    static func named(_ id: String, in listed: [Listed]) -> Listed? {
+        if let same = listed.first(where: { $0.widget == id }) { return same }
+        let parts = id.split(separator: "/", maxSplits: 1).map(String.init)
+        guard parts.count == 2 else { return nil }
+        let moved = listed.filter { one in
+            guard one.widget.split(separator: "/", maxSplits: 1).last.map(String.init) == parts[1] else { return false }
+            guard let name = one.app?.split(separator: "/").last.map(String.init) else { return false }
+            return parts[0] == name || parts[0].hasSuffix("_\(name)")
+        }
+        return moved.count == 1 ? moved[0] : nil
     }
 
     /// The size to draw it at for `family`: the family's own, or the nearest it comes in.
@@ -98,7 +116,7 @@ struct WidgetChoices: EntityQuery {
     // widget says it's gone.
     func entities(for identifiers: [String]) async throws -> [WidgetChoice] {
         let kept = Listed.kept
-        return identifiers.map { id in kept.first { $0.widget == id }.map(WidgetChoice.init) ?? WidgetChoice(id: id, name: id, app: nil) }
+        return identifiers.map { id in (Listed.named(id, in: kept) ?? kept.first { $0.widget == id }).map(WidgetChoice.init) ?? WidgetChoice(id: id, name: id, app: nil) }
     }
 
     func suggestedEntities() async throws -> [WidgetChoice] {
@@ -119,25 +137,28 @@ struct CallTool: AppIntent {
     static let isDiscoverable = false
     @Parameter(title: "Tool") var tool: String
     @Parameter(title: "Inputs") var inputs: String
+    /// The group the widget is drawn for, where its app is the group's own.
+    @Parameter(title: "Subject") var subject: String?
 
     init() {}
-    init(tool: String, inputs: [String: Any]) {
+    init(tool: String, inputs: [String: Any], subject: String?) {
         self.tool = tool
         self.inputs = String(data: (try? JSONSerialization.data(withJSONObject: inputs)) ?? Data("{}".utf8), encoding: .utf8) ?? "{}"
+        self.subject = subject
     }
 
     func perform() async throws -> some IntentResult {
-        try await Called.call(tool, inputs)
+        try await Called.call(tool, inputs, subject)
         return .result()
     }
 }
 
 /// A control's call, and what went wrong with the last one, which its widget says until it's drawn again.
 enum Called {
-    static func call(_ tool: String, _ inputs: String) async throws {
+    static func call(_ tool: String, _ inputs: String, _ subject: String?) async throws {
         let arguments = (try? JSONSerialization.jsonObject(with: Data(inputs.utf8))) as? [String: Any] ?? [:]
         let defaults = UserDefaults(suiteName: Network.group)
-        switch await Network.call(tool, arguments) {
+        switch await Network.call(tool, arguments, subject) {
         case .result: defaults?.removeObject(forKey: "failed")
         case .signedOut: defaults?.set(Problem.signedOut.text, forKey: "failed")
         case .failed(let why): defaults?.set("\(why) Tap to try again.", forKey: "failed")
@@ -180,24 +201,24 @@ struct Provider: AppIntentTimelineProvider {
         let width = context.displaySize.width
         var listed = Listed.kept
         let chosen = configuration.widget?.id
-        if listed.isEmpty || chosen.map({ id in !listed.contains { $0.widget == id } }) ?? false {
+        if listed.isEmpty || chosen.map({ id in Listed.named(id, in: listed) == nil }) ?? false {
             switch await Listed.list() {
             case .success(let now): listed = now
             case .failure(let problem): return Entry(problem: problem, width: width)
             }
         }
-        guard let widget = chosen.map({ id in listed.first { $0.widget == id } }) ?? listed.first else {
+        guard let widget = chosen.flatMap({ Listed.named($0, in: listed) }) ?? listed.first else {
             return Entry(problem: chosen == nil ? .none : .gone, width: width)
         }
         if let failed = Called.failed() { return Entry(listed: widget, problem: .failed(failed), width: width) }
-        switch await Network.call(widget.widget.replacingOccurrences(of: "/", with: "_"), ["size": widget.size(for: context.family)]) {
+        switch await Network.call(widget.widget.replacingOccurrences(of: "/", with: "_"), ["size": widget.size(for: context.family)], widget.subject) {
         case .result(let layout):
             return Entry(listed: widget, layout: layout as? [String: Any], width: width)
         case .signedOut:
             return Entry(listed: widget, problem: .signedOut, width: width)
         case .failed(let why):
             // A widget whose app is gone fails as its tool does: it's gone if it's no longer listed.
-            if case .success(let now) = await Listed.list(), !now.contains(where: { $0.widget == widget.widget }) {
+            if case .success(let now) = await Listed.list(), Listed.named(widget.widget, in: now) == nil {
                 return Entry(problem: .gone, width: width)
             }
             return Entry(listed: widget, problem: .failed(why), width: width)
@@ -217,7 +238,7 @@ struct EntryView: View {
             if let problem = entry.problem {
                 Text(problem.text).font(Look.font(13)).foregroundStyle(Look.label)
             } else if let layout = entry.layout {
-                Part(part: layout, context: Look.Context(app: app, width: entry.width), root: true)
+                Part(part: layout, context: Look.Context(app: app, width: entry.width, subject: entry.listed?.subject), root: true)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
