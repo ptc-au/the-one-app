@@ -31,7 +31,7 @@ type Question = readonly [label: string, instructions: string, yes: string, no: 
 const TROUBLE: Record<string, Question> = {
   crash_loop: [
     "crash loop",
-    "Did a device or Worker crash, OOM, or restart again and again without a release or update to explain it?",
+    "Did a device or Worker crash, OOM, or restart again and again without a release or update to explain it? Not: an app reporting that it holds more memory than its own budget while it keeps running (one.client.memory.over), which is a warning, not a crash.",
     "A crash loop",
     "Not a crash loop",
   ],
