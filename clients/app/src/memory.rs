@@ -10,7 +10,9 @@
 //! were on screen (`one.windows`) and its system (`os.type`, as Telemetry adds a metric's points up whichever device
 //! they're from), so `telemetry metric` shows each state's over time, and over its state's budget
 //! (`budget`) an error (`one.client.memory.over`), as is a page's JS over a quarter of what it may have
-//! (`one.client.memory.js.over`).
+//! (`one.client.memory.js.over`). Where the process's memory is by kind of region (`regions`, on a Mac and an iPhone:
+//! what `vmmap -summary` lists, in `one.client.memory.region` by `one.region`) and what the renderers' textures are
+//! (`one.client.memory.texture` by `one.texture`) are told too, and with the error (`one.held`), so it says where its memory is.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
@@ -78,7 +80,8 @@ fn measure() {
         };
         let sum = |key: &str| all.iter().flat_map(|window| window["renderers"].as_array().cloned().unwrap_or_default()).map(|renderer| renderer[key].as_u64().unwrap_or(0)).sum::<u64>();
         let surfaces = sum("surface");
-        let textures = sum("canvas") + sum("backdrop") + sum("rasters") + sum("tiles") + sum("buffer") + parts["atlas"].as_u64().unwrap_or(0);
+        let kinds = [("canvas", sum("canvas")), ("backdrop", sum("backdrop")), ("rasters", sum("rasters")), ("tiles", sum("tiles")), ("buffer", sum("buffer")), ("atlas", parts["atlas"].as_u64().unwrap_or(0))];
+        let textures: u64 = kinds.iter().map(|(_, bytes)| bytes).sum();
         let js: u64 = all.iter().map(|window| window["js"].as_u64().unwrap_or(0)).sum();
         let gpu = parts["gpu"]["reserved"].as_u64();
         let (graphics, heap) = (graphics(), heap());
@@ -106,11 +109,34 @@ fn measure() {
             }
         }
         crate::report(json!({"name": "one.client.gpu.encoders", "value": encoders, "attributes": attributes}));
+        let regions = regions();
+        let with = |key: &str, value: &str| {
+            let mut more = attributes.clone();
+            more[key] = json!(value);
+            more
+        };
+        for (kind, bytes) in &kinds {
+            crate::report(json!({"name": "one.client.memory.texture", "value": mb(*bytes), "attributes": with("one.texture", kind)}));
+        }
+        for (region, bytes) in &regions {
+            crate::report(json!({"name": "one.client.memory.region", "value": mb(*bytes), "attributes": with("one.region", region)}));
+        }
         if let Some(process) = process
             && mb(process.saturating_sub(surfaces)) > budget(state) as f64
         {
+            let list = |parts: Vec<(String, u64)>| parts.into_iter().filter(|(_, bytes)| *bytes >= 5_000_000).map(|(name, bytes)| format!("{name} {}", mb(bytes))).collect::<Vec<_>>().join(", ");
+            // Where it is goes beside the error, not in it, as an alert tells one error from another by its words.
+            let held = format!(
+                "the GPU {}, graphics {}, the heap {} (JS {}), textures [{}], regions [{}]",
+                said(gpu),
+                said(graphics),
+                said(heap),
+                said(Some(js)),
+                list(kinds.iter().map(|(kind, bytes)| ((*kind).to_owned(), *bytes)).collect()),
+                list(regions.clone()),
+            );
             let error = format!("the app holds {} MB {state} beside its windows' surfaces, over its {} MB budget", mb(process.saturating_sub(surfaces)), budget(state));
-            crate::report(json!({"name": "one.client.memory.over", "error": error, "attributes": attributes}));
+            crate::report(json!({"name": "one.client.memory.over", "error": error, "attributes": with("one.held", &held)}));
         }
         // A page's JS holding a quarter of all it may, which is far more than a page holds, so a leak shows long before
         // a page runs out (`renderer::js::memory_limit`).
@@ -182,4 +208,56 @@ fn heap() -> Option<u64> {
 #[cfg(not(target_vendor = "apple"))]
 fn heap() -> Option<u64> {
     None
+}
+
+/// Where the process's memory is, by kind of region, in bytes of what's dirty or swapped (what `vmmap -summary` lists
+/// and `footprint` adds up): the heap by its allocator's zones (`malloc`), the stacks, the frameworks' memory by the
+/// name the system gives each kind (`tag <n>` where it has none here), biggest first. A Mac's and an iPhone's.
+#[cfg(target_vendor = "apple")]
+fn regions() -> Vec<(String, u64)> {
+    use mach2::vm_region::vm_region_submap_info_64;
+    // Safety: this task's own port, which needs no releasing.
+    let task = unsafe { mach2::traps::mach_task_self() };
+    // Safety: the page size is only read.
+    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64;
+    let mut by_kind = std::collections::BTreeMap::<u32, u64>::new();
+    let (mut address, mut depth) = (0u64, 0u32);
+    loop {
+        let (mut size, mut count) = (0u64, vm_region_submap_info_64::count());
+        let mut info = std::mem::MaybeUninit::<vm_region_submap_info_64>::zeroed();
+        // Safety: the info is the size said, and the task is this one.
+        let read = unsafe { mach2::vm::mach_vm_region_recurse(task, &mut address, &mut size, &mut depth, info.as_mut_ptr().cast(), &mut count) };
+        if read != mach2::kern_return::KERN_SUCCESS {
+            break;
+        }
+        // Safety: it's filled in where it says it read.
+        let info = unsafe { info.assume_init() };
+        if info.is_submap != 0 {
+            depth += 1;
+            continue;
+        }
+        *by_kind.entry(info.user_tag).or_default() += (u64::from(info.pages_dirtied) + u64::from(info.pages_swapped_out)) * page;
+        address += size;
+    }
+    // <mach/vm_statistics.h>'s VM_MEMORY_*: the allocator's are 1 to 11 (but 5 and 6).
+    let name = |tag: u32| match tag {
+        1..=4 | 7..=9 | 11 => "malloc".to_owned(),
+        30 => "stack".to_owned(),
+        33 => "dylib".to_owned(),
+        87 => "iosurface".to_owned(),
+        99 => "ioaccelerator".to_owned(),
+        tag => format!("tag {tag}"),
+    };
+    let mut named = std::collections::BTreeMap::<String, u64>::new();
+    for (tag, bytes) in by_kind {
+        *named.entry(name(tag)).or_default() += bytes;
+    }
+    let mut named: Vec<(String, u64)> = named.into_iter().collect();
+    named.sort_by_key(|(_, bytes)| std::cmp::Reverse(*bytes));
+    named
+}
+
+#[cfg(not(target_vendor = "apple"))]
+fn regions() -> Vec<(String, u64)> {
+    Vec::new()
 }
