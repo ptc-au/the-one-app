@@ -68,6 +68,12 @@ const NOISE: Record<string, Question> = {
     "It only notes a build, deploy or release",
     "It says something failed, or names none",
   ],
+  platform_transient: [
+    "a platform's rare transient",
+    "Is this a rare, steady transient that the hosting platform itself reports (such as Cloudflare's \"Network connection lost\", a connection reset, or an internal error it asks to retry), seen only a few times a day and not rising, with nothing in the detail showing that a person's call, a job or an app failed because of it? Not: anything happening many times an hour, rising, or followed by failed calls.",
+    "A rare platform transient",
+    "Not a rare platform transient",
+  ],
   outside_limit: ["an outside service's limit", "Is this an outside service's quota or rate limit?", "An outside limit", "Not an outside limit"],
   own_setup: [
     "one person's own setup",
