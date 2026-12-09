@@ -12,7 +12,7 @@ import { forget, type Folder } from "../snapshots.ts";
 
 type Table = { name: string; rows: number; sha256: string };
 type Tables = { tables: Table[] };
-type Restored = { ok: boolean; found: Record<string, number>; problems?: string[] };
+type Restored = { restored: boolean; found: Record<string, number> };
 
 export type Owner = { owner: string; name: string };
 
@@ -68,6 +68,13 @@ export async function moveApp(env: Env, from: Owner, to: Owner & { code: string 
       continue;
     }
     const held = (await inspect(newId)).tables;
+    if (alike(was, held)) {
+      // An earlier run restored it and stopped before clearing: the move is done, so let the old one go.
+      await clear();
+      await forget(env, folder);
+      done.push({ actor: `${newId}/${folder.name}`, tables: held });
+      continue;
+    }
     const rows = held.reduce((all, table) => all + table.rows, 0);
     if (rows > 0) {
       const tables = held.filter((table) => table.rows > 0).map((table) => `${table.name} ${table.rows}`).join(", ");
@@ -76,7 +83,7 @@ export async function moveApp(env: Env, from: Owner, to: Owner & { code: string 
     // The old Actor snapshots into the new id's folder, with the code it runs as now: the database is what moves, not the app.
     await durable(env.ACTORS, `${oldId}/${folder.name}`, (one) => one.move({ app: newId, ...call, message: { op: "snapshot" } }), { repeat: false });
     const restored = (await durable(env.ACTORS, `${newId}/${folder.name}`, (one) => one.move({ app: newId, ...call, message: { op: "restore" } }), { repeat: false })) as Restored;
-    if (restored.ok !== true) throw new Error(`${folder.name}'s data wasn't restored: ${JSON.stringify(restored)}`);
+    if (restored.restored !== true) throw new Error(`${folder.name}'s data wasn't restored: ${JSON.stringify(restored)}`);
     const now = (await inspect(newId)).tables;
     if (!alike(was, now)) throw new Error(`${folder.name}'s data doesn't match what ${oldId} held; the old Actor is as it was`);
     await clear();
