@@ -37,7 +37,7 @@ const TROUBLE: Record<string, Question> = {
   ],
   telemetry_database: [
     "telemetry pipeline",
-    "Is the network's telemetry pipeline, R2 Iceberg storage, or Basin SQL query/alert evaluation failing or not receiving data?",
+    "Is the network's telemetry pipeline, R2 Iceberg storage, or Basin SQL query/alert evaluation failing or not receiving data? Not: a query its caller wrote wrong (invalid query, no field named, a syntax error), which is that caller's mistake.",
     "Telemetry is in trouble",
     "It is not about telemetry",
   ],
