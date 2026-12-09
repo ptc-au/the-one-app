@@ -13,7 +13,8 @@ import { moved, Snapshots } from "../snapshots.ts";
 import { durable } from "../durable.ts";
 import * as bucket from "../bucket.ts";
 import { ask, Refused } from "./secrets.ts";
-import { Failure, SCHEMA, refused, statusError, type Sql } from "./items.ts";
+import { Failure, SCHEMA, refused, statusError, type Item, type Sql } from "./items.ts";
+import { oneRenewal } from "./sign_in.ts";
 import { expire, nextAlarm, tool, whoOf, type Call, type Context, type Host, type Who } from "./tools.ts";
 
 /** The answer to a call: its value, or why it failed, as the server's Rust says a refusal. */
@@ -25,6 +26,8 @@ export type ServiceCall = Call & { prefix?: string; outside?: unknown };
 export class Vault extends DurableObject<Env> {
   #snapshots = new Snapshots(this.ctx.storage, async () => nextAlarm(this.#sql()));
   #resealing = new Set<string>();
+  /** The sign-in renewal running for an item, by item id, which every call that needs it waits on. */
+  #renewals = new Map<string, Promise<Item>>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -82,6 +85,7 @@ export class Vault extends DurableObject<Env> {
           this.#resealing.delete(id);
         }
       },
+      renewal: (id, work) => oneRenewal(this.#renewals, id, work),
       context: (who: Who) => {
         const key = `${who.actor}`;
         if (!contexts.has(key)) contexts.set(key, vaultApps(env, { app: "vault", subject, actor: who.actor, caller: who.caller }) as Promise<Context>);

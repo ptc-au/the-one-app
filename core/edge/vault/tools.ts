@@ -91,6 +91,8 @@ export interface Host {
   vaultRecipients(as: { app: string; subject: string | null; actor: string | null }): Promise<any>;
   vaultDeviceOp(op: string, args: Record<string, unknown>, as: { app: string; subject: string | null; actor: string | null }): Promise<any>;
   vaultContents(args: Record<string, unknown>, as: { app: string; subject: string | null; actor: string | null }): Promise<any>;
+  /** Runs `work`, the renewal of `id`'s sign-in, once while calls wait on it: one already running is what every caller for the same item waits on (`sign_in.ts`'s `renewed`). */
+  renewal(id: string, work: () => Promise<Item>): Promise<Item>;
   /** What the server says of the apps for this call (`vault.apps`). */
   context(who: Who): Promise<Context>;
   /** Whether the bucket has `key`, and keeping or removing one. */

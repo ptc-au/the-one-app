@@ -1,7 +1,7 @@
 // Vault's sign-ins to outside services (all-Workers step 5), ported from `core/runtime/src/serve/vault/sign_in.rs`: OAuth 2
 // (RFC 6749) with PKCE (RFC 7636), begun by an app (`vault_sign_in`), opened in one browser and finished there (the edge's
-// `/vault/start` and `/vault/callback`, `worker.ts`), its tokens sealed by the edge; and renewing an access token, by one
-// call at a time (`renewing`), when it ends or a site says it has (401).
+// `/vault/start` and `/vault/callback`, `worker.ts`), its tokens sealed by the edge; and renewing an access token once when
+// it ends or a site says it has (401), with every call that needs it then waiting on that one renewal (`oneRenewal`).
 import { getDomain } from "tldts";
 import {
   artifactOf,
@@ -31,8 +31,6 @@ import { calling, madeArtifact, notify, type Host, type Who } from "./tools.ts";
 /** How long a sign-in waits for its browser, and how long one is kept after, in seconds. */
 const WAITS = 600;
 const KEPT = 86_400;
-/** How long another call's claim on renewing a sign-in's token holds, in seconds. */
-const RENEWS = 120;
 
 const ELSEWHERE = "Finish signing in in the browser you began in, or start it again.";
 const WAITED = "This sign-in waited too long. Start it again.";
@@ -413,27 +411,43 @@ export async function signInUsed(host: Host, subject: string, who: Who, item: It
   const fetched = (i: Item) => host.secrets("fetch", { artifact: artifactOf(subject, i.id), fields: given(i), request }, who.caller?.client?.signed);
   const got = await fetched(there);
   if (!item.oauth || got.status !== 401 || ending) return got;
-  const again = await renewed(host, subject, who, there);
-  if (field(again, "access_token")?.sealed === field(there, "access_token")?.sealed) throw refused(`${item.name}'s sign-in is being renewed. Try again in a moment.`);
-  return fetched(again);
+  return fetched(await renewed(host, subject, who, there));
 }
 
-/** `had` with its access token renewed, by this call where none other claims it, or by the one that does. */
+/**
+ * `work`, the renewal of item `id`'s sign-in, run once while calls wait on it: a call that finds one running for the
+ * same item waits for its answer, and a renewal that fails fails each of them with its own error.
+ */
+export function oneRenewal(inFlight: Map<string, Promise<Item>>, id: string, work: () => Promise<Item>): Promise<Item> {
+  const running = inFlight.get(id);
+  if (running) return running;
+  const { promise, resolve, reject } = Promise.withResolvers<Item>();
+  inFlight.set(id, promise);
+  Promise.resolve()
+    .then(() => work())
+    .then(resolve, reject);
+  return promise.finally(() => {
+    if (inFlight.get(id) === promise) inFlight.delete(id);
+  });
+}
+
+/** `had` with its access token renewed: by the one renewal for its item, which every call that needs it waits on. */
 async function renewed(host: Host, subject: string, who: Who, had: Item): Promise<Item> {
   if (!field(had, "refresh_token")) throw refused(`${had.name} has no way to renew its sign-in. Sign in again.`);
-  const mine = randomId(9);
   const hadToken = field(had, "access_token")?.sealed ?? null;
-  const claimed = host.transaction((sql) => {
-    const there = byId(sql, had.id);
-    if (!there) throw refused(`There's no item named ${had.name} in the Vault.`);
-    const active = !!there.oauth?.renewing && there.oauth.renewing.at > now() - RENEWS;
-    if ((field(there, "access_token")?.sealed ?? null) === hadToken && there.oauth && !active) write(sql, there.id, there.name, null, { set: [["oauth", { ...there.oauth, renewing: { id: mine, at: now() } }]] });
-    return byId(sql, had.id) ?? there;
+  return host.renewal(had.id, async () => {
+    const mine = randomId(9);
+    const claimed = host.transaction((sql) => {
+      const there = byId(sql, had.id);
+      if (!there) throw refused(`There's no item named ${had.name} in the Vault.`);
+      if (!there.oauth) throw refused(`${had.name} has no way to renew its sign-in. Sign in again.`);
+      if ((field(there, "access_token")?.sealed ?? null) !== hadToken) return there;
+      // A claim found here was left by an instance that's gone: the renewal it began can't still run, so this one takes it over.
+      return write(sql, there.id, there.name, null, { set: [["oauth", { ...there.oauth, renewing: { id: mine, at: now() } }]] });
+    });
+    if ((field(claimed, "access_token")?.sealed ?? null) !== hadToken) return claimed;
+    return renew(host, subject, who, claimed, mine);
   });
-  if ((field(claimed, "access_token")?.sealed ?? null) !== hadToken) return claimed;
-  if (claimed.oauth?.renewing?.id === mine) return renew(host, subject, who, claimed, mine);
-  if (claimed.oauth && claimed.oauth.expires > now()) return claimed;
-  throw refused(`${had.name}'s sign-in is being renewed. Try again in a moment.`);
 }
 
 const withoutRenewing = (oauth: OAuth): OAuth => {
