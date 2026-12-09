@@ -15,6 +15,7 @@ import { blake3 } from "@noble/hashes/blake3.js";
 import { failing, hex } from "../ask.ts";
 import { durable, transient } from "../durable.ts";
 import { admits } from "../network.ts";
+import { send } from "./common.ts";
 
 /** What each of iroh's frames starts with, its type (`FrameType`, as a one-byte QUIC varint). */
 const SERVER_CHALLENGE = 0;
@@ -76,52 +77,55 @@ export class Relay extends DurableObject<Env> {
     this.ctx.acceptWebSocket(server);
     const challenge = crypto.getRandomValues(new Uint8Array(16));
     server.serializeAttachment({ state: "challenge", challenge: hex.encode(challenge), token, version, slot } satisfies Attached);
-    server.send(frame(SERVER_CHALLENGE, challenge));
+    send(server, frame(SERVER_CHALLENGE, challenge));
     return new Response(null, { status: 101, webSocket: client, headers: { "sec-websocket-protocol": `iroh-relay-v${version}` } });
   }
 
   async webSocketMessage(socket: WebSocket, message: string | ArrayBuffer) {
-    this.heard.set(socket, Date.now());
-    if (typeof message === "string" || message.byteLength > MAX_FRAME || message.byteLength < 1) return socket.close(1003, "A frame is binary and at most 64 KiB");
-    const bytes = new Uint8Array(message);
-    const attached = socket.deserializeAttachment() as Attached | null;
-    if (attached?.state === "challenge") return this.authenticate(socket, attached, bytes);
-    if (attached?.state !== "open") return socket.close(1002, "No handshake");
-    switch (bytes[0]) {
-      case CLIENT_TO_RELAY_DATAGRAM:
-      case CLIENT_TO_RELAY_DATAGRAM_BATCH: {
-        if (bytes.length < 1 + 32 + 1) return socket.close(1002, "A datagram frame is too short");
-        const to = hex.encode(bytes.subarray(1, 33));
-        const bySlot = (await this.sockets()).get(to);
-        const slot = attached.slot ?? "edge";
-        const isOpen = (s?: WebSocket) => (s?.readyState === WebSocket.OPEN ? s : undefined);
-        const peer = isOpen(bySlot?.get(slot)) ?? [...(bySlot?.values() ?? [])].find(isOpen);
-        if (!peer) return;
-        // The frame is passed on as it came, with its type and whom it's from: ECN, segment size and contents as they are.
-        const out = bytes.slice();
-        out[0] = bytes[0] === CLIENT_TO_RELAY_DATAGRAM ? RELAY_TO_CLIENT_DATAGRAM : RELAY_TO_CLIENT_DATAGRAM_BATCH;
-        out.set(hex.decode(attached.key), 1);
-        peer.send(out);
-        if (!attached.peers.includes(to) && attached.peers.length < PEERS) socket.serializeAttachment({ ...attached, peers: [...attached.peers, to] } satisfies Attached);
-        return;
+    try {
+      this.heard.set(socket, Date.now());
+      if (typeof message === "string" || message.byteLength > MAX_FRAME || message.byteLength < 1) return socket.close(1003, "A frame is binary and at most 64 KiB");
+      const bytes = new Uint8Array(message);
+      const attached = socket.deserializeAttachment() as Attached | null;
+      if (attached?.state === "challenge") return await this.authenticate(socket, attached, bytes);
+      if (attached?.state !== "open") return socket.close(1002, "No handshake");
+      switch (bytes[0]) {
+        case CLIENT_TO_RELAY_DATAGRAM:
+        case CLIENT_TO_RELAY_DATAGRAM_BATCH: {
+          if (bytes.length < 1 + 32 + 1) return socket.close(1002, "A datagram frame is too short");
+          const to = hex.encode(bytes.subarray(1, 33));
+          const bySlot = (await this.sockets()).get(to);
+          const slot = attached.slot ?? "edge";
+          const isOpen = (s?: WebSocket) => (s?.readyState === WebSocket.OPEN ? s : undefined);
+          const peer = isOpen(bySlot?.get(slot)) ?? [...(bySlot?.values() ?? [])].find(isOpen);
+          if (!peer) return;
+          // The frame is passed on as it came, with its type and whom it's from: ECN, segment size and contents as they are.
+          const out = bytes.slice();
+          out[0] = bytes[0] === CLIENT_TO_RELAY_DATAGRAM ? RELAY_TO_CLIENT_DATAGRAM : RELAY_TO_CLIENT_DATAGRAM_BATCH;
+          out.set(hex.decode(attached.key), 1);
+          send(peer, out);
+          if (!attached.peers.includes(to) && attached.peers.length < PEERS) socket.serializeAttachment({ ...attached, peers: [...attached.peers, to] } satisfies Attached);
+          return;
+        }
+        case PING:
+          if (bytes.length === 9) send(socket, frame(PONG, bytes.subarray(1)));
+          return;
+        case PONG:
+          return;
+        default:
+          return socket.close(1002, "Unknown frame");
       }
-      case PING:
-        if (bytes.length === 9) socket.send(frame(PONG, bytes.subarray(1)));
-        return;
-      case PONG:
-        return;
-      default:
-        return socket.close(1002, "Unknown frame");
+    } catch (error) {
+      failing(error);
+      throw error;
     }
   }
 
   /** The client's answer to the challenge: it holds its endpoint's key, and the network admits it. */
   async authenticate(socket: WebSocket, attached: Extract<Attached, { state: "challenge" }>, bytes: Uint8Array) {
     const deny = (reason: string) => {
-      if (socket.readyState !== WebSocket.OPEN) return;
       const why = new TextEncoder().encode(reason);
-      socket.send(frame(SERVER_DENIES_AUTH, new Uint8Array([why.length]), why));
-      socket.close(1008, reason);
+      if (send(socket, frame(SERVER_DENIES_AUTH, new Uint8Array([why.length]), why))) socket.close(1008, reason);
     };
     // `ClientAuth`: its type, the key, and the signature as postcard's bytes (a length, 64, and the signature).
     if (bytes[0] !== CLIENT_AUTH || bytes.length !== 1 + 32 + 1 + 64 || bytes[33] !== 64) return deny("signature invalid");
@@ -149,24 +153,35 @@ export class Relay extends DurableObject<Env> {
       // Another connection holds this key on the same relay URL: it's told so, and ends, as iroh's relay does.
       // A connection that closed before its close event woke this has nothing to be told: it's gone, as a peer that isn't open is.
       const was = before.deserializeAttachment() as Attached;
-      if (was.state === "open" && was.version === 2 && before.readyState === WebSocket.OPEN) before.send(frame(STATUS, new Uint8Array([SAME_ENDPOINT_ID_CONNECTED])));
+      if (was.state === "open" && was.version === 2) send(before, frame(STATUS, new Uint8Array([SAME_ENDPOINT_ID_CONNECTED])));
       bySlot.delete(slot);
       before.close(1000, "Another endpoint connected with the same endpoint id");
     }
+    // A connection that went while it was being admitted is gone, and leaves nothing to register or answer.
+    if (!send(socket, frame(SERVER_CONFIRMS_AUTH))) return;
     socket.serializeAttachment({ state: "open", key: endpoint, device, tools, until: admitted.until, version: attached.version, slot, peers: [] } satisfies Attached);
     bySlot.set(slot, socket);
-    socket.send(frame(SERVER_CONFIRMS_AUTH));
     // In Telemetry as a span of its own: who connects, so a device that's relayed here is told from one that isn't.
     console.log(JSON.stringify({ telemetry: { name: "edge relay connected", start: Date.now(), end: Date.now(), attributes: { "one.run": endpoint, ...(device && { "one.device": device }) } } }));
     await this.look(true);
   }
 
   async webSocketClose(socket: WebSocket) {
-    await this.gone(socket);
+    try {
+      await this.gone(socket);
+    } catch (error) {
+      failing(error);
+      throw error;
+    }
   }
 
   async webSocketError(socket: WebSocket) {
-    await this.gone(socket);
+    try {
+      await this.gone(socket);
+    } catch (error) {
+      failing(error);
+      throw error;
+    }
   }
 
   /** `socket` ended: whoever it sent to is told it's gone once no slot remains open, and the network's `Presence` is told who's connected. */
@@ -184,9 +199,7 @@ export class Relay extends DurableObject<Env> {
       for (const peer of attached.peers) {
         const peerSlots = sockets.get(peer);
         if (!peerSlots) continue;
-        for (const other of peerSlots.values()) {
-          if (other.readyState === WebSocket.OPEN) other.send(gone);
-        }
+        for (const other of peerSlots.values()) send(other, gone);
       }
     }
     await this.report();

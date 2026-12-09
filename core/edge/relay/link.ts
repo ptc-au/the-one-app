@@ -13,9 +13,11 @@
 // unasked (`notify`, `notices.ts`). Each call's frames are `calls.ts`'s.
 import { DurableObject } from "cloudflare:workers";
 import { pushAgentFilesToDevice } from "../agent-files.ts";
+import { failing } from "../ask.ts";
 import { durable, transient } from "../durable.ts";
 import { cachedDevice, cachedOwners, signedMembers } from "../network.ts";
 import { step, type Calls, type Do, type Event } from "./calls.ts";
+import { send } from "./common.ts";
 
 /** How many bytes of a call's body one frame holds at most: a WebSocket message the edge takes is at most 32 MiB, as Workers says, and a smaller one lets calls share the socket. */
 export const FRAME = 1024 * 1024;
@@ -80,7 +82,8 @@ export class DeviceLink extends DurableObject<Env> {
     if (attached.peer) {
       const members = await signedMembers(this.env, attached.device, stamp ?? undefined).catch(() => null);
       if (stamp !== null || members !== null) {
-        server.send(
+        send(
+          server,
           JSON.stringify({
             ...(stamp !== null && { access: { stamp, revoked: [] } }),
             ...(members !== null && { members }),
@@ -110,7 +113,7 @@ export class DeviceLink extends DurableObject<Env> {
   notify(message: string): void {
     const now = Date.now();
     for (const socket of this.ctx.getWebSockets()) {
-      if (socket.readyState === WebSocket.OPEN && (socket.deserializeAttachment() as Attached).until > now) socket.send(message);
+      if ((socket.deserializeAttachment() as Attached).until > now) send(socket, message);
     }
   }
 
@@ -140,7 +143,7 @@ export class DeviceLink extends DurableObject<Env> {
       ? { jsonrpc: "2.0", id, method: "tools/call", params: { name: asked.tool, arguments: asked.args ?? {}, _meta: meta } }
       : { jsonrpc: "2.0", id, method: "tools/call", params: { name: "runtime_op", arguments: { args: { app: asked.app, what: asked.what, args: asked.args ?? {} } }, _meta: meta } };
     try {
-      socket.send(JSON.stringify({ id, request, bytes: body !== undefined }));
+      if (!send(socket, JSON.stringify({ id, request, bytes: body !== undefined }))) throw new Error(ENDED);
       if (body) await this.#send(socket, id, body);
     } catch (error) {
       result.catch(() => {});
@@ -155,11 +158,7 @@ export class DeviceLink extends DurableObject<Env> {
     const payload = JSON.stringify({ access: { stamp, revoked }, ...(members ? { members } : {}) });
     for (const socket of this.ctx.getWebSockets()) {
       const attached = socket.deserializeAttachment() as Attached | null;
-      if (socket.readyState === WebSocket.OPEN && attached?.peer) {
-        try {
-          socket.send(payload);
-        } catch {}
-      }
+      if (attached?.peer) send(socket, payload);
     }
   }
 
@@ -181,46 +180,63 @@ export class DeviceLink extends DurableObject<Env> {
     }
   }
 
-  /** Sends a call's body, a frame at a time, and its end. */
+  /** Sends a call's body, a frame at a time, and its end. The device going mid-body ends the call as a gone peer. */
   async #send(socket: WebSocket, id: number, body: ReadableStream<Uint8Array>) {
     for await (const chunk of body) {
-      for (let at = 0; at < chunk.length; at += FRAME) socket.send(frame(id, chunk.subarray(at, at + FRAME)));
+      for (let at = 0; at < chunk.length; at += FRAME) {
+        if (!send(socket, frame(id, chunk.subarray(at, at + FRAME)))) throw new Error(ENDED);
+      }
     }
-    socket.send(frame(id, new Uint8Array()));
+    if (!send(socket, frame(id, new Uint8Array()))) throw new Error(ENDED);
   }
 
   async webSocketMessage(socket: WebSocket, message: string | ArrayBuffer) {
-    if (typeof message === "string") {
-      let said: { id?: unknown; response?: Answered["response"]; bytes?: unknown };
-      try {
-        said = JSON.parse(message);
-      } catch {
+    try {
+      if (typeof message === "string") {
+        let said: { id?: unknown; response?: Answered["response"]; bytes?: unknown };
+        try {
+          said = JSON.parse(message);
+        } catch {
+          return;
+        }
+        if (typeof said.id === "number") this.#apply(socket, { kind: "response", id: said.id, bytes: said.bytes === true }, said.response);
         return;
       }
-      if (typeof said.id === "number") this.#apply(socket, { kind: "response", id: said.id, bytes: said.bytes === true }, said.response);
-      return;
+      if (message.byteLength < 4) return;
+      const id = new DataView(message).getUint32(0);
+      this.#apply(socket, { kind: message.byteLength === 4 ? "end" : "chunk", id }, undefined, new Uint8Array(message, 4));
+    } catch (error) {
+      failing(error);
+      throw error;
     }
-    if (message.byteLength < 4) return;
-    const id = new DataView(message).getUint32(0);
-    this.#apply(socket, { kind: message.byteLength === 4 ? "end" : "chunk", id }, undefined, new Uint8Array(message, 4));
   }
 
   async webSocketClose(socket: WebSocket, code: number, reason: string, wasClean: boolean) {
-    const attached = socket.deserializeAttachment() as Attached | null;
-    say("edge link closed", { "one.device": attached?.device ?? "", "link.code": code, "link.reason": reason, "link.clean": wasClean });
-    this.#apply(socket, { kind: "close" });
-    socket.close();
-    if (attached?.device && !this.connected()) {
-      this.ctx.waitUntil(durable(this.env.PRESENCE, "network", (presence) => presence.linked(attached.device, false)).catch(() => {}));
+    try {
+      const attached = socket.deserializeAttachment() as Attached | null;
+      say("edge link closed", { "one.device": attached?.device ?? "", "link.code": code, "link.reason": reason, "link.clean": wasClean });
+      this.#apply(socket, { kind: "close" });
+      socket.close();
+      if (attached?.device && !this.connected()) {
+        this.ctx.waitUntil(durable(this.env.PRESENCE, "network", (presence) => presence.linked(attached.device, false)).catch(() => {}));
+      }
+    } catch (error) {
+      failing(error);
+      throw error;
     }
   }
 
   async webSocketError(socket: WebSocket, error: unknown) {
-    const attached = socket.deserializeAttachment() as Attached | null;
-    say("edge link error", { "one.device": attached?.device ?? "", "link.error": String(error) });
-    this.#apply(socket, { kind: "close" });
-    if (attached?.device && !this.connected()) {
-      this.ctx.waitUntil(durable(this.env.PRESENCE, "network", (presence) => presence.linked(attached.device, false)).catch(() => {}));
+    try {
+      const attached = socket.deserializeAttachment() as Attached | null;
+      say("edge link error", { "one.device": attached?.device ?? "", "link.error": String(error) });
+      this.#apply(socket, { kind: "close" });
+      if (attached?.device && !this.connected()) {
+        this.ctx.waitUntil(durable(this.env.PRESENCE, "network", (presence) => presence.linked(attached.device, false)).catch(() => {}));
+      }
+    } catch (thrown) {
+      failing(thrown);
+      throw thrown;
     }
   }
 
@@ -270,7 +286,7 @@ export class DeviceLink extends DurableObject<Env> {
         open.bytes?.abort(socket.readyState === WebSocket.OPEN ? new Error("The call was cancelled.") : gone).catch(() => {});
         break;
       case "stop":
-        if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ id, cancel: true }));
+        send(socket, JSON.stringify({ id, cancel: true }));
         break;
     }
   }
