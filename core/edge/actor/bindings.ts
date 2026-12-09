@@ -7,6 +7,7 @@
 // privileged entrypoint/method enforces `requireSystem` on the host side as defense-in-depth.
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { withAccessScope } from "../access.ts";
+import { notifyDevices } from "../notices.ts";
 import { durable } from "../durable.ts";
 import {
   appsCallForSubject,
@@ -198,6 +199,12 @@ export class WebhooksBinding extends WorkerEntrypoint<Env, Whose> {
 export class NotifyBinding extends WorkerEntrypoint<Env, Whose> {
   send(n: { title?: unknown; body?: unknown; subject?: unknown }) {
     return withAccessScope(() => notifySend(this.env, this.ctx.props, n));
+  }
+  /** `ctx.changed()`: tells the devices of whose data this is (all, for the network's) that `queries` of the app, or all of them, answer differently now. */
+  changed(queries?: readonly string[]) {
+    const { app, subject, descriptor } = this.ctx.props;
+    const scope = descriptor?.own === "network" || !subject || subject === "network" ? { all: true } : { subject };
+    return notifyDevices(this.env, scope, queries ? { tools: queries.map((q) => `${app}_${q}`) } : { app }).catch(() => {});
   }
 }
 

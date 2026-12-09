@@ -540,7 +540,7 @@ function workerEnv(appName, actorName, reading = false) {
   });
 }
 
-function workerContext(subject, caller, waiting) {
+function workerContext(subject, caller, track) {
   const controller = new AbortController();
   return Object.freeze({
     subject,
@@ -548,8 +548,8 @@ function workerContext(subject, caller, waiting) {
     signal: controller.signal,
     progress() {},
     elicit: async () => ({ action: "cancel" }),
-    changed() {},
-    waitUntil: (promise) => void waiting.push(promise),
+    changed: (queries) => void track(rpc(call().bindings.NOTIFY.changed(queries))),
+    waitUntil: (promise) => void track(promise),
     owns: (of) => rpc(call().bindings.ACCESS.owns(of)),
   });
 }
@@ -637,19 +637,14 @@ export class App extends DurableObject {
       if (fn.placement !== undefined && !one.serves(fn, "server")) throw one.elsewhere(`${name} is placed on the device, not a Worker`);
       const resolvedName = actorName ?? (ns.app?.own === "network" ? "network" : (subject ?? "network"));
       const envObj = workerEnv(ns.app?.name, resolvedName, fn.kind === "query");
-      const waiting = [];
-      const ctx = workerContext(subject, caller, waiting);
-      const done = (r) => {
-        for (const p of waiting) this.#track(p);
-        return r;
-      };
+      const ctx = workerContext(subject, caller, (p) => this.#track(p));
       if (fn.kind === "webhook") {
         const request = new Request(args.url, { method: args.method, headers: args.headers, body: args.body ?? null });
-        return Promise.resolve(fn.handler(request, envObj, ctx)).then(async (r) => done({
+        return Promise.resolve(fn.handler(request, envObj, ctx)).then(async (r) => ({
           $response: { status: r.status, headers: Object.fromEntries(r.headers), base64: new Uint8Array(await r.arrayBuffer()).toBase64() },
         }));
       }
-      return Promise.resolve(fn.kind === "schedule" ? fn.handler(envObj, ctx) : fn.handler(args, envObj, ctx)).then(done);
+      return fn.kind === "schedule" ? fn.handler(envObj, ctx) : fn.handler(args, envObj, ctx);
     });
   }
 
@@ -685,10 +680,8 @@ export class Runner extends WorkerEntrypoint {
         const fn = ns[name];
         if (typeof fn?.handler !== "function") throw new Error(`no query or mutation ${name}`);
         const envObj = workerEnv(ns.app?.name, actorName, fn.kind === "query");
-        const waiting = [];
-        const ctx = workerContext(subject, caller, waiting);
+        const ctx = workerContext(subject, caller, (p) => this.ctx.waitUntil(p));
         const value = await plain(await fn.handler(args, envObj, ctx));
-        for (const p of waiting) this.ctx.waitUntil(p);
         return { value };
       } catch (e) {
         return { error: failure(e) };
