@@ -1,7 +1,7 @@
 // Typed Workers RPC bindings injected into app Dynamic Workers (`facet.dynamic.js`).
 //
 // Normal apps receive only the scoped normal bindings (`BLOBS`, `APPS`, `EVENTS`, `FETCH`,
-// `ASSETS`, `WEBHOOKS`, `NOTIFY`, `TELEMETRY`, `ACCESS`). System-only bindings (`ARTIFACTS`,
+// `ASSETS`, `IMAGES`, `WEBHOOKS`, `NOTIFY`, `TELEMETRY`, `ACCESS`). System-only bindings (`ARTIFACTS`,
 // `HOOKS`, `DEVICES`, `NETWORK`, `USERS`, `GIT`, `EDGE`, `PUSH`) are injected only when the
 // app is an owner-approved system app (`props.descriptor.system === true`), and every
 // privileged entrypoint/method enforces `requireSystem` on the host side as defense-in-depth.
@@ -170,6 +170,13 @@ export class FetchBinding extends WorkerEntrypoint<Env, Whose> {
   request(req: FetchRequest, body?: Uint8Array, stream?: ReadableStream<Uint8Array>) {
     if (!req.vault && !req.account) return platformFetch(this.env, this.ctx.props, req, body, stream);
     return withAccessScope(() => platformFetch(this.env, this.ctx.props, req, body, stream));
+  }
+}
+
+/** `env.IMAGES` for any app: the pictures are made by the images part (`images/worker.ts`). */
+export class ImagesBinding extends WorkerEntrypoint<Env, Whose> {
+  run(args: unknown, blobs: Uint8Array[]) {
+    return this.env.IMAGES.run(args, blobs);
   }
 }
 
@@ -427,6 +434,7 @@ type BindingExports = {
   EventsBinding: BindingFactory<EventsBinding>;
   FetchBinding: BindingFactory<FetchBinding>;
   AssetsBinding: BindingFactory<AssetsBinding>;
+  ImagesBinding: BindingFactory<ImagesBinding>;
   WebhooksBinding: BindingFactory<WebhooksBinding>;
   NotifyBinding: BindingFactory<NotifyBinding>;
   TelemetryBinding: BindingFactory<TelemetryBinding>;
@@ -447,6 +455,7 @@ export type AppBindings = {
   EVENTS: EventsBinding;
   FETCH: FetchBinding;
   ASSETS: AssetsBinding;
+  IMAGES: ImagesBinding;
   WEBHOOKS: WebhooksBinding;
   NOTIFY: NotifyBinding;
   TELEMETRY: TelemetryBinding;
@@ -471,6 +480,7 @@ export function bindingsFor(rawExports: unknown, whose: Whose): AppBindings {
     EVENTS: exp.EventsBinding(opts),
     FETCH: exp.FetchBinding(opts),
     ASSETS: exp.AssetsBinding(opts),
+    IMAGES: exp.ImagesBinding(opts),
     WEBHOOKS: exp.WebhooksBinding(opts),
     NOTIFY: exp.NotifyBinding(opts),
     TELEMETRY: exp.TelemetryBinding(opts),

@@ -344,17 +344,93 @@ function deviceBindings() {
   };
 }
 
+const IMAGE_PIPELINE = Symbol("imagePipeline");
+
+/** The bytes of a source `env.IMAGES` takes: a stream (a blob's body), bytes or an ArrayBuffer. */
+async function imageBytes(source) {
+  if (source instanceof Uint8Array) return source;
+  if (source instanceof ArrayBuffer) return new Uint8Array(source);
+  if (ArrayBuffer.isView(source)) return new Uint8Array(source.buffer, source.byteOffset, source.byteLength);
+  if (typeof source?.getReader === "function") {
+    const kept = streamMeta.get(source)?.bytes;
+    return kept && !source.locked ? kept : readStream(source);
+  }
+  throw new one.RefusedError("env.IMAGES takes a stream, bytes or an ArrayBuffer");
+}
+
+/** One call to the images part: its args name the blobs by their place in `blobs`. */
+const imagesRun = (args, blobs) => rpc(call().bindings.IMAGES.run(args, blobs));
+
+function imageResult({ head, bytes }) {
+  return Object.freeze({
+    width: head.width,
+    height: head.height,
+    contentType: () => head.contentType,
+    image: () => bytesStream(bytes),
+    response: () => new Response(bytes, { headers: { "content-type": head.contentType } }),
+  });
+}
+
+/** A pipeline's steps as the crate reads them, an overlay's source added to `blobs`. */
+async function imageSteps(steps, blobs) {
+  const add = async (source) => blobs.push(await imageBytes(source)) - 1;
+  const out = [];
+  for (const step of steps) {
+    if (step.kind !== "drawImage") {
+      out.push(step);
+      continue;
+    }
+    const over = step.overlay;
+    if (over && typeof over === "object" && IMAGE_PIPELINE in over) {
+      const { source, input, steps: inner } = over[IMAGE_PIPELINE];
+      out.push({ kind: "drawImage", blob: await add(source), input, steps: await imageSteps(inner, blobs), ...step.options });
+    } else {
+      out.push({ kind: "drawImage", blob: await add(over), input: {}, steps: [], ...step.options });
+    }
+  }
+  return out;
+}
+
+function imageTransformer(source, input = {}, steps = []) {
+  return Object.freeze({
+    [IMAGE_PIPELINE]: { source, input, steps },
+    transform: (options) => imageTransformer(source, input, [...steps, { kind: "transform", ...options }]),
+    draw(overlayOrRect, options) {
+      const rect =
+        overlayOrRect &&
+        typeof overlayOrRect === "object" &&
+        !(overlayOrRect instanceof Uint8Array) &&
+        !(overlayOrRect instanceof ArrayBuffer) &&
+        typeof overlayOrRect.getReader !== "function" &&
+        !(IMAGE_PIPELINE in overlayOrRect);
+      return imageTransformer(source, input, [...steps, rect ? { kind: "drawRect", ...overlayOrRect } : { kind: "drawImage", overlay: overlayOrRect, options: options ?? {} }]);
+    },
+    async output(options = {}) {
+      const blobs = [await imageBytes(source)];
+      const resolved = await imageSteps(steps, blobs);
+      return imageResult(await imagesRun({ op: "transform", blob: 0, input, steps: resolved, output: options }, blobs));
+    },
+  });
+}
+
+const images = Object.freeze({
+  async info(source) {
+    return (await imagesRun({ op: "info", blob: 0 }, [await imageBytes(source)])).head;
+  },
+  input: (source, options = {}) => imageTransformer(source, options),
+  async pdf(pages) {
+    const blobs = await Promise.all(Array.from(pages, imageBytes));
+    return imageResult(await imagesRun({ op: "pdf", blobs: blobs.map((_, i) => i) }, blobs));
+  },
+});
+
 function workerEnv(appName, actorName, reading = false) {
   const db = workerStorage(reading);
   const declared = ns.app?.environment ?? {};
   const ownName = `${actorName}/own/${appName}`;
   return Object.freeze({
     FETCH: workerFetch,
-    IMAGES: Object.freeze({
-      info: () => Promise.reject(new one.RefusedError("env.IMAGES is only available on devices")),
-      input: () => { throw new one.RefusedError("env.IMAGES is only available on devices"); },
-      pdf: () => Promise.reject(new one.RefusedError("env.IMAGES is only available on devices")),
-    }),
+    IMAGES: images,
     ASSETS: Object.freeze({
       async fetch(input) {
         const url = new URL(input instanceof Request ? input.url : String(input), "https://assets.invalid/");

@@ -239,7 +239,7 @@ let who = null;
 const entrypoints = [];
 // The platform's own parts are these folders of `core/edge` (the deployer, beside them, is deployed on its own), and an app's is its `edge` folder. Each is three levels below the repo's root, as its copy is.
 const sources = [
-  ...["sign-in", "software-update", "notifications", "telemetry"].map((app) => ({ app, from: `${here}/${app}` })),
+  ...["sign-in", "software-update", "notifications", "telemetry", "images"].map((app) => ({ app, from: `${here}/${app}` })),
   ...[...new Glob("*/edge/wrangler.jsonc").scanSync(`${root}/apps`)].map((config) => ({ app: dirname(dirname(config)), from: `${root}/apps/${dirname(config)}` })),
 ];
 for (const { app, from } of sources) {

@@ -107,6 +107,7 @@ jobs:
             git ls-files -s -- core/edge core/ui core/protocol.json core/runtime/js/one.js clients/web \
               ':(glob)apps/*/edge/**' ':(exclude,glob)**/checks/**' ':(exclude,glob)**/*.test.ts' ':(exclude,glob)**/*.md'
             tooling/input-hash clients/web/renderer wasm32-unknown-unknown
+            tooling/input-hash core/images wasm32-unknown-unknown
           } | sha256sum | cut -d' ' -f1)
 
           linux_inputs=$(client_inputs linux-x86_64 clients/one x86_64-unknown-linux-gnu)

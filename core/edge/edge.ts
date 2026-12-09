@@ -27,6 +27,7 @@ export {
   FetchBinding,
   GitBinding,
   HooksBinding,
+  ImagesBinding,
   NetworkBinding,
   NotifyBinding,
   PushBinding,
@@ -67,6 +68,10 @@ declare global {
     DEPLOY: DurableObjectNamespace<import("./deploy/deploy.ts").Deploy>;
     /** Sandbox runner for building apps (`deploy/build.ts`). */
     SANDBOXES?: import("./deploy/build.ts").Sandboxes;
+    /** The part that makes the pictures an app's `env.IMAGES` asks for (`images/worker.ts`). */
+    IMAGES: {
+      run(args: unknown, blobs: Uint8Array[]): Promise<{ head: unknown; bytes?: Uint8Array }>;
+    };
     /** Cloudflare Artifacts namespace for `git-repos`. */
     ARTIFACTS?: Artifacts;
     /** Write idempotency and MCP Tasks Durable Objects. */

@@ -21,3 +21,8 @@ __pycache__/
 # Where the web client was built before 19 Nov 2026, which checkouts made before then still have.
 /clients/web/dist/
 /www/app-directory/seed.sql
+# Images' WebAssembly and its bindings, as `core/edge/images/build.js` builds them
+/core/edge/images/images.js
+/core/edge/images/images.d.ts
+/core/edge/images/images_bg.wasm
+/core/edge/images/images_bg.wasm.d.ts
