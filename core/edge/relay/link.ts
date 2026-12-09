@@ -13,7 +13,7 @@
 // unasked (`notify`, `notices.ts`). Each call's frames are `calls.ts`'s.
 import { DurableObject } from "cloudflare:workers";
 import { pushAgentFilesToDevice } from "../agent-files.ts";
-import { durable } from "../durable.ts";
+import { durable, transient } from "../durable.ts";
 import { cachedDevice, cachedOwners, signedMembers } from "../network.ts";
 import { step, type Calls, type Do, type Event } from "./calls.ts";
 
@@ -47,6 +47,9 @@ const frame = (id: number, bytes: Uint8Array) => {
 
 /** In Telemetry as a span of its own, as `Relay` says who connects. */
 const say = (name: string, attributes: Record<string, string | number | boolean>) => console.log(JSON.stringify({ telemetry: { name, start: Date.now(), end: Date.now(), attributes } }));
+
+/** What a call fails with when the device's connection to the edge did, whether its socket went or the object holding them did. */
+const ENDED = "This device's connection to the network's edge ended before it answered.";
 
 export class DeviceLink extends DurableObject<Env> {
   /** The id the next call gets: up from 1, so no call on a socket is taken for another's. */
@@ -239,7 +242,7 @@ export class DeviceLink extends DurableObject<Env> {
   #do(socket: WebSocket, session: Session, { id, what }: Do, response?: Answered["response"], chunk?: Uint8Array) {
     const open = session.open.get(id);
     if (!open) return;
-    const gone = new Error("This device's connection to the network's edge ended before it answered.");
+    const gone = new Error(ENDED);
     switch (what) {
       case "answer":
         session.open.delete(id);
@@ -309,5 +312,13 @@ export async function callDevice(
         );
   // Its caller going away has the device drop it (`cancel`): an AbortSignal doesn't cross to the object.
   signal?.addEventListener("abort", () => void durable(env.LINK, device, (link) => link.cancel(id)).catch(() => {}), { once: true });
-  return durable(env.LINK, device, (link) => link.call({ ...asked, id, signed }, body), { repeat: false });
+  try {
+    return await durable(env.LINK, device, (link) => link.call({ ...asked, id, signed }, body), { repeat: false });
+  } catch (error) {
+    // The connection to the object broke, and the runtime can't tell whether it ran the call: it fails as `retryable`,
+    // and is not run again, as it may have (`repeat: false`), so the call ends as one to a connection that did.
+    // https://developers.cloudflare.com/durable-objects/best-practices/error-handling/
+    if (transient(error)) throw new Error(ENDED);
+    throw error;
+  }
 }

@@ -12,8 +12,8 @@
 // cross slots whenever a peer is only on the other URL.
 import { DurableObject } from "cloudflare:workers";
 import { blake3 } from "@noble/hashes/blake3.js";
-import { hex } from "../ask.ts";
-import { durable } from "../durable.ts";
+import { failing, hex } from "../ask.ts";
+import { durable, transient } from "../durable.ts";
 import { admits } from "../network.ts";
 
 /** What each of iroh's frames starts with, its type (`FrameType`, as a one-byte QUIC varint). */
@@ -229,7 +229,14 @@ export class Relay extends DurableObject<Env> {
       const runs = (devices[attached.device] ??= []);
       if (attached.tools !== false && !runs.includes(key)) runs.push(key);
     }
-    await durable(this.env.PRESENCE, "network", (presence) => presence.relayed(devices));
+    try {
+      await durable(this.env.PRESENCE, "network", (presence) => presence.relayed(devices));
+    } catch (error) {
+      // The next look reports again, and a connection that broke isn't repeated by a call that may have reached the
+      // object: https://developers.cloudflare.com/durable-objects/best-practices/error-handling/
+      if (!transient(error)) throw error;
+      failing(error);
+    }
   }
 
   /** Closes active relay sockets belonging to any removed device key. */

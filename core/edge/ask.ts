@@ -81,6 +81,15 @@ export async function verifiedKey(request: Request, body: string | Uint8Array): 
 
 const TRACE = /^00-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}$/;
 
+/**
+ * Says in the Worker's log what failed, and its stack. Logpush reports an exception's name, message and time and no
+ * stack (`workers_trace_events`), so the telemetry Worker takes the stack from this line.
+ */
+export function failing(error: unknown) {
+  const stack = error instanceof Error ? error.stack : undefined;
+  console.log(JSON.stringify({ telemetry: { error: String(error), ...(stack && { stack }) } }));
+}
+
 /** Emits a child telemetry span under `parent` (`traceparent`) for the logpush pipeline. */
 export function step(parent: string | undefined, name: string, start: number, attributes: Record<string, string | number | boolean> = {}, error?: string) {
   const trace = TRACE.exec(parent ?? "")?.[1];

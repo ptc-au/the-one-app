@@ -7,7 +7,8 @@ import vault from "./vault/worker.ts";
 import privacy from "./privacy/privacy.ts";
 import web, { browsing, page as clientPage } from "./web/web.ts";
 import { tallied, type Tally } from "./relay/outage.ts";
-import { durable } from "./durable.ts";
+import { durable, transient } from "./durable.ts";
+import { failing } from "./ask.ts";
 import { withAccessScope } from "./access.ts";
 
 export { Network, Own } from "./network.ts";
@@ -110,13 +111,24 @@ export default {
       failed(answer.status >= 500);
       return answer;
     } catch (error) {
+      failing(error);
       failed(true);
       throw error;
     }
   },
   scheduled(_controller, env, ctx) {
-    ctx.waitUntil(durable(env.DEPLOY, "network", (deploy) => deploy.catchUp()));
-    ctx.waitUntil(durable(env.SCHEDULES, "network", (schedules) => schedules.wake()));
+    // Cloudflare doesn't try `waitUntil` again. A call whose connection to its object broke was already tried again by
+    // `durable`, and the next minute's run does it, so it's logged and not thrown; anything else is, and shows as it did.
+    // https://developers.cloudflare.com/durable-objects/best-practices/error-handling/
+    const later = (work: Promise<unknown>) =>
+      ctx.waitUntil(
+        work.catch((error) => {
+          failing(error);
+          if (!transient(error) || (error as { overloaded?: boolean }).overloaded) throw error;
+        }),
+      );
+    later(durable(env.DEPLOY, "network", (deploy) => deploy.catchUp()));
+    later(durable(env.SCHEDULES, "network", (schedules) => schedules.wake()));
   },
 } satisfies ExportedHandler<Env>;
 

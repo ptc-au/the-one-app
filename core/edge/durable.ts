@@ -17,6 +17,14 @@ type Options = {
 };
 
 /**
+ * Whether `error` is Cloudflare's for a call whose connection to the object broke: the object was reset, restarted or
+ * moved, so the call may not have reached it, or its answer didn't come back, which it marks `retryable`.
+ */
+export function transient(error: unknown): boolean {
+  return (error as { retryable?: boolean } | null)?.retryable === true;
+}
+
+/**
  * Gives what `call` gives of the object `name` of `namespace`, tried again, with a new stub, for up to `SWITCH` where
  * its error is `retryable` and not `overloaded`, and the call is safe to repeat.
  */
@@ -31,8 +39,8 @@ export async function durable<T extends Rpc.DurableObjectBranded | undefined, R>
     try {
       return await call(namespace.getByName(name, hint ? { locationHint: hint } : undefined));
     } catch (error) {
-      const { retryable, overloaded } = error as { retryable?: boolean; overloaded?: boolean };
-      if (!repeat || !retryable || overloaded || Date.now() + wait > until) throw error;
+      const { overloaded } = error as { overloaded?: boolean };
+      if (!repeat || !transient(error) || overloaded || Date.now() + wait > until) throw error;
       console.log(JSON.stringify({ durable: "tried again", name, error: String(error) }));
       await scheduler.wait(wait);
     }
