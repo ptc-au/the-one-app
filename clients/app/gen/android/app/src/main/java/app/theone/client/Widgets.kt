@@ -487,15 +487,15 @@ private fun Part(part: JSONObject, drawing: Drawing, room: GlanceModifier, root:
   }
 }
 
-/** What a control calls: its app's tool, with its inputs. */
+/** What a control calls: its app's tool, with its inputs, as the group where its app is the group's own. */
 private fun calls(drawing: Drawing, part: JSONObject, inputs: JSONObject) =
-  actionRunCallback<CallTool>(
-    actionParametersOf(
-      TOOL to "${drawing.app}_${part.optString("tool")}",
-      INPUTS to inputs.toString(),
-      SUBJECT to drawing.subject,
-    ),
-  )
+  if (drawing.subject != null) {
+    actionRunCallback<CallTool>(
+      actionParametersOf(TOOL to "${drawing.app}_${part.optString("tool")}", INPUTS to inputs.toString(), SUBJECT to drawing.subject),
+    )
+  } else {
+    actionRunCallback<CallTool>(actionParametersOf(TOOL to "${drawing.app}_${part.optString("tool")}", INPUTS to inputs.toString()))
+  }
 
 /** A column or row with `from` is dropped where the widget is narrower than 15 or 18 rem, whole. */
 private fun fits(part: JSONObject, width: Int) = when (part.optString("from")) {
