@@ -42,6 +42,12 @@ const TROUBLE: Record<string, Question> = {
     "It is not about telemetry",
   ],
   backups: ["backups", "Is this about backups failing or not reporting?", "Backups are not working", "Not about backups"],
+  missing_app: [
+    "app calling what isn't there",
+    "Does an app's own code or scheduled job (not a person or an agent typing a call) fail because a tool or app it calls doesn't exist (\"There's no tool ...\", \"There's no app ...\"), so that app is broken for whoever uses it?",
+    "An app calls a tool or app that isn't there",
+    "Not a missing tool or app",
+  ],
   update_failure: [
     "failed update",
     "Does a device, server or the edge fail to take, check or start a new build of the One App (a build that doesn't start there, a download, signature or Gatekeeper check refused, an update rolled back)? Not: a device or app restarting as it takes an update that then works.",
