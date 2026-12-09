@@ -502,7 +502,26 @@ async function invokeBuilt(env: Env, app: Built, exportName: string, args: Json,
   return answer.value;
 }
 
-/** `env.APPS.call`: calls another deployed app or one of One Core's own services, enforcing the caller's permissions. */
+/** The owner a call to an app by name means first: the calling app's, or, where it is the network's, the subject it runs for. */
+function callingOwner(whose: Whose, subject: string | null): string | null {
+  const owner = whose.descriptor?.owner ?? null;
+  return owner && owner !== "network" ? owner : ownerOfSubject(subject ?? "network");
+}
+
+/** The app a call names: the name it kept when it moved to another owner (`clickup`), which the caller's own owner has
+ * before the network's, or the id the network keys one by (`users_james_woollett_clickup`), whoever owns it. A name two
+ * apps of the same owner share names neither. */
+function appNamed(apps: Built[], named: string, own: string | null): Built | undefined {
+  for (const owner of own && own !== "network" ? [own, "network"] : ["network"]) {
+    const same = apps.filter((a) => a.owner === owner && (a.id === named || a.name === named));
+    if (same.length === 1) return same[0];
+    if (same.length > 1) return undefined;
+  }
+  return apps.find((a) => a.id === named);
+}
+
+/** `env.APPS.call`: calls another deployed app, by its id or its name, or one of One Core's own services, enforcing the
+ * caller's permissions. */
 export async function appsCall(
   env: Env,
   app: string,
@@ -523,7 +542,7 @@ export async function appsCall(
     return callCoreService(env, app, tool, args, withApp);
   }
   const { apps } = await cachedDeployedApps(env);
-  const built = apps.find((a) => a.id === app);
+  const built = appNamed(apps, app, callingOwner(who, withApp.subject));
   if (reading && built && toolOf(built, tool)?.kind === "mutation") {
     throw refused(`A query only reads, so it calls no mutation: ${app}_${tool} is one.`);
   }
