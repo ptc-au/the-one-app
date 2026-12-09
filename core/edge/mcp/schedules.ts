@@ -5,8 +5,7 @@ import { DurableObject } from "cloudflare:workers";
 import { Cron } from "croner";
 import { durable } from "../durable.ts";
 import type { Answer } from "../actor/actor.ts";
-import { step } from "../ask.ts";
-import { hex } from "../ask.ts";
+import { failing, hex, step } from "../ask.ts";
 import type { Built } from "../deploy/deploy.ts";
 import { service } from "../service.ts";
 import { stored } from "../platform.ts";
@@ -38,7 +37,11 @@ export class Schedules extends DurableObject<Env> {
   }
 
   async alarm() {
-    await this.#tick();
+    // Cloudflare tries an alarm again where it throws, so what it throws stays thrown; its stack is the Worker's to log.
+    await this.#tick().catch((error) => {
+      failing(error);
+      throw error;
+    });
   }
 
   async #tick() {
