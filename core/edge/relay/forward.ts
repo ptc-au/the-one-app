@@ -147,8 +147,9 @@ export class Relay extends DurableObject<Env> {
     const before = bySlot.get(slot);
     if (before && before !== socket) {
       // Another connection holds this key on the same relay URL: it's told so, and ends, as iroh's relay does.
+      // A connection that closed before its close event woke this has nothing to be told: it's gone, as a peer that isn't open is.
       const was = before.deserializeAttachment() as Attached;
-      if (was.state === "open" && was.version === 2) before.send(frame(STATUS, new Uint8Array([SAME_ENDPOINT_ID_CONNECTED])));
+      if (was.state === "open" && was.version === 2 && before.readyState === WebSocket.OPEN) before.send(frame(STATUS, new Uint8Array([SAME_ENDPOINT_ID_CONNECTED])));
       bySlot.delete(slot);
       before.close(1000, "Another endpoint connected with the same endpoint id");
     }

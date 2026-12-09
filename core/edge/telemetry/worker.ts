@@ -63,7 +63,7 @@ interface Pushed {
   Event?: { Request?: { URL: string; Method: string }; Response?: { Status: number }; RPCMethod?: string };
   EventTimestampMs?: number;
   EventType?: string;
-  Exceptions?: { Name: string; Message: string; TimestampMs: number }[];
+  Exceptions?: { Name: string; Message: string; TimestampMs: number; Stack?: string }[];
   Logs?: { Level: string; Message: unknown[]; TimestampMs: number }[];
   Outcome?: string;
   ScriptName?: string;
@@ -112,7 +112,7 @@ function span(item: Pushed): Reach | undefined {
   const path = request ? route(new URL(request.URL).pathname) : null;
   const status = item.Event?.Response?.Status;
   const lines = (item.Logs ?? []).map(({ Level, Message, TimestampMs }) => ({ level: Level, message: Message, timestamp: TimestampMs }));
-  const thrown_all = (item.Exceptions ?? []).map(({ Name, Message, TimestampMs }) => ({ name: Name, message: Message, timestamp: TimestampMs }));
+  const thrown_all = (item.Exceptions ?? []).map(({ Name, Message, TimestampMs, Stack }) => ({ name: Name, message: Message, timestamp: TimestampMs, stack: Stack }));
   const record: LogLine = {};
   const within: LogLine[] = [];
   const telemetry = (text: unknown): text is string => typeof text === "string" && text.startsWith('{"telemetry"');
@@ -175,9 +175,16 @@ function span(item: Pushed): Reach | undefined {
       const body = message.map((part: unknown) => (typeof part === "string" ? part : JSON.stringify(part))).join(" ");
       logger.emit({ timestamp, context, severityNumber: number, severityText: SeverityNumber[number], body: body.slice(0, 1000), attributes });
     }
-    for (const { timestamp, name, message } of exceptions) {
+    for (const { timestamp, name, message, stack } of exceptions) {
       const body = `${name}: ${message}`.slice(0, 1000);
-      logger.emit({ timestamp, context, severityNumber: SeverityNumber.ERROR, severityText: "ERROR", body, attributes: { ...attributes, "exception.type": name } });
+      logger.emit({
+        timestamp,
+        context,
+        severityNumber: SeverityNumber.ERROR,
+        severityText: "ERROR",
+        body,
+        attributes: { ...attributes, "exception.type": name, ...(stack && { "exception.stacktrace": stack }) },
+      });
     }
   };
   if (!name || (!error && routine)) {
