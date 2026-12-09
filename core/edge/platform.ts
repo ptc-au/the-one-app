@@ -10,9 +10,10 @@ import { blob as blobUrl, presigner, readBlob, writeBlob } from "./network.ts";
 import * as bucket from "./bucket.ts";
 import { signedBy } from "./ask.ts";
 import { service } from "./service.ts";
-import { kept, nameOf } from "./deploy/code.ts";
+import { kept, listing, nameOf } from "./deploy/code.ts";
 import type { Built } from "./deploy/deploy.ts";
 import { deployTool } from "./deploy/authorize.ts";
+import { moveApp } from "./actor/move-app.ts";
 import { CORE as CORE_SKILLS } from "./skills/core.ts";
 import { systemGrantFor } from "./system.ts";
 import * as mcp from "./mcp/shape.ts";
@@ -1840,8 +1841,11 @@ export async function usersRename(env: Env, from: string, to: string): Promise<{
   const appFolders: string[] = [];
   for (const o of owners) appFolders.push(...(await foldersOf(`${o}apps/`)));
   const toMove: [string, string][] = appFolders.map((a) => [`${a}installed/${from}`, `${a}installed/${to}`]);
+  const moved: { name: string }[] = [];
   for (const key of await bucket.list(env, `network/deployed/${from}/`)) {
-    toMove.push([key, `network/deployed/${to}/${key.slice(`network/deployed/${from}/`.length)}`]);
+    const name = key.slice(`network/deployed/${from}/`.length);
+    if (typeof (await listing(env, from, name))?.generation === "number") moved.push({ name });
+    toMove.push([key, `network/deployed/${to}/${name}`]);
   }
   for (const [at, then] of toMove) {
     const got = await readBlob(env, at).catch(() => null);
@@ -1849,12 +1853,30 @@ export async function usersRename(env: Env, from: string, to: string): Promise<{
     await bucket.put(env, then, encoder.encode(replaceText(got.text)));
     await bucket.remove(env, at);
   }
-  await deployChanged(env);
   const unheard: { app: string; why: string }[] = [];
-  const hk: Whose = { app: "sign-in", subject: "network", actor: null, caller: { kind: "housekeeping", permissions: [] } };
   const record = (app: string, error: unknown) => {
     if (!unheard.some((u) => u.app === app)) unheard.push({ app, why: error instanceof Error ? error.message : String(error) });
   };
+  // Their apps' ids name their owner, so each became another app: its Actors move too, with the user's own subject renamed.
+  for (const { name } of moved) {
+    const read = await listing(env, to, name);
+    if (typeof read?.code !== "string") continue;
+    for (const subject of [from, `events/${from}`]) {
+      try {
+        await moveApp(env, { owner: from, name }, { owner: to, name, code: read.code }, subject);
+      } catch (error) {
+        record(name, error);
+      }
+    }
+    // Every other subject that has an Actor of it (someone else using their app) keeps its subject under the new id.
+    try {
+      await moveApp(env, { owner: from, name }, { owner: to, name, code: read.code });
+    } catch (error) {
+      record(name, error);
+    }
+  }
+  await deployChanged(env);
+  const hk: Whose = { app: "sign-in", subject: "network", actor: null, caller: { kind: "housekeeping", permissions: [] } };
   await callCoreService(env, "permissions", "renamed", { old: from, to }, hk).catch((e) => record("permissions", e));
   await callCoreService(env, "soft-delete", "renamed", { old: from, to }, hk).catch((e) => record("soft-delete", e));
   const scopes = [to, "network", ...owners.filter((o) => o.startsWith("groups/")).map((g) => g.replace(/\/$/, ""))];

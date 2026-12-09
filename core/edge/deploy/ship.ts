@@ -88,7 +88,8 @@ async function finish(env: Env, deploy: Deploy, source: Source, built: (code: st
   const body = JSON.stringify({ generation, code, trusted, from: source.from, before: before?.code ?? null, local });
   if (!(await writeBlob(env, key, body, was?.tag ?? null))) throw refuse(`${name} was deployed by someone else while this was building. Deploy it again.`);
   // An app deployed again for another owner is the same app: its Actors go with it, so no data stays under the old id.
-  const elsewhere = await listedElsewhere(env, name, subject, source.from.source);
+  // Only where this owner had no listing at all: a second deploy of its own app is an update, not a move.
+  const elsewhere = was === null ? await listedElsewhere(env, name, subject, source.from.source) : null;
   if (elsewhere) {
     try {
       await moveApp(env, { owner: elsewhere.owner, name }, { owner: subject, name, code });

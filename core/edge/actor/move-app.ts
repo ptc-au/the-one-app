@@ -36,8 +36,11 @@ export async function actorFolders(env: Env, app: string): Promise<Folder[]> {
   return [...folders.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
-/** `folder` as an Actor of `to`, which is where its data is moved: same subject and events, the app's new id. */
-const moved = (to: string, folder: Folder) => ({ app: to, name: folder.name, prefix: "", subject: folder.name.startsWith("events/") ? folder.name.slice("events/".length) : folder.name });
+/** `folder` as an Actor of `to`, which is where its data is moved: its subject, renamed with its owner where it's the owner's own. */
+const moved = (to: Owner, from: Owner, folder: Folder) => {
+  const name = folder.name === from.owner ? to.owner : folder.name === `events/${from.owner}` ? `events/${to.owner}` : folder.name;
+  return { name, subject: name.startsWith("events/") ? name.slice("events/".length) : name };
+};
 
 /** Whether two Actors' tables match exactly: the same names, rows and SHA-256, in the same order. */
 const alike = (one: Table[], other: Table[]) =>
@@ -56,40 +59,44 @@ export async function moveApp(env: Env, from: Owner, to: Owner & { code: string 
   const folders = subject ? [{ prefix: "", name: subject, app: oldId }] : await actorFolders(env, oldId);
   const done: Moved[] = [];
   for (const folder of folders) {
-    const at = moved(newId, folder);
+    const at = moved(to, from, folder);
     const call = { code: to.code, owner: to.owner, name: at.name, prefix: "", subject: at.subject };
-    const inspect = (actorId: string) =>
-      durable(env.ACTORS, `${actorId}/${folder.name}`, (one) => one.move({ app: newId, ...call, message: { op: "inspect", hash: true } }), { repeat: false }) as Promise<Tables>;
-    const was = (await inspect(oldId)).tables;
+    const inspect = (actorId: string, actorName: string) =>
+      durable(env.ACTORS, `${actorId}/${actorName}`, (one) => one.move({ app: newId, ...call, message: { op: "inspect", hash: true } }), { repeat: false }) as Promise<Tables>;
+    const was = (await inspect(oldId, folder.name)).tables;
     const already = was.reduce((all, table) => all + table.rows, 0);
     const clear = () => durable(env.ACTORS, `${oldId}/${folder.name}`, (one) => one.move({ app: newId, ...call, message: { op: "clear" } }), { repeat: false });
+    const forgetOld = async () => {
+      await forget(env, folder);
+      if (at.name !== folder.name) await forget(env, { prefix: "", name: at.name, app: oldId });
+    };
     if (already === 0) {
       await clear();
-      await forget(env, folder);
+      await forgetOld();
       continue;
     }
-    const held = (await inspect(newId)).tables;
+    const held = (await inspect(newId, at.name)).tables;
     if (alike(was, held)) {
       // An earlier run restored it and stopped before clearing: the move is done, so let the old one go.
       await clear();
-      await forget(env, folder);
-      done.push({ actor: `${newId}/${folder.name}`, tables: held });
+      await forgetOld();
+      done.push({ actor: `${newId}/${at.name}`, tables: held });
       continue;
     }
     const rows = held.reduce((all, table) => all + table.rows, 0);
     if (rows > 0) {
       const tables = held.filter((table) => table.rows > 0).map((table) => `${table.name} ${table.rows}`).join(", ");
-      throw new Error(`${newId}/${folder.name} holds ${rows} rows already (${tables}), so ${folder.name}'s data isn't moved over them`);
+      throw new Error(`${newId}/${at.name} holds ${rows} rows already (${tables}), so ${folder.name}'s data isn't moved over them`);
     }
     // The old Actor snapshots into the new id's folder, with the code it runs as now: the database is what moves, not the app.
     await durable(env.ACTORS, `${oldId}/${folder.name}`, (one) => one.move({ app: newId, ...call, message: { op: "snapshot" } }), { repeat: false });
-    const restored = (await durable(env.ACTORS, `${newId}/${folder.name}`, (one) => one.move({ app: newId, ...call, message: { op: "restore" } }), { repeat: false })) as Restored;
+    const restored = (await durable(env.ACTORS, `${newId}/${at.name}`, (one) => one.move({ app: newId, ...call, message: { op: "restore" } }), { repeat: false })) as Restored;
     if (restored.restored !== true) throw new Error(`${folder.name}'s data wasn't restored: ${JSON.stringify(restored)}`);
-    const now = (await inspect(newId)).tables;
+    const now = (await inspect(newId, at.name)).tables;
     if (!alike(was, now)) throw new Error(`${folder.name}'s data doesn't match what ${oldId} held; the old Actor is as it was`);
     await clear();
-    await forget(env, folder);
-    done.push({ actor: `${newId}/${folder.name}`, tables: now });
+    await forgetOld();
+    done.push({ actor: `${newId}/${at.name}`, tables: now });
   }
   return done;
 }
