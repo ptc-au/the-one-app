@@ -22,6 +22,12 @@ import { send } from "./common.ts";
 /** How many bytes of a call's body one frame holds at most: a WebSocket message the edge takes is at most 32 MiB, as Workers says, and a smaller one lets calls share the socket. */
 export const FRAME = 1024 * 1024;
 
+/** How often a device's client pings down its link, and how many quiet intervals either side takes a link for gone: `PING` and
+ * `QUIET` in `core/client/src/link.rs`, which the client holds the edge to. The auto-response below answers the ping without
+ * waking this object, and keeps when it last did, so a call can tell a device that stopped pinging from one that's slow. */
+const PING = 15_000;
+const QUIET = 2;
+
 /** What a Worker asks a device: either a binding call `what` of `app` (`shell.run`, or `function.call` for a placed
  * function), or a built-in device `tool` (`events_switch`), with `args`, and the `signed` grant the call is made on
  * (`attest` in `core/edge/sign-in/signed.ts`), which the device checks (omitted for housekeeping, which checks grants).
@@ -123,21 +129,77 @@ export class DeviceLink extends DurableObject<Env> {
   }
 
   /**
+   * Ends the calls still open on a socket whose device stopped pinging as gone peers, as `webSocketClose` would: a device
+   * that sleeps or loses its network leaves a socket the platform keeps open for minutes, and a call down it would wait
+   * for all of them. Its client pings every `PING`, so a socket quiet for `QUIET` of them is a device that's gone.
+   */
+  async alarm() {
+    const now = Date.now();
+    let next = Infinity;
+    for (const socket of this.ctx.getWebSockets()) {
+      if (!this.#sessions.get(socket)?.open.size) continue;
+      const at = this.#deadline(socket);
+      if (at <= now) this.#gone(socket);
+      else next = Math.min(next, at);
+    }
+    if (next === Infinity) await this.ctx.storage.deleteAlarm();
+    else await this.ctx.storage.setAlarm(next);
+  }
+
+  /** When the device's last ping, plus the quiet it's given, takes the socket for gone. A socket that has never pinged
+   *  (a client built before `link.rs` did) has no deadline: the link has nothing to tell it from one that's alive. */
+  #deadline(socket: WebSocket): number {
+    const heard = this.ctx.getWebSocketAutoResponseTimestamp(socket);
+    return heard === null ? Infinity : heard.getTime() + PING * QUIET;
+  }
+
+  /** Ends what a quiet socket's calls wait for as a gone peer, and says the device isn't connected. */
+  #gone(socket: WebSocket) {
+    const attached = socket.deserializeAttachment() as Attached | null;
+    say("edge link quiet", { "one.device": attached?.device ?? "", "link.sockets": this.ctx.getWebSockets().length });
+    if (socket.readyState === WebSocket.OPEN) socket.close(1001, "Quiet");
+    // Closed first, so what its calls fail with is `ENDED`, not a cancel.
+    this.#apply(socket, { kind: "close" });
+    if (attached?.device && !this.connected()) {
+      this.ctx.waitUntil(durable(this.env.PRESENCE, "network", (presence) => presence.linked(attached.device, false)).catch(() => {}));
+    }
+  }
+
+  /** Arms the alarm for the first of the open calls' quiet deadlines, or clears it when no call is open. */
+  async #watch() {
+    let next = Infinity;
+    for (const socket of this.ctx.getWebSockets()) {
+      if (this.#sessions.get(socket)?.open.size) next = Math.min(next, this.#deadline(socket));
+    }
+    if (next === Infinity) await this.ctx.storage.deleteAlarm();
+    else await this.ctx.storage.setAlarm(next);
+  }
+
+  /**
    * Calls `asked` on the device, with `body` as the bytes it takes, and gives what it answers. Fails at once, saying so,
    * where no run of the device's client is connected, and where the socket it went down ends before it's answered.
    * Nothing here times it out: its caller's wait is `asked.timeout`, which the device holds it to, and the platform's
-   * own end of a request ends the rest.
+   * own end of a request ends the rest. A device that stopped pinging is gone too, as the client itself takes the edge
+   * to be after `QUIET` pings.
    */
   async call(asked: Asked, body?: ReadableStream<Uint8Array>): Promise<Answered> {
     const socket = this.#socket();
     say("edge link call", { "one.what": asked.what, "link.sockets": this.ctx.getWebSockets().length, "link.found": socket !== undefined });
     if (!socket) throw new Error("This device isn't connected to the network's edge: none of its programs is running, or its network is down.");
+    if (this.#deadline(socket) <= Date.now()) {
+      this.#gone(socket);
+      throw new Error(ENDED);
+    }
     const id = this.#next++;
     const session = this.#session(socket);
     const answered = new Promise<Answered>((answer, fail) => session.open.set(id, { caller: asked.id, answer, fail }));
-    const result = answered.finally(() => this.#ids.delete(asked.id));
+    const result = answered.finally(() => {
+      this.#ids.delete(asked.id);
+      this.ctx.waitUntil(this.#watch().catch((error) => failing(error)));
+    });
     this.#ids.set(asked.id, { id, socket });
     this.#apply(socket, { kind: "ask", id });
+    this.ctx.waitUntil(this.#watch().catch((error) => failing(error)));
     const meta = { ...(asked.signed !== undefined && { "one/signed": asked.signed }), ...(asked.timeout !== undefined && { timeout: asked.timeout }) };
     const request = asked.tool
       ? { jsonrpc: "2.0", id, method: "tools/call", params: { name: asked.tool, arguments: asked.args ?? {}, _meta: meta } }

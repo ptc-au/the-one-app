@@ -49,7 +49,7 @@ export class Schedules extends DurableObject<Env> {
     const { apps } = await durable(this.env.DEPLOY, "network", (deploy) => (deploy as unknown as Deployed).apps());
     const { sql } = this.ctx.storage;
     let next = Infinity;
-    const calls: Promise<void>[] = [];
+    const runs: (() => Promise<void>)[] = [];
 
     const checkDue = (appName: string, exportName: string, expr: string, run: () => Promise<void>) => {
       const cron = new Cron(expr);
@@ -60,7 +60,7 @@ export class Schedules extends DurableObject<Env> {
       const last = sql.exec("select at from scheduled where app = ? and export = ?", appName, exportName).toArray()[0]?.at as number | undefined;
       if (last !== undefined && last >= due) return;
       sql.exec("insert or replace into scheduled values (?, ?, ?)", appName, exportName, due);
-      if (last !== undefined) calls.push(run());
+      if (last !== undefined) runs.push(run);
     };
 
     for (const app of apps.filter((a) => !stored(a) && a.trusted && a.described)) {
@@ -76,7 +76,9 @@ export class Schedules extends DurableObject<Env> {
     // Armed before the calls run, so a run that's cut short (a deploy) still leaves the next one set.
     if (next !== Infinity) await this.ctx.storage.setAlarm(next);
     else await this.ctx.storage.deleteAlarm();
-    await Promise.all(calls);
+    // Started here and not waited for, so a run whose device doesn't answer holds no other run, nor the next alarm,
+    // behind it. It ends where its device's link does (`relay/link.ts`), or at the timeout its own call gives it.
+    for (const run of runs) this.ctx.waitUntil(run().catch((error) => failing(error)));
   }
 
   /** One call for each subject with data, or one for housekeeping or an app whose data is the network's. */
