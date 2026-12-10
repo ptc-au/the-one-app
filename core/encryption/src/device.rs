@@ -391,8 +391,8 @@ async fn held(client: &Client, key: &Key, owner: &str, name: &str, check: &str, 
 }
 
 /// The owner's key, encrypted to the one passkey the input `passkey` names, which its person allowed, as the app's
-/// tool an input names (`passkeys`) lists it with a `prf_key`: by its credential ID, with the key it was encrypted to.
-/// Whoever uses a passkey it's encrypted to has the key, so it's never encrypted to one nobody named.
+/// tool an input names (`passkeys`) lists it with a `public_key`: by its credential ID, with the key it was encrypted
+/// to. Whoever uses a passkey it's encrypted to has the key, so it's never encrypted to one nobody named.
 async fn passkey_keys(
     client: &Client,
     app: &str,
@@ -409,20 +409,20 @@ async fn passkey_keys(
         .flatten()
         .find(|passkey| passkey["id"] == named)
         .context("that isn't one of your passkeys")?;
-    let (Some(credential), Some(prf_key)) = (passkey["credential"].as_str(), passkey["prf_key"].as_str()) else {
+    let (Some(credential), Some(public_key)) = (passkey["credential"].as_str(), passkey["public_key"].as_str()) else {
         bail!("That passkey hasn't said yet whether it can unlock your key. Use it once to sign in.")
     };
     // Its person checked the code the sign-in page showed them is this key's, so nobody else's is put in its place.
-    if inputs.get("code").and_then(Value::as_str) != Some(code(prf_key).as_str()) {
+    if inputs.get("code").and_then(Value::as_str) != Some(code(public_key).as_str()) {
         bail!("That isn't the code of the passkey your person checked, so your key wasn't encrypted to it. Set it up again, and check its code.")
     }
-    let to = data_encoding::HEXLOWER.decode(prf_key.as_bytes()).context("That passkey can't unlock your key on a new device.")?;
+    let to = data_encoding::HEXLOWER.decode(public_key.as_bytes()).context("That passkey can't unlock your key on a new device.")?;
     let (key, owner) = owner_key_of(client, subject).await?;
     let about = format!("one/encryption/1/passkey\n{owner}\n{credential}");
     // A passkey whose PRF output last derived an X25519 key, as before X-Wing, is encrypted to with that, and the
     // sign-in page encrypts it again with X-Wing the next time it's used (`rewrapped` in apps/sign-in/edge/page/page.tsx).
     let sealed = if to.len() == 32 { cipher::seal_x25519_to(&to, &about, key.as_slice())? } else { cipher::seal_to(&to, &about, key.as_slice())? };
-    Ok(json!({credential: {"prf_key": prf_key, "key": BASE64.encode(&sealed)}}).to_string())
+    Ok(json!({credential: {"prf_key": public_key, "key": BASE64.encode(&sealed)}}).to_string())
 }
 
 /// The owner's key, encrypted to the device the input `device` names by its key, which its person let in by scanning the

@@ -72,11 +72,11 @@ async function ownKey(asks: Asks, used: Used): Promise<{ owner: string; who: str
   if (key) return { owner, who, key: await openedKey(used.prf, owner, used.credential, key), made: false }
   if ((await asks.tool<Held>("encryption_key", {})).check) throw new Error("This passkey can't unlock your key yet. Allow it in Sign In & Security on a device that holds your key, then try again.")
   const made = crypto.getRandomValues(new Uint8Array(32))
-  const { passkeys } = await asks.tool<{ passkeys: { id: string; credential: string; prf_key: string | null }[] }>("sign-in_devices", {})
+  const { passkeys } = await asks.tool<{ passkeys: { id: string; credential: string; public_key: string | null }[] }>("sign-in_devices", {})
   const passkey = passkeys.find((passkey) => passkey.credential === used.credential)
-  if (!passkey?.prf_key) throw new Error(NO_PRF)
+  if (!passkey?.public_key) throw new Error(NO_PRF)
   await asks.tool("encryption_store", { check: await check(made) }, owner)
-  const keys = JSON.stringify({ [passkey.credential]: { prf_key: passkey.prf_key, key: await forPasskey(made, owner, passkey.credential, passkey.prf_key) } })
+  const keys = JSON.stringify({ [passkey.credential]: { prf_key: passkey.public_key, key: await forPasskey(made, owner, passkey.credential, passkey.public_key) } })
   await asks.tool("sign-in_encrypt_for_passkeys", { passkey: passkey.id, keys })
   return { owner, who, key: made, made: true }
 }

@@ -52,7 +52,8 @@ that one question for it, and a new device when they also say the code it shows 
   it (Let In) when they say it's a device they're using now, or `deny` it (Not Me), which its screen says. A browser let in
   this way is signed in as its person, as one `phone_code` signed in is: it lets nothing else in.
 - A passkey with WebAuthn's PRF unlocks its person's key, and only it hands the key to their devices and servers
-  (the encryption app's skill says how). `devices` says which do (`unlocks`). Whoever uses one has the key, so a
+  (the encryption app's skill says how). `devices` says which do (`unlocks`), each with its X-Wing `public_key` and
+  that key's `fingerprint`, both public and safe to show. Whoever uses one has the key, so a
   device that holds it encrypts it to a passkey only once its person allows that passkey there, by name and when it
   was added, and the code the sign-in page showed them, in Sign In & Security: `encrypt_for_passkeys` with that
   `passkey` and `code`. Ask them first; never for a passkey they don't know they added. `unlock_with_passkey` makes

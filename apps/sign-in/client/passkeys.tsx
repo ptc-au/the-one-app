@@ -19,9 +19,9 @@ interface Passkey {
   id: string
   name: string
   added: string
-  prf_key: string | null
+  public_key: string | null
   unlocks: boolean
-  code: string | null
+  fingerprint: string | null
   /** The device whose Add Passkey made it. */
   from: string | null
 }
@@ -138,16 +138,16 @@ changed(again)
 createEffect(visible, (now, was) => void (now && was === false && again()))
 
 /// Whether a passkey could unlock the key, and waits for its person to say it may.
-const waiting = (passkey: Passkey) => !!passkey.prf_key && !passkey.unlocks
+const waiting = (passkey: Passkey) => !!passkey.public_key && !passkey.unlocks
 
 /// What a passkey does for a new device: unlocks the key there, can't, waits to be allowed, or hasn't said since it
 /// was made.
 const unlocks = (passkey: Passkey) =>
   passkey.unlocks
     ? "Unlocks your key on a new device"
-    : passkey.prf_key === ""
+    : passkey.public_key === ""
       ? "Can't unlock your key on a new device"
-      : passkey.prf_key
+      : passkey.public_key
         ? "Waiting for you to allow it"
         : "Set it up to unlock your key on a new device"
 
@@ -156,11 +156,11 @@ async function allow(passkey: Passkey) {
   const when = new Date(passkey.added).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })
   const question = {
     heading: "Let it unlock your encrypted data?",
-    text: `${passkey.name}, added ${date(passkey.added)} at ${when}. The sign-in page showed a code as you set it up: allow it only if that code is ${passkey.code}. Whoever uses it can open everything encrypted for you.`,
+    text: `${passkey.name}, added ${date(passkey.added)} at ${when}. The sign-in page showed a code as you set it up: allow it only if that code is ${passkey.fingerprint}. Whoever uses it can open everything encrypted for you.`,
     action: "Allow",
   }
   if (!(await confirm(question))) return
-  await encrypt_for_passkeys({ passkey: passkey.id, ...(passkey.code && { code: passkey.code }) }).catch(toast)
+  await encrypt_for_passkeys({ passkey: passkey.id, ...(passkey.fingerprint && { code: passkey.fingerprint }) }).catch(toast)
   refresh(mineAnswer)
 }
 
@@ -174,7 +174,7 @@ createEffect(
     if (!holding) return
     for (const passkey of passkeys.filter((passkey) => waiting(passkey) && passkey.from === device && !allowing.has(passkey.id))) {
       allowing.add(passkey.id)
-      encrypt_for_passkeys({ passkey: passkey.id, ...(passkey.code && { code: passkey.code }) }).then(() => refresh(mineAnswer), toast)
+      encrypt_for_passkeys({ passkey: passkey.id, ...(passkey.fingerprint && { code: passkey.fingerprint }) }).then(() => refresh(mineAnswer), toast)
     }
   },
 )
@@ -270,7 +270,7 @@ export default function SignInAndSecurity(props: Shown) {
           {(passkey) => {
             const only = () => all().passkeys.length === 1
             // What it can do now, under its words on a phone; the trash after it there, and beside the words where it has none.
-            const set = () => passkey().prf_key === null
+            const set = () => passkey().public_key === null
             const allows = () => !set() && waiting(passkey()) && holds()
             const trash = () => <Remove name={passkey().name} disabled={only()} onPress={() => remove(passkey())} />
             return (

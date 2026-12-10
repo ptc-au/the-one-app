@@ -209,6 +209,7 @@ interface Device {
   last_seen?: string;
 }
 
+/** A passkey as the edge's `devices` says it: `prf_key` is the X-Wing public key the key is encrypted to. */
 interface Passkey {
   id: string;
   name: string;
@@ -230,20 +231,24 @@ interface Grant {
 
 /**
  * What the edge says a person's devices are, each app under the name it says it has now, the command that ran it and
- * what it runs on, as it said each time it connected; and their passkeys, each with its key's code.
+ * what it runs on, as it said each time it connected; and their passkeys, each with its X-Wing public key and that
+ * key's fingerprint.
  */
 async function listDevices(env: Env<"EDGE" | "DEVICES">, who: User) {
   const [list, said] = await Promise.all([ask<{ devices: Device[]; passkeys: Passkey[]; grants?: Grant[] }>(env, { ask: "devices", who }), env.DEVICES.list({ user: who })]);
   const now = new Map(said.map(({ id, name, command, target }) => [id, { ...(name != null && { name }), ...(command != null && { command }), ...(target != null && { target }) }]));
-  const passkeys = await Promise.all(list.passkeys.map(async (passkey) => ({ ...passkey, code: await code(passkey.prf_key) })));
+  const passkeys = await Promise.all(
+    list.passkeys.map(async ({ prf_key, ...passkey }) => ({ ...passkey, public_key: prf_key, fingerprint: await fingerprint(prf_key) })),
+  );
   return { ...list, devices: list.devices.map((device) => ({ ...device, ...now.get(device.id) })), passkeys };
 }
 
 /**
- * A passkey's key, as its person checks it's the one they used, as Signal's safety numbers are: 20 digits in fours of
- * five from its SHA-256, the same the sign-in page shows (`client/passkey.ts`) and a device holds an Allow to.
+ * A fingerprint of a passkey's public key, as its person checks it's the one they used, as Signal's safety numbers are:
+ * 20 digits in fours of five from its SHA-256, the same the sign-in page shows (`client/passkey.ts`) and a device holds
+ * an Allow to. It names the key without being one, so it's safe to show.
  */
-async function code(key: JsonValue | undefined): Promise<string | null> {
+async function fingerprint(key: JsonValue | undefined): Promise<string | null> {
   if (typeof key !== "string" || key === "") return null;
   const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`one/passkey/1/code\n${key}`)));
   const number = hash.slice(0, 9).reduce((sum, byte) => (sum << 8n) | BigInt(byte), 0n);
@@ -770,7 +775,7 @@ export const encrypt_for_passkeys = mutation({
     type: "object",
     properties: {
       passkey: { type: "string", description: "The passkey your person allowed, by its id as `devices` lists it" },
-      code: { type: "string", description: "Its code as `devices` lists it, which your person checked is the one the sign-in page showed them" },
+      code: { type: "string", description: "Its fingerprint (`fingerprint` on `devices`) as `devices` lists it, which your person checked is the one the sign-in page showed them" },
       keys: { type: "string", format: "passkey-keys", description: "Your key, encrypted to that passkey, which this device fills in" },
     },
     required: ["passkey"],
@@ -845,7 +850,8 @@ export const unlock_with_passkey = query({
 });
 
 export const devices = query({
-  description: "Lists your devices, assistants and browsers, and your passkeys",
+  description:
+    "Lists your devices, assistants and browsers, and your passkeys. Each passkey comes with its X-Wing `public_key` and that key's `fingerprint`: both are public and safe to show, and neither is a secret",
   args: none,
   returns: {
     type: "object",
@@ -887,22 +893,23 @@ export const devices = query({
             name: { type: "string" },
             added: { type: "string", description: "When, ISO 8601" },
             credential: { type: "string", description: "Its WebAuthn credential ID" },
-            prf_key: {
+            public_key: {
               type: ["string", "null"],
               description:
-                "The key its PRF output derives, which your key is encrypted to so it unlocks it on a new device: empty if it has no PRF, null until it's next used",
+                "Its X-Wing public key, in hex: public and safe to show, not a secret. Your key is encrypted to it, so the passkey unlocks your key on a new device: empty if it has no PRF, null until it's next used",
             },
             unlocks: { type: "boolean", description: "Whether it unlocks your key on a new device" },
             from: {
               type: ["string", "null"],
               description: "The device whose Add Passkey made it: where that device holds your key, it lets it unlock with no code to check",
             },
-            code: {
+            fingerprint: {
               type: ["string", "null"],
-              description: "Its key's code, which the sign-in page showed as it was used: its person checks they're the same before it's allowed",
+              description:
+                "A fingerprint of `public_key`, 20 digits in fours: the sign-in page showed it as the passkey was used, and its person checks they match before allowing it to unlock their key. Public and safe to show",
             },
           },
-          required: ["id", "name", "added", "credential", "prf_key", "unlocks"],
+          required: ["id", "name", "added", "credential", "public_key", "unlocks"],
         },
       },
     },

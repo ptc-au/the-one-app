@@ -397,21 +397,21 @@
       "id": "pk1",
       "name": "Alex's Laptop",
       "added": "2025-11-01T10:00:00Z",
-      "prf_key": "k1",
+      "public_key": "k1",
       "unlocks": true
     },
     "d54": {
       "id": "pk2",
       "name": "Security Key",
       "added": "2025-12-28T10:00:00Z",
-      "prf_key": "k2",
+      "public_key": "k2",
       "unlocks": false
     },
     "d55": {
       "id": "pk3",
       "name": "Phone Passkey",
       "added": "2025-12-30T10:00:00Z",
-      "prf_key": null,
+      "public_key": null,
       "unlocks": false
     },
     "d56": {
