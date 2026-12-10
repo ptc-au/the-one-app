@@ -273,8 +273,13 @@ async fn ask_edge(url: &str, key: &SecretKey, content_type: &str, body: String) 
 async fn ask_edge_within(url: &str, key: &SecretKey, content_type: &str, body: String, wait: Option<Duration>, progress: &(dyn Fn(&[u8]) + Sync)) -> Result<(bool, Value)> {
     let parsed: reqwest::Url = url.parse().with_context(|| format!("{url} isn't an address"))?;
     let network = Network { address: parsed.origin().ascii_serialization(), token: String::new() };
+    let headers = mirrored(&body);
     let request = || {
-        let asked = web()?.post(url).header("content-type", content_type).header("accept", "application/json, text/event-stream").body(body.clone());
+        let mut asked = web()?.post(url).header("content-type", content_type).header("accept", "application/json, text/event-stream");
+        for (name, value) in &headers {
+            asked = asked.header(*name, value.as_str());
+        }
+        let asked = asked.body(body.clone());
         Ok(match wait {
             Some(wait) => asked.timeout(wait),
             None => asked,
@@ -282,6 +287,45 @@ async fn ask_edge_within(url: &str, key: &SecretKey, content_type: &str, body: S
     };
     let (status, response) = ask(&network, key, parsed.path(), &body, request, progress).await?;
     Ok((status.is_success(), response))
+}
+
+/// The headers MCP's streamable HTTP has a request carry, from 2026-07-28 on: the version the client says it speaks,
+/// which must be the one in its `_meta`, its method, and what a `tools/call`, `resources/read` or `prompts/get` asks
+/// for, as this device's clients and the edge both read them (`mismatched` in `core/edge/mcp/mcp.ts`). A request that
+/// says no version is an older one, which the edge serves as such.
+/// <https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http#request-metadata>
+fn mirrored(body: &str) -> Vec<(&'static str, String)> {
+    let Ok(request) = serde_json::from_str::<Value>(body) else { return Vec::new() };
+    let Some(method) = request["method"].as_str() else { return Vec::new() };
+    let mut headers = Vec::new();
+    if let Some(version) = request["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"].as_str() {
+        headers.push(("mcp-protocol-version", version.to_owned()));
+    }
+    headers.push(("mcp-method", method.to_owned()));
+    let named = match method {
+        "tools/call" => request["params"]["name"].as_str(),
+        "resources/read" | "prompts/get" => request["params"]["uri"].as_str(),
+        "tasks/get" | "tasks/update" | "tasks/cancel" => request["params"]["taskId"].as_str(),
+        _ => None,
+    };
+    if let Some(name) = named {
+        headers.push(("mcp-name", header_value(name)));
+    }
+    headers
+}
+
+/// `value` as an HTTP header's, as MCP's streamable HTTP has it: as it is where it's plain ASCII with no space around
+/// it, and otherwise base64 of its UTF-8, between `=?base64?` and `?=`.
+fn header_value(value: &str) -> String {
+    let plain = !value.is_empty()
+        && value.trim() == value
+        && !value.bytes().any(|b| !(0x20..=0x7e).contains(&b))
+        && !(value.starts_with("=?base64?") && value.ends_with("?="));
+    if plain {
+        value.to_owned()
+    } else {
+        format!("=?base64?{}?=", data_encoding::BASE64.encode(value.as_bytes()))
+    }
 }
 
 
