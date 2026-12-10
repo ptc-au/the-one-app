@@ -1,5 +1,5 @@
 // The network's MCP front door on the edge: answers initialize, server/discover, ping, tools/list, tools/call,
-// tasks/*, resources/list|read, events/list|poll, one/event, and one/built directly on Workers.
+// tasks/*, resources/list|read, skills/list|get, events/list|poll, one/event, and one/built directly on Workers.
 import tools from "./tools.json";
 import { invalidateAccessScope } from "../access.ts";
 import { durable } from "../durable.ts";
@@ -9,7 +9,7 @@ import { build as readBuild } from "../deploy/code.ts";
 import type { Built } from "../deploy/deploy.ts";
 import type { Answer } from "../actor/actor.ts";
 import { callDeviceFunction, onDevice, pickOnlineDevice } from "../actor/devices.ts";
-import { cachedDeployedApp, cachedDeployedApps, clearDeployCache, DEVICE_EVENTS, eventsEmit, ownerOfApp, reaches, stored, Viewer } from "../platform.ts";
+import { cachedDeployedApp, cachedDeployedApps, clearDeployCache, DEVICE_EVENTS, eventsEmit, ownerOfApp, reaches, skillFile, skillsListed, stored, Viewer } from "../platform.ts";
 export { clearDeployCache };
 import { pushAgentFiles } from "../agent-files.ts";
 import { notifyDevices } from "../notices.ts";
@@ -125,6 +125,10 @@ export const OWN = ["execute", "deploy", "apps_update", "update"];
 const PROTOCOL_VERSION = "2025-06-18";
 const EVENTS_PAGE = 100;
 
+/** What a skill's answer says of its freshness, as MCP's caching has it: skills change only as apps are deployed, and
+ * whoever asks sees only theirs. */
+const SKILLS_CACHED = { ttlMs: 0, cacheScope: "private" };
+
 /** MCP methods answered directly by `front`. */
 export const METHODS = [
   "ping",
@@ -137,6 +141,8 @@ export const METHODS = [
   "tasks/cancel",
   "resources/list",
   "resources/read",
+  "skills/list",
+  "skills/get",
   "events/list",
   "events/poll",
   "one/event",
@@ -146,7 +152,7 @@ export const METHODS = [
 /** Methods a sharing link's holder may call. */
 const BY_LINK = ["ping", "initialize", "server/discover", "tools/list", "tools/call", "resources/list", "resources/read"];
 
-const capabilities = () => ({ tools: {}, resources: {}, extensions: { [EXTENSION]: {}, "io.modelcontextprotocol/events": {} } });
+const capabilities = () => ({ tools: {}, resources: {}, extensions: { [EXTENSION]: {}, "io.modelcontextprotocol/events": {}, "io.modelcontextprotocol/skills": {} } });
 const serverInfo = (env: Env) => ({ name: "one-edge", version: env.VERSION });
 
 function missingError(id: unknown, why: string) {
@@ -186,9 +192,26 @@ export async function front(env: Env, input: Input): Promise<string | null> {
       return JSON.stringify(mcp.reply(call.id, { resources: await resources.list(env, await seeing(env, who)) }));
     case "resources/read": {
       const uri = String(call.params?.uri ?? "");
+      // A skill is MCP's Skills extension's, `skills/list`, read as any resource is: its files are `skill://<path>/<file>`.
+      if (uri.startsWith("skill://")) {
+        const text = await skillFile(env, (await seeing(env, who)).map((app) => app.id), uri);
+        return JSON.stringify(text === null ? mcp.error(call.id, -32602, "There's no such skill file.") : mcp.reply(call.id, { resultType: "complete", ...SKILLS_CACHED, contents: [{ uri, mimeType: resources.kind(uri), text }] }));
+      }
       // App Store icons are shown for store apps before the user adds them to their library.
       const contents = await resources.read(env, uri, await seeing(env, who, uri.startsWith("ui://icons/")));
       return JSON.stringify(contents ? mcp.reply(call.id, { contents: [contents] }) : mcp.error(call.id, -32002, "There's no such resource."));
+    }
+    case "skills/list": {
+      // MCP's Skills extension (https://modelcontextprotocol.io/extensions/skills/overview#listing-skills): every skill
+      // whoever asks sees, each with the files of its folder.
+      const seen = (await seeing(env, who)).map((app) => app.id);
+      return JSON.stringify(mcp.reply(call.id, { resultType: "complete", ...SKILLS_CACHED, skills: await skillsListed(env, seen) }));
+    }
+    case "skills/get": {
+      // https://modelcontextprotocol.io/extensions/skills/overview#getting-a-skill
+      const seen = (await seeing(env, who)).map((app) => app.id);
+      const skill = (await skillsListed(env, seen)).find((one) => one.uri === String(call.params?.uri ?? ""));
+      return JSON.stringify(skill ? mcp.reply(call.id, { resultType: "complete", ...SKILLS_CACHED, skill }) : mcp.error(call.id, -32602, "There's no such skill."));
     }
     case "tools/call":
       return called(env, input, who, link);

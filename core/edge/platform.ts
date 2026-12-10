@@ -14,7 +14,6 @@ import { kept, listing, nameOf } from "./deploy/code.ts";
 import type { Built } from "./deploy/deploy.ts";
 import { deployTool } from "./deploy/authorize.ts";
 import { moveApp } from "./actor/move-app.ts";
-import { CORE as CORE_SKILLS } from "./skills/core.ts";
 import { systemGrantFor } from "./system.ts";
 import * as mcp from "./mcp/shape.ts";
 import type { ActorCall, Answer, Caller, Whose } from "./actor/actor.ts";
@@ -116,9 +115,12 @@ type DeployStub = {
   app(name: string): Promise<Built | null>;
   apps(): Promise<{ apps: Built[]; workers: string[] }>;
   changed(): Promise<void>;
-  skillApps(seen: string[]): Promise<string[]>;
-  readSkill(app: string, path: string): Promise<string | null>;
+  skillListing(seen: string[]): Promise<SkillEntry[]>;
+  skillFile(seen: string[], uri: string): Promise<string | null>;
 };
+
+/** A skill as MCP's Skills extension lists one (`skills/list`). */
+export type SkillEntry = { uri: string; frontmatter: { name: string; description: string } & Record<string, unknown>; resources: { uri: string; digest: string; size: number }[] };
 
 const deployDo = <R>(env: Env, fn: (d: DeployStub) => Promise<R>) =>
   durable(env.DEPLOY, "network", (d) => fn(d as unknown as DeployStub));
@@ -1510,34 +1512,31 @@ export async function appsDeploy(env: Env, whose: Whose, name: string, from: unk
   return null;
 }
 
-/** `env.APPS.skills`: lists `skill://` URIs visible to `whose.subject`. */
-export async function appsSkills(env: Env, whose: Whose): Promise<{ uri: string; resources: { uri: string }[] }[]> {
+/** The apps `subject` sees, by id: whose skills it has. */
+async function seenBy(env: Env, subject: string | null): Promise<string[]> {
   const { apps } = await cachedDeployedApps(env);
-  const viewer = new Viewer(env, whose.subject);
+  const viewer = new Viewer(env, subject);
   const seen: string[] = [];
   for (const app of apps) if ((await viewer.sees(app)) !== null) seen.push(app.id);
-  const have = await deployDo(env, (d) => d.skillApps(seen));
-  return have.map((name) => ({ uri: `skill://${name}/SKILL.md`, resources: [{ uri: `skill://${name}/SKILL.md` }] }));
+  return seen;
+}
+
+/** Every skill the apps `seen` have, and One Core's own, as MCP's Skills extension lists one. */
+export const skillsListed = (env: Env, seen: string[]) => deployDo(env, (d) => d.skillListing(seen));
+
+/** One file of a skill among the apps `seen`, by its `skill://<path>/<file>` address. */
+export const skillFile = (env: Env, seen: string[], uri: string) => deployDo(env, (d) => d.skillFile(seen, uri));
+
+/** `env.APPS.skills`: lists `skill://` URIs visible to `whose.subject`. */
+export async function appsSkills(env: Env, whose: Whose): Promise<{ uri: string; resources: { uri: string }[] }[]> {
+  return (await skillsListed(env, await seenBy(env, whose.subject))).map(({ uri, resources }) => ({ uri, resources: resources.map(({ uri }) => ({ uri })) }));
 }
 
 /** `env.APPS.readSkill`: reads one skill file visible to `whose.subject`. */
 export async function appsReadSkill(env: Env, whose: Whose, uri: string): Promise<string | null> {
-  if (!uri.startsWith("skill://")) return null;
-  const rest = uri.slice("skill://".length);
-  const slash = rest.indexOf("/");
-  if (slash <= 0) return null;
-  const [appName, path] = [rest.slice(0, slash), rest.slice(slash + 1)];
-  if (!path.includes("..")) {
-    const { apps } = await cachedDeployedApps(env);
-    const found = apps.find((x) => x.id === appName);
-    if (found && (await new Viewer(env, whose.subject).sees(found)) !== null) {
-      const text = await deployDo(env, (d) => d.readSkill(appName, path));
-      if (text !== null) return text;
-    }
-  }
-  if (path === "SKILL.md" && appName in CORE_SKILLS) return CORE_SKILLS[appName];
-  return null;
+  return uri.startsWith("skill://") ? skillFile(env, await seenBy(env, whose.subject), uri) : null;
 }
+
 
 /** `env.HOOKS.{collect,validate,mutate}`: prefixes hooks declared by the calling app and runs subscribers. */
 export async function hooksCall(

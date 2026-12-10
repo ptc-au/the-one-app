@@ -391,18 +391,28 @@ export class Deploy extends DurableObject<Env> {
     }
   }
 
-  /** Which apps in `seen` have a `SKILL.md` file (`env.APPS.skills()`). */
-  async skillApps(seen: string[]): Promise<string[]> {
-    await this.refresh();
-    const have = new Set(this.ctx.storage.sql.exec("select app from skill_file where path = 'SKILL.md'").toArray().map((r) => r.app as string));
-    return seen.filter((name) => have.has(name));
+  /** Every skill there is among the apps `seen`, each as MCP's Skills extension lists one (`skills/list`): its address
+   * `skill://<path>/SKILL.md`, its frontmatter, and every file of its folder with its digest and size. */
+  async skillListing(seen: string[]): Promise<{ uri: string; frontmatter: skills.Skill["frontmatter"]; resources: { uri: string; digest: string; size: number }[] }[]> {
+    return (await this.#found(seen)).map(({ skill }) => {
+      const uri = `skill://${skill.path}/SKILL.md`;
+      return {
+        uri,
+        frontmatter: skill.frontmatter,
+        resources: [{ uri, digest: skill.digest, size: skill.size }, ...skill.others.map((o) => ({ uri: `skill://${skill.path}/${o.file}`, digest: o.digest, size: o.size }))],
+      };
+    });
   }
 
-  /** One file of `app`'s skill folder (`env.APPS.readSkill()`), or `null` where it has none. */
-  async readSkill(app: string, path: string): Promise<string | null> {
-    await this.refresh();
-    const bytes = this.#folder(app)[path];
-    return bytes ? new TextDecoder().decode(bytes) : null;
+  /** One file of a skill among the apps `seen`, by its `skill://<path>/<file>` address, or `null` where there's none. */
+  async skillFile(seen: string[], uri: string): Promise<string | null> {
+    for (const { skill, folder } of await this.#found(seen)) {
+      const at = `skill://${skill.path}/`;
+      if (!uri.startsWith(at)) continue;
+      const text = skills.file(skill, folder, uri.slice(at.length));
+      if (text !== undefined) return text;
+    }
+    return null;
   }
 
   /** This network's skills as a skill set for devices (`agent_files`). */
