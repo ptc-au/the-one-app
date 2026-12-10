@@ -181,9 +181,13 @@ export function followed(sql: Sql, next: string, from: string[]): string[] {
 
 export const groupsOf = (sql: Sql, who: string) => [...new Set(followed(sql, GROUPS, [who]).filter((one) => one.startsWith("groups/")))].sort();
 
+/** Whether `who` is in `of`: every user in the network, and a scope in itself. */
 export function member(sql: Sql, who: string, of: string): boolean {
+  // A network app's scheduled job runs for the network, with nobody asking, and asks about the network: what a scope
+  // is, it's in.
+  if (who === of) return true;
   if (of === "network" && isUser(who)) return true;
-  return followed(sql, GROUPS, [who]).some((one) => one !== who && one === of);
+  return followed(sql, GROUPS, [who]).some((one) => one === of);
 }
 
 export function may(sql: Sql, who: string, relation: string, artifact: string): boolean {
