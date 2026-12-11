@@ -345,7 +345,8 @@ const ask = <T>(env: Env<"DEVICES">, browser: Pick<Browser, "device" | "machine"
 async function place(env: Env<"DEVICES">, ctx: CallContext, name: string | undefined, headed: boolean) {
   const all = (await machines<About>(env, ["macos", "linux", "windows"])).ready;
   const asking = ctx.caller.kind === "person" ? ctx.caller.device : undefined;
-  const screens = headed ? all.filter((d) => d.os !== "linux") : all;
+  const linux = new Set((await env.DEVICES.list()).filter((d) => d.os === "linux").map((d) => d.id));
+  const screens = headed ? all.filter((d) => !linux.has(d.id)) : all;
   const found =
     name !== undefined
       ? all.find((d) => d.name.toLowerCase() === name.toLowerCase())
