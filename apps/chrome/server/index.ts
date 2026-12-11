@@ -7,6 +7,11 @@
 // A browser's record, in the app's database, says which device it's on. A browser is stopped with `close`, its folder
 // with it, and left alone to stop by itself once it's gone unused (the device's Chrome does that, keeping its folder).
 //
+// A profile's browser can have several users at once: a session's record names the browser (its `browser`) and the
+// tab it acts on (its `tab`), a DevTools target, so a tool touches only that user's page. A user with no note of its
+// own is a plain browser, one Chrome with one session as the folder's name. A profile's browser closes when its last
+// user leaves, and is saved once, by whoever is last.
+//
 // A profile, like Personal or Work, is a whole Chrome user data dir that a browser starts from, signed in to what its
 // person signed in to. It's an item in its person's own Vault, `Chrome profile: <name>`, which this app keeps: a gzipped
 // tar without caches, as Chrome hands it over (`quit`), which the Vault keeps as 1Password keeps a file
@@ -16,14 +21,17 @@
 // was kept, which is when it was last saved: nothing of what's in the profile is read out of it.
 //
 // Which browser is on which profile is a note in the person's database, `notes`, written as `open` or `update_profile`
-// opens it. `close` refuses to close a browser on a profile until it's saved or discarded, unless the note says not to
+// joins or starts it. A save or a discard closes only that user's tab; as the last one, it saves or discards the
+// browser. `close` refuses to close a browser on a profile until it's saved or discarded, unless the note says not to
 // save it. An update's note says when it ends: `save_updates`, run every minute, saves and closes any past it, once.
+// A profile's browser that only agents are in is hidden, so there's no window for a person to use: their update starts
+// it again headed on the same profile, and each other user's page is opened again at its URL, saying so once.
 //
 // An update's note also holds its `state`, so every app and agent sees the same one. It changes only as `STEPS` says:
 // `starting` (its browser started, which may mean fetching Chrome), `opening` (the profile going in), `ready`, then
 // `saving` or `discarding`, and the note is gone once it's closed. `failed`, with `why`, is one that couldn't start, and
-// `closed` is one whose browser is gone or has no window left (its person closed it; a Mac's Chrome stays running with
-// none), which `save_updates` finds, and its person can Open Again (`update_profile`) or Discard. Each
+// `closed` is one whose browser is gone or whose tab was closed (its person closed it; a Mac's Chrome stays running
+// with none), which `save_updates` finds, and its person can Open Again (`update_profile`) or Discard. Each
 // call is one step from the state it finds, so a step that isn't one (Save while it's starting, Update while it's
 // saving) is refused. A save that fails leaves the browser as it was, with why, so nothing in it is lost, and it's saved
 // once its person tries again. So does one `save_updates` finds with its browser gone, or that hasn't moved in
@@ -61,6 +69,11 @@ export const app = defineApp({
   migrations: [
     "CREATE TABLE browsers (session TEXT PRIMARY KEY, device TEXT NOT NULL, machine TEXT NOT NULL, description TEXT, headed INTEGER NOT NULL, created INTEGER NOT NULL)",
     "CREATE TABLE notes (session TEXT PRIMARY KEY, profile TEXT NOT NULL, save INTEGER NOT NULL, until INTEGER, state TEXT NOT NULL, stage TEXT, why TEXT, window TEXT, at INTEGER NOT NULL)",
+    "ALTER TABLE browsers ADD COLUMN browser TEXT",
+    "ALTER TABLE browsers ADD COLUMN owed INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE notes ADD COLUMN browser TEXT",
+    "ALTER TABLE notes ADD COLUMN tab TEXT",
+    "ALTER TABLE notes ADD COLUMN restarted TEXT",
   ],
   vault: true,
 });
@@ -129,12 +142,32 @@ function cookieIn(c: JsonObject): JsonObject {
   };
 }
 
-const cdpOf = (env: Env<"CHROME">, session: string): Cdp => (method, params) => env.CHROME.send(session, method, params);
+// A session is a tab in its browser: `tab` is that tab's target, and a browser with several users is driven by one tab
+// each, so nobody else's page is touched.
+const cdpOf = (env: Env<"CHROME">, session: string, tab?: string): Cdp => (method, params) =>
+  env.CHROME.send(session, method, params, tab ? { target: tab } : undefined);
+
+/** One DevTools Protocol `method` on a browser, by `session`: `target` is `"browser"` or a page's target. */
+export const command = fn({
+  internal: true,
+  placement: "device",
+  args: {
+    type: "object",
+    required: ["session", "method"],
+    properties: { session: sessionArg, method: { type: "string" }, params: { type: "object" }, target: { type: "string" } },
+  },
+  run: (args, env: Env<"CHROME">) =>
+    env.CHROME.send(args.session, args.method, (args.params ?? {}) as JsonObject, args.target ? { target: args.target } : undefined),
+});
 
 /** One tool, `tool`, done to the page, as `page.ts` says. */
 export const drive = mutation({
   internal: true,
-  args: { type: "object", required: ["session", "tool"], properties: { session: sessionArg, tool: { type: "string" }, args: { type: "object" }, format: { type: "string" } } },
+  args: {
+    type: "object",
+    required: ["session", "tool"],
+    properties: { session: sessionArg, tab: { type: "string" }, tool: { type: "string" }, args: { type: "object" }, format: { type: "string" } },
+  },
   handler: async (args, env: Env<"CHROME">) => {
     const raw = args as JsonObject;
     let toolArgs: JsonObject;
@@ -144,7 +177,7 @@ export const drive = mutation({
       const { session: _s, tool: _t, format: _f, ...rest } = raw;
       toolArgs = rest;
     }
-    const result = await act(cdpOf(env, args.session), args.tool, { ...toolArgs, session: args.session });
+    const result = await act(cdpOf(env, args.session, args.tab), args.tool, { ...toolArgs, session: args.session });
     if (args.format === "screenshot") {
       const shot = result as { png: string; mimeType: string };
       return new ToolResult({ mimeType: shot.mimeType, size: Math.floor((shot.png.length * 3) / 4) }, [{ data: shot.png, mimeType: shot.mimeType }]);
@@ -156,8 +189,12 @@ export const drive = mutation({
 /** One of a browser's screen's actions, by pixels. */
 export const pixels = mutation({
   internal: true,
-  args: { type: "object", required: ["session", "action", "inputs"], properties: { session: sessionArg, action: { type: "string" }, inputs: { type: "object" } } },
-  handler: (args, env: Env<"CHROME">) => screenAction(cdpOf(env, args.session), args.action, args.inputs as JsonObject),
+  args: {
+    type: "object",
+    required: ["session", "action", "inputs"],
+    properties: { session: sessionArg, tab: { type: "string" }, action: { type: "string" }, inputs: { type: "object" } },
+  },
+  handler: (args, env: Env<"CHROME">) => screenAction(cdpOf(env, args.session, args.tab), args.action, args.inputs as JsonObject),
 });
 
 export const stop = mutation({
@@ -205,6 +242,7 @@ export const gather = fn({
     required: ["session", "artifact", "key", "fields"],
     properties: {
       session: sessionArg,
+      tab: { type: "string" },
       artifact: { type: "string" },
       key: { type: "string" },
       download: { type: "string" },
@@ -215,7 +253,7 @@ export const gather = fn({
     },
   },
   run: async (args, env: Env<"CHROME" | "BLOBS">) => {
-    const cdp = cdpOf(env, args.session);
+    const cdp = cdpOf(env, args.session, args.tab);
     const values: Record<string, string> = {};
     let whole: string | undefined;
     if (args.download !== undefined) {
@@ -262,6 +300,10 @@ interface Browser {
   readonly description: string | null;
   readonly headed: number;
   readonly created: number;
+  /** The Chrome process it's a tab in: itself for a browser, or the session that started it. */
+  readonly browser: string | null;
+  /** Whether a user who left asked for the profile to be saved when its last one does. */
+  readonly owed: number;
 }
 
 const session = { type: "string", pattern: "^[a-z0-9][a-z0-9_.-]*$", description: "the browser, by the name `open` gave it" } as const;
@@ -276,11 +318,23 @@ const said = {
 const record = (env: Env<"DB">, name: string): Browser | undefined =>
   env.DB.sql.exec<Record<string, string | number | null>>("SELECT * FROM browsers WHERE session = ?", name).toArray()[0] as unknown as Browser | undefined;
 
-const running = (env: Env<"DB">, name: string): Browser => {
-  const found = record(env, name);
-  if (!found) throw new RefusedError(`You have no browser called ${name}. \`open\` starts one.`);
-  return found;
-};
+// The Chrome process a session's tab is in: the session's own browser, or the one it joined. A join leaves the
+// session's own record, which names the process.
+function processOf(env: Env<"DB">, name: string): Browser {
+  const own = record(env, name);
+  if (!own) throw new RefusedError(`You have no browser called ${name}. \`open\` starts one.`);
+  // A profile's browser keeps its folder's name after the session that made it leaves; that name isn't a user's.
+  if (own.browser === own.session && !noteOf(env, name) && sharing(env, own).length > 0)
+    throw new RefusedError(`You have no browser called ${name}. \`open\` starts one.`);
+  if (!own.browser || own.browser === own.session) return own;
+  const process = record(env, own.browser);
+  if (!process) throw new RefusedError(`${name}'s browser is gone. \`open\` starts one again.`);
+  return process;
+}
+
+// The sessions sharing a browser: its profile's users, its own included.
+const sharing = (env: Env<"DB">, process: Browser): Note[] =>
+  notes(env).filter((n) => (n.browser ?? n.session) === process.session);
 
 const ask = <T>(env: Env<"DEVICES">, browser: Pick<Browser, "device" | "machine">, tool: string, args: JsonObject = {}): Promise<T> =>
   askMachine<T>(env, { id: browser.device, name: browser.machine }, tool, args);
@@ -304,11 +358,10 @@ async function place(env: Env<"DEVICES">, ctx: CallContext, name: string | undef
   );
 }
 
-/** Calls a tool of Chrome's on the device the browser is on. */
+/** Calls a tool of Chrome's on the device the browser is on, on the session's own tab. */
 async function drives<T = JsonObject>(env: Env<"DB" | "DEVICES">, name: string, tool: string, args: JsonObject): Promise<T> {
-  const browser = running(env, name);
   const { session: _, ...rest } = args;
-  return ask<T>(env, browser, "drive", { session: name, tool, args: rest });
+  return onTab(env, name, (process, tab) => ask<T>(env, process, "drive", { session: process.session, ...(tab ? { tab } : {}), tool, args: rest }));
 }
 
 // ---- Profiles ----
@@ -365,6 +418,12 @@ interface Note {
   readonly why: string | null;
   readonly window: string | null;
   readonly at: number;
+  /** The Chrome process its tab is in. */
+  readonly browser: string | null;
+  /** Its tab, by DevTools' target id: the only page this session's tools act on. */
+  readonly tab: string | null;
+  /** What it's told the next time it acts on its tab, for a browser that restarted for its person. */
+  readonly restarted: string | null;
 }
 
 interface VaultItem {
@@ -397,10 +456,10 @@ const updateSession = (name: string) => `update-${name.toLowerCase().replace(/[^
 
 function write(env: Env<"DB">, session: string, changes: Partial<Note>) {
   const was = noteOf(env, session);
-  const next = { ...(was ?? { profile: "", save: 1, until: null, stage: null, why: null, window: null }), ...changes, session, at: Date.now() } as Note;
+  const next = { ...(was ?? { profile: "", save: 1, until: null, state: "ready", stage: null, why: null, window: null, browser: null, tab: null, restarted: null }), ...changes, session, at: Date.now() } as Note;
   env.DB.sql.exec(
-    "INSERT OR REPLACE INTO notes (session, profile, save, until, state, stage, why, window, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-    next.session, next.profile, next.save, next.until, next.state, next.stage, next.why, next.window, next.at,
+    "INSERT OR REPLACE INTO notes (session, profile, save, until, state, stage, why, window, at, browser, tab, restarted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    next.session, next.profile, next.save, next.until, next.state, next.stage, next.why, next.window, next.at, next.browser, next.tab, next.restarted,
   );
   return next;
 }
@@ -440,22 +499,16 @@ async function stage(env: Dependencies, ctx: CallContext, session: string, text:
   ctx.changed();
 }
 
-// A browser's note goes as it closes, and its profile is ready again.
+// A user's note and its own record go as its tab closes; the browser stays for its other users. Its profile is ready
+// again when it was an update.
 async function forget(env: Dependencies, ctx: CallContext, session: string) {
   const note = noteOf(env, session);
+  const own = record(env, session);
+  if (own && own.browser && own.browser !== session) env.DB.sql.exec("DELETE FROM browsers WHERE session = ?", session);
   if (!note) return;
   env.DB.sql.exec("DELETE FROM notes WHERE session = ?", session);
   if (note.until !== null && (await profileNames(env)).includes(note.profile)) await vault(env, "state", { item: ITEM + note.profile, state: "ready" });
   ctx.changed();
-}
-
-// A browser that's open already is only carried on with on the same profile: Chrome hands a browser a profile as it
-// starts. Whether it's running.
-async function openAlready(env: Dependencies, session: string, name: string): Promise<boolean> {
-  const running = (await browsers(env)).find((b) => b.session === session && b.state === "running");
-  if (!running) return false;
-  if (noteOf(env, session)?.profile === name) return true;
-  throw new RefusedError(`${session} is open already, not on ${name}.\n\nChrome's \`close\` closes it, or open another session.`);
 }
 
 // What a new browser on a profile starts from: the profile's last save, if it has one, which the device fetches from the
@@ -477,54 +530,143 @@ async function startFrom(env: Dependencies, ctx: CallContext, session: string): 
 // last save holds stops. So a browser's cookies are kept as it goes (every CHECKPOINT_MINUTES, by `save_updates`), and
 // the next browser on the profile starts from them, whether the last one was saved, discarded or lost with its device.
 const CHECKPOINT_MINUTES = 5;
-async function checkpoint(env: Dependencies, note: Note) {
-  const browser = running(env, note.session);
-  const item = ITEM + note.profile;
+// Once per browser, whichever of its users keeps what it closes with: they share one set of cookies.
+async function checkpoint(env: Dependencies, process: Browser, name: string) {
+  const item = ITEM + name;
   const to = await vault<{ artifact: string; key: string }>(env, "contents_write", { item, name: "cookies" });
-  const sent = await ask<{ size: number }>(env, browser, "sendCookies", { session: note.session, artifact: to.artifact, key: to.key });
+  const sent = await ask<{ size: number }>(env, process, "sendCookies", { session: process.session, artifact: to.artifact, key: to.key });
   await vault(env, "contents_keep", { item, name: "cookies", artifact: to.artifact, key: to.key, size: sent.size });
 }
 
-// A profile is in one browser at a time: with two, each one's renewed sign-ins would replace the other's. One whose
-// browser is gone has said all it could (`checkpoint`), so it's let go; one that's running is for its person to save or discard.
-async function release(env: Dependencies, ctx: CallContext, name: string, session: string) {
-  const others = notes(env).filter((n) => n.profile === name && n.session !== session);
-  if (others.length === 0) return;
+// ---- Sharing a browser ----
+
+// The states in which a profile's browser is on its way somewhere, so nobody else may take it.
+const BUSY = ["starting", "opening", "saving", "discarding"];
+const busy = (env: Env<"DB">, name: string): Note | undefined =>
+  notes(env).find((n) => n.profile === name && BUSY.includes(n.state));
+
+// The profile's running browser, if one is: a user's tab is in it.
+async function holding(env: Dependencies, name: string): Promise<Browser | undefined> {
+  const owners = [...new Set(notes(env).filter((n) => n.profile === name).map((n) => n.browser ?? n.session))];
+  if (owners.length === 0) return undefined;
   const live = await browsers(env);
-  for (const other of others) {
-    const holding = live.some((b) => b.session === other.session && b.state === "running");
-    if (holding || !["ready", "closed", "failed"].includes(other.state))
-      throw new RefusedError(
-        `${name} is in the browser ${other.session} already (${other.state}), and a profile is in one browser at a time.\n\n` +
-          `\`save_profile\` (profile ${name}, session ${other.session}) saves it and closes it, and \`discard_profile\` closes it without saving.`,
-      );
-    await forget(env, ctx, other.session);
+  const owner = owners.find((s) => live.some((l) => l.session === s && l.state === "running" && l.reached));
+  return owner ? record(env, owner) : undefined;
+}
+
+// A DevTools Protocol command the app itself makes on a browser: a tab's target is created, closed or brought forward
+// with it, which a page tool has no way to do.
+const devtools = <T>(env: Env<"DEVICES">, process: Pick<Browser, "device" | "machine" | "session">, method: string, params: JsonObject = {}, target?: string): Promise<T> =>
+  ask<T>(env, process, "command", { session: process.session, method, params, ...(target ? { target } : {}) });
+
+const isGone = (why: unknown) => /No target with given id/i.test(why instanceof Error ? why.message : String(why));
+
+// The page Chrome starts a browser with, which is its first user's tab.
+async function firstTab(env: Env<"DEVICES">, process: Pick<Browser, "device" | "machine" | "session">): Promise<string | undefined> {
+  const { targetInfos } = await devtools<{ targetInfos: readonly { targetId: string; type: string }[] }>(env, process, "Target.getTargets", {}, "browser");
+  return targetInfos.find((t) => t.type === "page")?.targetId;
+}
+
+// Whether a session's tab is still there, which a person may close in their window, or Chrome lose as it restarts.
+async function tabThere(env: Env<"DEVICES">, process: Browser, tab: string): Promise<boolean> {
+  try {
+    const { targetInfos } = await devtools<{ targetInfos: readonly { targetId: string; type: string }[] }>(env, process, "Target.getTargets", {}, "browser");
+    return targetInfos.some((t) => t.targetId === tab && t.type === "page");
+  } catch (why) {
+    if (/Chrome has ended/.test(String(why))) return false;
+    throw why;
+  }
+}
+
+type TabWindow = "same" | "quiet" | "window";
+
+// A new tab for a user: in the window the browser has, or a window of its own, which `quiet` minimises so a person at
+// that computer isn't shown it.
+async function createTab(env: Env<"DEVICES">, process: Browser, url: string, window: TabWindow): Promise<string> {
+  const { targetId } = await devtools<{ targetId: string }>(env, process, "Target.createTarget", { url, newWindow: window !== "same" }, "browser");
+  if (window === "quiet") {
+    const { windowId } = await devtools<{ windowId: number }>(env, process, "Browser.getWindowForTarget", { targetId }, "browser");
+    await devtools(env, process, "Browser.setWindowBounds", { windowId, bounds: { windowState: "minimized" } }, "browser");
+  }
+  return targetId;
+}
+
+const activate = (env: Env<"DEVICES">, process: Browser, tab: string) => devtools(env, process, "Target.activateTarget", { targetId: tab }, "browser");
+
+async function closeTab(env: Env<"DEVICES">, process: Browser, tab: string | null) {
+  if (!tab) return;
+  try {
+    await devtools(env, process, "Target.closeTarget", { targetId: tab }, "browser");
+  } catch (why) {
+    // A tab that's gone, or a browser that's stopped, is closed already.
+    if (!/No target with given id|isn't running|Chrome has ended/i.test(String(why))) throw why;
+  }
+}
+
+// A save someone asked for before they left: the last user's closing the browser saves it for them.
+function owe(env: Env<"DB">, process: Browser) {
+  env.DB.sql.exec("UPDATE browsers SET owed = 1 WHERE session = ?", process.session);
+}
+
+// What a browser restarted for its person says, once, to each other user before it acts on its new tab.
+function claim(env: Env<"DB">, session: string) {
+  const note = noteOf(env, session);
+  if (!note?.restarted) return;
+  write(env, session, { restarted: null });
+  throw new RefusedError(note.restarted);
+}
+
+// A browser's users act on one tab each, by its target. A target that's gone (its tab closed, or Chrome restarted) is
+// started again, so the session carries on.
+async function onTab<T>(env: Env<"DB" | "DEVICES">, session: string, run: (process: Browser, tab: string | undefined) => Promise<T>): Promise<T> {
+  claim(env, session);
+  const note = noteOf(env, session);
+  const process = processOf(env, session);
+  const tab = note?.tab ?? undefined;
+  try {
+    return await run(process, tab);
+  } catch (why) {
+    if (!tab || !isGone(why)) throw why;
+    const fresh = await createTab(env, process, "about:blank", note?.until !== null ? "window" : process.headed === 1 ? "quiet" : "same");
+    write(env, session, { tab: fresh });
+    return run(process, fresh);
   }
 }
 
 // Saves a profile from its browser, saying each stage as it goes: Chrome quit and the user data dir packed, then sent
 // as its contents in the Vault, which keeps the last save until this one is whole.
-async function saveProfile(env: Dependencies, ctx: CallContext, name: string, session: string) {
+async function saveProfile(env: Dependencies, ctx: CallContext, name: string, process: Browser, session: string) {
   ctx.progress("Quitting Chrome");
-  const browser = running(env, session);
-  const { size } = await ask<{ size: number }>(env, browser, "stop", { session, pack: true });
+  const { size } = await ask<{ size: number }>(env, process, "stop", { session: process.session, pack: true });
   await stage(env, ctx, session, `Saving ${(size / 1_000_000).toFixed(1)} MB to your Vault`);
   const to = await vault<{ artifact: string; key: string }>(env, "contents_write", { item: ITEM + name, name: "profile" });
-  const sent = await ask<{ size: number }>(env, browser, "sendPacked", { session, artifact: to.artifact, key: to.key });
+  const sent = await ask<{ size: number }>(env, process, "sendPacked", { session: process.session, artifact: to.artifact, key: to.key });
   await vault(env, "contents_keep", { item: ITEM + name, name: "profile", artifact: to.artifact, key: to.key, size: sent.size });
 }
 
-// Saves or discards a browser on a profile (`event`), as a step to `saving` or `discarding`, then closes it. One that
-// couldn't be saved or closed is ready again, saying why, and kept as it is.
-async function finish(env: Dependencies, ctx: CallContext, name: string, session: string, event: string) {
-  if (noteOf(env, session)?.profile !== name)
+// Saves or discards a browser on a profile (`event`) for one of its users. With others still in it, only that user's
+// tab closes, and a save they asked for waits for the last user. As the last one, the browser is saved or discarded
+// once, then closed. One that couldn't be saved or closed is ready again, saying why, and kept as it is.
+async function finish(env: Dependencies, ctx: CallContext, name: string, session: string, event: "save" | "discard" | "expire") {
+  const note = noteOf(env, session);
+  if (note?.profile !== name)
     throw new RefusedError(`${name} has no browser ${session === updateSession(name) ? "your person is updating it in" : `called ${session}`}`);
+  const process = processOf(env, session);
+  const others = sharing(env, process).filter((n) => n.session !== session);
+  if (others.length > 0) {
+    if (event === "save" || event === "expire") owe(env, process);
+    await closeTab(env, process, note.tab);
+    await forget(env, ctx, session);
+    return;
+  }
+  // A save another user asked for before they left outlives them, where this user's state can still save.
+  const saves = event === "save" || (event !== "expire" && process.owed === 1 && ["ready", "saving"].includes(note.state));
   // A save's first word to its note is its first stage.
-  const { state } = await step(env, ctx, session, event, event === "save" ? { stage: "Quitting Chrome" } : {});
+  const { state } = await step(env, ctx, session, saves ? "save" : event, saves ? { stage: "Quitting Chrome" } : {});
   try {
-    if (state === "saving") await saveProfile(env, ctx, name, session);
+    if (state === "saving") await saveProfile(env, ctx, name, process, session);
     await stage(env, ctx, session, "Closing its browser");
-    await stopBrowser(env, session);
+    await stopBrowser(env, process.session);
   } catch (why) {
     if (noteOf(env, session)) await step(env, ctx, session, "fail", { why: why instanceof Error ? why.message : String(why) });
     throw why;
@@ -540,12 +682,17 @@ async function openBrowser(
   args: { session: string; description: string; url?: string; machine?: string; headed?: boolean },
 ) {
   let browser = record(env, args.session);
+  if (browser && ((browser.browser && browser.browser !== browser.session) || (!noteOf(env, args.session) && sharing(env, browser).length > 0)))
+    throw new RefusedError(`${args.session} is a tab in the browser ${browser.browser ?? browser.session}, on the profile it's in.\n\n\`save_profile\` or \`discard_profile\` closes it, or open another session.`);
   const fresh = browser === undefined;
   const headed = browser?.headed === 1 || args.headed === true;
   if (!browser) {
     const where = await place(env, ctx, args.machine, headed);
-    browser = { session: args.session, device: where.id, machine: where.name, description: args.description, headed: headed ? 1 : 0, created: Date.now() };
-    env.DB.sql.exec("INSERT INTO browsers VALUES (?, ?, ?, ?, ?, ?)", browser.session, browser.device, browser.machine, browser.description, browser.headed, browser.created);
+    browser = { session: args.session, device: where.id, machine: where.name, description: args.description, headed: headed ? 1 : 0, created: Date.now(), browser: args.session, owed: 0 };
+    env.DB.sql.exec(
+      "INSERT INTO browsers (session, device, machine, description, headed, created, browser, owed) VALUES (?, ?, ?, ?, ?, ?, ?, 0)",
+      browser.session, browser.device, browser.machine, browser.description, browser.headed, browser.created, browser.browser,
+    );
   }
   const there = browser;
   try {
@@ -567,10 +714,159 @@ async function openBrowser(
   }
 }
 
+// ---- A profile's browser, shared ----
+
+interface Opening {
+  readonly session: string;
+  readonly description: string;
+  readonly profile: string;
+  readonly save: number;
+  readonly until: number | null;
+  readonly url?: string;
+  readonly machine?: string;
+  readonly headed: boolean;
+}
+
+// Starts the profile's browser under `o.session`, from its last save and the sign-ins kept since.
+async function startProfile(env: Dependencies, ctx: CallContext, o: Opening) {
+  // Its note first, so another `open` of the profile waits rather than starting a second Chrome.
+  write(env, o.session, { profile: o.profile, browser: o.session, tab: null, restarted: null, save: o.save, until: o.until, state: "starting", stage: null, why: null, window: null });
+  let there: { device: string; machine: string; session: string } | undefined;
+  try {
+    const where = await place(env, ctx, o.machine, o.headed);
+    there = { device: where.id, machine: where.name, session: o.session };
+    env.DB.sql.exec(
+      "INSERT OR REPLACE INTO browsers (session, device, machine, description, headed, created, browser, owed) VALUES (?, ?, ?, ?, ?, ?, ?, 0)",
+      o.session, where.id, where.name, o.description, o.headed ? 1 : 0, Date.now(), o.session,
+    );
+    const known = (await ask<readonly { session: string; running: boolean }[]>(env, there, "folders")).find((f) => f.session === o.session);
+    const from = known ? undefined : await startFrom(env, ctx, o.session);
+    ctx.progress(`Starting Chrome on ${where.name}`);
+    await ask(env, there, "launch", { session: o.session, headed: o.headed, ...from });
+    write(env, o.session, { tab: (await firstTab(env, there)) ?? null });
+    if (o.until !== null) await step(env, ctx, o.session, "opened", { window: o.headed ? where.name : null });
+    else write(env, o.session, { state: "ready" });
+    const opened = o.url === undefined ? {} : await drives<{ text: string }>(env, o.session, "navigate", { url: o.url });
+    return { session: o.session, device: where.id, profile: o.profile, ...opened, ...(o.headed ? { window: where.name } : {}) };
+  } catch (why) {
+    // A browser that couldn't start has nothing to carry on with. Its folder, if there was one, stays.
+    if (there) await ask(env, there, "stop", { session: o.session, pack: true }).catch(() => undefined);
+    env.DB.sql.exec("DELETE FROM browsers WHERE session = ?", o.session);
+    if (o.until === null) env.DB.sql.exec("DELETE FROM notes WHERE session = ?", o.session);
+    else await shown(env, write(env, o.session, { state: "failed", stage: null, why: why instanceof Error ? why.message : String(why), window: null }));
+    throw why;
+  }
+}
+
+// A hidden browser is a windowless Chrome, so a person can't be shown a tab of it. A person's update starts it again
+// headed on its own profile (its folder, so everything in it is carried), and every other user's page is opened again
+// at its URL, in a window of its own kept out of the way.
+async function restartHeaded(env: Dependencies, ctx: CallContext, process: Browser, name: string, caller: { session: string; url?: string }): Promise<string | undefined> {
+  const others = sharing(env, process).filter((n) => n.session !== caller.session);
+  const { targetInfos } = await devtools<{ targetInfos: readonly { targetId: string; type: string; url: string }[] }>(env, process, "Target.getTargets", {}, "browser");
+  const at = new Map(targetInfos.filter((t) => t.type === "page").map((t) => [t.targetId, t.url]));
+  const reopen = others.map((n) => ({ session: n.session, url: (n.tab && at.get(n.tab)) || "about:blank" }));
+  ctx.progress("Quitting the hidden browser");
+  await ask(env, process, "stop", { session: process.session, pack: true });
+  ctx.progress(`Opening Chrome on ${process.machine}`);
+  await ask(env, process, "launch", { session: process.session, headed: true });
+  env.DB.sql.exec("UPDATE browsers SET headed = 1 WHERE session = ? OR browser = ?", process.session, process.session);
+  const first = await firstTab(env, { ...process, session: process.session });
+  for (const other of reopen) {
+    const tab = await createTab(env, process, other.url, "quiet");
+    write(env, other.session, {
+      tab,
+      restarted:
+        `${name} was restarted so your person could use it in a Chrome window. Your page is open again at ${other.url}. ` +
+        "Check that page and redo any input that wasn't saved.",
+    });
+  }
+  return first;
+}
+
+// Joins a user to a running browser with a tab of their own: a person's, or an agent's, in a window of its own so the
+// person's own tab isn't disturbed; one in a hidden browser shares its window.
+async function joinRow(env: Dependencies, ctx: CallContext, o: Opening, process: Browser, headed: boolean, tab?: string | null) {
+  const how: TabWindow = o.headed ? "window" : headed ? "quiet" : "same";
+  const target = tab ?? (await createTab(env, process, o.url ?? "about:blank", how));
+  // The process's own row keeps what it had: a save another user asked for, and when the folder was made.
+  const own = record(env, o.session);
+  const isProcess = o.session === process.session;
+  env.DB.sql.exec(
+    "INSERT OR REPLACE INTO browsers (session, device, machine, description, headed, created, browser, owed) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    o.session, process.device, process.machine, o.description, headed ? 1 : 0, isProcess ? (own?.created ?? Date.now()) : Date.now(), process.session, isProcess ? (own?.owed ?? 0) : 0,
+  );
+  const note = write(env, o.session, {
+    profile: o.profile,
+    browser: process.session,
+    tab: target,
+    restarted: null,
+    save: o.save,
+    until: o.until,
+    state: "ready",
+    stage: null,
+    why: null,
+    window: o.headed || headed ? process.machine : null,
+  });
+  await shown(env, note);
+  if (o.headed) await activate(env, process, target).catch(() => undefined);
+  const opened = o.url === undefined ? {} : await drives<{ text: string }>(env, o.session, "navigate", { url: o.url });
+  return { session: o.session, device: process.device, profile: o.profile, ...opened, ...(headed || o.headed ? { window: process.machine } : {}) };
+}
+
+// Opens a profile for a user: joins the browser it's in, or starts one. A person's update turns a hidden browser headed
+// on the same profile first, which is the only way a person is shown a tab of it.
+async function openOnProfile(env: Dependencies, ctx: CallContext, o: Opening) {
+  const note = noteOf(env, o.session);
+  if (note && note.profile !== o.profile)
+    throw new RefusedError(`${o.session} is open already, not on ${o.profile}.\n\nChrome's \`close\` closes it, or open another session.`);
+  const own = record(env, o.session);
+  if (own && !note) {
+    // The name of a shared browser's folder is that browser's once its user left, or a plain browser's: neither is another profile's.
+    const on = sharing(env, own);
+    if (on.length === 0 || on[0]!.profile !== o.profile)
+      throw new RefusedError(`${o.session} is open already, and not on ${o.profile}.\n\nChrome's \`close\` closes it, or open another session.`);
+  }
+  const pending = busy(env, o.profile);
+  if (pending) throw new RefusedError(`${o.profile} is ${pending.state} in ${pending.session}. Try again in a moment.`);
+  const process = await holding(env, o.profile);
+  if (!process) {
+    // Its last browser is gone, so its users' tabs are too. Start again under this session.
+    const stale = notes(env).filter((n) => n.profile === o.profile);
+    for (const old of stale) await forget(env, ctx, old.session);
+    for (const owner of new Set(stale.map((n) => n.browser ?? n.session))) env.DB.sql.exec("DELETE FROM browsers WHERE session = ?", owner);
+    return startProfile(env, ctx, o);
+  }
+  if (o.headed && process.headed === 0) {
+    if (note) await forget(env, ctx, o.session);
+    try {
+      const first = await restartHeaded(env, ctx, process, o.profile, { session: o.session, url: o.url });
+      return joinRow(env, ctx, o, process, true, first);
+    } catch (why) {
+      // An update that couldn't be shown says so on the profile, with Try Again.
+      if (o.until !== null) {
+        if (o.session !== process.session) env.DB.sql.exec("DELETE FROM browsers WHERE session = ?", o.session);
+        await shown(env, write(env, o.session, { profile: o.profile, browser: process.session, tab: null, save: o.save, until: o.until, state: "failed", stage: null, why: why instanceof Error ? why.message : String(why), window: null }));
+      }
+      throw why;
+    }
+  }
+  if (note && note.state === "ready" && (note.browser ?? note.session) === process.session) {
+    // Carried on: its tab is the one it acts on.
+    const window = o.headed || process.headed === 1 ? process.machine : null;
+    await shown(env, write(env, o.session, { save: o.save, until: o.until, state: "ready", stage: null, why: null, window }));
+    if (o.headed && note.tab) await activate(env, process, note.tab).catch(() => undefined);
+    const opened = o.url === undefined ? {} : await drives<{ text: string }>(env, o.session, "navigate", { url: o.url });
+    return { session: o.session, device: process.device, profile: o.profile, ...opened, ...(window ? { window } : {}) };
+  }
+  if (note) await forget(env, ctx, o.session);
+  return joinRow(env, ctx, o, process, process.headed === 1);
+}
+
 export const open = mutation({
   taskSupport: "optional",
   description:
-    "Open a browser: a Google Chrome of yours, hidden on your own computer where the One App is open there, signed in to nothing, or with a `profile`, as the profile was last saved, signed in to what it is. Opening one that's open already, or that was stopped after going unused, carries on with it. It takes a second or two. A browser on a profile is closed with `save_profile`, which saves it back to the profile, or `discard_profile`; with `save` false it's a throwaway, which `close` closes. A profile is in one browser at a time, and its sign-ins are kept as the browser goes (a site renews them as it's used), so the next browser on it starts from them even if this one is never saved.",
+    "Open a browser: a Google Chrome of yours, hidden on your own computer where the One App is open there, signed in to nothing, or with a `profile`, as the profile was last saved, signed in to what it is. Opening one that's open already, or that was stopped after going unused, carries on with it. It takes a second or two. A browser on a profile is closed with `save_profile`, which saves it back to the profile, or `discard_profile`; with `save` false it's a throwaway, which `close` closes. A profile's browser is shared: opening another session on a profile joins the browser that has it, with a tab of its own, and nothing else's page is touched. Its sign-ins are kept as the browser goes (a site renews them as it's used), so its tabs never drift; it closes when its last user is done.",
   args: {
     type: "object",
     required: ["session", "description"],
@@ -607,42 +903,57 @@ export const open = mutation({
     const { profile, save: keep, ...browser } = args;
     if (profile === undefined) return openBrowser(env, ctx, browser);
     const name = await profileOf(env, profile);
-    const running = await openAlready(env, args.session, name);
-    await release(env, ctx, name, args.session);
-    write(env, args.session, { profile: name, save: keep === false ? 0 : 1, until: null, state: "ready", stage: null, why: null, window: null });
-    try {
-      return { ...(await openBrowser(env, ctx, browser)), profile: name };
-    } catch (why) {
-      if (!running) env.DB.sql.exec("DELETE FROM notes WHERE session = ?", args.session);
-      throw why;
-    }
+    return {
+      ...(await openOnProfile(env, ctx, {
+        session: args.session,
+        description: args.description,
+        profile: name,
+        save: keep === false ? 0 : 1,
+        until: null,
+        ...(browser.url === undefined ? {} : { url: browser.url }),
+        ...(browser.machine === undefined ? {} : { machine: browser.machine }),
+        headed: browser.headed === true,
+      })),
+      profile: name,
+    };
   },
 });
 
-/** The browsers, each in its state on the device it's on. */
+/** The browsers, each in its state on the device it's on: a session that joined one is as running as the browser it's a tab in. */
 async function browsers(env: Env<"DB" | "DEVICES">) {
   const records = env.DB.sql.exec("SELECT * FROM browsers ORDER BY created").toArray() as unknown as Browser[];
   // A computer that's off has no browsers running, so its browsers are exited.
   const online = new Set((await env.DEVICES.list()).filter((d) => d.online).map((d) => d.id));
+  const processes = records.filter((r) => !r.browser || r.browser === r.session);
   const asked = new Map<string, Promise<readonly { session: string; running: boolean; created: number; lastUsed: number }[] | undefined>>();
-  for (const r of records) {
+  for (const r of processes) {
     if (online.has(r.device) && !asked.has(r.device)) asked.set(r.device, ask<never>(env, r, "folders").catch(() => undefined));
   }
   const answers = new Map(await Promise.all([...asked].map(async ([id, p]) => [id, await p] as const)));
   return records.map((r) => {
-    const state = answers.get(r.device)?.find((f) => f.session === r.session);
+    // A joined session has no folder: its browser's says whether it runs.
+    const process = r.browser && r.browser !== r.session ? processes.find((p) => p.session === r.browser) : r;
+    const state = process ? answers.get(process.device)?.find((f) => f.session === process.session) : undefined;
     return {
       session: r.session,
       description: r.description,
       state: state?.running ? "running" : "exited",
       // Whether its device answered, which a computer that's off or asleep doesn't, so a browser of its is only exited.
-      reached: answers.get(r.device) !== undefined,
-      machine: r.machine,
+      reached: process ? answers.get(process.device) !== undefined : false,
+      machine: process?.machine ?? r.machine,
       created: state?.created ?? r.created,
       last_used: state?.lastUsed ?? r.created,
     };
   });
 }
+
+// The sessions someone sees: every user's, and a browser without users (a plain one). A shared browser's folder keeps
+// the name of the session that made it after that user leaves, which is no one's.
+const visible = <T extends { session: string }>(env: Env<"DB">, rows: readonly T[]): T[] => {
+  const users = new Set(notes(env).map((n) => n.session));
+  const used = new Set(notes(env).map((n) => n.browser ?? n.session));
+  return rows.filter((r) => users.has(r.session) || !used.has(r.session));
+};
 
 export const list = query({
   description:
@@ -669,7 +980,7 @@ export const list = query({
     },
     required: ["browsers"],
   },
-  handler: async (_args, env: Env<"DB" | "DEVICES">) => ({ browsers: (await browsers(env)).map(({ reached: _, ...browser }) => browser) }),
+  handler: async (_args, env: Env<"DB" | "DEVICES">) => ({ browsers: visible(env, await browsers(env)).map(({ reached: _, ...browser }) => browser) }),
 });
 
 export const upload = mutation({
@@ -709,24 +1020,26 @@ export const upload = mutation({
     if (names.some((n) => !/^[A-Za-z0-9_]+$/.test(n))) throw new RefusedError("A field's name is letters, digits and _.");
     if (args.download !== undefined && (args.download !== args.download.split(/[/\\]/).pop() || args.download === "." || args.download === ".."))
       throw new RefusedError("Name the download as Chrome saved it, like client_secret_123.json.");
-    const browser = running(env, args.session);
-    const sent = await ask<{ size: number }>(env, browser, "gather", {
-      session: args.session,
-      artifact: args.artifact,
-      key: args.key,
-      ...(args.download === undefined ? {} : { download: args.download }),
-      fields: args.fields,
-    });
-    return { session: args.session, size: sent.size, device: browser.device };
+    const sent = await onTab(env, args.session, (process, tab) =>
+      ask<{ size: number }>(env, process, "gather", {
+        session: process.session,
+        ...(tab ? { tab } : {}),
+        artifact: args.artifact,
+        key: args.key,
+        ...(args.download === undefined ? {} : { download: args.download }),
+        fields: args.fields,
+      }),
+    );
+    return { session: args.session, size: sent.size, device: processOf(env, args.session).device };
   },
 });
 
-/** Stops a browser and removes its folder and its record. */
+/** Stops a browser, removes its folder, and forgets it and every user's tab: their notes go with `forget`. */
 async function stopBrowser(env: Env<"DB" | "DEVICES">, name: string) {
   const browser = record(env, name);
   if (!browser) return;
   await ask(env, browser, "stop", { session: name, pack: false });
-  env.DB.sql.exec("DELETE FROM browsers WHERE session = ?", name);
+  env.DB.sql.exec("DELETE FROM browsers WHERE session = ? OR browser = ?", name, name);
 }
 
 export const close = mutation({
@@ -742,26 +1055,26 @@ export const close = mutation({
           `${args.session} is on the profile ${note.profile}, which keeps what it closes with.\n\n` +
             `\`save_profile\` (profile ${note.profile}, session ${args.session}) saves it and closes it, and \`discard_profile\` closes it without saving.`,
         );
-      await stopBrowser(env, args.session);
+      const process = processOf(env, args.session);
+      const others = sharing(env, process).filter((n) => n.session !== args.session);
+      if (others.length > 0) {
+        // The browser is the others' still: this user's tab closes.
+        await closeTab(env, process, note?.tab ?? null);
+      } else if (process.owed === 1 && note && (await profileNames(env)).includes(note.profile)) {
+        // A save another user asked for before they left outlives them, where the profile is still there to save to.
+        await saveProfile(env, ctx, note.profile, process, args.session);
+        await stopBrowser(env, process.session);
+      } else {
+        await stopBrowser(env, process.session);
+      }
       await forget(env, ctx, args.session);
     }
     return { session: args.session };
   },
 });
 
-const directDrive = (tool: string, extra: Record<string, string> = {}) => ({
-  arg: "session",
-  from: "chrome_open",
-  key: "session",
-  deviceField: "device",
-  required: true,
-  export: "drive",
-  with: { tool, ...extra },
-}) as const;
-
 export const navigate = mutation({
   description: "Navigate to a URL.",
-  direct: directDrive("navigate"),
   args: { type: "object", required: ["session", "url"], properties: { session, url: { type: "string" } } },
   returns: said,
   handler: (args, env: Env<"DB" | "DEVICES">) => drives(env, args.session, "navigate", args),
@@ -769,7 +1082,6 @@ export const navigate = mutation({
 
 export const navigate_back = mutation({
   description: "Go back to the previous page in the history.",
-  direct: directDrive("navigate_back"),
   args: { type: "object", required: ["session"], properties: { session } },
   returns: said,
   handler: (args, env: Env<"DB" | "DEVICES">) => drives(env, args.session, "navigate_back", args),
@@ -778,7 +1090,6 @@ export const navigate_back = mutation({
 export const snapshot = query({
   description:
     "The page as its accessibility tree, in YAML, each element with a ref (like e12) that the other tools take as its `target`. Far cheaper than a screenshot, and what to act from.",
-  direct: directDrive("snapshot"),
   args: {
     type: "object",
     required: ["session"],
@@ -795,7 +1106,6 @@ export const snapshot = query({
 
 export const click = mutation({
   description: "Click an element.",
-  direct: directDrive("click"),
   args: {
     type: "object",
     required: ["session", "target"],
@@ -814,7 +1124,6 @@ export const click = mutation({
 
 export const hover = mutation({
   description: "Hover over an element.",
-  direct: directDrive("hover"),
   args: { type: "object", required: ["session", "target"], properties: { session, target, element } },
   returns: said,
   handler: (args, env: Env<"DB" | "DEVICES">) => drives(env, args.session, "hover", args),
@@ -822,7 +1131,6 @@ export const hover = mutation({
 
 export const type = mutation({
   description: "Type text into an editable element, replacing what's there.",
-  direct: directDrive("type"),
   args: {
     type: "object",
     required: ["session", "target", "text"],
@@ -841,7 +1149,6 @@ export const type = mutation({
 
 export const fill_form = mutation({
   description: "Fill several fields of a form at once.",
-  direct: directDrive("fill_form"),
   args: {
     type: "object",
     required: ["session", "fields"],
@@ -868,7 +1175,6 @@ export const fill_form = mutation({
 
 export const select_option = mutation({
   description: "Select options in a dropdown.",
-  direct: directDrive("select_option"),
   args: {
     type: "object",
     required: ["session", "target", "values"],
@@ -880,7 +1186,6 @@ export const select_option = mutation({
 
 export const press_key = mutation({
   description: "Press a key, like ArrowLeft, Enter or a.",
-  direct: directDrive("press_key"),
   args: { type: "object", required: ["session", "key"], properties: { session, key: { type: "string" } } },
   returns: said,
   handler: (args, env: Env<"DB" | "DEVICES">) => drives(env, args.session, "press_key", args),
@@ -888,7 +1193,6 @@ export const press_key = mutation({
 
 export const wait_for = mutation({
   description: "Wait for text to appear or to go, or for some seconds to pass (at most 30), whichever is given.",
-  direct: directDrive("wait_for"),
   args: { type: "object", required: ["session"], properties: { session, text: { type: "string" }, textGone: { type: "string" }, time: { type: "number" } } },
   returns: said,
   handler: (args, env: Env<"DB" | "DEVICES">) => drives(env, args.session, "wait_for", args),
@@ -896,7 +1200,6 @@ export const wait_for = mutation({
 
 export const evaluate = mutation({
   description: "Run JavaScript in the page, and give what it returns.",
-  direct: directDrive("evaluate"),
   args: {
     type: "object",
     required: ["session", "function"],
@@ -913,7 +1216,6 @@ export const evaluate = mutation({
 
 export const take_screenshot = query({
   description: "A picture of the page, or of one element. Use snapshot to act from; this is for what only a picture shows.",
-  direct: directDrive("take_screenshot", { format: "screenshot" }),
   args: {
     type: "object",
     required: ["session"],
@@ -938,20 +1240,46 @@ export const take_screenshot = query({
 });
 
 export const tabs = mutation({
-  description: "List, open (new), close or select a tab. close and select take its index; new takes a url.",
-  direct: directDrive("tabs"),
+  description:
+    "List, open (new), close or select a tab. close and select take its index; new takes a url. In a browser its person or another agent is using, a session has only its own tab, and `new` replaces it.",
   args: {
     type: "object",
     required: ["session", "action"],
     properties: { session, action: { type: "string", enum: ["list", "new", "close", "select"] }, index: { type: "number" }, url: { type: "string" } },
   },
   returns: said,
-  handler: (args, env: Env<"DB" | "DEVICES">) => drives(env, args.session, "tabs", args),
+  handler: async (args, env: Env<"DB" | "DEVICES">) => {
+    const process = processOf(env, args.session);
+    // A browser shared with others has a tab per user: this session acts on its own alone.
+    if (sharing(env, process).length < 2) return drives(env, args.session, "tabs", args);
+    claim(env, args.session);
+    const note = noteOf(env, args.session);
+    const info = async (tab: string) => {
+      const { targetInfo } = await devtools<{ targetInfo: { title: string; url: string } }>(env, process, "Target.getTargetInfo", { targetId: tab }, "browser");
+      return targetInfo;
+    };
+    const line = async (tab: string) => {
+      const { title, url } = await info(tab);
+      return `- 0: (current) [${title}] (${url})`;
+    };
+    if (args.action === "new") {
+      const tab = await createTab(env, process, args.url ?? "about:blank", process.headed === 1 ? "quiet" : "same");
+      write(env, args.session, { tab });
+      return { text: await line(tab) };
+    }
+    if (args.action === "close") {
+      if (note?.tab) await closeTab(env, process, note.tab);
+      write(env, args.session, { tab: null });
+      return { text: "Closed the tab." };
+    }
+    if (args.action === "select" && Number(args.index ?? 0) !== 0) throw new RefusedError(`${args.session} has one tab in this browser: 0.`);
+    if (!note?.tab) return { text: "There's no tab: the next tool call opens one." };
+    return { text: await line(note.tab) };
+  },
 });
 
 export const handle_dialog = mutation({
   description: "Accept or dismiss the alert, confirm or prompt the page opened.",
-  direct: directDrive("handle_dialog"),
   args: { type: "object", required: ["session", "accept"], properties: { session, accept: { type: "boolean" }, promptText: { type: "string" } } },
   returns: said,
   handler: (args, env: Env<"DB" | "DEVICES">) => drives(env, args.session, "handle_dialog", args),
@@ -1012,20 +1340,20 @@ export const screen = mutation({
     },
   },
   handler: async (args, env: Env<"DB" | "DEVICES">) => {
-    const browser = running(env, args.session);
     const { session: _, action, offer: __, ...inputs } = args;
     if (action === "stream") throw new RefusedError("A browser on your own computer is a window there to use, not a stream: open it with `headed`");
-    if (action === "resize" && browser.headed === 1) throw new RefusedError("A headed browser's screen keeps its size");
-    if (action === "screenshot") return picture(env, browser, args.session);
+    const process = processOf(env, args.session);
+    if (action === "resize" && process.headed === 1) throw new RefusedError("A headed browser's screen keeps its size");
+    if (action === "screenshot") return onTab(env, args.session, (process, tab) => picture(env, process, tab));
     // What it did is said before it's done, so an action that doesn't say enough is refused first.
     const done = action === "resize" ? `Resized to ${args.width}×${args.height}` : did(action, inputs);
-    await ask(env, browser, "pixels", { session: args.session, action, inputs: inputs as JsonObject });
+    await onTab(env, args.session, (process, tab) => ask(env, process, "pixels", { session: process.session, ...(tab ? { tab } : {}), action, inputs: inputs as JsonObject }));
     return { done };
   },
 });
 
-async function picture(env: Env<"DEVICES">, browser: Browser, session: string) {
-  const { png } = await ask<{ png: string }>(env, browser, "pixels", { session, action: "screenshot", inputs: {} });
+async function picture(env: Env<"DEVICES">, browser: Browser, tab: string | undefined) {
+  const { png } = await ask<{ png: string }>(env, browser, "pixels", { session: browser.session, ...(tab ? { tab } : {}), action: "screenshot", inputs: {} });
   return new ToolResult({ mimeType: "image/png", size: Math.floor((png.length * 3) / 4) }, [{ data: png, mimeType: "image/png" }]);
 }
 
@@ -1033,40 +1361,46 @@ async function picture(env: Env<"DEVICES">, browser: Browser, session: string) {
 export const look = query({
   internal: true,
   args: { type: "object", required: ["session"], properties: { session } },
-  handler: (args, env: Env<"DB" | "DEVICES">) => picture(env, running(env, args.session), args.session),
+  handler: (args, env: Env<"DB" | "DEVICES">) => picture(env, processOf(env, args.session), noteOf(env, args.session)?.tab ?? undefined),
 });
 
-// Computer Use asks for the caller's screens: each browser of theirs that's running is one, called `chrome-<session>`,
-// and acted on with `screen`.
+// Computer Use asks for the caller's screens: each session that's running is one, called `chrome-<session>`, and acted
+// on with `screen`. A joined session's screen is its own tab.
 export const screens = onHook({
   hook: "computer-use.screens",
   handler: async (_about: JsonObject, env: Env<"DB" | "DEVICES">) => {
     const records = env.DB.sql.exec("SELECT * FROM browsers ORDER BY created").toArray() as unknown as Browser[];
     const online = new Set((await env.DEVICES.list()).filter((d) => d.online).map((d) => d.id));
     const failed: Record<string, string> = {};
+    const listed = new Map<string, Promise<readonly { session: string; running: boolean; lastUsed: number }[] | undefined>>();
+    const folders = (process: Browser) => {
+      if (!listed.has(process.session)) listed.set(process.session, ask<never>(env, process, "folders").catch(() => undefined));
+      return listed.get(process.session)!;
+    };
     const out = await Promise.all(
-      records
-        .filter((r) => online.has(r.device))
-        .map(async (r) => {
-          try {
-            const folder = (await ask<readonly { session: string; running: boolean; lastUsed: number }[]>(env, r, "folders")).find((f) => f.session === r.session);
-            if (!folder?.running) return null;
-            const size = await ask<{ width: number; height: number }>(env, r, "pixels", { session: r.session, action: "size", inputs: {} }).catch(() => ({ width: 1280, height: 800 }));
-            return {
-              name: `chrome-${r.session}`,
-              description: `${r.description}, a Chrome on ${r.machine}`,
-              width: size.width,
-              height: size.height,
-              used: { at: folder.lastUsed },
-              tool: "screen",
-              look: "look",
-              inputs: { session: r.session },
-            };
-          } catch (why) {
-            failed[r.machine] = why instanceof Error ? why.message : String(why);
-            return null;
-          }
-        }),
+      visible(env, records).map(async (r) => {
+        const process = r.browser && r.browser !== r.session ? records.find((p) => p.session === r.browser) : r;
+        if (!process || !online.has(process.device)) return null;
+        try {
+          const folder = (await folders(process))?.find((f) => f.session === process.session);
+          if (!folder?.running) return null;
+          const tab = noteOf(env, r.session)?.tab ?? undefined;
+          const size = await ask<{ width: number; height: number }>(env, process, "pixels", { session: process.session, ...(tab ? { tab } : {}), action: "size", inputs: {} }).catch(() => ({ width: 1280, height: 800 }));
+          return {
+            name: `chrome-${r.session}`,
+            description: `${r.description}, a Chrome on ${process.machine}`,
+            width: size.width,
+            height: size.height,
+            used: { at: folder.lastUsed },
+            tool: "screen",
+            look: "look",
+            inputs: { session: r.session },
+          };
+        } catch (why) {
+          failed[process.machine] = why instanceof Error ? why.message : String(why);
+          return null;
+        }
+      }),
     );
     return { screens: out.filter((s) => s !== null), failed };
   },
@@ -1164,7 +1498,7 @@ export const remove_profile = mutation({
 });
 
 export const update_profile = mutation({
-  description: `Open a profile's browser for your person, under this call and in Vault on any device of theirs, to sign in to sites themselves, or anything else they'd do in their browser. Never sign in for them. It's saved when they tap Save there, or after ${UPDATE_MINUTES} minutes.`,
+  description: `Open a profile's browser for your person, under this call and in Vault on any device of theirs, to sign in to sites themselves, or anything else they'd do in their browser. Never sign in for them. An agent using the profile in a hidden browser gets a Chrome window on the same profile, its pages opened again at their URLs. It's saved when they tap Save there, or after ${UPDATE_MINUTES} minutes.`,
   args: { type: "object", required: ["profile"], properties: { profile: profileArg, url: { type: "string", description: "a page to open it at, like a site's sign-in page; default a new tab" } } },
   returns: {
     type: "object",
@@ -1179,21 +1513,17 @@ export const update_profile = mutation({
   handler: async (args, env: Dependencies, ctx) => {
     const name = await profileOf(env, args.profile);
     const session = updateSession(name);
-    const running = await openAlready(env, session, name);
-    await release(env, ctx, name, session);
     const until = Date.now() + UPDATE_MINUTES * 60_000;
-    // Only a browser that's ready is carried on with as it is: any other (one a carry left half done) starts.
-    const event = running && noteOf(env, session)?.state === "ready" ? "update" : "start";
-    const { state } = await step(env, ctx, session, event, { profile: name, save: 1, until, why: null });
-    try {
-      // Chrome's own window, toolbar, tabs and extensions, which its person uses live, as they would their own Chrome.
-      const opened = await openBrowser(env, ctx, { session, description: `Updating ${name}`, headed: true, ...(args.url === undefined ? {} : { url: args.url }) });
-      await step(env, ctx, session, "opened", { window: opened.window ?? null });
-    } catch (why) {
-      // One that was running already is as it was: the caller hears why.
-      if (state !== "ready") await step(env, ctx, session, "fail", { why: why instanceof Error ? why.message : String(why) });
-      throw why;
-    }
+    // Chrome's own window, toolbar, tabs and extensions, which its person uses live, as they would their own Chrome.
+    await openOnProfile(env, ctx, {
+      session,
+      description: `Updating ${name}`,
+      profile: name,
+      save: 1,
+      until,
+      headed: true,
+      ...(args.url === undefined ? {} : { url: args.url }),
+    });
     return {
       profile: name,
       session,
@@ -1209,7 +1539,7 @@ export const update_profile = mutation({
 export const save_profile = mutation({
   taskSupport: "optional",
   description:
-    "Save a profile's browser back to it, and close the browser: the one your person is updating it in, or one you opened on it, by its session. A profile of hundreds of MB takes a minute or so. One that couldn't be saved stays open, with nothing lost, and saving it again tries again.",
+    "Save a profile's browser back to it: the one your person is updating it in, or one you opened on it, by its session. Your session's tab closes; when it was the last one in the browser, the browser is saved and closed. A profile of hundreds of MB takes a minute or so. One that couldn't be saved stays open, with nothing lost, and saving it again tries again.",
   args: { type: "object", required: ["profile"], properties: { profile: profileArg, session: browserArg } },
   returns: profileOut,
   handler: async (args, env: Dependencies, ctx) => {
@@ -1221,7 +1551,7 @@ export const save_profile = mutation({
 
 export const discard_profile = mutation({
   description:
-    "Close a profile's browser without saving it: the one your person is updating it in, or one you opened on it, by its session. The profile stays as it was last saved, apart from the sign-ins kept as the browser went.",
+    "Close your session's tab without saving it: the one your person is updating it in, or one you opened on it, by its session. When it's the last user, the browser closes too and the profile stays as it was last saved, apart from the sign-ins kept as the browser went; a save another user asked for still happens then.",
   args: { type: "object", required: ["profile"], properties: { profile: profileArg, session: browserArg } },
   returns: profileOut,
   handler: async (args, env: Dependencies, ctx) => {
@@ -1241,23 +1571,27 @@ async function saveUpdates(env: Dependencies, ctx: CallContext) {
   const all = notes(env);
   const kept = all.length === 0 ? [] : await profileNames(env);
   const present = all.filter((n) => kept.includes(n.profile));
-  const saving = present.filter((n) => n.state === "saving");
-  const alive = saving.length === 0 ? [] : (await browsers(env)).map((b) => b.session);
+  const live = present.length === 0 ? [] : await browsers(env);
+  const running = new Set(live.filter((b) => b.state === "running").map((b) => b.session));
+  const process = (note: Note) => note.browser ?? note.session;
   const stopped: string[] = [];
-  for (const note of saving) {
-    if (note.at >= lost && alive.includes(note.session)) continue;
-    const why = alive.includes(note.session)
+  for (const note of present.filter((n) => n.state === "saving")) {
+    if (note.at >= lost && running.has(process(note))) continue;
+    const why = running.has(process(note))
       ? `Its save stopped at ${note.stage ?? "its start"} and said nothing for ${LOST_MINUTES} minutes, as one does when the device saving it stops.`
       : "Its browser closed before it was saved.";
     await step(env, ctx, note.session, "fail", { why });
     stopped.push(note.session);
   }
-  // An update whose browser its device says is gone, or has no window left, is closed: its person can open it again.
-  const ready = present.filter((n) => n.state === "ready");
-  const found = ready.length === 0 ? [] : await browsers(env);
-  for (const note of ready.filter((n) => n.until !== null)) {
-    const browser = found.find((b) => b.session === note.session);
-    if (browser?.reached && browser.state !== "running") await step(env, ctx, note.session, "closed");
+  // An update whose browser its device says is gone, or whose tab was closed, is closed: its person can open it again.
+  for (const note of present.filter((n) => n.state === "ready" && n.until !== null)) {
+    const held = live.find((b) => b.session === process(note));
+    if (!held || (held.reached && held.state !== "running")) {
+      await step(env, ctx, note.session, "closed");
+      continue;
+    }
+    const browser = note.tab && held?.state === "running" ? record(env, process(note)) : undefined;
+    if (browser && !(await tabThere(env, browser, note.tab!))) await step(env, ctx, note.session, "closed");
   }
   const saved: string[] = [];
   for (const note of notes(env).filter((n) => kept.includes(n.profile))) {
@@ -1267,10 +1601,16 @@ async function saveUpdates(env: Dependencies, ctx: CallContext) {
       saved.push(note.session);
     }
   }
-  // What's still open keeps its sign-ins as it goes.
+  // What's still open keeps its sign-ins as it goes, once per browser.
   if (new Date(now).getMinutes() % CHECKPOINT_MINUTES === 0) {
+    const done = new Set<string>();
     for (const note of notes(env)) {
-      if (note.state === "ready" && note.save === 1 && found.some((b) => b.session === note.session && b.state === "running")) await checkpoint(env, note);
+      const session = process(note);
+      if (note.state !== "ready" || note.save !== 1 || done.has(session) || !running.has(session)) continue;
+      const browser = record(env, session);
+      if (!browser) continue;
+      await checkpoint(env, browser, note.profile);
+      done.add(session);
     }
   }
   return { saved, stopped };
@@ -1278,7 +1618,7 @@ async function saveUpdates(env: Dependencies, ctx: CallContext) {
 
 export const save_updates = mutation({
   taskSupport: "optional",
-  description: `Save and close the updates past their ${UPDATE_MINUTES} minutes, mark closed the updates whose browser is gone or has no window left, and end as couldn't be saved, saying why, a save whose browser is gone or that hasn't moved in ${LOST_MINUTES} minutes, so its person can try again or discard it. It's run every minute.`,
+  description: `Save and close the updates past their ${UPDATE_MINUTES} minutes, mark closed the updates whose browser or tab is gone, and end as couldn't be saved, saying why, a save whose browser is gone or that hasn't moved in ${LOST_MINUTES} minutes, so its person can try again or discard it. It's run every minute.`,
   args: { type: "object" },
   returns: {
     type: "object",

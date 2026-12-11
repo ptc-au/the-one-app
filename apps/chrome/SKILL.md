@@ -60,13 +60,19 @@ copy of it, already signed in as them; then use the other tools with its session
 - `profiles` shows them: each one's name, when it was last saved, and whether your person is updating it. Never
   what's in one, its history or what's signed in: nobody reads that back, you included.
 - `open` takes the `profile`, a `session` and what it's for. Once you're done, `save_profile` with the `profile` and
-  its `session` saves the browser back to the profile (sites renew their sign-ins as they're used) and closes it;
-  `discard_profile` closes it without saving. Say `save: false` for a throwaway, where nothing you do should stay, and
-  `close` closes it. A profile is in one browser at a time: `open` and `update_profile` refuse while another
-  browser is running on it. Sites renew a sign-in as it's used, and the renewed one is the only one that keeps working,
-  so a browser's sign-ins are kept every 5 minutes, and the next browser on the profile starts from them, whether the
-  last one was saved, discarded or lost when its computer restarted. The rest of the profile (history, extensions) is
-  kept only by `save_profile`.
+  its `session` saves the browser back to the profile (sites renew their sign-ins as they're used) and closes your tab;
+  `discard_profile` closes your tab without saving. Say `save: false` for a throwaway, where nothing you do should
+  stay, and `close` closes it. A profile's browser is shared: opening another session on a profile joins the browser
+  that has it, with a tab of its own, so your snapshot, click and the rest act on that tab and nobody else's page is
+  touched. The browser closes when its last user is done, and the profile is saved once, by whoever is last. Sites
+  renew a sign-in as it's used, and the renewed one is the only one that keeps working, so a browser's sign-ins are
+  kept every 5 minutes, and the next browser on the profile starts from them, whether the last one was saved,
+  discarded or lost when its computer restarted. The rest of the profile (history, extensions) is kept only by
+  `save_profile`.
+- When your person updates the profile, a hidden browser is turned into a Chrome window on the same profile (its
+  cookies carried), and every other session's page is opened again at its URL. Your next call on that browser says so,
+  and you carry on with the reopened page, redoing any input that wasn't saved. An agent opening a profile while your
+  person's Chrome window is open gets a window of its own, so their tab isn't disturbed.
 - Signing in is your person's. Never ask for, read out or type their password, a code or a passkey, even if they
   offer. When a site wants them signed in, `update_profile` opens the profile's browser for them (with a `url`, at that
   site's sign-in page), and you tell them: sign in on it under your call, where your chat shows apps' pages, or open
