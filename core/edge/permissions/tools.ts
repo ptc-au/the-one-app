@@ -139,7 +139,7 @@ async function notifyUsers(host: Host, users: string[], at: string, title: strin
   const app = madeBy(at)?.[2];
   for (const to of users) {
     const asked: Record<string, unknown> = { title, text: body, to };
-    if (app) asked.url = `one://${app}`;
+    if (app) asked.link = app;
     await host.appsCall("notifications", "send", asked, who).catch(() => {});
   }
 }

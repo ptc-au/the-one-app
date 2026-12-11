@@ -1557,12 +1557,13 @@ export async function hooksCall(
 export async function notifySend(
   env: Env,
   whose: Whose,
-  n: { title?: unknown; body?: unknown; subject?: unknown },
+  n: { title?: unknown; body?: unknown; subject?: unknown; url?: unknown },
 ): Promise<null> {
   const asked: Record<string, unknown> = {};
   if (n.title !== null && n.title !== undefined) asked.title = n.title;
   if (n.body !== null && n.body !== undefined) asked.text = n.body;
   if (n.subject !== null && n.subject !== undefined) asked.to = n.subject;
+  if (typeof n.url === "string") asked.link = n.url;
   await appsCall(env, "notifications", "send", asked, whose, whose.app, false, whose.descriptor?.system ?? false);
   return null;
 }
