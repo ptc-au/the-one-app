@@ -12,13 +12,14 @@ import { cachedDevices } from "./network.ts";
 export type Changed = { app?: string; tools?: string[]; deployed?: Record<string, number> };
 
 /**
- * Tells the connected devices of `subject`, or of the whole network, that `changed`. A device that isn't connected
+ * Tells the connected devices of `subject` (a group's are its members'), or of the whole network, that `changed`. A device that isn't connected
  * isn't woken: it reads again as it connects.
  */
 export async function notifyDevices(env: Env, scope: { all?: boolean; subject?: string }, changed: Changed): Promise<void> {
-  const user = scope.all || !scope.subject?.startsWith("users/") ? undefined : scope.subject;
-  const [linked, devices] = await Promise.all([durable(env.PRESENCE, "network", (presence) => presence.linkedIds()), cachedDevices(env, user)]);
+  const group = !scope.all && scope.subject?.startsWith("groups/") ? scope.subject : undefined;
+  const users = group ? await durable(env.PERMISSIONS, "network", (permissions) => permissions.usersWith(group, "member")) : [scope.all || !scope.subject?.startsWith("users/") ? undefined : scope.subject];
+  const [linked, devices] = await Promise.all([durable(env.PRESENCE, "network", (presence) => presence.linkedIds()), Promise.all(users.map((user) => cachedDevices(env, user)))]);
   const on = new Set(linked);
   const message = JSON.stringify({ notification: { jsonrpc: "2.0", method: "notifications/one/changed", params: changed } });
-  await Promise.all(devices.filter((device) => on.has(device.id)).map((device) => durable(env.LINK, device.id, (link) => link.notify(message)).catch(() => {})));
+  await Promise.all(devices.flat().filter((device) => on.has(device.id)).map((device) => durable(env.LINK, device.id, (link) => link.notify(message)).catch(() => {})));
 }
