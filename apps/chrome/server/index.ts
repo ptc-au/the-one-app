@@ -339,22 +339,20 @@ const sharing = (env: Env<"DB">, process: Browser): Note[] =>
 const ask = <T>(env: Env<"DEVICES">, browser: Pick<Browser, "device" | "machine">, tool: string, args: JsonObject = {}): Promise<T> =>
   askMachine<T>(env, { id: browser.device, name: browser.machine }, tool, args);
 
-// Where a new browser starts: the computer named, else the one the caller is asking from where it has Chrome, else
-// (unless it's headed, which opens only on the screen its person is looking at) the first of theirs that does.
-async function place(env: Env<"DEVICES">, ctx: CallContext, name: string | undefined, headed: boolean) {
+// Where a new browser starts: the computer named, else the one the caller is asking from where it has Chrome, else the
+// first of theirs that does. A headed window is on a screen of its own, which its person is shown in Vault wherever they are.
+async function place(env: Env<"DEVICES">, ctx: CallContext, name: string | undefined) {
   const all = (await machines<About>(env, ["macos", "linux", "windows"])).ready;
   const asking = ctx.caller.kind === "person" ? ctx.caller.device : undefined;
   const found =
     name !== undefined
       ? all.find((d) => d.name.toLowerCase() === name.toLowerCase())
-      : (all.find((d) => d.id === asking) ?? (headed ? undefined : all[0]));
+      : (all.find((d) => d.id === asking) ?? all[0]);
   if (found) return found;
   throw new RefusedError(
     name !== undefined
       ? `None of your computers with the One App open and Google Chrome is called ${name}${all.length > 0 ? `: they're ${all.map((d) => d.name).join(", ")}` : ""}.`
-      : headed
-        ? "A window opens only on the screen its person is looking at: ask from the computer they're at, or name it as `machine`."
-        : "None of your computers with the One App open has Google Chrome.",
+      : "None of your computers with the One App open has Google Chrome.",
   );
 }
 
@@ -687,7 +685,7 @@ async function openBrowser(
   const fresh = browser === undefined;
   const headed = browser?.headed === 1 || args.headed === true;
   if (!browser) {
-    const where = await place(env, ctx, args.machine, headed);
+    const where = await place(env, ctx, args.machine);
     browser = { session: args.session, device: where.id, machine: where.name, description: args.description, headed: headed ? 1 : 0, created: Date.now(), browser: args.session, owed: 0 };
     env.DB.sql.exec(
       "INSERT INTO browsers (session, device, machine, description, headed, created, browser, owed) VALUES (?, ?, ?, ?, ?, ?, ?, 0)",
@@ -733,7 +731,7 @@ async function startProfile(env: Dependencies, ctx: CallContext, o: Opening) {
   write(env, o.session, { profile: o.profile, browser: o.session, tab: null, restarted: null, save: o.save, until: o.until, state: "starting", stage: null, why: null, window: null });
   let there: { device: string; machine: string; session: string } | undefined;
   try {
-    const where = await place(env, ctx, o.machine, o.headed);
+    const where = await place(env, ctx, o.machine);
     there = { device: where.id, machine: where.name, session: o.session };
     env.DB.sql.exec(
       "INSERT OR REPLACE INTO browsers (session, device, machine, description, headed, created, browser, owed) VALUES (?, ?, ?, ?, ?, ?, ?, 0)",
