@@ -504,17 +504,15 @@ async function invokeBuilt(env: Env, app: Built, exportName: string, args: Json,
   return answer.value;
 }
 
-/** The owner a call to an app by name means first: the calling app's, or, where it is the network's, the subject it runs for. */
-function callingOwner(whose: Whose, subject: string | null): string | null {
-  const owner = whose.descriptor?.owner ?? null;
-  return owner && owner !== "network" ? owner : ownerOfSubject(subject ?? "network");
-}
+/** The owner whose apps a call to an app by name looks in first: the calling app's own. A network app, or a call that
+ * isn't an app's, looks only among the network's, whoever it runs for. */
+const callingOwner = (whose: Whose): string => whose.descriptor?.owner ?? "network";
 
 /** The app a call names: the name it kept when it moved to another owner (`clickup`), which the caller's own owner has
  * before the network's, or the id the network keys one by (`users_james_woollett_clickup`), whoever owns it. A name two
  * apps of the same owner share names neither. */
-function appNamed(apps: Built[], named: string, own: string | null): Built | undefined {
-  for (const owner of own && own !== "network" ? [own, "network"] : ["network"]) {
+function appNamed(apps: Built[], named: string, own: string): Built | undefined {
+  for (const owner of own === "network" ? ["network"] : [own, "network"]) {
     const same = apps.filter((a) => a.owner === owner && (a.id === named || a.name === named));
     if (same.length === 1) return same[0];
     if (same.length > 1) return undefined;
@@ -544,7 +542,7 @@ export async function appsCall(
     return callCoreService(env, app, tool, args, withApp);
   }
   const { apps } = await cachedDeployedApps(env);
-  const built = appNamed(apps, app, callingOwner(who, withApp.subject));
+  const built = appNamed(apps, app, callingOwner(who));
   if (reading && built && toolOf(built, tool)?.kind === "mutation") {
     throw refused(`A query only reads, so it calls no mutation: ${app}_${tool} is one.`);
   }
