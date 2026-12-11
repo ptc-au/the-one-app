@@ -1134,7 +1134,15 @@ export const privacy = onHook({
         order: 2,
         text: "What people keep here, and what the network's apps keep for them, is stored in the network's own storage bucket and on its servers, which its owner and its people run.",
       },
-      { heading: "Removing access and data", order: 8, text: `- To have anything else deleted, ask ${owner}.` },
+      {
+        heading: "Removing access and data",
+        order: 8,
+        text: [
+          "- To delete your account, ask one of the people who run this network: taking you out deletes your name, email address, sign-in and devices.",
+          "What you added for other people stays with them.",
+          `- To have anything else deleted, ask ${owner}.`,
+        ].join("\n"),
+      },
       { heading: "Questions", order: 9, text: `Contact ${owner}.` },
     ];
   },
