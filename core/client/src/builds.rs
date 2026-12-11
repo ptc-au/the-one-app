@@ -13,7 +13,7 @@ use tokio::io::AsyncWriteExt;
 pub const KEY: &str = "3fd5f3516020dafc3690044ac56dceef578b1f162b72ec4687af2d764192d2f2";
 
 /// Downloads the build of `name` the network gives, `build`, by its link into `file`, once it's checked it's the
-/// platform's, and checks it's the size and SHA-256 it said. A download that fails, or stalls (`STALLED`), is tried
+/// platform's, and checks it's the size and SHA-256 it said. A download that fails, or stalls (`Stalled`), is tried
 /// again soon, waiting twice as long each time, as curl's `--retry` does: a home router's NAT, or GitHub, now and then
 /// drops a connection, or leaves it open with nothing coming. On 22 Nov a Mac just back online waited 18 minutes on
 /// one that had stalled, until the connection was reset, and its try 2 s later downloaded it. A link refused (4xx) is
@@ -38,10 +38,6 @@ fn refused(error: &anyhow::Error) -> bool {
     error.downcast_ref::<reqwest::Error>().and_then(reqwest::Error::status).is_some_and(|status| status.is_client_error())
 }
 
-/// How long a download may go with nothing arriving before it's taken as failed: a connection can stay open with
-/// nothing coming, and nothing else ends it.
-const STALLED: Duration = Duration::from_secs(30);
-
 /// Downloads `build` by its link into `file`, and checks it's the size and SHA-256 it said, or it's removed and no build.
 pub async fn download_to(build: &Value, file: &Path) -> Result<()> {
     let link = &build["link"];
@@ -50,11 +46,10 @@ pub async fn download_to(build: &Value, file: &Path) -> Result<()> {
     for (name, value) in link["headers"].as_object().into_iter().flatten() {
         request = request.header(name, value.as_str().unwrap_or_default());
     }
-    let stalled = || format!("nothing arrived for {} s", STALLED.as_secs());
-    let mut response = tokio::time::timeout(STALLED, request.send()).await.map_err(|_| anyhow::anyhow!(stalled()))??.error_for_status()?;
+    let mut response = crate::within(request.send()).await?.error_for_status()?;
     let mut out = tokio::fs::File::create(file).await?;
     let (mut hash, mut size) = (Sha256::new(), 0);
-    while let Some(part) = tokio::time::timeout(STALLED, response.chunk()).await.map_err(|_| anyhow::anyhow!(stalled()))?? {
+    while let Some(part) = crate::within(response.chunk()).await? {
         hash.update(&part);
         size += part.len() as u64;
         out.write_all(&part).await?;

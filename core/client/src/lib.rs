@@ -265,6 +265,28 @@ pub fn web() -> Result<reqwest::Client> {
     Ok(WEB.get_or_init(|| client).clone())
 }
 
+/// How long a response may go with no bytes before it's taken as failed: a connection can stay open with nothing
+/// coming (a path that drops what comes back), and nothing else ends it. Every wait on a response's headers or body is
+/// bound by it (`within`); a server's progress events, one a second, keep a long call from tripping it.
+const STALLED: Duration = Duration::from_secs(30);
+
+/// A response that went `STALLED` with no bytes.
+#[derive(Debug)]
+pub(crate) struct Stalled;
+
+impl std::fmt::Display for Stalled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "nothing arrived for {} s", STALLED.as_secs())
+    }
+}
+
+impl std::error::Error for Stalled {}
+
+/// What `next` (a request's `send`, or a response's `chunk`) gives, or `Stalled` if nothing comes for `STALLED`.
+pub(crate) async fn within<T>(next: impl std::future::Future<Output = reqwest::Result<T>>) -> Result<T> {
+    Ok(tokio::time::timeout(STALLED, next).await.map_err(|_| Stalled)??)
+}
+
 /// How long an app's client waits for a server's answer where a request says none (`Client::waits`).
 pub const WAITS: Duration = Duration::from_secs(30);
 

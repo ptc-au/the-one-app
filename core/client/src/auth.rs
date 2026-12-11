@@ -390,7 +390,7 @@ async fn ask(
         for (name, value) in network.signed(key, path, body)? {
             ask = ask.header(name, value);
         }
-        let sent = ask.send().await?;
+        let sent = crate::within(ask.send()).await?;
         let status = sent.status();
         let date = sent.headers().get(reqwest::header::DATE).and_then(|date| httpdate::parse_http_date(date.to_str().ok()?).ok());
         let response = answer(sent, status, progress).await?;
@@ -408,7 +408,10 @@ async fn ask(
 async fn answer(mut sent: reqwest::Response, status: reqwest::StatusCode, progress: &(dyn Fn(&[u8]) + Sync)) -> Result<Value> {
     let streamed = sent.headers().get(reqwest::header::CONTENT_TYPE).is_some_and(|kind| kind.as_bytes().starts_with(b"text/event-stream"));
     if !streamed {
-        let bytes = sent.bytes().await?;
+        let mut bytes = Vec::new();
+        while let Some(chunk) = crate::within(sent.chunk()).await? {
+            bytes.extend_from_slice(&chunk);
+        }
         if bytes.is_empty() {
             return Ok(Value::Null);
         }
@@ -418,7 +421,7 @@ async fn answer(mut sent: reqwest::Response, status: reqwest::StatusCode, progre
         });
     }
     let mut read = Vec::new();
-    while let Some(chunk) = sent.chunk().await? {
+    while let Some(chunk) = crate::within(sent.chunk()).await? {
         read.extend_from_slice(&chunk);
         while let Some(end) = read.windows(2).position(|two| two == b"\n\n") {
             let event: Vec<u8> = read.drain(..end + 2).collect();
@@ -664,7 +667,7 @@ impl Client {
         // page or a body that isn't JSON-RPC, failed for its own sake: its caller is told so, and it isn't asked again.
         let (_, response) = ask_edge_within(&url, &self.key, "application/json", String::from_utf8(message.to_vec())?, None, notified)
             .await
-            .map_err(|why| if why.downcast_ref::<reqwest::Error>().is_some() { crate::rpc::unanswered().into() } else { why })?;
+            .map_err(|why| if why.downcast_ref::<reqwest::Error>().is_some() || why.is::<crate::Stalled>() { crate::rpc::unanswered().into() } else { why })?;
         if response.is_null() {
             return Ok(Vec::new());
         }
