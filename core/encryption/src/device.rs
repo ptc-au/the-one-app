@@ -115,6 +115,15 @@ async fn owner_key_of(client: &Client, subject: Option<&str>) -> Result<(Key, St
     opened(client, &tool_for(client, HOLDS, json!({}), subject).await?, subject).await
 }
 
+/// What a device that needs its person's key and has none says. It asks for the key, as Unlock with a QR code does, which
+/// has their devices that hold it offer to unlock this one (`encryption_ask`), and says where else it's done.
+async fn lacks_key(client: &Client) -> anyhow::Error {
+    let me = client.device_key().public().to_string();
+    let asked = tool_for(client, "encryption_ask", json!({"device": me, "name": client::name()}), None).await.is_ok();
+    let others = if asked { "Your other devices were asked to unlock it. " } else { "" };
+    anyhow::anyhow!("This device doesn't hold your key yet. {others}Here, open Settings, then Vault, and choose Unlock with Passkey.")
+}
+
 /// The key `holds` (what `encryption_key` answered) is of, opened from this device's copy of it (or unwrapped from
 /// `holds["wrapped"]` using the caller's personal key for group/network scopes), with whose it is.
 async fn opened(client: &Client, holds: &Value, subject: Option<&str>) -> Result<(Key, String)> {
@@ -134,9 +143,7 @@ async fn opened(client: &Client, holds: &Value, subject: Option<&str>) -> Result
     {
         let personal_holds = tool_for(client, HOLDS, json!({}), None).await?;
         let personal_owner = personal_holds["owner"].as_str().unwrap_or_default();
-        let personal_slot = personal_holds["slot"]
-            .as_str()
-            .context("This device isn't trusted yet. Approve it from a trusted device, or with your recovery key.")?;
+        let Some(personal_slot) = personal_holds["slot"].as_str() else { return Err(lacks_key(client).await) };
         let personal_slot = BASE64.decode(personal_slot.as_bytes()).context("that isn't a key for this device")?;
         let personal_key = cipher::key(&cipher::open(client.device_key(), &cipher::for_device(personal_owner, &me), &personal_slot)?)?;
         let wrapped = BASE64.decode(wrapped_str.as_bytes()).context("that isn't a wrapped scope key")?;
@@ -147,7 +154,7 @@ async fn opened(client: &Client, holds: &Value, subject: Option<&str>) -> Result
         }
         key
     } else {
-        bail!("This device isn't trusted yet. Approve it from a trusted device, or with your recovery key.")
+        return Err(lacks_key(client).await);
     };
     if holds["owner_x_wing"].is_null() {
         let check = holds["check"].as_str().unwrap_or_default();
@@ -229,7 +236,9 @@ pub async fn artifact_keys(client: &Client, artifact: &str) -> Result<(Vec<Key>,
 pub async fn rewrap(client: &Client) -> Result<()> {
     let holds = tool_for(client, HOLDS, json!({}), None).await?;
     let slot = holds["slot"].as_str().and_then(|slot| BASE64.decode(slot.as_bytes()).ok());
-    if slot.is_some_and(|slot| !cipher::is_x_wing(&slot)) || holds["owner_x_wing"].is_null() {
+    if let Some(slot) = slot
+        && (!cipher::is_x_wing(&slot) || holds["owner_x_wing"].is_null())
+    {
         let _ = owner_key_of(client, None).await;
     }
     // Also publish the network's recovery X-Wing key when this device holds it so `edge-secret.json` stays backed up.
