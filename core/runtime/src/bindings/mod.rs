@@ -23,6 +23,8 @@ pub(crate) async fn fetch(
     }
     if let Some(body) = body {
         req = req.body(body);
+    } else if let Some(text) = args["body"].as_str() {
+        req = req.body(text.to_owned());
     }
     let res = req.send().await.map_err(|e| e.to_string())?;
     let status = res.status().as_u16();
