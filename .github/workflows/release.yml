@@ -337,6 +337,10 @@ jobs:
       - env:
           RUSTC_WRAPPER: sccache
           SCCACHE_GHA_ENABLED: "true"
+          # A release names its build, as build-ios does, rather than asking the checkout: a runner whose git calls its
+          # tree dirty named 8451 `.dirty.<hash>`, which every device refuses as not the build its feed names
+          # (`fetched_program` in clients/cli).
+          ONE_BUILD: ${{ needs.plan.outputs.build }}
         run: |
           mkdir -p out
           cargo build --release -p one
@@ -393,6 +397,7 @@ jobs:
         env:
           RUSTC_WRAPPER: sccache
           SCCACHE_GHA_ENABLED: "true"
+          ONE_BUILD: ${{ needs.plan.outputs.build }}
           BUILD: ${{ needs.plan.outputs.build }}
           INPUTS: ${{ needs.plan.outputs.windows_inputs }}
           JSIGN_JAR: ${{ runner.temp }}/jsign.jar
@@ -465,6 +470,7 @@ jobs:
         env:
           RUSTC_WRAPPER: sccache
           SCCACHE_GHA_ENABLED: "true"
+          ONE_BUILD: ${{ needs.plan.outputs.build }}
           DEVELOPER_ID_P12: ${{ secrets.DEVELOPER_ID_P12 }}
           DEVELOPER_ID_P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
           INPUTS: ${{ needs.plan.outputs.macos_inputs }}

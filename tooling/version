@@ -48,11 +48,15 @@ version=$(git log --reverse --format='%s%n%b%x1e' "$since..HEAD" -- $platform | 
     }
   }
   END { print major "." minor "." patch }')
-commit=$(git describe --always --dirty=.dirty --abbrev=12 --exclude='*')
-case $commit in
-  *.dirty) commit=$commit.$({
-    git diff HEAD --binary
-    git ls-files --others --exclude-standard | while IFS= read -r file; do echo "$file $(git hash-object -- "$file")"; done
-  } | git hash-object --stdin | cut -c1-8) ;;
-esac
+commit=$(git rev-parse --short=12 HEAD)
+# `.dirty` comes from the same diff it names, not `git describe --dirty`, which called a Windows runner's checkout
+# dirty whose content it then found is the commit's (11 Dec): every device refused that release's build, as not the
+# build its feed names (`fetched_program` in clients/cli).
+uncommitted=$(mktemp)
+trap 'rm -f "$uncommitted"' EXIT
+{
+  git diff HEAD --binary
+  git ls-files --others --exclude-standard | while IFS= read -r file; do echo "$file $(git hash-object -- "$file")"; done
+} > "$uncommitted"
+if [ -s "$uncommitted" ]; then commit=$commit.dirty.$(git hash-object "$uncommitted" | cut -c1-8); fi
 echo "$version+$(git rev-list --count HEAD).$commit"
