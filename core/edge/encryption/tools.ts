@@ -40,8 +40,8 @@ export interface Deps {
   owns(subject: string): Promise<boolean>;
   /** Says in the network's telemetry. */
   said(name: string, attributes: Record<string, unknown>): void;
-  /** Tells the person that `device`, `name`, asks for their key, with a tap that opens Unlock for it in Settings' Devices. */
-  asked(device: string, name: string): Promise<void>;
+  /** Tells the person that `device`, `name`, asks for their key, on `holders`, their devices that hold it: only they can unlock it, with a tap that opens Unlock for it in Settings' Devices. */
+  asked(device: string, name: string, holders: string[]): Promise<void>;
   /** Wraps the edge root secret to the network's recovery X-Wing key and stores the backup in R2 (`network` subject only). */
   backupEdgeSecret?(xWing: string, signer: string, check: string): Promise<void>;
 }
@@ -316,13 +316,14 @@ async function ask(call: Call, deps: Deps) {
   const xWing = call.caller?.xWing || undefined;
   if (call.caller?.kind !== "person" || call.caller.device !== device || !xWing) throw refused(itself);
   const name = text(call.args.name) ?? "A device";
-  const known = deps.transaction((sql) => {
+  const { had, holders } = deps.transaction((sql) => {
     const had = rows(sql, "select 1 from asking where device = ?", device).length > 0;
     sql.exec("insert or replace into asking (device, name, x_wing) values (?, ?, ?)", device, name, xWing);
-    return had;
+    return { had, holders: rows(sql, "select device from devices where device != ?", device).map((r) => r.device as string) };
   });
-  // Only the first time, so a device that asks each time something needs the key doesn't notify each time.
-  if (!known) await deps.asked(device, name);
+  // Only the first time, so a device that asks each time something needs the key doesn't notify each time. And only
+  // where something can unlock it: with no other device holding the key, a tap has nothing to do.
+  if (!had && holders.length) await deps.asked(device, name, holders);
   return { device };
 }
 

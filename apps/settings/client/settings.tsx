@@ -74,6 +74,12 @@ const installed = createProjection(async () => {
 
 const me = createProjection(() => json<{ people: { who: string; called: string | null }[] }>("sign-in_people"));
 
+/** The devices of this person asking to open their Vault, where this device can unlock them: where it holds the key. */
+const unlocking = createProjection(async () => {
+  const held = await call("encryption_key").then((answer): { slot: string | null; asking: { device: string; name: string }[] } => JSON.parse(answer), () => null);
+  return { asking: held?.slot ? held.asking : [] };
+});
+
 const [notifying, setNotifying] = createOptimisticStore(
   () => json<{ apps: { app: string; allowed: boolean }[] }>("notifications_apps"),
   { apps: [] },
@@ -93,7 +99,7 @@ const [systemApps, setSystemApps] = createOptimisticStore(
   { apps: [] },
 );
 
-changed(() => [added, installed, me, notifying, ownerCheck, systemApps].forEach(refresh));
+changed(() => [added, installed, me, unlocking, notifying, ownerCheck, systemApps].forEach(refresh));
 
 const updateSystem = action(async function* (appName: string, on: boolean, envKeys: readonly string[]) {
   const nextEnv = on ? [...envKeys] : [];
@@ -346,6 +352,18 @@ export function SettingsShell(props: { opened?: { readonly kind: "section"; read
           >
             <Screen heading="Settings" tips={tips}>
               <Search placeholder="Search settings…" aria-label="Search Settings" value={words()} onChangeText={setWords} />
+              <Show when={unlocking.asking.length && !words()}>
+                <List each={unlocking.asking} keyed={(one) => one.device}>
+                  {(one) => (
+                    <Row
+                      start={<Tile icon={added.sidebar.find((section) => section.app === "sign-in" && section.component === "devices")?.icon ?? null} />}
+                      heading={`${one().name} wants to open your Vault`}
+                      text="It asked for your key. Tap to unlock it there."
+                      onPress={() => navigate("/sign-in/devices", { unlock: one().device })}
+                    />
+                  )}
+                </List>
+              </Show>
               <Show when={person() && !words()}>
                 <List>
                   <Row

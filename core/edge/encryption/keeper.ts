@@ -58,8 +58,8 @@ export class Encryption extends DurableObject<Env> {
       owns: (of) => owns(env, whose, of),
       said: (name, attributes) => console.log(JSON.stringify({ telemetry: { name, attributes } })),
       // Sent as Sign-In, whose Devices screen the tap opens to Unlock (`apps/sign-in/client/let-in.tsx`).
-      asked: async (device, name) => {
-        const send = { title: `Let ${name} open your Vault?`, text: "It asked for your key. Tap to unlock it there.", section: `devices#unlock=${device}` };
+      asked: async (device, name, holders) => {
+        const send = { title: `${name} wants to open your Vault`, text: "It asked for your key. Tap to unlock it from here.", section: `devices#unlock=${device}`, devices: holders };
         await appsCall(env, "notifications", "send", send, { ...whose, app: "sign-in" }, "sign-in").catch((error) => {
           console.log(JSON.stringify({ telemetry: { name: "one.encryption.ask_notify_failed", attributes: { error: String(error?.message ?? error) } } }));
         });

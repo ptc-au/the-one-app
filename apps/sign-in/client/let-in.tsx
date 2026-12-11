@@ -115,28 +115,28 @@ export function LetIn(props: { code: string; key?: string; onDone: (name?: strin
   )
 }
 
-/// `<Unlock device={key} onDone={close} />`: Unlock with a QR code, from the device that holds its person's key: the
-/// device whose code this one scanned, which is theirs and asked for the key, is named, and Unlock hands it over.
+/// `<Unlock device={key} onDone={close} />`: a device of theirs asked for its person's key, which this one holds, by the
+/// tap on its notification, the row at the top of Settings or the code it showed. It's named, and Unlock hands it
+/// over; Not Now leaves it asking.
 export function Unlock(props: { device: string; onDone: () => void }) {
   const asking = createProjection(async () => {
     const held = await json<Held>("encryption_key")
     const asked = held.asking.find((device) => device.device === props.device)
     if (!held.slot) throw new Error("This device's Vault is locked too. Scan the code with one where it's unlocked.")
-    if (!asked) throw new Error("That device hasn't asked for your key. Open Unlock Your Vault on it, then scan its code again.")
+    if (!asked) throw new Error("That device isn't asking for your key now: it may have been unlocked already.")
     return asked
   })
-  const [working, setWorking] = createSignal<"unlock" | "not">()
-  const answer = (yes: boolean) => async () => {
-    setWorking(yes ? "unlock" : "not")
+  const [working, setWorking] = createSignal(false)
+  const unlock = async () => {
+    setWorking(true)
     try {
-      if (yes) await handOver(props.device, asking.name, asking.x_wing)
-      else await call("encryption_revoke", { device: props.device })
-      if (yes) toast(`Your Vault is unlocked on ${asking.name}`)
+      await handOver(props.device, asking.name, asking.x_wing)
+      toast(`Your Vault is unlocked on ${asking.name}`)
       props.onDone()
     } catch (error) {
       toast(error as Error)
     } finally {
-      setWorking()
+      setWorking(false)
     }
   }
   return (
@@ -148,12 +148,9 @@ export function Unlock(props: { device: string; onDone: () => void }) {
               <Icon name="devices" large />
             </View>
             <Text role="heading" aria-level={2} style={look.heading}>
-              Unlock your Vault there?
+              {asking.name} wants to open your Vault
             </Text>
           </View>
-          <List>
-            <Row heading={asking.name} text="Asked for your key" chevron={false} />
-          </List>
           <View style={look.warning}>
             <View style={look.warns}>
               <Icon name="warning-circle" />
@@ -161,11 +158,11 @@ export function Unlock(props: { device: string; onDone: () => void }) {
             <Text style={look.words}>It will open your passwords and sign-ins. Only unlock a device of yours that you're using now.</Text>
           </View>
           <View style={look.answers}>
-            <Button loading={working() === "unlock"} disabled={!!working()} onPress={answer(true)}>
+            <Button loading={working()} onPress={unlock}>
               Unlock
             </Button>
-            <Button variant="ghost" loading={working() === "not"} disabled={!!working()} onPress={answer(false)}>
-              Not Me
+            <Button variant="ghost" disabled={working()} onPress={props.onDone}>
+              Not Now
             </Button>
           </View>
         </View>
