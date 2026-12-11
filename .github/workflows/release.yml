@@ -529,6 +529,7 @@ jobs:
           key: gradle-${{ hashFiles('clients/app/gen/android/**/*.gradle*', 'clients/app/gen/android/gradle/wrapper/gradle-wrapper.properties') }}
           restore-keys: gradle-
       - env:
+          ONE_BUILD: ${{ needs.plan.outputs.build }}
           INPUTS: ${{ needs.plan.outputs.android_inputs }}
         run: |
           set -euo pipefail
@@ -988,6 +989,7 @@ jobs:
         env:
           PLAY_UPLOAD_KEYSTORE_B64: ${{ secrets.PLAY_UPLOAD_KEYSTORE_B64 }}
           PLAY_UPLOAD_KEYSTORE_PASSWORD: ${{ secrets.PLAY_UPLOAD_KEYSTORE_PASSWORD }}
+          ONE_BUILD: ${{ needs.plan.outputs.build }}
         run: |
           set -euo pipefail
           export NDK_HOME=${ANDROID_NDK_LATEST_HOME:-$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -1)}
