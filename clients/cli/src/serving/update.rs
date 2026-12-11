@@ -75,6 +75,11 @@ async fn take_own(client: &Client) -> Result<Option<String>> {
         builds.remove(PROGRAM).with_context(|| format!("The network has no build of {PROGRAM} for {} yet.", target()))?
     };
     let latest = one["build"].as_str().context("The network's latest build says no build")?.to_owned();
+    // A build this run already found it can't take isn't downloaded again (`cannot_take`): there's nothing to take
+    // until the network publishes another.
+    if cannot_take(&latest) {
+        return Ok(None);
+    }
     let there = build_of(&program).await?.build().unwrap_or_default();
     if count(&latest) <= count(client::build()).max(count(&there)) {
         return Ok(None);

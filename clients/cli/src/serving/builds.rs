@@ -4,6 +4,23 @@ use super::*;
 #[cfg(any(target_os = "macos", windows))]
 use client::builds::download_to;
 
+/// The build the network's feed named that this run downloaded and can't take, because it says it's another build or
+/// doesn't start here (`fetched_program`): both are what that build is, so it isn't downloaded again. The next build
+/// the feed names is, which a release that names its build (`ONE_BUILD` in `.github/workflows/release.yml`) publishes.
+/// Without this, a release that named 8451 and shipped a build that says `8451.dirty` had every device download it
+/// every five minutes and refuse it, 7 GB overnight on one PC (James's, 10 Dec).
+static CANNOT_TAKE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Whether `build` is one the feed named and this run found it can't take (`CANNOT_TAKE`).
+pub(super) fn cannot_take(build: &str) -> bool {
+    CANNOT_TAKE.lock().expect("nothing panics holding it").as_deref() == Some(build)
+}
+
+/// Notes that this run can't take `build` (`CANNOT_TAKE`).
+fn cannot_take_build(build: &str) {
+    CANNOT_TAKE.lock().expect("nothing panics holding it").replace(build.to_owned());
+}
+
 /// Downloads the build `one` of the program `program` beside what an update replaces (`installed`), and gives where,
 /// once it has said it's that build. It's under a name of this process's own (`.<name>.<pid>.new`, `beside`): the app
 /// and the server's `one serve run` each take the same build at once, which on Windows one couldn't write while the
@@ -20,8 +37,14 @@ pub(super) async fn fetched_program(one: &Value, program: &Path) -> Result<Fetch
     };
     match checked(&new, &program).await? {
         Stated::Build(said) if said == build => {}
-        Stated::Build(said) => bail!("The build {build} of one starts as {said} instead."),
-        Stated::Failed(why) => bail!("The build {build} of one doesn't start here: {why}"),
+        Stated::Build(said) => {
+            cannot_take_build(build);
+            bail!("The build {build} of one starts as {said} instead.")
+        }
+        Stated::Failed(why) => {
+            cannot_take_build(build);
+            bail!("The build {build} of one doesn't start here: {why}")
+        }
     }
     Ok(Fetched { new, _staging: staging })
 }
