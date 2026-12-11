@@ -3,6 +3,7 @@
   "/.well-known/*",
   "/download*",
   "/privacy*",
+  "/support*",
   "/unsupported",
   "/vault/start",
   "/vault/callback"
