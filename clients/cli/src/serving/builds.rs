@@ -29,6 +29,10 @@ fn cannot_take_build(build: &str) {
 pub(super) async fn fetched_program(one: &Value, program: &Path) -> Result<Fetched> {
     let build = one["build"].as_str().context("a build says which it is")?;
     ensure!(count(build) >= count(client::build()), "The network's build of one, {build}, is older than this one, {}.", client::build());
+    ensure!(
+        !cannot_take(build),
+        "The build {build} of one isn't the build the network published, so it isn't taken: the network's next build will be."
+    );
     let program = program.canonicalize()?;
     let staging = Staging::start(&program)?;
     let new = match networks_own(&program) {
