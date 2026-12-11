@@ -345,10 +345,11 @@ const ask = <T>(env: Env<"DEVICES">, browser: Pick<Browser, "device" | "machine"
 async function place(env: Env<"DEVICES">, ctx: CallContext, name: string | undefined, headed: boolean) {
   const all = (await machines<About>(env, ["macos", "linux", "windows"])).ready;
   const asking = ctx.caller.kind === "person" ? ctx.caller.device : undefined;
+  const screens = headed ? all.filter((d) => d.os !== "linux") : all;
   const found =
     name !== undefined
       ? all.find((d) => d.name.toLowerCase() === name.toLowerCase())
-      : (all.find((d) => d.id === asking) ?? all.find((d) => !headed || d.os !== "linux"));
+      : (screens.find((d) => d.id === asking) ?? screens[0]);
   if (found) return found;
   throw new RefusedError(
     name !== undefined
