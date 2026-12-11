@@ -269,7 +269,10 @@ export class AppActor extends DurableObject<Env> {
       return { ok: true, cleared: true };
     }
     if (call.name.startsWith("events/")) return moved(this.env, this.ctx.storage, this.#snapshots, call.app, { ...call.message, prefix: call.prefix, name: call.name });
-    await this.#remember(call);
+    // Reading the database doesn't change whose Actor this is. A move (`move-app.ts`) inspects and snapshots the old
+    // Actor under the new app's id; remembering that would send the old Actor's own later snapshots into the new one's
+    // folder, where a move that stopped leaves them as the new Actor's newest.
+    if (call.message.op !== "inspect" && call.message.op !== "snapshot") await this.#remember(call);
     await this.#timers.snapshots.ensure();
     const alarm = new Alarm(this.#timers);
     const facet = () => this.#facet(call.app, call.code, call.owner);
