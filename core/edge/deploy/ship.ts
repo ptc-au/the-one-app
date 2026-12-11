@@ -6,10 +6,9 @@
 // whose app it is and whether the person may (`core/runtime/src/serve/deploy.rs`), as it does for every tool. An app that
 // doesn't build, or whose code doesn't load, says why before it's listed, so the version already running stays.
 import { strFromU8, unzipSync } from "fflate";
-import { list, put, remove } from "../bucket.ts";
+import { list, put } from "../bucket.ts";
 import { readBlob, writeBlob } from "../network.ts";
 import { describe } from "../actor/actor.ts";
-import { moveApp } from "../actor/move-app.ts";
 import { Job, Refused } from "./build.ts";
 import { idOf, kept, listing, type Files, type Listing } from "./code.ts";
 
@@ -51,22 +50,6 @@ async function clone(env: Env, job: Job, deploy: Deploy): Promise<Source> {
   return { zip: (await job.read("source.zip"))!, from, commit };
 }
 
-/** The listing of the same app under an owner other than `subject`, where the app moved to `subject`: the same app deployed from the same source. More than one is refused. */
-async function listedElsewhere(env: Env, name: string, subject: string, source: string | undefined): Promise<{ owner: string; key: string } | null> {
-  const owners: string[] = [];
-  for (const key of await list(env, "network/deployed/")) {
-    const at = key.lastIndexOf("/");
-    if (at <= 0 || key.slice(at + 1) !== name) continue;
-    const owner = key.slice("network/deployed/".length, at);
-    if (owner === subject) continue;
-    const read = await listing(env, owner, name);
-    if (typeof read?.generation !== "number" || read.from?.source !== source) continue;
-    owners.push(owner);
-  }
-  if (owners.length > 1) throw refuse(`${name} is listed under ${owners.join(" and ")} from the same source, so its data can't be told which is its own; move it with apps_move`);
-  return owners.length === 0 ? null : { owner: owners[0]!, key: `network/deployed/${owners[0]}/${name}` };
-}
-
 /** Checks the built `archive` of `source`, the app `name`, loads, keeps both in the bucket and lists it for `subject` over the listing read as `was`. `built` makes the archive, given the build's `code`. */
 async function finish(env: Env, deploy: Deploy, source: Source, built: (code: string) => Promise<Uint8Array>, local: boolean): Promise<{ code: string; commit: string }> {
   const { name, subject, trusted } = deploy;
@@ -87,17 +70,6 @@ async function finish(env: Env, deploy: Deploy, source: Source, built: (code: st
   await put(env, `${at}build.zip`, archive);
   const body = JSON.stringify({ generation, code, trusted, from: source.from, before: before?.code ?? null, local });
   if (!(await writeBlob(env, key, body, was?.tag ?? null))) throw refuse(`${name} was deployed by someone else while this was building. Deploy it again.`);
-  // An app deployed again for another owner is the same app: its Actors go with it, so no data stays under the old id.
-  // Only where this owner had no listing at all: a second deploy of its own app is an update, not a move.
-  const elsewhere = was === null ? await listedElsewhere(env, name, subject, source.from.source) : null;
-  if (elsewhere) {
-    try {
-      await moveApp(env, { owner: elsewhere.owner, name }, { owner: subject, name, code });
-      await remove(env, elsewhere.key);
-    } catch (error) {
-      throw refuse(`${name} is live, but its data stayed under ${elsewhere.owner}: ${error instanceof Error ? error.message : String(error)}`);
-    }
-  }
   return { code, commit: source.commit };
 }
 
