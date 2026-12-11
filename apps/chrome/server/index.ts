@@ -653,8 +653,9 @@ async function finish(env: Dependencies, ctx: CallContext, name: string, session
   const others = sharing(env, process).filter((n) => n.session !== session);
   if (others.length > 0) {
     if (event === "save" || event === "expire") owe(env, process);
-    await closeTab(env, process, note.tab);
+    // Out of the browser before anything waits, so another user leaving at the same time finds they're the last.
     await forget(env, ctx, session);
+    await closeTab(env, process, note.tab);
     return;
   }
   // A save another user asked for before they left outlives them, where this user's state can still save.
@@ -825,15 +826,19 @@ async function openOnProfile(env: Dependencies, ctx: CallContext, o: Opening) {
     if (on.length === 0 || on[0]!.profile !== o.profile)
       throw new RefusedError(`${o.session} is open already, and not on ${o.profile}.\n\nChrome's \`close\` closes it, or open another session.`);
   }
+  const process = await holding(env, o.profile);
+  // Checked after the wait, which another open of the profile may have started its browser in.
   const pending = busy(env, o.profile);
   if (pending) throw new RefusedError(`${o.profile} is ${pending.state} in ${pending.session}. Try again in a moment.`);
-  const process = await holding(env, o.profile);
   if (!process) {
-    // Its last browser is gone, so its users' tabs are too. Start again under this session.
+    // Its last browser is gone, so its users' tabs are too. Start again under this session, whose note is written
+    // before anything waits, so an open at the same time finds it starting rather than starting a second Chrome.
     const stale = notes(env).filter((n) => n.profile === o.profile);
-    for (const old of stale) await forget(env, ctx, old.session);
-    for (const owner of new Set(stale.map((n) => n.browser ?? n.session))) env.DB.sql.exec("DELETE FROM browsers WHERE session = ?", owner);
-    return startProfile(env, ctx, o);
+    for (const old of stale) env.DB.sql.exec("DELETE FROM notes WHERE session = ?", old.session);
+    for (const gone of new Set(stale.flatMap((n) => [n.session, n.browser ?? n.session]))) env.DB.sql.exec("DELETE FROM browsers WHERE session = ?", gone);
+    const ready = o.until === null && stale.some((n) => n.until !== null);
+    const [started] = await Promise.all([startProfile(env, ctx, o), ready ? vault(env, "state", { item: ITEM + o.profile, state: "ready" }) : null]);
+    return started;
   }
   if (o.headed && process.headed === 0) {
     if (note) await forget(env, ctx, o.session);
@@ -1056,9 +1061,13 @@ export const close = mutation({
       const process = processOf(env, args.session);
       const others = sharing(env, process).filter((n) => n.session !== args.session);
       if (others.length > 0) {
-        // The browser is the others' still: this user's tab closes.
+        // The browser is the others' still: this user's tab closes. Out of it before anything waits, so another user
+        // leaving at the same time finds they're the last.
+        await forget(env, ctx, args.session);
         await closeTab(env, process, note?.tab ?? null);
-      } else if (process.owed === 1 && note && (await profileNames(env)).includes(note.profile)) {
+        return { session: args.session };
+      }
+      if (process.owed === 1 && note && (await profileNames(env)).includes(note.profile)) {
         // A save another user asked for before they left outlives them, where the profile is still there to save to.
         await saveProfile(env, ctx, note.profile, process, args.session);
         await stopBrowser(env, process.session);
