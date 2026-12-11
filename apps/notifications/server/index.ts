@@ -37,6 +37,7 @@ export const app = defineApp({
      )`,
     "create index devices_by_user on devices (user)",
     "create index devices_by_device on devices (device)",
+    "alter table notifications add column link text",
   ],
   settings: [{ in: "settings", name: "Notifications", component: "settings", icon: "client/icon.svg", group: "general", order: 1 }],
 });
@@ -60,14 +61,18 @@ function person(ctx: CallContext): User {
   return ctx.caller.user;
 }
 
-/** What a tap opens, as the UI library's `open` takes it: the app's section in Settings, its page, or its first. */
-function opens(app: string | null, page: string | null, section: string | null): string | null {
-  if (app === null) return null;
-  if (section !== null) {
+/**
+ * What a tap opens, as the UI library's `open` takes it: the `link` a sender gave, the app's section in Settings, its
+ * page, or its first; and where it gave none, the notification itself, in Notifications, so a tap always lands somewhere.
+ */
+function opens(id: number, app: string | null, page: string | null, section: string | null, link: string | null): string {
+  if (link !== null) return link;
+  if (app !== null && section !== null) {
     const [component, ...rest] = section.split("#");
-    return "settings/client/index.html#" + [`section&app=${app}&section=${component}`, ...rest].join("&");
+    return `settings/client/index.html#/${app}/${component}${rest.length ? "?" + rest.join("&") : ""}`;
   }
-  return page !== null ? `${app}/${page}` : app;
+  if (app !== null) return page !== null ? `${app}/${page}` : app;
+  return `notifications/client/index.html#/?id=${id}`;
 }
 
 /** What a person calls each app deployed for them, its title, by its name. */
@@ -159,7 +164,17 @@ export const send = mutation({
         description:
           "Where an app notifies, or one of its own sections in Settings a tap opens, by its component (settings/0), and what follows # there, the section's own arguments: accounts#request=4",
       },
+      link: {
+        type: "string",
+        description:
+          "Where a tap opens, as `open` takes it: <app>/<page>#…, e.g. settings/client/index.html#/sign-in/devices. If left out, a tap opens the notification itself in Notifications, with its full text",
+      },
       app: { type: "string", description: "Where a trusted network app notifies about another app's thing, the app a tap opens" },
+      devices: {
+        type: "array",
+        items: { type: "string", format: "device" },
+        description: "Only these devices of the person are woken, by their keys; every one of theirs, if left out. The inbox has it either way",
+      },
       critical: { type: "boolean", description: "A security notice that can't be muted; only a trusted network app may send one" },
     },
     required: ["title"],
@@ -194,32 +209,38 @@ export const send = mutation({
         : [],
     );
     const sent = recipients.filter((u) => !quiet.has(u));
-    for (const user of sent) {
-      env.DB.sql.exec(
-        "insert into notifications (user, app, page, section, title, text, at, critical) values (?, ?, ?, ?, ?, ?, ?, ?)",
-        user, app, app && (args.page ?? null), app && (args.section ?? null), args.title, args.text ?? null, at, critical ? 1 : 0,
-      );
-    }
-    const devices = sent.length
-      ? env.DB.sql
-          .exec<DeviceRow>(
-            "select token, via, name, key, x_wing from devices where user in (select value from json_each(?))",
-            JSON.stringify(sent),
-          )
-          .toArray()
-      : [];
+    // Each person's notification has an id of its own, which a tap that has no other target opens.
+    const rows = sent.map((user) => {
+      const { id } = env.DB.sql
+        .exec<{ id: number }>(
+          "insert into notifications (user, app, page, section, link, title, text, at, critical) values (?, ?, ?, ?, ?, ?, ?, ?, ?) returning id",
+          user, app, app && (args.page ?? null), app && (args.section ?? null), args.link ?? null, args.title, args.text ?? null, at, critical ? 1 : 0,
+        )
+        .one();
+      return { user, id };
+    });
+    const wake = args.devices === undefined ? null : new Set(args.devices);
+    const woken = (d: DeviceRow & { device: string }) => wake === null || wake.has(d.device);
     // Said as Notifications' change: one sent from a job or another app's call is otherwise told as nobody's, and a
     // device asks its inbox again only for Notifications'.
     if (sent.length) ctx.changed();
 
-    // A phone opens what it's told to as a link to an app's page (`open` in the UI library), its page too.
-    const shown = { title: args.title, text: args.text ?? null, app: opens(app, app && (args.page ?? null), app && (args.section ?? null)) };
-    return { sent, muted: [...quiet], unwoken: await push(env, devices, shown) };
+    const unwoken: { device: string; why: string }[] = [];
+    for (const { user, id } of rows) {
+      const devices = env.DB.sql
+        .exec<DeviceRow & { device: string }>("select token, via, name, key, x_wing, device from devices where user = ?", user)
+        .toArray()
+        .filter(woken);
+      // A phone opens what it's told to as a link to an app's page (`open` in the UI library), its page too.
+      const shown = { title: args.title, text: args.text ?? null, app: opens(id, app, app && (args.page ?? null), app && (args.section ?? null), args.link ?? null) };
+      unwoken.push(...(await push(env, devices, shown)));
+    }
+    return { sent, muted: [...quiet], unwoken };
   },
 });
 
 /** Has the network's edge wake the phones and browsers it went to, each sent the notification encrypted to it. */
-async function push(env: Env<"DB" | "PUSH">, devices: DeviceRow[], notification: { title: string; text: string | null; app: string | null }) {
+async function push(env: Env<"DB" | "PUSH">, devices: DeviceRow[], notification: { title: string; text: string | null; app: string }) {
   if (devices.length === 0) return [];
   try {
     const { gone, failed } = await env.PUSH.send(
@@ -257,7 +278,7 @@ export const inbox = query({
             id: { type: "integer" },
             app: { type: ["string", "null"], description: "The app whose app a tap opens" },
             page: { type: ["string", "null"], description: "Its page a tap opens, where it isn't its first" },
-            opens: { type: ["string", "null"], description: "What a tap opens, as the UI library's `open` takes it: <app>/<page>#…, or none" },
+            opens: { type: "string", description: "What a tap opens, as the UI library's `open` takes it: <app>/<page>#…. Where the sender gave none, the notification itself" },
             from: { type: ["string", "null"], description: "What its app is called" },
             title: { type: "string" },
             text: { type: ["string", "null"] },
@@ -276,18 +297,18 @@ export const inbox = query({
       .exec<{ unread: number }>("select count(*) as unread from notifications where user = ? and read = 0", user)
       .one().unread;
     const fetched = env.DB.sql
-      .exec<{ id: number; app: string | null; page: string | null; section: string | null; title: string; text: string | null; at: string; read: number }>(
-        `select id, app, page, section, title, text, at, read from notifications
+      .exec<{ id: number; app: string | null; page: string | null; section: string | null; link: string | null; title: string; text: string | null; at: string; read: number }>(
+        `select id, app, page, section, link, title, text, at, read from notifications
          where user = ? and id > ? and id < ? order by id desc limit ?`,
         user, args.after ?? 0, args.before ?? Number.MAX_SAFE_INTEGER, SHOWN + 1,
       )
       .toArray();
     const titles = await names(env, user);
-    const notifications = fetched.slice(0, SHOWN).map(({ section, read, ...n }) => ({
+    const notifications = fetched.slice(0, SHOWN).map(({ section, link, read, ...n }) => ({
       ...n,
       read: read === 1,
       from: n.app === null ? null : (titles.get(n.app) ?? null),
-      opens: opens(n.app, n.page, section),
+      opens: opens(n.id, n.app, n.page, section, link),
     }));
     return { unread, notifications, more: fetched.length > SHOWN };
   },

@@ -1,10 +1,11 @@
-// Notifications: what you've been told, newest first. Tapping one marks it read and opens the app it's from. Swipe on
+// Notifications: what you've been told, newest first. Tapping one marks it read and opens where it points, or, where
+// its sender gave none, shows all of it (`?id=`, which is also where a tap on its push notification lands). Swipe on
 // a phone, or press the clear button on a computer, to clear one; Older loads past the first page. A phone or
 // a browser that isn't woken by them says so first, and why, and a browser turns them on here. Which apps may notify you
 // is in Settings (settings.tsx).
-import { createOptimisticStore, createSignal, refresh, Show } from "solid-js";
+import { createOptimisticStore, createProjection, createSignal, refresh, Show } from "solid-js";
 import type { RouteSectionProps } from "one";
-import { Button, changed, client, confirm, Empty, Errored, Icon, List, ListStyle, Loading, Menu, mutation, open, Row, Screen, Section, since, Spinner, styles, Text, toast, tokens, touch, View } from "ui";
+import { Button, changed, client, confirm, Empty, Errored, Icon, List, ListStyle, Loading, Menu, mutation, navigate, open, Row, Screen, Section, Sheet, since, Spinner, styles, Text, toast, tokens, touch, View } from "ui";
 import { clear as clearNotifications, inbox as fetchInbox, read as readNotifications } from "../../server/index.ts";
 import { type Push, PushState } from "../push.tsx";
 
@@ -15,6 +16,8 @@ export const description = "What you've been told, newest first: tap one to read
 /** What hasn't been read has a blue dot before it, as Mail's rows do, and a heavier weight. */
 const look = styles({
   unread: { fontWeight: tokens.weight.medium },
+  detail: { gap: tokens.grid[3], alignItems: "stretch" },
+  title: { font: tokens.type.title },
   dot: { width: tokens.grid[2.5], height: tokens.grid[2.5], borderRadius: tokens.radius.full },
   blue: { backgroundColor: tokens.colour.blue },
 });
@@ -52,9 +55,39 @@ const clear = mutation({
   refresh: inbox,
 });
 
+/** Where a notification shows itself, which is where one with no other target points. */
+const itself = (notification: Received) => notification.opens.startsWith("notifications/");
+
 function tapped(notification: Received) {
   if (!notification.read) read(notification.id);
-  if (notification.opens) open(notification.opens);
+  if (itself(notification)) navigate("/", { id: notification.id });
+  else open(notification.opens);
+}
+
+/// All of a notification, with a way to open where it points and to clear it.
+function Detail(props: { id: number }) {
+  const found = createProjection(async () => {
+    const { notifications } = await fetchInbox({ before: props.id + 1 });
+    const one = notifications.find((n) => n.id === props.id);
+    if (!one) throw new Error("That notification is cleared.");
+    if (!one.read) read(one.id);
+    return { ...one };
+  });
+  return (
+    <Errored heading="Can't show this notification">
+      <Loading fallback={<Spinner delay />}>
+        <View style={look.detail}>
+          <Text role="heading" aria-level={2} style={look.title}>{found.title}</Text>
+          <Text>{[found.from, since(found.at)].filter(Boolean).join(" · ")}</Text>
+          <Show when={found.text}>{(text) => <Text>{text()}</Text>}</Show>
+          <Show when={!itself(found)}>
+            <Button onPress={() => open(found.opens)}>Open</Button>
+          </Show>
+          <Button variant="ghost" onPress={() => (clear(found.id), navigate("/"))}>Clear</Button>
+        </View>
+      </Loading>
+    </Errored>
+  );
 }
 
 async function clearAll() {
@@ -91,7 +124,7 @@ const More = () => (
   </Menu.Root>
 );
 
-function Inbox() {
+function Inbox(props: { id?: number }) {
   const shown = (): readonly Received[] => {
     const first = inbox.notifications;
     const ids = new Set(first.map((item) => item.id));
@@ -144,16 +177,19 @@ function Inbox() {
             </Show>
           </Show>
         </Section>
+        <Sheet open={!!props.id} onClose={() => navigate("/")}>
+          <Show when={props.id}>{(id) => <Detail id={id()} />}</Show>
+        </Sheet>
       </Screen>
     </ListStyle>
   );
 }
 
-export default function NotificationsInbox(_props: RouteSectionProps) {
+export default function NotificationsInbox(props: RouteSectionProps) {
   return (
     <Errored heading="Can't show your notifications" screen={{ heading: "Notifications" }}>
       <Loading fallback={<Screen heading="Notifications"><Spinner delay /></Screen>}>
-        <Inbox />
+        <Inbox id={Number(props.params.id) || undefined} />
       </Loading>
     </Errored>
   );

@@ -13,9 +13,11 @@ Notifications reach a person on their devices and stay in their inbox until they
 - `send` notifies whoever you're asking for, or `to` a user, a group you're in, or the network. Only yourself and
   people you share a group with, or anyone if you own the network, as an app deployed for the network does for
   its people; anyone else's refused. An app that sends is the app whose app a tap opens, which can't be
-  chosen, and `page` is one of its own pages it opens instead of its first, or `section` one of its own sections in Settings, by its component (`passkeys`), with what follows `#` there as that section's own arguments (`accounts#request=4`). A person
-  or an agent sends as nobody's: nothing opens. It says who was notified, who silenced that app, and any phone
-  that wasn't woken.
+  chosen, and `page` is one of its own pages it opens instead of its first, or `section` one of its own sections in Settings, by its component (`passkeys`), with what follows `#` there as that section's own arguments (`accounts#request=4`). Anyone,
+  an agent too, can give a `link` a tap opens instead (`<app>/<page>#…`, such as `settings/client/index.html#/sign-in/devices`); with none,
+  a tap opens the notification itself in Notifications, with its full text, so a tap always lands somewhere. `devices`
+  wakes only those of the person's devices, by their keys; the inbox has it either way. It says who was notified,
+  who silenced that app, and any phone that wasn't woken.
 - An app notifies with `env.APPS.call("notifications", "send", { title, text })`, after its `requires` names
   `notifications`. It's sent as that app's entrypoint.
 - Notify when something needs the person, or they asked to hear of it: a claim to approve, a long job done,
