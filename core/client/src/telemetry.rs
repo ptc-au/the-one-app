@@ -337,7 +337,10 @@ impl Client {
 
     /// Delivers buffered reports to the edge on a background task.
     pub(crate) fn send_soon(&self) {
-        if let Some(me) = self.me.upgrade()
+        // A command (`ptc`, `one`) sends what it reported once, as it ends (`close`), not at each answer it gets.
+        let command = self.resource.read().expect("no report panics").get("service.name").and_then(Value::as_str) == Some("cli");
+        if !command
+            && let Some(me) = self.me.upgrade()
             && self.home.join(REPORTS).exists()
         {
             self.runtime.spawn(async move { me.send_reports(REPORTED).await });
