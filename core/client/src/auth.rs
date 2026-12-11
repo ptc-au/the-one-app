@@ -614,15 +614,16 @@ pub(crate) async fn sessions(client: std::sync::Weak<Client>) {
                     }
                     continue;
                 }
-                // A program that hosts no tools (`ptc`, `one`) keeps the token it has until it ends: renewing it at
-                // each start was an edge request per command, and the device's record of the program matters
-                // only for the ones that stay.
-                let left = renews.take().unwrap_or_else(|| match open.tools.is_empty() {
-                    true => open.config().map_or(Duration::ZERO, |config| config.left()),
-                    false => Duration::ZERO,
-                });
+                // A program that hosts no tools (`ptc`, `one`) keeps the token it has until it ends, and doesn't
+                // renew it as it comes online either: renewing it at each start was an edge request per command,
+                // and the device's record of the program matters only for the ones that stay.
+                let hosts = !open.tools.is_empty();
+                let left = match hosts {
+                    true => renews.take().unwrap_or(Duration::ZERO),
+                    false => renews.take().or_else(|| open.config().map(|config| config.left())).unwrap_or(Duration::ZERO),
+                };
                 drop(open);
-                let offline = now.connection() != Connection::Online;
+                let offline = hosts && now.connection() != Connection::Online;
                 let back = |state: &State| offline && state.connection() == Connection::Online;
                 tokio::select! {
                     _ = sleep(left) => {}
