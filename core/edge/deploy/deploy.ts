@@ -71,6 +71,8 @@ const skillFile = (path: string) => path === "SKILL.md" || path.startsWith("skil
 
 export class Deploy extends DurableObject<Env> {
   #refreshing?: Promise<Indexed[]>;
+  /** How many times the listings changed in this instance, so a read that began before a change isn't believed. */
+  #changes = 0;
   /** Serializes sandbox builds inside this Durable Object instead of module scope. */
   #turn: Promise<unknown> = Promise.resolve();
 
@@ -115,15 +117,31 @@ export class Deploy extends DurableObject<Env> {
     const read = await this.ctx.storage.get<{ at: number; version: string }>("refreshed");
     if (read && read.version === this.env.VERSION && Date.now() - read.at < FRESH) return this.#held();
     if (!this.#refreshing) {
-      const next = this.#follow()
-        .then(async (rows) => (await this.ctx.storage.put("refreshed", { at: Date.now(), version: this.env.VERSION }), rows))
-        .finally(() => {
-          if (this.#refreshing === next) this.#refreshing = undefined;
-        });
-      this.ctx.waitUntil(next.catch(() => {}));
-      this.#refreshing = next;
+      this.#refreshing = this.#reading();
+      this.ctx.waitUntil(this.#refreshing.catch(() => {}));
     }
     return this.#refreshing;
+  }
+
+  /** Reads the listings, again where they changed while it read, so what it gives (and stamps fresh) is after every change. */
+  async #reading(): Promise<Indexed[]> {
+    try {
+      for (;;) {
+        const began = this.#changes;
+        const rows = await this.#follow();
+        if (this.#changes !== began) continue;
+        await this.ctx.storage.put("refreshed", { at: Date.now(), version: this.env.VERSION });
+        return rows;
+      }
+    } finally {
+      this.#refreshing = undefined;
+    }
+  }
+
+  /** The listings changed: the next `refresh` reads them again, and one reading now reads them again before it answers. */
+  async #stale() {
+    this.#changes++;
+    await this.ctx.storage.delete("refreshed");
   }
 
   #held(): Indexed[] {
@@ -132,7 +150,7 @@ export class Deploy extends DurableObject<Env> {
 
   /** The bucket's listings changed, as a removal does: they're read again, and every client is told. */
   async changed() {
-    await this.ctx.storage.delete("refreshed");
+    await this.#stale();
     this.ctx.waitUntil(this.#announce());
   }
 
@@ -189,7 +207,7 @@ export class Deploy extends DurableObject<Env> {
     const began = Date.now();
     try {
       const value = await this.#alone(async () => deploy(this.env, await this.#tools(), call));
-      await this.ctx.storage.delete("refreshed");
+      await this.#stale();
       await this.refresh();
       clearDeployCache();
       await this.#announce({ [call.name]: began });
@@ -206,7 +224,7 @@ export class Deploy extends DurableObject<Env> {
     const began = Date.now();
     try {
       const value = await this.#alone(() => deployBuilt(this.env, call, source, build));
-      await this.ctx.storage.delete("refreshed");
+      await this.#stale();
       await this.refresh();
       clearDeployCache();
       await this.#announce({ [call.name]: began });
@@ -249,7 +267,7 @@ export class Deploy extends DurableObject<Env> {
       const { deployed, failed } = await this.#alone(() => core(this.env, index, known));
       for (const name of deployed) console.log(`${name} is deployed for the network at the core's ${short}`);
       for (const [name, why] of Object.entries(failed)) console.log(`${name} wasn't deployed for the network at the core's ${short}: ${why}`);
-      await this.ctx.storage.delete("refreshed");
+      await this.#stale();
       await this.refresh();
       if (deployed.length > 0) {
         clearDeployCache();
