@@ -614,7 +614,13 @@ pub(crate) async fn sessions(client: std::sync::Weak<Client>) {
                     }
                     continue;
                 }
-                let left = renews.take().unwrap_or(Duration::ZERO);
+                // A program that hosts no tools (`ptc`, `one`) keeps the token it has until it ends: renewing it at
+                // each start was an edge request per command, and the device's record of the program matters
+                // only for the ones that stay.
+                let left = renews.take().unwrap_or_else(|| match open.tools.is_empty() {
+                    true => open.config().map_or(Duration::ZERO, |config| config.left()),
+                    false => Duration::ZERO,
+                });
                 drop(open);
                 let offline = now.connection() != Connection::Online;
                 let back = |state: &State| offline && state.connection() == Connection::Online;

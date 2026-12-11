@@ -39,6 +39,8 @@ impl Client {
         }
         let response = self.request(method, asked).await?;
         if let Some(kept) = kept.filter(|_| response["_meta"]["notModified"] == true) {
+            // The server just confirmed it: that counts as when it was last heard from (`recent`).
+            drop(fs::File::options().write(true).open(self.cache_file(method, params)).and_then(|kept| kept.set_modified(SystemTime::now())));
             return Ok(kept);
         }
         self.keep(method, params, &response)?;
@@ -82,6 +84,16 @@ impl Client {
     /// What a server last answered `method` with.
     pub fn cached(&self, method: &str, params: &Value) -> Option<Value> {
         serde_json::from_slice(&used(&self.cache_file(method, params))?).ok()
+    }
+
+    /// Whether a server answered `method` (or confirmed what was kept) within `STALE_TIME`: asked again before reading
+    /// it, as reading it marks it used.
+    pub(crate) fn recent(&self, method: &str, params: &Value) -> bool {
+        fs::metadata(self.cache_file(method, params))
+            .and_then(|kept| kept.modified())
+            .ok()
+            .and_then(|at| at.elapsed().ok())
+            .is_some_and(|since| since < STALE_TIME)
     }
 
     fn cache_file(&self, method: &str, params: &Value) -> PathBuf {

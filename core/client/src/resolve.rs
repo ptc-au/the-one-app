@@ -163,13 +163,16 @@ impl Client {
         if let Some(listed) = self.listed.lock().expect("no ask panics").clone() {
             return Ok(listed);
         }
+        let recent = self.recent("tools/list", &json!({}));
         if let Some(cached) = self.cached("tools/list", &json!({}))
             && cached["tools"].is_array()
         {
             let known = Arc::new(listed(&cached, &self.formats()));
             *self.listed.lock().expect("no ask panics") = Some(known.clone());
             drop(_listing);
-            self.refresh_listed();
+            if !recent {
+                self.refresh_listed();
+            }
             return Ok(known);
         }
         Box::pin(self.fresh("tools/list", &json!({}), false)).await?;
@@ -204,6 +207,7 @@ impl Client {
                 return;
             }
             let formats = client.formats();
+            let recent = client.recent("tools/list", &json!({}));
             let reading = client.clone();
             let loaded = tokio::task::spawn_blocking(move || {
                 let cached = reading.cached("tools/list", &json!({}))?;
@@ -215,7 +219,9 @@ impl Client {
             if let Some(known) = loaded {
                 *client.listed.lock().expect("no ask panics") = Some(known);
                 drop(_listing);
-                client.refresh_listed();
+                if !recent {
+                    client.refresh_listed();
+                }
             }
         });
     }
