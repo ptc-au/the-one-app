@@ -1,21 +1,15 @@
-// Builds apps from a checkout on the host (no Cloudflare build sandbox) and uploads source.zip, build.zip, and
-// network/deployed/network/<name> directly to a local network's S3 bucket so Deploy DO indexes them immediately.
+// Builds apps from a checkout on the host (no Cloudflare build sandbox) and writes source.zip, build.zip, and
+// network/deployed/network/<name> into the local R2 bucket a network's edge runs on (`PERSIST` is its `--persist-to`
+// folder), so Deploy DO indexes them immediately. Run it before the edge starts.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { AwsClient } from "../core/edge/node_modules/aws4fetch";
 import { zipSync } from "../core/edge/node_modules/fflate";
 
 const root = resolve(process.argv[2] ?? join(import.meta.dir, ".."));
 const only = process.argv.slice(3);
-const bucket = process.env.BUCKET!;
-const aws = new AwsClient({
-  accessKeyId: process.env.ACCESS_KEY_ID!,
-  secretAccessKey: process.env.SECRET_ACCESS_KEY!,
-  service: "s3",
-  region: "auto",
-});
+const persist = process.env.PERSIST!;
 
 const bun = process.execPath;
 const esbuild = join(root, "core/runtime/bundle/node_modules/.bin/esbuild");
@@ -41,15 +35,12 @@ function listFiles(dir: string, base = dir): string[] {
   return out.sort();
 }
 
-async function put(key: string, body: Uint8Array | string) {
-  const res = await aws.fetch(`${bucket.replace(/\/$/, "")}/${key}`, { method: "PUT", body });
-  if (!res.ok) throw new Error(`PUT ${key} failed (${res.status}): ${await res.text()}`);
-}
+const staged: { key: string; file: string }[] = [];
 
-async function getJson(key: string): Promise<any | null> {
-  const res = await aws.fetch(`${bucket.replace(/\/$/, "")}/${key}`);
-  if (!res.ok) return null;
-  return res.json().catch(() => null);
+function put(key: string, body: Uint8Array | string) {
+  const file = join(work, `staged-${staged.length}`);
+  writeFileSync(file, body);
+  staged.push({ key, file });
 }
 
 const commit = run("git", ["-C", root, "rev-parse", "HEAD"]).toString().trim();
@@ -61,8 +52,6 @@ async function deployApp(name: string) {
   const appDir = join(appsDir, name);
   const code = `${commit}.1`;
   const listingKey = `network/deployed/network/${name}`;
-  const existing = await getJson(listingKey);
-  if (existing?.code === code) return { name, skipped: true };
 
   const serverDir = join(appDir, "server");
   const manifest = existsSync(join(appDir, "package.json")) ? JSON.parse(readFileSync(join(appDir, "package.json"), "utf8")) : {};
@@ -115,11 +104,9 @@ async function deployApp(name: string) {
   }
 
   const prefix = `network/apps/${name}/commits/${commit}/1/`;
-  await Promise.all([
-    put(`${prefix}source.zip`, zipSync(sourceFiles)),
-    put(`${prefix}build.zip`, zipSync(buildFiles)),
-  ]);
-  await put(
+  put(`${prefix}source.zip`, zipSync(sourceFiles));
+  put(`${prefix}build.zip`, zipSync(buildFiles));
+  put(
     listingKey,
     JSON.stringify({
       generation: 1,
@@ -128,30 +115,31 @@ async function deployApp(name: string) {
       from: { source: "https://github.com/ptc-au/the-one-app", commit, path: `apps/${name}` },
     }),
   );
-  return { name, skipped: false };
+  return { name };
 }
 
 try {
   const queue = [...allApps];
   const failed: string[] = [];
   let built = 0;
-  let skipped = 0;
   const workers = Array.from({ length: Math.min(6, queue.length) }, async () => {
     while (queue.length) {
       const name = queue.shift()!;
       try {
-        const res = await deployApp(name);
-        if (res.skipped) skipped++;
-        else built++;
+        await deployApp(name);
+        built++;
       } catch (err) {
         failed.push(`${name}: ${(err as Error).message}`);
       }
     }
   });
   await Promise.all(workers);
-  console.log(`local-deploy: ${built} built, ${skipped} up to date, ${failed.length} failed`);
   for (const line of failed) console.error(`FAILED ${line}`);
   if (failed.length) process.exit(1);
+  const list = join(work, "staged.json");
+  writeFileSync(list, JSON.stringify(staged));
+  run(join(root, "core/edge/node_modules/.bin/wrangler"), ["r2", "bulk", "put", "network", "--filename", list, "--local", "--persist-to", persist, "--force"], join(root, "core/edge"));
+  console.log(`local-deploy: ${built} built, ${failed.length} failed`);
 } finally {
   rmSync(work, { recursive: true, force: true });
 }

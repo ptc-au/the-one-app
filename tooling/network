@@ -236,7 +236,7 @@ step "creates the network's bucket" "$root/core/edge" env ACCESS="$access" SECRE
   }'
 
 # Build and upload local repo apps directly into the bucket (no build sandbox needed).
-step "builds and deploys local apps into the bucket" "$root" env BUCKET="http://$bucket/$name" ACCESS_KEY_ID="$access" SECRET_ACCESS_KEY="$secret" bun "$root/tooling/local-deploy.ts" "$root"
+step "builds and deploys local apps into the bucket" "$root" env PERSIST="$folder/edge" bun "$root/tooling/local-deploy.ts" "$root"
 
 (cd "$root/core/edge" && BUCKET=http://$bucket/$name ACCESS_KEY_ID=$access SECRET_ACCESS_KEY=$secret \
   WRANGLER_SEND_METRICS=false exec bun edge.js dev "${live[@]}" --port "$edge_port" \
