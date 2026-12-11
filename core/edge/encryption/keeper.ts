@@ -4,7 +4,7 @@
 // listed in `network/workers` under `encryption` is read here.
 // Its rows come from the bucket by `apps_move_data`, as an app's Actor's do (`actor/move.js`).
 import { DurableObject } from "cloudflare:workers";
-import { owns } from "../platform.ts";
+import { appsCall, owns } from "../platform.ts";
 import { readBlob, writeBlob } from "../network.ts";
 import { dumpMove } from "../actor/move.js";
 import { moved, Snapshots } from "../snapshots.ts";
@@ -57,6 +57,13 @@ export class Encryption extends DurableObject<Env> {
       keep: (artifact, tag, choice) => writeBlob(env, `${artifact}/keys/chosen`, JSON.stringify(choice), tag),
       owns: (of) => owns(env, whose, of),
       said: (name, attributes) => console.log(JSON.stringify({ telemetry: { name, attributes } })),
+      // Sent as Sign-In, whose Devices screen the tap opens to Unlock (`apps/sign-in/client/let-in.tsx`).
+      asked: async (device, name) => {
+        const send = { title: `Let ${name} open your Vault?`, text: "It asked for your key. Tap to unlock it there.", section: `devices#unlock=${device}` };
+        await appsCall(env, "notifications", "send", send, { ...whose, app: "sign-in" }, "sign-in").catch((error) => {
+          console.log(JSON.stringify({ telemetry: { name: "one.encryption.ask_notify_failed", attributes: { error: String(error?.message ?? error) } } }));
+        });
+      },
       backupEdgeSecret: async (xWing, signer, check) => {
         if (!env.WHO?.wrapEdgeSecret) throw new Error("Sign-In Worker does not support wrapEdgeSecret yet.");
         await env.WHO.wrapEdgeSecret(xWing, signer, check);
