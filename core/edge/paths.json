@@ -10,5 +10,6 @@
   "link": "mcp",
   "webhooks": "mcp",
   "vault": "vault",
-  "privacy": "privacy"
+  "privacy": "privacy",
+  "support": "support"
 }
