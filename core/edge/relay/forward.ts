@@ -37,13 +37,17 @@ const SAME_ENDPOINT_ID_CONNECTED = 1;
 const MAX_FRAME = 64 * 1024 + 64;
 /** How often a connection is checked for silence or token expiry, in ms. */
 const LOOK = 120_000;
+/** A connection silent for this long is gone: two looks, where iroh pings its relay every 15 s (`PING_INTERVAL`), so a
+ *  live one has said something many times over in between. */
+const SILENT = 2 * LOOK;
 /** How many endpoints a connection may have sent to, which are told as it ends: what a socket's attachment holds. */
 const PEERS = 30;
 
-/** What a socket's attachment keeps through hibernation: where its handshake is, and who it is once it's through. */
+/** What a socket's attachment keeps through hibernation: where its handshake is, and who it is once it's through.
+ *  `at` and `heard` are what the look reads after this object was evicted: when it was opened, and when it last pinged. */
 type Attached =
-  | { state: "challenge"; challenge: string; token: string | null; version: 1 | 2; slot?: string }
-  | { state: "open"; key: string; device: string | null; tools: boolean | undefined; until: number | undefined; version: 1 | 2; slot?: string; peers: string[] };
+  | { state: "challenge"; challenge: string; token: string | null; version: 1 | 2; slot?: string; at: number }
+  | { state: "open"; key: string; device: string | null; tools: boolean | undefined; until: number | undefined; version: 1 | 2; slot?: string; peers: string[]; heard?: number };
 
 const frame = (type: number, ...parts: Uint8Array[]) => {
   const out = new Uint8Array(1 + parts.reduce((total, part) => total + part.length, 0));
@@ -76,7 +80,7 @@ export class Relay extends DurableObject<Env> {
     const { 0: client, 1: server } = new WebSocketPair();
     this.ctx.acceptWebSocket(server);
     const challenge = crypto.getRandomValues(new Uint8Array(16));
-    server.serializeAttachment({ state: "challenge", challenge: hex.encode(challenge), token, version, slot } satisfies Attached);
+    server.serializeAttachment({ state: "challenge", challenge: hex.encode(challenge), token, version, slot, at: Date.now() } satisfies Attached);
     send(server, frame(SERVER_CHALLENGE, challenge));
     return new Response(null, { status: 101, webSocket: client, headers: { "sec-websocket-protocol": `iroh-relay-v${version}` } });
   }
@@ -108,7 +112,14 @@ export class Relay extends DurableObject<Env> {
           return;
         }
         case PING:
-          if (bytes.length === 9) send(socket, frame(PONG, bytes.subarray(1)));
+          if (bytes.length === 9) {
+            // A ping is what a device says while it has nothing else to say, so the look keeps it through hibernation:
+            // this object is evicted between looks, and a socket it cannot place in time is one it cannot take for
+            // quiet (10 Dec: a device's host went off, and the relay went on counting it for 33 minutes until its
+            // token ended).
+            socket.serializeAttachment({ ...attached, heard: Date.now() } satisfies Attached);
+            send(socket, frame(PONG, bytes.subarray(1)));
+          }
           return;
         case PONG:
           return;
@@ -268,7 +279,7 @@ export class Relay extends DurableObject<Env> {
     if (closed) await this.report();
   }
 
-  /** Closes a connection that's quiet for two of iroh's ping intervals, and one whose token ended, as the network's relay does. */
+  /** Closes a connection that's quiet for `SILENT`, and one whose token ended, as the network's relay does. */
   async alarm() {
     const now = Date.now();
     // Armed first: where a look below throws, the next one is still set.
@@ -276,12 +287,12 @@ export class Relay extends DurableObject<Env> {
     let closed = false;
     for (const socket of this.ctx.getWebSockets()) {
       const attached = socket.deserializeAttachment() as Attached | null;
-      const last = this.heard.get(socket);
-      if (last === undefined) this.heard.set(socket, now);
-      const quiet = last !== undefined && now - last > 2 * LOOK;
+      // What it last said: from this object's memory, or where it was evicted since, from what its last ping kept.
+      const last = this.heard.get(socket) ?? (attached?.state === "open" ? attached.heard : undefined);
+      const quiet = attached?.state === "open" && last !== undefined && now - last > SILENT;
       const ended = attached?.state === "open" && attached.until !== undefined && attached.until <= now;
       // One that never finished its handshake is closed at the next look.
-      const unfinished = attached?.state === "challenge" && last !== undefined && now - last > LOOK;
+      const unfinished = attached?.state === "challenge" && now - attached.at > LOOK;
       if (socket.readyState === WebSocket.OPEN && (quiet || ended || unfinished)) {
         socket.close(1001, ended ? "Its token ended" : "Quiet");
         await this.gone(socket);
