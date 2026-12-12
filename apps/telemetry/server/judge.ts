@@ -18,6 +18,11 @@
 // that counts as noise only where code finds a release behind the candidate: one that goes on after a release, or began
 // with none, is judged as any other.
 //
+// A candidate's labels and detail say what failed, not whether it keeps failing: the same error a few times over three
+// days and one a job hits all day read alike. So the telemetry is asked when it was seen and what ran since (`seens`,
+// `after` in `rules.ts`), and told as `evidence`: a rare platform transient that recovered looks different from a job
+// that keeps failing, which is what `platform_transient` turns on.
+//
 // A judge that can't be asked (no AI Gateway key, a provider that's down) sends the candidate, saying so: an alert lost
 // while the network is in trouble costs more than one sent that wasn't needed.
 import type { Env } from "one";
@@ -76,7 +81,7 @@ const NOISE: Record<string, Question> = {
   ],
   platform_transient: [
     "a platform's rare transient",
-    "Is this a rare, steady transient that the hosting platform itself reports (such as Cloudflare's \"Network connection lost\", a connection reset, or an internal error it asks to retry), seen only a few times a day and not rising, with nothing in the detail showing that a person's call, a job or an app failed because of it? Not: anything happening many times an hour, rising, or followed by failed calls.",
+    "Is this a rare, transient error that the hosting platform itself reports (Cloudflare's \"Network connection lost\", a connection reset, an internal error it asks to retry), seen a few times a day or less across the whole network and not rising, and followed by the network working again (its calls and hosts running after it without it), where nothing in the detail says that the work itself broke — a job or app that failed, hung or stopped? Not: an error the network's own code raised (a TypeError, a ReferenceError, a value or method that's missing), anything many times an hour or rising, a job or device that kept failing, or a failed update.",
     "A rare platform transient",
     "Not a rare platform transient",
   ],
@@ -107,6 +112,8 @@ export interface Candidate {
   callers?: readonly Caller[];
   /** Edge releases and device updates from 30 minutes before it began until now (`rules.ts`); `null` where unknown. */
   took?: readonly string[] | null;
+  /** When the error was seen in the last 3 days and what ran since (`rules.ts`); `null` where unknown. */
+  evidence?: readonly string[] | null;
 }
 
 /** A client and the host it called from, with how many of its calls logged what a candidate is about. */
@@ -181,7 +188,7 @@ Rule: ${c.rule}. ${c.description}
 This candidate: ${labelsOf(c)}; value ${c.value}${c.detail ? `; detail: ${c.detail}` : ""}
 Duration so far: ${lasted} min.${
     c.callers?.length ? `\nThe calls that logged it came from: ${c.callers.map((k) => `client ${k.client} on host ${k.host} (${k.calls} calls)`).join("; ")}` : ""
-  }${tookText(c)}`;
+  }${tookText(c)}${evidenceText(c)}`;
 };
 
 export interface ReleaseEvent {
@@ -225,15 +232,21 @@ export function formatReleaseContext(alert: Pick<Alert, "since" | "rose">, event
   }
   if (!lines.length) lines.push("No edge release or device update in this window");
   const roseAt = alert.rose ?? alert.since;
-  const roseMin = Math.round((roseAt - alert.since) / 60);
   const quietMin = Math.max(0, Math.round((atNow - roseAt) / 60));
-  const stopped = atNow - roseAt >= 120 ? `, and has stopped rising (${quietMin} min ago)` : ", and is still rising";
-  lines.push(`Candidate value last rose ${roseMin} min after it began${stopped}`);
+  if (alert.rose == null || alert.rose <= alert.since) lines.push(`Candidate value has not risen since it began (${quietMin} min ago)`);
+  else {
+    const roseMin = Math.round((roseAt - alert.since) / 60);
+    const stopped = atNow - roseAt >= 120 ? `, and has stopped rising (${quietMin} min ago)` : ", and is still rising";
+    lines.push(`Candidate value last rose ${roseMin} min after it began${stopped}`);
+  }
   return lines;
 }
 
 const tookText = (c: Candidate) =>
   c.took ? `\nEdge releases and device updates (from 30 minutes before it began until now):${c.took.map((line) => `\n- ${line}`).join("")}` : "";
+
+const evidenceText = (c: Candidate) =>
+  c.evidence?.length ? `\nIts occurrences, and what ran since:${c.evidence.map((line) => `\n- ${line}`).join("")}` : "";
 
 /**
  * The verdict on `candidate` given the `model` (null for the default): where each question's probability is

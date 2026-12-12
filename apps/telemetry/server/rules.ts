@@ -492,14 +492,24 @@ export async function evaluate(
   return { rules: rules.length, judged: judging.length };
 }
 
-// The clients and hosts whose calls logged the error a candidate is about, most calls first: the error logs that start
-// like the longest text in its labels and detail (a rule's kinds have numbers taken out as `#`), joined by trace to the
-// `mcp` span of the call, which names the client (`mcp.client.name`) and the host it ran on. None where no log reads
-// like it or the query fails: the judge is then told nothing of callers.
-async function callers(sql: Sql, alert: Alert): Promise<Caller[]> {
+// A text as the LIKE prefix that finds the same error in the telemetry: the quote escaped, what a rule takes out of a
+// kind put back (`#` stands for a number or an id), and what would break the match removed.
+const like = (text: string) => text.replaceAll("'", "''").replaceAll(/\\|…/g, "").replaceAll("#", "%");
+
+// The text a candidate is about, as a LIKE prefix: the longest of its detail and its labels. None where no text is long
+// enough to be that error's own words.
+function patternOf(alert: Alert): string | null {
   const text = [alert.detail, ...Object.values(alert.labels)].filter((t): t is string => !!t).sort((a, b) => b.length - a.length)[0] ?? "";
-  if (text.length < 20) return [];
-  const pattern = text.replaceAll("'", "''").replaceAll(/\\|…/g, "").replaceAll("#", "%");
+  return text.length < 20 ? null : like(text);
+}
+
+// The clients and hosts whose calls logged the error a candidate is about, most calls first: the error logs that start
+// like the longest text in its labels and detail, joined by trace to the `mcp` span of the call, which names the client
+// (`mcp.client.name`) and the host it ran on. None where no log reads like it or the query fails: the judge is then
+// told nothing of callers.
+async function callers(sql: Sql, alert: Alert): Promise<Caller[]> {
+  const pattern = patternOf(alert);
+  if (!pattern) return [];
   const seconds = Math.min(86_400, Math.max(300, now() - alert.since + 300));
   try {
     const rows = (
@@ -513,6 +523,153 @@ GROUP BY client, host ORDER BY calls DESC LIMIT 5`)
   } catch {
     return [];
   }
+}
+
+/** How far back the judge is told of a candidate's occurrences, in seconds: three days, the window `error keeps coming back` reads. */
+const SEEN = 3 * 86_400;
+/** How long after a candidate's last occurrence the judge is told what ran since, in seconds. */
+const AFTER = 3_600;
+
+/** A candidate's error as it was seen: how often, when, and the spans that ended in it (or the hosts that logged it). */
+interface Seen {
+  times: number;
+  /** The latest 8, newest first: when (seconds since 1970), and the span it failed or the host that logged it. */
+  latest: { at: number; span: string; service: string; host: string; seconds: number }[];
+  /** Whether the times came from spans that ended in the error, or from logs that logged it. */
+  from: "span" | "log";
+}
+
+// When the error a candidate is about was seen in the last `SEEN` seconds: as spans that ended in it, else as logs that
+// logged it. Its own words are tried first, then the kind its rule groups it by, so a log body that a span words
+// differently still finds its occurrences. None where neither reads like it.
+async function seens(sql: Sql, alert: Alert): Promise<Seen | null> {
+  for (const pattern of patternsOf(alert)) {
+    const seen = await seensOf(sql, pattern);
+    if (seen) return seen;
+  }
+  return null;
+}
+
+/** The texts a candidate's error may be found by, longest first: its detail, then the kinds its labels name. */
+function patternsOf(alert: Alert): string[] {
+  const texts = [alert.detail, ...Object.values(alert.labels)].filter((t): t is string => !!t && t.length >= 20);
+  return [...new Set(texts.sort((a, b) => b.length - a.length))].slice(0, 2).map(like);
+}
+
+async function seensOf(sql: Sql, pattern: string): Promise<Seen | null> {
+  const bound = `timestamp > now() - INTERVAL '${SEEN} seconds'`;
+  const span = `span_status_code = 'STATUS_CODE_ERROR' AND span_status_message LIKE '${pattern}%' AND ${bound}`;
+  const log = `severity_number >= 17 AND body LIKE '${pattern}%' AND ${bound}`;
+  const counts = `SELECT count(*) AS times FROM`;
+  try {
+    const [spanCounts, spanLatest] = (
+      await sql(`${counts} opentelemetry_traces WHERE ${span};
+SELECT to_unixtime(timestamp) AS at, span_name, service_name, host_name, round(CAST(duration_nano AS DOUBLE) / 1e9, 1) AS seconds
+FROM opentelemetry_traces WHERE ${span} ORDER BY timestamp DESC LIMIT 8`)
+    ).results;
+    const counted = (result: QueryResult["results"][number] | undefined) => Math.trunc(number(result?.rows?.[0]?.[0]) ?? 0);
+    const spans = counted(spanCounts);
+    if (spans) {
+      return { times: spans, latest: latestOf(spanLatest?.rows ?? [], true), from: "span" };
+    }
+    const [logCounts, logLatest] = (
+      await sql(`${counts} opentelemetry_logs WHERE ${log};
+SELECT to_unixtime(timestamp) AS at, host_name FROM opentelemetry_logs WHERE ${log} ORDER BY timestamp DESC LIMIT 8`)
+    ).results;
+    const logs = counted(logCounts);
+    return logs ? { times: logs, latest: latestOf(logLatest?.rows ?? [], false), from: "log" } : null;
+  } catch {
+    return null;
+  }
+}
+
+const latestOf = (rows: readonly (readonly unknown[])[], span: boolean): Seen["latest"] =>
+  rows.flatMap(([at, name, service, host, seconds]): Seen["latest"] => {
+    const ts = number(at);
+    return ts === null
+      ? []
+      : [{ at: Math.trunc(ts), span: span ? String(name ?? "") : "", service: span ? String(service ?? "") : "", host: String(span ? host : name ?? ""), seconds: number(seconds) ?? 0 }];
+  });
+
+/** What ran after a candidate's last occurrence: the host's spans, and the spans the error failed. */
+interface After {
+  spans: number;
+  errors: number;
+  /** Each span the error failed, how many times it ran after, and how many of those ended in error. */
+  again: { span: string; runs: number; errors: number }[];
+}
+
+/** What ran in the `AFTER` seconds from the latest of `seen`, when that is later than `atNow - AFTER`. */
+async function after(sql: Sql, seen: Seen, atNow: number): Promise<After | null> {
+  const last = Math.max(...seen.latest.map((o) => o.at));
+  // From after the second the last one was in, so it and its neighbours in the same second aren't counted as running again.
+  const from = Math.max(last + 1, atNow - AFTER);
+  const bound = `host_name = '${seen.latest[0]!.host.replaceAll("'", "''")}' AND timestamp > CAST('${new Date(from * 1000).toISOString()}' AS TIMESTAMP)`;
+  const names = [...new Set(seen.latest.filter((o) => o.span).map((o) => o.span))].slice(0, 4);
+  try {
+    const [host, spans] = (
+      await sql(`SELECT count(*) AS spans, count(*) FILTER (WHERE span_status_code = 'STATUS_CODE_ERROR') AS errors
+FROM opentelemetry_traces WHERE ${bound}${
+        names.length
+          ? `;
+SELECT span_name, count(*) AS runs, count(*) FILTER (WHERE span_status_code = 'STATUS_CODE_ERROR') AS errors
+FROM opentelemetry_traces WHERE ${bound} AND span_name IN (${names.map((n) => `'${n.replaceAll("'", "''")}'`).join(", ")})
+GROUP BY span_name`
+          : ""
+      }`)
+    ).results;
+    const total = host?.rows?.[0] ?? [];
+    return {
+      spans: Math.trunc(number(total[0]) ?? 0),
+      errors: Math.trunc(number(total[1]) ?? 0),
+      again: (spans?.rows ?? []).map(([span, runs, errors]) => ({ span: String(span), runs: Math.trunc(number(runs) ?? 0), errors: Math.trunc(number(errors) ?? 0) })),
+    };
+  } catch {
+    return null;
+  }
+}
+
+const clock = (at: number) => `${new Date(at * 1000).toISOString().slice(0, 16).replace("T", " ")}Z`;
+
+const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString("en")} ${n === 1 ? one : many}`;
+
+// The lines the judge reads of a candidate's occurrences and what ran since, or none where the queries found nothing.
+// These are the two things `platform_transient` asks for: how rare and spread out the error is, and whether the network
+// carried on afterwards, so a rare transient that recovered isn't read as a job that keeps failing.
+function seenLines(seen: Seen, grew: After | null): string[] {
+  const minutes = new Map<string, number>();
+  for (const o of seen.latest) minutes.set(clock(o.at), (minutes.get(clock(o.at)) ?? 0) + 1);
+  const times = [...minutes].map(([at, n]) => (n === 1 ? at : `${at}, ${plural(n, "time")}`)).join("; ");
+  const aDay = seen.times / (SEEN / 86_400);
+  const lines = [`It was seen ${plural(seen.times, "time")} in the last 3 days (about ${aDay < 10 ? Math.round(aDay * 10) / 10 : Math.round(aDay)} a day): ${times}.`];
+  if (seen.from === "span") {
+    const spans = new Map<string, { service: string; times: number; seconds: number }>();
+    for (const o of seen.latest) {
+      const was = spans.get(o.span);
+      spans.set(o.span, { service: o.service, times: (was?.times ?? 0) + 1, seconds: Math.max(was?.seconds ?? 0, o.seconds) });
+    }
+    const named = [...spans].slice(0, 4).map(([span, s]) => `${span} (${s.service}, ${plural(s.times, "time")}, up to ${s.seconds} s)`);
+    lines.push(`The spans it failed: ${named.join("; ")}${spans.size > named.length ? `; and ${spans.size - named.length} more` : ""}.`);
+  } else {
+    lines.push(`It was logged by hosts: ${[...new Set(seen.latest.map((o) => o.host))].join(", ")}.`);
+  }
+  if (grew) {
+    const ran = grew.again.filter((a) => a.runs);
+    const carried = [
+      `${seen.latest[0]!.host} made ${plural(grew.spans, "span")}${grew.errors ? ` and ${grew.errors} ended in error` : ", none ending in error"}`,
+      ...ran.map((a) => `${a.span} ran ${plural(a.runs, "time")}${a.errors ? ` and ${a.errors} ended in error` : " without one"}`),
+    ];
+    lines.push(`The host carried on: in the hour after the last one, ${carried.join("; ")}.`);
+  }
+  return lines;
+}
+
+/** What the judge is told of when a candidate's error was seen and what ran since: the lines, or null. */
+async function history(sql: Sql, alert: Alert, atNow: number): Promise<string[] | null> {
+  const seen = await seens(sql, alert);
+  if (!seen) return null;
+  const grew = await after(sql, seen, atNow);
+  return seenLines(seen, grew);
 }
 
 /** How long before a candidate began, in seconds, the releases and device updates the judge is told of start. */
@@ -594,7 +751,7 @@ ORDER BY at`)
 // A candidate judged, and the verdict taken where it's still that claim's, in one transaction with the candidate kept.
 async function judgeOne(db: ActorStorage, env: Events, sql: Sql | null, rule: RuleRow, key: string, alert: Alert, lately: readonly number[]) {
   const atNow = now();
-  const context = sql ? await took(sql, alert, atNow) : null;
+  const [context, seen] = sql ? await Promise.all([took(sql, alert, atNow), history(sql, alert, atNow)]) : [null, null];
   const verdict = await ask(
     env,
     {
@@ -607,6 +764,7 @@ async function judgeOne(db: ActorStorage, env: Events, sql: Sql | null, rule: Ru
       rose: alert.rose,
       callers: sql ? await callers(sql, alert) : [],
       took: context,
+      evidence: seen,
     },
     { releases: lately, now: atNow },
     modelOf(db),
