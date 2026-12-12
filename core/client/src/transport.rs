@@ -299,6 +299,7 @@ impl Client {
 
     /// Returns the latest published build map from the edge (`/relay/update`).
     pub async fn latest(&self) -> Result<Option<serde_json::Map<String, Value>>> {
+        self.renew_if_ended().await?;
         let Some(network) = self.link().network else { return Ok(None) };
         network.latest(&self.key).await.map(Some)
     }

@@ -356,6 +356,9 @@ impl PeerTransport {
         {
             return Ok(m);
         }
+        // The edge admits an ask by the token it carries, which it refuses once that has ended: this is the first ask a
+        // program that answers no tools makes (`renew_if_ended`).
+        client.renew_if_ended().await?;
         let network = client.link().network.context("This device is not in a network")?;
         let expected_edge = client.edge_key().await.context("Network edge signing key is unavailable")?;
         let envelope = network
@@ -728,6 +731,11 @@ impl PeerTransport {
     /// Binds this device's single iroh `Endpoint`, attaching mDNS local discovery, `MemoryLookup`, and our Relay DO.
     /// Listener endpoints (`!client.tools.is_empty()`) stay open; caller-only endpoints idle-close after `ENDPOINT_IDLE`.
     async fn ensure(&self, client: &Arc<Client>) -> Result<Arc<ActiveEndpoint>> {
+        // The edge admits an endpoint to its relay by the token it attaches (`admits`, `core/edge/relay/forward.ts`),
+        // and refuses one that has ended. It's renewed here, where a run that answers no tools attaches one, as no
+        // timer does that for it (`renew_if_ended`). Where it can't be renewed, the endpoint takes the token it has:
+        // only the relay refuses it, and a call that needs no relay still works.
+        let _ = client.renew_if_ended().await;
         let mut guard = self.state.lock().await;
         if let Some(active) = guard.as_ref() {
             if !active.endpoint.is_closed() {

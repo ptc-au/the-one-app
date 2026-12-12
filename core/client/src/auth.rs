@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use data_encoding::BASE64URL_NOPAD;
 use iroh::SecretKey;
 use serde::{Deserialize, Serialize};
@@ -614,16 +614,20 @@ pub(crate) async fn sessions(client: std::sync::Weak<Client>) {
                     }
                     continue;
                 }
-                // A program that hosts no tools (`ptc`, `one`) keeps the token it has until it ends, and doesn't
-                // renew it as it comes online either: renewing it at each start was an edge request per command,
-                // and the device's record of the program matters only for the ones that stay.
-                let hosts = !open.tools.is_empty();
-                let left = match hosts {
-                    true => renews.take().unwrap_or(Duration::ZERO),
-                    false => renews.take().or_else(|| open.config().map(|config| config.left())).unwrap_or(Duration::ZERO),
-                };
+                // A program that hosts no tools (`ptc`, `one`) never renews its token as a timer runs out: it keeps the
+                // one it has, and the request that finds it ended renews it (`renew_if_ended`). Renewing it at each
+                // start was an edge request per command, and renewing it as it ended left the requests made meanwhile
+                // refused.
+                if open.tools.is_empty() {
+                    drop(open);
+                    if state.wait_for(moved).await.is_err() {
+                        return;
+                    }
+                    continue;
+                }
+                let left = renews.take().unwrap_or(Duration::ZERO);
                 drop(open);
-                let offline = hosts && now.connection() != Connection::Online;
+                let offline = now.connection() != Connection::Online;
                 let back = |state: &State| offline && state.connection() == Connection::Online;
                 tokio::select! {
                     _ = sleep(left) => {}
@@ -655,6 +659,19 @@ pub(crate) async fn sessions(client: std::sync::Weak<Client>) {
 }
 
 impl Client {
+    /// Renews this device's token where it has ended, which the edge refuses: a token lasts an hour, and a process that
+    /// idled or was off longer wakes with one that's ended. A run of a program that answers no tools holds no link that
+    /// would renew it (`hold`), so the request that finds it ended renews it, and nothing is asked where it hasn't.
+    pub(crate) async fn renew_if_ended(&self) -> Result<()> {
+        if !self.link().ended() {
+            return Ok(());
+        }
+        let state = self.state.borrow().clone();
+        self.admit(&state, None, true).await;
+        ensure!(!self.link().ended(), "this device's token ended, and its network gave no other");
+        Ok(())
+    }
+
     /// Asks its network's edge one MCP request at `/mcp`, signed by this device's key, and gives its answer: what
     /// only the edge answers, as the page an assistant shows an app's tool in (`core/edge/mcp/mcp.ts`), which none
     /// of the network's servers has.

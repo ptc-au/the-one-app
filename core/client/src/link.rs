@@ -103,15 +103,10 @@ struct Incoming {
 /// Opens the link and answers what the edge asks down it, until it ends, or this run's token is replaced.
 async fn hold(client: &Arc<Client>) -> Result<Ended> {
     anyhow::ensure!(crate::demonstrating().is_none(), "nothing leaves this device in demo mode");
-    let mut link = client.link();
     // A token lasts an hour, and a phone's or laptop's app that was suspended longer wakes with one that's ended, as its
     // timers stopped with it (`sessions`). It's renewed before the edge is asked, which answers 403 to one that has.
-    if link.ended() {
-        let state = client.state().borrow().clone();
-        client.admit(&state, None, true).await;
-        link = client.link();
-        anyhow::ensure!(!link.ended(), "this device's token ended, and its network gave no other");
-    }
+    client.renew_if_ended().await?;
+    let link = client.link();
     let network = link.shown.context("this device isn't in a network")?;
     let path = "/relay/link";
     let url = format!("{}{path}", network.address.trim_end_matches('/')).replacen("http", "ws", 1);
