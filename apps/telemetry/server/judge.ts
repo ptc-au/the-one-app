@@ -81,7 +81,7 @@ const NOISE: Record<string, Question> = {
   ],
   platform_transient: [
     "a platform's rare transient",
-    "Is this a rare, transient error that the hosting platform itself reports (Cloudflare's \"Network connection lost\", a connection reset, an internal error it asks to retry), seen a few times a day or less across the whole network and not rising, and followed by the network working again (its calls and hosts running after it without it), where nothing in the detail says that the work itself broke — a job or app that failed, hung or stopped? Not: an error the network's own code raised (a TypeError, a ReferenceError, a value or method that's missing), anything many times an hour or rising, a job or device that kept failing, or a failed update.",
+    "Is this a rare, steady transient that the hosting platform itself reports (such as Cloudflare's \"Network connection lost\", a connection reset, or an internal error it asks to retry), seen only a few times a day and not rising, and followed by the network working again (its calls and hosts running after it without it), with nothing in the detail showing that a person's call, a job or an app failed because of it? Not: an error the network's own code raised (a TypeError, a ReferenceError), anything many times an hour or rising, a job or device that kept failing, or a failed update.",
     "A rare platform transient",
     "Not a rare platform transient",
   ],
