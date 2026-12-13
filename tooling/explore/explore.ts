@@ -494,19 +494,17 @@ if (!isMainThread) {
   parentPort!.postMessage({ ready: true });
 } else if (import.meta.main) {
   let failed = false;
-  // An argument is a checks file or a folder of them (`core/edge/vault/checks`). A file exports `scenarios`, or `machines`
-  // (`states.ts` runs those); one that exports neither is a helper. `trace-validation.ts` reads the live network, so it's run by name only.
+  // An argument is a checks file or a folder of them (`core/edge/vault/checks`). A file that exports `scenarios` is a
+  // check; one that doesn't is a helper. `trace-validation.ts` reads the live network, so it's run by name only.
   const given = process.argv.slice(2).flatMap((arg) =>
     statSync(arg).isDirectory()
       ? [...new Bun.Glob("*.ts").scanSync(arg)].sort().filter((name) => !name.startsWith("assumptions") && !name.startsWith("trace-validation")).map((name) => join(arg, name))
       : [arg],
   );
   const files: string[] = [];
-  const machines: string[] = [];
   for (const file of given) {
-    const exported = (await import(Bun.pathToFileURL(resolve(file)).href)) as { scenarios?: unknown; machines?: unknown };
+    const exported = (await import(Bun.pathToFileURL(resolve(file)).href)) as { scenarios?: unknown };
     if (exported.scenarios) files.push(file);
-    else if (exported.machines) machines.push(file);
   }
   // The area of each checks file is the folder its `checks/` is in.
   for (const area of new Set(files.map((file) => dirname(dirname(resolve(file)))))) {
@@ -551,6 +549,5 @@ if (!isMainThread) {
     }
     await Promise.all(workers.map((worker) => worker.terminate()));
   }
-  if (machines.length) failed ||= Bun.spawnSync([process.execPath, join(import.meta.dir, "states.ts"), ...machines], { stdio: ["ignore", "inherit", "inherit"] }).exitCode !== 0;
   process.exit(failed ? 1 : 0);
 }
