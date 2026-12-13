@@ -729,6 +729,9 @@ jobs:
           cp "$work/profile/embedded.provisionprofile" "$app/Contents/embedded.provisionprofile"
           sign --code-signature-flags runtime --entitlements-xml-path "$work/profile/app.entitlements" "$app"
           notarise "$app"
+          # macOS kills an app whose entitlements its profile doesn't allow as it starts, so it's started once here.
+          spctl --assess --type execute "$app"
+          "$app/Contents/MacOS/$command" --version
 
           ln -s /Applications "$work/stage/Applications"
           stage_mb=$(du -sm "$work/stage" | awk '{print $1}')
