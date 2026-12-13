@@ -119,9 +119,15 @@ async fn owner_key_of(client: &Client, subject: Option<&str>) -> Result<(Key, St
 /// has their devices that hold it offer to unlock this one (`encryption_ask`), and says where else it's done.
 async fn lacks_key(client: &Client) -> anyhow::Error {
     let me = client.device_key().public().to_string();
-    let asked = tool_for(client, "encryption_ask", json!({"device": me, "name": client::name()}), None).await.is_ok();
-    let others = if asked { "Your other devices were asked to unlock it. " } else { "" };
-    anyhow::anyhow!("This device doesn't hold your key yet. {others}Here, open Settings, then Vault, and choose Unlock with Passkey.")
+    let name = client::name();
+    let asked = tool_for(client, "encryption_ask", json!({"device": me, "name": name}), None).await.is_ok();
+    // Whoever reads this may be an agent passing it on, so it names the device and the screen, not "here".
+    let others = if asked {
+        format!(" On your phone or another unlocked device, tap the notification \"{name} wants to open your Vault\" (or the same row at the top of Settings) and choose Unlock. Or")
+    } else {
+        " To unlock it,".to_owned()
+    };
+    anyhow::anyhow!("{name} can't open your Vault yet, which this needs.{others} on {name} itself, open Settings, then Vault, and choose Unlock with Passkey.")
 }
 
 /// The key `holds` (what `encryption_key` answered) is of, opened from this device's copy of it (or unwrapped from
