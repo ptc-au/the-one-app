@@ -874,7 +874,7 @@ async function openOnProfile(env: Dependencies, ctx: CallContext, o: Opening) {
 export const open = mutation({
   taskSupport: "optional",
   description:
-    "Open a browser: a Google Chrome of yours, hidden on your own computer where the One App is open there, signed in to nothing, or with a `profile`, as the profile was last saved, signed in to what it is. Opening one that's open already, or that was stopped after going unused, carries on with it. It takes a second or two. A browser on a profile is closed with `save_profile`, which saves it back to the profile, or `discard_profile`; with `save` false it's a throwaway, which `close` closes. A profile's browser is shared: opening another session on a profile joins the browser that has it, with a tab of its own, and nothing else's page is touched. Its sign-ins are kept as the browser goes (a site renews them as it's used), so its tabs never drift; it closes when its last user is done.",
+    "Open a browser: a Google Chrome of yours, hidden on your own computer where the One App is open there, signed in to nothing, or with a `profile`, as the profile was last saved, signed in to what it is. Opening one that's open already, or that was stopped after going unused, carries on with it. It takes a second or two. A browser on a profile is closed with `save_profile`, which saves it back to the profile, or `discard_profile`; with `save` false it's a throwaway, which `close` closes. A profile's browser is shared: opening another session on a profile joins the browser that has it, with a tab of its own, and nothing else's page is touched. Its sign-ins are kept as the browser goes (a site renews them as it's used), so its tabs never drift; it closes when its last user is done. Tell your person what `opened` says: which profile, on which computer, and whether it saves back.",
   args: {
     type: "object",
     required: ["session", "description"],
@@ -904,14 +904,32 @@ export const open = mutation({
       profile: profileArg,
       text: { type: "string", description: "What navigating to url said, if it was given" },
       window: { type: "string", description: "A headed browser on its person's own computer: the computer, by its name, where Chrome's window is" },
+      opened: { type: "string", description: "What was opened, for its person, in a sentence: the profile by name or a new browser signed in to nothing, the computer, hidden or a window, and whether it saves back" },
     },
-    required: ["session"],
+    required: ["session", "opened"],
   },
   handler: async (args, env: Env<"DB" | "DEVICES" | "APPS">, ctx) => {
     const { profile, save: keep, ...browser } = args;
-    if (profile === undefined) return openBrowser(env, ctx, browser);
+    // Its person can't see a hidden browser, so the answer says what it is, for an agent to tell them.
+    const where = () => {
+      const mine = record(env, args.session);
+      const machine = (mine?.browser && mine.browser !== mine.session ? record(env, mine.browser)?.machine : mine?.machine) ?? "your computer";
+      return `on ${machine}, ${browser.headed ? "in a Chrome window" : "hidden"}`;
+    };
+    if (profile === undefined) {
+      const opened = await openBrowser(env, ctx, browser);
+      return { ...opened, opened: `A new Chrome ${where()}, signed in to nothing: none of your profiles, and nothing of it is kept.` };
+    }
     const name = await profileOf(env, profile);
-    return {
+    const said = (opened: object) => ({
+      ...opened,
+      profile: name,
+      opened:
+        keep === false
+          ? `A throwaway copy of your "${name}" profile ${where()}, signed in to what it was last saved with. Nothing it does is saved back to "${name}".`
+          : `Your "${name}" profile ${where()}, signed in to what it was last saved with. What it does is saved back to "${name}" when it's closed with save_profile.`,
+    });
+    return said({
       ...(await openOnProfile(env, ctx, {
         session: args.session,
         description: args.description,
@@ -922,8 +940,7 @@ export const open = mutation({
         ...(browser.machine === undefined ? {} : { machine: browser.machine }),
         headed: browser.headed === true,
       })),
-      profile: name,
-    };
+    });
   },
 });
 
