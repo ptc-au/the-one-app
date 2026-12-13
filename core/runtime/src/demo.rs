@@ -27,7 +27,7 @@ const CODE: &str = "demo";
 const SUBJECT: &str = "users/demo";
 
 /// The once-only tips Home Screen shows (`home-screen_tips`), all seen: a reviewer is shown the Home Screen, not its welcome.
-const TIPS: [&str; 7] = ["connect-ai", "get-app", "pull-home", "shortcut", "vault", "vault-unlock", "welcome"];
+const TIPS: [&str; 6] = ["connect-ai", "get-app", "pull-home", "shortcut", "vault", "welcome"];
 
 /// The apps, which Home Screen opens on the first page, in this order.
 const PAGE: [&str; 4] = ["visits", "directory", "photos", "demo"];

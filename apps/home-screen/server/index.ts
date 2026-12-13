@@ -15,7 +15,7 @@ import {
 } from "one";
 
 const CATEGORY_SET = new Set<string>(CATEGORIES);
-const TIPS = ["connect-ai", "get-app", "pull-home", "shortcut", "vault", "vault-unlock", "welcome"] as const;
+const TIPS = ["connect-ai", "get-app", "pull-home", "shortcut", "vault", "welcome"] as const;
 
 export const app = defineApp({
   name: "home-screen",
