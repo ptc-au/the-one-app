@@ -9,8 +9,8 @@ const look = styles({
   buttons: { alignSelf: "stretch", gap: tokens.grid[1] },
 })
 
-/// What `vault_security` says that this needs: whether this device holds the key, which devices of theirs do.
-type Security = { readiness: string; devices: { device: string; name: string }[] | null }
+/// What `vault_security` says that this needs: whether this device holds the key, its own key, which devices of theirs do.
+type Security = { readiness: string; device?: string | null; devices: { device: string; name: string }[] | null }
 const unknown: Security = { readiness: "ready", devices: null }
 
 /// "Mac", "iPhone", "PC": what this device says it is, for "Unlock this Mac".
@@ -40,7 +40,8 @@ export function UnlockSheet() {
     try {
       // This device asks for the key first, so whoever the passkey is is read only once it's used.
       const [{ unlockWithPasskey }] = await Promise.all([component("sign-in", "with-passkey"), call("encryption_ask", {})])
-      await unlockWithPasskey({})
+      // Named, so the passkey hands the key to this device, not only to the servers waiting for it.
+      await unlockWithPasskey(security.device ? { device: security.device } : {})
       again()
     } catch (error) {
       toast(error as Error)
