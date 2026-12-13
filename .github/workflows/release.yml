@@ -662,7 +662,11 @@ jobs:
           config=$(jq -s '.[0] * (.[1] // {})' _network/app/tauri.conf.json $([[ -f _network/app/tauri.macos.conf.json ]] && echo _network/app/tauri.macos.conf.json))
           name=$(jq -r '.productName // "The One App"' <<<"$config")
           identifier=$(jq -r '.identifier // empty' <<<"$config")
+          identifier=${identifier:-$(jq -r .identifier clients/app/app.json)}
           command=$(jq -r '.mainBinaryName // "one"' <<<"$config")
+
+          # The network trusts this app with its passkeys (`/.well-known/apple-app-site-association`).
+          bun tooling/release-lib.ts mcp "$ADDRESS" sign-in_set_network "$(jq -nc --arg a "X96JC3HCV7.$identifier" '{mac_app: $a}')" >/dev/null
 
           one=$(curl -fsSL "https://github.com/ptc-au/the-one-app/releases/latest/download/macos-aarch64.json?$(date +%s%N)" | jq -e .one)
           build=$(jq -r .build <<<"$one")
@@ -719,7 +723,11 @@ jobs:
           sign() { "$RUNNER_TEMP/rcodesign" -C /dev/null sign --p12-file "$work/dev.p12" --p12-password-file "$work/dev.pw" "$@" >/dev/null; }
           notarise() { "$RUNNER_TEMP/rcodesign" -C /dev/null notary-submit --api-key-file "$work/key.json" --wait --max-wait-seconds 1800 --staple "$1"; }
 
-          sign --code-signature-flags runtime --entitlements-xml-path clients/app/macos.entitlements "$app"
+          # Its passkeys are the system's own sheet's, which asks for Associated Domains, and a Developer ID app has that
+          # by a provisioning profile of its bundle identifier (`mac-profile`).
+          bun tooling/release-lib.ts mac-profile --identifier "$identifier" --name "$name" --host "${ADDRESS#https://}" --entitlements clients/app/macos.entitlements --out-dir "$work/profile" >/dev/null
+          cp "$work/profile/embedded.provisionprofile" "$app/Contents/embedded.provisionprofile"
+          sign --code-signature-flags runtime --entitlements-xml-path "$work/profile/app.entitlements" "$app"
           notarise "$app"
 
           ln -s /Applications "$work/stage/Applications"

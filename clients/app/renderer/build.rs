@@ -17,9 +17,9 @@ fn main() {
     shaders();
     println!("cargo::rerun-if-changed=flutter");
     match std::env::var("CARGO_CFG_TARGET_OS").as_deref() {
-        Ok("macos") => text_input(&["src/platform/mac/text_input.mm", "src/platform/apple/detect_text.mm"], &["flutter/flutter/shell/platform/darwin/macos/framework/Source/FlutterTextInputPlugin.mm"]),
+        Ok("macos") => text_input(&["src/platform/mac/text_input.mm", "src/platform/apple/detect_text.mm", "src/platform/apple/passkey.mm"], &["flutter/flutter/shell/platform/darwin/macos/framework/Source/FlutterTextInputPlugin.mm"]),
         Ok("ios") => text_input(
-            &["src/platform/ios/text_input.mm", "src/platform/ios/device.mm", "src/platform/apple/detect_text.mm"],
+            &["src/platform/ios/text_input.mm", "src/platform/ios/device.mm", "src/platform/apple/detect_text.mm", "src/platform/apple/passkey.mm"],
             &[
                 "flutter/flutter/shell/platform/darwin/ios/framework/Source/FlutterTextInputPlugin.mm",
                 "flutter/flutter/fml/platform/darwin/string_range_sanitization.mm",
@@ -49,6 +49,10 @@ fn text_input(ours: &[&str], plugin: &[&str]) {
         println!("cargo::rustc-link-lib=framework=QuartzCore");
         println!("cargo::rustc-link-lib=framework=Vision");
         println!("cargo::rustc-link-lib=framework=ImageIO");
+        // The passkey sheet (`apple/passkey.mm`): AuthenticationServices', and the app's own entitlements, which the Security
+        // framework reads.
+        println!("cargo::rustc-link-lib=framework=AuthenticationServices");
+        println!("cargo::rustc-link-lib=framework=Security");
     } else if os == "ios" {
         // What the iOS plugin has of Flutter's engine that Swift makes there, and ICU's one call, which the system's
         // ICU answers (`src/platform/ios/include`).
@@ -64,8 +68,8 @@ fn text_input(ours: &[&str], plugin: &[&str]) {
         println!("cargo::rustc-link-lib=framework=ImageIO");
         // The code scanner (`device.mm`): the camera, read through AVFoundation.
         println!("cargo::rustc-link-lib=framework=AVFoundation");
-        // Passkeys (`device.mm`): AuthenticationServices' sheet, for a native window and for the network's sign-in page in
-        // the app's web view, WebKit's.
+        // Passkeys (`apple/passkey.mm`): AuthenticationServices' sheet, for a native window and for the network's sign-in page
+        // in the app's web view, WebKit's.
         println!("cargo::rustc-link-lib=framework=AuthenticationServices");
         println!("cargo::rustc-link-lib=framework=WebKit");
         println!("cargo::rustc-link-lib=framework=PhotosUI");

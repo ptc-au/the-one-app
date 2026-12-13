@@ -5,6 +5,7 @@
 //   publish-release --build <build> --commit <commit> --part <edge|client> [--edge-inputs <sha>] [--ios-inputs <json>] [dir...]
 //   publish-feed --address <address> [--name <productName>]
 //   windows-sign <file>...
+//   mac-profile --identifier <bundle id> --name <app name> --host <network host> --entitlements <file> --out-dir <dir>
 //   testflight --app-dir <dir> --iphone-zip <zip> --build <build> [--jsign-out] [--force]
 import { createHash, createPrivateKey, createPublicKey, sign } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -497,6 +498,83 @@ async function cmdWindowsSign(files: string[]) {
   if (code !== 0) throw new Error(`jsign failed with exit code ${code}`);
 }
 
+/** App Store Connect's API, as the key `key` (a .p8) calls it: a path, a method and a body in, its JSON out. */
+function appStoreConnect(key: string) {
+  return async (path: string, method = "GET", body?: unknown) => {
+    const part = (obj: unknown) => Buffer.from(JSON.stringify(obj)).toString("base64url");
+    const now = Math.floor(Date.now() / 1000);
+    const unsigned = `${part({ alg: "ES256", kid: ASC_KEY_ID, typ: "JWT" })}.${part({ iss: ASC_ISSUER, iat: now, exp: now + 1200, aud: "appstoreconnect-v1" })}`;
+    const sig = sign("sha256", Buffer.from(unsigned), { key: createPrivateKey(key), dsaEncoding: "ieee-p1363" }).toString("base64url");
+    const res = await fetch(`https://api.appstoreconnect.apple.com${path}`, {
+      method,
+      headers: { authorization: `Bearer ${unsigned}.${sig}`, "content-type": "application/json" },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    const text = await res.text();
+    if (!res.ok) throw Object.assign(new Error(`App Store Connect ${method} ${path} failed (${res.status}): ${text}`), { status: res.status, body: text });
+    return text ? JSON.parse(text) : {};
+  };
+}
+
+// --- Subcommand: mac-profile ---
+// What a Mac app's passkeys need of its signature: Associated Domains, which a Developer ID app holds only through a
+// provisioning profile (`embedded.provisionprofile`) of its bundle identifier, made here as the App Store Connect API
+// allows (`MAC_APP_DIRECT`), with the bundle identifier and its capability made where there's none yet.
+async function cmdMacProfile(args: string[]) {
+  const [identifier, name, host, base, out] = ["--identifier", "--name", "--host", "--entitlements", "--out-dir"].map((it) => flag(args, it));
+  const ascKey = process.env.ASC_API_KEY_P8;
+  if (!identifier || !name || !host || !base || !out) throw new Error("Usage: release-lib.ts mac-profile --identifier <bundle id> --name <app name> --host <network host> --entitlements <file> --out-dir <dir>");
+  if (!ascKey) throw new Error("ASC_API_KEY_P8 is required");
+  const asc = appStoreConnect(ascKey);
+
+  const found = await asc(`/v1/bundleIds?filter%5Bidentifier%5D=${encodeURIComponent(identifier)}&limit=200`);
+  let bundle = found.data?.find((d: any) => d.attributes.identifier === identifier);
+  if (!bundle) {
+    bundle = (await asc("/v1/bundleIds", "POST", { data: { type: "bundleIds", attributes: { identifier, name, platform: "UNIVERSAL" } } })).data;
+  }
+  const capabilities = await asc(`/v1/bundleIds/${bundle.id}/bundleIdCapabilities`);
+  if (!capabilities.data?.some((d: any) => d.attributes.capabilityType === "ASSOCIATED_DOMAINS")) {
+    await asc("/v1/bundleIdCapabilities", "POST", {
+      data: { type: "bundleIdCapabilities", attributes: { capabilityType: "ASSOCIATED_DOMAINS" }, relationships: { bundleId: { data: { type: "bundleIds", id: bundle.id } } } },
+    });
+  }
+
+  const profiles = await asc(`/v1/bundleIds/${bundle.id}/profiles?limit=200`);
+  // One made after the capability has Associated Domains in it.
+  const active = (profiles.data ?? [])
+    .map((d: any) => d.attributes)
+    .filter((a: any) => a.profileType === "MAC_APP_DIRECT" && a.profileState === "ACTIVE" && Buffer.from(a.profileContent, "base64").includes("com.apple.developer.associated-domains"))
+    .sort((a: any, b: any) => String(a.expirationDate).localeCompare(String(b.expirationDate)));
+  let content: string | undefined = active.at(-1)?.profileContent;
+  if (!content) {
+    const certificates = await asc("/v1/certificates?filter%5BcertificateType%5D=DEVELOPER_ID_APPLICATION");
+    const certificate = certificates.data?.[0]?.id;
+    if (!certificate) throw new Error("App Store Connect has no Developer ID Application certificate");
+    const made = await asc("/v1/profiles", "POST", {
+      data: {
+        type: "profiles",
+        attributes: { name: `${identifier} Developer ID ${Date.now()}`, profileType: "MAC_APP_DIRECT" },
+        relationships: { bundleId: { data: { type: "bundleIds", id: bundle.id } }, certificates: { data: [{ type: "certificates", id: certificate }] } },
+      },
+    });
+    content = made.data.attributes.profileContent;
+  }
+  mkdirSync(out, { recursive: true });
+  writeFileSync(join(out, "embedded.provisionprofile"), Buffer.from(content!, "base64"));
+
+  // The entitlements it's signed with: what every Mac build has, and the app's ID and team, which the profile holds, and
+  // the network's passkeys (`webcredentials:`).
+  const team: string = bundle.attributes.seedId;
+  const own: Record<string, string> = {
+    "com.apple.application-identifier": `<string>${team}.${identifier}</string>`,
+    "com.apple.developer.team-identifier": `<string>${team}</string>`,
+    "com.apple.developer.associated-domains": `<array><string>webcredentials:${host}</string></array>`,
+  };
+  const added = Object.entries(own).map(([key, value]) => `\t<key>${key}</key>\n\t${value}\n`).join("");
+  writeFileSync(join(out, "app.entitlements"), readFileSync(base, "utf8").replace("</dict>", `${added}</dict>`));
+  console.log(`${team}.${identifier}`);
+}
+
 // --- Subcommand: testflight ---
 async function cmdTestflight(args: string[]) {
   const appDir = flag(args, "--app-dir");
@@ -515,20 +593,7 @@ async function cmdTestflight(args: string[]) {
   const number = Number(build.split("+")[1]?.split(".")[0] ?? 0);
   if (!number) throw new Error(`Could not extract build number from ${build}`);
 
-  const asc = async (path: string, method = "GET", body?: unknown) => {
-    const part = (obj: unknown) => Buffer.from(JSON.stringify(obj)).toString("base64url");
-    const now = Math.floor(Date.now() / 1000);
-    const unsigned = `${part({ alg: "ES256", kid: ASC_KEY_ID, typ: "JWT" })}.${part({ iss: ASC_ISSUER, iat: now, exp: now + 1200, aud: "appstoreconnect-v1" })}`;
-    const sig = sign("sha256", Buffer.from(unsigned), { key: createPrivateKey(ascKey), dsaEncoding: "ieee-p1363" }).toString("base64url");
-    const res = await fetch(`https://api.appstoreconnect.apple.com${path}`, {
-      method,
-      headers: { authorization: `Bearer ${unsigned}.${sig}`, "content-type": "application/json" },
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-    });
-    const text = await res.text();
-    if (!res.ok) throw Object.assign(new Error(`App Store Connect ${method} ${path} failed (${res.status}): ${text}`), { status: res.status, body: text });
-    return text ? JSON.parse(text) : {};
-  };
+  const asc = appStoreConnect(ascKey);
 
   const configPath = join(appDir, "tauri.conf.json");
   const config = JSON.parse(readFileSync(configPath, "utf8")) as Record<string, any>;
@@ -816,20 +881,7 @@ async function cmdTestflightMilestone(args: string[]) {
   if (!ascKey) throw new Error("ASC_API_KEY_P8 is required");
 
   const root = resolve(import.meta.dir, "..");
-  const asc = async (path: string, method = "GET", body?: unknown) => {
-    const part = (obj: unknown) => Buffer.from(JSON.stringify(obj)).toString("base64url");
-    const now = Math.floor(Date.now() / 1000);
-    const unsigned = `${part({ alg: "ES256", kid: ASC_KEY_ID, typ: "JWT" })}.${part({ iss: ASC_ISSUER, iat: now, exp: now + 1200, aud: "appstoreconnect-v1" })}`;
-    const sig = sign("sha256", Buffer.from(unsigned), { key: createPrivateKey(ascKey), dsaEncoding: "ieee-p1363" }).toString("base64url");
-    const res = await fetch(`https://api.appstoreconnect.apple.com${path}`, {
-      method,
-      headers: { authorization: `Bearer ${unsigned}.${sig}`, "content-type": "application/json" },
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-    });
-    const text = await res.text();
-    if (!res.ok) throw new Error(`App Store Connect ${method} ${path} failed (${res.status}): ${text}`);
-    return text ? JSON.parse(text) : {};
-  };
+  const asc = appStoreConnect(ascKey);
 
   const config = JSON.parse(readFileSync(join(appDir, "tauri.conf.json"), "utf8")) as Record<string, any>;
   const defaultId = (JSON.parse(readFileSync(join(root, "clients/app/app.json"), "utf8")) as { identifier: string }).identifier;
@@ -896,6 +948,9 @@ switch (cmd) {
   case "windows-sign":
     await cmdWindowsSign(rest);
     break;
+  case "mac-profile":
+    await cmdMacProfile(rest);
+    break;
   case "testflight":
     await cmdTestflight(rest);
     break;
@@ -903,5 +958,5 @@ switch (cmd) {
     await cmdTestflightMilestone(rest);
     break;
   default:
-    throw new Error(`Unknown subcommand ${cmd ?? "(none)"}. Expected: mcp | publish-release | publish-feed | windows-sign | testflight | testflight-milestone`);
+    throw new Error(`Unknown subcommand ${cmd ?? "(none)"}. Expected: mcp | publish-release | publish-feed | windows-sign | mac-profile | testflight | testflight-milestone`);
 }

@@ -249,6 +249,16 @@ impl crate::view::Device for Computer {
         open_files(accept, multiple, chosen);
         true
     }
+    // AuthenticationServices' passkey sheet (`apple/passkey.mm`), where this Mac has it for the app (it's signed for
+    // the network's passkeys, and has PRF): elsewhere a passkey is asked in the browser.
+    #[cfg(target_os = "macos")]
+    fn has_passkeys(&self) -> bool {
+        apple::has_passkeys()
+    }
+    #[cfg(target_os = "macos")]
+    fn passkey(&mut self, create: bool, request: &str, done: Box<dyn FnOnce(Result<Option<serde_json::Value>, String>) + Send>) -> bool {
+        apple::passkey(std::ptr::null_mut(), create, request, done)
+    }
     #[cfg(any(target_os = "macos", all(target_os = "windows", not(feature = "fake"))))]
     fn detects_text(&self) -> bool {
         true
