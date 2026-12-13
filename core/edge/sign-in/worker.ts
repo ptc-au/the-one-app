@@ -46,7 +46,8 @@ async function handle(request: Request, ctx: ExecutionContext): Promise<Response
     const where = whereFrom(request);
     const headers = new Headers(request.headers);
     headers.delete("x-one-where");
-    if (where) headers.set("x-one-where", where);
+    // A header carries only ASCII, and a place can be "Bogotá": it's sent percent-encoded.
+    if (where) headers.set("x-one-where", encodeURIComponent(where));
     const forwarded = new Request(request, { headers });
     const safeToRetry = request.method === "GET" || request.method === "HEAD";
     return signIn((s) => s.fetch(forwarded), safeToRetry);

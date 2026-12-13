@@ -219,7 +219,17 @@ function browser(agent?: string | null) {
 /** Roughly where a request came from, as Cloudflare places its address: "Brisbane, Queensland", or its country. */
 export function whereFrom(request: Request | undefined) {
   const cf = (request as { cf?: { city?: string; region?: string; country?: string } } | undefined)?.cf;
-  return [cf?.city, cf?.region].filter(Boolean).join(", ") || cf?.country || request?.headers.get("x-one-where") || null;
+  return [cf?.city, cf?.region].filter(Boolean).join(", ") || cf?.country || placeHeader(request) || null;
+}
+
+/** The place the sign-in Worker put in `x-one-where`, percent-encoded since a header carries only ASCII. A client can send
+ * its own, which may not decode: that's no place. */
+function placeHeader(request: Request | undefined) {
+  try {
+    return decodeURIComponent(request?.headers.get("x-one-where") ?? "");
+  } catch {
+    return null;
+  }
 }
 
 /** A user as relation tuples name them. Their name here is the part after `users/`. */
