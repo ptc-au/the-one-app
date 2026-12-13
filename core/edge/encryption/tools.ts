@@ -319,12 +319,14 @@ async function ask(call: Call, deps: Deps) {
   const { had, holders } = deps.transaction((sql) => {
     const had = rows(sql, "select 1 from asking where device = ?", device).length > 0;
     sql.exec("insert or replace into asking (device, name, x_wing) values (?, ?, ?)", device, name, xWing);
-    return { had, holders: rows(sql, "select device from devices where device != ?", device).map((r) => r.device as string) };
+    return { had, holders: rows(sql, "select device, name from devices where device != ?", device) };
   });
   // Only the first time, so a device that asks each time something needs the key doesn't notify each time. And only
   // where something can unlock it: with no other device holding the key, a tap has nothing to do.
-  if (!had && holders.length) await deps.asked(device, name, holders);
-  return { device };
+  const notified = !had && holders.length > 0;
+  if (notified) await deps.asked(device, name, holders.map((r) => r.device as string));
+  // Who can unlock it, by name, and whether they were notified just now, so the asking device can say where to act.
+  return { device, holders: holders.map((r) => r.name as string), notified };
 }
 
 async function revoke(deps: Deps, call: Call) {
