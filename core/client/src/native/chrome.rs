@@ -30,8 +30,12 @@ const QUIET: &[&str] = &[
     "--renderer-process-limit=4",
 ];
 /// What of a profile travels: `Local State` and `Default` without its caches, and its cookies as DevTools gives them.
-/// Chrome's own Cookies file stays: it's encrypted with this computer's key.
-const PACK_EXCLUDES: &[&str] = &[
+/// Chrome's own Cookies file stays: it's encrypted with this computer's key. Service workers are left out whole: an
+/// extension's script cache that outlives its install (a profile saved before an update, or one whose extension Chrome
+/// dropped) answers a new install with the old build's script, which asks for files the new build doesn't have, and
+/// 1Password's popup spins on it. Chrome registers its extensions' workers again as it loads them, and a site's as it's
+/// visited. Excluded on unpack too, so a profile saved before this still opens clean.
+const LEFT_OUT: &[&str] = &[
     "Default/Cookies",
     "Default/Cookies-journal",
     "Default/Cache",
@@ -39,10 +43,16 @@ const PACK_EXCLUDES: &[&str] = &[
     "Default/GPUCache",
     "Default/DawnGraphiteCache",
     "Default/DawnWebGPUCache",
-    "Default/Service Worker/CacheStorage",
+    "Default/Service Worker",
 ];
 const COOKIES: &str = "cookies.json";
 const PACKED: &str = "user-data.tar.gz";
+
+fn leave_out(tar: &mut Command) {
+    for exclude in LEFT_OUT {
+        tar.arg(format!("--exclude=./{exclude}"));
+    }
+}
 
 fn refused(why: impl Into<String>) -> String {
     json!({ "name": "RefusedError", "message": why.into() }).to_string()
@@ -220,8 +230,10 @@ impl Chrome {
         if let (true, Some(bytes)) = (fresh, user_data) {
             let tarball = folder.join("handed.tar.gz");
             std::fs::write(&tarball, bytes).map_err(io)?;
-            let unpacked =
-                Command::new("tar").arg("-xzf").arg(&tarball).arg("-C").arg(&profile).output().await.map_err(io)?;
+            let mut tar = Command::new("tar");
+            tar.arg("-xzf").arg(&tarball).arg("-C").arg(&profile);
+            leave_out(&mut tar);
+            let unpacked = tar.output().await.map_err(io)?;
             let _ = std::fs::remove_file(&tarball);
             if !unpacked.status.success() {
                 return Err(refused(format!(
@@ -339,9 +351,7 @@ impl Chrome {
         let tarball = folder.join(PACKED);
         let mut tar = Command::new("tar");
         tar.arg("-czf").arg(&tarball).arg("-C").arg(&profile);
-        for exclude in PACK_EXCLUDES {
-            tar.arg(format!("--exclude=./{exclude}"));
-        }
+        leave_out(&mut tar);
         let parts = ["./Local State", "./Default", "./cookies.json"];
         tar.args(parts.iter().filter(|part| profile.join(part).exists()));
         let packed = tar.output().await.map_err(|e| refused(e.to_string()))?;
