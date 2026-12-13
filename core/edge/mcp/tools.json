@@ -1612,6 +1612,10 @@
      "type": "string",
      "format": "device-name",
      "description": "What to call it"
+    },
+    "notify": {
+     "type": "boolean",
+     "description": "Notify the devices that hold your key again, even if they were told before. For a person's own tap on Use my phone instead"
     }
    }
   },
@@ -1627,10 +1631,23 @@
    "properties": {
     "device": {
      "type": "string"
+    },
+    "holders": {
+     "type": "array",
+     "description": "The names of your other devices that hold your key, and can unlock this one",
+     "items": {
+      "type": "string"
+     }
+    },
+    "notified": {
+     "type": "boolean",
+     "description": "Whether those devices were notified just now"
     }
    },
    "required": [
-    "device"
+    "device",
+    "holders",
+    "notified"
    ]
   }
  },
