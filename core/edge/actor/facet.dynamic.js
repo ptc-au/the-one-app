@@ -9,7 +9,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import * as ns from "./index.js";
 import * as one from "one";
-import { takeMove, dumpMove } from "move";
+import { takeMove, dumpLines } from "move";
 
 const Database = ns.app?.database ?? Object.values(ns).find((v) => typeof v === "function" && v.prototype instanceof one.Actor);
 const STREAM_ABOVE = 2_000_000;
@@ -620,9 +620,29 @@ export class App extends DurableObject {
     );
   }
 
-  /** The database as the lines of a move, with the app's own alarm it keeps: none while it's running. */
-  async dump(own) {
-    return dumpMove({ sql: this.ctx.storage.sql }, own);
+  #dumps = new Map();
+
+  /**
+   * Starts reading the database as the lines of a move, with the app's own alarm it keeps (none while it's running).
+   * Its lines are read by `dumpNext`: each is a call of its own, so nothing that outlives a call, like a stream, can be
+   * cut off by the app's other calls running or ending beside it.
+   */
+  dump(own) {
+    const id = crypto.randomUUID();
+    this.#dumps.set(id, dumpLines({ sql: this.ctx.storage.sql }, own));
+    return id;
+  }
+
+  /** The next line of the dump `id`, or null after the last. */
+  dumpNext(id) {
+    const lines = this.#dumps.get(id);
+    if (lines === undefined) throw new Error("the dump was lost with its facet");
+    const next = lines.next();
+    if (next.done) {
+      this.#dumps.delete(id);
+      return null;
+    }
+    return next.value;
   }
 
   async call({ name, args, subject, actorName, caller, env, address }, bindings, alarm) {

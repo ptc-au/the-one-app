@@ -172,8 +172,10 @@ type Facet = {
     alarm: Alarm,
   ): Promise<Answer & { wrote: boolean; pending?: boolean }>;
   move(message: unknown, alarm: Alarm): Promise<Record<string, unknown>>;
-  /** The database as a stream of the lines of a move, with the app's own alarm it keeps. */
-  dump(own: number | null): Promise<ReadableStream<Uint8Array>>;
+  /** Starts reading the database as the lines of a move, with the app's own alarm it keeps: an id for `dumpNext`. */
+  dump(own: number | null): Promise<string>;
+  /** The next line of a dump, or null after the last. */
+  dumpNext(id: string): Promise<string | null>;
   runAlarm(
     call: { subject: string | null; actorName?: string; env?: Record<string, string>; address?: string | null },
     bindings: AppBindings,
@@ -287,7 +289,7 @@ export class AppActor extends DurableObject<Env> {
       this.#cancelIdle();
       this.#inFlight++;
       try {
-        return await keep(this.env, folder, async () => facet().dump(await this.#timers.own()));
+        return await keep(this.env, folder, () => this.#dump(facet));
       } finally {
         this.#inFlight--;
         this.#release(undefined, false, `${call.app} snapshot idle`, true);
@@ -435,7 +437,7 @@ export class AppActor extends DurableObject<Env> {
             await this.ctx.storage.delete("alarm fails");
           }
         }
-        await this.#timers.snapshots.run(this.env, async () => this.#facet(actor.app, actor.code, actor.owner).dump(await this.#timers.own()));
+        await this.#timers.snapshots.run(this.env, () => this.#dump(() => this.#facet(actor.app, actor.code, actor.owner)));
       } finally {
         this.#inFlight--;
         this.#release(facet, pending, `${actor.app} alarm idle`, true);
@@ -558,6 +560,23 @@ export class AppActor extends DurableObject<Env> {
       await this.ctx.storage.put("actor", (this.#actor = now));
       await this.#timers.snapshots.remember(folderOf(call));
     }
+  }
+
+  /**
+   * The facet's database as a stream, read a line at a time with a call for each. A stream the facet itself returned
+   * was cut now and then on Cloudflare (`ReadableStream received over RPC disconnected prematurely`), always while the
+   * app was running another call; workerd alone never did.
+   */
+  async #dump(facet: () => Facet): Promise<ReadableStream<Uint8Array>> {
+    const id = await facet().dump(await this.#timers.own());
+    const encoder = new TextEncoder();
+    return new ReadableStream({
+      async pull(controller) {
+        const line = await facet().dumpNext(id);
+        if (line === null) controller.close();
+        else controller.enqueue(encoder.encode(`${line}\n`));
+      },
+    });
   }
 
   #facet(app: string, code: string, owner?: string): Facet {

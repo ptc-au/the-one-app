@@ -7,5 +7,7 @@ export function takeMove(
 ): Promise<Record<string, unknown>>;
 /** The database as lines of JSON messages (`move.js`). */
 export function dumpMove(storage: { sql: SqlStorage }, alarm: number | null): Promise<ReadableStream<Uint8Array>>;
+/** The same lines, one at a time. */
+export function dumpLines(storage: { sql: SqlStorage }, alarm: number | null): Generator<string, void, undefined>;
 declare const text: string;
 export default text;

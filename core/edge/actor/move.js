@@ -191,7 +191,20 @@ const base64 = (buffer) => {
  * A write between two batches shows in the later ones: a table's rows are from one moment each, the tables
  * from slightly different moments.
  */
-export async function dumpMove({ sql }, alarm) {
+export async function dumpMove(storage, alarm) {
+  const lines = dumpLines(storage, alarm);
+  const encoder = new TextEncoder();
+  return new ReadableStream({
+    pull(controller) {
+      const next = lines.next();
+      if (next.done) controller.close();
+      else controller.enqueue(encoder.encode(`${next.value}\n`));
+    },
+  });
+}
+
+/** The lines of `dumpMove` as they're read, for a caller that takes them a call at a time. */
+export function dumpLines({ sql }, alarm) {
   const objects = sql
     .exec("select type, name, tbl_name, sql from sqlite_schema where sql is not null and name not like 'sqlite_%' and name not like '_cf_%' order by rowid")
     .toArray()
@@ -203,15 +216,7 @@ export async function dumpMove({ sql }, alarm) {
     after: objects.filter((o) => o.type !== "table").map((o) => o.sql),
     alarm,
   };
-  const lines = linesOf(sql, tables, manifest);
-  const encoder = new TextEncoder();
-  return new ReadableStream({
-    pull(controller) {
-      const next = lines.next();
-      if (next.done) controller.close();
-      else controller.enqueue(encoder.encode(`${next.value}\n`));
-    },
-  });
+  return linesOf(sql, tables, manifest);
 }
 
 /** What reading a table by its key takes: its columns, and the key to order and page by (`rowid`, or its primary key). */
