@@ -131,6 +131,12 @@ class Timers {
     return (await this.storage.get<number>("alarm")) ?? null;
   }
 
+  /** The app's own alarm as a snapshot keeps it, and as the app sees it during a run of it: none. */
+  async own(): Promise<number | null> {
+    const at = await this.app();
+    return at === this.running ? null : at;
+  }
+
   async setApp(at: number | null): Promise<void> {
     if (at === null) await this.storage.delete("alarm");
     else await this.storage.put("alarm", at);
@@ -166,7 +172,8 @@ type Facet = {
     alarm: Alarm,
   ): Promise<Answer & { wrote: boolean; pending?: boolean }>;
   move(message: unknown, alarm: Alarm): Promise<Record<string, unknown>>;
-  dump(alarm: Alarm): Promise<ReadableStream<Uint8Array>>;
+  /** The database as a stream of the lines of a move, with the app's own alarm it keeps. */
+  dump(own: number | null): Promise<ReadableStream<Uint8Array>>;
   runAlarm(
     call: { subject: string | null; actorName?: string; env?: Record<string, string>; address?: string | null },
     bindings: AppBindings,
@@ -274,26 +281,26 @@ export class AppActor extends DurableObject<Env> {
     // folder, where a move that stopped leaves them as the new Actor's newest.
     if (call.message.op !== "inspect" && call.message.op !== "snapshot") await this.#remember(call);
     await this.#timers.snapshots.ensure();
-    const alarm = new Alarm(this.#timers);
     const facet = () => this.#facet(call.app, call.code, call.owner);
     const folder = folderOf(call);
     if (call.message.op === "snapshot") {
       this.#cancelIdle();
       this.#inFlight++;
       try {
-        return await keep(this.env, folder, () => facet().dump(alarm));
+        return await keep(this.env, folder, async () => facet().dump(await this.#timers.own()));
       } finally {
         this.#inFlight--;
         this.#release(undefined, false, `${call.app} snapshot idle`, true);
       }
     }
     if (call.message.op === "restore") {
+      const alarm = new Alarm(this.#timers);
       const restored = await restore(this.env, folder, (message) => facet().move(message, alarm));
       this.#resetFacet(`${call.app}'s data restored`);
       await this.#timers.snapshots.arm();
       return restored;
     }
-    const answer = await facet().move(call.message, alarm);
+    const answer = await facet().move(call.message, new Alarm(this.#timers));
     if (call.message.op === "finish" && answer.ok === true) {
       this.#resetFacet(`${call.app}'s data moved in`);
       await this.#timers.snapshots.changed();
@@ -428,7 +435,7 @@ export class AppActor extends DurableObject<Env> {
             await this.ctx.storage.delete("alarm fails");
           }
         }
-        await this.#timers.snapshots.run(this.env, () => this.#facet(actor.app, actor.code, actor.owner).dump(new Alarm(this.#timers)));
+        await this.#timers.snapshots.run(this.env, async () => this.#facet(actor.app, actor.code, actor.owner).dump(await this.#timers.own()));
       } finally {
         this.#inFlight--;
         this.#release(facet, pending, `${actor.app} alarm idle`, true);

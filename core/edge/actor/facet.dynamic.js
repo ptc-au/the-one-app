@@ -620,8 +620,9 @@ export class App extends DurableObject {
     );
   }
 
-  async dump(alarm) {
-    return dumpMove({ sql: this.ctx.storage.sql }, await alarm.get());
+  /** The database as the lines of a move, with the app's own alarm it keeps: none while it's running. */
+  async dump(own) {
+    return dumpMove({ sql: this.ctx.storage.sql }, own);
   }
 
   async call({ name, args, subject, actorName, caller, env, address }, bindings, alarm) {
