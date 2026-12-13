@@ -453,7 +453,7 @@ export const reorder = mutation({
 
 export const tips = query({
   description:
-    "The tips a client shows each person once, on whichever device they're on, that you've seen: `welcome`, the Welcome the Home Screen opens on first, before your pages; `get-app`, Get the App after it, in a browser only, for the computer and phone it's open on; `connect-ai`, Connect your AI after that, unless an AI already uses the network as you; `shortcut`, onboarding's Open from anywhere after that, on a computer's app, where its launcher's shortcut is chosen; `vault` and `vault-unlock`, onboarding's last, Set Up Your Vault where they've no key yet and Unlock Your Vault on the first device that can't open it; and `pull-home`, the rail's \"Pull to go home\", shown the first time an app opens on a phone, a tablet or the mobile web.",
+    "The tips a client shows each person once, on whichever device they're on, that you've seen: `welcome`, the Welcome the Home Screen opens on first, before your pages; `get-app`, Get the App after it, in a browser only, for the computer and phone it's open on; `connect-ai`, Connect your AI after that, unless an AI already uses the network as you; `shortcut`, onboarding's Open from anywhere after that, on a computer's app, where its launcher's shortcut is chosen; `vault`, onboarding's last, Set Up Your Passkey where they've no key yet; and `pull-home`, the rail's \"Pull to go home\", shown the first time an app opens on a phone, a tablet or the mobile web.",
   args: { type: "object" },
   returns: seenSchema,
   handler(_args, env: Env<"DB">) {

@@ -34,15 +34,16 @@ import { ConnectAI } from "./connect.tsx"
 import { OpenFromAnywhere } from "./open-from-anywhere.tsx"
 import { shortcut } from "./shortcut.tsx"
 import { VaultStep, vaultStep } from "./vault.tsx"
+import { UnlockSheet } from "./unlock.tsx"
 
 /// The once-only tips whoever's looking has seen (`tips`), or nothing where they can't be asked.
 const tips = createProjection(() => json<{ seen?: string[] }>("home-screen_tips").catch((): { seen?: string[] } => ({})))
 /// Whether onboarding's shown again, from its first step, as they chose (`showOnboarding`), until they've gone on from
 /// its last.
 const [replaying, setReplaying] = createSignal(false)
-/// Which the Vault's step is, Set Up or Unlock, while either is still to be seen or onboarding's shown again, asked
-/// again as each step goes on.
-const vaultNeed = createMemo(() => (replaying() || ["vault", "vault-unlock"].some((tip) => tips.seen?.includes(tip) === false) ? vaultStep() : undefined))
+/// Which the Vault's step is, Set Up, while it's still to be seen or onboarding's shown again, asked again as each step
+/// goes on.
+const vaultNeed = createMemo(() => (replaying() || tips.seen?.includes("vault") === false ? vaultStep() : undefined))
 /// Whether an AI already uses the network as whoever's looking: an assistant let in (Claude, ChatGPT), or `one` run in a
 /// terminal, as a coding agent runs it (`command`), among their devices. Where that can't be asked, it's taken as one
 /// that does, so Connect your AI is never in the way.
@@ -50,17 +51,15 @@ const devices = createProjection(() => json<{ devices: { kind: string; command?:
 const assisted = () => devices.failed || devices.devices.some((device) => device.kind === "assistant" || !!device.command)
 /// Onboarding's steps, in order, each by the tip that keeps that its person's gone on from it, its name in the progress
 /// over it, the devices it shows on (`here`): Welcome on every one that draws it, Get the App after it in a browser, Connect your AI after that where no AI
-/// uses the network as them yet, Open from anywhere on a computer's app, whose launcher has a shortcut, and last the Vault's where it needs a passkey: Set Up
-/// Your Vault once, and Unlock Your Vault once, on the first device that can't open it (`vaultStep`); and where it shows
-/// again, as they chose to see onboarding again (`again`): on every device it's for, done or not, showing it done (an
-/// AI connected, the Vault unlocked here) with Continue.
+/// uses the network as them yet, Open from anywhere on a computer's app, whose launcher has a shortcut, and last Set Up
+/// Your Passkey where they've no key yet (`vaultStep`); and where it shows again, as they chose to see onboarding again
+/// (`again`): on every device it's for, done or not, showing it done (an AI connected, the passkey set up) with Continue.
 const steps = [
   { tip: "welcome", name: "Welcome", Step: Welcome, here: () => true, again: () => true },
   { tip: "get-app", name: "Get the App", Step: GetApp, here: () => !!device().web && !offered.failed, again: () => !!device().web },
   { tip: "connect-ai", name: "Connect your AI", Step: ConnectAI, here: () => !assisted(), again: () => true },
   { tip: "shortcut", name: "Open from anywhere", Step: OpenFromAnywhere, here: () => !!shortcut(), again: () => !!shortcut() },
-  { tip: "vault", name: "Passkey", Step: (size: StepProps) => <VaultStep kind="set-up" {...size} />, here: () => vaultNeed() === "set-up", again: () => vaultNeed() === "set-up" },
-  { tip: "vault-unlock", name: "Vault", Step: (size: StepProps) => <VaultStep kind="unlock" {...size} />, here: () => vaultNeed() === "unlock", again: () => vaultNeed() !== "set-up" && vaultNeed() !== null },
+  { tip: "vault", name: "Passkey", Step: (size: StepProps) => <VaultStep {...size} />, here: () => vaultNeed() === "set-up", again: () => vaultNeed() === "set-up" },
 ]
 type StepProps = { width: number; height: number; onContinue: () => void; progress?: Element }
 type Step = (typeof steps)[number]
@@ -194,6 +193,7 @@ function HomeScreenShown(props: { owners: Owner[]; layout: ReturnType<typeof cre
           {(edited) => <Overview owner={props.owners[edited().owner]} index={edited().owner} going={overviewGoing()} />}
         </Show>
         <Show when={editing()}>{(edited) => <Gallery owner={props.owners[edited().owner]} />}</Show>
+        <UnlockSheet />
         <Show when={state().matches("editing") && !state().context.held?.item?.widget && state().context.held?.item && state().context.held}>
           {(held) => <Refused owner={owner()} held={held()} />}
         </Show>

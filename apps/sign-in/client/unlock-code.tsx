@@ -1,7 +1,7 @@
 // Unlock with a QR code: this device asks for its person's key (`encryption_ask`) and shows a code a device of theirs
 // where the Vault is unlocked scans (Unlock, in Devices), which hands it the key, encrypted to this device's own. It
-// says so once this device holds it. Beside Unlock with Passkey wherever a passkey is asked for: the Vault's, and
-// onboarding's Unlock Your Vault (`component("sign-in", "unlock-code")`).
+// says so once this device holds it. Beside Unlock with Passkey wherever a passkey is asked for: Vault's own, in
+// Settings (`component("sign-in", "unlock-code")`).
 import { createEffect, createMemo, createProjection, onCleanup, refresh, Show } from "solid-js"
 import { call, client, Errored, Loading, QrCode, styles, Text, tokens, View, visible } from "ui"
 
