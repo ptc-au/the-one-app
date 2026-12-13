@@ -1235,10 +1235,10 @@ async function domains(): Promise<string[]> {
  * for a light page and one for a dark, either of which shows on both where it's alone. Each picture is a square PNG,
  * as base64, with its size, and is the One App's where there's none.
  */
-export async function network(): Promise<{ name: string | null; icon: Picture | null; logo: { light?: Picture; dark?: Picture } | null; android_package: string | null; apple_app: string | null; sleep_after: number | null }> {
-  const { results } = await DB.prepare("select name, value from setting where name in ('name', 'icon', 'logo', 'android_package', 'apple_app', 'sleep_after')").all<{ name: string; value: string }>();
+export async function network(): Promise<{ name: string | null; icon: Picture | null; logo: { light?: Picture; dark?: Picture } | null; android_package: string | null; apple_app: string | null; mac_app: string | null; sleep_after: number | null }> {
+  const { results } = await DB.prepare("select name, value from setting where name in ('name', 'icon', 'logo', 'android_package', 'apple_app', 'mac_app', 'sleep_after')").all<{ name: string; value: string }>();
   const kept = Object.fromEntries(results.map(({ name, value }) => [name, JSON.parse(value)]));
-  return { name: kept.name ?? null, icon: kept.icon ?? null, logo: kept.logo ?? null, android_package: kept.android_package ?? null, apple_app: kept.apple_app ?? null, sleep_after: kept.sleep_after ?? null };
+  return { name: kept.name ?? null, icon: kept.icon ?? null, logo: kept.logo ?? null, android_package: kept.android_package ?? null, apple_app: kept.apple_app ?? null, mac_app: kept.mac_app ?? null, sleep_after: kept.sleep_after ?? null };
 }
 
 /** A square PNG, as base64, with its size. */
@@ -1354,6 +1354,8 @@ export interface Ask {
   android_package?: unknown;
   /** With `network`: its own iPhone app's app ID, its team and bundle identifier (`tooling/testflight`), or null where it has none. */
   apple_app?: unknown;
+  /** With `network`: its own Mac app's app ID, its team and bundle identifier, or null where it has none. */
+  mac_app?: unknown;
   /** With `network`: how many minutes its Cloudflare server stays on with no call, or null for the edge's own (`server/decide.ts`). */
   sleep_after?: unknown;
   /** With `rename`: their new username, and `check`, to only say whether they may have it. */
@@ -1591,12 +1593,17 @@ export async function asked(auth: Auth, origin: string, { ask, who: name, ...abo
       if (named !== null && !/^[A-Z0-9]{10}\.[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)+$/.test(named)) return { error: "An iPhone app's ID is its team and bundle identifier, like X96JC3HCV7.app.theone.client." };
       await set("apple_app", named);
     }
+    if (about.mac_app !== undefined) {
+      const named = about.mac_app === null ? null : String(about.mac_app);
+      if (named !== null && !/^[A-Z0-9]{10}\.[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)+$/.test(named)) return { error: "A Mac app's ID is its team and bundle identifier, like X96JC3HCV7.app.theone.client." };
+      await set("mac_app", named);
+    }
     if (about.sleep_after !== undefined) {
       const minutes = about.sleep_after === null ? null : Number(about.sleep_after);
       if (minutes !== null && !(Number.isInteger(minutes) && minutes >= 1)) return { error: "It stays on for a whole number of minutes, 1 or more." };
       await set("sleep_after", minutes);
     }
-    const { name, icon, logo, android_package, apple_app, sleep_after } = await network();
+    const { name, icon, logo, android_package, apple_app, mac_app, sleep_after } = await network();
     // Its picture is its icon, made small, kept for the people who show it.
     if (about.icon !== undefined) await keepNetwork(icon?.png ?? null, true);
     // Its mark as data too, for a page drawn where only its app's own files load, as a native window's is.
@@ -1608,6 +1615,7 @@ export async function asked(auth: Auth, origin: string, { ask, who: name, ...abo
       mark: logo && { light: data(logo.light ?? logo.dark), dark: data(logo.dark ?? logo.light) },
       android_package,
       apple_app,
+      mac_app,
       sleep_after,
     };
   }

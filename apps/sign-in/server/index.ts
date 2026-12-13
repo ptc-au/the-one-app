@@ -52,6 +52,7 @@ const networkSchema = {
     },
     android_package: { type: ["string", "null"] },
     apple_app: { type: ["string", "null"] },
+    mac_app: { type: ["string", "null"] },
     sleep_after: { type: ["integer", "null"], description: "How many minutes its Cloudflare server stays on once nobody uses it, if its owner chose" },
   },
   required: ["name", "icon"],
@@ -413,8 +414,8 @@ export const set_domains = mutation({
 
 /** The network's name, icon and logo, and its own apps, as the edge keeps them, with `given` set first. */
 async function networkSays(env: Env<"EDGE">, given: JsonObject) {
-  const { name, icon, logo, mark, android_package, apple_app, sleep_after } = await ask<Record<string, JsonValue>>(env, { ...given, ask: "network" });
-  return { name: name ?? null, icon: icon ?? null, logo, mark, android_package, apple_app, sleep_after: sleep_after ?? null };
+  const { name, icon, logo, mark, android_package, apple_app, mac_app, sleep_after } = await ask<Record<string, JsonValue>>(env, { ...given, ask: "network" });
+  return { name: name ?? null, icon: icon ?? null, logo, mark, android_package, apple_app, mac_app, sleep_after: sleep_after ?? null };
 }
 
 // Whoever invites names the network, and any member sees what it's called.
@@ -449,6 +450,10 @@ export const set_network = mutation({
       apple_app: {
         type: ["string", "null"],
         description: "Its own iPhone app's ID, its team and bundle identifier, like X96JC3HCV7.au.org.powertochange.ptc.pilot (`tooling/testflight`): null for none",
+      },
+      mac_app: {
+        type: ["string", "null"],
+        description: "Its own Mac app's ID, its team and bundle identifier, like X96JC3HCV7.app.ptc.mac (the release's DMG): null for none",
       },
       sleep_after: {
         type: ["integer", "null"],

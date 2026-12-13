@@ -80,8 +80,8 @@ async function cached(request: Request, ctx: ExecutionContext, make: () => Promi
 
 const ASSOCIATIONS: Record<string, () => Promise<unknown>> = {
   "/.well-known/apple-app-site-association": async () => {
-    const { apple_app } = await signIn((s) => s.network());
-    const apps = [...new Set([...env.APPLE_APPS, ...(apple_app ? [apple_app] : [])])];
+    const { apple_app, mac_app } = await signIn((s) => s.network());
+    const apps = [...new Set([...env.APPLE_APPS, ...(apple_app ? [apple_app] : []), ...(mac_app ? [mac_app] : [])])];
     return {
       webcredentials: { apps },
       applinks: { details: [{ appIDs: apps, components: [...BROWSER.map((path) => ({ "/": path, exclude: true })), { "/": "/*" }] }] },

@@ -31,7 +31,7 @@ that one question for it, and a new device when they also say the code it shows 
   on a tile of its own, is its web app's tab, Home Screen icon and manifest, and its own apps' icon; its logo, its mark
   alone, is what its sign-in page draws, one for a light page and one for a dark, either alone shown on both (`--name
   "PTC" --icon-from icon.b64 --logo-from logo/`, square PNGs as base64, `logo/` holding `light` and `dark`). A
-  network's own app is finished with the same. Its `apple_app` and `android_package`, which `tooling/installers` sets as it publishes
+  network's own app is finished with the same. Its `apple_app`, `mac_app` and `android_package`, which the release sets as it publishes
   the network's installers, are trusted with its passkeys and links (`/.well-known/apple-app-site-association`,
   `/.well-known/assetlinks.json`). Its `sleep_after` is how many minutes its Cloudflare server, which runs while none of
   its other servers is on, stays on once nobody uses it (5 where it's null): longer costs more, shorter has whoever
