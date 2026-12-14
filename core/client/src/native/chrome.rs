@@ -6,7 +6,9 @@
 //! browser outlives the program that started it, as it restarts for an update: Chrome runs detached, with its pid and
 //! last use in the folder's `chrome.json`, and the next start connects to it again (`adopt`). It runs as the person on
 //! their computer, so there's no wall: the computer is theirs. Its cookies travel as DevTools gives them
-//! (`cookies.json`), as Chrome's own file is encrypted with a key of this computer's.
+//! (`cookies.json`), as Chrome's own file is encrypted with a key of this computer's, and a profile continues where its
+//! person left off so a cookie with no expiry survives a quit too. A window of its person's own saves what it downloads
+//! where their own Chrome does; an agent's browser saves it in its folder.
 use super::{PlatformAnswer, PlatformCall};
 use futures::{SinkExt, StreamExt};
 use serde_json::{Value, json};
@@ -287,10 +289,13 @@ impl Chrome {
             .ok_or_else(|| refused("Google Chrome isn't installed on this computer: google.com/chrome has it."))?;
         let io = |e: std::io::Error| refused(format!("Couldn't prepare the browser's folder: {e}"));
         let profile = folder.join("profile");
-        let fresh = !profile.exists();
-        std::fs::create_dir_all(&profile).map_err(io)?;
+        let own = matches!(window, Window::Person { .. });
         std::fs::create_dir_all(folder.join("Downloads")).map_err(io)?;
-        if let (true, Some(bytes)) = (fresh, user_data) {
+        // A browser handed a profile starts from it: what a folder here holds is a copy a browser before it left, and
+        // not what was saved since.
+        if let Some(bytes) = user_data {
+            let _ = std::fs::remove_dir_all(&profile);
+            std::fs::create_dir_all(&profile).map_err(io)?;
             let tarball = folder.join("handed.tar.gz");
             std::fs::write(&tarball, bytes).map_err(io)?;
             let mut tar = Command::new("tar");
@@ -305,11 +310,15 @@ impl Chrome {
                 )));
             }
         }
-        downloads_to(&profile, &folder.join("Downloads")).map_err(io)?;
+        std::fs::create_dir_all(&profile).map_err(io)?;
+        // A window of its person's own downloads where their Chrome does.
+        downloads_to(&profile, (!own).then(|| folder.join("Downloads"))).map_err(io)?;
         link_native_messaging_hosts(&profile);
+        // A sign-in such as Apple's leaves a cookie with no expiry, which Chrome keeps in the profile only when it
+        // continues where its person left off: without that, there's nothing left of it to save.
+        continue_where_you_left_off(&profile);
         let _ = std::fs::remove_file(profile.join("DevToolsActivePort"));
         let log = folder.join("chrome.log");
-        let own = matches!(window, Window::Person { .. });
         let mut command = Command::new(&chrome);
         command.arg(format!("--user-data-dir={}", profile.display()));
         command.args(["--no-first-run", "--no-default-browser-check", "--window-size=1280,800"]);
@@ -947,14 +956,46 @@ fn ended_at_once(status: &std::process::ExitStatus, log: &Path) -> String {
     format!("Chrome ended at once ({status}): {}", last[last.len().saturating_sub(3)..].join("\n"))
 }
 
-/// Has Chrome save what it downloads in the browser's own folder, where `downloads` and `download` find it.
-fn downloads_to(profile: &Path, downloads: &Path) -> std::io::Result<()> {
+/// Has Chrome save what it downloads in the browser's own folder, where `downloads` and `download` find it, or, with no
+/// folder, where Chrome saves them anyway: a window of its person's own is their Chrome, whose downloads are theirs.
+fn downloads_to(profile: &Path, downloads: Option<PathBuf>) -> std::io::Result<()> {
     let file = profile.join("Default/Preferences");
     std::fs::create_dir_all(profile.join("Default"))?;
     let mut preferences: Value =
         std::fs::read(&file).ok().and_then(|was| serde_json::from_slice(&was).ok()).unwrap_or_else(|| json!({}));
-    preferences["download"] = json!({ "default_directory": downloads, "prompt_for_download": false });
+    if !preferences.is_object() {
+        preferences = json!({});
+    }
+    match downloads {
+        Some(downloads) => preferences["download"] = json!({ "default_directory": downloads, "prompt_for_download": false }),
+        None => {
+            if let Some(download) = preferences["download"].as_object_mut() {
+                download.remove("default_directory");
+                download.remove("prompt_for_download");
+            }
+        }
+    }
     std::fs::write(&file, preferences.to_string())
+}
+
+/// Chrome's own "continue where you left off", without which a cookie with no expiry (a sign-in such as Apple's) is
+/// only in its memory while it runs, and there's nothing of it in the folder a save packs.
+fn continue_where_you_left_off(profile: &Path) {
+    let file = profile.join("Default/Preferences");
+    let _ = std::fs::create_dir_all(profile.join("Default"));
+    let mut preferences: Value =
+        std::fs::read(&file).ok().and_then(|was| serde_json::from_slice(&was).ok()).unwrap_or_else(|| json!({}));
+    if !preferences.is_object() {
+        preferences = json!({});
+    }
+    if !preferences["session"].is_object() {
+        preferences["session"] = json!({});
+    }
+    if preferences["session"]["restore_on_startup"] == 1 {
+        return;
+    }
+    preferences["session"]["restore_on_startup"] = json!(1);
+    let _ = std::fs::write(&file, preferences.to_string());
 }
 
 /// Symlinks user-level native messaging host manifests from Chrome's default user data

@@ -788,7 +788,9 @@ async function startProfile(env: Dependencies, ctx: CallContext, o: Opening) {
       o.session, where.id, where.name, o.description, o.headed ? 1 : 0, Date.now(), o.session,
     );
     const known = (await ask<readonly { session: string; running: boolean; own?: boolean }[]>(env, there, "folders")).find((f) => f.session === o.session);
-    const from = known ? undefined : await startFrom(env, ctx, o.session);
+    // A person's window is the profile's, so it starts from the profile's save and the sign-ins kept since: a folder a
+    // window before it left is a copy from back then, without an extension or a setting saved after it.
+    const from = known && o.until === null ? undefined : await startFrom(env, ctx, o.session);
     ctx.progress(`Starting Chrome on ${where.name}`);
     const { own } = await ask<{ own?: boolean }>(env, there, "launch", {
       session: o.session,
