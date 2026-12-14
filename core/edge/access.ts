@@ -7,9 +7,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { durable } from "./durable.ts";
 
-/** Where edges on the build before this one read the stamp, which a bump writes too until they're gone. */
-const STAMP_KEY = "network/access-stamp";
-
 type Scope = { stamp?: string | null; head?: Promise<string | null> };
 const scope = new AsyncLocalStorage<Scope>();
 
@@ -106,7 +103,6 @@ export async function bumpAccessStamp(env: Env): Promise<string> {
   const active = scope.getStore();
   try {
     const next = await durable(env.PERMISSIONS, "network", (permissions) => permissions.bump());
-    await env.R2.put(STAMP_KEY, next);
     clearAll();
     isolateStamp = next;
     if (active) active.stamp = next;
