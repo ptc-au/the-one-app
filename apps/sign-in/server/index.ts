@@ -449,7 +449,7 @@ export const set_network = mutation({
       android_package: { type: ["string", "null"], description: "Its own Android app's package name, like app.ptc.android (`tooling/android-apk`): null for none" },
       apple_app: {
         type: ["string", "null"],
-        description: "Its own iPhone app's ID, its team and bundle identifier, like X96JC3HCV7.au.org.powertochange.ptc.pilot (`tooling/testflight`): null for none",
+        description: "Its own iPhone app's ID, its team and bundle identifier, like X96JC3HCV7.au.org.powertochange.ptc.pilot (`testflight` in `tooling/release-lib.ts`): null for none",
       },
       mac_app: {
         type: ["string", "null"],

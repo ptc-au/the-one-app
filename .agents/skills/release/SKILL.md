@@ -44,7 +44,7 @@ Run `tooling/release` in the foreground or wait with your harness's background w
 | An app in a network's own repo | `one deploy --name <name> --files-from apps/<name>` from that repo; rebase instead of `--force` if a newer commit is live |
 | An app's native binary (`server/bin/`) | `tooling/programs`, then `tooling/publish-programs` once on `main` |
 | An app's container image (`server/<folder>/Dockerfile` or inputs) | `tooling/publish-images` once on `main`, then deploy the app |
-| The edge, UI library, or web client (`core/edge/`, `core/ui/`, `clients/web/`, `clients/app/page/`, `apps/*/edge/`) | `tooling/release edge` |
+| The edge, UI library, or web client (`core/edge/`, `core/ui/`, `clients/web/`, `apps/*/edge/`) | `tooling/release edge` |
 | The desktop app, CLI, or device runtime (`core/client/`, `core/runtime/`, `core/encryption/`, `clients/`) | `tooling/release client` |
 | iOS app | `tooling/release client` (or `tooling/release ios`) |
 | Docs, `tooling/`, `.agents/` | Nothing |

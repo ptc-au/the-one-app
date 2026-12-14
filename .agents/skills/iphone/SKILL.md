@@ -22,7 +22,7 @@ builds, signs, and uploads both networks' apps to TestFlight; this is what it an
 
 ## What exists
 
-- No Apple account is signed in to Xcode, so its automatic signing fails (`errSecInternalComponent`), and an export with `signingStyle` `automatic` even with the API key signs only with Apple's cloud-managed certificates, which App Store Connect refuses this key (403). An export with `signingStyle` `manual`, the certificate and each target's profile by name, works (`tooling/testflight`).
+- No Apple account is signed in to Xcode, so its automatic signing fails (`errSecInternalComponent`), and an export with `signingStyle` `automatic` even with the API key signs only with Apple's cloud-managed certificates, which App Store Connect refuses this key (403). An export with `signingStyle` `manual`, the certificate and each target's profile by name, works (`testflight` in `tooling/release-lib.ts`).
 - The team is X96JC3HCV7, the owner's own (Individual), which signs the One App (`app.theone.client`) and The PTC
   App. Its Apple Development identity, for a development build on the owner's phone, is in a keychain of its own on
   the Mac, `ptc-build`, not the login keychain, whose password is `MAC_BUILD_KEYCHAIN_PASSWORD` in `.env.schema`
@@ -31,7 +31,7 @@ builds, signs, and uploads both networks' apps to TestFlight; this is what it an
   with, are each base64-encoded `.p12` secrets in `.env.schema` (`APPLE_DISTRIBUTION_P12_B64`,
   `DEVELOPER_ID_P12`, with their passwords beside them), the Developer ID one in the repo's GitHub secrets too
   (`DEVELOPER_ID_P12`, `DEVELOPER_ID_P12_PASSWORD`), and on no Mac. The public repo's runs sign nothing for the App
-  Store: `tooling/testflight` signs on Linux.
+  Store: `tooling/release-lib.ts testflight` signs on Linux.
 - The team's App Store Connect API key (Admin, `R49QVKSHMK`; its item is in 1Password ptc-nosudo) makes App IDs
   (`/v1/bundleIds`, `/v1/bundleIdCapabilities`) and profiles (`POST /v1/profiles` with the App ID and the team's
   certificate: `IOS_APP_DEVELOPMENT`, its `DEVELOPMENT` certificate and the phone from `/v1/devices`, or
@@ -48,7 +48,7 @@ builds, signs, and uploads both networks' apps to TestFlight; this is what it an
   device's key is in the keychain, in the group `<team>.<identifier>` that the app and both extensions are signed with
   (`core/client/src/key.rs`). A profile made before a group is ticked has none, and is made again once it is. Its
   widget extension has an App ID of its own, `<identifier>.widgets`, which needs the same group and an App Store
-  profile made after, or `tooling/testflight` leaves the widgets out.
+  profile made after, or `tooling/release-lib.ts testflight` leaves the widgets out.
 - A development profile's `aps-environment` is `development` and an App Store one's `production`. The network's edge
   sends to one of APNs's two, the sandbox with `APNS_SANDBOX=1` (`core/edge/notifications/README.md`), so a phone is
   woken only where its build matches it.
@@ -56,7 +56,7 @@ builds, signs, and uploads both networks' apps to TestFlight; this is what it an
 
 ## Building and signing
 
-1. Build with `xcodebuild -project clients/app/gen/apple/app.xcodeproj -scheme app_iOS -configuration release -sdk iphoneos -archivePath clients/app/gen/apple/build/app_iOS.xcarchive CODE_SIGNING_ALLOWED=NO archive`, and the app is `clients/app/gen/apple/build/app_iOS.xcarchive/Products/Applications/<name>.app`. Or build for the simulator with `-configuration Debug -sdk iphonesimulator CODE_SIGNING_ALLOWED=NO build`, which needs no signing. Finish it for the network as `tooling/testflight` does: its identifier and link schemes in each target's `Info.plist` (`AppGroup` too), and its address in the app's `network` file.
+1. Build with `xcodebuild -project clients/app/gen/apple/app.xcodeproj -scheme app_iOS -configuration release -sdk iphoneos -archivePath clients/app/gen/apple/build/app_iOS.xcarchive CODE_SIGNING_ALLOWED=NO archive`, and the app is `clients/app/gen/apple/build/app_iOS.xcarchive/Products/Applications/<name>.app`. Or build for the simulator with `-configuration Debug -sdk iphonesimulator CODE_SIGNING_ALLOWED=NO build`, which needs no signing. Finish it for the network as `tooling/release-lib.ts testflight` does: its identifier and link schemes in each target's `Info.plist` (`AppGroup` too), and its address in the app's `network` file.
 2. Put each target's profile in it as `embedded.mobileprovision`, and sign it with that profile's own entitlements
    with `keychain-access-groups` set to `<team>.<identifier>` (a profile's own is a wildcard, which a signature can't
    hold), which keeps its `com.apple.security.application-groups`, `group.app.theone.client`: `security cms -D -i <profile> > p.plist`,
