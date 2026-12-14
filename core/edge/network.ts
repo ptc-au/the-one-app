@@ -11,6 +11,7 @@ import { cachedDeployedApps, originOf } from "./platform.ts";
 import { presence } from "./relay/common.ts";
 import { systemGrantFor } from "./system.ts";
 import { verifiedKey, unsigned, isKey, signedBy, hex, NETWORK } from "./ask.ts";
+import { timed } from "./trace.ts";
 
 const TRACE = /^00-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}$/;
 
@@ -278,7 +279,8 @@ export async function cachedDevice(env: Env, origin: string, device: string): Pr
     const hit = deviceCache.get(key, now);
     if (hit !== undefined) return hit;
   }
-  const found = await env.WHO.device(origin, device);
+  const who = env.WHO;
+  const found = await timed("WHO device", () => who.device!(origin, device));
   if (found && stamp !== null && currentAccessStamp() === stamp) {
     deviceCache.set(key, found, now + DEVICE_TTL);
   }

@@ -4,7 +4,8 @@ import tools from "./tools.json";
 import { invalidateAccessScope } from "../access.ts";
 import { durable } from "../durable.ts";
 import { keepDeviceXWing } from "../network.ts";
-import { signedBy, step } from "../ask.ts";
+import { signedBy } from "../ask.ts";
+import { step, timed } from "../trace.ts";
 import { build as readBuild } from "../deploy/code.ts";
 import type { Built } from "../deploy/deploy.ts";
 import type { Answer } from "../actor/actor.ts";
@@ -165,7 +166,7 @@ export async function front(env: Env, input: Input): Promise<string | null> {
   if (!METHODS.includes(call.method)) return null;
   if (!("id" in call)) return null;
   if (call.method === "ping") return JSON.stringify(mcp.reply(call.id, {}));
-  const who = await principal(input);
+  const who = await timed("principal", () => principal(input));
   if (!who) return JSON.stringify(mcp.nobody(call.id, NOBODY));
   if ("refused" in who) return JSON.stringify(mcp.error(call.id, -32001, who.refused));
   if (who.caller?.kind === "person" && who.caller.device && who.caller.xWing && who.actor.startsWith("users/")) {
@@ -175,7 +176,7 @@ export async function front(env: Env, input: Input): Promise<string | null> {
     if (input.ctx) input.ctx.waitUntil(record);
     else await record;
   }
-  const why = await acts(env, who);
+  const why = await timed("acts", () => acts(env, who));
   if (why) return JSON.stringify(mcp.error(call.id, -32001, why));
   const link = isLink(who.actor);
   if (link && !BY_LINK.includes(call.method)) return JSON.stringify(mcp.error(call.id, -32001, `A sharing link's holder doesn't ask for ${call.method}`));
@@ -333,7 +334,7 @@ async function called(env: Env, input: Input, who: Principal, link: boolean): Pr
       return JSON.stringify(mcp.reply(call.id, mcp.failure(JSON.stringify({ name: "RefusedError", message: `${name} isn't a tool that a sharing link's holder calls` }))));
     }
   }
-  const tool = await found(env, who, name);
+  const tool = await timed("found", () => found(env, who, name));
   if ("missing" in tool) return JSON.stringify(mcp.reply(call.id, mcp.failed(`There's no tool ${name}.`, 2)));
   if (link && "app" in tool && !tool.def) {
     return JSON.stringify(mcp.reply(call.id, mcp.failure(JSON.stringify({ name: "RefusedError", message: `${name} isn't a tool that a sharing link's holder calls` }))));
@@ -505,6 +506,7 @@ async function run(env: Env, input: Input, who: Principal, link: boolean, app: B
       args,
       subject: who.subject,
       caller: who.caller,
+      traceparent: input.traceparent,
     };
     answer = await durable(env.ACTORS, `${app.id}/${actor}`, (a) => a.run(call) as unknown as Promise<Answer>, { repeat: false }).catch((error: Error): Answer => ({
       error: JSON.stringify({ name: "Error", message: `${app.id}'s Actor on Workers failed: ${error.message}` }),

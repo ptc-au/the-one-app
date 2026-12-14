@@ -11,6 +11,7 @@ import { verifiedKey, unsigned, hex } from "../ask.ts";
 import { durable } from "../durable.ts";
 import { randomBytes } from "@noble/hashes/utils.js";
 import { cachedDevice, keepDevice, networkApp, readBlob } from "../network.ts";
+import { spansUnder, timed } from "../trace.ts";
 import { SPEAKS } from "../relay/common.ts";
 import { front, METHODS as FRONTED, NOBODY } from "./front.ts";
 import { blobsPlatformOp, cachedDeployedApp, ownerOfApp } from "../platform.ts";
@@ -188,7 +189,8 @@ async function skill(request: Request, env: Env, url: URL) {
 /** Who signed in, as the app that signs people in says from what `request` carries, its body left here. */
 async function signedIn(request: Request, env: Env) {
   if (!env.WHO) return { refused: refuse(401, NO_SIGN_IN, Code.UNAUTHENTICATED, "NO_SIGN_IN") };
-  return env.WHO.who(new Request(request.url, { method: request.method, headers: request.headers }));
+  const who = env.WHO;
+  return timed("WHO who", () => who.who(new Request(request.url, { method: request.method, headers: request.headers })));
 }
 
 async function mcp(request: Request, env: Env, ctx: ExecutionContext) {
@@ -196,7 +198,7 @@ async function mcp(request: Request, env: Env, ctx: ExecutionContext) {
   // server, and asks for a code to be let in by.
   if (request.headers.has("one-key")) {
     const body = await request.text();
-    const device = await verifiedKey(request, body);
+    const device = await timed("signature", () => verifiedKey(request, body));
     if (!device) return unsigned(request);
     // The page an assistant shows, for a device whose own assistant, `one mcp`, asks for it.
     const origin = new URL(request.url).origin;
@@ -825,6 +827,7 @@ function traced(parent: unknown) {
   const under = typeof parent === "string" ? /^00-([0-9a-f]{32})-[0-9a-f]{16}-[0-9a-f]{2}$/.exec(parent) : null;
   const traceparent = `00-${under?.[1] ?? random(16)}-${random(8)}-01`;
   console.log(JSON.stringify({ telemetry: { traceparent, parent: under?.[0] } }));
+  spansUnder(traceparent);
   return traceparent;
 }
 

@@ -9,6 +9,7 @@
 import { DurableObject, RpcTarget } from "cloudflare:workers";
 import { currentAccessStamp, withAccessScope } from "../access.ts";
 import { durable } from "../durable.ts";
+import { currentTrace, step, timed, withSpans } from "../trace.ts";
 import { dumpMove } from "./move.js";
 import { moved, restore, keep, Snapshots, type Folder } from "../snapshots.ts";
 import { build, listing, modules as moduled, nameOf, ownerOf } from "../deploy/code.ts";
@@ -59,6 +60,8 @@ export type ActorCall = {
   subject: string | null;
   caller: Caller;
   device?: string;
+  /** The span of the request it's for, which the Actor's spans go under. */
+  traceparent?: string;
 };
 
 /** Tool execution answer or JSON-serialized error payload. */
@@ -213,10 +216,14 @@ export class AppActor extends DurableObject<Env> {
     const subject = call.name === "network" ? "network" : (call.subject ?? call.name.replace(/^events\//, ""));
     console.log(JSON.stringify({ telemetry: { attributes: { "one.app": call.app, ...(subject && { "one.for": subject }), "one.actor": call.name } } }));
     if (call.name.startsWith("events/")) return this.#events(call);
+    return withSpans(() => this.#run(call), call.traceparent);
+  }
+
+  #run(call: ActorCall): Promise<Answer> {
     return withAccessScope(async () => {
       await this.#remember(call);
       await this.#timers.snapshots.ensure();
-      const { descriptor, grant } = await this.#resolveApp(call.app, call);
+      const { descriptor, grant } = await timed("resolve app", () => this.#resolveApp(call.app, call));
       const whose: Whose = {
         app: call.app,
         subject: call.subject,
@@ -234,11 +241,11 @@ export class AppActor extends DurableObject<Env> {
           this.#env(facet, grant),
           this.#networkAddress(),
         ]);
-        return facet.call(
+        return timed("facet call", () => facet!.call(
           { name: call.export, args: call.args, subject: call.subject, actorName: call.name, caller: call.caller, env, address },
           bindingsFor(this.ctx.exports, whose),
           new Alarm(this.#timers),
-        );
+        ));
       };
       this.#cancelIdle();
       this.#inFlight++;
@@ -581,7 +588,14 @@ export class AppActor extends DurableObject<Env> {
 
   #facet(app: string, code: string, owner?: string): Facet {
     const id = `${app}@${code}@${this.env.VERSION}`;
-    const worker = this.env.LOADER.get(id, async () => dynamic(await builtModules(this.env, app, owner, code)));
+    // The loader runs this outside the request's async context, so its span is written under the request's trace here.
+    const trace = currentTrace();
+    const worker = this.env.LOADER.get(id, async () => {
+      const start = Date.now();
+      const modules = await builtModules(this.env, app, owner, code);
+      step(trace, "loader miss", start, { "one.app": app });
+      return dynamic(modules);
+    });
     if (this.#running !== id) {
       if (this.#running !== undefined) this.#resetFacet(`${app} is now ${code}`);
       this.#running = id;

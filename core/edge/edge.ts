@@ -11,6 +11,7 @@ import { tallied, type Tally } from "./relay/outage.ts";
 import { durable, transient } from "./durable.ts";
 import { failing } from "./ask.ts";
 import { withAccessScope } from "./access.ts";
+import { withSpans } from "./trace.ts";
 
 export { Network, Own } from "./network.ts";
 export { Presence } from "./relay/presence.ts";
@@ -108,7 +109,7 @@ export default {
       if (report) ctx.waitUntil(durable(env.PRESENCE, "network", (presence) => presence.failed()).catch(() => {}));
     };
     try {
-      const answer = await withAccessScope(() => handle(request, env, ctx));
+      const answer = await withAccessScope(() => withSpans(() => handle(request, env, ctx)));
       failed(answer.status >= 500);
       return answer;
     } catch (error) {

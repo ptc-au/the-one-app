@@ -4,6 +4,7 @@
 // Incoming requests read `HEAD network/access-stamp` at most once per request via AsyncLocalStorage;
 // if the ETag changed, every isolate-local auth and permission cache is cleared before answering.
 import { AsyncLocalStorage } from "node:async_hooks";
+import { timed } from "./trace.ts";
 
 const STAMP_KEY = "network/access-stamp";
 const encoder = new TextEncoder();
@@ -59,7 +60,7 @@ export async function syncAccessStamp(env: Env): Promise<string | null> {
 async function headStamp(env: Env, active: Scope | undefined): Promise<string | null> {
   let current: string;
   try {
-    current = (await env.R2.head(STAMP_KEY))?.etag ?? "";
+    current = (await timed("access stamp", () => env.R2.head(STAMP_KEY)))?.etag ?? "";
   } catch (error) {
     console.log(JSON.stringify({ access: "stamp head failed; bypassing isolate cache", error: String(error) }));
     isolateStamp = undefined;

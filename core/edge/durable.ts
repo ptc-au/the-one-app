@@ -1,4 +1,6 @@
 // How the edge's Workers call a Durable Object: every call goes through `durable`.
+import { env } from "cloudflare:workers";
+import { timed } from "./trace.ts";
 
 /**
  * How long a call to a Durable Object is tried again, in milliseconds. A deploy resets the objects on the code before
@@ -35,9 +37,20 @@ export async function durable<T extends Rpc.DurableObjectBranded | undefined, R>
   { hint, repeat = true }: Options = {},
 ): Promise<R> {
   const until = Date.now() + SWITCH;
+  let method = "call";
+  // Records which method is called, for the span's name.
+  const named = (stub: DurableObjectStub<T>) =>
+    new Proxy(stub, {
+      get(target, key) {
+        const value = (target as Record<string | symbol, unknown>)[key];
+        if (typeof value !== "function" || typeof key !== "string") return value;
+        method = key;
+        return (...args: unknown[]) => (target as unknown as Record<string, (...args: unknown[]) => unknown>)[key]!(...args);
+      },
+    });
   for (let wait = 250; ; wait = Math.min(wait * 2, 1_000)) {
     try {
-      return await call(namespace.getByName(name, hint ? { locationHint: hint } : undefined));
+      return await timed(() => `${bindingOf(namespace)} ${method}`, () => call(named(namespace.getByName(name, hint ? { locationHint: hint } : undefined))), { "one.object": name });
     } catch (error) {
       const { overloaded } = error as { overloaded?: boolean };
       if (!repeat || !transient(error) || overloaded || Date.now() + wait > until) throw error;
@@ -45,4 +58,16 @@ export async function durable<T extends Rpc.DurableObjectBranded | undefined, R>
       await scheduler.wait(wait);
     }
   }
+}
+
+const bindings = new WeakMap<object, string>();
+
+/** The binding `namespace` is in the Worker's env, as `ACTORS`. */
+function bindingOf(namespace: object): string {
+  let binding = bindings.get(namespace);
+  if (binding === undefined) {
+    binding = Object.entries(env).find(([, value]) => value === namespace)?.[0] ?? "durable";
+    bindings.set(namespace, binding);
+  }
+  return binding;
 }
