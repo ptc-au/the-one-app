@@ -183,7 +183,6 @@ export function typecheckApp(appDir: string): string[] {
   const ui = resolve(here, "../../ui");
   const tsgo = join(here, "node_modules", ".bin", "tsc");
   if (!existsSync(tsgo)) return [`no tsgo at ${tsgo}: run \`bun install\` in core/runtime/check`];
-  if (!existsSync(join(ui, "node_modules", "solid-js"))) return [`no solid-js in ${ui}: run \`bun install\` in core/ui`];
   const root = resolve(appDir);
   const base = JSON.parse(readFileSync(join(here, "tsconfig.app.json"), "utf8"));
   const work = mkdtempSync(join(tmpdir(), "one-check-"));
@@ -197,15 +196,15 @@ export function typecheckApp(appDir: string): string[] {
           one: [resolve(here, "../types/one.d.ts")],
           ui: [join(ui, "src/types/ui.d.ts")],
           "ui/jsx-runtime": [join(ui, "src/types/jsx-runtime.d.ts")],
-          "solid-js": [join(ui, "node_modules/solid-js")],
+          "solid-js": [join(here, "node_modules/solid-js")],
           "@solidjs/web": [join(ui, "src/types/web.d.ts")],
         },
       },
-      files: [join(ui, "src/types/solid.d.ts"), resolve(here, "../types/wasm.d.ts"), resolve(here, "../types/inline.d.ts"), ...files(join(root, "server")), ...files(join(root, "client"))],
+      files: [join(ui, "src/types/globals.d.ts"), join(ui, "src/types/solid.d.ts"), resolve(here, "../types/wasm.d.ts"), resolve(here, "../types/inline.d.ts"), ...files(join(root, "server")), ...files(join(root, "client"))],
     }),
   );
   try {
-    const run = Bun.spawnSync([tsgo, "-p", tsconfig, "--pretty", "false"]);
+    const run = Bun.spawnSync([tsgo, "-p", tsconfig, "--pretty", "false"], { cwd: root });
     return `${run.stdout}${run.stderr}`.split("\n").filter((line) => line.trim());
   } finally {
     rmSync(work, { recursive: true, force: true });

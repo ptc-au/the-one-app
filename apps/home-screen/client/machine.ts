@@ -50,6 +50,7 @@ export function pack<T>(items: T[], spans: (item: T) => [number, number] = () =>
     for (let row = 0; row + height <= ROWS; row++)
       for (let column = 0; column + width <= COLUMNS; column += width > 1 ? 2 : 1)
         if (Array.from({ length: height }, (_, r) => Array.from({ length: width }, (_, c) => taken[row + r]?.[column + c])).flat().every((cell) => !cell)) return { row, column }
+    return undefined
   }
   for (const item of items) {
     const [width, height] = spans(item)

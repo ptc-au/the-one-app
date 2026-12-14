@@ -38,7 +38,7 @@
 /// `Row`'s `heading`). A press is `onPress={() => ...}`, a `Pressable`'s, a `Button`'s and a `Row`'s, as React Native names it; what's
 /// typed `onChangeText={setText}`, Return in it `onSubmitEditing={save}`, a key `onKeyDown={(event) => event.key ===
 /// "Escape" && close()}`, and a choice, a switch's, a select's, a radio group's or tabs', `onValueChange={setChosen}`, told
-/// the value chosen. `bun run lint:app apps/<app>/client`, from the repo's
+/// the value chosen. `bun core/runtime/check/check.ts apps/<app>`, from the repo's
 /// root, type checks a page against the UI library alone. What a page may use is `core/ui/src/types/ui.d.ts`: one that needs what isn't
 /// there adds it there, with only what every host can draw (`drawing-primitives/renderer.ts`), and core/ui's `bun run typecheck` then says
 /// whether the UI library's components take it.

@@ -3,7 +3,7 @@
     "target": "ES2024",
     "module": "ESNext",
     "moduleResolution": "Bundler",
-    "lib": ["ES2024", "WebWorker"],
+    "lib": ["ES2024", "ESNext.TypedArrays", "WebWorker"],
     "types": [],
     "jsx": "preserve",
     "jsxImportSource": "ui",

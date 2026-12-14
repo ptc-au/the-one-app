@@ -424,7 +424,7 @@ export class Run {
         }
         // What each holds is kept from `blobs`, as the list has them, then the backup, the last for each.
         await fill(list.pages);
-        await this.hold(Number(name), []);
+        await this.hold(Number(name));
         this.set("held", Number(name));
         this.sql.exec(
           "insert or ignore into backups (name, at, took, blobs, bytes, sent, sent_bytes, stored, digest) values (?, ?, 0, ?, ?, 0, 0, ?, ?)",

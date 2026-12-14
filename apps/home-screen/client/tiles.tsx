@@ -25,7 +25,8 @@ export function Card(props: { item: WidgetItem; owner: Owner; still?: boolean })
     try {
       await call(`${props.item.widget.split("/")[0]}_${name}`, inputs, { subject: forWhom() })
     } catch (error) {
-      return setProblem(`${(error as Error).message ?? error} Tap to try again.`)
+      setProblem(`${(error as Error).message ?? error} Tap to try again.`)
+      return
     }
     again()
   }

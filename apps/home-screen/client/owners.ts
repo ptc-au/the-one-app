@@ -196,7 +196,10 @@ export const opens = (listed: Listed): Entrypoint | undefined => (listed.entrypo
 /// (`one:settings#app&name=<app>&for=<whose>`), or one from the App Store, its page there, growing out of its icon as
 /// any app does.
 export const press = (listed: Listed, behind?: boolean, from?: From) => {
-  if (opens(listed)) return launch(opens(listed)!, behind, from)
+  if (opens(listed)) {
+    launch(opens(listed)!, behind, from)
+    return
+  }
   if (behind) return
   // One from the App Store has no screens until it's trusted: its App Store page says so.
   if (listed.store) open(`app-store#/${encodeURIComponent(listed.app)}`, { from })

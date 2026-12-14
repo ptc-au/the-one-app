@@ -36,9 +36,9 @@ interface AppRow {
 interface SystemAppRow {
   readonly name: string;
   readonly app: string;
-  readonly system: boolean;
+  system: boolean;
   readonly default: boolean;
-  readonly env: readonly string[];
+  env: readonly string[];
   readonly declared_env: readonly { readonly name: string; readonly description: string }[];
 }
 
@@ -106,8 +106,8 @@ const updateSystem = action(async function* (appName: string, on: boolean, envKe
   setSystemApps((all) => {
     const entry = all.apps.find((one) => one.name === appName);
     if (entry) {
-      (entry as { system: boolean }).system = on;
-      (entry as { env: string[] }).env = nextEnv;
+      entry.system = on;
+      entry.env = nextEnv;
     }
   });
   try {

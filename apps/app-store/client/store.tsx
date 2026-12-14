@@ -218,7 +218,10 @@ function AddApp(props: { open: boolean; onClose: () => void }) {
   const [busy, setBusy] = createSignal(false);
   const add = async () => {
     const name = nameOf(url());
-    if (!name) return setProblem("Paste the address of a git repo, like https://github.com/owner/repo.");
+    if (!name) {
+      setProblem("Paste the address of a git repo, like https://github.com/owner/repo.");
+      return;
+    }
     setBusy(true);
     setProblem();
     try {

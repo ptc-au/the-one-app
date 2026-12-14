@@ -192,11 +192,20 @@ export function ShortcutControl(props: { onChanged?: (keys: string) => void }) {
       if (!recording()) return
       event.preventDefault()
       const held = [event.shiftKey && "shift", event.ctrlKey && "control", event.altKey && "alt", event.metaKey && "super"].filter((held): held is string => !!held)
-      if (event.key === "Escape" && !held.length) return cancel()
+      if (event.key === "Escape" && !held.length) {
+        cancel()
+        return
+      }
       // A modifier alone shows what's held so far.
-      if (["Shift", "Control", "Alt", "Meta"].includes(event.key) || !event.code) return setPressed(held)
+      if (["Shift", "Control", "Alt", "Meta"].includes(event.key) || !event.code) {
+        setPressed(held)
+        return
+      }
       const function_key = /^F\d+$/.test(event.code)
-      if (!held.length && !function_key) return setHint({ text: `Add a key like ${os() === "mac" ? "⌥ or ⌃" : "Ctrl or Alt"}.`, tone: "warn" })
+      if (!held.length && !function_key) {
+        setHint({ text: `Add a key like ${os() === "mac" ? "⌥ or ⌃" : "Ctrl or Alt"}.`, tone: "warn" })
+        return
+      }
       const chosen = [...held, event.code].join("+")
       setPressed(labels(chosen, os()))
       choose(chosen)

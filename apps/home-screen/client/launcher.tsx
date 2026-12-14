@@ -284,7 +284,10 @@ export function createLauncher(props: { owners: Owner[] }, layout: Screens, pagi
   /// Opens what the launcher's Return opens, growing out of its icon or widget.
   const openTarget = () => {
     const now = untrack(target)
-    if (now?.listed) return press(now.listed, false)
+    if (now?.listed) {
+      press(now.listed, false)
+      return
+    }
     const opened = now?.item && opener(now.item)
     const chosen = untrack(selected)
     if (opened) launch(opened, false, chosen && fromChosen(chosen))

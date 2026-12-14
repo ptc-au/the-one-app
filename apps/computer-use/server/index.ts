@@ -165,13 +165,15 @@ async function desktops(env: Env<"DEVICES">, status: boolean) {
   const failed: Record<string, string> = {};
   const screens = await Promise.all(
     found.map(async (d): Promise<Screen | null> => {
-      if (!status) return { name: d.name, app: "computer-use", description: "", width: 0, height: 0, device: d.id, kind: "desktop", os: d.os };
+      // A device that never said a name goes by its id.
+      const name = d.name ?? d.id;
+      if (!status) return { name, app: "computer-use", description: "", width: 0, height: 0, device: d.id, kind: "desktop", os: d.os };
       try {
         const s = await env.DEVICES.call<{ width: number; height: number; missing: string[]; used: Screen["used"] }>(d.id, "desktopStatus");
         return {
-          name: d.name,
+          name,
           app: "computer-use",
-          description: `${d.name}'s own screen, as its person sees it${s.missing.length === 0 ? "" : `; macOS doesn't allow ${s.missing.join(" or ")} for Computer Use for the One App yet`}`,
+          description: `${name}'s own screen, as its person sees it${s.missing.length === 0 ? "" : `; macOS doesn't allow ${s.missing.join(" or ")} for Computer Use for the One App yet`}`,
           width: s.width,
           height: s.height,
           device: d.id,
@@ -180,7 +182,7 @@ async function desktops(env: Env<"DEVICES">, status: boolean) {
           used: s.used,
         };
       } catch (why) {
-        failed[d.name] = message(why);
+        failed[name] = message(why);
         return null;
       }
     }),

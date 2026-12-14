@@ -86,6 +86,7 @@ export function createPaging(props: { owners: Owner[] }, layout: Screens) {
       const [px, py] = [(x - at.x) / at.scale, (y - at.y) / at.scale]
       if (px >= 0 && py >= 0 && px < laid.width && py < laid.height) return { owner, page, x: px, y: py }
     }
+    return undefined
   }
   /// Moves the pages to `at`, as the machine says: gliding, or at once where they're only laid out again.
   const slide = (at: At, smooth: boolean) => {
