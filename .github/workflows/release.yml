@@ -653,13 +653,35 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ env.BUN_VERSION }}
+      - name: Check what this network has
+        id: delivered
+        env:
+          ADDRESS: ${{ matrix.address }}
+        run: |
+          set -euo pipefail
+          config=$(jq -s '.[0] * (.[1] // {})' _network/app/tauri.conf.json $([[ -f _network/app/tauri.macos.conf.json ]] && echo _network/app/tauri.macos.conf.json))
+          name=$(jq -r '.productName // "The One App"' <<<"$config")
+          identifier=$(jq -r '.identifier // empty' <<<"$config")
+          identifier=${identifier:-$(jq -r .identifier clients/app/app.json)}
+
+          # The network trusts this app with its passkeys (`/.well-known/apple-app-site-association`).
+          bun tooling/release-lib.ts mcp "$ADDRESS" sign-in_set_network "$(jq -nc --arg a "X96JC3HCV7.$identifier" '{mac_app: $a}')" >/dev/null
+
+          build=$(curl -fsSL "https://github.com/ptc-au/the-one-app/releases/latest/download/macos-aarch64.json?$(date +%s%N)" | jq -er .one.build)
+          published=$(bun tooling/release-lib.ts mcp "$ADDRESS" software-update_installers '{}')
+          if jq -e --arg b "$build" 'def c: try (capture("\\+(?<n>[0-9]+)\\.").n | tonumber) catch 0; any(.installers[]; .platform == "mac" and ((.build | c) >= ($b | c)))' <<<"$published" >/dev/null && [[ ${{ inputs.force }} != true ]]; then
+            echo "mac: $name.dmg is $build already"
+            echo "already=true" >> "$GITHUB_OUTPUT"
+          fi
       - name: Install rcodesign and ImageMagick
+        if: steps.delivered.outputs.already != 'true'
         run: |
           curl -fsSL "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F${APPLE_CODESIGN_VERSION}/apple-codesign-${APPLE_CODESIGN_VERSION}-aarch64-apple-darwin.tar.gz" \
             | tar -xz --strip-components=1 -C "$RUNNER_TEMP"
           chmod +x "$RUNNER_TEMP/rcodesign"
           brew install imagemagick
       - name: Build, sign, notarize DMG and publish
+        if: steps.delivered.outputs.already != 'true'
         env:
           ADDRESS: ${{ matrix.address }}
           DEVELOPER_ID_P12: ${{ secrets.DEVELOPER_ID_P12 }}
@@ -678,17 +700,8 @@ jobs:
           identifier=${identifier:-$(jq -r .identifier clients/app/app.json)}
           command=$(jq -r '.mainBinaryName // "one"' <<<"$config")
 
-          # The network trusts this app with its passkeys (`/.well-known/apple-app-site-association`).
-          bun tooling/release-lib.ts mcp "$ADDRESS" sign-in_set_network "$(jq -nc --arg a "X96JC3HCV7.$identifier" '{mac_app: $a}')" >/dev/null
-
           one=$(curl -fsSL "https://github.com/ptc-au/the-one-app/releases/latest/download/macos-aarch64.json?$(date +%s%N)" | jq -e .one)
           build=$(jq -r .build <<<"$one")
-          published=$(bun tooling/release-lib.ts mcp "$ADDRESS" software-update_installers '{}')
-          if jq -e --arg b "$build" 'def c: try (capture("\\+(?<n>[0-9]+)\\.").n | tonumber) catch 0; any(.installers[]; .platform == "mac" and ((.build | c) >= ($b | c)))' <<<"$published" >/dev/null && [[ ${{ inputs.force }} != true ]]; then
-            echo "mac: $name.dmg is $build already"
-            exit 0
-          fi
-
           curl -fsSL -o "$work/one.gz" "$(jq -r .link.url <<<"$one")"
           shasum -a 256 -c <<<"$(jq -r .sha256 <<<"$one")  $work/one.gz"
 
@@ -783,7 +796,23 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ env.BUN_VERSION }}
+      - name: Check what this network has
+        id: delivered
+        env:
+          ADDRESS: ${{ matrix.address }}
+        run: |
+          set -euo pipefail
+          windows=$(jq -s '.[0] * (.[1] // {})' _network/app/tauri.conf.json $([[ -f _network/app/tauri.windows.conf.json ]] && echo _network/app/tauri.windows.conf.json))
+          name=$(jq -r '.productName // "The One App"' <<<"$windows")
+          build=$(curl -fsSL "https://github.com/ptc-au/the-one-app/releases/latest/download/windows-x86_64.json?$(date +%s%N)" | jq -er .one.build)
+          published=$(bun tooling/release-lib.ts mcp "$ADDRESS" software-update_installers '{}')
+          has_win=$(jq --arg b "$build" 'def c: try (capture("\\+(?<n>[0-9]+)\\.").n | tonumber) catch 0; any(.installers[]; .platform == "windows" and ((.build | c) >= ($b | c))) and any(.installers[]; .platform == "windows-program" and ((.build | c) >= ($b | c)))' <<<"$published")
+          if [[ $has_win == true && ${{ inputs.force }} != true ]]; then
+            echo "windows: $name Setup.exe is $build already"
+            echo "already=true" >> "$GITHUB_OUTPUT"
+          fi
       - name: Prepare NSIS and jsign
+        if: steps.delivered.outputs.already != 'true'
         run: |
           if [[ -d "/c/Program Files (x86)/NSIS" ]]; then
             echo 'C:\Program Files (x86)\NSIS' >> "$GITHUB_PATH"
@@ -794,6 +823,7 @@ jobs:
           command -v magick >/dev/null || choco install imagemagick -y --no-progress
           curl -fsSL -o "$RUNNER_TEMP/jsign.jar" "https://github.com/ebourg/jsign/releases/download/${JSIGN_VERSION}/jsign-${JSIGN_VERSION}.jar"
       - name: Package, sign, and publish Windows installer
+        if: steps.delivered.outputs.already != 'true'
         env:
           ADDRESS: ${{ matrix.address }}
           JSIGN_JAR: ${{ runner.temp }}/jsign.jar
@@ -816,12 +846,6 @@ jobs:
 
           one=$(curl -fsSL "https://github.com/ptc-au/the-one-app/releases/latest/download/windows-x86_64.json?$(date +%s%N)" | jq -e .one)
           build=$(jq -r .build <<<"$one")
-          published=$(bun tooling/release-lib.ts mcp "$ADDRESS" software-update_installers '{}')
-          has_win=$(jq --arg b "$build" 'def c: try (capture("\\+(?<n>[0-9]+)\\.").n | tonumber) catch 0; any(.installers[]; .platform == "windows" and ((.build | c) >= ($b | c))) and any(.installers[]; .platform == "windows-program" and ((.build | c) >= ($b | c)))' <<<"$published")
-          if [[ $has_win == true && ${{ inputs.force }} != true ]]; then
-            echo "windows: $name Setup.exe is $build already"
-            exit 0
-          fi
 
           curl -fsSL -o "$work/one.gz" "$(jq -r .link.url <<<"$one")"
           sha256sum -c --quiet <<<"$(jq -r .sha256 <<<"$one")  $work/one.gz"
@@ -894,27 +918,17 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ env.BUN_VERSION }}
-      - name: Install makeself, ImageMagick, and apktool
-        run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq makeself imagemagick
-          curl -fsSL -o "$RUNNER_TEMP/apktool.jar" "https://github.com/iBotPeaches/Apktool/releases/download/v${APKTOOL_VERSION}/apktool_${APKTOOL_VERSION}.jar"
-      - name: Package and publish Linux and Android installers
+      - name: Check what this network has
+        id: needed
         env:
           ADDRESS: ${{ matrix.address }}
           ONE_DEVICE_KEY: ${{ secrets.ONE_DEVICE_KEY }}
-          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          APKTOOL_JAR: ${{ runner.temp }}/apktool.jar
           FORCE: ${{ inputs.force }}
         run: |
           set -euo pipefail
-          work=$(mktemp -d)
-          trap 'rm -rf "$work"' EXIT
-
-          config=$(cat _network/app/tauri.conf.json)
-          name=$(jq -r '.productName // "The One App"' <<<"$config")
+          name=$(jq -r '.productName // "The One App"' _network/app/tauri.conf.json)
           default_id=$(jq -r .identifier clients/app/app.json)
-          apple_id=$(jq -r '.identifier // empty' <<<"$config")
+          apple_id=$(jq -r '.identifier // empty' _network/app/tauri.conf.json)
           android_pkg=$(jq -s '.[0] * (.[1] // {}) | .identifier // "app.theone.client"' -r _network/app/tauri.conf.json $([[ -f _network/app/tauri.android.conf.json ]] && echo _network/app/tauri.android.conf.json))
 
           bun tooling/release-lib.ts mcp "$ADDRESS" sign-in_set_network \
@@ -926,15 +940,45 @@ jobs:
               'def c: try (capture("\\+(?<n>[0-9]+)\\.").n | tonumber) catch 0; any(.installers[]; .platform == $p and ((.build | c) >= ($b | c)))' \
               <<<"$published" >/dev/null
           }
+          for target in linux-x86_64 android-aarch64; do
+            platform=${target%%-*}
+            build=$(curl -fsSL "https://github.com/ptc-au/the-one-app/releases/latest/download/$target.json?$(date +%s%N)" | jq -er .one.build)
+            if has_plat "$platform" "$build" && [[ $FORCE != true ]]; then
+              echo "$platform is $build already"
+            else
+              echo "$platform=true" >> "$GITHUB_OUTPUT"
+            fi
+          done
+      - name: Install makeself, ImageMagick, and apktool
+        if: steps.needed.outputs.linux == 'true' || steps.needed.outputs.android == 'true'
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq makeself imagemagick
+          curl -fsSL -o "$RUNNER_TEMP/apktool.jar" "https://github.com/iBotPeaches/Apktool/releases/download/v${APKTOOL_VERSION}/apktool_${APKTOOL_VERSION}.jar"
+      - name: Package and publish Linux and Android installers
+        if: steps.needed.outputs.linux == 'true' || steps.needed.outputs.android == 'true'
+        env:
+          ADDRESS: ${{ matrix.address }}
+          ONE_DEVICE_KEY: ${{ secrets.ONE_DEVICE_KEY }}
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          APKTOOL_JAR: ${{ runner.temp }}/apktool.jar
+          LINUX_NEEDED: ${{ steps.needed.outputs.linux }}
+          ANDROID_NEEDED: ${{ steps.needed.outputs.android }}
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
 
-          linux=$(jq -s '.[0] * (.[1] // {})' _network/app/tauri.conf.json $([[ -f _network/app/tauri.linux.conf.json ]] && echo _network/app/tauri.linux.conf.json))
-          cmd=$(jq -r '.mainBinaryName // "one"' <<<"$linux")
-          one=$(curl -fsSL "https://github.com/ptc-au/the-one-app/releases/latest/download/linux-x86_64.json?$(date +%s%N)" | jq -e .one)
-          build=$(jq -r .build <<<"$one")
-          file="$cmd-linux.run"
-          if has_plat linux "$build" && [[ $FORCE != true ]]; then
-            echo "linux: $file is $build already"
-          else
+          config=$(cat _network/app/tauri.conf.json)
+          name=$(jq -r '.productName // "The One App"' <<<"$config")
+          default_id=$(jq -r .identifier clients/app/app.json)
+
+          if [[ $LINUX_NEEDED == true ]]; then
+            linux=$(jq -s '.[0] * (.[1] // {})' _network/app/tauri.conf.json $([[ -f _network/app/tauri.linux.conf.json ]] && echo _network/app/tauri.linux.conf.json))
+            cmd=$(jq -r '.mainBinaryName // "one"' <<<"$linux")
+            one=$(curl -fsSL "https://github.com/ptc-au/the-one-app/releases/latest/download/linux-x86_64.json?$(date +%s%N)" | jq -e .one)
+            build=$(jq -r .build <<<"$one")
+            file="$cmd-linux.run"
             mkdir -p "$work/linux"
             curl -fsSL -o "$work/one.gz" "$(jq -r .link.url <<<"$one")"
             sha256sum -c --quiet <<<"$(jq -r .sha256 <<<"$one")  $work/one.gz"
@@ -951,11 +995,9 @@ jobs:
             echo "linux: published $file, $build"
           fi
 
-          one=$(curl -fsSL "https://github.com/ptc-au/the-one-app/releases/latest/download/android-aarch64.json?$(date +%s%N)" | jq -e .one)
-          build=$(jq -r .build <<<"$one")
-          if has_plat android "$build" && [[ $FORCE != true ]]; then
-            echo "android: $name.apk is $build already"
-          else
+          if [[ $ANDROID_NEEDED == true ]]; then
+            one=$(curl -fsSL "https://github.com/ptc-au/the-one-app/releases/latest/download/android-aarch64.json?$(date +%s%N)" | jq -e .one)
+            build=$(jq -r .build <<<"$one")
             curl -fsSL -o "$work/plain.apk.gz" "$(jq -r .link.url <<<"$one")"
             sha256sum -c --quiet <<<"$(jq -r .sha256 <<<"$one")  $work/plain.apk.gz"
             gunzip -c "$work/plain.apk.gz" > "$work/plain.apk"

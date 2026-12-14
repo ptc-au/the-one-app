@@ -59,13 +59,14 @@ const logo = "icons/Logo.png";
 const runtimeTools = ["core/runtime/bundle", "core/runtime/check", "core/runtime/types"];
 /**
  * What a build reads from the repo, as git pathspecs from its root. A Worker's bundle takes the files it imports from
- * beyond its folder: the sign-in page's passkey code (`apps/sign-in/client`) and the runtime's skills. Tests, checks and
- * READMEs are in these folders and aren't read. The WebAssembly the renderer and the images are built from is
+ * beyond its folder: the runtime's skills. The core's apps are built into the edge (below) from their whole folders, `apps`,
+ * which also holds each Worker's own code and what it imports from another app (the sign-in page's passkey code). Tests,
+ * checks and READMEs are in these folders and aren't read. The WebAssembly the renderer and the images are built from is
  * `tooling/input-hash`'s.
  */
 const inputs = [
   "core/edge", "core/ui", "DESIGN.md", "clients/web", "core/protocol.json", logo,
-  "core/runtime/js/one.js", "core/runtime/SKILL.md", "core/runtime/skills", ...runtimeTools, "apps/sign-in/client", ":(glob)apps/*/edge/**",
+  "core/runtime/js/one.js", "core/runtime/SKILL.md", "core/runtime/skills", ...runtimeTools, "apps",
   ":(exclude,glob)**/checks/**", ":(exclude,glob)**/*.test.ts", ":(exclude,glob)**/README.md", ":(exclude,glob)**/AGENTS.md",
 ];
 if (what === "inputs") {
