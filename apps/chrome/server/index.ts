@@ -865,6 +865,16 @@ async function openOnProfile(env: Dependencies, ctx: CallContext, o: Opening) {
     // Its last browser is gone, so its users' tabs are too. Start again under this session, whose note is written
     // before anything waits, so an open at the same time finds it starting rather than starting a second Chrome.
     const stale = notes(env).filter((n) => n.profile === o.profile);
+    // A browser whose save didn't land still holds what its folder has, so it's saved or discarded before the profile
+    // starts: starting again would leave that folder behind with nothing pointing at it.
+    for (const old of stale.filter((n) => n.why !== null)) {
+      const browser = record(env, old.browser ?? old.session);
+      if (browser && (await folderOf(env, browser)))
+        throw new RefusedError(
+          `${o.profile} has a save that didn't land, in ${old.session}, whose browser's folder is still on ${browser.machine}.\n\n` +
+            `\`save_profile\` (profile ${o.profile}, session ${old.session}) saves it, or \`discard_profile\` closes it without saving.`,
+        );
+    }
     for (const old of stale) env.DB.sql.exec("DELETE FROM notes WHERE session = ?", old.session);
     for (const gone of new Set(stale.flatMap((n) => [n.session, n.browser ?? n.session]))) env.DB.sql.exec("DELETE FROM browsers WHERE session = ?", gone);
     const ready = o.until === null && stale.some((n) => n.until !== null);

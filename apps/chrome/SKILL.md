@@ -84,7 +84,8 @@ copy of it, already signed in as them; then use the other tools with its session
 - `save_profile` and `discard_profile` always name a `session`. They finish your person's update only when they ask, with
   its session from `profiles`: with and without saving. A save that
   fails keeps the browser as it is, and saving again tries again; one cut off by the app or the computer restarting is
-  finished by saving again, or by itself within 10 minutes, from the folder its browser left.
+  finished by saving again, or by itself within 10 minutes, from the folder its browser left. A profile isn't opened
+  again while a browser on it still has its folder and a save that didn't land: save or discard that one first.
 - `create_profile`, `rename_profile` and `remove_profile` are for when your person asks. Removing one deletes it: it's
   in Recently Deleted for 30 days, where it can be restored with everything signed in on it, then gone.
 
