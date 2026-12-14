@@ -35,7 +35,6 @@ window = [
   "dep:notifications_client",
   "dep:computer_use_client",
   "dep:remote_shell_client",
-  "dep:chrome_client",
   "dep:dispatch2",
   "dep:objc2",
   "dep:objc2-app-kit",
@@ -81,7 +80,6 @@ tokio = { workspace = true, features = ["net", "rt-multi-thread"], optional = tr
 notifications_client = { path = "../../apps/notifications/client/native", optional = true }
 computer_use_client = { path = "../../apps/computer-use/client/native", optional = true }
 remote_shell_client = { path = "../../apps/remote-shell/client/native", optional = true }
-chrome_client = { path = "../../apps/chrome/client/native", optional = true }
 # The apps' functions that run on a device, which a computer's or an iPhone's app runs for its servers (`session::open`),
 # and the demo's apps, which every platform runs (`demo`).
 runtime = { path = "../../core/runtime", optional = true }

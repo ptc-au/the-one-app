@@ -272,7 +272,6 @@ name = "app"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "chrome_client",
  "cli",
  "client",
  "computer_use_client",
@@ -1105,21 +1104,6 @@ name = "choice"
 version = "0.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a3b71fc821deaf602a933ada5c845d088156d0cdf2ebf43ede390afe93466553"
-
-[[package]]
-name = "chrome_client"
-version = "0.1.0"
-dependencies = [
- "aes-gcm 0.10.3",
- "anyhow",
- "base64 0.22.1",
- "client",
- "futures-util",
- "reqwest",
- "serde_json",
- "sha2 0.10.9",
- "tokio",
-]
 
 [[package]]
 name = "chrono"
