@@ -199,7 +199,7 @@ bun core/runtime/check/check.ts <app-dir> [--untrusted]
 ```
 
 Strict tsgo against these types and the UI library's, and the few rules types can't say
-(`core/runtime/check/README.md`).
+(`core/runtime/check/README.md`). A deploy runs it and refuses an app that fails.
 
 ## Deploying
 

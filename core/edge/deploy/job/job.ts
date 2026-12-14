@@ -3,7 +3,8 @@
 // (`../build.ts`) for an app built where nobody has Bun. It reads and writes the files of `<folder>`, whose `job.json` says
 // what to do, and ends with a `done.json`: `{ error }` for something wrong with the app, or `{}`. The tools it builds with are
 // beside it (`tools/`, assembled by `edge.js` and served as `/deploy-tools.tgz`: this file is `job/job.ts` in it): the bundler
-// (`v8/bundle`), the route lister (`v8/check`) and the UI library's builder (`ui/build`).
+// (`v8/bundle`), the deploy check and route lister (`v8/check`, with the types it checks against, `v8/types` and `ui/src`) and
+// the UI library's builder (`ui/build`).
 //
 // - `fetch` reads the commit and the app's folder at it as `source.zip`, and says what it's from (`from.json`): from the
 //   repo `job.local` is the folder of, with `from.dirty` the files on disk as they are, or else from a clone of the repo
@@ -194,6 +195,9 @@ function build(folder: string) {
   const manifest = existsSync(join(root, "package.json")) ? JSON.parse(readFileSync(join(root, "package.json"), "utf8")) : {};
   if (Object.keys(manifest.dependencies ?? {}).length && !existsSync(join(root, "node_modules")))
     must(`${name}'s packages`, bun, ["install", "--production", "--ignore-scripts"], { cwd: root });
+  // An app that doesn't pass the deploy check isn't built: it says what's wrong with it, as `check.ts` does.
+  const checked = run(bun, [join(TOOLS, "v8/check/check.ts"), root]);
+  if (checked.code !== 0) throw new Refusal(`${name} didn't pass its deploy check:\n${checked.err}`);
   const work = join(folder, "work");
   const bundled = join(work, `${code}-${name}`);
   const entries = ["index.ts"];

@@ -56,7 +56,7 @@ if (!["dev", "pages", "build", "deploy", "inputs"].includes(what)) throw new Err
 
 const logo = "icons/Logo.png";
 // What a deploy's tools folder has of the runtime (below).
-const runtimeTools = ["core/runtime/bundle", "core/runtime/check"];
+const runtimeTools = ["core/runtime/bundle", "core/runtime/check", "core/runtime/types"];
 /**
  * What a build reads from the repo, as git pathspecs from its root. A Worker's bundle takes the files it imports from
  * beyond its folder: the sign-in page's passkey code (`apps/sign-in/client`) and the runtime's skills. Tests, checks and
@@ -183,7 +183,7 @@ if (what !== "pages") {
   await Bun.write(`${web}/ui/skills.json`, JSON.stringify(skills));
   // The renderer's frame, with the renderer built for it as WebAssembly.
   await $`bun build.js ${web}/renderer ${web}/ui/client`.cwd(`${root}/clients/web/renderer`).quiet();
-  // What an app is built with (`deploy/job/job.ts`): the bundler, the route lister and the UI library's builder, with the step that
+  // What an app is built with (`deploy/job/job.ts`): the bundler, the deploy check and route lister (with the types it checks against) and the UI library's builder, with the step that
   // runs them. `/deploy-tools.tgz` is what the CLI builds an app with on the machine of whoever deploys it, and the network's build
   // sandbox with where there's none; both install the packages of each folder that has a `package.json`.
   const tools = `${built}/tools`;
@@ -191,6 +191,9 @@ if (what !== "pages") {
   const beside = (/** @type {string} */ from, /** @type {string} */ to) => cpSync(`${root}/${from}`, `${tools}/${to}`, { recursive: true, filter: (file) => basename(file) !== "node_modules" });
   beside(runtimeTools[0], "v8/bundle");
   beside(runtimeTools[1], "v8/check");
+  // What `v8/check` checks an app against.
+  beside(runtimeTools[2], "v8/types");
+  beside("core/ui/src", "ui/src");
   beside("core/ui/dist/build", "ui/build");
   beside("core/edge/deploy/job", "job");
   await $`tar -czf ${web}/deploy-tools.tgz -C ${tools} .`;

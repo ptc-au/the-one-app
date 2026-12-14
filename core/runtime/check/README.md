@@ -1,10 +1,13 @@
 # Deploy check (`core/runtime/check`)
 
-A deploy runs `bun core/runtime/check/check.ts <app-dir> [--untrusted]` (after `bun install` here and in `core/ui`).
+Every deploy runs `bun core/runtime/check/check.ts <app-dir>` (without `--untrusted`) on the app's folder once its packages are
+installed, in the build step `core/edge/deploy/job/job.ts`, which the CLI, a release and the network's build sandbox all
+use. An app that fails it isn't built: the deploy is refused with what the check printed. By hand, after `bun install`
+here, it's the same command, with the paths in what it prints relative to the app's folder.
 
 Strict `tsgo` (`tsconfig.app.json`, with `one` and the UI library's page types) checks what the types say: an exposed
-query or mutation has a `description`, and server code has
-the Web APIs of a Worker and no Node or Deno API. The rules in `check.ts` are what types can't say:
+query or mutation has a `description`, and server code has the Web APIs of a Worker (with the runtime's Base64 methods on
+`Uint8Array`) and no Node or Deno API. The rules in `check.ts` are what types can't say:
 
 | Rule | What it refuses |
 |---|---|
