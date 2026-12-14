@@ -53,6 +53,8 @@ jobs:
       windows_inputs: ${{ steps.plan.outputs.windows_inputs }}
       android_inputs: ${{ steps.plan.outputs.android_inputs }}
       ios_native_inputs: ${{ steps.plan.outputs.ios_native_inputs }}
+      ios_networks: ${{ steps.plan.outputs.ios_networks }}
+      package_client: ${{ steps.plan.outputs.package_client }}
       run_edge: ${{ steps.plan.outputs.run_edge }}
       run_linux: ${{ steps.plan.outputs.run_linux }}
       run_macos: ${{ steps.plan.outputs.run_macos }}
@@ -102,12 +104,12 @@ jobs:
             } | sha256sum | cut -d' ' -f1
           }
 
+          # What the edge's build reads is listed by the build (`core/edge/edge.js`); its WebAssembly is built with `--profile web`.
           edge_inputs=$({
             echo "$KEY_PUB"
-            git ls-files -s -- core/edge core/ui core/protocol.json core/runtime/js/one.js clients/web \
-              ':(glob)apps/*/edge/**' ':(exclude,glob)**/checks/**' ':(exclude,glob)**/*.test.ts' ':(exclude,glob)**/*.md'
-            tooling/input-hash clients/web/renderer wasm32-unknown-unknown
-            tooling/input-hash core/images wasm32-unknown-unknown
+            bun core/edge/edge.js inputs | xargs -d '\n' git ls-files -s --
+            tooling/input-hash clients/web/renderer wasm32-unknown-unknown --profile web
+            tooling/input-hash core/images wasm32-unknown-unknown --profile web
           } | sha256sum | cut -d' ' -f1)
 
           linux_inputs=$(client_inputs linux-x86_64 clients/one x86_64-unknown-linux-gnu)
@@ -163,10 +165,19 @@ jobs:
             if [[ $FORCE == true || $windows_inputs != "$(jq -r '.one.inputs // ""' <<<"$j_windows")" ]]; then want_windows=true; fi
             if [[ $FORCE == true || $android_inputs != "$(jq -r '.one.inputs // ""' <<<"$j_android")" ]]; then want_android=true; fi
           fi
+          # TestFlight is delivered to each network on its own, and the build is only the iOS build's input, so what each
+          # network has is recorded by its name (`ios.json`), and a release to one network leaves the other's still due.
+          ios_networks='[]'
           if [[ $PART == all || $PART == client || $PART == ios ]]; then
-            ios_recorded=$(jq -r '.native_inputs // ""' <<<"$j_ios")
-            if [[ $FORCE == true || $ios_native_inputs != "$ios_recorded" ]]; then want_ios=true; fi
+            ios_networks=$(jq -c --argjson recorded "$j_ios" --arg inputs "$ios_native_inputs" --arg force "$FORCE" \
+              '[.[] | select($force == "true" or ($recorded[.name].native_inputs // "") != $inputs)]' <<<"$networks")
+            if [[ $ios_networks != '[]' ]]; then want_ios=true; fi
           fi
+
+          # Packaging runs for every network a client release is for, and each package job skips a network that
+          # already has the build the latest release names, so a package that failed or never ran is tried again.
+          package_client=false
+          if [[ $PART == all || $PART == client ]]; then package_client=true; fi
 
           any_client=false
           if [[ $want_linux == true || $want_macos == true || $want_windows == true || $want_android == true ]]; then any_client=true; fi
@@ -182,6 +193,8 @@ jobs:
           windows_inputs=$windows_inputs
           android_inputs=$android_inputs
           ios_native_inputs=$ios_native_inputs
+          ios_networks=$ios_networks
+          package_client=$package_client
           run_edge=$want_edge
           run_linux=$want_linux
           run_macos=$want_macos
@@ -618,8 +631,8 @@ jobs:
             "${dirs[@]}"
 
   package-mac:
-    needs: [plan, build-macos, publish-core]
-    if: always() && needs.plan.result == 'success' && needs.publish-core.result == 'success' && needs.build-macos.result == 'success'
+    needs: [plan, test-rust, build-macos, publish-core]
+    if: always() && needs.plan.outputs.package_client == 'true' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
     runs-on: macos-15
     strategy:
       fail-fast: false
@@ -746,8 +759,8 @@ jobs:
           echo "mac: published $name.dmg, $build"
 
   package-windows:
-    needs: [plan, build-windows, publish-core]
-    if: always() && needs.plan.result == 'success' && needs.publish-core.result == 'success' && needs.build-windows.result == 'success'
+    needs: [plan, test-rust, build-windows, publish-core]
+    if: always() && needs.plan.outputs.package_client == 'true' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
     runs-on: windows-latest
     defaults:
       run:
@@ -860,8 +873,8 @@ jobs:
           echo "windows: published $name Setup.exe and $cmd.exe, $build"
 
   package-linux-android:
-    needs: [plan, build-linux, build-android, publish-core]
-    if: always() && needs.plan.result == 'success' && needs.publish-core.result == 'success' && (needs.build-linux.result == 'success' || needs.build-android.result == 'success')
+    needs: [plan, test-rust, build-linux, build-android, publish-core]
+    if: always() && needs.plan.outputs.package_client == 'true' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -892,8 +905,6 @@ jobs:
           ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           APKTOOL_JAR: ${{ runner.temp }}/apktool.jar
-          RUN_LINUX: ${{ needs.plan.outputs.run_linux }}
-          RUN_ANDROID: ${{ needs.plan.outputs.run_android }}
           FORCE: ${{ inputs.force }}
         run: |
           set -euo pipefail
@@ -916,46 +927,42 @@ jobs:
               <<<"$published" >/dev/null
           }
 
-          if [[ $RUN_LINUX == true || $FORCE == true ]]; then
-            linux=$(jq -s '.[0] * (.[1] // {})' _network/app/tauri.conf.json $([[ -f _network/app/tauri.linux.conf.json ]] && echo _network/app/tauri.linux.conf.json))
-            cmd=$(jq -r '.mainBinaryName // "one"' <<<"$linux")
-            one=$(curl -fsSL "https://github.com/ptc-au/the-one-app/releases/latest/download/linux-x86_64.json?$(date +%s%N)" | jq -e .one)
-            build=$(jq -r .build <<<"$one")
-            file="$cmd-linux.run"
-            if has_plat linux "$build" && [[ $FORCE != true ]]; then
-              echo "linux: $file is $build already"
-            else
-              mkdir -p "$work/linux"
-              curl -fsSL -o "$work/one.gz" "$(jq -r .link.url <<<"$one")"
-              sha256sum -c --quiet <<<"$(jq -r .sha256 <<<"$one")  $work/one.gz"
-              gunzip -c "$work/one.gz" > "$work/linux/$cmd"
-              chmod +x "$work/linux/$cmd"
-              jq -c --arg address "$ADDRESS" \
-                '{address: $address, name: .productName, identifier, command: .mainBinaryName} | with_entries(select(.value != null))' \
-                <<<"$linux" > "$work/linux/network"
-              cp clients/app/install.sh "$work/linux/install"
-              makeself --quiet --nox11 --noprogress "$work/linux" "$work/$file" "$name" ./install "$cmd" \
-                "$(jq -r --arg d "$default_id" '.identifier // $d' <<<"$linux")"
-              args=$(jq -nc --arg name "$file" --arg build "$build" '{platform: "linux", name: $name, build: $build}')
-              bun tooling/release-lib.ts mcp "$ADDRESS" software-update_publish_installer "$args" --upload "file=$work/$file" >/dev/null
-              echo "linux: published $file, $build"
-            fi
+          linux=$(jq -s '.[0] * (.[1] // {})' _network/app/tauri.conf.json $([[ -f _network/app/tauri.linux.conf.json ]] && echo _network/app/tauri.linux.conf.json))
+          cmd=$(jq -r '.mainBinaryName // "one"' <<<"$linux")
+          one=$(curl -fsSL "https://github.com/ptc-au/the-one-app/releases/latest/download/linux-x86_64.json?$(date +%s%N)" | jq -e .one)
+          build=$(jq -r .build <<<"$one")
+          file="$cmd-linux.run"
+          if has_plat linux "$build" && [[ $FORCE != true ]]; then
+            echo "linux: $file is $build already"
+          else
+            mkdir -p "$work/linux"
+            curl -fsSL -o "$work/one.gz" "$(jq -r .link.url <<<"$one")"
+            sha256sum -c --quiet <<<"$(jq -r .sha256 <<<"$one")  $work/one.gz"
+            gunzip -c "$work/one.gz" > "$work/linux/$cmd"
+            chmod +x "$work/linux/$cmd"
+            jq -c --arg address "$ADDRESS" \
+              '{address: $address, name: .productName, identifier, command: .mainBinaryName} | with_entries(select(.value != null))' \
+              <<<"$linux" > "$work/linux/network"
+            cp clients/app/install.sh "$work/linux/install"
+            makeself --quiet --nox11 --noprogress "$work/linux" "$work/$file" "$name" ./install "$cmd" \
+              "$(jq -r --arg d "$default_id" '.identifier // $d' <<<"$linux")"
+            args=$(jq -nc --arg name "$file" --arg build "$build" '{platform: "linux", name: $name, build: $build}')
+            bun tooling/release-lib.ts mcp "$ADDRESS" software-update_publish_installer "$args" --upload "file=$work/$file" >/dev/null
+            echo "linux: published $file, $build"
           fi
 
-          if [[ $RUN_ANDROID == true || $FORCE == true ]]; then
-            one=$(curl -fsSL "https://github.com/ptc-au/the-one-app/releases/latest/download/android-aarch64.json?$(date +%s%N)" | jq -e .one)
-            build=$(jq -r .build <<<"$one")
-            if has_plat android "$build" && [[ $FORCE != true ]]; then
-              echo "android: $name.apk is $build already"
-            else
-              curl -fsSL -o "$work/plain.apk.gz" "$(jq -r .link.url <<<"$one")"
-              sha256sum -c --quiet <<<"$(jq -r .sha256 <<<"$one")  $work/plain.apk.gz"
-              gunzip -c "$work/plain.apk.gz" > "$work/plain.apk"
-              tooling/android-apk _network/app "$work/plain.apk" "$work/$name.apk"
-              args=$(jq -nc --arg name "$name.apk" --arg build "$build" '{platform: "android", name: $name, build: $build}')
-              bun tooling/release-lib.ts mcp "$ADDRESS" software-update_publish_installer "$args" --upload "file=$work/$name.apk" >/dev/null
-              echo "android: published $name.apk, $build"
-            fi
+          one=$(curl -fsSL "https://github.com/ptc-au/the-one-app/releases/latest/download/android-aarch64.json?$(date +%s%N)" | jq -e .one)
+          build=$(jq -r .build <<<"$one")
+          if has_plat android "$build" && [[ $FORCE != true ]]; then
+            echo "android: $name.apk is $build already"
+          else
+            curl -fsSL -o "$work/plain.apk.gz" "$(jq -r .link.url <<<"$one")"
+            sha256sum -c --quiet <<<"$(jq -r .sha256 <<<"$one")  $work/plain.apk.gz"
+            gunzip -c "$work/plain.apk.gz" > "$work/plain.apk"
+            tooling/android-apk _network/app "$work/plain.apk" "$work/$name.apk"
+            args=$(jq -nc --arg name "$name.apk" --arg build "$build" '{platform: "android", name: $name, build: $build}')
+            bun tooling/release-lib.ts mcp "$ADDRESS" software-update_publish_installer "$args" --upload "file=$work/$name.apk" >/dev/null
+            echo "android: published $name.apk, $build"
           fi
 
   package-play:
@@ -1024,8 +1031,10 @@ jobs:
     runs-on: macos-15
     strategy:
       fail-fast: false
+      # One at a time, as each records its network's delivery in the release's `ios.json` as it finishes.
+      max-parallel: 1
       matrix:
-        include: ${{ fromJson(needs.plan.outputs.networks) }}
+        include: ${{ fromJson(needs.plan.outputs.ios_networks) }}
     environment: ${{ matrix.name }}
     steps:
       - uses: actions/checkout@v4
@@ -1063,23 +1072,12 @@ jobs:
             --build "${{ needs.plan.outputs.build }}" \
             --native-hash "${{ needs.plan.outputs.ios_native_inputs }}" \
             ${{ inputs.force && '--force' || '' }}
-
-  record-ios:
-    needs: [plan, package-ios]
-    if: always() && needs.plan.result == 'success' && needs.package-ios.result == 'success'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.plan.outputs.commit }}
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: ${{ env.BUN_VERSION }}
-      - env:
+      - name: Record the delivery to this network
+        env:
           GH_TOKEN: ${{ github.token }}
           BUILD_SIGNING_KEY: ${{ secrets.BUILD_SIGNING_KEY }}
         run: |
-          ios_json=$(jq -nc --arg b "${{ needs.plan.outputs.build }}" --arg i "${{ needs.plan.outputs.ios_native_inputs }}" '{native_inputs: $i, build: $b}')
+          ios_json=$(jq -nc --arg n "${{ matrix.name }}" --arg b "${{ needs.plan.outputs.build }}" --arg i "${{ needs.plan.outputs.ios_native_inputs }}" '{network: $n, native_inputs: $i, build: $b}')
           bun tooling/release-lib.ts publish-release \
             --build "${{ needs.plan.outputs.build }}" \
             --commit "${{ needs.plan.outputs.commit }}" \
@@ -1087,8 +1085,12 @@ jobs:
             --ios-inputs "$ios_json"
 
   publish-feed:
-    needs: [plan, publish-core, package-mac, package-windows, package-linux-android]
-    if: always() && needs.plan.result == 'success' && needs.publish-core.result == 'success'
+    needs: [plan, test-rust, publish-core, package-mac, package-windows, package-linux-android]
+    if: |
+      always() &&
+      needs.plan.outputs.package_client == 'true' &&
+      needs.test-rust.result != 'failure' && needs.test-rust.result != 'cancelled' &&
+      needs.publish-core.result != 'failure' && needs.publish-core.result != 'cancelled'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -1132,7 +1134,6 @@ jobs:
       - package-linux-android
       - package-play
       - package-ios
-      - record-ios
       - publish-feed
     if: always()
     runs-on: ubuntu-latest

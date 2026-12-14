@@ -46,12 +46,19 @@ for (let i = 0; i < argv.length; i++) {
   }
 }
 
+const root = resolve(import.meta.dir, "..");
+const allNetworks = JSON.parse(readFileSync(resolve(root, "tooling/networks.json"), "utf8")) as Network[];
+const targetNetworks = network === "all" ? allNetworks : allNetworks.filter((n) => n.name === network);
+if (!targetNetworks.length) {
+  console.error(`Unknown network: ${network}`);
+  process.exit(1);
+}
+
 if (dryRun) {
-  console.log(`Releases run in GitHub Actions: gh workflow run release.yml -R ${REPO} --ref main -f part=${part} -f network=${network}`);
+  console.log(`Releases run in GitHub Actions: gh workflow run release.yml -R ${REPO} --ref main -f part=${part} -f force=${force} -f network=${network}`);
   process.exit(0);
 }
 
-const root = resolve(import.meta.dir, "..");
 const runCmd = (cmd: string[]) => Bun.spawnSync(cmd, { cwd: root });
 const git = (...args: string[]) => {
   const res = runCmd(["git", ...args]);
@@ -69,13 +76,6 @@ if (!isAncestor(head, "origin/main")) {
   process.exit(1);
 }
 const headCount = Number(git("rev-list", "--count", "HEAD"));
-
-const allNetworks = JSON.parse(readFileSync(resolve(root, "tooling/networks.json"), "utf8")) as Network[];
-const targetNetworks = network === "all" ? allNetworks : allNetworks.filter((n) => n.name === network);
-if (!targetNetworks.length) {
-  console.error(`Unknown network: ${network}`);
-  process.exit(1);
-}
 
 async function liveEdgesCover(): Promise<{ covered: boolean; versions: string[] }> {
   const versions: string[] = [];

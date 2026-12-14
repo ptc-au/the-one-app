@@ -4,6 +4,10 @@
 //     bun edge.js pages [--port <port>]
 //     bun edge.js build <folder>
 //     bun edge.js deploy https://<the network's address> [--allow-downgrade]
+//     bun edge.js inputs
+//
+// `inputs` lists, as git pathspecs one to a line, what a build reads from the repo, which is what a release hashes to
+// know whether the edge has changed (`.github/workflows/release.yml`).
 //
 // `pages` builds again, in place, the pages a local network's edge (`dev`, on that port) is serving: the web client's files and
 // page, and each app's edge function's own pages (`files/`), which `wrangler dev` serves as they change on disk. What
@@ -48,7 +52,26 @@ import { $, Glob } from "bun";
 const here = import.meta.dir;
 const root = resolve(here, "../..");
 const [what, ...rest] = process.argv.slice(2);
-if (!["dev", "pages", "build", "deploy"].includes(what)) throw new Error("bun edge.js dev, bun edge.js pages, bun edge.js build <folder>, or bun edge.js deploy https://<address>");
+if (!["dev", "pages", "build", "deploy", "inputs"].includes(what)) throw new Error("bun edge.js dev, bun edge.js pages, bun edge.js build <folder>, bun edge.js deploy https://<address> or bun edge.js inputs");
+
+const logo = "icons/Logo.png";
+// What a deploy's tools folder has of the runtime (below).
+const runtimeTools = ["core/runtime/bundle", "core/runtime/check"];
+/**
+ * What a build reads from the repo, as git pathspecs from its root. A Worker's bundle takes the files it imports from
+ * beyond its folder: the sign-in page's passkey code (`apps/sign-in/client`) and the runtime's skills. Tests, checks and
+ * READMEs are in these folders and aren't read. The WebAssembly the renderer and the images are built from is
+ * `tooling/input-hash`'s.
+ */
+const inputs = [
+  "core/edge", "core/ui", "DESIGN.md", "clients/web", "core/protocol.json", logo,
+  "core/runtime/js/one.js", "core/runtime/SKILL.md", "core/runtime/skills", ...runtimeTools, "apps/sign-in/client", ":(glob)apps/*/edge/**",
+  ":(exclude,glob)**/checks/**", ":(exclude,glob)**/*.test.ts", ":(exclude,glob)**/README.md", ":(exclude,glob)**/AGENTS.md",
+];
+if (what === "inputs") {
+  console.log(inputs.join("\n"));
+  process.exit(0);
+}
 if (what === "build" && !rest[0]) throw new Error("bun edge.js build <folder>: a build is made in a folder");
 if (what === "deploy" && !rest[0]) throw new Error("bun edge.js deploy https://<address>: a deploy is to a network, by its address");
 const at = what === "deploy" ? new URL(rest[0]) : null;
@@ -109,7 +132,7 @@ if (what !== "pages") mkdirSync(`${web}/ui`, { recursive: true });
 for (const file of readdirSync(`${root}/clients/web/page`).filter((file) => !["tsconfig.json", "host.d.ts"].includes(file))) {
   place(`${root}/clients/web/page/${file}`, `${web}/${file}`);
 }
-for (const file of ["icons/Logo.png", "core/ui/src/tokens.css", "core/ui/src/Allo-Variable.woff2", "core/ui/src/Allo-LICENSE.txt"]) {
+for (const file of [logo, "core/ui/src/tokens.css", "core/ui/src/Allo-Variable.woff2", "core/ui/src/Allo-LICENSE.txt"]) {
   place(`${root}/${file}`, `${web}/${basename(file)}`);
 }
 for (const file of readdirSync(`${root}/clients/web`).filter((file) => !["dist", "node_modules", "renderer", "page"].includes(file))) {
@@ -166,8 +189,8 @@ if (what !== "pages") {
   const tools = `${built}/tools`;
   rmSync(tools, { recursive: true, force: true });
   const beside = (/** @type {string} */ from, /** @type {string} */ to) => cpSync(`${root}/${from}`, `${tools}/${to}`, { recursive: true, filter: (file) => basename(file) !== "node_modules" });
-  beside("core/runtime/bundle", "v8/bundle");
-  beside("core/runtime/check", "v8/check");
+  beside(runtimeTools[0], "v8/bundle");
+  beside(runtimeTools[1], "v8/check");
   beside("core/ui/dist/build", "ui/build");
   beside("core/edge/deploy/job", "job");
   await $`tar -czf ${web}/deploy-tools.tgz -C ${tools} .`;

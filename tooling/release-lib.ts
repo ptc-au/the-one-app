@@ -2,7 +2,7 @@
 // Cross-platform release helper used by `.github/workflows/release.yml` across Linux, macOS, and Windows.
 // Subcommands:
 //   mcp <address> <tool> [json-args] [--upload <field>=<path>]
-//   publish-release --build <build> --commit <commit> --part <edge|client> [--edge-inputs <sha>] [--ios-inputs <json>] [dir...]
+//   publish-release --build <build> --commit <commit> --part <edge|client> [--edge-inputs <sha>] [--ios-inputs <json: {network, build, native_inputs}>] [dir...]
 //   publish-feed --address <address> [--name <productName>]
 //   windows-sign <file>...
 //   mac-profile --identifier <bundle id> --name <app name> --host <network host> --entitlements <file> --out-dir <dir>
@@ -103,6 +103,8 @@ async function cmdMcp(args: string[]) {
   const result = await mcpUploadAndCall(address, tool, toolArgs, uploads, keyB64);
   console.log(JSON.stringify(result, null, 2));
 }
+
+type Ios = Record<string, { build: string; native_inputs: string }>;
 
 // --- Subcommand: publish-release ---
 async function cmdPublishRelease(args: string[]) {
@@ -229,7 +231,8 @@ async function cmdPublishRelease(args: string[]) {
   };
   const readLists = (from: any[]) => {
     const lists: Record<string, Record<string, any> | null> = Object.fromEntries(TARGETS.map((t) => [t, null]));
-    let ios: { build?: string; native_inputs?: string } = {};
+    // What TestFlight has of each network, by its name.
+    const ios: Ios = {};
     for (const source of from) {
       for (const target of TARGETS) {
         const listed = source.assets.find(({ name }: any) => name === `${target}.json`);
@@ -242,14 +245,15 @@ async function cmdPublishRelease(args: string[]) {
       }
       const iosAsset = source.assets.find(({ name }: any) => name === "ios.json");
       if (iosAsset) {
-        const parsed = readAsset(iosAsset) as { build?: string; native_inputs?: string };
-        if (parsed.build && count(parsed.build) >= count(ios.build)) ios = parsed;
+        for (const [network, entry] of Object.entries<any>(readAsset(iosAsset))) {
+          if (typeof entry === "object" && entry && (!ios[network] || count(entry.build) > count(ios[network].build))) ios[network] = entry;
+        }
       }
     }
     return { lists, ios };
   };
 
-  const mergeInto = (lists: Record<string, Record<string, any> | null>, ios: { build?: string; native_inputs?: string }) => {
+  const mergeInto = (lists: Record<string, Record<string, any> | null>, ios: Ios) => {
     const mine = new Set<string>();
     for (const { file, what, kind, build: b, inputs, bundle, sha256, signature, size } of builds) {
       const targets = kind ? [kind] : TARGETS.filter((t) => lists[t] || builds.some((other) => other.kind === t));
@@ -272,10 +276,9 @@ async function cmdPublishRelease(args: string[]) {
       }
     }
     if (iosInputsRaw) {
-      const incoming = JSON.parse(iosInputsRaw) as { build: string; native_inputs: string };
-      if (!ios.build || count(incoming.build) >= count(ios.build)) {
-        ios.build = incoming.build;
-        ios.native_inputs = incoming.native_inputs;
+      const { network, build: b, native_inputs } = JSON.parse(iosInputsRaw) as { network: string; build: string; native_inputs: string };
+      if (!ios[network] || count(b) >= count(ios[network].build)) {
+        ios[network] = { build: b, native_inputs };
         changed = true;
       }
     }
