@@ -86,29 +86,40 @@ const sandboxed = (job: Job, name: string, trusted: boolean, source: Source) => 
   return (await job.read("build.zip"))!;
 };
 
-/** `deploy` and `apps_update`: builds the app and lists it in the bucket. */
-export async function deploy(env: Env, tools: Uint8Array, call: Deploy): Promise<{ code: string; commit: string }> {
-  // An untrusted app is built in a sandbox of its own, taken away after.
+/** Runs `work` in the job's sandbox, set up with `tools`. An untrusted app gets a sandbox of its own, taken away after. */
+async function inSandbox<T>(env: Env, tools: Uint8Array, call: Deploy, work: (job: Job) => Promise<T>): Promise<T> {
   const job = new Job(env, crypto.randomUUID(), !call.trusted);
   try {
     await job.start();
     await job.tools(tools);
     await job.make();
-    const source = await clone(env, job, call);
-    if (call.newer) {
-      const was = await listing(env, call.subject, call.name);
-      if (was?.from?.commit === source.commit) throw refuse(`${call.name} is up to date: ${call.from.source} has nothing newer.`);
-    }
-    return await finish(env, call, source, sandboxed(job, call.name, call.trusted, source), false);
+    return await work(job);
   } finally {
     if (call.trusted) await job.clear();
     else await job.remove().catch((error) => console.error(`${call.name}'s build sandbox wasn't removed: ${(error as Error).message}`));
   }
 }
 
-/** An app built on the machine of whoever deploys it, `build` of the source `zip` read at `commit`, for `call` to list. */
-export async function deployBuilt(env: Env, call: Deploy, source: Source, build: Uint8Array): Promise<{ code: string; commit: string }> {
-  return finish(env, call, source, async () => build, true);
+/** `deploy` and `apps_update`: builds the app and lists it in the bucket. */
+export async function deploy(env: Env, tools: Uint8Array, call: Deploy): Promise<{ code: string; commit: string }> {
+  return inSandbox(env, tools, call, async (job) => {
+    const source = await clone(env, job, call);
+    if (call.newer) {
+      const was = await listing(env, call.subject, call.name);
+      if (was?.from?.commit === source.commit) throw refuse(`${call.name} is up to date: ${call.from.source} has nothing newer.`);
+    }
+    return finish(env, call, source, sandboxed(job, call.name, call.trusted, source), false);
+  });
+}
+
+/**
+ * An app built on the machine of whoever deploys it: `source` is what they sent, `build` what they built of it. A trusted
+ * app is listed with their build. An untrusted one isn't: the deploy check holds it to its `permissions`, and the machine
+ * that sent it can't be taken at its word that it passed, so it's built again here from `source`, checked, and `build` is dropped.
+ */
+export async function deployBuilt(env: Env, tools: Uint8Array, call: Deploy, source: Source, build: Uint8Array): Promise<{ code: string; commit: string }> {
+  if (call.trusted) return finish(env, call, source, async () => build, true);
+  return inSandbox(env, tools, call, (job) => finish(env, call, source, sandboxed(job, call.name, false, source), false));
 }
 
 /** What a listing says of where an app is from, as the core's decision reads it. */

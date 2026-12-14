@@ -223,7 +223,7 @@ export class Deploy extends DurableObject<Env> {
   async shipBuilt(call: Ask, source: Source, build: Uint8Array): Promise<{ value: unknown } | { refused: string }> {
     const began = Date.now();
     try {
-      const value = await this.#alone(() => deployBuilt(this.env, call, source, build));
+      const value = await this.#alone(async () => deployBuilt(this.env, await this.#tools(), call, source, build));
       await this.#stale();
       await this.refresh();
       clearDeployCache();

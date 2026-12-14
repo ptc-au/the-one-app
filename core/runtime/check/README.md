@@ -2,7 +2,7 @@
 
 Every deploy runs `bun core/runtime/check/check.ts <app-dir>` on the app's folder (with `--untrusted` for an app that isn't
 trusted) once its packages are installed, in the build step `core/edge/deploy/job/job.ts`, which the CLI, a release and the network's build sandbox all
-use. An app that fails it isn't built: the deploy is refused with what the check printed. By hand, after `bun install`
+use. The edge doesn't take a client's word for an app that isn't trusted: it builds that one again in its sandbox from the source it was sent, and drops the client's build. An app that fails it isn't built: the deploy is refused with what the check printed. By hand, after `bun install`
 here, it's the same command, with the paths in what it prints relative to the app's folder.
 
 Strict `tsgo` (`tsconfig.app.json`, with `one` and the UI library's page types) checks what the types say: an exposed

@@ -1,6 +1,6 @@
 // Deciding and running `deploy` and `apps_update` on the edge: whose app it is, whether it runs trusted, and whether the
 // person may (checked against `env.PERMISSIONS`), then `Deploy.ship` builds and lists it in the sandbox, or `Deploy.shipBuilt`
-// lists what the person built where they deploy from (`built`).
+// lists what the person built where they deploy from (`built`), except for an app that isn't trusted, which is built again there.
 // Replaces `core/runtime/src/serve/deploy.rs`.
 import { unzipSync } from "fflate";
 import mime from "mime";
