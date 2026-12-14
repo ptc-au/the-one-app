@@ -832,7 +832,7 @@ fn image(pid: u32) -> String {
     use windows_sys::Win32::System::Threading::{
         OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
     };
-    let Ok(process) = std::ptr::NonNull::new(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) }) else {
+    let Some(process) = std::ptr::NonNull::new(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) }) else {
         return String::new();
     };
     let mut path = [0u16; 1024];
