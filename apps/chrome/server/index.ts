@@ -643,13 +643,16 @@ async function onTab<T>(env: Env<"DB" | "DEVICES">, session: string, run: (proce
 // cut off after the quit, or one the device quit for being unused) is started again from its folder, so what the folder
 // holds is what's packed; a folder its device no longer has holds nothing to save.
 async function quitAndPack(env: Dependencies, process: Browser): Promise<number> {
-  const session = process.session;
-  const folder = (await ask<readonly { session: string; running: boolean }[]>(env, process, "folders")).find((f) => f.session === session);
-  if (!folder) throw new RefusedError(`${process.machine} has no folder of ${session}'s left, so there's nothing to save.`);
-  if (!folder.running) await ask(env, process, "launch", { session, headed: false });
-  const { size } = await ask<{ size: number }>(env, process, "stop", { session, pack: true });
+  const folder = await folderOf(env, process);
+  if (!folder) throw new RefusedError(`${process.machine} has no folder of ${process.session}'s left, so there's nothing to save.`);
+  if (!folder.running) await ask(env, process, "launch", { session: process.session, headed: false });
+  const { size } = await ask<{ size: number }>(env, process, "stop", { session: process.session, pack: true });
   return size;
 }
+
+/** The browser's folder on its device, if it still has one: it's what a save packs, and what a browser put back on a profile starts from. */
+const folderOf = async (env: Env<"DEVICES">, browser: Pick<Browser, "device" | "machine" | "session">) =>
+  (await ask<readonly { session: string; running: boolean }[]>(env, browser, "folders")).find((f) => f.session === browser.session);
 
 // Saves a profile from its browser, saying each stage as it goes: Chrome quit and the user data dir packed, then sent
 // as its contents in the Vault, which keeps the last save until this one is whole. Interrupted after the quit, it is
@@ -845,13 +848,14 @@ async function openOnProfile(env: Dependencies, ctx: CallContext, o: Opening) {
   if (note && note.profile !== o.profile)
     throw new RefusedError(`${o.session} is open already, not on ${o.profile}.\n\nChrome's \`close\` closes it, or open another session.`);
   const own = record(env, o.session);
+  // A browser nobody else is in is its folder's, whether a plain one or one a profile's last user left: a folder its
+  // device still has goes on the profile here, where it already is, so what it holds is saved back to it, and one
+  // that's gone, or that other users are still in, is another session's.
+  let adopting: Browser | undefined;
   if (own && !note) {
-    // A browser nobody else is in is its folder's, whether a plain one or one a profile's last user left: a folder its
-    // device still has goes on the profile here, so what it holds is saved back to it, and one that's gone, or that
-    // other users are still in, is another session's.
-    const folder = (await ask<readonly { session: string }[]>(env, own, "folders")).find((f) => f.session === own.session);
-    if (sharing(env, own).length > 0 || !folder)
+    if (sharing(env, own).length > 0 || !(await folderOf(env, own)))
       throw new RefusedError(`${o.session} is open already, and not on ${o.profile}.\n\nChrome's \`close\` closes it, or open another session.`);
+    adopting = own;
   }
   const process = await holding(env, o.profile);
   // Checked after the wait, which another open of the profile may have started its browser in.
@@ -864,7 +868,11 @@ async function openOnProfile(env: Dependencies, ctx: CallContext, o: Opening) {
     for (const old of stale) env.DB.sql.exec("DELETE FROM notes WHERE session = ?", old.session);
     for (const gone of new Set(stale.flatMap((n) => [n.session, n.browser ?? n.session]))) env.DB.sql.exec("DELETE FROM browsers WHERE session = ?", gone);
     const ready = o.until === null && stale.some((n) => n.until !== null);
-    const [started] = await Promise.all([startProfile(env, ctx, o), ready ? vault(env, "state", { item: ITEM + o.profile, state: "ready" }) : null]);
+    const [started] = await Promise.all([
+      // A browser put back on a profile starts where its folder is, not where a new one would be placed.
+      startProfile(env, ctx, adopting ? { ...o, machine: adopting.machine } : o),
+      ready ? vault(env, "state", { item: ITEM + o.profile, state: "ready" }) : null,
+    ]);
     return started;
   }
   if (o.headed && process.headed === 0) {
