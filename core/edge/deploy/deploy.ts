@@ -111,16 +111,19 @@ export class Deploy extends DurableObject<Env> {
    * The apps the network lists, with their source's skills read again for those whose listing names another build than the
    * one held, and those no listing names any more gone. What was read within `FRESH` is believed, where a deploy hasn't said it
    * changed (`changed`): each read is a list of the bucket and a read of each listing. When it was read is kept in storage, since
-   * Cloudflare evicts an idle Durable Object within seconds, and each cold start would read every listing again.
+   * Cloudflare evicts an idle Durable Object within seconds, and each cold start would read every listing again. Past `FRESH`,
+   * what's held is answered while the listings are read again: every change made through Deploy marks them stale at once, so
+   * that read only finds what changed in the bucket some other way, and bumps the access stamp if it did.
    */
   async refresh(): Promise<Indexed[]> {
     const read = await this.ctx.storage.get<{ at: number; version: string }>("refreshed");
-    if (read && read.version === this.env.VERSION && Date.now() - read.at < FRESH) return this.#held();
+    const known = read?.version === this.env.VERSION;
+    if (known && Date.now() - read!.at < FRESH) return this.#held();
     if (!this.#refreshing) {
       this.#refreshing = this.#reading();
       this.ctx.waitUntil(this.#refreshing.catch(() => {}));
     }
-    return this.#refreshing;
+    return known ? this.#held() : this.#refreshing;
   }
 
   /** Reads the listings, again where they changed while it read, so what it gives (and stamps fresh) is after every change. */
