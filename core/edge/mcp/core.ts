@@ -19,7 +19,7 @@ import type { Built } from "../deploy/deploy.ts";
 import {
   callCoreService,
   DEVICE_EVENTS,
-  firstOwner,
+  ownsNetwork,
   heard,
   ownerOfApp,
   ownsNamespace,
@@ -89,12 +89,6 @@ export function named(tools: Json[]): Map<string, string> {
   return out;
 }
 
-/** Whether the caller owns the network (`network/owner` first owner, or `owner` relation in Permissions). */
-async function ownsNetwork(env: Env, who: Principal): Promise<string | null> {
-  const actor = who.actor ?? "network";
-  if ((await firstOwner(env)) === actor) return null;
-  return reaches(env, actor, "owner", "network");
-}
 
 function givenText(v: unknown): string {
   const text = JSON.stringify(v);
@@ -305,7 +299,7 @@ async function systemAppsList(env: Env, appName: string | undefined): Promise<Js
 /** `apps_system_set`: network-owner-only tool to approve or revoke a system app and its exact granted env keys. */
 async function systemAppSetTool(env: Env, args: Json, ctx: Context): Promise<Json> {
   const fail = (why: string) => new Error(JSON.stringify({ name: "RefusedError", message: why }));
-  const denied = await ownsNetwork(env, ctx.who);
+  const denied = await ownsNetwork(env, ctx.who.actor ?? "network");
   if (denied) throw fail(denied);
   const name = String(args.app ?? "");
   const { apps } = await deployDo(env, (d) => d.apps());
@@ -658,7 +652,7 @@ async function buildsInfo(env: Env, who: Principal): Promise<Json> {
 
 /** `update`: returns current edge and latest build status (edges deploy via GitHub Actions). */
 async function updateNow(env: Env, who: Principal, _signal?: AbortSignal): Promise<Json> {
-  const denied = await ownsNetwork(env, who);
+  const denied = await ownsNetwork(env, who.actor ?? "network");
   if (denied) throw new Error(denied);
   const network = await latestBuildsStatus(env);
   const version = typeof network.build === "string" ? network.build.split("+")[0] : "";
@@ -668,7 +662,7 @@ async function updateNow(env: Env, who: Principal, _signal?: AbortSignal): Promi
 /** `apps_snapshot` / `apps_restore`: snapshots or restores each Actor DO of an app or core service. */
 async function snapshotTool(env: Env, args: Json, who: Principal, restore: boolean): Promise<Json> {
   const fail = (why: string) => new Error(JSON.stringify({ name: "RefusedError", message: why }));
-  const denied = await ownsNetwork(env, who);
+  const denied = await ownsNetwork(env, who.actor ?? "network");
   if (denied) throw fail(denied);
 
   const name = String(args.app ?? "");
@@ -744,7 +738,7 @@ async function snapshotTool(env: Env, args: Json, who: Principal, restore: boole
 /** `apps_move`: moves an app's Actors from an owner it ran as to the owner it runs as now. */
 async function moveTool(env: Env, args: Json, who: Principal): Promise<Json> {
   const fail = (why: string) => new Error(JSON.stringify({ name: "RefusedError", message: why }));
-  const denied = await ownsNetwork(env, who);
+  const denied = await ownsNetwork(env, who.actor ?? "network");
   if (denied) throw fail(denied);
 
   const name = String(args.app ?? "");

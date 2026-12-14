@@ -190,6 +190,15 @@ async function cachedGroupsOf(env: Env, own: string): Promise<string[]> {
   return groups;
 }
 
+/**
+ * Whether `actor` owns the network, or why not: an `owner` tuple on `network`, which its first owner is given as it's set
+ * up and which is kept per isolate, or the bucket's `network/owner` until then.
+ */
+export async function ownsNetwork(env: Env, actor: string): Promise<string | null> {
+  const why = await reaches(env, actor, "owner", "network");
+  return why === null || (await firstOwner(env)) === actor ? null : why;
+}
+
 export async function firstOwner(env: Env): Promise<string | null> {
   const read = await readBlob(env, "network/owner").catch(() => null);
   const text = read?.text.trim() ?? "";
@@ -299,8 +308,7 @@ export async function owns(env: Env, whose: Whose, subject: string): Promise<boo
   return ensureAccessScope(async () => {
     if (!whose.actor) return normalizedCaller(whose).kind === "housekeeping";
     if (whose.actor === subject) return true;
-    if (subject === "network" && (await firstOwner(env)) === whose.actor) return true;
-    return (await reaches(env, whose.actor, "owner", subject)) === null;
+    return (await (subject === "network" ? ownsNetwork(env, whose.actor) : reaches(env, whose.actor, "owner", subject))) === null;
   });
 }
 

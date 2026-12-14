@@ -10,7 +10,7 @@ import { readBlob } from "../network.ts";
 import { idOf, kept, listing } from "./code.ts";
 import type { Built } from "./deploy.ts";
 import type { Deploy as ShipCall, From, Source } from "./ship.ts";
-import { entrypointsOf, firstOwner, hooksRun, ownsNamespace, reaches, type Whose } from "../platform.ts";
+import { entrypointsOf, hooksRun, ownsNamespace, ownsNetwork, reaches, type Whose } from "../platform.ts";
 
 type Json = any;
 
@@ -52,11 +52,6 @@ async function foundOwner(env: Env, actor: string, subject: string, name: string
   return null;
 }
 
-/** Whether `actor` owns the network (`network/owner` first owner, or `owner` tuple on `network`). */
-async function ownsNetwork(env: Env, actor: string): Promise<string | null> {
-  if ((await firstOwner(env)) === actor) return null;
-  return reaches(env, actor, "owner", "network");
-}
 
 /** Whether `source` is a repo of this network that exists in the bucket. */
 async function networkRepo(env: Env, source: string | undefined): Promise<string | null> {
