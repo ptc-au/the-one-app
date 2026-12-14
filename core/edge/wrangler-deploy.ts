@@ -65,7 +65,7 @@ async function cf<T = any>(path: string, init: RequestInit = {}): Promise<T> {
 async function resolveZone(url: URL): Promise<{ id: string; name: string; account: { id: string; name: string } }> {
   const labels = url.hostname.split(".");
   for (let i = 0; i < labels.length - 1; i++) {
-    const zones = await cf<Array<{ id: string; name: string; account: { id: string; name: string } }>>(`/zones?name=${labels.slice(i).join(".")}`).catch(() => []);
+    const zones = await cf<Array<{ id: string; name: string; account: { id: string; name: string } }>>(`/zones?name=${labels.slice(i).join(".")}`);
     if (zones[0]) return zones[0];
   }
   throw new Error(`CLOUDFLARE_API_TOKEN cannot see a zone for ${url.hostname}`);
