@@ -3,7 +3,8 @@
 import { unzipSync } from "fflate";
 import mime from "mime";
 import CORE_TOOLS from "./mcp/tools.json";
-import { currentAccessStamp, ensureAccessScope, invalidateAccessScope, onAccessChange, syncAccessStamp } from "./access.ts";
+import { currentAccessStamp, ensureAccessScope, invalidateAccessScope, onAccessChange, requestStamp, syncAccessStamp } from "./access.ts";
+import { currentTrace } from "./trace.ts";
 import { durable } from "./durable.ts";
 import { LruCache } from "./lru.ts";
 import { blob as blobUrl, presigner, readBlob, writeBlob } from "./network.ts";
@@ -498,6 +499,8 @@ async function invokeBuilt(env: Env, app: Built, exportName: string, args: Json,
     subject: who.subject,
     caller,
     ...(who.device && { device: who.device }),
+    traceparent: who.traceparent ?? currentTrace(),
+    stamp: await requestStamp(env),
   };
   const answer = (await durable(env.ACTORS, `${app.id}/${actorName}`, (a) => a.run(call), { repeat: false })) as Answer;
   if ("error" in answer) throw new Error(answer.error);

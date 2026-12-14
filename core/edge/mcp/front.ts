@@ -1,7 +1,7 @@
 // The network's MCP front door on the edge: answers initialize, server/discover, ping, tools/list, tools/call,
 // tasks/*, resources/list|read, skills/list|get, events/list|poll, one/event, and one/built directly on Workers.
 import tools from "./tools.json";
-import { invalidateAccessScope } from "../access.ts";
+import { invalidateAccessScope, requestStamp } from "../access.ts";
 import { durable } from "../durable.ts";
 import { keepDeviceXWing } from "../network.ts";
 import { signedBy } from "../ask.ts";
@@ -507,6 +507,7 @@ async function run(env: Env, input: Input, who: Principal, link: boolean, app: B
       subject: who.subject,
       caller: who.caller,
       traceparent: input.traceparent,
+      stamp: await requestStamp(env),
     };
     answer = await durable(env.ACTORS, `${app.id}/${actor}`, (a) => a.run(call) as unknown as Promise<Answer>, { repeat: false }).catch((error: Error): Answer => ({
       error: JSON.stringify({ name: "Error", message: `${app.id}'s Actor on Workers failed: ${error.message}` }),

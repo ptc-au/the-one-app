@@ -57,7 +57,7 @@ import {
 import { builtModules, dynamic, type Answer, type Caller, type Whose } from "./actor.ts";
 
 /** Runs a binding's call in its own access scope, as a span of the request the app is answering. */
-const scoped = <T>(props: Whose, name: string, fn: () => Promise<T>): Promise<T> => withSpans(() => timed(name, () => withAccessScope(fn)), props.traceparent);
+const scoped = <T>(props: Whose, name: string, fn: () => Promise<T>): Promise<T> => withSpans(() => timed(name, () => withAccessScope(fn, props.stamp)), props.traceparent);
 
 /** Blobs bigger than this stream over RPC rather than buffering in Worker memory. */
 const STREAM_ABOVE = 2_000_000;

@@ -62,6 +62,8 @@ export type ActorCall = {
   device?: string;
   /** The span of the request it's for, which the Actor's spans go under. */
   traceparent?: string;
+  /** The access stamp the request read, which the call is checked against (`access.ts`). */
+  stamp?: string;
 };
 
 /** Tool execution answer or JSON-serialized error payload. */
@@ -85,6 +87,8 @@ export type Whose = {
   descriptor?: AppDescriptor;
   /** The span of the request the call is for. */
   traceparent?: string;
+  /** The access stamp that request read. */
+  stamp?: string;
 };
 
 const COMPATIBILITY = "2026-11-01";
@@ -235,6 +239,7 @@ export class AppActor extends DurableObject<Env> {
         ...(call.device && { device: call.device }),
         descriptor,
         ...(call.traceparent && { traceparent: call.traceparent }),
+        ...(call.stamp !== undefined && { stamp: call.stamp }),
       };
       let facet: Facet | undefined;
       let pending = false;
@@ -267,7 +272,7 @@ export class AppActor extends DurableObject<Env> {
         this.#inFlight--;
         this.#release(facet, pending, `${call.app} idle`, false);
       }
-    });
+    }, call.stamp);
   }
 
   /** Handles snapshot, restore, and move messages for this Actor's SQLite database. */
