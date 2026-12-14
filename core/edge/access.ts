@@ -1,15 +1,14 @@
-// Global access-control revocation stamp backed by R2's strong read-after-write consistency.
-// Every access-changing mutation (device/person removal, owner change, permission change)
-// writes a new value to `network/access-stamp` in R2 after committing to D1 or DO SQLite.
-// Incoming requests read `HEAD network/access-stamp` at most once per request via AsyncLocalStorage;
-// if the ETag changed, every isolate-local auth and permission cache is cleared before answering.
+// Global access-control revocation stamp, kept by the network's Permissions Durable Object, whose storage is strongly
+// consistent. Every access-changing mutation (device/person removal, owner change, permission change, a deploy)
+// bumps it after committing to D1 or DO SQLite. Incoming requests read it at most once per request via
+// AsyncLocalStorage; if it changed, every isolate-local auth and permission cache is cleared before answering.
 // What a request calls for it (an app's Actor, the bindings that app calls) is handed the request's stamp, so the
 // whole request is checked against the one stamp it read, wherever it runs.
 import { AsyncLocalStorage } from "node:async_hooks";
-import { timed } from "./trace.ts";
+import { durable } from "./durable.ts";
 
+/** Where edges on the build before this one read the stamp, which a bump writes too until they're gone. */
 const STAMP_KEY = "network/access-stamp";
-const encoder = new TextEncoder();
 
 type Scope = { stamp?: string | null; head?: Promise<string | null> };
 const scope = new AsyncLocalStorage<Scope>();
@@ -77,7 +76,7 @@ export async function syncAccessStamp(env: Env): Promise<string | null> {
 async function headStamp(env: Env, active: Scope | undefined): Promise<string | null> {
   let current: string;
   try {
-    current = (await timed("access stamp", () => env.R2.head(STAMP_KEY)))?.etag ?? "";
+    current = await durable(env.PERMISSIONS, "network", (permissions) => permissions.stamp());
   } catch (error) {
     console.log(JSON.stringify({ access: "stamp head failed; bypassing isolate cache", error: String(error) }));
     isolateStamp = undefined;
@@ -100,29 +99,22 @@ export function currentAccessStamp(): string | undefined {
 }
 
 /**
- * Advances the global access stamp in R2 after an access-changing mutation commits.
+ * Advances the global access stamp after an access-changing mutation commits.
  * Clears local isolate caches and updates any active request scope.
  */
 export async function bumpAccessStamp(env: Env): Promise<string> {
-  const body = encoder.encode(`${Date.now()}-${crypto.randomUUID()}`);
-  let lastError: unknown;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      const wrote = await env.R2.put(STAMP_KEY, body);
-      if (!wrote) throw new Error(`The bucket didn't write ${STAMP_KEY}`);
-      const next = wrote.etag;
-      clearAll();
-      isolateStamp = next;
-      const active = scope.getStore();
-      if (active) active.stamp = next;
-      return next;
-    } catch (error) {
-      lastError = error;
-    }
-  }
-  clearAll();
-  isolateStamp = undefined;
   const active = scope.getStore();
-  if (active) active.stamp = null;
-  throw lastError;
+  try {
+    const next = await durable(env.PERMISSIONS, "network", (permissions) => permissions.bump());
+    await env.R2.put(STAMP_KEY, next);
+    clearAll();
+    isolateStamp = next;
+    if (active) active.stamp = next;
+    return next;
+  } catch (error) {
+    clearAll();
+    isolateStamp = undefined;
+    if (active) active.stamp = null;
+    throw error;
+  }
 }

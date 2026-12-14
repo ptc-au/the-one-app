@@ -74,9 +74,9 @@ pub const ASSUMPTIONS: &[Assumption] = &[
         rules_out: "an attacker or relay spoofing another device's `EndpointId` on an incoming `one/peer/1` connection or reading/modifying its frames",
     },
     Assumption {
-        id: "r2-access-stamp-strong-consistency",
-        says: "Cloudflare R2 provides strong read-after-write consistency for object PUT and HEAD operations, so reading `network/access-stamp` after `Network.accessChanged` writes it observes the new ETag immediately across all isolates and `/relay/members`.",
-        doc: "https://developers.cloudflare.com/r2/reference/consistency/",
+        id: "durable-object-access-stamp-strong-consistency",
+        says: "A Durable Object's storage is strongly consistent and its output gate holds a call's answer until what it wrote is durable, so once `Permissions.bump` answers, every later `Permissions.stamp` from any isolate, `/relay/members` too, returns the new stamp.",
+        doc: "https://developers.cloudflare.com/durable-objects/api/storage-api/",
         rules_out: "a revoked device being accepted by an offline-returning peer that refreshes its signed member list from `/relay/members`",
     },
     Assumption {

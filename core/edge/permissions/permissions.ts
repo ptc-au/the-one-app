@@ -63,6 +63,17 @@ export class Permissions extends DurableObject<Env> {
     };
   }
 
+  /** The network's access stamp (`access.ts`), which `bump` changes whenever who reaches what may have changed. */
+  stamp(): string {
+    return this.ctx.storage.kv.get<string>("access stamp") ?? "";
+  }
+
+  bump(): string {
+    const next = crypto.randomUUID();
+    this.ctx.storage.kv.put("access stamp", next);
+    return next;
+  }
+
   /** Whether `who` is `relation` of `artifact`, as the tuples say, or why not in a server's words (`Server::reaches`). */
   async reach(who: string, relation: string, artifact: string): Promise<{ refused: string | null }> {
     return { refused: await reach(this.#host(), who, relation, artifact) };
