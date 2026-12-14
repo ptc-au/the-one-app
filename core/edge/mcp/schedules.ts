@@ -21,7 +21,7 @@ const CORE_SCHEDULES: readonly { service: "encryption"; export: string; tool: st
 /** The network's one Schedules object. */
 export const SCHEDULES = "network-oc";
 
-/** The one before it, made in London (PTC) and Dallas (personal) by cron; its rows are copied to `SCHEDULES`. */
+/** The one before it, made in London (PTC) and Dallas (personal) by cron. Its rows were copied to `SCHEDULES`. */
 const OLD = "network";
 
 type Rows = { scheduled: { app: string; export: string; at: number }[]; subjects: { app: string; subject: string }[] };
@@ -35,26 +35,29 @@ export class Schedules extends DurableObject<Env> {
     ctx.blockConcurrencyWhile(async () => {
       ctx.storage.sql.exec("create table if not exists scheduled (app text not null, export text not null, at integer not null, primary key (app, export))");
       ctx.storage.sql.exec("create table if not exists subjects (app text not null, subject text not null, primary key (app, subject))");
-      if (this.#old || ctx.storage.kv.get("copied")) return;
+      if (this.#old || ctx.storage.kv.get("cleared")) return;
+      // Copied again, for any row the old one took after the first copy, then cleared once every row of it is here.
       const rows = await durable(env.SCHEDULES, OLD, (old) => old.rows());
       for (const row of rows.scheduled) ctx.storage.sql.exec("insert or ignore into scheduled values (?, ?, ?)", row.app, row.export, row.at);
       for (const row of rows.subjects) ctx.storage.sql.exec("insert or ignore into subjects values (?, ?)", row.app, row.subject);
-      ctx.storage.kv.put("copied", Date.now());
-      console.log(JSON.stringify({ schedules: "copied", scheduled: rows.scheduled.length, subjects: rows.subjects.length }));
+      const missing =
+        rows.scheduled.filter((row) => !ctx.storage.sql.exec("select 1 from scheduled where app = ? and export = ?", row.app, row.export).toArray().length).length +
+        rows.subjects.filter((row) => !ctx.storage.sql.exec("select 1 from subjects where app = ? and subject = ?", row.app, row.subject).toArray().length).length;
+      if (missing) throw new Error(`${missing} of the old Schedules' rows aren't here, so it isn't cleared`);
+      await durable(env.SCHEDULES, OLD, (old) => old.clear());
+      ctx.storage.kv.delete("copied");
+      ctx.storage.kv.put("cleared", Date.now());
+      const held = (table: string) => ctx.storage.sql.exec<{ n: number }>(`select count(*) as n from ${table}`).one().n;
+      console.log(JSON.stringify({ schedules: "old cleared", old: { scheduled: rows.scheduled.length, subjects: rows.subjects.length }, now: { scheduled: held("scheduled"), subjects: held("subjects") } }));
     });
   }
 
   /** An app's Actor for `subject` has data, so the app's schedules run for it. */
-  async list(app: string, subject: string): Promise<void> {
-    // An edge still on the code before can tell the old object; it passes it on.
-    if (this.#old) {
-      await durable(this.env.SCHEDULES, SCHEDULES, (schedules) => schedules.list(app, subject));
-      return;
-    }
+  list(app: string, subject: string) {
     this.ctx.storage.sql.exec("insert or ignore into subjects values (?, ?)", app, subject);
   }
 
-  /** The old object's rows, for the new one to copy. */
+  /** The old object's rows, for the new one to copy before it clears them. */
   rows(): Rows {
     const { sql } = this.ctx.storage;
     return {
@@ -63,15 +66,18 @@ export class Schedules extends DurableObject<Env> {
     };
   }
 
+  /** Deletes the old object's rows and alarm. */
+  async clear() {
+    await this.ctx.storage.deleteAlarm();
+    await this.ctx.storage.deleteAll();
+  }
+
   /** Evaluates due schedules and arms the alarm for the next run. */
   async wake() {
-    if (this.#old) return this.ctx.storage.deleteAlarm();
     await this.#tick();
   }
 
   async alarm() {
-    // The old object's alarm runs nothing and isn't armed again.
-    if (this.#old) return;
     // Cloudflare tries an alarm again where it throws, so what it throws stays thrown; its stack is the Worker's to log.
     await this.#tick().catch((error) => {
       failing(error);
