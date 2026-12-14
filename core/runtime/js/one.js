@@ -376,11 +376,17 @@ function deviceBindings(app) {
       version: () => call("chrome.version"),
       async launch(session, options = {}) {
         const userData = options.userData === undefined ? undefined : (await blob(options.userData)).id;
-        await call("chrome.launch", { session, headed: options.headed ?? false, blob: userData });
+        await call("chrome.launch", {
+          session,
+          headed: options.headed ?? false,
+          own: options.own ?? false,
+          url: options.url,
+          blob: userData,
+        });
       },
       list: () => call("chrome.list"),
       send: (session, method, params = {}, options = {}) => call("chrome.send", { session, method, params, target: options.target }),
-      quit: (session) => call("chrome.quit", { session }),
+      quit: (session, options = {}) => call("chrome.quit", { session, pack: options.pack ?? true }),
       packed: async (session) => stream(await call("chrome.packed", { session })),
       close: async (session) => void (await call("chrome.close", { session })),
       downloads: (session) => call("chrome.downloads", { session }),

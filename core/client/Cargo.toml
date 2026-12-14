@@ -68,10 +68,12 @@ libc = "0.2"
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 rusqlite = { version = "0.41", features = ["bundled"] }
 
-# What a phone is called, which only its system says (`name` in `src/lib.rs`).
+# What a phone is called, which only its system says (`name` in `src/lib.rs`), and a Mac's own quit for the Chrome of a
+# window its person has open (`macos_quit` in `src/native/chrome.rs`).
 [target.'cfg(target_os = "macos")'.dependencies]
 plist = "1"
 apple-native-keyring-store = { version = "1", features = ["keychain"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSRunningApplication", "libc"] }
 
 # How busy a Windows computer is (`src/load.rs`).
 [target.'cfg(windows)'.dependencies]

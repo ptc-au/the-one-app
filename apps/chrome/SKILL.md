@@ -39,8 +39,10 @@ cheaper still.
   Computer Use's tools act on it by pixels, for what only a picture shows: it's the page alone, not Chrome's own address bar and
   tabs. Its screen is 1280×800 until a person's view
   resizes it to fit, and a screenshot says its size.
-- `headed` is for an app whose person uses the browser themselves, as `update_profile` does: Chrome's own
-  window, with its toolbar, tabs and extensions, on a screen of its own, which its live view shows whole. Leave it off for your own work.
+- `headed` is Chrome's own window, with its toolbar, tabs and extensions, on a screen of its own, which its live view
+  shows whole, for your person to watch or use beside you. It's yours, though, driven as any browser is: sites can tell
+  an agent controls this window, and some, banks especially, refuse a sign-in in it. For a sign-in your person does
+  themselves, `update_profile` opens their own window instead. Leave it off for your own work.
 
 The first browser on a server loads Chrome's image (about 1.2 GB) from the network's bucket, which takes a minute or two;
 after that `open` takes a few seconds. A browser nobody has called or watched for 90 seconds
@@ -71,14 +73,15 @@ copy of it, already signed in as them; then use the other tools with its session
   kept every 5 minutes, and the next browser on the profile starts from them, whether the last one was saved,
   discarded or lost when its computer restarted. The rest of the profile (history, extensions) is kept only by
   `save_profile`.
-- When your person updates the profile, a hidden browser is turned into a Chrome window on the same profile (its
-  cookies carried), and every other session's page is opened again at its URL. Your next call on that browser says so,
-  and you carry on with the reopened page, redoing any input that wasn't saved. An agent opening a profile while your
-  person's Chrome window is open gets a window of its own, so their tab isn't disturbed.
+- When your person updates the profile, they get their own Chrome window on it: a plain Chrome on the profile, with no
+  DevTools at all, so a site can't tell it from one they opened themselves, and which you never drive. It's theirs until
+  they save or close it: `open` on that profile while it's open says so, and nothing of yours joins it. If a browser of
+  yours was on the profile, it's closed first, and their window starts where its folder was, so what it held is there;
+  your next call on the profile then says it's their person's, and once they're done `open` the profile again.
 - Signing in is your person's. Never ask for, read out or type their password, a code or a passkey, even if they
-  offer. When a site wants them signed in, `update_profile` opens the profile's browser for them (with a `url`, at that
-  site's sign-in page), and you tell them: sign in on it under your call, where your chat shows apps' pages, or open
-  Settings › Vault on any of their devices and tap the profile under Chrome Profiles; then tap Save.
+  offer. When a site wants them signed in, `update_profile` opens their own window on the profile for them (with a `url`,
+  at that site's sign-in page), and you tell them: sign in to it on their computer, or open Settings › Vault on any of
+  their devices and tap the profile under Chrome Profiles; then tap Save.
   `notifications_send`, saying so, reaches their devices. It's saved by itself after 15 minutes. Don't use that
   browser while they do; once it's saved, `open` the profile again.
 - `save_profile` and `discard_profile` always name a `session`. They finish your person's update only when they ask, with

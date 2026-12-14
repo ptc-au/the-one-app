@@ -1,8 +1,9 @@
 // Chrome: a Google Chrome of the person's own, on their computer where the One App is open, driven over the Chrome
 // DevTools Protocol (`env.CHROME`, on the device: this app's functions that use a device's bindings run beside it, so each
-// tool's many DevTools commands cost no round trip). It runs hidden, nothing drawn on anyone's screen, or with `headed`
-// as Chrome's own window for a person who uses it live. Its tools are Playwright MCP's, named as it names them
-// without `browser_`, and each takes the browser's `session`.
+// tool's many DevTools commands cost no round trip). It runs hidden, nothing drawn on anyone's screen, or as Chrome's own
+// window: an agent's, which is driven as any browser is, or its person's own, which has no DevTools at all and which
+// nothing drives, so a site can't tell it from one they opened themselves. Its tools are Playwright MCP's, named as it
+// names them without `browser_`, and each takes the browser's `session`.
 //
 // A browser's record, in the app's database, says which device it's on. A browser is stopped with `close`, its folder
 // with it, and left alone to stop by itself once it's gone unused (the device's Chrome does that, keeping its folder).
@@ -24,14 +25,17 @@
 // joins or starts it. A save or a discard closes only that user's tab; as the last one, it saves or discards the
 // browser. `close` refuses to close a browser on a profile until it's saved or discarded, unless the note says not to
 // save it. An update's note says when it ends: `save_updates`, run every minute, saves and closes any past it, once.
-// A profile's browser that only agents are in is hidden, so there's no window for a person to use: their update starts
-// it again headed on the same profile, and each other user's page is opened again at its URL, saying so once.
+// A profile's browser that only agents are in is hidden, so there's no window for a person to use. Their update is their
+// own window, which no agent is in: the browser already on the profile is quit, and their window starts on the folder it
+// leaves, so what it holds is there, and every other note of the profile goes. While it's open the profile is theirs, and
+// an agent's next call on it says so.
 //
 // An update's note also holds its `state`, so every app and agent sees the same one. It changes only as `STEPS` says:
 // `starting` (its browser started, which may mean fetching Chrome), `opening` (the profile going in), `ready`, then
 // `saving` or `discarding`, and the note is gone once it's closed. `failed`, with `why`, is one that couldn't start, and
-// `closed` is one whose browser is gone or whose tab was closed (its person closed it; a Mac's Chrome stays running
-// with none), which `save_updates` finds, and its person can Open Again (`update_profile`) or Discard. Each
+// `closed` is one whose browser is gone, which `save_updates` finds, and its person can Open Again (`update_profile`) or
+// Discard. A browser's window its person closes ends it where the system ends Chrome with it; a Mac's Chrome stays
+// running with no window, so there their window ends with the update's own time. Each
 // call is one step from the state it finds, so a step that isn't one (Save while it's starting, Update while it's
 // saving) is refused. A save that fails leaves the browser as it was, with why, so nothing in it is lost, and it's saved
 // once its person tries again. A save that stops moving was cut off with its device or with this app restarting, so
@@ -97,7 +101,8 @@ export const folders = query({
 
 const sessionArg = { type: "string" } as const;
 
-// Starts a browser here, from `userData`'s blob if it's new.
+// Starts a browser here, from `userData`'s blob if it's new, and says whether its Chrome is a window of its person's
+// own, which nothing drives.
 export const launch = fn({
   internal: true,
   placement: "device",
@@ -107,6 +112,8 @@ export const launch = fn({
     properties: {
       session: sessionArg,
       headed: { type: "boolean" },
+      own: { type: "boolean", description: "a window of its person's own: a plain Chrome on the folder, with no DevTools" },
+      url: { type: "string", description: "the page a window of its person's own starts at" },
       userData: { type: "object", properties: { artifact: { type: "string" }, key: { type: "string" } }, required: ["artifact", "key"] },
       cookies: { type: "object", properties: { artifact: { type: "string" }, key: { type: "string" } }, required: ["artifact", "key"] },
     },
@@ -118,14 +125,27 @@ export const launch = fn({
       if (!stored) throw new RefusedError("The user data dir to start from isn't where it was kept.");
       userData = stored.body;
     }
-    await env.CHROME.launch(args.session, { headed: args.headed, ...(userData ? { userData } : {}) });
+    let cookies: JsonObject[] | undefined;
     if (args.cookies) {
       const stored = await (await env.BLOBS.open(args.cookies.artifact, "viewer")).get(args.cookies.key);
       if (!stored) throw new RefusedError("The sign-ins to start from aren't where they were kept.");
-      const cookies = (JSON.parse(await stored.text()) as JsonObject[]).map(cookieIn);
-      await env.CHROME.send(args.session, "Storage.setCookies", { cookies }, { target: "browser" });
+      cookies = (JSON.parse(await stored.text()) as JsonObject[]).map(cookieIn);
     }
-    return {};
+    const own = args.own === true;
+    const url = args.url === undefined ? {} : { url: args.url };
+    if (own && cookies) {
+      // Nothing drives their window, so a hidden Chrome on the same folder puts the sign-ins in first, writes them down,
+      // and ends: their window starts from the folder it leaves.
+      await env.CHROME.launch(args.session, { headed: false, ...(userData ? { userData } : {}) });
+      await env.CHROME.send(args.session, "Storage.setCookies", { cookies }, { target: "browser" });
+      await env.CHROME.quit(args.session, { pack: false });
+      await env.CHROME.launch(args.session, { headed: true, own: true, ...url });
+    } else {
+      await env.CHROME.launch(args.session, { headed: args.headed, ...(own ? { own: true } : {}), ...url, ...(userData ? { userData } : {}) });
+      if (cookies) await env.CHROME.send(args.session, "Storage.setCookies", { cookies }, { target: "browser" });
+    }
+    const started = (await env.CHROME.list()).find((browser) => browser.session === args.session);
+    return { own: started?.own === true };
   },
 });
 
@@ -652,7 +672,7 @@ async function quitAndPack(env: Dependencies, process: Browser): Promise<number>
 
 /** The browser's folder on its device, if it still has one: it's what a save packs, and what a browser put back on a profile starts from. */
 const folderOf = async (env: Env<"DEVICES">, browser: Pick<Browser, "device" | "machine" | "session">) =>
-  (await ask<readonly { session: string; running: boolean }[]>(env, browser, "folders")).find((f) => f.session === browser.session);
+  (await ask<readonly { session: string; running: boolean; own?: boolean }[]>(env, browser, "folders")).find((f) => f.session === browser.session);
 
 // Saves a profile from its browser, saying each stage as it goes: Chrome quit and the user data dir packed, then sent
 // as its contents in the Vault, which keeps the last save until this one is whole. Interrupted after the quit, it is
@@ -671,8 +691,7 @@ async function saveProfile(env: Dependencies, ctx: CallContext, name: string, pr
 // once, then closed. One that couldn't be saved or closed is ready again, saying why, and kept as it is.
 async function finish(env: Dependencies, ctx: CallContext, name: string, session: string, event: "save" | "discard" | "expire") {
   const note = noteOf(env, session);
-  if (note?.profile !== name)
-    throw new RefusedError(`${name} has no browser ${session === updateSession(name) ? "your person is updating it in" : `called ${session}`}`);
+  if (note?.profile !== name) throw new RefusedError(`${name} has no browser called ${session}.`);
   // A save that's still moving is left to itself, so two of them can't pack the same folder; one that stopped moving was
   // cut off with its device or with this app restarting, and this call, or `save_updates`, finishes it.
   if (event === "save" && note.state === "saving" && note.at >= Date.now() - LOST_MINUTES * 60_000)
@@ -723,7 +742,7 @@ async function openBrowser(
   }
   const there = browser;
   try {
-    const known = (await ask<readonly { session: string; running: boolean }[]>(env, there, "folders")).find((f) => f.session === args.session);
+    const known = (await ask<readonly { session: string; running: boolean; own?: boolean }[]>(env, there, "folders")).find((f) => f.session === args.session);
     if (!known?.running) {
       const from = known ? undefined : await startFrom(env, ctx, args.session);
       ctx.progress(`Starting Chrome on ${there.machine}`);
@@ -754,7 +773,9 @@ interface Opening {
   readonly headed: boolean;
 }
 
-// Starts the profile's browser under `o.session`, from its last save and the sign-ins kept since.
+// Starts the profile's browser under `o.session`, from its last save and the sign-ins kept since. A person's update is
+// their own window (`own`), which nothing drives: the device says whether the client that started it can leave DevTools
+// out, and one that can't is driven as any browser is.
 async function startProfile(env: Dependencies, ctx: CallContext, o: Opening) {
   // Its note first, so another `open` of the profile waits rather than starting a second Chrome.
   write(env, o.session, { profile: o.profile, browser: o.session, tab: null, restarted: null, save: o.save, until: o.until, state: "starting", stage: null, why: null, window: null });
@@ -766,14 +787,21 @@ async function startProfile(env: Dependencies, ctx: CallContext, o: Opening) {
       "INSERT OR REPLACE INTO browsers (session, device, machine, description, headed, created, browser, owed) VALUES (?, ?, ?, ?, ?, ?, ?, 0)",
       o.session, where.id, where.name, o.description, o.headed ? 1 : 0, Date.now(), o.session,
     );
-    const known = (await ask<readonly { session: string; running: boolean }[]>(env, there, "folders")).find((f) => f.session === o.session);
+    const known = (await ask<readonly { session: string; running: boolean; own?: boolean }[]>(env, there, "folders")).find((f) => f.session === o.session);
     const from = known ? undefined : await startFrom(env, ctx, o.session);
     ctx.progress(`Starting Chrome on ${where.name}`);
-    await ask(env, there, "launch", { session: o.session, headed: o.headed, ...from });
-    write(env, o.session, { tab: (await firstTab(env, there)) ?? null });
+    const { own } = await ask<{ own?: boolean }>(env, there, "launch", {
+      session: o.session,
+      headed: o.headed,
+      ...(o.until === null ? {} : { own: true }),
+      ...(o.url === undefined ? {} : { url: o.url }),
+      ...from,
+    });
+    write(env, o.session, { tab: own ? null : ((await firstTab(env, there)) ?? null) });
     if (o.until !== null) await step(env, ctx, o.session, "opened", { window: o.headed ? where.name : null });
     else write(env, o.session, { state: "ready" });
-    const opened = o.url === undefined ? {} : await drives<{ text: string }>(env, o.session, "navigate", { url: o.url });
+    // Their own window went to the page as it started; one that's driven goes there now.
+    const opened = o.url === undefined || own ? {} : await drives<{ text: string }>(env, o.session, "navigate", { url: o.url });
     return { session: o.session, device: where.id, profile: o.profile, ...opened, ...(o.headed ? { window: where.name } : {}) };
   } catch (why) {
     // A browser that couldn't start has nothing to carry on with. Its folder, if there was one, stays.
@@ -785,9 +813,9 @@ async function startProfile(env: Dependencies, ctx: CallContext, o: Opening) {
   }
 }
 
-// A hidden browser is a windowless Chrome, so a person can't be shown a tab of it. A person's update starts it again
-// headed on its own profile (its folder, so everything in it is carried), and every other user's page is opened again
-// at its URL, in a window of its own kept out of the way.
+// A hidden browser is a windowless Chrome, so a person can't be shown a tab of it: an agent's window on the profile
+// starts it again as a window on its own profile (its folder, so everything in it is carried), and every other user's
+// page is opened again at its URL, in a window of its own kept out of the way.
 async function restartHeaded(env: Dependencies, ctx: CallContext, process: Browser, name: string, caller: { session: string; url?: string }): Promise<string | undefined> {
   const others = sharing(env, process).filter((n) => n.session !== caller.session);
   const { targetInfos } = await devtools<{ targetInfos: readonly { targetId: string; type: string; url: string }[] }>(env, process, "Target.getTargets", {}, "browser");
@@ -804,15 +832,15 @@ async function restartHeaded(env: Dependencies, ctx: CallContext, process: Brows
     write(env, other.session, {
       tab,
       restarted:
-        `${name} was restarted so your person could use it in a Chrome window. Your page is open again at ${other.url}. ` +
+        `${name} was restarted as a Chrome window on ${process.machine}. Your page is open again at ${other.url}. ` +
         "Check that page and redo any input that wasn't saved.",
     });
   }
   return first;
 }
 
-// Joins a user to a running browser with a tab of their own: a person's, or an agent's, in a window of its own so the
-// person's own tab isn't disturbed; one in a hidden browser shares its window.
+// Joins a user to a running browser with a tab of their own: an agent's, in a window of its own so its person's window
+// isn't disturbed; one in a hidden browser shares its window.
 async function joinRow(env: Dependencies, ctx: CallContext, o: Opening, process: Browser, headed: boolean, tab?: string | null) {
   const how: TabWindow = o.headed ? "window" : headed ? "quiet" : "same";
   const target = tab ?? (await createTab(env, process, o.url ?? "about:blank", how));
@@ -841,8 +869,49 @@ async function joinRow(env: Dependencies, ctx: CallContext, o: Opening, process:
   return { session: o.session, device: process.device, profile: o.profile, ...opened, ...(headed || o.headed ? { window: process.machine } : {}) };
 }
 
-// Opens a profile for a user: joins the browser it's in, or starts one. A person's update turns a hidden browser headed
-// on the same profile first, which is the only way a person is shown a tab of it.
+// Opens a person's window on a profile: their own Chrome, which nothing drives, so it's never a tab in a browser agents
+// are in, and no agent is ever in it. The profile's browser, if one is running on a computer with a screen, is quit and
+// their window starts from its folder, so everything in it is there; one on a computer with no screen (a server's
+// container) has its work saved to the profile first, and their window starts from that where they are. Every other
+// note of the profile goes either way, so an agent's next call on it says it's their person's window.
+async function openPersonWindow(env: Dependencies, ctx: CallContext, o: Opening, process: Browser | undefined) {
+  const session = process?.session ?? o.session;
+  const theirs = process && sharing(env, process).find((n) => n.until !== null && n.state === "ready");
+  if (process && theirs) {
+    // Their window is up already: this carries on with it, moving only when it ends.
+    await shown(env, write(env, theirs.session, { save: o.save, until: o.until, state: "ready", stage: null, why: null, window: process.machine }));
+    return { session: theirs.session, device: process.device, profile: o.profile, window: process.machine };
+  }
+  const onScreen = process ? await hasScreen(env, process.device) : false;
+  if (process && !onScreen) {
+    // Nothing of a window can be shown on a computer with no screen, so what its browser holds is saved to the profile,
+    // and their window starts from that on a computer of theirs that has one.
+    const user = sharing(env, process).find((n) => n.session === process.session) ?? sharing(env, process)[0];
+    if (user) await saveProfile(env, ctx, o.profile, process, user.session);
+    await stopBrowser(env, process.session);
+  }
+  for (const old of notes(env).filter((n) => n.profile === o.profile)) {
+    await forget(env, ctx, old.session);
+    env.DB.sql.exec("DELETE FROM browsers WHERE session = ?", old.browser ?? old.session);
+  }
+  if (process && onScreen) {
+    // Their window has no DevTools to hand a browser over through, so the browser agents were in is quit, and their
+    // window is the folder it leaves.
+    env.DB.sql.exec("DELETE FROM browsers WHERE session = ?", process.session);
+    ctx.progress("Quitting the browser");
+    await ask(env, process, "stop", { session: process.session, pack: true });
+  }
+  return startProfile(env, ctx, { ...o, session, headed: true, ...(process && onScreen ? { machine: process.machine } : {}) });
+}
+
+// Whether a computer has a screen its person is at: a Mac or a Windows PC. A Linux machine is a server's container, with
+// no one in front of it.
+async function hasScreen(env: Env<"DEVICES">, device: string): Promise<boolean> {
+  return (await env.DEVICES.list()).find((d) => d.id === device)?.os !== "linux";
+}
+
+// Opens a profile for a user: joins the browser it's in, or starts one. A person's update is their own window, which an
+// agent never joins: while it's open, the profile is theirs.
 async function openOnProfile(env: Dependencies, ctx: CallContext, o: Opening) {
   const note = noteOf(env, o.session);
   if (note && note.profile !== o.profile)
@@ -861,6 +930,11 @@ async function openOnProfile(env: Dependencies, ctx: CallContext, o: Opening) {
   // Checked after the wait, which another open of the profile may have started its browser in.
   const pending = busy(env, o.profile);
   if (pending) throw new RefusedError(`${o.profile} is ${pending.state} in ${pending.session}. Try again in a moment.`);
+  if (o.until !== null) return openPersonWindow(env, ctx, o, process);
+  // While a person's window holds the profile it's theirs: no agent opens it, or joins it.
+  const person = process && sharing(env, process).find((n) => n.until !== null);
+  if (process && person)
+    throw new RefusedError(`${o.profile} is open in your person's own window on ${process.machine}; it's theirs until they save or close it.`);
   if (!process) {
     // Its last browser is gone, so its users' tabs are too. Start again under this session, whose note is written
     // before anything waits, so an open at the same time finds it starting rather than starting a second Chrome.
@@ -887,18 +961,10 @@ async function openOnProfile(env: Dependencies, ctx: CallContext, o: Opening) {
     return started;
   }
   if (o.headed && process.headed === 0) {
+    // An agent's window on a profile whose browser is hidden: it's started again as a window, and that agent joins it.
     if (note) await forget(env, ctx, o.session);
-    try {
-      const first = await restartHeaded(env, ctx, process, o.profile, { session: o.session, url: o.url });
-      return joinRow(env, ctx, o, process, true, first);
-    } catch (why) {
-      // An update that couldn't be shown says so on the profile, with Try Again.
-      if (o.until !== null) {
-        if (o.session !== process.session) env.DB.sql.exec("DELETE FROM browsers WHERE session = ?", o.session);
-        await shown(env, write(env, o.session, { profile: o.profile, browser: process.session, tab: null, save: o.save, until: o.until, state: "failed", stage: null, why: why instanceof Error ? why.message : String(why), window: null }));
-      }
-      throw why;
-    }
+    const first = await restartHeaded(env, ctx, process, o.profile, { session: o.session, url: o.url });
+    return joinRow(env, ctx, o, process, true, first);
   }
   if (note && note.state === "ready" && (note.browser ?? note.session) === process.session) {
     // Carried on: its tab is the one it acts on.
@@ -915,7 +981,7 @@ async function openOnProfile(env: Dependencies, ctx: CallContext, o: Opening) {
 export const open = mutation({
   taskSupport: "optional",
   description:
-    "Open a browser: a Google Chrome of yours, hidden on your own computer where the One App is open there, signed in to nothing, or with a `profile`, as the profile was last saved, signed in to what it is. Opening one that's open already, or that was stopped after going unused, carries on with it. A browser that's still on its computer but has no profile any more, as one whose save was cut off, goes on the `profile` named here, so `save_profile` saves what it holds. It takes a second or two. A browser on a profile is closed with `save_profile`, which saves it back to the profile, or `discard_profile`; with `save` false it's a throwaway, which `close` closes. A profile's browser is shared: opening another session on a profile joins the browser that has it, with a tab of its own, and nothing else's page is touched. Its sign-ins are kept as the browser goes (a site renews them as it's used), so its tabs never drift; it closes when its last user is done. A browser carries on through the One App updating on its computer. Tell your person what `opened` says: which profile, on which computer, and whether it saves back.",
+    "Open a browser: a Google Chrome of yours, hidden on your own computer where the One App is open there, signed in to nothing, or with a `profile`, as the profile was last saved, signed in to what it is. Opening one that's open already, or that was stopped after going unused, carries on with it. A browser that's still on its computer but has no profile any more, as one whose save was cut off, goes on the `profile` named here, so `save_profile` saves what it holds. It takes a second or two. A browser on a profile is closed with `save_profile`, which saves it back to the profile, or `discard_profile`; with `save` false it's a throwaway, which `close` closes. A profile's browser is shared: opening another session on a profile joins the browser that has it, with a tab of its own, and nothing else's page is touched. While your person's own window holds a profile, the profile is theirs: opening it says so, and nothing of yours joins it. With `headed` it's a Chrome window of yours, which is driven and which sites can tell an agent controls, so it's for your person to watch or use beside you, not to sign in on their behalf: for a sign-in they do themselves, `update_profile` opens their own window. Its sign-ins are kept as the browser goes (a site renews them as it's used), so its tabs never drift; it closes when its last user is done. A browser carries on through the One App updating on its computer. Tell your person what `opened` says: which profile, on which computer, and whether it saves back.",
   args: {
     type: "object",
     required: ["session", "description"],
@@ -933,7 +999,7 @@ export const open = mutation({
       headed: {
         type: "boolean",
         description:
-          "Chrome's own window, with its toolbar, tabs and extensions, for a person who uses it live: a window on their own computer's screen. Default false: hidden, for agents",
+          "Chrome's own window, with its toolbar, tabs and extensions, for your person to watch or use beside you: a window on their own computer's screen. It's driven, so sites can tell an agent controls it, and some, banks especially, refuse a sign-in in it: for a sign-in they do themselves, `update_profile` opens their own window. Default false: hidden, for agents",
       },
     },
   },
@@ -957,21 +1023,30 @@ export const open = mutation({
       const mine = record(env, args.session);
       const process = mine && mine.browser && mine.browser !== mine.session ? record(env, mine.browser) : mine;
       const headed = process ? process.headed === 1 : browser.headed === true;
-      return `on ${process?.machine ?? "your computer"}, ${headed ? "in a Chrome window" : "hidden"}`;
+      return { said: `on ${process?.machine ?? "your computer"}, ${headed ? "in a Chrome window" : "hidden"}`, headed };
     };
+    // A window of an agent's is driven over DevTools, which sites can tell; its person's own window is `update_profile`'s.
+    const warning = (headed: boolean) =>
+      headed
+        ? " Sites can tell an agent controls this window, and some, banks especially, refuse a sign-in in it. For a sign-in your person does themselves, open their own window instead (update_profile)."
+        : "";
     if (profile === undefined) {
       const opened = await openBrowser(env, ctx, browser);
-      return { ...opened, opened: `A new Chrome ${where()}, signed in to nothing: none of your profiles, and nothing of it is kept.` };
+      const { said, headed } = where();
+      return { ...opened, opened: `A new Chrome ${said}, signed in to nothing: none of your profiles, and nothing of it is kept.${warning(headed)}` };
     }
     const name = await profileOf(env, profile);
-    const said = (opened: object) => ({
-      ...opened,
-      profile: name,
-      opened:
-        keep === false
-          ? `A throwaway copy of your "${name}" profile ${where()}, signed in to what it was last saved with. Nothing it does is saved back to "${name}".`
-          : `Your "${name}" profile ${where()}, signed in to what it was last saved with. What it does is saved back to "${name}" when it's closed with save_profile.`,
-    });
+    const said = (opened: object) => {
+      const { said, headed } = where();
+      return {
+        ...opened,
+        profile: name,
+        opened:
+          keep === false
+            ? `A throwaway copy of your "${name}" profile ${said}, signed in to what it was last saved with. Nothing it does is saved back to "${name}".${warning(headed)}`
+            : `Your "${name}" profile ${said}, signed in to what it was last saved with. What it does is saved back to "${name}" when it's closed with save_profile.${warning(headed)}`,
+      };
+    };
     return said({
       ...(await openOnProfile(env, ctx, {
         session: args.session,
@@ -993,7 +1068,7 @@ async function browsers(env: Env<"DB" | "DEVICES">) {
   // A computer that's off has no browsers running, so its browsers are exited.
   const online = new Set((await env.DEVICES.list()).filter((d) => d.online).map((d) => d.id));
   const processes = records.filter((r) => !r.browser || r.browser === r.session);
-  const asked = new Map<string, Promise<readonly { session: string; running: boolean; created: number; lastUsed: number }[] | undefined>>();
+  const asked = new Map<string, Promise<readonly { session: string; running: boolean; created: number; lastUsed: number; own?: boolean }[] | undefined>>();
   for (const r of processes) {
     if (online.has(r.device) && !asked.has(r.device)) asked.set(r.device, ask<never>(env, r, "folders").catch(() => undefined));
   }
@@ -1008,6 +1083,8 @@ async function browsers(env: Env<"DB" | "DEVICES">) {
       state: state?.running ? "running" : "exited",
       // Whether its device answered, which a computer that's off or asleep doesn't, so a browser of its is only exited.
       reached: process ? answers.get(process.device) !== undefined : false,
+      // A window of its person's own, which nothing drives, so no DevTools command can be asked of it.
+      own: state?.own === true,
       machine: process?.machine ?? r.machine,
       created: state?.created ?? r.created,
       last_used: state?.lastUsed ?? r.created,
@@ -1444,7 +1521,7 @@ export const screens = onHook({
     const records = env.DB.sql.exec("SELECT * FROM browsers ORDER BY created").toArray() as unknown as Browser[];
     const online = new Set((await env.DEVICES.list()).filter((d) => d.online).map((d) => d.id));
     const failed: Record<string, string> = {};
-    const listed = new Map<string, Promise<readonly { session: string; running: boolean; lastUsed: number }[] | undefined>>();
+    const listed = new Map<string, Promise<readonly { session: string; running: boolean; lastUsed: number; own?: boolean }[] | undefined>>();
     const folders = (process: Browser) => {
       if (!listed.has(process.session)) listed.set(process.session, ask<never>(env, process, "folders").catch(() => undefined));
       return listed.get(process.session)!;
@@ -1455,7 +1532,8 @@ export const screens = onHook({
         if (!process || !online.has(process.device)) return null;
         try {
           const folder = (await folders(process))?.find((f) => f.session === process.session);
-          if (!folder?.running) return null;
+          // A window of its person's own is theirs, not a screen Computer Use acts on.
+          if (!folder?.running || folder.own) return null;
           const tab = noteOf(env, r.session)?.tab ?? undefined;
           const size = await ask<{ width: number; height: number }>(env, process, "pixels", { session: process.session, ...(tab ? { tab } : {}), action: "size", inputs: {} }).catch(() => ({ width: 1280, height: 800 }));
           return {
@@ -1570,7 +1648,7 @@ export const remove_profile = mutation({
 });
 
 export const update_profile = mutation({
-  description: `Open a profile's browser for your person, under this call and in Vault on any device of theirs, to sign in to sites themselves, or anything else they'd do in their browser. Never sign in for them. An agent using the profile in a hidden browser gets a Chrome window on the same profile, its pages opened again at their URLs. It's saved when they tap Save there, or after ${UPDATE_MINUTES} minutes.`,
+  description: `Open a profile's browser for your person, under this call and in Vault on any device of theirs, to sign in to sites themselves, or anything else they'd do in their browser. Never sign in for them. It's their own window, on the computer they're at: a plain Chrome on the profile, which nothing drives, so a site can't tell it from one they opened themselves, and no agent can use the profile while it's open. It's saved when they tap Save there, or after ${UPDATE_MINUTES} minutes.`,
   args: { type: "object", required: ["profile"], properties: { profile: profileArg, url: { type: "string", description: "a page to open it at, like a site's sign-in page; default a new tab" } } },
   returns: {
     type: "object",
@@ -1586,8 +1664,8 @@ export const update_profile = mutation({
     const name = await profileOf(env, args.profile);
     const session = updateSession(name);
     const until = Date.now() + UPDATE_MINUTES * 60_000;
-    // Chrome's own window, toolbar, tabs and extensions, which its person uses live, as they would their own Chrome.
-    await openOnProfile(env, ctx, {
+    // Their own Chrome window: a plain Chrome on the profile, which nothing drives.
+    const opened = await openOnProfile(env, ctx, {
       session,
       description: `Updating ${name}`,
       profile: name,
@@ -1598,12 +1676,13 @@ export const update_profile = mutation({
     });
     return {
       profile: name,
-      session,
+      // A browser already held the profile: their window is its folder, and its session.
+      session: opened.session,
       until,
       then:
-        "It's open for your person under this call, where your chat shows apps' pages, and in Vault on any device of theirs, where the profile says Updating under Chrome Profiles. " +
+        `It's open for your person in their own Chrome window${opened.window ? ` on ${opened.window}` : ""}, and in Vault on any device of theirs, where the profile says Updating under Chrome Profiles. ` +
         "Ask them to use it (notifications_send reaches their devices, if they aren't in this chat) and sign in to what they want, in its own address bar and tabs. " +
-        `It's saved when they tap Save, or in ${UPDATE_MINUTES} minutes. Don't sign in for them, and don't use its browser while they do.`,
+        `It's theirs alone: nothing of yours can use the profile until they save or close it. It's saved when they tap Save, or in ${UPDATE_MINUTES} minutes. Don't sign in for them.`,
     };
   },
 });
@@ -1646,7 +1725,9 @@ async function saveUpdates(env: Dependencies, ctx: CallContext) {
   const kept = all.length === 0 ? [] : await profileNames(env);
   const present = all.filter((n) => kept.includes(n.profile));
   const live = present.length === 0 ? [] : await browsers(env);
-  const running = new Set(live.filter((b) => b.state === "running").map((b) => b.session));
+  // What keeps its sign-ins as it goes: a browser, which DevTools reads them out of. A window of its person's own has
+  // none, so its sign-ins are its save's.
+  const reading = new Set(live.filter((b) => b.state === "running" && !b.own).map((b) => b.session));
   const process = (note: Note) => note.browser ?? note.session;
   const saved: string[] = [];
   const stopped: string[] = [];
@@ -1683,7 +1764,7 @@ async function saveUpdates(env: Dependencies, ctx: CallContext) {
     const done = new Set<string>();
     for (const note of notes(env)) {
       const session = process(note);
-      if (note.state !== "ready" || note.save !== 1 || done.has(session) || !running.has(session)) continue;
+      if (note.state !== "ready" || note.save !== 1 || done.has(session) || !reading.has(session)) continue;
       const browser = record(env, session);
       if (!browser) continue;
       await checkpoint(env, browser, note.profile);

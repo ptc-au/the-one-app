@@ -1,6 +1,6 @@
-// A Chrome profile, as the Vault draws it beside its list (the item type `vault.types` gives): updating it yourself,
-// its browser drawn here, which you click and type on as you would Chrome, then save. `Summary` is its row's line in
-// the Vault's list.
+// A Chrome profile, as the Vault draws it beside its list (the item type `vault.types` gives): opening it in a window of
+// its person's own, which nothing else uses, said where it is on their own computer, drawn here where its screen is a
+// server's, then saving. `Summary` is its row's line in the Vault's list.
 import { createEffect, createProjection, createSignal, refresh, Show } from "solid-js"
 import { Button, call, changed, confirm, Field, Input, List, LiveScreen, Problem, Row, Screen, Section, Sheet, since, Spinner, Status, Steps, styles, Text, toast, tokens, View } from "ui"
 
@@ -30,7 +30,7 @@ interface Props {
 /** An update's state, as the server keeps it (`STEPS` in the server's index.ts). */
 type State = "starting" | "opening" | "ready" | "saving" | "discarding" | "failed" | "closed"
 // What a profile's row says while it's being updated.
-const SAYS: Record<State, string> = { starting: "Opening…", opening: "Opening…", ready: "Open now, save when you're done", saving: "Saving…", discarding: "Closing…", failed: "Couldn't open", closed: "Chrome was closed" }
+const SAYS: Record<State, string> = { starting: "Opening…", opening: "Opening…", ready: "Open in your own window", saving: "Saving…", discarding: "Closing…", failed: "Couldn't open", closed: "Chrome was closed" }
 /// A time of day, as "3:45 pm".
 const time = (at: number) => {
   const date = new Date(at)
@@ -104,7 +104,7 @@ function Updating(props: { profile: Profile; subject?: string; finish: Finish; r
       {/* A window on its person's own computer is used there, so this says where. */}
       <LiveScreen label="The browser" screen={u().state === "ready" && !u().window ? screen : undefined}>
         <Show when={u().state === "ready" && u().window}>
-          <Status heading={`Chrome is open on ${u().window}`} text="Sign in to what you want in its window, then come back here and Save." />
+          <Status heading={`Chrome is open on ${u().window}`} text="It's your own window: sign in to what you want in it, then come back here and Save. It's yours alone until you do." />
         </Show>
         <Show when={u().state === "failed"}>
           <Problem heading="Couldn't start the browser" text={u().why} action={<Button onPress={again}>Try Again</Button>} />
@@ -131,7 +131,7 @@ function Updating(props: { profile: Profile; subject?: string; finish: Finish; r
         />
       </Show>
       <Show when={!["failed", "closed"].includes(u().state) && !(u().state === "ready" && u().why)}>
-        <Text style={look.note}>Use it as you would Chrome: sign in to any sites you like. It's saved by itself at {time(u().until)}.</Text>
+        <Text style={look.note}>Use it as you would Chrome: it's your own window, and nothing else uses the profile while it's open. Sign in to any sites you like. It's saved by itself at {time(u().until)}.</Text>
       </Show>
       <View style={look.buttons}>
         <Button variant="outline" loading={busy() === "discard" || u().state === "discarding"} disabled={!["ready", "failed", "closed"].includes(u().state) || !!busy()} onPress={() => finish("discard")}>
@@ -142,7 +142,7 @@ function Updating(props: { profile: Profile; subject?: string; finish: Finish; r
   )
 }
 
-/// Opens the profile's browser for its person to update.
+/// Opens the profile's browser for its person to update: their own Chrome window, which nothing else can use.
 function Update(props: { profile: string; subject?: string; reload: () => void }) {
   const [busy, setBusy] = createSignal(false)
   const update = async () => {
@@ -152,9 +152,12 @@ function Update(props: { profile: string; subject?: string; reload: () => void }
     props.reload()
   }
   return (
-    <View style={look.buttons}>
-      <Button loading={busy()} onPress={update}>Update Profile</Button>
-    </View>
+    <Section heading="Your own window">
+      <Text style={look.note}>It opens {props.profile} in a Chrome window of your own, on your computer: yours alone, so nothing else uses the profile until you save or close it.</Text>
+      <View style={look.buttons}>
+        <Button loading={busy()} onPress={update}>Open My Window</Button>
+      </View>
+    </Section>
   )
 }
 
