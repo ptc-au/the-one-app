@@ -83,6 +83,8 @@ export type Whose = {
   caller?: Caller;
   device?: string;
   descriptor?: AppDescriptor;
+  /** The span of the request the call is for. */
+  traceparent?: string;
 };
 
 const COMPATIBILITY = "2026-11-01";
@@ -221,8 +223,8 @@ export class AppActor extends DurableObject<Env> {
 
   #run(call: ActorCall): Promise<Answer> {
     return withAccessScope(async () => {
-      await this.#remember(call);
-      await this.#timers.snapshots.ensure();
+      await timed("remember", () => this.#remember(call));
+      await timed("snapshots ensure", () => this.#timers.snapshots.ensure());
       const { descriptor, grant } = await timed("resolve app", () => this.#resolveApp(call.app, call));
       const whose: Whose = {
         app: call.app,
@@ -232,15 +234,13 @@ export class AppActor extends DurableObject<Env> {
         caller: call.caller,
         ...(call.device && { device: call.device }),
         descriptor,
+        ...(call.traceparent && { traceparent: call.traceparent }),
       };
       let facet: Facet | undefined;
       let pending = false;
       const invoke = async () => {
         facet = this.#facet(call.app, call.code, call.owner ?? descriptor.owner);
-        const [env, address] = await Promise.all([
-          this.#env(facet, grant),
-          this.#networkAddress(),
-        ]);
+        const [env, address] = await timed("environment", () => Promise.all([this.#env(facet!, grant), this.#networkAddress()]));
         return timed("facet call", () => facet!.call(
           { name: call.export, args: call.args, subject: call.subject, actorName: call.name, caller: call.caller, env, address },
           bindingsFor(this.ctx.exports, whose),

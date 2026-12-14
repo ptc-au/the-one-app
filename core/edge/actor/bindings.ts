@@ -7,6 +7,7 @@
 // privileged entrypoint/method enforces `requireSystem` on the host side as defense-in-depth.
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { withAccessScope } from "../access.ts";
+import { timed, withSpans } from "../trace.ts";
 import { notifyDevices } from "../notices.ts";
 import { durable } from "../durable.ts";
 import {
@@ -55,6 +56,9 @@ import {
 } from "./devices.ts";
 import { builtModules, dynamic, type Answer, type Caller, type Whose } from "./actor.ts";
 
+/** Runs a binding's call in its own access scope, as a span of the request the app is answering. */
+const scoped = <T>(props: Whose, name: string, fn: () => Promise<T>): Promise<T> => withSpans(() => timed(name, () => withAccessScope(fn)), props.traceparent);
+
 /** Blobs bigger than this stream over RPC rather than buffering in Worker memory. */
 const STREAM_ABOVE = 2_000_000;
 
@@ -70,10 +74,10 @@ function requireSystem(whose: Whose, op: string): void {
 
 export class BlobsBinding extends WorkerEntrypoint<Env, Whose> {
   head(key: string, artifact?: string) {
-    return withAccessScope(() => blobsHead(this.env, this.ctx.props, key, artifact, false));
+    return scoped(this.ctx.props, "blobsHead", () => blobsHead(this.env, this.ctx.props, key, artifact, false));
   }
   get(key: string, artifact?: string) {
-    return withAccessScope(() => blobsGet(this.env, this.ctx.props, key, artifact, false));
+    return scoped(this.ctx.props, "blobsGet", () => blobsGet(this.env, this.ctx.props, key, artifact, false));
   }
   put(
     key: string,
@@ -81,16 +85,16 @@ export class BlobsBinding extends WorkerEntrypoint<Env, Whose> {
     stream?: ReadableStream<Uint8Array>,
     options?: { artifact?: string; size?: number; onlyIf?: Record<string, unknown>; httpMetadata?: Record<string, unknown> },
   ) {
-    return withAccessScope(() => blobsPut(this.env, this.ctx.props, key, body, stream, options, false));
+    return scoped(this.ctx.props, "blobsPut", () => blobsPut(this.env, this.ctx.props, key, body, stream, options, false));
   }
   delete(keys: string[], artifact?: string) {
-    return withAccessScope(() => blobsDelete(this.env, this.ctx.props, keys, artifact, false));
+    return scoped(this.ctx.props, "blobsDelete", () => blobsDelete(this.env, this.ctx.props, keys, artifact, false));
   }
   list(options?: { prefix?: string; startAfter?: string; cursor?: string; limit?: number; delimiter?: string; artifact?: string }) {
-    return withAccessScope(() => blobsList(this.env, this.ctx.props, options, false));
+    return scoped(this.ctx.props, "blobsList", () => blobsList(this.env, this.ctx.props, options, false));
   }
   link(key: string, options?: { artifact?: string; filename?: string; expiresIn?: number }) {
-    return withAccessScope(() => blobsLink(this.env, this.ctx.props, key, options));
+    return scoped(this.ctx.props, "blobsLink", () => blobsLink(this.env, this.ctx.props, key, options));
   }
   create(id: string) {
     requireSystem(this.ctx.props, "blobs.create");
@@ -98,7 +102,7 @@ export class BlobsBinding extends WorkerEntrypoint<Env, Whose> {
   }
   open(name: string, relation = "viewer") {
     requireSystem(this.ctx.props, "blobs.open");
-    return withAccessScope(() => blobsOpen(this.env, this.ctx.props, name, relation));
+    return scoped(this.ctx.props, "blobsOpen", () => blobsOpen(this.env, this.ctx.props, name, relation));
   }
 }
 
@@ -136,41 +140,41 @@ export class ArtifactsBinding extends WorkerEntrypoint<Env, Whose> {
 
 export class AppsBinding extends WorkerEntrypoint<Env, Whose> {
   call(app: string, tool: string, args: unknown, options?: { subject?: string; idempotencyKey?: string; reading?: boolean }) {
-    return withAccessScope(() => appsCallForSubject(this.env, this.ctx.props, app, tool, args, options));
+    return scoped(this.ctx.props, "appsCallForSubject", () => appsCallForSubject(this.env, this.ctx.props, app, tool, args, options));
   }
   list(options?: { subject?: string }) {
     requireSystem(this.ctx.props, "apps.list");
     const subject = typeof options?.subject === "string" ? options.subject : this.ctx.props.subject;
-    return withAccessScope(() => appsList(this.env, subject));
+    return scoped(this.ctx.props, "appsList", () => appsList(this.env, subject));
   }
   deployed() {
     requireSystem(this.ctx.props, "apps.deployed");
-    return withAccessScope(() => appsDeployed(this.env));
+    return scoped(this.ctx.props, "appsDeployed", () => appsDeployed(this.env));
   }
   deploy(name: string, from: unknown) {
     requireSystem(this.ctx.props, "apps.deploy");
-    return withAccessScope(() => appsDeploy(this.env, this.ctx.props, name, from));
+    return scoped(this.ctx.props, "appsDeploy", () => appsDeploy(this.env, this.ctx.props, name, from));
   }
   skills() {
     requireSystem(this.ctx.props, "apps.skills");
-    return withAccessScope(() => appsSkills(this.env, this.ctx.props));
+    return scoped(this.ctx.props, "appsSkills", () => appsSkills(this.env, this.ctx.props));
   }
   readSkill(uri: string) {
     requireSystem(this.ctx.props, "apps.readSkill");
-    return withAccessScope(() => appsReadSkill(this.env, this.ctx.props, uri));
+    return scoped(this.ctx.props, "appsReadSkill", () => appsReadSkill(this.env, this.ctx.props, uri));
   }
 }
 
 export class EventsBinding extends WorkerEntrypoint<Env, Whose> {
   emit(event: string, payload: unknown, options?: { subject?: string; idempotencyKey?: string }) {
-    return withAccessScope(() => eventsEmit(this.env, this.ctx.props, { event, payload, ...options }));
+    return scoped(this.ctx.props, "eventsEmit", () => eventsEmit(this.env, this.ctx.props, { event, payload, ...options }));
   }
 }
 
 export class FetchBinding extends WorkerEntrypoint<Env, Whose> {
   request(req: FetchRequest, body?: Uint8Array, stream?: ReadableStream<Uint8Array>) {
     if (!req.vault && !req.account) return platformFetch(this.env, this.ctx.props, req, body, stream);
-    return withAccessScope(() => platformFetch(this.env, this.ctx.props, req, body, stream));
+    return scoped(this.ctx.props, "platformFetch", () => platformFetch(this.env, this.ctx.props, req, body, stream));
   }
 }
 
@@ -198,7 +202,7 @@ export class WebhooksBinding extends WorkerEntrypoint<Env, Whose> {
 
 export class NotifyBinding extends WorkerEntrypoint<Env, Whose> {
   send(n: { title?: unknown; body?: unknown; subject?: unknown; url?: unknown }) {
-    return withAccessScope(() => notifySend(this.env, this.ctx.props, n));
+    return scoped(this.ctx.props, "notifySend", () => notifySend(this.env, this.ctx.props, n));
   }
   /** `ctx.changed()`: tells the devices of whose data this is (all, for the network's) that `queries` of the app, or all of them, answer differently now. */
   changed(queries?: readonly string[]) {
@@ -220,42 +224,42 @@ export class TelemetryBinding extends WorkerEntrypoint<Env, Whose> {
 
 export class AccessBinding extends WorkerEntrypoint<Env, Whose> {
   owns(subject: string) {
-    return withAccessScope(() => owns(this.env, this.ctx.props, subject));
+    return scoped(this.ctx.props, "owns", () => owns(this.env, this.ctx.props, subject));
   }
 }
 
 export class HooksBinding extends WorkerEntrypoint<Env, Whose> {
   collect(hook: string, about: unknown, options?: { subject?: string }) {
     requireSystem(this.ctx.props, "hooks.collect");
-    return withAccessScope(() => hooksCall(this.env, this.ctx.props, "collect", hook, about, options?.subject));
+    return scoped(this.ctx.props, "hooksCall", () => hooksCall(this.env, this.ctx.props, "collect", hook, about, options?.subject));
   }
   validate(hook: string, about: unknown) {
     requireSystem(this.ctx.props, "hooks.validate");
-    return withAccessScope(() => hooksCall(this.env, this.ctx.props, "validate", hook, about));
+    return scoped(this.ctx.props, "hooksCall", () => hooksCall(this.env, this.ctx.props, "validate", hook, about));
   }
   mutate(hook: string, about: unknown) {
     requireSystem(this.ctx.props, "hooks.mutate");
-    return withAccessScope(() => hooksCall(this.env, this.ctx.props, "mutate", hook, about));
+    return scoped(this.ctx.props, "hooksCall", () => hooksCall(this.env, this.ctx.props, "mutate", hook, about));
   }
 }
 
 export class DevicesBinding extends WorkerEntrypoint<Env, Whose> {
   list(options?: { user?: string }) {
     requireSystem(this.ctx.props, "devices.list");
-    return withAccessScope(() => devicesList(this.env, this.ctx.props, typeof options?.user === "string" ? options.user : undefined));
+    return scoped(this.ctx.props, "devicesList", () => devicesList(this.env, this.ctx.props, typeof options?.user === "string" ? options.user : undefined));
   }
   owner(device: string) {
     requireSystem(this.ctx.props, "devices.owner");
-    return withAccessScope(() => deviceOwner(this.env, device));
+    return scoped(this.ctx.props, "deviceOwner", () => deviceOwner(this.env, device));
   }
   call(device: string, named: string, args: unknown) {
     requireSystem(this.ctx.props, "devices.call");
-    return withAccessScope(() => this.#call(device, named, args));
+    return scoped(this.ctx.props, "callDeviceTool", () => this.#call(device, named, args));
   }
   op(what: string, args: unknown, body?: Uint8Array, stream?: ReadableStream<Uint8Array>) {
     requireSystem(this.ctx.props, what);
     if (!isDeviceOp(what)) throw refused(`${what} is not a device operation.`);
-    return withAccessScope(() => callDeviceOp(this.env, what, args, body, stream, this.ctx.props));
+    return scoped(this.ctx.props, "callDeviceOp", () => callDeviceOp(this.env, what, args, body, stream, this.ctx.props));
   }
 
   async #call(device: string, named: string, args: unknown): Promise<unknown> {
@@ -297,7 +301,7 @@ export class NetworkBinding extends WorkerEntrypoint<Env, Whose> {
   }
   program() {
     requireSystem(this.ctx.props, "network.program");
-    return withAccessScope(() => networkProgram(this.env, this.ctx.props));
+    return scoped(this.ctx.props, "networkProgram", () => networkProgram(this.env, this.ctx.props));
   }
   active() {
     requireSystem(this.ctx.props, "network.active");
@@ -312,7 +316,7 @@ export class UsersBinding extends WorkerEntrypoint<Env, Whose> {
   }
   rename(from: string, to: string) {
     requireSystem(this.ctx.props, "users.rename");
-    return withAccessScope(() => usersRename(this.env, from, to));
+    return scoped(this.ctx.props, "usersRename", () => usersRename(this.env, from, to));
   }
 }
 
