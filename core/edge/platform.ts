@@ -126,21 +126,19 @@ export type SkillEntry = { uri: string; frontmatter: { name: string; description
 const deployDo = <R>(env: Env, fn: (d: DeployStub) => Promise<R>) =>
   durable(env.DEPLOY, "network", (d) => fn(d as unknown as DeployStub));
 
-const DEPLOY_TTL = 30_000;
-let appsCache: { value: { apps: Built[]; workers: string[] }; until: number } | undefined;
+let appsCache: { apps: Built[]; workers: string[] } | undefined;
 
 /** Clears the isolate-local deployed apps cache after a deploy, update, or removal. */
 export function clearDeployCache(): void {
   appsCache = undefined;
 }
 
-/** Returns deployed apps metadata from `Deploy` DO, cached per isolate for 30 s, or until a deploy bumps the access stamp. */
+/** Returns deployed apps metadata from `Deploy` DO, cached per isolate until the access stamp changes, as every change to what's deployed bumps it (`deploy.ts`). */
 export async function cachedDeployedApps(env: Env): Promise<{ apps: Built[]; workers: string[] }> {
-  await syncAccessStamp(env);
-  const now = Date.now();
-  if (appsCache && appsCache.until > now) return appsCache.value;
+  const stamp = await syncAccessStamp(env);
+  if (stamp !== null && appsCache) return appsCache;
   const value = await deployDo(env, (d) => d.apps());
-  appsCache = { value, until: now + DEPLOY_TTL };
+  if (stamp !== null && currentAccessStamp() === stamp) appsCache = value;
   return value;
 }
 

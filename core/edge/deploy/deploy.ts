@@ -181,17 +181,21 @@ export class Deploy extends DurableObject<Env> {
     const { sql } = this.ctx.storage;
     const held = new Map(sql.exec("select id, owner, code from app").toArray().map((r) => [r.id as string, r as unknown as Indexed]));
     const described = new Map(sql.exec("select id, built, version from built").toArray().map((r) => [r.id as string, { built: JSON.parse(r.built as string) as Built, version: r.version as string }]));
-    for (const id of held.keys()) if (!chosen.has(id)) this.#forget(id);
-    await Promise.all(
+    const gone = [...held.keys()].filter((id) => !chosen.has(id));
+    for (const id of gone) this.#forget(id);
+    const indexed = await Promise.all(
       [...chosen].map(async ([id, { owner, name, listing: read }]) => {
         const was = held.get(id);
         const said = described.get(id);
         // Its code is read again where it couldn't say what it is and this edge is another build (which may), or where it was never asked.
         const stale = !said || said.built.code !== read.code || said.built.owner !== owner || !("icon" in said.built) || (said.built.error !== null && said.version !== this.env.VERSION);
-        if (was?.owner === owner && was.code === read.code && !stale) return;
+        if (was?.owner === owner && was.code === read.code && !stale) return false;
         await this.#index(name, owner, read, was?.owner === owner && was.code === read.code);
+        return true;
       }),
     );
+    // Every isolate keeps the deployed apps until the access stamp changes (`cachedDeployedApps`).
+    if (gone.length > 0 || indexed.includes(true)) await bumpAccessStamp(this.env);
     return this.#held();
   }
 
