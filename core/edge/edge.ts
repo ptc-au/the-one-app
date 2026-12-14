@@ -9,6 +9,7 @@ import support from "./support/support.ts";
 import web, { browsing, page as clientPage } from "./web/web.ts";
 import { tallied, type Tally } from "./relay/outage.ts";
 import { durable, transient } from "./durable.ts";
+import { SCHEDULES } from "./mcp/schedules.ts";
 import { failing } from "./ask.ts";
 import { withAccessScope } from "./access.ts";
 import { withSpans } from "./trace.ts";
@@ -130,7 +131,7 @@ export default {
         }),
       );
     later(durable(env.DEPLOY, "network", (deploy) => deploy.catchUp()));
-    later(durable(env.SCHEDULES, "network", (schedules) => schedules.wake()));
+    later(durable(env.SCHEDULES, SCHEDULES, (schedules) => schedules.wake()));
   },
 } satisfies ExportedHandler<Env>;
 

@@ -9,6 +9,7 @@
 import { DurableObject, RpcTarget } from "cloudflare:workers";
 import { currentAccessStamp, withAccessScope } from "../access.ts";
 import { durable } from "../durable.ts";
+import { SCHEDULES } from "../mcp/schedules.ts";
 import { currentTrace, step, timed, withSpans } from "../trace.ts";
 import { dumpMove } from "./move.js";
 import { moved, restore, keep, Snapshots, type Folder } from "../snapshots.ts";
@@ -558,7 +559,7 @@ export class AppActor extends DurableObject<Env> {
   async #listed(call: ActorCall): Promise<void> {
     if (call.name === "network" || this.#told) return;
     if ((await this.ctx.storage.get("scheduled")) === undefined) {
-      await durable(this.env.SCHEDULES, "network", (schedules) => schedules.list(call.app, call.name));
+      await durable(this.env.SCHEDULES, SCHEDULES, (schedules) => schedules.list(call.app, call.name));
       await this.ctx.storage.put("scheduled", true);
     }
     this.#told = true;

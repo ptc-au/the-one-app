@@ -11,9 +11,14 @@ import { timed } from "./trace.ts";
  */
 const SWITCH = 12_000;
 
+/**
+ * Where every object is made on its first call (`getByName`'s `locationHint`; an object never moves after that). The
+ * networks' people are in Australia, and an object's first caller can be anywhere: cron runs in whatever colo
+ * Cloudflare picks, and made Schedules in London and Dallas.
+ */
+const PLACE: DurableObjectLocationHint = "oc";
+
 type Options = {
-  /** Where the object is made, for its first call (`getByName`'s `locationHint`). */
-  hint?: DurableObjectLocationHint;
   /** Whether the call is safe to make twice, as one that reads, or that the object keeps once, is. `true` unless said. */
   repeat?: boolean;
 };
@@ -34,7 +39,7 @@ export async function durable<T extends Rpc.DurableObjectBranded | undefined, R>
   namespace: DurableObjectNamespace<T>,
   name: string,
   call: (stub: DurableObjectStub<T>) => Promise<R>,
-  { hint, repeat = true }: Options = {},
+  { repeat = true }: Options = {},
 ): Promise<R> {
   const until = Date.now() + SWITCH;
   let method = "call";
@@ -50,7 +55,7 @@ export async function durable<T extends Rpc.DurableObjectBranded | undefined, R>
     });
   for (let wait = 250; ; wait = Math.min(wait * 2, 1_000)) {
     try {
-      return await timed(() => `${bindingOf(namespace)} ${method}`, () => call(named(namespace.getByName(name, hint ? { locationHint: hint } : undefined))), { "one.object": name });
+      return await timed(() => `${bindingOf(namespace)} ${method}`, () => call(named(namespace.getByName(name, { locationHint: PLACE }))), { "one.object": name });
     } catch (error) {
       const { overloaded } = error as { overloaded?: boolean };
       if (!repeat || !transient(error) || overloaded || Date.now() + wait > until) throw error;

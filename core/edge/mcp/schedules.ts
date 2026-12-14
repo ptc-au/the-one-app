@@ -18,26 +18,60 @@ const CORE_SCHEDULES: readonly { service: "encryption"; export: string; tool: st
   { service: "encryption", export: "checkEvery10Minutes", tool: "check", cron: "*/10 * * * *" },
 ];
 
+/** The network's one Schedules object. */
+export const SCHEDULES = "network-oc";
+
+/** The one before it, made in London (PTC) and Dallas (personal) by cron; its rows are copied to `SCHEDULES`. */
+const OLD = "network";
+
+type Rows = { scheduled: { app: string; export: string; at: number }[]; subjects: { app: string; subject: string }[] };
+
 export class Schedules extends DurableObject<Env> {
+  #old: boolean;
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
+    this.#old = ctx.id.equals(env.SCHEDULES.idFromName(OLD));
     ctx.blockConcurrencyWhile(async () => {
       ctx.storage.sql.exec("create table if not exists scheduled (app text not null, export text not null, at integer not null, primary key (app, export))");
       ctx.storage.sql.exec("create table if not exists subjects (app text not null, subject text not null, primary key (app, subject))");
+      if (this.#old || ctx.storage.kv.get("copied")) return;
+      const rows = await durable(env.SCHEDULES, OLD, (old) => old.rows());
+      for (const row of rows.scheduled) ctx.storage.sql.exec("insert or ignore into scheduled values (?, ?, ?)", row.app, row.export, row.at);
+      for (const row of rows.subjects) ctx.storage.sql.exec("insert or ignore into subjects values (?, ?)", row.app, row.subject);
+      ctx.storage.kv.put("copied", Date.now());
+      console.log(JSON.stringify({ schedules: "copied", scheduled: rows.scheduled.length, subjects: rows.subjects.length }));
     });
   }
 
   /** An app's Actor for `subject` has data, so the app's schedules run for it. */
-  list(app: string, subject: string) {
+  async list(app: string, subject: string): Promise<void> {
+    // An edge still on the code before can tell the old object; it passes it on.
+    if (this.#old) {
+      await durable(this.env.SCHEDULES, SCHEDULES, (schedules) => schedules.list(app, subject));
+      return;
+    }
     this.ctx.storage.sql.exec("insert or ignore into subjects values (?, ?)", app, subject);
+  }
+
+  /** The old object's rows, for the new one to copy. */
+  rows(): Rows {
+    const { sql } = this.ctx.storage;
+    return {
+      scheduled: sql.exec<Rows["scheduled"][number]>("select app, export, at from scheduled").toArray(),
+      subjects: sql.exec<Rows["subjects"][number]>("select app, subject from subjects").toArray(),
+    };
   }
 
   /** Evaluates due schedules and arms the alarm for the next run. */
   async wake() {
+    if (this.#old) return this.ctx.storage.deleteAlarm();
     await this.#tick();
   }
 
   async alarm() {
+    // The old object's alarm runs nothing and isn't armed again.
+    if (this.#old) return;
     // Cloudflare tries an alarm again where it throws, so what it throws stays thrown; its stack is the Worker's to log.
     await this.#tick().catch((error) => {
       failing(error);
