@@ -62,11 +62,12 @@ export async function durable<T extends Rpc.DurableObjectBranded | undefined, R>
 
 const bindings = new WeakMap<object, string>();
 
-/** The binding `namespace` is in the Worker's env, as `ACTORS`. */
-function bindingOf(namespace: object): string {
+/** The binding `namespace` is in the Worker's env, as `ACTORS`: the one that names an object as it does. */
+function bindingOf(namespace: { idFromName(name: string): DurableObjectId }): string {
   let binding = bindings.get(namespace);
   if (binding === undefined) {
-    binding = Object.entries(env).find(([, value]) => value === namespace)?.[0] ?? "durable";
+    const id = namespace.idFromName("network").toString();
+    binding = Object.entries(env).find(([, value]) => typeof (value as Partial<DurableObjectNamespace>)?.idFromName === "function" && (value as DurableObjectNamespace).idFromName("network").toString() === id)?.[0] ?? "durable";
     bindings.set(namespace, binding);
   }
   return binding;
