@@ -580,7 +580,7 @@
       "home-screen_pages": {
         "$ref": "#/$defs/d66"
       },
-      "software-update_widget": {
+      "maps_widget": {
         "$ref": "#/$defs/d71"
       }
     },
@@ -611,8 +611,8 @@
       }
     ],
     "d70": {
-      "widget": "software-update/widget",
-      "name": "Dev Builds",
+      "widget": "maps/widget",
+      "name": "Devices",
       "size": "4x4",
       "sizes": [
         "4x4"
@@ -620,88 +620,35 @@
     },
     "d71": {
       "part": "column",
-      "title": false,
-      "gap": 4,
-      "parts": {
-        "$ref": "#/$defs/d72"
-      }
-    },
-    "d72": [
-      {
-        "$ref": "#/$defs/d73"
-      },
-      {
-        "$ref": "#/$defs/d75"
-      },
-      {
-        "$ref": "#/$defs/d76"
-      },
-      {
-        "$ref": "#/$defs/d77"
-      },
-      {
-        "$ref": "#/$defs/d78"
-      }
-    ],
-    "d73": {
-      "part": "row",
-      "parts": {
-        "$ref": "#/$defs/d74"
-      }
-    },
-    "d74": [
-      {
-        "part": "text",
-        "text": "Dev Builds",
-        "weight": "bold",
-        "grow": true
-      },
-      {
-        "part": "text",
-        "text": "2 of 4",
-        "size": "sm",
-        "tone": "muted"
-      }
-    ],
-    "d75": {
-      "part": "item",
-      "title": "iPhone",
-      "subtitle": "Online",
-      "on": true,
-      "tool": "set_dev_build",
-      "inputs": {
-        "device": "iphone"
-      }
-    },
-    "d76": {
-      "part": "item",
-      "title": "MacBook Air",
-      "subtitle": "Online",
-      "on": true,
-      "tool": "set_dev_build",
-      "inputs": {
-        "device": "macbook-air"
-      }
-    },
-    "d77": {
-      "part": "item",
-      "title": "Surface",
-      "subtitle": "Online",
-      "on": false,
-      "tool": "set_dev_build",
-      "inputs": {
-        "device": "surface"
-      }
-    },
-    "d78": {
-      "part": "item",
-      "title": "van TV",
-      "subtitle": "Seen 3 days ago",
-      "on": false,
-      "tool": "set_dev_build",
-      "inputs": {
-        "device": "van-tv"
-      }
+      "title": "Devices",
+      "gap": 8,
+      "parts": [
+        {
+          "part": "item",
+          "title": "MacBook Air",
+          "subtitle": "macOS"
+        },
+        {
+          "part": "item",
+          "title": "linux",
+          "subtitle": "Linux"
+        },
+        {
+          "part": "item",
+          "title": "personal-network-server",
+          "subtitle": "On linux"
+        },
+        {
+          "part": "item",
+          "title": "ptc-network-server",
+          "subtitle": "On linux"
+        },
+        {
+          "part": "item",
+          "title": "workspace",
+          "subtitle": "Linux"
+        }
+      ]
     },
     "d79": {
       "role": "button",
@@ -2530,13 +2477,13 @@
       }
     }
   },
-  "Launcher, a Dev Builds widget": {
+  "Launcher, a Devices widget": {
     "like": "Launcher on a computer",
     "answers": {
       "$ref": "#/$defs/d65"
     }
   },
-  "Home, a Dev Builds widget": {
+  "Home, a Devices widget": {
     "like": "Home, two pages",
     "answers": {
       "$ref": "#/$defs/d65"
@@ -4599,8 +4546,8 @@
         },
         "widgets": [
           {
-            "widget": "software-update/widget",
-            "name": "Dev Builds",
+            "widget": "maps/widget",
+            "name": "Devices",
             "sizes": [
               "4x4"
             ],
@@ -4611,7 +4558,7 @@
           "$ref": "#/$defs/d55"
         }
       },
-      "software-update_widget": {
+      "maps_widget": {
         "$ref": "#/$defs/d71"
       }
     }
@@ -4809,7 +4756,7 @@
       ]
     }
   },
-  "Home, the widget gallery, Dev Builds": {
+  "Home, the widget gallery, Devices": {
     "like": "Home, the widget gallery",
     "taps": [
       {
@@ -4823,7 +4770,7 @@
         "role": "button",
         "name": "Add Widget"
       },
-      "Dev Builds"
+      "Devices"
     ]
   },
   "Get the App, on a Mac": {

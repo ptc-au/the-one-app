@@ -98,17 +98,17 @@ export default {
     ],
   }),
   "Widgets/A list of rows to tick, 4x4": {
-    render: cell("4x4", "Dev Builds", {
+    render: cell("4x4", "Notify", {
       part: "column",
       title: false,
       gap: 4,
       parts: [
-        { part: "row", parts: [{ part: "text", text: "Dev Builds", weight: "bold", grow: true }, { part: "text", text: "2 of 5", size: "sm", tone: "muted" }] },
-        { part: "item", title: "iPhone", subtitle: "Online", on: true, tool: "set_dev_build", inputs: { device: "a" } },
-        { part: "item", title: "MacBook Air", subtitle: "Online", on: true, tool: "set_dev_build", inputs: { device: "b" } },
-        { part: "item", title: "Surface", subtitle: "Seen 3 days ago", on: false, tool: "set_dev_build", inputs: { device: "c" } },
-        { part: "item", title: "van TV", subtitle: "Seen 3 days ago", on: false, tool: "set_dev_build", inputs: { device: "d" } },
-        { part: "item", title: "Linux", subtitle: "Online", on: false, tool: "set_dev_build", inputs: { device: "e" } },
+        { part: "row", parts: [{ part: "text", text: "Notify", weight: "bold", grow: true }, { part: "text", text: "2 of 5", size: "sm", tone: "muted" }] },
+        { part: "item", title: "iPhone", subtitle: "Online", on: true, tool: "set_notify", inputs: { device: "a" } },
+        { part: "item", title: "MacBook Air", subtitle: "Online", on: true, tool: "set_notify", inputs: { device: "b" } },
+        { part: "item", title: "Surface", subtitle: "Seen 3 days ago", on: false, tool: "set_notify", inputs: { device: "c" } },
+        { part: "item", title: "van TV", subtitle: "Seen 3 days ago", on: false, tool: "set_notify", inputs: { device: "d" } },
+        { part: "item", title: "Linux", subtitle: "Online", on: false, tool: "set_notify", inputs: { device: "e" } },
       ],
     }),
     // A row says whether it's ticked, as a checkbox does, and is a button of its own.

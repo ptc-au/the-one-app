@@ -1,29 +1,9 @@
-// Software Update: network-wide dev-build opt-out per device, the network's installers (metadata in `env.DB`, files
-// in `env.BLOBS`), its public TestFlight link, and the Dev Builds Home Screen widget.
+// Software Update: the network's installers (metadata in `env.DB`, files in `env.BLOBS`), its update feed, its public
+// TestFlight link and its oldest build.
 import { defineApp, mutation, query, RefusedError, type Env } from "one";
 
 const UPDATE_TARGETS = ["darwin-aarch64", "darwin-aarch64-program", "windows-x86_64", "windows-x86_64-program", "linux-x86_64", "linux-x86_64-program"] as const;
 const PLATFORMS = ["mac", "windows", "windows-program", "linux", "android"] as const;
-const devicesSchema = {
-  type: "object",
-  required: ["devices"],
-  properties: {
-    devices: {
-      type: "array",
-      items: {
-        type: "object",
-        required: ["id", "name", "on", "connected"],
-        properties: {
-          id: { type: "string", description: "What set_dev_build takes, as Sign-In's `devices` lists it" },
-          name: { type: "string" },
-          on: { type: "boolean", description: "Whether it gets dev builds" },
-          connected: { type: "boolean" },
-          last_seen: { type: "integer", description: "When it was last connected, in milliseconds since 1970" },
-        },
-      },
-    },
-  },
-} as const;
 const installerSchema = {
   type: "object",
   required: ["platform", "name", "build", "size"],
@@ -41,73 +21,12 @@ const testflightSchema = {
 } as const;
 
 type InstallerRow = { readonly platform: string; readonly name: string; readonly build: string; readonly file: string; readonly size: number; readonly sha256: string | null };
-type SignInDevice = { readonly id: string; readonly name: string; readonly kind?: string; readonly connected?: boolean; readonly last_seen?: string };
 
 const showInstaller = (r: InstallerRow) => ({ platform: r.platform, name: r.name, build: r.build, size: r.size, ...(r.sha256 ? { sha256: r.sha256 } : {}) });
 const readInstallers = (env: Env<"DB">) =>
   env.DB.sql.exec<InstallerRow>("select platform, name, build, file, size, sha256 from installers order by platform").toArray().map(showInstaller);
 const readTestflight = (env: Env<"DB">) =>
   env.DB.sql.exec<{ value: string }>("select value from kv where key = 'testflight'").toArray()[0]?.value ?? null;
-
-async function appDevices(env: Env<"APPS" | "NETWORK">): Promise<SignInDevice[]> {
-  const [servers, signIn] = await Promise.all([
-    env.NETWORK.servers(),
-    env.APPS.call<{ devices?: readonly SignInDevice[] }>("sign-in", "devices", {}),
-  ]);
-  const serverIds = new Set(servers.flatMap((s) => (s.device ? [s.device] : [])));
-  return (signIn?.devices ?? [])
-    .filter((d) => d.kind === "app" && !serverIds.has(d.id))
-    .sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
-}
-
-async function listDevBuilds(env: Env<"DB" | "APPS" | "NETWORK">) {
-  const off = new Set(env.DB.sql.exec<{ device: string }>("select device from dev_builds_off").toArray().map((r) => r.device));
-  return {
-    devices: (await appDevices(env)).map((d) => {
-      const ms = d.last_seen ? Date.parse(d.last_seen) : NaN;
-      return { id: d.id, name: d.name, on: !off.has(d.id), connected: d.connected === true, ...(Number.isFinite(ms) ? { last_seen: ms } : {}) };
-    }),
-  };
-}
-
-function ago(ms: number): string {
-  const s = Math.max(0, Math.floor((Date.now() - ms) / 1000));
-  if (s < 60) return "just now";
-  const m = Math.floor(s / 60);
-  if (m < 60) return `${m}m ago`;
-  const h = Math.floor(m / 60);
-  return h < 24 ? `${h}h ago` : `${Math.floor(h / 24)}d ago`;
-}
-
-export const dev_builds = query({
-  description:
-    "Lists your devices (Sign-In's), each with whether it gets dev builds. `tooling/release client` builds for those that do. A server's own device isn't among them: it gets every release, and isn't yours to switch off",
-  args: { type: "object" },
-  returns: devicesSchema,
-  handler: (_args, env: Env<"DB" | "APPS" | "NETWORK">) => listDevBuilds(env),
-});
-
-export const set_dev_build = mutation({
-  description: "Switches whether a device gets dev builds. A device that's off keeps its build, and gets the next release once it's on",
-  args: {
-    type: "object",
-    required: ["device", "on"],
-    properties: {
-      device: { type: "string", description: "The device's id, as `dev_builds` lists it" },
-      on: { type: "boolean", description: "Whether it gets dev builds" },
-    },
-  },
-  returns: devicesSchema,
-  changes: ["dev_builds", "widget"],
-  async handler(args, env: Env<"DB" | "APPS" | "NETWORK">) {
-    if (!(await appDevices(env)).some((d) => d.id === args.device)) {
-      throw new RefusedError(`There's no device with the id ${args.device}: \`dev_builds\` lists them.`);
-    }
-    if (args.on) env.DB.sql.exec("delete from dev_builds_off where device = ?", args.device);
-    else env.DB.sql.exec("insert or ignore into dev_builds_off (device) values (?)", args.device);
-    return listDevBuilds(env);
-  },
-});
 
 export const installers = query({
   background: true,
@@ -230,7 +149,7 @@ const count = (build: string) => Number(build.split("+")[1]?.split(".")[0] ?? 0)
 
 export const publish_update = mutation({
   description:
-    "Publishes what the network's apps update to for a kind of computer, in the network's update feed, <address>/download/latest.json, which anyone reads with a plain GET: its build, where it's downloaded, and the platform's signature of it (`tooling/installers` makes it)",
+    "Publishes what the network's apps update to for a kind of computer, in the network's update feed, <address>/download/latest.json, which anyone reads with a plain GET: its build, where it's downloaded, and the platform's signature of it (`publish-feed` in `tooling/release-lib.ts` makes it)",
   args: {
     type: "object",
     required: ["target", "version", "url", "sha256", "signature", "size"],
@@ -255,47 +174,20 @@ export const publish_update = mutation({
   },
 });
 
-export const widget = query({
-  description: "The Home Screen widget Dev Builds: a row for each device, pressed to switch it",
-  args: { type: "object", properties: { size: { type: "string" } } },
-  returns: { type: "object", required: ["part"], properties: { part: { type: "string" } } },
-  async handler(_args, env: Env<"DB" | "APPS" | "NETWORK">) {
-    const { devices } = await listDevBuilds(env);
-    const on = devices.filter((d) => d.on).length;
-    return {
-      part: "column",
-      title: false,
-      gap: 4,
-      parts: [
-        { part: "row", parts: [{ part: "text", text: "Dev Builds", weight: "bold", grow: true }, { part: "text", text: `${on} of ${devices.length}`, size: "sm", tone: "muted" }] },
-        ...devices.map((d) => ({
-          part: "item",
-          title: d.name,
-          subtitle: d.connected ? "Online" : d.last_seen !== undefined ? `Seen ${ago(d.last_seen)}` : "Offline",
-          on: d.on,
-          tool: "set_dev_build",
-          inputs: { device: d.id },
-        })),
-      ],
-    };
-  },
-});
-
 export const app = defineApp({
   name: "software-update",
   title: "Software Update",
   subtitle: "Keeps your network's edge current",
-  about: "Updates your network's web address, sign-in pages and web app to the build your servers run, by itself, after every update. Choose which of your devices get dev builds.",
+  about: "Updates your network's web address, sign-in pages and web app to the build your servers run, by itself, after every update.",
   category: "Admin",
   icon: "icon.svg",
   own: "network",
-  requires: { "sign-in": "to list your devices" },
+  // Migrations are counted, so the first stays: `dev_builds_off` is no longer used, and its rows are kept.
   migrations: [
     "create table dev_builds_off (device text primary key)",
     "create table installers (platform text primary key, name text not null, build text not null, file text not null, size integer not null, sha256 text)",
     "create table kv (key text primary key, value text not null)",
     "create table updates (target text primary key, entry text not null)",
   ],
-  widgets: [{ name: "Dev Builds", query: widget, sizes: ["4x4"] }],
   settings: [{ in: "settings", name: "Updates", component: "updates", icon: "client/updates.svg", group: "system", order: 3 }],
 });

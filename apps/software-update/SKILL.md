@@ -1,10 +1,10 @@
 ---
 name: software-update
-description: Read when the network's edge is behind its servers' build, when Software Update says the edge went back, before setting up a network's edge to update itself, to choose which devices get dev builds, to publish the network's installers, when someone wants the network's app on a computer or phone, asks where to download it, or to set the network's public TestFlight link.
+description: Read when the network's edge is behind its servers' build, when Software Update says the edge went back, before setting up a network's edge to update itself, to publish the network's installers, when someone wants the network's app on a computer or phone, asks where to download it, or to set the network's public TestFlight link.
 metadata:
   title: "Software Update"
   subtitle: "Keeps your network's edge current"
-  about: "Updates your network's web address, sign-in pages and web app to the build your servers run, by itself, after every update. Choose which of your devices get dev builds."
+  about: "Updates your network's web address, sign-in pages and web app to the build your servers run, by itself, after every update."
   category: Admin
 ---
 
@@ -15,20 +15,10 @@ Edges deploy directly via Wrangler from `.github/workflows/release.yml` (`toolin
 Settings → Updates shows whether this device's app has a newer build ready, with Update, which updates it just like
 Check for Updates. An app's update is on its page in Settings.
 
-## Dev builds
-
-`dev_builds` lists your devices (Sign-In's apps), each with whether it gets dev builds, and `set_dev_build` switches
-one: the network's one setting, which each person changes for their own devices. A device is on until it's switched
-off, so a new one starts on. The Home Screen widget Dev Builds shows the same, a row to press for each device.
-`tooling/release client` reads it and builds only for the devices that are on, saying which targets it skipped and why;
-a device that's off keeps its build and gets the next release once it's on again. Servers and the edge always get every
-release, so a device that's one of the network's servers isn't one of these: its target's `one` is built whenever a
-server needs it, and it's no row to switch.
-
 ## Installers
 
 The network's own installers, its app as a person installs it the first time on a Mac, Windows, Linux or Android, are
-kept here: `installers` lists them, and `tooling/release client` publishes each (`publish_installer`, the file sent as
+kept here: `installers` lists them, and `.github/workflows/release.yml` publishes each (`publish_installer`, the file sent as
 an upload: `one software-update publish_installer --platform mac --name "PTC.dmg" --build <build> --file-from
 <path>`), in place of the one before, and `installer` gives one with a link that downloads it. From then on the app
 updates itself, from the update feed.
