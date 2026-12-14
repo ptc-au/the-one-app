@@ -61,10 +61,12 @@ copy of it, already signed in as them; then use the other tools with its session
   what's in one, its history or what's signed in: nobody reads that back, you included.
 - `open` takes the `profile`, a `session` and what it's for. Once you're done, `save_profile` with the `profile` and
   its `session` saves the browser back to the profile (sites renew their sign-ins as they're used) and closes your tab;
-  `discard_profile` closes your tab without saving. Say `save: false` for a throwaway, where nothing you do should
-  stay, and `close` closes it. A profile's browser is shared: opening another session on a profile joins the browser
-  that has it, with a tab of its own, so your snapshot, click and the rest act on that tab and nobody else's page is
-  touched. The browser closes when its last user is done, and the profile is saved once, by whoever is last. Sites
+  `discard_profile` closes your tab without saving. A browser still on its computer whose profile was lost, as one
+  whose save was cut off, goes back on the profile when it's opened with it, so what its folder holds is saved. Say
+  `save: false` for a throwaway, where nothing you do should stay, and `close` closes it. A profile's browser is
+  shared: opening another session on a profile joins the browser that has it, with a tab of its own, so your snapshot,
+  click and the rest act on that tab and nobody else's page is touched. The browser closes when its last user is done,
+  and the profile is saved once, by whoever is last. Sites
   renew a sign-in as it's used, and the renewed one is the only one that keeps working, so a browser's sign-ins are
   kept every 5 minutes, and the next browser on the profile starts from them, whether the last one was saved,
   discarded or lost when its computer restarted. The rest of the profile (history, extensions) is kept only by
@@ -81,7 +83,8 @@ copy of it, already signed in as them; then use the other tools with its session
   browser while they do; once it's saved, `open` the profile again.
 - `save_profile` and `discard_profile` always name a `session`. They finish your person's update only when they ask, with
   its session from `profiles`: with and without saving. A save that
-  fails keeps the browser as it is, and saving again tries again.
+  fails keeps the browser as it is, and saving again tries again; one cut off by the app or the computer restarting is
+  finished by saving again, or by itself within 10 minutes, from the folder its browser left.
 - `create_profile`, `rename_profile` and `remove_profile` are for when your person asks. Removing one deletes it: it's
   in Recently Deleted for 30 days, where it can be restored with everything signed in on it, then gone.
 

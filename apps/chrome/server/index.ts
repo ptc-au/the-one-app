@@ -34,9 +34,10 @@
 // with none), which `save_updates` finds, and its person can Open Again (`update_profile`) or Discard. Each
 // call is one step from the state it finds, so a step that isn't one (Save while it's starting, Update while it's
 // saving) is refused. A save that fails leaves the browser as it was, with why, so nothing in it is lost, and it's saved
-// once its person tries again. So does one `save_updates` finds with its browser gone, or that hasn't moved in
-// LOST_MINUTES, as one is whose device stopped midway: it's ended as one that couldn't be saved, saying which, so its
-// person can Try Again or Discard. A browser an agent `open`s is `ready` from the start and has no end.
+// once its person tries again. A save that stops moving was cut off with its device or with this app restarting, so
+// `save_updates` finishes it from what its browser's folder holds, and one whose Chrome its device has quit already is
+// started again from that folder to be quit properly, so the next call finishes it. A browser an agent `open`s is
+// `ready` from the start and has no end.
 //
 // What goes into an artifact from the device that runs `sendPacked` or `upload`, and what `launch` is handed, is
 // encrypted or opened on that device (`env.BLOBS` there), with the key its person's devices hold: no server has it. A
@@ -391,6 +392,8 @@ const STEPS: Readonly<Record<string, string>> = {
   "starting/fail": "failed",
   "opening/fail": "failed",
   "ready/save": "saving",
+  // A save that was cut off is finished by saving the same session again.
+  "saving/save": "saving",
   "ready/discard": "discarding",
   "closed/discard": "discarding",
   "ready/closed": "closed",
@@ -636,13 +639,26 @@ async function onTab<T>(env: Env<"DB" | "DEVICES">, session: string, run: (proce
   }
 }
 
+// Quits the browser and packs its user data dir, giving the tarball's size. Chrome its device has quit already (a save
+// cut off after the quit, or one the device quit for being unused) is started again from its folder, so what the folder
+// holds is what's packed; a folder its device no longer has holds nothing to save.
+async function quitAndPack(env: Dependencies, process: Browser): Promise<number> {
+  const session = process.session;
+  const folder = (await ask<readonly { session: string; running: boolean }[]>(env, process, "folders")).find((f) => f.session === session);
+  if (!folder) throw new RefusedError(`${process.machine} has no folder of ${session}'s left, so there's nothing to save.`);
+  if (!folder.running) await ask(env, process, "launch", { session, headed: false });
+  const { size } = await ask<{ size: number }>(env, process, "stop", { session, pack: true });
+  return size;
+}
+
 // Saves a profile from its browser, saying each stage as it goes: Chrome quit and the user data dir packed, then sent
-// as its contents in the Vault, which keeps the last save until this one is whole.
+// as its contents in the Vault, which keeps the last save until this one is whole. Interrupted after the quit, it is
+// finished by the next save of the same session, which starts the browser again from what it left.
 async function saveProfile(env: Dependencies, ctx: CallContext, name: string, process: Browser, session: string) {
-  ctx.progress("Quitting Chrome");
-  const { size } = await ask<{ size: number }>(env, process, "stop", { session: process.session, pack: true });
-  await stage(env, ctx, session, `Saving ${(size / 1_000_000).toFixed(1)} MB to your Vault`);
   const to = await vault<{ artifact: string; key: string }>(env, "contents_write", { item: ITEM + name, name: "profile" });
+  ctx.progress("Quitting Chrome");
+  const size = await quitAndPack(env, process);
+  await stage(env, ctx, session, `Saving ${(size / 1_000_000).toFixed(1)} MB to your Vault`);
   const sent = await ask<{ size: number }>(env, process, "sendPacked", { session: process.session, artifact: to.artifact, key: to.key });
   await vault(env, "contents_keep", { item: ITEM + name, name: "profile", artifact: to.artifact, key: to.key, size: sent.size });
 }
@@ -654,6 +670,10 @@ async function finish(env: Dependencies, ctx: CallContext, name: string, session
   const note = noteOf(env, session);
   if (note?.profile !== name)
     throw new RefusedError(`${name} has no browser ${session === updateSession(name) ? "your person is updating it in" : `called ${session}`}`);
+  // A save that's still moving is left to itself, so two of them can't pack the same folder; one that stopped moving was
+  // cut off with its device or with this app restarting, and this call, or `save_updates`, finishes it.
+  if (event === "save" && note.state === "saving" && note.at >= Date.now() - LOST_MINUTES * 60_000)
+    throw new RefusedError(`${name} is saving now. A save that stops moving is finished by the next try.`);
   const process = processOf(env, session);
   const others = sharing(env, process).filter((n) => n.session !== session);
   if (others.length > 0) {
@@ -826,9 +846,11 @@ async function openOnProfile(env: Dependencies, ctx: CallContext, o: Opening) {
     throw new RefusedError(`${o.session} is open already, not on ${o.profile}.\n\nChrome's \`close\` closes it, or open another session.`);
   const own = record(env, o.session);
   if (own && !note) {
-    // The name of a shared browser's folder is that browser's once its user left, or a plain browser's: neither is another profile's.
-    const on = sharing(env, own);
-    if (on.length === 0 || on[0]!.profile !== o.profile)
+    // A browser nobody else is in is its folder's, whether a plain one or one a profile's last user left: a folder its
+    // device still has goes on the profile here, so what it holds is saved back to it, and one that's gone, or that
+    // other users are still in, is another session's.
+    const folder = (await ask<readonly { session: string }[]>(env, own, "folders")).find((f) => f.session === own.session);
+    if (sharing(env, own).length > 0 || !folder)
       throw new RefusedError(`${o.session} is open already, and not on ${o.profile}.\n\nChrome's \`close\` closes it, or open another session.`);
   }
   const process = await holding(env, o.profile);
@@ -874,7 +896,7 @@ async function openOnProfile(env: Dependencies, ctx: CallContext, o: Opening) {
 export const open = mutation({
   taskSupport: "optional",
   description:
-    "Open a browser: a Google Chrome of yours, hidden on your own computer where the One App is open there, signed in to nothing, or with a `profile`, as the profile was last saved, signed in to what it is. Opening one that's open already, or that was stopped after going unused, carries on with it. It takes a second or two. A browser on a profile is closed with `save_profile`, which saves it back to the profile, or `discard_profile`; with `save` false it's a throwaway, which `close` closes. A profile's browser is shared: opening another session on a profile joins the browser that has it, with a tab of its own, and nothing else's page is touched. Its sign-ins are kept as the browser goes (a site renews them as it's used), so its tabs never drift; it closes when its last user is done. A browser carries on through the One App updating on its computer. Tell your person what `opened` says: which profile, on which computer, and whether it saves back.",
+    "Open a browser: a Google Chrome of yours, hidden on your own computer where the One App is open there, signed in to nothing, or with a `profile`, as the profile was last saved, signed in to what it is. Opening one that's open already, or that was stopped after going unused, carries on with it. A browser that's still on its computer but has no profile any more, as one whose save was cut off, goes on the `profile` named here, so `save_profile` saves what it holds. It takes a second or two. A browser on a profile is closed with `save_profile`, which saves it back to the profile, or `discard_profile`; with `save` false it's a throwaway, which `close` closes. A profile's browser is shared: opening another session on a profile joins the browser that has it, with a tab of its own, and nothing else's page is touched. Its sign-ins are kept as the browser goes (a site renews them as it's used), so its tabs never drift; it closes when its last user is done. A browser carries on through the One App updating on its computer. Tell your person what `opened` says: which profile, on which computer, and whether it saves back.",
   args: {
     type: "object",
     required: ["session", "description"],
@@ -1568,7 +1590,7 @@ export const update_profile = mutation({
 export const save_profile = mutation({
   taskSupport: "optional",
   description:
-    "Save a profile's browser back to it: the one your person is updating it in, or one you opened on it, by its session. Your session's tab closes; when it was the last one in the browser, the browser is saved and closed. A profile of hundreds of MB takes a minute or so. One that couldn't be saved stays open, with nothing lost, and saving it again tries again.",
+    "Save a profile's browser back to it: the one your person is updating it in, or one you opened on it, by its session. Your session's tab closes; when it was the last one in the browser, the browser is saved and closed. A profile of hundreds of MB takes a minute or so. One that couldn't be saved stays open, with nothing lost, and saving it again tries again; a save cut off (the app or the computer restarting) is finished by this call again, or by itself within 10 minutes, from the folder its browser left.",
   // The session is named, never assumed: an agent finishing its own browser must not close its person's window.
   args: { type: "object", required: ["profile", "session"], properties: { profile: profileArg, session: browserArg } },
   returns: profileOut,
@@ -1592,9 +1614,9 @@ export const discard_profile = mutation({
   },
 });
 
-// One past its end is saved, or closed if it never started or its browser was closed. One that couldn't be saved waits for its person to try again,
-// and is tried again only once it hasn't moved in LOST_MINUTES, as a close a device lost midway is. A save whose browser is
-// gone, or that hasn't moved in LOST_MINUTES, is ended as one that couldn't be, saying why.
+// One past its end is saved, or closed if it never started or its browser was closed. A save that stopped moving is
+// finished here from what its browser's folder holds. One that couldn't be saved waits for its person to try again, and
+// is tried again only once it hasn't moved in LOST_MINUTES, as a close a device lost midway is.
 async function saveUpdates(env: Dependencies, ctx: CallContext) {
   const now = Date.now();
   const lost = now - LOST_MINUTES * 60_000;
@@ -1605,14 +1627,18 @@ async function saveUpdates(env: Dependencies, ctx: CallContext) {
   const live = present.length === 0 ? [] : await browsers(env);
   const running = new Set(live.filter((b) => b.state === "running").map((b) => b.session));
   const process = (note: Note) => note.browser ?? note.session;
+  const saved: string[] = [];
   const stopped: string[] = [];
-  for (const note of present.filter((n) => n.state === "saving")) {
-    if (note.at >= lost && running.has(process(note))) continue;
-    const why = running.has(process(note))
-      ? `Its save stopped at ${note.stage ?? "its start"} and said nothing for ${LOST_MINUTES} minutes, as one does when the device saving it stops.`
-      : "Its browser closed before it was saved.";
-    await step(env, ctx, note.session, "fail", { why });
-    stopped.push(note.session);
+  // A save that stopped moving was cut off with its device or with this app restarting: it's finished here from what its
+  // browser's folder holds, so the change its person made lands without them doing anything.
+  for (const note of present.filter((n) => n.state === "saving" && n.at < lost)) {
+    try {
+      await finish(env, ctx, note.profile, note.session, "save");
+      saved.push(note.session);
+    } catch {
+      // `finish` leaves it ready with why, so its person can try again or discard it.
+      stopped.push(note.session);
+    }
   }
   // An update whose browser its device says is gone, or whose tab was closed, is closed: its person can open it again.
   for (const note of present.filter((n) => n.state === "ready" && n.until !== null)) {
@@ -1624,7 +1650,6 @@ async function saveUpdates(env: Dependencies, ctx: CallContext) {
     const browser = note.tab && held?.state === "running" ? record(env, process(note)) : undefined;
     if (browser && !(await tabThere(env, browser, note.tab!))) await step(env, ctx, note.session, "closed");
   }
-  const saved: string[] = [];
   for (const note of notes(env).filter((n) => kept.includes(n.profile))) {
     if (note.state === "saving" || note.until === null || note.until >= now) continue;
     if (["starting", "opening", "failed", "closed"].includes(note.state) || (note.state === "ready" && note.why === null) || note.at < lost) {
