@@ -245,13 +245,16 @@ export class Deploy extends DurableObject<Env> {
   /**
    * Takes the network's core apps to the commit this edge was built from, as a release of the core is a release of its apps
    * to every network: each app `edge.js` built for this edge that's behind it is listed for the network. The edge is deployed
-   * after the servers are on that build, so the apps are never ahead of what runs them. Retried by Cloudflare where it fails.
+   * after the servers are on that build, so the apps are never ahead of what runs them. The build is recorded as done only
+   * when every app got there: where one failed, or the index couldn't be read, this throws (an error log the alert rules read;
+   * Cloudflare retries the alarm, then the cron's `catchUp` does), and the next run lists only the apps still behind.
    */
   async alarm(): Promise<void> {
     const version = this.env.VERSION;
     if ((await this.ctx.storage.get("core")) === version) return;
-    // A local network's edge has no core apps built for it, only a release does.
     const got = await this.env.ASSETS.fetch("https://assets.invalid/core-apps/index.json");
+    // A local network's edge has no core apps built for it, only a release does: that's nothing to do, anything else is a failure.
+    if (!got.ok && got.status !== 404) throw new Error(`The core's apps weren't taken to the network: its index answered ${got.status}`);
     if (got.ok) {
       const index = (await got.json()) as CoreApps;
       const listed = await this.refresh();
@@ -266,7 +269,6 @@ export class Deploy extends DurableObject<Env> {
       const began = Date.now();
       const { deployed, failed } = await this.#alone(() => core(this.env, index, known));
       for (const name of deployed) console.log(`${name} is deployed for the network at the core's ${short}`);
-      for (const [name, why] of Object.entries(failed)) console.log(`${name} wasn't deployed for the network at the core's ${short}: ${why}`);
       await this.#stale();
       await this.refresh();
       if (deployed.length > 0) {
@@ -274,6 +276,8 @@ export class Deploy extends DurableObject<Env> {
         await this.#announce(Object.fromEntries(deployed.map((name) => [name, began])));
         this.ctx.waitUntil(pushAgentFiles(this.env, { all: true }).catch(() => {}));
       }
+      const left = Object.entries(failed);
+      if (left.length > 0) throw new Error(`${left.length} of the core's apps weren't deployed for the network at the core's ${short}: ${left.map(([name, why]) => `${name} (${why})`).join("; ")}`);
     }
     await this.ctx.storage.put("core", version);
   }
