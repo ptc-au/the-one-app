@@ -869,8 +869,9 @@ async function openOnProfile(env: Dependencies, ctx: CallContext, o: Opening) {
     for (const gone of new Set(stale.flatMap((n) => [n.session, n.browser ?? n.session]))) env.DB.sql.exec("DELETE FROM browsers WHERE session = ?", gone);
     const ready = o.until === null && stale.some((n) => n.until !== null);
     const [started] = await Promise.all([
-      // A browser put back on a profile starts where its folder is, not where a new one would be placed.
-      startProfile(env, ctx, adopting ? { ...o, machine: adopting.machine } : o),
+      // A browser put back on a profile starts where its folder is, not where a new one would be placed, and stays a
+      // window if it was one.
+      startProfile(env, ctx, adopting ? { ...o, machine: adopting.machine, headed: o.headed || adopting.headed === 1 } : o),
       ready ? vault(env, "state", { item: ITEM + o.profile, state: "ready" }) : null,
     ]);
     return started;
@@ -941,10 +942,12 @@ export const open = mutation({
   handler: async (args, env: Env<"DB" | "DEVICES" | "APPS">, ctx) => {
     const { profile, save: keep, ...browser } = args;
     // Its person can't see a hidden browser, so the answer says what it is, for an agent to tell them.
+    // What a person is shown is the browser that's open, whether it was a window already or the call asked for one.
     const where = () => {
       const mine = record(env, args.session);
-      const machine = (mine?.browser && mine.browser !== mine.session ? record(env, mine.browser)?.machine : mine?.machine) ?? "your computer";
-      return `on ${machine}, ${browser.headed ? "in a Chrome window" : "hidden"}`;
+      const process = mine && mine.browser && mine.browser !== mine.session ? record(env, mine.browser) : mine;
+      const headed = process ? process.headed === 1 : browser.headed === true;
+      return `on ${process?.machine ?? "your computer"}, ${headed ? "in a Chrome window" : "hidden"}`;
     };
     if (profile === undefined) {
       const opened = await openBrowser(env, ctx, browser);
