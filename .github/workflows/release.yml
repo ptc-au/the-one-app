@@ -1007,6 +1007,9 @@ jobs:
           tooling/android-bundle _network/app "$RUNNER_TEMP/app.aab"
           echo "package=$(jq -s -r '.[0] * (.[1] // {}) | .identifier' _network/app/tauri.conf.json $([[ -f _network/app/tauri.android.conf.json ]] && echo _network/app/tauri.android.conf.json))" >>"$GITHUB_OUTPUT"
       - name: Upload to the open testing track
+        # Paused while Google reviews the app's first open-testing release: each upload replaced the one in review.
+        # Remove this line once Play has approved it.
+        if: false
         uses: r0adkll/upload-google-play@v1.1.3
         with:
           serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
