@@ -18,58 +18,21 @@ const CORE_SCHEDULES: readonly { service: "encryption"; export: string; tool: st
   { service: "encryption", export: "checkEvery10Minutes", tool: "check", cron: "*/10 * * * *" },
 ];
 
-/** The network's one Schedules object. */
+/** The network's one Schedules object, named apart from `network`, the first one, which cron made in London or Dallas. */
 export const SCHEDULES = "network-oc";
 
-/** The one before it, made in London (PTC) and Dallas (personal) by cron. Its rows were copied to `SCHEDULES`. */
-const OLD = "network";
-
-type Rows = { scheduled: { app: string; export: string; at: number }[]; subjects: { app: string; subject: string }[] };
-
 export class Schedules extends DurableObject<Env> {
-  #old: boolean;
-
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
-    this.#old = ctx.id.equals(env.SCHEDULES.idFromName(OLD));
     ctx.blockConcurrencyWhile(async () => {
       ctx.storage.sql.exec("create table if not exists scheduled (app text not null, export text not null, at integer not null, primary key (app, export))");
       ctx.storage.sql.exec("create table if not exists subjects (app text not null, subject text not null, primary key (app, subject))");
-      if (this.#old || ctx.storage.kv.get("cleared")) return;
-      // Copied again, for any row the old one took after the first copy, then cleared once every row of it is here.
-      const rows = await durable(env.SCHEDULES, OLD, (old) => old.rows());
-      for (const row of rows.scheduled) ctx.storage.sql.exec("insert or ignore into scheduled values (?, ?, ?)", row.app, row.export, row.at);
-      for (const row of rows.subjects) ctx.storage.sql.exec("insert or ignore into subjects values (?, ?)", row.app, row.subject);
-      const missing =
-        rows.scheduled.filter((row) => !ctx.storage.sql.exec("select 1 from scheduled where app = ? and export = ?", row.app, row.export).toArray().length).length +
-        rows.subjects.filter((row) => !ctx.storage.sql.exec("select 1 from subjects where app = ? and subject = ?", row.app, row.subject).toArray().length).length;
-      if (missing) throw new Error(`${missing} of the old Schedules' rows aren't here, so it isn't cleared`);
-      await durable(env.SCHEDULES, OLD, (old) => old.clear());
-      ctx.storage.kv.delete("copied");
-      ctx.storage.kv.put("cleared", Date.now());
-      const held = (table: string) => ctx.storage.sql.exec<{ n: number }>(`select count(*) as n from ${table}`).one().n;
-      console.log(JSON.stringify({ schedules: "old cleared", old: { scheduled: rows.scheduled.length, subjects: rows.subjects.length }, now: { scheduled: held("scheduled"), subjects: held("subjects") } }));
     });
   }
 
   /** An app's Actor for `subject` has data, so the app's schedules run for it. */
   list(app: string, subject: string) {
     this.ctx.storage.sql.exec("insert or ignore into subjects values (?, ?)", app, subject);
-  }
-
-  /** The old object's rows, for the new one to copy before it clears them. */
-  rows(): Rows {
-    const { sql } = this.ctx.storage;
-    return {
-      scheduled: sql.exec<Rows["scheduled"][number]>("select app, export, at from scheduled").toArray(),
-      subjects: sql.exec<Rows["subjects"][number]>("select app, subject from subjects").toArray(),
-    };
-  }
-
-  /** Deletes the old object's rows and alarm. */
-  async clear() {
-    await this.ctx.storage.deleteAlarm();
-    await this.ctx.storage.deleteAll();
   }
 
   /** Evaluates due schedules and arms the alarm for the next run. */
