@@ -79,7 +79,8 @@ copy of it, already signed in as them; then use the other tools with its session
   Settings › Vault on any of their devices and tap the profile under Chrome Profiles; then tap Save.
   `notifications_send`, saying so, reaches their devices. It's saved by itself after 15 minutes. Don't use that
   browser while they do; once it's saved, `open` the profile again.
-- `save_profile` and `discard_profile` finish an update for them when they ask: with and without saving. A save that
+- `save_profile` and `discard_profile` always name a `session`. They finish your person's update only when they ask, with
+  its session from `profiles`: with and without saving. A save that
   fails keeps the browser as it is, and saving again tries again.
 - `create_profile`, `rename_profile` and `remove_profile` are for when your person asks. Removing one deletes it: it's
   in Recently Deleted for 30 days, where it can be restored with everything signed in on it, then gone.

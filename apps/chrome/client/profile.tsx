@@ -62,11 +62,11 @@ export function Summary(props: Props) {
 type Finish = { busy: () => "save" | "discard" | undefined; finish: (tool: "save" | "discard") => Promise<void> }
 
 /// Saves or discards the profile's update, saying which is under way.
-function useFinish(profile: () => string, reload: () => void, subject?: string): Finish {
+function useFinish(profile: () => string, session: () => string | undefined, reload: () => void, subject?: string): Finish {
   const [busy, setBusy] = createSignal<"save" | "discard">()
   const finish = async (tool: "save" | "discard") => {
     setBusy(tool)
-    await call(`chrome_${tool}_profile`, { profile: profile() }, { subject })
+    await call(`chrome_${tool}_profile`, { profile: profile(), session: session() }, { subject })
       .then(() => toast(tool === "save" ? `Saved ${profile()}` : `Closed ${profile()} without saving`))
       // A save that fails says so on the update itself, with Try Again.
       .catch(tool === "save" ? () => {} : toast)
@@ -187,7 +187,7 @@ function Rename(props: Props) {
 /// The profile: updating it.
 export default function ChromeProfile(props: Props) {
   const { profile, reload } = useProfile(props)
-  const finish = useFinish(() => props.item, reload, props.subject)
+  const finish = useFinish(() => props.item, () => profile()?.updating?.session, reload, props.subject)
   // Deleting says so at once, on its row, until it's gone.
   const [deleting, setDeleting] = createSignal(false)
   const remove = async () => {

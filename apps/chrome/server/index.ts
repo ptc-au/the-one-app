@@ -408,7 +408,7 @@ const STEPS: Readonly<Record<string, string>> = {
 const STATES = [...new Set(Object.values(STEPS))];
 
 const profileArg = { type: "string", description: "the profile, by its name, like Personal or Work" } as const;
-const browserArg = { type: "string", description: "a browser you opened on it, by its session; default the one your person is updating it in" } as const;
+const browserArg = { type: "string", description: "the browser on it, by its session: yours, or the one your person is updating it in (`profiles` gives its session) only when they ask you to finish it" } as const;
 const profileOut = { type: "object", properties: { profile: profileArg }, required: ["profile"] } as const;
 
 interface Note {
@@ -1569,11 +1569,12 @@ export const save_profile = mutation({
   taskSupport: "optional",
   description:
     "Save a profile's browser back to it: the one your person is updating it in, or one you opened on it, by its session. Your session's tab closes; when it was the last one in the browser, the browser is saved and closed. A profile of hundreds of MB takes a minute or so. One that couldn't be saved stays open, with nothing lost, and saving it again tries again.",
-  args: { type: "object", required: ["profile"], properties: { profile: profileArg, session: browserArg } },
+  // The session is named, never assumed: an agent finishing its own browser must not close its person's window.
+  args: { type: "object", required: ["profile", "session"], properties: { profile: profileArg, session: browserArg } },
   returns: profileOut,
   handler: async (args, env: Dependencies, ctx) => {
     const name = await profileOf(env, args.profile);
-    await finish(env, ctx, name, args.session ?? updateSession(name), "save");
+    await finish(env, ctx, name, args.session, "save");
     return { profile: name };
   },
 });
@@ -1581,11 +1582,12 @@ export const save_profile = mutation({
 export const discard_profile = mutation({
   description:
     "Close your session's tab without saving it: the one your person is updating it in, or one you opened on it, by its session. When it's the last user, the browser closes too and the profile stays as it was last saved, apart from the sign-ins kept as the browser went; a save another user asked for still happens then.",
-  args: { type: "object", required: ["profile"], properties: { profile: profileArg, session: browserArg } },
+  // The session is named, never assumed: an agent finishing its own browser must not close its person's window.
+  args: { type: "object", required: ["profile", "session"], properties: { profile: profileArg, session: browserArg } },
   returns: profileOut,
   handler: async (args, env: Dependencies, ctx) => {
     const name = await profileOf(env, args.profile);
-    await finish(env, ctx, name, args.session ?? updateSession(name), "discard");
+    await finish(env, ctx, name, args.session, "discard");
     return { profile: name };
   },
 });
