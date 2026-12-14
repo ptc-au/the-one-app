@@ -75,9 +75,10 @@ copy of it, already signed in as them; then use the other tools with its session
   `save_profile`.
 - When your person updates the profile, they get their own Chrome window on it: a plain Chrome on the profile, with no
   DevTools at all, so a site can't tell it from one they opened themselves, and which you never drive. It's theirs until
-  they save or close it: `open` on that profile while it's open says so, and nothing of yours joins it. If a browser of
-  yours was on the profile, it's closed first, and their window starts where its folder was, so what it held is there;
-  your next call on the profile then says it's their person's, and once they're done `open` the profile again.
+  they save or close it: `open` on that profile while it's open says so, and nothing of yours joins it. While an agent's
+  browser is on the profile, `update_profile` refuses, naming its session and what it's for: wait for it, or pass
+  `take_over: true` to close it. Their window then starts where its folder was, so what it held is there; that agent's
+  next call on the profile says it's their person's, and once they're done it can `open` the profile again.
 - Signing in is your person's. Never ask for, read out or type their password, a code or a passkey, even if they
   offer. When a site wants them signed in, `update_profile` opens their own window on the profile for them (with a `url`,
   at that site's sign-in page), and you tell them: sign in to it on their computer, or open Settings › Vault on any of

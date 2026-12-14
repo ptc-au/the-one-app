@@ -1651,7 +1651,15 @@ export const remove_profile = mutation({
 
 export const update_profile = mutation({
   description: `Open a profile's browser for your person, under this call and in Vault on any device of theirs, to sign in to sites themselves, or anything else they'd do in their browser. Never sign in for them. It's their own window, on the computer they're at: a plain Chrome on the profile, which nothing drives, so a site can't tell it from one they opened themselves, and no agent can use the profile while it's open. It's saved when they tap Save there, or after ${UPDATE_MINUTES} minutes.`,
-  args: { type: "object", required: ["profile"], properties: { profile: profileArg, url: { type: "string", description: "a page to open it at, like a site's sign-in page; default a new tab" } } },
+  args: {
+    type: "object",
+    required: ["profile"],
+    properties: {
+      profile: profileArg,
+      url: { type: "string", description: "a page to open it at, like a site's sign-in page; default a new tab" },
+      take_over: { type: "boolean", description: "true to close the browsers other agents have on the profile; without it, a profile one is using is refused, saying whose" },
+    },
+  },
   returns: {
     type: "object",
     properties: {
@@ -1664,6 +1672,18 @@ export const update_profile = mutation({
   },
   handler: async (args, env: Dependencies, ctx) => {
     const name = await profileOf(env, args.profile);
+    // Their window closes every agent's browser on the profile, which may be another agent's work in progress.
+    const using = notes(env).filter((n) => n.profile === name && n.until === null);
+    if (using.length > 0 && args.take_over !== true) {
+      const who = using.map((n) => {
+        const description = record(env, n.session)?.description;
+        return description ? `${n.session} ("${description}")` : n.session;
+      });
+      throw new RefusedError(
+        `${name} is in use by ${who.join(", ")}. Opening your person's window closes ${using.length === 1 ? "it" : "them"}, and what wasn't saved there is lost. ` +
+          "Wait until it's done, or call again with take_over: true to close it.",
+      );
+    }
     const session = updateSession(name);
     const until = Date.now() + UPDATE_MINUTES * 60_000;
     // Their own Chrome window: a plain Chrome on the profile, which nothing drives.
