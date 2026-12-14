@@ -1,12 +1,12 @@
 import { createSignal } from "solid-js"
-import { Badge, Button, Icon, List, ListStyle, plural, Row, type Scenes, Spinner, styles, Text, tokens, View } from "ui"
+import { Badge, Button, Icon, illustration, List, ListStyle, plural, Row, type Scenes, Spinner, styles, Text, tokens, View } from "ui"
 
 const look = styles({
   column: { gap: tokens.grid[2], alignItems: "flex-start" },
   moved: (translateX: number) => ({ translateX }),
   wrap: { flexDirection: "row", flexWrap: "wrap", gap: tokens.grid[2] },
   row: { flexDirection: "row", gap: tokens.grid[2], alignItems: "center" },
-  tags: { gap: tokens.grid[2], width: 360 },
+  tags: illustration("a size or place fixed for the scene", { gap: tokens.grid[2], width: 360 }),
 })
 
 /// A button moved from where it's laid out, pressed where it's drawn: a press goes to what's on screen, as GPUI's
@@ -73,6 +73,7 @@ export default {
       <Button variant="secondary">Secondary</Button>
       <Button variant="outline">Outline</Button>
       <Button variant="ghost">Ghost</Button>
+      {/* @ts-expect-error a page can't write a red Button (lint:app); the gallery draws the library's own */}
       <Button variant="destructive">Delete</Button>
       <Button loading>Saving</Button>
       <Button disabled>Disabled</Button>

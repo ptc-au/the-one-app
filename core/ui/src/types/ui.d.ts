@@ -361,7 +361,7 @@ export interface Listbox {
   field: () => { role: "combobox"; "aria-controls": string; "aria-expanded": "true" | "false"; "aria-activedescendant"?: string }
   keys: (event: Keyed) => boolean
 }
-export declare function createListbox(): Listbox
+export declare function createListbox(options?: { onOpen?: (index: number) => void }): Listbox
 /** How fast a finger was going as it lifted, from its moves (`createVelocityTracker`): `add` each move, then
  * `velocity` as it lifts, in pixels a millisecond. */
 export declare function createVelocityTracker(options?: { horizon?: number; staleAfter?: number; maxSpeed?: number; capacity?: number }): {
@@ -666,8 +666,9 @@ export type CheckStep = Tap | { press: Tap; hold?: number; clicks?: number; agen
  * drawn outside its arc pulled in by a blur (`even`: `{ of, radius, most }`, levels of a channel), and a press reaching what's drawn where it
  * lands, everywhere in the window, however what's pressed is moved, grown, scrolled, clipped or stacked (`hits`: each pressable
  * square, in a colour of its own, with nothing of another colour over it), and what's selected of the text that isn't a field, as
- * it would be copied, or nothing (`selected`: the words, or false). */
-export type Expect = { shown?: Tap; gone?: Tap; focused?: Tap; text?: string; states?: { of: Tap; is: Record<string, boolean | string> }; drawn?: { of: Tap; opacity: number }; blur?: boolean; dimmed?: boolean; keyboard?: Record<string, unknown>; margins?: number; tall?: { of: Tap; height: number }; whole?: true | Tap; unbroken?: string; monospace?: string[]; unclipped?: Tap; apart?: { of: Tap; from: Tap }; bleeds?: Tap; aligned?: { of: Tap; with?: Tap; at?: "start" | "end" | "middle" }; centred?: Tap; widest?: { of: Tap; most: number }; contrast?: { of: Tap; least?: number; most?: number }; located?: Tap[]; textMenu?: { items?: string[] } | false; handles?: number; magnifier?: boolean; js?: number; asked?: Record<string, number>; settled?: boolean; at?: { of: Tap; x?: number; y?: number; width?: number }; rounded?: { of: Tap; radius: number }; even?: { of: Tap; radius: number; most: number }; hits?: true; selected?: string | false }
+ * it would be copied, or nothing (`selected`: the words, or false), and a mark drawn in what's named at least `width` points across
+ * and standing off its background by `contrast`:1 (`inked`), as an icon's glyph is. */
+export type Expect = { shown?: Tap; gone?: Tap; focused?: Tap; text?: string; states?: { of: Tap; is: Record<string, boolean | string> }; drawn?: { of: Tap; opacity: number }; blur?: boolean; dimmed?: boolean; keyboard?: Record<string, unknown>; margins?: number; tall?: { of: Tap; height: number }; whole?: true | Tap; unbroken?: string; monospace?: string[]; unclipped?: Tap; apart?: { of: Tap; from: Tap }; bleeds?: Tap; aligned?: { of: Tap; with?: Tap; at?: "start" | "end" | "middle" }; centred?: Tap; widest?: { of: Tap; most: number }; contrast?: { of: Tap; least?: number; most?: number }; located?: Tap[]; textMenu?: { items?: string[] } | false; handles?: number; magnifier?: boolean; js?: number; asked?: Record<string, number>; settled?: boolean; at?: { of: Tap; x?: number; y?: number; width?: number }; rounded?: { of: Tap; radius: number }; even?: { of: Tap; radius: number; most: number }; hits?: true; selected?: string | false; inked?: { of: Tap; width: number; contrast: number } }
 /** A press that goes down on what `from` names (as a tap does) and moves as `gesture` says, or input played as a device
  * delivered it (a `trace` file of events, as a check's `trace`), with what's watched move (`follow`, named as a tap is;
  * what scrolls under it is always watched). `steady`: what moves never goes back against its way before its input
@@ -705,8 +706,8 @@ export type Gesture =
  * any of `ctrl`, `shift`, `alt` or `meta` held; or text typed where the keyboard is. */
 export type Tap =
   | string
-  | { role: string; name?: string; position?: { x: number; y: number } }
-  | { text: string; position?: { x: number; y: number } }
+  | { role: string; name?: string; nth?: number; position?: { x: number; y: number } }
+  | { text: string; nth?: number; position?: { x: number; y: number } }
   | { x: number; y: number }
   | { key: string; ctrl?: boolean; shift?: boolean; alt?: boolean; meta?: boolean }
   | { type: string }

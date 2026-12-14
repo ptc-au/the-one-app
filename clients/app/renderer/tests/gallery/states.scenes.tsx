@@ -41,7 +41,7 @@ export default {
       "Nothing shows for the first half second, then the spinner fades in": [
         { role: "button", name: "Load" },
         { wait: 300 },
-        { expect: { drawn: { of: { role: "status", name: "Loading" }, opacity: 0 }, within: 0 } },
+        { expect: { drawn: { of: { role: "status", name: "Loading" }, opacity: 0 } }, within: 0 },
         { wait: 500 },
         { expect: { drawn: { of: { role: "status", name: "Loading" }, opacity: 1 } } },
       ],

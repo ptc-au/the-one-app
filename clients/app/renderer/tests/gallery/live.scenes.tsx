@@ -1,5 +1,4 @@
-import type { JSX } from "@solidjs/web"
-import { type Scenes, type ScreenInputs, Screen, Section, Steps, LiveScreen } from "ui"
+import { type Element, type Scenes, type ScreenInputs, Screen, Section, Steps, LiveScreen } from "ui"
 
 /** A network with no TURN key: its screen's stream says so. */
 const unkeyed = async ({ action }: ScreenInputs) => {
@@ -14,7 +13,7 @@ const refused = async ({ action }: ScreenInputs) => {
 }
 
 /** A live screen as an app draws it: in a screen's section, with the page's text under it. */
-const inScreen = (screen: JSX.Element) => (
+const inScreen = (screen: Element) => (
   <Screen heading="Profile">
     <Section heading="Updating">{screen}</Section>
   </Screen>

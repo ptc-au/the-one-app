@@ -1,6 +1,16 @@
-import { Button, Empty, History, Icon, Input, List, ListStyle, Menu, QrCode, Row, type Scenes, Screen, Section, SignIn, Split, styles, Text, View } from "ui"
+import { Button, Empty, History, Icon, illustration, Input, List, ListStyle, Menu, QrCode, Row, type Scenes, Screen, Section, SignIn, Split, styles, Text, View } from "ui"
 
-const look = styles({ window: { height: 720 }, narrow: { height: 475 }, phone: { height: 844 }, pane: { width: 300, height: 475 }, toolbar: { flexDirection: "row", alignItems: "center", gap: 8, paddingInline: 16, paddingBlock: 12 }, total: { flexGrow: 1, textAlign: "end" }, steps: { flexDirection: "row", justifyContent: "space-between", paddingInline: 16, paddingBlock: 12 }, step: { gap: 16 }, question: { fontSize: 28, fontWeight: 700 } })
+const look = styles({
+  window: illustration("a size or place fixed for the scene", { height: 720 }),
+  narrow: illustration("a size or place fixed for the scene", { height: 475 }),
+  phone: illustration("a size or place fixed for the scene", { height: 844 }),
+  pane: illustration("a size or place fixed for the scene", { width: 300, height: 475 }),
+  toolbar: illustration("a size or place fixed for the scene", { flexDirection: "row", alignItems: "center", gap: 8, paddingInline: 16, paddingBlock: 12 }),
+  total: { flexGrow: 1, textAlign: "end" },
+  steps: illustration("a size or place fixed for the scene", { flexDirection: "row", justifyContent: "space-between", paddingInline: 16, paddingBlock: 12 }),
+  step: illustration("a size or place fixed for the scene", { gap: 16 }),
+  question: illustration("a size or place fixed for the scene", { fontSize: 28, fontWeight: 700 }),
+})
 
 /// A network's logo, as its edge serves it: a picture of its own.
 const network = (letter: string, fill: string) =>

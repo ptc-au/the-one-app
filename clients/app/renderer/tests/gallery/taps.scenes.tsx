@@ -1,5 +1,5 @@
 import { createSignal } from "solid-js"
-import { styles, Pressable, Text, tokens, View, type Scenes } from "ui"
+import { illustration, styles, Pressable, Text, tokens, View, type Scenes } from "ui"
 
 // What a finger's tap is, as a phone's system decides it, on a page that counts what it was given: a tap lands where
 // it lands, a few points off or a moment after a swipe, and still opens what it's on; held as long as a long press, it
@@ -7,9 +7,9 @@ import { styles, Pressable, Text, tokens, View, type Scenes } from "ui"
 const look = styles({
   page: { flexGrow: 1, padding: tokens.grid[4], gap: tokens.grid[4] },
   // As wide and tall as a fingertip needs (44 points, UIKit's).
-  button: { position: "absolute", top: 100, start: 20, width: 180, height: 60, justifyContent: "center", alignItems: "center", borderRadius: tokens.radius.medium, backgroundColor: tokens.colour.tile },
-  strip: { position: "absolute", top: 400, start: 0, width: 600, height: 200, backgroundColor: tokens.colour.card },
-  counts: { position: "absolute", top: 200, start: 20, gap: tokens.grid[1] },
+  button: illustration("a size or place fixed for the scene", { position: "absolute", top: 100, start: 20, width: 180, height: 60, justifyContent: "center", alignItems: "center", borderRadius: tokens.radius.medium, backgroundColor: tokens.colour.tile }),
+  strip: illustration("a size or place fixed for the scene", { position: "absolute", top: 400, start: 0, width: 600, height: 200, backgroundColor: tokens.colour.card }),
+  counts: illustration("a size or place fixed for the scene", { position: "absolute", top: 200, start: 20, gap: tokens.grid[1] }),
 })
 
 const Counted = () => {

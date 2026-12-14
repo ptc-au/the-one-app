@@ -1,14 +1,14 @@
 import { createSignal, For, onCleanup, Show } from "solid-js"
-import { Button, List, Row, Screen, Sheet, Split, styles, Tabs, Text, View, VirtualizedList, type Scenes } from "ui"
+import { Button, illustration, List, Row, Screen, Sheet, Split, styles, Tabs, Text, View, VirtualizedList, type Scenes } from "ui"
 
 // The page transitions of an app, as a person meets them: a page pushed over its list and popped, by Back and by the
 // edge swipe (finished and let go half-way), a detail beside its list, a page whose content comes after it, a sheet.
 
 const look = styles({
-  phone: { height: 844 },
-  window: { height: 560 },
-  card: { gap: 8 },
-  diffLine: { paddingInline: 8, flexDirection: "row" },
+  phone: illustration("a size or place fixed for the scene", { height: 844 }),
+  window: illustration("a size or place fixed for the scene", { height: 560 }),
+  card: illustration("a size or place fixed for the scene", { gap: 8 }),
+  diffLine: illustration("a size or place fixed for the scene", { paddingInline: 8, flexDirection: "row" }),
   code: { whiteSpace: "nowrap" },
 })
 

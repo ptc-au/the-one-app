@@ -1,5 +1,5 @@
 import { createSignal } from "solid-js"
-import { Button, Field, Input, List, plural, Problem, Row, type Scenes, Screen, ScrollView, styles, Text, tokens, View } from "ui"
+import { Button, Field, illustration, Input, List, plural, Problem, Row, type Scenes, Screen, ScrollView, styles, Text, tokens, View } from "ui"
 
 const look = styles({
   column: { gap: tokens.grid[2] },
@@ -16,16 +16,16 @@ const look = styles({
   accent: { color: tokens.colour.blue },
   highlight: { backgroundColor: tokens.colour.quinaryLabel },
   width: (width: number) => ({ width }),
-  stack: { gap: 8, padding: 24 },
-  row: { height: 100, justifyContent: "center", paddingStart: 60, alignItems: "flex-start" },
-  moved: { translateX: 90, translateY: 6 },
+  stack: illustration("a size or place fixed for the scene", { gap: 8, padding: 24 }),
+  row: illustration("a size or place fixed for the scene", { height: 100, justifyContent: "center", paddingStart: 60, alignItems: "flex-start" }),
+  moved: illustration("a size or place fixed for the scene", { translateX: 90, translateY: 6 }),
   grown: { scale: 2, color: tokens.colour.red },
   turned: { rotate: 90, color: tokens.colour.blue },
-  inside: { scale: 1.5, translateX: 40 },
-  nested: { scale: 0.8, translateX: 30 },
-  centred: { width: 240, textAlign: "center", scale: 1.3, translateX: 20 },
+  inside: illustration("a size or place fixed for the scene", { scale: 1.5, translateX: 40 }),
+  nested: illustration("a size or place fixed for the scene", { scale: 0.8, translateX: 30 }),
+  centred: illustration("a size or place fixed for the scene", { width: 240, textAlign: "center", scale: 1.3, translateX: 20 }),
   half: { translateX: "100%", scale: 0.9 },
-  scroller: { height: 60, width: 200, scale: 1.4, translateX: 30 },
+  scroller: illustration("a size or place fixed for the scene", { height: 60, width: 200, scale: 1.4, translateX: 30 }),
   spins: (turn: number) => ({ rotate: turn, transitionProperty: ["rotate"], transition: tokens.motion.smooth }),
   tilted: { rotate: 20 },
   fades: (opacity: number) => ({ opacity, transitionProperty: ["opacity"], transition: tokens.motion.quick }),

@@ -34,7 +34,7 @@ const Ticked = () => {
   const names = ["Apples", "Bread", "Cheese"]
   let kept: string[] = []
   let slow = false
-  const later = (ms: number) => new Promise((done) => setTimeout(done, ms))
+  const later = (ms: number) => new Promise<void>((done) => setTimeout(done, ms))
   const list = createProjection(() => later(slow ? 3000 : 0).then(() => ({ rows: names.map((name) => ({ name, ticked: kept.includes(name) })) })))
   const [ticks, setTicks] = createOptimistic<Record<string, boolean>>({})
   const rows = () => list.rows.map((row) => (row.name in ticks() ? { ...row, ticked: ticks()[row.name] } : row))

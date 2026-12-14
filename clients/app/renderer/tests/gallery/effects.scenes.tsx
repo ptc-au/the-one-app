@@ -1,5 +1,5 @@
 import { createSignal } from "solid-js"
-import { Button, Image, type Scenes, styles, Text, tokens, View } from "ui"
+import { Button, illustration, Image, type Scenes, styles, Text, tokens, View } from "ui"
 
 // A receipt, as the SVG a scan would be: a paper with lines on it, to blur, lean and put a band of light across.
 const receipt = `data:image/svg+xml,${encodeURIComponent(
@@ -11,23 +11,23 @@ const look = styles({
   row: { flexDirection: "row", gap: tokens.grid[4], alignItems: "center" },
   card: { padding: tokens.grid[4], borderRadius: tokens.radius.large, backgroundColor: tokens.colour.card, gap: tokens.grid[1] },
   figure: { font: tokens.type.title, fontWeight: 700 },
-  across: { filter: "blur(4px)" },
-  vertical: { filter: "blur(0 6px)" },
-  both: { filter: "blur(2px 8px)" },
+  across: illustration("a blur along one axis, as the renderer reads it", { filter: "blur(4px)" }),
+  vertical: illustration("a blur along one axis, as the renderer reads it", { filter: "blur(0 6px)" }),
+  both: illustration("a different blur on each axis", { filter: "blur(2px 8px)" }),
   // The total's digits as a number lands: they blur down as they move fast and snap sharp as they settle.
   landing: {
     font: tokens.type.title,
     fontWeight: 700,
-    animationName: { from: { translateY: 28, filter: "blur(0 10px)" }, to: { translateY: 0, filter: "none" } },
+    animationName: illustration("a number landing, its digits blurring as they move fast", { from: { translateY: 28, filter: "blur(0 10px)" }, to: { translateY: 0, filter: "none" } }),
     animationDuration: 600,
     animationTimingFunction: "ease-out",
     animationFillMode: "both",
   },
-  clip: { overflow: "hidden", height: 36, justifyContent: "center", alignItems: "center", paddingHorizontal: tokens.grid[3] },
+  clip: illustration("a size or place fixed for the scene", { overflow: "hidden", height: 36, justifyContent: "center", alignItems: "center", paddingHorizontal: tokens.grid[3] }),
   // The paper: a receipt that leans as its buttons say, with a band of light across it that moves the other way.
   paper: (turn: number) => ({ position: "relative", width: 240, height: 320, overflow: "hidden", borderRadius: tokens.radius.medium, rotate: turn, transitionProperty: ["rotate"], transition: tokens.motion.smooth }),
   fill: { width: "100%", height: "100%" },
-  small: { width: 120, height: 160 },
+  small: illustration("a size or place fixed for the scene", { width: 120, height: 160 }),
   band: (along: number) => ({
     position: "absolute",
     top: 0,
@@ -40,9 +40,9 @@ const look = styles({
     transition: tokens.motion.smooth,
   }),
   // A capsule with a foil's glint across it once.
-  capsule: { position: "relative", width: 200, height: 52, borderRadius: tokens.radius.full, overflow: "hidden", backgroundColor: tokens.colour.blue, alignItems: "center", justifyContent: "center" },
+  capsule: illustration("a size or place fixed for the scene", { position: "relative", width: 200, height: 52, borderRadius: tokens.radius.full, overflow: "hidden", backgroundColor: tokens.colour.blue, alignItems: "center", justifyContent: "center" }),
   prepare: { font: tokens.type.headline, color: tokens.colour.onAccent },
-  still: (translateX: string) => ({ position: "absolute", top: 0, bottom: 0, start: 0, width: "60%", backgroundImage: "linear-gradient(105deg, rgba(255,255,255,0) 0%, rgba(255,255,255,0.7) 50%, rgba(255,255,255,0) 100%)", translateX }),
+  still: (translateX: `${number}%`) => ({ position: "absolute", top: 0, bottom: 0, start: 0, width: "60%", backgroundImage: "linear-gradient(105deg, rgba(255,255,255,0) 0%, rgba(255,255,255,0.7) 50%, rgba(255,255,255,0) 100%)", translateX }),
   glint: {
     position: "absolute",
     top: 0,
@@ -105,7 +105,7 @@ const Glint = () => {
 
 const Halves = () => (
   <View style={look.page}>
-    {["-80%", "-40%", "0%", "60%"].map((along) => (
+    {(["-80%", "-40%", "0%", "60%"] as const).map((along) => (
       <View style={look.capsule}>
         <Text style={look.prepare}>Prepare</Text>
         <View style={look.still(along)} />

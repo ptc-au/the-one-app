@@ -1,7 +1,13 @@
 import { createSignal, For, onCleanup, Show } from "solid-js"
-import { Alert, Button, Icon, keydown, Menu, ReorderList, Screen, Sheet, Spinner, styles, Text, toast, View, type Scenes } from "ui"
+import { Alert, Button, Icon, illustration, keydown, Menu, ReorderList, Screen, Sheet, Spinner, styles, Text, toast, View, type Scenes } from "ui"
 
-const phone = styles({ window: { height: 844 }, foot: { flexGrow: 1, justifyContent: "flex-end", alignItems: "flex-start", paddingBottom: 50 }, top: { paddingTop: 47 }, toolbar: { flexDirection: "row", alignItems: "center", gap: 8, paddingInline: 16, paddingBlock: 12 }, total: { flexGrow: 1, textAlign: "end" } })
+const phone = styles({
+  window: illustration("a size or place fixed for the scene", { height: 844 }),
+  foot: illustration("a size or place fixed for the scene", { flexGrow: 1, justifyContent: "flex-end", alignItems: "flex-start", paddingBottom: 50 }),
+  top: illustration("a size or place fixed for the scene", { paddingTop: 47 }),
+  toolbar: illustration("a size or place fixed for the scene", { flexDirection: "row", alignItems: "center", gap: 8, paddingInline: 16, paddingBlock: 12 }),
+  total: { flexGrow: 1, textAlign: "end" },
+})
 
 const OwnMenu = (props: { onSelect?: (value: string) => void; onOpenChange?: (open: boolean) => void }) => (
   <Menu.Root onSelect={props.onSelect} onOpenChange={props.onOpenChange}>

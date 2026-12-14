@@ -1,16 +1,16 @@
 import { createSignal, Match, Switch } from "solid-js"
-import { Button, List, navigate, Row, Screen, ScrollView, Sheet, Split, styles, Text, tokens, toolInput, View, type Scenes } from "ui"
+import { Button, illustration, List, navigate, Row, Screen, ScrollView, Sheet, Split, styles, Text, tokens, toolInput, View, type Scenes, type Styled } from "ui"
 
 const look = styles({
   card: { padding: tokens.grid[4], borderRadius: tokens.radius.large, backgroundColor: tokens.colour.card, boxShadow: tokens.shadow.lifted, gap: tokens.grid[1] },
   page: { padding: tokens.grid[4], gap: tokens.grid[4] },
-  phone: { height: 844 },
-  window: { height: 340 },
-  strip: { flexDirection: "row", height: 80 },
-  box: { width: 64, height: 64, borderRadius: tokens.radius.medium, backgroundColor: tokens.colour.blue },
+  phone: illustration("a size or place fixed for the scene", { height: 844 }),
+  window: illustration("a size or place fixed for the scene", { height: 340 }),
+  strip: illustration("a size or place fixed for the scene", { flexDirection: "row", height: 80 }),
+  box: illustration("a size or place fixed for the scene", { width: 64, height: 64, borderRadius: tokens.radius.medium, backgroundColor: tokens.colour.blue }),
   // About to move: a surface of its own, drawn from its picture.
   lifting: { willChange: ["translateY"] },
-  inner: { height: 120 },
+  inner: illustration("a size or place fixed for the scene", { height: 120 }),
   smooth: (translateX: number) => ({ translateX, transitionProperty: ["translateX"], transition: tokens.motion.smooth }),
   snappy: (translateX: number) => ({ translateX, transitionProperty: ["translateX"], transition: tokens.motion.snappy }),
 })
@@ -18,7 +18,7 @@ const look = styles({
 /// Each box says what it was last told of its move (`onTransitionEnd`): that it all but landed, then that it's at rest.
 const Springs = () => {
   const [moved, setMoved] = createSignal(false)
-  const Box = (props: { name: string; style: (translateX: number) => object }) => {
+  const Box = (props: { name: string; style: (translateX: number) => Styled }) => {
     const [told, setTold] = createSignal("still")
     return (
       <>
@@ -59,7 +59,7 @@ const Strips = () => (
       {Array.from({ length: 10 }, (_, row) => (
         <View>
           <Text>{`Row ${row + 1}`}</Text>
-          <ScrollView horizontal style={look.strip}>{Array.from({ length: 14 }, (_, at) => <View style={look.box}><Text>{`${row}.${at}`}</Text></View>)}</ScrollView>
+          <ScrollView style={look.strip}>{Array.from({ length: 14 }, (_, at) => <View style={look.box}><Text>{`${row}.${at}`}</Text></View>)}</ScrollView>
         </View>
       ))}
     </View>

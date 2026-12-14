@@ -1,15 +1,15 @@
 import { createSignal } from "solid-js"
-import { List, Row, Screen, Split, styles, Text, View, VirtualizedList, type Scenes } from "ui"
+import { illustration, List, Row, Screen, Split, styles, Text, View, VirtualizedList, type Element, type Scenes } from "ui"
 
 // Content far longer than a window, as a person meets it: 40,000 rows of a list, 40,000 lines of code, and a log of
 // thousands of lines in one text, opened as a page is pushed and scrolled. Each stays as quick as a short one, which
 // the worst frame of each (`keeps`) holds, so no app can freeze a phone by drawing something long.
 
 const look = styles({
-  phone: { height: 844 },
-  line: { paddingInline: 8 },
+  phone: illustration("a size or place fixed for the scene", { height: 844 }),
+  line: illustration("a size or place fixed for the scene", { paddingInline: 8 }),
   code: { whiteSpace: "nowrap" },
-  card: { borderWidth: 1, borderRadius: 12, overflow: "hidden", padding: 12 },
+  card: illustration("a size or place fixed for the scene", { borderWidth: 1, borderRadius: 12, overflow: "hidden", padding: 12 }),
 })
 
 const rows = Array.from({ length: 40000 }, (_, at) => ({ id: at, heading: `Row ${at}`, text: `The ${at}th of a long list` }))
@@ -18,7 +18,7 @@ const lines = Array.from({ length: 40000 }, (_, at) => `${at % 3 ? "-" : "+"}exp
 const log = Array.from({ length: 3000 }, (_, at) => `2026-12-08T10:${String(at % 60).padStart(2, "0")}:00Z INFO request ${at} answered in ${at % 97} ms`).join("\n")
 
 /// A page opened over a short list, whose content is `children`.
-const Pushed = (props: { heading: string; children: () => import("solid-js").JSX.Element }) => {
+const Pushed = (props: { heading: string; children: () => Element }) => {
   const [open, setOpen] = createSignal(false)
   return (
     <View style={look.phone}>

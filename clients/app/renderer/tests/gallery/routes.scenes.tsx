@@ -1,7 +1,7 @@
 import { onSettled } from "solid-js"
-import { Button, Input, List, navigate, Row, Router, type Route, type Scenes, Screen, styles, Text, View } from "ui"
+import { Button, illustration, Input, List, navigate, Row, Router, type Route, type Scenes, Screen, styles, Text, View } from "ui"
 
-const look = styles({ phone: { height: 844 } })
+const look = styles({ phone: illustration("a size or place fixed for the scene", { height: 844 }) })
 
 /// An app's screens as its file routes: a list, a claim at `/claims/[id]` that starts again from the link it's opened
 /// with, and a layout (`/receipts`) that draws its child beside it.

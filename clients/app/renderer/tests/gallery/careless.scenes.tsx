@@ -1,5 +1,5 @@
 import { createSignal, For, onCleanup, Show } from "solid-js"
-import { Badge, Icon, Image, ScrollView, styles, Text, tokens, View, type Scenes } from "ui"
+import { Badge, Icon, illustration, Image, ScrollView, styles, Text, tokens, View, type Scenes } from "ui"
 
 // A page written the way a careless app is, whose author did what came to mind and looked at nothing: a long list
 // under a glass header, twenty cards each with an inset shadow, a `willChange` on everything, a huge shadow, a badge
@@ -14,23 +14,23 @@ const look = styles({
   // (a scroll box too is as tall as its content, there, till its parent says otherwise): a browser scrolls the document.
   bounded: { minHeight: 0 },
   // Under the glass header, and above the glass bar, as a careless page clears them, by guessing.
-  content: { paddingTop: 150, paddingBottom: 120, paddingInline: tokens.grid[4], gap: tokens.grid[4] },
+  content: illustration("a size or place fixed for the scene", { paddingTop: 150, paddingBottom: 120, paddingInline: tokens.grid[4], gap: tokens.grid[4] }),
   // On everything, as `willChange` is by someone who read once that it makes things fast.
   layer: { willChange: ["translateX", "translateY", "scale", "opacity"] },
   card: { padding: tokens.grid[4], gap: tokens.grid[3], borderRadius: tokens.radius.large, backgroundColor: tokens.colour.card, boxShadow: tokens.shadow.field },
   // A card with a huge shadow, and a wider one: its blur is the window's, 32 and 48 points, on a card that fills the page.
-  huge: { height: 220, boxShadow: tokens.shadow.window },
+  huge: illustration("a size or place fixed for the scene", { height: 220, boxShadow: tokens.shadow.window }),
   windowed: { boxShadow: tokens.shadow.window },
   row: { flexDirection: "row", alignItems: "center", gap: tokens.grid[3] },
   grow: { flexGrow: 1, flexShrink: 1, gap: tokens.grid[1] },
   title: { font: tokens.type.large, color: tokens.colour.label },
   body: { font: tokens.type.medium, color: tokens.colour.secondaryLabel },
   small: { font: tokens.type.small, color: tokens.colour.secondaryLabel },
-  avatar: { width: 56, height: 56, borderRadius: tokens.radius.full, backgroundColor: tokens.colour.tile },
-  banner: { width: "100%", height: 150, borderRadius: tokens.radius.medium },
+  avatar: illustration("a size or place fixed for the scene", { width: 56, height: 56, borderRadius: tokens.radius.full, backgroundColor: tokens.colour.tile }),
+  banner: illustration("a size or place fixed for the scene", { width: "100%", height: 150, borderRadius: tokens.radius.medium }),
   // A picture that has arrived, in the room that it needed, which wasn't kept for it.
   late: { width: "100%", height: 0, borderRadius: tokens.radius.medium, overflow: "hidden" },
-  arrived: { height: 150 },
+  arrived: illustration("a size or place fixed for the scene", { height: 150 }),
   fading: { animationName: { from: { opacity: 1 }, "50%": { opacity: 0.1 }, to: { opacity: 1 } }, animation: tokens.motion.pulse },
   turning: { animationName: "spin", animation: tokens.motion.spin, flexShrink: 0 },
   box: (height: number) => ({ height, borderRadius: tokens.radius.medium, backgroundColor: tokens.colour.field, boxShadow: tokens.shadow.field, overflow: "hidden" }),
