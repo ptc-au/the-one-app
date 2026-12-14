@@ -1,7 +1,8 @@
 //! `env.CHROME`: the device's own Google Chrome, started hidden (`--headless=new`) or, for its person to set up or update
 //! a profile, as a window of its own on their screen, and driven over the Chrome DevTools Protocol on a WebSocket, as
 //! `one.d.ts` says. A browser's folder is `<apps folder>/<app>/browsers/<session>`, whose `profile` is its user data
-//! dir. It runs as the person on their computer, so there's no wall: the computer is theirs. Its cookies travel as
+//! dir. A browser outlives the program that started it, as it restarts for an update: Chrome runs detached, with its pid
+//! and last use in the folder's `chrome.json`, and the next start connects to it again (`adopt`). It runs as the person on their computer, so there's no wall: the computer is theirs. Its cookies travel as
 //! DevTools gives them (`cookies.json`), as Chrome's own file is encrypted with a key of this computer's.
 use super::{PlatformAnswer, PlatformCall};
 use futures::{SinkExt, StreamExt};
@@ -18,6 +19,8 @@ use tokio_tungstenite::tungstenite::Message;
 
 /// How long a browser may go unused before it's stopped: its folder, so its profile, stays.
 const IDLE: Duration = Duration::from_secs(2 * 60 * 60);
+/// How often at most a browser's use is written to its folder, for the next start to know how long it's been idle.
+const RECORD_EVERY: Duration = Duration::from_secs(60);
 /// What keeps a hidden Chrome from work nobody asked it for. A window its person uses runs as their own Chrome does,
 /// without these (a renderer limit, no component updates), so what its extensions need is as in any Chrome.
 const QUIET: &[&str] = &[
@@ -46,6 +49,8 @@ const LEFT_OUT: &[&str] = &[
     "Default/Service Worker",
 ];
 const COOKIES: &str = "cookies.json";
+/// What a browser's folder says of the Chrome running from it, for the next start to find it by.
+const RECORD: &str = "chrome.json";
 const PACKED: &str = "user-data.tar.gz";
 
 fn leave_out(tar: &mut Command) {
@@ -64,44 +69,63 @@ type Answer = Result<Value, String>;
 #[derive(Default)]
 pub struct Chrome {
     running: Mutex<HashMap<String, Arc<Browser>>>,
-    /// Whether the browsers a client before this one left running are closed yet.
-    swept: OnceCell<()>,
+    /// Whether the browsers a program before this one left running are connected to again yet.
+    adopted: OnceCell<()>,
 }
 
 struct Browser {
-    child: Mutex<Child>,
+    pid: u32,
     cdp: Cdp,
     folder: PathBuf,
     created: u128,
     used: Std<Instant>,
+    /// When `used` was last written to the folder's record.
+    recorded: Std<Instant>,
     headed: bool,
 }
 
 impl Browser {
     fn used(&self) {
-        *self.used.lock().expect("no panics") = Instant::now();
+        let now = Instant::now();
+        *self.used.lock().expect("no panics") = now;
+        let mut recorded = self.recorded.lock().expect("no panics");
+        if recorded.elapsed() >= RECORD_EVERY {
+            *recorded = now;
+            self.record(0);
+        }
+    }
+
+    /// Writes what the next start needs to find this Chrome again, with it unused for `idle` already.
+    fn record(&self, idle: u128) {
+        let used = millis(SystemTime::now()) - idle;
+        let record = json!({ "pid": self.pid, "headed": self.headed, "created": self.created, "used": used });
+        let _ = std::fs::write(self.folder.join(RECORD), record.to_string());
     }
 
     /// Whether its person can use it: Chrome runs, and a window of its own is open if it has one. Chrome on a Mac keeps
     /// running after its last window closes, which is a browser its person has closed.
     async fn alive(&self) -> bool {
-        self.cdp.open()
-            && matches!(self.child.lock().await.try_wait(), Ok(None))
-            && (!self.headed || self.cdp.pages().await.is_ok_and(|pages| pages > 0))
+        self.cdp.open() && (!self.headed || self.cdp.pages().await.is_ok_and(|pages| pages > 0))
     }
 
+    /// Ends Chrome at once. Its pid is killed only while its DevTools connection is open, which is while it's still the
+    /// Chrome that pid was.
     async fn stop(&self) {
-        let _ = self.child.lock().await.kill().await;
+        if self.cdp.open() {
+            kill(self.pid);
+            let _ = tokio::time::timeout(Duration::from_secs(5), self.cdp.ended()).await;
+        }
+        let _ = std::fs::remove_file(self.folder.join(RECORD));
     }
 
     /// Quits Chrome as a person would, so it writes everything down, cookies included.
     async fn quit(&self) -> Result<(), String> {
         cookies_out(&self.cdp, &self.folder.join("profile")).await?;
-        let _ = self.cdp.send(None, "Browser.close", json!({})).await;
-        let mut chrome = self.child.lock().await;
-        if tokio::time::timeout(Duration::from_secs(10), chrome.wait()).await.is_err() {
-            let _ = chrome.kill().await;
+        let _ = tokio::time::timeout(Duration::from_secs(10), self.cdp.send(None, "Browser.close", json!({}))).await;
+        if tokio::time::timeout(Duration::from_secs(10), self.cdp.ended()).await.is_err() {
+            self.stop().await;
         }
+        let _ = std::fs::remove_file(self.folder.join(RECORD));
         Ok(())
     }
 }
@@ -111,8 +135,9 @@ impl Chrome {
     pub async fn call(self: Arc<Self>, base: PathBuf, call: PlatformCall) -> PlatformAnswer {
         let op = call.what.strip_prefix("chrome.").unwrap_or_default().to_owned();
         let args = &call.args;
-        // A browser lives as long as the client that started it: what an earlier one left is closed before any call.
-        self.swept.get_or_init(|| sweep(base.parent().map(Path::to_owned).unwrap_or_default())).await;
+        // What an earlier program left running is connected to again before any call.
+        let me = self.clone();
+        self.adopted.get_or_init(|| me.adopt(base.parent().map(Path::to_owned).unwrap_or_default())).await;
         let plain = |v: Value| Ok((v, None));
         let key = |session: &str| format!("{}/{session}", call.app);
         match op.as_str() {
@@ -264,12 +289,10 @@ impl Chrome {
             command.arg("--password-store=basic");
         }
         command.arg("about:blank");
-        command
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(std::fs::File::create(&log).map_err(io)?)
-            .kill_on_drop(true);
+        command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(std::fs::File::create(&log).map_err(io)?);
+        detached(&mut command);
         let mut child = command.spawn().map_err(|e| refused(format!("Couldn't start {}: {e}", chrome.display())))?;
+        let pid = child.id().unwrap_or_default();
         let port = match devtools(&profile, &mut child, &log).await {
             Ok(port) => port,
             Err(why) => {
@@ -292,17 +315,29 @@ impl Chrome {
             }
             let _ = std::fs::remove_file(profile.join(COOKIES));
         }
+        // Chrome isn't killed as this program ends: this reaps it while this runs, the system after.
+        tokio::spawn(async move {
+            let _ = child.wait().await;
+        });
         let browser = Arc::new(Browser {
-            child: child.into(),
+            pid,
             cdp,
             folder: folder.to_owned(),
             created: millis(SystemTime::now()),
             used: Std::new(Instant::now()),
+            recorded: Std::new(Instant::now()),
             headed,
         });
+        browser.record(0);
         self.running.lock().await.insert(key.to_owned(), browser.clone());
-        // It stops once unused for `IDLE`, whether or not anything's asked after, and starts again from its folder.
-        let (me, key, unused) = (Arc::downgrade(self), key.to_owned(), Arc::downgrade(&browser));
+        self.watch(key, &browser);
+        Ok(())
+    }
+
+    /// Stops the browser once it's unused for `IDLE`, whether or not anything's asked after; it starts again from its
+    /// folder.
+    fn watch(self: &Arc<Self>, key: &str, browser: &Arc<Browser>) {
+        let (me, key, unused) = (Arc::downgrade(self), key.to_owned(), Arc::downgrade(browser));
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(IDLE).await;
@@ -314,7 +349,6 @@ impl Chrome {
                 }
             }
         });
-        Ok(())
     }
 
     /// A DevTools command to a page of the browser, or to the browser itself.
@@ -367,22 +401,53 @@ impl Chrome {
     }
 }
 
-/// Closes the browsers that a client before this one started and left running, as a Mac's Chrome does when its client
-/// restarts: each has its DevTools port in its profile's `DevToolsActivePort`, with the path that only that browser
-/// answers on, so a port another program has taken since isn't one.
-async fn sweep(apps: PathBuf) {
-    for app in std::fs::read_dir(&apps).into_iter().flatten().flatten() {
-        for session in std::fs::read_dir(app.path().join("browsers")).into_iter().flatten().flatten() {
-            let profile = session.path().join("profile");
-            let said = std::fs::read_to_string(profile.join("DevToolsActivePort")).unwrap_or_default();
-            let mut lines = said.lines();
-            let (Some(port), Some(path)) = (lines.next().and_then(|l| l.trim().parse().ok()), lines.next()) else {
-                continue;
-            };
-            let Ok(cdp) = Cdp::connect(port, Some(path.trim())).await else { continue };
-            let _ = cookies_out(&cdp, &profile).await;
-            let _ = cdp.send(None, "Browser.close", json!({})).await;
-            let _ = tokio::time::timeout(Duration::from_secs(10), cdp.ended()).await;
+/// Where a browser started by something that ended is, from its folder: Chrome writes its DevTools port, with the path
+/// that only that browser answers on, to its profile's `DevToolsActivePort`, so a port another program has taken since
+/// isn't taken for it.
+async fn reach(folder: &Path) -> Option<Cdp> {
+    let said = std::fs::read_to_string(folder.join("profile/DevToolsActivePort")).ok()?;
+    let mut lines = said.lines();
+    let (port, path) = (lines.next()?.trim().parse().ok()?, lines.next()?.trim());
+    Cdp::connect(port, Some(path)).await.ok()
+}
+
+impl Chrome {
+    /// Connects to the browsers that the program before this one started and left running (as it restarted for an
+    /// update), each by its folder's record, so they carry on with their tabs. One that's been idle for `IDLE`, or whose
+    /// window its person closed, is quit, as it would have been.
+    async fn adopt(self: &Arc<Self>, apps: PathBuf) {
+        for app in std::fs::read_dir(&apps).into_iter().flatten().flatten() {
+            for session in std::fs::read_dir(app.path().join("browsers")).into_iter().flatten().flatten() {
+                let folder = session.path();
+                let Some(record) =
+                    std::fs::read(folder.join(RECORD)).ok().and_then(|r| serde_json::from_slice::<Value>(&r).ok())
+                else {
+                    continue;
+                };
+                let Some(cdp) = reach(&folder).await else {
+                    let _ = std::fs::remove_file(folder.join(RECORD));
+                    continue;
+                };
+                let idle = millis(SystemTime::now()).saturating_sub(record["used"].as_u64().unwrap_or_default().into());
+                let browser = Arc::new(Browser {
+                    pid: record["pid"].as_u64().unwrap_or_default() as u32,
+                    cdp,
+                    folder: folder.clone(),
+                    created: record["created"].as_u64().unwrap_or_default().into(),
+                    used: Std::new(
+                        Instant::now().checked_sub(Duration::from_millis(idle as u64)).unwrap_or_else(Instant::now),
+                    ),
+                    recorded: Std::new(Instant::now()),
+                    headed: record["headed"] == true,
+                });
+                if idle >= IDLE.as_millis() || !browser.alive().await {
+                    let _ = browser.quit().await;
+                    continue;
+                }
+                let key = format!("{}/{}", app.file_name().to_string_lossy(), session.file_name().to_string_lossy());
+                self.running.lock().await.insert(key.clone(), browser.clone());
+                self.watch(&key, &browser);
+            }
         }
     }
 }
@@ -547,6 +612,27 @@ impl Cdp {
         self.attached.lock().await.insert(target.to_owned(), session.clone());
         Ok(session)
     }
+}
+
+/// Has `command` start with no tie to this program: its own process group (a terminal's or a service manager's signal to
+/// this one's doesn't reach it), and no console on Windows. Chrome keeps running as this program ends.
+fn detached(command: &mut Command) {
+    #[cfg(unix)]
+    command.process_group(0);
+    #[cfg(windows)]
+    command.creation_flags(0x0000_0008 | 0x0000_0200); // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+}
+
+/// Ends the Chrome with process `pid` at once, with the processes it started: on a Unix, its process group (`detached`),
+/// so none is left to write into its folder as that goes.
+fn kill(pid: u32) {
+    #[cfg(unix)]
+    // SAFETY: kill(2) takes plain integers.
+    unsafe {
+        libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
+    }
+    #[cfg(windows)]
+    let _ = std::process::Command::new("taskkill").args(["/F", "/T", "/PID", &pid.to_string()]).output();
 }
 
 /// The computer's own Google Chrome, where Google's installer puts it.
