@@ -1,7 +1,7 @@
 # Deploy check (`core/runtime/check`)
 
-Every deploy runs `bun core/runtime/check/check.ts <app-dir>` (without `--untrusted`) on the app's folder once its packages are
-installed, in the build step `core/edge/deploy/job/job.ts`, which the CLI, a release and the network's build sandbox all
+Every deploy runs `bun core/runtime/check/check.ts <app-dir>` on the app's folder (with `--untrusted` for an app that isn't
+trusted) once its packages are installed, in the build step `core/edge/deploy/job/job.ts`, which the CLI, a release and the network's build sandbox all
 use. An app that fails it isn't built: the deploy is refused with what the check printed. By hand, after `bun install`
 here, it's the same command, with the paths in what it prints relative to the app's folder.
 

@@ -73,10 +73,10 @@ async function finish(env: Env, deploy: Deploy, source: Source, built: (code: st
   return { code, commit: source.commit };
 }
 
-/** Builds `source`, the app `deploy.name`, in the job's sandbox. */
-const sandboxed = (job: Job, name: string, source: Source) => async (code: string) => {
+/** Builds `source`, the app `name`, in the job's sandbox, checked as `trusted` says. */
+const sandboxed = (job: Job, name: string, trusted: boolean, source: Source) => async (code: string) => {
   await job.write(`${job.folder}/source.zip`, source.zip);
-  await job.write(`${job.folder}/job.json`, new TextEncoder().encode(JSON.stringify({ name, code })));
+  await job.write(`${job.folder}/job.json`, new TextEncoder().encode(JSON.stringify({ name, code, trusted })));
   try {
     await job.step("build");
   } catch (error) {
@@ -99,7 +99,7 @@ export async function deploy(env: Env, tools: Uint8Array, call: Deploy): Promise
       const was = await listing(env, call.subject, call.name);
       if (was?.from?.commit === source.commit) throw refuse(`${call.name} is up to date: ${call.from.source} has nothing newer.`);
     }
-    return await finish(env, call, source, sandboxed(job, call.name, source), false);
+    return await finish(env, call, source, sandboxed(job, call.name, call.trusted, source), false);
   } finally {
     if (call.trusted) await job.clear();
     else await job.remove().catch((error) => console.error(`${call.name}'s build sandbox wasn't removed: ${(error as Error).message}`));

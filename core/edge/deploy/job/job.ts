@@ -179,11 +179,11 @@ function files(folder: string): string[] {
 
 const bun = process.execPath;
 
-type BuildJob = { name: string; code: string };
+type BuildJob = { name: string; code: string; trusted?: boolean };
 
 /** Builds the app as a server does: its packages installed, its server bundled, its screens listed and their page built. */
 function build(folder: string) {
-  const { name, code }: BuildJob = JSON.parse(readFileSync(join(folder, "job.json"), "utf8"));
+  const { name, code, trusted }: BuildJob = JSON.parse(readFileSync(join(folder, "job.json"), "utf8"));
   const apps = join(folder, "apps");
   const root = join(apps, name);
   unpack(readFileSync(join(folder, "source.zip")), root);
@@ -195,8 +195,10 @@ function build(folder: string) {
   const manifest = existsSync(join(root, "package.json")) ? JSON.parse(readFileSync(join(root, "package.json"), "utf8")) : {};
   if (Object.keys(manifest.dependencies ?? {}).length && !existsSync(join(root, "node_modules")))
     must(`${name}'s packages`, bun, ["install", "--production", "--ignore-scripts"], { cwd: root });
-  // An app that doesn't pass the deploy check isn't built: it says what's wrong with it, as `check.ts` does.
-  const checked = run(bun, [join(TOOLS, "v8/check/check.ts"), root]);
+  // An app that doesn't pass the deploy check isn't built: it says what's wrong with it, as `check.ts` does. An untrusted
+  // app is also held to what its `permissions` declare. A job that doesn't say is from a CLI built before it did, which
+  // fetched with the same guess of trust it builds with.
+  const checked = run(bun, [join(TOOLS, "v8/check/check.ts"), root, ...(trusted === false ? ["--untrusted"] : [])]);
   if (checked.code !== 0) throw new Refusal(`${name} didn't pass its deploy check:\n${checked.err}`);
   const work = join(folder, "work");
   const bundled = join(work, `${code}-${name}`);

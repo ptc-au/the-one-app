@@ -138,7 +138,8 @@ pub async fn build(client: &Client, name: &str, from: Value, repo: Option<&Path>
         // `ptc::…`, each network's own, named by the helper installed beside the program), and over https alone, signed in as
         // nobody, for any other. `ext::` and `fd::` run commands, so they're no helper.
         let helper = from["source"].as_str().and_then(|source| source.split_once("::")).is_some_and(|(helper, _)| !matches!(helper, "" | "ext" | "fd") && helper.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'));
-        let job = json!({"name": name, "from": from, "trusted": repo.is_some() || helper, "local": repo, "others": others});
+        let trusted = repo.is_some() || helper;
+        let job = json!({"name": name, "from": from, "trusted": trusted, "local": repo, "others": others});
         step(&tools, "fetch", work.path(), &job)?;
         let fetched: Value = serde_json::from_slice(&fs::read(work.path().join("from.json"))?)?;
         let commit = fetched["commit"].as_str().context("the fetch step says no commit")?;
@@ -146,7 +147,7 @@ pub async fn build(client: &Client, name: &str, from: Value, repo: Option<&Path>
             let source = fetched["from"]["source"].as_str().unwrap_or_default();
             return Err(refused(format!("{name} is up to date: {source} has nothing newer.")));
         }
-        step(&tools, "build", work.path(), &json!({"name": name, "code": commit}))?;
+        step(&tools, "build", work.path(), &json!({"name": name, "code": commit, "trusted": trusted}))?;
         Ok(Built { from: fetched["from"].clone(), source: fs::read(work.path().join("source.zip"))?, build: fs::read(work.path().join("build.zip"))? })
     })
     .await?

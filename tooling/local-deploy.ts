@@ -61,7 +61,7 @@ function deploy(name: string) {
   // The files as they are on disk, as a developer's local network builds what they're working on.
   step(folder, "fetch", { name, from: { source: "https://github.com/ptc-au/the-one-app", commit, dirty: true }, trusted: true, local: root, others: [] });
   const { from } = JSON.parse(readFileSync(join(folder, "from.json"), "utf8"));
-  step(folder, "build", { name, code: commit });
+  step(folder, "build", { name, code: commit, trusted: true });
   const prefix = `network/apps/${name}/commits/${commit}/1/`;
   put(`${prefix}source.zip`, readFileSync(join(folder, "source.zip")));
   put(`${prefix}build.zip`, readFileSync(join(folder, "build.zip")));

@@ -220,7 +220,7 @@ if (what !== "pages") {
       const from = { source: "https://github.com/ptc-au/the-one-app", ref: null, commit, path: `apps/${name}` };
       const folder = await step(name, "fetch", { name, from, trusted: true, local: root, others: [] });
       apps[name] = (await Bun.file(`${folder}/from.json`).json()).from;
-      await step(name, "build", { name, code: commit });
+      await step(name, "build", { name, code: commit, trusted: true });
       for (const file of ["source.zip", "build.zip"]) cpSync(`${folder}/${file}`, `${web}/core-apps/${name}/${file}`);
     };
     // A few at once: each is a bundle and a page's build.
