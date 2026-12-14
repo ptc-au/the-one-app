@@ -287,6 +287,7 @@ let tokens = 0
 /** @param {Response} response */
 async function answer(response) {
   if (!response.headers.get("content-type")?.startsWith("text/event-stream")) return response.json()
+  if (!response.body) throw new Error("The edge's answer has no body")
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
   let read = ""
   for (;;) {
@@ -469,7 +470,7 @@ async function read(view, method, params) {
 /// soon as this browser is signed in, as nearly every app's first call waits on it, and for any other subject on its
 /// first call. Those kept from before say it meanwhile, refreshed once in the background, as which tools only read
 /// hardly changes.
-/** @typedef {{ name: string, annotations?: { readOnlyHint?: boolean }, inputSchema?: { properties?: Record<string, { format?: string }> }, _meta?: { app?: string, path?: string } }} ListedTool */
+/** @typedef {{ name: string, annotations?: { readOnlyHint?: boolean }, inputSchema?: { properties?: Record<string, { format?: string }> }, _meta?: { app?: string, path?: string, changes?: string[] } }} ListedTool */
 /** @type {Map<string, Promise<ListedTool[]>>} */
 const tools = new Map()
 /** @param {string} [subject] */
