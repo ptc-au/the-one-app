@@ -59,6 +59,8 @@ declare global {
       environmentOpened?(name: string, sealed: string): Promise<string | null>;
       /** How long the network's Cloudflare server stays on with no call, in minutes, as its owner chose, or `null` (`server/decide.ts`). */
       sleepAfter?(): Promise<number | null>;
+      /** The network's name and its icon's size, for the server info an assistant shows (`core/edge/sign-in/worker.ts`). */
+      about?(): Promise<{ name: string; size: number }>;
       /** Encryption & Vault operations on Sign-In's edge keys (`core/edge/sign-in/worker.ts`). */
       machine?(): Promise<{ edge: string; x_wing: string }>;
       secretOpened?(sealed: string, server: string, published: string, signed: unknown, owner: string): Promise<{ sealed: string; unproven?: string; signer?: import("../vault/fetch.ts").Signer } | { error: string }>;

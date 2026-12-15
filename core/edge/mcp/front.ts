@@ -3,14 +3,14 @@
 import tools from "./tools.json";
 import { invalidateAccessScope, requestStamp } from "../access.ts";
 import { durable } from "../durable.ts";
-import { keepDeviceXWing } from "../network.ts";
+import { cachedAbout, keepDeviceXWing } from "../network.ts";
 import { signedBy } from "../ask.ts";
 import { step, timed } from "../trace.ts";
 import { build as readBuild } from "../deploy/code.ts";
 import type { Built } from "../deploy/deploy.ts";
 import type { Answer } from "../actor/actor.ts";
 import { callDeviceFunction, onDevice, pickOnlineDevice } from "../actor/devices.ts";
-import { cachedDeployedApp, cachedDeployedApps, clearDeployCache, DEVICE_EVENTS, eventsEmit, ownerOfApp, reaches, skillFile, skillsListed, stored, Viewer } from "../platform.ts";
+import { cachedDeployedApp, cachedDeployedApps, clearDeployCache, DEVICE_EVENTS, eventsEmit, originOf, ownerOfApp, reaches, skillFile, skillsListed, stored, Viewer } from "../platform.ts";
 export { clearDeployCache };
 import { pushAgentFiles } from "../agent-files.ts";
 import { notifyDevices } from "../notices.ts";
@@ -154,7 +154,18 @@ export const METHODS = [
 const BY_LINK = ["ping", "initialize", "server/discover", "tools/list", "tools/call", "resources/list", "resources/read"];
 
 const capabilities = () => ({ tools: {}, resources: {}, extensions: { [EXTENSION]: {}, "io.modelcontextprotocol/events": {}, "io.modelcontextprotocol/skills": {} } });
-const serverInfo = (env: Env) => ({ name: "one-edge", version: env.VERSION });
+
+/**
+ * Who the server says it is (`Implementation` in the MCP spec): the network's name and icon, which an assistant shows
+ * where it lists the connector, instead of the domain's favicon.
+ */
+async function serverInfo(env: Env) {
+  const info = { name: "one-edge", version: env.VERSION };
+  const about = await cachedAbout(env).catch(() => null);
+  if (!about) return info;
+  const origin = await originOf(env);
+  return { ...info, title: about.name, websiteUrl: origin, icons: [{ src: `${origin}/apple-touch-icon.png`, mimeType: "image/png", sizes: [`${about.size}x${about.size}`] }] };
+}
 
 function missingError(id: unknown, why: string) {
   return { jsonrpc: "2.0", id, error: { code: -32000, message: why, data: mcp.status(5, why, "NOT_FOUND") } };
@@ -182,9 +193,9 @@ export async function front(env: Env, input: Input): Promise<string | null> {
   if (link && !BY_LINK.includes(call.method)) return JSON.stringify(mcp.error(call.id, -32001, `A sharing link's holder doesn't ask for ${call.method}`));
   switch (call.method) {
     case "initialize":
-      return JSON.stringify(mcp.reply(call.id, { protocolVersion: call.params?.protocolVersion ?? PROTOCOL_VERSION, capabilities: capabilities(), serverInfo: serverInfo(env) }));
+      return JSON.stringify(mcp.reply(call.id, { protocolVersion: call.params?.protocolVersion ?? PROTOCOL_VERSION, capabilities: capabilities(), serverInfo: await serverInfo(env) }));
     case "server/discover":
-      return JSON.stringify(mcp.reply(call.id, { resultType: "complete", supportedVersions: [PROTOCOL_VERSION], capabilities: capabilities(), _meta: { "io.modelcontextprotocol/serverInfo": serverInfo(env) } }));
+      return JSON.stringify(mcp.reply(call.id, { resultType: "complete", supportedVersions: [PROTOCOL_VERSION], capabilities: capabilities(), _meta: { "io.modelcontextprotocol/serverInfo": await serverInfo(env) } }));
     case "tools/list": {
       const listed = await toolList(env, input, who, link, input.meta?.mode);
       return JSON.stringify(mcp.reply(call.id, { tools: listed }));

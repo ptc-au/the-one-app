@@ -201,6 +201,12 @@ export class Who extends WorkerEntrypoint {
     return signIn((s) => s.sleepAfter());
   }
 
+  /** What an assistant shows of the network: its name, and the side of its icon in pixels (the manifest's, `manifest`). */
+  async about() {
+    const { name, icon } = await signIn((s) => s.network());
+    return { name: name ?? ONE_APP, size: icon?.size ?? 180 };
+  }
+
   typedOpened(sealed: string, signed: unknown, owner: string) {
     return signIn((s) => s.typedOpened(sealed, signed, owner));
   }

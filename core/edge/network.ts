@@ -300,6 +300,18 @@ export async function cachedOwners(env: Env): Promise<string[]> {
   return found;
 }
 
+let aboutCache: { value: { name: string; size: number }; until: number } | undefined;
+
+/** The network's name and its icon's size via `WHO.about`, kept per isolate for a minute, as the manifest is. */
+export async function cachedAbout(env: Env): Promise<{ name: string; size: number } | null> {
+  if (!env.WHO?.about) return null;
+  const now = Date.now();
+  if (aboutCache && aboutCache.until > now) return aboutCache.value;
+  const value = await env.WHO.about();
+  aboutCache = { value, until: now + 60_000 };
+  return value;
+}
+
 /** Returns app devices via `WHO.devices`, cached per isolate while the global access stamp matches. */
 export async function cachedDevices(env: Env, user?: string): Promise<ListedWhoDevice[]> {
   if (!env.WHO?.devices) return [];
