@@ -93,8 +93,17 @@ export function actorObject(actor: string, generation: number): string {
   return generation === 0 ? actor : `${actor}#${generation}`;
 }
 
-/** Each Actor's generation as its old objects said, for this isolate. Generations only grow, so one never goes stale. */
+/**
+ * Each Actor's generation, as far as this isolate knows: from the Permissions object, which every request reads with
+ * the access stamp (`learnGenerations`), and from an old object's `moved` answer, which covers a move that happened
+ * since. Generations only grow, so one never goes stale.
+ */
 const generations = new Map<string, number>();
+
+/** Takes in the generations Permissions keeps (`actor id` to generation), so calls go to the newest object at once. */
+export function learnGenerations(actors: Record<string, number>): void {
+  for (const [id, generation] of Object.entries(actors)) if (generation > (generations.get(id) ?? 0)) generations.set(id, generation);
+}
 
 /** What a moved Actor's old object answers in place of running a call: the generation that has its data now. */
 export type Moved = { moved: number };

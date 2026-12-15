@@ -3,6 +3,7 @@
 // has data for (its first write), and the app's owner. One with `permissions` runs once, with no subject.
 import { DurableObject } from "cloudflare:workers";
 import { Cron } from "croner";
+import { requestStamp } from "../access.ts";
 import { callActor, durable } from "../durable.ts";
 import type { Answer } from "../actor/actor.ts";
 import { failing, hex } from "../ask.ts";
@@ -111,6 +112,7 @@ export class Schedules extends DurableObject<Env> {
       args: {},
       subject,
       caller,
+      stamp: await requestStamp(this.env),
     };
     const began = Date.now();
     const trace = `00-${hex.encode(crypto.getRandomValues(new Uint8Array(16)))}-${hex.encode(crypto.getRandomValues(new Uint8Array(8)))}-01`;

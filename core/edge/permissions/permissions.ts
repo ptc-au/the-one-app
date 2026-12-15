@@ -63,9 +63,20 @@ export class Permissions extends DurableObject<Env> {
     };
   }
 
-  /** The network's access stamp (`access.ts`), which `bump` changes whenever who reaches what may have changed. */
-  stamp(): string {
-    return this.ctx.storage.kv.get<string>("access stamp") ?? "";
+  /**
+   * The network's access stamp (`access.ts`), which `bump` changes whenever who reaches what may have changed, and the
+   * generation of each Actor that moved (`callActor`), which every request reads here with the stamp, near the edge.
+   */
+  stamp(): { stamp: string; actors: Record<string, number> } {
+    const { kv } = this.ctx.storage;
+    return { stamp: kv.get<string>("access stamp") ?? "", actors: kv.get<Record<string, number>>("actor generations") ?? {} };
+  }
+
+  /** Records that the Actor `actor` (`<app>/<name>`) lives in generation `generation` now. Generations only grow. */
+  actorMoved(actor: string, generation: number): void {
+    const { kv } = this.ctx.storage;
+    const actors = kv.get<Record<string, number>>("actor generations") ?? {};
+    if ((actors[actor] ?? 0) < generation) kv.put("actor generations", { ...actors, [actor]: generation });
   }
 
   bump(): string {

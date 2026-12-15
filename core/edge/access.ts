@@ -5,7 +5,7 @@
 // What a request calls for it (an app's Actor, the bindings that app calls) is handed the request's stamp, so the
 // whole request is checked against the one stamp it read, wherever it runs.
 import { AsyncLocalStorage } from "node:async_hooks";
-import { durable } from "./durable.ts";
+import { durable, learnGenerations } from "./durable.ts";
 
 type Scope = { stamp?: string | null; head?: Promise<string | null> };
 const scope = new AsyncLocalStorage<Scope>();
@@ -73,7 +73,9 @@ export async function syncAccessStamp(env: Env): Promise<string | null> {
 async function headStamp(env: Env, active: Scope | undefined): Promise<string | null> {
   let current: string;
   try {
-    current = await durable(env.PERMISSIONS, "network", (permissions) => permissions.stamp());
+    const read = await durable(env.PERMISSIONS, "network", (permissions) => permissions.stamp());
+    current = read.stamp;
+    learnGenerations(read.actors);
   } catch (error) {
     console.log(JSON.stringify({ access: "stamp head failed; bypassing isolate cache", error: String(error) }));
     isolateStamp = undefined;

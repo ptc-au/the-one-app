@@ -555,6 +555,9 @@ export class AppActor extends DurableObject<Env> {
       this.ctx.facets.delete(FACET_NAME);
       await this.ctx.storage.deleteAlarm();
       await durable(this.env.ACTORS, this.#next(this.#moved), (actor) => actor.move({ app: "", code: "", name: "", prefix: "", subject: null, message: { op: "arrived" } }));
+      // Callers learn the new generation with the access stamp, so they stop calling this object.
+      const moved = this.#moved;
+      await durable(this.env.PERMISSIONS, "network", (permissions) => permissions.actorMoved(this.ctx.id.name!.replace(/#\d+$/, ""), moved));
       this.#cleared = true;
     }
     return this.#moved;
