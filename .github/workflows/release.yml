@@ -657,6 +657,7 @@ jobs:
         id: delivered
         env:
           ADDRESS: ${{ matrix.address }}
+          ONE_DEVICE_KEY: ${{ secrets.ONE_DEVICE_KEY }}
         run: |
           set -euo pipefail
           config=$(jq -s '.[0] * (.[1] // {})' _network/app/tauri.conf.json $([[ -f _network/app/tauri.macos.conf.json ]] && echo _network/app/tauri.macos.conf.json))
@@ -800,6 +801,7 @@ jobs:
         id: delivered
         env:
           ADDRESS: ${{ matrix.address }}
+          ONE_DEVICE_KEY: ${{ secrets.ONE_DEVICE_KEY }}
         run: |
           set -euo pipefail
           windows=$(jq -s '.[0] * (.[1] // {})' _network/app/tauri.conf.json $([[ -f _network/app/tauri.windows.conf.json ]] && echo _network/app/tauri.windows.conf.json))
