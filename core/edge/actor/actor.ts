@@ -210,6 +210,8 @@ export class AppActor extends DurableObject<Env> {
   #kept?: { app: string; subject: string };
   #actor?: Kept;
   #told = false;
+  #colo?: string;
+  #learning?: Promise<void>;
   #timers = new Timers(this.ctx.storage);
   #snapshots = new Snapshots(this.ctx.storage);
 
@@ -221,7 +223,8 @@ export class AppActor extends DurableObject<Env> {
   /** Runs an app tool/schedule/webhook call, or an `events/<subject>` operation. */
   async run(call: ActorCall): Promise<Answer> {
     const subject = call.name === "network" ? "network" : (call.subject ?? call.name.replace(/^events\//, ""));
-    console.log(JSON.stringify({ telemetry: { attributes: { "one.app": call.app, ...(subject && { "one.for": subject }), "one.actor": call.name } } }));
+    const colo = await this.#where();
+    console.log(JSON.stringify({ telemetry: { attributes: { "one.app": call.app, ...(subject && { "one.for": subject }), "one.actor": call.name, ...(colo && { "one.colo": colo }) } } }));
     if (call.name.startsWith("events/")) return this.#events(call);
     return withSpans(() => this.#run(call), call.traceparent);
   }
@@ -288,6 +291,7 @@ export class AppActor extends DurableObject<Env> {
       this.#kept = undefined;
       this.#actor = undefined;
       this.#told = false;
+      this.#colo = undefined;
       return { ok: true, cleared: true };
     }
     if (call.name.startsWith("events/")) return moved(this.env, this.ctx.storage, this.#snapshots, call.app, { ...call.message, prefix: call.prefix, name: call.name });
@@ -456,6 +460,27 @@ export class AppActor extends DurableObject<Env> {
         this.#release(facet, pending, `${actor.app} alarm idle`, true);
       }
     });
+  }
+
+  /**
+   * The data center this object runs in, once it's known. It's read once and kept: `/cdn-cgi/trace` names the data
+   * center that served a request, which for an object's own request is where the object runs, and an object never moves.
+   */
+  async #where(): Promise<string | undefined> {
+    this.#colo ??= await this.ctx.storage.get<string>("colo");
+    if (this.#colo === undefined) this.ctx.waitUntil((this.#learning ??= this.#learn().finally(() => (this.#learning = undefined))));
+    return this.#colo;
+  }
+
+  async #learn(): Promise<void> {
+    try {
+      const trace = await (await fetch("https://www.cloudflare.com/cdn-cgi/trace")).text();
+      const colo = /^colo=(\w+)$/m.exec(trace)?.[1];
+      if (colo === undefined) throw new Error(`no colo in /cdn-cgi/trace: ${trace.slice(0, 200)}`);
+      await this.ctx.storage.put("colo", (this.#colo = colo));
+    } catch (error) {
+      console.log(JSON.stringify({ place: "unknown", object: this.ctx.id.name, error: String(error) }));
+    }
   }
 
   /** Cancels any pending idle facet abort timer when new work arrives. */

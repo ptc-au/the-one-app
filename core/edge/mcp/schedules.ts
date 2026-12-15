@@ -3,7 +3,7 @@
 // has data for (its first write), and the app's owner. One with `permissions` runs once, with no subject.
 import { DurableObject } from "cloudflare:workers";
 import { Cron } from "croner";
-import { durable } from "../durable.ts";
+import { callActor, durable } from "../durable.ts";
 import type { Answer } from "../actor/actor.ts";
 import { failing, hex } from "../ask.ts";
 import { step } from "../trace.ts";
@@ -116,7 +116,7 @@ export class Schedules extends DurableObject<Env> {
     const trace = `00-${hex.encode(crypto.getRandomValues(new Uint8Array(16)))}-${hex.encode(crypto.getRandomValues(new Uint8Array(8)))}-01`;
     let error: string | undefined;
     try {
-      const answer = await durable(this.env.ACTORS, `${app.id}/${name}`, (actor) => actor.run(call) as unknown as Promise<Answer>, { repeat: false });
+      const answer = await callActor(app.id, name, (actor) => actor.run(call) as unknown as Promise<Answer>, { repeat: false });
       if ("error" in answer) error = answer.error;
       // A person's open screens read again what the run wrote, as they do after a call of their own.
       else if (answer.wrote) await notifyDevices(this.env, subject && app.described!.app.own !== "network" ? { subject } : { all: true }, { app: app.id }).catch(() => {});

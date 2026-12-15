@@ -8,7 +8,7 @@
 // and who they are is the app's to say that signs people in: it's bound here as WHO, by `edge.js`, and asked
 // `who(request)` (`core/edge/sign-in/worker.ts`). With no such app, only devices signing with their key come in.
 import { verifiedKey, unsigned, hex } from "../ask.ts";
-import { durable } from "../durable.ts";
+import { callActor } from "../durable.ts";
 import { randomBytes } from "@noble/hashes/utils.js";
 import { cachedDevice, keepDevice, networkApp, readBlob } from "../network.ts";
 import { spansUnder, timed } from "../trace.ts";
@@ -423,9 +423,9 @@ async function webhook(request: Request, env: Env, url: URL, _ctx: ExecutionCont
   for (const [k, v] of request.headers) headers[k] = v;
   const payload = { url: url.href, method: request.method, headers, body: new TextDecoder().decode(body) };
 
-  const answer = (await durable(
-    env.ACTORS,
-    `${app}/${actorName}`,
+  const answer = (await callActor(
+    app,
+    actorName,
     (a) =>
       a.run({
         app,

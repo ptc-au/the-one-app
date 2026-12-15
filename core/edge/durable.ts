@@ -77,3 +77,32 @@ function bindingOf(namespace: { idFromName(name: string): DurableObjectId }): st
   }
   return binding;
 }
+
+/**
+ * The Durable Object name of generation `generation` of the Actor `actor` (`<app>/<name>`). An Actor that finds it lives
+ * far from the network moves its data to the next generation, which is a new object made in `PLACE`, since an object
+ * can't move once made. Generation 0 is the name as it was before Actors moved.
+ */
+export function actorObject(actor: string, generation: number): string {
+  return generation === 0 ? actor : `${actor}#${generation}`;
+}
+
+/** Each Actor's generation as its old objects said, for this isolate. Generations only grow, so one never goes stale. */
+const generations = new Map<string, number>();
+
+/** What a moved Actor's old object answers in place of running a call: the generation that has its data now. */
+export type Moved = { moved: number };
+
+/**
+ * `durable` for the Actor `<app>/<name>`: calls its newest generation this isolate knows of, and follows `moved`
+ * answers to the next. Every call to an Actor goes through here.
+ */
+export async function callActor<R>(app: string, name: string, call: (stub: DurableObjectStub<import("./edge").AppActor>) => Promise<R>, options: Options = {}): Promise<R> {
+  const id = `${app}/${name}`;
+  for (;;) {
+    const answer = await durable(env.ACTORS, actorObject(id, generations.get(id) ?? 0), call, options);
+    const moved = (answer as Partial<Moved> | null)?.moved;
+    if (typeof moved !== "number") return answer;
+    generations.set(id, moved);
+  }
+}

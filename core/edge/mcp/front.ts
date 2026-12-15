@@ -2,7 +2,7 @@
 // tasks/*, resources/list|read, skills/list|get, events/list|poll, one/event, and one/built directly on Workers.
 import tools from "./tools.json";
 import { invalidateAccessScope, requestStamp } from "../access.ts";
-import { durable } from "../durable.ts";
+import { callActor, durable } from "../durable.ts";
 import { cachedAbout, keepDeviceXWing } from "../network.ts";
 import { signedBy } from "../ask.ts";
 import { step, timed } from "../trace.ts";
@@ -520,7 +520,7 @@ async function run(env: Env, input: Input, who: Principal, link: boolean, app: B
       traceparent: input.traceparent,
       stamp: await requestStamp(env),
     };
-    answer = await durable(env.ACTORS, `${app.id}/${actor}`, (a) => a.run(call) as unknown as Promise<Answer>, { repeat: false }).catch((error: Error): Answer => ({
+    answer = await callActor(app.id, actor, (a) => a.run(call) as unknown as Promise<Answer>, { repeat: false }).catch((error: Error): Answer => ({
       error: JSON.stringify({ name: "Error", message: `${app.id}'s Actor on Workers failed: ${error.message}` }),
     }));
   }
@@ -645,7 +645,7 @@ async function eventsCall(env: Env, id: unknown, params: Json, who: Principal): 
   const found = await declaredEvent(env, name, subject);
   if ("missing" in found) return JSON.stringify(missingError(id, found.missing));
 
-  const answer = (await durable(env.ACTORS, `${found.app}/events/${subject}`, (actor) =>
+  const answer = (await callActor(found.app, `events/${subject}`, (actor) =>
     actor.run({ app: found.app, code: "", name: `events/${subject}`, prefix: "", export: "poll", args: { params }, subject, caller: who.caller }),
   )) as { value?: Json; error?: string };
 

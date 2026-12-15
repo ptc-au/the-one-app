@@ -5,7 +5,7 @@ import mime from "mime";
 import CORE_TOOLS from "./mcp/tools.json";
 import { currentAccessStamp, ensureAccessScope, invalidateAccessScope, onAccessChange, requestStamp, syncAccessStamp } from "./access.ts";
 import { currentTrace } from "./trace.ts";
-import { durable } from "./durable.ts";
+import { callActor, durable } from "./durable.ts";
 import { LruCache } from "./lru.ts";
 import { blob as blobUrl, presigner, readBlob, writeBlob } from "./network.ts";
 import * as bucket from "./bucket.ts";
@@ -508,7 +508,7 @@ async function invokeBuilt(env: Env, app: Built, exportName: string, args: Json,
     traceparent: who.traceparent ?? currentTrace(),
     stamp: await requestStamp(env),
   };
-  const answer = (await durable(env.ACTORS, `${app.id}/${actorName}`, (a) => a.run(call), { repeat: false })) as Answer;
+  const answer = (await callActor(app.id, actorName, (a) => a.run(call), { repeat: false })) as Answer;
   if ("error" in answer) throw new Error(answer.error);
   return answer.value;
 }
@@ -675,9 +675,9 @@ export async function invokeEventHook(env: Env, hook: { app: string; export: str
   const stillHooks = (app.described.triggers ?? []).some((t) => t.kind === "event" && t.event === hook.event && t.export === hook.export);
   if (!stillHooks) return false;
   const actorName = ownerOfApp(app, hook.subject);
-  const answer = (await durable(
-    env.ACTORS,
-    `${app.id}/${actorName}`,
+  const answer = (await callActor(
+    app.id,
+    actorName,
     (a) =>
       a.run({
         app: app.id,
@@ -1476,7 +1476,7 @@ export async function eventsEmit(env: Env, whose: Whose, a: Record<string, any>)
       }
     }
   }
-  const emitted = (await durable(env.ACTORS, `${appName}/events/${subject}`, (actor) =>
+  const emitted = (await callActor(appName, `events/${subject}`, (actor) =>
     actor.run({
       app: appName,
       code: "",

@@ -1,7 +1,7 @@
 // One Core's own tools, answered directly on the edge: search, skills, call, execute, apps, deploy, apps_update,
 // open, upload, library_add, library_remove, events_read, agent_files, builds, download, update,
 // apps_snapshot, apps_restore, apps_move, and the four core services (encryption, vault, permissions, soft-delete).
-import { durable } from "../durable.ts";
+import { callActor, durable } from "../durable.ts";
 import CORE_TOOLS from "./tools.json";
 import { bumpAccessStamp } from "../access.ts";
 import * as bucket from "../bucket.ts";
@@ -507,7 +507,7 @@ async function eventsRead(env: Env, id: string, who: Principal): Promise<Json> {
   const hasEvents = app === "device" || (Array.isArray(built?.described?.app.events) && built!.described!.app.events.length > 0);
   if (!hasEvents) throw gone();
 
-  const answer = (await durable(env.ACTORS, `${app}/events/${subject}`, (actor) =>
+  const answer = (await callActor(app, `events/${subject}`, (actor) =>
     actor.run({ app, code: "", name: `events/${subject}`, prefix: "", export: "find", args: { id }, subject, caller: who.caller }),
   )) as { value?: Json; error?: string };
   if ("error" in answer && typeof answer.error === "string") {
@@ -717,7 +717,7 @@ async function snapshotTool(env: Env, args: Json, who: Principal, restore: boole
     } else if (isSvc) {
       answer = await service(env, true, { service: name, subject: actor, message: { op, prefix, name: actor, version: args.version } });
     } else {
-      answer = await durable(env.ACTORS, `${name}/${actor}`, (a) =>
+      answer = await callActor(name, actor, (a) =>
         a.move({
           app: name,
           name: actor,

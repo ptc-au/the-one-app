@@ -6,7 +6,7 @@
 // Only the edge can do it: an app has no view of the Actors of an id it no longer has, and the ids of both sides are
 // `idOf(<owner>, <name>)` (`deploy/code.ts`), which the deploy chooses.
 import { idOf } from "../deploy/code.ts";
-import { durable } from "../durable.ts";
+import { callActor } from "../durable.ts";
 import { list } from "../bucket.ts";
 import { forget, type Folder } from "../snapshots.ts";
 
@@ -62,10 +62,10 @@ export async function moveApp(env: Env, from: Owner, to: Owner & { code: string 
     const at = moved(to, from, folder);
     const call = { code: to.code, owner: to.owner, name: at.name, prefix: "", subject: at.subject };
     const inspect = (actorId: string, actorName: string) =>
-      durable(env.ACTORS, `${actorId}/${actorName}`, (one) => one.move({ app: newId, ...call, message: { op: "inspect", hash: true } }), { repeat: false }) as Promise<Tables>;
+      callActor(actorId, actorName, (one) => one.move({ app: newId, ...call, message: { op: "inspect", hash: true } }), { repeat: false }) as Promise<Tables>;
     const was = (await inspect(oldId, folder.name)).tables;
     const already = was.reduce((all, table) => all + table.rows, 0);
-    const clear = () => durable(env.ACTORS, `${oldId}/${folder.name}`, (one) => one.move({ app: newId, ...call, message: { op: "clear" } }), { repeat: false });
+    const clear = () => callActor(oldId, folder.name, (one) => one.move({ app: newId, ...call, message: { op: "clear" } }), { repeat: false });
     const forgetOld = async () => {
       await forget(env, folder);
       if (at.name !== folder.name) await forget(env, { prefix: "", name: at.name, app: oldId });
@@ -89,8 +89,8 @@ export async function moveApp(env: Env, from: Owner, to: Owner & { code: string 
       throw new Error(`${newId}/${at.name} holds ${rows} rows already (${tables}), so ${folder.name}'s data isn't moved over them`);
     }
     // The old Actor snapshots into the new id's folder, with the code it runs as now: the database is what moves, not the app.
-    await durable(env.ACTORS, `${oldId}/${folder.name}`, (one) => one.move({ app: newId, ...call, message: { op: "snapshot" } }), { repeat: false });
-    const restored = (await durable(env.ACTORS, `${newId}/${at.name}`, (one) => one.move({ app: newId, ...call, message: { op: "restore" } }), { repeat: false })) as Restored;
+    await callActor(oldId, folder.name, (one) => one.move({ app: newId, ...call, message: { op: "snapshot" } }), { repeat: false });
+    const restored = (await callActor(newId, at.name, (one) => one.move({ app: newId, ...call, message: { op: "restore" } }), { repeat: false })) as Restored;
     if (restored.restored !== true) throw new Error(`${folder.name}'s data wasn't restored: ${JSON.stringify(restored)}`);
     const now = (await inspect(newId, at.name)).tables;
     if (!alike(was, now)) throw new Error(`${folder.name}'s data doesn't match what ${oldId} held; the old Actor is as it was`);
