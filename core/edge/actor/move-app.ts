@@ -10,9 +10,9 @@ import { callActor } from "../durable.ts";
 import { list } from "../bucket.ts";
 import { forget, type Folder } from "../snapshots.ts";
 
-type Table = { name: string; rows: number; sha256: string };
-type Tables = { tables: Table[] };
-type Restored = { restored: boolean; found: Record<string, number> };
+export type Table = { name: string; rows: number; sha256: string };
+export type Tables = { tables: Table[] };
+export type Restored = { restored: boolean; found: Record<string, number> };
 
 export type Owner = { owner: string; name: string };
 
@@ -43,7 +43,7 @@ const moved = (to: Owner, from: Owner, folder: Folder) => {
 };
 
 /** Whether two Actors' tables match exactly: the same names, rows and SHA-256, in the same order. */
-const alike = (one: Table[], other: Table[]) =>
+export const alike = (one: Table[], other: Table[]) =>
   one.length === other.length && one.every((table, i) => table.name === other[i]!.name && table.rows === other[i]!.rows && table.sha256 === other[i]!.sha256);
 
 /**

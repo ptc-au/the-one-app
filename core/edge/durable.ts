@@ -18,6 +18,12 @@ const SWITCH = 12_000;
  */
 const PLACE: DurableObjectLocationHint = "oc";
 
+/**
+ * The data centers of `PLACE`, as Cloudflare's status page groups them under Oceania (cloudflarestatus.com). An object in
+ * one is near the network's people. Auckland counts: hint `oc` can pick it, so a move to get out of it could land there again.
+ */
+export const NEAR = new Set(["ADL", "AKL", "BNE", "CBR", "CHC", "HBA", "MEL", "NOU", "PER", "PPT", "SUV", "SYD", "WLG"]);
+
 type Options = {
   /** Whether the call is safe to make twice, as one that reads, or that the object keeps once, is. `true` unless said. */
   repeat?: boolean;

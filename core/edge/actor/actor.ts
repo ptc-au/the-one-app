@@ -2,13 +2,17 @@
 // compiled server code in a Dynamic Worker facet (`facet.dynamic.js`) backed by the facet's
 // SQLite storage.
 //
+// An Actor that finds it runs far from the network's people moves its data to a new object made near them, the next
+// generation of its name (`actorObject`), and from then on answers every call with `{ moved }` so callers go there.
+//
 // Its single alarm multiplexes the app's own alarm (`ctx.storage.setAlarm`) and periodic
 // snapshots (`Snapshots`). Idle facets are aborted after a short idle window (`FACET_IDLE_MS`)
 // so the parent Durable Object becomes hibernation-eligible (workerd#6800) while back-to-back
 // calls reuse the warm facet.
 import { DurableObject, RpcTarget } from "cloudflare:workers";
 import { currentAccessStamp, withAccessScope } from "../access.ts";
-import { durable } from "../durable.ts";
+import { actorObject, durable, NEAR, type Moved } from "../durable.ts";
+import { alike, type Restored, type Tables } from "./move-app.ts";
 import { SCHEDULES } from "../mcp/schedules.ts";
 import { currentTrace, step, timed, withSpans } from "../trace.ts";
 import { dumpMove } from "./move.js";
@@ -212,6 +216,16 @@ export class AppActor extends DurableObject<Env> {
   #told = false;
   #colo?: string;
   #learning?: Promise<void>;
+  /** The generation this Actor's data moved to, once it has. */
+  #moved?: number;
+  /** Whether what was left of the data after it moved is gone. */
+  #cleared = false;
+  /** A move under way: calls wait for it. */
+  #moving?: Promise<void>;
+  /** Whether a move is waiting for the calls under way to end, or has started, or failed (this instance then stays). */
+  #leaving = false;
+  #calls = 0;
+  #quiet?: () => void;
   #timers = new Timers(this.ctx.storage);
   #snapshots = new Snapshots(this.ctx.storage);
 
@@ -220,8 +234,16 @@ export class AppActor extends DurableObject<Env> {
     void ctx.blockConcurrencyWhile(() => this.#timers.snapshots.ensure());
   }
 
-  /** Runs an app tool/schedule/webhook call, or an `events/<subject>` operation. */
-  async run(call: ActorCall): Promise<Answer> {
+  /** Runs an app tool/schedule/webhook call, or an `events/<subject>` operation. A moved Actor's `Moved` answer is `callActor`'s alone. */
+  run(call: ActorCall): Promise<Answer> {
+    return this.#enter(async () => {
+      // A call reaches a new generation only once the old one has switched.
+      await this.#arrived();
+      return this.#call(call);
+    }) as Promise<Answer>;
+  }
+
+  async #call(call: ActorCall): Promise<Answer> {
     const subject = call.name === "network" ? "network" : (call.subject ?? call.name.replace(/^events\//, ""));
     const colo = await this.#where();
     console.log(JSON.stringify({ telemetry: { attributes: { "one.app": call.app, ...(subject && { "one.for": subject }), "one.actor": call.name, ...(colo && { "one.colo": colo }) } } }));
@@ -280,7 +302,14 @@ export class AppActor extends DurableObject<Env> {
   }
 
   /** Handles snapshot, restore, and move messages for this Actor's SQLite database. */
-  async move(call: Move): Promise<Record<string, unknown>> {
+  move(call: Move): Promise<Record<string, unknown>> {
+    return this.#enter(() => this.#move(call)) as Promise<Record<string, unknown>>;
+  }
+
+  async #move(call: Move): Promise<Record<string, unknown>> {
+    if (call.message.op === "arrived") return this.#arrived();
+    // Restored as the next generation of a moving Actor: its alarm waits until the old one has switched (`#arrived`).
+    if (call.message.op === "restore" && call.message.arriving === true) this.ctx.storage.kv.put("arriving", true);
     const subject = call.name === "network" ? "network" : (call.subject ?? call.name.replace(/^events\//, ""));
     console.log(JSON.stringify({ telemetry: { attributes: { "one.app": call.app, ...(subject && { "one.for": subject }), "one.actor": call.name } } }));
     if (call.message.op === "clear") {
@@ -294,7 +323,15 @@ export class AppActor extends DurableObject<Env> {
       this.#colo = undefined;
       return { ok: true, cleared: true };
     }
-    if (call.name.startsWith("events/")) return moved(this.env, this.ctx.storage, this.#snapshots, call.app, { ...call.message, prefix: call.prefix, name: call.name });
+    if (call.name.startsWith("events/")) {
+      // A restored events Actor is that subject's, as its first call would make it.
+      if (call.message.op === "restore") {
+        const subject = call.name.slice("events/".length);
+        await this.ctx.storage.put("events", (this.#kept = { app: call.app, subject }));
+        await this.#snapshots.remember({ prefix: call.prefix, name: call.name, app: call.app });
+      }
+      return moved(this.env, this.ctx.storage, this.#snapshots, call.app, { ...call.message, prefix: call.prefix, name: call.name });
+    }
     // Reading the database doesn't change whose Actor this is. A move (`move-app.ts`) inspects and snapshots the old
     // Actor under the new app's id; remembering that would send the old Actor's own later snapshots into the new one's
     // folder, where a move that stopped leaves them as the new Actor's newest.
@@ -341,7 +378,7 @@ export class AppActor extends DurableObject<Env> {
         case "emit": {
           await this.#snapshots.changed();
           const emitted = await events.emit({ ...(args as Parameters<Events["emit"]>[0]), who });
-          if (emitted.delivering) this.ctx.waitUntil(emitted.delivering.catch((error) => console.log(`${app}'s events for ${subject}: ${error}`)));
+          if (emitted.delivering) this.ctx.waitUntil(this.#hold(emitted.delivering).catch((error) => console.log(`${app}'s events for ${subject}: ${error}`)));
           return { value: { kept: emitted.kept } };
         }
         case "poll":
@@ -372,6 +409,14 @@ export class AppActor extends DurableObject<Env> {
    * and then stops it for good, so a failure here backs off into an alarm of our own instead.
    */
   async alarm(): Promise<void> {
+    await this.#enter(() => this.#alarm());
+  }
+
+  async #alarm(): Promise<void> {
+    if (this.ctx.storage.kv.get("arriving") !== undefined) {
+      this.ctx.storage.kv.put("missed alarm", true);
+      return;
+    }
     try {
       await this.#alarmed();
     } catch (error) {
@@ -469,7 +514,120 @@ export class AppActor extends DurableObject<Env> {
   async #where(): Promise<string | undefined> {
     this.#colo ??= await this.ctx.storage.get<string>("colo");
     if (this.#colo === undefined) this.ctx.waitUntil((this.#learning ??= this.#learn().finally(() => (this.#learning = undefined))));
+    else this.#leave();
     return this.#colo;
+  }
+
+  /** Moves the Actor where it's far from the network's people, once the calls under way have ended. */
+  #leave(): void {
+    if (this.#colo === undefined || NEAR.has(this.#colo) || this.#leaving) return;
+    this.#leaving = true;
+    this.ctx.waitUntil(this.#moveAway(this.#colo));
+  }
+
+  /**
+   * Runs `work` unless the Actor moved, after any move under way: a call never runs in an object whose data has gone,
+   * or while it's being copied.
+   */
+  async #enter<T>(work: () => Promise<T>): Promise<T | Moved> {
+    do {
+      while (this.#moving) await this.#moving;
+      const moved = await this.#movedTo();
+      if (moved !== undefined) return { moved };
+    } while (this.#moving);
+    return this.#hold(work());
+  }
+
+  /** Counts `work` as the Actor's until it settles, so a move waits for it. */
+  #hold<T>(work: Promise<T>): Promise<T> {
+    this.#calls++;
+    return work.finally(() => {
+      if (--this.#calls === 0) this.#quiet?.();
+    });
+  }
+
+  /** The generation the Actor moved to, if it did, with what was left of its data cleared. */
+  async #movedTo(): Promise<number | undefined> {
+    this.#moved ??= this.ctx.storage.kv.get<number>("moved");
+    if (this.#moved !== undefined && !this.#cleared) {
+      // The switch cleared the object's own storage; the app's database is the facet's, and the alarm is apart.
+      this.#resetFacet("its data moved");
+      this.ctx.facets.delete(FACET_NAME);
+      await this.ctx.storage.deleteAlarm();
+      await durable(this.env.ACTORS, this.#next(this.#moved), (actor) => actor.move({ app: "", code: "", name: "", prefix: "", subject: null, message: { op: "arrived" } }));
+      this.#cleared = true;
+    }
+    return this.#moved;
+  }
+
+  /** The object of generation `generation` of this Actor. */
+  #next(generation: number): string {
+    return actorObject(this.ctx.id.name!.replace(/#\d+$/, ""), generation);
+  }
+
+  /** The Actor's data is here for good: the alarm a restore armed may ring, and rings now where it rang meanwhile. */
+  async #arrived(): Promise<Record<string, unknown>> {
+    const { kv } = this.ctx.storage;
+    if (kv.get("arriving") === undefined) return { ok: true };
+    const missed = kv.get("missed alarm") !== undefined;
+    kv.delete("arriving");
+    kv.delete("missed alarm");
+    if (missed) await this.ctx.storage.setAlarm(Date.now());
+    return { ok: true };
+  }
+
+  /**
+   * Moves the Actor's data to its next generation, a new object near the network: the new one is cleared, this one is
+   * inspected (rows and SHA-256 of each table) and snapshotted, the new one restores the snapshot and is inspected, and
+   * only if every table matches does this one switch, in one transaction: it keeps `moved` and drops everything else.
+   * Calls wait meanwhile, and are then sent on. Anything else leaves this one as it was.
+   */
+  async #moveAway(colo: string): Promise<void> {
+    // New calls go on until the ones under way have ended, so a call that calls its own Actor isn't held by its own move.
+    while (this.#calls > 0) await new Promise<void>((resolve) => (this.#quiet = resolve));
+    this.#quiet = undefined;
+    let done!: () => void;
+    this.#moving = new Promise((resolve) => (done = resolve));
+    const name = this.ctx.id.name!;
+    let started = false;
+    try {
+      const kept = this.ctx.storage.kv.get<Kept>("actor");
+      const events = this.ctx.storage.kv.get<{ app: string; subject: string }>("events");
+      const folder = this.ctx.storage.kv.get<Folder>("folder");
+      const call: Kept | undefined = kept ?? (events && { app: events.app, code: "", name: `events/${events.subject}`, prefix: folder?.prefix ?? "", subject: events.subject });
+      if (!call) return;
+      started = true;
+      const generation = Number(/#(\d+)$/.exec(name)?.[1] ?? 0) + 1;
+      const next = this.#next(generation);
+      const there = (message: Move["message"]) => durable(this.env.ACTORS, next, (actor) => actor.move({ ...call, message }), { repeat: false });
+      const here = (message: Move["message"]) => this.#move({ ...call, message });
+      await there({ op: "clear" });
+      const was = ((await here({ op: "inspect", hash: true })) as Tables).tables;
+      await here({ op: "snapshot" });
+      const restored = (await there({ op: "restore", arriving: true })) as unknown as Restored;
+      if (restored.restored !== true) throw new Error(`the snapshot wasn't restored: ${JSON.stringify(restored)}`);
+      const now = ((await there({ op: "inspect", hash: true })) as unknown as Tables).tables;
+      if (!alike(was, now)) throw new Error(`${next} doesn't hold what ${name} does: ${JSON.stringify({ was, now })}`);
+      this.ctx.storage.transactionSync(() => {
+        const { sql, kv } = this.ctx.storage;
+        sql.exec("pragma defer_foreign_keys = on");
+        for (const { name } of sql.exec<{ name: string }>("select name from sqlite_schema where type = 'table' and name not like 'sqlite_%' and name not like '_cf_%'").toArray()) {
+          sql.exec(`drop table "${name.replaceAll('"', '""')}"`);
+        }
+        for (const [key] of kv.list()) kv.delete(key);
+        kv.put("moved", generation);
+      });
+      this.#moved = generation;
+      await this.#movedTo();
+      console.log(JSON.stringify({ moved: name, to: next, from: colo, tables: now.map((table) => `${table.name} ${table.rows}`) }));
+    } catch (error) {
+      console.log(JSON.stringify({ telemetry: { name: "actor move", start: Date.now(), end: Date.now(), attributes: { "one.actor": name, "one.colo": colo, "one.outcome": "error" }, error: String(error instanceof Error ? error.message : error).slice(0, 1000) } }));
+    } finally {
+      // A move that failed isn't tried again by this instance; one with nothing to move yet is, on the next call.
+      if (!started) this.#leaving = false;
+      this.#moving = undefined;
+      done();
+    }
   }
 
   async #learn(): Promise<void> {
@@ -478,6 +636,7 @@ export class AppActor extends DurableObject<Env> {
       const colo = /^colo=(\w+)$/m.exec(trace)?.[1];
       if (colo === undefined) throw new Error(`no colo in /cdn-cgi/trace: ${trace.slice(0, 200)}`);
       await this.ctx.storage.put("colo", (this.#colo = colo));
+      this.#leave();
     } catch (error) {
       console.log(JSON.stringify({ place: "unknown", object: this.ctx.id.name, error: String(error) }));
     }
@@ -513,7 +672,7 @@ export class AppActor extends DurableObject<Env> {
     this.ctx.waitUntil(
       (async () => {
         if (pending && facet) {
-          await facet.drain().catch(() => {});
+          await this.#hold(facet.drain()).catch(() => {});
         }
         if (gen !== this.#idleGeneration || this.#inFlight > 0 || this.#running === undefined) return;
         if (!immediate) {
