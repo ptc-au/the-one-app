@@ -86,7 +86,10 @@ export interface Host {
   secrets(what: string, asked: Record<string, unknown>, signed: unknown): Promise<any>;
   /** A value sealed to a device with the X-Wing key it published, for what `about` says (`Who.sealedTo`). */
   sealedTo(device: string, xWing: string, about: string, value: string): Promise<string>;
-  appsCall(app: string, tool: string, args: Record<string, unknown>, as: { app: string; subject: string | null; actor: string | null }): Promise<any>;
+  /** Calls an app as `as` says, by `as.caller` where given, else by whoever makes this call. */
+  appsCall(app: string, tool: string, args: Record<string, unknown>, as: { app: string; subject: string | null; actor: string | null; caller?: Caller }): Promise<any>;
+  /** The network's owners, as `users/<name>`. */
+  owners(): Promise<string[]>;
   devicesList(as: { app: string; subject: string | null; actor: string | null }): Promise<any>;
   vaultRecipients(as: { app: string; subject: string | null; actor: string | null }): Promise<any>;
   vaultDeviceOp(op: string, args: Record<string, unknown>, as: { app: string; subject: string | null; actor: string | null }): Promise<any>;
@@ -160,11 +163,16 @@ function person(who: Who, what: string) {
 /** How the platform is asked as `app`, for `subject`, by whoever makes this call. */
 const as = (who: Who, app: string, subject: string | null) => ({ app, subject, actor: who.actor });
 
-/** Tells a user's own Vault's person, opening Settings at `section`. */
+/**
+ * Tells a Vault's people, opening Settings at `section`: a user's Vault its person, a group's its members, and the
+ * network's its owners. The network's is sent by the network itself, since whoever made the call may not be one
+ * Notifications lets tell the owners.
+ */
 export async function notify(host: Host, subject: string, who: Who, title: string, text_: string, section: string | null) {
-  if (!subject.startsWith("users/")) return;
   const args = { title: [...title].slice(0, 120).join(""), text: text_, app: "settings", ...(section !== null && { section }) };
-  await host.appsCall("notifications", "send", args, as(who, "settings", subject));
+  if (subject !== "network") return void (await host.appsCall("notifications", "send", { ...args, to: subject }, as(who, "settings", subject)));
+  const network = { app: "settings", subject, actor: null, caller: { kind: "housekeeping" } };
+  for (const owner of await host.owners()) await host.appsCall("notifications", "send", { ...args, to: owner }, network);
 }
 
 /** The title of an app, or its name. */
@@ -246,7 +254,9 @@ async function askedAway(host: Host, subject: string, who: Who, item: Item) {
     write(sql, kept.id, kept.name, null, { set: [["status", update.status], ...(update.first ? ([["asked_away", update.first]] as [string, unknown][]) : [])] });
     return update.first ? kept.name : null;
   });
-  if (first) await notify(host, subject, who, `Allow ${first} while you're away`, "Your apps use it when you aren't using them. Open it in Vault to allow it.", accountsSection(subject, first));
+  if (!first) return;
+  if (subject === "network") await notify(host, subject, who, `Allow the network's ${first} in the background`, "Apps use it for the network's people when they aren't using them. Open it in Vault to allow it.", accountsSection(subject, first));
+  else await notify(host, subject, who, `Allow ${first} while you're away`, "Your apps use it when you aren't using them. Open it in Vault to allow it.", accountsSection(subject, first));
 }
 
 /**
@@ -261,7 +271,8 @@ export async function away<T>(host: Host, subject: string, who: Who, item: Item,
     const said = error instanceof Failure ? (JSON.parse(error.message) as { name?: string; reason?: string; message?: string }) : null;
     if (said?.name === "StatusError" && said.reason === "VAULT_AWAY") {
       await askedAway(host, subject, who, item);
-      throw refused(`${item.name} is used while its person is away only once they allow it, on it in Vault (${said.message ?? ""}).`);
+      const whom = subject === "network" ? "nobody is asking only once the network's owners allow it" : "its person is away only once they allow it";
+      throw refused(`${item.name} is used while ${whom}, on it in Vault (${said.message ?? ""}).`);
     }
     throw error;
   }
@@ -298,17 +309,15 @@ function expireDue(sql: Sql, t: number) {
   return expired.map((r) => ({ title: String(r.title), app: (r.app as string | null) ?? null, by: (r.by as string | null) ?? null }));
 }
 
-/** Expires what's due, and tells a user's person of each request that waited too long. */
+/** Expires what's due, and tells the Vault's people of each request that waited too long. */
 export async function expire(host: Host, subject: string, who: Who) {
   const gone = host.transaction((sql) => expireDue(sql, now()));
   if (!gone.length) return 0;
   host.changed();
-  if (subject.startsWith("users/")) {
-    const context = await host.context(who);
-    for (const r of gone) {
-      const by = asker(context, r.app, r.by);
-      await notify(host, subject, who, `${by}'s request for ${r.title} expired`, `Nobody answered it in a week. ${by} can ask again.`, "accounts");
-    }
+  const context = await host.context(who);
+  for (const r of gone) {
+    const by = asker(context, r.app, r.by);
+    await notify(host, subject, who, `${by}'s request for ${r.title} expired`, `Nobody answered it in a week. ${by} can ask again.`, "accounts");
   }
   return gone.length;
 }

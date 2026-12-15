@@ -11,6 +11,7 @@ import { appsCall, vaultApps, vaultContents, vaultDeviceOp, vaultRecipients } fr
 import { dumpMove } from "../actor/move.js";
 import { moved, Snapshots } from "../snapshots.ts";
 import { durable } from "../durable.ts";
+import { cachedOwners } from "../network.ts";
 import * as bucket from "../bucket.ts";
 import { ask, Refused } from "./secrets.ts";
 import { Failure, SCHEMA, refused, statusError, type Item, type Sql } from "./items.ts";
@@ -71,7 +72,8 @@ export class Vault extends DurableObject<Env> {
       },
       sealedTo: (device, xWing, about, value) => env.WHO!.sealedTo!(device, xWing, about, value),
       appsCall: (app, toolName, args, as) =>
-        appsCall(env, app, toolName, args, { ...as, caller: call.caller }, as.app),
+        appsCall(env, app, toolName, args, { ...as, caller: as.caller ?? call.caller }, as.app),
+      owners: () => cachedOwners(env),
       devicesList: (as) => devicesList(env, { ...as, caller: call.caller }),
       vaultRecipients: (as) => vaultRecipients(env, { ...as, caller: call.caller }),
       vaultDeviceOp: (op, args, as) => vaultDeviceOp(env, { ...as, caller: call.caller }, op, args),
