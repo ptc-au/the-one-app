@@ -413,12 +413,9 @@ impl Display {
         // What it draws is a view of its own over the whole of tao's, which takes no fingers, so tao's still hears them:
         // the rail's pull grows and moves it (`set_moved`), which tao, which lays its own view out to fill the window,
         // would undo on its.
-        let card: Retained<Card> = unsafe { msg_send![Card::alloc(main), initWithFrame: ui_view.bounds()] };
-        card.setAutoresizingMask(UIViewAutoresizing::FlexibleWidth | UIViewAutoresizing::FlexibleHeight);
-        card.setUserInteractionEnabled(false);
-        ui_view.addSubview(&card);
-        let card = Retained::into_super(card);
-        let layer = Retained::as_ptr(&card.layer()) as usize;
+        let card = new_card(main, ui_view);
+        let layer = Cell::new(Retained::as_ptr(&card.layer()) as usize);
+        let card = RefCell::new(card);
         // A tap on the status bar scrolls it to its top, as iOS asks the scroll view along its top (`device.mm`).
         unsafe { device_status_bar(view as *mut c_void, id as *mut c_void, status_bar_tapped) };
         let controller = window.ui_view_controller().cast::<UIViewController>();
@@ -445,7 +442,7 @@ impl Display {
 
     pub fn close(&self, native: &NativeWindow) {
         native.clear_layer();
-        native.card.removeFromSuperview();
+        native.card.borrow().removeFromSuperview();
         let center = NSNotificationCenter::defaultCenter();
         unsafe { center.removeObserver(native.view().as_ref()) };
         IDS.with(|ids| ids.borrow_mut().remove(&native.window.id()));
@@ -479,7 +476,7 @@ impl Display {
     }
 
     pub fn surface_lost(&self, native: &NativeWindow) {
-        native.clear_layer();
+        native.lose_surface();
     }
 
     pub fn show(&self, native: &NativeWindow) {
@@ -535,9 +532,10 @@ impl Display {
     /// under it.
     pub fn set_moved(&self, native: &NativeWindow, moved: rail::Moved) {
         let scale = f64::from(moved.scale);
-        native.card.setTransform(CGAffineTransform { a: scale, b: 0.0, c: 0.0, d: scale, tx: f64::from(moved.x), ty: f64::from(moved.y) });
-        native.card.setAlpha(f64::from(moved.opacity));
-        let layer = native.card.layer();
+        let card = native.card.borrow();
+        card.setTransform(CGAffineTransform { a: scale, b: 0.0, c: 0.0, d: scale, tx: f64::from(moved.x), ty: f64::from(moved.y) });
+        card.setAlpha(f64::from(moved.opacity));
+        let layer = card.layer();
         layer.setCornerRadius(f64::from(moved.corner));
         layer.setCornerCurve(unsafe { kCACornerCurveContinuous });
         layer.setMasksToBounds(moved.corner > 0.0);
@@ -613,9 +611,9 @@ impl Display {
 pub struct NativeWindow {
     a11y: a11y::A11y,
     text_input: Plugin,
-    card: Retained<UIView>,
+    card: RefCell<Retained<UIView>>,
     behind: Option<Retained<UIWindow>>,
-    layer: usize,
+    layer: Cell<usize>,
     window: tao::window::Window,
 }
 
@@ -636,8 +634,8 @@ impl NativeWindow {
     /// What wgpu draws into: the layer of the view it draws in, a CAMetalLayer as its class says (`Card`), as a Mac's
     /// window gives it.
     pub fn surface(&self) -> anyhow::Result<wgpu::SurfaceTargetUnsafe> {
-        anyhow::ensure!(self.layer != 0, "its view has no layer to draw into");
-        Ok(wgpu::SurfaceTargetUnsafe::CoreAnimationLayer(self.layer as *mut std::ffi::c_void))
+        anyhow::ensure!(self.layer.get() != 0, "its view has no layer to draw into");
+        Ok(wgpu::SurfaceTargetUnsafe::CoreAnimationLayer(self.layer.get() as *mut std::ffi::c_void))
     }
 
     fn ui_window(&self) -> &UIWindow {
@@ -648,19 +646,45 @@ impl NativeWindow {
         unsafe { &*(self.window.ui_view() as *const UIView) }
     }
 
-    /// Drops CAMetalLayer's backing IOSurface drawables immediately; wgpu-hal's Metal `Surface::unconfigure` is a
-    /// no-op, so without this the layer retains its 3 drawables. The layer's `contents` stay: once set to nil by hand,
-    /// a CAMetalLayer shows none of the drawables a new surface presents, and the window stays black after the app
-    /// comes back (the simulator and TestFlight build 8410).
+    /// Lets go of the IOSurfaces its layer's drawables are, which a CAMetalLayer holds on to (3 of them, each as big as
+    /// the window) after its surface has gone: wgpu-hal's Metal `Surface::unconfigure` does nothing.
+    ///
+    /// The window the person sees keeps its layer, with the frame it last drew, so the app switcher shows it: a layer
+    /// whose `contents` were cleared by hand stays black when the app is back (TestFlight build 8410), so only its
+    /// drawables go (`setDevice(nil)`, which the Mac's windows do too). Every other window is under it, or hidden,
+    /// and gets a layer of its own: the old one is let go, and with it every drawable it held.
+    fn lose_surface(&self) {
+        if self.ui_window().isKeyWindow() {
+            self.clear_layer();
+            return;
+        }
+        let main = MainThreadMarker::new().expect("a window's surface is lost on the main thread");
+        let mut card = self.card.borrow_mut();
+        let old = std::mem::replace(&mut *card, new_card(main, self.view()));
+        let layer = old.layer();
+        let new = card.layer();
+        new.setCornerRadius(layer.cornerRadius());
+        new.setCornerCurve(&layer.cornerCurve());
+        new.setMasksToBounds(layer.masksToBounds());
+        card.setTransform(old.transform());
+        card.setAlpha(old.alpha());
+        old.removeFromSuperview();
+        self.layer.set(Retained::as_ptr(&new) as usize);
+    }
+
+    /// Drops the layer's drawables: its size and its device go (see `lose_surface`).
     fn clear_layer(&self) {
-        if let Ok(layer) = self.card.layer().downcast::<CAMetalLayer>() {
+        if let Ok(layer) = self.card.borrow().layer().downcast::<CAMetalLayer>() {
             layer.setDrawableSize(CGSize::new(0.0, 0.0));
+            unsafe {
+                let _: () = msg_send![&*layer, setDevice: std::ptr::null::<AnyObject>()];
+            }
         }
     }
 
     /// Releases the layer's last presented IOSurface without detaching its Metal device.
     fn clear_contents(&self) {
-        let layer = self.card.layer();
+        let layer = self.card.borrow().layer();
         unsafe {
             let _: () = msg_send![&*layer, setContents: std::ptr::null::<AnyObject>()];
         }
@@ -670,12 +694,12 @@ impl NativeWindow {
     /// from. It's moved by its transform, which lays nothing out again and leaves the window's points, where tao says
     /// a finger is, where they are.
     pub fn slide(&self, across: f32) {
-        self.card.setTransform(CGAffineTransform { a: 1.0, b: 0.0, c: 0.0, d: 1.0, tx: across as f64, ty: 0.0 });
+        self.card.borrow().setTransform(CGAffineTransform { a: 1.0, b: 0.0, c: 0.0, d: 1.0, tx: across as f64, ty: 0.0 });
     }
 
     /// How far across it's slid (`slide`).
     pub fn slid(&self) -> f32 {
-        self.card.transform().tx as f32
+        self.card.borrow().transform().tx as f32
     }
 
     pub fn set_status_bar(&self, shown: bool) {
@@ -844,6 +868,15 @@ fn stamped(touches: *mut AnyObject) {
     if !touch.is_null() {
         TOUCHED.set(Some(unsafe { msg_send![touch, timestamp] }));
     }
+}
+
+/// The view a window draws in, over the whole of `window`'s own view (`Card`).
+fn new_card(main: MainThreadMarker, window: &UIView) -> Retained<UIView> {
+    let card: Retained<Card> = unsafe { msg_send![Card::alloc(main), initWithFrame: window.bounds()] };
+    card.setAutoresizingMask(UIViewAutoresizing::FlexibleWidth | UIViewAutoresizing::FlexibleHeight);
+    card.setUserInteractionEnabled(false);
+    window.addSubview(&card);
+    Retained::into_super(card)
 }
 
 define_class!(

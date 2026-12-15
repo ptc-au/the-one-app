@@ -212,7 +212,8 @@ fn heap() -> Option<u64> {
 
 /// Where the process's memory is, by kind of region, in bytes of what's dirty or swapped (what `vmmap -summary` lists
 /// and `footprint` adds up): the heap by its allocator's zones (`malloc`), the stacks, the frameworks' memory by the
-/// name the system gives each kind (`tag <n>` where it has none here), biggest first. A Mac's and an iPhone's.
+/// name the system gives each kind (`tag <n>` where it has none here), biggest first. Their tags are <mach/vm_statistics.h>'s
+/// (an iPhone's IOSurface is 88 and its IOAccelerator 100, which the telemetry of 14 Dec listed as `tag 88` and `tag 100`). A Mac's and an iPhone's.
 #[cfg(target_vendor = "apple")]
 fn regions() -> Vec<(String, u64)> {
     use mach2::vm_region::vm_region_submap_info_64;
@@ -244,8 +245,8 @@ fn regions() -> Vec<(String, u64)> {
         1..=4 | 7..=9 | 11 => "malloc".to_owned(),
         30 => "stack".to_owned(),
         33 => "dylib".to_owned(),
-        87 => "iosurface".to_owned(),
-        99 => "ioaccelerator".to_owned(),
+        88 => "iosurface".to_owned(),
+        100 => "ioaccelerator".to_owned(),
         tag => format!("tag {tag}"),
     };
     let mut named = std::collections::BTreeMap::<String, u64>::new();
