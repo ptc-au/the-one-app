@@ -559,7 +559,8 @@ function patternsOf(alert: Alert): string[] {
 async function seensOf(sql: Sql, pattern: string): Promise<Seen | null> {
   const bound = `timestamp > now() - INTERVAL '${SEEN} seconds'`;
   const span = `span_status_code = 'STATUS_CODE_ERROR' AND span_status_message LIKE '${pattern}%' AND ${bound}`;
-  const log = `severity_number >= 17 AND body LIKE '${pattern}%' AND ${bound}`;
+  // A rule that groups by an event's name (error flood) gives that name as its kind, which the log's body doesn't say.
+  const log = `severity_number >= 17 AND (body LIKE '${pattern}%' OR event_name LIKE '${pattern}') AND ${bound}`;
   const counts = `SELECT count(*) AS times FROM`;
   try {
     const [spanCounts, spanLatest] = (
@@ -636,12 +637,15 @@ const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString
 // The lines the judge reads of a candidate's occurrences and what ran since, or none where the queries found nothing.
 // These are the two things `platform_transient` asks for: how rare and spread out the error is, and whether the network
 // carried on afterwards, so a rare transient that recovered isn't read as a job that keeps failing.
-function seenLines(seen: Seen, grew: After | null): string[] {
+function seenLines(seen: Seen, grew: After | null, atNow: number): string[] {
   const minutes = new Map<string, number>();
   for (const o of seen.latest) minutes.set(clock(o.at), (minutes.get(clock(o.at)) ?? 0) + 1);
   const times = [...minutes].map(([at, n]) => (n === 1 ? at : `${at}, ${plural(n, "time")}`)).join("; ");
   const aDay = seen.times / (SEEN / 86_400);
-  const lines = [`It was seen ${plural(seen.times, "time")} in the last 3 days (about ${aDay < 10 ? Math.round(aDay * 10) / 10 : Math.round(aDay)} a day): ${times}.`];
+  const lines = [
+    `It was seen ${plural(seen.times, "time")} in the last 3 days (about ${aDay < 10 ? Math.round(aDay * 10) / 10 : Math.round(aDay)} a day): ${times}.`,
+    `The latest was ${Math.max(0, Math.round((atNow - seen.latest[0]!.at) / 60))} min before now.`,
+  ];
   if (seen.from === "span") {
     const spans = new Map<string, { service: string; times: number; seconds: number }>();
     for (const o of seen.latest) {
@@ -669,7 +673,7 @@ async function history(sql: Sql, alert: Alert, atNow: number): Promise<string[] 
   const seen = await seens(sql, alert);
   if (!seen) return null;
   const grew = await after(sql, seen, atNow);
-  return seenLines(seen, grew);
+  return seenLines(seen, grew, atNow);
 }
 
 /** How long before a candidate began, in seconds, the releases and device updates the judge is told of start. */
