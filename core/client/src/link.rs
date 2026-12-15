@@ -71,10 +71,10 @@ pub(crate) async fn run(client: Weak<Client>) {
                 strong.report(json!({"name": "one.client.link", "attributes": {"one.outcome": "dropped", "one.why": format!("{why:#}")}}));
                 said = None;
             }
-            Err(why) => {
-                let why = format!("{why:#}");
+            Err(error) => {
+                let why = format!("{error:#}");
                 if said.as_ref() != Some(&why) {
-                    strong.report(json!({"name": "one.client.link", "error": why}));
+                    strong.failed("one.client.link", &error, json!({}));
                     said = Some(why);
                 }
             }
@@ -117,7 +117,7 @@ async fn hold(client: &Arc<Client>) -> Result<Ended> {
     request.headers_mut().insert("one-peer", "1".parse()?);
     let tls = iroh::tls::CaTlsConfig::default().client_config(iroh::tls::default_provider())?;
     let connector = tokio_tungstenite::Connector::Rustls(Arc::new(tls));
-    let (socket, _) = tokio_tungstenite::connect_async_tls_with_config(request, None, true, Some(connector))
+    let connected = tokio_tungstenite::connect_async_tls_with_config(request, None, true, Some(connector))
         .await
         .map_err(|error| match error {
             tokio_tungstenite::tungstenite::Error::Http(refused) => {
@@ -128,7 +128,9 @@ async fn hold(client: &Arc<Client>) -> Result<Ended> {
                 )
             }
             error => error.into(),
-        })?;
+        });
+    // The edge answering the link is the network answering, as it is for any other ask of it.
+    let (socket, _) = client.reached(connected)?;
     let (mut sink, mut frames) = socket.split();
     let (out, mut outgoing) = mpsc::unbounded_channel::<Message>();
     // What it sends goes on a task of its own, so a socket whose send stalls doesn't stall hearing that it's quiet.

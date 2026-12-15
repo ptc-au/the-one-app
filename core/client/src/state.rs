@@ -275,6 +275,28 @@ impl Client {
         moved
     }
 
+    /// Reports that `name` failed with `why`, unless `why` is that nothing could be reached (`rpc::unreachable`). That
+    /// isn't a failure of what was asked but this device being offline: it moves to `Offline` instead, and says once
+    /// how long it was when its network answers again (`moved`), where an error each time it asked again was a flood.
+    pub fn failed(&self, name: &str, why: &anyhow::Error, attributes: serde_json::Value) {
+        if crate::rpc::unreachable(why) {
+            self.connection_moved(Connection::Offline);
+        } else {
+            self.report(json!({"name": name, "error": format!("{why:#}"), "attributes": attributes}));
+        }
+    }
+
+    /// Moves this client to what `asked`, an ask of the edge that isn't a request (the link, the update check), found: online
+    /// where the edge answered, offline where nothing could be reached. Gives `asked`.
+    pub(crate) fn reached<T>(&self, asked: Result<T>) -> Result<T> {
+        match &asked {
+            Ok(_) => self.connection_moved(Connection::Online),
+            Err(why) if crate::rpc::unreachable(why) => self.connection_moved(Connection::Offline),
+            Err(_) => false,
+        };
+        asked
+    }
+
     /// Moves whether its network answers to `next`, where its state has that.
     pub(crate) fn connection_moved(&self, next: Connection) -> bool {
         self.moved(|now| now.with(next))

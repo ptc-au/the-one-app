@@ -49,7 +49,7 @@ pub async fn keep_taking(client: &Client) -> String {
                 return build;
             }
             Ok(None) => {}
-            Err(error) => client.report(json!({"name": "one.client.update.failed", "error": format!("{error:#}")})),
+            Err(error) => client.failed("one.client.update.failed", &error, json!({})),
         }
         tokio::time::sleep(EVERY).await;
     }

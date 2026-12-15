@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, bail};
 use data_encoding::BASE64URL_NOPAD;
 use iroh::SecretKey;
 use serde::{Deserialize, Serialize};
@@ -668,7 +668,10 @@ impl Client {
         }
         let state = self.state.borrow().clone();
         self.admit(&state, None, true).await;
-        ensure!(!self.link().ended(), "this device's token ended, and its network gave no other");
+        // A token that ended while offline isn't renewed until its network answers, which isn't it giving no other.
+        if self.link().ended() {
+            return Err(if self.offline() { crate::rpc::unanswered().into() } else { anyhow::anyhow!("this device's token ended, and its network gave no other") });
+        }
         Ok(())
     }
 

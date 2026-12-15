@@ -307,7 +307,7 @@ async fn take(latest: &str) {
             report("one.client.update.found", json!({"one.build.latest": latest}));
             let Ok(views) = crate::views() else { return };
             if let Err(error) = cli::serving::take_latest(&views.client).await {
-                return report("one.client.update.failed", json!({"one.build.latest": latest, "error": format!("{error:#}")}));
+                return views.client.failed("one.client.update.failed", &error, json!({"one.build.latest": latest}));
             }
         }
     }

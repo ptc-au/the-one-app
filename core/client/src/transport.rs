@@ -301,7 +301,7 @@ impl Client {
     pub async fn latest(&self) -> Result<Option<serde_json::Map<String, Value>>> {
         self.renew_if_ended().await?;
         let Some(network) = self.link().network else { return Ok(None) };
-        network.latest(&self.key).await.map(Some)
+        self.reached(network.latest(&self.key).await.map(Some))
     }
 
     /// Returns the trusted server/edge keys from `/sign-in/mine` for client-side secret encryption.

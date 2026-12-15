@@ -149,6 +149,22 @@ pub(crate) fn unavailable(why: &anyhow::Error) -> bool {
     why.downcast_ref::<Status>().is_some_and(|status| status.code == code::UNAVAILABLE)
 }
 
+/// Whether `why` is that nothing could be reached: this device has no way to its network (no DNS answer, no route, a
+/// connect that timed out or was refused), by the kinds reqwest and tungstenite give, not by their words. A server's
+/// answer, even a 5xx, isn't this: it was reached.
+pub(crate) fn unreachable(why: &anyhow::Error) -> bool {
+    use std::io::ErrorKind::*;
+    why.chain().any(|cause| {
+        cause.downcast_ref::<reqwest::Error>().is_some_and(|error| error.is_connect() || error.is_timeout())
+            || cause.downcast_ref::<tokio_tungstenite::tungstenite::Error>().is_some_and(|error| matches!(error, tokio_tungstenite::tungstenite::Error::Io(_)))
+            || cause.downcast_ref::<std::io::Error>().is_some_and(|error| {
+                matches!(error.kind(), TimedOut | ConnectionRefused | ConnectionReset | ConnectionAborted | NotConnected | HostUnreachable | NetworkUnreachable | NetworkDown)
+            })
+            || cause.is::<crate::Stalled>()
+            || cause.downcast_ref::<Status>().is_some_and(|status| status.code == code::UNAVAILABLE)
+    })
+}
+
 /// Whether `request` is asked in the background (`_meta.background`), as periodic checks and background refreshes are.
 pub(crate) fn background(request: &Value) -> bool {
     request["params"]["_meta"]["background"] == true
