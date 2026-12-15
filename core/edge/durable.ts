@@ -94,15 +94,18 @@ export function actorObject(actor: string, generation: number): string {
 }
 
 /**
- * Each Actor's generation, as far as this isolate knows: from the Permissions object, which every request reads with
- * the access stamp (`learnGenerations`), and from an old object's `moved` answer, which covers a move that happened
- * since. Generations only grow, so one never goes stale.
+ * Each Actor's generation, as far as this isolate knows: from the Permissions object (`learnGenerations`), and from an
+ * old object's `moved` answer, which covers a move that happened since. Generations only grow, so one never goes stale.
  */
 const generations = new Map<string, number>();
+
+/** The isolate's first read of the generations Permissions keeps, which every `callActor` waits for. */
+let learning: Promise<void> | undefined;
 
 /** Takes in the generations Permissions keeps (`actor id` to generation), so calls go to the newest object at once. */
 export function learnGenerations(actors: Record<string, number>): void {
   for (const [id, generation] of Object.entries(actors)) if (generation > (generations.get(id) ?? 0)) generations.set(id, generation);
+  learning ??= Promise.resolve();
 }
 
 /** What a moved Actor's old object answers in place of running a call: the generation that has its data now. */
@@ -114,6 +117,12 @@ export type Moved = { moved: number };
  */
 export async function callActor<R>(app: string, name: string, call: (stub: DurableObjectStub<import("./edge").AppActor>) => Promise<R>, options: Options = {}): Promise<R> {
   const id = `${app}/${name}`;
+  // A request reads them with the access stamp, but an app's Actor calling another app runs in a request that was handed its stamp.
+  learning ??= durable(env.PERMISSIONS, "network", (permissions) => permissions.stamp()).then(({ actors }) => learnGenerations(actors), (error) => {
+    learning = undefined;
+    throw error;
+  });
+  await learning;
   for (;;) {
     const answer = await durable(env.ACTORS, actorObject(id, generations.get(id) ?? 0), call, options);
     const moved = (answer as Partial<Moved> | null)?.moved;
