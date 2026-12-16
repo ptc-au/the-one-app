@@ -52,14 +52,23 @@ const STEPS = [
   ["drawn", "the renderer's first frame"],
 ]
 /// What a page that hasn't drawn waits on, as far as the window knows: what it asked that's unanswered, how far its
-/// frame got loading it, or that it was answered all it asked and never said it had drawn.
+/// frame got loading it, or that it was answered all it asked and never said it had drawn. Then when each step of its
+/// frame and each unanswered ask came, in seconds since it started loading, so a slow open says where its time went.
 /** @param {View} view */
 function waitedOn(view) {
-  const asking = [...new Set(view.asking?.values())]
-  if (asking.length) return `no answer yet to ${asking.join(", ")}`
+  const since = (/** @type {number} */ at) => `${((at - (view.loading ?? 0)) / 1000).toFixed(1)} s`
+  // Each tool once, at its oldest unanswered ask.
+  const asking = [...new Map([...(view.asking?.values() ?? [])].reverse().map(({ name, since }) => [name, since]))].toSorted(([, a], [, b]) => a - b)
   const step = view.loaded && STEPS.find(([step]) => !view.loaded?.has(step))
-  if (step) return `its frame is still waiting on ${step[1]}`
-  return view.asked ? `it was answered all ${view.asked} things it asked, and didn't say it had drawn` : "it asked nothing, and didn't say it had drawn"
+  const what = asking.length
+    ? `no answer yet to ${asking.map(([name]) => name).join(", ")}`
+    : step
+      ? `its frame is still waiting on ${step[1]}`
+      : view.asked
+        ? `it was answered all ${view.asked} things it asked, and didn't say it had drawn`
+        : "it asked nothing, and didn't say it had drawn"
+  const when = [...(view.loaded ?? [])].map(([step, at]) => `${step} ${since(at)}`).concat(asking.map(([name, at]) => `asked ${name} ${since(at)}`))
+  return when.length ? `${what} (${when.join(", ")})` : what
 }
 export const pageMachine = setup({
   types: /** @type {{ context: { view: View, why?: string, errored?: boolean, waited: number, since: number }, input: View, events: Paged }} */ ({}),
@@ -89,7 +98,7 @@ export const pageMachine = setup({
     // The wait for it to draw starts afresh as it's loaded, counts while it's on screen, and stops while it isn't.
     unwaited: assign({ waited: 0 }),
     // What it asked and how far it got are its load's own.
-    forgets: ({ context }) => Object.assign(context.view, { asking: new Map(), asked: 0, loaded: undefined }),
+    forgets: ({ context }) => Object.assign(context.view, { asking: new Map(), asked: 0, loaded: undefined, loading: performance.now() }),
     counts: assign({ since: () => performance.now() }),
     stops: assign({ waited: ({ context }) => context.waited + performance.now() - context.since }),
     busy: ({ context }) => context.view.frame.setAttribute("aria-busy", "true"),

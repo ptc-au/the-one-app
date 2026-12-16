@@ -50,12 +50,14 @@ export interface View {
   first?: boolean
   /** Whether the device's status bar shows while it does: unless it asked otherwise (`client({ statusBar })`). */
   statusBar?: boolean
-  /** What its page asked since it was last loaded that isn't answered yet, by its request's id, and how many it asked:
-   * what a page that doesn't draw says it waited on (`page-machine.js`). */
-  asking?: Map<unknown, string>
+  /** What its page asked since it was last loaded that isn't answered yet, by its request's id, with when it asked, and
+   * how many it asked: what a page that doesn't draw says it waited on (`page-machine.js`). */
+  asking?: Map<unknown, { name: string; since: number }>
   asked?: number
-  /** How far its renderer's frame got loading it, as a browser's frame says each step (`clients/web/renderer`). */
-  loaded?: Set<string>
+  /** When it last started loading (`performance.now()`). */
+  loading?: number
+  /** How far its renderer's frame got loading it, each step as the frame said it (`clients/web/renderer`) and when this page heard it. */
+  loaded?: Map<string, number>
   /** Where its page says it is in itself (`notifications/one/place`). */
   place?: string
 }

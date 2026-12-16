@@ -287,7 +287,7 @@ addEventListener("message", async ({ source, data }) => {
     }
     if (errored) page(view, { type: "errored" })
     // The renderer's frame says each step of loading its page (clients/web/renderer), or that it couldn't open it, and why.
-    if (method === "notifications/one/seen") for (const step of Object.keys(params)) (view.loaded ??= new Set()).add(step)
+    if (method === "notifications/one/seen") for (const step of Object.keys(params)) (view.loaded ??= new Map()).set(step, performance.now())
     if (method === "notifications/one/seen" && params.drawn) view.frame.style.removeProperty("--splash")
     if (method === "notifications/one/seen" && typeof params.unopened === "string") page(view, { type: "unopened", why: params.unopened })
     // Its GPU's device was lost, or the renderer panicked, as a native window tells Telemetry (`Event::Lost`, a panic).
@@ -296,7 +296,7 @@ addEventListener("message", async ({ source, data }) => {
   }
   // Kept as unanswered until it is, in the list its page had as it asked: loaded again, the page has one of its own.
   const asking = (view.asking ??= new Map())
-  asking.set(id, method === "tools/call" && typeof params.name === "string" ? params.name : method)
+  asking.set(id, { name: method === "tools/call" && typeof params.name === "string" ? params.name : method, since: performance.now() })
   view.asked = (view.asked ?? 0) + 1
   try {
     post(view, { id, result: await respond(view, method, params) })
