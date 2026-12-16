@@ -317,7 +317,7 @@ pub extern "system" fn Java_app_theone_client_Notifications_wake<'local>(
     home: jni::objects::JString<'local>,
 ) {
     let started = Instant::now();
-    let home = match without_window(&mut env, &context, &home) {
+    let home = match attach_android(&mut env, &context, &home) {
         Ok(home) => home,
         Err(error) => return eprintln!("the app's client couldn't start without its window: {error:#}"),
     };
@@ -343,18 +343,8 @@ pub extern "system" fn Java_app_theone_client_Notifications_wake<'local>(
 /// kept for its native code (`::client::android_context`).
 #[cfg(target_os = "android")]
 pub(crate) fn attach_android(env: &mut jni::JNIEnv, context: &jni::objects::JObject, home: &jni::objects::JString) -> anyhow::Result<std::path::PathBuf> {
-    let application = env.call_method(context, "getApplicationContext", "()Landroid/content/Context;", &[])?.l()?;
-    // Kept until the process ends, as what it gives native code has to be.
-    let application = env.new_global_ref(application)?;
-    let vm = env.get_java_vm()?.get_java_vm_pointer();
-    unsafe { ::client::started_without_window(vm.cast(), application.as_obj().as_raw().cast()) };
-    std::mem::forget(application);
+    ::client::initialize_android_context(env, context)?;
     Ok(String::from(env.get_string(home)?).into())
-}
-
-#[cfg(target_os = "android")]
-fn without_window(env: &mut jni::JNIEnv, context: &jni::objects::JObject, home: &jni::objects::JString) -> anyhow::Result<std::path::PathBuf> {
-    attach_android(env, context, home)
 }
 
 /// What a home-screen widget asks the network (`Widgets.kt`): `method` with `params` (JSON), through the app's client
@@ -370,7 +360,7 @@ pub extern "system" fn Java_app_theone_client_Widgets_request<'local>(
     params: jni::objects::JString<'local>,
 ) -> jni::sys::jstring {
     let mut given = || -> anyhow::Result<(std::path::PathBuf, String, String)> {
-        Ok((without_window(&mut env, &context, &home)?, env.get_string(&method)?.into(), env.get_string(&params)?.into()))
+        Ok((attach_android(&mut env, &context, &home)?, env.get_string(&method)?.into(), env.get_string(&params)?.into()))
     };
     let answer = match given() {
         Ok((home, method, params)) => crate::phone::runtime().block_on(widgets::answer(open(home), &method, &params)),

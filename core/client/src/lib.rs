@@ -219,33 +219,32 @@ pub fn name() -> String {
 }
 
 /// The app's Java VM and its application's context on Android, for native code that asks Android something through
-/// JNI: what the app's window gives `ndk_context` as it starts, or what the app gave `started_without_window` where it
-/// started for something else first, as a push that wakes it does. Each is valid until the process ends.
+/// JNI. It's `ndk_context`'s, which the crates that do the same (iroh's DNS, the audio host) read too.
 #[cfg(target_os = "android")]
 pub fn android_context() -> (*mut std::ffi::c_void, *mut std::ffi::c_void) {
-    match WITHOUT_WINDOW.get() {
-        Some(&(vm, context)) => (vm as _, context as _),
-        None => {
-            let android = ndk_context::android_context();
-            (android.vm(), android.context())
-        }
+    let android = ndk_context::android_context();
+    (android.vm(), android.context())
+}
+
+/// Gives `ndk_context` the app's Java VM and `context`'s application context, once, as every way into the app's native
+/// code on Android does first: its activity, the messaging service a push wakes, and a widget. Nothing else sets it,
+/// and without it iroh reads no system DNS and the audio host panics.
+#[cfg(target_os = "android")]
+pub fn initialize_android_context(env: &mut jni::JNIEnv, context: &jni::objects::JObject) -> jni::errors::Result<()> {
+    static DONE: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
+    let mut done = DONE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if *done {
+        return Ok(());
     }
+    let application = env.call_method(context, "getApplicationContext", "()Landroid/content/Context;", &[])?.l()?;
+    // A global reference, which is valid until the process ends as `ndk_context` needs.
+    let application = env.new_global_ref(application)?;
+    let vm = env.get_java_vm()?.get_java_vm_pointer();
+    unsafe { ndk_context::initialize_android_context(vm.cast(), application.as_obj().as_raw().cast()) };
+    std::mem::forget(application);
+    *done = true;
+    Ok(())
 }
-
-/// Keeps the app's Java VM and its application's context, a global reference, where the app starts without its
-/// window: the window's runtime gives `ndk_context` its own as it starts, once, and refuses to if it was given one
-/// already, so this is kept apart from it.
-///
-/// # Safety
-///
-/// Both must stay valid until the process ends.
-#[cfg(target_os = "android")]
-pub unsafe fn started_without_window(vm: *mut std::ffi::c_void, context: *mut std::ffi::c_void) {
-    let _ = WITHOUT_WINDOW.set((vm as usize, context as usize));
-}
-
-#[cfg(target_os = "android")]
-static WITHOUT_WINDOW: std::sync::OnceLock<(usize, usize)> = std::sync::OnceLock::new();
 
 /// What asks over the web: the presigner at a network's address, the bucket by a link, and the core's release, whose
 /// builds every update downloads. Its TLS is the one iroh reaches the relay with. One client is built and shared, so
