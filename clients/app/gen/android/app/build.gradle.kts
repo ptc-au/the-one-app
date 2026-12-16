@@ -20,7 +20,11 @@ android {
         targetSdk = 37
         // The build's name, as `tooling/version` says it, and its number, its count of commits, which Google Play takes as
         // its version code.
-        val build = providers.exec { commandLine("sh", rootProject.file("../../../../tooling/version").path) }.standardOutput.asText.get().trim()
+        // A release names its build (`ONE_BUILD`): the Play job checks the network's repo out inside this one, which
+        // `tooling/version` would call dirty.
+        val build = providers.environmentVariable("ONE_BUILD").orElse(
+            providers.exec { commandLine("sh", rootProject.file("../../../../tooling/version").path) }.standardOutput.asText
+        ).get().trim()
         versionCode = build.substringAfter('+').substringBefore('.').toInt()
         versionName = build
     }
