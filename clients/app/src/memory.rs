@@ -11,7 +11,8 @@
 //! they're from), so `telemetry metric` shows each state's over time, and over its state's budget
 //! (`budget`) an error (`one.client.memory.over`), as is a page's JS over a quarter of what it may have
 //! (`one.client.memory.js.over`). Where the process's memory is by kind of region (`regions`, on a Mac and an iPhone:
-//! what `vmmap -summary` lists, in `one.client.memory.region` by `one.region`) and what the renderers' textures are
+//! what `vmmap -summary` lists; on Linux and Windows what malloc holds, in use or free; in `one.client.memory.region`
+//! by `one.region`) and what the renderers' textures are
 //! (`one.client.memory.texture` by `one.texture`) are told too, and with the error (`one.held`), so it says where its memory is.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -58,9 +59,23 @@ pub(crate) fn changed() {
     crate::spawn(async move {
         tokio::time::sleep(if BACKGROUND.load(Ordering::Relaxed) { SETTLED_IN_BACKGROUND } else { SETTLED }).await;
         if CHANGES.load(Ordering::Relaxed) == change {
+            #[cfg(all(target_os = "linux", target_env = "gnu"))]
+            let _ = tokio::task::spawn_blocking(trim).await;
             measure();
         }
     });
+}
+
+/// Gives the system back the pages glibc's malloc holds free. A window takes memory for its page, its layout and its
+/// pictures as it opens and frees it as it closes, but malloc keeps the freed pages, which the system still counts as
+/// the app's: a Linux client opening and closing six apps held 270 MB, and 240 MB trimmed (16 Dec). A Mac's malloc
+/// gives them back as it starts space efficient (`main`'s `MallocSpaceEfficient`).
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn trim() {
+    // Safety: it only asks malloc to return its free pages.
+    unsafe {
+        libc::malloc_trim(0);
+    }
 }
 
 fn measure() {
@@ -205,7 +220,29 @@ fn heap() -> Option<u64> {
     Some(stats.size_in_use as u64)
 }
 
-#[cfg(not(target_vendor = "apple"))]
+/// What glibc's malloc has handed out, in every arena and in its own mappings.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn heap() -> Option<u64> {
+    // Safety: it only reads malloc's counters.
+    let info = unsafe { libc::mallinfo2() };
+    Some((info.uordblks + info.hblkhd) as u64)
+}
+
+/// What the process heap has handed out: Rust's and the C runtime's allocations (QuickJS's too) are all in it.
+#[cfg(windows)]
+fn heap() -> Option<u64> {
+    process_heap().map(|summary| summary.cbAllocated as u64)
+}
+
+#[cfg(windows)]
+fn process_heap() -> Option<windows::Win32::System::Memory::HEAP_SUMMARY> {
+    use windows::Win32::System::Memory::{GetProcessHeap, HEAP_SUMMARY, HeapSummary};
+    let mut summary = HEAP_SUMMARY { cb: std::mem::size_of::<HEAP_SUMMARY>() as u32, ..Default::default() };
+    // Safety: the summary is the size it says, and the process heap needs no closing.
+    unsafe { HeapSummary(GetProcessHeap().ok()?, 0, &mut summary) }.as_bool().then_some(summary)
+}
+
+#[cfg(not(any(target_vendor = "apple", windows, all(target_os = "linux", target_env = "gnu"))))]
 fn heap() -> Option<u64> {
     None
 }
@@ -258,7 +295,21 @@ fn regions() -> Vec<(String, u64)> {
     named
 }
 
-#[cfg(not(target_vendor = "apple"))]
+/// What glibc's malloc holds from the system (`malloc`), in use or free.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn regions() -> Vec<(String, u64)> {
+    // Safety: it only reads malloc's counters.
+    let info = unsafe { libc::mallinfo2() };
+    vec![("malloc".to_owned(), (info.arena + info.hblkhd) as u64)]
+}
+
+/// What the process heap holds from the system (`malloc`), in use or free.
+#[cfg(windows)]
+fn regions() -> Vec<(String, u64)> {
+    process_heap().map(|summary| ("malloc".to_owned(), summary.cbCommitted as u64)).into_iter().collect()
+}
+
+#[cfg(not(any(target_vendor = "apple", windows, all(target_os = "linux", target_env = "gnu"))))]
 fn regions() -> Vec<(String, u64)> {
     Vec::new()
 }
