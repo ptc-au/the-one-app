@@ -73,6 +73,12 @@ static ACTIVE: AtomicBool = AtomicBool::new(false);
 static BACKGROUNDED: AtomicBool = AtomicBool::new(false);
 static LIFECYCLE_OBSERVED: Once = Once::new();
 
+/// How long after the app goes to the background iOS has taken the picture of its windows that the app switcher shows:
+/// it takes it once `didEnterBackground` returns
+/// (https://developer.apple.com/documentation/uikit/preparing-your-ui-to-run-in-the-background), and suspends the app
+/// a few seconds later.
+const SNAPSHOTTED: Duration = Duration::from_secs(1);
+
 /// The windows' thread: the main thread, once the app has handed tao's event loop over (`attach`).
 pub fn start() -> anyhow::Result<super::Native> {
     STARTED.get().cloned().map(super::Native).ok_or_else(|| anyhow::anyhow!("the app hasn't attached its native host"))
@@ -447,7 +453,6 @@ impl Display {
         unsafe { center.removeObserver(native.view().as_ref()) };
         IDS.with(|ids| ids.borrow_mut().remove(&native.window.id()));
         VIEWS.with(|views| views.borrow_mut().remove(&(native.window.ui_view() as usize)));
-        let ui_window = native.ui_window();
         native.window.set_visible(false);
         if let Some(behind) = &native.behind
             && behind.windowScene().is_some()
@@ -475,8 +480,24 @@ impl Display {
         }
     }
 
+    /// Lets go of the drawables a window's layer holds, as the app goes to the background: its device goes now, and once
+    /// iOS has its picture for the app switcher (`SNAPSHOTTED`) the layer itself, for a new one, as a layer whose device
+    /// went still holds 2 or 3 of them (25 MB on an iPhone on 16 Dec, 37 MB on the simulator).
     pub fn surface_lost(&self, native: &NativeWindow) {
-        native.lose_surface();
+        native.clear_layer();
+        let view = native.window.ui_view() as usize;
+        let Ok(when) = DispatchTime::try_from(SNAPSHOTTED) else { return };
+        let _ = DispatchQueue::main().after(when, move || {
+            with_windows(|windows| {
+                if !windows.background {
+                    return;
+                }
+                let mut parts = windows.windows.values().flat_map(|window| &window.parts);
+                if let Some(part) = parts.find(|part| part.native.window.ui_view() as usize == view) {
+                    part.native.new_layer();
+                }
+            });
+        });
     }
 
     pub fn show(&self, native: &NativeWindow) {
@@ -646,19 +667,10 @@ impl NativeWindow {
         unsafe { &*(self.window.ui_view() as *const UIView) }
     }
 
-    /// Lets go of the IOSurfaces its layer's drawables are, which a CAMetalLayer holds on to (3 of them, each as big as
-    /// the window) after its surface has gone: wgpu-hal's Metal `Surface::unconfigure` does nothing.
-    ///
-    /// The window the person sees keeps its layer, with the frame it last drew, so the app switcher shows it: a layer
-    /// whose `contents` were cleared by hand stays black when the app is back (TestFlight build 8410), so only its
-    /// drawables go (`setDevice(nil)`, which the Mac's windows do too). Every other window is under it, or hidden,
-    /// and gets a layer of its own: the old one is let go, and with it every drawable it held.
-    fn lose_surface(&self) {
-        if self.ui_window().isKeyWindow() {
-            self.clear_layer();
-            return;
-        }
-        let main = MainThreadMarker::new().expect("a window's surface is lost on the main thread");
+    /// Gives the window a new layer and card, and lets go of the old one with every drawable it held. A layer whose
+    /// `contents` were cleared by hand instead stays black once the app is back (TestFlight build 8410).
+    fn new_layer(&self) {
+        let main = MainThreadMarker::new().expect("a window's layer is replaced on the main thread");
         let mut card = self.card.borrow_mut();
         let old = std::mem::replace(&mut *card, new_card(main, self.view()));
         let layer = old.layer();
@@ -672,7 +684,7 @@ impl NativeWindow {
         self.layer.set(Retained::as_ptr(&new) as usize);
     }
 
-    /// Drops the layer's drawables: its size and its device go (see `lose_surface`).
+    /// Drops the layer's drawables, which wgpu-hal's Metal `Surface::unconfigure` leaves: its size and its device go.
     fn clear_layer(&self) {
         if let Ok(layer) = self.card.borrow().layer().downcast::<CAMetalLayer>() {
             layer.setDrawableSize(CGSize::new(0.0, 0.0));
