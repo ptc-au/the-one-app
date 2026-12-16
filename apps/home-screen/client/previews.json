@@ -4919,6 +4919,42 @@
       }
     }
   },
+  "Get the App on an Android phone, from Google Play": {
+    "like": "Get the App on an Android phone",
+    "answers": {
+      "software-update_installers": {
+        "name": "PTC",
+        "installers": [
+          {
+            "platform": "mac",
+            "name": "PTC.dmg",
+            "build": "0.26.0",
+            "size": 96000000
+          },
+          {
+            "platform": "windows",
+            "name": "PTC Setup.exe",
+            "build": "0.26.0",
+            "size": 96000000
+          },
+          {
+            "platform": "linux",
+            "name": "PTC.sh",
+            "build": "0.26.0",
+            "size": 96000000
+          },
+          {
+            "platform": "android",
+            "name": "PTC.apk",
+            "build": "0.26.0",
+            "size": 96000000
+          }
+        ],
+        "testflight": "https://testflight.apple.com/join/Xk3mP9qR",
+        "google_play": "https://play.google.com/store/apps/details?id=au.ptcau.app"
+      }
+    }
+  },
   "Set Up Your Passkey, why not Google": {
     "like": "Vault, set up",
     "taps": [

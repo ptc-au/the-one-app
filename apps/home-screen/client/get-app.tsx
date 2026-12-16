@@ -3,7 +3,7 @@
 // under it) and the person's phone, where Show Code makes a QR code that signs the phone's browser in as them
 // (`sign-in_phone_code`) and opens the download page there, one use, two minutes, and a fresh one when it ends. Once the phone has scanned it, its card says
 // so, with Not You? Sign It Out, which signs out only that phone's browser. On a phone, the same step is its own download
-// (TestFlight or the APK) and where to open the computer's.
+// (TestFlight, Google Play or the APK) and where to open the computer's.
 // Continue in the Browser goes on, which is the step's only way past it.
 import { createMemo, createProjection, For, Show } from "solid-js"
 import { Button, client, component, defineVars, Icon, Image, Loading, open, Pressable, safeArea, ScrollView, styles, Text, tokens, type Element, View } from "ui"
@@ -58,11 +58,11 @@ const look = styles({
 })
 
 /** What `software-update_installers` says: the network's installers, each by its system, and its TestFlight link. */
-type Listed = { installers: { platform: string; name: string }[]; testflight: string | null; failed?: boolean }
+type Listed = { installers: { platform: string; name: string }[]; testflight: string | null; google_play?: string | null; failed?: boolean }
 
 /** What this step offers, from Software Update, or that it can't be asked, so the step isn't in their way. */
 export const offered = createProjection(() =>
-  json<Listed>("software-update_installers").catch((): Listed => ({ installers: [], testflight: null, failed: true })),
+  json<Listed>("software-update_installers").catch((): Listed => ({ installers: [], testflight: null, google_play: null, failed: true })),
 )
 
 /** The computers there are an installer for, and what each is called; a browser's own system is its first. */
@@ -164,11 +164,13 @@ export function GetApp(props: { width: number; height: number; onContinue: () =>
     </Card>
   )
 
-  // This phone's own: the iPhone's TestFlight, or the APK.
+  // This phone's own: the iPhone's TestFlight, Google Play where the network is listed there, or the APK.
   const ThisPhone = () => {
     const ios = () => system() === "ios" || system() === "ipados"
     const apple = () => (system() === "ipados" ? "iPad" : "iPhone")
-    const get = () => (ios() ? (offered.testflight ?? OPEN_TESTFLIGHT) : link("android"))
+    const play = () => (ios() ? null : offered.google_play)
+    const get = () => (ios() ? (offered.testflight ?? OPEN_TESTFLIGHT) : (play() ?? link("android")))
+    const apk = () => (play() ? link("android") : null)
     return (
       <Card title={ios() ? `This ${apple()}` : "This Android phone"}>
         <Show when={get()} fallback={<Text style={look.small}>Isn't offered here yet.</Text>}>
@@ -176,9 +178,16 @@ export function GetApp(props: { width: number; height: number; onContinue: () =>
             <>
               <Button shape="capsule" onPress={() => open(to())}>
                 <Icon name="download-simple" along />
-                {ios() ? `Get it on ${apple()}` : "Get it on Android"}
+                {ios() ? `Get it on ${apple()}` : play() ? "Get it on Google Play" : "Get it on Android"}
               </Button>
-              <Text style={look.small}>{ios() ? "Through Apple's TestFlight." : "Open the file once it downloads."}</Text>
+              <Text style={look.small}>{ios() ? "Through Apple's TestFlight." : play() ? "From the Play Store." : "Open the file once it downloads."}</Text>
+              <Show when={apk()}>
+                {(file) => (
+                  <Pressable role="link" onPress={() => open(file())} style={look.other}>
+                    <Text style={look.otherText}>Or download the APK</Text>
+                  </Pressable>
+                )}
+              </Show>
             </>
           )}
         </Show>
