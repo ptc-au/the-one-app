@@ -65,7 +65,7 @@ data() { jq -r --arg attribute "$1" '.[] | "<data android:\($attribute)=\"\(.)\"
   echo '</activity></application></manifest>'
 } >"$overlay/AndroidManifest.xml"
 
-(cd "$gradle" && ./gradlew bundleUniversalRelease -PabiList=arm64-v8a -ParchList=arm64 -PtargetList=aarch64 \
+(cd "$gradle" && ./gradlew bundleUniversalRelease -Pminify -PabiList=arm64-v8a -ParchList=arm64 -PtargetList=aarch64 \
   -PapplicationId="$id" -PnetworkOverlay="$overlay")
 mkdir -p "$(dirname "$out")"
 cp "$gradle/app/build/outputs/bundle/universalRelease/app-universal-release.aab" "$out"

@@ -41,11 +41,13 @@ android {
                 jniLibs.keepDebugSymbols.add("*/x86_64/*.so")
             }
         }
-        // A release build's code and resources are left as they're written, unshrunk: each network's APK is made from it
-        // with apktool (`tooling/android-apk`), which can't build again resources R8 shrank (attributes it took out
-        // that styles still name), and its Rust finds its Kotlin classes by their names through JNI.
+        // The code is shrunk and obfuscated only in the Play bundle (`-Pminify`, `tooling/android-bundle`). Each network's
+        // APK is made from the plain release with apktool (`tooling/android-apk`), which can't build again resources R8
+        // shrank (attributes it took out that styles still name). Rust finds the app's classes by their names through
+        // JNI, so `proguard-rules.pro` keeps them.
         getByName("release") {
-            isMinifyEnabled = false
+            isMinifyEnabled = providers.gradleProperty("minify").isPresent
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
     compileOptions {
