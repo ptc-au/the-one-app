@@ -2,8 +2,8 @@
 // signed in to the network, and each of its installers, at `/download/<its name>`. Someone who isn't signed in is sent
 // to sign in first, and back to the page after. The page offers what the app's `installers` says, which a server
 // of the network answers as whoever opened it: the network's installers, with the one for the computer or phone it's
-// opened on first, as other apps' download pages have it, and an iPhone's TestFlight. Whatever has no app gets the web
-// app. An installer is read from the bucket by the link the app's `installer` gives for it.
+// opened on first, as other apps' download pages have it, an iPhone's TestFlight and an Android phone's Google Play.
+// Whatever has no app gets the web app. An installer is read from the bucket by the link the app's `installer` gives for it.
 import { env } from "cloudflare:workers";
 import Bowser from "bowser";
 import { renderSVG } from "uqr";
@@ -24,7 +24,7 @@ declare global {
 type Signed = { device: string; who: string; cookies?: string[] };
 
 /** What the page offers, as the app's `installers` says it (`server/software_update.ex`). */
-type Listed = { installers: { platform: string; name: string }[]; testflight: string | null };
+type Listed = { installers: { platform: string; name: string }[]; testflight: string | null; google_play?: string | null };
 
 /** the One App's name, where the network has none of its own. */
 const ONE_APP = "the One App";
@@ -50,7 +50,7 @@ const FILES: Record<Device, [string, string][]> = {
   windows: [["windows", "Download"]],
   linux: [["linux", "x86-64"]],
   iphone: [["iphone", "TestFlight"]],
-  android: [["android", "APK"]],
+  android: [["google-play", "Google Play"], ["android", "APK"]],
 };
 
 /** Apple's TestFlight, which an iPhone gets a network's app from before it's on the App Store. */
@@ -162,6 +162,9 @@ async function page(request: Request, url: URL, signed: Signed) {
   // An iPhone's is TestFlight's: the network's public link, or TestFlight itself, where it's listed for whoever the
   // network has invited.
   downloads.iphone = listed.testflight ?? OPEN_TESTFLIGHT;
+  // An Android phone's is Google Play's where the network is listed there, and the APK otherwise. A server of an older
+  // build doesn't say.
+  if (listed.google_play) downloads["google-play"] = listed.google_play;
   const name = text(network.name ?? ONE_APP);
   const here = device(request, url);
   const offered = (device: Device) => FILES[device].filter(([platform]) => downloads[platform]).map(([platform, label]) => ({ link: downloads[platform]!, label }));
@@ -202,8 +205,13 @@ function hero(device: Device | null, name: string, files: { link: string; label:
             : `<li><img class="step-icon" src="/apple-touch-icon.png" alt=""><span class="words"><b>2. Install ${name}</b><small>It opens in TestFlight. Tap Install.</small></span><a class="button" href="${text(main.link)}">Install</a></li>`
         }
       </ol>${web}`;
-  const button = `<a class="button large" href="${text(main.link)}">${logo(device)}Download for ${DEVICES[device].name}</a>`;
+  const play = device === "android" && main.label === "Google Play";
+  const button = play
+    ? `<a class="badge" href="${text(main.link)}"><img src="./google-play.png" alt="Get it on Google Play"></a>`
+    : `<a class="button large" href="${text(main.link)}">${logo(device)}Download for ${DEVICES[device].name}</a>`;
   const saved = text(file(main.link));
+  if (play)
+    return `${icon}<h1>Download ${name}</h1><p class="lede">Get it on your Android phone.</p>${button}${other ? `<p class="note">Or <a href="${text(other.link)}">download the APK</a></p>` : ""}${web}`;
   if (device === "android")
     return `${icon}<h1>Download ${name}</h1><p class="lede">Get it on your Android phone.</p>${button}
       <ol class="steps">

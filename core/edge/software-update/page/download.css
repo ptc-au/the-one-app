@@ -160,6 +160,14 @@ main {
 .hero .button.large {
   margin: var(--grid-8) 0 var(--grid-2);
 }
+/* Google's badge, as its brand guidelines have it: its own artwork, unchanged. */
+.hero .badge {
+  margin: var(--grid-8) 0 var(--grid-2);
+}
+.hero .badge img {
+  display: block;
+  height: 4.5rem;
+}
 .hero .note {
   max-width: 30rem;
   margin-top: var(--grid-2);

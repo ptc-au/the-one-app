@@ -1,6 +1,6 @@
 ---
 name: software-update
-description: Read when the network's edge is behind its servers' build, when Software Update says the edge went back, before setting up a network's edge to update itself, to publish the network's installers, when someone wants the network's app on a computer or phone, asks where to download it, or to set the network's public TestFlight link.
+description: Read when the network's edge is behind its servers' build, when Software Update says the edge went back, before setting up a network's edge to update itself, to publish the network's installers, when someone wants the network's app on a computer or phone, asks where to download it, or to set the network's public TestFlight or Google Play link.
 metadata:
   title: "Software Update"
   subtitle: "Keeps your network's edge current"
@@ -55,3 +55,7 @@ iPhone through TestFlight. It offers what `installers` says, and serves each at 
 An iPhone gets the app from TestFlight. With a public TestFlight link (`set_testflight_link`, as App Store Connect
 gives it for an external group), the page offers that; without one, it opens TestFlight, where the app is listed for
 whoever the network has invited as a tester.
+
+An Android phone gets the app from Google Play. With the network's Google Play link (`set_google_play_link`, as Google
+Play Console gives it, https://play.google.com/store/apps/details?id=...), the page's main button is Google's "Get it
+on Google Play" badge, with the APK as a small link under it; without one, the main button is the APK.

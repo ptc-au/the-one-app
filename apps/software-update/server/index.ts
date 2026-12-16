@@ -1,5 +1,5 @@
 // Software Update: the network's installers (metadata in `env.DB`, files in `env.BLOBS`), its update feed, its public
-// TestFlight link and its oldest build.
+// TestFlight and Google Play links and its oldest build.
 import { defineApp, mutation, query, RefusedError, type Env } from "one";
 
 const UPDATE_TARGETS = ["darwin-aarch64", "darwin-aarch64-program", "windows-x86_64", "windows-x86_64-program", "linux-x86_64", "linux-x86_64-program"] as const;
@@ -20,6 +20,11 @@ const testflightSchema = {
   description: "The network's public TestFlight link, or null where its app is for its internal testers only",
 } as const;
 
+const googlePlaySchema = {
+  type: ["string", "null"],
+  description: "The network's Google Play link, or null where its app isn't on Google Play",
+} as const;
+
 type InstallerRow = { readonly platform: string; readonly name: string; readonly build: string; readonly file: string; readonly size: number; readonly sha256: string | null };
 
 const showInstaller = (r: InstallerRow) => ({ platform: r.platform, name: r.name, build: r.build, size: r.size, ...(r.sha256 ? { sha256: r.sha256 } : {}) });
@@ -28,13 +33,16 @@ const readInstallers = (env: Env<"DB">) =>
 const readTestflight = (env: Env<"DB">) =>
   env.DB.sql.exec<{ value: string }>("select value from kv where key = 'testflight'").toArray()[0]?.value ?? null;
 
+const readGooglePlay = (env: Env<"DB">) =>
+  env.DB.sql.exec<{ value: string }>("select value from kv where key = 'google_play'").toArray()[0]?.value ?? null;
+
 export const installers = query({
   background: true,
   description:
-    "Lists the network's own installers, each the network's app for a kind of computer or phone as a person installs it the first time, and its public TestFlight link, an iPhone's: what its download page, <address>/download, offers, each installer at <address>/download/<its name>",
+    "Lists the network's own installers, each the network's app for a kind of computer or phone as a person installs it the first time, its public TestFlight link, an iPhone's, and its Google Play link, an Android phone's: what its download page, <address>/download, offers, each installer at <address>/download/<its name>",
   args: { type: "object" },
-  returns: { type: "object", required: ["installers", "testflight"], properties: { installers: { type: "array", items: installerSchema }, testflight: testflightSchema } },
-  handler: (_args, env: Env<"DB">) => ({ installers: readInstallers(env), testflight: readTestflight(env) }),
+  returns: { type: "object", required: ["installers", "testflight", "google_play"], properties: { installers: { type: "array", items: installerSchema }, testflight: testflightSchema, google_play: googlePlaySchema } },
+  handler: (_args, env: Env<"DB">) => ({ installers: readInstallers(env), testflight: readTestflight(env), google_play: readGooglePlay(env) }),
 });
 
 export const set_testflight_link = mutation({
@@ -50,6 +58,22 @@ export const set_testflight_link = mutation({
     if (args.link) env.DB.sql.exec("insert into kv (key, value) values ('testflight', ?) on conflict(key) do update set value = excluded.value", args.link);
     else env.DB.sql.exec("delete from kv where key = 'testflight'");
     return { testflight: args.link };
+  },
+});
+
+export const set_google_play_link = mutation({
+  description:
+    "Sets the network's Google Play link (https://play.google.com/store/apps/details?id=...), which its download page offers an Android phone before the APK, or null for none: then it offers the APK",
+  args: { type: "object", required: ["link"], properties: { link: googlePlaySchema } },
+  returns: { type: "object", required: ["google_play"], properties: { google_play: googlePlaySchema } },
+  changes: ["installers"],
+  handler(args, env: Env<"DB">) {
+    if (args.link !== null && !args.link.startsWith("https://play.google.com/store/apps/details?id=")) {
+      throw new RefusedError("A Google Play link is https://play.google.com/store/apps/details?id=<package>, as Google Play Console gives it.");
+    }
+    if (args.link) env.DB.sql.exec("insert into kv (key, value) values ('google_play', ?) on conflict(key) do update set value = excluded.value", args.link);
+    else env.DB.sql.exec("delete from kv where key = 'google_play'");
+    return { google_play: args.link };
   },
 });
 
