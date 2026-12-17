@@ -188,6 +188,8 @@ export type Moved =
 export interface Commands {
   /** Where the device is with its network as the window opens, whether its network answers, whether a phone hears taps on notifications, and the Colour Mode chosen on the device, if one has been. */
   start(): { state: State; taps?: boolean; testflight?: boolean; runtimeVersion?: number; open?: string | null; theme?: "light" | "dark" | null }
+  /** The link to the place an address of this network is at, by the tools it lists (path.js's `linkOf`). */
+  linked(args: { pathname: string; search: string }): string | undefined
   /** A page's call: its microphone, connection and sound, made here where the browser lets this page take a microphone, not in the page's frame, which has no origin to ask from (`clients/web/voice.js`). */
   voice(op: string, key: string, params: Record<string, unknown>, tell: (event: Record<string, unknown>) => void): void
   /** A page's code scanner: the camera, shown over the window until it reads a QR code. → its text, none where it was cancelled; it throws an error whose `data` is a status with the reason `CAMERA_REFUSED` where the camera is refused and `NO_CAMERA` where there is none. A browser has it (`clients/web/scan-code.js`). */

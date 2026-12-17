@@ -49,35 +49,67 @@ let key
 /// the tools (`tools`, by subject, `""` its user's), and what each app was answered that only reads (`reads`, by app and by what it asked). A
 /// browser that's no longer signed in, or signed in as someone else, keeps none of it. It's a cache: what a build that
 /// kept it otherwise left (tools as one list, or none) is started again, as what isn't there.
-const KEPT = "kept"
-/** @type {{ apps?: string, device?: string, key?: string, secret?: string, lists: Record<string, any>, tools: Record<string, any[]>, reads: Record<string, Record<string, unknown>> }} */
-const kept = (() => {
-  const shaped = (/** @type {unknown} */ part) => typeof part === "object" && part !== null && !Array.isArray(part)
-  try {
-    const stored = JSON.parse(localStorage.getItem(KEPT) ?? "null")
-    if (shaped(stored) && shaped(stored.lists) && shaped(stored.tools) && shaped(stored.reads)) {
-      return stored
-    }
-  } catch {
-    // A browser may refuse its storage, or hold what isn't JSON: nothing was kept.
+///
+/// Each part is a localStorage item of its own (`kept:lists:<subject>`, `kept:tools:<subject>`, `kept:reads:<view>`, and
+/// `kept:session` for the rest), so a change writes only the part it changed, and one that left it as it was writes nothing.
+const KEPT = "kept:"
+/** @typedef {{ apps?: string, device?: string, key?: string, secret?: string, lists: Record<string, any>, tools: Record<string, ListedTool[]>, reads: Record<string, Record<string, unknown>> }} Kept */
+/// The parts changed since they were written, as the names they're kept by, and what each was written as.
+/** @type {Set<string>} */
+const changed = new Set()
+/** @type {Map<string, string>} */
+const written = new Map()
+/** @type {Kept} */
+const kept = { lists: {}, tools: {}, reads: {} }
+try {
+  // The copy a build before this one kept as a single item, which could be a megabyte.
+  localStorage.removeItem("kept")
+  for (let at = 0; at < localStorage.length; at++) {
+    const name = localStorage.key(at)
+    if (!name?.startsWith(KEPT)) continue
+    const [, part, ...rest] = name.split(":")
+    const text = localStorage.getItem(name) ?? "null"
+    written.set(name, text)
+    const stored = JSON.parse(text)
+    if (part === "session") Object.assign(kept, stored)
+    else if (part === "lists" || part === "tools" || part === "reads") /** @type {Record<string, any>} */ (kept[part])[rest.join(":")] = stored
   }
-  return { lists: {}, tools: {}, reads: {} }
-})()
-/// It's written a moment after it changes, once for each run of changes; a browser out of room keeps what it had.
+} catch {
+  // A browser may refuse its storage, or hold what isn't JSON: what it kept is asked for again.
+}
+/** @param {string} name @returns {unknown} */
+function partOf(name) {
+  const [, part, ...rest] = name.split(":")
+  if (part === "session") return { apps: kept.apps, device: kept.device, key: kept.key, secret: kept.secret }
+  return /** @type {Record<string, any>} */ (kept)[/** @type {string} */ (part)]?.[rest.join(":")]
+}
+/// A part is written a moment after it changes, once for each run of changes; a browser out of room keeps what it had.
 /** @type {ReturnType<typeof setTimeout> | undefined} */
 let keeping
-const keep = () =>
-  void (keeping ??= setTimeout(() => {
+/** @param {"session" | "lists" | "tools" | "reads"} part @param {string} [subject] */
+const keep = (part, subject) => {
+  changed.add(subject === undefined ? `${KEPT}${part}` : `${KEPT}${part}:${subject}`)
+  keeping ??= setTimeout(() => {
     keeping = undefined
-    try {
-      localStorage.setItem(KEPT, JSON.stringify(kept))
-    } catch {
-      // A browser may refuse its storage (a private window, a full disk): what's kept here is asked for again.
+    for (const name of changed) {
+      const text = JSON.stringify(partOf(name))
+      if (text === written.get(name)) continue
+      try {
+        localStorage.setItem(name, text)
+        written.set(name, text)
+      } catch {
+        // A browser may refuse its storage (a private window, a full disk): what's kept here is asked for again.
+      }
     }
-  }, 500))
+    changed.clear()
+  }, 500)
+}
 const forget = () => {
   clearTimeout(keeping)
-  localStorage.removeItem(KEPT)
+  keeping = undefined
+  changed.clear()
+  written.clear()
+  for (const name of Object.keys(localStorage)) if (name.startsWith(KEPT)) localStorage.removeItem(name)
   void caches.delete(FILES)
 }
 
@@ -95,7 +127,7 @@ async function keepFiles(result) {
   const parts = Array.isArray(result?.content) ? result.content.filter((/** @type {any} */ part) => part?.type === "resource_link") : []
   if (!parts.length) return
   const files = await caches.open(FILES)
-  if (!kept.secret) (kept.secret = hex(32), keep())
+  if (!kept.secret) (kept.secret = hex(32), keep("session"))
   await Promise.all(
     parts.map(async (/** @type {{ uri: string, name: string, mimeType?: string }} */ part) => {
       const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(kept.secret + part.name))
@@ -402,16 +434,17 @@ function fetchEntry(view, entry, generation) {
       if (unkept(fresh)) {
         responses(view).delete(JSON.stringify([entry.method, entry.params]))
         delete kept.reads[view]?.[JSON.stringify([entry.method, entry.params])]
-        keep()
+        keep("reads", view)
         tell(view)
         return true
       }
       if (generation < entry.invalidated || generation < entry.fetched) return true
       entry.fetched = generation
       entry.answered = asked
-      ;(kept.reads[view] ??= {})[JSON.stringify([entry.method, entry.params])] = fresh
-      keep()
+      // Asked again and answered the same, it's kept as it is.
       if (JSON.stringify(fresh) !== JSON.stringify(entry.response)) {
+        ;(kept.reads[view] ??= {})[JSON.stringify([entry.method, entry.params])] = fresh
+        keep("reads", view)
         entry.response = fresh
         tell(view)
       }
@@ -462,25 +495,33 @@ async function read(view, method, params) {
   if (unkept(response)) return response
   if (!responses(view).has(request)) responses(view).set(request, { method, params, response, invalidated: 0, fetched: 0, read: toldViews.get(view) ?? 0, answered: asked })
   ;(kept.reads[view] ??= {})[request] = response
-  keep()
+  keep("reads", view)
   return /** @type {CachedQuery} */ (responses(view).get(request)).response
 }
 
 /// The tools a server lists for each subject (`""` its user's), by which a call is known to only read: asked for as
 /// soon as this browser is signed in, as nearly every app's first call waits on it, and for any other subject on its
 /// first call. Those kept from before say it meanwhile, refreshed once in the background, as which tools only read
-/// hardly changes.
+/// hardly changes. Of each, only what this client reads is kept: a megabyte of schemas and descriptions it never reads
+/// would be stored and parsed on every open.
 /** @typedef {{ name: string, annotations?: { readOnlyHint?: boolean }, inputSchema?: { properties?: Record<string, { format?: string }> }, _meta?: { app?: string, path?: string, changes?: string[] } }} ListedTool */
 /** @type {Map<string, Promise<ListedTool[]>>} */
 const tools = new Map()
+/** @param {ListedTool} tool @returns {ListedTool} */
+const slim = ({ name, annotations, inputSchema, _meta }) => ({
+  name,
+  ...(annotations?.readOnlyHint && { annotations: { readOnlyHint: true } }),
+  ...(inputSchema?.properties && { inputSchema: { properties: Object.fromEntries(Object.entries(inputSchema.properties).flatMap(([input, { format }]) => (format ? [[input, { format }]] : []))) } }),
+  ...(_meta && { _meta: { app: _meta.app, path: _meta.path, changes: _meta.changes } }),
+})
 /** @param {string} [subject] */
 function listTools(subject) {
   const at = subject ?? ""
   const listing = mcp("tools/list", subject ? { _meta: { subject } } : {}).then(
     (listed) => {
-      kept.tools[at] = listed.tools
-      keep()
-      return listed.tools
+      kept.tools[at] = listed.tools.map(slim)
+      keep("tools", at)
+      return kept.tools[at]
     },
     (error) => {
       tools.delete(at)
@@ -717,7 +758,7 @@ async function opened() {
   }
   ;({ apps, device, key } = now)
   Object.assign(kept, now)
-  keep()
+  keep("session")
   if (session.session.state !== "signedIn") moved({ session: { state: "signedIn" } })
   answered(true)
   // A listing that fails is the connection going out again (`answered`).
@@ -842,6 +883,10 @@ const commands = {
     const open = at ? path.linkOf(at.pathname, at.search, await known()) : opened
     return { state: state(), ...(open && { open }) }
   },
+  /// The link to the place an address of this network is at, by the tools it lists (`linkOf`).
+  async linked({ pathname, search }) {
+    return path.linkOf(pathname, search, await known())
+  },
   /// The files a server lists for `subject`, and the open apps that are out of date.
   /// Those kept from before are answered at once, and listed again: an open app whose app has a new version since is
   /// told it's stale, and the page lists them again where anything changed, as a server says it. What the page lists
@@ -853,7 +898,7 @@ const commands = {
     listings += 1
     const listing = mcp("resources/list", subject ? { _meta: { subject } } : {}).then((listed) => {
       kept.lists[at] = listed
-      keep()
+      keep("lists", at)
       return listed
     })
     listing.finally(() => (listings -= 1) || (appsChanged && ((appsChanged = false), relist()))).catch(() => {})

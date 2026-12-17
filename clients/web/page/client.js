@@ -11,7 +11,7 @@
 import { address, asksToReload, fileAt, invoke, listen, pathOf, sandbox } from "./host.js"
 import { bySubject, icons, launcher, list, listed, names, needs, settings } from "./apps.js"
 import { post } from "./bridge.js"
-import { linkOf, opens } from "./path.js"
+import { opens } from "./path.js"
 import { chosen, dress, heardTheme } from "./chrome.js"
 import { draw } from "./draw.js"
 import { gestures } from "./gestures.js"
@@ -382,8 +382,7 @@ export function go(link, subject, behind, from) {
   // part with no app of this person's).
   if (link.startsWith("/")) {
     const at = new URL(link, "https://address.invalid")
-    invoke("request", { view: "client", method: "tools/list", params: {} }).then((listed) => {
-      const to = linkOf(at.pathname, at.search, /** @type {{ tools: import("./path.js").Tool[] }} */ (listed).tools)
+    invoke("linked", { pathname: at.pathname, search: at.search }).then((to) => {
       if (to && bySubject.get("")?.first.has(to.split(/[#/]/, 1)[0])) go(to, subject, behind, from)
     })
     return true
