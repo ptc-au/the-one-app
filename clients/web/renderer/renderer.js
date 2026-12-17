@@ -11,6 +11,8 @@
 /** @type {Record<string, string>} */
 const UI_LIBRARY = {}
 const libraryFile = (/** @type {string} */ path) => UI_LIBRARY[path] ?? path
+/// The id of the frame's ask for the renderer's WebAssembly (`wasm` in `framedBy`), which the page's own asks never use.
+const WASM = "wasm"
 ;(async () => {
   const started = performance.now()
   // A page shown in a browser's tab by itself, as the sign-in and Vault pages are, names itself (`<meta name="page">`),
@@ -31,7 +33,8 @@ const libraryFile = (/** @type {string} */ path) => UI_LIBRARY[path] ?? path
   // smallest there is), before either is fetched, so the one that isn't used is never downloaded.
   const here = /** @type {HTMLScriptElement} */ (document.currentScript).src
   const javascript = await (async () => WebAssembly.compile(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])))().then(() => false, () => true)
-  const compiled = javascript ? undefined : WebAssembly.compileStreaming(fetch(new URL("web_renderer_bg.wasm", here)))
+  const wasm = new URL("web_renderer_bg.wasm", here)
+  const compiled = javascript ? undefined : (client.wasm?.(wasm.href) ?? Promise.reject()).then((bytes) => WebAssembly.compile(bytes), () => WebAssembly.compileStreaming(fetch(wasm)))
   const libraryTables = Promise.all(["/ui/client/tokens.json", "/ui/client/styles.json"].map(async (table) => (await got(new URL(libraryFile(table), page))).text()))
   /// Each step as it's done, by this frame's clock (milliseconds since the epoch), which its client says a page that
   /// doesn't draw waits on (`waitedOn` in clients/web/page/page-machine.js). The window may be too busy to hear a step
@@ -322,8 +325,9 @@ const libraryFile = (/** @type {string} */ path) => UI_LIBRARY[path] ?? path
 
 /**
  * Who a page is drawn for, as the renderer is told it: the page's address and the runtime version it needs, how it says
- * something to its client (`post`), and how it hears what its client says (`heard`).
- * @typedef {{ page: string, runtime?: number, post: (message: object) => void, heard: (take: (data: any) => void) => void }} Client
+ * something to its client (`post`), and how it hears what its client says (`heard`). A client that can fetch from the
+ * browser's cache where this frame can't hands over the renderer's WebAssembly (`wasm`).
+ * @typedef {{ page: string, runtime?: number, post: (message: object) => void, heard: (take: (data: any) => void) => void, wasm?: (url: string) => Promise<ArrayBuffer> }} Client
  */
 
 /**
@@ -334,12 +338,22 @@ const libraryFile = (/** @type {string} */ path) => UI_LIBRARY[path] ?? path
  * @param {Window} around @returns {Client}
  */
 function framedBy(around) {
+  /** @type {(data: any) => void} */
+  let gotWasm = () => {}
+  addEventListener("message", ({ source, data }) => source === around && data?.id === WASM && gotWasm(data))
   return {
     page: location.hash.slice(1),
     runtime: Number(new URLSearchParams(location.search).get("runtime")),
     post: (message) => around.postMessage(message, "*"),
+    // This frame's origin is opaque (it's sandboxed), and Chrome keeps nothing an opaque origin fetches, so it would
+    // download the renderer's 2 MB of WebAssembly every time an app opens. The window fetches it from its own cache.
+    wasm: (url) =>
+      new Promise((resolve, reject) => {
+        gotWasm = ({ result, error }) => (result?.wasm instanceof ArrayBuffer ? resolve(result.wasm) : reject(new Error(error?.message)))
+        around.postMessage({ jsonrpc: "2.0", id: WASM, method: "one/wasm", params: { url } }, "*")
+      }),
     heard: (take) => {
-      addEventListener("message", ({ source, data }) => source === around && take(data))
+      addEventListener("message", ({ source, data }) => source === around && data?.id !== WASM && take(data))
       addEventListener("hashchange", () => take({ jsonrpc: "2.0", method: "ui/notifications/host-context-changed", params: { link: new URL(location.hash.slice(1), location.href).hash.slice(1) } }))
     },
   }

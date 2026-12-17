@@ -113,6 +113,15 @@ async function respond(view, method, params) {
     }
   }
   if (method === "ping") return {}
+  // The renderer's WebAssembly, for a frame whose own fetch isn't cached (`framedBy` in clients/web/renderer/renderer.js):
+  // only that file, as this page's fetch carries its person's sign-in.
+  if (method === "one/wasm") {
+    const url = new URL(String(params.url), location.href)
+    if (url.origin !== location.origin || !/^\/renderer\/web_renderer_bg-[0-9a-f]+\.wasm$/.test(url.pathname)) throw new Error("That isn't the renderer's WebAssembly")
+    const response = await fetch(url)
+    if (!response.ok) throw new Error(`The renderer's WebAssembly answered ${response.status}`)
+    return { wasm: await response.arrayBuffer() }
+  }
   // Another app's page, in a frame of this one's, which this page answers as that app's (`framed`): only a trusted
   // app's page shows one, as it may do anything its person may.
   // A frame of its own that's gone: its page is forgotten.
