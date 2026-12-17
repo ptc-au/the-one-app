@@ -33,9 +33,10 @@ const libraryFile = (/** @type {string} */ path) => UI_LIBRARY[path] ?? path
   const javascript = await (async () => WebAssembly.compile(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])))().then(() => false, () => true)
   const compiled = javascript ? undefined : WebAssembly.compileStreaming(fetch(new URL("web_renderer_bg.wasm", here)))
   const libraryTables = Promise.all(["/ui/client/tokens.json", "/ui/client/styles.json"].map(async (table) => (await got(new URL(libraryFile(table), page))).text()))
-  /// Each step as it's done, which its client says a page that doesn't draw waits on (`waitedOn` in
-  /// clients/app/page/page-machine.js).
-  const step = (/** @type {string} */ name) => seen(name, Math.round(performance.now() - started))
+  /// Each step as it's done, by this frame's clock (milliseconds since the epoch), which its client says a page that
+  /// doesn't draw waits on (`waitedOn` in clients/web/page/page-machine.js). The window may be too busy to hear a step
+  /// when it happens, so the time is sent along.
+  const step = (/** @type {string} */ name, at = performance.now()) => seen(name, Math.round(performance.timeOrigin + at))
   /// What happened, said once of each kind to the frame's client.
   /** @type {Set<string>} */
   const said = new Set()
@@ -49,6 +50,11 @@ const libraryFile = (/** @type {string} */ path) => UI_LIBRARY[path] ?? path
     console.warn("the renderer didn't open this page:", why)
     seen("unopened", why instanceof Error ? why.message : String(why))
   }
+  // When this frame started loading and when its HTML arrived, so a slow open says whether the time went before or
+  // after the browser had the frame's document.
+  step("started", 0)
+  const navigation = /** @type {PerformanceNavigationTiming | undefined} */ (performance.getEntriesByType("navigation")[0])
+  if (navigation) step("html", navigation.responseEnd)
   step("script")
   try {
     if (!navigator.gpu && !document.createElement("canvas").getContext("webgl2")) throw new Error("this browser has neither WebGPU nor WebGL2")

@@ -286,8 +286,13 @@ addEventListener("message", async ({ source, data }) => {
       gestures()
     }
     if (errored) page(view, { type: "errored" })
-    // The renderer's frame says each step of loading its page (clients/web/renderer), or that it couldn't open it, and why.
-    if (method === "notifications/one/seen") for (const step of Object.keys(params)) (view.loaded ??= new Map()).set(step, performance.now())
+    // The renderer's frame says each step of loading its page (clients/web/renderer), with when it took it by its own
+    // clock, or that it couldn't open it, and why. Both clocks count from the epoch (`timeOrigin`), and a step is never
+    // later than when it's heard.
+    if (method === "notifications/one/seen") {
+      const heard = performance.now()
+      for (const [step, at] of Object.entries(params)) (view.loaded ??= new Map()).set(step, typeof at === "number" ? Math.min(at - performance.timeOrigin, heard) : heard)
+    }
     if (method === "notifications/one/seen" && params.drawn) view.frame.style.removeProperty("--splash")
     if (method === "notifications/one/seen" && typeof params.unopened === "string") page(view, { type: "unopened", why: params.unopened })
     // Its GPU's device was lost, or the renderer panicked, as a native window tells Telemetry (`Event::Lost`, a panic).

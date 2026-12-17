@@ -56,7 +56,7 @@ export interface View {
   asked?: number
   /** When it last started loading (`performance.now()`). */
   loading?: number
-  /** How far its renderer's frame got loading it, each step as the frame said it (`clients/web/renderer`) and when this page heard it. */
+  /** How far its renderer's frame got loading it, each step as the frame said it (`clients/web/renderer`) and when the frame took it. */
   loaded?: Map<string, number>
   /** Where its page says it is in itself (`notifications/one/place`). */
   place?: string

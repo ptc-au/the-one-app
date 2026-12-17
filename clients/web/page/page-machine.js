@@ -45,21 +45,32 @@ const waiting = {
 /// The steps of a browser's renderer frame loading a page (`step` in clients/web/renderer/renderer.js), each as what
 /// it waits on until it's done, in the order it takes them: each but the last two waits on the one before.
 const STEPS = [
+  ["script", "the renderer's script"],
   ["page", "its page's HTML"],
   ["tables", "its styles"],
   ["renderer", "the renderer"],
   ["module", "its page's script"],
   ["drawn", "the renderer's first frame"],
 ]
+/// This window's long tasks (Chrome reports them), as [start, end]: a frame's steps and asks reach the window only
+/// once it's free, so a report says how long the window itself was busy.
+/** @type {[number, number][]} */
+const busy = []
+new PerformanceObserver((list) => {
+  for (const { startTime, duration } of list.getEntries()) busy.push([startTime, startTime + duration])
+  busy.splice(0, busy.length - 500)
+}).observe({ type: "longtask", buffered: true })
 /// What a page that hasn't drawn waits on, as far as the window knows: what it asked that's unanswered, how far its
 /// frame got loading it, or that it was answered all it asked and never said it had drawn. Then when each step of its
-/// frame and each unanswered ask came, in seconds since it started loading, so a slow open says where its time went.
+/// frame and each unanswered ask came, in seconds since it started loading, and how long the window was busy since,
+/// so a slow open says where its time went.
 /** @param {View} view */
 function waitedOn(view) {
-  const since = (/** @type {number} */ at) => `${((at - (view.loading ?? 0)) / 1000).toFixed(1)} s`
+  const loading = view.loading ?? 0
+  const since = (/** @type {number} */ at) => `${(Math.max(0, at - loading) / 1000).toFixed(1)} s`
   // Each tool once, at its oldest unanswered ask.
   const asking = [...new Map([...(view.asking?.values() ?? [])].reverse().map(({ name, since }) => [name, since]))].toSorted(([, a], [, b]) => a - b)
-  const step = view.loaded && STEPS.find(([step]) => !view.loaded?.has(step))
+  const step = STEPS.find(([step]) => !view.loaded?.has(step))
   const what = asking.length
     ? `no answer yet to ${asking.map(([name]) => name).join(", ")}`
     : step
@@ -67,8 +78,10 @@ function waitedOn(view) {
       : view.asked
         ? `it was answered all ${view.asked} things it asked, and didn't say it had drawn`
         : "it asked nothing, and didn't say it had drawn"
-  const when = [...(view.loaded ?? [])].map(([step, at]) => `${step} ${since(at)}`).concat(asking.map(([name, at]) => `asked ${name} ${since(at)}`))
-  return when.length ? `${what} (${when.join(", ")})` : what
+  const when = [...(view.loaded ?? [])].concat(asking.map(([name, at]) => [`asked ${name}`, at])).toSorted(([, a], [, b]) => a - b)
+  const blocked = busy.reduce((sum, [start, end]) => sum + Math.max(0, end - Math.max(start, loading)), 0)
+  const said = when.map(([what, at]) => `${what} ${since(at)}`).concat(blocked ? [`window busy ${(blocked / 1000).toFixed(1)} s`] : [])
+  return said.length ? `${what} (${said.join(", ")})` : what
 }
 export const pageMachine = setup({
   types: /** @type {{ context: { view: View, why?: string, errored?: boolean, waited: number, since: number }, input: View, events: Paged }} */ ({}),
