@@ -5,7 +5,8 @@ import { report } from "./util.js"
 /** @import { Paged, View } from "./host.js" */
 const { assign, sendParent, setup } = XState
 
-/// How long an app may take from its tap to drawing before it's reported as never having opened.
+/// How long a loading page may go on screen with nothing happening in it (no step of its frame, nothing asked or
+/// answered) before it's reported as never having opened. A page that keeps moving on a busy machine isn't stuck.
 const NEVER = 15000
 /// Each open app's page, one state at a time, as its person's owner signed it off, a child of the window's
 /// (`machine`), which starts it as the app opens and tells it whether it's in front of its person: loading, then
@@ -17,7 +18,7 @@ const NEVER = 15000
 /// another has the keyboard (`unused`), and in a browser it says so quietly, "Updated · Reload", and loads again once
 /// its person presses Reload (`asksToReload`). One that's showing an
 /// error loads again at once, as its old version meeting what's new is likely why, and there's nothing of theirs under
-/// it. A page that doesn't draw in 15 s on screen has failed, saying what it waited on (`waitedOn`), with Try Again, until it draws after all, as a page
+/// it. A page that goes 15 s on screen without drawing or anything happening in it has failed, saying what it waited on (`waitedOn`), with Try Again, until it draws after all, as a page
 /// loaded again behind another app may only once it's shown, when it's current. A page has drawn as a browser's Largest
 /// Contentful Paint says a page is shown: once it has rendered and what it first asked for is answered (`render` in the
 /// UI library tells, `notifications/one/drawn`), not at its first answered request, so a page that stays blank or on its
@@ -37,7 +38,13 @@ const waiting = {
       entry: "counts",
       exit: "stops",
       on: { away: "away" },
-      after: { never: { target: "#page.failed", actions: assign({ why: ({ context }) => `${context.view.entrypoint} didn't draw in ${NEVER / 1000} s: ${waitedOn(context.view)}.` }) } },
+      // Something happened in it since: the wait starts again from then.
+      after: {
+        never: [
+          { guard: "moved", target: "seen", reenter: true },
+          { target: "#page.failed", actions: assign({ why: ({ context }) => `${context.view.entrypoint} didn't draw, and nothing happened in it for ${NEVER / 1000} s: ${waitedOn(context.view)}.` }) },
+        ],
+      },
     },
     away: { on: { seen: { guard: "front", target: "seen" }, opened: "seen" } },
   },
@@ -92,6 +99,7 @@ export const pageMachine = setup({
     front: ({ context }) => onScreen(context.view),
     unused: () => !asksToReload && !document.hasFocus(),
     errored: ({ context }) => context.errored === true,
+    moved: ({ context }) => (context.view.moved ?? 0) > context.since,
   },
   actions: {
     load: ({ context }) => reloadPage(context.view),
@@ -112,8 +120,14 @@ export const pageMachine = setup({
     unwaited: assign({ waited: 0 }),
     // What it asked and how far it got are its load's own.
     forgets: ({ context }) => Object.assign(context.view, { asking: new Map(), asked: 0, loaded: undefined, loading: performance.now() }),
-    counts: assign({ since: () => performance.now() }),
-    stops: assign({ waited: ({ context }) => context.waited + performance.now() - context.since }),
+    // Back on screen: if something happened while it was away, the wait starts again.
+    counts: assign(({ context }) => ({ waited: (context.view.moved ?? 0) > context.since ? 0 : context.waited, since: performance.now() })),
+    // Off screen (or the wait ran out): the on-screen time since the last thing that happened.
+    stops: assign(({ context }) => {
+      const now = performance.now()
+      const moved = context.view.moved ?? 0
+      return { waited: moved > context.since ? now - moved : context.waited + now - context.since, since: now }
+    }),
     busy: ({ context }) => context.view.frame.setAttribute("aria-busy", "true"),
     idle: ({ context }) => context.view.frame.removeAttribute("aria-busy"),
   },

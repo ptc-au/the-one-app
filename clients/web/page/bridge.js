@@ -290,8 +290,8 @@ addEventListener("message", async ({ source, data }) => {
     // clock, or that it couldn't open it, and why. Both clocks count from the epoch (`timeOrigin`), and a step is never
     // later than when it's heard.
     if (method === "notifications/one/seen") {
-      const heard = performance.now()
-      for (const [step, at] of Object.entries(params)) (view.loaded ??= new Map()).set(step, typeof at === "number" ? Math.min(at - performance.timeOrigin, heard) : heard)
+      view.moved = performance.now()
+      for (const [step, at] of Object.entries(params)) (view.loaded ??= new Map()).set(step, typeof at === "number" ? Math.min(at - performance.timeOrigin, view.moved) : view.moved)
     }
     if (method === "notifications/one/seen" && params.drawn) view.frame.style.removeProperty("--splash")
     if (method === "notifications/one/seen" && typeof params.unopened === "string") page(view, { type: "unopened", why: params.unopened })
@@ -301,7 +301,8 @@ addEventListener("message", async ({ source, data }) => {
   }
   // Kept as unanswered until it is, in the list its page had as it asked: loaded again, the page has one of its own.
   const asking = (view.asking ??= new Map())
-  asking.set(id, { name: method === "tools/call" && typeof params.name === "string" ? params.name : method, since: performance.now() })
+  view.moved = performance.now()
+  asking.set(id, { name: method === "tools/call" && typeof params.name === "string" ? params.name : method, since: view.moved })
   view.asked = (view.asked ?? 0) + 1
   try {
     post(view, { id, result: await respond(view, method, params) })
@@ -311,5 +312,6 @@ addEventListener("message", async ({ source, data }) => {
     post(view, { id, error: { code: code ?? -32000, message: message ?? String(error), ...(data === undefined ? {} : { data }) } })
   } finally {
     asking.delete(id)
+    view.moved = performance.now()
   }
 })

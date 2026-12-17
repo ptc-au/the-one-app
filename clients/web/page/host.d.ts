@@ -58,6 +58,9 @@ export interface View {
   loading?: number
   /** How far its renderer's frame got loading it, each step as the frame said it (`clients/web/renderer`) and when the frame took it. */
   loaded?: Map<string, number>
+  /** When its frame last said a step, asked something or was answered (`performance.now()`): a loading page that keeps
+   * doing so isn't stuck (`page-machine.js`). */
+  moved?: number
   /** Where its page says it is in itself (`notifications/one/place`). */
   place?: string
 }
