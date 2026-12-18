@@ -8,6 +8,7 @@
 //! `--sandbox` has the network's build sandbox do it instead, from the commit the repo's remote has, for a machine with no
 //! Bun.
 
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
@@ -265,11 +266,11 @@ pub async fn deploy_folder(client: &Client, args: &[String]) -> Result<ExitCode>
         send(client, &name, after("--new"), built).await?
     };
     if dirty && deployed == ExitCode::SUCCESS {
-        println!(
+        writeln!(io::stdout(), 
             "{} has changes not committed, so this build is marked dirty, from {}.dirty.",
             folder.display(),
             &commit[..12]
-        );
+        )?;
     }
     Ok(deployed)
 }

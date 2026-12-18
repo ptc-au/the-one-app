@@ -2,10 +2,11 @@
 //! device tools (`remote-shell`, `on-device`, `load`, `ai-usage`, `events`) and self-updates when newer builds ship.
 
 use super::*;
+use std::io::{self, Write};
 
 pub async fn run(client: Arc<Client>) -> Result<()> {
     if !cfg!(target_os = "linux") {
-        println!("The headless device daemon runs on Linux; on macOS and Windows the desktop app handles device tools.");
+        writeln!(io::stdout(), "The headless device daemon runs on Linux; on macOS and Windows the desktop app handles device tools.")?;
         return Ok(());
     }
     #[cfg(unix)]

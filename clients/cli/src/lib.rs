@@ -73,6 +73,11 @@ pub fn main() -> ExitCode {
         runtime.block_on(run(args))
     };
     result.unwrap_or_else(|error| {
+        // Whatever read its output stopped reading (`one builds | head`). Windows has no SIGPIPE, so the write fails
+        // with "The pipe is being closed" instead, and that ends it quietly too.
+        if error.chain().any(|cause| cause.downcast_ref::<io::Error>().is_some_and(|error| error.kind() == io::ErrorKind::BrokenPipe)) {
+            return ExitCode::SUCCESS;
+        }
         eprintln!("{error:#}");
         // Whatever stopped it, even before a client opened, is kept for Telemetry and told by the next that reaches a
         // server (`client::report_unopened`). A caller's mistake (bad command or input, or a request a server already
@@ -163,16 +168,16 @@ async fn run(args: Vec<String>) -> Result<ExitCode> {
     let parsed = parse(&args)?;
     match parsed {
         Parsed::Version => {
-            println!("{} {} {}", client::command(), client::build(), client::target());
+            writeln!(io::stdout(), "{} {} {}", client::command(), client::build(), client::target())?;
             return Ok(ExitCode::SUCCESS);
         }
         // A network is restored where there's none running.
         Parsed::Restore(restore_args) => {
-            return Ok(printed(backups_client::restore(&restore_args).await?));
+            return printed(backups_client::restore(&restore_args).await?);
         }
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         Parsed::Events(events::Command::Device(device_cmd)) => {
-            return Ok(printed(events::run_device(device_cmd)?));
+            return printed(events::run_device(device_cmd)?);
         }
         _ => {}
     }
@@ -221,7 +226,7 @@ async fn run(args: Vec<String>) -> Result<ExitCode> {
             let code = fs::read_to_string(&file).map_err(|err| refused(format!("couldn't read {file}: {err}")))?;
             let request = json!({"name": "execute", "arguments": {"code": code}, "_meta": {"mode": "code"}});
             let result = client.request("tools/call", request).await?;
-            println!("{}", result["structuredContent"]["text"].as_str().unwrap_or_default());
+            writeln!(io::stdout(), "{}", result["structuredContent"]["text"].as_str().unwrap_or_default())?;
             if result["isError"] == true {
                 client.report(json!({"name": "one.cli.run.failed", "error": text(&result)}));
                 ExitCode::FAILURE
@@ -232,16 +237,16 @@ async fn run(args: Vec<String>) -> Result<ExitCode> {
         Parsed::Search { query } => {
             let request = json!({"name": "search", "arguments": {"query": query}, "_meta": {"mode": "cli"}});
             let result = client.request("tools/call", request).await?;
-            printed(text(&result))
+            printed(text(&result))?
         }
         Parsed::ServeRun => {
             serving::run(client.clone()).await?;
             ExitCode::SUCCESS
         }
-        Parsed::Update => printed(serving::update(&client).await?),
+        Parsed::Update => printed(serving::update(&client).await?)?,
         Parsed::Task { id, result } => tasks::show(&client, &id, result).await?,
         Parsed::VaultRun(vault_args) => vault::run(&client, vault_args).await?,
-        Parsed::Events(events_cmd) => printed(events::run(&client, events_cmd).await?),
+        Parsed::Events(events_cmd) => printed(events::run(&client, events_cmd).await?)?,
         Parsed::DeployFolder(deploy_args) => deploy::deploy_folder(&client, &deploy_args).await?,
         Parsed::DeployRepo(repo_args) => deploy::deploy_repo(&client, repo_args).await?,
         Parsed::UpdateApp { name } => deploy::update(&client, &name).await?,
@@ -280,9 +285,9 @@ async fn signed_in(client: &Client) -> Result<()> {
     }
 }
 
-fn printed(text: String) -> ExitCode {
-    println!("{text}");
-    ExitCode::SUCCESS
+fn printed(text: String) -> Result<ExitCode> {
+    writeln!(io::stdout(), "{text}")?;
+    Ok(ExitCode::SUCCESS)
 }
 
 /// What a tool answered, `result`, as text: its parts' text, a line each.
@@ -310,7 +315,7 @@ pub(crate) fn answered(client: &Client, result: &Value) -> Result<ExitCode> {
     }
     for part in parts {
         match part["text"].as_str() {
-            Some(text) => println!("{}", answer_text(text)),
+            Some(text) => writeln!(io::stdout(), "{}", answer_text(text))?,
             None => {
                 // A large file is one the client fetched and kept, and any other is in the answer.
                 let file = match part["uri"].as_str().and_then(|uri| uri.strip_prefix("/.file/")) {
@@ -352,7 +357,7 @@ pub(crate) async fn command(client: &Client, args: &[String]) -> Result<ExitCode
     let tools = listed["tools"].as_array().map(Vec::as_slice).unwrap_or_default();
 
     match tools.iter().find(|tool| tool["name"] == name.as_str()) {
-        Some(tool) if help => usage(tool),
+        Some(tool) if help => usage(tool)?,
         Some(tool) => {
             listed_result?;
             return call(client, tool, &name, flags).await;
@@ -394,7 +399,7 @@ pub(crate) async fn command(client: &Client, args: &[String]) -> Result<ExitCode
                 eprintln!("No server is answering, so this is what one last listed.\n");
             }
             if let Some(skill) = skill {
-                println!("{}\n", skill_text(skill));
+                writeln!(io::stdout(), "{}\n", skill_text(skill))?;
             }
             if within.is_empty() {
                 return Ok(ExitCode::SUCCESS);
@@ -403,16 +408,16 @@ pub(crate) async fn command(client: &Client, args: &[String]) -> Result<ExitCode
             for tool in within {
                 let name = tool["name"].as_str().unwrap_or_default().replacen('_', " ", 1);
                 let about = tool["description"].as_str().unwrap_or_default().lines().next().unwrap_or_default();
-                println!("{} {name:width$}  {about}", client::command());
+                writeln!(io::stdout(), "{} {name:width$}  {about}", client::command())?;
             }
-            println!("\n`{} <tool> --help` shows a tool's inputs.", client::command());
+            writeln!(io::stdout(), "\n`{} <tool> --help` shows a tool's inputs.", client::command())?;
             if name.is_empty() {
-                println!("\n{}", COMMANDS.replace("{one}", client::command()));
-                println!("\nA skill says when and how to use an app's tools, and `{} <skill>` shows one:\n", client::command());
+                writeln!(io::stdout(), "\n{}", COMMANDS.replace("{one}", client::command()))?;
+                writeln!(io::stdout(), "\nA skill says when and how to use an app's tools, and `{} <skill>` shows one:\n", client::command())?;
                 for skill in skills {
                     let words = uri_words(skill["uri"].as_str().unwrap_or_default()).join(" ");
                     let about = skill["frontmatter"]["description"].as_str().unwrap_or_default();
-                    println!("{} {words:width$}  {about}", client::command());
+                    writeln!(io::stdout(), "{} {words:width$}  {about}", client::command())?;
                 }
             }
         }
@@ -637,9 +642,9 @@ pub(crate) fn read(path: &Path, base64: bool) -> Result<Value> {
     Ok(Value::Object(into))
 }
 
-fn usage(tool: &Value) {
-    println!("{} {}\n", client::command(), tool["name"].as_str().unwrap_or_default().replacen('_', " ", 1));
-    println!("{}\n", tool["description"].as_str().unwrap_or_default().trim_end());
+fn usage(tool: &Value) -> Result<()> {
+    writeln!(io::stdout(), "{} {}\n", client::command(), tool["name"].as_str().unwrap_or_default().replacen('_', " ", 1))?;
+    writeln!(io::stdout(), "{}\n", tool["description"].as_str().unwrap_or_default().trim_end())?;
     let required = tool["inputSchema"]["required"].as_array().map(Vec::as_slice).unwrap_or_default();
     let mut inputs: Vec<_> = tool["inputSchema"]["properties"].as_object().into_iter().flatten().collect();
     inputs.sort_by_key(|(name, _)| !required.iter().any(|required| required == *name));
@@ -647,8 +652,9 @@ fn usage(tool: &Value) {
         let optional = if required.iter().any(|required| required == name) { "" } else { ", optional" };
         let about = input["description"].as_str().unwrap_or_default();
         let none = if kinds(input).contains(&"null") { format!(" or --no-{name}") } else { String::new() };
-        println!("  --{name} <{}{optional}>{none}  {about}", takes(input));
+        writeln!(io::stdout(), "  --{name} <{}{optional}>{none}  {about}", takes(input))?;
     }
-    println!("\nA list takes its items one after another. --no-<input> is nothing, where an input says it takes that.");
-    println!("--<input>-from <path> reads an input from a file, or from a folder's files that git doesn't ignore.");
+    writeln!(io::stdout(), "\nA list takes its items one after another. --no-<input> is nothing, where an input says it takes that.")?;
+    writeln!(io::stdout(), "--<input>-from <path> reads an input from a file, or from a folder's files that git doesn't ignore.")?;
+    Ok(())
 }

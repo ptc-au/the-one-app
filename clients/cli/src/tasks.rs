@@ -42,7 +42,7 @@ pub async fn call(client: &Client, name: &str, inputs: Value, task: bool) -> Res
     }
     let id = result["taskId"].as_str().unwrap_or_default().to_owned();
     if task {
-        println!("{id}");
+        writeln!(io::stdout(), "{id}")?;
         return Ok(ExitCode::SUCCESS);
     }
     followed(client, &id, result).await
@@ -78,7 +78,7 @@ pub async fn show(client: &Client, id: &str, result: bool) -> Result<ExitCode> {
         return followed(client, id, task).await;
     }
     let message = task["statusMessage"].as_str().map(|message| format!(": {message}")).unwrap_or_default();
-    println!("{}{message}", task["status"].as_str().unwrap_or("unknown"));
+    writeln!(io::stdout(), "{}{message}", task["status"].as_str().unwrap_or("unknown"))?;
     Ok(ExitCode::SUCCESS)
 }
 
