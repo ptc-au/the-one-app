@@ -324,8 +324,12 @@ impl AtlasState {
         true
     }
 
+    /// A tile in the oldest texture with room, so what's kept long (the launcher's icons and words) packs into the first
+    /// textures and a texture made for a window's pictures empties as that window closes (`Atlas::keep_only`): filled
+    /// newest first, a Windows PC's launcher, drawn again while an app's window was open, put 19 of its pictures in that
+    /// window's texture and kept all 4 MB of it once the window closed (18 Dec).
     fn allocate(&mut self, size: Size<DevicePixels>, kind: AtlasTextureKind) -> AtlasTile {
-        if let Some(tile) = self.storage[kind].iter_mut().rev().flatten().find_map(|texture| texture.allocate(size)) {
+        if let Some(tile) = self.storage[kind].iter_mut().flatten().find_map(|texture| texture.allocate(size)) {
             return tile;
         }
         let texture = self.push_texture(size, kind);
