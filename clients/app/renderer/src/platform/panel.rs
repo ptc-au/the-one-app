@@ -75,7 +75,7 @@ impl Windows {
         }
         self.display.put_away(&window.parts[0].native, give_back);
         (window.on_event)(Event::PutAway);
-        self.release_text();
+        self.release_caches();
     }
 
     /// Hides window `id`, or shows it again, as a phone's root window is while the page over it shows an app it
@@ -99,7 +99,7 @@ impl Windows {
             window.came_on_screen();
             self.display.show(&window.parts[0].native);
         }
-        self.release_text();
+        self.release_caches();
     }
 
     /// Shows or hides the system status bar for window `id` (iOS Home Screen editing).
@@ -141,15 +141,20 @@ impl Windows {
             self.let_go(window.renderer.take(), window.parts);
             (window.on_event)(Event::Closed);
         }
-        self.release_text();
+        self.release_caches();
     }
 
     /// With nothing on screen (the app in the background, or every window closed, hidden or a panel put away), the
     /// texts it shaped go (`TextSystem::release`), each 7 KB or so and up to 4096 of them, as a tab's layouts do in a
-    /// browser's background; the next frame shapes the ones it shows again.
-    pub(super) fn release_text(&mut self) {
+    /// browser's background, and the atlas keeps only the glyphs and pictures its windows keep to draw again
+    /// (`Atlas::keep_only`): a Windows PC in the background kept 37 MB of what its closed windows drew (18 Dec), where its
+    /// budget lets it keep 64. The next frame shapes and draws again what it shows.
+    pub(super) fn release_caches(&mut self) {
         if self.background || !self.windows.values().any(Window::on_screen) {
             self.text.release();
+            if self.atlas.keep_only(|scenes, pictures| super::frame::kept(&self.windows, scenes, pictures)) {
+                self.text.evicted(&self.atlas);
+            }
         }
     }
 

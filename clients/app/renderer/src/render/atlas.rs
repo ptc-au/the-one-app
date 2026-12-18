@@ -215,42 +215,23 @@ impl Atlas {
     /// window last painted, shown or not, however long ago, which a frame that shows them has at once. Never in the
     /// middle of a frame, so no scene being made loses a tile it has. → whether any went.
     pub(crate) fn trim<'a>(&self, keeps: impl FnOnce(&mut Vec<&'a Scene>, &mut Vec<u64>)) -> bool {
-        let mut lock = self.0.lock();
-        let state = &mut *lock;
+        let mut state = self.0.lock();
         state.turn += 1;
         let starved = starved();
         if !std::mem::take(&mut state.over) && !starved {
             return false;
         }
-        let (mut scenes, mut pictures) = (Vec::new(), Vec::new());
-        keeps(&mut scenes, &mut pictures);
-        let mut drawn = HashSet::new();
-        for scene in scenes {
-            tiles(scene, &mut drawn);
-        }
-        let pictures: HashSet<u64> = pictures.into_iter().collect();
         let stale = if starved { state.turn.saturating_sub(1) } else { state.turn.saturating_sub(STALE) };
-        let storage = &mut state.storage;
-        let before = state.tiles_by_key.len();
-        state.tiles_by_key.retain(|key, kept| {
-            let keep = kept.used >= stale || drawn.contains(&(kept.tile.texture_id, kept.tile.tile_id)) || matches!(key, AtlasKey::Image(id) if pictures.contains(id));
-            if !keep && let Some(texture) = storage.get_mut(kept.tile.texture_id) {
-                texture.allocator.deallocate(etagere::AllocId::deserialize(kept.tile.tile_id.0));
-            }
-            keep
-        });
-        if state.tiles_by_key.len() == before {
-            return false;
-        }
-        for slot in storage.monochrome_textures.iter_mut().chain(&mut storage.polychrome_textures) {
-            if slot.as_ref().is_some_and(|texture| texture.allocator.is_empty()) {
-                *slot = None;
-                state.made += 1;
-            }
-        }
-        state.generation += 1;
-        state.evictions += 1;
-        true
+        state.let_go(stale, keeps)
+    }
+
+    /// With nothing on screen, every glyph and picture goes but what `keeps` gives (as for `trim`), however recently it
+    /// was drawn, and each texture left empty with them: what the windows that closed drew isn't kept for when the app
+    /// is next used, as a browser's tab in the background lets its images go. → whether any went.
+    pub(crate) fn keep_only<'a>(&self, keeps: impl FnOnce(&mut Vec<&'a Scene>, &mut Vec<u64>)) -> bool {
+        let mut state = self.0.lock();
+        let stale = state.turn + 1;
+        state.let_go(stale, keeps)
     }
 
     /// Whether it has `key`, which nothing's let go of since it was put in (`trim`).
@@ -311,6 +292,38 @@ fn tiles(scene: &Scene, into: &mut HashSet<(AtlasTextureId, TileId)>) {
 }
 
 impl AtlasState {
+    /// Lets go of every tile last drawn before turn `stale` that `keeps` doesn't give, and each texture left empty.
+    fn let_go<'a>(&mut self, stale: u64, keeps: impl FnOnce(&mut Vec<&'a Scene>, &mut Vec<u64>)) -> bool {
+        let (mut scenes, mut pictures) = (Vec::new(), Vec::new());
+        keeps(&mut scenes, &mut pictures);
+        let mut drawn = HashSet::new();
+        for scene in scenes {
+            tiles(scene, &mut drawn);
+        }
+        let pictures: HashSet<u64> = pictures.into_iter().collect();
+        let storage = &mut self.storage;
+        let before = self.tiles_by_key.len();
+        self.tiles_by_key.retain(|key, kept| {
+            let keep = kept.used >= stale || drawn.contains(&(kept.tile.texture_id, kept.tile.tile_id)) || matches!(key, AtlasKey::Image(id) if pictures.contains(id));
+            if !keep && let Some(texture) = storage.get_mut(kept.tile.texture_id) {
+                texture.allocator.deallocate(etagere::AllocId::deserialize(kept.tile.tile_id.0));
+            }
+            keep
+        });
+        if self.tiles_by_key.len() == before {
+            return false;
+        }
+        for slot in storage.monochrome_textures.iter_mut().chain(&mut storage.polychrome_textures) {
+            if slot.as_ref().is_some_and(|texture| texture.allocator.is_empty()) {
+                *slot = None;
+                self.made += 1;
+            }
+        }
+        self.generation += 1;
+        self.evictions += 1;
+        true
+    }
+
     fn allocate(&mut self, size: Size<DevicePixels>, kind: AtlasTextureKind) -> AtlasTile {
         if let Some(tile) = self.storage[kind].iter_mut().rev().flatten().find_map(|texture| texture.allocate(size)) {
             return tile;

@@ -322,7 +322,7 @@ impl Windows {
         for window in self.windows.values_mut() {
             (window.on_event)(Event::Background(background));
         }
-        self.release_text();
+        self.release_caches();
     }
 
     /// Releases transient GPU and CPU caches in response to an OS memory warning

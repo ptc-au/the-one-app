@@ -217,14 +217,7 @@ impl Windows {
         }
         // Glyphs and pictures not drawn lately go, before anything's painted, but none a window shows, keeps to draw
         // again or last painted (`Atlas::trim`).
-        if self.atlas.trim(|scenes, pictures| {
-            for window in self.windows.values() {
-                scenes.extend(std::iter::once(&window.scene).chain(window.cover.scene()));
-                if let Ok(screen) = &window.screen {
-                    screen.kept(scenes, pictures);
-                }
-            }
-        }) {
+        if self.atlas.trim(|scenes, pictures| kept(&self.windows, scenes, pictures)) {
             self.text.evicted(&self.atlas);
         }
         // Each window waiting for its pipelines has its renderer once they're compiled, on whatever turns the loop: a
@@ -726,3 +719,14 @@ impl Windows {
 
 /// How many refreshes have had something new to draw, for the mutant `dropped-refresh`.
 static DROPPED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// What the atlas keeps for `windows` (`Atlas::trim`): the scenes each shows or keeps to draw again, and the pictures
+/// each last painted.
+pub(super) fn kept<'a>(windows: &'a HashMap<WindowId, Window>, scenes: &mut Vec<&'a crate::render::scene::Scene>, pictures: &mut Vec<u64>) {
+    for window in windows.values() {
+        scenes.extend(std::iter::once(&window.scene).chain(window.cover.scene()));
+        if let Ok(screen) = &window.screen {
+            screen.kept(scenes, pictures);
+        }
+    }
+}
