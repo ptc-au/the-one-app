@@ -2,7 +2,9 @@
 <!-- `one` on Windows, the app and the CLI: Common Controls 6 and each display's own scale for its window, and a console
      program that asks for no console window of its own when nothing it's started from has one, as when the Start menu
      opens the app or Task Scheduler starts its server (Windows 11 24H2 and later), while one started in a terminal
-     prints there. -->
+     prints there. The Segment Heap, which Edge and Chrome use, gives freed memory back to Windows where the default
+     heap kept it: in the background, a Windows VM's app held 95 to 100 MB besides its GPU's with it and 124 to 130 MB
+     without (18 Dec). -->
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" xmlns:asmv3="urn:schemas-microsoft-com:asm.v3" manifestVersion="1.0">
   <assemblyIdentity name="one" type="win32" version="1.0.0.0"/>
   <dependency>
@@ -20,6 +22,7 @@
       <activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">UTF-8</activeCodePage>
       <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">permonitorv2</dpiAwareness>
       <longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware>
+      <heapType xmlns="http://schemas.microsoft.com/SMI/2020/WindowsSettings">SegmentHeap</heapType>
       <consoleAllocationPolicy xmlns="http://schemas.microsoft.com/SMI/2024/WindowsSettings">detached</consoleAllocationPolicy>
     </asmv3:windowsSettings>
   </asmv3:application>
