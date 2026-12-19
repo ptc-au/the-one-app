@@ -39,6 +39,8 @@ interface FetchWorld {
   team: Set<string>;
   /** What's spent at the edge (`WHO.spent`). */
   spent: Set<string>;
+  /** Requests sent so far, which names each one's nonce unless a request has its own. */
+  sent: number;
   /** What the edge said in telemetry, by name. */
   said: string[];
   deps: VaultFetchDeps;
@@ -72,6 +74,7 @@ function makeWorld(opts?: { granted?: boolean; apiRejectsFirstToken?: boolean; o
     oauthInvalidGrant: opts?.oauthInvalidGrant ?? false,
     team: new Set(["users/alice", "users/bob"]),
     spent: new Set(),
+    sent: 0,
     said: [],
     deps: null as unknown as VaultFetchDeps,
   };
@@ -232,7 +235,9 @@ function makeWorld(opts?: { granted?: boolean; apiRejectsFirstToken?: boolean; o
   return world;
 }
 
+/** Sends a request to the route, with a nonce of its own unless it names one (`nonce: undefined` sends none). */
 async function callEdge(w: FetchWorld, callerKey: string, payload: VaultFetchRequest) {
+  payload = { nonce: `request-nonce-auto-${String(++w.sent).padStart(6, "0")}`, ...payload };
   const req = new Request("https://net.example/vault/fetch", {
     method: "POST",
     headers: { "content-type": "application/json", "one-key": callerKey },
@@ -514,7 +519,7 @@ export const scenarios: Scenario<FetchWorld>[] = [
     },
   },
   {
-    name: "a bound call proves only the use it names, once, and a request's nonce is spent once",
+    name: "a bound call proves only the use it names, once, and a request's nonce is required and spent once",
     world: () => makeWorld({ granted: false }),
     requests: {
       // The runtime's own request, with the call Alice's device signed for it.
@@ -526,9 +531,13 @@ export const scenarios: Scenario<FetchWorld>[] = [
       // A network that saw a request sends it again as it was: an old, unbound call, with its nonce.
       unboundOnce: (w) => callEdge(w, SERVER_KEY, aliceKey(w, "request-nonce-0004", {}, "https://api.example.com/v1/unbound")),
       unboundReplayed: (w) => callEdge(w, SERVER_KEY, aliceKey(w, "request-nonce-0004", {}, "https://api.example.com/v1/unbound")),
+      // A request from before requests had a nonce.
+      noNonce: (w) => callEdge(w, SERVER_KEY, aliceKey(w, undefined, BOUND, "https://api.example.com/v1/no-nonce")),
     },
     always: (r) => {
-      const { bound, otherUse, sameUseAgain, unboundOnce, unboundReplayed } = r.results;
+      const { bound, otherUse, sameUseAgain, unboundOnce, unboundReplayed, noNonce } = r.results;
+      if (noNonce && (noNonce.status !== 400 || noNonce.headers["x-one-vault-refused"] !== "1")) return `a request with no nonce wasn't refused: ${JSON.stringify(noNonce)}`;
+      if (r.world.upstreamCalls.some((c) => c.url.includes("no-nonce"))) return "a request with no nonce reached the site";
       if (otherUse && otherUse.status !== 403) return `a bound call proved a use it doesn't name: ${JSON.stringify(otherUse)}`;
       if (r.world.upstreamCalls.some((c) => c.url.includes("delete-everything"))) return "a use the call doesn't name reached the site";
       const ok = (...all: ({ status: number } | undefined)[]) => all.filter((x) => x?.status === 200).length;
@@ -583,7 +592,7 @@ export const scenarios: Scenario<FetchWorld>[] = [
 const BOUND = { nonce: "call-nonce-000001", uses: [{ artifact: ALICE_ITEM, host: "api.example.com", method: "GET", body: EMPTY }] };
 
 /** A request with Alice's api_key, signed by her device (bound where `call` names uses), with the request nonce `nonce`. */
-function aliceKey(w: FetchWorld, nonce: string, call: object, url: string, method?: string, body?: string): VaultFetchRequest {
+function aliceKey(w: FetchWorld, nonce: string | undefined, call: object, url: string, method?: string, body?: string): VaultFetchRequest {
   return {
     artifact: ALICE_ITEM,
     subject: "users/alice",

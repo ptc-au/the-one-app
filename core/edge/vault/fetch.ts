@@ -5,9 +5,9 @@
 // blots secrets from headers and streamed responses, and streams the answer back.
 //
 // A person's signed call proves a use only of what it names, where it names it (`uses`: the item, host, method and
-// body's SHA-256), each once, and the request that carries it has a nonce that's spent once too. One from before it
-// named them still proves any use for its 15 minutes (expand, by `core/protocol.json`), said in telemetry
-// (`one.vault.unbound`) until none are seen, and then refused.
+// body's SHA-256), each once, and the request that carries it has a nonce that's spent once too; one with no nonce is
+// refused. A call from before it named them still proves any use for its 15 minutes (expand, by `core/protocol.json`),
+// said in telemetry (`one.vault.unbound`) until none are seen, and then refused.
 //
 // All I/O (time, fetch, WHO, NETWORK) goes through `deps` so `tooling/explore` model-checks the exact production code.
 
@@ -58,7 +58,7 @@ export interface VaultFetchRequest {
   subject: Subject | null;
   background?: boolean;
   signed?: unknown;
-  /** Spent once (`WHO.spent`), so whoever sees this request can't send it again. None from a runtime from before it had one. */
+  /** Spent once (`WHO.spent`), so whoever sees this request can't send it again. A request without one is refused. */
   nonce?: string;
   fields: Record<string, Given>;
   auth: AuthSpec;
@@ -652,10 +652,8 @@ export async function vaultFetch(request: Request, deps: VaultFetchDeps): Promis
       unbound: false,
     };
     // The request's own nonce, spent once, so whoever sees it can't send it again.
-    if (asked.nonce !== undefined) {
-      if (typeof asked.nonce !== "string" || asked.nonce.length < 16) throw new Refused("A request's nonce is 16 characters or more.", 400);
-      if (!(await deps.WHO.spent(`ask/${callerKey}/${asked.nonce}`))) throw new Refused("This request was sent once already.", 403);
-    }
+    if (typeof asked.nonce !== "string" || asked.nonce.length < 16) throw new Refused("A request carries a nonce of 16 characters or more.", 400);
+    if (!(await deps.WHO.spent(`ask/${callerKey}/${asked.nonce}`))) throw new Refused("This request was sent once already.", 403);
 
     const secretValues: string[] = [];
     const auth = asked.auth;
@@ -708,9 +706,9 @@ export async function vaultFetch(request: Request, deps: VaultFetchDeps): Promis
       throw new Refused("Unsupported auth type.", 400);
     }
 
-    // What's proven with a call from before calls named their uses, or a request with no nonce: kept until none are seen.
-    if (proving.unbound || asked.nonce === undefined) {
-      said("one.vault.unbound", { "one.artifact": asked.artifact, "one.caller": callerKey, "one.runtime": runtime, "one.form": proving.unbound ? "call" : "nonce" });
+    // What's proven with a call from before calls named their uses: kept until none are seen.
+    if (proving.unbound) {
+      said("one.vault.unbound", { "one.artifact": asked.artifact, "one.caller": callerKey, "one.runtime": runtime });
     }
 
     const send = () =>
