@@ -387,10 +387,14 @@ export default {
       </View>
     ),
   },
-  // Once a phone has scanned the code: it fades under Scanned, until Let In there.
+  // Once a phone has scanned the code: it fades under Scanned, and the words under it say by what, until Let In there.
   "Screens/A QR code, scanned": {
     alone: true,
-    render: () => <QrCode link="https://network.example.com/settings/sign-in/devices?let_in=8MQJSNU3" label="A code a phone scans to let this device in" scanned="Scanned" />,
+    render: () => (
+      <QrCode link="https://network.example.com/settings/sign-in/devices?let_in=8MQJSNU3" label="A code a phone scans to let this device in" scanned="Scanned">
+        Scanned by Andre's iPhone
+      </QrCode>
+    ),
   },
   // A phone's sign-in page, as an invite-only network has it: no line for someone new.
   "Screens/Sign-in on a phone": {

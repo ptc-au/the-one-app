@@ -30,15 +30,18 @@ const look = styles({
   done: { width: tokens.grid[10], height: tokens.grid[10], alignItems: "center", justifyContent: "center", borderRadius: tokens.radius.full, backgroundColor: tokens.colour.onThumb, color: tokens.colour.thumb },
   said: { font: tokens.type.headline, color: tokens.colour.onThumb },
   faded: { opacity: 0.12 },
+  // The code with the words under it, in the middle of where it is.
+  column: { alignItems: "center", gap: tokens.grid[3], textAlign: "center" },
 })
 
 /// `<QrCode link={link} label="A code that signs in your phone" />`: a code a phone's camera reads, as a link to
 /// open. With `covered` it's hidden behind Show Code, which `onShow` makes it shown, for a code that signs whoever
 /// scans it in; with no `link` yet it's being made. Once a device has read it, `scanned` says so over it ("Scanned"),
-/// the code faded, as it works once.
-export function QrCode(props: { link?: string; label: string; covered?: boolean; onShow?: () => void; scanned?: JSX.Element }) {
+/// the code faded, as it works once. Its children are the words under it, in the middle beneath it: `<QrCode …>Scan
+/// with your phone's camera</QrCode>`.
+export function QrCode(props: { link?: string; label: string; covered?: boolean; onShow?: () => void; scanned?: JSX.Element; children?: JSX.Element }) {
   const drawn = () => props.link && `data:image/svg+xml,${encodeURIComponent(renderSVG(props.link, { border: 0 }))}`
-  return (
+  const tile = (
     <View role="group" aria-label={props.label} style={[look.tile, (props.covered || !props.link) && look.plain]}>
       <Show
         when={!props.covered}
@@ -64,5 +67,13 @@ export function QrCode(props: { link?: string; label: string; covered?: boolean;
         </Show>
       </Show>
     </View>
+  )
+  return (
+    <Show when={props.children} fallback={tile}>
+      <View style={look.column}>
+        {tile}
+        <Text>{props.children}</Text>
+      </View>
+    </Show>
   )
 }
