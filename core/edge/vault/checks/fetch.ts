@@ -301,7 +301,7 @@ export const scenarios: Scenario<FetchWorld>[] = [
         callEdge(w, BOB_DEV, {
           artifact: NETWORK_ITEM,
           subject: "users/bob",
-          signed: { by: BOB_DEV, at: w.now },
+          signed: { by: BOB_DEV, at: w.now, ...naming(NETWORK_ITEM, "net-device") },
           fields: { api_key: { sealed: "seal:net:key" } },
           auth: { type: "header", name: "x-api-key", field: "api_key" },
           request: { url: "https://api.example.com/v1/net" },
@@ -533,9 +533,15 @@ export const scenarios: Scenario<FetchWorld>[] = [
       unboundReplayed: (w) => callEdge(w, SERVER_KEY, aliceKey(w, "request-nonce-0004", {}, "https://api.example.com/v1/unbound")),
       // A request from before requests had a nonce.
       noNonce: (w) => callEdge(w, SERVER_KEY, aliceKey(w, undefined, BOUND, "https://api.example.com/v1/no-nonce")),
+      // Alice's own device calls with a call that names no uses, and then one that does.
+      deviceUnbound: (w) => callEdge(w, ALICE_DEV, aliceKey(w, "request-nonce-0005", {}, "https://api.example.com/v1/device-unbound")),
+      deviceBound: (w) => callEdge(w, ALICE_DEV, aliceKey(w, "request-nonce-0006", { ...BOUND, nonce: "call-nonce-000002" }, "https://api.example.com/v1/bound")),
     },
     always: (r) => {
-      const { bound, otherUse, sameUseAgain, unboundOnce, unboundReplayed, noNonce } = r.results;
+      const { bound, otherUse, sameUseAgain, unboundOnce, unboundReplayed, noNonce, deviceUnbound, deviceBound } = r.results;
+      if (deviceUnbound && (deviceUnbound.status !== 403 || deviceUnbound.headers["x-one-vault-refused"] !== "1")) return `a device's call that names no uses wasn't refused: ${JSON.stringify(deviceUnbound)}`;
+      if (r.world.upstreamCalls.some((c) => c.url.includes("device-unbound"))) return "a device's call that names no uses reached the site";
+      if (deviceBound && deviceBound.status !== 200) return `a device's bound call: ${JSON.stringify(deviceBound)}`;
       if (noNonce && (noNonce.status !== 400 || noNonce.headers["x-one-vault-refused"] !== "1")) return `a request with no nonce wasn't refused: ${JSON.stringify(noNonce)}`;
       if (r.world.upstreamCalls.some((c) => c.url.includes("no-nonce"))) return "a request with no nonce reached the site";
       if (otherUse && otherUse.status !== 403) return `a bound call proved a use it doesn't name: ${JSON.stringify(otherUse)}`;
@@ -591,6 +597,11 @@ export const scenarios: Scenario<FetchWorld>[] = [
 /** What Alice's bound call names: one GET of api.example.com with no body. */
 const BOUND = { nonce: "call-nonce-000001", uses: [{ artifact: ALICE_ITEM, host: "api.example.com", method: "GET", body: EMPTY }] };
 
+/** What a bound call names: a GET of api.example.com with no body, for `artifact`, in a call with a nonce of its own. */
+function naming(artifact: string, tag: string) {
+  return { nonce: `call-nonce-${tag}`.padEnd(16, "0"), uses: [{ artifact, host: "api.example.com", method: "GET", body: EMPTY }] };
+}
+
 /** A request with Alice's api_key, signed by her device (bound where `call` names uses), with the request nonce `nonce`. */
 function aliceKey(w: FetchWorld, nonce: string | undefined, call: object, url: string, method?: string, body?: string): VaultFetchRequest {
   return {
@@ -609,7 +620,7 @@ function teamKey(w: FetchWorld, subject: `users/${string}`, device: string, path
   return {
     artifact: GROUP_ITEM,
     subject,
-    signed: { by: device, at: w.now },
+    signed: { by: device, at: w.now, ...naming(GROUP_ITEM, path) },
     fields: { api_key: { sealed: "seal:team:key" } },
     auth: { type: "header", name: "x-api-key", field: "api_key" },
     request: { url: `https://api.example.com/v1/${path}` },

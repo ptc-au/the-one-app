@@ -6,8 +6,9 @@
 //
 // A person's signed call proves a use only of what it names, where it names it (`uses`: the item, host, method and
 // body's SHA-256), each once, and the request that carries it has a nonce that's spent once too; one with no nonce is
-// refused. A call from before it named them still proves any use for its 15 minutes (expand, by `core/protocol.json`),
-// said in telemetry (`one.vault.unbound`) until none are seen, and then refused.
+// refused. A call from a device that doesn't name them is refused too. One a server relays can't name them yet (nobody
+// holding the person's key is there when it's used), so it still proves any use for its 15 minutes, said in telemetry
+// (`one.vault.unbound`).
 //
 // All I/O (time, fetch, WHO, NETWORK) goes through `deps` so `tooling/explore` model-checks the exact production code.
 
@@ -305,6 +306,8 @@ export async function member(deps: Pick<VaultFetchDeps, "NETWORK">, group: strin
 export interface Proving {
   use: Use;
   caller: string;
+  /** Who called: a device's call must name its uses, a server's relayed one can't yet. */
+  runtime: RuntimeKind;
   spent: Set<string>;
   unbound: boolean;
 }
@@ -487,7 +490,10 @@ async function openField(
         if (!(await deps.WHO.spent(`use/${use}`))) refuse("what was signed was used once already");
         proving.spent.add(use);
       }
-    } else if (proof !== undefined) proving.unbound = true;
+    } else if (proof !== undefined) {
+      if (proving.runtime === "device") refuse("a call from a device names what it uses");
+      proving.unbound = true;
+    }
     return { value: found.value, hosts: found.hosts };
   }
   throw new Refused(`${field} must be given as {value} or {sealed}.`);
@@ -648,6 +654,7 @@ export async function vaultFetch(request: Request, deps: VaultFetchDeps): Promis
     const proving: Proving = {
       use: { artifact: asked.artifact, host: site(new URL(req.url)), method, body: await sha256(bodyBytes) },
       caller: callerKey,
+      runtime,
       spent: new Set(),
       unbound: false,
     };
@@ -706,7 +713,7 @@ export async function vaultFetch(request: Request, deps: VaultFetchDeps): Promis
       throw new Refused("Unsupported auth type.", 400);
     }
 
-    // What's proven with a call from before calls named their uses: kept until none are seen.
+    // What's proven with a call a server relayed, which can't name its uses.
     if (proving.unbound) {
       said("one.vault.unbound", { "one.artifact": asked.artifact, "one.caller": callerKey, "one.runtime": runtime });
     }
