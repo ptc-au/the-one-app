@@ -554,6 +554,8 @@ fn launcher(home: std::path::PathBuf, restarted: bool, link: Option<String>, sta
     crate::begin(Computer, started);
 
     menu_events();
+    #[cfg(unix)]
+    quit_on_signal();
     #[cfg(target_os = "macos")]
     let _menu = menu();
     let ring = ring(&home);
@@ -732,10 +734,11 @@ fn launcher(home: std::path::PathBuf, restarted: bool, link: Option<String>, sta
                 }
             },
             Event::UserEvent(Told::Quit) => closing(|| tell(Told::Closed)),
-            Event::UserEvent(Told::Closed) => {
-                crate::exited::quit(&home);
-                *flow = ControlFlow::Exit
-            }
+            Event::UserEvent(Told::Closed) => *flow = ControlFlow::Exit,
+            // The last event of every end: the app's own (`Told::Closed`), a Mac's terminate for a restart, shutdown or
+            // log out (`applicationWillTerminate`), and Windows' `WM_ENDSESSION`, which end the program as the system
+            // asks, with no `Told::Quit` first. Its windows are the system's to take down then.
+            Event::LoopDestroyed => crate::exited::quit(&home),
             // The shortcut is let go of before it ends, which the system has done once this returns, so the new
             // program, which takes it as this one ends, finds it free.
             Event::UserEvent(Told::Ending) => {
@@ -1156,6 +1159,24 @@ fn ring_icon(home: &std::path::Path) -> Option<tray_icon::Icon> {
     let picture = include_bytes!("../../../icons/AppIcon@2x.png");
     let picture = resvg::tiny_skia::Pixmap::decode_png(picture).ok()?;
     Icon::from_rgba(picture.data().to_vec(), picture.width(), picture.height()).ok()
+}
+
+/// A Linux session's end (systemd, the display manager) and `kill` ask the program to end with SIGTERM, a closed terminal
+/// or a logout with SIGHUP, and Ctrl-C is SIGINT: each quits the app, as its menu's Quit does.
+#[cfg(unix)]
+fn quit_on_signal() {
+    use tokio::signal::unix::{SignalKind, signal};
+    for kind in [SignalKind::terminate(), SignalKind::hangup(), SignalKind::interrupt()] {
+        let mut asked = match runtime().block_on(async { signal(kind) }) {
+            Ok(asked) => asked,
+            Err(error) => return eprintln!("the app can't hear the system ask it to quit: {error}"),
+        };
+        runtime().spawn(async move {
+            if asked.recv().await.is_some() {
+                quit();
+            }
+        });
+    }
 }
 
 /// What's chosen in a menu, every one muda makes: the ring's and the menu bar's (`ring`, `menu`), and a window's own,

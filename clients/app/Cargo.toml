@@ -73,7 +73,7 @@ serde = { version = "1", features = ["derive"], optional = true }
 url = { version = "2", optional = true }
 # `net`: the local channel each app's own window asks through (`hosts`). `rt-multi-thread`: the app runs its
 # client on a runtime of its own (`computer`, `phone`).
-tokio = { workspace = true, features = ["net", "rt-multi-thread"], optional = true }
+tokio = { workspace = true, features = ["net", "rt-multi-thread", "signal"], optional = true }
 
 # The native code of the apps it ships with that only the window uses, beside the CLI's, which is never deployed
 # (`client::files`).
