@@ -414,8 +414,8 @@ export const messageStatus = onHook({
     const ids = Array.isArray(about.ids) ? about.ids : [];
     if (ids.length === 0) return {};
     const rows = env.DB.sql.exec<{ board_message_id: string; status: "pending" | "failed"; last_error: string | null }>(
-      `select board_message_id, status, last_error from outbox where board_message_id in (${ids.map(() => "?").join(", ")}) and status in ('pending', 'failed')`,
-      ...ids,
+      `select board_message_id, status, last_error from outbox where board_message_id in (select value from json_each(?)) and status in ('pending', 'failed')`,
+      JSON.stringify(ids),
     );
     return Object.fromEntries(rows.toArray().map((r) => {
       const text = r.status === "failed" ? `Couldn't send to Google Chat: ${r.last_error ?? "unknown error"}`
