@@ -504,10 +504,10 @@ impl NetworkConfig {
         let _ = write(&home.join("network"), &serde_json::to_vec(&config).unwrap_or_default());
     }
 
-    /// How long the token this client has lasts, by when it says it ends: nothing if it has none. It's renewed as it
-    /// ends, when the network's relay closes the run that showed it (`relay.rs`) and no server takes it.
+    /// How long until this client renews its token: `AHEAD` before it ends, so the link of the next opens while the
+    /// edge still calls the old (`link.rs`). Nothing if it has none.
     fn left(&self) -> Duration {
-        self.ends().duration_since(SystemTime::now()).unwrap_or_default()
+        self.ends().duration_since(SystemTime::now()).unwrap_or_default().saturating_sub(AHEAD)
     }
 
     /// When the token this client has ends, as it says: at once if it has none.
@@ -578,6 +578,10 @@ impl NetworkConfig {
 
 /// How soon a token that couldn't be asked for is asked for again: the device may be offline.
 const AGAIN: Duration = Duration::from_secs(60);
+
+/// How long before its token ends a client that hosts tools renews it. Its link of the new token opens while the edge
+/// still calls the link of the old, and a renewal that failed is asked again (`AGAIN`) before the old ends.
+const AHEAD: Duration = Duration::from_secs(120);
 
 /// Moves a device on where it is with its network (`State`), for as long as its client is open: asks for its token
 /// while it's opening, renews it while it's in, and waits for its person to approve it while it shows a code. One

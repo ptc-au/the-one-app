@@ -9,9 +9,11 @@
 //! is never base64 in JSON. `{id, cancel: true}` from the edge drops a call, and `{notification}` is something it says
 //! unasked, a JSON-RPC notification (`notifications/one/changed`) the client's views and list of apps read again on.
 //!
-//! The link is of the run's token (`Network::shown`), which the edge admits it by and for as long as it lasts, so it's
-//! made again when the run is (`Client::relink`), and when it ends or the edge can't be reached, after a wait that
-//! grows to `MOST`: nothing outside says how soon a device whose link ended asks again.
+//! The link is of the run's token (`Network::shown`), which the edge admits it by and for as long as it lasts, and
+//! calls no other once it ends (`#socket` in `link.ts`). The token is renewed before that (`AHEAD` in `auth.rs`), and
+//! the link of the new one opens beside the old, which is closed once it has, so a call always finds a link. A link
+//! that ends otherwise, or can't be opened, is opened again after a wait that grows to `MOST`: nothing outside says
+//! how soon a device whose link ended asks again.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
@@ -21,13 +23,13 @@ use anyhow::{Context, Result};
 use data_encoding::BASE64;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::task::AbortHandle;
 use tokio::time::sleep;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
-use crate::Client;
+use crate::{Client, transport::Link};
 
 /// How many bytes of a call's answer one frame holds at most, as the edge's frames of a call's body are (`FRAME` in `link.ts`).
 const FRAME: usize = 1024 * 1024;
@@ -51,15 +53,42 @@ pub(crate) async fn run(client: Weak<Client>) {
     loop {
         let Some(strong) = client.upgrade() else { return };
         let began = tokio::time::Instant::now();
-        let ended = hold(&strong).await;
+        let relinked = strong.relinked.clone();
+        // A token lasts an hour, and a phone's or laptop's app that was suspended longer wakes with one that's ended, as
+        // its timers stopped with it (`sessions`). It's renewed before the edge is asked, which answers 403 to one that has.
+        let ended = match strong.renew_if_ended().await {
+            Err(error) => Err(error),
+            Ok(()) => {
+                let mut link = strong.link();
+                // The number of the newest link that's open: each link ends once a newer one is.
+                let opened = watch::Sender::new(0u32);
+                let mut number = 1;
+                let mut newest = tokio::spawn(hold(strong.clone(), link.clone(), number, opened.clone()));
+                loop {
+                    tokio::select! {
+                        ended = &mut newest => break ended.map_err(anyhow::Error::from).and_then(|ended| ended),
+                        _ = relinked.notified() => {
+                            let renewed = strong.link();
+                            if renewed.network.as_ref().map(|network| &network.token) != link.network.as_ref().map(|network| &network.token) {
+                                link = renewed;
+                                number += 1;
+                                newest = tokio::spawn(hold(strong.clone(), link.clone(), number, opened.clone()));
+                            }
+                        }
+                    }
+                }
+            }
+        };
+        // Mark link unsynced so any incoming peer call refreshes the signed member list from the edge before answering.
+        strong.peer.on_link_disconnected();
         // What it held for a while it opens again at once.
         let held = began.elapsed() > MOST;
         if held {
             wait = FIRST;
         }
         match ended {
-            // Its token was replaced: the next is made at once.
-            Ok(Ended::Relinked) => {
+            // Its token ended with no other to replace it: the next is made at once.
+            Ok(Ended::Replaced) => {
                 said = None;
                 continue;
             }
@@ -79,7 +108,6 @@ pub(crate) async fn run(client: Weak<Client>) {
                 }
             }
         }
-        let relinked = strong.relinked.clone();
         drop(strong);
         tokio::select! {
             _ = sleep(wait.mul_f64(0.5 + fastrand::f64() / 2.0)) => wait = (wait * 2).min(MOST),
@@ -88,9 +116,9 @@ pub(crate) async fn run(client: Weak<Client>) {
     }
 }
 
-/// How a link ended without failing: its run's token was replaced, or the edge closed it.
+/// How a link ended without failing: its token ended or a newer link of this client opened, or the edge closed it.
 enum Ended {
-    Relinked,
+    Replaced,
     Closed,
 }
 
@@ -100,13 +128,11 @@ struct Incoming {
     body: Vec<u8>,
 }
 
-/// Opens the link and answers what the edge asks down it, until it ends, or this run's token is replaced.
-async fn hold(client: &Arc<Client>) -> Result<Ended> {
+/// Opens the link, the `number`th of this client's, and answers what the edge asks down it, until it ends, its token
+/// does, or a newer link has opened (`opened` says which is the newest).
+async fn hold(client: Arc<Client>, link: Link, number: u32, opened: watch::Sender<u32>) -> Result<Ended> {
+    let client = &client;
     anyhow::ensure!(crate::demonstrating().is_none(), "nothing leaves this device in demo mode");
-    // A token lasts an hour, and a phone's or laptop's app that was suspended longer wakes with one that's ended, as its
-    // timers stopped with it (`sessions`). It's renewed before the edge is asked, which answers 403 to one that has.
-    client.renew_if_ended().await?;
-    let link = client.link();
     let network = link.shown.context("this device isn't in a network")?;
     let path = "/relay/link";
     let url = format!("{}{path}", network.address.trim_end_matches('/')).replacen("http", "ws", 1);
@@ -131,6 +157,8 @@ async fn hold(client: &Arc<Client>) -> Result<Ended> {
         });
     // The edge answering the link is the network answering, as it is for any other ask of it.
     let (socket, _) = client.reached(connected)?;
+    let mut newer = opened.subscribe();
+    opened.send_replace(number);
     let (mut sink, mut frames) = socket.split();
     let (out, mut outgoing) = mpsc::unbounded_channel::<Message>();
     // What it sends goes on a task of its own, so a socket whose send stalls doesn't stall hearing that it's quiet.
@@ -144,11 +172,13 @@ async fn hold(client: &Arc<Client>) -> Result<Ended> {
     let mut heard_at = tokio::time::Instant::now();
     let incoming: Arc<Mutex<HashMap<u64, Incoming>>> = Arc::default();
     let running: Arc<Mutex<HashMap<u64, AbortHandle>>> = Arc::default();
-    let relinked = client.relinked.notified();
-    tokio::pin!(relinked);
+    // The edge calls no other link once the token ends.
+    let expires = tokio::time::sleep(crate::auth::token_ends(link.network.as_ref().map(|network| network.token.as_str())).duration_since(std::time::SystemTime::now()).unwrap_or_default());
+    tokio::pin!(expires);
     let ended = loop {
         tokio::select! {
-            _ = &mut relinked => break Ok(Ended::Relinked),
+            _ = &mut expires => break Ok(Ended::Replaced),
+            _ = async { let _ = newer.wait_for(|newest| *newest > number).await; } => break Ok(Ended::Replaced),
             _ = pings.tick() => {
                 if heard_at.elapsed() > PING * QUIET {
                     break Err(anyhow::anyhow!("the edge said nothing for {} s", (PING * QUIET).as_secs()));
@@ -215,8 +245,6 @@ async fn hold(client: &Arc<Client>) -> Result<Ended> {
         }
     };
     writer.abort();
-    // Mark link unsynced so any incoming peer call refreshes the signed member list from the edge before answering.
-    client.peer.on_link_disconnected();
     // What the edge was still waiting for isn't done: it knows once the socket's gone.
     for (_, call) in running.lock().expect("no call panics").drain() {
         call.abort();
