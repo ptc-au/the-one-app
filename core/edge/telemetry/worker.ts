@@ -138,7 +138,8 @@ function span(item: Pushed): Reach | undefined {
     if (line.error) step.setStatus({ code: SpanStatusCode.ERROR, message: line.error.slice(0, 1000) });
     step.end(line.end);
   }
-  const upgraded = path === "/relay";
+  // Both open a WebSocket, whose request ends as `unknown` (the link opened every hour, 18 of 21 in 6 h), not as a failure.
+  const upgraded = path === "/relay" || path === "/relay/link";
   // A deploy resets the Durable Objects on the code before it, and Workers records the call it ended as an exception:
   // it's what a release does (`durable.ts`), not a failure.
   const reset = thrown_all.length > 0 && thrown_all.every(({ message }) => message === "Durable Object reset because its code was updated.");
