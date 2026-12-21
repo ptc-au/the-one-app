@@ -444,7 +444,7 @@ function workerEnv(appName, actorName, reading = false) {
           get: (_, k) => {
             if (k in db) return db[k];
             if (k === "then" || typeof k !== "string") return undefined;
-            return (...args) => Promise.resolve(call().instance()[k](...args));
+            return async (...args) => (await call().instance())[k](...args);
           },
         }),
     BLOBS: Object.freeze({
@@ -585,16 +585,35 @@ export class App extends DurableObject {
   }
 
   #instance;
+  /** Resolves once the `blockConcurrencyWhile` work the instance's constructor started is done. */
+  #ready;
+
+  /**
+   * The app's Actor, built on the first call that needs it. That call waits for the `blockConcurrencyWhile` work
+   * its constructor started, as a Durable Object's first event does. Otherwise the call could return first, and that
+   * work would use the call's `alarm` and bindings after they were disposed, breaking the facet's input gate and
+   * failing every other call waiting on it (a snapshot's `dumpNext`, for one).
+   */
   #database(name) {
-    return (this.#instance ??= new Database(
-      Object.freeze({
-        id: Object.freeze({ name }),
-        storage: workerStorage(false),
-        blockConcurrencyWhile: (callback) => this.ctx.blockConcurrencyWhile(callback),
-        waitUntil: (promise) => this.#track(promise),
-      }),
-      workerEnv(ns.app?.name, name, false),
-    ));
+    if (this.#instance === undefined) {
+      const started = [];
+      let building = true;
+      const blockConcurrencyWhile = (callback) => {
+        const done = this.ctx.blockConcurrencyWhile(callback);
+        if (building) started.push(done);
+        return done;
+      };
+      try {
+        this.#instance = new Database(
+          Object.freeze({ id: Object.freeze({ name }), storage: workerStorage(false), blockConcurrencyWhile, waitUntil: (promise) => this.#track(promise) }),
+          workerEnv(ns.app?.name, name, false),
+        );
+      } finally {
+        building = false;
+      }
+      this.#ready = Promise.all(started);
+    }
+    return this.#ready.then(() => this.#instance);
   }
 
   envKeys() {
@@ -670,7 +689,7 @@ export class App extends DurableObject {
   }
 
   async runAlarm({ subject, actorName, env, address }, bindings, alarm) {
-    const result = await this.#answer({ subject, actorName, env, address }, bindings, alarm, () => call().instance().alarm());
+    const result = await this.#answer({ subject, actorName, env, address }, bindings, alarm, async () => (await call().instance()).alarm());
     return { ...result, pending: this.#pending.size > 0 };
   }
 }
