@@ -1,0 +1,173 @@
+/// One open window: the app, the surface it draws on and the system keyboard. `ffi.blood` exports the
+/// `phone_*` functions to C.
+namespace one.shell_ios
+
+/// It lives in a box, whose number is the handle C holds.
+pub struct Phone {
+    surface: ui.ios.Surface<Msg>
+    app: App
+    /// What the host last wrote to disk.
+    kept: str = ""
+    /// The field the system keyboard is editing, and the text it holds.
+    host_field: Field = .Nothing
+    host_text: str = ""
+}
+
+pub fn Phone.new(move app: App) -> Phone { Phone { surface: ui.ios.Surface.new<Msg>(1024, .Dark), app: move app } }
+
+/// Routes one host event, draws, and answers with `Surface.requests` bits. `host` is the native surface to draw on.
+pub fn Phone.event(mut p: Phone, host: u64, ev: ui.engine.HostEvent, text: str, still: bool) -> u32 needs { ui.WindowHost } {
+    p.surface.window.prefer(if still { .Reduced } else { .Full })
+    if ev.kind == ui.engine.EV_RESIZE {
+        p.app.w = ev.a.to_f32() / 16.0
+        p.surface.window.invalidate()
+    }
+    if !p.typed(ev, text) {
+        ui.ios.route_with(mut p.surface.window, mut p.app, ev, |a, mut v| draw(a, mut v), |mut a, move msg, move cmds| { a.update(move msg); move cmds })
+    }
+    if p.app.tab == .Sessions { p.app.wrap_turns(host) }
+    p.surface.frame_with(p.app, host, |a, mut v| draw(a, mut v))
+    if p.app.tab == .Sessions && !p.app.all_sessions {
+        if ev.kind == ui.engine.EV_SCROLL { p.app.follow = p.scroll_left() < 8.0 }
+        if p.app.follow && p.scroll_to_end() { p.surface.frame_with(p.app, host, |a, mut v| draw(a, mut v)) }
+    }
+    p.requests()
+}
+
+/// Text and keys for the open field. Everything else goes to the views.
+fn Phone.typed(mut p: Phone, ev: ui.engine.HostEvent, text: str) -> bool {
+    if ev.kind == ui.engine.EV_COMMIT || ev.kind == ui.engine.EV_PREEDIT {
+        // Text for a field that has since closed belongs nowhere.
+        if p.app.typing != .Nothing && p.host_field == p.app.typing {
+            p.app.type_text(text)
+            p.host_text = text.clone()
+        }
+    } else if ev.kind == ui.engine.EV_KEY && p.app.typing != .Nothing {
+        if ev.a == KEY_ENTER { p.app.update(if p.app.typing == .Draft { .Send } else { .SecretSave }) }
+        if ev.a == KEY_ESCAPE { p.app.typing = .Nothing }
+    } else { return false }
+    p.surface.window.invalidate()
+    true
+}
+const KEY_ENTER: i32 = 13
+const KEY_ESCAPE: i32 = 27
+
+/// How far the open scroll view can still go down.
+fn Phone.scroll_left(p: Phone) -> f32 {
+    for h in p.surface.window.slab.out.hits {
+        if h.kind is .Scroll { return p.scroll_end(h.node.to_u64()) - p.surface.window.scroll_of(h.id) }
+    }
+    0.0
+}
+
+fn Phone.scroll_end(p: Phone, i: u64) -> f32 {
+    let decl = p.surface.window.slab.v.decl
+    let target = p.surface.window.slab.laid.target
+    let height = ui.engine.scroll_viewport_h(decl, i, target[i])
+    if height > 0.0 { ui.nonneg_f32(ui.engine.content_h_laid(decl, i, target) - height) } else { 0.0 }
+}
+
+/// True when that moved anything.
+fn Phone.scroll_to_end(mut p: Phone) -> bool {
+    let left = p.scroll_left()
+    if left < 0.5 { return false }
+    let id = ui.Id.none()
+    let end: f32 = 0.0
+    for h in p.surface.window.slab.out.hits { if h.kind is .Scroll { id = h.id; end = p.scroll_end(h.node.to_u64()); break } }
+    let now = p.surface.window.now_ns
+    let moved = p.surface.window.eph.scroll_by(id, left, end, now)
+    if moved { p.surface.window.pending = p.surface.window.pending.join(.Paint) }
+    moved
+}
+
+fn Phone.requests(mut p: Phone) -> u32 {
+    let dirty = p.app.saved() != p.kept
+    let want = p.app.typing
+    let now = p.app.typed()
+    if p.host_field != .Nothing && (want != p.host_field || now != p.host_text) {
+        // The keyboard holds text for something else, such as a message that was just sent. Closing it for
+        // one frame makes the host start over with the right text.
+        p.host_field = .Nothing
+        p.host_text = ""
+        return p.surface.requests(0u32, dirty) | (if want == .Nothing { 0u32 } else { WANTS_FRAME })
+    }
+    p.host_field = want
+    p.host_text = now
+    p.surface.requests(if want == .Nothing { 0u32 } else { FIELD_MAX }, dirty)
+}
+const WANTS_FRAME: u32 = 1
+
+/// Copies `s` when it fits. Always answers with its full length, so the host can try again with more room.
+fn give(s: str, mut out: [u8]) -> u64 {
+    if s.len() <= out.len() { for i in 0..s.len() { out[i] = s.byte(i) } }
+    s.len()
+}
+
+/// `saved` is what `phone_snapshot` gave last time, or empty.
+pub fn phone_open(saved: [u8]) -> u64 {
+    std.hot.box_new<Phone>(Phone.new(App.restore(std.text.from_utf8_lossy(saved))))
+}
+
+pub fn phone_close(handle: u64) -> bool { std.hot.try_box_drop<Phone>(handle) }
+
+pub fn phone_event(handle: u64, kind: u32, mods: u32, a: i32, b: i32, now_ns: u64, reduce_motion: bool, text: [u8]) -> u32 needs { ui.WindowHost } {
+    let .Some(p) = std.hot.try_box_take<Phone>(handle) else { return 0 }
+    let requests = p.event(handle, ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }, std.text.from_utf8_lossy(text), reduce_motion)
+    std.hot.box_put<Phone>(handle, move p)
+    requests
+}
+
+/// The state to write to disk: server address, tab, workspace and session.
+pub fn phone_snapshot(handle: u64, mut out: [u8]) -> u64 {
+    let .Some(p) = std.hot.try_box_take<Phone>(handle) else { return 0 }
+    let saved = p.app.saved()
+    let n = give(saved, mut out)
+    if n <= out.len() { p.kept = saved }
+    std.hot.box_put<Phone>(handle, move p)
+    n
+}
+
+/// Hands over a snapshot from Core or news from the host (see `App.receive`). False when it is neither.
+/// The host then asks for a frame.
+pub fn phone_set_world(handle: u64, json: [u8]) -> bool {
+    let .Some(p) = std.hot.try_box_take<Phone>(handle) else { return false }
+    let link = p.app.link
+    let text = std.text.from_utf8_lossy(json)
+    let same = text == p.app.seen
+    let taken = p.app.receive(text)
+    if taken && (!same || link != p.app.link) { p.surface.window.invalidate() }
+    std.hot.box_put<Phone>(handle, move p)
+    taken
+}
+
+/// The next body for `POST /api/shell/action`; 0 when there is none. It is gone once it fits in `out`.
+pub fn phone_take_action(handle: u64, mut out: [u8]) -> u64 {
+    let .Some(p) = std.hot.try_box_take<Phone>(handle) else { return 0 }
+    let n = take_first(mut p.app.actions, mut out)
+    std.hot.box_put<Phone>(handle, move p)
+    n
+}
+
+/// The next page to open, or `CONFIGURE_URL`; 0 when there is none.
+pub fn phone_take_url(handle: u64, mut out: [u8]) -> u64 {
+    let .Some(p) = std.hot.try_box_take<Phone>(handle) else { return 0 }
+    let n = take_first(mut p.app.urls, mut out)
+    std.hot.box_put<Phone>(handle, move p)
+    n
+}
+
+/// The open field, for when the system keyboard appears: `t` (text) or `s` (secret), then the text it holds.
+/// 0 when no field is open.
+pub fn phone_editing(handle: u64, mut out: [u8]) -> u64 {
+    let .Some(p) = std.hot.try_box_take<Phone>(handle) else { return 0 }
+    let n = match p.app.typing { .Nothing => 0u64, .Draft => give("t${p.app.draft}", mut out), .Secret => give("s${p.app.secret}", mut out) }
+    std.hot.box_put<Phone>(handle, move p)
+    n
+}
+
+fn take_first(mut queue: Vec<str>, mut out: [u8]) -> u64 {
+    if queue.is_empty() { return 0 }
+    let n = give(queue[0], mut out)
+    if n <= out.len() { queue.reverse(); let _ = queue.pop() ?? ""; queue.reverse() }
+    n
+}

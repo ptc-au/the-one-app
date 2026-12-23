@@ -1,0 +1,16 @@
+/// The One App's iPhone screens: Blood draws them, and `clients/ios` hosts them in UIKit.
+Package {
+    name: "one.shell_ios"
+    src: "src"
+    caps: []
+    test_caps: [.Env, .Fs, .Stdio]
+    deps: [
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.tokens" }
+    ]
+    // One entry per export in `ffi.blood`.
+    ffi: .Some { value: Ffi { symbols: [
+        "blood_ios_open", "blood_ios_close", "blood_ios_event", "blood_ios_snapshot"
+        "blood_ios_set_world", "blood_ios_take_action", "blood_ios_take_url", "blood_ios_editing"
+    ] } }
+}

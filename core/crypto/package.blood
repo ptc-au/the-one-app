@@ -28,6 +28,6 @@ Package {
         ]
         // `lib/linux/libsodium.so` is a one-line linker script, so libsodium-dev is not needed.
         linux: Link { lib_dirs: ["lib/linux"], libs: ["sodium", "one_pq"] }
-        macos: Link { lib_dirs: ["lib/macos"], libs: ["sodium", "one_pq"] }
+        macos: Link { lib_dirs: ["lib/macos"], libs: ["sodium", "one_pq"], ld_flags: ["-L/opt/homebrew/lib", "-L/usr/local/lib", "-Wl,-rpath,/opt/homebrew/lib"] }
     }
 }

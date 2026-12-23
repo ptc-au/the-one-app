@@ -1,0 +1,27 @@
+/// The C exports `clients/ios` links; `phone.blood` says what each one does. Blood's own `BloodViewController`
+/// calls the first four, and its owner the rest. Main thread only.
+namespace one.shell_ios
+
+@export("blood_ios_open")
+pub fn blood_ios_open(saved: [u8]) -> u64 { phone_open(saved) }
+
+@export("blood_ios_close")
+pub fn blood_ios_close(handle: u64) -> bool { phone_close(handle) }
+
+@export("blood_ios_event")
+pub fn blood_ios_event(handle: u64, kind: u32, mods: u32, a: i32, b: i32, now_ns: u64, reduce_motion: bool, text: [u8]) -> u32 { provide { ui.WindowHost } { phone_event(handle, kind, mods, a, b, now_ns, reduce_motion, text) } }
+
+@export("blood_ios_snapshot")
+pub fn blood_ios_snapshot(handle: u64, mut out: [u8]) -> u64 { phone_snapshot(handle, mut out) }
+
+@export("blood_ios_set_world")
+pub fn blood_ios_set_world(handle: u64, json: [u8]) -> bool { phone_set_world(handle, json) }
+
+@export("blood_ios_take_action")
+pub fn blood_ios_take_action(handle: u64, mut out: [u8]) -> u64 { phone_take_action(handle, mut out) }
+
+@export("blood_ios_take_url")
+pub fn blood_ios_take_url(handle: u64, mut out: [u8]) -> u64 { phone_take_url(handle, mut out) }
+
+@export("blood_ios_editing")
+pub fn blood_ios_editing(handle: u64, mut out: [u8]) -> u64 { phone_editing(handle, mut out) }

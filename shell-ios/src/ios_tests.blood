@@ -1,0 +1,316 @@
+/// Drives the phone through the functions `ffi.blood` exports. Blood can't call an `@export` itself.
+namespace one.shell_ios
+
+const SNAPSHOT: str = r#"{"user":{"name":"Andre"},
+"workspaces":[{"id":"home","name":"Home","parent":"","private":false},{"id":"andre","name":"andre","parent":"","private":true},
+ {"id":"ptc","name":"ptc","parent":"","private":false},{"id":"claims","name":"Claims","parent":"ptc","private":false}],
+"things":[
+ {"id":"board","workspace":"home","type":"agent-board","name":"Agent Board","url":"/s/abc/board/","toml":"[unit]\ntype = \"agent-board\"\n","device":"","private":false},
+ {"id":"gh","workspace":"home","type":"link","name":"GitHub","url":"https://github.com/","toml":"[unit]\ntype = \"link\"\n","device":"","private":false},
+ {"id":"key","workspace":"home","type":"server-encrypted","name":"Relay token","url":"https://api.example.com","toml":"[unit]\ntype = \"server-encrypted\"\n","device":"","private":true},
+ {"id":"db","workspace":"claims","type":"database","name":"claims.db","url":"","toml":"[unit]\ntype = \"database\"\n","device":"","private":false}],
+"members":[],
+"devices":[{"id":"linux","name":"Linux Box","os":"linux","online":true,"fingerprint":"C41D 08EF 7A62 B935 1E0C F4D7 296B 83A1"},
+ {"id":"mac","name":"MacBook Air","os":"macos","online":true,"fingerprint":"7F3A 91C2 0B5E D4A8 63F1 2C9D E807 5AB4"}],
+"grants":[{"id":"g1","device":"mac","subject":"Claude Code","scope":"imessage:read","status":"pending"},
+ {"id":"g2","device":"linux","subject":"Codex","scope":"enroll","status":"active"}],
+"sessions":[{"id":"s1","workspace":"home","title":"Fix grants","driver":"Claude Code","device":"linux","status":"waiting",
+  "messages":[{"role":"system","text":"Started"},{"role":"user","text":"Check the grants"},{"role":"assistant","text":"Each device now checks the owner's signature."}],
+  "subagents":[{"name":"Review","driver":"Codex","status":"running"}],"secret":{"id":"k1","label":"Relay token","allow":"relay.example.com"}},
+ {"id":"s2","workspace":"ptc","title":"Match receipts","driver":"Codex","device":"mac","status":"done","messages":[],"subagents":[],"secret":null}],
+"widgets":[{"id":"w1","workspace":"home","title":"Checks","layout":{"type":"column","children":[
+  {"type":"row","children":[{"type":"text","text":"v2","style":"title"},{"type":"spacer"},{"type":"badge","text":"3"}]},
+  {"type":"progress","value":0.7},{"type":"divider"},
+  {"type":"row_item","title":"December claim","subtitle":"Claims","unread":true,"action":"open:2"},
+  {"type":"button","title":"Run again","action":"rerun"}]}}]}"#
+
+const WANTS_KEYBOARD: u32 = 2
+const WANTS_SAVE: u32 = 4
+
+/// Plays the part of `BloodSurface`: 390 by 760 points.
+struct Host { h: u64, now: u64 = 1_000_000_000, last: u32 = 0 }
+
+fn Host.open(saved: str) -> Host needs { ui.WindowHost } {
+    let t = Host { h: phone_open(std.bytes.of_str(saved)) }
+    t.send(ui.engine.EV_RESIZE, 390 * 16, 760 * 16, "")
+    t
+}
+
+/// Connected, with the snapshot on screen.
+fn Host.ready() -> Host needs { ui.WindowHost } {
+    let t = Host.open("")
+    assert t.world("{\"host\":{\"server\":\"http://100.71.215.84:8780\"}}")
+    assert t.world(SNAPSHOT)
+    t
+}
+
+fn Host.send(mut t: Host, kind: u32, a: i32, b: i32, text: str) needs { ui.WindowHost } {
+    t.now += 16_666_667
+    t.last = phone_event(t.h, kind, 0, a, b, t.now, true, std.bytes.of_str(text))
+}
+fn Host.frame(mut t: Host) needs { ui.WindowHost } { t.send(ui.engine.EV_TICK, 390 * 16, 760 * 16, "") }
+fn Host.world(mut t: Host, json: str) -> bool needs { ui.WindowHost } { let ok = phone_set_world(t.h, std.bytes.of_str(json)); t.frame(); ok }
+
+/// The middle of what a screen reader calls `label`, or `.None` when it is not on screen.
+fn Host.find(t: Host, label: str) -> Option<(f32, f32)> {
+    let p = std.hot.box_take<Phone>(t.h)
+    let found = Option<(f32, f32)>.None
+    let bytes = p.surface.window.a11y.curr.bytes.view_of()
+    for n in p.surface.shell.a11y_nodes {
+        let at = n.label_at.to_u64()
+        if std.text.from_utf8_lossy(bytes[at..at + n.label_len.to_u64()]) == label { found = .Some((n.x + n.w / 2.0, n.y + n.h / 2.0)) }
+    }
+    std.hot.box_put<Phone>(t.h, move p)
+    found
+}
+
+fn Host.tap(mut t: Host, label: str) needs { ui.WindowHost } {
+    let .Some((x, y)) = t.find(label) else { dbg(label.clone()); assert false; return }
+    let a = (x * 16.0).to_i32()
+    let b = (y * 16.0).to_i32()
+    t.send(ui.engine.EV_DOWN, a, b, "")
+    t.send(ui.engine.EV_UP, a, b, "")
+    t.frame()
+}
+
+fn took(n: u64, out: Vec<u8>) -> str { std.text.from_utf8_lossy(out.view_of()[0..n]) }
+fn Host.action(t: Host) -> str { let out = Vec.filled(4096, 0u8); let n = phone_take_action(t.h, mut out); took(n, out) }
+fn Host.url(t: Host) -> str { let out = Vec.filled(4096, 0u8); let n = phone_take_url(t.h, mut out); took(n, out) }
+fn Host.editing(t: Host) -> str { let out = Vec.filled(4096, 0u8); let n = phone_editing(t.h, mut out); took(n, out) }
+fn Host.saved(t: Host) -> str { let out = Vec.filled(4096, 0u8); let n = phone_snapshot(t.h, mut out); took(n, out) }
+fn Host.keyboard(t: Host) -> bool { (t.last & WANTS_KEYBOARD) != 0 }
+
+test "a window opens, draws, saves once and closes" {
+    provide { ui.WindowHost } {
+        let t = Host.open("")
+        assert t.h != 0
+        assert (t.last & WANTS_SAVE) != 0
+        assert t.saved() == "{\"server\":\"\",\"workspace\":\"\",\"session\":\"\",\"tab\":\"things\"}"
+        t.frame()
+        assert (t.last & WANTS_SAVE) == 0
+        assert t.find("Configure Server & Token") is .Some(_)
+        assert phone_close(t.h)
+        assert !phone_close(t.h)
+        assert phone_event(t.h, ui.engine.EV_TICK, 0, 0, 0, 1, false, []) == 0
+    }
+}
+
+test "the server, tab and choices come back after a restart" {
+    provide { ui.WindowHost } {
+        let t = Host.ready()
+        t.tap("ptc")
+        t.tap("Devices")
+        let saved = t.saved()
+        assert saved.contains("\"server\":\"http://100.71.215.84:8780\"") && saved.contains("\"workspace\":\"ptc\"") && saved.contains("\"tab\":\"devices\"")
+        let again = Host.open(saved)
+        assert again.world(SNAPSHOT)
+        assert again.saved() == saved
+        assert Host.open("not json").h != 0
+        assert phone_close(t.h) && phone_close(again.h)
+    }
+}
+
+test "a short buffer keeps what it was asked for" {
+    provide { ui.WindowHost } {
+        let t = Host.ready()
+        t.tap("GitHub")
+        let small = Vec.filled(4, 0u8)
+        assert phone_take_url(t.h, mut small) == 19
+        assert t.url() == "https://github.com/"
+        assert t.url().is_empty()
+        assert phone_close(t.h)
+    }
+}
+
+test "only a snapshot or host news is taken" {
+    provide { ui.WindowHost } {
+        let t = Host.ready()
+        for bad in ["", "<html>", "{}", "[]"] { assert !t.world(bad) }
+        assert t.find("Agent Board") is .Some(_)
+        assert phone_close(t.h)
+    }
+}
+
+test "Things: pages open on the web, the rest show their unit file" {
+    provide { ui.WindowHost } {
+        let t = Host.ready()
+        t.tap("Agent Board")
+        assert t.url() == "http://100.71.215.84:8780/s/abc/board/"
+        t.tap("Relay token")
+        assert t.url().is_empty() && t.find("[unit]") is .Some(_)
+        t.tap("Back")
+        t.tap("Unit file of GitHub")
+        assert t.url().is_empty() && t.find("type = \"link\"") is .Some(_)
+        t.tap("Back")
+        t.tap("Claims")
+        assert t.find("claims.db") is .Some(_) && t.find("GitHub") is .None
+        assert phone_close(t.h)
+    }
+}
+
+test "only web addresses open" {
+    let t = Thing { id: "x", workspace: "", kind: "link", name: "", url: "javascript:alert(1)", toml: "", device: "", private: false }
+    assert page_of(t, "http://core").is_empty()
+    for url in [CONFIGURE_URL.clone(), "file:///etc/passwd", "//evil.example.com/", "api.github.com"] { t.url = url.clone(); assert page_of(t, "http://core").is_empty() }
+    t.url = "/s/1/"
+    assert page_of(t, "http://core") == "http://core/s/1/" && page_of(t, "").is_empty()
+}
+
+test "widgets and sharing ask Core" {
+    provide { ui.WindowHost } {
+        let t = Host.ready()
+        t.tap("Run again")
+        assert t.action() == "{\"action\":\"widget.action\",\"id\":\"w1\",\"tap\":\"rerun\"}"
+        let p = std.hot.box_take<Phone>(t.h)
+        p.app.update(.Private { on: true })
+        std.hot.box_put<Phone>(t.h, move p)
+        assert t.action() == "{\"action\":\"share.private\",\"id\":\"home\",\"private\":true}"
+        assert t.action().is_empty()
+        assert phone_close(t.h)
+    }
+}
+
+test "Sessions: a message is typed, sent and leaves the field" {
+    provide { ui.WindowHost } {
+        let t = Host.ready()
+        t.tap("Sessions")
+        assert !t.keyboard() && t.editing().is_empty()
+        t.tap("Message")
+        assert t.keyboard() && t.editing() == "t"
+        // The host always sends the whole field.
+        t.send(ui.engine.EV_COMMIT, 0, 0, "h")
+        t.send(ui.engine.EV_PREEDIT, 0, 0, "hé \"you\"")
+        assert t.keyboard() && t.editing() == "thé \"you\""
+        t.send(ui.engine.EV_KEY, 13, 0, "")
+        // Down for one frame, so the host drops the text it still holds, then up again.
+        assert !t.keyboard() && (t.last & 1) != 0
+        assert t.action() == "{\"action\":\"session.send\",\"id\":\"s1\",\"text\":\"hé \\\"you\\\"\"}"
+        t.frame()
+        assert t.keyboard() && t.editing() == "t"
+        assert phone_close(t.h)
+    }
+}
+
+test "a message is kept while Core is away, or when Core refuses it" {
+    provide { ui.WindowHost } {
+        let t = Host.ready()
+        t.tap("Sessions")
+        t.tap("Message")
+        t.send(ui.engine.EV_COMMIT, 0, 0, "hello")
+        assert t.world("{\"host\":{\"link\":\"offline\"}}")
+        t.tap("Send")
+        assert t.action().is_empty() && t.editing() == "thello" && t.find("Core is offline") is .Some(_)
+        assert t.world(SNAPSHOT)
+        t.tap("Send")
+        let body = t.action()
+        assert body.contains("\"text\":\"hello\"") && t.editing() == "t"
+        assert t.world("{\"host\":{\"notice\":\"Core said no\",\"failed\":$body}}")
+        assert t.editing() == "thello" && t.find("Core said no") is .Some(_)
+        assert phone_close(t.h)
+    }
+}
+
+test "a tap anywhere in the conversation closes the keyboard" {
+    provide { ui.WindowHost } {
+        let t = Host.ready()
+        t.tap("Sessions")
+        for label in ["Close keyboard", "Check the grants"] {
+            t.tap("Message")
+            assert t.editing() == "t" && t.find("Settings") is .None
+            t.tap(label)
+            assert t.editing().is_empty() && t.find("Settings") is .Some(_)
+        }
+        assert phone_close(t.h)
+    }
+}
+
+test "handoff and picking a session" {
+    provide { ui.WindowHost } {
+        let t = Host.ready()
+        t.tap("Sessions")
+        let p = std.hot.box_take<Phone>(t.h)
+        p.app.update(.Targets { open: true })
+        p.app.update(.Handoff { device: "mac" })
+        p.app.update(.PickSession { id: "s2" })
+        std.hot.box_put<Phone>(t.h, move p)
+        assert t.action() == "{\"action\":\"session.handoff\",\"id\":\"s1\",\"device\":\"mac\"}"
+        assert t.saved().contains("\"session\":\"s2\"")
+        assert phone_close(t.h)
+    }
+}
+
+test "a secret goes to Core once and is never saved" {
+    provide { ui.WindowHost } {
+        let t = Host.ready()
+        t.tap("Sessions")
+        t.tap("Secret value")
+        assert t.editing() == "s"
+        t.send(ui.engine.EV_COMMIT, 0, 0, "hunter2")
+        assert t.editing() == "shunter2" && !t.saved().contains("hunter2") && t.find("hunter2") is .None
+        t.tap("Save")
+        assert t.action() == "{\"action\":\"secret.submit\",\"id\":\"s1\",\"secret\":\"k1\",\"value\":\"hunter2\"}"
+        assert t.editing().is_empty() && t.action().is_empty()
+        t.tap("Decline")
+        assert t.action() == "{\"action\":\"secret.decline\",\"id\":\"s1\",\"secret\":\"k1\"}"
+        assert phone_close(t.h)
+    }
+}
+
+test "a half typed secret is dropped when the request changes or the person leaves" {
+    provide { ui.WindowHost } {
+        let t = Host.ready()
+        t.tap("Sessions")
+        t.tap("Secret value")
+        t.send(ui.engine.EV_COMMIT, 0, 0, "hunter2")
+        assert t.world(SNAPSHOT.replace("\"id\":\"k1\"", "\"id\":\"k2\""))
+        assert t.editing().is_empty() && !t.keyboard()
+        // Late text from the keyboard has nowhere to go.
+        t.send(ui.engine.EV_COMMIT, 0, 0, "hunter2")
+        t.tap("Save")
+        assert t.action().is_empty()
+        assert phone_close(t.h)
+    }
+}
+
+test "secrets only travel over https or Tailscale" {
+    for ok in ["https://one.example.com", "http://100.71.215.84:8780", "http://100.64.0.1", "http://100.127.255.255/"] { assert safe_for_secrets(ok) }
+    for bad in ["http://one.example.com", "http://100.63.0.1", "http://100.128.0.1", "http://100.71.215.84.evil.com", "http://100.71.215.84:x@evil.com", "http://100.71.215", "http://192.168.1.2", ""] { assert !safe_for_secrets(bad) }
+}
+
+test "Devices: approving takes one tap and revoking takes two" {
+    provide { ui.WindowHost } {
+        let t = Host.ready()
+        t.tap("Devices")
+        assert t.find("7F3A 91C2 0B5E D4A8 63F1 2C9D E807 5AB4") is .Some(_)
+        t.tap("Approve")
+        assert t.action() == "{\"action\":\"grant.approve\",\"id\":\"g1\"}"
+        t.tap("Revoke")
+        assert t.action().is_empty()
+        t.tap("Tap again to revoke")
+        assert t.action() == "{\"action\":\"grant.revoke\",\"id\":\"g2\"}"
+        assert phone_close(t.h)
+    }
+}
+
+test "Settings asks the host for the server form, and a new server clears the old one's Things" {
+    provide { ui.WindowHost } {
+        let t = Host.ready()
+        t.tap("Settings")
+        assert t.find("Live") is .Some(_)
+        t.tap("Configure Server & Token")
+        assert t.url() == CONFIGURE_URL
+        assert t.world("{\"host\":{\"link\":\"offline\",\"notice\":\"Core needs a token\"}}")
+        assert t.find("Core needs a token") is .Some(_)
+        assert t.world("{\"host\":{\"server\":\"https://other.example.com\",\"link\":\"connecting\"}}")
+        assert t.find("Connecting") is .Some(_) && t.find("Core needs a token") is .None
+        t.tap("Things")
+        assert t.find("GitHub") is .None
+        assert phone_close(t.h)
+    }
+}
+
+test "text wraps by width and loses nothing" {
+    assert wrap("one two three", 7.0, |s| s.len().to_f32()) == "one two\nthree"
+    assert wrap("abcdefgh", 3.0, |s| s.len().to_f32()) == "abc\ndef\ngh"
+    assert wrap("a\n\n  b", 9.0, |s| s.len().to_f32()) == "a\n\n  b"
+}
