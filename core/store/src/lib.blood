@@ -1,0 +1,5 @@
+namespace one.core.store
+
+pub fn version() -> str {
+    "0.1.0"
+}

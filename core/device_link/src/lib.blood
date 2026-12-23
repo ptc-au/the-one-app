@@ -1,0 +1,5 @@
+namespace one.core.device_link
+
+pub fn version() -> str {
+    "0.1.0"
+}

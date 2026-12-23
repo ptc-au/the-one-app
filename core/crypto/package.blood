@@ -1,0 +1,6 @@
+Package {
+    name: "one.core.crypto"
+    src: "src"
+    caps: [.Random]
+    test_caps: [.Random]
+}

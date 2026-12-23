@@ -1,0 +1,5 @@
+namespace one.core.crypto
+
+pub fn version() -> str {
+    "0.1.0"
+}

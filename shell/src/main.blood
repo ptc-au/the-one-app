@@ -1,0 +1,5 @@
+namespace one.shell
+
+pub fn main() -> u8 {
+    0u8
+}

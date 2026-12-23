@@ -1,0 +1,41 @@
+{
+  "bindings": {},
+  "ok": true,
+  "value": [
+    1537,
+    [
+      "RangeError",
+      "Value exceeds the maximum depth of 256."
+    ],
+    1538,
+    [
+      "RangeError",
+      "Value exceeds the maximum depth of 256."
+    ],
+    513,
+    [
+      "RangeError",
+      "Value exceeds the maximum depth of 256."
+    ],
+    [
+      "RangeError",
+      "Value exceeds the maximum depth of 256."
+    ],
+    1537,
+    [
+      "RangeError",
+      "Value exceeds the maximum depth of 256."
+    ],
+    [
+      "RangeError",
+      "Value exceeds the maximum depth of 256."
+    ],
+    [
+      "RangeError",
+      "Value exceeds the maximum depth of 256."
+    ],
+    1625
+  ],
+  "logs": [],
+  "metadata": null
+}

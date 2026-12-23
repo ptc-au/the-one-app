@@ -1,0 +1,5 @@
+namespace one.core.plugin_host
+
+pub fn version() -> str {
+    "0.1.0"
+}

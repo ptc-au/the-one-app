@@ -1,0 +1,12 @@
+pkg/
+bin/
+.blood/
+.blood-store/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.o
+*.a
+*.so
+*.dylib
+.DS_Store

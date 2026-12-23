@@ -1,0 +1,14 @@
+Package {
+    name: "one.core.server"
+    src: "src"
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Env]
+    test_caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Env]
+    deps: [
+        Dep { name: "http", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "one.core.crypto", caps: [.Random] }
+        Dep { name: "one.core.store", caps: [.Clock, .Fs, .Stdio, .Random] }
+        Dep { name: "one.core.world", caps: [.Clock, .Fs, .Stdio, .Random] }
+        Dep { name: "one.core.plugin_host", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "one.core.device_link", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Env] }
+    ]
+}
