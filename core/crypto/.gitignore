@@ -1,0 +1,2 @@
+# The root .gitignore drops *.so, but this one is a text linker script.
+!lib/linux/libsodium.so

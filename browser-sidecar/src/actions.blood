@@ -1,0 +1,447 @@
+/// The named actions. Each one maps to fixed CDP calls; callers can never pass CDP through.
+namespace one.browser_sidecar
+
+const NAV_TIMEOUT_MS: f64 = 15000.0
+const SNAPSHOT_MAX: u64 = 800
+/// 1Password's Chrome Web Store id.
+const ONE_PASSWORD: str = "aeblfdkhhhdcdjpifhhbdiojplfjncoa"
+
+pub struct Host { engines: Vec<Engine> }
+
+pub fn Host.new() -> Host { Host { engines: Vec.new_linear<Engine>() } }
+
+pub fn Host.is_idle(h: Host) -> bool { h.engines.is_empty() }
+
+pub fn Host.close(move h: Host) needs { std.sys.Process } {
+    let Host { engines } = move h
+    Vec.drain_with(move engines) { move e => Engine.shut(move e) }
+}
+
+pub fn Host.drain(mut h: Host) needs { std.sys.Clock, std.sys.Process } {
+    for i in 0..h.engines.len() {
+        try { h.engines[i].drain(0)? } catch { Failure { .. } => () }
+    }
+    h.drop_dead()
+}
+
+fn Host.drop_dead(mut h: Host) needs { std.sys.Process } {
+    let i: u64 = 0
+    while i < h.engines.len() {
+        if h.engines[i].alive { i += 1; continue }
+        try { Engine.shut(move h.engines.remove(i)?) } catch { std.NotFound => return }
+    }
+}
+
+fn reply_error(id: str, code: i64, message: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":$code,\"message\":${quoted(message)}}}"
+}
+
+pub fn Host.answer(mut h: Host, line: [u8]) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let req = try { std.json.Value.parse_bytes(line)? } catch {
+        std.json.Bad { .. } => return reply_error("null", -32700, "Not valid JSON")
+    }
+    let id = match req.get_first_view("id") { .Some(v) => v.encode(), .None => "" }
+    let method = text_at(req, "method")
+    let empty = std.json.Value.Null
+    let params = match req.get_first_view("params") { .Some(p) => p.to_owned(), .None => move empty }
+    let reply = try { "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":${h.run(method, params)?}}" } catch {
+        Failure { message } => reply_error(if id.is_empty() { "null" } else { id }, if message.starts_with("Unknown action") { -32601 } else { -32000 }, message)
+    }
+    h.drop_dead()
+    if id.is_empty() { "" } else { reply }
+}
+
+fn profile_root() -> str needs { std.sys.Env } fails { Failure } {
+    if std.sys.Env.var("ONE_DATA_DIR") is .Some(d) { if !d.is_empty() { return "$d/browser-profiles" } }
+    let home = std.sys.Env.var("HOME") ?? ""
+    if home.is_empty() { fail engine_failure("HOME is not set") }
+    "$home/.local/share/one-v2/browser-profiles"
+}
+
+/// Names become folder names, so only plain characters pass.
+pub fn valid_profile(name: str) -> bool {
+    if name.is_empty() || name.len() > 64 { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') { return false }
+    }
+    true
+}
+
+pub fn valid_url(url: str) -> bool {
+    url == "about:blank" || url.starts_with("https://") || url.starts_with("http://")
+}
+
+fn want_profile(p: std.json.Value) -> str fails { Failure } {
+    let name = text_at(p, "profile")
+    if !valid_profile(name) { fail engine_failure("profile must be 1 to 64 of a-z, 0-9 and -") }
+    name
+}
+
+fn want_url(p: std.json.Value) -> str fails { Failure } {
+    let url = text_at(p, "url")
+    if !valid_url(url) { fail engine_failure("Only http and https addresses open here") }
+    url
+}
+
+fn Host.engine_for(mut h: Host, profile: str) -> u64 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { Failure } {
+    for i in 0..h.engines.len() { if h.engines[i].profile == profile { return i } }
+    let dir = "${profile_root()?}/$profile"
+    if !(std.sys.Fs.exists(dir) ?? false) { fail engine_failure("No browser profile named $profile") }
+    h.engines.push_linear(Engine.launch(profile, dir)?)
+    let at = h.engines.len() - 1
+    try { h.engines[at].prepare()? } catch {
+        Failure { message } => {
+            h.engines[at].alive = false
+            fail Failure { message }
+        }
+    }
+    at
+}
+
+fn Host.find_tab(h: Host, p: std.json.Value) -> (u64, u64) fails { Failure } {
+    let id = text_at(p, "tab")
+    for i in 0..h.engines.len() {
+        if h.engines[i].tab_index(id) is .Some(t) { return (i, t) }
+    }
+    fail engine_failure("No open tab with that id")
+}
+
+fn tab_json(e: Engine, t: u64) -> str {
+    "{\"tab\":${quoted(e.tabs[t].id)},\"profile\":${quoted(e.profile)},\"url\":${quoted(e.tabs[t].url)},\"title\":${quoted(e.tabs[t].title)},\"loading\":${e.tabs[t].loading}}"
+}
+
+fn Engine.on_tab(mut e: Engine, t: u64, method: str, params: str) -> std.json.Value needs { std.sys.Clock } fails { Failure } {
+    let session = e.tabs[t].session.clone()
+    e.call(session, method, params)?
+}
+
+fn Engine.size_tab(mut e: Engine, t: u64, p: std.json.Value) needs { std.sys.Clock } fails { Failure } {
+    let w = count_at(p, "width")
+    let h = count_at(p, "height")
+    if w == 0 || h == 0 || w > 8192 || h > 8192 || (e.tabs[t].width == w && e.tabs[t].height == h) { return }
+    let scale = number_at(p, "scale", 1.0)
+    let _ = e.on_tab(t, "Emulation.setDeviceMetricsOverride", "{\"width\":$w,\"height\":$h,\"deviceScaleFactor\":$scale,\"mobile\":false}")?
+    e.tabs[t].width = w
+    e.tabs[t].height = h
+}
+
+/// Waits for the main frame to finish loading, unless the caller passed `wait: false`.
+fn Engine.settle(mut e: Engine, tab: str, p: std.json.Value) needs { std.sys.Clock } fails { Failure } {
+    if !flag_at(p, "wait", true) { return }
+    let left = number_at(p, "timeout_ms", NAV_TIMEOUT_MS)
+    let deadline = std.sys.Clock.now() + (std.num.clamp(left, 0.0, 120000.0) * 1000000.0).to_u64()
+    let quiet: u64 = 0
+    while std.sys.Clock.now() < deadline {
+        e.drain(50_000_000)?
+        let .Some(t) = e.tab_index(tab) else { fail engine_failure("The tab closed") }
+        if e.tabs[t].loading { quiet = 0 } else { quiet += 1 }
+        if quiet >= 2 { break }
+    }
+    e.read_address(tab)?
+}
+
+/// Target events report the title late, so ask the page's history for the address and title it has now.
+fn Engine.read_address(mut e: Engine, tab: str) needs { std.sys.Clock } fails { Failure } {
+    let .Some(t) = e.tab_index(tab) else { fail engine_failure("The tab closed") }
+    let hist = e.on_tab(t, "Page.getNavigationHistory", "{}")?
+    let .Some(entries) = hist.get_first_view("entries") else { return }
+    let .Some(entry) = entries.at_view(count_at(hist, "currentIndex")) else { return }
+    e.tabs[t].url = text_at(entry, "url")
+    e.tabs[t].title = text_at(entry, "title")
+}
+
+fn Engine.go(mut e: Engine, t: u64, url: str, p: std.json.Value) needs { std.sys.Clock } fails { Failure } {
+    let tab = e.tabs[t].id.clone()
+    let got = e.on_tab(t, "Page.navigate", "{\"url\":${quoted(url)}}")?
+    let problem = text_at(got, "errorText")
+    if !problem.is_empty() { fail engine_failure("Could not open $url: $problem") }
+    e.settle(tab, p)?
+}
+
+fn Engine.step_history(mut e: Engine, t: u64, by: i64, p: std.json.Value) needs { std.sys.Clock } fails { Failure } {
+    let tab = e.tabs[t].id.clone()
+    let hist = e.on_tab(t, "Page.getNavigationHistory", "{}")?
+    let to = count_at(hist, "currentIndex").to_i64() + by
+    let .Some(entries) = hist.get_first_view("entries") else { return }
+    if to < 0 { return }
+    let .Some(entry) = entries.at_view(to.to_u64()) else { return }
+    let id = count_at(entry, "id")
+    let _ = e.on_tab(t, "Page.navigateToHistoryEntry", "{\"entryId\":$id}")?
+    e.settle(tab, p)?
+}
+
+/// A ref is `e` plus the DOM node's backend id, so it stays good until the node goes away.
+fn node_of(p: std.json.Value) -> u64 fails { Failure } {
+    let r = text_at(p, "ref")
+    if r.starts_with("e") {
+        let n = std.num.parse_u64(r[1..r.len()]) ?? 0
+        if n > 0 { return n }
+    }
+    fail engine_failure("ref must come from a snapshot, like e12")
+}
+
+fn Engine.point_of(mut e: Engine, t: u64, p: std.json.Value) -> (f64, f64) needs { std.sys.Clock } fails { Failure } {
+    if text_at(p, "ref").is_empty() {
+        let x = number_at(p, "x", -1.0)
+        let y = number_at(p, "y", -1.0)
+        if x < 0.0 || y < 0.0 { fail engine_failure("Give a ref, or x and y") }
+        return (x, y)
+    }
+    let node = node_of(p)?
+    let _ = e.on_tab(t, "DOM.scrollIntoViewIfNeeded", "{\"backendNodeId\":$node}")?
+    let got = e.on_tab(t, "DOM.getContentQuads", "{\"backendNodeId\":$node}")?
+    let .Some(quads) = got.get_first_view("quads") else { fail engine_failure("That element is not visible") }
+    let .Some(q) = quads.at_view(0) else { fail engine_failure("That element is not visible") }
+    let x = 0.0
+    let y = 0.0
+    for i in 0..4 {
+        if q.at_view(i * 2) is .Some(v) { x += (v.as_f64() ?? 0.0) / 4.0 }
+        if q.at_view(i * 2 + 1) is .Some(v) { y += (v.as_f64() ?? 0.0) / 4.0 }
+    }
+    (x, y)
+}
+
+fn Engine.click(mut e: Engine, t: u64, p: std.json.Value) needs { std.sys.Clock } fails { Failure } {
+    let (x, y) = e.point_of(t, p)?
+    let clicks = if count_at(p, "clicks") > 1 { count_at(p, "clicks") } else { 1u64 }
+    let _ = e.on_tab(t, "Input.dispatchMouseEvent", "{\"type\":\"mouseMoved\",\"x\":$x,\"y\":$y}")?
+    for kind in ["mousePressed", "mouseReleased"] {
+        let _ = e.on_tab(t, "Input.dispatchMouseEvent", "{\"type\":\"$kind\",\"x\":$x,\"y\":$y,\"button\":\"left\",\"clickCount\":$clicks}")?
+    }
+}
+
+/// With a ref, replaces that field's value. Without one, types into whatever has focus.
+fn Engine.fill(mut e: Engine, t: u64, p: std.json.Value) needs { std.sys.Clock } fails { Failure } {
+    let text = text_at(p, "text")
+    if !text_at(p, "ref").is_empty() {
+        let node = node_of(p)?
+        let got = e.on_tab(t, "DOM.resolveNode", "{\"backendNodeId\":$node}")?
+        let .Some(obj) = got.get_first_view("object") else { fail engine_failure("That element is gone") }
+        let js = "function(v){if(this instanceof HTMLSelectElement){const o=[...this.options].find(o=>o.value===v||o.label===v);if(!o)return 'missing';this.value=o.value;this.dispatchEvent(new Event('input',{bubbles:true}));this.dispatchEvent(new Event('change',{bubbles:true}));return 'done'}this.scrollIntoView({block:'center'});this.focus();if(this.select)this.select();else if(this.isContentEditable)getSelection().selectAllChildren(this);else return 'not a field';return 'type'}"
+        let res = e.on_tab(t, "Runtime.callFunctionOn", "{\"objectId\":${quoted(text_at(obj, "objectId"))},\"functionDeclaration\":${quoted(js)},\"arguments\":[{\"value\":${quoted(text)}}],\"returnByValue\":true}")?
+        let how = match res.get_first_view("result") { .Some(r) => text_at(r, "value"), .None => "" }
+        if how == "done" { return }
+        if how == "missing" { fail engine_failure("That list has no such option") }
+        if how != "type" { fail engine_failure("That element is not a field") }
+        if text.is_empty() { e.key(t, "Backspace", 0)?; return }
+    }
+    let _ = e.on_tab(t, "Input.insertText", "{\"text\":${quoted(text)}}")?
+}
+
+fn key_code(name: str) -> u64 {
+    match name {
+        "Backspace" => 8, "Tab" => 9, "Enter" => 13, "Escape" => 27, "Space" => 32
+        "PageUp" => 33, "PageDown" => 34, "End" => 35, "Home" => 36
+        "ArrowLeft" => 37, "ArrowUp" => 38, "ArrowRight" => 39, "ArrowDown" => 40, "Delete" => 46
+        _ => 0
+    }
+}
+
+fn Engine.key(mut e: Engine, t: u64, name: str, mods: u64) needs { std.sys.Clock } fails { Failure } {
+    let code = key_code(name)
+    let key = if name == "Space" { " " } else { name.clone() }
+    if code == 0 {
+        if name.is_empty() || name.floor_char_boundary(name.len() - 1) != 0 { fail engine_failure("Unknown key $name") }
+        let b = name.byte(0)
+        code = if b >= 'a' && b <= 'z' { b.to_u64() - 32 } else { b.to_u64() }
+    }
+    let text = if mods > 1 { "" } else if name == "Enter" { "\r" } else if key_code(name) == 0 || name == "Space" { key.clone() } else { "" }
+    // Browser-level editing shortcuts need the command by name when no real keyboard is attached.
+    let command = if mods == 2 || mods == 4 {
+        match name { "a" => "selectAll", "c" => "copy", "x" => "cut", "v" => "paste", "z" => "undo", _ => "" }
+    } else { "" }
+    let commands = if command.is_empty() { "" } else { ",\"commands\":[\"$command\"]" }
+    let kind = if text.is_empty() { "rawKeyDown" } else { "keyDown" }
+    let base = "\"key\":${quoted(key)},\"windowsVirtualKeyCode\":$code,\"modifiers\":$mods"
+    let _ = e.on_tab(t, "Input.dispatchKeyEvent", "{\"type\":\"$kind\",$base,\"text\":${quoted(text)}$commands}")?
+    let _ = e.on_tab(t, "Input.dispatchKeyEvent", "{\"type\":\"keyUp\",$base}")?
+}
+
+/// `Control+a`, `Shift+Tab`, `Enter`, `x`.
+fn Engine.press(mut e: Engine, t: u64, p: std.json.Value) needs { std.sys.Clock } fails { Failure } {
+    let combo = text_at(p, "key")
+    let mods: u64 = 0
+    let at: u64 = 0
+    for (name, bit) in [("Alt+", 1u64), ("Control+", 2u64), ("Meta+", 4u64), ("Shift+", 8u64)] {
+        if combo[at..combo.len()].starts_with(name) {
+            mods += bit
+            at += name.len()
+        }
+    }
+    let name = combo[at..combo.len()]
+    if mods == 8 && key_code(name) == 0 { mods = 0 }
+    e.key(t, name, mods)?
+}
+
+fn ax_text(node: std.json.Value, key: str) -> str {
+    let .Some(v) = node.get_first_view(key) else { return "" }
+    let .Some(x) = v.get_first_view("value") else { return "" }
+    x.as_str() ?? x.encode()
+}
+
+/// The page as its accessibility tree reads it: controls with refs, plus headings and text.
+fn Engine.snapshot(mut e: Engine, t: u64) -> str needs { std.sys.Clock } fails { Failure } {
+    let got = e.on_tab(t, "Accessibility.getFullAXTree", "{}")?
+    let controls = ["button", "link", "textbox", "searchbox", "combobox", "checkbox", "radio", "switch", "slider", "spinbutton", "tab", "menuitem", "option", "listbox"]
+    let rows = ""
+    let n: u64 = 0
+    let more = false
+    if got.get_first_view("nodes") is .Some(nodes) {
+        for i in 0..nodes.len() {
+            let .Some(node) = nodes.at_view(i) else { continue }
+            if flag_at(node, "ignored", false) { continue }
+            let role = ax_text(node, "role")
+            let control = false
+            for c in controls { if role == c { control = true } }
+            if !control && role != "heading" && role != "StaticText" && role != "image" { continue }
+            let name = ax_text(node, "name")
+            if name.is_empty() && !control { continue }
+            if n == SNAPSHOT_MAX { more = true; break }
+            if n > 0 { rows.push(",") }
+            rows.push("{\"role\":${quoted(role)},\"name\":${quoted(name)}")
+            if control {
+                let id = count_at(node, "backendDOMNodeId")
+                rows.push(",\"ref\":\"e$id\"")
+                let value = ax_text(node, "value")
+                if !value.is_empty() { rows.push(",\"value\":${quoted(value)}") }
+            }
+            rows.push("}")
+            n += 1
+        }
+    }
+    "{\"url\":${quoted(e.tabs[t].url)},\"title\":${quoted(e.tabs[t].title)},\"nodes\":[$rows],\"truncated\":$more}"
+}
+
+fn Engine.screenshot(mut e: Engine, t: u64, p: std.json.Value) -> str needs { std.sys.Clock } fails { Failure } {
+    e.size_tab(t, p)?
+    let got = e.on_tab(t, "Page.captureScreenshot", "{\"format\":\"png\"}")?
+    let png = text_at(got, "data")
+    if png.is_empty() { fail engine_failure("The page gave no picture") }
+    // FNV-1a: only tells the caller whether the picture changed.
+    let hash: u64 = 14695981039346656037
+    for i in 0..png.len() { hash = mix(hash, png.byte(i)) }
+    let mark = "$hash"
+    if text_at(p, "since") == mark { return "{\"frame\":\"$mark\",\"unchanged\":true}" }
+    "{\"frame\":\"$mark\",\"mime\":\"image/png\",\"data\":\"$png\"}"
+}
+
+@overflow(wrap)
+fn mix(h: u64, b: u8) -> u64 { (h ^ b.to_u64()) * 1099511628211 }
+
+/// Runs `body` calls for a profile, then closes the browser again if it has no tabs.
+fn Host.cookies(mut h: Host, p: std.json.Value, take_in: bool) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { Failure } {
+    let profile = want_profile(p)?
+    let at = h.engine_for(profile)?
+    let reply = ""
+    let problem = ""
+    try {
+        if take_in {
+            let .Some(list) = p.get_first_view("cookies") else { fail engine_failure("cookies is missing") }
+            if !list.is_array() { fail engine_failure("cookies must be a list") }
+            let _ = h.engines[at].call("", "Storage.setCookies", "{\"cookies\":${list.encode()}}")?
+            reply = "{\"imported\":${list.len()}}"
+        } else {
+            let got = h.engines[at].call("", "Storage.getCookies", "{}")?
+            let list = match got.get_first_view("cookies") { .Some(c) => c.encode(), .None => "[]" }
+            reply = "{\"profile\":\"$profile\",\"cookies\":$list}"
+        }
+    } catch { Failure { message } => problem = move message }
+    if h.engines[at].tabs.is_empty() { h.engines[at].alive = false }
+    if !problem.is_empty() { fail Failure { message: problem } }
+    reply
+}
+
+fn Host.run(mut h: Host, method: str, p: std.json.Value) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { Failure } {
+    match method {
+        "profile.create" => {
+            let name = want_profile(p)?
+            let root = profile_root()?
+            try {
+                std.sys.Fs.make_dir_all(root)?
+                if !std.sys.Fs.exists("$root/$name")? { std.sys.Fs.create_dir_mode("$root/$name", 448)? }
+            } catch { std.sys.IoError { .. } => fail engine_failure("Could not create the profile folder") }
+            return "{\"profile\":\"$name\"}"
+        }
+        "profile.list" => {
+            let root = profile_root()?
+            let out = "["
+            for entry in std.sys.Fs.list(root) ?? [] {
+                if !valid_profile(entry.name) { continue }
+                if out.len() > 1 { out.push(",") }
+                let onepassword = std.sys.Fs.exists("$root/${entry.name}/Default/Extensions/$ONE_PASSWORD") ?? false
+                let running = false
+                for i in 0..h.engines.len() { if h.engines[i].profile == entry.name { running = true } }
+                out.push("{\"profile\":\"${entry.name}\",\"running\":$running,\"one_password\":$onepassword}")
+            }
+            out.push("]")
+            return out
+        }
+        "profile.export_cookies_for_seal" => return h.cookies(p, false)?
+        "profile.import_sealed_cookies" => return h.cookies(p, true)?
+        "tabs.list" => {
+            let out = "["
+            for i in 0..h.engines.len() {
+                h.engines[i].drain(0)?
+                h.engines[i].adopt_popups()?
+                for t in 0..h.engines[i].tabs.len() {
+                    if out.len() > 1 { out.push(",") }
+                    let id = h.engines[i].tabs[t].id.clone()
+                    if !h.engines[i].tabs[t].loading { h.engines[i].read_address(id)? }
+                    out.push(tab_json(h.engines[i], t))
+                }
+            }
+            out.push("]")
+            return out
+        }
+        "tabs.open" => {
+            let profile = want_profile(p)?
+            let url = want_url(p)?
+            let i = h.engine_for(profile)?
+            let made = h.engines[i].call("", "Target.createTarget", "{\"url\":\"about:blank\"}")?
+            let id = text_at(made, "targetId")
+            h.engines[i].attach(id)?
+            let .Some(t) = h.engines[i].tab_index(id) else { fail engine_failure("The tab closed") }
+            h.engines[i].size_tab(t, p)?
+            if url != "about:blank" { h.engines[i].go(t, url, p)? }
+            let .Some(now) = h.engines[i].tab_index(id) else { fail engine_failure("The tab closed") }
+            return tab_json(h.engines[i], now)
+        }
+        "tabs.close" | "navigate" | "back" | "forward" | "reload" | "snapshot" | "click" | "fill" | "press" | "scroll" | "screenshot" | "console" | "network" => ()
+        _ => fail engine_failure("Unknown action $method")
+    }
+    let (i, t) = h.find_tab(p)?
+    let id = h.engines[i].tabs[t].id.clone()
+    match method {
+        "tabs.close" => {
+            let _ = h.engines[i].call("", "Target.closeTarget", "{\"targetId\":\"$id\"}")?
+            h.engines[i].forget(id)
+            // Lazy both ways: the last tab takes its browser process with it.
+            if h.engines[i].tabs.is_empty() { h.engines[i].alive = false }
+            return "{\"closed\":true}"
+        }
+        "navigate" => h.engines[i].go(t, want_url(p)?, p)?
+        "back" => h.engines[i].step_history(t, -1, p)?
+        "forward" => h.engines[i].step_history(t, 1, p)?
+        "reload" => {
+            let _ = h.engines[i].on_tab(t, "Page.reload", "{}")?
+            h.engines[i].settle(id, p)?
+        }
+        "snapshot" => return h.engines[i].snapshot(t)?
+        "screenshot" => return h.engines[i].screenshot(t, p)?
+        "console" => { h.engines[i].drain(0)?; return rows_json(h.engines[i].tabs[t].console) }
+        "network" => { h.engines[i].drain(0)?; return rows_json(h.engines[i].tabs[t].network) }
+        "click" => { h.engines[i].click(t, p)?; h.engines[i].settle(id, p)? }
+        "fill" => h.engines[i].fill(t, p)?
+        "press" => { h.engines[i].press(t, p)?; h.engines[i].settle(id, p)? }
+        "scroll" => {
+            let x = number_at(p, "x", 200.0)
+            let y = number_at(p, "y", 200.0)
+            let _ = h.engines[i].on_tab(t, "Input.dispatchMouseEvent", "{\"type\":\"mouseWheel\",\"x\":$x,\"y\":$y,\"deltaX\":${number_at(p, "dx", 0.0)},\"deltaY\":${number_at(p, "dy", 0.0)}}")?
+        }
+        _ => ()
+    }
+    h.engines[i].drain(0)?
+    let .Some(now) = h.engines[i].tab_index(id) else { return "{\"closed\":true}" }
+    tab_json(h.engines[i], now)
+}

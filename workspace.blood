@@ -40,5 +40,6 @@ Workspace {
         "core/server"
         "cli"
         "shell"
+        "browser-sidecar"
     ]
 }

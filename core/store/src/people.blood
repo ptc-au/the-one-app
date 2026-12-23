@@ -1,0 +1,380 @@
+namespace one.core.store
+
+// Users
+
+@derive(std.Eq, std.Show, std.Json)
+pub struct User { id: str, email: str, username: str, name: str, is_owner: bool, oidc_sub: Option<str>, created_at: i64 }
+
+pub struct NewUser { email: str, username: str, name: str, is_owner: bool = false, oidc_sub: Option<str> = .None }
+
+priv const USER_COLS: str = "id, email, username, name, is_owner, oidc_sub, created_at"
+
+priv fn users_of(rows: Vec<bsqlite.OutRow>) -> Vec<User> {
+    let out: Vec<User> = []
+    for r in rows {
+        out.push(User {
+            id: text_at(r, 0), email: text_at(r, 1), username: text_at(r, 2), name: text_at(r, 3),
+            is_owner: bool_at(r, 4), oidc_sub: opt_text_at(r, 5), created_at: int_at(r, 6),
+        })
+    }
+    out
+}
+
+priv fn one_user(mut s: Store, column: str, value: str) -> User needs { std.sys.Fs } fails { StoreError } {
+    let found = users_of(select(mut s, "SELECT $USER_COLS FROM users WHERE $column = ?", [txt(value)])?)
+    if found.is_empty() { fail .NotFound }
+    found[0].clone()
+}
+
+/// Email and username are kept in lower case, and each can be used once.
+pub fn Store.create_user(mut s: Store, new: NewUser) -> User needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { StoreError } {
+    if new.email.is_empty() || new.username.is_empty() { fail .Invalid }
+    let id = new_id()
+    let _ = write(mut s, "INSERT INTO users($USER_COLS) VALUES(?,?,?,?,?,?,?)", [
+        txt(id), txt(std.text.lower(new.email)), txt(std.text.lower(new.username)), txt(new.name),
+        flag(new.is_owner), opt_txt(new.oidc_sub), int(now_ms()),
+    ])?
+    s.get_user(id)?
+}
+
+pub fn Store.get_user(mut s: Store, id: str) -> User needs { std.sys.Fs } fails { StoreError } { one_user(mut s, "id", id)? }
+pub fn Store.get_user_by_email(mut s: Store, email: str) -> User needs { std.sys.Fs } fails { StoreError } { one_user(mut s, "email", std.text.lower(email))? }
+pub fn Store.get_user_by_username(mut s: Store, username: str) -> User needs { std.sys.Fs } fails { StoreError } { one_user(mut s, "username", std.text.lower(username))? }
+pub fn Store.get_user_by_oidc_sub(mut s: Store, oidc_sub: str) -> User needs { std.sys.Fs } fails { StoreError } { one_user(mut s, "oidc_sub", oidc_sub)? }
+
+pub fn Store.list_users(mut s: Store) -> Vec<User> needs { std.sys.Fs } fails { StoreError } {
+    users_of(select(mut s, "SELECT $USER_COLS FROM users ORDER BY username", [])?)
+}
+
+/// Saves every field of `u` except `id` and `created_at`.
+pub fn Store.update_user(mut s: Store, u: User) needs { std.sys.Fs } fails { StoreError } {
+    if u.email.is_empty() || u.username.is_empty() { fail .Invalid }
+    write_one(mut s, "UPDATE users SET email = ?, username = ?, name = ?, is_owner = ?, oidc_sub = ? WHERE id = ?",
+        [txt(std.text.lower(u.email)), txt(std.text.lower(u.username)), txt(u.name), flag(u.is_owner), opt_txt(u.oidc_sub), txt(u.id)])?
+}
+
+// Groups
+
+@derive(std.Eq, std.Show, std.Json)
+pub struct Group { id: str, name: str, workspace_id: Option<str>, created_at: i64 }
+
+/// A user or a group: something that can be in a group or hold a role.
+@derive(std.Eq, std.Hash, std.Show, std.Json)
+pub enum Party { User { id: str }, Group { id: str } }
+
+pub fn Party.user(id: str) -> Party { Party.User { id: id.clone() } }
+pub fn Party.group(id: str) -> Party { Party.Group { id: id.clone() } }
+
+priv fn party_type(p: Party) -> str { match p { .User { .. } => "user", .Group { .. } => "group" } }
+priv fn party_id(p: Party) -> str { match p { .User { id } => id.clone(), .Group { id } => id.clone() } }
+priv fn party_at(r: bsqlite.OutRow, i: u64) -> Party {
+    if text_at(r, i) == "user" { Party.User { id: text_at(r, i + 1) } } else { Party.Group { id: text_at(r, i + 1) } }
+}
+
+priv fn parties_of(rows: Vec<bsqlite.OutRow>) -> Vec<Party> {
+    let out: Vec<Party> = []
+    for r in rows { out.push(party_at(r, 0)) }
+    out
+}
+
+priv fn groups_of(rows: Vec<bsqlite.OutRow>) -> Vec<Group> {
+    let out: Vec<Group> = []
+    for r in rows { out.push(Group { id: text_at(r, 0), name: text_at(r, 1), workspace_id: opt_text_at(r, 2), created_at: int_at(r, 3) }) }
+    out
+}
+
+pub fn Store.create_group(mut s: Store, name: str, workspace_id: Option<str>) -> Group needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { StoreError } {
+    if name.is_empty() { fail .Invalid }
+    let id = new_id()
+    let _ = write(mut s, "INSERT INTO groups(id, name, workspace_id, created_at) VALUES(?,?,?,?)", [txt(id), txt(name), opt_txt(workspace_id), int(now_ms())])?
+    s.get_group(id)?
+}
+
+pub fn Store.get_group(mut s: Store, id: str) -> Group needs { std.sys.Fs } fails { StoreError } {
+    let found = groups_of(select(mut s, "SELECT id, name, workspace_id, created_at FROM groups WHERE id = ?", [txt(id)])?)
+    if found.is_empty() { fail .NotFound }
+    found[0].clone()
+}
+
+pub fn Store.list_groups(mut s: Store) -> Vec<Group> needs { std.sys.Fs } fails { StoreError } {
+    groups_of(select(mut s, "SELECT id, name, workspace_id, created_at FROM groups ORDER BY name, id", [])?)
+}
+
+/// Deletes a group with its members and roles.
+pub fn Store.delete_group(mut s: Store, id: str) needs { std.sys.Fs } fails { StoreError } {
+    begin(mut s)?
+    errdefer rollback(mut s)
+    let _ = write(mut s, "DELETE FROM roles WHERE party_type = 'group' AND party_id = ?", [txt(id)])?
+    let _ = write(mut s, "DELETE FROM group_members WHERE group_id = ?", [txt(id)])?
+    let _ = write(mut s, "DELETE FROM group_members WHERE member_type = 'group' AND member_id = ?", [txt(id)])?
+    write_one(mut s, "DELETE FROM groups WHERE id = ?", [txt(id)])?
+    commit(mut s)?
+}
+
+priv fn check_party(mut s: Store, p: Party) needs { std.sys.Fs } fails { StoreError } {
+    match p {
+        .User { id } => { let _ = s.get_user(id)? }
+        .Group { id } => { let _ = s.get_group(id)? }
+    }
+}
+
+/// Adding someone twice changes nothing.
+pub fn Store.add_group_member(mut s: Store, group_id: str, member: Party) needs { std.sys.Fs } fails { StoreError } {
+    check_party(mut s, member)?
+    if member == Party.group(group_id) { fail .Invalid }
+    let _ = write(mut s, "INSERT INTO group_members(group_id, member_type, member_id) VALUES(?,?,?) ON CONFLICT DO NOTHING",
+        [txt(group_id), txt(party_type(member)), txt(party_id(member))])?
+}
+
+pub fn Store.remove_group_member(mut s: Store, group_id: str, member: Party) needs { std.sys.Fs } fails { StoreError } {
+    write_one(mut s, "DELETE FROM group_members WHERE group_id = ? AND member_type = ? AND member_id = ?",
+        [txt(group_id), txt(party_type(member)), txt(party_id(member))])?
+}
+
+pub fn Store.list_group_members(mut s: Store, group_id: str) -> Vec<Party> needs { std.sys.Fs } fails { StoreError } {
+    parties_of(select(mut s, "SELECT member_type, member_id FROM group_members WHERE group_id = ? ORDER BY member_type, member_id", [txt(group_id)])?)
+}
+
+/// The user, then every group they are in, directly or through another group. Groups that contain
+/// each other are fine.
+pub fn Store.parties_of_user(mut s: Store, user_id: str) -> Vec<Party> needs { std.sys.Fs } fails { StoreError } {
+    let found: Vec<Party> = [Party.user(user_id)]
+    let next = 0u64
+    while next < found.len() {
+        let p = found[next].clone()
+        next += 1
+        for r in select(mut s, "SELECT group_id FROM group_members WHERE member_type = ? AND member_id = ?", [txt(party_type(p)), txt(party_id(p))])? {
+            let g = Party.Group { id: text_at(r, 0) }
+            if !found.contains(g) { found.push(g) }
+        }
+    }
+    found
+}
+
+// Roles
+
+@derive(Copy, std.Eq, std.Hash, std.Show, std.Json)
+pub enum TargetType { Workspace, Thing }
+
+/// `role` is `none`, `viewer`, `member`, `editor` or `admin`.
+@derive(std.Eq, std.Show, std.Json)
+pub struct RoleRow { target_type: TargetType, target_id: str, party: Party, role: str }
+
+priv const ROLE_ORDER: [str; 5] = ["none", "viewer", "member", "editor", "admin"]
+
+priv fn role_rank(role: str) -> Option<u64> {
+    for i in 0u64..5u64 { if ROLE_ORDER[i] == role { return .Some(i) } }
+    .None
+}
+
+priv fn target_text(t: TargetType) -> str { match t { .Workspace => "workspace", .Thing => "thing" } }
+
+priv fn roles_of(rows: Vec<bsqlite.OutRow>) -> Vec<RoleRow> {
+    let out: Vec<RoleRow> = []
+    for r in rows {
+        let target_type = if text_at(r, 0) == "workspace" { TargetType.Workspace } else { TargetType.Thing }
+        out.push(RoleRow { target_type, target_id: text_at(r, 1), party: party_at(r, 2), role: text_at(r, 4) })
+    }
+    out
+}
+
+/// Sets a party's role on a workspace or Thing, replacing the one it had. `none` shuts the party
+/// out; use `clear_role` to go back to what it gets from above.
+pub fn Store.set_role(mut s: Store, target_type: TargetType, target_id: str, party: Party, role: str) needs { std.sys.Fs } fails { StoreError } {
+    match target_type {
+        .Workspace => { let _ = s.get_workspace(target_id)? }
+        .Thing => { let _ = s.get_thing(target_id)? }
+    }
+    check_party(mut s, party)?
+    let _ = write(mut s, "INSERT INTO roles(target_type, target_id, party_type, party_id, role) VALUES(?,?,?,?,?) ON CONFLICT(target_type, target_id, party_type, party_id) DO UPDATE SET role = excluded.role",
+        [txt(target_text(target_type)), txt(target_id), txt(party_type(party)), txt(party_id(party)), txt(role)])?
+}
+
+pub fn Store.clear_role(mut s: Store, target_type: TargetType, target_id: str, party: Party) needs { std.sys.Fs } fails { StoreError } {
+    write_one(mut s, "DELETE FROM roles WHERE target_type = ? AND target_id = ? AND party_type = ? AND party_id = ?",
+        [txt(target_text(target_type)), txt(target_id), txt(party_type(party)), txt(party_id(party))])?
+}
+
+pub fn Store.list_roles_on(mut s: Store, target_type: TargetType, target_id: str) -> Vec<RoleRow> needs { std.sys.Fs } fails { StoreError } {
+    roles_of(select(mut s, "SELECT target_type, target_id, party_type, party_id, role FROM roles WHERE target_type = ? AND target_id = ? ORDER BY party_type, party_id",
+        [txt(target_text(target_type)), txt(target_id)])?)
+}
+
+pub fn Store.list_roles_of(mut s: Store, party: Party) -> Vec<RoleRow> needs { std.sys.Fs } fails { StoreError } {
+    roles_of(select(mut s, "SELECT target_type, target_id, party_type, party_id, role FROM roles WHERE party_type = ? AND party_id = ? ORDER BY target_type, target_id",
+        [txt(party_type(party)), txt(party_id(party))])?)
+}
+
+// Devices
+
+/// Keys are hex. `status` is `pending`, `active` or `revoked`.
+@derive(std.Eq, std.Show, std.Json)
+pub struct Device {
+    id: str,
+    user_id: str,
+    name: str,
+    os: str,
+    arch: str,
+    pub_sign_key: str,
+    pub_box_key: str,
+    trusted_signers_json: str,
+    last_seen: Option<i64>,
+    status: str,
+    created_at: i64,
+}
+
+pub struct NewDevice {
+    user_id: str,
+    name: str,
+    os: str,
+    arch: str,
+    pub_sign_key: str,
+    pub_box_key: str,
+    trusted_signers_json: str = "[]",
+}
+
+priv const DEVICE_COLS: str = "id, user_id, name, os, arch, pub_sign_key, pub_box_key, trusted_signers_json, last_seen, status, created_at"
+
+priv fn devices_of(rows: Vec<bsqlite.OutRow>) -> Vec<Device> {
+    let out: Vec<Device> = []
+    for r in rows {
+        out.push(Device {
+            id: text_at(r, 0), user_id: text_at(r, 1), name: text_at(r, 2), os: text_at(r, 3), arch: text_at(r, 4),
+            pub_sign_key: text_at(r, 5), pub_box_key: text_at(r, 6), trusted_signers_json: text_at(r, 7),
+            last_seen: opt_int_at(r, 8), status: text_at(r, 9), created_at: int_at(r, 10),
+        })
+    }
+    out
+}
+
+/// Adds a device as `pending`. Signing in is not enough to trust it: make it `active` only after
+/// an existing device, a passkey or a recovery key approves it.
+pub fn Store.create_device(mut s: Store, new: NewDevice) -> Device needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { StoreError } {
+    if new.pub_sign_key.len() != 64 || new.pub_box_key.len() != 64 { fail .Invalid }
+    let id = new_id()
+    let _ = write(mut s, "INSERT INTO devices($DEVICE_COLS) VALUES(?,?,?,?,?,?,?,?,NULL,'pending',?)", [
+        txt(id), txt(new.user_id), txt(new.name), txt(new.os), txt(new.arch), txt(new.pub_sign_key), txt(new.pub_box_key),
+        txt(new.trusted_signers_json), int(now_ms()),
+    ])?
+    s.get_device(id)?
+}
+
+pub fn Store.get_device(mut s: Store, id: str) -> Device needs { std.sys.Fs } fails { StoreError } {
+    let found = devices_of(select(mut s, "SELECT $DEVICE_COLS FROM devices WHERE id = ?", [txt(id)])?)
+    if found.is_empty() { fail .NotFound }
+    found[0].clone()
+}
+
+pub fn Store.list_devices(mut s: Store, user_id: str) -> Vec<Device> needs { std.sys.Fs } fails { StoreError } {
+    devices_of(select(mut s, "SELECT $DEVICE_COLS FROM devices WHERE user_id = ? ORDER BY id", [txt(user_id)])?)
+}
+
+/// Revoking a device also signs it out.
+pub fn Store.set_device_status(mut s: Store, id: str, status: str) needs { std.sys.Fs } fails { StoreError } {
+    begin(mut s)?
+    errdefer rollback(mut s)
+    write_one(mut s, "UPDATE devices SET status = ? WHERE id = ?", [txt(status), txt(id)])?
+    if status == "revoked" { let _ = write(mut s, "DELETE FROM auth_sessions WHERE device_id = ?", [txt(id)])? }
+    commit(mut s)?
+}
+
+pub fn Store.set_trusted_signers(mut s: Store, id: str, trusted_signers_json: str) needs { std.sys.Fs } fails { StoreError } {
+    write_one(mut s, "UPDATE devices SET trusted_signers_json = ? WHERE id = ?", [txt(trusted_signers_json), txt(id)])?
+}
+
+pub fn Store.touch_device(mut s: Store, id: str) needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    write_one(mut s, "UPDATE devices SET last_seen = ? WHERE id = ?", [int(now_ms()), txt(id)])?
+}
+
+// Sign-in sessions
+
+@derive(std.Eq, std.Show)
+pub struct AuthSession { user_id: str, device_id: Option<str>, method: str, expires_at: i64, created_at: i64 }
+
+priv fn token_hash(token: str) -> str needs { one.core.crypto.Sodium } {
+    one.core.crypto.sha256_or_blake2b_hex(std.bytes.of_str(token))
+}
+
+/// Signs a user in and returns the token. Only its hash is stored, so it can't be read back.
+pub fn Store.create_auth_session(mut s: Store, user_id: str, device_id: Option<str>, method: str, expires_at: i64) -> str needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { StoreError } {
+    let token = one.core.crypto.random_hex(32)
+    let _ = write(mut s, "INSERT INTO auth_sessions(token_hash, user_id, device_id, method, expires_at, created_at) VALUES(?,?,?,?,?,?)",
+        [txt(token_hash(token)), txt(user_id), opt_txt(device_id), txt(method), int(expires_at), int(now_ms())])?
+    token
+}
+
+/// The session for `token`. `.NotFound` if it is unknown or has expired.
+pub fn Store.get_auth_session(mut s: Store, token: str) -> AuthSession needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { StoreError } {
+    let rows = select(mut s, "SELECT user_id, device_id, method, expires_at, created_at FROM auth_sessions WHERE token_hash = ? AND expires_at > ?",
+        [txt(token_hash(token)), int(now_ms())])?
+    if rows.is_empty() { fail .NotFound }
+    AuthSession {
+        user_id: text_at(rows[0], 0), device_id: opt_text_at(rows[0], 1), method: text_at(rows[0], 2),
+        expires_at: int_at(rows[0], 3), created_at: int_at(rows[0], 4),
+    }
+}
+
+pub fn Store.delete_auth_session(mut s: Store, token: str) needs { std.sys.Fs, one.core.crypto.Sodium } fails { StoreError } {
+    write_one(mut s, "DELETE FROM auth_sessions WHERE token_hash = ?", [txt(token_hash(token))])?
+}
+
+pub fn Store.delete_expired_auth_sessions(mut s: Store) -> i64 needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    write(mut s, "DELETE FROM auth_sessions WHERE expires_at <= ?", [int(now_ms())])?
+}
+
+// Invites
+
+@derive(std.Eq, std.Show, std.Json)
+pub struct Invite { code: str, workspace_id: str, role: str, created_by: str, expires_at: i64, used_by: Option<str> }
+
+priv fn invites_of(rows: Vec<bsqlite.OutRow>) -> Vec<Invite> {
+    let out: Vec<Invite> = []
+    for r in rows {
+        out.push(Invite {
+            code: text_at(r, 0), workspace_id: text_at(r, 1), role: text_at(r, 2), created_by: text_at(r, 3),
+            expires_at: int_at(r, 4), used_by: opt_text_at(r, 5),
+        })
+    }
+    out
+}
+
+/// A single-use invite with a random code.
+pub fn Store.create_invite(mut s: Store, workspace_id: str, role: str, created_by: str, expires_at: i64) -> Invite needs { std.sys.Fs, one.core.crypto.Sodium } fails { StoreError } {
+    let code = one.core.crypto.random_hex(16)
+    let _ = write(mut s, "INSERT INTO invites(code, workspace_id, role, created_by, expires_at, used_by) VALUES(?,?,?,?,?,NULL)",
+        [txt(code), txt(workspace_id), txt(role), txt(created_by), int(expires_at)])?
+    s.get_invite(code)?
+}
+
+pub fn Store.get_invite(mut s: Store, code: str) -> Invite needs { std.sys.Fs } fails { StoreError } {
+    let found = invites_of(select(mut s, "SELECT code, workspace_id, role, created_by, expires_at, used_by FROM invites WHERE code = ?", [txt(code)])?)
+    if found.is_empty() { fail .NotFound }
+    found[0].clone()
+}
+
+pub fn Store.list_invites(mut s: Store, workspace_id: str) -> Vec<Invite> needs { std.sys.Fs } fails { StoreError } {
+    invites_of(select(mut s, "SELECT code, workspace_id, role, created_by, expires_at, used_by FROM invites WHERE workspace_id = ? ORDER BY expires_at DESC, code", [txt(workspace_id)])?)
+}
+
+pub fn Store.delete_invite(mut s: Store, code: str) needs { std.sys.Fs } fails { StoreError } {
+    write_one(mut s, "DELETE FROM invites WHERE code = ?", [txt(code)])?
+}
+
+/// Uses an invite and gives the user its role. A higher role they already have stays, and an invite
+/// can't undo `none`. `.NotFound` if the code is unknown, used or expired.
+pub fn Store.redeem_invite(mut s: Store, code: str, user_id: str) -> Invite needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    begin(mut s)?
+    errdefer rollback(mut s)
+    write_one(mut s, "UPDATE invites SET used_by = ? WHERE code = ? AND used_by IS NULL AND expires_at > ?", [txt(user_id), txt(code), int(now_ms())])?
+    let invite = s.get_invite(code)?
+    let party = Party.user(user_id)
+    let had: Option<str> = .None
+    for r in s.list_roles_on(.Workspace, invite.workspace_id)? { if r.party == party { had = .Some(r.role.clone()) } }
+    let raise = match had {
+        .None => true,
+        .Some(role) => role != "none" && (role_rank(role) ?? 0) < (role_rank(invite.role) ?? 0),
+    }
+    if raise { s.set_role(.Workspace, invite.workspace_id, party, invite.role)? }
+    commit(mut s)?
+    invite
+}

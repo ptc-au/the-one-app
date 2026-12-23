@@ -1,10 +1,12 @@
 Package {
     name: "one.core.store"
     src: "src"
+    // Tests provide `one.core.crypto.Sodium`.
+    ffi: Ffi {}
     caps: [.Clock, .Fs, .Stdio, .Random]
     test_caps: [.Clock, .Fs, .Stdio, .Env, .Random]
     deps: [
         Dep { name: "bsqlite", caps: [.Clock, .Fs, .Stdio] }
-        Dep { name: "one.core.crypto", caps: [.Random] }
+        Dep { name: "one.core.crypto", caps: [.Random], allow_ffi: true }
     ]
 }

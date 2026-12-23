@@ -1,0 +1,111 @@
+namespace one.core.plugin_host
+
+/// What is calling. Core fills this in. When it isn't known, assume an agent, which may do the least.
+@derive(std.Eq, std.Show, Copy)
+pub enum ActorKind { User, Agent, Service }
+
+/// More about the caller than `Scope.actor`, for `ctx.call`.
+@derive(std.Eq, std.Show)
+pub struct CallerInfo {
+    pub kind: ActorKind = .Agent
+    /// The person behind the call, also when it's their agent calling. `""` means `Scope.actor`.
+    pub user_id: str = ""
+    /// The caller's role on the call's Thing, or `""`.
+    pub role: str = ""
+    /// The session an agent calls from, or `""`.
+    pub session_id: str = ""
+    pub utc_offset_minutes: i64 = 0
+}
+
+/// Who a call runs for. Core fills this in; plugin code can read it but never set it.
+@derive(std.Eq, std.Show)
+pub struct Scope {
+    pub plugin_id: str
+    /// The Thing the call is about, or `""` when there is none, as in `setup`.
+    pub thing_id: str
+    /// The user or agent behind the call, or `""` for Core itself.
+    pub actor: str
+    pub caller: CallerInfo = CallerInfo {}
+}
+
+/// The same caller and Thing, for another plugin's code.
+priv fn scope_for(s: Scope, plugin_id: str) -> Scope {
+    let out = s.clone()
+    out.plugin_id = plugin_id.clone()
+    out
+}
+
+/// A tool that `ctx.tool.sync` added to one Thing.
+@derive(std.Eq, std.Show, std.Json)
+pub struct SyncedTool {
+    pub name: str
+    pub permission: str
+    /// The method of the Thing's type that answers it, with `{ tool, input }`.
+    pub method: str
+}
+
+/// One secret, opened for one connection.
+pub struct SecretGrant {
+    pub value: Vec<u8>
+    /// The connection's own allow rules, so two Things can share an account but not each other's paths.
+    pub allow: Vec<AllowRule>
+}
+
+/// Secrets, as `scope`'s connections allow. Core provides it; plugin code only ever sees handles.
+///
+/// A handle has the form `ps.Secrets` uses: `__secret_<16 hex digits>_<number>__`.
+pub service SecretLookup {
+    /// The handle for the connection `scope` calls `name`.
+    fn handle(scope: Scope, name: str) -> Option<str>
+    /// The secret behind `handle`, or `.None` when `scope` has no connection to it.
+    fn open(scope: Scope, handle: str) -> Option<SecretGrant>
+}
+
+/// Storage for one plugin or Thing, and the rest of Core that `ctx` reaches. Each call carries its
+/// `Scope`, and the provider keeps them apart. For a Thing's own code, `plugin_id` is the Thing's id.
+///
+/// The functions with a body here refuse until Core's layer provides them.
+pub service PluginStore {
+    fn kv_get(scope: Scope, key: str) -> Option<str> fails { HostError }
+    fn kv_set(scope: Scope, key: str, value_json: str) fails { HostError }
+    fn kv_delete(scope: Scope, key: str) fails { HostError }
+    fn kv_keys(scope: Scope, prefix: str) -> Vec<str> fails { HostError }
+    /// Rows as a JSON array of objects. Use a connection opened read-only: `sql` is checked before it
+    /// gets here, but only the database can be sure.
+    fn db_query(scope: Scope, sql: str, params_json: str) -> str fails { HostError }
+    /// How many rows changed.
+    fn db_exec(scope: Scope, sql: str, params_json: str) -> u64 fails { HostError }
+    /// Keeps `bytes` and returns the blob's id.
+    fn blob_put(scope: Scope, bytes: Vec<u8>) -> str fails { HostError }
+    fn blob_get(scope: Scope, id: str) -> Option<Vec<u8>> fails { HostError }
+
+    /// `n` random bytes, from `std.sys.Random`. Without them `crypto.randomUUID()` throws.
+    fn random(_n: u64) -> Option<Vec<u8>> { .None }
+    /// The Thing or workspace `id` as JSON, `{ id, type_id, title, parent_id, config }`, or `.None` when
+    /// `scope`'s caller can't see it.
+    fn thing(_scope: Scope, _id: str) -> Option<str> fails { HostError } { .None }
+    /// The caller's role on `thing_id`, or `""`. When `scope.plugin_id` is a Thing connected to
+    /// `thing_id`, Core decides what the connection allows.
+    fn role_on(_scope: Scope, _thing_id: str) -> str fails { HostError } { "" }
+    /// The id of the Thing that the Thing `scope.plugin_id` is connected to as `name`.
+    fn connected(_scope: Scope, _name: str) -> Option<str> fails { HostError } { .None }
+    /// One tool from the list the last `tool.sync` saved for `thing_id`.
+    fn synced_tool(_scope: Scope, _thing_id: str, _name: str) -> Option<SyncedTool> fails { HostError } { .None }
+    /// The caps of the Thing `scope.plugin_id`'s own code, from its connections and config.
+    fn thing_grant(_scope: Scope) -> Option<Grant> fails { HostError } { .None }
+    /// Everything else on `ctx`. `op` is its name there, such as `thing.create`, `jobs.schedule` or
+    /// `device.process.run`, and `args_json` is one object with the parameters `plugin-api.d.ts` names. An
+    /// `options` or `input` object is spread into it. Answers with the JSON the plugin gets.
+    ///
+    /// The host already checked the plugin's caps. Core checks what the caller may do, and that ids such
+    /// as a process or a job key belong to `scope.plugin_id`.
+    fn core_call(_scope: Scope, op: str, _args_json: str) -> str fails { HostError } {
+        fail HostError.failed("this server doesn't offer ctx.${op}")
+    }
+}
+
+/// No secrets at all.
+pub layer NoSecrets: SecretLookup {
+    fn handle(_scope: Scope, _name: str) -> Option<str> { .None }
+    fn open(_scope: Scope, _handle: str) -> Option<SecretGrant> { .None }
+}

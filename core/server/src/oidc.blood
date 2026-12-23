@@ -1,0 +1,171 @@
+namespace one.core.server
+
+// Signing in with an OpenID Connect provider, set in `ServerConfig`: code flow with PKCE, state and nonce.
+
+priv const OIDC_SECRET_FILE: str = "oidc-client-secret"
+priv const OIDC_COOKIE: str = "one_sign_in"
+
+/// The parts of the provider's own description that signing in uses.
+priv struct Provider { authorize_url: str, token_url: str }
+
+/// `GET /api/auth/oidc/start`: sends the browser to the provider.
+///
+/// `invite` lets someone new in. An app on the same computer passes `return_to`, an address on
+/// `127.0.0.1`, and gets a `code` there for `POST /api/auth/login`. Without it the browser gets the token.
+priv fn oidc_start(app: AppServer, req: http.Request) -> http.Response needs { Base, http.Client } fails { Fault } {
+    let return_to = query_value(req, "return_to") ?? ""
+    if !return_to.is_empty() && !is_on_this_computer(return_to) { fail bad_request("return_to must be an http address on 127.0.0.1") }
+    let redirect_uri = "${origin_of(req)?.text}/api/auth/oidc/callback"
+    let cfg = app.with_core(|mut c: Core| -> ServerConfig { c.cfg.clone() })
+    let provider = find_provider(cfg)?
+    let nonce = one.core.crypto.random_hex(16)
+    let verifier = one.core.crypto.random_hex(32)
+    let kind: ChallengeKind = .Oidc { nonce: nonce.clone(), verifier: verifier.clone(), redirect_uri: redirect_uri.clone(), return_to, invite: query_value(req, "invite") ?? "" }
+    let state = app.with_core(|mut c: Core| -> str { c.new_challenge(kind)? })?
+    let url = provider.authorize_url.clone()
+    for pair in [
+        ("response_type", "code"), ("client_id", cfg.oidc_client_id.clone()), ("redirect_uri", redirect_uri.clone()), ("scope", "openid email profile"),
+        ("state", state.clone()), ("nonce", nonce), ("code_challenge_method", "S256"),
+        ("code_challenge", std.enc.base64_str(std.crypto.sha256(std.bytes.of_str(verifier)), .UrlNoPad)),
+    ] {
+        url.push(if url.contains("?") { "&" } else { "?" })
+        std.url.encode_component(mut url, pair.0)
+        url.push("=")
+        std.url.encode_component(mut url, pair.1)
+    }
+    // The cookie ties the answer to this browser, so nobody can finish their own sign-in in it.
+    let secure = if redirect_uri.starts_with("https:") { "; Secure" } else { "" }
+    http.Response.empty(302).with_header("Location", url).with_header("Cache-Control", "no-store")
+        .with_header("Set-Cookie", "${OIDC_COOKIE}=${state}; Path=/api/auth/oidc; Max-Age=300; HttpOnly; SameSite=Lax${secure}")
+}
+
+/// `GET /api/auth/oidc/callback`: where the provider sends the browser back.
+priv fn oidc_callback(app: AppServer, req: http.Request) -> http.Response needs { Base, http.Client } fails { Fault } {
+    if query_value(req, "error") is .Some(why) { fail unauthorized("the sign-in provider refused: ${why}") }
+    let state = query_value(req, "state") ?? ""
+    let cookie = http.cookie_str_opt(req.wire(), req.rx.view_of(), OIDC_COOKIE) ?? ""
+    if state.is_empty() || !std.crypto.ct_eq(std.bytes.of_str(state), std.bytes.of_str(cookie)) { fail bad_request("this sign-in was started in another browser") }
+    let kind = app.with_core(|mut c: Core| -> ChallengeKind { c.take_challenge(state)? })?
+    let .Oidc { nonce, verifier, redirect_uri, return_to, invite } = kind else { fail bad_request("this sign-in is for something else") }
+    let cfg = app.with_core(|mut c: Core| -> ServerConfig { c.cfg.clone() })
+    let provider = find_provider(cfg)?
+
+    let form: str = "grant_type=authorization_code"
+    push_form(mut form, "code", query_value(req, "code") ?? fail bad_request("the provider sent no code"))
+    push_form(mut form, "redirect_uri", redirect_uri)
+    push_form(mut form, "client_id", cfg.oidc_client_id)
+    push_form(mut form, "code_verifier", verifier)
+    let secret = client_secret(cfg)?
+    if !secret.is_empty() { push_form(mut form, "client_secret", secret) }
+    let ask = try { http.ClientRequest.post(provider.token_url).with_text_body(form).with_header("content-type", "application/x-www-form-urlencoded")? } catch {
+        _ => fail Fault { status: 500, message: "can't ask the sign-in provider" },
+    }
+    let answer = fetch_object(ask)?
+    let claims = check_claims(need_text(answer, "id_token")?, cfg, nonce)?
+
+    app.with_core(|mut c: Core| -> http.Response {
+        let user_id = c.oidc_user(cfg.oidc_issuer, claims, invite)?
+        if return_to.is_empty() { return c.start_session(user_id, "oidc", .None)? }
+        let code = c.new_challenge(.SignedIn { user_id, method: "oidc" })?
+        let join = if return_to.contains("?") { "&" } else { "?" }
+        http.Response.empty(302).with_header("Location", "${return_to}${join}code=${code}").with_header("Cache-Control", "no-store")
+    })?
+}
+
+priv fn push_form(mut form: str, key: str, value: str) {
+    form.push("&")
+    form.push(key)
+    form.push("=")
+    std.url.encode_form(mut form, value)
+}
+
+priv fn is_on_this_computer(url: str) -> bool {
+    let u = try { std.url.parse(url)? } catch { std.Malformed { .. } => return false }
+    u.scheme == "http" && u.host == "127.0.0.1" && u.userinfo.is_empty() && !url.contains("#")
+}
+
+/// Reads the provider's `/.well-known/openid-configuration`.
+priv fn find_provider(cfg: ServerConfig) -> Provider needs { http.Client } fails { Fault } {
+    if cfg.oidc_issuer.is_empty() || cfg.oidc_client_id.is_empty() { fail not_found("this server has no sign-in provider") }
+    let base = cfg.oidc_issuer.trim_matches("/")
+    let doc = fetch_object(http.ClientRequest.get("${base}/.well-known/openid-configuration"))?
+    if text_or(doc, "issuer", "").trim_matches("/") != base { fail Fault { status: 502, message: "the sign-in provider calls itself something else" } }
+    let p = Provider { authorize_url: need_text(doc, "authorization_endpoint")?, token_url: need_text(doc, "token_endpoint")? }
+    if !p.authorize_url.starts_with("https://") || !p.token_url.starts_with("https://") {
+        fail Fault { status: 502, message: "the sign-in provider doesn't use https" }
+    }
+    p
+}
+
+priv fn fetch_object(req: http.ClientRequest) -> std.json.Value needs { http.Client } fails { Fault } {
+    let failed = Fault { status: 502, message: "the sign-in provider didn't answer properly" }
+    let res = try { http.Client.execute(req)? } catch { _ => fail failed }
+    if res.status != 200 { fail failed }
+    object_of(std.text.from_utf8_lossy(res.body))
+}
+
+priv fn client_secret(cfg: ServerConfig) -> str needs { std.sys.Fs } fails { Fault } {
+    let path = std.path.join(cfg.data_dir, OIDC_SECRET_FILE)
+    try { if std.sys.Fs.exists(path)? { std.text.from_utf8_lossy(std.sys.Fs.read(path)?).trim() } else { "" } } catch {
+        std.sys.IoError { .. } => fail Fault { status: 500, message: "can't read ${OIDC_SECRET_FILE}" },
+    }
+}
+
+/// Reads the ID token and checks who it's from, who it's for, when it ends and which sign-in it answers.
+///
+/// Its signature isn't checked. It came straight from the provider over TLS, where OpenID Connect Core
+/// 3.1.3.7 lets TLS stand in for that. Never pass it a token from anywhere else.
+priv fn check_claims(id_token: str, cfg: ServerConfig, nonce: str) -> std.json.Value needs { std.sys.Clock } fails { Fault } {
+    let bad = unauthorized("the sign-in provider's answer doesn't check out")
+    let parts = id_token.split(".")
+    if parts.len() != 3 { fail bad }
+    let payload = try { std.enc.base64_decode_vec(std.bytes.of_str(parts[1]), .UrlNoPad)? } catch { std.Malformed { .. } => fail bad }
+    let claims = object_of(std.text.from_utf8_lossy(payload))
+    let for_us = text_at(claims, "aud") == .Some(cfg.oidc_client_id.clone()) || text_list(claims, "aud") == [cfg.oidc_client_id.clone()]
+    if !for_us || text_or(claims, "iss", "").trim_matches("/") != cfg.oidc_issuer.trim_matches("/") { fail bad }
+    if (int_at(claims, "exp") ?? 0) * 1000 <= now_ms() || text_at(claims, "nonce") != .Some(nonce.clone()) { fail bad }
+    if text_or(claims, "sub", "").is_empty() { fail bad }
+    claims
+}
+
+/// The account for a provider's user. The provider's own id for them decides. An email is only used the
+/// first time, and only when the provider says it checked it.
+pub fn Core.oidc_user(mut c: Core, issuer: str, claims: std.json.Value, invite_code: str) -> str needs { Base } fails { Fault } {
+    let sub = "${issuer.trim_matches("/")}|${need_text(claims, "sub")?}"
+    let known = try { Option.Some(c.store.get_user_by_oidc_sub(sub)?) } catch {
+        one.core.store.StoreError.NotFound => Option<one.core.store.User>.None,
+        e => fail store_fault(e),
+    }
+    let user_id = match known {
+        .Some(u) => u.id.clone(),
+        .None => {
+            if bool_at(claims, "email_verified") != .Some(true) { fail forbidden("the sign-in provider hasn't checked your email address") }
+            c.oidc_first_time(need_email(claims)?, text_or(claims, "name", ""), sub, invite_code)?
+        },
+    }
+    if !invite_code.is_empty() { c.accept_invite(c.open_invite(invite_code)?, user_id)? }
+    user_id
+}
+
+pub fn Core.oidc_first_time(mut c: Core, email: str, name: str, sub: str, invite_code: str) -> str needs { Base } fails { Fault } {
+    try {
+        let found = try { Option.Some(c.store.get_user_by_email(email)?) } catch {
+            one.core.store.StoreError.NotFound => Option<one.core.store.User>.None,
+            _ => ?
+        }
+        if found is .Some(u) {
+            // Another account at the provider already has this one.
+            if u.oidc_sub.is_some() { fail forbidden("this email belongs to another account here") }
+            let linked = u.clone()
+            linked.oidc_sub = .Some(sub.clone())
+            c.store.update_user(linked)?
+            return u.id.clone()
+        }
+        if invite_code.is_empty() { fail forbidden("you need an invite to join") }
+        let _ = c.open_invite(invite_code)?
+        make_user(mut c.store, email, name, .Some(sub.clone()), false)?.id.clone()
+    } catch {
+        Fault { status, message } => fail Fault { status, message },
+        e => fail store_fault(e),
+    }
+}

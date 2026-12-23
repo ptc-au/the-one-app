@@ -1,0 +1,173 @@
+/// What the Shell must get right without a window: reading Core, keeping secrets in, and editing text.
+namespace one.shell
+
+fn demo_app() -> App {
+    App.start(try { World.parse(DEMO)? } catch { Failure { .. } => World {} })
+}
+
+fn live_app() -> App {
+    let a = demo_app()
+    a.link = .Live
+    a.server = "http://127.0.0.1:8780"
+    a
+}
+
+fn send(mut a: App, move msg: Msg) {
+    let cmds = ui.Cmds.new<Msg>()
+    a.update(move msg, mut cmds)
+}
+
+/// Everything the Shell is about to send to Core.
+fn sent(a: App) -> str {
+    let out = ""
+    for job in a.todo { if job is .Core { body } { out.push(body); out.push("\n") } }
+    out
+}
+
+test "the demo reads as a full snapshot" {
+    let a = demo_app()
+    assert a.world.workspaces.len() >= 6 && a.world.devices.len() == 2 && !a.world.grants.is_empty()
+    assert a.workspace == a.world.sessions[0].workspace && !a.session.is_empty()
+    for t in a.world.things { assert a.world.workspace_ix(t.workspace) is .Some(_) }
+}
+
+test "a reply that is not a snapshot is refused" {
+    for bad in ["", "<html>", "{}", "[]"] {
+        let refused = try { let _ = World.parse(bad)?; false } catch { Failure { .. } => true }
+        assert refused
+    }
+}
+
+test "typed addresses" {
+    let core = "http://127.0.0.1:8780"
+    assert address_of("example.com", core) == "https://example.com"
+    assert address_of("localhost:3000", core) == "http://localhost:3000"
+    assert address_of("/things/builds/", core) == "http://127.0.0.1:8780/things/builds/"
+    assert address_of("two words&x", core) == "https://duckduckgo.com/?q=two%20words%26x"
+    assert address_of("  ", core) == ""
+    // Not web addresses, so they become searches instead of opening.
+    assert address_of("javascript:alert(1)", core).starts_with("https://duckduckgo.com/")
+}
+
+test "secrets only travel over https or inside this computer" {
+    for ok in ["https://one.example.com", "http://127.0.0.1:8780", "http://localhost", "http://[::1]:80"] { assert safe_for_secrets(ok) }
+    for bad in ["http://one.example.com", "http://127.0.0.1.evil.com", "http://localhost@evil.com", "http://127.0.0.1:x@evil.com", ""] { assert !safe_for_secrets(bad) }
+}
+
+test "a saved secret goes to Core once and is gone from the field" {
+    let a = live_app()
+    a.secret.insert("hunter2")
+    send(mut a, .SecretSave)
+    assert sent(a).contains("\"action\":\"secret.submit\"") && sent(a).contains("hunter2")
+    assert a.secret.text.is_empty() && !a.notice.contains("hunter2")
+}
+
+test "a secret stays put without a safe Core" {
+    let a = demo_app()
+    a.secret.insert("hunter2")
+    send(mut a, .SecretSave)
+    assert a.todo.is_empty() && a.secret.text.is_empty()
+    let b = live_app()
+    b.server = "http://one.example.com"
+    b.secret.insert("hunter2")
+    send(mut b, .SecretSave)
+    assert b.todo.is_empty()
+}
+
+test "a secret can't be copied out" {
+    let a = live_app()
+    a.secret.insert("hunter2")
+    a.secret.mark = 0
+    for ch in [99u32, 120u32] {
+        send(mut a, .Secret { ev: ui.InputEvent { kind: .Key { key: .Char { ch }, repeat: false }, x: 0.0, y: 0.0, rect: ui.Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }, time_ns: 0, mods: ui.Mods { ctrl: true } } })
+    }
+    assert a.todo.is_empty() && a.secret.text == "hunter2"
+}
+
+test "switching session drops a half typed secret" {
+    let a = live_app()
+    a.secret.insert("hunter2")
+    let other = a.world.sessions[1].id.clone()
+    send(mut a, .PickSession { id: other })
+    assert a.secret.text.is_empty()
+}
+
+test "a message is kept while Core is away" {
+    let a = live_app()
+    a.link = .Lost
+    a.draft = "hello"
+    send(mut a, .Send)
+    assert a.draft == "hello" && a.todo.is_empty()
+    a.link = .Live
+    send(mut a, .Send)
+    assert a.draft.is_empty() && sent(a).contains("\"text\":\"hello\"")
+}
+
+test "a broken unit is not sent" {
+    let a = live_app()
+    let id = a.world.things[0].id.clone()
+    send(mut a, .EditThing { id })
+    a.toml = Edit.of("[unit\n", true)
+    send(mut a, .SaveThing)
+    assert a.todo.is_empty() && !a.notice.is_empty()
+    a.toml = Edit.of("[unit]\nname = \"a\"\n", true)
+    send(mut a, .SaveThing)
+    assert sent(a).contains("thing.save") && a.notice.is_empty()
+}
+
+test "editing text with more than one byte a letter" {
+    let e = Edit.of("né\nab", true)
+    let _ = e.press(.End, ui.Mods {})
+    let _ = e.press(.Backspace, ui.Mods {})
+    assert e.text == "n\nab"
+    let _ = e.press(.Down, ui.Mods {})
+    e.insert("X")
+    assert e.text == "n\naXb"
+    let _ = e.press(.Char { ch: 97 }, ui.Mods { ctrl: true })
+    assert e.selection() == "n\naXb"
+    let _ = e.press(.Space, ui.Mods { shift: true })
+    assert e.text == " "
+    let one = Edit {}
+    one.insert("a\nb")
+    assert one.text == "ab"
+}
+
+test "diff lines are numbered" {
+    let files = parse_diff("diff --git a/x b/dir/x\nindex 1..2\n--- a/x\n+++ b/dir/x\n@@ -3,2 +3,2 @@ fn\n same\n-old\n+new\n\\ No newline at end of file\ndiff --git a/y/x b/y/x\n@@ -1 +1 @@\n-a\n+b\n")
+    assert files.len() == 2 && files[0].path == "dir/x" && files[0].add == 1 && files[0].del == 1
+    assert files[0].rows.len() == 3 && files[0].rows[0].line == 3 && files[0].rows[1].line == 4 && files[0].rows[2].line == 4
+    assert file_label(files, 0) == "dir/x" && file_label(files, 1) == "y/x"
+}
+
+test "a new file shows as added" {
+    let f = new_file("a", "one\ntwo\n")
+    assert f.add == 2 && f.rows[1].line == 2 && f.rows[1].text == "two"
+    assert new_file("e", "").add == 0
+    assert new_file("b", "x\0y").rows.is_empty()
+}
+
+test "every icon the Shell draws is in the atlas" {
+    for (name, _) in icon_pairs() {
+        let found = false
+        for known in ICON_NAMES { if known == name { found = true } }
+        assert found
+    }
+}
+
+test "the first option counts" {
+    let a = read_args(["--repo", "/tmp", "--demo", "--size", "800x600"])
+    assert a.bad.is_empty() && a.repo == "/tmp" && a.demo && a.w == 800.0 && a.h == 600.0
+    assert read_args(["--nope"]).bad == "--nope" && read_args(["--size", "big"]).bad == "--size"
+}
+
+test "a click lands where it was made" {
+    let a = live_app()
+    a.page = .Web
+    a.web.push(WebTab { key: 1, workspace: a.workspace.clone(), thing: "", title: "", url: "", tab: "t1" })
+    // Blood reports x and y inside the pane already; `rect` is only where the pane is.
+    let at = ui.InputEvent { kind: .Wheel { dx: 0.0, dy: 5.0, precise: true }, x: 200.0, y: 130.0, rect: ui.Rect { x: 239.0, y: 80.0, w: 800.0, h: 600.0 }, time_ns: 0, mods: ui.Mods {} }
+    send(mut a, .PageIn { ev: at })
+    let right = false
+    for job in a.todo { if job is .WebCall { params, .. } { if params.contains("\"x\":200") && params.contains("\"y\":130") { right = true } } }
+    assert right
+}

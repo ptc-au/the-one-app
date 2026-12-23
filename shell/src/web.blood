@@ -1,0 +1,192 @@
+/// Talks to `one-browser-sidecar`: one JSON request per line down its stdin, one answer per line back.
+/// The sidecar starts with the first page, so a Shell that never browses never starts Chromium.
+namespace one.shell
+
+@derive(Copy, Eq) enum Asked { Open { key: u64 }, Shot { key: u64 }, List, Other }
+struct Wait { id: u64, what: Asked }
+
+pub struct WebHost {
+    child: Vec<std.sys.IoChild>
+    rx: std.bytes.Bytes = std.bytes.Bytes.new()
+    waits: Vec<Wait> = []
+    next_id: u64 = 1
+    shot_at: u64 = 0
+    list_at: u64 = 0
+}
+
+pub fn WebHost.new() -> WebHost { WebHost { child: Vec.new_linear<std.sys.IoChild>() } }
+
+const SHOT_NS: u64 = 100_000_000
+const LIST_NS: u64 = 500_000_000
+
+fn sidecar_path() -> str needs { std.sys.Env, std.sys.Process } {
+    if std.sys.Env.var("ONE_BROWSER_SIDECAR") is .Some(path) { if !path.is_empty() { return path.clone() } }
+    let own = std.sys.Process.self_path() ?? ""
+    "${std.path.parent(own) ?? "."}/one-browser-sidecar"
+}
+
+fn WebHost.start(mut h: WebHost) -> bool needs { std.sys.Env, std.sys.Process } {
+    if !h.child.is_empty_linear() { return true }
+    let cmd = std.sys.Command { program: sidecar_path(), args: [], cwd: "", stdout: .Capture, stderr: .Null, timeout_ns: 0 }
+    try {
+        h.child.push_linear(std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true })?)
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+fn WebHost.ask(mut h: WebHost, what: Asked, method: str, params: str) -> bool {
+    if h.child.is_empty_linear() { return false }
+    let id = h.next_id
+    h.next_id += 1
+    let row = std.bytes.Bytes.new()
+    row.push_str("{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":${quoted(method)},\"params\":$params}\n")
+    let sent = try { h.child[0].write_all(row.view_of())?; true } catch { std.sys.IoError { .. } => false }
+    if sent { h.waits.push(Wait { id, what }) }
+    sent
+}
+
+pub fn WebHost.stop(move h: WebHost) needs { std.sys.Process } {
+    let WebHost { child, .. } = move h
+    // Closing its input is how the sidecar is told to quit; it takes Chromium down with it.
+    Vec.drain_with(move child) { move c =>
+        c.close_stdin()
+        try { let _ = c.wait_within(4_000_000_000)? } catch { std.sys.IoError { .. } => () }
+        std.sys.IoChild.abort(move c)
+    }
+}
+
+fn find_key(a: App, key: u64) -> Option<u64> {
+    for i in 0..a.web.len() { if a.web[i].key == key { return .Some(i) } }
+    .None
+}
+
+pub fn WebHost.open(mut h: WebHost, mut a: App, key: u64) needs { std.sys.Env, std.sys.Process } {
+    let .Some(i) = find_key(a, key) else { return }
+    if !h.start() { a.web[i].problem = "The browser isn't installed"; return }
+    let profile = a.world.top_of(a.web[i].workspace)
+    let (w, hh) = a.pane()
+    let _ = h.ask(.Other, "profile.create", "{\"profile\":${quoted(profile)}}")
+    let _ = h.ask(.Open { key }, "tabs.open", "{\"profile\":${quoted(profile)},\"wait\":false,\"url\":${quoted(a.web[i].url)},\"width\":${w.to_u64()},\"height\":${hh.to_u64()},\"scale\":${a.scale}}")
+    a.web[i].asked = true
+    let _ = h.ask(.Other, "profile.list", "{}")
+}
+
+pub fn WebHost.call(mut h: WebHost, method: str, params: str) { let _ = h.ask(.Other, method, params) }
+
+fn WebHost.waiting(h: WebHost, what: Asked) -> bool {
+    for w in h.waits { if w.what == what { return true } }
+    false
+}
+
+/// Reads every finished answer and asks for the next picture. Returns a new picture as PNG bytes, and whether anything changed.
+pub fn WebHost.pump(mut h: WebHost, mut a: App, now: u64) -> (Option<Vec<u8>>, bool) {
+    let png: Option<Vec<u8>> = .None
+    let changed = false
+    if h.child.is_empty_linear() { return (move png, false) }
+    loop {
+        let got = try { h.child[0].read_stdout_within(mut h.rx, 0)? } catch { std.sys.IoError { kind, .. } => if kind is .TimedOut { std.u64.MAX } else { 0u64 } }
+        if got == std.u64.MAX { break }
+        if got == 0 {
+            for t in mut a.web { t.tab = ""; t.problem = "The browser stopped" }
+            h.waits.clear()
+            changed = true
+            break
+        }
+    }
+    loop {
+        let end = std.bytes.find_byte(h.rx.view_of(), 0, h.rx.len(), '\n')
+        if end >= h.rx.len() { break }
+        let row = try { Option.Some(std.json.Value.parse_bytes(h.rx.view_of()[0..end])?) } catch { std.json.Bad { .. } => Option<std.json.Value>.None }
+        h.rx.consume(end + 1)
+        let .Some(v) = row else { continue }
+        let id = match v.get_first_view("id") { .Some(n) => n.as_u64() ?? 0, .None => 0 }
+        let what: Asked = .Other
+        for w in h.waits { if w.id == id { what = w.what } }
+        h.waits.retain({ w => w.id != id })
+        if take_answer(mut a, what, v, mut png) { changed = true }
+    }
+    if a.page == .Web { if a.web_now() is .Some(i) {
+        let key = a.web[i].key
+        if !a.web[i].tab.is_empty() {
+            if now - h.shot_at >= SHOT_NS && !h.waiting(.Shot { key }) {
+                h.shot_at = now
+                let (w, hh) = a.pane()
+                let since = if a.frame_key == key { a.web[i].frame.clone() } else { "" }
+                let _ = h.ask(.Shot { key }, "screenshot", "{\"tab\":${quoted(a.web[i].tab)},\"width\":${w.to_u64()},\"height\":${hh.to_u64()},\"scale\":${a.scale},\"since\":${quoted(since)}}")
+            }
+            if now - h.list_at >= LIST_NS && !h.waiting(.List) { h.list_at = now; let _ = h.ask(.List, "tabs.list", "{}") }
+        }
+    } }
+    (move png, changed)
+}
+
+fn take_answer(mut a: App, what: Asked, v: std.json.Value, mut png: Option<Vec<u8>>) -> bool {
+    if v.get_first_view("error") is .Some(err) {
+        if what is .Open { key } { if find_key(a, key) is .Some(i) { a.web[i].problem = text_at(err, "message"); return true } }
+        return false
+    }
+    let .Some(r) = v.get_first_view("result") else { return false }
+    match what {
+        .Open { key } => {
+            let .Some(i) = find_key(a, key) else { return false }
+            a.web[i].tab = text_at(r, "tab")
+            a.web[i].problem = ""
+            true
+        }
+        .Shot { key } => {
+            let data = text_at(r, "data")
+            let .Some(i) = find_key(a, key) else { return false }
+            if data.is_empty() { return false }
+            a.web[i].frame = text_at(r, "frame")
+            a.frame_key = key
+            png = try { Option.Some(std.enc.base64_decode_vec(std.bytes.of_str(data).view_of(), .Standard)?) } catch { _ => Option.None }
+            true
+        }
+        .List => {
+            let changed = false
+            for n in 0..r.len() {
+                let .Some(row) = r.at_view(n) else { continue }
+                let tab = text_at(row, "tab")
+                let known = false
+                for i in 0..a.web.len() {
+                    if a.web[i].tab != tab { continue }
+                    known = true
+                    let url = text_at(row, "url")
+                    let title = text_at(row, "title")
+                    if a.web[i].url != url && !url.is_empty() {
+                        // Leave the address alone while someone is typing a new one.
+                        if a.web_at == i && a.address == a.web[i].url { a.address = url.clone() }
+                        a.web[i].url = move url
+                        changed = true
+                    }
+                    if a.web[i].title != title && !title.is_empty() && title != "about:blank" { a.web[i].title = move title; changed = true }
+                    let loading = flag_at(row, "loading")
+                    if a.web[i].loading != loading { a.web[i].loading = loading; changed = true }
+                }
+                if !known && !tab.is_empty() && !a.web.is_empty() && !a.opening() {
+                    // A page opened this one, for example a link to a new tab.
+                    let key = a.next_key
+                    a.next_key += 1
+                    a.web.push(WebTab { key, workspace: a.workspace.clone(), thing: "", title: text_at(row, "title"), url: text_at(row, "url"), tab, asked: true })
+                    a.web_at = a.web.len() - 1
+                    a.address = a.web[a.web_at].url.clone()
+                    changed = true
+                }
+            }
+            changed
+        }
+        .Other => {
+            if !r.is_array() { return false }
+            // The only list asked for this way is `profile.list`.
+            let top = a.world.top_of(a.workspace)
+            for n in 0..r.len() { if r.at_view(n) is .Some(row) { if text_at(row, "profile") == top { a.one_password = flag_at(row, "one_password") } } }
+            false
+        }
+    }
+}
+
+/// A tab the Shell asked for isn't a popup, even when the list names it before the open call answers.
+fn App.opening(a: App) -> bool {
+    for t in a.web { if t.asked && t.tab.is_empty() && t.problem.is_empty() { return true } }
+    false
+}

@@ -1,0 +1,110 @@
+namespace one.core.plugin_host
+
+/// Where a job is up to.
+pub enum JobStep {
+    Done { value_json: str },
+    /// It called `ctx.job.wait(kind, payload)`. Keep `snapshot`, and when the answer comes, days or
+    /// restarts later, pass both to `resume_from_bytes`.
+    Suspended { kind: str, payload_json: str, snapshot: Vec<u8> },
+    Failed { error: HostError },
+}
+
+/// One stretch of a job, from its start or resume to its next stop.
+pub struct JobRun {
+    pub step: JobStep
+    pub effects: Effects
+    pub logs: Vec<str>
+}
+
+/// Starts the job `name` that `script` exports in `jobs`, in a fresh VM.
+///
+/// ```ts
+/// export const jobs = {
+///   async publish(input, ctx) {
+///     const ok = await ctx.job.wait("approval", { title: input.title })
+///     return ok ? "published" : "dropped"
+///   },
+/// }
+/// ```
+pub fn run_resumable(script: Bundle, name: str, input_json: str, grant: Grant, scope: Scope) -> JobRun needs { SecretLookup, PluginStore, http.Client, std.sys.Clock } {
+    run_job_in(mut PsHost.new(), script, name, input_json, grant, scope)
+}
+
+priv fn run_job_in(mut host: PsHost, script: Bundle, name: str, input_json: str, grant: Grant, scope: Scope) -> JobRun needs { SecretLookup, PluginStore, http.Client, std.sys.Clock } {
+    let fx = Effects.new()
+    let logs: Vec<str> = []
+    let ran = try start_step(script, name, input_json, grant, scope, mut fx, mut logs, mut host)
+    let step: JobStep = match move ran {
+        .Ok(s) => s,
+        .Err(error) => .Failed { error },
+    }
+    JobRun { step, effects: fx, logs }
+}
+
+priv fn start_step(
+    script: Bundle, name: str, input_json: str, grant: Grant, scope: Scope, mut fx: Effects, mut logs: Vec<str>, mut host: PsHost,
+) -> JobStep needs { SecretLookup, PluginStore, http.Client, std.sys.Clock } fails { HostError } {
+    need_cap(grant, "jobs")?
+    if !is_one_json(input_json) { fail HostError.invalid("a job's input must be JSON") }
+    let vm = vm_boot(script, JOB_TIMEOUT_MS)?
+    let args = "[${std.json.encode<str>(name)},${input_json},${call_info(scope)?}]"
+    let ended = vm_call(mut vm, "job", args, grant, scope, true, mut fx, mut logs, mut host)?
+    job_step(vm, move ended)?
+}
+
+/// Continues a parked job in a fresh VM. `answer` is the JSON `ctx.job.wait` returns, or the error it throws.
+///
+/// `grant` is what the job may do now, not when it was parked, so a cap taken away in between is gone.
+/// The bytes hold the job's source and state, and handles instead of secrets. Their checksum catches
+/// damage, not tampering, so keep them where only Core can write.
+pub fn resume_from_bytes(bytes: Vec<u8>, answer: Result<str, HostError>, grant: Grant, scope: Scope) -> JobRun needs { SecretLookup, PluginStore, http.Client, std.sys.Clock } {
+    resume_job_in(mut PsHost.new(), bytes, answer, grant, scope)
+}
+
+priv fn resume_job_in(mut host: PsHost, bytes: Vec<u8>, answer: Result<str, HostError>, grant: Grant, scope: Scope) -> JobRun needs { SecretLookup, PluginStore, http.Client, std.sys.Clock } {
+    let fx = Effects.new()
+    let logs: Vec<str> = []
+    let ran = try resume_step(bytes, answer, grant, scope, mut fx, mut logs, mut host)
+    let step: JobStep = match move ran {
+        .Ok(s) => s,
+        .Err(error) => .Failed { error },
+    }
+    JobRun { step, effects: fx, logs }
+}
+
+priv fn resume_step(
+    bytes: Vec<u8>, answer: Result<str, HostError>, grant: Grant, scope: Scope, mut fx: Effects, mut logs: Vec<str>, mut host: PsHost,
+) -> JobStep needs { SecretLookup, PluginStore, http.Client, std.sys.Clock } fails { HostError } {
+    need_cap(grant, "jobs")?
+    resume_vm(bytes, answer, grant, scope, mut fx, mut logs, mut host)?
+}
+
+/// Loads parked code and runs it on from its `job.wait`.
+priv fn resume_vm(
+    bytes: Vec<u8>, answer: Result<str, HostError>, grant: Grant, scope: Scope, mut fx: Effects, mut logs: Vec<str>, mut host: PsHost,
+) -> JobStep needs { SecretLookup, PluginStore, http.Client, std.sys.Clock } fails { HostError } {
+    let vm = new_vm(saved_runtime(bytes, JOB_TIMEOUT_MS)?, JOB_TIMEOUT_MS)
+    let call = parse_pending(ps.rt_pending_call_json(vm.rt))?
+    if call.op != "job.wait" { fail HostError.invalid("the job isn't waiting for an answer") }
+    let out = match answer {
+        .Ok(json) => {
+            if !is_one_json(json) { fail HostError.invalid("the answer must be JSON") }
+            vm_settle(mut vm, call.id, false, "", json)
+        },
+        .Err(e) => vm_settle(mut vm, call.id, true, error_name(e.kind), e.message),
+    }
+    let ended = vm_drive(mut vm, move out, grant, scope, true, mut fx, mut logs, mut host)?
+    job_step(vm, move ended)?
+}
+
+priv fn job_step(vm: PluginVm, move ended: Ended) -> JobStep fails { HostError } {
+    match move ended {
+        .Done { value_json } => .Done { value_json },
+        .Parked { kind, payload_json } => {
+            match ps.rt_snapshot_to_bytes(vm.rt) {
+                .Ok(snapshot) => .Suspended { kind, payload_json, snapshot },
+                .Err(why) => fail HostError.failed("the job can't be saved: ${why}"),
+            }
+        },
+    }
+}

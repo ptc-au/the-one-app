@@ -1,0 +1,329 @@
+namespace one.core.world
+
+priv fn space(mut s: one.core.store.Store, parent: Option<str>, name: str, private: bool) -> str needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { one.core.store.StoreError } {
+    s.create_workspace(one.core.store.NewWorkspace { parent_id: parent.clone(), name: name.clone(), kind: "folder", is_private: private })?.id
+}
+
+priv fn user(mut s: one.core.store.Store, name: str) -> str needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { one.core.store.StoreError } {
+    s.create_user(one.core.store.NewUser { email: "$name@example.com", username: name.clone(), name: name.clone() })?.id
+}
+
+priv fn item(mut s: one.core.store.Store, workspace: str, thing_type: str, name: str) -> str needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { one.core.store.StoreError } {
+    s.create_thing(one.core.store.NewThing { workspace_id: workspace.clone(), thing_type: thing_type.clone(), name: name.clone() }, "test")?.id
+}
+
+priv fn give(mut s: one.core.store.Store, workspace: str, user_id: str, role: str) needs { std.sys.Fs } fails { one.core.store.StoreError } {
+    s.set_role(.Workspace, workspace, one.core.store.Party.user(user_id), role)?
+}
+
+priv fn as_user(id: str) -> Caller { Caller.User { user_id: id.clone() } }
+priv fn as_agent(session: str, id: str) -> Caller { Caller.Agent { session_id: session.clone(), user_id: id.clone() } }
+
+test "roles are ordered and round-trip through their names" {
+    assert Role.None < Role.Viewer && Role.Viewer < Role.Member && Role.Member < Role.Editor && Role.Editor < Role.Admin
+    for r in [Role.None, Role.Viewer, Role.Member, Role.Editor, Role.Admin] { assert Role.from_name(r.name()) == .Some(r) }
+    assert Role.from_name("Admin") is .None
+    assert Role.from_name("") is .None
+}
+
+test "roles pass down, and the highest wins" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, one.core.crypto.Sodium } {
+        let s = one.core.store.Store.open("/data")?
+        defer one.core.store.Store.close(move s)
+        let top = space(mut s, .None, "top", false)?
+        let mid = space(mut s, .Some(top.clone()), "mid", false)?
+        let low = space(mut s, .Some(mid.clone()), "low", false)?
+        let kim = user(mut s, "kim")?
+        give(mut s, top, kim, "member")?
+        assert effective_role_at_workspace(mut s, as_user(kim), low)? == Role.Member
+        give(mut s, mid, kim, "editor")?
+        give(mut s, low, kim, "viewer")?
+        assert effective_role_at_workspace(mut s, as_user(kim), top)? == Role.Member
+        assert effective_role_at_workspace(mut s, as_user(kim), low)? == Role.Editor
+        assert effective_role_at_workspace(mut s, Caller.Server, low)? == Role.Admin
+    }
+}
+
+test "strangers and missing targets get nothing" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, one.core.crypto.Sodium } {
+        let s = one.core.store.Store.open("/data")?
+        defer one.core.store.Store.close(move s)
+        let w = space(mut s, .None, "w", false)?
+        let kim = user(mut s, "kim")?
+        assert effective_role_at_workspace(mut s, as_user(kim), w)? == Role.None
+        assert effective_role_at_workspace(mut s, as_user("ghost"), w)? == Role.None
+        assert effective_role_at_workspace(mut s, as_user(""), w)? == Role.None
+        assert effective_role_at_workspace(mut s, as_user(kim), "nope")? == Role.None
+        assert effective_role_on_thing(mut s, as_user(kim), "nope")? == Role.None
+        assert !can(mut s, as_user(kim), Target.Workspace { id: w.clone() }, Role.Viewer)?
+        assert !can(mut s, as_user(kim), Target.Workspace { id: w.clone() }, Role.None)?
+        assert !can(mut s, Caller.Server, Target.Workspace { id: "nope" }, Role.Viewer)?
+        assert visible_workspaces(mut s, as_user(kim))?.is_empty()
+        assert visible_things(mut s, as_user(kim), "nope")?.is_empty()
+    }
+}
+
+test "a private workspace stops roles from above, even the owner's" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, one.core.crypto.Sodium } {
+        let s = one.core.store.Store.open("/data")?
+        defer one.core.store.Store.close(move s)
+        let top = space(mut s, .None, "top", false)?
+        let secret = space(mut s, .Some(top.clone()), "secret", true)?
+        let below = space(mut s, .Some(secret.clone()), "below", false)?
+        let owner = s.create_user(one.core.store.NewUser { email: "o@example.com", username: "o", name: "O", is_owner: true })?.id
+        let kim = user(mut s, "kim")?
+        give(mut s, top, kim, "admin")?
+        for id in [owner.clone(), kim.clone()] {
+            assert effective_role_at_workspace(mut s, as_user(id), top)? == Role.Admin
+            assert effective_role_at_workspace(mut s, as_user(id), secret)? == Role.None
+            assert effective_role_at_workspace(mut s, as_user(id), below)? == Role.None
+            assert visible_workspaces(mut s, as_user(id))?.len() == 1
+        }
+        give(mut s, secret, kim, "viewer")?
+        assert effective_role_at_workspace(mut s, as_user(kim), below)? == Role.Viewer
+        assert effective_role_at_workspace(mut s, as_user(owner), below)? == Role.None
+    }
+}
+
+test "groups pass roles on, through other groups and loops too" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, one.core.crypto.Sodium } {
+        let s = one.core.store.Store.open("/data")?
+        defer one.core.store.Store.close(move s)
+        let w = space(mut s, .None, "w", false)?
+        let kim = user(mut s, "kim")?
+        let team = s.create_group("team", .None)?.id
+        let staff = s.create_group("staff", .None)?.id
+        s.add_group_member(team, one.core.store.Party.user(kim))?
+        s.add_group_member(staff, one.core.store.Party.group(team))?
+        s.add_group_member(team, one.core.store.Party.group(staff))?
+        s.set_role(.Workspace, w, one.core.store.Party.group(staff), "member")?
+        assert effective_role_at_workspace(mut s, as_user(kim), w)? == Role.Member
+        s.set_role(.Workspace, w, one.core.store.Party.group(team), "editor")?
+        assert effective_role_at_workspace(mut s, as_user(kim), w)? == Role.Editor
+        s.remove_group_member(team, one.core.store.Party.user(kim))?
+        assert effective_role_at_workspace(mut s, as_user(kim), w)? == Role.None
+    }
+}
+
+test "none shuts a user out below it, until they are let back in directly" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, one.core.crypto.Sodium } {
+        let s = one.core.store.Store.open("/data")?
+        defer one.core.store.Store.close(move s)
+        let top = space(mut s, .None, "top", false)?
+        let mid = space(mut s, .Some(top.clone()), "mid", false)?
+        let low = space(mut s, .Some(mid.clone()), "low", false)?
+        let kim = user(mut s, "kim")?
+        let lee = user(mut s, "lee")?
+        let staff = s.create_group("staff", .None)?.id
+        s.add_group_member(staff, one.core.store.Party.user(kim))?
+        s.add_group_member(staff, one.core.store.Party.user(lee))?
+        s.set_role(.Workspace, top, one.core.store.Party.group(staff), "editor")?
+        s.set_role(.Workspace, low, one.core.store.Party.group(staff), "admin")?
+        give(mut s, mid, kim, "none")?
+        assert effective_role_at_workspace(mut s, as_user(kim), top)? == Role.Editor
+        assert effective_role_at_workspace(mut s, as_user(kim), mid)? == Role.None
+        assert effective_role_at_workspace(mut s, as_user(kim), low)? == Role.None
+        assert effective_role_at_workspace(mut s, as_user(lee), low)? == Role.Admin
+        give(mut s, low, kim, "viewer")?
+        assert effective_role_at_workspace(mut s, as_user(kim), low)? == Role.Admin
+        // Only the group's role is left at `low`, and it does not undo the user's own `none`.
+        s.clear_role(.Workspace, low, one.core.store.Party.user(kim))?
+        assert effective_role_at_workspace(mut s, as_user(kim), low)? == Role.None
+    }
+}
+
+test "a group's none beats another role at the same place, and the same group can be let back in" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, one.core.crypto.Sodium } {
+        let s = one.core.store.Store.open("/data")?
+        defer one.core.store.Store.close(move s)
+        let top = space(mut s, .None, "top", false)?
+        let low = space(mut s, .Some(top.clone()), "low", false)?
+        let kim = user(mut s, "kim")?
+        let guests = s.create_group("guests", .None)?.id
+        let staff = s.create_group("staff", .None)?.id
+        s.add_group_member(guests, one.core.store.Party.user(kim))?
+        s.add_group_member(staff, one.core.store.Party.user(kim))?
+        give(mut s, top, kim, "admin")?
+        s.set_role(.Workspace, top, one.core.store.Party.group(guests), "none")?
+        assert effective_role_at_workspace(mut s, as_user(kim), top)? == Role.None
+        s.set_role(.Workspace, low, one.core.store.Party.group(staff), "editor")?
+        assert effective_role_at_workspace(mut s, as_user(kim), low)? == Role.None
+        s.clear_role(.Workspace, low, one.core.store.Party.group(staff))?
+        s.set_role(.Workspace, low, one.core.store.Party.group(guests), "viewer")?
+        assert effective_role_at_workspace(mut s, as_user(kim), low)? == Role.Viewer
+    }
+}
+
+test "a Thing's own roles add to its workspace's, and none on it wins" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, one.core.crypto.Sodium } {
+        let s = one.core.store.Store.open("/data")?
+        defer one.core.store.Store.close(move s)
+        let w = space(mut s, .None, "w", false)?
+        let kim = user(mut s, "kim")?
+        let lee = user(mut s, "lee")?
+        let a = item(mut s, w, "note", "a")?
+        let b = item(mut s, w, "note", "b")?
+        give(mut s, w, kim, "member")?
+        s.set_role(.Thing, a, one.core.store.Party.user(kim), "none")?
+        s.set_role(.Thing, b, one.core.store.Party.user(kim), "editor")?
+        s.set_role(.Thing, b, one.core.store.Party.user(lee), "viewer")?
+        assert effective_role_on_thing(mut s, as_user(kim), a)? == Role.None
+        assert effective_role_on_thing(mut s, as_user(kim), b)? == Role.Editor
+        assert effective_role_on_thing(mut s, as_user(lee), a)? == Role.None
+        assert effective_role_on_thing(mut s, as_user(lee), b)? == Role.Viewer
+        for id in [kim.clone(), lee.clone()] {
+            let seen = visible_things(mut s, as_user(id), w)?
+            assert seen.len() == 1 && seen[0].id == b
+        }
+        assert visible_things(mut s, Caller.Server, w)?.len() == 2
+    }
+}
+
+test "agents get Editor in their session, Member elsewhere, and never more than their user" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, one.core.crypto.Sodium } {
+        let s = one.core.store.Store.open("/data")?
+        defer one.core.store.Store.close(move s)
+        let top = space(mut s, .None, "top", false)?
+        let session = space(mut s, .Some(top.clone()), "session", false)?
+        let sibling = space(mut s, .Some(top.clone()), "sibling", false)?
+        let kim = user(mut s, "kim")?
+        let lee = user(mut s, "lee")?
+        give(mut s, top, kim, "admin")?
+        give(mut s, top, lee, "viewer")?
+        let agent = as_agent(session, kim)
+        assert effective_role_at_workspace(mut s, agent, session)? == Role.Editor
+        assert effective_role_at_workspace(mut s, agent, top)? == Role.Member
+        assert effective_role_at_workspace(mut s, agent, sibling)? == Role.Member
+        assert effective_role_on_thing(mut s, agent, item(mut s, session, "note", "n")?)? == Role.Editor
+        assert effective_role_on_thing(mut s, agent, item(mut s, top, "note", "n")?)? == Role.Member
+        assert !can(mut s, agent, Target.Workspace { id: session.clone() }, Role.Admin)?
+        assert !can(mut s, agent, Target.Workspace { id: top.clone() }, Role.Editor)?
+
+        // A direct Editor role on a Thing outside the session is held to Member too.
+        let note = item(mut s, sibling, "note", "x")?
+        s.set_role(.Thing, note, one.core.store.Party.user(kim), "editor")?
+        assert effective_role_on_thing(mut s, agent, note)? == Role.Member
+
+        assert effective_role_at_workspace(mut s, as_agent(session, lee), session)? == Role.Viewer
+        assert effective_role_at_workspace(mut s, as_agent("", kim), session)? == Role.Member
+        assert effective_role_at_workspace(mut s, as_agent(session, "ghost"), session)? == Role.None
+        give(mut s, session, kim, "none")?
+        assert effective_role_at_workspace(mut s, agent, session)? == Role.None
+    }
+}
+
+test "encrypted Things: agents can use but not edit or reveal, and people never reveal server secrets" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, one.core.crypto.Sodium } {
+        let s = one.core.store.Store.open("/data")?
+        defer one.core.store.Store.close(move s)
+        let w = space(mut s, .None, "session", false)?
+        let kim = user(mut s, "kim")?
+        let lee = user(mut s, "lee")?
+        give(mut s, w, kim, "admin")?
+        let server = item(mut s, w, one.core.store.SERVER_ENCRYPTED, "key")?
+        let e2e = item(mut s, w, one.core.store.E2E_ENCRYPTED, "login")?
+        let note = item(mut s, w, "note", "n")?
+        s.put_server_secret(one.core.crypto.random_bytes(32), server, "api-key", b"hunter2", [])?
+        s.put_e2e_encrypted(e2e, "login", "00ff", "{}")?
+        let agent = as_agent(w, kim)
+        for id in [server.clone(), e2e.clone()] {
+            s.set_role(.Thing, id, one.core.store.Party.user(kim), "admin")?
+            assert effective_role_on_thing(mut s, as_user(kim), id)? == Role.Admin
+            assert effective_role_on_thing(mut s, agent, id)? == Role.Member
+            assert !can_reveal(mut s, agent, id)?
+            assert !can_reveal(mut s, as_user(lee), id)?
+        }
+        assert can_reveal(mut s, as_user(kim), e2e)?
+        assert !can_reveal(mut s, as_user(kim), server)?
+        assert can_reveal(mut s, Caller.Server, server)?
+        assert !can_reveal(mut s, Caller.Server, e2e)?
+        assert !can_reveal(mut s, as_user(kim), note)?
+        assert !can_reveal(mut s, Caller.Server, "nope")?
+        // What an agent can list says that a secret exists, not what is in it.
+        for t in visible_things(mut s, agent, w)? {
+            let row = std.json.encode(t)
+            assert !row.contains("hunter2") && !row.contains("00ff") && !row.contains("ciphertext")
+        }
+    }
+}
+
+test "inert ancestors show the closed way in, and nothing to people who see nothing there" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, one.core.crypto.Sodium } {
+        let s = one.core.store.Store.open("/data")?
+        defer one.core.store.Store.close(move s)
+        let top = space(mut s, .None, "top", false)?
+        let mid = space(mut s, .Some(top.clone()), "mid", true)?
+        let low = space(mut s, .Some(mid.clone()), "low", false)?
+        let kim = user(mut s, "kim")?
+        let lee = user(mut s, "lee")?
+        let max = user(mut s, "max")?
+        give(mut s, low, kim, "viewer")?
+        let shown = inert_ancestors(mut s, as_user(kim), low)?
+        assert shown.len() == 2
+        assert shown[0] == InertWorkspace { id: top.clone(), parent_id: .None, name: "top" }
+        assert shown[1].id == mid && shown[1].parent_id == .Some(top.clone())
+        let seen = visible_workspaces(mut s, as_user(kim))?
+        assert seen.len() == 1 && seen[0].id == low
+
+        // Seeing the top as well leaves only the private one closed.
+        give(mut s, top, kim, "viewer")?
+        assert inert_ancestors(mut s, as_user(kim), low)?.len() == 1
+
+        // Only one Thing is shared with Lee, so the target itself is closed as well.
+        let t = item(mut s, low, "note", "n")?
+        s.set_role(.Thing, t, one.core.store.Party.user(lee), "viewer")?
+        assert inert_ancestors(mut s, as_user(lee), low)?.len() == 3
+        assert inert_ancestors(mut s, as_user(max), low)?.is_empty()
+        assert inert_ancestors(mut s, Caller.Server, low)?.is_empty()
+    }
+}
+
+test "archived workspaces hide everything inside them" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, one.core.crypto.Sodium } {
+        let s = one.core.store.Store.open("/data")?
+        defer one.core.store.Store.close(move s)
+        let top = space(mut s, .None, "top", false)?
+        let low = space(mut s, .Some(top.clone()), "low", false)?
+        let _ = item(mut s, low, "note", "n")?
+        let kim = user(mut s, "kim")?
+        give(mut s, low, kim, "editor")?
+        s.archive_workspace(top)?
+        assert visible_workspaces(mut s, as_user(kim))?.is_empty()
+        assert visible_things(mut s, as_user(kim), low)?.is_empty()
+        assert inert_ancestors(mut s, as_user(kim), low)?.is_empty()
+        s.restore_workspace(top)?
+        assert visible_workspaces(mut s, as_user(kim))?.len() == 1
+        assert visible_things(mut s, as_user(kim), low)?.len() == 1
+    }
+}
+
+test "a connection sends its secret only where both rule lists allow" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, one.core.crypto.Sodium } {
+        let s = one.core.store.Store.open("/data")?
+        defer one.core.store.Store.close(move s)
+        let w = space(mut s, .None, "w", false)?
+        let account = item(mut s, w, one.core.store.SERVER_ENCRYPTED, "account")?
+        let calendar = item(mut s, w, "service", "calendar")?
+        let drive = item(mut s, w, "service", "drive")?
+        s.put_server_secret(one.core.crypto.random_bytes(32), account, "oauth2", b"token", [
+            one.core.crypto.AllowRule { host: "www.example.com", path_prefix: "/calendar" },
+            one.core.crypto.AllowRule { host: "www.example.com", path_prefix: "/drive" },
+        ])?
+        let link = s.create_connection(one.core.store.NewConnection { from_thing: calendar.clone(), to_thing: account.clone(), allow_rules: [
+            one.core.crypto.AllowRule { host: "www.example.com", path_prefix: "/calendar" },
+            one.core.crypto.AllowRule { host: "evil.net", path_prefix: "/" },
+        ] })?.id
+        assert connection_allows(mut s, calendar, link, "https://www.example.com/calendar/v3/events")?
+        assert !connection_allows(mut s, calendar, link, "https://www.example.com/drive/v3")?
+        assert !connection_allows(mut s, calendar, link, "https://www.example.com/calendar_evil")?
+        assert !connection_allows(mut s, calendar, link, "https://evil.net/")?
+        // Another Thing can't use this connection.
+        assert !connection_allows(mut s, drive, link, "https://www.example.com/calendar/v3")?
+        assert !connection_allows(mut s, calendar, "nope", "https://www.example.com/calendar/v3")?
+        // No rules, or no secret at the other end, allows nothing.
+        let bare = s.create_connection(one.core.store.NewConnection { from_thing: drive.clone(), to_thing: account.clone() })?.id
+        assert !connection_allows(mut s, drive, bare, "https://www.example.com/drive/v3")?
+        s.archive_thing(account)?
+        assert !connection_allows(mut s, calendar, link, "https://www.example.com/calendar/v3")?
+    }
+}

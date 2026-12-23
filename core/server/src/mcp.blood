@@ -1,0 +1,96 @@
+namespace one.core.server
+
+// `POST /mcp`: the same tools and Things as `/api/rpc`, spoken as MCP over plain HTTP. Every request
+// stands alone, so there are no MCP sessions and no server-sent events.
+
+/// Newest first.
+priv const MCP_VERSIONS: [str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"]
+
+priv fn mcp(app: AppServer, req: http.Request) -> http.Response needs { Hosted } fails { Fault } {
+    let who = app.with_core(|mut c: Core| -> Who { c.signed_in(req)? })?
+    let ask = try { std.json.Value.parse_bytes(req.body_bytes())? } catch { std.json.Bad { .. } => return rpc_error("null", -32700, "the body is not JSON") }
+    if !ask.is_object() { return rpc_error("null", -32600, "send one JSON-RPC request at a time") }
+    let method = text_at(ask, "method") ?? return rpc_error("null", -32600, "the request has no method")
+    // Without an id it's a notification, which gets no answer.
+    let id = raw_at(ask, "id", "")
+    if id.is_empty() { return http.Response.empty(202) }
+    let params = object_of(raw_at(ask, "params", "{}"))
+    let result = match method {
+        "initialize" => {
+            let wanted = text_or(params, "protocolVersion", "")
+            let version = MCP_VERSIONS[0].clone()
+            for v in MCP_VERSIONS { if v == wanted { version = v.clone() } }
+            "{\"protocolVersion\":${quoted(version)},\"capabilities\":{\"tools\":{},\"resources\":{}},\"serverInfo\":{\"name\":\"the-one-app\",\"title\":\"the One App\",\"version\":${quoted(VERSION)}}}"
+        },
+        "ping" => "{}",
+        "tools/list" => {
+            let tools = ["{\"name\":${quoted(t.name)},\"description\":${quoted(t.description)},\"inputSchema\":${schema_with_thing(t)}}" for t in catalog(app, who.caller)?]
+            "{\"tools\":${json_list(tools)}}"
+        },
+        "tools/call" => call_mcp_tool(app, who, params)?,
+        "resources/list" => {
+            let list = app.with_core(|mut c: Core| -> Vec<Node> { c.visible(who.caller)? })?
+            let shown = ["{\"uri\":${quoted("thing://${n.id}")},\"name\":${quoted(n.title)},\"description\":${quoted(n.type_id)},\"mimeType\":\"application/json\"}" for n in list]
+            "{\"resources\":${json_list(shown)}}"
+        },
+        "resources/read" => {
+            let uri = text_or(params, "uri", "")
+            let found = try app.with_core(|mut c: Core| -> str {
+                let n = c.need(who.caller, after(uri, "thing://"), .Viewer)?
+                c.thing_json(n)?
+            })
+            match found {
+                .Ok(json) => "{\"contents\":[{\"uri\":${quoted(uri)},\"mimeType\":\"application/json\",\"text\":${quoted(json)}}]}",
+                .Err(e) => return rpc_error(id, -32002, e.message),
+            }
+        },
+        _ => return rpc_error(id, -32601, "there is no method '${method}'"),
+    }
+    json_ok("{\"jsonrpc\":\"2.0\",\"id\":${id},\"result\":${result}}")
+}
+
+/// A tool's own failure is part of the result, so the model sees it and can try something else.
+priv fn call_mcp_tool(app: AppServer, who: Who, params: std.json.Value) -> str needs { Hosted } fails { Fault } {
+    let input = object_of(raw_at(params, "arguments", "{}"))
+    let name = text_or(params, "name", "")
+    let called = try call_tool(app, who.caller, name, text_or(input, "thing_id", ""), without(input, "thing_id"))
+    match called {
+        .Ok(json) => {
+            let structured = if json.starts_with("{") { ",\"structuredContent\":${json}" } else { "" }
+            "{\"content\":[{\"type\":\"text\",\"text\":${quoted(json)}}]${structured},\"isError\":false}"
+        },
+        .Err(e) => "{\"content\":[{\"type\":\"text\",\"text\":${quoted(e.message)}}],\"isError\":true}",
+    }
+}
+
+/// The tool's schema with the `thing_id` it's called on added, unless it's Core's or belongs to one Thing.
+priv fn schema_with_thing(t: CatalogTool) -> str {
+    let schema = object_of(t.input_schema_json)
+    if t.is_core || t.thing_id != "" { return schema.encode() }
+    let about = if t.thing_type == "" { "The workspace to work in." } else { "The '${t.thing_type}' Thing to use." }
+    let given = object_of(raw_at(schema, "properties", "{}"))
+    let properties = merge_objects(given, object_of("{\"thing_id\":{\"type\":\"string\",\"description\":${quoted(about)}}}"))
+    let needed = text_list(schema, "required")
+    needed.push("thing_id")
+    merge_objects(schema, object_of("{\"type\":\"object\",\"properties\":${properties.encode()},\"required\":${json_list([quoted(n) for n in needed])}}")).encode()
+}
+
+priv fn without(v: std.json.Value, key: str) -> std.json.Value { merge_objects(v, object_of("{${quoted(key)}:null}")) }
+
+priv fn rpc_error(id: str, code: i64, message: str) -> http.Response {
+    json_ok("{\"jsonrpc\":\"2.0\",\"id\":${id},\"error\":{\"code\":${code},\"message\":${quoted(message)}}}")
+}
+
+/// `POST /api/rpc` with `{ tool, thing_id, input }`.
+priv fn rpc(app: AppServer, req: http.Request) -> http.Response needs { Hosted } fails { Fault } {
+    let who = app.with_core(|mut c: Core| -> Who { c.signed_in(req)? })?
+    let body = body_object(req)?
+    let out = call_tool(app, who.caller, need_text(body, "tool")?, text_or(body, "thing_id", ""), object_of(raw_at(body, "input", "{}")))?
+    json_ok("{\"ok\":true,\"result\":${out}}")
+}
+
+/// `GET /api/tools`: what `POST /api/rpc` can call.
+priv fn tools_json(app: AppServer, req: http.Request) -> http.Response needs { Base } fails { Fault } {
+    let who = app.with_core(|mut c: Core| -> Who { c.signed_in(req)? })?
+    json_ok(json_list(["{\"name\":${quoted(t.name)},\"description\":${quoted(t.description)},\"type\":${quoted(t.thing_type)},\"thing_id\":${quoted(t.thing_id)},\"input_schema\":${object_of(t.input_schema_json).encode()}}" for t in catalog(app, who.caller)?]))
+}

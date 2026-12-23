@@ -1,0 +1,316 @@
+namespace one.core.server
+
+// Things and workspaces, as people, agents and plugins may see and change them. Every function here
+// checks `one.core.world` first.
+//
+// A workspace of a plugin's type, such as a conversation, needs a config like any Thing. It lives in a
+// Thing of the same type inside it, named by the workspace's `opens_with`.
+
+/// One Thing or workspace.
+pub struct Node {
+    id: str
+    type_id: str
+    title: str
+    /// The workspace it's in, or `.None` for a root.
+    parent_id: Option<str>
+    is_workspace: bool
+    config_toml: str
+    data_json: str
+    /// The Thing that holds the config, or `""`.
+    config_thing: str
+}
+
+/// `.None` when there is no such id, or it's in the archive.
+pub fn Core.node(mut c: Core, id: str) -> Option<Node> needs { std.sys.Fs } fails { Fault } {
+    if c.live_thing(id)? is .Some(t) {
+        return .Some(Node {
+            id: t.id.clone(), type_id: t.thing_type.clone(), title: t.name.clone(), parent_id: .Some(t.workspace_id.clone()), is_workspace: false,
+            config_toml: t.config_toml.clone(), data_json: t.data_json.clone(), config_thing: t.id.clone(),
+        })
+    }
+    let w = try { c.store.get_workspace(id)? } catch {
+        one.core.store.StoreError.NotFound => return .None,
+        e => fail store_fault(e),
+    }
+    if w.archived_at.is_some() { return .None }
+    .Some(c.workspace_node(w)?)
+}
+
+pub fn Core.workspace_node(mut c: Core, w: one.core.store.Workspace) -> Node needs { std.sys.Fs } fails { Fault } {
+    let out = Node {
+        id: w.id.clone(), type_id: w.kind.clone(), title: w.name.clone(), parent_id: w.parent_id.clone(), is_workspace: true,
+        config_toml: "", data_json: "{}", config_thing: "",
+    }
+    if w.opens_with is .Some(id) && c.live_thing(id)? is .Some(t) && t.workspace_id == w.id && t.thing_type == w.kind {
+        out.config_toml = t.config_toml.clone()
+        out.data_json = t.data_json.clone()
+        out.config_thing = t.id.clone()
+    }
+    out
+}
+
+pub fn Core.live_thing(mut c: Core, id: str) -> Option<one.core.store.Thing> needs { std.sys.Fs } fails { Fault } {
+    let t = try { c.store.get_thing(id)? } catch {
+        one.core.store.StoreError.NotFound => return .None,
+        e => fail store_fault(e),
+    }
+    if t.archived_at.is_some() { .None } else { .Some(t) }
+}
+
+pub fn Node.config(n: Node) -> std.json.Value { config_of(n.config_toml, n.data_json) }
+
+/// The Thing as plugins see it.
+pub fn Node.json(n: Node) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("id", n.id)
+    w.field_str("type_id", n.type_id)
+    w.field_str("title", n.title)
+    w.field_opt<str>("parent_id", n.parent_id)
+    w.field_bool("is_workspace", n.is_workspace)
+    w.key("config")
+    w.value<std.json.Value>(n.config())
+    w.end_object()
+    std.json.Writer.finish(move w)
+}
+
+priv fn json_list(items: Vec<str>) -> str { "[${std.text.join(items, ",")}]" }
+
+/// The caller's role on a Thing or workspace. `None` when it doesn't exist.
+pub fn Core.role(mut c: Core, caller: one.core.world.Caller, id: str) -> one.core.world.Role needs { std.sys.Fs } fails { Fault } {
+    try {
+        let on_thing = one.core.world.effective_role_on_thing(mut c.store, caller, id)?
+        if on_thing != .None { return on_thing }
+        one.core.world.effective_role_at_workspace(mut c.store, caller, id)?
+    } catch { e => fail store_fault(e) }
+}
+
+/// The Thing or workspace, for a caller with at least `needed`. Someone who can't see it gets the same
+/// answer as when it doesn't exist.
+pub fn Core.need(mut c: Core, caller: one.core.world.Caller, id: str, needed: one.core.world.Role) -> Node needs { std.sys.Fs } fails { Fault } {
+    let role = c.role(caller, id)?
+    let .Some(n) = c.node(id)? else { fail not_found("there is no Thing '${id}'") }
+    if role == .None { fail not_found("there is no Thing '${id}'") }
+    if role < needed { fail forbidden("this needs the ${needed.name()} role on '${n.title}'") }
+    n
+}
+
+/// What the caller can see under `parent`, or everywhere. `type_id` narrows it down.
+pub fn Core.list(mut c: Core, caller: one.core.world.Caller, parent: Option<str>, type_id: Option<str>) -> Vec<Node> needs { std.sys.Fs } fails { Fault } {
+    let out: Vec<Node> = []
+    for n in c.visible(caller)? {
+        if parent is .Some(p) && n.parent_id != .Some(p.clone()) { continue }
+        if type_id is .Some(want) && n.type_id != want { continue }
+        out.push(n.clone())
+    }
+    out
+}
+
+/// Every workspace and Thing the caller can see, parents first.
+pub fn Core.visible(mut c: Core, caller: one.core.world.Caller) -> Vec<Node> needs { std.sys.Fs } fails { Fault } {
+    let out: Vec<Node> = []
+    let open: Vec<str> = []
+    for w in try { one.core.world.visible_workspaces(mut c.store, caller)? } catch { e => fail store_fault(e) } {
+        open.push(w.id.clone())
+        let n = c.workspace_node(w)?
+        out.push(n.clone())
+        for t in c.things_in(caller, w.id, n.config_thing)? { out.push(t.clone()) }
+    }
+    // A Thing can be shared without its workspace.
+    for w in try { c.store.list_workspaces()? } catch { e => fail store_fault(e) } {
+        if open.contains(w.id) || w.archived_at.is_some() { continue }
+        for t in c.things_in(caller, w.id, "")? { out.push(t.clone()) }
+    }
+    out
+}
+
+pub fn Core.things_in(mut c: Core, caller: one.core.world.Caller, workspace_id: str, hidden: str) -> Vec<Node> needs { std.sys.Fs } fails { Fault } {
+    let things = try { one.core.world.visible_things(mut c.store, caller, workspace_id)? } catch { e => fail store_fault(e) }
+    [Node {
+        id: t.id.clone(), type_id: t.thing_type.clone(), title: t.name.clone(), parent_id: .Some(t.workspace_id.clone()), is_workspace: false,
+        config_toml: t.config_toml.clone(), data_json: t.data_json.clone(), config_thing: t.id.clone(),
+    } for t in things if t.id != hidden]
+}
+
+/// What a new Thing should be.
+priv struct NewNode {
+    type_id: str
+    parent_id: Option<str>
+    title: str
+    config: StoredConfig
+    is_workspace: bool = false
+    leaf: bool = false
+    is_private: bool = false
+}
+
+/// Makes a Thing or workspace. It takes the member role in the workspace it goes in. Whoever makes a
+/// workspace is its admin.
+pub fn Core.create(mut c: Core, caller: one.core.world.Caller, new: NewNode) -> Node needs { Base } fails { Fault } {
+    let title = new.title.trim()
+    if title.is_empty() { fail bad_request("it needs a name") }
+    match new.parent_id {
+        .Some(p) => {
+            let above = c.need(caller, p, .Member)?
+            if !above.is_workspace { fail bad_request("'${above.title}' is not a workspace") }
+        },
+        .None => if !new.is_workspace || !c.is_network_owner(caller)? { fail forbidden("only the network's owner can do that at the top") },
+    }
+    let by = person_of(caller)
+    try {
+        let made = if new.is_workspace {
+            let w = c.store.create_workspace(one.core.store.NewWorkspace {
+                parent_id: new.parent_id.clone(), name: title.clone(), kind: new.type_id.clone(), leaf: new.leaf, is_private: new.is_private,
+            })?
+            if by != "" { c.store.set_role(.Workspace, w.id, one.core.store.Party.user(by), "admin")? }
+            if new.type_id != PLAIN_WORKSPACE {
+                let t = c.store.create_thing(one.core.store.NewThing {
+                    workspace_id: w.id.clone(), thing_type: new.type_id.clone(), name: title.clone(),
+                    config_toml: new.config.config_toml.clone(), data_json: new.config.data_json.clone(),
+                }, by)?
+                w.opens_with = .Some(t.id.clone())
+                c.store.update_workspace(w)?
+            }
+            w.id.clone()
+        } else {
+            c.store.create_thing(one.core.store.NewThing {
+                workspace_id: new.parent_id.clone() ?? "", thing_type: new.type_id.clone(), name: title.clone(),
+                config_toml: new.config.config_toml.clone(), data_json: new.config.data_json.clone(),
+            }, by)?.id.clone()
+        }
+        c.audit(caller, "thing.create", made)?
+        c.announce(caller, "thing.created", made, new.type_id, [])
+        c.node(made)? ?? fail not_found("it's gone")
+    } catch {
+        Fault { status, message } => fail Fault { status, message },
+        e => fail store_fault(e),
+    }
+}
+
+/// A workspace that is only a folder.
+priv const PLAIN_WORKSPACE: str = "workspace"
+
+/// Renames a Thing, merges `config` into its config, or both.
+pub fn Core.update(mut c: Core, caller: one.core.world.Caller, id: str, title: Option<str>, config: Option<std.json.Value>) -> Node needs { Base } fails { Fault } {
+    let n = c.need(caller, id, .Editor)?
+    if config is .Some(change) {
+        if n.config_thing == "" { fail bad_request("'${n.title}' has no config") }
+        let next = change_config(n.config_toml, n.data_json, change)?
+        c.save_config(caller, n, next.config_toml, next.data_json, .None, [m.key.clone() for m in members(change)])?
+    }
+    if title is .Some(name) { c.rename(caller, n, name)? }
+    c.need(caller, id, .Viewer)?
+}
+
+/// Saves a config that someone edited as a whole.
+pub fn Core.save_toml(mut c: Core, caller: one.core.world.Caller, id: str, config_toml: str, revision: Option<i64>) needs { Base } fails { Fault } {
+    let n = c.need(caller, id, .Editor)?
+    if n.config_thing == "" { fail bad_request("'${n.title}' has no config") }
+    let changed = [m.key.clone() for m in members(toml_object(config_toml)?)]
+    c.save_config(caller, n, config_toml, n.data_json, revision, changed)?
+}
+
+pub fn Core.save_config(
+    mut c: Core, caller: one.core.world.Caller, n: Node, config_toml: str, data_json: str, revision: Option<i64>, changed: Vec<str>,
+) needs { Base } fails { Fault } {
+    try {
+        let now = c.store.get_thing(n.config_thing)?.revision
+        let _ = c.store.update_thing(n.config_thing, revision ?? now, config_toml, data_json, person_of(caller))?
+    } catch { e => fail store_fault(e) }
+    c.announce(caller, "thing.updated", n.id, n.type_id, changed)
+}
+
+pub fn Core.rename(mut c: Core, caller: one.core.world.Caller, n: Node, title: str) needs { Base } fails { Fault } {
+    let name = title.trim()
+    if name.is_empty() { fail bad_request("it needs a name") }
+    try {
+        if n.is_workspace {
+            let w = c.store.get_workspace(n.id)?
+            w.name = name
+            c.store.update_workspace(w)?
+        } else {
+            c.store.rename_thing(n.id, name)?
+        }
+    } catch { e => fail store_fault(e) }
+    c.announce(caller, "thing.updated", n.id, n.type_id, ["title"])
+}
+
+/// Moves a Thing or workspace to the archive, where it can be restored from.
+pub fn Core.delete(mut c: Core, caller: one.core.world.Caller, id: str) needs { Base } fails { Fault } {
+    let n = c.need(caller, id, if c.node_is_workspace(id)? { .Admin } else { .Editor })?
+    if n.parent_id is .None { fail bad_request("the top workspace can't be deleted") }
+    try {
+        if n.is_workspace { c.store.archive_workspace(id)? } else { c.store.archive_thing(id)? }
+    } catch { e => fail store_fault(e) }
+    c.audit(caller, "thing.delete", id)?
+    c.announce(caller, "thing.deleted", id, n.type_id, [])
+}
+
+pub fn Core.node_is_workspace(mut c: Core, id: str) -> bool needs { std.sys.Fs } fails { Fault } {
+    c.node(id)? is .Some(n) && n.is_workspace
+}
+
+/// Lets `from` use `to` under `label`. `allow` limits where a secret may go through it. The caller needs
+/// the editor role on both, so nobody can connect their way to a secret they don't manage.
+pub fn Core.connect(
+    mut c: Core, caller: one.core.world.Caller, from: str, to: str, label: str, allow: Vec<one.core.crypto.AllowRule>,
+) needs { Base } fails { Fault } {
+    let a = c.need(caller, from, .Editor)?
+    let b = c.need(caller, to, .Editor)?
+    if a.config_thing == "" || b.config_thing == "" { fail bad_request("a plain workspace can't be connected") }
+    try {
+        let _ = c.store.create_connection(one.core.store.NewConnection { from_thing: a.config_thing, to_thing: b.config_thing, label: label.clone(), allow_rules: allow.clone() })?
+    } catch { e => fail store_fault(e) }
+    c.audit(caller, "thing.connect", from)?
+}
+
+/// Queues an event about a Thing. Plugins get it once the locks are free.
+pub fn Core.announce(mut c: Core, caller: one.core.world.Caller, name: str, id: str, type_id: str, changed: Vec<str>) {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("thing_id", id)
+    w.field_str("type_id", type_id)
+    w.field<Vec<str>>("changed", changed)
+    w.end_object()
+    c.memory.events.push(one.core.plugin_host.Event { name: name.clone(), payload_json: std.json.Writer.finish(move w), scope: scope_of(caller, "", id) })
+}
+
+/// Writes down who did what. Secrets never go in here.
+pub fn Core.audit(mut c: Core, caller: one.core.world.Caller, action: str, target: str) needs { Base } fails { Fault } {
+    let detail = if caller is .Agent { session_id, .. } { "{\"agent_session\":${quoted(session_id)}}" } else { "{}" }
+    try { c.store.audit(person_of(caller), action, target, detail)? } catch { e => fail store_fault(e) }
+}
+
+pub fn Core.is_network_owner(mut c: Core, caller: one.core.world.Caller) -> bool needs { std.sys.Fs } fails { Fault } {
+    match caller {
+        .Server => true,
+        .User { user_id } => try { c.store.get_user(user_id)?.is_owner } catch { e => fail store_fault(e) },
+        .Agent { .. } => false,
+    }
+}
+
+/// The person behind a call, or `""` for Core itself.
+priv fn person_of(caller: one.core.world.Caller) -> str {
+    match caller { .Server => "", .User { user_id } => user_id.clone(), .Agent { user_id, .. } => user_id.clone() }
+}
+
+/// `caller` as plugin code sees it.
+priv fn scope_of(caller: one.core.world.Caller, plugin_id: str, thing_id: str) -> one.core.plugin_host.Scope {
+    one.core.plugin_host.Scope { plugin_id: plugin_id.clone(), thing_id: thing_id.clone(), actor: person_of(caller), caller: caller_info(caller) }
+}
+
+priv fn caller_info(caller: one.core.world.Caller) -> one.core.plugin_host.CallerInfo {
+    match caller {
+        .Server => one.core.plugin_host.CallerInfo { kind: .Service },
+        .User { user_id } => one.core.plugin_host.CallerInfo { kind: .User, user_id: user_id.clone() },
+        .Agent { session_id, user_id } => one.core.plugin_host.CallerInfo { kind: .Agent, user_id: user_id.clone(), session_id: session_id.clone() },
+    }
+}
+
+/// Who a plugin's call is for. No actor means the plugin works for Core itself, as in `setup`.
+priv fn caller_in(scope: one.core.plugin_host.Scope) -> one.core.world.Caller {
+    if scope.actor == "" { return .Server }
+    match scope.caller.kind {
+        .User | .Service => .User { user_id: scope.actor.clone() },
+        .Agent => .Agent { session_id: scope.caller.session_id.clone(), user_id: scope.actor.clone() },
+    }
+}

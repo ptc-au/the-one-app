@@ -1,0 +1,148 @@
+/// The right panel: one session with any provider, on any device.
+namespace one.shell
+
+const IN_W: f32 = PANEL_W - 32.0
+
+fn turn(mut v: ui.View<Msg>, a: App, i: u64, t: Turn) {
+    match t.role {
+        "user" => v.row_at("turn", i, ui.Box { w: .Fill, h: .Hug, justify: .End }) { mut v =>
+            let st = v.style(ui.Style { radius: 10.0, bg: .Some(tone(FILL)), pad: ui.Insets.xy(12.0, 9.0) })
+            v.col("b", ui.Box { style: st, w: .Hug, h: .Hug, max_w: IN_W - 36.0 }) { mut v => prose(mut v, "t", t.text, IN_W - 60.0) }
+        }
+        "tool" => v.row_at("turn", i, ui.Box { w: .Fill, h: .Hug, gap: 9.0, align: .Center }) { mut v => { icon(mut v, a, "i", "check", 13.0); line(mut v, "t", t.text, IN_W - 24.0, T2, 12.5) } }
+        _ => v.col_at("turn", i, ui.Box { w: .Fill, h: .Hug }) { mut v => prose(mut v, "t", t.text, IN_W - 2.0) }
+    }
+}
+
+/// Core draws this, not a plugin: the value goes straight to Core and the session only learns that it exists.
+fn ask_card(mut v: ui.View<Msg>, a: App, s: Session, ask: Ask) {
+    let st = v.style(ui.Style { radius: 10.0, border_w: 1.0, border: .Some(mix(GOLD, 0.62)), bg: .Some(mix(GOLD, 0.12)), pad: ui.Insets.all(12.0) })
+    v.col("ask", ui.Box { style: st, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+            tile(mut v, a, "lock", "lock-key", GOLD)
+            v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                line(mut v, "a", ask.label, IN_W - 70.0, T1, 13.0, SANS_SEMIBOLD)
+                line(mut v, "b", "${s.driver} never sees it", IN_W - 70.0, T2, 12.0)
+            }
+        }
+        if !ask.allow.is_empty() { chip(mut v, "allow", "allow_hosts: ${ask.allow}") }
+        let box = v.style(ui.Style { radius: 6.0, border_w: 1.0, border: .Some(tone(EDGE)), bg: .Some(tone(BG)), clip_children: true })
+        v.stack("field", ui.Box { style: box, w: .Fill, h: px(30.0) }) { mut v =>
+            v.describe(0u8, "Secret value")
+            v.row("in", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(EDIT_PAD, 0.0) }) { mut v =>
+                let dots = ""
+                let caret: u64 = 0
+                for i in 0..a.secret.text.len() { if a.secret.text.is_char_boundary(i) { if i < a.secret.at { caret += 1 }; dots.push("•") } }
+                let bar = v.style(ui.Style { bg: .Some(tone(T1)) })
+                v.stack("line", ui.Box { w: .Fill, h: px(16.0) }) { mut v =>
+                    code(mut v, "dots", dots, T1, 12.0)
+                    v.row("caret", ui.Box { w: .Fill, h: .Fill }) { mut v => {
+                        v.spacer("x", px(caret.to_f32() * v.measure_text("•", ui.Font.sized(12.0, ui.FACE_MONO))), px(1.0))
+                        v.rect("bar", ui.Box { style: bar, w: px(1.0), h: px(16.0) })
+                    } }
+                }
+            }
+        }
+        v.on_input { move ev => edit_reply(move ev, true) }
+        v.row("go", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            button(mut v, "save", "Save", .Main, .SecretSave)
+            button(mut v, "no", "Decline", .Plain, .SecretDecline)
+        }
+    }
+}
+
+/// Printable keys come again as text, so they are left alone here.
+pub fn edit_reply(move ev: ui.InputEvent, secret: bool) -> ui.Reply<Msg> {
+    match ev.kind {
+        .Key { key, .. } => if is_typing(key, ev.mods) || key is .Tab || key is .Escape { return .Pass }
+        .Text { .. } | .Down { .. } => ()
+        .Move => if secret { return .Pass }
+        _ => return .Pass
+    }
+    if secret { .Send(.Secret { ev: move ev }) } else { .Send(.Toml { ev: move ev }) }
+}
+
+pub fn draw_panel(a: App, mut v: ui.View<Msg>) {
+    v.col("panel", ui.Box { w: px(PANEL_W), h: .Fill }) { mut v =>
+        let at = a.world.session_ix(a.session)
+        band(mut v, "band") { mut v =>
+            if at is .Some(i) {
+                let s = a.world.sessions[i]
+                let (name, rgb) = driver_mark(s.driver)
+                icon(mut v, a, "i", name, 16.0, rgb)
+                line(mut v, "t", s.title, PANEL_W - 90.0, T1, 13.0, SANS_SEMIBOLD)
+            } else { say(mut v, "t", "Session", T2) }
+            v.space()
+            icon_button(mut v, a, "hide", "sidebar-simple", "Hide session", false, .Panel)
+        }
+        let .Some(i) = at else {
+            v.col("none", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => say(mut v, "t", "No sessions here", T2) }
+            return
+        }
+        let s = a.world.sessions[i]
+        v.scroll("turns", ui.Box { w: .Fill, h: .Fill, gap: 12.0, pad: ui.Insets.all(16.0) }) { mut v =>
+            for t in 0..s.turns.len() { turn(mut v, a, t, s.turns[t]) }
+            for h in 0..s.helpers.len() {
+                let x = s.helpers[h]
+                let st = v.style(ui.Style { radius: 8.0, border_w: 1.0, border: .Some(tone(LINE)), pad: ui.Insets.xy(12.0, 9.0) })
+                v.row_at("helper", h, ui.Box { style: st, w: .Fill, h: .Hug, gap: 9.0, align: .Center }) { mut v =>
+                    let (name, rgb) = driver_mark(x.driver)
+                    icon(mut v, a, "i", name, 16.0, rgb)
+                    line(mut v, "n", x.name, IN_W - 130.0, T1, 13.0, SANS_MEDIUM)
+                    v.space()
+                    say(mut v, "s", if x.status == "running" { "Running" } else if x.status == "done" { "Done" } else { x.status.clone() }, T2, 12.0)
+                }
+            }
+        }
+        v.col("foot", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: 12.0, top: 0.0, right: 12.0, bottom: 12.0 } }) { mut v =>
+            if s.ask is .Some(ask) { ask_card(mut v, a, s, ask) }
+            if a.targets {
+                let st = v.style(ui.Style { radius: 8.0, border_w: 1.0, border: .Some(tone(LINE)), bg: .Some(tone(BAND)), pad: ui.Insets.all(4.0) })
+                v.col("targets", ui.Box { style: st, w: .Fill, h: .Hug }) { mut v =>
+                    for d in a.world.devices {
+                        let on = d.id == s.device
+                        rail_row(mut v, d.id, 0, on, 29.0, { mut v => icon(mut v, a, "i", device_icon(d.os), 16.0) }) { mut v, _room =>
+                            say(mut v, "n", d.name, if d.online { T1 } else { T2 })
+                            v.space()
+                            if on { icon(mut v, a, "c", "check", 13.0) }
+                        }
+                        if !on && d.online { v.on_click(.Handoff { device: d.id.clone() }) }
+                    }
+                }
+            }
+            let st = v.style(ui.Style { radius: 10.0, border_w: 1.0, border: .Some(tone(LINE)), bg: .Some(tone(BAND)), pad: ui.Insets { left: 6.0, top: 6.0, right: 6.0, bottom: 6.0 } })
+            v.col("composer", ui.Box { style: st, w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                let bare = v.style(ui.Style { bg: .Some(tone(BAND)), color: .Some(tone(if a.draft.is_empty() { EDGE } else { T1 })), font: ui.Font.sized(13.0, SANS), pad: ui.Insets.xy(6.0, 0.0) })
+                v.stack("say", ui.Box { w: .Fill, h: px(30.0) }) { mut v =>
+                    v.field("draft", "Message", a.draft, ui.FieldSpec { h: px(30.0), font: .Some(ui.Font.sized(13.0, SANS)), style: bare }) { move text => Msg.Compose { text } }
+                    v.on_key(.Enter, ui.Mods {}, .Send)
+                }
+                v.row("tools", ui.Box { w: .Fill, h: px(28.0), gap: 6.0, align: .Center, pad: ui.Insets { left: 6.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                    let (name, rgb) = driver_mark(s.driver)
+                    icon(mut v, a, "i", name, 14.0, rgb)
+                    say(mut v, "d", s.driver, T2, 12.0)
+                    v.spacer("gap", px(4.0), px(1.0))
+                    let hand = v.style(ui.Style { radius: 6.0, hover_bg: .Some(mix(0xffffff, 0.065)), pad: ui.Insets.xy(6.0, 0.0) })
+                    v.row("hand", ui.Box { style: hand, w: .Hug, h: px(26.0), gap: 6.0, align: .Center }) { mut v =>
+                        icon(mut v, a, "i", device_icon(device_os(a, s.device)), 14.0)
+                        say(mut v, "t", a.world.device_name(s.device), T2, 12.0)
+                        icon(mut v, a, "c", "caret-down", 10.0)
+                    }
+                    v.describe(0u8, "Handoff")
+                    v.on_click(.Targets { open: !a.targets })
+                    v.space()
+                    let go = !a.draft.trim().is_empty()
+                    let up = v.style(ui.Style { radius: 6.0, bg: .Some(tone(if go { T1 } else { FILL })) })
+                    v.row("up", ui.Box { style: up, w: px(28.0), h: px(28.0), align: .Center, justify: .Center }) { mut v => icon(mut v, a, "i", "arrow-up", 15.0, if go { BG } else { T2 }) }
+                    v.describe(0u8, "Send")
+                    v.on_click(.Send)
+                }
+            }
+        }
+    }
+}
+
+fn device_os(a: App, id: str) -> str {
+    for d in a.world.devices { if d.id == id { return d.os.clone() } }
+    ""
+}

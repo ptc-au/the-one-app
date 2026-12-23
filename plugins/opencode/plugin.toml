@@ -1,0 +1,9 @@
+id = "opencode"
+name = "OpenCode"
+version = "0.1.0"
+description = "Runs sessions with the OpenCode CLI."
+entry = "index.ts"
+requires = ["session"]
+caps = [
+  { kind = "device.process", targets = ["opencode"] },
+]

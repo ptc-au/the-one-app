@@ -1,0 +1,220 @@
+/// Colours, sizes and the few shared pieces every view is built from.
+namespace one.shell
+
+pub const T1: u32 = 0xf1f1f0
+pub const T2: u32 = 0xa6a6a4
+pub const BG: u32 = 0x171717
+pub const BAND: u32 = 0x1d1d1d
+pub const FILL: u32 = 0x292929
+pub const FILL2: u32 = 0x353535
+pub const LINE: u32 = 0x2f2f2f
+pub const EDGE: u32 = 0x767676
+pub const GOLD: u32 = 0xdcb35c
+pub const INK: u32 = 0x1b1503
+pub const BAD: u32 = 0xf28b80
+pub const GOOD: u32 = 0x86c79d
+pub const BLUE: u32 = 0x8dbfe0
+pub const SAND: u32 = 0xd9b98a
+pub const TEAL: u32 = 0x80c5bf
+pub const ROSE: u32 = 0xe2a3ba
+pub const GREY: u32 = 0xb4b4b1
+pub const CLAUDE: u32 = 0xe08a68
+
+pub const RAIL_W: f32 = 238.0
+pub const RAIL_THIN: f32 = 52.0
+// Blood only lets an app fill the font slots from FACE_USER up.
+pub const SANS: u8 = ui.FACE_USER
+pub const SANS_MEDIUM: u8 = ui.FACE_USER + 1
+pub const SANS_SEMIBOLD: u8 = ui.FACE_USER + 2
+pub const SANS_BOLD: u8 = ui.FACE_USER + 3
+pub const PANEL_W: f32 = 344.0
+pub const BAND_H: f32 = 40.0
+pub const TOOL_H: f32 = 40.0
+pub const TERM_H: f32 = 236.0
+pub const EDIT_PAD: f32 = 12.0
+pub const EDIT_LINE: f32 = 19.0
+
+pub fn tone(rgb: u32, a: f32 = 1.0) -> ui.Color {
+    ui.Color.srgb((rgb / 65536).to_u8(), (rgb / 256 % 256).to_u8(), (rgb % 256).to_u8(), a)
+}
+
+/// `rgb` laid over `under` at `a`, mixed the way a design tool shows it. The GPU mixes in linear light, which
+/// makes faint tints on a dark window far too bright.
+pub fn mix(rgb: u32, a: f32, under: u32 = BG) -> ui.Color {
+    ui.Color.srgb(mix_part(rgb, under, 65536, a), mix_part(rgb, under, 256, a), mix_part(rgb, under, 1, a), 1.0)
+}
+fn mix_part(rgb: u32, under: u32, shift: u32, a: f32) -> u8 {
+    let over = (rgb / shift % 256).to_f32()
+    let base = (under / shift % 256).to_f32()
+    (base + (over - base) * a + 0.5).to_u8()
+}
+
+pub fn px(n: f32) -> ui.Sizing { .Fixed { pt: n } }
+
+fn ink(mut v: ui.View<Msg>, rgb: u32, size: f32, face: u8) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(tone(rgb)), font: ui.Font.sized(size, face) })
+}
+
+pub fn say(mut v: ui.View<Msg>, key: str, s: str, rgb: u32 = T1, size: f32 = 13.0, face: u8 = SANS) {
+    let st = ink(mut v, rgb, size, face)
+    v.text(key, s, st)
+}
+
+/// One line that gives way to its neighbours, cut with an ellipsis when it doesn't fit.
+pub fn line(mut v: ui.View<Msg>, key: str, s: str, room: f32, rgb: u32 = T1, size: f32 = 13.0, face: u8 = SANS) {
+    let font = ui.Font.sized(size, face)
+    let st = ink(mut v, rgb, size, face)
+    if v.measure_text(s, font) <= room { v.text_box(key, s, px(room), .Hug, st); return }
+    let cut = s.len()
+    let shown = ""
+    while cut > 0 {
+        cut = s.floor_char_boundary(cut - 1)
+        shown = "${s[0..cut]}…"
+        if v.measure_text(shown, font) <= room { break }
+    }
+    v.text_box(key, shown, px(room), .Hug, st)
+}
+
+/// Text over several lines. Blood's own wrapping can reserve one line too few and drop the last words,
+/// so the lines are broken here.
+pub fn prose(mut v: ui.View<Msg>, key: str, s: str, room: f32, size: f32 = 13.0) {
+    let font = ui.Font.sized(size, SANS)
+    let space = v.measure_text(" ", font)
+    let out = ""
+    let first = true
+    for para in s.split("\n") {
+        if !first { out.push("\n") }
+        first = false
+        let used: f32 = 0.0
+        for word in para.split(" ") {
+            let w = v.measure_text(word, font)
+            if used > 0.0 && used + space + w > room { out.push("\n"); used = 0.0 }
+            if used > 0.0 { out.push(" "); used += space }
+            if w <= room { out.push(word); used += w; continue }
+            // A word wider than the line, such as a long address.
+            for i in 0..word.len() {
+                if !word.is_char_boundary(i) { continue }
+                let end = i + 1
+                while !word.is_char_boundary(end) { end += 1 }
+                let one: view str = word[i..end]
+                let letter = one.to_owned()
+                let lw = v.measure_text(letter, font)
+                if used + lw > room { out.push("\n"); used = 0.0 }
+                out.push(letter)
+                used += lw
+            }
+        }
+    }
+    say(mut v, key, out, T1, size)
+}
+
+pub fn code(mut v: ui.View<Msg>, key: str, s: str, rgb: u32 = T2, size: f32 = 11.5) { say(mut v, key, s, rgb, size, ui.FACE_MONO) }
+
+pub fn icon(mut v: ui.View<Msg>, a: App, key: str, name: str, size: f32 = 17.0, rgb: u32 = T2) {
+    match a.icons.get_view("$name:$rgb") {
+        .Some(id) => v.image(key, ui.Size { w: size, h: size }, id)
+        .None => v.spacer(key, px(size), px(size))
+    }
+}
+
+pub fn rule(mut v: ui.View<Msg>, key: str) {
+    let st = v.style(ui.Style { bg: .Some(tone(LINE)) })
+    v.rect(key, ui.Box { style: st, w: .Fill, h: px(1.0) })
+}
+pub fn edge(mut v: ui.View<Msg>, key: str) {
+    let st = v.style(ui.Style { bg: .Some(tone(LINE)) })
+    v.rect(key, ui.Box { style: st, w: px(1.0), h: .Fill })
+}
+pub fn dot(mut v: ui.View<Msg>, key: str, rgb: u32 = GOLD) {
+    let st = v.style(ui.Style { bg: .Some(tone(rgb)), radius: 3.5 })
+    v.rect(key, ui.Box { style: st, w: px(7.0), h: px(7.0) })
+}
+pub fn caption(mut v: ui.View<Msg>, key: str, s: str) { say(mut v, key, s, T2, 12.0, SANS_MEDIUM) }
+
+pub fn icon_button(mut v: ui.View<Msg>, a: App, key: str, name: str, label: str, on: bool, move msg: Msg) {
+    let st = v.style(ui.Style { radius: 6.0, bg: if on { .Some(mix(0xffffff, 0.08)) } else { .None }, hover_bg: .Some(mix(0xffffff, 0.08)) })
+    v.row(key, ui.Box { style: st, w: px(28.0), h: px(28.0), align: .Center, justify: .Center }) { mut v => icon(mut v, a, "i", name, 16.0) }
+    v.describe(0u8, label)
+    v.on_click(move msg)
+}
+
+@derive(Copy, Eq) pub enum Weight { Main, Plain, Danger }
+
+pub fn button(mut v: ui.View<Msg>, key: str, label: str, weight: Weight, move msg: Msg) {
+    let (bg, over, fg) = match weight { .Main => (T1, 0xffffffu32, BG), .Plain => (FILL, FILL2, T1), .Danger => (FILL, FILL2, BAD) }
+    let st = v.style(ui.Style { radius: 6.0, bg: .Some(tone(bg)), hover_bg: .Some(tone(over)), pad: ui.Insets.xy(11.0, 0.0) })
+    v.row(key, ui.Box { style: st, w: .Hug, h: px(28.0), align: .Center, justify: .Center }) { mut v => say(mut v, "t", label, fg, 13.0, SANS_MEDIUM) }
+    v.describe(0u8, label)
+    v.on_click(move msg)
+}
+
+pub fn chip(mut v: ui.View<Msg>, key: str, s: str, rgb: u32 = T1) {
+    let st = v.style(ui.Style { radius: 4.0, bg: .Some(mix(0x000000, 0.28)), pad: ui.Insets.xy(6.0, 3.0) })
+    v.row(key, ui.Box { style: st, w: .Hug, h: .Hug }) { mut v => code(mut v, "t", s, rgb, 11.0) }
+}
+
+/// A small square holding an icon, tinted by what the thing is.
+pub fn tile(mut v: ui.View<Msg>, a: App, key: str, name: str, rgb: u32, size: f32 = 28.0) {
+    let st = v.style(ui.Style { radius: size * 0.23, bg: .Some(mix(rgb, 0.14)) })
+    v.row(key, ui.Box { style: st, w: px(size), h: px(size), align: .Center, justify: .Center }) { mut v => icon(mut v, a, "i", name, size * 0.58, rgb) }
+}
+
+pub fn kind_mark(kind: str) -> (str, u32) {
+    match kind {
+        "link" => ("link", GREY), "repo" => ("git-branch", TEAL), "terminal" => ("terminal-window", GREY)
+        "server-service" => ("cloud", BLUE), "database" => ("database", SAND), "widget" => ("squares-four", BLUE)
+        "server-encrypted" => ("key", GOLD), "e2e-encrypted" => ("lock-key", ROSE), "file" => ("file", GREY)
+        "folder" => ("folder", GREY), "instructions" => ("file-text", SAND), "agent-skill" => ("book-open", SAND)
+        "mcp-server" => ("plugs-connected", TEAL), "device-service" => ("cube", TEAL), "browser-profile" => ("browser", BLUE)
+        _ => ("cube", GREY)
+    }
+}
+
+pub fn driver_mark(driver: str) -> (str, u32) {
+    match driver { "Claude Code" => ("claude", CLAUDE), "Codex" => ("open-ai-logo", T1), "OpenCode" => ("terminal-window", T2), _ => ("robot", T2) }
+}
+
+const WS_TONES: [u32; 5] = [0xe2a56a, GOOD, BLUE, ROSE, SAND]
+
+/// A workspace's coloured square. The colour comes from its place in the tree, so it stays put.
+pub fn workspace_icon(mut v: ui.View<Msg>, a: App, key: str, i: u64, size: f32 = 18.0) {
+    let w = a.world.workspaces[i]
+    let parent = false
+    for x in a.world.workspaces { if x.parent == w.id { parent = true } }
+    let name = if w.private { "user-fill" } else if parent { "briefcase-fill" } else if w.parent.is_empty() { "users-three-fill" } else { "stack" }
+    let st = v.style(ui.Style { radius: size * 0.25, bg: .Some(tone(WS_TONES[i % 5])) })
+    v.row(key, ui.Box { style: st, w: px(size), h: px(size), align: .Center, justify: .Center }) { mut v => icon(mut v, a, "i", name, size * 0.62, INK) }
+}
+
+/// Every icon and colour pair the views ask for, uploaded once per window.
+pub fn icon_pairs() -> Vec<(str, u32)> {
+    let out: Vec<(str, u32)> = []
+    for name in ICON_NAMES { out.push((name.clone(), T1)); out.push((name.clone(), T2)) }
+    for kind in ["link", "repo", "server-service", "database", "server-encrypted", "e2e-encrypted", "instructions", "agent-skill", "mcp-server", "device-service", "browser-profile", "widget", "terminal", "file", "folder", ""] {
+        let (name, rgb) = kind_mark(kind)
+        out.push((name.clone(), rgb))
+    }
+    for name in ["user-fill", "briefcase-fill", "users-three-fill", "stack", "arrow-up"] { out.push((name.clone(), INK)) }
+    out.push(("arrow-up", BG))
+    out.push(("claude", CLAUDE))
+    out.push(("lock-key", GOLD))
+    out.push(("warning", BAD))
+    out.push(("1password", BLUE))
+    out
+}
+
+/// One tinted icon as RGBA, cut from the coverage atlas.
+pub fn icon_pixels(atlas: image.Image, at: u64, rgb: u32) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(ICON_CELL * ICON_CELL * 4)
+    let left = (at % ICON_COLS) * ICON_CELL
+    let top = (at / ICON_COLS) * ICON_CELL
+    for y in 0..ICON_CELL {
+        for x in 0..ICON_CELL {
+            out.push((rgb / 65536).to_u8())
+            out.push((rgb / 256 % 256).to_u8())
+            out.push((rgb % 256).to_u8())
+            out.push(atlas.pixels[((top + y) * atlas.w.to_u64() + left + x) * 4])
+        }
+    }
+    out
+}

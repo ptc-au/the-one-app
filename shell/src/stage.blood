@@ -1,0 +1,448 @@
+/// The middle: browser, code and terminal, things, devices and settings.
+namespace one.shell
+
+pub fn band(mut v: ui.View<Msg>, key: str, body: |mut ui.View<Msg>| -> ()) {
+    let st = v.style(ui.Style { bg: .Some(tone(BAND)) })
+    v.col(key, ui.Box { style: st, w: .Fill, h: px(BAND_H) }) { mut v =>
+        v.row("in", ui.Box { w: .Fill, h: px(BAND_H - 1.0), gap: 8.0, align: .Center, pad: ui.Insets { left: 14.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v => body(mut v) }
+        rule(mut v, "line")
+    }
+}
+
+fn tab(mut v: ui.View<Msg>, a: App, key: str, name: str, title: str, on: bool, move pick: Msg, move close: Option<Msg>) {
+    let st = v.style(ui.Style { bg: if on { .Some(tone(BG)) } else { .None }, hover_bg: .Some(tone(if on { BG } else { FILL })) })
+    let top = v.style(ui.Style { bg: if on { .Some(tone(GOLD)) } else { .None } })
+    let shut = close is .Some(_)
+    v.row(key, ui.Box { w: .Hug, h: .Fill }) { mut v =>
+        v.col("t", ui.Box { style: st, w: .Hug, h: .Fill }) { mut v =>
+            v.rect("top", ui.Box { style: top, w: .Fill, h: px(2.0) })
+            v.row("in", ui.Box { w: .Hug, h: .Fill, gap: 8.0, align: .Center, pad: ui.Insets { left: 12.0, top: 0.0, right: 10.0, bottom: 2.0 } }) { mut v =>
+                v.row("pick", ui.Box { w: .Hug, h: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                    icon(mut v, a, "i", name, 16.0, if on { T1 } else { T2 })
+                    let room = std.num.min(v.measure_text(title, ui.Font.sized(13.0, SANS_MEDIUM)) + 1.0, 150.0)
+                    line(mut v, "n", title, room, if on { T1 } else { T2 }, 13.0, if on { SANS_MEDIUM } else { SANS })
+                }
+                v.on_click(move pick)
+                if move close is .Some(msg) {
+                    let cross = v.style(ui.Style { radius: 4.0, hover_bg: .Some(mix(0xffffff, 0.12)) })
+                    v.row("x", ui.Box { style: cross, w: px(18.0), h: px(18.0), align: .Center, justify: .Center }) { mut v => icon(mut v, a, "i", "x", 11.0) }
+                    v.describe(0u8, "Close")
+                    v.on_click(move msg)
+                } else if shut { v.spacer("x", px(1.0), px(1.0)) }
+            }
+        }
+        edge(mut v, "e")
+    }
+}
+
+pub fn draw_stage(a: App, mut v: ui.View<Msg>) {
+    v.col("stage", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(tone(BAND)) })
+        v.col("band", ui.Box { style: st, w: .Fill, h: px(BAND_H) }) { mut v =>
+            v.row("in", ui.Box { w: .Fill, h: px(BAND_H - 1.0), align: .Center }) { mut v =>
+                if a.page == .Devices || a.page == .Settings {
+                    v.spacer("pad", px(16.0), px(1.0))
+                    say(mut v, "title", if a.page == .Devices { "Devices" } else { "Settings" }, T1, 14.0, SANS_SEMIBOLD)
+                    v.space()
+                } else {
+                    for i in 0..a.web.len() {
+                        if a.web[i].workspace != a.workspace { continue }
+                        let name = if a.web[i].thing.is_empty() { "browser" } else { match a.world.thing_ix(a.web[i].thing) { .Some(t) => { let (n, _) = kind_mark(a.world.things[t].kind); n }, .None => "browser" } }
+                        tab(mut v, a, "web-${a.web[i].key}", name, a.web[i].title, a.page == .Web && a.web_at == i, .Tab { i }, .Some(.CloseTab { i }))
+                    }
+                    tab(mut v, a, "code", "code", "Code", a.page == .Code, .Show { page: .Code }, .None)
+                    tab(mut v, a, "things", "stack", "Things", a.page == .Things, .Show { page: .Things }, .None)
+                    v.spacer("gap", px(6.0), px(1.0))
+                    icon_button(mut v, a, "new", "plus", "New tab", false, .NewTab)
+                    v.space()
+                    icon_button(mut v, a, "share", "user-plus", "Share", a.share, .Share { open: true })
+                    if !a.panel { icon_button(mut v, a, "panel", "sidebar-simple", "Show session", false, .Panel) }
+                    v.spacer("end", px(8.0), px(1.0))
+                }
+            }
+            rule(mut v, "line")
+        }
+        match a.page {
+            .Web => browser(a, mut v)
+            .Code => code_page(a, mut v)
+            .Things => if a.thing.is_empty() { things(a, mut v) } else { unit(a, mut v) }
+            .Devices => devices(a, mut v)
+            .Settings => settings(a, mut v)
+        }
+    }
+}
+
+fn browser(a: App, mut v: ui.View<Msg>) {
+    let at = a.web_now()
+    let (w, h) = a.pane()
+    v.row("tools", ui.Box { w: .Fill, h: px(TOOL_H - 1.0), gap: 4.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+        icon_button(mut v, a, "back", "arrow-left", "Back", false, .Nav { what: "back" })
+        icon_button(mut v, a, "forward", "arrow-right", "Forward", false, .Nav { what: "forward" })
+        icon_button(mut v, a, "reload", "arrow-clockwise", "Reload", false, .Nav { what: "reload" })
+        let st = v.style(ui.Style { radius: 6.0, bg: .Some(tone(BAND)), pad: ui.Insets.xy(10.0, 0.0) })
+        v.row("url", ui.Box { style: st, w: .Fill, h: px(28.0), gap: 7.0, align: .Center }) { mut v =>
+            icon(mut v, a, "i", if a.address.starts_with("https://") { "lock-simple" } else if !a.server.is_empty() && a.address.starts_with(a.server) { "cube" } else { "browser" }, 13.0)
+            let bare = v.style(ui.Style { bg: .Some(tone(BAND)), color: .Some(tone(if a.address.is_empty() { EDGE } else { T1 })), font: ui.Font.sized(12.5, SANS) })
+            v.stack("f", ui.Box { w: .Fill, h: px(28.0) }) { mut v =>
+                v.field("address", "Search or enter an address", a.address, ui.FieldSpec { h: px(28.0), font: .Some(ui.Font.sized(12.5, SANS)), style: bare }) { move text => Msg.Address { text } }
+                v.on_key(.Enter, ui.Mods {}, .Go)
+            }
+        }
+        v.spacer("g", px(2.0), px(1.0))
+        icon(mut v, a, "op", "1password", 16.0, if a.one_password { BLUE } else { T2 })
+        v.describe(0u8, if a.one_password { "1Password is in this profile" } else { "1Password isn't in this profile" })
+        let badge = v.style(ui.Style { radius: 6.0, bg: .Some(tone(FILL)), pad: ui.Insets.xy(8.0, 0.0) })
+        v.row("profile", ui.Box { style: badge, w: .Hug, h: px(26.0), gap: 6.0, align: .Center }) { mut v =>
+            icon(mut v, a, "i", "user", 13.0)
+            let top = a.world.top_of(a.workspace)
+            say(mut v, "t", match a.world.workspace_ix(top) { .Some(i) => a.world.workspaces[i].name.clone(), .None => "" }, T1, 12.0, SANS_MEDIUM)
+        }
+        v.describe(0u8, "Browser profile")
+    }
+    rule(mut v, "under")
+    let .Some(i) = at else { v.spacer("none", .Fill, .Fill); return }
+    let t = a.web[i]
+    v.stack("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        if a.frame_key == t.key && !a.frame.is_none() && t.problem.is_empty() { v.image("frame", ui.Size { w, h }, a.frame) } else {
+            v.col("wait", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 10.0 }) { mut v =>
+                if !t.problem.is_empty() { icon(mut v, a, "i", "warning", 20.0, BAD); say(mut v, "t", t.problem, T2) } else if !t.url.is_empty() { say(mut v, "t", "Loading", T2) }
+            }
+        }
+    }
+    v.on_input { move ev =>
+        match ev.kind {
+            .Down { .. } | .Text { .. } | .Wheel { .. } => ui.Reply.Send(Msg.PageIn { ev: move ev })
+            .Key { key, .. } => if is_typing(key, ev.mods) { ui.Reply.Pass } else { ui.Reply.Send(Msg.PageIn { ev: move ev }) }
+            _ => ui.Reply.Pass
+        }
+    }
+}
+
+fn code_page(a: App, mut v: ui.View<Msg>) {
+    v.row("files", ui.Box { w: .Fill, h: px(TOOL_H - 1.0), gap: 2.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+        let (room, _) = a.pane()
+        let per = std.num.clamp(((room - 190.0) / 215.0).to_u64(), 1, 6)
+        let shown: u64 = 0
+        for i in 0..a.files.len() {
+            // As many as fit, starting so that the open one is among them; "more" moves to the next few.
+            if i / per != a.file_at / per { continue }
+            shown += 1
+            let f = a.files[i]
+            let st = v.style(ui.Style { radius: 6.0, bg: if i == a.file_at { .Some(tone(FILL)) } else { .None }, hover_bg: .Some(tone(FILL)), pad: ui.Insets.xy(8.0, 0.0) })
+            v.row_ix(i, ui.Box { style: st, w: .Hug, h: px(27.0), gap: 6.0, align: .Center }) { mut v =>
+                let name = file_label(a.files, i)
+                let wide = std.num.min(v.measure_text(name, ui.Font.sized(11.5, ui.FACE_MONO)) + 1.0, 130.0)
+                line(mut v, "n", name, wide, if i == a.file_at { T1 } else { T2 }, 11.5, ui.FACE_MONO)
+                if f.add > 0 { code(mut v, "a", "+${f.add}", GOOD, 11.0) }
+                if f.del > 0 { code(mut v, "d", "−${f.del}", BAD, 11.0) }
+            }
+            v.on_click(.File { i })
+        }
+        if a.files.len() > shown {
+            let next = (a.file_at / per + 1) * per
+            button(mut v, "more", "${a.files.len() - shown} more", .Plain, .File { i: if next < a.files.len() { next } else { 0 } })
+        }
+        v.space()
+        if !a.branch.is_empty() { icon(mut v, a, "b", "git-branch", 14.0); code(mut v, "branch", a.branch) }
+        v.spacer("end", px(6.0), px(1.0))
+    }
+    rule(mut v, "under")
+    if a.file_at < a.files.len() {
+        let f = a.files[a.file_at]
+        v.scroll("diff", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(0.0, 6.0) }) { mut v =>
+            for i in 0..std.num.min(f.rows.len(), DIFF_MAX) {
+                let r = f.rows[i]
+                let st = v.style(ui.Style { bg: if r.mark == '+' { .Some(mix(GOOD, 0.12)) } else if r.mark == '-' { .Some(mix(BAD, 0.11)) } else { .None } })
+                v.row_ix(i, ui.Box { style: st, w: .Fill, h: px(19.0), align: .Center }) { mut v =>
+                    if r.mark == '~' { v.spacer("s", px(36.0), px(1.0)); rule(mut v, "l"); return }
+                    let num = v.style(ui.Style { color: .Some(tone(T2)), font: ui.Font.aligned(11.0, ui.FACE_MONO, .Right) })
+                    v.text_box("n", "${r.line}", px(36.0), .Hug, num)
+                    v.spacer("g", px(8.0), px(1.0))
+                    let mark = v.style(ui.Style { color: .Some(tone(if r.mark == '+' { GOOD } else { BAD })), font: ui.Font.sized(11.5, ui.FACE_MONO) })
+                    v.text_box("m", if r.mark == '+' { "+" } else if r.mark == '-' { "−" } else { " " }, px(14.0), .Hug, mark)
+                    code(mut v, "t", r.text, T1)
+                }
+            }
+            if f.rows.len() > DIFF_MAX { say(mut v, "rest", "${f.rows.len() - DIFF_MAX} more lines", T2, 12.0) }
+        }
+    } else { v.col("clean", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => say(mut v, "t", "No changes", T2) } }
+    rule(mut v, "above")
+    v.stack("term", ui.Box { w: .Fill, h: px(TERM_H) }) { mut v => if a.term_on { ui.terminal.view_pane(a.term, mut v) } }
+    v.on_input { move ev =>
+        match ev.kind {
+            .Key { key, .. } => if is_typing(key, ev.mods) { return ui.Reply.Pass }
+            .KeyUp { .. } | .Mods | .Leave | .Cancel => return ui.Reply.Pass
+            _ => ()
+        }
+        ui.Reply.Send(Msg.TermIn { ev: move ev })
+    }
+}
+const DIFF_MAX: u64 = 1200
+
+fn page_w(a: App) -> f32 { let (w, _) = a.pane(); std.num.min(w - 40.0, 860.0) }
+
+fn things(a: App, mut v: ui.View<Msg>) {
+    let w = page_w(a)
+    let .Some(at) = a.world.workspace_ix(a.workspace) else { return }
+    v.scroll("things", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(20.0, 18.0) }) { mut v =>
+        v.col("in", ui.Box { w: px(w), h: .Hug }) { mut v =>
+            v.row("head", ui.Box { w: .Fill, h: px(30.0), gap: 12.0, align: .Center }) { mut v =>
+                workspace_icon(mut v, a, "icon", at, 28.0)
+                say(mut v, "name", a.world.workspaces[at].name, T1, 19.0, SANS_SEMIBOLD)
+                v.space()
+                button(mut v, "share", "Share", .Main, .Share { open: true })
+            }
+            let cards: u64 = 0
+            for x in a.world.widgets { if x.workspace == a.workspace { cards += 1 } }
+            if cards > 0 {
+                v.spacer("g0", px(1.0), px(18.0))
+                v.row("cards", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
+                    let n = std.num.min(cards, 3)
+                    let left = n
+                    for i in 0..a.world.widgets.len() { if a.world.widgets[i].workspace == a.workspace && left > 0 { left -= 1; card(mut v, a, i, (w - 12.0 * (n - 1).to_f32()) / n.to_f32()) } }
+                }
+            }
+            thing_list(a, mut v, "here", "Here", a.workspace, w)
+            let up = a.world.workspaces[at].parent.clone()
+            if a.world.workspace_ix(up) is .Some(p) { thing_list(a, mut v, "up", "From ${a.world.workspaces[p].name}", up, w) }
+        }
+    }
+}
+
+fn thing_list(a: App, mut v: ui.View<Msg>, key: str, title: str, workspace: str, w: f32) {
+    let any = false
+    for t in a.world.things { if t.workspace == workspace { any = true } }
+    if !any { return }
+    v.col(key, ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 22.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.row("cap", ui.Box { w: .Fill, h: px(24.0), pad: ui.Insets.xy(6.0, 0.0) }) { mut v => caption(mut v, "t", title) }
+        for t in a.world.things {
+            if t.workspace != workspace { continue }
+            rule(mut v, "line-${t.id}")
+            let st = v.style(ui.Style { hover_bg: .Some(mix(0xffffff, 0.04)) })
+            v.row("row-${t.id}", ui.Box { style: st, w: .Fill, h: px(45.0), gap: 12.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+                let (name, rgb) = kind_mark(t.kind)
+                v.row("open", ui.Box { w: .Fill, h: .Fill, gap: 12.0, align: .Center }) { mut v =>
+                    tile(mut v, a, "i", name, rgb)
+                    v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                        line(mut v, "n", t.name, w - 260.0, T1, 13.0, SANS_MEDIUM)
+                        let under = if !t.url.is_empty() { t.url.clone() } else if !t.device.is_empty() { a.world.device_name(t.device) } else { "" }
+                        if !under.is_empty() { line(mut v, "u", under, w - 260.0, T2, 12.0) }
+                    }
+                    if t.private { icon(mut v, a, "lock", "lock-simple", 13.0) }
+                    code(mut v, "k", t.kind, rgb, 11.0)
+                }
+                v.on_click(.OpenThing { id: t.id.clone() })
+                icon_button(mut v, a, "edit", "code", "Edit unit", false, .EditThing { id: t.id.clone() })
+            }
+        }
+        rule(mut v, "last")
+    }
+}
+
+/// The raw unit file of one Thing.
+fn unit(a: App, mut v: ui.View<Msg>) {
+    let .Some(i) = a.world.thing_ix(a.thing) else { return }
+    let t = a.world.things[i]
+    let (name, rgb) = kind_mark(t.kind)
+    let dirty = a.toml.text != t.toml
+    v.row("head", ui.Box { w: .Fill, h: px(52.0), gap: 10.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        icon_button(mut v, a, "back", "arrow-left", "Back", false, .CloseThing)
+        tile(mut v, a, "i", name, rgb)
+        say(mut v, "n", t.name, T1, 15.0, SANS_SEMIBOLD)
+        code(mut v, "k", t.kind, rgb, 11.0)
+        v.space()
+        if dirty { button(mut v, "save", "Save", .Main, .SaveThing) }
+    }
+    rule(mut v, "under")
+    let (a0, b0) = a.toml.picked()
+    let (from_r, from_c) = a.toml.spot(a0)
+    let (to_r, to_c) = a.toml.spot(b0)
+    let (at_r, at_c) = a.toml.spot(a.toml.at)
+    let lines = a.toml.text.split("\n")
+    v.stack("edit", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.describe(0u8, "Unit file")
+        v.scroll("lines", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(EDIT_PAD) }) { mut v =>
+            for n in 0..lines.len() {
+                v.stack_ix(n, ui.Box { w: .Fill, h: px(EDIT_LINE) }) { mut v =>
+                    if n >= from_r && n <= to_r && a0 != b0 {
+                        let x0 = if n == from_r { from_c.to_f32() } else { 0.0 }
+                        let x1 = if n == to_r { to_c.to_f32() } else { letters(lines[n]).to_f32() + 1.0 }
+                        let pick = v.style(ui.Style { bg: .Some(mix(BLUE, 0.28)) })
+                        v.row("pick", ui.Box { w: .Fill, h: .Fill }) { mut v => { v.spacer("x", px(x0 * a.cell_w), px(1.0)); v.rect("r", ui.Box { style: pick, w: px((x1 - x0) * a.cell_w), h: .Fill }) } }
+                    }
+                    v.row("t", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v => toml_line(mut v, lines[n]) }
+                    if n == at_r {
+                        let bar = v.style(ui.Style { bg: .Some(tone(T1)) })
+                        v.row("caret", ui.Box { w: .Fill, h: .Fill }) { mut v => { v.spacer("x", px(at_c.to_f32() * a.cell_w), px(1.0)); v.rect("r", ui.Box { style: bar, w: px(1.5), h: .Fill }) } }
+                    }
+                }
+            }
+        }
+    }
+    v.on_input { move ev => edit_reply(move ev, false) }
+}
+
+fn toml_line(mut v: ui.View<Msg>, s: str) {
+    if s.starts_with("#") { code(mut v, "a", s, T2, 12.0); return }
+    if s.starts_with("[") { code(mut v, "a", s, SAND, 12.0); return }
+    let eq = s.find("=") ?? s.len()
+    if eq == s.len() { code(mut v, "a", s, T1, 12.0); return }
+    code(mut v, "a", s[0..eq + 1], BLUE, 12.0)
+    code(mut v, "b", s[eq + 1..s.len()], T1, 12.0)
+}
+
+fn devices(a: App, mut v: ui.View<Msg>) {
+    let w = page_w(a)
+    v.scroll("devices", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(20.0, 18.0) }) { mut v =>
+        v.col("in", ui.Box { w: px(w), h: .Hug, gap: 12.0 }) { mut v =>
+            v.row("pick", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                for d in a.world.devices {
+                    let on = d.id == a.device
+                    let st = v.style(ui.Style { radius: 8.0, border_w: 1.0, border: .Some(tone(if on { EDGE } else { BAND })), bg: .Some(tone(if on { FILL } else { BAND })), hover_bg: .Some(tone(FILL)), pad: ui.Insets.xy(14.0, 0.0) })
+                    v.row(d.id, ui.Box { style: st, w: .Fill, h: px(57.0), gap: 12.0, align: .Center }) { mut v =>
+                        icon(mut v, a, "i", device_icon(d.os), 22.0)
+                        v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v => { say(mut v, "n", d.name, T1, 13.0, SANS_SEMIBOLD); say(mut v, "s", if d.online { "Online" } else { "Offline" }, T2, 12.0) } }
+                    }
+                    v.on_click(.PickDevice { id: d.id.clone() })
+                }
+            }
+            for d in a.world.devices {
+                if d.id != a.device { continue }
+                rule(mut v, "l1")
+                v.row("key", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+                    icon(mut v, a, "i", "key", 17.0)
+                    v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v => { say(mut v, "c", "E2E key", T2, 12.0); code(mut v, "f", d.fingerprint, T1, 12.0) } }
+                }
+                rule(mut v, "l2")
+            }
+            v.row("cols", ui.Box { w: .Fill, h: .Hug, gap: 18.0, pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                v.col("services", ui.Box { w: px(w * 0.36), h: .Hug }) { mut v =>
+                    v.row("cap", ui.Box { w: .Fill, h: px(26.0), pad: ui.Insets.xy(6.0, 0.0) }) { mut v => caption(mut v, "t", "device-service") }
+                    for t in a.world.things {
+                        if t.kind != "device-service" || t.device != a.device { continue }
+                        rule(mut v, "l-${t.id}")
+                        let st = v.style(ui.Style { hover_bg: .Some(mix(0xffffff, 0.04)) })
+                        v.row(t.id, ui.Box { style: st, w: .Fill, h: px(45.0), gap: 12.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v => { tile(mut v, a, "i", "cube", TEAL); say(mut v, "n", t.name, T1, 13.0, SANS_MEDIUM) } }
+                        v.on_click(.EditThing { id: t.id.clone() })
+                    }
+                    rule(mut v, "last")
+                }
+                v.col("grants", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                    v.row("cap", ui.Box { w: .Fill, h: px(26.0), pad: ui.Insets.xy(6.0, 0.0) }) { mut v => caption(mut v, "t", "Grants") }
+                    for g in a.world.grants { if g.device == a.device { grant(mut v, a, g, w * 0.64 - 18.0) } }
+                    rule(mut v, "last")
+                }
+            }
+        }
+    }
+}
+
+fn grant(mut v: ui.View<Msg>, a: App, g: Grant, w: f32) {
+    rule(mut v, "l-${g.id}")
+    v.row(g.id, ui.Box { w: .Fill, h: px(56.0), gap: 10.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+        icon(mut v, a, "i", if g.status == "revoked" { "prohibit" } else { "signature" }, 17.0)
+        v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+            line(mut v, "s", g.subject, w - 180.0, if g.status == "revoked" { T2 } else { T1 }, 13.0, SANS_MEDIUM)
+            code(mut v, "p", g.scope, T2)
+        }
+        match g.status {
+            "pending" => {
+                button(mut v, "no", "Decline", .Plain, .Grant { id: g.id.clone(), allow: false })
+                button(mut v, "yes", "Approve", .Main, .Grant { id: g.id.clone(), allow: true })
+            }
+            "active" => button(mut v, "no", "Revoke", .Danger, .Grant { id: g.id.clone(), allow: false })
+            _ => say(mut v, "gone", "Revoked", T2, 12.0)
+        }
+    }
+}
+
+fn settings(a: App, mut v: ui.View<Msg>) {
+    let w = page_w(a)
+    v.scroll("settings", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(20.0, 18.0) }) { mut v =>
+        v.col("in", ui.Box { w: px(w), h: .Hug }) { mut v =>
+            for (name, value) in [("Signed in as", a.world.user.clone()), ("Core", a.server.clone()), ("Connection", match a.link { .Live => "Connected", .Lost => "Offline", .Demo => "Demo" })] {
+                v.row(name, ui.Box { w: .Fill, h: px(42.0), align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v => { say(mut v, "n", name); v.space(); code(mut v, "v", value) } }
+                rule(mut v, "l-$name")
+            }
+        }
+    }
+}
+
+/// Core's own Share screen, drawn over everything so nothing on a page can pretend to be it.
+pub fn draw_share(a: App, mut v: ui.View<Msg>) {
+    let .Some(at) = a.world.workspace_ix(a.workspace) else { return }
+    let ws = a.world.workspaces[at]
+    let shade = v.style(ui.Style { bg: .Some(tone(0x000000, 0.72)), overlay: true })
+    v.stack("shade", ui.Box { style: shade, w: .Fill, h: .Fill }) { mut v =>
+        v.rect("out", ui.Box { w: .Fill, h: .Fill })
+        v.on_click(.Share { open: false })
+        v.col("mid", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            let st = v.style(ui.Style { radius: 12.0, border_w: 1.0, border: .Some(tone(FILL2)), bg: .Some(tone(BAND)), pad: ui.Insets.all(18.0), overlay: true, shadow_blur: 40.0, shadow_dy: 12.0, shadow_alpha: 0.5 })
+            v.col("card", ui.Box { style: st, w: px(560.0), h: .Hug }) { mut v =>
+                v.row("head", ui.Box { w: .Fill, h: px(30.0), align: .Center }) { mut v =>
+                    say(mut v, "t", "Share ${ws.name}", T1, 16.0, SANS_SEMIBOLD)
+                    v.space()
+                    icon_button(mut v, a, "x", "x", "Close", false, .Share { open: false })
+                }
+                v.spacer("g", px(1.0), px(12.0))
+                for m in a.world.members {
+                    if m.workspace != a.workspace { continue }
+                    rule(mut v, "l-${m.name}")
+                    v.row(m.name, ui.Box { w: .Fill, h: px(50.0), gap: 10.0, align: .Center }) { mut v =>
+                        icon(mut v, a, "i", if m.kind == "group" { "users" } else { "user" }, 17.0)
+                        v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v => { line(mut v, "n", m.name, 190.0, T1, 13.0, SANS_MEDIUM); if m.inherited { say(mut v, "f", "Inherited", T2, 12.0) } } }
+                        let seg = v.style(ui.Style { radius: 7.0, bg: .Some(tone(BG)), pad: ui.Insets.all(2.0) })
+                        v.row("roles", ui.Box { style: seg, w: .Hug, h: px(28.0) }) { mut v =>
+                            for r in ROLES {
+                                let on = r == m.role
+                                let one = v.style(ui.Style { radius: 5.0, bg: if on { .Some(tone(FILL2)) } else { .None }, hover_bg: .Some(tone(if on { FILL2 } else { FILL })) })
+                                v.row(r, ui.Box { style: one, w: px(62.0), h: px(24.0), align: .Center, justify: .Center }) { mut v => say(mut v, "t", r, if on { T1 } else { T2 }, 12.0) }
+                                if !on { v.on_click(.Role { name: m.name.clone(), role: r.clone() }) }
+                            }
+                        }
+                    }
+                }
+                rule(mut v, "l")
+                v.spacer("g2", px(1.0), px(12.0))
+                v.row("private", ui.Box { w: .Fill, h: px(28.0), gap: 10.0, align: .Center }) { mut v =>
+                    icon(mut v, a, "i", "lock-simple", 17.0)
+                    say(mut v, "t", "Private", T1, 13.0, SANS_MEDIUM)
+                    v.space()
+                    let track = v.style(ui.Style { radius: 10.0, bg: .Some(tone(if ws.private { GOLD } else { FILL2 })), pad: ui.Insets.all(2.0) })
+                    let knob = v.style(ui.Style { radius: 8.0, bg: .Some(tone(if ws.private { INK } else { T1 })) })
+                    v.row("switch", ui.Box { style: track, w: px(34.0), h: px(20.0), justify: if ws.private { .End } else { .Start } }) { mut v => v.rect("k", ui.Box { style: knob, w: px(16.0), h: px(16.0) }) }
+                    v.describe_switch(ws.private)
+                    v.on_click(.Private { on: !ws.private })
+                }
+            }
+        }
+    }
+    v.key(.Escape, ui.Mods {}, .Share { open: false })
+}
+
+pub fn draw_main(a: App, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { bg: .Some(tone(BG)) })
+    v.stack("root", ui.Box { style: st, w: .Fill, h: .Fill }) { mut v =>
+        v.row("frame", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            draw_rail(a, mut v)
+            edge(mut v, "e1")
+            draw_stage(a, mut v)
+            if a.panel_open() { edge(mut v, "e2"); draw_panel(a, mut v) }
+        }
+        if a.share { draw_share(a, mut v) }
+        if !a.notice.is_empty() { v.col("notice", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets.all(20.0) }) { mut v =>
+            let st = v.style(ui.Style { radius: 10.0, border_w: 1.0, border: .Some(tone(FILL2)), bg: .Some(tone(BAND)), pad: ui.Insets { left: 14.0, top: 5.0, right: 6.0, bottom: 5.0 }, overlay: true, shadow_blur: 24.0, shadow_dy: 6.0, shadow_alpha: 0.5 })
+            v.row("card", ui.Box { style: st, w: .Hug, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+                icon(mut v, a, "i", "warning", 16.0, BAD)
+                say(mut v, "t", a.notice, T1, 13.0)
+                icon_button(mut v, a, "x", "x", "Dismiss", false, .Hush)
+            }
+        } }
+    }
+}
+
+fn letters(s: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..s.len() { if s.is_char_boundary(i) { n += 1 } }
+    n
+}

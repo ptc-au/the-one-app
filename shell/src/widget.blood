@@ -1,0 +1,91 @@
+/// Draws a widget's JSON `LayoutTree` with native views. The same function fills the in-app cards and
+/// the widget window, so a widget looks the same in both.
+namespace one.shell
+
+/// A widget comes from someone's code, so its size is capped here too.
+const DEPTH_MAX: u64 = 12
+const PARTS_MAX: u64 = 200
+
+fn children(mut v: ui.View<Msg>, a: App, widget: str, node: std.json.Value, room: f32, depth: u64, mut left: u64) {
+    let .Some(rows) = node.get_first_view("children") else { return }
+    for i in 0..rows.len() {
+        if rows.at_view(i) is .Some(child) {
+            v.col_ix(i, ui.Box { w: if text_at(child, "type") == "spacer" { .Fill } else { .Hug }, h: .Hug }) { mut v => part(mut v, a, widget, child, room, depth + 1, mut left) }
+        }
+    }
+}
+
+pub fn part(mut v: ui.View<Msg>, a: App, widget: str, node: std.json.Value, room: f32, depth: u64, mut left: u64) {
+    if depth > DEPTH_MAX || left == 0 { return }
+    left -= 1
+    let gap = match node.get_first_view("gap") { .Some(g) => std.num.clamp((g.as_f64() ?? 8.0).to_f32(), 0.0, 40.0), .None => 8.0 }
+    let action = text_at(node, "action")
+    match text_at(node, "type") {
+        "column" | "col" | "list" => {
+            let .Some(rows) = node.get_first_view("children") else { return }
+            v.col("c", ui.Box { w: px(room), h: .Hug, gap }) { mut v =>
+                for i in 0..rows.len() {
+                    if rows.at_view(i) is .Some(child) { v.col_ix(i, ui.Box { w: .Fill, h: .Hug }) { mut v => part(mut v, a, widget, child, room, depth + 1, mut left) } }
+                }
+            }
+        }
+        "row" => v.row("r", ui.Box { w: px(room), h: .Hug, gap, align: .Center }) { mut v => children(mut v, a, widget, node, room, depth, mut left) }
+        "text" => {
+            let s = text_at(node, "text")
+            match text_at(node, "style") {
+                "title" => say(mut v, "t", s, T1, 15.0, SANS_SEMIBOLD)
+                "caption" => say(mut v, "t", s, T2, 12.0)
+                "mono" => code(mut v, "t", s, T1)
+                _ => say(mut v, "t", s)
+            }
+        }
+        "badge" => {
+            let st = v.style(ui.Style { radius: 8.5, bg: .Some(tone(GOLD)), pad: ui.Insets.xy(5.5, 0.0) })
+            v.row("b", ui.Box { style: st, w: .Hug, h: px(17.0), min_w: 17.0, align: .Center, justify: .Center }) { mut v => say(mut v, "t", text_at(node, "text"), INK, 11.0, SANS_SEMIBOLD) }
+        }
+        "button" => {
+            let title = text_at(node, "title")
+            button(mut v, "b", if title.is_empty() { text_at(node, "label") } else { title }, .Plain, .Act { widget: widget.clone(), action })
+        }
+        "row_item" => {
+            let st = v.style(ui.Style { radius: 6.0, hover_bg: if action.is_empty() { .None } else { .Some(mix(0xffffff, 0.065)) }, pad: ui.Insets.xy(0.0, 3.0) })
+            let subtitle = text_at(node, "subtitle")
+            v.row("i", ui.Box { style: st, w: px(room), h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                    line(mut v, "a", text_at(node, "title"), room - 20.0, T1, 13.0, SANS_MEDIUM)
+                    if !subtitle.is_empty() { line(mut v, "b", subtitle, room - 20.0, T2, 12.0) }
+                }
+                if flag_at(node, "unread") { dot(mut v, "d") }
+            }
+            if !action.is_empty() { v.on_click(.Act { widget: widget.clone(), action: action.clone() }) }
+        }
+        "divider" => rule(mut v, "l")
+        "progress" => {
+            let value = match node.get_first_view("value") { .Some(n) => std.num.clamp((n.as_f64() ?? 0.0).to_f32(), 0.0, 1.0), .None => 0.0 }
+            let track = v.style(ui.Style { radius: 2.5, bg: .Some(tone(FILL2)) })
+            let bar = v.style(ui.Style { radius: 2.5, bg: .Some(tone(GOLD)) })
+            v.stack("p", ui.Box { style: track, w: px(room), h: px(5.0) }) { mut v => v.rect("f", ui.Box { style: bar, w: px(room * value), h: px(5.0) }) }
+        }
+        "spacer" => v.spacer("s", .Fill, px(1.0))
+        _ => ()
+    }
+}
+
+pub fn card(mut v: ui.View<Msg>, a: App, i: u64, w: f32) {
+    let st = v.style(ui.Style { radius: 10.0, border_w: 1.0, border: .Some(tone(LINE)), pad: ui.Insets.all(14.0) })
+    let x = a.world.widgets[i]
+    v.col_at("widget", i, ui.Box { style: st, w: px(w), h: .Hug, gap: 11.0 }) { mut v =>
+        say(mut v, "title", x.title, T1, 13.0, SANS_SEMIBOLD)
+        let left = PARTS_MAX
+        part(mut v, a, x.id, x.layout, w - 30.0, 0, mut left)
+    }
+}
+
+/// The small window meant for the menu bar or tray: every pinned widget, nothing else.
+pub fn draw_widgets(a: App, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { bg: .Some(tone(BG)), pad: ui.Insets.all(12.0) })
+    v.scroll("widgets", ui.Box { style: st, w: .Fill, h: .Fill, gap: 10.0 }) { mut v =>
+        for i in 0..a.world.widgets.len() { card(mut v, a, i, WIDGETS_W - 24.0) }
+    }
+}
+pub const WIDGETS_W: f32 = 356.0

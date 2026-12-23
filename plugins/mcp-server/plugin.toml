@@ -1,0 +1,10 @@
+id = "mcp-server"
+name = "MCP Server"
+version = "0.1.0"
+description = "Adds the tools of any MCP server to your tool catalog."
+entry = "index.ts"
+requires = []
+caps = [
+  { kind = "http.fetch", allow = [{ host = "*" }] },
+  { kind = "device.process", targets = ["*"] },
+]

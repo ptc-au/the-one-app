@@ -1,5 +1,267 @@
 namespace one.core.world
 
-pub fn version() -> str {
-    "0.1.0"
+// Who may do what, worked out from the roles in `one.core.store`.
+//
+// A role on a workspace also counts for everything below it, and the highest role wins. These
+// rules take roles away:
+//
+// - **Private:** roles from above stop at a private workspace. This includes the network owner's.
+// - **`none`:** shuts out a user or group there and below, whatever else they hold. Below that
+//   point, only a role given to the user directly, or to the same group, lets them back in. On one
+//   workspace or Thing, `none` beats every other role.
+// - **Agents:** never do more than their user. They get at most `Editor` inside their own session
+//   and `Member` everywhere else, and at most `Member` on an encrypted Thing.
+//
+// Anything unknown, such as a missing user, workspace or Thing, gives `None`.
+
+@derive(Copy, std.Eq, std.Ord, std.Hash, std.Show)
+pub enum Role { None, Viewer, Member, Editor, Admin }
+
+pub fn Role.name(r: Role) -> str {
+    match r { .None => "none", .Viewer => "viewer", .Member => "member", .Editor => "editor", .Admin => "admin" }
+}
+
+/// `.None` as an Option for text that is not a role name.
+pub fn Role.from_name(name: str) -> Option<Role> {
+    match name {
+        "none" => .Some(Role.None),
+        "viewer" => .Some(Role.Viewer),
+        "member" => .Some(Role.Member),
+        "editor" => .Some(Role.Editor),
+        "admin" => .Some(Role.Admin),
+        _ => .None,
+    }
+}
+
+@derive(std.Eq, std.Show)
+pub enum Caller {
+    /// One Core itself. Never use this for a request from outside.
+    Server,
+    User { user_id: str },
+    /// An agent working for `user_id`. `session_id` is the id of its session workspace.
+    Agent { session_id: str, user_id: str },
+}
+
+@derive(std.Eq, std.Show)
+pub enum Target { Workspace { id: str }, Thing { id: str } }
+
+/// A workspace the caller can't open, shown only so the way to something they can open makes sense.
+@derive(std.Eq, std.Show, std.Json)
+pub struct InertWorkspace { id: str, parent_id: Option<str>, name: str }
+
+pub fn effective_role_at_workspace(mut store: one.core.store.Store, caller: Caller, workspace_id: str) -> Role needs { std.sys.Fs } fails { one.core.store.StoreError } {
+    let .Some(w) = find_workspace(mut store, workspace_id)? else { return Role.None }
+    let who = load_access(mut store, caller)?
+    who.cap(access_at(mut store, who, w)?.role, w, false)
+}
+
+pub fn effective_role_on_thing(mut store: one.core.store.Store, caller: Caller, thing_id: str) -> Role needs { std.sys.Fs } fails { one.core.store.StoreError } {
+    let .Some(t) = find_thing(mut store, thing_id)? else { return Role.None }
+    let w = store.get_workspace(t.workspace_id)?
+    let who = load_access(mut store, caller)?
+    who.role_on(t, w, access_at(mut store, who, w)?)
+}
+
+/// Whether the caller has at least `required`. Asking for `None` is always false, so a missing
+/// check can't pass by accident.
+pub fn can(mut store: one.core.store.Store, caller: Caller, target: Target, required: Role) -> bool needs { std.sys.Fs } fails { one.core.store.StoreError } {
+    let role = match target {
+        .Workspace { id } => effective_role_at_workspace(mut store, caller, id)?,
+        .Thing { id } => effective_role_on_thing(mut store, caller, id)?,
+    }
+    required != Role.None && role >= required
+}
+
+/// Whether the caller may get what is inside an encrypted Thing.
+///
+/// - `server-encrypted`: only One Core, to fill the secret in at an allowed address.
+/// - `e2e-encrypted`: a user who can see it gets the ciphertext, which only their devices can open.
+/// - Agents: never.
+pub fn can_reveal(mut store: one.core.store.Store, caller: Caller, thing_id: str) -> bool needs { std.sys.Fs } fails { one.core.store.StoreError } {
+    let .Some(t) = find_thing(mut store, thing_id)? else { return false }
+    match caller {
+        .Server => t.thing_type == one.core.store.SERVER_ENCRYPTED,
+        .User { .. } => t.thing_type == one.core.store.E2E_ENCRYPTED && effective_role_on_thing(mut store, caller, thing_id)? >= Role.Viewer,
+        .Agent { .. } => false,
+    }
+}
+
+/// Whether `from_thing` may send the secret at the other end of a connection to `url`. The
+/// connection's rules and the secret's own rules must both allow it. Check every redirect again.
+pub fn connection_allows(mut store: one.core.store.Store, from_thing: str, connection_id: str, url: str) -> bool needs { std.sys.Fs } fails { one.core.store.StoreError } {
+    let c = try { store.get_connection(connection_id)? } catch { one.core.store.StoreError.NotFound => return false, _ => ? }
+    if c.from_thing != from_thing { return false }
+    let secret = try { store.get_server_encrypted(c.to_thing)? } catch { one.core.store.StoreError.NotFound => return false, _ => ? }
+    for id in [c.from_thing.clone(), c.to_thing.clone()] {
+        let t = store.get_thing(id)?
+        if t.archived_at.is_some() || is_archived(mut store, t.workspace_id)? { return false }
+    }
+    one.core.crypto.url_allowed(url, c.allow_rules()) && one.core.crypto.url_allowed(url, secret.allow_rules())
+}
+
+/// Every workspace the caller can open, parents before children. Archived ones, and those inside
+/// them, are left out.
+pub fn visible_workspaces(mut store: one.core.store.Store, caller: Caller) -> Vec<one.core.store.Workspace> needs { std.sys.Fs } fails { one.core.store.StoreError } {
+    let who = load_access(mut store, caller)?
+    let open: Map<str, Access> = Map.new()
+    let out: Vec<one.core.store.Workspace> = []
+    // Parents come first, so a parent's access is ready when its child needs it.
+    for w in store.list_workspaces()? {
+        if w.archived_at.is_some() { continue }
+        let above = match w.parent_id {
+            .None => who.start(),
+            // A parent that is not in the map is archived.
+            .Some(p) => match open.lookup(p) { .Some(a) => a, .None => continue },
+        }
+        let here = who.enter(above, w)
+        if who.cap(here.role, w, false) > Role.None { out.push(w.clone()) }
+        open.insert(w.id.clone(), here)
+    }
+    out
+}
+
+/// The Things in one workspace the caller can see. A Thing shared by itself shows even when the
+/// workspace is closed to them.
+pub fn visible_things(mut store: one.core.store.Store, caller: Caller, workspace_id: str) -> Vec<one.core.store.Thing> needs { std.sys.Fs } fails { one.core.store.StoreError } {
+    let out: Vec<one.core.store.Thing> = []
+    let .Some(w) = find_workspace(mut store, workspace_id)? else { return out }
+    if is_archived(mut store, workspace_id)? { return out }
+    let who = load_access(mut store, caller)?
+    let here = access_at(mut store, who, w)?
+    for t in store.list_things(workspace_id)? {
+        if who.role_on(t, w, here) > Role.None { out.push(t.clone()) }
+    }
+    out
+}
+
+/// The closed workspaces on the way to one the caller can open, root first. If they can only see a
+/// Thing inside the target, the target is in the list too. Empty when they can see nothing there,
+/// so this can't be used to look up names.
+pub fn inert_ancestors(mut store: one.core.store.Store, caller: Caller, target_workspace_id: str) -> Vec<InertWorkspace> needs { std.sys.Fs } fails { one.core.store.StoreError } {
+    let out: Vec<InertWorkspace> = []
+    let .Some(target) = find_workspace(mut store, target_workspace_id)? else { return out }
+    if is_archived(mut store, target_workspace_id)? { return out }
+    let who = load_access(mut store, caller)?
+    if who.cap(access_at(mut store, who, target)?.role, target, false) == Role.None &&
+        visible_things(mut store, caller, target_workspace_id)?.is_empty() { return out }
+    let at = who.start()
+    for id in target.path_ids() {
+        let w = store.get_workspace(id)?
+        at = who.enter(at, w)
+        if who.cap(at.role, w, false) == Role.None {
+            out.push(InertWorkspace { id: w.id.clone(), parent_id: w.parent_id.clone(), name: w.name.clone() })
+        }
+    }
+    out
+}
+
+// How it works: `Who` holds the caller's own rows, and `Access` is where they stand at one point on
+// the path. Start above the root, then `enter` each workspace in turn.
+
+priv struct Who {
+    caller: Caller,
+    is_owner: bool,
+    user: one.core.store.Party,
+    /// Every role row of the user and their groups, by target.
+    rows: Map<str, Vec<one.core.store.RoleRow>>,
+}
+
+priv struct Access {
+    role: Role,
+    /// Parties shut out here by `none`. While there is one, the role stays `None`.
+    shut_out: Vec<one.core.store.Party>,
+}
+
+priv fn row_key(t: one.core.store.TargetType, id: str) -> str {
+    match t { .Workspace => "w:$id", .Thing => "t:$id" }
+}
+
+priv fn load_access(mut store: one.core.store.Store, caller: Caller) -> Who needs { std.sys.Fs } fails { one.core.store.StoreError } {
+    let user_id = match caller {
+        .Server => "",
+        .User { user_id } => user_id.clone(),
+        .Agent { user_id, .. } => user_id.clone(),
+    }
+    let who = Who { caller: caller.clone(), is_owner: false, user: one.core.store.Party.user(user_id), rows: Map.new() }
+    if caller is .Server { return who }
+    who.is_owner = try { store.get_user(user_id)?.is_owner } catch { one.core.store.StoreError.NotFound => return who, _ => ? }
+    for party in store.parties_of_user(user_id)? {
+        for row in store.list_roles_of(party)? {
+            let key = row_key(row.target_type, row.target_id)
+            let list = who.rows.lookup(key) ?? []
+            list.push(row.clone())
+            who.rows.insert(key, move list)
+        }
+    }
+    who
+}
+
+/// Above the root, only the network owner has a role.
+priv fn Who.start(who: Who) -> Access {
+    Access { role: if who.is_owner { Role.Admin } else { Role.None }, shut_out: [] }
+}
+
+priv fn Who.enter(who: Who, above: Access, w: one.core.store.Workspace) -> Access {
+    let from_above = if w.is_private { Role.None } else { above.role }
+    who.apply(from_above, above.shut_out, row_key(.Workspace, w.id))
+}
+
+/// Adds the rows on one workspace or Thing to what comes from above.
+priv fn Who.apply(who: Who, from_above: Role, shut_out: Vec<one.core.store.Party>, key: str) -> Access {
+    let out = Access { role: from_above, shut_out: shut_out.clone() }
+    let .Some(rows) = who.rows.get_view(key) else { return out }
+    // Roles first, so a `none` on the same target wins.
+    for row in rows.view_of() {
+        // A role name this build does not know shuts the party out.
+        let role = Role.from_name(row.role) ?? Role.None
+        if role == Role.None { continue }
+        if row.party == who.user { out.shut_out.clear() } else { out.shut_out.retain { p => p != row.party } }
+        out.role = std.num.max(out.role, role)
+    }
+    for row in rows.view_of() {
+        if (Role.from_name(row.role) ?? Role.None) == Role.None { out.shut_out.push(row.party.clone()) }
+    }
+    if !out.shut_out.is_empty() { out.role = Role.None }
+    out
+}
+
+priv fn Who.role_on(who: Who, t: one.core.store.Thing, w: one.core.store.Workspace, here: Access) -> Role {
+    let encrypted = t.thing_type == one.core.store.SERVER_ENCRYPTED || t.thing_type == one.core.store.E2E_ENCRYPTED
+    who.cap(who.apply(here.role, here.shut_out, row_key(.Thing, t.id)).role, w, encrypted)
+}
+
+/// The last step for every answer: `Server` may do anything, and agents are held to their limits.
+priv fn Who.cap(who: Who, role: Role, w: one.core.store.Workspace, encrypted: bool) -> Role {
+    match who.caller {
+        .Server => Role.Admin,
+        .User { .. } => role,
+        .Agent { session_id, .. } => {
+            let inside = !session_id.is_empty() && w.path_ids().contains(session_id)
+            // An editor could change a secret's allow rules and send it anywhere.
+            std.num.min(role, if inside && !encrypted { Role.Editor } else { Role.Member })
+        }
+    }
+}
+
+priv fn access_at(mut store: one.core.store.Store, who: Who, w: one.core.store.Workspace) -> Access needs { std.sys.Fs } fails { one.core.store.StoreError } {
+    let at = who.start()
+    for id in w.path_ids() {
+        at = who.enter(at, if id == w.id { w.clone() } else { store.get_workspace(id)? })
+    }
+    at
+}
+
+priv fn is_archived(mut store: one.core.store.Store, workspace_id: str) -> bool needs { std.sys.Fs } fails { one.core.store.StoreError } {
+    for id in store.get_workspace(workspace_id)?.path_ids() {
+        if store.get_workspace(id)?.archived_at.is_some() { return true }
+    }
+    false
+}
+
+priv fn find_workspace(mut store: one.core.store.Store, id: str) -> Option<one.core.store.Workspace> needs { std.sys.Fs } fails { one.core.store.StoreError } {
+    try { Option.Some(store.get_workspace(id)?) } catch { one.core.store.StoreError.NotFound => .None, _ => ? }
+}
+
+priv fn find_thing(mut store: one.core.store.Store, id: str) -> Option<one.core.store.Thing> needs { std.sys.Fs } fails { one.core.store.StoreError } {
+    try { Option.Some(store.get_thing(id)?) } catch { one.core.store.StoreError.NotFound => .None, _ => ? }
 }

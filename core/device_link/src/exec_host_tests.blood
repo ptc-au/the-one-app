@@ -1,0 +1,237 @@
+namespace one.core.device_link
+
+/// A policy with a shell and git, confined to `<temp>/root`.
+priv fn test_policy(t: std.r#test.TempDir) -> HostPolicy needs { std.sys.Fs } fails { std.sys.IoError } {
+    let root = t.join("root")?
+    std.sys.Fs.make_dir_all(root)?
+    std.sys.Fs.make_dir_all(std.path.join(root, "worktrees"))?
+    HostPolicy {
+        programs: [
+            AllowedProgram { name: "sh", path: "/bin/sh" },
+            AllowedProgram { name: "git", path: "/usr/bin/git" },
+        ],
+        roots: [root.clone()],
+        worktree_dir: std.path.join(root, "worktrees"),
+    }
+}
+
+priv fn text_of(b: [u8]) -> str { std.text.from_utf8_lossy(b) }
+
+test "only allowlisted programs run, and only inside the roots" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("one-exec")?
+        defer std.r#test.TempDir.close(move t)?
+        let policy = test_policy(t)?
+        let root = policy.roots[0].clone()
+        let out = run_command(policy, "sh", ["-c", "pwd; echo oops >&2; exit 3"], root, 10_000)?
+        assert text_of(out.stdout).trim() == std.path.resolve(root)?
+        assert text_of(out.stderr) == "oops\n"
+        assert out.status == std.sys.Exit.Code { code: 3 }
+
+        assert try { let _ = run_command(policy, "python3", [], root, 1_000)?; false } catch { HostError.ProgramNotAllowed { .. } => true, _ => false }
+        assert try { let _ = run_command(policy, "/bin/sh", [], root, 1_000)?; false } catch { HostError.ProgramNotAllowed { .. } => true, _ => false }
+        assert try { let _ = run_command(policy, "sh", [], "/", 1_000)?; false } catch { HostError.OutsideRoots { .. } => true, _ => false }
+        std.sys.Fs.symlink("/", std.path.join(root, "way-out"))?
+        assert try { let _ = run_command(policy, "sh", [], std.path.join(root, "way-out"), 1_000)?; false } catch { HostError.OutsideRoots { .. } => true, _ => false }
+        assert try { let _ = run_command(policy, "sh", ["-c", "sleep 5"], root, 100)?; false } catch {
+            std.sys.IoError { kind, .. } => kind == .TimedOut,
+            _ => false,
+        }
+    }
+}
+
+test "files stay inside the roots" {
+    provide { std.sys.Host, std.os.Libc } {
+        let t = std.r#test.TempDir.with_prefix("one-files")?
+        defer std.r#test.TempDir.close(move t)?
+        let policy = test_policy(t)?
+        let root = policy.roots[0].clone()
+        let outside = t.join("outside")?
+        std.sys.Fs.make_dir_all(outside)?
+        let secret = std.path.join(outside, "secret")
+        std.sys.write_text(secret, "secret")?
+
+        let file = std.path.join(root, "a.txt")
+        write_file(policy, file, "hello")?
+        write_file(policy, file, "hello again")?
+        assert text_of(read_file(policy, file, 100)?) == "hello again"
+        assert try { let _ = read_file(policy, file, 3)?; false } catch { HostError.TooLarge { .. } => true, _ => false }
+        let names = [e.name.clone() for e in list_dir(policy, root)?]
+        assert names.contains("a.txt") && names.contains("worktrees") && names.len() == 2
+
+        for bad in [secret.clone(), "$root/../outside/secret", "$root/worktrees/../../outside/secret", "a.txt", "${root}2/x", ""] {
+            assert try { let _ = read_file(policy, bad, 100)?; false } catch { HostError.OutsideRoots { .. } => true, _ => false }
+            assert try { let _ = write_file(policy, bad, "x")?; false } catch { HostError.OutsideRoots { .. } => true, _ => false }
+            assert try { let _ = list_dir(policy, bad)?; false } catch { HostError.OutsideRoots { .. } => true, _ => false }
+        }
+
+        // Links that lead out, as a file, as a folder on the way, and as a hard link.
+        std.sys.Fs.symlink(secret, std.path.join(root, "file-link"))?
+        std.sys.Fs.symlink(outside, std.path.join(root, "dir-link"))?
+        std.sys.Fs.link_os(std.path.OsPath.from_str(secret), std.path.OsPath.from_str(std.path.join(root, "hard-link")))?
+        for bad in ["$root/file-link", "$root/dir-link/secret", "$root/dir-link/new"] {
+            assert try { let _ = read_file(policy, bad, 100)?; false } catch { _ => true }
+            assert try { let _ = write_file(policy, bad, "x")?; false } catch { _ => true }
+        }
+        assert try { let _ = list_dir(policy, "$root/dir-link")?; false } catch { _ => true }
+        write_file(policy, "$root/hard-link", "x")?
+        assert std.sys.Fs.read_text(secret)? == "secret"
+        assert !std.sys.Fs.exists("$outside/new")?
+
+        // A replaced script stays runnable, and no temporary file is left behind.
+        let script = std.path.join(root, "run.sh")
+        write_file(policy, script, "echo 1")?
+        let _ = run_command(policy, "sh", ["-c", "chmod 755 run.sh"], root, 5_000)?
+        write_file(policy, script, "echo 2")?
+        assert (std.sys.Fs.stat(script)?.mode & 0o777) == 0o755
+        for e in list_dir(policy, root)? { assert !e.name.ends_with(".tmp") }
+    }
+}
+
+/// Answers "add" with a sum, after a notification and an unrelated answer.
+const HELPER: str = r##"#!/bin/sh
+while read -r line; do
+  id=$(echo "$line" | sed 's/.*"id":\([0-9]*\).*/\1/')
+  echo '{"jsonrpc":"2.0","method":"changed"}'
+  echo '{"jsonrpc":"2.0","id":999,"result":"not yours"}'
+  case "$line" in
+    *'"method":"lists"'*) echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":[\"Groceries\"]}" ;;
+    *'"method":"hang"'*) ;;
+    *'"method":"quit"'*) exit 0 ;;
+    *) echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32601,\"message\":\"no such method\"}}" ;;
+  esac
+done
+"##
+
+test "a signed helper answers calls, and an unsigned or changed one never starts" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("one-helper")?
+        defer std.r#test.TempDir.close(move t)?
+        let policy = test_policy(t)?
+        let path = std.path.join(policy.roots[0], "one-helper")
+        std.sys.write_text(path, HELPER)?
+        let _ = run_command(policy, "sh", ["-c", "chmod 755 one-helper"], policy.roots[0], 5_000)?
+        let package = HelperPackage { name: "one-helper", path: path.clone(), args: [], publisher_pub_key: PUBLISHER, sig_hex: "" }
+        package.sig_hex = test_sign(PUBLISHER, package.signing_bytes(std.bytes.of_str(HELPER)))
+
+        let h = NativeHelper.launch(laptop(), package, { (k: str, m: [u8], s: str) -> bool => test_verify(k, m, s) })?
+        defer NativeHelper.stop(move h)
+        assert h.call("lists", "{}", 5_000)? == "[\"Groceries\"]"
+        assert try { let _ = h.call("nope", "{}", 5_000)?; false } catch { HostError.HelperFailed { code: -32601, .. } => true, _ => false }
+        assert try { let _ = h.call("lists", "3", 5_000)?; false } catch { HostError.InvalidArgument { .. } => true, _ => false }
+        assert try { let _ = h.call("hang", "{}", 200)?; false } catch { _ => true }
+        assert h.call("lists", "{}", 5_000)? == "[\"Groceries\"]"
+        assert try { let _ = h.call("quit", "{}", 5_000)?; false } catch { HostError.ProcessClosed => true, _ => false }
+
+        // Signed by someone this device doesn't trust.
+        let by_server = HelperPackage { publisher_pub_key: SERVER, ..package.clone() }
+        by_server.sig_hex = test_sign(SERVER, by_server.signing_bytes(std.bytes.of_str(HELPER)))
+        assert_not_launched(by_server)
+        assert_not_launched(HelperPackage { sig_hex: "", ..package.clone() })
+        assert_not_launched(HelperPackage { args: ["--other"], ..package.clone() })
+        // The file changed after it was signed.
+        std.sys.write_text(path, "#!/bin/sh\necho evil")?
+        assert_not_launched(package)
+    }
+}
+
+priv fn assert_not_launched(package: HelperPackage) needs { std.sys.Fs, std.sys.Process, std.test.Asserts } {
+    let refused = try {
+        let h = NativeHelper.launch(laptop(), package, { (k: str, m: [u8], s: str) -> bool => test_verify(k, m, s) })?
+        NativeHelper.stop(move h)
+        false
+    } catch {
+        HostError.UntrustedHelper { .. } => true,
+        _ => false,
+    }
+    assert refused
+}
+
+/// Pumps until the screen shows `want`, for up to five seconds.
+priv fn wait_for_screen(mut m: PtyManager, id: str, want: str) -> bool needs { pty.PtySys, std.os.Libc } fails { HostError, std.sys.IoError } {
+    for _ in 0..50 {
+        let _ = m.pump(id, 100)?
+        if m.screen(id)?.text.contains(want) { return true }
+    }
+    false
+}
+
+test "a terminal runs a shell, takes input, resizes and shows its screen" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys } {
+        let t = std.r#test.TempDir.with_prefix("one-pty")?
+        defer std.r#test.TempDir.close(move t)?
+        let policy = test_policy(t)?
+        let root = policy.roots[0].clone()
+        let m = PtyManager.new()
+        defer PtyManager.close_all(move m)
+        let id = m.open(policy, "sh", [], root, 24, 80)?
+        m.write(id, r"echo sum-$((40+2)) $TERM")?
+        m.write(id, "\n")?
+        assert wait_for_screen(mut m, id, "sum-42 xterm-256color")?
+        assert text_of(m.take_output(id)?).contains("sum-42")
+        assert m.take_output(id)?.is_empty()
+
+        m.resize(id, 40, 100)?
+        m.write(id, "stty size\n")?
+        assert wait_for_screen(mut m, id, "40 100")?
+        let screen = m.screen(id)?
+        assert screen.rows == 40 && screen.cols == 100
+
+        // A program that asks where the cursor is gets an answer.
+        m.write(id, r"stty -icanon -echo; printf '\033[6n'; dd bs=1 count=6 2>/dev/null | od -c; stty sane")?
+        m.write(id, "\n")?
+        assert wait_for_screen(mut m, id, "033   [")?
+
+        assert m.exit_status(id)? is .None
+        m.write(id, "exit 7\n")?
+        for _ in 0..50 {
+            let _ = m.pump(id, 100)?
+            if m.exit_status(id)?.is_some() { break }
+        }
+        assert m.exit_status(id)? == .Some(pty.ExitStatus.Exited(7))
+        assert m.close(id)? == pty.ExitStatus.Exited(7)
+        assert try { let _ = m.write(id, "x")?; false } catch { HostError.UnknownPty { .. } => true, _ => false }
+
+        let second = m.open(policy, "sh", [], root, 24, 80)?
+        assert second != id
+        assert try { let _ = m.open(policy, "bash", [], root, 24, 80)?; false } catch { HostError.ProgramNotAllowed { .. } => true, _ => false }
+        assert try { let _ = m.open(policy, "sh", [], "/", 24, 80)?; false } catch { HostError.OutsideRoots { .. } => true, _ => false }
+        assert try { let _ = m.open(policy, "sh", [], root, 0, 80)?; false } catch { HostError.InvalidArgument { .. } => true, _ => false }
+    }
+}
+
+test "worktrees are made, listed, compared and removed" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("one-git")?
+        defer std.r#test.TempDir.close(move t)?
+        let policy = test_policy(t)?
+        let repo = std.path.join(policy.roots[0], "repo")
+        std.sys.Fs.make_dir_all(repo)?
+        let setup = "git init -qb main && git config user.email t@example.com && git config user.name T && echo one > a && git add a && git commit -qm one"
+        assert run_command(policy, "sh", ["-c", setup], repo, 20_000)?.status == std.sys.Exit.Code { code: 0 }
+
+        let made = run_worktree(policy, repo, .Create { name: "s1", branch: "session/s1", base: "main" })?
+        let path = std.path.join(std.path.resolve(policy.worktree_dir)?, "s1")
+        assert made == .Created { path: path.clone() }
+        let .Listed { worktrees } = run_worktree(policy, repo, .List)? else { return }
+        assert worktrees.len() == 2
+        assert worktrees[1].path == path && worktrees[1].branch == .Some("session/s1") && worktrees[1].head.len() == 40
+
+        std.sys.write_text(std.path.join(path, "a"), "two\n")?
+        std.sys.write_text(std.path.join(path, "new file"), "x")?
+        let .Diffed { patch, untracked } = run_worktree(policy, repo, .Diff { name: "s1", base: "main" })? else { return }
+        assert patch.contains("-one") && patch.contains("+two")
+        assert untracked == ["new file"]
+
+        assert try { let _ = run_worktree(policy, repo, .Remove { name: "s1", force: false })?; false } catch { HostError.CommandFailed { .. } => true, _ => false }
+        assert run_worktree(policy, repo, .Remove { name: "s1", force: true })? == .Removed
+        assert !std.sys.Fs.exists(path)?
+
+        for name in ["../x", "a/b", "", ".git", "-f"] {
+            assert try { let _ = run_worktree(policy, repo, .Remove { name: name.clone(), force: true })?; false } catch { HostError.InvalidArgument { .. } => true, _ => false }
+        }
+        assert try { let _ = run_worktree(policy, repo, .Create { name: "s2", branch: "--orphan", base: "main" })?; false } catch { HostError.InvalidArgument { .. } => true, _ => false }
+        assert try { let _ = run_worktree(policy, repo, .Diff { name: "s2", base: "main" })?; false } catch { HostError.InvalidArgument { .. } => true, _ => false }
+        assert try { let _ = run_worktree(policy, t.path(), .List)?; false } catch { HostError.OutsideRoots { .. } => true, _ => false }
+    }
+}

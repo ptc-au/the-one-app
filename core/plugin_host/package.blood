@@ -1,14 +1,17 @@
+/// `one.core.plugin_host`: plugin manifests, the registries, and the sealed PsychoScript VMs that
+/// plugins and services run in.
+///
+/// It doesn't depend on `one.core.crypto`, `one.core.store` or `one.core.world`. Secrets and storage
+/// come in through the `SecretLookup` and `PluginStore` services, and `one.core.server` provides both.
 Package {
     name: "one.core.plugin_host"
     src: "src"
-    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
-    test_caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Env]
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    test_caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Env, .Stdio]
     deps: [
         Dep { name: "psychoscript", caps: [] }
         Dep { name: "toml", caps: [] }
         Dep { name: "http", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
-        Dep { name: "one.core.crypto", caps: [.Random] }
-        Dep { name: "one.core.store", caps: [.Clock, .Fs, .Stdio, .Random] }
-        Dep { name: "one.core.world", caps: [.Clock, .Fs, .Stdio, .Random] }
     ]
+    test_deps: [Dep { name: "bsqlite", caps: [.Clock, .Fs, .Stdio] }]
 }

@@ -1,0 +1,163 @@
+namespace one.core.server
+
+// Devices and the blind relay between them. The server passes on sealed envelopes and never opens one.
+// It also keeps copies of transcripts, which the devices sign.
+
+/// `POST /api/devices/enroll`: asks for a device to be let in. It stays `pending`, and can do nothing,
+/// until the network's owner approves it.
+pub fn Core.enroll_device(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
+    let who = c.signed_in(req)?
+    need_person(who)?
+    let body = body_object(req)?
+    let new = one.core.store.NewDevice {
+        user_id: who.user_id.clone(), name: need_text(body, "name")?.trim(), os: need_text(body, "os")?, arch: text_or(body, "arch", ""),
+        pub_sign_key: need_text(body, "sign_key")?, pub_box_key: need_text(body, "box_key")?,
+    }
+    if new.name.is_empty() { fail bad_request("the device needs a name") }
+    let d = try { c.store.create_device(new)? } catch {
+        one.core.store.StoreError.Invalid => fail bad_request("sign_key and box_key must be 32 bytes as hex"),
+        e => fail store_fault(e),
+    }
+    c.audit(who.caller, "device.enroll", d.id)?
+    json_ok("{\"id\":${quoted(d.id)},\"status\":${quoted(d.status)},\"fingerprint\":${quoted(fingerprint(d))}}")
+}
+
+/// What to compare on both screens before approving a device: the start of a hash of its keys.
+priv fn fingerprint(d: one.core.store.Device) -> str needs { one.core.crypto.Sodium } {
+    let hash = one.core.crypto.sha256_or_blake2b_hex(std.bytes.of_str("${d.pub_sign_key}${d.pub_box_key}"))
+    let parts: Vec<str> = []
+    for i in 0u64..8u64 { parts.push(hash[i * 4..i * 4 + 4].clone()) }
+    std.text.join(parts, " ")
+}
+
+/// Lets a device in, or shuts it out for good. Only the network's owner approves one. Its own user may
+/// also revoke it.
+pub fn Core.decide_device(mut c: Core, who: Who, id: str, approve: bool) needs { Base } fails { Fault } {
+    need_person(who)?
+    let d = try { c.store.get_device(id)? } catch {
+        one.core.store.StoreError.NotFound => fail not_found("there is no grant '${id}'"),
+        e => fail store_fault(e),
+    }
+    let is_owner = c.is_network_owner(who.caller)?
+    if !is_owner && d.user_id != who.user_id { fail not_found("there is no grant '${id}'") }
+    if approve && !is_owner { fail forbidden("only the network's owner can approve a device") }
+    if approve && d.status == "revoked" { fail conflict("this device was revoked: enroll it again") }
+    try { c.store.set_device_status(id, if approve { "active" } else { "revoked" })? } catch { e => fail store_fault(e) }
+    if approve { c.hub.enroll(id) } else { c.hub.remove(id) }
+    c.audit(who.caller, if approve { "grant.approve" } else { "grant.revoke" }, id)?
+}
+
+/// The caller's own device, if it's approved.
+pub fn Core.own_device(mut c: Core, who: Who, id: str) -> one.core.store.Device needs { std.sys.Fs } fails { Fault } {
+    let d = try { c.store.get_device(id)? } catch {
+        one.core.store.StoreError.NotFound => fail not_found("there is no device '${id}'"),
+        e => fail store_fault(e),
+    }
+    if d.user_id != who.user_id { fail not_found("there is no device '${id}'") }
+    if d.status != "active" { fail forbidden("'${d.name}' is ${d.status}, so it can't connect") }
+    d
+}
+
+/// `POST /relay/connect`: puts a device online, once it proves it holds its key.
+///
+/// `{ device_id }` answers with a `challenge`. `{ device_id, challenge, signature }` answers with a
+/// `connection`, where `signature` is the device's Ed25519 signature over `one-relay-connect:<challenge>`.
+pub fn Core.relay_connect(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
+    let who = c.signed_in(req)?
+    need_person(who)?
+    let body = body_object(req)?
+    let d = c.own_device(who, need_text(body, "device_id")?)?
+    let .Some(challenge) = text_at(body, "challenge") else {
+        return json_ok("{\"challenge\":${quoted(c.new_challenge(.ConnectDevice { device_id: d.id.clone() })?)}}")
+    }
+    let .ConnectDevice { device_id } = c.take_challenge(challenge)? else { fail bad_request("that challenge is for something else") }
+    let signed = std.bytes.of_str("one-relay-connect:${challenge}")
+    if device_id != d.id || !one.core.crypto.verify_detached_hex(d.pub_sign_key, signed, need_text(body, "signature")?) {
+        fail unauthorized("that isn't this device's signature")
+    }
+    let connection = c.memory.next_connection
+    c.memory.next_connection += 1
+    if c.hub.connect(d.id, connection, now_ms()) is .Err(_) { fail not_found("there is no device '${d.id}'") }
+    try { c.store.touch_device(d.id)? } catch { e => fail store_fault(e) }
+    json_ok("{\"connection\":${connection}}")
+}
+
+/// `POST /relay/send` with `{ connection, envelope }`. The hub checks that the envelope is from the
+/// device on that connection.
+pub fn Core.relay_send(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
+    let who = c.signed_in(req)?
+    let body = body_object(req)?
+    let envelope = try { std.json.decode<one.core.device_link.RelayEnvelope>(raw_at(body, "envelope", "null"))? } catch {
+        std.json.Bad { .. } => fail bad_request("the envelope is malformed"),
+    }
+    let d = c.own_device(who, envelope.from_device)?
+    let connection = connection_number(body)?
+    c.hub.touch(d.id, connection, now_ms())
+    match c.hub.route(connection, move envelope) {
+        .Ok(_) => done(),
+        .Err(.SenderMismatch) => fail forbidden("the device isn't connected as ${connection}"),
+        .Err(.UnknownDevice) => fail not_found("there is no such device to send to"),
+        .Err(.EnvelopeTooLarge) => fail Fault { status: 413, message: "the envelope is too large" },
+        .Err(.QueueFull) => fail Fault { status: 429, message: "that device has too much waiting" },
+    }
+}
+
+/// `GET /relay/poll/<device-id>?connection=`: takes everything waiting for a device, oldest first.
+pub fn Core.relay_poll(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
+    let who = c.signed_in(req)?
+    let d = c.own_device(who, req.param(0) ?? "")?
+    let connection = std.text.parse_u64(query_value(req, "connection") ?? "") ?? fail bad_request("'connection' must be a number")
+    let now = now_ms()
+    c.hub.touch(d.id, connection, now)
+    // The database only needs to know roughly.
+    if now - (d.last_seen ?? 0) > 60_000 { try { c.store.touch_device(d.id)? } catch { e => fail store_fault(e) } }
+    json_ok("{\"envelopes\":${std.json.encode<Vec<one.core.device_link.RelayEnvelope>>(c.hub.drain(d.id, connection))}}")
+}
+
+priv fn connection_number(body: std.json.Value) -> u64 fails { Fault } {
+    let n = int_at(body, "connection") ?? fail bad_request("'connection' must be a number")
+    if n < 1 { fail bad_request("'connection' must be a number") }
+    n.to_u64()
+}
+
+/// How long after its last request a device counts as offline.
+priv const OFFLINE_AFTER_MS: i64 = 90_000
+
+pub fn Core.is_online(c: Core, device_id: str) -> bool needs { std.sys.Clock } {
+    match c.hub.status(device_id) {
+        .Some(s) => s.online && now_ms() - s.last_seen_ms < OFFLINE_AFTER_MS,
+        .None => false,
+    }
+}
+
+/// `POST /relay/transcript`: keeps the frames a device added to a session's transcript, in the order it
+/// signed them. A frame that doesn't follow the last one, or whose signature is wrong, is refused.
+pub fn Core.relay_transcript(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
+    let who = c.signed_in(req)?
+    let frames = try { std.json.decode<Vec<one.core.device_link.SignedTranscriptFrame>>(raw_at(body_object(req)?, "frames", "null"))? } catch {
+        std.json.Bad { .. } => fail bad_request("'frames' must be a list of signed frames"),
+        Fault { status, message } => fail Fault { status, message },
+    }
+    for f in frames {
+        let d = c.own_device(who, f.device_id)?
+        let session = c.need(who.caller, f.session_id, .Editor)?
+        if text_at(session.config(), "device") != .Some(d.id.clone()) { fail forbidden("'${session.title}' runs on another device") }
+        let last = c.rows("SELECT seq, hash FROM transcript WHERE session_id = ? ORDER BY seq DESC LIMIT 1", [text(session.id)])?
+        let chain = one.core.device_link.TranscriptChain.new(session.id, d.id)
+        // Stored numbers start at 1, so that `after: 0` reads from the start.
+        if !last.is_empty() { chain.next_seq = int_cell(last[0], 0).to_u64(); chain.head_hash = cell(last[0], 1) }
+        let checked = chain.accept(f, d.pub_sign_key,
+            |b: [u8]| -> str { one.core.crypto.sha256_or_blake2b_hex(b) },
+            |key: str, message: [u8], sig: str| -> bool { one.core.crypto.verify_detached_hex(key, message, sig) })
+        if checked is .Err(why) { fail conflict("frame ${f.seq} was refused: ${why}") }
+        if try { std.json.Value.parse(f.content_json)?; false } catch { std.json.Bad { .. } => true } { fail bad_request("frame ${f.seq} isn't JSON") }
+        let _ = c.write("INSERT INTO transcript(session_id, seq, role, content_json, device_id, hash) VALUES(?, ?, ?, ?, ?, ?)", [
+            text(session.id), bsqlite.OwnedVal.Int(chain.next_seq.to_i64()), text(role_text(f.role)), text(f.content_json), text(d.id), text(chain.head_hash),
+        ])?
+    }
+    done()
+}
+
+priv fn role_text(r: one.core.device_link.TranscriptRole) -> str {
+    match r { .User => "user", .Assistant => "assistant", .Tool => "tool", .System => "system" }
+}

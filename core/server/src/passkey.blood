@@ -1,0 +1,119 @@
+namespace one.core.server
+
+// Passkeys (WebAuthn). Signatures are checked by libsodium through `one.core.crypto`, which has Ed25519
+// and not P-256, so only Ed25519 passkeys (COSE algorithm -8) work.
+
+priv const ED25519_COSE: i64 = -8
+/// What comes before the 32 key bytes in an Ed25519 public key as DER.
+priv const ED25519_DER_PREFIX: str = "302a300506032b6570032100"
+/// Someone touched the authenticator, and it checked that it was them.
+priv const PRESENT_AND_VERIFIED: u8 = 0b101
+
+/// Where a page says it is: `https://one.example.com`. The browser signs this into what it sends.
+priv struct Origin { text: str, rp_id: str }
+
+priv fn origin_of(req: http.Request) -> Origin fails { Fault } {
+    let host = std.text.ascii_lower_str(req.header("host") ?? "")
+    let u = try { std.url.parse("https://${host}/")? } catch { std.Malformed { .. } => fail bad_request("the Host header is missing") }
+    if u.host.is_empty() || !u.userinfo.is_empty() || u.path != "/" { fail bad_request("the Host header is malformed") }
+    let scheme = if u.host == "localhost" || u.host.starts_with("127.") { "http" } else { "https" }
+    Origin { text: "${scheme}://${host}", rp_id: u.host.clone() }
+}
+
+/// `POST /api/auth/passkey/register/options`: what the browser's `navigator.credentials.create` needs.
+pub fn Core.passkey_register_options(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
+    let who = c.signed_in(req)?
+    need_person(who)?
+    let rp_id = origin_of(req)?.rp_id
+    let challenge = c.new_challenge(.AddPasskey { user_id: who.user_id.clone(), rp_id: rp_id.clone() })?
+    let u = try { c.store.get_user(who.user_id)? } catch { e => fail store_fault(e) }
+    let known = json_list(["{\"type\":\"public-key\",\"id\":${quoted(cell(r, 0))}}" for r in c.rows("SELECT credential_id FROM passkeys WHERE user_id = ?", [text(u.id)])?])
+    json_ok("{\"challenge\":${quoted(challenge)},\"rp\":{\"id\":${quoted(rp_id)},\"name\":\"The One App\"},\"user\":{\"id\":${quoted(std.enc.base64_str(std.bytes.of_str(u.id), .UrlNoPad))},\"name\":${quoted(u.email)},\"displayName\":${quoted(u.name)}},\"pubKeyCredParams\":[{\"type\":\"public-key\",\"alg\":${ED25519_COSE}}],\"excludeCredentials\":${known},\"authenticatorSelection\":{\"residentKey\":\"required\",\"userVerification\":\"required\"},\"attestation\":\"none\"}")
+}
+
+/// `POST /api/auth/passkey/register`: saves the new passkey.
+pub fn Core.passkey_register(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
+    let who = c.signed_in(req)?
+    need_person(who)?
+    let body = body_object(req)?
+    let origin = origin_of(req)?
+    let answer = read_answer(body, "webauthn.create", origin)?
+    let .AddPasskey { user_id, rp_id } = c.take_challenge(answer.challenge)? else { fail bad_request("that challenge is for something else") }
+    if user_id != who.user_id || rp_id != origin.rp_id { fail bad_request("that challenge is for someone else") }
+    check_authenticator(answer.authenticator, rp_id)?
+    if int_at(answer.response, "publicKeyAlgorithm") != .Some(ED25519_COSE) {
+        fail unavailable("this passkey uses P-256, which One Core can't check yet. Use one that supports Ed25519")
+    }
+    let der = one.core.crypto.to_hex(url_bytes(answer.response, "publicKey")?)
+    if !der.starts_with(ED25519_DER_PREFIX) || der.len() != ED25519_DER_PREFIX.len() + 64 { fail bad_request("the passkey's public key is malformed") }
+    let id = need_text(body, "id")?
+    if id.is_empty() || !c.rows("SELECT 1 FROM passkeys WHERE credential_id = ?", [text(id)])?.is_empty() { fail conflict("this passkey is already added") }
+    let _ = c.write("INSERT INTO passkeys(credential_id, user_id, public_key, sign_count, rp_id, created_at) VALUES(?, ?, ?, ?, ?, ?)", [
+        text(id), text(user_id), text(der[ED25519_DER_PREFIX.len()..der.len()].clone()), bsqlite.OwnedVal.Int(sign_count(answer.authenticator)),
+        text(rp_id), bsqlite.OwnedVal.Int(now_ms()),
+    ])?
+    c.audit(who.caller, "passkey.add", user_id)?
+    done()
+}
+
+/// `POST /api/auth/passkey/options`: what `navigator.credentials.get` needs. It names no account, so it
+/// can't be used to find out who has one.
+pub fn Core.passkey_options(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
+    let rp_id = origin_of(req)?.rp_id
+    let challenge = c.new_challenge(.UsePasskey { rp_id: rp_id.clone() })?
+    json_ok("{\"challenge\":${quoted(challenge)},\"rpId\":${quoted(rp_id)},\"userVerification\":\"required\"}")
+}
+
+/// Whose passkey signed `body`.
+pub fn Core.check_passkey(mut c: Core, body: std.json.Value, origin: Origin) -> str needs { Base } fails { Fault } {
+    let answer = read_answer(body, "webauthn.get", origin)?
+    let .UsePasskey { rp_id } = c.take_challenge(answer.challenge)? else { fail bad_request("that challenge is for something else") }
+    let id = need_text(body, "id")?
+    let rows = c.rows("SELECT user_id, public_key, sign_count, rp_id FROM passkeys WHERE credential_id = ?", [text(id)])?
+    if rows.is_empty() || rp_id != origin.rp_id || cell(rows[0], 3) != rp_id { fail unauthorized("this passkey isn't known here") }
+    check_authenticator(answer.authenticator, rp_id)?
+    let message = answer.authenticator.clone()
+    for b in std.crypto.sha256(answer.client_data) { message.push(b) }
+    let key = try { one.core.crypto.from_hex(cell(rows[0], 1))? } catch { _ => fail unauthorized("this passkey isn't known here") }
+    if !one.core.crypto.verify_detached(key, message, url_bytes(answer.response, "signature")?) { fail unauthorized("the passkey's signature is wrong") }
+    // A count that didn't go up means there are two copies of the passkey. Synced ones always say 0.
+    let count = sign_count(answer.authenticator)
+    let before = int_cell(rows[0], 2)
+    if (count > 0 || before > 0) && count <= before { fail unauthorized("this passkey was copied") }
+    let _ = c.write("UPDATE passkeys SET sign_count = ? WHERE credential_id = ?", [bsqlite.OwnedVal.Int(count), text(id)])?
+    cell(rows[0], 0)
+}
+
+/// A browser's answer, with its challenge and origin read.
+priv struct PasskeyAnswer { challenge: str, client_data: Vec<u8>, authenticator: Vec<u8>, response: std.json.Value }
+
+priv fn read_answer(body: std.json.Value, kind: str, origin: Origin) -> PasskeyAnswer fails { Fault } {
+    let .Some(response) = body.get_first_view("response") else { fail bad_request("the passkey's answer is missing") }
+    let client_data = url_bytes(response, "clientDataJSON")?
+    let said = object_of(std.text.from_utf8_lossy(client_data))
+    if text_at(said, "type") != .Some(kind.clone()) || text_at(said, "origin") != .Some(origin.text.clone()) {
+        fail bad_request("the passkey's answer is for another site")
+    }
+    PasskeyAnswer {
+        challenge: need_text(said, "challenge")?, client_data, authenticator: url_bytes(response, "authenticatorData")?, response: response.to_owned(),
+    }
+}
+
+/// Authenticator data is the site's hash (32 bytes), flags (1), a counter (4) and more.
+priv fn check_authenticator(data: Vec<u8>, rp_id: str) fails { Fault } {
+    if data.len() < 37 { fail bad_request("the passkey's answer is too short") }
+    let site = std.crypto.sha256(std.bytes.of_str(rp_id))
+    if !std.crypto.ct_eq(data.view_of()[0..32], site) { fail bad_request("the passkey is for another site") }
+    if data[32] & PRESENT_AND_VERIFIED != PRESENT_AND_VERIFIED { fail unauthorized("the passkey didn't check that it was you") }
+}
+
+priv fn sign_count(data: Vec<u8>) -> i64 {
+    let n: i64 = 0
+    for i in 33u64..37u64 { n = n * 256 + data[i].to_i64() }
+    n
+}
+
+priv fn url_bytes(v: std.json.Value, key: str) -> Vec<u8> fails { Fault } {
+    let given = need_text(v, key)?.trim_matches("=")
+    try { std.enc.base64_decode_vec(std.bytes.of_str(given), .UrlNoPad)? } catch { std.Malformed { .. } => fail bad_request("'${key}' is not base64url") }
+}

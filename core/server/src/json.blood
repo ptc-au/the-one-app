@@ -1,0 +1,63 @@
+namespace one.core.server
+
+/// `text` as a JSON object, or `{}` when it's anything else.
+priv fn object_of(text: str) -> std.json.Value {
+    let v = try { std.json.Value.parse(text)? } catch { std.json.Bad { .. } => return empty_object() }
+    if v.is_object() { v } else { empty_object() }
+}
+
+priv fn empty_object() -> std.json.Value { std.json.object().finish() }
+
+priv struct Member { key: str, value: std.json.Value }
+
+priv fn members(v: std.json.Value) -> Vec<Member> {
+    let out: Vec<Member> = []
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() { out.push(Member { key: keys[i].clone(), value: values[i].clone() }) }
+    }
+    out
+}
+
+/// `base` with each key of `over` on top. A null in `over` takes the key away.
+priv fn merge_objects(base: std.json.Value, over: std.json.Value) -> std.json.Value {
+    let out = std.json.object()
+    for m in members(base) {
+        if over.get_first_view(m.key) is .None { out.push(m.key, m.value) }
+    }
+    for m in members(over) {
+        if !m.value.is_null() { out.push(m.key, m.value) }
+    }
+    out.finish()
+}
+
+priv fn text_at(v: std.json.Value, key: str) -> Option<str> {
+    let .Some(found) = v.get_first_view(key) else { return .None }
+    found.as_str()
+}
+
+priv fn text_or(v: std.json.Value, key: str, fallback: str) -> str { text_at(v, key) ?? fallback.clone() }
+
+priv fn bool_at(v: std.json.Value, key: str) -> Option<bool> {
+    let .Some(found) = v.get_first_view(key) else { return .None }
+    found.as_bool()
+}
+
+priv fn int_at(v: std.json.Value, key: str) -> Option<i64> {
+    let .Some(found) = v.get_first_view(key) else { return .None }
+    found.as_i64()
+}
+
+priv fn need_text(v: std.json.Value, key: str) -> str fails { Fault } {
+    text_at(v, key) ?? fail bad_request("'${key}' must be text")
+}
+
+priv fn need_bool(v: std.json.Value, key: str) -> bool fails { Fault } {
+    bool_at(v, key) ?? fail bad_request("'${key}' must be true or false")
+}
+
+/// The JSON of `key`, or `fallback`.
+priv fn raw_at(v: std.json.Value, key: str, fallback: str) -> str {
+    match v.get_first_view(key) { .Some(found) => found.encode(), .None => fallback.clone() }
+}
+
+priv fn quoted(text: str) -> str { std.json.encode<str>(text) }

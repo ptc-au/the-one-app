@@ -1,0 +1,24 @@
+name = "apple-calendar"
+title = "Apple Calendar"
+
+[[thing]]
+id = "service"
+type = "device-service"
+title = "Apple Calendar"
+
+[thing.config]
+code_file = "service.ts"
+
+# Built by helpers/macos/build.sh. `sha256` and `signer` are added from that build when it's installed.
+[thing.config.helper]
+name = "one-apple-calendar"
+platform = "macos"
+bundle_id = "com.theoneapp.helper.calendar"
+macos_permissions = ["calendars"]
+
+[[thing]]
+id = "widget"
+type = "widget"
+title = "Today"
+connect = [{ as = "service", to = "service" }]
+config = { code_file = "widget.ts", sizes = ["bar", "small", "medium", "large"], placements = ["home", "menu-bar", "widgetkit"], refresh_seconds = 300 }

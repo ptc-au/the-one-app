@@ -1,0 +1,221 @@
+namespace one.core.server
+
+// The `ctx` calls that `plugins/plugin-api.d.ts` names and the plugin host passes on to Core.
+
+/// A Thing type, as far as making one needs to know. Core can't ask the host while the host is calling it.
+priv struct TypeShape {
+    is_workspace: bool
+    leaf: bool
+    permissions: Vec<one.core.plugin_host.PermissionRule> = []
+    /// The names of its methods.
+    calls: Vec<str> = []
+    tools: Vec<str> = []
+    /// Whether it answers under its own address.
+    pages: bool = false
+    /// The tool that installs a Thing's code, or `""`: the one that needs `code` and nothing else.
+    code_tool: str = ""
+}
+
+priv const NEEDS_DEVICE: str = "One Core can't run things on a device yet"
+
+/// Answers `op` with JSON. What needs a device's hands or keys fails: the relay is blind, and Core has no
+/// key a device would obey.
+pub fn Core.answer(mut c: Core, scope: one.core.plugin_host.Scope, op: str, args: std.json.Value) -> str needs { Base } fails { Fault } {
+    let caller = caller_in(scope)
+    match op {
+        "thing.list" => json_list([n.json() for n in c.list(caller, text_at(args, "parent_id"), text_at(args, "type_id"))?]),
+        "thing.path" => json_list([n.json() for n in c.path_to(caller, need_text(args, "id")?)?]),
+        "thing.connections" => {
+            let id = need_text(args, "id")?
+            if c.role_for(scope, id)? == .None && id != scope.thing_id { fail not_found("there is no Thing '${id}'") }
+            let out: Vec<str> = []
+            for conn in c.connections(id)? {
+                if c.node(conn.to_thing)? is .Some(n) { out.push(n.json()) }
+            }
+            json_list(out)
+        },
+        "thing.create" => {
+            let type_id = need_text(args, "type_id")?
+            let shape = c.shape_of(type_id)
+            let config = match args.get_first_view("config") { .Some(v) => new_config(v)?, .None => new_config(empty_object())? }
+            let made = c.create(caller, NewNode {
+                type_id, parent_id: .Some(need_text(args, "parent_id")?), title: need_text(args, "title")?, config,
+                is_workspace: shape.is_workspace, leaf: shape.leaf,
+            })?
+            for to in text_list(args, "connections") { c.connect(caller, made.id, to, "", [])? }
+            made.json()
+        },
+        "thing.update" => {
+            let config: Option<std.json.Value> = match args.get_first_view("config") { .Some(v) => .Some(v.to_owned()), .None => .None }
+            c.update(caller, need_text(args, "id")?, text_at(args, "title"), config)?.json()
+        },
+        "thing.delete" => {
+            c.delete(caller, need_text(args, "id")?)?
+            "null"
+        },
+        "thing.connect" => {
+            c.connect(caller, need_text(args, "id")?, need_text(args, "to")?, text_or(args, "name", ""), [])?
+            "null"
+        },
+        "tool.sync" => {
+            c.sync_tools(caller, args)?
+            "null"
+        },
+        "jobs.schedule" => c.schedule_job(scope, args)?,
+        "jobs.cancel" => {
+            let _ = c.write("DELETE FROM plugin_jobs WHERE plugin_id = ? AND name = ? AND key = ?", [
+                text(scope.plugin_id), text(need_text(args, "name")?), text(need_text(args, "key")?),
+            ])?
+            "null"
+        },
+        "db.open.query" => query_file(c.thing_file(scope, args, .Viewer)?, need_text(args, "sql")?, raw_at(args, "params", "[]"))?,
+        "db.open.exec" => "${exec_file(c.thing_file(scope, args, .Member)?, need_text(args, "sql")?, raw_at(args, "params", "[]"))?}",
+        "db.open.snapshot" => {
+            let path = c.thing_file(scope, args, .Viewer)?
+            let bytes = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => fail not_found("it has no data yet") }
+            let hash = try { c.store.put_blob(bytes)? } catch { e => fail store_fault(e) }
+            let _ = c.write("INSERT OR IGNORE INTO plugin_blobs(owner, hash) VALUES(?, ?)", [text(scope.plugin_id), text(hash)])?
+            "{\"hash\":${quoted(hash)},\"size\":${bytes.len()}}"
+        },
+        // The host checked that the caller may read this transcript.
+        "device.transcript.read" => c.read_transcript(need_text(args, "session_id")?, int_at(args, "after") ?? 0, int_at(args, "limit") ?? 200)?,
+        "notify.send" => "{\"delivered\":false,\"reason\":${quoted("This server can't reach phones or computers yet.")}}",
+        "sign.request" => fail unavailable("one of your devices has to sign this, and One Core can't ask them yet"),
+        "code.fetch" => fail unavailable("One Core can't get code from git yet"),
+        _ => {
+            if op.starts_with("device.") || op.starts_with("browser.") || op == "helper.call" { fail unavailable(NEEDS_DEVICE) }
+            fail not_found("there is no '${op}'")
+        },
+    }
+}
+
+pub fn Core.shape_of(c: Core, type_id: str) -> TypeShape {
+    match c.memory.types.get_view(type_id) {
+        .Some(s) => s.to_owned(),
+        .None => TypeShape { is_workspace: type_id == PLAIN_WORKSPACE, leaf: false },
+    }
+}
+
+priv fn text_list(v: std.json.Value, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if v.get_first_view(key) is .Some(list) {
+        for i in 0..list.len() {
+            if list.at_view(i) is .Some(item) && item.as_str() is .Some(s) { out.push(s) }
+        }
+    }
+    out
+}
+
+/// From the root down to `id`, leaving out what the caller can't see.
+pub fn Core.path_to(mut c: Core, caller: one.core.world.Caller, id: str) -> Vec<Node> needs { std.sys.Fs } fails { Fault } {
+    let up: Vec<Node> = [c.need(caller, id, .Viewer)?]
+    while up[up.len() - 1].parent_id is .Some(p) {
+        let parent = p.clone()
+        if c.role(caller, parent)? == .None { break }
+        let .Some(n) = c.node(parent)? else { break }
+        up.push(n)
+    }
+    up.reverse()
+    up
+}
+
+/// The database file of the Thing in `args`, for a caller with `needed`, or for the call that is already about it.
+pub fn Core.thing_file(mut c: Core, scope: one.core.plugin_host.Scope, args: std.json.Value, needed: one.core.world.Role) -> str needs { std.sys.Fs } fails { Fault } {
+    let id = need_text(args, "thing_id")?
+    if id != scope.thing_id && c.role_for(scope, id)? < needed { fail not_found("there is no Thing '${id}'") }
+    c.db_file("things", id)?
+}
+
+/// Replaces the tools one Thing adds to the catalog.
+pub fn Core.sync_tools(mut c: Core, caller: one.core.world.Caller, args: std.json.Value) needs { Base } fails { Fault } {
+    let id = need_text(args, "thing_id")?
+    let _ = c.need(caller, id, .Editor)?
+    let method = need_text(args, "method")?
+    let _ = c.write("DELETE FROM thing_tools WHERE thing_id = ?", [text(id)])?
+    let .Some(tools) = args.get_first_view("tools") else { return }
+    for i in 0..tools.len() {
+        let .Some(t) = tools.at_view(i) else { break }
+        let _ = c.write("INSERT INTO thing_tools(thing_id, name, description, permission, input_schema_json, method) VALUES(?, ?, ?, ?, ?, ?)", [
+            text(id), text(need_text(t, "name")?), text(text_or(t, "description", "")), text(need_text(t, "permission")?),
+            text(raw_at(t, "input_schema", "{\"type\":\"object\"}")), text(method),
+        ])?
+    }
+}
+
+// --- Jobs ---
+
+/// One job per plugin, name and key. Scheduling it again replaces the waiting one.
+pub fn Core.schedule_job(mut c: Core, scope: one.core.plugin_host.Scope, args: std.json.Value) -> str needs { Base } fails { Fault } {
+    let cron = text_or(args, "cron", "")
+    let timezone = text_or(args, "timezone", "UTC")
+    let next_at = if cron.is_empty() {
+        int_at(args, "at") ?? fail bad_request("'at' must be a time in milliseconds")
+    } else {
+        next_cron(cron, timezone, now_ms())?
+    }
+    let _ = c.write("INSERT OR REPLACE INTO plugin_jobs(plugin_id, name, key, next_at, cron, timezone, payload_json, scope_json)
+        VALUES(?, ?, ?, ?, ?, ?, ?, ?)", [
+        text(scope.plugin_id), text(need_text(args, "name")?), text(need_text(args, "key")?), bsqlite.OwnedVal.Int(next_at),
+        text(cron), text(timezone), text(raw_at(args, "payload", "null")), text(scope_text(scope)),
+    ])?
+    "{\"next_at\":${next_at}}"
+}
+
+priv fn next_cron(cron: str, timezone: str, after_ms: i64) -> i64 fails { Fault } {
+    if timezone != "UTC" { fail bad_request("One Core only knows the UTC timezone for now, not '${timezone}'") }
+    let plan = try { schedule.CronSchedule.parse(cron)? } catch { _ => fail bad_request("'${cron}' is not a cron time") }
+    let next = plan.next_after_utc(after_ms * 1_000_000) ?? fail bad_request("'${cron}' never happens")
+    next / 1_000_000
+}
+
+priv struct DueJob { name: str, payload_json: str, scope: one.core.plugin_host.Scope }
+
+/// Takes the jobs whose time has come. A repeating one is planned again before it runs, so a crash
+/// can't make it run twice.
+pub fn Core.take_due_jobs(mut c: Core) -> Vec<DueJob> needs { Base } fails { Fault } {
+    let out: Vec<DueJob> = []
+    let now = now_ms()
+    for r in c.rows("SELECT plugin_id, name, key, cron, timezone, payload_json, scope_json FROM plugin_jobs
+        WHERE next_at <= ? ORDER BY next_at LIMIT 8", [bsqlite.OwnedVal.Int(now)])? {
+        let id = [text(cell(r, 0)), text(cell(r, 1)), text(cell(r, 2))]
+        let next: Option<i64> = if cell(r, 3).is_empty() { .None } else { (try next_cron(cell(r, 3), cell(r, 4), now)).ok() }
+        match next {
+            .Some(at) => {
+                let _ = c.write("UPDATE plugin_jobs SET next_at = ? WHERE plugin_id = ? AND name = ? AND key = ?", [
+                    bsqlite.OwnedVal.Int(at), text(cell(r, 0)), text(cell(r, 1)), text(cell(r, 2)),
+                ])?
+            },
+            .None => { let _ = c.write("DELETE FROM plugin_jobs WHERE plugin_id = ? AND name = ? AND key = ?", id)? },
+        }
+        out.push(DueJob { name: cell(r, 1), payload_json: cell(r, 5), scope: scope_in(cell(r, 6), cell(r, 0)) })
+    }
+    out
+}
+
+@derive(std.Json)
+priv struct SavedScope { thing_id: str, actor: str, is_agent: bool, session_id: str }
+
+priv fn scope_text(s: one.core.plugin_host.Scope) -> str {
+    std.json.encode<SavedScope>(SavedScope {
+        thing_id: s.thing_id.clone(), actor: s.actor.clone(), is_agent: s.caller.kind == .Agent, session_id: s.caller.session_id.clone(),
+    })
+}
+
+/// A saved scope. One that can't be read becomes an agent of nobody, which may do nothing.
+priv fn scope_in(json: str, plugin_id: str) -> one.core.plugin_host.Scope {
+    let s = std.json.decode<SavedScope>(json) ?? SavedScope { thing_id: "", actor: "nobody", is_agent: true, session_id: "" }
+    let caller: one.core.world.Caller = if s.actor == "" { .Server } else if s.is_agent {
+        .Agent { session_id: s.session_id.clone(), user_id: s.actor.clone() }
+    } else { .User { user_id: s.actor.clone() } }
+    scope_of(caller, plugin_id, s.thing_id)
+}
+
+// --- Transcripts ---
+
+/// Copies of the frames after `after`, oldest first.
+pub fn Core.read_transcript(mut c: Core, session_id: str, after: i64, limit: i64) -> str needs { std.sys.Fs } fails { Fault } {
+    let rows = c.rows("SELECT seq, role, content_json, device_id FROM transcript WHERE session_id = ? AND seq > ? ORDER BY seq LIMIT ?", [
+        text(session_id), bsqlite.OwnedVal.Int(after), bsqlite.OwnedVal.Int(std.num.clamp(limit, 1, 500)),
+    ])?
+    json_list(["{\"seq\":${int_cell(r, 0)},\"role\":${quoted(cell(r, 1))},\"content\":${cell(r, 2)},\"device\":${quoted(cell(r, 3))}}" for r in rows])
+}

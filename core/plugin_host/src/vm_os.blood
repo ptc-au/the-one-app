@@ -1,0 +1,36 @@
+namespace one.core.plugin_host
+
+/// The answer that parks a VM on a host call until `ps.rt_resume_call` settles it.
+priv const CB_SUSPEND: i64 = -100
+
+/// The operating system a plugin VM sees: nothing.
+///
+/// PsychoScript's own file, process, DNS and HTTP leaves all refuse, so even a program that reached
+/// the built-in `fetch` could not open a socket. Two things work. Random bytes come from Core. And
+/// `invoke` parks the VM on every host call, so `vm_drive` can answer it in Blood, where the caps, allow
+/// rules and secrets are.
+priv layer SealedOs: ps.OsAbi needs { PluginStore } {
+    fn invoke(_fp: u64, _ud: u64, _cid: u64, _p: [u8], _a: [u8], _l: [u8], _lk: u32, mut _out: [u8]) -> i64 { CB_SUSPEND }
+    fn ns_keys(_fp: u64, _ud: u64, _p: [u8], mut _out: [u8]) -> i64 { -3i64 }
+    fn label_decide(_fp: u64, _ud: u64, _j: [u8], mut _out: [u8]) -> i64 { 0i64 }
+    fn label_derive(_fp: u64, _ud: u64, _j: [u8], mut _out: [u8]) -> i64 { 0i64 }
+    fn fetch_hook(_fp: u64, _ud: u64, _r: [u8], mut _out: [u8]) -> i64 { -1i64 }
+    fn module_hook(_fp: u64, _ud: u64, _n: [u8], mut _out: [u8]) -> i64 { -3i64 }
+    fn reply_len() -> i64 { 0i64 }
+    fn take_reply(mut _out: [u8]) -> i64 { 0i64 }
+    fn sys_random(mut out: [u8]) -> i64 {
+        let .Some(bytes) = PluginStore.random(out.len()) else { return -1i64 }
+        if bytes.len() < out.len() { return -1i64 }
+        for i in 0..out.len() { out[i] = bytes[i] }
+        0i64
+    }
+    fn sys_env_get(_name: [u8], mut _out: [u8]) -> i64 { -1i64 }
+    fn sys_fs_read_bounded(_path: [u8], _max: u64, mut _out: [u8]) -> i64 { -1013i64 }
+    fn sys_fs_write_atomic(_path: [u8], _data: [u8], _mode: i32) -> i64 { 13i64 }
+    fn sys_fs_stat(_path: [u8], mut _out: [u8]) -> i64 { -1013i64 }
+    fn sys_fs_list(_path: [u8], mut _out: [u8]) -> i64 { -1013i64 }
+    fn sys_fs_remove(_path: [u8], _rec: i32) -> i64 { -1013i64 }
+    fn sys_proc_exec(_ab: [u8], _ac: u32, _eb: [u8], _ec: u32, _c: [u8], _sb: [u8], _hs: i32, _tm: u64, _cb: u64, _lb: u64, mut _out: [u8]) -> i64 { -1i64 }
+    fn sys_dns_resolve(_host: [u8], mut _out: [u8]) -> i64 { -1i64 }
+    fn sys_http_exchange(_ip: [u8], _port: u32, _v6: i32, _req: [u8], _tm: u32, _mr: u64, mut _out: [u8]) -> i64 { -1i64 }
+}

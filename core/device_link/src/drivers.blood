@@ -1,0 +1,588 @@
+/// Runs an AI agent's own CLI on this device and turns its output into one set of events.
+///
+/// `DriverParser` is the pure half: lines in, events and replies out. `DriverRun` adds the process.
+namespace one.core.device_link
+
+@derive(std.Eq, std.Show, std.Json)
+pub enum DriverKind {
+    /// `claude --print` with JSON lines both ways, so it can ask for approval.
+    Claude,
+    /// `codex exec --json`. It can't ask, so it turns down whatever would need approval.
+    Codex,
+    /// `opencode run --format json`. It can't ask either.
+    OpenCode,
+    /// Any agent that speaks the Agent Client Protocol over stdio. `program` is an allowlisted name.
+    Acp { program: str, args: Vec<str> },
+}
+
+@derive(std.Eq, std.Show, std.Json)
+pub struct DriverRequest {
+    pub kind: DriverKind,
+    pub prompt: str,
+    pub cwd: str,
+    pub model: Option<str> = .None,
+    /// The agent's own session ID, from an earlier `DriverEvent.Done`, to continue that session.
+    pub resume_id: Option<str> = .None,
+}
+
+@derive(std.Eq, std.Show, std.Json)
+pub enum DriverEvent {
+    Delta { text: str },
+    ToolStart { tool_id: str, name: str, input_json: str },
+    ToolEnd { tool_id: str, output: str, is_error: bool },
+    /// The agent waits until `DriverRun.answer_approval` is called with this `request_id`.
+    ApprovalRequest { request_id: str, tool: str, input_json: str },
+    /// The turn finished. Pass `resume_id` to a later request to go on.
+    Done { resume_id: str },
+    /// The turn ended without finishing.
+    Error { message: str },
+}
+
+/// The program and arguments that start a request.
+@derive(std.Eq, std.Show)
+pub struct DriverLaunch {
+    pub program: str,
+    pub args: Vec<str>,
+}
+
+/// What one line of output led to: events for the session, and lines to send back to the agent.
+@derive(std.Eq, std.Show)
+pub struct DriverStep {
+    pub events: Vec<DriverEvent>,
+    pub replies: Vec<str>,
+}
+
+priv fn DriverStep.empty() -> DriverStep { DriverStep { events: [], replies: [] } }
+
+@derive(Copy, std.Eq)
+priv enum AcpStage {
+    Starting,
+    OpeningSession,
+    Prompting,
+}
+
+/// Follows one turn of one agent.
+pub struct DriverParser {
+    priv request: DriverRequest,
+    priv resume_id: str,
+    /// What each unanswered approval needs for its answer, by request ID.
+    priv approvals: Map<str, str>,
+    priv started_tools: Set<str>,
+    priv acp_stage: AcpStage,
+    priv last_error: str,
+    priv settled: bool,
+    priv finished: bool,
+}
+
+const ACP_INITIALIZE_ID: i64 = 1
+const ACP_SESSION_ID: i64 = 2
+const ACP_PROMPT_ID: i64 = 3
+
+pub fn DriverParser.new(request: DriverRequest) -> DriverParser {
+    DriverParser {
+        request: request.clone(),
+        resume_id: request.resume_id.clone() ?? "",
+        approvals: Map.new(),
+        started_tools: Set.new(),
+        acp_stage: .Starting,
+        last_error: "",
+        settled: false,
+        finished: false,
+    }
+}
+
+/// Whether the turn has ended, so no more events will come.
+pub fn DriverParser.is_finished(d: DriverParser) -> bool { d.finished }
+
+/// How to start the agent. Prompts go in over stdin where the CLI allows it, which also keeps them
+/// out of the device's process list.
+pub fn DriverRequest.launch(r: DriverRequest) -> DriverLaunch fails { HostError } {
+    if r.model is .Some(model) { check_option_value(model)? }
+    if r.resume_id is .Some(id) { check_option_value(id)? }
+    match r.kind {
+        .Claude => {
+            let args: Vec<str> = [
+                "--print", "--output-format", "stream-json", "--input-format", "stream-json", "--verbose",
+                "--permission-prompt-tool", "stdio",
+            ]
+            if r.model is .Some(model) { args.push("--model=$model") }
+            if r.resume_id is .Some(id) { args.push("--resume=$id") }
+            DriverLaunch { program: "claude", args: move args }
+        },
+        .Codex => {
+            let args: Vec<str> = ["exec"]
+            if r.resume_id.is_some() { args.push("resume") }
+            args.push("--json")
+            if r.model is .Some(model) { args.push("--model=$model") }
+            if r.resume_id is .Some(id) { args.push(id.clone()) }
+            args.push("-")
+            DriverLaunch { program: "codex", args: move args }
+        },
+        .OpenCode => {
+            let args: Vec<str> = ["run", "--format", "json"]
+            if r.model is .Some(model) { args.push("--model=$model") }
+            if r.resume_id is .Some(id) { args.push("--session=$id") }
+            args.push("--")
+            args.push(r.prompt.clone())
+            DriverLaunch { program: "opencode", args: move args }
+        },
+        .Acp { program, args } => {
+            if r.model.is_some() { fail .InvalidArgument { reason: "ACP has no standard way to choose a model" } }
+            DriverLaunch { program: program.clone(), args: args.clone() }
+        },
+    }
+}
+
+/// Stops a value from being read as an option of its own.
+priv fn check_option_value(value: str) fails { HostError } {
+    if value.is_empty() || value.starts_with("-") {
+        fail .InvalidArgument { reason: "not a model or session ID" }
+    }
+}
+
+/// What to write to the agent's stdin first.
+pub fn DriverParser.opening(d: DriverParser) -> str {
+    match d.request.kind {
+        .Claude => "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":${json_text(d.request.prompt)}}}\n",
+        .Codex => d.request.prompt.clone(),
+        .OpenCode => "",
+        .Acp { .. } => "${acp_request(ACP_INITIALIZE_ID, "initialize", "{\"protocolVersion\":1,\"clientCapabilities\":{}}")}\n",
+    }
+}
+
+/// Whether stdin stays open after `opening`, for approvals and later requests.
+priv fn DriverParser.keeps_input_open(d: DriverParser) -> bool {
+    match d.request.kind {
+        .Claude | .Acp { .. } => true,
+        .Codex | .OpenCode => false,
+    }
+}
+
+/// Handles one line of the agent's output. Lines that aren't JSON are notices for people, so
+/// they're skipped.
+pub fn DriverParser.feed(mut d: DriverParser, line: str) -> DriverStep {
+    let step = DriverStep.empty()
+    if d.finished { return step }
+    let doc = std.json.Doc.parse(line) ?? return step
+    let root = doc.root()
+    match d.request.kind {
+        .Claude => d.feed_claude(root, mut step),
+        .Codex => d.feed_codex(root, mut step),
+        .OpenCode => d.feed_opencode(root, mut step),
+        .Acp { .. } => d.feed_acp(root, mut step),
+    }
+    step
+}
+
+/// Call this when the agent closes its output. It ends a turn that didn't end by itself; `stderr`
+/// explains why if the agent didn't say.
+pub fn DriverParser.end_of_output(mut d: DriverParser, stderr: str) -> Vec<DriverEvent> {
+    if d.finished { return [] }
+    let step = DriverStep.empty()
+    if d.settled && d.last_error.is_empty() {
+        d.finish(mut step)
+    } else {
+        let why = if !d.last_error.is_empty() {
+            d.last_error.clone()
+        } else if !stderr.is_empty() {
+            stderr.clone()
+        } else {
+            "The agent stopped before it finished."
+        }
+        d.finish_with_error(mut step, why)
+    }
+    let DriverStep { events, .. } = move step
+    events
+}
+
+/// The line that answers an approval, or `.None` if nothing is waiting under that ID. Approving
+/// covers this one use only, never later ones.
+pub fn DriverParser.answer(mut d: DriverParser, request_id: str, approved: bool) -> Option<str> {
+    let .Some(saved) = d.approvals.remove(request_id) else { return .None }
+    match d.request.kind {
+        .Claude => {
+            let decision = if approved {
+                "{\"behavior\":\"allow\",\"updatedInput\":$saved}"
+            } else {
+                "{\"behavior\":\"deny\",\"message\":\"The user said no.\"}"
+            }
+            .Some("{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":${json_text(request_id)},\"response\":$decision}}")
+        },
+        .Acp { .. } => {
+            let option = acp_option(saved, if approved { "allow_once" } else { "reject_once" })
+            let outcome = match option {
+                .Some(id) => "{\"outcome\":\"selected\",\"optionId\":${json_text(id)}}",
+                .None => "{\"outcome\":\"cancelled\"}",
+            }
+            // For ACP the request ID is the JSON-RPC ID, already as JSON.
+            .Some("{\"jsonrpc\":\"2.0\",\"id\":$request_id,\"result\":{\"outcome\":$outcome}}")
+        },
+        .Codex | .OpenCode => .None,
+    }
+}
+
+priv fn DriverParser.finish(mut d: DriverParser, mut step: DriverStep) {
+    d.finished = true
+    step.events.push(.Done { resume_id: d.resume_id.clone() })
+}
+
+priv fn DriverParser.finish_with_error(mut d: DriverParser, mut step: DriverStep, message: str) {
+    d.finished = true
+    step.events.push(.Error { message: message.clone() })
+}
+
+priv fn DriverParser.feed_claude(mut d: DriverParser, line: std.json.DocNode, mut step: DriverStep) {
+    let session = text_at(line, "session_id")
+    if !session.is_empty() { d.resume_id = move session }
+    match text_at(line, "type") {
+        "assistant" | "user" => {
+            // A parent tool means this came from a sub-agent, whose tool already shows as running.
+            if !text_at(line, "parent_tool_use_id").is_empty() { return }
+            let .Some(message) = line.get("message") else { return }
+            let .Some(content) = message.get("content") else { return }
+            for i in 0..content.len() {
+                let .Some(block) = content.at(i) else { continue }
+                match text_at(block, "type") {
+                    "text" => if text_at(line, "type") == "assistant" {
+                        step.events.push(.Delta { text: text_at(block, "text") })
+                    },
+                    "tool_use" => step.events.push(.ToolStart {
+                        tool_id: text_at(block, "id"),
+                        name: text_at(block, "name"),
+                        input_json: raw_at(block, "input"),
+                    }),
+                    "tool_result" => step.events.push(.ToolEnd {
+                        tool_id: text_at(block, "tool_use_id"),
+                        output: content_text(block.get("content")),
+                        is_error: bool_at(block, "is_error"),
+                    }),
+                    _ => {},
+                }
+            }
+        },
+        "control_request" => {
+            let id = text_at(line, "request_id")
+            let .Some(request) = line.get("request") else { return }
+            if text_at(request, "subtype") == "can_use_tool" {
+                let input = raw_at(request, "input")
+                d.approvals.insert(id.clone(), input.clone())
+                step.events.push(.ApprovalRequest { request_id: move id, tool: text_at(request, "tool_name"), input_json: move input })
+            } else {
+                step.replies.push("{\"type\":\"control_response\",\"response\":{\"subtype\":\"error\",\"request_id\":${json_text(id)},\"error\":\"Not supported\"}}")
+            }
+        },
+        "result" => if bool_at(line, "is_error") {
+            let why = text_at(line, "result")
+            d.finish_with_error(mut step, if why.is_empty() { text_at(line, "subtype") } else { why })
+        } else {
+            d.finish(mut step)
+        },
+        _ => {},
+    }
+}
+
+priv fn DriverParser.feed_codex(mut d: DriverParser, line: std.json.DocNode, mut step: DriverStep) {
+    match text_at(line, "type") {
+        "thread.started" => d.resume_id = text_at(line, "thread_id"),
+        "item.started" => if line.get("item") is .Some(item) { d.codex_tool_start(item, mut step) },
+        "item.completed" => if line.get("item") is .Some(item) {
+            if text_at(item, "type") == "agent_message" {
+                step.events.push(.Delta { text: text_at(item, "text") })
+            } else if is_codex_tool(item) {
+                // Some tools only report once they're done.
+                d.codex_tool_start(item, mut step)
+                let status = text_at(item, "status")
+                let output = text_at(item, "aggregated_output")
+                step.events.push(.ToolEnd {
+                    tool_id: text_at(item, "id"),
+                    output: if output.is_empty() { raw_text(item) } else { output },
+                    is_error: status == "failed" || status == "declined",
+                })
+            }
+        },
+        "turn.completed" => d.finish(mut step),
+        "turn.failed" => {
+            let why = match line.get("error") {
+                .Some(e) => text_at(e, "message"),
+                .None => "",
+            }
+            d.finish_with_error(mut step, if why.is_empty() { "The turn failed." } else { why })
+        },
+        // Codex also reports errors it recovers from, so this doesn't end the turn.
+        "error" => d.last_error = text_at(line, "message"),
+        _ => {},
+    }
+}
+
+priv fn DriverParser.codex_tool_start(mut d: DriverParser, item: std.json.DocNode, mut step: DriverStep) {
+    let id = text_at(item, "id")
+    if !is_codex_tool(item) || !d.started_tools.insert(id.clone()) { return }
+    step.events.push(.ToolStart { tool_id: move id, name: text_at(item, "type"), input_json: raw_text(item) })
+}
+
+/// `tool_call` only wraps the item that does the work, which gets its own events.
+priv fn is_codex_tool(item: std.json.DocNode) -> bool {
+    match text_at(item, "type") {
+        "agent_message" | "reasoning" | "todo_list" | "error" | "tool_call" => false,
+        _ => true,
+    }
+}
+
+priv fn DriverParser.feed_opencode(mut d: DriverParser, line: std.json.DocNode, mut step: DriverStep) {
+    let session = text_at(line, "sessionID")
+    if !session.is_empty() { d.resume_id = move session }
+    let kind = text_at(line, "type")
+    if kind == "error" {
+        d.last_error = "OpenCode failed."
+        if line.get("error") is .Some(e) { d.last_error = error_text(e) }
+        return
+    }
+    let .Some(part) = line.get("part") else { return }
+    match kind {
+        "text" => step.events.push(.Delta { text: text_at(part, "text") }),
+        "tool_use" => {
+            let .Some(state) = part.get("state") else { return }
+            let id = text_at(part, "id")
+            let failed = text_at(state, "status") == "error"
+            step.events.push(.ToolStart { tool_id: id.clone(), name: text_at(part, "tool"), input_json: raw_at(state, "input") })
+            step.events.push(.ToolEnd {
+                tool_id: move id,
+                output: if failed && state.get("error") is .Some(e) { error_text(e) } else { text_at(state, "output") },
+                is_error: failed,
+            })
+        },
+        // A turn has many steps, and only the end of output says there are no more.
+        "step_finish" => d.settled = text_at(part, "reason") != "tool-calls",
+        _ => {},
+    }
+}
+
+priv fn DriverParser.feed_acp(mut d: DriverParser, message: std.json.DocNode, mut step: DriverStep) {
+    let method = text_at(message, "method")
+    if method.is_empty() {
+        d.acp_response(message, mut step)
+        return
+    }
+    let .Some(params) = message.get("params") else { return }
+    if message.get("id") is .Some(id) {
+        if method != "session/request_permission" {
+            step.replies.push("{\"jsonrpc\":\"2.0\",\"id\":${raw_text(id)},\"error\":{\"code\":-32601,\"message\":\"Method not found\"}}")
+            return
+        }
+        let request_id = raw_text(id)
+        d.approvals.insert(request_id.clone(), raw_at(params, "options"))
+        let tool = match params.get("toolCall") {
+            .Some(call) => text_at(call, "title"),
+            .None => "",
+        }
+        step.events.push(.ApprovalRequest { request_id: move request_id, tool: move tool, input_json: raw_at(params, "toolCall") })
+        return
+    }
+    // While it opens an old session, the agent repeats that session's history.
+    if method != "session/update" || d.acp_stage != .Prompting { return }
+    let .Some(update) = params.get("update") else { return }
+    match text_at(update, "sessionUpdate") {
+        "agent_message_chunk" => step.events.push(.Delta { text: content_text(update.get("content")) }),
+        "tool_call" => {
+            step.events.push(.ToolStart {
+                tool_id: text_at(update, "toolCallId"),
+                name: text_at(update, "title"),
+                input_json: raw_at(update, "rawInput"),
+            })
+            acp_tool_end(update, mut step)
+        },
+        "tool_call_update" => acp_tool_end(update, mut step),
+        _ => {},
+    }
+}
+
+priv fn acp_tool_end(update: std.json.DocNode, mut step: DriverStep) {
+    let status = text_at(update, "status")
+    if status != "completed" && status != "failed" { return }
+    step.events.push(.ToolEnd {
+        tool_id: text_at(update, "toolCallId"),
+        output: content_text(update.get("content")),
+        is_error: status == "failed",
+    })
+}
+
+/// Moves on once the agent answers one of our three requests.
+priv fn DriverParser.acp_response(mut d: DriverParser, message: std.json.DocNode, mut step: DriverStep) {
+    let id = match message.get("id") {
+        .Some(n) => n.as_i64() ?? 0,
+        .None => 0,
+    }
+    let expected = match d.acp_stage {
+        .Starting => ACP_INITIALIZE_ID,
+        .OpeningSession => ACP_SESSION_ID,
+        .Prompting => ACP_PROMPT_ID,
+    }
+    if id != expected { return }
+    if message.get("error") is .Some(e) {
+        d.finish_with_error(mut step, error_text(e))
+        return
+    }
+    let .Some(result) = message.get("result") else { return }
+    match d.acp_stage {
+        .Starting => {
+            let cwd = json_text(d.request.cwd)
+            if d.request.resume_id is .Some(old) {
+                let can_load = match result.get("agentCapabilities") {
+                    .Some(c) => bool_at(c, "loadSession"),
+                    .None => false,
+                }
+                if !can_load {
+                    d.finish_with_error(mut step, "This agent can't continue an old session.")
+                    return
+                }
+                step.replies.push(acp_request(ACP_SESSION_ID, "session/load", "{\"sessionId\":${json_text(old)},\"cwd\":$cwd,\"mcpServers\":[]}"))
+            } else {
+                step.replies.push(acp_request(ACP_SESSION_ID, "session/new", "{\"cwd\":$cwd,\"mcpServers\":[]}"))
+            }
+            d.acp_stage = .OpeningSession
+        },
+        .OpeningSession => {
+            let session = text_at(result, "sessionId")
+            if !session.is_empty() { d.resume_id = move session }
+            step.replies.push(acp_request(
+                ACP_PROMPT_ID,
+                "session/prompt",
+                "{\"sessionId\":${json_text(d.resume_id)},\"prompt\":[{\"type\":\"text\",\"text\":${json_text(d.request.prompt)}}]}",
+            ))
+            d.acp_stage = .Prompting
+        },
+        .Prompting => {
+            let reason = text_at(result, "stopReason")
+            if reason == "end_turn" {
+                d.finish(mut step)
+            } else {
+                d.finish_with_error(mut step, "The agent stopped early: $reason")
+            }
+        },
+    }
+}
+
+priv fn acp_request(id: i64, method: str, params_json: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":${json_text(method)},\"params\":$params_json}"
+}
+
+/// The ID of the option of this kind among those the agent offered.
+priv fn acp_option(options_json: str, kind: str) -> Option<str> {
+    let doc = std.json.Doc.parse(options_json) ?? return .None
+    let options = doc.root()
+    for i in 0..options.len() {
+        let .Some(option) = options.at(i) else { continue }
+        if text_at(option, "kind") == kind { return .Some(text_at(option, "optionId")) }
+    }
+    .None
+}
+
+priv fn json_text(s: str) -> str { std.json.encode(s) }
+
+/// The string at `key`, or `""` when it's missing or something else.
+priv fn text_at(n: std.json.DocNode, key: str) -> str {
+    match n.get(key) {
+        .Some(v) => v.as_str() ?? "",
+        .None => "",
+    }
+}
+
+priv fn bool_at(n: std.json.DocNode, key: str) -> bool {
+    match n.get(key) {
+        .Some(v) => v.as_bool() ?? false,
+        .None => false,
+    }
+}
+
+/// The value at `key` as JSON, or `{}` when it's missing.
+priv fn raw_at(n: std.json.DocNode, key: str) -> str {
+    match n.get(key) {
+        .Some(v) => raw_text(v),
+        .None => "{}",
+    }
+}
+
+priv fn raw_text(n: std.json.DocNode) -> str { std.text.from_utf8_lossy(n.raw_bytes()) }
+
+priv fn error_text(n: std.json.DocNode) -> str {
+    if n.as_str() is .Some(s) { return s }
+    let message = text_at(n, "message")
+    if message.is_empty() { raw_text(n) } else { message }
+}
+
+/// The text in a message's content, which is a string, one block, or a list of blocks. ACP wraps
+/// blocks once more, in `content`.
+priv fn content_text(content: Option<std.json.DocNode>) -> str {
+    let .Some(n) = content else { return "" }
+    if n.as_str() is .Some(s) { return s }
+    if !n.is_array() { return block_text(n) }
+    let out = ""
+    for i in 0..n.len() {
+        if n.at(i) is .Some(block) { out.push(block_text(block)) }
+    }
+    out
+}
+
+priv fn block_text(block: std.json.DocNode) -> str {
+    match block.get("content") {
+        .Some(inner) => text_at(inner, "text"),
+        .None => text_at(block, "text"),
+    }
+}
+
+/// An agent at work on one turn. End it with `stop`.
+pub struct DriverRun {
+    priv process: LineProcess,
+    priv parser: DriverParser,
+}
+
+/// Starts the agent's CLI, which must be allowlisted, and sends it the prompt.
+pub fn DriverRun.start(
+    policy: HostPolicy,
+    request: DriverRequest,
+) -> DriverRun needs { std.sys.Fs, std.sys.Process } fails { HostError, std.sys.IoError } {
+    let launch = request.launch()?
+    let parser = DriverParser.new(request)
+    let process = LineProcess.start(policy, launch.program, launch.args, request.cwd)?
+    errdefer LineProcess.stop(move process)
+    process.child.write_all(parser.opening())?
+    if !parser.keeps_input_open() { process.finish_input() }
+    DriverRun { process: move process, parser: move parser }
+}
+
+/// Waits up to `timeout_ms` for the agent's next line and returns what it meant. An empty list
+/// means nothing to show yet; check `is_finished` to know when to stop asking.
+pub fn DriverRun.next_events(
+    mut r: DriverRun,
+    timeout_ms: u64,
+) -> Vec<DriverEvent> needs { std.sys.Process } fails { HostError, std.sys.IoError } {
+    if r.parser.finished { return [] }
+    let line = r.process.next_line(timeout_ms) catch {
+        std.sys.IoError { kind, path } => if kind == .TimedOut { return [] } else { fail std.sys.io(kind, path) },
+        _ => ?,
+    }
+    let .Some(text) = line else { return r.parser.end_of_output(r.process.last_errors()) }
+    let DriverStep { events, replies } = r.parser.feed(text)
+    for reply in replies { r.process.send_line(reply)? }
+    if r.parser.finished { r.process.finish_input() }
+    events
+}
+
+pub fn DriverRun.is_finished(r: DriverRun) -> bool { r.parser.finished }
+
+/// Answers an `ApprovalRequest`. Only pass on an answer that came in a verified `SessionApproval`.
+pub fn DriverRun.answer_approval(
+    mut r: DriverRun,
+    request_id: str,
+    approved: bool,
+) fails { HostError, std.sys.IoError } {
+    let .Some(reply) = r.parser.answer(request_id, approved) else {
+        fail HostError.InvalidArgument { reason: "no approval is waiting under that ID" }
+    }
+    r.process.send_line(reply)?
+}
+
+pub fn DriverRun.stop(move r: DriverRun) needs { std.sys.Process } {
+    let DriverRun { process, .. } = move r
+    LineProcess.stop(move process)
+}

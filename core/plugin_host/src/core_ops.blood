@@ -1,0 +1,323 @@
+namespace one.core.plugin_host
+
+// The `ctx` calls that reach other plugins, Things, devices and the rest of Core. The caps are checked
+// here. What the caller may do is checked by `PluginStore.core_call`, or here through `role_on`.
+
+priv const SIGN_KINDS: [str; 5] = ["SessionTurn", "SessionApproval", "ScheduledPrompt", "InstallDeviceService", "SyncAgentContext"]
+
+/// Calls that go straight to Core once the cap is there. `""` needs no cap.
+priv fn passed_on(op: str) -> Option<str> {
+    match op {
+        "thing.list" | "thing.path" | "thing.connections" | "thing.update" | "thing.delete" | "thing.connect" => .Some(""),
+        "code.fetch" => .Some("code.run"),
+        "device.process.read" | "device.process.write" | "device.process.kill" => .Some("device.process"),
+        "device.pty.spawn" | "device.pty.write" | "device.pty.resize" | "device.pty.read" | "device.pty.close" => .Some("device.pty"),
+        "browser.tabs" | "browser.open" | "browser.navigate" | "browser.close" | "browser.snapshot" | "browser.click" |
+        "browser.fill" | "browser.screenshot" | "browser.console" | "browser.network" | "browser.configure" |
+        "browser.sync_cookies" => .Some("browser"),
+        _ => .None,
+    }
+}
+
+/// One text field of a call's arguments.
+priv fn text_arg(call: PendingCall, name: str) -> str fails { HostError } {
+    try { std.json.Cursor.new(call.args_json).field(name)?.as_str()? } catch {
+        std.json.Bad { .. } => fail HostError.invalid("${call.op} needs ${name} as text"),
+    }
+}
+
+/// One field of a call's arguments as JSON, or `null` when it isn't there.
+priv fn json_arg(call: PendingCall, name: str) -> str fails { HostError } {
+    try {
+        match std.json.Cursor.new(call.args_json).get_field(name)? {
+            .Some(c) => std.text.from_utf8_lossy(c.raw()?),
+            .None => "null",
+        }
+    } catch { std.json.Bad { .. } => fail HostError.invalid("${call.op} got the wrong arguments") }
+}
+
+priv fn answer_core(call: PendingCall, grant: Grant, scope: Scope, mut fx: Effects, mut host: PsHost) -> str needs { SecretLookup, PluginStore, http.Client, std.sys.Clock } fails { HostError } {
+    if !grant.is_plugin { return answer_thing(call, grant, scope, mut host)? }
+    if passed_on(call.op) is .Some(cap) {
+        if cap != "" { need_cap(grant, cap)? }
+        return to_core(call, scope)?
+    }
+    match call.op {
+        "thing.get" => PluginStore.thing(scope, text_arg(call, "id")?)? ?? "null",
+        "thing.create" => {
+            let type_id = text_arg(call, "type_id")?
+            if host.registry.thing(type_id) is .None { fail HostError.not_found("there is no Thing type '${type_id}'") }
+            to_core(call, scope)?
+        },
+        "thing.call" => call_thing_as(mut host, scope, text_arg(call, "id")?, text_arg(call, "method")?, json_arg(call, "input")?)?.value_json,
+        "tool.sync" => sync_tools(call, grant, scope, host)?,
+        "hook.run" => {
+            let name = text_arg(call, "name")?
+            need_own_name(grant.owner, name, "hook")?
+            let outcome = host.run_hooks(HookAction {
+                name, subject: scope.thing_id.clone(), input_json: json_arg(call, "input")?, permissions: [], scope: scope.clone(),
+            })
+            match outcome {
+                .Veto { reason, .. } => "{\"veto\":${std.json.encode<str>(reason)}}",
+                .Allow { .. } => "{\"veto\":null}",
+            }
+        },
+        "hook.apply" => {
+            let name = text_arg(call, "name")?
+            need_own_name(grant.owner, name, "transform")?
+            host.run_transforms(name, json_arg(call, "input")?, scope)?
+        },
+        "contract.list" => {
+            let contract = text_arg(call, "contract")?
+            std.json.encode<Vec<str>>([p.provider_id.clone() for p in host.registry.providers if p.contract == contract])
+        },
+        "contract.call" => {
+            let contract = text_arg(call, "contract")?
+            let .Some(spec) = host.registry.contract(contract) else { fail HostError.not_found("there is no contract '${contract}'") }
+            // A provider acts with its own caps, so a plugin has to say it builds on this.
+            need_owner(manifest_of(host, grant.owner)?, spec.plugin_id, "contract '${contract}'")?
+            host.call_contract(ContractCall {
+                contract,
+                provider_id: text_arg(call, "id")?,
+                method: text_arg(call, "method")?,
+                input_json: json_arg(call, "input")?,
+                thing_id: scope.thing_id.clone(),
+                actor: scope.actor.clone(),
+                caller: scope.caller.clone(),
+            })?.value_json
+        },
+        "jobs.schedule" => {
+            need_cap(grant, "jobs")?
+            need_own_name(grant.owner, text_arg(call, "name")?, "job")?
+            let _ = text_arg(call, "key")?
+            if (json_arg(call, "at")? == "null") == (json_arg(call, "cron")? == "null") { fail HostError.invalid("a job needs either at or cron") }
+            to_core(call, scope)?
+        },
+        "jobs.cancel" => {
+            need_cap(grant, "jobs")?
+            need_own_name(grant.owner, text_arg(call, "name")?, "job")?
+            to_core(call, scope)?
+        },
+        "db.open.query" => {
+            need_cap(grant, "db")?
+            need_own_thing(host, grant, scope, text_arg(call, "thing_id")?)?
+            need_read_only(text_arg(call, "sql")?)?
+            to_core(call, scope)?
+        },
+        "db.open.exec" | "db.open.snapshot" => {
+            need_cap(grant, "db")?
+            need_own_thing(host, grant, scope, text_arg(call, "thing_id")?)?
+            to_core(call, scope)?
+        },
+        "sign.request" => {
+            let kind = text_arg(call, "kind")?
+            if !one_of(SIGN_KINDS, kind) { fail HostError.invalid("nobody can sign a '${kind}'") }
+            to_core(call, scope)?
+        },
+        "notify.send" => {
+            need_cap(grant, "notify")?
+            let outcome = host.run_hooks(HookAction {
+                name: "notify.before", subject: text_arg(call, "user_id")?, input_json: call.args_json.clone(), permissions: [], scope: scope.clone(),
+            })
+            match outcome {
+                .Veto { reason, .. } => "{\"delivered\":false,\"reason\":${std.json.encode<str>(reason)}}",
+                .Allow { .. } => to_core(call, scope)?,
+            }
+        },
+        "code.run" => {
+            need_cap(grant, "code.run")?
+            let thing_id = text_arg(call, "thing_id")?
+            need_own_thing(host, grant, scope, thing_id)?
+            run_thing_code(call, thing_id, scope, mut fx, mut host)?
+        },
+        "device.process.run" | "device.process.spawn" => {
+            let cap = need_cap(grant, "device.process")?
+            let command = text_arg(call, "command")?
+            if !cap.targets_match(command) { fail HostError.denied("'${grant.owner}' may not run '${command}'") }
+            to_core(call, scope)?
+        },
+        "device.files.list" | "device.files.read" => {
+            let cap = need_cap(grant, "device.files")?
+            read_files(call, cap, text_arg(call, "path")?, scope)?
+        },
+        "device.native.install" | "device.native.remove" | "device.native.call" => {
+            let cap = need_cap(grant, "device.native")?
+            // An install signs code and helper together, and Core and the device check that signature.
+            let thing_id = if call.op == "device.native.install" { signed_thing(call)? } else { text_arg(call, "thing_id")? }
+            need_own_thing(host, grant, scope, thing_id)?
+            if !cap.targets.contains("*") {
+                let helper = if call.op == "device.native.install" { signed_helper(call)? } else { helper_of(scope, thing_id)? }
+                if !cap.targets.contains(helper) { fail HostError.denied("'${grant.owner}' may not use the helper '${helper}'") }
+            }
+            to_core(call, scope)?
+        },
+        "device.transcript.append" => {
+            need_permission(host, scope, text_arg(call, "session_id")?, "send")?
+            to_core(call, scope)?
+        },
+        "device.transcript.read" => {
+            need_permission(host, scope, text_arg(call, "session_id")?, "read")?
+            to_core(call, scope)?
+        },
+        _ => fail HostError.not_found("there is no host call '${call.op}'"),
+    }
+}
+
+/// The calls a Thing's own code has, beyond storage, HTTP and secrets.
+priv fn answer_thing(call: PendingCall, grant: Grant, scope: Scope, mut host: PsHost) -> str needs { SecretLookup, PluginStore, http.Client, std.sys.Clock } fails { HostError } {
+    match call.op {
+        "connection.call" => {
+            let name = text_arg(call, "connection")?
+            let .Some(to) = PluginStore.connected(scope, name)? else { fail HostError.not_found("nothing is connected as '${name}'") }
+            call_thing_as(mut host, scope, to, text_arg(call, "tool")?, json_arg(call, "input")?)?.value_json
+        },
+        "helper.call" => {
+            need_cap(grant, "device.native")?
+            to_core(call, scope)?
+        },
+        _ => fail HostError.denied("a Thing's code can't use '${call.op}'"),
+    }
+}
+
+priv fn to_core(call: PendingCall, scope: Scope) -> str needs { PluginStore } fails { HostError } {
+    let json = PluginStore.core_call(scope, call.op, call.args_json)?
+    if json == "" { return "null" }
+    if !is_one_json(json) { fail HostError.failed("Core gave a malformed answer to ${call.op}") }
+    json
+}
+
+/// A plugin handles its own types' Things: their databases, code and helpers. Not another plugin's.
+priv fn need_own_thing(host: PsHost, grant: Grant, scope: Scope, thing_id: str) needs { PluginStore } fails { HostError } {
+    let type_id = thing_type_of(scope, thing_id)?
+    if host.registry.thing(type_id) is .Some(t) && t.plugin_id == grant.owner { return }
+    fail HostError.denied("'${thing_id}' is a '${type_id}', which isn't '${grant.owner}''s")
+}
+
+priv fn need_permission(host: PsHost, scope: Scope, thing_id: str, permission: str) needs { PluginStore } fails { HostError } {
+    let role = PluginStore.role_on(scope, thing_id)?
+    if !host.registry.permissions_for(thing_type_of(scope, thing_id)?, role).contains(permission) {
+        fail HostError.denied("this needs '${permission}' on '${thing_id}'")
+    }
+}
+
+@derive(std.Json)
+priv struct SyncTool { name: str, permission: str }
+
+/// Checks a Thing's tool list, then has Core save it.
+priv fn sync_tools(call: PendingCall, grant: Grant, scope: Scope, host: PsHost) -> str needs { PluginStore } fails { HostError } {
+    let thing_id = text_arg(call, "thing_id")?
+    need_own_thing(host, grant, scope, thing_id)?
+    let .Some(kind) = host.registry.thing(thing_type_of(scope, thing_id)?) else { fail HostError.not_found("there is no Thing '${thing_id}'") }
+    let method = text_arg(call, "method")?
+    if ![m.name.clone() for m in kind.methods].contains(method) { fail HostError.not_found("${kind.title} has no method '${method}'") }
+    let tools = try { std.json.decode<Vec<SyncTool>>(json_arg(call, "tools")?)? } catch {
+        std.json.Bad { .. } => fail HostError.invalid("each tool needs a name and a permission"),
+        HostError { kind: k, message } => fail HostError { kind: k, message },
+    }
+    let allowed = [p.permission.clone() for p in kind.permissions]
+    for r in ROLES { allowed.push(r.clone()) }
+    let seen: Vec<str> = []
+    for t in tools {
+        if t.name.trim() == "" { fail HostError.invalid("a tool needs a name") }
+        if seen.contains(t.name) { fail HostError.invalid("tool '${t.name}' is listed twice") }
+        if !allowed.contains(t.permission) { fail HostError.invalid("tool '${t.name}' needs a role or one of its Thing's permissions, not '${t.permission}'") }
+        seen.push(t.name.clone())
+    }
+    to_core(call, scope)?
+}
+
+/// Runs one function of a Thing's code, in a VM of its own with that Thing's caps and connections. The
+/// caller is always the real one, whatever `actor` the plugin passed.
+priv fn run_thing_code(call: PendingCall, thing_id: str, scope: Scope, mut fx: Effects, mut host: PsHost) -> str needs { SecretLookup, PluginStore, http.Client, std.sys.Clock } fails { HostError } {
+    if host.depth >= MAX_DEPTH { fail HostError.failed("code called itself over ${MAX_DEPTH} times deep") }
+    let inner = Scope { plugin_id: thing_id.clone(), thing_id: thing_id.clone(), actor: scope.actor.clone(), caller: scope.caller.clone() }
+    inner.caller.role = PluginStore.role_on(scope, thing_id)?
+    let caps: Vec<PluginCap> = if PluginStore.thing_grant(inner)? is .Some(g) { g.caps.clone() } else { [] }
+    let grant = Grant { owner: thing_id.clone(), caps }
+    let logs: Vec<str> = []
+    host.depth += 1
+    let ran = try thing_step(call, grant, inner, mut fx, mut logs, mut host)
+    host.depth -= 1
+    let printed = std.json.encode<Vec<str>>(logs)
+    match ran {
+        .Err(e) => "{\"status\":\"failed\",\"error\":${std.json.encode<str>(e.message)},\"logs\":${printed}}",
+        .Ok(step) => match step {
+            .Done { value_json } => "{\"status\":\"done\",\"value\":${value_json},\"logs\":${printed}}",
+            .Failed { error } => "{\"status\":\"failed\",\"error\":${std.json.encode<str>(error.message)},\"logs\":${printed}}",
+            .Suspended { payload_json, snapshot, .. } => {
+                let wake = std.json.Cursor.new(payload_json).opt_u64("at") ?? Option<u64>.None
+                "{\"status\":\"suspended\",\"snapshot\":\"${std.enc.base64_str(snapshot, .Standard)}\",\"wake_at\":${std.json.encode<Option<u64>>(wake)},\"logs\":${printed}}"
+            },
+        },
+    }
+}
+
+priv fn thing_step(call: PendingCall, grant: Grant, scope: Scope, mut fx: Effects, mut logs: Vec<str>, mut host: PsHost) -> JobStep needs { SecretLookup, PluginStore, http.Client, std.sys.Clock } fails { HostError } {
+    if json_arg(call, "snapshot")? != "null" {
+        let bytes = try { std.enc.base64_decode_vec(std.bytes.of_str(text_arg(call, "snapshot")?), .Standard)? } catch {
+            std.Malformed { .. } => fail HostError.invalid("the snapshot is damaged"),
+            HostError { kind, message } => fail HostError { kind, message },
+        }
+        return resume_vm(bytes, .Ok("null"), grant, scope, mut fx, mut logs, mut host)?
+    }
+    let vm = vm_boot(bundle_script("code.ts", text_arg(call, "source")?)?, CALL_TIMEOUT_MS)?
+    let args = "[${std.json.encode<str>(text_arg(call, "method")?)},${json_arg(call, "input")?},${call_info(scope)?},${std.json.encode<str>(grant.owner)}]"
+    let ended = vm_call(mut vm, "thing", args, grant, scope, true, mut fx, mut logs, mut host)?
+    job_step(vm, move ended)?
+}
+
+/// Lists or reads files on a device, inside the folders the cap names.
+///
+/// A target such as `.agents/skills` is a folder with that path anywhere on the device. On the way to
+/// one, a list shows only the next folder toward it.
+priv fn read_files(call: PendingCall, cap: PluginCap, path: str, scope: Scope) -> str needs { PluginStore } fails { HostError } {
+    let parts: Vec<str> = []
+    for p in path.replace("\\", "/").split("/") {
+        if p == "" || p == "." { continue }
+        if p == ".." { fail HostError.denied("a path can't have '..' in it") }
+        parts.push(p.clone())
+    }
+    let toward: Vec<str> = []
+    for t in cap.targets {
+        if t == "*" { return to_core(call, scope)? }
+        let target = [p.clone() for p in t.split("/") if p != "" && p != "."]
+        if target.len() == 0 { continue }
+        for at in 0..parts.len() {
+            if at + target.len() <= parts.len() && parts.slice(at, at + target.len()) == target { return to_core(call, scope)? }
+        }
+        for k in 0..target.len() {
+            if k <= parts.len() && parts.slice(parts.len() - k, parts.len()) == target.slice(0, k) && !toward.contains(target[k]) {
+                toward.push(target[k].clone())
+            }
+        }
+    }
+    if call.op != "device.files.list" || toward.len() == 0 { fail HostError.denied("'${scope.plugin_id}' may not read ${path}") }
+    let all = try { std.json.decode<Vec<FileEntry>>(to_core(call, scope)?)? } catch {
+        std.json.Bad { .. } => fail HostError.failed("Core gave a malformed file list"),
+        HostError { kind, message } => fail HostError { kind, message },
+    }
+    std.json.encode<Vec<FileEntry>>([FileEntry { name: e.name.clone(), kind: e.kind.clone(), size: e.size } for e in all if toward.contains(e.name)])
+}
+
+@derive(std.Json)
+priv struct FileEntry { name: str, kind: str, size: u64 }
+
+@derive(std.Json) priv struct HelperRef { name: str }
+@derive(std.Json) priv struct HelperConfig { helper: Option<HelperRef> }
+@derive(std.Json) priv struct HelperThing { config: HelperConfig }
+@derive(std.Json) priv struct InstallPayload { thing_id: str, helper: Option<HelperRef> }
+@derive(std.Json) priv struct SignedInstall { payload: InstallPayload }
+@derive(std.Json) priv struct InstallArgs { signed: SignedInstall }
+
+priv fn signed_thing(call: PendingCall) -> str fails { HostError } { decode_args<InstallArgs>(call)?.signed.payload.thing_id.clone() }
+
+/// The helper a signed install puts on the device, or `""`.
+priv fn signed_helper(call: PendingCall) -> str fails { HostError } {
+    if decode_args<InstallArgs>(call)?.signed.payload.helper is .Some(h) { h.name.clone() } else { "" }
+}
+
+priv fn helper_of(scope: Scope, thing_id: str) -> str needs { PluginStore } fails { HostError } {
+    let json = PluginStore.thing(scope, thing_id)? ?? "{}"
+    let t = try { std.json.decode<HelperThing>(json)? } catch { std.json.Bad { .. } => return "" }
+    if t.config.helper is .Some(h) { h.name.clone() } else { "" }
+}

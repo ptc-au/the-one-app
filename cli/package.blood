@@ -4,10 +4,10 @@ Package {
     src: "src"
     caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Env]
     deps: [
-        Dep { name: "one.core.server", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Env] }
-        Dep { name: "one.core.device_link", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Env] }
-        Dep { name: "one.core.store", caps: [.Clock, .Fs, .Stdio, .Random] }
-        Dep { name: "one.core.world", caps: [.Clock, .Fs, .Stdio, .Random] }
-        Dep { name: "one.core.plugin_host", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "one.core.server", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Env], allow_ffi: true }
+        Dep { name: "one.core.device_link", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Env], allow_ffi: true }
+        Dep { name: "one.core.store", caps: [.Clock, .Fs, .Stdio, .Random], allow_ffi: true }
+        Dep { name: "one.core.world", caps: [.Clock, .Fs, .Stdio, .Random], allow_ffi: true }
+        Dep { name: "one.core.plugin_host", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio], allow_ffi: true }
     ]
 }

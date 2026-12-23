@@ -1,0 +1,237 @@
+namespace one.core.device_link
+
+// Stand-in keys: a signature names its key and holds a hash of the message. That's enough to show
+// which key signed what, and the real algorithm is `one.core.crypto`'s own to test.
+priv fn test_sign(pub_key: str, message: [u8]) -> str { "$pub_key/${std.enc.hex_str(std.hash.blake3(message))}" }
+
+priv fn test_verify(pub_key: str, message: [u8], sig: str) -> bool { sig == test_sign(pub_key, message) }
+
+priv fn test_hash(message: [u8]) -> str { "h${std.enc.hex_str(std.hash.blake3(message))}" }
+
+const NOW: i64 = 1_800_000_000_000
+const OWNER: str = "owner-key"
+const AGENT: str = "agent-key"
+const PUBLISHER: str = "publisher-key"
+const SERVER: str = "server-key"
+
+/// The laptop trusts its owner, one publisher, and one agent for one reminders list.
+priv fn laptop() -> DeviceTrustConfig {
+    let grant = DeviceGrant {
+        grant_id: "g1",
+        grantee_pub_key: AGENT,
+        allowed_services: ["reminders:groceries"],
+        allowed_methods: ["list", "create"],
+        expires_at_ms: NOW + 60_000,
+        owner_sig: "",
+    }
+    DeviceTrustConfig {
+        device_id: "laptop",
+        owner_pub_key: OWNER,
+        trusted_publishers: [PUBLISHER],
+        grants: [grant.signed("laptop") { m => test_sign(OWNER, m) }],
+    }
+}
+
+priv fn guard() -> ReplayGuard { ReplayGuard.new(300_000, 30_000) }
+
+priv fn tool(service: str, method: str) -> DeviceCommand {
+    .DeviceToolCall { service: service.clone(), method: method.clone(), args_json: "{}" }
+}
+
+priv fn unsigned(author: str, move command: DeviceCommand) -> SignedCommand {
+    let trust = laptop()
+    let granted = author != OWNER
+    SignedCommand {
+        device_id: "laptop",
+        author_pub_key: author.clone(),
+        grant_id: if granted { "g1" } else { "" },
+        grant_sig: if granted { trust.grants[0].owner_sig.clone() } else { "" },
+        nonce: "nonce-0123456789abcdef",
+        issued_at_ms: NOW - 1_000,
+        command: move command,
+        payload_sig: "",
+    }
+}
+
+priv fn signed(author: str, move command: DeviceCommand) -> SignedCommand {
+    unsigned(author, move command).signed() { m => test_sign(author, m) }
+}
+
+/// The reason a command is refused, or `.None` when it's accepted.
+priv fn verify_at(trust: DeviceTrustConfig, mut replay: ReplayGuard, cmd: SignedCommand, now_ms: i64) -> Option<VerifyError> {
+    verify_incoming(trust, mut replay, cmd, now_ms) { (k: str, m: [u8], s: str) -> bool => test_verify(k, m, s) }.err()
+}
+
+priv fn verify(trust: DeviceTrustConfig, cmd: SignedCommand) -> Option<VerifyError> {
+    let replay = guard()
+    verify_at(trust, mut replay, cmd, NOW)
+}
+
+priv fn every_command() -> Vec<DeviceCommand> {
+    [
+        tool("shell", "run"),
+        tool("reminders:groceries", "list"),
+        .SessionTurn { session_id: "s", driver: "d", prompt: "p" },
+        .SessionApproval { session_id: "s", request_id: "r", approved: true },
+        .ScheduledPrompt { schedule_id: "c", session_id: "s", run_at_ms: 1, prompt: "p" },
+        .InstallDeviceService { service_id: "x", version: "1", package_hash: "h", source: "git" },
+        .SyncAgentContext { thing_type: "agents-md", name: "n", content: "c" },
+        .SyncAgentContext { thing_type: "agent-skill", name: "n", content: "c" },
+        .WorktreeOp { repo: "/r", action: .List },
+        .PtyInput { pty_id: "pty-1", data_hex: "0a" },
+        .PtyResize { pty_id: "pty-1", rows: 24, cols: 80 },
+    ]
+}
+
+test "the owner may send every kind of command" {
+    for c in every_command() { assert verify(laptop(), signed(OWNER, c.clone())) is .None }
+}
+
+test "a grant allows exactly its services and methods" {
+    assert verify(laptop(), signed(AGENT, tool("reminders:groceries", "list"))) is .None
+    assert verify(laptop(), signed(AGENT, tool("reminders:groceries", "delete")))
+        == .Some(.MethodNotAllowed { service: "reminders:groceries", method: "delete" })
+    assert verify(laptop(), signed(AGENT, tool("reminders:work", "list"))) == .Some(.ServiceNotAllowed { service: "reminders:work" })
+    assert verify(laptop(), signed(AGENT, tool("reminders", "list"))) == .Some(.ServiceNotAllowed { service: "reminders" })
+}
+
+test "a compromised server can't forge any command" {
+    for c in every_command() {
+        // No signature.
+        assert verify(laptop(), unsigned(OWNER, c.clone())) == .Some(.MissingSignature)
+        // The owner's name on the server's own signature.
+        let forged = unsigned(OWNER, c.clone())
+        forged.payload_sig = test_sign(SERVER, forged.signing_bytes())
+        assert verify(laptop(), forged) == .Some(.BadSignature)
+        // Signed honestly by the server, which nobody trusts, with a grant it saw pass by.
+        assert verify(laptop(), signed(SERVER, c.clone())).is_some()
+    }
+}
+
+test "a reminders grant never reaches the shell or anything else" {
+    assert verify(laptop(), signed(AGENT, tool("shell", "run"))) == .Some(.ServiceNotAllowed { service: "shell" })
+    // An allowed method name doesn't help on another service.
+    assert verify(laptop(), signed(AGENT, tool("shell", "list"))) == .Some(.ServiceNotAllowed { service: "shell" })
+    for c in every_command() {
+        if c.scope().service == "reminders:groceries" { continue }
+        assert verify(laptop(), signed(AGENT, c.clone())).is_some()
+    }
+}
+
+test "changing any part of a signed command breaks it" {
+    let good = signed(AGENT, tool("reminders:groceries", "list"))
+    assert verify(laptop(), good) is .None
+    assert verify(laptop(), SignedCommand { command: tool("shell", "run"), ..good.clone() }) == .Some(.BadSignature)
+    assert verify(laptop(), SignedCommand { nonce: "nonce-ffffffffffffffff", ..good.clone() }) == .Some(.BadSignature)
+    assert verify(laptop(), SignedCommand { issued_at_ms: NOW, ..good.clone() }) == .Some(.BadSignature)
+    assert verify(laptop(), SignedCommand { grant_id: "g2", ..good.clone() }) == .Some(.BadSignature)
+    assert verify(laptop(), SignedCommand { grant_sig: "x", ..good.clone() }) == .Some(.BadSignature)
+    assert verify(laptop(), SignedCommand { author_pub_key: OWNER, ..good.clone() }) == .Some(.BadSignature)
+}
+
+test "a command for one device doesn't work on another" {
+    let desktop = laptop()
+    desktop.device_id = "desktop"
+    let cmd = signed(OWNER, tool("shell", "run"))
+    assert verify(desktop, cmd) == .Some(.WrongDevice)
+    assert verify(desktop, SignedCommand { device_id: "desktop", ..cmd.clone() }) == .Some(.BadSignature)
+    // Nor does a grant the owner signed for the laptop.
+    let moved = unsigned(AGENT, tool("reminders:groceries", "list"))
+    moved.device_id = "desktop"
+    let resigned = SignedCommand.signed(move moved) { m => test_sign(AGENT, m) }
+    assert verify(desktop, resigned) == .Some(.BadGrantSignature)
+}
+
+test "a grant must be the owner's, unexpired, and held by the author" {
+    let cmd = signed(AGENT, tool("reminders:groceries", "list"))
+
+    let wider = laptop()
+    wider.grants[0].allowed_services.push("shell")
+    assert verify(wider, cmd) == .Some(.BadGrantSignature)
+
+    let self_made = laptop()
+    self_made.grants[0].owner_sig = test_sign(AGENT, self_made.grants[0].signing_bytes("laptop"))
+    let with_self_made = unsigned(AGENT, tool("reminders:groceries", "list"))
+    with_self_made.grant_sig = self_made.grants[0].owner_sig.clone()
+    let resigned = SignedCommand.signed(move with_self_made) { m => test_sign(AGENT, m) }
+    assert verify(self_made, resigned) == .Some(.BadGrantSignature)
+
+    let revoked = laptop()
+    revoked.grants.clear()
+    assert verify(revoked, cmd) == .Some(.UnknownGrant)
+
+    assert verify(laptop(), signed(SERVER, tool("reminders:groceries", "list"))) == .Some(.GrantNotForAuthor)
+
+    let replay = guard()
+    let late = unsigned(AGENT, tool("reminders:groceries", "list"))
+    late.issued_at_ms = NOW + 60_000
+    let late_signed = SignedCommand.signed(move late) { m => test_sign(AGENT, m) }
+    assert verify_at(laptop(), mut replay, late_signed, NOW + 60_000) == .Some(.GrantExpired)
+}
+
+test "only the owner and trusted publishers install code or change agent instructions" {
+    let installs: Vec<DeviceCommand> = [
+        .InstallDeviceService { service_id: "x", version: "1", package_hash: "h", source: "git" },
+        .SyncAgentContext { thing_type: "agents-md", name: "n", content: "c" },
+        .SyncAgentContext { thing_type: "agent-skill", name: "n", content: "c" },
+        // The same power asked for as a plain tool call.
+        tool(DEVICE_ADMIN_SERVICE, "install_service"),
+    ]
+    // Even a real owner-signed grant for the admin service doesn't open it.
+    let trust = laptop()
+    let grant = DeviceGrant {
+        allowed_services: [DEVICE_ADMIN_SERVICE],
+        allowed_methods: ["install_service", "sync_agent_context"],
+        ..trust.grants[0].clone()
+    }
+    trust.grants = [DeviceGrant.signed(move grant, "laptop") { m => test_sign(OWNER, m) }]
+    for c in installs {
+        assert verify(trust, signed(OWNER, c.clone())) is .None
+        assert verify(trust, signed(PUBLISHER, c.clone())) is .None
+        assert verify(trust, signed(AGENT, c.clone())) == .Some(.UntrustedPublisher)
+        assert verify(trust, signed(SERVER, c.clone())) == .Some(.UntrustedPublisher)
+    }
+    // A publisher can't do anything else.
+    assert verify(trust, signed(PUBLISHER, tool("shell", "run"))) == .Some(.GrantNotForAuthor)
+}
+
+test "a command works once, and a rejected one doesn't use up its nonce" {
+    let trust = laptop()
+    let replay = guard()
+    let cmd = signed(OWNER, tool("shell", "run"))
+    let forged = SignedCommand { payload_sig: "nope", ..cmd.clone() }
+    assert verify_at(trust, mut replay, forged, NOW) == .Some(.BadSignature)
+    assert verify_at(trust, mut replay, cmd, NOW) is .None
+    assert verify_at(trust, mut replay, cmd, NOW) == .Some(.Replayed)
+    // It still remembers after a restart.
+    let restored = std.json.decode<ReplayGuard>(std.json.encode(replay))?
+    assert verify_at(trust, mut restored, cmd, NOW) == .Some(.Replayed)
+    // Once the nonce is forgotten, the command itself is too old.
+    assert verify_at(trust, mut restored, cmd, NOW + 400_000) == .Some(.Expired)
+}
+
+test "commands from the wrong time or with a weak nonce are rejected" {
+    for (at, want) in [
+        (NOW - 300_001, VerifyError.Expired),
+        (std.i64.MIN, VerifyError.Expired),
+        (NOW + 30_001, VerifyError.IssuedInFuture),
+        (std.i64.MAX, VerifyError.IssuedInFuture),
+    ] {
+        let c = unsigned(OWNER, tool("shell", "run"))
+        c.issued_at_ms = at
+        let ready = SignedCommand.signed(move c) { m => test_sign(OWNER, m) }
+        assert verify(laptop(), ready) == .Some(want.clone())
+    }
+    let c = unsigned(OWNER, tool("shell", "run"))
+    c.nonce = "short"
+    let ready = SignedCommand.signed(move c) { m => test_sign(OWNER, m) }
+    assert verify(laptop(), ready) == .Some(.WeakNonce)
+}
+
+test "a device with no owner yet accepts nothing" {
+    let blank = DeviceTrustConfig { device_id: "laptop", owner_pub_key: "", trusted_publishers: [""], grants: [] }
+    for c in every_command() {
+        assert verify(blank, unsigned("", c.clone())) == .Some(.MissingSignature)
+        assert verify(blank, signed(SERVER, c.clone())).is_some()
+    }
+}

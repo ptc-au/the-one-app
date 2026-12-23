@@ -1,0 +1,370 @@
+namespace one.core.store
+
+priv const LATER: i64 = 9_000_000_000_000
+
+priv fn root(mut s: Store, name: str) -> Workspace needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { StoreError } {
+    s.create_workspace(NewWorkspace { name: name.clone(), kind: "folder" })?
+}
+
+priv fn child(mut s: Store, parent: Workspace, name: str) -> Workspace needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { StoreError } {
+    s.create_workspace(NewWorkspace { parent_id: .Some(parent.id.clone()), name: name.clone(), kind: "folder" })?
+}
+
+priv fn person(mut s: Store, name: str) -> User needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { StoreError } {
+    s.create_user(NewUser { email: "$name@Example.com", username: name.clone(), name: name.clone() })?
+}
+
+priv fn thing(mut s: Store, w: Workspace, thing_type: str) -> Thing needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { StoreError } {
+    s.create_thing(NewThing { workspace_id: w.id.clone(), thing_type: thing_type.clone(), name: "t" }, "tester")?
+}
+
+test "workspaces keep paths, move as a subtree, and refuse bad parents" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, one.core.crypto.Sodium } {
+        let s = Store.open("/data")?
+        defer Store.close(move s)
+        let a = root(mut s, "a")?
+        let b = child(mut s, a, "b")?
+        let c = child(mut s, b, "c")?
+        let other = root(mut s, "other")?
+        assert a.path == "/${a.id}/"
+        assert c.path == "/${a.id}/${b.id}/${c.id}/"
+        assert c.path_ids() == [a.id.clone(), b.id.clone(), c.id.clone()]
+
+        s.move_workspace(b.id, .Some(other.id.clone()))?
+        assert s.get_workspace(b.id)?.path == "/${other.id}/${b.id}/"
+        assert s.get_workspace(b.id)?.parent_id == .Some(other.id.clone())
+        assert s.get_workspace(c.id)?.path == "/${other.id}/${b.id}/${c.id}/"
+        assert s.get_workspace(a.id)?.path == a.path
+
+        assert (try s.move_workspace(b.id, .Some(c.id.clone()))) is .Err(.Invalid)
+        assert (try s.move_workspace(b.id, .Some(b.id.clone()))) is .Err(.Invalid)
+        assert (try s.move_workspace("nope", .None)) is .Err(.NotFound)
+        // A failed move leaves no open transaction and changes nothing.
+        assert s.get_workspace(c.id)?.path == "/${other.id}/${b.id}/${c.id}/"
+        s.move_workspace(b.id, .None)?
+        assert s.get_workspace(c.id)?.path == "/${b.id}/${c.id}/"
+
+        let leaf = s.create_workspace(NewWorkspace { name: "chat", kind: "x", leaf: true })?
+        assert (try child(mut s, leaf, "no")) is .Err(.Invalid)
+        assert (try s.move_workspace(c.id, .Some(leaf.id.clone()))) is .Err(.Invalid)
+        assert (try s.create_workspace(NewWorkspace { parent_id: .Some("nope"), name: "x", kind: "x" })) is .Err(.NotFound)
+    }
+}
+
+test "workspaces update, archive and restore" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, one.core.crypto.Sodium } {
+        let s = Store.open("/data")?
+        defer Store.close(move s)
+        let a = root(mut s, "a")?
+        let b = child(mut s, a, "b")?
+        b.name = "it's \"b\"; DROP TABLE things; --"
+        b.is_private = true
+        b.opens_with = .Some("t1")
+        s.update_workspace(b)?
+        let got = s.get_workspace(b.id)?
+        assert got.name == b.name && got.is_private && got.opens_with == .Some("t1")
+
+        assert s.list_children(.Some(a.id.clone()))?.len() == 1
+        s.archive_workspace(b.id)?
+        assert s.list_children(.Some(a.id.clone()))?.is_empty()
+        assert s.get_workspace(b.id)?.archived_at.is_some()
+        s.restore_workspace(b.id)?
+        assert s.list_children(.Some(a.id.clone()))?.len() == 1
+        assert s.list_children(.None)?.len() == 1
+        assert s.list_workspaces()?.len() == 2
+    }
+}
+
+test "things keep history, catch edit clashes and restore old revisions" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, one.core.crypto.Sodium } {
+        let s = Store.open("/data")?
+        defer Store.close(move s)
+        let w = root(mut s, "w")?
+        let t = thing(mut s, w, "note")?
+        assert t.revision == 1 && t.data_json == "{}"
+
+        let t2 = s.update_thing(t.id, 1, "a = 1", "{\"n\":2}", "andre")?
+        assert t2.revision == 2
+        assert (try s.update_thing(t.id, 1, "", "{}", "x")) is .Err(.Conflict)
+        let t3 = s.restore_revision(t.id, 1, "kim")?
+        assert t3.revision == 3 && t3.config_toml == "" && t3.data_json == "{}"
+        let h = s.list_history(t.id)?
+        assert h.len() == 3
+        assert h[0].revision == 3 && h[0].changed_by == "kim"
+        assert h[1].data_json == "{\"n\":2}" && h[1].changed_by == "andre"
+        assert (try s.restore_revision(t.id, 9, "x")) is .Err(.NotFound)
+
+        s.archive_thing(t.id)?
+        assert s.list_things(w.id)?.is_empty()
+        assert s.list_things_of_type("note")?.is_empty()
+        assert s.list_archived_things(w.id)?.len() == 1
+        s.restore_thing(t.id)?
+        s.rename_thing(t.id, "new name")?
+        s.set_thing_source(t.id, .Some("https://git.example/x"), .Some("v1"), .Some("ab"))?
+        let w2 = root(mut s, "w2")?
+        s.move_thing(t.id, w2.id)?
+        let got = s.list_things(w2.id)?
+        assert got.len() == 1 && got[0].name == "new name" && got[0].source_ref == .Some("v1")
+        assert (try s.move_thing(t.id, "nope")) is .Err(.NotFound)
+        assert (try s.create_thing(NewThing { workspace_id: "nope", thing_type: "x", name: "x" }, "x")) is .Err(.NotFound)
+    }
+}
+
+test "connections keep their allow rules" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, one.core.crypto.Sodium } {
+        let s = Store.open("/data")?
+        defer Store.close(move s)
+        let w = root(mut s, "w")?
+        let from = thing(mut s, w, "a")?
+        let to = thing(mut s, w, "b")?
+        let rules: Vec<one.core.crypto.AllowRule> = [one.core.crypto.AllowRule { host: "api.example.com", path_prefix: "/v1" }]
+        let c = s.create_connection(NewConnection { from_thing: from.id.clone(), to_thing: to.id.clone(), label: "account", allow_rules: rules.clone() })?
+        assert c.allow_rules() == rules
+        assert s.list_connections_from(from.id)?.len() == 1
+        assert s.list_connections_to(to.id)?.len() == 1
+        assert s.list_connections_to(from.id)?.is_empty()
+        c.allow_rules_json = "not json"
+        assert c.allow_rules().is_empty()
+        s.delete_connection(c.id)?
+        assert (try s.get_connection(c.id)) is .Err(.NotFound)
+        assert (try s.create_connection(NewConnection { from_thing: from.id.clone(), to_thing: "nope" })) is .Err(.NotFound)
+    }
+}
+
+test "users are unique, and groups nest and may loop" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, one.core.crypto.Sodium } {
+        let s = Store.open("/data")?
+        defer Store.close(move s)
+        let u = person(mut s, "Kim")?
+        assert u.email == "kim@example.com" && u.username == "kim"
+        assert (try person(mut s, "KIM")) is .Err(.Conflict)
+        assert s.get_user_by_email("KIM@example.com")?.id == u.id
+        assert s.get_user_by_username("Kim")?.id == u.id
+        u.oidc_sub = .Some("issuer|1")
+        s.update_user(u)?
+        assert s.get_user_by_oidc_sub("issuer|1")?.id == u.id
+
+        let g1 = s.create_group("team", .None)?
+        let g2 = s.create_group("all", .None)?
+        s.add_group_member(g1.id, Party.user(u.id))?
+        s.add_group_member(g1.id, Party.user(u.id))?
+        s.add_group_member(g2.id, Party.group(g1.id))?
+        s.add_group_member(g1.id, Party.group(g2.id))?
+        assert s.parties_of_user(u.id)? == [Party.user(u.id), Party.group(g1.id), Party.group(g2.id)]
+        assert s.list_group_members(g1.id)?.len() == 2
+        assert (try s.add_group_member(g1.id, Party.group(g1.id))) is .Err(.Invalid)
+        assert (try s.add_group_member(g1.id, Party.user("nope"))) is .Err(.NotFound)
+        s.delete_group(g1.id)?
+        assert s.parties_of_user(u.id)? == [Party.user(u.id)]
+        assert s.list_groups()?.len() == 1
+    }
+}
+
+test "roles replace, clear and refuse unknown names" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, one.core.crypto.Sodium } {
+        let s = Store.open("/data")?
+        defer Store.close(move s)
+        let w = root(mut s, "w")?
+        let u = person(mut s, "kim")?
+        let p = Party.user(u.id)
+        s.set_role(.Workspace, w.id, p, "viewer")?
+        s.set_role(.Workspace, w.id, p, "editor")?
+        let rows = s.list_roles_on(.Workspace, w.id)?
+        assert rows.len() == 1 && rows[0].role == "editor" && rows[0].party == p
+        assert s.list_roles_of(p)?.len() == 1
+        assert (try s.set_role(.Workspace, w.id, p, "god")) is .Err(.Invalid)
+        assert (try s.set_role(.Thing, w.id, p, "viewer")) is .Err(.NotFound)
+        s.clear_role(.Workspace, w.id, p)?
+        assert s.list_roles_on(.Workspace, w.id)?.is_empty()
+    }
+}
+
+test "devices start pending, and revoking one signs it out" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, one.core.crypto.Sodium } {
+        let s = Store.open("/data")?
+        defer Store.close(move s)
+        let u = person(mut s, "kim")?
+        let key = one.core.crypto.sign_keypair().public_hex()
+        let new = NewDevice { user_id: u.id.clone(), name: "Laptop", os: "linux", arch: "x86_64", pub_sign_key: key.clone(), pub_box_key: key.clone() }
+        let d = s.create_device(new.clone())?
+        assert d.status == "pending" && d.last_seen is .None
+        assert (try s.create_device(new)) is .Err(.Conflict)
+        s.set_device_status(d.id, "active")?
+        s.touch_device(d.id)?
+        s.set_trusted_signers(d.id, "[\"ab\"]")?
+        assert s.list_devices(u.id)?[0].last_seen.is_some()
+        assert (try s.set_device_status(d.id, "odd")) is .Err(.Invalid)
+
+        let token = s.create_auth_session(u.id, .Some(d.id.clone()), "passkey", LATER)?
+        assert s.get_auth_session(token)?.user_id == u.id
+        s.set_device_status(d.id, "revoked")?
+        assert (try s.get_auth_session(token)) is .Err(.NotFound)
+    }
+}
+
+test "auth sessions store only a hash, and expire" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, one.core.crypto.Sodium } {
+        let s = Store.open("/data")?
+        defer Store.close(move s)
+        let u = person(mut s, "kim")?
+        let token = s.create_auth_session(u.id, .None, "passkey", LATER)?
+        assert select(mut s, "SELECT 1 FROM auth_sessions WHERE token_hash = ?", [txt(token)])?.is_empty()
+        assert (try s.get_auth_session("wrong")) is .Err(.NotFound)
+        let old = s.create_auth_session(u.id, .None, "passkey", 1)?
+        assert (try s.get_auth_session(old)) is .Err(.NotFound)
+        assert s.delete_expired_auth_sessions()? == 1
+        s.delete_auth_session(token)?
+        assert (try s.get_auth_session(token)) is .Err(.NotFound)
+    }
+}
+
+test "an invite works once, before it expires, and never lowers a role or undoes none" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, one.core.crypto.Sodium } {
+        let s = Store.open("/data")?
+        defer Store.close(move s)
+        let w = root(mut s, "w")?
+        let boss = person(mut s, "boss")?
+        let kim = person(mut s, "kim")?
+        let lee = person(mut s, "lee")?
+        let inv = s.create_invite(w.id, "member", boss.id, LATER)?
+        assert s.redeem_invite(inv.code, kim.id)?.used_by == .Some(kim.id.clone())
+        assert s.list_roles_of(Party.user(kim.id))?[0].role == "member"
+        assert (try s.redeem_invite(inv.code, lee.id)) is .Err(.NotFound)
+        assert s.list_roles_of(Party.user(lee.id))?.is_empty()
+
+        let expired = s.create_invite(w.id, "member", boss.id, 1)?
+        assert (try s.redeem_invite(expired.code, lee.id)) is .Err(.NotFound)
+
+        let lower = s.create_invite(w.id, "viewer", boss.id, LATER)?
+        let _ = s.redeem_invite(lower.code, kim.id)?
+        assert s.list_roles_of(Party.user(kim.id))?[0].role == "member"
+        let higher = s.create_invite(w.id, "editor", boss.id, LATER)?
+        let _ = s.redeem_invite(higher.code, kim.id)?
+        assert s.list_roles_of(Party.user(kim.id))?[0].role == "editor"
+
+        s.set_role(.Workspace, w.id, Party.user(lee.id), "none")?
+        let again = s.create_invite(w.id, "admin", boss.id, LATER)?
+        let _ = s.redeem_invite(again.code, lee.id)?
+        assert s.list_roles_of(Party.user(lee.id))?[0].role == "none"
+        assert (try s.create_invite(w.id, "none", boss.id, LATER)) is .Err(.Invalid)
+    }
+}
+
+test "server secrets open only with the key, the Thing and the rules they were saved with" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, one.core.crypto.Sodium } {
+        let s = Store.open("/data")?
+        defer Store.close(move s)
+        let w = root(mut s, "w")?
+        let a = thing(mut s, w, SERVER_ENCRYPTED)?
+        let b = thing(mut s, w, SERVER_ENCRYPTED)?
+        let key = one.core.crypto.random_bytes(32)
+        let rules: Vec<one.core.crypto.AllowRule> = [one.core.crypto.AllowRule { host: "api.example.com", path_prefix: "/" }]
+        s.put_server_secret(key, a.id, "api-key", b"hunter2", rules.clone())?
+        s.put_server_secret(key, b.id, "api-key", b"other", rules.clone())?
+        let row = s.get_server_encrypted(a.id)?
+        assert row.allow_rules() == rules
+        assert !row.ciphertext_hex.contains(one.core.crypto.to_hex(b"hunter2"))
+        assert s.open_server_secret(key, a.id)? == b"hunter2"
+        assert (try s.open_server_secret(one.core.crypto.random_bytes(32), a.id)) is .Err(.SecretLocked)
+
+        s.put_server_secret(key, a.id, "api-key", b"hunter3", rules.clone())?
+        assert s.open_server_secret(key, a.id)? == b"hunter3"
+        let _ = write(mut s, "UPDATE server_encrypted SET allow_rules_json = ? WHERE thing_id = ?", [txt("[{\"host\":\"evil.net\",\"path_prefix\":\"/\"}]"), txt(a.id)])?
+        assert (try s.open_server_secret(key, a.id)) is .Err(.SecretLocked)
+        let _ = write(mut s, "UPDATE server_encrypted SET nonce_hex = ?, ciphertext_hex = ?, allow_rules_json = ? WHERE thing_id = ?",
+            [txt(row.nonce_hex), txt(row.ciphertext_hex), txt(row.allow_rules_json), txt(b.id)])?
+        assert (try s.open_server_secret(key, b.id)) is .Err(.SecretLocked)
+
+        let plain = thing(mut s, w, "note")?
+        assert (try s.put_server_secret(key, plain.id, "x", b"x", [])) is .Err(.Invalid)
+        assert (try s.put_server_secret(b"short", a.id, "x", b"x", [])) is .Err(.Invalid)
+    }
+}
+
+test "e2e records keep ciphertext and key wraps, and refuse text that is not hex" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, one.core.crypto.Sodium } {
+        let s = Store.open("/data")?
+        defer Store.close(move s)
+        let w = root(mut s, "w")?
+        let t = thing(mut s, w, E2E_ENCRYPTED)?
+        s.put_e2e_encrypted(t.id, "login", "00ff", "{\"d1\":\"aa\"}")?
+        s.put_e2e_encrypted(t.id, "login", "01ff", "{\"d2\":\"bb\"}")?
+        let e = s.get_e2e_encrypted(t.id)?
+        assert e.ciphertext_hex == "01ff" && e.key_wraps_json == "{\"d2\":\"bb\"}"
+        assert (try s.put_e2e_encrypted(t.id, "login", "my password", "{}")) is .Err(.Invalid)
+        let server = thing(mut s, w, SERVER_ENCRYPTED)?
+        assert (try s.put_e2e_encrypted(server.id, "login", "00", "{}")) is .Err(.Invalid)
+    }
+}
+
+test "blobs are stored by hash, and a changed file is caught" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, one.core.crypto.Sodium } {
+        let s = Store.open("/data")?
+        defer Store.close(move s)
+        let hash = s.put_blob(b"hello")?
+        assert s.put_blob(b"hello")? == hash
+        assert s.get_blob(hash)? == b"hello"
+        assert s.get_blob(s.put_blob([])?)?.is_empty()
+        assert (try s.get_blob("../one.sqlite")) is .Err(.Invalid)
+        assert (try s.get_blob(one.core.crypto.sha256_or_blake2b_hex(b"missing"))) is .Err(.NotFound)
+        std.sys.Fs.write("/data/blobs/$hash", b"hacked")?
+        assert (try s.get_blob(hash)) is .Err(.Corrupt)
+    }
+}
+
+test "the audit log lists newest first, for all or for one target" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, one.core.crypto.Sodium } {
+        let s = Store.open("/data")?
+        defer Store.close(move s)
+        s.audit("kim", "share", "t1", "{}")?
+        s.audit("lee", "open", "t2", "{}")?
+        s.audit("kim", "open", "t1", "{}")?
+        let all = s.list_audit(.None, 2)?
+        assert all.len() == 2 && all[0].action == "open" && all[0].actor == "kim"
+        assert s.list_audit(.Some("t1"), 10)?.len() == 2
+    }
+}
+
+test "on disk: data survives a reopen, and a snapshot is a complete separate store" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-store")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.path.join(tmp.path(), "data")
+        let s = Store.open(dir)?
+        defer Store.close(move s)
+        let w = root(mut s, "kept")?
+        let copy_dir = std.path.join(tmp.path(), "copy")
+        std.sys.Fs.make_dir_all(copy_dir)?
+        let dest = std.path.join(copy_dir, DB_FILE)
+        std.sys.Fs.write(dest, b"old file")?
+        s.snapshot_db(dest)?
+        // Later writes must not reach the snapshot, and the store must still accept them.
+        let _ = root(mut s, "after")?
+        assert std.sys.Fs.list(copy_dir)?.len() == 1
+        assert (try s.snapshot_db("$dir/no/such/dir/x")) is .Err(.Io)
+        let _ = root(mut s, "after 2")?
+        let copy = Store.open(copy_dir)?
+        defer Store.close(move copy)
+        let names = copy.list_workspaces()?
+        assert names.len() == 1 && names[0] == w
+
+        let again = Store.open(dir)?
+        defer Store.close(move again)
+        assert again.list_workspaces()?.len() == 3
+        assert std.sys.Fs.stat(dir)?.mode & 0o077u16 == 0u16
+    }
+}
+
+test "a database from a newer build is refused" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, one.core.crypto.Sodium } {
+        let s = Store.open("/data")?
+        let set = try script(mut s, "UPDATE schema_version SET version = 99")
+        Store.close(move s)
+        assert set is .Ok
+        let again = try Store.open("/data")
+        match move again {
+            .Ok(o) => { Store.close(move o); assert false }
+            .Err(e) => { assert e == StoreError.TooNew }
+        }
+    }
+}

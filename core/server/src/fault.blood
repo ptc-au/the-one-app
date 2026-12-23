@@ -1,0 +1,41 @@
+namespace one.core.server
+
+/// A request that can't go ahead. `status` is an HTTP status and `message` is for the person or agent.
+priv struct Fault { status: u16, message: str }
+
+priv fn bad_request(message: str) -> Fault { Fault { status: 400, message: message.clone() } }
+priv fn unauthorized(message: str) -> Fault { Fault { status: 401, message: message.clone() } }
+priv fn forbidden(message: str) -> Fault { Fault { status: 403, message: message.clone() } }
+priv fn not_found(message: str) -> Fault { Fault { status: 404, message: message.clone() } }
+priv fn conflict(message: str) -> Fault { Fault { status: 409, message: message.clone() } }
+priv fn unavailable(message: str) -> Fault { Fault { status: 501, message: message.clone() } }
+
+priv fn store_fault(e: one.core.store.StoreError) -> Fault {
+    match e {
+        .NotFound => not_found("not found"),
+        .Conflict => conflict("it's taken, or it changed since you read it"),
+        .Invalid => bad_request("the store doesn't accept that value"),
+        .Busy => Fault { status: 503, message: "the database is busy, try again" },
+        .Corrupt | .TooNew | .SecretLocked | .Io | .Database { .. } => Fault { status: 500, message: "the database failed" },
+    }
+}
+
+priv fn db_fault(_e: bsqlite.Error) -> Fault { Fault { status: 500, message: "the server's database failed" } }
+
+priv fn plugin_fault(e: one.core.plugin_host.HostError) -> Fault {
+    let status: u16 = match e.kind { .Denied => 403, .NotFound => 404, .Invalid => 400, .Failed => 502 }
+    // Plugin code's errors come with where they were thrown, which is for the logs.
+    let message = e.message.split("\n    at ")[0].clone()
+    while message.starts_with("Error: ") { message = after(message, "Error: ") }
+    Fault { status, message }
+}
+
+/// The same failure for plugin code.
+priv fn host_error(f: Fault) -> one.core.plugin_host.HostError {
+    match f.status {
+        401 | 403 => one.core.plugin_host.HostError.denied(f.message),
+        404 => one.core.plugin_host.HostError.not_found(f.message),
+        400 | 409 => one.core.plugin_host.HostError.invalid(f.message),
+        _ => one.core.plugin_host.HostError.failed(f.message),
+    }
+}

@@ -1,0 +1,3 @@
+/* Linker script. Lets -lsodium link against the libsodium23 runtime package, which has no
+   unversioned libsodium.so (that ships in libsodium-dev). */
+INPUT(-l:libsodium.so.23)

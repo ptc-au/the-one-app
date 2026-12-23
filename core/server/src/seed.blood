@@ -1,0 +1,111 @@
+namespace one.core.server
+
+// The first start's workspaces, and the Things in `things_dir`: one folder each, with a `thing.toml`.
+
+/// A connection to make once everything it could name exists.
+priv struct SeedLink { from: str, to: str, label: str, allow: Vec<one.core.crypto.AllowRule> }
+
+/// Code to install once the Things it uses are connected.
+priv struct SeedCode { id: str, tool: str, code: str }
+
+/// Makes the first workspaces and puts the Things in the owner's private one. A folder that can't be read
+/// is reported and skipped.
+priv fn seed(app: AppServer) needs { Hosted, std.sys.Stdio } fails { Fault } {
+    let caller = app.with_core(|mut c: Core| -> one.core.world.Caller {
+        one.core.world.Caller.User { user_id: try { c.store.get_user_by_email(c.cfg.dev_user_email)?.id.clone() } catch { e => fail store_fault(e) } }
+    })?
+    let codes = app.with_core(|mut c: Core| -> Vec<SeedCode> {
+        let root = c.create(caller, seed_workspace(.None, "Home", false))?
+        let own = c.create(caller, seed_workspace(.Some(root.id.clone()), "andre", true))?
+        let _ = c.create(caller, seed_workspace(.Some(root.id.clone()), "ptc", false))?
+        let _ = c.create(caller, seed_workspace(.Some(root.id.clone()), "family", false))?
+
+        let made: Map<str, str> = Map.new()
+        let links: Vec<SeedLink> = []
+        let codes: Vec<SeedCode> = []
+        for set in c.seed_sets()? {
+            let seeded = try c.seed_set(caller, own.id, set, mut made, mut links, mut codes)
+            if seeded is .Err(e) { std.sys.Stdio.eprintln("${set}: ${e.message}") }
+        }
+        for l in links {
+            let (from, to) = (made.lookup(l.from) ?? continue, made.lookup(l.to) ?? continue)
+            c.connect(caller, from, to, l.label, l.allow)?
+        }
+        codes
+    })?
+    // The Things already have their code. Installing it lets their plugin read which tools it adds.
+    for s in codes {
+        let done = try call_thing(app, caller, s.id, s.tool, object_of("{\"code\":${quoted(s.code)}}"))
+        if done is .Err(e) { std.sys.Stdio.eprintln("can't install the code of ${s.id}: ${e.message}") }
+    }
+}
+
+priv fn seed_workspace(parent: Option<str>, name: str, is_private: bool) -> NewNode {
+    NewNode { type_id: PLAIN_WORKSPACE, parent_id: parent.clone(), title: name.clone(), config: StoredConfig { config_toml: "", data_json: "{}" }, is_workspace: true, is_private }
+}
+
+pub fn Core.seed_sets(c: Core) -> Vec<str> needs { std.sys.Fs } fails { Fault } {
+    if c.cfg.things_dir.is_empty() { return [] }
+    let entries = try { std.sys.Fs.list(c.cfg.things_dir)? } catch { std.sys.IoError { .. } => fail bad_request("can't read ${c.cfg.things_dir}") }
+    let names = [e.name.clone() for e in entries if !(e.kind is .File) && !e.name.starts_with(".")]
+    names.sort()
+    names
+}
+
+/// Makes the Things of one folder. One with `params` needs answers first, so it waits until someone adds it.
+pub fn Core.seed_set(
+    mut c: Core, caller: one.core.world.Caller, workspace: str, set: str, mut made: Map<str, str>, mut links: Vec<SeedLink>, mut codes: Vec<SeedCode>,
+) needs { Base } fails { Fault } {
+    let dir = std.path.join(c.cfg.things_dir, set)
+    let spec = toml_object(read_seed_file(dir, "thing.toml")?)?
+    if !members(object_of(raw_at(spec, "params", "{}"))).is_empty() { return }
+    let .Some(things) = spec.get_first_view("thing") else { fail bad_request("thing.toml has no [[thing]]") }
+    for i in 0..things.len() {
+        let .Some(t) = things.at_view(i) else { break }
+        let key = "${set}#${need_text(t, "id")?}"
+        let type_id = need_text(t, "type")?
+        if type_id != one.core.store.SERVER_ENCRYPTED && !c.memory.types.contains(type_id) { fail bad_request("no plugin handles '${type_id}'") }
+        let config = object_of(raw_at(t, "config", "{}"))
+        // The files' contents are kept, not their names, so the Thing no longer needs the folder.
+        let kept = merge_objects(config, object_of("{\"code_file\":null,\"schema_file\":null,\"generate\":null}"))
+        let code = match text_at(config, "code_file") { .Some(name) => read_seed_file(dir, name)?, .None => "" }
+        if !code.is_empty() { kept = merge_objects(kept, object_of("{\"code\":${quoted(code)}}")) }
+        let shape = c.shape_of(type_id)
+        let n = c.create(caller, NewNode {
+            type_id: type_id.clone(), parent_id: .Some(workspace.clone()), title: need_text(t, "title")?, config: new_config(kept)?,
+            is_workspace: shape.is_workspace, leaf: shape.leaf,
+        })?
+        made.insert(key.clone(), n.id.clone())
+        if !code.is_empty() && shape.code_tool != "" && !shape.calls.contains("render") { codes.push(SeedCode { id: n.id.clone(), tool: shape.code_tool.clone(), code }) }
+        if text_at(config, "schema_file") is .Some(name) { run_script(c.db_file("things", n.id)?, read_seed_file(dir, name)?)? }
+        if type_id == one.core.store.SERVER_ENCRYPTED && (bool_at(config, "generate") ?? false) {
+            let secret = one.core.crypto.random_hex(32)
+            try { c.store.put_server_secret(c.key, n.id, text_or(config, "subtype", "api-key"), std.bytes.of_str(secret), allow_rules_in(config, "allow")?)? } catch {
+                Fault { status, message } => fail Fault { status, message },
+                e => fail store_fault(e),
+            }
+        }
+        let .Some(list) = t.get_first_view("connect") else { continue }
+        for j in 0..list.len() {
+            let .Some(l) = list.at_view(j) else { break }
+            let to = need_text(l, "to")?
+            // `../other#id` is a Thing of another folder.
+            let target = if to.starts_with("../") { after(to, "../") } else { "${set}#${to}" }
+            links.push(SeedLink { from: key.clone(), to: target, label: need_text(l, "as")?, allow: allow_rules_in(l, "allow")? })
+        }
+    }
+}
+
+priv fn read_seed_file(dir: str, name: str) -> str needs { std.sys.Fs } fails { Fault } {
+    if name.contains("/") || name.starts_with(".") { fail bad_request("'${name}' is not a file next to thing.toml") }
+    try { std.sys.Fs.read_text(std.path.join(dir, name))? } catch { _ => fail bad_request("can't read ${name}") }
+}
+
+/// Runs a script of several statements.
+priv fn run_script(path: str, sql: str) needs { std.sys.Fs } fails { Fault } {
+    try {
+        let db = bsqlite.Database.open_rw(path)?
+        defer bsqlite.Database.close(move db)
+        let _ = db.exec(sql)?
+    } catch { e => fail sql_fault(e, "the schema") }
+}

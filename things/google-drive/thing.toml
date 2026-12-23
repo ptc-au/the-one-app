@@ -1,0 +1,20 @@
+name = "google-drive"
+title = "Google Drive"
+
+[[thing]]
+id = "service"
+type = "server-service"
+title = "Google Drive"
+config = { code_file = "service.ts" }
+
+[[thing.connect]]
+as = "account"
+to = "../google-account#account"
+scopes = ["https://www.googleapis.com/auth/drive.readonly"]
+allow = [{ host = "www.googleapis.com", path = "/drive" }, { host = "www.googleapis.com", path = "/upload/drive" }]
+
+[[thing]]
+id = "link"
+type = "link"
+title = "Google Drive"
+config = { url = "https://drive.google.com/" }

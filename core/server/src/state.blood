@@ -1,0 +1,193 @@
+namespace one.core.server
+
+/// Why the server couldn't start.
+@derive(std.Show)
+pub struct StartError { pub message: str }
+
+/// What the store and the server's own files need.
+priv bundle Base = { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium }
+
+/// Everything but the plugins, behind one lock.
+pub linear struct Core {
+    cfg: ServerConfig,
+    store: one.core.store.Store,
+    db: bsqlite.Database,
+    /// Opens `server-encrypted` secrets.
+    key: Vec<u8>,
+    hub: one.core.device_link.RelayHub,
+    memory: Memory,
+}
+
+/// What is fine to lose in a restart.
+priv struct Memory {
+    challenges: Map<str, Challenge>,
+    pages: Map<str, PageTicket>,
+    layouts: Map<str, Layout>,
+    types: Map<str, TypeShape>,
+    next_connection: u64,
+    /// Waiting for the plugins that listen.
+    events: Vec<one.core.plugin_host.Event>,
+}
+
+/// The running server.
+///
+/// It has two locks. Plugin code calls back into Core, so hold `plugins` before `core` and never the
+/// other way round.
+pub linear struct AppServer {
+    priv core: std.sync.Shared<std.sync.Mutex<Core>>,
+    priv plugins: std.sync.Shared<std.sync.Mutex<one.core.plugin_host.PsHost>>,
+    /// Whether this start made the database.
+    priv is_fresh: bool,
+}
+
+priv const KEY_FILE: str = "server.key"
+priv const OWNER_TOKEN_FILE: str = "owner.token"
+priv const DAY_MS: i64 = 86_400_000
+
+/// Opens the database, the server's key and the owner's token, and makes them on the first start.
+pub fn AppServer.open(cfg: ServerConfig) -> AppServer needs { Base } fails { StartError } {
+    try {
+        one.core.crypto.init()?
+        let store = one.core.store.Store.open(cfg.data_dir)?
+        errdefer one.core.store.Store.close(move store)
+        let key = open_key(cfg.data_dir)?
+        let db = open_server_db(cfg.data_dir)?
+        errdefer bsqlite.Database.close(move db)
+        let is_fresh = store.list_workspaces()?.is_empty()
+        let hub = one.core.device_link.RelayHub.new(one.core.device_link.RelayLimits {})
+        for u in store.list_users()? {
+            for d in store.list_devices(u.id)? {
+                if d.status == "active" { hub.enroll(d.id) }
+            }
+        }
+        open_owner(mut store, cfg)?
+        let memory = Memory { challenges: Map.new(), pages: Map.new(), layouts: Map.new(), types: Map.new(), next_connection: 1, events: [] }
+        AppServer {
+            core: std.sync.Shared.new_mutex(Core { cfg: cfg.clone(), store, db, key, hub, memory }),
+            plugins: std.sync.Shared.new_mutex(one.core.plugin_host.PsHost.new()),
+            is_fresh,
+        }
+    } catch {
+        one.core.crypto.CryptoError.Unavailable => fail StartError { message: "libsodium doesn't work here" },
+        std.sys.IoError { path, .. } => fail StartError { message: "can't use ${path}" },
+        one.core.store.StoreError.TooNew => fail StartError { message: "${cfg.data_dir} was made by a newer version" },
+        Fault { message, .. } => fail StartError { message },
+        _ => fail StartError { message: "can't open the database in ${cfg.data_dir}" },
+    }
+}
+
+/// Lets go of the server. The databases close once the layers made from it are gone too.
+pub fn AppServer.close(move app: AppServer) needs { std.sys.Fs } {
+    let AppServer { core, plugins, is_fresh: _ } = move app
+    release_plugins(move plugins)
+    release_core(move core)
+}
+
+priv fn release_plugins(move plugins: std.sync.Shared<std.sync.Mutex<one.core.plugin_host.PsHost>>) { std.sync.Shared.release_mutex(move plugins) }
+
+/// Gives up one handle. The last one closes the databases.
+priv fn release_core(move core: std.sync.Shared<std.sync.Mutex<Core>>) needs { std.sys.Fs } {
+    std.sync.Shared.release_mutex_with(move core, |move c: Core| { Core.close(move c) })
+}
+
+pub fn Core.close(move c: Core) needs { std.sys.Fs } {
+    let Core { cfg: _, store, db, key: _, hub: _, memory: _ } = move c
+    bsqlite.Database.close(move db)
+    one.core.store.Store.close(move store)
+}
+
+/// The key that opens this server's secrets: 32 random bytes only this user can read.
+priv fn open_key(data_dir: str) -> Vec<u8> needs { Base } fails { std.sys.IoError, Fault } {
+    let path = std.path.join(data_dir, KEY_FILE)
+    if std.sys.Fs.exists(path)? {
+        let key = std.sys.Fs.read(path)?
+        if key.len() != one.core.crypto.AEAD_KEY_LEN { fail Fault { status: 500, message: "${path} is not a server key" } }
+        return key
+    }
+    let key = one.core.crypto.random_bytes(one.core.crypto.AEAD_KEY_LEN)
+    write_private(path, key)?
+    key
+}
+
+/// Writes a new file with mode 0600, so its contents are never readable by others, not even briefly.
+priv fn write_private(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.AtomicFile.create(path, 0o600u32)?
+    try { file.write_all(bytes)? } catch {
+        std.sys.IoError { kind, path: at } => {
+            std.sys.AtomicFile.abort(move file)
+            fail std.sys.io(kind, at)
+        },
+    }
+    std.sys.AtomicFile.commit_durable(move file, .Ordered)?
+}
+
+/// Makes sure the owner exists and `owner.token` signs them in.
+priv fn open_owner(mut store: one.core.store.Store, cfg: ServerConfig) needs { Base } fails { std.sys.IoError, one.core.store.StoreError, Fault } {
+    if !cfg.dev_user_email.contains("@") { fail bad_request("the owner's email is missing") }
+    let owner = try { store.get_user_by_email(cfg.dev_user_email)? } catch {
+        one.core.store.StoreError.NotFound => make_user(mut store, cfg.dev_user_email, "", .None, true)?,
+        _ => ?
+    }
+    let path = std.path.join(cfg.data_dir, OWNER_TOKEN_FILE)
+    if std.sys.Fs.exists(path)? {
+        let token = std.text.from_utf8_lossy(std.sys.Fs.read(path)?).trim()
+        let works = try { store.get_auth_session(token)?.user_id == owner.id } catch { one.core.store.StoreError.NotFound => false, _ => ? }
+        if works { return }
+    }
+    let token = store.create_auth_session(owner.id, .None, "owner-token", now_ms() + 3650 * DAY_MS)?
+    write_private(path, token)?
+}
+
+priv fn now_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000i64 }
+
+/// Adds a user, with a free username made from the start of their email.
+priv fn make_user(
+    mut store: one.core.store.Store, email: str, name: str, oidc_sub: Option<str>, is_owner: bool,
+) -> one.core.store.User needs { Base } fails { one.core.store.StoreError } {
+    let local = std.text.ascii_lower_str(email.split("@")[0])
+    let base = slug(local)
+    let shown = if name.is_empty() { local } else { name.clone() }
+    let username = base.clone()
+    let n: u64 = 2
+    loop {
+        let made = try store.create_user(one.core.store.NewUser { email: email.clone(), username: username.clone(), name: shown.clone(), is_owner, oidc_sub: oidc_sub.clone() })
+        match move made {
+            .Ok(u) => return u.clone(),
+            .Err(one.core.store.StoreError.Conflict) => {
+                // The email is taken, not just the username.
+                if n > 50 { fail one.core.store.StoreError.Conflict }
+                username = "${base}-${n}"
+                n += 1
+            },
+            .Err(e) => fail e,
+        }
+    }
+}
+
+/// `text` in lowercase letters, digits and single dashes.
+priv fn slug(text: str) -> str {
+    let out: str = ""
+    for b in std.bytes.of_str(std.text.ascii_lower_str(text)) {
+        if std.text.is_ascii_alnum(b) {
+            out.push_byte(b)
+        } else if !out.is_empty() && !out.ends_with("-") {
+            out.push("-")
+        }
+    }
+    let cut = out.trim_matches("-")
+    if cut.is_empty() { "thing" } else { cut }
+}
+
+/// Runs `f` with Core's lock held.
+pub fn AppServer.with_core<R>(app: AppServer, f: |mut Core| -> R from { f } fails E) -> R fails E {
+    with_lock(app.core, f)?
+}
+
+priv fn with_lock<R>(core: std.sync.Shared<std.sync.Mutex<Core>>, f: |mut Core| -> R from { f } fails E) -> R fails E {
+    std.sync.Shared.with_mutex<Core, R>(core, f)?
+}
+
+/// Runs `f` with the plugins' lock held.
+pub fn AppServer.with_plugins<R>(app: AppServer, f: |mut one.core.plugin_host.PsHost| -> R from { f } fails E) -> R fails E {
+    std.sync.Shared.with_mutex<one.core.plugin_host.PsHost, R>(app.plugins, f)?
+}

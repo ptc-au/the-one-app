@@ -1,0 +1,131 @@
+namespace one.core.server
+
+// A small server to test against: one plugin with a note type and a chat type, and one folder of Things.
+
+priv const TEST_MANIFEST: str = "[[plugin]]\nid = \"kit\"\npath = \"kit\"\nenabled = true\n"
+
+priv const TEST_PLUGIN_TOML: str = "id = \"kit\"
+name = \"Kit\"
+version = \"1.0.0\"
+description = \"For tests.\"
+entry = \"index.ts\"
+requires = []
+caps = [{ kind = \"http.fetch\", allow = [{ host = \"*\" }] }, { kind = \"http.serve\" }]
+"
+
+priv const TEST_PLUGIN: str = "
+export default {
+  id: 'kit',
+  setup(ctx) {
+    ctx.http.serve('note', (req, { call }) => ({
+      status: 200,
+      headers: { 'content-type': 'text/html', 'set-cookie': 'a=b' },
+      body: [req.method, req.path, req.headers.authorization ?? 'no token', call.thing.title].join(' '),
+    }));
+    ctx.thing.register({
+      type_id: 'note', title: 'Note', is_workspace: false, leaf: true,
+      permissions: [{ permission: 'read', title: 'Read', role: 'viewer' }, { permission: 'write', title: 'Write', role: 'editor' }],
+      config_schema: { type: 'object', properties: {} },
+      tools: [
+        { name: 'note_write', description: 'Write it.', permission: 'write',
+          input_schema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] },
+          handler: async ({ text }, { call: { thing } }) => { await ctx.thing.update(thing.id, { config: { text } }); return { text }; } },
+        { name: 'note_send', description: 'Send it with the key.', permission: 'write',
+          input_schema: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] },
+          handler: async ({ url }) => {
+            const key = await ctx.secret('key');
+            const res = await ctx.http.fetch(url, { headers: { authorization: 'Bearer ' + key } });
+            return { status: res.status, handle: key };
+          } },
+      ],
+      methods: {
+        render: { permission: 'read', handler: ({ size }, { call: { thing } }) => ({ type: 'text', text: size + ': ' + thing.config.text }) },
+        on_action: { permission: 'read', handler: ({ id }) => ({ open: null, tree: { type: 'text', text: 'tapped ' + id } }) },
+      },
+    });
+    ctx.thing.register({
+      type_id: 'chat', title: 'Chat', is_workspace: true, leaf: true,
+      permissions: [{ permission: 'use', title: 'Use', role: 'editor' }],
+      config_schema: { type: 'object', properties: {} },
+      tools: [
+        { name: 'session_send', description: 'Say something.', permission: 'use',
+          input_schema: { type: 'object', properties: { prompt: { type: 'string' } }, required: ['prompt'] },
+          handler: async ({ prompt }, { call: { thing } }) => { await ctx.thing.update(thing.id, { config: { status: prompt } }); return {}; } },
+        { name: 'session_handoff', description: 'Move it.', permission: 'use',
+          input_schema: { type: 'object', properties: { device: { type: 'string' } }, required: ['device'] },
+          handler: async ({ device }, { call: { thing } }) => { await ctx.thing.update(thing.id, { config: { device } }); return {}; } },
+      ],
+      methods: {},
+    });
+  },
+};
+"
+
+priv const TEST_THINGS: str = "name = \"start\"
+[[thing]]
+id = \"welcome\"
+type = \"note\"
+title = \"Welcome\"
+connect = [{ as = \"key\", to = \"made-here\", allow = [{ host = \"api.example.com\", path = \"/v1\" }] }]
+config = { text = \"hello\", http = { public = [\"POST /hook\"] } }
+[[thing]]
+id = \"made-here\"
+type = \"server-encrypted\"
+title = \"Made here\"
+config = { subtype = \"webhook\", generate = true, allow = [{ host = \"api.example.com\" }] }
+"
+
+priv const TEST_OWNER: str = "kim@example.com"
+
+/// Writes the plugin and Things into `root` and starts a server there. A second call opens the same data.
+priv fn start_test_server(root: str) -> AppServer needs { Base, http.Client, std.sys.Stdio } fails { std.sys.IoError, StartError } {
+    for dir in ["plugins", "plugins/kit", "things", "things/start"] {
+        let path = "${root}/${dir}"
+        if !std.sys.Fs.exists(path)? { std.sys.Fs.create_dir_mode(path, 0o700u32)? }
+    }
+    std.sys.Fs.write("${root}/plugins/manifest.toml", std.bytes.of_str(TEST_MANIFEST))?
+    std.sys.Fs.write("${root}/plugins/kit/plugin.toml", std.bytes.of_str(TEST_PLUGIN_TOML))?
+    std.sys.Fs.write("${root}/plugins/kit/index.ts", std.bytes.of_str(TEST_PLUGIN))?
+    std.sys.Fs.write("${root}/things/start/thing.toml", std.bytes.of_str(TEST_THINGS))?
+    let app = AppServer.open(ServerConfig {
+        host: "127.0.0.1", port: 0, data_dir: "${root}/data", plugins_dir: "${root}/plugins", things_dir: "${root}/things",
+        oidc_issuer: "https://id.example.com", oidc_client_id: "one", dev_user_email: TEST_OWNER,
+    })?
+    try { app.start()? } catch { StartError { message } => { AppServer.close(move app); fail StartError { message } } }
+    app
+}
+
+priv fn owner_token(root: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } { std.text.from_utf8_lossy(std.sys.Fs.read("${root}/data/owner.token")?) }
+
+priv struct Reply { status: u16, json: std.json.Value, text: str }
+
+/// Sends one request as whoever `token` belongs to, or as nobody when it's `""`.
+priv fn send(method: http.Method, path: str, token: str, body: str) -> Reply needs { http.App } {
+    let headers = if token == "" { "" } else { "Authorization: Bearer ${token}\r\n" }
+    let res = http.call(method, path, headers, body)
+    let text = body_text(res)
+    Reply { status: res.status, json: object_of(text), text }
+}
+
+priv fn body_text(res: http.Response) -> str { std.text.from_utf8_lossy(res.body.as_bytes()) }
+
+priv fn get(path: str, token: str) -> Reply needs { http.App } { send(.Get, path, token, "") }
+priv fn post(path: str, token: str, body: str) -> Reply needs { http.App } { send(.Post, path, token, body) }
+
+/// The objects at `key` in an answer.
+priv fn list_in(v: std.json.Value, key: str) -> Vec<std.json.Value> { items(v, key) ?? [] }
+
+/// The object in the snapshot's `list` whose `key` is `want`, or an empty one.
+priv fn find(v: std.json.Value, list: str, key: str, want: str) -> std.json.Value {
+    for item in list_in(v, list) { if text_at(item, key) == .Some(want.clone()) { return item.clone() } }
+    empty_object()
+}
+
+priv fn id_of(v: std.json.Value) -> str { text_or(v, "id", "") }
+
+/// Invites someone to a workspace as the owner, and gives their token.
+priv fn join(owner: str, workspace: str, role: str, email: str) -> str needs { http.App } {
+    let invite = post("/api/auth/invites", owner, "{\"workspace\":${quoted(workspace)},\"role\":${quoted(role)}}")
+    let joined = post("/api/auth/invite", "", "{\"code\":${quoted(text_or(invite.json, "code", ""))},\"email\":${quoted(email)},\"name\":${quoted(email.split("@")[0])}}")
+    text_or(joined.json, "token", "")
+}

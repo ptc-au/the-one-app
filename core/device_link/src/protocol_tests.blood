@@ -1,0 +1,139 @@
+namespace one.core.device_link
+
+priv fn envelope(from_device: str, to_device: str) -> RelayEnvelope {
+    let e = RelayEnvelope {
+        envelope_id: "e1",
+        from_device: from_device.clone(),
+        to_device: to_device.clone(),
+        sender_pub_key: "phone-key",
+        ciphertext_hex: "c0ffee",
+        sig_hex: "",
+        sent_at_ms: 5,
+    }
+    RelayEnvelope.signed(move e) { m => test_sign("phone-key", m) }
+}
+
+test "wire types survive JSON" {
+    let e = envelope("phone", "laptop")
+    assert std.json.decode<RelayEnvelope>(std.json.encode(e))? == e
+    for c in every_command() {
+        let cmd = signed(OWNER, c.clone())
+        let back = std.json.decode<SignedCommand>(std.json.encode(cmd))?
+        assert back == cmd
+        assert verify(laptop(), back) is .None
+    }
+}
+
+test "moving bytes between fields changes the signed message" {
+    let a = signing_message("d", ["ab", "c"])
+    let b = signing_message("d", ["a", "bc"])
+    assert a.view_of() != b.view_of()
+}
+
+test "an envelope opens only for its device and from the expected peer" {
+    let e = envelope("phone", "laptop")
+    assert e.is_from("phone-key", "laptop") { (k: str, m: [u8], s: str) -> bool => test_verify(k, m, s) }
+    assert !e.is_from("phone-key", "desktop") { (k: str, m: [u8], s: str) -> bool => test_verify(k, m, s) }
+    assert !e.is_from("other-key", "laptop") { (k: str, m: [u8], s: str) -> bool => test_verify(k, m, s) }
+    let changed = RelayEnvelope { ciphertext_hex: "bad", ..e.clone() }
+    assert !changed.is_from("phone-key", "laptop") { (k: str, m: [u8], s: str) -> bool => test_verify(k, m, s) }
+    // The server signs its own envelope and says it's from the phone.
+    let forged = RelayEnvelope { sender_pub_key: SERVER, ..e.clone() }
+    forged.sig_hex = test_sign(SERVER, forged.signing_bytes())
+    assert !forged.is_from("phone-key", "laptop") { (k: str, m: [u8], s: str) -> bool => test_verify(k, m, s) }
+}
+
+priv fn transcript() -> Vec<SignedTranscriptFrame> {
+    let chain = TranscriptChain.new("s1", "laptop")
+    let out: Vec<SignedTranscriptFrame> = []
+    for text in ["one", "two", "three"] {
+        out.push(TranscriptChain.append(
+            mut chain,
+            .Assistant,
+            std.json.encode(text),
+            { m => test_hash(m) },
+            { m => test_sign("laptop-key", m) },
+        ))
+    }
+    out
+}
+
+/// Reads frames as another device would, and returns the first problem.
+priv fn read_transcript(frames: [SignedTranscriptFrame]) -> Option<TranscriptError> {
+    let chain = TranscriptChain.new("s1", "laptop")
+    for f in frames {
+        let r = chain.accept(f, "laptop-key", { m => test_hash(m) }, { (k: str, m: [u8], s: str) -> bool => test_verify(k, m, s) })
+        if r is .Err(e) { return .Some(e) }
+    }
+    .None
+}
+
+test "a server can't forge, change, reorder or drop transcript frames" {
+    let good = transcript()
+    assert read_transcript(good) is .None
+
+    assert read_transcript([good[1].clone(), good[0].clone()]) == .Some(.OutOfOrder { expected_seq: 0 })
+    assert read_transcript([good[0].clone(), good[2].clone()]) == .Some(.OutOfOrder { expected_seq: 1 })
+
+    let renumbered = SignedTranscriptFrame { seq: 1, ..good[2].clone() }
+    assert read_transcript([good[0].clone(), renumbered.clone()]) == .Some(.BrokenChain)
+    renumbered.prev_hash = good[1].prev_hash.clone()
+    assert read_transcript([good[0].clone(), renumbered.clone()]) == .Some(.BadSignature)
+
+    let edited = SignedTranscriptFrame { content_json: "\"evil\"", ..good[0].clone() }
+    assert read_transcript([edited.clone()]) == .Some(.BadSignature)
+    edited.device_sig = test_sign(SERVER, edited.signing_bytes())
+    assert read_transcript([edited.clone()]) == .Some(.BadSignature)
+    assert read_transcript([SignedTranscriptFrame { role: .User, ..good[0].clone() }]) == .Some(.BadSignature)
+
+    assert read_transcript([SignedTranscriptFrame { session_id: "s2", ..good[0].clone() }]) == .Some(.WrongSession)
+    assert read_transcript([SignedTranscriptFrame { device_id: "phone", ..good[0].clone() }]) == .Some(.WrongDevice)
+}
+
+priv fn hub() -> RelayHub {
+    let h = RelayHub.new(RelayLimits { max_queued: 2 })
+    h.enroll("phone")
+    h.enroll("laptop")
+    let _ = h.connect("phone", 1, 100)
+    h
+}
+
+test "the hub queues for offline devices and passes envelopes on unchanged" {
+    let h = hub()
+    let e = envelope("phone", "laptop")
+    assert h.route(1, e.clone()) == .Ok(.None)
+    assert h.status("laptop") == .Some(DeviceStatus { online: false, last_seen_ms: 0, queued: 1 })
+    assert h.connect("laptop", 2, 200).is_ok()
+    assert h.route(1, e.clone()) == .Ok(.Some(2))
+    assert h.drain("laptop", 1).is_empty()
+    assert h.drain("laptop", 2) == [e.clone(), e.clone()]
+    assert h.drain("laptop", 2).is_empty()
+}
+
+test "the hub refuses false senders, unknown devices and full queues" {
+    let h = hub()
+    let _ = h.connect("laptop", 2, 100)
+    assert h.route(2, envelope("phone", "laptop")) == .Err(.SenderMismatch)
+    assert h.route(1, envelope("phone", "nobody")) == .Err(.UnknownDevice)
+    assert h.connect("nobody", 9, 100).err() == .Some(.UnknownDevice)
+    assert h.route(1, envelope("phone", "laptop")).is_ok()
+    assert h.route(1, envelope("phone", "laptop")).is_ok()
+    assert h.route(1, envelope("phone", "laptop")) == .Err(.QueueFull)
+    h.remove("laptop")
+    assert h.status("laptop") is .None
+
+    let small = RelayHub.new(RelayLimits { max_envelope_bytes: 10 })
+    small.enroll("phone")
+    let _ = small.connect("phone", 1, 100)
+    assert small.route(1, envelope("phone", "phone")) == .Err(.EnvelopeTooLarge)
+}
+
+test "a late close of an old connection doesn't take a device offline" {
+    let h = hub()
+    let _ = h.connect("phone", 5, 200)
+    h.disconnect("phone", 1, 300)
+    assert h.status("phone") == .Some(DeviceStatus { online: true, last_seen_ms: 200, queued: 0 })
+    h.touch("phone", 5, 400)
+    h.disconnect("phone", 5, 500)
+    assert h.status("phone") == .Some(DeviceStatus { online: false, last_seen_ms: 500, queued: 0 })
+}

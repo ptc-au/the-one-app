@@ -1,0 +1,11 @@
+id = "device-service"
+name = "Device Service"
+version = "0.1.0"
+description = "Runs your own signed code and helpers on one of your devices."
+entry = "index.ts"
+requires = []
+caps = [
+  { kind = "device.native", targets = ["*"] },
+  { kind = "code.run" },
+  { kind = "db" },
+]

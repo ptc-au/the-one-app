@@ -1,0 +1,61 @@
+namespace one.core.store
+
+/// Saves `bytes` under their hash and returns it. Saving the same bytes again changes nothing.
+pub fn Store.put_blob(s: Store, bytes: [u8]) -> str needs { std.sys.Fs, one.core.crypto.Sodium } fails { StoreError } {
+    let hash = one.core.crypto.sha256_or_blake2b_hex(bytes)
+    let path = blob_path(s, hash)
+    try {
+        if !std.sys.Fs.exists(path)? { std.sys.Fs.write_durable(path, bytes, .Ordered)? }
+    } catch { std.sys.IoError { .. } => fail StoreError.Io }
+    hash
+}
+
+/// Reads a blob and checks it still matches its hash.
+pub fn Store.get_blob(s: Store, hash: str) -> Vec<u8> needs { std.sys.Fs, one.core.crypto.Sodium } fails { StoreError } {
+    // Also keeps `hash` from naming a file outside `blobs/`.
+    if hash.len() != 64 || !std.enc.is_lower_hex(hash) { fail .Invalid }
+    let bytes = try { std.sys.Fs.read(blob_path(s, hash))? } catch {
+        std.sys.IoError { kind, .. } => if kind is .NotFound { fail StoreError.NotFound } else { fail StoreError.Io }
+    }
+    if one.core.crypto.sha256_or_blake2b_hex(bytes) != hash { fail .Corrupt }
+    bytes
+}
+
+priv fn blob_path(s: Store, hash: str) -> str { std.path.join(std.path.join(s.data_dir, "blobs"), hash) }
+
+/// Copies the database to `dest_path` as one complete SQLite file. `dest_path` gets the whole
+/// snapshot or is not touched. Blobs are not included.
+pub fn Store.snapshot_db(mut s: Store, dest_path: str) needs { std.sys.Fs, one.core.crypto.Sodium } fails { StoreError } {
+    let tmp = "$dest_path.${one.core.crypto.random_hex(8)}.tmp"
+    defer remove_quiet(tmp)
+    defer remove_quiet("$tmp-wal")
+    defer remove_quiet("$tmp-shm")
+    copy_db_files(mut s, tmp)?
+    // Fold the log into the copy. Opening it also checks every page.
+    let db = try { bsqlite.Database.open_rw(tmp)? } catch { e => fail db_error(e, .None) }
+    let folded = try db.exec("PRAGMA journal_mode=DELETE")
+    bsqlite.Database.close(move db)
+    if folded is .Err(e) { fail db_error(e, .None) }
+    try {
+        let fd = std.sys.Fs.open(tmp, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.sync(fd, .Stable)?
+        std.sys.Fs.rename(tmp, dest_path)?
+        let dir = std.path.parent(dest_path) ?? "."
+        std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(if dir.is_empty() { "." } else { dir }))?
+    } catch { std.sys.IoError { .. } => fail StoreError.Io }
+}
+
+/// Copies the database and its log while holding the write lock. No commit can land between the two
+/// copies, and pages a checkpoint moves meanwhile are still in the log.
+priv fn copy_db_files(mut s: Store, tmp: str) needs { std.sys.Fs } fails { StoreError } {
+    let main = std.path.join(s.data_dir, DB_FILE)
+    begin(mut s)?
+    defer rollback(mut s)
+    try {
+        let _ = std.sys.Fs.copy_file(main, tmp)?
+        if std.sys.Fs.exists("$main-wal")? { let _ = std.sys.Fs.copy_file("$main-wal", "$tmp-wal")? }
+    } catch { std.sys.IoError { .. } => fail StoreError.Io }
+}
+
+priv fn remove_quiet(path: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove(path) }

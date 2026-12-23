@@ -1,0 +1,9 @@
+id = "agents-md"
+name = "AGENTS.md"
+version = "0.1.0"
+description = "Gives agents the instructions of the place they work in."
+entry = "index.ts"
+requires = ["session"]
+caps = [
+  { kind = "hooks" },
+]

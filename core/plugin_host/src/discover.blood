@@ -1,0 +1,191 @@
+namespace one.core.plugin_host
+
+/// A plugin found on disk.
+pub struct Found {
+    pub dir: str
+    pub manifest: Manifest
+}
+
+/// Why one plugin can't load. The others still do.
+@derive(std.Eq, std.Show)
+pub struct LoadProblem {
+    /// The plugin's id, or its folder when the manifest can't be read.
+    pub plugin: str
+    pub reason: str
+}
+
+pub struct Discovery {
+    /// Plugins that can load, each after everything it requires.
+    pub found: Vec<Found>
+    pub problems: Vec<LoadProblem>
+}
+
+/// Reads the `plugin.toml` in `dir`.
+pub fn read_manifest(dir: str) -> Manifest needs { std.sys.Fs } fails { HostError } {
+    let text = try { std.sys.Fs.read_text("${dir}/plugin.toml")? } catch {
+        std.sys.IoError { .. } => fail HostError.not_found("there is no readable plugin.toml in ${dir}"),
+        std.Malformed { .. } => fail HostError.invalid("plugin.toml is not UTF-8 text"),
+    }
+    Manifest.parse(text)?
+}
+
+/// Finds the plugins in the folders of `root`. A folder that starts with `.` is skipped.
+pub fn discover(root: str) -> Discovery needs { std.sys.Fs } fails { HostError } {
+    let entries = try { std.sys.Fs.list(root)? } catch {
+        std.sys.IoError { .. } => fail HostError.not_found("can't read the plugin folder ${root}"),
+    }
+    let names = [e.name.clone() for e in entries if !(e.kind is .File) && !e.name.starts_with(".")]
+    names.sort()
+    read_all([Listed { id: "", name: n.clone(), dir: "${root}/${n}" } for n in names], [])
+}
+
+/// Finds the plugins that `manifest.toml` in `root` lists, or every folder when there is no such file.
+///
+/// ```toml
+/// [[plugin]]
+/// id = "weather"
+/// path = "weather"
+/// enabled = true
+/// ```
+///
+/// `path` is a folder inside `root` and defaults to the id. One with `enabled = false` is left out.
+pub fn discover_manifest(root: str) -> Discovery needs { std.sys.Fs } fails { HostError } {
+    let file = "${root}/manifest.toml"
+    let text = try {
+        if !std.sys.Fs.exists(file)? { return discover(root)? }
+        std.sys.Fs.read_text(file)?
+    } catch {
+        std.sys.IoError { .. } => fail HostError.failed("can't read ${file}"),
+        std.Malformed { .. } => fail HostError.invalid("manifest.toml is not UTF-8 text"),
+        HostError { kind, message } => fail HostError { kind, message },
+    }
+    let doc = try { toml.parse(text)? } catch {
+        toml.Error { line, col, msg, .. } => fail HostError.invalid("manifest.toml line ${line}, column ${col}: ${msg}"),
+    }
+    only_keys(doc, ["plugin"], "manifest.toml")?
+    let items: Vec<toml.Value> = match doc.get("plugin") {
+        .None => [],
+        .Some(toml.Value.Array { items }) => items.clone(),
+        .Some(_) => fail HostError.invalid("manifest.toml must list plugins as [[plugin]] tables"),
+    }
+    let listed: Vec<Listed> = []
+    let problems: Vec<LoadProblem> = []
+    for item in items {
+        only_keys(item, ["id", "path", "enabled"], "a plugin in manifest.toml")?
+        let id = need_str(item, "id", "a plugin in manifest.toml")?
+        let enabled = match item.get("enabled") {
+            .None => true,
+            .Some(toml.Value.Bool { v }) => v,
+            .Some(_) => fail HostError.invalid("plugin '${id}': enabled must be true or false"),
+        }
+        if !enabled { continue }
+        let path = opt_str(item, "path", "plugin '${id}'")? ?? id
+        let inside: Option<str> = if path.starts_with("/") { .None } else { resolve_path("", path) }
+        match inside {
+            .Some(p) => listed.push(Listed { id: id.clone(), name: id.clone(), dir: "${root}/${p}" }),
+            .None => problems.push(LoadProblem { plugin: id.clone(), reason: "its path '${path}' is outside the plugin folder" }),
+        }
+    }
+    read_all(listed, problems)
+}
+
+/// A folder to read a plugin from.
+priv struct Listed {
+    /// The id its `plugin.toml` must have, or `""` for any.
+    id: str
+    /// What to call it when it can't be read.
+    name: str
+    dir: str
+}
+
+priv fn read_all(listed: Vec<Listed>, before: Vec<LoadProblem>) -> Discovery needs { std.sys.Fs } {
+    let all: Vec<Found> = []
+    let problems: Vec<LoadProblem> = before.clone()
+    for l in listed {
+        let read = try read_manifest(l.dir)
+        match read {
+            .Err(e) => problems.push(LoadProblem { plugin: l.name.clone(), reason: e.message.clone() }),
+            .Ok(m) => {
+                let twin: str = ""
+                for f in all {
+                    if f.manifest.id == m.id { twin = f.dir.clone() }
+                }
+                if l.id != "" && l.id != m.id {
+                    problems.push(LoadProblem { plugin: l.name.clone(), reason: "its plugin.toml says its id is '${m.id}'" })
+                } else if twin != "" {
+                    problems.push(LoadProblem { plugin: l.name.clone(), reason: "id '${m.id}' is already used by ${twin}" })
+                } else {
+                    all.push(Found { dir: l.dir.clone(), manifest: m.clone() })
+                }
+            },
+        }
+    }
+    let sorted = sort_plugins([f.manifest.clone() for f in all])
+    let found: Vec<Found> = []
+    for id in sorted.order {
+        for f in all {
+            if f.manifest.id == id { found.push(f.clone()) }
+        }
+    }
+    for p in sorted.problems { problems.push(p.clone()) }
+    Discovery { found, problems }
+}
+
+pub struct SortedPlugins {
+    /// Ids, each after everything it requires. Ties go in alphabetical order.
+    pub order: Vec<str>
+    pub problems: Vec<LoadProblem>
+}
+
+/// Puts plugins in load order. One with a missing requirement or in a cycle becomes a problem, and so
+/// does anything that needs it.
+pub fn sort_plugins(manifests: Vec<Manifest>) -> SortedPlugins {
+    let left: Vec<Manifest> = manifests.clone()
+    left.sort_by({ (a: Manifest, b: Manifest) -> std.Ordering => a.id.cmp(b.id) })
+    let order: Vec<str> = []
+    loop {
+        let next: Option<u64> = .None
+        for i in 0..left.len() {
+            if first_unmet(left[i], order) is .None {
+                next = .Some(i)
+                break
+            }
+        }
+        let .Some(i) = next else { break }
+        let id = left[i].id.clone()
+        order.push(id.clone())
+        left.retain({ m => m.id != id })
+    }
+    let problems = [LoadProblem { plugin: m.id.clone(), reason: stuck_reason(m, left, order) } for m in left]
+    SortedPlugins { order, problems }
+}
+
+priv fn first_unmet(m: Manifest, ready: Vec<str>) -> Option<str> {
+    for r in m.r#requires {
+        if !ready.contains(r) { return .Some(r.clone()) }
+    }
+    .None
+}
+
+/// Why `m` never became ready: a requirement that isn't installed, a cycle, or a requirement that is stuck.
+priv fn stuck_reason(m: Manifest, stuck: Vec<Manifest>, ready: Vec<str>) -> str {
+    let need = first_unmet(m, ready) ?? ""
+    let path: Vec<str> = [m.id.clone()]
+    let at = need.clone()
+    loop {
+        path.push(at.clone())
+        if at == m.id { return "it requires itself: ${std.text.join(path, " -> ")}" }
+        let next: Option<str> = .None
+        for s in stuck {
+            if s.id == at { next = first_unmet(s, ready) }
+        }
+        let .Some(n) = next else {
+            // Only an id that isn't installed has no manifest among the stuck ones.
+            if at == need { return "it requires '${need}', which isn't installed" }
+            break
+        }
+        if path.contains(n) && n != m.id { break }
+        at = n
+    }
+    "it requires '${need}', which can't load"
+}

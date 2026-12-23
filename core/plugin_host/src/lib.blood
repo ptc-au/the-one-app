@@ -1,5 +1,63 @@
 namespace one.core.plugin_host
 
-pub fn version() -> str {
-    "0.1.0"
+/// What kind of failure a `HostError` is, so a caller can answer with the right status.
+@derive(std.Eq, std.Show, Copy)
+pub enum ErrorKind {
+    /// A cap, allow rule, permission or hook said no.
+    Denied,
+    /// No such plugin, tool, secret, job or file.
+    NotFound,
+    /// The input, manifest or registration is malformed.
+    Invalid,
+    /// The plugin's code or an outside call failed.
+    Failed,
+}
+
+@derive(std.Eq, std.Show)
+pub struct HostError {
+    pub kind: ErrorKind
+    pub message: str
+}
+
+pub fn HostError.denied(message: str) -> HostError { HostError { kind: .Denied, message: message.clone() } }
+pub fn HostError.not_found(message: str) -> HostError { HostError { kind: .NotFound, message: message.clone() } }
+pub fn HostError.invalid(message: str) -> HostError { HostError { kind: .Invalid, message: message.clone() } }
+pub fn HostError.failed(message: str) -> HostError { HostError { kind: .Failed, message: message.clone() } }
+
+/// The error name plugin code sees.
+priv fn error_name(k: ErrorKind) -> str {
+    match k {
+        .Denied => "Denied",
+        .NotFound => "NotFound",
+        .Invalid => "Invalid",
+        .Failed => "Failed",
+    }
+}
+
+/// Whether `s` is 1 to 64 characters of `a-z`, `0-9`, and those in `extra`, starting with a letter or digit.
+priv fn is_name(s: str, extra: str) -> bool {
+    let bs: [u8] = s
+    let ex: [u8] = extra
+    if bs.len() == 0 || bs.len() > 64 { return false }
+    for i in 0..bs.len() {
+        let b = bs[i]
+        let plain = (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
+        if !plain && (i == 0 || std.bytes.find(ex, 0, ex.len(), [b]) >= ex.len()) { return false }
+    }
+    true
+}
+
+priv fn one_of(list: [str], x: str) -> bool {
+    for s in list {
+        if s == x { return true }
+    }
+    false
+}
+
+/// Whether `text` is one JSON value of `kind`.
+priv fn is_json(text: str, kind: std.json.Kind) -> bool {
+    let c = std.json.Cursor.new(text)
+    let got = try { c.kind()? } catch { std.json.Bad { .. } => return false }
+    if got != kind { return false }
+    try { c.skip_value()?; c.at_end() } catch { std.json.Bad { .. } => false }
 }

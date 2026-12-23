@@ -1,0 +1,34 @@
+namespace one.core.server
+
+// Small pieces every handler uses to read a request and write an answer.
+
+priv fn json_ok(text: str) -> http.Response { http.Response.text(200, text.clone()).with_content_type("application/json") }
+
+priv fn done() -> http.Response { json_ok("{\"ok\":true}") }
+
+priv fn fault_response(f: Fault) -> http.Response {
+    http.Response.text(f.status, "{\"ok\":false,\"error\":${quoted(f.message)}}").with_content_type("application/json")
+}
+
+/// The body as a JSON object. An empty body is an empty object.
+priv fn body_object(req: http.Request) -> std.json.Value fails { Fault } {
+    let bytes = req.body_bytes()
+    if bytes.is_empty() { return empty_object() }
+    let v = try { std.json.Value.parse_bytes(bytes)? } catch { std.json.Bad { .. } => fail bad_request("the body is not JSON") }
+    if !v.is_object() { fail bad_request("the body must be a JSON object") }
+    v
+}
+
+priv fn query_pairs(req: http.Request) -> Vec<(str, str)> {
+    http.parse_query_pairs(std.text.from_utf8_lossy(req.query())) ?? []
+}
+
+priv fn query_value(req: http.Request, key: str) -> Option<str> {
+    for pair in query_pairs(req) {
+        if pair.0 == key { return .Some(pair.1.clone()) }
+    }
+    .None
+}
+
+/// `text` without `prefix` at its start, if it's there.
+priv fn after(text: str, prefix: str) -> str { std.text.strip_prefix(text, prefix) ?? text.clone() }

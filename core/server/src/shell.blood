@@ -1,0 +1,343 @@
+namespace one.core.server
+
+// What the Shell draws, and what it can ask for. Both only cover what the signed-in person may see and do.
+
+/// A widget's drawing, kept until it's too old or an event it follows comes in.
+priv struct Layout { json: str, revision_key: str, expires_at: i64 }
+
+priv const MAX_MESSAGES: i64 = 200
+priv const DEFAULT_REFRESH_S: i64 = 300
+/// Drawing widgets runs their code. One snapshot spends at most this long on it, and the rest say so.
+priv const DRAW_BUDGET_MS: i64 = 3000
+
+/// `GET /api/shell/snapshot`.
+priv fn snapshot(app: AppServer, who: Who) -> http.Response needs { Hosted } fails { Fault } {
+    draw_widgets(app, who)?
+    app.with_core(|mut c: Core| -> http.Response { json_ok(c.snapshot_json(who)?).with_header("Cache-Control", "no-store") })?
+}
+
+/// Draws the widgets this person sees whose drawing is missing or old.
+priv fn draw_widgets(app: AppServer, who: Who) needs { Hosted } fails { Fault } {
+    let stale = app.with_core(|mut c: Core| -> Vec<Node> {
+        let out: Vec<Node> = []
+        for n in c.visible(who.caller)? {
+            if c.shape_of(n.type_id).calls.contains("render") && !c.is_drawn(who, n) { out.push(n.clone()) }
+        }
+        out
+    })?
+    let start = now_ms()
+    for n in stale {
+        if now_ms() - start > DRAW_BUDGET_MS { break }
+        let size = widget_size(n)
+        let drawn = try call_thing(app, who.caller, n.id, "render", object_of("{\"size\":${quoted(size)}}"))
+        let json = match drawn { .Ok(json) => json.clone(), .Err(e) => text_layout(e.message) }
+        app.with_core(|mut c: Core| { c.keep_layout(who, n, json) })
+    }
+}
+
+priv fn widget_size(n: Node) -> str {
+    let sizes = text_list(n.config(), "sizes")
+    if sizes.is_empty() || sizes.contains("medium") { "medium" } else { sizes[0].clone() }
+}
+
+priv fn text_layout(message: str) -> str { "{\"type\":\"text\",\"style\":\"caption\",\"text\":${quoted(message)}}" }
+
+priv fn layout_key(who: Who, id: str) -> str { "${who.user_id}/${id}" }
+
+pub fn Core.is_drawn(c: Core, who: Who, n: Node) -> bool needs { std.sys.Clock } {
+    match c.memory.layouts.get_view(layout_key(who, n.id)) {
+        .Some(l) => l.expires_at > now_ms() && l.revision_key == "${n.config_toml}${n.data_json}",
+        .None => false,
+    }
+}
+
+pub fn Core.keep_layout(mut c: Core, who: Who, n: Node, json: str) needs { std.sys.Clock } {
+    let seconds = std.num.clamp(int_at(n.config(), "refresh_seconds") ?? DEFAULT_REFRESH_S, 5, 86_400)
+    c.memory.layouts.insert(layout_key(who, n.id), Layout {
+        json: json.clone(), revision_key: "${n.config_toml}${n.data_json}", expires_at: now_ms() + seconds * 1000,
+    })
+}
+
+/// Drops the drawings of widgets that follow one of these events. A Thing's own events start with its id,
+/// and widgets name only what comes after that.
+pub fn Core.forget_layouts(mut c: Core, events: Vec<str>) needs { std.sys.Fs } {
+    let names = [e.split(".")[e.split(".").len() - 1].clone() for e in events]
+    let gone: Vec<str> = []
+    for key in c.memory.layouts.keys() {
+        let id = key.split("/")[1].clone()
+        let node = c.node(id) ?? Option<Node>.None
+        let follows = match node { .Some(n) => text_list(n.config(), "refresh_on"), .None => continue }
+        for f in follows {
+            if names.contains(f) || events.contains(f) { gone.push(key.clone()); break }
+        }
+    }
+    for key in gone { let _ = c.memory.layouts.remove(key) }
+}
+
+pub fn Core.snapshot_json(mut c: Core, who: Who) -> str needs { Base } fails { Fault } {
+    let all = c.visible(who.caller)?
+    let roots = [n.id.clone() for n in all if n.is_workspace && n.parent_id is .None]
+    let workspaces: Vec<str> = []
+    let things: Vec<str> = []
+    let members: Vec<str> = []
+    let sessions: Vec<str> = []
+    let widgets: Vec<str> = []
+    let named: Vec<str> = []
+    for n in all {
+        if n.is_workspace && c.is_session(n) {
+            sessions.push(c.session_json(n, all)?)
+            for m in c.members_json(n.id)? { members.push(m.clone()) }
+            continue
+        }
+        // Someone may see a Thing without the workspaces it's in. Then the way there gets names, and nothing else.
+        for w in try { one.core.world.inert_ancestors(mut c.store, who.caller, if n.is_workspace { n.id } else { n.parent_id ?? "" })? } catch { e => fail store_fault(e) } {
+            if named.contains(w.id) { continue }
+            named.push(w.id.clone())
+            workspaces.push(shell_workspace(w.id, w.name, w.parent_id ?? "", true, roots))
+        }
+        if n.is_workspace {
+            let w = try { c.store.get_workspace(n.id)? } catch { e => fail store_fault(e) }
+            workspaces.push(shell_workspace(w.id, w.name, w.parent_id ?? "", w.is_private, roots))
+            for m in c.members_json(n.id)? { members.push(m.clone()) }
+            continue
+        }
+        let config = n.config()
+        let shape = c.shape_of(n.type_id)
+        let is_secret = n.type_id == one.core.store.SERVER_ENCRYPTED || n.type_id == one.core.store.E2E_ENCRYPTED
+        let url = if shape.pages { "/s/${n.id}/" } else { text_or(config, "url", "") }
+        things.push("{\"id\":${quoted(n.id)},\"workspace\":${quoted(n.parent_id ?? "")},\"type\":${quoted(n.type_id)},\"name\":${quoted(n.title)},\"url\":${quoted(url)},\"toml\":${quoted(n.config_toml)},\"device\":${quoted(text_or(config, "device", ""))},\"private\":${is_secret}}")
+        if shape.calls.contains("render") {
+            let layout = match c.memory.layouts.get_view(layout_key(who, n.id)) { .Some(l) => l.json.clone(), .None => text_layout("Loading") }
+            widgets.push("{\"id\":${quoted(n.id)},\"workspace\":${quoted(n.parent_id ?? "")},\"title\":${quoted(n.title)},\"layout\":${layout}}")
+        }
+    }
+    let user = try { c.store.get_user(who.user_id)? } catch { e => fail store_fault(e) }
+    let (devices, grants) = c.devices_json(who)?
+    "{\"user\":{\"name\":${quoted(user.name)}},\"workspaces\":${json_list(workspaces)},\"things\":${json_list(things)},\"members\":${json_list(members)},\"devices\":${json_list(devices)},\"grants\":${json_list(grants)},\"sessions\":${json_list(sessions)},\"widgets\":${json_list(widgets)}}"
+}
+
+/// The network's top workspace is where shared roles go, not a place with its own sign-ins. The Shell
+/// takes the topmost parent as the browser profile, so what is right below the top has no parent here.
+priv fn shell_workspace(id: str, name: str, parent: str, is_private: bool, roots: Vec<str>) -> str {
+    let shown = if roots.contains(parent) { "" } else { parent.clone() }
+    "{\"id\":${quoted(id)},\"name\":${quoted(name)},\"parent\":${quoted(shown)},\"private\":${is_private}}"
+}
+
+/// A conversation is a workspace type that nothing goes inside and that some driver runs.
+pub fn Core.is_session(c: Core, n: Node) -> bool {
+    let shape = c.shape_of(n.type_id)
+    n.type_id != PLAIN_WORKSPACE && shape.is_workspace && shape.leaf && text_at(n.config(), "driver").is_some()
+}
+
+pub fn Core.session_json(mut c: Core, n: Node, all: Vec<Node>) -> str needs { std.sys.Fs } fails { Fault } {
+    let config = n.config()
+    let messages: Vec<str> = []
+    for r in c.rows("SELECT role, content_json FROM transcript WHERE session_id = ? ORDER BY seq DESC LIMIT ?", [text(n.id), bsqlite.OwnedVal.Int(MAX_MESSAGES)])? {
+        let content = object_of(cell(r, 1))
+        let said = text_at(content, "text") ?? text_at(content, "name") ?? text_or(content, "error", "")
+        if !said.is_empty() { messages.push("{\"role\":${quoted(cell(r, 0))},\"text\":${quoted(said)}}") }
+    }
+    messages.reverse()
+    let helpers = ["{\"name\":${quoted(h.title)},\"driver\":${quoted(text_or(h.config(), "driver", ""))},\"status\":${quoted(text_or(h.config(), "status", "idle"))}}"
+        for h in all if h.is_workspace && text_at(h.config(), "parent_session") == .Some(n.id.clone())]
+    let secret: str = "null"
+    let asked = c.rows("SELECT thing_id, label, allow_json FROM secret_requests WHERE session_id = ? ORDER BY created_at LIMIT 1", [text(n.id)])?
+    if !asked.is_empty() {
+        let places = try { [ "${r.host}${if r.path_prefix == "/" { "" } else { r.path_prefix }}" for r in std.json.decode<Vec<one.core.crypto.AllowRule>>(cell(asked[0], 2))? ] } catch { std.json.Bad { .. } => [] }
+        secret = "{\"id\":${quoted(cell(asked[0], 0))},\"label\":${quoted(cell(asked[0], 1))},\"allow\":${quoted(std.text.join(places, ", "))}}"
+    }
+    "{\"id\":${quoted(n.id)},\"workspace\":${quoted(n.parent_id ?? "")},\"title\":${quoted(n.title)},\"driver\":${quoted(text_or(config, "driver", ""))},\"device\":${quoted(text_or(config, "device", ""))},\"status\":${quoted(text_or(config, "status", "idle"))},\"messages\":${json_list(messages)},\"subagents\":${json_list(helpers)},\"secret\":${secret}}"
+}
+
+/// Who has a role in a workspace, given there or from above. Roles from above stop at a private one.
+pub fn Core.members_json(mut c: Core, id: str) -> Vec<str> needs { std.sys.Fs } fails { Fault } {
+    let out: Vec<str> = []
+    let seen: Vec<one.core.store.Party> = []
+    let at: Option<str> = .Some(id.clone())
+    while at is .Some(here) {
+        let w = try { c.store.get_workspace(here)? } catch { e => fail store_fault(e) }
+        for r in try { c.store.list_roles_on(.Workspace, here)? } catch { e => fail store_fault(e) } {
+            if seen.contains(r.party) { continue }
+            seen.push(r.party.clone())
+            let (name, kind) = c.party_name(r.party)?
+            out.push("{\"workspace\":${quoted(id)},\"name\":${quoted(name)},\"kind\":${quoted(kind)},\"role\":${quoted(r.role)},\"inherited\":${here != id}}")
+        }
+        at = if w.is_private { .None } else { w.parent_id.clone() }
+    }
+    out
+}
+
+pub fn Core.party_name(mut c: Core, p: one.core.store.Party) -> (str, str) needs { std.sys.Fs } fails { Fault } {
+    try {
+        match p {
+            .User { id } => (c.store.get_user(id)?.name.clone(), "user"),
+            .Group { id } => (c.store.get_group(id)?.name.clone(), "group"),
+        }
+    } catch { e => fail store_fault(e) }
+}
+
+/// The caller's devices and the grants that go with them. The network's owner sees everyone's.
+pub fn Core.devices_json(mut c: Core, who: Who) -> (Vec<str>, Vec<str>) needs { Base } fails { Fault } {
+    let devices: Vec<str> = []
+    let grants: Vec<str> = []
+    let sees_all = c.is_network_owner(who.caller)?
+    let users: Vec<one.core.store.User> = []
+    try { if sees_all { users = c.store.list_users()? } else { users.push(c.store.get_user(who.user_id)?) } } catch { e => fail store_fault(e) }
+    for u in users {
+        for d in try { c.store.list_devices(u.id)? } catch { e => fail store_fault(e) } {
+            if d.status == "revoked" { continue }
+            devices.push("{\"id\":${quoted(d.id)},\"name\":${quoted(d.name)},\"os\":${quoted(d.os)},\"online\":${c.is_online(d.id)},\"fingerprint\":${quoted(fingerprint(d))}}")
+            grants.push("{\"id\":${quoted(d.id)},\"device\":${quoted(d.id)},\"subject\":${quoted(u.name)},\"scope\":\"enroll\",\"status\":${quoted(d.status)}}")
+        }
+    }
+    (devices, grants)
+}
+
+// --- Actions ---
+
+/// `POST /api/shell/action`.
+priv fn shell_action(app: AppServer, who: Who, body: std.json.Value) -> http.Response needs { Hosted } fails { Fault } {
+    let action = need_text(body, "action")?
+    let id = need_text(body, "id")?
+    match action {
+        "session.send" => {
+            let said = need_text(body, "text")?
+            let _ = call_named(app, who.caller, id, action, object_of("{\"prompt\":${quoted(said)}}"))?
+        },
+        "session.handoff" => { let _ = call_named(app, who.caller, id, action, object_of("{\"device\":${quoted(need_text(body, "device")?)}}"))? },
+        "widget.action" => return tap_widget(app, who, id, need_text(body, "tap")?)?,
+        _ => app.with_core(|mut c: Core| { c.shell_action(who, action, id, body)? })?,
+    }
+    deliver_events(app)
+    done()
+}
+
+/// Runs the tool of `id`'s type that answers `<group>.<verb>`: `<group>_<verb>`, or else `<verb>`.
+priv fn call_named(app: AppServer, caller: one.core.world.Caller, id: str, action: str, input: std.json.Value) -> str needs { Hosted } fails { Fault } {
+    let tool = app.with_core(|mut c: Core| -> str {
+        let n = c.need(caller, id, .Viewer)?
+        let tools = c.shape_of(n.type_id).tools
+        for name in [action.replace(".", "_"), action.split(".")[1].clone()] {
+            if tools.contains(name) { return name.clone() }
+        }
+        fail not_found("'${n.title}' can't do '${action}'")
+    })?
+    call_thing(app, caller, id, tool, input)?
+}
+
+/// Presses a widget's button. It draws itself again, and may name a page to open.
+priv fn tap_widget(app: AppServer, who: Who, id: str, tap: str) -> http.Response needs { Hosted } fails { Fault } {
+    let n = app.with_core(|mut c: Core| -> Node { c.need(who.caller, id, .Viewer)? })?
+    let answer = object_of(call_thing(app, who.caller, id, "on_action", object_of("{\"id\":${quoted(tap)},\"size\":${quoted(widget_size(n))}}"))?)
+    if answer.get_first_view("tree") is .Some(tree) {
+        let json = tree.encode()
+        app.with_core(|mut c: Core| { c.keep_layout(who, n, json) })
+    }
+    json_ok("{\"ok\":true,\"open\":${raw_at(answer, "open", "null")}}")
+}
+
+/// The actions that only touch Core.
+pub fn Core.shell_action(mut c: Core, who: Who, action: str, id: str, body: std.json.Value) needs { Base } fails { Fault } {
+    match action {
+        "thing.save" => c.save_toml(who.caller, id, need_text(body, "toml")?, int_at(body, "revision"))?,
+        "share.set" => c.share(who, id, need_text(body, "name")?, need_role(need_text(body, "role")?)?)?,
+        "share.private" => c.set_private(who, id, need_bool(body, "private")?)?,
+        "grant.approve" => c.decide_device(who, id, true)?,
+        "grant.revoke" => c.decide_device(who, id, false)?,
+        "secret.submit" => c.submit_secret(who, id, body)?,
+        "secret.decline" => c.decline_secret(who, id, need_text(body, "secret")?)?,
+        _ => fail bad_request("there is no action '${action}'"),
+    }
+}
+
+/// Gives a person or group a role in a workspace, or shuts them out with `none`.
+pub fn Core.share(mut c: Core, who: Who, id: str, name: str, role: one.core.world.Role) needs { Base } fails { Fault } {
+    need_person(who)?
+    let w = c.need(who.caller, id, .Admin)?
+    if !w.is_workspace { fail bad_request("a role is given on a workspace") }
+    let party = c.find_party(name)?
+    try { c.store.set_role(.Workspace, id, party, role.name())? } catch { e => fail store_fault(e) }
+    // Nobody could undo it if the last admin left.
+    if c.role(who.caller, id)? < .Admin {
+        try { c.store.set_role(.Workspace, id, party, "admin")? } catch { e => fail store_fault(e) }
+        fail conflict("that would leave you without the admin role on '${w.title}'")
+    }
+    c.audit(who.caller, "share.${role.name()}", id)?
+}
+
+/// One user or group by id, email, username or name. A name that two of them have is refused.
+pub fn Core.find_party(mut c: Core, name: str) -> one.core.store.Party needs { std.sys.Fs } fails { Fault } {
+    let found: Vec<one.core.store.Party> = []
+    try {
+        for u in c.store.list_users()? {
+            if u.id == name || u.email == name || u.username == name || u.name == name { found.push(one.core.store.Party.user(u.id)) }
+        }
+        for g in c.store.list_groups()? {
+            if g.id == name || g.name == name { found.push(one.core.store.Party.group(g.id)) }
+        }
+    } catch { e => fail store_fault(e) }
+    if found.is_empty() { fail not_found("there is nobody called '${name}' here: invite them first") }
+    if found.len() > 1 { fail conflict("more than one person or group is called '${name}': use an email address") }
+    found[0].clone()
+}
+
+/// Makes a workspace private, so roles from above stop there, or opens it again. Whoever makes it private
+/// keeps the admin role, because theirs may have come from above.
+pub fn Core.set_private(mut c: Core, who: Who, id: str, is_private: bool) needs { Base } fails { Fault } {
+    need_person(who)?
+    if !c.need(who.caller, id, .Admin)?.is_workspace { fail bad_request("only a workspace can be private") }
+    try {
+        let w = c.store.get_workspace(id)?
+        if is_private { c.store.set_role(.Workspace, id, one.core.store.Party.user(who.user_id), "admin")? }
+        w.is_private = is_private
+        c.store.update_workspace(w)?
+    } catch { e => fail store_fault(e) }
+    c.audit(who.caller, if is_private { "share.private" } else { "share.open" }, id)?
+}
+
+// --- Secrets people type in ---
+
+/// Makes a `server-encrypted` Thing with nothing in it, and asks for its secret in the session.
+pub fn Core.request_secret(mut c: Core, caller: one.core.world.Caller, session_id: str, label: str, allow: Vec<one.core.crypto.AllowRule>) -> str needs { Base } fails { Fault } {
+    if allow.is_empty() { fail bad_request("'allow' must name at least one place the secret may go") }
+    if !c.need(caller, session_id, .Member)?.is_workspace { fail bad_request("ask in a session") }
+    let places = json_list(["{\"host\":${quoted(r.host)},\"path\":${quoted(r.path_prefix)}}" for r in allow])
+    let made = c.create(caller, NewNode {
+        type_id: one.core.store.SERVER_ENCRYPTED, parent_id: .Some(session_id.clone()), title: label.clone(), config: new_config(object_of("{\"allow\":${places}}"))?,
+    })?
+    let _ = c.write("INSERT INTO secret_requests(thing_id, session_id, label, allow_json, created_at) VALUES(?, ?, ?, ?, ?)", [
+        text(made.id), text(session_id), text(label), text(std.json.encode<Vec<one.core.crypto.AllowRule>>(allow)), bsqlite.OwnedVal.Int(now_ms()),
+    ])?
+    "{\"id\":${quoted(made.id)},\"status\":\"waiting\"}"
+}
+
+/// Encrypts what a person typed in. `id` is the session that asked, with the request in `secret`, or a
+/// `server-encrypted` Thing itself. The secret may only go where the person was shown it would.
+pub fn Core.submit_secret(mut c: Core, who: Who, id: str, body: std.json.Value) needs { Base } fails { Fault } {
+    need_person(who)?
+    let value = need_text(body, "value")?
+    if value.is_empty() { fail bad_request("the secret is empty") }
+    let thing_id = text_or(body, "secret", id)
+    let n = c.need(who.caller, thing_id, .Editor)?
+    if n.type_id != one.core.store.SERVER_ENCRYPTED { fail bad_request("'${n.title}' doesn't hold a secret") }
+    let asked = c.rows("SELECT allow_json FROM secret_requests WHERE thing_id = ? AND session_id = ?", [text(thing_id), text(id)])?
+    let allow = if !asked.is_empty() {
+        try { std.json.decode<Vec<one.core.crypto.AllowRule>>(cell(asked[0], 0))? } catch { std.json.Bad { .. } => fail Fault { status: 500, message: "the request is damaged" } }
+    } else if thing_id == id {
+        allow_rules_in(n.config(), "allow")?
+    } else {
+        fail not_found("nobody is asking for this secret any more")
+    }
+    try { c.store.put_server_secret(c.key, thing_id, text_or(n.config(), "subtype", "api-key"), std.bytes.of_str(value), allow)? } catch { e => fail store_fault(e) }
+    let _ = c.write("DELETE FROM secret_requests WHERE thing_id = ?", [text(thing_id)])?
+    c.audit(who.caller, "secret.submit", thing_id)?
+    c.announce(who.caller, "thing.updated", thing_id, n.type_id, ["secret"])
+}
+
+pub fn Core.decline_secret(mut c: Core, who: Who, session_id: str, thing_id: str) needs { Base } fails { Fault } {
+    need_person(who)?
+    let _ = c.need(who.caller, session_id, .Editor)?
+    let gone = c.write("DELETE FROM secret_requests WHERE thing_id = ? AND session_id = ?", [text(thing_id), text(session_id)])?
+    if gone == 0 { fail not_found("nobody is asking for this secret any more") }
+    c.delete(who.caller, thing_id)?
+}

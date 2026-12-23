@@ -1,0 +1,76 @@
+namespace one.core.plugin_host
+
+/// Fails unless `sql` is one statement that only reads.
+///
+/// This gives a plugin a clear error. The real guard is Core's read-only connection.
+priv fn need_read_only(sql: str) fails { HostError } {
+    let why = why_not_read_only(sql)
+    if why != "" { fail HostError.denied("db.query ${why}. Use db.exec to change data") }
+}
+
+priv fn why_not_read_only(sql: str) -> str {
+    let bs: [u8] = sql
+    let n = bs.len()
+    let at: u64 = 0
+    let depth: u64 = 0
+    let first = true
+    // After WITH, the first of these words outside brackets is the statement itself.
+    let in_with = false
+    while at < n {
+        let b = bs[at]
+        if b == ' ' || (b >= 9 && b <= 13) { at += 1; continue }
+        if b == '-' && at + 1 < n && bs[at + 1] == '-' {
+            while at < n && bs[at] != 10 { at += 1 }
+            continue
+        }
+        if b == '/' && at + 1 < n && bs[at + 1] == '*' {
+            at += 2
+            while at < n && !(bs[at] == '*' && at + 1 < n && bs[at + 1] == '/') { at += 1 }
+            at += 2
+            continue
+        }
+        if b == ';' {
+            if only_space_after(bs, at + 1) { break }
+            return "takes one statement"
+        }
+        if b == 39 || b == '"' || b == '`' || b == '[' {
+            if first { return "only runs SELECT, VALUES, WITH and EXPLAIN" }
+            let close: u8 = if b == '[' { ']' } else { b }
+            at += 1
+            // A doubled quote closes and opens again, which ends up in the same place.
+            while at < n && bs[at] != close { at += 1 }
+            at += 1
+            continue
+        }
+        if is_word_byte(b) {
+            let start = at
+            while at < n && is_word_byte(bs[at]) { at += 1 }
+            let word = std.text.ascii_lower_str(std.text.from_utf8_lossy(bs[start..at]))
+            if first {
+                if !one_of(["select", "values", "with", "explain"], word) { return "only runs SELECT, VALUES, WITH and EXPLAIN" }
+                in_with = word == "with"
+                first = false
+            } else if in_with && depth == 0 {
+                if one_of(["insert", "update", "delete", "replace"], word) { return "can't change data" }
+                if word == "select" || word == "values" { in_with = false }
+            }
+            continue
+        }
+        if first { return "only runs SELECT, VALUES, WITH and EXPLAIN" }
+        if b == '(' { depth += 1 }
+        if b == ')' && depth > 0 { depth -= 1 }
+        at += 1
+    }
+    if first { "needs a statement" } else { "" }
+}
+
+priv fn is_word_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b >= 128
+}
+
+priv fn only_space_after(bs: [u8], from: u64) -> bool {
+    for i in from..bs.len() {
+        if !(bs[i] == ' ' || bs[i] == ';' || (bs[i] >= 9 && bs[i] <= 13)) { return false }
+    }
+    true
+}

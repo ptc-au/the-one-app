@@ -1,0 +1,163 @@
+namespace one.core.store
+
+priv const SCHEMA_VERSION: i64 = 1
+
+/// `workspaces.path` is `/<root id>/<child id>/.../<own id>/`, so a subtree is one index range.
+priv const SCHEMA: str = r#"
+CREATE TABLE schema_version(version INTEGER NOT NULL);
+
+CREATE TABLE workspaces(
+    id TEXT PRIMARY KEY NOT NULL,
+    parent_id TEXT REFERENCES workspaces(id),
+    path TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    leaf INTEGER NOT NULL DEFAULT 0,
+    is_private INTEGER NOT NULL DEFAULT 0,
+    opens_with TEXT,
+    shows_things INTEGER NOT NULL DEFAULT 1,
+    archived_at INTEGER,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE INDEX workspaces_parent ON workspaces(parent_id);
+
+CREATE TABLE things(
+    id TEXT PRIMARY KEY NOT NULL,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+    thing_type TEXT NOT NULL,
+    name TEXT NOT NULL,
+    subtype TEXT,
+    source_url TEXT,
+    source_ref TEXT,
+    source_signer TEXT,
+    config_toml TEXT NOT NULL,
+    data_json TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    archived_at INTEGER,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE INDEX things_workspace ON things(workspace_id);
+CREATE INDEX things_type ON things(thing_type);
+
+CREATE TABLE thing_history(
+    id INTEGER PRIMARY KEY,
+    thing_id TEXT NOT NULL REFERENCES things(id),
+    revision INTEGER NOT NULL,
+    config_toml TEXT NOT NULL,
+    data_json TEXT NOT NULL,
+    changed_by TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    UNIQUE(thing_id, revision)
+);
+
+CREATE TABLE connections(
+    id TEXT PRIMARY KEY NOT NULL,
+    from_thing TEXT NOT NULL REFERENCES things(id),
+    to_thing TEXT NOT NULL REFERENCES things(id),
+    label TEXT NOT NULL,
+    allow_rules_json TEXT NOT NULL,
+    grant_sig TEXT,
+    signer_pub TEXT,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX connections_from ON connections(from_thing);
+CREATE INDEX connections_to ON connections(to_thing);
+
+CREATE TABLE users(
+    id TEXT PRIMARY KEY NOT NULL,
+    email TEXT NOT NULL UNIQUE,
+    username TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    is_owner INTEGER NOT NULL DEFAULT 0,
+    oidc_sub TEXT UNIQUE,
+    created_at INTEGER NOT NULL
+);
+
+CREATE TABLE groups(
+    id TEXT PRIMARY KEY NOT NULL,
+    name TEXT NOT NULL,
+    workspace_id TEXT REFERENCES workspaces(id),
+    created_at INTEGER NOT NULL
+);
+
+CREATE TABLE group_members(
+    group_id TEXT NOT NULL REFERENCES groups(id),
+    member_type TEXT NOT NULL CHECK(member_type IN ('user', 'group')),
+    member_id TEXT NOT NULL,
+    PRIMARY KEY(group_id, member_type, member_id)
+);
+CREATE INDEX group_members_member ON group_members(member_type, member_id);
+
+CREATE TABLE devices(
+    id TEXT PRIMARY KEY NOT NULL,
+    user_id TEXT NOT NULL REFERENCES users(id),
+    name TEXT NOT NULL,
+    os TEXT NOT NULL,
+    arch TEXT NOT NULL,
+    pub_sign_key TEXT NOT NULL UNIQUE,
+    pub_box_key TEXT NOT NULL,
+    trusted_signers_json TEXT NOT NULL,
+    last_seen INTEGER,
+    status TEXT NOT NULL CHECK(status IN ('pending', 'active', 'revoked')),
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX devices_user ON devices(user_id);
+
+CREATE TABLE roles(
+    target_type TEXT NOT NULL CHECK(target_type IN ('workspace', 'thing')),
+    target_id TEXT NOT NULL,
+    party_type TEXT NOT NULL CHECK(party_type IN ('user', 'group')),
+    party_id TEXT NOT NULL,
+    role TEXT NOT NULL CHECK(role IN ('none', 'viewer', 'member', 'editor', 'admin')),
+    PRIMARY KEY(target_type, target_id, party_type, party_id)
+);
+CREATE INDEX roles_party ON roles(party_type, party_id);
+
+CREATE TABLE server_encrypted(
+    thing_id TEXT PRIMARY KEY NOT NULL REFERENCES things(id),
+    schema TEXT NOT NULL,
+    nonce_hex TEXT NOT NULL,
+    ciphertext_hex TEXT NOT NULL,
+    allow_rules_json TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE e2e_encrypted(
+    thing_id TEXT PRIMARY KEY NOT NULL REFERENCES things(id),
+    schema TEXT NOT NULL,
+    ciphertext_hex TEXT NOT NULL,
+    key_wraps_json TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE auth_sessions(
+    token_hash TEXT PRIMARY KEY NOT NULL,
+    user_id TEXT NOT NULL REFERENCES users(id),
+    device_id TEXT REFERENCES devices(id),
+    method TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX auth_sessions_user ON auth_sessions(user_id);
+
+CREATE TABLE invites(
+    code TEXT PRIMARY KEY NOT NULL,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+    role TEXT NOT NULL CHECK(role IN ('viewer', 'member', 'editor', 'admin')),
+    created_by TEXT NOT NULL REFERENCES users(id),
+    expires_at INTEGER NOT NULL,
+    used_by TEXT REFERENCES users(id)
+);
+
+CREATE TABLE audit_log(
+    id INTEGER PRIMARY KEY,
+    actor TEXT NOT NULL,
+    action TEXT NOT NULL,
+    target_id TEXT NOT NULL,
+    detail_json TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX audit_log_target ON audit_log(target_id);
+"#

@@ -1,0 +1,185 @@
+namespace one.core.server
+
+// Signing in. A token stands for one person, or for one agent working for them. Signing in never enrolls
+// a device: that takes the owner's approval, in `devices.blood`.
+
+priv const SESSION_MS: i64 = 30 * DAY_MS
+priv const CHALLENGE_MS: i64 = 300_000
+priv const MAX_CHALLENGES: u64 = 10_000
+/// An auth session with this method belongs to an agent, and the rest is its session's id.
+priv const AGENT_METHOD: str = "agent:"
+
+/// Who sent a request.
+priv struct Who {
+    user_id: str
+    caller: one.core.world.Caller
+    device_id: Option<str>
+    token: str
+}
+
+/// Something handed out that must come back once, soon.
+priv struct Challenge { kind: ChallengeKind, expires_at: i64 }
+
+priv enum ChallengeKind {
+    AddPasskey { user_id: str, rp_id: str },
+    UsePasskey { rp_id: str },
+    ConnectDevice { device_id: str },
+    Oidc { nonce: str, verifier: str, redirect_uri: str, return_to: str, invite: str },
+    /// A finished sign-in, on its way to the app that started it.
+    SignedIn { user_id: str, method: str },
+}
+
+/// The bearer token's owner.
+pub fn Core.signed_in(mut c: Core, req: http.Request) -> Who needs { Base } fails { Fault } {
+    let .Some(token) = req.bearer() else { fail unauthorized("sign in first") }
+    let s = try { c.store.get_auth_session(token)? } catch {
+        one.core.store.StoreError.NotFound => fail unauthorized("this sign-in has ended"),
+        e => fail store_fault(e),
+    }
+    let caller: one.core.world.Caller = if s.method.starts_with(AGENT_METHOD) {
+        .Agent { session_id: s.method[AGENT_METHOD.len()..s.method.len()].clone(), user_id: s.user_id.clone() }
+    } else { .User { user_id: s.user_id.clone() } }
+    Who { user_id: s.user_id.clone(), caller, device_id: s.device_id.clone(), token }
+}
+
+/// Signing in, devices and secrets are for people. An agent may not do these for its person.
+priv fn need_person(who: Who) fails { Fault } {
+    if who.caller is .Agent { .. } { fail forbidden("only a person can do this, not an agent") }
+}
+
+/// Keeps `kind` under a new random name, which the caller gives back within five minutes.
+pub fn Core.new_challenge(mut c: Core, kind: ChallengeKind) -> str needs { Base } fails { Fault } {
+    let now = now_ms()
+    c.memory.challenges.retain({ (_k: str, v: Challenge) -> bool => v.expires_at > now })
+    if c.memory.challenges.len() >= MAX_CHALLENGES { fail Fault { status: 503, message: "too many people are signing in, try again soon" } }
+    let name = std.enc.base64_str(one.core.crypto.random_bytes(32), .UrlNoPad)
+    c.memory.challenges.insert(name.clone(), Challenge { kind: kind.clone(), expires_at: now + CHALLENGE_MS })
+    name
+}
+
+pub fn Core.take_challenge(mut c: Core, name: str) -> ChallengeKind needs { std.sys.Clock } fails { Fault } {
+    let .Some(found) = c.memory.challenges.remove(name) else { fail bad_request("this sign-in took too long, start again") }
+    if found.expires_at <= now_ms() { fail bad_request("this sign-in took too long, start again") }
+    found.kind.clone()
+}
+
+/// Signs `user_id` in and answers with the token.
+pub fn Core.start_session(mut c: Core, user_id: str, method: str, device_id: Option<str>) -> http.Response needs { Base } fails { Fault } {
+    let token = try { c.store.create_auth_session(user_id, device_id, method, now_ms() + SESSION_MS)? } catch { e => fail store_fault(e) }
+    c.audit(.User { user_id: user_id.clone() }, "auth.sign_in", user_id)?
+    json_ok("{\"token\":${quoted(token)},\"user\":${c.user_json(user_id)?}}").with_header("Cache-Control", "no-store")
+}
+
+pub fn Core.user_json(mut c: Core, id: str) -> str needs { std.sys.Fs } fails { Fault } {
+    let u = try { c.store.get_user(id)? } catch { e => fail store_fault(e) }
+    "{\"id\":${quoted(u.id)},\"name\":${quoted(u.name)},\"username\":${quoted(u.username)},\"email\":${quoted(u.email)},\"is_owner\":${u.is_owner}}"
+}
+
+/// `POST /api/auth/login`: finishes a passkey or provider sign-in.
+///
+/// Takes `{ code }` from the provider's return address, or a passkey's answer as the browser's
+/// `credential.toJSON()` gives it.
+pub fn Core.login(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
+    let body = body_object(req)?
+    if text_at(body, "code") is .Some(code) {
+        let .SignedIn { user_id, method } = c.take_challenge(code)? else { fail bad_request("that is not a sign-in code") }
+        return c.start_session(user_id, method, .None)?
+    }
+    let user_id = c.check_passkey(body, origin_of(req)?)?
+    c.start_session(user_id, "passkey", .None)?
+}
+
+pub fn Core.logout(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
+    let who = c.signed_in(req)?
+    try { c.store.delete_auth_session(who.token)? } catch { e => fail store_fault(e) }
+    done()
+}
+
+/// `POST /api/auth/agent`: a token for an agent working in one session. It can do no more than the person,
+/// and `one.core.world` caps it further.
+pub fn Core.agent_token(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
+    let who = c.signed_in(req)?
+    need_person(who)?
+    let id = need_text(body_object(req)?, "session_id")?
+    if !c.need(who.caller, id, .Editor)?.is_workspace { fail bad_request("an agent works in a workspace") }
+    let token = try { c.store.create_auth_session(who.user_id, .None, "${AGENT_METHOD}${id}", now_ms() + DAY_MS)? } catch { e => fail store_fault(e) }
+    json_ok("{\"token\":${quoted(token)}}")
+}
+
+// --- Invites ---
+
+/// `POST /api/auth/invites`: a link that gives whoever opens it first a role in one workspace.
+pub fn Core.make_invite(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
+    let who = c.signed_in(req)?
+    need_person(who)?
+    let body = body_object(req)?
+    let workspace = c.need(who.caller, need_text(body, "workspace")?, .Admin)?
+    if !workspace.is_workspace { fail bad_request("people are invited to workspaces") }
+    let role = need_role(text_or(body, "role", "member"))?
+    let days = std.num.clamp(int_at(body, "days") ?? 7, 1, 30)
+    let invite = try { c.store.create_invite(workspace.id, role.name(), who.user_id, now_ms() + days * DAY_MS)? } catch { e => fail store_fault(e) }
+    c.audit(who.caller, "invite.create", workspace.id)?
+    json_ok("{\"code\":${quoted(invite.code)},\"expires_at\":${invite.expires_at}}")
+}
+
+pub fn Core.open_invite(mut c: Core, code: str) -> one.core.store.Invite needs { Base } fails { Fault } {
+    let gone = "this invite was used, or it has ended"
+    let invite = try { c.store.get_invite(code)? } catch { one.core.store.StoreError.NotFound => fail not_found(gone), e => fail store_fault(e) }
+    if invite.used_by.is_some() || invite.expires_at <= now_ms() { fail not_found(gone) }
+    invite
+}
+
+/// `GET /api/auth/invite?code=`: what an invite is for.
+pub fn Core.show_invite(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
+    let invite = c.open_invite(query_value(req, "code") ?? "")?
+    let name = match c.node(invite.workspace_id)? { .Some(n) => n.title.clone(), .None => fail not_found("that workspace is gone") }
+    json_ok("{\"workspace\":${quoted(name)},\"role\":${quoted(invite.role)}}")
+}
+
+/// `POST /api/auth/invite`: takes an invite. Someone new gives their email and name and is signed in.
+/// Someone with an account has to be signed in already, so an invite can't open an account by its email.
+pub fn Core.take_invite(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
+    let body = body_object(req)?
+    let code = need_text(body, "code")?
+    let invite = c.open_invite(code)?
+    if req.bearer().is_some() {
+        let who = c.signed_in(req)?
+        need_person(who)?
+        c.accept_invite(invite, who.user_id)?
+        return done()
+    }
+    let email = need_email(body)?
+    let user = try { make_user(mut c.store, email, text_or(body, "name", "").trim(), .None, false)? } catch {
+        one.core.store.StoreError.Conflict => fail conflict("there is an account with this email: sign in, then open the invite again"),
+        e => fail store_fault(e),
+    }
+    c.accept_invite(invite, user.id)?
+    c.start_session(user.id, "invite", .None)?
+}
+
+pub fn Core.accept_invite(mut c: Core, invite: one.core.store.Invite, user_id: str) needs { Base } fails { Fault } {
+    let party = one.core.store.Party.user(user_id)
+    try {
+        // An invite never lowers what someone has.
+        let had = one.core.world.Role.None
+        for r in c.store.list_roles_on(.Workspace, invite.workspace_id)? {
+            if r.party == party { had = one.core.world.Role.from_name(r.role) ?? had }
+        }
+        let _ = c.store.redeem_invite(invite.code, user_id)?
+        if (one.core.world.Role.from_name(invite.role) ?? had) <= had { c.store.set_role(.Workspace, invite.workspace_id, party, had.name())? }
+    } catch { e => fail store_fault(e) }
+    c.audit(.User { user_id: user_id.clone() }, "invite.accept", invite.workspace_id)?
+}
+
+priv fn need_email(body: std.json.Value) -> str fails { Fault } {
+    let email = need_text(body, "email")?.trim()
+    let parts = email.split("@")
+    if parts.len() != 2 || parts[0].is_empty() || !parts[1].contains(".") || email.contains(" ") || email.len() > 254 {
+        fail bad_request("'${email}' is not an email address")
+    }
+    email
+}
+
+priv fn need_role(name: str) -> one.core.world.Role fails { Fault } {
+    one.core.world.Role.from_name(name) ?? fail bad_request("'${name}' is not a role")
+}

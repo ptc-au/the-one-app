@@ -1,0 +1,197 @@
+namespace one.core.plugin_host
+
+/// Every capability a manifest may ask for.
+pub const CAP_KINDS: [str; 13] = [
+    "http.fetch", "http.serve", "jobs", "db", "blobs", "browser", "device.pty", "device.process",
+    "device.files", "device.native", "code.run", "hooks", "notify",
+]
+
+/// One declared capability and its limits.
+@derive(std.Eq, std.Show)
+pub struct PluginCap {
+    /// One of `CAP_KINDS`.
+    pub kind: str
+    /// Where `http.fetch` may go.
+    pub allow: Vec<AllowRule>
+    /// The programs, folders or helpers a `device.process`, `device.files` or `device.native` cap names.
+    /// `*` is any.
+    pub targets: Vec<str>
+    /// The largest `http.fetch` response or stored blob, in bytes.
+    pub max_bytes: Option<u64>
+}
+
+/// A parsed and checked `plugin.toml`.
+@derive(std.Eq, std.Show)
+pub struct Manifest {
+    pub id: str
+    pub name: str
+    pub version: str
+    pub description: str
+    /// The entry module, relative to the plugin's folder.
+    pub entry: str
+    pub r#requires: Vec<str>
+    pub caps: Vec<PluginCap>
+    /// The key that signed this plugin, or `""`. This package records it; it doesn't check signatures.
+    pub signer: str
+}
+
+/// What code may do: whose it is, and its caps. A plugin's grant comes from its manifest, and a Thing
+/// that runs code gets one from Core.
+pub struct Grant {
+    pub owner: str
+    pub caps: Vec<PluginCap>
+    /// Whether it may make the calls that only plugins have, such as creating Things. A Thing's own code may not.
+    pub is_plugin: bool = false
+}
+
+pub fn Manifest.grant(m: Manifest) -> Grant {
+    Grant { owner: m.id.clone(), caps: m.caps.clone(), is_plugin: true }
+}
+
+/// Whether the cap covers `target`.
+pub fn PluginCap.targets_match(c: PluginCap, target: str) -> bool {
+    c.targets.contains("*") || c.targets.contains(target)
+}
+
+pub fn Grant.cap(g: Grant, kind: str) -> Option<PluginCap> {
+    for c in g.caps {
+        if c.kind == kind { return .Some(c.clone()) }
+    }
+    .None
+}
+
+/// Reads `plugin.toml` text. An unknown key is an error, so a misspelled limit can't be ignored.
+///
+/// ```toml
+/// id = "weather"
+/// name = "Weather"
+/// version = "1.0.0"
+/// requires = ["link"]
+///
+/// [[caps]]
+/// kind = "http.fetch"
+/// allow = [{ host = "api.example.com", path = "/v1" }]
+/// max_bytes = 1000000
+/// ```
+pub fn Manifest.parse(text: str) -> Manifest fails { HostError } {
+    let doc = try { toml.parse(text)? } catch {
+        toml.Error { line, col, msg, .. } => fail HostError.invalid("plugin.toml line ${line}, column ${col}: ${msg}"),
+    }
+    only_keys(doc, ["id", "name", "version", "description", "entry", "requires", "caps", "signer"], "plugin.toml")?
+    let id = need_str(doc, "id", "plugin.toml")?
+    if !is_name(id, "-") {
+        fail HostError.invalid("id '${id}' must be lowercase letters, digits and '-'")
+    }
+    let entry = opt_str(doc, "entry", "plugin.toml")? ?? "index.ts"
+    if resolve_path("", entry) is .None || entry.starts_with("/") {
+        fail HostError.invalid("entry '${entry}' must be a file inside the plugin's folder")
+    }
+    let needed = str_list(doc, "requires", "plugin.toml")?
+    for r in needed {
+        if !is_name(r, "-") { fail HostError.invalid("requires has '${r}', which is not a plugin id") }
+    }
+    let caps: Vec<PluginCap> = []
+    if doc.get("caps") is .Some(v) {
+        match v {
+            toml.Value.Array { items } => {
+                for item in items {
+                    let cap = parse_cap(item)?
+                    for seen in caps {
+                        if seen.kind == cap.kind { fail HostError.invalid("cap '${cap.kind}' is listed twice") }
+                    }
+                    caps.push(move cap)
+                }
+            },
+            _ => fail HostError.invalid("caps must be [[caps]] tables"),
+        }
+    }
+    Manifest {
+        id,
+        name: need_str(doc, "name", "plugin.toml")?,
+        version: need_str(doc, "version", "plugin.toml")?,
+        description: opt_str(doc, "description", "plugin.toml")? ?? "",
+        entry,
+        r#requires: needed,
+        caps,
+        signer: opt_str(doc, "signer", "plugin.toml")? ?? "",
+    }
+}
+
+priv fn parse_cap(v: toml.Value) -> PluginCap fails { HostError } {
+    let kind = need_str(v, "kind", "a cap")?
+    if !one_of(CAP_KINDS, kind) { fail HostError.invalid("'${kind}' is not a capability") }
+    let where_ = "cap '${kind}'"
+    let is_http = kind == "http.fetch"
+    let is_device = kind == "device.process" || kind == "device.files" || kind == "device.native"
+    let allowed: Vec<str> = ["kind"]
+    if is_http { allowed.push("allow") }
+    if is_device { allowed.push("targets") }
+    if is_http || kind == "blobs" { allowed.push("max_bytes") }
+    only_keys(v, allowed, where_)?
+
+    let allow: Vec<AllowRule> = []
+    if v.get("allow") is .Some(list) {
+        match list {
+            toml.Value.Array { items } => {
+                for item in items {
+                    only_keys(item, ["host", "path"], "${where_} allow")?
+                    let host = need_str(item, "host", "${where_} allow")?
+                    let path = opt_str(item, "path", "${where_} allow")? ?? ""
+                    allow.push(AllowRule.parse(host, path)?)
+                }
+            },
+            _ => fail HostError.invalid("${where_}: allow must be a list of { host, path }"),
+        }
+    }
+    let targets = str_list(v, "targets", where_)?
+    if is_http && allow.len() == 0 { fail HostError.invalid("${where_} must say which hosts it allows") }
+    if is_device && targets.len() == 0 { fail HostError.invalid("${where_} must list its targets") }
+    let max_bytes: Option<u64> = match v.get("max_bytes") {
+        .None => .None,
+        .Some(toml.Value.Int { v: n }) if n > 0 => .Some(n.to_u64()),
+        .Some(_) => fail HostError.invalid("${where_}: max_bytes must be a positive whole number"),
+    }
+    PluginCap { kind, allow, targets, max_bytes }
+}
+
+priv fn only_keys(v: toml.Value, known: [str], where_: str) fails { HostError } {
+    match v {
+        toml.Value.Table { entries } => {
+            for e in entries {
+                if !one_of(known, e.key) { fail HostError.invalid("${where_} has an unknown key '${e.key}'") }
+            }
+        },
+        _ => fail HostError.invalid("${where_} must be a table"),
+    }
+}
+
+priv fn opt_str(v: toml.Value, key: str, where_: str) -> Option<str> fails { HostError } {
+    match v.get(key) {
+        .None => .None,
+        .Some(toml.Value.Str { v: s }) => .Some(s.clone()),
+        .Some(_) => fail HostError.invalid("${where_}: ${key} must be text"),
+    }
+}
+
+priv fn need_str(v: toml.Value, key: str, where_: str) -> str fails { HostError } {
+    let s = opt_str(v, key, where_)? ?? ""
+    if s.trim() == "" { fail HostError.invalid("${where_} needs ${key}") }
+    s
+}
+
+priv fn str_list(v: toml.Value, key: str, where_: str) -> Vec<str> fails { HostError } {
+    let out: Vec<str> = []
+    match v.get(key) {
+        .None => (),
+        .Some(toml.Value.Array { items }) => {
+            for item in items {
+                match item {
+                    toml.Value.Str { v: s } => out.push(s.clone()),
+                    _ => fail HostError.invalid("${where_}: ${key} must be a list of text"),
+                }
+            }
+        },
+        .Some(_) => fail HostError.invalid("${where_}: ${key} must be a list of text"),
+    }
+    out
+}

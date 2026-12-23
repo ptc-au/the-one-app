@@ -1,0 +1,11 @@
+id = "notifications"
+name = "Notifications"
+version = "0.1.0"
+description = "Shows what you missed and lets you mute the rest."
+entry = "index.ts"
+requires = []
+caps = [
+  { kind = "notify" },
+  { kind = "hooks" },
+  { kind = "db" },
+]

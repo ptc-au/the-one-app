@@ -1,0 +1,26 @@
+/// Rules the sidecar keeps without a browser running.
+namespace one.browser_sidecar
+
+test "profile names cannot leave their folder" {
+    assert valid_profile("andre-work-2")
+    for bad in ["", "../up", "a/b", "A", "a b", ".", "~"] { assert !valid_profile(bad) }
+}
+
+test "only web addresses open" {
+    assert valid_url("https://example.com/") && valid_url("http://127.0.0.1:8780/") && valid_url("about:blank")
+    for bad in ["file:///etc/passwd", "javascript:alert(1)", "chrome://settings", "data:text/html,x", ""] { assert !valid_url(bad) }
+}
+
+test "a request row closes when its answer arrives" {
+    let rows: Vec<LogRow> = [LogRow { key: "1", json: "{\"url\":\"a\"" }, LogRow { key: "2", json: "{\"url\":\"b\"" }]
+    finish_request(mut rows, "2", ",\"status\":200}")
+    finish_request(mut rows, "2", ",\"status\":500}")
+    assert rows_json(rows) == "[{\"url\":\"a\"},{\"url\":\"b\",\"status\":200}]"
+}
+
+test "old log rows make way for new ones" {
+    let rows: Vec<LogRow> = []
+    for i in 0..(LOG_KEEP + 5) { keep(mut rows, LogRow { key: "$i", json: "{}" }) }
+    assert rows.len() == LOG_KEEP
+    assert rows[0].key == "5"
+}

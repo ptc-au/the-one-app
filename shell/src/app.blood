@@ -1,0 +1,534 @@
+/// The Shell's state and what each message does to it. Nothing here touches the outside: work for the
+/// browser, the terminal or Core goes on `todo`, and `main.blood` does it between frames.
+namespace one.shell
+
+@derive(Copy, Eq, Show) pub enum Page { Web, Code, Things, Devices, Settings }
+@derive(Copy, Eq, Show) pub enum Win { Main, Widgets }
+@derive(Copy, Eq, Show) pub enum Link { Demo, Live, Lost }
+
+pub enum Msg {
+    Tick
+    Resized { info: ui.WindowInfo }
+    Rail
+    Panel
+    Fold { id: str }
+    Pick { id: str }
+    Show { page: Page }
+    PickDevice { id: str }
+    OpenThing { id: str }
+    EditThing { id: str }
+    CloseThing
+    Toml { ev: ui.InputEvent }
+    SaveThing
+    PickSession { id: str }
+    Tab { i: u64 }
+    CloseTab { i: u64 }
+    NewTab
+    Address { text: str }
+    Go
+    Nav { what: str }
+    PageIn { ev: ui.InputEvent }
+    File { i: u64 }
+    TermIn { ev: ui.InputEvent }
+    Share { open: bool }
+    Role { name: str, role: str }
+    Private { on: bool }
+    Compose { text: str }
+    Send
+    Targets { open: bool }
+    Handoff { device: str }
+    Secret { ev: ui.InputEvent }
+    SecretSave
+    SecretDecline
+    Grant { id: str, allow: bool }
+    Act { widget: str, action: str }
+    Hush
+    Quit
+}
+
+/// Work for the outside world.
+pub enum Do {
+    Core { body: str }
+    WebOpen { key: u64 }
+    WebClose { tab: str }
+    WebCall { method: str, params: str }
+    Term { input: ui.terminal.PaneInput }
+    /// The answer comes back as an insert into the TOML box or the secret field.
+    Paste { secret: bool }
+    CopyText { text: str }
+}
+
+pub struct WebTab {
+    key: u64
+    workspace: str
+    thing: str
+    title: str
+    url: str
+    /// The sidecar's id, empty until the page exists.
+    tab: str = ""
+    frame: str = ""
+    asked: bool = false
+    loading: bool = true
+    problem: str = ""
+}
+
+pub struct FileDiff { path: str, add: u64, del: u64, rows: Vec<DiffRow> }
+pub struct DiffRow { mark: u8, line: u64, text: str }
+
+pub struct App {
+    world: World
+    link: Link = .Demo
+    server: str = ""
+    page: Page = .Things
+    workspace: str = ""
+    session: str = ""
+    device: str = ""
+    rail: bool = true
+    panel: bool = true
+    folded: Vec<str> = []
+    w: f32 = 1440.0
+    h: f32 = 900.0
+    scale: f32 = 2.0
+    web: Vec<WebTab> = []
+    web_at: u64 = 0
+    next_key: u64 = 1
+    address: str = ""
+    one_password: bool = false
+    frame: ui.ImageId = ui.ImageId.none()
+    frame_key: u64 = 0
+    files: Vec<FileDiff> = []
+    file_at: u64 = 0
+    branch: str = ""
+    term: ui.terminal.PaneState
+    term_on: bool = false
+    thing: str = ""
+    toml: Edit = Edit { many: true }
+    share: bool = false
+    targets: bool = false
+    draft: str = ""
+    secret: Edit = Edit {}
+    /// Something that went wrong, shown until it is dismissed or the next thing works.
+    notice: str = ""
+    /// The last snapshot as Core sent it, so an unchanged one costs no redraw.
+    seen: str = ""
+    icons: Map<str, ui.ImageId> = Map.new<str, ui.ImageId>()
+    cell_w: f32 = 7.0
+    todo: Vec<Do> = []
+    /// Raised by anything that needs the next frame soon, such as a page still loading.
+    busy: bool = false
+}
+
+pub fn App.start(move world: World) -> App {
+    let app = App { world: move world, term: ui.terminal.PaneState.new(10, 100, .Dark) }
+    app.settle()
+    app
+}
+
+/// Keeps every selection pointing at something that still exists.
+pub fn App.settle(mut a: App) {
+    if a.world.workspace_ix(a.workspace) is .None {
+        // Start where there is something going on.
+        a.workspace = if !a.world.sessions.is_empty() { a.world.sessions[0].workspace.clone() } else if !a.world.workspaces.is_empty() { a.world.workspaces[0].id.clone() } else { "" }
+        a.session = ""
+    }
+    let found = false
+    for s in a.world.sessions { if s.id == a.session && s.workspace == a.workspace { found = true } }
+    if !found {
+        a.session = ""
+        for s in a.world.sessions { if a.session.is_empty() && s.workspace == a.workspace { a.session = s.id.clone() } }
+    }
+    let device = false
+    for d in a.world.devices { if d.id == a.device { device = true } }
+    if !device { a.device = if a.world.devices.is_empty() { "" } else { a.world.devices[0].id.clone() } }
+    if !a.thing.is_empty() && a.world.thing_ix(a.thing) is .None { a.thing = "" }
+}
+
+/// The tab the browser pane shows, as long as it belongs to the open workspace.
+pub fn App.web_now(a: App) -> Option<u64> {
+    if a.web_at < a.web.len() && a.web[a.web_at].workspace == a.workspace { return .Some(a.web_at) }
+    .None
+}
+
+pub fn App.panel_open(a: App) -> bool { a.panel && a.page != .Devices && a.page != .Settings }
+
+/// Size of the browser pane in points.
+pub fn App.pane(a: App) -> (f32, f32) {
+    let w = a.w - (if a.rail { RAIL_W } else { RAIL_THIN }) - 1.0 - (if a.panel_open() { PANEL_W + 1.0 } else { 0.0 })
+    let h = a.h - BAND_H - TOOL_H
+    (std.num.max(w, 200.0), std.num.max(h, 120.0))
+}
+
+/// Turns what a person typed into an address: a bare word is a search.
+pub fn address_of(typed: str, server: str) -> str {
+    let t = typed.trim()
+    if t.is_empty() { return "" }
+    if t.starts_with("http://") || t.starts_with("https://") || t == "about:blank" { return t }
+    if t.starts_with("/") { return "$server$t" }
+    if !t.contains(" ") && (t.contains(".") || t.starts_with("localhost")) {
+        return if t.starts_with("localhost") || t.starts_with("127.0.0.1") { "http://$t" } else { "https://$t" }
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("https://duckduckgo.com/?q=")
+    for i in 0..t.len() {
+        let c = t.byte(i)
+        if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') { out.push_byte(c) } else {
+            let hex = "0123456789ABCDEF"
+            out.push_byte('%')
+            out.push_byte(hex.byte((c / 16).to_u64()))
+            out.push_byte(hex.byte((c % 16).to_u64()))
+        }
+    }
+    out.to_str() ?? ""
+}
+
+fn App.open_web(mut a: App, thing: str, title: str, url: str) {
+    let key = a.next_key
+    a.next_key += 1
+    a.web.push(WebTab { key, workspace: a.workspace.clone(), thing: thing.clone(), title: title.clone(), url: url.clone() })
+    a.web_at = a.web.len() - 1
+    a.address = url.clone()
+    a.page = .Web
+    if !url.is_empty() { a.todo.push(.WebOpen { key }) }
+}
+
+fn App.core(mut a: App, action: str, id: str, rest: str) {
+    a.todo.push(.Core { body: "{\"action\":\"$action\",\"id\":${quoted(id)}$rest}" })
+}
+
+fn App.web_call(mut a: App, method: str, rest: str) {
+    let .Some(i) = a.web_now() else { return }
+    if a.web[i].tab.is_empty() { return }
+    let tab = a.web[i].tab.clone()
+    a.todo.push(.WebCall { method: method.clone(), params: "{\"tab\":${quoted(tab)}$rest}" })
+}
+
+pub fn App.update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match move msg {
+        .Tick => ()
+        .Resized { info } => { a.w = info.w; a.h = info.h; a.scale = info.scale }
+        .Rail => a.rail = !a.rail
+        .Panel => a.panel = !a.panel
+        .Fold { id } => if a.folded.contains(id) { a.folded.retain({ x => x != id }) } else { a.folded.push(move id) }
+        .Pick { id } => {
+            a.workspace = move id
+            a.session = ""
+            a.thing = ""
+            a.page = .Things
+            a.settle()
+            for i in 0..a.web.len() { if a.web[i].workspace == a.workspace { a.web_at = i } }
+        }
+        .Show { page } => { a.page = page; a.thing = "" }
+        .PickDevice { id } => { a.device = move id; a.page = .Devices }
+        .OpenThing { id } => {
+            let .Some(i) = a.world.thing_ix(id) else { return }
+            let kind = a.world.things[i].kind.clone()
+            if a.world.things[i].workspace != a.workspace { a.workspace = a.world.things[i].workspace.clone(); a.settle() }
+            if kind == "repo" || kind == "terminal" { a.page = .Code; return }
+            if (kind == "link" || kind == "server-service") && !a.world.things[i].url.is_empty() {
+                for t in 0..a.web.len() { if a.web[t].thing == id { a.web_at = t; a.address = a.web[t].url.clone(); a.page = .Web; return } }
+                let title = a.world.things[i].name.clone()
+                let url = address_of(a.world.things[i].url, a.server)
+                a.open_web(id, title, url)
+                return
+            }
+            a.toml = Edit.of(a.world.things[i].toml, true)
+            a.thing = move id
+            a.page = .Things
+        }
+        .EditThing { id } => {
+            let .Some(i) = a.world.thing_ix(id) else { return }
+            a.toml = Edit.of(a.world.things[i].toml, true)
+            a.thing = move id
+            a.page = .Things
+        }
+        .CloseThing => a.thing = ""
+        .Toml { ev } => a.edit(false, move ev)
+        .SaveThing => a.save_thing()
+        .PickSession { id } => {
+            let .Some(i) = a.world.session_ix(id) else { return }
+            a.workspace = a.world.sessions[i].workspace.clone()
+            a.session = move id
+            a.secret = Edit {}
+            a.draft = ""
+            a.panel = true
+            if a.page == .Devices || a.page == .Settings { a.page = .Things }
+        }
+        .Tab { i } => if i < a.web.len() { a.web_at = i; a.address = a.web[i].url.clone(); a.page = .Web }
+        .CloseTab { i } => {
+            if i >= a.web.len() { return }
+            let tab = a.web[i].tab.clone()
+            if !tab.is_empty() { a.todo.push(.WebClose { tab }) }
+            let key = a.web[i].key
+            a.web.retain({ t => t.key != key })
+            a.web_at = a.web.len()
+            for t in 0..a.web.len() { if a.web[t].workspace == a.workspace { a.web_at = t } }
+            if a.web_now() is .None { a.page = .Things } else { a.address = a.web[a.web_at].url.clone() }
+        }
+        .NewTab => a.open_web("", "New Tab", "")
+        .Address { text } => a.address = move text
+        .Go => {
+            let url = address_of(a.address, a.server)
+            let .Some(i) = a.web_now() else { return }
+            if url.is_empty() { return }
+            a.address = url.clone()
+            a.web[i].url = url.clone()
+            a.web[i].loading = true
+            a.web[i].problem = ""
+            if a.web[i].tab.is_empty() { let key = a.web[i].key; a.todo.push(.WebOpen { key }) } else { a.web_call("navigate", ",\"wait\":false,\"url\":${quoted(url)}") }
+        }
+        .Nav { what } => a.web_call(what, ",\"wait\":false")
+        .PageIn { ev } => a.page_input(move ev)
+        .File { i } => a.file_at = i
+        .TermIn { ev } => if pane_input(ev, a.term.metrics) is .Some(input) { a.todo.push(.Term { input: move input }) }
+        .Share { open } => a.share = open
+        .Role { name, role } => { let ws = a.workspace.clone(); a.core("share.set", ws, ",\"name\":${quoted(name)},\"role\":${quoted(role)}") }
+        .Private { on } => { let ws = a.workspace.clone(); a.core("share.private", ws, ",\"private\":$on") }
+        .Compose { text } => a.draft = move text
+        .Send => {
+            let text = a.draft.trim()
+            if text.is_empty() || a.session.is_empty() { return }
+            // Keep what was typed until Core is back.
+            if a.link == .Lost { a.notice = "Core is offline"; return }
+            let id = a.session.clone()
+            a.core("session.send", id, ",\"text\":${quoted(text)}")
+            a.draft = ""
+        }
+        .Targets { open } => a.targets = open
+        .Handoff { device } => { let id = a.session.clone(); a.core("session.handoff", id, ",\"device\":${quoted(device)}"); a.targets = false }
+        .Secret { ev } => a.edit(true, move ev)
+        .SecretSave => a.save_secret()
+        .SecretDecline => {
+            a.secret = Edit {}
+            let id = a.session.clone()
+            if a.ask_id() is .Some(ask) { a.core("secret.decline", id, ",\"secret\":${quoted(ask)}") }
+        }
+        .Grant { id, allow } => a.core(if allow { "grant.approve" } else { "grant.revoke" }, id, "")
+        .Act { widget, action } => a.core("widget.action", widget, ",\"tap\":${quoted(action)}")
+        .Hush => a.notice = ""
+        .Quit => cmds.quit()
+    }
+}
+
+fn App.ask_id(a: App) -> Option<str> {
+    let i = a.world.session_ix(a.session)?
+    match a.world.sessions[i].ask { .Some(ask) => .Some(ask.id.clone()), .None => .None }
+}
+
+fn App.save_thing(mut a: App) {
+    if a.thing.is_empty() { return }
+    let problem = toml_problem(a.toml.text)
+    if !problem.is_empty() { a.notice = move problem; return }
+    a.notice = ""
+    let id = a.thing.clone()
+    let text = a.toml.text.clone()
+    a.core("thing.save", id, ",\"toml\":${quoted(text)}")
+}
+
+/// Empty when the unit reads as TOML. Core still decides whether the unit itself is allowed.
+pub fn toml_problem(text: str) -> str {
+    try { let _ = toml.parse(text)?; "" } catch { _ => "That isn't valid TOML yet" }
+}
+
+/// The value goes to Core and nowhere else: it is not kept, shown, or given to the session.
+fn App.save_secret(mut a: App) {
+    if a.secret.text.is_empty() { return }
+    let .Some(ask) = a.ask_id() else { return }
+    if a.link != .Live { a.secret = Edit {}; a.notice = "Not saved. Core isn't connected."; return }
+    if !safe_for_secrets(a.server) { a.secret = Edit {}; a.notice = "Not sent. Core needs https."; return }
+    let id = a.session.clone()
+    let value = quoted(a.secret.text)
+    a.core("secret.submit", id, ",\"secret\":${quoted(ask)},\"value\":$value")
+    a.secret = Edit {}
+}
+
+/// Plain http is only fine when it never leaves this computer.
+pub fn safe_for_secrets(server: str) -> bool {
+    if server.starts_with("https://") { return true }
+    for host in ["http://127.0.0.1", "http://localhost", "http://[::1]"] {
+        if server.starts_with(host) {
+            let rest: view str = server[host.len()..server.len()]
+            if rest.is_empty() || rest.starts_with(":") || rest.starts_with("/") { return !rest.contains("@") }
+        }
+    }
+    false
+}
+
+fn App.edit(mut a: App, secret: bool, move ev: ui.InputEvent) {
+    let ask: EditAsk = .Nothing
+    match ev.kind {
+        .Text { text } => if secret { a.secret.insert(text) } else { a.toml.insert(text) }
+        .Key { key, .. } => ask = if secret { a.secret.press(key, ev.mods) } else { a.toml.press(key, ev.mods) }
+        .Down { .. } | .Move => {
+            let col = std.num.max((ev.x - EDIT_PAD) / a.cell_w + 0.5, 0.0).to_u64()
+            let row = std.num.max((ev.y - EDIT_PAD) / EDIT_LINE, 0.0).to_u64()
+            let down = ev.kind is .Down { .. }
+            if secret { a.secret.at = a.secret.offset(0, col); if down { a.secret.mark = a.secret.at } } else {
+                a.toml.at = a.toml.offset(row, col)
+                if down && !ev.mods.shift { a.toml.mark = a.toml.at }
+            }
+        }
+        _ => ()
+    }
+    match ask {
+        .Nothing => ()
+        .Submit => if secret { a.save_secret() } else { a.save_thing() }
+        .Paste => a.todo.push(.Paste { secret })
+        // A secret can be typed or pasted in, but never copied back out.
+        .Copy | .Cut => if !secret {
+            a.todo.push(.CopyText { text: a.toml.selection() })
+            if ask == .Cut { a.toml.insert("") }
+        }
+    }
+}
+
+fn combo(key: ui.KeyIn, mods: ui.Mods) -> str {
+    let name = match key {
+        .Tab => "Tab", .Enter => "Enter", .Escape => "Escape", .Backspace => "Backspace", .Delete => "Delete"
+        .Home => "Home", .End => "End", .PageUp => "PageUp", .PageDown => "PageDown"
+        .Left => "ArrowLeft", .Right => "ArrowRight", .Up => "ArrowUp", .Down => "ArrowDown"
+        // Shift may still be down from the capital before it.
+        .Space => { if !mods.ctrl && !mods.cmd && !mods.opt { return "Space" }; "Space" }
+        .Char { ch } => { if (!mods.ctrl && !mods.cmd) || ch < 33 || ch > 126 { return "" }; let b = std.bytes.Bytes.new(); b.push_byte(ch.to_u8()); b.to_str() ?? "" }
+        _ => return ""
+    }
+    "${if mods.ctrl || mods.cmd { "Control+" } else { "" }}${if mods.opt { "Alt+" } else { "" }}${if mods.shift { "Shift+" } else { "" }}$name"
+}
+
+fn App.page_input(mut a: App, move ev: ui.InputEvent) {
+    let x = std.num.max(ev.x, 0.0)
+    let y = std.num.max(ev.y, 0.0)
+    match ev.kind {
+        .Down { clicks, .. } => a.web_call("click", ",\"wait\":false,\"x\":$x,\"y\":$y,\"clicks\":$clicks")
+        .Wheel { dx, dy, .. } => a.web_call("scroll", ",\"wait\":false,\"x\":$x,\"y\":$y,\"dx\":$dx,\"dy\":$dy")
+        .Text { text } => a.web_call("fill", ",\"text\":${quoted(text)}")
+        .Key { key, .. } => { let c = combo(key, ev.mods); if !c.is_empty() { a.web_call("press", ",\"wait\":false,\"key\":${quoted(c)}") } }
+        _ => ()
+    }
+}
+
+/// Printable keys arrive again as text, so only text counts for them. The space bar only ever arrives as a key.
+pub fn is_typing(key: ui.KeyIn, mods: ui.Mods) -> bool {
+    !mods.cmd && !mods.ctrl && !mods.opt && key is .Char { .. }
+}
+
+/// Maps a window event on the terminal to one the terminal understands.
+pub fn pane_input(ev: ui.InputEvent, m: ui.terminal.CellMetrics) -> Option<ui.terminal.PaneInput> {
+    let mods = vt.KeyMods { shift: ev.mods.shift, alt: ev.mods.opt, ctrl: ev.mods.ctrl, super_key: ev.mods.cmd }
+    let x_pt = std.num.max(ev.x, 0.0)
+    let y_pt = std.num.max(ev.y, 0.0)
+    let col = std.num.max((x_pt - m.pad_x) / m.cell_w, 0.0).to_u64()
+    let row = std.num.max((y_pt - m.pad_y) / m.cell_h, 0.0).to_u64()
+    match ev.kind {
+        .Text { text } => .Some(.Commit { text: text.clone(), composed: false })
+        .Composing { text, caret } => .Some(.Preedit { text: text.clone(), cursor: caret })
+        .Focus => .Some(.Focus(true))
+        .Blur => .Some(.Focus(false))
+        .Wheel { dy, .. } => .Some(.Scroll { delta_lines: (0.0 - dy / m.cell_h).to_i64(), mods, col, row, x_pt, y_pt })
+        .Down { clicks, .. } => .Some(.PointerDown { button: .Left, col, row, x_pt, y_pt, mods, clicks: if clicks == 1 { .Single } else if clicks == 2 { .Double } else { .Triple } })
+        .Move => .Some(.PointerMove { col, row, x_pt, y_pt, mods })
+        .Up { .. } => .Some(.PointerUp { button: .Left, col, row, x_pt, y_pt, mods })
+        .Key { key, .. } => {
+            // Copy and paste are Cmd+C/V on a Mac and Ctrl+Shift+C/V elsewhere; plain Ctrl+C must reach the program.
+            let clip = ev.mods.cmd || (ev.mods.ctrl && ev.mods.shift)
+            let k: vt.Key = match key {
+                .Tab => .Tab, .Enter => .Enter, .Escape => .Escape, .Backspace => .Backspace, .Delete => .Delete
+                .Home => .Home, .End => .End, .PageUp => .PageUp, .PageDown => .PageDown
+                .Left => .Left, .Right => .Right, .Up => .Up, .Down => .Down
+                .Space => .Char(32), .F { n } => .F(n)
+                .Char { ch } => {
+                    if clip && (ch == 99 || ch == 67) { return .Some(.Copy) }
+                    .Char(ch)
+                }
+                .Hotkey { .. } => return .None
+            }
+            if is_typing(key, ev.mods) { return .None }
+            .Some(.Key(vt.KeyEvent { key: k, mods }))
+        }
+        _ => .None
+    }
+}
+
+/// `git diff` output, split into files and numbered lines.
+pub fn parse_diff(text: str) -> Vec<FileDiff> {
+    let files: Vec<FileDiff> = []
+    let old: u64 = 0
+    let new: u64 = 0
+    let body = false
+    for line in text.replace("\t", "    ").split("\n") {
+        if line.starts_with("diff --git ") {
+            let path = match last_of(line, " b/") { .Some(at) => { let tail: view str = line[at + 3..line.len()]; tail.to_owned() }, .None => line.clone() }
+            files.push(FileDiff { path, add: 0, del: 0, rows: [] })
+            body = false
+            continue
+        }
+        if files.is_empty() { continue }
+        let f = files.len() - 1
+        if line.starts_with("@@ -") {
+            let start = hunk_start(line)
+            old = start.0
+            new = start.1
+            if !files[f].rows.is_empty() { files[f].rows.push(DiffRow { mark: '~', line: 0, text: "" }) }
+            body = true
+            continue
+        }
+        if !body || line.is_empty() { continue }
+        let mark = line.byte(0)
+        let rest: view str = line[1..line.len()]
+        let content = rest.to_owned()
+        // "\ No newline at end of file" and the like are notes, not lines.
+        if mark != '+' && mark != '-' && mark != ' ' { continue }
+        files[f].rows.push(DiffRow { mark, line: if mark == '-' { old } else { new }, text: content })
+        if mark != '+' { old += 1 }
+        if mark != '-' { new += 1 }
+        if mark == '+' { files[f].add += 1 }
+        if mark == '-' { files[f].del += 1 }
+    }
+    files
+}
+
+/// `@@ -18,7 +18,9 @@` gives 18 and 18.
+fn hunk_start(line: str) -> (u64, u64) {
+    let nums: [u64; 2] = [0, 0]
+    let at: u64 = 0
+    for part in line.split(" ") {
+        if at < 2 && (part.starts_with("-") || part.starts_with("+")) {
+            let n: u64 = 0
+            for i in 1..part.len() {
+                let c = part.byte(i)
+                if c < '0' || c > '9' { break }
+                n = n * 10 + (c - '0').to_u64()
+            }
+            nums[at] = n
+            at += 1
+        }
+    }
+    (nums[0], nums[1])
+}
+
+fn last_of(s: str, part: str) -> Option<u64> {
+    let i = s.len()
+    while i >= part.len() {
+        let end: view str = if s.is_char_boundary(i) { s[0..i] } else { "" }
+        if end.ends_with(part) { return .Some(i - part.len()) }
+        i -= 1
+    }
+    .None
+}
+
+/// The file's name, with its folder when another changed file has the same name.
+pub fn file_label(files: Vec<FileDiff>, i: u64) -> str {
+    let name = file_name(files[i].path)
+    for j in 0..files.len() {
+        if j != i && file_name(files[j].path) == name {
+            let path = files[i].path
+            if path.len() <= name.len() + 1 { return name }
+            let dir: view str = path[0..path.len() - name.len() - 1]
+            return "${file_name(dir.to_owned())}/$name"
+        }
+    }
+    name
+}
+
+pub fn file_name(path: str) -> str {
+    match last_of(path, "/") { .Some(at) => { let tail: view str = path[at + 1..path.len()]; tail.to_owned() }, .None => path.clone() }
+}

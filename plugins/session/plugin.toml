@@ -1,0 +1,10 @@
+id = "session"
+name = "Session"
+version = "0.1.0"
+description = "A conversation with an agent on one of your devices."
+entry = "index.ts"
+requires = []
+caps = [
+  { kind = "jobs" },
+  { kind = "db" },
+]

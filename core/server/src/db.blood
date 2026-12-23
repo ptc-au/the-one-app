@@ -1,0 +1,95 @@
+namespace one.core.server
+
+// What the server keeps that `one.core.store` has no place for, in `<data_dir>/server.sqlite`.
+priv const SERVER_DB_FILE: str = "server.sqlite"
+
+priv const SERVER_SCHEMA: [str; 9] = [
+    "CREATE TABLE IF NOT EXISTS passkeys (credential_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, public_key TEXT NOT NULL,
+        sign_count INTEGER NOT NULL, rp_id TEXT NOT NULL, created_at INTEGER NOT NULL)",
+    // What an agent asked a person to type in. The Thing is a `server-encrypted` one with nothing in it yet.
+    "CREATE TABLE IF NOT EXISTS secret_requests (thing_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, label TEXT NOT NULL,
+        allow_json TEXT NOT NULL, created_at INTEGER NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS secret_requests_by_session ON secret_requests(session_id, created_at)",
+    // Copies of what devices signed. The device decides the order.
+    "CREATE TABLE IF NOT EXISTS transcript (session_id TEXT NOT NULL, seq INTEGER NOT NULL, role TEXT NOT NULL,
+        content_json TEXT NOT NULL, device_id TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (session_id, seq))",
+    "CREATE TABLE IF NOT EXISTS plugin_kv (owner TEXT NOT NULL, key TEXT NOT NULL, value_json TEXT NOT NULL, PRIMARY KEY (owner, key))",
+    "CREATE TABLE IF NOT EXISTS plugin_blobs (owner TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (owner, hash))",
+    "CREATE TABLE IF NOT EXISTS thing_tools (thing_id TEXT NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL,
+        permission TEXT NOT NULL, input_schema_json TEXT NOT NULL, method TEXT NOT NULL, PRIMARY KEY (thing_id, name))",
+    "CREATE TABLE IF NOT EXISTS plugin_jobs (plugin_id TEXT NOT NULL, name TEXT NOT NULL, key TEXT NOT NULL, next_at INTEGER NOT NULL,
+        cron TEXT NOT NULL, timezone TEXT NOT NULL, payload_json TEXT NOT NULL, scope_json TEXT NOT NULL,
+        PRIMARY KEY (plugin_id, name, key))",
+    "CREATE INDEX IF NOT EXISTS plugin_jobs_by_time ON plugin_jobs(next_at)",
+]
+
+priv fn open_server_db(data_dir: str) -> bsqlite.Database needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(std.path.join(data_dir, SERVER_DB_FILE))?
+    errdefer bsqlite.Database.close(move db)
+    db.set_busy_timeout(std.time.seconds(5))
+    for sql in SERVER_SCHEMA { let _ = db.exec(sql)? }
+    db
+}
+
+pub fn Core.rows(mut c: Core, sql: str, params: [bsqlite.OwnedVal]) -> Vec<bsqlite.OutRow> needs { std.sys.Fs } fails { Fault } {
+    try { c.db.query_params(sql, params)?.rows } catch { e => fail db_fault(e) }
+}
+
+pub fn Core.write(mut c: Core, sql: str, params: [bsqlite.OwnedVal]) -> i64 needs { std.sys.Fs } fails { Fault } {
+    try { c.db.exec_params(sql, params)? } catch { e => fail db_fault(e) }
+}
+
+priv fn text(s: str) -> bsqlite.OwnedVal { bsqlite.OwnedVal.text(s) }
+
+priv fn cell(row: bsqlite.OutRow, i: u64) -> str {
+    match row.vals[i] {
+        .Text(bytes) | .Blob(bytes) => std.text.from_utf8_lossy(bytes),
+        .Null => "",
+        .Int(n) => "${n}",
+        .Real(x) => "${x}",
+    }
+}
+
+priv fn int_cell(row: bsqlite.OutRow, i: u64) -> i64 { row.vals[i].as_i64() ?? 0 }
+
+/// Rows as a JSON array of objects. Bytes become base64 text.
+priv fn rows_json(set: bsqlite.RowSet) -> str {
+    let w = std.json.Writer.new()
+    w.begin_array()
+    for row in set.rows {
+        w.begin_object()
+        for i in 0..set.columns.len() {
+            w.key(set.columns[i].name)
+            match row.vals[i] {
+                .Null => w.null(),
+                .Int(n) => w.i64(n),
+                .Real(x) => w.f64(x),
+                .Text(bytes) => w.str(std.text.from_utf8_lossy(bytes)),
+                .Blob(bytes) => w.str(std.enc.base64_str(bytes, .Standard)),
+            }
+        }
+        w.end_object()
+    }
+    w.end_array()
+    std.json.Writer.finish(move w)
+}
+
+/// A JSON array as SQL parameters. Lists and objects go in as their JSON text.
+priv fn sql_params(json: str) -> Vec<bsqlite.OwnedVal> fails { Fault } {
+    let v = try { std.json.Value.parse(json)? } catch { std.json.Bad { .. } => fail bad_request("params must be a JSON array") }
+    let .List { items } = v else { fail bad_request("params must be a JSON array") }
+    let out: Vec<bsqlite.OwnedVal> = []
+    for i in 0..items.len() {
+        out.push(match items[i] {
+            .Null => bsqlite.OwnedVal.Null,
+            .Bool { value } => bsqlite.OwnedVal.bool(value),
+            .Str { value } => text(value),
+            .Number { .. } => match items[i].as_i64() {
+                .Some(n) => bsqlite.OwnedVal.Int(n),
+                .None => bsqlite.OwnedVal.Real(items[i].as_f64() ?? 0.0),
+            },
+            .List { .. } | .Object { .. } => text(items[i].encode()),
+        })
+    }
+    out
+}

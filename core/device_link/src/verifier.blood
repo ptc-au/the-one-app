@@ -1,0 +1,161 @@
+/// The device's own check on every command. It treats the server as hostile: only signatures made
+/// by the owner, a trusted publisher or someone the owner gave a grant to count.
+namespace one.core.device_link
+
+const GRANT_DOMAIN: str = "one.device_link.grant.v1"
+const MIN_NONCE_LEN: u64 = 16
+
+/// Owner-signed permission for one key to use named services and methods on one device. Names match
+/// exactly, and there's no wildcard. Every allowed method works on every allowed service, so give
+/// services that need different methods their own grants.
+@derive(std.Eq, std.Show, std.Json)
+pub struct DeviceGrant {
+    pub grant_id: str,
+    pub grantee_pub_key: str,
+    pub allowed_services: Vec<str>,
+    pub allowed_methods: Vec<str>,
+    pub expires_at_ms: i64,
+    pub owner_sig: str,
+}
+
+/// The bytes `owner_sig` signs. They name the device, so a grant can't move to another one.
+pub fn DeviceGrant.signing_bytes(g: DeviceGrant, device_id: str) -> std.bytes.Bytes {
+    signing_message(GRANT_DOMAIN, [
+        device_id.clone(),
+        g.grant_id.clone(),
+        g.grantee_pub_key.clone(),
+        std.json.encode(g.allowed_services),
+        std.json.encode(g.allowed_methods),
+        "${g.expires_at_ms}",
+    ])
+}
+
+/// Returns the grant signed by the owner for `device_id`.
+pub fn DeviceGrant.signed(move g: DeviceGrant, device_id: str, sign: [u8] -> str) -> DeviceGrant {
+    g.owner_sig = sign(g.signing_bytes(device_id))
+    g
+}
+
+/// Whom this device trusts. It lives on the device and the server must never be able to write it.
+/// Take a grant out of `grants` to revoke it.
+@derive(std.Eq, std.Show, std.Json)
+pub struct DeviceTrustConfig {
+    pub device_id: str,
+    pub owner_pub_key: str,
+    pub trusted_publishers: Vec<str>,
+    pub grants: Vec<DeviceGrant>,
+}
+
+/// Whether `pub_key` may put code and agent instructions on this device.
+pub fn DeviceTrustConfig.trusts_publisher(t: DeviceTrustConfig, pub_key: str) -> bool {
+    !pub_key.is_empty() && (pub_key == t.owner_pub_key || t.trusted_publishers.contains(pub_key))
+}
+
+@derive(std.Eq, std.Show)
+pub enum VerifyError {
+    WrongDevice,
+    MissingSignature,
+    BadSignature,
+    WeakNonce,
+    Expired,
+    IssuedInFuture,
+    Replayed,
+    UntrustedPublisher,
+    UnknownGrant,
+    GrantNotForAuthor,
+    BadGrantSignature,
+    GrantExpired,
+    ServiceNotAllowed { service: str },
+    MethodNotAllowed { service: str, method: str },
+}
+
+@derive(std.Eq, std.Show, std.Json)
+priv struct SeenNonce {
+    author_pub_key: str,
+    nonce: str,
+    issued_at_ms: i64,
+}
+
+/// Remembers the nonces of accepted commands for as long as those commands stay valid.
+///
+/// Save it as JSON after each accepted command and load it at startup. A device that forgets it
+/// would run a replayed command again until that command expires.
+@derive(std.Eq, std.Show, std.Json)
+pub struct ReplayGuard {
+    priv max_age_ms: i64,
+    priv max_skew_ms: i64,
+    priv seen: Vec<SeenNonce>,
+}
+
+/// Accepts commands up to `max_age_ms` old, and up to `max_skew_ms` ahead of this device's clock.
+pub fn ReplayGuard.new(max_age_ms: i64, max_skew_ms: i64) -> ReplayGuard {
+    ReplayGuard { max_age_ms, max_skew_ms, seen: [] }
+}
+
+/// Checks a command before the device acts on it. Anything but `.Ok(())` means don't run it.
+///
+/// `verify_sig(pub_key, message, sig_hex)` says whether that key signed that message. A nonce is
+/// only used up once everything else passes, so a forger can't block a real command.
+pub fn verify_incoming(
+    trust: DeviceTrustConfig,
+    mut replay: ReplayGuard,
+    cmd: SignedCommand,
+    now_ms: i64,
+    verify_sig: (str, [u8], str) -> bool,
+) -> Result<(), VerifyError> {
+    if trust.device_id.is_empty() || cmd.device_id != trust.device_id { return .Err(.WrongDevice) }
+    if cmd.author_pub_key.is_empty() || cmd.payload_sig.is_empty() { return .Err(.MissingSignature) }
+    if !verify_sig(cmd.author_pub_key, cmd.signing_bytes(), cmd.payload_sig) { return .Err(.BadSignature) }
+
+    if cmd.nonce.len() < MIN_NONCE_LEN { return .Err(.WeakNonce) }
+    // The bounds are worked out from `now_ms`, since `issued_at_ms` could be made to overflow.
+    if cmd.issued_at_ms < now_ms - replay.max_age_ms { return .Err(.Expired) }
+    if cmd.issued_at_ms > now_ms + replay.max_skew_ms { return .Err(.IssuedInFuture) }
+    let oldest_ms = now_ms - replay.max_age_ms
+    replay.seen.retain { s => s.issued_at_ms >= oldest_ms }
+    for s in replay.seen {
+        if s.nonce == cmd.nonce && s.author_pub_key == cmd.author_pub_key { return .Err(.Replayed) }
+    }
+
+    let scope = cmd.command.scope()
+    if scope.service == DEVICE_ADMIN_SERVICE {
+        if !trust.trusts_publisher(cmd.author_pub_key) { return .Err(.UntrustedPublisher) }
+    } else if cmd.author_pub_key != trust.owner_pub_key {
+        let grant = trust.grants.find_index { g => g.grant_id == cmd.grant_id }
+        let .Some(at) = grant else { return .Err(.UnknownGrant) }
+        let denied = grant_refusal(trust, trust.grants[at], cmd, scope, now_ms, verify_sig)
+        if denied is .Some(e) { return .Err(e.clone()) }
+    }
+
+    replay.seen.push(SeenNonce {
+        author_pub_key: cmd.author_pub_key.clone(),
+        nonce: cmd.nonce.clone(),
+        issued_at_ms: cmd.issued_at_ms,
+    })
+    .Ok(())
+}
+
+/// Why `grant` doesn't cover `cmd`, or `.None` when it does.
+priv fn grant_refusal(
+    trust: DeviceTrustConfig,
+    grant: DeviceGrant,
+    cmd: SignedCommand,
+    scope: CommandScope,
+    now_ms: i64,
+    verify_sig: (str, [u8], str) -> bool,
+) -> Option<VerifyError> {
+    if grant.grantee_pub_key != cmd.author_pub_key { return .Some(.GrantNotForAuthor) }
+    let owner_signed = !trust.owner_pub_key.is_empty()
+        && !grant.owner_sig.is_empty()
+        && cmd.grant_sig == grant.owner_sig
+        && verify_sig(trust.owner_pub_key, grant.signing_bytes(trust.device_id), grant.owner_sig)
+    if !owner_signed { return .Some(.BadGrantSignature) }
+    if grant.expires_at_ms <= now_ms { return .Some(.GrantExpired) }
+    if !grant.allowed_services.contains(scope.service) {
+        return .Some(.ServiceNotAllowed { service: scope.service.clone() })
+    }
+    if !grant.allowed_methods.contains(scope.method) {
+        return .Some(.MethodNotAllowed { service: scope.service.clone(), method: scope.method.clone() })
+    }
+    .None
+}

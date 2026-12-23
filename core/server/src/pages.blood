@@ -1,0 +1,115 @@
+namespace one.core.server
+
+// Pages a Thing's code answers, under `/s/<thing-id>/`. They are other people's code, so the browser gets
+// them sandboxed: a page can't read the address it's on as its own site, and never sees anyone's token.
+
+priv const PAGE_TICKET_MS: i64 = 12 * 3_600_000
+priv const MAX_TICKETS: u64 = 10_000
+
+/// Headers a page can't set, because they work on the whole site or on the connection.
+priv const SITE_HEADERS: str = " set-cookie content-length transfer-encoding connection access-control-allow-origin content-security-policy service-worker-allowed clear-site-data "
+
+/// Lets one person open one Thing's pages in a browser, which can't send a bearer token.
+priv struct PageTicket { caller: one.core.world.Caller, thing_id: str, expires_at: i64 }
+
+/// `POST /api/auth/page` with `{ thing_id }`: an address the browser can open for the next 12 hours.
+pub fn Core.page_ticket(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
+    let who = c.signed_in(req)?
+    let n = c.need(who.caller, need_text(body_object(req)?, "thing_id")?, .Viewer)?
+    let now = now_ms()
+    c.memory.pages.retain({ (_k: str, v: PageTicket) -> bool => v.expires_at > now })
+    if c.memory.pages.len() >= MAX_TICKETS { fail Fault { status: 503, message: "too many pages are open, try again later" } }
+    let ticket = one.core.crypto.random_hex(32)
+    c.memory.pages.insert(ticket.clone(), PageTicket { caller: who.caller.clone(), thing_id: n.id.clone(), expires_at: now + PAGE_TICKET_MS })
+    json_ok("{\"url\":${quoted("/s/${n.id}/~${ticket}/")}}")
+}
+
+/// `/s/<thing-id>/<path>`, or `/s/<thing-id>/~<ticket>/<path>`.
+priv fn page(app: AppServer, req: http.Request) -> http.Response needs { Hosted } fails { Fault } {
+    let id = req.param(0) ?? ""
+    let rest = std.text.from_utf8_lossy(req.path())
+    rest = after(rest, "/s/${id}")
+    let ticket: str = ""
+    if rest.starts_with("/~") {
+        ticket = after(rest.split("/")[1], "~")
+        rest = after(rest, "/~${ticket}")
+    }
+    // The page's own relative links need the slash.
+    if rest.is_empty() { return http.Response.empty(308).with_header("Location", "${std.text.from_utf8_lossy(req.path())}/") }
+    let method = req.method().name()
+    // A sandboxed page is its own origin, so its calls back to its Thing are cross-origin.
+    if method == "OPTIONS" { return page_headers(http.Response.empty(204), ticket).with_header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE").with_header("Access-Control-Allow-Headers", "content-type") }
+
+    let caller = app.with_core(|mut c: Core| -> Option<one.core.world.Caller> { c.page_caller(req, id, ticket, "${method} ${rest}")? })?
+    let scope = match caller {
+        .Some(who) => scope_of(who, "", id),
+        .None => one.core.plugin_host.Scope { plugin_id: "", thing_id: id.clone(), actor: "anonymous", caller: one.core.plugin_host.CallerInfo { kind: .Service } },
+    }
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("method", method)
+    w.field_str("path", rest)
+    w.key("query")
+    w.begin_object()
+    for pair in query_pairs(req) { w.field_str(pair.0, pair.1) }
+    w.end_object()
+    w.key("headers")
+    w.begin_object()
+    for h in page_request_headers(req) { w.field_str(h.0, h.1) }
+    w.end_object()
+    w.field_str("body", std.text.from_utf8_lossy(req.body_bytes()))
+    w.end_object()
+    let ask = std.json.Writer.finish(move w)
+    let served = try app.with_plugins(|mut host: one.core.plugin_host.PsHost| -> str { host.serve_page(ask, scope)?.value_json })
+    let answer = object_of(settle(app, served)?)
+    let status = int_at(answer, "status") ?? 200
+    if status < 200 || status > 599 { fail Fault { status: 502, message: "the page answered with a status that doesn't exist" } }
+    let res = http.Response.text(status.to_u16(), text_or(answer, "body", ""))
+    for h in members(object_of(raw_at(answer, "headers", "{}"))) {
+        let name = std.text.ascii_lower_str(h.key)
+        let value = h.value.as_str() ?? continue
+        if SITE_HEADERS.contains(" ${name} ") { continue }
+        res = if name == "content-type" { (move res).with_content_type(value) } else { (move res).with_header(name, value) }
+    }
+    page_headers(move res, ticket)
+}
+
+/// Who opens a page. `None` is anyone, for the few requests its config lists in `http.public`.
+pub fn Core.page_caller(mut c: Core, req: http.Request, id: str, ticket: str, request: str) -> Option<one.core.world.Caller> needs { Base } fails { Fault } {
+    if !ticket.is_empty() {
+        let .Some(t) = c.memory.pages.lookup(ticket) else { fail unauthorized("this page's address has ended, open it again") }
+        if t.thing_id != id || t.expires_at <= now_ms() { fail unauthorized("this page's address has ended, open it again") }
+        let _ = c.need(t.caller, id, .Viewer)?
+        return .Some(t.caller.clone())
+    }
+    if req.bearer().is_none() {
+        if c.node(id)? is .Some(n) {
+            if text_list(object_of(raw_at(n.config(), "http", "{}")), "public").contains(request) { return .None }
+        }
+    }
+    let who = c.signed_in(req)?
+    let _ = c.need(who.caller, id, .Viewer)?
+    .Some(who.caller.clone())
+}
+
+/// The request's headers in lowercase, without the ones that sign someone in.
+priv fn page_request_headers(req: http.Request) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let at = req.head().headers
+    let bytes = req.rx.view_of()
+    for line in std.text.from_utf8_lossy(bytes[at.off.to_u64()..at.off.to_u64() + at.len.to_u64()]).split("\r\n") {
+        let colon = line.find(":") ?? continue
+        let name = std.text.ascii_lower_str(line[0..colon].clone())
+        if name != "authorization" && name != "cookie" { out.push((name, line[colon + 1..line.len()].trim())) }
+    }
+    out
+}
+
+priv fn page_headers(move res: http.Response, ticket: str) -> http.Response {
+    let safe = (move res)
+        .with_header("Content-Security-Policy", "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads")
+        .with_header("Referrer-Policy", "no-referrer")
+        .with_header("X-Content-Type-Options", "nosniff")
+    // The ticket in the path is what gives access, so this lets no other site in.
+    if ticket.is_empty() { safe } else { (move safe).with_header("Access-Control-Allow-Origin", "null") }
+}

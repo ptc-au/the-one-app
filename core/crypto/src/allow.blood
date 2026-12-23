@@ -1,0 +1,71 @@
+namespace one.core.crypto
+
+/// One place a connection may send its secret.
+///
+/// `host` is an exact host, or `*.example.com` for any host below `example.com` (not
+/// `example.com` itself). Add `:port` for a port other than the scheme's own. `path_prefix` starts
+/// with `/` and matches whole segments, so `/calendar` allows `/calendar/v3` but not
+/// `/calendar_evil`. `/` allows every path. A rule that breaks these forms allows nothing.
+@derive(std.Eq, std.Show, std.Json)
+pub struct AllowRule { host: str, path_prefix: str }
+
+/// Whether `url` matches one of `rules`. Check every redirect target too, and fetch
+/// `std.url.parse(url).href()`, so the client requests the same URL that was checked.
+pub fn url_allowed(url: str, rules: [AllowRule]) -> bool {
+    let u = try { std.url.parse(url)? } catch { std.Malformed { .. } => return false }
+    if u.scheme != "https" && u.scheme != "http" { return false }
+    if u.host.is_empty() || !u.userinfo.is_empty() { return false }
+    // A secret handle (`__secret_<tag>_<id>__`) in the host would send the secret to a DNS server.
+    if u.host.contains("__") { return false }
+    // Servers disagree on whether an encoded slash or backslash splits a path.
+    let path = std.text.ascii_lower_str(u.path)
+    if path.contains("%2f") || path.contains("%5c") { return false }
+    for rule in rules {
+        if host_matches(u, rule.host) && path_matches(u.path, rule.path_prefix) { return true }
+    }
+    false
+}
+
+priv fn host_matches(u: std.url.Url, rule: str) -> bool {
+    let want = std.text.ascii_lower_str(rule)
+    let host = u.host.clone()
+    if u.port is .Some(p) {
+        host.push(":$p")
+    }
+    if !want.starts_with("*.") { return want == host }
+    let suffix: str = want[1..want.len()]
+    // `*.` alone, or a second `*`, is not a domain.
+    suffix.len() > 1 && !suffix.contains("*") && host.len() > suffix.len() && host.ends_with(suffix)
+}
+
+priv fn path_matches(path: str, prefix: str) -> bool {
+    if !prefix.starts_with("/") || !path.starts_with(prefix) { return false }
+    path.len() == prefix.len() || prefix.ends_with("/") || path.byte(prefix.len()) == 0x2fu8
+}
+
+/// `text` with every copy of every value replaced by `[redacted]`. Values that overlap or touch
+/// become one `[redacted]`, so no part of either is left. Empty values are ignored.
+pub fn redact_secrets(text: str, values: [str]) -> str {
+    let hidden = Vec.filled(text.len(), false)
+    for value in values {
+        if value.is_empty() { continue }
+        let at = 0u64
+        while true {
+            at = try { text.find_from(value, at)? } catch { std.NotFound { .. } => break }
+            for i in at..at + value.len() { hidden[i] = true }
+            at += 1
+            // Step by one so copies that overlap themselves are found too.
+            while at < text.len() && !text.is_char_boundary(at) { at += 1 }
+        }
+    }
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    for i in 0..text.len() {
+        if !hidden[i] {
+            out.push_byte(text.byte(i))
+        } else if i == 0 || !hidden[i - 1] {
+            out.push_str("[redacted]")
+        }
+    }
+    // Values are whole UTF-8 strings, so removing them leaves valid UTF-8.
+    try { out.to_str()? } catch { std.Malformed { .. } => "[redacted]" }
+}

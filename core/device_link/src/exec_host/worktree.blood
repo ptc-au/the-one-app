@@ -1,0 +1,115 @@
+/// Git worktrees, so each coding session gets its own checkout.
+namespace one.core.device_link
+
+const GIT_TIMEOUT_MS: u64 = 120_000
+
+@derive(std.Eq, std.Show, std.Json)
+pub struct Worktree {
+    pub path: str,
+    pub head: str,
+    /// `.None` when no branch is checked out.
+    pub branch: Option<str>,
+}
+
+@derive(std.Eq, std.Show, std.Json)
+pub enum WorktreeResult {
+    Created { path: str },
+    Listed { worktrees: Vec<Worktree> },
+    /// `patch` covers tracked files, committed or not. `untracked` names the new ones git doesn't know.
+    Diffed { patch: str, untracked: Vec<str> },
+    Removed,
+}
+
+/// Runs a worktree action on `repo`. New worktrees go in `policy.worktree_dir`, named after
+/// `name`. Removing one keeps its branch, and fails if it has unsaved changes unless `force` is set.
+pub fn run_worktree(
+    policy: HostPolicy,
+    repo: str,
+    action: WorktreeAction,
+) -> WorktreeResult needs { std.sys.Fs, std.sys.Process } fails { HostError, std.sys.IoError } {
+    match action {
+        .Create { name, branch, base } => {
+            check_revision(branch)?
+            check_revision(base)?
+            let path = policy.worktree_path(name)?
+            let _ = git(policy, repo, ["worktree", "add", "-b", branch.clone(), "--", path.clone(), base.clone()])?
+            .Created { path: move path }
+        },
+        .List => .Listed { worktrees: parse_worktrees(git(policy, repo, ["worktree", "list", "--porcelain"])?) },
+        .Diff { name, base } => {
+            check_revision(base)?
+            let path = policy.worktree_path(name)?
+            require_worktree(policy, repo, path)?
+            // Without these flags a repo's own settings could run a program while making the diff.
+            let patch = git(policy, path, ["diff", "--no-ext-diff", "--no-textconv", "--binary", base.clone(), "--"])?
+            let others = git(policy, path, ["ls-files", "--others", "--exclude-standard", "-z"])?
+            .Diffed { patch: move patch, untracked: [f.clone() for f in others.split("\0") if !f.is_empty()] }
+        },
+        .Remove { name, force } => {
+            let path = policy.worktree_path(name)?
+            let args: Vec<str> = ["worktree", "remove"]
+            if force { args.push("--force") }
+            args.push("--")
+            args.push(move path)
+            let _ = git(policy, repo, args)?
+            .Removed
+        },
+    }
+}
+
+priv fn HostPolicy.worktree_path(p: HostPolicy, name: str) -> str needs { std.sys.Fs } fails { HostError, std.sys.IoError } {
+    let ok = !name.is_empty() && !name.starts_with(".") && !name.starts_with("-")
+    for b in std.bytes.of_str(name) {
+        let plain = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+        if !(plain || b == '-' || b == '_' || b == '.') { ok = false }
+    }
+    if !ok { fail HostError.InvalidArgument { reason: "a worktree name uses only letters, digits, '-', '_' and '.'" } }
+    std.path.join(p.approved_dir(p.worktree_dir)?, name)
+}
+
+/// Stops a branch or commit name from being read as a git option.
+priv fn check_revision(name: str) fails { HostError } {
+    if name.is_empty() || name.starts_with("-") || name.contains("\0") {
+        fail .InvalidArgument { reason: "not a branch or commit name" }
+    }
+}
+
+priv fn require_worktree(
+    policy: HostPolicy,
+    repo: str,
+    path: str,
+) needs { std.sys.Fs, std.sys.Process } fails { HostError, std.sys.IoError } {
+    for w in parse_worktrees(git(policy, repo, ["worktree", "list", "--porcelain"])?) {
+        if w.path == path { return }
+    }
+    fail HostError.InvalidArgument { reason: "that worktree isn't part of this repo" }
+}
+
+priv fn git(
+    policy: HostPolicy,
+    cwd: str,
+    args: [str],
+) -> str needs { std.sys.Fs, std.sys.Process } fails { HostError, std.sys.IoError } {
+    let out = run_command(policy, "git", args, cwd, GIT_TIMEOUT_MS)?
+    if out.truncated { fail HostError.TooLarge { path: "git output" } }
+    if !(out.status is .Code { code: 0 }) {
+        fail HostError.CommandFailed { program: "git", message: std.text.from_utf8_lossy(out.stderr).trim() }
+    }
+    std.text.from_utf8_lossy(out.stdout)
+}
+
+priv fn parse_worktrees(porcelain: str) -> Vec<Worktree> {
+    let out: Vec<Worktree> = []
+    for line in porcelain.lines() {
+        if line.starts_with("worktree ") {
+            out.push(Worktree { path: line["worktree ".len()..line.len()].clone(), head: "", branch: .None })
+        } else if !out.is_empty() {
+            let last = out.len() - 1
+            if line.starts_with("HEAD ") { out[last].head = line["HEAD ".len()..line.len()].clone() }
+            if line.starts_with("branch refs/heads/") {
+                out[last].branch = .Some(line["branch refs/heads/".len()..line.len()].clone())
+            }
+        }
+    }
+    out
+}

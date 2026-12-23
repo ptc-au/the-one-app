@@ -1,0 +1,9 @@
+id = "widget"
+name = "Widget"
+version = "0.1.0"
+description = "A small live view for your home screen, menu bar or phone."
+entry = "index.ts"
+requires = []
+caps = [
+  { kind = "code.run" },
+]

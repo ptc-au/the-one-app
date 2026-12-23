@@ -1,0 +1,182 @@
+/// Interactive terminals: a real PTY for the program, and a screen kept up to date from its output.
+namespace one.core.device_link
+
+/// Raw output kept until someone takes it. Past this, the oldest is dropped; the screen stays right.
+const MAX_RAW_OUTPUT: u64 = 1_048_576
+
+priv struct PtySession {
+    id: str,
+    pty: pty.Pty,
+    screen: vt.Terminal,
+    raw: std.bytes.Bytes,
+}
+
+/// Every open terminal on this device. End it with `close_all`, which stops them.
+pub struct PtyManager {
+    priv sessions: Vec<PtySession>,
+    priv next_id: u64,
+}
+
+/// What a terminal shows now.
+@derive(std.Eq, std.Show, std.Json)
+pub struct PtyScreen {
+    pub rows: u64,
+    pub cols: u64,
+    pub cursor_row: u64,
+    pub cursor_col: u64,
+    pub title: str,
+    pub text: str,
+    /// The same screen with colors, as escape codes that draw it on a fresh terminal.
+    pub vt: str,
+}
+
+pub fn PtyManager.new() -> PtyManager {
+    PtyManager { sessions: Vec.new_linear(), next_id: 1 }
+}
+
+/// Starts an allowlisted program in a new terminal and returns the terminal's ID.
+pub fn PtyManager.open(
+    mut m: PtyManager,
+    policy: HostPolicy,
+    program: str,
+    args: [str],
+    cwd: str,
+    rows: u16,
+    cols: u16,
+) -> str needs { pty.PtySys, std.sys.Fs } fails { HostError, std.sys.IoError } {
+    check_size(rows, cols)?
+    let path = policy.program_path(program)?
+    let dir = policy.approved_dir(cwd)?
+    let child = pty.Pty.spawn(path, args, pty.SpawnOptions {
+        cwd: move dir,
+        env: .Overlay([("TERM", "xterm-256color"), ("COLORTERM", "truecolor")]),
+        size: pty.WinSize.new(rows, cols),
+    })?
+    let id = "pty-${m.next_id}"
+    m.next_id += 1
+    m.sessions.push_linear(PtySession {
+        id: id.clone(),
+        pty: move child,
+        screen: vt.Terminal.new(rows.to_u64(), cols.to_u64()),
+        raw: std.bytes.Bytes.new(),
+    })
+    id
+}
+
+/// Types `bytes` into the terminal.
+pub fn PtyManager.write(
+    mut m: PtyManager,
+    pty_id: str,
+    bytes: [u8],
+) needs { pty.PtySys, std.os.Libc } fails { HostError, std.sys.IoError } {
+    let at = m.position(pty_id)?
+    m.sessions[at].pty.write_all(bytes)?
+}
+
+pub fn PtyManager.resize(
+    mut m: PtyManager,
+    pty_id: str,
+    rows: u16,
+    cols: u16,
+) needs { pty.PtySys } fails { HostError, std.sys.IoError } {
+    check_size(rows, cols)?
+    let at = m.position(pty_id)?
+    m.sessions[at].pty.resize(pty.WinSize.new(rows, cols))?
+    m.sessions[at].screen.resize(rows.to_u64(), cols.to_u64())
+}
+
+/// Reads output that's ready, waiting up to `timeout_ms` for some. Returns how many bytes came: 0
+/// means nothing yet, or that the program has ended (see `exit_status`). Call this often, since a
+/// program stops when nobody reads its output.
+pub fn PtyManager.pump(
+    mut m: PtyManager,
+    pty_id: str,
+    timeout_ms: u64,
+) -> u64 needs { pty.PtySys, std.os.Libc } fails { HostError, std.sys.IoError } {
+    let at = m.position(pty_id)?
+    let chunk = std.bytes.Bytes.new()
+    let n = m.sessions[at].pty.read_within(mut chunk, std.time.nanos(timeout_ms * 1_000_000)) catch {
+        std.sys.IoError { kind, path } => if kind == .TimedOut { return 0 } else { fail std.sys.io(kind, path) },
+    }
+    if n == 0 { return 0 }
+    m.sessions[at].screen.feed(chunk)
+    m.sessions[at].raw.push_bytes(chunk)
+    trim_front(mut m.sessions[at].raw, MAX_RAW_OUTPUT)
+    // Programs ask the terminal things, like where the cursor is, and wait for the answer.
+    let events: Vec<vt.Event> = []
+    m.sessions[at].screen.drain_events(mut events)
+    for event in events {
+        if event is .Reply(answer) { m.sessions[at].pty.write_all(answer)? }
+    }
+    n
+}
+
+/// Takes the raw output since the last call.
+pub fn PtyManager.take_output(mut m: PtyManager, pty_id: str) -> std.bytes.Bytes fails { HostError } {
+    let at = m.position(pty_id)?
+    std.mem.replace(mut m.sessions[at].raw, std.bytes.Bytes.new())
+}
+
+/// The screen as of the last `pump`.
+pub fn PtyManager.screen(m: PtyManager, pty_id: str) -> PtyScreen fails { HostError } {
+    let at = m.position(pty_id)?
+    let t = m.sessions[at].screen
+    let cursor = t.cursor()
+    PtyScreen {
+        rows: t.rows(),
+        cols: t.cols(),
+        cursor_row: cursor.row,
+        cursor_col: cursor.col,
+        title: t.title(),
+        text: t.format_plain(0),
+        vt: t.format_vt(0),
+    }
+}
+
+/// How the program ended, or `.None` while it runs.
+pub fn PtyManager.exit_status(mut m: PtyManager, pty_id: str) -> Option<pty.ExitStatus> needs { pty.PtySys } fails { HostError } {
+    let at = m.position(pty_id)?
+    m.sessions[at].pty.try_wait()
+}
+
+/// Stops the program and forgets the terminal.
+pub fn PtyManager.close(
+    mut m: PtyManager,
+    pty_id: str,
+) -> pty.ExitStatus needs { pty.PtySys, std.os.Libc } fails { HostError } {
+    let at = m.position(pty_id)?
+    let session = m.sessions.remove(at) catch { std.NotFound => fail .UnknownPty { pty_id: pty_id.clone() } }
+    close_session(move session)
+}
+
+pub fn PtyManager.close_all(move m: PtyManager) needs { pty.PtySys, std.os.Libc } {
+    let PtyManager { sessions, .. } = move m
+    Vec.drain_with(move sessions) { move s =>
+        let _ = close_session(move s)
+    }
+}
+
+priv fn close_session(move s: PtySession) -> pty.ExitStatus needs { pty.PtySys, std.os.Libc } {
+    let PtySession { pty: child, .. } = move s
+    pty.Pty.kill_and_close(move child)
+}
+
+priv fn PtyManager.position(m: PtyManager, pty_id: str) -> u64 fails { HostError } {
+    for i in 0..m.sessions.len() {
+        if m.sessions[i].id == pty_id { return i }
+    }
+    fail .UnknownPty { pty_id: pty_id.clone() }
+}
+
+priv fn check_size(rows: u16, cols: u16) fails { HostError } {
+    if rows == 0 || cols == 0 || rows > 1000 || cols > 1000 {
+        fail .InvalidArgument { reason: "a terminal has 1 to 1000 rows and columns" }
+    }
+}
+
+priv fn trim_front(mut b: std.bytes.Bytes, max: u64) {
+    if b.len() <= max { return }
+    let kept = std.bytes.Bytes.new()
+    kept.push_bytes(b.view_of()[b.len() - max..b.len()])
+    b = move kept
+}

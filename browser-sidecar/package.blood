@@ -1,0 +1,10 @@
+/// Chromium sidecar: named browser actions over newline-delimited JSON-RPC on stdio.
+/// CDP stays inside this process, on an inherited pipe, so no debugging port is ever opened.
+Package {
+    name: "one.browser_sidecar"
+    entry: "one.browser_sidecar.main"
+    src: "src"
+    caps: [.Clock, .Env, .Fs, .Process, .Stdio]
+    // Only for std's own timed read of stdin; this package declares no C symbols.
+    ffi: .Some { value: Ffi { symbols: [] } }
+}

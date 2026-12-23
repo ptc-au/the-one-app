@@ -1,0 +1,10 @@
+id = "database"
+name = "Database"
+version = "0.1.0"
+description = "A SQLite database you can open, share and query."
+entry = "index.ts"
+requires = []
+caps = [
+  { kind = "db" },
+  { kind = "blobs" },
+]

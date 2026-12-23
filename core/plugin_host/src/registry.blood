@@ -1,0 +1,518 @@
+namespace one.core.plugin_host
+
+/// Roles from least to most, as Core defines them.
+pub const ROLES: [str; 4] = ["viewer", "member", "editor", "admin"]
+
+/// Types Core owns, which no plugin may register.
+pub const CORE_TYPES: [str; 9] = [
+    "workspace", "thing", "user", "group", "device", "role", "permission", "server-encrypted", "e2e-encrypted",
+]
+
+/// Actions no plugin may hook, by the part of the name before the first dot.
+pub const UNHOOKABLE: [str; 3] = ["auth", "grant", "encrypt"]
+
+/// The least role that has a permission on a Thing.
+@derive(std.Eq, std.Show, std.Json)
+pub struct PermissionRule {
+    pub permission: str
+    pub role: str
+    pub title: str = ""
+}
+
+/// One tool, served as UI RPC, a CLI command and an MCP tool.
+@derive(std.Eq, std.Show)
+pub struct ToolSpec {
+    pub name: str
+    pub plugin_id: str
+    /// The Thing type it acts on, or `""`.
+    pub thing_type: str
+    pub description: str
+    pub input_schema_json: str
+    /// A role, or a permission `thing_type` declares.
+    pub permission_required: str
+    /// The handler to run in the plugin's VM.
+    pub handler_entry: str
+}
+
+@derive(std.Eq, std.Show)
+pub struct ThingTypeSpec {
+    pub type_id: str
+    pub plugin_id: str
+    pub title: str
+    pub description: str
+    pub is_workspace_type: bool
+    /// Whether nothing can be put inside it.
+    pub leaf: bool
+    pub permissions: Vec<PermissionRule>
+    pub config_schema_json: str
+    pub tools: Vec<ToolSpec>
+    pub methods: Vec<MethodSpec> = []
+}
+
+/// What screens and other plugins can call on a Thing. It isn't in the tool catalog.
+@derive(std.Eq, std.Show)
+pub struct MethodSpec {
+    pub name: str
+    pub permission_required: str
+    pub handler_entry: str
+}
+
+@derive(std.Eq, std.Show, Copy)
+pub enum HookMode {
+    /// Rewrites a value before Core judges it.
+    Transform,
+    /// Vetoes or narrows an action Core is about to take.
+    Runtime,
+}
+
+@derive(std.Eq, std.Show)
+pub struct HookSpec {
+    pub hook_name: str
+    pub plugin_id: str
+    pub mode: HookMode
+    /// Lower runs first. Ties go in load order.
+    pub priority: i64
+    pub handler_entry: str
+}
+
+/// A plugin listening for an event.
+@derive(std.Eq, std.Show)
+pub struct EventSub {
+    pub event: str
+    pub plugin_id: str
+    pub handler_entry: str
+}
+
+/// A named set of methods that other plugins can answer, such as a session driver.
+@derive(std.Eq, std.Show)
+pub struct ContractSpec {
+    pub name: str
+    pub plugin_id: str
+    pub methods: Vec<str>
+}
+
+@derive(std.Eq, std.Show)
+pub struct ContractProvider {
+    pub contract: str
+    pub provider_id: str
+    pub plugin_id: str
+    pub handler_entry: str
+}
+
+/// A part of the shell a plugin draws. Run its entries with `PsHost.call_entry`. An entry is `""` when
+/// the surface doesn't have that part.
+@derive(std.Eq, std.Show)
+pub struct SurfaceSpec {
+    pub surface_id: str
+    pub plugin_id: str
+    pub title: str
+    pub icon: str
+    /// `sidebar` or `tab`.
+    pub placement: str
+    /// `layout` or `web`.
+    pub view: str
+    /// The URL schemes it opens, through `open_entry`.
+    pub schemes: Vec<str>
+    pub open_entry: str
+    pub badge_entry: str
+    pub render_entry: str
+    pub action_entry: str
+}
+
+/// An entry in the system share sheet. Run it with `PsHost.call_entry`.
+@derive(std.Eq, std.Show)
+pub struct ShareSpec {
+    pub title: str
+    pub plugin_id: str
+    pub types: Vec<str>
+    pub handler_entry: str
+}
+
+/// Answers the pages under the address of each Thing of one type.
+@derive(std.Eq, std.Show)
+pub struct PageSpec {
+    pub thing_type: str
+    pub plugin_id: str
+    pub handler_entry: str
+}
+
+/// What runs when a job that `ctx.jobs.schedule` saved is due.
+@derive(std.Eq, std.Show)
+pub struct JobHandler {
+    pub name: str
+    pub plugin_id: str
+    pub handler_entry: str
+}
+
+pub struct Registry {
+    pub things: Vec<ThingTypeSpec>
+    pub tools: Vec<ToolSpec>
+    /// In the order they run.
+    pub hooks: Vec<HookSpec>
+    pub events: Vec<EventSub>
+    pub contracts: Vec<ContractSpec>
+    pub providers: Vec<ContractProvider>
+    pub surfaces: Vec<SurfaceSpec> = []
+    pub shares: Vec<ShareSpec> = []
+    pub pages: Vec<PageSpec> = []
+    pub jobs: Vec<JobHandler> = []
+}
+
+// What a plugin's `setup` hands back. The VM isn't trusted, so `register_plugin` checks it all.
+@derive(std.Json)
+priv struct ThingReg {
+    type_id: str
+    title: str
+    description: str
+    is_workspace_type: bool
+    leaf: bool
+    permissions: Vec<PermissionRule>
+    config_schema_json: str
+    methods: Vec<MethodReg>
+}
+
+@derive(std.Json)
+priv struct MethodReg { name: str, permission: str, entry: str }
+
+@derive(std.Json)
+priv struct SurfaceReg {
+    id: str
+    title: str
+    icon: str
+    placement: str
+    view: str
+    schemes: Vec<str>
+    open: str
+    badge: str
+    render: str
+    on_action: str
+}
+
+@derive(std.Json)
+priv struct ShareReg { title: str, types: Vec<str>, entry: str }
+
+@derive(std.Json)
+priv struct PageReg { type_id: str, entry: str }
+
+@derive(std.Json)
+priv struct ToolReg {
+    name: str
+    thing_type: str
+    description: str
+    input_schema_json: str
+    permission: str
+    entry: str
+}
+
+@derive(std.Json)
+priv struct HookReg { name: str, transform: bool, priority: i64, entry: str }
+
+@derive(std.Json)
+priv struct EventReg { name: str, entry: str }
+
+@derive(std.Json)
+priv struct ContractReg { name: str, methods: Vec<str> }
+
+@derive(std.Json)
+priv struct ProviderReg { contract: str, id: str, methods: Vec<str>, entry: str }
+
+@derive(std.Json)
+priv struct Registrations {
+    things: Vec<ThingReg>
+    tools: Vec<ToolReg>
+    hooks: Vec<HookReg>
+    events: Vec<EventReg>
+    contracts: Vec<ContractReg>
+    providers: Vec<ProviderReg>
+    surfaces: Vec<SurfaceReg>
+    shares: Vec<ShareReg>
+    pages: Vec<PageReg>
+    jobs: Vec<EventReg>
+}
+
+pub fn Registry.new() -> Registry {
+    Registry { things: [], tools: [], hooks: [], events: [], contracts: [], providers: [] }
+}
+
+pub fn Registry.thing(r: Registry, type_id: str) -> Option<ThingTypeSpec> {
+    for t in r.things {
+        if t.type_id == type_id { return .Some(t.clone()) }
+    }
+    .None
+}
+
+pub fn Registry.tool(r: Registry, name: str) -> Option<ToolSpec> {
+    for t in r.tools {
+        if t.name == name { return .Some(t.clone()) }
+    }
+    .None
+}
+
+pub fn Registry.contract(r: Registry, name: str) -> Option<ContractSpec> {
+    for c in r.contracts {
+        if c.name == name { return .Some(c.clone()) }
+    }
+    .None
+}
+
+pub fn Registry.provider(r: Registry, contract: str, provider_id: str) -> Option<ContractProvider> {
+    for p in r.providers {
+        if p.contract == contract && p.provider_id == provider_id { return .Some(p.clone()) }
+    }
+    .None
+}
+
+pub fn Registry.job(r: Registry, name: str) -> Option<JobHandler> {
+    for j in r.jobs {
+        if j.name == name { return .Some(j.clone()) }
+    }
+    .None
+}
+
+pub fn Registry.page(r: Registry, type_id: str) -> Option<PageSpec> {
+    for p in r.pages {
+        if p.thing_type == type_id { return .Some(p.clone()) }
+    }
+    .None
+}
+
+/// What `role` may do on a Thing of `type_id`: the role, each role below it, and the type's own
+/// permissions those have. Nothing for a role that doesn't exist.
+pub fn Registry.permissions_for(r: Registry, type_id: str, role: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if !one_of(ROLES, role) { return out }
+    for name in ROLES {
+        out.push(name.clone())
+        if name == role { break }
+    }
+    if r.thing(type_id) is .Some(t) {
+        for p in t.permissions {
+            if out.contains(p.role) { out.push(p.permission.clone()) }
+        }
+    }
+    out
+}
+
+/// The hooks for `name`, in the order they run. An unhookable action never has any.
+pub fn Registry.hooks_for(r: Registry, name: str, mode: HookMode) -> Vec<HookSpec> {
+    if !is_hookable(name) { return [] }
+    [h.clone() for h in r.hooks if h.hook_name == name && h.mode == mode]
+}
+
+/// Whether plugins may hook `name`.
+pub fn is_hookable(name: str) -> bool {
+    let dot = name.find(".") ?? name.len()
+    let first = std.text.ascii_lower_str(name[0..dot].clone())
+    !one_of(UNHOOKABLE, first)
+}
+
+/// Adds everything a plugin registered, or nothing at all.
+priv fn register_plugin(mut r: Registry, m: Manifest, regs: Registrations) fails { HostError } {
+    try { r.add_all(m, regs)? } catch {
+        HostError { kind, message } => {
+            unregister_plugin(mut r, m.id)
+            fail HostError { kind, message }
+        },
+    }
+}
+
+priv fn Registry.add_all(mut r: Registry, m: Manifest, regs: Registrations) fails { HostError } {
+    let id = m.id.clone()
+    for t in regs.things {
+        if !is_name(t.type_id, "-") { fail HostError.invalid("'${t.type_id}' is not a Thing type id") }
+        if one_of(CORE_TYPES, t.type_id) { fail HostError.denied("Thing type '${t.type_id}' belongs to Core") }
+        if r.thing(t.type_id) is .Some(o) {
+            fail HostError.invalid("Thing type '${t.type_id}' is already registered by '${o.plugin_id}'")
+        }
+        for p in t.permissions {
+            if !is_name(p.permission, "._-") { fail HostError.invalid("'${p.permission}' is not a permission name") }
+            if one_of(ROLES, p.permission) { fail HostError.invalid("permission '${p.permission}' has the name of a role") }
+            if !one_of(ROLES, p.role) { fail HostError.invalid("permission '${p.permission}' needs a role, not '${p.role}'") }
+        }
+        if !is_json(t.config_schema_json, .Object) {
+            fail HostError.invalid("Thing type '${t.type_id}' needs an object for config_schema")
+        }
+        r.things.push(ThingTypeSpec {
+            type_id: t.type_id.clone(),
+            plugin_id: id.clone(),
+            title: t.title.clone(),
+            description: t.description.clone(),
+            is_workspace_type: t.is_workspace_type,
+            leaf: t.leaf,
+            permissions: t.permissions.clone(),
+            config_schema_json: t.config_schema_json.clone(),
+            tools: [],
+            methods: methods_of(t)?,
+        })
+    }
+    for t in regs.tools { r.add_tool(m, t)? }
+    for need in [("hooks", regs.hooks.len()), ("jobs", regs.jobs.len()), ("http.serve", regs.pages.len())] {
+        if need.1 > 0 && m.grant().cap(need.0) is .None {
+            fail HostError.denied("it registers ${need.0} without the '${need.0}' cap")
+        }
+    }
+    for h in regs.hooks {
+        if !is_name(h.name, "._-") { fail HostError.invalid("'${h.name}' is not a hook name") }
+        if !is_hookable(h.name) { fail HostError.denied("plugins can't hook '${h.name}'") }
+        let at = 0
+        while at < r.hooks.len() && r.hooks[at].priority <= h.priority { at += 1 }
+        r.hooks.insert(at, HookSpec {
+            hook_name: h.name.clone(),
+            plugin_id: id.clone(),
+            mode: if h.transform { .Transform } else { .Runtime },
+            priority: h.priority,
+            handler_entry: h.entry.clone(),
+        }) ?? ()
+    }
+    for e in regs.events {
+        if !is_name(e.name, "._-") { fail HostError.invalid("'${e.name}' is not an event name") }
+        r.events.push(EventSub { event: e.name.clone(), plugin_id: id.clone(), handler_entry: e.entry.clone() })
+    }
+    for c in regs.contracts {
+        if c.name.trim() == "" || c.methods.len() == 0 { fail HostError.invalid("a contract needs a name and methods") }
+        if r.contract(c.name) is .Some(o) {
+            fail HostError.invalid("contract '${c.name}' is already defined by '${o.plugin_id}'")
+        }
+        r.contracts.push(ContractSpec { name: c.name.clone(), plugin_id: id.clone(), methods: c.methods.clone() })
+    }
+    for p in regs.providers {
+        let .Some(spec) = r.contract(p.contract) else {
+            fail HostError.not_found("there is no contract '${p.contract}'. Is its plugin in requires?")
+        }
+        need_owner(m, spec.plugin_id, "contract '${p.contract}'")?
+        for method in spec.methods {
+            if !p.methods.contains(method) {
+                fail HostError.invalid("'${p.id}' doesn't answer ${p.contract}.${method}")
+            }
+        }
+        if r.provider(p.contract, p.id) is .Some(o) {
+            fail HostError.invalid("'${o.plugin_id}' already provides ${p.contract} as '${p.id}'")
+        }
+        r.providers.push(ContractProvider {
+            contract: p.contract.clone(),
+            provider_id: p.id.clone(),
+            plugin_id: id.clone(),
+            handler_entry: p.entry.clone(),
+        })
+    }
+    for s in regs.surfaces {
+        if !is_name(s.id, "_-") { fail HostError.invalid("'${s.id}' is not a surface id") }
+        if !one_of(["sidebar", "tab"], s.placement) { fail HostError.invalid("surface '${s.id}' can't go in '${s.placement}'") }
+        if !one_of(["layout", "web"], s.view) { fail HostError.invalid("surface '${s.id}' has the unknown view '${s.view}'") }
+        if s.view == "layout" && s.render == "" { fail HostError.invalid("surface '${s.id}' needs render") }
+        for o in r.surfaces {
+            if o.plugin_id == id && o.surface_id == s.id { fail HostError.invalid("surface '${s.id}' is registered twice") }
+        }
+        r.surfaces.push(SurfaceSpec {
+            surface_id: s.id.clone(),
+            plugin_id: id.clone(),
+            title: s.title.clone(),
+            icon: s.icon.clone(),
+            placement: s.placement.clone(),
+            view: s.view.clone(),
+            schemes: s.schemes.clone(),
+            open_entry: s.open.clone(),
+            badge_entry: s.badge.clone(),
+            render_entry: s.render.clone(),
+            action_entry: s.on_action.clone(),
+        })
+    }
+    for s in regs.shares {
+        if s.title.trim() == "" || s.types.len() == 0 { fail HostError.invalid("a share target needs a title and types") }
+        r.shares.push(ShareSpec { title: s.title.clone(), plugin_id: id.clone(), types: s.types.clone(), handler_entry: s.entry.clone() })
+    }
+    for p in regs.pages {
+        let .Some(t) = r.thing(p.type_id) else { fail HostError.not_found("it serves pages for '${p.type_id}', which isn't registered") }
+        if t.plugin_id != id { fail HostError.denied("only '${t.plugin_id}' can serve pages for '${p.type_id}'") }
+        if r.page(p.type_id) is .Some(_) { fail HostError.invalid("it serves pages for '${p.type_id}' twice") }
+        r.pages.push(PageSpec { thing_type: p.type_id.clone(), plugin_id: id.clone(), handler_entry: p.entry.clone() })
+    }
+    for j in regs.jobs {
+        need_own_name(id, j.name, "job")?
+        if r.job(j.name) is .Some(_) { fail HostError.invalid("job '${j.name}' has two handlers") }
+        r.jobs.push(JobHandler { name: j.name.clone(), plugin_id: id.clone(), handler_entry: j.entry.clone() })
+    }
+}
+
+/// A plugin's own names start with its id and a dot, so it can't take or fake another's.
+priv fn need_own_name(owner: str, name: str, what: str) fails { HostError } {
+    if !is_name(name, "._-") || !name.starts_with("${owner}.") || name.len() == owner.len() + 1 {
+        fail HostError.denied("'${owner}' can only use ${what} names like '${owner}.<something>', not '${name}'")
+    }
+}
+
+priv fn methods_of(t: ThingReg) -> Vec<MethodSpec> fails { HostError } {
+    let out: Vec<MethodSpec> = []
+    for x in t.methods {
+        if !is_name(x.name, "_-") { fail HostError.invalid("'${x.name}' is not a method name") }
+        let known = one_of(ROLES, x.permission)
+        for p in t.permissions {
+            if p.permission == x.permission { known = true }
+        }
+        if !known {
+            fail HostError.invalid("method '${x.name}' needs a role or one of its Thing's permissions, not '${x.permission}'")
+        }
+        out.push(MethodSpec { name: x.name.clone(), permission_required: x.permission.clone(), handler_entry: x.entry.clone() })
+    }
+    out
+}
+
+priv fn Registry.add_tool(mut r: Registry, m: Manifest, t: ToolReg) fails { HostError } {
+    if !is_name(t.name, "_-") { fail HostError.invalid("'${t.name}' is not a tool name") }
+    if r.tool(t.name) is .Some(o) {
+        fail HostError.invalid("tool '${t.name}' is already registered by '${o.plugin_id}'")
+    }
+    if !is_json(t.input_schema_json, .Object) {
+        fail HostError.invalid("tool '${t.name}' needs an object for input_schema")
+    }
+    let known = one_of(ROLES, t.permission)
+    let thing_at: Option<u64> = .None
+    if t.thing_type != "" {
+        for i in 0..r.things.len() {
+            if r.things[i].type_id == t.thing_type { thing_at = .Some(i) }
+        }
+        let .Some(at) = thing_at else {
+            fail HostError.not_found("tool '${t.name}' is for '${t.thing_type}', which isn't registered")
+        }
+        need_owner(m, r.things[at].plugin_id.clone(), "Thing type '${t.thing_type}'")?
+        for p in r.things[at].permissions {
+            if p.permission == t.permission { known = true }
+        }
+    }
+    if !known {
+        fail HostError.invalid("tool '${t.name}' needs a role or one of its Thing's permissions, not '${t.permission}'")
+    }
+    let spec = ToolSpec {
+        name: t.name.clone(),
+        plugin_id: m.id.clone(),
+        thing_type: t.thing_type.clone(),
+        description: t.description.clone(),
+        input_schema_json: t.input_schema_json.clone(),
+        permission_required: t.permission.clone(),
+        handler_entry: t.entry.clone(),
+    }
+    if thing_at is .Some(at) { r.things[at].tools.push(spec.clone()) }
+    r.tools.push(move spec)
+}
+
+/// Building on another plugin's type or contract means listing it in `requires`, so load order holds.
+priv fn need_owner(m: Manifest, owner: str, what: str) fails { HostError } {
+    if owner != m.id && !m.r#requires.contains(owner) {
+        fail HostError.invalid("${what} belongs to '${owner}', so add that to requires")
+    }
+}
+
+/// Takes out everything `id` registered.
+priv fn unregister_plugin(mut r: Registry, id: str) {
+    r.things.retain({ t => t.plugin_id != id })
+    for i in 0..r.things.len() { r.things[i].tools = [t.clone() for t in r.things[i].tools if t.plugin_id != id] }
+    r.tools.retain({ t => t.plugin_id != id })
+    r.hooks.retain({ h => h.plugin_id != id })
+    r.events.retain({ e => e.plugin_id != id })
+    r.contracts.retain({ c => c.plugin_id != id })
+    r.providers.retain({ p => p.plugin_id != id })
+    r.surfaces.retain({ s => s.plugin_id != id })
+    r.shares.retain({ s => s.plugin_id != id })
+    r.pages.retain({ p => p.plugin_id != id })
+    r.jobs.retain({ j => j.plugin_id != id })
+}

@@ -1,0 +1,97 @@
+# The plugins a new network starts with. One Core reads this list and knows none of them by name.
+# Remove a line, or set enabled = false, to start without one.
+
+[[plugin]]
+id = "file"
+path = "file"
+enabled = true
+
+[[plugin]]
+id = "database"
+path = "database"
+enabled = true
+
+[[plugin]]
+id = "link"
+path = "link"
+enabled = true
+
+[[plugin]]
+id = "server-service"
+path = "server-service"
+enabled = true
+
+[[plugin]]
+id = "device-service"
+path = "device-service"
+enabled = true
+
+[[plugin]]
+id = "widget"
+path = "widget"
+enabled = true
+
+[[plugin]]
+id = "browser"
+path = "browser"
+enabled = true
+
+[[plugin]]
+id = "notifications"
+path = "notifications"
+enabled = true
+
+[[plugin]]
+id = "terminal"
+path = "terminal"
+enabled = true
+
+[[plugin]]
+id = "repo"
+path = "repo"
+enabled = true
+
+[[plugin]]
+id = "mcp-server"
+path = "mcp-server"
+enabled = true
+
+[[plugin]]
+id = "session"
+path = "session"
+enabled = true
+
+[[plugin]]
+id = "agents-md"
+path = "agents-md"
+enabled = true
+
+[[plugin]]
+id = "agent-skill"
+path = "agent-skill"
+enabled = true
+
+[[plugin]]
+id = "schedule"
+path = "schedule"
+enabled = true
+
+[[plugin]]
+id = "claude-code"
+path = "claude-code"
+enabled = true
+
+[[plugin]]
+id = "codex"
+path = "codex"
+enabled = true
+
+[[plugin]]
+id = "opencode"
+path = "opencode"
+enabled = true
+
+[[plugin]]
+id = "acp"
+path = "acp"
+enabled = true

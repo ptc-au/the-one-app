@@ -1,0 +1,246 @@
+namespace one.core.server
+
+// One catalog of tools, for `/api/rpc`, `/mcp` and the Shell. It has Core's own tools, the plugins', and
+// the ones a Thing's code adds.
+
+/// What calling plugins needs.
+priv bundle Hosted = { Base, http.Client, one.core.plugin_host.PluginStore, one.core.plugin_host.SecretLookup }
+
+priv struct CatalogTool {
+    name: str
+    description: str
+    input_schema_json: str
+    /// The Thing type it acts on, or `""`.
+    thing_type: str = ""
+    /// The one Thing it belongs to, or `""`.
+    thing_id: str = ""
+    /// Its name on that Thing.
+    own_name: str = ""
+    is_core: bool = false
+}
+
+priv struct CoreTool { name: str, description: str, properties: str, needed: str }
+
+/// Core's own tools. `answer_core_tool` runs them.
+priv const CORE_TOOLS: [CoreTool; 9] = [
+    CoreTool { name: "workspace_list", description: "List the workspaces you can see.", properties: "", needed: "" },
+    CoreTool {
+        name: "workspace_create", description: "Make a workspace inside another one.",
+        properties: "\"parent\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"private\":{\"type\":\"boolean\"}", needed: "\"parent\",\"name\"",
+    },
+    CoreTool {
+        name: "thing_list", description: "List the Things you can see.",
+        properties: "\"workspace\":{\"type\":\"string\"},\"type\":{\"type\":\"string\"}", needed: "",
+    },
+    CoreTool { name: "thing_get", description: "Get one Thing with its config.", properties: "\"id\":{\"type\":\"string\"}", needed: "\"id\"" },
+    CoreTool {
+        name: "thing_create", description: "Make a Thing in a workspace. Its config is TOML.",
+        properties: "\"workspace\":{\"type\":\"string\"},\"type\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"toml\":{\"type\":\"string\"}",
+        needed: "\"workspace\",\"type\",\"name\"",
+    },
+    CoreTool {
+        name: "thing_update", description: "Rename a Thing or replace its TOML. Pass the revision you read, so you don't undo someone else's change.",
+        properties: "\"id\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"toml\":{\"type\":\"string\"},\"revision\":{\"type\":\"integer\"}", needed: "\"id\"",
+    },
+    CoreTool { name: "thing_delete", description: "Move a Thing to the archive.", properties: "\"id\":{\"type\":\"string\"}", needed: "\"id\"" },
+    CoreTool {
+        name: "thing_connect",
+        description: "Let one Thing use another under a name. For a secret, `allow` lists the only places it may be sent.",
+        properties: "\"from\":{\"type\":\"string\"},\"to\":{\"type\":\"string\"},\"as\":{\"type\":\"string\"},\"allow\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"host\":{\"type\":\"string\"},\"path\":{\"type\":\"string\"}},\"required\":[\"host\"]}}",
+        needed: "\"from\",\"to\",\"as\"",
+    },
+    CoreTool {
+        name: "secret_request",
+        description: "Ask the person to type in a key or password. You never see it. `allow` lists the only places it may be sent. Connect the new Thing to whatever will use it.",
+        properties: "\"session_id\":{\"type\":\"string\"},\"label\":{\"type\":\"string\"},\"allow\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"host\":{\"type\":\"string\"},\"path\":{\"type\":\"string\"}},\"required\":[\"host\"]}}",
+        needed: "\"label\",\"allow\"",
+    },
+]
+
+/// The tools `caller` can use somewhere.
+priv fn catalog(app: AppServer, caller: one.core.world.Caller) -> Vec<CatalogTool> needs { Base } fails { Fault } {
+    let out = [CatalogTool {
+        name: t.name.clone(), description: t.description.clone(),
+        input_schema_json: "{\"type\":\"object\",\"properties\":{${t.properties}},\"required\":[${t.needed}]}", is_core: true,
+    } for t in CORE_TOOLS]
+    // For each type, the caller's best role on any Thing of it.
+    let best: Map<str, one.core.world.Role> = Map.new()
+    let added: Vec<CatalogTool> = []
+    app.with_core(|mut c: Core| {
+        for n in c.visible(caller)? {
+            let role = c.role(caller, n.id)?
+            if role > (best.lookup(n.type_id) ?? .None) { best.insert(n.type_id.clone(), role) }
+            for r in c.rows("SELECT name, description, input_schema_json, permission FROM thing_tools WHERE thing_id = ? ORDER BY name", [text(n.id)])? {
+                if !c.may(n.type_id, role, cell(r, 3)) { continue }
+                added.push(CatalogTool {
+                    name: "${slug(n.title).replace("-", "_")}_${cell(r, 0)}", description: cell(r, 1), input_schema_json: cell(r, 2), thing_id: n.id.clone(), own_name: cell(r, 0),
+                })
+            }
+        }
+    })?
+    app.with_plugins(|mut host: one.core.plugin_host.PsHost| {
+        for t in host.registry.tools {
+            let role = if t.thing_type == "" { best.lookup(PLAIN_WORKSPACE) ?? .None } else { best.lookup(t.thing_type) ?? .None }
+            if role == .None || !host.registry.permissions_for(t.thing_type, role.name()).contains(t.permission_required) { continue }
+            out.push(CatalogTool {
+                name: t.name.clone(), description: t.description.clone(), input_schema_json: t.input_schema_json.clone(), thing_type: t.thing_type.clone(),
+            })
+        }
+    })
+    // Two Things with the same name can add the same tool. The end of the id tells them apart.
+    for t in added {
+        let tool = t.clone()
+        if [o.name.clone() for o in out].contains(tool.name) { tool.name = "${tool.name}_${tool.thing_id[tool.thing_id.len() - 4..tool.thing_id.len()]}" }
+        out.push(tool)
+    }
+    out
+}
+
+/// Whether `role` on a Thing of `type_id` includes `permission`, going by what the plugins registered.
+pub fn Core.may(c: Core, type_id: str, role: one.core.world.Role, permission: str) -> bool {
+    if one.core.world.Role.from_name(permission) is .Some(needed) { return needed != .None && role >= needed }
+    if c.memory.types.get_view(type_id) is .Some(shape) {
+        for p in shape.permissions {
+            if p.permission == permission { return role >= (one.core.world.Role.from_name(p.role) ?? .Admin) }
+        }
+    }
+    false
+}
+
+/// Runs one tool for `caller` and answers with its JSON.
+///
+/// `thing_id` is the Thing it acts on. A tool that isn't tied to one takes the workspace it's called
+/// from. An agent can leave it out to mean its own session.
+priv fn call_tool(app: AppServer, caller: one.core.world.Caller, name: str, thing_id: str, input: std.json.Value) -> str needs { Hosted } fails { Fault } {
+    for t in CORE_TOOLS {
+        if t.name == name { return app.with_core(|mut c: Core| -> str { c.answer_core_tool(caller, name, thing_id, input)? })? }
+    }
+    let on = if thing_id == "" && caller is .Agent { session_id, .. } { session_id.clone() } else { thing_id.clone() }
+    let spec = app.with_plugins(|mut host: one.core.plugin_host.PsHost| -> Option<one.core.plugin_host.ToolSpec> { host.registry.tool(name) })
+    let .Some(tool) = spec else {
+        for t in catalog(app, caller)? {
+            if t.name == name && t.thing_id != "" { return call_thing(app, caller, t.thing_id, t.own_name, input)? }
+        }
+        fail not_found("there is no tool '${name}'")
+    }
+    if on == "" { fail bad_request("'${name}' needs a thing_id") }
+    let target = app.with_core(|mut c: Core| -> Node { c.need(caller, on, .Viewer)? })?
+    if tool.thing_type != "" && tool.thing_type != target.type_id { fail bad_request("'${name}' works on '${tool.thing_type}', and '${target.title}' is a '${target.type_id}'") }
+    if tool.thing_type == "" && !target.is_workspace { fail bad_request("'${name}' is called from a workspace") }
+    if tool.thing_type != "" { return call_thing(app, caller, on, name, input)? }
+    let role = app.with_core(|mut c: Core| -> one.core.world.Role { c.role(caller, on)? })?
+    let info = caller_info(caller)
+    info.role = role.name()
+    let out = try app.with_plugins(|mut host: one.core.plugin_host.PsHost| -> str {
+        host.invoke_tool(one.core.plugin_host.ToolCall {
+            tool: name.clone(), input_json: input.encode(), thing_id: on.clone(), actor: person_of(caller),
+            permissions: host.registry.permissions_for("", role.name()), caller: info.clone(),
+        })?.value_json
+    })
+    settle(app, out)?
+}
+
+/// Calls a tool or method of one Thing. The host checks the caller's role on it.
+priv fn call_thing(app: AppServer, caller: one.core.world.Caller, id: str, name: str, input: std.json.Value) -> str needs { Hosted } fails { Fault } {
+    let _ = app.with_core(|mut c: Core| -> Node { c.need(caller, id, .Viewer)? })?
+    let out = try app.with_plugins(|mut host: one.core.plugin_host.PsHost| -> str {
+        host.call_thing(one.core.plugin_host.ThingCall {
+            thing_id: id.clone(), name: name.clone(), input_json: input.encode(), actor: person_of(caller), caller: caller_info(caller),
+        })?.value_json
+    })
+    let json = settle(app, out)?
+    app.with_core(|mut c: Core| { c.audit(caller, "tool.${name}", id)? })?
+    json
+}
+
+/// Hands on the events a call caused, whether it worked or not, then gives its answer.
+priv fn settle(app: AppServer, out: Result<str, one.core.plugin_host.HostError>) -> str needs { Hosted } fails { Fault } {
+    deliver_events(app)
+    match out {
+        .Ok(json) => json.clone(),
+        .Err(e) => fail plugin_fault(e),
+    }
+}
+
+pub fn Core.answer_core_tool(mut c: Core, caller: one.core.world.Caller, name: str, thing_id: str, input: std.json.Value) -> str needs { Base } fails { Fault } {
+    match name {
+        "workspace_list" => c.workspaces_json(caller)?,
+        "workspace_create" => {
+            let made = c.create(caller, NewNode {
+                type_id: PLAIN_WORKSPACE, parent_id: .Some(need_text(input, "parent")?), title: need_text(input, "name")?,
+                config: StoredConfig { config_toml: "", data_json: "{}" }, is_workspace: true, is_private: bool_at(input, "private") ?? false,
+            })?
+            c.workspace_json(made)?
+        },
+        "thing_list" => {
+            let out: Vec<str> = []
+            for n in c.list(caller, text_at(input, "workspace"), text_at(input, "type"))? {
+                if !n.is_workspace { out.push(c.thing_json(n)?) }
+            }
+            json_list(out)
+        },
+        "thing_get" => {
+            let n = c.need(caller, id_in(input, thing_id)?, .Viewer)?
+            c.thing_json(n)?
+        },
+        "thing_create" => {
+            let n = c.create_thing(caller, need_text(input, "workspace")?, need_text(input, "type")?, need_text(input, "name")?, text_or(input, "toml", ""))?
+            c.thing_json(n)?
+        },
+        "thing_update" => {
+            let id = id_in(input, thing_id)?
+            if text_at(input, "toml") is .Some(config_toml) { c.save_toml(caller, id, config_toml, int_at(input, "revision"))? }
+            let n = c.update(caller, id, text_at(input, "name"), .None)?
+            c.thing_json(n)?
+        },
+        "thing_delete" => {
+            c.delete(caller, id_in(input, thing_id)?)?
+            "{\"ok\":true}"
+        },
+        "thing_connect" => {
+            c.connect(caller, need_text(input, "from")?, need_text(input, "to")?, need_text(input, "as")?, allow_rules_in(input, "allow")?)?
+            "{\"ok\":true}"
+        },
+        "secret_request" => {
+            let session = if caller is .Agent { session_id, .. } { session_id.clone() } else { text_or(input, "session_id", thing_id) }
+            c.request_secret(caller, session, need_text(input, "label")?, allow_rules_in(input, "allow")?)?
+        },
+        _ => fail not_found("there is no tool '${name}'"),
+    }
+}
+
+priv fn id_in(input: std.json.Value, thing_id: str) -> str fails { Fault } {
+    if text_at(input, "id") is .Some(id) { return id }
+    if thing_id == "" { fail bad_request("'id' must be text") }
+    thing_id.clone()
+}
+
+/// Makes a Thing of a type some plugin handles, or a `server-encrypted` one that waits for its secret.
+pub fn Core.create_thing(mut c: Core, caller: one.core.world.Caller, workspace: str, type_id: str, name: str, config_toml: str) -> Node needs { Base } fails { Fault } {
+    let _ = toml_object(config_toml)?
+    if type_id != one.core.store.SERVER_ENCRYPTED && !c.memory.types.contains(type_id) { fail bad_request("there is no Thing type '${type_id}'") }
+    let shape = c.shape_of(type_id)
+    c.create(caller, NewNode {
+        type_id: type_id.clone(), parent_id: .Some(workspace.clone()), title: name.clone(), config: StoredConfig { config_toml: config_toml.clone(), data_json: "{}" },
+        is_workspace: shape.is_workspace, leaf: shape.leaf,
+    })?
+}
+
+/// A Thing for the API, with the TOML people edit.
+pub fn Core.thing_json(mut c: Core, n: Node) -> str needs { std.sys.Fs } fails { Fault } {
+    let revision = if n.config_thing == "" { 0 } else { try { c.store.get_thing(n.config_thing)?.revision } catch { e => fail store_fault(e) } }
+    "{\"id\":${quoted(n.id)},\"workspace\":${quoted(n.parent_id ?? "")},\"type\":${quoted(n.type_id)},\"name\":${quoted(n.title)},\"toml\":${quoted(n.config_toml)},\"revision\":${revision}}"
+}
+
+pub fn Core.workspaces_json(mut c: Core, caller: one.core.world.Caller) -> str needs { std.sys.Fs } fails { Fault } {
+    let out: Vec<str> = []
+    for n in c.visible(caller)? {
+        if n.is_workspace { out.push(c.workspace_json(n)?) }
+    }
+    json_list(out)
+}
+
+pub fn Core.workspace_json(mut c: Core, n: Node) -> str needs { std.sys.Fs } fails { Fault } {
+    let w = try { c.store.get_workspace(n.id)? } catch { e => fail store_fault(e) }
+    "{\"id\":${quoted(w.id)},\"name\":${quoted(w.name)},\"parent\":${quoted(w.parent_id ?? "")},\"type\":${quoted(w.kind)},\"private\":${w.is_private}}"
+}

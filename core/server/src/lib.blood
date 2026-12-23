@@ -1,5 +1,77 @@
+/// One Core's server: signing in, the Shell's API, `/api/rpc`, `/mcp`, Things' own pages and the blind
+/// relay between devices.
 namespace one.core.server
 
-pub fn version() -> str {
-    "0.1.0"
+pub const VERSION: str = "2.0.0"
+
+/// How the server runs.
+///
+/// The first start makes `<data_dir>/server.key`, which opens the server's secrets, and
+/// `<data_dir>/owner.token`, which signs the owner in on this computer. Only the user who runs the
+/// server can read them.
+pub struct ServerConfig {
+    /// The IPv4 address to listen on.
+    pub host: str
+    pub port: u16
+    pub data_dir: str
+    /// The folder with the plugins and the `manifest.toml` that lists them.
+    pub plugins_dir: str
+    /// The folder with the Things a new network starts with, or `""` for none.
+    pub things_dir: str
+    /// An OpenID Connect provider for signing in, such as `https://accounts.google.com`, or `""` for none.
+    /// If it gave a client secret, that goes in `<data_dir>/oidc-client-secret`.
+    pub oidc_issuer: str
+    pub oidc_client_id: str
+    /// The network owner's email. The first start makes their account.
+    pub dev_user_email: str
+}
+
+/// The largest request the server takes.
+priv const MAX_BODY: u64 = 8_388_608
+priv const TICK_MS: u64 = 1000
+
+/// Runs the server until it's told to stop.
+pub fn serve(cfg: ServerConfig) needs {
+    Base, http.Client, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio,
+} fails { StartError } {
+    let addr = try { std.sys.Ipv4Addr.parse(cfg.host)?.bits() } catch { _ => fail StartError { message: "'${cfg.host}' is not an IPv4 address" } }
+    let app = AppServer.open(cfg)?
+    defer AppServer.close(move app)
+    app.start()?
+    try {
+        let listener = http.listen_on(addr, cfg.port)?
+        defer std.sys.Net.close_quiet(move listener)
+        let signals = std.sys.Signals.open([std.sys.Signal.Term, std.sys.Signal.Int])?
+        defer { std.sys.Signals.close(move signals) ?? () }
+        std.sys.Stdio.write_out(std.bytes.of_str("the One App is at http://${cfg.host}:${std.sys.Net.local_port(listener)?}\nThe owner's token is in ${std.path.join(cfg.data_dir, OWNER_TOKEN_FILE)}\n"))?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                http.serve_on_signals(
+                    listener,
+                    signals,
+                    http.ServeOptions { config: http.Config { max_body: MAX_BODY }, tick_ms: .Some(TICK_MS) },
+                    |_now: u64| -> http.TickAction {
+                        tick(app)
+                        http.TickAction.Continue
+                    },
+                )?
+            }
+        }
+    } catch {
+        std.sys.IoError { .. } => fail StartError { message: "can't listen on ${cfg.host}:${cfg.port}" },
+        _ => fail StartError { message: "two routes are the same" },
+    }
+}
+
+/// Loads the plugins, and fills a new database.
+pub fn AppServer.start(app: AppServer) needs { Base, http.Client, std.sys.Stdio } fails { StartError } {
+    provide { Services(move app.core.share()) } {
+        try {
+            load_plugins(app)?
+            if app.is_fresh { seed(app)? }
+        } catch { Fault { message, .. } => fail StartError { message } }
+        app.with_plugins(|mut host: one.core.plugin_host.PsHost| {
+            for p in host.problems { std.sys.Stdio.eprintln("plugin ${p.plugin} doesn't run: ${p.reason}") }
+        })
+    }
 }

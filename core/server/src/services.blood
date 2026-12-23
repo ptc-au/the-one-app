@@ -1,0 +1,310 @@
+namespace one.core.server
+
+// What plugins and Things' code get from Core. The plugin host checks a plugin's caps before it calls
+// these. What the caller may do is checked here.
+
+/// Serves plugin code from an `AppServer`'s `core`, of which it takes a handle. It takes Core's lock for each call, so never provide it with that lock held.
+pub layer Services(move handle: std.sync.Shared<std.sync.Mutex<Core>>): one.core.plugin_host.PluginStore, one.core.plugin_host.SecretLookup needs { Base } {
+    let core: std.sync.Shared<std.sync.Mutex<Core>> = move handle
+    defer release_core(move core)
+
+    fn kv_get(scope: one.core.plugin_host.Scope, key: str) -> Option<str> fails { one.core.plugin_host.HostError } { plugin_kv_get(core, scope, key)? }
+    fn kv_set(scope: one.core.plugin_host.Scope, key: str, value_json: str) fails { one.core.plugin_host.HostError } { plugin_kv_set(core, scope, key, value_json)? }
+    fn kv_delete(scope: one.core.plugin_host.Scope, key: str) fails { one.core.plugin_host.HostError } { plugin_kv_delete(core, scope, key)? }
+    fn kv_keys(scope: one.core.plugin_host.Scope, prefix: str) -> Vec<str> fails { one.core.plugin_host.HostError } { plugin_kv_keys(core, scope, prefix)? }
+    fn db_query(scope: one.core.plugin_host.Scope, sql: str, params_json: str) -> str fails { one.core.plugin_host.HostError } { plugin_db_query(core, scope, sql, params_json)? }
+    fn db_exec(scope: one.core.plugin_host.Scope, sql: str, params_json: str) -> u64 fails { one.core.plugin_host.HostError } { plugin_db_exec(core, scope, sql, params_json)? }
+    fn blob_put(scope: one.core.plugin_host.Scope, bytes: Vec<u8>) -> str fails { one.core.plugin_host.HostError } { plugin_blob_put(core, scope, bytes)? }
+    fn blob_get(scope: one.core.plugin_host.Scope, id: str) -> Option<Vec<u8>> fails { one.core.plugin_host.HostError } { plugin_blob_get(core, scope, id)? }
+    fn random(n: u64) -> Option<Vec<u8>> { .Some(one.core.crypto.random_bytes(n)) }
+    fn thing(scope: one.core.plugin_host.Scope, id: str) -> Option<str> fails { one.core.plugin_host.HostError } { plugin_thing(core, scope, id)? }
+    fn role_on(scope: one.core.plugin_host.Scope, thing_id: str) -> str fails { one.core.plugin_host.HostError } { plugin_role_on(core, scope, thing_id)? }
+    fn connected(scope: one.core.plugin_host.Scope, name: str) -> Option<str> fails { one.core.plugin_host.HostError } { plugin_connected(core, scope, name)? }
+    fn synced_tool(scope: one.core.plugin_host.Scope, thing_id: str, name: str) -> Option<one.core.plugin_host.SyncedTool> fails { one.core.plugin_host.HostError } { plugin_synced_tool(core, scope, thing_id, name)? }
+    fn thing_grant(scope: one.core.plugin_host.Scope) -> Option<one.core.plugin_host.Grant> fails { one.core.plugin_host.HostError } { plugin_thing_grant(core, scope)? }
+    fn core_call(scope: one.core.plugin_host.Scope, op: str, args_json: str) -> str fails { one.core.plugin_host.HostError } { plugin_core_call(core, scope, op, args_json)? }
+    fn handle(scope: one.core.plugin_host.Scope, name: str) -> Option<str> { plugin_handle(core, scope, name) }
+    fn open(scope: one.core.plugin_host.Scope, handle: str) -> Option<one.core.plugin_host.SecretGrant> { plugin_open(core, scope, handle) }
+}
+
+priv fn plugin_kv_get(core: std.sync.Shared<std.sync.Mutex<Core>>, scope: one.core.plugin_host.Scope, key: str) -> Option<str> needs { Base } fails { one.core.plugin_host.HostError } {
+    let owner = scope.plugin_id
+    try { with_lock(core, |mut c: Core| -> Option<str> {
+        let rows = c.rows("SELECT value_json FROM plugin_kv WHERE owner = ? AND key = ?", [text(owner), text(key)])?
+        if rows.is_empty() { .None } else { .Some(cell(rows[0], 0)) }
+    })? } catch { f => fail host_error(f) }
+}
+
+priv fn plugin_kv_set(core: std.sync.Shared<std.sync.Mutex<Core>>, scope: one.core.plugin_host.Scope, key: str, value_json: str) needs { Base } fails { one.core.plugin_host.HostError } {
+    let owner = scope.plugin_id
+    try { with_lock(core, |mut c: Core| {
+        let _ = c.write("INSERT INTO plugin_kv(owner, key, value_json) VALUES(?, ?, ?)
+            ON CONFLICT(owner, key) DO UPDATE SET value_json = excluded.value_json", [text(owner), text(key), text(value_json)])?
+    })? } catch { f => fail host_error(f) }
+}
+
+priv fn plugin_kv_delete(core: std.sync.Shared<std.sync.Mutex<Core>>, scope: one.core.plugin_host.Scope, key: str) needs { Base } fails { one.core.plugin_host.HostError } {
+    let owner = scope.plugin_id
+    try { with_lock(core, |mut c: Core| { let _ = c.write("DELETE FROM plugin_kv WHERE owner = ? AND key = ?", [text(owner), text(key)])? })? } catch { f => fail host_error(f) }
+}
+
+priv fn plugin_kv_keys(core: std.sync.Shared<std.sync.Mutex<Core>>, scope: one.core.plugin_host.Scope, prefix: str) -> Vec<str> needs { Base } fails { one.core.plugin_host.HostError } {
+    let owner = scope.plugin_id
+    try { with_lock(core, |mut c: Core| -> Vec<str> {
+        let rows = c.rows("SELECT key FROM plugin_kv WHERE owner = ? AND substr(key, 1, ?) = ? ORDER BY key", [
+            text(owner), bsqlite.OwnedVal.Int(prefix.char_count().to_i64()), text(prefix),
+        ])?
+        [cell(r, 0) for r in rows]
+    })? } catch { f => fail host_error(f) }
+}
+
+priv fn plugin_db_query(core: std.sync.Shared<std.sync.Mutex<Core>>, scope: one.core.plugin_host.Scope, sql: str, params_json: str) -> str needs { Base } fails { one.core.plugin_host.HostError } {
+    try { with_lock(core, |mut c: Core| -> str { c.query_for(scope, sql, params_json)? })? } catch { f => fail host_error(f) }
+}
+
+priv fn plugin_db_exec(core: std.sync.Shared<std.sync.Mutex<Core>>, scope: one.core.plugin_host.Scope, sql: str, params_json: str) -> u64 needs { Base } fails { one.core.plugin_host.HostError } {
+    try { with_lock(core, |mut c: Core| -> u64 { c.exec_for(scope, sql, params_json)? })? } catch { f => fail host_error(f) }
+}
+
+priv fn plugin_blob_put(core: std.sync.Shared<std.sync.Mutex<Core>>, scope: one.core.plugin_host.Scope, bytes: Vec<u8>) -> str needs { Base } fails { one.core.plugin_host.HostError } {
+    let owner = scope.plugin_id
+    try { with_lock(core, |mut c: Core| -> str {
+        let hash = try { c.store.put_blob(bytes)? } catch { e => fail store_fault(e) }
+        let _ = c.write("INSERT OR IGNORE INTO plugin_blobs(owner, hash) VALUES(?, ?)", [text(owner), text(hash)])?
+        hash
+    })? } catch { f => fail host_error(f) }
+}
+
+priv fn plugin_blob_get(core: std.sync.Shared<std.sync.Mutex<Core>>, scope: one.core.plugin_host.Scope, id: str) -> Option<Vec<u8>> needs { Base } fails { one.core.plugin_host.HostError } {
+    let owner = scope.plugin_id
+    try { with_lock(core, |mut c: Core| -> Option<Vec<u8>> {
+        // Blobs are stored once for everyone, so knowing a hash must not be enough to read one.
+        if c.rows("SELECT 1 FROM plugin_blobs WHERE owner = ? AND hash = ?", [text(owner), text(id)])?.is_empty() { return .None }
+        try { .Some(c.store.get_blob(id)?) } catch { e => fail store_fault(e) }
+    })? } catch { f => fail host_error(f) }
+}
+
+priv fn plugin_thing(core: std.sync.Shared<std.sync.Mutex<Core>>, scope: one.core.plugin_host.Scope, id: str) -> Option<str> needs { Base } fails { one.core.plugin_host.HostError } {
+    try { with_lock(core, |mut c: Core| -> Option<str> {
+        // The call is already about `scope.thing_id`, also when the caller only reached it through a connection.
+        if id != scope.thing_id && c.role_for(scope, id)? == .None { return .None }
+        match c.node(id)? { .Some(n) => .Some(n.json()), .None => .None }
+    })? } catch { f => fail host_error(f) }
+}
+
+priv fn plugin_role_on(core: std.sync.Shared<std.sync.Mutex<Core>>, scope: one.core.plugin_host.Scope, thing_id: str) -> str needs { Base } fails { one.core.plugin_host.HostError } {
+    try { with_lock(core, |mut c: Core| -> str {
+        let role = c.role_for(scope, thing_id)?
+        if role == .None { "" } else { role.name() }
+    })? } catch { f => fail host_error(f) }
+}
+
+priv fn plugin_connected(core: std.sync.Shared<std.sync.Mutex<Core>>, scope: one.core.plugin_host.Scope, name: str) -> Option<str> needs { Base } fails { one.core.plugin_host.HostError } {
+    try { with_lock(core, |mut c: Core| -> Option<str> {
+        match c.connection(scope.plugin_id, name)? { .Some(found) => .Some(found.to_thing.clone()), .None => .None }
+    })? } catch { f => fail host_error(f) }
+}
+
+priv fn plugin_synced_tool(core: std.sync.Shared<std.sync.Mutex<Core>>, scope: one.core.plugin_host.Scope, thing_id: str, name: str) -> Option<one.core.plugin_host.SyncedTool> needs { Base } fails { one.core.plugin_host.HostError } {
+    try { with_lock(core, |mut c: Core| -> Option<one.core.plugin_host.SyncedTool> {
+        let rows = c.rows("SELECT permission, method FROM thing_tools WHERE thing_id = ? AND name = ?", [text(thing_id), text(name)])?
+        if rows.is_empty() { return .None }
+        .Some(one.core.plugin_host.SyncedTool { name: name.clone(), permission: cell(rows[0], 0), method: cell(rows[0], 1) })
+    })? } catch { f => fail host_error(f) }
+}
+
+priv fn plugin_thing_grant(core: std.sync.Shared<std.sync.Mutex<Core>>, scope: one.core.plugin_host.Scope) -> Option<one.core.plugin_host.Grant> needs { Base } fails { one.core.plugin_host.HostError } {
+    try { with_lock(core, |mut c: Core| -> Option<one.core.plugin_host.Grant> { c.grant_for_code(scope.plugin_id)? })? } catch { f => fail host_error(f) }
+}
+
+priv fn plugin_core_call(core: std.sync.Shared<std.sync.Mutex<Core>>, scope: one.core.plugin_host.Scope, op: str, args_json: str) -> str needs { Base } fails { one.core.plugin_host.HostError } {
+    try { with_lock(core, |mut c: Core| -> str { c.answer(scope, op, object_of(args_json))? })? } catch { f => fail host_error(f) }
+}
+
+priv fn plugin_handle(core: std.sync.Shared<std.sync.Mutex<Core>>, scope: one.core.plugin_host.Scope, name: str) -> Option<str> needs { Base } {
+    try {
+        with_lock(core, |mut c: Core| -> Option<str> {
+            match c.connection(scope.thing_id, name)? { .Some(found) => c.handle_of(found)?, .None => .None }
+        })?
+    } catch { Fault { .. } => .None }
+}
+
+priv fn plugin_open(core: std.sync.Shared<std.sync.Mutex<Core>>, scope: one.core.plugin_host.Scope, handle: str) -> Option<one.core.plugin_host.SecretGrant> needs { Base } {
+    try { with_lock(core, |mut c: Core| -> Option<one.core.plugin_host.SecretGrant> { c.open_handle(scope, handle)? })? } catch { Fault { .. } => .None }
+}
+
+/// The caller's role for a plugin or a Thing's code. What a Thing is connected to, its code may use as a
+/// member, whoever is calling: that is what an editor of both agreed to.
+pub fn Core.role_for(mut c: Core, scope: one.core.plugin_host.Scope, id: str) -> one.core.world.Role needs { std.sys.Fs } fails { Fault } {
+    let role = c.role(caller_in(scope), id)?
+    if role < .Member {
+        for conn in c.connections(scope.plugin_id)? {
+            if conn.to_thing == id && c.live_thing(id)? is .Some(_) { return .Member }
+        }
+    }
+    role
+}
+
+pub fn Core.connections(mut c: Core, from: str) -> Vec<one.core.store.Connection> needs { std.sys.Fs } fails { Fault } {
+    let from_thing = match c.node(from)? { .Some(n) => n.config_thing.clone(), .None => return [] }
+    if from_thing == "" { return [] }
+    try { c.store.list_connections_from(from_thing)? } catch { e => fail store_fault(e) }
+}
+
+pub fn Core.connection(mut c: Core, from: str, label: str) -> Option<one.core.store.Connection> needs { std.sys.Fs } fails { Fault } {
+    for conn in c.connections(from)? {
+        if conn.label == label && c.live_thing(conn.to_thing)? is .Some(_) { return .Some(conn.clone()) }
+    }
+    .None
+}
+
+// --- Secrets ---
+
+/// The handle for the secret at the other end of `conn`, or `.None` when there is no secret in it yet.
+pub fn Core.handle_of(mut c: Core, conn: one.core.store.Connection) -> Option<str> needs { Base } fails { Fault } {
+    try { let _ = c.store.get_server_encrypted(conn.to_thing)? } catch {
+        one.core.store.StoreError.NotFound => return .None,
+        e => fail store_fault(e),
+    }
+    let tag = one.core.crypto.sha256_or_blake2b_hex(std.bytes.of_str(conn.id))
+    .Some("__secret_${tag[0..16]}_1__")
+}
+
+pub fn Core.open_handle(mut c: Core, scope: one.core.plugin_host.Scope, handle: str) -> Option<one.core.plugin_host.SecretGrant> needs { Base } fails { Fault } {
+    for conn in c.connections(scope.thing_id)? {
+        if c.handle_of(conn)? != .Some(handle.clone()) { continue }
+        let allow = c.rules_through(conn)?
+        let value = try { c.store.open_server_secret(c.key, conn.to_thing)? } catch { e => fail store_fault(e) }
+        c.audit(caller_in(scope), "secret.use", conn.to_thing)?
+        return .Some(one.core.plugin_host.SecretGrant { value, allow })
+    }
+    .None
+}
+
+/// Where a secret may go through `conn`: only what the connection's rules and the secret's own rules both
+/// allow. `connection_allows` is the judge, so this can only narrow. The host checks these on every
+/// request and redirect.
+pub fn Core.rules_through(mut c: Core, conn: one.core.store.Connection) -> Vec<one.core.plugin_host.AllowRule> needs { std.sys.Fs } fails { Fault } {
+    let secret = try { c.store.get_server_encrypted(conn.to_thing)?.allow_rules() } catch { e => fail store_fault(e) }
+    let out: Vec<one.core.plugin_host.AllowRule> = []
+    for a in conn.allow_rules() {
+        for b in secret {
+            for host in [a.host.clone(), b.host.clone()] {
+                for path in [a.path_prefix.clone(), b.path_prefix.clone()] {
+                    let sample = "https://${host.replace("*.", "any-name-below.")}${path}"
+                    let allowed = try { one.core.world.connection_allows(mut c.store, conn.from_thing, conn.id, sample)? } catch { e => fail store_fault(e) }
+                    if !allowed { continue }
+                    let rule = one.core.plugin_host.AllowRule.parse(host, path) ?? continue
+                    if !out.contains(rule) { out.push(rule) }
+                }
+            }
+        }
+    }
+    out
+}
+
+// --- Things' own code ---
+
+/// What a Thing's code may do: its own storage, and requests to the places its connections and its
+/// config's `fetch` list name.
+pub fn Core.grant_for_code(mut c: Core, thing_id: str) -> Option<one.core.plugin_host.Grant> needs { std.sys.Fs } fails { Fault } {
+    let .Some(n) = c.node(thing_id)? else { return .None }
+    let config = n.config()
+    let reach: Vec<one.core.plugin_host.AllowRule> = []
+    for r in allow_rules_in(config, "fetch")? { reach.push(host_rule(r)?) }
+    for conn in c.connections(thing_id)? {
+        for r in conn.allow_rules() { reach.push(host_rule(r)?) }
+    }
+    let caps: Vec<one.core.plugin_host.PluginCap> = [plain_cap("db"), plain_cap("blobs"), plain_cap("jobs")]
+    if !reach.is_empty() { caps.push(one.core.plugin_host.PluginCap { kind: "http.fetch", allow: reach, targets: [], max_bytes: .None }) }
+    if config.get_first_view("helper") is .Some(helper) {
+        caps.push(one.core.plugin_host.PluginCap { kind: "device.native", allow: [], targets: [text_or(helper, "name", "")], max_bytes: .None })
+    }
+    .Some(one.core.plugin_host.Grant { owner: thing_id.clone(), caps })
+}
+
+priv fn plain_cap(kind: str) -> one.core.plugin_host.PluginCap {
+    one.core.plugin_host.PluginCap { kind: kind.clone(), allow: [], targets: [], max_bytes: .None }
+}
+
+priv fn host_rule(r: one.core.crypto.AllowRule) -> one.core.plugin_host.AllowRule fails { Fault } {
+    try { one.core.plugin_host.AllowRule.parse(r.host, r.path_prefix)? } catch { e => fail plugin_fault(e) }
+}
+
+/// The `[{ host, path }]` list at `key`. A rule without a path means the whole host.
+priv fn allow_rules_in(config: std.json.Value, key: str) -> Vec<one.core.crypto.AllowRule> fails { Fault } {
+    let out: Vec<one.core.crypto.AllowRule> = []
+    let .Some(list) = config.get_first_view(key) else { return out }
+    if !list.is_array() { fail bad_request("'${key}' must be a list of { host, path }") }
+    for i in 0..list.len() {
+        let .Some(item) = list.at_view(i) else { break }
+        let rule = one.core.crypto.AllowRule { host: need_text(item, "host")?, path_prefix: text_or(item, "path", "/") }
+        let _ = host_rule(rule)?
+        out.push(rule)
+    }
+    out
+}
+
+// --- Plugin and Thing databases ---
+
+/// A plugin has a file of its own. A Thing's code uses the Thing connected as `db`, or a file of its own.
+pub fn Core.db_path(mut c: Core, scope: one.core.plugin_host.Scope) -> str needs { std.sys.Fs } fails { Fault } {
+    if c.node(scope.plugin_id)? is .Some(n) {
+        let id = match c.connection(n.id, "db")? { .Some(conn) => conn.to_thing.clone(), .None => n.id.clone() }
+        return c.db_file("things", id)?
+    }
+    c.db_file("plugins", scope.plugin_id)?
+}
+
+pub fn Core.db_file(c: Core, folder: str, id: str) -> str needs { std.sys.Fs } fails { Fault } {
+    let dir = std.path.join(c.cfg.data_dir, folder)
+    try { if !std.sys.Fs.exists(dir)? { std.sys.Fs.create_dir_mode(dir, 0o700u32)? } } catch {
+        std.sys.IoError { .. } => fail Fault { status: 500, message: "can't make the ${folder} folder" },
+    }
+    // Ids are plugin ids and UUIDs, so this is a check on Core itself.
+    if id.is_empty() || id.contains("/") || id.contains("..") { fail bad_request("'${id}' is not an id") }
+    std.path.join(dir, "${id}.sqlite")
+}
+
+pub fn Core.query_for(mut c: Core, scope: one.core.plugin_host.Scope, sql: str, params_json: str) -> str needs { std.sys.Fs } fails { Fault } {
+    query_file(c.db_path(scope)?, sql, params_json)?
+}
+
+pub fn Core.exec_for(mut c: Core, scope: one.core.plugin_host.Scope, sql: str, params_json: str) -> u64 needs { std.sys.Fs } fails { Fault } {
+    exec_file(c.db_path(scope)?, sql, params_json)?
+}
+
+/// Runs one reading statement with the file opened read-only.
+priv fn query_file(path: str, sql: str, params_json: str) -> str needs { std.sys.Fs } fails { Fault } {
+    let params = sql_params(params_json)?
+    try {
+        // Nothing was ever written to it.
+        if !std.sys.Fs.exists(path)? { let made = bsqlite.Database.open_rw(path)?; bsqlite.Database.close(move made) }
+        let db = bsqlite.Database.open(path)?
+        defer bsqlite.Database.close(move db)
+        db.set_busy_timeout(std.time.seconds(5))
+        rows_json(db.query_params(sql, params)?)
+    } catch {
+        std.sys.IoError { .. } => fail Fault { status: 500, message: "can't open the database" },
+        e => fail sql_fault(e, sql),
+    }
+}
+
+priv fn exec_file(path: str, sql: str, params_json: str) -> u64 needs { std.sys.Fs } fails { Fault } {
+    let params = sql_params(params_json)?
+    try {
+        let db = bsqlite.Database.open_rw(path)?
+        defer bsqlite.Database.close(move db)
+        db.set_busy_timeout(std.time.seconds(5))
+        let changed = db.exec_params(sql, params)?
+        if changed > 0 { changed.to_u64() } else { 0 }
+    } catch { e => fail sql_fault(e, sql) }
+}
+
+/// SQL mistakes come from the code that wrote the SQL, so it gets to know which one.
+priv fn sql_fault(e: bsqlite.Error, sql: str) -> Fault {
+    match e {
+        .Sql { at } => bad_request("SQL error near: ${sql[sql.floor_char_boundary(at)..sql.len()]}"),
+        _ => bad_request("the database refused it: ${e}"),
+    }
+}

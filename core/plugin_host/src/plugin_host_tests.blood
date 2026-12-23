@@ -1,0 +1,804 @@
+namespace one.core.plugin_host
+
+// The plugins here are made up.
+
+priv const SECRET: str = "s3cr3t/value+1"
+priv const HANDLE: str = "__secret_0123456789abcdef_1__"
+
+/// One secret, `cal`, connected only to the Thing `trip-1`, for `/calendar` on one host.
+priv layer TestSecrets: SecretLookup {
+    fn handle(scope: Scope, name: str) -> Option<str> {
+        if scope.thing_id == "trip-1" && name == "cal" { .Some(HANDLE.clone()) } else { .None }
+    }
+    fn open(scope: Scope, handle: str) -> Option<SecretGrant> {
+        if scope.thing_id != "trip-1" || handle != HANDLE { return .None }
+        let rule = AllowRule { host: "api.example.com", path: "/calendar", plain_http: false }
+        .Some(SecretGrant { value: std.bytes.of_str(SECRET), allow: [rule] })
+    }
+}
+
+priv struct StoredValue { owner: str, key: str, value: str }
+priv struct StoreState { kv: Vec<StoredValue>, blobs: Vec<Vec<u8>>, sql: Vec<str> }
+
+priv fn new_store() -> std.sync.Shared<std.sync.Mutex<StoreState>> {
+    std.sync.Shared.new(std.sync.Mutex.new(StoreState { kv: [], blobs: [], sql: [] }))
+}
+
+priv layer TestStore(): PluginStore {
+    let store: std.sync.Shared<std.sync.Mutex<StoreState>> = new_store()
+
+    fn kv_get(scope: Scope, key: str) -> Option<str> {
+        std.sync.Shared.with_mutex<StoreState, Option<str>>(store, |mut st: StoreState| -> Option<str> {
+            let hit: Option<str> = .None
+            for v in st.kv {
+                if v.owner == scope.plugin_id && v.key == key { hit = .Some(v.value.clone()) }
+            }
+            hit
+        })
+    }
+    fn kv_set(scope: Scope, key: str, value_json: str) {
+        std.sync.Shared.with_mutex<StoreState, ()>(store, |mut st: StoreState| {
+            st.kv.push(StoredValue { owner: scope.plugin_id.clone(), key: key.clone(), value: value_json.clone() })
+        })
+    }
+    fn kv_delete(scope: Scope, key: str) {
+        std.sync.Shared.with_mutex<StoreState, ()>(store, |mut st: StoreState| {
+            st.kv = [StoredValue { owner: v.owner.clone(), key: v.key.clone(), value: v.value.clone() } for v in st.kv if v.owner != scope.plugin_id || v.key != key]
+        })
+    }
+    fn kv_keys(scope: Scope, prefix: str) -> Vec<str> {
+        std.sync.Shared.with_mutex<StoreState, Vec<str>>(store, |mut st: StoreState| -> Vec<str> {
+            [v.key.clone() for v in st.kv if v.owner == scope.plugin_id && v.key.starts_with(prefix)]
+        })
+    }
+    fn db_query(_scope: Scope, sql: str, params_json: str) -> str {
+        "[{\"sql\":${std.json.encode<str>(sql)},\"params\":${params_json}}]"
+    }
+    fn db_exec(_scope: Scope, _sql: str, _params_json: str) -> u64 { 3 }
+    fn blob_put(_scope: Scope, bytes: Vec<u8>) -> str {
+        std.sync.Shared.with_mutex<StoreState, str>(store, |mut st: StoreState| -> str {
+            st.blobs.push(bytes.clone())
+            "blob-${st.blobs.len()}"
+        })
+    }
+    fn blob_get(_scope: Scope, id: str) -> Option<Vec<u8>> {
+        std.sync.Shared.with_mutex<StoreState, Option<Vec<u8>>>(store, |mut st: StoreState| -> Option<Vec<u8>> {
+            for i in 0..st.blobs.len() {
+                if id == "blob-${i + 1}" { return .Some(st.blobs[i].clone()) }
+            }
+            .None
+        })
+    }
+}
+
+priv fn write_plugin(id: str, manifest: str, code: str) needs { std.sys.Fs } {
+    let made = try std.sys.Fs.make_dir_all("/plugins/${id}")
+    let a = try std.sys.write_text("/plugins/${id}/plugin.toml", "id = \"${id}\"\nname = \"${id}\"\nversion = \"1.0.0\"\n${manifest}")
+    let b = try std.sys.write_text("/plugins/${id}/index.ts", code)
+    assert made is .Ok(_) && a is .Ok(_) && b is .Ok(_)
+}
+
+/// A plugin that only says it needs others.
+priv fn write_bare(id: str, needed: str) needs { std.sys.Fs } {
+    write_plugin(id, "requires = [${needed}]", "export function setup() {}")
+}
+
+priv const PLANNER_TOML: str = r#"
+[[caps]]
+kind = "http.fetch"
+allow = [{ host = "api.example.com" }, { host = "other.example.com" }]
+
+[[caps]]
+kind = "db"
+
+[[caps]]
+kind = "blobs"
+max_bytes = 8
+
+[[caps]]
+kind = "jobs"
+"#
+
+priv const PLANNER_TS: str = r#"
+import { shout } from "./words";
+import type { Nothing } from "./types";
+
+interface Input { place: string }
+
+export function setup(ctx: any): void {
+  ctx.thing.register({
+    type_id: "trip",
+    title: "Trip",
+    description: "A trip",
+    is_workspace_type: true,
+    permissions: [{ permission: "trip.plan", role: "editor" }],
+    config_schema: { type: "object", properties: { place: { type: "string" } } },
+    tools: [{
+      name: "trip_plan",
+      description: "Plans a trip",
+      permission: "trip.plan",
+      input_schema: { type: "object" },
+      handler: async (input: Input, ctx: any) => {
+        ctx.event.emit("planner.planned", { place: input.place });
+        return { said: shout(input.place), thing: ctx.call.thing.id, actor: ctx.call.actor.id };
+      },
+    }],
+  });
+  ctx.tool.register({
+    name: "globals",
+    permission: "viewer",
+    handler: () => [typeof fetch, typeof process, typeof fs, typeof require],
+  });
+  ctx.tool.register({
+    name: "call",
+    permission: "viewer",
+    handler: async (input: any, ctx: any) => {
+      const key = await ctx.secret("cal");
+      const put = (s: string) => s.replaceAll("KEY", key);
+      const headers: any = {};
+      for (const [k, v] of Object.entries(input.headers ?? { authorization: "Bearer KEY" })) headers[put(k)] = put(v as string);
+      const opts: any = { headers, method: input.method };
+      if (input.body) opts.body = put(input.body);
+      const r = await ctx.http.fetch(put(input.url), opts);
+      return { status: r.status, body: await r.text(), echo: r.headers["x-echo"] ?? null, key };
+    },
+  });
+  ctx.tool.register({
+    name: "keep",
+    permission: "viewer",
+    handler: async (input: any, ctx: any) => {
+      await ctx.kv.set("a.one", { n: 1 });
+      await ctx.kv.set("a.two", 2);
+      await ctx.kv.delete("a.two");
+      const id = await ctx.blobs.put("aGk=");
+      let big = "";
+      try { await ctx.blobs.put("aGVsbG8gdGhlcmUgeW91") } catch (e) { big = e.message }
+      return {
+        one: await ctx.kv.get("a.one"), missing: (await ctx.kv.get("zzz")) === undefined, keys: await ctx.kv.keys("a."),
+        rows: await ctx.db.query("select ?", [5]), changed: await ctx.db.exec("delete"), blob: await ctx.blobs.get(id), big,
+      };
+    },
+  });
+  ctx.tool.register({
+    name: "start",
+    permission: "viewer",
+    handler: async (input: any, ctx: any) => { await ctx.job.start("publish", input) },
+  });
+  ctx.tool.register({
+    name: "fake",
+    permission: "viewer",
+    handler: async (input: any, ctx: any) => { await ctx.event.emit("other.done", {}) },
+  });
+}
+
+export const jobs = {
+  async publish(input: any, ctx: any) {
+    const seen = [input.title];
+    const answer = await ctx.job.wait("approval", { title: input.title });
+    seen.push(answer.by);
+    let kept = "kept";
+    try { await ctx.kv.set("published", seen) } catch (e) { kept = e.message }
+    let second = "";
+    try { second = await ctx.job.wait("check", null) } catch (e) { second = "caught " + e.message }
+    return { seen, kept, second };
+  },
+};
+"#
+
+priv fn write_planner() needs { std.sys.Fs } {
+    write_plugin("planner", PLANNER_TOML, PLANNER_TS)
+    let a = try std.sys.write_text("/plugins/planner/words.ts", "export const shout = (s: string): string => s.toUpperCase() + '!'")
+    let b = try std.sys.write_text("/plugins/planner/types.ts", "export type Nothing = null")
+    assert a is .Ok(_) && b is .Ok(_)
+}
+
+priv fn tool_call(tool: str, input_json: str) -> ToolCall {
+    ToolCall { tool: tool.clone(), input_json: input_json.clone(), thing_id: "trip-1", actor: "user-1", permissions: ["viewer", "member", "editor", "trip.plan"] }
+}
+
+/// The tool's answer, or `Kind: message` when it fails.
+priv fn use_tool(mut host: PsHost, tool: str, input_json: str) -> str needs { SecretLookup, PluginStore, http.Client, std.sys.Clock } {
+    let r = try host.invoke_tool(tool_call(tool, input_json))
+    match r {
+        .Ok(v) => v.value_json.clone(),
+        .Err(e) => "${error_name(e.kind)}: ${e.message}",
+    }
+}
+
+priv fn load_all() -> PsHost needs { std.sys.Fs, SecretLookup, PluginStore, http.Client, std.sys.Clock } fails { HostError } {
+    PsHost.load("/plugins")?
+}
+
+priv fn no_routes() -> http.ClientStubConfig { http.ClientStubConfig.empty() }
+
+priv fn redirect_to(from: str, to: str) -> http.StubRoute fails { http.InvalidHeader } {
+    let headers = http.ClientHeaders.new()
+    headers.append_bytes("location", std.bytes.of_str(to))?
+    http.StubRoute.ok(.Get, .Exact { path: from.clone() }, 302u16, move headers, [])
+}
+
+priv fn parse_error(text: str) -> str {
+    let r = try Manifest.parse(text)
+    match r {
+        .Ok(_) => "",
+        .Err(e) => e.message.clone(),
+    }
+}
+
+test "a manifest is read with its defaults and limits" {
+    let m = Manifest.parse("id = \"planner\"\nname = \"Planner\"\nversion = \"1.2.0\"\nrequires = [\"maps\"]\nsigner = \"key-1\"\n${PLANNER_TOML}")?
+    assert m.id == "planner" && m.name == "Planner" && m.version == "1.2.0"
+    assert m.entry == "index.ts" && m.description == "" && m.signer == "key-1"
+    assert m.r#requires.len() == 1 && m.r#requires[0] == "maps"
+    assert m.caps.len() == 4
+    let http_cap = m.grant().cap("http.fetch")
+    assert http_cap is .Some(_)
+    assert m.grant().cap("notify") is .None
+}
+
+test "a bad manifest says what is wrong" {
+    let head = "id = \"a\"\nname = \"A\"\nversion = \"1\"\n"
+    assert parse_error(head) == ""
+    assert parse_error("name = \"A\"\nversion = \"1\"").contains("needs id")
+    assert parse_error("id = \"A b\"\nname = \"A\"\nversion = \"1\"").contains("lowercase")
+    assert parse_error("${head}capz = 1").contains("unknown key 'capz'")
+    assert parse_error("${head}entry = \"../x.ts\"").contains("inside the plugin's folder")
+    assert parse_error("${head}[[caps]]\nkind = \"root\"").contains("not a capability")
+    assert parse_error("${head}[[caps]]\nkind = \"http.fetch\"").contains("which hosts")
+    assert parse_error("${head}[[caps]]\nkind = \"device.process\"").contains("targets")
+    assert parse_error("${head}[[caps]]\nkind = \"db\"\nmax_bytes = 4").contains("unknown key")
+    assert parse_error("${head}[[caps]]\nkind = \"db\"\n[[caps]]\nkind = \"db\"").contains("listed twice")
+    assert parse_error("${head}[[caps]]\nkind = \"http.fetch\"\nallow = [{ host = \"a.com\", path = \"/x/../y\" }]").contains("plain path")
+    assert parse_error("id = ").contains("line 1")
+}
+
+test "allow rules match whole path parts and real hosts" {
+    let calendar: Vec<AllowRule> = [AllowRule.parse("api.example.com", "/calendar")?]
+    assert allows(calendar, target_of("https://api.example.com/calendar")?)
+    assert allows(calendar, target_of("https://API.example.com/calendar/v3?x=1")?)
+    assert !allows(calendar, target_of("https://api.example.com/calendars")?)
+    assert !allows(calendar, target_of("https://api.example.com/drive")?)
+    assert !allows(calendar, target_of("https://api.example.com:8443/calendar")?)
+    assert !allows(calendar, target_of("http://api.example.com/calendar")?)
+    assert !allows(calendar, target_of("https://api.example.com.evil.com/calendar")?)
+    let subs: Vec<AllowRule> = [AllowRule.parse("*.example.com", "")?]
+    assert allows(subs, target_of("https://a.example.com/")?)
+    assert !allows(subs, target_of("https://example.com/")?)
+    assert !allows(subs, target_of("https://badexample.com/")?)
+    let any: Vec<AllowRule> = [AllowRule.parse("*", "")?]
+    assert allows(any, target_of("https://example.org/")?)
+    assert !allows(any, target_of("https://127.0.0.1/")?)
+    assert !allows(any, target_of("https://localhost/")?)
+    assert !allows(any, target_of("https://[::1]/")?)
+    assert !allows_secret(any, target_of("https://example.org/")?)
+    for path in ["/calendar/../drive", "/calendar/%2e%2e/drive", "/calendar/..%2fdrive", "/calendar/%252e%252e/drive", "/calendar/..;/drive"] {
+        let t = try target_of("https://api.example.com${path}")
+        assert t is .Err(_)
+    }
+}
+
+test "plugins sort by what they require, and stuck ones say why" {
+    provide { std.sys.MemFs } {
+        write_bare("app", "\"lib\"")
+        write_bare("lib", "")
+        write_bare("one", "\"two\"")
+        write_bare("two", "\"one\"")
+        write_bare("lost", "\"gone\"")
+        write_bare("later", "\"lost\"")
+        write_plugin("broken", "nope = 1", "")
+        let d = discover("/plugins")?
+        let ids = std.text.join([f.manifest.id.clone() for f in d.found], ",")
+        assert ids == "lib,app"
+        let why = std.text.join(["${p.plugin}: ${p.reason}" for p in d.problems], "\n")
+        assert why.contains("one: it requires itself: one -> two -> one")
+        assert why.contains("two: it requires itself: two -> one -> two")
+        assert why.contains("lost: it requires 'gone', which isn't installed")
+        assert why.contains("later: it requires 'lost', which can't load")
+        assert why.contains("broken: plugin.toml has an unknown key 'nope'")
+        assert d.problems.len() == 5
+    }
+}
+
+test "a plugin registers a Thing type and its tool runs" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, TestSecrets, TestStore(), http.Client.Stub(no_routes()) } {
+        write_planner()
+        let host = load_all()?
+        assert host.state("planner")? == .Running
+        let .Some(trip) = host.registry.thing("trip") else { fail HostError.failed("no trip type") }
+        assert trip.plugin_id == "planner" && trip.is_workspace_type && !trip.leaf
+        assert trip.permissions[0].permission == "trip.plan" && trip.permissions[0].role == "editor"
+        assert trip.config_schema_json.contains("place")
+        assert trip.tools.len() == 1 && trip.tools[0].name == "trip_plan"
+        let .Some(tool) = host.registry.tool("trip_plan") else { fail HostError.failed("no tool") }
+        assert tool.thing_type == "trip" && tool.permission_required == "trip.plan"
+
+        assert use_tool(mut host, "trip_plan", "{\"place\":\"rome\"}") == "{\"said\":\"ROME!\",\"thing\":\"trip-1\",\"actor\":\"user-1\"}"
+        let sent = host.deliver_events()
+        assert sent.len() == 1 && sent[0].name == "planner.planned" && sent[0].payload_json == "{\"place\":\"rome\"}"
+        assert sent[0].scope.thing_id == "trip-1"
+
+        assert use_tool(mut host, "trip_plan", "[1]").starts_with("Invalid: ")
+        assert use_tool(mut host, "nothing", "{}").starts_with("NotFound: ")
+        let weak = tool_call("trip_plan", "{}")
+        weak.permissions = ["viewer"]
+        let r = try host.invoke_tool(weak)
+        assert r is .Err(_)
+    }
+}
+
+test "plugin code has no built-in way out" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, TestSecrets, TestStore(), http.Client.Stub(no_routes()) } {
+        write_planner()
+        let host = load_all()?
+        assert use_tool(mut host, "globals", "{}") == "[\"undefined\",\"undefined\",\"undefined\",\"function\"]"
+        assert use_tool(mut host, "fake", "{}").contains("can only use event names like 'planner.<something>'")
+        write_plugin("escape", "", "import x from '../planner/words';\nexport function setup() {}")
+        write_plugin("node", "", "import fs from 'fs';\nexport function setup() {}")
+        let next = load_all()?
+        assert next.state("planner")? == .Running
+        let .Failed { reason } = next.state("escape")? else { fail HostError.failed("escape runs") }
+        assert reason.contains("outside the plugin's folder")
+        let .Failed { reason: why } = next.state("node")? else { fail HostError.failed("node runs") }
+        assert why.contains("only files in the plugin's own folder")
+    }
+}
+
+test "kv, db and blobs go through the store, and need their caps" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, TestSecrets, TestStore(), http.Client.Stub(no_routes()) } {
+        write_planner()
+        write_plugin("poor", "", "export function setup(ctx) { ctx.tool.register({ name: 'poor', permission: 'viewer', handler: async (i, ctx) => { const out = []; for (const f of [() => ctx.kv.get('a'), () => ctx.db.query('x'), () => ctx.blobs.get('x'), () => ctx.job.start('x'), () => ctx.http.fetch('https://api.example.com/')]) { try { await f(); out.push('ok') } catch (e) { out.push(e.message) } } return out } }) }")
+        let host = load_all()?
+        let kept = use_tool(mut host, "keep", "{}")
+        assert kept.contains("\"one\":{\"n\":1},\"missing\":true,\"keys\":[\"a.one\"]")
+        assert kept.contains("\"rows\":[{\"sql\":\"select ?\",\"params\":[5]}],\"changed\":3,\"blob\":\"aGk=\"")
+        assert kept.contains("over the limit of 8")
+        let poor = use_tool(mut host, "poor", "{}")
+        assert poor.contains("'poor' has no db cap") && poor.contains("'poor' has no blobs cap")
+        assert poor.contains("'poor' has no jobs cap") && poor.contains("'poor' has no http.fetch cap")
+        assert !poor.contains("\"ok\"")
+    }
+}
+
+test "hooks can veto and narrow, but never grant" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, TestSecrets, TestStore(), http.Client.Stub(no_routes()) } {
+        write_planner()
+        write_plugin("guard", "[[caps]]\nkind = \"hooks\"", r#"
+export function setup(ctx) {
+  ctx.hook.on("tool.before", (a) => {
+    const input = JSON.parse(a.input_json);
+    if (input.place === "mars") return { veto: "too far" };
+    if (input.place === "crash") throw new Error("oops");
+    if (input.place === "odd") return { permissions: "all" };
+    if (input.place === "less") return { permissions: ["viewer"] };
+    return { permissions: [...a.permissions, "admin", "owner"] };
+  }, { priority: 5 });
+  ctx.hook.on("tool.before", (a) => ({ veto: a.input_json.includes("early") ? "first" : null }), { priority: 1 });
+  ctx.hook.on("tool.before", (a) => ({ veto: a.permissions.includes("admin") ? "saw admin" : null }), { priority: 9 });
+  ctx.transform("tool.input", (v) => ({ ...v, place: v.place.trim() }));
+}
+"#)
+        let host = load_all()?
+        assert host.state("guard")? == .Running
+        assert use_tool(mut host, "trip_plan", "{\"place\":\"rome\"}").contains("ROME!")
+        assert use_tool(mut host, "trip_plan", "{\"place\":\"mars\"}") == "Denied: 'guard' stopped 'trip_plan': too far"
+        assert use_tool(mut host, "trip_plan", "{\"place\":\"crash\"}").contains("its hook failed: ")
+        assert use_tool(mut host, "trip_plan", "{\"place\":\"odd\"}").contains("its hook failed: ")
+        assert use_tool(mut host, "trip_plan", "{\"place\":\"less\"}").contains("a hook took away 'trip.plan'")
+        assert use_tool(mut host, "trip_plan", "{\"place\":\"early\"}").ends_with("first")
+
+        let scope = Scope { plugin_id: "", thing_id: "trip-1", actor: "user-1" }
+        let out = host.run_hooks(HookAction { name: "tool.before", subject: "x", input_json: "{}", permissions: ["viewer"], scope: scope.clone() })
+        assert out == .Allow { permissions: ["viewer"] }
+        assert host.run_transforms("tool.input", "{\"place\":\"  oslo \"}", scope)? == "{\"place\":\"oslo\"}"
+    }
+}
+
+test "nobody can hook sign-in, grants or encryption" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, TestSecrets, TestStore(), http.Client.Stub(no_routes()) } {
+        for name in ["auth.sign_in", "auth", "grant.add", "encrypt.open"] {
+            assert !is_hookable(name)
+            for line in ["ctx.hook.on('${name}', () => ({}))", "ctx.transform('${name}', (v) => v)"] {
+                write_plugin("sly", "[[caps]]\nkind = \"hooks\"", "export function setup(ctx) { ctx.tool.register({ name: 'sly', permission: 'viewer', handler() {} }); ${line} }")
+                let host = load_all()?
+                let .Failed { reason } = host.state("sly")? else { fail HostError.failed("sly runs") }
+                assert reason.contains("plugins can't hook '${name}'")
+                // All or nothing: the tool it registered first is gone too.
+                assert host.registry.tools.len() == 0 && host.registry.hooks.len() == 0
+            }
+        }
+        assert is_hookable("tool.before") && is_hookable("author.changed") && !is_hookable("AUTH.x")
+        write_plugin("sly", "", "export function setup(ctx) { ctx.hook.on('tool.before', () => ({})) }")
+        let host = load_all()?
+        let .Failed { reason } = host.state("sly")? else { fail HostError.failed("sly runs") }
+        assert reason.contains("without the 'hooks' cap")
+    }
+}
+
+test "turning a plugin off stops what needs it" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, TestSecrets, TestStore(), http.Client.Stub(no_routes()) } {
+        let say = "export function setup(ctx) { ctx.tool.register({ name: 'NAME', permission: 'viewer', handler: () => 'VALUE' }) }"
+        write_plugin("base", "[[caps]]\nkind = \"db\"", "${say.replace("NAME", "base").replace("VALUE", "one")}\nexport async function dispose(ctx) { await ctx.kv.set('bye', 1) }")
+        write_plugin("top", "requires = [\"base\"]", say.replace("NAME", "top").replace("VALUE", "top"))
+        let host = load_all()?
+        assert use_tool(mut host, "top", "{}") == "\"top\""
+
+        host.disable("base")?
+        assert host.state("base")? == .Disabled && host.state("top")? == .Waiting { on: "base" }
+        assert host.registry.tools.len() == 0
+        assert PluginStore.kv_get(Scope { plugin_id: "base", thing_id: "", actor: "" }, "bye")? is .Some(_)
+
+        host.enable("base")?
+        assert host.state("base")? == .Running && host.state("top")? == .Running
+        assert host.registry.tools.len() == 2
+
+        write_plugin("base", "", say.replace("NAME", "base").replace("VALUE", "two"))
+        assert use_tool(mut host, "base", "{}") == "\"one\""
+        host.reload("base")?
+        assert use_tool(mut host, "base", "{}") == "\"two\"" && host.state("top")? == .Running
+
+        write_plugin("base", "", "export function setup() { throw new Error('bad day') }")
+        host.reload("base")?
+        let .Failed { reason } = host.state("base")? else { fail HostError.failed("base runs") }
+        assert reason.contains("bad day") && host.state("top")? == .Waiting { on: "base" }
+
+        host.dispose("base")?
+        let gone = try host.state("base")
+        assert gone is .Err(_) && !(host.state("top")? is .Running) && host.registry.tools.len() == 0
+    }
+}
+
+priv fn box_call(method: str, input_json: str) -> ContractCall {
+    ContractCall { contract: "SessionDriver", provider_id: "box", method: method.clone(), input_json: input_json.clone(), thing_id: "", actor: "" }
+}
+
+test "one plugin defines a contract and another provides it" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, TestSecrets, TestStore(), http.Client.Stub(no_routes()) } {
+        write_plugin("runner", "", "export function setup(ctx) { ctx.contract.define({ name: 'SessionDriver', methods: ['start', 'stop'] }); ctx.event.on('box.ready', async (p, ctx) => { await ctx.event.emit('runner.heard', p) }) }")
+        write_plugin("box", "requires = [\"runner\"]", "export function setup(ctx) { ctx.contract.provide('SessionDriver', 'box', { async start(i, ctx) { await ctx.event.emit('box.ready', i); return i.n + 1 }, stop() {} }) }")
+        write_plugin("half", "requires = [\"runner\"]", "export function setup(ctx) { ctx.contract.provide('SessionDriver', 'half', { start() {} }) }")
+        write_plugin("zed", "", "export function setup(ctx) { ctx.contract.provide('SessionDriver', 'zed', { start() {}, stop() {} }) }")
+        let host = load_all()?
+        assert host.call_contract(box_call("start", "{\"n\":4}"))?.value_json == "5"
+        let bad = try host.call_contract(box_call("explode", "{}"))
+        assert bad is .Err(_)
+        let sent = host.deliver_events()
+        assert sent.len() == 2 && sent[0].name == "box.ready" && sent[1].name == "runner.heard" && sent[1].payload_json == "{\"n\":4}"
+        let .Failed { reason } = host.state("half")? else { fail HostError.failed("half runs") }
+        assert reason.contains("doesn't answer SessionDriver.stop")
+        let .Failed { reason: why } = host.state("zed")? else { fail HostError.failed("zed runs") }
+        assert why.contains("add that to requires")
+    }
+}
+
+test "a secret reaches only the host and path it is allowed" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, TestSecrets, TestStore(), http.Client.Stub(no_routes()) } {
+        write_planner()
+        let host = load_all()?
+        let echo = http.ClientHeaders.new()
+        echo.append_bytes("x-echo", std.bytes.of_str("you sent ${SECRET}"))?
+        http.ClientStubCtrl.add_route(http.StubRoute.ok(.Get, .Exact { path: "/calendar/v3" }, 200u16, move echo, std.bytes.of_str("hi s3cr3t%2Fvalue%2B1 and ${SECRET} and ${std.enc.base64_str(std.bytes.of_str(SECRET), .Standard)}")))
+        http.ClientStubCtrl.add_route(http.StubRoute.text(.Post, .Exact { path: "/calendar/new" }, 201u16, "made"))
+
+        let ok = use_tool(mut host, "call", "{\"url\":\"https://api.example.com/calendar/v3?k=KEY\"}")
+        assert ok.contains("\"status\":200") && ok.contains(HANDLE)
+        assert !ok.contains("s3cr3t") && !ok.contains("czNjcjN0")
+        assert ok.contains("\"echo\":\"you sent [secret]\"")
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 1 && sent[0].url == "https://api.example.com/calendar/v3?k=s3cr3t%2Fvalue%2B1"
+        assert sent[0].headers.get("authorization") is .Some(_)
+
+        let made = use_tool(mut host, "call", "{\"url\":\"https://api.example.com/calendar/new\",\"method\":\"POST\",\"headers\":{\"content-type\":\"application/json\"},\"body\":\"{\\\"k\\\":\\\"KEY\\\"}\"}")
+        assert made.contains("\"status\":201")
+        assert http.ClientStubCtrl.requests()[1].body == http.ClientBody.Bytes { data: std.bytes.of_str("{\"k\":\"${SECRET}\"}") }
+        http.ClientStubCtrl.clear_requests()
+
+        // Each of these is refused before anything is sent.
+        let cases: Vec<(str, str)> = [
+            ("https://api.example.com/drive", "this secret may not be sent to api.example.com/drive"),
+            ("https://api.example.com/calendars", "this secret may not be sent"),
+            ("https://other.example.com/calendar", "this secret may not be sent to other.example.com/calendar"),
+            ("https://evil.example.org/calendar", "http.fetch may not reach evil.example.org"),
+            ("http://api.example.com/calendar", "http.fetch may not reach"),
+            ("https://KEY.example.com/calendar", "a secret can't be part of a host name"),
+            ("https://KEY@api.example.com/calendar", "a secret can't be part of a host name"),
+            ("https://api.example.com/calendar/..%2fdrive", "'.' or '..' parts"),
+            ("https://api.example.com/calendar/%2e%2e/drive", "'.' or '..' parts"),
+        ]
+        for c in cases {
+            let r = use_tool(mut host, "call", "{\"url\":\"${c.0}\"}")
+            if !r.contains(c.1) { fail HostError.failed("${c.0} gave ${r}") }
+        }
+        for h in ["host", "accept-encoding", "x-KEY", "Proxy-Authorization"] {
+            assert use_tool(mut host, "call", "{\"url\":\"https://api.example.com/calendar\",\"headers\":{\"${h}\":\"x\"}}").contains("header")
+        }
+        assert http.ClientStubCtrl.request_count() == 0
+
+        // A Thing with no connection can't use the handle, even if it learned it.
+        let other = tool_call("call", "{\"url\":\"https://api.example.com/calendar/v3\"}")
+        other.thing_id = "trip-2"
+        let r = try host.invoke_tool(other)
+        assert r is .Err(_)
+        let grant = Grant { owner: "x", caps: [PluginCap { kind: "http.fetch", allow: [AllowRule.parse("api.example.com", "")?], targets: [], max_bytes: .None }] }
+        let direct = try http_fetch(grant, Scope { plugin_id: "x", thing_id: "trip-2", actor: "" }, "{\"method\":\"GET\",\"url\":\"https://api.example.com/calendar\",\"headers\":[{\"name\":\"a\",\"value\":\"${HANDLE}\"}],\"body\":null,\"base64\":false}")
+        assert direct is .Err(_) && http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "every redirect is checked again" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, TestSecrets, TestStore(), http.Client.Stub(no_routes()) } {
+        write_planner()
+        let host = load_all()?
+        http.ClientStubCtrl.add_route(redirect_to("/calendar/moved", "/calendar/v3")?)
+        http.ClientStubCtrl.add_route(redirect_to("/calendar/drive", "/drive")?)
+        http.ClientStubCtrl.add_route(redirect_to("/calendar/other", "https://other.example.com/calendar")?)
+        http.ClientStubCtrl.add_route(redirect_to("/calendar/evil", "https://evil.example.org/?${SECRET}")?)
+        http.ClientStubCtrl.add_route(redirect_to("/calendar/loop", "/calendar/loop")?)
+        http.ClientStubCtrl.add_route(http.StubRoute.text(.Get, .Exact { path: "/calendar/v3" }, 200u16, "here"))
+        assert use_tool(mut host, "call", "{\"url\":\"https://api.example.com/calendar/moved\"}").contains("here")
+        assert http.ClientStubCtrl.request_count() == 2
+        http.ClientStubCtrl.clear_requests()
+        assert use_tool(mut host, "call", "{\"url\":\"https://api.example.com/calendar/drive\"}").contains("this secret may not be sent to api.example.com/drive")
+        assert use_tool(mut host, "call", "{\"url\":\"https://api.example.com/calendar/other\"}").contains("this secret may not be sent to other.example.com/calendar")
+        let evil = use_tool(mut host, "call", "{\"url\":\"https://api.example.com/calendar/evil\"}")
+        assert evil.contains("http.fetch may not reach evil.example.org") && !evil.contains("s3cr3t")
+        // Only the first hop of each went out.
+        assert http.ClientStubCtrl.request_count() == 3
+        assert use_tool(mut host, "call", "{\"url\":\"https://api.example.com/calendar/loop\"}").contains("stopped after 5 redirects")
+    }
+}
+
+test "a parked job resumes from bytes in a fresh VM" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, TestSecrets, TestStore(), http.Client.Stub(no_routes()) } {
+        write_planner()
+        let host = load_all()?
+        assert use_tool(mut host, "start", "{\"title\":\"Hello\"}") == "null"
+        let jobs = host.take_jobs()
+        assert jobs.len() == 1 && jobs[0].name == "publish" && host.take_jobs().len() == 0
+        let run = host.start_job(jobs[0])?
+        let .Suspended { kind, payload_json, snapshot } = move run.step else { fail HostError.failed("the job didn't park") }
+        assert kind == "approval" && payload_json == "{\"title\":\"Hello\"}"
+        assert std.text.from_utf8_lossy(snapshot.slice(0, 4)) == "PSB1"
+
+        // Another server, later.
+        let later = load_all()?
+        let next = later.resume_job(jobs[0].scope, snapshot, .Ok("{\"by\":\"Sam\"}"))?
+        let .Suspended { kind: k2, snapshot: s2, .. } = move next.step else { fail HostError.failed("the job didn't park again") }
+        assert k2 == "check"
+        let last = later.resume_job(jobs[0].scope, s2, .Err(HostError.denied("no")))?
+        let .Done { value_json } = move last.step else { fail HostError.failed("the job didn't end") }
+        assert value_json == "{\"seen\":[\"Hello\",\"Sam\"],\"kept\":\"kept\",\"second\":\"caught no\"}"
+
+        // The same bytes under a smaller grant: the cap that was taken away is gone.
+        let small = Grant { owner: "planner", caps: [PluginCap { kind: "jobs", allow: [], targets: [], max_bytes: .None }] }
+        let cut = resume_from_bytes(snapshot, .Ok("{\"by\":\"Sam\"}"), small, jobs[0].scope)
+        let .Suspended { snapshot: s3, .. } = move cut.step else { fail HostError.failed("the job didn't park") }
+        let end = resume_from_bytes(s3, .Ok("1"), small, jobs[0].scope)
+        let .Done { value_json: v } = move end.step else { fail HostError.failed("the job didn't end") }
+        assert v.contains("'planner' has no db cap")
+
+        let bent = snapshot.clone()
+        bent[bent.len() / 2] = bent[bent.len() / 2] ^ 1
+        assert resume_from_bytes(bent, .Ok("1"), small, jobs[0].scope).step is .Failed { .. }
+        assert resume_from_bytes(snapshot, .Ok("not json"), small, jobs[0].scope).step is .Failed { .. }
+        host.disable("planner")?
+        let off = try host.resume_job(jobs[0].scope, snapshot, .Ok("1"))
+        assert off is .Err(_)
+    }
+}
+
+test "a script a person wrote can run and park too" {
+    provide { std.sys.Clock.Live, NoSecrets, TestStore(), http.Client.Stub(no_routes()) } {
+        let grant = Grant { owner: "thing-9", caps: [PluginCap { kind: "jobs", allow: [], targets: [], max_bytes: .None }] }
+        let scope = Scope { plugin_id: "thing-9", thing_id: "thing-9", actor: "user-1" }
+        let script = bundle_script("mine.ts", "export const jobs = { async go(n: number, ctx: any) { return n * (await ctx.job.wait('ask', null)) } }")?
+        let run = run_resumable(script, "go", "6", grant, scope)
+        let .Suspended { snapshot, .. } = move run.step else { fail HostError.failed("it didn't park") }
+        let .Done { value_json } = move resume_from_bytes(snapshot, .Ok("7"), grant, scope).step else { fail HostError.failed("it didn't end") }
+        assert value_json == "42"
+        assert run_resumable(script, "toString", "1", grant, scope).step is .Failed { .. }
+        assert run_resumable(script, "go", "1", Grant { owner: "x", caps: [] }, scope).step is .Failed { .. }
+        let bad = try bundle_script("mine.ts", "import x from './y'; export const jobs = {}")
+        assert bad is .Err(_)
+    }
+}
+
+test "a VM stops runaway code and lives through many calls" {
+    provide { std.sys.Clock.Live, NoSecrets, TestStore(), http.Client.Stub(no_routes()) } {
+        let grant = Grant { owner: "x", caps: [PluginCap { kind: "db", allow: [], targets: [], max_bytes: .None }] }
+        let scope = Scope { plugin_id: "x", thing_id: "", actor: "" }
+        let script = bundle_script("x.ts", r#"
+export function setup(ctx) {
+  console.log("setting up");
+  ctx.tool.register({ name: "spin", permission: "viewer", handler() { for (;;) {} } });
+  ctx.tool.register({ name: "work", permission: "viewer", async handler(i, ctx) {
+    console.log("line " + "x".repeat(1000));
+    await ctx.kv.get("a");
+    let n = 0;
+    for (let k = 0; k < 20000; k++) n += k;
+    return n;
+  } });
+}
+"#)?
+        let vm = vm_boot(script, 200)?
+        let host = PsHost.new()
+        let fx = Effects.new()
+        let logs: Vec<str> = []
+        let regs = value_of(vm_call(mut vm, "setup", "[{}]", grant, scope, false, mut fx, mut logs, mut host)?)
+        assert regs.contains("tool:spin:1") && regs.contains("tool:work:2")
+        vm_keep_image(mut vm)?
+        assert logs.len() == 1
+        for _ in 0..450 {
+            let r = try vm_call(mut vm, "handle", "[\"tool:work:2\",{},{}]", grant, scope, false, mut fx, mut logs, mut host)
+            assert r is .Ok(_)
+        }
+        assert logs.len() == 451
+        let spin = try vm_call(mut vm, "handle", "[\"tool:spin:1\",{},{}]", grant, scope, false, mut fx, mut logs, mut host)
+        assert spin is .Err(_)
+        let after = try vm_call(mut vm, "handle", "[\"tool:work:2\",{},{}]", grant, scope, false, mut fx, mut logs, mut host)
+        assert after is .Ok(_)
+        assert logs.len() == 452
+    }
+}
+
+test "manifest.toml picks the plugins, and without it every folder counts" {
+    provide { std.sys.MemFs } {
+        write_bare("one", "")
+        write_bare("two", "")
+        write_bare("three", "")
+        assert discover_manifest("/plugins")?.found.len() == 3
+        std.sys.write_text("/plugins/manifest.toml", r#"
+[[plugin]]
+id = "one"
+
+[[plugin]]
+id = "two"
+path = "two"
+enabled = false
+
+[[plugin]]
+id = "four"
+path = "three"
+
+[[plugin]]
+id = "out"
+path = "../elsewhere"
+"#)?
+        let d = discover_manifest("/plugins")?
+        assert d.found.len() == 1 && d.found[0].manifest.id == "one"
+        let why = std.text.join(["${p.plugin}: ${p.reason}" for p in d.problems], "\n")
+        assert why.contains("four: its plugin.toml says its id is 'three'")
+        assert why.contains("out: its path '../elsewhere' is outside the plugin folder")
+        assert d.problems.len() == 2
+        std.sys.write_text("/plugins/manifest.toml", "[[plugins]]\nid = \"one\"")?
+        assert (try discover_manifest("/plugins")) is .Err(_)
+    }
+}
+
+test "db.query only takes one statement that reads" {
+    for sql in [
+        "SELECT 1", "  -- a note\nselect * from t;", "WITH a AS (SELECT 1) SELECT * FROM a", "VALUES (1)", "EXPLAIN SELECT 1",
+        "SELECT 'delete; drop' AS x", "SELECT replace(name, 'a', 'b') FROM t", "SELECT \"update\" FROM t",
+    ] {
+        assert why_not_read_only(sql) == ""
+    }
+    for sql in [
+        "", "DELETE FROM t", "SELECT 1; DELETE FROM t", "WITH a AS (SELECT 1) DELETE FROM t", "WITH a AS (SELECT 1) INSERT INTO t SELECT * FROM a",
+        "PRAGMA writable_schema = 1", "ATTACH 'x' AS y", "/* SELECT */ DROP TABLE t", "BEGIN",
+    ] {
+        assert why_not_read_only(sql) != ""
+    }
+}
+
+test "a target is one name, or * for any" {
+    let some = PluginCap { kind: "device.process", allow: [], targets: ["git"], max_bytes: .None }
+    assert some.targets_match("git") && !some.targets_match("sh") && !some.targets_match("*")
+    let any = PluginCap { kind: "device.process", allow: [], targets: ["*"], max_bytes: .None }
+    assert any.targets_match("git") && any.targets_match("sh")
+    let none = PluginCap { kind: "device.process", allow: [], targets: [], max_bytes: .None }
+    assert !none.targets_match("git")
+}
+
+test "a cap keeps plugins to their own programs, folders and names" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, NoSecrets, TestStore(), http.Client.Stub(no_routes()) } {
+        write_plugin("narrow", r#"
+[[caps]]
+kind = "device.process"
+targets = ["git"]
+
+[[caps]]
+kind = "device.files"
+targets = [".agents/skills"]
+
+[[caps]]
+kind = "jobs"
+"#, r#"
+export function setup(ctx) {
+  ctx.contract.register({ name: "Greeter", methods: ["hi"] });
+  ctx.tool.register({ name: "tries", permission: "viewer", handler: async (i, ctx) => {
+    const out = [];
+    for (const f of [
+      () => ctx.device.process.run("mac", { command: "sh", args: [] }),
+      () => ctx.device.process.run("mac", { command: "git", args: [] }),
+      () => ctx.device.files.read("mac", "/work/.env"),
+      () => ctx.device.files.read("mac", "/work/.agents/skills/../../.env"),
+      () => ctx.device.files.read("mac", "/work/.agents/skills/a/SKILL.md"),
+      () => ctx.jobs.schedule({ name: "other.job", key: "a", at: 1, payload: null }),
+      () => ctx.browser.tabs(),
+      () => ctx.notify.send({ user_id: "a", title: "b", body: "c" }),
+      () => ctx.hook.run("tool.before", {}),
+    ]) { try { await f(); out.push("ok") } catch (e) { out.push(e.message) } }
+    return out;
+  } });
+}
+"#)
+        let host = load_all()?
+        assert host.state("narrow")? == .Running
+        assert host.registry.contract("Greeter") is .Some(_)
+        let out = std.json.decode<Vec<str>>(use_tool(mut host, "tries", "{}"))?
+        let wanted = [
+            "may not run 'sh'", "doesn't offer ctx.device.process.run", "may not read /work/.env", "'..'", "doesn't offer ctx.device.files.read",
+            "'narrow.", "no browser cap", "no notify cap", "'narrow.",
+        ]
+        for i in 0..wanted.len() {
+            if !out[i].contains(wanted[i]) { let _ = dbg(out[i].clone()); assert false }
+        }
+    }
+}
+
+/// Keeps nothing, but has real random bytes.
+priv layer RandomStore: PluginStore needs { std.sys.Random } {
+    fn kv_get(_scope: Scope, _key: str) -> Option<str> { .None }
+    fn kv_set(_scope: Scope, _key: str, _value_json: str) {}
+    fn kv_delete(_scope: Scope, _key: str) {}
+    fn kv_keys(_scope: Scope, _prefix: str) -> Vec<str> { [] }
+    fn db_query(_scope: Scope, _sql: str, _params_json: str) -> str { "[]" }
+    fn db_exec(_scope: Scope, _sql: str, _params_json: str) -> u64 { 0 }
+    fn blob_put(_scope: Scope, _bytes: Vec<u8>) -> str { "" }
+    fn blob_get(_scope: Scope, _id: str) -> Option<Vec<u8>> { .None }
+    fn random(n: u64) -> Option<Vec<u8>> {
+        let r = try std.sys.Random.bytes(n)
+        if r is .Ok(b) { .Some(b.clone()) } else { .None }
+    }
+}
+
+test "random values never repeat, also after a VM starts over" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, NoSecrets } {
+        let dice = r#"
+export function setup(ctx) {
+  ctx.tool.register({ name: "dice", permission: "viewer", handler: ({ bad }) => {
+    if (bad) throw new Error("oops");
+    return [crypto.randomUUID(), crypto.getRandomValues(new Uint8Array(16)).toHex(), String(Math.random() + Math.max(0, Math.PI - 3.2))];
+  } });
+}
+"#
+        write_plugin("dice", "", dice)
+        provide { RandomStore, http.Client.Stub(no_routes()) } {
+            let host = load_all()?
+            let seen: Vec<str> = []
+            for _ in 0..4 {
+                for v in std.json.decode<Vec<str>>(use_tool(mut host, "dice", "{}"))? {
+                    assert !seen.contains(v)
+                    seen.push(v.clone())
+                }
+                // A failed call starts the VM over from its image.
+                assert use_tool(mut host, "dice", "{\"bad\":true}").contains("oops")
+            }
+        }
+        // Two runs carried on from the same saved bytes.
+        provide { RandomStore, http.Client.Stub(no_routes()) } {
+            let grant = Grant { owner: "thing-9", caps: [PluginCap { kind: "jobs", allow: [], targets: [], max_bytes: .None }] }
+            let scope = Scope { plugin_id: "thing-9", thing_id: "thing-9", actor: "user-1" }
+            let code = bundle_script("mine.ts", "export const jobs = { async go(n, ctx) { await ctx.job.wait('ask', null); return crypto.randomUUID() } }")?
+            let run = run_resumable(code, "go", "1", grant, scope)
+            let .Suspended { snapshot, .. } = move run.step else { fail HostError.failed("it didn't park") }
+            let .Done { value_json: a } = move resume_from_bytes(snapshot, .Ok("1"), grant, scope).step else { fail HostError.failed("it didn't end") }
+            let .Done { value_json: b } = move resume_from_bytes(snapshot, .Ok("1"), grant, scope).step else { fail HostError.failed("it didn't end") }
+            assert a.len() == 38 && a != b
+        }
+        // Without a source of random bytes it fails, and never makes one up.
+        provide { TestStore(), http.Client.Stub(no_routes()) } {
+            let host = load_all()?
+            assert use_tool(mut host, "dice", "{}").contains("no random bytes")
+        }
+    }
+}

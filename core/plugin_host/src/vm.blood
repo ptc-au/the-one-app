@@ -1,0 +1,357 @@
+namespace one.core.plugin_host
+
+/// The host function plugin code reaches Core through. `RUNTIME_JS` wraps it as `ctx`.
+priv const HOST_FN: str = "__one_host"
+
+/// PsychoScript only makes a host call through a callback address at or above 4096. `SealedOs` never
+/// uses the address.
+priv const HOST_FN_ADDRESS: u64 = 4096
+
+/// The most host calls one call into a VM may make.
+priv const MAX_HOST_CALLS: u64 = 10_000
+
+priv const CALL_TIMEOUT_MS: u64 = 10_000
+/// A job's running time adds up across resumes. Time spent parked doesn't count.
+priv const JOB_TIMEOUT_MS: u64 = 300_000
+priv const MAX_HEAP: u64 = 128_000_000
+
+/// An event a plugin emitted, for Core and other plugins.
+@derive(std.Eq, std.Show)
+pub struct Event {
+    pub name: str
+    pub payload_json: str
+    /// Who sent it.
+    pub scope: Scope
+}
+
+/// A job a plugin asked for. Core stores it, then runs it with `PsHost.start_job`.
+@derive(std.Eq, std.Show)
+pub struct JobRequest {
+    pub name: str
+    pub input_json: str
+    pub scope: Scope
+}
+
+/// What code asked for that happens after it returns.
+pub struct Effects {
+    pub events: Vec<Event>
+    pub jobs: Vec<JobRequest>
+}
+
+pub fn Effects.new() -> Effects { Effects { events: [], jobs: [] } }
+
+/// How many calls a VM answers before it starts over from its image. A VM never gives back everything a
+/// call used, so each call into an old one is slower.
+priv const CALLS_PER_IMAGE: u64 = 200
+
+/// A plugin's VM.
+///
+/// After `vm_keep_image` it starts over from the state `setup` left, both after a failed call and every
+/// `CALLS_PER_IMAGE` calls. PsychoScript never runs a VM again once it hits a limit, so without this one
+/// endless loop would break the plugin until its next reload. Plugins keep lasting state in `ctx.kv`.
+priv struct PluginVm {
+    rt: ps.Runtime
+    timeout_ms: u64
+    /// `PSB1` bytes from right after `setup`, or empty.
+    image: Vec<u8>
+    image_logs: u64
+    /// Calls since the image was taken or restored.
+    calls: u64
+    /// Whether the last call didn't end well.
+    broken: bool
+    /// How many log lines were already handed out.
+    logs_seen: u64
+}
+
+/// How a run of a VM ended.
+priv enum Ended {
+    Done { value_json: str },
+    Parked { kind: str, payload_json: str },
+}
+
+/// Turns on PsychoScript's std globals for their `crypto`, whose random bytes come from `SealedOs`. The
+/// `crypto` it has without them guesses from the clock, and repeats itself after a VM starts over. The
+/// other std globals have nowhere to go: `SealedOs` refuses all they ask for.
+priv fn std_config() -> ps.StdConfig {
+    let c = ps.std_config_default()
+    c.enabled = true
+    c.fs_restricted = true
+    c.http_restricted = true
+    c
+}
+
+priv fn new_runtime(timeout_ms: u64) -> ps.Runtime needs { std.sys.Clock } fails { HostError } {
+    let rt = ps.rt_new()
+    let lim = ps.diag_limits_default()
+    lim.has_timeout_ms = true
+    lim.timeout_ms = timeout_ms
+    lim.has_max_heap_bytes = true
+    lim.max_heap_bytes = MAX_HEAP
+    lim.max_source_bytes = MAX_BUNDLE
+    if ps.rt_set_limits(mut rt, lim) is .Some(why) { fail HostError.failed(why) }
+    ps.rt_set_std_config(mut rt, std_config())
+    ps.rt_register_host_fn(mut rt, HOST_FN, 2, ps.HOST_FLAG_ASYNC | ps.HOST_FLAG_DURABLE, HOST_FN_ADDRESS, 0)
+    rt
+}
+
+/// A runtime in the state `PSB1` bytes hold. They don't hold the settings, so those go in again.
+priv fn saved_runtime(bytes: Vec<u8>, timeout_ms: u64) -> ps.Runtime needs { std.sys.Clock } fails { HostError } {
+    let rt = new_runtime(timeout_ms)?
+    if ps.rt_snapshot_from_bytes(mut rt, bytes) is .Some(why) { fail HostError.invalid("saved code can't be loaded: ${why}") }
+    ps.rt_set_std_config(mut rt, std_config())
+    rt
+}
+
+priv fn vm_boot(bundle: Bundle, timeout_ms: u64) -> PluginVm needs { PluginStore, std.sys.Clock } fails { HostError } {
+    let rt = new_runtime(timeout_ms)?
+    let out = provide { ps.NoHost, ps.InternalSecrets, ps.NoCodeStore, SealedOs } { ps.rt_session_start(mut rt, bundle.source) }
+    if !out.ok { fail HostError.failed(out.error.message) }
+    new_vm(move rt, timeout_ms)
+}
+
+priv fn new_vm(move rt: ps.Runtime, timeout_ms: u64) -> PluginVm {
+    PluginVm { rt, timeout_ms, image: [], image_logs: 0, calls: 0, broken: false, logs_seen: 0 }
+}
+
+/// Makes the VM's state now the one it starts over from.
+priv fn vm_keep_image(mut vm: PluginVm) fails { HostError } {
+    match ps.rt_snapshot_to_bytes(vm.rt) {
+        .Ok(bytes) => { vm.image = bytes.clone() },
+        .Err(why) => fail HostError.failed("its state after setup can't be kept: ${why}"),
+    }
+    vm.image_logs = vm.logs_seen
+    vm.calls = 0
+}
+
+/// Starts the VM over if it's broken or has answered enough calls.
+priv fn vm_refresh(mut vm: PluginVm) needs { std.sys.Clock } fails { HostError } {
+    if vm.image.len() > 0 && (vm.broken || vm.calls >= CALLS_PER_IMAGE) { vm_start_over(mut vm)? }
+}
+
+/// Another VM in the state `image` holds.
+priv fn vm_from_image(image: Vec<u8>, image_logs: u64, timeout_ms: u64) -> PluginVm needs { std.sys.Clock } fails { HostError } {
+    let vm = new_vm(saved_runtime(image, timeout_ms)?, timeout_ms)
+    vm.logs_seen = image_logs
+    vm
+}
+
+priv fn vm_start_over(mut vm: PluginVm) needs { std.sys.Clock } fails { HostError } {
+    vm.rt = saved_runtime(vm.image, vm.timeout_ms)?
+    vm.logs_seen = vm.image_logs
+    vm.calls = 0
+    vm.broken = false
+}
+
+/// The log lines printed since the last call.
+priv fn PluginVm.take_logs(mut vm: PluginVm, all: Vec<str>) -> Vec<str> {
+    let from = if vm.logs_seen <= all.len() { vm.logs_seen } else { 0 }
+    vm.logs_seen = all.len()
+    all.slice(from, all.len())
+}
+
+/// Calls `RUNTIME_JS`'s `name` with a JSON array of arguments, and answers host calls until it ends.
+/// `logs` gets what it printed, also when it fails. `host` is where calls to other plugins go.
+priv fn vm_call(
+    mut vm: PluginVm, name: str, args_json: str, grant: Grant, scope: Scope, in_job: bool,
+    mut fx: Effects, mut logs: Vec<str>, mut host: PsHost,
+) -> Ended needs { SecretLookup, PluginStore, http.Client, std.sys.Clock } fails { HostError } {
+    vm_refresh(mut vm)?
+    vm.calls += 1
+    vm.broken = true
+    let out = provide { ps.NoHost, ps.InternalSecrets, ps.NoCodeStore, SealedOs } { ps.rt_session_call(mut vm.rt, name, args_json) }
+    let ended = vm_drive(mut vm, move out, grant, scope, in_job, mut fx, mut logs, mut host)?
+    vm.broken = false
+    ended
+}
+
+priv fn vm_drive(
+    mut vm: PluginVm, move first: ps.OutcomeData, grant: Grant, scope: Scope, in_job: bool,
+    mut fx: Effects, mut logs: Vec<str>, mut host: PsHost,
+) -> Ended needs { SecretLookup, PluginStore, http.Client, std.sys.Clock } fails { HostError } {
+    let out = first
+    let calls: u64 = 0
+    loop {
+        for line in vm.take_logs(out.logs) { logs.push(line.clone()) }
+        if !out.ok { fail HostError.failed(out.error.message) }
+        let pending = ps.rt_pending_call_json(vm.rt)
+        if pending == "" { return .Done { value_json: out.value_json.clone() } }
+        calls += 1
+        if calls > MAX_HOST_CALLS { fail HostError.failed("'${grant.owner}' made over ${MAX_HOST_CALLS} host calls in one go") }
+        let call = parse_pending(pending)?
+        if in_job && call.op == "job.wait" {
+            let w = decode_args<WaitArgs>(call)?
+            return .Parked { kind: w.kind.clone(), payload_json: w.payload_json.clone() }
+        }
+        let answered = try answer(call, grant, scope, mut fx, mut host)
+        out = match answered {
+            .Ok(json) => vm_settle(mut vm, call.id, false, "", json),
+            .Err(e) => vm_settle(mut vm, call.id, true, error_name(e.kind), e.message),
+        }
+    }
+}
+
+priv fn vm_settle(mut vm: PluginVm, id: u64, failed: bool, kind: str, text: str) -> ps.OutcomeData needs { PluginStore, std.sys.Clock } {
+    provide { ps.NoHost, ps.InternalSecrets, ps.NoCodeStore, SealedOs } { ps.rt_resume_call(mut vm.rt, id, failed, kind, text) }
+}
+
+/// A host call waiting for its answer.
+priv struct PendingCall { id: u64, op: str, args_json: str }
+
+priv fn parse_pending(json: str) -> PendingCall fails { HostError } {
+    let c = std.json.Cursor.new(json)
+    try {
+        let args = c.field("args")?
+        PendingCall {
+            id: c.field("call_id")?.as_u64()?,
+            op: args.index(0)?.as_str()?,
+            args_json: std.text.from_utf8_lossy(args.index(1)?.raw()?),
+        }
+    } catch {
+        std.json.Bad { .. } => fail HostError.invalid("a plugin made a malformed host call"),
+    }
+}
+
+@derive(std.Json) priv struct EmitArgs { name: str, payload_json: str }
+@derive(std.Json) priv struct NameArgs { name: str }
+@derive(std.Json) priv struct KeyArgs { key: str }
+@derive(std.Json) priv struct PrefixArgs { prefix: str }
+@derive(std.Json) priv struct SetArgs { key: str, value_json: str }
+@derive(std.Json) priv struct SqlArgs { sql: str, params_json: str }
+@derive(std.Json) priv struct PutArgs { base64: str }
+@derive(std.Json) priv struct IdArgs { id: str }
+@derive(std.Json) priv struct JobArgs { name: str, input_json: str }
+@derive(std.Json) priv struct HmacArgs { handle: str, payload: str, sig_hex: str }
+@derive(std.Json) priv struct WaitArgs { kind: str, payload_json: str }
+
+priv fn decode_args<T: std.Json>(call: PendingCall) -> T fails { HostError } {
+    try { std.json.decode<T>(call.args_json)? } catch {
+        std.json.Bad { .. } => fail HostError.invalid("${call.op} got the wrong arguments"),
+    }
+}
+
+priv fn need_cap(grant: Grant, kind: str) -> PluginCap fails { HostError } {
+    let .Some(cap) = grant.cap(kind) else { fail HostError.denied("'${grant.owner}' has no ${kind} cap") }
+    cap
+}
+
+/// Answers one host call. Every capability check is here, in `answer_core` or in `http_fetch`.
+priv fn answer(call: PendingCall, grant: Grant, scope: Scope, mut fx: Effects, mut host: PsHost) -> str needs { SecretLookup, PluginStore, http.Client, std.sys.Clock } fails { HostError } {
+    match call.op {
+        "http.fetch" => http_fetch(grant, scope, call.args_json)?,
+        "secret.handle" => {
+            let a = decode_args<NameArgs>(call)?
+            let .Some(h) = SecretLookup.handle(scope, a.name) else {
+                fail HostError.not_found("there is no secret connected as '${a.name}'")
+            }
+            std.json.encode<str>(h)
+        },
+        "event.emit" => {
+            let a = decode_args<EmitArgs>(call)?
+            need_own_name(grant.owner, a.name, "event")?
+            fx.events.push(Event { name: a.name.clone(), payload_json: a.payload_json.clone(), scope: scope.clone() })
+            "null"
+        },
+        "kv.get" => {
+            need_cap(grant, "db")?
+            std.json.encode<Option<str>>(PluginStore.kv_get(scope, decode_args<KeyArgs>(call)?.key)?)
+        },
+        "kv.set" => {
+            need_cap(grant, "db")?
+            let a = decode_args<SetArgs>(call)?
+            PluginStore.kv_set(scope, a.key, a.value_json)?
+            "null"
+        },
+        "kv.delete" => {
+            need_cap(grant, "db")?
+            PluginStore.kv_delete(scope, decode_args<KeyArgs>(call)?.key)?
+            "null"
+        },
+        "kv.keys" => {
+            need_cap(grant, "db")?
+            std.json.encode<Vec<str>>(PluginStore.kv_keys(scope, decode_args<PrefixArgs>(call)?.prefix)?)
+        },
+        "db.query" => {
+            need_cap(grant, "db")?
+            let a = decode_args<SqlArgs>(call)?
+            need_read_only(a.sql)?
+            PluginStore.db_query(scope, a.sql, a.params_json)?
+        },
+        "db.exec" => {
+            need_cap(grant, "db")?
+            let a = decode_args<SqlArgs>(call)?
+            std.json.encode<u64>(PluginStore.db_exec(scope, a.sql, a.params_json)?)
+        },
+        "blob.put" => {
+            let cap = need_cap(grant, "blobs")?
+            let bytes = try { std.enc.base64_decode_vec(std.bytes.of_str(decode_args<PutArgs>(call)?.base64), .Standard)? } catch {
+                std.Malformed { .. } => fail HostError.invalid("blobs.put needs base64 text"),
+                HostError { kind, message } => fail HostError { kind, message },
+            }
+            if cap.max_bytes is .Some(max) && bytes.len() > max {
+                fail HostError.denied("the blob is ${bytes.len()} bytes, over the limit of ${max}")
+            }
+            std.json.encode<str>(PluginStore.blob_put(scope, bytes)?)
+        },
+        "blob.get" => {
+            need_cap(grant, "blobs")?
+            match PluginStore.blob_get(scope, decode_args<IdArgs>(call)?.id)? {
+                .Some(b) => std.json.encode<str>(std.enc.base64_str(b, .Standard)),
+                .None => "null",
+            }
+        },
+        "job.start" => {
+            need_cap(grant, "jobs")?
+            let a = decode_args<JobArgs>(call)?
+            fx.jobs.push(JobRequest { name: a.name.clone(), input_json: a.input_json.clone(), scope: scope.clone() })
+            "null"
+        },
+        "job.wait" => fail HostError.denied("ctx.job.wait only works in a job"),
+        "crypto.hmac_sha256_verify" => {
+            let a = decode_args<HmacArgs>(call)?
+            std.json.encode<bool>(verify_hmac(scope, a)?)
+        },
+        _ => answer_core(call, grant, scope, mut fx, mut host)?,
+    }
+}
+
+/// Whether `sig_hex` is the HMAC-SHA256 of the payload under the secret behind `handle`. The secret
+/// stays here, and so does the right signature.
+priv fn verify_hmac(scope: Scope, a: HmacArgs) -> bool needs { SecretLookup } fails { HostError } {
+    let .Some(secret) = SecretLookup.open(scope, a.handle) else { fail HostError.denied("no connection here has that secret") }
+    // Anyone can sign with an empty key.
+    if secret.value.len() == 0 { fail HostError.failed("the secret is empty") }
+    let payload = try { std.enc.base64_decode_vec(std.bytes.of_str(a.payload), .Standard)? } catch {
+        std.Malformed { .. } => fail HostError.invalid("the payload must be base64 text"),
+    }
+    let tag = try { std.enc.hex_decode_vec(a.sig_hex)? } catch { std.Malformed { .. } => return false }
+    tag.len() == 32 && std.crypto.hmac_sha256_verify(secret.value, payload, tag)
+}
+
+/// `ctx.call`: what code may know about who is calling, and the Thing it is about.
+priv fn call_info(scope: Scope) -> str needs { PluginStore } fails { HostError } {
+    let thing: str = "null"
+    if scope.thing_id != "" {
+        thing = match PluginStore.thing(scope, scope.thing_id)? {
+            .Some(json) => json.clone(),
+            .None => "{\"id\":${std.json.encode<str>(scope.thing_id)},\"type_id\":\"\",\"title\":\"\",\"parent_id\":null,\"config\":{}}",
+        }
+        if !is_json(thing, .Object) { fail HostError.failed("Core gave a malformed Thing") }
+    }
+    let kind = if scope.actor == "" { "service" } else {
+        match scope.caller.kind { .User => "user", .Agent => "agent", .Service => "service" }
+    }
+    let user: str = if scope.caller.user_id == "" { scope.actor.clone() } else { scope.caller.user_id.clone() }
+    let actor = std.json.encode<ActorInfo>(ActorInfo {
+        id: scope.actor.clone(),
+        kind,
+        user,
+        role: some_text(scope.caller.role),
+        session_id: some_text(scope.caller.session_id),
+    })
+    "{\"thing\":${thing},\"thing_id\":${std.json.encode<str>(scope.thing_id)},\"actor\":${actor},\"utc_offset_minutes\":${scope.caller.utc_offset_minutes}}"
+}
+
+@derive(std.Json)
+priv struct ActorInfo { id: str, kind: str, user: str, role: Option<str>, session_id: Option<str> }
+
+priv fn some_text(s: str) -> Option<str> { if s == "" { .None } else { .Some(s.clone()) } }

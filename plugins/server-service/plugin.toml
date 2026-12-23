@@ -1,0 +1,12 @@
+id = "server-service"
+name = "Server Service"
+version = "0.1.0"
+description = "Runs your own code on the server, with pages, tools and saved progress."
+entry = "index.ts"
+requires = []
+caps = [
+  { kind = "code.run" },
+  { kind = "http.serve" },
+  { kind = "jobs" },
+  { kind = "db" },
+]

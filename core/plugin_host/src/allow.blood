@@ -1,0 +1,126 @@
+namespace one.core.plugin_host
+
+/// One place a request may go: a host and everything at or under a path.
+///
+/// `host` is `api.example.com`, `api.example.com:8443`, `*.example.com` (subdomains only) or `*`.
+/// Rules mean HTTPS unless the host is written `http://localhost:8080`. A wildcard never matches an
+/// IP address or `localhost`, and a secret never follows `*` or plain HTTP.
+@derive(std.Eq, std.Show)
+pub struct AllowRule {
+    pub host: str
+    pub path: str
+    pub plain_http: bool
+}
+
+/// Where a URL goes, as far as allow rules care.
+priv struct Target {
+    https: bool
+    /// Lowercase, with the port only when it isn't the scheme's own.
+    host: str
+    path: str
+}
+
+/// Reads a rule. An empty `path` means the whole host.
+pub fn AllowRule.parse(host: str, path: str) -> AllowRule fails { HostError } {
+    let plain_http = host.starts_with("http://")
+    let bare: str = if plain_http { host[7..host.len()].clone() } else { host.clone() }
+    let name: str = if bare.starts_with("*.") { bare[2..bare.len()].clone() } else { bare.clone() }
+    if bare != "*" {
+        let u = try { http.parse_url("https://${name}/")? } catch {
+            http.BadUrl { .. } => fail HostError.invalid("'${host}' is not a host name"),
+        }
+        let port = if u.port == 443 { "" } else { ":${u.port}" }
+        if "${u.host}${port}" != name {
+            fail HostError.invalid("'${host}' is not a plain lowercase host name")
+        }
+    }
+    if path != "" && (!path.starts_with("/") || path.contains("?") || path.contains("#") || !path_is_plain(path)) {
+        fail HostError.invalid("'${path}' is not a plain path starting with '/'")
+    }
+    let end = path.len()
+    let bs: [u8] = path
+    while end > 0 && bs[end - 1] == '/' { end -= 1 }
+    AllowRule { host: bare, path: path[0..end].clone(), plain_http }
+}
+
+/// Reads `url` with the parser the HTTP client uses, so a rule and the request agree on the host.
+priv fn target_of(url: str) -> Target fails { HostError } {
+    let u = try { http.parse_url(url)? } catch {
+        http.BadUrl { .. } => fail HostError.invalid("the URL is not a plain http or https URL"),
+    }
+    let q = u.target.find("?") ?? u.target.len()
+    let path: str = u.target[0..q].clone()
+    if !path_is_plain(path) {
+        fail HostError.denied("the URL's path has '.' or '..' parts, a backslash or a control character")
+    }
+    let port = if u.port == http.default_port(u.scheme) { "" } else { ":${u.port}" }
+    Target { https: u.scheme is .Https, host: "${u.host}${port}", path }
+}
+
+/// Whether `path` means the same thing to every server: no `.` or `..` parts, backslashes or control
+/// bytes, however many times it was percent-encoded. `/calendar/..%2fdrive` must not pass for
+/// `/calendar`.
+priv fn path_is_plain(path: str) -> bool {
+    let cur: Vec<u8> = std.bytes.of_str(path)
+    for _ in 0..4 {
+        let start = 0
+        for i in 0..=cur.len() {
+            if i < cur.len() {
+                let b = cur[i]
+                if b < 32 || b == 127 || b == '\\' { return false }
+                if b != '/' { continue }
+            }
+            // `..;x` is still `..` to servers that take path parameters.
+            let end = start
+            while end < i && cur[end] != ';' { end += 1 }
+            if end - start == 1 && cur[start] == '.' { return false }
+            if end - start == 2 && cur[start] == '.' && cur[start + 1] == '.' { return false }
+            start = i + 1
+        }
+        let next = try { std.enc.percent_decode_bytes(cur)? } catch { std.Malformed { .. } => return false }
+        if next == cur { return true }
+        cur = next
+    }
+    false
+}
+
+/// Whether a wildcard may stand for `host`: a real domain name, not an address or `localhost`.
+priv fn is_domain(host: str) -> bool {
+    let colon = host.find(":") ?? host.len()
+    let bs: [u8] = host[0..colon]
+    if bs.len() == 0 || !host.contains(".") || host[0..colon].ends_with(".localhost") { return false }
+    // The last label of an IPv4 address, in any spelling, starts with a digit. No top-level domain does.
+    let last = bs.len()
+    if bs[last - 1] == '.' { last -= 1 }
+    let at = last
+    while at > 0 && bs[at - 1] != '.' { at -= 1 }
+    at < last && (bs[at] < '0' || bs[at] > '9') && bs[0] != '['
+}
+
+priv fn AllowRule.matches(rule: AllowRule, t: Target) -> bool {
+    if rule.plain_http == t.https { return false }
+    let host_ok = if rule.host == "*" {
+        is_domain(t.host)
+    } else if rule.host.starts_with("*.") {
+        is_domain(t.host) && t.host.ends_with(rule.host[1..rule.host.len()])
+    } else {
+        rule.host == t.host
+    }
+    host_ok && (rule.path == "" || t.path == rule.path || t.path.starts_with("${rule.path}/"))
+}
+
+priv fn allows(rules: Vec<AllowRule>, t: Target) -> bool {
+    for r in rules {
+        if r.matches(t) { return true }
+    }
+    false
+}
+
+/// Like `allows`, for a secret: HTTPS only, and `*` doesn't count.
+priv fn allows_secret(rules: Vec<AllowRule>, t: Target) -> bool {
+    if !t.https { return false }
+    for r in rules {
+        if r.host != "*" && r.matches(t) { return true }
+    }
+    false
+}

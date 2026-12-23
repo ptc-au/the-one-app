@@ -1,0 +1,56 @@
+namespace one.core.device_link
+
+priv fn sign_with(k: one.core.crypto.KeyPair, message: [u8]) -> str needs { one.core.crypto.Sodium } {
+    one.core.crypto.sign_detached_hex(k.secret_hex(), message) ?? ""
+}
+
+test "with real keys, a compromised server can't get a command past a device" {
+    provide { one.core.crypto.Sodium } {
+        one.core.crypto.init()?
+        let owner = one.core.crypto.sign_keypair()
+        let agent = one.core.crypto.sign_keypair()
+        let server = one.core.crypto.sign_keypair()
+        let grant = DeviceGrant {
+            grant_id: "g1",
+            grantee_pub_key: agent.public_hex(),
+            allowed_services: ["reminders:groceries"],
+            allowed_methods: ["list"],
+            expires_at_ms: NOW + 60_000,
+            owner_sig: "",
+        }
+        let trust = DeviceTrustConfig {
+            device_id: "laptop",
+            owner_pub_key: owner.public_hex(),
+            trusted_publishers: [],
+            grants: [DeviceGrant.signed(move grant, "laptop") { m => sign_with(owner, m) }],
+        }
+        let replay = guard()
+        let base = SignedCommand {
+            device_id: "laptop",
+            author_pub_key: agent.public_hex(),
+            grant_id: "g1",
+            grant_sig: trust.grants[0].owner_sig.clone(),
+            nonce: one.core.crypto.random_hex(16),
+            issued_at_ms: NOW,
+            command: tool("reminders:groceries", "list"),
+            payload_sig: "",
+        }
+
+        let shell = SignedCommand.signed(SignedCommand { command: tool("shell", "run"), ..base.clone() }) { m => sign_with(agent, m) }
+        let by_server = SignedCommand.signed(base.clone()) { m => sign_with(server, m) }
+        let as_owner = SignedCommand.signed(SignedCommand { author_pub_key: owner.public_hex(), command: tool("shell", "run"), ..base.clone() }) { m => sign_with(server, m) }
+        for (cmd, want) in [
+            (shell, VerifyError.ServiceNotAllowed { service: "shell" }),
+            (by_server, VerifyError.BadSignature),
+            (as_owner, VerifyError.BadSignature),
+            (base.clone(), VerifyError.MissingSignature),
+            (SignedCommand { payload_sig: "zz", ..base.clone() }, VerifyError.BadSignature),
+        ] {
+            let got = verify_incoming(trust, mut replay, cmd, NOW) { (k: str, m: [u8], s: str) -> bool => one.core.crypto.verify_detached_hex(k, m, s) }
+            assert got.err() == .Some(want.clone())
+        }
+
+        let good = SignedCommand.signed(base.clone()) { m => sign_with(agent, m) }
+        assert verify_incoming(trust, mut replay, good, NOW) { (k: str, m: [u8], s: str) -> bool => one.core.crypto.verify_detached_hex(k, m, s) }.is_ok()
+    }
+}

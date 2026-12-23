@@ -1,0 +1,44 @@
+/// Reads a checkout's changes with git, on its own task so a big repo never holds up a frame.
+namespace one.shell
+
+pub struct Changes { dir: str, branch: str, files: Vec<FileDiff> }
+
+/// New files shown at most, and the biggest one that is read.
+const NEW_MAX: u64 = 200
+const NEW_BYTES: u64 = 400_000
+
+fn git(dir: str, args: Vec<str>) -> str needs { std.sys.Process } {
+    let all: Vec<str> = ["-C", dir.clone()]
+    for x in args { all.push(x.clone()) }
+    let cmd = std.sys.Command { program: "git", args: move all, cwd: "", stdout: .Capture, stderr: .Null, timeout_ns: 5_000_000_000 }
+    try { std.text.from_utf8_lossy(std.sys.run_bytes(cmd, 4_000_000)?.stdout.view_of()) } catch { std.sys.IoError { .. } => "" }
+}
+
+pub fn repo_loop(asks: std.sync.Channel<str>, answers: std.sync.Channel<Changes>) needs { std.sys.Process, std.sys.Fs } {
+    loop {
+        let dir = try { asks.recv()? } catch { _ => return }
+        let files = parse_diff(git(dir, ["diff", "HEAD", "--no-color", "--no-ext-diff"]))
+        // git leaves files it doesn't track yet out of a diff.
+        let root = git(dir, ["rev-parse", "--show-toplevel"]).trim()
+        let seen: u64 = 0
+        if !root.is_empty() { for path in git(root, ["ls-files", "--others", "--exclude-standard", "-z"]).split("\0") {
+            if path.is_empty() || seen == NEW_MAX { continue }
+            seen += 1
+            let body = try { std.text.from_utf8_lossy(std.sys.Fs.read_regular_bounded_nofollow("$root/$path", NEW_BYTES)?.view_of()) } catch { std.sys.IoError { .. } => "" }
+            files.push(new_file(path, body))
+        } }
+        match answers.try_send(Changes { branch: git(dir, ["branch", "--show-current"]).trim(), files: move files, dir: move dir }) { _ => () }
+    }
+}
+
+/// A file git doesn't track yet, shown as all added. A binary one has no lines to show.
+pub fn new_file(path: str, body: str) -> FileDiff {
+    let rows: Vec<DiffRow> = []
+    if !body.contains("\0") {
+        let line: u64 = 0
+        for text in body.replace("\t", "    ").split("\n") { line += 1; rows.push(DiffRow { mark: '+', line, text: text.clone() }) }
+        // The end of the last line is not another line.
+        if body.is_empty() || body.ends_with("\n") { let _ = rows.pop() ?? DiffRow { mark: '+', line: 0, text: "" } }
+    }
+    FileDiff { path: path.clone(), add: rows.len(), del: 0, rows: move rows }
+}

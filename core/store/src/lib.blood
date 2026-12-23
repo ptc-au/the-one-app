@@ -1,5 +1,167 @@
 namespace one.core.store
 
-pub fn version() -> str {
-    "0.1.0"
+/// Everything One Core keeps: one SQLite file (`one.sqlite`) plus content-addressed blobs under
+/// `blobs/`. The store checks shapes and references, not permissions: `one.core.world` does that.
+///
+/// Ids are UUIDv7 strings and times are Unix milliseconds. Calls that make ids, tokens or hashes
+/// need `one.core.crypto.Sodium`.
+pub linear struct Store { priv db: bsqlite.Database, priv data_dir: str }
+
+@derive(Copy, std.Eq, std.Show)
+pub enum StoreError {
+    NotFound,
+    /// The id, name or code is taken, or the row changed since it was read.
+    Conflict,
+    /// A value the store does not accept, such as an unknown role or a workspace inside itself.
+    Invalid,
+    /// Another process holds the database. Try again.
+    Busy,
+    /// A blob does not match its hash, or a row has the wrong shape.
+    Corrupt,
+    /// This database was made by a newer build.
+    TooNew,
+    /// A secret did not decrypt with this key.
+    SecretLocked,
+    Io,
+    Database { cause: bsqlite.Error },
+}
+
+pub const DB_FILE: str = "one.sqlite"
+
+/// Opens the store in `data_dir`, creating the folder (private to this user) and tables if needed.
+pub fn Store.open(data_dir: str) -> Store needs { std.sys.Fs, one.core.crypto.Sodium } fails { StoreError } {
+    make_private_dir(data_dir)?
+    make_private_dir(std.path.join(data_dir, "blobs"))?
+    // Users choose some of the text that queries hash, so the hash key must not be guessable.
+    let seed = one.core.crypto.random_bytes(16)
+    let key: [u8; 16] = [0u8; 16]
+    for i in 0u64..16u64 { key[i] = seed[i] }
+    let db = try {
+        bsqlite.Database.open_rw_with_key(std.path.join(data_dir, DB_FILE), std.crypto.SipKey.from_bytes(key))?
+    } catch { e => fail db_error(e, .None) }
+    let s = Store { db, data_dir: data_dir.clone() }
+    errdefer Store.close(move s)
+    s.db.set_busy_timeout(std.time.seconds(5))
+    script(mut s, "PRAGMA journal_mode=WAL")?
+    script(mut s, "PRAGMA foreign_keys=ON")?
+    migrate(mut s)?
+    s
+}
+
+pub fn Store.close(move s: Store) needs { std.sys.Fs } {
+    let Store { db, data_dir: _ } = move s
+    bsqlite.Database.close(move db)
+}
+
+pub fn Store.data_dir(s: Store) -> str { s.data_dir.clone() }
+
+priv fn migrate(mut s: Store) needs { std.sys.Fs } fails { StoreError } {
+    // A table, not `PRAGMA user_version`: bsqlite can't read a pragma as a row.
+    let made = !select(mut s, "SELECT 1 FROM sqlite_schema WHERE name = 'schema_version'", [])?.is_empty()
+    let version = if made { int_at(select(mut s, "SELECT version FROM schema_version", [])?[0], 0) } else { 0i64 }
+    if version == SCHEMA_VERSION { return }
+    if version > SCHEMA_VERSION { fail .TooNew }
+    begin(mut s)?
+    errdefer rollback(mut s)
+    script(mut s, SCHEMA)?
+    let _ = write(mut s, "INSERT INTO schema_version(version) VALUES(?)", [int(SCHEMA_VERSION)])?
+    commit(mut s)?
+}
+
+priv fn make_private_dir(path: str) needs { std.sys.Fs } fails { StoreError } {
+    try {
+        if std.sys.Fs.exists(path)? { return }
+        let parent = std.path.parent(path) ?? ""
+        if !parent.is_empty() { std.sys.Fs.make_dir_all(parent)? }
+        std.sys.Fs.create_dir_mode(path, 0o700u32)?
+    } catch { std.sys.IoError { .. } => fail StoreError.Io }
+}
+
+priv fn now_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000i64 }
+
+priv fn new_id() -> str needs { std.sys.Clock, one.core.crypto.Sodium } {
+    one.core.crypto.uuid_v7(now_ms().to_u64())
+}
+
+// Database helpers
+
+priv fn db_error(e: bsqlite.Error, kind: Option<bsqlite.ConstraintKind>) -> StoreError {
+    match e {
+        .Constraint => match kind {
+            .Some(.ForeignKey) => StoreError.NotFound,
+            .Some(.Unique) | .Some(.PrimaryKey) | .Some(.RowId) => StoreError.Conflict,
+            _ => StoreError.Invalid,
+        },
+        .Busy => StoreError.Busy,
+        .Io => StoreError.Io,
+        _ => StoreError.Database { cause: e },
+    }
+}
+
+priv fn select(mut s: Store, sql: str, params: [bsqlite.OwnedVal]) -> Vec<bsqlite.OutRow> needs { std.sys.Fs } fails { StoreError } {
+    let set = try { s.db.query_params(sql, params)? } catch { e => fail db_error(e, .None) }
+    let bsqlite.RowSet { rows, .. } = move set
+    rows
+}
+
+/// Runs one write and returns how many rows it changed.
+priv fn write(mut s: Store, sql: str, params: [bsqlite.OwnedVal]) -> i64 needs { std.sys.Fs } fails { StoreError } {
+    try { s.db.exec_params(sql, params)? } catch { e => fail db_error(e, s.db.last_constraint_kind()) }
+}
+
+/// A write that must change one row.
+priv fn write_one(mut s: Store, sql: str, params: [bsqlite.OwnedVal]) needs { std.sys.Fs } fails { StoreError } {
+    if write(mut s, sql, params)? == 0 { fail .NotFound }
+}
+
+priv fn script(mut s: Store, sql: str) needs { std.sys.Fs } fails { StoreError } {
+    try { let _ = s.db.exec(sql)? } catch { e => fail db_error(e, s.db.last_constraint_kind()) }
+}
+
+priv fn begin(mut s: Store) needs { std.sys.Fs } fails { StoreError } { script(mut s, "BEGIN IMMEDIATE")? }
+priv fn commit(mut s: Store) needs { std.sys.Fs } fails { StoreError } { script(mut s, "COMMIT")? }
+/// For `errdefer`: the first error is the one worth reporting, so this one is dropped.
+priv fn rollback(mut s: Store) needs { std.sys.Fs } {
+    if s.db.is_in_transaction() { let _ = try s.db.exec("ROLLBACK") }
+}
+
+priv fn txt(v: str) -> bsqlite.OwnedVal { bsqlite.OwnedVal.text(v) }
+priv fn int(v: i64) -> bsqlite.OwnedVal { bsqlite.OwnedVal.Int(v) }
+priv fn flag(v: bool) -> bsqlite.OwnedVal { bsqlite.OwnedVal.bool(v) }
+priv fn opt_txt(v: Option<str>) -> bsqlite.OwnedVal {
+    match v { .Some(t) => bsqlite.OwnedVal.text(t), .None => bsqlite.OwnedVal.Null }
+}
+
+priv fn text_at(row: bsqlite.OutRow, i: u64) -> str { row.vals[i].as_str() ?? "" }
+priv fn opt_text_at(row: bsqlite.OutRow, i: u64) -> Option<str> { row.vals[i].as_str() }
+priv fn int_at(row: bsqlite.OutRow, i: u64) -> i64 { row.vals[i].as_i64() ?? 0 }
+priv fn opt_int_at(row: bsqlite.OutRow, i: u64) -> Option<i64> { row.vals[i].as_i64() }
+priv fn bool_at(row: bsqlite.OutRow, i: u64) -> bool { row.vals[i].as_bool() ?? false }
+
+// Audit log
+
+@derive(std.Eq, std.Show, std.Json)
+pub struct AuditEntry { id: i64, actor: str, action: str, target_id: str, detail_json: str, created_at: i64 }
+
+/// Adds a line to the audit log. Never put a secret in `detail_json`.
+pub fn Store.audit(mut s: Store, actor: str, action: str, target_id: str, detail_json: str) needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let _ = write(mut s, "INSERT INTO audit_log(actor, action, target_id, detail_json, created_at) VALUES(?,?,?,?,?)",
+        [txt(actor), txt(action), txt(target_id), txt(detail_json), int(now_ms())])?
+}
+
+/// The newest `limit` entries, for one target or for all of them.
+pub fn Store.list_audit(mut s: Store, target_id: Option<str>, limit: i64) -> Vec<AuditEntry> needs { std.sys.Fs } fails { StoreError } {
+    let cols = "SELECT id, actor, action, target_id, detail_json, created_at FROM audit_log"
+    let rows = match target_id {
+        .Some(t) => select(mut s, "$cols WHERE target_id = ? ORDER BY id DESC LIMIT ?", [txt(t), int(limit)])?,
+        .None => select(mut s, "$cols ORDER BY id DESC LIMIT ?", [int(limit)])?,
+    }
+    let out: Vec<AuditEntry> = []
+    for r in rows {
+        out.push(AuditEntry {
+            id: int_at(r, 0), actor: text_at(r, 1), action: text_at(r, 2), target_id: text_at(r, 3),
+            detail_json: text_at(r, 4), created_at: int_at(r, 5),
+        })
+    }
+    out
 }

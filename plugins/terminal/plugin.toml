@@ -1,0 +1,9 @@
+id = "terminal"
+name = "Terminal"
+version = "0.1.0"
+description = "A shell on one of your devices."
+entry = "index.ts"
+requires = []
+caps = [
+  { kind = "device.pty" },
+]

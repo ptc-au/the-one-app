@@ -1,0 +1,10 @@
+id = "repo"
+name = "Repo"
+version = "0.1.0"
+description = "A git checkout on a device, with a worktree for each session."
+entry = "index.ts"
+requires = []
+caps = [
+  { kind = "device.process", targets = ["git"] },
+  { kind = "hooks" },
+]

@@ -1,0 +1,149 @@
+namespace one.core.crypto
+
+priv fn rule(host: str, path_prefix: str) -> AllowRule {
+    AllowRule { host: host.clone(), path_prefix: path_prefix.clone() }
+}
+
+test "random values differ and have the right size" {
+    provide { Sodium } {
+        init()?
+        init()?
+        assert random_bytes(0).len() == 0
+        assert random_bytes(32) != random_bytes(32)
+        assert random_hex(16).len() == 32
+    }
+}
+
+test "uuid_v7 has the version, variant and time, and sorts by time" {
+    provide { Sodium } {
+        let id = uuid_v7(0x0123456789abu64)
+        assert id.len() == 36
+        assert id.starts_with("01234567-89ab-7")
+        assert "89ab".contains(id[19..20])
+        assert uuid_v7(1000u64) < uuid_v7(1001u64)
+        assert uuid_v7(1000u64) != uuid_v7(1000u64)
+    }
+}
+
+test "hash matches the BLAKE2b-256 test vectors" {
+    provide { Sodium } {
+        assert sha256_or_blake2b_hex([]) == "0e5751c026e543b2e8ab2eb06099daa1d1e5df47778f7787faab45cdf12fe3a8"
+        assert sha256_or_blake2b_hex(b"abc") == "bddd813c634239723171ef3fee98579b94964e3bb1cb3e427262c8c068d52319"
+    }
+}
+
+test "signatures verify, and fail for another message, key or length" {
+    provide { Sodium } {
+        let k = sign_keypair()
+        let sig = sign_detached(k.secret_key, b"hello")?
+        assert sig.len() == SIGNATURE_LEN
+        assert verify_detached(k.public_key, b"hello", sig)
+        assert !verify_detached(k.public_key, b"hellO", sig)
+        assert !verify_detached(sign_keypair().public_key, b"hello", sig)
+        assert !verify_detached(k.public_key, b"hello", sig[0..63])
+        assert !verify_detached([], b"hello", sig)
+        assert (try sign_detached(b"short", b"hello")) == .Err(CryptoError.BadLength)
+
+        let hex = sign_detached_hex(k.secret_hex(), b"hello")?
+        assert hex == to_hex(sig)
+        assert verify_detached_hex(k.public_hex(), b"hello", hex)
+        assert !verify_detached_hex("zz", b"hello", hex)
+    }
+}
+
+test "a sealed box opens only with the recipient's key" {
+    provide { Sodium } {
+        let a = box_keypair()
+        let b = box_keypair()
+        let sealed = seal(a.public_key, b"device key")?
+        assert seal_open(a.public_key, a.secret_key, sealed)? == b"device key"
+        assert (try seal_open(b.public_key, b.secret_key, sealed)) == .Err(CryptoError.OpenFailed)
+        sealed[50] = sealed[50] ^ 1u8
+        assert (try seal_open(a.public_key, a.secret_key, sealed)) == .Err(CryptoError.OpenFailed)
+        assert (try seal_open(a.public_key, a.secret_key, b"tiny")) == .Err(CryptoError.BadLength)
+        assert (try seal(b"tiny", b"x")) == .Err(CryptoError.BadLength)
+        assert seal_open(a.public_key, a.secret_key, seal(a.public_key, [])?)?.is_empty()
+    }
+}
+
+test "AEAD round-trips, and rejects changed data, extra data, nonce or key" {
+    provide { Sodium } {
+        let key = random_bytes(32)
+        let nonce = random_bytes(24)
+        let ct = aead_encrypt(key, nonce, b"thing-1", b"token")?
+        assert ct.len() == 5 + AEAD_TAG_LEN
+        assert aead_decrypt(key, nonce, b"thing-1", ct)? == b"token"
+        assert (try aead_decrypt(key, nonce, b"thing-2", ct)) == .Err(CryptoError.OpenFailed)
+        assert (try aead_decrypt(random_bytes(32), nonce, b"thing-1", ct)) == .Err(CryptoError.OpenFailed)
+        assert (try aead_decrypt(key, random_bytes(24), b"thing-1", ct)) == .Err(CryptoError.OpenFailed)
+        ct[0] = ct[0] ^ 1u8
+        assert (try aead_decrypt(key, nonce, b"thing-1", ct)) == .Err(CryptoError.OpenFailed)
+        assert (try aead_encrypt(b"short", nonce, [], b"x")) == .Err(CryptoError.BadLength)
+        assert (try aead_encrypt(key, b"short", [], b"x")) == .Err(CryptoError.BadLength)
+        assert (try aead_decrypt(key, nonce, [], b"x")) == .Err(CryptoError.BadLength)
+        assert aead_decrypt(key, nonce, [], aead_encrypt(key, nonce, [], [])?)?.is_empty()
+    }
+}
+
+test "from_hex rejects text that is not hex" {
+    assert from_hex("00ff")? == [0u8, 0xffu8]
+    assert (try from_hex("0")) == .Err(CryptoError.BadHex)
+    assert (try from_hex("zz")) == .Err(CryptoError.BadHex)
+}
+
+test "url_allowed matches whole path segments" {
+    let rules = [rule("www.example.com", "/calendar"), rule("www.example.com", "/upload/drive/")]
+    for ok in ["https://www.example.com/calendar", "https://www.example.com/calendar/v3?q=1#x",
+        "https://WWW.EXAMPLE.COM/calendar?x=/drive", "http://www.example.com/calendar",
+        "https://www.example.com:443/calendar", "https://www.example.com/upload/drive/v3",
+        "https://www.example.com/drive/../calendar/v3"] {
+        assert url_allowed(ok, rules)
+    }
+    for bad in ["https://www.example.com/calendar_evil", "https://www.example.com/drive", "https://www.example.com/",
+        "https://www.example.com/Calendar", "https://www.example.com/upload/drive",
+        "https://www.example.com/calendar/../drive", "https://www.example.com/calendar/%2e%2e/drive",
+        "https://www.example.com/calendar\\..\\drive", "https://www.example.com/calendar/..%2Fdrive",
+        "https://www.example.com/calendar/..%5cdrive"] {
+        assert !url_allowed(bad, rules)
+    }
+}
+
+test "url_allowed checks the scheme, host, port and user" {
+    let rules = [rule("api.example.com", "/"), rule("*.example.org", "/"), rule("localhost:8080", "/")]
+    for ok in ["https://api.example.com/x", "https://a.example.org/", "https://a.b.example.org/", "http://localhost:8080/x"] {
+        assert url_allowed(ok, rules)
+    }
+    for bad in ["ftp://api.example.com/", "file:///api.example.com/", "wss://api.example.com/", "api.example.com/", "",
+        "https://api.example.com.evil.net/", "https://evil.net/api.example.com", "https://xapi.example.com/",
+        "https://api.example.com@evil.net/", "https://user:pw@api.example.com/", "https://evil.net#@api.example.com/",
+        "https://evil.net\\@api.example.com/", "https://api.example.com:8443/", "https://example.org/",
+        "https://evilexample.org/", "http://localhost/", "http://localhost:80800/"] {
+        assert !url_allowed(bad, rules)
+    }
+}
+
+test "url_allowed rejects a secret handle in the host, even under a wildcard" {
+    let rules = [rule("*.example.org", "/")]
+    assert !url_allowed("https://__secret_0123456789abcdef_4__.example.org/", rules)
+    assert !url_allowed("https://%5f%5fsecret_0123456789abcdef_4%5f%5f.example.org/", rules)
+    assert url_allowed("https://a.example.org/?key=__secret_0123456789abcdef_4__", rules)
+}
+
+test "url_allowed refuses rules that are not well formed" {
+    for host in ["", "*", "*.", "*.*", "**.org", "https://a.example.org"] {
+        assert !url_allowed("https://a.example.org/x", [rule(host, "/")])
+    }
+    assert !url_allowed("https://a.example.org/x", [rule("a.example.org", "")])
+    assert !url_allowed("https://a.example.org/x", [rule("a.example.org", "x")])
+    assert !url_allowed("https://a.example.org/x", [])
+}
+
+test "redact_secrets hides every copy, with overlaps" {
+    assert redact_secrets("token=abc; again abc", ["abc"]) == "token=[redacted]; again [redacted]"
+    assert redact_secrets("abcdef!", ["abc", "cdef"]) == "[redacted]!"
+    assert redact_secrets("ababa.", ["aba"]) == "[redacted]."
+    assert redact_secrets("a redacted b", ["a", "redacted"]) == "[redacted] [redacted] b"
+    assert redact_secrets("kéy ✓ é", ["é"]) == "k[redacted]y ✓ [redacted]"
+    assert redact_secrets("same", ["", "other"]) == "same"
+    assert redact_secrets("", ["x"]) == ""
+}

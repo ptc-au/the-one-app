@@ -1,0 +1,27 @@
+name = "google-calendar"
+title = "Google Calendar"
+
+[[thing]]
+id = "service"
+type = "server-service"
+title = "Google Calendar"
+config = { code_file = "service.ts" }
+
+[[thing.connect]]
+as = "account"
+to = "../google-account#account"
+scopes = ["https://www.googleapis.com/auth/calendar.events"]
+allow = [{ host = "www.googleapis.com", path = "/calendar" }]
+
+[[thing]]
+id = "link"
+type = "link"
+title = "Google Calendar"
+config = { url = "https://calendar.google.com/" }
+
+[[thing]]
+id = "widget"
+type = "widget"
+title = "Today"
+connect = [{ as = "service", to = "service" }]
+config = { code_file = "widget.ts", sizes = ["bar", "small", "medium", "large"], placements = ["home", "menu-bar", "widgetkit"], refresh_seconds = 300 }

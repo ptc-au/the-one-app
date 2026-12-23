@@ -1,0 +1,285 @@
+/// Runs programs on this device. Call these only for commands `verify_incoming` accepted.
+namespace one.core.device_link
+
+const DEFAULT_MAX_OUTPUT: u64 = 16_777_216
+const MAX_LINE_BYTES: u64 = 67_108_864
+const MAX_HELPER_BYTES: u64 = 268_435_456
+const HELPER_DOMAIN: str = "one.device_link.helper.v1"
+
+/// A program this device may run: the name callers use, and the exact file it means here.
+@derive(std.Eq, std.Show, std.Json)
+pub struct AllowedProgram {
+    pub name: str,
+    pub path: str,
+}
+
+/// What the device host may touch. It comes from the device's own settings, never from a command.
+///
+/// Many programs can start others (`git` does, and so does any agent), so allowing one of those is
+/// about as strong as allowing a shell.
+@derive(std.Eq, std.Show, std.Json)
+pub struct HostPolicy {
+    pub programs: Vec<AllowedProgram>,
+    /// Absolute folders that files, working directories and repos must be inside.
+    pub roots: Vec<str>,
+    /// Where new git worktrees go. It must be inside `roots`.
+    pub worktree_dir: str,
+}
+
+@derive(std.Eq, std.Show)
+pub enum HostError {
+    ProgramNotAllowed { program: str },
+    OutsideRoots { path: str },
+    InvalidArgument { reason: str },
+    TooLarge { path: str },
+    UntrustedHelper { name: str },
+    HelperFailed { code: i32, message: str },
+    ProcessClosed,
+    CommandFailed { program: str, message: str },
+    UnknownPty { pty_id: str },
+}
+
+/// The file that `program` means on this device.
+pub fn HostPolicy.program_path(p: HostPolicy, program: str) -> str fails { HostError } {
+    for allowed in p.programs {
+        if allowed.name == program && std.path.is_abs(allowed.path) { return allowed.path.clone() }
+    }
+    fail .ProgramNotAllowed { program: program.clone() }
+}
+
+/// The real path of a folder, once links are followed, if it's inside an approved root.
+pub fn HostPolicy.approved_dir(p: HostPolicy, dir: str) -> str needs { std.sys.Fs } fails { HostError, std.sys.IoError } {
+    if !std.path.is_abs(dir) { fail HostError.OutsideRoots { path: dir.clone() } }
+    let real = std.path.resolve(dir)?
+    for root in p.roots {
+        let real_root = std.path.resolve(root) ?? continue
+        if real == real_root || std.path.is_under_in(std.path.host_flavor(), real, real_root) { return real }
+    }
+    fail HostError.OutsideRoots { path: dir.clone() }
+}
+
+priv fn HostPolicy.command(
+    p: HostPolicy,
+    program: str,
+    args: [str],
+    cwd: str,
+) -> std.sys.Command needs { std.sys.Fs } fails { HostError, std.sys.IoError } {
+    let cmd = std.sys.command(p.program_path(program)?)
+    for a in args { std.sys.arg(mut cmd, a) }
+    std.sys.in_dir(mut cmd, p.approved_dir(cwd)?)
+    cmd
+}
+
+pub struct CommandResult {
+    pub status: std.sys.Exit,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    /// The program wrote more than the limit and was stopped.
+    pub truncated: bool,
+}
+
+/// Runs an allowlisted program to the end. Past `timeout_ms` it's stopped and this fails
+/// `IoKind.TimedOut`; 0 means no limit.
+pub fn run_command(
+    policy: HostPolicy,
+    program: str,
+    args: [str],
+    cwd: str,
+    timeout_ms: u64,
+) -> CommandResult needs { std.sys.Fs, std.sys.Process } fails { HostError, std.sys.IoError } {
+    let cmd = policy.command(program, args, cwd)?
+    std.sys.timeout(mut cmd, timeout_ms * 1_000_000)
+    let out = std.sys.run_bytes(cmd, DEFAULT_MAX_OUTPUT)?
+    if out.spawn is .Some(e) { fail e.clone() }
+    CommandResult {
+        status: out.status,
+        stdout: out.stdout.clone(),
+        stderr: out.stderr.clone(),
+        truncated: out.truncated,
+    }
+}
+
+/// A running program that talks in lines over stdin and stdout. End it with `stop`.
+pub struct LineProcess {
+    priv child: std.sys.IoChild,
+    priv buffer: std.bytes.Bytes,
+    /// Where the first unread line starts in `buffer`.
+    priv start: u64,
+    /// How far `buffer` has been searched for a newline.
+    priv searched: u64,
+}
+
+priv fn LineProcess.spawn(cmd: std.sys.Command) -> LineProcess needs { std.sys.Process } fails { std.sys.IoError } {
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Pipe,
+        stdout: .Capture,
+        stderr: .Capture,
+        own_group: true,
+        reset_sigpipe: true,
+    })?
+    LineProcess { child: move child, buffer: std.bytes.Bytes.new(), start: 0, searched: 0 }
+}
+
+/// Starts an allowlisted program for a line-by-line conversation.
+pub fn LineProcess.start(
+    policy: HostPolicy,
+    program: str,
+    args: [str],
+    cwd: str,
+) -> LineProcess needs { std.sys.Fs, std.sys.Process } fails { HostError, std.sys.IoError } {
+    LineProcess.spawn(policy.command(program, args, cwd)?)?
+}
+
+pub fn LineProcess.send_line(mut p: LineProcess, line: str) fails { HostError, std.sys.IoError } {
+    if line.contains("\n") { fail HostError.InvalidArgument { reason: "a line can't hold a newline" } }
+    let out = std.bytes.Bytes.with_capacity(line.len() + 1)
+    out.push_str(line)
+    out.push_byte('\n')
+    p.child.write_all(out)?
+}
+
+/// Closes stdin, which tells most programs there's no more to come.
+pub fn LineProcess.finish_input(mut p: LineProcess) needs { std.sys.Process } {
+    p.child.close_stdin()
+}
+
+/// The next line without its newline, or `.None` once the program closes its output. Fails
+/// `IoKind.TimedOut` when no whole line comes in time; what did come is kept for the next call.
+pub fn LineProcess.next_line(mut p: LineProcess, timeout_ms: u64) -> Option<str> fails { HostError, std.sys.IoError } {
+    let deadline = std.perf.now_ns() + timeout_ms * 1_000_000
+    loop {
+        while p.searched < p.buffer.len() {
+            let at = p.searched
+            p.searched += 1
+            if p.buffer.view_of()[at] == '\n' {
+                let line = std.text.from_utf8_lossy(p.buffer.view_of()[p.start..at])
+                p.start = p.searched
+                return .Some(line)
+            }
+        }
+        p.drop_read_lines()
+        if p.buffer.len() > MAX_LINE_BYTES { fail HostError.TooLarge { path: "stdout" } }
+        let now = std.perf.now_ns()
+        let left = if now >= deadline { 0 } else { deadline - now }
+        if p.child.read_stdout_within(mut p.buffer, left)? == 0 {
+            if p.buffer.is_empty() { return .None }
+            let rest = std.text.from_utf8_lossy(p.buffer.view_of())
+            p.buffer.clear()
+            p.searched = 0
+            return .Some(rest)
+        }
+    }
+}
+
+priv fn LineProcess.drop_read_lines(mut p: LineProcess) {
+    if p.start == 0 { return }
+    let rest = std.bytes.Bytes.new()
+    rest.push_bytes(p.buffer.view_of()[p.start..p.buffer.len()])
+    p.buffer = move rest
+    p.searched -= p.start
+    p.start = 0
+}
+
+/// What the program wrote to stderr, up to the last 4 KiB. Read this after `next_line` gave `.None`.
+pub fn LineProcess.last_errors(mut p: LineProcess) -> str {
+    let all = std.bytes.Bytes.new()
+    loop {
+        let n = p.child.read_stderr_within(mut all, 200_000_000) ?? 0
+        if n == 0 { break }
+    }
+    let from = if all.len() > 4096 { all.len() - 4096 } else { 0 }
+    std.text.from_utf8_lossy(all.view_of()[from..all.len()]).trim()
+}
+
+/// Ends the program and everything it started.
+pub fn LineProcess.stop(move p: LineProcess) needs { std.sys.Process } {
+    let LineProcess { child, .. } = move p
+    std.sys.IoChild.abort(move child)
+}
+
+/// A small native program that ships with a device service, signed by its publisher.
+@derive(std.Eq, std.Show, std.Json)
+pub struct HelperPackage {
+    pub name: str,
+    pub path: str,
+    pub args: Vec<str>,
+    pub publisher_pub_key: str,
+    pub sig_hex: str,
+}
+
+/// The bytes `sig_hex` signs: the helper's name, its arguments and the program file itself.
+pub fn HelperPackage.signing_bytes(h: HelperPackage, program: [u8]) -> std.bytes.Bytes {
+    let out = signing_message(HELPER_DOMAIN, [h.name.clone(), std.json.encode(h.args)])
+    out.push_u64_be(program.len())
+    out.push_bytes(program)
+    out
+}
+
+/// A running helper that answers newline-delimited JSON-RPC 2.0. End it with `stop`.
+pub struct NativeHelper {
+    priv process: LineProcess,
+    priv next_id: i64,
+}
+
+/// Starts a helper after checking that the owner or a trusted publisher signed this exact file.
+///
+/// Keep helpers in a folder only the One App can write to. Another program that can write there
+/// could swap the file between the check and the start.
+pub fn NativeHelper.launch(
+    trust: DeviceTrustConfig,
+    helper: HelperPackage,
+    verify_sig: (str, [u8], str) -> bool,
+) -> NativeHelper needs { std.sys.Fs, std.sys.Process } fails { HostError, std.sys.IoError } {
+    if !trust.trusts_publisher(helper.publisher_pub_key) || helper.sig_hex.is_empty() {
+        fail HostError.UntrustedHelper { name: helper.name.clone() }
+    }
+    let path = std.path.resolve(helper.path)?
+    let program = std.sys.Fs.read_regular_bounded_nofollow(path, MAX_HELPER_BYTES)?
+    if !verify_sig(helper.publisher_pub_key, helper.signing_bytes(program), helper.sig_hex) {
+        fail HostError.UntrustedHelper { name: helper.name.clone() }
+    }
+    let cmd = std.sys.command(path)
+    for a in helper.args { std.sys.arg(mut cmd, a) }
+    NativeHelper { process: LineProcess.spawn(cmd)?, next_id: 1 }
+}
+
+/// Calls `method` and returns the result as JSON. `params_json` is a JSON object or array.
+/// `timeout_ms` covers the whole call.
+pub fn NativeHelper.call(
+    mut h: NativeHelper,
+    method: str,
+    params_json: str,
+    timeout_ms: u64,
+) -> str fails { HostError, std.sys.IoError } {
+    let id = jsonrpc.Id.int(h.next_id)
+    h.next_id += 1
+    let request = rpc_request(id, method, params_json)?
+    h.process.send_line(request)?
+    let deadline = std.perf.now_ns() + timeout_ms * 1_000_000
+    loop {
+        let now = std.perf.now_ns()
+        if now >= deadline { fail std.sys.io(.TimedOut, method) }
+        let .Some(line) = h.process.next_line((deadline - now) / 1_000_000)? else { fail HostError.ProcessClosed }
+        let message = jsonrpc.parse_message(line) ?? continue
+        // Notifications and late answers to calls that timed out are skipped.
+        let jsonrpc.Message.Response { response } = message else { continue }
+        if response.id != id { continue }
+        match response.outcome {
+            .Result { raw } => return raw.clone(),
+            .Error { error } => fail HostError.HelperFailed { code: error.code, message: error.message.clone() },
+        }
+    }
+}
+
+pub fn NativeHelper.stop(move h: NativeHelper) needs { std.sys.Process } {
+    let NativeHelper { process, .. } = move h
+    LineProcess.stop(move process)
+}
+
+priv fn rpc_request(id: jsonrpc.Id, method: str, params_json: str) -> str fails { HostError } {
+    try {
+        jsonrpc.encode_request(jsonrpc.Request { id: id.clone(), method: method.clone(), params: .Some(params_json.clone()) })?
+    } catch {
+        jsonrpc.Error { .. } => fail HostError.InvalidArgument { reason: "params aren't a JSON object or array" },
+    }
+}

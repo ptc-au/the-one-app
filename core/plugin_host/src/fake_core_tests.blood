@@ -1,0 +1,332 @@
+namespace one.core.plugin_host
+
+// A small Core for the tests: Things in memory, and a real SQLite file for each plugin and database.
+// `kim` is an admin everywhere, `lee` a viewer, and a Thing that calls another is a member.
+
+@derive(std.Json)
+priv struct FakeLink { name: str, to: str }
+
+@derive(std.Json)
+priv struct FakeThing {
+    id: str
+    type_id: str
+    title: str
+    parent_id: Option<str>
+    config: std.json.Value
+    links: Vec<FakeLink> = []
+    synced: Vec<SyncedTool> = []
+}
+
+@derive(std.Json)
+priv struct FakeJob { name: str, key: str, payload: std.json.Value }
+
+/// An answer for the next call to `op`.
+@derive(std.Json)
+priv struct Scripted { op: str, answer: std.json.Value }
+
+priv struct FakeState {
+    things: Vec<FakeThing>
+    jobs: Vec<FakeJob>
+    scripted: Vec<Scripted>
+    frames: Vec<str>
+    calls: Vec<str>
+    blobs: Vec<Vec<u8>>
+}
+
+priv fn new_state() -> std.sync.Shared<std.sync.Mutex<FakeState>> {
+    std.sync.Shared.new(std.sync.Mutex.new(FakeState { things: [], jobs: [], scripted: [], frames: [], calls: [], blobs: [] }))
+}
+
+@derive(std.Json) priv struct IdArg { id: str }
+@derive(std.Json) priv struct ListArgs { type_id: Option<str>, parent_id: Option<str> }
+@derive(std.Json) priv struct CreateArgs { type_id: str, parent_id: Option<str>, title: str, config: std.json.Value, connections: Option<Vec<str>> }
+@derive(std.Json) priv struct UpdateArgs { id: str, title: Option<str>, config: Option<std.json.Value> }
+@derive(std.Json) priv struct ConnectArgs { id: str, to: str, name: Option<str> }
+@derive(std.Json) priv struct FakeSyncArgs { thing_id: str, method: str, tools: Vec<SyncTool> }
+@derive(std.Json) priv struct SqlOn { thing_id: str, sql: str, params: Option<std.json.Value> }
+@derive(std.Json) priv struct FrameArgs { session_id: str, role: str, content: std.json.Value }
+@derive(std.Json) priv struct FramesArgs { session_id: str, after: u64 }
+
+priv fn args_of<T: std.Json>(json: str) -> T fails { HostError } {
+    try { std.json.decode<T>(json)? } catch { std.json.Bad { .. } => fail HostError.invalid("fake Core can't read $json") }
+}
+
+/// `old` with each key of `change`. A null removes the key.
+priv fn merged(old: std.json.Value, change: std.json.Value) -> std.json.Value {
+    let std.json.Value.Object { keys, values } = old else { return change.clone() }
+    let std.json.Value.Object { keys: more, values: next } = change else { return old.clone() }
+    let out = std.json.object()
+    for i in 0..keys.len() {
+        if change.get_view(keys[i]) is .None { out.push(keys[i], values[i].clone()) }
+    }
+    for i in 0..more.len() {
+        if !next[i].is_null() { out.push(more[i], next[i].clone()) }
+    }
+    out.finish()
+}
+
+priv fn sql_params(params_json: str) -> Vec<bsqlite.OwnedVal> fails { HostError } {
+    let list = try { std.json.Value.parse(params_json)? } catch { std.json.Bad { .. } => fail HostError.invalid("bad SQL params") }
+    let out: Vec<bsqlite.OwnedVal> = []
+    let std.json.Value.List { items } = list else { return out }
+    for i in 0..items.len() {
+        let v = items[i].clone()
+        out.push(match v {
+            .Null => bsqlite.OwnedVal.Null,
+            .Bool { value } => bsqlite.OwnedVal.bool(value),
+            .Str { value } => bsqlite.OwnedVal.text(value),
+            .Number { .. } => if v.as_i64() is .Some(n) { bsqlite.OwnedVal.Int(n) } else { bsqlite.OwnedVal.Real(v.as_f64() ?? 0.0) },
+            _ => fail HostError.invalid("SQL can't take a list or an object"),
+        })
+    }
+    out
+}
+
+priv fn sql_failed(e: bsqlite.Error, sql: str) -> HostError { HostError.failed("SQL: ${e} in ${sql}") }
+
+priv fn run_query(file: str, sql: str, params_json: str) -> str needs { std.sys.Fs } fails { HostError } {
+    let params = sql_params(params_json)?
+    try {
+        // Makes the file when this is its first use.
+        if !(std.sys.Fs.exists(file) ?? false) { bsqlite.Database.close(bsqlite.Database.open_rw(file)?) }
+        let db = bsqlite.Database.open(file)?
+        defer bsqlite.Database.close(move db)
+        let set = db.query_params(sql, params)?
+        let rows: Vec<std.json.Value> = []
+        for r in set.rows {
+            let row = std.json.object()
+            for i in 0..set.columns.len() {
+                row.push(set.columns[i].name, match r.vals[i] {
+                    .Null => std.json.Value.Null,
+                    .Int(n) => std.json.Value.from_i64(n),
+                    .Real(n) => std.json.Value.from_f64(n),
+                    .Text(t) => std.json.Value.Str { value: std.text.from_utf8_lossy(t) },
+                    .Blob(b) => std.json.Value.Str { value: std.enc.base64_str(b, .Standard) },
+                })
+            }
+            rows.push(row.finish())
+        }
+        std.json.encode<Vec<std.json.Value>>(rows)
+    } catch { e => fail sql_failed(e, sql) }
+}
+
+priv fn run_exec(file: str, sql: str, params_json: str) -> u64 needs { std.sys.Fs } fails { HostError } {
+    let params = sql_params(params_json)?
+    try {
+        let db = bsqlite.Database.open_rw(file)?
+        defer bsqlite.Database.close(move db)
+        let n = db.exec_params(sql, params)?
+        if n < 0 { 0u64 } else { n.to_u64() }
+    } catch { e => fail sql_failed(e, sql) }
+}
+
+priv fn find_thing(st: FakeState, id: str) -> Option<FakeThing> {
+    for t in st.things { if t.id == id { return .Some(t.clone()) } }
+    .None
+}
+
+/// What `st` answers to `op`, or `.None` for the calls that need a database.
+priv fn fake_answer(mut st: FakeState, scope: Scope, op: str, args: str) -> Option<str> fails { HostError } {
+    for i in 0..st.scripted.len() {
+        if st.scripted[i].op == op {
+            let hit = st.scripted[i].answer.encode()
+            let _ = try st.scripted.remove(i)
+            return .Some(hit)
+        }
+    }
+    match op {
+        "fake.script" => { st.scripted.push(args_of<Scripted>(args)?); .Some("null") },
+        "fake.calls" => {
+            let all = std.text.join(st.calls, "\n")
+            st.calls = []
+            .Some(std.json.encode<str>(all))
+        },
+        "fake.job" => {
+            if st.jobs.len() == 0 { return .Some("null") }
+            .Some(std.json.encode<FakeJob>(try { st.jobs.remove(0)? } catch { _ => fail HostError.failed("no job") }))
+        },
+        "fake.frames" => .Some("[${std.text.join(st.frames, ",")}]"),
+        "thing.list" => {
+            let want = args_of<ListArgs>(args)?
+            let hits: Vec<FakeThing> = []
+            for t in st.things {
+                if want.type_id is .Some(k) && k != t.type_id { continue }
+                if want.parent_id is .Some(p) && (t.parent_id ?? "") != p { continue }
+                hits.push(t.clone())
+            }
+            .Some(std.json.encode<Vec<FakeThing>>(hits))
+        },
+        "thing.path" => {
+            let path: Vec<FakeThing> = []
+            let at: Option<str> = .Some(args_of<IdArg>(args)?.id)
+            loop {
+                let .Some(id) = at else { break }
+                let .Some(t) = find_thing(st, id) else { break }
+                at = t.parent_id.clone()
+                path.push(t)
+            }
+            path.reverse()
+            .Some(std.json.encode<Vec<FakeThing>>(path))
+        },
+        "thing.connections" => {
+            let hits: Vec<FakeThing> = []
+            if find_thing(st, args_of<IdArg>(args)?.id) is .Some(t) {
+                for l in t.links { if find_thing(st, l.to) is .Some(to) { hits.push(to) } }
+            }
+            .Some(std.json.encode<Vec<FakeThing>>(hits))
+        },
+        "thing.create" => {
+            let a = args_of<CreateArgs>(args)?
+            let links: Vec<FakeLink> = []
+            for to in a.connections ?? [] { links.push(FakeLink { name: "", to: to.clone() }) }
+            let t = FakeThing { id: "${a.type_id}-${st.things.len() + 1}", type_id: a.type_id.clone(), title: a.title.clone(), parent_id: a.parent_id.clone(), config: a.config.clone(), links }
+            st.things.push(t.clone())
+            .Some(std.json.encode<FakeThing>(t))
+        },
+        "thing.update" => {
+            let a = args_of<UpdateArgs>(args)?
+            for i in 0..st.things.len() {
+                if st.things[i].id != a.id { continue }
+                if a.title is .Some(t) { st.things[i].title = t.clone() }
+                if a.config is .Some(c) { st.things[i].config = merged(st.things[i].config, c) }
+                return .Some(std.json.encode<FakeThing>(st.things[i]))
+            }
+            fail HostError.not_found("there is no Thing '${a.id}'")
+        },
+        "thing.connect" => {
+            let a = args_of<ConnectArgs>(args)?
+            for i in 0..st.things.len() {
+                if st.things[i].id == a.id { st.things[i].links.push(FakeLink { name: (a.name ?? "").clone(), to: a.to.clone() }) }
+            }
+            .Some("null")
+        },
+        "tool.sync" => {
+            let a = args_of<FakeSyncArgs>(args)?
+            for i in 0..st.things.len() {
+                if st.things[i].id == a.thing_id {
+                    st.things[i].synced = [SyncedTool { name: t.name.clone(), permission: t.permission.clone(), method: a.method.clone() } for t in a.tools]
+                }
+            }
+            .Some("null")
+        },
+        "jobs.schedule" => {
+            let job = args_of<FakeJob>(args)?
+            st.jobs.retain({ j => j.name != job.name || j.key != job.key })
+            st.jobs.push(job)
+            .Some("{\"next_at\":1}")
+        },
+        "sign.request" => {
+            let change = std.json.object()
+            change.push("signature", std.json.Value.Str { value: "signed by ${scope.actor}" })
+            .Some(merged(args_of<std.json.Value>(args)?, change.finish()).encode())
+        },
+        "notify.send" => .Some("{\"delivered\":true}"),
+        "device.transcript.append" => {
+            let f = args_of<FrameArgs>(args)?
+            let seq = st.frames.len() + 1
+            st.frames.push("{\"seq\":$seq,\"session_id\":${std.json.encode<str>(f.session_id)},\"role\":${std.json.encode<str>(f.role)},\"content\":${f.content.encode()},\"device\":\"mac\"}")
+            .Some("{\"seq\":$seq}")
+        },
+        "device.transcript.read" => {
+            let a = args_of<FramesArgs>(args)?
+            let hits: Vec<str> = []
+            for i in 0..st.frames.len() {
+                if i >= a.after && st.frames[i].contains("\"session_id\":${std.json.encode<str>(a.session_id)}") { hits.push(st.frames[i].clone()) }
+            }
+            .Some("[${std.text.join(hits, ",")}]")
+        },
+        "device.files.list" => .Some("[]"),
+        "device.process.run" => .Some("{\"code\":0,\"stdout\":\"\",\"stderr\":\"\"}"),
+        "device.process.spawn" | "device.pty.spawn" => .Some("{\"id\":\"p1\"}"),
+        "db.open.query" | "db.open.exec" | "db.open.snapshot" => .None,
+        _ => .Some("null"),
+    }
+}
+
+/// The file `scope`'s own `ctx.db` uses: the database a Thing is connected to as `db`, or the plugin's.
+priv fn own_file(st: FakeState, dir: str, scope: Scope) -> str {
+    if find_thing(st, scope.plugin_id) is .Some(t) {
+        for l in t.links { if l.name == "db" { return "$dir/${l.to}.sqlite" } }
+    }
+    "$dir/plugin-${scope.plugin_id}.sqlite"
+}
+
+priv layer FakeCore(dir: str): PluginStore needs { std.sys.Fs, std.sys.Random } {
+    let state: std.sync.Shared<std.sync.Mutex<FakeState>> = new_state()
+
+    fn kv_get(_scope: Scope, _key: str) -> Option<str> { .None }
+    fn kv_set(_scope: Scope, _key: str, _value_json: str) {}
+    fn kv_delete(_scope: Scope, _key: str) {}
+    fn kv_keys(_scope: Scope, _prefix: str) -> Vec<str> { [] }
+    fn db_query(scope: Scope, sql: str, params_json: str) -> str fails { HostError } {
+        let file = std.sync.Shared.with_mutex<FakeState, str>(state, |mut st: FakeState| -> str { own_file(st, dir, scope) })
+        run_query(file, sql, params_json)?
+    }
+    fn db_exec(scope: Scope, sql: str, params_json: str) -> u64 fails { HostError } {
+        let file = std.sync.Shared.with_mutex<FakeState, str>(state, |mut st: FakeState| -> str { own_file(st, dir, scope) })
+        run_exec(file, sql, params_json)?
+    }
+    fn blob_put(_scope: Scope, bytes: Vec<u8>) -> str {
+        std.sync.Shared.with_mutex<FakeState, str>(state, |mut st: FakeState| -> str {
+            st.blobs.push(bytes.clone())
+            "blob-${st.blobs.len()}"
+        })
+    }
+    fn blob_get(_scope: Scope, id: str) -> Option<Vec<u8>> {
+        std.sync.Shared.with_mutex<FakeState, Option<Vec<u8>>>(state, |mut st: FakeState| -> Option<Vec<u8>> {
+            for i in 0..st.blobs.len() { if id == "blob-${i + 1}" { return .Some(st.blobs[i].clone()) } }
+            .None
+        })
+    }
+    fn random(n: u64) -> Option<Vec<u8>> {
+        let r = try std.sys.Random.bytes(n)
+        if r is .Ok(b) { .Some(b.clone()) } else { .None }
+    }
+    fn thing(_scope: Scope, id: str) -> Option<str> {
+        std.sync.Shared.with_mutex<FakeState, Option<str>>(state, |mut st: FakeState| -> Option<str> {
+            if find_thing(st, id) is .Some(t) { .Some(std.json.encode<FakeThing>(t)) } else { .None }
+        })
+    }
+    fn role_on(scope: Scope, _thing_id: str) -> str {
+        let from_thing = std.sync.Shared.with_mutex<FakeState, bool>(state, |mut st: FakeState| -> bool { find_thing(st, scope.plugin_id) is .Some(_) })
+        if from_thing { "member" } else if scope.actor == "kim" { "admin" } else if scope.actor == "lee" { "viewer" } else { "" }
+    }
+    fn connected(scope: Scope, name: str) -> Option<str> {
+        std.sync.Shared.with_mutex<FakeState, Option<str>>(state, |mut st: FakeState| -> Option<str> {
+            if find_thing(st, scope.plugin_id) is .Some(t) {
+                for l in t.links { if l.name == name { return .Some(l.to.clone()) } }
+            }
+            .None
+        })
+    }
+    fn synced_tool(_scope: Scope, thing_id: str, name: str) -> Option<SyncedTool> {
+        std.sync.Shared.with_mutex<FakeState, Option<SyncedTool>>(state, |mut st: FakeState| -> Option<SyncedTool> {
+            if find_thing(st, thing_id) is .Some(t) {
+                for s in t.synced { if s.name == name { return .Some(s.clone()) } }
+            }
+            .None
+        })
+    }
+    fn thing_grant(scope: Scope) -> Option<Grant> {
+        let hosts = ["api.github.com", "*.blob.core.windows.net", "*.googleapis.com"]
+        let allow = [AllowRule { host: h.clone(), path: "", plain_http: false } for h in hosts]
+        let none: Vec<AllowRule> = []
+        .Some(Grant { owner: scope.plugin_id.clone(), caps: [
+            PluginCap { kind: "db", allow: none.clone(), targets: [], max_bytes: .None },
+            PluginCap { kind: "blobs", allow: none.clone(), targets: [], max_bytes: .None },
+            PluginCap { kind: "device.native", allow: none, targets: [], max_bytes: .None },
+            PluginCap { kind: "http.fetch", allow, targets: [], max_bytes: .None },
+        ] })
+    }
+    fn core_call(scope: Scope, op: str, args_json: str) -> str fails { HostError } {
+        let answer = std.sync.Shared.with_mutex<FakeState, Result<Option<str>, HostError>>(state, |mut st: FakeState| -> Result<Option<str>, HostError> {
+            if !op.starts_with("fake.") { st.calls.push("$op $args_json") }
+            try fake_answer(mut st, scope, op, args_json)
+        })
+        if answer? is .Some(json) { return json.clone() }
+        if op == "db.open.snapshot" { return "{\"hash\":\"copy\",\"size\":1}" }
+        let a = args_of<SqlOn>(args_json)?
+        let params = if a.params is .Some(p) { p.encode() } else { "[]" }
+        if op == "db.open.query" { run_query("$dir/${a.thing_id}.sqlite", a.sql, params)? } else { "${run_exec("$dir/${a.thing_id}.sqlite", a.sql, params)?}" }
+    }
+}

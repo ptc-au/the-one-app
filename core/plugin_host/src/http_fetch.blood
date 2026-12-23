@@ -1,0 +1,296 @@
+namespace one.core.plugin_host
+
+priv const MAX_REDIRECTS: u64 = 5
+priv const DEFAULT_MAX_RESPONSE: u64 = 10_000_000
+priv const HANDLE_OPEN: str = "__secret_"
+priv const REDACTED: str = "[secret]"
+
+@derive(std.Json)
+priv struct HeaderPair { name: str, value: str }
+
+/// What `ctx.http.fetch` sends to Core.
+@derive(std.Json)
+priv struct FetchRequest {
+    method: str
+    url: str
+    headers: Vec<HeaderPair>
+    body: Option<str>
+    /// Whether to answer with the body as base64 instead of text.
+    base64: bool
+    /// `manual` answers with a redirect instead of following it.
+    redirect: str = "follow"
+}
+
+@derive(std.Json)
+priv struct FetchResponse {
+    status: u64
+    url: str
+    headers: Vec<HeaderPair>
+    body: str
+}
+
+/// A secret this request uses.
+priv struct UsedSecret {
+    handle: str
+    value: Vec<u8>
+    allow: Vec<AllowRule>
+}
+
+/// How to write a secret into the place its handle was.
+@derive(Copy)
+priv enum Quoting { Raw, Url, Form, Json }
+
+/// Sends one HTTP request for plugin code. This is its only way out.
+///
+/// Every hop, redirects included, has to match `grant`'s `http.fetch` cap and the allow rules of
+/// every secret in the request. Handles become real values here, and any value that comes back in the
+/// response or an error is taken out again.
+///
+/// `http.Client` must not follow redirects itself.
+pub fn http_fetch(grant: Grant, scope: Scope, req_json: str) -> str needs { SecretLookup, http.Client } fails { HostError } {
+    let req = try { std.json.decode<FetchRequest>(req_json)? } catch {
+        std.json.Bad { .. } => fail HostError.invalid("http.fetch got a malformed request"),
+    }
+    let .Some(cap) = grant.cap("http.fetch") else {
+        fail HostError.denied("'${grant.owner}' has no http.fetch cap")
+    }
+    if req.redirect != "follow" && req.redirect != "manual" { fail HostError.invalid("redirect must be 'follow' or 'manual'") }
+    check_authority(req.url)?
+    // Refuse a request that could never go before opening any secret.
+    let first = target_of(req.url)?
+    if !allows(cap.allow, first) { fail HostError.denied("http.fetch may not reach ${first.host}${first.path}") }
+
+    let used: Vec<UsedSecret> = []
+    collect_secrets(scope, std.bytes.of_str(req.url), mut used)?
+    let body_quoting: Quoting = .Raw
+    for h in req.headers {
+        let name = std.text.ascii_lower_str(h.name)
+        if name.contains(HANDLE_OPEN) { fail HostError.denied("a secret can't be part of a header's name") }
+        if is_core_header(name) { fail HostError.denied("header '${h.name}' is Core's to set") }
+        if name == "content-type" {
+            let ct = std.text.ascii_lower_str(h.value)
+            if ct.contains("json") { body_quoting = .Json }
+            if ct.contains("x-www-form-urlencoded") { body_quoting = .Form }
+        }
+        collect_secrets(scope, std.bytes.of_str(h.value), mut used)?
+    }
+    let body_in: Vec<u8> = std.bytes.of_str(req.body ?? "")
+    collect_secrets(scope, body_in, mut used)?
+
+    let url = to_text(fill_secrets(std.bytes.of_str(req.url), used, .Url)?)
+    let cur = http.ClientRequest.new(method_of(req.method)?, url).with_max_response_bytes(cap.max_bytes ?? DEFAULT_MAX_RESPONSE)
+    for h in req.headers {
+        let value = fill_secrets(std.bytes.of_str(h.value), used, .Raw)?
+        try { cur.headers.append_bytes(h.name, value)? } catch {
+            _ => fail HostError.invalid("header '${h.name}' has characters HTTP doesn't allow"),
+        }
+    }
+    if req.body is .Some(_) { cur = (move cur).with_bytes_body(fill_secrets(body_in, used, body_quoting)?) }
+
+    let hops: u64 = 0
+    loop {
+        let t = target_of(cur.url)?
+        let place = redact_text("${t.host}${t.path}", used)
+        if !allows(cap.allow, t) { fail HostError.denied("http.fetch may not reach ${place}") }
+        for s in used {
+            if !allows_secret(s.allow, t) { fail HostError.denied("this secret may not be sent to ${place}") }
+        }
+        let resp = try { http.Client.execute(cur)? } catch {
+            err => fail HostError.failed("http.fetch failed: ${redact_text(err.describe(), used)}"),
+        }
+        let location = resp.header("location")
+        if req.redirect == "manual" || !http.is_redirect(resp.status) || location is .None {
+            return response_json(resp, cur.url, req.base64, used)?
+        }
+        if hops == MAX_REDIRECTS { fail HostError.failed("http.fetch stopped after ${MAX_REDIRECTS} redirects") }
+        let from = try { http.parse_url(cur.url)? } catch {
+            http.BadUrl { .. } => fail HostError.invalid("the URL is not a plain http or https URL"),
+        }
+        let next = try {
+            http.redirect_next_request(resp.status, from.scheme, from.host, from.port, location ?? "", move cur)?
+        } catch {
+            err => fail HostError.failed("http.fetch got a bad redirect: ${redact_text(err.describe(), used)}"),
+        }
+        let .Some(n) = move next else { fail HostError.failed("http.fetch got a bad redirect") }
+        cur = n
+        hops += 1
+    }
+}
+
+/// Refuses a secret handle in the host, however it is spelled. The host is the one part of a request
+/// that goes out before anything can check it, as a DNS lookup.
+priv fn check_authority(url: str) fails { HostError } {
+    let at = url.find("://") ?? fail HostError.invalid("the URL must start with https://")
+    let bs: [u8] = url
+    let end = at + 3
+    while end < bs.len() && bs[end] != '/' && bs[end] != '?' && bs[end] != '#' { end += 1 }
+    let authority = std.text.ascii_lower_str(url[0..end].clone())
+    let plain: str = ""
+    std.enc.push_percent_decode_lossy(mut plain, authority)
+    if authority.contains(HANDLE_OPEN) || plain.contains(HANDLE_OPEN) {
+        fail HostError.denied("a secret can't be part of a host name")
+    }
+    if plain != authority { fail HostError.invalid("the URL's host has percent escapes") }
+}
+
+/// Headers that would let a request lie about where it goes, or bring the response back in a form that
+/// can't be searched for secrets.
+priv fn is_core_header(lower: str) -> bool {
+    let known = [
+        "host", "content-length", "transfer-encoding", "connection", "upgrade", "te", "trailer", "expect",
+        "keep-alive", "accept-encoding", "range",
+    ]
+    one_of(known, lower) || lower.starts_with("proxy-") || lower.starts_with(":")
+}
+
+priv fn method_of(name: str) -> http.Method fails { HostError } {
+    match name {
+        "GET" => .Get,
+        "HEAD" => .Head,
+        "POST" => .Post,
+        "PUT" => .Put,
+        "PATCH" => .Patch,
+        "DELETE" => .Delete,
+        "OPTIONS" => .Options,
+        _ => fail HostError.invalid("http.fetch doesn't send '${name}' requests"),
+    }
+}
+
+/// Where `needle` next starts in `bs`, at or after `from`.
+priv fn find_bytes(bs: [u8], needle: [u8], from: u64) -> Option<u64> {
+    if from + needle.len() > bs.len() { return .None }
+    let at = std.bytes.find(bs, from, bs.len(), needle)
+    if at + needle.len() <= bs.len() { .Some(at) } else { .None }
+}
+
+/// The next `__secret_<16 hex>_<digits>__` in `bs` at or after `from`, as its start and end.
+priv fn find_handle(bs: [u8], from: u64) -> Option<(u64, u64)> {
+    let open: [u8] = HANDLE_OPEN
+    let at = from
+    while true {
+        let .Some(start) = find_bytes(bs, open, at) else { return .None }
+        let i = start + open.len()
+        let hex = i
+        while i < bs.len() && std.enc.is_lower_hex_byte(bs[i]) { i += 1 }
+        if i - hex == 16 && i < bs.len() && bs[i] == '_' {
+            i += 1
+            let digits = i
+            while i < bs.len() && bs[i] >= '0' && bs[i] <= '9' { i += 1 }
+            if i > digits && i + 1 < bs.len() && bs[i] == '_' && bs[i + 1] == '_' { return .Some((start, i + 2)) }
+        }
+        at = start + 1
+    }
+    .None
+}
+
+/// Opens every secret `bs` names, once each.
+priv fn collect_secrets(scope: Scope, bs: Vec<u8>, mut used: Vec<UsedSecret>) needs { SecretLookup } fails { HostError } {
+    let at = 0
+    while find_handle(bs, at) is .Some(span) {
+        let handle = std.text.from_utf8_lossy(bs.view_of()[span.0..span.1])
+        at = span.1
+        let have = false
+        for s in used {
+            if s.handle == handle { have = true }
+        }
+        if have { continue }
+        let .Some(g) = SecretLookup.open(scope, handle) else {
+            fail HostError.denied("no connection here has that secret")
+        }
+        used.push(UsedSecret { handle, value: g.value.clone(), allow: g.allow.clone() })
+    }
+}
+
+/// `bs` with each handle replaced by its secret, quoted for where it stands.
+priv fn fill_secrets(bs: Vec<u8>, used: Vec<UsedSecret>, quoting: Quoting) -> Vec<u8> fails { HostError } {
+    let out = std.bytes.Bytes.with_capacity(bs.len())
+    let view = bs.view_of()
+    let at = 0
+    while find_handle(view, at) is .Some(span) {
+        out.push_bytes(view[at..span.0])
+        let handle = std.text.from_utf8_lossy(view[span.0..span.1])
+        for s in used {
+            if s.handle == handle { out.push_bytes(quote_secret(s.value, quoting)?) }
+        }
+        at = span.1
+    }
+    out.push_bytes(view[at..view.len()])
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn quote_secret(value: Vec<u8>, quoting: Quoting) -> Vec<u8> fails { HostError } {
+    let text: str = ""
+    match quoting {
+        .Raw => return value.clone(),
+        .Url => std.enc.push_percent_bytes(mut text, value, .Component),
+        .Form => std.enc.push_percent_bytes(mut text, value, .Form),
+        .Json => text = json_inner(value) ?? fail HostError.invalid("a secret that isn't text can't go in JSON"),
+    }
+    std.bytes.of_str(text)
+}
+
+/// `value` as it looks inside a JSON string, or `.None` when it isn't text.
+priv fn json_inner(value: Vec<u8>) -> Option<str> {
+    let text = try { std.text.from_utf8_slice(value)? } catch { std.Malformed { .. } => return .None }
+    let quoted = std.json.encode<str>(text)
+    .Some(quoted[1..quoted.len() - 1].clone())
+}
+
+/// `bs` with every used secret taken out: as it is, and as percent, form, JSON and base64 text.
+priv fn redact(bs: Vec<u8>, used: Vec<UsedSecret>) -> Vec<u8> {
+    let needles: Vec<Vec<u8>> = []
+    for s in used {
+        if s.value.len() == 0 { continue }
+        needles.push(s.value.clone())
+        let url: str = ""
+        std.enc.push_percent_bytes(mut url, s.value, .Component)
+        needles.push(std.bytes.of_str(url))
+        let form: str = ""
+        std.enc.push_percent_bytes(mut form, s.value, .Form)
+        needles.push(std.bytes.of_str(form))
+        if json_inner(s.value) is .Some(j) { needles.push(std.bytes.of_str(j)) }
+        needles.push(std.bytes.of_str(std.enc.base64_str(s.value, .StandardNoPad)))
+        needles.push(std.bytes.of_str(std.enc.base64_str(s.value, .UrlNoPad)))
+    }
+    // Longest first, so a secret that contains another leaves nothing behind.
+    needles.sort_by({ (a: Vec<u8>, b: Vec<u8>) -> std.Ordering => b.len().cmp(a.len()) })
+    let cur = bs.clone()
+    for n in needles {
+        let view = cur.view_of()
+        if find_bytes(view, n, 0) is .None { continue }
+        let out = std.bytes.Bytes.with_capacity(view.len())
+        let at = 0
+        while find_bytes(view, n, at) is .Some(hit) {
+            out.push_bytes(view[at..hit])
+            out.push_str(REDACTED)
+            at = hit + n.len()
+        }
+        out.push_bytes(view[at..view.len()])
+        cur = std.bytes.Bytes.into_vec(move out)
+    }
+    cur
+}
+
+priv fn to_text(bs: Vec<u8>) -> str { std.text.from_utf8_lossy(bs) }
+
+priv fn redact_text(text: str, used: Vec<UsedSecret>) -> str {
+    to_text(redact(std.bytes.of_str(text), used))
+}
+
+priv fn response_json(resp: http.ClientResponse, url: str, base64: bool, used: Vec<UsedSecret>) -> str fails { HostError } {
+    let enc = std.text.ascii_lower_str(resp.header("content-encoding") ?? "identity")
+    if used.len() > 0 && enc != "identity" {
+        fail HostError.failed("the server sent a compressed response, which can't be checked for secrets")
+    }
+    let headers: Vec<HeaderPair> = []
+    for h in resp.headers.entries() {
+        headers.push(HeaderPair { name: std.text.ascii_lower_str(redact_text(h.name, used)), value: to_text(redact(h.value, used)) })
+    }
+    let body = redact(resp.body, used)
+    std.json.encode<FetchResponse>(FetchResponse {
+        status: resp.status.to_u64(),
+        url: redact_text(url, used),
+        headers,
+        body: if base64 { std.enc.base64_str(body, .Standard) } else { to_text(body) },
+    })
+}

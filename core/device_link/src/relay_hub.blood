@@ -1,0 +1,136 @@
+/// The server's side of `DeviceLink`: passes sealed envelopes between devices.
+///
+/// It holds no keys, so it can't read or forge an envelope. A device still checks everything it
+/// gets, because the hub itself may be compromised.
+namespace one.core.device_link
+
+/// How much the hub keeps for each device before it refuses more.
+@derive(Copy, std.Eq, std.Show)
+pub struct RelayLimits {
+    pub max_queued: u64 = 1_000,
+    pub max_envelope_bytes: u64 = 16_777_216,
+    pub max_queued_bytes: u64 = 67_108_864,
+}
+
+@derive(Copy, std.Eq, std.Show)
+pub enum RelayError {
+    /// The sender isn't the device signed in on this connection.
+    SenderMismatch,
+    UnknownDevice,
+    EnvelopeTooLarge,
+    QueueFull,
+}
+
+@derive(Copy, std.Eq, std.Show)
+pub struct DeviceStatus {
+    pub online: bool,
+    pub last_seen_ms: i64,
+    pub queued: u64,
+}
+
+priv struct DeviceRoute {
+    /// The live connection, or `.None` while the device is offline.
+    connection_id: Option<u64>,
+    last_seen_ms: i64,
+    queue: Vec<RelayEnvelope>,
+    queued_bytes: u64,
+}
+
+/// In-memory routing table: which connection each enrolled device is on, and what waits for it.
+pub struct RelayHub {
+    priv routes: Map<str, DeviceRoute>,
+    priv limits: RelayLimits,
+}
+
+pub fn RelayHub.new(limits: RelayLimits) -> RelayHub {
+    RelayHub { routes: Map.new(), limits }
+}
+
+/// Adds an enrolled device, offline. Its envelopes queue until it connects.
+pub fn RelayHub.enroll(mut hub: RelayHub, device_id: str) {
+    if hub.routes.contains(device_id) { return }
+    hub.routes.insert(device_id.clone(), DeviceRoute {
+        connection_id: .None,
+        last_seen_ms: 0,
+        queue: [],
+        queued_bytes: 0,
+    })
+}
+
+/// Forgets a device and everything queued for it.
+pub fn RelayHub.remove(mut hub: RelayHub, device_id: str) {
+    let _ = hub.routes.remove(device_id)
+}
+
+/// Marks a device online on `connection_id`, replacing an older connection. Call this only after
+/// the server has checked that the connection really is that device.
+pub fn RelayHub.connect(mut hub: RelayHub, device_id: str, connection_id: u64, now_ms: i64) -> Result<(), RelayError> {
+    let .Some(at) = hub.routes.index_of_opt(device_id) else { return .Err(.UnknownDevice) }
+    hub.routes.with_value_mut(at) { mut route =>
+        route.connection_id = .Some(connection_id)
+        route.last_seen_ms = now_ms
+    }
+    .Ok(())
+}
+
+/// Records a heartbeat.
+pub fn RelayHub.touch(mut hub: RelayHub, device_id: str, connection_id: u64, now_ms: i64) {
+    let .Some(at) = hub.live_route(device_id, connection_id) else { return }
+    hub.routes.with_value_mut(at) { mut route => route.last_seen_ms = now_ms }
+}
+
+/// Marks a device offline. A late close of a replaced connection does nothing.
+pub fn RelayHub.disconnect(mut hub: RelayHub, device_id: str, connection_id: u64, now_ms: i64) {
+    let .Some(at) = hub.live_route(device_id, connection_id) else { return }
+    hub.routes.with_value_mut(at) { mut route =>
+        route.connection_id = .None
+        route.last_seen_ms = now_ms
+    }
+}
+
+/// Queues an envelope for its target, unchanged. Returns the target's connection to wake, or
+/// `.None` when it's offline.
+pub fn RelayHub.route(mut hub: RelayHub, from_connection: u64, move envelope: RelayEnvelope) -> Result<Option<u64>, RelayError> {
+    if hub.live_route(envelope.from_device, from_connection) is .None { return .Err(.SenderMismatch) }
+    let size = envelope.byte_len()
+    if size > hub.limits.max_envelope_bytes { return .Err(.EnvelopeTooLarge) }
+    let .Some(at) = hub.routes.index_of_opt(envelope.to_device) else { return .Err(.UnknownDevice) }
+    let target = hub.routes.values_view()[at]
+    if target.queue.len() >= hub.limits.max_queued || target.queued_bytes + size > hub.limits.max_queued_bytes {
+        return .Err(.QueueFull)
+    }
+    let wake = target.connection_id
+    let slots = hub.routes.values_view_mut()
+    slots[at].queued_bytes += size
+    slots[at].queue.push(move envelope)
+    .Ok(wake)
+}
+
+/// Takes everything waiting for a device, oldest first. Only its live connection gets it.
+pub fn RelayHub.drain(mut hub: RelayHub, device_id: str, connection_id: u64) -> Vec<RelayEnvelope> {
+    let .Some(at) = hub.live_route(device_id, connection_id) else { return [] }
+    let slots = hub.routes.values_view_mut()
+    slots[at].queued_bytes = 0
+    std.mem.replace(mut slots[at].queue, [])
+}
+
+/// Whether a device is online and when it was last seen, or `.None` when it isn't enrolled.
+pub fn RelayHub.status(hub: RelayHub, device_id: str) -> Option<DeviceStatus> {
+    let .Some(route) = hub.routes.get_view(device_id) else { return .None }
+    .Some(DeviceStatus {
+        online: route.connection_id.is_some(),
+        last_seen_ms: route.last_seen_ms,
+        queued: route.queue.len(),
+    })
+}
+
+/// Where `device_id` sits in the table, if `connection_id` is its current connection.
+priv fn RelayHub.live_route(hub: RelayHub, device_id: str, connection_id: u64) -> Option<u64> {
+    let .Some(at) = hub.routes.index_of_opt(device_id) else { return .None }
+    if hub.routes.values_view()[at].connection_id == .Some(connection_id) { .Some(at) } else { .None }
+}
+
+priv fn RelayEnvelope.byte_len(e: RelayEnvelope) -> u64 {
+    e.envelope_id.len() + e.from_device.len() + e.to_device.len() + e.sender_pub_key.len()
+        + e.ciphertext_hex.len() + e.sig_hex.len()
+}

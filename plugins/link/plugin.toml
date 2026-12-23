@@ -1,0 +1,7 @@
+id = "link"
+name = "Link"
+version = "0.1.0"
+description = "A pointer to any web address."
+entry = "index.ts"
+requires = []
+caps = []

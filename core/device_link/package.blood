@@ -3,10 +3,13 @@ Package {
     src: "src"
     caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Env]
     test_caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Env]
+    // No C symbols of its own: this only lets tests provide `std.os.Libc`.
+    ffi: Ffi { symbols: [] }
     deps: [
+        Dep { name: "jsonrpc", caps: [] }
         Dep { name: "pty", allow_ffi: true }
         Dep { name: "vt", caps: [.Env] }
-        Dep { name: "one.core.crypto", caps: [.Random] }
-        Dep { name: "one.core.store", caps: [.Clock, .Fs, .Stdio, .Random] }
+        Dep { name: "one.core.crypto", caps: [.Random], allow_ffi: true }
+        Dep { name: "one.core.store", caps: [.Clock, .Fs, .Stdio, .Random], allow_ffi: true }
     ]
 }

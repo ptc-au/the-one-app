@@ -1,0 +1,40 @@
+/// `one-browser-sidecar`: reads one JSON-RPC request per line, writes one reply per line.
+namespace one.browser_sidecar
+
+const IDLE_WAIT_NS: u64 = 3_600_000_000_000
+/// Chromium blocks when its event pipe fills, so a running browser is drained this often.
+const DRAIN_WAIT_NS: u64 = 250_000_000
+
+fn serve() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.os.Libc } {
+    let host = Host.new()
+    let rx = std.bytes.Bytes.new()
+    let open = true
+    while open {
+        let end = std.bytes.find_byte(rx.view_of(), 0, rx.len(), 10)
+        if end < rx.len() {
+            let reply = host.answer(rx.view_of()[0..end])
+            rx.consume(end + 1)
+            if !reply.is_empty() {
+                reply.push("\n")
+                try { std.sys.Stdio.write_out(reply)? } catch { std.sys.IoError { .. } => open = false }
+            }
+            continue
+        }
+        let wait = if host.is_idle() { IDLE_WAIT_NS } else { DRAIN_WAIT_NS }
+        try {
+            if std.sys.read_fd_within(0, "<stdin>", mut rx, wait, false)? == 0 { open = false }
+        } catch {
+            std.sys.IoError { kind, .. } => if !(kind is .TimedOut) { open = false }
+        }
+        host.drain()
+    }
+    Host.close(move host)
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc } {
+        std.sys.Process.ignore_sigpipe()
+        serve()
+    }
+}

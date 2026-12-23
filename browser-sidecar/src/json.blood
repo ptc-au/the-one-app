@@ -1,0 +1,28 @@
+/// Small readers over `std.json.Value`.
+namespace one.browser_sidecar
+
+pub fn text_at(v: std.json.Value, key: str) -> str {
+    let .Some(found) = v.get_first_view(key) else { return "" }
+    found.as_str() ?? ""
+}
+
+pub fn number_at(v: std.json.Value, key: str, fallback: f64) -> f64 {
+    let .Some(found) = v.get_first_view(key) else { return fallback }
+    found.as_f64() ?? fallback
+}
+
+pub fn count_at(v: std.json.Value, key: str) -> u64 {
+    let .Some(found) = v.get_first_view(key) else { return 0 }
+    found.as_u64() ?? 0
+}
+
+pub fn flag_at(v: std.json.Value, key: str, fallback: bool) -> bool {
+    let .Some(found) = v.get_first_view(key) else { return fallback }
+    found.as_bool() ?? fallback
+}
+
+pub fn quoted(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    std.json.push_str(mut out, s)
+    std.text.from_utf8_lossy(out.view_of())
+}

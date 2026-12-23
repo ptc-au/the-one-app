@@ -1,0 +1,9 @@
+id = "acp"
+name = "ACP"
+version = "0.1.0"
+description = "Runs sessions with any agent that speaks the Agent Client Protocol."
+entry = "index.ts"
+requires = ["session"]
+caps = [
+  { kind = "device.process", targets = ["*"] },
+]

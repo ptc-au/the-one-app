@@ -1,0 +1,80 @@
+namespace one.core.server
+
+// A Thing's config is one JSON object to plugins. In the store it is two: `config_toml` holds what
+// people write and edit, and `data_json` holds what code keeps there, such as a source file or a status.
+// A key in both means the TOML one.
+
+priv fn config_of(config_toml: str, data_json: str) -> std.json.Value {
+    merge_objects(object_of(data_json), toml_object(config_toml) ?? empty_object())
+}
+
+priv fn toml_object(text: str) -> std.json.Value fails { Fault } {
+    let v = try { toml.parse(text)? } catch {
+        toml.Error { line, col, msg, .. } => fail bad_request("line ${line}, column ${col}: ${msg}"),
+    }
+    object_of(toml.encode_json(v, false))
+}
+
+priv struct StoredConfig { config_toml: str, data_json: str }
+
+/// Applies `change` key by key. A key stays where it is. A new one goes to `data_json`.
+priv fn change_config(config_toml: str, data_json: str, change: std.json.Value) -> StoredConfig fails { Fault } {
+    let written = toml_object(config_toml)?
+    let text = config_toml.clone()
+    let rest = std.json.object()
+    for m in members(change) {
+        if written.get_first_view(m.key) is .None {
+            rest.push(m.key, m.value)
+        } else {
+            text = write_toml_key(text, m.key, m.value)?
+        }
+    }
+    StoredConfig { config_toml: text, data_json: merge_objects(object_of(data_json), rest.finish()).encode() }
+}
+
+/// A new Thing's config as TOML, except the text with several lines in it, which nobody wants to edit there.
+priv fn new_config(config: std.json.Value) -> StoredConfig fails { Fault } {
+    let text: str = ""
+    let rest = std.json.object()
+    for m in members(config) {
+        if m.value.is_null() { continue }
+        if (m.value.as_str() ?? "").contains("\n") {
+            rest.push(m.key, m.value)
+        } else {
+            text = write_toml_key(text, m.key, m.value)?
+        }
+    }
+    StoredConfig { config_toml: text, data_json: rest.finish().encode() }
+}
+
+priv fn write_toml_key(text: str, key: str, value: std.json.Value) -> str fails { Fault } {
+    let path = toml.format_toml_string(key)
+    try {
+        if value.is_null() { toml.delete_path(text, path)? } else { toml.set_value(text, path, toml_value(value))? }
+    } catch {
+        _ => fail bad_request("'${key}' can't be written as TOML"),
+    }
+}
+
+/// `v` as an inline TOML value. TOML has no null, so an inner null is left out.
+priv fn toml_value(v: std.json.Value) -> str {
+    match v {
+        .Str { value } => toml.format_toml_string(value),
+        .List { items } => {
+            let parts: Vec<str> = []
+            for i in 0..items.len() {
+                if !items[i].is_null() { parts.push(toml_value(items[i])) }
+            }
+            "[${std.text.join(parts, ", ")}]"
+        },
+        .Object { keys, values } => {
+            let parts: Vec<str> = []
+            for i in 0..keys.len() {
+                if !values[i].is_null() { parts.push("${toml.format_toml_string(keys[i])} = ${toml_value(values[i])}") }
+            }
+            "{ ${std.text.join(parts, ", ")} }"
+        },
+        .Null => "\"\"",
+        .Bool { .. } | .Number { .. } => v.encode(),
+    }
+}

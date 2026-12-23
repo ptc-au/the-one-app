@@ -1,0 +1,37 @@
+/// The Shell's side of Core's HTTP API. It runs on its own task so a slow server never holds up a frame.
+///
+/// `GET /api/shell/snapshot` returns the whole picture (see `World`). `POST /api/shell/action` takes
+/// `{"action", "id", ...}`; any 2xx means done, and the Shell reads a new snapshot after it:
+///   thing.save {toml}             id is the Thing
+///   share.set {name, role}        id is the workspace
+///   share.private {private}       id is the workspace
+///   grant.approve, grant.revoke   id is the grant
+///   session.send {text}           id is the session
+///   session.handoff {device}      id is the session
+///   secret.submit {secret, value} id is the session, secret is the request
+///   secret.decline {secret}       id is the session
+///   widget.action {tap}           id is the widget
+/// Core checks every one of these against the signed-in person's role; the Shell only asks.
+namespace one.shell
+
+/// An empty `body` asks for the snapshot.
+pub struct Job { body: str }
+pub struct Answer { posted: bool, status: u64, text: str }
+
+pub fn core_loop(server: str, token: str, jobs: std.sync.Channel<Job>, answers: std.sync.Channel<Answer>) needs { http.Client, std.tasks.Tasks } {
+    loop {
+        let job = try { jobs.recv()? } catch { _ => return }
+        let posted = !job.body.is_empty()
+        let req = if posted { http.ClientRequest.post("$server/api/shell/action").with_json_body(job.body) } else { http.ClientRequest.get("$server/api/shell/snapshot") }
+        if !token.is_empty() {
+            req = try { http.ClientRequest.with_bearer(move req, token)? } catch { _ => return }
+        }
+        req = req.with_timeout(http.ClientTimeout { connect_ms: 2000, headers_ms: 15000, total_ms: 20000, idle_ms: 10000 })
+        let got = http.Client.execute_all([move req], 1)
+        let answer = match try { Option.Some(got.pop()?) } catch { std.NotFound { .. } => Option<Result<http.ClientResponse, http.ClientError>>.None } {
+            .Some(.Ok(resp)) => Answer { posted, status: resp.status.to_u64(), text: std.text.from_utf8_lossy(resp.body.view_of()) }
+            _ => Answer { posted, status: 0, text: "" }
+        }
+        match answers.try_send(move answer) { _ => () }
+    }
+}

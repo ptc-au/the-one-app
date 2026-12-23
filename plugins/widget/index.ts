@@ -1,0 +1,118 @@
+/// <reference path="../plugin-api.d.ts" />
+
+const SIZES = ["small", "medium", "large", "bar"];
+const PLACEMENTS = ["home", "menu-bar", "widgetkit"];
+const NODES = ["column", "col", "list", "row", "text", "badge", "button", "row_item", "image", "progress", "divider", "spacer"];
+const MAX_NODES = 200;
+
+// Widgets draw on the menu bar and the phone's home screen, so a bad tree is stopped here and not on a device.
+function checkTree(tree: Json): LayoutTree {
+  const waiting = [tree];
+  let count = 0;
+  while (waiting.length) {
+    const node = waiting.pop();
+    if (!node || !NODES.includes(node.type)) throw new Error(`A widget can't draw "${node?.type}".`);
+    if (++count > MAX_NODES) throw new Error(`A widget can have up to ${MAX_NODES} parts.`);
+    if ((node.type === "column" || node.type === "col" || node.type === "list" || node.type === "row") && Array.isArray(node.children)) {
+      waiting.push(...node.children);
+    }
+  }
+  return tree;
+}
+
+export default {
+  id: "widget",
+  setup(ctx) {
+    async function run({ thing, actor }: Call, method: string, input: Json) {
+      if (!thing.config.code) throw new Error(`${thing.title} has no code yet.`);
+      const result = await ctx.code.run({ thing_id: thing.id, source: thing.config.code, method, input, actor });
+      if (result.status === "suspended") throw new Error(`${thing.title} took too long.`);
+      if (result.status === "failed") throw new Error(result.error);
+      return result.value;
+    }
+
+    async function render(call: Call, size: string) {
+      const sizes = call.thing.config.sizes;
+      if (!sizes.includes(size)) throw new Error(`${call.thing.title} doesn't come in ${size}.`);
+      return checkTree(await run(call, "render", size));
+    }
+
+    ctx.thing.register({
+      type_id: "widget",
+      title: "Widget",
+      is_workspace: false,
+      leaf: true,
+      permissions: [
+        { permission: "view", title: "See it", role: "viewer" },
+        { permission: "use", title: "Use its buttons", role: "member" },
+        { permission: "edit", title: "Change its code", role: "editor" },
+      ],
+      config_schema: {
+        type: "object",
+        properties: {
+          code: { type: "string" },
+          sizes: { type: "array", items: { enum: SIZES }, minItems: 1 },
+          placements: { type: "array", items: { enum: PLACEMENTS }, minItems: 1 },
+          refresh_seconds: { type: "integer", minimum: 1 },
+          refresh_on: { type: "array", items: { type: "string" }, description: "Events that make it draw again." },
+          source: {
+            type: "object",
+            properties: {
+              url: { type: "string" }, ref: { type: "string" }, path: { type: "string" }, signer: { type: "string" }, commit: { type: "string" },
+            },
+            required: ["url", "ref", "path", "signer"],
+          },
+        },
+        required: ["sizes", "placements"],
+      },
+      tools: [
+        {
+          name: "widget_render",
+          description: "Draw a widget at one size.",
+          permission: "view",
+          input_schema: { type: "object", properties: { size: { enum: SIZES } }, required: ["size"] },
+          handler: ({ size }, { call }) => render(call, size),
+        },
+        {
+          name: "widget_edit",
+          description: "Replace a widget's code. It must draw at every size before it's saved.",
+          permission: "edit",
+          input_schema: { type: "object", properties: { code: { type: "string" } }, required: ["code"] },
+          async handler({ code }, { call }) {
+            const draft = { ...call, thing: { ...call.thing, config: { ...call.thing.config, code } } };
+            for (const size of call.thing.config.sizes) await render(draft, size);
+            await ctx.thing.update(call.thing.id, { config: { code, source: null } });
+            return { saved: true };
+          },
+        },
+        {
+          name: "widget_update",
+          description: "Get a widget's code from its git source, after checking who signed it.",
+          permission: "edit",
+          input_schema: { type: "object", properties: { ref: { type: "string" } } },
+          async handler({ ref }, { call: { thing } }) {
+            if (!thing.config.source) throw new Error(`${thing.title} has no git source.`);
+            const { url, path, signer } = thing.config.source;
+            const wanted = ref ?? thing.config.source.ref;
+            const fetched = await ctx.code.fetch({ url, ref: wanted, signer, path });
+            await ctx.thing.update(thing.id, {
+              config: { code: fetched.code, source: { url, path, signer, ref: wanted, commit: fetched.commit } },
+            });
+            return { commit: fetched.commit };
+          },
+        },
+      ],
+      methods: {
+        render: { permission: "view", handler: ({ size }, { call }) => render(call, size) },
+        // Gives back the widget drawn again, so it changes as soon as you press. `open` is a page to go to.
+        on_action: {
+          permission: "use",
+          async handler({ id, size }, { call }) {
+            const result = await run(call, "onAction", id);
+            return { open: result?.open ?? null, tree: await render(call, size) };
+          },
+        },
+      },
+    });
+  },
+} satisfies OnePlugin;

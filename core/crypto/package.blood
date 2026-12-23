@@ -1,6 +1,26 @@
+/// `one.core.crypto`: keys, signatures, sealed boxes and AEAD over libsodium, plus the URL
+/// allow-rule matcher and secret redaction. This is the only package that talks to libsodium.
 Package {
     name: "one.core.crypto"
     src: "src"
     caps: [.Random]
     test_caps: [.Random]
+    ffi: Ffi {
+        symbols: [
+            "sodium_init",
+            "randombytes_buf",
+            "crypto_generichash",
+            "crypto_sign_keypair",
+            "crypto_sign_detached",
+            "crypto_sign_verify_detached",
+            "crypto_box_keypair",
+            "crypto_box_seal",
+            "crypto_box_seal_open",
+            "crypto_aead_xchacha20poly1305_ietf_encrypt",
+            "crypto_aead_xchacha20poly1305_ietf_decrypt",
+        ]
+        // `lib/linux/libsodium.so` is a one-line linker script, so libsodium-dev is not needed.
+        linux: Link { lib_dirs: ["lib/linux"], libs: ["sodium"] }
+        macos: Link { libs: ["sodium"] }
+    }
 }

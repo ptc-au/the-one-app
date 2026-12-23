@@ -1,0 +1,139 @@
+/// File access confined to the approved roots.
+///
+/// Each folder is opened relative to the one before it, and links are never followed below a root.
+/// So there's no gap between checking a path and using it for another program to swap in a link.
+namespace one.core.device_link
+
+/// A root and the names to walk below it.
+priv struct ScopedPath {
+    root: str,
+    parts: Vec<str>,
+}
+
+priv fn HostPolicy.scoped_path(p: HostPolicy, path: str) -> ScopedPath fails { HostError } {
+    if !std.path.is_abs(path) || path.contains("\0") { fail .OutsideRoots { path: path.clone() } }
+    for part in path.split("/") {
+        if part == ".." { fail .OutsideRoots { path: path.clone() } }
+    }
+    let clean = std.path.normalize(path)
+    for root in p.roots {
+        if !std.path.is_abs(root) { continue }
+        let base = std.path.normalize(root)
+        if clean == base { return ScopedPath { root: move base, parts: [] } }
+        if std.path.is_under_in(.Posix, clean, base) {
+            let parts = std.path.relative(base, clean).split("/")
+            return ScopedPath { root: move base, parts: move parts }
+        }
+    }
+    fail .OutsideRoots { path: path.clone() }
+}
+
+/// Opens the folder `names` lead to below `root`. Fails on any link along the way.
+priv fn open_below(root: str, names: [str]) -> std.os.DirFd needs { std.os.Libc } fails { std.os.Errno } {
+    let dir = std.os.DirFd.open_dir(root)?
+    for name in names {
+        let next = try dir.open_dir_at_nofollow(name)
+        std.os.DirFd.close_quiet(move dir)
+        dir = match move next {
+            .Ok(d) => d,
+            .Err(e) => fail e,
+        }
+    }
+    dir
+}
+
+/// The open folder holding the last name of a path.
+priv struct Parent {
+    dir: std.os.DirFd,
+    leaf: str,
+}
+
+priv fn HostPolicy.open_parent(p: HostPolicy, path: str) -> Parent needs { std.os.Libc } fails { HostError, std.sys.IoError } {
+    let scoped = p.scoped_path(path)?
+    let leaf = scoped.parts.pop() ?? fail HostError.InvalidArgument { reason: "the path is a root folder" }
+    let dir = open_below(scoped.root, scoped.parts) catch {
+        std.os.Errno { code } => fail std.sys.io_of(code, path),
+    }
+    Parent { dir: move dir, leaf: move leaf }
+}
+
+/// Reads a regular file of at most `max_bytes`.
+pub fn read_file(
+    policy: HostPolicy,
+    path: str,
+    max_bytes: u64,
+) -> std.bytes.Bytes needs { std.os.Libc, std.sys.Fs } fails { HostError, std.sys.IoError } {
+    let Parent { dir, leaf } = policy.open_parent(path)?
+    // Without `O_NONBLOCK`, opening a named pipe would wait forever.
+    let flags = std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.O_CLOEXEC | std.os.o_nofollow()
+    let opened = try dir.open_at_bytes(leaf, flags, 0)
+    std.os.DirFd.close_quiet(move dir)
+    let fd = match move opened {
+        .Ok(f) => f,
+        .Err(e) => fail std.sys.io_of(e.code, path),
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    if std.sys.Fs.stat_fd(fd)?.kind != .File { fail HostError.InvalidArgument { reason: "not a regular file" } }
+    let out = std.bytes.Bytes.new()
+    while std.sys.Fs.read_some(fd, mut out)? > 0 {
+        if out.len() > max_bytes { fail HostError.TooLarge { path: path.clone() } }
+    }
+    out
+}
+
+/// Writes a whole file, replacing what was there in one step. The folder must exist.
+///
+/// It writes a new file and renames it into place, so a hard link to something outside the roots
+/// is cut instead of written through.
+pub fn write_file(
+    policy: HostPolicy,
+    path: str,
+    bytes: [u8],
+) needs { std.os.Libc, std.sys.Fs } fails { HostError, std.sys.IoError } {
+    let Parent { dir, leaf } = policy.open_parent(path)?
+    defer std.os.DirFd.close_quiet(move dir)
+    write_replacing(dir, leaf, bytes) catch {
+        std.os.Errno { code } => fail std.sys.io_of(code, path),
+        _ => ?,
+    }
+}
+
+priv fn write_replacing(dir: std.os.DirFd, leaf: str, bytes: [u8]) needs { std.os.Libc, std.sys.Fs } fails { std.os.Errno, std.sys.IoError } {
+    let mode = existing_mode(dir, leaf)?
+    let temp = ".one-${std.perf.now_ns()}.tmp"
+    let flags = std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL | std.os.O_CLOEXEC | std.os.o_nofollow()
+    let fd = dir.open_at_bytes(temp, flags, mode)?
+    let filled = try std.sys.Fs.write_all(fd, bytes)
+    std.sys.Fs.close_quiet(move fd)
+    if filled is .Err(e) {
+        let _ = try dir.unlink_at(temp, 0)
+        fail e.clone()
+    }
+    let moved = try dir.rename_at_bytes(temp, dir, leaf)
+    if moved is .Err(e) {
+        let _ = try dir.unlink_at(temp, 0)
+        fail e
+    }
+}
+
+/// Permission bits to keep when replacing a file, or `0644` for a new one. Refuses to replace
+/// anything that isn't a regular file.
+priv fn existing_mode(dir: std.os.DirFd, leaf: str) -> u32 needs { std.os.Libc } fails { std.os.Errno } {
+    let st = dir.fstatat(leaf, std.os.AT_SYMLINK_NOFOLLOW) catch {
+        std.os.Errno { code } => if code == std.os.ENOENT { return 0o644 } else { fail std.os.Errno { code } },
+    }
+    if std.sys.stat_meta(st).kind != .File { fail std.os.Errno { code: std.os.EINVAL } }
+    (std.sys.stat_mode(st) & 0o777).to_u32()
+}
+
+/// Lists a folder. Links show up as links and aren't followed.
+pub fn list_dir(policy: HostPolicy, path: str) -> Vec<std.sys.DirEntry> needs { std.os.Libc } fails { HostError, std.sys.IoError } {
+    let scoped = policy.scoped_path(path)?
+    try {
+        let dir = open_below(scoped.root, scoped.parts)?
+        defer std.os.DirFd.close_quiet(move dir)
+        dir.list_dir()?
+    } catch {
+        std.os.Errno { code } => fail std.sys.io_of(code, path),
+    }
+}

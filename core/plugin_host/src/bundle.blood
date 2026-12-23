@@ -1,0 +1,522 @@
+namespace one.core.plugin_host
+
+/// The largest program a VM takes: the runtime, the entry module and everything it imports.
+priv const MAX_BUNDLE: u64 = 4_000_000
+
+/// A plugin's modules, or a Thing's code, as one PsychoScript program. It is one program so a snapshot
+/// carries all of its own source and resumes without the files.
+pub struct Bundle {
+    priv source: str
+}
+
+/// `spec` against folder `base`, both relative to the plugin's folder with `""` as its root. `.None`
+/// when it would leave the folder.
+priv fn resolve_path(base: str, spec: str) -> Option<str> {
+    let parts: Vec<str> = []
+    if base != "" {
+        for p in base.split("/") { parts.push(p.clone()) }
+    }
+    for p in spec.split("/") {
+        if p == "" || p == "." { continue }
+        if p == ".." {
+            if parts.len() == 0 { return .None }
+            parts.truncate(parts.len() - 1)
+            continue
+        }
+        if p.contains("\\") || p.contains("\0") { return .None }
+        parts.push(p.clone())
+    }
+    if parts.len() == 0 { return .None }
+    .Some(std.text.join(parts, "/"))
+}
+
+priv fn folder_of(path: str) -> str {
+    let parts = path.split("/")
+    parts.truncate(parts.len() - 1)
+    std.text.join(parts, "/")
+}
+
+/// Bundles the module at `entry` in `dir`, and every file it imports. Only relative imports work:
+/// everything else a plugin needs is on `ctx`.
+pub fn bundle_dir(dir: str, entry: str) -> Bundle needs { std.sys.Fs } fails { HostError } {
+    let names: Vec<str> = [entry.clone()]
+    let modules: str = ""
+    let links: str = ""
+    let at = 0
+    while at < names.len() {
+        let name = names[at].clone()
+        at += 1
+        let text = read_module(dir, name) ?? fail HostError.not_found("can't read ${name}")
+        if name.ends_with(".json") {
+            if !is_one_json(text) { fail HostError.invalid("${name} is not JSON") }
+            modules.push("${std.json.encode<str>(name)}: function (module) { module.exports = ${text}\n},\n")
+            continue
+        }
+        let low = lower_module(name, text)?
+        modules.push(module_text(name, low.code))
+        links.push("${std.json.encode<str>(name)}: {")
+        for d in low.deps {
+            if !d.specifier.starts_with("./") && !d.specifier.starts_with("../") {
+                fail HostError.invalid("${name} imports '${d.specifier}', but only files in the plugin's own folder can be imported")
+            }
+            let .Some(path) = resolve_path(folder_of(name), d.specifier) else {
+                fail HostError.denied("${name} imports '${d.specifier}', which is outside the plugin's folder")
+            }
+            let found: str = ""
+            for tail in ["", ".ts", ".js", "/index.ts"] {
+                if found == "" && read_module(dir, "${path}${tail}") is .Some(_) { found = "${path}${tail}" }
+            }
+            if found == "" { fail HostError.not_found("${name} imports '${d.specifier}', which doesn't exist") }
+            links.push("${std.json.encode<str>(d.specifier)}: ${std.json.encode<str>(found)},")
+            if !names.contains(found) { names.push(found) }
+        }
+        links.push("},\n")
+    }
+    make_bundle(entry, modules, links)?
+}
+
+/// Bundles one TypeScript module with no imports, such as a script a person wrote in a Thing.
+pub fn bundle_script(name: str, source: str) -> Bundle fails { HostError } {
+    let low = lower_module(name, source)?
+    if low.deps.len() > 0 { fail HostError.invalid("${name} can't import anything") }
+    make_bundle(name, module_text(name, low.code), "")?
+}
+
+priv fn read_module(dir: str, name: str) -> Option<str> needs { std.sys.Fs } {
+    try { .Some(std.sys.Fs.read_text("${dir}/${name}")?) } catch {
+        std.sys.IoError { .. } => .None,
+        std.Malformed { .. } => .None,
+    }
+}
+
+priv fn lower_module(name: str, source: str) -> ps.EsmLowered fails { HostError } {
+    let low = ps.ps_lower_esm_to_cjs(source, true, MAX_BUNDLE)
+    if !low.ok { fail HostError.invalid("${name}: ${low.error}") }
+    low
+}
+
+priv fn module_text(name: str, code: str) -> str {
+    "${std.json.encode<str>(name)}: function (module, exports, require, __import_meta) {\n${code}\n},\n"
+}
+
+priv fn is_one_json(text: str) -> bool {
+    let c = std.json.Cursor.new(text)
+    try { c.skip_value()?; c.at_end() } catch { std.json.Bad { .. } => false }
+}
+
+priv fn make_bundle(entry: str, modules: str, links: str) -> Bundle fails { HostError } {
+    // The parameters hide PsychoScript's own globals of those names. A module can still use them for its own.
+    let source: str = "const __one_make_modules = (crypto, Math, env, fs, process, fetch, time) => ({\n"
+    source.push(modules)
+    source.push("});\nconst __one_links = {\n")
+    source.push(links)
+    source.push("};\nconst __one_entry = ${std.json.encode<str>(entry)};\n")
+    source.push(RUNTIME_JS)
+    if source.len() > MAX_BUNDLE { fail HostError.invalid("${entry} and its imports are over ${MAX_BUNDLE} bytes") }
+    Bundle { source }
+}
+
+/// The JavaScript side of `ctx`. It only gives the host calls a nice shape: plugin code could call
+/// `__one_host` itself and gain nothing, since every check happens in Blood.
+priv const RUNTIME_JS: str = r#"
+const __one_loaded = {};
+function __one_require(name) {
+  if (__one_loaded[name]) return __one_loaded[name].exports;
+  const module = (__one_loaded[name] = { exports: {} });
+  const links = __one_links[name] ?? {};
+  __one_modules[name](module, module.exports, (spec) => __one_require(links[spec]), { url: name });
+  return module.exports;
+}
+
+const __one = { handlers: new Map(), regs: null, waiting: [], count: 0 };
+
+function __one_op(op, args) {
+  const answer = __one_host(op, args);
+  __one.waiting.push(answer);
+  return answer;
+}
+
+// Runs `fn`, then waits for host calls it forgot to await, so none are lost.
+async function __one_run(fn) {
+  try {
+    return (await fn()) ?? null;
+  } finally {
+    while (__one.waiting.length > 0) {
+      const rest = __one.waiting;
+      __one.waiting = [];
+      await Promise.allSettled(rest);
+    }
+  }
+}
+
+// Keeps a handler and gives the entry that finds it again.
+function __one_entry_for(label, handler) {
+  if (!__one.regs) throw new Error("ctx can only register things while setup runs");
+  if (typeof handler !== "function") throw new TypeError(label + " needs a handler function");
+  const entry = label + ":" + ++__one.count;
+  __one.handlers.set(entry, handler);
+  return entry;
+}
+
+const __one_maybe_entry = (label, handler) => (handler === undefined || handler === null ? "" : __one_entry_for(label, handler));
+
+function __one_add(list, entry, handler, reg) {
+  if (!__one.regs) throw new Error("ctx can only register things while setup runs");
+  if (handler !== undefined) reg.entry = __one_entry_for(entry, handler);
+  __one.regs[list].push(reg);
+}
+
+const __one_is_handle = (text) => /^__secret_[0-9a-f]{16}_[0-9]+__$/.test(text);
+
+// Core opens the secret and only says yes or no.
+function __one_hmac(handle, payload, sig_hex) {
+  const bytes = typeof payload === "string" ? new TextEncoder().encode(payload) : new Uint8Array(payload.buffer ?? payload, payload.byteOffset ?? 0, payload.byteLength);
+  return __one_op("crypto.hmac_sha256_verify", { handle: __one_text(handle), payload: bytes.toBase64(), sig_hex: __one_text(sig_hex) });
+}
+
+const __one_crypto = { hmac_sha256_verify: __one_hmac };
+
+// The built-in `crypto`, except that a secret's handle works as an HMAC key to verify with. The key
+// object only holds the handle.
+const __one_subtle = {
+  async importKey(format, data, algorithm, extractable, usages) {
+    const text = format === "raw" && data?.byteLength < 100 ? new TextDecoder().decode(data) : "";
+    if (!__one_is_handle(text)) return crypto.subtle.importKey(format, data, algorithm, extractable, usages);
+    const hash = algorithm?.hash?.name ?? algorithm?.hash;
+    if (algorithm?.name !== "HMAC" || hash !== "SHA-256") throw new TypeError("a secret can only be a key for HMAC with SHA-256");
+    if (extractable || usages.some((u) => u !== "verify")) throw new TypeError("a secret can only be a key to verify with");
+    return { type: "secret", extractable: false, algorithm, usages, __one_handle: text };
+  },
+  async verify(algorithm, key, signature, data) {
+    if (!key?.__one_handle) return crypto.subtle.verify(algorithm, key, signature, data);
+    return __one_hmac(key.__one_handle, data, new Uint8Array(signature.buffer ?? signature, signature.byteOffset ?? 0, signature.byteLength).toHex());
+  },
+};
+for (const name of ["digest", "sign", "encrypt", "decrypt", "deriveBits", "deriveKey", "exportKey", "generateKey"]) {
+  __one_subtle[name] = (...args) => crypto.subtle[name](...args);
+}
+const __one_crypto_global = {
+  subtle: __one_subtle,
+  randomUUID: () => crypto.randomUUID(),
+  getRandomValues: (array) => crypto.getRandomValues(array),
+};
+// The built-in one repeats itself after a VM starts over from its image.
+const __one_math = Object.create(Math, {
+  random: {
+    value: () => {
+      const [high, low] = crypto.getRandomValues(new Uint32Array(2));
+      return (high * 2 ** 21 + (low >>> 11)) / 2 ** 53;
+    },
+  },
+});
+const __one_modules = __one_make_modules(__one_crypto_global, __one_math);
+
+const __one_text = (v) => (v === undefined || v === null ? "" : String(v));
+
+function __one_tool(spec, thing) {
+  __one_add("tools", "tool:" + spec.name, spec.handler ?? null, {
+    name: __one_text(spec.name),
+    thing_type: __one_text(spec.thing_type ?? thing),
+    description: __one_text(spec.description),
+    input_schema_json: JSON.stringify(spec.input_schema ?? { type: "object" }),
+    permission: __one_text(spec.permission),
+  });
+}
+
+function __one_response(r) {
+  const headers = {};
+  for (const h of r.headers) headers[h.name] = h.name in headers ? headers[h.name] + ", " + h.value : h.value;
+  return {
+    status: r.status,
+    ok: r.status >= 200 && r.status < 300,
+    url: r.url,
+    headers,
+    body: r.body,
+    text: async () => r.body,
+    json: async () => JSON.parse(r.body),
+  };
+}
+
+async function __one_fetch(url, opts = {}) {
+  const given = opts.headers ?? {};
+  const headers = (Array.isArray(given) ? given : Object.entries(given)).map(([name, value]) => ({ name: String(name), value: String(value) }));
+  let body = opts.body ?? null;
+  if (opts.json !== undefined) {
+    body = JSON.stringify(opts.json);
+    if (!headers.some((h) => h.name.toLowerCase() === "content-type")) headers.push({ name: "content-type", value: "application/json" });
+  }
+  if (body !== null && typeof body !== "string") throw new TypeError("ctx.http.fetch needs a text body");
+  const method = String(opts.method ?? "GET").toUpperCase();
+  const redirect = String(opts.redirect ?? "follow");
+  return __one_response(await __one_op("http.fetch", { method, url: String(url), headers, body, base64: !!opts.base64, redirect }));
+}
+
+const __one_db = {
+  query: (sql, params) => __one_op("db.query", { sql: __one_text(sql), params_json: JSON.stringify(params ?? []) }),
+  exec: (sql, params) => __one_op("db.exec", { sql: __one_text(sql), params_json: JSON.stringify(params ?? []) }),
+};
+
+// The caller's time with their offset, like 2026-12-24T01:30:00+10:00.
+function __one_now(offset) {
+  const two = (n) => String(n).padStart(2, "0");
+  const away = Math.abs(offset);
+  const local = new Date(Date.now() + offset * 60000).toISOString().slice(0, 19);
+  return local + (offset < 0 ? "-" : "+") + two(Math.floor(away / 60)) + ":" + two(away % 60);
+}
+
+// What a Thing's own code gets. `things/one.d.ts` describes it.
+function __one_thing_ctx(call, owner) {
+  return {
+    actor: call.actor,
+    now: __one_now(call.utc_offset_minutes),
+    config: call.thing?.config ?? {},
+    db: { query: __one_db.query, exec: async (sql, params) => ({ changes: await __one_db.exec(sql, params) }) },
+    blobs: {
+      async put(base64) {
+        const hash = await __one_op("blob.put", { base64: __one_text(base64) });
+        return { hash, size: (base64.length / 4) * 3 - (base64.endsWith("==") ? 2 : base64.endsWith("=") ? 1 : 0) };
+      },
+    },
+    http: { fetch: __one_fetch },
+    secret: { handle: (name) => __one_op("secret.handle", { name: __one_text(name) }) },
+    call: (connection, tool, input) => __one_op("connection.call", { connection, tool, input: input ?? {} }),
+    helper: { call: (method, params) => __one_op("helper.call", { method, params: params ?? null }) },
+    event: { emit: (name, payload) => __one_op("event.emit", { name: owner + "." + name, payload_json: JSON.stringify(payload ?? null) }) },
+    crypto: __one_crypto,
+    // Parks the run until Core carries it on. A `payload.at` in milliseconds says when to.
+    job: { wait: (kind, payload) => __one_op("job.wait", { kind: __one_text(kind), payload_json: JSON.stringify(payload ?? null) }) },
+  };
+}
+
+const __one_contract = (spec) => __one_add("contracts", "contract", undefined, { name: __one_text(spec.name), methods: spec.methods ?? [] });
+
+function __one_ctx(call) {
+  return {
+    call,
+    thing: {
+      register(spec) {
+        __one_add("things", "thing", undefined, {
+          type_id: __one_text(spec.type_id),
+          title: __one_text(spec.title),
+          description: __one_text(spec.description),
+          is_workspace_type: !!(spec.is_workspace ?? spec.is_workspace_type),
+          leaf: !!spec.leaf,
+          permissions: (spec.permissions ?? []).map((p) => ({
+            permission: __one_text(p.permission), role: __one_text(p.role), title: __one_text(p.title),
+          })),
+          config_schema_json: JSON.stringify(spec.config_schema ?? { type: "object" }),
+          methods: Object.entries(spec.methods ?? {}).map(([name, m]) => ({
+            name, permission: __one_text(m.permission), entry: __one_entry_for("method:" + spec.type_id + "." + name, m.handler),
+          })),
+        });
+        for (const tool of spec.tools ?? []) __one_tool(tool, spec.type_id);
+      },
+      get: (id) => __one_op("thing.get", { id }),
+      list: (filter) => __one_op("thing.list", { ...filter }),
+      path: (id) => __one_op("thing.path", { id }),
+      connections: (id) => __one_op("thing.connections", { id }),
+      create: (input) => __one_op("thing.create", { ...input }),
+      update: (id, change) => __one_op("thing.update", { ...change, id }),
+      delete: (id) => __one_op("thing.delete", { id }),
+      connect: (id, to, name) => __one_op("thing.connect", { id, to, name: name ?? null }),
+      call: (id, method, input) => __one_op("thing.call", { id, method, input: input ?? null }),
+    },
+    tool: {
+      register: (spec) => __one_tool(spec, ""),
+      sync: (thing_id, tools, method) => __one_op("tool.sync", { thing_id, method, tools }),
+    },
+    hook: {
+      run: (name, input) => __one_op("hook.run", { name, input: input ?? null }),
+      apply: (name, value) => __one_op("hook.apply", { name, input: value ?? null }),
+      on: (name, fn, opts) =>
+        __one_add("hooks", "hook:" + name, fn ?? null, { name: __one_text(name), transform: false, priority: opts?.priority ?? 0 }),
+    },
+    transform: (domain, fn, opts) =>
+      __one_add("hooks", "transform:" + domain, fn ?? null, { name: __one_text(domain), transform: true, priority: opts?.priority ?? 0 }),
+    event: {
+      on: (name, fn) => __one_add("events", "event:" + name, fn ?? null, { name: __one_text(name) }),
+      emit: (name, payload) => __one_op("event.emit", { name: __one_text(name), payload_json: JSON.stringify(payload ?? null) }),
+    },
+    contract: {
+      define: __one_contract,
+      register: __one_contract,
+      provide: (contract, id, impl) => {
+        const methods = Object.keys(impl).filter((k) => typeof impl[k] === "function");
+        __one_add("providers", "provide:" + contract, (method, input, ctx) => impl[method](input, ctx), {
+          contract: __one_text(contract),
+          id: __one_text(id),
+          methods,
+        });
+      },
+      list: (contract) => __one_op("contract.list", { contract }),
+      call: (contract, id, method, input) => __one_op("contract.call", { contract, id, method, input: input ?? null }),
+    },
+    surface: {
+      register(spec) {
+        const label = "surface:" + spec.id;
+        __one_add("surfaces", label, undefined, {
+          id: __one_text(spec.id),
+          title: __one_text(spec.title),
+          icon: __one_text(spec.icon),
+          placement: __one_text(spec.placement),
+          view: __one_text(spec.view),
+          schemes: spec.opens?.schemes ?? [],
+          open: spec.opens ? __one_entry_for(label, spec.opens.handler) : "",
+          badge: __one_maybe_entry(label, spec.badge),
+          render: __one_maybe_entry(label, spec.render),
+          on_action: __one_maybe_entry(label, spec.on_action),
+        });
+      },
+    },
+    share: {
+      register: (spec) => __one_add("shares", "share", spec.handler ?? null, { title: __one_text(spec.title), types: spec.types ?? [] }),
+    },
+    jobs: {
+      on: (name, fn) => __one_add("jobs", "job:" + name, fn ?? null, { name: __one_text(name) }),
+      schedule: (job) => __one_op("jobs.schedule", { ...job }),
+      cancel: (name, key) => __one_op("jobs.cancel", { name, key }),
+    },
+    sign: { request: (command) => __one_op("sign.request", { ...command }) },
+    code: {
+      run: (input) => __one_op("code.run", { ...input }),
+      fetch: (source) => __one_op("code.fetch", { ...source }),
+    },
+    notify: { send: (input) => __one_op("notify.send", { ...input }) },
+    device: {
+      process: {
+        run: (device, input) => __one_op("device.process.run", { ...input, device }),
+        spawn: (device, input) => __one_op("device.process.spawn", { ...input, device }),
+        read: (device, id, options) => __one_op("device.process.read", { ...options, device, id }),
+        write: (device, id, text, options) => __one_op("device.process.write", { ...options, device, id, text }),
+        kill: (device, id) => __one_op("device.process.kill", { device, id }),
+      },
+      pty: {
+        spawn: (device, input) => __one_op("device.pty.spawn", { ...input, device }),
+        write: (device, id, data) => __one_op("device.pty.write", { device, id, data }),
+        resize: (device, id, cols, rows) => __one_op("device.pty.resize", { device, id, cols, rows }),
+        read: (device, id, options) => __one_op("device.pty.read", { ...options, device, id }),
+        close: (device, id) => __one_op("device.pty.close", { device, id }),
+      },
+      files: {
+        list: (device, path) => __one_op("device.files.list", { device, path }),
+        read: (device, path) => __one_op("device.files.read", { device, path }),
+      },
+      native: {
+        install: (device, signed) => __one_op("device.native.install", { device, signed }),
+        remove: (device, thing_id) => __one_op("device.native.remove", { device, thing_id }),
+        call: (device, input) => __one_op("device.native.call", { ...input, device }),
+      },
+      transcript: {
+        append: (device, session_id, frame) => __one_op("device.transcript.append", { ...frame, device, session_id }),
+        read: (session_id, options) => __one_op("device.transcript.read", { ...options, session_id }),
+      },
+    },
+    browser: {
+      tabs: () => __one_op("browser.tabs", {}),
+      open: (input) => __one_op("browser.open", { ...input }),
+      navigate: (tab, url) => __one_op("browser.navigate", { tab, url }),
+      close: (tab) => __one_op("browser.close", { tab }),
+      snapshot: (tab) => __one_op("browser.snapshot", { tab }),
+      click: (tab, ref) => __one_op("browser.click", { tab, ref }),
+      fill: (tab, ref, text) => __one_op("browser.fill", { tab, ref, text }),
+      screenshot: (tab) => __one_op("browser.screenshot", { tab }),
+      console: (tab, limit) => __one_op("browser.console", { tab, limit }),
+      network: (tab, limit) => __one_op("browser.network", { tab, limit }),
+      configure: (profile_id, settings) => __one_op("browser.configure", { ...settings, profile_id }),
+      sync_cookies: (profile_id) => __one_op("browser.sync_cookies", { profile_id }),
+    },
+    crypto: __one_crypto,
+    // A handle to put in a request. The value itself never comes here.
+    secret: (name) => __one_op("secret.handle", { name: __one_text(name) }),
+    http: {
+      fetch: __one_fetch,
+      serve: (type_id, fn) => __one_add("pages", "page:" + type_id, fn ?? null, { type_id: __one_text(type_id) }),
+    },
+    kv: {
+      async get(key) {
+        const found = await __one_op("kv.get", { key: __one_text(key) });
+        return found === null ? undefined : JSON.parse(found);
+      },
+      set: (key, value) => __one_op("kv.set", { key: __one_text(key), value_json: JSON.stringify(value ?? null) }),
+      delete: (key) => __one_op("kv.delete", { key: __one_text(key) }),
+      keys: (prefix) => __one_op("kv.keys", { prefix: __one_text(prefix) }),
+    },
+    db: {
+      ...__one_db,
+      open: (thing_id) => ({
+        query: (sql, params) => __one_op("db.open.query", { thing_id, sql: __one_text(sql), params: params ?? [] }),
+        exec: (sql, params) => __one_op("db.open.exec", { thing_id, sql: __one_text(sql), params: params ?? [] }),
+        snapshot: () => __one_op("db.open.snapshot", { thing_id }),
+      }),
+    },
+    // Blobs cross as base64 text.
+    blobs: {
+      put: (base64) => __one_op("blob.put", { base64: __one_text(base64) }),
+      get: (id) => __one_op("blob.get", { id: __one_text(id) }),
+    },
+    job: {
+      start: (name, input) => __one_op("job.start", { name: __one_text(name), input_json: JSON.stringify(input ?? null) }),
+      // Parks the job until Core answers, even if that is days and a restart away.
+      wait: (kind, payload) => __one_op("job.wait", { kind: __one_text(kind), payload_json: JSON.stringify(payload ?? null) }),
+    },
+  };
+}
+
+function __one_handler(entry) {
+  const handler = __one.handlers.get(entry);
+  if (!handler) throw new Error("there is no handler " + entry);
+  return handler;
+}
+
+return {
+  load() {
+    __one_require(__one_entry);
+  },
+  setup: (call) =>
+    __one_run(async () => {
+      const mod = __one_require(__one_entry);
+      const setup = mod.setup ?? mod.default?.setup;
+      if (typeof setup !== "function") throw new Error(__one_entry + " doesn't export setup(ctx)");
+      __one.regs = { things: [], tools: [], hooks: [], events: [], contracts: [], providers: [], surfaces: [], shares: [], pages: [], jobs: [] };
+      try {
+        await setup(__one_ctx(call));
+        return __one.regs;
+      } finally {
+        __one.regs = null;
+      }
+    }),
+  // Calls a function that a Thing's code exports.
+  thing: (name, input, call, owner) =>
+    __one_run(async () => {
+      const mod = __one_require(__one_entry);
+      if (!Object.keys(mod).includes(name) || typeof mod[name] !== "function") throw new Error("this code has no function " + name);
+      return mod[name](input, __one_thing_ctx(call, owner));
+    }),
+  handle: (entry, input, call) => __one_run(() => __one_handler(entry)(input, __one_ctx(call))),
+  provide: (entry, method, input, call) => __one_run(() => __one_handler(entry)(method, input, __one_ctx(call))),
+  hook: (entry, action, call) =>
+    __one_run(async () => {
+      const r = (await __one_handler(entry)(action, __one_ctx(call))) ?? {};
+      const veto = r.veto === undefined || r.veto === null || r.veto === false ? null : r.veto === true ? "refused" : String(r.veto);
+      return { veto, permissions: r.permissions ?? null };
+    }),
+  transform: (entry, value, call) =>
+    __one_run(async () => {
+      const next = await __one_handler(entry)(value, __one_ctx(call));
+      return next === undefined ? value : next;
+    }),
+  job: (name, input, call) =>
+    __one_run(async () => {
+      const mod = __one_require(__one_entry);
+      const jobs = mod.jobs ?? mod.default?.jobs ?? {};
+      if (!Object.keys(jobs).includes(name) || typeof jobs[name] !== "function") throw new Error("there is no job " + name);
+      return jobs[name](input, __one_ctx(call));
+    }),
+  dispose: (call) =>
+    __one_run(async () => {
+      const mod = __one_require(__one_entry);
+      const dispose = mod.dispose ?? mod.default?.dispose;
+      if (typeof dispose === "function") await dispose(__one_ctx(call));
+    }),
+};
+"#

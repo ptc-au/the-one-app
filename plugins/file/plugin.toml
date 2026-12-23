@@ -1,0 +1,9 @@
+id = "file"
+name = "File"
+version = "0.1.0"
+description = "Keeps files and folders, and takes what you share from other apps."
+entry = "index.ts"
+requires = []
+caps = [
+  { kind = "blobs" },
+]

@@ -1,0 +1,357 @@
+namespace one.core.store
+
+// Workspaces
+
+@derive(std.Eq, std.Show, std.Json)
+pub struct Workspace {
+    id: str,
+    parent_id: Option<str>,
+    /// `/<root id>/.../<own id>/`
+    path: str,
+    name: str,
+    kind: str,
+    /// A leaf holds Things but no child workspaces.
+    leaf: bool,
+    /// Roles from above stop here.
+    is_private: bool,
+    opens_with: Option<str>,
+    shows_things: bool,
+    archived_at: Option<i64>,
+    created_at: i64,
+    updated_at: i64,
+}
+
+pub struct NewWorkspace {
+    parent_id: Option<str> = .None,
+    name: str,
+    kind: str,
+    leaf: bool = false,
+    is_private: bool = false,
+    opens_with: Option<str> = .None,
+    shows_things: bool = true,
+}
+
+/// The ids on this workspace's path, root first and itself last.
+pub fn Workspace.path_ids(w: Workspace) -> Vec<str> {
+    let ids: Vec<str> = []
+    for id in w.path.split("/") { if !id.is_empty() { ids.push(id.clone()) } }
+    ids
+}
+
+priv const WORKSPACE_COLS: str = "id, parent_id, path, name, kind, leaf, is_private, opens_with, shows_things, archived_at, created_at, updated_at"
+
+priv fn workspace_of(r: bsqlite.OutRow) -> Workspace {
+    Workspace {
+        id: text_at(r, 0), parent_id: opt_text_at(r, 1), path: text_at(r, 2), name: text_at(r, 3), kind: text_at(r, 4),
+        leaf: bool_at(r, 5), is_private: bool_at(r, 6), opens_with: opt_text_at(r, 7), shows_things: bool_at(r, 8),
+        archived_at: opt_int_at(r, 9), created_at: int_at(r, 10), updated_at: int_at(r, 11),
+    }
+}
+
+priv fn workspaces_of(rows: Vec<bsqlite.OutRow>) -> Vec<Workspace> {
+    let out: Vec<Workspace> = []
+    for r in rows { out.push(workspace_of(r)) }
+    out
+}
+
+/// The path a child of `parent_id` starts with.
+priv fn path_under(mut s: Store, parent_id: Option<str>) -> str needs { std.sys.Fs } fails { StoreError } {
+    let .Some(p) = parent_id else { return "/" }
+    let parent = s.get_workspace(p)?
+    if parent.leaf { fail .Invalid }
+    parent.path
+}
+
+pub fn Store.create_workspace(mut s: Store, new: NewWorkspace) -> Workspace needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { StoreError } {
+    if new.name.is_empty() || new.kind.is_empty() { fail .Invalid }
+    let id = new_id()
+    let now = now_ms()
+    begin(mut s)?
+    errdefer rollback(mut s)
+    let base = path_under(mut s, new.parent_id)?
+    let _ = write(mut s, "INSERT INTO workspaces($WORKSPACE_COLS) VALUES(?,?,?,?,?,?,?,?,?,NULL,?,?)", [
+        txt(id), opt_txt(new.parent_id), txt("$base$id/"), txt(new.name), txt(new.kind), flag(new.leaf), flag(new.is_private),
+        opt_txt(new.opens_with), flag(new.shows_things), int(now), int(now),
+    ])?
+    let made = s.get_workspace(id)?
+    commit(mut s)?
+    made
+}
+
+/// Finds an archived workspace too, so it can be restored.
+pub fn Store.get_workspace(mut s: Store, id: str) -> Workspace needs { std.sys.Fs } fails { StoreError } {
+    let rows = select(mut s, "SELECT $WORKSPACE_COLS FROM workspaces WHERE id = ?", [txt(id)])?
+    if rows.is_empty() { fail .NotFound }
+    workspace_of(rows[0])
+}
+
+/// Every workspace, archived ones included, with parents before their children.
+pub fn Store.list_workspaces(mut s: Store) -> Vec<Workspace> needs { std.sys.Fs } fails { StoreError } {
+    workspaces_of(select(mut s, "SELECT $WORKSPACE_COLS FROM workspaces ORDER BY path", [])?)
+}
+
+/// The direct children that are not archived, or the roots for `.None`.
+pub fn Store.list_children(mut s: Store, parent_id: Option<str>) -> Vec<Workspace> needs { std.sys.Fs } fails { StoreError } {
+    workspaces_of(match parent_id {
+        .Some(p) => select(mut s, "SELECT $WORKSPACE_COLS FROM workspaces WHERE parent_id = ? AND archived_at IS NULL ORDER BY name, id", [txt(p)])?,
+        .None => select(mut s, "SELECT $WORKSPACE_COLS FROM workspaces WHERE parent_id IS NULL AND archived_at IS NULL ORDER BY name, id", [])?,
+    })
+}
+
+/// Saves `name`, `is_private`, `opens_with` and `shows_things` from `w`. Moving and archiving have
+/// their own calls; `kind` and `leaf` are fixed when the workspace is made.
+pub fn Store.update_workspace(mut s: Store, w: Workspace) needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    if w.name.is_empty() { fail .Invalid }
+    write_one(mut s, "UPDATE workspaces SET name = ?, is_private = ?, opens_with = ?, shows_things = ?, updated_at = ? WHERE id = ?",
+        [txt(w.name), flag(w.is_private), opt_txt(w.opens_with), flag(w.shows_things), int(now_ms()), txt(w.id)])?
+}
+
+/// Moves a workspace and everything below it.
+pub fn Store.move_workspace(mut s: Store, id: str, new_parent: Option<str>) needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    begin(mut s)?
+    errdefer rollback(mut s)
+    let old = s.get_workspace(id)?.path
+    let base = path_under(mut s, new_parent)?
+    if base.starts_with(old) { fail .Invalid }
+    write_one(mut s, "UPDATE workspaces SET parent_id = ?, updated_at = ? WHERE id = ?", [opt_txt(new_parent), int(now_ms()), txt(id)])?
+    // `0` is the character after `/`, so this range is the workspace and everything below it.
+    let _ = write(mut s, "UPDATE workspaces SET path = ? || substr(path, ?) WHERE path >= ? AND path < ?",
+        [txt("$base$id/"), int(old.len().to_i64() + 1), txt(old), txt("${old[0..old.len() - 1]}0")])?
+    commit(mut s)?
+}
+
+/// Soft delete. Everything below is hidden with it and comes back with it.
+pub fn Store.archive_workspace(mut s: Store, id: str) needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    write_one(mut s, "UPDATE workspaces SET archived_at = ? WHERE id = ?", [int(now_ms()), txt(id)])?
+}
+
+pub fn Store.restore_workspace(mut s: Store, id: str) needs { std.sys.Fs } fails { StoreError } {
+    write_one(mut s, "UPDATE workspaces SET archived_at = NULL WHERE id = ?", [txt(id)])?
+}
+
+// Things
+
+@derive(std.Eq, std.Show, std.Json)
+pub struct Thing {
+    id: str,
+    workspace_id: str,
+    thing_type: str,
+    name: str,
+    subtype: Option<str>,
+    source_url: Option<str>,
+    source_ref: Option<str>,
+    source_signer: Option<str>,
+    config_toml: str,
+    data_json: str,
+    revision: i64,
+    archived_at: Option<i64>,
+    created_at: i64,
+    updated_at: i64,
+}
+
+pub struct NewThing {
+    workspace_id: str,
+    thing_type: str,
+    name: str,
+    subtype: Option<str> = .None,
+    source_url: Option<str> = .None,
+    source_ref: Option<str> = .None,
+    source_signer: Option<str> = .None,
+    config_toml: str = "",
+    data_json: str = "{}",
+}
+
+@derive(std.Eq, std.Show, std.Json)
+pub struct ThingRevision { thing_id: str, revision: i64, config_toml: str, data_json: str, changed_by: str, created_at: i64 }
+
+priv const THING_COLS: str = "id, workspace_id, thing_type, name, subtype, source_url, source_ref, source_signer, config_toml, data_json, revision, archived_at, created_at, updated_at"
+
+priv fn thing_of(r: bsqlite.OutRow) -> Thing {
+    Thing {
+        id: text_at(r, 0), workspace_id: text_at(r, 1), thing_type: text_at(r, 2), name: text_at(r, 3), subtype: opt_text_at(r, 4),
+        source_url: opt_text_at(r, 5), source_ref: opt_text_at(r, 6), source_signer: opt_text_at(r, 7),
+        config_toml: text_at(r, 8), data_json: text_at(r, 9), revision: int_at(r, 10),
+        archived_at: opt_int_at(r, 11), created_at: int_at(r, 12), updated_at: int_at(r, 13),
+    }
+}
+
+priv fn things_of(rows: Vec<bsqlite.OutRow>) -> Vec<Thing> {
+    let out: Vec<Thing> = []
+    for r in rows { out.push(thing_of(r)) }
+    out
+}
+
+/// Copies the Thing's current contents into its history.
+priv fn record_revision(mut s: Store, thing_id: str, changed_by: str, now: i64) needs { std.sys.Fs } fails { StoreError } {
+    write_one(mut s, "INSERT INTO thing_history(thing_id, revision, config_toml, data_json, changed_by, created_at) SELECT id, revision, config_toml, data_json, ?, ? FROM things WHERE id = ?",
+        [txt(changed_by), int(now), txt(thing_id)])?
+}
+
+/// Makes a Thing at revision 1. `changed_by` goes in its history.
+pub fn Store.create_thing(mut s: Store, new: NewThing, changed_by: str) -> Thing needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { StoreError } {
+    if new.name.is_empty() || new.thing_type.is_empty() { fail .Invalid }
+    let id = new_id()
+    let now = now_ms()
+    begin(mut s)?
+    errdefer rollback(mut s)
+    let _ = write(mut s, "INSERT INTO things($THING_COLS) VALUES(?,?,?,?,?,?,?,?,?,?,1,NULL,?,?)", [
+        txt(id), txt(new.workspace_id), txt(new.thing_type), txt(new.name), opt_txt(new.subtype), opt_txt(new.source_url),
+        opt_txt(new.source_ref), opt_txt(new.source_signer), txt(new.config_toml), txt(new.data_json), int(now), int(now),
+    ])?
+    record_revision(mut s, id, changed_by, now)?
+    let made = s.get_thing(id)?
+    commit(mut s)?
+    made
+}
+
+/// Finds an archived Thing too, so it can be restored.
+pub fn Store.get_thing(mut s: Store, id: str) -> Thing needs { std.sys.Fs } fails { StoreError } {
+    let rows = select(mut s, "SELECT $THING_COLS FROM things WHERE id = ?", [txt(id)])?
+    if rows.is_empty() { fail .NotFound }
+    thing_of(rows[0])
+}
+
+/// The Things in one workspace that are not archived.
+pub fn Store.list_things(mut s: Store, workspace_id: str) -> Vec<Thing> needs { std.sys.Fs } fails { StoreError } {
+    things_of(select(mut s, "SELECT $THING_COLS FROM things WHERE workspace_id = ? AND archived_at IS NULL ORDER BY name, id", [txt(workspace_id)])?)
+}
+
+/// Every Thing of one type that is not archived, in any workspace.
+pub fn Store.list_things_of_type(mut s: Store, thing_type: str) -> Vec<Thing> needs { std.sys.Fs } fails { StoreError } {
+    things_of(select(mut s, "SELECT $THING_COLS FROM things WHERE thing_type = ? AND archived_at IS NULL ORDER BY id", [txt(thing_type)])?)
+}
+
+pub fn Store.list_archived_things(mut s: Store, workspace_id: str) -> Vec<Thing> needs { std.sys.Fs } fails { StoreError } {
+    things_of(select(mut s, "SELECT $THING_COLS FROM things WHERE workspace_id = ? AND archived_at IS NOT NULL ORDER BY archived_at DESC, id", [txt(workspace_id)])?)
+}
+
+/// Saves new contents as the next revision. Fails `.Conflict` when the Thing is no longer at
+/// `expected_revision`, so two editors can't overwrite each other.
+pub fn Store.update_thing(mut s: Store, id: str, expected_revision: i64, config_toml: str, data_json: str, changed_by: str) -> Thing needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let now = now_ms()
+    begin(mut s)?
+    errdefer rollback(mut s)
+    if s.get_thing(id)?.revision != expected_revision { fail .Conflict }
+    write_one(mut s, "UPDATE things SET config_toml = ?, data_json = ?, revision = revision + 1, updated_at = ? WHERE id = ?",
+        [txt(config_toml), txt(data_json), int(now), txt(id)])?
+    record_revision(mut s, id, changed_by, now)?
+    let saved = s.get_thing(id)?
+    commit(mut s)?
+    saved
+}
+
+pub fn Store.rename_thing(mut s: Store, id: str, name: str) needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    if name.is_empty() { fail .Invalid }
+    write_one(mut s, "UPDATE things SET name = ?, updated_at = ? WHERE id = ?", [txt(name), int(now_ms()), txt(id)])?
+}
+
+pub fn Store.move_thing(mut s: Store, id: str, workspace_id: str) needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    write_one(mut s, "UPDATE things SET workspace_id = ?, updated_at = ? WHERE id = ?", [txt(workspace_id), int(now_ms()), txt(id)])?
+}
+
+/// Where the Thing's code comes from: a git URL, a pinned version and who signed it.
+pub fn Store.set_thing_source(mut s: Store, id: str, url: Option<str>, r#ref: Option<str>, signer: Option<str>) needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    write_one(mut s, "UPDATE things SET source_url = ?, source_ref = ?, source_signer = ?, updated_at = ? WHERE id = ?",
+        [opt_txt(url), opt_txt(r#ref), opt_txt(signer), int(now_ms()), txt(id)])?
+}
+
+pub fn Store.archive_thing(mut s: Store, id: str) needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    write_one(mut s, "UPDATE things SET archived_at = ? WHERE id = ?", [int(now_ms()), txt(id)])?
+}
+
+pub fn Store.restore_thing(mut s: Store, id: str) needs { std.sys.Fs } fails { StoreError } {
+    write_one(mut s, "UPDATE things SET archived_at = NULL WHERE id = ?", [txt(id)])?
+}
+
+/// Every revision of a Thing, newest first. The first one is what it holds now.
+pub fn Store.list_history(mut s: Store, thing_id: str) -> Vec<ThingRevision> needs { std.sys.Fs } fails { StoreError } {
+    let rows = select(mut s, "SELECT thing_id, revision, config_toml, data_json, changed_by, created_at FROM thing_history WHERE thing_id = ? ORDER BY revision DESC", [txt(thing_id)])?
+    let out: Vec<ThingRevision> = []
+    for r in rows {
+        out.push(ThingRevision {
+            thing_id: text_at(r, 0), revision: int_at(r, 1), config_toml: text_at(r, 2), data_json: text_at(r, 3),
+            changed_by: text_at(r, 4), created_at: int_at(r, 5),
+        })
+    }
+    out
+}
+
+/// Saves an old revision's contents as a new revision.
+pub fn Store.restore_revision(mut s: Store, thing_id: str, revision: i64, changed_by: str) -> Thing needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let rows = select(mut s, "SELECT config_toml, data_json FROM thing_history WHERE thing_id = ? AND revision = ?", [txt(thing_id), int(revision)])?
+    if rows.is_empty() { fail .NotFound }
+    let current = s.get_thing(thing_id)?.revision
+    s.update_thing(thing_id, current, text_at(rows[0], 0), text_at(rows[0], 1), changed_by)?
+}
+
+// Connections
+
+/// `from_thing` may use `to_thing`. `allow_rules_json` limits where a secret may be sent through it.
+@derive(std.Eq, std.Show, std.Json)
+pub struct Connection {
+    id: str,
+    from_thing: str,
+    to_thing: str,
+    label: str,
+    allow_rules_json: str,
+    grant_sig: Option<str>,
+    signer_pub: Option<str>,
+    created_at: i64,
+}
+
+pub struct NewConnection {
+    from_thing: str,
+    to_thing: str,
+    label: str = "",
+    allow_rules: Vec<one.core.crypto.AllowRule> = [],
+    grant_sig: Option<str> = .None,
+    signer_pub: Option<str> = .None,
+}
+
+/// The connection's rules. Text that does not parse gives no rules, which allows nothing.
+pub fn Connection.allow_rules(c: Connection) -> Vec<one.core.crypto.AllowRule> { parse_rules(c.allow_rules_json) }
+
+priv fn parse_rules(json: str) -> Vec<one.core.crypto.AllowRule> {
+    let none: Vec<one.core.crypto.AllowRule> = []
+    try { std.json.decode<Vec<one.core.crypto.AllowRule>>(json)? } catch { std.json.Bad { .. } => none }
+}
+
+priv const CONNECTION_COLS: str = "id, from_thing, to_thing, label, allow_rules_json, grant_sig, signer_pub, created_at"
+
+priv fn connections_of(rows: Vec<bsqlite.OutRow>) -> Vec<Connection> {
+    let out: Vec<Connection> = []
+    for r in rows {
+        out.push(Connection {
+            id: text_at(r, 0), from_thing: text_at(r, 1), to_thing: text_at(r, 2), label: text_at(r, 3),
+            allow_rules_json: text_at(r, 4), grant_sig: opt_text_at(r, 5), signer_pub: opt_text_at(r, 6), created_at: int_at(r, 7),
+        })
+    }
+    out
+}
+
+pub fn Store.create_connection(mut s: Store, new: NewConnection) -> Connection needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { StoreError } {
+    let id = new_id()
+    let _ = write(mut s, "INSERT INTO connections($CONNECTION_COLS) VALUES(?,?,?,?,?,?,?,?)", [
+        txt(id), txt(new.from_thing), txt(new.to_thing), txt(new.label), txt(std.json.encode(new.allow_rules)),
+        opt_txt(new.grant_sig), opt_txt(new.signer_pub), int(now_ms()),
+    ])?
+    s.get_connection(id)?
+}
+
+pub fn Store.get_connection(mut s: Store, id: str) -> Connection needs { std.sys.Fs } fails { StoreError } {
+    let found = connections_of(select(mut s, "SELECT $CONNECTION_COLS FROM connections WHERE id = ?", [txt(id)])?)
+    if found.is_empty() { fail .NotFound }
+    found[0].clone()
+}
+
+pub fn Store.list_connections_from(mut s: Store, thing_id: str) -> Vec<Connection> needs { std.sys.Fs } fails { StoreError } {
+    connections_of(select(mut s, "SELECT $CONNECTION_COLS FROM connections WHERE from_thing = ? ORDER BY id", [txt(thing_id)])?)
+}
+
+pub fn Store.list_connections_to(mut s: Store, thing_id: str) -> Vec<Connection> needs { std.sys.Fs } fails { StoreError } {
+    connections_of(select(mut s, "SELECT $CONNECTION_COLS FROM connections WHERE to_thing = ? ORDER BY id", [txt(thing_id)])?)
+}
+
+pub fn Store.delete_connection(mut s: Store, id: str) needs { std.sys.Fs } fails { StoreError } {
+    write_one(mut s, "DELETE FROM connections WHERE id = ?", [txt(id)])?
+}

@@ -1,0 +1,142 @@
+/// What the Shell draws: one snapshot of the tree, read from `GET /api/shell/snapshot`.
+namespace one.shell
+
+pub struct Failure { pub message: str }
+
+pub struct Workspace { id: str, name: str, parent: str, private: bool }
+pub struct Thing { id: str, workspace: str, kind: str, name: str, url: str, toml: str, device: str, private: bool }
+pub struct Member { workspace: str, name: str, kind: str, role: str, inherited: bool }
+pub struct Device { id: str, name: str, os: str, online: bool, fingerprint: str }
+pub struct Grant { id: str, device: str, subject: str, scope: str, status: str }
+pub struct Turn { role: str, text: str }
+pub struct Helper { name: str, driver: str, status: str }
+pub struct Ask { id: str, label: str, allow: str }
+pub struct Session {
+    id: str, workspace: str, title: str, driver: str, device: str, status: str
+    turns: Vec<Turn>, helpers: Vec<Helper>, ask: Option<Ask>
+}
+pub struct Widget { id: str, workspace: str, title: str, layout: std.json.Value }
+
+pub struct World {
+    user: str = ""
+    workspaces: Vec<Workspace> = []
+    things: Vec<Thing> = []
+    members: Vec<Member> = []
+    devices: Vec<Device> = []
+    grants: Vec<Grant> = []
+    sessions: Vec<Session> = []
+    widgets: Vec<Widget> = []
+}
+
+pub const ROLES: [str; 4] = ["viewer", "member", "editor", "admin"]
+
+pub fn text_at(v: std.json.Value, key: str) -> str {
+    let .Some(found) = v.get_first_view(key) else { return "" }
+    found.as_str() ?? ""
+}
+
+pub fn flag_at(v: std.json.Value, key: str) -> bool {
+    let .Some(found) = v.get_first_view(key) else { return false }
+    found.as_bool() ?? false
+}
+
+pub fn quoted(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    std.json.push_str(mut out, s)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+fn each<T>(v: std.json.Value, key: str, read: |std.json.Value| -> T) -> Vec<T> {
+    let out: Vec<T> = []
+    if v.get_first_view(key) is .Some(rows) {
+        for i in 0..rows.len() { if rows.at_view(i) is .Some(row) { out.push(read(row)) } }
+    }
+    out
+}
+
+pub fn World.parse(text: str) -> World fails { Failure } {
+    let v = try { std.json.Value.parse(text)? } catch {
+        std.json.Bad { .. } => fail Failure { message: "Core sent something that is not JSON" }
+    }
+    if v.get_first_view("workspaces") is .None { fail Failure { message: "Core sent no workspaces" } }
+    World {
+        user: match v.get_first_view("user") { .Some(u) => text_at(u, "name"), .None => "" }
+        workspaces: each(v, "workspaces", |r| Workspace {
+            id: text_at(r, "id"), name: text_at(r, "name"), parent: text_at(r, "parent"), private: flag_at(r, "private")
+        })
+        things: each(v, "things", |r| Thing {
+            id: text_at(r, "id"), workspace: text_at(r, "workspace"), kind: text_at(r, "type"), name: text_at(r, "name")
+            url: text_at(r, "url"), toml: text_at(r, "toml"), device: text_at(r, "device"), private: flag_at(r, "private")
+        })
+        members: each(v, "members", |r| Member {
+            workspace: text_at(r, "workspace"), name: text_at(r, "name"), kind: text_at(r, "kind"), role: text_at(r, "role")
+            inherited: flag_at(r, "inherited")
+        })
+        devices: each(v, "devices", |r| Device {
+            id: text_at(r, "id"), name: text_at(r, "name"), os: text_at(r, "os"), online: flag_at(r, "online"), fingerprint: text_at(r, "fingerprint")
+        })
+        grants: each(v, "grants", |r| Grant {
+            id: text_at(r, "id"), device: text_at(r, "device"), subject: text_at(r, "subject"), scope: text_at(r, "scope"), status: text_at(r, "status")
+        })
+        sessions: each(v, "sessions", |r| Session {
+            id: text_at(r, "id"), workspace: text_at(r, "workspace"), title: text_at(r, "title"), driver: text_at(r, "driver")
+            device: text_at(r, "device"), status: text_at(r, "status")
+            turns: each(r, "messages", |m| Turn { role: text_at(m, "role"), text: text_at(m, "text") })
+            helpers: each(r, "subagents", |m| Helper { name: text_at(m, "name"), driver: text_at(m, "driver"), status: text_at(m, "status") })
+            ask: match r.get_first_view("secret") {
+                .Some(s) => if s.is_object() { Option.Some(Ask { id: text_at(s, "id"), label: text_at(s, "label"), allow: text_at(s, "allow") }) } else { Option.None }
+                .None => Option.None
+            }
+        })
+        widgets: each(v, "widgets", |r| Widget {
+            id: text_at(r, "id"), workspace: text_at(r, "workspace"), title: text_at(r, "title")
+            layout: match r.get_first_view("layout") { .Some(l) => l.to_owned(), .None => std.json.Value.Null }
+        })
+    }
+}
+
+pub fn World.workspace_ix(w: World, id: str) -> Option<u64> {
+    for i in 0..w.workspaces.len() { if w.workspaces[i].id == id { return .Some(i) } }
+    .None
+}
+pub fn World.thing_ix(w: World, id: str) -> Option<u64> {
+    for i in 0..w.things.len() { if w.things[i].id == id { return .Some(i) } }
+    .None
+}
+pub fn World.session_ix(w: World, id: str) -> Option<u64> {
+    for i in 0..w.sessions.len() { if w.sessions[i].id == id { return .Some(i) } }
+    .None
+}
+pub fn World.device_name(w: World, id: str) -> str {
+    for d in w.devices { if d.id == id { return d.name.clone() } }
+    id.clone()
+}
+
+/// The browser profile of a workspace is the one of its top parent, so everything under PTC shares a sign-in.
+pub fn World.top_of(w: World, id: str) -> str {
+    let at = id.clone()
+    for _ in 0..w.workspaces.len() {
+        let .Some(i) = w.workspace_ix(at) else { break }
+        if w.workspaces[i].parent.is_empty() { break }
+        at = w.workspaces[i].parent.clone()
+    }
+    at
+}
+
+/// Demo only: does what Core would have done, so every control can be tried without a server.
+pub fn World.pretend(mut w: World, action: std.json.Value) {
+    let id = text_at(action, "id")
+    match text_at(action, "action") {
+        "thing.save" => for t in mut w.things { if t.id == id { t.toml = text_at(action, "toml") } }
+        "share.set" => for m in mut w.members {
+            if m.workspace == id && m.name == text_at(action, "name") { m.role = text_at(action, "role"); m.inherited = false }
+        }
+        "share.private" => for x in mut w.workspaces { if x.id == id { x.private = flag_at(action, "private") } }
+        "grant.approve" => for g in mut w.grants { if g.id == id { g.status = "active" } }
+        "grant.revoke" => for g in mut w.grants { if g.id == id { g.status = "revoked" } }
+        "session.send" => for s in mut w.sessions { if s.id == id { s.turns.push(Turn { role: "user", text: text_at(action, "text") }) } }
+        "session.handoff" => for s in mut w.sessions { if s.id == id { s.device = text_at(action, "device") } }
+        "secret.submit" | "secret.decline" => for s in mut w.sessions { if s.id == id { s.ask = .None } }
+        _ => ()
+    }
+}

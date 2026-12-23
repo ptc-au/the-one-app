@@ -1,0 +1,308 @@
+/// One Chromium process per browser-profile, driven over `--remote-debugging-pipe`.
+namespace one.browser_sidecar
+
+const CALL_TIMEOUT_NS: u64 = 30_000_000_000
+const LOG_KEEP: u64 = 200
+
+pub struct Failure { pub message: str }
+
+/// One console line or network request, kept as ready-to-send JSON.
+struct LogRow { key: str, json: str }
+
+pub struct Tab {
+    pub id: str
+    pub session: str
+    pub url: str = ""
+    pub title: str = ""
+    pub loading: bool = false
+    pub width: u64 = 0
+    pub height: u64 = 0
+    pub console: Vec<LogRow> = []
+    pub network: Vec<LogRow> = []
+}
+
+pub struct Engine {
+    pub profile: str
+    child: std.sys.IoChild
+    rx: std.bytes.Bytes
+    next_id: u64 = 1
+    pub tabs: Vec<Tab> = []
+    /// Popups the page opened, waiting to be attached as tabs.
+    popups: Vec<str> = []
+    alive: bool = true
+}
+
+pub fn engine_failure(message: str) -> Failure { Failure { message: message.clone() } }
+
+/// The browser to run: a bundled CEF host when one is shipped, else an installed Chromium.
+pub fn find_engine() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Failure } {
+    for name in ["ONE_CEF_BINARY", "ONE_CHROME"] {
+        if std.sys.Env.var(name) is .Some(path) {
+            if !path.is_empty() {
+                if std.sys.Fs.exists(path) ?? false { return path.clone() }
+                fail engine_failure("$name points to a file that does not exist")
+            }
+        }
+    }
+    let own = std.sys.Process.self_path() ?? ""
+    let dir = std.path.parent(own) ?? "."
+    let paths = [
+        "$dir/cef/one-cef",
+        "$dir/../Frameworks/one-cef.app/Contents/MacOS/one-cef",
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        "/Applications/Chromium.app/Contents/MacOS/Chromium",
+        "/usr/bin/google-chrome",
+        "/usr/bin/google-chrome-stable",
+        "/usr/bin/chromium",
+        "/usr/bin/chromium-browser",
+        "/snap/bin/chromium",
+    ]
+    for path in paths {
+        if std.sys.Fs.exists(path) ?? false { return path.clone() }
+    }
+    fail engine_failure("No Chromium found. Install Chrome or set ONE_CHROME.")
+}
+
+pub fn Engine.launch(profile: str, dir: str) -> Engine needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Failure } {
+    let binary = find_engine()?
+    // Chromium reads CDP on fd 3 and writes it on fd 4; the shell maps our two pipes onto those.
+    // `password-store` is Linux only: a locked or missing desktop keyring would hold up the first page
+    // for 25 seconds, and nobody can answer its prompt here. The profile folder is private to the user.
+    let cmd = std.sys.Command {
+        program: "/bin/sh"
+        args: [
+            "-c", "exec \"$0\" \"$@\" 3<&0 4>&1 </dev/null >/dev/null", binary.clone(),
+            "--headless=new", "--remote-debugging-pipe", "--user-data-dir=$dir",
+            "--no-first-run", "--no-default-browser-check", "--disable-background-networking",
+            "--disable-component-update", "--password-store=basic", "--hide-scrollbars", "--mute-audio", "--window-size=1280,800",
+            "about:blank",
+        ]
+        cwd: "", stdout: .Capture, stderr: .Null, timeout_ns: 0
+    }
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
+    let child = try { std.sys.spawn_io(cmd, options)? } catch {
+        std.sys.IoError { .. } => fail engine_failure("Could not start the browser")
+    }
+    Engine { profile: profile.clone(), child: move child, rx: std.bytes.Bytes.new() }
+}
+
+/// Handshake after launch. Separate from `launch` so the caller can release the process on failure.
+pub fn Engine.prepare(mut e: Engine) needs { std.sys.Clock } fails { Failure } {
+    let _ = e.call("", "Browser.setDownloadBehavior", "{\"behavior\":\"deny\"}")?
+    let _ = e.call("", "Target.setDiscoverTargets", "{\"discover\":true}")?
+}
+
+pub fn Engine.shut(move e: Engine) needs { std.sys.Process } {
+    let Engine { child, .. } = move e
+    let ask = b"{\"id\":1000000000,\"method\":\"Browser.close\"}\0"
+    try { child.write_all(ask)? } catch { std.sys.IoError { .. } => () }
+    let gone = try { child.wait_within(3_000_000_000)? is .Some(_) } catch { std.sys.IoError { .. } => false }
+    if gone {
+        try { let _ = std.sys.IoChild.close_exit(move child)? } catch { std.sys.IoError { .. } => () }
+    } else {
+        std.sys.IoChild.abort(move child)
+    }
+}
+
+fn Engine.send(mut e: Engine, session: str, method: str, params: str) -> u64 fails { Failure } {
+    let id = e.next_id
+    e.next_id += 1
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"id\":$id,\"method\":\"$method\",\"params\":$params")
+    if !session.is_empty() { out.push_str(",\"sessionId\":\"$session\"") }
+    out.push_str("}")
+    out.push_byte(0)
+    try { e.child.write_all(out.view_of())? } catch {
+        std.sys.IoError { .. } => {
+            e.alive = false
+            fail engine_failure("The browser stopped")
+        }
+    }
+    id
+}
+
+/// Reads whatever the browser sent, waiting at most `wait_ns`. Returns false when nothing came.
+fn Engine.read_more(mut e: Engine, wait_ns: u64) -> bool fails { Failure } {
+    let got = try { e.child.read_stdout_within(mut e.rx, wait_ns)? } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is .TimedOut { return false }
+            e.alive = false
+            fail engine_failure("The browser stopped")
+        }
+    }
+    if got == 0 {
+        e.alive = false
+        fail engine_failure("The browser stopped. Its profile may be open somewhere else.")
+    }
+    true
+}
+
+fn Engine.next_message(mut e: Engine) -> Option<std.json.Value> {
+    let end = std.bytes.find_byte(e.rx.view_of(), 0, e.rx.len(), 0)
+    if end >= e.rx.len() { return .None }
+    let parsed = try { Option.Some(std.json.Value.parse_bytes(e.rx.view_of()[0..end])?) } catch {
+        std.json.Bad { .. } => Option.None
+    }
+    e.rx.consume(end + 1)
+    if parsed is .None { return .Some(std.json.Value.Null) }
+    parsed
+}
+
+pub fn Engine.call(mut e: Engine, session: str, method: str, params: str) -> std.json.Value needs { std.sys.Clock } fails { Failure } {
+    let id = e.send(session, method, params)?
+    let deadline = std.sys.Clock.now() + CALL_TIMEOUT_NS
+    loop {
+        while e.next_message() is .Some(msg) {
+            if count_at(msg, "id") == id {
+                if msg.get_first_view("error") is .Some(err) {
+                    fail Failure { message: text_at(err, "message") }
+                }
+                let .Some(result) = msg.get_first_view("result") else { return .Null }
+                return result.to_owned()
+            }
+            e.on_event(msg)
+        }
+        let now = std.sys.Clock.now()
+        if now >= deadline { fail engine_failure("The page did not answer in time") }
+        let _ = e.read_more(deadline - now)?
+    }
+}
+
+/// Takes in events that arrived while nothing was asked, waiting at most `wait_ns` for the first.
+pub fn Engine.drain(mut e: Engine, wait_ns: u64) fails { Failure } {
+    let wait = wait_ns
+    loop {
+        while e.next_message() is .Some(msg) { e.on_event(msg) }
+        if !e.read_more(wait)? { return }
+        wait = 0
+    }
+}
+
+pub fn Engine.tab_index(e: Engine, id: str) -> Option<u64> {
+    for i in 0..e.tabs.len() { if e.tabs[i].id == id { return .Some(i) } }
+    .None
+}
+
+pub fn Engine.forget(mut e: Engine, target: str) {
+    e.tabs.retain({ t => t.id != target })
+    e.popups.retain({ t => t != target })
+}
+
+fn keep(mut rows: Vec<LogRow>, move row: LogRow) {
+    if rows.len() >= LOG_KEEP { rows.reverse(); let _ = rows.pop() ?? LogRow { key: "", json: "" }; rows.reverse() }
+    rows.push(move row)
+}
+
+fn Engine.on_event(mut e: Engine, msg: std.json.Value) {
+    let method = text_at(msg, "method")
+    if method.is_empty() { return }
+    let .Some(p) = msg.get_first_view("params") else { return }
+    if method == "Target.targetCreated" {
+        if p.get_first_view("targetInfo") is .Some(info) {
+            if text_at(info, "type") == "page" && !text_at(info, "openerId").is_empty() {
+                e.popups.push(text_at(info, "targetId"))
+            }
+        }
+        return
+    }
+    if method == "Target.targetDestroyed" || method == "Target.targetCrashed" {
+        e.forget(text_at(p, "targetId"))
+        return
+    }
+    if method == "Target.targetInfoChanged" {
+        if p.get_first_view("targetInfo") is .Some(info) {
+            if e.tab_index(text_at(info, "targetId")) is .Some(i) {
+                e.tabs[i].url = text_at(info, "url")
+                e.tabs[i].title = text_at(info, "title")
+            }
+        }
+        return
+    }
+    let session = text_at(msg, "sessionId")
+    let at = e.tabs.len()
+    for i in 0..e.tabs.len() { if e.tabs[i].session == session { at = i } }
+    if at == e.tabs.len() { return }
+    match method {
+        "Page.javascriptDialogOpening" => {
+            // An open dialog freezes the page, and nothing here can answer it for a person.
+            try { let _ = e.send(session, "Page.handleJavaScriptDialog", "{\"accept\":false}")? } catch { Failure { .. } => () }
+            keep(mut e.tabs[at].console, LogRow { key: "", json: "{\"level\":\"dialog\",\"text\":${quoted(text_at(p, "message"))}}" })
+        }
+        "Page.frameStartedLoading" => if text_at(p, "frameId") == e.tabs[at].id { e.tabs[at].loading = true }
+        "Page.frameStoppedLoading" => if text_at(p, "frameId") == e.tabs[at].id { e.tabs[at].loading = false }
+        "Runtime.consoleAPICalled" => {
+            let line = ""
+            if p.get_first_view("args") is .Some(args) {
+                for i in 0..args.len() {
+                    let .Some(arg) = args.at_view(i) else { continue }
+                    if i > 0 { line.push(" ") }
+                    let piece = match arg.get_first_view("value") {
+                        .Some(v) => v.as_str() ?? v.encode()
+                        .None => text_at(arg, "description")
+                    }
+                    line.push(piece)
+                }
+            }
+            keep(mut e.tabs[at].console, LogRow { key: "", json: "{\"level\":${quoted(text_at(p, "type"))},\"text\":${quoted(line)}}" })
+        }
+        "Runtime.exceptionThrown" => {
+            let line = ""
+            if p.get_first_view("exceptionDetails") is .Some(d) {
+                line = text_at(d, "text")
+                if d.get_first_view("exception") is .Some(x) { line = text_at(x, "description") }
+            }
+            keep(mut e.tabs[at].console, LogRow { key: "", json: "{\"level\":\"error\",\"text\":${quoted(line)}}" })
+        }
+        "Network.requestWillBeSent" => {
+            let .Some(r) = p.get_first_view("request") else { return }
+            let json = "{\"method\":${quoted(text_at(r, "method"))},\"url\":${quoted(text_at(r, "url"))},\"type\":${quoted(text_at(p, "type"))}"
+            keep(mut e.tabs[at].network, LogRow { key: text_at(p, "requestId"), json })
+        }
+        "Network.responseReceived" => {
+            let .Some(r) = p.get_first_view("response") else { return }
+            let status = number_at(r, "status", 0.0).to_u64()
+            finish_request(mut e.tabs[at].network, text_at(p, "requestId"), ",\"status\":$status}")
+        }
+        "Network.loadingFailed" => {
+            finish_request(mut e.tabs[at].network, text_at(p, "requestId"), ",\"error\":${quoted(text_at(p, "errorText"))}}")
+        }
+        _ => ()
+    }
+}
+
+/// A request row stays an open object until its answer arrives.
+fn finish_request(mut rows: Vec<LogRow>, key: str, tail: str) {
+    for i in 0..rows.len() {
+        if rows[i].key == key && !rows[i].json.ends_with("}") {
+            rows[i].json.push(tail)
+            return
+        }
+    }
+}
+
+pub fn rows_json(rows: Vec<LogRow>) -> str {
+    let out = "["
+    for i in 0..rows.len() {
+        if i > 0 { out.push(",") }
+        out.push(rows[i].json)
+        if !rows[i].json.ends_with("}") { out.push("}") }
+    }
+    out.push("]")
+    out
+}
+
+pub fn Engine.attach(mut e: Engine, target: str) needs { std.sys.Clock } fails { Failure } {
+    let got = e.call("", "Target.attachToTarget", "{\"targetId\":\"$target\",\"flatten\":true}")?
+    let session = text_at(got, "sessionId")
+    e.tabs.push(Tab { id: target.clone(), session: session.clone() })
+    for domain in ["Page", "Runtime", "Network", "DOM", "Accessibility"] {
+        let _ = e.call(session, "$domain.enable", "{}")?
+    }
+}
+
+pub fn Engine.adopt_popups(mut e: Engine) needs { std.sys.Clock } fails { Failure } {
+    while !e.popups.is_empty() {
+        let target = e.popups.pop() ?? ""
+        if e.tab_index(target) is .None { e.attach(target)? }
+    }
+}
