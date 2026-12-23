@@ -1,5 +1,6 @@
 name = "google-calendar"
 title = "Google Calendar"
+workspace = "Google"
 
 [[thing]]
 id = "service"

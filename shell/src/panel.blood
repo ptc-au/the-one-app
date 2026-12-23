@@ -101,12 +101,12 @@ pub fn draw_panel(a: App, mut v: ui.View<Msg>) {
                 v.col("targets", ui.Box { style: st, w: .Fill, h: .Hug }) { mut v =>
                     for d in a.world.devices {
                         let on = d.id == s.device
-                        rail_row(mut v, d.id, 0, on, 29.0, { mut v => icon(mut v, a, "i", device_icon(d.os), 16.0) }) { mut v, _room =>
+                        let msg = if !on && d.online { Option<Msg>.Some(.Handoff { device: d.id.clone() }) } else { Option<Msg>.None }
+                        rail_row(mut v, d.id, d.name, 0, on, 29.0, move msg, { mut v => icon(mut v, a, "i", device_icon(d.os), 16.0) }) { mut v, _room =>
                             say(mut v, "n", d.name, if d.online { T1 } else { T2 })
                             v.space()
                             if on { icon(mut v, a, "c", "check", 13.0) }
                         }
-                        if !on && d.online { v.on_click(.Handoff { device: d.id.clone() }) }
                     }
                 }
             }
@@ -122,20 +122,16 @@ pub fn draw_panel(a: App, mut v: ui.View<Msg>) {
                     icon(mut v, a, "i", name, 14.0, rgb)
                     say(mut v, "d", s.driver, T2, 12.0)
                     v.spacer("gap", px(4.0), px(1.0))
-                    let hand = v.style(ui.Style { radius: 6.0, hover_bg: .Some(mix(0xffffff, 0.065)), pad: ui.Insets.xy(6.0, 0.0) })
-                    v.row("hand", ui.Box { style: hand, w: .Hug, h: px(26.0), gap: 6.0, align: .Center }) { mut v =>
+                    let hand = ui.Style { radius: 6.0, hover_bg: .Some(mix(0xffffff, 0.12)) }
+                    press(mut v, "hand", "Handoff", hand, ui.Box { w: .Hug, h: px(26.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }, a.targets, .Some(.Targets { open: !a.targets })) { mut v =>
                         icon(mut v, a, "i", device_icon(device_os(a, s.device)), 14.0)
                         say(mut v, "t", a.world.device_name(s.device), T2, 12.0)
                         icon(mut v, a, "c", "caret-down", 10.0)
                     }
-                    v.describe(0u8, "Handoff")
-                    v.on_click(.Targets { open: !a.targets })
                     v.space()
                     let go = !a.draft.trim().is_empty()
-                    let up = v.style(ui.Style { radius: 6.0, bg: .Some(tone(if go { T1 } else { FILL })) })
-                    v.row("up", ui.Box { style: up, w: px(28.0), h: px(28.0), align: .Center, justify: .Center }) { mut v => icon(mut v, a, "i", "arrow-up", 15.0, if go { BG } else { T2 }) }
-                    v.describe(0u8, "Send")
-                    v.on_click(.Send)
+                    let up = ui.Style { radius: 6.0, bg: .Some(tone(if go { T1 } else { FILL })), hover_bg: .Some(tone(if go { 0xffffffu32 } else { FILL })) }
+                    press(mut v, "up", "Send", up, ui.Box { w: px(28.0), h: px(28.0), align: .Center, justify: .Center }, false, .Some(.Send)) { mut v => icon(mut v, a, "i", "arrow-up", 15.0, if go { BG } else { T2 }) }
                 }
             }
         }

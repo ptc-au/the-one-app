@@ -22,11 +22,18 @@ pub enum Msg {
     SaveThing
     PickSession { id: str }
     Tab { i: u64 }
-    CloseTab { i: u64 }
+    CloseTab { key: u64 }
+    /// Every tab of the open workspace but this one. 0 keeps none.
+    CloseTabs { but: u64 }
+    /// Opens the tab menu `x` points from the left. `key` 0 is the menu of no tab in particular.
+    TabMenu { key: u64, x: f32 }
+    HideTabMenu
     NewTab
     Address { text: str }
     Go
     Nav { what: str }
+    SignIn
+    SignInDone
     PageIn { ev: ui.InputEvent }
     File { i: u64 }
     TermIn { ev: ui.InputEvent }
@@ -52,6 +59,9 @@ pub enum Do {
     WebOpen { key: u64 }
     WebClose { tab: str }
     WebCall { method: str, params: str }
+    /// A plain Chrome window on the profile, where 1Password and passkeys work.
+    SignIn { profile: str, url: str }
+    SignInDone { profile: str }
     Term { input: ui.terminal.PaneInput }
     /// The answer comes back as an insert into the TOML box or the secret field.
     Paste { secret: bool }
@@ -92,8 +102,13 @@ pub struct App {
     web: Vec<WebTab> = []
     web_at: u64 = 0
     next_key: u64 = 1
+    /// The sidecar's ids of closed tabs, which a list already on its way may still name.
+    closed: Vec<str> = []
+    tab_menu: Option<(u64, f32)> = .None
     address: str = ""
     one_password: bool = false
+    /// Profiles with a sign-in window open. Their pages are closed until it is done.
+    signing_in: Vec<str> = []
     frame: ui.ImageId = ui.ImageId.none()
     frame_key: u64 = 0
     files: Vec<FileDiff> = []
@@ -128,7 +143,8 @@ pub fn App.start(move world: World) -> App {
 pub fn App.settle(mut a: App) {
     if a.world.workspace_ix(a.workspace) is .None {
         // Start where there is something going on.
-        a.workspace = if !a.world.sessions.is_empty() { a.world.sessions[0].workspace.clone() } else if !a.world.workspaces.is_empty() { a.world.workspaces[0].id.clone() } else { "" }
+        a.workspace = a.liveliest()
+        if !a.workspace.is_empty() { () } else if !a.world.workspaces.is_empty() { a.workspace = a.world.workspaces[0].id.clone() }
         a.session = ""
     }
     let found = false
@@ -143,6 +159,46 @@ pub fn App.settle(mut a: App) {
     if !a.thing.is_empty() && a.world.thing_ix(a.thing) is .None { a.thing = "" }
 }
 
+/// The workspace to start in: one where a session needs an answer, else runs, else just is.
+fn App.liveliest(a: App) -> str {
+    let best = ""
+    let most: u64 = 0
+    for s in a.world.sessions {
+        let score: u64 = if needs_you(s) { 3 } else if s.status == "running" { 2 } else { 1 }
+        if score > most && a.world.workspace_ix(s.workspace) is .Some(_) { most = score; best = s.workspace.clone() }
+    }
+    best
+}
+
+/// Opens a workspace, unfolded, with nothing left over from the one before.
+fn App.enter(mut a: App, id: str) {
+    a.folded.retain({ x => x != id })
+    if a.workspace == id { return }
+    a.workspace = id.clone()
+    a.session = ""
+    a.thing = ""
+    a.settle()
+    for i in 0..a.web.len() { if a.web[i].workspace == a.workspace { a.web_at = i } }
+    if a.web_now() is .Some(i) { a.address = a.web[i].url.clone() } else if a.page == .Web { a.page = .Things }
+}
+
+/// The browser profile of the open workspace.
+pub fn App.profile(a: App) -> str { a.world.top_of(a.workspace) }
+pub fn App.is_signing_in(a: App) -> bool { a.signing_in.contains(a.profile()) }
+
+/// Forgets the pages of a profile whose browser closed. Each opens again when it is next looked at.
+pub fn App.drop_pages(mut a: App, profile: str) {
+    for i in 0..a.web.len() {
+        if a.world.top_of(a.web[i].workspace) != profile { continue }
+        a.web[i].tab = ""
+        a.web[i].frame = ""
+        a.web[i].asked = false
+        a.web[i].loading = true
+        a.web[i].problem = ""
+        if a.frame_key == a.web[i].key { a.frame_key = 0 }
+    }
+}
+
 /// The tab the browser pane shows, as long as it belongs to the open workspace.
 pub fn App.web_now(a: App) -> Option<u64> {
     if a.web_at < a.web.len() && a.web[a.web_at].workspace == a.workspace { return .Some(a.web_at) }
@@ -151,9 +207,15 @@ pub fn App.web_now(a: App) -> Option<u64> {
 
 pub fn App.panel_open(a: App) -> bool { a.panel && a.page != .Devices && a.page != .Settings }
 
+/// Something lies over the page or terminal that may still have the keyboard, and Escape is for that.
+pub fn App.covered(a: App) -> bool { a.share || a.tab_menu is .Some(_) }
+
+/// In a narrow window the open session takes the wide rail's place.
+pub fn App.rail_open(a: App) -> bool { a.rail && (!a.panel_open() || a.w - RAIL_W - PANEL_W - 2.0 >= STAGE_MIN) }
+
 /// Size of the browser pane in points.
 pub fn App.pane(a: App) -> (f32, f32) {
-    let w = a.w - (if a.rail { RAIL_W } else { RAIL_THIN }) - 1.0 - (if a.panel_open() { PANEL_W + 1.0 } else { 0.0 })
+    let w = a.w - (if a.rail_open() { RAIL_W } else { RAIL_THIN }) - 1.0 - (if a.panel_open() { PANEL_W + 1.0 } else { 0.0 })
     let h = a.h - BAND_H - TOOL_H
     (std.num.max(w, 200.0), std.num.max(h, 120.0))
 }
@@ -191,6 +253,27 @@ fn App.open_web(mut a: App, thing: str, title: str, url: str) {
     if !url.is_empty() { a.todo.push(.WebOpen { key }) }
 }
 
+/// Closes tabs. The one on screen stays there, or gives way to its neighbour.
+fn App.close_tabs(mut a: App, keys: Vec<u64>) {
+    a.tab_menu = .None
+    let shown = match a.web_now() { .Some(i) => a.web[i].key, .None => 0 }
+    let left: u64 = 0
+    for i in 0..a.web.len() {
+        let t = a.web[i]
+        if !keys.contains(t.key) { if i < a.web_at { left += 1 }; continue }
+        if !t.tab.is_empty() { let tab = t.tab.clone(); a.closed.push(tab.clone()); a.todo.push(.WebClose { tab }) }
+    }
+    a.web.retain({ t => !keys.contains(t.key) })
+    a.web_at = a.web.len()
+    for i in 0..a.web.len() {
+        let t = a.web[i]
+        if t.key == shown { a.web_at = i; break }
+        // The next one along, or the last one before it.
+        if t.workspace == a.workspace && (a.web_at == a.web.len() || a.web_at < left) { a.web_at = i }
+    }
+    if a.web_now() is .Some(i) { a.address = a.web[i].url.clone() } else if a.page == .Web { a.page = .Things }
+}
+
 fn App.core(mut a: App, action: str, id: str, rest: str) {
     a.todo.push(.Core { body: "{\"action\":\"$action\",\"id\":${quoted(id)}$rest}" })
 }
@@ -206,23 +289,24 @@ pub fn App.update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match move msg {
         .Tick => ()
         .Resized { info } => { a.w = info.w; a.h = info.h; a.scale = info.scale }
-        .Rail => a.rail = !a.rail
+        .Rail => if a.rail_open() { a.rail = false } else {
+            a.rail = true
+            if !a.rail_open() { a.panel = false }
+        }
         .Panel => a.panel = !a.panel
         .Fold { id } => if a.folded.contains(id) { a.folded.retain({ x => x != id }) } else { a.folded.push(move id) }
         .Pick { id } => {
-            a.workspace = move id
-            a.session = ""
+            a.enter(id)
             a.thing = ""
             a.page = .Things
-            a.settle()
-            for i in 0..a.web.len() { if a.web[i].workspace == a.workspace { a.web_at = i } }
         }
         .Show { page } => { a.page = page; a.thing = "" }
         .PickDevice { id } => { a.device = move id; a.page = .Devices }
         .OpenThing { id } => {
             let .Some(i) = a.world.thing_ix(id) else { return }
             let kind = a.world.things[i].kind.clone()
-            if a.world.things[i].workspace != a.workspace { a.workspace = a.world.things[i].workspace.clone(); a.settle() }
+            let home = a.world.things[i].workspace.clone()
+            a.enter(home)
             if kind == "repo" || kind == "terminal" { a.page = .Code; return }
             if (kind == "link" || kind == "server-service") && !a.world.things[i].url.is_empty() {
                 for t in 0..a.web.len() { if a.web[t].thing == id { a.web_at = t; a.address = a.web[t].url.clone(); a.page = .Web; return } }
@@ -246,7 +330,8 @@ pub fn App.update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .SaveThing => a.save_thing()
         .PickSession { id } => {
             let .Some(i) = a.world.session_ix(id) else { return }
-            a.workspace = a.world.sessions[i].workspace.clone()
+            let home = a.world.sessions[i].workspace.clone()
+            a.enter(home)
             a.session = move id
             a.secret = Edit {}
             a.draft = ""
@@ -254,16 +339,14 @@ pub fn App.update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if a.page == .Devices || a.page == .Settings { a.page = .Things }
         }
         .Tab { i } => if i < a.web.len() { a.web_at = i; a.address = a.web[i].url.clone(); a.page = .Web }
-        .CloseTab { i } => {
-            if i >= a.web.len() { return }
-            let tab = a.web[i].tab.clone()
-            if !tab.is_empty() { a.todo.push(.WebClose { tab }) }
-            let key = a.web[i].key
-            a.web.retain({ t => t.key != key })
-            a.web_at = a.web.len()
-            for t in 0..a.web.len() { if a.web[t].workspace == a.workspace { a.web_at = t } }
-            if a.web_now() is .None { a.page = .Things } else { a.address = a.web[a.web_at].url.clone() }
+        .CloseTab { key } => a.close_tabs([key])
+        .CloseTabs { but } => {
+            let keys: Vec<u64> = []
+            for t in a.web { if t.workspace == a.workspace && t.key != but { keys.push(t.key) } }
+            a.close_tabs(keys)
         }
+        .TabMenu { key, x } => a.tab_menu = .Some((key, x))
+        .HideTabMenu => a.tab_menu = .None
         .NewTab => a.open_web("", "New Tab", "")
         .Address { text } => a.address = move text
         .Go => {
@@ -277,6 +360,21 @@ pub fn App.update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if a.web[i].tab.is_empty() { let key = a.web[i].key; a.todo.push(.WebOpen { key }) } else { a.web_call("navigate", ",\"wait\":false,\"url\":${quoted(url)}") }
         }
         .Nav { what } => a.web_call(what, ",\"wait\":false")
+        .SignIn => {
+            let profile = a.profile()
+            let .Some(i) = a.web_now() else { return }
+            if a.signing_in.contains(profile) { return }
+            let url = if a.web[i].url.starts_with("https://") || a.web[i].url.starts_with("http://") { a.web[i].url.clone() } else { "about:blank" }
+            a.signing_in.push(profile.clone())
+            a.notice = ""
+            a.todo.push(.SignIn { profile, url })
+        }
+        .SignInDone => {
+            let profile = a.profile()
+            if !a.signing_in.contains(profile) { return }
+            a.signing_in.retain({ x => x != profile })
+            a.todo.push(.SignInDone { profile })
+        }
         .PageIn { ev } => a.page_input(move ev)
         .File { i } => a.file_at = i
         .TermIn { ev } => if pane_input(ev, a.term.metrics) is .Some(input) { a.todo.push(.Term { input: move input }) }

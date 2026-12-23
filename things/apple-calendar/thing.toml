@@ -1,5 +1,6 @@
 name = "apple-calendar"
 title = "Apple Calendar"
+workspace = "Apple"
 
 [[thing]]
 id = "service"

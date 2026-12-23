@@ -146,6 +146,17 @@ fn read_old_context() -> OldContext needs { OldOne } fails { Failure } {
 priv const MD_TYPE: str = "agents-md"
 priv const MD_NAME: str = "AGENTS.md"
 priv const SKILL_TYPE: str = "agent-skill"
+/// The workspace inside the person's own one that the skills go in. The agent-skill plugin looks for this name.
+priv const SKILLS_WORKSPACE: str = "Skills"
+
+/// The id of the skills' workspace inside `parent`, made when it isn't there yet.
+fn skills_workspace(parent: str) -> str needs { Api } fails { Failure } {
+    // The snapshot leaves out the parent of workspaces at the top, so it can't be used here.
+    for w in items_of(get("/api/workspaces")?) {
+        if text_at(w, "parent") == parent && text_at(w, "name") == SKILLS_WORKSPACE && text_at(w, "type") == "workspace" { return text_at(w, "id") }
+    }
+    text_at(post("/api/workspaces", "{\"parent\":${quoted(parent)},\"name\":${quoted(SKILLS_WORKSPACE)},\"private\":false}")?, "id")
+}
 
 fn import_thing(workspace: str, thing_type: str, name: str, config: str) -> str {
     "{\"workspace\":${quoted(workspace)},\"type\":${quoted(thing_type)},\"name\":${quoted(name)},\"config\":${config}}"
@@ -222,7 +233,7 @@ struct ImportPlan { workspace: str, board_id: str }
 fn plan_import(snapshot: std.json.Value, workspace: str, board_id: str) -> ImportPlan fails { Failure } {
     ImportPlan {
         workspace: if workspace.is_empty() { own_workspace(snapshot)? } else { find_workspace(snapshot, workspace)? },
-        // The board's code, not the widget of the same name.
+        // The board's code, not the widget of the same name. It can be in any workspace.
         board_id: if board_id.is_empty() {
             find_thing(snapshot, "", "server-service", "Agent Board") ?? fail Failure { message: "there is no Agent Board on this server: pass --board-id" }
         } else { board_id.clone() },
@@ -238,12 +249,15 @@ fn send_import(plan: ImportPlan, board: OldBoard, context: OldContext, device_di
     for body in board.batches(plan.board_id, BATCH_BYTES) { counts.add(post(import_path, body)?) }
 
     // A signature names the Thing it's for, so new Things have to exist before their text can be signed.
-    let names: Vec<(str, str)> = [(MD_TYPE.clone(), MD_NAME.clone())]
-    for s in context.skills { names.push((SKILL_TYPE.clone(), s.name.clone())) }
+    let names: Vec<(str, str, str)> = [(plan.workspace.clone(), MD_TYPE.clone(), MD_NAME.clone())]
+    if !context.skills.is_empty() {
+        let skills = skills_workspace(plan.workspace)?
+        for s in context.skills { names.push((skills.clone(), SKILL_TYPE.clone(), s.name.clone())) }
+    }
     let before = get("/api/shell/snapshot")?
     let missing: Vec<str> = []
-    for (thing_type, name) in names {
-        if find_thing(before, plan.workspace, thing_type, name) is .None { missing.push(import_thing(plan.workspace, thing_type, name, "{}")) }
+    for (workspace, thing_type, name) in names {
+        if find_thing(before, workspace, thing_type, name) is .None { missing.push(import_thing(workspace, thing_type, name, "{}")) }
     }
     for body in thing_batches(missing, BATCH_BYTES) { counts.add(post(import_path, body)?) }
 
@@ -252,15 +266,15 @@ fn send_import(plan: ImportPlan, board: OldBoard, context: OldContext, device_di
     let sent = load<Map<str, str>>(device_dir, SENT_FILE)? ?? Map.new()
     let changed: Vec<str> = []
     for at in 0..names.len() {
-        let (thing_type, name) = names[at].clone()
-        let id = find_thing(now, plan.workspace, thing_type, name) ?? fail Failure { message: "the server didn't make '${name}'" }
+        let (workspace, thing_type, name) = names[at].clone()
+        let id = find_thing(now, workspace, thing_type, name) ?? fail Failure { message: "the server didn't make '${name}'" }
         let payload = if at == 0 { agents_md_payload(id, context.agents_md) } else {
             let s = context.skills[at - 1]
             skill_payload(id, s.name, s.description, s.files)?
         }
         let hash = one.core.crypto.sha256_or_blake2b_hex(std.bytes.of_str("${keys.sign_public}${canonical(payload)}"))
         if sent.lookup(id) == .Some(hash.clone()) { continue }
-        changed.push(import_thing(plan.workspace, thing_type, name, signed_context(keys, payload, now_ms())))
+        changed.push(import_thing(workspace, thing_type, name, signed_context(keys, payload, now_ms())))
         sent.insert(id, hash)
     }
     for body in thing_batches(changed, BATCH_BYTES) { counts.add(post(import_path, body)?) }
@@ -276,7 +290,7 @@ fn import_v1(a: Args) needs { Api, OldOne, std.sys.Env, std.sys.Fs, std.sys.Cloc
     say("Read from the first version: ${board.channels.len()} channels, ${board.threads.len()} threads, ${board.messages.len()} replies, AGENTS.md, ${context.skills.len()} skills")
     if board.attachments + board.tasks > 0 { say("Not copied, as the new board has no place for them: ${board.attachments} attachments, ${board.tasks} tasks") }
     if a.has("dry-run") {
-        say("Nothing was sent. The board goes to ${plan.board_id}, and AGENTS.md and the skills go to workspace ${plan.workspace}.")
+        say("Nothing was sent. The board goes to ${plan.board_id}, AGENTS.md goes to workspace ${plan.workspace}, and the skills go to ${SKILLS_WORKSPACE} inside it.")
         return
     }
     let counts = send_import(plan, board, context, a.device_dir("device-dir")?)?

@@ -48,16 +48,17 @@ pub fn part(mut v: ui.View<Msg>, a: App, widget: str, node: std.json.Value, room
             button(mut v, "b", if title.is_empty() { text_at(node, "label") } else { title }, .Plain, .Act { widget: widget.clone(), action })
         }
         "row_item" => {
-            let st = v.style(ui.Style { radius: 6.0, hover_bg: if action.is_empty() { .None } else { .Some(mix(0xffffff, 0.065)) }, pad: ui.Insets.xy(0.0, 3.0) })
+            let name = text_at(node, "title")
             let subtitle = text_at(node, "subtitle")
-            v.row("i", ui.Box { style: st, w: px(room), h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            let msg = if action.is_empty() { Option<Msg>.None } else { Option<Msg>.Some(.Act { widget: widget.clone(), action: action.clone() }) }
+            let look = ui.Style { radius: 6.0, hover_bg: .Some(mix(0xffffff, 0.065)) }
+            press(mut v, "i", if subtitle.is_empty() { name.clone() } else { "$name, $subtitle" }, look, ui.Box { w: px(room), h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets.xy(0.0, 3.0) }, false, move msg) { mut v =>
                 v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
-                    line(mut v, "a", text_at(node, "title"), room - 20.0, T1, 13.0, SANS_MEDIUM)
+                    line(mut v, "a", name, room - 20.0, T1, 13.0, SANS_MEDIUM)
                     if !subtitle.is_empty() { line(mut v, "b", subtitle, room - 20.0, T2, 12.0) }
                 }
                 if flag_at(node, "unread") { dot(mut v, "d") }
             }
-            if !action.is_empty() { v.on_click(.Act { widget: widget.clone(), action: action.clone() }) }
         }
         "divider" => rule(mut v, "l")
         "progress" => {

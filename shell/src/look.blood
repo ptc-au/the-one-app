@@ -20,6 +20,10 @@ pub const ROSE: u32 = 0xe2a3ba
 pub const GREY: u32 = 0xb4b4b1
 pub const CLAUDE: u32 = 0xe08a68
 
+/// Where macOS draws the window's red, yellow and green buttons: this far in from the left, inside the top band.
+pub const LIGHTS_W: f32 = 78.0
+/// The middle never gets narrower than this just to show both side panels.
+pub const STAGE_MIN: f32 = 400.0
 pub const RAIL_W: f32 = 238.0
 pub const RAIL_THIN: f32 = 52.0
 // Blood only lets an app fill the font slots from FACE_USER up.
@@ -131,21 +135,39 @@ pub fn dot(mut v: ui.View<Msg>, key: str, rgb: u32 = GOLD) {
 }
 pub fn caption(mut v: ui.View<Msg>, key: str, s: str) { say(mut v, key, s, T2, 12.0, SANS_MEDIUM) }
 
-pub fn icon_button(mut v: ui.View<Msg>, a: App, key: str, name: str, label: str, on: bool, move msg: Msg) {
-    let st = v.style(ui.Style { radius: 6.0, bg: if on { .Some(mix(0xffffff, 0.08)) } else { .None }, hover_bg: .Some(mix(0xffffff, 0.08)) })
-    v.row(key, ui.Box { style: st, w: px(28.0), h: px(28.0), align: .Center, justify: .Center }) { mut v => icon(mut v, a, "i", name, 16.0) }
-    v.describe(0u8, label)
-    v.on_click(move msg)
+/// A box that is one button all over. `View.on_click` only covers a box's last child, so the button lies under
+/// everything `draw` puts in `face`. Nothing in `draw` can be pressed by itself: put a second button beside this.
+/// Without a `msg` it looks the same and does nothing. With a `menu`, a right click opens that web tab's menu.
+@inline
+pub fn press(mut v: ui.View<Msg>, key: str, label: str, look: ui.Style, face: ui.Box, on: bool, move msg: Option<Msg>, draw: |mut ui.View<Msg>| -> (), menu: u64 = 0) {
+    let live = msg is .Some(_)
+    let st = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), pad: ui.Insets.zero(), bg: .Some(look.bg ?? tone(0, 0.0)), hover_bg: if live { look.hover_bg } else { .None }, clip_children: false, ..look })
+    let clip = v.style(ui.Style { clip_children: look.clip_children })
+    let all = v.open_stack(key, ui.Box { style: clip, w: face.w, h: face.h })
+    if move msg is .Some(m) {
+        v.button_box("press", label, .Fill, .Fill, st, move m)
+        if on { v.describe(ui.SELECTED, "") }
+        // Clicks only ask the box they land on, so this can't go on the tab around it.
+        if menu != 0 { v.on_input { move ev => if is_menu_click(ev) { ui.Reply.Send(Msg.TabMenu { key: menu, x: ev.rect.x + ev.x }) } else { ui.Reply.Pass } } }
+    } else { v.rect("press", ui.Box { style: st, w: .Fill, h: .Fill }) }
+    let top = v.open_row("face", ui.Box { w: if face.w is .Hug { .Hug } else { .Fill }, h: if face.h is .Hug { .Hug } else { .Fill }, ..face })
+    if live { v.decorative() }
+    draw(mut v)
+    v.end(move top)
+    v.end(move all)
+}
+
+pub fn icon_button(mut v: ui.View<Msg>, a: App, key: str, name: str, label: str, on: bool, move msg: Msg, side: f32 = 28.0, size: f32 = 16.0) {
+    let look = ui.Style { radius: 6.0, bg: if on { .Some(mix(0xffffff, 0.08)) } else { .None }, hover_bg: .Some(mix(0xffffff, 0.12)) }
+    press(mut v, key, label, look, ui.Box { w: px(side), h: px(side), align: .Center, justify: .Center }, on, .Some(move msg)) { mut v => icon(mut v, a, "i", name, size) }
 }
 
 @derive(Copy, Eq) pub enum Weight { Main, Plain, Danger }
 
 pub fn button(mut v: ui.View<Msg>, key: str, label: str, weight: Weight, move msg: Msg) {
     let (bg, over, fg) = match weight { .Main => (T1, 0xffffffu32, BG), .Plain => (FILL, FILL2, T1), .Danger => (FILL, FILL2, BAD) }
-    let st = v.style(ui.Style { radius: 6.0, bg: .Some(tone(bg)), hover_bg: .Some(tone(over)), pad: ui.Insets.xy(11.0, 0.0) })
-    v.row(key, ui.Box { style: st, w: .Hug, h: px(28.0), align: .Center, justify: .Center }) { mut v => say(mut v, "t", label, fg, 13.0, SANS_MEDIUM) }
-    v.describe(0u8, label)
-    v.on_click(move msg)
+    let look = ui.Style { radius: 6.0, bg: .Some(tone(bg)), hover_bg: .Some(tone(over)) }
+    press(mut v, key, label, look, ui.Box { w: .Hug, h: px(28.0), align: .Center, justify: .Center, pad: ui.Insets.xy(11.0, 0.0) }, false, .Some(move msg)) { mut v => say(mut v, "t", label, fg, 13.0, SANS_MEDIUM) }
 }
 
 pub fn chip(mut v: ui.View<Msg>, key: str, s: str, rgb: u32 = T1) {
@@ -200,6 +222,7 @@ pub fn icon_pairs() -> Vec<(str, u32)> {
     out.push(("lock-key", GOLD))
     out.push(("warning", BAD))
     out.push(("1password", BLUE))
+    out.push(("1password", INK))
     out
 }
 

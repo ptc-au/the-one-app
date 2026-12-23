@@ -481,6 +481,18 @@ test "a new network opens on a working board and a conversation, and stays as it
                 let reply = get("/api/shell/snapshot", owner)
                 let snap = reply.json
                 let own = id_of(find(snap, "workspaces", "name", "andre"))
+                for (group, type_id, name) in [("Agent Board", "server-service", "Agent Board"), ("Google", "server-service", "Gmail"), ("Google", "server-encrypted", "Google account"), ("Apple", "device-service", "iMessage"), ("Apple", "device-service", "Apple Reminders")] {
+                    let found = [w.clone() for w in list_in(snap, "workspaces") if text_at(w, "name") == .Some(group.clone())]
+                    assert found.len() == 1 && text_at(found[0], "parent") == .Some(own.clone()) && bool_at(found[0], "private") == .Some(false)
+                    let inside = [t.clone() for t in list_in(snap, "things") if text_at(t, "type") == .Some(type_id.clone()) && text_at(t, "name") == .Some(name.clone()) && text_at(t, "workspace") == .Some(id_of(found[0]))]
+                    assert inside.len() == 1
+                }
+                for name in ["Gmail", "Google Calendar", "Google Drive"] {
+                    let services = [t.clone() for t in list_in(snap, "things") if text_at(t, "type") == .Some("server-service") && text_at(t, "name") == .Some(name.clone())]
+                    let to = app.with_core(|mut c: Core| -> str { match c.connection(id_of(services[0]), "account")? { .Some(l) => l.to_thing.clone(), .None => "" } })?
+                    assert to == id_of(find(snap, "things", "name", "Google account"))
+                }
+                assert [t.clone() for t in list_in(snap, "things") if text_at(t, "workspace") == .Some(own.clone())].is_empty()
                 let session = find(snap, "sessions", "title", "Claude Code")
                 assert text_at(session, "driver") == .Some("claude-code")
                 assert text_at(session, "device") == .Some("Linux Box")
@@ -490,6 +502,10 @@ test "a new network opens on a working board and a conversation, and stays as it
                 let board = find(snap, "things", "type", "server-service")
                 for t in list_in(snap, "things") { if text_at(t, "type") == .Some("server-service") && text_at(t, "name") == .Some("Agent Board") { board = t.clone() } }
                 let url = text_or(board, "url", "")
+                // Only a service with a page has an address of its own. The others just have tools or webhooks.
+                for t in list_in(snap, "things") {
+                    if text_at(t, "type") == .Some("server-service") && id_of(t) != id_of(board) { assert text_or(t, "url", "") == "" }
+                }
                 let page = http.call(.Get, url)
                 assert page.status == 200
                 assert (page.header("content-type") ?? "").starts_with("text/html")
@@ -548,6 +564,17 @@ test "a service's tools follow its code, however the code got there" {
             }
         }
     }
+}
+
+test "which code has a page" {
+    let html = "return { headers: { 'content-type': 'text/html' } }"
+    for start in ["export async function fetch(req) { ${html} }", "export const fetch = () => { ${html} };", "async function fetch() { ${html} }\nexport { tools, fetch };", "const page = () => { ${html} };\nexport { page as fetch, tools };"] {
+        assert serves_pages(TypeShape { is_workspace: false, leaf: true, pages: true }, object_of("{\"code\":${quoted(start)}}"))
+    }
+    for none in ["ctx.http.fetch(url); const a = 'text/html';\nexport { tools };", "export function fetch() { return { status: 202 }; }", "async function fetchMail() { ${html} }\nexport { fetchMail };", ""] {
+        assert !serves_pages(TypeShape { is_workspace: false, leaf: true, pages: true }, object_of("{\"code\":${quoted(none)}}"))
+    }
+    assert !serves_pages(TypeShape { is_workspace: false, leaf: true }, object_of("{\"http\":{}}"))
 }
 
 priv fn service_with(tool: str) -> str {

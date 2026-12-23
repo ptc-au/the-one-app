@@ -176,6 +176,11 @@ test "a session runs a turn, and only a person can approve" {
             let host = real_host()?
             let agents = new_thing("agents-md", "{}")?
             expect(ask(mut host, "kim", agents, "agents_md_write", r#"{"text":"Be kind"}"#), r#"{"saved":true}"#)?
+            for (title, name) in [("Skills", "deep"), ("Other", "hidden")] {
+                let place = args_of<IdArg>(fake("thing.create", "{\"type_id\":\"workspace\",\"parent_id\":\"folder-1\",\"title\":\"$title\",\"config\":{}}")?)?.id.clone()
+                let skill = args_of<IdArg>(fake("thing.create", "{\"type_id\":\"agent-skill\",\"parent_id\":\"$place\",\"title\":\"$name\",\"config\":{}}")?)?.id.clone()
+                expect_part(ask(mut host, "kim", skill, "skill_write", "{\"text\":\"---\\nname: $name\\ndescription: Goes $name\\n---\\nDo it\"}"), name)?
+            }
             let id = new_thing("session", r#"{"driver":"claude-code","device":"mac","cwd":"/work"}"#)?
             let drivers = ask(mut host, "kim", id, "drivers", "null")
             for title in ["Claude Code", "Codex", "OpenCode"] { expect_part(drivers, "\"title\":\"$title\"")? }
@@ -198,6 +203,8 @@ test "a session runs a turn, and only a person can approve" {
             expect_part(calls, r#""command":"claude""#)?
             // The session's instructions reach the agent, and the device gets the signed prompt.
             expect_part(calls, "Be kind")?
+            expect_part(calls, "Goes deep")?
+            assert !calls.contains("Goes hidden")
             expect_part(calls, "Skill \\\\\\\"tidy\\\\\\\": Tidies up")?
             expect_part(calls, "signed by kim")?
             let waiting = ask(mut host, "kim", id, "session_read", "{}")

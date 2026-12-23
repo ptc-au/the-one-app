@@ -111,7 +111,7 @@ pub fn Core.snapshot_json(mut c: Core, who: Who) -> str needs { Base } fails { F
         let shape = c.shape_of(n.type_id)
         let is_secret = n.type_id == one.core.store.SERVER_ENCRYPTED || n.type_id == one.core.store.E2E_ENCRYPTED
         // Browsers can't send a token, so the address itself opens the page.
-        let url = if shape.pages { c.page_url(who.caller, n.id)? } else { text_or(config, "url", "") }
+        let url = if serves_pages(shape, config) { c.page_url(who.caller, n.id)? } else { text_or(config, "url", "") }
         things.push("{\"id\":${quoted(n.id)},\"workspace\":${quoted(n.parent_id ?? "")},\"type\":${quoted(n.type_id)},\"name\":${quoted(n.title)},\"url\":${quoted(url)},\"toml\":${quoted(n.config_toml)},\"device\":${quoted(text_or(config, "device", ""))},\"private\":${is_secret}}")
         if shape.calls.contains("render") {
             let layout = match c.memory.layouts.get_view(layout_key(who, n.id)) { .Some(l) => l.json.clone(), .None => text_layout("Loading") }
@@ -121,6 +121,29 @@ pub fn Core.snapshot_json(mut c: Core, who: Who) -> str needs { Base } fails { F
     let user = try { c.store.get_user(who.user_id)? } catch { e => fail store_fault(e) }
     let (devices, grants) = c.devices_json(who)?
     "{\"user\":{\"name\":${quoted(user.name)}},\"workspaces\":${json_list(workspaces)},\"things\":${json_list(things)},\"members\":${json_list(members)},\"devices\":${json_list(devices)},\"grants\":${json_list(grants)},\"sessions\":${json_list(sessions)},\"widgets\":${json_list(widgets)}}"
+}
+
+/// Whether there is something to look at under a Thing's own address. A type can answer there while one of its
+/// Things has nothing but tools or webhooks: code has a page when it exports `fetch` and writes HTML. A Thing
+/// without code has one when its config sets up `http`.
+priv fn serves_pages(shape: TypeShape, config: std.json.Value) -> bool {
+    if !shape.pages { return false }
+    let code = text_or(config, "code", "")
+    if code.is_empty() { return config.get_first_view("http").is_some() }
+    exports(code, "fetch") && code.contains("text/html")
+}
+
+/// Whether a module exports `name`, on the declaration or in an `export { ... }` list.
+priv fn exports(code: str, name: str) -> bool {
+    for start in ["export function ${name}(", "export async function ${name}(", "export const ${name} ", "export const ${name}:"] { if code.contains(start) { return true } }
+    let parts = code.split("export {")
+    for i in 1..parts.len() {
+        for item in parts[i].split("}")[0].split(",") {
+            let one = item.trim()
+            if one == name || one.ends_with(" as ${name}") { return true }
+        }
+    }
+    false
 }
 
 /// The network's top workspace is where shared roles go, not a place with its own sign-ins. The Shell
@@ -267,7 +290,7 @@ pub fn Core.address_from(mut c: Core, caller: one.core.world.Caller, widget: str
     let name = to[0..cut].clone()
     let .Some(conn) = c.connection(widget, name)? else { fail not_found("nothing is connected as '${name}'") }
     let n = c.need(caller, conn.to_thing, .Viewer)?
-    if c.shape_of(n.type_id).pages { "${c.page_url(caller, n.id)?}${after(to[cut..to.len()].clone(), "/")}" } else { need_text(n.config(), "url")? }
+    if serves_pages(c.shape_of(n.type_id), n.config()) { "${c.page_url(caller, n.id)?}${after(to[cut..to.len()].clone(), "/")}" } else { need_text(n.config(), "url")? }
 }
 
 /// The actions that only touch Core.

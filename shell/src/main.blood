@@ -193,6 +193,8 @@ fn window_loop(mut app: App, args: Args, home: str, jobs: std.sync.Channel<Job>,
                 .WebOpen { key } => web.open(mut app, key)
                 .WebClose { tab } => web.call("tabs.close", "{\"tab\":${quoted(tab)}}")
                 .WebCall { method, params } => { web.call(method, params); web.shot_at = 0 }
+                .SignIn { profile, url } => web.sign_in(mut app, profile, url)
+                .SignInDone { profile } => web.sign_in_done(profile)
                 .Term { input } => {
                     let actions: Vec<ui.terminal.PaneAction> = []
                     app.term.handle_input(input, now, mut actions)
@@ -207,6 +209,7 @@ fn window_loop(mut app: App, args: Args, home: str, jobs: std.sync.Channel<Job>,
         }
 
         // Browser.
+        web.wake(mut app)
         let (png, moved) = web.pump(mut app, now)
         if moved { changed = true }
         if move png is .Some(bytes) { show_frame(mut app, mut r, win, bytes) }

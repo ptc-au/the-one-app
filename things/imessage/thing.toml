@@ -1,5 +1,6 @@
 name = "imessage"
 title = "iMessage"
+workspace = "Apple"
 
 [[thing]]
 id = "service"

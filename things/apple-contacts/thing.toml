@@ -1,5 +1,6 @@
 name = "apple-contacts"
 title = "Apple Contacts"
+workspace = "Apple"
 
 [[thing]]
 id = "service"

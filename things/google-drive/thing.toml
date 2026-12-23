@@ -1,5 +1,6 @@
 name = "google-drive"
 title = "Google Drive"
+workspace = "Google"
 
 [[thing]]
 id = "service"

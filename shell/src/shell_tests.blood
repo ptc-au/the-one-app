@@ -171,3 +171,173 @@ test "a click lands where it was made" {
     for job in a.todo { if job is .WebCall { params, .. } { if params.contains("\"x\":200") && params.contains("\"y\":130") { right = true } } }
     assert right
 }
+
+test "the Shell starts where a session is waiting, and opening a session shows it" {
+    let a = App.start(try { World.parse("{\"workspaces\":[{\"id\":\"home\"},{\"id\":\"ptc\"},{\"id\":\"andre\"}],\"sessions\":[{\"id\":\"s0\",\"workspace\":\"gone\",\"status\":\"waiting\"},{\"id\":\"s1\",\"workspace\":\"ptc\",\"status\":\"idle\"},{\"id\":\"s2\",\"workspace\":\"andre\",\"status\":\"waiting\"}]}")? } catch { Failure { .. } => World {} })
+    assert a.workspace == "andre" && a.session == "s2"
+    a.panel = false
+    a.page = .Settings
+    send(mut a, .Fold { id: "ptc" })
+    send(mut a, .PickSession { id: "s1" })
+    assert a.workspace == "ptc" && a.session == "s1" && a.panel_open() && a.folded.is_empty()
+}
+
+test "the tab strip never needs more room than there is" {
+    // From the narrowest window with both panels to a wide one, with the window's buttons in the way or not.
+    for w in 294..2000 {
+        for n in 0..12 {
+            let room = w.to_f32()
+            let s = strip(room, n)
+            let shown = std.num.min(s.fits, n)
+            let used = shown.to_f32() * s.tab + s.code + s.things + STRIP_REST + (if n > shown { MORE_W } else { 0.0 })
+            assert used <= room + 1.0 && s.tab <= TAB_MAX
+            // Room for the cross and a letter or two.
+            if n > 0 { assert s.tab >= 44.0 && shown >= 1 }
+        }
+    }
+    // Five tabs all show at 820 points with the session closed.
+    assert strip(820.0 - RAIL_W - 1.0 - 28.0, 5).fits == 5
+}
+
+test "a narrow window keeps room for the page" {
+    let a = demo_app()
+    for w in 720..1500 {
+        a.w = w.to_f32()
+        for rail in [true, false] { for panel in [true, false] {
+            a.rail = rail
+            a.panel = panel
+            let (pane, _) = a.pane()
+            assert pane >= 320.0
+        } }
+    }
+    a.w = 820.0
+    a.rail = true
+    a.panel = true
+    assert a.panel_open() && !a.rail_open()
+    send(mut a, .Rail)
+    assert a.rail_open() && !a.panel_open()
+}
+
+fn with_tabs(n: u64) -> App {
+    let a = live_app()
+    for i in 0..n { a.open_web("", "Tab $i", "https://example.com/$i") }
+    for t in mut a.web { t.tab = "t${t.key}"; t.asked = true }
+    a.todo = []
+    a
+}
+
+fn closes(a: App) -> u64 { let n: u64 = 0; for job in a.todo { if job is .WebClose { .. } { n += 1 } }; n }
+
+test "closing tabs" {
+    let a = with_tabs(4)
+    let keys = [t.key for t in a.web]
+    send(mut a, .Tab { i: 1 })
+    // Another tab's cross leaves the open one alone.
+    send(mut a, .CloseTab { key: keys[0] })
+    assert a.web.len() == 3 && a.web[a.web_at].key == keys[1] && a.page == .Web && closes(a) == 1
+    send(mut a, .CloseTab { key: keys[1] })
+    assert a.web[a.web_at].key == keys[2] && a.address == "https://example.com/2"
+    send(mut a, .TabMenu { key: keys[3], x: 0.0 })
+    send(mut a, .CloseTabs { but: keys[3] })
+    assert a.web.len() == 1 && a.web[a.web_at].key == keys[3] && a.tab_menu is .None
+
+    // Tabs of another workspace stay.
+    let b = with_tabs(2)
+    b.web[0].workspace = "family"
+    send(mut b, .CloseTabs { but: 0 })
+    assert b.web.len() == 1 && b.web[0].workspace == "family" && b.page == .Things
+}
+
+fn scene_on(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    a.update(move msg, mut cmds)
+    cmds
+}
+
+/// Presses and lets go at a point of the drawn window, with the host's own bits for the button and the keys held.
+fn host_click(mut a: App, x: f32, y: f32, bits: u32) needs { ui.WindowHost } {
+    let win = ui.Window.headless(.Dark)
+    let scene = ui.Scene.open<Msg>(4096, a.w, a.h)
+    scene.prefer(.Instant)
+    let _ = scene.step_with(a, mut win, ui.OutlineText {}, draw_main)
+    scene.input_with(mut a, .Move { x, y }, draw_main, scene_on)
+    for kind in [ui.engine.EV_DOWN, ui.engine.EV_UP] {
+        let ev = ui.engine.HostEvent { kind, mods: bits, a: (x * 16.0).to_i32(), b: (y * 16.0).to_i32(), t_ns: 1000000 }
+        let _ = win.route_event_with(ev, mut scene, mut a, draw_main, scene_on)
+        let _ = scene.step_with(a, mut win, ui.OutlineText {}, draw_main)
+    }
+}
+
+test "a right click or Ctrl and a click opens a tab's menu" {
+    let ctrl: u32 = 8
+    for bits in [1 << ui.engine.BUTTON_SHIFT, ctrl] {
+        let a = with_tabs(2)
+        a.w = 1440.0
+        a.h = 900.0
+        let first = a.web[0].key
+        provide { ui.WindowHost } { host_click(mut a, 290.0, 20.0, bits) }
+        let .Some((key, x)) = a.tab_menu else { assert false; return }
+        assert key == first && (x - 290.0).abs() < 1.0
+    }
+    let a = with_tabs(2)
+    a.w = 1440.0
+    a.h = 900.0
+    provide { ui.WindowHost } { host_click(mut a, 290.0, 20.0, 0) }
+    assert a.tab_menu is .None && a.web_at == 0
+}
+
+test "a closed tab doesn't come back" {
+    let a = with_tabs(2)
+    let png: Option<Vec<u8>> = .None
+    // The list was on its way when the tab closed.
+    send(mut a, .CloseTab { key: 1 })
+    let _ = take_answer(mut a, .List, answer("[{\"tab\":\"t1\",\"url\":\"https://example.com/0\"},{\"tab\":\"t2\"}]"), mut png)
+    assert a.web.len() == 1
+    // It closed before the browser said it was open.
+    a.todo = []
+    let _ = take_answer(mut a, .Open { key: 99 }, answer("{\"tab\":\"t9\"}"), mut png)
+    assert closes(a) == 1
+    // A page's own popup still opens.
+    let _ = take_answer(mut a, .List, answer("[{\"tab\":\"t2\"},{\"tab\":\"t7\",\"url\":\"https://example.com/popup\"}]"), mut png)
+    assert a.web.len() == 2
+}
+
+fn answer(result: str) -> std.json.Value { try { std.json.Value.parse("{\"result\":$result}")? } catch { std.json.Bad { .. } => std.json.Value.Null } }
+
+test "signing in closes the profile's pages, and done opens them again" {
+    let a = with_tabs(2)
+    let png: Option<Vec<u8>> = .None
+    let top = a.profile()
+    send(mut a, .SignIn)
+    let right = false
+    for job in a.todo { if job is .SignIn { profile, url } { right = profile == top && url == "https://example.com/1" } }
+    assert right && a.is_signing_in()
+    let _ = take_answer(mut a, .SignIn { profile: top.clone() }, answer("{\"signing_in\":true}"), mut png)
+    for t in a.web { assert t.tab.is_empty() && !t.asked }
+    a.todo = []
+    send(mut a, .SignInDone)
+    assert !a.is_signing_in() && a.todo.len() == 1 && a.todo[0] is .SignInDone { .. }
+
+    // Closing the window by hand counts, and a failure says why.
+    send(mut a, .SignIn)
+    let _ = take_answer(mut a, .Profiles, answer("[{\"profile\":${quoted(top)},\"signing_in\":false,\"one_password\":true}]"), mut png)
+    assert !a.is_signing_in() && a.one_password
+    send(mut a, .SignIn)
+    let bad = try { std.json.Value.parse("{\"error\":{\"message\":\"Chrome closed\"}}")? } catch { std.json.Bad { .. } => std.json.Value.Null }
+    let _ = take_answer(mut a, .SignIn { profile: top }, bad, mut png)
+    assert !a.is_signing_in() && a.notice == "Chrome closed"
+}
+
+test "a click on any Thing opens it" {
+    let a = live_app()
+    for i in 0..a.world.things.len() {
+        let t = a.world.things[i].clone()
+        a.page = .Settings
+        a.thing = ""
+        send(mut a, .OpenThing { id: t.id.clone() })
+        match t.kind {
+            "link" | "server-service" => assert a.page == .Web
+            "repo" | "terminal" => assert a.page == .Code
+            _ => assert a.page == .Things && a.thing == t.id && a.toml.text == t.toml
+        }
+    }
+}

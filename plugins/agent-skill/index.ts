@@ -2,6 +2,9 @@
 
 const SKILLS_FOLDER = ".agents/skills";
 
+// Skills can be kept together in a workspace with this name, and count for the workspace around it.
+const SKILLS_WORKSPACE = "Skills";
+
 const isSkillName = (name: string) => /^[a-z0-9]+(-[a-z0-9]+)*$/.test(name) && name.length <= 64;
 
 const pathOf = (name: string) => `${SKILLS_FOLDER}/${name}/SKILL.md`;
@@ -66,11 +69,18 @@ export default {
       return found;
     }
 
+    // The skills right in a workspace, then those in its "Skills" workspace.
+    async function skillsIn(workspace: string) {
+      const children = await ctx.thing.list({ type_id: "workspace", parent_id: workspace });
+      const places = [workspace, ...children.filter((child) => child.title === SKILLS_WORKSPACE).map((child) => child.id)];
+      return (await Promise.all(places.map((parent_id) => ctx.thing.list({ type_id: "agent-skill", parent_id })))).flat();
+    }
+
     // An agent gets each skill's name and description, and loads the rest only when it needs it.
     ctx.transform("session.context", async (value) => {
       const parts = new Map<string, ContextPart>();
       for (const place of await ctx.thing.path(value.session_id)) {
-        for (const skill of await ctx.thing.list({ type_id: "agent-skill", parent_id: place.id })) {
+        for (const skill of await skillsIn(place.id)) {
           let signed: SignedCommand | undefined;
           try {
             signed = signedIn(skill);

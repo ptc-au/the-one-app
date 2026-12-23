@@ -1,5 +1,6 @@
 name = "google-gmail"
 title = "Gmail"
+workspace = "Google"
 
 [[thing]]
 id = "service"

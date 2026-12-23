@@ -328,6 +328,7 @@ fn Engine.snapshot(mut e: Engine, t: u64) -> str needs { std.sys.Clock } fails {
 
 fn Engine.screenshot(mut e: Engine, t: u64, p: std.json.Value) -> str needs { std.sys.Clock } fails { Failure } {
     e.size_tab(t, p)?
+    let _ = e.on_tab(t, "Page.bringToFront", "{}")?
     let got = e.on_tab(t, "Page.captureScreenshot", "{\"format\":\"png\"}")?
     let png = text_at(got, "data")
     if png.is_empty() { fail engine_failure("The page gave no picture") }

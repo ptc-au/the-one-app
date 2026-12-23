@@ -5,6 +5,7 @@
 # request and every redirect.
 name = "google-account"
 title = "Google account"
+workspace = "Google"
 
 [[thing]]
 id = "account"

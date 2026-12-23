@@ -1,5 +1,6 @@
 name = "apple-reminders"
 title = "Apple Reminders"
+workspace = "Apple"
 
 [[thing]]
 id = "service"
