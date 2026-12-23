@@ -37,12 +37,27 @@ priv fn check_session_id(id: str) fails { Failure } {
 
 priv fn sessions_dir(d: Device) -> str { std.path.join(d.dir, "sessions") }
 
-fn SessionLog.open(d: Device, id: str) -> SessionLog needs { std.sys.Fs } fails { Failure } {
+fn SessionLog.open(d: Device, id: str) -> SessionLog needs { std.sys.Fs, one.core.crypto.Sodium } fails { Failure } {
     check_session_id(id)?
     make_private_dir(sessions_dir(d))?
-    load<SessionLog>(sessions_dir(d), "${id}.json")? ?? SessionLog {
+    let s = load<SessionLog>(sessions_dir(d), "${id}.json")? ?? SessionLog {
         chain: one.core.device_link.TranscriptChain.new(id, d.trust.device_id), native_id: "", native_driver: "", waiting: [], unsent: [], is_running: false,
     }
+    // After a device re-enrolls with a new key/id, re-bind the local chain and re-sign any unsent frames.
+    if s.chain.device_id != d.trust.device_id {
+        s.chain.device_id = d.trust.device_id.clone()
+        if !s.unsent.is_empty() {
+            let prev = s.unsent[0].prev_hash.clone()
+            let seq = s.unsent[0].seq
+            let old = s.unsent.clone()
+            s.unsent = []
+            s.chain.next_seq = seq
+            s.chain.head_hash = prev
+            for f in old { s.add(d, f.role, f.content_json) }
+        }
+        s.keep(d)?
+    }
+    s
 }
 
 fn SessionLog.keep(s: SessionLog, d: Device) needs { std.sys.Fs } fails { Failure } { save(sessions_dir(d), "${s.chain.session_id}.json", s)? }

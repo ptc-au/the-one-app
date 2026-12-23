@@ -608,7 +608,7 @@ test "a message waits for its device, goes there sealed, and gives way to the si
                         |b: [u8]| -> str { one.core.crypto.sign_detached_hex(key.secret_hex(), b) ?? "" }))
                 }
                 assert post("/relay/transcript", owner, "{\"frames\":${std.json.encode(frames)}}").status == 200
-                assert shown_messages(owner, chat) == "user: first|assistant: Done.|user: second|system: Sent to Linux Box, which decides if it may run"
+                assert shown_messages(owner, chat) == "user: first|assistant: Done.|user: second|system: Running on Linux Box…"
 
                 // Signed commands arrive exactly as they were signed, from the Shell, a tool and the CLI.
                 assert post("/api/shell/action", owner, "{\"action\":\"session.send\",\"id\":${quoted(chat)},\"signed\":${signed}}").status == 200

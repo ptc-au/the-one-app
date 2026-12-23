@@ -209,7 +209,7 @@ pub fn Core.send_message(mut c: Core, id: i64) needs { Base } fails { Fault } {
         let driver = text_or(config, "driver", "")
         let command = std.json.encode(one.core.device_link.DeviceCommand.SessionTurn { session_id: n.id.clone(), driver, prompt })
         let _ = c.post_to(d, "{\"type\":\"sign_and_run\",\"session_id\":${quoted(n.id)},\"message_id\":${id},\"user_id\":${quoted(user_id)},\"sent_at_ms\":${int_cell(row[0], 4)},\"command\":${command},\"model\":${raw_at(config, "model", "null")},\"options\":${raw_at(config, "options", "{}")},\"cwd\":${raw_at(config, "cwd", "null")}}")?
-        c.tell_about(n.id, id, "Sent to ${d.name}, which decides if it may run")?
+        c.tell_about(n.id, id, "Running on ${d.name}…")?
     } else {
         let _ = c.post_to(d, "{\"type\":\"command\",\"signed\":${signed}}")?
         let _ = c.write("DELETE FROM session_messages WHERE about = ?", [bsqlite.OwnedVal.Int(id)])?
