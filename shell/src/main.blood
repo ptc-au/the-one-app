@@ -8,7 +8,7 @@ struct Args {
     demo: bool = false, widgets: bool = false, bad: str = ""
 }
 
-const USAGE: str = "usage: one-shell [--widgets] [--demo] [--repo DIR] [--url URL] [--view things|unit|share|web|code|devices|settings] [--size WxH] [--screenshot OUT.png]\n\nONE_SERVER_URL   Core, http://127.0.0.1:8780 by default\nONE_SERVER_TOKEN signs requests to Core\n"
+const USAGE: str = "usage: one-shell [--widgets] [--demo] [--repo DIR] [--url URL] [--view things|unit|share|session|web|code|devices|settings] [--size WxH] [--screenshot OUT.png]\n\nONE_SERVER_URL   Core, http://127.0.0.1:8780 by default\nONE_SERVER_TOKEN signs requests to Core\n"
 
 /// `words` has no program name in it.
 fn read_args(words: Vec<str>) -> Args {
@@ -42,31 +42,41 @@ fn read_args(words: Vec<str>) -> Args {
 fn App.look_at(mut a: App, args: Args) {
     let cmds = ui.Cmds.new<Msg>()
     match args.view {
-        "unit" => { for t in a.world.things { if t.workspace == a.workspace && t.kind == "server-service" { let id = t.id.clone(); a.update(.EditThing { id }, mut cmds); break } } }
-        "share" => a.share = true
-        "code" => a.page = .Code
-        "devices" => { a.page = .Devices; for d in a.world.devices { if d.os == "macos" { a.device = d.id.clone() } } }
-        "settings" => a.page = .Settings
+        "unit" => {
+            let id = ""
+            for t in a.world.things { if t.kind == "server-service" && (id.is_empty() || t.workspace == a.workspace) { id = t.id.clone() } }
+            if !id.is_empty() { a.update(.EditThing { id }, mut cmds) }
+        }
+        "share" => { let target = a.areas[a.at].owner.clone(); a.update(.Share { target }, mut cmds) }
+        "code" => {
+            let repo = a.repo_dir()
+            a.update(.Show { view: .Diff { repo } }, mut cmds)
+            let term = a.fresh_term()
+            a.areas[a.at].open(term, .Some(.Vertical))
+        }
+        "session" => { let id = a.liveliest(); a.update(.PickSession { id }, mut cmds) }
+        "devices" => { for d in a.world.devices { if d.os == "macos" { a.device = d.id.clone() } }; a.update(.Show { view: .Devices }, mut cmds) }
+        "settings" => a.update(.Show { view: .Settings }, mut cmds)
         _ => ()
     }
     if !args.url.is_empty() || args.view == "web" {
         let url = address_of(if args.url.is_empty() { "https://example.com/" } else { args.url.clone() }, a.server)
         a.open_web("", "New Tab", url)
     }
+    a.tend()
 }
 
-/// Terminal colours that sit on the Shell's own background.
-fn terminal_theme() -> ui.terminal.Theme {
-    let t = ui.terminal.Theme.dark()
-    t.bg = ui.terminal.Srgb { r: 0x17, g: 0x17, b: 0x17 }
-    t.fg = ui.terminal.Srgb { r: 0xf1, g: 0xf1, b: 0xf0 }
-    t
+/// A shell and the terminal it belongs to.
+linear struct Pty { id: str, fd: i32, session: ui.terminal.LocalSession }
+
+fn pty_ix(ptys: Vec<Pty>, id: str) -> Option<u64> {
+    for i in 0..ptys.len_linear() { if ptys[i].id == id { return .Some(i) } }
+    .None
 }
 
-/// The checkout the open workspace points at, else the folder the Shell was started for.
-fn repo_dir(a: App, fallback: str) -> str {
-    for t in a.world.things { if t.workspace == a.workspace && t.kind == "repo" && t.url.starts_with("/") { return t.url.clone() } }
-    fallback.clone()
+fn end_pty(move p: Pty) needs { pty.PtySys, std.os.Libc } {
+    let Pty { session, .. } = move p
+    let _ = ui.terminal.LocalSession.kill_and_close(move session)
 }
 
 fn run(args: Args) -> u8
@@ -83,27 +93,33 @@ fn run(args: Args) -> u8
     app.server = server.clone()
     app.w = args.w
     app.h = args.h
-    app.term.set_custom_theme(terminal_theme(), .Dark)
-    let home = if args.repo.is_empty() { std.sys.Env.var("PWD") ?? "." } else { args.repo.clone() }
+    app.dir = if args.repo.is_empty() { std.sys.Env.var("PWD") ?? "." } else { args.repo.clone() }
 
     let jobs = std.sync.Channel.new<Job>(64)
     let answers = std.sync.Channel.new<Answer>(64)
-    let repos = std.sync.Channel.new<str>(1)
-    let changes = std.sync.Channel.new<Changes>(4)
+    let repos = std.sync.Channel.new<str>(8)
+    let changes = std.sync.Channel.new<Changes>(8)
+    let shots = std.sync.Channel.unbounded<Shot>()
+    let pictures = std.sync.Channel.unbounded<Picture>()
     let code: u8 = 0
     scope {
         let worker = fork { core_loop(server, token, jobs, answers) }
         let reader = fork { repo_loop(repos, changes) }
-        code = window_loop(mut app, args, home, jobs, answers, repos, changes)
+        let painter = fork { picture_loop(shots, pictures) }
+        code = window_loop(mut app, args, jobs, answers, repos, changes, shots, pictures)
         jobs.close()
         repos.close()
+        shots.close()
         std.tasks.Task.join_ok(move worker)
         std.tasks.Task.join_ok(move reader)
+        std.tasks.Task.join_ok(move painter)
     }
     std.sync.Channel.release(move jobs)
     std.sync.Channel.release(move answers)
     std.sync.Channel.release(move repos)
     std.sync.Channel.release(move changes)
+    std.sync.Channel.release(move shots)
+    std.sync.Channel.release(move pictures)
     code
 }
 
@@ -111,7 +127,7 @@ const POLL_CORE_NS: u64 = 3_000_000_000
 const DIFF_NS: u64 = 2_000_000_000
 const SHOT_LIMIT_NS: u64 = 20_000_000_000
 
-fn window_loop(mut app: App, args: Args, home: str, jobs: std.sync.Channel<Job>, answers: std.sync.Channel<Answer>, repos: std.sync.Channel<str>, changes: std.sync.Channel<Changes>) -> u8
+fn window_loop(mut app: App, args: Args, jobs: std.sync.Channel<Job>, answers: std.sync.Channel<Answer>, repos: std.sync.Channel<str>, changes: std.sync.Channel<Changes>, shots: std.sync.Channel<Shot>, pictures: std.sync.Channel<Picture>) -> u8
     needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock }
 {
     let shooting = !args.shot.is_empty()
@@ -119,17 +135,13 @@ fn window_loop(mut app: App, args: Args, home: str, jobs: std.sync.Channel<Job>,
     let r = if shooting { ui.app.Runner.open_headless<Win, Msg>(.Retina2x) } else { ui.app.Runner.open<Win, Msg>() }
     defer r.close()
     let web = WebHost.new()
-    let term = Vec.new_linear<ui.terminal.LocalSession>()
-    let term_fd: i32 = -1
-    let term_size: (f32, f32) = (0.0, 0.0)
+    let ptys = Vec.new_linear<Pty>()
+    let fds: Vec<i32> = []
     let begun = std.sys.Clock.now()
     let core_at: u64 = 0
     let core_waiting = false
     let posts: u64 = 0
     let core_said = args.demo
-    let diff_at: u64 = 0
-    let diff_dir = ""
-    let diff_done = false
     let looked = false
     let ready = false
     let quiet: u64 = 0
@@ -141,16 +153,16 @@ fn window_loop(mut app: App, args: Args, home: str, jobs: std.sync.Channel<Job>,
         { s, mut sh =>
             if win == .Main {
                 sh.window_with(.Main, "the One App", ui.app.WindowSpec {
-                    kind: .Standard { initial_size: ui.app.Size { w: args.w, h: args.h }, min: .Some(ui.app.Size { w: 720.0, h: 480.0 }) }, capacity: 4096
+                    kind: .Standard { initial_size: ui.app.Size { w: args.w, h: args.h }, min: .Some(ui.app.Size { w: 720.0, h: 480.0 }) }, capacity: 8192
                 })
             } else {
                 sh.window_with(.Widgets, "Widgets", ui.app.WindowSpec { kind: .FloatingPanel { size: ui.app.Size { w: WIDGETS_W, h: 480.0 }, close: .Close }, capacity: 1024 })
             }
             sh.on_change { info => Msg.Resized { info } }
-            let fast = shooting || s.busy || s.page == .Web || !s.todo.is_empty()
+            let fast = shooting || s.busy || !s.pages().is_empty() || !s.todo.is_empty()
             // Input and terminal output wake the window by themselves; the slow tick only keeps up with Core and git.
             sh.every(if fast { "fast" } else { "slow" }, std.time.millis(if fast { 33 } else { 2000 }), Msg.Tick)
-            if term_fd >= 0 { sh.fd(term_fd, Msg.Tick) }
+            for fd in fds { sh.fd(fd, Msg.Tick) }
         },
         { which, s, mut v => if which == .Main { draw_main(s, mut v) } else { draw_widgets(s, mut v) } },
         { mut s, move m, mut cmds => s.update(move m, mut cmds) },
@@ -192,87 +204,103 @@ fn window_loop(mut app: App, args: Args, home: str, jobs: std.sync.Channel<Job>,
                 } else { app.notice = "Core is offline" }
                 .WebOpen { key } => web.open(mut app, key)
                 .WebClose { tab } => web.call("tabs.close", "{\"tab\":${quoted(tab)}}")
-                .WebCall { method, params } => { web.call(method, params); web.shot_at = 0 }
+                .WebCall { method, params } => { web.call(method, params) }
                 .SignIn { profile, url } => web.sign_in(mut app, profile, url)
                 .SignInDone { profile } => web.sign_in_done(profile)
-                .Term { input } => {
+                .DropImage { image } => { let _ = r.with_window(win) { mut w => w.release_image(image) } }
+                .Term { id, input } => if app.term_ix(id) is .Some(t) {
                     let actions: Vec<ui.terminal.PaneAction> = []
-                    app.term.handle_input(input, now, mut actions)
-                    term_actions(mut app, mut term, mut r, win, move actions, now)
+                    app.terms[t].pane.handle_input(input, now, mut actions)
+                    term_actions(mut app.terms[t], mut ptys, mut r, win, move actions, now)
                 }
-                .Paste { secret } => {
-                    let text = clipboard(mut r, win)
-                    if secret { app.secret.insert(text) } else { app.toml.insert(text) }
-                }
+                .Paste { into } => app.insert(into, clipboard(mut r, win))
                 .CopyText { text } => copy(mut r, win, text)
             }
         }
 
         // Browser.
         web.wake(mut app)
-        let (png, moved) = web.pump(mut app, now)
-        if moved { changed = true }
-        if move png is .Some(bytes) { show_frame(mut app, mut r, win, bytes) }
-
-        // Code and terminal.
-        if app.page == .Code {
-            let dir = repo_dir(app, home)
-            if now - diff_at >= DIFF_NS || diff_dir != dir {
-                diff_at = now
-                if diff_dir != dir { diff_dir = dir.clone(); app.files = []; app.branch = ""; app.file_at = 0; diff_done = false; changed = true }
-                match repos.try_send(dir.clone()) { _ => () }
-            }
-            loop {
-                match changes.try_recv() {
-                    .Ok(got) => if got.dir == diff_dir {
-                        let Changes { branch, files, .. } = move got
-                        app.branch = move branch
-                        app.files = move files
-                        if app.file_at >= app.files.len() { app.file_at = 0 }
-                        diff_done = true
-                        changed = true
-                    }
-                    .Err(_) => break
+        loop {
+            match pictures.try_recv() {
+                .Ok(pic) => if web.unpacked(mut app, pic) is .Some(i) {
+                    let _ = r.with_window(win) { mut w => app.web[i].frame = w.replace_image(app.web[i].frame, pic.pixels.view_of(), pic.w, pic.h) }
+                    changed = true
                 }
-            }
-            let (w, _) = app.pane()
-            if term.is_empty_linear() && !app.term_on {
-                let shell = std.sys.Env.var("SHELL") ?? "/bin/sh"
-                let size = app.term.metrics.grid_for(w, TERM_H)
-                try {
-                    term.push_linear(ui.terminal.LocalSession.spawn(shell, [], dir, size)?)
-                    term_fd = match term[0].wait_handle().as_raw_fd() { .Some(fd) => fd, .None => -1 }
-                } catch { std.sys.IoError { .. } => app.notice = "Could not start a shell" }
-                app.term_on = true
-                app.term.focused = true
-            }
-            if term_size.0 != w {
-                term_size = (w, TERM_H)
-                let actions: Vec<ui.terminal.PaneAction> = []
-                app.term.handle_input(.Resize { width_pt: w, height_pt: TERM_H }, now, mut actions)
-                term_actions(mut app, mut term, mut r, win, move actions, now)
+                .Err(_) => break
             }
         }
-        if !term.is_empty_linear() {
+        if web.pump(mut app, now, shots) { changed = true }
+
+        // Changes and terminals. Only the ones on screen are read or started.
+        for seen in app.areas[app.at].visible() {
+            if seen.1 is .Diff { repo } && app.repo_ix(repo) is .Some(i) {
+                if app.repos[i].asked_at == 0 || now - app.repos[i].asked_at >= DIFF_NS {
+                    match repos.try_send(repo.clone()) { .Ok(_) => app.repos[i].asked_at = now, .Err(_) => () }
+                }
+            }
+            if seen.1 is .Terminal { id } && app.term_ix(id) is .Some(i) {
+                let place = app.rect_of(seen.0)
+                let size = (place.w, std.num.max(place.h - BAND_H, 1.0))
+                if !app.terms[i].started {
+                    app.terms[i].started = true
+                    let shell = std.sys.Env.var("SHELL") ?? "/bin/sh"
+                    let grid = app.terms[i].pane.metrics.grid_for(size.0, size.1)
+                    try {
+                        let session = ui.terminal.LocalSession.spawn(shell, [], app.terms[i].dir, grid)?
+                        let fd = match session.wait_handle().as_raw_fd() { .Some(fd) => fd, .None => -1 }
+                        ptys.push_linear(Pty { id: id.clone(), fd, session: move session })
+                        app.terms[i].pane.focused = true
+                    } catch { std.sys.IoError { .. } => app.notice = "Could not start a shell" }
+                    changed = true
+                }
+                if app.terms[i].w != size.0 || app.terms[i].h != size.1 {
+                    app.terms[i].w = size.0
+                    app.terms[i].h = size.1
+                    let actions: Vec<ui.terminal.PaneAction> = []
+                    app.terms[i].pane.handle_input(.Resize { width_pt: size.0, height_pt: size.1 }, now, mut actions)
+                    term_actions(mut app.terms[i], mut ptys, mut r, win, move actions, now)
+                    changed = true
+                }
+            }
+        }
+        loop {
+            match changes.try_recv() {
+                .Ok(got) => if app.repo_ix(got.dir) is .Some(i) {
+                    let Changes { branch, files, .. } = move got
+                    app.repos[i].branch = move branch
+                    app.repos[i].files = move files
+                    if app.repos[i].at >= app.repos[i].files.len() { app.repos[i].at = 0 }
+                    app.repos[i].ready = true
+                    changed = true
+                }
+                .Err(_) => break
+            }
+        }
+        let p: u64 = 0
+        while p < ptys.len_linear() {
+            let id = ptys[p].id.clone()
             let bytes = std.bytes.Bytes.new()
             let ended = false
             for _ in 0..64 {
-                let got = try { term[0].poll_read(mut bytes)? } catch { std.sys.IoError { .. } => ui.terminal.PollRead.Eof }
+                let got = try { ptys[p].session.poll_read(mut bytes)? } catch { std.sys.IoError { .. } => ui.terminal.PollRead.Eof }
                 match got { .Ready(_) => (), .Pending => break, .Eof => { ended = true; break } }
             }
-            if !bytes.is_empty() {
-                let actions: Vec<ui.terminal.PaneAction> = []
-                app.term.feed(bytes.view_of(), now, mut actions)
-                term_actions(mut app, mut term, mut r, win, move actions, now)
-                app.term.flush_snapshot()
-                changed = true
-            }
-            if ended {
-                term_fd = -1
-                let dead = term.pop_linear() ?? break
-                let _ = ui.terminal.LocalSession.kill_and_close(move dead)
-            }
+            if app.term_ix(id) is .Some(t) {
+                if !bytes.is_empty() {
+                    let actions: Vec<ui.terminal.PaneAction> = []
+                    app.terms[t].pane.feed(bytes.view_of(), now, mut actions)
+                    term_actions(mut app.terms[t], mut ptys, mut r, win, move actions, now)
+                    changed = true
+                }
+                if ended { app.end_term(id); changed = true }
+            } else { ended = true }
+            if !ended { p += 1; continue }
+            // The shell ended, or its last tab closed.
+            end_pty(ptys.swap_remove(p) ?? break)
         }
+        fds = []
+        for i in 0..ptys.len_linear() { if ptys[i].fd >= 0 { fds.push(ptys[i].fd) } }
+
         let waiting: u64 = 0
         for s in app.world.sessions { if needs_you(s) { waiting += 1 } }
         if waiting != badge && !shooting {
@@ -280,13 +308,20 @@ fn window_loop(mut app: App, args: Args, home: str, jobs: std.sync.Channel<Job>,
             try { ui.desktop.set_dock_badge(if waiting == 0 { .None } else { .Some("$waiting") })? } catch { _ => () }
         }
 
-        app.busy = core_waiting || posts > 0 || (app.page == .Code && !diff_done) || app.opening()
+        if !shooting { let _ = r.with_window(win) { mut w => { let _ = w.set_cursor(match app.over { .Some(axis) => if axis == .Horizontal { .ResizeEW } else { .ResizeNS }, .None => .Default }) } } }
+
+        let reading = false
+        for x in app.repos { if !x.ready && x.asked_at > 0 { reading = true } }
+        app.busy = core_waiting || posts > 0 || reading || app.opening()
         if changed { r.invalidate(win); quiet = 0 } else { quiet += 1 }
 
         if shooting {
             let old = now - begun
-            let page_ready = match app.web_now() { .Some(i) => app.page != .Web || !app.web[i].problem.is_empty() || (!app.web[i].loading && app.frame_key == app.web[i].key), .None => true }
-            let term_ready = app.page != .Code || (diff_done && old > 1_500_000_000)
+            let page_ready = true
+            for page in app.pages() {
+                if app.web_ix(page.0) is .Some(i) && !app.web[i].url.is_empty() && app.web[i].problem.is_empty() && (app.web[i].loading || app.web[i].frame.is_none()) { page_ready = false }
+            }
+            let term_ready = !reading && (app.terms.is_empty() || old > 1_500_000_000)
             if (looked && page_ready && term_ready && quiet >= 12) || old > SHOT_LIMIT_NS {
                 let ok = false
                 let _ = r.with_window(win) { mut w => ok = w.screenshot(args.shot) }
@@ -295,7 +330,7 @@ fn window_loop(mut app: App, args: Args, home: str, jobs: std.sync.Channel<Job>,
             }
         }
     }
-    Vec.drain_with(move term) { move t => { let _ = ui.terminal.LocalSession.kill_and_close(move t) } }
+    Vec.drain_with(move ptys) { move p => end_pty(move p) }
     web.stop()
     result
 }
@@ -328,13 +363,6 @@ fn load_fonts(mut r: ui.app.Runner<Win, Msg>, win: Win) needs { ui.WindowHost } 
     }
 }
 
-fn show_frame(mut a: App, mut r: ui.app.Runner<Win, Msg>, win: Win, png: Vec<u8>) needs { ui.WindowHost } {
-    let pic = try { image.decode(png.view_of(), image.Caps {})? } catch { _ => return }
-    let id = a.frame
-    let _ = r.with_window(win) { mut w => id = w.replace_image(id, pic.pixels.view_of(), pic.w.to_u64(), pic.h.to_u64()) }
-    a.frame = id
-}
-
 /// Measures the fonts this computer really has, so terminal cells and the TOML caret line up with the text.
 fn measure(mut a: App, mut r: ui.app.Runner<Win, Msg>, win: Win) needs { ui.WindowHost } {
     let m = ui.terminal.CellMetrics.default_mono()
@@ -350,7 +378,8 @@ fn measure(mut a: App, mut r: ui.app.Runner<Win, Msg>, win: Win) needs { ui.Wind
     m.pad_y = 10.0
     m.scale_factor = a.scale
     if toml_w > 2.0 { a.cell_w = toml_w }
-    a.term.set_metrics(m, 11.5)
+    a.cell = m
+    for t in mut a.terms { t.pane.set_metrics(m, 11.5) }
 }
 
 fn clipboard(mut r: ui.app.Runner<Win, Msg>, win: Win) -> str needs { ui.WindowHost } {
@@ -361,21 +390,22 @@ fn copy(mut r: ui.app.Runner<Win, Msg>, win: Win, text: str) needs { ui.WindowHo
     if !text.is_empty() { let _ = ui.engine.host_clipboard_write(r.window_handle(win), text) }
 }
 
-fn term_actions(mut a: App, mut term: Vec<ui.terminal.LocalSession>, mut r: ui.app.Runner<Win, Msg>, win: Win, move actions: Vec<ui.terminal.PaneAction>, now: u64) needs { ui.WindowHost, pty.PtySys, std.os.Libc } {
+fn term_actions(mut t: Term, mut ptys: Vec<Pty>, mut r: ui.app.Runner<Win, Msg>, win: Win, move actions: Vec<ui.terminal.PaneAction>, now: u64) needs { ui.WindowHost, pty.PtySys, std.os.Libc } {
+    let at = pty_ix(ptys, t.id)
     for act in move actions {
         match move act {
-            .SendBytes(bytes) => if !term.is_empty_linear() { try { let _ = term[0].send(bytes.view_of())? } catch { std.sys.IoError { .. } => () } }
-            .ResizePty { size, pixels } => if !term.is_empty_linear() { try { term[0].resize(size, pixels)? } catch { std.sys.IoError { .. } => () } }
+            .SendBytes(bytes) => if at is .Some(p) { try { let _ = ptys[p].session.send(bytes.view_of())? } catch { std.sys.IoError { .. } => () } }
+            .ResizePty { size, pixels } => if at is .Some(p) { try { ptys[p].session.resize(size, pixels)? } catch { std.sys.IoError { .. } => () } }
             .CopyText(text) => copy(mut r, win, text)
             .RequestPaste => {
                 let more: Vec<ui.terminal.PaneAction> = []
-                a.term.handle_input(.Paste(clipboard(mut r, win)), now, mut more)
-                for m in move more { match move m { .SendBytes(bytes) => if !term.is_empty_linear() { try { let _ = term[0].send(bytes.view_of())? } catch { std.sys.IoError { .. } => () } }, _ => () } }
+                t.pane.handle_input(.Paste(clipboard(mut r, win)), now, mut more)
+                for m in move more { match move m { .SendBytes(bytes) => if at is .Some(p) { try { let _ = ptys[p].session.send(bytes.view_of())? } catch { std.sys.IoError { .. } => () } }, _ => () } }
             }
             _ => ()
         }
     }
-    a.term.flush_snapshot()
+    t.pane.flush_snapshot()
 }
 
 /// Folds one answer from Core into the state. Demo data gives way the moment Core answers, and never comes back over live data.
@@ -389,8 +419,11 @@ fn take_core(mut a: App, ans: Answer, mut waiting: bool) -> bool {
                     let target = text_at(v, "open")
                     if !target.is_empty() {
                         let url = address_of(target, a.server)
-                        if !url.is_empty() { a.open_web("", target.clone(), url) }
+                        if !url.is_empty() { a.open_web("", target.clone(), url); a.tend() }
                     }
+                    // A new session has an id. It opens with the next snapshot.
+                    let made = text_at(v, "id")
+                    if !made.is_empty() { a.want = move made }
                 }
             }
             return true
@@ -403,7 +436,10 @@ fn take_core(mut a: App, ans: Answer, mut waiting: bool) -> bool {
     if ans.status == 200 {
         if before == .Live && ans.text == a.seen { return false }
         try {
-            a.world = World.parse(ans.text)?
+            let world = World.parse(ans.text)?
+            // Nothing of the demo is left behind.
+            if before == .Demo { a.areas = []; a.at = 0 }
+            a.world = move world
             a.seen = ans.text.clone()
             a.link = .Live
             if before == .Lost { a.notice = "" }

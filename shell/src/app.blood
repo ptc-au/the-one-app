@@ -2,56 +2,76 @@
 /// browser, the terminal or Core goes on `todo`, and `main.blood` does it between frames.
 namespace one.shell
 
-@derive(Copy, Eq, Show) pub enum Page { Web, Code, Things, Devices, Settings }
 @derive(Copy, Eq, Show) pub enum Win { Main, Widgets }
 @derive(Copy, Eq, Show) pub enum Link { Demo, Live, Lost }
+/// Which Things the rail shows under its workspaces: none, what people open, or all of them.
+@derive(Copy, Eq, Show) pub enum ShowThings { None, Content, All }
 
 pub enum Msg {
     Tick
     Resized { info: ui.WindowInfo }
     Rail
-    Panel
     Fold { id: str }
+    Things { show: ShowThings }
+    /// Opens a workspace.
     Pick { id: str }
-    Show { page: Page }
+    /// Opens a session.
+    PickSession { id: str }
+    NewSession { workspace: str }
+    /// Something pressed inside a pane, which also focuses it.
+    In { group: u64, msg: Msg }
+    FocusPane { group: u64 }
+    Show { view: ViewRef }
+    /// From a pane's + menu.
+    Add { group: u64, view: ViewRef }
+    AddBrowser { group: u64 }
+    AddTerminal { group: u64 }
+    PickTab { group: u64, tab: u64 }
+    CloseTab { group: u64, tab: u64 }
+    CloseOthers { group: u64, tab: u64 }
+    CloseAll { group: u64 }
+    ClosePane { group: u64 }
+    Split { group: u64, tab: u64, axis: Axis }
+    /// To the next pane.
+    MoveTab { group: u64, tab: u64 }
+    DragTab { group: u64, tab: u64, ev: ui.DragEvent }
+    DragLine { split: u64, at: u64, axis: Axis, total: f32, ev: ui.DragEvent }
+    /// The pointer came over a line between panes, or left it.
+    OverLine { axis: Option<Axis> }
+    OpenMenu { menu: Menu }
+    CloseMenu
     PickDevice { id: str }
     OpenThing { id: str }
     EditThing { id: str }
-    CloseThing
-    Toml { ev: ui.InputEvent }
-    SaveThing
-    PickSession { id: str }
-    Tab { i: u64 }
-    CloseTab { key: u64 }
-    /// Every tab of the open workspace but this one. 0 keeps none.
-    CloseTabs { but: u64 }
-    /// Opens the tab menu `x` points from the left. `key` 0 is the menu of no tab in particular.
-    TabMenu { key: u64, x: f32 }
-    HideTabMenu
-    NewTab
-    Address { text: str }
-    Go
-    Nav { what: str }
-    SignIn
-    SignInDone
-    PageIn { ev: ui.InputEvent }
-    File { i: u64 }
-    TermIn { ev: ui.InputEvent }
-    Share { open: bool }
+    Toml { thing: str, ev: ui.InputEvent }
+    SaveThing { thing: str }
+    Address { key: u64, text: str }
+    Go { key: u64 }
+    Nav { key: u64, what: str }
+    SignIn { key: u64 }
+    SignInDone { key: u64 }
+    PageIn { key: u64, ev: ui.InputEvent }
+    File { repo: str, i: u64 }
+    TermIn { id: str, ev: ui.InputEvent }
+    /// Opens the Share sheet of a session or workspace. Empty closes it.
+    Share { target: str }
     Role { name: str, role: str }
     Private { on: bool }
-    Compose { text: str }
-    Send
-    Targets { open: bool }
-    Handoff { device: str }
-    Secret { ev: ui.InputEvent }
-    SecretSave
-    SecretDecline
+    Compose { session: str, text: str }
+    Send { session: str }
+    Targets { session: str, open: bool }
+    Handoff { session: str, device: str }
+    Secret { session: str, ev: ui.InputEvent }
+    SecretSave { session: str }
+    SecretDecline { session: str }
     Grant { id: str, allow: bool }
     Act { widget: str, action: str }
     Hush
     Quit
 }
+
+/// Which text a paste or an edit is for.
+@derive(Eq) pub enum Field { Toml { thing: str }, Secret { session: str } }
 
 /// Work for the outside world.
 pub enum Do {
@@ -62,162 +82,338 @@ pub enum Do {
     /// A plain Chrome window on the profile, where 1Password and passkeys work.
     SignIn { profile: str, url: str }
     SignInDone { profile: str }
-    Term { input: ui.terminal.PaneInput }
-    /// The answer comes back as an insert into the TOML box or the secret field.
-    Paste { secret: bool }
+    DropImage { image: ui.ImageId }
+    Term { id: str, input: ui.terminal.PaneInput }
+    /// The answer comes back as an insert into the box that asked.
+    Paste { into: Field }
     CopyText { text: str }
 }
 
 pub struct WebTab {
     key: u64
+    /// Whose browser profile it uses.
     workspace: str
     thing: str
     title: str
     url: str
+    /// What the address bar says, which may be half typed.
+    address: str
     /// The sidecar's id, empty until the page exists.
     tab: str = ""
-    frame: str = ""
+    /// The last screenshot, its size in points, and the sidecar's name for it.
+    frame: ui.ImageId = ui.ImageId.none()
+    w: f32 = 0.0
+    h: f32 = 0.0
+    seen: str = ""
+    shot_at: u64 = 0
     asked: bool = false
     loading: bool = true
     problem: str = ""
 }
 
+pub struct Term { id: str, dir: str, pane: ui.terminal.PaneState, started: bool = false, w: f32 = 0.0, h: f32 = 0.0 }
+
+/// A unit file being edited. `base` is what Core had when it was read.
+pub struct Unit { thing: str, base: str, edit: Edit }
+
+/// What a person has half done in a session.
+pub struct Chat { session: str, draft: str = "", secret: Edit = Edit {}, targets: bool = false }
+
+pub struct Repo { dir: str, branch: str = "", files: Vec<FileDiff> = [], at: u64 = 0, asked_at: u64 = 0, ready: bool = false }
+
 pub struct FileDiff { path: str, add: u64, del: u64, rows: Vec<DiffRow> }
 pub struct DiffRow { mark: u8, line: u64, text: str }
+
+/// `New` is a pane's + menu, `Tab` the menu of one tab. `x` is where it opens.
+@derive(Copy, Eq, Show) pub enum MenuKind { New, Tab }
+@derive(Copy, Eq) pub struct Menu { kind: MenuKind, group: u64, tab: u64, x: f32 }
+
+/// A tab on its way to another pane.
+@derive(Copy) pub struct TabDrag { group: u64, tab: u64, x: f32, y: f32, moving: bool }
+/// Where a dragged tab would land: in the pane, or in a new half of it when there is an `axis`.
+@derive(Copy, Eq) pub struct Drop { group: u64, axis: Option<Axis>, before: bool, rect: Rect }
 
 pub struct App {
     world: World
     link: Link = .Demo
     server: str = ""
-    page: Page = .Things
+    /// The panes of every session and workspace opened so far, and which one is on screen.
+    areas: Vec<Area> = []
+    at: u64 = 0
+    /// The open workspace, or the one the open session is in.
     workspace: str = ""
-    session: str = ""
     device: str = ""
     rail: bool = true
-    panel: bool = true
     folded: Vec<str> = []
+    show: ShowThings = .Content
     w: f32 = 1440.0
     h: f32 = 900.0
     scale: f32 = 2.0
     web: Vec<WebTab> = []
-    web_at: u64 = 0
     next_key: u64 = 1
     /// The sidecar's ids of closed tabs, which a list already on its way may still name.
     closed: Vec<str> = []
-    tab_menu: Option<(u64, f32)> = .None
-    address: str = ""
     one_password: bool = false
     /// Profiles with a sign-in window open. Their pages are closed until it is done.
     signing_in: Vec<str> = []
-    frame: ui.ImageId = ui.ImageId.none()
-    frame_key: u64 = 0
-    files: Vec<FileDiff> = []
-    file_at: u64 = 0
-    branch: str = ""
-    term: ui.terminal.PaneState
-    term_on: bool = false
-    thing: str = ""
-    toml: Edit = Edit { many: true }
-    share: bool = false
-    targets: bool = false
-    draft: str = ""
-    secret: Edit = Edit {}
+    terms: Vec<Term> = []
+    units: Vec<Unit> = []
+    chats: Vec<Chat> = []
+    repos: Vec<Repo> = []
+    /// The checkout for a workspace that names none.
+    dir: str = "."
+    menu: Option<Menu> = .None
+    drag: Option<TabDrag> = .None
+    /// The shares of the split being resized, as they were when the drag began.
+    grip: Vec<f32> = []
+    over: Option<Axis> = .None
+    share_target: str = ""
+    /// A session Core just made, to open as soon as a snapshot has it.
+    want: str = ""
     /// Something that went wrong, shown until it is dismissed or the next thing works.
     notice: str = ""
     /// The last snapshot as Core sent it, so an unchanged one costs no redraw.
     seen: str = ""
     icons: Map<str, ui.ImageId> = Map.new<str, ui.ImageId>()
     cell_w: f32 = 7.0
+    cell: ui.terminal.CellMetrics = ui.terminal.CellMetrics.default_mono()
     todo: Vec<Do> = []
     /// Raised by anything that needs the next frame soon, such as a page still loading.
     busy: bool = false
 }
 
 pub fn App.start(move world: World) -> App {
-    let app = App { world: move world, term: ui.terminal.PaneState.new(10, 100, .Dark) }
+    let app = App { world: move world }
     app.settle()
     app
 }
 
-/// Keeps every selection pointing at something that still exists.
+/// Takes in a new snapshot: whatever no longer exists closes.
 pub fn App.settle(mut a: App) {
-    if a.world.workspace_ix(a.workspace) is .None {
-        // Start where there is something going on.
-        a.workspace = a.liveliest()
-        if !a.workspace.is_empty() { () } else if !a.world.workspaces.is_empty() { a.workspace = a.world.workspaces[0].id.clone() }
-        a.session = ""
+    let owner = if a.areas.is_empty() { "" } else { a.areas[a.at].owner.clone() }
+    let parent = a.workspace.clone()
+    let areas = std.mem.take(mut a.areas)
+    areas.retain({ x => if x.is_session { a.world.session_ix(x.owner) is .Some(_) } else { a.world.workspace_ix(x.owner) is .Some(_) } })
+    for x in mut areas {
+        x.prune({ r => match r {
+            .Chat { session } => a.world.session_ix(session) is .Some(_)
+            .Things { workspace } => a.world.workspace_ix(workspace) is .Some(_)
+            .Unit { thing } => a.world.thing_ix(thing) is .Some(_)
+            _ => true
+        } })
     }
-    let found = false
-    for s in a.world.sessions { if s.id == a.session && s.workspace == a.workspace { found = true } }
-    if !found {
-        a.session = ""
-        for s in a.world.sessions { if a.session.is_empty() && s.workspace == a.workspace { a.session = s.id.clone() } }
+    a.areas = move areas
+    for u in mut a.units {
+        let .Some(i) = a.world.thing_ix(u.thing) else { continue }
+        let now = a.world.things[i].toml.clone()
+        // A changed file shows at once, unless someone is in the middle of editing it.
+        if u.edit.text == u.base && u.base != now { u.edit = Edit.of(now, true) }
+        if u.edit.text == u.base || u.edit.text == now { u.base = move now }
     }
     let device = false
     for d in a.world.devices { if d.id == a.device { device = true } }
     if !device { a.device = if a.world.devices.is_empty() { "" } else { a.world.devices[0].id.clone() } }
-    if !a.thing.is_empty() && a.world.thing_ix(a.thing) is .None { a.thing = "" }
+    if a.world.session_ix(a.share_target) is .None && a.world.workspace_ix(a.share_target) is .None { a.share_target = "" }
+    if a.area_ix(owner) is .Some(i) { a.at = i; a.workspace = a.home_of(owner) } else {
+        a.at = 0
+        if a.areas.is_empty() { a.first_area() } else { a.enter(if a.world.workspace_ix(parent) is .Some(_) { parent } else { a.areas[0].owner.clone() }) }
+    }
+    if a.world.session_ix(a.want) is .Some(_) { let id = std.mem.take(mut a.want); a.enter(id) }
+    a.tend()
 }
 
-/// The workspace to start in: one where a session needs an answer, else runs, else just is.
+/// The Shell starts in the person's own workspace, with the session that matters most beside it.
+fn App.first_area(mut a: App) {
+    let home = a.world.home()
+    a.enter(home)
+    let session = a.liveliest()
+    if session.is_empty() { return }
+    let left = a.areas[a.at].focused
+    a.areas[a.at].copy_beside(left, .Horizontal, .Chat { session })
+    if a.areas[a.at].root is .Split { id, .. } { a.areas[a.at].set_shares(id, [0.65, 0.35]) }
+    a.areas[a.at].focused = left
+}
+
+/// The session to start with: one that needs an answer, else one that runs, else the first.
 fn App.liveliest(a: App) -> str {
     let best = ""
     let most: u64 = 0
     for s in a.world.sessions {
         let score: u64 = if needs_you(s) { 3 } else if s.status == "running" { 2 } else { 1 }
-        if score > most && a.world.workspace_ix(s.workspace) is .Some(_) { most = score; best = s.workspace.clone() }
+        if score > most && a.world.workspace_ix(s.workspace) is .Some(_) { most = score; best = s.id.clone() }
     }
     best
 }
 
-/// Opens a workspace, unfolded, with nothing left over from the one before.
-fn App.enter(mut a: App, id: str) {
-    a.folded.retain({ x => x != id })
-    if a.workspace == id { return }
-    a.workspace = id.clone()
-    a.session = ""
-    a.thing = ""
-    a.settle()
-    for i in 0..a.web.len() { if a.web[i].workspace == a.workspace { a.web_at = i } }
-    if a.web_now() is .Some(i) { a.address = a.web[i].url.clone() } else if a.page == .Web { a.page = .Things }
+fn App.area_ix(a: App, owner: str) -> Option<u64> { a.areas.find_index({ x => x.owner == owner }) }
+
+/// The workspace a session is in, or the workspace itself.
+fn App.home_of(a: App, owner: str) -> str {
+    match a.world.session_ix(owner) { .Some(i) => a.world.sessions[i].workspace.clone(), .None => owner.clone() }
 }
 
-/// The browser profile of the open workspace.
-pub fn App.profile(a: App) -> str { a.world.top_of(a.workspace) }
-pub fn App.is_signing_in(a: App) -> bool { a.signing_in.contains(a.profile()) }
-
-/// Forgets the pages of a profile whose browser closed. Each opens again when it is next looked at.
-pub fn App.drop_pages(mut a: App, profile: str) {
-    for i in 0..a.web.len() {
-        if a.world.top_of(a.web[i].workspace) != profile { continue }
-        a.web[i].tab = ""
-        a.web[i].frame = ""
-        a.web[i].asked = false
-        a.web[i].loading = true
-        a.web[i].problem = ""
-        if a.frame_key == a.web[i].key { a.frame_key = 0 }
+/// Whether the rail has a row for this Thing while its workspace is open.
+pub fn App.lists(a: App, t: Thing) -> bool {
+    match a.show {
+        .None => false
+        .All => true
+        .Content => t.has_page() || t.kind == "repo" || t.kind == "agents-md" || (t.kind == "agent-skill" && a.world.workspace_ix(t.workspace) is .Some(i) && a.world.workspaces[i].name == "Skills")
     }
 }
 
-/// The tab the browser pane shows, as long as it belongs to the open workspace.
-pub fn App.web_now(a: App) -> Option<u64> {
-    if a.web_at < a.web.len() && a.web[a.web_at].workspace == a.workspace { return .Some(a.web_at) }
-    .None
+/// Goes to a session or workspace, with the way to it unfolded and its panes as they were left.
+fn App.enter(mut a: App, owner: str) {
+    let id = owner.clone()
+    a.workspace = a.home_of(id)
+    let folded: Vec<str> = []
+    for x in a.folded { if !a.world.inside(a.workspace, x) { folded.push(x.clone()) } }
+    a.folded = move folded
+    match a.area_ix(id) {
+        .Some(i) => a.at = i
+        .None => {
+            let is_session = a.world.session_ix(id) is .Some(_)
+            a.areas.push(Area.new(id, is_session, if is_session { ViewRef.Chat { session: id.clone() } } else { ViewRef.Things { workspace: id.clone() } }))
+            a.at = a.areas.len() - 1
+        }
+    }
 }
 
-pub fn App.panel_open(a: App) -> bool { a.panel && a.page != .Devices && a.page != .Settings }
+/// Goes where a Thing can be used. That is right here when it comes from this workspace or one above it.
+fn App.reach(mut a: App, workspace: str) { if !a.world.inside(a.workspace, workspace) { a.enter(workspace) } }
+
+/// Opens what the tabs need and closes what no tab shows any more.
+pub fn App.tend(mut a: App) {
+    let held: Vec<ViewRef> = []
+    for x in a.areas { for r in x.views() { held.push(r.clone()) } }
+    let here = a.areas[a.at].views()
+    let shown = [r.1.clone() for r in a.areas[a.at].visible()]
+    let gone: Vec<u64> = []
+    for t in mut a.web {
+        let r = ViewRef.Web { key: t.key }
+        if !held.contains(r) {
+            gone.push(t.key)
+            if !t.tab.is_empty() { let tab = t.tab.clone(); a.closed.push(tab.clone()); a.todo.push(.WebClose { tab }) }
+        }
+        // Pictures are big, so only the open session or workspace has them.
+        if !here.contains(r) && !t.frame.is_none() { a.todo.push(.DropImage { image: t.frame }); t.frame = ui.ImageId.none(); t.seen = "" }
+    }
+    a.web.retain({ t => !gone.contains(t.key) })
+    a.terms.retain({ t => held.contains(ViewRef.Terminal { id: t.id.clone() }) })
+    a.units.retain({ u => held.contains(ViewRef.Unit { thing: u.thing.clone() }) })
+    a.repos.retain({ r => held.contains(ViewRef.Diff { repo: r.dir.clone() }) })
+    a.chats.retain({ c => a.world.session_ix(c.session) is .Some(_) })
+    for r in held {
+        match r {
+            .Terminal { id } => if a.term_ix(id) is .None {
+                let pane = ui.terminal.PaneState.new(10, 100, .Dark)
+                pane.set_custom_theme(terminal_theme(), .Dark)
+                pane.set_metrics(a.cell, 11.5)
+                a.terms.push(Term { id: id.clone(), dir: a.repo_dir(), pane: move pane })
+            }
+            .Unit { thing } => if a.unit_ix(thing) is .None && a.world.thing_ix(thing) is .Some(i) {
+                a.units.push(Unit { thing: thing.clone(), base: a.world.things[i].toml.clone(), edit: Edit.of(a.world.things[i].toml, true) })
+            }
+            .Diff { repo } => if a.repo_ix(repo) is .None { a.repos.push(Repo { dir: repo.clone() }) }
+            .Chat { session } => if a.chat_ix(session) is .None { a.chats.push(Chat { session: session.clone() }) }
+            _ => ()
+        }
+    }
+    // A half typed secret doesn't wait around out of sight.
+    for c in mut a.chats { if !c.secret.text.is_empty() && !shown.contains(ViewRef.Chat { session: c.session.clone() }) { c.secret = Edit {} } }
+    if a.menu is .Some(m) && a.areas[a.at].pane(m.group) is .None { a.menu = .None }
+}
+
+pub fn App.web_ix(a: App, key: u64) -> Option<u64> { a.web.find_index({ t => t.key == key }) }
+pub fn App.term_ix(a: App, id: str) -> Option<u64> { a.terms.find_index({ t => t.id == id }) }
+pub fn App.unit_ix(a: App, thing: str) -> Option<u64> { a.units.find_index({ u => u.thing == thing }) }
+pub fn App.chat_ix(a: App, session: str) -> Option<u64> { a.chats.find_index({ c => c.session == session }) }
+pub fn App.repo_ix(a: App, dir: str) -> Option<u64> { a.repos.find_index({ r => r.dir == dir }) }
+
+/// Terminal colours that sit on the Shell's own background.
+fn terminal_theme() -> ui.terminal.Theme {
+    let t = ui.terminal.Theme.dark()
+    t.bg = ui.terminal.Srgb { r: 0x17, g: 0x17, b: 0x17 }
+    t.fg = ui.terminal.Srgb { r: 0xf1, g: 0xf1, b: 0xf0 }
+    t
+}
+
+/// The checkout the open workspace points at, else the folder the Shell was started for.
+fn App.repo_dir(a: App) -> str {
+    for t in a.world.things { if t.workspace == a.workspace && t.kind == "repo" && t.url.starts_with("/") { return t.url.clone() } }
+    a.dir.clone()
+}
+fn repo_of(a: App, t: Thing) -> str { if t.url.starts_with("/") { t.url.clone() } else { a.dir.clone() } }
+
+/// The browser profile of the open workspace.
+pub fn App.profile(a: App) -> str { a.world.top_of(a.workspace) }
+pub fn App.is_signing_in(a: App, i: u64) -> bool { a.signing_in.contains(a.world.top_of(a.web[i].workspace)) }
+
+/// Forgets the pages of a profile whose browser closed. Each opens again when it is next looked at.
+pub fn App.drop_pages(mut a: App, profile: str) {
+    for t in mut a.web {
+        if a.world.top_of(t.workspace) != profile { continue }
+        t.tab = ""
+        t.seen = ""
+        t.asked = false
+        t.loading = true
+        t.problem = ""
+        if !t.frame.is_none() { a.todo.push(.DropImage { image: t.frame }); t.frame = ui.ImageId.none() }
+    }
+}
 
 /// Something lies over the page or terminal that may still have the keyboard, and Escape is for that.
-pub fn App.covered(a: App) -> bool { a.share || a.tab_menu is .Some(_) }
+pub fn App.covered(a: App) -> bool { !a.share_target.is_empty() || a.menu is .Some(_) }
 
-/// In a narrow window the open session takes the wide rail's place.
-pub fn App.rail_open(a: App) -> bool { a.rail && (!a.panel_open() || a.w - RAIL_W - PANEL_W - 2.0 >= STAGE_MIN) }
+/// Everything right of the rail.
+pub fn App.stage(a: App) -> Rect {
+    let x = (if a.rail { RAIL_W } else { RAIL_THIN }) + 1.0
+    Rect { x, y: 0.0, w: std.num.max(a.w - x, 0.0), h: a.h }
+}
 
-/// Size of the browser pane in points.
-pub fn App.pane(a: App) -> (f32, f32) {
-    let w = a.w - (if a.rail_open() { RAIL_W } else { RAIL_THIN }) - 1.0 - (if a.panel_open() { PANEL_W + 1.0 } else { 0.0 })
-    let h = a.h - BAND_H - TOOL_H
-    (std.num.max(w, 200.0), std.num.max(h, 120.0))
+pub fn App.rects(a: App) -> Vec<(u64, Rect)> { a.areas[a.at].layout_rects(a.stage()) }
+fn App.rect_of(a: App, group: u64) -> Rect {
+    for r in a.rects() { if r.0 == group { return r.1 } }
+    a.stage()
+}
+
+/// Every page on screen, with the size it has there.
+pub fn App.pages(a: App) -> Vec<(u64, f32, f32)> {
+    let out: Vec<(u64, f32, f32)> = []
+    for seen in a.areas[a.at].visible() {
+        if seen.1 is .Web { key } {
+            let r = a.rect_of(seen.0)
+            out.push((key, std.num.max(r.w, 50.0), std.num.max(r.h - BAND_H - TOOL_H, 50.0)))
+        }
+    }
+    out
+}
+
+/// Whether there is room to split a pane this way.
+pub fn App.can_split(a: App, group: u64, axis: Axis) -> bool {
+    let r = a.rect_of(group)
+    if axis == .Horizontal { r.w >= 2.0 * PANE_MIN } else { r.h >= 2.0 * PANE_MIN }
+}
+
+/// Near an edge of a pane a dropped tab takes that half of it. Anywhere else it joins the pane's tabs.
+pub fn App.drop_at(a: App, d: TabDrag) -> Option<Drop> {
+    for found in a.rects() {
+        let (group, r) = found
+        if !r.holds(d.x, d.y) { continue }
+        let left = (d.x - r.x) / r.w
+        let top = (d.y - r.y - BAND_H) / std.num.max(r.h - BAND_H, 1.0)
+        let near = std.num.min(std.num.min(left, 1.0 - left), std.num.min(top, 1.0 - top))
+        let alone = match a.areas[a.at].pane(group) { .Some(p) => p.tabs.len() < 2, .None => true }
+        if d.y >= r.y + BAND_H && near < 0.25 && !(alone && group == d.group) {
+            let axis: Axis = if near == left || near == 1.0 - left { .Horizontal } else { .Vertical }
+            let before = near == left || near == top
+            if a.can_split(group, axis) {
+                let half = if axis == .Horizontal { Rect { x: if before { r.x } else { r.x + r.w / 2.0 }, y: r.y, w: r.w / 2.0, h: r.h } } else { Rect { x: r.x, y: if before { r.y } else { r.y + r.h / 2.0 }, w: r.w, h: r.h / 2.0 } }
+                return .Some(Drop { group, axis: .Some(axis), before, rect: half })
+            }
+        }
+        return if group == d.group { .None } else { .Some(Drop { group, axis: .None, before: false, rect: r }) }
+    }
+    .None
 }
 
 /// Turns what a person typed into an address: a bare word is a search.
@@ -243,162 +439,180 @@ pub fn address_of(typed: str, server: str) -> str {
     out.to_str() ?? ""
 }
 
-fn App.open_web(mut a: App, thing: str, title: str, url: str) {
+/// Makes a web tab. It still has to be put in a pane.
+fn App.make_web(mut a: App, thing: str, title: str, url: str) -> u64 {
     let key = a.next_key
     a.next_key += 1
-    a.web.push(WebTab { key, workspace: a.workspace.clone(), thing: thing.clone(), title: title.clone(), url: url.clone() })
-    a.web_at = a.web.len() - 1
-    a.address = url.clone()
-    a.page = .Web
+    a.web.push(WebTab { key, workspace: a.workspace.clone(), thing: thing.clone(), title: title.clone(), url: url.clone(), address: url.clone() })
     if !url.is_empty() { a.todo.push(.WebOpen { key }) }
+    key
 }
 
-/// Closes tabs. The one on screen stays there, or gives way to its neighbour.
-fn App.close_tabs(mut a: App, keys: Vec<u64>) {
-    a.tab_menu = .None
-    let shown = match a.web_now() { .Some(i) => a.web[i].key, .None => 0 }
-    let left: u64 = 0
-    for i in 0..a.web.len() {
-        let t = a.web[i]
-        if !keys.contains(t.key) { if i < a.web_at { left += 1 }; continue }
-        if !t.tab.is_empty() { let tab = t.tab.clone(); a.closed.push(tab.clone()); a.todo.push(.WebClose { tab }) }
-    }
-    a.web.retain({ t => !keys.contains(t.key) })
-    a.web_at = a.web.len()
-    for i in 0..a.web.len() {
-        let t = a.web[i]
-        if t.key == shown { a.web_at = i; break }
-        // The next one along, or the last one before it.
-        if t.workspace == a.workspace && (a.web_at == a.web.len() || a.web_at < left) { a.web_at = i }
-    }
-    if a.web_now() is .Some(i) { a.address = a.web[i].url.clone() } else if a.page == .Web { a.page = .Things }
+fn App.open_web(mut a: App, thing: str, title: str, url: str) {
+    let key = a.make_web(thing, title, url)
+    a.areas[a.at].show(.Web { key })
 }
+
+fn App.fresh_term(mut a: App) -> ViewRef { let n = a.next_key; a.next_key += 1; .Terminal { id: "term-$n" } }
 
 fn App.core(mut a: App, action: str, id: str, rest: str) {
     a.todo.push(.Core { body: "{\"action\":\"$action\",\"id\":${quoted(id)}$rest}" })
 }
 
-fn App.web_call(mut a: App, method: str, rest: str) {
-    let .Some(i) = a.web_now() else { return }
+fn App.web_call(mut a: App, key: u64, method: str, rest: str) {
+    let .Some(i) = a.web_ix(key) else { return }
     if a.web[i].tab.is_empty() { return }
     let tab = a.web[i].tab.clone()
+    a.web[i].shot_at = 0
     a.todo.push(.WebCall { method: method.clone(), params: "{\"tab\":${quoted(tab)}$rest}" })
 }
 
 pub fn App.update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    if msg is .Tick { return }
+    a.take(move msg, mut cmds)
+    a.tend()
+}
+
+fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match move msg {
         .Tick => ()
         .Resized { info } => { a.w = info.w; a.h = info.h; a.scale = info.scale }
-        .Rail => if a.rail_open() { a.rail = false } else {
-            a.rail = true
-            if !a.rail_open() { a.panel = false }
-        }
-        .Panel => a.panel = !a.panel
+        .Rail => a.rail = !a.rail
         .Fold { id } => if a.folded.contains(id) { a.folded.retain({ x => x != id }) } else { a.folded.push(move id) }
+        .Things { show } => a.show = show
         .Pick { id } => {
+            // Pressed while already here, it brings back the Things.
+            let here = a.areas[a.at].owner == id
             a.enter(id)
-            a.thing = ""
-            a.page = .Things
+            if here { a.areas[a.at].show(.Things { workspace: id }) }
         }
-        .Show { page } => { a.page = page; a.thing = "" }
-        .PickDevice { id } => { a.device = move id; a.page = .Devices }
+        .PickSession { id } => {
+            if a.world.session_ix(id) is .None { return }
+            let here = a.areas[a.at].owner == id
+            a.enter(id)
+            if here { a.areas[a.at].show(.Chat { session: id }) }
+        }
+        .NewSession { workspace } => a.core("session.new", workspace, "")
+        .In { group, msg: inner } => { a.areas[a.at].focus(group); a.take(move inner, mut cmds) }
+        .FocusPane { group } => a.areas[a.at].focus(group)
+        .Show { view } => a.areas[a.at].show(view)
+        .Add { group, view } => { a.menu = .None; a.areas[a.at].focus(group); a.areas[a.at].show(view, true) }
+        .AddBrowser { group } => {
+            a.menu = .None
+            a.areas[a.at].focus(group)
+            let key = a.make_web("", "New Tab", "")
+            a.areas[a.at].show(.Web { key }, true)
+        }
+        .AddTerminal { group } => {
+            a.menu = .None
+            a.areas[a.at].focus(group)
+            let view = a.fresh_term()
+            a.areas[a.at].show(view, true)
+        }
+        .PickTab { group, tab } => { a.menu = .None; a.areas[a.at].activate(group, tab) }
+        .CloseTab { group, tab } => { a.menu = .None; a.areas[a.at].close_tab(group, tab) }
+        .CloseOthers { group, tab } => { a.menu = .None; a.areas[a.at].close_others(group, tab) }
+        .CloseAll { group } => { a.menu = .None; a.areas[a.at].close_all(group) }
+        .ClosePane { group } => { a.menu = .None; a.areas[a.at].close_pane(group) }
+        .Split { group, tab, axis } => { a.menu = .None; a.split(group, tab, axis) }
+        .MoveTab { group, tab } => { a.menu = .None; if a.areas[a.at].other_group(group) is .Some(to) { a.areas[a.at].move_tab(group, tab, to) } }
+        .DragTab { group, tab, ev } => match ev.kind {
+            .Start => { a.areas[a.at].activate(group, tab); a.drag = .Some(TabDrag { group, tab, x: ev.x, y: ev.y, moving: false }) }
+            .Move => if a.drag is .Some(d) {
+                a.drag = .Some(TabDrag { group, tab, x: ev.x, y: ev.y, moving: d.moving || ev.dx.abs() > DRAG_MIN || ev.dy.abs() > DRAG_MIN })
+            }
+            .End => {
+                let done = a.drag
+                a.drag = .None
+                if done is .Some(d) && d.moving && a.drop_at(d) is .Some(to) { a.areas[a.at].move_tab(group, tab, to.group, to.axis, to.before) }
+            }
+            .Cancel => a.drag = .None
+        }
+        .DragLine { split, at, axis, total, ev } => {
+            if ev.kind is .Start { a.grip = a.areas[a.at].shares(split); a.over = .Some(axis); return }
+            // Always from where it began, so the line stays under the pointer after it hit an end.
+            a.areas[a.at].set_shares(split, a.grip)
+            if !(ev.kind is .Cancel) { a.areas[a.at].resize_split(split, at, if axis == .Horizontal { ev.dx } else { ev.dy }, total) }
+            if !(ev.kind is .Move) { a.grip = []; a.over = .None }
+        }
+        .OverLine { axis } => a.over = axis
+        .OpenMenu { menu } => { a.areas[a.at].focus(menu.group); a.menu = .Some(menu) }
+        .CloseMenu => a.menu = .None
+        .PickDevice { id } => a.device = move id
         .OpenThing { id } => {
             let .Some(i) = a.world.thing_ix(id) else { return }
-            let kind = a.world.things[i].kind.clone()
-            let home = a.world.things[i].workspace.clone()
-            a.enter(home)
-            if kind == "repo" || kind == "terminal" { a.page = .Code; return }
-            if (kind == "link" || kind == "server-service") && !a.world.things[i].url.is_empty() {
-                for t in 0..a.web.len() { if a.web[t].thing == id { a.web_at = t; a.address = a.web[t].url.clone(); a.page = .Web; return } }
-                let title = a.world.things[i].name.clone()
-                let url = address_of(a.world.things[i].url, a.server)
-                a.open_web(id, title, url)
-                return
+            let t = a.world.things[i].clone()
+            a.reach(t.workspace)
+            if t.kind == "repo" { a.areas[a.at].show(.Diff { repo: repo_of(a, t) }); return }
+            if t.kind == "terminal" { a.areas[a.at].show(.Terminal { id }); return }
+            if !t.has_page() { a.areas[a.at].show(.Unit { thing: id }); return }
+            for r in a.areas[a.at].views() {
+                if r is .Web { key } && a.web_ix(key) is .Some(n) { if a.web[n].thing == id { a.areas[a.at].show(r); return } }
             }
-            a.toml = Edit.of(a.world.things[i].toml, true)
-            a.thing = move id
-            a.page = .Things
+            a.open_web(id, t.name, address_of(t.url, a.server))
         }
         .EditThing { id } => {
             let .Some(i) = a.world.thing_ix(id) else { return }
-            a.toml = Edit.of(a.world.things[i].toml, true)
-            a.thing = move id
-            a.page = .Things
+            let home = a.world.things[i].workspace.clone()
+            a.reach(home)
+            a.areas[a.at].show(.Unit { thing: id })
         }
-        .CloseThing => a.thing = ""
-        .Toml { ev } => a.edit(false, move ev)
-        .SaveThing => a.save_thing()
-        .PickSession { id } => {
-            let .Some(i) = a.world.session_ix(id) else { return }
-            let home = a.world.sessions[i].workspace.clone()
-            a.enter(home)
-            a.session = move id
-            a.secret = Edit {}
-            a.draft = ""
-            a.panel = true
-            if a.page == .Devices || a.page == .Settings { a.page = .Things }
-        }
-        .Tab { i } => if i < a.web.len() { a.web_at = i; a.address = a.web[i].url.clone(); a.page = .Web }
-        .CloseTab { key } => a.close_tabs([key])
-        .CloseTabs { but } => {
-            let keys: Vec<u64> = []
-            for t in a.web { if t.workspace == a.workspace && t.key != but { keys.push(t.key) } }
-            a.close_tabs(keys)
-        }
-        .TabMenu { key, x } => a.tab_menu = .Some((key, x))
-        .HideTabMenu => a.tab_menu = .None
-        .NewTab => a.open_web("", "New Tab", "")
-        .Address { text } => a.address = move text
-        .Go => {
-            let url = address_of(a.address, a.server)
-            let .Some(i) = a.web_now() else { return }
+        .Toml { thing, ev } => a.edit(.Toml { thing }, move ev)
+        .SaveThing { thing } => a.save_thing(thing)
+        .Address { key, text } => if a.web_ix(key) is .Some(i) { a.web[i].address = move text }
+        .Go { key } => {
+            let .Some(i) = a.web_ix(key) else { return }
+            let url = address_of(a.web[i].address, a.server)
             if url.is_empty() { return }
-            a.address = url.clone()
+            a.web[i].address = url.clone()
             a.web[i].url = url.clone()
             a.web[i].loading = true
             a.web[i].problem = ""
-            if a.web[i].tab.is_empty() { let key = a.web[i].key; a.todo.push(.WebOpen { key }) } else { a.web_call("navigate", ",\"wait\":false,\"url\":${quoted(url)}") }
+            if a.web[i].tab.is_empty() { a.todo.push(.WebOpen { key }) } else { a.web_call(key, "navigate", ",\"wait\":false,\"url\":${quoted(url)}") }
         }
-        .Nav { what } => a.web_call(what, ",\"wait\":false")
-        .SignIn => {
-            let profile = a.profile()
-            let .Some(i) = a.web_now() else { return }
-            if a.signing_in.contains(profile) { return }
+        .Nav { key, what } => a.web_call(key, what, ",\"wait\":false")
+        .SignIn { key } => {
+            let .Some(i) = a.web_ix(key) else { return }
+            if a.is_signing_in(i) { return }
+            let profile = a.world.top_of(a.web[i].workspace)
             let url = if a.web[i].url.starts_with("https://") || a.web[i].url.starts_with("http://") { a.web[i].url.clone() } else { "about:blank" }
             a.signing_in.push(profile.clone())
             a.notice = ""
             a.todo.push(.SignIn { profile, url })
         }
-        .SignInDone => {
-            let profile = a.profile()
-            if !a.signing_in.contains(profile) { return }
+        .SignInDone { key } => {
+            let .Some(i) = a.web_ix(key) else { return }
+            if !a.is_signing_in(i) { return }
+            let profile = a.world.top_of(a.web[i].workspace)
             a.signing_in.retain({ x => x != profile })
             a.todo.push(.SignInDone { profile })
         }
-        .PageIn { ev } => a.page_input(move ev)
-        .File { i } => a.file_at = i
-        .TermIn { ev } => if pane_input(ev, a.term.metrics) is .Some(input) { a.todo.push(.Term { input: move input }) }
-        .Share { open } => a.share = open
-        .Role { name, role } => { let ws = a.workspace.clone(); a.core("share.set", ws, ",\"name\":${quoted(name)},\"role\":${quoted(role)}") }
-        .Private { on } => { let ws = a.workspace.clone(); a.core("share.private", ws, ",\"private\":$on") }
-        .Compose { text } => a.draft = move text
-        .Send => {
-            let text = a.draft.trim()
-            if text.is_empty() || a.session.is_empty() { return }
+        .PageIn { key, ev } => a.page_input(key, move ev)
+        .File { repo, i } => if a.repo_ix(repo) is .Some(n) { a.repos[n].at = i }
+        .TermIn { id, ev } => if a.term_ix(id) is .Some(i) && pane_input(ev, a.terms[i].pane.metrics) is .Some(input) { a.todo.push(.Term { id, input: move input }) }
+        .Share { target } => { a.menu = .None; a.share_target = move target }
+        .Role { name, role } => { let id = a.share_target.clone(); a.core("share.set", id, ",\"name\":${quoted(name)},\"role\":${quoted(role)}") }
+        .Private { on } => { let id = a.share_target.clone(); a.core("share.private", id, ",\"private\":$on") }
+        .Compose { session, text } => if a.chat_ix(session) is .Some(c) { a.chats[c].draft = move text }
+        .Send { session } => {
+            let .Some(c) = a.chat_ix(session) else { return }
+            let text = a.chats[c].draft.trim()
+            if text.is_empty() { return }
             // Keep what was typed until Core is back.
             if a.link == .Lost { a.notice = "Core is offline"; return }
-            let id = a.session.clone()
-            a.core("session.send", id, ",\"text\":${quoted(text)}")
-            a.draft = ""
+            a.core("session.send", session, ",\"text\":${quoted(text)}")
+            a.chats[c].draft = ""
         }
-        .Targets { open } => a.targets = open
-        .Handoff { device } => { let id = a.session.clone(); a.core("session.handoff", id, ",\"device\":${quoted(device)}"); a.targets = false }
-        .Secret { ev } => a.edit(true, move ev)
-        .SecretSave => a.save_secret()
-        .SecretDecline => {
-            a.secret = Edit {}
-            let id = a.session.clone()
-            if a.ask_id() is .Some(ask) { a.core("secret.decline", id, ",\"secret\":${quoted(ask)}") }
+        .Targets { session, open } => if a.chat_ix(session) is .Some(c) { a.chats[c].targets = open }
+        .Handoff { session, device } => {
+            a.core("session.handoff", session, ",\"device\":${quoted(device)}")
+            if a.chat_ix(session) is .Some(c) { a.chats[c].targets = false }
+        }
+        .Secret { session, ev } => a.edit(.Secret { session }, move ev)
+        .SecretSave { session } => a.save_secret(session)
+        .SecretDecline { session } => {
+            if a.chat_ix(session) is .Some(c) { a.chats[c].secret = Edit {} }
+            if a.ask_id(session) is .Some(ask) { a.core("secret.decline", session, ",\"secret\":${quoted(ask)}") }
         }
         .Grant { id, allow } => a.core(if allow { "grant.approve" } else { "grant.revoke" }, id, "")
         .Act { widget, action } => a.core("widget.action", widget, ",\"tap\":${quoted(action)}")
@@ -406,20 +620,57 @@ pub fn App.update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Quit => cmds.quit()
     }
 }
+/// How far a pressed tab moves before it is a drag and not a click.
+const DRAG_MIN: f32 = 6.0
 
-fn App.ask_id(a: App) -> Option<str> {
-    let i = a.world.session_ix(a.session)?
+/// Puts a tab in a pane of its own. The only tab of a pane stays, and a second look at it opens beside it.
+fn App.split(mut a: App, group: u64, tab: u64, axis: Axis) {
+    let .Some(p) = a.areas[a.at].pane(group) else { return }
+    let .Some(t) = p.tab(tab) else { return }
+    if !a.can_split(group, axis) { a.notice = "There isn't room to split this pane"; return }
+    if p.tabs.len() > 1 { a.areas[a.at].move_tab(group, tab, group, .Some(axis)); return }
+    let view = t.view.clone()
+    // A page and a shell can only be one size at a time, so the second one is new.
+    if t.view is .Web { key } && a.web_ix(key) is .Some(i) {
+        let title = a.web[i].title.clone()
+        let url = a.web[i].url.clone()
+        view = .Web { key: a.make_web("", title, url) }
+    }
+    if t.view is .Terminal { .. } { view = a.fresh_term() }
+    a.areas[a.at].copy_beside(group, axis, view)
+}
+
+/// Closes the tab of a shell that ended.
+pub fn App.end_term(mut a: App, id: str) {
+    for x in mut a.areas { x.prune({ r => match r { .Terminal { id: t } => t != id, _ => true } }) }
+    a.tend()
+}
+
+/// A page opened another one, for example a link to a new tab.
+fn App.adopt(mut a: App, profile: str, title: str, url: str, tab: str) {
+    let key = a.make_web("", title, "")
+    let i = a.web.len() - 1
+    if !profile.is_empty() && profile != a.profile() { a.web[i].workspace = profile.clone() }
+    a.web[i].url = url.clone()
+    a.web[i].address = url.clone()
+    a.web[i].tab = tab.clone()
+    a.web[i].asked = true
+    a.areas[a.at].show(.Web { key })
+    a.tend()
+}
+
+fn App.ask_id(a: App, session: str) -> Option<str> {
+    let i = a.world.session_ix(session)?
     match a.world.sessions[i].ask { .Some(ask) => .Some(ask.id.clone()), .None => .None }
 }
 
-fn App.save_thing(mut a: App) {
-    if a.thing.is_empty() { return }
-    let problem = toml_problem(a.toml.text)
+fn App.save_thing(mut a: App, thing: str) {
+    let .Some(u) = a.unit_ix(thing) else { return }
+    let text = a.units[u].edit.text.clone()
+    let problem = toml_problem(text)
     if !problem.is_empty() { a.notice = move problem; return }
     a.notice = ""
-    let id = a.thing.clone()
-    let text = a.toml.text.clone()
-    a.core("thing.save", id, ",\"toml\":${quoted(text)}")
+    a.core("thing.save", thing, ",\"toml\":${quoted(text)}")
 }
 
 /// Empty when the unit reads as TOML. Core still decides whether the unit itself is allowed.
@@ -428,15 +679,15 @@ pub fn toml_problem(text: str) -> str {
 }
 
 /// The value goes to Core and nowhere else: it is not kept, shown, or given to the session.
-fn App.save_secret(mut a: App) {
-    if a.secret.text.is_empty() { return }
-    let .Some(ask) = a.ask_id() else { return }
-    if a.link != .Live { a.secret = Edit {}; a.notice = "Not saved. Core isn't connected."; return }
-    if !safe_for_secrets(a.server) { a.secret = Edit {}; a.notice = "Not sent. Core needs https."; return }
-    let id = a.session.clone()
-    let value = quoted(a.secret.text)
-    a.core("secret.submit", id, ",\"secret\":${quoted(ask)},\"value\":$value")
-    a.secret = Edit {}
+fn App.save_secret(mut a: App, session: str) {
+    let .Some(c) = a.chat_ix(session) else { return }
+    if a.chats[c].secret.text.is_empty() { return }
+    let .Some(ask) = a.ask_id(session) else { return }
+    let value = quoted(a.chats[c].secret.text)
+    a.chats[c].secret = Edit {}
+    if a.link != .Live { a.notice = "Not saved. Core isn't connected."; return }
+    if !safe_for_secrets(a.server) { a.notice = "Not sent. Core needs https."; return }
+    a.core("secret.submit", session, ",\"secret\":${quoted(ask)},\"value\":$value")
 }
 
 /// Plain http is only fine when it never leaves this computer.
@@ -451,32 +702,45 @@ pub fn safe_for_secrets(server: str) -> bool {
     false
 }
 
-fn App.edit(mut a: App, secret: bool, move ev: ui.InputEvent) {
-    let ask: EditAsk = .Nothing
-    match ev.kind {
-        .Text { text } => if secret { a.secret.insert(text) } else { a.toml.insert(text) }
-        .Key { key, .. } => ask = if secret { a.secret.press(key, ev.mods) } else { a.toml.press(key, ev.mods) }
-        .Down { .. } | .Move => {
-            let col = std.num.max((ev.x - EDIT_PAD) / a.cell_w + 0.5, 0.0).to_u64()
-            let row = std.num.max((ev.y - EDIT_PAD) / EDIT_LINE, 0.0).to_u64()
-            let down = ev.kind is .Down { .. }
-            if secret { a.secret.at = a.secret.offset(0, col); if down { a.secret.mark = a.secret.at } } else {
-                a.toml.at = a.toml.offset(row, col)
-                if down && !ev.mods.shift { a.toml.mark = a.toml.at }
-            }
-        }
-        _ => ()
+/// Types text into the box it is for, if that is still open.
+pub fn App.insert(mut a: App, into: Field, text: str) {
+    match into {
+        .Toml { thing } => if a.unit_ix(thing) is .Some(u) { a.units[u].edit.insert(text) }
+        .Secret { session } => if a.chat_ix(session) is .Some(c) { a.chats[c].secret.insert(text) }
+    }
+}
+
+fn App.edit(mut a: App, into: Field, move ev: ui.InputEvent) {
+    let cell = a.cell_w
+    let ask = match into {
+        .Toml { thing } => if a.unit_ix(thing) is .Some(u) { type_in(mut a.units[u].edit, ev, cell) } else { EditAsk.Nothing }
+        .Secret { session } => if a.chat_ix(session) is .Some(c) { type_in(mut a.chats[c].secret, ev, cell) } else { EditAsk.Nothing }
     }
     match ask {
         .Nothing => ()
-        .Submit => if secret { a.save_secret() } else { a.save_thing() }
-        .Paste => a.todo.push(.Paste { secret })
+        .Submit => match into { .Toml { thing } => a.save_thing(thing), .Secret { session } => a.save_secret(session) }
+        .Paste => a.todo.push(.Paste { into: into.clone() })
         // A secret can be typed or pasted in, but never copied back out.
-        .Copy | .Cut => if !secret {
-            a.todo.push(.CopyText { text: a.toml.selection() })
-            if ask == .Cut { a.toml.insert("") }
+        .Copy | .Cut => if into is .Toml { thing } && a.unit_ix(thing) is .Some(u) {
+            a.todo.push(.CopyText { text: a.units[u].edit.selection() })
+            if ask == .Cut { a.units[u].edit.insert("") }
         }
     }
+}
+
+fn type_in(mut e: Edit, ev: ui.InputEvent, cell_w: f32) -> EditAsk {
+    match ev.kind {
+        .Text { text } => e.insert(text)
+        .Key { key, .. } => return e.press(key, ev.mods)
+        .Down { .. } | .Move => {
+            let col = std.num.max((ev.x - EDIT_PAD) / cell_w + 0.5, 0.0).to_u64()
+            let row = if e.many { std.num.max((ev.y - EDIT_PAD) / EDIT_LINE, 0.0).to_u64() } else { 0u64 }
+            e.at = e.offset(row, col)
+            if ev.kind is .Down { .. } && !(e.many && ev.mods.shift) { e.mark = e.at }
+        }
+        _ => ()
+    }
+    .Nothing
 }
 
 fn combo(key: ui.KeyIn, mods: ui.Mods) -> str {
@@ -492,14 +756,14 @@ fn combo(key: ui.KeyIn, mods: ui.Mods) -> str {
     "${if mods.ctrl || mods.cmd { "Control+" } else { "" }}${if mods.opt { "Alt+" } else { "" }}${if mods.shift { "Shift+" } else { "" }}$name"
 }
 
-fn App.page_input(mut a: App, move ev: ui.InputEvent) {
+fn App.page_input(mut a: App, web: u64, move ev: ui.InputEvent) {
     let x = std.num.max(ev.x, 0.0)
     let y = std.num.max(ev.y, 0.0)
     match ev.kind {
-        .Down { clicks, .. } => a.web_call("click", ",\"wait\":false,\"x\":$x,\"y\":$y,\"clicks\":$clicks")
-        .Wheel { dx, dy, .. } => a.web_call("scroll", ",\"wait\":false,\"x\":$x,\"y\":$y,\"dx\":$dx,\"dy\":$dy")
-        .Text { text } => a.web_call("fill", ",\"text\":${quoted(text)}")
-        .Key { key, .. } => { let c = combo(key, ev.mods); if !c.is_empty() { a.web_call("press", ",\"wait\":false,\"key\":${quoted(c)}") } }
+        .Down { clicks, .. } => a.web_call(web, "click", ",\"wait\":false,\"x\":$x,\"y\":$y,\"clicks\":$clicks")
+        .Wheel { dx, dy, .. } => a.web_call(web, "scroll", ",\"wait\":false,\"x\":$x,\"y\":$y,\"dx\":$dx,\"dy\":$dy")
+        .Text { text } => a.web_call(web, "fill", ",\"text\":${quoted(text)}")
+        .Key { key, .. } => { let c = combo(key, ev.mods); if !c.is_empty() { a.web_call(web, "press", ",\"wait\":false,\"key\":${quoted(c)}") } }
         _ => ()
     }
 }

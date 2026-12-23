@@ -1,5 +1,8 @@
-/// The left rail: workspaces, what is linked in them, their sessions, and this network's devices.
+/// The left rail: one tree of workspaces with the Things, sessions and devices in them.
 namespace one.shell
+
+const ROW_H: f32 = 29.0
+const FOLD_W: f32 = 22.0
 
 fn rail_row(mut v: ui.View<Msg>, key: str, label: str, depth: u64, on: bool, h: f32, move msg: Option<Msg>, mark: |mut ui.View<Msg>| -> (), rest: |mut ui.View<Msg>, f32| -> ()) {
     let left = 8.0 + depth.to_f32() * 17.0
@@ -12,64 +15,104 @@ fn rail_row(mut v: ui.View<Msg>, key: str, label: str, depth: u64, on: bool, h: 
 
 fn needs_you(s: Session) -> bool { s.ask is .Some(_) || s.status == "waiting" }
 
+/// One workspace, what is in it, and the workspaces below it. Things and sessions show on the way to the open
+/// workspace only, so going down the tree never moves the rows above.
 fn workspace_rows(a: App, mut v: ui.View<Msg>, i: u64, depth: u64) {
     let w = a.world.workspaces[i]
-    let here = a.workspace == w.id
     let folded = a.folded.contains(w.id)
-    let open = here && !folded
+    let on_way = a.world.inside(a.workspace, w.id)
+    let home = a.world.home() == w.id
+    // What unfolding this one would show, and whether a session out of sight needs an answer.
+    let holds = home
     let waiting = false
-    for s in a.world.sessions { if s.workspace == w.id && needs_you(s) { waiting = true } }
-    let plain = a.page == .Things && here && a.thing.is_empty()
-    rail_row(mut v, "ws-${w.id}", w.name, depth, plain, 29.0, .Some(if here { Msg.Fold { id: w.id.clone() } } else { Msg.Pick { id: w.id.clone() } }), { mut v => workspace_icon(mut v, a, "icon", i) }) { mut v, room =>
-        line(mut v, "name", w.name, room - 25.0, T1, 13.0, if here { SANS_SEMIBOLD } else { SANS })
-        if w.private { icon(mut v, a, "lock", "lock-simple", 13.0) } else if waiting && !open { dot(mut v, "dot") }
+    for c in a.world.workspaces { if c.parent == w.id { holds = true } }
+    if on_way { for t in a.world.things { if t.workspace == w.id && a.lists(t) { holds = true } } }
+    for s in a.world.sessions {
+        if on_way && s.workspace == w.id { holds = true }
+        if needs_you(s) && (if folded { a.world.inside(s.workspace, w.id) } else { s.workspace == w.id && !on_way }) { waiting = true }
     }
-    if open {
-        for t in a.world.things {
-            // Only what opens as a page. The rest is under Things.
-            if t.workspace != w.id || t.url.is_empty() || !(t.kind == "link" || t.kind == "server-service") { continue }
-            let on = match a.web_now() { .Some(n) => a.page == .Web && a.web[n].thing == t.id, .None => false }
-            rail_row(mut v, "thing-${t.id}", t.name, depth + 1, on, 29.0, .Some(.OpenThing { id: t.id.clone() }), { mut v => { let (name, _) = kind_mark(t.kind); icon(mut v, a, "icon", name, 17.0) } }) { mut v, room => line(mut v, "name", t.name, room) }
+    let open = a.areas[a.at].owner == w.id
+    let plain = open && a.areas[a.at].current() is .Some(r) && r == ViewRef.Things { workspace: w.id.clone() }
+    v.stack("ws-${w.id}", ui.Box { w: .Fill, h: px(ROW_H) }) { mut v =>
+        // A second click on the one already showing folds it.
+        rail_row(mut v, "open", w.name, depth, open, ROW_H, .Some(if plain && holds { Msg.Fold { id: w.id.clone() } } else { Msg.Pick { id: w.id.clone() } }), { mut v => workspace_icon(mut v, a, "icon", i) }) { mut v, room =>
+            line(mut v, "name", w.name, room - 16.0 - FOLD_W - (if a.workspace == w.id { FOLD_W } else { 0.0 }), T1, 13.0, if a.workspace == w.id { SANS_SEMIBOLD } else { SANS })
+            if waiting { dot(mut v, "dot") }
         }
-        for s in a.world.sessions {
-            if s.workspace != w.id { continue }
-            let on = a.panel_open() && a.session == s.id
-            rail_row(mut v, "session-${s.id}", s.title, depth + 1, on, 29.0, .Some(.PickSession { id: s.id.clone() }), { mut v => { let (name, rgb) = driver_mark(s.driver); icon(mut v, a, "icon", name, 17.0, if rgb == CLAUDE { rgb } else { T2 }) } }) { mut v, room =>
-                line(mut v, "name", s.title, room - 16.0, T1, 13.0, if on { SANS_MEDIUM } else { SANS })
-                if needs_you(s) { dot(mut v, "dot") }
+        if holds || a.workspace == w.id {
+            v.row("end", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
+                if a.workspace == w.id { icon_button(mut v, a, "new", "plus", "New session in ${w.name}", false, .NewSession { workspace: w.id.clone() }, FOLD_W, 13.0) }
+                if !holds { v.spacer("fold", px(FOLD_W), px(1.0)); return }
+                icon_button(mut v, a, "fold", if folded { "caret-right" } else { "caret-down" }, "${if folded { "Expand" } else { "Collapse" }} ${w.name}", false, .Fold { id: w.id.clone() }, FOLD_W, 11.0)
             }
         }
     }
-    if !folded || !here {
-        for c in 0..a.world.workspaces.len() { if a.world.workspaces[c].parent == w.id && depth < 8 { workspace_rows(a, mut v, c, depth + 1) } }
+    if folded { return }
+    if on_way {
+        for t in a.world.things { if t.workspace == w.id && a.lists(t) { thing_row(a, mut v, t, depth + 1) } }
+        for s in a.world.sessions { if s.workspace == w.id { session_row(a, mut v, s, depth + 1) } }
+    }
+    for c in 0..a.world.workspaces.len() { if a.world.workspaces[c].parent == w.id && depth < 8 { workspace_rows(a, mut v, c, depth + 1) } }
+    if home {
+        let online: u64 = 0
+        for d in a.world.devices { if d.online { online += 1 } }
+        rail_row(mut v, "devices", "Devices", depth + 1, a.areas[a.at].current() == .Some(ViewRef.Devices), ROW_H, .Some(.Show { view: .Devices }), { mut v => icon(mut v, a, "icon", "desktop-tower", 17.0) }) { mut v, room => line(mut v, "name", "Devices · $online", room) }
+    }
+}
+
+fn thing_row(a: App, mut v: ui.View<Msg>, t: Thing, depth: u64) {
+    let on = match a.areas[a.at].current() {
+        .Some(r) => match r {
+            .Unit { thing } => thing == t.id
+            .Terminal { id } => id == t.id
+            .Diff { repo } => t.kind == "repo" && repo == repo_of(a, t)
+            .Web { key } => match a.web_ix(key) { .Some(n) => a.web[n].thing == t.id, .None => false }
+            _ => false
+        }
+        .None => false
+    }
+    rail_row(mut v, "thing-${t.id}", t.name, depth, on, ROW_H, .Some(.OpenThing { id: t.id.clone() }), { mut v => { let (name, _) = kind_mark(t.kind); icon(mut v, a, "icon", name, 17.0) } }) { mut v, room =>
+        line(mut v, "name", t.name, if t.is_encrypted() { room - 22.0 } else { room })
+        if t.is_encrypted() { icon(mut v, a, "lock", "lock-simple", 13.0) }
+    }
+}
+
+fn session_row(a: App, mut v: ui.View<Msg>, s: Session, depth: u64) {
+    let on = a.areas[a.at].owner == s.id
+    rail_row(mut v, "session-${s.id}", s.title, depth, on, ROW_H, .Some(.PickSession { id: s.id.clone() }), { mut v => { let (name, rgb) = driver_mark(s.driver); icon(mut v, a, "icon", name, 17.0, if rgb == CLAUDE { rgb } else { T2 }) } }) { mut v, room =>
+        line(mut v, "name", s.title, room - 16.0, T1, 13.0, if on { SANS_MEDIUM } else { SANS })
+        if needs_you(s) { dot(mut v, "dot") }
+    }
+}
+
+/// The Things button turns none, content, all, and round again. Its icon has a layer for each step shown, and
+/// its label says what a press does.
+fn things_turn(show: ShowThings) -> (str, str, ShowThings) {
+    match show {
+        .None => ("stack-one", "Show content", .Content)
+        .Content => ("stack-two", "Show all things", .All)
+        .All => ("stack", "Hide things", .None)
     }
 }
 
 pub fn draw_rail(a: App, mut v: ui.View<Msg>) {
-    if !a.rail_open() { draw_thin(a, mut v); return }
+    if !a.rail { draw_thin(a, mut v); return }
     v.col("rail", ui.Box { w: px(RAIL_W), h: .Fill }) { mut v =>
-        v.row("top", ui.Box { w: .Fill, h: px(BAND_H), align: .Center, gap: 8.0, pad: ui.Insets { left: LIGHTS_W, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v =>
+        v.row("top", ui.Box { w: .Fill, h: px(BAND_H), align: .Center, pad: ui.Insets { left: LIGHTS_W, top: 0.0, right: 12.0, bottom: 0.0 } }) { mut v =>
             v.space()
             if a.link != .Live { chip(mut v, "link", if a.link == .Demo { "Demo" } else { "Offline" }, if a.link == .Demo { T2 } else { BAD }) }
-            icon_button(mut v, a, "thin", "sidebar-simple", "Collapse", false, .Rail)
         }
         v.row("cap", ui.Box { w: .Fill, h: px(26.0), align: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v => caption(mut v, "t", "Workspaces") }
         v.scroll("tree", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
             for i in 0..a.world.workspaces.len() { if a.world.workspaces[i].parent.is_empty() { workspace_rows(a, mut v, i, 0) } }
         }
         rule(mut v, "line")
-        v.col("foot", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 8.0, top: 6.0, right: 8.0, bottom: 6.0 } }) { mut v =>
-            for d in a.world.devices {
-                let on = a.page == .Devices && a.device == d.id
-                rail_row(mut v, "device-${d.id}", d.name, 0, on, 29.0, .Some(.PickDevice { id: d.id.clone() }), { mut v => icon(mut v, a, "icon", device_icon(d.os), 17.0) }) { mut v, room =>
-                    line(mut v, "name", d.name, room - 14.0, if on { T1 } else { T2 })
-                    if !d.online { dot(mut v, "off", EDGE) }
-                }
-            }
-            v.row("acts", ui.Box { w: .Fill, h: px(34.0), align: .Center }) { mut v =>
-                v.space()
-                icon_button(mut v, a, "settings", "gear-six", "Settings", a.page == .Settings, .Show { page: .Settings })
-            }
+        v.row("foot", ui.Box { w: .Fill, h: px(40.0), align: .Center, gap: 4.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+            icon_button(mut v, a, "thin", "sidebar-simple", "Collapse sidebar", false, .Rail)
+            v.space()
+            let (mark, label, next) = things_turn(a.show)
+            icon_button(mut v, a, "things", mark, label, false, .Things { show: next })
+            icon_button(mut v, a, "settings", "gear-six", "Settings", a.areas[a.at].current() == .Some(ViewRef.Settings), .Show { view: .Settings })
         }
     }
 }
@@ -77,16 +120,17 @@ pub fn draw_rail(a: App, mut v: ui.View<Msg>) {
 pub fn device_icon(os: str) -> str { if os == "macos" { "laptop" } else { "desktop-tower" } }
 
 fn draw_thin(a: App, mut v: ui.View<Msg>) {
-    v.col("rail", ui.Box { w: px(RAIL_THIN), h: .Fill, align: .Center, gap: 4.0, pad: ui.Insets { left: 0.0, top: BAND_H, right: 0.0, bottom: 8.0 } }) { mut v =>
-        icon_button(mut v, a, "wide", "sidebar-simple", "Expand", false, .Rail)
+    let home = a.world.home()
+    v.col("rail", ui.Box { w: px(RAIL_THIN), h: .Fill, align: .Center, gap: 4.0, pad: ui.Insets { left: 0.0, top: BAND_H, right: 0.0, bottom: 6.0 } }) { mut v =>
         for i in 0..a.world.workspaces.len() {
             let w = a.world.workspaces[i]
             let on = a.workspace == w.id
             let look = ui.Style { radius: 8.0, bg: if on { .Some(mix(0xffffff, 0.12)) } else { .None }, hover_bg: .Some(mix(0xffffff, if on { 0.12 } else { 0.065 })) }
             press(mut v, "ws-${w.id}", w.name, look, ui.Box { w: px(36.0), h: px(34.0), align: .Center, justify: .Center }, on, .Some(.Pick { id: w.id.clone() })) { mut v => workspace_icon(mut v, a, "icon", i, 20.0) }
+            if w.id == home { icon_button(mut v, a, "devices", "desktop-tower", "Devices", a.areas[a.at].current() == .Some(ViewRef.Devices), .Show { view: .Devices }) }
         }
         v.space()
-        icon_button(mut v, a, "devices", "desktop-tower", "Devices", a.page == .Devices, .Show { page: .Devices })
-        icon_button(mut v, a, "settings", "gear-six", "Settings", a.page == .Settings, .Show { page: .Settings })
+        icon_button(mut v, a, "settings", "gear-six", "Settings", a.areas[a.at].current() == .Some(ViewRef.Settings), .Show { view: .Settings })
+        icon_button(mut v, a, "wide", "sidebar-simple", "Expand sidebar", false, .Rail)
     }
 }

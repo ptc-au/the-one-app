@@ -5,6 +5,14 @@ pub struct Failure { pub message: str }
 
 pub struct Workspace { id: str, name: str, parent: str, private: bool }
 pub struct Thing { id: str, workspace: str, kind: str, name: str, url: str, toml: str, device: str, private: bool }
+
+/// The only Things that carry a padlock.
+pub fn Thing.is_encrypted(t: Thing) -> bool { t.kind == "server-encrypted" || t.kind == "e2e-encrypted" }
+
+/// Whether a click opens a web page. An encrypted Thing's address is only where its value may go, and an MCP
+/// server's is for programs.
+pub fn Thing.has_page(t: Thing) -> bool { !t.url.is_empty() && !t.is_encrypted() && t.kind != "mcp-server" && t.kind != "repo" && t.kind != "terminal" }
+
 pub struct Member { workspace: str, name: str, kind: str, role: str, inherited: bool }
 pub struct Device { id: str, name: str, os: str, online: bool, fingerprint: str }
 pub struct Grant { id: str, device: str, subject: str, scope: str, status: str }
@@ -12,7 +20,7 @@ pub struct Turn { role: str, text: str }
 pub struct Helper { name: str, driver: str, status: str }
 pub struct Ask { id: str, label: str, allow: str }
 pub struct Session {
-    id: str, workspace: str, title: str, driver: str, device: str, status: str
+    id: str, workspace: str, title: str, private: bool, driver: str, device: str, status: str
     turns: Vec<Turn>, helpers: Vec<Helper>, ask: Option<Ask>
 }
 pub struct Widget { id: str, workspace: str, title: str, layout: std.json.Value }
@@ -79,7 +87,8 @@ pub fn World.parse(text: str) -> World fails { Failure } {
             id: text_at(r, "id"), device: text_at(r, "device"), subject: text_at(r, "subject"), scope: text_at(r, "scope"), status: text_at(r, "status")
         })
         sessions: each(v, "sessions", |r| Session {
-            id: text_at(r, "id"), workspace: text_at(r, "workspace"), title: text_at(r, "title"), driver: text_at(r, "driver")
+            id: text_at(r, "id"), workspace: text_at(r, "workspace"), title: text_at(r, "title")
+            private: flag_at(r, "private"), driver: text_at(r, "driver")
             device: text_at(r, "device"), status: text_at(r, "status")
             turns: each(r, "messages", |m| Turn { role: text_at(m, "role"), text: text_at(m, "text") })
             helpers: each(r, "subagents", |m| Helper { name: text_at(m, "name"), driver: text_at(m, "driver"), status: text_at(m, "status") })
@@ -112,6 +121,30 @@ pub fn World.device_name(w: World, id: str) -> str {
     id.clone()
 }
 
+/// Whether workspace `id` is `top` or somewhere below it.
+pub fn World.inside(w: World, id: str, top: str) -> bool {
+    let at = id.clone()
+    for _ in 0..w.workspaces.len() {
+        if at == top { return true }
+        let .Some(i) = w.workspace_ix(at) else { return false }
+        at = w.workspaces[i].parent.clone()
+    }
+    false
+}
+
+/// The signed-in person's own workspace: the top one with their name, else a private one, else the first.
+pub fn World.home(w: World) -> str {
+    let private = ""
+    let first = ""
+    for x in w.workspaces {
+        if !x.parent.is_empty() { continue }
+        if std.text.eq_ignore_ascii_case(x.name, w.user) { return x.id.clone() }
+        if private.is_empty() && x.private { private = x.id.clone() }
+        if first.is_empty() { first = x.id.clone() }
+    }
+    if private.is_empty() { first } else { private }
+}
+
 /// The browser profile of a workspace is the one of its top parent, so everything under PTC shares a sign-in.
 pub fn World.top_of(w: World, id: str) -> str {
     let at = id.clone()
@@ -131,7 +164,14 @@ pub fn World.pretend(mut w: World, action: std.json.Value) {
         "share.set" => for m in mut w.members {
             if m.workspace == id && m.name == text_at(action, "name") { m.role = text_at(action, "role"); m.inherited = false }
         }
-        "share.private" => for x in mut w.workspaces { if x.id == id { x.private = flag_at(action, "private") } }
+        "share.private" => {
+            for x in mut w.workspaces { if x.id == id { x.private = flag_at(action, "private") } }
+            for s in mut w.sessions { if s.id == id { s.private = flag_at(action, "private") } }
+        }
+        "session.new" => {
+            let device = if w.devices.is_empty() { "" } else { w.devices[0].id.clone() }
+            w.sessions.push(Session { id: "new-${w.sessions.len()}", workspace: id, title: "New session", private: false, driver: "Claude Code", device, status: "idle", turns: [], helpers: [], ask: .None })
+        }
         "grant.approve" => for g in mut w.grants { if g.id == id { g.status = "active" } }
         "grant.revoke" => for g in mut w.grants { if g.id == id { g.status = "revoked" } }
         "session.send" => for s in mut w.sessions { if s.id == id { s.turns.push(Turn { role: "user", text: text_at(action, "text") }) } }

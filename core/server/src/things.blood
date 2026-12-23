@@ -241,6 +241,39 @@ pub fn Core.rename(mut c: Core, caller: one.core.world.Caller, n: Node, title: s
     c.announce(caller, "thing.updated", n.id, n.type_id, ["title"])
 }
 
+/// Fails unless the caller may move `id` into the workspace `to`. It takes the editor role on it, where it is and
+/// where it goes. A workspace takes the admin role on itself, because moving it changes who gets in.
+pub fn Core.check_move(mut c: Core, caller: one.core.world.Caller, id: str, to: str) needs { std.sys.Fs } fails { Fault } {
+    let n = c.need(caller, id, if c.node_is_workspace(id)? { .Admin } else { .Editor })?
+    let .Some(from) = n.parent_id else { fail bad_request("the top workspace can't be moved") }
+    let _ = c.need(caller, from, .Editor)?
+    let into = c.need(caller, to, .Editor)?
+    if !into.is_workspace { fail bad_request("'${into.title}' is not a workspace") }
+    try {
+        if n.is_workspace {
+            let w = c.store.get_workspace(to)?
+            if w.leaf || w.path_ids().contains(id) { fail bad_request("'${n.title}' can't go inside '${into.title}'") }
+        } else if c.store.get_workspace(from)?.opens_with == .Some(id.clone()) {
+            fail bad_request("this holds the settings of the workspace it's in, so move that instead")
+        }
+    } catch {
+        Fault { status, message } => fail Fault { status, message },
+        e => fail store_fault(e),
+    }
+}
+
+/// Moves a Thing or workspace into the workspace `to`. It keeps its id, its data and its connections.
+pub fn Core.move_to(mut c: Core, caller: one.core.world.Caller, id: str, to: str) needs { Base } fails { Fault } {
+    c.check_move(caller, id, to)?
+    let n = c.need(caller, id, .Editor)?
+    if n.parent_id == .Some(to.clone()) { return }
+    try {
+        if n.is_workspace { c.store.move_workspace(id, .Some(to.clone()))? } else { c.store.move_thing(id, to)? }
+    } catch { e => fail store_fault(e) }
+    c.audit(caller, "thing.move", id)?
+    c.announce(caller, "thing.updated", id, n.type_id, ["parent"])
+}
+
 /// Moves a Thing or workspace to the archive, where it can be restored from.
 pub fn Core.delete(mut c: Core, caller: one.core.world.Caller, id: str) needs { Base } fails { Fault } {
     let n = c.need(caller, id, if c.node_is_workspace(id)? { .Admin } else { .Editor })?

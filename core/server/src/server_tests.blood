@@ -168,6 +168,170 @@ test "the Shell's actions share, close off, save, talk and tap" {
     }
 }
 
+test "a session is shared by itself, and a private one keeps out who comes from above" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_test_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let snap = get("/api/shell/snapshot", owner).json
+                let ptc = id_of(find(snap, "workspaces", "name", "ptc"))
+                let chat = id_of(post("/api/things", owner, "{\"workspace\":${quoted(ptc)},\"type\":\"chat\",\"name\":\"Fix it\",\"toml\":\"driver = \\\"d\\\"\"}").json)
+                let sam = join(owner, ptc, "viewer", "sam@example.com")
+                let lee = join(owner, id_of(find(snap, "workspaces", "name", "family")), "viewer", "lee@example.com")
+                assert bool_at(find(get("/api/shell/snapshot", owner).json, "sessions", "id", chat), "private") == .Some(false)
+                assert member_role(owner, chat, "sam") == "viewer, inherited"
+                assert member_role(owner, chat, "kim") == "admin"
+                assert member_role(sam, chat, "sam") == "viewer, inherited"
+                assert !get("/api/shell/snapshot", lee).text.contains(chat)
+
+                // Only an admin of the session may change who gets in.
+                assert post("/api/shell/action", sam, share_action(chat, "lee", "viewer")).status == 403
+                assert post("/api/shell/action", sam, private_action(chat, true)).status == 403
+                assert post("/api/shell/action", lee, share_action(chat, "lee", "viewer")).status == 404
+
+                assert post("/api/shell/action", owner, private_action(chat, true)).status == 200
+                assert bool_at(find(get("/api/shell/snapshot", owner).json, "sessions", "id", chat), "private") == .Some(true)
+                assert member_role(owner, chat, "sam") == ""
+                assert get("/api/shell/snapshot", sam).text.contains(ptc)
+                assert !get("/api/shell/snapshot", sam).text.contains(chat)
+                assert get("/api/things/${chat}", sam).status == 404
+
+                // Lee has no role in ptc, so only its name shows there.
+                assert post("/api/shell/action", owner, share_action(chat, "lee", "editor")).status == 200
+                let seen = get("/api/shell/snapshot", lee).json
+                assert bool_at(find(seen, "sessions", "id", chat), "private") == .Some(true)
+                assert text_at(find(seen, "sessions", "id", chat), "workspace") == .Some(ptc.clone())
+                assert text_at(find(seen, "workspaces", "id", ptc), "name") == .Some("ptc")
+                assert member_role(lee, chat, "lee") == "editor"
+                assert find(seen, "members", "workspace", ptc).get_first_view("name") is .None
+                assert post("/api/shell/action", lee, send_action(chat, "hi")).status == 200
+                assert post("/api/shell/action", lee, share_action(chat, "sam", "viewer")).status == 403
+
+                assert post("/api/shell/action", owner, private_action(chat, false)).status == 200
+                assert member_role(sam, chat, "sam") == "viewer, inherited"
+                assert post("/api/shell/action", owner, share_action(chat, "lee", "none")).status == 200
+                assert !get("/api/shell/snapshot", lee).text.contains(chat)
+            }
+        }
+    }
+}
+
+priv fn share_action(id: str, name: str, role: str) -> str { "{\"action\":\"share.set\",\"id\":${quoted(id)},\"name\":${quoted(name)},\"role\":${quoted(role)}}" }
+
+priv fn private_action(id: str, is_private: bool) -> str { "{\"action\":\"share.private\",\"id\":${quoted(id)},\"private\":${is_private}}" }
+
+/// The role the snapshot shows for `name` in one workspace or session, or `""`.
+priv fn member_role(token: str, id: str, name: str) -> str needs { http.App } {
+    for m in list_in(get("/api/shell/snapshot", token).json, "members") {
+        if text_at(m, "workspace") != .Some(id.clone()) || text_at(m, "name") != .Some(name.clone()) { continue }
+        return "${text_or(m, "role", "")}${if bool_at(m, "inherited") ?? false { ", inherited" } else { "" }}"
+    }
+    ""
+}
+
+test "the Shell starts a session in any workspace" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let ptc = id_of(find(get("/api/shell/snapshot", owner).json, "workspaces", "name", "ptc"))
+                let sam = join(owner, ptc, "member", "sam@example.com")
+                let lee = join(owner, ptc, "viewer", "lee@example.com")
+
+                let plain = post("/api/shell/action", sam, "{\"action\":\"session.new\",\"id\":${quoted(ptc)}}")
+                assert plain.status == 200
+                let first = find(get("/api/shell/snapshot", sam).json, "sessions", "id", id_of(plain.json))
+                assert text_at(first, "workspace") == .Some(ptc.clone())
+                assert text_at(first, "title") == .Some("Claude Code")
+                assert text_at(first, "driver") == .Some("claude-code")
+                assert text_at(first, "device") == .Some("Linux Box")
+                assert bool_at(first, "private") == .Some(false)
+                assert member_role(sam, id_of(first), "sam") == "admin"
+
+                let (key, box_key) = (one.core.crypto.sign_keypair(), one.core.crypto.box_keypair())
+                let device = id_of(post("/api/devices/enroll", owner, "{\"name\":\"Mac\",\"os\":\"macos\",\"arch\":\"arm64\",\"sign_key\":${quoted(key.public_hex())},\"box_key\":${quoted(box_key.public_hex())}}").json)
+                assert post("/api/devices/${device}/approve", owner, "").status == 200
+                let own = id_of(post("/api/shell/action", owner, "{\"action\":\"session.new\",\"id\":${quoted(ptc)}}").json)
+                assert text_at(find(get("/api/shell/snapshot", owner).json, "sessions", "id", own), "device") == .Some(device)
+
+                let picked = post("/api/shell/action", owner, "{\"action\":\"session.new\",\"id\":${quoted(ptc)},\"driver\":\"codex\",\"device\":\"Studio\",\"title\":\"Fix it\"}")
+                let second = find(get("/api/shell/snapshot", owner).json, "sessions", "id", id_of(picked.json))
+                assert text_at(second, "title") == .Some("Fix it")
+                assert text_at(second, "driver") == .Some("codex")
+                assert text_at(second, "device") == .Some("Studio")
+
+                assert post("/api/shell/action", owner, "{\"action\":\"session.new\",\"id\":${quoted(ptc)},\"driver\":\"no-such\"}").status == 400
+                assert post("/api/shell/action", owner, "{\"action\":\"session.new\",\"id\":${quoted(own)}}").status == 400
+                assert post("/api/shell/action", lee, "{\"action\":\"session.new\",\"id\":${quoted(ptc)}}").status == 403
+                let hidden = id_of(find(get("/api/shell/snapshot", owner).json, "workspaces", "name", "andre"))
+                assert post("/api/shell/action", sam, "{\"action\":\"session.new\",\"id\":${quoted(hidden)}}").status == 404
+            }
+        }
+    }
+}
+
+test "a Thing moves to another workspace with its id, history and connections" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_test_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let snap = get("/api/shell/snapshot", owner).json
+                let own = id_of(find(snap, "workspaces", "name", "andre"))
+                let family = id_of(find(snap, "workspaces", "name", "family"))
+                let welcome = id_of(find(snap, "things", "name", "Welcome"))
+                let group = id_of(post("/api/workspaces", owner, "{\"parent\":${quoted(own)},\"name\":\"Google\"}").json)
+                let before = get("/api/things/${welcome}", owner).json
+                let key = app.with_core(|mut c: Core| -> str { match c.connection(welcome, "key")? { .Some(l) => l.to_thing.clone(), .None => "" } })?
+                assert key != ""
+
+                let moved = send(.Patch, "/api/things/${welcome}", owner, "{\"parent\":${quoted(group)}}")
+                assert moved.status == 200
+                assert id_of(moved.json) == welcome
+                assert text_at(moved.json, "workspace") == .Some(group.clone())
+                assert text_at(moved.json, "toml") == text_at(before, "toml")
+                assert int_at(moved.json, "revision") == int_at(before, "revision")
+                assert app.with_core(|mut c: Core| -> str { match c.connection(welcome, "key")? { .Some(l) => l.to_thing.clone(), .None => "" } })? == key
+                assert text_at(find(get("/api/shell/snapshot", owner).json, "things", "id", welcome), "workspace") == .Some(group.clone())
+
+                // It takes the editor role on both sides, and a move that's refused changes nothing.
+                let sam = join(owner, group, "editor", "sam@example.com")
+                assert send(.Patch, "/api/things/${welcome}", sam, "{\"parent\":${quoted(family)}}").status == 404
+                assert post("/api/shell/action", owner, share_action(family, "sam", "member")).status == 200
+                assert send(.Patch, "/api/things/${welcome}", sam, "{\"parent\":${quoted(family)},\"name\":\"Mine\",\"toml\":\"\"}").status == 403
+                assert text_at(get("/api/things/${welcome}", owner).json, "name") == .Some("Welcome")
+                assert text_at(get("/api/things/${welcome}", owner).json, "toml") == text_at(before, "toml")
+                let note = id_of(post("/api/things", owner, "{\"workspace\":${quoted(family)},\"type\":\"note\",\"name\":\"Plan\"}").json)
+                assert send(.Patch, "/api/things/${note}", sam, "{\"parent\":${quoted(group)}}").status == 403
+                assert post("/api/shell/action", owner, share_action(family, "sam", "editor")).status == 200
+                assert send(.Patch, "/api/things/${note}", sam, "{\"parent_id\":${quoted(group)}}").status == 200
+                assert send(.Patch, "/api/things/${note}", owner, "{\"parent\":${quoted(welcome)}}").status == 400
+
+                // A session moves as a whole, so its settings can't be taken out of it.
+                let chat = id_of(post("/api/things", owner, "{\"workspace\":${quoted(own)},\"type\":\"chat\",\"name\":\"Fix it\",\"toml\":\"driver = \\\"d\\\"\"}").json)
+                let settings = app.with_core(|mut c: Core| -> str { match c.node(chat)? { .Some(n) => n.config_thing.clone(), .None => "" } })?
+                assert send(.Patch, "/api/things/${settings}", owner, "{\"parent\":${quoted(own)}}").status == 400
+                assert send(.Patch, "/api/things/${chat}", owner, "{\"parent\":${quoted(group)}}").status == 200
+                assert text_at(find(get("/api/shell/snapshot", sam).json, "sessions", "id", chat), "workspace") == .Some(group.clone())
+                assert send(.Patch, "/api/things/${chat}", sam, "{\"parent\":${quoted(family)}}").status == 403
+                assert send(.Patch, "/api/things/${group}", owner, "{\"parent\":${quoted(chat)}}").status == 400
+                assert send(.Patch, "/api/things/${own}", owner, "{\"parent\":${quoted(group)}}").status == 400
+            }
+        }
+    }
+}
+
 test "a secret someone types in is stored encrypted, shown to nobody, and sent only where they agreed" {
     let api = http.ClientStubConfig.empty().with_route(http.StubRoute.text(.Get, http.StubMatch.Prefix { prefix: "/v1" }, 200, "fine"))
     provide { std.sys.Host, http.Client.Stub(move api), one.core.crypto.Sodium } {

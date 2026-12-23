@@ -1,0 +1,346 @@
+/// How one session or workspace is laid out: panes that split, each with its own tabs. Nothing here draws or
+/// knows what a view holds.
+namespace one.shell
+
+/// `Horizontal` puts panes side by side, `Vertical` one below the other.
+@derive(Copy, Eq, Show) pub enum Axis { Horizontal, Vertical }
+
+@derive(Eq) pub enum ViewRef {
+    Chat { session: str }
+    Web { key: u64 }
+    /// `repo` is the folder of the checkout.
+    Diff { repo: str }
+    Terminal { id: str }
+    Things { workspace: str }
+    Unit { thing: str }
+    Devices
+    Settings
+}
+
+/// A pinned tab can move but not close.
+@derive(Eq) pub struct Tab { id: u64, view: ViewRef, pinned: bool = false }
+
+pub enum PaneNode {
+    Group { id: u64, tabs: Vec<Tab>, active: u64 }
+    /// `shares` add up to 1, one for each child.
+    Split { id: u64, axis: Axis, children: Vec<PaneNode>, shares: Vec<f32> }
+}
+
+/// A `Group` on its own, for reading.
+pub struct Pane { id: u64, tabs: Vec<Tab>, active: u64 }
+
+/// The panes of one session or workspace. `next` is the next free id for a tab, group or split in it.
+pub struct Area { owner: str, is_session: bool, root: PaneNode, focused: u64, next: u64 }
+
+@derive(Copy, Eq, Show) pub struct Rect { x: f32, y: f32, w: f32, h: f32 }
+
+/// The line after child `at` of a split. `total` is what the children share between them.
+pub struct Divider { split: u64, at: u64, axis: Axis, rect: Rect, total: f32 }
+
+pub const GAP: f32 = 1.0
+pub const SHARE_MIN: f32 = 0.15
+
+pub fn Rect.holds(r: Rect, x: f32, y: f32) -> bool { x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h }
+
+// --- The tree ---
+
+fn PaneNode.id(n: PaneNode) -> u64 { match n { .Group { id, .. } => id, .Split { id, .. } => id } }
+
+/// Swaps node `id` for what `f` makes of it, or takes it out when that is nothing. On the way back up a split
+/// without children goes, one with a single child becomes that child, and one along its parent's axis joins it.
+fn edit_node(move n: PaneNode, id: u64, f: |move PaneNode| -> Option<PaneNode>) -> Option<PaneNode> {
+    if n.id() == id { return f(move n) }
+    match move n {
+        .Split { id: own, axis, children, shares } => {
+            let kids: Vec<PaneNode> = []
+            let parts: Vec<f32> = []
+            let i: u64 = 0
+            let spare: f32 = 0.0
+            for child in move children {
+                let share = shares[i] + spare
+                spare = 0.0
+                i += 1
+                match edit_node(move child, id, f) {
+                    // The pane beside a closed one takes its space.
+                    .None => if parts.is_empty() { spare = share } else { parts[parts.len() - 1] += share }
+                    .Some(kept) => match move kept {
+                        .Split { id: inner, axis: along, children: more, shares: theirs } => if along == axis {
+                            for s in theirs { parts.push(s * share) }
+                            for m in move more { kids.push(move m) }
+                        } else { kids.push(.Split { id: inner, axis: along, children: move more, shares: move theirs }); parts.push(share) }
+                        .Group { id: g, tabs, active } => { kids.push(.Group { id: g, tabs: move tabs, active }); parts.push(share) }
+                    }
+                }
+            }
+            if kids.len() < 2 { return try { Option.Some(kids.pop()?) } catch { std.NotFound { .. } => Option<PaneNode>.None } }
+            let sum: f32 = 0.0
+            for s in parts { sum += s }
+            .Some(.Split { id: own, axis, children: move kids, shares: [s / sum for s in parts] })
+        }
+        .Group { id: g, tabs, active } => .Some(.Group { id: g, tabs: move tabs, active })
+    }
+}
+
+fn list_panes(n: PaneNode, mut out: Vec<Pane>) {
+    match n {
+        .Group { id, tabs, active } => out.push(Pane { id, tabs: tabs.clone(), active })
+        .Split { children, .. } => for c in children { list_panes(c, mut out) }
+    }
+}
+
+fn lay_out(n: PaneNode, b: Rect, mut out: Vec<(u64, Rect)>, mut lines: Vec<Divider>) {
+    match n {
+        .Group { id, .. } => out.push((id, b))
+        .Split { id, axis, children, shares } => {
+            let across = axis == .Horizontal
+            let total = std.num.max((if across { b.w } else { b.h }) - (children.len() - 1).to_f32() * GAP, 0.0)
+            let sum: f32 = 0.0
+            let from: f32 = 0.0
+            for i in 0..children.len() {
+                sum += shares[i]
+                // Whole points, so that lines stay sharp, and the last child ends where the split does.
+                let to = if i + 1 == children.len() { total } else { (total * sum).floor() }
+                let at = from + i.to_f32() * GAP
+                lay_out(children[i], if across { Rect { x: b.x + at, y: b.y, w: to - from, h: b.h } } else { Rect { x: b.x, y: b.y + at, w: b.w, h: to - from } }, mut out, mut lines)
+                if i + 1 < children.len() {
+                    let line = at + to - from
+                    lines.push(Divider { split: id, at: i, axis, total, rect: if across { Rect { x: b.x + line, y: b.y, w: GAP, h: b.h } } else { Rect { x: b.x, y: b.y + line, w: b.w, h: GAP } } })
+                }
+                from = to
+            }
+        }
+    }
+}
+
+// --- Reading an area ---
+
+pub fn Area.new(owner: str, is_session: bool, move view: ViewRef) -> Area {
+    Area { owner: owner.clone(), is_session, root: .Group { id: 1, tabs: [Tab { id: 2, view: move view, pinned: is_session }], active: 2 }, focused: 1, next: 3 }
+}
+
+/// Every pane, from left to right and top to bottom.
+pub fn Area.panes(a: Area) -> Vec<Pane> { panes_of(a.root) }
+
+pub fn Area.pane(a: Area, group: u64) -> Option<Pane> {
+    for p in move a.panes() { if p.id == group { return .Some(move p) } }
+    .None
+}
+
+pub fn Pane.tab(p: Pane, id: u64) -> Option<Tab> { for t in p.tabs { if t.id == id { return .Some(t.clone()) } }; .None }
+pub fn Pane.shown(p: Pane) -> Option<ViewRef> { match p.tab(p.active) { .Some(t) => .Some(t.view.clone()), .None => .None } }
+pub fn Pane.is_pinned(p: Pane) -> bool { for t in p.tabs { if t.pinned { return true } }; false }
+
+pub fn Area.views(a: Area) -> Vec<ViewRef> { let out: Vec<ViewRef> = []; for p in a.panes() { for t in p.tabs { out.push(t.view.clone()) } }; out }
+
+/// What is on screen: the open tab of every pane.
+pub fn Area.visible(a: Area) -> Vec<(u64, ViewRef)> {
+    let out: Vec<(u64, ViewRef)> = []
+    for p in a.panes() { if p.shown() is .Some(view) { out.push((p.id, view.clone())) } }
+    out
+}
+
+/// What the focused pane shows.
+pub fn Area.current(a: Area) -> Option<ViewRef> { match a.pane(a.focused) { .Some(p) => p.shown(), .None => .None } }
+
+/// Where a view is open, the focused pane first.
+pub fn Area.find(a: Area, view: ViewRef) -> Option<(u64, u64)> {
+    let found: Option<(u64, u64)> = .None
+    for p in a.panes() {
+        for t in p.tabs { if t.view == view && (found is .None || p.id == a.focused) { found = .Some((p.id, t.id)) } }
+    }
+    found
+}
+
+/// The pane after this one, round to the first again.
+pub fn Area.other_group(a: Area, group: u64) -> Option<u64> {
+    let all = a.panes()
+    for i in 0..all.len() { if all[i].id == group && all.len() > 1 { return .Some(all[(i + 1) % all.len()].id) } }
+    .None
+}
+
+/// The exact place of every pane, its tab bar included.
+pub fn Area.layout_rects(a: Area, bounds: Rect) -> Vec<(u64, Rect)> {
+    let out: Vec<(u64, Rect)> = []
+    let lines: Vec<Divider> = []
+    lay_out(a.root, bounds, mut out, mut lines)
+    out
+}
+
+pub fn Area.dividers(a: Area, bounds: Rect) -> Vec<Divider> {
+    let out: Vec<(u64, Rect)> = []
+    let lines: Vec<Divider> = []
+    lay_out(a.root, bounds, mut out, mut lines)
+    lines
+}
+
+// --- Changing an area ---
+
+fn Area.fresh(mut a: Area) -> u64 { a.next += 1; a.next - 1 }
+
+fn Area.edit(mut a: Area, id: u64, f: |move PaneNode| -> Option<PaneNode>) {
+    let root = std.mem.replace(mut a.root, PaneNode.Group { id: 0, tabs: [], active: 0 })
+    let first = [p.id for p in panes_of(root)]
+    a.root = edit_node(move root, id, f) ?? PaneNode.Group { id: a.fresh(), tabs: [], active: 0 }
+    let left = a.panes()
+    for p in left { if p.id == a.focused { return } }
+    // The focused pane is gone, so the one before it takes over.
+    let at = first.index_of(a.focused) ?? 0
+    a.focused = left[std.num.min(if at > 0 { at - 1 } else { 0u64 }, left.len() - 1)].id
+}
+fn panes_of(n: PaneNode) -> Vec<Pane> { let out: Vec<Pane> = []; list_panes(n, mut out); out }
+
+pub fn Area.focus(mut a: Area, group: u64) { if a.pane(group) is .Some(_) { a.focused = group } }
+
+pub fn Area.activate(mut a: Area, group: u64, tab: u64) {
+    let .Some(p) = a.pane(group) else { return }
+    if p.tab(tab) is .None { return }
+    a.focused = group
+    a.edit(group, |move n| match move n { .Group { id, tabs, .. } => .Some(.Group { id, tabs: move tabs, active: tab }), other => .Some(move other) })
+}
+
+/// Adds a tab at the end of a pane and shows it.
+fn Area.add(mut a: Area, group: u64, tab: Tab) {
+    a.edit(group, |move n| match move n {
+        .Group { id, tabs, .. } => { let all = move tabs; all.push(tab.clone()); .Some(.Group { id, tabs: move all, active: tab.id }) }
+        other => .Some(move other)
+    })
+    a.focused = group
+}
+
+/// Shows a view that is open already, else opens it in the focused pane or in a new pane beside that one.
+pub fn Area.open(mut a: Area, view: ViewRef, split: Option<Axis> = .None) {
+    if a.find(view) is .Some((group, tab)) { a.activate(group, tab); return }
+    let tab = Tab { id: a.fresh(), view: view.clone() }
+    let group = a.focused
+    match split { .Some(axis) => { let _ = a.split_group(group, axis, tab) }, .None => a.add(group, tab) }
+}
+
+/// Opens a view where it belongs. A session keeps its own chat in sight: a terminal goes below it and everything
+/// else beside it. `here` means the person chose the focused pane.
+pub fn Area.show(mut a: Area, view: ViewRef, here: bool = false) {
+    let chat = if a.is_session { a.find(.Chat { session: a.owner.clone() }) } else { Option<(u64, u64)>.None }
+    let .Some((home, _)) = chat else { a.open(view); return }
+    if a.find(view) is .Some(_) || (here && a.focused != home) { a.open(view); return }
+    let is_term = view is .Terminal { .. }
+    let best: Option<u64> = .None
+    for p in a.panes() {
+        let terms = false
+        for t in p.tabs { if t.view is .Terminal { .. } { terms = true } }
+        if p.id != home && terms == is_term && (best is .None || p.id == a.focused) { best = .Some(p.id) }
+    }
+    match best {
+        .Some(group) => { a.focused = group; a.open(view) }
+        .None => { a.focused = home; a.open(view, .Some(if is_term { .Vertical } else { .Horizontal })) }
+    }
+}
+
+/// Splits a pane in half and puts `tab` in the new half, after it or `before` it. Gives the new pane's id.
+pub fn Area.split_group(mut a: Area, group: u64, axis: Axis, tab: Tab, before: bool = false) -> u64 {
+    let .Some(p) = a.pane(group) else { return a.focused }
+    if p.tabs.is_empty() { a.add(group, tab); return group }
+    let made = a.fresh()
+    let split = a.fresh()
+    a.edit(group, |move n| {
+        let new = PaneNode.Group { id: made, tabs: [tab.clone()], active: tab.id }
+        .Some(.Split { id: split, axis, children: if before { [move new, move n] } else { [move n, move new] }, shares: [0.5, 0.5] })
+    })
+    a.focused = made
+    made
+}
+
+/// Opens a second look at `view` in a new pane, even though it is open already.
+pub fn Area.copy_beside(mut a: Area, group: u64, axis: Axis, view: ViewRef) {
+    let tab = Tab { id: a.fresh(), view: view.clone() }
+    let _ = a.split_group(group, axis, tab)
+}
+
+/// Takes a tab out of its pane. An empty pane closes.
+fn Area.take(mut a: Area, group: u64, tab: u64) {
+    a.edit(group, |move n| without(move n, tab))
+}
+fn without(move n: PaneNode, tab: u64) -> Option<PaneNode> {
+    match move n {
+        .Group { id, tabs, active } => {
+            let at: u64 = 0
+            while at < tabs.len() && tabs[at].id != tab { at += 1 }
+            let left = [t.clone() for t in tabs if t.id != tab]
+            if left.is_empty() { return .None }
+            // The next tab along takes the place of the open one.
+            let shown = if active == tab { left[std.num.min(at, left.len() - 1)].id } else { active }
+            .Some(.Group { id, tabs: move left, active: shown })
+        }
+        other => .Some(move other)
+    }
+}
+
+/// Moves a tab to another pane, or to a new half of one.
+pub fn Area.move_tab(mut a: Area, from: u64, tab: u64, to: u64, split: Option<Axis> = .None, before: bool = false) {
+    let .Some(p) = a.pane(from) else { return }
+    let .Some(moved) = p.tab(tab) else { return }
+    if a.pane(to) is .None { return }
+    // Nothing would change.
+    if from == to && (split is .None || p.tabs.len() == 1) { a.activate(from, tab); return }
+    a.take(from, tab)
+    match split { .Some(axis) => { let _ = a.split_group(to, axis, moved, before) }, .None => a.add(to, moved) }
+}
+
+pub fn Area.close_tab(mut a: Area, group: u64, tab: u64) {
+    let .Some(p) = a.pane(group) else { return }
+    if p.tab(tab) is .Some(t) && !t.pinned { a.take(group, tab) }
+}
+
+pub fn Area.close_others(mut a: Area, group: u64, tab: u64) {
+    let .Some(p) = a.pane(group) else { return }
+    for t in p.tabs { if t.id != tab { a.close_tab(group, t.id) } }
+}
+
+pub fn Area.close_all(mut a: Area, group: u64) {
+    let .Some(p) = a.pane(group) else { return }
+    for t in p.tabs { a.close_tab(group, t.id) }
+}
+
+/// Closes a whole pane. A pinned tab moves to the pane before it instead.
+pub fn Area.close_pane(mut a: Area, group: u64) {
+    let all = a.panes()
+    for i in 0..all.len() {
+        if all[i].id != group { continue }
+        if all.len() > 1 {
+            let to = all[if i > 0 { i - 1 } else { 1u64 }].id
+            for t in all[i].tabs { if t.pinned { a.move_tab(group, t.id, to) } }
+        }
+        a.close_all(group)
+    }
+}
+
+/// Closes what `keep` says no to, pinned or not.
+pub fn Area.prune(mut a: Area, keep: |ViewRef| -> bool) {
+    for p in a.panes() { for t in p.tabs { if !keep(t.view) { a.take(p.id, t.id) } } }
+}
+
+pub fn Area.shares(a: Area, split: u64) -> Vec<f32> { shares_in(a.root, split) }
+fn shares_in(n: PaneNode, split: u64) -> Vec<f32> {
+    if n is .Split { id, children, shares, .. } {
+        if id == split { return shares.clone() }
+        for c in children { let found = shares_in(c, split); if !found.is_empty() { return found } }
+    }
+    []
+}
+
+pub fn Area.set_shares(mut a: Area, split: u64, to: Vec<f32>) {
+    if a.shares(split).len() != to.len() { return }
+    a.edit(split, |move n| match move n {
+        .Split { id, axis, children, .. } => .Some(.Split { id, axis, children: move children, shares: to.clone() })
+        other => .Some(move other)
+    })
+}
+
+/// Moves the line after child `at`. Only the panes on either side of it change size.
+pub fn Area.resize_split(mut a: Area, split: u64, at: u64, delta: f32, total: f32) {
+    let to = a.shares(split)
+    if at + 1 >= to.len() || total <= 0.0 { return }
+    let both = to[at] + to[at + 1]
+    let least = std.num.min(SHARE_MIN, both / 2.0)
+    to[at] = std.num.clamp(to[at] + delta / total, least, both - least)
+    to[at + 1] = both - to[at]
+    a.set_shares(split, to)
+}

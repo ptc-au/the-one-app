@@ -414,7 +414,7 @@ fn Host.run(mut h: Host, method: str, p: std.json.Value) -> str needs { std.sys.
             let profile = want_profile(p)?
             let url = want_url(p)?
             let i = h.engine_for(profile)?
-            let made = h.engines[i].call("", "Target.createTarget", "{\"url\":\"about:blank\"}")?
+            let made = h.engines[i].call("", "Target.createTarget", "{\"url\":\"about:blank\",\"newWindow\":true}")?
             let id = text_at(made, "targetId")
             h.engines[i].attach(id)?
             let .Some(t) = h.engines[i].tab_index(id) else { fail engine_failure("The tab closed") }

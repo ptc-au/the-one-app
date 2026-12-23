@@ -11,8 +11,9 @@ priv struct Starter { type_id: str, driver: str, title: str }
 /// What the first conversation runs on, until a device with this name connects or someone moves it.
 priv const STARTER_DEVICE: str = "Linux Box"
 
-/// The first type that needs a driver and a device, with the first driver for it in the network's own list of plugins.
-priv fn find_starter(app: AppServer) -> Option<Starter> needs { std.sys.Fs } fails { Fault } {
+/// The first type that needs a driver and a device, with `driver`, or for `""` the first driver for it in the
+/// network's own list of plugins.
+priv fn find_starter(app: AppServer, driver: str) -> Option<Starter> needs { std.sys.Fs } fails { Fault } {
     let file = app.with_core(|mut c: Core| -> str { std.path.join(c.cfg.plugins_dir, "manifest.toml") })
     let text = try { std.sys.Fs.read_text(file)? } catch { _ => return .None }
     let listed = [text_or(p, "id", "") for p in items(toml_object(text)?, "plugin")?]
@@ -22,7 +23,7 @@ priv fn find_starter(app: AppServer) -> Option<Starter> needs { std.sys.Fs } fai
             if !t.is_workspace_type || !t.leaf || !needed.contains("driver") || !needed.contains("device") { continue }
             for id in listed {
                 for p in host.registry.providers {
-                    if p.plugin_id != id { continue }
+                    if p.plugin_id != id || (driver != "" && p.provider_id != driver) { continue }
                     if !(host.registry.contract(p.contract) is .Some(k) && k.plugin_id == t.plugin_id) { continue }
                     let title = p.provider_id.clone()
                     for x in host.plugins { if x.manifest.id == id { title = x.manifest.name.clone() } }
@@ -40,7 +41,7 @@ priv fn seed(app: AppServer) needs { Hosted, std.sys.Stdio } fails { Fault } {
     let caller = app.with_core(|mut c: Core| -> one.core.world.Caller {
         one.core.world.Caller.User { user_id: try { c.store.get_user_by_email(c.cfg.dev_user_email)?.id.clone() } catch { e => fail store_fault(e) } }
     })?
-    let starter = find_starter(app)?
+    let starter = find_starter(app, "")?
     app.with_core(|mut c: Core| {
         let root = c.create(caller, seed_workspace(.None, "Home", false))?
         let own = c.create(caller, seed_workspace(.Some(root.id.clone()), "andre", true))?
@@ -59,15 +60,19 @@ priv fn seed(app: AppServer) needs { Hosted, std.sys.Stdio } fails { Fault } {
         }
         if starter is .Some(s) {
             let shape = c.shape_of(s.type_id)
-            let _ = c.create(caller, NewNode {
-                type_id: s.type_id.clone(), parent_id: .Some(own.id.clone()), title: s.title.clone(),
-                config: new_config(object_of("{\"driver\":${quoted(s.driver)},\"device\":${quoted(STARTER_DEVICE)}}"))?,
-                is_workspace: shape.is_workspace, leaf: shape.leaf,
-            })?
+            let _ = c.create(caller, starter_node(s, own.id, s.title, STARTER_DEVICE, shape)?)?
         }
     })?
     // Everything is connected now, so plugins can read which tools the Things' code adds.
     deliver_events(app)
+}
+
+priv fn starter_node(s: Starter, workspace: str, title: str, device: str, shape: TypeShape) -> NewNode fails { Fault } {
+    NewNode {
+        type_id: s.type_id.clone(), parent_id: .Some(workspace.clone()), title: title.clone(),
+        config: new_config(object_of("{\"driver\":${quoted(s.driver)},\"device\":${quoted(device)}}"))?,
+        is_workspace: shape.is_workspace, leaf: shape.leaf,
+    }
 }
 
 priv fn seed_workspace(parent: Option<str>, name: str, is_private: bool) -> NewNode {

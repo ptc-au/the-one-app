@@ -5,12 +5,30 @@ namespace one.shell
 @derive(Eq) enum Asked { Open { key: u64 }, Shot { key: u64 }, List, Profiles, SignIn { profile: str }, Other }
 struct Wait { id: u64, what: Asked }
 
+/// A screenshot as the sidecar sent it, base64 and PNG, on its way to `picture_loop`.
+pub struct Shot { key: u64, tab: str, frame: str, data: str }
+/// The same one as RGBA. No pixels means it could not be read.
+pub struct Picture { key: u64, tab: str, frame: str, pixels: Vec<u8>, w: u64, h: u64 }
+
+/// Unpacks screenshots on its own task, because a full window takes longer than a frame has.
+pub fn picture_loop(shots: std.sync.Channel<Shot>, pictures: std.sync.Channel<Picture>) {
+    loop {
+        let Shot { key, tab, frame, data } = try { shots.recv()? } catch { _ => return }
+        let pic = try { image.decode(std.enc.base64_decode_vec(std.bytes.of_str(data).view_of(), .Standard)?.view_of(), image.Caps {})? } catch { _ => image.Image { w: 0, h: 0, pixels: [] } }
+        let w = pic.w.to_u64()
+        let h = pic.h.to_u64()
+        let image.Image { pixels, .. } = move pic
+        match pictures.try_send(Picture { key, tab, frame, pixels: move pixels, w, h }) { _ => () }
+    }
+}
+
 pub struct WebHost {
     child: Vec<std.sys.IoChild>
+    /// Tabs with a screenshot at `picture_loop`. Each has one there at most, so they arrive in order.
+    unpacking: Vec<u64> = []
     rx: std.bytes.Bytes = std.bytes.Bytes.new()
     waits: Vec<Wait> = []
     next_id: u64 = 1
-    shot_at: u64 = 0
     list_at: u64 = 0
     profiles_at: u64 = 0
 }
@@ -56,18 +74,20 @@ pub fn WebHost.stop(move h: WebHost) needs { std.sys.Process } {
     }
 }
 
-fn find_key(a: App, key: u64) -> Option<u64> {
-    for i in 0..a.web.len() { if a.web[i].key == key { return .Some(i) } }
-    .None
+/// The size a page has, or will have, on screen.
+fn page_size(a: App, key: u64) -> (f32, f32) {
+    for p in a.pages() { if p.0 == key { return (p.1, p.2) } }
+    let r = a.stage()
+    (std.num.max(r.w, 50.0), std.num.max(r.h - BAND_H - TOOL_H, 50.0))
 }
 
 pub fn WebHost.open(mut h: WebHost, mut a: App, key: u64) needs { std.sys.Env, std.sys.Process } {
-    let .Some(i) = find_key(a, key) else { return }
+    let .Some(i) = a.web_ix(key) else { return }
     // Its profile is in the sign-in window. `wake` opens the page after that.
     if h.is_away(a, i) { return }
     if !h.start() { a.web[i].problem = "The browser isn't installed"; return }
     let profile = a.world.top_of(a.web[i].workspace)
-    let (w, hh) = a.pane()
+    let (w, hh) = page_size(a, key)
     let _ = h.ask(.Other, "profile.create", "{\"profile\":${quoted(profile)}}")
     let _ = h.ask(.Open { key }, "tabs.open", "{\"profile\":${quoted(profile)},\"wait\":false,\"url\":${quoted(a.web[i].url)},\"width\":${w.to_u64()},\"height\":${hh.to_u64()},\"scale\":${a.scale}}")
     a.web[i].asked = true
@@ -80,14 +100,14 @@ fn WebHost.is_away(h: WebHost, a: App, i: u64) -> bool {
     a.signing_in.contains(profile) || h.waiting(.SignIn { profile })
 }
 
-/// Opens the page being looked at when its browser was closed for a sign-in.
+/// Opens the pages being looked at when their browser was closed for a sign-in.
 pub fn WebHost.wake(mut h: WebHost, mut a: App) needs { std.sys.Env, std.sys.Process } {
-    if a.page != .Web { return }
-    let .Some(i) = a.web_now() else { return }
-    let t = a.web[i]
-    if t.asked || !t.tab.is_empty() || !t.problem.is_empty() || t.url.is_empty() { return }
-    let key = t.key
-    h.open(mut a, key)
+    for p in a.pages() {
+        let .Some(i) = a.web_ix(p.0) else { continue }
+        let t = a.web[i]
+        if t.asked || !t.tab.is_empty() || !t.problem.is_empty() || t.url.is_empty() { continue }
+        h.open(mut a, p.0)
+    }
 }
 
 pub fn WebHost.sign_in(mut h: WebHost, mut a: App, profile: str, url: str) needs { std.sys.Env, std.sys.Process } {
@@ -106,11 +126,23 @@ fn WebHost.waiting(h: WebHost, what: Asked) -> bool {
     false
 }
 
-/// Reads every finished answer and asks for the next picture. Returns a new picture as PNG bytes, and whether anything changed.
-pub fn WebHost.pump(mut h: WebHost, mut a: App, now: u64) -> (Option<Vec<u8>>, bool) {
-    let png: Option<Vec<u8>> = .None
+/// Takes back a screenshot `picture_loop` is done with. Gives the web tab it goes in, unless its page closed or went
+/// out of sight since.
+pub fn WebHost.unpacked(mut h: WebHost, mut a: App, pic: Picture) -> Option<u64> {
+    h.unpacking.retain({ k => k != pic.key })
+    let i = a.web_ix(pic.key)?
+    if pic.pixels.is_empty() || a.web[i].tab != pic.tab || a.areas[a.at].find(.Web { key: pic.key }) is .None { return .None }
+    a.web[i].seen = pic.frame.clone()
+    a.web[i].w = pic.w.to_f32() / a.scale
+    a.web[i].h = pic.h.to_f32() / a.scale
+    .Some(i)
+}
+
+/// Reads every finished answer and asks for the next screenshot. New ones go to `shots`. Returns whether anything changed.
+pub fn WebHost.pump(mut h: WebHost, mut a: App, now: u64, shots: std.sync.Channel<Shot>) -> bool {
     let changed = false
-    if h.child.is_empty_linear() { return (move png, false) }
+    if h.child.is_empty_linear() { return false }
+    let taken: Vec<Shot> = []
     loop {
         let got = try { h.child[0].read_stdout_within(mut h.rx, 0)? } catch { std.sys.IoError { kind, .. } => if kind is .TimedOut { std.u64.MAX } else { 0u64 } }
         if got == std.u64.MAX { break }
@@ -134,28 +166,31 @@ pub fn WebHost.pump(mut h: WebHost, mut a: App, now: u64) -> (Option<Vec<u8>>, b
         h.waits.retain({ w => w.id != id })
         // A list from before the window opened doesn't know about it yet.
         if what is .Profiles { for i in 0..h.waits.len() { if h.waits[i].what is .SignIn { .. } { what = .Other } } }
-        if take_answer(mut a, what, v, mut png) { changed = true }
+        if take_answer(mut a, what, v, mut taken) { changed = true }
+    }
+    for shot in move taken {
+        let key = shot.key
+        match shots.try_send(move shot) { .Ok(_) => h.unpacking.push(key), .Err(_) => () }
     }
     // Closing the sign-in window by hand is as good as pressing Done.
     if !a.signing_in.is_empty() && now - h.profiles_at >= LIST_NS && !h.waiting(.Profiles) { h.profiles_at = now; let _ = h.ask(.Profiles, "profile.list", "{}") }
-    if a.page == .Web { if a.web_now() is .Some(i) {
-        let key = a.web[i].key
-        if !a.web[i].tab.is_empty() {
-            if now - h.shot_at >= SHOT_NS && !h.waiting(.Shot { key }) {
-                h.shot_at = now
-                let (w, hh) = a.pane()
-                let since = if a.frame_key == key { a.web[i].frame.clone() } else { "" }
-                let _ = h.ask(.Shot { key }, "screenshot", "{\"tab\":${quoted(a.web[i].tab)},\"width\":${w.to_u64()},\"height\":${hh.to_u64()},\"scale\":${a.scale},\"since\":${quoted(since)}}")
-            }
-            if now - h.list_at >= LIST_NS && !h.waiting(.List) { h.list_at = now; let _ = h.ask(.List, "tabs.list", "{}") }
+    // Every page on screen, each at the size of its own pane.
+    for p in a.pages() {
+        let (key, w, hh) = p
+        let .Some(i) = a.web_ix(key) else { continue }
+        if a.web[i].tab.is_empty() { continue }
+        if now - a.web[i].shot_at >= SHOT_NS && !h.waiting(.Shot { key }) && !h.unpacking.contains(key) {
+            a.web[i].shot_at = now
+            let _ = h.ask(.Shot { key }, "screenshot", "{\"tab\":${quoted(a.web[i].tab)},\"width\":${w.to_u64()},\"height\":${hh.to_u64()},\"scale\":${a.scale},\"since\":${quoted(a.web[i].seen)}}")
         }
-    } }
-    (move png, changed)
+        if now - h.list_at >= LIST_NS && !h.waiting(.List) { h.list_at = now; let _ = h.ask(.List, "tabs.list", "{}") }
+    }
+    changed
 }
 
-fn take_answer(mut a: App, what: Asked, v: std.json.Value, mut png: Option<Vec<u8>>) -> bool {
+fn take_answer(mut a: App, what: Asked, v: std.json.Value, mut shots: Vec<Shot>) -> bool {
     if v.get_first_view("error") is .Some(err) {
-        if what is .Open { key } { if find_key(a, key) is .Some(i) { a.web[i].problem = text_at(err, "message"); return true } }
+        if what is .Open { key } { if a.web_ix(key) is .Some(i) { a.web[i].problem = text_at(err, "message"); return true } }
         if what is .SignIn { profile } {
             a.signing_in.retain({ x => x != profile })
             a.drop_pages(profile)
@@ -169,19 +204,17 @@ fn take_answer(mut a: App, what: Asked, v: std.json.Value, mut png: Option<Vec<u
         .Open { key } => {
             let tab = text_at(r, "tab")
             // Closed while it was still opening.
-            let .Some(i) = find_key(a, key) else { a.closed.push(tab.clone()); a.todo.push(.WebClose { tab }); return false }
+            let .Some(i) = a.web_ix(key) else { a.closed.push(tab.clone()); a.todo.push(.WebClose { tab }); return false }
             a.web[i].tab = move tab
             a.web[i].problem = ""
             true
         }
         .Shot { key } => {
             let data = text_at(r, "data")
-            let .Some(i) = find_key(a, key) else { return false }
+            let .Some(i) = a.web_ix(key) else { return false }
             if data.is_empty() { return false }
-            a.web[i].frame = text_at(r, "frame")
-            a.frame_key = key
-            png = try { Option.Some(std.enc.base64_decode_vec(std.bytes.of_str(data).view_of(), .Standard)?) } catch { _ => Option.None }
-            true
+            shots.push(Shot { key, tab: a.web[i].tab.clone(), frame: text_at(r, "frame"), data })
+            false
         }
         .List => {
             let changed = false
@@ -196,7 +229,7 @@ fn take_answer(mut a: App, what: Asked, v: std.json.Value, mut png: Option<Vec<u
                     let title = text_at(row, "title")
                     if a.web[i].url != url && !url.is_empty() {
                         // Leave the address alone while someone is typing a new one.
-                        if a.web_at == i && a.address == a.web[i].url { a.address = url.clone() }
+                        if a.web[i].address == a.web[i].url { a.web[i].address = url.clone() }
                         a.web[i].url = move url
                         changed = true
                     }
@@ -205,12 +238,7 @@ fn take_answer(mut a: App, what: Asked, v: std.json.Value, mut png: Option<Vec<u
                     if a.web[i].loading != loading { a.web[i].loading = loading; changed = true }
                 }
                 if !known && !a.closed.contains(tab) && !tab.is_empty() && !a.web.is_empty() && !a.opening() {
-                    // A page opened this one, for example a link to a new tab.
-                    let key = a.next_key
-                    a.next_key += 1
-                    a.web.push(WebTab { key, workspace: a.workspace.clone(), thing: "", title: text_at(row, "title"), url: text_at(row, "url"), tab, asked: true })
-                    a.web_at = a.web.len() - 1
-                    a.address = a.web[a.web_at].url.clone()
+                    a.adopt(text_at(row, "profile"), text_at(row, "title"), text_at(row, "url"), tab)
                     changed = true
                 }
             }

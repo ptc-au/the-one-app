@@ -91,15 +91,13 @@ fn things(a: App, mut v: ui.View<Msg>) {
         let up = a.world.workspaces[at].parent.clone()
         if a.world.workspace_ix(up) is .Some(p) { thing_list(a, mut v, "up", "From ${a.world.workspaces[p].name}", up, w) }
         let private = a.world.workspaces[at].private
-        v.spacer("before", px(1.0), px(20.0))
+        section(mut v, "sharing", "Sharing", w)
         v.stack("private", ui.Box { w: .Fill, h: px(52.0) }) { mut v =>
             press(mut v, "Private workspace", ui.Style {}, 0, .Private { on: !private })
             v.describe_switch(private)
             v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 12.0, align: .Center }) { mut v =>
                 v.decorative()
-                icon(mut v, "i", "lock")
-                say(mut v, "t", "Private workspace")
-                v.space()
+                v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v => { say(mut v, "n", "Private"); line(mut v, "u", "Doesn't inherit access from parent", w - 58.0, T2, 14.0) } }
                 let track = v.style(ui.Style { radius: 14.0, bg: .Some(tone(if private { GOLD } else { FILL2 })), pad: ui.Insets.all(2.0) })
                 let knob = v.style(ui.Style { radius: 12.0, bg: .Some(tone(if private { INK } else { T1 })) })
                 v.row("switch", ui.Box { style: track, w: px(46.0), h: px(28.0), justify: if private { .End } else { .Start } }) { mut v => v.rect("k", ui.Box { style: knob, w: px(24.0), h: px(24.0) }) }

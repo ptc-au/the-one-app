@@ -3,9 +3,10 @@
 /// `GET /api/shell/snapshot` returns the whole picture (see `World`). `POST /api/shell/action` takes
 /// `{"action", "id", ...}`; any 2xx means done, and the Shell reads a new snapshot after it:
 ///   thing.save {toml}             id is the Thing
-///   share.set {name, role}        id is the workspace
-///   share.private {private}       id is the workspace
+///   share.set {name, role}        id is the workspace or session
+///   share.private {private}       id is the workspace or session
 ///   grant.approve, grant.revoke   id is the grant
+///   session.new                   id is the workspace; the answer's `id` is the new session
 ///   session.send {text}           id is the session
 ///   session.handoff {device}      id is the session
 ///   secret.submit {secret, value} id is the session, secret is the request

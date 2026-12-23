@@ -22,8 +22,10 @@ pub const CLAUDE: u32 = 0xe08a68
 
 /// Where macOS draws the window's red, yellow and green buttons: this far in from the left, inside the top band.
 pub const LIGHTS_W: f32 = 78.0
-/// The middle never gets narrower than this just to show both side panels.
-pub const STAGE_MIN: f32 = 400.0
+/// Below this width a pane leaves out what can be done without.
+pub const ROOMY: f32 = 400.0
+/// Splitting never makes a pane smaller than this.
+pub const PANE_MIN: f32 = 160.0
 pub const RAIL_W: f32 = 238.0
 pub const RAIL_THIN: f32 = 52.0
 // Blood only lets an app fill the font slots from FACE_USER up.
@@ -31,10 +33,10 @@ pub const SANS: u8 = ui.FACE_USER
 pub const SANS_MEDIUM: u8 = ui.FACE_USER + 1
 pub const SANS_SEMIBOLD: u8 = ui.FACE_USER + 2
 pub const SANS_BOLD: u8 = ui.FACE_USER + 3
-pub const PANEL_W: f32 = 344.0
+/// A conversation is easier to read when its lines aren't as long as the window.
+pub const CHAT_W: f32 = 760.0
 pub const BAND_H: f32 = 40.0
 pub const TOOL_H: f32 = 40.0
-pub const TERM_H: f32 = 236.0
 pub const EDIT_PAD: f32 = 12.0
 pub const EDIT_LINE: f32 = 19.0
 
@@ -137,9 +139,9 @@ pub fn caption(mut v: ui.View<Msg>, key: str, s: str) { say(mut v, key, s, T2, 1
 
 /// A box that is one button all over. `View.on_click` only covers a box's last child, so the button lies under
 /// everything `draw` puts in `face`. Nothing in `draw` can be pressed by itself: put a second button beside this.
-/// Without a `msg` it looks the same and does nothing. With a `menu`, a right click opens that web tab's menu.
+/// Without a `msg` it looks the same and does nothing. As the `tab` of a pane (its group and id) it can also be dragged, and a right click opens its menu.
 @inline
-pub fn press(mut v: ui.View<Msg>, key: str, label: str, look: ui.Style, face: ui.Box, on: bool, move msg: Option<Msg>, draw: |mut ui.View<Msg>| -> (), menu: u64 = 0) {
+pub fn press(mut v: ui.View<Msg>, key: str, label: str, look: ui.Style, face: ui.Box, on: bool, move msg: Option<Msg>, draw: |mut ui.View<Msg>| -> (), tab: Option<(u64, u64)> = .None) {
     let live = msg is .Some(_)
     let st = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), pad: ui.Insets.zero(), bg: .Some(look.bg ?? tone(0, 0.0)), hover_bg: if live { look.hover_bg } else { .None }, clip_children: false, ..look })
     let clip = v.style(ui.Style { clip_children: look.clip_children })
@@ -148,7 +150,10 @@ pub fn press(mut v: ui.View<Msg>, key: str, label: str, look: ui.Style, face: ui
         v.button_box("press", label, .Fill, .Fill, st, move m)
         if on { v.describe(ui.SELECTED, "") }
         // Clicks only ask the box they land on, so this can't go on the tab around it.
-        if menu != 0 { v.on_input { move ev => if is_menu_click(ev) { ui.Reply.Send(Msg.TabMenu { key: menu, x: ev.rect.x + ev.x }) } else { ui.Reply.Pass } } }
+        if tab is .Some((group, id)) {
+            v.on_input { move ev => if is_menu_click(ev) { ui.Reply.Send(Msg.OpenMenu { menu: Menu { kind: .Tab, group, tab: id, x: ev.rect.x + ev.x } }) } else { ui.Reply.Pass } }
+            v.on_drag { ev => .Some(Msg.DragTab { group, tab: id, ev }) }
+        }
     } else { v.rect("press", ui.Box { style: st, w: .Fill, h: .Fill }) }
     let top = v.open_row("face", ui.Box { w: if face.w is .Hug { .Hug } else { .Fill }, h: if face.h is .Hug { .Hug } else { .Fill }, ..face })
     if live { v.decorative() }
@@ -186,7 +191,7 @@ pub fn kind_mark(kind: str) -> (str, u32) {
         "link" => ("link", GREY), "repo" => ("git-branch", TEAL), "terminal" => ("terminal-window", GREY)
         "server-service" => ("cloud", BLUE), "database" => ("database", SAND), "widget" => ("squares-four", BLUE)
         "server-encrypted" => ("key", GOLD), "e2e-encrypted" => ("lock-key", ROSE), "file" => ("file", GREY)
-        "folder" => ("folder", GREY), "instructions" => ("file-text", SAND), "agent-skill" => ("book-open", SAND)
+        "folder" => ("folder", GREY), "agents-md" => ("file-text", SAND), "agent-skill" => ("book-open", SAND)
         "mcp-server" => ("plugs-connected", TEAL), "device-service" => ("cube", TEAL), "browser-profile" => ("browser", BLUE)
         _ => ("cube", GREY)
     }
@@ -212,7 +217,7 @@ pub fn workspace_icon(mut v: ui.View<Msg>, a: App, key: str, i: u64, size: f32 =
 pub fn icon_pairs() -> Vec<(str, u32)> {
     let out: Vec<(str, u32)> = []
     for name in ICON_NAMES { out.push((name.clone(), T1)); out.push((name.clone(), T2)) }
-    for kind in ["link", "repo", "server-service", "database", "server-encrypted", "e2e-encrypted", "instructions", "agent-skill", "mcp-server", "device-service", "browser-profile", "widget", "terminal", "file", "folder", ""] {
+    for kind in ["link", "repo", "server-service", "database", "server-encrypted", "e2e-encrypted", "agents-md", "agent-skill", "mcp-server", "device-service", "browser-profile", "widget", "terminal", "file", "folder", ""] {
         let (name, rgb) = kind_mark(kind)
         out.push((name.clone(), rgb))
     }

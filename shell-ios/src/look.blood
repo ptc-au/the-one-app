@@ -192,7 +192,7 @@ pub fn kind_mark(kind: str) -> (str, u32) {
         "link" => ("link", GREY), "repo" => ("arrow.triangle.branch", TEAL), "terminal" => ("terminal", GREY)
         "server-service" => ("cloud", BLUE), "database" => ("cylinder.split.1x2", SAND), "widget" => ("square.grid.2x2", BLUE)
         "server-encrypted" => ("key", GOLD), "e2e-encrypted" => ("lock", ROSE), "file" => ("doc", GREY)
-        "folder" => ("folder", GREY), "instructions" => ("doc.text", SAND), "agent-skill" => ("book", SAND)
+        "folder" => ("folder", GREY), "agents-md" => ("doc.text", SAND), "agent-skill" => ("book", SAND)
         "mcp-server" => ("powerplug", TEAL), "device-service" => ("shippingbox", TEAL), "browser-profile" => ("globe", BLUE)
         _ => ("cube", GREY)
     }

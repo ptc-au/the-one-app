@@ -90,16 +90,16 @@ pub fn Core.snapshot_json(mut c: Core, who: Who) -> str needs { Base } fails { F
     let widgets: Vec<str> = []
     let named: Vec<str> = []
     for n in all {
-        if n.is_workspace && c.is_session(n) {
-            sessions.push(c.session_json(n, all)?)
-            for m in c.members_json(n.id)? { members.push(m.clone()) }
-            continue
-        }
-        // Someone may see a Thing without the workspaces it's in. Then the way there gets names, and nothing else.
+        // Someone may see a Thing or session without the workspaces it's in. Then the way there gets names, and nothing else.
         for w in try { one.core.world.inert_ancestors(mut c.store, who.caller, if n.is_workspace { n.id } else { n.parent_id ?? "" })? } catch { e => fail store_fault(e) } {
             if named.contains(w.id) { continue }
             named.push(w.id.clone())
             workspaces.push(shell_workspace(w.id, w.name, w.parent_id ?? "", true, roots))
+        }
+        if n.is_workspace && c.is_session(n) {
+            sessions.push(c.session_json(n, all)?)
+            for m in c.members_json(n.id)? { members.push(m.clone()) }
+            continue
         }
         if n.is_workspace {
             let w = try { c.store.get_workspace(n.id)? } catch { e => fail store_fault(e) }
@@ -161,6 +161,7 @@ pub fn Core.is_session(c: Core, n: Node) -> bool {
 
 pub fn Core.session_json(mut c: Core, n: Node, all: Vec<Node>) -> str needs { std.sys.Fs } fails { Fault } {
     let config = n.config()
+    let is_private = try { c.store.get_workspace(n.id)?.is_private } catch { e => fail store_fault(e) }
     let messages: Vec<str> = []
     for r in c.rows("SELECT role, content_json FROM (
             SELECT seq AS at, 0 AS id, role, content_json FROM transcript WHERE session_id = ?1
@@ -179,7 +180,7 @@ pub fn Core.session_json(mut c: Core, n: Node, all: Vec<Node>) -> str needs { st
         let places = try { [ "${r.host}${if r.path_prefix == "/" { "" } else { r.path_prefix }}" for r in std.json.decode<Vec<one.core.crypto.AllowRule>>(cell(asked[0], 2))? ] } catch { std.json.Bad { .. } => [] }
         secret = "{\"id\":${quoted(cell(asked[0], 0))},\"label\":${quoted(cell(asked[0], 1))},\"allow\":${quoted(std.text.join(places, ", "))}}"
     }
-    "{\"id\":${quoted(n.id)},\"workspace\":${quoted(n.parent_id ?? "")},\"title\":${quoted(n.title)},\"driver\":${quoted(text_or(config, "driver", ""))},\"device\":${quoted(text_or(config, "device", ""))},\"status\":${quoted(text_or(config, "status", "idle"))},\"messages\":${json_list(messages)},\"subagents\":${json_list(helpers)},\"secret\":${secret}}"
+    "{\"id\":${quoted(n.id)},\"workspace\":${quoted(n.parent_id ?? "")},\"title\":${quoted(n.title)},\"private\":${is_private},\"driver\":${quoted(text_or(config, "driver", ""))},\"device\":${quoted(text_or(config, "device", ""))},\"status\":${quoted(text_or(config, "status", "idle"))},\"messages\":${json_list(messages)},\"subagents\":${json_list(helpers)},\"secret\":${secret}}"
 }
 
 /// Who has a role in a workspace, given there or from above. Roles from above stop at a private one.
@@ -228,6 +229,11 @@ priv fn shell_action(app: AppServer, who: Who, body: std.json.Value) -> http.Res
     let action = need_text(body, "action")?
     let id = need_text(body, "id")?
     match action {
+        "session.new" => {
+            let made = new_session(app, who, id, body)?
+            deliver_events(app)
+            return json_ok("{\"ok\":true,\"id\":${quoted(made)}}")
+        },
         "session.send" => {
             let n = app.with_core(|mut c: Core| -> Node { c.need(who.caller, id, .Viewer)? })?
             if text_or(n.config(), "device", "") != "" {
@@ -252,6 +258,29 @@ priv fn shell_action(app: AppServer, who: Who, body: std.json.Value) -> http.Res
     }
     deliver_events(app)
     done()
+}
+
+/// Starts a session in `workspace` and gives its id. Without a `driver` it gets the network's first one, and without
+/// a `device` one of the person's own.
+priv fn new_session(app: AppServer, who: Who, workspace: str, body: std.json.Value) -> str needs { Hosted } fails { Fault } {
+    let driver = text_or(body, "driver", "")
+    let .Some(s) = find_starter(app, driver)? else {
+        fail bad_request(if driver.is_empty() { "no plugin here can run a session" } else { "there is no driver '${driver}'" })
+    }
+    app.with_core(|mut c: Core| -> str {
+        let device = text_or(body, "device", "")
+        if device.is_empty() { device = c.usual_device(who.user_id)? }
+        let title = text_or(body, "title", "").trim()
+        c.create(who.caller, starter_node(s, workspace, if title.is_empty() { s.title.clone() } else { title }, device, c.shape_of(s.type_id))?)?.id.clone()
+    })?
+}
+
+/// The id of an active device of this person, one that's online if there is one. Without any, the session waits for
+/// `STARTER_DEVICE`, as the first one does.
+pub fn Core.usual_device(mut c: Core, user_id: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
+    let active = [d.id.clone() for d in try { c.store.list_devices(user_id)? } catch { e => fail store_fault(e) } if d.status == "active"]
+    for id in active { if c.is_online(id) { return id.clone() } }
+    if active.is_empty() { STARTER_DEVICE.clone() } else { active[0].clone() }
 }
 
 /// Runs the tool of `id`'s type that answers `<group>.<verb>`: `<group>_<verb>`, or else `<verb>`.

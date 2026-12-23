@@ -39,8 +39,8 @@ priv const CORE_TOOLS: [CoreTool; 9] = [
         needed: "\"workspace\",\"type\",\"name\"",
     },
     CoreTool {
-        name: "thing_update", description: "Rename a Thing or replace its TOML. Pass the revision you read, so you don't undo someone else's change.",
-        properties: "\"id\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"toml\":{\"type\":\"string\"},\"revision\":{\"type\":\"integer\"}", needed: "\"id\"",
+        name: "thing_update", description: "Rename a Thing, replace its TOML, or move it to the workspace `parent`. Pass the revision you read, so you don't undo someone else's change.",
+        properties: "\"id\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"toml\":{\"type\":\"string\"},\"revision\":{\"type\":\"integer\"},\"parent\":{\"type\":\"string\"}", needed: "\"id\"",
     },
     CoreTool { name: "thing_delete", description: "Move a Thing to the archive.", properties: "\"id\":{\"type\":\"string\"}", needed: "\"id\"" },
     CoreTool {
@@ -199,8 +199,13 @@ pub fn Core.answer_core_tool(mut c: Core, caller: one.core.world.Caller, name: s
         },
         "thing_update" => {
             let id = id_in(input, thing_id)?
+            let to = if text_at(input, "parent") is .Some(p) { Option.Some(p) } else { text_at(input, "parent_id") }
+            // Checked first, so a move that isn't allowed changes nothing else either.
+            if to is .Some(p) { c.check_move(caller, id, p)? }
             if text_at(input, "toml") is .Some(config_toml) { c.save_toml(caller, id, config_toml, int_at(input, "revision"))? }
-            let n = c.update(caller, id, text_at(input, "name"), .None)?
+            let _ = c.update(caller, id, text_at(input, "name"), .None)?
+            if to is .Some(p) { c.move_to(caller, id, p)? }
+            let n = c.need(caller, id, .Viewer)?
             c.thing_json(n)?
         },
         "thing_delete" => {
