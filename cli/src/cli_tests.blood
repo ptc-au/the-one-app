@@ -1,0 +1,158 @@
+namespace one.cli
+
+test "options, switches and words are told apart" {
+    let a = Args.parse(["send", "--server", "http://localhost:1", "id-1", "--deny", "--token=a=b", "--", "--not-an-option"], ["server", "token"], ["deny"])?
+    assert a.words == ["send", "id-1", "--not-an-option"]
+    assert a.get("server") == .Some("http://localhost:1")
+    assert a.get("token") == .Some("a=b")
+    assert a.has("deny") && !a.has("follow")
+}
+
+test "wrong options say what is wrong" {
+    let unknown = try Args.parse(["--sever", "x"], ["server"], [])
+    assert unknown is .Err(Failure { message }) && message.contains("--sever")
+    let empty = try Args.parse(["--server"], ["server"], [])
+    assert empty is .Err(Failure { message }) && message.contains("needs a value")
+    let extra = try parse_command("session", ["send", "id", "two", "words"])
+    assert extra is .Err(Failure { message }) && message.contains("quotes")
+    assert (try parse_command("nonsense", [])) is .Err(_)
+}
+
+test "a token only goes over links nobody can read" {
+    for url in ["https://one.example.com", "http://127.0.0.1:8780", "http://localhost:8780", "http://100.101.102.103:8780", "http://box.tail1.ts.net"] { assert is_private_link(url) }
+    for url in ["http://one.example.com", "http://192.168.1.2:8780", "http://127.0.0.1.example.com", "http://127.0.0.1@example.com", "ftp://localhost", "http://localhost.evil.com"] { assert !is_private_link(url) }
+}
+
+test "ISO 8601 becomes milliseconds" {
+    assert ms_of("1970-01-01T00:00:00.000Z")? == 0
+    assert ms_of("2026-12-15T07:37:22.840Z")? == 1_797_320_242_840
+    assert ms_of("2026-12-15T17:37:22.840+10:00")? == ms_of("2026-12-15T07:37:22.840Z")?
+    assert ms_of("2026-12-15T07:37:22Z")? == 1_797_320_242_000
+    assert (try ms_of("yesterday")) is .Err(_)
+}
+
+test "keys are made once, only this user can read them, and what they sign checks out" {
+    provide { std.sys.Host, one.core.crypto.Sodium } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.path.join(tmp.path(), "device")
+        let first = Keys.open(dir)?
+        let again = Keys.open(dir)?
+        assert first.sign_public == again.sign_public && first.box_secret == again.box_secret
+        assert std.sys.Fs.lstat(std.path.join(dir, "keys.json"))?.mode & 0o777 == 0o600
+        assert std.sys.Fs.lstat(dir)?.mode & 0o777 == 0o700
+        let message = std.bytes.of_str("hello")
+        assert verify(again.sign_public, message, first.sign(message))
+        assert !verify(again.sign_public, std.bytes.of_str("hallo"), first.sign(message))
+        // Someone else can be the owner.
+        assert owner_key(dir, first)? == first.sign_public
+        std.sys.Fs.write(std.path.join(dir, "owner-sign.pub"), std.bytes.of_str("${first.box_public}\n"))?
+        assert owner_key(dir, first)? == first.box_public
+    }
+}
+
+test "damaged keys stop the command instead of making new ones" {
+    provide { std.sys.Host, one.core.crypto.Sodium } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        std.sys.Fs.write(std.path.join(tmp.path(), "keys.json"), std.bytes.of_str("{"))?
+        assert (try Keys.open(tmp.path())) is .Err(_)
+    }
+}
+
+test "signed instructions and skills keep the plugins' form, and any change breaks the signature" {
+    provide { std.sys.Host, one.core.crypto.Sodium } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let keys = Keys.open(tmp.path())?
+        let files = [SkillFile { path: "SKILL.md", text: "Do it.\n" }, SkillFile { path: "LICENSE", text: "MIT" }]
+        let config = parse_json(signed_context(keys, skill_payload("t-1", "show-me", "Shows it", files)?, 5), "config")?
+        let signed = config.get("signed") ?? fail Failure { message: "nothing was signed" }
+        let payload = signed.get("payload") ?? fail Failure { message: "no payload" }
+        assert text_at(signed, "kind") == "SyncAgentContext"
+        assert text_at(payload, "type") == "agent-skill" && text_at(payload, "thing_id") == "t-1"
+        assert text_at(payload, "path") == ".agents/skills/show-me/SKILL.md" && text_at(payload, "text") == "Do it.\n"
+        assert text_at(items_at(payload, "files")[0], "path") == "LICENSE"
+        assert is_signed_context(signed, keys.sign_public)
+        assert !is_signed_context(signed, keys.box_public)
+        assert !is_signed_context(parse_json(signed.encode().replace("Do it.", "Do more."), "config")?, keys.sign_public)
+
+        let md = parse_json(signed_context(keys, agents_md_payload("t-2", "Be kind."), 5), "config")?
+        assert is_signed_context(md.get("signed") ?? config, keys.sign_public)
+        assert (try skill_payload("t", "Bad Name", "d", files)) is .Err(_)
+        assert (try skill_payload("t", "ok", "", files)) is .Err(_)
+    }
+}
+
+// --- The import ---
+
+/// The first version, with two channels, one of them on two pages, and one reply.
+layer FakeOld: OldOne {
+    fn read(words: [str]) -> str fails { Failure } { fake_old(words)? }
+}
+
+priv fn old_thread(id: str, at: str, rest: str) -> str {
+    "{\"id\":\"${id}\",\"channel\":\"notes\",\"author\":\"users/kim\",\"profile\":\"codex\",\"body\":\"${id}!\",\"created_at\":\"${at}\",\"task\":null,${rest}}"
+}
+
+priv fn fake_old(words: [str]) -> str fails { Failure } {
+    match std.text.join(words.to_vec(), " ") {
+        "agent-board channels" => "{\"channels\":[{\"channel\":\"notes\",\"last_at\":\"2026-01-03T00:00:00Z\"},{\"channel\":\"empty\",\"last_at\":\"2026-01-01T00:00:00Z\"}]}",
+        "agent-board read --channel notes --limit 200" => "{\"threads\":[${old_thread("m3", "2026-01-03T00:00:00Z", "\"reply_count\":1,\"blocks\":[],\"attachments\":[{}]")}],\"next\":\"m3\"}",
+        "agent-board read --channel notes --limit 200 --before m3" => "{\"threads\":[${old_thread("m1", "2026-01-01T00:00:00Z", "\"reply_count\":0,\"blocks\":[{\"kind\":\"decision\"}]")}],\"next\":null}",
+        "agent-board read --channel empty --limit 200" => "{\"threads\":[],\"next\":null}",
+        "agent-board thread --id m3" => "{\"thread\":{},\"replies\":[${old_thread("r1", "2026-01-04T00:00:00Z", "\"reply_count\":0")}]}",
+        "agents-md get" => "Be kind.\n",
+        "agents-md skills" => "{\"skills\":[{\"name\":\"show-me\",\"description\":\"Shows it\"}]}",
+        "agents-md skill --name show-me" => "{\"name\":\"show-me\",\"files\":{\"SKILL.md\":\"Do it.\"}}",
+        other => fail Failure { message: "unexpected: ${other}" },
+    }
+}
+
+test "the board is read page by page, with replies, and becomes the server's JSON" {
+    provide { FakeOld } {
+        let b = read_old_board()?
+        assert b.channels.len() == 2 && b.threads.len() == 2 && b.messages.len() == 1 && b.attachments == 1
+        let bodies = b.batches("board-1", 1_000_000)
+        assert bodies.len() == 1
+        let board = parse_json(bodies[0], "body")?.get("board") ?? fail Failure { message: "no board" }
+        assert text_at(board, "thing_id") == "board-1"
+        // The channel is as old as its oldest thread, which is on the second page.
+        assert int_at(items_at(board, "channels")[0], "created_at") == ms_of("2026-01-01T00:00:00Z")?
+        assert text_at(items_at(board, "messages")[0], "thread_id") == "m3"
+        assert text_at(items_at(board, "threads")[1], "body").contains("decision")
+        // Small batches still carry every row once.
+        let small = b.batches("board-1", 200)
+        let rows: u64 = 0
+        for s in small {
+            let part = parse_json(s, "body")?.get("board") ?? board
+            rows += items_at(part, "channels").len() + items_at(part, "threads").len() + items_at(part, "messages").len()
+        }
+        assert small.len() > 1 && rows == 5
+    }
+}
+
+test "the first version is only ever read" {
+    provide { std.sys.Host } {
+        for words in [["agent-board", "post"], ["agents-md", "set"], ["agent-board", "delete"]] { assert (try run_old("/bin/true", words)) is .Err(_) }
+        assert run_old("/bin/echo", ["agents-md", "get"])? == "agents-md get\n"
+    }
+}
+
+// --- Small pieces of the device ---
+
+test "a frame refused out of order names the next one" {
+    let why = one.core.device_link.TranscriptError.OutOfOrder { expected_seq: 42 }
+    assert expected_seq("frame 3 was refused: ${why}") == .Some(42)
+    assert expected_seq("frame 3 was refused: BadSignature") is .None
+}
+
+test "driver names" {
+    assert driver_kind("claude-code")? == .Claude
+    assert driver_kind("acp:gemini --acp")? == .Acp { program: "gemini", args: ["--acp"] }
+    assert (try driver_kind("rm")) is .Err(_)
+    assert (try driver_kind("acp:")) is .Err(_)
+}

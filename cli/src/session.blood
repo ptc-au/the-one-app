@@ -1,0 +1,150 @@
+namespace one.cli
+
+// Sessions that run on this device. Each has a file with its place in the signed transcript, so neither a
+// restart nor a lost connection breaks the chain or drops a frame.
+
+@derive(std.Json)
+struct Prompt { driver: str, text: str }
+
+@derive(std.Json)
+struct SessionLog {
+    chain: one.core.device_link.TranscriptChain
+    /// The agent's own id for the conversation, to go on with it.
+    native_id: str
+    /// The driver `native_id` belongs to.
+    native_driver: str
+    waiting: Vec<Prompt>
+    unsent: Vec<one.core.device_link.SignedTranscriptFrame>
+    is_running: bool
+}
+
+/// An agent at work.
+linear struct Turn {
+    session_id: str, driver: str, run: one.core.device_link.DriverRun
+    /// Text that came in pieces and isn't in the transcript yet.
+    text: str
+    needs_approval: bool
+}
+
+/// The names a session may have, since it becomes a file name.
+priv fn check_session_id(id: str) fails { Failure } {
+    let is_ok = !id.is_empty() && id.len() <= 128
+    for b in std.bytes.of_str(id) {
+        if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_') { is_ok = false }
+    }
+    if !is_ok { fail Failure { message: "'${id}' isn't a session id" } }
+}
+
+priv fn sessions_dir(d: Device) -> str { std.path.join(d.dir, "sessions") }
+
+fn SessionLog.open(d: Device, id: str) -> SessionLog needs { std.sys.Fs } fails { Failure } {
+    check_session_id(id)?
+    make_private_dir(sessions_dir(d))?
+    load<SessionLog>(sessions_dir(d), "${id}.json")? ?? SessionLog {
+        chain: one.core.device_link.TranscriptChain.new(id, d.trust.device_id), native_id: "", native_driver: "", waiting: [], unsent: [], is_running: false,
+    }
+}
+
+fn SessionLog.keep(s: SessionLog, d: Device) needs { std.sys.Fs } fails { Failure } { save(sessions_dir(d), "${s.chain.session_id}.json", s)? }
+
+fn SessionLog.add(mut s: SessionLog, d: Device, role: one.core.device_link.TranscriptRole, content_json: str) needs { one.core.crypto.Sodium } {
+    s.unsent.push(s.chain.append(role, content_json,
+        |bytes: [u8]| -> str { one.core.crypto.sha256_or_blake2b_hex(bytes) },
+        |bytes: [u8]| -> str { d.keys.sign(bytes) }))
+}
+
+/// The ids of every session this device has a file for.
+fn session_ids(d: Device) -> Vec<str> needs { std.sys.Fs } fails { Failure } {
+    let dir = sessions_dir(d)
+    make_private_dir(dir)?
+    let out: Vec<str> = []
+    let entries = std.sys.Fs.list(dir) ?? fail Failure { message: "can't read ${dir}" }
+    for e in entries {
+        if e.name.ends_with(".json") { out.push(e.name[0..e.name.len() - 5].clone()) }
+    }
+    out
+}
+
+/// What a driver's name in a session means here.
+fn driver_kind(name: str) -> one.core.device_link.DriverKind fails { Failure } {
+    if name.starts_with("acp:") {
+        let line: str = name[4..name.len()].clone()
+        let words: Vec<str> = []
+        for w in line.split(" ") { if !w.is_empty() { words.push(w.clone()) } }
+        if words.is_empty() { fail Failure { message: "'${name}' names no program" } }
+        return .Acp { program: words[0].clone(), args: words[1..words.len()].to_vec() }
+    }
+    match name {
+        "claude" | "claude-code" => .Claude,
+        "codex" => .Codex,
+        "opencode" => .OpenCode,
+        _ => fail Failure { message: "this device has no driver '${name}'" },
+    }
+}
+
+/// The largest piece of tool output that goes in the transcript.
+priv const MAX_TOOL_TEXT: u64 = 65_536
+
+priv fn shortened(text: str) -> str {
+    if text.len() <= MAX_TOOL_TEXT { return text.clone() }
+    "${text[0..text.floor_char_boundary(MAX_TOOL_TEXT)]}\n[${text.len() - MAX_TOOL_TEXT} more bytes]"
+}
+
+/// `text` as it is when it's JSON, or as a JSON string.
+priv fn json_or_text(text: str) -> str { (std.json.Value.parse(text) ?? return quoted(text)).encode() }
+
+/// Puts one event in the transcript. Text waits until something else happens, since some agents send it a few
+/// letters at a time.
+fn SessionLog.record(mut s: SessionLog, d: Device, mut text: str, event: one.core.device_link.DriverEvent) needs { one.core.crypto.Sodium } {
+    if event is .Delta { text: more } { text.push(more); return }
+    if !text.is_empty() {
+        s.add(d, .Assistant, "{\"text\":${quoted(text)}}")
+        text = ""
+    }
+    match event {
+        .Delta { .. } => (),
+        .ToolStart { tool_id, name, input_json } => s.add(d, .Tool, "{\"type\":\"tool_start\",\"id\":${quoted(tool_id)},\"name\":${quoted(name)},\"input\":${json_or_text(shortened(input_json))}}"),
+        .ToolEnd { tool_id, output, is_error } => s.add(d, .Tool, "{\"type\":\"tool_end\",\"id\":${quoted(tool_id)},\"ok\":${!is_error},\"output\":${quoted(shortened(output))}}"),
+        .ApprovalRequest { request_id, tool, input_json } => s.add(d, .System, "{\"type\":\"approval_request\",\"id\":${quoted(request_id)},\"text\":${quoted("Wants to use ${tool}. Allow it with: one session approve ${s.chain.session_id} ${request_id}")},\"title\":${quoted(tool)},\"detail\":${json_or_text(shortened(input_json))}}"),
+        .Done { .. } => s.add(d, .System, "{\"type\":\"done\",\"status\":\"completed\"}"),
+        .Error { message } => s.add(d, .System, "{\"type\":\"error\",\"error\":${quoted(shortened(message))}}"),
+    }
+}
+
+// --- Sending frames ---
+
+/// Sends what the server doesn't have yet. `.None` means it has everything. The frames stay on disk until then.
+fn SessionLog.flush(mut s: SessionLog, d: Device) -> Option<str> needs { Api, std.sys.Fs } fails { Failure } {
+    while !s.unsent.is_empty() {
+        let part: Vec<str> = []
+        let size: u64 = 0
+        for f in s.unsent {
+            let one = std.json.encode(f)
+            if size > 0 && size + one.len() > BATCH_BYTES { break }
+            size += one.len()
+            part.push(one)
+        }
+        let answer = Api.send(.Post, "/relay/transcript", "{\"frames\":${json_list(part)}}") catch { Failure { message } => return .Some(message) }
+        let next = s.unsent[0].seq + part.len()
+        if !answer.is_ok() {
+            // An answer that got lost leaves frames here that the server already has.
+            let wanted = expected_seq(answer.problem()) ?? 0
+            if answer.status != 409 || wanted <= s.unsent[0].seq || wanted > s.chain.next_seq { return .Some(answer.problem()) }
+            next = wanted
+        }
+        s.unsent.retain { f => f.seq >= next }
+        s.keep(d)?
+    }
+    .None
+}
+
+/// The number the server wants next, from its refusal of a frame out of order.
+fn expected_seq(problem: str) -> Option<u64> {
+    let mark = "expected_seq: "
+    let at = problem.find(mark) ?? return .None
+    let from = at + mark.len()
+    let end = from
+    let bytes = std.bytes.of_str(problem)
+    while end < bytes.len() && bytes[end] >= '0' && bytes[end] <= '9' { end += 1 }
+    .Some(std.text.parse_u64(problem[from..end]) ?? return .None)
+}

@@ -5,16 +5,43 @@ namespace one.core.server
 /// A connection to make once everything it could name exists.
 priv struct SeedLink { from: str, to: str, label: str, allow: Vec<one.core.crypto.AllowRule> }
 
-/// Code to install once the Things it uses are connected.
-priv struct SeedCode { id: str, tool: str, code: str }
+/// A conversation to start with.
+priv struct Starter { type_id: str, driver: str, title: str }
 
-/// Makes the first workspaces and puts the Things in the owner's private one. A folder that can't be read
-/// is reported and skipped.
+/// What the first conversation runs on, until a device with this name connects or someone moves it.
+priv const STARTER_DEVICE: str = "Linux Box"
+
+/// The first type that needs a driver and a device, with the first driver for it in the network's own list of plugins.
+priv fn find_starter(app: AppServer) -> Option<Starter> needs { std.sys.Fs } fails { Fault } {
+    let file = app.with_core(|mut c: Core| -> str { std.path.join(c.cfg.plugins_dir, "manifest.toml") })
+    let text = try { std.sys.Fs.read_text(file)? } catch { _ => return .None }
+    let listed = [text_or(p, "id", "") for p in items(toml_object(text)?, "plugin")?]
+    app.with_plugins(|mut host: one.core.plugin_host.PsHost| -> Option<Starter> {
+        for t in host.registry.things {
+            let needed = text_list(object_of(t.config_schema_json), "required")
+            if !t.is_workspace_type || !t.leaf || !needed.contains("driver") || !needed.contains("device") { continue }
+            for id in listed {
+                for p in host.registry.providers {
+                    if p.plugin_id != id { continue }
+                    if !(host.registry.contract(p.contract) is .Some(k) && k.plugin_id == t.plugin_id) { continue }
+                    let title = p.provider_id.clone()
+                    for x in host.plugins { if x.manifest.id == id { title = x.manifest.name.clone() } }
+                    return .Some(Starter { type_id: t.type_id.clone(), driver: p.provider_id.clone(), title })
+                }
+            }
+        }
+        .None
+    })
+}
+
+/// Makes the first workspaces, and puts the Things and a first conversation in the owner's private one. A folder
+/// that can't be read is reported and skipped.
 priv fn seed(app: AppServer) needs { Hosted, std.sys.Stdio } fails { Fault } {
     let caller = app.with_core(|mut c: Core| -> one.core.world.Caller {
         one.core.world.Caller.User { user_id: try { c.store.get_user_by_email(c.cfg.dev_user_email)?.id.clone() } catch { e => fail store_fault(e) } }
     })?
-    let codes = app.with_core(|mut c: Core| -> Vec<SeedCode> {
+    let starter = find_starter(app)?
+    app.with_core(|mut c: Core| {
         let root = c.create(caller, seed_workspace(.None, "Home", false))?
         let own = c.create(caller, seed_workspace(.Some(root.id.clone()), "andre", true))?
         let _ = c.create(caller, seed_workspace(.Some(root.id.clone()), "ptc", false))?
@@ -22,22 +49,25 @@ priv fn seed(app: AppServer) needs { Hosted, std.sys.Stdio } fails { Fault } {
 
         let made: Map<str, str> = Map.new()
         let links: Vec<SeedLink> = []
-        let codes: Vec<SeedCode> = []
         for set in c.seed_sets()? {
-            let seeded = try c.seed_set(caller, own.id, set, mut made, mut links, mut codes)
+            let seeded = try c.seed_set(caller, own.id, set, mut made, mut links)
             if seeded is .Err(e) { std.sys.Stdio.eprintln("${set}: ${e.message}") }
         }
         for l in links {
             let (from, to) = (made.lookup(l.from) ?? continue, made.lookup(l.to) ?? continue)
             c.connect(caller, from, to, l.label, l.allow)?
         }
-        codes
+        if starter is .Some(s) {
+            let shape = c.shape_of(s.type_id)
+            let _ = c.create(caller, NewNode {
+                type_id: s.type_id.clone(), parent_id: .Some(own.id.clone()), title: s.title.clone(),
+                config: new_config(object_of("{\"driver\":${quoted(s.driver)},\"device\":${quoted(STARTER_DEVICE)}}"))?,
+                is_workspace: shape.is_workspace, leaf: shape.leaf,
+            })?
+        }
     })?
-    // The Things already have their code. Installing it lets their plugin read which tools it adds.
-    for s in codes {
-        let done = try call_thing(app, caller, s.id, s.tool, object_of("{\"code\":${quoted(s.code)}}"))
-        if done is .Err(e) { std.sys.Stdio.eprintln("can't install the code of ${s.id}: ${e.message}") }
-    }
+    // Everything is connected now, so plugins can read which tools the Things' code adds.
+    deliver_events(app)
 }
 
 priv fn seed_workspace(parent: Option<str>, name: str, is_private: bool) -> NewNode {
@@ -54,7 +84,7 @@ pub fn Core.seed_sets(c: Core) -> Vec<str> needs { std.sys.Fs } fails { Fault } 
 
 /// Makes the Things of one folder. One with `params` needs answers first, so it waits until someone adds it.
 pub fn Core.seed_set(
-    mut c: Core, caller: one.core.world.Caller, workspace: str, set: str, mut made: Map<str, str>, mut links: Vec<SeedLink>, mut codes: Vec<SeedCode>,
+    mut c: Core, caller: one.core.world.Caller, workspace: str, set: str, mut made: Map<str, str>, mut links: Vec<SeedLink>,
 ) needs { Base } fails { Fault } {
     let dir = std.path.join(c.cfg.things_dir, set)
     let spec = toml_object(read_seed_file(dir, "thing.toml")?)?
@@ -76,7 +106,6 @@ pub fn Core.seed_set(
             is_workspace: shape.is_workspace, leaf: shape.leaf,
         })?
         made.insert(key.clone(), n.id.clone())
-        if !code.is_empty() && shape.code_tool != "" && !shape.calls.contains("render") { codes.push(SeedCode { id: n.id.clone(), tool: shape.code_tool.clone(), code }) }
         if text_at(config, "schema_file") is .Some(name) { run_script(c.db_file("things", n.id)?, read_seed_file(dir, name)?)? }
         if type_id == one.core.store.SERVER_ENCRYPTED && (bool_at(config, "generate") ?? false) {
             let secret = one.core.crypto.random_hex(32)

@@ -75,6 +75,22 @@ export default {
       return { tools };
     }
 
+    // Code can also arrive without service_edit: with a new Thing, an import, or someone editing the config.
+    async function codeChanged({ thing_id, type_id }: Json, { call: { actor } }: Ctx) {
+      if (type_id !== "server-service") return;
+      const thing = await ctx.thing.get(thing_id);
+      if (!thing) return;
+      if (!thing.config.code) return ctx.tool.sync(thing_id, [], "call_tool");
+      try {
+        await publishTools(thing, actor);
+      } catch (error: any) {
+        // Nobody is waiting for this answer, so it goes in the logs. The tools stay as they were.
+        await log(thing_id, "tools", [`error: ${error.message}`]);
+      }
+    }
+    ctx.event.on("thing.created", codeChanged);
+    ctx.event.on("thing.updated", (event, call) => (event.changed.includes("code") ? codeChanged(event, call) : undefined));
+
     ctx.jobs.on("server-service.wake", async ({ run_id }) => {
       const [saved] = await ctx.db.query("SELECT * FROM runs WHERE id = ? AND status = 'suspended'", [run_id]);
       if (!saved) return;

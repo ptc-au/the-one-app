@@ -1,0 +1,76 @@
+namespace one.cli
+
+/// A command that couldn't finish, in words for the person who ran it.
+@derive(std.Eq, std.Show)
+pub struct Failure { message: str }
+
+/// One command's options and the words left over.
+pub struct Args { words: Vec<str>, flags: Map<str, str> }
+
+/// The options every command that talks to a server takes.
+priv const SERVER_FLAGS: [str; 3] = ["server", "token", "token-file"]
+
+/// Reads `--name value`, `--name=value` and, for `switches`, a bare `--name`. A `--` ends the options.
+fn Args.parse(line: [str], values: [str], switches: [str]) -> Args fails { Failure } {
+    let out = Args { words: [], flags: Map.new() }
+    let i: u64 = 0
+    while i < line.len() {
+        let word = line[i].clone()
+        i += 1
+        if word == "--" {
+            while i < line.len() { out.words.push(line[i].clone()); i += 1 }
+            break
+        }
+        if !word.starts_with("--") { out.words.push(word); continue }
+        let eq = word.find("=") ?? word.len()
+        let name: str = word[2..eq].clone()
+        if has_word(switches, name) && eq == word.len() { out.flags.insert(name, "yes"); continue }
+        if !has_word(values, name) { fail Failure { message: "there is no option '--${name}' here" } }
+        if eq < word.len() { out.flags.insert(name, word[eq + 1..word.len()].clone()); continue }
+        if i >= line.len() { fail Failure { message: "'--${name}' needs a value" } }
+        out.flags.insert(name, line[i].clone())
+        i += 1
+    }
+    out
+}
+
+fn Args.get(a: Args, name: str) -> Option<str> { a.flags.lookup(name) }
+
+fn Args.has(a: Args, name: str) -> bool { a.flags.contains(name) }
+
+/// The `i`th word, or a failure that says what belongs there.
+fn Args.need(a: Args, i: u64, what: str) -> str fails { Failure } {
+    if i >= a.words.len() { fail Failure { message: "give ${what}" } }
+    a.words[i].clone()
+}
+
+/// The `i`th word, or `""`.
+fn Args.word(a: Args, i: u64) -> str { if i < a.words.len() { a.words[i].clone() } else { "" } }
+
+fn server_flags(more: [str]) -> Vec<str> {
+    let out: Vec<str> = [f.clone() for f in SERVER_FLAGS]
+    for f in more { out.push(f.clone()) }
+    out
+}
+
+fn home_path(rest: str) -> str needs { std.sys.Env } { std.path.join(std.sys.Env.var("HOME") ?? "/", rest) }
+
+/// `path` as an absolute path.
+fn full_path(path: str) -> str needs { std.sys.Fs } fails { Failure } {
+    std.sys.Fs.resolve(path) ?? fail Failure { message: "can't use ${path}" }
+}
+
+fn has_word(list: [str], word: str) -> bool {
+    for item in list { if item == word { return true } }
+    false
+}
+
+/// The one named folder every device command shares.
+fn Args.device_dir(a: Args, flag: str) -> str needs { std.sys.Env, std.sys.Fs } fails { Failure } {
+    full_path(a.get(flag) ?? home_path(".local/share/one-v2-device"))?
+}
+
+fn say(line: str) needs { std.sys.Stdio } {
+    // A closed pipe, as in `one ls | head`, is not worth a message.
+    let _ = try std.sys.Stdio.write_out(std.bytes.of_str("${line}\n"))
+}

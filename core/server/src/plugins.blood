@@ -13,15 +13,10 @@ priv fn learn_types(app: AppServer) {
     let types: Map<str, TypeShape> = Map.new()
     app.with_plugins(|mut host: one.core.plugin_host.PsHost| {
         for t in host.registry.things {
-            let code_tool: str = ""
-            for x in host.registry.tools {
-                if x.thing_type == t.type_id && text_list(object_of(x.input_schema_json), "required") == ["code"] { code_tool = x.name.clone() }
-            }
             types.insert(t.type_id.clone(), TypeShape {
                 is_workspace: t.is_workspace_type, leaf: t.leaf, permissions: t.permissions.clone(),
                 calls: [m.name.clone() for m in t.methods],
                 tools: [x.name.clone() for x in host.registry.tools if x.thing_type == t.type_id],
-                code_tool,
                 pages: host.registry.page(t.type_id).is_some(),
             })
         }

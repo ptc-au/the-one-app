@@ -12,14 +12,12 @@ priv struct TypeShape {
     tools: Vec<str> = []
     /// Whether it answers under its own address.
     pages: bool = false
-    /// The tool that installs a Thing's code, or `""`: the one that needs `code` and nothing else.
-    code_tool: str = ""
 }
 
 priv const NEEDS_DEVICE: str = "One Core can't run things on a device yet"
 
-/// Answers `op` with JSON. What needs a device's hands or keys fails: the relay is blind, and Core has no
-/// key a device would obey.
+/// Answers `op` with JSON. What needs a device goes to it as a request, since Core has no key a device would
+/// obey.
 pub fn Core.answer(mut c: Core, scope: one.core.plugin_host.Scope, op: str, args: std.json.Value) -> str needs { Base } fails { Fault } {
     let caller = caller_in(scope)
     match op {
@@ -79,11 +77,14 @@ pub fn Core.answer(mut c: Core, scope: one.core.plugin_host.Scope, op: str, args
         },
         // The host checked that the caller may read this transcript.
         "device.transcript.read" => c.read_transcript(need_text(args, "session_id")?, int_at(args, "after") ?? 0, int_at(args, "limit") ?? 200)?,
+        // The host checked that the caller may send in this session.
+        "device.transcript.append" => c.append_frame(scope, args)?,
         "notify.send" => "{\"delivered\":false,\"reason\":${quoted("This server can't reach phones or computers yet.")}}",
         "sign.request" => fail unavailable("one of your devices has to sign this, and One Core can't ask them yet"),
         "code.fetch" => fail unavailable("One Core can't get code from git yet"),
         _ => {
-            if op.starts_with("device.") || op.starts_with("browser.") || op == "helper.call" { fail unavailable(NEEDS_DEVICE) }
+            if op.starts_with("device.") { return c.request_device(scope, op, args)? }
+            if op.starts_with("browser.") || op == "helper.call" { fail unavailable(NEEDS_DEVICE) }
             fail not_found("there is no '${op}'")
         },
     }

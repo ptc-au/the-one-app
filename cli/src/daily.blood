@@ -1,0 +1,226 @@
+namespace one.cli
+
+// Everyday commands: looking around, calling tools, and talking to sessions.
+
+fn status(server: str) needs { Api, std.sys.Stdio } fails { Failure } {
+    let health = get("/health")?
+    let me = get("/api/auth/me")?
+    let plugins = get("/api/plugins")?
+    let now = get("/api/shell/snapshot")?
+    say("Server      ${server} ${text_at(health, "version")}")
+    let user = me.get("user") ?? me
+    say("Signed in   ${text_at(user, "name")} ${text_at(user, "email")}")
+    let running: u64 = 0
+    for p in items_at(plugins, "plugins") { if text_at(p, "state") == "running" { running += 1 } }
+    say("Plugins     ${running} of ${items_at(plugins, "plugins").len()} running")
+    let online: u64 = 0
+    for d in items_at(now, "devices") { if bool_at(d, "online") { online += 1 } }
+    say("Devices     ${online} of ${items_at(now, "devices").len()} online")
+    say("Workspaces  ${items_at(now, "workspaces").len()}, with ${items_at(now, "things").len()} Things and ${items_at(now, "sessions").len()} sessions")
+    for p in items_at(plugins, "plugins") { if !text_at(p, "reason").is_empty() { say("${text_at(p, "id")} is ${text_at(p, "state")}: ${text_at(p, "reason")}") } }
+}
+
+/// Lines of cells, with each column as wide as it needs.
+fn table(rows: Vec<Vec<str>>) -> str {
+    let widths: Vec<u64> = []
+    for r in rows {
+        for i in 0..r.len() {
+            if i >= widths.len() { widths.push(0) }
+            widths[i] = std.num.max(widths[i], r[i].char_count())
+        }
+    }
+    let lines: Vec<str> = []
+    for r in rows {
+        let line: str = ""
+        for i in 0..r.len() {
+            line.push(r[i])
+            if i + 1 < r.len() { for _ in r[i].char_count()..widths[i] + 2 { line.push(" ") } }
+        }
+        lines.push(line)
+    }
+    std.text.join(lines, "\n")
+}
+
+/// Every workspace with its Things and sessions, or one of them by id or name.
+fn list_things(only: str) needs { Api, std.sys.Stdio } fails { Failure } {
+    let now = get("/api/shell/snapshot")?
+    let wanted = if only.is_empty() { "" } else { find_workspace(now, only)? }
+    for w in items_at(now, "workspaces") {
+        let id = text_at(w, "id")
+        if !wanted.is_empty() && id != wanted { continue }
+        say("${text_at(w, "name")}${if bool_at(w, "private") { " (private)" } else { "" }}  ${id}")
+        let rows: Vec<Vec<str>> = []
+        for t in items_at(now, "things") { if text_at(t, "workspace") == id { rows.push(["  ${text_at(t, "name")}", text_at(t, "type"), text_at(t, "id")]) } }
+        for s in items_at(now, "sessions") { if text_at(s, "workspace") == id { rows.push(["  ${text_at(s, "title")}", "session, ${text_at(s, "status")}", text_at(s, "id")]) } }
+        if !rows.is_empty() { say(table(rows)) }
+    }
+}
+
+fn list_devices() needs { Api, std.sys.Stdio } fails { Failure } {
+    let rows: Vec<Vec<str>> = [["ID", "NAME", "OS", "STATUS", "FINGERPRINT"]]
+    for d in items_at(get("/api/devices")?, "devices") {
+        let state = text_at(d, "status")
+        if state == "active" { state = if bool_at(d, "online") { "online" } else { "offline" } }
+        rows.push([text_at(d, "id"), text_at(d, "name"), text_at(d, "os"), state, text_at(d, "fingerprint")])
+    }
+    say(table(rows))
+}
+
+fn decide_device(id: str, approve: bool) needs { Api, std.sys.Stdio } fails { Failure } {
+    let action = if approve { "grant.approve" } else { "grant.revoke" }
+    let _ = post("/api/shell/action", "{\"action\":${quoted(action)},\"id\":${quoted(id)}}")?
+    say("${if approve { "Approved" } else { "Revoked" }} ${id}")
+}
+
+/// `input` is the tool's JSON object. A `thing_id` in it also says which Thing the tool is on.
+fn run_tool(name: str, input: str) needs { Api, std.sys.Stdio } fails { Failure } {
+    let args = parse_json(if input.is_empty() { "{}" } else { input }, "the arguments")?
+    if !args.is_object() { fail Failure { message: "the arguments must be a JSON object" } }
+    let result = call_tool(name, text_at(args, "thing_id"), args.encode())?
+    say(match result { .Str { value } => value.clone(), _ => result.encode() })
+}
+
+fn list_plugins() needs { Api, std.sys.Stdio } fails { Failure } {
+    let answer = get("/api/plugins")?
+    let rows: Vec<Vec<str>> = [["ID", "VERSION", "STATE", "PROBLEM"]]
+    for p in items_at(answer, "plugins") { rows.push([text_at(p, "id"), text_at(p, "version"), text_at(p, "state"), text_at(p, "reason")]) }
+    say(table(rows))
+}
+
+fn reload_plugins(id: str) needs { Api, std.sys.Stdio } fails { Failure } {
+    let _ = post("/api/plugins/reload", if id.is_empty() { "{}" } else { "{\"id\":${quoted(id)}}" })?
+    list_plugins()?
+}
+
+// --- Sessions ---
+
+fn list_sessions() needs { Api, std.sys.Stdio } fails { Failure } {
+    let rows: Vec<Vec<str>> = [["ID", "TITLE", "DRIVER", "DEVICE", "STATUS"]]
+    for s in items_at(get("/api/shell/snapshot")?, "sessions") { rows.push([text_at(s, "id"), text_at(s, "title"), text_at(s, "driver"), text_at(s, "device"), text_at(s, "status")]) }
+    say(table(rows))
+}
+
+struct SessionInfo { driver: str, device: str }
+
+/// What runs a session and where, with the device's own id.
+priv fn session_info(id: str) -> SessionInfo needs { Api } fails { Failure } {
+    let config = thing_config(id)?
+    let wanted = text_at(config, "device")
+    for d in items_at(get("/api/devices")?, "devices") {
+        if text_at(d, "status") == "active" && (text_at(d, "id") == wanted || text_at(d, "name") == wanted) { return SessionInfo { driver: text_at(config, "driver"), device: text_at(d, "id") } }
+    }
+    fail Failure { message: "this session runs on '${wanted}', which isn't one of your approved devices" }
+}
+
+/// A Thing's settings.
+fn thing_config(id: str) -> std.json.Value needs { Api } fails { Failure } {
+    let settings = toml.parse(text_at(get("/api/things/${id}")?, "toml")) ?? fail Failure { message: "the settings of ${id} aren't TOML" }
+    parse_json(toml.encode_json(settings, false), "the settings of ${id}")?
+}
+
+fn new_session(a: Args) needs { Api, std.sys.Stdio } fails { Failure } {
+    let now = get("/api/shell/snapshot")?
+    let workspace = if a.get("workspace") is .Some(w) { find_workspace(now, w)? } else { own_workspace(now)? }
+    let device = a.get("device") ?? fail Failure { message: "say which device it runs on, with --device" }
+    let config = "driver = ${toml.format_toml_string(a.get("driver") ?? "claude-code")}\ndevice = ${toml.format_toml_string(device)}\n"
+    if a.get("cwd") is .Some(cwd) { config.push("cwd = ${toml.format_toml_string(cwd)}\n") }
+    if a.get("model") is .Some(model) { config.push("model = ${toml.format_toml_string(model)}\n") }
+    let made = post("/api/things", "{\"workspace\":${quoted(workspace)},\"type\":\"session\",\"name\":${quoted(a.get("title") ?? "New session")},\"toml\":${quoted(config)}}")?
+    say(text_at(made, "id"))
+}
+
+/// Signs `command` for the session's device and has the server pass it on.
+priv fn dispatch(keys: Keys, device: str, command: one.core.device_link.DeviceCommand) needs { Api, std.sys.Clock, one.core.crypto.Sodium } fails { Failure } {
+    let signed = keys.command(device, command, now_ms())
+    let _ = post("/api/devices/dispatch", "{\"signed\":${std.json.encode(signed)}}")?
+}
+
+fn send_prompt(keys: Keys, id: str, prompt: str) needs { Api, std.sys.Clock, std.sys.Stdio, one.core.crypto.Sodium } fails { Failure } {
+    let info = session_info(id)?
+    dispatch(keys, info.device, .SessionTurn { session_id: id.clone(), driver: info.driver, prompt: prompt.clone() })?
+    say("Sent. Watch it with: one session tail ${id}")
+}
+
+fn answer_request(keys: Keys, id: str, request_id: str, approved: bool) needs { Api, std.sys.Clock, std.sys.Stdio, one.core.crypto.Sodium } fails { Failure } {
+    dispatch(keys, session_info(id)?.device, .SessionApproval { session_id: id.clone(), request_id: request_id.clone(), approved })?
+    say(if approved { "Allowed" } else { "Denied" })
+}
+
+/// Shows a session's transcript, and goes on showing it with `follow`.
+fn tail_session(id: str, follow: bool) needs { Api, std.sys.Clock, std.sys.Stdio } fails { Failure } {
+    let after: i64 = 0
+    loop {
+        let read = call_tool("session_read", id, "{\"thing_id\":${quoted(id)},\"after\":${after},\"limit\":200}")?
+        let frames = items_at(read, "frames")
+        for f in frames {
+            after = std.num.max(after, int_at(f, "seq"))
+            say(frame_line(f))
+        }
+        if frames.len() >= 200 { continue }
+        if !follow { return }
+        std.sys.Clock.sleep(std.time.millis(1000))
+    }
+}
+
+/// One transcript frame as text.
+fn frame_line(f: std.json.Value) -> str {
+    let content = f.get("content") ?? f
+    let role = text_at(f, "role")
+    for key in ["text", "error", "name"] {
+        let said = text_at(content, key)
+        if !said.is_empty() { return if role == "tool" { "[tool] ${said}" } else { "${role}: ${said}" } }
+    }
+    let kind = text_at(content, "type")
+    match kind {
+        "tool_end" => "[tool] ${if bool_at(content, "ok") { "done" } else { "failed" }}",
+        "done" => "[done]",
+        _ => "${role}: ${content.encode()}",
+    }
+}
+
+// --- MCP ---
+
+/// Passes JSON-RPC between an agent on stdin and stdout and the server, a line each way.
+fn mcp_bridge() needs { Api, std.sys.Stdio } fails { Failure } {
+    let buffered = std.bytes.Bytes.new()
+    loop {
+        let from: u64 = 0
+        while find_newline(buffered, from) is .Some(end) {
+            if mcp_answer(std.text.from_utf8_lossy(part_of(buffered, from, end))) is .Some(line) { say(line) }
+            from = end + 1
+        }
+        buffered = part_of(buffered, from, buffered.len())
+        let n = std.sys.Stdio.read_in(mut buffered) ?? fail Failure { message: "can't read stdin" }
+        if n > 0 { continue }
+        if mcp_answer(std.text.from_utf8_lossy(buffered)) is .Some(line) { say(line) }
+        return
+    }
+}
+
+priv fn part_of(bytes: [u8], from: u64, end: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(bytes[from..end])
+    out
+}
+
+priv fn find_newline(bytes: [u8], from: u64) -> Option<u64> {
+    for i in from..bytes.len() { if bytes[i] == '\n' { return .Some(i) } }
+    .None
+}
+
+/// The line to answer one message with, or `.None` for one that wants no answer.
+fn mcp_answer(line: str) -> Option<str> needs { Api } {
+    if line.trim().is_empty() { return .None }
+    let asked = std.json.Value.parse(line) ?? return .Some(rpc_problem("null", -32700, "that isn't JSON"))
+    let id = match asked.get_first_view("id") { .Some(v) => v.encode(), .None => "" }
+    let answer = Api.send(.Post, "/mcp", asked.encode()) catch {
+        Failure { message } => return if id.is_empty() { .None } else { .Some(rpc_problem(id, -32603, message)) },
+    }
+    if answer.is_ok() {
+        // Encoded again so that it's surely one line.
+        return .Some((std.json.Value.parse(answer.text) ?? return .None).encode())
+    }
+    if id.is_empty() { .None } else { .Some(rpc_problem(id, -32603, answer.problem())) }
+}
+
+priv fn rpc_problem(id: str, code: i64, message: str) -> str { "{\"jsonrpc\":\"2.0\",\"id\":${id},\"error\":{\"code\":${code},\"message\":${quoted(message)}}}" }

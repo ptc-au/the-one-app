@@ -464,3 +464,218 @@ test "an import adds each message, thread and Thing once" {
         }
     }
 }
+
+test "a new network opens on a working board and a conversation, and stays as it is after a restart" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let first = start_real_server(tmp.path())?
+        let before = try first.with_core(|mut c: Core| -> u64 { c.visible(.Server)?.len() })
+        AppServer.close(move first)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        assert app.with_core(|mut c: Core| -> u64 { c.visible(.Server)?.len() })? == before?
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let reply = get("/api/shell/snapshot", owner)
+                let snap = reply.json
+                let own = id_of(find(snap, "workspaces", "name", "andre"))
+                let session = find(snap, "sessions", "title", "Claude Code")
+                assert text_at(session, "driver") == .Some("claude-code")
+                assert text_at(session, "device") == .Some("Linux Box")
+                assert text_at(session, "workspace") == .Some(own)
+
+                // The first click opens the page, with nothing but its address.
+                let board = find(snap, "things", "type", "server-service")
+                for t in list_in(snap, "things") { if text_at(t, "type") == .Some("server-service") && text_at(t, "name") == .Some("Agent Board") { board = t.clone() } }
+                let url = text_or(board, "url", "")
+                let page = http.call(.Get, url)
+                assert page.status == 200
+                assert (page.header("content-type") ?? "").starts_with("text/html")
+                assert body_text(page).contains("Nothing is waiting for you")
+                assert get("/s/${id_of(board)}/", "").status == 401
+                // The Shell only draws again when the snapshot changes.
+                assert get("/api/shell/snapshot", owner).text == reply.text
+
+                // Its widget draws what is really on the board, and its rows open the page.
+                let made = post("/api/rpc", owner, "{\"tool\":\"agent_board_task_create\",\"input\":{\"channel\":\"work\",\"body\":\"Pick a colour\"}}")
+                assert made.status == 200
+                let task = id_of(object_of(raw_at(made.json, "result", "{}")))
+                let claim = object_of(raw_at(post("/api/rpc", owner, "{\"tool\":\"agent_board_task_claim\",\"input\":{}}").json, "result", "{}"))
+                assert post("/api/rpc", owner, "{\"tool\":\"agent_board_task_block\",\"input\":{\"id\":${quoted(task)},\"epoch\":${int_at(claim, "epoch") ?? 0},\"token\":${quoted(text_or(claim, "token", ""))},\"note\":\"Which one?\"}}").status == 200
+                let widget = find(get("/api/shell/snapshot", owner).json, "widgets", "title", "Agent Board")
+                assert raw_at(widget, "layout", "").contains("1 waiting for you")
+                let tapped = post("/api/shell/action", owner, "{\"action\":\"widget.action\",\"id\":${quoted(id_of(widget))},\"tap\":${quoted("open:${task}")}}")
+                assert tapped.status == 200
+                assert bool_at(tapped.json, "ok") == .Some(true)
+                let opened = get(text_or(tapped.json, "open", ""), "")
+                assert opened.status == 200
+                assert opened.text.contains("Pick a colour")
+            }
+        }
+    }
+}
+
+test "a service's tools follow its code, however the code got there" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let ptc = id_of(find(get("/api/shell/snapshot", owner).json, "workspaces", "name", "ptc"))
+                let made = post("/api/things", owner, "{\"workspace\":${quoted(ptc)},\"type\":\"server-service\",\"name\":\"Dice\",\"toml\":${quoted("code = ${quoted(service_with("roll"))}")}}")
+                assert made.status == 200
+                assert post("/api/rpc", owner, "{\"tool\":\"dice_roll\",\"input\":{}}").text.contains("\"ran\":\"roll\"")
+
+                assert send(.Patch, "/api/things/${id_of(made.json)}", owner, "{\"toml\":${quoted("code = ${quoted(service_with("throw_all"))}")}}").status == 200
+                assert get("/api/tools", owner).text.contains("\"dice_throw_all\"")
+                assert !get("/api/tools", owner).text.contains("\"dice_roll\"")
+                // Broken code changes nothing, and the logs say why.
+                assert send(.Patch, "/api/things/${id_of(made.json)}", owner, "{\"toml\":\"code = \\\"export function tools( {\\\"\"}").status == 200
+                assert get("/api/tools", owner).text.contains("\"dice_throw_all\"")
+                assert post("/api/rpc", owner, "{\"tool\":\"service_logs\",\"thing_id\":${quoted(id_of(made.json))},\"input\":{}}").text.contains("error: ")
+                assert send(.Patch, "/api/things/${id_of(made.json)}", owner, "{\"toml\":\"\"}").status == 200
+                assert !get("/api/tools", owner).text.contains("\"dice_")
+
+                assert post("/api/import/v1", owner, "{\"things\":[{\"workspace\":${quoted(ptc)},\"type\":\"server-service\",\"name\":\"Coin\",\"config\":{\"code\":${quoted(service_with("flip"))}}}]}").status == 200
+                assert post("/api/rpc", owner, "{\"tool\":\"coin_flip\",\"input\":{}}").text.contains("\"ran\":\"flip\"")
+                assert post("/api/rpc", owner, "{\"tool\":\"service_edit\",\"thing_id\":${quoted(id_of(made.json))},\"input\":{\"code\":${quoted(service_with("spin"))}}}").status == 200
+                assert get("/api/tools", owner).text.contains("\"dice_spin\"")
+            }
+        }
+    }
+}
+
+priv fn service_with(tool: str) -> str {
+    "export function tools() { return [{ name: '${tool}', description: 'x' }]; }\nexport function ${tool}() { return { ran: '${tool}' }; }\n"
+}
+
+test "a message waits for its device, goes there sealed, and gives way to the signed frame" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let snap = get("/api/shell/snapshot", owner).json
+                let chat = id_of(find(snap, "sessions", "title", "Claude Code"))
+                assert post("/api/shell/action", owner, send_action(chat, "first")).status == 200
+                assert post("/api/shell/action", owner, send_action(chat, "second")).status == 200
+                assert shown_messages(owner, chat) == "user: first|system: Queued: waiting for Linux Box to connect via `one device`|user: second|system: Queued: waiting for Linux Box to connect via `one device`"
+                let agent = text_or(post("/api/auth/agent", owner, "{\"session_id\":${quoted(chat)}}").json, "token", "")
+                assert post("/api/shell/action", agent, send_action(chat, "as you")).status == 403
+
+                let key = one.core.crypto.sign_keypair()
+                let box_key = one.core.crypto.box_keypair()
+                let device = id_of(post("/api/devices/enroll", owner, "{\"name\":\"Linux Box\",\"os\":\"linux\",\"arch\":\"x86_64\",\"sign_key\":${quoted(key.public_hex())},\"box_key\":${quoted(box_key.public_hex())}}").json)
+                let sam = join(owner, id_of(find(snap, "workspaces", "name", "family")), "admin", "sam@example.com")
+                assert list_in(get("/api/devices", sam).json, "devices").is_empty()
+                assert post("/api/devices/${device}/approve", sam, "").status == 404
+                assert post("/api/devices/${device}/approve", agent, "").status == 403
+                let pending = find(get("/api/devices", owner).json, "devices", "id", device)
+                assert text_at(pending, "status") == .Some("pending")
+                assert text_at(pending, "arch") == .Some("x86_64")
+                assert text_at(pending, "pub_box_key") == .Some(box_key.public_hex())
+                assert post("/api/devices/${device}/approve", owner, "").status == 200
+                assert text_at(find(get("/api/shell/snapshot", owner).json, "grants", "id", device), "status") == .Some("active")
+
+                let signed = signed_prompt(key, device, chat, "third")?
+                let offline = post("/api/devices/dispatch", owner, "{\"signed\":${signed}}")
+                assert offline.status == 503
+                assert offline.text.contains("Linux Box isn't connected")
+
+                // Coming online sends what waited, in order.
+                let line = connect_test_device(owner, device, key)?
+                assert bool_at(find(get("/api/devices", owner).json, "devices", "id", device), "online") == .Some(true)
+                let got = opened_envelopes(owner, device, line, box_key)?
+                assert got.len() == 2
+                assert text_at(got[0], "type") == .Some("sign_and_run")
+                assert raw_at(got[0], "command", "") == std.json.encode(one.core.device_link.DeviceCommand.SessionTurn { session_id: chat.clone(), driver: "claude-code", prompt: "first" })
+                assert text_at(find(get("/api/shell/snapshot", owner).json, "sessions", "id", chat), "device") == .Some(device.clone())
+
+                // The device's own frames take the place of the message, and what it hasn't got to stays last.
+                let chain = one.core.device_link.TranscriptChain.new(chat, device)
+                let frames: Vec<one.core.device_link.SignedTranscriptFrame> = []
+                for (role, said) in [(one.core.device_link.TranscriptRole.User, "first"), (one.core.device_link.TranscriptRole.Assistant, "Done.")] {
+                    frames.push(chain.append(role, "{\"text\":${quoted(said)}}",
+                        |b: [u8]| -> str { one.core.crypto.sha256_or_blake2b_hex(b) },
+                        |b: [u8]| -> str { one.core.crypto.sign_detached_hex(key.secret_hex(), b) ?? "" }))
+                }
+                assert post("/relay/transcript", owner, "{\"frames\":${std.json.encode(frames)}}").status == 200
+                assert shown_messages(owner, chat) == "user: first|assistant: Done.|user: second|system: Sent to Linux Box, which decides if it may run"
+
+                // Signed commands arrive exactly as they were signed, from the Shell, a tool and the CLI.
+                assert post("/api/shell/action", owner, "{\"action\":\"session.send\",\"id\":${quoted(chat)},\"signed\":${signed}}").status == 200
+                assert post("/api/rpc", owner, "{\"tool\":\"session_send\",\"thing_id\":${quoted(chat)},\"input\":{\"prompt\":\"third\",\"signed\":${signed}}}").text.contains("\"sent\":true")
+                assert post("/api/devices/dispatch", owner, "{\"signed\":${signed}}").status == 200
+                let commands = opened_envelopes(owner, device, line, box_key)?
+                assert commands.len() == 3
+                for x in commands { assert raw_at(x, "signed", "") == signed }
+                assert shown_messages(owner, chat).ends_with("user: third|user: third|user: third")
+                assert post("/api/devices/dispatch", owner, "{\"signed\":${signed.replace("third", "other")}}").status == 403
+                assert post("/api/devices/dispatch", sam, "{\"signed\":${signed}}").status == 404
+                assert post("/api/devices/dispatch", owner, "{\"signed\":{}}").status == 400
+
+                // What a plugin asks of a device goes there too, and never as if a person signed it.
+                let scope = scope_of(.User { user_id: text_or(get("/api/auth/me", owner).json, "id", "") }, "x", chat)
+                let asked = app.with_core(|mut c: Core| -> str { c.answer(scope, "device.process.run", object_of("{\"device\":${quoted(device)},\"command\":\"git\"}"))? })?
+                assert asked.contains("\"queued\":true")
+                let request = opened_envelopes(owner, device, line, box_key)?
+                assert text_at(request[0], "op") == .Some("device.process.run")
+                assert request[0].get_first_view("signed") is .None
+                let nowhere = try app.with_core(|mut c: Core| -> str { c.answer(scope, "device.files.list", object_of("{\"device\":\"Mac\",\"path\":\"/\"}"))? })
+                assert nowhere is .Err(f) && f.message.contains("Mac isn't connected")
+                let _ = app.with_core(|mut c: Core| -> str { c.answer(scope, "device.transcript.append", unsigned_frame(device, chat, "system"))? })?
+                assert shown_messages(owner, chat).ends_with("system: It stopped")
+                assert (try app.with_core(|mut c: Core| -> str { c.answer(scope, "device.transcript.append", unsigned_frame(device, chat, "assistant"))? })) is .Err(_)
+
+                assert post("/api/shell/action", owner, "{\"action\":\"session.handoff\",\"id\":${quoted(chat)},\"device\":\"Mac\"}").status == 200
+                assert shown_messages(owner, chat).ends_with("system: Moved to Mac, which isn't connected yet. Run `one device` on it.")
+                // It was signed for a device the session left.
+                assert post("/api/devices/dispatch", owner, "{\"signed\":${signed}}").status == 409
+
+                assert post("/api/devices/${device}/revoke", owner, "").status == 200
+                assert text_at(find(get("/api/devices", owner).json, "devices", "id", device), "status") == .Some("revoked")
+                assert post("/api/devices/dispatch", owner, "{\"signed\":${signed}}").status == 403
+                assert post("/api/devices/${device}/approve", owner, "").status == 409
+            }
+        }
+    }
+}
+
+priv fn send_action(session: str, said: str) -> str { "{\"action\":\"session.send\",\"id\":${quoted(session)},\"text\":${quoted(said)}}" }
+
+priv fn unsigned_frame(device: str, session: str, role: str) -> std.json.Value {
+    object_of("{\"device\":${quoted(device)},\"session_id\":${quoted(session)},\"role\":${quoted(role)},\"content\":{\"error\":\"It stopped\"}}")
+}
+
+priv fn signed_prompt(key: one.core.crypto.KeyPair, device: str, session: str, prompt: str) -> str needs { one.core.crypto.Sodium, std.sys.Clock } fails { one.core.crypto.CryptoError } {
+    let command = one.core.device_link.SignedCommand {
+        device_id: device.clone(), author_pub_key: key.public_hex(), grant_id: "", grant_sig: "", nonce: one.core.crypto.random_hex(16), issued_at_ms: now_ms(),
+        command: .SessionTurn { session_id: session.clone(), driver: "claude-code", prompt: prompt.clone() }, payload_sig: "",
+    }
+    command.payload_sig = one.core.crypto.sign_detached_hex(key.secret_hex(), command.signing_bytes())?
+    std.json.encode(command)
+}
+
+/// What Core sent a device, opened with the device's key.
+priv fn opened_envelopes(token: str, device: str, connection: i64, key: one.core.crypto.KeyPair) -> Vec<std.json.Value> needs { http.App, one.core.crypto.Sodium } fails { one.core.crypto.CryptoError } {
+    let out: Vec<std.json.Value> = []
+    for e in list_in(get("/relay/poll/${device}?connection=${connection}", token).json, "envelopes") {
+        let sealed = one.core.crypto.from_hex(text_or(e, "ciphertext_hex", ""))?
+        out.push(object_of(std.text.from_utf8_lossy(one.core.crypto.seal_open(key.public_key, key.secret_key, sealed)?)))
+    }
+    out
+}
+
+/// A session's messages in the snapshot as `role: text`, joined by `|`.
+priv fn shown_messages(token: str, session: str) -> str needs { http.App } {
+    let messages = list_in(find(get("/api/shell/snapshot", token).json, "sessions", "id", session), "messages")
+    std.text.join(["${text_or(m, "role", "")}: ${text_or(m, "text", "")}" for m in messages], "|")
+}

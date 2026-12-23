@@ -206,6 +206,8 @@ pub fn Core.save_toml(mut c: Core, caller: one.core.world.Caller, id: str, confi
     let n = c.need(caller, id, .Editor)?
     if n.config_thing == "" { fail bad_request("'${n.title}' has no config") }
     let changed = [m.key.clone() for m in members(toml_object(config_toml)?)]
+    // A key that was taken out changed too.
+    for m in members(toml_object(n.config_toml)?) { if !changed.contains(m.key) { changed.push(m.key.clone()) } }
     c.save_config(caller, n, config_toml, n.data_json, revision, changed)?
 }
 

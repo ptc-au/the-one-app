@@ -3,7 +3,7 @@ namespace one.core.server
 // What the server keeps that `one.core.store` has no place for, in `<data_dir>/server.sqlite`.
 priv const SERVER_DB_FILE: str = "server.sqlite"
 
-priv const SERVER_SCHEMA: [str; 9] = [
+priv const SERVER_SCHEMA: [str; 11] = [
     "CREATE TABLE IF NOT EXISTS passkeys (credential_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, public_key TEXT NOT NULL,
         sign_count INTEGER NOT NULL, rp_id TEXT NOT NULL, created_at INTEGER NOT NULL)",
     // What an agent asked a person to type in. The Thing is a `server-encrypted` one with nothing in it yet.
@@ -13,6 +13,12 @@ priv const SERVER_SCHEMA: [str; 9] = [
     // Copies of what devices signed. The device decides the order.
     "CREATE TABLE IF NOT EXISTS transcript (session_id TEXT NOT NULL, seq INTEGER NOT NULL, role TEXT NOT NULL,
         content_json TEXT NOT NULL, device_id TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (session_id, seq))",
+    // What a session shows that no device has signed. `after_seq` is the transcript frame it comes after. A line
+    // from Core that is `about` a message goes when that message does.
+    "CREATE TABLE IF NOT EXISTS session_messages (id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, after_seq INTEGER NOT NULL,
+        role TEXT NOT NULL, content_json TEXT NOT NULL, user_id TEXT NOT NULL, signed_json TEXT NOT NULL, about INTEGER NOT NULL,
+        waiting INTEGER NOT NULL, created_at INTEGER NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS session_messages_by_session ON session_messages(session_id, after_seq, id)",
     "CREATE TABLE IF NOT EXISTS plugin_kv (owner TEXT NOT NULL, key TEXT NOT NULL, value_json TEXT NOT NULL, PRIMARY KEY (owner, key))",
     "CREATE TABLE IF NOT EXISTS plugin_blobs (owner TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (owner, hash))",
     "CREATE TABLE IF NOT EXISTS thing_tools (thing_id TEXT NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL,

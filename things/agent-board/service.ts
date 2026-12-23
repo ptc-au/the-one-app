@@ -320,8 +320,11 @@ async function page(req: HttpRequest, ctx: Context): Promise<HttpResponse> {
 }
 
 async function submit(req: HttpRequest, ctx: Context): Promise<HttpResponse> {
-  // Another site can make a signed-in browser send a form here. Only this page's own forms are accepted.
-  if (req.headers["sec-fetch-site"] !== "same-origin") return { status: 403, headers: { "content-type": "text/plain" }, body: "Send this from the board's own page" };
+  // Another site can make a signed-in browser send a form here. Only this page's own forms are accepted
+  // (either same-origin, or a sandboxed capability-URL page whose opaque origin is "null").
+  const sfs = req.headers["sec-fetch-site"];
+  const fromSandboxedSelf = sfs === "cross-site" && req.headers["origin"] === "null" && (!req.headers["sec-fetch-mode"] || req.headers["sec-fetch-mode"] === "navigate");
+  if (sfs !== "same-origin" && !fromSandboxedSelf) return { status: 403, headers: { "content-type": "text/plain" }, body: "Send this from the board's own page" };
   if (!["member", "editor", "admin"].includes(ctx.actor.role ?? "")) return { status: 403, headers: { "content-type": "text/plain" }, body: "You can read this board but not post on it" };
   const f = Object.fromEntries(new URLSearchParams(req.body)) as Record<string, string>;
   let id = f.thread;

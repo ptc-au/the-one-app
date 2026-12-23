@@ -1,0 +1,48 @@
+namespace one.cli
+
+fn quoted(text: str) -> str { std.json.encode<str>(text) }
+
+fn json_list(items: Vec<str>) -> str { "[${std.text.join(items, ",")}]" }
+
+fn parse_json(text: str, what: str) -> std.json.Value fails { Failure } {
+    std.json.Value.parse(text) ?? fail Failure { message: "${what} isn't JSON" }
+}
+
+fn text_at(v: std.json.Value, key: str) -> str {
+    match v.get_first_view(key) { .Some(found) => found.as_str() ?? "", .None => "" }
+}
+
+fn bool_at(v: std.json.Value, key: str) -> bool {
+    match v.get_first_view(key) { .Some(found) => found.as_bool() ?? false, .None => false }
+}
+
+fn int_at(v: std.json.Value, key: str) -> i64 {
+    match v.get_first_view(key) { .Some(found) => found.as_i64() ?? 0, .None => 0 }
+}
+
+/// The items of the list at `key`, or none.
+fn items_at(v: std.json.Value, key: str) -> Vec<std.json.Value> {
+    match v.get_first_view(key) { .Some(found) => items_of(found), .None => [] }
+}
+
+fn items_of(v: std.json.Value) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    for i in 0..v.len() {
+        if v.at_view(i) is .Some(item) { out.push(item.to_owned()) }
+    }
+    out
+}
+
+/// `v` with every object's keys in order, so the same data always gives the same bytes to sign.
+fn canonical(v: std.json.Value) -> str {
+    match v {
+        .Object { keys, values } => {
+            let fields: Vec<str> = []
+            for i in 0..keys.len() { fields.push("${quoted(keys[i])}:${canonical(values[i])}") }
+            fields.sort()
+            "{${std.text.join(fields, ",")}}"
+        },
+        .List { .. } => json_list([canonical(item) for item in items_of(v)]),
+        _ => v.encode(),
+    }
+}

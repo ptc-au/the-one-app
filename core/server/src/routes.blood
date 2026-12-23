@@ -1,7 +1,7 @@
 namespace one.core.server
 
 /// Every address the server answers. A route's number is its place here.
-priv const ROUTES: [str; 41] = [
+priv const ROUTES: [str; 45] = [
     "GET /health",
     "POST /api/auth/login",
     "POST /api/auth/logout",
@@ -16,7 +16,11 @@ priv const ROUTES: [str; 41] = [
     "POST /api/auth/passkey/register",
     "GET /api/auth/oidc/start",
     "GET /api/auth/oidc/callback",
+    "GET /api/devices",
     "POST /api/devices/enroll",
+    "POST /api/devices/dispatch",
+    "POST /api/devices/{id}/approve",
+    "POST /api/devices/{id}/revoke",
     "GET /api/shell/snapshot",
     "POST /api/shell/action",
     "GET /api/workspaces",
@@ -133,7 +137,11 @@ pub fn Core.answer_route(mut c: Core, req: http.Request, route: str) -> http.Res
         "POST /api/auth/passkey/options" => c.passkey_options(req)?,
         "POST /api/auth/passkey/register/options" => c.passkey_register_options(req)?,
         "POST /api/auth/passkey/register" => c.passkey_register(req)?,
+        "GET /api/devices" => c.list_devices(req)?,
         "POST /api/devices/enroll" => c.enroll_device(req)?,
+        "POST /api/devices/dispatch" => c.dispatch(req)?,
+        "POST /api/devices/{id}/approve" => c.decide_device_route(req, true)?,
+        "POST /api/devices/{id}/revoke" => c.decide_device_route(req, false)?,
         "POST /api/import/v1" => c.import_v1(req)?,
         "POST /relay/connect" => c.relay_connect(req)?,
         "POST /relay/send" => c.relay_send(req)?,

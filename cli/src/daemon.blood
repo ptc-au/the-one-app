@@ -1,0 +1,171 @@
+namespace one.cli
+
+// `one device run`: gets this device online, then takes commands, runs them and sends back what happened.
+
+/// How often to ask for commands. An open terminal needs its output read more often than that.
+priv const POLL_MS: u64 = 1000
+priv const TERMINAL_POLL_MS: u64 = 100
+/// How often to check that the server still has our connection. A poll on an old one just looks empty.
+priv const PROBE_MS: i64 = 15_000
+priv const FLUSH_RETRY_MS: i64 = 30_000
+priv const RECONNECT_MS: u64 = 2000
+
+priv bundle Daemon = { Api, Hands, std.sys.Env, std.sys.Signals, std.sys.Stdio }
+
+struct DaemonConfig { dir: str, helpers_dir: str, server: str, name: str, once: bool, allow_shell_prompts: bool }
+
+fn run_device(cfg: DaemonConfig) needs { Daemon } fails { Failure } {
+    make_private_dir(cfg.dir)?
+    try {
+        // Two of these would take each other's commands and break the transcripts.
+        std.sys.Fs.with_lock<()>(std.path.join(cfg.dir, "daemon.lock"), .ExclusiveNonBlocking) { =>
+            let d = Device.open(cfg.dir, cfg.helpers_dir)?
+            let signals = std.sys.Signals.open([std.sys.Signal.Term, std.sys.Signal.Int])?
+            defer { std.sys.Signals.close(move signals) ?? () }
+            let w = Work.new()
+            defer Work.stop(move w)
+            recover_sessions(d)?
+            run_loop(cfg, mut d, mut w, signals)?
+        }?
+    } catch {
+        Failure { message } => fail Failure { message },
+        std.sys.IoError { kind, .. } => fail Failure { message: if kind == .WouldBlock { "this device already runs, from ${cfg.dir}" } else { "can't use ${cfg.dir}" } },
+    }
+}
+
+/// Says in each session that was at work when this device stopped that its agent is gone.
+fn recover_sessions(d: Device) needs { std.sys.Fs, one.core.crypto.Sodium } fails { Failure } {
+    for id in session_ids(d)? {
+        let s = SessionLog.open(d, id)?
+        if !s.is_running { continue }
+        s.add(d, .System, "{\"type\":\"error\",\"error\":\"This device stopped before the agent was done.\"}")
+        s.is_running = false
+        s.keep(d)?
+    }
+}
+
+priv fn run_loop(cfg: DaemonConfig, mut d: Device, mut w: Work, signals: std.sys.SignalWatcher) needs { Daemon } fails { Failure } {
+    let connection: Option<i64> = .None
+    let last_said: str = ""
+    let probe_at: i64 = 0
+    let retry_at: Map<str, i64> = Map.new()
+    let has_polled = false
+    loop {
+        if !has_polled || !cfg.once {
+            if connection is .None {
+                let said = match d.connect(cfg.server, cfg.name)? {
+                    .Online { connection: made } => {
+                        probe_at = now_ms() + PROBE_MS
+                        let allowed = try d.allow_shell(cfg)
+                        match allowed {
+                            .Ok(_) => { connection = .Some(made); "${cfg.name} is online as ${d.trust.device_id}" },
+                            .Err(Failure { message }) => message,
+                        }
+                    },
+                    .Pending { message } | .Unreachable { message } => { if cfg.once { fail Failure { message } }; message },
+                }
+                // Say each thing once, not every two seconds.
+                if said != last_said { say(said); last_said = said }
+            }
+            if connection is .Some(c) {
+                match poll(mut d, mut w, c) {
+                    .Ok(_) => has_polled = true,
+                    .Err(Failure { message }) => {
+                        if cfg.once { fail Failure { message } }
+                        say(message)
+                        last_said = ""
+                        connection = .None
+                    },
+                }
+            }
+        }
+        if connection is .Some(c) && now_ms() >= probe_at {
+            probe_at = now_ms() + PROBE_MS
+            if !d.is_connected(c) { connection = .None }
+        }
+        for id in session_ids(d)? {
+            if (retry_at.lookup(id) ?? 0) > now_ms() { continue }
+            w.start_next(d, id)?
+            let s = SessionLog.open(d, id)?
+            if s.unsent.is_empty() || connection is .None { continue }
+            if s.flush(d)? is .Some(problem) {
+                say("${id}: the server didn't take the transcript: ${problem}")
+                retry_at.insert(id.clone(), now_ms() + FLUSH_RETRY_MS)
+            }
+        }
+        if cfg.once && has_polled && !w.is_busy() { return }
+
+        let ms = if !w.open_terminals.is_empty() { TERMINAL_POLL_MS } else if connection is .None { RECONNECT_MS } else { POLL_MS }
+        let is_told_to_stop: Option<Option<std.sys.Signal>> = .None
+        if w.turns.is_empty() {
+            w.pump(d, 0)?
+            is_told_to_stop = try std.sys.Signals.wait(signals, .Some(ms * 1_000_000))
+        } else {
+            w.pump(d, ms)?
+            is_told_to_stop = try std.sys.Signals.try_recv(signals)
+        }
+        if is_told_to_stop is .Some(.Some(_)) {
+            say("Stopping")
+            return
+        }
+    }
+}
+
+/// Takes prompts typed in the Shell from this device's own user, when the server is on this computer or
+/// `--allow-shell-prompts` says so.
+fn Device.allow_shell(mut d: Device, cfg: DaemonConfig) needs { Api, std.sys.Stdio } fails { Failure } {
+    let user = if cfg.allow_shell_prompts || is_this_computer(cfg.server) { text_at(get("/api/auth/me")?, "id") } else { "" }
+    if user != d.shell_user && !user.is_empty() { say("Runs prompts typed in the Shell by this device's owner, without a signature") }
+    d.shell_user = user
+}
+
+/// Whether an agent is at work that doesn't wait for a person.
+fn Work.is_busy(w: Work) -> bool { w.turns.find_index({ t => !t.needs_approval }).is_some() }
+
+/// The server refuses a sender whose connection was replaced before it looks at who the envelope is for, so an
+/// envelope to nobody tells the two apart. No answer counts as connected, since the next poll will tell.
+fn Device.is_connected(d: Device, connection: i64) -> bool needs { Api, std.sys.Clock, one.core.crypto.Sodium } {
+    let e = one.core.device_link.RelayEnvelope {
+        envelope_id: one.core.crypto.random_hex(16), from_device: d.trust.device_id.clone(), to_device: "", sender_pub_key: "", ciphertext_hex: "", sig_hex: "", sent_at_ms: now_ms(),
+    }
+    let answer = Api.send(.Post, "/relay/send", "{\"connection\":${connection},\"envelope\":${std.json.encode(e)}}") ?? return true
+    answer.status != 403
+}
+
+/// Takes what waits for this device and runs it.
+fn poll(mut d: Device, mut w: Work, connection: i64) -> Result<(), Failure> needs { Api, Hands, std.sys.Stdio } {
+    try {
+        let answer = get("/relay/poll/${d.trust.device_id}?connection=${connection}")?
+        for v in items_at(answer, "envelopes") {
+            let told = try handle(mut d, mut w, connection, v)
+            if told is .Err(Failure { message }) { say("Refused a command: ${message}") }
+        }
+        .Ok(())
+    } catch { Failure { message } => .Err(Failure { message }) }
+}
+
+/// Checks and runs one envelope. Fails when it's refused, before anything ran.
+fn handle(mut d: Device, mut w: Work, connection: i64, envelope: std.json.Value) needs { Api, Hands, std.sys.Stdio } fails { Failure } {
+    let e = std.json.decode<one.core.device_link.RelayEnvelope>(envelope.encode()) ?? fail Failure { message: "the envelope is malformed" }
+    let now = now_ms()
+    let Incoming { command, reply_to, refusal } = d.read_envelope(e, now)?
+    if !refusal.is_empty() {
+        // Whoever typed it is looking at the session, not at this log.
+        if command.command is .SessionTurn { session_id, .. } {
+            let s = SessionLog.open(d, session_id)?
+            s.add(d, .System, "{\"type\":\"error\",\"error\":${quoted(refusal)}}")
+            s.keep(d)?
+        }
+        fail Failure { message: refusal }
+    }
+    d.accept(command, now)?
+    let scope = command.command.scope()
+    let result = try w.run(d, command.command)
+    let problem = match result { .Ok(_) => "", .Err(f) => f.message.clone() }
+    say("${scope.service}.${scope.method}: ${if problem.is_empty() { "ok" } else { problem }}")
+    let .Some(peer) = reply_to else { return }
+    let part = match result { .Ok(json) => "\"ok\":true,\"result\":${json}", .Err(f) => "\"ok\":false,\"error\":${quoted(f.message)}" }
+    let reply = d.envelope(peer, "{\"type\":\"result\",\"envelope_id\":${quoted(e.envelope_id)},${part}}", now_ms())?
+    let sent = try post("/relay/send", "{\"connection\":${connection},\"envelope\":${std.json.encode(reply)}}")
+    if sent is .Err(f) { say("Couldn't answer ${peer.device_id}: ${f.message}") }
+}

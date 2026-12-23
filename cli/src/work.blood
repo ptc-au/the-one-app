@@ -1,0 +1,260 @@
+namespace one.cli
+
+// Running accepted commands. Nothing here checks who sent one: `Device.accept` already did.
+
+/// What this device is doing now.
+linear struct Work { turns: Vec<Turn>, terminals: one.core.device_link.PtyManager, open_terminals: Vec<str>, helpers: Vec<Helper> }
+linear struct Helper { name: str, native: one.core.device_link.NativeHelper }
+
+priv bundle Hands = { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, pty.PtySys, one.core.crypto.Sodium }
+
+fn Work.new() -> Work { Work { turns: Vec.new_linear(), terminals: one.core.device_link.PtyManager.new(), open_terminals: [], helpers: Vec.new_linear() } }
+
+/// Stops everything this device started.
+fn Work.stop(move w: Work) needs { Hands } {
+    let Work { turns, terminals, helpers, .. } = move w
+    Vec.drain_with(move turns) { move t =>
+        let Turn { run, .. } = move t
+        one.core.device_link.DriverRun.stop(move run)
+    }
+    Vec.drain_with(move helpers) { move h =>
+        let Helper { native, .. } = move h
+        one.core.device_link.NativeHelper.stop(move native)
+    }
+    one.core.device_link.PtyManager.close_all(move terminals)
+}
+
+priv const MAX_FILE: u64 = 4_194_304
+priv const HELPER_TIMEOUT_MS: u64 = 60_000
+
+priv fn host_failure(e: one.core.device_link.HostError) -> Failure { Failure { message: "${e}" } }
+
+/// Runs a command and gives its answer as JSON.
+fn Work.run(mut w: Work, d: Device, command: one.core.device_link.DeviceCommand) -> str needs { Api, Hands } fails { Failure } {
+    match command {
+        .SessionTurn { session_id, driver, prompt } => {
+            let s = SessionLog.open(d, session_id)?
+            s.waiting.push(Prompt { driver: driver.clone(), text: prompt.clone() })
+            s.keep(d)?
+            w.start_next(d, session_id)?
+            "{}"
+        },
+        .SessionApproval { session_id, request_id, approved } => { w.approve(d, session_id, request_id, approved)?; "{}" },
+        .DeviceToolCall { service, method, args_json } => {
+            let args = parse_json(args_json, "the arguments")?
+            match service {
+                "files" => run_files(d, method, args)?,
+                "pty" => w.run_terminal(d, method, args)?,
+                _ => w.call_helper(d, service, method, args_json)?,
+            }
+        },
+        .WorktreeOp { repo, action } => try { std.json.encode(one.core.device_link.run_worktree(d.policy, repo, action)?) } catch {
+            std.sys.IoError { .. } => fail Failure { message: "git couldn't use ${repo}" },
+            e => fail host_failure(e),
+        },
+        .PtyInput { pty_id, data_hex } => {
+            let bytes = one.core.crypto.from_hex(data_hex) ?? fail Failure { message: "data_hex isn't hex" }
+            try { w.terminals.write(pty_id, bytes)? } catch {
+                std.sys.IoError { .. } => fail Failure { message: "the program in ${pty_id} takes no input" },
+                e => fail host_failure(e),
+            }
+            "{}"
+        },
+        .PtyResize { pty_id, rows, cols } => {
+            try { w.terminals.resize(pty_id, rows, cols)? } catch {
+                std.sys.IoError { .. } => fail Failure { message: "can't resize ${pty_id}" },
+                e => fail host_failure(e),
+            }
+            "{}"
+        },
+        .ScheduledPrompt { .. } | .InstallDeviceService { .. } | .SyncAgentContext { .. } => fail Failure { message: "this device can't do that yet" },
+    }
+}
+
+/// `read { path }`, `write { path, text | data_hex }` and `list { path }`, inside the policy's folders.
+priv fn run_files(d: Device, method: str, args: std.json.Value) -> str needs { std.os.Libc, std.sys.Fs } fails { Failure } {
+    let path = text_at(args, "path")
+    try {
+        match method {
+            "read" => {
+                let bytes = one.core.device_link.read_file(d.policy, path, MAX_FILE)?
+                let text = std.bytes.to_str(bytes) catch { _ => return "{\"data_hex\":${quoted(one.core.crypto.to_hex(bytes))}}" }
+                "{\"text\":${quoted(text)}}"
+            },
+            "write" => {
+                let hex = text_at(args, "data_hex")
+                let bytes = if hex.is_empty() { std.bytes.of_str(text_at(args, "text")) } else {
+                    one.core.crypto.from_hex(hex) ?? fail Failure { message: "data_hex isn't hex" }
+                }
+                one.core.device_link.write_file(d.policy, path, bytes)?
+                "{\"bytes\":${bytes.len()}}"
+            },
+            "list" => {
+                let out: Vec<str> = []
+                for e in one.core.device_link.list_dir(d.policy, path)? {
+                    let kind = match e.kind { .Dir => "dir", .File => "file", .Symlink => "link", _ => "other" }
+                    out.push("{\"name\":${quoted(e.name)},\"kind\":${quoted(kind)}}")
+                }
+                "{\"entries\":${json_list(out)}}"
+            },
+            _ => fail Failure { message: "files has no '${method}'" },
+        }
+    } catch {
+        Failure { message } => fail Failure { message },
+        std.sys.IoError { .. } => fail Failure { message: "can't ${method} ${path}" },
+        e => fail host_failure(e),
+    }
+}
+
+/// `open { program, args, cwd, rows, cols }`, `read { pty_id }` and `close { pty_id }`.
+priv fn Work.run_terminal(mut w: Work, d: Device, method: str, args: std.json.Value) -> str needs { Hands } fails { Failure } {
+    let id = text_at(args, "pty_id")
+    try {
+        match method {
+            "open" => {
+                let words = [v.as_str() ?? "" for v in items_at(args, "args")]
+                let (rows, cols) = (int_at(args, "rows"), int_at(args, "cols"))
+                if rows < 1 || rows > 1000 || cols < 1 || cols > 1000 { fail Failure { message: "rows and cols go from 1 to 1000" } }
+                let made = w.terminals.open(d.policy, text_at(args, "program"), words, text_at(args, "cwd"), rows.to_u16(), cols.to_u16())?
+                w.open_terminals.push(made.clone())
+                "{\"pty_id\":${quoted(made)}}"
+            },
+            "read" => {
+                let _ = w.terminals.pump(id, 50)?
+                let out = w.terminals.take_output(id)?
+                "{\"data_hex\":${quoted(one.core.crypto.to_hex(out))},\"exited\":${w.terminals.exit_status(id)?.is_some()}}"
+            },
+            "close" => {
+                let _ = w.terminals.close(id)?
+                w.open_terminals.retain { t => t != id }
+                "{}"
+            },
+            _ => fail Failure { message: "pty has no '${method}'" },
+        }
+    } catch {
+        Failure { message } => fail Failure { message },
+        std.sys.IoError { .. } => fail Failure { message: "the terminal failed" },
+        e => fail host_failure(e),
+    }
+}
+
+/// Calls a native helper, described by `<helpers-dir>/<name>.json` and signed by someone this device trusts.
+/// A helper stays open for the next call, and one that broke is started again.
+priv fn Work.call_helper(mut w: Work, d: Device, name: str, method: str, args_json: str) -> str needs { Hands } fails { Failure } {
+    if !is_skill_name(name) { fail Failure { message: "'${name}' isn't a helper's name" } }
+    let at = w.helpers.find_index { h => h.name == name }
+    if at is .None {
+        let package = load<one.core.device_link.HelperPackage>(d.helpers_dir, "${name}.json")? ?? fail Failure { message: "this device has no '${name}'" }
+        if !std.path.is_abs(package.path) { package.path = std.path.join(d.helpers_dir, package.path) }
+        let native = try {
+            one.core.device_link.NativeHelper.launch(d.trust, package, |key: str, message: [u8], sig: str| -> bool { verify(key, message, sig) })?
+        } catch {
+            std.sys.IoError { .. } => fail Failure { message: "can't start '${name}'" },
+            e => fail host_failure(e),
+        }
+        w.helpers.push_linear(Helper { name: name.clone(), native: move native })
+    }
+    let i = at ?? w.helpers.len() - 1
+    try { return w.helpers[i].native.call(method, args_json, HELPER_TIMEOUT_MS)? } catch {
+        // It answered, so it still works.
+        one.core.device_link.HostError.HelperFailed { message, .. } => fail Failure { message },
+        _ => (),
+    }
+    let Helper { native, .. } = w.helpers.remove(i) ?? fail Failure { message: "'${name}' stopped" }
+    one.core.device_link.NativeHelper.stop(move native)
+    fail Failure { message: "'${name}' stopped answering" }
+}
+
+// --- Sessions ---
+
+priv fn Work.turn_of(w: Work, id: str) -> Option<u64> { w.turns.find_index({ t => t.session_id == id }) }
+
+/// Starts the session's next prompt, unless its agent is still at work on the last one.
+fn Work.start_next(mut w: Work, d: Device, id: str) needs { Api, Hands } fails { Failure } {
+    if w.turn_of(id) is .Some(_) { return }
+    let s = SessionLog.open(d, id)?
+    while !s.waiting.is_empty() {
+        let next = s.waiting[0].clone()
+        s.waiting = s.waiting[1..s.waiting.len()].to_vec()
+        s.add(d, .User, "{\"text\":${quoted(next.text)}}")
+        s.is_running = true
+        s.keep(d)?
+        let problem = try {
+            let run = start_agent(d, s, next)?
+            w.turns.push_linear(Turn { session_id: id.clone(), driver: next.driver.clone(), run: move run, text: "", needs_approval: false })
+            return
+        } catch { Failure { message } => message }
+        s.add(d, .System, "{\"type\":\"error\",\"error\":${quoted(problem)}}")
+        s.is_running = false
+        s.keep(d)?
+    }
+}
+
+priv fn start_agent(d: Device, s: SessionLog, p: Prompt) -> one.core.device_link.DriverRun needs { Api, Hands } fails { Failure } {
+    let config = thing_config(s.chain.session_id)?
+    let (cwd, model) = (text_at(config, "cwd"), text_at(config, "model"))
+    let request = one.core.device_link.DriverRequest {
+        kind: driver_kind(p.driver)?, prompt: p.text.clone(), cwd: if cwd.is_empty() { d.policy.worktree_dir.clone() } else { cwd }
+        model: if model.is_empty() { .None } else { .Some(model) }
+        resume_id: if s.native_id.is_empty() || s.native_driver != p.driver { .None } else { .Some(s.native_id.clone()) }
+    }
+    try { one.core.device_link.DriverRun.start(d.policy, request)? } catch {
+        std.sys.IoError { .. } => fail Failure { message: "can't start ${p.driver} in ${request.cwd}" },
+        one.core.device_link.HostError.ProgramNotAllowed { program } => fail Failure { message: "${program} isn't installed on this device" },
+        one.core.device_link.HostError.OutsideRoots { path } => fail Failure { message: "this device's policy.json doesn't let agents work in ${path}" },
+        e => fail host_failure(e),
+    }
+}
+
+priv fn Work.approve(mut w: Work, d: Device, id: str, request_id: str, approved: bool) needs { Hands } fails { Failure } {
+    let at = w.turn_of(id) ?? fail Failure { message: "no agent is at work in ${id}" }
+    try { w.turns[at].run.answer_approval(request_id, approved)? } catch {
+        std.sys.IoError { .. } => fail Failure { message: "the agent stopped listening" },
+        e => fail host_failure(e),
+    }
+    w.turns[at].needs_approval = false
+    let s = SessionLog.open(d, id)?
+    s.add(d, .System, "{\"type\":\"approval_answer\",\"id\":${quoted(request_id)},\"allow\":${approved},\"text\":${quoted(if approved { "Allowed" } else { "Denied" })}}")
+    s.keep(d)?
+}
+
+/// Reads what agents and terminals have to say, for about `ms`, and signs it into the transcripts.
+fn Work.pump(mut w: Work, d: Device, ms: u64) needs { Api, Hands } fails { Failure } {
+    for id in w.open_terminals { let _: Option<u64> = try w.terminals.pump(id, 0) }
+    if w.turns.is_empty() { return }
+    let wait = std.num.max(ms / w.turns.len(), 1)
+    let ended: Vec<str> = []
+    for i in 0..w.turns.len() {
+        let got: Vec<one.core.device_link.DriverEvent> = []
+        // The first wait is for something to happen. After that, take what's already there.
+        let patience = wait
+        for _ in 0u64..200u64 {
+            let more: Option<Vec<one.core.device_link.DriverEvent>> = try w.turns[i].run.next_events(patience)
+            let .Some(events) = more else { got.push(.Error { message: "lost the agent" }); break }
+            if events.is_empty() && patience == 1 { break }
+            for e in events { got.push(e.clone()) }
+            if w.turns[i].run.is_finished() { break }
+            patience = 1
+        }
+        if got.is_empty() { continue }
+        let s = SessionLog.open(d, w.turns[i].session_id)?
+        let is_over = w.turns[i].run.is_finished()
+        for e in got {
+            if e is .ApprovalRequest { .. } { w.turns[i].needs_approval = true }
+            if e is .Done { .. } | .Error { .. } { is_over = true }
+            if e is .Done { resume_id } && !resume_id.is_empty() { s.native_id = resume_id.clone(); s.native_driver = w.turns[i].driver.clone() }
+            s.record(d, mut w.turns[i].text, e)
+        }
+        if is_over {
+            s.is_running = false
+            ended.push(s.chain.session_id.clone())
+        }
+        s.keep(d)?
+    }
+    for id in ended {
+        let at = w.turn_of(id) ?? continue
+        let Turn { run, .. } = w.turns.remove(at) ?? continue
+        one.core.device_link.DriverRun.stop(move run)
+        w.start_next(d, id)?
+    }
+}

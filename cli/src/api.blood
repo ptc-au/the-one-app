@@ -1,0 +1,91 @@
+namespace one.cli
+
+struct Reply { status: u16, text: str }
+
+/// The signed-in person's requests to one server.
+service Api {
+    /// Fails only when no answer came. Any status is an answer.
+    fn send(method: http.Method, path: str, body: str) -> Reply fails { Failure }
+}
+
+layer LiveApi(move server: str, move token: str): Api needs { http.Client } {
+    fn send(method: http.Method, path: str, body: str) -> Reply fails { Failure } { send_live(server, token, method, path, body)? }
+}
+
+priv fn send_live(server: str, token: str, method: http.Method, path: str, body: str) -> Reply needs { http.Client } fails { Failure } {
+    let req = http.ClientRequest.new(method, "${server}${path}")
+    if !body.is_empty() { req = http.ClientRequest.with_json_body(move req, body) }
+    if !token.is_empty() {
+        req = http.ClientRequest.with_bearer(move req, token) ?? fail Failure { message: "the token has characters that can't be sent" }
+    }
+    req = http.ClientRequest.with_max_response_bytes(move req, 67_108_864)
+    try {
+        let res = http.Client.execute(req)?
+        Reply { status: res.status, text: std.text.from_utf8_lossy(res.bytes()) }
+    } catch {
+        http.ClientError.Response { status, body, .. } => Reply { status, text: std.text.from_utf8_lossy(body) },
+        e => fail Failure { message: "no answer from ${server}: ${e.describe()}" },
+    }
+}
+
+fn Reply.is_ok(r: Reply) -> bool { r.status >= 200 && r.status < 300 }
+
+/// The server's own words for what went wrong.
+fn Reply.problem(r: Reply) -> str {
+    let v = std.json.Value.parse(r.text) ?? return "the server answered ${r.status}"
+    let said = text_at(v, "error")
+    if said.is_empty() { "the server answered ${r.status}" } else { said }
+}
+
+fn Reply.json(r: Reply) -> std.json.Value fails { Failure } {
+    if !r.is_ok() { fail Failure { message: r.problem() } }
+    parse_json(r.text, "the server's answer")?
+}
+
+fn get(path: str) -> std.json.Value needs { Api } fails { Failure } { Api.send(.Get, path, "")?.json()? }
+
+fn post(path: str, body: str) -> std.json.Value needs { Api } fails { Failure } { Api.send(.Post, path, body)?.json()? }
+
+/// Runs a tool. `input` is a JSON object.
+fn call_tool(tool: str, thing_id: str, input: str) -> std.json.Value needs { Api } fails { Failure } {
+    let answer = post("/api/rpc", "{\"tool\":${quoted(tool)},\"thing_id\":${quoted(thing_id)},\"input\":${input}}")?
+    answer.get("result") ?? std.json.object().finish()
+}
+
+struct Server { url: str, token: str }
+
+priv const DEFAULT_SERVER: str = "http://127.0.0.1:8780"
+
+/// The server and token from the options, then the environment, then the token the server left on this computer.
+fn Args.server(a: Args) -> Server needs { std.sys.Env, std.sys.Fs } fails { Failure } {
+    let url = a.get("server") ?? std.sys.Env.var_non_empty("ONE_SERVER") ?? DEFAULT_SERVER
+    while url.ends_with("/") { url = url[0..url.len() - 1].clone() }
+    if !is_private_link(url) { fail Failure { message: "${url} would send your sign-in unencrypted: use https" } }
+    let token = a.get("token") ?? ""
+    if token.is_empty() && !a.has("token-file") { token = std.sys.Env.var("ONE_TOKEN") ?? "" }
+    if token.is_empty() {
+        let path = a.get("token-file") ?? home_path(".local/share/one-v2/owner.token")
+        token = try { std.sys.Fs.read_text(path)?.trim() } catch {
+            _ => fail Failure { message: "no sign-in token: pass --token or --token-file, or set ONE_TOKEN (tried ${path})" },
+        }
+    }
+    Server { url, token }
+}
+
+/// Whether nobody on the way can read what goes to `url`: https, this computer, or a Tailscale address,
+/// which Tailscale encrypts itself.
+fn is_private_link(url: str) -> bool {
+    let u = std.url.parse(url) ?? return false
+    if u.host.is_empty() || !u.userinfo.is_empty() { return false }
+    if u.scheme == "https" { return true }
+    if u.scheme != "http" { return false }
+    if is_this_computer(url) || u.host.ends_with(".ts.net") { return true }
+    // 100.64.0.0/10
+    (std.sys.Ipv4Addr.parse(u.host) ?? return false).bits() >> 22 == 401
+}
+
+fn is_this_computer(url: str) -> bool {
+    let u = std.url.parse(url) ?? return false
+    if u.host == "localhost" || u.host == "[::1]" { return true }
+    (std.sys.Ipv4Addr.parse(u.host) ?? return false).bits() >> 24 == 127
+}

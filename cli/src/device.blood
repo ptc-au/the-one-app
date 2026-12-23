@@ -1,0 +1,214 @@
+namespace one.cli
+
+// This device: its identity, whom it obeys, and what it may touch. All of it is in `<data-dir>`, where
+// the server can't write.
+
+/// A device that may ask for an answer. The server hands out box keys too, but it could swap in its own and
+/// read what comes back, so only `one device trust` adds one here.
+@derive(std.Json)
+struct Peer { device_id: str, sign_key: str, box_key: str }
+
+@derive(std.Json)
+struct TrustFile { peers: Vec<Peer>, trusted_publishers: Vec<str>, grants: Vec<one.core.device_link.DeviceGrant> }
+
+/// `policy.json`, for people to edit.
+@derive(std.Json)
+struct PolicyFile {
+    /// The folders agents and commands may work in. Never put the data folder itself here: it has the keys.
+    roots: Vec<str>,
+    /// More programs that may run, on top of the known ones found on PATH.
+    programs: Vec<one.core.device_link.AllowedProgram>,
+}
+
+/// Which device this is on the server.
+@derive(std.Json)
+priv struct Enrolled { server: str, device_id: str }
+
+priv const ENROLLED_FILE: str = "device.json"
+priv const TRUST_FILE: str = "trust.json"
+priv const POLICY_FILE: str = "policy.json"
+priv const REPLAY_FILE: str = "replay.json"
+priv const KNOWN_PROGRAMS: [str; 7] = ["claude", "codex", "opencode", "git", "bash", "zsh", "sh"]
+priv const MAX_AGE_MS: i64 = 600_000
+priv const MAX_SKEW_MS: i64 = 120_000
+
+struct Device {
+    dir: str, helpers_dir: str, keys: Keys
+    peers: Vec<Peer>, trust: one.core.device_link.DeviceTrustConfig
+    policy: one.core.device_link.HostPolicy
+    /// Whose prompts run without a signature, or `""` for nobody's. The server says who typed one, so this trusts
+    /// the server.
+    shell_user: str
+    replay: one.core.device_link.ReplayGuard
+}
+
+fn Device.open(dir: str, helpers_dir: str) -> Device needs { std.sys.Env, std.sys.Fs, one.core.crypto.Sodium } fails { Failure } {
+    let keys = Keys.open(dir)?
+    let trust = open_trust(dir)?
+    let work = std.path.join(dir, "work")
+    make_private_dir(work)?
+    let policy = load<PolicyFile>(dir, POLICY_FILE)? ?? PolicyFile { roots: [work.clone()], programs: [] }
+    save(dir, POLICY_FILE, policy)?
+    for root in policy.roots {
+        if holds(root, dir) { fail Failure { message: "policy.json lets agents into ${root}, which holds this device's keys: name narrower folders" } }
+    }
+    let programs = policy.programs.clone()
+    for name in KNOWN_PROGRAMS {
+        if std.sys.which(name, .BinaryOnly) is .Some(path) { programs.push(one.core.device_link.AllowedProgram { name: name.clone(), path }) }
+    }
+    let owner = owner_key(dir, keys)?
+    Device {
+        dir: dir.clone(), helpers_dir: helpers_dir.clone(), keys, peers: trust.peers
+        trust: one.core.device_link.DeviceTrustConfig { device_id: "", owner_pub_key: owner, trusted_publishers: trust.trusted_publishers, grants: trust.grants }
+        policy: one.core.device_link.HostPolicy { programs, roots: policy.roots, worktree_dir: work }, shell_user: ""
+        replay: load<one.core.device_link.ReplayGuard>(dir, REPLAY_FILE)? ?? one.core.device_link.ReplayGuard.new(MAX_AGE_MS, MAX_SKEW_MS)
+    }
+}
+
+/// Whether `dir` is `root` or inside it, once links are followed.
+priv fn holds(root: str, dir: str) -> bool needs { std.sys.Fs } {
+    let (outer, inner) = (std.path.resolve(root) ?? return false, std.path.resolve(dir) ?? return true)
+    outer == inner || std.path.is_under_in(std.path.host_flavor(), inner, outer)
+}
+
+priv fn open_trust(dir: str) -> TrustFile needs { std.sys.Fs } fails { Failure } {
+    load<TrustFile>(dir, TRUST_FILE)? ?? TrustFile { peers: [], trusted_publishers: [], grants: [] }
+}
+
+/// Lets `peer` ask this device for answers, in place of what was there for its id.
+fn trust_peer(dir: str, peer: Peer) needs { std.sys.Fs } fails { Failure } {
+    if !is_key(peer.sign_key) || !is_key(peer.box_key) { fail Failure { message: "a key is 64 hex digits" } }
+    make_private_dir(dir)?
+    let trust = open_trust(dir)?
+    trust.peers.retain { p => p.device_id != peer.device_id }
+    trust.peers.push(peer.clone())
+    save(dir, TRUST_FILE, trust)?
+}
+
+/// Whether to run `cmd`. The used nonce is on disk before this says yes, so a crash can't make it run twice.
+fn Device.accept(mut d: Device, cmd: one.core.device_link.SignedCommand, now: i64) needs { std.sys.Fs, one.core.crypto.Sodium } fails { Failure } {
+    let checked = one.core.device_link.verify_incoming(d.trust, mut d.replay, cmd, now,
+        |key: str, message: [u8], sig: str| -> bool { verify(key, message, sig) })
+    if checked is .Err(why) { fail Failure { message: "${why}" } }
+    save(d.dir, REPLAY_FILE, d.replay)?
+}
+
+/// A command for `device_id`, signed with these keys.
+fn Keys.command(k: Keys, device_id: str, command: one.core.device_link.DeviceCommand, now: i64) -> one.core.device_link.SignedCommand needs { one.core.crypto.Sodium } {
+    one.core.device_link.SignedCommand.signed(one.core.device_link.SignedCommand {
+        device_id: device_id.clone(), author_pub_key: k.sign_public.clone(), grant_id: "", grant_sig: "", nonce: one.core.crypto.random_hex(16),
+        issued_at_ms: now, command: command.clone(), payload_sig: "",
+    }) { bytes => k.sign(bytes) }
+}
+
+// --- Getting in ---
+
+/// How a try to get online went.
+enum Link { Online { connection: i64 }, Pending { message: str }, Unreachable { message: str } }
+
+/// Asks to join, unless this device already did on this server.
+fn Device.enroll(mut d: Device, server: str, name: str) needs { Api, std.sys.Env, std.sys.Fs, std.sys.Stdio, one.core.crypto.Sodium } fails { Failure } {
+    if load<Enrolled>(d.dir, ENROLLED_FILE)? is .Some(e) && e.server == server {
+        d.trust.device_id = e.device_id.clone()
+        return
+    }
+    let os = match std.os.target() { .MacOs => "macos", .Windows => "windows", _ => "linux" }
+    let arch = match std.os.host_cpu() { .X86_64 => "x86_64", .Aarch64 => "aarch64" }
+    let answer = post("/api/devices/enroll", "{\"name\":${quoted(name)},\"os\":${quoted(os)},\"arch\":${quoted(arch)},\"sign_key\":${quoted(d.keys.sign_public)},\"box_key\":${quoted(d.keys.box_public)}}")?
+    let id = text_at(answer, "id")
+    if id.is_empty() { fail Failure { message: "the server gave this device no id" } }
+    save(d.dir, ENROLLED_FILE, Enrolled { server: server.clone(), device_id: id.clone() })?
+    say("Enrolled ${name} as ${id}\nFingerprint: ${d.keys.fingerprint()}")
+    d.trust.device_id = id
+}
+
+fn Device.forget_enrollment(d: Device) needs { std.sys.Fs } fails { Failure } {
+    save(d.dir, ENROLLED_FILE, Enrolled { server: "", device_id: "" })?
+}
+
+/// Proves to the server that this device holds its key. Fails when trying again can't help.
+fn Device.connect(mut d: Device, server: str, name: str) -> Link
+    needs { Api, std.sys.Env, std.sys.Fs, std.sys.Stdio, one.core.crypto.Sodium } fails { Failure }
+{
+    // The server may be starting or restarting, so only its plain no ends this.
+    d.enroll(server, name) catch { Failure { message } => return .Unreachable { message } }
+    let id = quoted(d.trust.device_id)
+    let asked = Api.send(.Post, "/relay/connect", "{\"device_id\":${id}}") catch { Failure { message } => return .Unreachable { message } }
+    if asked.status == 404 {
+        // The server doesn't know this device any more, so it has to ask again.
+        d.forget_enrollment()?
+        return .Unreachable { message: "the server doesn't know this device: enrolling it again" }
+    }
+    if asked.status == 403 {
+        if asked.problem().contains("is pending") { return .Pending { message: "${asked.problem()}\nApprove it with: one device approve ${d.trust.device_id}" } }
+        fail Failure { message: asked.problem() }
+    }
+    let asked_json = asked.json() catch { Failure { message } => return .Unreachable { message } }
+    let challenge = text_at(asked_json, "challenge")
+    let signature = d.keys.sign(std.bytes.of_str("one-relay-connect:${challenge}"))
+    let answer = post("/relay/connect", "{\"device_id\":${id},\"challenge\":${quoted(challenge)},\"signature\":${quoted(signature)}}") catch { Failure { message } => return .Unreachable { message } }
+    .Online { connection: int_at(answer, "connection") }
+}
+
+// --- Envelopes ---
+
+/// What a device does with an envelope: run a command, and perhaps answer whoever sent it.
+struct Incoming {
+    command: one.core.device_link.SignedCommand, reply_to: Option<Peer>
+    /// Why this must not run, for a prompt from the Shell that this device doesn't take.
+    refusal: str
+}
+
+/// The text inside an envelope: sealed to this device, or plain JSON.
+priv fn Device.unseal(d: Device, e: one.core.device_link.RelayEnvelope) -> str needs { one.core.crypto.Sodium } fails { Failure } {
+    if e.ciphertext_hex.starts_with("{") { return e.ciphertext_hex.clone() }
+    try {
+        std.text.from_utf8_lossy(one.core.crypto.seal_open(
+            one.core.crypto.from_hex(d.keys.box_public)?, one.core.crypto.from_hex(d.keys.box_secret)?, one.core.crypto.from_hex(e.ciphertext_hex)?,
+        )?)
+    } catch { _ => fail Failure { message: "it can't be opened with this device's key" } }
+}
+
+/// Reads an envelope. Nothing in it is trusted yet: `accept` still has to check the command.
+fn Device.read_envelope(d: Device, e: one.core.device_link.RelayEnvelope, now: i64) -> Incoming needs { one.core.crypto.Sodium } fails { Failure } {
+    let text = d.unseal(e)?
+    let v = parse_json(text, "the message")?
+    let kind = text_at(v, "type")
+    let refusal: str = ""
+    let signed = match kind {
+        "" => text,
+        "command" => match v.get_first_view("signed") { .Some(s) => s.encode(), .None => "" },
+        "sign_and_run" => {
+            if d.shell_user.is_empty() || text_at(v, "user_id") != d.shell_user {
+                refusal = "Nobody signed this message, so this device didn't run it. Send it with `one session send`, or start the device with --allow-shell-prompts to take its owner's messages from the Shell."
+            }
+            let raw = match v.get_first_view("command") { .Some(c) => c.encode(), .None => "" }
+            let command = std.json.decode<one.core.device_link.DeviceCommand>(raw) ?? fail Failure { message: "its command is malformed" }
+            // Shell messages are only ever prompts. Anything more needs a real signature.
+            if !(command is .SessionTurn { .. }) { fail Failure { message: "only a prompt can come without a signature" } }
+            std.json.encode(d.keys.command(d.trust.device_id, command, now))
+        },
+        // A plugin on the server asks. Nobody signed it, and there is no way to answer it.
+        "request" => fail Failure { message: "nobody signed the server's request for ${text_at(v, "op")}" },
+        _ => fail Failure { message: "it's a '${kind}', which this device doesn't know" },
+    }
+    let command = std.json.decode<one.core.device_link.SignedCommand>(signed) ?? fail Failure { message: "it isn't a signed command" }
+    let reply_to: Option<Peer> = .None
+    for p in d.peers {
+        // Only whoever signed the command gets its answer, not somebody who passes it on.
+        if p.device_id == e.from_device && p.sign_key == command.author_pub_key
+            && e.is_from(p.sign_key, d.trust.device_id, |key: str, message: [u8], sig: str| -> bool { verify(key, message, sig) }) { reply_to = .Some(p.clone()) }
+    }
+    Incoming { command, reply_to, refusal }
+}
+
+/// `message` sealed to `to` and signed by this device.
+fn Device.envelope(d: Device, to: Peer, message: str, now: i64) -> one.core.device_link.RelayEnvelope needs { one.core.crypto.Sodium } fails { Failure } {
+    let sealed = try { one.core.crypto.seal(one.core.crypto.from_hex(to.box_key)?, std.bytes.of_str(message))? } catch {
+        _ => fail Failure { message: "the box key of ${to.device_id} is damaged" },
+    }
+    one.core.device_link.RelayEnvelope.signed(one.core.device_link.RelayEnvelope {
+        envelope_id: one.core.crypto.random_hex(16), from_device: d.trust.device_id.clone(), to_device: to.device_id.clone(),
+        sender_pub_key: d.keys.sign_public.clone(), ciphertext_hex: one.core.crypto.to_hex(sealed), sig_hex: "", sent_at_ms: now,
+    }) { bytes => d.keys.sign(bytes) }
+}

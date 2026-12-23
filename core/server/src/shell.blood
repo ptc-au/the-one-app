@@ -104,7 +104,8 @@ pub fn Core.snapshot_json(mut c: Core, who: Who) -> str needs { Base } fails { F
         let config = n.config()
         let shape = c.shape_of(n.type_id)
         let is_secret = n.type_id == one.core.store.SERVER_ENCRYPTED || n.type_id == one.core.store.E2E_ENCRYPTED
-        let url = if shape.pages { "/s/${n.id}/" } else { text_or(config, "url", "") }
+        // Browsers can't send a token, so the address itself opens the page.
+        let url = if shape.pages { c.page_url(who.caller, n.id)? } else { text_or(config, "url", "") }
         things.push("{\"id\":${quoted(n.id)},\"workspace\":${quoted(n.parent_id ?? "")},\"type\":${quoted(n.type_id)},\"name\":${quoted(n.title)},\"url\":${quoted(url)},\"toml\":${quoted(n.config_toml)},\"device\":${quoted(text_or(config, "device", ""))},\"private\":${is_secret}}")
         if shape.calls.contains("render") {
             let layout = match c.memory.layouts.get_view(layout_key(who, n.id)) { .Some(l) => l.json.clone(), .None => text_layout("Loading") }
@@ -132,7 +133,10 @@ pub fn Core.is_session(c: Core, n: Node) -> bool {
 pub fn Core.session_json(mut c: Core, n: Node, all: Vec<Node>) -> str needs { std.sys.Fs } fails { Fault } {
     let config = n.config()
     let messages: Vec<str> = []
-    for r in c.rows("SELECT role, content_json FROM transcript WHERE session_id = ? ORDER BY seq DESC LIMIT ?", [text(n.id), bsqlite.OwnedVal.Int(MAX_MESSAGES)])? {
+    for r in c.rows("SELECT role, content_json FROM (
+            SELECT seq AS at, 0 AS id, role, content_json FROM transcript WHERE session_id = ?1
+            UNION ALL SELECT after_seq, id, role, content_json FROM session_messages WHERE session_id = ?1
+        ) ORDER BY at DESC, id DESC LIMIT ?2", [text(n.id), bsqlite.OwnedVal.Int(MAX_MESSAGES)])? {
         let content = object_of(cell(r, 1))
         let said = text_at(content, "text") ?? text_at(content, "name") ?? text_or(content, "error", "")
         if !said.is_empty() { messages.push("{\"role\":${quoted(cell(r, 0))},\"text\":${quoted(said)}}") }
@@ -180,15 +184,10 @@ pub fn Core.party_name(mut c: Core, p: one.core.store.Party) -> (str, str) needs
 pub fn Core.devices_json(mut c: Core, who: Who) -> (Vec<str>, Vec<str>) needs { Base } fails { Fault } {
     let devices: Vec<str> = []
     let grants: Vec<str> = []
-    let sees_all = c.is_network_owner(who.caller)?
-    let users: Vec<one.core.store.User> = []
-    try { if sees_all { users = c.store.list_users()? } else { users.push(c.store.get_user(who.user_id)?) } } catch { e => fail store_fault(e) }
-    for u in users {
-        for d in try { c.store.list_devices(u.id)? } catch { e => fail store_fault(e) } {
-            if d.status == "revoked" { continue }
-            devices.push("{\"id\":${quoted(d.id)},\"name\":${quoted(d.name)},\"os\":${quoted(d.os)},\"online\":${c.is_online(d.id)},\"fingerprint\":${quoted(fingerprint(d))}}")
-            grants.push("{\"id\":${quoted(d.id)},\"device\":${quoted(d.id)},\"subject\":${quoted(u.name)},\"scope\":\"enroll\",\"status\":${quoted(d.status)}}")
-        }
+    for (d, user) in c.devices_seen(who)? {
+        if d.status == "revoked" { continue }
+        devices.push("{\"id\":${quoted(d.id)},\"name\":${quoted(d.name)},\"os\":${quoted(d.os)},\"online\":${c.is_online(d.id)},\"fingerprint\":${quoted(fingerprint(d))}}")
+        grants.push("{\"id\":${quoted(d.id)},\"device\":${quoted(d.id)},\"subject\":${quoted(user)},\"scope\":\"enroll\",\"status\":${quoted(d.status)}}")
     }
     (devices, grants)
 }
@@ -201,10 +200,24 @@ priv fn shell_action(app: AppServer, who: Who, body: std.json.Value) -> http.Res
     let id = need_text(body, "id")?
     match action {
         "session.send" => {
+            let n = app.with_core(|mut c: Core| -> Node { c.need(who.caller, id, .Viewer)? })?
+            if text_or(n.config(), "device", "") != "" {
+                app.with_core(|mut c: Core| { c.send_from_shell(who, n, body)? })?
+                deliver_events(app)
+                return done()
+            }
+            // One that needs no device is up to its plugin.
+            need_person(who)?
             let said = need_text(body, "text")?
             let _ = call_named(app, who.caller, id, action, object_of("{\"prompt\":${quoted(said)}}"))?
         },
-        "session.handoff" => { let _ = call_named(app, who.caller, id, action, object_of("{\"device\":${quoted(need_text(body, "device")?)}}"))? },
+        "session.handoff" => {
+            let device = need_text(body, "device")?
+            let moved = try call_named(app, who.caller, id, action, object_of("{\"device\":${quoted(device)}}"))
+            // What the plugin couldn't do shows in the session. Not being allowed to is still refused.
+            let problem = match moved { .Ok(_) => "", .Err(f) => if f.status == 502 { f.message.clone() } else { fail f.clone() } }
+            app.with_core(|mut c: Core| { c.after_handoff(who, id, device, problem)? })?
+        },
         "widget.action" => return tap_widget(app, who, id, need_text(body, "tap")?)?,
         _ => app.with_core(|mut c: Core| { c.shell_action(who, action, id, body)? })?,
     }
@@ -233,7 +246,22 @@ priv fn tap_widget(app: AppServer, who: Who, id: str, tap: str) -> http.Response
         let json = tree.encode()
         app.with_core(|mut c: Core| { c.keep_layout(who, n, json) })
     }
-    json_ok("{\"ok\":true,\"open\":${raw_at(answer, "open", "null")}}")
+    let open = match text_at(answer, "open") {
+        .Some(to) => quoted(app.with_core(|mut c: Core| -> str { c.address_from(who.caller, id, to)? })?),
+        .None => "null",
+    }
+    json_ok("{\"ok\":true,\"open\":${open}}")
+}
+
+/// The address behind a widget's `open`: a web address as it is, or a connection's name with an optional path or
+/// query, such as `board?thread=1`, for the page of what it's connected to.
+pub fn Core.address_from(mut c: Core, caller: one.core.world.Caller, widget: str, to: str) -> str needs { Base } fails { Fault } {
+    if to.starts_with("https://") || to.starts_with("http://") { return to.clone() }
+    let cut = std.num.min(to.find("/") ?? to.len(), to.find("?") ?? to.len())
+    let name = to[0..cut].clone()
+    let .Some(conn) = c.connection(widget, name)? else { fail not_found("nothing is connected as '${name}'") }
+    let n = c.need(caller, conn.to_thing, .Viewer)?
+    if c.shape_of(n.type_id).pages { "${c.page_url(caller, n.id)?}${after(to[cut..to.len()].clone(), "/")}" } else { need_text(n.config(), "url")? }
 }
 
 /// The actions that only touch Core.

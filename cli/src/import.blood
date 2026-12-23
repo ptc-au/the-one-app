@@ -1,0 +1,284 @@
+namespace one.cli
+
+// `one import-v1`: copies the board, AGENTS.md and the skills out of the first version. It only ever reads
+// there, and running it again adds nothing.
+
+/// Reads from the first version. There is no way to write through this.
+service OldOne {
+    /// The output of one command, which must be one of `OLD_READS`.
+    fn read(words: [str]) -> str fails { Failure }
+}
+
+/// The only commands `import-v1` may run on the first version.
+priv const OLD_READS: [str; 6] = [
+    "agent-board channels", "agent-board read", "agent-board thread",
+    "agents-md get", "agents-md skills", "agents-md skill",
+]
+priv const MAX_OLD_OUTPUT: u64 = 67_108_864
+
+layer OldCli(program: str): OldOne needs { std.sys.Process } {
+    fn read(words: [str]) -> str fails { Failure } { run_old(program, words)? }
+}
+
+priv fn run_old(program: str, words: [str]) -> str needs { std.sys.Process } fails { Failure } {
+    if words.len() < 2 || !has_word(OLD_READS, "${words[0]} ${words[1]}") {
+        fail Failure { message: "import-v1 only reads from the first version" }
+    }
+    let cmd = std.sys.command(program)
+    for w in words { std.sys.arg(mut cmd, w) }
+    std.sys.timeout(mut cmd, 120_000_000_000)
+    let what = "`${program} ${words[0]} ${words[1]}`"
+    let out = std.sys.run_bytes(cmd, MAX_OLD_OUTPUT) ?? fail Failure { message: "can't run ${what}" }
+    if out.truncated { fail Failure { message: "${what} gave more than this can read" } }
+    if !(out.status is .Code { code } && code == 0) { fail Failure { message: "${what} failed: ${std.text.from_utf8_lossy(out.stderr).trim()}" } }
+    std.text.from_utf8_lossy(out.stdout)
+}
+
+/// An ISO 8601 time as milliseconds since 1970.
+fn ms_of(time: str) -> i64 fails { Failure } {
+    let t = std.time.parse_rfc3339(time) ?? fail Failure { message: "'${time}' isn't a time" }
+    t.ns / 1_000_000i64
+}
+
+// --- The board ---
+
+/// The board's rows, each as the JSON object the server takes.
+struct OldBoard {
+    channels: Vec<str> = [], threads: Vec<str> = [], messages: Vec<str> = []
+    /// Attachments and tasks, which the new board has no place for.
+    attachments: u64 = 0, tasks: u64 = 0
+}
+
+fn read_old_board() -> OldBoard needs { OldOne } fails { Failure } {
+    let board = OldBoard {}
+    let listed = parse_json(OldOne.read(["agent-board", "channels"])?, "the list of channels")?
+    for c in items_at(listed, "channels") {
+        let name = text_at(c, "channel")
+        // The first version doesn't say when a channel was made, so its oldest thread decides.
+        let since = ms_of(text_at(c, "last_at")) ?? 0
+        let before: str = ""
+        loop {
+            let words: Vec<str> = ["agent-board", "read", "--channel", name.clone(), "--limit", "200"]
+            if !before.is_empty() { words.push("--before"); words.push(before.clone()) }
+            let page = parse_json(OldOne.read(words)?, "#${name}")?
+            for t in items_at(page, "threads") {
+                since = std.num.min(since, board.add(t, name, "")?)
+                if int_at(t, "reply_count") > 0 {
+                    let id = text_at(t, "id")
+                    let whole = parse_json(OldOne.read(["agent-board", "thread", "--id", id.clone()])?, "the thread ${id}")?
+                    for r in items_at(whole, "replies") { let _ = board.add(r, name, id)? }
+                }
+            }
+            let next = text_at(page, "next")
+            if next.is_empty() || next == before { break }
+            before = move next
+        }
+        board.channels.push("{\"name\":${quoted(name)},\"created_at\":${since}}")
+    }
+    board
+}
+
+/// Adds a thread, or a reply when `thread` isn't empty, and gives its time.
+priv fn OldBoard.add(mut b: OldBoard, m: std.json.Value, channel: str, thread: str) -> i64 fails { Failure } {
+    let at = ms_of(text_at(m, "created_at"))?
+    let body = text_at(m, "body")
+    // Blocks such as a decision to make have no place of their own, so they stay readable in the text.
+    if m.get_first_view("blocks") is .Some(blocks) && blocks.len() > 0 { body = "${body}\n\n```json\n${blocks.encode()}\n```" }
+    b.attachments += items_at(m, "attachments").len()
+    if m.get_first_view("task") is .Some(task) && !task.is_null() { b.tasks += 1 }
+    let rest = "\"author\":${quoted(text_at(m, "author"))},\"profile\":${quoted(text_at(m, "profile"))},\"body\":${quoted(body)},\"created_at\":${at}}"
+    let id = quoted(text_at(m, "id"))
+    if thread.is_empty() {
+        b.threads.push("{\"id\":${id},\"channel\":${quoted(channel)},${rest}")
+    } else {
+        b.messages.push("{\"id\":${id},\"thread_id\":${quoted(thread)},${rest}")
+    }
+    at
+}
+
+/// Bodies for `POST /api/import/v1`, each under `limit` bytes unless a single row is bigger. Channels go
+/// before their threads, and threads before their replies.
+fn OldBoard.batches(b: OldBoard, thing_id: str, limit: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let parts: [Vec<str>; 3] = [[], [], []]
+    let size: u64 = 0
+    let all: [Vec<str>; 3] = [b.channels.clone(), b.threads.clone(), b.messages.clone()]
+    for at in 0u64..3u64 {
+        for row in all[at] {
+            if size > 0 && size + row.len() > limit {
+                out.push(board_body(thing_id, parts))
+                parts = [[], [], []]
+                size = 0
+            }
+            size += row.len() + 1
+            parts[at].push(row.clone())
+        }
+    }
+    if size > 0 { out.push(board_body(thing_id, parts)) }
+    out
+}
+
+priv fn board_body(thing_id: str, parts: [Vec<str>; 3]) -> str {
+    "{\"board\":{\"thing_id\":${quoted(thing_id)},\"channels\":${json_list(parts[0])},\"threads\":${json_list(parts[1])},\"messages\":${json_list(parts[2])}}}"
+}
+
+// --- AGENTS.md and skills ---
+
+struct OldSkill { name: str, description: str, files: Vec<SkillFile> }
+struct OldContext { agents_md: str, skills: Vec<OldSkill> }
+
+fn read_old_context() -> OldContext needs { OldOne } fails { Failure } {
+    let text = OldOne.read(["agents-md", "get"])?
+    let skills: Vec<OldSkill> = []
+    let listed = parse_json(OldOne.read(["agents-md", "skills"])?, "the list of skills")?
+    for s in items_at(listed, "skills") {
+        let name = text_at(s, "name")
+        let whole = parse_json(OldOne.read(["agents-md", "skill", "--name", name.clone()])?, "the skill '${name}'")?
+        let files: Vec<SkillFile> = []
+        if whole.get_first_view("files") is .Some(.Object { keys, values }) {
+            for i in 0..keys.len() { files.push(SkillFile { path: keys[i].clone(), text: values[i].as_str() ?? "" }) }
+        }
+        skills.push(OldSkill { name, description: text_at(s, "description"), files })
+    }
+    OldContext { agents_md: text, skills }
+}
+
+priv const MD_TYPE: str = "agents-md"
+priv const MD_NAME: str = "AGENTS.md"
+priv const SKILL_TYPE: str = "agent-skill"
+
+fn import_thing(workspace: str, thing_type: str, name: str, config: str) -> str {
+    "{\"workspace\":${quoted(workspace)},\"type\":${quoted(thing_type)},\"name\":${quoted(name)},\"config\":${config}}"
+}
+
+/// Bodies that carry `things`, each under `limit` bytes unless a single one is bigger.
+fn thing_batches(things: Vec<str>, limit: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let part: Vec<str> = []
+    let size: u64 = 0
+    for t in things {
+        if size > 0 && size + t.len() > limit {
+            out.push("{\"things\":${json_list(part)}}")
+            part = []
+            size = 0
+        }
+        size += t.len() + 1
+        part.push(t.clone())
+    }
+    if size > 0 { out.push("{\"things\":${json_list(part)}}") }
+    out
+}
+
+/// The id of the Thing with this type and name in `workspace`.
+fn find_thing(snapshot: std.json.Value, workspace: str, thing_type: str, name: str) -> Option<str> {
+    for t in items_at(snapshot, "things") {
+        if text_at(t, "type") == thing_type && text_at(t, "name") == name && (workspace.is_empty() || text_at(t, "workspace") == workspace) {
+            return .Some(text_at(t, "id"))
+        }
+    }
+    .None
+}
+
+/// Where a person's own instructions go: the private workspace with their name, or the only private one.
+fn own_workspace(snapshot: std.json.Value) -> str fails { Failure } {
+    let me = match snapshot.get_first_view("user") { .Some(u) => text_at(u, "name"), .None => "" }
+    let own: Vec<str> = []
+    for w in items_at(snapshot, "workspaces") {
+        if !bool_at(w, "private") { continue }
+        if text_at(w, "name") == me { return text_at(w, "id") }
+        own.push(text_at(w, "id"))
+    }
+    if own.len() != 1 { fail Failure { message: "say which workspace gets AGENTS.md and the skills, with --workspace" } }
+    own[0].clone()
+}
+
+/// A workspace by its id or name.
+fn find_workspace(snapshot: std.json.Value, wanted: str) -> str fails { Failure } {
+    for w in items_at(snapshot, "workspaces") {
+        if text_at(w, "id") == wanted || text_at(w, "name") == wanted { return text_at(w, "id") }
+    }
+    fail Failure { message: "there is no workspace '${wanted}'" }
+}
+
+// --- The command ---
+
+/// The server takes 8 MB. This leaves room and keeps each piece quick.
+priv const BATCH_BYTES: u64 = 3_500_000
+/// What was sent for each Thing, as a hash, so an unchanged one isn't signed and sent again.
+priv const SENT_FILE: str = "imported.json"
+
+struct ImportCounts { channels: i64 = 0, threads: i64 = 0, messages: i64 = 0, things: i64 = 0 }
+
+fn ImportCounts.add(mut c: ImportCounts, answer: std.json.Value) {
+    c.channels += int_at(answer, "channels")
+    c.threads += int_at(answer, "threads")
+    c.messages += int_at(answer, "messages")
+}
+
+fn ImportCounts.line(c: ImportCounts) -> str { "${c.channels} channels, ${c.threads} threads, ${c.messages} messages, ${c.things} Things" }
+
+struct ImportPlan { workspace: str, board_id: str }
+
+fn plan_import(snapshot: std.json.Value, workspace: str, board_id: str) -> ImportPlan fails { Failure } {
+    ImportPlan {
+        workspace: if workspace.is_empty() { own_workspace(snapshot)? } else { find_workspace(snapshot, workspace)? },
+        // The board's code, not the widget of the same name.
+        board_id: if board_id.is_empty() {
+            find_thing(snapshot, "", "server-service", "Agent Board") ?? fail Failure { message: "there is no Agent Board on this server: pass --board-id" }
+        } else { board_id.clone() },
+    }
+}
+
+/// Sends everything and counts only what is new.
+fn send_import(plan: ImportPlan, board: OldBoard, context: OldContext, device_dir: str) -> ImportCounts
+    needs { Api, std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { Failure }
+{
+    let counts = ImportCounts {}
+    let import_path = "/api/import/v1"
+    for body in board.batches(plan.board_id, BATCH_BYTES) { counts.add(post(import_path, body)?) }
+
+    // A signature names the Thing it's for, so new Things have to exist before their text can be signed.
+    let names: Vec<(str, str)> = [(MD_TYPE.clone(), MD_NAME.clone())]
+    for s in context.skills { names.push((SKILL_TYPE.clone(), s.name.clone())) }
+    let before = get("/api/shell/snapshot")?
+    let missing: Vec<str> = []
+    for (thing_type, name) in names {
+        if find_thing(before, plan.workspace, thing_type, name) is .None { missing.push(import_thing(plan.workspace, thing_type, name, "{}")) }
+    }
+    for body in thing_batches(missing, BATCH_BYTES) { counts.add(post(import_path, body)?) }
+
+    let now = get("/api/shell/snapshot")?
+    let keys = Keys.open(device_dir)?
+    let sent = load<Map<str, str>>(device_dir, SENT_FILE)? ?? Map.new()
+    let changed: Vec<str> = []
+    for at in 0..names.len() {
+        let (thing_type, name) = names[at].clone()
+        let id = find_thing(now, plan.workspace, thing_type, name) ?? fail Failure { message: "the server didn't make '${name}'" }
+        let payload = if at == 0 { agents_md_payload(id, context.agents_md) } else {
+            let s = context.skills[at - 1]
+            skill_payload(id, s.name, s.description, s.files)?
+        }
+        let hash = one.core.crypto.sha256_or_blake2b_hex(std.bytes.of_str("${keys.sign_public}${canonical(payload)}"))
+        if sent.lookup(id) == .Some(hash.clone()) { continue }
+        changed.push(import_thing(plan.workspace, thing_type, name, signed_context(keys, payload, now_ms())))
+        sent.insert(id, hash)
+    }
+    for body in thing_batches(changed, BATCH_BYTES) { counts.add(post(import_path, body)?) }
+    if !changed.is_empty() { save(device_dir, SENT_FILE, sent)? }
+    counts.things = changed.len().to_i64()
+    counts
+}
+
+fn import_v1(a: Args) needs { Api, OldOne, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, one.core.crypto.Sodium } fails { Failure } {
+    let plan = plan_import(get("/api/shell/snapshot")?, a.get("workspace") ?? "", a.get("board-id") ?? "")?
+    let board = read_old_board()?
+    let context = read_old_context()?
+    say("Read from the first version: ${board.channels.len()} channels, ${board.threads.len()} threads, ${board.messages.len()} replies, AGENTS.md, ${context.skills.len()} skills")
+    if board.attachments + board.tasks > 0 { say("Not copied, as the new board has no place for them: ${board.attachments} attachments, ${board.tasks} tasks") }
+    if a.has("dry-run") {
+        say("Nothing was sent. The board goes to ${plan.board_id}, and AGENTS.md and the skills go to workspace ${plan.workspace}.")
+        return
+    }
+    let counts = send_import(plan, board, context, a.device_dir("device-dir")?)?
+    say("New on the server: ${counts.line()}")
+}

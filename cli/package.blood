@@ -1,13 +1,19 @@
+/// The `one` command line: the server, a device, the import from the first version, and everyday commands.
 Package {
     name: "one.cli"
     entry: "one.cli.main"
     src: "src"
+    // No C symbols of its own: this only lets `main` and the tests provide `Sodium`, `Libc` and `PtySys`.
+    ffi: Ffi { symbols: [] }
     caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Env]
+    test_caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Env]
     deps: [
+        Dep { name: "http", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "toml", caps: [] }
+        Dep { name: "bsqlite", caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "pty", allow_ffi: true }
+        Dep { name: "one.core.crypto", caps: [.Random], allow_ffi: true }
         Dep { name: "one.core.server", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Env], allow_ffi: true }
         Dep { name: "one.core.device_link", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Env], allow_ffi: true }
-        Dep { name: "one.core.store", caps: [.Clock, .Fs, .Stdio, .Random], allow_ffi: true }
-        Dep { name: "one.core.world", caps: [.Clock, .Fs, .Stdio, .Random], allow_ffi: true }
-        Dep { name: "one.core.plugin_host", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio], allow_ffi: true }
     ]
 }

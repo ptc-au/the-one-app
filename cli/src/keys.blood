@@ -1,0 +1,97 @@
+namespace one.cli
+
+/// This device's keys, in `<data-dir>/keys.json`. On the owner's own devices they are the owner's keys too.
+@derive(std.Json)
+struct Keys { sign_public: str, sign_secret: str, box_public: str, box_secret: str }
+
+priv const KEYS_FILE: str = "keys.json"
+/// The owner's public signing key, when this device belongs to someone who signs on another one.
+priv const OWNER_KEY_FILE: str = "owner-sign.pub"
+
+/// Reads the keys, and makes them the first time.
+fn Keys.open(dir: str) -> Keys needs { std.sys.Fs, one.core.crypto.Sodium } fails { Failure } {
+    make_private_dir(dir)?
+    try {
+        // Two commands started together must not each make keys.
+        std.sys.Fs.with_lock<Keys>(std.path.join(dir, "keys.lock"), .Exclusive) { =>
+            if load<Keys>(dir, KEYS_FILE)? is .Some(k) { return k.clone() }
+            let (sign, seal) = (one.core.crypto.sign_keypair(), one.core.crypto.box_keypair())
+            let made = Keys { sign_public: sign.public_hex(), sign_secret: sign.secret_hex(), box_public: seal.public_hex(), box_secret: seal.secret_hex() }
+            save(dir, KEYS_FILE, made)?
+            made
+        }?
+    } catch {
+        std.sys.IoError { .. } => fail Failure { message: "can't lock ${dir}" },
+        Failure { message } => fail Failure { message },
+    }
+}
+
+fn Keys.sign(k: Keys, message: [u8]) -> str needs { one.core.crypto.Sodium } {
+    // The device refuses an empty signature, so damaged keys never pass for good ones.
+    one.core.crypto.sign_detached_hex(k.sign_secret, message) ?? ""
+}
+
+/// The same short form the server and the Shell show.
+fn Keys.fingerprint(k: Keys) -> str needs { one.core.crypto.Sodium } {
+    let hash = one.core.crypto.sha256_or_blake2b_hex(std.bytes.of_str("${k.sign_public}${k.box_public}"))
+    let parts: Vec<str> = []
+    for i in 0u64..8u64 { parts.push(hash[i * 4..i * 4 + 4].clone()) }
+    std.text.join(parts, " ")
+}
+
+/// Whose commands this device obeys: the key in `owner-sign.pub`, or its own when there is none.
+fn owner_key(dir: str, keys: Keys) -> str needs { std.sys.Fs } fails { Failure } {
+    let path = std.path.join(dir, OWNER_KEY_FILE)
+    try {
+        if !std.sys.Fs.exists(path)? { return keys.sign_public.clone() }
+        let key = std.text.ascii_lower_str(std.sys.Fs.read_text(path)?.trim())
+        if !is_key(key) { fail Failure { message: "${path} doesn't hold a public key" } }
+        key
+    } catch {
+        Failure { message } => fail Failure { message },
+        _ => fail Failure { message: "can't read ${path}" },
+    }
+}
+
+fn is_key(hex: str) -> bool { (one.core.crypto.from_hex(hex) ?? return false).len() == one.core.crypto.SIGN_PUBLIC_LEN }
+
+fn verify(key: str, message: [u8], sig: str) -> bool needs { one.core.crypto.Sodium } { one.core.crypto.verify_detached_hex(key, message, sig) }
+
+// --- Files only this user can read ---
+
+fn make_private_dir(dir: str) needs { std.sys.Fs } fails { Failure } {
+    try {
+        if std.sys.Fs.exists(dir)? { return }
+        std.sys.Fs.make_dir_all(std.path.parent(dir) ?? "/")?
+        std.sys.Fs.create_dir_mode(dir, 0o700u32)?
+    } catch { std.sys.IoError { .. } => fail Failure { message: "can't make ${dir}" } }
+}
+
+/// What `save` wrote, or `.None` when there is no such file. A damaged file fails rather than starting
+/// over, since forgetting used commands or keys is worse than stopping.
+fn load<T: std.Json>(dir: str, name: str) -> Option<T> needs { std.sys.Fs } fails { Failure } {
+    let path = std.path.join(dir, name)
+    try {
+        if !std.sys.Fs.exists(path)? { return .None }
+        .Some(std.json.decode<T>(std.sys.Fs.read_text(path)?)?)
+    } catch {
+        std.sys.IoError { .. } => fail Failure { message: "can't read ${path}" },
+        _ => fail Failure { message: "${path} is damaged" },
+    }
+}
+
+/// Replaces a file in one step, with mode 0600 from the start.
+fn save<T: std.Json>(dir: str, name: str, value: T) needs { std.sys.Fs } fails { Failure } {
+    let path = std.path.join(dir, name)
+    try {
+        let file = std.sys.AtomicFile.create(path, 0o600u32)?
+        let wrote = try file.write_all(std.bytes.of_str(std.json.encode<T>(value)))
+        if wrote is .Err(e) {
+            std.sys.AtomicFile.abort(move file)
+            fail e.clone()
+        }
+        std.sys.AtomicFile.commit_durable(move file, .Ordered)?
+    } catch { std.sys.IoError { .. } => fail Failure { message: "can't write ${path}" } }
+}
+
+fn now_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000i64 }

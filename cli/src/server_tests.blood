@@ -1,0 +1,204 @@
+namespace one.cli
+
+// The CLI's own code against a real `AppServer` in this process.
+
+layer LocalApi(token: str): Api needs { http.App } {
+    fn send(method: http.Method, path: str, body: str) -> Reply fails { Failure } {
+        let res = http.call(method, path, "Authorization: Bearer ${token}\r\n", body)
+        Reply { status: res.status, text: std.text.from_utf8_lossy(res.body.as_bytes()) }
+    }
+}
+
+priv const KIT_TOML: str = "id = \"kit\"
+name = \"Kit\"
+version = \"1.0.0\"
+description = \"For tests.\"
+entry = \"index.ts\"
+requires = []
+caps = []
+"
+
+/// The types the import and sessions need, without what the real plugins do with them.
+priv const KIT: str = "
+const type = (type_id, leaf) => ({
+  type_id, title: type_id, is_workspace: type_id === 'session', leaf,
+  permissions: [{ permission: 'read', title: 'Read', role: 'viewer' }],
+  config_schema: { type: 'object', properties: {} }, tools: [], methods: {},
+});
+export default {
+  id: 'kit',
+  setup(ctx) { for (const t of ['agents-md', 'agent-skill', 'server-service', 'session']) ctx.thing.register(type(t, true)); },
+};
+"
+
+priv fn start_server(root: str) -> one.core.server.AppServer
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, http.Client, one.core.crypto.Sodium } fails { std.sys.IoError, one.core.server.StartError }
+{
+    for dir in ["plugins", "plugins/kit", "things"] { std.sys.Fs.create_dir_mode("${root}/${dir}", 0o700u32)? }
+    std.sys.Fs.write("${root}/plugins/manifest.toml", std.bytes.of_str("[[plugin]]\nid = \"kit\"\npath = \"kit\"\nenabled = true\n"))?
+    std.sys.Fs.write("${root}/plugins/kit/plugin.toml", std.bytes.of_str(KIT_TOML))?
+    std.sys.Fs.write("${root}/plugins/kit/index.ts", std.bytes.of_str(KIT))?
+    let app = one.core.server.AppServer.open(one.core.server.ServerConfig {
+        host: "127.0.0.1", port: 0, data_dir: "${root}/data", plugins_dir: "${root}/plugins", things_dir: "${root}/things", oidc_issuer: "", oidc_client_id: "", dev_user_email: "andre@example.com",
+    })?
+    try { app.start()? } catch { one.core.server.StartError { message } => { one.core.server.AppServer.close(move app); fail one.core.server.StartError { message } } }
+    app
+}
+
+/// The tables the import fills, as the board makes them.
+priv const BOARD_TABLES: [str; 3] = [
+    "CREATE TABLE channels (name TEXT PRIMARY KEY, created_at INTEGER NOT NULL)",
+    "CREATE TABLE threads (id TEXT PRIMARY KEY, channel TEXT NOT NULL, author TEXT NOT NULL, profile TEXT, body TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)",
+    "CREATE TABLE messages (id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, author TEXT NOT NULL, profile TEXT, body TEXT NOT NULL, created_at INTEGER NOT NULL)",
+]
+
+priv fn make_board(path: str) needs { std.sys.Fs } fails { bsqlite.Error, std.sys.IoError } {
+    std.sys.Fs.create_dir_mode(std.path.parent(path) ?? "/", 0o700u32) ?? ()
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    for sql in BOARD_TABLES { let _ = db.exec_params(sql, [])? }
+}
+
+/// A fake `claude`: it answers every prompt with one line of text.
+priv const FAKE_CLAUDE: str = "#!/bin/sh
+read -r prompt
+echo '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"native-1\"}'
+echo '{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Hello back\"}]}}'
+echo '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_id\":\"native-1\",\"result\":\"Hello back\"}'
+"
+
+test "a device enrolls, waits to be approved, proves its key and runs only what its owner signed" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_server(tmp.path())?
+        defer one.core.server.AppServer.close(move app)
+        provide { one.core.server.Services(move app.core.share()) } {
+            provide { one.core.server.Routes(move app.core.share(), move app.plugins.share()) } {
+                provide { LocalApi(std.sys.Fs.read_text("${tmp.path()}/data/owner.token")?.trim()) } {
+                    let server = "http://127.0.0.1:8780"
+                    let d = Device.open("${tmp.path()}/device", "${tmp.path()}/helpers")?
+                    std.sys.Fs.write("${tmp.path()}/claude", std.bytes.of_str(FAKE_CLAUDE))?
+                    let chmod = std.sys.command("chmod")
+                    for word in ["755", "${tmp.path()}/claude"] { std.sys.arg(mut chmod, word) }
+                    let _ = std.sys.run_bytes(chmod, 100)?
+                    d.policy.programs = [one.core.device_link.AllowedProgram { name: "claude", path: "${tmp.path()}/claude" }]
+                    let w = Work.new()
+                    defer Work.stop(move w)
+
+                    assert d.connect(server, "Box")? is .Pending { message } && message.contains("one device approve ${d.trust.device_id}")
+                    let id = d.trust.device_id.clone()
+                    decide_device(id, true)?
+                    let c = match d.connect(server, "Box")? { .Online { connection } => connection, _ => fail Failure { message: "not online" } }
+                    // It asked to join only once.
+                    assert d.trust.device_id == id && items_at(get("/api/devices")?, "devices").len() == 1
+                    assert d.is_connected(c) && !d.is_connected(c + 1)
+                    let fingerprint = text_at(items_at(get("/api/devices")?, "devices")[0], "fingerprint")
+                    assert fingerprint == d.keys.fingerprint()
+
+                    // A prompt signed by the owner runs, and what the agent says comes back signed.
+                    let workspace = own_workspace(get("/api/shell/snapshot")?)?
+                    let session = text_at(post("/api/things", "{\"workspace\":${quoted(workspace)},\"type\":\"session\",\"name\":\"Chat\",\"toml\":${quoted("driver = \"claude-code\"\ndevice = \"${id}\"\n")}}")?, "id")
+                    send_prompt(d.keys, session, "Hello")?
+                    assert poll(mut d, mut w, c) is .Ok(_)
+                    for _ in 0u64..100u64 { if !w.is_busy() { break }; w.pump(d, 100)? }
+                    let s = SessionLog.open(d, session)?
+                    assert s.native_id == "native-1" && !s.is_running && s.waiting.is_empty()
+                    assert s.unsent.len() == 3
+                    assert s.flush(d)? is .None
+                    assert SessionLog.open(d, session)?.unsent.is_empty()
+                    let shown = ""
+                    for x in items_at(get("/api/shell/snapshot")?, "sessions") { shown.push(x.encode()) }
+                    assert shown.contains("Hello") && shown.contains("Hello back")
+
+                    // Frames the server already has are dropped, not sent forever.
+                    let old = SessionLog.open(d, session)?
+                    old.add(d, .System, "{\"text\":\"kept\"}")
+                    let twin = old.clone()
+                    assert old.flush(d)? is .None
+                    assert twin.flush(d)? is .None && twin.unsent.is_empty()
+
+                    // The same command never runs twice, and nobody else's runs at all.
+                    let list = one.core.device_link.DeviceCommand.DeviceToolCall { service: "files", method: "list", args_json: "{}" }
+                    let once = d.keys.command(id, list, now_ms())
+                    d.accept(once, now_ms())?
+                    assert (try d.accept(once, now_ms())) is .Err(Failure { message }) && message.contains("Replayed")
+                    // Not after a restart either.
+                    let restarted = Device.open("${tmp.path()}/device", "")?
+                    restarted.trust.device_id = id.clone()
+                    assert (try restarted.accept(once, now_ms())) is .Err(Failure { message }) && message.contains("Replayed")
+                    let stranger = Keys.open("${tmp.path()}/stranger")?
+                    assert (try d.accept(stranger.command(id, list, now_ms()), now_ms())) is .Err(_)
+                    let changed = d.keys.command(id, list, now_ms())
+                    changed.payload_sig = ""
+                    assert (try d.accept(changed, now_ms())) is .Err(_)
+                    assert (try d.accept(d.keys.command("another-device", list, now_ms()), now_ms())) is .Err(_)
+
+                    // Once revoked it can't come back.
+                    decide_device(id, false)?
+                    assert (try d.connect(server, "Box")) is .Err(_)
+                }
+            }
+        }
+    }
+}
+
+/// `text` in an envelope the way Core sends one.
+priv fn from_core(d: Device, text: str) -> one.core.device_link.RelayEnvelope needs { one.core.crypto.Sodium } fails { one.core.crypto.CryptoError } {
+    let bytes = one.core.crypto.seal(one.core.crypto.from_hex(d.keys.box_public)?, std.bytes.of_str(text))?
+    one.core.device_link.RelayEnvelope { envelope_id: "e", from_device: "core", to_device: "box", sender_pub_key: "", ciphertext_hex: one.core.crypto.to_hex(bytes), sig_hex: "", sent_at_ms: 0 }
+}
+
+test "a Shell prompt only runs for the owner who allowed it" {
+    provide { std.sys.Host, one.core.crypto.Sodium } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let d = Device.open("${tmp.path()}/device", "")?
+        d.trust.device_id = "box"
+        let turn = std.json.encode(one.core.device_link.DeviceCommand.SessionTurn { session_id: "s", driver: "codex", prompt: "Hi" })
+        let typed = from_core(d, "{\"type\":\"sign_and_run\",\"user_id\":\"kim\",\"command\":${turn}}")?
+        assert !d.read_envelope(typed, now_ms())?.refusal.is_empty()
+        d.shell_user = "someone else"
+        assert !d.read_envelope(typed, now_ms())?.refusal.is_empty()
+        d.shell_user = "kim"
+        let allowed = d.read_envelope(typed, now_ms())?
+        assert allowed.refusal.is_empty()
+        d.accept(allowed.command, now_ms())?
+        // Only prompts come this way, and a plugin's request never runs.
+        let write = std.json.encode(one.core.device_link.DeviceCommand.DeviceToolCall { service: "files", method: "write", args_json: "{}" })
+        assert (try d.read_envelope(from_core(d, "{\"type\":\"sign_and_run\",\"user_id\":\"kim\",\"command\":${write}}")?, now_ms())) is .Err(_)
+        assert (try d.read_envelope(from_core(d, "{\"type\":\"request\",\"op\":\"device.process.run\"}")?, now_ms())) is .Err(_)
+    }
+}
+
+test "the import can run twice and adds nothing the second time" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium, FakeOld } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_server(tmp.path())?
+        defer one.core.server.AppServer.close(move app)
+        provide { one.core.server.Services(move app.core.share()) } {
+            provide { one.core.server.Routes(move app.core.share(), move app.plugins.share()) } {
+                provide { LocalApi(std.sys.Fs.read_text("${tmp.path()}/data/owner.token")?.trim()) } {
+                    let workspace = own_workspace(get("/api/shell/snapshot")?)?
+                    let made = post("/api/things", "{\"workspace\":${quoted(workspace)},\"type\":\"server-service\",\"name\":\"Agent Board\",\"toml\":\"\"}")?
+                    // The board's own code makes these the first time it runs.
+                    make_board("${tmp.path()}/data/things/${text_at(made, "id")}.sqlite")?
+
+                    let plan = plan_import(get("/api/shell/snapshot")?, "", "")?
+                    assert plan.workspace == workspace && plan.board_id == text_at(made, "id")
+                    let dir = "${tmp.path()}/device"
+                    let first = send_import(plan, read_old_board()?, read_old_context()?, dir)?
+                    assert first.line() == "2 channels, 2 threads, 1 messages, 2 Things"
+                    let second = send_import(plan, read_old_board()?, read_old_context()?, dir)?
+                    assert second.line() == "0 channels, 0 threads, 0 messages, 0 Things"
+                    let now = get("/api/shell/snapshot")?
+                    assert find_thing(now, workspace, "agents-md", "AGENTS.md").is_some() && find_thing(now, workspace, "agent-skill", "show-me").is_some()
+                }
+            }
+        }
+    }
+}

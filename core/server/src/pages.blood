@@ -16,12 +16,21 @@ priv struct PageTicket { caller: one.core.world.Caller, thing_id: str, expires_a
 pub fn Core.page_ticket(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
     let who = c.signed_in(req)?
     let n = c.need(who.caller, need_text(body_object(req)?, "thing_id")?, .Viewer)?
+    json_ok("{\"url\":${quoted(c.page_url(who.caller, n.id)?)}}")
+}
+
+/// The address that opens a Thing's pages without a token. It stays the same for hours, so a snapshot that has it
+/// in it does too. The caller must be allowed to see the Thing.
+pub fn Core.page_url(mut c: Core, caller: one.core.world.Caller, thing_id: str) -> str needs { Base } fails { Fault } {
     let now = now_ms()
     c.memory.pages.retain({ (_k: str, v: PageTicket) -> bool => v.expires_at > now })
+    for name in c.memory.pages.keys_view() {
+        if c.memory.pages.get_view(name) is .Some(t) && t.thing_id == thing_id && t.caller == caller && t.expires_at > now + PAGE_TICKET_MS / 2 { return "/s/${thing_id}/~${name}/" }
+    }
     if c.memory.pages.len() >= MAX_TICKETS { fail Fault { status: 503, message: "too many pages are open, try again later" } }
     let ticket = one.core.crypto.random_hex(32)
-    c.memory.pages.insert(ticket.clone(), PageTicket { caller: who.caller.clone(), thing_id: n.id.clone(), expires_at: now + PAGE_TICKET_MS })
-    json_ok("{\"url\":${quoted("/s/${n.id}/~${ticket}/")}}")
+    c.memory.pages.insert(ticket.clone(), PageTicket { caller: caller.clone(), thing_id: thing_id.clone(), expires_at: now + PAGE_TICKET_MS })
+    "/s/${thing_id}/~${ticket}/"
 }
 
 /// `/s/<thing-id>/<path>`, or `/s/<thing-id>/~<ticket>/<path>`.

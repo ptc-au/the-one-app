@@ -30,6 +30,37 @@ priv fn fingerprint(d: one.core.store.Device) -> str needs { one.core.crypto.Sod
     std.text.join(parts, " ")
 }
 
+/// The caller's devices, with their owners. The network's owner sees everyone's.
+pub fn Core.devices_seen(mut c: Core, who: Who) -> Vec<(one.core.store.Device, str)> needs { std.sys.Fs } fails { Fault } {
+    let sees_all = c.is_network_owner(who.caller)?
+    try {
+        let users: Vec<one.core.store.User> = []
+        if sees_all { users = c.store.list_users()? } else { users.push(c.store.get_user(who.user_id)?) }
+        let out: Vec<(one.core.store.Device, str)> = []
+        for u in users {
+            for d in c.store.list_devices(u.id)? { out.push((d.clone(), u.name.clone())) }
+        }
+        out
+    } catch { e => fail store_fault(e) }
+}
+
+/// `GET /api/devices`, with the ones that wait for approval and the revoked ones.
+pub fn Core.list_devices(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
+    let who = c.signed_in(req)?
+    let out: Vec<str> = []
+    for (d, user) in c.devices_seen(who)? {
+        out.push("{\"id\":${quoted(d.id)},\"name\":${quoted(d.name)},\"user\":${quoted(user)},\"os\":${quoted(d.os)},\"arch\":${quoted(d.arch)},\"status\":${quoted(d.status)},\"online\":${c.is_online(d.id)},\"pub_sign_key\":${quoted(d.pub_sign_key)},\"pub_box_key\":${quoted(d.pub_box_key)},\"fingerprint\":${quoted(fingerprint(d))},\"last_seen\":${std.json.encode<Option<i64>>(d.last_seen)}}")
+    }
+    json_ok("{\"devices\":${json_list(out)}}")
+}
+
+/// `POST /api/devices/<id>/approve` and `/revoke`.
+pub fn Core.decide_device_route(mut c: Core, req: http.Request, approve: bool) -> http.Response needs { Base } fails { Fault } {
+    let who = c.signed_in(req)?
+    c.decide_device(who, req.param(0) ?? "", approve)?
+    done()
+}
+
 /// Lets a device in, or shuts it out for good. Only the network's owner approves one. Its own user may
 /// also revoke it.
 pub fn Core.decide_device(mut c: Core, who: Who, id: str, approve: bool) needs { Base } fails { Fault } {
@@ -47,13 +78,13 @@ pub fn Core.decide_device(mut c: Core, who: Who, id: str, approve: bool) needs {
     c.audit(who.caller, if approve { "grant.approve" } else { "grant.revoke" }, id)?
 }
 
-/// The caller's own device, if it's approved.
-pub fn Core.own_device(mut c: Core, who: Who, id: str) -> one.core.store.Device needs { std.sys.Fs } fails { Fault } {
+/// A person's own device, if it's approved.
+pub fn Core.own_device(mut c: Core, user_id: str, id: str) -> one.core.store.Device needs { std.sys.Fs } fails { Fault } {
     let d = try { c.store.get_device(id)? } catch {
         one.core.store.StoreError.NotFound => fail not_found("there is no device '${id}'"),
         e => fail store_fault(e),
     }
-    if d.user_id != who.user_id { fail not_found("there is no device '${id}'") }
+    if d.user_id != user_id { fail not_found("there is no device '${id}'") }
     if d.status != "active" { fail forbidden("'${d.name}' is ${d.status}, so it can't connect") }
     d
 }
@@ -66,7 +97,7 @@ pub fn Core.relay_connect(mut c: Core, req: http.Request) -> http.Response needs
     let who = c.signed_in(req)?
     need_person(who)?
     let body = body_object(req)?
-    let d = c.own_device(who, need_text(body, "device_id")?)?
+    let d = c.own_device(who.user_id, need_text(body, "device_id")?)?
     let .Some(challenge) = text_at(body, "challenge") else {
         return json_ok("{\"challenge\":${quoted(c.new_challenge(.ConnectDevice { device_id: d.id.clone() })?)}}")
     }
@@ -79,6 +110,7 @@ pub fn Core.relay_connect(mut c: Core, req: http.Request) -> http.Response needs
     c.memory.next_connection += 1
     if c.hub.connect(d.id, connection, now_ms()) is .Err(_) { fail not_found("there is no device '${d.id}'") }
     try { c.store.touch_device(d.id)? } catch { e => fail store_fault(e) }
+    c.send_waiting()?
     json_ok("{\"connection\":${connection}}")
 }
 
@@ -90,22 +122,29 @@ pub fn Core.relay_send(mut c: Core, req: http.Request) -> http.Response needs { 
     let envelope = try { std.json.decode<one.core.device_link.RelayEnvelope>(raw_at(body, "envelope", "null"))? } catch {
         std.json.Bad { .. } => fail bad_request("the envelope is malformed"),
     }
-    let d = c.own_device(who, envelope.from_device)?
+    let d = c.own_device(who.user_id, envelope.from_device)?
     let connection = connection_number(body)?
     c.hub.touch(d.id, connection, now_ms())
     match c.hub.route(connection, move envelope) {
         .Ok(_) => done(),
         .Err(.SenderMismatch) => fail forbidden("the device isn't connected as ${connection}"),
-        .Err(.UnknownDevice) => fail not_found("there is no such device to send to"),
-        .Err(.EnvelopeTooLarge) => fail Fault { status: 413, message: "the envelope is too large" },
-        .Err(.QueueFull) => fail Fault { status: 429, message: "that device has too much waiting" },
+        .Err(why) => fail relay_fault(why),
+    }
+}
+
+priv fn relay_fault(e: one.core.device_link.RelayError) -> Fault {
+    match e {
+        .SenderMismatch => forbidden("the sender isn't connected"),
+        .UnknownDevice => not_found("there is no such device to send to"),
+        .EnvelopeTooLarge => Fault { status: 413, message: "the envelope is too large" },
+        .QueueFull => Fault { status: 429, message: "that device has too much waiting" },
     }
 }
 
 /// `GET /relay/poll/<device-id>?connection=`: takes everything waiting for a device, oldest first.
 pub fn Core.relay_poll(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
     let who = c.signed_in(req)?
-    let d = c.own_device(who, req.param(0) ?? "")?
+    let d = c.own_device(who.user_id, req.param(0) ?? "")?
     let connection = std.text.parse_u64(query_value(req, "connection") ?? "") ?? fail bad_request("'connection' must be a number")
     let now = now_ms()
     c.hub.touch(d.id, connection, now)
@@ -138,23 +177,7 @@ pub fn Core.relay_transcript(mut c: Core, req: http.Request) -> http.Response ne
         std.json.Bad { .. } => fail bad_request("'frames' must be a list of signed frames"),
         Fault { status, message } => fail Fault { status, message },
     }
-    for f in frames {
-        let d = c.own_device(who, f.device_id)?
-        let session = c.need(who.caller, f.session_id, .Editor)?
-        if text_at(session.config(), "device") != .Some(d.id.clone()) { fail forbidden("'${session.title}' runs on another device") }
-        let last = c.rows("SELECT seq, hash FROM transcript WHERE session_id = ? ORDER BY seq DESC LIMIT 1", [text(session.id)])?
-        let chain = one.core.device_link.TranscriptChain.new(session.id, d.id)
-        // Stored numbers start at 1, so that `after: 0` reads from the start.
-        if !last.is_empty() { chain.next_seq = int_cell(last[0], 0).to_u64(); chain.head_hash = cell(last[0], 1) }
-        let checked = chain.accept(f, d.pub_sign_key,
-            |b: [u8]| -> str { one.core.crypto.sha256_or_blake2b_hex(b) },
-            |key: str, message: [u8], sig: str| -> bool { one.core.crypto.verify_detached_hex(key, message, sig) })
-        if checked is .Err(why) { fail conflict("frame ${f.seq} was refused: ${why}") }
-        if try { std.json.Value.parse(f.content_json)?; false } catch { std.json.Bad { .. } => true } { fail bad_request("frame ${f.seq} isn't JSON") }
-        let _ = c.write("INSERT INTO transcript(session_id, seq, role, content_json, device_id, hash) VALUES(?, ?, ?, ?, ?, ?)", [
-            text(session.id), bsqlite.OwnedVal.Int(chain.next_seq.to_i64()), text(role_text(f.role)), text(f.content_json), text(d.id), text(chain.head_hash),
-        ])?
-    }
+    for f in frames { let _ = c.keep_frame(who.caller, f)? }
     done()
 }
 

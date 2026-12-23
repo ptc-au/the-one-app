@@ -142,7 +142,15 @@ priv fn call_tool(app: AppServer, caller: one.core.world.Caller, name: str, thin
 
 /// Calls a tool or method of one Thing. The host checks the caller's role on it.
 priv fn call_thing(app: AppServer, caller: one.core.world.Caller, id: str, name: str, input: std.json.Value) -> str needs { Hosted } fails { Fault } {
-    let _ = app.with_core(|mut c: Core| -> Node { c.need(caller, id, .Viewer)? })?
+    // A prompt that is already signed needs nobody but its device.
+    let is_sent = app.with_core(|mut c: Core| -> bool {
+        let _ = c.need(caller, id, .Viewer)?
+        c.take_signed_turn(caller, id, input)?
+    })?
+    if is_sent {
+        deliver_events(app)
+        return "{\"sent\":true}"
+    }
     let out = try app.with_plugins(|mut host: one.core.plugin_host.PsHost| -> str {
         host.call_thing(one.core.plugin_host.ThingCall {
             thing_id: id.clone(), name: name.clone(), input_json: input.encode(), actor: person_of(caller), caller: caller_info(caller),

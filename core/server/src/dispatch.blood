@@ -1,0 +1,300 @@
+namespace one.core.server
+
+// What Core passes on to devices: commands people signed, and messages typed in the Shell.
+//
+// Core has no key that a device obeys, so it never signs for anyone. A signed command goes on exactly as it
+// came. A message nobody signed goes to a device of whoever typed it, as a request that the device decides on.
+//
+// These envelopes come from `core` and are sealed to the device's box key. They have no signature of their
+// own, so a device must not trust one for being from Core. Inside is one of:
+//
+// - `{ type: "command", signed }`: a `SignedCommand`. The device checks it as always.
+// - `{ type: "sign_and_run", session_id, message_id, user_id, sent_at_ms, command, model, options, cwd }`: the
+//   device signs and runs `command` if its own trust policy or its owner says so.
+// - `{ type: "request", op, args, thing_id, user_id, agent_session }`: a plugin's `ctx.device` call.
+
+/// The sender of Core's own envelopes. Devices have UUIDs, so none can have this id.
+priv const CORE_SENDER: str = "core"
+/// Connections of real devices start at 1.
+priv const CORE_CONNECTION: u64 = 0
+
+/// The calls that go to a device as a request.
+priv const DEVICE_REQUESTS: [str; 7] = [
+    "device.driver.start", "device.driver.poll", "device.driver.approve", "device.driver.stop",
+    "device.process.run", "device.files.list", "device.native.call",
+]
+
+priv fn offline(name: str) -> Fault {
+    Fault { status: 503, message: "${name} isn't connected. Run `one device` on it, then try again." }
+}
+
+/// One of a person's own approved devices, by its id or name.
+pub fn Core.find_device(mut c: Core, user_id: str, wanted: str) -> Option<one.core.store.Device> needs { std.sys.Fs } fails { Fault } {
+    let named: Option<one.core.store.Device> = .None
+    for d in try { c.store.list_devices(user_id)? } catch { e => fail store_fault(e) } {
+        if d.status != "active" { continue }
+        if d.id == wanted { return .Some(d.clone()) }
+        if d.name == wanted && named is .None { named = .Some(d.clone()) }
+    }
+    named
+}
+
+/// Queues `message` for a device and gives the envelope's id.
+pub fn Core.post_to(mut c: Core, d: one.core.store.Device, message: str) -> str needs { Base } fails { Fault } {
+    let sealed = try { one.core.crypto.seal(one.core.crypto.from_hex(d.pub_box_key)?, std.bytes.of_str(message))? } catch {
+        _ => fail Fault { status: 500, message: "${d.name} has a damaged key: enroll it again" },
+    }
+    let id = one.core.crypto.random_hex(16)
+    let now = now_ms()
+    let envelope = one.core.device_link.RelayEnvelope {
+        envelope_id: id.clone(), from_device: CORE_SENDER.clone(), to_device: d.id.clone(), sender_pub_key: "",
+        ciphertext_hex: one.core.crypto.to_hex(sealed), sig_hex: "", sent_at_ms: now,
+    }
+    // The hub only takes envelopes from a connected sender. Core is one just for this, so nobody can send to it.
+    c.hub.enroll(CORE_SENDER)
+    let _ = c.hub.connect(CORE_SENDER, CORE_CONNECTION, now)
+    let sent = c.hub.route(CORE_CONNECTION, move envelope)
+    c.hub.remove(CORE_SENDER)
+    if sent is .Err(why) { fail relay_fault(why) }
+    id
+}
+
+/// Passes a plugin's `ctx.device` call on to one of the caller's own devices. This doesn't wait for the answer:
+/// the server can't hear from a device while it runs a plugin.
+pub fn Core.request_device(mut c: Core, scope: one.core.plugin_host.Scope, op: str, args: std.json.Value) -> str needs { Base } fails { Fault } {
+    let wanted = need_text(args, "device")?
+    let .Some(d) = c.find_device(scope.actor, wanted)? else { fail offline(wanted) }
+    if !c.is_online(d.id) { fail offline(d.name) }
+    if ![x.clone() for x in DEVICE_REQUESTS].contains(op) { fail unavailable("One Core can't wait for ${d.name} to answer yet") }
+    let id = c.post_to(d, "{\"type\":\"request\",\"op\":${quoted(op)},\"args\":${args.encode()},\"thing_id\":${quoted(scope.thing_id)},\"user_id\":${quoted(scope.actor)},\"agent_session\":${quoted(scope.caller.session_id)}}")?
+    "{\"queued\":true,\"envelope_id\":${quoted(id)},\"device\":${quoted(d.id)}}"
+}
+
+// --- Signed commands ---
+
+priv struct CheckedCommand { command: one.core.device_link.SignedCommand, device: one.core.store.Device }
+
+/// Reads a signed command and finds the device it's for. The device checks it again, and also checks who the
+/// signer is, which Core doesn't know.
+pub fn Core.check_signed(mut c: Core, user_id: str, signed_json: str) -> CheckedCommand needs { Base } fails { Fault } {
+    let command = try { std.json.decode<one.core.device_link.SignedCommand>(signed_json)? } catch {
+        std.json.Bad { .. } => fail bad_request("'signed' must be a signed command"),
+    }
+    if !one.core.crypto.verify_detached_hex(command.author_pub_key, command.signing_bytes(), command.payload_sig) { fail forbidden("the command's signature is wrong") }
+    let device = try { c.store.get_device(command.device_id)? } catch {
+        one.core.store.StoreError.NotFound => fail not_found("there is no device '${command.device_id}'"),
+        e => fail store_fault(e),
+    }
+    // Someone else's device needs a grant from its owner.
+    if device.user_id != user_id && command.grant_id.is_empty() { fail not_found("there is no device '${command.device_id}'") }
+    if device.status != "active" { fail forbidden("'${device.name}' is ${device.status}") }
+    CheckedCommand { command, device }
+}
+
+/// `POST /api/devices/dispatch` with `{ signed }`: sends a signed command to its device, which must be online. A
+/// session's prompt also shows in the session.
+pub fn Core.dispatch(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
+    let who = c.signed_in(req)?
+    let signed = raw_at(body_object(req)?, "signed", "null")
+    let CheckedCommand { command, device } = c.check_signed(who.user_id, signed)?
+    if !c.is_online(device.id) { fail offline(device.name) }
+    if command.command is .SessionTurn { session_id, .. } {
+        c.send_signed(who.caller, session_id, signed)?
+    } else {
+        let _ = c.post_to(device, "{\"type\":\"command\",\"signed\":${signed}}")?
+    }
+    c.audit(who.caller, "device.dispatch", device.id)?
+    json_ok("{\"ok\":true,\"device\":${quoted(device.id)}}")
+}
+
+/// Sends a prompt that is already signed. It shows in the session as it was signed.
+pub fn Core.send_signed(mut c: Core, caller: one.core.world.Caller, session_id: str, signed: str) needs { Base } fails { Fault } {
+    let n = c.need(caller, session_id, .Editor)?
+    let user_id = person_of(caller)
+    let CheckedCommand { command, device } = c.check_signed(user_id, signed)?
+    let .SessionTurn { session_id: signed_for, prompt, .. } = command.command else { fail bad_request("that signed command isn't a message") }
+    if signed_for != n.id { fail bad_request("that message was signed for another session") }
+    if !c.runs_on(n, user_id, device.id)? { fail conflict("that message was signed for ${device.name}, and '${n.title}' runs somewhere else") }
+    let id = c.keep_message(n.id, "user", "{\"text\":${quoted(prompt)}}", user_id, signed, true)?
+    c.audit(caller, "session.send", n.id)?
+    c.send_message(id)?
+}
+
+/// Sends the prompt in `input.signed` to its device instead of to the plugin, if there is one.
+pub fn Core.take_signed_turn(mut c: Core, caller: one.core.world.Caller, id: str, input: std.json.Value) -> bool needs { Base } fails { Fault } {
+    let signed = raw_at(input, "signed", "null")
+    let command = try { std.json.decode<one.core.device_link.SignedCommand>(signed)? } catch { std.json.Bad { .. } => return false }
+    if !(command.command is .SessionTurn { .. }) { return false }
+    c.send_signed(caller, id, signed)?
+    true
+}
+
+/// Whether a session runs on this device. A session may name its device before that device exists.
+pub fn Core.runs_on(mut c: Core, session: Node, user_id: str, device_id: str) -> bool needs { std.sys.Fs } fails { Fault } {
+    let wanted = text_or(session.config(), "device", "")
+    wanted == device_id || (c.find_device(user_id, wanted)? is .Some(d) && d.id == device_id)
+}
+
+// --- Messages the device hasn't signed yet ---
+
+/// Shows a frame in a session without a device's signature. It never goes in the transcript, which only the
+/// device adds to. `waiting` ones still have to be sent.
+pub fn Core.keep_message(mut c: Core, session_id: str, role: str, content_json: str, user_id: str, signed: str, waiting: bool) -> i64 needs { Base } fails { Fault } {
+    let _ = c.write("INSERT INTO session_messages(session_id, after_seq, role, content_json, user_id, signed_json, about, waiting, created_at) VALUES(?, ?, ?, ?, ?, ?, 0, ?, ?)", [
+        text(session_id), bsqlite.OwnedVal.Int(c.last_seq(session_id)?), text(role), text(content_json), text(user_id), text(signed),
+        bsqlite.OwnedVal.bool(waiting), bsqlite.OwnedVal.Int(now_ms()),
+    ])?
+    int_cell(c.rows("SELECT last_insert_rowid()", [])?[0], 0)
+}
+
+pub fn Core.last_seq(mut c: Core, session_id: str) -> i64 needs { std.sys.Fs } fails { Fault } {
+    int_cell(c.rows("SELECT coalesce(max(seq), 0) FROM transcript WHERE session_id = ?", [text(session_id)])?[0], 0)
+}
+
+/// Shows `said` from Core itself.
+pub fn Core.tell(mut c: Core, session_id: str, said: str) needs { Base } fails { Fault } {
+    let _ = c.keep_message(session_id, "system", "{\"text\":${quoted(said)}}", "", "", false)?
+}
+
+/// Says where one message is up to, in place of what was said before.
+pub fn Core.tell_about(mut c: Core, session_id: str, message: i64, said: str) needs { Base } fails { Fault } {
+    let content = "{\"text\":${quoted(said)}}"
+    if c.write("UPDATE session_messages SET content_json = ? WHERE about = ?", [text(content), bsqlite.OwnedVal.Int(message)])? > 0 { return }
+    let id = c.keep_message(session_id, "system", content, "", "", false)?
+    let _ = c.write("UPDATE session_messages SET about = ? WHERE id = ?", [bsqlite.OwnedVal.Int(message), bsqlite.OwnedVal.Int(id)])?
+}
+
+/// Sends a waiting message if its device is online. Otherwise the session says what it waits for.
+pub fn Core.send_message(mut c: Core, id: i64) needs { Base } fails { Fault } {
+    let row = c.rows("SELECT session_id, content_json, user_id, signed_json, created_at FROM session_messages WHERE id = ? AND waiting = 1", [bsqlite.OwnedVal.Int(id)])?
+    if row.is_empty() { return }
+    let (user_id, signed) = (cell(row[0], 2), cell(row[0], 3))
+    let caller = one.core.world.Caller.User { user_id: user_id.clone() }
+    // They may have lost their role since they wrote it.
+    let n = c.need(caller, cell(row[0], 0), .Editor)?
+    let config = n.config()
+    let wanted = text_or(config, "device", "")
+    let target: Option<one.core.store.Device> = if signed.is_empty() { c.find_device(user_id, wanted)? } else { .Some(c.check_signed(user_id, signed)?.device) }
+    if target is .Some(d) && !c.runs_on(n, user_id, d.id)? {
+        c.tell_about(n.id, id, "This was signed for ${d.name}, where the session no longer runs. Send it again.")?
+        c.stop_waiting(id)?
+        return
+    }
+    let .Some(d) = target else {
+        let taken = try { c.store.get_device(wanted)?.user_id != user_id } catch { one.core.store.StoreError.NotFound => false, e => fail store_fault(e) }
+        c.tell_about(n.id, id, if taken { "This session runs on someone else's device, so only they can send to it." } else { queued(wanted) })?
+        return
+    }
+    if !c.is_online(d.id) {
+        c.tell_about(n.id, id, queued(d.name))?
+        return
+    }
+    if signed.is_empty() {
+        let prompt = text_or(object_of(cell(row[0], 1)), "text", "")
+        let driver = text_or(config, "driver", "")
+        let command = std.json.encode(one.core.device_link.DeviceCommand.SessionTurn { session_id: n.id.clone(), driver, prompt })
+        let _ = c.post_to(d, "{\"type\":\"sign_and_run\",\"session_id\":${quoted(n.id)},\"message_id\":${id},\"user_id\":${quoted(user_id)},\"sent_at_ms\":${int_cell(row[0], 4)},\"command\":${command},\"model\":${raw_at(config, "model", "null")},\"options\":${raw_at(config, "options", "{}")},\"cwd\":${raw_at(config, "cwd", "null")}}")?
+        c.tell_about(n.id, id, "Sent to ${d.name}, which decides if it may run")?
+    } else {
+        let _ = c.post_to(d, "{\"type\":\"command\",\"signed\":${signed}}")?
+        let _ = c.write("DELETE FROM session_messages WHERE about = ?", [bsqlite.OwnedVal.Int(id)])?
+    }
+    c.stop_waiting(id)?
+    // The transcript only takes frames from the exact device. A name could be anyone's.
+    if wanted != d.id && d.user_id == user_id { let _ = c.update(caller, n.id, .None, .Some(object_of("{\"device\":${quoted(d.id)}}")))? }
+}
+
+priv fn queued(name: str) -> str { "Queued: waiting for ${name} to connect via `one device`" }
+
+pub fn Core.stop_waiting(mut c: Core, id: i64) needs { std.sys.Fs } fails { Fault } {
+    let _ = c.write("UPDATE session_messages SET waiting = 0 WHERE id = ?", [bsqlite.OwnedVal.Int(id)])?
+}
+
+/// Tries every waiting message again, after a device came online or a session moved.
+pub fn Core.send_waiting(mut c: Core) needs { Base } fails { Fault } {
+    for r in c.rows("SELECT id FROM session_messages WHERE waiting = 1 ORDER BY id LIMIT 500", [])? {
+        // One that can't go now stays waiting, and doesn't hold up the rest.
+        let _ = try c.send_message(int_cell(r, 0))
+    }
+}
+
+/// `session.send` from the Shell, for a session that runs on a device.
+pub fn Core.send_from_shell(mut c: Core, who: Who, n: Node, body: std.json.Value) needs { Base } fails { Fault } {
+    if body.get_first_view("signed") is .Some(signed) { return c.send_signed(who.caller, n.id, signed.encode())? }
+    need_person(who)?
+    let _ = c.need(who.caller, n.id, .Editor)?
+    let said = need_text(body, "text")?.trim()
+    if said.is_empty() { fail bad_request("write a message first") }
+    let id = c.keep_message(n.id, "user", "{\"text\":${quoted(said)}}", who.user_id, "", true)?
+    c.audit(who.caller, "session.send", n.id)?
+    c.send_message(id)?
+}
+
+/// Says in the session how a move went, and sends what was waiting for the new device.
+pub fn Core.after_handoff(mut c: Core, who: Who, id: str, wanted: str, problem: str) needs { Base } fails { Fault } {
+    let found = c.find_device(who.user_id, wanted)?
+    let name = match found { .Some(d) => d.name.clone(), .None => wanted.clone() }
+    if !problem.is_empty() { return c.tell(id, "Couldn't move to ${name}: ${problem}")? }
+    let is_there = found is .Some(d) && c.is_online(d.id)
+    c.tell(id, if is_there { "Moved to ${name}" } else { "Moved to ${name}, which isn't connected yet. Run `one device` on it." })?
+    c.send_waiting()?
+}
+
+// --- Frames ---
+
+/// `ctx.device.transcript.append`. A frame its device signed goes in the transcript. Without a signature, only what
+/// a person typed or the system says can be shown, beside the transcript.
+pub fn Core.append_frame(mut c: Core, scope: one.core.plugin_host.Scope, args: std.json.Value) -> str needs { Base } fails { Fault } {
+    let caller = caller_in(scope)
+    if text_at(args, "device_sig").is_some() {
+        let f = try { std.json.decode<one.core.device_link.SignedTranscriptFrame>(args.encode())? } catch { std.json.Bad { .. } => fail bad_request("the frame is malformed") }
+        return "{\"seq\":${c.keep_frame(caller, f)?},\"signed\":true}"
+    }
+    let session = c.need(caller, need_text(args, "session_id")?, .Editor)?
+    let role = need_text(args, "role")?
+    if role != "user" && role != "system" { fail forbidden("only the device that runs a session can sign what its agent said") }
+    if role == "user" && caller is .Agent { .. } { fail forbidden("an agent can't write as a person") }
+    let _ = c.keep_message(session.id, role, raw_at(args, "content", "{}"), person_of(caller), "", false)?
+    "{\"seq\":${c.last_seq(session.id)?},\"signed\":false}"
+}
+
+/// Adds one signed frame to the transcript and gives its number. A frame that doesn't follow the last one, or whose
+/// signature is wrong, is refused.
+pub fn Core.keep_frame(mut c: Core, caller: one.core.world.Caller, f: one.core.device_link.SignedTranscriptFrame) -> i64 needs { Base } fails { Fault } {
+    let d = c.own_device(person_of(caller), f.device_id)?
+    let session = c.need(caller, f.session_id, .Editor)?
+    if text_at(session.config(), "device") != .Some(d.id.clone()) { fail forbidden("'${session.title}' runs on another device") }
+    let last = c.rows("SELECT seq, hash FROM transcript WHERE session_id = ? ORDER BY seq DESC LIMIT 1", [text(session.id)])?
+    let chain = one.core.device_link.TranscriptChain.new(session.id, d.id)
+    // Stored numbers start at 1, so that `after: 0` reads from the start.
+    if !last.is_empty() { chain.next_seq = int_cell(last[0], 0).to_u64(); chain.head_hash = cell(last[0], 1) }
+    let checked = chain.accept(f, d.pub_sign_key,
+        |b: [u8]| -> str { one.core.crypto.sha256_or_blake2b_hex(b) },
+        |key: str, message: [u8], sig: str| -> bool { one.core.crypto.verify_detached_hex(key, message, sig) })
+    if checked is .Err(why) { fail conflict("frame ${f.seq} was refused: ${why}") }
+    if try { std.json.Value.parse(f.content_json)?; false } catch { std.json.Bad { .. } => true } { fail bad_request("frame ${f.seq} isn't JSON") }
+    let seq = chain.next_seq.to_i64()
+    let _ = c.write("INSERT INTO transcript(session_id, seq, role, content_json, device_id, hash) VALUES(?, ?, ?, ?, ?, ?)", [
+        text(session.id), bsqlite.OwnedVal.Int(seq), text(role_text(f.role)), text(f.content_json), text(d.id), text(chain.head_hash),
+    ])?
+    c.make_room(session.id, f, seq)?
+    seq
+}
+
+/// The signed frame of a message takes the place of the unsigned one. Messages the device hasn't got to yet stay
+/// below the new frame.
+pub fn Core.make_room(mut c: Core, session_id: str, f: one.core.device_link.SignedTranscriptFrame, seq: i64) needs { std.sys.Fs } fails { Fault } {
+    let said = text_at(object_of(f.content_json), "text")
+    let waiting = c.rows("SELECT id, content_json FROM session_messages WHERE session_id = ? AND role = 'user' ORDER BY id", [text(session_id)])?
+    let first: Option<i64> = .None
+    let is_found = !(f.role is .User)
+    for r in waiting {
+        if !is_found && text_at(object_of(cell(r, 1)), "text") == said {
+            is_found = true
+            let _ = c.write("DELETE FROM session_messages WHERE id = ?1 OR about = ?1", [bsqlite.OwnedVal.Int(int_cell(r, 0))])?
+        } else if first is .None { first = .Some(int_cell(r, 0)) }
+    }
+    if first is .Some(id) {
+        let _ = c.write("UPDATE session_messages SET after_seq = ? WHERE session_id = ? AND id >= ?", [bsqlite.OwnedVal.Int(seq), text(session_id), bsqlite.OwnedVal.Int(id)])?
+    }
+}

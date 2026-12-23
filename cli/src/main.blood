@@ -1,8 +1,189 @@
+/// `one`: the One App's command line.
 namespace one.cli
 
-pub fn main() -> u8 {
-    provide { std.sys.Host } {
-        std.sys.Stdio.eprintln("the One App v2")
-        0u8
+const USAGE: str = "one: the One App
+
+Run things
+  one serve                         Run the server
+      --host 127.0.0.1  --port 8780  --data-dir DIR  --plugins ./plugins  --things ./things
+      --dev-email EMAIL  --oidc-issuer URL  --oidc-client-id ID
+  one device [run]                  Put this device online and run its commands
+      --name NAME  --data-dir DIR  --helpers-dir DIR  --once
+      --allow-shell-prompts         Also take its owner's prompts from the Shell of a server elsewhere
+
+Devices
+  one device ls                     List devices
+  one device approve ID             Let a device in
+  one device revoke ID              Shut a device out
+  one device key                    Show this device's public keys
+  one device trust ID SIGN BOX      Let another device get answers from this one, by its two public keys
+
+Every day
+  one status                        How the server is doing
+  one ls [WORKSPACE]                List workspaces and their Things
+  one call TOOL [JSON]              Call a tool, with thing_id in the JSON to say on what
+  one plugins [ls | reload [ID]]    List or reload plugins
+  one session ls                    List sessions
+  one session new --device NAME     Start one, with --driver, --workspace, --title, --cwd, --model
+  one session send ID PROMPT        Sign a prompt with this device's key and send it
+  one session tail ID [--follow]    Show what was said
+  one session approve ID REQUEST    Let its agent do what it asked, or --deny it
+  one mcp                           Connect an agent's MCP on stdin and stdout to the server
+
+Moving
+  one import-v1 [--dry-run]         Copy the board, AGENTS.md and skills from the first version
+      --device-dir DIR  --v1-bin one  --workspace NAME  --board-id ID
+
+Commands that talk to a server take --server URL, --token TOKEN and --token-file FILE, or ONE_SERVER and
+ONE_TOKEN. Without them they use http://127.0.0.1:8780 and the token its server left on this computer."
+
+/// Everything the commands use, except the way to the server.
+priv bundle System = {
+    std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.Signals, std.sys.Net, std.sys.Poll, std.sys.Random,
+    std.sys.TlsRoots, http.HostLookup, std.os.Libc, pty.PtySys, one.core.crypto.Sodium,
+}
+
+fn main() -> u8 {
+    provide {
+        std.sys.SystemEnv, std.sys.FsSys, std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.Clock.Live
+        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, std.sys.Dns.Live, std.sys.Signals.Live, std.os.Libc
+        pty.PtySys, one.core.crypto.Sodium
+    } {
+        provide { http.DnsLookup } {
+            std.sys.Process.ignore_sigpipe()
+            let line = std.os.args()
+            if line.is_empty() || has_word(["help", "--help", "-h"], line[0]) || has_word(line, "--help") {
+                say(USAGE)
+                return if line.is_empty() { 2 } else { 0 }
+            }
+            if line[0] == "--version" { say(one.core.server.VERSION); return 0 }
+            try {
+                one.core.crypto.init()?
+                run_command(line[0], line[1..line.len()].to_vec())?
+                0
+            } catch {
+                Failure { message } => { std.sys.Stdio.eprintln("one: ${message}"); 1 },
+                _ => { std.sys.Stdio.eprintln("one: can't start libsodium"); 1 },
+            }
+        }
+    }
+}
+
+priv fn run_command(name: str, line: Vec<str>) needs { System } fails { Failure } {
+    if name == "serve" { return serve(line)? }
+    let a = parse_command(name, line)?
+    // These two never leave this device.
+    if name == "device" && a.word(0) == "key" { return show_keys(a)? }
+    if name == "device" && a.word(0) == "trust" { return trust_device(a)? }
+
+    let s = a.server()?
+    // `Args.server` made sure that plain http stays on this computer or inside Tailscale.
+    provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+        provide { LiveApi(s.url.clone(), s.token) } { run_online(name, a, s.url)? }
+    }
+}
+
+/// Reads a command's options, and refuses what it wouldn't use.
+priv fn parse_command(name: str, line: Vec<str>) -> Args fails { Failure } {
+    let sub = if line.is_empty() { "" } else { line[0].clone() }
+    let is_run = name == "device" && (sub.is_empty() || sub.starts_with("--") || sub == "run")
+    let values: Vec<str> = match name {
+        "import-v1" => ["device-dir", "v1-bin", "workspace", "board-id"],
+        "device" => if is_run { ["name", "data-dir", "helpers-dir"] } else { ["data-dir"] },
+        "session" => if sub == "new" { ["device", "driver", "workspace", "title", "cwd", "model"] } else { ["device-dir"] },
+        _ => [],
+    }
+    let switches: Vec<str> = match name {
+        "import-v1" => ["dry-run"],
+        "device" => if is_run { ["once", "allow-shell-prompts"] } else { [] },
+        "session" => if sub == "tail" { ["follow"] } else if sub == "approve" { ["deny"] } else { [] },
+        _ => [],
+    }
+    let most: u64 = match name {
+        "import-v1" | "status" | "mcp" => 0,
+        "ls" => 1,
+        "call" => 2,
+        "plugins" => if sub == "reload" { 2 } else { 1 },
+        "device" => match sub { "approve" | "revoke" => 2, "trust" => 4, _ => 1 },
+        "session" => match sub { "send" | "approve" => 3, "tail" => 2, _ => 1 },
+        _ => fail Failure { message: "there is no command '${name}'. See: one --help" },
+    }
+    let a = Args.parse(line, server_flags(values), switches)?
+    if a.words.len() > most { fail Failure { message: "what is '${a.words[most]}' for? Put text with spaces in quotes" } }
+    a
+}
+
+priv fn run_online(name: str, a: Args, url: str) needs { System, http.Client, Api } fails { Failure } {
+    match name {
+        "device" => match a.word(0) {
+            "" | "run" => {
+                let dir = a.device_dir("data-dir")?
+                run_device(DaemonConfig {
+                    dir, helpers_dir: full_path(a.get("helpers-dir") ?? std.path.join(dir, "helpers"))?, server: url.clone()
+                    name: a.get("name") ?? std.sys.Env.hostname() ?? "device", once: a.has("once"), allow_shell_prompts: a.has("allow-shell-prompts")
+                })?
+            },
+            "ls" => list_devices()?,
+            "approve" => decide_device(a.need(1, "the device's id")?, true)?,
+            "revoke" => decide_device(a.need(1, "the device's id")?, false)?,
+            other => fail Failure { message: "there is no 'one device ${other}'" },
+        },
+        "import-v1" => {
+            let program = a.get("v1-bin") ?? "one"
+            provide { OldCli(program) } { import_v1(a)? }
+        },
+        "status" => status(url)?,
+        "ls" => list_things(a.word(0))?,
+        "call" => run_tool(a.need(0, "a tool's name")?, a.word(1))?,
+        "plugins" => match a.word(0) {
+            "" | "ls" => list_plugins()?,
+            "reload" => reload_plugins(a.word(1))?,
+            other => fail Failure { message: "there is no 'one plugins ${other}'" },
+        },
+        "session" => match a.word(0) {
+            "" | "ls" => list_sessions()?,
+            "new" => new_session(a)?,
+            "tail" => tail_session(a.need(1, "the session's id")?, a.has("follow"))?,
+            "send" => {
+                let (id, prompt) = (a.need(1, "the session's id")?, a.need(2, "the prompt, in quotes")?)
+                send_prompt(Keys.open(a.device_dir("device-dir")?)?, id, prompt)?
+            },
+            "approve" => {
+                let (id, request) = (a.need(1, "the session's id")?, a.need(2, "the request's id")?)
+                answer_request(Keys.open(a.device_dir("device-dir")?)?, id, request, !a.has("deny"))?
+            },
+            other => fail Failure { message: "there is no 'one session ${other}'" },
+        },
+        _ => mcp_bridge()?,
+    }
+}
+
+priv fn show_keys(a: Args) needs { System } fails { Failure } {
+    let k = Keys.open(a.device_dir("data-dir")?)?
+    say("sign ${k.sign_public}\nbox  ${k.box_public}\nfingerprint ${k.fingerprint()}")
+}
+
+priv fn trust_device(a: Args) needs { System } fails { Failure } {
+    let peer = Peer { device_id: a.need(1, "the other device's id")?, sign_key: a.need(2, "its signing key")?, box_key: a.need(3, "its box key")? }
+    trust_peer(a.device_dir("data-dir")?, peer)?
+    say("This device now answers ${peer.device_id}. Restart `one device` if it's running.")
+}
+
+priv fn serve(line: Vec<str>) needs { System } fails { Failure } {
+    let a = Args.parse(line, ["host", "port", "data-dir", "plugins", "things", "dev-email", "oidc-issuer", "oidc-client-id"], [])?
+    if !a.words.is_empty() { fail Failure { message: "'one serve' takes only options" } }
+    let port = a.get("port") ?? "8780"
+    let number = std.text.parse_u64(port) ?? 65_536
+    if number > 65_535 { fail Failure { message: "'${port}' isn't a port" } }
+    let data_dir = full_path(a.get("data-dir") ?? home_path(".local/share/one-v2"))?
+    make_private_dir(data_dir)?
+    let cfg = one.core.server.ServerConfig {
+        host: a.get("host") ?? "127.0.0.1", port: number.to_u16(), data_dir
+        plugins_dir: full_path(a.get("plugins") ?? "./plugins")?, things_dir: full_path(a.get("things") ?? "./things")?
+        oidc_issuer: a.get("oidc-issuer") ?? "", oidc_client_id: a.get("oidc-client-id") ?? "", dev_user_email: a.get("dev-email") ?? "andre@drevan.dev"
+    }
+    // Plugins' own requests go out through this one, which only takes https to public addresses.
+    provide { http.ClientFetch(http.ClientFetchConfig {}) } {
+        try { one.core.server.serve(cfg)? } catch { one.core.server.StartError { message } => fail Failure { message } }
     }
 }
