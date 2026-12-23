@@ -1,8 +1,0 @@
-{
-  "private": true,
-  "scripts": {
-    "test": "bun run test:ts && bun run test:rust",
-    "test:ts": "bun test && bun tooling/explore/explore.ts core/edge/sign-in/checks core/edge/vault/checks",
-    "test:rust": "cargo test -p client -p runtime"
-  }
-}

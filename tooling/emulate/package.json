@@ -1,9 +1,0 @@
-{
-  "name": "emulate-network",
-  "private": true,
-  "type": "module",
-  "dependencies": {
-    "emulate": "0.15.0",
-    "fast-formula-parser": "^1.0.19"
-  }
-}
