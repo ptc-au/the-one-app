@@ -139,7 +139,7 @@ async function pick(env: Env<"DEVICES">, name: string | undefined, needAbout = t
   const asked = (await env.DEVICES.list()).filter((d) => d.online && ["macos", "linux", "windows"].includes(d.os));
   if (!needAbout && asked.length > 0) {
     const named = asked.filter((d) => typeof d.name === "string" && d.name.length > 0);
-    const found = name === undefined ? named[0] : named.find((d) => d.name!.toLowerCase() === name.toLowerCase());
+    const found = name === undefined ? named[0] : named.find((d) => sameName(d.name!, name));
     if (found) return { id: found.id, name: found.name!, sealingKey: "", folder: "" };
   }
   const allOnline = (await env.DEVICES.list()).filter((d) => d.online);
@@ -164,7 +164,7 @@ async function pick(env: Env<"DEVICES">, name: string | undefined, needAbout = t
     }),
   );
   const devices = answers.filter((d): d is Device => d !== null);
-  const found = name === undefined ? devices[0] : devices.find((d) => d.name.toLowerCase() === name.toLowerCase());
+  const found = name === undefined ? devices[0] : devices.find((d) => sameName(d.name, name));
   if (found) return found;
   throw new RefusedError(
     devices.length === 0
@@ -172,6 +172,12 @@ async function pick(env: Env<"DEVICES">, name: string | undefined, needAbout = t
       : `None of your devices that answered is called ${name}: they're ${devices.map((d) => d.name).join(", ")}.`,
   );
 }
+
+// macOS names a computer with a curly apostrophe ("Andre’s MacBook Air"), which an agent types as a straight one.
+const sameName = (a: string, b: string) => {
+  const fold = (s: string) => s.replace(/[\u2018\u2019]/g, "'").toLowerCase();
+  return fold(a) === fold(b);
+};
 
 const call = <T>(env: Env<"DEVICES">, device: Device, tool: string, args: JsonObject) =>
   env.DEVICES.call<T>(device.id, tool, args).catch((why: unknown) => {
