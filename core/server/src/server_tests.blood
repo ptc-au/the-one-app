@@ -384,10 +384,10 @@ test "a passkey signs in once per challenge, on the site it was made for" {
 /// What a browser sends for a passkey with the id `test-key`.
 priv fn passkey_answer(key: one.core.crypto.KeyPair, kind: str, challenge: str, origin: str, more: str) -> str needs { one.core.crypto.Sodium } fails { one.core.crypto.CryptoError } {
     let client = std.bytes.of_str("{\"type\":${quoted(kind)},\"challenge\":${quoted(challenge)},\"origin\":${quoted(origin)}}")
-    let data: Vec<u8> = std.crypto.sha256(std.bytes.of_str("localhost")).to_vec()
+    let data: Vec<u8> = one.core.crypto.sha256(std.bytes.of_str("localhost"))
     for b in [5u8, 0u8, 0u8, 0u8, 0u8] { data.push(b) }
     let message = data.clone()
-    for b in std.crypto.sha256(client) { message.push(b) }
+    for b in one.core.crypto.sha256(client) { message.push(b) }
     let signature = one.core.crypto.from_hex(one.core.crypto.sign_detached_hex(key.secret_hex(), message)?)?
     "{\"id\":\"test-key\",\"type\":\"public-key\",\"response\":{\"clientDataJSON\":${quoted(std.enc.base64_str(client, .UrlNoPad))},\"authenticatorData\":${quoted(std.enc.base64_str(data, .UrlNoPad))},\"signature\":${quoted(std.enc.base64_str(signature, .UrlNoPad))}${more}}}"
 }
@@ -624,12 +624,23 @@ test "a message waits for its device, goes there sealed, and gives way to the si
 
                 // What a plugin asks of a device goes there too, and never as if a person signed it.
                 let scope = scope_of(.User { user_id: text_or(get("/api/auth/me", owner).json, "id", "") }, "x", chat)
-                let asked = app.with_core(|mut c: Core| -> str { c.answer(scope, "device.process.run", object_of("{\"device\":${quoted(device)},\"command\":\"git\"}"))? })?
-                assert asked.contains("\"queued\":true")
+                let asked = app.with_core(|mut c: Core| -> AskedDevice { c.request_device(scope, "device.process.run", object_of("{\"device\":${quoted(device)},\"command\":\"git\"}"))? })?
                 let request = opened_envelopes(owner, device, line, box_key)?
                 assert text_at(request[0], "op") == .Some("device.process.run")
+                assert text_at(request[0], "request_id") == .Some(asked.request_id)
                 assert request[0].get_first_view("signed") is .None
-                let nowhere = try app.with_core(|mut c: Core| -> str { c.answer(scope, "device.files.list", object_of("{\"device\":\"Mac\",\"path\":\"/\"}"))? })
+                // The Thing says which helper it is, and a plugin can't pick another.
+                let native = "{\"thing_id\":${quoted(chat)},\"device\":${quoted(device)},\"method\":\"list\""
+                let _ = app.with_core(|mut c: Core| -> AskedDevice { c.request_device(scope, "device.native.call", object_of("${native},\"input\":{\"a\":1}}"))? })?
+                let helper = opened_envelopes(owner, device, line, box_key)?
+                assert raw_at(helper[0], "args", "") == "{\"device\":${quoted(device)},\"helper\":\"Claude Code\",\"method\":\"list\",\"params\":{\"a\":1}}"
+                let other = try app.with_core(|mut c: Core| -> AskedDevice { c.request_device(scope, "device.native.call", object_of("${native},\"helper\":\"evil\"}"))? })
+                assert other is .Err(f) && f.status == 403
+                let table = std.sync.Shared.new_mutex(PendingReplies { waits: Map.new() })
+                defer std.sync.Shared.release_mutex(move table)
+                let late = try wait_for_device(table, AskedDevice { request_id: "r3", name: "Mac", wait_ms: 60 })
+                assert late is .Err(f) && f.status == 504 && f.message.contains("Mac didn't answer")
+                let nowhere = try app.with_core(|mut c: Core| -> AskedDevice { c.request_device(scope, "device.files.list", object_of("{\"device\":\"Mac\",\"path\":\"/\"}"))? })
                 assert nowhere is .Err(f) && f.message.contains("Mac isn't connected")
                 let _ = app.with_core(|mut c: Core| -> str { c.answer(scope, "device.transcript.append", unsigned_frame(device, chat, "system"))? })?
                 assert shown_messages(owner, chat).ends_with("system: It stopped")
@@ -666,8 +677,12 @@ priv fn signed_prompt(key: one.core.crypto.KeyPair, device: str, session: str, p
 
 /// What Core sent a device, opened with the device's key.
 priv fn opened_envelopes(token: str, device: str, connection: i64, key: one.core.crypto.KeyPair) -> Vec<std.json.Value> needs { http.App, one.core.crypto.Sodium } fails { one.core.crypto.CryptoError } {
+    open_all(get("/relay/poll/${device}?connection=${connection}", token).json, key)?
+}
+
+priv fn open_all(polled: std.json.Value, key: one.core.crypto.KeyPair) -> Vec<std.json.Value> needs { one.core.crypto.Sodium } fails { one.core.crypto.CryptoError } {
     let out: Vec<std.json.Value> = []
-    for e in list_in(get("/relay/poll/${device}?connection=${connection}", token).json, "envelopes") {
+    for e in list_in(polled, "envelopes") {
         let sealed = one.core.crypto.from_hex(text_or(e, "ciphertext_hex", ""))?
         out.push(object_of(std.text.from_utf8_lossy(one.core.crypto.seal_open(key.public_key, key.secret_key, sealed)?)))
     }
@@ -678,4 +693,287 @@ priv fn opened_envelopes(token: str, device: str, connection: i64, key: one.core
 priv fn shown_messages(token: str, session: str) -> str needs { http.App } {
     let messages = list_in(find(get("/api/shell/snapshot", token).json, "sessions", "id", session), "messages")
     std.text.join(["${text_or(m, "role", "")}: ${text_or(m, "text", "")}" for m in messages], "|")
+}
+
+test "a plugin gets a device's own answer, while the server keeps answering everyone else" {
+    provide {
+        std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks
+        http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium
+    } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_test_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        let key = one.core.crypto.sign_keypair()
+        let box_key = one.core.crypto.box_keypair()
+        let (note, device, line, sam) = provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let snap = get("/api/shell/snapshot", owner).json
+                let device = id_of(post("/api/devices/enroll", owner, "{\"name\":\"Linux Box\",\"os\":\"linux\",\"arch\":\"x86_64\",\"sign_key\":${quoted(key.public_hex())},\"box_key\":${quoted(box_key.public_hex())}}").json)
+                assert post("/api/devices/${device}/approve", owner, "").status == 200
+                let line = connect_test_device(owner, device, key)?
+                (id_of(find(snap, "things", "name", "Welcome")), device, line, join(owner, id_of(find(snap, "workspaces", "name", "family")), "member", "sam@example.com"))
+            }
+        }
+        let ask = "{\"tool\":\"note_files\",\"thing_id\":${quoted(note)},\"input\":{\"device\":\"Linux Box\"}}"
+        let signals = std.sys.Signals.open([std.sys.Signal.Int])?
+        defer { std.sys.Signals.close(move signals) ?? () }
+        let (srv, handle) = http.BoundServer.bind(http.ServerConfig {})?
+        defer handle.release()
+        let port = srv.port()
+        let stop = handle.share()
+        defer stop.release()
+        let seen: Vec<str> = scope {
+            let client = fork {
+                let seen = play_device(port, owner, sam, device, line, box_key, ask)
+                stop.shutdown()
+                seen
+            }
+            let ran = try app.answer_on(move srv, signals)
+            let seen = std.tasks.Task.join_ok(move client)
+            if ran is .Err(e) { seen.push(e.message) }
+            seen
+        }
+        let common = ["health 200", "snapshot 200", "other's 404", "unknown 404", "reply 200", "quick"]
+        assert seen.len() == 16
+        assert seen[0..6] == common
+        assert seen[6].starts_with("200 ") && seen[6].contains("a.txt")
+        assert seen[7] == "late 404"
+        assert seen[8..14] == common
+        assert seen[14].starts_with("502 ") && seen[14].contains("Linux Box: no such folder")
+        assert seen[15] == "late 404"
+    }
+}
+
+/// Is the device in the test above, and everyone else, over a socket. Gives what each request got.
+priv fn play_device(port: u16, owner: str, sam: str, device: str, line: i64, box_key: one.core.crypto.KeyPair, ask: str) -> Vec<str>
+    needs { std.sys.Net, std.sys.Clock, std.tasks.Tasks, one.core.crypto.Sodium }
+{
+    let seen: Vec<str> = []
+    // The first is answered, the second refused by the device.
+    for answer in ["\"ok\":true,\"result\":[{\"name\":\"a.txt\",\"kind\":\"file\"}]", "\"ok\":false,\"error\":\"no such folder\""] {
+        scope {
+            let asking = fork { call_over_socket(port, "POST", "/api/rpc", owner, ask) }
+            let request_id: str = ""
+            for _ in 0..200 {
+                let got = open_all(call_over_socket(port, "GET", "/relay/poll/${device}?connection=${line}", owner, "").json, box_key) ?? []
+                if !got.is_empty() { request_id = text_or(got[0], "request_id", ""); break }
+                test_sleep(10)
+            }
+            // The plugin waits for the device now.
+            let began = std.sys.Clock.now()
+            seen.push("health ${call_over_socket(port, "GET", "/health", "", "").status}")
+            seen.push("snapshot ${call_over_socket(port, "GET", "/api/shell/snapshot", owner, "").status}")
+            let head = "{\"device_id\":${quoted(device)},\"request_id\":${quoted(request_id)}"
+            seen.push("other's ${call_over_socket(port, "POST", "/relay/reply", sam, "${head},${answer}}").status}")
+            seen.push("unknown ${call_over_socket(port, "POST", "/relay/reply", owner, "{\"device_id\":${quoted(device)},\"request_id\":\"00\",${answer}}").status}")
+            seen.push("reply ${call_over_socket(port, "POST", "/relay/reply", owner, "${head},${answer}}").status}")
+            seen.push(if std.sys.Clock.now() - began < 5_000_000_000 { "quick" } else { "slow" })
+            let reply = std.tasks.Task.join_ok(move asking)
+            seen.push("${reply.status} ${reply.text}")
+            seen.push("late ${call_over_socket(port, "POST", "/relay/reply", owner, "${head},${answer}}").status}")
+        }
+    }
+    seen
+}
+
+priv fn test_sleep(ms: u64) {
+    let pause = std.sync.WaitFlag.new()
+    defer pause.close()
+    let _ = pause.wait_timeout(ms * 1_000_000)
+}
+
+test "a device that says nothing is given up on, and answers only count once and from the device that was asked" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let p = PendingReplies { waits: Map.new() }
+        p.open("r1", "d1")
+        assert (try p.keep("r1", "d2", DeviceAnswer { ok: true, text: "1" })) is .Err(_)
+        assert p.take("r1", false) is .None
+        p.keep("r1", "d1", DeviceAnswer { ok: true, text: "1" })?
+        assert (try p.keep("r1", "d1", DeviceAnswer { ok: true, text: "2" })) is .Err(_)
+        assert p.take("r1", false) is .Some(a) && a.text == "1"
+        assert p.take("r1", false) is .None
+        p.open("r2", "d1")
+        assert p.take("r2", true) is .None
+        assert (try p.keep("r2", "d1", DeviceAnswer { ok: true, text: "1" })) is .Err(_)
+    }
+}
+
+test "instructions and skills only count when a device in charge signed exactly that" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let ptc = id_of(find(get("/api/shell/snapshot", owner).json, "workspaces", "name", "ptc"))
+                let key = one.core.crypto.sign_keypair()
+                let device = enroll_test_device(owner, "Linux Box", key)
+                let sam = join(owner, ptc, "member", "sam@example.com")
+                let sam_key = one.core.crypto.sign_keypair()
+                let sam_device = enroll_test_device(sam, "Sam's", sam_key)
+                assert post("/api/devices/${sam_device}/approve", owner, "").status == 200
+
+                for (type_id, name, tool, more) in [
+                    ("agents-md", "AGENTS.md", "agents_md_read", ""),
+                    ("agent-skill", "tidy", "skill_load", ",\"name\":\"tidy\",\"description\":\"Tidies up\",\"path\":\".agents/skills/tidy/SKILL.md\",\"files\":[{\"text\":\"x\",\"path\":\"a.md\"}]"),
+                ] {
+                    assert bring(owner, ptc, type_id, name, "{\"signed\":{}}").status == 400
+                    assert bring(owner, ptc, type_id, name, "{}").status == 200
+                    let id = id_of(object_of(raw_first(get("/api/things?type=${type_id}&workspace=${ptc}", owner).text)))
+                    assert !id.is_empty()
+                    let payload = object_of("{\"type\":${quoted(type_id)},\"thing_id\":${quoted(id)},\"text\":\"Be kind\\nBe brief\"${more}}")
+                    let good = signed_config(key, payload)?
+                    if type_id == "agents-md" {
+                        // The device isn't let in yet.
+                        assert bring(owner, ptc, type_id, name, good).status == 403
+                        assert post("/api/devices/${device}/approve", owner, "").status == 200
+                    }
+                    assert bring(owner, ptc, type_id, name, good).status == 200
+                    let read = "{\"tool\":${quoted(tool)},\"thing_id\":${quoted(id)},\"input\":{}}"
+                    let ok = post("/api/rpc", owner, read)
+                    assert ok.status == 200 && ok.text.contains("Be kind")
+
+                    let tampered = bring(owner, ptc, type_id, name, good.replace("Be kind", "Be mean"))
+                    assert tampered.status == 400 && tampered.text.contains("changed after it was signed")
+                    assert bring(owner, ptc, type_id, name, "{\"signed\":{\"kind\":\"SyncAgentContext\",\"payload\":${payload.encode()}}}").status == 400
+                    assert bring(owner, ptc, type_id, name, "{\"text\":\"Be mean\"}").status == 400
+                    assert bring(owner, ptc, type_id, name, signed_config(sam_key, payload)?).status == 403
+                    assert bring(owner, ptc, type_id, name, signed_config(key, object_of("{\"type\":${quoted(type_id)},\"thing_id\":\"other\",\"text\":\"x\"}"))?).text.contains("another Thing")
+                    assert post("/api/things", owner, "{\"workspace\":${quoted(ptc)},\"type\":${quoted(type_id)},\"name\":\"x\",\"toml\":\"text = \\\"Be mean\\\"\"}").status == 400
+                    assert send(.Patch, "/api/things/${id}", owner, "{\"toml\":\"text = \\\"Be mean\\\"\"}").status == 400
+                    assert post("/api/rpc", owner, read).text.contains("Be kind")
+
+                    // Someone who gets at the database can't slip one in either.
+                    app.with_core(|mut c: Core| {
+                        let t = c.store.get_thing(id)?
+                        let _ = c.store.update_thing(id, t.revision, t.config_toml, t.data_json.replace("Be kind", "Be mean"), "")?
+                    })?
+                    let refused = post("/api/rpc", owner, read)
+                    assert refused.status == 502 && refused.text.contains("can't be used") && !refused.text.contains("Be mean")
+                    assert bring(owner, ptc, type_id, name, good).status == 200
+                    if type_id == "agents-md" { continue }
+                    assert post("/api/devices/${device}/revoke", owner, "").status == 200
+                    assert post("/api/rpc", owner, read).status == 502
+                }
+            }
+        }
+    }
+}
+
+priv fn bring(token: str, workspace: str, type_id: str, name: str, config: str) -> Reply needs { http.App } {
+    post("/api/import/v1", token, "{\"things\":[{\"workspace\":${quoted(workspace)},\"type\":${quoted(type_id)},\"name\":${quoted(name)},\"config\":${config}}]}")
+}
+
+/// The first object in a JSON list.
+priv fn raw_first(list: str) -> str {
+    let all = items(object_of("{\"all\":${list}}"), "all") ?? []
+    if all.is_empty() { "{}" } else { all[0].encode() }
+}
+
+/// `payload` signed the way `one import-v1` does it.
+priv fn signed_config(key: one.core.crypto.KeyPair, payload: std.json.Value) -> str needs { one.core.crypto.Sodium, std.sys.Clock } fails { one.core.crypto.CryptoError } {
+    let sig = ContextSignature { author_pub_key: key.public_hex(), nonce: one.core.crypto.random_hex(16), issued_at_ms: now_ms(), payload_sig: "" }
+    sig.payload_sig = one.core.crypto.sign_detached_hex(key.secret_hex(), context_command(sig, payload).signing_bytes())?
+    "{\"signed\":{\"kind\":\"SyncAgentContext\",\"payload\":${payload.encode()},\"signature\":${std.json.encode<ContextSignature>(sig)}}}"
+}
+
+test "cron times follow the clocks of their timezone" {
+    provide { std.sys.Host } {
+        // 2026-01-01T00:00:00Z.
+        let start: i64 = 1_767_225_600_000
+        let hour: i64 = 3_600_000
+        assert next_cron("0 9 * * *", "UTC", start)? == start + 9 * hour
+        // Brisbane is ten hours ahead all year, so its next 9:00 is 23:00 UTC.
+        assert next_cron("0 9 * * *", "Australia/Brisbane", start)? == start + 23 * hour
+        // Sydney is an hour further ahead in January, but not in July.
+        assert next_cron("0 9 * * *", "Australia/Sydney", start)? == start + 22 * hour
+        assert next_cron("0 9 1 7 *", "Australia/Sydney", start)? % (24 * hour) == 23 * hour
+        // Clocks there skip 2:30 on 4 October 2026, so it runs right at 3:00, which is 16:00 UTC the day before.
+        assert next_cron("30 2 4 10 *", "Australia/Sydney", start)? == 1_791_043_200_000
+        for bad in ["Mars/Base", "../../etc/passwd", "/etc/passwd", ""] { assert (try next_cron("0 9 * * *", bad, start)) is .Err(_) }
+        assert (try next_cron("nonsense", "UTC", start)) is .Err(_)
+    }
+}
+
+test "a Google account is connected with PKCE, kept encrypted, and renewed when its token ends" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_test_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                assert get("/api/oauth/google/start", "").status == 401
+                let unset = get("/api/oauth/google/start", owner)
+                assert unset.status == 400 && unset.text.contains("google-oauth.json") && unset.text.contains("GOOGLE_ACCOUNT_CLIENT_ID")
+                let family = id_of(find(get("/api/shell/snapshot", owner).json, "workspaces", "name", "family"))
+                let sam = join(owner, family, "admin", "sam@example.com")
+                let client = "{\"client_id\":\"my-id\",\"client_secret\":\"my-secret\"}"
+                assert post("/api/oauth/google/client", sam, client).status == 403
+                assert post("/api/oauth/google/client", owner, client).status == 200
+                assert std.sys.Fs.stat("${tmp.path()}/data/google-oauth.json")?.mode & 0o777 == 0o600
+                assert get("/api/oauth/google/start?redirect=https://evil.example/", owner).status == 400
+
+                let url = text_or(get("/api/oauth/google/start", owner).json, "url", "")
+                assert url.starts_with("https://accounts.google.com/o/oauth2/v2/auth?response_type=code&client_id=my-id&")
+                assert url.contains("code_challenge_method=S256") && url.contains("access_type=offline") && url.contains("gmail.modify")
+                assert !url.contains("my-secret")
+                let other = text_or(get("/api/oauth/google/start", owner).json, "url", "")
+                for part in ["state=", "code_challenge="] {
+                    let value = url.split(part)[1].split("&")[0].clone()
+                    assert value.len() == 43 && value != other.split(part)[1].split("&")[0]
+                }
+                let went = http.call(.Get, "/api/oauth/google/start?redirect=1", "Authorization: Bearer ${owner}\r\n")
+                assert went.status == 302 && (went.header("location") ?? "").starts_with("https://accounts.google.com/")
+
+                let state = url.split("&state=")[1].split("&")[0].clone()
+                assert get("/api/oauth/google/callback?code=x&state=made-up", "").status == 400
+                http.ClientStubCtrl.on_post("/token", 200, "{\"access_token\":\"first\",\"refresh_token\":\"again\",\"expires_in\":3600}")
+                http.ClientStubCtrl.on_get("/oauth2/v3/userinfo", 200, "{\"email\":\"kim<b>@gmail.com\"}")
+                let back = get("/api/oauth/google/callback?code=x&state=${state}", "")
+                assert back.status == 200 && back.text.contains("Google account connected") && back.text.contains("kim&lt;b>@gmail.com")
+                assert get("/api/oauth/google/callback?code=x&state=${state}", "").status == 400
+                let asked = http.ClientStubCtrl.requests()
+                let form = match asked[0].body { .Text { data } => data.clone(), _ => "" }
+                assert form.contains("grant_type=authorization_code") && form.contains("code_verifier=") && form.contains("client_secret=my-secret")
+
+                let saved = find(get("/api/shell/snapshot", owner).json, "things", "name", "Google account")
+                let id = id_of(saved)
+                assert bool_at(saved, "private") == .Some(true)
+                assert !get("/api/things/${id}", owner).text.contains("first")
+                assert get("/api/things/${id}", sam).status == 404
+                let kept = app.with_core(|mut c: Core| -> str { std.text.from_utf8_lossy(c.store.open_server_secret(c.key, id)?) })?
+                assert text_at(object_of(kept), "refresh_token") == .Some("again")
+                assert text_at(object_of(kept), "email") == .Some("kim<b>@gmail.com")
+                let hosts = app.with_core(|mut c: Core| -> Vec<str> { [r.host.clone() for r in c.store.get_server_encrypted(id)?.allow_rules()] })?
+                assert hosts == ["oauth2.googleapis.com", "gmail.googleapis.com", "www.googleapis.com"]
+
+                // Code gets the access token and nothing else.
+                assert access_token_in(app.core, id, std.bytes.of_str(kept))? == std.bytes.of_str("first")
+                let old = std.json.decode<GoogleTokens>(kept)?
+                old.expires_at = 0
+                app.with_core(|mut c: Core| { c.put_google_tokens(id, old, [])? })?
+                http.ClientStubCtrl.clear_routes()
+                http.ClientStubCtrl.on_post("/token", 200, "{\"access_token\":\"second\",\"expires_in\":3600}")
+                let ended = app.with_core(|mut c: Core| -> Vec<u8> { c.store.open_server_secret(c.key, id)? })?
+                assert access_token_in(app.core, id, ended)? == std.bytes.of_str("second")
+                let now = app.with_core(|mut c: Core| -> str { std.text.from_utf8_lossy(c.store.open_server_secret(c.key, id)?) })?
+                assert text_at(object_of(now), "access_token") == .Some("second") && text_at(object_of(now), "refresh_token") == .Some("again")
+
+                // Connecting again uses the same Thing.
+                let again = text_or(get("/api/oauth/google/start", owner).json, "url", "").split("&state=")[1].split("&")[0].clone()
+                http.ClientStubCtrl.clear_routes()
+                http.ClientStubCtrl.on_post("/token", 200, "{\"access_token\":\"third\",\"refresh_token\":\"more\",\"expires_in\":3600}")
+                http.ClientStubCtrl.on_get("/oauth2/v3/userinfo", 200, "{\"email\":\"kim@gmail.com\"}")
+                assert get("/api/oauth/google/callback?code=x&state=${again}", "").status == 200
+                let all = [t.clone() for t in list_in(get("/api/shell/snapshot", owner).json, "things") if text_at(t, "name") == .Some("Google account")]
+                assert all.len() == 1
+            }
+        }
+    }
 }

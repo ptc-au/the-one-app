@@ -3,10 +3,13 @@ namespace one.core.server
 // What plugins and Things' code get from Core. The plugin host checks a plugin's caps before it calls
 // these. What the caller may do is checked here.
 
-/// Serves plugin code from an `AppServer`'s `core`, of which it takes a handle. It takes Core's lock for each call, so never provide it with that lock held.
-pub layer Services(move handle: std.sync.Shared<std.sync.Mutex<Core>>): one.core.plugin_host.PluginStore, one.core.plugin_host.SecretLookup needs { Base } {
+/// Serves plugin code from an `AppServer`'s `core`, of which it takes a handle. It takes Core's lock for each call,
+/// so never provide it with that lock held. It lets go of the lock while it waits for a device or a website.
+pub layer Services(move handle: std.sync.Shared<std.sync.Mutex<Core>>): one.core.plugin_host.PluginStore, one.core.plugin_host.SecretLookup needs { Base, http.Client } {
     let core: std.sync.Shared<std.sync.Mutex<Core>> = move handle
     defer release_core(move core)
+    let replies: std.sync.Shared<std.sync.Mutex<PendingReplies>> = replies_of(core)
+    defer release_replies(move replies)
 
     fn kv_get(scope: one.core.plugin_host.Scope, key: str) -> Option<str> fails { one.core.plugin_host.HostError } { plugin_kv_get(core, scope, key)? }
     fn kv_set(scope: one.core.plugin_host.Scope, key: str, value_json: str) fails { one.core.plugin_host.HostError } { plugin_kv_set(core, scope, key, value_json)? }
@@ -22,7 +25,7 @@ pub layer Services(move handle: std.sync.Shared<std.sync.Mutex<Core>>): one.core
     fn connected(scope: one.core.plugin_host.Scope, name: str) -> Option<str> fails { one.core.plugin_host.HostError } { plugin_connected(core, scope, name)? }
     fn synced_tool(scope: one.core.plugin_host.Scope, thing_id: str, name: str) -> Option<one.core.plugin_host.SyncedTool> fails { one.core.plugin_host.HostError } { plugin_synced_tool(core, scope, thing_id, name)? }
     fn thing_grant(scope: one.core.plugin_host.Scope) -> Option<one.core.plugin_host.Grant> fails { one.core.plugin_host.HostError } { plugin_thing_grant(core, scope)? }
-    fn core_call(scope: one.core.plugin_host.Scope, op: str, args_json: str) -> str fails { one.core.plugin_host.HostError } { plugin_core_call(core, scope, op, args_json)? }
+    fn core_call(scope: one.core.plugin_host.Scope, op: str, args_json: str) -> str fails { one.core.plugin_host.HostError } { plugin_core_call(core, replies, scope, op, args_json)? }
     fn handle(scope: one.core.plugin_host.Scope, name: str) -> Option<str> { plugin_handle(core, scope, name) }
     fn open(scope: one.core.plugin_host.Scope, handle: str) -> Option<one.core.plugin_host.SecretGrant> { plugin_open(core, scope, handle) }
 }
@@ -88,7 +91,7 @@ priv fn plugin_thing(core: std.sync.Shared<std.sync.Mutex<Core>>, scope: one.cor
     try { with_lock(core, |mut c: Core| -> Option<str> {
         // The call is already about `scope.thing_id`, also when the caller only reached it through a connection.
         if id != scope.thing_id && c.role_for(scope, id)? == .None { return .None }
-        match c.node(id)? { .Some(n) => .Some(n.json()), .None => .None }
+        match c.node(id)? { .Some(n) => .Some(c.plugin_json(n)?), .None => .None }
     })? } catch { f => fail host_error(f) }
 }
 
@@ -117,8 +120,11 @@ priv fn plugin_thing_grant(core: std.sync.Shared<std.sync.Mutex<Core>>, scope: o
     try { with_lock(core, |mut c: Core| -> Option<one.core.plugin_host.Grant> { c.grant_for_code(scope.plugin_id)? })? } catch { f => fail host_error(f) }
 }
 
-priv fn plugin_core_call(core: std.sync.Shared<std.sync.Mutex<Core>>, scope: one.core.plugin_host.Scope, op: str, args_json: str) -> str needs { Base } fails { one.core.plugin_host.HostError } {
-    try { with_lock(core, |mut c: Core| -> str { c.answer(scope, op, object_of(args_json))? })? } catch { f => fail host_error(f) }
+priv fn plugin_core_call(core: std.sync.Shared<std.sync.Mutex<Core>>, replies: std.sync.Shared<std.sync.Mutex<PendingReplies>>, scope: one.core.plugin_host.Scope, op: str, args_json: str) -> str needs { Base } fails { one.core.plugin_host.HostError } {
+    try {
+        if [x.clone() for x in DEVICE_REQUESTS].contains(op) { return ask_device(core, replies, scope, op, object_of(args_json))? }
+        with_lock(core, |mut c: Core| -> str { c.answer(scope, op, object_of(args_json))? })?
+    } catch { f => fail host_error(f) }
 }
 
 priv fn plugin_handle(core: std.sync.Shared<std.sync.Mutex<Core>>, scope: one.core.plugin_host.Scope, name: str) -> Option<str> needs { Base } {
@@ -129,8 +135,12 @@ priv fn plugin_handle(core: std.sync.Shared<std.sync.Mutex<Core>>, scope: one.co
     } catch { Fault { .. } => .None }
 }
 
-priv fn plugin_open(core: std.sync.Shared<std.sync.Mutex<Core>>, scope: one.core.plugin_host.Scope, handle: str) -> Option<one.core.plugin_host.SecretGrant> needs { Base } {
-    try { with_lock(core, |mut c: Core| -> Option<one.core.plugin_host.SecretGrant> { c.open_handle(scope, handle)? })? } catch { Fault { .. } => .None }
+priv fn plugin_open(core: std.sync.Shared<std.sync.Mutex<Core>>, scope: one.core.plugin_host.Scope, handle: str) -> Option<one.core.plugin_host.SecretGrant> needs { Base, http.Client } {
+    try {
+        let .Some(o) = with_lock(core, |mut c: Core| -> Option<OpenedSecret> { c.open_handle(scope, handle)? })? else { return .None }
+        let value = if o.schema == OAUTH_SECRET { access_token_in(core, o.thing_id, o.value)? } else { o.value.clone() }
+        .Some(one.core.plugin_host.SecretGrant { value, allow: o.allow.clone() })
+    } catch { Fault { .. } => .None }
 }
 
 /// The caller's role for a plugin or a Thing's code. What a Thing is connected to, its code may use as a
@@ -170,13 +180,16 @@ pub fn Core.handle_of(mut c: Core, conn: one.core.store.Connection) -> Option<st
     .Some("__secret_${tag[0..16]}_1__")
 }
 
-pub fn Core.open_handle(mut c: Core, scope: one.core.plugin_host.Scope, handle: str) -> Option<one.core.plugin_host.SecretGrant> needs { Base } fails { Fault } {
+priv struct OpenedSecret { thing_id: str, schema: str, value: Vec<u8>, allow: Vec<one.core.plugin_host.AllowRule> }
+
+pub fn Core.open_handle(mut c: Core, scope: one.core.plugin_host.Scope, handle: str) -> Option<OpenedSecret> needs { Base } fails { Fault } {
     for conn in c.connections(scope.thing_id)? {
         if c.handle_of(conn)? != .Some(handle.clone()) { continue }
         let allow = c.rules_through(conn)?
+        let schema = try { c.store.get_server_encrypted(conn.to_thing)?.schema.clone() } catch { e => fail store_fault(e) }
         let value = try { c.store.open_server_secret(c.key, conn.to_thing)? } catch { e => fail store_fault(e) }
         c.audit(caller_in(scope), "secret.use", conn.to_thing)?
-        return .Some(one.core.plugin_host.SecretGrant { value, allow })
+        return .Some(OpenedSecret { thing_id: conn.to_thing.clone(), schema, value, allow })
     }
     .None
 }

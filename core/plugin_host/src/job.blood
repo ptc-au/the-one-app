@@ -26,11 +26,11 @@ pub struct JobRun {
 ///   },
 /// }
 /// ```
-pub fn run_resumable(script: Bundle, name: str, input_json: str, grant: Grant, scope: Scope) -> JobRun needs { SecretLookup, PluginStore, http.Client, std.sys.Clock } {
+pub fn run_resumable(script: Bundle, name: str, input_json: str, grant: Grant, scope: Scope) -> JobRun needs { SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } {
     run_job_in(mut PsHost.new(), script, name, input_json, grant, scope)
 }
 
-priv fn run_job_in(mut host: PsHost, script: Bundle, name: str, input_json: str, grant: Grant, scope: Scope) -> JobRun needs { SecretLookup, PluginStore, http.Client, std.sys.Clock } {
+priv fn run_job_in(mut host: PsHost, script: Bundle, name: str, input_json: str, grant: Grant, scope: Scope) -> JobRun needs { SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } {
     let fx = Effects.new()
     let logs: Vec<str> = []
     let ran = try start_step(script, name, input_json, grant, scope, mut fx, mut logs, mut host)
@@ -43,7 +43,7 @@ priv fn run_job_in(mut host: PsHost, script: Bundle, name: str, input_json: str,
 
 priv fn start_step(
     script: Bundle, name: str, input_json: str, grant: Grant, scope: Scope, mut fx: Effects, mut logs: Vec<str>, mut host: PsHost,
-) -> JobStep needs { SecretLookup, PluginStore, http.Client, std.sys.Clock } fails { HostError } {
+) -> JobStep needs { SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } fails { HostError } {
     need_cap(grant, "jobs")?
     if !is_one_json(input_json) { fail HostError.invalid("a job's input must be JSON") }
     let vm = vm_boot(script, JOB_TIMEOUT_MS)?
@@ -57,11 +57,11 @@ priv fn start_step(
 /// `grant` is what the job may do now, not when it was parked, so a cap taken away in between is gone.
 /// The bytes hold the job's source and state, and handles instead of secrets. Their checksum catches
 /// damage, not tampering, so keep them where only Core can write.
-pub fn resume_from_bytes(bytes: Vec<u8>, answer: Result<str, HostError>, grant: Grant, scope: Scope) -> JobRun needs { SecretLookup, PluginStore, http.Client, std.sys.Clock } {
+pub fn resume_from_bytes(bytes: Vec<u8>, answer: Result<str, HostError>, grant: Grant, scope: Scope) -> JobRun needs { SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } {
     resume_job_in(mut PsHost.new(), bytes, answer, grant, scope)
 }
 
-priv fn resume_job_in(mut host: PsHost, bytes: Vec<u8>, answer: Result<str, HostError>, grant: Grant, scope: Scope) -> JobRun needs { SecretLookup, PluginStore, http.Client, std.sys.Clock } {
+priv fn resume_job_in(mut host: PsHost, bytes: Vec<u8>, answer: Result<str, HostError>, grant: Grant, scope: Scope) -> JobRun needs { SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } {
     let fx = Effects.new()
     let logs: Vec<str> = []
     let ran = try resume_step(bytes, answer, grant, scope, mut fx, mut logs, mut host)
@@ -74,7 +74,7 @@ priv fn resume_job_in(mut host: PsHost, bytes: Vec<u8>, answer: Result<str, Host
 
 priv fn resume_step(
     bytes: Vec<u8>, answer: Result<str, HostError>, grant: Grant, scope: Scope, mut fx: Effects, mut logs: Vec<str>, mut host: PsHost,
-) -> JobStep needs { SecretLookup, PluginStore, http.Client, std.sys.Clock } fails { HostError } {
+) -> JobStep needs { SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } fails { HostError } {
     need_cap(grant, "jobs")?
     resume_vm(bytes, answer, grant, scope, mut fx, mut logs, mut host)?
 }
@@ -82,7 +82,7 @@ priv fn resume_step(
 /// Loads parked code and runs it on from its `job.wait`.
 priv fn resume_vm(
     bytes: Vec<u8>, answer: Result<str, HostError>, grant: Grant, scope: Scope, mut fx: Effects, mut logs: Vec<str>, mut host: PsHost,
-) -> JobStep needs { SecretLookup, PluginStore, http.Client, std.sys.Clock } fails { HostError } {
+) -> JobStep needs { SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } fails { HostError } {
     let vm = new_vm(saved_runtime(bytes, JOB_TIMEOUT_MS)?, JOB_TIMEOUT_MS)
     let call = parse_pending(ps.rt_pending_call_json(vm.rt))?
     if call.op != "job.wait" { fail HostError.invalid("the job isn't waiting for an answer") }

@@ -112,7 +112,7 @@ pub fn PsHost.new() -> PsHost {
 
 /// Loads and starts the plugins that `manifest.toml` in `root` lists, or every plugin in the folders of
 /// `root` when it has no such file. A broken one doesn't stop the others.
-pub fn PsHost.load(root: str) -> PsHost needs { std.sys.Fs, SecretLookup, PluginStore, http.Client, std.sys.Clock } fails { HostError } {
+pub fn PsHost.load(root: str) -> PsHost needs { std.sys.Fs, SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } fails { HostError } {
     let host = PsHost.new()
     let d = discover_manifest(root)?
     host.problems = d.problems.clone()
@@ -149,7 +149,7 @@ pub fn PsHost.state(host: PsHost, id: str) -> PluginState fails { HostError } {
 }
 
 /// Turns a plugin off, and stops whatever needs it.
-pub fn PsHost.disable(mut host: PsHost, id: str) needs { std.sys.Fs, SecretLookup, PluginStore, http.Client, std.sys.Clock } fails { HostError } {
+pub fn PsHost.disable(mut host: PsHost, id: str) needs { std.sys.Fs, SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } fails { HostError } {
     let i = host.find(id)?
     host.stop_tree(id)
     host.plugins[i].enabled = false
@@ -157,7 +157,7 @@ pub fn PsHost.disable(mut host: PsHost, id: str) needs { std.sys.Fs, SecretLooku
 }
 
 /// Turns a plugin back on, with whatever was waiting for it. Also retries one that failed.
-pub fn PsHost.enable(mut host: PsHost, id: str) needs { std.sys.Fs, SecretLookup, PluginStore, http.Client, std.sys.Clock } fails { HostError } {
+pub fn PsHost.enable(mut host: PsHost, id: str) needs { std.sys.Fs, SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } fails { HostError } {
     let i = host.find(id)?
     host.plugins[i].enabled = true
     if !(host.plugins[i].state is .Running) { host.plugins[i].state = .Waiting { on: "" } }
@@ -165,7 +165,7 @@ pub fn PsHost.enable(mut host: PsHost, id: str) needs { std.sys.Fs, SecretLookup
 }
 
 /// Reads a plugin from disk again and restarts it, with everything that needs it.
-pub fn PsHost.reload(mut host: PsHost, id: str) needs { std.sys.Fs, SecretLookup, PluginStore, http.Client, std.sys.Clock } fails { HostError } {
+pub fn PsHost.reload(mut host: PsHost, id: str) needs { std.sys.Fs, SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } fails { HostError } {
     let i = host.find(id)?
     let next = read_manifest(host.plugins[i].dir)?
     if next.id != id { fail HostError.invalid("plugin '${id}' now calls itself '${next.id}'") }
@@ -176,7 +176,7 @@ pub fn PsHost.reload(mut host: PsHost, id: str) needs { std.sys.Fs, SecretLookup
 }
 
 /// Stops a plugin and forgets it. Whatever needs it stops too, and waits.
-pub fn PsHost.dispose(mut host: PsHost, id: str) needs { std.sys.Fs, SecretLookup, PluginStore, http.Client, std.sys.Clock } fails { HostError } {
+pub fn PsHost.dispose(mut host: PsHost, id: str) needs { std.sys.Fs, SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } fails { HostError } {
     let _ = host.find(id)?
     host.stop_tree(id)
     host.plugins.retain({ p => p.manifest.id != id })
@@ -184,7 +184,7 @@ pub fn PsHost.dispose(mut host: PsHost, id: str) needs { std.sys.Fs, SecretLooku
 }
 
 /// Starts each plugin that should run and isn't, in load order.
-priv fn PsHost.refresh(mut host: PsHost) needs { std.sys.Fs, SecretLookup, PluginStore, http.Client, std.sys.Clock } {
+priv fn PsHost.refresh(mut host: PsHost) needs { std.sys.Fs, SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } {
     let sorted = sort_plugins([p.manifest.clone() for p in host.plugins])
     for i in 0..host.plugins.len() {
         if !host.plugins[i].enabled { host.plugins[i].state = .Disabled }
@@ -213,7 +213,7 @@ priv fn PsHost.refresh(mut host: PsHost) needs { std.sys.Fs, SecretLookup, Plugi
     }
 }
 
-priv fn PsHost.start(mut host: PsHost, i: u64) needs { std.sys.Fs, SecretLookup, PluginStore, http.Client, std.sys.Clock } fails { HostError } {
+priv fn PsHost.start(mut host: PsHost, i: u64) needs { std.sys.Fs, SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } fails { HostError } {
     let m = host.plugins[i].manifest.clone()
     let vm = vm_boot(bundle_dir(host.plugins[i].dir, m.entry)?, CALL_TIMEOUT_MS)?
     let scope = Scope { plugin_id: m.id.clone(), thing_id: "", actor: "" }
@@ -230,7 +230,7 @@ priv fn PsHost.start(mut host: PsHost, i: u64) needs { std.sys.Fs, SecretLookup,
 }
 
 /// Stops `id` and everything that needs it, the ones that need it first.
-priv fn PsHost.stop_tree(mut host: PsHost, id: str) needs { SecretLookup, PluginStore, http.Client, std.sys.Clock } {
+priv fn PsHost.stop_tree(mut host: PsHost, id: str) needs { SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } {
     let needy = [p.manifest.id.clone() for p in host.plugins if p.manifest.r#requires.contains(id) && p.state is .Running]
     for n in needy { host.stop_tree(n) }
     let i = host.find(id) ?? return
@@ -256,7 +256,7 @@ priv fn value_of(ended: Ended) -> str {
 }
 
 /// Runs `method` in plugin `i`'s VM. `args` is JSON values separated by commas, after the handler's entry.
-priv fn PsHost.run(mut host: PsHost, i: u64, method: str, entry: str, args: str, scope: Scope) -> ToolResult needs { SecretLookup, PluginStore, http.Client, std.sys.Clock } fails { HostError } {
+priv fn PsHost.run(mut host: PsHost, i: u64, method: str, entry: str, args: str, scope: Scope) -> ToolResult needs { SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } fails { HostError } {
     let list: str = "["
     if entry != "" { list.push("${std.json.encode<str>(entry)},") }
     if args != "" { list.push("${args},") }
@@ -302,7 +302,7 @@ priv fn PsHost.put_vm_back(mut host: PsHost, i: u64, move vm: PluginVm) {
 }
 
 /// Runs a tool: Core's permissions first, then `tool.before` hooks, then the plugin.
-pub fn PsHost.invoke_tool(mut host: PsHost, call: ToolCall) -> ToolResult needs { SecretLookup, PluginStore, http.Client, std.sys.Clock } fails { HostError } {
+pub fn PsHost.invoke_tool(mut host: PsHost, call: ToolCall) -> ToolResult needs { SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } fails { HostError } {
     let .Some(tool) = host.registry.tool(call.tool) else { fail HostError.not_found("there is no tool '${call.tool}'") }
     if !is_json(call.input_json, .Object) { fail HostError.invalid("the input of '${tool.name}' must be a JSON object") }
     let scope = Scope { plugin_id: tool.plugin_id.clone(), thing_id: call.thing_id.clone(), actor: call.actor.clone(), caller: call.caller.clone() }
@@ -311,7 +311,7 @@ pub fn PsHost.invoke_tool(mut host: PsHost, call: ToolCall) -> ToolResult needs 
 }
 
 /// Fails unless the caller has the permission a tool needs and every `tool.before` hook lets it run.
-priv fn PsHost.check_tool(mut host: PsHost, name: str, needed: str, input_json: str, permissions: Vec<str>, scope: Scope) needs { SecretLookup, PluginStore, http.Client, std.sys.Clock } fails { HostError } {
+priv fn PsHost.check_tool(mut host: PsHost, name: str, needed: str, input_json: str, permissions: Vec<str>, scope: Scope) needs { SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } fails { HostError } {
     if !permissions.contains(needed) { fail HostError.denied("'${name}' needs '${needed}'") }
     let outcome = host.run_hooks(HookAction {
         name: "tool.before",
@@ -330,13 +330,13 @@ priv fn PsHost.check_tool(mut host: PsHost, name: str, needed: str, input_json: 
 
 /// Calls one Thing by name, with whatever the caller's role on it allows. Screens use this for methods,
 /// and Core uses it for the tools `ctx.tool.sync` added.
-pub fn PsHost.call_thing(mut host: PsHost, call: ThingCall) -> ToolResult needs { SecretLookup, PluginStore, http.Client, std.sys.Clock } fails { HostError } {
+pub fn PsHost.call_thing(mut host: PsHost, call: ThingCall) -> ToolResult needs { SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } fails { HostError } {
     let scope = Scope { plugin_id: "", thing_id: call.thing_id.clone(), actor: call.actor.clone(), caller: call.caller.clone() }
     call_thing_as(mut host, scope, call.thing_id, call.name, call.input_json)?
 }
 
 /// `asker` is the scope of whatever makes the call: Core, a plugin, or a connected Thing's code.
-priv fn call_thing_as(mut host: PsHost, asker: Scope, thing_id: str, name: str, input_json: str) -> ToolResult needs { SecretLookup, PluginStore, http.Client, std.sys.Clock } fails { HostError } {
+priv fn call_thing_as(mut host: PsHost, asker: Scope, thing_id: str, name: str, input_json: str) -> ToolResult needs { SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } fails { HostError } {
     if !is_one_json(input_json) { fail HostError.invalid("the input of '${name}' must be JSON") }
     let type_id = thing_type_of(asker, thing_id)?
     let .Some(kind) = host.registry.thing(type_id) else { fail HostError.not_found("nothing here handles '${type_id}' Things") }
@@ -381,7 +381,7 @@ priv fn thing_type_of(asker: Scope, thing_id: str) -> str needs { PluginStore } 
 }
 
 /// Runs one part of a surface or a share target, by the entry its spec has.
-pub fn PsHost.call_entry(mut host: PsHost, call: EntryCall) -> ToolResult needs { SecretLookup, PluginStore, http.Client, std.sys.Clock } fails { HostError } {
+pub fn PsHost.call_entry(mut host: PsHost, call: EntryCall) -> ToolResult needs { SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } fails { HostError } {
     let known = false
     for s in host.registry.surfaces {
         if s.plugin_id == call.plugin_id && one_of([s.open_entry.clone(), s.badge_entry.clone(), s.render_entry.clone(), s.action_entry.clone()], call.handler_entry) { known = true }
@@ -397,7 +397,7 @@ pub fn PsHost.call_entry(mut host: PsHost, call: EntryCall) -> ToolResult needs 
 
 /// Answers a request under a Thing's own address. Core decides first who may open it. `request_json` is
 /// `{ method, path, query, headers, body }` and the answer is `{ status, headers, body }`.
-pub fn PsHost.serve_page(mut host: PsHost, request_json: str, scope: Scope) -> ToolResult needs { SecretLookup, PluginStore, http.Client, std.sys.Clock } fails { HostError } {
+pub fn PsHost.serve_page(mut host: PsHost, request_json: str, scope: Scope) -> ToolResult needs { SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } fails { HostError } {
     if !is_json(request_json, .Object) { fail HostError.invalid("a request must be a JSON object") }
     let type_id = thing_type_of(scope, scope.thing_id)?
     let .Some(page) = host.registry.page(type_id) else { fail HostError.not_found("'${type_id}' Things have no pages") }
@@ -405,7 +405,7 @@ pub fn PsHost.serve_page(mut host: PsHost, request_json: str, scope: Scope) -> T
 }
 
 /// Runs a job that `ctx.jobs.schedule` saved, once it's due. `scope` is the one it was scheduled with.
-pub fn PsHost.run_due_job(mut host: PsHost, name: str, payload_json: str, scope: Scope) -> ToolResult needs { SecretLookup, PluginStore, http.Client, std.sys.Clock } fails { HostError } {
+pub fn PsHost.run_due_job(mut host: PsHost, name: str, payload_json: str, scope: Scope) -> ToolResult needs { SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } fails { HostError } {
     if !is_one_json(payload_json) { fail HostError.invalid("a job's payload must be JSON") }
     let .Some(job) = host.registry.job(name) else { fail HostError.not_found("nothing handles the job '${name}'") }
     host.run(host.find(job.plugin_id)?, "handle", job.handler_entry, payload_json, scope_for(scope, job.plugin_id))?
@@ -422,7 +422,7 @@ priv struct HookAnswer { veto: Option<str>, permissions: Option<Vec<str>> }
 /// A hook can veto, or return `permissions` to keep. What it returns is only ever intersected with
 /// what was there, so it can't grant. A hook that throws or answers nonsense counts as a veto.
 /// `auth.*`, `grant.*` and `encrypt.*` never reach a hook.
-pub fn PsHost.run_hooks(mut host: PsHost, action: HookAction) -> HookOutcome needs { SecretLookup, PluginStore, http.Client, std.sys.Clock } {
+pub fn PsHost.run_hooks(mut host: PsHost, action: HookAction) -> HookOutcome needs { SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } {
     let permissions = action.permissions.clone()
     for h in host.registry.hooks_for(action.name, .Runtime) {
         let input = std.json.encode<HookInput>(HookInput {
@@ -443,7 +443,7 @@ pub fn PsHost.run_hooks(mut host: PsHost, action: HookAction) -> HookOutcome nee
     .Allow { permissions }
 }
 
-priv fn PsHost.ask_hook(mut host: PsHost, h: HookSpec, input: str, scope: Scope) -> HookAnswer needs { SecretLookup, PluginStore, http.Client, std.sys.Clock } fails { HostError } {
+priv fn PsHost.ask_hook(mut host: PsHost, h: HookSpec, input: str, scope: Scope) -> HookAnswer needs { SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } fails { HostError } {
     let r = host.run(host.find(h.plugin_id)?, "hook", h.handler_entry, input, scope_for(scope, h.plugin_id))?
     try { std.json.decode<HookAnswer>(r.value_json)? } catch {
         std.json.Bad { .. } => fail HostError.invalid("it answered something else than { veto, permissions }"),
@@ -452,7 +452,7 @@ priv fn PsHost.ask_hook(mut host: PsHost, h: HookSpec, input: str, scope: Scope)
 
 /// Passes a JSON value through each transform on `domain`. Do this before checking permissions, so
 /// Core judges the value that will be used. If a transform fails, so does this.
-pub fn PsHost.run_transforms(mut host: PsHost, domain: str, value_json: str, scope: Scope) -> str needs { SecretLookup, PluginStore, http.Client, std.sys.Clock } fails { HostError } {
+pub fn PsHost.run_transforms(mut host: PsHost, domain: str, value_json: str, scope: Scope) -> str needs { SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } fails { HostError } {
     if !is_one_json(value_json) { fail HostError.invalid("a transform needs a JSON value") }
     let cur = value_json.clone()
     for h in host.registry.hooks_for(domain, .Transform) {
@@ -462,7 +462,7 @@ pub fn PsHost.run_transforms(mut host: PsHost, domain: str, value_json: str, sco
 }
 
 /// Calls a method on whoever provides `call.contract` as `call.provider_id`.
-pub fn PsHost.call_contract(mut host: PsHost, call: ContractCall) -> ToolResult needs { SecretLookup, PluginStore, http.Client, std.sys.Clock } fails { HostError } {
+pub fn PsHost.call_contract(mut host: PsHost, call: ContractCall) -> ToolResult needs { SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } fails { HostError } {
     let .Some(spec) = host.registry.contract(call.contract) else { fail HostError.not_found("there is no contract '${call.contract}'") }
     if !spec.methods.contains(call.method) { fail HostError.not_found("${call.contract} has no method '${call.method}'") }
     let .Some(p) = host.registry.provider(call.contract, call.provider_id) else {
@@ -481,7 +481,7 @@ pub fn PsHost.publish(mut host: PsHost, move event: Event) fails { HostError } {
 
 /// Hands queued events to the plugins listening, including events those plugins emit in turn, and
 /// returns them all so Core can pass them on to Things. A listener that fails doesn't stop the rest.
-pub fn PsHost.deliver_events(mut host: PsHost) -> Vec<Event> needs { SecretLookup, PluginStore, http.Client, std.sys.Clock } {
+pub fn PsHost.deliver_events(mut host: PsHost) -> Vec<Event> needs { SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } {
     let sent: Vec<Event> = []
     for _ in 0..MAX_EVENT_ROUNDS {
         let batch = std.mem.replace(mut host.effects.events, [])
@@ -504,7 +504,7 @@ pub fn PsHost.take_jobs(mut host: PsHost) -> Vec<JobRequest> {
 }
 
 /// Runs a job a plugin exports, in a VM of its own.
-pub fn PsHost.start_job(mut host: PsHost, job: JobRequest) -> JobRun needs { std.sys.Fs, SecretLookup, PluginStore, http.Client, std.sys.Clock } fails { HostError } {
+pub fn PsHost.start_job(mut host: PsHost, job: JobRequest) -> JobRun needs { std.sys.Fs, SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } fails { HostError } {
     let i = host.running(job.scope.plugin_id)?
     let m = host.plugins[i].manifest.clone()
     let run = run_job_in(mut host, bundle_dir(host.plugins[i].dir, m.entry)?, job.name, job.input_json, m.grant(), job.scope)
@@ -513,7 +513,7 @@ pub fn PsHost.start_job(mut host: PsHost, job: JobRequest) -> JobRun needs { std
 }
 
 /// Continues a plugin's parked job, with the caps the plugin has now.
-pub fn PsHost.resume_job(mut host: PsHost, scope: Scope, bytes: Vec<u8>, answer: Result<str, HostError>) -> JobRun needs { SecretLookup, PluginStore, http.Client, std.sys.Clock } fails { HostError } {
+pub fn PsHost.resume_job(mut host: PsHost, scope: Scope, bytes: Vec<u8>, answer: Result<str, HostError>) -> JobRun needs { SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } fails { HostError } {
     let i = host.running(scope.plugin_id)?
     let grant = host.plugins[i].manifest.grant()
     let run = resume_job_in(mut host, bytes, answer, grant, scope)

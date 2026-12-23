@@ -1,0 +1,35 @@
+namespace one.cli
+
+/// `one connect google`: keeps the network's Google OAuth client if one is given, then gives the page to sign in on.
+fn connect_google(a: Args) needs { Api, std.sys.Process, std.sys.Stdio } fails { Failure } {
+    if google_client(a)? is .Some(body) {
+        let _ = post("/api/oauth/google/client", body)?
+        say("Saved the Google client")
+    }
+    let url = text_at(get("/api/oauth/google/start")?, "url")
+    // `--open` hands this to another program, so it must be a web page and nothing else.
+    if !url.starts_with("https://") { fail Failure { message: "the server gave no Google sign-in link" } }
+    say("Sign in to Google here:\n\n${url}\n")
+    if a.has("open") { open_page(url)? }
+}
+
+/// The client to save, or `.None` when the server should use the one it has.
+fn google_client(a: Args) -> Option<str> fails { Failure } {
+    let (id, secret) = (a.get("client-id") ?? "", a.get("client-secret") ?? "")
+    if id.is_empty() && secret.is_empty() { return .None }
+    if id.is_empty() || secret.is_empty() { fail Failure { message: "give both --client-id and --client-secret" } }
+    .Some("{\"client_id\":${quoted(id)},\"client_secret\":${quoted(secret)}}")
+}
+
+priv fn open_page(url: str) needs { std.sys.Process } fails { Failure } {
+    let program = if std.os.target() is .MacOs { "open" } else { "xdg-open" }
+    let cmd = std.sys.command(program)
+    std.sys.arg(mut cmd, url)
+    // xdg-open can become the browser itself, so nothing here waits for it.
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true }
+    let child = std.sys.spawn_io(cmd, options) catch { _ => fail Failure { message: "can't run ${program}: open the link yourself" } }
+    match std.sys.IoChild.detach(move child) {
+        .Ok(_) => (),
+        .Err(std.sys.IoDetachError { child: left, .. }) => std.sys.IoChild.abort(move left),
+    }
+}

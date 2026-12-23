@@ -16,6 +16,8 @@ pub linear struct Core {
     key: Vec<u8>,
     hub: one.core.device_link.RelayHub,
     memory: Memory,
+    /// The same table as `AppServer.replies`. Take its lock last.
+    replies: std.sync.Shared<std.sync.Mutex<PendingReplies>>,
 }
 
 /// What is fine to lose in a restart.
@@ -25,17 +27,21 @@ priv struct Memory {
     layouts: Map<str, Layout>,
     types: Map<str, TypeShape>,
     next_connection: u64,
+    /// The Google client from the environment, which goes before the one in the file.
+    google_client: Option<GoogleClient>,
     /// Waiting for the plugins that listen.
     events: Vec<one.core.plugin_host.Event>,
 }
 
 /// The running server.
 ///
-/// It has two locks. Plugin code calls back into Core, so hold `plugins` before `core` and never the
-/// other way round.
+/// It has three locks. Plugin code calls back into Core, so hold `plugins` before `core` and never the other
+/// way round. A plugin may hold `plugins` for as long as it waits for a device or a website, so whatever has to
+/// be quick stays away from it. `core` and `replies` are only ever held for a moment.
 pub linear struct AppServer {
     priv core: std.sync.Shared<std.sync.Mutex<Core>>,
     priv plugins: std.sync.Shared<std.sync.Mutex<one.core.plugin_host.PsHost>>,
+    priv replies: std.sync.Shared<std.sync.Mutex<PendingReplies>>,
     /// Whether this start made the database.
     priv is_fresh: bool,
 }
@@ -61,9 +67,11 @@ pub fn AppServer.open(cfg: ServerConfig) -> AppServer needs { Base } fails { Sta
             }
         }
         open_owner(mut store, cfg)?
-        let memory = Memory { challenges: Map.new(), pages: Map.new(), layouts: Map.new(), types: Map.new(), next_connection: 1, events: [] }
+        let memory = Memory { challenges: Map.new(), pages: Map.new(), layouts: Map.new(), types: Map.new(), next_connection: 1, google_client: .None, events: [] }
+        let replies = std.sync.Shared.new_mutex(PendingReplies { waits: Map.new() })
         AppServer {
-            core: std.sync.Shared.new_mutex(Core { cfg: cfg.clone(), store, db, key, hub, memory }),
+            replies: replies.share(),
+            core: std.sync.Shared.new_mutex(Core { cfg: cfg.clone(), store, db, key, hub, memory, replies }),
             plugins: std.sync.Shared.new_mutex(one.core.plugin_host.PsHost.new()),
             is_fresh,
         }
@@ -78,12 +86,20 @@ pub fn AppServer.open(cfg: ServerConfig) -> AppServer needs { Base } fails { Sta
 
 /// Lets go of the server. The databases close once the layers made from it are gone too.
 pub fn AppServer.close(move app: AppServer) needs { std.sys.Fs } {
-    let AppServer { core, plugins, is_fresh: _ } = move app
+    let AppServer { core, plugins, replies, is_fresh: _ } = move app
+    std.sync.Shared.release_mutex(move replies)
     release_plugins(move plugins)
     release_core(move core)
 }
 
 priv fn release_plugins(move plugins: std.sync.Shared<std.sync.Mutex<one.core.plugin_host.PsHost>>) { std.sync.Shared.release_mutex(move plugins) }
+
+priv fn release_replies(move replies: std.sync.Shared<std.sync.Mutex<PendingReplies>>) { std.sync.Shared.release_mutex(move replies) }
+
+/// Another handle to Core's table of what devices were asked.
+priv fn replies_of(core: std.sync.Shared<std.sync.Mutex<Core>>) -> std.sync.Shared<std.sync.Mutex<PendingReplies>> {
+    std.sync.Shared.with_mutex<Core, std.sync.Shared<std.sync.Mutex<PendingReplies>>>(core, |mut c: Core| -> std.sync.Shared<std.sync.Mutex<PendingReplies>> { c.replies.share() })
+}
 
 /// Gives up one handle. The last one closes the databases.
 priv fn release_core(move core: std.sync.Shared<std.sync.Mutex<Core>>) needs { std.sys.Fs } {
@@ -91,7 +107,8 @@ priv fn release_core(move core: std.sync.Shared<std.sync.Mutex<Core>>) needs { s
 }
 
 pub fn Core.close(move c: Core) needs { std.sys.Fs } {
-    let Core { cfg: _, store, db, key: _, hub: _, memory: _ } = move c
+    let Core { cfg: _, store, db, key: _, hub: _, memory: _, replies } = move c
+    std.sync.Shared.release_mutex(move replies)
     bsqlite.Database.close(move db)
     one.core.store.Store.close(move store)
 }

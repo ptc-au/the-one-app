@@ -11,18 +11,13 @@ namespace one.core.server
 // - `{ type: "command", signed }`: a `SignedCommand`. The device checks it as always.
 // - `{ type: "sign_and_run", session_id, message_id, user_id, sent_at_ms, command, model, options, cwd }`: the
 //   device signs and runs `command` if its own trust policy or its owner says so.
-// - `{ type: "request", op, args, thing_id, user_id, agent_session }`: a plugin's `ctx.device` call.
+// - `{ type: "request", request_id, op, args, thing_id, user_id, agent_session }`: a plugin's `ctx.device` call. The
+//   device answers with `POST /relay/reply`.
 
 /// The sender of Core's own envelopes. Devices have UUIDs, so none can have this id.
 priv const CORE_SENDER: str = "core"
 /// Connections of real devices start at 1.
 priv const CORE_CONNECTION: u64 = 0
-
-/// The calls that go to a device as a request.
-priv const DEVICE_REQUESTS: [str; 7] = [
-    "device.driver.start", "device.driver.poll", "device.driver.approve", "device.driver.stop",
-    "device.process.run", "device.files.list", "device.native.call",
-]
 
 priv fn offline(name: str) -> Fault {
     Fault { status: 503, message: "${name} isn't connected. Run `one device` on it, then try again." }
@@ -59,15 +54,35 @@ pub fn Core.post_to(mut c: Core, d: one.core.store.Device, message: str) -> str 
     id
 }
 
-/// Passes a plugin's `ctx.device` call on to one of the caller's own devices. This doesn't wait for the answer:
-/// the server can't hear from a device while it runs a plugin.
-pub fn Core.request_device(mut c: Core, scope: one.core.plugin_host.Scope, op: str, args: std.json.Value) -> str needs { Base } fails { Fault } {
-    let wanted = need_text(args, "device")?
+/// Passes a plugin's `ctx.device` call on to one of the caller's own devices. `ask_device` waits for the answer.
+pub fn Core.request_device(mut c: Core, scope: one.core.plugin_host.Scope, op: str, args: std.json.Value) -> AskedDevice needs { Base } fails { Fault } {
+    let sent = if op == "device.native.call" { c.helper_args(scope, args)? } else { args.clone() }
+    let wanted = need_text(sent, "device")?
     let .Some(d) = c.find_device(scope.actor, wanted)? else { fail offline(wanted) }
     if !c.is_online(d.id) { fail offline(d.name) }
-    if ![x.clone() for x in DEVICE_REQUESTS].contains(op) { fail unavailable("One Core can't wait for ${d.name} to answer yet") }
-    let id = c.post_to(d, "{\"type\":\"request\",\"op\":${quoted(op)},\"args\":${args.encode()},\"thing_id\":${quoted(scope.thing_id)},\"user_id\":${quoted(scope.actor)},\"agent_session\":${quoted(scope.caller.session_id)}}")?
-    "{\"queued\":true,\"envelope_id\":${quoted(id)},\"device\":${quoted(d.id)}}"
+    let request_id = one.core.crypto.random_hex(16)
+    // Nothing can poll for it before this lets go of Core's lock, so the answer can't come too early.
+    let _ = c.post_to(d, "{\"type\":\"request\",\"request_id\":${quoted(request_id)},\"op\":${quoted(op)},\"args\":${sent.encode()},\"thing_id\":${quoted(scope.thing_id)},\"user_id\":${quoted(scope.actor)},\"agent_session\":${quoted(scope.caller.session_id)}}")?
+    std.sync.Shared.with_mutex<PendingReplies, ()>(c.replies, |mut p: PendingReplies| { p.open(request_id, d.id) })
+    let wait_ms = std.num.clamp(int_at(args, "timeout_ms") ?? DEVICE_WAIT_MS, DEVICE_WAIT_MS, MOST_DEVICE_WAIT_MS)
+    AskedDevice { request_id, name: d.name.clone(), wait_ms }
+}
+
+/// A plugin's `{ device, thing_id, method, input }` as the `{ device, helper, method, params }` a device takes. The
+/// Thing names the helper. Its device is used when the plugin names none.
+pub fn Core.helper_args(mut c: Core, scope: one.core.plugin_host.Scope, args: std.json.Value) -> std.json.Value needs { std.sys.Fs } fails { Fault } {
+    let id = need_text(args, "thing_id")?
+    let gone = not_found("there is no Thing '${id}'")
+    if id != scope.thing_id && c.role_for(scope, id)? == .None { fail gone }
+    let .Some(n) = c.node(id)? else { fail gone }
+    let config = n.config()
+    let named = match config.get_first_view("helper") { .Some(h) => text_or(h, "name", h.as_str() ?? ""), .None => "" }
+    let helper = if named.is_empty() { n.title.clone() } else { named }
+    // The plugin host checked that the plugin may use this Thing's helper, and not any other.
+    if text_or(args, "helper", helper) != helper { fail forbidden("'${n.title}' uses the helper '${helper}'") }
+    let device = text_at(args, "device") ?? text_or(config, "device", "")
+    let params = raw_at(args, "params", raw_at(args, "input", "{}"))
+    object_of("{\"device\":${quoted(device)},\"helper\":${quoted(helper)},\"method\":${quoted(need_text(args, "method")?)},\"params\":${params}}")
 }
 
 // --- Signed commands ---

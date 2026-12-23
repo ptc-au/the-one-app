@@ -10,7 +10,7 @@ version = \"1.0.0\"
 description = \"For tests.\"
 entry = \"index.ts\"
 requires = []
-caps = [{ kind = \"http.fetch\", allow = [{ host = \"*\" }] }, { kind = \"http.serve\" }]
+caps = [{ kind = \"http.fetch\", allow = [{ host = \"*\" }] }, { kind = \"http.serve\" }, { kind = \"device.files\", targets = [\"*\"] }]
 "
 
 priv const TEST_PLUGIN: str = "
@@ -37,6 +37,9 @@ export default {
             const res = await ctx.http.fetch(url, { headers: { authorization: 'Bearer ' + key } });
             return { status: res.status, handle: key };
           } },
+        { name: 'note_files', description: 'List a folder on a device.', permission: 'write',
+          input_schema: { type: 'object', properties: { device: { type: 'string' } }, required: ['device'] },
+          handler: ({ device }) => ctx.device.files.list(device, '/work') },
       ],
       methods: {
         render: { permission: 'read', handler: ({ size }, { call: { thing } }) => ({ type: 'text', text: size + ': ' + thing.config.text }) },
@@ -137,4 +140,21 @@ priv fn start_real_server(root: str) -> AppServer needs { Base, http.Client, std
     })?
     try { app.start()? } catch { StartError { message } => { AppServer.close(move app); fail StartError { message } } }
     app
+}
+
+/// Sends one request over a real socket. Status 0 means there was no answer.
+priv fn call_over_socket(port: u16, method: str, path: str, token: str, body: str) -> Reply needs { std.sys.Net } {
+    let text = try {
+        let fd = std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(http.LOOPBACK), port), .None)?
+        defer std.sys.Net.close_quiet(move fd)
+        std.sys.Net.send(fd, "${method} ${path} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer ${token}\r\nConnection: close\r\nContent-Length: ${body.len()}\r\n\r\n${body}")?
+        let got = std.bytes.Bytes.new()
+        while got.len() < 1_000_000 {
+            if std.sys.Net.recv_upto(fd, mut got, 65_536)? == 0 { break }
+        }
+        std.text.from_utf8_lossy(got.view_of())
+    } catch { std.sys.IoError { .. } => return Reply { status: 0, json: empty_object(), text: "" } }
+    let said = std.text.split_once(text, "\r\n\r\n") ?? return Reply { status: 0, json: empty_object(), text }
+    let status = std.text.parse_u64(text.split(" ")[1]) ?? 0
+    Reply { status: status.to_u16(), json: object_of(said.after), text: said.after.clone() }
 }

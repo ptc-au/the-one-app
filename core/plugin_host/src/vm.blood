@@ -154,7 +154,7 @@ priv fn PluginVm.take_logs(mut vm: PluginVm, all: Vec<str>) -> Vec<str> {
 priv fn vm_call(
     mut vm: PluginVm, name: str, args_json: str, grant: Grant, scope: Scope, in_job: bool,
     mut fx: Effects, mut logs: Vec<str>, mut host: PsHost,
-) -> Ended needs { SecretLookup, PluginStore, http.Client, std.sys.Clock } fails { HostError } {
+) -> Ended needs { SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } fails { HostError } {
     vm_refresh(mut vm)?
     vm.calls += 1
     vm.broken = true
@@ -167,7 +167,7 @@ priv fn vm_call(
 priv fn vm_drive(
     mut vm: PluginVm, move first: ps.OutcomeData, grant: Grant, scope: Scope, in_job: bool,
     mut fx: Effects, mut logs: Vec<str>, mut host: PsHost,
-) -> Ended needs { SecretLookup, PluginStore, http.Client, std.sys.Clock } fails { HostError } {
+) -> Ended needs { SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } fails { HostError } {
     let out = first
     let calls: u64 = 0
     loop {
@@ -235,7 +235,7 @@ priv fn need_cap(grant: Grant, kind: str) -> PluginCap fails { HostError } {
 }
 
 /// Answers one host call. Every capability check is here, in `answer_core` or in `http_fetch`.
-priv fn answer(call: PendingCall, grant: Grant, scope: Scope, mut fx: Effects, mut host: PsHost) -> str needs { SecretLookup, PluginStore, http.Client, std.sys.Clock } fails { HostError } {
+priv fn answer(call: PendingCall, grant: Grant, scope: Scope, mut fx: Effects, mut host: PsHost) -> str needs { SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } fails { HostError } {
     match call.op {
         "http.fetch" => http_fetch(grant, scope, call.args_json)?,
         "secret.handle" => {
@@ -316,15 +316,14 @@ priv fn answer(call: PendingCall, grant: Grant, scope: Scope, mut fx: Effects, m
 
 /// Whether `sig_hex` is the HMAC-SHA256 of the payload under the secret behind `handle`. The secret
 /// stays here, and so does the right signature.
-priv fn verify_hmac(scope: Scope, a: HmacArgs) -> bool needs { SecretLookup } fails { HostError } {
+priv fn verify_hmac(scope: Scope, a: HmacArgs) -> bool needs { SecretLookup, one.core.crypto.Sodium } fails { HostError } {
     let .Some(secret) = SecretLookup.open(scope, a.handle) else { fail HostError.denied("no connection here has that secret") }
     // Anyone can sign with an empty key.
     if secret.value.len() == 0 { fail HostError.failed("the secret is empty") }
     let payload = try { std.enc.base64_decode_vec(std.bytes.of_str(a.payload), .Standard)? } catch {
         std.Malformed { .. } => fail HostError.invalid("the payload must be base64 text"),
     }
-    let tag = try { std.enc.hex_decode_vec(a.sig_hex)? } catch { std.Malformed { .. } => return false }
-    tag.len() == 32 && std.crypto.hmac_sha256_verify(secret.value, payload, tag)
+    one.core.crypto.hmac_sha256_verify(secret.value, payload, a.sig_hex)
 }
 
 /// `ctx.call`: what code may know about who is calling, and the Thing it is about.

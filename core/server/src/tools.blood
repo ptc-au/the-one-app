@@ -152,13 +152,15 @@ priv fn call_thing(app: AppServer, caller: one.core.world.Caller, id: str, name:
         return "{\"sent\":true}"
     }
     let out = try app.with_plugins(|mut host: one.core.plugin_host.PsHost| -> str {
-        host.call_thing(one.core.plugin_host.ThingCall {
-            thing_id: id.clone(), name: name.clone(), input_json: input.encode(), actor: person_of(caller), caller: caller_info(caller),
-        })?.value_json
+        host.call_thing(thing_call(caller, id, name, input))?.value_json
     })
     let json = settle(app, out)?
     app.with_core(|mut c: Core| { c.audit(caller, "tool.${name}", id)? })?
     json
+}
+
+priv fn thing_call(caller: one.core.world.Caller, id: str, name: str, input: std.json.Value) -> one.core.plugin_host.ThingCall {
+    one.core.plugin_host.ThingCall { thing_id: id.clone(), name: name.clone(), input_json: input.encode(), actor: person_of(caller), caller: caller_info(caller) }
 }
 
 /// Hands on the events a call caused, whether it worked or not, then gives its answer.

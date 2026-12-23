@@ -3,7 +3,7 @@
 
 usage: smoke.py SIDECAR_BINARY [PNG_OUT]
 """
-import base64, http.server, json, os, struct, subprocess, sys, tempfile, threading
+import base64, http.server, json, os, signal, struct, subprocess, sys, tempfile, threading, time
 
 PAGE = b"""<!doctype html><title>Claims</title><style>body{font:16px sans-serif;height:3000px}</style>
 <h1>New claim</h1><label>Amount <input id=a></label>
@@ -14,12 +14,19 @@ PAGE = b"""<!doctype html><title>Claims</title><style>body{font:16px sans-serif;
 <script>onscroll=()=>console.log('scrolled');fetch('/data')</script>"""
 
 
+# Pages that the sign-in window opened.
+visits = []
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        body = {"/": PAGE, "/two": b"<title>Two</title><h1>Second</h1>"}.get(self.path)
+        body = {"/": PAGE, "/two": b"<title>Two</title><h1>Second</h1>", "/login": b"<title>Sign in</title>"}.get(self.path)
         self.send_response(200 if body else 404)
         self.send_header("content-type", "text/html")
         self.send_header("set-cookie", "seen=yes; Max-Age=3600")
+        if self.path == "/login":
+            self.send_header("set-cookie", "account=me; Max-Age=3600")
+            visits.append("signed-in")
         self.end_headers()
         self.wfile.write(body or b"nothing")
 
@@ -124,6 +131,36 @@ def main():
         for row in call("tabs.list"):
             call("tabs.close", tab=row["tab"])
         assert not children(call.p.pid), "the browser must stop with its last tab"
+
+        # Needs a screen, such as `xvfb-run`.
+        if sys.platform == "darwin" or os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
+            call.refused("profile.sign_in", profile="ptc", url="file:///etc/passwd")
+            call("tabs.open", profile="ptc", url=site)
+            assert call("profile.sign_in", profile="ptc", url=site + "login")["signing_in"]
+            window = children(call.p.pid)
+            assert len(window) == 1, "the profile's own browser must close first"
+            if sys.platform == "linux":
+                args = open(f"/proc/{window[0]}/cmdline").read()
+                assert "browser-profiles/ptc" in args
+                for flag in ("--remote-debugging", "--disable-extensions", "--headless"):
+                    assert flag not in args, args
+            assert "sign-in window" in call.refused("tabs.open", profile="ptc", url=site)["message"]
+            deadline = time.time() + 15
+            while "signed-in" not in visits and time.time() < deadline:
+                time.sleep(0.2)
+            assert "signed-in" in visits, "the window never opened the page"
+            time.sleep(1)  # for the answer to arrive
+            call("profile.sign_in_done", profile="ptc")
+            assert not children(call.p.pid), "the window must close"
+            cookies = call("profile.export_cookies_for_seal", profile="ptc")["cookies"]
+            assert "account" in [c["name"] for c in cookies], "the sign-in must stay in the profile"
+            call("profile.sign_in", profile="ptc", url=site)
+            os.kill(children(call.p.pid)[0], signal.SIGINT)
+            deadline = time.time() + 10
+            while call("profile.list")[1]["signing_in"] and time.time() < deadline:
+                time.sleep(0.2)
+            assert not call("profile.list")[1]["signing_in"], "closing the window by hand also ends it"
+            print("ok: sign-in window")
 
         call("tabs.open", profile="andre", url=site)
         left = children(call.p.pid)

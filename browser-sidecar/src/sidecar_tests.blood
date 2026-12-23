@@ -24,3 +24,33 @@ test "old log rows make way for new ones" {
     assert rows.len() == LOG_KEEP
     assert rows[0].key == "5"
 }
+
+test "signing in runs a plain Chrome on the profile's folder" {
+    let args = sign_in_args("/data/browser-profiles/andre", "https://accounts.google.com/")
+    assert args.contains("--user-data-dir=/data/browser-profiles/andre")
+    assert args[args.len() - 1] == "https://accounts.google.com/"
+    for arg in args {
+        for bad in ["--remote-debugging", "--disable-extensions", "--headless", "--enable-automation"] { assert !arg.starts_with(bad) }
+    }
+}
+
+test "each system looks for Chrome where that system installs it" {
+    let mac = chrome_paths(.MacOs)
+    assert mac[0] == "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" && mac[1].contains("Chromium.app")
+    let linux = chrome_paths(.Linux)
+    assert linux[0] == "/usr/bin/google-chrome" && linux.contains("/usr/bin/chromium-browser")
+}
+
+test "the chosen Chrome wins, then the first one installed" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("one-sidecar")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (a, b, gone) = ("${tmp.path()}/a", "${tmp.path()}/b", "${tmp.path()}/gone")
+        std.sys.Fs.write(a, b"")?
+        std.sys.Fs.write(b, b"")?
+        assert pick_browser(b, [a.clone()])? == b
+        assert pick_browser("", [gone.clone(), a.clone(), b.clone()])? == a
+        assert (try pick_browser(gone, [a.clone()])) is .Err(_)
+        assert (try pick_browser("", [gone.clone()])) is .Err(_)
+    }
+}

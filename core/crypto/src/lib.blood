@@ -1,6 +1,6 @@
 namespace one.core.crypto
 
-/// libsodium. Functions that call it say `needs { one.core.crypto.Sodium }`; provide it once at
+/// libsodium and `libone_pq.a`. Functions that call them say `needs { one.core.crypto.Sodium }`; provide it once at
 /// the program root (`main` or a test), next to `std.sys.Host`.
 pub shareable extern service Sodium {
     priv fn init() -> i32 = "sodium_init";
@@ -9,9 +9,11 @@ pub shareable extern service Sodium {
     priv fn sign_keypair(@ptr mut pk: [u8], @ptr mut sk: [u8]) -> i32 = "crypto_sign_keypair";
     priv fn sign_detached(@ptr mut sig: [u8], sig_len: Option<std.ffi.MutPtr<u64>>, msg: [u8], @ptr sk: [u8]) -> i32 = "crypto_sign_detached";
     priv fn sign_verify_detached(@ptr sig: [u8], msg: [u8], @ptr pk: [u8]) -> i32 = "crypto_sign_verify_detached";
-    priv fn box_keypair(@ptr mut pk: [u8], @ptr mut sk: [u8]) -> i32 = "crypto_box_keypair";
-    priv fn box_seal(@ptr mut out: [u8], msg: [u8], @ptr pk: [u8]) -> i32 = "crypto_box_seal";
-    priv fn box_seal_open(@ptr mut out: [u8], sealed: [u8], @ptr pk: [u8], @ptr sk: [u8]) -> i32 = "crypto_box_seal_open";
+    priv fn sha256(@ptr mut out: [u8], data: [u8]) -> i32 = "crypto_hash_sha256";
+    priv fn hmac_init(@ptr mut state: [u64], key: [u8]) -> i32 = "crypto_auth_hmacsha256_init";
+    priv fn hmac_update(@ptr mut state: [u64], data: [u8]) -> i32 = "crypto_auth_hmacsha256_update";
+    priv fn hmac_final(@ptr mut state: [u64], @ptr mut out: [u8]) -> i32 = "crypto_auth_hmacsha256_final";
+    priv fn memcmp(@ptr a: [u8], b: [u8]) -> i32 = "sodium_memcmp";
     priv fn aead_encrypt(
         @ptr mut out: [u8],
         out_len: Option<std.ffi.MutPtr<u64>>,
@@ -30,14 +32,27 @@ pub shareable extern service Sodium {
         @ptr nonce: [u8],
         @ptr key: [u8],
     ) -> i32 = "crypto_aead_xchacha20poly1305_ietf_decrypt";
+    // From `libone_pq.a`, built from `pq/`: what libsodium doesn't have.
+    priv fn xwing_keypair(@ptr mut pk: [u8], @ptr mut sk: [u8]) -> i32 = "one_pq_xwing_keypair";
+    priv fn xwing_seal(pk: [u8], msg: [u8], mut out: [u8], out_len: Option<std.ffi.MutPtr<u64>>) -> i32 = "one_pq_xwing_seal";
+    priv fn xwing_open(sk: [u8], sealed: [u8], mut out: [u8], out_len: Option<std.ffi.MutPtr<u64>>) -> i32 = "one_pq_xwing_open";
+    priv fn p256_verify_der(@ptr x: [u8], @ptr y: [u8], msg: [u8], sig: [u8]) -> i32 = "one_pq_p256_verify_der";
 }
 
 pub const HASH_LEN: u64 = 32
 pub const SIGN_PUBLIC_LEN: u64 = 32
 pub const SIGN_SECRET_LEN: u64 = 64
 pub const SIGNATURE_LEN: u64 = 64
-pub const BOX_KEY_LEN: u64 = 32
-pub const SEAL_OVERHEAD: u64 = 48
+/// An X-Wing public key.
+pub const BOX_PK_LEN: u64 = 1216
+/// An X-Wing secret key, which is the seed it's made from.
+pub const BOX_SK_LEN: u64 = 32
+/// What sealing adds: the encapsulated key (1120 bytes) and the AES-GCM tag (16).
+pub const SEAL_OVERHEAD: u64 = 1136
+/// The x or y of a P-256 public key.
+pub const P256_COORD_LEN: u64 = 32
+/// `crypto_auth_hmacsha256_statebytes()` is 208 bytes.
+priv const HMAC_STATE_WORDS: u64 = 26
 pub const AEAD_KEY_LEN: u64 = 32
 pub const AEAD_NONCE_LEN: u64 = 24
 pub const AEAD_TAG_LEN: u64 = 16
@@ -60,7 +75,7 @@ pub struct KeyPair { public_key: Vec<u8>, secret_key: Vec<u8> }
 pub fn KeyPair.public_hex(k: KeyPair) -> str { to_hex(k.public_key) }
 pub fn KeyPair.secret_hex(k: KeyPair) -> str { to_hex(k.secret_key) }
 
-/// Starts libsodium. Every function here also does this, so calling it is only a way to find a
+/// Starts libsodium. Functions that need it started also do this, so calling it is only a way to find a
 /// broken install early. Safe to call more than once.
 pub fn init() needs { Sodium } fails { CryptoError } {
     if Sodium.init() < 0 { fail .Unavailable }
@@ -105,6 +120,48 @@ pub fn sha256_or_blake2b_hex(data: [u8]) -> str needs { Sodium } {
     to_hex(out)
 }
 
+// SHA-256 and HMAC, for what other systems use
+
+pub fn sha256(data: [u8]) -> Vec<u8> needs { Sodium } {
+    let out = Vec.filled(HASH_LEN, 0u8)
+    assert Sodium.sha256(mut out, data) == 0
+    out
+}
+
+/// SHA-256 of `data`, as 64 hex characters.
+pub fn sha256_hex(data: [u8]) -> str needs { Sodium } { to_hex(sha256(data)) }
+
+/// `key` can have any length.
+pub fn hmac_sha256(key: [u8], data: [u8]) -> Vec<u8> needs { Sodium } {
+    let out = Vec.filled(HASH_LEN, 0u8)
+    let state = Vec.filled(HMAC_STATE_WORDS, 0u64)
+    assert Sodium.hmac_init(mut state, key) == 0
+    assert Sodium.hmac_update(mut state, data) == 0
+    assert Sodium.hmac_final(mut state, mut out) == 0
+    out
+}
+
+/// Whether `expected_hex` is the HMAC of `data`, compared in constant time. False if it isn't hex.
+pub fn hmac_sha256_verify(key: [u8], data: [u8], expected_hex: str) -> bool needs { Sodium } {
+    let expected = try { from_hex(expected_hex)? } catch { CryptoError.BadHex | CryptoError.BadLength | CryptoError.OpenFailed | CryptoError.Unavailable => return false }
+    ct_eq(hmac_sha256(key, data), expected)
+}
+
+/// Whether `a` and `b` are equal, taking the same time wherever they differ. Use it to compare secrets.
+pub fn ct_eq(a: [u8], b: [u8]) -> bool needs { Sodium } {
+    if a.len() != b.len() { return false }
+    Sodium.memcmp(a, b) == 0
+}
+
+// ECDSA with P-256 and SHA-256, which most passkeys sign with (WebAuthn's ES256)
+
+/// Whether `sig_der` (ASN.1 DER) is the signature of `message` by the key at `x`, `y`. False for a wrong
+/// length, and for a key that isn't on the curve.
+pub fn verify_p256_der(x: [u8], y: [u8], message: [u8], sig_der: [u8]) -> bool needs { Sodium } {
+    if x.len() != P256_COORD_LEN || y.len() != P256_COORD_LEN { return false }
+    Sodium.p256_verify_der(x, y, message, sig_der) == 1
+}
+
 // Ed25519 signatures
 
 pub fn sign_keypair() -> KeyPair needs { Sodium } {
@@ -139,32 +196,31 @@ pub fn verify_detached_hex(pk_hex: str, msg: [u8], sig_hex: str) -> bool needs {
     try { verify_detached(from_hex(pk_hex)?, msg, from_hex(sig_hex)?) } catch { CryptoError.BadHex | CryptoError.BadLength | CryptoError.OpenFailed | CryptoError.Unavailable => false }
 }
 
-// X25519 sealed boxes: anyone can seal to a public key, only its owner can open
+// Sealed boxes: anyone can seal to a public key, only its owner can open. HPKE (RFC 9180, base mode, no info)
+// with X-Wing (ML-KEM-768 and X25519), HKDF-SHA256 and AES-256-GCM, so a quantum computer can't open one later.
 
 pub fn box_keypair() -> KeyPair needs { Sodium } {
-    ensure_init()
-    let public_key = Vec.filled(BOX_KEY_LEN, 0u8)
-    let secret_key = Vec.filled(BOX_KEY_LEN, 0u8)
-    assert Sodium.box_keypair(mut public_key, mut secret_key) == 0
+    let public_key = Vec.filled(BOX_PK_LEN, 0u8)
+    let secret_key = Vec.filled(BOX_SK_LEN, 0u8)
+    assert Sodium.xwing_keypair(mut public_key, mut secret_key) == 0
     KeyPair { public_key, secret_key }
 }
 
 /// Seals `plaintext` to `recipient_pk`. A sealed box does not say who sent it, so sign it too when
 /// that matters.
 pub fn seal(recipient_pk: [u8], plaintext: [u8]) -> Vec<u8> needs { Sodium } fails { CryptoError } {
-    if recipient_pk.len() != BOX_KEY_LEN { fail .BadLength }
-    init()?
+    if recipient_pk.len() != BOX_PK_LEN { fail .BadLength }
     let out = Vec.filled(plaintext.len() + SEAL_OVERHEAD, 0u8)
-    // Fails only for a public key that is not a usable curve point.
-    if Sodium.box_seal(mut out, plaintext, recipient_pk) != 0 { fail .OpenFailed }
+    // Fails only for a public key that is not a usable one.
+    if Sodium.xwing_seal(recipient_pk, plaintext, mut out, .None) != 0 { fail .OpenFailed }
     out
 }
 
+/// `sk` alone decides what opens. `pk` is only checked for its length.
 pub fn seal_open(pk: [u8], sk: [u8], ciphertext: [u8]) -> Vec<u8> needs { Sodium } fails { CryptoError } {
-    if pk.len() != BOX_KEY_LEN || sk.len() != BOX_KEY_LEN || ciphertext.len() < SEAL_OVERHEAD { fail .BadLength }
-    init()?
+    if pk.len() != BOX_PK_LEN || sk.len() != BOX_SK_LEN || ciphertext.len() < SEAL_OVERHEAD { fail .BadLength }
     let out = Vec.filled(ciphertext.len() - SEAL_OVERHEAD, 0u8)
-    if Sodium.box_seal_open(mut out, ciphertext, pk, sk) != 0 { fail .OpenFailed }
+    if Sodium.xwing_open(sk, ciphertext, mut out, .None) != 0 { fail .OpenFailed }
     out
 }
 

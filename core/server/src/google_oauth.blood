@@ -1,0 +1,189 @@
+namespace one.core.server
+
+// Connecting a Google account: OAuth's code flow with PKCE. The tokens end up in a `server-encrypted` Thing, and
+// Things' code only ever gets the access token, through its connection.
+//
+// The OAuth client comes from GOOGLE_ACCOUNT_CLIENT_ID and GOOGLE_ACCOUNT_CLIENT_SECRET, or from
+// `<data_dir>/google-oauth.json`.
+
+priv const GOOGLE_CLIENT_FILE: str = "google-oauth.json"
+priv const GOOGLE_AUTH_URL: str = "https://accounts.google.com/o/oauth2/v2/auth"
+priv const GOOGLE_TOKEN_URL: str = "https://oauth2.googleapis.com/token"
+priv const GOOGLE_USER_URL: str = "https://www.googleapis.com/oauth2/v3/userinfo"
+priv const GOOGLE_SCOPES: str = "https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/calendar https://www.googleapis.com/auth/drive.readonly openid email"
+priv const GOOGLE_HOSTS: [str; 3] = ["oauth2.googleapis.com", "gmail.googleapis.com", "www.googleapis.com"]
+priv const GOOGLE_THING: str = "Google account"
+priv const OAUTH_SECRET: str = "oauth2"
+
+@derive(std.Json)
+priv struct GoogleClient { client_id: str, client_secret: str }
+
+/// What the Thing's secret holds.
+@derive(std.Json)
+priv struct GoogleTokens { client_id: str, client_secret: str, refresh_token: str, access_token: str, expires_at: i64, email: str }
+
+/// `GET /api/oauth/google/start`: answers with the `url` to open, or goes there when `redirect=1`.
+///
+/// `thing_id` picks the Thing to keep the account in. Any other `redirect` is an address on this computer that the
+/// browser goes to at the end.
+priv fn google_start(app: AppServer, req: http.Request) -> http.Response needs { Base } fails { Fault } {
+    let redirect = query_value(req, "redirect") ?? ""
+    let return_to = if redirect == "1" { "" } else { redirect.clone() }
+    if !return_to.is_empty() && !is_on_this_computer(return_to) { fail bad_request("redirect must be 1 or an http address on 127.0.0.1") }
+    let redirect_uri = "${origin_of(req)?.text}/api/oauth/google/callback"
+    let verifier = one.core.crypto.random_hex(32)
+    let (client, state) = app.with_core(|mut c: Core| -> (GoogleClient, str) {
+        let who = c.signed_in(req)?
+        need_person(who)?
+        let client = c.google_client()?
+        let thing_id = query_value(req, "thing_id") ?? ""
+        // Better to find out now than after signing in at Google.
+        let _ = c.google_place(who.caller, thing_id)?
+        let kind: ChallengeKind = .Google { user_id: who.user_id.clone(), client: client.clone(), verifier: verifier.clone(), redirect_uri: redirect_uri.clone(), thing_id, return_to: return_to.clone() }
+        (client, c.new_challenge(kind)?)
+    })?
+    let url: str = "${GOOGLE_AUTH_URL}?response_type=code"
+    for pair in [
+        ("client_id", client.client_id.clone()), ("redirect_uri", redirect_uri.clone()), ("scope", GOOGLE_SCOPES.clone()), ("state", state),
+        ("code_challenge_method", "S256"), ("code_challenge", std.enc.base64_str(one.core.crypto.sha256(std.bytes.of_str(verifier)), .UrlNoPad)),
+        // Google only gives a refresh token with these two.
+        ("access_type", "offline"), ("prompt", "consent"), ("include_granted_scopes", "true"),
+    ] {
+        url.push("&${pair.0}=")
+        std.url.encode_component(mut url, pair.1)
+    }
+    let res = if redirect == "1" { http.Response.empty(302).with_header("Location", url) } else { json_ok("{\"url\":${quoted(url)}}") }
+    (move res).with_header("Cache-Control", "no-store")
+}
+
+/// `GET /api/oauth/google/callback`: where Google sends the browser back. `state` says who started this.
+priv fn google_callback(app: AppServer, req: http.Request) -> http.Response needs { Base, http.Client } fails { Fault } {
+    let state = query_value(req, "state") ?? fail bad_request("Google sent no state")
+    let kind = app.with_core(|mut c: Core| -> ChallengeKind { c.take_challenge(state)? })?
+    let .Google { user_id, client, verifier, redirect_uri, thing_id, return_to } = kind else { fail bad_request("this sign-in is for something else") }
+    if query_value(req, "error") is .Some(why) { fail bad_request("Google didn't connect the account: ${why}") }
+    let code = query_value(req, "code") ?? fail bad_request("Google sent no code")
+
+    let answer = ask_google_token(client, "authorization_code", [("code", code), ("redirect_uri", redirect_uri.clone()), ("code_verifier", verifier.clone())])?
+    let access_token = need_text(answer, "access_token")?
+    let refresh_token = text_at(answer, "refresh_token") ?? fail Fault { status: 502, message: "Google gave no refresh token. Take this app out of your Google account's connections and try again." }
+    let about = try { http.ClientRequest.get(GOOGLE_USER_URL).with_header("authorization", "Bearer ${access_token}")? } catch {
+        _ => fail Fault { status: 502, message: "Google sent a token that can't be used" },
+    }
+    let email = need_text(google_object(about)?, "email")?
+    let tokens = GoogleTokens {
+        client_id: client.client_id.clone(), client_secret: client.client_secret.clone(), refresh_token, access_token,
+        expires_at: google_expiry(answer), email: email.clone(),
+    }
+    app.with_core(|mut c: Core| {
+        let caller: one.core.world.Caller = .User { user_id: user_id.clone() }
+        let place = c.google_place(caller, thing_id)?
+        let id = if !place.is_workspace { place.id.clone() } else {
+            c.create(caller, NewNode {
+                type_id: one.core.store.SERVER_ENCRYPTED, parent_id: .Some(place.id.clone()), title: GOOGLE_THING,
+                config: new_config(object_of("{\"subtype\":${quoted(OAUTH_SECRET)}}"))?,
+            })?.id.clone()
+        }
+        let allow = [one.core.crypto.AllowRule { host: h.clone(), path_prefix: "/" } for h in GOOGLE_HOSTS]
+        c.put_google_tokens(id, tokens, allow)?
+        c.audit(caller, "google.connect", id)?
+        c.announce(caller, "thing.updated", id, one.core.store.SERVER_ENCRYPTED, ["secret"])
+    })?
+    if !return_to.is_empty() { return http.Response.empty(302).with_header("Location", return_to).with_header("Cache-Control", "no-store") }
+    let shown = std.text.from_utf8_lossy(std.bytes.of_str(email)).replace("&", "&amp;").replace("<", "&lt;")
+    http.Response.text(200, "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>Google account connected</title><body style=\"font:16px system-ui;margin:20vh auto;max-width:24rem;padding:0 1rem;text-align:center\"><h1 style=\"font-size:1.25rem\">Google account connected</h1><p>${shown}</p><p>You can close this tab.</p></body></html>")
+        .with_content_type("text/html; charset=utf-8").with_header("Cache-Control", "no-store")
+}
+
+/// `POST /api/oauth/google/client` with `{ client_id, client_secret }`: sets this network's OAuth client.
+pub fn Core.set_google_client(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
+    let who = c.signed_in(req)?
+    if !c.is_network_owner(who.caller)? { fail forbidden("only the network's owner can set the Google client") }
+    let body = body_object(req)?
+    let client = GoogleClient { client_id: need_text(body, "client_id")?.trim(), client_secret: need_text(body, "client_secret")?.trim() }
+    if client.client_id.is_empty() || client.client_secret.is_empty() { fail bad_request("client_id and client_secret can't be empty") }
+    try { write_private(std.path.join(c.cfg.data_dir, GOOGLE_CLIENT_FILE), std.bytes.of_str(std.json.encode<GoogleClient>(client)))? } catch {
+        std.sys.IoError { .. } => fail Fault { status: 500, message: "can't write ${GOOGLE_CLIENT_FILE}" },
+    }
+    c.audit(who.caller, "google.client", "")?
+    done()
+}
+
+/// `serve` reads this once, because the requests' workers can't.
+priv fn google_client_in_env() -> Option<GoogleClient> needs { std.sys.Env } {
+    let client_id = std.sys.Env.var("GOOGLE_ACCOUNT_CLIENT_ID") ?? ""
+    let client_secret = std.sys.Env.var("GOOGLE_ACCOUNT_CLIENT_SECRET") ?? ""
+    if client_id.is_empty() || client_secret.is_empty() { .None } else { .Some(GoogleClient { client_id, client_secret }) }
+}
+
+pub fn Core.google_client(c: Core) -> GoogleClient needs { std.sys.Fs } fails { Fault } {
+    if c.memory.google_client is .Some(g) { return g.clone() }
+    let path = std.path.join(c.cfg.data_dir, GOOGLE_CLIENT_FILE)
+    let text = try { if std.sys.Fs.exists(path)? { std.sys.Fs.read_text(path)? } else { "" } } catch { _ => fail Fault { status: 500, message: "can't read ${path}" } }
+    if text.is_empty() {
+        fail bad_request("Google isn't set up on this server. Make an OAuth client in the Google Cloud console, then write {\"client_id\":\"...\",\"client_secret\":\"...\"} to ${path}, or set GOOGLE_ACCOUNT_CLIENT_ID and GOOGLE_ACCOUNT_CLIENT_SECRET.")
+    }
+    std.json.decode<GoogleClient>(text) ?? fail bad_request("${path} must be {\"client_id\":\"...\",\"client_secret\":\"...\"}")
+}
+
+/// The Thing to keep the account in, or the private workspace to make one in.
+pub fn Core.google_place(mut c: Core, caller: one.core.world.Caller, thing_id: str) -> Node needs { std.sys.Fs } fails { Fault } {
+    if !thing_id.is_empty() {
+        let n = c.need(caller, thing_id, .Editor)?
+        if n.type_id != one.core.store.SERVER_ENCRYPTED { fail bad_request("'${n.title}' doesn't hold a secret") }
+        return n
+    }
+    let home: Option<Node> = .None
+    for w in c.list(caller, .None, .Some(PLAIN_WORKSPACE.clone()))? {
+        let is_private = try { c.store.get_workspace(w.id)?.is_private } catch { e => fail store_fault(e) }
+        if !is_private || c.role(caller, w.id)? < .Admin { continue }
+        for n in c.list(caller, .Some(w.id.clone()), .Some(one.core.store.SERVER_ENCRYPTED.clone()))? { if n.title == GOOGLE_THING { return n.clone() } }
+        if home is .None { home = .Some(w.clone()) }
+    }
+    home ?? fail bad_request("make a private workspace first, or pass the thing_id of a secret to keep the account in")
+}
+
+pub fn Core.put_google_tokens(mut c: Core, id: str, tokens: GoogleTokens, allow: Vec<one.core.crypto.AllowRule>) needs { Base } fails { Fault } {
+    try { c.store.put_server_secret(c.key, id, OAUTH_SECRET, std.bytes.of_str(std.json.encode<GoogleTokens>(tokens)), allow)? } catch { e => fail store_fault(e) }
+}
+
+/// The access token out of an opened `oauth2` secret, asking Google for a new one when it's about to end. Text that
+/// isn't a set of tokens is passed on as it is. Never call this with Core's lock held.
+priv fn access_token_in(core: std.sync.Shared<std.sync.Mutex<Core>>, thing_id: str, value: Vec<u8>) -> Vec<u8> needs { Base, http.Client } fails { Fault } {
+    let old = std.json.decode<GoogleTokens>(std.text.from_utf8_lossy(value)) ?? return value.clone()
+    if old.expires_at > now_ms() + 60_000 { return [b for b in std.bytes.of_str(old.access_token)] }
+    let client = GoogleClient { client_id: old.client_id.clone(), client_secret: old.client_secret.clone() }
+    let answer = ask_google_token(client, "refresh_token", [("refresh_token", old.refresh_token.clone())])?
+    let new = old.clone()
+    new.access_token = need_text(answer, "access_token")?
+    new.expires_at = google_expiry(answer)
+    if text_at(answer, "refresh_token") is .Some(next) { new.refresh_token = next }
+    with_lock(core, |mut c: Core| {
+        // Someone may have connected another account in the meantime.
+        let now = try { c.store.open_server_secret(c.key, thing_id)? } catch { e => fail store_fault(e) }
+        if now != value { return }
+        let allow = try { c.store.get_server_encrypted(thing_id)?.allow_rules() } catch { e => fail store_fault(e) }
+        c.put_google_tokens(thing_id, new, allow)?
+    })?
+    [b for b in std.bytes.of_str(new.access_token)]
+}
+
+priv fn google_expiry(answer: std.json.Value) -> i64 needs { std.sys.Clock } { now_ms() + (int_at(answer, "expires_in") ?? 0) * 1000 }
+
+priv fn ask_google_token(client: GoogleClient, grant_type: str, fields: [(str, str)]) -> std.json.Value needs { http.Client } fails { Fault } {
+    let form: str = "grant_type=${grant_type}"
+    push_form(mut form, "client_id", client.client_id)
+    push_form(mut form, "client_secret", client.client_secret)
+    for f in fields { push_form(mut form, f.0, f.1) }
+    let ask = try { http.ClientRequest.post(GOOGLE_TOKEN_URL).with_text_body(form).with_header("content-type", "application/x-www-form-urlencoded")? } catch {
+        _ => fail Fault { status: 500, message: "can't ask Google" },
+    }
+    google_object(ask)?
+}
+
+priv fn google_object(ask: http.ClientRequest) -> std.json.Value needs { http.Client } fails { Fault } {
+    let res = try { http.Client.execute(ask)? } catch { _ => fail Fault { status: 502, message: "can't reach Google" } }
+    let answer = object_of(std.text.from_utf8_lossy(res.body))
+    if res.status != 200 { fail Fault { status: 502, message: "Google refused: ${text_or(answer, "error_description", text_or(answer, "error", "status ${res.status}"))}" } }
+    answer
+}

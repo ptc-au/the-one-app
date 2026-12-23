@@ -1,7 +1,7 @@
 namespace one.core.server
 
 /// Every address the server answers. A route's number is its place here.
-priv const ROUTES: [str; 45] = [
+priv const ROUTES: [str; 49] = [
     "GET /health",
     "POST /api/auth/login",
     "POST /api/auth/logout",
@@ -16,6 +16,9 @@ priv const ROUTES: [str; 45] = [
     "POST /api/auth/passkey/register",
     "GET /api/auth/oidc/start",
     "GET /api/auth/oidc/callback",
+    "GET /api/oauth/google/start",
+    "GET /api/oauth/google/callback",
+    "POST /api/oauth/google/client",
     "GET /api/devices",
     "POST /api/devices/enroll",
     "POST /api/devices/dispatch",
@@ -39,6 +42,7 @@ priv const ROUTES: [str; 45] = [
     "POST /relay/connect",
     "POST /relay/send",
     "GET /relay/poll/{device}",
+    "POST /relay/reply",
     "POST /relay/transcript",
     "GET /s/{thing}",
     "GET /s/{thing}/*rest",
@@ -51,6 +55,9 @@ priv const ROUTES: [str; 45] = [
 
 /// The server's HTTP side, with its own handles to the two halves of an `AppServer`. Provide `Services`
 /// for the same server around this.
+///
+/// `http` answers on one thread, so a request that waits would hold up all others. `serve` therefore runs every
+/// route on a pool of workers, except those that `is_quick`. Without a pool, as in tests, they all run in line.
 pub layer Routes(
     move core_handle: std.sync.Shared<std.sync.Mutex<Core>>, move plugins_handle: std.sync.Shared<std.sync.Mutex<one.core.plugin_host.PsHost>>,
 ): http.App needs { Hosted } {
@@ -62,16 +69,37 @@ pub layer Routes(
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         for i in 0..ROUTES.len() {
             let at = ROUTES[i].split(" ")
-            b.add(method_named(at[0]), at[1], i.to_u32())?
+            let plan: http.BodyPlan = if is_quick(ROUTES[i]) { .Buffer {} } else { .Worker {} }
+            b.add_with_plan(method_named(at[0]), at[1], i.to_u32(), plan)?
         }
     }
 
     fn handle(mut req: http.Request) -> http.Response {
-        let app = AppServer { core: core.share(), plugins: plugins.share(), is_fresh: false }
+        let app = AppServer { core: core.share(), plugins: plugins.share(), replies: replies_of(core), is_fresh: false }
         defer AppServer.close(move app)
         answer(app, req)
     }
 }
+
+/// Answers the requests that `Routes` leaves to the pool, many at a time.
+priv layer Workers(
+    move core_handle: std.sync.Shared<std.sync.Mutex<Core>>, move plugins_handle: std.sync.Shared<std.sync.Mutex<one.core.plugin_host.PsHost>>,
+): http.WorkerHandler needs { Base, http.Client } {
+    let core: std.sync.Shared<std.sync.Mutex<Core>> = move core_handle
+    defer release_core(move core)
+    let plugins: std.sync.Shared<std.sync.Mutex<one.core.plugin_host.PsHost>> = move plugins_handle
+    defer release_plugins(move plugins)
+
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let app = AppServer { core: core.share(), plugins: plugins.share(), replies: replies_of(core), is_fresh: false }
+        defer AppServer.close(move app)
+        provide { Services(move app.core.share()) } { http.Outcome.Reply(answer(app, req)) }
+    }
+}
+
+/// Whether a route never waits for a plugin, a device or a website. What a device needs for its answer must be here,
+/// or a pool full of calls that wait for devices would keep the answers out.
+priv fn is_quick(route: str) -> bool { route == "GET /health" || route.contains(" /relay/") }
 
 priv fn method_named(name: str) -> http.Method {
     match name { "POST" => .Post, "PUT" => .Put, "PATCH" => .Patch, "DELETE" => .Delete, "OPTIONS" => .Options, _ => .Get }
@@ -96,6 +124,9 @@ priv fn answer_route(app: AppServer, req: http.Request, route: str) -> http.Resp
         "GET /health" => json_ok("{\"ok\":true,\"version\":${quoted(VERSION)}}"),
         "GET /api/auth/oidc/start" => oidc_start(app, req)?,
         "GET /api/auth/oidc/callback" => oidc_callback(app, req)?,
+        "GET /api/oauth/google/start" => google_start(app, req)?,
+        "GET /api/oauth/google/callback" => google_callback(app, req)?,
+        "POST /relay/reply" => relay_reply(app, req)?,
         "GET /api/shell/snapshot" => {
             let who = app.with_core(|mut c: Core| -> Who { c.signed_in(req)? })?
             snapshot(app, who)?
@@ -114,7 +145,8 @@ priv fn answer_route(app: AppServer, req: http.Request, route: str) -> http.Resp
         "POST /api/plugins/reload" => reload_plugins(app, req)?,
         _ => {
             let res = app.with_core(|mut c: Core| -> http.Response { c.answer_route(req, route)? })?
-            deliver_events(app)
+            // Running plugins can take a while, so after a quick route the next `tick` does it.
+            if !is_quick(route) { deliver_soon(app) }
             res
         },
     }
@@ -137,6 +169,7 @@ pub fn Core.answer_route(mut c: Core, req: http.Request, route: str) -> http.Res
         "POST /api/auth/passkey/options" => c.passkey_options(req)?,
         "POST /api/auth/passkey/register/options" => c.passkey_register_options(req)?,
         "POST /api/auth/passkey/register" => c.passkey_register(req)?,
+        "POST /api/oauth/google/client" => c.set_google_client(req)?,
         "GET /api/devices" => c.list_devices(req)?,
         "POST /api/devices/enroll" => c.enroll_device(req)?,
         "POST /api/devices/dispatch" => c.dispatch(req)?,

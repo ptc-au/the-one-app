@@ -18,6 +18,7 @@ priv fn learn_types(app: AppServer) {
                 calls: [m.name.clone() for m in t.methods],
                 tools: [x.name.clone() for x in host.registry.tools if x.thing_type == t.type_id],
                 pages: host.registry.page(t.type_id).is_some(),
+                is_signed: wants_signature(t.config_schema_json),
             })
         }
     })
@@ -26,16 +27,30 @@ priv fn learn_types(app: AppServer) {
 
 /// Passes events to the plugins that listen: first Core's own, then what those cause.
 priv fn deliver_events(app: AppServer) needs { Hosted } {
+    let sent = app.with_plugins(|mut host: one.core.plugin_host.PsHost| -> Vec<one.core.plugin_host.Event> { deliver_through(app, mut host) })
+    forget_drawings(app, sent)
+}
+
+/// `deliver_events`, unless a plugin is busy. Then the next `tick` does it.
+priv fn deliver_soon(app: AppServer) needs { Hosted } {
+    if app.with_core(|mut c: Core| -> bool { c.memory.events.is_empty() }) { return }
+    let sent = std.sync.Shared.try_with_mutex<one.core.plugin_host.PsHost, Vec<one.core.plugin_host.Event>>(app.plugins,
+        |mut host: one.core.plugin_host.PsHost| -> Vec<one.core.plugin_host.Event> { deliver_through(app, mut host) })
+    forget_drawings(app, sent ?? [])
+}
+
+priv fn deliver_through(app: AppServer, mut host: one.core.plugin_host.PsHost) -> Vec<one.core.plugin_host.Event> needs { Hosted } {
     let mine = app.with_core(|mut c: Core| -> Vec<one.core.plugin_host.Event> { std.mem.replace(mut c.memory.events, []) })
-    let sent = app.with_plugins(|mut host: one.core.plugin_host.PsHost| -> Vec<one.core.plugin_host.Event> {
-        // Core wrote these payloads itself, so they are JSON.
-        for e in mine { let _ = try host.publish(e.clone()) }
-        host.deliver_events()
-    })
+    // Core wrote these payloads itself, so they are JSON.
+    for e in mine { let _ = try host.publish(e.clone()) }
+    host.deliver_events()
+}
+
+priv fn forget_drawings(app: AppServer, sent: Vec<one.core.plugin_host.Event>) needs { std.sys.Fs } {
     if !sent.is_empty() { app.with_core(|mut c: Core| { c.forget_layouts([e.name.clone() for e in sent]) }) }
 }
 
-/// Runs due jobs and passes on events. The server calls this between requests.
+/// Runs due jobs and passes on events. The server calls this every `TICK_MS`, next to answering requests.
 priv fn tick(app: AppServer) needs { Hosted, std.sys.Stdio } {
     let due = app.with_core(|mut c: Core| -> Vec<DueJob> { c.take_due_jobs() ?? [] })
     for job in due {

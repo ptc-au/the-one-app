@@ -29,8 +29,14 @@ priv fn draw_widgets(app: AppServer, who: Who) needs { Hosted } fails { Fault } 
     for n in stale {
         if now_ms() - start > DRAW_BUDGET_MS { break }
         let size = widget_size(n)
-        let drawn = try call_thing(app, who.caller, n.id, "render", object_of("{\"size\":${quoted(size)}}"))
-        let json = match drawn { .Ok(json) => json.clone(), .Err(e) => text_layout(e.message) }
+        // A plugin can be busy for seconds, waiting for a device. The snapshot goes out without the drawings then.
+        let drawn = std.sync.Shared.try_with_mutex<one.core.plugin_host.PsHost, Result<str, one.core.plugin_host.HostError>>(app.plugins,
+            |mut host: one.core.plugin_host.PsHost| -> Result<str, one.core.plugin_host.HostError> {
+                try { host.call_thing(thing_call(who.caller, n.id, "render", object_of("{\"size\":${quoted(size)}}")))?.value_json }
+            })
+        let .Some(out) = drawn else { break }
+        let json = match out { .Ok(json) => json.clone(), .Err(e) => text_layout(plugin_fault(e).message) }
+        deliver_soon(app)
         app.with_core(|mut c: Core| { c.keep_layout(who, n, json) })
     }
 }

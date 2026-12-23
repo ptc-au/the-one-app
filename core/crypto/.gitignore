@@ -1,2 +1,4 @@
 # The root .gitignore drops *.so, but this one is a text linker script.
 !lib/linux/libsodium.so
+# lib/*/libone_pq.a is dropped there too: pq/build.sh makes it.
+pq/target/

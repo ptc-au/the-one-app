@@ -15,7 +15,7 @@ pub fn Core.enroll_device(mut c: Core, req: http.Request) -> http.Response needs
     }
     if new.name.is_empty() { fail bad_request("the device needs a name") }
     let d = try { c.store.create_device(new)? } catch {
-        one.core.store.StoreError.Invalid => fail bad_request("sign_key and box_key must be 32 bytes as hex"),
+        one.core.store.StoreError.Invalid => fail bad_request("sign_key must be 32 bytes and box_key 1216 bytes (X-Wing) as hex"),
         e => fail store_fault(e),
     }
     c.audit(who.caller, "device.enroll", d.id)?

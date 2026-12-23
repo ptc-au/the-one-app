@@ -1,0 +1,90 @@
+/// Signing in by hand: a plain Chrome window on the profile's own folder, which nothing here can drive.
+///
+/// It gets no debugging flag of any kind. Google and other sites refuse to sign in a browser that has one, and
+/// 1Password, extensions and the system's passkeys work as they do in anybody's Chrome.
+namespace one.browser_sidecar
+
+/// How long a new window has to prove it started. Chrome exits at once without a screen to draw on.
+const START_NS: u64 = 1_000_000_000
+/// How long Chrome has to save its cookies when asked to quit.
+const QUIT_NS: u64 = 10_000_000_000
+const ONE_PASSWORD_HOST: str = "com.1password.1password.json"
+
+pub struct SignIn { pub profile: str, child: std.sys.IoChild }
+
+/// `password-store` must be what `Engine.launch` uses, or the cookies saved here couldn't be read there.
+pub fn sign_in_args(dir: str, url: str) -> Vec<str> {
+    ["--user-data-dir=$dir", "--no-first-run", "--no-default-browser-check", "--password-store=basic", url.clone()]
+}
+
+/// Chrome looks for native messaging hosts in the profile's own folder, but the 1Password app only registers itself in
+/// the person's usual Chrome. So bring that one host across.
+fn link_one_password(dir: str) needs { std.sys.Env, std.sys.Fs } fails { Failure } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let chrome = if std.os.target() is .MacOs { "Library/Application Support/Google/Chrome" } else { ".config/google-chrome" }
+    let from = "$home/$chrome/NativeMessagingHosts/$ONE_PASSWORD_HOST"
+    if home.is_empty() || !(std.sys.Fs.exists(from) ?? false) { return }
+    try {
+        std.sys.Fs.make_dir_all("$dir/NativeMessagingHosts")?
+        let _ = std.sys.Fs.copy_file(from, "$dir/NativeMessagingHosts/$ONE_PASSWORD_HOST")?
+    } catch { std.sys.IoError { .. } => fail engine_failure("Could not connect 1Password to this profile") }
+}
+
+pub fn SignIn.open(profile: str, dir: str, url: str) -> SignIn needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Failure } {
+    let binary = find_chrome()?
+    link_one_password(dir)?
+    let cmd = std.sys.Command { program: binary, args: sign_in_args(dir, url), cwd: "", stdout: .Null, stderr: .Null, timeout_ns: 0 }
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true }
+    let child = try { std.sys.spawn_io(cmd, options)? } catch {
+        std.sys.IoError { .. } => fail engine_failure("Could not start Chrome")
+    }
+    let s = SignIn { profile: profile.clone(), child: move child }
+    if s.has_ended(START_NS) {
+        SignIn.close(move s)
+        fail engine_failure("Chrome closed right away. It needs a screen, and the profile must not be open anywhere else.")
+    }
+    s
+}
+
+/// Whether the person closed Chrome, waiting at most `wait_ns` for that.
+fn SignIn.has_ended(mut s: SignIn, wait_ns: u64) -> bool {
+    try { s.child.wait_within(wait_ns)? is .Some(_) } catch { std.sys.IoError { kind, .. } => !(kind is .TimedOut) }
+}
+
+/// Asks Chrome to quit, and stops it if it doesn't. It has to be SIGINT: Chrome takes SIGTERM as the computer shutting
+/// down, and leaves at once without saving the last half minute of cookies, which is the sign-in.
+pub fn SignIn.close(move s: SignIn) needs { std.sys.Process } {
+    if !s.has_ended(0) {
+        std.sys.Process.kill(s.child.pid().to_u64(), std.os.SIGINT) ?? ()
+        let _ = s.has_ended(QUIT_NS)
+    }
+    let SignIn { child, .. } = move s
+    std.sys.IoChild.abort(move child)
+}
+
+fn Host.signing_in(h: Host, profile: str) -> Option<u64> {
+    for i in 0..h.sign_ins.len() { if h.sign_ins[i].profile == profile { return .Some(i) } }
+    .None
+}
+
+/// Opens the window. Chrome allows one process per profile folder, so the profile's own browser and its tabs close.
+fn Host.sign_in(mut h: Host, p: std.json.Value) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Failure } {
+    let profile = want_profile(p)?
+    let url = want_url(p)?
+    let dir = profile_dir(profile)?
+    if h.signing_in(profile) is .Some(_) { fail engine_failure("$profile already has a sign-in window open") }
+    for i in 0..h.engines.len() { if h.engines[i].profile == profile { h.engines[i].alive = false } }
+    h.drop_dead()
+    h.sign_ins.push_linear(SignIn.open(profile, dir, url)?)
+    "{\"profile\":\"$profile\",\"signing_in\":true}"
+}
+
+/// Closes the window, if the person hasn't. The next `tabs.open` runs the usual browser on the same folder.
+fn Host.sign_in_done(mut h: Host, p: std.json.Value) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Failure } {
+    let profile = want_profile(p)?
+    let _ = profile_dir(profile)?
+    if h.signing_in(profile) is .Some(i) {
+        try { SignIn.close(move h.sign_ins.remove(i)?) } catch { std.NotFound => () }
+    }
+    "{\"profile\":\"$profile\",\"signing_in\":false}"
+}

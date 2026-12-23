@@ -25,6 +25,8 @@ priv enum ChallengeKind {
     UsePasskey { rp_id: str },
     ConnectDevice { device_id: str },
     Oidc { nonce: str, verifier: str, redirect_uri: str, return_to: str, invite: str },
+    /// Someone who is signed in, connecting a Google account.
+    Google { user_id: str, client: GoogleClient, verifier: str, redirect_uri: str, thing_id: str, return_to: str },
     /// A finished sign-in, on its way to the app that started it.
     SignedIn { user_id: str, method: str },
 }

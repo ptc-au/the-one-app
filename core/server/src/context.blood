@@ -1,0 +1,92 @@
+namespace one.core.server
+
+// What tells agents what to do. The person in charge signs it on one of their devices, so nobody else can slip an
+// agent an instruction, not even with the database in hand.
+//
+// A Thing type asks for this with `signed_as: "SyncAgentContext"` next to `config.signed` in its `config_schema`.
+// Its config is then either empty or only `{ signed: { kind, payload, signature } }`. Core checks that on every
+// save, and again on every read for a plugin. `one import-v1` makes the same signature in `cli/src/context.blood`.
+
+priv const CONTEXT_KIND: str = "SyncAgentContext"
+
+/// What `signature` holds. With the payload it makes up the `SignedCommand` that was signed, whose empty
+/// `device_id` means any of the owner's devices.
+@derive(std.Json)
+priv struct ContextSignature { author_pub_key: str, nonce: str, issued_at_ms: i64, payload_sig: str }
+
+/// Whether a type's `config_schema` says its config has to be signed.
+priv fn wants_signature(config_schema_json: str) -> bool {
+    let .Some(fields) = object_of(config_schema_json).get_first_view("properties") else { return false }
+    let .Some(signed) = fields.get_first_view("signed") else { return false }
+    text_at(signed, "signed_as") == .Some(CONTEXT_KIND.clone())
+}
+
+/// Fails unless `config` is one that Thing `id` may have. Types that don't ask for a signature may have any.
+pub fn Core.check_context(mut c: Core, id: str, type_id: str, config: std.json.Value) needs { std.sys.Fs, one.core.crypto.Sodium } fails { Fault } {
+    let fields = members(config)
+    if !c.shape_of(type_id).is_signed || fields.is_empty() { return }
+    let unsigned = bad_request("a device of the owner has to sign this")
+    if fields.len() != 1 || fields[0].key != "signed" { fail unsigned }
+    let signed = fields[0].value.clone()
+    let .Some(payload) = signed.get_first_view("payload") else { fail unsigned }
+    let sig = std.json.decode<ContextSignature>(raw_at(signed, "signature", "null")) ?? fail unsigned
+    if text_at(signed, "kind") != .Some(CONTEXT_KIND.clone()) { fail unsigned }
+    // Without this, text signed for one place could be put in another.
+    if text_at(payload, "type") != .Some(type_id.clone()) || text_at(payload, "thing_id") != .Some(id.clone()) { fail bad_request("this was signed for another Thing") }
+    if !one.core.crypto.verify_detached_hex(sig.author_pub_key, context_command(sig, payload).signing_bytes(), sig.payload_sig) {
+        fail bad_request("the signature doesn't match, so this was changed after it was signed")
+    }
+    if !c.may_sign(id, sig.author_pub_key)? { fail forbidden("the device that signed this isn't an active device of someone in charge here") }
+}
+
+/// Whether `sign_key` is on an active device of the network's owner, or of an admin of Thing `id`.
+pub fn Core.may_sign(mut c: Core, id: str, sign_key: str) -> bool needs { std.sys.Fs } fails { Fault } {
+    for u in try { c.store.list_users()? } catch { e => fail store_fault(e) } {
+        for d in try { c.store.list_devices(u.id)? } catch { e => fail store_fault(e) } {
+            if d.status != "active" || d.pub_sign_key != sign_key { continue }
+            if u.is_owner || c.role(.User { user_id: u.id.clone() }, id)? >= .Admin { return true }
+        }
+    }
+    false
+}
+
+/// The Thing as plugins see it. If its signature no longer holds, they get `{ refused: <why> }` as its config, never
+/// the text.
+pub fn Core.plugin_json(mut c: Core, n: Node) -> str needs { std.sys.Fs, one.core.crypto.Sodium } fails { Fault } {
+    let checked = try c.check_context(n.id, n.type_id, n.config())
+    if checked is .Err(f) { return n.json_with(object_of("{\"refused\":${quoted(f.message)}}")) }
+    n.json()
+}
+
+pub fn Core.plugin_list(mut c: Core, nodes: Vec<Node>) -> str needs { std.sys.Fs, one.core.crypto.Sodium } fails { Fault } {
+    let out: Vec<str> = []
+    for n in nodes { out.push(c.plugin_json(n)?) }
+    json_list(out)
+}
+
+priv fn context_command(sig: ContextSignature, payload: std.json.Value) -> one.core.device_link.SignedCommand {
+    let named = text_or(payload, "name", "")
+    one.core.device_link.SignedCommand {
+        device_id: "", author_pub_key: sig.author_pub_key.clone(), grant_id: "", grant_sig: "", nonce: sig.nonce.clone(), issued_at_ms: sig.issued_at_ms,
+        command: .SyncAgentContext { thing_type: text_or(payload, "type", ""), name: if named.is_empty() { "AGENTS.md" } else { named }, content: canonical(payload) },
+        payload_sig: "",
+    }
+}
+
+/// `v` with every object's keys in order, so the same data always gives the same bytes to sign.
+priv fn canonical(v: std.json.Value) -> str {
+    match v {
+        .Object { keys, values } => {
+            let fields: Vec<str> = []
+            for i in 0..keys.len() { fields.push("${quoted(keys[i])}:${canonical(values[i])}") }
+            fields.sort()
+            "{${std.text.join(fields, ",")}}"
+        },
+        .List { .. } => {
+            let out: Vec<str> = []
+            for i in 0..v.len() { if v.at_view(i) is .Some(item) { out.push(canonical(item.to_owned())) } }
+            json_list(out)
+        },
+        _ => v.encode(),
+    }
+}

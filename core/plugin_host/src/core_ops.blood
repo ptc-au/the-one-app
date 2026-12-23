@@ -36,7 +36,7 @@ priv fn json_arg(call: PendingCall, name: str) -> str fails { HostError } {
     } catch { std.json.Bad { .. } => fail HostError.invalid("${call.op} got the wrong arguments") }
 }
 
-priv fn answer_core(call: PendingCall, grant: Grant, scope: Scope, mut fx: Effects, mut host: PsHost) -> str needs { SecretLookup, PluginStore, http.Client, std.sys.Clock } fails { HostError } {
+priv fn answer_core(call: PendingCall, grant: Grant, scope: Scope, mut fx: Effects, mut host: PsHost) -> str needs { SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } fails { HostError } {
     if !grant.is_plugin { return answer_thing(call, grant, scope, mut host)? }
     if passed_on(call.op) is .Some(cap) {
         if cap != "" { need_cap(grant, cap)? }
@@ -164,7 +164,7 @@ priv fn answer_core(call: PendingCall, grant: Grant, scope: Scope, mut fx: Effec
 }
 
 /// The calls a Thing's own code has, beyond storage, HTTP and secrets.
-priv fn answer_thing(call: PendingCall, grant: Grant, scope: Scope, mut host: PsHost) -> str needs { SecretLookup, PluginStore, http.Client, std.sys.Clock } fails { HostError } {
+priv fn answer_thing(call: PendingCall, grant: Grant, scope: Scope, mut host: PsHost) -> str needs { SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } fails { HostError } {
     match call.op {
         "connection.call" => {
             let name = text_arg(call, "connection")?
@@ -228,7 +228,7 @@ priv fn sync_tools(call: PendingCall, grant: Grant, scope: Scope, host: PsHost) 
 
 /// Runs one function of a Thing's code, in a VM of its own with that Thing's caps and connections. The
 /// caller is always the real one, whatever `actor` the plugin passed.
-priv fn run_thing_code(call: PendingCall, thing_id: str, scope: Scope, mut fx: Effects, mut host: PsHost) -> str needs { SecretLookup, PluginStore, http.Client, std.sys.Clock } fails { HostError } {
+priv fn run_thing_code(call: PendingCall, thing_id: str, scope: Scope, mut fx: Effects, mut host: PsHost) -> str needs { SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } fails { HostError } {
     if host.depth >= MAX_DEPTH { fail HostError.failed("code called itself over ${MAX_DEPTH} times deep") }
     let inner = Scope { plugin_id: thing_id.clone(), thing_id: thing_id.clone(), actor: scope.actor.clone(), caller: scope.caller.clone() }
     inner.caller.role = PluginStore.role_on(scope, thing_id)?
@@ -252,7 +252,7 @@ priv fn run_thing_code(call: PendingCall, thing_id: str, scope: Scope, mut fx: E
     }
 }
 
-priv fn thing_step(call: PendingCall, grant: Grant, scope: Scope, mut fx: Effects, mut logs: Vec<str>, mut host: PsHost) -> JobStep needs { SecretLookup, PluginStore, http.Client, std.sys.Clock } fails { HostError } {
+priv fn thing_step(call: PendingCall, grant: Grant, scope: Scope, mut fx: Effects, mut logs: Vec<str>, mut host: PsHost) -> JobStep needs { SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } fails { HostError } {
     if json_arg(call, "snapshot")? != "null" {
         let bytes = try { std.enc.base64_decode_vec(std.bytes.of_str(text_arg(call, "snapshot")?), .Standard)? } catch {
             std.Malformed { .. } => fail HostError.invalid("the snapshot is damaged"),

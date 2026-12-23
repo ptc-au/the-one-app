@@ -27,7 +27,7 @@ fn Work.stop(move w: Work) needs { Hands } {
 priv const MAX_FILE: u64 = 4_194_304
 priv const HELPER_TIMEOUT_MS: u64 = 60_000
 
-priv fn host_failure(e: one.core.device_link.HostError) -> Failure { Failure { message: "${e}" } }
+fn host_failure(e: one.core.device_link.HostError) -> Failure { Failure { message: "${e}" } }
 
 /// Runs a command and gives its answer as JSON.
 fn Work.run(mut w: Work, d: Device, command: one.core.device_link.DeviceCommand) -> str needs { Api, Hands } fails { Failure } {
@@ -140,11 +140,11 @@ priv fn Work.run_terminal(mut w: Work, d: Device, method: str, args: std.json.Va
 
 /// Calls a native helper, described by `<helpers-dir>/<name>.json` and signed by someone this device trusts.
 /// A helper stays open for the next call, and one that broke is started again.
-priv fn Work.call_helper(mut w: Work, d: Device, name: str, method: str, args_json: str) -> str needs { Hands } fails { Failure } {
+fn Work.call_helper(mut w: Work, d: Device, name: str, method: str, args_json: str) -> str needs { Hands } fails { Failure } {
     if !is_skill_name(name) { fail Failure { message: "'${name}' isn't a helper's name" } }
     let at = w.helpers.find_index { h => h.name == name }
     if at is .None {
-        let package = load<one.core.device_link.HelperPackage>(d.helpers_dir, "${name}.json")? ?? fail Failure { message: "this device has no '${name}'" }
+        let package = load<one.core.device_link.HelperPackage>(d.helpers_dir, "${name}.json")? ?? fail Failure { message: "this device has no '${name}'. If it's built, run: one device sign-helpers" }
         if !std.path.is_abs(package.path) { package.path = std.path.join(d.helpers_dir, package.path) }
         let native = try {
             one.core.device_link.NativeHelper.launch(d.trust, package, |key: str, message: [u8], sig: str| -> bool { verify(key, message, sig) })?

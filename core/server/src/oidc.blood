@@ -26,7 +26,7 @@ priv fn oidc_start(app: AppServer, req: http.Request) -> http.Response needs { B
     for pair in [
         ("response_type", "code"), ("client_id", cfg.oidc_client_id.clone()), ("redirect_uri", redirect_uri.clone()), ("scope", "openid email profile"),
         ("state", state.clone()), ("nonce", nonce), ("code_challenge_method", "S256"),
-        ("code_challenge", std.enc.base64_str(std.crypto.sha256(std.bytes.of_str(verifier)), .UrlNoPad)),
+        ("code_challenge", std.enc.base64_str(one.core.crypto.sha256(std.bytes.of_str(verifier)), .UrlNoPad)),
     ] {
         url.push(if url.contains("?") { "&" } else { "?" })
         std.url.encode_component(mut url, pair.0)
@@ -44,7 +44,7 @@ priv fn oidc_callback(app: AppServer, req: http.Request) -> http.Response needs 
     if query_value(req, "error") is .Some(why) { fail unauthorized("the sign-in provider refused: ${why}") }
     let state = query_value(req, "state") ?? ""
     let cookie = http.cookie_str_opt(req.wire(), req.rx.view_of(), OIDC_COOKIE) ?? ""
-    if state.is_empty() || !std.crypto.ct_eq(std.bytes.of_str(state), std.bytes.of_str(cookie)) { fail bad_request("this sign-in was started in another browser") }
+    if state.is_empty() || !one.core.crypto.ct_eq(std.bytes.of_str(state), std.bytes.of_str(cookie)) { fail bad_request("this sign-in was started in another browser") }
     let kind = app.with_core(|mut c: Core| -> ChallengeKind { c.take_challenge(state)? })?
     let .Oidc { nonce, verifier, redirect_uri, return_to, invite } = kind else { fail bad_request("this sign-in is for something else") }
     let cfg = app.with_core(|mut c: Core| -> ServerConfig { c.cfg.clone() })

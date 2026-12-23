@@ -31,6 +31,17 @@ function parseSkill(text: string): { name: string; description: string } {
   return { name, description };
 }
 
+// Core checks the signature itself, and leaves only `refused` in the config when it doesn't hold.
+function signedIn(thing: Thing): SignedCommand | undefined {
+  const { signed, refused } = thing.config;
+  if (refused) throw new Error(`${thing.title} can't be used: ${refused}.`);
+  if (!signed) return undefined;
+  if (signed.kind !== "SyncAgentContext" || !signed.signature || signed.payload?.type !== "agent-skill" || signed.payload.thing_id !== thing.id) {
+    throw new Error(`${thing.title} can't be used: it isn't signed for this place.`);
+  }
+  return signed;
+}
+
 export default {
   id: "agent-skill",
   setup(ctx) {
@@ -60,7 +71,12 @@ export default {
       const parts = new Map<string, ContextPart>();
       for (const place of await ctx.thing.path(value.session_id)) {
         for (const skill of await ctx.thing.list({ type_id: "agent-skill", parent_id: place.id })) {
-          const signed: SignedCommand | undefined = skill.config.signed;
+          let signed: SignedCommand | undefined;
+          try {
+            signed = signedIn(skill);
+          } catch {
+            // One bad skill shouldn't stop a session. `skill_load` says what's wrong with it.
+          }
           if (!signed) continue;
           const { name, description } = signed.payload;
           parts.set(name, {
@@ -85,7 +101,8 @@ export default {
         { permission: "read", title: "Read and use", role: "viewer" },
         { permission: "write", title: "Change what agents are told", role: "admin" },
       ],
-      config_schema: { type: "object", properties: { signed: { type: "object" } } },
+      // `signed_as` makes Core refuse a config that no device of the owner signed, or that was changed after.
+      config_schema: { type: "object", properties: { signed: { type: "object", signed_as: "SyncAgentContext" } } },
       tools: [
         {
           name: "skill_load",
@@ -94,7 +111,7 @@ export default {
           input_schema: { type: "object", properties: {} },
           // The signature goes along, so the device can check the text before its agent sees it.
           handler(_input, { call: { thing } }) {
-            const signed: SignedCommand | undefined = thing.config.signed;
+            const signed = signedIn(thing);
             if (!signed) throw new Error(`${thing.title} is empty.`);
             return { path: signed.payload.path, text: signed.payload.text, signed };
           },

@@ -10,7 +10,8 @@ namespace one.core.server
 ///   board, or the Thing that holds its database. Times are in milliseconds.
 /// - `things`: `[{ workspace, type, name, config }]`, for `AGENTS.md`, skills and the like. One with the same
 ///   type and name in the workspace gets the new config. Text that tells agents what to do must come
-///   signed by the owner's device, in the form its plugin keeps. The server can't sign it.
+///   signed by the owner's device, in the form its plugin keeps. The server can't sign it. What was signed names
+///   its Thing, so send `{}` first to make the Thing.
 pub fn Core.import_v1(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
     let who = c.signed_in(req)?
     need_person(who)?
@@ -41,6 +42,7 @@ pub fn Core.import_v1(mut c: Core, req: http.Request) -> http.Response needs { B
         for n in c.list(who.caller, .Some(workspace.clone()), .Some(type_id.clone()))? {
             if n.title == name { id = n.id.clone() }
         }
+        if id.is_empty() && c.shape_of(type_id).is_signed && !members(config).is_empty() { fail bad_request("make '${name}' with an empty config first, then sign it") }
         if id.is_empty() { id = c.create_thing(who.caller, workspace, type_id, name, "")?.id.clone() }
         let _ = c.update(who.caller, id, .None, .Some(config))?
         counts[3] += 1

@@ -111,11 +111,11 @@ priv fn run_loop(cfg: DaemonConfig, mut d: Device, mut w: Work, signals: std.sys
     }
 }
 
-/// Takes prompts typed in the Shell from this device's own user, when the server is on this computer or
-/// `--allow-shell-prompts` says so.
+/// Takes prompts typed in the Shell and plugins' calls from this device's own user, when the server is on this
+/// computer or `--allow-shell-prompts` says so.
 fn Device.allow_shell(mut d: Device, cfg: DaemonConfig) needs { Api, std.sys.Stdio } fails { Failure } {
     let user = if cfg.allow_shell_prompts || is_this_computer(cfg.server) { text_at(get("/api/auth/me")?, "id") } else { "" }
-    if user != d.shell_user && !user.is_empty() { say("Runs prompts typed in the Shell by this device's owner, without a signature") }
+    if user != d.shell_user && !user.is_empty() { say("Runs its owner's prompts from the Shell and plugins' calls, without a signature") }
     d.shell_user = user
 }
 
@@ -147,6 +147,7 @@ fn poll(mut d: Device, mut w: Work, connection: i64) -> Result<(), Failure> need
 /// Checks and runs one envelope. Fails when it's refused, before anything ran.
 fn handle(mut d: Device, mut w: Work, connection: i64, envelope: std.json.Value) needs { Api, Hands, std.sys.Stdio } fails { Failure } {
     let e = std.json.decode<one.core.device_link.RelayEnvelope>(envelope.encode()) ?? fail Failure { message: "the envelope is malformed" }
+    if read_request(e.from_device, d.unseal(e)?)? is .Some(r) { return serve_request(d, mut w, r) }
     let now = now_ms()
     let Incoming { command, reply_to, refusal } = d.read_envelope(e, now)?
     if !refusal.is_empty() {

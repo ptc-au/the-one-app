@@ -59,8 +59,9 @@ pub fn Core.live_thing(mut c: Core, id: str) -> Option<one.core.store.Thing> nee
 
 pub fn Node.config(n: Node) -> std.json.Value { config_of(n.config_toml, n.data_json) }
 
-/// The Thing as plugins see it.
-pub fn Node.json(n: Node) -> str {
+pub fn Node.json(n: Node) -> str { n.json_with(n.config()) }
+
+pub fn Node.json_with(n: Node, config: std.json.Value) -> str {
     let w = std.json.Writer.new()
     w.begin_object()
     w.field_str("id", n.id)
@@ -69,7 +70,7 @@ pub fn Node.json(n: Node) -> str {
     w.field_opt<str>("parent_id", n.parent_id)
     w.field_bool("is_workspace", n.is_workspace)
     w.key("config")
-    w.value<std.json.Value>(n.config())
+    w.value<std.json.Value>(config)
     w.end_object()
     std.json.Writer.finish(move w)
 }
@@ -155,6 +156,9 @@ pub fn Core.create(mut c: Core, caller: one.core.world.Caller, new: NewNode) -> 
         },
         .None => if !new.is_workspace || !c.is_network_owner(caller)? { fail forbidden("only the network's owner can do that at the top") },
     }
+    if c.shape_of(new.type_id).is_signed && !members(config_of(new.config.config_toml, new.config.data_json)).is_empty() {
+        fail bad_request("make it empty first, because what gets signed names the Thing it's for")
+    }
     let by = person_of(caller)
     try {
         let made = if new.is_workspace {
@@ -214,6 +218,7 @@ pub fn Core.save_toml(mut c: Core, caller: one.core.world.Caller, id: str, confi
 pub fn Core.save_config(
     mut c: Core, caller: one.core.world.Caller, n: Node, config_toml: str, data_json: str, revision: Option<i64>, changed: Vec<str>,
 ) needs { Base } fails { Fault } {
+    c.check_context(n.id, n.type_id, config_of(config_toml, data_json))?
     try {
         let now = c.store.get_thing(n.config_thing)?.revision
         let _ = c.store.update_thing(n.config_thing, revision ?? now, config_toml, data_json, person_of(caller))?

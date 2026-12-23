@@ -185,8 +185,19 @@ test "devices start pending, and revoking one signs it out" {
         defer Store.close(move s)
         let u = person(mut s, "kim")?
         let key = one.core.crypto.sign_keypair().public_hex()
-        let new = NewDevice { user_id: u.id.clone(), name: "Laptop", os: "linux", arch: "x86_64", pub_sign_key: key.clone(), pub_box_key: key.clone() }
+        let new = NewDevice { user_id: u.id.clone(), name: "Laptop", os: "linux", arch: "x86_64", pub_sign_key: key.clone(), pub_box_key: one.core.crypto.box_keypair().public_hex() }
+        assert new.pub_sign_key.len() == 64 && new.pub_box_key.len() == 2432
+        for (sign, seal) in [
+            (key.clone(), key.clone()), (new.pub_box_key.clone(), new.pub_box_key.clone()),
+            (key.clone(), "zz${new.pub_box_key[2..2432]}"), ("zz${key[2..64]}", new.pub_box_key.clone()),
+        ] {
+            let bad = new.clone()
+            bad.pub_sign_key = sign.clone()
+            bad.pub_box_key = seal.clone()
+            assert (try s.create_device(bad)) is .Err(.Invalid)
+        }
         let d = s.create_device(new.clone())?
+        assert d.pub_box_key == new.pub_box_key
         assert d.status == "pending" && d.last_seen is .None
         assert (try s.create_device(new)) is .Err(.Conflict)
         s.set_device_status(d.id, "active")?

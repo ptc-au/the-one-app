@@ -1,0 +1,24 @@
+[package]
+name = "one_pq"
+description = "The C functions `one.core.crypto` needs that libsodium doesn't have: X-Wing HPKE and P-256."
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+hpke = { version = "0.15", default-features = false, features = ["alloc", "getrandom", "x25519", "mlkem", "aes"] }
+p256 = { version = "0.14", default-features = false, features = ["ecdsa"] }
+zeroize = "1"
+# Not called here: these turn on wiping keys from memory inside what `hpke` uses.
+aes-gcm = { version = "0.11", default-features = false, features = ["zeroize"] }
+x-wing = { version = "0.1", default-features = false, features = ["zeroize"] }
+
+[profile.release]
+# A panic must not unwind into Blood.
+panic = "abort"
+lto = true
+codegen-units = 1
+strip = "debuginfo"

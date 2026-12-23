@@ -1,0 +1,88 @@
+namespace one.core.server
+
+// The answers of devices to what plugins ask of them.
+//
+// This table has a lock of its own. Whoever waits for an answer holds neither that lock nor Core's between two
+// looks, so a device can poll for the request and post its answer in the meantime.
+
+/// The calls that go to a device as a request and wait for its answer.
+priv const DEVICE_REQUESTS: [str; 7] = [
+    "device.driver.start", "device.driver.poll", "device.driver.approve", "device.driver.stop",
+    "device.process.run", "device.files.list", "device.native.call",
+]
+
+/// How long a device has to answer, and the most that a call's own `timeout_ms` can make of it.
+priv const DEVICE_WAIT_MS: i64 = 30_000
+priv const MOST_DEVICE_WAIT_MS: i64 = 60_000
+priv const DEVICE_LOOK_MS: u64 = 25
+
+/// `text` is the result as JSON, or why the device couldn't do it.
+pub struct DeviceAnswer { ok: bool, text: str }
+
+pub struct DeviceWait { device_id: str, answer: Option<DeviceAnswer> }
+
+/// What devices were asked and haven't answered yet, by request id.
+pub struct PendingReplies { waits: Map<str, DeviceWait> }
+
+/// A request that is on its way to a device.
+priv struct AskedDevice { request_id: str, name: str, wait_ms: i64 }
+
+pub fn PendingReplies.open(mut p: PendingReplies, request_id: str, device_id: str) {
+    p.waits.insert(request_id.clone(), DeviceWait { device_id: device_id.clone(), answer: .None })
+}
+
+/// Keeps an answer for whoever waits for it. Only the device that was asked may give it, and only once.
+pub fn PendingReplies.keep(mut p: PendingReplies, request_id: str, device_id: str, answer: DeviceAnswer) fails { Fault } {
+    let known = match p.waits.get_view(request_id) { .Some(w) => w.device_id == device_id && w.answer is .None, .None => false }
+    if !known { fail not_found("nothing waits for the answer to '${request_id}'") }
+    p.waits.insert(request_id.clone(), DeviceWait { device_id: device_id.clone(), answer: .Some(answer.clone()) })
+}
+
+/// Takes the answer if it's there. With `give_up` the request is forgotten either way.
+pub fn PendingReplies.take(mut p: PendingReplies, request_id: str, give_up: bool) -> Option<DeviceAnswer> {
+    let answer = match p.waits.get_view(request_id) { .Some(w) => w.answer.clone(), .None => .None }
+    if give_up || answer.is_some() { let _ = p.waits.remove(request_id) }
+    answer
+}
+
+/// Asks one of the caller's own devices to do something and waits for what it says. Never call this with Core's
+/// lock held.
+priv fn ask_device(
+    core: std.sync.Shared<std.sync.Mutex<Core>>, replies: std.sync.Shared<std.sync.Mutex<PendingReplies>>,
+    scope: one.core.plugin_host.Scope, op: str, args: std.json.Value,
+) -> str needs { Base } fails { Fault } {
+    let asked = with_lock(core, |mut c: Core| -> AskedDevice { c.request_device(scope, op, args)? })?
+    wait_for_device(replies, asked)?
+}
+
+priv fn wait_for_device(replies: std.sync.Shared<std.sync.Mutex<PendingReplies>>, asked: AskedDevice) -> str needs { std.sys.Clock } fails { Fault } {
+    let pause = std.sync.WaitFlag.new()
+    defer pause.close()
+    let until = std.sys.Clock.now() + asked.wait_ms.to_u64() * 1_000_000
+    loop {
+        let is_late = std.sys.Clock.now() >= until
+        let answer = std.sync.Shared.with_mutex<PendingReplies, Option<DeviceAnswer>>(replies, |mut p: PendingReplies| -> Option<DeviceAnswer> { p.take(asked.request_id, is_late) })
+        if answer is .Some(a) {
+            if !a.ok { fail Fault { status: 502, message: "${asked.name}: ${a.text}" } }
+            return a.text.clone()
+        }
+        if is_late { fail Fault { status: 504, message: "${asked.name} didn't answer within ${asked.wait_ms / 1000} seconds" } }
+        let _ = pause.wait_timeout(DEVICE_LOOK_MS * 1_000_000)
+    }
+}
+
+/// `POST /relay/reply` with `{ device_id, request_id, ok, result, error }`: a device's answer to a request.
+priv fn relay_reply(app: AppServer, req: http.Request) -> http.Response needs { Base } fails { Fault } {
+    let body = body_object(req)?
+    let device_id = app.with_core(|mut c: Core| -> str {
+        let who = c.signed_in(req)?
+        need_person(who)?
+        c.own_device(who.user_id, need_text(body, "device_id")?)?.id.clone()
+    })?
+    let request_id = need_text(body, "request_id")?
+    let ok = need_bool(body, "ok")?
+    let answer = DeviceAnswer { ok, text: if ok { raw_at(body, "result", "null") } else { text_or(body, "error", "it couldn't do that") } }
+    let kept = std.sync.Shared.with_mutex<PendingReplies, Result<(), Fault>>(app.replies, |mut p: PendingReplies| -> Result<(), Fault> { try p.keep(request_id, device_id, answer) })
+    if kept is .Err(f) { fail f }
+    done()
+}

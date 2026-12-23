@@ -1,0 +1,40 @@
+namespace one.cli
+
+// The macOS helpers: small programs, each with its own macOS permissions, that `helpers/macos/build.sh` builds.
+
+priv const MAX_HELPER: u64 = 268_435_456
+
+/// Where this device's helpers are: the option, else the ones built beside this program, else `<data-dir>/helpers`.
+fn Args.helpers_dir(a: Args, data_dir: str) -> str needs { std.sys.Fs, std.sys.Process } fails { Failure } {
+    if a.get("helpers-dir") is .Some(dir) { return full_path(dir)? }
+    let own = std.sys.Process.self_path() ?? ""
+    if !own.is_empty() {
+        let built = std.path.normalize(std.path.join(std.path.parent(own) ?? "/", "../helpers/macos/build"))
+        if std.sys.Fs.exists(built) ?? false { return built }
+    }
+    std.path.join(data_dir, "helpers")
+}
+
+/// Signs every helper in `dir` with this device's key and writes the `<name>.json` that `Work.call_helper` reads. A
+/// helper that changes after this won't start, so this runs again after each build.
+fn sign_helpers(dir: str, keys: Keys, owner: str) -> Vec<str> needs { std.sys.Fs, one.core.crypto.Sodium } fails { Failure } {
+    if owner != keys.sign_public { fail Failure { message: "this device obeys another key, so only that key's device can sign helpers for it" } }
+    let signed: Vec<str> = []
+    try {
+        for e in std.sys.Fs.list(dir)? {
+            let is_app = e.name.ends_with(".app")
+            let name: str = if is_app { e.name[0..e.name.len() - 4].clone() } else { e.name.clone() }
+            if !is_skill_name(name) || (!is_app && !(e.kind is .File)) { continue }
+            let path = if is_app { "${e.name}/Contents/MacOS/${name}" } else { name.clone() }
+            let program = std.sys.Fs.read_regular_bounded_nofollow(std.path.join(dir, path), MAX_HELPER)?
+            let package = one.core.device_link.HelperPackage { name: name.clone(), path, args: [], publisher_pub_key: keys.sign_public.clone(), sig_hex: "" }
+            package.sig_hex = keys.sign(package.signing_bytes(program))
+            save(dir, "${name}.json", package)?
+            signed.push(name)
+        }
+    } catch {
+        Failure { message } => fail Failure { message },
+        std.sys.IoError { .. } => fail Failure { message: "can't read the helpers in ${dir}" },
+    }
+    signed
+}

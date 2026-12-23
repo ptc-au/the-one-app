@@ -6,14 +6,15 @@ const SNAPSHOT_MAX: u64 = 800
 /// 1Password's Chrome Web Store id.
 const ONE_PASSWORD: str = "aeblfdkhhhdcdjpifhhbdiojplfjncoa"
 
-pub struct Host { engines: Vec<Engine> }
+pub struct Host { engines: Vec<Engine>, sign_ins: Vec<SignIn> }
 
-pub fn Host.new() -> Host { Host { engines: Vec.new_linear<Engine>() } }
+pub fn Host.new() -> Host { Host { engines: Vec.new_linear<Engine>(), sign_ins: Vec.new_linear<SignIn>() } }
 
-pub fn Host.is_idle(h: Host) -> bool { h.engines.is_empty() }
+pub fn Host.is_idle(h: Host) -> bool { h.engines.is_empty() && h.sign_ins.is_empty() }
 
 pub fn Host.close(move h: Host) needs { std.sys.Process } {
-    let Host { engines } = move h
+    let Host { engines, sign_ins } = move h
+    Vec.drain_with(move sign_ins) { move s => SignIn.close(move s) }
     Vec.drain_with(move engines) { move e => Engine.shut(move e) }
 }
 
@@ -29,6 +30,11 @@ fn Host.drop_dead(mut h: Host) needs { std.sys.Process } {
     while i < h.engines.len() {
         if h.engines[i].alive { i += 1; continue }
         try { Engine.shut(move h.engines.remove(i)?) } catch { std.NotFound => return }
+    }
+    i = 0
+    while i < h.sign_ins.len() {
+        if !h.sign_ins[i].has_ended(0) { i += 1; continue }
+        try { SignIn.close(move h.sign_ins.remove(i)?) } catch { std.NotFound => return }
     }
 }
 
@@ -84,10 +90,17 @@ fn want_url(p: std.json.Value) -> str fails { Failure } {
     url
 }
 
-fn Host.engine_for(mut h: Host, profile: str) -> u64 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { Failure } {
-    for i in 0..h.engines.len() { if h.engines[i].profile == profile { return i } }
+/// The folder of a profile that exists.
+fn profile_dir(profile: str) -> str needs { std.sys.Env, std.sys.Fs } fails { Failure } {
     let dir = "${profile_root()?}/$profile"
     if !(std.sys.Fs.exists(dir) ?? false) { fail engine_failure("No browser profile named $profile") }
+    dir
+}
+
+fn Host.engine_for(mut h: Host, profile: str) -> u64 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { Failure } {
+    for i in 0..h.engines.len() { if h.engines[i].profile == profile { return i } }
+    let dir = profile_dir(profile)?
+    if h.signing_in(profile) is .Some(_) { fail engine_failure("$profile has a sign-in window open. Close it with profile.sign_in_done.") }
     h.engines.push_linear(Engine.launch(profile, dir)?)
     let at = h.engines.len() - 1
     try { h.engines[at].prepare()? } catch {
@@ -372,11 +385,13 @@ fn Host.run(mut h: Host, method: str, p: std.json.Value) -> str needs { std.sys.
                 let onepassword = std.sys.Fs.exists("$root/${entry.name}/Default/Extensions/$ONE_PASSWORD") ?? false
                 let running = false
                 for i in 0..h.engines.len() { if h.engines[i].profile == entry.name { running = true } }
-                out.push("{\"profile\":\"${entry.name}\",\"running\":$running,\"one_password\":$onepassword}")
+                out.push("{\"profile\":\"${entry.name}\",\"running\":$running,\"signing_in\":${h.signing_in(entry.name).is_some()},\"one_password\":$onepassword}")
             }
             out.push("]")
             return out
         }
+        "profile.sign_in" => return h.sign_in(p)?
+        "profile.sign_in_done" => return h.sign_in_done(p)?
         "profile.export_cookies_for_seal" => return h.cookies(p, false)?
         "profile.import_sealed_cookies" => return h.cookies(p, true)?
         "tabs.list" => {

@@ -34,33 +34,35 @@ pub struct Engine {
 
 pub fn engine_failure(message: str) -> Failure { Failure { message: message.clone() } }
 
-/// The browser to run: a bundled CEF host when one is shipped, else an installed Chromium.
+/// Where Chrome and Chromium are installed.
+pub fn chrome_paths(os: std.os.Os) -> Vec<str> {
+    match os {
+        .MacOs => ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/Applications/Chromium.app/Contents/MacOS/Chromium"]
+        _ => ["/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/usr/bin/chromium", "/usr/bin/chromium-browser", "/snap/bin/chromium"]
+    }
+}
+
+/// `chosen` when it's set, else the first of `paths` that exists.
+fn pick_browser(chosen: str, paths: [str]) -> str needs { std.sys.Fs } fails { Failure } {
+    if !chosen.is_empty() {
+        if std.sys.Fs.exists(chosen) ?? false { return chosen.clone() }
+        fail engine_failure("ONE_CHROME_BIN points to a file that does not exist")
+    }
+    for path in paths { if std.sys.Fs.exists(path) ?? false { return path.clone() } }
+    fail engine_failure("No Chrome found. Install Chrome or set ONE_CHROME_BIN.")
+}
+
+/// The Chrome a person signs in with.
+pub fn find_chrome() -> str needs { std.sys.Env, std.sys.Fs } fails { Failure } {
+    pick_browser(std.sys.Env.var("ONE_CHROME_BIN") ?? "", chrome_paths(std.os.target()))?
+}
+
+/// The browser that runs tabs: the bundled CEF host when one is shipped, else Chrome.
 pub fn find_engine() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Failure } {
-    for name in ["ONE_CEF_BINARY", "ONE_CHROME"] {
-        if std.sys.Env.var(name) is .Some(path) {
-            if !path.is_empty() {
-                if std.sys.Fs.exists(path) ?? false { return path.clone() }
-                fail engine_failure("$name points to a file that does not exist")
-            }
-        }
-    }
-    let own = std.sys.Process.self_path() ?? ""
-    let dir = std.path.parent(own) ?? "."
-    let paths = [
-        "$dir/cef/one-cef",
-        "$dir/../Frameworks/one-cef.app/Contents/MacOS/one-cef",
-        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-        "/Applications/Chromium.app/Contents/MacOS/Chromium",
-        "/usr/bin/google-chrome",
-        "/usr/bin/google-chrome-stable",
-        "/usr/bin/chromium",
-        "/usr/bin/chromium-browser",
-        "/snap/bin/chromium",
-    ]
-    for path in paths {
-        if std.sys.Fs.exists(path) ?? false { return path.clone() }
-    }
-    fail engine_failure("No Chromium found. Install Chrome or set ONE_CHROME.")
+    let dir = std.path.parent(std.sys.Process.self_path() ?? "") ?? "."
+    let paths: Vec<str> = ["$dir/cef/one-cef", "$dir/../Frameworks/one-cef.app/Contents/MacOS/one-cef"]
+    for path in chrome_paths(std.os.target()) { paths.push(path.clone()) }
+    pick_browser(std.sys.Env.var("ONE_CHROME_BIN") ?? "", paths)?
 }
 
 pub fn Engine.launch(profile: str, dir: str) -> Engine needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Failure } {

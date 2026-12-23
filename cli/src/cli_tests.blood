@@ -46,9 +46,10 @@ test "keys are made once, only this user can read them, and what they sign check
         assert verify(again.sign_public, message, first.sign(message))
         assert !verify(again.sign_public, std.bytes.of_str("hallo"), first.sign(message))
         // Someone else can be the owner.
+        let other = one.core.crypto.sign_keypair().public_hex()
         assert owner_key(dir, first)? == first.sign_public
-        std.sys.Fs.write(std.path.join(dir, "owner-sign.pub"), std.bytes.of_str("${first.box_public}\n"))?
-        assert owner_key(dir, first)? == first.box_public
+        std.sys.Fs.write(std.path.join(dir, "owner-sign.pub"), std.bytes.of_str("${other}\n"))?
+        assert owner_key(dir, first)? == other
     }
 }
 
@@ -155,4 +156,187 @@ test "driver names" {
     assert driver_kind("acp:gemini --acp")? == .Acp { program: "gemini", args: ["--acp"] }
     assert (try driver_kind("rm")) is .Err(_)
     assert (try driver_kind("acp:")) is .Err(_)
+}
+
+// --- Plugins' calls ---
+
+/// A server that only takes one exact answer.
+layer OneReply(want: str): Api {
+    fn send(method: http.Method, path: str, body: str) -> Reply fails { Failure } {
+        if path != "/relay/reply" || body != want { fail Failure { message: "unexpected: ${path} ${body}" } }
+        Reply { status: 200, text: "{}" }
+    }
+}
+
+priv fn request(op: str, args: str) -> Request fails { Failure } {
+    read_request("core", "{\"type\":\"request\",\"request_id\":\"ab12\",\"op\":${quoted(op)},\"args\":${args},\"thing_id\":\"t\",\"user_id\":\"kim\",\"agent_session\":\"\"}")?
+        ?? fail Failure { message: "it wasn't read as a request" }
+}
+
+priv fn refusal(got: Result<str, Failure>) -> str { match got { .Ok(json) => "it ran: ${json}", .Err(f) => f.message.clone() } }
+
+test "a request is told apart, and only the server can send one" {
+    assert request("device.files.list", "{\"path\":\"/w\"}")?.id == "ab12"
+    assert read_request("core", "{\"type\":\"command\"}")? is .None
+    assert (try read_request("some-device", "{\"type\":\"request\",\"request_id\":\"ab\"}")) is .Err(_)
+    assert (try read_request("core", "{\"type\":\"request\"}")) is .Err(Failure { message }) && message.contains("request_id")
+}
+
+test "a reply has the server's form" {
+    assert reply_body("d1", "ab", .Ok("[1]")) == "{\"device_id\":\"d1\",\"request_id\":\"ab\",\"ok\":true,\"result\":[1],\"error\":\"\"}"
+    assert reply_body("d1", "ab", .Err(Failure { message: "say \"no\"" })) == "{\"device_id\":\"d1\",\"request_id\":\"ab\",\"ok\":false,\"result\":null,\"error\":\"say \\\"no\\\"\"}"
+}
+
+/// A helper that answers every call with the line it got.
+priv const FAKE_HELPER: str = r#"#!/bin/sh
+while read -r line; do
+  id=$(printf '%s' "$line" | sed 's/.*"id":\([0-9]*\).*/\1/')
+  printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$line"
+done
+"#
+
+test "plugins' calls run for the owner, inside the policy, and anything else is refused" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, one.core.crypto.Sodium } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (dir, helpers) = ("${tmp.path()}/device", "${tmp.path()}/helpers")
+        let d = Device.open(dir, helpers)?
+        d.trust.device_id = "box"
+        let work = d.policy.worktree_dir.clone()
+        std.sys.Fs.write("${work}/a.txt", std.bytes.of_str("four"))?
+        std.sys.Fs.create_dir_mode("${work}/sub", 0o700u32)?
+        d.policy.programs.push(one.core.device_link.AllowedProgram { name: "ls", path: "/bin/ls" })
+        d.policy.programs.push(one.core.device_link.AllowedProgram { name: "sh", path: "/bin/sh" })
+        let w = Work.new()
+        defer Work.stop(move w)
+
+        // Nobody's, until the owner lets the server ask. Then only the owner's.
+        let list = request("device.files.list", "{\"path\":${quoted(work)}}")?
+        assert refusal(try w.run_request(d, list)).contains("--allow-shell-prompts")
+        d.shell_user = "someone else"
+        assert refusal(try w.run_request(d, list)).contains("for its owner")
+        d.shell_user = "kim"
+
+        let files = [text_at(v, "name") for v in items_of(parse_json(w.run_request(d, list)?, "files")?)]
+        files.sort()
+        assert files == ["a.txt", "sub"]
+        assert w.run_request(d, list)?.contains("{\"name\":\"a.txt\",\"kind\":\"file\",\"size\":4}")
+        for path in [dir, "/etc", "${work}/../..", ""] { assert !refusal(try w.run_request(d, request("device.files.list", "{\"path\":${quoted(path)}}")?)).starts_with("it ran") }
+
+        assert w.run_request(d, request("device.process.run", "{\"command\":\"ls\",\"args\":[\"a.txt\"]}")?)? == "{\"code\":0,\"stdout\":\"a.txt\\n\",\"stderr\":\"\"}"
+        assert int_at(parse_json(w.run_request(d, request("device.process.run", "{\"command\":\"ls\",\"args\":[\"no such file\"]}")?)?, "result")?, "code") > 0
+        for args in ["{\"command\":\"sh\",\"args\":[]}", "{\"command\":\"/bin/ls\",\"args\":[]}", "{\"command\":\"rm\",\"args\":[]}", "{\"command\":\"ls\",\"args\":[],\"cwd\":\"/etc\"}", "{\"command\":\"ls\",\"args\":[1]}", "{\"command\":\"ls\",\"args\":[],\"stdin\":\"x\"}"] {
+            assert !refusal(try w.run_request(d, request("device.process.run", args)?)).starts_with("it ran")
+        }
+        assert refusal(try w.run_request(d, request("device.pty.spawn", "{}")?)).contains("can't do")
+
+        // A helper starts only once the owner's key signed that exact file.
+        std.sys.Fs.create_dir_mode(helpers, 0o700u32)?
+        std.sys.Fs.write("${helpers}/one-apple-reminders", std.bytes.of_str(FAKE_HELPER))?
+        let chmod = std.sys.command("chmod")
+        for word in ["755", "${helpers}/one-apple-reminders"] { std.sys.arg(mut chmod, word) }
+        let _ = std.sys.run_bytes(chmod, 100)?
+        let call = request("device.native.call", "{\"helper\":\"one-apple-reminders\",\"method\":\"list\",\"params\":{\"list\":\"Home\"}}")?
+        assert refusal(try w.run_request(d, call)).contains("sign-helpers")
+        assert sign_helpers(helpers, d.keys, d.trust.owner_pub_key)? == ["one-apple-reminders"]
+        let answer = parse_json(w.run_request(d, call)?, "answer")?
+        assert text_at(answer, "method") == "list" && text_at(answer.get("params") ?? answer, "list") == "Home"
+        for name in ["../one-apple-reminders", "a/b", "..", "", "/bin/sh"] {
+            assert refusal(try w.run_request(d, request("device.native.call", "{\"helper\":${quoted(name)},\"method\":\"list\",\"params\":{}}")?)).contains("isn't a helper's name")
+        }
+        assert (try sign_helpers(helpers, d.keys, "another owner")) is .Err(_)
+        let fresh = Work.new()
+        defer Work.stop(move fresh)
+        std.sys.Fs.write("${helpers}/one-apple-reminders", std.bytes.of_str("${FAKE_HELPER}# changed\n"))?
+        assert !refusal(try fresh.run_request(d, call)).starts_with("it ran")
+    }
+}
+
+test "an opened request is answered at the server, even when it's refused" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, one.core.crypto.Sodium } {
+        provide { std.sys.Stdio.Capture } {
+            one.core.crypto.init()?
+            let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let d = Device.open("${tmp.path()}/device", "")?
+            d.trust.device_id = "box"
+            d.shell_user = "kim"
+            let w = Work.new()
+            defer Work.stop(move w)
+            let empty = from_core(d, "{\"type\":\"request\",\"request_id\":\"r1\",\"op\":\"device.files.list\",\"args\":{\"path\":${quoted(d.policy.worktree_dir)}},\"user_id\":\"kim\"}")?
+            let stranger = from_core(d, "{\"type\":\"request\",\"request_id\":\"r2\",\"op\":\"device.files.list\",\"args\":{},\"user_id\":\"lee\"}")?
+            provide { OneReply(reply_body("box", "r1", .Ok("[]"))) } { handle(mut d, mut w, 1, parse_json(std.json.encode(empty), "envelope")?)? }
+            provide { OneReply(reply_body("box", "r2", .Err(Failure { message: "this device only takes plugins' calls for its owner" }))) } { handle(mut d, mut w, 1, parse_json(std.json.encode(stranger), "envelope")?)? }
+            assert !std.sys.Stdio.Capture.stdout_text()?.contains("Couldn't answer")
+            // Another device can't pass as the server, with a request or a prompt.
+            empty.from_device = "some-device"
+            provide { OneReply("") } { assert (try handle(mut d, mut w, 1, parse_json(std.json.encode(empty), "envelope")?)) is .Err(Failure { message }) && message.contains("must come from the server") }
+            let turn = std.json.encode(one.core.device_link.DeviceCommand.SessionTurn { session_id: "s", driver: "codex", prompt: "Hi" })
+            let typed = from_core(d, "{\"type\":\"sign_and_run\",\"user_id\":\"kim\",\"command\":${turn}}")?
+            typed.from_device = "some-device"
+            assert (try d.read_envelope(typed, now_ms())) is .Err(Failure { message }) && message.contains("must come from the server")
+        }
+    }
+}
+
+test "box keys of both lengths are taken, and an outdated one of our own is replaced" {
+    provide { std.sys.Host, one.core.crypto.Sodium } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        for (len, is_good) in [(32u64, true), (1216u64, true), (31u64, false), (0u64, false)] { assert is_box_key(one.core.crypto.to_hex(Vec.filled(len, 7u8))) == is_good }
+        assert !is_box_key("not hex")
+
+        let dir = "${tmp.path()}/device"
+        let now = Keys.open(dir)?
+        let sign_key = now.sign_public.clone()
+        for len in [32u64, 1216u64] { trust_peer(dir, Peer { device_id: "p${len}", sign_key: sign_key.clone(), box_key: one.core.crypto.to_hex(Vec.filled(len, 7u8)) })? }
+        assert (try trust_peer(dir, Peer { device_id: "p", sign_key: sign_key.clone(), box_key: "ab" })) is .Err(_)
+
+        let old = now.clone()
+        old.box_public = "ab"
+        save(dir, KEYS_FILE, old)?
+        save(dir, ENROLLED_FILE, Enrolled { server: "http://one", device_id: "d1" })?
+        let new = Keys.open(dir)?
+        assert new.sign_public == sign_key && new.box_public.len() == now.box_public.len()
+        assert Keys.open(dir)?.box_public == new.box_public
+        // The server has the old key, so this device asks to join again.
+        assert load<Enrolled>(dir, ENROLLED_FILE)? is .Some(e) && e.device_id.is_empty()
+    }
+}
+
+// --- Connecting ---
+
+test "one connect google takes a client, or uses the server's" {
+    let a = parse_command("connect", ["google", "--client-id", "id-1", "--client-secret=s\"1", "--open"])?
+    assert a.word(0) == "google" && a.has("open")
+    assert google_client(a)? == .Some("{\"client_id\":\"id-1\",\"client_secret\":\"s\\\"1\"}")
+    assert google_client(parse_command("connect", ["google"])?)? is .None
+    assert (try google_client(parse_command("connect", ["google", "--client-id", "id-1"])?)) is .Err(_)
+    assert (try parse_command("connect", ["google", "extra"])) is .Err(_)
+    assert (try parse_command("connect", ["google", "--device", "x"])) is .Err(_)
+    assert USAGE.contains("one connect google")
+}
+
+/// A server with Google set up.
+layer FakeGoogle(url: str): Api {
+    fn send(method: http.Method, path: str, body: str) -> Reply fails { Failure } {
+        match path {
+            "/api/oauth/google/client" => Reply { status: 200, text: "{}" },
+            "/api/oauth/google/start" => Reply { status: 200, text: "{\"url\":${quoted(url)}}" },
+            other => fail Failure { message: "unexpected: ${other}" },
+        }
+    }
+}
+
+test "the Google link is shown, and only a web page is" {
+    provide { std.sys.Host } {
+        provide { std.sys.Stdio.Capture } {
+            let a = parse_command("connect", ["google", "--client-id", "i", "--client-secret", "s"])?
+            provide { FakeGoogle("https://accounts.google.com/o/oauth2/v2/auth?state=1") } { connect_google(a)? }
+            assert std.sys.Stdio.Capture.stdout_text()?.contains("https://accounts.google.com/o/oauth2/v2/auth?state=1")
+            provide { FakeGoogle("file:///etc/passwd") } { assert (try connect_google(a)) is .Err(_) }
+        }
+    }
 }

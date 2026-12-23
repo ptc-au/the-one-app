@@ -207,7 +207,7 @@ pub fn Store.list_roles_of(mut s: Store, party: Party) -> Vec<RoleRow> needs { s
 
 // Devices
 
-/// Keys are hex. `status` is `pending`, `active` or `revoked`.
+/// Keys are hex: Ed25519 for `pub_sign_key` and X-Wing for `pub_box_key`. `status` is `pending`, `active` or `revoked`.
 @derive(std.Eq, std.Show, std.Json)
 pub struct Device {
     id: str,
@@ -247,10 +247,17 @@ priv fn devices_of(rows: Vec<bsqlite.OutRow>) -> Vec<Device> {
     out
 }
 
+/// Whether `hex` is a key of `len` bytes.
+priv fn is_key(hex: str, len: u64) -> bool {
+    hex.len() == len * 2 && try { one.core.crypto.from_hex(hex)?.len() == len } catch {
+        one.core.crypto.CryptoError.BadHex | one.core.crypto.CryptoError.BadLength | one.core.crypto.CryptoError.OpenFailed | one.core.crypto.CryptoError.Unavailable => false,
+    }
+}
+
 /// Adds a device as `pending`. Signing in is not enough to trust it: make it `active` only after
 /// an existing device, a passkey or a recovery key approves it.
 pub fn Store.create_device(mut s: Store, new: NewDevice) -> Device needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { StoreError } {
-    if new.pub_sign_key.len() != 64 || new.pub_box_key.len() != 64 { fail .Invalid }
+    if !is_key(new.pub_sign_key, one.core.crypto.SIGN_PUBLIC_LEN) || !is_key(new.pub_box_key, one.core.crypto.BOX_PK_LEN) { fail .Invalid }
     let id = new_id()
     let _ = write(mut s, "INSERT INTO devices($DEVICE_COLS) VALUES(?,?,?,?,?,?,?,?,NULL,'pending',?)", [
         txt(id), txt(new.user_id), txt(new.name), txt(new.os), txt(new.arch), txt(new.pub_sign_key), txt(new.pub_box_key),

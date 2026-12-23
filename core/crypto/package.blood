@@ -1,5 +1,6 @@
-/// `one.core.crypto`: keys, signatures, sealed boxes and AEAD over libsodium, plus the URL
-/// allow-rule matcher and secret redaction. This is the only package that talks to libsodium.
+/// `one.core.crypto`: keys, signatures, sealed boxes and AEAD, plus the URL allow-rule
+/// matcher and secret redaction. This is the only package that talks to libsodium and to `libone_pq.a`,
+/// which `pq/build.sh` builds from `pq/` (X-Wing and P-256, in Rust). Run that once per checkout.
 Package {
     name: "one.core.crypto"
     src: "src"
@@ -13,14 +14,20 @@ Package {
             "crypto_sign_keypair",
             "crypto_sign_detached",
             "crypto_sign_verify_detached",
-            "crypto_box_keypair",
-            "crypto_box_seal",
-            "crypto_box_seal_open",
+            "crypto_hash_sha256",
+            "crypto_auth_hmacsha256_init",
+            "crypto_auth_hmacsha256_update",
+            "crypto_auth_hmacsha256_final",
+            "sodium_memcmp",
             "crypto_aead_xchacha20poly1305_ietf_encrypt",
             "crypto_aead_xchacha20poly1305_ietf_decrypt",
+            "one_pq_xwing_keypair",
+            "one_pq_xwing_seal",
+            "one_pq_xwing_open",
+            "one_pq_p256_verify_der",
         ]
         // `lib/linux/libsodium.so` is a one-line linker script, so libsodium-dev is not needed.
-        linux: Link { lib_dirs: ["lib/linux"], libs: ["sodium"] }
-        macos: Link { libs: ["sodium"] }
+        linux: Link { lib_dirs: ["lib/linux"], libs: ["sodium", "one_pq"] }
+        macos: Link { lib_dirs: ["lib/macos"], libs: ["sodium", "one_pq"] }
     }
 }

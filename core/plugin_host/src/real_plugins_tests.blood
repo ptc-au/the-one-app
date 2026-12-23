@@ -25,12 +25,12 @@ priv fn shown(r: Result<ToolResult, HostError>) -> str {
 }
 
 /// Calls a tool or method of a Thing as `who`, in person.
-priv fn ask(mut host: PsHost, who: str, id: str, name: str, input: str) -> str needs { SecretLookup, PluginStore, http.Client, std.sys.Clock } {
+priv fn ask(mut host: PsHost, who: str, id: str, name: str, input: str) -> str needs { SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } {
     shown(try host.call_thing(ThingCall { thing_id: id.clone(), name: name.clone(), input_json: input.clone(), actor: who.clone(), caller: CallerInfo { kind: .User } }))
 }
 
 /// Calls a tool that belongs to no Thing, from the folder.
-priv fn ask_here(mut host: PsHost, who: str, tool: str, input: str) -> str needs { SecretLookup, PluginStore, http.Client, std.sys.Clock } {
+priv fn ask_here(mut host: PsHost, who: str, tool: str, input: str) -> str needs { SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } {
     shown(try host.invoke_tool(ToolCall { tool: tool.clone(), input_json: input.clone(), thing_id: "folder-1", actor: who.clone(), permissions: ["viewer", "member", "editor"], caller: CallerInfo { kind: .User } }))
 }
 
@@ -68,7 +68,7 @@ priv fn code_of(path: str) -> str needs { std.sys.Fs } fails { HostError } {
 }
 
 /// Makes a service from the code of a Thing the repo ships, the way a person would.
-priv fn new_service(mut host: PsHost, name: str, config: str) -> str needs { std.sys.Fs, SecretLookup, PluginStore, http.Client, std.sys.Clock } fails { HostError } {
+priv fn new_service(mut host: PsHost, name: str, config: str) -> str needs { std.sys.Fs, SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } fails { HostError } {
     let id = new_thing("server-service", config)?
     let saved = ask(mut host, "kim", id, "service_edit", "{\"code\":${std.json.encode<str>(code_of("things/$name/service.ts")?)}}")
     expect_part(saved, "{\"tools\":[\"")?
@@ -76,7 +76,7 @@ priv fn new_service(mut host: PsHost, name: str, config: str) -> str needs { std
 }
 
 /// Makes a widget that is connected to `to` as `name`, and saves its shipped code. That draws every size.
-priv fn new_widget(mut host: PsHost, thing: str, name: str, to: str) -> str needs { std.sys.Fs, SecretLookup, PluginStore, http.Client, std.sys.Clock } fails { HostError } {
+priv fn new_widget(mut host: PsHost, thing: str, name: str, to: str) -> str needs { std.sys.Fs, SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } fails { HostError } {
     let id = new_thing("widget", "{\"sizes\":[\"bar\",\"small\",\"medium\",\"large\"],\"placements\":[\"home\"]}")?
     let _ = fake("thing.connect", "{\"id\":\"$id\",\"to\":\"$to\",\"name\":\"$name\"}")?
     expect(ask(mut host, "kim", id, "widget_edit", "{\"code\":${std.json.encode<str>(code_of("things/$thing/widget.ts")?)}}"), "{\"saved\":true}")?
@@ -95,7 +95,7 @@ priv fn github_event(body: str, sig: str) -> str {
 }
 
 /// Runs jobs until none is waiting.
-priv fn run_jobs(mut host: PsHost) needs { SecretLookup, PluginStore, http.Client, std.sys.Clock } fails { HostError } {
+priv fn run_jobs(mut host: PsHost) needs { SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } fails { HostError } {
     for _ in 0..20 {
         let json = fake("fake.job", "{}")?
         if json == "null" { return }
@@ -106,7 +106,7 @@ priv fn run_jobs(mut host: PsHost) needs { SecretLookup, PluginStore, http.Clien
 }
 
 /// The real plugins, with the folder everything is made in.
-priv fn real_host() -> PsHost needs { std.sys.Fs, SecretLookup, PluginStore, http.Client, std.sys.Clock } fails { HostError } {
+priv fn real_host() -> PsHost needs { std.sys.Fs, SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } fails { HostError } {
     let _ = fake("thing.create", "{\"type_id\":\"folder\",\"parent_id\":null,\"title\":\"Home\",\"config\":{}}")?
     PsHost.load("plugins")?
 }
@@ -115,7 +115,7 @@ test "all 19 plugins the repo ships start" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Clock.Live } {
         let dir = std.r#test.TempDir.with_prefix("one-plugins")?
         defer std.r#test.TempDir.close_quiet(move dir)
-        provide { NoSecrets, FakeCore(dir.path()), http.Client.Stub(no_routes()) } {
+        provide { NoSecrets, FakeCore(dir.path()), http.Client.Stub(no_routes()), one.core.crypto.Sodium } {
             let host = real_host()?
             assert host.problems.len() == 0
             for p in host.plugins {
@@ -142,7 +142,7 @@ test "files, links and databases work" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Clock.Live } {
         let dir = std.r#test.TempDir.with_prefix("one-plugins")?
         defer std.r#test.TempDir.close_quiet(move dir)
-        provide { NoSecrets, FakeCore(dir.path()), http.Client.Stub(no_routes()) } {
+        provide { NoSecrets, FakeCore(dir.path()), http.Client.Stub(no_routes()), one.core.crypto.Sodium } {
             let host = real_host()?
             let up = ask(mut host, "kim", "folder-1", "folder_upload", "{\"name\":\"a.md\",\"text\":\"hi\"}")
             assert up == "{\"id\":\"file-2\",\"name\":\"a.md\",\"size\":2,\"mime\":\"text/markdown\"}"
@@ -172,7 +172,7 @@ test "a session runs a turn, and only a person can approve" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Clock.Live } {
         let dir = std.r#test.TempDir.with_prefix("one-plugins")?
         defer std.r#test.TempDir.close_quiet(move dir)
-        provide { AnySecret, FakeCore(dir.path()), http.Client.Stub(no_routes()) } {
+        provide { AnySecret, FakeCore(dir.path()), http.Client.Stub(no_routes()), one.core.crypto.Sodium } {
             let host = real_host()?
             let agents = new_thing("agents-md", "{}")?
             expect(ask(mut host, "kim", agents, "agents_md_write", r#"{"text":"Be kind"}"#), r#"{"saved":true}"#)?
@@ -233,7 +233,7 @@ test "notifications go through their own hook, and can be muted" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Clock.Live } {
         let dir = std.r#test.TempDir.with_prefix("one-plugins")?
         defer std.r#test.TempDir.close_quiet(move dir)
-        provide { AnySecret, FakeCore(dir.path()), http.Client.Stub(no_routes()) } {
+        provide { AnySecret, FakeCore(dir.path()), http.Client.Stub(no_routes()), one.core.crypto.Sodium } {
             let host = real_host()?
             let send = r#"{"user_id":"kim","title":"Hi","body":"Lunch?","topic":"food"}"#
             expect(ask_here(mut host, "lee", "notifications_send", send), r#"{"delivered":true}"#)?
@@ -260,7 +260,7 @@ test "schedules, skills, terminals, browsers and repos work" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Clock.Live } {
         let dir = std.r#test.TempDir.with_prefix("one-plugins")?
         defer std.r#test.TempDir.close_quiet(move dir)
-        provide { AnySecret, FakeCore(dir.path()), http.Client.Stub(no_routes()) } {
+        provide { AnySecret, FakeCore(dir.path()), http.Client.Stub(no_routes()), one.core.crypto.Sodium } {
             let host = real_host()?
             expect_part(ask_here(mut host, "kim", "schedule_task", r#"{"title":"Daily","prompt":"Hello","driver":"codex","device":"mac","cron":"0 9 * * *","timezone":"Australia/Sydney"}"#), r#""next_at":1"#)?
             expect_part(seen_calls()?, r#""kind":"ScheduledPrompt""#)?
@@ -299,7 +299,7 @@ test "an MCP server's tools join the catalog, over stdio or HTTP" {
         let dir = std.r#test.TempDir.with_prefix("one-plugins")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let routes = http.ClientStubConfig.empty().with_route(posted("/mcp", r#"{"jsonrpc":"2.0","result":{"protocolVersion":"2025-06-18","tools":[{"name":"ping","inputSchema":{"type":"object"}}]}}"#))
-        provide { AnySecret, FakeCore(dir.path()), http.Client.Stub(move routes) } {
+        provide { AnySecret, FakeCore(dir.path()), http.Client.Stub(move routes), one.core.crypto.Sodium } {
             let host = real_host()?
             let hello = r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18"}}"#
             let local = new_thing("mcp-server", r#"{"transport":"stdio","device":"mac","command":"any-program"}"#)?
@@ -328,7 +328,7 @@ test "the GitHub Thing works" {
             .with_route(posted("/graphql", r#"{"data":{"repository":{"pullRequests":{"nodes":[{"number":7,"title":"Fix","url":"https://github.com/o/r/pull/7","isDraft":false,"state":"OPEN","updatedAt":"2026-12-24T00:00:00Z","headRefName":"fix","author":{"login":"kim"},"reviewDecision":null,"commits":{"nodes":[{"commit":{"statusCheckRollup":{"state":"FAILURE"}}}]}}]}}}}"#))
             .with_route(http.StubRoute.ok(.Get, .Exact { path: "/repos/o/r/actions/jobs/9/logs" }, 302u16, move to_log, []))
             .with_route(page("/log", "2026-12-24T00:00:00.1Z hello\n2026-12-24T00:00:01.1Z ##[error]it broke\n"))
-        provide { AnySecret, FakeCore(dir.path()), http.Client.Stub(move routes) } {
+        provide { AnySecret, FakeCore(dir.path()), http.Client.Stub(move routes), one.core.crypto.Sodium } {
             let host = real_host()?
             let id = new_service(mut host, "github", r#"{"repo":"o/r","events":["pull_request"]}"#)?
             expect_part(ask(mut host, "kim", id, "pr_list", "{}"), r#""number":7,"title":"Fix","author":"kim","branch":"fix","state":"open","draft":false,"checks":"failing""#)?
@@ -363,7 +363,7 @@ test "the Google Things work" {
             .with_route(page("/drive/v3/files", r#"{"files":[{"id":"f1","name":"Plan","mimeType":"application/vnd.google-apps.document"}]}"#))
             .with_route(page("/drive/v3/files/f1", r#"{"id":"f1","name":"Plan","mimeType":"application/vnd.google-apps.document"}"#))
             .with_route(page("/drive/v3/files/f1/export", "the plan"))
-        provide { AnySecret, FakeCore(dir.path()), http.Client.Stub(move routes) } {
+        provide { AnySecret, FakeCore(dir.path()), http.Client.Stub(move routes), one.core.crypto.Sodium } {
             let host = real_host()?
             let mail = new_service(mut host, "google-gmail", "{}")?
             expect_part(ask(mut host, "kim", mail, "unread", "{}"), r#""count":3"#)?
@@ -384,7 +384,7 @@ test "the Agent Board Thing works on its own database" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Clock.Live } {
         let dir = std.r#test.TempDir.with_prefix("one-plugins")?
         defer std.r#test.TempDir.close_quiet(move dir)
-        provide { AnySecret, FakeCore(dir.path()), http.Client.Stub(no_routes()) } {
+        provide { AnySecret, FakeCore(dir.path()), http.Client.Stub(no_routes()), one.core.crypto.Sodium } {
             let host = real_host()?
             let data = new_thing("database", "{}")?
             // One statement a call, as Core would run the file. Only the trigger has a `;` inside.
@@ -424,7 +424,7 @@ test "the Apple Things install on a device and answer from there" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Clock.Live } {
         let dir = std.r#test.TempDir.with_prefix("one-plugins")?
         defer std.r#test.TempDir.close_quiet(move dir)
-        provide { AnySecret, FakeCore(dir.path()), http.Client.Stub(no_routes()) } {
+        provide { AnySecret, FakeCore(dir.path()), http.Client.Stub(no_routes()), one.core.crypto.Sodium } {
             let host = real_host()?
             let all: [(str, str, str); 4] = [
                 ("apple-calendar", "calendars", r#"[{"title":"Lunch","all_day":true,"start":"2026-12-24","end":"2026-12-24"}]"#),

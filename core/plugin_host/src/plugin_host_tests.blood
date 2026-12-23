@@ -197,7 +197,7 @@ priv fn tool_call(tool: str, input_json: str) -> ToolCall {
 }
 
 /// The tool's answer, or `Kind: message` when it fails.
-priv fn use_tool(mut host: PsHost, tool: str, input_json: str) -> str needs { SecretLookup, PluginStore, http.Client, std.sys.Clock } {
+priv fn use_tool(mut host: PsHost, tool: str, input_json: str) -> str needs { SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } {
     let r = try host.invoke_tool(tool_call(tool, input_json))
     match r {
         .Ok(v) => v.value_json.clone(),
@@ -205,7 +205,7 @@ priv fn use_tool(mut host: PsHost, tool: str, input_json: str) -> str needs { Se
     }
 }
 
-priv fn load_all() -> PsHost needs { std.sys.Fs, SecretLookup, PluginStore, http.Client, std.sys.Clock } fails { HostError } {
+priv fn load_all() -> PsHost needs { std.sys.Fs, SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } fails { HostError } {
     PsHost.load("/plugins")?
 }
 
@@ -300,7 +300,7 @@ test "plugins sort by what they require, and stuck ones say why" {
 }
 
 test "a plugin registers a Thing type and its tool runs" {
-    provide { std.sys.MemFs, std.sys.Clock.Live, TestSecrets, TestStore(), http.Client.Stub(no_routes()) } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, TestSecrets, TestStore(), http.Client.Stub(no_routes()), one.core.crypto.Sodium } {
         write_planner()
         let host = load_all()?
         assert host.state("planner")? == .Running
@@ -327,7 +327,7 @@ test "a plugin registers a Thing type and its tool runs" {
 }
 
 test "plugin code has no built-in way out" {
-    provide { std.sys.MemFs, std.sys.Clock.Live, TestSecrets, TestStore(), http.Client.Stub(no_routes()) } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, TestSecrets, TestStore(), http.Client.Stub(no_routes()), one.core.crypto.Sodium } {
         write_planner()
         let host = load_all()?
         assert use_tool(mut host, "globals", "{}") == "[\"undefined\",\"undefined\",\"undefined\",\"function\"]"
@@ -344,7 +344,7 @@ test "plugin code has no built-in way out" {
 }
 
 test "kv, db and blobs go through the store, and need their caps" {
-    provide { std.sys.MemFs, std.sys.Clock.Live, TestSecrets, TestStore(), http.Client.Stub(no_routes()) } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, TestSecrets, TestStore(), http.Client.Stub(no_routes()), one.core.crypto.Sodium } {
         write_planner()
         write_plugin("poor", "", "export function setup(ctx) { ctx.tool.register({ name: 'poor', permission: 'viewer', handler: async (i, ctx) => { const out = []; for (const f of [() => ctx.kv.get('a'), () => ctx.db.query('x'), () => ctx.blobs.get('x'), () => ctx.job.start('x'), () => ctx.http.fetch('https://api.example.com/')]) { try { await f(); out.push('ok') } catch (e) { out.push(e.message) } } return out } }) }")
         let host = load_all()?
@@ -360,7 +360,7 @@ test "kv, db and blobs go through the store, and need their caps" {
 }
 
 test "hooks can veto and narrow, but never grant" {
-    provide { std.sys.MemFs, std.sys.Clock.Live, TestSecrets, TestStore(), http.Client.Stub(no_routes()) } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, TestSecrets, TestStore(), http.Client.Stub(no_routes()), one.core.crypto.Sodium } {
         write_planner()
         write_plugin("guard", "[[caps]]\nkind = \"hooks\"", r#"
 export function setup(ctx) {
@@ -394,7 +394,7 @@ export function setup(ctx) {
 }
 
 test "nobody can hook sign-in, grants or encryption" {
-    provide { std.sys.MemFs, std.sys.Clock.Live, TestSecrets, TestStore(), http.Client.Stub(no_routes()) } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, TestSecrets, TestStore(), http.Client.Stub(no_routes()), one.core.crypto.Sodium } {
         for name in ["auth.sign_in", "auth", "grant.add", "encrypt.open"] {
             assert !is_hookable(name)
             for line in ["ctx.hook.on('${name}', () => ({}))", "ctx.transform('${name}', (v) => v)"] {
@@ -415,7 +415,7 @@ test "nobody can hook sign-in, grants or encryption" {
 }
 
 test "turning a plugin off stops what needs it" {
-    provide { std.sys.MemFs, std.sys.Clock.Live, TestSecrets, TestStore(), http.Client.Stub(no_routes()) } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, TestSecrets, TestStore(), http.Client.Stub(no_routes()), one.core.crypto.Sodium } {
         let say = "export function setup(ctx) { ctx.tool.register({ name: 'NAME', permission: 'viewer', handler: () => 'VALUE' }) }"
         write_plugin("base", "[[caps]]\nkind = \"db\"", "${say.replace("NAME", "base").replace("VALUE", "one")}\nexport async function dispose(ctx) { await ctx.kv.set('bye', 1) }")
         write_plugin("top", "requires = [\"base\"]", say.replace("NAME", "top").replace("VALUE", "top"))
@@ -452,7 +452,7 @@ priv fn box_call(method: str, input_json: str) -> ContractCall {
 }
 
 test "one plugin defines a contract and another provides it" {
-    provide { std.sys.MemFs, std.sys.Clock.Live, TestSecrets, TestStore(), http.Client.Stub(no_routes()) } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, TestSecrets, TestStore(), http.Client.Stub(no_routes()), one.core.crypto.Sodium } {
         write_plugin("runner", "", "export function setup(ctx) { ctx.contract.define({ name: 'SessionDriver', methods: ['start', 'stop'] }); ctx.event.on('box.ready', async (p, ctx) => { await ctx.event.emit('runner.heard', p) }) }")
         write_plugin("box", "requires = [\"runner\"]", "export function setup(ctx) { ctx.contract.provide('SessionDriver', 'box', { async start(i, ctx) { await ctx.event.emit('box.ready', i); return i.n + 1 }, stop() {} }) }")
         write_plugin("half", "requires = [\"runner\"]", "export function setup(ctx) { ctx.contract.provide('SessionDriver', 'half', { start() {} }) }")
@@ -471,7 +471,7 @@ test "one plugin defines a contract and another provides it" {
 }
 
 test "a secret reaches only the host and path it is allowed" {
-    provide { std.sys.MemFs, std.sys.Clock.Live, TestSecrets, TestStore(), http.Client.Stub(no_routes()) } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, TestSecrets, TestStore(), http.Client.Stub(no_routes()), one.core.crypto.Sodium } {
         write_planner()
         let host = load_all()?
         let echo = http.ClientHeaders.new()
@@ -525,7 +525,7 @@ test "a secret reaches only the host and path it is allowed" {
 }
 
 test "every redirect is checked again" {
-    provide { std.sys.MemFs, std.sys.Clock.Live, TestSecrets, TestStore(), http.Client.Stub(no_routes()) } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, TestSecrets, TestStore(), http.Client.Stub(no_routes()), one.core.crypto.Sodium } {
         write_planner()
         let host = load_all()?
         http.ClientStubCtrl.add_route(redirect_to("/calendar/moved", "/calendar/v3")?)
@@ -548,7 +548,7 @@ test "every redirect is checked again" {
 }
 
 test "a parked job resumes from bytes in a fresh VM" {
-    provide { std.sys.MemFs, std.sys.Clock.Live, TestSecrets, TestStore(), http.Client.Stub(no_routes()) } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, TestSecrets, TestStore(), http.Client.Stub(no_routes()), one.core.crypto.Sodium } {
         write_planner()
         let host = load_all()?
         assert use_tool(mut host, "start", "{\"title\":\"Hello\"}") == "null"
@@ -587,7 +587,7 @@ test "a parked job resumes from bytes in a fresh VM" {
 }
 
 test "a script a person wrote can run and park too" {
-    provide { std.sys.Clock.Live, NoSecrets, TestStore(), http.Client.Stub(no_routes()) } {
+    provide { std.sys.Clock.Live, NoSecrets, TestStore(), http.Client.Stub(no_routes()), one.core.crypto.Sodium } {
         let grant = Grant { owner: "thing-9", caps: [PluginCap { kind: "jobs", allow: [], targets: [], max_bytes: .None }] }
         let scope = Scope { plugin_id: "thing-9", thing_id: "thing-9", actor: "user-1" }
         let script = bundle_script("mine.ts", "export const jobs = { async go(n: number, ctx: any) { return n * (await ctx.job.wait('ask', null)) } }")?
@@ -603,7 +603,7 @@ test "a script a person wrote can run and park too" {
 }
 
 test "a VM stops runaway code and lives through many calls" {
-    provide { std.sys.Clock.Live, NoSecrets, TestStore(), http.Client.Stub(no_routes()) } {
+    provide { std.sys.Clock.Live, NoSecrets, TestStore(), http.Client.Stub(no_routes()), one.core.crypto.Sodium } {
         let grant = Grant { owner: "x", caps: [PluginCap { kind: "db", allow: [], targets: [], max_bytes: .None }] }
         let scope = Scope { plugin_id: "x", thing_id: "", actor: "" }
         let script = bundle_script("x.ts", r#"
@@ -699,7 +699,7 @@ test "a target is one name, or * for any" {
 }
 
 test "a cap keeps plugins to their own programs, folders and names" {
-    provide { std.sys.MemFs, std.sys.Clock.Live, NoSecrets, TestStore(), http.Client.Stub(no_routes()) } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, NoSecrets, TestStore(), http.Client.Stub(no_routes()), one.core.crypto.Sodium } {
         write_plugin("narrow", r#"
 [[caps]]
 kind = "device.process"
@@ -772,7 +772,7 @@ export function setup(ctx) {
 }
 "#
         write_plugin("dice", "", dice)
-        provide { RandomStore, http.Client.Stub(no_routes()) } {
+        provide { RandomStore, http.Client.Stub(no_routes()), one.core.crypto.Sodium } {
             let host = load_all()?
             let seen: Vec<str> = []
             for _ in 0..4 {
@@ -785,7 +785,7 @@ export function setup(ctx) {
             }
         }
         // Two runs carried on from the same saved bytes.
-        provide { RandomStore, http.Client.Stub(no_routes()) } {
+        provide { RandomStore, http.Client.Stub(no_routes()), one.core.crypto.Sodium } {
             let grant = Grant { owner: "thing-9", caps: [PluginCap { kind: "jobs", allow: [], targets: [], max_bytes: .None }] }
             let scope = Scope { plugin_id: "thing-9", thing_id: "thing-9", actor: "user-1" }
             let code = bundle_script("mine.ts", "export const jobs = { async go(n, ctx) { await ctx.job.wait('ask', null); return crypto.randomUUID() } }")?
@@ -796,7 +796,7 @@ export function setup(ctx) {
             assert a.len() == 38 && a != b
         }
         // Without a source of random bytes it fails, and never makes one up.
-        provide { TestStore(), http.Client.Stub(no_routes()) } {
+        provide { TestStore(), http.Client.Stub(no_routes()), one.core.crypto.Sodium } {
             let host = load_all()?
             assert use_tool(mut host, "dice", "{}").contains("no random bytes")
         }

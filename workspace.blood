@@ -14,6 +14,7 @@ Workspace {
         "pkg/regex"
         "pkg/schedule"
         "pkg/terminal"
+        "pkg/time"
         "pkg/tls"
         "pkg/tls/io"
         "pkg/toml"

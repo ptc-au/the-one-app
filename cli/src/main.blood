@@ -9,7 +9,7 @@ Run things
       --dev-email EMAIL  --oidc-issuer URL  --oidc-client-id ID
   one device [run]                  Put this device online and run its commands
       --name NAME  --data-dir DIR  --helpers-dir DIR  --once
-      --allow-shell-prompts         Also take its owner's prompts from the Shell of a server elsewhere
+      --allow-shell-prompts         Also take its owner's prompts and plugins' calls from a server elsewhere
 
 Devices
   one device ls                     List devices
@@ -17,6 +17,7 @@ Devices
   one device revoke ID              Shut a device out
   one device key                    Show this device's public keys
   one device trust ID SIGN BOX      Let another device get answers from this one, by its two public keys
+  one device sign-helpers           Let this device run the macOS helpers in --helpers-dir, after each build
 
 Every day
   one status                        How the server is doing
@@ -30,6 +31,10 @@ Every day
   one session approve ID REQUEST    Let its agent do what it asked, or --deny it
   one mcp                           Connect an agent's MCP on stdin and stdout to the server
 
+Accounts
+  one connect google [--open]       Sign in to Google, and open the page with --open
+      --client-id ID  --client-secret SECRET
+
 Moving
   one import-v1 [--dry-run]         Copy the board, AGENTS.md and skills from the first version
       --device-dir DIR  --v1-bin one  --workspace NAME  --board-id ID
@@ -40,13 +45,13 @@ ONE_TOKEN. Without them they use http://127.0.0.1:8780 and the token its server 
 /// Everything the commands use, except the way to the server.
 priv bundle System = {
     std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.Signals, std.sys.Net, std.sys.Poll, std.sys.Random,
-    std.sys.TlsRoots, http.HostLookup, std.os.Libc, pty.PtySys, one.core.crypto.Sodium,
+    std.sys.TlsRoots, std.tasks.Tasks, http.HostLookup, std.os.Libc, pty.PtySys, one.core.crypto.Sodium,
 }
 
 fn main() -> u8 {
     provide {
         std.sys.SystemEnv, std.sys.FsSys, std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.Clock.Live
-        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, std.sys.Dns.Live, std.sys.Signals.Live, std.os.Libc
+        std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, std.sys.Dns.Live, std.sys.Signals.Live, std.tasks.PoolTasks, std.os.Libc
         pty.PtySys, one.core.crypto.Sodium
     } {
         provide { http.DnsLookup } {
@@ -72,9 +77,10 @@ fn main() -> u8 {
 priv fn run_command(name: str, line: Vec<str>) needs { System } fails { Failure } {
     if name == "serve" { return serve(line)? }
     let a = parse_command(name, line)?
-    // These two never leave this device.
+    // These never leave this device.
     if name == "device" && a.word(0) == "key" { return show_keys(a)? }
     if name == "device" && a.word(0) == "trust" { return trust_device(a)? }
+    if name == "device" && a.word(0) == "sign-helpers" { return sign_own_helpers(a)? }
 
     let s = a.server()?
     // `Args.server` made sure that plain http stays on this computer or inside Tailscale.
@@ -89,19 +95,21 @@ priv fn parse_command(name: str, line: Vec<str>) -> Args fails { Failure } {
     let is_run = name == "device" && (sub.is_empty() || sub.starts_with("--") || sub == "run")
     let values: Vec<str> = match name {
         "import-v1" => ["device-dir", "v1-bin", "workspace", "board-id"],
-        "device" => if is_run { ["name", "data-dir", "helpers-dir"] } else { ["data-dir"] },
+        "device" => if is_run { ["name", "data-dir", "helpers-dir"] } else if sub == "sign-helpers" { ["data-dir", "helpers-dir"] } else { ["data-dir"] },
         "session" => if sub == "new" { ["device", "driver", "workspace", "title", "cwd", "model"] } else { ["device-dir"] },
+        "connect" => ["client-id", "client-secret"],
         _ => [],
     }
     let switches: Vec<str> = match name {
         "import-v1" => ["dry-run"],
         "device" => if is_run { ["once", "allow-shell-prompts"] } else { [] },
         "session" => if sub == "tail" { ["follow"] } else if sub == "approve" { ["deny"] } else { [] },
+        "connect" => ["open"],
         _ => [],
     }
     let most: u64 = match name {
         "import-v1" | "status" | "mcp" => 0,
-        "ls" => 1,
+        "ls" | "connect" => 1,
         "call" => 2,
         "plugins" => if sub == "reload" { 2 } else { 1 },
         "device" => match sub { "approve" | "revoke" => 2, "trust" => 4, _ => 1 },
@@ -119,7 +127,7 @@ priv fn run_online(name: str, a: Args, url: str) needs { System, http.Client, Ap
             "" | "run" => {
                 let dir = a.device_dir("data-dir")?
                 run_device(DaemonConfig {
-                    dir, helpers_dir: full_path(a.get("helpers-dir") ?? std.path.join(dir, "helpers"))?, server: url.clone()
+                    dir, helpers_dir: a.helpers_dir(dir)?, server: url.clone()
                     name: a.get("name") ?? std.sys.Env.hostname() ?? "device", once: a.has("once"), allow_shell_prompts: a.has("allow-shell-prompts")
                 })?
             },
@@ -127,6 +135,10 @@ priv fn run_online(name: str, a: Args, url: str) needs { System, http.Client, Ap
             "approve" => decide_device(a.need(1, "the device's id")?, true)?,
             "revoke" => decide_device(a.need(1, "the device's id")?, false)?,
             other => fail Failure { message: "there is no 'one device ${other}'" },
+        },
+        "connect" => match a.need(0, "what to connect, such as google")? {
+            "google" => connect_google(a)?,
+            other => fail Failure { message: "there is no 'one connect ${other}'" },
         },
         "import-v1" => {
             let program = a.get("v1-bin") ?? "one"
@@ -167,6 +179,15 @@ priv fn trust_device(a: Args) needs { System } fails { Failure } {
     let peer = Peer { device_id: a.need(1, "the other device's id")?, sign_key: a.need(2, "its signing key")?, box_key: a.need(3, "its box key")? }
     trust_peer(a.device_dir("data-dir")?, peer)?
     say("This device now answers ${peer.device_id}. Restart `one device` if it's running.")
+}
+
+priv fn sign_own_helpers(a: Args) needs { System } fails { Failure } {
+    let dir = a.device_dir("data-dir")?
+    let keys = Keys.open(dir)?
+    let helpers = a.helpers_dir(dir)?
+    let signed = sign_helpers(helpers, keys, owner_key(dir, keys)?)?
+    if signed.is_empty() { fail Failure { message: "there are no helpers in ${helpers}: run helpers/macos/build.sh first" } }
+    say("Signed ${std.text.join(signed, ", ")}")
 }
 
 priv fn serve(line: Vec<str>) needs { System } fails { Failure } {

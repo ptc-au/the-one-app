@@ -55,14 +55,93 @@ test "a sealed box opens only with the recipient's key" {
     provide { Sodium } {
         let a = box_keypair()
         let b = box_keypair()
+        assert a.public_key.len() == 1216 && a.secret_key.len() == 32
+        assert a.public_key != b.public_key && a.secret_key != b.secret_key
         let sealed = seal(a.public_key, b"device key")?
+        assert sealed.len() == 10 + SEAL_OVERHEAD
+        assert sealed != seal(a.public_key, b"device key")?
         assert seal_open(a.public_key, a.secret_key, sealed)? == b"device key"
         assert (try seal_open(b.public_key, b.secret_key, sealed)) == .Err(CryptoError.OpenFailed)
-        sealed[50] = sealed[50] ^ 1u8
-        assert (try seal_open(a.public_key, a.secret_key, sealed)) == .Err(CryptoError.OpenFailed)
-        assert (try seal_open(a.public_key, a.secret_key, b"tiny")) == .Err(CryptoError.BadLength)
-        assert (try seal(b"tiny", b"x")) == .Err(CryptoError.BadLength)
         assert seal_open(a.public_key, a.secret_key, seal(a.public_key, [])?)?.is_empty()
+        let big = random_bytes(100_000)
+        assert seal_open(a.public_key, a.secret_key, seal(a.public_key, big)?)? == big
+    }
+}
+
+test "a sealed box that was changed or cut short does not open" {
+    provide { Sodium } {
+        let k = box_keypair()
+        let sealed = seal(k.public_key, b"device key")?
+        // In the ML-KEM part, the X25519 part, the ciphertext and the tag.
+        for at in [0u64, 1087, 1100, 1120, 1130, sealed.len() - 1] {
+            let bad = sealed.clone()
+            bad[at] = bad[at] ^ 1u8
+            assert (try seal_open(k.public_key, k.secret_key, bad)) == .Err(CryptoError.OpenFailed)
+        }
+        assert (try seal_open(k.public_key, k.secret_key, sealed[0..sealed.len() - 1])) == .Err(CryptoError.OpenFailed)
+        assert (try seal_open(k.public_key, k.secret_key, sealed[0..SEAL_OVERHEAD])) == .Err(CryptoError.OpenFailed)
+        assert (try seal_open(k.public_key, k.secret_key, sealed[0..SEAL_OVERHEAD - 1])) == .Err(CryptoError.BadLength)
+        assert (try seal_open(k.public_key, k.secret_key, b"tiny")) == .Err(CryptoError.BadLength)
+        assert (try seal_open(k.public_key, b"tiny", sealed)) == .Err(CryptoError.BadLength)
+        assert (try seal(b"tiny", b"x")) == .Err(CryptoError.BadLength)
+        // An X25519 key from before X-Wing.
+        assert (try seal(random_bytes(32), b"x")) == .Err(CryptoError.BadLength)
+    }
+}
+
+test "SHA-256 matches the NIST test vectors" {
+    provide { Sodium } {
+        assert sha256([]).len() == 32
+        assert sha256_hex([]) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        assert sha256_hex(b"abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    }
+}
+
+test "HMAC-SHA256 matches RFC 4231, and fails for another key, message or tag" {
+    provide { Sodium } {
+        let tag = "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+        assert to_hex(hmac_sha256(b"Jefe", b"what do ya want for nothing?")) == tag
+        assert hmac_sha256_verify(b"Jefe", b"what do ya want for nothing?", tag)
+        assert !hmac_sha256_verify(b"jefe", b"what do ya want for nothing?", tag)
+        assert !hmac_sha256_verify(b"Jefe", b"what do ya want for nothing!", tag)
+        for bad in ["", "zz", tag[0..62].clone(), "${tag}00", "6${tag[1..64]}"] {
+            assert !hmac_sha256_verify(b"Jefe", b"what do ya want for nothing?", bad)
+        }
+        // Test case 6: a key longer than a block.
+        assert to_hex(hmac_sha256(Vec.filled(131, 0xaau8), b"Test Using Larger Than Block-Size Key - Hash Key First"))
+            == "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"
+    }
+}
+
+test "ct_eq compares bytes and lengths" {
+    provide { Sodium } {
+        assert ct_eq(b"abc", b"abc") && ct_eq([], [])
+        assert !ct_eq(b"abc", b"abd") && !ct_eq(b"abc", b"ab")
+    }
+}
+
+test "P-256 matches the RFC 6979 test vector, and fails for another message, key or signature" {
+    provide { Sodium } {
+        let x = from_hex("60fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb6")?
+        let y = from_hex("7903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462299")?
+        let r = "efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3716"
+        let s = "f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8"
+        let sig = from_hex("3046022100${r}022100${s}")?
+        assert verify_p256_der(x, y, b"sample", sig)
+        assert !verify_p256_der(x, y, b"Sample", sig)
+        for at in [0u64, 10, sig.len() - 1] {
+            let bad = sig.clone()
+            bad[at] = bad[at] ^ 1u8
+            assert !verify_p256_der(x, y, b"sample", bad)
+        }
+        // Not DER, cut short, or with something after it.
+        assert !verify_p256_der(x, y, b"sample", from_hex("${r}${s}")?)
+        assert !verify_p256_der(x, y, b"sample", sig[0..sig.len() - 1])
+        assert !verify_p256_der(x, y, b"sample", from_hex("${to_hex(sig)}00")?)
+        assert !verify_p256_der(x, y, b"sample", [])
+        // Not on the curve, and a wrong length.
+        assert !verify_p256_der(y, x, b"sample", sig)
+        assert !verify_p256_der(x[0..31], y, b"sample", sig)
     }
 }
 

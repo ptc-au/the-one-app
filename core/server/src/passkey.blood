@@ -1,13 +1,21 @@
 namespace one.core.server
 
-// Passkeys (WebAuthn). Signatures are checked by libsodium through `one.core.crypto`, which has Ed25519
-// and not P-256, so only Ed25519 passkeys (COSE algorithm -8) work.
+// Passkeys (WebAuthn): P-256 (ES256), which nearly all of them use, and Ed25519. `one.core.crypto` checks
+// the signatures. The database has an Ed25519 key as 32 bytes of hex, and a P-256 one as x and y, 64 bytes.
 
 priv const ED25519_COSE: i64 = -8
+priv const ES256_COSE: i64 = -7
+/// A P-256 key in COSE, before x and then before y. CTAP2 allows one encoding: a map of kty (1) = EC2 (2),
+/// alg (3) = ES256 (-7), crv (-1) = P-256 (1), x (-2) and y (-3).
+priv const ES256_KEY_X: str = "a5010203262001215820"
+priv const ES256_KEY_Y: str = "225820"
 /// What comes before the 32 key bytes in an Ed25519 public key as DER.
 priv const ED25519_DER_PREFIX: str = "302a300506032b6570032100"
 /// Someone touched the authenticator, and it checked that it was them.
 priv const PRESENT_AND_VERIFIED: u8 = 0b101
+
+/// The authenticator data has the new passkey in it.
+priv const HAS_KEY: u8 = 0b100_0000
 
 /// Where a page says it is: `https://one.example.com`. The browser signs this into what it sends.
 priv struct Origin { text: str, rp_id: str }
@@ -28,7 +36,7 @@ pub fn Core.passkey_register_options(mut c: Core, req: http.Request) -> http.Res
     let challenge = c.new_challenge(.AddPasskey { user_id: who.user_id.clone(), rp_id: rp_id.clone() })?
     let u = try { c.store.get_user(who.user_id)? } catch { e => fail store_fault(e) }
     let known = json_list(["{\"type\":\"public-key\",\"id\":${quoted(cell(r, 0))}}" for r in c.rows("SELECT credential_id FROM passkeys WHERE user_id = ?", [text(u.id)])?])
-    json_ok("{\"challenge\":${quoted(challenge)},\"rp\":{\"id\":${quoted(rp_id)},\"name\":\"The One App\"},\"user\":{\"id\":${quoted(std.enc.base64_str(std.bytes.of_str(u.id), .UrlNoPad))},\"name\":${quoted(u.email)},\"displayName\":${quoted(u.name)}},\"pubKeyCredParams\":[{\"type\":\"public-key\",\"alg\":${ED25519_COSE}}],\"excludeCredentials\":${known},\"authenticatorSelection\":{\"residentKey\":\"required\",\"userVerification\":\"required\"},\"attestation\":\"none\"}")
+    json_ok("{\"challenge\":${quoted(challenge)},\"rp\":{\"id\":${quoted(rp_id)},\"name\":\"The One App\"},\"user\":{\"id\":${quoted(std.enc.base64_str(std.bytes.of_str(u.id), .UrlNoPad))},\"name\":${quoted(u.email)},\"displayName\":${quoted(u.name)}},\"pubKeyCredParams\":[{\"type\":\"public-key\",\"alg\":${ES256_COSE}},{\"type\":\"public-key\",\"alg\":${ED25519_COSE}}],\"excludeCredentials\":${known},\"authenticatorSelection\":{\"residentKey\":\"required\",\"userVerification\":\"required\"},\"attestation\":\"none\"}")
 }
 
 /// `POST /api/auth/passkey/register`: saves the new passkey.
@@ -41,15 +49,15 @@ pub fn Core.passkey_register(mut c: Core, req: http.Request) -> http.Response ne
     let .AddPasskey { user_id, rp_id } = c.take_challenge(answer.challenge)? else { fail bad_request("that challenge is for something else") }
     if user_id != who.user_id || rp_id != origin.rp_id { fail bad_request("that challenge is for someone else") }
     check_authenticator(answer.authenticator, rp_id)?
-    if int_at(answer.response, "publicKeyAlgorithm") != .Some(ED25519_COSE) {
-        fail unavailable("this passkey uses P-256, which One Core can't check yet. Use one that supports Ed25519")
-    }
-    let der = one.core.crypto.to_hex(url_bytes(answer.response, "publicKey")?)
-    if !der.starts_with(ED25519_DER_PREFIX) || der.len() != ED25519_DER_PREFIX.len() + 64 { fail bad_request("the passkey's public key is malformed") }
     let id = need_text(body, "id")?
+    let key = match int_at(answer.response, "publicKeyAlgorithm") {
+        .Some(ES256_COSE) => es256_key(answer.authenticator, id)?,
+        .Some(ED25519_COSE) => ed25519_key(url_bytes(answer.response, "publicKey")?)?,
+        _ => fail bad_request("this passkey uses neither P-256 nor Ed25519"),
+    }
     if id.is_empty() || !c.rows("SELECT 1 FROM passkeys WHERE credential_id = ?", [text(id)])?.is_empty() { fail conflict("this passkey is already added") }
     let _ = c.write("INSERT INTO passkeys(credential_id, user_id, public_key, sign_count, rp_id, created_at) VALUES(?, ?, ?, ?, ?, ?)", [
-        text(id), text(user_id), text(der[ED25519_DER_PREFIX.len()..der.len()].clone()), bsqlite.OwnedVal.Int(sign_count(answer.authenticator)),
+        text(id), text(user_id), text(key), bsqlite.OwnedVal.Int(sign_count(answer.authenticator)),
         text(rp_id), bsqlite.OwnedVal.Int(now_ms()),
     ])?
     c.audit(who.caller, "passkey.add", user_id)?
@@ -73,9 +81,9 @@ pub fn Core.check_passkey(mut c: Core, body: std.json.Value, origin: Origin) -> 
     if rows.is_empty() || rp_id != origin.rp_id || cell(rows[0], 3) != rp_id { fail unauthorized("this passkey isn't known here") }
     check_authenticator(answer.authenticator, rp_id)?
     let message = answer.authenticator.clone()
-    for b in std.crypto.sha256(answer.client_data) { message.push(b) }
+    for b in one.core.crypto.sha256(answer.client_data) { message.push(b) }
     let key = try { one.core.crypto.from_hex(cell(rows[0], 1))? } catch { _ => fail unauthorized("this passkey isn't known here") }
-    if !one.core.crypto.verify_detached(key, message, url_bytes(answer.response, "signature")?) { fail unauthorized("the passkey's signature is wrong") }
+    if !signed_by(key, message, url_bytes(answer.response, "signature")?) { fail unauthorized("the passkey's signature is wrong") }
     // A count that didn't go up means there are two copies of the passkey. Synced ones always say 0.
     let count = sign_count(answer.authenticator)
     let before = int_cell(rows[0], 2)
@@ -100,11 +108,37 @@ priv fn read_answer(body: std.json.Value, kind: str, origin: Origin) -> PasskeyA
 }
 
 /// Authenticator data is the site's hash (32 bytes), flags (1), a counter (4) and more.
-priv fn check_authenticator(data: Vec<u8>, rp_id: str) fails { Fault } {
+priv fn check_authenticator(data: Vec<u8>, rp_id: str) needs { one.core.crypto.Sodium } fails { Fault } {
     if data.len() < 37 { fail bad_request("the passkey's answer is too short") }
-    let site = std.crypto.sha256(std.bytes.of_str(rp_id))
-    if !std.crypto.ct_eq(data.view_of()[0..32], site) { fail bad_request("the passkey is for another site") }
+    if data.view_of()[0..32] != one.core.crypto.sha256(std.bytes.of_str(rp_id)) { fail bad_request("the passkey is for another site") }
     if data[32] & PRESENT_AND_VERIFIED != PRESENT_AND_VERIFIED { fail unauthorized("the passkey didn't check that it was you") }
+}
+
+/// The x and y in a new passkey's authenticator data. After the counter it has the maker's id (16 bytes), the
+/// length of the passkey's id (2), that id and the key.
+priv fn es256_key(data: Vec<u8>, id: str) -> str fails { Fault } {
+    let bad = bad_request("the passkey's public key is malformed")
+    if data[32] & HAS_KEY == 0 || data.len() < 55 { fail bad }
+    let id_end = 55 + data[53].to_u64() * 256 + data[54].to_u64()
+    let size = (ES256_KEY_X.len() + ES256_KEY_Y.len()) / 2 + 64
+    if data.len() < id_end + size || std.enc.base64_str(data.view_of()[55..id_end], .UrlNoPad) != id { fail bad }
+    let key = one.core.crypto.to_hex(data.view_of()[id_end..id_end + size])
+    let (x, y) = (ES256_KEY_X.len(), ES256_KEY_X.len() + 64 + ES256_KEY_Y.len())
+    if !key.starts_with(ES256_KEY_X) || key[x + 64..y] != ES256_KEY_Y { fail bad }
+    "${key[x..x + 64]}${key[y..y + 64]}"
+}
+
+/// The key in a browser's DER.
+priv fn ed25519_key(der: Vec<u8>) -> str fails { Fault } {
+    let hex = one.core.crypto.to_hex(der)
+    if !hex.starts_with(ED25519_DER_PREFIX) || hex.len() != ED25519_DER_PREFIX.len() + 64 { fail bad_request("the passkey's public key is malformed") }
+    hex[ED25519_DER_PREFIX.len()..hex.len()].clone()
+}
+
+/// Whether the passkey with this `key`, as the database has it, signed `message`.
+priv fn signed_by(key: Vec<u8>, message: Vec<u8>, signature: Vec<u8>) -> bool needs { one.core.crypto.Sodium } {
+    if key.len() != 64 { return one.core.crypto.verify_detached(key, message, signature) }
+    one.core.crypto.verify_p256_der(key.view_of()[0..32], key.view_of()[32..64], message, signature)
 }
 
 priv fn sign_count(data: Vec<u8>) -> i64 {
@@ -116,4 +150,39 @@ priv fn sign_count(data: Vec<u8>) -> i64 {
 priv fn url_bytes(v: std.json.Value, key: str) -> Vec<u8> fails { Fault } {
     let given = need_text(v, key)?.trim_matches("=")
     try { std.enc.base64_decode_vec(std.bytes.of_str(given), .UrlNoPad)? } catch { std.Malformed { .. } => fail bad_request("'${key}' is not base64url") }
+}
+
+// A P-256 passkey for `localhost`, made and signed by OpenSSL.
+priv const ES256_ID: str = "ZXMyNTYtcGFzc2tleS0wMQ"
+priv const ES256_CREATE_DATA: str = "49960de5880e8c687434170f6476605b8fe4aeb9a28632c7995cf3ba831d9763450000000000000000000000000000000000000000001065733235362d706173736b65792d3031a5010203262001215820bf7cc32a3eb4fd21d653c717143ec962bce42c6665229ffcf0a3afb79ef60abc2258208599eec5ba0b368643e4b0d356ba1e76342d4b56b023700e20d6b5c3f1cfad90"
+priv const ES256_GET_CLIENT: str = "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiZXMyNTYtZ2V0Iiwib3JpZ2luIjoiaHR0cDovL2xvY2FsaG9zdCJ9"
+priv const ES256_GET_DATA: str = "SZYN5YgOjGh0NBcPZHZgW4_krrmihjLHmVzzuoMdl2MFAAAAAQ"
+priv const ES256_SIGNATURE: str = "3045022054e1969551f9b74e8d32e2e4fe1b934788b8219fc32e7ce6a5b103630ee5b335022100dd0e554dbb560147f8e0a08886b15e8dced7b093b143061444de4218ad72dc6c"
+
+test "a P-256 passkey's key is read from its COSE form, and checks what it signed" {
+    provide { one.core.crypto.Sodium } {
+        let made = one.core.crypto.from_hex(ES256_CREATE_DATA)?
+        check_authenticator(made, "localhost")?
+        assert (try check_authenticator(made, "evil.example")) is .Err(_)
+        let key = one.core.crypto.from_hex(es256_key(made, ES256_ID)?)?
+        assert key.len() == 64
+        assert (try es256_key(made, "another-id")) is .Err(_)
+        assert (try es256_key(made[0..made.len() - 1].to_vec(), ES256_ID)) is .Err(_)
+        // No key in it, then in turn another kty, alg, crv and mark before y.
+        for at in [32u64, 73, 75, 77, 113] {
+            let bad = made.clone()
+            bad[at] = if at == 32 { 5u8 } else { bad[at] ^ 1u8 }
+            assert (try es256_key(bad, ES256_ID)) is .Err(_)
+        }
+
+        let message = std.enc.base64_decode_vec(std.bytes.of_str(ES256_GET_DATA), .UrlNoPad)?
+        for b in one.core.crypto.sha256(std.enc.base64_decode_vec(std.bytes.of_str(ES256_GET_CLIENT), .UrlNoPad)?) { message.push(b) }
+        let signature = one.core.crypto.from_hex(ES256_SIGNATURE)?
+        assert signed_by(key, message, signature)
+        let changed = signature.clone()
+        changed[20] = changed[20] ^ 1u8
+        assert !signed_by(key, message, changed)
+        message[36] = 9u8
+        assert !signed_by(key, message, signature)
+    }
 }

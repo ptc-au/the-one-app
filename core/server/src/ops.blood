@@ -12,25 +12,24 @@ priv struct TypeShape {
     tools: Vec<str> = []
     /// Whether it answers under its own address.
     pages: bool = false
+    /// Whether its config only counts when someone in charge signed it. `context.blood` checks that.
+    is_signed: bool = false
 }
 
-priv const NEEDS_DEVICE: str = "One Core can't run things on a device yet"
-
-/// Answers `op` with JSON. What needs a device goes to it as a request, since Core has no key a device would
-/// obey.
+/// Answers `op` with JSON. `DEVICE_REQUESTS` never get here: they wait for a device, in `ask_device`.
 pub fn Core.answer(mut c: Core, scope: one.core.plugin_host.Scope, op: str, args: std.json.Value) -> str needs { Base } fails { Fault } {
     let caller = caller_in(scope)
     match op {
-        "thing.list" => json_list([n.json() for n in c.list(caller, text_at(args, "parent_id"), text_at(args, "type_id"))?]),
-        "thing.path" => json_list([n.json() for n in c.path_to(caller, need_text(args, "id")?)?]),
+        "thing.list" => c.plugin_list(c.list(caller, text_at(args, "parent_id"), text_at(args, "type_id"))?)?,
+        "thing.path" => c.plugin_list(c.path_to(caller, need_text(args, "id")?)?)?,
         "thing.connections" => {
             let id = need_text(args, "id")?
             if c.role_for(scope, id)? == .None && id != scope.thing_id { fail not_found("there is no Thing '${id}'") }
-            let out: Vec<str> = []
+            let out: Vec<Node> = []
             for conn in c.connections(id)? {
-                if c.node(conn.to_thing)? is .Some(n) { out.push(n.json()) }
+                if c.node(conn.to_thing)? is .Some(n) { out.push(n) }
             }
-            json_list(out)
+            c.plugin_list(out)?
         },
         "thing.create" => {
             let type_id = need_text(args, "type_id")?
@@ -41,11 +40,11 @@ pub fn Core.answer(mut c: Core, scope: one.core.plugin_host.Scope, op: str, args
                 is_workspace: shape.is_workspace, leaf: shape.leaf,
             })?
             for to in text_list(args, "connections") { c.connect(caller, made.id, to, "", [])? }
-            made.json()
+            c.plugin_json(c.need(caller, made.id, .Viewer)?)?
         },
         "thing.update" => {
             let config: Option<std.json.Value> = match args.get_first_view("config") { .Some(v) => .Some(v.to_owned()), .None => .None }
-            c.update(caller, need_text(args, "id")?, text_at(args, "title"), config)?.json()
+            c.plugin_json(c.update(caller, need_text(args, "id")?, text_at(args, "title"), config)?)?
         },
         "thing.delete" => {
             c.delete(caller, need_text(args, "id")?)?
@@ -83,8 +82,7 @@ pub fn Core.answer(mut c: Core, scope: one.core.plugin_host.Scope, op: str, args
         "sign.request" => fail unavailable("one of your devices has to sign this, and One Core can't ask them yet"),
         "code.fetch" => fail unavailable("One Core can't get code from git yet"),
         _ => {
-            if op.starts_with("device.") { return c.request_device(scope, op, args)? }
-            if op.starts_with("browser.") || op == "helper.call" { fail unavailable(NEEDS_DEVICE) }
+            if op.starts_with("device.") || op.starts_with("browser.") || op == "helper.call" { fail unavailable("One Core can't do '${op}' on a device yet") }
             fail not_found("there is no '${op}'")
         },
     }
@@ -145,6 +143,8 @@ pub fn Core.sync_tools(mut c: Core, caller: one.core.world.Caller, args: std.jso
 
 // --- Jobs ---
 
+priv const ZONE_RETRY_MS: i64 = 60_000
+
 /// One job per plugin, name and key. Scheduling it again replaces the waiting one.
 pub fn Core.schedule_job(mut c: Core, scope: one.core.plugin_host.Scope, args: std.json.Value) -> str needs { Base } fails { Fault } {
     let cron = text_or(args, "cron", "")
@@ -162,11 +162,22 @@ pub fn Core.schedule_job(mut c: Core, scope: one.core.plugin_host.Scope, args: s
     "{\"next_at\":${next_at}}"
 }
 
-priv fn next_cron(cron: str, timezone: str, after_ms: i64) -> i64 fails { Fault } {
-    if timezone != "UTC" { fail bad_request("One Core only knows the UTC timezone for now, not '${timezone}'") }
+/// When `cron` next comes round on the clocks of `timezone`. A time that a clock change skips runs right after the
+/// change, and one that comes twice runs the first time.
+priv fn next_cron(cron: str, timezone: str, after_ms: i64) -> i64 needs { std.sys.Fs } fails { Fault } {
+    let zone = open_zone(timezone)?
     let plan = try { schedule.CronSchedule.parse(cron)? } catch { _ => fail bad_request("'${cron}' is not a cron time") }
-    let next = plan.next_after_utc(after_ms * 1_000_000) ?? fail bad_request("'${cron}' never happens")
+    let next = plan.next_after_with_offset(after_ms * 1_000_000, |ns: i64| -> i32 { zone.offset_at(std.i64.div_floor(ns, 1_000_000_000)).offset_secs }, .ShiftForward, .First) ?? fail bad_request("'${cron}' never happens")
     next / 1_000_000
+}
+
+/// An IANA timezone such as `Australia/Brisbane`, from the computer's own list.
+priv fn open_zone(name: str) -> time.TimeZone needs { std.sys.Fs } fails { Fault } {
+    if name == "UTC" { return time.TimeZone.utc() }
+    if !time.is_valid_zone_name(name) { fail bad_request("'${name}' is not a timezone") }
+    // `time.load_system` refuses links, and many zones are a link to the one that replaced them.
+    let path = std.path.join(time.DEFAULT_ZONEINFO_DIR, name)
+    try { time.TimeZone.parse(std.sys.Fs.read(path)?)? } catch { _ => fail bad_request("this server doesn't know the timezone '${name}'") }
 }
 
 priv struct DueJob { name: str, payload_json: str, scope: one.core.plugin_host.Scope }
@@ -179,7 +190,11 @@ pub fn Core.take_due_jobs(mut c: Core) -> Vec<DueJob> needs { Base } fails { Fau
     for r in c.rows("SELECT plugin_id, name, key, cron, timezone, payload_json, scope_json FROM plugin_jobs
         WHERE next_at <= ? ORDER BY next_at LIMIT 8", [bsqlite.OwnedVal.Int(now)])? {
         let id = [text(cell(r, 0)), text(cell(r, 1)), text(cell(r, 2))]
-        let next: Option<i64> = if cell(r, 3).is_empty() { .None } else { (try next_cron(cell(r, 3), cell(r, 4), now)).ok() }
+        let next: Option<i64> = .None
+        if !cell(r, 3).is_empty() {
+            // It was fine when it was planned, so what fails now is reading the timezone. Try again soon.
+            next = .Some(next_cron(cell(r, 3), cell(r, 4), now) ?? now + ZONE_RETRY_MS)
+        }
         match next {
             .Some(at) => {
                 let _ = c.write("UPDATE plugin_jobs SET next_at = ? WHERE plugin_id = ? AND name = ? AND key = ?", [
