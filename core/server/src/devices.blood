@@ -210,6 +210,10 @@ pub fn Core.transcript_head(mut c: Core, session_id: str) -> (u64, str) needs { 
     if last.is_empty() { (0, "") } else { (int_cell(last[0], 0).to_u64(), cell(last[0], 1)) }
 }
 
-priv fn role_text(r: one.core.device_link.TranscriptRole) -> str {
-    match r { .User => "user", .Assistant => "assistant", .Tool => "tool", .System => "system" }
+/// What a frame shows as. Devices have no role of its own for thinking, so they sign it as `system` with that `type`.
+priv fn role_text(f: one.core.device_link.SignedTranscriptFrame) -> str {
+    match f.role {
+        .User => "user", .Assistant => "assistant", .Tool => "tool"
+        .System => if text_at(object_of(f.content_json), "type") == .Some("thinking") { "thinking" } else { "system" }
+    }
 }

@@ -108,7 +108,7 @@ export default {
       return table;
     }
 
-    async function tableMeta(db: string, found: { name: string; type: string; sql: string | null }) {
+    async function tableMeta(db: string, found: Record<string, Json>) {
       try {
         const [columns, indexes, foreign_keys] = await Promise.all([
           ctx.db.open(db).query("SELECT name, type, \"notnull\" AS required, dflt_value AS default_value, pk FROM pragma_table_info(?)", [found.name]),

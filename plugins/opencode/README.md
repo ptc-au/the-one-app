@@ -6,5 +6,8 @@ Runs sessions with the OpenCode CLI.
 
 **Needs:** `session`
 
-- Runs `opencode run --format json`.
-- It can't ask for approval. OpenCode's own settings decide what's allowed. To approve each step, use `acp` with `opencode acp`.
+- Runs `opencode acp`, which speaks the Agent Client Protocol.
+- `mode` becomes permission rules in `OPENCODE_CONFIG_CONTENT`, which win over the person's and the project's own OpenCode config. `approval-required` asks before commands, edits, web requests and files outside the folder. `auto-accept-edits` lets edits through. `plan` uses OpenCode's plan agent and turns edits down.
+- OpenCode has no reviewer of its own, so `auto` asks for the same things as `approval-required`.
+- Each model has its own effort levels. Picking one it doesn't have ends the turn with an error.
+- It only ever allows a request once, never always. Saying no ends the turn.

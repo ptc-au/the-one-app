@@ -28,7 +28,7 @@ priv const ENROLLED_FILE: str = "device.json"
 priv const TRUST_FILE: str = "trust.json"
 priv const POLICY_FILE: str = "policy.json"
 priv const REPLAY_FILE: str = "replay.json"
-priv const KNOWN_PROGRAMS: [str; 7] = ["claude", "codex", "opencode", "git", "bash", "zsh", "sh"]
+priv const KNOWN_PROGRAMS: [str; 8] = ["claude", "codex", "opencode", "agy", "git", "bash", "zsh", "sh"]
 priv const MAX_AGE_MS: i64 = 600_000
 priv const MAX_SKEW_MS: i64 = 120_000
 
@@ -156,7 +156,7 @@ fn Device.connect(mut d: Device, server: str, name: str) -> Link
 /// What a device does with an envelope: run a command, and perhaps answer whoever sent it.
 struct Incoming {
     command: one.core.device_link.SignedCommand, reply_to: Option<Peer>
-    /// Why this must not run, for a prompt from the Shell that this device doesn't take.
+    /// Why this must not run, for a prompt or a stop from the Shell that this device doesn't take.
     refusal: str
 }
 
@@ -183,12 +183,14 @@ fn Device.read_envelope(d: Device, e: one.core.device_link.RelayEnvelope, now: i
             // Any device can send here, and could name this one's owner in `user_id`.
             if e.from_device != CORE_SENDER { fail Failure { message: "an unsigned prompt must come from the server" } }
             if d.shell_user.is_empty() || text_at(v, "user_id") != d.shell_user {
-                refusal = "Nobody signed this message, so this device didn't run it. Send it with `one session send`, or start the device with --allow-shell-prompts to take its owner's messages from the Shell."
+                refusal = if v.get_first_view("command") is .Some(c) && c.get_first_view("SessionInterrupt").is_some() {
+                    "Nobody signed this Stop, so this device didn't take it. Start the device with --allow-shell-prompts to stop its owner's sessions from the Shell."
+                } else { "Nobody signed this message, so this device didn't run it. Send it with `one session send`, or start the device with --allow-shell-prompts to take its owner's messages from the Shell." }
             }
             let raw = match v.get_first_view("command") { .Some(c) => c.encode(), .None => "" }
             let command = std.json.decode<one.core.device_link.DeviceCommand>(raw) ?? fail Failure { message: "its command is malformed" }
-            // Shell messages are only ever prompts. Anything more needs a real signature.
-            if !(command is .SessionTurn { .. }) { fail Failure { message: "only a prompt can come without a signature" } }
+            // The Shell only sends prompts and stops them. Anything more needs a real signature.
+            if !(command is .SessionTurn { .. } | .SessionInterrupt { .. }) { fail Failure { message: "only a prompt or a stop can come without a signature" } }
             std.json.encode(d.keys.command(d.trust.device_id, command, now))
         },
         _ => fail Failure { message: "it's a '${kind}', which this device doesn't know" },

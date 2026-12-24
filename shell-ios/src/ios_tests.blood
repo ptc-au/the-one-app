@@ -14,10 +14,10 @@ const SNAPSHOT: str = r#"{"user":{"name":"Andre"},
  {"id":"mac","name":"MacBook Air","os":"macos","online":true,"fingerprint":"7F3A 91C2 0B5E D4A8 63F1 2C9D E807 5AB4"}],
 "grants":[{"id":"g1","device":"mac","subject":"Claude Code","scope":"imessage:read","status":"pending"},
  {"id":"g2","device":"linux","subject":"Codex","scope":"enroll","status":"active"}],
-"sessions":[{"id":"s1","workspace":"home","title":"Fix grants","driver":"Claude Code","device":"linux","status":"waiting",
+"sessions":[{"id":"s1","workspace":"home","title":"Fix grants","driver":"claude-code","device":"linux","status":"waiting",
   "messages":[{"role":"system","text":"Started"},{"role":"user","text":"Check the grants"},{"role":"assistant","text":"Each device now checks the owner's signature."}],
-  "subagents":[{"name":"Review","driver":"Codex","status":"running"}],"secret":{"id":"k1","label":"Relay token","allow":"relay.example.com"}},
- {"id":"s2","workspace":"ptc","title":"Match receipts","driver":"Codex","device":"mac","status":"done","messages":[],"subagents":[],"secret":null}],
+  "subagents":[{"name":"Review","driver":"codex","status":"running"}],"secret":{"id":"k1","label":"Relay token","allow":"relay.example.com"}},
+ {"id":"s2","workspace":"ptc","title":"Match receipts","driver":"codex","device":"mac","status":"done","messages":[],"subagents":[],"secret":null}],
 "widgets":[{"id":"w1","workspace":"home","title":"Checks","layout":{"type":"column","children":[
   {"type":"row","children":[{"type":"text","text":"v2","style":"title"},{"type":"spacer"},{"type":"badge","text":"3"}]},
   {"type":"progress","value":0.7},{"type":"divider"},
@@ -327,4 +327,45 @@ test "text wraps by width and loses nothing" {
     assert wrap("one two three", 7.0, |s| s.len().to_f32()) == "one two\nthree"
     assert wrap("abcdefgh", 3.0, |s| s.len().to_f32()) == "abc\ndef\ngh"
     assert wrap("a\n\n  b", 9.0, |s| s.len().to_f32()) == "a\n\n  b"
+}
+
+test "drivers go by their names, never by Core's ids" {
+    for (id, name, rgb) in [("claude-code", "Claude Code", CLAUDE), ("antigravity", "Antigravity", BLUE), ("codex", "Codex", T1), ("opencode", "OpenCode", T2), ("acp", "ACP", T2), ("someone-elses", "someone-elses", T2)] {
+        assert driver_label(id) == name && driver_tone(id) == rgb
+    }
+    provide { ui.WindowHost } {
+        let t = Host.ready()
+        t.tap("Sessions")
+        assert t.find("Claude Code never sees it") is .Some(_) && t.find("Codex · running") is .Some(_)
+        assert phone_close(t.h)
+    }
+}
+
+test "thinking shows only its first lines" {
+    assert first_lines("a\n\nb", 4) == "a\nb" && first_lines("a\nb\nc", 2) == "a\nb…"
+    provide { ui.WindowHost } {
+        let t = Host.ready()
+        assert t.world(SNAPSHOT.replace("{\"role\":\"system\",\"text\":\"Started\"}", "{\"role\":\"thinking\",\"text\":\"1\\n2\\n3\\n4\\n5\"}"))
+        t.tap("Sessions")
+        assert t.find("1\n2\n3\n4…") is .Some(_) && t.find("Check the grants") is .Some(_)
+        assert phone_close(t.h)
+    }
+}
+
+test "Stop shows while a session runs, and asks Core to stop it" {
+    provide { ui.WindowHost } {
+        let t = Host.ready()
+        t.tap("Sessions")
+        assert t.find("Stop") is .None
+        assert t.world(SNAPSHOT.replace("\"status\":\"waiting\"", "\"status\":\"running\""))
+        t.tap("Stop")
+        assert t.action() == "{\"action\":\"session.stop\",\"id\":\"s1\"}"
+        // Still there while a message is typed.
+        t.tap("Message")
+        assert t.find("Stop") is .Some(_) && t.find("Send") is .Some(_)
+        assert t.world("{\"host\":{\"link\":\"offline\"}}")
+        t.tap("Stop")
+        assert t.action().is_empty() && t.find("Core is offline") is .Some(_)
+        assert phone_close(t.h)
+    }
 }

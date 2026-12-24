@@ -235,3 +235,41 @@ test "worktrees are made, listed, compared and removed" {
         assert try { let _ = run_worktree(policy, t.path(), .List)?; false } catch { HostError.OutsideRoots { .. } => true, _ => false }
     }
 }
+
+/// Runs a shell script, returns the first line it prints, and stops it.
+priv fn first_line(
+    policy: HostPolicy,
+    script: str,
+    env: [(str, Option<str>)],
+) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { HostError, std.sys.IoError } {
+    let p = LineProcess.start(policy, "sh", ["-c", script.clone()], policy.roots[0], env)?
+    errdefer LineProcess.stop(move p)
+    let line = p.next_line(5_000)? ?? ""
+    LineProcess.stop(move p)
+    line
+}
+
+test "a line process gets its environment changes" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("one-env")?
+        defer std.r#test.TempDir.close(move t)?
+        let policy = test_policy(t)?
+        let show = "echo \"$${ONE_TEST_SET-unset} $${HOME-unset} $${PATH:+kept}\""
+        assert first_line(policy, show, [("ONE_TEST_SET", .Some("a=b c")), ("HOME", .None)])? == "a=b c unset kept"
+        assert try { let _ = first_line(policy, "true", [("A=B", .Some("x"))])?; false } catch { HostError.InvalidArgument { .. } => true, _ => false }
+    }
+}
+
+test "stopping a line process ends its children too" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("one-group")?
+        defer std.r#test.TempDir.close(move t)?
+        let policy = test_policy(t)?
+        let root = policy.roots[0].clone()
+        let child = first_line(policy, "sleep 300 & echo $$!; wait", [])?
+        assert !child.is_empty()
+        // It may stay a zombie for a moment, until whoever adopted it notices.
+        let check = "for i in 1 2 3 4 5 6 7 8 9 10; do case \"$$(ps -o stat= -p $child)\" in ''|Z*) exit 0;; esac; sleep 0.1; done; exit 1"
+        assert run_command(policy, "sh", ["-c", check], root, 5_000)?.status == std.sys.Exit.Code { code: 0 }
+    }
+}

@@ -1,136 +1,429 @@
 namespace one.core.device_link
 
-// The sample lines below are cut down from real output of Claude Code 2.1.354, Codex 0.179.0 and
-// OpenCode 2.6.6. The Codex failure lines are written from its event names.
+// The sample lines below are cut down from real output of Claude Code 2.1.354, Codex 0.179.0,
+// OpenCode 2.6.6 and Antigravity 1.6.3.
 
 priv fn ask(move kind: DriverKind) -> DriverRequest {
     DriverRequest { kind: move kind, prompt: "say \"hi\"", cwd: "/work" }
 }
 
-/// Feeds lines to a new parser and returns every event.
-priv fn events_of(move kind: DriverKind, lines: [str]) -> Vec<DriverEvent> {
-    let d = DriverParser.new(ask(move kind))
+priv fn DriverStep.is_quiet(s: DriverStep) -> bool { s.events.is_empty() && s.replies.is_empty() }
+
+/// Feeds lines to the parser and returns every event.
+priv fn feed_all(mut d: DriverParser, lines: [str]) -> Vec<DriverEvent> {
     let out: Vec<DriverEvent> = []
     for line in lines {
         for e in d.feed(line).events { out.push(e.clone()) }
     }
+    out
+}
+
+/// Feeds lines to a new parser, ends its output, and returns every event.
+priv fn events_of(move kind: DriverKind, lines: [str]) -> Vec<DriverEvent> {
+    let d = DriverParser.new(ask(move kind))
+    let out = feed_all(mut d, lines)
     for e in d.end_of_output("") { out.push(e.clone()) }
     out
 }
 
-test "claude output becomes events" {
+test "claude streams text and thinking once" {
     let got = events_of(.Claude, [
+        r#"{"type":"control_response","response":{"subtype":"success","request_id":"start","response":{}}}"#,
         r#"{"type":"system","subtype":"init","cwd":"/work","session_id":"c1"}"#,
-        r#"{"type":"rate_limit_event","session_id":"c1"}"#,
+        r#"{"type":"stream_event","session_id":"c1","event":{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}},"parent_tool_use_id":null}"#,
+        r#"{"type":"stream_event","session_id":"c1","event":{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":""}},"parent_tool_use_id":null}"#,
+        r#"{"type":"stream_event","session_id":"c1","event":{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Hmm"}},"parent_tool_use_id":null}"#,
+        r#"{"type":"stream_event","session_id":"c1","event":{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"x"}},"parent_tool_use_id":null}"#,
+        r#"{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"Hmm"}]},"parent_tool_use_id":null}"#,
         r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]},"parent_tool_use_id":null}"#,
         r#"{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"}}}"#,
         r#"{"type":"user","message":{"content":[{"tool_use_id":"t1","type":"tool_result","content":"a.txt","is_error":false}]},"parent_tool_use_id":null}"#,
-        r#"{"type":"assistant","message":{"content":[{"type":"text","text":"from a sub-agent"}]},"parent_tool_use_id":"t1"}"#,
+        r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"from a sub-agent"}},"parent_tool_use_id":"t1"}"#,
+        r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Do"}},"parent_tool_use_id":null}"#,
+        r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"ne."}},"parent_tool_use_id":null}"#,
         r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Done."}]},"parent_tool_use_id":null}"#,
         r#"{"type":"result","subtype":"success","is_error":false,"result":"Done.","session_id":"c1"}"#,
     ])
     assert got == [
+        .Started { native_id: "c1" },
+        .Thinking { text: "Hmm" },
         .ToolStart { tool_id: "t1", name: "Bash", input_json: r#"{"command":"ls"}"# },
         .ApprovalRequest { request_id: "r1", tool: "Bash", input_json: r#"{"command":"ls"}"# },
         .ToolEnd { tool_id: "t1", output: "a.txt", is_error: false },
-        .Delta { text: "Done." },
+        .Delta { text: "Do" },
+        .Delta { text: "ne." },
         .Done { resume_id: "c1" },
     ]
     assert events_of(.Claude, [r#"{"type":"result","subtype":"error_max_turns","is_error":true}"#]) == [.Error { message: "error_max_turns" }]
+    assert events_of(.Claude, [r#"{"type":"control_response","response":{"subtype":"error","request_id":"start","error":"bad setup"}}"#]) == [.Error { message: "bad setup" }]
+}
+
+test "claude is set up, answered and interrupted" {
+    let d = DriverParser.new(ask(.Claude))
+    assert d.opening() == "{\"type\":\"control_request\",\"request_id\":\"start\",\"request\":{\"subtype\":\"initialize\"}}\n{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"say \\\"hi\\\"\"}]}}\n"
+    let told = DriverParser.new(DriverRequest { instructions: .Some("Be \"brief\""), ..ask(.Claude) })
+    assert told.opening().contains(r#""request":{"subtype":"initialize","appendSystemPrompt":"Be \"brief\""}}"#)
+    let blank = DriverParser.new(DriverRequest { instructions: .Some(" \n"), ..ask(.Claude) })
+    assert !blank.opening().contains("appendSystemPrompt")
+
+    let ask_line = r#"{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"}}}"#
+    let _ = d.feed(ask_line)
+    assert d.answer("r1", true) == .Some(r#"{"type":"control_response","response":{"subtype":"success","request_id":"r1","response":{"behavior":"allow","updatedInput":{"command":"ls"}}}}"#)
+    assert d.answer("r1", true) is .None
+    let _ = d.feed(ask_line)
+    assert d.answer("r1", false) == .Some(r#"{"type":"control_response","response":{"subtype":"success","request_id":"r1","response":{"behavior":"deny","message":"Denied by user"}}}"#)
+    let _ = d.feed(ask_line)
+    let _ = d.feed(r#"{"type":"control_cancel_request","request_id":"r1"}"#)
+    assert d.answer("r1", true) is .None
+
+    assert d.interrupt() == [r#"{"type":"control_request","request_id":"interrupt","request":{"subtype":"interrupt"}}"#]
+    assert d.interrupt().is_empty()
+    // Claude Code reports an interrupted turn as an error.
+    let step = d.feed(r#"{"type":"result","subtype":"error_during_execution","is_error":true}"#)
+    assert step.events == [.Done { resume_id: "" }]
+}
+
+test "claude's options" {
+    let plain = ask(.Claude).launch()?
+    assert plain.program == "claude"
+    assert plain.args == [
+        "-p", "--output-format", "stream-json", "--verbose", "--input-format", "stream-json", "--thinking=adaptive",
+        "--thinking-display=summarized", "--permission-prompt-tool=stdio", "--include-partial-messages",
+        "--permission-mode=default",
+    ]
+    assert plain.env == [("CLAUDE_CODE_ENTRYPOINT", .Some("sdk-ts")), ("NODE_OPTIONS", .None)]
+    let full = DriverRequest { effort: .Some("xhigh"), model: .Some("m"), mode: .Some("full-access"), resume_id: .Some("c1"), ..ask(.Claude) }
+    let args = full.launch()?.args
+    assert args.view_of()[10..args.len()] == ["--effort=xhigh", "--model=m", "--permission-mode=bypassPermissions", "--allow-dangerously-skip-permissions", "--resume=c1"]
+    for (mode, flag) in [("approval-required", "default"), ("manual", "default"), ("default", "default"), ("auto-accept-edits", "acceptEdits"), ("auto", "auto"), ("plan", "plan")] {
+        let args = DriverRequest { mode: .Some(mode.clone()), ..ask(.Claude) }.launch()?.args
+        assert args.contains("--permission-mode=$flag") && !args.contains("--allow-dangerously-skip-permissions")
+    }
+    assert (try DriverRequest { effort: .Some("huge"), ..ask(.Claude) }.launch()) is .Err(.InvalidArgument { .. })
+}
+
+const CODEX_READY: str = r#"{"id":1,"result":{"userAgent":"one"}}"#
+const CODEX_THREAD: str = r#"{"id":2,"result":{"thread":{"id":"x1"},"model":"m"}}"#
+const CODEX_TURN: str = r#"{"id":3,"result":{"turn":{"id":"u1","status":"inProgress"}}}"#
+
+test "codex is set up and prompted" {
+    let d = DriverParser.new(ask(.Codex))
+    assert d.opening() == "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"one\",\"title\":\"the One App\",\"version\":\"2.0.0\"},\"capabilities\":{\"experimentalApi\":true}}}\n"
+    assert d.feed(CODEX_READY).replies == [
+        r#"{"method":"initialized"}"#,
+        r#"{"id":2,"method":"thread/start","params":{"cwd":"/work","approvalPolicy":"on-request","sandbox":"workspace-write","approvalsReviewer":"user"}}"#,
+    ]
+    let step = d.feed(CODEX_THREAD)
+    assert step.events == [.Started { native_id: "x1" }]
+    assert step.replies == [r#"{"id":3,"method":"turn/start","params":{"threadId":"x1","input":[{"type":"text","text":"say \"hi\""}],"summary":"auto"}}"#]
+    assert d.feed(CODEX_TURN).is_quiet()
+
+    let again = DriverRequest { resume_id: .Some("x1"), model: .Some("m"), effort: .Some("high"), instructions: .Some("Be brief"), ..ask(.Codex) }
+    let d = DriverParser.new(again)
+    assert d.feed(CODEX_READY).replies[1] == r#"{"id":2,"method":"thread/resume","params":{"cwd":"/work","approvalPolicy":"on-request","sandbox":"workspace-write","approvalsReviewer":"user","threadId":"x1","model":"m","developerInstructions":"Be brief"}}"#
+    assert d.feed(CODEX_THREAD).replies[0].ends_with(r#""summary":"auto","model":"m","effort":"high"}}"#)
+
+    for (mode, approval, sandbox, reviewer) in [
+        ("approval-required", "untrusted", "read-only", "user"),
+        ("plan", "untrusted", "read-only", "user"),
+        ("auto-accept-edits", "on-request", "workspace-write", "user"),
+        ("auto", "on-request", "workspace-write", "auto_review"),
+        ("full-access", "never", "danger-full-access", "user"),
+    ] {
+        let d = DriverParser.new(DriverRequest { mode: .Some(mode.clone()), ..ask(.Codex) })
+        assert d.feed(CODEX_READY).replies[1].contains("\"approvalPolicy\":\"$approval\",\"sandbox\":\"$sandbox\",\"approvalsReviewer\":\"$reviewer\"")
+    }
+    let launch = ask(.Codex).launch()?
+    assert launch.program == "codex" && launch.args == ["app-server", "-c", "thread_unload_delay_secs=0"]
+}
+
+/// A Codex parser whose turn is running.
+priv fn codex_at_work() -> DriverParser {
+    let d = DriverParser.new(ask(.Codex))
+    let _ = feed_all(mut d, [CODEX_READY.clone(), CODEX_THREAD.clone(), CODEX_TURN.clone()])
+    d
 }
 
 test "codex output becomes events" {
-    let got = events_of(.Codex, [
-        "WARNING: This thread is configured to ask a human for approval.",
-        r#"{"type":"thread.started","thread_id":"x1"}"#,
-        r#"{"type":"turn.started"}"#,
-        r#"{"type":"item.started","item":{"id":"i1","type":"tool_call","tool":"exec"}}"#,
-        r#"{"type":"item.started","item":{"id":"i2","type":"command_execution","command":"cat a","status":"in_progress"}}"#,
-        r#"{"type":"error","message":"Reconnecting"}"#,
-        r#"{"type":"item.completed","item":{"id":"i2","type":"command_execution","command":"cat a","aggregated_output":"hello\n","exit_code":0,"status":"completed"}}"#,
-        r#"{"type":"item.completed","item":{"id":"i1","type":"tool_call","tool":"exec"}}"#,
-        r#"{"type":"item.completed","item":{"id":"i3","type":"agent_message","text":"done"}}"#,
-        r#"{"type":"turn.completed","usage":{}}"#,
+    let d = codex_at_work()
+    let got = feed_all(mut d, [
+        r#"{"method":"turn/started","params":{"threadId":"x1","turn":{"id":"u1","status":"inProgress"}}}"#,
+        r#"{"method":"item/started","params":{"threadId":"x1","item":{"type":"reasoning","id":"i0"}}}"#,
+        r#"{"method":"item/reasoning/summaryTextDelta","params":{"threadId":"x1","itemId":"i0","delta":"Hmm"}}"#,
+        r#"{"method":"item/started","params":{"threadId":"x1","item":{"type":"commandExecution","id":"i2","command":"cat a","status":"inProgress"}}}"#,
+        r#"{"method":"item/completed","params":{"threadId":"x1","item":{"type":"commandExecution","id":"i2","command":"cat a","status":"completed","aggregatedOutput":"hello\n"}}}"#,
+        r#"{"method":"item/completed","params":{"threadId":"x1","item":{"type":"mcpToolCall","id":"i3","tool":"search","status":"failed"}}}"#,
+        r#"{"method":"error","params":{"threadId":"x1","error":{"message":"Reconnecting"},"willRetry":true}}"#,
+        r#"{"method":"item/agentMessage/delta","params":{"threadId":"x2","delta":"from a sub-agent"}}"#,
+        r#"{"method":"turn/completed","params":{"threadId":"x2","turn":{"id":"u9","status":"completed"}}}"#,
+        r#"{"method":"item/agentMessage/delta","params":{"threadId":"x1","delta":"do"}}"#,
+        r#"{"method":"item/agentMessage/delta","params":{"threadId":"x1","delta":"ne"}}"#,
+        r#"{"method":"item/completed","params":{"threadId":"x1","item":{"type":"agentMessage","id":"i4","text":"done"}}}"#,
+        r#"{"method":"turn/completed","params":{"threadId":"x1","turn":{"id":"u1","status":"completed","error":null}}}"#,
     ])
     assert got == [
-        .ToolStart {
-            tool_id: "i2",
-            name: "command_execution",
-            input_json: r#"{"id":"i2","type":"command_execution","command":"cat a","status":"in_progress"}"#,
-        },
+        .Thinking { text: "Hmm" },
+        .ToolStart { tool_id: "i2", name: "commandExecution", input_json: r#"{"type":"commandExecution","id":"i2","command":"cat a","status":"inProgress"}"# },
         .ToolEnd { tool_id: "i2", output: "hello\n", is_error: false },
-        .Delta { text: "done" },
+        .ToolStart { tool_id: "i3", name: "search", input_json: r#"{"type":"mcpToolCall","id":"i3","tool":"search","status":"failed"}"# },
+        .ToolEnd { tool_id: "i3", output: r#"{"type":"mcpToolCall","id":"i3","tool":"search","status":"failed"}"#, is_error: true },
+        .Delta { text: "do" },
+        .Delta { text: "ne" },
         .Done { resume_id: "x1" },
     ]
-    assert events_of(.Codex, [r#"{"type":"turn.failed","error":{"message":"no credit"}}"#]) == [.Error { message: "no credit" }]
-    assert events_of(.Codex, [r#"{"type":"error","message":"offline"}"#]) == [.Error { message: "offline" }]
+    let d = codex_at_work()
+    let step = d.feed(r#"{"method":"turn/completed","params":{"threadId":"x1","turn":{"id":"u1","status":"failed","error":{"message":"no credit"}}}}"#)
+    assert step.events == [.Error { message: "no credit" }]
+    assert events_of(.Codex, [r#"{"id":1,"error":{"code":-32600,"message":"bad"}}"#]) == [.Error { message: "bad" }]
+    assert events_of(.Codex, [r#"{"method":"error","params":{"error":{"message":"offline"},"willRetry":false}}"#]) == [.Error { message: "offline" }]
 }
 
-test "opencode output becomes events" {
-    let tool = r#"{"type":"tool_use","sessionID":"o1","part":{"type":"tool","id":"c1","tool":"shell","state":{"status":"completed","input":{"command":"cat a"},"output":"hello\n"}}}"#
-    let more = r#"{"type":"step_finish","sessionID":"o1","part":{"reason":"tool-calls"}}"#
-    let start: DriverEvent = .ToolStart { tool_id: "c1", name: "shell", input_json: r#"{"command":"cat a"}"# }
-    let end: DriverEvent = .ToolEnd { tool_id: "c1", output: "hello\n", is_error: false }
-    assert events_of(.OpenCode, [
-        tool.clone(),
-        more.clone(),
-        r#"{"type":"text","sessionID":"o1","part":{"type":"text","text":"done"}}"#,
-        r#"{"type":"step_finish","sessionID":"o1","part":{"reason":"stop"}}"#,
-    ]) == [start.clone(), end.clone(), .Delta { text: "done" }, .Done { resume_id: "o1" }]
-    // Stopping between steps isn't finishing.
-    assert events_of(.OpenCode, [tool, more]) == [start.clone(), end.clone(), .Error { message: "The agent stopped before it finished." }]
+test "codex approvals keep their own numbers" {
+    // Codex counts its requests from 0, so sooner or later they match ours.
+    for id in ["0", "3"] {
+        let d = codex_at_work()
+        let command = "{\"id\":$id,\"method\":\"item/commandExecution/requestApproval\",\"params\":{\"threadId\":\"x1\",\"command\":\"ls\"}}"
+        let step = d.feed(command)
+        assert step.events == [.ApprovalRequest { request_id: id.clone(), tool: "commandExecution", input_json: r#"{"threadId":"x1","command":"ls"}"# }]
+        assert d.answer(id, true) == .Some("{\"id\":$id,\"result\":{\"decision\":\"accept\"}}")
+        assert d.answer(id, true) is .None
+    }
+    // Even before we've had an answer to a request with the same ID.
+    let d = DriverParser.new(ask(.Codex))
+    let step = d.feed(r#"{"id":1,"method":"item/fileChange/requestApproval","params":{"itemId":"i1"}}"#)
+    assert step.replies.is_empty() && step.events.len() == 1
+    assert d.answer("1", false) == .Some(r#"{"id":1,"result":{"decision":"decline"}}"#)
+    assert d.feed(CODEX_READY).replies.len() == 2
+
+    let d = codex_at_work()
+    let wider = r#"{"id":4,"method":"item/permissions/requestApproval","params":{"threadId":"x1","permissions":{"network":{"enabled":true},"fileSystem":null}}}"#
+    let _ = d.feed(wider)
+    assert d.answer("4", true) == .Some(r#"{"id":4,"result":{"permissions":{"network":{"enabled":true},"fileSystem":null},"scope":"turn"}}"#)
+    let _ = d.feed(wider)
+    assert d.answer("4", false) == .Some(r#"{"id":4,"result":{"permissions":{},"scope":"turn"}}"#)
+    let _ = d.feed(wider)
+    let _ = d.feed(r#"{"method":"serverRequest/resolved","params":{"threadId":"x1","requestId":4}}"#)
+    assert d.answer("4", true) is .None
+    assert d.feed(r#"{"id":5,"method":"item/tool/call","params":{}}"#).replies == [r#"{"id":5,"error":{"code":-32601,"message":"Method not found"}}"#]
 }
+
+test "codex can be interrupted at any point" {
+    let stop = r#"{"id":4,"method":"turn/interrupt","params":{"threadId":"x1","turnId":"u1"}}"#
+    let d = codex_at_work()
+    assert d.interrupt() == [stop.clone()]
+    assert d.feed(r#"{"id":4,"result":{}}"#).is_quiet()
+    assert d.feed(r#"{"method":"turn/completed","params":{"threadId":"x1","turn":{"id":"u1","status":"interrupted"}}}"#).events == [.Done { resume_id: "x1" }]
+
+    // The prompt went out, but the turn has no ID yet.
+    let d = DriverParser.new(ask(.Codex))
+    let _ = feed_all(mut d, [CODEX_READY.clone(), CODEX_THREAD.clone()])
+    assert d.interrupt().is_empty()
+    assert d.feed(CODEX_TURN).replies == [stop]
+
+    // The prompt never goes out.
+    let d = DriverParser.new(ask(.Codex))
+    assert d.interrupt().is_empty()
+    let step = d.feed(CODEX_READY)
+    assert step.events == [.Done { resume_id: "" }] && step.replies.is_empty()
+}
+
+const ACP_READY: str = r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"resume":{}}}}}"#
 
 test "an ACP agent is set up, prompted and answered" {
-    let d = DriverParser.new(ask(.Acp { program: "agent", args: ["acp"] }))
+    let d = DriverParser.new(ask(DriverKind.acp("agent", ["acp"])))
     assert d.opening().contains("\"method\":\"initialize\"")
-    let step = d.feed(r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}"#)
-    assert step.replies == [r#"{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/work","mcpServers":[]}}"#]
+    assert d.feed(ACP_READY).replies == [r#"{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/work","mcpServers":[]}}"#]
     let step = d.feed(r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"a1"}}"#)
+    assert step.events == [.Started { native_id: "a1" }]
     assert step.replies == [r#"{"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"a1","prompt":[{"type":"text","text":"say \"hi\""}]}}"#]
-    let step = d.feed(r#"{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":"t1","title":"shell","status":"pending","rawInput":{"command":"ls"}}}}"#)
-    assert step.events == [.ToolStart { tool_id: "t1", name: "shell", input_json: r#"{"command":"ls"}"# }]
 
-    let ask_line = r#"{"jsonrpc":"2.0","id":"p-7","method":"session/request_permission","params":{"toolCall":{"toolCallId":"t1","title":"ls"},"options":[{"optionId":"always","kind":"allow_always"},{"optionId":"once","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}]}}"#
+    let ask_line = r#"{"jsonrpc":"2.0","id":"p-7","method":"session/request_permission","params":{"toolCall":{"toolCallId":"t1","title":"ls"},"options":[{"optionId":"always","kind":"allow_always"},{"optionId":"yes","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}]}}"#
     let step = d.feed(ask_line)
     assert step.events == [.ApprovalRequest { request_id: "\"p-7\"", tool: "ls", input_json: r#"{"toolCallId":"t1","title":"ls"}"# }]
-    assert d.answer("\"p-7\"", true) == .Some(r#"{"jsonrpc":"2.0","id":"p-7","result":{"outcome":{"outcome":"selected","optionId":"once"}}}"#)
+    assert d.answer("\"p-7\"", true) == .Some(r#"{"jsonrpc":"2.0","id":"p-7","result":{"outcome":{"outcome":"selected","optionId":"yes"}}}"#)
     assert d.answer("\"p-7\"", true) is .None
     let _ = d.feed(ask_line)
     assert (d.answer("\"p-7\"", false) ?? "").contains("\"optionId\":\"no\"")
 
     let step = d.feed(r#"{"jsonrpc":"2.0","id":9,"method":"fs/read_text_file","params":{"path":"/etc/passwd"}}"#)
     assert step.events.is_empty() && step.replies[0].contains("-32601")
-    let step = d.feed(r#"{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"completed","content":[{"type":"content","content":{"type":"text","text":"a.txt"}}]}}}"#)
-    assert step.events == [.ToolEnd { tool_id: "t1", output: "a.txt", is_error: false }]
-    let step = d.feed(r#"{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hi"}}}}"#)
+    let step = d.feed(r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"a1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hi"}}}}"#)
     assert step.events == [.Delta { text: "hi" }]
     let step = d.feed(r#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}"#)
     assert step.events == [.Done { resume_id: "a1" }]
     assert d.is_finished()
 }
 
-test "an ACP agent that can't load a session says so" {
-    let request = DriverRequest { resume_id: .Some("old"), ..ask(.Acp { program: "agent", args: [] }) }
-    let d = DriverParser.new(request)
+test "an ACP approval picks the narrowest option" {
+    let offered = r#"[{"optionId":"all","kind":"allow_always"},{"optionId":"never","kind":"reject_always"}]"#
+    // Saying yes once must not turn into yes for good.
+    assert acp_choice(offered, true) is .None
+    assert acp_choice(offered, false) == .Some("never")
+    let bare = r#"[{"optionId":"always"},{"optionId":"once"},{"optionId":"reject"}]"#
+    assert acp_choice(bare, true) == .Some("once")
+    assert acp_choice(bare, false) == .Some("reject")
+}
+
+test "an ACP agent goes on with an old session however it can" {
+    let kind = DriverKind.acp("agent", [])
+    let old = DriverRequest { resume_id: .Some("old"), ..ask(kind.clone()) }
+    let d = DriverParser.new(old)
+    assert d.feed(ACP_READY).replies == [r#"{"jsonrpc":"2.0","id":2,"method":"session/load","params":{"sessionId":"old","cwd":"/work","mcpServers":[]}}"#]
+    // What the agent repeats from before isn't part of this turn.
+    assert d.feed(r#"{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"before"}}}}"#).is_quiet()
+    assert d.feed(r#"{"jsonrpc":"2.0","id":2,"result":{}}"#).events == [.Started { native_id: "old" }]
+
+    let d = DriverParser.new(old)
+    assert d.feed(r#"{"jsonrpc":"2.0","id":1,"result":{"agentCapabilities":{"sessionCapabilities":{"resume":{}}}}}"#).replies[0].contains("\"session/resume\"")
+    let d = DriverParser.new(DriverRequest { resume_id: .Some("old"), ..ask(DriverKind.antigravity()) })
+    assert d.feed(ACP_READY).replies[0].contains("\"session/resume\"")
+    let d = DriverParser.new(old)
     let step = d.feed(r#"{"jsonrpc":"2.0","id":1,"result":{"agentCapabilities":{}}}"#)
     assert step.events == [.Error { message: "This agent can't continue an old session." }]
 }
 
-test "a prompt, model or session ID can't become an option" {
-    let sneaky = DriverRequest { prompt: "--auto", ..ask(.OpenCode) }
-    assert sneaky.launch()?.args == ["run", "--format", "json", "--", "--auto"]
-    for kind in [DriverKind.Claude, DriverKind.Codex, DriverKind.OpenCode] {
-        assert !ask(kind.clone()).launch()?.args.contains("--auto")
-        assert (try DriverRequest { resume_id: .Some("--yolo"), ..ask(kind.clone()) }.launch()) is .Err(.InvalidArgument { .. })
-        assert (try DriverRequest { model: .Some("-x"), ..ask(kind.clone()) }.launch()) is .Err(.InvalidArgument { .. })
+test "opencode gets its permissions from the environment" {
+    for (mode, shell, edit) in [
+        ("default", "ask", "ask"),
+        ("approval-required", "ask", "ask"),
+        ("plan", "ask", "ask"),
+        ("auto-accept-edits", "ask", "allow"),
+        ("auto", "allow", "allow"),
+        ("full-access", "allow", "allow"),
+    ] {
+        let launch = DriverRequest { mode: .Some(mode.clone()), ..ask(DriverKind.opencode()) }.launch()?
+        assert launch.program == "opencode" && launch.args == ["acp"]
+        assert launch.env == [("OPENCODE_CONFIG_CONTENT", .Some("{\"permission\":{\"shell\":\"$shell\",\"edit\":\"$edit\",\"external_directory\":\"$shell\"}}"))]
     }
-    let again = DriverRequest { resume_id: .Some("x1"), model: .Some("m"), ..ask(.Codex) }
-    assert again.launch()?.args == ["exec", "resume", "--json", "--model=m", "x1", "-"]
+}
+
+const OPENCODE_OPTIONS: str = r#""configOptions":[{"id":"model","category":"model"},{"id":"effort","category":"thought_level"},{"id":"mode","category":"mode"}]"#
+
+test "opencode is given a model, effort and mode in turn" {
+    let request = DriverRequest { model: .Some("go/m"), effort: .Some("high"), mode: .Some("plan"), instructions: .Some("Be brief"), ..ask(DriverKind.opencode()) }
+    let d = DriverParser.new(request)
+    let _ = d.feed(ACP_READY)
+    let step = d.feed("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"sessionId\":\"o1\",$OPENCODE_OPTIONS}}")
+    assert step.replies == [r#"{"jsonrpc":"2.0","id":3,"method":"session/set_config_option","params":{"sessionId":"o1","configId":"model","value":"go/m"}}"#]
+    let step = d.feed("{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{$OPENCODE_OPTIONS}}")
+    assert step.replies == [r#"{"jsonrpc":"2.0","id":4,"method":"session/set_config_option","params":{"sessionId":"o1","configId":"effort","value":"high"}}"#]
+    let step = d.feed("{\"jsonrpc\":\"2.0\",\"id\":4,\"result\":{$OPENCODE_OPTIONS}}")
+    assert step.replies == [r#"{"jsonrpc":"2.0","id":5,"method":"session/set_config_option","params":{"sessionId":"o1","configId":"mode","value":"plan"}}"#]
+    let step = d.feed(r#"{"jsonrpc":"2.0","id":5,"result":{}}"#)
+    assert step.replies == [r#"{"jsonrpc":"2.0","id":6,"method":"session/prompt","params":{"sessionId":"o1","prompt":[{"type":"text","text":"Be brief"},{"type":"text","text":"say \"hi\""}]}}"#]
+
+    // The new model has no efforts, so that step is skipped.
+    let d = DriverParser.new(request)
+    let _ = feed_all(mut d, [ACP_READY.clone(), "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"sessionId\":\"o1\",$OPENCODE_OPTIONS}}"])
+    assert d.feed(r#"{"jsonrpc":"2.0","id":3,"result":{"configOptions":[{"id":"mode"}]}}"#).replies[0].contains("\"configId\":\"mode\"")
+    // A refused model ends the turn instead of quietly using another one.
+    let d = DriverParser.new(request)
+    let _ = feed_all(mut d, [ACP_READY.clone(), "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"sessionId\":\"o1\",$OPENCODE_OPTIONS}}"])
+    assert d.feed(r#"{"jsonrpc":"2.0","id":3,"error":{"code":-32602,"message":"no such model"}}"#).events == [.Error { message: "no such model" }]
+}
+
+/// An ACP parser whose turn is running, in session `a1`.
+priv fn acp_at_work(move kind: DriverKind) -> DriverParser {
+    let d = DriverParser.new(ask(move kind))
+    let _ = feed_all(mut d, [ACP_READY.clone(), r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"a1"}}"#])
+    d
+}
+
+test "opencode's tools show once they have their input" {
+    let d = acp_at_work(DriverKind.opencode())
+    let running = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"a1","update":{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"in_progress","title":"echo hi","rawInput":{"command":"echo hi"}}}}"#
+    let ask_line = r#"{"jsonrpc":"2.0","id":0,"method":"session/request_permission","params":{"sessionId":"a1","toolCall":{"toolCallId":"t1","name":"shell","title":"echo hi"},"options":[{"optionId":"once","kind":"allow_once"},{"optionId":"always","kind":"allow_always"},{"optionId":"reject","kind":"reject_once"}]}}"#
+    let got = feed_all(mut d, [
+        r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"a1","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Hmm"}}}}"#,
+        r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"a1","update":{"sessionUpdate":"tool_call","toolCallId":"t1","name":"shell","title":"shell","status":"pending","rawInput":{}}}}"#,
+        running.clone(),
+        ask_line,
+        running,
+        r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"a1","update":{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"completed","content":[{"type":"content","content":{"type":"text","text":"hi\n"}}]}}}"#,
+        r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"child","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"from a sub-agent"}}}}"#,
+    ])
+    assert got == [
+        .Thinking { text: "Hmm" },
+        .ToolStart { tool_id: "t1", name: "shell", input_json: r#"{"command":"echo hi"}"# },
+        .ApprovalRequest { request_id: "0", tool: "shell", input_json: r#"{"toolCallId":"t1","name":"shell","title":"echo hi"}"# },
+        .ToolEnd { tool_id: "t1", output: "hi\n", is_error: false },
+    ]
+    assert d.answer("0", true) == .Some(r#"{"jsonrpc":"2.0","id":0,"result":{"outcome":{"outcome":"selected","optionId":"once"}}}"#)
+
+    // A tool may go straight from pending to done, with its input only in the first message.
+    let got = feed_all(mut d, [
+        r#"{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":"t2","title":"read","rawInput":{"path":"a"}}}}"#,
+        r#"{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":"t2","status":"failed","rawOutput":{"error":"gone"}}}}"#,
+    ])
+    assert got == [
+        .ToolStart { tool_id: "t2", name: "read", input_json: r#"{"path":"a"}"# },
+        .ToolEnd { tool_id: "t2", output: r#"{"error":"gone"}"#, is_error: true },
+    ]
+}
+
+test "an ACP turn can be interrupted" {
+    let cancel = r#"{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"a1"}}"#
+    let d = acp_at_work(DriverKind.antigravity())
+    let _ = d.feed(r#"{"jsonrpc":"2.0","id":"1","method":"session/request_permission","params":{"options":[]}}"#)
+    assert d.interrupt() == [cancel, r#"{"jsonrpc":"2.0","id":"1","result":{"outcome":{"outcome":"cancelled"}}}"#]
+    assert d.answer("\"1\"", true) is .None
+    assert d.feed(r#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"cancelled"}}"#).events == [.Done { resume_id: "a1" }]
+
+    // Nobody here cancelled, but the agent says the turn was.
+    let d = acp_at_work(DriverKind.opencode())
+    assert d.feed(r#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"cancelled"}}"#).events == [.Done { resume_id: "a1" }]
+    let d = acp_at_work(DriverKind.opencode())
+    assert d.feed(r#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"max_tokens"}}"#).events == [.Error { message: "The agent stopped early: max_tokens" }]
+
+    // The prompt never goes out.
+    let d = DriverParser.new(ask(DriverKind.opencode()))
+    let _ = d.feed(ACP_READY)
+    assert d.interrupt().is_empty()
+    let step = d.feed(r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"a1"}}"#)
+    assert step.replies.is_empty() && step.events == [.Started { native_id: "a1" }, .Done { resume_id: "a1" }]
+}
+
+test "antigravity gets its instructions, thinking level and mode" {
+    let launch = ask(DriverKind.antigravity()).launch()?
+    assert launch.program == "agy" && launch.args == ["acp"]
+    assert launch.env == [("AGY_CLI_DISABLE_AUTO_UPDATE", .Some("true"))]
+
+    let request = DriverRequest { effort: .Some("low"), instructions: .Some("Be brief"), ..ask(DriverKind.antigravity()) }
+    let d = DriverParser.new(request)
+    // It never sends `authenticate`, which could open a browser.
+    assert d.feed(ACP_READY).replies == [r#"{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/work","mcpServers":[],"_meta":{"antigravity":{"systemPrompt":{"append":"Be brief"}}}}}"#]
+    let opened = r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"g1","modes":{"currentModeId":"default","availableModes":[{"id":"default"},{"id":"plan"}]},"configOptions":[{"id":"thought_level","category":"thought_level"}]}}"#
+    assert d.feed(opened).replies == [r#"{"jsonrpc":"2.0","id":3,"method":"session/set_config_option","params":{"sessionId":"g1","configId":"thought_level","value":"low"}}"#]
+    assert d.feed(r#"{"jsonrpc":"2.0","id":3,"result":{"configOptions":[]}}"#).replies == [r#"{"jsonrpc":"2.0","id":4,"method":"session/set_mode","params":{"sessionId":"g1","modeId":"default"}}"#]
+    assert d.feed(r#"{"jsonrpc":"2.0","id":4,"result":{}}"#).replies == [r#"{"jsonrpc":"2.0","id":5,"method":"session/prompt","params":{"sessionId":"g1","prompt":[{"type":"text","text":"say \"hi\""}]}}"#]
+
+    let d = DriverParser.new(DriverRequest { mode: .Some("plan"), ..ask(DriverKind.antigravity()) })
+    let _ = d.feed(ACP_READY)
+    assert d.feed(opened).replies[0].contains("\"modeId\":\"plan\"")
+
+    let signed_out = r#"{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authentication required"}}"#
+    assert events_of(DriverKind.antigravity(), [ACP_READY.clone(), signed_out.clone()]) == [.Error { message: "Antigravity isn't signed in on this device. Run `agy login` on it, then try again." }]
+    assert events_of(DriverKind.acp("agent", []), [ACP_READY.clone(), signed_out]) == [.Error { message: "Authentication required" }]
+}
+
+test "nothing in a request can become an option" {
+    for kind in [DriverKind.claude(), DriverKind.codex(), DriverKind.opencode(), DriverKind.antigravity()] {
+        let base = ask(kind.clone())
+        assert !DriverRequest { prompt: "--auto", ..base.clone() }.launch()?.args.contains("--auto")
+        for bad in ["--yolo", "-x", ""] {
+            assert (try DriverRequest { resume_id: .Some(bad.clone()), ..base.clone() }.launch()) is .Err(.InvalidArgument { .. })
+            assert (try DriverRequest { model: .Some(bad.clone()), ..base.clone() }.launch()) is .Err(.InvalidArgument { .. })
+            assert (try DriverRequest { effort: .Some(bad.clone()), ..base.clone() }.launch()) is .Err(.InvalidArgument { .. })
+            assert (try DriverRequest { mode: .Some(bad.clone()), ..base.clone() }.launch()) is .Err(.InvalidArgument { .. })
+        }
+        assert (try DriverRequest { mode: .Some("yolo"), ..base.clone() }.launch()) is .Err(.InvalidArgument { .. })
+    }
 }
 
 /// Plays the part of `claude`: reads the prompt, asks for approval, and reports the answer.
 const FAKE_CLAUDE: str = r##"#!/bin/sh
+[ "$CLAUDE_CODE_ENTRYPOINT" = sdk-ts ] || exit 3
+read -r setup
 read -r prompt
 echo '{"type":"system","subtype":"init","session_id":"c9"}'
 echo '{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"}}}'
@@ -139,7 +432,7 @@ case "$answer" in
   *'"behavior":"allow","updatedInput":{"command":"ls"}'*) said=yes ;;
   *) said=no ;;
 esac
-echo "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"$said\"}]}}"
+echo "{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"$said\"}}}"
 echo '{"type":"result","is_error":false,"session_id":"c9"}'
 cat >/dev/null
 "##
@@ -149,7 +442,7 @@ priv fn run_turn(
     policy: HostPolicy,
     request: DriverRequest,
     approve: bool,
-) -> Vec<DriverEvent> needs { std.sys.Fs, std.sys.Process } fails { HostError, std.sys.IoError } {
+) -> Vec<DriverEvent> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { HostError, std.sys.IoError } {
     let r = DriverRun.start(policy, request)?
     errdefer DriverRun.stop(move r)
     let out: Vec<DriverEvent> = []
@@ -172,7 +465,7 @@ test "a turn runs through a real process" {
         let policy = test_policy(t)?
         let root = policy.roots[0].clone()
         std.sys.write_text(std.path.join(root, "claude"), FAKE_CLAUDE)?
-        std.sys.write_text(std.path.join(root, "codex"), "#!/bin/sh\ncat >/dev/null\necho 'please sign in' >&2\nexit 1\n")?
+        std.sys.write_text(std.path.join(root, "codex"), "#!/bin/sh\nread -r line\necho 'please sign in' >&2\nexit 1\n")?
         let _ = run_command(policy, "sh", ["-c", "chmod 755 claude codex"], root, 5_000)?
         for name in ["claude", "codex"] {
             policy.programs.push(AllowedProgram { name: name.clone(), path: std.path.join(root, name) })
@@ -180,12 +473,12 @@ test "a turn runs through a real process" {
         let asked: DriverEvent = .ApprovalRequest { request_id: "r1", tool: "Bash", input_json: r#"{"command":"ls"}"# }
 
         let request = DriverRequest { cwd: root.clone(), ..ask(.Claude) }
-        assert run_turn(policy, request, true)? == [asked.clone(), .Delta { text: "yes" }, .Done { resume_id: "c9" }]
-        assert run_turn(policy, request, false)? == [asked.clone(), .Delta { text: "no" }, .Done { resume_id: "c9" }]
+        assert run_turn(policy, request, true)? == [.Started { native_id: "c9" }, asked.clone(), .Delta { text: "yes" }, .Done { resume_id: "c9" }]
+        assert run_turn(policy, request, false)? == [.Started { native_id: "c9" }, asked.clone(), .Delta { text: "no" }, .Done { resume_id: "c9" }]
 
         let request = DriverRequest { cwd: root.clone(), ..ask(.Codex) }
         assert run_turn(policy, request, true)? == [.Error { message: "please sign in" }]
-        let request = DriverRequest { cwd: root.clone(), ..ask(.OpenCode) }
+        let request = DriverRequest { cwd: root.clone(), ..ask(DriverKind.opencode()) }
         assert try { let _ = run_turn(policy, request, true)?; false } catch { HostError.ProgramNotAllowed { .. } => true, _ => false }
     }
 }

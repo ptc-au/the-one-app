@@ -42,7 +42,7 @@ fn workspace_rows(a: App, mut v: ui.View<Msg>, i: u64, depth: u64) {
         }
         if holds || a.workspace == w.id {
             v.row("end", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
-                if a.workspace == w.id { icon_button(mut v, a, "new", "plus", "New session in ${w.name}", false, .NewSession { workspace: w.id.clone() }, FOLD_W, 13.0) }
+                if a.workspace == w.id { icon_button(mut v, a, "new", "plus", "New session in ${w.name}", false, .NewSession { workspace: w.id.clone(), driver: DRIVERS[0].clone() }, FOLD_W, 13.0, .Some(Menu { kind: .Session, group: a.areas[a.at].focused, workspace: w.id.clone() })) }
                 if !holds { v.spacer("fold", px(FOLD_W), px(1.0)); return }
                 icon_button(mut v, a, "fold", if folded { "caret-right" } else { "caret-down" }, "${if folded { "Expand" } else { "Collapse" }} ${w.name}", false, .Fold { id: w.id.clone() }, FOLD_W, 11.0)
             }
@@ -80,7 +80,7 @@ fn thing_row(a: App, mut v: ui.View<Msg>, t: Thing, depth: u64) {
 
 fn session_row(a: App, mut v: ui.View<Msg>, s: Session, depth: u64) {
     let on = a.areas[a.at].owner == s.id
-    rail_row(mut v, "session-${s.id}", s.title, depth, on, ROW_H, .Some(.PickSession { id: s.id.clone() }), { mut v => { let (name, rgb) = driver_mark(s.driver); icon(mut v, a, "icon", name, 17.0, if rgb == CLAUDE { rgb } else { T2 }) } }) { mut v, room =>
+    rail_row(mut v, "session-${s.id}", s.title, depth, on, ROW_H, .Some(.PickSession { id: s.id.clone() }), { mut v => { let (name, rgb) = driver_mark(s.driver); icon(mut v, a, "icon", name, 17.0, if rgb == T1 { T2 } else { rgb }) } }) { mut v, room =>
         line(mut v, "name", s.title, room - 16.0, T1, 13.0, if on { SANS_MEDIUM } else { SANS })
         if needs_you(s) { dot(mut v, "dot") }
     }

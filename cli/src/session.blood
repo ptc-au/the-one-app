@@ -21,10 +21,14 @@ struct SessionLog {
 /// An agent at work.
 linear struct Turn {
     session_id: str, driver: str, run: one.core.device_link.DriverRun
-    /// Text that came in pieces and isn't in the transcript yet.
-    text: str
+    said: Said
     needs_approval: bool
+    /// When to end an agent that was asked to stop and doesn't, or 0 when nobody asked.
+    stop_by_ms: i64
 }
+
+/// What an agent sent in pieces and isn't in the transcript yet.
+struct Said { thinking: str = "", text: str = "" }
 
 /// The names a session may have, since it becomes a file name.
 priv fn check_session_id(id: str) fails { Failure } {
@@ -112,19 +116,26 @@ fn session_ids(d: Device) -> Vec<str> needs { std.sys.Fs } fails { Failure } {
     out
 }
 
-/// What a driver's name in a session means here.
-fn driver_kind(name: str) -> one.core.device_link.DriverKind fails { Failure } {
+/// What a driver's name in a session means here. `options` are the session's, where `acp` keeps its `command` and `args`.
+fn driver_kind(name: str, options: std.json.Value) -> one.core.device_link.DriverKind fails { Failure } {
     if name.starts_with("acp:") {
         let line: str = name[4..name.len()].clone()
         let words: Vec<str> = []
         for w in line.split(" ") { if !w.is_empty() { words.push(w.clone()) } }
         if words.is_empty() { fail Failure { message: "'${name}' names no program" } }
-        return .Acp { program: words[0].clone(), args: words[1..words.len()].to_vec() }
+        return one.core.device_link.DriverKind.acp(words[0], words[1..words.len()])
     }
     match name {
-        "claude" | "claude-code" => .Claude,
-        "codex" => .Codex,
-        "opencode" => .OpenCode,
+        "claude" | "claude-code" => one.core.device_link.DriverKind.claude(),
+        "codex" => one.core.device_link.DriverKind.codex(),
+        "opencode" => one.core.device_link.DriverKind.opencode(),
+        "antigravity" => one.core.device_link.DriverKind.antigravity(),
+        "acp" => {
+            let program = text_at(options, "command")
+            if program.is_empty() { fail Failure { message: "say which ACP agent to run, in the session's command option" } }
+            let args = [v.as_str() ?? fail Failure { message: "the session's args must be text" } for v in items_at(options, "args")]
+            one.core.device_link.DriverKind.acp(program, args)
+        },
         _ => fail Failure { message: "this device has no driver '${name}'" },
     }
 }
@@ -140,20 +151,25 @@ priv fn shortened(text: str) -> str {
 /// `text` as it is when it's JSON, or as a JSON string.
 priv fn json_or_text(text: str) -> str { (std.json.Value.parse(text) ?? return quoted(text)).encode() }
 
-/// Puts one event in the transcript. Text waits until something else happens, since some agents send it a few
-/// letters at a time.
-fn SessionLog.record(mut s: SessionLog, d: Device, mut text: str, event: one.core.device_link.DriverEvent) needs { one.core.crypto.Sodium } {
-    if event is .Delta { text: more } { text.push(more); return }
-    if !text.is_empty() {
-        s.add(d, .Assistant, "{\"text\":${quoted(text)}}")
-        text = ""
-    }
+/// Puts one event in the transcript. Text and thinking wait until something else happens, since some agents send them
+/// a few letters at a time. Thinking goes in first, so it never splits a reply.
+fn SessionLog.record(mut s: SessionLog, d: Device, mut said: Said, event: one.core.device_link.DriverEvent, was_stopped: bool) needs { one.core.crypto.Sodium } {
     match event {
-        .Delta { .. } => (),
+        .Delta { text } => { said.text.push(text); return },
+        .Thinking { text } => { said.thinking.push(text); return },
+        .Started { .. } => return,
+        _ => (),
+    }
+    // Signed frames have no role for thinking. The server shows this `type` as one.
+    if !said.thinking.trim().is_empty() { s.add(d, .System, "{\"type\":\"thinking\",\"text\":${quoted(shortened(said.thinking))}}") }
+    if !said.text.is_empty() { s.add(d, .Assistant, "{\"text\":${quoted(said.text)}}") }
+    said = Said {}
+    match event {
+        .Delta { .. } | .Thinking { .. } | .Started { .. } => (),
         .ToolStart { tool_id, name, input_json } => s.add(d, .Tool, "{\"type\":\"tool_start\",\"id\":${quoted(tool_id)},\"name\":${quoted(name)},\"input\":${json_or_text(shortened(input_json))}}"),
         .ToolEnd { tool_id, output, is_error } => s.add(d, .Tool, "{\"type\":\"tool_end\",\"id\":${quoted(tool_id)},\"ok\":${!is_error},\"output\":${quoted(shortened(output))}}"),
         .ApprovalRequest { request_id, tool, input_json } => s.add(d, .System, "{\"type\":\"approval_request\",\"id\":${quoted(request_id)},\"text\":${quoted("Wants to use ${tool}. Allow it with: one session approve ${s.chain.session_id} ${request_id}")},\"title\":${quoted(tool)},\"detail\":${json_or_text(shortened(input_json))}}"),
-        .Done { .. } => s.add(d, .System, "{\"type\":\"done\",\"status\":\"completed\"}"),
+        .Done { .. } => s.add(d, .System, if was_stopped { "{\"type\":\"done\",\"status\":\"interrupted\",\"text\":\"Stopped\"}" } else { "{\"type\":\"done\",\"status\":\"completed\"}" }),
         .Error { message } => s.add(d, .System, "{\"type\":\"error\",\"error\":${quoted(shortened(message))}}"),
     }
 }

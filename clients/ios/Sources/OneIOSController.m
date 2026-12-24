@@ -10,7 +10,7 @@
 #import "DevConfig.h"
 #endif
 
-static const NSTimeInterval kPollSeconds = 3;
+static const NSTimeInterval kPollSeconds = 2.0;
 /// Used until a person picks another in Settings.
 static NSString *const kDefaultServer = @"https://workspace.pizzly-chromatic.ts.net:8780";
 
@@ -123,7 +123,16 @@ static NSString *serverFrom(NSString *typed) {
 - (void)stop {
     [_timer invalidate];
     _timer = nil;
+    [self dropQuickReads];
 }
+
+/// An agent often answers a moment after an action, so this looks again before the next poll is due.
+- (void)readSoon {
+    [self dropQuickReads];
+    for (NSNumber *delay in @[@1.0, @2.5]) [self performSelector:@selector(read) withObject:nil afterDelay:delay.doubleValue];
+}
+
+- (void)dropQuickReads { [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(read) object:nil]; }
 
 #pragma mark Blood
 
@@ -241,6 +250,7 @@ static NSString *serverFrom(NSString *typed) {
         if (status >= 200 && status < 300) {
             NSString *page = textIn(answer, @"open");
             if (page.length) [me open:page];
+            if (me->_timer) [me readSoon];
         } else {
             NSMutableDictionary *news = [@{@"notice": status ? textIn(answer, @"error") ?: [NSString stringWithFormat:@"Core said no (status %ld)", (long)status] : @"Core didn't answer"} mutableCopy];
             // Blood puts a message back in its field. Nothing else is worth keeping, least of all a secret.
@@ -302,6 +312,7 @@ static NSString *serverFrom(NSString *typed) {
     NSString *token = [typedToken stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     if (token.length && !keychainSetToken(server, token)) { [self news:@{@"notice": @"The Keychain didn't save the token"}]; return; }
     // Whatever was under way belonged to the server and token before.
+    [self dropQuickReads];
     [_reading cancel];
     [_posting cancel];
     _reading = _posting = nil;

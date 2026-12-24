@@ -1,0 +1,9 @@
+id = "antigravity"
+name = "Antigravity"
+version = "0.1.0"
+description = "Runs sessions with the Antigravity CLI."
+entry = "index.ts"
+requires = ["session"]
+caps = [
+  { kind = "device.process", targets = ["agy"] },
+]

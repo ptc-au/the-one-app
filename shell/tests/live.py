@@ -56,8 +56,11 @@ class Core(http.server.BaseHTTPRequestHandler):
             for s in world["sessions"]:
                 if s["id"] == body["id"]: s["private"] = body["private"]
         if body["action"] == "session.new":
-            world["sessions"].append({**world["sessions"][1], "id": "new", "workspace": body["id"], "title": "New session", "private": False, "messages": []})
-            return self.reply(200, b'{"ok":true,"id":"new"}')
+            world["sessions"].append({**world["sessions"][1], "id": (made := f"new{len(sent('session.new'))}"), "workspace": body["id"], "title": body["title"], "driver": body["driver"], "private": False, "messages": []})
+            return self.reply(200, json.dumps({"ok": True, "id": made}).encode())
+        if body["action"] == "session.stop":
+            for s in world["sessions"]:
+                if s["id"] == body["id"]: s["status"] = "idle"
         self.reply(200, b"{}")
 
 
@@ -321,7 +324,7 @@ try:
 
         # A new session opens by itself.
         click(192, ONE_OPEN)
-        check("New session reaches Core", [a["id"] for a in sent("session.new")] == ["one"], sent("session.new"))
+        check("New session reaches Core", [(a["id"], a["driver"], a["title"]) for a in sent("session.new")] == [("one", "claude-code", "Claude Code")], sent("session.new"))
         time.sleep(1.5)
         shot("new-session")
         check("and opens", is_gold(RAIL + 20) and not is_dim(HALF + 20) and not is_gold(HALF + 20) and pixel(60, 486) != (23, 23, 23), pixel(60, 486))
@@ -333,7 +336,27 @@ try:
         before = len(sent("share.private"))
         click(700, 477)
         got = sent("share.private")
-        check("Core decides about sharing", len(got) == before + 1 and got[-1]["id"] == "new" and not world["sessions"][-1]["private"], got)
+        check("Core decides about sharing", len(got) == before + 1 and got[-1]["id"] == "new1" and not world["sessions"][-1]["private"], got)
+        deny.clear()
+        x("key", "Escape")
+        time.sleep(.4)
+
+        # Another driver, from the arrow beside New Session. The Things are 860 wide in the middle of the 1200.
+        click(95, ONE_OPEN)
+        click(1181, 73)
+        shot("driver-menu")
+        click(1181, 92 + 5 + 30 + 15)
+        got = sent("session.new")
+        check("a driver can be picked", (got[-1]["driver"], got[-1]["title"]) == ("antigravity", "Antigravity"), got)
+        time.sleep(1.5)
+        world["sessions"][-1].update(status="running", messages=[{"role": "user", "text": "Get it under 100."}, {"role": "thinking", "text": "Most of it is heap that Windows never gets back. " * 9}, {"role": "tool", "text": "Edited build.rs"}, {"role": "assistant", "text": "It settles at 97 MB."}])
+        time.sleep(4)
+        shot("running")
+        click(1165, 867)
+        got = sent("session.stop")
+        check("Stop reaches Core", [a["id"] for a in got] == ["new2"], got)
+        time.sleep(2)
+        shot("stopped")
 
     if PART == "tabs":
         click(95, ONE)

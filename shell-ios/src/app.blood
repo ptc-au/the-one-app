@@ -17,6 +17,8 @@ pub enum Msg {
     AllSessions { open: bool }
     Type { field: Field }
     Send
+    /// Ends the turn that is running.
+    Stop
     Targets { open: bool }
     Handoff { device: str }
     SecretSave
@@ -205,6 +207,7 @@ pub fn App.update(mut a: App, move msg: Msg) {
             if field == .Secret { a.secret_for = a.ask_id() ?? "" }
         }
         .Send => a.send()
+        .Stop => if a.reachable() { let id = a.session.clone(); a.core("session.stop", id, "") }
         .Targets { open } => { a.targets = open; a.typing = .Nothing }
         .Handoff { device } => if a.reachable() {
             let id = a.session.clone()

@@ -7,9 +7,23 @@ fn turn(mut v: ui.View<Msg>, a: App, i: u64, t: Turn, w: f32) {
             let st = v.style(ui.Style { radius: 10.0, bg: .Some(tone(FILL)), pad: ui.Insets.xy(12.0, 9.0) })
             v.col("b", ui.Box { style: st, w: .Hug, h: .Hug, max_w: w - 36.0 }) { mut v => prose(mut v, "t", t.text, w - 60.0) }
         }
+        // Kept apart from the answer: small, quiet, and only its beginning.
+        "thinking" => v.row_at("turn", i, ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v => {
+            let bar = v.style(ui.Style { bg: .Some(tone(FILL2)), radius: 1.0 })
+            v.rect("bar", ui.Box { style: bar, w: px(2.0), h: .Fill })
+            prose(mut v, "t", gist(t.text), w - 14.0, 12.0, SANS, T2)
+        } }
         "tool" => v.row_at("turn", i, ui.Box { w: .Fill, h: .Hug, gap: 9.0, align: .Center }) { mut v => { icon(mut v, a, "i", "check", 13.0); line(mut v, "t", t.text, w - 24.0, T2, 12.5) } }
         _ => v.col_at("turn", i, ui.Box { w: .Fill, h: .Hug }) { mut v => prose(mut v, "t", t.text, w - 2.0) }
     }
+}
+
+const GIST: u64 = 280
+
+/// The beginning of a long text, on one line.
+pub fn gist(s: str) -> str {
+    let one = std.text.join([x.clone() for x in s.split_whitespace()], " ")
+    if one.len() <= GIST { one } else { "${one[0..one.floor_char_boundary(GIST)]}…" }
 }
 
 /// Core draws this, not a plugin: the value goes straight to Core and the session only learns that it exists.
@@ -20,7 +34,7 @@ fn ask_card(mut v: ui.View<Msg>, a: App, s: Session, ask: Ask, secret: Edit, w: 
             tile(mut v, a, "lock", "lock-key", GOLD)
             v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
                 line(mut v, "a", ask.label, w - 70.0, T1, 13.0, SANS_SEMIBOLD)
-                line(mut v, "b", "${s.driver} never sees it", w - 70.0, T2, 12.0)
+                line(mut v, "b", "${driver_label(s.driver)} never sees it", w - 70.0, T2, 12.0)
             }
         }
         if !ask.allow.is_empty() { chip(mut v, "allow", "allow_hosts: ${ask.allow}", T1, w - 18.0) }
@@ -127,9 +141,13 @@ pub fn draw_chat(a: App, mut v: ui.View<Msg>, session: str, room: f32) {
                     let (name, rgb) = driver_mark(s.driver)
                     icon(mut v, a, "i", name, 14.0, rgb)
                     let device = a.world.device_name(s.device)
-                    // Everything else in this row takes 168.
-                    let (driver_w, device_w) = chat_names(wide - 168.0, text_w(mut v, s.driver, 12.0), text_w(mut v, device, 12.0))
-                    if driver_w > 0.0 { line(mut v, "d", s.driver, driver_w, T2, 12.0); v.spacer("gap", px(4.0), px(1.0)) }
+                    let running = s.status == "running"
+                    // In a narrow pane its square alone says Stop.
+                    let stop_w: f32 = if !running { 0.0 } else if wide >= ROOMY - 80.0 { text_w(mut v, "Stop", 12.0, SANS_MEDIUM) + 33.0 } else { 28.0 }
+                    // Everything else in this row takes 168, and the gap before Stop 6.
+                    let label = driver_label(s.driver)
+                    let (driver_w, device_w) = chat_names(wide - 168.0 - (if running { stop_w + 6.0 } else { 0.0 }), text_w(mut v, label, 12.0), text_w(mut v, device, 12.0))
+                    if driver_w > 0.0 { line(mut v, "d", label, driver_w, T2, 12.0); v.spacer("gap", px(4.0), px(1.0)) }
                     let hand = ui.Style { radius: 6.0, hover_bg: .Some(mix(0xffffff, 0.12)) }
                     press(mut v, "hand", "Handoff", hand, ui.Box { w: .Hug, h: px(26.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }, chat.targets, .Some(.Targets { session: s.id.clone(), open: !chat.targets })) { mut v =>
                         icon(mut v, a, "i", device_icon(device_os(a, s.device)), 14.0)
@@ -137,6 +155,14 @@ pub fn draw_chat(a: App, mut v: ui.View<Msg>, session: str, room: f32) {
                         icon(mut v, a, "c", "caret-down", 10.0)
                     }
                     v.space()
+                    if running {
+                        let look = ui.Style { radius: 6.0, bg: .Some(tone(FILL)), hover_bg: .Some(tone(FILL2)) }
+                        press(mut v, "stop", "Stop", look, ui.Box { w: px(stop_w), h: px(28.0), gap: 7.0, align: .Center, justify: .Center }, false, .Some(.Stop { session: s.id.clone() })) { mut v =>
+                            let square = v.style(ui.Style { radius: 2.0, bg: .Some(tone(T1)) })
+                            v.rect("i", ui.Box { style: square, w: px(9.0), h: px(9.0) })
+                            if stop_w > 28.0 { say(mut v, "t", "Stop", T1, 12.0, SANS_MEDIUM) }
+                        }
+                    }
                     let go = !chat.draft.trim().is_empty()
                     let up = ui.Style { radius: 6.0, bg: .Some(tone(if go { T1 } else { FILL })), hover_bg: .Some(tone(if go { 0xffffffu32 } else { FILL })) }
                     press(mut v, "up", "Send", up, ui.Box { w: px(28.0), h: px(28.0), align: .Center, justify: .Center }, false, .Some(.Send { session: s.id.clone() })) { mut v => icon(mut v, a, "i", "arrow-up", 15.0, if go { BG } else { T2 }) }

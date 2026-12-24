@@ -9,6 +9,14 @@ const THREAD_ID = 2;
 const TURN_ID = 3;
 const INTERRUPT_ID = 4;
 
+/** The reviewer is always set. Without it Codex keeps the last turn's, or picks its own reviewer over the person. */
+const MODES: Record<string, { sandbox: string; approvalPolicy: string; approvalsReviewer: string }> = {
+  "approval-required": { sandbox: "read-only", approvalPolicy: "untrusted", approvalsReviewer: "user" },
+  "auto-accept-edits": { sandbox: "workspace-write", approvalPolicy: "on-request", approvalsReviewer: "user" },
+  auto: { sandbox: "workspace-write", approvalPolicy: "on-request", approvalsReviewer: "auto_review" },
+  "full-access": { sandbox: "danger-full-access", approvalPolicy: "never", approvalsReviewer: "user" },
+};
+
 const INITIALIZE = {
   id: INITIALIZE_ID,
   method: "initialize",
@@ -57,9 +65,8 @@ export default {
         options_schema: {
           type: "object",
           properties: {
-            effort: { type: "string", title: "Reasoning", description: "One of the levels the model lists." },
-            sandbox: { enum: ["read-only", "workspace-write"], default: "workspace-write", title: "What it can change" },
-            approval: { enum: ["untrusted", "on-request"], default: "on-request", title: "When to ask first" },
+            effort: { enum: ["low", "medium", "high", "xhigh"], title: "Effort" },
+            mode: { enum: Object.keys(MODES), default: "approval-required", title: "When to ask first" },
           },
         },
       }),
@@ -98,6 +105,9 @@ export default {
       },
 
       async start(turn) {
+        const { effort, mode = "approval-required" } = turn.options;
+        if (!MODES[mode]) throw new Error(`Codex has no mode called ${mode}.`);
+
         const process = await spawn(turn.device, { command: COMMAND, args: ["app-server"], cwd: turn.cwd, signed: turn.signed });
         await write(turn.device, process.id, line(INITIALIZE));
         const instructions = turn.context.map((part) => `# ${part.source}\n\n${part.text}`).join("\n\n");
@@ -109,11 +119,10 @@ export default {
           thread: {
             cwd: turn.cwd,
             model: turn.model,
-            sandbox: turn.options.sandbox ?? "workspace-write",
-            approvalPolicy: turn.options.approval ?? "on-request",
+            ...MODES[mode],
             developerInstructions: instructions || null,
           },
-          input: { prompt: turn.prompt, effort: turn.options.effort ?? null },
+          input: { prompt: turn.prompt, effort: effort ?? null },
           turn_id: null,
           edits: {},
           asked: {},
@@ -169,7 +178,7 @@ export default {
           if (id !== undefined) {
             const request = `codex-${id}`;
             if (method === "item/commandExecution/requestApproval") {
-              state.asked[request] = id;
+              state.asked[request] = { id };
               events.push({
                 type: "approval_request",
                 id: request,
@@ -177,12 +186,20 @@ export default {
                 detail: { command: params.command, cwd: params.cwd, network: params.networkApprovalContext ?? null },
               });
             } else if (method === "item/fileChange/requestApproval") {
-              state.asked[request] = id;
+              state.asked[request] = { id };
               events.push({
                 type: "approval_request",
                 id: request,
                 title: params.reason ?? "Change files",
                 detail: { changes: state.edits[params.itemId] ?? null, folder: params.grantRoot ?? null },
+              });
+            } else if (method === "item/permissions/requestApproval") {
+              state.asked[request] = { id, permissions: params.permissions };
+              events.push({
+                type: "approval_request",
+                id: request,
+                title: params.reason ?? "Get more access",
+                detail: { permissions: params.permissions, cwd: params.cwd },
               });
             } else {
               await send({ id, error: { code: -32601, message: "Not supported" } });
@@ -222,7 +239,11 @@ export default {
 
       async answer({ state, id, allow, signed }) {
         const { [id]: request, ...asked } = state.asked;
-        await write(state.device, state.process, line({ id: request, result: { decision: allow ? "accept" : "decline" } }), { signed });
+        // Extra access is granted for this turn only. Granting nothing is how Codex is told no.
+        const result = request.permissions
+          ? { permissions: allow ? request.permissions : {}, scope: "turn" }
+          : { decision: allow ? "accept" : "decline" };
+        await write(state.device, state.process, line({ id: request.id, result }), { signed });
         return { ...state, asked };
       },
 

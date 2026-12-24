@@ -3,7 +3,7 @@ namespace one.core.plugin_host
 // The `ctx` calls that reach other plugins, Things, devices and the rest of Core. The caps are checked
 // here. What the caller may do is checked by `PluginStore.core_call`, or here through `role_on`.
 
-priv const SIGN_KINDS: [str; 5] = ["SessionTurn", "SessionApproval", "ScheduledPrompt", "InstallDeviceService", "SyncAgentContext"]
+priv const SIGN_KINDS: [str; 6] = ["SessionTurn", "SessionApproval", "SessionInterrupt", "ScheduledPrompt", "InstallDeviceService", "SyncAgentContext"]
 
 /// Calls that go straight to Core once the cap is there. `""` needs no cap.
 priv fn passed_on(op: str) -> Option<str> {

@@ -13,7 +13,7 @@ const CORE_SENDER: str = "core"
 /// Shells would turn a request into any command at all.
 priv const SHELLS: [str; 3] = ["bash", "zsh", "sh"]
 /// Agents run anything they like, so they only start from a session's turn.
-priv const AGENTS: [str; 3] = ["claude", "codex", "opencode"]
+priv const AGENTS: [str; 4] = ["claude", "codex", "opencode", "agy"]
 /// The device answers nothing else meanwhile, and the server counts it as offline after 90 seconds.
 priv const REQUEST_TIMEOUT_MS: i64 = 60_000
 

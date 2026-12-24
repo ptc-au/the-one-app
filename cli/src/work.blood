@@ -52,6 +52,7 @@ fn Work.run(mut w: Work, d: Device, command: one.core.device_link.DeviceCommand)
             "{}"
         },
         .SessionApproval { session_id, request_id, approved } => { w.approve(d, session_id, request_id, approved)?; "{}" },
+        .SessionInterrupt { session_id } => { w.interrupt(session_id); "{}" },
         .DeviceToolCall { service, method, args_json } => {
             let args = parse_json(args_json, "the arguments")?
             match service {
@@ -193,7 +194,7 @@ fn Work.start_next(mut w: Work, d: Device, id: str) needs { Api, Hands } fails {
         s.keep(d)?
         let problem = try {
             let run = start_agent(d, mut s, next)?
-            w.turns.push_linear(Turn { session_id: id.clone(), driver: next.driver.clone(), run: move run, text: "", needs_approval: false })
+            w.turns.push_linear(Turn { session_id: id.clone(), driver: next.driver.clone(), run: move run, said: Said {}, needs_approval: false, stop_by_ms: 0 })
             return
         } catch { Failure { message } => message }
         s.add(d, .System, "{\"type\":\"error\",\"error\":${quoted(problem)}}")
@@ -203,20 +204,15 @@ fn Work.start_next(mut w: Work, d: Device, id: str) needs { Api, Hands } fails {
 }
 
 priv fn start_agent(d: Device, mut s: SessionLog, p: Prompt) -> one.core.device_link.DriverRun needs { Api, Hands } fails { Failure } {
-    let config = thing_config(s.chain.session_id)?
-    let (cwd, model) = (text_at(config, "cwd"), text_at(config, "model"))
-    if cwd.is_empty() { cwd = d.policy.worktree_dir.clone() }
-    let kind = driver_kind(p.driver)?
+    let request = agent_request(d, thing_config(s.chain.session_id)?, p)?
     let is_first = s.native_id.is_empty() || s.native_driver != p.driver
+    if !is_first { request.resume_id = .Some(s.native_id.clone()) }
     let context = read_context(d, s.chain.session_id, is_first)
-    context.write_files(d, cwd, s.chain.session_id)
+    context.write_files(d, request.cwd, s.chain.session_id)
+    // An agent keeps these with its session, and takes no others when it goes on with one.
     if is_first {
+        request.instructions = context.instructions(s.chain.session_id)
         for why in context.problems { s.add(d, .System, "{\"text\":${quoted(why)}}") }
-    }
-    let request = one.core.device_link.DriverRequest {
-        kind, prompt: if is_first { context.before(p.text, s.chain.session_id) } else { p.text.clone() }, cwd
-        model: if model.is_empty() { .None } else { .Some(model) }
-        resume_id: if is_first { .None } else { .Some(s.native_id.clone()) }
     }
     try { one.core.device_link.DriverRun.start(d.policy, request)? } catch {
         std.sys.IoError { .. } => fail Failure { message: "can't start ${p.driver} in ${request.cwd}" },
@@ -224,6 +220,40 @@ priv fn start_agent(d: Device, mut s: SessionLog, p: Prompt) -> one.core.device_
         one.core.device_link.HostError.OutsideRoots { path } => fail Failure { message: "this device's policy.json doesn't let agents work in ${path}" },
         e => fail host_failure(e),
     }
+}
+
+/// The modes that a server this device doesn't trust may ask for. In the others an agent does things nobody approved.
+priv const CAREFUL_MODES: [str; 5] = ["", "default", "approval-required", "manual", "plan"]
+
+/// What a session's settings ask of its agent. They come from the server, and nobody signs them.
+fn agent_request(d: Device, config: std.json.Value, p: Prompt) -> one.core.device_link.DriverRequest fails { Failure } {
+    let options = config.get("options") ?? std.json.object().finish()
+    let cwd = text_at(config, "cwd")
+    let mode = text_at(options, "mode")
+    if d.shell_user.is_empty() {
+        if !has_word(CAREFUL_MODES, mode) { fail Failure { message: "this device doesn't take the mode '${mode}' from this server. Start it with --allow-shell-prompts to allow it." } }
+        if p.driver == "acp" { fail Failure { message: "this device doesn't let this server pick a program. Name it in the driver, such as 'acp:gemini --acp'." } }
+    }
+    one.core.device_link.DriverRequest {
+        kind: driver_kind(p.driver, options)?, prompt: p.text.clone(), cwd: if cwd.is_empty() { d.policy.worktree_dir.clone() } else { cwd }
+        model: filled(text_at(config, "model")), effort: filled(text_at(options, "effort")), mode: filled(mode)
+    }
+}
+
+priv fn filled(text: str) -> Option<str> { if text.is_empty() { .None } else { .Some(text.clone()) } }
+
+/// How long an agent gets to stop by itself.
+priv const STOP_MS: i64 = 10_000
+
+/// Asks the session's agent to stop. `pump` records what it still says, and ends one that doesn't listen. The prompts
+/// that wait stay. When nothing runs, there is nothing to stop.
+priv fn Work.interrupt(mut w: Work, id: str) needs { std.sys.Clock } {
+    let at = w.turn_of(id) ?? return
+    if w.turns[at].stop_by_ms > 0 { return }
+    w.turns[at].stop_by_ms = now_ms() + STOP_MS
+    w.turns[at].needs_approval = false
+    // One that closed its input is about to end.
+    let _: Option<()> = try w.turns[at].run.interrupt()
 }
 
 priv fn Work.approve(mut w: Work, d: Device, id: str, request_id: str, approved: bool) needs { Api, Hands } fails { Failure } {
@@ -250,20 +280,24 @@ fn Work.pump(mut w: Work, d: Device, ms: u64) needs { Api, Hands } fails { Failu
         let patience = wait
         for _ in 0u64..200u64 {
             let more: Option<Vec<one.core.device_link.DriverEvent>> = try w.turns[i].run.next_events(patience)
-            let .Some(events) = more else { got.push(.Error { message: "lost the agent" }); break }
+            let .Some(events) = more else { got.push(if w.turns[i].stop_by_ms > 0 { .Done { resume_id: "" } } else { .Error { message: "lost the agent" } }); break }
             if events.is_empty() && patience == 1 { break }
             for e in events { got.push(e.clone()) }
             if w.turns[i].run.is_finished() { break }
             patience = 1
         }
+        let is_over = w.turns[i].run.is_finished()
+        let was_stopped = w.turns[i].stop_by_ms > 0
+        if was_stopped && !is_over && now_ms() >= w.turns[i].stop_by_ms { got.push(.Done { resume_id: "" }) }
         if got.is_empty() { continue }
         let s = SessionLog.open(d, w.turns[i].session_id)?
-        let is_over = w.turns[i].run.is_finished()
         for e in got {
-            if e is .ApprovalRequest { .. } { w.turns[i].needs_approval = true }
+            if e is .ApprovalRequest { .. } { w.turns[i].needs_approval = !was_stopped }
             if e is .Done { .. } | .Error { .. } { is_over = true }
-            if e is .Done { resume_id } && !resume_id.is_empty() { s.native_id = resume_id.clone(); s.native_driver = w.turns[i].driver.clone() }
-            s.record(d, mut w.turns[i].text, e)
+            // Known from the start, so a turn that never ends can still be gone on with.
+            let known = match e { .Started { native_id } => native_id.clone(), .Done { resume_id } => resume_id.clone(), _ => "" }
+            if !known.is_empty() { s.native_id = known; s.native_driver = w.turns[i].driver.clone() }
+            s.record(d, mut w.turns[i].said, e, was_stopped)
         }
         if is_over {
             s.is_running = false

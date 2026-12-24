@@ -17,7 +17,7 @@ pub enum Msg {
     Pick { id: str }
     /// Opens a session.
     PickSession { id: str }
-    NewSession { workspace: str }
+    NewSession { workspace: str, driver: str }
     /// Something pressed inside a pane, which also focuses it.
     In { group: u64, msg: Msg }
     FocusPane { group: u64 }
@@ -62,6 +62,8 @@ pub enum Msg {
     Compose { session: str, text: str }
     Send { session: str }
     Targets { session: str, open: bool }
+    /// Ends the turn that is running.
+    Stop { session: str }
     Handoff { session: str, device: str }
     Secret { session: str, ev: ui.InputEvent }
     SecretSave { session: str }
@@ -126,9 +128,10 @@ pub struct Repo { dir: str, branch: str = "", files: Vec<FileDiff> = [], at: u64
 pub struct FileDiff { path: str, add: u64, del: u64, rows: Vec<DiffRow> }
 pub struct DiffRow { mark: u8, line: u64, text: str }
 
-/// `New` is a pane's + menu, `Tab` the menu of one tab. `x` is where it opens.
-@derive(Copy, Eq, Show) pub enum MenuKind { New, Tab }
-@derive(Copy, Eq) pub struct Menu { kind: MenuKind, group: u64, tab: u64, x: f32 }
+/// `New` is a pane's + menu, `Tab` the menu of one tab, `Session` the drivers for a new session in `workspace`.
+@derive(Copy, Eq, Show) pub enum MenuKind { New, Tab, Session }
+/// It opens at `x`, right under the pane's tab bar unless it has a `y`.
+@derive(Eq) pub struct Menu { kind: MenuKind, group: u64, tab: u64 = 0, x: f32 = 0.0, y: Option<f32> = .None, workspace: str = "" }
 
 /// A tab on its way to another pane.
 @derive(Copy) pub struct TabDrag { group: u64, tab: u64, x: f32, y: f32, moving: bool }
@@ -514,7 +517,10 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.enter(id)
             if here { a.areas[a.at].show(.Chat { session: id }) }
         }
-        .NewSession { workspace } => a.core("session.new", workspace, "")
+        .NewSession { workspace, driver } => {
+            a.menu = .None
+            a.core("session.new", workspace, ",\"driver\":${quoted(driver)},\"title\":${quoted(driver_label(driver))}")
+        }
         .In { group, msg: inner } => { a.areas[a.at].focus(group); a.take(move inner, mut cmds) }
         .FocusPane { group } => a.areas[a.at].focus(group)
         .Show { view } => a.areas[a.at].show(view)
@@ -558,7 +564,7 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if !(ev.kind is .Move) { a.grip = []; a.over = .None }
         }
         .OverLine { axis } => a.over = axis
-        .OpenMenu { menu } => { a.areas[a.at].focus(menu.group); a.menu = .Some(menu) }
+        .OpenMenu { menu } => { a.areas[a.at].focus(menu.group); a.menu = .Some(move menu) }
         .CloseMenu => a.menu = .None
         .DropTab => a.drag = .None
         .PickDevice { id } => a.device = move id
@@ -636,6 +642,7 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.chats[c].draft = ""
         }
         .Targets { session, open } => if a.chat_ix(session) is .Some(c) { a.chats[c].targets = open }
+        .Stop { session } => a.core("session.stop", session, "")
         .Handoff { session, device } => {
             a.core("session.handoff", session, ",\"device\":${quoted(device)}")
             if a.chat_ix(session) is .Some(c) { a.chats[c].targets = false }

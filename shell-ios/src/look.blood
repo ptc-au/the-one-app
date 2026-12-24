@@ -202,4 +202,9 @@ pub fn device_icon(os: str) -> str {
     match os { "macos" => "laptopcomputer", "ios" => "iphone", "linux" => "desktopcomputer", _ => "display" }
 }
 
-pub fn driver_tone(driver: str) -> u32 { match driver { "Claude Code" => CLAUDE, "Codex" => T1, _ => T2 } }
+/// What people call a driver. Core only sends its id. One it doesn't know keeps its own name.
+pub fn driver_label(driver: str) -> str {
+    match driver { "claude-code" => "Claude Code", "antigravity" => "Antigravity", "codex" => "Codex", "opencode" => "OpenCode", "acp" => "ACP", _ => driver.clone() }
+}
+
+pub fn driver_tone(driver: str) -> u32 { match driver { "claude-code" => CLAUDE, "antigravity" => BLUE, "codex" => T1, _ => T2 } }

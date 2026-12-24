@@ -611,3 +611,60 @@ test "Reload opens a page again after its browser crashed" {
 }
 fn broke(why: str) -> std.json.Value { try { std.json.Value.parse("{\"error\":{\"message\":${quoted(why)}}}")? } catch { std.json.Bad { .. } => std.json.Value.Null } }
 fn opens(a: App) -> u64 { let n: u64 = 0; for job in a.todo { if job is .WebOpen { .. } { n += 1 } }; n }
+
+test "drivers have a name and an icon of their own" {
+    for (id, name, mark) in [("claude-code", "Claude Code", "claude"), ("antigravity", "Antigravity", "planet"), ("codex", "Codex", "open-ai-logo"), ("opencode", "OpenCode", "terminal-window"), ("acp", "ACP", "robot"), ("someone-elses", "someone-elses", "robot")] {
+        assert driver_label(id) == name && driver_mark(id).0 == mark
+        // Uploaded in exactly the colour it is drawn in.
+        let uploaded = false
+        for pair in icon_pairs() { if pair.0 == mark && pair.1 == driver_mark(id).1 { uploaded = true } }
+        assert uploaded
+    }
+    // The demo holds ids like Core does, or it would hide a mix-up.
+    let a = demo_app()
+    for s in a.world.sessions {
+        assert driver_label(s.driver) != s.driver
+        for h in s.helpers { assert driver_label(h.driver) != h.driver }
+    }
+}
+
+test "a session starts with the usual driver, or one picked from the menu" {
+    let a = live_app()
+    send(mut a, .Pick { id: "one" })
+    // The rail's + in the open workspace's row, where a right click has the other drivers.
+    let x = RAIL_W - 8.0 - 4.0 - FOLD_W * 1.5
+    let y = BAND_H + 26.0 + ROW_H * 6.5
+    provide { ui.WindowHost } { host_click(mut a, x, y, 0) }
+    assert sent(a) == "{\"action\":\"session.new\",\"id\":\"one\",\"driver\":\"claude-code\",\"title\":\"Claude Code\"}\n"
+    a.todo = []
+    provide { ui.WindowHost } { host_click(mut a, x, y, 1 << ui.engine.BUTTON_SHIFT) }
+    assert a.menu is .Some(m) && m.kind == .Session && a.todo.is_empty()
+    // The menu's second row, right under the +.
+    provide { ui.WindowHost } { host_click(mut a, x + 40.0, y + FOLD_W / 2.0 + 4.0 + 5.0 + 45.0, 0) }
+    assert sent(a) == "{\"action\":\"session.new\",\"id\":\"one\",\"driver\":\"antigravity\",\"title\":\"Antigravity\"}\n" && a.menu is .None
+}
+
+test "Stop shows while a session runs, and asks Core to stop it" {
+    let a = live_app()
+    send(mut a, .PickSession { id: "s2" })
+    // Left of Send, at the end of the message box.
+    let x = a.stage().x + (a.stage().w + CHAT_W) / 2.0 - 12.0 - 6.0 - 1.0 - 28.0 - 6.0 - 20.0
+    let y = a.h - 12.0 - 1.0 - 6.0 - 14.0
+    provide { ui.WindowHost } { host_click(mut a, x, y, 0) }
+    assert a.todo.is_empty()
+    a.world.sessions[a.world.session_ix("s2") ?? 0].status = "running"
+    provide { ui.WindowHost } { host_click(mut a, x, y, 0) }
+    assert sent(a) == "{\"action\":\"session.stop\",\"id\":\"s2\"}\n"
+    // In a narrow window as well, with only its square.
+    a.todo = []
+    a.w = RAIL_W + 1.0 + 240.0
+    provide { ui.WindowHost } { host_click(mut a, a.w - 12.0 - 6.0 - 1.0 - 28.0 - 6.0 - 14.0, y, 0) }
+    assert sent(a) == "{\"action\":\"session.stop\",\"id\":\"s2\"}\n"
+}
+
+test "thinking shows its beginning on as few lines as it needs" {
+    assert gist("one\n\n  two ") == "one two"
+    let long = ""
+    for _ in 0..200 { long.push("né ") }
+    assert gist(long).len() <= GIST + 3 && gist(long).ends_with("…")
+}

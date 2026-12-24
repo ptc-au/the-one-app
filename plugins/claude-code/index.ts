@@ -6,6 +6,14 @@ const COMMAND = "claude";
 const STREAM = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"];
 const MODELS_TIMEOUT_MS = 30_000;
 
+const MODES: Record<string, string> = {
+  "approval-required": "manual",
+  "auto-accept-edits": "acceptEdits",
+  auto: "auto",
+  "full-access": "bypassPermissions",
+  plan: "plan",
+};
+
 const line = (message: Json) => `${JSON.stringify(message)}\n`;
 
 function parse(text: string): Json | null {
@@ -29,9 +37,7 @@ export default {
           type: "object",
           properties: {
             effort: { enum: ["low", "medium", "high", "xhigh", "max"], title: "Effort" },
-            permission_mode: {
-              enum: ["manual", "acceptEdits", "auto", "plan"], default: "manual", title: "When to ask first",
-            },
+            mode: { enum: Object.keys(MODES), default: "approval-required", title: "When to ask first" },
           },
         },
       }),
@@ -59,10 +65,11 @@ export default {
       },
 
       async start(turn) {
-        const { effort, permission_mode } = turn.options;
-        const args = [
-          ...STREAM, "--include-partial-messages", "--permission-prompt-tool", "stdio", "--permission-mode", permission_mode ?? "manual",
-        ];
+        const { effort, mode = "approval-required" } = turn.options;
+        if (!MODES[mode]) throw new Error(`Claude Code has no mode called ${mode}.`);
+        const args = [...STREAM, "--include-partial-messages", "--permission-prompt-tool", "stdio", "--permission-mode", MODES[mode]];
+        // Claude Code refuses to bypass permissions without this.
+        if (mode === "full-access") args.push("--allow-dangerously-skip-permissions");
         if (turn.model) args.push("--model", turn.model);
         if (effort) args.push("--effort", effort);
         if (turn.native_id) args.push("--resume", turn.native_id);

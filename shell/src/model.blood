@@ -170,11 +170,12 @@ pub fn World.pretend(mut w: World, action: std.json.Value) {
         }
         "session.new" => {
             let device = if w.devices.is_empty() { "" } else { w.devices[0].id.clone() }
-            w.sessions.push(Session { id: "new-${w.sessions.len()}", workspace: id, title: "New session", private: false, driver: "Claude Code", device, status: "idle", turns: [], helpers: [], ask: .None })
+            w.sessions.push(Session { id: "new-${w.sessions.len()}", workspace: id, title: text_at(action, "title"), private: false, driver: text_at(action, "driver"), device, status: "idle", turns: [], helpers: [], ask: .None })
         }
         "grant.approve" => for g in mut w.grants { if g.id == id { g.status = "active" } }
         "grant.revoke" => for g in mut w.grants { if g.id == id { g.status = "revoked" } }
         "session.send" => for s in mut w.sessions { if s.id == id { s.turns.push(Turn { role: "user", text: text_at(action, "text") }) } }
+        "session.stop" => for s in mut w.sessions { if s.id == id { s.status = "idle" } }
         "session.handoff" => for s in mut w.sessions { if s.id == id { s.device = text_at(action, "device") } }
         "secret.submit" | "secret.decline" => for s in mut w.sessions { if s.id == id { s.ask = .None } }
         _ => ()

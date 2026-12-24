@@ -316,17 +316,18 @@ test "a session says whether it is private" {
 
 test "a new session opens once Core has it" {
     let a = live_app()
-    send(mut a, .NewSession { workspace: "one" })
-    assert sent(a) == "{\"action\":\"session.new\",\"id\":\"one\"}\n"
+    send(mut a, .NewSession { workspace: "one", driver: "antigravity" })
+    assert sent(a) == "{\"action\":\"session.new\",\"id\":\"one\",\"driver\":\"antigravity\",\"title\":\"Antigravity\"}\n"
     let waiting = true
     assert take_core(mut a, Answer { posted: true, status: 200, text: "{\"ok\":true,\"id\":\"s9\"}" }, mut waiting)
     a.settle()
     assert a.areas[a.at].owner == "andre"
-    a.world.pretend(try { std.json.Value.parse("{\"action\":\"session.new\",\"id\":\"one\"}")? } catch { std.json.Bad { .. } => std.json.Value.Null })
+    a.world.pretend(try { std.json.Value.parse("{\"action\":\"session.new\",\"id\":\"one\",\"driver\":\"antigravity\",\"title\":\"Antigravity\"}")? } catch { std.json.Bad { .. } => std.json.Value.Null })
     let last = a.world.sessions.len() - 1
     a.world.sessions[last].id = "s9"
     a.settle()
     assert a.areas[a.at].owner == "s9" && views_here(a) == "[s9]" && a.want.is_empty()
+    assert a.world.sessions[last].driver == "antigravity" && a.world.sessions[last].title == "Antigravity"
 }
 
 test "one click splits any tab" {

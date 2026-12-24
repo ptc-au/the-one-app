@@ -253,7 +253,7 @@ fn session_list(a: App, mut v: ui.View<Msg>) {
                 v.col("face", ui.Box { w: .Fill, h: .Fill, gap: 2.0, justify: .Center }) { mut v =>
                     v.decorative()
                     line(mut v, "n", s.title, w, if s.id == a.session { GOLD } else { T1 }, BODY, ui.FACE_MEDIUM)
-                    line(mut v, "d", "${s.driver} · ${a.world.device_name(s.device)} · ${s.status}", w, T2, 14.0)
+                    line(mut v, "d", "${driver_label(s.driver)} · ${a.world.device_name(s.device)} · ${s.status}", w, T2, 14.0)
                 }
             }
         }
@@ -269,16 +269,33 @@ fn turn(mut v: ui.View<Msg>, a: App, i: u64, t: Turn, w: f32) {
             v.col("b", ui.Box { style: st, w: .Hug, h: .Hug }) { mut v => say(mut v, "t", text) }
         }
         "assistant" => v.col_at("turn", i, ui.Box { w: .Fill, h: .Hug }) { mut v => say(mut v, "t", text) }
+        // Smaller than it was measured for, which makes room for the bar.
+        "thinking" => v.row_at("turn", i, ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v => {
+            let bar = v.style(ui.Style { bg: .Some(tone(FILL2)), radius: 1.0 })
+            v.rect("bar", ui.Box { style: bar, w: px(2.0), h: .Fill })
+            say(mut v, "t", first_lines(text, THOUGHT_LINES), T2, 14.0)
+        } }
         "system" => v.col_at("turn", i, ui.Box { w: .Fill, h: .Hug }) { mut v => say(mut v, "t", text, T2) }
         _ => v.row_at("turn", i, ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v => { icon(mut v, "i", "checkmark", 14.0); line(mut v, "t", t.text, w - 24.0, T2, 14.0) } }
     }
+}
+
+const THOUGHT_LINES: u64 = 4
+
+/// The first `most` lines that have something on them.
+pub fn first_lines(s: str, most: u64) -> str {
+    let lines = [x.clone() for x in s.split("\n") if !x.trim().is_empty()]
+    if lines.len() <= most { return std.text.join(lines, "\n") }
+    let out = std.text.join([lines[i].clone() for i in 0..most], "\n")
+    out.push("…")
+    out
 }
 
 fn helper(mut v: ui.View<Msg>, i: u64, h: Helper, w: f32) {
     let st = v.style(ui.Style { radius: 12.0, border_w: 1.0, border: .Some(tone(LINE)), pad: ui.Insets.xy(14.0, 10.0) })
     v.col_at("helper", i, ui.Box { style: st, w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
         line(mut v, "n", h.name, w - 30.0, T1, 15.0, ui.FACE_MEDIUM)
-        line(mut v, "s", "${h.driver} · ${h.status}", w - 30.0, T2, 14.0)
+        line(mut v, "s", "${driver_label(h.driver)} · ${h.status}", w - 30.0, T2, 14.0)
     }
 }
 
@@ -291,7 +308,7 @@ fn ask_card(mut v: ui.View<Msg>, a: App, s: Session, ask: Ask) {
             tile(mut v, "lock", "lock", GOLD)
             v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
                 line(mut v, "a", ask.label, w - 46.0, T1, BODY, ui.FACE_SEMIBOLD)
-                line(mut v, "b", "${s.driver} never sees it", w - 46.0, T2, 14.0)
+                line(mut v, "b", "${driver_label(s.driver)} never sees it", w - 46.0, T2, 14.0)
             }
         }
         if !ask.allow.is_empty() { prose(mut v, "allow", "Only goes to ${ask.allow}", w, T2, 14.0) }
@@ -352,7 +369,14 @@ fn field(mut v: ui.View<Msg>, key: str, label: str, text: str, w: f32, on: bool,
 
 fn composer(a: App, mut v: ui.View<Msg>, s: Session) {
     v.row("say", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .End }) { mut v =>
-        field(mut v, "draft", "Message", a.draft, a.w - 24.0 - 8.0 - TOUCH, a.typing == .Draft, .Draft)
+        let running = s.status == "running"
+        field(mut v, "draft", "Message", a.draft, a.w - 24.0 - (8.0 + TOUCH) * (if running { 2.0 } else { 1.0 }), a.typing == .Draft, .Draft)
+        if running {
+            v.stack("stop", ui.Box { w: px(TOUCH), h: px(TOUCH) }) { mut v =>
+                press(mut v, "Stop", ui.Style { radius: 22.0, bg: .Some(tone(FILL)), pressed_bg: .Some(tone(FILL2)) }, 0, .Stop)
+                v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => { v.decorative(); icon(mut v, "i", "stop.fill", 16.0, T1) } }
+            }
+        }
         let go = !a.draft.trim().is_empty()
         v.stack("up", ui.Box { w: px(TOUCH), h: px(TOUCH) }) { mut v =>
             press(mut v, "Send", ui.Style { radius: 22.0, bg: .Some(tone(if go { GOLD } else { FILL })) }, if go { 0u8 } else { ui.DISABLED }, .Send)
@@ -365,7 +389,7 @@ fn composer(a: App, mut v: ui.View<Msg>, s: Session) {
         v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
             v.decorative()
             dot(mut v, "d", driver_tone(s.driver))
-            line(mut v, "t", "${s.driver} on ${a.world.device_name(s.device)}", a.w - 90.0, T2, 14.0)
+            line(mut v, "t", "${driver_label(s.driver)} on ${a.world.device_name(s.device)}", a.w - 90.0, T2, 14.0)
             v.space()
             icon(mut v, "c", if a.targets { "chevron.down" } else { "chevron.up" }, 14.0)
         }

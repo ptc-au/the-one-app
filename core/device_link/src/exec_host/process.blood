@@ -120,14 +120,33 @@ priv fn LineProcess.spawn(cmd: std.sys.Command) -> LineProcess needs { std.sys.P
     LineProcess { child: move child, buffer: std.bytes.Bytes.new(), start: 0, searched: 0 }
 }
 
-/// Starts an allowlisted program for a line-by-line conversation.
+/// Starts an allowlisted program for a line-by-line conversation. `env` changes the environment it
+/// inherits: `.Some(value)` sets a variable and `.None` removes it.
 pub fn LineProcess.start(
     policy: HostPolicy,
     program: str,
     args: [str],
     cwd: str,
-) -> LineProcess needs { std.sys.Fs, std.sys.Process } fails { HostError, std.sys.IoError } {
-    LineProcess.spawn(policy.command(program, args, cwd)?)?
+    env: [(str, Option<str>)],
+) -> LineProcess needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { HostError, std.sys.IoError } {
+    let cmd = policy.command(program, args, cwd)?
+    if !env.is_empty() { cmd.env = .Some(patched_env(env)?) }
+    LineProcess.spawn(cmd)?
+}
+
+/// This process's environment with `changes` made to it, as `KEY=VALUE` strings.
+priv fn patched_env(changes: [(str, Option<str>)]) -> Vec<str> needs { std.sys.Env } fails { HostError } {
+    let changed: Set<str> = Set.new()
+    let out: Vec<str> = []
+    for (name, value) in changes {
+        if name.is_empty() || name.contains("=") { fail .InvalidArgument { reason: "not an environment variable name" } }
+        let _ = changed.insert(name.clone())
+        if value is .Some(v) { out.push("$name=$v") }
+    }
+    for (name, value) in std.sys.Env.vars() {
+        if !changed.contains(name) { out.push("$name=$value") }
+    }
+    out
 }
 
 pub fn LineProcess.send_line(mut p: LineProcess, line: str) fails { HostError, std.sys.IoError } {
@@ -191,7 +210,8 @@ pub fn LineProcess.last_errors(mut p: LineProcess) -> str {
     std.text.from_utf8_lossy(all.view_of()[from..all.len()]).trim()
 }
 
-/// Ends the program and everything it started.
+/// Ends the program and everything in its process group. A child that moved to a group of its own
+/// only sees its pipes close.
 pub fn LineProcess.stop(move p: LineProcess) needs { std.sys.Process } {
     let LineProcess { child, .. } = move p
     std.sys.IoChild.abort(move child)

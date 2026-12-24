@@ -210,7 +210,8 @@ interface Ctx {
     process: {
       /** Runs to the end. No shell, so arguments are never re-read as commands. */
       run(device: string, input: { command: string; args: string[]; cwd?: string; stdin?: string; timeout_ms?: number }): Promise<{ code: number; stdout: string; stderr: string }>;
-      spawn(device: string, input: { command: string; args: string[]; cwd?: string; signed?: SignedCommand[] }): Promise<{ id: string }>;
+      /** `env` is added to the device's own environment. */
+      spawn(device: string, input: { command: string; args: string[]; cwd?: string; env?: Record<string, string>; signed?: SignedCommand[] }): Promise<{ id: string }>;
       /** Whole lines only. Waits up to `wait_ms` for the first one. */
       read(device: string, id: string, options: { wait_ms: number }): Promise<{ lines: string[]; exited: boolean; code: number | null; stderr: string }>;
       /** An approval passes its signed command, so the device can check that a person gave it. `end` closes stdin. */

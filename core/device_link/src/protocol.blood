@@ -84,6 +84,8 @@ pub enum DeviceCommand {
     DeviceToolCall { service: str, method: str, args_json: str },
     SessionTurn { session_id: str, driver: str, prompt: str },
     SessionApproval { session_id: str, request_id: str, approved: bool },
+    /// Stops the turn that is running now. The session itself stays.
+    SessionInterrupt { session_id: str },
     ScheduledPrompt { schedule_id: str, session_id: str, run_at_ms: i64, prompt: str },
     /// Installs code. `package_hash` pins exactly which code was signed for.
     InstallDeviceService { service_id: str, version: str, package_hash: str, source: str },
@@ -107,7 +109,8 @@ pub struct CommandScope {
 pub fn DeviceCommand.scope(c: DeviceCommand) -> CommandScope {
     match c {
         .DeviceToolCall { service, method, .. } => CommandScope { service: service.clone(), method: method.clone() },
-        .SessionTurn { .. } => CommandScope { service: "session", method: "turn" },
+        // Whoever may start a turn may also stop one.
+        .SessionTurn { .. } | .SessionInterrupt { .. } => CommandScope { service: "session", method: "turn" },
         .SessionApproval { .. } => CommandScope { service: "session", method: "approve" },
         .ScheduledPrompt { .. } => CommandScope { service: "session", method: "schedule" },
         .InstallDeviceService { .. } => CommandScope { service: DEVICE_ADMIN_SERVICE.clone(), method: "install_service" },

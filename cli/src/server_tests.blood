@@ -59,11 +59,15 @@ priv fn make_board(path: str) needs { std.sys.Fs } fails { bsqlite.Error, std.sy
     for sql in BOARD_TABLES { let _ = db.exec_params(sql, [])? }
 }
 
-/// A fake `claude`: it answers every prompt with one line of text.
+/// A fake `claude`: it thinks between the pieces of its answer to every prompt.
 priv const FAKE_CLAUDE: str = "#!/bin/sh
+read -r setup
 read -r prompt
 echo '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"native-1\"}'
-echo '{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Hello back\"}]}}'
+echo '{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"Let me \"}}}'
+echo '{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Hello \"}}}'
+echo '{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"see\"}}}'
+echo '{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"back\"}}}'
 echo '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_id\":\"native-1\",\"result\":\"Hello back\"}'
 "
 
@@ -105,12 +109,10 @@ test "a device enrolls, waits to be approved, proves its key and runs only what 
                     for _ in 0u64..100u64 { if !w.is_busy() { break }; w.pump(d, 100)? }
                     let s = SessionLog.open(d, session)?
                     assert s.native_id == "native-1" && !s.is_running && s.waiting.is_empty()
-                    assert s.unsent.len() == 3
+                    assert s.unsent.len() == 4
                     assert s.flush(d)? is .None
                     assert SessionLog.open(d, session)?.unsent.is_empty()
-                    let shown = ""
-                    for x in items_at(get("/api/shell/snapshot")?, "sessions") { shown.push(x.encode()) }
-                    assert shown.contains("Hello") && shown.contains("Hello back")
+                    assert shown(session)? == "user: Hello|thinking: Let me see|assistant: Hello back"
 
                     // Frames the server already has are dropped, not sent forever.
                     let old = SessionLog.open(d, session)?
@@ -144,6 +146,94 @@ test "a device enrolls, waits to be approved, proves its key and runs only what 
     }
 }
 
+/// A session's messages in the snapshot as `role: text`, joined by `|`.
+priv fn shown(session: str) -> str needs { Api } fails { Failure } {
+    for s in items_at(get("/api/shell/snapshot")?, "sessions") {
+        if text_at(s, "id") == session { return std.text.join(["${text_at(m, "role")}: ${text_at(m, "text")}" for m in items_at(s, "messages")], "|") }
+    }
+    ""
+}
+
+priv fn status_of(session: str) -> str needs { Api } fails { Failure } {
+    for s in items_at(get("/api/shell/snapshot")?, "sessions") { if text_at(s, "id") == session { return text_at(s, "status") } }
+    ""
+}
+
+/// A fake `claude` that works until it's asked to stop. After `deaf` it doesn't listen either.
+priv const SLOW_CLAUDE: str = "#!/bin/sh
+read -r setup
+read -r prompt
+echo '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"native-2\"}'
+echo '{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"One, \"}}}'
+case \"$$prompt\" in *deaf*) exec sleep 60;; esac
+read -r stop
+case \"$$stop\" in *'\"subtype\":\"interrupt\"'*) ;; *) exit 1;; esac
+echo '{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"two\"}}}'
+echo '{\"type\":\"result\",\"subtype\":\"error_during_execution\",\"is_error\":true,\"session_id\":\"native-2\"}'
+"
+
+test "Stop in the Shell ends the turn at work, keeps what was said, and leaves the session usable" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_server(tmp.path())?
+        defer one.core.server.AppServer.close(move app)
+        provide { one.core.server.Services(move app.core.share()) } {
+            provide { one.core.server.Routes(move app.core.share(), move app.plugins.share()) } {
+                provide { LocalApi(std.sys.Fs.read_text("${tmp.path()}/data/owner.token")?.trim()), std.sys.Stdio.Capture } {
+                    let d = Device.open("${tmp.path()}/device", "")?
+                    sh(tmp.path(), "cat > claude <<'END'\n${SLOW_CLAUDE}END\nchmod 755 claude")?
+                    d.policy.programs = [one.core.device_link.AllowedProgram { name: "claude", path: "${tmp.path()}/claude" }]
+                    assert d.connect("http://127.0.0.1:8780", "Box")? is .Pending { .. }
+                    let id = d.trust.device_id.clone()
+                    decide_device(id, true)?
+                    let c = match d.connect("http://127.0.0.1:8780", "Box")? { .Online { connection } => connection, _ => fail Failure { message: "not online" } }
+                    d.shell_user = text_at(get("/api/auth/me")?, "id")
+                    let session = text_at(post("/api/things", "{\"workspace\":${quoted(own_workspace(get("/api/shell/snapshot")?)?)},\"type\":\"session\",\"name\":\"Chat\",\"toml\":${quoted("driver = \"claude-code\"\ndevice = \"${id}\"\n")}}")?, "id")
+                    let w = Work.new()
+                    defer Work.stop(move w)
+
+                    let stop = "{\"action\":\"session.stop\",\"id\":${quoted(session)}}"
+                    // Nothing runs yet, here or on the device.
+                    let _ = post("/api/shell/action", stop)?
+                    assert poll(mut d, mut w, c) is .Ok(_)
+                    assert shown(session)? == "" && status_of(session)? == "idle"
+
+                    let _ = post("/api/shell/action", "{\"action\":\"session.send\",\"id\":${quoted(session)},\"text\":\"Count\"}")?
+                    assert poll(mut d, mut w, c) is .Ok(_)
+                    for _ in 0u64..100u64 { if SessionLog.open(d, session)?.native_id == "native-2" { break }; w.pump(d, 100)? }
+                    // Known while the turn still runs, so a crash now loses nothing.
+                    let during = SessionLog.open(d, session)?
+                    assert during.native_id == "native-2" && during.is_running && w.is_busy()
+                    assert during.flush(d)? is .None && status_of(session)? == "running"
+
+                    for _ in 0..2 { let _ = post("/api/shell/action", stop)? }
+                    assert shown(session)? == "user: Count|system: Stopping…"
+                    assert poll(mut d, mut w, c) is .Ok(_)
+                    for _ in 0u64..100u64 { if !w.is_busy() { break }; w.pump(d, 50)? }
+                    let ended = SessionLog.open(d, session)?
+                    assert !ended.is_running && w.turns.is_empty()
+                    assert ended.flush(d)? is .None
+                    assert shown(session)? == "user: Count|assistant: One, two|system: Stopped" && status_of(session)? == "idle"
+
+                    // One that doesn't listen is ended once its time is up.
+                    let _ = w.run(d, .SessionTurn { session_id: session.clone(), driver: "claude-code", prompt: "deaf" })?
+                    for _ in 0u64..100u64 { if !w.turns[0].said.text.is_empty() { break }; w.pump(d, 100)? }
+                    let _ = w.run(d, .SessionInterrupt { session_id: session.clone() })?
+                    w.pump(d, 50)?
+                    assert w.is_busy() && w.turns[0].stop_by_ms > now_ms()
+                    w.turns[0].stop_by_ms = now_ms()
+                    w.pump(d, 50)?
+                    assert w.turns.is_empty()
+                    let last = SessionLog.open(d, session)?
+                    assert last.native_id == "native-2" && last.flush(d)? is .None && shown(session)?.ends_with("user: deaf|assistant: One, |system: Stopped")
+                }
+            }
+        }
+    }
+}
+
 /// `text` in an envelope the way Core sends one.
 priv fn from_core(d: Device, text: str) -> one.core.device_link.RelayEnvelope needs { one.core.crypto.Sodium } fails { one.core.crypto.CryptoError } {
     let bytes = one.core.crypto.seal(one.core.crypto.from_hex(d.keys.box_public)?, std.bytes.of_str(text))?
@@ -166,7 +256,13 @@ test "a Shell prompt only runs for the owner who allowed it" {
         let allowed = d.read_envelope(typed, now_ms())?
         assert allowed.refusal.is_empty()
         d.accept(allowed.command, now_ms())?
-        // Only prompts come this way, and a plugin's request never runs.
+        // So does a stop, on the same terms.
+        let stop = from_core(d, "{\"type\":\"sign_and_run\",\"user_id\":\"kim\",\"command\":${std.json.encode(one.core.device_link.DeviceCommand.SessionInterrupt { session_id: "s" })}}")?
+        assert d.read_envelope(stop, now_ms())?.refusal.is_empty()
+        d.shell_user = "someone else"
+        assert d.read_envelope(stop, now_ms())?.refusal.contains("this Stop")
+        d.shell_user = "kim"
+        // Nothing else comes this way, and a plugin's request never runs.
         let write = std.json.encode(one.core.device_link.DeviceCommand.DeviceToolCall { service: "files", method: "write", args_json: "{}" })
         assert (try d.read_envelope(from_core(d, "{\"type\":\"sign_and_run\",\"user_id\":\"kim\",\"command\":${write}}")?, now_ms())) is .Err(_)
         assert (try d.read_envelope(from_core(d, "{\"type\":\"request\",\"op\":\"device.process.run\"}")?, now_ms())) is .Err(_)
@@ -208,9 +304,11 @@ test "the import can run twice and adds nothing the second time" {
     }
 }
 
-/// A fake `claude` that keeps what it's told in `prompt.txt`.
+/// A fake `claude` that keeps what it's told in `setup.txt` and `prompt.txt`.
 priv const LISTENING_CLAUDE: str = "#!/bin/sh
+read -r setup
 read -r prompt
+printf '%s\\n' \"$$setup\" >> setup.txt
 printf '%s\\n' \"$$prompt\" >> prompt.txt
 echo '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_id\":\"native-1\",\"result\":\"\"}'
 "
@@ -262,9 +360,14 @@ test "an agent gets the signed AGENTS.md and skills of its workspaces, from the 
                         }
                         let told = std.sys.Fs.read_text("${work}/prompt.txt")?.trim().split("\n")
                         assert told.len() == 2
-                        let first = text_at(parse_json(told[0], "prompt")?.get("message") ?? std.json.object().finish(), "content")
-                        assert first.contains("Be kind.\n\nBe brief.") && first.contains("- show-me: Shows it") && first.ends_with("\n\nFirst")
-                        assert !told[1].contains("Be kind") && told[1].contains("Second")
+                        // The instructions go in the system prompt once, and never in the prompt.
+                        for i in 0..2 {
+                            let message = parse_json(told[i], "prompt")?.get("message") ?? std.json.object().finish()
+                            assert text_at(items_at(message, "content")[0], "text") == ["First", "Second"][i]
+                            let setup = parse_json(std.sys.Fs.read_text("${work}/setup.txt")?.trim().split("\n")[i], "setup")?
+                            let added = text_at(setup.get("request") ?? setup, "appendSystemPrompt")
+                            assert if i == 0 { added.contains("Be kind.\n\nBe brief.") && added.contains("- show-me: Shows it") } else { added.is_empty() }
+                        }
                         // The session shows only what was typed.
                         assert !std.json.encode(SessionLog.open(d, session)?).contains("Workspace Context")
                         assert std.sys.Fs.read_text("${work}/.agents/AGENTS.md")?.contains("Be kind.\n\nBe brief.")

@@ -87,7 +87,7 @@ pub fn text_w(mut v: ui.View<Msg>, s: str, size: f32 = 13.0, face: u8 = SANS) ->
 
 /// Text over several lines. Blood's own wrapping can reserve one line too few and drop the last words,
 /// so the lines are broken here.
-pub fn prose(mut v: ui.View<Msg>, key: str, s: str, room: f32, size: f32 = 13.0, face: u8 = SANS) {
+pub fn prose(mut v: ui.View<Msg>, key: str, s: str, room: f32, size: f32 = 13.0, face: u8 = SANS, rgb: u32 = T1) {
     let font = ui.Font.sized(size, face)
     let space = v.measure_text(" ", font)
     let out = ""
@@ -115,7 +115,7 @@ pub fn prose(mut v: ui.View<Msg>, key: str, s: str, room: f32, size: f32 = 13.0,
             }
         }
     }
-    say(mut v, key, out, T1, size, face)
+    say(mut v, key, out, rgb, size, face)
 }
 
 pub fn code(mut v: ui.View<Msg>, key: str, s: str, rgb: u32 = T2, size: f32 = 11.5) { say(mut v, key, s, rgb, size, ui.FACE_MONO) }
@@ -143,9 +143,10 @@ pub fn caption(mut v: ui.View<Msg>, key: str, s: str) { say(mut v, key, s, T2, 1
 
 /// A box that is one button all over. `View.on_click` only covers a box's last child, so the button lies under
 /// everything `draw` puts in `face`. Nothing in `draw` can be pressed by itself: put a second button beside this.
-/// Without a `msg` it looks the same and does nothing. As the `tab` of a pane (its group and id) it can also be dragged, and a right click opens its menu.
+/// Without a `msg` it looks the same and does nothing. As the `tab` of a pane (its group and id) it can also be dragged.
+/// A right click opens `menu` at the pointer.
 @inline
-pub fn press(mut v: ui.View<Msg>, key: str, label: str, look: ui.Style, face: ui.Box, on: bool, move msg: Option<Msg>, draw: |mut ui.View<Msg>| -> (), tab: Option<(u64, u64)> = .None) {
+pub fn press(mut v: ui.View<Msg>, key: str, label: str, look: ui.Style, face: ui.Box, on: bool, move msg: Option<Msg>, draw: |mut ui.View<Msg>| -> (), tab: Option<(u64, u64)> = .None, menu: Option<Menu> = .None) {
     let live = msg is .Some(_)
     let st = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), pad: ui.Insets.zero(), bg: .Some(look.bg ?? tone(0, 0.0)), hover_bg: if live { look.hover_bg } else { .None }, clip_children: false, ..look })
     let clip = v.style(ui.Style { clip_children: look.clip_children })
@@ -154,10 +155,10 @@ pub fn press(mut v: ui.View<Msg>, key: str, label: str, look: ui.Style, face: ui
         v.button_box("press", label, .Fill, .Fill, st, move m)
         if on { v.describe(ui.SELECTED, "") }
         // Clicks only ask the box they land on, so this can't go on the tab around it.
-        if tab is .Some((group, id)) {
-            v.on_input { move ev => if is_menu_click(ev) { ui.Reply.Send(Msg.OpenMenu { menu: Menu { kind: .Tab, group, tab: id, x: ev.rect.x + ev.x } }) } else { ui.Reply.Pass } }
-            v.on_drag { ev => .Some(Msg.DragTab { group, tab: id, ev }) }
+        if menu is .Some(m) {
+            v.on_input { move ev => if is_menu_click(ev) { ui.Reply.Send(Msg.OpenMenu { menu: Menu { x: ev.rect.x + ev.x, y: if m.kind == .Session { .Some(ev.rect.y + ev.rect.h + 4.0) } else { .None }, ..m.clone() } }) } else { ui.Reply.Pass } }
         }
+        if tab is .Some((group, id)) { v.on_drag { ev => .Some(Msg.DragTab { group, tab: id, ev }) } }
     } else { v.rect("press", ui.Box { style: st, w: .Fill, h: .Fill }) }
     let top = v.open_row("face", ui.Box { w: if face.w is .Hug { .Hug } else { .Fill }, h: if face.h is .Hug { .Hug } else { .Fill }, ..face })
     if live { v.decorative() }
@@ -166,9 +167,9 @@ pub fn press(mut v: ui.View<Msg>, key: str, label: str, look: ui.Style, face: ui
     v.end(move all)
 }
 
-pub fn icon_button(mut v: ui.View<Msg>, a: App, key: str, name: str, label: str, on: bool, move msg: Msg, side: f32 = 28.0, size: f32 = 16.0) {
+pub fn icon_button(mut v: ui.View<Msg>, a: App, key: str, name: str, label: str, on: bool, move msg: Msg, side: f32 = 28.0, size: f32 = 16.0, menu: Option<Menu> = .None) {
     let look = ui.Style { radius: 6.0, bg: if on { .Some(mix(0xffffff, 0.08)) } else { .None }, hover_bg: .Some(mix(0xffffff, 0.12)) }
-    press(mut v, key, label, look, ui.Box { w: px(side), h: px(side), align: .Center, justify: .Center }, on, .Some(move msg)) { mut v => icon(mut v, a, "i", name, size) }
+    press(mut v, key, label, look, ui.Box { w: px(side), h: px(side), align: .Center, justify: .Center }, on, .Some(move msg), { mut v => icon(mut v, a, "i", name, size) }, .None, menu)
 }
 
 @derive(Copy, Eq) pub enum Weight { Main, Plain, Danger }
@@ -207,8 +208,16 @@ pub fn kind_mark(kind: str) -> (str, u32) {
     }
 }
 
+/// The drivers a new session can start with. The first is what one click gives.
+pub const DRIVERS: [str; 4] = ["claude-code", "antigravity", "codex", "opencode"]
+
+/// What people call a driver. Core only sends its id. One it doesn't know keeps its own name.
+pub fn driver_label(driver: str) -> str {
+    match driver { "claude-code" => "Claude Code", "antigravity" => "Antigravity", "codex" => "Codex", "opencode" => "OpenCode", "acp" => "ACP", _ => driver.clone() }
+}
+
 pub fn driver_mark(driver: str) -> (str, u32) {
-    match driver { "Claude Code" => ("claude", CLAUDE), "Codex" => ("open-ai-logo", T1), "OpenCode" => ("terminal-window", T2), _ => ("robot", T2) }
+    match driver { "claude-code" => ("claude", CLAUDE), "antigravity" => ("planet", BLUE), "codex" => ("open-ai-logo", T1), "opencode" => ("terminal-window", T2), _ => ("robot", T2) }
 }
 
 const WS_TONES: [u32; 5] = [0xe2a56a, GOOD, BLUE, ROSE, SAND]
@@ -233,7 +242,7 @@ pub fn icon_pairs() -> Vec<(str, u32)> {
     }
     for name in ["user-fill", "briefcase-fill", "users-three-fill", "stack", "arrow-up"] { out.push((name.clone(), INK)) }
     out.push(("arrow-up", BG))
-    out.push(("claude", CLAUDE))
+    for driver in DRIVERS { let (name, rgb) = driver_mark(driver); out.push((name.clone(), rgb)) }
     out.push(("lock-key", GOLD))
     out.push(("warning", BAD))
     out.push(("1password", BLUE))

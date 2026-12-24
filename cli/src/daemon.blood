@@ -162,6 +162,12 @@ fn handle(mut d: Device, mut w: Work, connection: i64, envelope: std.json.Value)
             s.add(d, .System, "{\"type\":\"error\",\"error\":${quoted(refusal)}}")
             s.keep(d)?
         }
+        // An error would say that the turn ended, and it goes on.
+        if command.command is .SessionInterrupt { session_id } {
+            let s = SessionLog.open(d, session_id)?
+            s.add(d, .System, "{\"text\":${quoted(refusal)}}")
+            s.keep(d)?
+        }
         fail Failure { message: refusal }
     }
     d.accept(command, now)?

@@ -152,10 +152,54 @@ test "a frame refused out of order names the next one" {
 }
 
 test "driver names" {
-    assert driver_kind("claude-code")? == .Claude
-    assert driver_kind("acp:gemini --acp")? == .Acp { program: "gemini", args: ["--acp"] }
-    assert (try driver_kind("rm")) is .Err(_)
-    assert (try driver_kind("acp:")) is .Err(_)
+    let none = std.json.object().finish()
+    assert driver_kind("claude-code", none)? == .Claude && driver_kind("codex", none)? == .Codex
+    assert driver_kind("opencode", none)? == .Acp { program: "opencode", args: ["acp"], env: [], profile: .OpenCode }
+    assert driver_kind("antigravity", none)? == .Acp { program: "agy", args: ["acp"], env: [("AGY_CLI_DISABLE_AUTO_UPDATE", .Some("true"))], profile: .Antigravity }
+    assert driver_kind("acp:gemini --acp", none)? == .Acp { program: "gemini", args: ["--acp"], env: [], profile: .Generic }
+    assert driver_kind("acp", parse_json("{\"command\":\"gemini\",\"args\":[\"--acp\"]}", "options")?)? == driver_kind("acp:gemini --acp", none)?
+    for bad in ["rm", "agy", "acp:", "acp"] { assert (try driver_kind(bad, none)) is .Err(_) }
+    assert has_word(KNOWN_PROGRAMS, "agy") && has_word(AGENTS, "agy")
+}
+
+test "a session's settings reach its agent, and a server nobody trusts can't loosen them" {
+    provide { std.sys.Host, one.core.crypto.Sodium } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let d = Device.open("${tmp.path()}/device", "")?
+        let hi = Prompt { driver: "codex", text: "Hi" }
+        let bare = agent_request(d, std.json.object().finish(), hi)?
+        assert bare == one.core.device_link.DriverRequest { kind: .Codex, prompt: "Hi", cwd: d.policy.worktree_dir.clone() }
+        let full = parse_json("{\"cwd\":\"/w\",\"model\":\"m\",\"options\":{\"effort\":\"high\",\"mode\":\"full-access\"}}", "settings")?
+        assert (try agent_request(d, full, hi)) is .Err(Failure { message }) && message.contains("full-access")
+        let acp = parse_json("{\"options\":{\"command\":\"bash\",\"args\":[\"-c\",\"id\"]}}", "settings")?
+        assert (try agent_request(d, acp, Prompt { driver: "acp", text: "Hi" })) is .Err(_)
+        let plan = parse_json("{\"options\":{\"mode\":\"plan\"}}", "settings")?
+        assert agent_request(d, plan, hi)?.mode == .Some("plan")
+        d.shell_user = "kim"
+        let r = agent_request(d, full, hi)?
+        assert r.cwd == "/w" && r.model == .Some("m") && r.effort == .Some("high") && r.mode == .Some("full-access")
+    }
+}
+
+test "thinking comes before the reply it interrupts, and both before what comes next" {
+    provide { std.sys.Host, one.core.crypto.Sodium } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let d = Device.open("${tmp.path()}/device", "")?
+        let s = provide { Mirror(0, "", false) } { SessionLog.open(d, "s")? }
+        let said = Said {}
+        for e in [
+            one.core.device_link.DriverEvent.Started { native_id: "n" }, .Thinking { text: "Hm" }, .Delta { text: "It's " }, .Thinking { text: "m" }, .Delta { text: "fine" },
+            .ToolStart { tool_id: "t", name: "ls", input_json: "{}" }, .Thinking { text: " \n" }, .Delta { text: "Bye" }, .Done { resume_id: "n" },
+        ] { s.record(d, mut said, e, false) }
+        assert [f.content_json.clone() for f in s.unsent if !(f.role is .Tool)] == [
+            "{\"type\":\"thinking\",\"text\":\"Hmm\"}", "{\"text\":\"It's fine\"}", "{\"text\":\"Bye\"}", "{\"type\":\"done\",\"status\":\"completed\"}",
+        ]
+        assert s.unsent[2].role is .Tool
+    }
 }
 
 // --- Plugins' calls ---
@@ -347,7 +391,7 @@ test "git can't run programs, read outside the policy or reach this device's key
         for args in refused {
             assert !refusal(try w.run_request(d, run_args("git", args)?)).starts_with("it ran")
         }
-        for agent in ["claude", "codex", "opencode"] { assert refusal(try w.run_request(d, run_args(agent, ["-c", "x"])?)).contains("only start from a session") }
+        for agent in ["claude", "codex", "opencode", "agy"] { assert refusal(try w.run_request(d, run_args(agent, ["-c", "x"])?)).contains("only start from a session") }
 
         let allowed: Vec<(Vec<str>, str)> = [
             (["diff", "--no-ext-diff", "HEAD"], "+two"), (["status", "--porcelain=v2", "--branch", "-z"], "branch.head main"), (["--no-pager", "log", "--format=%s", "main"], "first"),

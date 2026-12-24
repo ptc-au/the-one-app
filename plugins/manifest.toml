@@ -82,6 +82,11 @@ path = "claude-code"
 enabled = true
 
 [[plugin]]
+id = "antigravity"
+path = "antigravity"
+enabled = true
+
+[[plugin]]
 id = "codex"
 path = "codex"
 enabled = true

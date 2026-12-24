@@ -32,7 +32,7 @@ Something lives in One Core *only* if it is **B**ootstrap (before plugins load),
 2. If yes → **only that piece is a plugin**; everything left over is a Thing.
 3. Needing a secret, tools, a page, a webhook, a schedule, a widget, or a native helper is **never** a reason to be a plugin.
 
-## 3. Starting Plugins (19, Flat List, Max Dependency Depth = 1)
+## 3. Starting Plugins (20, Flat List, Max Dependency Depth = 1)
 All starting plugins use the exact same public Plugin API (nothing hardcoded in One Core):
 - **Needs only One Core (12):**
   - `file` (`file`, `folder`, viewers, share-sheet target)
@@ -47,11 +47,11 @@ All starting plugins use the exact same public Plugin API (nothing hardcoded in 
   - `repo` (minimal git checkout pointer on a device, git worktree per session, basic diff — PRs live in the real browser!)
   - `mcp-server` (`mcp-server` HTTP/stdio Thing adding external tools to the catalog)
   - `session` (`session` leaf workspace, `SessionDriver` contract, `session.*` hooks, `delegate_task`, `handoff`)
-- **Needs `session` (7):**
+- **Needs `session` (8):**
   - `agents-md` (cascading `AGENTS.md` filling `session.context`)
   - `agent-skill` (`.agents/skills/<name>/SKILL.md` filling `session.context`)
   - `schedule` (`schedule` Thing for owner-signed scheduled prompts)
-  - `claude-code`, `codex`, `opencode`, `acp` (one `SessionDriver` each, running on enrolled devices)
+  - `claude-code`, `antigravity`, `codex`, `opencode`, `acp` (one `SessionDriver` each, running on enrolled devices)
 
 ## 4. Apps & Connectors Built as Pure Things (Zero Plugins)
 - **Agent Board**: `server-service` + `database` + `widget` (+ `one import-v1` importing v1 `principles`, `notes`, `AGENTS.md`, skills).

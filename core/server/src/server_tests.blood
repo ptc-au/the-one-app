@@ -268,6 +268,10 @@ test "the Shell starts a session in any workspace" {
                 assert text_at(second, "driver") == .Some("codex")
                 assert text_at(second, "device") == .Some("Studio")
 
+                let gravity = id_of(post("/api/shell/action", owner, "{\"action\":\"session.new\",\"id\":${quoted(ptc)},\"driver\":\"antigravity\"}").json)
+                let third = find(get("/api/shell/snapshot", owner).json, "sessions", "id", gravity)
+                assert text_at(third, "title") == .Some("Antigravity") && text_at(third, "driver") == .Some("antigravity")
+
                 assert post("/api/shell/action", owner, "{\"action\":\"session.new\",\"id\":${quoted(ptc)},\"driver\":\"no-such\"}").status == 400
                 assert post("/api/shell/action", owner, "{\"action\":\"session.new\",\"id\":${quoted(own)}}").status == 400
                 assert post("/api/shell/action", lee, "{\"action\":\"session.new\",\"id\":${quoted(ptc)}}").status == 403
@@ -878,6 +882,83 @@ test "a message waits for its device, goes there sealed, and gives way to the si
     }
 }
 
+test "a stop goes to the device at work, only for who may send, and never waits for one that's away" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let ptc = id_of(find(get("/api/shell/snapshot", owner).json, "workspaces", "name", "ptc"))
+                let (key, box_key) = (one.core.crypto.sign_keypair(), one.core.crypto.box_keypair())
+                let device = id_of(post("/api/devices/enroll", owner, "{\"name\":\"Mac\",\"os\":\"macos\",\"arch\":\"arm64\",\"sign_key\":${quoted(key.public_hex())},\"box_key\":${quoted(box_key.public_hex())}}").json)
+                assert post("/api/devices/${device}/approve", owner, "").status == 200
+                let chat = id_of(post("/api/shell/action", owner, "{\"action\":\"session.new\",\"id\":${quoted(ptc)}}").json)
+                let stop = "{\"action\":\"session.stop\",\"id\":${quoted(chat)}}"
+
+                // The device is away and nothing runs.
+                assert post("/api/shell/action", owner, stop).status == 200
+                assert shown_messages(owner, chat) == ""
+                let line = connect_test_device(owner, device, key)?
+                assert opened_envelopes(owner, device, line, box_key)?.is_empty()
+
+                // Viewers can't stop it, and an agent can't do it as a person.
+                let sam = join(owner, ptc, "viewer", "sam@example.com")
+                let agent = text_or(post("/api/auth/agent", owner, "{\"session_id\":${quoted(chat)}}").json, "token", "")
+                for token in [sam.clone(), agent.clone()] { assert post("/api/shell/action", token, stop).status == 403 }
+
+                assert post("/api/shell/action", owner, send_action(chat, "Go")).status == 200
+                let chain = one.core.device_link.TranscriptChain.new(chat, device)
+                add_frames(owner, key, mut chain, [(.User, "{\"text\":\"Go\"}"), (.System, "{\"type\":\"thinking\",\"text\":\"Hmm\"}")])
+                assert text_at(find(get("/api/shell/snapshot", owner).json, "sessions", "id", chat), "status") == .Some("running")
+                let _ = opened_envelopes(owner, device, line, box_key)?
+                for _ in 0..2 { assert post("/api/shell/action", owner, stop).status == 200 }
+                let got = opened_envelopes(owner, device, line, box_key)?
+                assert got.len() == 2 && text_at(got[0], "type") == .Some("sign_and_run") && text_at(got[0], "session_id") == .Some(chat.clone())
+                assert text_at(got[0], "user_id") == text_at(get("/api/auth/me", owner).json, "id")
+                let command = one.core.device_link.DeviceCommand.SessionInterrupt { session_id: chat.clone() }
+                assert raw_at(got[0], "command", "") == std.json.encode(command)
+                assert shown_messages(owner, chat) == "user: Go|thinking: Hmm|system: Stopping…"
+
+                // A signed one arrives as it was signed, once, and only for its own session.
+                let signed = signed_as(key, device, command)?
+                assert post("/api/shell/action", owner, signed_stop(chat, signed)).status == 200
+                assert raw_at(opened_envelopes(owner, device, line, box_key)?[0], "signed", "") == signed
+                assert post("/api/shell/action", owner, signed_stop(chat, signed)).status == 409
+                assert post("/api/shell/action", owner, signed_stop(chat, signed_as(key, device, .SessionInterrupt { session_id: "other" })?)).status == 400
+                assert post("/api/shell/action", owner, signed_stop(chat, signed_prompt(key, device, chat, "Go")?)).status == 400
+                assert post("/api/shell/action", owner, signed_stop(chat, signed_as(one.core.crypto.sign_keypair(), device, command)?)).status == 403
+                assert opened_envelopes(owner, device, line, box_key)?.is_empty()
+
+                add_frames(owner, key, mut chain, [(.System, "{\"type\":\"done\",\"status\":\"interrupted\",\"text\":\"Stopped\"}")])
+                assert shown_messages(owner, chat) == "user: Go|thinking: Hmm|system: Stopped"
+                assert text_at(find(get("/api/shell/snapshot", owner).json, "sessions", "id", chat), "status") == .Some("idle")
+
+                // It goes away in the middle of a turn.
+                add_frames(owner, key, mut chain, [(.User, "{\"text\":\"More\"}")])
+                app.with_core(|mut c: Core| { c.hub.remove(device) })
+                assert post("/api/shell/action", owner, stop).status == 200
+                assert shown_messages(owner, chat).ends_with("user: More|system: Couldn't stop: Mac isn't connected")
+                assert text_at(find(get("/api/shell/snapshot", owner).json, "sessions", "id", chat), "status") == .Some("idle")
+            }
+        }
+    }
+}
+
+priv fn signed_stop(session: str, signed: str) -> str { "{\"action\":\"session.stop\",\"id\":${quoted(session)},\"signed\":${signed}}" }
+
+priv fn add_frames(token: str, key: one.core.crypto.KeyPair, mut chain: one.core.device_link.TranscriptChain, all: Vec<(one.core.device_link.TranscriptRole, str)>) needs { http.App, one.core.crypto.Sodium } {
+    let frames: Vec<one.core.device_link.SignedTranscriptFrame> = []
+    for (role, content) in all {
+        frames.push(chain.append(role, content,
+            |b: [u8]| -> str { one.core.crypto.sha256_or_blake2b_hex(b) },
+            |b: [u8]| -> str { one.core.crypto.sign_detached_hex(key.secret_hex(), b) ?? "" }))
+    }
+    assert post("/relay/transcript", token, "{\"frames\":${std.json.encode(frames)}}").status == 200
+}
+
 priv fn send_action(session: str, said: str) -> str { "{\"action\":\"session.send\",\"id\":${quoted(session)},\"text\":${quoted(said)}}" }
 
 priv fn unsigned_frame(device: str, session: str, role: str) -> std.json.Value {
@@ -885,9 +966,13 @@ priv fn unsigned_frame(device: str, session: str, role: str) -> std.json.Value {
 }
 
 priv fn signed_prompt(key: one.core.crypto.KeyPair, device: str, session: str, prompt: str) -> str needs { one.core.crypto.Sodium, std.sys.Clock } fails { one.core.crypto.CryptoError } {
+    signed_as(key, device, .SessionTurn { session_id: session.clone(), driver: "claude-code", prompt: prompt.clone() })?
+}
+
+priv fn signed_as(key: one.core.crypto.KeyPair, device: str, what: one.core.device_link.DeviceCommand) -> str needs { one.core.crypto.Sodium, std.sys.Clock } fails { one.core.crypto.CryptoError } {
     let command = one.core.device_link.SignedCommand {
         device_id: device.clone(), author_pub_key: key.public_hex(), grant_id: "", grant_sig: "", nonce: one.core.crypto.random_hex(16), issued_at_ms: now_ms(),
-        command: .SessionTurn { session_id: session.clone(), driver: "claude-code", prompt: prompt.clone() }, payload_sig: "",
+        command: what.clone(), payload_sig: "",
     }
     command.payload_sig = one.core.crypto.sign_detached_hex(key.secret_hex(), command.signing_bytes())?
     std.json.encode(command)

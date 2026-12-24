@@ -159,8 +159,11 @@ pub fn Core.is_session(c: Core, n: Node) -> bool {
     n.type_id != PLAIN_WORKSPACE && shape.is_workspace && shape.leaf && text_at(n.config(), "driver").is_some()
 }
 
-pub fn Core.session_json(mut c: Core, n: Node, all: Vec<Node>) -> str needs { std.sys.Fs } fails { Fault } {
+pub fn Core.session_json(mut c: Core, n: Node, all: Vec<Node>) -> str needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
     let config = n.config()
+    let status = text_or(config, "status", "idle")
+    // Nothing sets this for a session that its device runs. The transcript tells, while the device is there to go on.
+    if status == "idle" && c.is_online(text_or(config, "device", "")) && c.has_open_turn(n.id)? { status = "running" }
     let is_private = try { c.store.get_workspace(n.id)?.is_private } catch { e => fail store_fault(e) }
     let messages: Vec<str> = []
     for r in c.rows("SELECT role, content_json FROM (
@@ -180,7 +183,7 @@ pub fn Core.session_json(mut c: Core, n: Node, all: Vec<Node>) -> str needs { st
         let places = try { [ "${r.host}${if r.path_prefix == "/" { "" } else { r.path_prefix }}" for r in std.json.decode<Vec<one.core.crypto.AllowRule>>(cell(asked[0], 2))? ] } catch { std.json.Bad { .. } => [] }
         secret = "{\"id\":${quoted(cell(asked[0], 0))},\"label\":${quoted(cell(asked[0], 1))},\"allow\":${quoted(std.text.join(places, ", "))}}"
     }
-    "{\"id\":${quoted(n.id)},\"workspace\":${quoted(n.parent_id ?? "")},\"title\":${quoted(n.title)},\"private\":${is_private},\"driver\":${quoted(text_or(config, "driver", ""))},\"device\":${quoted(text_or(config, "device", ""))},\"status\":${quoted(text_or(config, "status", "idle"))},\"messages\":${json_list(messages)},\"subagents\":${json_list(helpers)},\"secret\":${secret}}"
+    "{\"id\":${quoted(n.id)},\"workspace\":${quoted(n.parent_id ?? "")},\"title\":${quoted(n.title)},\"private\":${is_private},\"driver\":${quoted(text_or(config, "driver", ""))},\"device\":${quoted(text_or(config, "device", ""))},\"status\":${quoted(status)},\"messages\":${json_list(messages)},\"subagents\":${json_list(helpers)},\"secret\":${secret}}"
 }
 
 /// Who has a role in a workspace, given there or from above. Roles from above stop at a private one.
@@ -245,6 +248,15 @@ priv fn shell_action(app: AppServer, who: Who, body: std.json.Value) -> http.Res
             need_person(who)?
             let said = need_text(body, "text")?
             let _ = call_named(app, who.caller, id, action, object_of("{\"prompt\":${quoted(said)}}"))?
+        },
+        "session.stop" => {
+            let n = app.with_core(|mut c: Core| -> Node { c.need(who.caller, id, .Editor)? })?
+            if text_or(n.config(), "device", "") != "" {
+                app.with_core(|mut c: Core| { c.stop_from_shell(who, n, body)? })?
+            } else {
+                need_person(who)?
+                let _ = call_named(app, who.caller, id, action, object_of("{}"))?
+            }
         },
         "session.handoff" => {
             let device = need_text(body, "device")?

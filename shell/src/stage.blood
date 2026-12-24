@@ -74,7 +74,7 @@ fn draw_tab(mut v: ui.View<Msg>, a: App, group: u64, t: Tab, w: f32, on: bool, f
             let room = w - 10.0 - end - 1.0
             if icons { icon(mut v, a, "i", mark, 16.0, if on { if rgb == T2 { T1 } else { rgb } } else { T2 }); room -= 23.0 }
             line(mut v, "n", title, std.num.max(room, 1.0), if on { T1 } else { T2 }, 13.0, if on { SANS_MEDIUM } else { SANS })
-        }, .Some((group, t.id)))
+        }, .Some((group, t.id)), .Some(Menu { kind: .Tab, group, tab: t.id }))
         if !t.pinned && w >= 44.0 {
             v.row("end", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
                 icon_button(mut v, a, "x", "x", "Close $title", false, .CloseTab { group, tab: t.id }, 20.0, 11.0)
@@ -131,7 +131,7 @@ fn tab_bar(a: App, mut v: ui.View<Msg>, p: Pane, r: Rect) {
 
 const MENU_W: f32 = 196.0
 
-/// What a pane's + menu or a tab's menu offers.
+/// What a menu offers.
 fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<(str, Msg)> {
     let group = m.group
     let tab = m.tab
@@ -144,6 +144,7 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<(str, Msg)> {
         for s in a.world.sessions { if s.workspace == a.workspace && out.len() < 12 { out.push((s.title.clone(), .Add { group, view: .Chat { session: s.id.clone() } })) } }
         return out
     }
+    if m.kind == .Session { return [(driver_label(d), Msg.NewSession { workspace: m.workspace.clone(), driver: d.clone() }) for d in DRIVERS] }
     let others = a.areas[a.at].other_group(group) is .Some(_)
     if p.tab(tab) is .Some(t) {
         let target = share_of(.Some(t.view.clone()))
@@ -165,7 +166,7 @@ fn draw_menu(a: App, mut v: ui.View<Msg>, m: Menu) {
     let r = a.rect_of(m.group)
     let tall = rows.len().to_f32() * 30.0 + 10.0
     let x = std.num.clamp(m.x, 4.0, std.num.max(a.w - MENU_W - 4.0, 4.0))
-    let y = std.num.max(std.num.min(r.y + BAND_H + 2.0, a.h - tall - 4.0), 4.0)
+    let y = std.num.max(std.num.min(m.y ?? r.y + BAND_H + 2.0, a.h - tall - 4.0), 4.0)
     let over = v.style(ui.Style { overlay: true })
     v.stack("menu", ui.Box { style: over, w: .Fill, h: .Fill }) { mut v =>
         v.rect("out", ui.Box { w: .Fill, h: .Fill })
@@ -177,7 +178,10 @@ fn draw_menu(a: App, mut v: ui.View<Msg>, m: Menu) {
                 v.key(.Escape, ui.Mods {}, .CloseMenu)
                 for i in 0..rows.len() {
                     v.col_ix(i, ui.Box { w: .Fill, h: .Hug }) { mut v =>
-                        press(mut v, "row", rows[i].0, ui.Style { radius: 6.0, hover_bg: .Some(tone(FILL2)) }, ui.Box { w: .Fill, h: px(30.0), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }, false, .Some(rows[i].1.clone())) { mut v => line(mut v, "t", rows[i].0, MENU_W - 30.0) }
+                        press(mut v, "row", rows[i].0, ui.Style { radius: 6.0, hover_bg: .Some(tone(FILL2)) }, ui.Box { w: .Fill, h: px(30.0), gap: 9.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }, false, .Some(rows[i].1.clone())) { mut v =>
+                            if m.kind == .Session { let (mark, rgb) = driver_mark(DRIVERS[i]); icon(mut v, a, "i", mark, 16.0, rgb) }
+                            line(mut v, "t", rows[i].0, MENU_W - 55.0)
+                        }
                     }
                 }
             }
@@ -247,7 +251,7 @@ fn draw_view(a: App, mut v: ui.View<Msg>, p: Pane, w: f32) {
         .Web { key } => browser(a, mut v, key, w)
         .Diff { repo } => diff(a, mut v, repo, w)
         .Terminal { id } => terminal(a, mut v, id)
-        .Things { workspace } => things(a, mut v, workspace, w)
+        .Things { workspace } => things(a, mut v, p.id, workspace, w)
         .Unit { thing } => unit(a, mut v, thing, w)
         .Devices => devices(a, mut v, w)
         .Settings => settings(a, mut v, w)
@@ -403,7 +407,7 @@ pub fn middle(room: f32, w: f32, top: f32) -> ui.Insets { ui.Insets.xy(std.num.m
 fn page_w(w: f32) -> f32 { std.num.clamp(w - 40.0, 120.0, 860.0) }
 
 /// Which parts of the line above a workspace's Things there is room for, and how wide its name may be. `make` is the
-/// width of the New Session button and `share` that of Share, which is always whole.
+/// width of the New Session buttons and `share` that of Share, which is always whole.
 pub fn things_head(w: f32, make: f32, share: f32) -> (bool, bool, f32) {
     let gap: f32 = 12.0
     let all = w - 28.0 - make - share - 4.0 * gap
@@ -413,18 +417,34 @@ pub fn things_head(w: f32, make: f32, share: f32) -> (bool, bool, f32) {
     (false, false, less + 28.0 + gap)
 }
 
-fn things(a: App, mut v: ui.View<Msg>, workspace: str, room: f32) {
+const PICK_W: f32 = 22.0
+
+/// Starts a session with the usual driver, and beside that a way to pick another one.
+fn new_session(a: App, mut v: ui.View<Msg>, group: u64, workspace: str, w: f32, make: f32, share: f32) {
+    v.row("start", ui.Box { w: .Hug, h: px(28.0), gap: 2.0 }) { mut v =>
+        let msg = Msg.NewSession { workspace: workspace.clone(), driver: DRIVERS[0].clone() }
+        if w >= ROOMY { button(mut v, "new", "New Session", .Plain, move msg) } else { icon_button(mut v, a, "new", "plus", "New session", false, move msg) }
+        let r = a.rect_of(group)
+        let x = r.x + (r.w + w) / 2.0 - share - 12.0 - make
+        let open = a.menu is .Some(m) && m.kind == .Session && m.group == group
+        let look = ui.Style { radius: 6.0, bg: .Some(tone(if open { FILL2 } else { FILL })), hover_bg: .Some(tone(FILL2)) }
+        press(mut v, "pick", "New session with", look, ui.Box { w: px(PICK_W), h: px(28.0), align: .Center, justify: .Center }, open, .Some(.OpenMenu { menu: Menu { kind: .Session, group, x, y: .Some(r.y + BAND_H + 52.0), workspace: workspace.clone() } })) { mut v => icon(mut v, a, "i", "caret-down", 11.0) }
+    }
+}
+
+fn things(a: App, mut v: ui.View<Msg>, group: u64, workspace: str, room: f32) {
     let w = page_w(room)
     let .Some(at) = a.world.workspace_ix(workspace) else { return }
     v.scroll("things", ui.Box { w: .Fill, h: .Fill, pad: middle(room, w, 18.0) }) { mut v =>
         v.col("in", ui.Box { w: px(w), h: .Hug }) { mut v =>
             v.row("head", ui.Box { w: .Fill, h: px(30.0), gap: 12.0, align: .Center }) { mut v =>
-                let make = if w >= ROOMY { button_w(mut v, "New Session") } else { 28.0 }
-                let (mark, new, name_w) = things_head(w, make, button_w(mut v, "Share"))
+                let make = (if w >= ROOMY { button_w(mut v, "New Session") } else { 28.0 }) + 2.0 + PICK_W
+                let share_w = button_w(mut v, "Share")
+                let (mark, new, name_w) = things_head(w, make, share_w)
                 if mark { workspace_icon(mut v, a, "icon", at, 28.0) }
                 line(mut v, "name", a.world.workspaces[at].name, name_w, T1, 19.0, SANS_SEMIBOLD)
                 v.space()
-                if !new { () } else if w >= ROOMY { button(mut v, "new", "New Session", .Plain, .NewSession { workspace: workspace.clone() }) } else { icon_button(mut v, a, "new", "plus", "New session", false, .NewSession { workspace: workspace.clone() }) }
+                if new { new_session(a, mut v, group, workspace, w, make, share_w) }
                 button(mut v, "share", "Share", .Main, .Share { target: workspace.clone() })
             }
             let cards: u64 = 0

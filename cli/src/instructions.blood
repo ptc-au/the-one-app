@@ -84,17 +84,17 @@ priv fn read_skill(d: Device, thing: std.json.Value) -> Skill needs { Api, one.c
 
 priv fn skills_folder(session_id: str) -> str { ".agents/one/${session_id}" }
 
-/// `prompt` with the instructions and the list of skills in front.
-fn WorkspaceContext.before(c: WorkspaceContext, prompt: str, session_id: str) -> str {
-    if c.agents_md.is_empty() && c.skills.is_empty() { return prompt.clone() }
+/// The instructions and the list of skills, to add to an agent's own.
+fn WorkspaceContext.instructions(c: WorkspaceContext, session_id: str) -> Option<str> {
+    if c.agents_md.is_empty() && c.skills.is_empty() { return .None }
     let out = "[Workspace Context]\n"
     if !c.agents_md.is_empty() { out.push("Instructions from AGENTS.md:\n\n${shortened(c.agents_md)}\n") }
     if !c.skills.is_empty() {
         out.push("\nSkills. Before you use one, read its file:\n")
         for s in c.skills { out.push("- ${s.name}: ${s.description} (${skills_folder(session_id)}/${s.name}/SKILL.md)\n") }
     }
-    out.push("[End of Workspace Context]\n\n${prompt}")
-    out
+    out.push("[End of Workspace Context]")
+    .Some(out)
 }
 
 /// Puts the instructions and skills in the session's folder, where git ignores them. `CLAUDE.md` only points to them,

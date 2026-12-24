@@ -12,6 +12,7 @@ namespace one.core.server
 // - `{ type: "sign_and_run", session_id, message_id, user_id, sent_at_ms, next_seq, head_hash, command, model, options,
 //   cwd }`: the device signs and runs `command` if its own trust policy or its owner says so. `next_seq` and `head_hash`
 //   are where the session's transcript ended when this was sent. A device that has gone further itself keeps its own.
+//   To stop a turn, `command` is a `SessionInterrupt`, and only `session_id`, `user_id` and `sent_at_ms` come with it.
 // - `{ type: "request", request_id, op, args, thing_id, user_id, agent_session, expires_at_ms }`: a plugin's
 //   `ctx.device` call. The device answers with `POST /relay/reply`. After `expires_at_ms` nobody waits for the answer.
 
@@ -273,6 +274,67 @@ pub fn Core.send_from_shell(mut c: Core, who: Who, n: Node, body: std.json.Value
     c.send_message(id)?
 }
 
+/// `session.stop` from the Shell, for a session that runs on a device: ends the turn that runs now. A stop never waits
+/// for a device, since it would end some later turn.
+pub fn Core.stop_from_shell(mut c: Core, who: Who, n: Node, body: std.json.Value) needs { Base } fails { Fault } {
+    let _ = c.need(who.caller, n.id, .Editor)?
+    let is_busy = c.has_open_turn(n.id)? || c.has_sent_message(n.id)?
+    if body.get_first_view("signed") is .Some(signed) {
+        let CheckedCommand { command, device } = c.check_signed(who.user_id, signed.encode())?
+        let .SessionInterrupt { session_id } = command.command else { fail bad_request("that signed command doesn't stop a session") }
+        if session_id != n.id { fail bad_request("that was signed for another session") }
+        if !c.runs_on(n, who.user_id, device.id)? { fail conflict("that was signed for ${device.name}, and '${n.title}' runs somewhere else") }
+        if !c.is_online(device.id) { fail offline(device.name) }
+        c.use_command(command)?
+        let _ = c.post_to(device, "{\"type\":\"command\",\"signed\":${signed.encode()}}")?
+    } else {
+        need_person(who)?
+        let wanted = text_or(n.config(), "device", "")
+        let found = c.find_device(who.user_id, wanted)?
+        let .Some(d) = found else {
+            if is_busy { c.tell_stop(n.id, "Couldn't stop: this session doesn't run on a device of yours")? }
+            return
+        }
+        if !c.is_online(d.id) {
+            if is_busy { c.tell_stop(n.id, "Couldn't stop: ${d.name} isn't connected")? }
+            return
+        }
+        let command = std.json.encode(one.core.device_link.DeviceCommand.SessionInterrupt { session_id: n.id.clone() })
+        let _ = c.post_to(d, "{\"type\":\"sign_and_run\",\"session_id\":${quoted(n.id)},\"user_id\":${quoted(who.user_id)},\"sent_at_ms\":${now_ms()},\"command\":${command}}")?
+    }
+    if is_busy { c.tell_stop(n.id, "Stopping…")? }
+    c.audit(who.caller, "session.stop", n.id)?
+}
+
+/// Whether the device signed a prompt and no end of that turn yet.
+pub fn Core.has_open_turn(mut c: Core, session_id: str) -> bool needs { std.sys.Fs } fails { Fault } {
+    for r in c.rows("SELECT role, content_json FROM transcript WHERE session_id = ? AND role IN ('user', 'system') ORDER BY seq DESC LIMIT ?", [text(session_id), bsqlite.OwnedVal.Int(MAX_MESSAGES)])? {
+        if cell(r, 0) == "user" { return true }
+        if ends_turn(cell(r, 1)) { return false }
+    }
+    false
+}
+
+/// Whether a message went to the device and it hasn't signed that yet.
+pub fn Core.has_sent_message(mut c: Core, session_id: str) -> bool needs { std.sys.Fs } fails { Fault } {
+    !c.rows("SELECT id FROM session_messages WHERE session_id = ? AND role = 'user' AND waiting = 0 LIMIT 1", [text(session_id)])?.is_empty()
+}
+
+priv fn ends_turn(content_json: str) -> bool {
+    let kind = text_or(object_of(content_json), "type", "")
+    kind == "done" || kind == "error"
+}
+
+/// Says how stopping goes, in place of what was said before. It goes when the turn ends.
+pub fn Core.tell_stop(mut c: Core, session_id: str, said: str) needs { Base } fails { Fault } {
+    c.forget_stop(session_id)?
+    let _ = c.keep_message(session_id, "system", "{\"type\":\"stop\",\"text\":${quoted(said)}}", "", "", false)?
+}
+
+pub fn Core.forget_stop(mut c: Core, session_id: str) needs { std.sys.Fs } fails { Fault } {
+    let _ = c.write("DELETE FROM session_messages WHERE session_id = ? AND role = 'system' AND content_json LIKE '{\"type\":\"stop\",%'", [text(session_id)])?
+}
+
 /// Says in the session how a move went, and sends what was waiting for the new device.
 pub fn Core.after_handoff(mut c: Core, who: Who, id: str, wanted: str, problem: str) needs { Base } fails { Fault } {
     let found = c.find_device(who.user_id, wanted)?
@@ -318,9 +380,10 @@ pub fn Core.keep_frame(mut c: Core, caller: one.core.world.Caller, f: one.core.d
     if try { std.json.Value.parse(f.content_json)?; false } catch { std.json.Bad { .. } => true } { fail bad_request("frame ${f.seq} isn't JSON") }
     let seq = chain.next_seq.to_i64()
     let _ = c.write("INSERT INTO transcript(session_id, seq, role, content_json, device_id, hash) VALUES(?, ?, ?, ?, ?, ?)", [
-        text(session.id), bsqlite.OwnedVal.Int(seq), text(role_text(f.role)), text(f.content_json), text(d.id), text(chain.head_hash),
+        text(session.id), bsqlite.OwnedVal.Int(seq), text(role_text(f)), text(f.content_json), text(d.id), text(chain.head_hash),
     ])?
     c.make_room(session.id, f, seq)?
+    if ends_turn(f.content_json) { c.forget_stop(session.id)? }
     seq
 }
 
