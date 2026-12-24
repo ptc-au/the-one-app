@@ -2,8 +2,23 @@ import type { ActionResult, Context, LayoutTree, Size } from "../one";
 
 const ROWS = { bar: 0, small: 3, medium: 5, large: 12 };
 
-// `list` in the config, such as "Groceries", shows that list. Without it, the widget shows what's due by today.
+// What a call says while the Mac isn't set up or isn't online.
+const NO_MAC = /has no tool or method|nothing is connected as|Connect your|on your (Mac|device) yet|isn't connected/;
+const connect = (size: Size): LayoutTree => size === "bar"
+  ? { type: "text", text: "Not connected" }
+  : { type: "column", children: [{ type: "text", text: "Reminders", style: "title" }, { type: "text", text: "Connect your Mac to view Reminders", style: "caption" }] };
+
 export async function render(size: Size, ctx: Context): Promise<LayoutTree> {
+  try {
+    return await draw(size, ctx);
+  } catch (error: any) {
+    if (NO_MAC.test(error.message)) return connect(size);
+    throw error;
+  }
+}
+
+// `list` in the config, such as "Groceries", shows that list. Without it, the widget shows what's due by today.
+async function draw(size: Size, ctx: Context): Promise<LayoutTree> {
   const list = ctx.config.list || undefined;
   const today = ctx.now.slice(0, 10);
   const found = await ctx.call("service", "list", list ? { list } : { until: today });

@@ -139,7 +139,7 @@ pub fn WebHost.unpacked(mut h: WebHost, mut a: App, pic: Picture) -> Option<u64>
 }
 
 /// Reads every finished answer and asks for the next screenshot. New ones go to `shots`. Returns whether anything changed.
-pub fn WebHost.pump(mut h: WebHost, mut a: App, now: u64, shots: std.sync.Channel<Shot>) -> bool {
+pub fn WebHost.pump(mut h: WebHost, mut a: App, now: u64, shots: std.sync.Channel<Shot>) -> bool needs { std.sys.Process } {
     let changed = false
     if h.child.is_empty_linear() { return false }
     let taken: Vec<Shot> = []
@@ -147,7 +147,9 @@ pub fn WebHost.pump(mut h: WebHost, mut a: App, now: u64, shots: std.sync.Channe
         let got = try { h.child[0].read_stdout_within(mut h.rx, 0)? } catch { std.sys.IoError { kind, .. } => if kind is .TimedOut { std.u64.MAX } else { 0u64 } }
         if got == std.u64.MAX { break }
         if got == 0 {
-            for t in mut a.web { t.tab = ""; t.problem = "The browser stopped" }
+            for t in mut a.web { t.tab = ""; t.asked = false; t.problem = "The browser stopped" }
+            // The next page to open starts a new one.
+            Vec.drain_with(std.mem.replace(mut h.child, Vec.new_linear<std.sys.IoChild>())) { move c => std.sys.IoChild.abort(move c) }
             h.waits.clear()
             a.signing_in.clear()
             changed = true
@@ -188,9 +190,20 @@ pub fn WebHost.pump(mut h: WebHost, mut a: App, now: u64, shots: std.sync.Channe
     changed
 }
 
+/// What the sidecar says when a page is busy.
+const SLOW: str = "The page did not answer in time"
+
 fn take_answer(mut a: App, what: Asked, v: std.json.Value, mut shots: Vec<Shot>) -> bool {
     if v.get_first_view("error") is .Some(err) {
-        if what is .Open { key } { if a.web_ix(key) is .Some(i) { a.web[i].problem = text_at(err, "message"); return true } }
+        if what is .Open { key } { if a.web_ix(key) is .Some(i) { a.web[i].problem = display_url(text_at(err, "message")); return true } }
+        // A page that is only slow is asked again. Any other error means its tab is gone, and Reload opens a new one.
+        if what is .Shot { key } && a.web_ix(key) is .Some(i) && !a.web[i].tab.is_empty() {
+            let why = text_at(err, "message")
+            if why == SLOW { return false }
+            a.lose_tab(i)
+            a.web[i].problem = display_url(why)
+            return true
+        }
         if what is .SignIn { profile } {
             a.signing_in.retain({ x => x != profile })
             a.drop_pages(profile)
@@ -226,10 +239,10 @@ fn take_answer(mut a: App, what: Asked, v: std.json.Value, mut shots: Vec<Shot>)
                     if a.web[i].tab != tab { continue }
                     known = true
                     let url = text_at(row, "url")
-                    let title = text_at(row, "title")
+                    let title = display_url(text_at(row, "title"))
                     if a.web[i].url != url && !url.is_empty() {
                         // Leave the address alone while someone is typing a new one.
-                        if a.web[i].address == a.web[i].url { a.web[i].address = url.clone() }
+                        if a.web[i].address == display_url(a.web[i].url) { a.web[i].address = display_url(url) }
                         a.web[i].url = move url
                         changed = true
                     }
@@ -238,7 +251,7 @@ fn take_answer(mut a: App, what: Asked, v: std.json.Value, mut shots: Vec<Shot>)
                     if a.web[i].loading != loading { a.web[i].loading = loading; changed = true }
                 }
                 if !known && !a.closed.contains(tab) && !tab.is_empty() && !a.web.is_empty() && !a.opening() {
-                    a.adopt(text_at(row, "profile"), text_at(row, "title"), text_at(row, "url"), tab)
+                    a.adopt(text_at(row, "profile"), display_url(text_at(row, "title")), text_at(row, "url"), tab)
                     changed = true
                 }
             }

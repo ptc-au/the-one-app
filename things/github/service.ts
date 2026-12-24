@@ -124,13 +124,21 @@ const number = { type: "integer", minimum: 1 };
 const limit = { type: "integer", minimum: 1, maximum: 100, default: 30 };
 const state = { type: "string", enum: ["open", "closed", "all"], default: "open" };
 
+// GitHub sends the event as JSON, or as a form with the JSON in `payload`, whichever the webhook was set to.
+function payloadOf(req: HttpRequest) {
+  const form = (req.headers["content-type"] ?? "").startsWith("application/x-www-form-urlencoded");
+  try { return JSON.parse(form ? new URLSearchParams(req.body).get("payload") ?? "" : req.body); } catch { return null; }
+}
+
 async function fetch(req: HttpRequest, ctx: Context): Promise<HttpResponse> {
   const answer = (status: number, body: string) => ({ status, headers: { "content-type": "text/plain" }, body });
   if (req.method !== "POST" || req.path !== "/webhook") return answer(404, "Not found");
+  try { await ctx.secret.handle("webhook"); } catch { return answer(400, "Connect the webhook's secret to this Thing as `webhook` first"); }
   if (!(await verified(req.headers["x-hub-signature-256"], req.body, ctx))) return answer(401, "Bad signature");
   const event = req.headers["x-github-event"];
   if (ctx.config.events.includes(event)) {
-    const p = JSON.parse(req.body);
+    const p = payloadOf(req);
+    if (!p) return answer(400, "The body isn't a GitHub event");
     await ctx.event.emit(event, {
       delivery: req.headers["x-github-delivery"], repo: p.repository?.full_name, action: p.action ?? null,
       number: p.pull_request?.number ?? p.issue?.number ?? p.check_run?.pull_requests?.[0]?.number ?? null,

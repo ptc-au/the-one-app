@@ -5,12 +5,15 @@ namespace one.cli
 // Nobody signs these, so this device takes them only on the terms it takes prompts typed in the Shell: from Core,
 // for its own owner, on a server its owner chose to trust (see `Device.allow_shell`).
 
-struct Request { id: str, op: str, args: std.json.Value, user_id: str }
+/// `expires_at_ms` is when the server stops waiting, or 0 when it didn't say.
+struct Request { id: str, op: str, args: std.json.Value, user_id: str, expires_at_ms: i64 }
 
 /// The sender of Core's own envelopes. The server never lets a device send as this.
 const CORE_SENDER: str = "core"
 /// Shells would turn a request into any command at all.
 priv const SHELLS: [str; 3] = ["bash", "zsh", "sh"]
+/// Agents run anything they like, so they only start from a session's turn.
+priv const AGENTS: [str; 3] = ["claude", "codex", "opencode"]
 /// The device answers nothing else meanwhile, and the server counts it as offline after 90 seconds.
 priv const REQUEST_TIMEOUT_MS: i64 = 60_000
 
@@ -21,15 +24,15 @@ fn read_request(from: str, text: str) -> Option<Request> fails { Failure } {
     if from != CORE_SENDER { fail Failure { message: "a request must come from the server, not from ${from}" } }
     let id = text_at(v, "request_id")
     if id.is_empty() { fail Failure { message: "the server's request has no request_id to answer" } }
-    .Some(Request { id, op: text_at(v, "op"), args: v.get("args") ?? std.json.object().finish(), user_id: text_at(v, "user_id") })
+    .Some(Request { id, op: text_at(v, "op"), args: v.get("args") ?? std.json.object().finish(), user_id: text_at(v, "user_id"), expires_at_ms: int_at(v, "expires_at_ms") })
 }
 
 /// Runs a request and sends back how it went. A refusal is an answer too, so the server doesn't wait for nothing.
 fn serve_request(d: Device, mut w: Work, r: Request) needs { Api, Hands, std.sys.Stdio } {
     let result = try w.run_request(d, r)
-    say("${r.op}: ${match result { .Ok(_) => "ok", .Err(f) => f.message.clone() }}")
+    log("${r.op}: ${match result { .Ok(_) => "ok", .Err(f) => f.message.clone() }}")
     let sent = try post("/relay/reply", reply_body(d.trust.device_id, r.id, result))
-    if sent is .Err(f) { say("Couldn't answer the server: ${f.message}") }
+    if sent is .Err(f) { log("Couldn't answer the server: ${f.message}") }
 }
 
 fn reply_body(device_id: str, request_id: str, result: Result<str, Failure>) -> str {
@@ -42,6 +45,7 @@ fn reply_body(device_id: str, request_id: str, result: Result<str, Failure>) -> 
 
 /// Gives the answer as JSON.
 fn Work.run_request(mut w: Work, d: Device, r: Request) -> str needs { Hands } fails { Failure } {
+    if r.expires_at_ms > 0 && now_ms() > r.expires_at_ms { fail Failure { message: "this call came too late, so it didn't run" } }
     if d.shell_user.is_empty() { fail Failure { message: "this device doesn't take plugins' calls from this server. Start it with --allow-shell-prompts to allow them." } }
     if r.user_id != d.shell_user { fail Failure { message: "this device only takes plugins' calls for its owner" } }
     match r.op {
@@ -74,16 +78,18 @@ priv fn list_files(d: Device, path: str) -> str needs { std.os.Libc, std.sys.Fs 
 
 /// `{ command, args, cwd, timeout_ms }` gives `{ code, stdout, stderr }`. A program ended by a signal has the code a
 /// shell would give it.
-priv fn run_program(d: Device, args: std.json.Value) -> str needs { std.sys.Fs, std.sys.Process } fails { Failure } {
+priv fn run_program(d: Device, args: std.json.Value) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Failure } {
     let program = text_at(args, "command")
     if has_word(SHELLS, program) { fail Failure { message: "a plugin can't run a shell here" } }
+    if has_word(AGENTS, program) { fail Failure { message: "a plugin can't run ${program} here: agents only start from a session" } }
     if !text_at(args, "stdin").is_empty() { fail Failure { message: "this device can't pass stdin to ${program} yet" } }
     let words = [v.as_str() ?? fail Failure { message: "args must be text" } for v in items_at(args, "args")]
-    let cwd = text_at(args, "cwd")
+    let asked_cwd = text_at(args, "cwd")
+    let cwd = if asked_cwd.is_empty() { d.policy.worktree_dir.clone() } else { asked_cwd }
     let asked = int_at(args, "timeout_ms")
     let ms = if asked < 1 || asked > REQUEST_TIMEOUT_MS { REQUEST_TIMEOUT_MS } else { asked }
     try {
-        let out = one.core.device_link.run_command(d.policy, program, words, if cwd.is_empty() { d.policy.worktree_dir.clone() } else { cwd }, ms.to_u64())?
+        let out = if program == "git" { run_git(d, words, cwd, ms.to_u64())? } else { one.core.device_link.run_command(d.policy, program, words, cwd, ms.to_u64())? }
         if out.truncated { fail Failure { message: "${program} wrote too much" } }
         let code: i64 = match out.status { .Code { code } => code.to_i64(), .Signal { number } => 128 + number.to_i64(), .Unknown => -1 }
         "{\"code\":${code},\"stdout\":${quoted(std.text.from_utf8_lossy(out.stdout))},\"stderr\":${quoted(std.text.from_utf8_lossy(out.stderr))}}"

@@ -1,0 +1,157 @@
+namespace one.cli
+
+// What a session's workspaces tell its agent: every AGENTS.md from the top workspace down, and their skills.
+//
+// Core refuses to hand out text whose signature doesn't hold. That is enough on a server this device trusts (see
+// `Device.allow_shell`). From any other server, only text that this device's owner or a trusted publisher signed counts.
+
+struct Skill { name: str, description: str, text: str, files: Vec<SkillFile> }
+
+struct WorkspaceContext {
+    agents_md: str, skills: Vec<Skill>
+    /// What was left out, and why.
+    problems: Vec<str>
+}
+
+/// In every file this device writes to a checkout. A file without it is someone else's, and stays as it is.
+priv const WRITTEN_BY_ONE: str = "Written by the One App for its agents. Changes here are lost."
+priv const MAX_DEPTH: u64 = 64
+
+/// The closest instructions come last, and the closest skill of a name wins. `with_skills` leaves them out on later
+/// turns, when the agent already has them.
+fn read_context(d: Device, session_id: str, with_skills: bool) -> WorkspaceContext needs { Api, one.core.crypto.Sodium } {
+    let c = WorkspaceContext { agents_md: "", skills: [], problems: [] }
+    let read = try c.read(d, session_id, with_skills)
+    if read is .Err(Failure { message }) { c.problems.push("Couldn't read this workspace's instructions: ${message}") }
+    c
+}
+
+priv fn WorkspaceContext.read(mut c: WorkspaceContext, d: Device, session_id: str, with_skills: bool) needs { Api, one.core.crypto.Sodium } fails { Failure } {
+    let workspaces = items_of(get("/api/workspaces")?)
+    let places: Vec<str> = []
+    let at = session_id.clone()
+    while !at.is_empty() && places.len() < MAX_DEPTH {
+        places.push(at.clone())
+        let parent = ""
+        for w in workspaces { if text_at(w, "id") == at { parent = text_at(w, "parent") } }
+        at = parent
+    }
+    places.reverse()
+    for place in places {
+        for t in things_in(place, "agents-md")? {
+            let text = text_at(signed_text(d, t, "agents_md_read") catch { Failure { message } => { c.problems.push(message); continue } }, "text")
+            if text.trim().is_empty() { continue }
+            if !c.agents_md.is_empty() { c.agents_md.push("\n\n") }
+            c.agents_md.push(text.trim())
+        }
+        if !with_skills { continue }
+        // Skills can also be in a "Skills" workspace, and count for the workspace around it.
+        let folders: Vec<str> = [place.clone()]
+        for w in workspaces { if text_at(w, "parent") == place && text_at(w, "name") == SKILLS_WORKSPACE && text_at(w, "type") == "workspace" { folders.push(text_at(w, "id")) } }
+        for folder in folders {
+            for t in things_in(folder, "agent-skill")? {
+                let skill = read_skill(d, t) catch { Failure { message } => { c.problems.push(message); continue } }
+                c.skills.retain { s => s.name != skill.name }
+                c.skills.push(skill)
+            }
+        }
+    }
+}
+
+priv fn things_in(workspace: str, thing_type: str) -> Vec<std.json.Value> needs { Api } fails { Failure } { items_of(get("/api/things?workspace=${workspace}&type=${thing_type}")?) }
+
+/// What `tool` gives for a Thing, once this device may believe it. With a signature, only the signed payload counts.
+priv fn signed_text(d: Device, thing: std.json.Value, tool: str) -> std.json.Value needs { Api, one.core.crypto.Sodium } fails { Failure } {
+    let (id, name) = (text_at(thing, "id"), text_at(thing, "name"))
+    let answer = call_tool(tool, id, "{}") catch { Failure { message } => fail Failure { message: "Left out '${name}': ${message}" } }
+    if answer.get_first_view("signed") is .Some(signed) {
+        let payload = signed.get("payload") ?? std.json.object().finish()
+        if text_at(payload, "thing_id") != id || text_at(payload, "type") != text_at(thing, "type") { fail Failure { message: "Left out '${name}': it was signed for another Thing" } }
+        let author = match signed.get_first_view("signature") { .Some(s) => text_at(s, "author_pub_key"), .None => "" }
+        if !is_signed_context(signed, author) { fail Failure { message: "Left out '${name}': its signature is wrong" } }
+        if !d.shell_user.is_empty() || author == d.trust.owner_pub_key || has_word(d.trust.trusted_publishers, author) { return payload }
+    } else if !d.shell_user.is_empty() || text_at(answer, "text").trim().is_empty() { return answer }
+    fail Failure { message: "Left out '${name}': this device can't tell that its owner signed it. Start it with --allow-shell-prompts to take the server's word." }
+}
+
+priv fn read_skill(d: Device, thing: std.json.Value) -> Skill needs { Api, one.core.crypto.Sodium } fails { Failure } {
+    let v = signed_text(d, thing, "skill_load")?
+    let name = text_at(v, "name")
+    if !is_skill_name(name) { fail Failure { message: "Left out '${text_at(thing, "name")}': '${name}' isn't a name a skill can have" } }
+    let files = [SkillFile { path: text_at(f, "path"), text: text_at(f, "text") } for f in items_at(v, "files")]
+    Skill { name, description: text_at(v, "description").replace("\n", " "), text: text_at(v, "text"), files }
+}
+
+priv fn skills_folder(session_id: str) -> str { ".agents/one/${session_id}" }
+
+/// `prompt` with the instructions and the list of skills in front.
+fn WorkspaceContext.before(c: WorkspaceContext, prompt: str, session_id: str) -> str {
+    if c.agents_md.is_empty() && c.skills.is_empty() { return prompt.clone() }
+    let out = "[Workspace Context]\n"
+    if !c.agents_md.is_empty() { out.push("Instructions from AGENTS.md:\n\n${shortened(c.agents_md)}\n") }
+    if !c.skills.is_empty() {
+        out.push("\nSkills. Before you use one, read its file:\n")
+        for s in c.skills { out.push("- ${s.name}: ${s.description} (${skills_folder(session_id)}/${s.name}/SKILL.md)\n") }
+    }
+    out.push("[End of Workspace Context]\n\n${prompt}")
+    out
+}
+
+/// Puts the instructions and skills in the session's folder, where git ignores them. `CLAUDE.md` only points to them,
+/// so committing it gives nothing away.
+fn WorkspaceContext.write_files(mut c: WorkspaceContext, d: Device, cwd: str, session_id: str) needs { std.os.Libc, std.sys.Fs } {
+    let wrote = try c.write_all(d, cwd, session_id)
+    if wrote is .Err(Failure { message }) { c.problems.push("Couldn't write this workspace's instructions to ${cwd}: ${message}") }
+}
+
+priv fn WorkspaceContext.write_all(c: WorkspaceContext, d: Device, cwd: str, session_id: str) needs { std.os.Libc, std.sys.Fs } fails { Failure } {
+    // The agent's own start says what's wrong with a folder it can't use.
+    let _ = d.policy.approved_dir(cwd) catch { _ => return }
+    let agents = std.path.join(cwd, ".agents/AGENTS.md")
+    // Without instructions, an older file must not go on giving some.
+    if !c.agents_md.is_empty() || is_ours(agents) {
+        if put_file(d, cwd, ".agents/.gitignore", "# ${WRITTEN_BY_ONE}\n/.gitignore\n/AGENTS.md\n/one/\n")? {
+            let _ = put_file(d, cwd, ".agents/AGENTS.md", "<!-- ${WRITTEN_BY_ONE} -->\n\n${c.agents_md}\n")?
+            if holds(d.policy.worktree_dir, cwd) { let _ = put_file(d, cwd, "CLAUDE.md", "<!-- ${WRITTEN_BY_ONE} -->\n\n@.agents/AGENTS.md\n")? }
+        }
+    }
+    if c.skills.is_empty() { return }
+    let _ = put_file(d, cwd, ".agents/one/.gitignore", "# ${WRITTEN_BY_ONE}\n*\n")?
+    for s in c.skills {
+        let folder = "${skills_folder(session_id)}/${s.name}"
+        write_in(d, cwd, "${folder}/SKILL.md", s.text)?
+        for f in s.files { write_in(d, cwd, "${folder}/${f.path}", f.text)? }
+    }
+}
+
+priv fn is_ours(path: str) -> bool needs { std.sys.Fs } { (std.sys.Fs.read_text(path) ?? "").contains(WRITTEN_BY_ONE) }
+
+/// Writes a file unless someone else's is there. Gives whether it did.
+priv fn put_file(d: Device, cwd: str, path: str, text: str) -> bool needs { std.os.Libc, std.sys.Fs } fails { Failure } {
+    let full = std.path.join(cwd, path)
+    if (try std.sys.Fs.lstat(full)) is .Ok(_) && !is_ours(full) { return false }
+    write_in(d, cwd, path, text)?
+    true
+}
+
+/// Writes `path` below `cwd` and makes the folders on the way. Links are never followed.
+priv fn write_in(d: Device, cwd: str, path: str, text: str) needs { std.os.Libc, std.sys.Fs } fails { Failure } {
+    let parts = path.split("/")
+    let at = cwd.clone()
+    try {
+        for i in 0..parts.len() {
+            if parts[i].is_empty() || parts[i] == "." || parts[i] == ".." { fail Failure { message: "'${path}' isn't a path inside a folder" } }
+            at = std.path.join(at, parts[i])
+            if i + 1 == parts.len() { break }
+            let found = try std.sys.Fs.lstat(at)
+            if found is .Ok(s) {
+                if !(s.kind is .Dir) { fail Failure { message: "${at} isn't a folder" } }
+            } else { std.sys.Fs.create_dir_mode(at, 0o700u32)? }
+        }
+        one.core.device_link.write_file(d.policy, at, std.bytes.of_str(text))?
+    } catch {
+        Failure { message } => fail Failure { message },
+        std.sys.IoError { .. } => fail Failure { message: "can't write ${at}" },
+        e => fail host_failure(e),
+    }
+}

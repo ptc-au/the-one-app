@@ -29,7 +29,7 @@ pub enum StoreError {
 pub const DB_FILE: str = "one.sqlite"
 
 /// Opens the store in `data_dir`, creating the folder (private to this user) and tables if needed.
-pub fn Store.open(data_dir: str) -> Store needs { std.sys.Fs, one.core.crypto.Sodium } fails { StoreError } {
+pub fn Store.open(data_dir: str) -> Store needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { StoreError } {
     make_private_dir(data_dir)?
     make_private_dir(std.path.join(data_dir, "blobs"))?
     // Users choose some of the text that queries hash, so the hash key must not be guessable.
@@ -42,6 +42,7 @@ pub fn Store.open(data_dir: str) -> Store needs { std.sys.Fs, one.core.crypto.So
     let s = Store { db, data_dir: data_dir.clone() }
     errdefer Store.close(move s)
     s.db.set_busy_timeout(std.time.seconds(5))
+    s.refresh_clock()
     script(mut s, "PRAGMA journal_mode=WAL")?
     script(mut s, "PRAGMA foreign_keys=ON")?
     migrate(mut s)?
@@ -52,6 +53,10 @@ pub fn Store.close(move s: Store) needs { std.sys.Fs } {
     let Store { db, data_dir: _ } = move s
     bsqlite.Database.close(move db)
 }
+
+/// Sets SQL's own clock, as in `datetime('now')`, to the time now. bsqlite's stands still, so do this again before
+/// later statements that need it.
+pub fn Store.refresh_clock(mut s: Store) needs { std.sys.Clock } { s.db.set_clock_wall_ns(std.sys.Clock.wall().ns) }
 
 pub fn Store.data_dir(s: Store) -> str { s.data_dir.clone() }
 

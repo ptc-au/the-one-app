@@ -306,6 +306,166 @@ test "box keys of both lengths are taken, and an outdated one of our own is repl
     }
 }
 
+// --- Git for plugins ---
+
+priv fn sh(dir: str, line: str) needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command("/bin/sh")
+    for word in ["-ec", line.clone()] { std.sys.arg(mut cmd, word) }
+    std.sys.in_dir(mut cmd, dir)
+    let out = std.sys.run_bytes(cmd, 100_000)?
+    assert out.status is .Code { code: 0 }
+}
+
+priv fn run_args(program: str, args: Vec<str>) -> Request fails { Failure } {
+    request("device.process.run", "{\"command\":${quoted(program)},\"args\":${json_list([quoted(a) for a in args])}}")?
+}
+
+test "git can't run programs, read outside the policy or reach this device's keys, and agents don't run at all" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, one.core.crypto.Sodium } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let d = Device.open("${tmp.path()}/device", "")?
+        d.shell_user = "kim"
+        let work = d.policy.worktree_dir.clone()
+        let keys = "${d.dir}/keys.json"
+        d.policy.programs.push(one.core.device_link.AllowedProgram { name: "claude", path: "/bin/echo" })
+        sh(work, "git init -q -b main . && echo one > a.txt && git add a.txt && git -c user.name=k -c user.email=k@x commit -qm first && echo two >> a.txt && ln -s ../ up && mkdir sub")?
+        // The repo's own settings and hooks name programs too.
+        sh(work, "git config diff.external 'touch ran;' && git config core.fsmonitor 'touch ran;' && printf '#!/bin/sh\ntouch ran\n' > .git/hooks/post-checkout && chmod 755 .git/hooks/post-checkout")?
+        let w = Work.new()
+        defer Work.stop(move w)
+
+        let refused: Vec<Vec<str>> = [
+            ["-c", "alias.x=!id", "x"], ["x"], ["config", "alias.x", "!id"], ["diff", "--no-index", "/dev/null", keys.clone()], ["diff", "/dev/null", keys.clone()],
+            ["diff", "a.txt", "up/keys.json"], ["diff", "--no-in", "a.txt", "a.txt"], ["diff", "a.txt", "../keys.json"], ["-C", d.dir.clone(), "status"], ["-C", "/etc", "status"], ["-C", "up", "status"],
+            ["--git-dir=/x", "status"], ["--git-dir", "/x", "status"], ["--work-tree=/", "status"], ["--exec-path=/x", "status"], ["--config-env=a=b", "status"], ["--attr-source", "status", "x"],
+            ["fetch", "--upload-pack=id", "."], ["fetch", "--upload-pa=id", "."], ["push", "--receive-pack=id", "."], ["push", "--exec=id", "."], ["fetch", "ext::sh -c id"], ["remote", "add", "o", "ext::id"],
+            ["fetch", "file:///etc"], ["fetch", "~/x"], ["rebase", "-x", "id", "HEAD"], ["rebase", "-ix", "id"], ["rebase", "--exec", "id"], ["diff", "--ext-diff"], ["diff", "--output=.git/config"], ["log", "--textconv"],
+            ["commit", "-F/etc/passwd"], ["commit", "--file=/etc/passwd"], ["commit", "-F", "/etc/passwd"], ["worktree", "add", "/tmp/elsewhere"], [], ["-C"],
+        ]
+        for args in refused {
+            assert !refusal(try w.run_request(d, run_args("git", args)?)).starts_with("it ran")
+        }
+        for agent in ["claude", "codex", "opencode"] { assert refusal(try w.run_request(d, run_args(agent, ["-c", "x"])?)).contains("only start from a session") }
+
+        let allowed: Vec<(Vec<str>, str)> = [
+            (["diff", "--no-ext-diff", "HEAD"], "+two"), (["status", "--porcelain=v2", "--branch", "-z"], "branch.head main"), (["--no-pager", "log", "--format=%s", "main"], "first"),
+            (["-C", "sub", "rev-parse", "--show-prefix"], "sub/"), (["show", "HEAD:a.txt"], "one"), (["ls-files", "--others", "--exclude-standard", "-z"], "up"), (["log", "main..HEAD"], ""),
+            (["worktree", "add", "-b", "one/x", "${work}/tree", "HEAD"], ""), (["worktree", "list", "--porcelain", "-z"], "${work}/tree"),
+        ]
+        for (args, want) in allowed {
+            let answer = parse_json(w.run_request(d, run_args("git", args)?)?, "answer")?
+            assert int_at(answer, "code") == 0 && text_at(answer, "stdout").contains(want)
+        }
+        for place in [work.clone(), "${work}/tree", "${work}/sub"] { assert !std.sys.Fs.exists("${place}/ran")? }
+    }
+}
+
+test "a plugin's call that waited too long doesn't run" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, one.core.crypto.Sodium } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let d = Device.open("${tmp.path()}/device", "")?
+        d.shell_user = "kim"
+        let w = Work.new()
+        defer Work.stop(move w)
+        for (expires, runs) in [(now_ms() - 1, false), (now_ms() + 60_000, true), (0, true)] {
+            let r = read_request("core", "{\"type\":\"request\",\"request_id\":\"a\",\"op\":\"device.files.list\",\"args\":{\"path\":${quoted(d.policy.worktree_dir)}},\"user_id\":\"kim\",\"expires_at_ms\":${expires}}")? ?? fail Failure { message: "not a request" }
+            let got = refusal(try w.run_request(d, r))
+            assert got.starts_with("it ran") == runs && got.contains("too late") == !runs
+        }
+    }
+}
+
+// --- Moving a session here ---
+
+/// A server whose copy of every transcript ends at `(next, hash)`. It takes only frames that follow, and
+/// `has_head: false` is one from before it could say where that is.
+layer Mirror(next: u64, hash: str, has_head: bool): Api {
+    fn send(method: http.Method, path: str, body: str) -> Reply fails { Failure } {
+        if path.starts_with("/relay/transcript/head/") { return if has_head { Reply { status: 200, text: "{\"next_seq\":${next},\"head_hash\":${quoted(hash)}}" } } else { Reply { status: 404, text: "{}" } } }
+        let first = items_at(parse_json(body, "body")?, "frames")[0].clone()
+        if int_at(first, "seq") == next.to_i64() && text_at(first, "prev_hash") == hash { return Reply { status: 200, text: "{}" } }
+        Reply { status: 409, text: "{\"error\":\"frame was refused: OutOfOrder { expected_seq: ${next} }\"}" }
+    }
+}
+
+test "a session goes on from the server's transcript when it moves between devices" {
+    provide { std.sys.Host, one.core.crypto.Sodium } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let d = Device.open("${tmp.path()}/device", "")?
+        d.trust.device_id = "mac"
+        // It arrives here with five frames.
+        provide { Mirror(5, "aa", true) } {
+            let s = SessionLog.open(d, "moved")?
+            assert s.chain.next_seq == 5 && s.chain.head_hash == "aa"
+            s.add(d, .User, "{\"text\":\"one\"}")
+            s.add(d, .Assistant, "{\"text\":\"two\"}")
+            s.keep(d)?
+        }
+        // Meanwhile another device added three more. These two are signed again after those, and none is lost.
+        provide { Mirror(8, "bb", true) } {
+            let s = SessionLog.open(d, "moved")?
+            assert s.unsent[0].seq == 5
+            let again = s.clone()
+            assert s.flush(d)? is .None && s.unsent.is_empty() && s.chain.next_seq == 10
+            again.sign_again(d, TranscriptHead { next_seq: 8, head_hash: "bb" })
+            assert again.unsent.len() == 2 && again.unsent[0].seq == 8 && again.unsent[0].prev_hash == "bb" && again.unsent[1].prev_hash != "bb"
+            assert again.unsent[0].content_json.contains("one") && again.chain.head_hash == s.chain.head_hash
+        }
+        // The server has the first of two, as its answer got lost. Only the second goes again.
+        let s = provide { Mirror(0, "", false) } { SessionLog.open(d, "lost")? }
+        assert s.chain.next_seq == 0 && s.chain.head_hash.is_empty()
+        for text in ["one", "two"] { s.add(d, .System, "{\"text\":${quoted(text)}}") }
+        let after_first = s.unsent[1].prev_hash.clone()
+        provide { Mirror(1, after_first, true) } { assert s.flush(d)? is .None && s.chain.next_seq == 2 }
+    }
+}
+
+// --- Safer defaults ---
+
+test "a device with its own folder never joins the live server by accident" {
+    provide { std.sys.Host } {
+        let set: Vec<(str, str)> = [("HOME", "/tmp")]
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from(set)?) } {
+            assert (try parse_command("device", ["--data-dir", "/tmp/other"])?.check_device_server()) is .Err(Failure { message }) && message.contains("--server")
+            let fine: Vec<Vec<str>> = [["run"], ["--data-dir", "/tmp/other", "--server", "http://localhost:1"], ["--data-dir", "/tmp/other", "--token-file", "/tmp/t"]]
+            for line in fine { parse_command("device", line)?.check_device_server()? }
+            assert parse_command("device", ["--token", "t"])?.server()?.url == DEFAULT_SERVER
+        }
+        for (server, token) in [("ONE_SERVER", "ONE_TOKEN"), ("ONE_SERVER_URL", "ONE_SERVER_TOKEN")] {
+            let vars: Vec<(str, str)> = [("HOME", "/tmp"), (server.clone(), "http://localhost:9/"), (token.clone(), "t1")]
+            provide { std.sys.Env.Fixed(std.sys.EnvMap.from(vars)?) } {
+                let a = parse_command("device", ["--data-dir", "/tmp/other"])?
+                a.check_device_server()?
+                let s = a.server()?
+                assert s.url == "http://localhost:9" && s.token == "t1"
+            }
+        }
+    }
+}
+
+test "an empty prompt isn't sent, and problems read as sentences" {
+    provide { std.sys.Host, one.core.crypto.Sodium } {
+        provide { std.sys.Stdio.Capture, OneReply("") } {
+            one.core.crypto.init()?
+            let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let keys = Keys.open(tmp.path())?
+            for prompt in ["", " \n\t"] { assert (try send_prompt(keys, "s", prompt)) is .Err(Failure { message }) && message.contains("write a prompt") }
+            log("Hello")
+            let line = std.sys.Stdio.Capture.stdout_text()?
+            assert line.ends_with("Z Hello\n") && std.time.parse_rfc3339(line.split(" ")[0])?.ns > 0
+        }
+    }
+    let said = host_failure(.OutsideRoots { path: "/etc" }).message
+    assert said.contains("'/etc' is outside") && !said.contains("OutsideRoots")
+}
+
 // --- Connecting ---
 
 test "one connect google takes a client, or uses the server's" {

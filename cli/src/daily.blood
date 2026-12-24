@@ -136,6 +136,7 @@ priv fn dispatch(keys: Keys, device: str, command: one.core.device_link.DeviceCo
 }
 
 fn send_prompt(keys: Keys, id: str, prompt: str) needs { Api, std.sys.Clock, std.sys.Stdio, one.core.crypto.Sodium } fails { Failure } {
+    if prompt.trim().is_empty() { fail Failure { message: "write a prompt first" } }
     let info = session_info(id)?
     dispatch(keys, info.device, .SessionTurn { session_id: id.clone(), driver: info.driver, prompt: prompt.clone() })?
     say("Sent. Watch it with: one session tail ${id}")

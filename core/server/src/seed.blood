@@ -13,7 +13,7 @@ priv const STARTER_DEVICE: str = "Linux Box"
 
 /// The first type that needs a driver and a device, with `driver`, or for `""` the first driver for it in the
 /// network's own list of plugins.
-priv fn find_starter(app: AppServer, driver: str) -> Option<Starter> needs { std.sys.Fs } fails { Fault } {
+priv fn find_starter(app: AppServer, driver: str) -> Option<Starter> needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
     let file = app.with_core(|mut c: Core| -> str { std.path.join(c.cfg.plugins_dir, "manifest.toml") })
     let text = try { std.sys.Fs.read_text(file)? } catch { _ => return .None }
     let listed = [text_or(p, "id", "") for p in items(toml_object(text)?, "plugin")?]
@@ -111,7 +111,7 @@ pub fn Core.seed_set(
         let .Some(t) = things.at_view(i) else { break }
         let key = "${set}#${need_text(t, "id")?}"
         let type_id = need_text(t, "type")?
-        if type_id != one.core.store.SERVER_ENCRYPTED && !c.memory.types.contains(type_id) { fail bad_request("no plugin handles '${type_id}'") }
+        if !c.knows_type(type_id) { fail bad_request("no plugin handles '${type_id}'") }
         let config = object_of(raw_at(t, "config", "{}"))
         // The files' contents are kept, not their names, so the Thing no longer needs the folder.
         let kept = merge_objects(config, object_of("{\"code_file\":null,\"schema_file\":null,\"generate\":null}"))
@@ -148,9 +148,9 @@ priv fn read_seed_file(dir: str, name: str) -> str needs { std.sys.Fs } fails { 
 }
 
 /// Runs a script of several statements.
-priv fn run_script(path: str, sql: str) needs { std.sys.Fs } fails { Fault } {
+priv fn run_script(path: str, sql: str) needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
     try {
-        let db = bsqlite.Database.open_rw(path)?
+        let db = open_db(path)?
         defer bsqlite.Database.close(move db)
         let _ = db.exec(sql)?
     } catch { e => fail sql_fault(e, "the schema") }

@@ -207,3 +207,128 @@ test "the import can run twice and adds nothing the second time" {
         }
     }
 }
+
+/// A fake `claude` that keeps what it's told in `prompt.txt`.
+priv const LISTENING_CLAUDE: str = "#!/bin/sh
+read -r prompt
+printf '%s\\n' \"$$prompt\" >> prompt.txt
+echo '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_id\":\"native-1\",\"result\":\"\"}'
+"
+
+test "an agent gets the signed AGENTS.md and skills of its workspaces, from the real plugins" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = one.core.server.AppServer.open(one.core.server.ServerConfig {
+            host: "127.0.0.1", port: 0, data_dir: "${tmp.path()}/data", plugins_dir: "plugins", things_dir: "things", oidc_issuer: "", oidc_client_id: "", dev_user_email: "andre@example.com",
+        })?
+        defer one.core.server.AppServer.close(move app)
+        app.start()?
+        provide { one.core.server.Services(move app.core.share()) } {
+            provide { one.core.server.Routes(move app.core.share(), move app.plugins.share()) } {
+                provide { LocalApi(std.sys.Fs.read_text("${tmp.path()}/data/owner.token")?.trim()) } {
+                    provide { std.sys.Stdio.Capture } {
+                        let d = Device.open("${tmp.path()}/device", "")?
+                        sh(tmp.path(), "cat > claude <<'END'\n${LISTENING_CLAUDE}END\nchmod 755 claude")?
+                        d.policy.programs = [one.core.device_link.AllowedProgram { name: "claude", path: "${tmp.path()}/claude" }]
+                        assert d.connect("http://127.0.0.1:8780", "Box")? is .Pending { .. }
+                        let id = d.trust.device_id.clone()
+                        decide_device(id, true)?
+
+                        let top = own_workspace(get("/api/shell/snapshot")?)?
+                        let inner = text_at(post("/api/workspaces", "{\"parent\":${quoted(top)},\"name\":\"Inner\"}")?, "id")
+                        let skills = skills_workspace(top)?
+                        let session = text_at(post("/api/things", "{\"workspace\":${quoted(inner)},\"type\":\"session\",\"name\":\"Chat\",\"toml\":${quoted("driver = \"claude-code\"\ndevice = \"${id}\"\n")}}")?, "id")
+                        for (place, text) in [(top, "Be kind."), (inner, "Be brief.")] {
+                            let made = text_at(post("/api/things", "{\"workspace\":${quoted(place)},\"type\":\"agents-md\",\"name\":\"AGENTS.md\",\"toml\":\"\"}")?, "id")
+                            let _ = post("/api/import/v1", "{\"things\":[${import_thing(place, "agents-md", "AGENTS.md", signed_context(d.keys, agents_md_payload(made, text), now_ms()))}]}")?
+                        }
+                        let made = text_at(post("/api/things", "{\"workspace\":${quoted(skills)},\"type\":\"agent-skill\",\"name\":\"show-me\",\"toml\":\"\"}")?, "id")
+                        let payload = skill_payload(made, "show-me", "Shows it", [SkillFile { path: "SKILL.md", text: "Do it." }, SkillFile { path: "more/a.md", text: "More." }])?
+                        let _ = post("/api/import/v1", "{\"things\":[${import_thing(skills, "agent-skill", "show-me", signed_context(d.keys, payload, now_ms()))}]}")?
+
+                        // Even without trusting the server, both AGENTS.md and skills carry the owner's signature and pass strict verification.
+                        let strict = read_context(d, session, true)
+                        assert strict.skills.len() == 1 && strict.agents_md == "Be kind.\n\nBe brief." && strict.problems.is_empty()
+
+                        d.shell_user = "me"
+                        let w = Work.new()
+                        defer Work.stop(move w)
+                        let work = d.policy.worktree_dir.clone()
+                        for prompt in ["First", "Second"] {
+                            let _ = w.run(d, .SessionTurn { session_id: session.clone(), driver: "claude-code", prompt: prompt.clone() })?
+                            for _ in 0u64..100u64 { if !w.is_busy() { break }; w.pump(d, 100)? }
+                        }
+                        let told = std.sys.Fs.read_text("${work}/prompt.txt")?.trim().split("\n")
+                        assert told.len() == 2
+                        let first = text_at(parse_json(told[0], "prompt")?.get("message") ?? std.json.object().finish(), "content")
+                        assert first.contains("Be kind.\n\nBe brief.") && first.contains("- show-me: Shows it") && first.ends_with("\n\nFirst")
+                        assert !told[1].contains("Be kind") && told[1].contains("Second")
+                        // The session shows only what was typed.
+                        assert !std.json.encode(SessionLog.open(d, session)?).contains("Workspace Context")
+                        assert std.sys.Fs.read_text("${work}/.agents/AGENTS.md")?.contains("Be kind.\n\nBe brief.")
+                        assert std.sys.Fs.read_text("${work}/CLAUDE.md")?.contains("@.agents/AGENTS.md")
+                        let folder = "${work}/${skills_folder(session)}/show-me"
+                        assert std.sys.Fs.read_text("${folder}/SKILL.md")? == "Do it." && std.sys.Fs.read_text("${folder}/more/a.md")? == "More."
+
+                        // A checkout's own files stay as they are, and nothing goes in one outside the worktrees but `.agents`.
+                        let repo = "${tmp.path()}/repo"
+                        sh(tmp.path(), "mkdir -p repo/.agents ${work}/mine && echo theirs > repo/.agents/AGENTS.md && echo theirs > ${work}/mine/CLAUDE.md")?
+                        d.policy.roots.push(repo.clone())
+                        let c = read_context(d, session, true)
+                        assert c.problems.is_empty()
+                        c.write_files(d, repo, session)
+                        c.write_files(d, "${work}/mine", session)
+                        assert c.problems.is_empty()
+                        assert std.sys.Fs.read_text("${repo}/.agents/AGENTS.md")? == "theirs\n" && !std.sys.Fs.exists("${repo}/CLAUDE.md")?
+                        assert std.sys.Fs.read_text("${work}/mine/CLAUDE.md")? == "theirs\n"
+                        c.skills[0].files[0].path = "../../../../out.md"
+                        c.write_files(d, repo, session)
+                        assert c.problems.len() == 1
+
+                        // Once the signer's device is out, Core refuses the text and so the agent never sees it.
+                        decide_device(id, false)?
+                        let after = read_context(d, session, true)
+                        assert after.agents_md.is_empty() && after.skills.is_empty() && after.problems.len() == 3
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "a session moves to a second device and back, and the server takes every frame" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_server(tmp.path())?
+        defer one.core.server.AppServer.close(move app)
+        provide { one.core.server.Services(move app.core.share()) } {
+            provide { one.core.server.Routes(move app.core.share(), move app.plugins.share()) } {
+                provide { LocalApi(std.sys.Fs.read_text("${tmp.path()}/data/owner.token")?.trim()), std.sys.Stdio.Capture } {
+                    let devices: Vec<Device> = []
+                    for name in ["linux", "mac"] {
+                        let d = Device.open("${tmp.path()}/${name}", "")?
+                        assert d.connect("http://127.0.0.1:8780", name)? is .Pending { .. }
+                        decide_device(d.trust.device_id, true)?
+                        devices.push(d)
+                    }
+                    let workspace = own_workspace(get("/api/shell/snapshot")?)?
+                    let session = text_at(post("/api/things", "{\"workspace\":${quoted(workspace)},\"type\":\"session\",\"name\":\"Chat\",\"toml\":\"\"}")?, "id")
+                    let total: u64 = 0
+                    for turn in [0u64, 1u64, 0u64, 1u64] {
+                        let d = devices[turn].clone()
+                        assert Api.send(.Patch, "/api/things/${session}", "{\"toml\":${quoted("device = \"${d.trust.device_id}\"\n")}}")?.is_ok()
+                        let s = SessionLog.open(d, session)?
+                        for text in ["Hi", "Hello"] { s.add(d, .System, "{\"text\":${quoted(text)}}") }
+                        assert s.flush(d)? is .None && s.unsent.is_empty()
+                        total += 2
+                        assert int_at(get("/relay/transcript/head/${session}")?, "next_seq") == total.to_i64()
+                    }
+                }
+            }
+        }
+    }
+}

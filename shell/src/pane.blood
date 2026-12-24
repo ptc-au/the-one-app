@@ -35,7 +35,8 @@ pub struct Area { owner: str, is_session: bool, root: PaneNode, focused: u64, ne
 @derive(Copy, Eq, Show) pub struct Rect { x: f32, y: f32, w: f32, h: f32 }
 
 /// The line after child `at` of a split. `total` is what the children share between them.
-pub struct Divider { split: u64, at: u64, axis: Axis, rect: Rect, total: f32 }
+/// `shares` are the split's shares as drawn, which the least size of a pane may have changed.
+pub struct Divider { split: u64, at: u64, axis: Axis, rect: Rect, total: f32, shares: Vec<f32> }
 
 pub const GAP: f32 = 1.0
 pub const SHARE_MIN: f32 = 0.15
@@ -88,23 +89,57 @@ fn list_panes(n: PaneNode, mut out: Vec<Pane>) {
     }
 }
 
+/// The least a node needs along `axis` so that no pane in it gets smaller than `PANE_MIN`.
+fn least_of(n: PaneNode, axis: Axis) -> f32 {
+    match n {
+        .Group { .. } => PANE_MIN
+        .Split { axis: along, children, .. } => {
+            let sum: f32 = (children.len() - 1).to_f32() * GAP
+            let most: f32 = 0.0
+            for c in children { let least = least_of(c, axis); sum += least; most = std.num.max(most, least) }
+            if along == axis { sum } else { most }
+        }
+    }
+}
+
+/// `shares` of `total`, changed so that everyone gets their `least`. Whoever has more gives it up. When there isn't
+/// enough for all, everyone is short by as much.
+fn fit(shares: Vec<f32>, least: Vec<f32>, total: f32) -> Vec<f32> {
+    let needed: f32 = 0.0
+    for x in least { needed += x }
+    if total <= 0.0 { return shares.clone() }
+    if needed >= total { return [x / needed for x in least] }
+    let short = [false for _ in shares]
+    loop {
+        let left = total
+        let sum: f32 = 0.0
+        for i in 0..shares.len() { if short[i] { left -= least[i] } else { sum += shares[i] } }
+        let again = false
+        for i in 0..shares.len() { if !short[i] && left * shares[i] / sum < least[i] { short[i] = true; again = true } }
+        if again { continue }
+        if !short.contains(true) { return shares.clone() }
+        return [if short[i] { least[i] / total } else { left * shares[i] / sum / total } for i in 0..shares.len()]
+    }
+}
+
 fn lay_out(n: PaneNode, b: Rect, mut out: Vec<(u64, Rect)>, mut lines: Vec<Divider>) {
     match n {
         .Group { id, .. } => out.push((id, b))
         .Split { id, axis, children, shares } => {
             let across = axis == .Horizontal
             let total = std.num.max((if across { b.w } else { b.h }) - (children.len() - 1).to_f32() * GAP, 0.0)
+            let drawn = fit(shares, [least_of(c, axis) for c in children], total)
             let sum: f32 = 0.0
             let from: f32 = 0.0
             for i in 0..children.len() {
-                sum += shares[i]
+                sum += drawn[i]
                 // Whole points, so that lines stay sharp, and the last child ends where the split does.
-                let to = if i + 1 == children.len() { total } else { (total * sum).floor() }
+                let to = if i + 1 == children.len() { total } else { (total * sum + 0.01).floor() }
                 let at = from + i.to_f32() * GAP
                 lay_out(children[i], if across { Rect { x: b.x + at, y: b.y, w: to - from, h: b.h } } else { Rect { x: b.x, y: b.y + at, w: b.w, h: to - from } }, mut out, mut lines)
                 if i + 1 < children.len() {
                     let line = at + to - from
-                    lines.push(Divider { split: id, at: i, axis, total, rect: if across { Rect { x: b.x + line, y: b.y, w: GAP, h: b.h } } else { Rect { x: b.x, y: b.y + line, w: b.w, h: GAP } } })
+                    lines.push(Divider { split: id, at: i, axis, total, shares: drawn.clone(), rect: if across { Rect { x: b.x + line, y: b.y, w: GAP, h: b.h } } else { Rect { x: b.x, y: b.y + line, w: b.w, h: GAP } } })
                 }
                 from = to
             }
@@ -326,6 +361,12 @@ fn shares_in(n: PaneNode, split: u64) -> Vec<f32> {
     []
 }
 
+/// The shares of a split as it is drawn in `bounds`.
+pub fn Area.drawn_shares(a: Area, split: u64, bounds: Rect) -> Vec<f32> {
+    for d in a.dividers(bounds) { if d.split == split { return d.shares.clone() } }
+    a.shares(split)
+}
+
 pub fn Area.set_shares(mut a: Area, split: u64, to: Vec<f32>) {
     if a.shares(split).len() != to.len() { return }
     a.edit(split, |move n| match move n {
@@ -343,4 +384,17 @@ pub fn Area.resize_split(mut a: Area, split: u64, at: u64, delta: f32, total: f3
     to[at] = std.num.clamp(to[at] + delta / total, least, both - least)
     to[at + 1] = both - to[at]
     a.set_shares(split, to)
+}
+
+// --- Where a pane is in the window's tree of drawn things ---
+
+/// The id of what a pane shows, as `draw_panes` nests it.
+pub fn Area.view_id(a: Area, group: u64) -> Option<ui.Id> {
+    let p = a.pane(group)?
+    .Some(ui.key("root").child("area-${a.owner}").child("pane-$group").child("at").child("all").child("in").child("view").index(p.active))
+}
+
+/// The terminal the focused pane shows, as something that can take the keyboard.
+pub fn Area.terminal_id(a: Area) -> Option<ui.Id> {
+    if a.current() is .Some(view) && view is .Terminal { .. } { .Some(a.view_id(a.focused)?.child("term")) } else { .None }
 }

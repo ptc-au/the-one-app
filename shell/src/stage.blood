@@ -265,7 +265,11 @@ fn draw_drag(a: App, mut v: ui.View<Msg>, d: TabDrag) {
     let (_, _, title) = view_mark(a, t.view)
     let st = v.style(ui.Style { radius: 6.0, border_w: 1.0, border: .Some(tone(EDGE)), bg: .Some(tone(BAND)), pad: ui.Insets.xy(10.0, 6.0), overlay: true, blocks_input: false })
     v.col("dragged", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: d.x + 10.0, top: d.y + 8.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-        v.row("at", ui.Box { style: st, w: px(TAB_MAX), h: px(30.0), align: .Center }) { mut v => line(mut v, "t", title, TAB_MAX - 22.0) }
+        v.row("at", ui.Box { style: st, w: px(TAB_MAX), h: px(30.0), align: .Center }) { mut v =>
+            // In here, because an open overlay turns off the keys of what is behind it.
+            v.key(.Escape, ui.Mods {}, .DropTab)
+            line(mut v, "t", title, TAB_MAX - 22.0)
+        }
     }
 }
 
@@ -396,7 +400,18 @@ const DIFF_MAX: u64 = 1200
 pub fn middle(room: f32, w: f32, top: f32) -> ui.Insets { ui.Insets.xy(std.num.max((room - w) / 2.0, 0.0), top) }
 
 /// How wide the content of a page is in a pane.
-fn page_w(w: f32) -> f32 { std.num.clamp(w - 40.0, 200.0, 860.0) }
+fn page_w(w: f32) -> f32 { std.num.clamp(w - 40.0, 120.0, 860.0) }
+
+/// Which parts of the line above a workspace's Things there is room for, and how wide its name may be. `make` is the
+/// width of the New Session button and `share` that of Share, which is always whole.
+pub fn things_head(w: f32, make: f32, share: f32) -> (bool, bool, f32) {
+    let gap: f32 = 12.0
+    let all = w - 28.0 - make - share - 4.0 * gap
+    if all >= NAME_MIN { return (true, true, all) }
+    let less = all + make + gap
+    if less >= NAME_MIN { return (true, false, less) }
+    (false, false, less + 28.0 + gap)
+}
 
 fn things(a: App, mut v: ui.View<Msg>, workspace: str, room: f32) {
     let w = page_w(room)
@@ -404,10 +419,12 @@ fn things(a: App, mut v: ui.View<Msg>, workspace: str, room: f32) {
     v.scroll("things", ui.Box { w: .Fill, h: .Fill, pad: middle(room, w, 18.0) }) { mut v =>
         v.col("in", ui.Box { w: px(w), h: .Hug }) { mut v =>
             v.row("head", ui.Box { w: .Fill, h: px(30.0), gap: 12.0, align: .Center }) { mut v =>
-                workspace_icon(mut v, a, "icon", at, 28.0)
-                line(mut v, "name", a.world.workspaces[at].name, w - (if w >= ROOMY { 240.0 } else { 150.0 }), T1, 19.0, SANS_SEMIBOLD)
+                let make = if w >= ROOMY { button_w(mut v, "New Session") } else { 28.0 }
+                let (mark, new, name_w) = things_head(w, make, button_w(mut v, "Share"))
+                if mark { workspace_icon(mut v, a, "icon", at, 28.0) }
+                line(mut v, "name", a.world.workspaces[at].name, name_w, T1, 19.0, SANS_SEMIBOLD)
                 v.space()
-                if w >= ROOMY { button(mut v, "new", "New Session", .Plain, .NewSession { workspace: workspace.clone() }) } else { icon_button(mut v, a, "new", "plus", "New session", false, .NewSession { workspace: workspace.clone() }) }
+                if !new { () } else if w >= ROOMY { button(mut v, "new", "New Session", .Plain, .NewSession { workspace: workspace.clone() }) } else { icon_button(mut v, a, "new", "plus", "New session", false, .NewSession { workspace: workspace.clone() }) }
                 button(mut v, "share", "Share", .Main, .Share { target: workspace.clone() })
             }
             let cards: u64 = 0
@@ -440,12 +457,12 @@ fn thing_list(a: App, mut v: ui.View<Msg>, key: str, title: str, workspace: str,
                 let (name, rgb) = kind_mark(t.kind)
                 // In a narrow pane the icon alone says what kind it is.
                 let wide = w >= ROOMY - 40.0
-                let room = w - (if wide { 260.0 } else { 120.0 })
+                let room = w - (if wide { 260.0 } else if t.is_encrypted() { 120.0 } else { 95.0 })
                 press(mut v, "open", t.name, ui.Style { radius: 6.0, hover_bg: .Some(mix(0xffffff, 0.08)) }, ui.Box { w: .Fill, h: .Fill, gap: 12.0, align: .Center, pad: ui.Insets { left: 6.0, top: 0.0, right: 46.0, bottom: 0.0 } }, false, .Some(.OpenThing { id: t.id.clone() })) { mut v =>
                     tile(mut v, a, "i", name, rgb)
                     v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
                         line(mut v, "n", t.name, room, T1, 13.0, SANS_MEDIUM)
-                        let under = if !t.url.is_empty() { t.url.clone() } else if !t.device.is_empty() { a.world.device_name(t.device) } else { "" }
+                        let under = if !t.url.is_empty() { display_url(t.url) } else if !t.device.is_empty() { a.world.device_name(t.device) } else { "" }
                         if !under.is_empty() { line(mut v, "u", under, room, T2, 12.0) }
                     }
                     if t.is_encrypted() { icon(mut v, a, "lock", "lock-simple", 13.0) }
@@ -470,7 +487,7 @@ fn unit(a: App, mut v: ui.View<Msg>, thing: str, w: f32) {
     let dirty = e.text != t.toml
     v.row("head", ui.Box { w: .Fill, h: px(52.0), gap: 10.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
         tile(mut v, a, "i", name, rgb)
-        line(mut v, "n", t.name, std.num.min(v.measure_text(t.name, ui.Font.sized(15.0, SANS_SEMIBOLD)) + 1.0, std.num.max(w - 220.0, 40.0)), T1, 15.0, SANS_SEMIBOLD)
+        line(mut v, "n", t.name, std.num.min(text_w(mut v, t.name, 15.0, SANS_SEMIBOLD), std.num.max(w - 220.0, 40.0)), T1, 15.0, SANS_SEMIBOLD)
         if w >= ROOMY - 120.0 { code(mut v, "k", t.kind, rgb, 11.0) }
         v.space()
         if dirty { button(mut v, "save", "Save", .Main, .SaveThing { thing: thing.clone() }) }
@@ -517,52 +534,68 @@ fn devices(a: App, mut v: ui.View<Msg>, room: f32) {
     let w = page_w(room)
     v.scroll("devices", ui.Box { w: .Fill, h: .Fill, pad: middle(room, w, 18.0) }) { mut v =>
         v.col("in", ui.Box { w: px(w), h: .Hug, gap: 12.0 }) { mut v =>
-            v.row("pick", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            // Side by side while their names fit, else one below the other.
+            let n = std.num.max(a.world.devices.len(), 1).to_f32()
+            let each = (w - 8.0 * (n - 1.0)) / n
+            let beside = each >= 170.0
+            let text = (if beside { each } else { w }) - 64.0
+            let box = ui.Box { w: .Fill, h: .Hug, gap: 8.0 }
+            let pick = if beside { v.open_row("pick", box) } else { v.open_col("pick", box) }
+            {
                 for d in a.world.devices {
                     let on = d.id == a.device
                     let look = ui.Style { radius: 8.0, border_w: 1.0, border: .Some(tone(if on { EDGE } else { BAND })), bg: .Some(tone(if on { FILL } else { BAND })), hover_bg: .Some(tone(FILL)) }
                     press(mut v, d.id, d.name, look, ui.Box { w: .Fill, h: px(57.0), gap: 12.0, align: .Center, pad: ui.Insets.xy(14.0, 0.0) }, on, .Some(.PickDevice { id: d.id.clone() })) { mut v =>
                         icon(mut v, a, "i", device_icon(d.os), 22.0)
-                        v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v => { say(mut v, "n", d.name, T1, 13.0, SANS_SEMIBOLD); say(mut v, "s", if d.online { "Online" } else { "Offline" }, T2, 12.0) } }
+                        v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v => { line(mut v, "n", d.name, text, T1, 13.0, SANS_SEMIBOLD); say(mut v, "s", if d.online { "Online" } else { "Offline" }, T2, 12.0) } }
                     }
                 }
             }
+            v.end(move pick)
             for d in a.world.devices {
                 if d.id != a.device { continue }
                 rule(mut v, "l1")
                 v.row("key", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
                     icon(mut v, a, "i", "key", 17.0)
-                    v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v => { say(mut v, "c", "E2E key", T2, 12.0); code(mut v, "f", d.fingerprint, T1, 12.0) } }
+                    v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v => { say(mut v, "c", "E2E key", T2, 12.0); prose(mut v, "f", d.fingerprint, w - 43.0, 12.0, ui.FACE_MONO) } }
                 }
                 rule(mut v, "l2")
             }
-            v.row("cols", ui.Box { w: .Fill, h: .Hug, gap: 18.0, pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-                v.col("services", ui.Box { w: px(w * 0.36), h: .Hug }) { mut v =>
-                    v.row("cap", ui.Box { w: .Fill, h: px(26.0), pad: ui.Insets.xy(6.0, 0.0) }) { mut v => caption(mut v, "t", "device-service") }
+            let cols = w >= 480.0
+            let services_w = if cols { w * 0.36 } else { w }
+            let grants_w = if cols { w * 0.64 - 18.0 } else { w }
+            let below = ui.Box { w: .Fill, h: .Hug, gap: 18.0, pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 0.0 } }
+            let lists = if cols { v.open_row("cols", below) } else { v.open_col("cols", below) }
+            {
+                v.col("services", ui.Box { w: px(services_w), h: .Hug }) { mut v =>
+                    v.row("cap", ui.Box { w: .Fill, h: px(26.0), pad: ui.Insets.xy(6.0, 0.0) }) { mut v => caption(mut v, "t", "Device services") }
                     for t in a.world.things {
                         if t.kind != "device-service" || t.device != a.device { continue }
                         rule(mut v, "l-${t.id}")
-                        press(mut v, t.id, t.name, ui.Style { radius: 6.0, hover_bg: .Some(mix(0xffffff, 0.08)) }, ui.Box { w: .Fill, h: px(45.0), gap: 12.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }, false, .Some(.EditThing { id: t.id.clone() })) { mut v => { tile(mut v, a, "i", "cube", TEAL); say(mut v, "n", t.name, T1, 13.0, SANS_MEDIUM) } }
+                        press(mut v, t.id, t.name, ui.Style { radius: 6.0, hover_bg: .Some(mix(0xffffff, 0.08)) }, ui.Box { w: .Fill, h: px(45.0), gap: 12.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }, false, .Some(.EditThing { id: t.id.clone() })) { mut v => { tile(mut v, a, "i", "cube", TEAL); line(mut v, "n", t.name, services_w - 52.0, T1, 13.0, SANS_MEDIUM) } }
                     }
                     rule(mut v, "last")
                 }
                 v.col("grants", ui.Box { w: .Fill, h: .Hug }) { mut v =>
                     v.row("cap", ui.Box { w: .Fill, h: px(26.0), pad: ui.Insets.xy(6.0, 0.0) }) { mut v => caption(mut v, "t", "Grants") }
-                    for g in a.world.grants { if g.device == a.device { grant(mut v, a, g, w * 0.64 - 18.0) } }
+                    for g in a.world.grants { if g.device == a.device { grant(mut v, a, g, grants_w) } }
                     rule(mut v, "last")
                 }
             }
+            v.end(move lists)
         }
     }
 }
 
 fn grant(mut v: ui.View<Msg>, a: App, g: Grant, w: f32) {
     rule(mut v, "l-${g.id}")
+    let end = match g.status { "pending" => button_w(mut v, "Decline") + 10.0 + button_w(mut v, "Approve"), "active" => button_w(mut v, "Revoke"), _ => text_w(mut v, "Revoked", 12.0) }
+    let room = w - 12.0 - 17.0 - 10.0 - 10.0 - end
     v.row(g.id, ui.Box { w: .Fill, h: px(56.0), gap: 10.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
         icon(mut v, a, "i", if g.status == "revoked" { "prohibit" } else { "signature" }, 17.0)
         v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
-            line(mut v, "s", g.subject, w - 180.0, if g.status == "revoked" { T2 } else { T1 }, 13.0, SANS_MEDIUM)
-            code(mut v, "p", g.scope, T2)
+            line(mut v, "s", g.subject, room, if g.status == "revoked" { T2 } else { T1 }, 13.0, SANS_MEDIUM)
+            line(mut v, "p", g.scope, room, T2, 11.5, ui.FACE_MONO)
         }
         match g.status {
             "pending" => {
@@ -580,7 +613,7 @@ fn settings(a: App, mut v: ui.View<Msg>, room: f32) {
     v.scroll("settings", ui.Box { w: .Fill, h: .Fill, pad: middle(room, w, 18.0) }) { mut v =>
         v.col("in", ui.Box { w: px(w), h: .Hug }) { mut v =>
             for (name, value) in [("Signed in as", a.world.user.clone()), ("Core", a.server.clone()), ("Connection", match a.link { .Live => "Connected", .Lost => "Offline", .Demo => "Demo" })] {
-                v.row(name, ui.Box { w: .Fill, h: px(42.0), align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v => { say(mut v, "n", name); v.space(); code(mut v, "v", value) } }
+                v.row(name, ui.Box { w: .Fill, h: px(42.0), align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v => { say(mut v, "n", name); v.space(); line(mut v, "v", value, std.num.min(text_w(mut v, value, 11.5, ui.FACE_MONO), w - 22.0 - text_w(mut v, name)), T2, 11.5, ui.FACE_MONO) } }
                 rule(mut v, "l-$name")
             }
         }

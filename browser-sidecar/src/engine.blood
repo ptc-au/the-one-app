@@ -1,10 +1,13 @@
 /// One Chromium process per browser-profile, driven over `--remote-debugging-pipe`.
 namespace one.browser_sidecar
 
-const CALL_TIMEOUT_NS: u64 = 30_000_000_000
+const CALL_TIMEOUT_MS: u64 = 30_000
 const LOG_KEEP: u64 = 200
 
-pub struct Failure { pub message: str }
+/// What a caller hears about a tab whose browser or page crashed.
+const CLOSED: str = "The browser closed unexpectedly. Reload to reopen."
+
+pub struct Failure { pub message: str, pub timed_out: bool = false }
 
 /// One console line or network request, kept as ready-to-send JSON.
 struct LogRow { key: str, json: str }
@@ -15,8 +18,18 @@ pub struct Tab {
     pub url: str = ""
     pub title: str = ""
     pub loading: bool = false
+    /// The page is loading and the new document has not replaced the old one yet.
+    navigating: bool = false
+    /// When an action that can start a navigation last ran, on the monotonic clock. Zero once a new page is in.
+    last_nav_ms: u64 = 0
+    /// The call a stuck page has not answered, and until when to believe an answer may still come.
+    stuck_id: u64 = 0
+    stuck_until_ms: u64 = 0
+    /// Closed or crashed. `Engine.sweep` removes it between requests, so tab indexes hold during one.
+    gone: bool = false
     pub width: u64 = 0
     pub height: u64 = 0
+    pub scale: f64 = 0.0
     pub console: Vec<LogRow> = []
     pub network: Vec<LogRow> = []
 }
@@ -29,6 +42,8 @@ pub struct Engine {
     pub tabs: Vec<Tab> = []
     /// Popups the page opened, waiting to be attached as tabs.
     popups: Vec<str> = []
+    /// Tabs lost to a crash since the last sweep.
+    lost: Vec<str> = []
     alive: bool = true
 }
 
@@ -99,10 +114,35 @@ pub fn Engine.shut(move e: Engine) needs { std.sys.Process } {
     let ask = b"{\"id\":1000000000,\"method\":\"Browser.close\"}\0"
     try { child.write_all(ask)? } catch { std.sys.IoError { .. } => () }
     let gone = try { child.wait_within(3_000_000_000)? is .Some(_) } catch { std.sys.IoError { .. } => false }
-    if gone {
-        try { let _ = std.sys.IoChild.close_exit(move child)? } catch { std.sys.IoError { .. } => () }
-    } else {
-        std.sys.IoChild.abort(move child)
+    // Also stops helper processes that a crashed browser left in its group.
+    std.sys.IoChild.abort(move child)
+}
+
+/// The browser process is gone, and every tab with it.
+fn Engine.die(mut e: Engine) -> Failure {
+    e.alive = false
+    for i in 0..e.tabs.len() { e.lose(i) }
+    engine_failure(CLOSED)
+}
+
+fn Engine.lose(mut e: Engine, t: u64) {
+    if e.tabs[t].gone { return }
+    e.tabs[t].gone = true
+    e.lost.push(e.tabs[t].id.clone())
+}
+
+/// Removes the tabs that closed or crashed. A browser that lost its last tab this way stops too.
+fn Engine.sweep(mut e: Engine) {
+    let before = e.tabs.len()
+    e.tabs.retain({ t => !t.gone })
+    if e.tabs.len() < before && e.tabs.is_empty() && e.popups.is_empty() { e.alive = false }
+}
+
+/// Fails when the tab behind `session` closed or crashed, because the browser won't answer for it.
+fn Engine.check_open(e: Engine, session: str) fails { Failure } {
+    if session.is_empty() { return }
+    for t in e.tabs {
+        if t.session == session && t.gone { fail engine_failure(if e.lost.contains(t.id) { CLOSED } else { "The tab closed" }) }
     }
 }
 
@@ -115,10 +155,7 @@ fn Engine.send(mut e: Engine, session: str, method: str, params: str) -> u64 fai
     out.push_str("}")
     out.push_byte(0)
     try { e.child.write_all(out.view_of())? } catch {
-        std.sys.IoError { .. } => {
-            e.alive = false
-            fail engine_failure("The browser stopped")
-        }
+        std.sys.IoError { .. } => fail e.die()
     }
     id
 }
@@ -128,14 +165,10 @@ fn Engine.read_more(mut e: Engine, wait_ns: u64) -> bool fails { Failure } {
     let got = try { e.child.read_stdout_within(mut e.rx, wait_ns)? } catch {
         std.sys.IoError { kind, .. } => {
             if kind is .TimedOut { return false }
-            e.alive = false
-            fail engine_failure("The browser stopped")
+            fail e.die()
         }
     }
-    if got == 0 {
-        e.alive = false
-        fail engine_failure("The browser stopped. Its profile may be open somewhere else.")
-    }
+    if got == 0 { fail e.die() }
     true
 }
 
@@ -151,8 +184,13 @@ fn Engine.next_message(mut e: Engine) -> Option<std.json.Value> {
 }
 
 pub fn Engine.call(mut e: Engine, session: str, method: str, params: str) -> std.json.Value needs { std.sys.Clock } fails { Failure } {
+    e.call_within(session, method, params, CALL_TIMEOUT_MS)?
+}
+
+fn Engine.call_within(mut e: Engine, session: str, method: str, params: str, timeout_ms: u64) -> std.json.Value needs { std.sys.Clock } fails { Failure } {
+    e.check_open(session)?
     let id = e.send(session, method, params)?
-    let deadline = std.sys.Clock.now() + CALL_TIMEOUT_NS
+    let deadline = std.sys.Clock.now() + timeout_ms * 1_000_000
     loop {
         while e.next_message() is .Some(msg) {
             if count_at(msg, "id") == id {
@@ -164,8 +202,9 @@ pub fn Engine.call(mut e: Engine, session: str, method: str, params: str) -> std
             }
             e.on_event(msg)
         }
+        e.check_open(session)?
         let now = std.sys.Clock.now()
-        if now >= deadline { fail engine_failure("The page did not answer in time") }
+        if now >= deadline { fail Failure { message: "The page did not answer in time", timed_out: true } }
         let _ = e.read_more(deadline - now)?
     }
 }
@@ -181,7 +220,7 @@ pub fn Engine.drain(mut e: Engine, wait_ns: u64) fails { Failure } {
 }
 
 pub fn Engine.tab_index(e: Engine, id: str) -> Option<u64> {
-    for i in 0..e.tabs.len() { if e.tabs[i].id == id { return .Some(i) } }
+    for i in 0..e.tabs.len() { if e.tabs[i].id == id && !e.tabs[i].gone { return .Some(i) } }
     .None
 }
 
@@ -197,7 +236,12 @@ fn keep(mut rows: Vec<LogRow>, move row: LogRow) {
 
 fn Engine.on_event(mut e: Engine, msg: std.json.Value) {
     let method = text_at(msg, "method")
-    if method.is_empty() { return }
+    if method.is_empty() {
+        // A late answer: the page it came from is no longer stuck.
+        let id = count_at(msg, "id")
+        for i in 0..e.tabs.len() { if e.tabs[i].stuck_id == id { e.tabs[i].stuck_until_ms = 0 } }
+        return
+    }
     let .Some(p) = msg.get_first_view("params") else { return }
     if method == "Target.targetCreated" {
         if p.get_first_view("targetInfo") is .Some(info) {
@@ -207,8 +251,19 @@ fn Engine.on_event(mut e: Engine, msg: std.json.Value) {
         }
         return
     }
-    if method == "Target.targetDestroyed" || method == "Target.targetCrashed" {
-        e.forget(text_at(p, "targetId"))
+    if method == "Target.targetDestroyed" {
+        let target = text_at(p, "targetId")
+        e.popups.retain({ t => t != target })
+        if e.tab_index(target) is .Some(i) { e.tabs[i].gone = true }
+        return
+    }
+    if method == "Target.targetCrashed" {
+        let target = text_at(p, "targetId")
+        if e.tab_index(target) is .Some(i) {
+            e.lose(i)
+            // Chrome keeps a crashed page's tab open until told otherwise.
+            try { let _ = e.send("", "Target.closeTarget", "{\"targetId\":\"$target\"}")? } catch { Failure { .. } => () }
+        }
         return
     }
     if method == "Target.targetInfoChanged" {
@@ -230,8 +285,9 @@ fn Engine.on_event(mut e: Engine, msg: std.json.Value) {
             try { let _ = e.send(session, "Page.handleJavaScriptDialog", "{\"accept\":false}")? } catch { Failure { .. } => () }
             keep(mut e.tabs[at].console, LogRow { key: "", json: "{\"level\":\"dialog\",\"text\":${quoted(text_at(p, "message"))}}" })
         }
-        "Page.frameStartedLoading" => if text_at(p, "frameId") == e.tabs[at].id { e.tabs[at].loading = true }
-        "Page.frameStoppedLoading" => if text_at(p, "frameId") == e.tabs[at].id { e.tabs[at].loading = false }
+        "Page.frameStartedLoading" => if text_at(p, "frameId") == e.tabs[at].id { e.tabs[at].loading = true; e.tabs[at].navigating = true }
+        "Page.frameNavigated" => if p.get_first_view("frame") is .Some(f) { if text_at(f, "id") == e.tabs[at].id { e.tabs[at].navigating = false; e.tabs[at].last_nav_ms = 0; e.tabs[at].stuck_until_ms = 0 } }
+        "Page.frameStoppedLoading" => if text_at(p, "frameId") == e.tabs[at].id { e.tabs[at].loading = false; e.tabs[at].navigating = false }
         "Runtime.consoleAPICalled" => {
             let line = ""
             if p.get_first_view("args") is .Some(args) {

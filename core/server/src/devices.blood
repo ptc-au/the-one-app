@@ -106,18 +106,28 @@ pub fn Core.relay_connect(mut c: Core, req: http.Request) -> http.Response needs
     if device_id != d.id || !one.core.crypto.verify_detached_hex(d.pub_sign_key, signed, need_text(body, "signature")?) {
         fail unauthorized("that isn't this device's signature")
     }
-    let connection = c.memory.next_connection
-    c.memory.next_connection += 1
+    let connection = random_connection()
     if c.hub.connect(d.id, connection, now_ms()) is .Err(_) { fail not_found("there is no device '${d.id}'") }
     try { c.store.touch_device(d.id)? } catch { e => fail store_fault(e) }
     c.send_waiting()?
     json_ok("{\"connection\":${connection}}")
 }
 
+/// A number nobody can guess. The top bit stays 0, because JSON readers take it as a signed number, and `CORE_CONNECTION`
+/// is never given out.
+priv fn random_connection() -> u64 needs { one.core.crypto.Sodium } {
+    let n: u64 = 0
+    while n == CORE_CONNECTION {
+        for b in one.core.crypto.random_bytes(8) { n = (n % (1u64 << 55)) * 256 + b.to_u64() }
+    }
+    n
+}
+
 /// `POST /relay/send` with `{ connection, envelope }`. The hub checks that the envelope is from the
 /// device on that connection.
 pub fn Core.relay_send(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
     let who = c.signed_in(req)?
+    need_person(who)?
     let body = body_object(req)?
     let envelope = try { std.json.decode<one.core.device_link.RelayEnvelope>(raw_at(body, "envelope", "null"))? } catch {
         std.json.Bad { .. } => fail bad_request("the envelope is malformed"),
@@ -144,6 +154,7 @@ priv fn relay_fault(e: one.core.device_link.RelayError) -> Fault {
 /// `GET /relay/poll/<device-id>?connection=`: takes everything waiting for a device, oldest first.
 pub fn Core.relay_poll(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
     let who = c.signed_in(req)?
+    need_person(who)?
     let d = c.own_device(who.user_id, req.param(0) ?? "")?
     let connection = std.text.parse_u64(query_value(req, "connection") ?? "") ?? fail bad_request("'connection' must be a number")
     let now = now_ms()
@@ -173,12 +184,30 @@ pub fn Core.is_online(c: Core, device_id: str) -> bool needs { std.sys.Clock } {
 /// signed them. A frame that doesn't follow the last one, or whose signature is wrong, is refused.
 pub fn Core.relay_transcript(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
     let who = c.signed_in(req)?
+    need_person(who)?
     let frames = try { std.json.decode<Vec<one.core.device_link.SignedTranscriptFrame>>(raw_at(body_object(req)?, "frames", "null"))? } catch {
         std.json.Bad { .. } => fail bad_request("'frames' must be a list of signed frames"),
         Fault { status, message } => fail Fault { status, message },
     }
     for f in frames { let _ = c.keep_frame(who.caller, f)? }
     done()
+}
+
+/// `GET /relay/transcript/head/<session-id>`: where a session's transcript ends, so that the device it moves to can
+/// carry it on.
+pub fn Core.relay_transcript_head(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
+    let who = c.signed_in(req)?
+    need_person(who)?
+    let session = c.need(who.caller, req.param(0) ?? "", .Editor)?
+    let (next_seq, head_hash) = c.transcript_head(session.id)?
+    json_ok("{\"next_seq\":${next_seq},\"head_hash\":${quoted(head_hash)}}")
+}
+
+/// The `next_seq` and `head_hash` of a session's `TranscriptChain`.
+pub fn Core.transcript_head(mut c: Core, session_id: str) -> (u64, str) needs { std.sys.Fs } fails { Fault } {
+    // Stored numbers start at 1, so that `after: 0` reads from the start. A chain's start at 0.
+    let last = c.rows("SELECT seq, hash FROM transcript WHERE session_id = ? ORDER BY seq DESC LIMIT 1", [text(session_id)])?
+    if last.is_empty() { (0, "") } else { (int_cell(last[0], 0).to_u64(), cell(last[0], 1)) }
 }
 
 priv fn role_text(r: one.core.device_link.TranscriptRole) -> str {

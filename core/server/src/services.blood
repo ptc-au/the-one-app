@@ -20,6 +20,7 @@ pub layer Services(move handle: std.sync.Shared<std.sync.Mutex<Core>>): one.core
     fn blob_put(scope: one.core.plugin_host.Scope, bytes: Vec<u8>) -> str fails { one.core.plugin_host.HostError } { plugin_blob_put(core, scope, bytes)? }
     fn blob_get(scope: one.core.plugin_host.Scope, id: str) -> Option<Vec<u8>> fails { one.core.plugin_host.HostError } { plugin_blob_get(core, scope, id)? }
     fn random(n: u64) -> Option<Vec<u8>> { .Some(one.core.crypto.random_bytes(n)) }
+    fn person_name(scope: one.core.plugin_host.Scope) -> str { plugin_person_name(core, scope) }
     fn thing(scope: one.core.plugin_host.Scope, id: str) -> Option<str> fails { one.core.plugin_host.HostError } { plugin_thing(core, scope, id)? }
     fn role_on(scope: one.core.plugin_host.Scope, thing_id: str) -> str fails { one.core.plugin_host.HostError } { plugin_role_on(core, scope, thing_id)? }
     fn connected(scope: one.core.plugin_host.Scope, name: str) -> Option<str> fails { one.core.plugin_host.HostError } { plugin_connected(core, scope, name)? }
@@ -85,6 +86,11 @@ priv fn plugin_blob_get(core: std.sync.Shared<std.sync.Mutex<Core>>, scope: one.
         if c.rows("SELECT 1 FROM plugin_blobs WHERE owner = ? AND hash = ?", [text(owner), text(id)])?.is_empty() { return .None }
         try { .Some(c.store.get_blob(id)?) } catch { e => fail store_fault(e) }
     })? } catch { f => fail host_error(f) }
+}
+
+priv fn plugin_person_name(core: std.sync.Shared<std.sync.Mutex<Core>>, scope: one.core.plugin_host.Scope) -> str needs { Base } {
+    // `anonymous` opens public pages, and has no account.
+    with_lock(core, |mut c: Core| -> str { try { c.store.get_user(person_of(caller_in(scope)))?.name.clone() } catch { _ => "" } })
 }
 
 priv fn plugin_thing(core: std.sync.Shared<std.sync.Mutex<Core>>, scope: one.core.plugin_host.Scope, id: str) -> Option<str> needs { Base } fails { one.core.plugin_host.HostError } {
@@ -279,16 +285,16 @@ pub fn Core.db_file(c: Core, folder: str, id: str) -> str needs { std.sys.Fs } f
     std.path.join(dir, "${id}.sqlite")
 }
 
-pub fn Core.query_for(mut c: Core, scope: one.core.plugin_host.Scope, sql: str, params_json: str) -> str needs { std.sys.Fs } fails { Fault } {
+pub fn Core.query_for(mut c: Core, scope: one.core.plugin_host.Scope, sql: str, params_json: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
     query_file(c.db_path(scope)?, sql, params_json)?
 }
 
-pub fn Core.exec_for(mut c: Core, scope: one.core.plugin_host.Scope, sql: str, params_json: str) -> u64 needs { std.sys.Fs } fails { Fault } {
+pub fn Core.exec_for(mut c: Core, scope: one.core.plugin_host.Scope, sql: str, params_json: str) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
     exec_file(c.db_path(scope)?, sql, params_json)?
 }
 
 /// Runs one reading statement with the file opened read-only.
-priv fn query_file(path: str, sql: str, params_json: str) -> str needs { std.sys.Fs } fails { Fault } {
+priv fn query_file(path: str, sql: str, params_json: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
     let params = sql_params(params_json)?
     try {
         // Nothing was ever written to it.
@@ -296,6 +302,7 @@ priv fn query_file(path: str, sql: str, params_json: str) -> str needs { std.sys
         let db = bsqlite.Database.open(path)?
         defer bsqlite.Database.close(move db)
         db.set_busy_timeout(std.time.seconds(5))
+        db.set_clock_wall_ns(std.sys.Clock.wall().ns)
         rows_json(db.query_params(sql, params)?)
     } catch {
         std.sys.IoError { .. } => fail Fault { status: 500, message: "can't open the database" },
@@ -303,12 +310,11 @@ priv fn query_file(path: str, sql: str, params_json: str) -> str needs { std.sys
     }
 }
 
-priv fn exec_file(path: str, sql: str, params_json: str) -> u64 needs { std.sys.Fs } fails { Fault } {
+priv fn exec_file(path: str, sql: str, params_json: str) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
     let params = sql_params(params_json)?
     try {
-        let db = bsqlite.Database.open_rw(path)?
+        let db = open_db(path)?
         defer bsqlite.Database.close(move db)
-        db.set_busy_timeout(std.time.seconds(5))
         let changed = db.exec_params(sql, params)?
         if changed > 0 { changed.to_u64() } else { 0 }
     } catch { e => fail sql_fault(e, sql) }

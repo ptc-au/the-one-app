@@ -1,15 +1,16 @@
 /// `one-browser-sidecar`: reads one JSON-RPC request per line, writes one reply per line.
 namespace one.browser_sidecar
 
-const IDLE_WAIT_NS: u64 = 3_600_000_000_000
-/// Chromium blocks when its event pipe fills, so a running browser is drained this often.
+/// Chromium blocks when its event pipe fills, so a running browser is drained this often. It's also how soon a
+/// signal is noticed.
 const DRAIN_WAIT_NS: u64 = 250_000_000
 
-fn serve() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.os.Libc } {
+fn serve(stop: std.sys.SignalWatcher) -> u8 needs { std.sys.Signals, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.os.Libc } {
     let host = Host.new()
     let rx = std.bytes.Bytes.new()
     let open = true
     while open {
+        if (std.sys.Signals.try_recv(stop) ?? .None) is .Some(_) { break }
         let end = std.bytes.find_byte(rx.view_of(), 0, rx.len(), 10)
         if end < rx.len() {
             let reply = host.answer(rx.view_of()[0..end])
@@ -20,9 +21,8 @@ fn serve() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process
             }
             continue
         }
-        let wait = if host.is_idle() { IDLE_WAIT_NS } else { DRAIN_WAIT_NS }
         try {
-            if std.sys.read_fd_within(0, "<stdin>", mut rx, wait, false)? == 0 { open = false }
+            if std.sys.read_fd_within(0, "<stdin>", mut rx, DRAIN_WAIT_NS, false)? == 0 { open = false }
         } catch {
             std.sys.IoError { kind, .. } => if !(kind is .TimedOut) { open = false }
         }
@@ -35,6 +35,10 @@ fn serve() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process
 pub fn main() -> u8 {
     provide { std.sys.Host, std.os.Libc } {
         std.sys.Process.ignore_sigpipe()
-        serve()
+        // Leaving through `Host.close` stops the browsers and any sign-in window, which would otherwise live on.
+        let stop = try { std.sys.Signals.open([.Term, .Int, .Hup])? } catch { std.sys.IoError { .. } => return 1 }
+        let code = serve(stop)
+        std.sys.Signals.close(move stop) ?? ()
+        code
     }
 }

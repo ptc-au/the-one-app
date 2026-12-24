@@ -5,7 +5,7 @@ usage: live.py SHELL_BINARY SIDECAR_BINARY [FOLDER_FOR_PICTURES]
 Without PART in the environment, all the parts run at once.
 needs: Xvfb, xdotool, openbox, wmctrl, ImageMagick, Google Chrome, and Mesa's software Vulkan driver (lvp)
 """
-import http.server, json, os, pathlib, subprocess, sys, tempfile, threading, time
+import http.server, json, os, pathlib, signal, subprocess, sys, tempfile, threading, time
 
 SHELL, SIDECAR = (os.path.abspath(p) for p in sys.argv[1:3])
 REPO = pathlib.Path(__file__).resolve().parents[2]
@@ -77,7 +77,7 @@ display = ":" + x11.stdout.readline().strip()
 env = {**os.environ, "DISPLAY": display, "VK_ICD_FILENAMES": LVP, "VK_DRIVER_FILES": LVP, "ONE_DATA_DIR": TMP,
        "ONE_BROWSER_SIDECAR": SIDECAR, "ONE_SERVER_URL": f"http://127.0.0.1:{core.server_port}", "SHELL": "/bin/bash"}
 env.pop("WAYLAND_DISPLAY", None)
-env.pop("ONE_SERVER_TOKEN", None)
+env["ONE_SERVER_TOKEN"] = env["ONE_TOKEN"] = "for-core-only"
 quiet = {"env": env, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
 shell = subprocess.Popen([SHELL, "--repo", str(REPO), "--size", "1440x900"], env=env)
 
@@ -247,6 +247,17 @@ try:
         time.sleep(.5)
         check("closing a pane's tabs closes the pane", is_gold(HALF + 20) and not is_gold(third + 20) and not is_dim(third + 20))
 
+        # Chrome crashes: the page says so, and Reload opens it again.
+        for row in chrome(False): os.kill(int(row.split()[0]), signal.SIGKILL)
+        time.sleep(2)
+        shot("crashed")
+        check("a crashed page is gone", not near(pixel(HALF + 20, 600), (255, 255, 255)))
+        click(HALF + 86, 60)
+        check("and Reload brings it back", until(lambda: near(pixel(HALF + 20, 600), (255, 255, 255))), pixel(HALF + 20, 600))
+        before = len(hits)
+        click(HALF + 200, 210)
+        check("and it can be pressed", until(lambda: hits[before:] == ["click"], 5), hits[before:])
+
     if PART == "work":
         open_session()
         # The rail's Things button: content, all, none, and content again.
@@ -292,11 +303,20 @@ try:
         time.sleep(1.5)
         shot("terminal")
         check("a terminal opens below the chat", near(pixel(RAIL + 20, 450), (220, 179, 92)) or near(pixel(RAIL + 20, 451), (220, 179, 92)), (pixel(RAIL + 20, 450), pixel(RAIL + 20, 451)))
-        click(500, 700)
+        # No click first: a terminal that opens has the keyboard.
         out = pathlib.Path(TMP, "typed.txt")
         type_text(f"echo Aa_{{1..2}} > {out}", enter=True)
-        check("the terminal runs a command", out.exists() and out.read_text() == "Aa_1 Aa_2\n")
-        type_text("exit", enter=True)
+        check("typing goes to the new terminal at once", out.exists() and out.read_text() == "Aa_1 Aa_2\n")
+        out = pathlib.Path(TMP, "tokens.txt")
+        type_text(f"echo ${{ONE_TOKEN-none}} ${{ONE_SERVER_TOKEN-none}} > {out}", enter=True)
+        check("its shell doesn't have the Shell's tokens", out.exists() and out.read_text() == "none none\n", out.exists() and out.read_text())
+        out = pathlib.Path(TMP, "after.txt")
+        type_text("sleep 60", enter=True)
+        x("key", "ctrl+c")
+        time.sleep(.5)
+        type_text(f"echo stopped > {out}", enter=True)
+        check("Ctrl+C stops a program", until(out.exists, 3))
+        x("key", "ctrl+d")
         check("a shell that ends takes its pane with it", until(lambda: not near(pixel(RAIL + 20, 450), (220, 179, 92)) and is_gold(RAIL + 20), 5))
 
         # A new session opens by itself.
@@ -375,6 +395,16 @@ try:
         menu_row(1440, 2, low)  # Move to Other Pane
         time.sleep(1)
         check("Move to Other Pane closes the empty one", is_gold(RAIL + 2 * 170 + 20) and not near(pixel(RAIL + 20, low), (220, 179, 92)))
+        x("mousemove", tab(2), 20, "mousedown", 1)
+        for at in ((700, 60), (1420, 450)):
+            x("mousemove", *at)
+            time.sleep(.2)
+        x("key", "Escape")
+        time.sleep(.3)
+        shot("drag-given-up")
+        x("mouseup", 1)
+        time.sleep(.5)
+        check("Escape gives up a drag", is_gold(RAIL + 2 * 170 + 20) and not is_gold(RAIL + 600 + 1 + 20))
         x("mousemove", tab(2), 20, "mousedown", 1)
         for at in ((700, 60), (1000, 300), (1420, 450)):
             x("mousemove", *at)

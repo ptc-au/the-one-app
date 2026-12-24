@@ -108,7 +108,7 @@ fn Keys.command(k: Keys, device_id: str, command: one.core.device_link.DeviceCom
 enum Link { Online { connection: i64 }, Pending { message: str }, Unreachable { message: str } }
 
 /// Asks to join, unless this device already did on this server.
-fn Device.enroll(mut d: Device, server: str, name: str) needs { Api, std.sys.Env, std.sys.Fs, std.sys.Stdio, one.core.crypto.Sodium } fails { Failure } {
+fn Device.enroll(mut d: Device, server: str, name: str) needs { Api, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, one.core.crypto.Sodium } fails { Failure } {
     if load<Enrolled>(d.dir, ENROLLED_FILE)? is .Some(e) && e.server == server {
         d.trust.device_id = e.device_id.clone()
         return
@@ -119,7 +119,7 @@ fn Device.enroll(mut d: Device, server: str, name: str) needs { Api, std.sys.Env
     let id = text_at(answer, "id")
     if id.is_empty() { fail Failure { message: "the server gave this device no id" } }
     save(d.dir, ENROLLED_FILE, Enrolled { server: server.clone(), device_id: id.clone() })?
-    say("Enrolled ${name} as ${id}\nFingerprint: ${d.keys.fingerprint()}")
+    log("Enrolled ${name} as ${id}\nFingerprint: ${d.keys.fingerprint()}")
     d.trust.device_id = id
 }
 
@@ -129,7 +129,7 @@ fn forget_enrollment(dir: str) needs { std.sys.Fs } fails { Failure } {
 
 /// Proves to the server that this device holds its key. Fails when trying again can't help.
 fn Device.connect(mut d: Device, server: str, name: str) -> Link
-    needs { Api, std.sys.Env, std.sys.Fs, std.sys.Stdio, one.core.crypto.Sodium } fails { Failure }
+    needs { Api, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, one.core.crypto.Sodium } fails { Failure }
 {
     // The server may be starting or restarting, so only its plain no ends this.
     d.enroll(server, name) catch { Failure { message } => return .Unreachable { message } }

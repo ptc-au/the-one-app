@@ -9,7 +9,7 @@ priv fn load_plugins(app: AppServer) needs { Hosted } fails { Fault } {
 }
 
 /// Keeps what the plugins registered where Core can read it while a plugin is calling.
-priv fn learn_types(app: AppServer) {
+priv fn learn_types(app: AppServer) needs { std.sys.Clock } {
     let types: Map<str, TypeShape> = Map.new()
     app.with_plugins(|mut host: one.core.plugin_host.PsHost| {
         for t in host.registry.things {
@@ -46,7 +46,7 @@ priv fn deliver_through(app: AppServer, mut host: one.core.plugin_host.PsHost) -
     host.deliver_events()
 }
 
-priv fn forget_drawings(app: AppServer, sent: Vec<one.core.plugin_host.Event>) needs { std.sys.Fs } {
+priv fn forget_drawings(app: AppServer, sent: Vec<one.core.plugin_host.Event>) needs { std.sys.Fs, std.sys.Clock } {
     if !sent.is_empty() { app.with_core(|mut c: Core| { c.forget_layouts([e.name.clone() for e in sent]) }) }
 }
 

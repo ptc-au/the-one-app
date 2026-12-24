@@ -81,6 +81,8 @@ pub service PluginStore {
 
     /// `n` random bytes, from `std.sys.Random`. Without them `crypto.randomUUID()` throws.
     fn random(_n: u64) -> Option<Vec<u8>> { .None }
+    /// The display name of the person behind the call, or `""`.
+    fn person_name(_scope: Scope) -> str { "" }
     /// The Thing or workspace `id` as JSON, `{ id, type_id, title, parent_id, config }`, or `.None` when
     /// `scope`'s caller can't see it.
     fn thing(_scope: Scope, _id: str) -> Option<str> fails { HostError } { .None }

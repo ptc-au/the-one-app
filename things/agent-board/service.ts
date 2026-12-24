@@ -4,6 +4,8 @@ const LEASE_SECONDS = 900;
 
 const isAgent = (input: any, ctx: Context) => ctx.actor.kind !== "user" || Boolean(input.profile);
 const profileOf = (input: any, ctx: Context): string | null => input.profile ?? (ctx.actor.kind === "user" ? null : ctx.actor.kind);
+// For people to read. Who owns a task goes by `user`, which never changes.
+const nameOf = (ctx: Context) => ctx.actor.name || ctx.actor.user;
 const iso = (ms: number) => new Date(ms).toISOString();
 const marks = (list: unknown[]) => list.map(() => "?").join(", ");
 
@@ -99,21 +101,26 @@ async function badge(_input: any, ctx: Context) {
 
 // ---- Writing ----
 
+function needBody(input: any) {
+  if (!input.body?.trim()) throw new Error("Write a message first");
+}
+
 async function addThread(input: any, ctx: Context) {
+  needBody(input);
   if (!/^[a-z0-9][a-z0-9_/-]*$/.test(input.channel)) throw new Error("A channel name is lower-case letters, digits, -, _ and /");
   const id = crypto.randomUUID();
   const now = Date.now();
   await ctx.db.exec("INSERT OR IGNORE INTO channels (name, created_at) VALUES (?, ?)", [input.channel, now]);
   await ctx.db.exec(
     "INSERT INTO threads (id, channel, author, profile, body, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-    [id, input.channel, ctx.actor.user, profileOf(input, ctx), input.body, now, now],
+    [id, input.channel, nameOf(ctx), profileOf(input, ctx), input.body, now, now],
   );
   return id;
 }
 
 const addReply = (thread: string, body: string, input: any, ctx: Context) =>
   ctx.db.exec("INSERT INTO messages (id, thread_id, author, profile, body, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-    [crypto.randomUUID(), thread, ctx.actor.user, profileOf(input, ctx), body, Date.now()]);
+    [crypto.randomUUID(), thread, nameOf(ctx), profileOf(input, ctx), body, Date.now()]);
 
 async function post(input: any, ctx: Context) {
   const id = await addThread(input, ctx);
@@ -122,6 +129,7 @@ async function post(input: any, ctx: Context) {
 }
 
 async function reply(input: any, ctx: Context) {
+  needBody(input);
   const { channel } = await oneThread(input.thread, ctx);
   await addReply(input.thread, input.body, input, ctx);
   await ctx.event.emit("message_posted", { thread: input.thread, channel });
@@ -168,7 +176,7 @@ async function task_claim(input: any, ctx: Context) {
     `UPDATE tasks SET status = 'claimed', holder = ?, token = ?, lease_until = ?, epoch = epoch + 1, note = NULL, updated_at = ?
      WHERE thread_id = (SELECT k.thread_id FROM tasks k JOIN threads t ON t.id = k.thread_id
        WHERE ${where.join(" AND ")} ORDER BY k.created_at, k.thread_id LIMIT 1)`,
-    [who, token, now + (input.lease_seconds ?? LEASE_SECONDS) * 1000, now, ...params],
+    [profileOf(input, ctx) ?? nameOf(ctx), token, now + (input.lease_seconds ?? LEASE_SECONDS) * 1000, now, ...params],
   );
   if (!changes) {
     if (input.id) throw new Error(`Task ${input.id} can't be claimed: read it to see its status and what it's waiting on`);
@@ -198,10 +206,10 @@ async function settle(status: "done" | "failed" | "blocked", input: any, ctx: Co
   const { changes } = await ctx.db.exec(
     `UPDATE tasks SET status = ?, note = ?, token = NULL, lease_until = NULL, updated_at = ? WHERE thread_id = ? AND ${
       agent ? "status = 'claimed' AND epoch = ? AND token = ?" : "status <> 'done' AND owner = ?"}`,
-    [status, input.note ?? null, Date.now(), input.id, ...(agent ? [input.epoch, input.token] : [ctx.actor.user])],
+    [status, input.note?.trim() ? input.note : null, Date.now(), input.id, ...(agent ? [input.epoch, input.token] : [ctx.actor.user])],
   );
   if (!changes) throw new Error(agent ? LOST : `Task ${input.id} isn't an open task of yours`);
-  if (input.note) await addReply(input.id, input.note, input, ctx);
+  if (input.note?.trim()) await addReply(input.id, input.note, input, ctx);
   await ctx.event.emit(`task_${status}`, { task: input.id });
   if (status === "done") {
     const next = await ctx.db.query("SELECT task_id FROM task_needs WHERE needs_id = ?", [input.id]);
@@ -218,7 +226,7 @@ async function task_unblock(input: any, ctx: Context) {
   // The answer goes in first, so whoever claims the task next sees it.
   const { task } = await oneThread(input.id, ctx);
   if (task?.status !== "blocked" && task?.status !== "failed") throw new Error(`Task ${input.id} isn't blocked or failed`);
-  if (input.note) await addReply(input.id, input.note, input, ctx);
+  if (input.note?.trim()) await addReply(input.id, input.note, input, ctx);
   await ctx.db.exec("UPDATE tasks SET status = 'ready', holder = NULL, note = NULL, updated_at = ? WHERE thread_id = ? AND status IN ('blocked', 'failed')",
     [Date.now(), input.id]);
   await announceReady([input.id], ctx);
@@ -327,6 +335,7 @@ async function submit(req: HttpRequest, ctx: Context): Promise<HttpResponse> {
   if (sfs !== "same-origin" && !fromSandboxedSelf) return { status: 403, headers: { "content-type": "text/plain" }, body: "Send this from the board's own page" };
   if (!["member", "editor", "admin"].includes(ctx.actor.role ?? "")) return { status: 403, headers: { "content-type": "text/plain" }, body: "You can read this board but not post on it" };
   const f = Object.fromEntries(new URLSearchParams(req.body)) as Record<string, string>;
+  if (!f.body?.trim()) return { status: 400, headers: { "content-type": "text/plain" }, body: "Write a message first" };
   let id = f.thread;
   if (f.action === "post") id = (await post({ channel: f.channel, body: f.body }, ctx)).id;
   else if (f.action === "reply") await reply({ thread: f.thread, body: f.body }, ctx);

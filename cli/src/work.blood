@@ -6,7 +6,7 @@ namespace one.cli
 linear struct Work { turns: Vec<Turn>, terminals: one.core.device_link.PtyManager, open_terminals: Vec<str>, helpers: Vec<Helper> }
 linear struct Helper { name: str, native: one.core.device_link.NativeHelper }
 
-priv bundle Hands = { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, pty.PtySys, one.core.crypto.Sodium }
+priv bundle Hands = { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, pty.PtySys, one.core.crypto.Sodium }
 
 fn Work.new() -> Work { Work { turns: Vec.new_linear(), terminals: one.core.device_link.PtyManager.new(), open_terminals: [], helpers: Vec.new_linear() } }
 
@@ -27,7 +27,19 @@ fn Work.stop(move w: Work) needs { Hands } {
 priv const MAX_FILE: u64 = 4_194_304
 priv const HELPER_TIMEOUT_MS: u64 = 60_000
 
-fn host_failure(e: one.core.device_link.HostError) -> Failure { Failure { message: "${e}" } }
+fn host_failure(e: one.core.device_link.HostError) -> Failure {
+    Failure { message: match e {
+        .ProgramNotAllowed { program } => "this device may not run '${program}'",
+        .OutsideRoots { path } => "'${path}' is outside the folders in this device's policy.json",
+        .InvalidArgument { reason } => reason.clone(),
+        .TooLarge { path } => "${path} is too large",
+        .UntrustedHelper { name } => "'${name}' isn't signed by anyone this device trusts",
+        .HelperFailed { message, .. } => message.clone(),
+        .ProcessClosed => "the program stopped",
+        .CommandFailed { program, message } => "${program} failed: ${message}",
+        .UnknownPty { pty_id } => "there is no terminal '${pty_id}'",
+    } }
+}
 
 /// Runs a command and gives its answer as JSON.
 fn Work.run(mut w: Work, d: Device, command: one.core.device_link.DeviceCommand) -> str needs { Api, Hands } fails { Failure } {
@@ -180,7 +192,7 @@ fn Work.start_next(mut w: Work, d: Device, id: str) needs { Api, Hands } fails {
         s.is_running = true
         s.keep(d)?
         let problem = try {
-            let run = start_agent(d, s, next)?
+            let run = start_agent(d, mut s, next)?
             w.turns.push_linear(Turn { session_id: id.clone(), driver: next.driver.clone(), run: move run, text: "", needs_approval: false })
             return
         } catch { Failure { message } => message }
@@ -190,13 +202,21 @@ fn Work.start_next(mut w: Work, d: Device, id: str) needs { Api, Hands } fails {
     }
 }
 
-priv fn start_agent(d: Device, s: SessionLog, p: Prompt) -> one.core.device_link.DriverRun needs { Api, Hands } fails { Failure } {
+priv fn start_agent(d: Device, mut s: SessionLog, p: Prompt) -> one.core.device_link.DriverRun needs { Api, Hands } fails { Failure } {
     let config = thing_config(s.chain.session_id)?
     let (cwd, model) = (text_at(config, "cwd"), text_at(config, "model"))
+    if cwd.is_empty() { cwd = d.policy.worktree_dir.clone() }
+    let kind = driver_kind(p.driver)?
+    let is_first = s.native_id.is_empty() || s.native_driver != p.driver
+    let context = read_context(d, s.chain.session_id, is_first)
+    context.write_files(d, cwd, s.chain.session_id)
+    if is_first {
+        for why in context.problems { s.add(d, .System, "{\"text\":${quoted(why)}}") }
+    }
     let request = one.core.device_link.DriverRequest {
-        kind: driver_kind(p.driver)?, prompt: p.text.clone(), cwd: if cwd.is_empty() { d.policy.worktree_dir.clone() } else { cwd }
+        kind, prompt: if is_first { context.before(p.text, s.chain.session_id) } else { p.text.clone() }, cwd
         model: if model.is_empty() { .None } else { .Some(model) }
-        resume_id: if s.native_id.is_empty() || s.native_driver != p.driver { .None } else { .Some(s.native_id.clone()) }
+        resume_id: if is_first { .None } else { .Some(s.native_id.clone()) }
     }
     try { one.core.device_link.DriverRun.start(d.policy, request)? } catch {
         std.sys.IoError { .. } => fail Failure { message: "can't start ${p.driver} in ${request.cwd}" },
@@ -206,7 +226,7 @@ priv fn start_agent(d: Device, s: SessionLog, p: Prompt) -> one.core.device_link
     }
 }
 
-priv fn Work.approve(mut w: Work, d: Device, id: str, request_id: str, approved: bool) needs { Hands } fails { Failure } {
+priv fn Work.approve(mut w: Work, d: Device, id: str, request_id: str, approved: bool) needs { Api, Hands } fails { Failure } {
     let at = w.turn_of(id) ?? fail Failure { message: "no agent is at work in ${id}" }
     try { w.turns[at].run.answer_approval(request_id, approved)? } catch {
         std.sys.IoError { .. } => fail Failure { message: "the agent stopped listening" },

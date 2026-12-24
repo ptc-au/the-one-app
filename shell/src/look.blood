@@ -24,7 +24,7 @@ pub const CLAUDE: u32 = 0xe08a68
 pub const LIGHTS_W: f32 = 78.0
 /// Below this width a pane leaves out what can be done without.
 pub const ROOMY: f32 = 400.0
-/// Splitting never makes a pane smaller than this.
+/// No pane is drawn smaller than this, across or down, as long as the window has room for all of them.
 pub const PANE_MIN: f32 = 160.0
 pub const RAIL_W: f32 = 238.0
 pub const RAIL_THIN: f32 = 52.0
@@ -67,9 +67,10 @@ pub fn say(mut v: ui.View<Msg>, key: str, s: str, rgb: u32 = T1, size: f32 = 13.
 }
 
 /// One line that gives way to its neighbours, cut with an ellipsis when it doesn't fit.
-pub fn line(mut v: ui.View<Msg>, key: str, s: str, room: f32, rgb: u32 = T1, size: f32 = 13.0, face: u8 = SANS) {
+pub fn line(mut v: ui.View<Msg>, key: str, s: str, space: f32, rgb: u32 = T1, size: f32 = 13.0, face: u8 = SANS) {
     let font = ui.Font.sized(size, face)
     let st = ink(mut v, rgb, size, face)
+    let room = std.num.max(space, 0.0)
     if v.measure_text(s, font) <= room { v.text_box(key, s, px(room), .Hug, st); return }
     let cut = s.len()
     let shown = ""
@@ -81,10 +82,13 @@ pub fn line(mut v: ui.View<Msg>, key: str, s: str, room: f32, rgb: u32 = T1, siz
     v.text_box(key, shown, px(room), .Hug, st)
 }
 
+/// How wide `s` is on one line, with a little to spare so that rounding never cuts it.
+pub fn text_w(mut v: ui.View<Msg>, s: str, size: f32 = 13.0, face: u8 = SANS) -> f32 { v.measure_text(s, ui.Font.sized(size, face)).ceil() + 1.0 }
+
 /// Text over several lines. Blood's own wrapping can reserve one line too few and drop the last words,
 /// so the lines are broken here.
-pub fn prose(mut v: ui.View<Msg>, key: str, s: str, room: f32, size: f32 = 13.0) {
-    let font = ui.Font.sized(size, SANS)
+pub fn prose(mut v: ui.View<Msg>, key: str, s: str, room: f32, size: f32 = 13.0, face: u8 = SANS) {
+    let font = ui.Font.sized(size, face)
     let space = v.measure_text(" ", font)
     let out = ""
     let first = true
@@ -111,7 +115,7 @@ pub fn prose(mut v: ui.View<Msg>, key: str, s: str, room: f32, size: f32 = 13.0)
             }
         }
     }
-    say(mut v, key, out, T1, size)
+    say(mut v, key, out, T1, size, face)
 }
 
 pub fn code(mut v: ui.View<Msg>, key: str, s: str, rgb: u32 = T2, size: f32 = 11.5) { say(mut v, key, s, rgb, size, ui.FACE_MONO) }
@@ -169,15 +173,21 @@ pub fn icon_button(mut v: ui.View<Msg>, a: App, key: str, name: str, label: str,
 
 @derive(Copy, Eq) pub enum Weight { Main, Plain, Danger }
 
+/// A button is as wide as its label needs, whatever is beside it.
+pub fn button_w(mut v: ui.View<Msg>, label: str) -> f32 { text_w(mut v, label, 13.0, SANS_MEDIUM) + 22.0 }
+
 pub fn button(mut v: ui.View<Msg>, key: str, label: str, weight: Weight, move msg: Msg) {
     let (bg, over, fg) = match weight { .Main => (T1, 0xffffffu32, BG), .Plain => (FILL, FILL2, T1), .Danger => (FILL, FILL2, BAD) }
     let look = ui.Style { radius: 6.0, bg: .Some(tone(bg)), hover_bg: .Some(tone(over)) }
-    press(mut v, key, label, look, ui.Box { w: .Hug, h: px(28.0), align: .Center, justify: .Center, pad: ui.Insets.xy(11.0, 0.0) }, false, .Some(move msg)) { mut v => say(mut v, "t", label, fg, 13.0, SANS_MEDIUM) }
+    let w = button_w(mut v, label)
+    press(mut v, key, label, look, ui.Box { w: px(w), h: px(28.0), align: .Center, justify: .Center }, false, .Some(move msg)) { mut v => say(mut v, "t", label, fg, 13.0, SANS_MEDIUM) }
 }
 
-pub fn chip(mut v: ui.View<Msg>, key: str, s: str, rgb: u32 = T1) {
+/// `most` is the widest it may be. A longer text is cut.
+pub fn chip(mut v: ui.View<Msg>, key: str, s: str, rgb: u32 = T1, most: f32 = 400.0) {
     let st = v.style(ui.Style { radius: 4.0, bg: .Some(mix(0x000000, 0.28)), pad: ui.Insets.xy(6.0, 3.0) })
-    v.row(key, ui.Box { style: st, w: .Hug, h: .Hug }) { mut v => code(mut v, "t", s, rgb, 11.0) }
+    let w = std.num.min(text_w(mut v, s, 11.0, ui.FACE_MONO), most - 12.0)
+    v.row(key, ui.Box { style: st, w: .Hug, h: .Hug }) { mut v => line(mut v, "t", s, w, rgb, 11.0, ui.FACE_MONO) }
 }
 
 /// A small square holding an icon, tinted by what the thing is.

@@ -66,6 +66,10 @@ fn App.look_at(mut a: App, args: Args) {
     a.tend()
 }
 
+/// Starts a shell through `env`, without the tokens the Shell signs its own requests with: whatever runs in a
+/// terminal could read them.
+pub fn shell_args(shell: str) -> Vec<str> { ["-u", "ONE_SERVER_TOKEN", "-u", "ONE_TOKEN", shell.clone()] }
+
 /// A shell and the terminal it belongs to.
 linear struct Pty { id: str, fd: i32, session: ui.terminal.LocalSession }
 
@@ -136,6 +140,7 @@ fn window_loop(mut app: App, args: Args, jobs: std.sync.Channel<Job>, answers: s
     defer r.close()
     let web = WebHost.new()
     let ptys = Vec.new_linear<Pty>()
+    let ends: Vec<ChatEnd> = []
     let fds: Vec<i32> = []
     let begun = std.sys.Clock.now()
     let core_at: u64 = 0
@@ -159,7 +164,7 @@ fn window_loop(mut app: App, args: Args, jobs: std.sync.Channel<Job>, answers: s
                 sh.window_with(.Widgets, "Widgets", ui.app.WindowSpec { kind: .FloatingPanel { size: ui.app.Size { w: WIDGETS_W, h: 480.0 }, close: .Close }, capacity: 1024 })
             }
             sh.on_change { info => Msg.Resized { info } }
-            let fast = shooting || s.busy || !s.pages().is_empty() || !s.todo.is_empty()
+            let fast = shooting || s.busy || !s.pages().is_empty() || !s.todo.is_empty() || s.wants_keys
             // Input and terminal output wake the window by themselves; the slow tick only keeps up with Core and git.
             sh.every(if fast { "fast" } else { "slow" }, std.time.millis(if fast { 33 } else { 2000 }), Msg.Tick)
             for fd in fds { sh.fd(fd, Msg.Tick) }
@@ -193,6 +198,8 @@ fn window_loop(mut app: App, args: Args, jobs: std.sync.Channel<Job>, answers: s
             core_waiting = true
             match jobs.try_send(Job { body: "" }) { _ => () }
         }
+
+        if follow_chats(app, mut r, win, mut ends, now) { changed = true }
 
         // What the last messages asked for.
         let todo = std.mem.take(mut app.todo)
@@ -246,7 +253,7 @@ fn window_loop(mut app: App, args: Args, jobs: std.sync.Channel<Job>, answers: s
                     let shell = std.sys.Env.var("SHELL") ?? "/bin/sh"
                     let grid = app.terms[i].pane.metrics.grid_for(size.0, size.1)
                     try {
-                        let session = ui.terminal.LocalSession.spawn(shell, [], app.terms[i].dir, grid)?
+                        let session = ui.terminal.LocalSession.spawn("/usr/bin/env", shell_args(shell), app.terms[i].dir, grid)?
                         let fd = match session.wait_handle().as_raw_fd() { .Some(fd) => fd, .None => -1 }
                         ptys.push_linear(Pty { id: id.clone(), fd, session: move session })
                         app.terms[i].pane.focused = true
@@ -380,6 +387,36 @@ fn measure(mut a: App, mut r: ui.app.Runner<Win, Msg>, win: Win) needs { ui.Wind
     if toml_w > 2.0 { a.cell_w = toml_w }
     a.cell = m
     for t in mut a.terms { t.pane.set_metrics(m, 11.5) }
+}
+
+/// How far a chat on screen could scroll the last time, and whether it was at its end.
+@derive(Copy) struct ChatEnd { id: ui.Id, most: f32, at_end: bool }
+
+/// Keeps every chat that is at its end there when something is added. One that was scrolled back stays where it is.
+fn follow_chats(a: App, mut r: ui.app.Runner<Win, Msg>, win: Win, mut ends: Vec<ChatEnd>, now: u64) -> bool {
+    let .Some(slot) = r.find_slot(win) else { return false }
+    let .Some(w) = r.take_slot(slot) else { return false }
+    let moved = false
+    let seen: Vec<ChatEnd> = []
+    let area = a.areas[a.at]
+    for shown in area.visible() {
+        if !(shown.1 is .Chat { .. }) { continue }
+        let place = a.rect_of(shown.0)
+        let .Some(id) = area.view_id(shown.0) else { continue }
+        let turns = id.child("chat").child("turns")
+        let last = ChatEnd { id: turns, most: 0.0, at_end: true }
+        for x in ends { if x.id == turns { last = x } }
+        if w.session.scene.scroll_range(place.x + place.w / 2.0, place.y + BAND_H + 4.0) is .Some(range) && range.key == turns.bits {
+            if range.most != last.most && last.at_end { if w.session.scene.eph.scroll_by(turns, range.most * 2.0, range.most, now) { moved = true } } else {
+                last.at_end = w.session.scene.scroll_of(turns) >= range.most - 8.0
+            }
+            last.most = range.most
+        }
+        seen.push(last)
+    }
+    ends = move seen
+    r.restore_slot(slot, move w)
+    moved
 }
 
 fn clipboard(mut r: ui.app.Runner<Win, Msg>, win: Win) -> str needs { ui.WindowHost } {

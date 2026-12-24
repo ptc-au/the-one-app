@@ -37,27 +37,59 @@ priv fn check_session_id(id: str) fails { Failure } {
 
 priv fn sessions_dir(d: Device) -> str { std.path.join(d.dir, "sessions") }
 
-fn SessionLog.open(d: Device, id: str) -> SessionLog needs { std.sys.Fs, one.core.crypto.Sodium } fails { Failure } {
+/// Where the server's copy of a transcript ends: the number and `prev_hash` its next frame needs.
+@derive(std.Eq, std.Show)
+struct TranscriptHead { next_seq: u64, head_hash: str }
+
+/// `.None` when the server doesn't say.
+priv fn server_head(id: str) -> Option<TranscriptHead> needs { Api } {
+    let answer = get("/relay/transcript/head/${id}") ?? return .None
+    let next = int_at(answer, "next_seq")
+    if next < 0 { return .None }
+    .Some(TranscriptHead { next_seq: next.to_u64(), head_hash: text_at(answer, "head_hash") })
+}
+
+/// Reads this device's file for a session. The first time, the transcript goes on from where the server's copy ends,
+/// since another device may have run the session before.
+fn SessionLog.open(d: Device, id: str) -> SessionLog needs { Api, std.sys.Fs, one.core.crypto.Sodium } fails { Failure } {
     check_session_id(id)?
     make_private_dir(sessions_dir(d))?
-    let s = load<SessionLog>(sessions_dir(d), "${id}.json")? ?? SessionLog {
-        chain: one.core.device_link.TranscriptChain.new(id, d.trust.device_id), native_id: "", native_driver: "", waiting: [], unsent: [], is_running: false,
+    let s = match load<SessionLog>(sessions_dir(d), "${id}.json")? {
+        .Some(kept) => kept.clone(),
+        .None => {
+            let new = SessionLog { chain: one.core.device_link.TranscriptChain.new(id, d.trust.device_id), native_id: "", native_driver: "", waiting: [], unsent: [], is_running: false }
+            if server_head(id) is .Some(h) { new.chain.next_seq = h.next_seq; new.chain.head_hash = h.head_hash.clone() }
+            new
+        },
     }
     // After a device re-enrolls with a new key/id, re-bind the local chain and re-sign any unsent frames.
     if s.chain.device_id != d.trust.device_id {
         s.chain.device_id = d.trust.device_id.clone()
         if !s.unsent.is_empty() {
-            let prev = s.unsent[0].prev_hash.clone()
-            let seq = s.unsent[0].seq
-            let old = s.unsent.clone()
-            s.unsent = []
-            s.chain.next_seq = seq
-            s.chain.head_hash = prev
-            for f in old { s.add(d, f.role, f.content_json) }
+            let from = TranscriptHead { next_seq: s.unsent[0].seq, head_hash: s.unsent[0].prev_hash.clone() }
+            s.sign_again(d, from)
         }
         s.keep(d)?
     }
     s
+}
+
+/// Signs the unsent frames again, to follow `from`.
+fn SessionLog.sign_again(mut s: SessionLog, d: Device, from: TranscriptHead) needs { one.core.crypto.Sodium } {
+    let old = s.unsent.clone()
+    s.unsent = []
+    s.chain.next_seq = from.next_seq
+    s.chain.head_hash = from.head_hash.clone()
+    for f in old { s.add(d, f.role, f.content_json) }
+}
+
+/// How many unsent frames the server already has, when its copy ends right after one of them.
+priv fn SessionLog.sent_already(s: SessionLog, head: TranscriptHead) -> Option<u64> {
+    for i in 0..s.unsent.len() {
+        let hash = if i + 1 < s.unsent.len() { s.unsent[i + 1].prev_hash.clone() } else { s.chain.head_hash.clone() }
+        if s.unsent[i].seq + 1 == head.next_seq && hash == head.head_hash { return .Some(i + 1) }
+    }
+    .None
 }
 
 fn SessionLog.keep(s: SessionLog, d: Device) needs { std.sys.Fs } fails { Failure } { save(sessions_dir(d), "${s.chain.session_id}.json", s)? }
@@ -129,7 +161,8 @@ fn SessionLog.record(mut s: SessionLog, d: Device, mut text: str, event: one.cor
 // --- Sending frames ---
 
 /// Sends what the server doesn't have yet. `.None` means it has everything. The frames stay on disk until then.
-fn SessionLog.flush(mut s: SessionLog, d: Device) -> Option<str> needs { Api, std.sys.Fs } fails { Failure } {
+fn SessionLog.flush(mut s: SessionLog, d: Device) -> Option<str> needs { Api, std.sys.Fs, one.core.crypto.Sodium } fails { Failure } {
+    let is_signed_again = false
     while !s.unsent.is_empty() {
         let part: Vec<str> = []
         let size: u64 = 0
@@ -142,7 +175,20 @@ fn SessionLog.flush(mut s: SessionLog, d: Device) -> Option<str> needs { Api, st
         let answer = Api.send(.Post, "/relay/transcript", "{\"frames\":${json_list(part)}}") catch { Failure { message } => return .Some(message) }
         let next = s.unsent[0].seq + part.len()
         if !answer.is_ok() {
-            // An answer that got lost leaves frames here that the server already has.
+            if answer.status == 409 && server_head(s.chain.session_id) is .Some(head) {
+                // An answer that got lost leaves frames here that the server already has.
+                if s.sent_already(head) is .Some(n) {
+                    s.unsent = s.unsent[n..s.unsent.len()].to_vec()
+                    s.keep(d)?
+                    continue
+                }
+                // Another device ran the session in between. A second refusal has some other cause.
+                if is_signed_again { return .Some(answer.problem()) }
+                is_signed_again = true
+                s.sign_again(d, head)
+                s.keep(d)?
+                continue
+            }
             let wanted = expected_seq(answer.problem()) ?? 0
             if answer.status != 409 || wanted <= s.unsent[0].seq || wanted > s.chain.next_seq { return .Some(answer.problem()) }
             next = wanted

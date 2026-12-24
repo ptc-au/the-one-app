@@ -3,9 +3,12 @@ namespace one.shell
 
 const ROW_H: f32 = 29.0
 const FOLD_W: f32 = 22.0
+/// Workspaces further down than this don't show, so a tree that goes round in circles can't hang the window.
+const DEEPEST: u64 = 32
 
 fn rail_row(mut v: ui.View<Msg>, key: str, label: str, depth: u64, on: bool, h: f32, move msg: Option<Msg>, mark: |mut ui.View<Msg>| -> (), rest: |mut ui.View<Msg>, f32| -> ()) {
-    let left = 8.0 + depth.to_f32() * 17.0
+    // Deeper ones line up with the fifth, so that their names keep some room.
+    let left = 8.0 + std.num.min(depth, 5).to_f32() * 17.0
     let look = ui.Style { radius: 6.0, bg: if on { .Some(mix(0xffffff, 0.12)) } else { .None }, hover_bg: .Some(mix(0xffffff, if on { 0.12 } else { 0.065 })) }
     press(mut v, key, label, look, ui.Box { w: .Fill, h: px(h), align: .Center, gap: 9.0, pad: ui.Insets { left, top: 0.0, right: 8.0, bottom: 0.0 } }, on, move msg) { mut v =>
         mark(mut v)
@@ -32,10 +35,8 @@ fn workspace_rows(a: App, mut v: ui.View<Msg>, i: u64, depth: u64) {
         if needs_you(s) && (if folded { a.world.inside(s.workspace, w.id) } else { s.workspace == w.id && !on_way }) { waiting = true }
     }
     let open = a.areas[a.at].owner == w.id
-    let plain = open && a.areas[a.at].current() is .Some(r) && r == ViewRef.Things { workspace: w.id.clone() }
     v.stack("ws-${w.id}", ui.Box { w: .Fill, h: px(ROW_H) }) { mut v =>
-        // A second click on the one already showing folds it.
-        rail_row(mut v, "open", w.name, depth, open, ROW_H, .Some(if plain && holds { Msg.Fold { id: w.id.clone() } } else { Msg.Pick { id: w.id.clone() } }), { mut v => workspace_icon(mut v, a, "icon", i) }) { mut v, room =>
+        rail_row(mut v, "open", w.name, depth, open, ROW_H, .Some(.Pick { id: w.id.clone() }), { mut v => workspace_icon(mut v, a, "icon", i) }) { mut v, room =>
             line(mut v, "name", w.name, room - 16.0 - FOLD_W - (if a.workspace == w.id { FOLD_W } else { 0.0 }), T1, 13.0, if a.workspace == w.id { SANS_SEMIBOLD } else { SANS })
             if waiting { dot(mut v, "dot") }
         }
@@ -52,7 +53,7 @@ fn workspace_rows(a: App, mut v: ui.View<Msg>, i: u64, depth: u64) {
         for t in a.world.things { if t.workspace == w.id && a.lists(t) { thing_row(a, mut v, t, depth + 1) } }
         for s in a.world.sessions { if s.workspace == w.id { session_row(a, mut v, s, depth + 1) } }
     }
-    for c in 0..a.world.workspaces.len() { if a.world.workspaces[c].parent == w.id && depth < 8 { workspace_rows(a, mut v, c, depth + 1) } }
+    for c in 0..a.world.workspaces.len() { if a.world.workspaces[c].parent == w.id && depth < DEEPEST { workspace_rows(a, mut v, c, depth + 1) } }
     if home {
         let online: u64 = 0
         for d in a.world.devices { if d.online { online += 1 } }
@@ -119,18 +120,23 @@ pub fn draw_rail(a: App, mut v: ui.View<Msg>) {
 
 pub fn device_icon(os: str) -> str { if os == "macos" { "laptop" } else { "desktop-tower" } }
 
+const THIN_FOOT_H: f32 = 72.0
+
 fn draw_thin(a: App, mut v: ui.View<Msg>) {
     let home = a.world.home()
-    v.col("rail", ui.Box { w: px(RAIL_THIN), h: .Fill, align: .Center, gap: 4.0, pad: ui.Insets { left: 0.0, top: BAND_H, right: 0.0, bottom: 6.0 } }) { mut v =>
-        for i in 0..a.world.workspaces.len() {
-            let w = a.world.workspaces[i]
-            let on = a.workspace == w.id
-            let look = ui.Style { radius: 8.0, bg: if on { .Some(mix(0xffffff, 0.12)) } else { .None }, hover_bg: .Some(mix(0xffffff, if on { 0.12 } else { 0.065 })) }
-            press(mut v, "ws-${w.id}", w.name, look, ui.Box { w: px(36.0), h: px(34.0), align: .Center, justify: .Center }, on, .Some(.Pick { id: w.id.clone() })) { mut v => workspace_icon(mut v, a, "icon", i, 20.0) }
-            if w.id == home { icon_button(mut v, a, "devices", "desktop-tower", "Devices", a.areas[a.at].current() == .Some(ViewRef.Devices), .Show { view: .Devices }) }
+    v.col("rail", ui.Box { w: px(RAIL_THIN), h: .Fill, pad: ui.Insets { left: 0.0, top: BAND_H, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.scroll("thin-tree", ui.Box { w: .Fill, h: .Fill, gap: 4.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            for i in 0..a.world.workspaces.len() {
+                let w = a.world.workspaces[i]
+                let on = a.workspace == w.id
+                let look = ui.Style { radius: 8.0, bg: if on { .Some(mix(0xffffff, 0.12)) } else { .None }, hover_bg: .Some(mix(0xffffff, if on { 0.12 } else { 0.065 })) }
+                press(mut v, "ws-${w.id}", w.name, look, ui.Box { w: px(36.0), h: px(34.0), align: .Center, justify: .Center }, on, .Some(.Pick { id: w.id.clone() })) { mut v => workspace_icon(mut v, a, "icon", i, 20.0) }
+                if w.id == home { v.row("own", ui.Box { w: px(36.0), h: .Hug, justify: .Center }) { mut v => icon_button(mut v, a, "devices", "desktop-tower", "Devices", a.areas[a.at].current() == .Some(ViewRef.Devices), .Show { view: .Devices }) } }
+            }
         }
-        v.space()
-        icon_button(mut v, a, "settings", "gear-six", "Settings", a.areas[a.at].current() == .Some(ViewRef.Settings), .Show { view: .Settings })
-        icon_button(mut v, a, "wide", "sidebar-simple", "Expand sidebar", false, .Rail)
+        v.col("foot", ui.Box { w: .Fill, h: px(THIN_FOOT_H), gap: 4.0, align: .Center, justify: .End, pad: ui.Insets.xy(0.0, 6.0) }) { mut v =>
+            icon_button(mut v, a, "settings", "gear-six", "Settings", a.areas[a.at].current() == .Some(ViewRef.Settings), .Show { view: .Settings })
+            icon_button(mut v, a, "wide", "sidebar-simple", "Expand sidebar", false, .Rail)
+        }
     }
 }

@@ -68,6 +68,11 @@ fn nothing_yet(a: App, mut v: ui.View<Msg>) {
     }
 }
 
+/// A quiet line where a list would be.
+fn none_yet(mut v: ui.View<Msg>, what: str) {
+    v.col("none", ui.Box { w: .Fill, h: .Hug, align: .Center, pad: ui.Insets.xy(0.0, 40.0) }) { mut v => say(mut v, "t", what, T2) }
+}
+
 fn section(mut v: ui.View<Msg>, key: str, name: str, room: f32) {
     v.row(key, ui.Box { w: .Fill, h: px(44.0), align: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 8.0 } }) { mut v => line(mut v, "t", name, room, T2, 14.0, ui.FACE_MEDIUM) }
 }
@@ -87,6 +92,10 @@ fn things(a: App, mut v: ui.View<Msg>) {
             v.spacer("gap-$i", px(1.0), px(12.0))
             card(mut v, a, i, w)
         }
+        let empty = true
+        for t in a.world.things { if t.workspace == a.workspace { empty = false } }
+        for x in a.world.widgets { if x.workspace == a.workspace { empty = false } }
+        if empty { none_yet(mut v, "Nothing in this workspace yet") }
         thing_list(a, mut v, "here", a.world.workspaces[at].name, a.workspace, w)
         let up = a.world.workspaces[at].parent.clone()
         if a.world.workspace_ix(up) is .Some(p) { thing_list(a, mut v, "up", "From ${a.world.workspaces[p].name}", up, w) }
@@ -370,6 +379,7 @@ fn devices(a: App, mut v: ui.View<Msg>) {
     v.scroll("devices", page()) { mut v =>
         title(a, mut v, "Devices")
         if a.world.workspaces.is_empty() { nothing_yet(a, mut v); return }
+        if a.world.devices.is_empty() { none_yet(mut v, "No devices yet") }
         for d in a.world.devices {
             rule(mut v, "line-${d.id}")
             v.col("dev-${d.id}", ui.Box { w: .Fill, h: .Hug, gap: 6.0, pad: ui.Insets.xy(0.0, 14.0) }) { mut v =>
@@ -383,7 +393,7 @@ fn devices(a: App, mut v: ui.View<Msg>) {
                 prose(mut v, "f", d.fingerprint, w, T2, 13.0, ui.FACE_MONO)
             }
         }
-        rule(mut v, "last")
+        if !a.world.devices.is_empty() { rule(mut v, "last") }
         if a.world.grants.is_empty() { return }
         section(mut v, "grants", "Grants", w)
         for g in a.world.grants { grant(mut v, a, g, w) }

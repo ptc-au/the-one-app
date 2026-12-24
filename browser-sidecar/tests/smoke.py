@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Drives the built sidecar against a real Chromium and a page served from this file.
 
-usage: smoke.py SIDECAR_BINARY [PNG_OUT]
+usage: smoke.py [SIDECAR_BINARY] [PNG_OUT]
 """
 import base64, http.server, json, os, signal, struct, subprocess, sys, tempfile, threading, time
 
@@ -11,8 +11,14 @@ PAGE = b"""<!doctype html><title>Claims</title><style>body{font:16px sans-serif;
 <select aria-label=Team><option value=s>Systems<option value=f>Finance</select>
 <button onclick="document.title='Saved '+a.value+' '+document.querySelector('select').value;console.log('saved',a.value)">Save</button>
 <a href=/two>Next page</a><a href=/two target=_blank>New tab</a>
+<form action=/found><input name=q aria-label=Find></form>
 <script>onscroll=()=>console.log('scrolled');fetch('/data')</script>"""
 
+
+# Never answers a screenshot once it spins.
+SPIN = b"<title>Spin</title><script>setTimeout(()=>{const end=Date.now()+6000;while(Date.now()<end);},500)</script>"
+BINARY = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(__file__), "../../bin/one-browser-sidecar")
+CLOSED = "The browser closed unexpectedly. Reload to reopen."
 
 # Pages that the sign-in window opened.
 visits = []
@@ -20,7 +26,7 @@ visits = []
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        body = {"/": PAGE, "/two": b"<title>Two</title><h1>Second</h1>", "/login": b"<title>Sign in</title>"}.get(self.path)
+        body = {"/": PAGE, "/two": b"<title>Two</title><h1>Second</h1>", "/login": b"<title>Sign in</title>", "/spin": SPIN, "/found": b"<title>Found</title>"}.get(self.path.split("?")[0])
         self.send_response(200 if body else 404)
         self.send_header("content-type", "text/html")
         self.send_header("set-cookie", "seen=yes; Max-Age=3600")
@@ -28,7 +34,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_header("set-cookie", "account=me; Max-Age=3600")
             visits.append("signed-in")
         self.end_headers()
-        self.wfile.write(body or b"nothing")
+        try:
+            self.wfile.write(body or b"nothing")
+        except BrokenPipeError:
+            pass  # the page went away first
 
     def log_message(self, *_):
         pass
@@ -64,12 +73,108 @@ def children(pid):
     return [int(x) for x in out]
 
 
+def descendants(pid):
+    return [p for child in children(pid) for p in [child, *descendants(child)]]
+
+
+def cmdline(pid):
+    try:
+        return open(f"/proc/{pid}/cmdline").read()
+    except OSError:
+        return ""
+
+
+def all_gone(pids):
+    """Killed processes take a moment to leave the process table."""
+    deadline = time.time() + 3
+    while left := [p for p in pids if os.path.exists(f"/proc/{p}")]:
+        if time.time() > deadline:
+            print("still running:", [cmdline(p)[:200] for p in left])
+            return False
+        time.sleep(0.05)
+    return True
+
+
+def timed(call, method, **params):
+    start = time.monotonic()
+    return call(method, **params), time.monotonic() - start
+
+
+def recovery(site, data):
+    """Navigations, stuck pages, crashes and signals must not freeze or orphan anything."""
+    call = Sidecar(BINARY, data)
+    t = call("tabs.open", profile="andre", url=site, width=400, height=300)["tab"]
+
+    def ref(name):
+        return next(n["ref"] for n in call("snapshot", tab=t)["nodes"] if n.get("ref") and n["name"] == name)
+
+    slowest = 0
+    for i in range(20):
+        call("navigate", tab=t, url=site)
+        since = call("screenshot", tab=t)["frame"] if i % 4 < 2 else ""
+        if i % 2:
+            call("reload", tab=t, wait=False)
+        else:
+            call("click", tab=t, ref=ref("Next page"), wait=False)
+        _, took = timed(call, "screenshot", tab=t, since=since)
+        slowest = max(slowest, took)
+        # Let that page arrive, or it would abort the next `navigate`.
+        while "data" not in call("screenshot", tab=t, since="old"):
+            time.sleep(0.02)
+    assert slowest < 0.2, f"a screenshot during a navigation took {slowest:.1f}s"
+    for _ in range(10):
+        call("navigate", tab=t, url=site)
+        call("fill", tab=t, ref=ref("Find"), text="x")
+        assert "/found" in call("press", tab=t, key="Enter")["url"], "Enter must wait for the page it opens"
+    for scale in (1, 2, 1):
+        png = base64.b64decode(call("screenshot", tab=t, width=400, height=300, scale=scale)["data"])
+        assert struct.unpack(">II", png[16:24]) == (400 * scale, 300 * scale)
+
+    stuck = call("tabs.open", profile="ptc", url=site + "spin")["tab"]
+    time.sleep(0.7)
+    reply, took = timed(call, "screenshot", tab=stuck, since="old")
+    assert reply == {"frame": "old", "unchanged": True} and took < 2.5, (reply, took)
+    assert timed(call, "screenshot", tab=stuck, since="old")[1] < 0.2, "a stuck page must hold others up only once"
+    assert "data" in call("screenshot", tab=t, since="old")
+    deadline = time.time() + 10
+    while "data" not in call("screenshot", tab=stuck, since="old"):
+        assert time.time() < deadline, "the page must draw again once it stops spinning"
+        time.sleep(0.1)
+
+    if sys.platform == "linux":
+        main_of = lambda name: next(p for p in children(call.p.pid) if f"browser-profiles/{name}" in cmdline(p))
+        os.kill(main_of("andre"), signal.SIGKILL)
+        time.sleep(0.5)
+        assert call.refused("screenshot", tab=t)["message"] == CLOSED
+        assert [row["tab"] for row in call("tabs.list")] == [stuck], "one crash must not take the others along"
+        assert call("tabs.open", profile="andre", url=site)["title"] == "Claims"
+        for pid in descendants(main_of("ptc")):
+            if "--type=renderer" in cmdline(pid):
+                os.kill(pid, signal.SIGKILL)
+        time.sleep(0.5)
+        assert call.refused("screenshot", tab=stuck)["message"] == CLOSED
+        assert [p["running"] for p in call("profile.list")] == [True, False], "no browser may stay without a tab"
+    left = descendants(call.p.pid)
+    call.p.terminate()
+    assert call.p.wait(10) == 0
+    assert all_gone(left), "the browser outlived a SIGTERM"
+
+    if sys.platform == "darwin" or os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
+        call = Sidecar(BINARY, data)
+        call("profile.sign_in", profile="ptc", url=site)
+        left = descendants(call.p.pid)
+        call.p.terminate()
+        assert call.p.wait(15) == 0
+        assert all_gone(left), "the sign-in window outlived a SIGTERM"
+    print(f"ok: recovery, slowest screenshot during a navigation {slowest * 1000:.1f} ms")
+
+
 def main():
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     site = f"http://127.0.0.1:{server.server_port}/"
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as data:
-        call = Sidecar(sys.argv[1], data)
+        call = Sidecar(BINARY, data)
         assert call.refused("Runtime.evaluate", expression="1")["code"] == -32601
         assert call.refused("tabs.open", profile="andre", url=site)["message"].startswith("No browser profile")
         call.refused("profile.create", profile="../up")
@@ -166,7 +271,8 @@ def main():
         left = children(call.p.pid)
         call.p.stdin.close()
         assert call.p.wait(10) == 0
-        assert not [p for p in left if os.path.exists(f"/proc/{p}")], "the browser outlived the sidecar"
+        assert all_gone(left), "the browser outlived the sidecar"
+        recovery(site, data)
     print("ok: browser-sidecar smoke")
 
 

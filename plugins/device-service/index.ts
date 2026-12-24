@@ -19,29 +19,57 @@ export default {
       }
     }
 
+    // The code's `tools()` says what it offers.
+    async function toolsOf(thing: Thing, code: string, actor: Call["actor"]) {
+      const listed = await ctx.code.run({ thing_id: thing.id, source: code, method: "tools", input: null, actor });
+      if (listed.status !== "done") throw new Error(`The code didn't load: ${listed.error ?? "tools() must not wait"}`);
+      return (listed.value ?? []).map((tool: Json) => ({
+        name: tool.name, description: tool.description, input_schema: tool.input_schema ?? { type: "object" }, permission: "use",
+      }));
+    }
+
+    // Tools show as soon as there is code, so an agent can find them before the device is set up. Once the service is
+    // on its device, the tools stay those of the code there: only an install changes them.
+    async function codeChanged({ thing_id, type_id }: Json, { call: { actor } }: Ctx) {
+      if (type_id !== "device-service") return;
+      const thing = await ctx.thing.get(thing_id);
+      if (!thing || thing.config.installed_at) return;
+      try {
+        await ctx.tool.sync(thing_id, thing.config.code ? await toolsOf(thing, thing.config.code, actor) : [], "call_tool");
+      } catch (error: any) {
+        // Nobody is waiting for this answer, so it goes in the logs. The tools stay as they were.
+        await log(thing_id, [`error: ${error.message}`]);
+      }
+    }
+    ctx.event.on("thing.created", codeChanged);
+    ctx.event.on("thing.updated", (event, call) => (event.changed.includes("code") ? codeChanged(event, call) : undefined));
+
     // The signature covers the device, the code and the helper's hash. Change any of them and the device refuses it.
     async function install({ thing, actor }: Call, change: Json) {
       const config = { ...thing.config, ...change };
       if (!config.code) throw new Error(`${thing.title} has no code yet.`);
+      if (!config.device) throw new Error(notReady(thing));
       const signed = await ctx.sign.request({
         kind: "InstallDeviceService",
         device: config.device,
         payload: { thing_id: thing.id, device: config.device, code: config.code, helper: config.helper ?? null },
       });
       await ctx.device.native.install(config.device, signed);
-      const listed = await ctx.code.run({ thing_id: thing.id, source: config.code, method: "tools", input: null, actor });
-      if (listed.status !== "done") throw new Error(`The code didn't load: ${listed.error ?? "tools() must not wait"}`);
-      const tools = (listed.value ?? []).map((tool: Json) => ({
-        name: tool.name, description: tool.description, input_schema: tool.input_schema ?? { type: "object" }, permission: "use",
-      }));
+      const tools = await toolsOf(thing, config.code, actor);
       await ctx.tool.sync(thing.id, tools, "call_tool");
       await ctx.thing.update(thing.id, { config: { ...change, installed_at: Date.now() } });
       return { device: config.device, tools: tools.map((tool: { name: string }) => tool.name) };
     }
 
+    // What a person has to do before this service can answer.
+    function notReady({ title, config }: Thing) {
+      const where = config.helper?.platform === "macos" ? "Mac" : "device";
+      return config.device ? `${title} isn't on your ${where} yet. Install it to use it.` : `Connect your ${where} to use ${title}.`;
+    }
+
     // Core signs the call as the caller, and the device checks it against the caller's grant.
     async function call(thing: Thing, method: string, input: Json) {
-      if (!thing.config.installed_at) throw new Error(`${thing.title} isn't on its device yet. Install it first.`);
+      if (!thing.config.device || !thing.config.installed_at) throw new Error(notReady(thing));
       try {
         const result = await ctx.device.native.call(thing.config.device, { thing_id: thing.id, method, input: input ?? null });
         await log(thing.id, result.logs);

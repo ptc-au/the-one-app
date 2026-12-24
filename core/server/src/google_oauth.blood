@@ -30,7 +30,8 @@ priv fn google_start(app: AppServer, req: http.Request) -> http.Response needs {
     let redirect = query_value(req, "redirect") ?? ""
     let return_to = if redirect == "1" { "" } else { redirect.clone() }
     if !return_to.is_empty() && !is_on_this_computer(return_to) { fail bad_request("redirect must be 1 or an http address on 127.0.0.1") }
-    let redirect_uri = "${origin_of(req)?.text}/api/oauth/google/callback"
+    let public_url = app.with_core(|mut c: Core| -> str { c.memory.public_url.clone() })
+    let redirect_uri = "${trusted_origin(req, public_url)?}/api/oauth/google/callback"
     let verifier = one.core.crypto.random_hex(32)
     let (client, state) = app.with_core(|mut c: Core| -> (GoogleClient, str) {
         let who = c.signed_in(req)?
@@ -54,6 +55,18 @@ priv fn google_start(app: AppServer, req: http.Request) -> http.Response needs {
     }
     let res = if redirect == "1" { http.Response.empty(302).with_header("Location", url) } else { json_ok("{\"url\":${quoted(url)}}") }
     (move res).with_header("Cache-Control", "no-store")
+}
+
+/// The address in the Host header, if it's one this server can have: this computer, a tailnet name or `public_url`.
+/// Anyone can send any other name, and Google would send the sign-in's code there.
+priv fn trusted_origin(req: http.Request, public_url: str) -> str fails { Fault } {
+    let origin = origin_of(req)?
+    let name = origin.rp_id
+    let is_loopback = name == "localhost" || (name.starts_with("127.") && (try std.sys.Ipv4Addr.parse(name)) is .Ok(_))
+    if is_loopback || name.ends_with(".ts.net") { return origin.text.clone() }
+    let own = std.text.ascii_lower_str(public_url).trim_matches("/")
+    if own == "https://${after(origin.text, "https://")}" || own == "http://${after(origin.text, "https://")}" { return own }
+    fail bad_request("this server doesn't know the address '${name}'. Set ONE_PUBLIC_URL to the address people open it at.")
 }
 
 /// `GET /api/oauth/google/callback`: where Google sends the browser back. `state` says who started this.

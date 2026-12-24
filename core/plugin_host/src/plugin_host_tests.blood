@@ -640,6 +640,50 @@ export function setup(ctx) {
     }
 }
 
+/// Answers `kv.get` slowly.
+priv layer SlowStore(): PluginStore {
+    fn kv_get(_scope: Scope, _key: str) -> Option<str> {
+        let pause = std.sync.WaitFlag.new()
+        defer pause.close()
+        let _ = pause.wait_timeout(400_000_000)
+        .None
+    }
+    fn kv_set(_scope: Scope, _key: str, _value_json: str) {}
+    fn kv_delete(_scope: Scope, _key: str) {}
+    fn kv_keys(_scope: Scope, _prefix: str) -> Vec<str> { [] }
+    fn db_query(_scope: Scope, _sql: str, _params_json: str) -> str { "[]" }
+    fn db_exec(_scope: Scope, _sql: str, _params_json: str) -> u64 { 0 }
+    fn blob_put(_scope: Scope, _bytes: Vec<u8>) -> str { "" }
+    fn blob_get(_scope: Scope, _id: str) -> Option<Vec<u8>> { .None }
+    fn person_name(_scope: Scope) -> str { "Kim" }
+}
+
+test "waiting for a host call takes nothing off a call's running time, and code knows its caller's name" {
+    provide { std.sys.Clock.Live, NoSecrets, SlowStore(), http.Client.Stub(no_routes()), one.core.crypto.Sodium } {
+        let grant = Grant { owner: "x", caps: [PluginCap { kind: "db", allow: [], targets: [], max_bytes: .None }] }
+        let scope = Scope { plugin_id: "x", thing_id: "", actor: "user-1" }
+        let script = bundle_script("x.ts", r#"
+export function setup(ctx) {
+  ctx.tool.register({ name: "wait", permission: "viewer", async handler() {
+    await ctx.kv.get("a");
+    await ctx.kv.get("b");
+    return "done";
+  } });
+  ctx.tool.register({ name: "spin", permission: "viewer", async handler() { await ctx.kv.get("a"); for (;;) {} } });
+}
+"#)?
+        let vm = vm_boot(script, 200)?
+        let (host, fx) = (PsHost.new(), Effects.new())
+        let logs: Vec<str> = []
+        let _ = vm_call(mut vm, "setup", "[{}]", grant, scope, false, mut fx, mut logs, mut host)?
+        vm_keep_image(mut vm)?
+        let waited = try vm_call(mut vm, "handle", "[\"tool:wait:1\",{},{}]", grant, scope, false, mut fx, mut logs, mut host)
+        assert (match waited { .Ok(e) => value_of(e.clone()), .Err(e) => e.message.clone() }) == "\"done\""
+        assert (try vm_call(mut vm, "handle", "[\"tool:spin:2\",{},{}]", grant, scope, false, mut fx, mut logs, mut host)) is .Err(_)
+        assert call_info(scope)?.contains("\"user\":\"user-1\",\"name\":\"Kim\"")
+    }
+}
+
 test "manifest.toml picks the plugins, and without it every folder counts" {
     provide { std.sys.MemFs } {
         write_bare("one", "")

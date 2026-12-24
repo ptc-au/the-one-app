@@ -51,10 +51,9 @@ pub fn Core.import_v1(mut c: Core, req: http.Request) -> http.Response needs { B
 }
 
 /// Adds what isn't there yet, all or nothing. It says how many rows were new.
-priv fn import_board(path: str, channels: Vec<std.json.Value>, threads: Vec<std.json.Value>, messages: Vec<std.json.Value>) -> [u64; 4] needs { std.sys.Fs } fails { bsqlite.Error, Fault } {
-    let db = bsqlite.Database.open_rw(path)?
+priv fn import_board(path: str, channels: Vec<std.json.Value>, threads: Vec<std.json.Value>, messages: Vec<std.json.Value>) -> [u64; 4] needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error, Fault } {
+    let db = open_db(path)?
     defer bsqlite.Database.close(move db)
-    db.set_busy_timeout(std.time.seconds(5))
     db.transaction_immediate<[u64; 4]>(|mut t: bsqlite.Database| -> [u64; 4] {
         let added: [u64; 4] = [0, 0, 0, 0]
         for r in channels {

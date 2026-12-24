@@ -10,6 +10,8 @@ priv const HOST_FN_ADDRESS: u64 = 4096
 /// The most host calls one call into a VM may make.
 priv const MAX_HOST_CALLS: u64 = 10_000
 
+/// A call's running time. Time spent waiting for a host call doesn't count (see `RunClock`), so a device may take
+/// its whole minute while an endless loop still ends soon.
 priv const CALL_TIMEOUT_MS: u64 = 10_000
 /// A job's running time adds up across resumes. Time spent parked doesn't count.
 priv const JOB_TIMEOUT_MS: u64 = 300_000
@@ -57,10 +59,21 @@ priv struct PluginVm {
     image_logs: u64
     /// Calls since the image was taken or restored.
     calls: u64
+    /// How long the current call has waited for host calls.
+    waited_ns: u64
     /// Whether the last call didn't end well.
     broken: bool
     /// How many log lines were already handed out.
     logs_seen: u64
+}
+
+/// The clock a VM's time limit runs on. It stands still during host calls, because PsychoScript counts the wait
+/// for one as the code's own time when it goes on. The time of day is the real one.
+priv layer RunClock(waited_ns: u64): std.sys.Clock needs { std.sys.Clock } {
+    fn now() -> u64 { std.sys.Clock.now() - waited_ns }
+    fn wall() -> std.time.Timestamp { std.sys.Clock.wall() }
+    fn zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { std.sys.Clock.zone_offset(t)? }
+    fn sleep(d: std.time.Duration) { std.sys.Clock.sleep(d) }
 }
 
 /// How a run of a VM ended.
@@ -110,7 +123,7 @@ priv fn vm_boot(bundle: Bundle, timeout_ms: u64) -> PluginVm needs { PluginStore
 }
 
 priv fn new_vm(move rt: ps.Runtime, timeout_ms: u64) -> PluginVm {
-    PluginVm { rt, timeout_ms, image: [], image_logs: 0, calls: 0, broken: false, logs_seen: 0 }
+    PluginVm { rt, timeout_ms, image: [], image_logs: 0, calls: 0, waited_ns: 0, broken: false, logs_seen: 0 }
 }
 
 /// Makes the VM's state now the one it starts over from.
@@ -158,6 +171,7 @@ priv fn vm_call(
     vm_refresh(mut vm)?
     vm.calls += 1
     vm.broken = true
+    vm.waited_ns = 0
     let out = provide { ps.NoHost, ps.InternalSecrets, ps.NoCodeStore, SealedOs } { ps.rt_session_call(mut vm.rt, name, args_json) }
     let ended = vm_drive(mut vm, move out, grant, scope, in_job, mut fx, mut logs, mut host)?
     vm.broken = false
@@ -182,7 +196,9 @@ priv fn vm_drive(
             let w = decode_args<WaitArgs>(call)?
             return .Parked { kind: w.kind.clone(), payload_json: w.payload_json.clone() }
         }
+        let asked_at = std.sys.Clock.now()
         let answered = try answer(call, grant, scope, mut fx, mut host)
+        vm.waited_ns += std.sys.Clock.now() - asked_at
         out = match answered {
             .Ok(json) => vm_settle(mut vm, call.id, false, "", json),
             .Err(e) => vm_settle(mut vm, call.id, true, error_name(e.kind), e.message),
@@ -191,7 +207,7 @@ priv fn vm_drive(
 }
 
 priv fn vm_settle(mut vm: PluginVm, id: u64, failed: bool, kind: str, text: str) -> ps.OutcomeData needs { PluginStore, std.sys.Clock } {
-    provide { ps.NoHost, ps.InternalSecrets, ps.NoCodeStore, SealedOs } { ps.rt_resume_call(mut vm.rt, id, failed, kind, text) }
+    provide { ps.NoHost, ps.InternalSecrets, ps.NoCodeStore, SealedOs, RunClock(vm.waited_ns) } { ps.rt_resume_call(mut vm.rt, id, failed, kind, text) }
 }
 
 /// A host call waiting for its answer.
@@ -343,6 +359,7 @@ priv fn call_info(scope: Scope) -> str needs { PluginStore } fails { HostError }
     let actor = std.json.encode<ActorInfo>(ActorInfo {
         id: scope.actor.clone(),
         kind,
+        name: if user == "" { "" } else { PluginStore.person_name(scope) },
         user,
         role: some_text(scope.caller.role),
         session_id: some_text(scope.caller.session_id),
@@ -351,6 +368,6 @@ priv fn call_info(scope: Scope) -> str needs { PluginStore } fails { HostError }
 }
 
 @derive(std.Json)
-priv struct ActorInfo { id: str, kind: str, user: str, role: Option<str>, session_id: Option<str> }
+priv struct ActorInfo { id: str, kind: str, user: str, name: str, role: Option<str>, session_id: Option<str> }
 
 priv fn some_text(s: str) -> Option<str> { if s == "" { .None } else { .Some(s.clone()) } }

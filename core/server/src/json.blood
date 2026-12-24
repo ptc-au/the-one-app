@@ -51,6 +51,13 @@ priv fn need_text(v: std.json.Value, key: str) -> str fails { Fault } {
     text_at(v, key) ?? fail bad_request("'${key}' must be text")
 }
 
+/// The text at `key`, if there is any. Anything else there but null is a mistake.
+priv fn maybe_text_at(v: std.json.Value, key: str) -> Option<str> fails { Fault } {
+    let .Some(found) = v.get_first_view(key) else { return .None }
+    if found.is_null() { return .None }
+    .Some(need_text(v, key)?)
+}
+
 priv fn need_bool(v: std.json.Value, key: str) -> bool fails { Fault } {
     bool_at(v, key) ?? fail bad_request("'${key}' must be true or false")
 }

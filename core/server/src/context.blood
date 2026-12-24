@@ -39,6 +39,21 @@ pub fn Core.check_context(mut c: Core, id: str, type_id: str, config: std.json.V
     if !c.may_sign(id, sig.author_pub_key)? { fail forbidden("the device that signed this isn't an active device of someone in charge here") }
 }
 
+/// Fails when `next` would empty a signed config, or put back one that was signed earlier than what's there. An old
+/// signature still holds, so without this anyone who kept one could undo a later change.
+pub fn Core.check_not_older(c: Core, n: Node, next: std.json.Value) fails { Fault } {
+    let now = n.config()
+    if !c.shape_of(n.type_id).is_signed || members(now).is_empty() { return }
+    if members(next).is_empty() { fail bad_request("'${n.title}' is signed, so it can't be emptied: delete it instead") }
+    if signed_at(next) < signed_at(now) { fail conflict("'${n.title}' was signed again after this: sign your change again") }
+}
+
+/// When a signed config was signed, or 0.
+priv fn signed_at(config: std.json.Value) -> i64 {
+    let signed = object_of(raw_at(config, "signed", "{}"))
+    int_at(object_of(raw_at(signed, "signature", "{}")), "issued_at_ms") ?? 0
+}
+
 /// Whether `sign_key` is on an active device of the network's owner, or of an admin of Thing `id`.
 pub fn Core.may_sign(mut c: Core, id: str, sign_key: str) -> bool needs { std.sys.Fs } fails { Fault } {
     for u in try { c.store.list_users()? } catch { e => fail store_fault(e) } {

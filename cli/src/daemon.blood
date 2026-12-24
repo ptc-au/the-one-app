@@ -33,8 +33,13 @@ fn run_device(cfg: DaemonConfig) needs { Daemon } fails { Failure } {
     }
 }
 
+/// A line in this daemon's log, with the time.
+fn log(line: str) needs { std.sys.Clock, std.sys.Stdio } {
+    say("${std.time.format_rfc3339(std.time.Timestamp { ns: now_ms() * 1_000_000 })} ${line}")
+}
+
 /// Says in each session that was at work when this device stopped that its agent is gone.
-fn recover_sessions(d: Device) needs { std.sys.Fs, one.core.crypto.Sodium } fails { Failure } {
+fn recover_sessions(d: Device) needs { Api, std.sys.Fs, one.core.crypto.Sodium } fails { Failure } {
     for id in session_ids(d)? {
         let s = SessionLog.open(d, id)?
         if !s.is_running { continue }
@@ -65,14 +70,14 @@ priv fn run_loop(cfg: DaemonConfig, mut d: Device, mut w: Work, signals: std.sys
                     .Pending { message } | .Unreachable { message } => { if cfg.once { fail Failure { message } }; message },
                 }
                 // Say each thing once, not every two seconds.
-                if said != last_said { say(said); last_said = said }
+                if said != last_said { log(said); last_said = said }
             }
             if connection is .Some(c) {
                 match poll(mut d, mut w, c) {
                     .Ok(_) => has_polled = true,
                     .Err(Failure { message }) => {
                         if cfg.once { fail Failure { message } }
-                        say(message)
+                        log(message)
                         last_said = ""
                         connection = .None
                     },
@@ -89,7 +94,7 @@ priv fn run_loop(cfg: DaemonConfig, mut d: Device, mut w: Work, signals: std.sys
             let s = SessionLog.open(d, id)?
             if s.unsent.is_empty() || connection is .None { continue }
             if s.flush(d)? is .Some(problem) {
-                say("${id}: the server didn't take the transcript: ${problem}")
+                log("${id}: the server didn't take the transcript: ${problem}")
                 retry_at.insert(id.clone(), now_ms() + FLUSH_RETRY_MS)
             }
         }
@@ -105,7 +110,7 @@ priv fn run_loop(cfg: DaemonConfig, mut d: Device, mut w: Work, signals: std.sys
             is_told_to_stop = try std.sys.Signals.try_recv(signals)
         }
         if is_told_to_stop is .Some(.Some(_)) {
-            say("Stopping")
+            log("Stopping")
             return
         }
     }
@@ -113,9 +118,9 @@ priv fn run_loop(cfg: DaemonConfig, mut d: Device, mut w: Work, signals: std.sys
 
 /// Takes prompts typed in the Shell and plugins' calls from this device's own user, when the server is on this
 /// computer or `--allow-shell-prompts` says so.
-fn Device.allow_shell(mut d: Device, cfg: DaemonConfig) needs { Api, std.sys.Stdio } fails { Failure } {
+fn Device.allow_shell(mut d: Device, cfg: DaemonConfig) needs { Api, std.sys.Clock, std.sys.Stdio } fails { Failure } {
     let user = if cfg.allow_shell_prompts || is_this_computer(cfg.server) { text_at(get("/api/auth/me")?, "id") } else { "" }
-    if user != d.shell_user && !user.is_empty() { say("Runs its owner's prompts from the Shell and plugins' calls, without a signature") }
+    if user != d.shell_user && !user.is_empty() { log("Runs its owner's prompts from the Shell and plugins' calls, without a signature") }
     d.shell_user = user
 }
 
@@ -138,7 +143,7 @@ fn poll(mut d: Device, mut w: Work, connection: i64) -> Result<(), Failure> need
         let answer = get("/relay/poll/${d.trust.device_id}?connection=${connection}")?
         for v in items_at(answer, "envelopes") {
             let told = try handle(mut d, mut w, connection, v)
-            if told is .Err(Failure { message }) { say("Refused a command: ${message}") }
+            if told is .Err(Failure { message }) { log("Refused a command: ${message}") }
         }
         .Ok(())
     } catch { Failure { message } => .Err(Failure { message }) }
@@ -163,10 +168,10 @@ fn handle(mut d: Device, mut w: Work, connection: i64, envelope: std.json.Value)
     let scope = command.command.scope()
     let result = try w.run(d, command.command)
     let problem = match result { .Ok(_) => "", .Err(f) => f.message.clone() }
-    say("${scope.service}.${scope.method}: ${if problem.is_empty() { "ok" } else { problem }}")
+    log("${scope.service}.${scope.method}: ${if problem.is_empty() { "ok" } else { problem }}")
     let .Some(peer) = reply_to else { return }
     let part = match result { .Ok(json) => "\"ok\":true,\"result\":${json}", .Err(f) => "\"ok\":false,\"error\":${quoted(f.message)}" }
     let reply = d.envelope(peer, "{\"type\":\"result\",\"envelope_id\":${quoted(e.envelope_id)},${part}}", now_ms())?
     let sent = try post("/relay/send", "{\"connection\":${connection},\"envelope\":${std.json.encode(reply)}}")
-    if sent is .Err(f) { say("Couldn't answer ${peer.device_id}: ${f.message}") }
+    if sent is .Err(f) { log("Couldn't answer ${peer.device_id}: ${f.message}") }
 }

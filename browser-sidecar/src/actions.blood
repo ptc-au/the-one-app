@@ -2,15 +2,23 @@
 namespace one.browser_sidecar
 
 const NAV_TIMEOUT_MS: f64 = 15000.0
+/// How long an action has to start a navigation, or a loaded page has to stay loaded.
+const NAV_START_MS: u64 = 150
+const QUIET_NS: u64 = 100_000_000
+/// A page that can't draw in this time keeps its last picture, so it doesn't hold up the other tabs.
+const SHOT_TIMEOUT_MS: u64 = 2_000
 const SNAPSHOT_MAX: u64 = 800
 /// 1Password's Chrome Web Store id.
 const ONE_PASSWORD: str = "aeblfdkhhhdcdjpifhhbdiojplfjncoa"
 
-pub struct Host { engines: Vec<Engine>, sign_ins: Vec<SignIn> }
+pub struct Host {
+    engines: Vec<Engine>
+    sign_ins: Vec<SignIn>
+    /// Tabs that crashed, so whoever asks for one hears why it's gone.
+    lost: Vec<str> = []
+}
 
 pub fn Host.new() -> Host { Host { engines: Vec.new_linear<Engine>(), sign_ins: Vec.new_linear<SignIn>() } }
-
-pub fn Host.is_idle(h: Host) -> bool { h.engines.is_empty() && h.sign_ins.is_empty() }
 
 pub fn Host.close(move h: Host) needs { std.sys.Process } {
     let Host { engines, sign_ins } = move h
@@ -28,6 +36,9 @@ pub fn Host.drain(mut h: Host) needs { std.sys.Clock, std.sys.Process } {
 fn Host.drop_dead(mut h: Host) needs { std.sys.Process } {
     let i: u64 = 0
     while i < h.engines.len() {
+        h.engines[i].sweep()
+        for id in h.engines[i].lost { h.lost.push(id.clone()) }
+        h.engines[i].lost.clear()
         if h.engines[i].alive { i += 1; continue }
         try { Engine.shut(move h.engines.remove(i)?) } catch { std.NotFound => return }
     }
@@ -51,7 +62,7 @@ pub fn Host.answer(mut h: Host, line: [u8]) -> str needs { std.sys.Clock, std.sy
     let empty = std.json.Value.Null
     let params = match req.get_first_view("params") { .Some(p) => p.to_owned(), .None => move empty }
     let reply = try { "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":${h.run(method, params)?}}" } catch {
-        Failure { message } => reply_error(if id.is_empty() { "null" } else { id }, if message.starts_with("Unknown action") { -32601 } else { -32000 }, message)
+        Failure { message, .. } => reply_error(if id.is_empty() { "null" } else { id }, if message.starts_with("Unknown action") { -32601 } else { -32000 }, message)
     }
     h.drop_dead()
     if id.is_empty() { "" } else { reply }
@@ -104,9 +115,10 @@ fn Host.engine_for(mut h: Host, profile: str) -> u64 needs { std.sys.Clock, std.
     h.engines.push_linear(Engine.launch(profile, dir)?)
     let at = h.engines.len() - 1
     try { h.engines[at].prepare()? } catch {
-        Failure { message } => {
+        Failure { message, .. } => {
+            let exited = !h.engines[at].alive
             h.engines[at].alive = false
-            fail Failure { message }
+            fail engine_failure(if exited { "The browser did not start. Its profile may be open somewhere else." } else { message })
         }
     }
     at
@@ -117,7 +129,7 @@ fn Host.find_tab(h: Host, p: std.json.Value) -> (u64, u64) fails { Failure } {
     for i in 0..h.engines.len() {
         if h.engines[i].tab_index(id) is .Some(t) { return (i, t) }
     }
-    fail engine_failure("No open tab with that id")
+    fail engine_failure(if h.lost.contains(id) { CLOSED } else { "No open tab with that id" })
 }
 
 fn tab_json(e: Engine, t: u64) -> str {
@@ -132,24 +144,44 @@ fn Engine.on_tab(mut e: Engine, t: u64, method: str, params: str) -> std.json.Va
 fn Engine.size_tab(mut e: Engine, t: u64, p: std.json.Value) needs { std.sys.Clock } fails { Failure } {
     let w = count_at(p, "width")
     let h = count_at(p, "height")
-    if w == 0 || h == 0 || w > 8192 || h > 8192 || (e.tabs[t].width == w && e.tabs[t].height == h) { return }
     let scale = number_at(p, "scale", 1.0)
-    let _ = e.on_tab(t, "Emulation.setDeviceMetricsOverride", "{\"width\":$w,\"height\":$h,\"deviceScaleFactor\":$scale,\"mobile\":false}")?
+    if w == 0 || h == 0 || w > 8192 || h > 8192 || (e.tabs[t].width == w && e.tabs[t].height == h && e.tabs[t].scale == scale) { return }
+    let session = e.tabs[t].session.clone()
+    let _ = e.call_within(session, "Emulation.setDeviceMetricsOverride", "{\"width\":$w,\"height\":$h,\"deviceScaleFactor\":$scale,\"mobile\":false}", SHOT_TIMEOUT_MS)?
     e.tabs[t].width = w
     e.tabs[t].height = h
+    e.tabs[t].scale = scale
 }
 
-/// Waits for the main frame to finish loading, unless the caller passed `wait: false`.
+fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
+
+/// Gives the action that just ran until `NAV_START_MS` after it to start loading a page.
+fn Engine.await_navigation(mut e: Engine, t: u64) needs { std.sys.Clock } fails { Failure } {
+    e.drain(0)?
+    while !e.tabs[t].navigating && !e.tabs[t].gone {
+        let until = e.tabs[t].last_nav_ms + NAV_START_MS
+        let now = now_ms()
+        if now >= until { return }
+        e.drain((until - now) * 1_000_000)?
+    }
+}
+
+/// Runs after every action that can navigate. Waits for the main frame to finish loading, unless the caller passed
+/// `wait: false`.
 fn Engine.settle(mut e: Engine, tab: str, p: std.json.Value) needs { std.sys.Clock } fails { Failure } {
+    let .Some(at) = e.tab_index(tab) else { fail engine_failure("The tab closed") }
+    e.tabs[at].last_nav_ms = now_ms()
     if !flag_at(p, "wait", true) { return }
+    // A form sent with Enter starts loading a moment after the key.
+    if text_at(p, "key") == "Enter" { e.await_navigation(at)? }
     let left = number_at(p, "timeout_ms", NAV_TIMEOUT_MS)
     let deadline = std.sys.Clock.now() + (std.num.clamp(left, 0.0, 120000.0) * 1000000.0).to_u64()
-    let quiet: u64 = 0
+    let busy_at = std.sys.Clock.now()
     while std.sys.Clock.now() < deadline {
-        e.drain(50_000_000)?
+        e.drain(QUIET_NS / 2)?
         let .Some(t) = e.tab_index(tab) else { fail engine_failure("The tab closed") }
-        if e.tabs[t].loading { quiet = 0 } else { quiet += 1 }
-        if quiet >= 2 { break }
+        let now = std.sys.Clock.now()
+        if e.tabs[t].loading { busy_at = now } else if now - busy_at >= QUIET_NS { break }
     }
     e.read_address(tab)?
 }
@@ -326,17 +358,42 @@ fn Engine.snapshot(mut e: Engine, t: u64) -> str needs { std.sys.Clock } fails {
     "{\"url\":${quoted(e.tabs[t].url)},\"title\":${quoted(e.tabs[t].title)},\"nodes\":[$rows],\"truncated\":$more}"
 }
 
-fn Engine.screenshot(mut e: Engine, t: u64, p: std.json.Value) -> str needs { std.sys.Clock } fails { Failure } {
+fn Engine.capture(mut e: Engine, t: u64, p: std.json.Value) -> std.json.Value needs { std.sys.Clock } fails { Failure } {
     e.size_tab(t, p)?
-    let _ = e.on_tab(t, "Page.bringToFront", "{}")?
-    let got = e.on_tab(t, "Page.captureScreenshot", "{\"format\":\"png\"}")?
+    let session = e.tabs[t].session.clone()
+    let _ = e.call_within(session, "Page.bringToFront", "{}", SHOT_TIMEOUT_MS)?
+    e.call_within(session, "Page.captureScreenshot", "{\"format\":\"png\"}", SHOT_TIMEOUT_MS)?
+}
+
+/// A picture of the page, or `unchanged` with the caller's own `since` when there is no new one to give.
+fn Engine.screenshot(mut e: Engine, t: u64, p: std.json.Value) -> str needs { std.sys.Clock } fails { Failure } {
+    let since = text_at(p, "since")
+    let same = "{\"frame\":${quoted(since)},\"unchanged\":true}"
+    e.drain(0)?
+    // Chrome never answers a capture that a navigation interrupts, so don't start one while the page is changing.
+    // A caller with a picture keeps it until then. One without waits to see whether the page does change.
+    if since.is_empty() { e.await_navigation(t)? }
+    e.check_open(e.tabs[t].session)?
+    if e.tabs[t].navigating || now_ms() - e.tabs[t].last_nav_ms < NAV_START_MS || now_ms() < e.tabs[t].stuck_until_ms { return same }
+    let got = try { e.capture(t, p)? } catch {
+        Failure { message, timed_out } => {
+            if timed_out {
+                e.tabs[t].stuck_id = e.next_id - 1
+                e.tabs[t].stuck_until_ms = now_ms() + CALL_TIMEOUT_MS
+                return same
+            }
+            // The new page replaced the old one just as the capture began.
+            if message == "Not attached to an active page" { return same }
+            fail Failure { message, timed_out }
+        }
+    }
     let png = text_at(got, "data")
     if png.is_empty() { fail engine_failure("The page gave no picture") }
     // FNV-1a: only tells the caller whether the picture changed.
     let hash: u64 = 14695981039346656037
     for i in 0..png.len() { hash = mix(hash, png.byte(i)) }
     let mark = "$hash"
-    if text_at(p, "since") == mark { return "{\"frame\":\"$mark\",\"unchanged\":true}" }
+    if since == mark { return "{\"frame\":\"$mark\",\"unchanged\":true}" }
     "{\"frame\":\"$mark\",\"mime\":\"image/png\",\"data\":\"$png\"}"
 }
 
@@ -360,7 +417,7 @@ fn Host.cookies(mut h: Host, p: std.json.Value, take_in: bool) -> str needs { st
             let list = match got.get_first_view("cookies") { .Some(c) => c.encode(), .None => "[]" }
             reply = "{\"profile\":\"$profile\",\"cookies\":$list}"
         }
-    } catch { Failure { message } => problem = move message }
+    } catch { Failure { message, .. } => problem = move message }
     if h.engines[at].tabs.is_empty() { h.engines[at].alive = false }
     if !problem.is_empty() { fail Failure { message: problem } }
     reply
@@ -397,10 +454,12 @@ fn Host.run(mut h: Host, method: str, p: std.json.Value) -> str needs { std.sys.
         "profile.import_sealed_cookies" => return h.cookies(p, true)?
         "tabs.list" => {
             let out = "["
+            // First, so that one browser's crash doesn't cost the others their place in the list.
+            h.drain()
             for i in 0..h.engines.len() {
-                h.engines[i].drain(0)?
                 h.engines[i].adopt_popups()?
                 for t in 0..h.engines[i].tabs.len() {
+                    if h.engines[i].tabs[t].gone { continue }
                     if out.len() > 1 { out.push(",") }
                     let id = h.engines[i].tabs[t].id.clone()
                     if !h.engines[i].tabs[t].loading { h.engines[i].read_address(id)? }
@@ -453,7 +512,9 @@ fn Host.run(mut h: Host, method: str, p: std.json.Value) -> str needs { std.sys.
         "scroll" => {
             let x = number_at(p, "x", 200.0)
             let y = number_at(p, "y", 200.0)
-            let _ = h.engines[i].on_tab(t, "Input.dispatchMouseEvent", "{\"type\":\"mouseWheel\",\"x\":$x,\"y\":$y,\"deltaX\":${number_at(p, "dx", 0.0)},\"deltaY\":${number_at(p, "dy", 0.0)}}")?
+            let session = h.engines[i].tabs[t].session.clone()
+            // Not waited for: Chrome answers only after the next frame, and a wheel sends many of these.
+            let _ = h.engines[i].send(session, "Input.dispatchMouseEvent", "{\"type\":\"mouseWheel\",\"x\":$x,\"y\":$y,\"deltaX\":${number_at(p, "dx", 0.0)},\"deltaY\":${number_at(p, "dy", 0.0)}}")?
         }
         _ => ()
     }

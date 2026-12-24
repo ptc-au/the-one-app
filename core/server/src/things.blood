@@ -20,7 +20,7 @@ pub struct Node {
     config_thing: str
 }
 
-/// `.None` when there is no such id, or it's in the archive.
+/// `.None` when there is no such id, or when it or a workspace above it is in the archive.
 pub fn Core.node(mut c: Core, id: str) -> Option<Node> needs { std.sys.Fs } fails { Fault } {
     if c.live_thing(id)? is .Some(t) {
         return .Some(Node {
@@ -32,7 +32,7 @@ pub fn Core.node(mut c: Core, id: str) -> Option<Node> needs { std.sys.Fs } fail
         one.core.store.StoreError.NotFound => return .None,
         e => fail store_fault(e),
     }
-    if w.archived_at.is_some() { return .None }
+    if c.is_archived(w.id)? { return .None }
     .Some(c.workspace_node(w)?)
 }
 
@@ -54,7 +54,11 @@ pub fn Core.live_thing(mut c: Core, id: str) -> Option<one.core.store.Thing> nee
         one.core.store.StoreError.NotFound => return .None,
         e => fail store_fault(e),
     }
-    if t.archived_at.is_some() { .None } else { .Some(t) }
+    if t.archived_at.is_some() || c.is_archived(t.workspace_id)? { .None } else { .Some(t) }
+}
+
+pub fn Core.is_archived(mut c: Core, workspace_id: str) -> bool needs { std.sys.Fs } fails { Fault } {
+    try { c.store.is_archived(workspace_id)? } catch { e => fail store_fault(e) }
 }
 
 pub fn Node.config(n: Node) -> std.json.Value { config_of(n.config_toml, n.data_json) }
@@ -79,6 +83,12 @@ priv fn json_list(items: Vec<str>) -> str { "[${std.text.join(items, ",")}]" }
 
 /// The caller's role on a Thing or workspace. `None` when it doesn't exist.
 pub fn Core.role(mut c: Core, caller: one.core.world.Caller, id: str) -> one.core.world.Role needs { std.sys.Fs } fails { Fault } {
+    if c.node(id)? is .None { return .None }
+    c.role_on_node(caller, id)?
+}
+
+/// The same for one that `node` found.
+priv fn Core.role_on_node(mut c: Core, caller: one.core.world.Caller, id: str) -> one.core.world.Role needs { std.sys.Fs } fails { Fault } {
     try {
         let on_thing = one.core.world.effective_role_on_thing(mut c.store, caller, id)?
         if on_thing != .None { return on_thing }
@@ -89,11 +99,38 @@ pub fn Core.role(mut c: Core, caller: one.core.world.Caller, id: str) -> one.cor
 /// The Thing or workspace, for a caller with at least `needed`. Someone who can't see it gets the same
 /// answer as when it doesn't exist.
 pub fn Core.need(mut c: Core, caller: one.core.world.Caller, id: str, needed: one.core.world.Role) -> Node needs { std.sys.Fs } fails { Fault } {
-    let role = c.role(caller, id)?
     let .Some(n) = c.node(id)? else { fail not_found("there is no Thing '${id}'") }
+    let role = c.role_on_node(caller, id)?
     if role == .None { fail not_found("there is no Thing '${id}'") }
     if role < needed { fail forbidden("this needs the ${needed.name()} role on '${n.title}'") }
     n
+}
+
+/// The Thing or workspace, for a caller who may change it. What tells agents what to do takes the admin role, because
+/// a signature alone doesn't stop anyone from moving it, deleting it or putting an old one back.
+pub fn Core.need_to_change(mut c: Core, caller: one.core.world.Caller, id: str) -> Node needs { std.sys.Fs } fails { Fault } {
+    let n = c.need(caller, id, .Editor)?
+    if c.shape_of(n.type_id).is_signed { c.need(caller, id, .Admin)? } else { n }
+}
+
+/// A name for a Thing or workspace, without the spaces around it.
+priv fn clean_name(name: str) -> str fails { Fault } {
+    let out = name.trim()
+    if out.is_empty() { fail bad_request("it needs a name") }
+    if out.char_count() > MAX_NAME { fail bad_request("a name can have at most ${MAX_NAME} characters") }
+    if std.bytes.of_str(out).contains(0u8) { fail bad_request("a name can't have a zero byte in it") }
+    out
+}
+priv const MAX_NAME: u64 = 256
+
+/// Fails when a config's `url` runs code or opens a file. The Shell opens a Thing's `url` whatever its type is.
+priv fn check_url(config: std.json.Value) fails { Fault } {
+    let start: str = ""
+    // Browsers skip spaces and control characters here, so `java\nscript:` counts too.
+    for b in std.bytes.of_str(std.text.ascii_lower_str(text_or(config, "url", ""))) { if b > 32 && b < 127 { start.push_byte(b) } }
+    for scheme in ["javascript:", "file:", "data:"] {
+        if start.starts_with(scheme) { fail bad_request("a url can't start with ${scheme}") }
+    }
 }
 
 /// What the caller can see under `parent`, or everywhere. `type_id` narrows it down.
@@ -144,19 +181,22 @@ priv struct NewNode {
     is_private: bool = false
 }
 
-/// Makes a Thing or workspace. It takes the member role in the workspace it goes in. Whoever makes a
+/// Makes a Thing or workspace. It takes the member role in the workspace it goes in, or the admin role for a type that
+/// has to be signed. Whoever makes a
 /// workspace is its admin.
 pub fn Core.create(mut c: Core, caller: one.core.world.Caller, new: NewNode) -> Node needs { Base } fails { Fault } {
-    let title = new.title.trim()
-    if title.is_empty() { fail bad_request("it needs a name") }
+    let title = clean_name(new.title)?
+    let config = config_of(new.config.config_toml, new.config.data_json)
+    check_url(config)?
+    let is_signed = c.shape_of(new.type_id).is_signed
     match new.parent_id {
         .Some(p) => {
-            let above = c.need(caller, p, .Member)?
+            let above = c.need(caller, p, if is_signed { .Admin } else { .Member })?
             if !above.is_workspace { fail bad_request("'${above.title}' is not a workspace") }
         },
         .None => if !new.is_workspace || !c.is_network_owner(caller)? { fail forbidden("only the network's owner can do that at the top") },
     }
-    if c.shape_of(new.type_id).is_signed && !members(config_of(new.config.config_toml, new.config.data_json)).is_empty() {
+    if is_signed && !members(config).is_empty() {
         fail bad_request("make it empty first, because what gets signed names the Thing it's for")
     }
     let by = person_of(caller)
@@ -195,7 +235,9 @@ priv const PLAIN_WORKSPACE: str = "workspace"
 
 /// Renames a Thing, merges `config` into its config, or both.
 pub fn Core.update(mut c: Core, caller: one.core.world.Caller, id: str, title: Option<str>, config: Option<std.json.Value>) -> Node needs { Base } fails { Fault } {
-    let n = c.need(caller, id, .Editor)?
+    let n = c.need_to_change(caller, id)?
+    // Before the config is saved, so a bad name changes nothing.
+    if title is .Some(name) { let _ = clean_name(name)? }
     if config is .Some(change) {
         if n.config_thing == "" { fail bad_request("'${n.title}' has no config") }
         let next = change_config(n.config_toml, n.data_json, change)?
@@ -207,7 +249,7 @@ pub fn Core.update(mut c: Core, caller: one.core.world.Caller, id: str, title: O
 
 /// Saves a config that someone edited as a whole.
 pub fn Core.save_toml(mut c: Core, caller: one.core.world.Caller, id: str, config_toml: str, revision: Option<i64>) needs { Base } fails { Fault } {
-    let n = c.need(caller, id, .Editor)?
+    let n = c.need_to_change(caller, id)?
     if n.config_thing == "" { fail bad_request("'${n.title}' has no config") }
     let changed = [m.key.clone() for m in members(toml_object(config_toml)?)]
     // A key that was taken out changed too.
@@ -218,7 +260,10 @@ pub fn Core.save_toml(mut c: Core, caller: one.core.world.Caller, id: str, confi
 pub fn Core.save_config(
     mut c: Core, caller: one.core.world.Caller, n: Node, config_toml: str, data_json: str, revision: Option<i64>, changed: Vec<str>,
 ) needs { Base } fails { Fault } {
-    c.check_context(n.id, n.type_id, config_of(config_toml, data_json))?
+    let config = config_of(config_toml, data_json)
+    check_url(config)?
+    c.check_context(n.id, n.type_id, config)?
+    c.check_not_older(n, config)?
     try {
         let now = c.store.get_thing(n.config_thing)?.revision
         let _ = c.store.update_thing(n.config_thing, revision ?? now, config_toml, data_json, person_of(caller))?
@@ -227,8 +272,7 @@ pub fn Core.save_config(
 }
 
 pub fn Core.rename(mut c: Core, caller: one.core.world.Caller, n: Node, title: str) needs { Base } fails { Fault } {
-    let name = title.trim()
-    if name.is_empty() { fail bad_request("it needs a name") }
+    let name = clean_name(title)?
     try {
         if n.is_workspace {
             let w = c.store.get_workspace(n.id)?
@@ -242,12 +286,15 @@ pub fn Core.rename(mut c: Core, caller: one.core.world.Caller, n: Node, title: s
 }
 
 /// Fails unless the caller may move `id` into the workspace `to`. It takes the editor role on it, where it is and
-/// where it goes. A workspace takes the admin role on itself, because moving it changes who gets in.
+/// where it goes. A workspace takes the admin role on itself, because moving it changes who gets in. A Thing that has to
+/// be signed takes the admin role on all three.
 pub fn Core.check_move(mut c: Core, caller: one.core.world.Caller, id: str, to: str) needs { std.sys.Fs } fails { Fault } {
-    let n = c.need(caller, id, if c.node_is_workspace(id)? { .Admin } else { .Editor })?
+    let n = c.need_to_change(caller, id)?
+    if n.is_workspace { let _ = c.need(caller, id, .Admin)? }
+    let around: one.core.world.Role = if c.shape_of(n.type_id).is_signed { .Admin } else { .Editor }
     let .Some(from) = n.parent_id else { fail bad_request("the top workspace can't be moved") }
-    let _ = c.need(caller, from, .Editor)?
-    let into = c.need(caller, to, .Editor)?
+    let _ = c.need(caller, from, around)?
+    let into = c.need(caller, to, around)?
     if !into.is_workspace { fail bad_request("'${into.title}' is not a workspace") }
     try {
         if n.is_workspace {
@@ -276,17 +323,14 @@ pub fn Core.move_to(mut c: Core, caller: one.core.world.Caller, id: str, to: str
 
 /// Moves a Thing or workspace to the archive, where it can be restored from.
 pub fn Core.delete(mut c: Core, caller: one.core.world.Caller, id: str) needs { Base } fails { Fault } {
-    let n = c.need(caller, id, if c.node_is_workspace(id)? { .Admin } else { .Editor })?
+    let n = c.need_to_change(caller, id)?
+    if n.is_workspace { let _ = c.need(caller, id, .Admin)? }
     if n.parent_id is .None { fail bad_request("the top workspace can't be deleted") }
     try {
         if n.is_workspace { c.store.archive_workspace(id)? } else { c.store.archive_thing(id)? }
     } catch { e => fail store_fault(e) }
     c.audit(caller, "thing.delete", id)?
     c.announce(caller, "thing.deleted", id, n.type_id, [])
-}
-
-pub fn Core.node_is_workspace(mut c: Core, id: str) -> bool needs { std.sys.Fs } fails { Fault } {
-    c.node(id)? is .Some(n) && n.is_workspace
 }
 
 /// Lets `from` use `to` under `label`. `allow` limits where a secret may go through it. The caller needs

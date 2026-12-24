@@ -65,9 +65,11 @@ fn has_word(list: [str], word: str) -> bool {
     false
 }
 
+priv const DEVICE_DIR: str = ".local/share/one-v2-device"
+
 /// The one named folder every device command shares.
 fn Args.device_dir(a: Args, flag: str) -> str needs { std.sys.Env, std.sys.Fs } fails { Failure } {
-    full_path(a.get(flag) ?? home_path(".local/share/one-v2-device"))?
+    full_path(a.get(flag) ?? home_path(DEVICE_DIR))?
 }
 
 fn say(line: str) needs { std.sys.Stdio } {

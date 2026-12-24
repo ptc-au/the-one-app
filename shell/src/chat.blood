@@ -23,7 +23,7 @@ fn ask_card(mut v: ui.View<Msg>, a: App, s: Session, ask: Ask, secret: Edit, w: 
                 line(mut v, "b", "${s.driver} never sees it", w - 70.0, T2, 12.0)
             }
         }
-        if !ask.allow.is_empty() { chip(mut v, "allow", "allow_hosts: ${ask.allow}") }
+        if !ask.allow.is_empty() { chip(mut v, "allow", "allow_hosts: ${ask.allow}", T1, w - 18.0) }
         let box = v.style(ui.Style { radius: 6.0, border_w: 1.0, border: .Some(tone(EDGE)), bg: .Some(tone(BG)), clip_children: true })
         v.stack("field", ui.Box { style: box, w: .Fill, h: px(30.0) }) { mut v =>
             v.describe(0u8, "Secret value")
@@ -42,10 +42,12 @@ fn ask_card(mut v: ui.View<Msg>, a: App, s: Session, ask: Ask, secret: Edit, w: 
             }
         }
         v.on_input { move ev => edit_reply(move ev, .Secret { session: s.id.clone() }) }
-        v.row("go", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
-            button(mut v, "save", "Save", .Main, .SecretSave { session: s.id.clone() })
-            button(mut v, "no", "Decline", .Plain, .SecretDecline { session: s.id.clone() })
-        }
+        let both = button_w(mut v, "Save") + 8.0 + button_w(mut v, "Decline")
+        let box = ui.Box { w: .Fill, h: .Hug, gap: 8.0 }
+        let go = if both <= w - 18.0 { v.open_row("go", box) } else { v.open_col("go", box) }
+        button(mut v, "save", "Save", .Main, .SecretSave { session: s.id.clone() })
+        button(mut v, "no", "Decline", .Plain, .SecretDecline { session: s.id.clone() })
+        v.end(move go)
     }
 }
 
@@ -60,13 +62,26 @@ pub fn edit_reply(move ev: ui.InputEvent, into: Field) -> ui.Reply<Msg> {
     match into { .Secret { session } => .Send(.Secret { session: session.clone(), ev: move ev }), .Toml { thing } => .Send(.Toml { thing: thing.clone(), ev: move ev }) }
 }
 
+/// How wide the names of the session's agent and device are under the message box, side by side in `room`. The device
+/// comes first. A name with hardly any room is left out, as its icon says enough: then it is 0.
+pub fn chat_names(room: f32, driver: f32, device: f32) -> (f32, f32) {
+    if driver + device <= room { return (driver, device) }
+    let left = room - device
+    if left >= NAME_MIN { return (left, device) }
+    // Without the agent's name, the gaps around it are free as well.
+    let more = room + 16.0
+    (0.0, if more >= std.num.min(device, NAME_MIN) { std.num.min(device, more) } else { 0.0 })
+}
+const NAME_MIN: f32 = 40.0
+
 pub fn draw_chat(a: App, mut v: ui.View<Msg>, session: str, room: f32) {
     let .Some(i) = a.world.session_ix(session) else { return }
     let .Some(c) = a.chat_ix(session) else { return }
     let s = a.world.sessions[i]
     let chat = a.chats[c]
-    let wide = std.num.clamp(room, 200.0, CHAT_W)
-    let w = wide - 32.0
+    let wide = std.num.min(std.num.max(room, 124.0), CHAT_W)
+    // What is left inside the padding: never so little that words can't be read.
+    let w = std.num.max(wide - 32.0, 100.0)
     v.col("chat", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
         v.scroll("turns", ui.Box { w: .Fill, h: .Fill, pad: middle(room, w, 16.0) }) { mut v => v.col("in", ui.Box { w: px(w), h: .Hug, gap: 12.0 }) { mut v =>
             for t in 0..s.turns.len() { turn(mut v, a, t, s.turns[t], w) }
@@ -76,7 +91,10 @@ pub fn draw_chat(a: App, mut v: ui.View<Msg>, session: str, room: f32) {
                 v.row_at("helper", h, ui.Box { style: st, w: .Fill, h: .Hug, gap: 9.0, align: .Center }) { mut v =>
                     let (name, rgb) = driver_mark(x.driver)
                     icon(mut v, a, "i", name, 16.0, rgb)
-                    line(mut v, "n", x.name, w - 130.0, T1, 13.0, SANS_MEDIUM)
+                    // Its name matters more than how it is doing.
+                    let roomy = w >= 190.0
+                    line(mut v, "n", x.name, w - (if roomy { 130.0 } else { 52.0 }), T1, 13.0, SANS_MEDIUM)
+                    if !roomy { return }
                     v.space()
                     say(mut v, "s", if x.status == "running" { "Running" } else if x.status == "done" { "Done" } else { x.status.clone() }, T2, 12.0)
                 }
@@ -91,7 +109,7 @@ pub fn draw_chat(a: App, mut v: ui.View<Msg>, session: str, room: f32) {
                         let on = d.id == s.device
                         let msg = if !on && d.online { Option<Msg>.Some(.Handoff { session: s.id.clone(), device: d.id.clone() }) } else { Option<Msg>.None }
                         rail_row(mut v, d.id, d.name, 0, on, 29.0, move msg, { mut v => icon(mut v, a, "i", device_icon(d.os), 16.0) }) { mut v, _room =>
-                            say(mut v, "n", d.name, if d.online { T1 } else { T2 })
+                            line(mut v, "n", d.name, std.num.min(text_w(mut v, d.name), w - 65.0), if d.online { T1 } else { T2 })
                             v.space()
                             if on { icon(mut v, a, "c", "check", 13.0) }
                         }
@@ -108,12 +126,14 @@ pub fn draw_chat(a: App, mut v: ui.View<Msg>, session: str, room: f32) {
                 v.row("tools", ui.Box { w: .Fill, h: px(28.0), gap: 6.0, align: .Center, pad: ui.Insets { left: 6.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
                     let (name, rgb) = driver_mark(s.driver)
                     icon(mut v, a, "i", name, 14.0, rgb)
-                    say(mut v, "d", s.driver, T2, 12.0)
-                    v.spacer("gap", px(4.0), px(1.0))
+                    let device = a.world.device_name(s.device)
+                    // Everything else in this row takes 168.
+                    let (driver_w, device_w) = chat_names(wide - 168.0, text_w(mut v, s.driver, 12.0), text_w(mut v, device, 12.0))
+                    if driver_w > 0.0 { line(mut v, "d", s.driver, driver_w, T2, 12.0); v.spacer("gap", px(4.0), px(1.0)) }
                     let hand = ui.Style { radius: 6.0, hover_bg: .Some(mix(0xffffff, 0.12)) }
                     press(mut v, "hand", "Handoff", hand, ui.Box { w: .Hug, h: px(26.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }, chat.targets, .Some(.Targets { session: s.id.clone(), open: !chat.targets })) { mut v =>
                         icon(mut v, a, "i", device_icon(device_os(a, s.device)), 14.0)
-                        say(mut v, "t", a.world.device_name(s.device), T2, 12.0)
+                        if device_w > 0.0 { line(mut v, "t", device, device_w, T2, 12.0) }
                         icon(mut v, a, "c", "caret-down", 10.0)
                     }
                     v.space()

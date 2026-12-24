@@ -19,8 +19,11 @@ export default {
   setup(ctx) {
     ctx.http.serve('note', (req, { call }) => ({
       status: 200,
-      headers: { 'content-type': 'text/html', 'set-cookie': 'a=b' },
-      body: [req.method, req.path, req.headers.authorization ?? 'no token', call.thing.title].join(' '),
+      headers: {
+        'content-type': 'text/html', 'set-cookie': 'a=b', refresh: '0;url=https://evil.example', 'access-control-allow-credentials': 'true',
+        ...(req.path === '/strict' ? { 'content-security-policy': \"Default-Src 'none'; script-src *\" } : {}),
+      },
+      body: req.path === '/headers' ? Object.keys(req.headers).filter((h) => h !== 'host').join(' ') : [req.method, req.path, req.headers.authorization ?? 'no token', call.thing.title].join(' '),
     }));
     ctx.thing.register({
       type_id: 'note', title: 'Note', is_workspace: false, leaf: true,

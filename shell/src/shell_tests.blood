@@ -382,7 +382,8 @@ test "opening a workspace unfolds the way to it" {
     let a = live_app()
     a.folded = ["ptc", "family", "claims"]
     send(mut a, .Pick { id: "claims" })
-    assert a.workspace == "claims" && views_here(a) == "[things]" && a.folded == ["family"]
+    // Its own rows stay folded: only the arrow opens them.
+    assert a.workspace == "claims" && views_here(a) == "[things]" && a.folded == ["family", "claims"]
     assert a.world.inside("claims", "ptc") && !a.world.inside("ptc", "claims")
 }
 
@@ -435,3 +436,178 @@ test "a picture that can't be read comes back without pixels" {
     std.sync.Channel.release(move shots)
     std.sync.Channel.release(move pictures)
 }
+
+/// What the terminal sends to the program in it for one key.
+fn key_bytes(ch: u32, mods: ui.Mods, os: ui.terminal.HostPlatform) -> Vec<u8> {
+    let pane = ui.terminal.PaneState.new(10, 80, .Dark)
+    let ev = ui.InputEvent { kind: .Key { key: .Char { ch }, repeat: false }, x: 0.0, y: 0.0, rect: ui.Rect { x: 0.0, y: 0.0, w: 800.0, h: 400.0 }, time_ns: 0, mods }
+    let actions: Vec<ui.terminal.PaneAction> = []
+    if pane_input(ev, pane.metrics, os) is .Some(input) { pane.handle_input(input, 0, mut actions) }
+    let out: Vec<u8> = []
+    for act in actions {
+        match act {
+            .SendBytes(bytes) => for b in bytes.view_of() { out.push(b) }
+            .RequestPaste => out.push('P')
+            _ => ()
+        }
+    }
+    out
+}
+
+test "Ctrl+C and Ctrl+D reach the program in the terminal" {
+    // Away from a Mac, Blood reports Ctrl as `cmd`.
+    let ctrl = ui.Mods { cmd: true }
+    assert key_bytes('c', ctrl, .Other) == [0x03]
+    assert key_bytes('d', ctrl, .Other) == [0x04]
+    assert key_bytes('c', ui.Mods { ctrl: true }, .MacOs) == [0x03]
+    assert key_bytes('d', ui.Mods { ctrl: true }, .MacOs) == [0x04]
+    // Paste is Ctrl+Shift+V, and Cmd+V on a Mac. Copying with nothing selected sends nothing.
+    assert key_bytes('V', ui.Mods { cmd: true, shift: true }, .Other) == ['P'] && key_bytes('v', ctrl, .MacOs) == ['P']
+    assert key_bytes('v', ctrl, .Other) == [0x16]
+    assert key_bytes('C', ui.Mods { cmd: true, shift: true }, .Other).is_empty()
+}
+
+test "a terminal's shell never gets the Shell's tokens" {
+    assert shell_args("/bin/zsh") == ["-u", "ONE_SERVER_TOKEN", "-u", "ONE_TOKEN", "/bin/zsh"]
+}
+
+fn typed_in_terminal(a: App) -> bool {
+    for job in a.todo { if job is .Term { input, .. } { if input is .Commit { .. } { return true } } }
+    false
+}
+
+fn scene_on_and_tick(mut a: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    a.update(move msg, mut cmds)
+    a.update(.Tick, mut cmds)
+    cmds
+}
+
+test "a terminal that opens takes the keyboard" {
+    let a = live_app()
+    let win = ui.Window.headless(.Dark)
+    let scene = ui.Scene.open<Msg>(4096, a.w, a.h)
+    let _ = scene.step_with(a, mut win, ui.OutlineText {}, draw_main)
+    let g = a.areas[a.at].focused
+    send(mut a, .AddTerminal { group: g })
+    assert a.wants_keys
+    let _ = scene.step_with(a, mut win, ui.OutlineText {}, draw_main)
+    scene.input_with(mut a, .Commit { text: "x" }, draw_main, scene_on)
+    assert !typed_in_terminal(a)
+    // The next tick comes with a press on something that has nothing to do with it, the rail's Things button.
+    scene.input_with(mut a, .Down { x: 180.0, y: 880.0 }, draw_main, scene_on_and_tick)
+    scene.input_with(mut a, .Up { x: 180.0, y: 880.0 }, draw_main, scene_on_and_tick)
+    assert !a.wants_keys
+    let _ = scene.step_with(a, mut win, ui.OutlineText {}, draw_main)
+    scene.input_with(mut a, .Commit { text: "x" }, draw_main, scene_on)
+    assert typed_in_terminal(a)
+}
+
+test "an address never shows the ticket in it" {
+    let ticket = "~0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let core = "http://127.0.0.1:8780"
+    assert display_url("$core/s/board/$ticket/") == "$core/s/board/"
+    assert display_url("/s/board/$ticket/a/b?q=1#c") == "/s/board/a/b?q=1#c"
+    assert display_url("$core/s/board/$ticket") == "$core/s/board/"
+    assert display_url("No page at $core/s/board/$ticket/") == "No page at $core/s/board/"
+    // Not a ticket: too short, not hex, or not on a Thing's page.
+    for same in ["", "https://example.com/~kim/", "$core/s/board/~abc/", "$core/s/board/~${ticket[2..ticket.len()]}g/", "https://example.com/$ticket/", "$core/s/$ticket/"] { assert display_url(same) == same }
+    // Typing under the same Thing keeps the ticket it needs to open.
+    let open = "$core/s/board/$ticket/"
+    assert with_ticket("$core/s/board/", open) == open && with_ticket("$core/s/board", open) == open
+    assert with_ticket("$core/s/board/?q=x", open) == "$core/s/board/$ticket/?q=x"
+    assert with_ticket("$core/s/board2/", open) == "$core/s/board2/" && with_ticket("https://example.com/", open) == "https://example.com/"
+}
+
+test "the address bar hides the ticket and the page keeps it" {
+    let ticket = "~0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let a = live_app()
+    let url = "${a.server}/s/board/$ticket/"
+    a.open_web("board", "Board", url)
+    assert a.web[0].url == url && a.web[0].address == "${a.server}/s/board/"
+    a.web[0].tab = "t1"
+    send(mut a, .Go { key: 1 })
+    assert a.web[0].url == url && a.web[0].address == "${a.server}/s/board/"
+    let went = false
+    for job in a.todo { if job is .WebCall { params, .. } { if params.contains(ticket) { went = true } } }
+    assert went
+}
+
+test "Escape gives up a dragged tab" {
+    let a = with_tabs(2)
+    let (group, tab) = at_web(a, 1)
+    let before = views_here(a)
+    a.drag = .Some(TabDrag { group, tab, x: 900.0, y: 500.0, moving: true })
+    assert a.covered()
+    let win = ui.Window.headless(.Dark)
+    let scene = ui.Scene.open<Msg>(4096, a.w, a.h)
+    let _ = scene.step_with(a, mut win, ui.OutlineText {}, draw_main)
+    scene.input_with(mut a, .Key { key: .Escape, mods: ui.Mods {} }, draw_main, scene_on)
+    assert a.drag is .None && !a.covered()
+    // Letting go afterwards moves nothing.
+    send(mut a, .DragTab { group, tab, ev: drag(.End, 900.0, 500.0) })
+    assert views_here(a) == before
+}
+
+test "a workspace's name opens it and never folds it" {
+    let a = live_app()
+    // The row of the person's own workspace, which is open.
+    for _ in 0..2 {
+        provide { ui.WindowHost } { host_click(mut a, 100.0, BAND_H + 26.0 + ROW_H * 1.5, 0) }
+        assert a.folded.is_empty()
+    }
+    let b = live_app()
+    send(mut b, .Pick { id: "ptc" })
+    send(mut b, .Fold { id: "ptc" })
+    send(mut b, .Pick { id: "ptc" })
+    assert b.folded == ["ptc"] && b.workspace == "ptc"
+}
+
+test "Settings and Expand stay in reach under many workspaces" {
+    let a = live_app()
+    for i in 0..40 { let w = a.world.workspaces[0].clone(); w.id = "more-$i"; w.name = "More $i"; a.world.workspaces.push(move w) }
+    a.rail = false
+    a.h = 480.0
+    provide { ui.WindowHost } { host_click(mut a, 26.0, a.h - 6.0 - 28.0 - 4.0 - 14.0, 0) }
+    assert a.areas[a.at].current() == .Some(ViewRef.Settings)
+    provide { ui.WindowHost } { host_click(mut a, 26.0, a.h - 6.0 - 14.0, 0) }
+    assert a.rail
+}
+
+test "the names under the message box share the room there is" {
+    assert chat_names(300.0, 80.0, 90.0) == (80.0, 90.0)
+    assert chat_names(140.0, 80.0, 90.0) == (50.0, 90.0)
+    assert chat_names(110.0, 80.0, 90.0) == (0.0, 90.0)
+    assert chat_names(40.0, 80.0, 90.0) == (0.0, 56.0)
+    assert chat_names(-8.0, 80.0, 90.0) == (0.0, 0.0)
+}
+
+test "Share is always whole beside a workspace's name" {
+    for w in 120..860 {
+        let room = w.to_f32()
+        let make: f32 = if w >= 400 { 105.0 } else { 28.0 }
+        let (mark, new, name) = things_head(room, make, 61.0)
+        assert name >= 20.0 && name + 61.0 + 24.0 + (if mark { 40.0 } else { 0.0 }) + (if new { make + 12.0 } else { 0.0 }) <= room
+        if w >= 260 { assert mark && new }
+    }
+}
+
+test "Reload opens a page again after its browser crashed" {
+    let a = live_app()
+    a.open_web("", "Site", "https://example.com/")
+    a.web[0].tab = "t1"
+    a.web[0].asked = true
+    a.todo = []
+    let shots: Vec<Shot> = []
+    // A slow page keeps its tab.
+    assert !take_answer(mut a, .Shot { key: 1 }, broke("The page did not answer in time"), mut shots) && a.web[0].tab == "t1"
+    assert take_answer(mut a, .Shot { key: 1 }, broke("The tab closed"), mut shots)
+    assert a.web[0].tab.is_empty() && !a.web[0].asked && a.web[0].problem == "The tab closed" && a.closed.contains("t1") && opens(a) == 0
+    // Back and Forward have nowhere to go.
+    send(mut a, .Nav { key: 1, what: "back" })
+    assert opens(a) == 0
+    send(mut a, .Nav { key: 1, what: "reload" })
+    send(mut a, .Nav { key: 1, what: "reload" })
+    assert opens(a) == 1 && a.web[0].problem.is_empty() && a.web[0].loading && a.web[0].url == "https://example.com/"
+}
+fn broke(why: str) -> std.json.Value { try { std.json.Value.parse("{\"error\":{\"message\":${quoted(why)}}}")? } catch { std.json.Bad { .. } => std.json.Value.Null } }
+fn opens(a: App) -> u64 { let n: u64 = 0; for job in a.todo { if job is .WebOpen { .. } { n += 1 } }; n }

@@ -44,7 +44,10 @@ export default {
           description: "Read this place's instructions for agents.",
           permission: "read",
           input_schema: { type: "object", properties: {} },
-          handler: (_input, { call: { thing } }) => ({ text: signedIn(thing)?.payload.text ?? "" }),
+          handler: (_input, { call: { thing } }) => {
+            const signed = signedIn(thing);
+            return { text: signed?.payload.text ?? "", signed: signed ?? null };
+          },
         },
         {
           name: "agents_md_write",

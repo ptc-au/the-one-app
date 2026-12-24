@@ -40,6 +40,8 @@ pub enum Msg {
     OverLine { axis: Option<Axis> }
     OpenMenu { menu: Menu }
     CloseMenu
+    /// Escape, while a tab is on its way.
+    DropTab
     PickDevice { id: str }
     OpenThing { id: str }
     EditThing { id: str }
@@ -164,6 +166,8 @@ pub struct App {
     dir: str = "."
     menu: Option<Menu> = .None
     drag: Option<TabDrag> = .None
+    /// A terminal just came up, so typing should go to it once it is drawn.
+    wants_keys: bool = false
     /// The shares of the split being resized, as they were when the drag began.
     grip: Vec<f32> = []
     over: Option<Axis> = .None
@@ -261,12 +265,13 @@ pub fn App.lists(a: App, t: Thing) -> bool {
     }
 }
 
-/// Goes to a session or workspace, with the way to it unfolded and its panes as they were left.
+/// Goes to a session or workspace, with the way to it unfolded and its panes as they were left. A folded workspace
+/// stays folded: only its own arrow opens it.
 fn App.enter(mut a: App, owner: str) {
     let id = owner.clone()
     a.workspace = a.home_of(id)
     let folded: Vec<str> = []
-    for x in a.folded { if !a.world.inside(a.workspace, x) { folded.push(x.clone()) } }
+    for x in a.folded { if x == id || !a.world.inside(a.workspace, x) { folded.push(x.clone()) } }
     a.folded = move folded
     match a.area_ix(id) {
         .Some(i) => a.at = i
@@ -361,8 +366,18 @@ pub fn App.drop_pages(mut a: App, profile: str) {
     }
 }
 
+/// Forgets the tab behind a page, and closes it in case it is still there. It must not come back as a new page.
+fn App.lose_tab(mut a: App, i: u64) {
+    let tab = std.mem.take(mut a.web[i].tab)
+    a.closed.push(tab.clone())
+    a.todo.push(.WebClose { tab })
+    a.web[i].asked = false
+    a.web[i].seen = ""
+    if !a.web[i].frame.is_none() { a.todo.push(.DropImage { image: a.web[i].frame }); a.web[i].frame = ui.ImageId.none() }
+}
+
 /// Something lies over the page or terminal that may still have the keyboard, and Escape is for that.
-pub fn App.covered(a: App) -> bool { !a.share_target.is_empty() || a.menu is .Some(_) }
+pub fn App.covered(a: App) -> bool { !a.share_target.is_empty() || a.menu is .Some(_) || (a.drag is .Some(d) && d.moving) }
 
 /// Everything right of the rail.
 pub fn App.stage(a: App) -> Rect {
@@ -443,7 +458,7 @@ pub fn address_of(typed: str, server: str) -> str {
 fn App.make_web(mut a: App, thing: str, title: str, url: str) -> u64 {
     let key = a.next_key
     a.next_key += 1
-    a.web.push(WebTab { key, workspace: a.workspace.clone(), thing: thing.clone(), title: title.clone(), url: url.clone(), address: url.clone() })
+    a.web.push(WebTab { key, workspace: a.workspace.clone(), thing: thing.clone(), title: title.clone(), url: url.clone(), address: display_url(url) })
     if !url.is_empty() { a.todo.push(.WebOpen { key }) }
     key
 }
@@ -468,9 +483,16 @@ fn App.web_call(mut a: App, key: u64, method: str, rest: str) {
 }
 
 pub fn App.update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
-    if msg is .Tick { return }
+    if msg is .Tick {
+        // Only a terminal that has been drawn can take the keyboard, so this waits for the turn after.
+        if a.wants_keys { a.wants_keys = false; if a.areas[a.at].terminal_id() is .Some(id) { cmds.focus(id) } }
+        return
+    }
+    let was = a.areas[a.at].terminal_id()
     a.take(move msg, mut cmds)
     a.tend()
+    let now = a.areas[a.at].terminal_id()
+    if now is .Some(_) && now != was { a.wants_keys = true }
 }
 
 fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
@@ -529,7 +551,7 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             .Cancel => a.drag = .None
         }
         .DragLine { split, at, axis, total, ev } => {
-            if ev.kind is .Start { a.grip = a.areas[a.at].shares(split); a.over = .Some(axis); return }
+            if ev.kind is .Start { a.grip = a.areas[a.at].drawn_shares(split, a.stage()); a.over = .Some(axis); return }
             // Always from where it began, so the line stays under the pointer after it hit an end.
             a.areas[a.at].set_shares(split, a.grip)
             if !(ev.kind is .Cancel) { a.areas[a.at].resize_split(split, at, if axis == .Horizontal { ev.dx } else { ev.dy }, total) }
@@ -538,6 +560,7 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .OverLine { axis } => a.over = axis
         .OpenMenu { menu } => { a.areas[a.at].focus(menu.group); a.menu = .Some(menu) }
         .CloseMenu => a.menu = .None
+        .DropTab => a.drag = .None
         .PickDevice { id } => a.device = move id
         .OpenThing { id } => {
             let .Some(i) = a.world.thing_ix(id) else { return }
@@ -562,15 +585,24 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Address { key, text } => if a.web_ix(key) is .Some(i) { a.web[i].address = move text }
         .Go { key } => {
             let .Some(i) = a.web_ix(key) else { return }
-            let url = address_of(a.web[i].address, a.server)
+            let url = with_ticket(address_of(a.web[i].address, a.server), a.web[i].url)
             if url.is_empty() { return }
-            a.web[i].address = url.clone()
+            a.web[i].address = display_url(url)
             a.web[i].url = url.clone()
             a.web[i].loading = true
             a.web[i].problem = ""
             if a.web[i].tab.is_empty() { a.todo.push(.WebOpen { key }) } else { a.web_call(key, "navigate", ",\"wait\":false,\"url\":${quoted(url)}") }
         }
-        .Nav { key, what } => a.web_call(key, what, ",\"wait\":false")
+        .Nav { key, what } => {
+            let .Some(i) = a.web_ix(key) else { return }
+            let t = a.web[i]
+            if what != "reload" || !t.tab.is_empty() { a.web_call(key, what, ",\"wait\":false"); return }
+            // Its tab is gone, for example because the browser crashed. One that is still opening is left to it.
+            if t.url.is_empty() || t.problem.is_empty() || a.is_signing_in(i) { return }
+            a.web[i].problem = ""
+            a.web[i].loading = true
+            a.todo.push(.WebOpen { key })
+        }
         .SignIn { key } => {
             let .Some(i) = a.web_ix(key) else { return }
             if a.is_signing_in(i) { return }
@@ -589,7 +621,7 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .PageIn { key, ev } => a.page_input(key, move ev)
         .File { repo, i } => if a.repo_ix(repo) is .Some(n) { a.repos[n].at = i }
-        .TermIn { id, ev } => if a.term_ix(id) is .Some(i) && pane_input(ev, a.terms[i].pane.metrics) is .Some(input) { a.todo.push(.Term { id, input: move input }) }
+        .TermIn { id, ev } => if a.term_ix(id) is .Some(i) && pane_input(ev, a.terms[i].pane.metrics, ui.terminal.HostPlatform.current()) is .Some(input) { a.todo.push(.Term { id, input: move input }) }
         .Share { target } => { a.menu = .None; a.share_target = move target }
         .Role { name, role } => { let id = a.share_target.clone(); a.core("share.set", id, ",\"name\":${quoted(name)},\"role\":${quoted(role)}") }
         .Private { on } => { let id = a.share_target.clone(); a.core("share.private", id, ",\"private\":$on") }
@@ -652,7 +684,7 @@ fn App.adopt(mut a: App, profile: str, title: str, url: str, tab: str) {
     let i = a.web.len() - 1
     if !profile.is_empty() && profile != a.profile() { a.web[i].workspace = profile.clone() }
     a.web[i].url = url.clone()
-    a.web[i].address = url.clone()
+    a.web[i].address = display_url(url)
     a.web[i].tab = tab.clone()
     a.web[i].asked = true
     a.areas[a.at].show(.Web { key })
@@ -774,8 +806,10 @@ pub fn is_typing(key: ui.KeyIn, mods: ui.Mods) -> bool {
 }
 
 /// Maps a window event on the terminal to one the terminal understands.
-pub fn pane_input(ev: ui.InputEvent, m: ui.terminal.CellMetrics) -> Option<ui.terminal.PaneInput> {
-    let mods = vt.KeyMods { shift: ev.mods.shift, alt: ev.mods.opt, ctrl: ev.mods.ctrl, super_key: ev.mods.cmd }
+pub fn pane_input(ev: ui.InputEvent, m: ui.terminal.CellMetrics, os: ui.terminal.HostPlatform) -> Option<ui.terminal.PaneInput> {
+    // Blood calls the key that shortcuts use `cmd`. That is Ctrl everywhere but on a Mac, and `ctrl` is the Windows key.
+    let is_mac = os is .MacOs
+    let mods = vt.KeyMods { shift: ev.mods.shift, alt: ev.mods.opt, ctrl: if is_mac { ev.mods.ctrl } else { ev.mods.cmd }, super_key: if is_mac { ev.mods.cmd } else { ev.mods.ctrl } }
     let x_pt = std.num.max(ev.x, 0.0)
     let y_pt = std.num.max(ev.y, 0.0)
     let col = std.num.max((x_pt - m.pad_x) / m.cell_w, 0.0).to_u64()
@@ -791,14 +825,16 @@ pub fn pane_input(ev: ui.InputEvent, m: ui.terminal.CellMetrics) -> Option<ui.te
         .Up { .. } => .Some(.PointerUp { button: .Left, col, row, x_pt, y_pt, mods })
         .Key { key, .. } => {
             // Copy and paste are Cmd+C/V on a Mac and Ctrl+Shift+C/V elsewhere; plain Ctrl+C must reach the program.
-            let clip = ev.mods.cmd || (ev.mods.ctrl && ev.mods.shift)
+            let clip = (is_mac && mods.super_key) || (mods.ctrl && mods.shift)
             let k: vt.Key = match key {
                 .Tab => .Tab, .Enter => .Enter, .Escape => .Escape, .Backspace => .Backspace, .Delete => .Delete
                 .Home => .Home, .End => .End, .PageUp => .PageUp, .PageDown => .PageDown
                 .Left => .Left, .Right => .Right, .Up => .Up, .Down => .Down
                 .Space => .Char(32), .F { n } => .F(n)
                 .Char { ch } => {
-                    if clip && (ch == 99 || ch == 67) { return .Some(.Copy) }
+                    if clip && (ch == 'c' || ch == 'C') { return .Some(.Copy) }
+                    // An empty paste makes the terminal ask for the clipboard.
+                    if clip && (ch == 'v' || ch == 'V') { return .Some(.Paste("")) }
                     .Char(ch)
                 }
                 .Hotkey { .. } => return .None

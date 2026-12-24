@@ -40,7 +40,7 @@ Moving
       --device-dir DIR  --v1-bin one  --workspace NAME  --board-id ID
 
 Commands that talk to a server take --server URL, --token TOKEN and --token-file FILE, or ONE_SERVER and
-ONE_TOKEN. Without them they use http://127.0.0.1:8780 and the token its server left on this computer."
+ONE_TOKEN (ONE_SERVER_URL and ONE_SERVER_TOKEN work too). Without them they use http://127.0.0.1:8780 and the token its server left on this computer."
 
 /// Everything the commands use, except the way to the server.
 priv bundle System = {
@@ -82,6 +82,7 @@ priv fn run_command(name: str, line: Vec<str>) needs { System } fails { Failure 
     if name == "device" && a.word(0) == "trust" { return trust_device(a)? }
     if name == "device" && a.word(0) == "sign-helpers" { return sign_own_helpers(a)? }
 
+    if name == "device" { a.check_device_server()? }
     let s = a.server()?
     // `Args.server` made sure that plain http stays on this computer or inside Tailscale.
     provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {

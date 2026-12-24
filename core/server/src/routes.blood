@@ -1,7 +1,7 @@
 namespace one.core.server
 
 /// Every address the server answers. A route's number is its place here.
-priv const ROUTES: [str; 49] = [
+priv const ROUTES: [str; 50] = [
     "GET /health",
     "POST /api/auth/login",
     "POST /api/auth/logout",
@@ -44,6 +44,7 @@ priv const ROUTES: [str; 49] = [
     "GET /relay/poll/{device}",
     "POST /relay/reply",
     "POST /relay/transcript",
+    "GET /relay/transcript/head/{session}",
     "GET /s/{thing}",
     "GET /s/{thing}/*rest",
     "POST /s/{thing}/*rest",
@@ -180,6 +181,7 @@ pub fn Core.answer_route(mut c: Core, req: http.Request, route: str) -> http.Res
         "POST /relay/send" => c.relay_send(req)?,
         "GET /relay/poll/{device}" => c.relay_poll(req)?,
         "POST /relay/transcript" => c.relay_transcript(req)?,
+        "GET /relay/transcript/head/{session}" => c.relay_transcript_head(req)?,
         // The REST routes are Core's own tools under other names.
         "GET /api/workspaces" => c.by_tool(req, "workspace_list", empty_object())?,
         "POST /api/workspaces" => c.by_tool(req, "workspace_create", body_object(req)?)?,

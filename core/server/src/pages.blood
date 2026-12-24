@@ -7,7 +7,11 @@ priv const PAGE_TICKET_MS: i64 = 12 * 3_600_000
 priv const MAX_TICKETS: u64 = 10_000
 
 /// Headers a page can't set, because they work on the whole site or on the connection.
-priv const SITE_HEADERS: str = " set-cookie content-length transfer-encoding connection access-control-allow-origin content-security-policy service-worker-allowed clear-site-data "
+priv const SITE_HEADERS: str = " set-cookie content-length transfer-encoding connection access-control-allow-origin content-security-policy service-worker-allowed clear-site-data refresh access-control-allow-credentials "
+
+priv const PAGE_CSP: str = "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads"
+/// For a page that asks for `default-src 'none'`. It gets these words and not its own, which could allow more.
+priv const STRICT_PAGE_CSP: str = "sandbox allow-forms; default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'"
 
 /// Lets one person open one Thing's pages in a browser, which can't send a bearer token.
 priv struct PageTicket { caller: one.core.world.Caller, thing_id: str, expires_at: i64 }
@@ -47,7 +51,7 @@ priv fn page(app: AppServer, req: http.Request) -> http.Response needs { Hosted 
     if rest.is_empty() { return http.Response.empty(308).with_header("Location", "${std.text.from_utf8_lossy(req.path())}/") }
     let method = req.method().name()
     // A sandboxed page is its own origin, so its calls back to its Thing are cross-origin.
-    if method == "OPTIONS" { return page_headers(http.Response.empty(204), ticket).with_header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE").with_header("Access-Control-Allow-Headers", "content-type") }
+    if method == "OPTIONS" { return page_headers(http.Response.empty(204), ticket, PAGE_CSP).with_header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE").with_header("Access-Control-Allow-Headers", "content-type") }
 
     let caller = app.with_core(|mut c: Core| -> Option<one.core.world.Caller> { c.page_caller(req, id, ticket, "${method} ${rest}")? })?
     let scope = match caller {
@@ -74,13 +78,15 @@ priv fn page(app: AppServer, req: http.Request) -> http.Response needs { Hosted 
     let status = int_at(answer, "status") ?? 200
     if status < 200 || status > 599 { fail Fault { status: 502, message: "the page answered with a status that doesn't exist" } }
     let res = http.Response.text(status.to_u16(), text_or(answer, "body", ""))
+    let csp = PAGE_CSP.clone()
     for h in members(object_of(raw_at(answer, "headers", "{}"))) {
         let name = std.text.ascii_lower_str(h.key)
         let value = h.value.as_str() ?? continue
+        if name == "content-security-policy" && std.text.ascii_lower_str(value).contains("default-src 'none'") { csp = STRICT_PAGE_CSP.clone() }
         if SITE_HEADERS.contains(" ${name} ") { continue }
         res = if name == "content-type" { (move res).with_content_type(value) } else { (move res).with_header(name, value) }
     }
-    page_headers(move res, ticket)
+    page_headers(move res, ticket, csp)
 }
 
 /// Who opens a page. `None` is anyone, for the few requests its config lists in `http.public`.
@@ -109,14 +115,14 @@ priv fn page_request_headers(req: http.Request) -> Vec<(str, str)> {
     for line in std.text.from_utf8_lossy(bytes[at.off.to_u64()..at.off.to_u64() + at.len.to_u64()]).split("\r\n") {
         let colon = line.find(":") ?? continue
         let name = std.text.ascii_lower_str(line[0..colon].clone())
-        if name != "authorization" && name != "cookie" { out.push((name, line[colon + 1..line.len()].trim())) }
+        if name != "authorization" && name != "proxy-authorization" && name != "cookie" { out.push((name, line[colon + 1..line.len()].trim())) }
     }
     out
 }
 
-priv fn page_headers(move res: http.Response, ticket: str) -> http.Response {
+priv fn page_headers(move res: http.Response, ticket: str, csp: str) -> http.Response {
     let safe = (move res)
-        .with_header("Content-Security-Policy", "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads")
+        .with_header("Content-Security-Policy", csp)
         .with_header("Referrer-Policy", "no-referrer")
         .with_header("X-Content-Type-Options", "nosniff")
     // The ticket in the path is what gives access, so this lets no other site in.

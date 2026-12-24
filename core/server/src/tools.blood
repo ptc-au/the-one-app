@@ -199,11 +199,15 @@ pub fn Core.answer_core_tool(mut c: Core, caller: one.core.world.Caller, name: s
         },
         "thing_update" => {
             let id = id_in(input, thing_id)?
-            let to = if text_at(input, "parent") is .Some(p) { Option.Some(p) } else { text_at(input, "parent_id") }
-            // Checked first, so a move that isn't allowed changes nothing else either.
+            let name = maybe_text_at(input, "name")?
+            let config_toml = maybe_text_at(input, "toml")?
+            let to = if maybe_text_at(input, "parent")? is .Some(p) { Option.Some(p) } else { maybe_text_at(input, "parent_id")? }
+            // All checked before the first change, so a request that's refused changes nothing. `save_toml` checks the TOML.
+            let _ = c.need_to_change(caller, id)?
+            if name is .Some(new) { let _ = clean_name(new)? }
             if to is .Some(p) { c.check_move(caller, id, p)? }
-            if text_at(input, "toml") is .Some(config_toml) { c.save_toml(caller, id, config_toml, int_at(input, "revision"))? }
-            let _ = c.update(caller, id, text_at(input, "name"), .None)?
+            if config_toml is .Some(config_toml) { c.save_toml(caller, id, config_toml, int_at(input, "revision"))? }
+            let _ = c.update(caller, id, name, .None)?
             if to is .Some(p) { c.move_to(caller, id, p)? }
             let n = c.need(caller, id, .Viewer)?
             c.thing_json(n)?
@@ -230,10 +234,15 @@ priv fn id_in(input: std.json.Value, thing_id: str) -> str fails { Fault } {
     thing_id.clone()
 }
 
-/// Makes a Thing of a type some plugin handles, or a `server-encrypted` one that waits for its secret.
+/// Whether there can be Things of this type: a plugin handles it, or it's one of Core's two for secrets.
+pub fn Core.knows_type(c: Core, type_id: str) -> bool {
+    type_id == one.core.store.SERVER_ENCRYPTED || type_id == one.core.store.E2E_ENCRYPTED || c.memory.types.contains(type_id)
+}
+
+/// Makes a Thing of a type some plugin handles, or an encrypted one that waits for its secret.
 pub fn Core.create_thing(mut c: Core, caller: one.core.world.Caller, workspace: str, type_id: str, name: str, config_toml: str) -> Node needs { Base } fails { Fault } {
     let _ = toml_object(config_toml)?
-    if type_id != one.core.store.SERVER_ENCRYPTED && !c.memory.types.contains(type_id) { fail bad_request("there is no Thing type '${type_id}'") }
+    if !c.knows_type(type_id) { fail bad_request("there is no Thing type '${type_id}'") }
     let shape = c.shape_of(type_id)
     c.create(caller, NewNode {
         type_id: type_id.clone(), parent_id: .Some(workspace.clone()), title: name.clone(), config: StoredConfig { config_toml: config_toml.clone(), data_json: "{}" },

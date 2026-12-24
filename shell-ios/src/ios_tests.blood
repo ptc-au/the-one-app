@@ -292,6 +292,20 @@ test "Devices: approving takes one tap and revoking takes two" {
     }
 }
 
+test "an empty workspace and no devices say so" {
+    provide { ui.WindowHost } {
+        let t = Host.ready()
+        assert t.find("Nothing in this workspace yet") is .None
+        t.tap("ptc")
+        assert t.find("Nothing in this workspace yet") is .Some(_)
+        t.tap("Devices")
+        assert t.find("No devices yet") is .None
+        assert t.world(r#"{"user":{"name":"Andre"},"workspaces":[{"id":"home","name":"Home","parent":"","private":false}],"things":[],"members":[],"devices":[],"grants":[],"sessions":[],"widgets":[]}"#)
+        assert t.find("No devices yet") is .Some(_)
+        assert phone_close(t.h)
+    }
+}
+
 test "Settings asks the host for the server form, and a new server clears the old one's Things" {
     provide { ui.WindowHost } {
         let t = Host.ready()

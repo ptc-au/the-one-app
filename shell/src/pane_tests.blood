@@ -199,6 +199,27 @@ test "resizing stops before a pane gets too small" {
     assert near(a.shares(id)[1], 0.7) && is_sound(a)
 }
 
+test "a small window doesn't squash a pane" {
+    let small = Rect { x: 239.0, y: 0.0, w: 481.0, h: 480.0 }
+    let a = Area.new("w", false, .Things { workspace: "w" })
+    a.open(unit_of("a"), .Some(.Horizontal))
+    let id = a.dividers(small)[0].split
+    a.set_shares(id, [0.85, 0.15])
+    let rects = a.layout_rects(small)
+    assert rects[0].1.w == 320.0 && rects[1].1.w == PANE_MIN && a.drawn_shares(id, small)[1] > 0.33
+    // The shares themselves are kept for when there is room again.
+    assert a.layout_rects(Rect { x: 0.0, y: 0.0, w: 2001.0, h: 801.0 })[0].1.w == 1700.0 && near(a.shares(id)[0], 0.85)
+    // One above the other in the narrow half keeps its height too.
+    a.open(unit_of("b"), .Some(.Vertical))
+    let low = a.dividers(small)[1].split
+    a.set_shares(low, [0.9, 0.1])
+    for r in a.layout_rects(small) { assert r.1.w >= PANE_MIN && r.1.h >= PANE_MIN }
+    // With no room for all, they are all as short.
+    a.open(unit_of("c"), .Some(.Horizontal))
+    a.open(unit_of("d"), .Some(.Horizontal))
+    for r in a.layout_rects(small) { assert r.1.w >= 100.0 && r.1.x + r.1.w <= 720.0 }
+}
+
 test "any mix of changes leaves a sound layout" {
     let a = Area.new("s", true, chat("s"))
     let seed: u64 = 7

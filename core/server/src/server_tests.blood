@@ -454,6 +454,10 @@ test "a Thing's pages need a role, a page address or a public route, and never s
                 assert body_text(page) == "GET /a/b no token Welcome"
                 assert page.header("content-security-policy").is_some()
                 assert page.header("set-cookie").is_none()
+                assert page.header("refresh").is_none() && page.header("access-control-allow-credentials").is_none()
+                assert (page.header("content-security-policy") ?? "").contains("allow-scripts")
+                assert (http.call(.Get, "${url}strict").header("content-security-policy") ?? "") == STRICT_PAGE_CSP
+                assert body_text(http.call(.Get, "${url}headers", "Proxy-Authorization: Basic abc\r\nX-Own: 1\r\n")) == "x-own"
                 assert get("${url.replace(welcome, family)}", "").status == 401
             }
         }
@@ -492,6 +496,16 @@ test "devices wait for approval, then talk through a relay that can't read them"
                 assert get("/relay/poll/${ids[1]}?connection=${laptop}", owner).status == 404
                 assert get("/relay/poll/${ids[1]}?connection=${laptop}", sam).text.contains("c0ffee")
                 assert !get("/relay/poll/${ids[1]}?connection=${laptop}", sam).text.contains("c0ffee")
+                // Numbers in a row would let someone guess another device's.
+                let (low, high) = (std.num.min(phone, laptop), std.num.max(phone, laptop))
+                assert low > 0 && high - low > 1_000_000
+
+                // An agent has its person's devices, but not their relay.
+                let agent = text_or(post("/api/auth/agent", owner, "{\"session_id\":${quoted(family)}}").json, "token", "")
+                assert get("/relay/poll/${ids[0]}?connection=${phone}", agent).status == 403
+                assert post("/relay/send", agent, "{\"connection\":${phone},\"envelope\":${envelope}}").status == 403
+                assert post("/relay/reply", agent, "{\"device_id\":${quoted(ids[0])},\"request_id\":\"r\",\"ok\":true}").status == 403
+                assert post("/relay/transcript", agent, "{\"frames\":[]}").status == 403
                 assert bool_at(find(get("/api/shell/snapshot", owner).json, "devices", "id", ids[1]), "online") == .Some(true)
 
                 assert post("/api/shell/action", owner, "{\"action\":\"grant.revoke\",\"id\":${quoted(ids[1])}}").status == 200
@@ -787,6 +801,7 @@ test "a message waits for its device, goes there sealed, and gives way to the si
                 let got = opened_envelopes(owner, device, line, box_key)?
                 assert got.len() == 2
                 assert text_at(got[0], "type") == .Some("sign_and_run")
+                assert int_at(got[0], "next_seq") == .Some(0) && text_at(got[0], "head_hash") == .Some("")
                 assert raw_at(got[0], "command", "") == std.json.encode(one.core.device_link.DeviceCommand.SessionTurn { session_id: chat.clone(), driver: "claude-code", prompt: "first" })
                 assert text_at(find(get("/api/shell/snapshot", owner).json, "sessions", "id", chat), "device") == .Some(device.clone())
 
@@ -801,13 +816,23 @@ test "a message waits for its device, goes there sealed, and gives way to the si
                 assert post("/relay/transcript", owner, "{\"frames\":${std.json.encode(frames)}}").status == 200
                 assert shown_messages(owner, chat) == "user: first|assistant: Done.|user: second|system: Running on Linux Box…"
 
+                // Another device can carry the transcript on from here.
+                let head = get("/relay/transcript/head/${chat}", owner)
+                assert head.status == 200 && int_at(head.json, "next_seq") == .Some(2) && text_at(head.json, "head_hash") == .Some(chain.head_hash.clone())
+                assert get("/relay/transcript/head/${chat}", agent).status == 403
+                assert get("/relay/transcript/head/${chat}", sam).status == 404
+                assert post("/api/shell/action", owner, send_action(chat, "more")).status == 200
+                let more = opened_envelopes(owner, device, line, box_key)?
+                assert int_at(more[0], "next_seq") == .Some(2) && text_at(more[0], "head_hash") == .Some(chain.head_hash.clone())
+
                 // Signed commands arrive exactly as they were signed, from the Shell, a tool and the CLI.
-                assert post("/api/shell/action", owner, "{\"action\":\"session.send\",\"id\":${quoted(chat)},\"signed\":${signed}}").status == 200
-                assert post("/api/rpc", owner, "{\"tool\":\"session_send\",\"thing_id\":${quoted(chat)},\"input\":{\"prompt\":\"third\",\"signed\":${signed}}}").text.contains("\"sent\":true")
-                assert post("/api/devices/dispatch", owner, "{\"signed\":${signed}}").status == 200
+                let each = [signed.clone(), signed_prompt(key, device, chat, "third")?, signed_prompt(key, device, chat, "third")?]
+                assert post("/api/shell/action", owner, "{\"action\":\"session.send\",\"id\":${quoted(chat)},\"signed\":${each[0]}}").status == 200
+                assert post("/api/rpc", owner, "{\"tool\":\"session_send\",\"thing_id\":${quoted(chat)},\"input\":{\"prompt\":\"third\",\"signed\":${each[1]}}}").text.contains("\"sent\":true")
+                assert post("/api/devices/dispatch", owner, "{\"signed\":${each[2]}}").status == 200
                 let commands = opened_envelopes(owner, device, line, box_key)?
                 assert commands.len() == 3
-                for x in commands { assert raw_at(x, "signed", "") == signed }
+                for i in 0..3 { assert raw_at(commands[i], "signed", "") == each[i] }
                 assert shown_messages(owner, chat).ends_with("user: third|user: third|user: third")
                 assert post("/api/devices/dispatch", owner, "{\"signed\":${signed.replace("third", "other")}}").status == 403
                 assert post("/api/devices/dispatch", sam, "{\"signed\":${signed}}").status == 404
@@ -820,6 +845,8 @@ test "a message waits for its device, goes there sealed, and gives way to the si
                 assert text_at(request[0], "op") == .Some("device.process.run")
                 assert text_at(request[0], "request_id") == .Some(asked.request_id)
                 assert request[0].get_first_view("signed") is .None
+                let left = (int_at(request[0], "expires_at_ms") ?? 0) - now_ms()
+                assert left > 0 && left <= asked.wait_ms
                 // The Thing says which helper it is, and a plugin can't pick another.
                 let native = "{\"thing_id\":${quoted(chat)},\"device\":${quoted(device)},\"method\":\"list\""
                 let _ = app.with_core(|mut c: Core| -> AskedDevice { c.request_device(scope, "device.native.call", object_of("${native},\"input\":{\"a\":1}}"))? })?
@@ -1122,6 +1149,13 @@ test "a Google account is connected with PKCE, kept encrypted, and renewed when 
                 let went = http.call(.Get, "/api/oauth/google/start?redirect=1", "Authorization: Bearer ${owner}\r\n")
                 assert went.status == 302 && (went.header("location") ?? "").starts_with("https://accounts.google.com/")
 
+                // Google sends the code to the address in `redirect_uri`, so not just any Host will do.
+                for (host, ok) in [("evil.example", false), ("127.evil.example", false), ("ts.net.evil.example", false), ("box.tail1234.ts.net", true), ("127.0.0.1:8080", true), ("one.example.com", false)] {
+                    assert http.call(.Get, "/api/oauth/google/start", "Host: ${host}\r\nAuthorization: Bearer ${owner}\r\n").status == (if ok { 200 } else { 400 })
+                }
+                app.with_core(|mut c: Core| { c.memory.public_url = "https://one.example.com/" })
+                assert body_text(http.call(.Get, "/api/oauth/google/start", "Host: one.example.com\r\nAuthorization: Bearer ${owner}\r\n")).contains("redirect_uri=https%3A%2F%2Fone.example.com%2Fapi")
+
                 let state = url.split("&state=")[1].split("&")[0].clone()
                 assert get("/api/oauth/google/callback?code=x&state=made-up", "").status == 400
                 http.ClientStubCtrl.on_post("/token", 200, "{\"access_token\":\"first\",\"refresh_token\":\"again\",\"expires_in\":3600}")
@@ -1165,6 +1199,183 @@ test "a Google account is connected with PKCE, kept encrypted, and renewed when 
                 let all = [t.clone() for t in list_in(get("/api/shell/snapshot", owner).json, "things") if text_at(t, "name") == .Some("Google account")]
                 assert all.len() == 1
             }
+        }
+    }
+}
+
+test "only the person's own active devices can sign what they say, once and right away" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let snap = get("/api/shell/snapshot", owner).json
+                let chat = id_of(find(snap, "sessions", "title", "Claude Code"))
+                let agent = text_or(post("/api/auth/agent", owner, "{\"session_id\":${quoted(chat)}}").json, "token", "")
+                let sam = join(owner, id_of(find(snap, "workspaces", "name", "family")), "admin", "sam@example.com")
+                let (key, phone_key, sam_key) = (one.core.crypto.sign_keypair(), one.core.crypto.sign_keypair(), one.core.crypto.sign_keypair())
+                let device = enroll_test_device(owner, "Linux Box", key)
+                let phone = enroll_test_device(owner, "Phone", phone_key)
+                let sam_device = enroll_test_device(sam, "Sam's", sam_key)
+                for id in [device.clone(), sam_device.clone()] { assert post("/api/devices/${id}/approve", owner, "").status == 200 }
+                assert connect_test_device(owner, device, key)? > 0
+                assert connect_test_device(sam, sam_device, sam_key)? > 0
+                let said = "{\"action\":\"session.send\",\"id\":${quoted(chat)},\"signed\":"
+
+                // A made-up key, someone else's device, and one that isn't let in yet. A grant nobody can check doesn't help.
+                for bad in [one.core.crypto.sign_keypair(), sam_key.clone(), phone_key.clone()] {
+                    for grant in ["", "made-up"] {
+                        let fake = signed_with(bad, device, chat, "fake", grant, now_ms(), one.core.crypto.random_hex(16))?
+                        for token in [owner.clone(), agent.clone()] { assert post("/api/shell/action", token, "${said}${fake}}").status == 403 }
+                        assert post("/api/rpc", agent, "{\"tool\":\"session_send\",\"thing_id\":${quoted(chat)},\"input\":{\"prompt\":\"fake\",\"signed\":${fake}}}").status == 403
+                        assert post("/api/devices/dispatch", owner, "{\"signed\":${fake}}").status == 403
+                    }
+                }
+                let granted = signed_with(key, sam_device, chat, "fake", "made-up", now_ms(), one.core.crypto.random_hex(16))?
+                assert post("/api/devices/dispatch", owner, "{\"signed\":${granted}}").status == 404
+                for at in [now_ms() - 301_000, now_ms() + 90_000] {
+                    assert post("/api/shell/action", owner, "${said}${signed_with(key, device, chat, "fake", "", at, one.core.crypto.random_hex(16))?}}").status == 403
+                }
+                assert post("/api/shell/action", owner, "${said}${signed_with(key, device, chat, "fake", "", now_ms(), "short")?}}").status == 400
+                assert !shown_messages(owner, chat).contains("fake")
+
+                // The phone may sign for the computer once it's let in.
+                assert post("/api/devices/${phone}/approve", owner, "").status == 200
+                for (by, prompt) in [(key.clone(), "one"), (phone_key.clone(), "two")] {
+                    let good = signed_prompt(by, device, chat, prompt)?
+                    assert post("/api/shell/action", owner, "${said}${good}}").status == 200
+                    assert post("/api/shell/action", owner, "${said}${good}}").status == 409
+                    assert post("/api/devices/dispatch", owner, "{\"signed\":${good}}").status == 409
+                }
+                assert shown_messages(owner, chat) == "user: one|user: two"
+            }
+        }
+    }
+}
+
+priv fn signed_with(key: one.core.crypto.KeyPair, device: str, session: str, prompt: str, grant: str, at: i64, nonce: str) -> str needs { one.core.crypto.Sodium } fails { one.core.crypto.CryptoError } {
+    let command = one.core.device_link.SignedCommand {
+        device_id: device.clone(), author_pub_key: key.public_hex(), grant_id: grant.clone(), grant_sig: grant.clone(), nonce: nonce.clone(), issued_at_ms: at,
+        command: .SessionTurn { session_id: session.clone(), driver: "claude-code", prompt: prompt.clone() }, payload_sig: "",
+    }
+    command.payload_sig = one.core.crypto.sign_detached_hex(key.secret_hex(), command.signing_bytes())?
+    std.json.encode(command)
+}
+
+priv fn toml_body(config: str) -> str fails { Fault } { "{\"toml\":${quoted(new_config(object_of(config))?.config_toml)}}" }
+
+test "only an admin changes what agents are told, and never back to something older" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let snap = get("/api/shell/snapshot", owner).json
+                let ptc = id_of(find(snap, "workspaces", "name", "ptc"))
+                let family = id_of(find(snap, "workspaces", "name", "family"))
+                let key = one.core.crypto.sign_keypair()
+                assert post("/api/devices/${enroll_test_device(owner, "Linux Box", key)}/approve", owner, "").status == 200
+                let sam = join(owner, ptc, "editor", "sam@example.com")
+                assert post("/api/shell/action", owner, share_action(family, "sam", "editor")).status == 200
+                for type_id in ["agents-md", "agent-skill"] {
+                    assert post("/api/things", sam, "{\"workspace\":${quoted(ptc)},\"type\":${quoted(type_id)},\"name\":\"x\"}").status == 403
+                    let id = id_of(post("/api/things", owner, "{\"workspace\":${quoted(ptc)},\"type\":${quoted(type_id)},\"name\":\"x\"}").json)
+                    let old = signed_config(key, object_of("{\"type\":${quoted(type_id)},\"thing_id\":${quoted(id)},\"text\":\"old\"}"))?
+                    test_sleep(5)
+                    let new = signed_config(key, object_of("{\"type\":${quoted(type_id)},\"thing_id\":${quoted(id)},\"text\":\"new\"}"))?
+                    assert send(.Patch, "/api/things/${id}", owner, toml_body(old)?).status == 200
+                    assert send(.Patch, "/api/things/${id}", owner, toml_body(new)?).status == 200
+                    let before = get("/api/things/${id}", owner).text
+
+                    for body in [toml_body(old)?, "{\"toml\":\"\"}", "{\"name\":\"y\"}", "{\"parent\":${quoted(family)}}"] { assert send(.Patch, "/api/things/${id}", sam, body).status == 403 }
+                    assert send(.Delete, "/api/things/${id}", sam, "").status == 403
+                    assert send(.Patch, "/api/things/${id}", owner, toml_body(old)?).status == 409
+                    assert send(.Patch, "/api/things/${id}", owner, "{\"toml\":\"\"}").status == 400
+                    assert bring(owner, ptc, type_id, "x", "{\"signed\":null}").status == 400
+                    assert get("/api/things/${id}", owner).text == before
+                    assert send(.Delete, "/api/things/${id}", owner, "").status == 200
+                }
+            }
+        }
+    }
+}
+
+test "what is under an archived workspace is gone too, and a refused change changes nothing" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_test_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let family = id_of(find(get("/api/shell/snapshot", owner).json, "workspaces", "name", "family"))
+                let outer = id_of(post("/api/workspaces", owner, "{\"parent\":${quoted(family)},\"name\":\"outer\"}").json)
+                let inner = id_of(post("/api/workspaces", owner, "{\"parent\":${quoted(outer)},\"name\":\"inner\"}").json)
+                let note = id_of(post("/api/things", owner, "{\"workspace\":${quoted(inner)},\"type\":\"note\",\"name\":\"Plan\",\"toml\":\"text = \\\"a\\\"\"}").json)
+                let before = get("/api/things/${note}", owner).text
+                let long: str = ""
+                for _ in 0..257 { long.push("é") }
+                for body in [
+                    "\"name\":\"  \"", "\"name\":\"a\\u0000b\"", "\"name\":${quoted(long)}", "\"name\":5", "\"parent\":\"nowhere\"", "\"name\":\"ok\",\"revision\":99",
+                ] {
+                    let refused = send(.Patch, "/api/things/${note}", owner, "{\"toml\":\"text = \\\"b\\\"\",${body}}")
+                    assert refused.status >= 400 && refused.status < 500
+                    assert get("/api/things/${note}", owner).text == before
+                }
+                assert send(.Patch, "/api/things/${note}", owner, "{\"name\":\"ok\",\"toml\":\"text = [\"}").status == 400
+                for url in ["javascript:alert(1)", " JavaScript:alert(1)", "java\\nscript:alert(1)", "file:///etc/passwd", "data:text/html,x"] {
+                    let toml = "\"toml\":\"url = \\\"${url.replace("\\", "\\\\")}\\\"\""
+                    assert send(.Patch, "/api/things/${note}", owner, "{\"name\":\"ok\",${toml}}").status == 400
+                    assert post("/api/things", owner, "{\"workspace\":${quoted(inner)},\"type\":\"note\",\"name\":\"n\",${toml}}").status == 400
+                }
+                assert get("/api/things/${note}", owner).text == before
+                assert post("/api/things", owner, "{\"workspace\":${quoted(inner)},\"type\":\"e2e-encrypted\",\"name\":\"Diary\"}").status == 200
+
+                assert send(.Delete, "/api/things/${outer}", owner, "").status == 200
+                for id in [outer.clone(), inner.clone(), note.clone()] {
+                    assert get("/api/things/${id}", owner).status == 404
+                    assert send(.Patch, "/api/things/${id}", owner, "{\"name\":\"x\"}").status == 404
+                }
+                assert post("/api/things", owner, "{\"workspace\":${quoted(inner)},\"type\":\"note\",\"name\":\"n\"}").status == 404
+                assert app.with_core(|mut c: Core| -> one.core.world.Role { c.role(.Server, note)? })? == .None
+            }
+        }
+    }
+}
+
+priv fn is_now(s: i64) -> bool needs { std.sys.Clock } { s > 1_797_500_000 && s - now_ms() / 1000 < 5 && now_ms() / 1000 - s < 5 }
+
+test "SQL's clock is the real one, and code knows the caller's name" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_test_server(tmp.path())?
+        defer AppServer.close(move app)
+        let path = "${tmp.path()}/clock.sqlite"
+        // Without a clock of its own bsqlite says 1797350400.
+        let _ = exec_file(path, "CREATE TABLE t(at TEXT DEFAULT CURRENT_TIMESTAMP, n INTEGER)", "[]")?
+        let _ = exec_file(path, "INSERT INTO t(n) VALUES(1)", "[]")?
+        let row = items(object_of("{\"rows\":${query_file(path, "SELECT unixepoch() AS now, unixepoch(at) AS at FROM t", "[]")?}}"), "rows")?[0].clone()
+        assert is_now(int_at(row, "now") ?? 0) && is_now(int_at(row, "at") ?? 0)
+        let first = app.with_core(|mut c: Core| -> i64 { int_cell(c.rows("SELECT unixepoch()", [])?[0], 0) })?
+        assert is_now(first)
+        // The server's own database stays open, and its clock has to move on.
+        test_sleep(1100)
+        assert app.with_core(|mut c: Core| -> i64 { int_cell(c.rows("SELECT unixepoch()", [])?[0], 0) })? > first
+
+        let owner = app.with_core(|mut c: Core| -> str { c.store.get_user_by_email(TEST_OWNER)?.id.clone() })?
+        provide { Services(move app.core.share()) } {
+            let as_agent = scope_of(.Agent { session_id: "s", user_id: owner.clone() }, "", "")
+            assert one.core.plugin_host.PluginStore.person_name(scope_of(.User { user_id: owner.clone() }, "", "")) == "kim"
+            assert one.core.plugin_host.PluginStore.person_name(as_agent) == "kim"
+            assert one.core.plugin_host.PluginStore.person_name(scope_of(.User { user_id: "anonymous" }, "", "")) == ""
         }
     }
 }

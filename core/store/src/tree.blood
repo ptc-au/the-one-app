@@ -85,6 +85,14 @@ pub fn Store.get_workspace(mut s: Store, id: str) -> Workspace needs { std.sys.F
     workspace_of(rows[0])
 }
 
+/// Whether this workspace or any above it is archived.
+pub fn Store.is_archived(mut s: Store, id: str) -> bool needs { std.sys.Fs } fails { StoreError } {
+    let w = s.get_workspace(id)?
+    if w.archived_at.is_some() { return true }
+    for above in w.path_ids() { if above != w.id && s.get_workspace(above)?.archived_at.is_some() { return true } }
+    false
+}
+
 /// Every workspace, archived ones included, with parents before their children.
 pub fn Store.list_workspaces(mut s: Store) -> Vec<Workspace> needs { std.sys.Fs } fails { StoreError } {
     workspaces_of(select(mut s, "SELECT $WORKSPACE_COLS FROM workspaces ORDER BY path", [])?)

@@ -43,7 +43,11 @@ pub fn serve(cfg: ServerConfig) needs {
     let app = AppServer.open(cfg)?
     defer AppServer.close(move app)
     let google = google_client_in_env()
-    app.with_core(|mut c: Core| { c.memory.google_client = google.clone() })
+    let public_url = std.sys.Env.var("ONE_PUBLIC_URL") ?? ""
+    app.with_core(|mut c: Core| {
+        c.memory.google_client = google.clone()
+        c.memory.public_url = public_url.clone()
+    })
     app.start()?
     try {
         let signals = std.sys.Signals.open([std.sys.Signal.Term, std.sys.Signal.Int])?
