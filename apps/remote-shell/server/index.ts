@@ -73,8 +73,7 @@ export const sendFile = mutation({
   internal: true,
   args: { type: "object", required: ["path", "key"], properties: { path: { type: "string" }, key: { type: "string" }, folder: { type: "string" } } },
   handler: async (args, env: Env<"FILES" | "BLOBS">, ctx) => {
-    const { body, ...file } = await env.FILES.read(args.path);
-    await env.BLOBS.put(args.key, body);
+    const file = await env.FILES.read(args.path, { to: args.key });
     await log(env, ctx, { transfer: "send", path: file.path, kind: file.kind, files: file.files, bytes: file.bytes }, args.folder);
     return { ...file, trailingSlash: file.kind === "folder" && /[/\\]$/.test(args.path) };
   },
