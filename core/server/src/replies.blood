@@ -5,12 +5,6 @@ namespace one.core.server
 // This table has a lock of its own. Whoever waits for an answer holds neither that lock nor Core's between two
 // looks, so a device can poll for the request and post its answer in the meantime.
 
-/// The calls that go to a device as a request and wait for its answer.
-priv const DEVICE_REQUESTS: [str; 7] = [
-    "device.driver.start", "device.driver.poll", "device.driver.approve", "device.driver.stop",
-    "device.process.run", "device.files.list", "device.native.call",
-]
-
 /// How long a device has to answer, and the most that a call's own `timeout_ms` can make of it.
 priv const DEVICE_WAIT_MS: i64 = 30_000
 priv const MOST_DEVICE_WAIT_MS: i64 = 60_000

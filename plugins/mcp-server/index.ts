@@ -2,6 +2,8 @@
 
 const PROTOCOL_VERSION = "2025-06-18";
 const TIMEOUT_MS = 60_000;
+// The config keys that say which server this is and how to reach it.
+const SETTINGS = ["transport", "url", "auth", "device", "command", "args"];
 
 type Request = (method: string, params: Json) => Promise<Json>;
 
@@ -16,14 +18,22 @@ function unwrap(message: Json): Json {
   return message.result;
 }
 
+function parse(text: string): Json {
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error(`This doesn't look like an MCP server. It answered: ${text.trim().slice(0, 200) || "nothing"}`);
+  }
+}
+
 // An HTTP server may answer with plain JSON or with an event stream.
 function findAnswer(response: HttpResponse, id: number): Json {
   if (response.status >= 400) throw new Error(`The MCP server answered ${response.status}: ${response.body.slice(0, 300)}`);
-  if (!(response.headers["content-type"] ?? "").includes("text/event-stream")) return JSON.parse(response.body);
+  if (!(response.headers["content-type"] ?? "").includes("text/event-stream")) return parse(response.body);
   for (const event of response.body.replaceAll("\r\n", "\n").split("\n\n")) {
     const data = event.split("\n").filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trimStart()).join("\n");
     if (!data) continue;
-    const message = JSON.parse(data);
+    const message = parse(data);
     if (message.id === id && !message.method) return message;
   }
   throw new Error("The MCP server closed the stream without an answer.");
@@ -58,7 +68,8 @@ export default {
       try {
         return await use(request);
       } finally {
-        if (headers["mcp-session-id"]) await ctx.http.fetch(url, { method: "DELETE", headers });
+        // Closing is a courtesy, so a failure here doesn't lose the answer.
+        if (headers["mcp-session-id"]) await ctx.http.fetch(url, { method: "DELETE", headers }).catch(() => {});
       }
     }
 
@@ -76,14 +87,19 @@ export default {
           const output = await ctx.device.process.read(device, process.id, { wait_ms: 1000 });
           for (const line of output.lines) {
             if (!line.startsWith("{")) continue;
-            const message = JSON.parse(line);
+            let message: Json;
+            try {
+              message = JSON.parse(line);
+            } catch {
+              continue; // A log line that only looks like a message.
+            }
             if (message.id === id && !message.method) return unwrap(message);
             // This client offers nothing for a server to call, so it says no and the server isn't left waiting.
             if (message.method && message.id !== undefined) {
               await write({ jsonrpc: "2.0", id: message.id, error: { code: -32601, message: "Not supported" } });
             }
           }
-          if (output.exited) throw new Error(`${command} stopped: ${output.stderr.trim().slice(-500)}`);
+          if (output.exited) throw new Error(`${command} stopped: ${output.stderr.trim().slice(-500) || "it didn't say why"}`);
         }
         throw new Error(`${command} took too long to answer.`);
       };
@@ -131,7 +147,7 @@ export default {
     }
     ctx.event.on("thing.created", refreshById);
     ctx.event.on("thing.updated", async (event) => {
-      if (event.changed.includes("config")) await refreshById(event);
+      if (SETTINGS.some((key) => event.changed.includes(key))) await refreshById(event);
     });
 
     ctx.thing.register({
@@ -179,7 +195,7 @@ export default {
           async handler({ tool, input }, { call: { thing } }) {
             const result = await connect(thing, (request) => request("tools/call", { name: tool, arguments: input ?? {} }));
             if (result.isError) {
-              const text = result.content.filter((part: Json) => part.type === "text").map((part: Json) => part.text).join("\n");
+              const text = (result.content ?? []).filter((part: Json) => part.type === "text").map((part: Json) => part.text).join("\n");
               throw new Error(text || `${tool} failed.`);
             }
             return result.structuredContent ?? result.content;

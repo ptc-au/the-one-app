@@ -23,5 +23,11 @@ pub fn blood_ios_take_action(handle: u64, mut out: [u8]) -> u64 { phone_take_act
 @export("blood_ios_take_url")
 pub fn blood_ios_take_url(handle: u64, mut out: [u8]) -> u64 { phone_take_url(handle, mut out) }
 
-@export("blood_ios_editing")
-pub fn blood_ios_editing(handle: u64, mut out: [u8]) -> u64 { phone_editing(handle, mut out) }
+@export("blood_ios_field")
+pub fn blood_ios_field(handle: u64, mut out: [u8]) -> u64 { phone_field(handle, mut out) }
+
+@export("blood_ios_draft")
+pub fn blood_ios_draft(handle: u64, mut out: [u8]) -> u64 { phone_draft(handle, mut out) }
+
+@export("blood_ios_busy")
+pub fn blood_ios_busy(handle: u64) -> bool { phone_busy(handle) }

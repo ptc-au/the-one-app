@@ -23,6 +23,6 @@ config = { url = "https://calendar.google.com/" }
 [[thing]]
 id = "widget"
 type = "widget"
-title = "Today"
+title = "Google Calendar"
 connect = [{ as = "service", to = "service" }]
-config = { code_file = "widget.ts", sizes = ["bar", "small", "medium", "large"], placements = ["home", "menu-bar", "widgetkit"], refresh_seconds = 300 }
+config = { code_file = "widget.ts", sizes = ["bar", "small", "medium", "large"], placements = ["home", "menu-bar", "widgetkit"], refresh_seconds = 120 }

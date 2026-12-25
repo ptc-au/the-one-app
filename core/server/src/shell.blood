@@ -2,26 +2,38 @@ namespace one.core.server
 
 // What the Shell draws, and what it can ask for. Both only cover what the signed-in person may see and do.
 
-/// A widget's drawing, kept until it's too old or an event it follows comes in.
-priv struct Layout { json: str, revision_key: str, expires_at: i64 }
+/// A widget's drawing, kept until it's too old or an event it follows comes in. `made_from` is what it was drawn with:
+/// the widget's config and how far the caller's clocks are ahead of UTC.
+priv struct Layout { json: str, made_from: str, expires_at: i64 }
 
-priv const MAX_MESSAGES: i64 = 200
+/// How many of a session's messages a snapshot has, and how many transcript rows it reads to find them.
+priv const MAX_MESSAGES: u64 = 200
+priv const MAX_ROWS: i64 = 400
+priv const PREVIEW_MESSAGES: u64 = 2
 priv const DEFAULT_REFRESH_S: i64 = 300
 /// Drawing widgets runs their code. One snapshot spends at most this long on it, and the rest say so.
 priv const DRAW_BUDGET_MS: i64 = 3000
 
-/// `GET /api/shell/snapshot`.
-priv fn snapshot(app: AppServer, who: Who) -> http.Response needs { Hosted } fails { Fault } {
+/// `GET /api/shell/snapshot`. With `?active=<session id>` only that session has all its messages, and the others have their
+/// last `PREVIEW_MESSAGES`. A caller who names the `ETag` it has gets a 304 while nothing changed.
+priv fn snapshot(app: AppServer, who: Who, req: http.Request) -> http.Response needs { Hosted } fails { Fault } {
     draw_widgets(app, who)?
-    app.with_core(|mut c: Core| -> http.Response { json_ok(c.snapshot_json(who)?).with_header("Cache-Control", "no-store") })?
+    let json = app.with_core(|mut c: Core| -> str { c.snapshot_json(who, query_value(req, "active"))? })?
+    let tag = "\"${one.core.crypto.sha256_or_blake2b_hex(std.bytes.of_str(json))}\""
+    let is_same = false
+    for known in (req.header("If-None-Match") ?? "").split(",") { if after(known.trim(), "W/") == tag { is_same = true } }
+    let res = if is_same { http.Response.empty(304) } else { json_ok(json) }
+    (move res).with_header("ETag", tag).with_header("Cache-Control", "private, no-cache")
 }
 
-/// Draws the widgets this person sees whose drawing is missing or old.
+/// Draws the widgets this person sees whose drawing is missing or old. One that another request is drawing already is
+/// left to it, because that can be waiting for a device.
 priv fn draw_widgets(app: AppServer, who: Who) needs { Hosted } fails { Fault } {
+    let offset = app.utc_offset_minutes()
     let stale = app.with_core(|mut c: Core| -> Vec<Node> {
         let out: Vec<Node> = []
         for n in c.visible(who.caller)? {
-            if c.shape_of(n.type_id).calls.contains("render") && !c.is_drawn(who, n) { out.push(n.clone()) }
+            if c.shape_of(n.type_id).calls.contains("render") && !c.is_drawn(who, n, offset) { out.push(n.clone()) }
         }
         out
     })?
@@ -29,16 +41,36 @@ priv fn draw_widgets(app: AppServer, who: Who) needs { Hosted } fails { Fault } 
     for n in stale {
         if now_ms() - start > DRAW_BUDGET_MS { break }
         let size = widget_size(n)
-        // A plugin can be busy for seconds, waiting for a device. The snapshot goes out without the drawings then.
-        let drawn = std.sync.Shared.try_with_mutex<one.core.plugin_host.PsHost, Result<str, one.core.plugin_host.HostError>>(app.plugins,
+        let mark = std.sync.next_unique_id()
+        if !app.with_core(|mut c: Core| -> bool { c.start_drawing(who, n, mark) }) { continue }
+        // A plugin can be busy for seconds, calling a website. The snapshot goes out without the drawings then.
+        let drawn = app.plugins.try_with<Result<str, one.core.plugin_host.HostError>>(
             |mut host: one.core.plugin_host.PsHost| -> Result<str, one.core.plugin_host.HostError> {
-                try { host.call_thing(thing_call(who.caller, n.id, "render", object_of("{\"size\":${quoted(size)}}")))?.value_json }
+                try { host.call_thing(thing_call(app, who.caller, n.id, "render", object_of("{\"size\":${quoted(size)}}")))?.value_json }
             })
+        // An event it follows may have come in while it was drawn. Then what it shows is old already.
+        let is_current = app.with_core(|mut c: Core| -> bool { c.end_drawing(who, n, mark) })
         let .Some(out) = drawn else { break }
         let json = match out { .Ok(json) => json.clone(), .Err(e) => text_layout(plugin_fault(e).message) }
         deliver_soon(app)
-        app.with_core(|mut c: Core| { c.keep_layout(who, n, json) })
+        if is_current { app.with_core(|mut c: Core| { c.keep_layout(who, n, json, offset) }) }
     }
+}
+
+/// Whether nobody else is drawing it for this person yet.
+pub fn Core.start_drawing(mut c: Core, who: Who, n: Node, mark: u64) -> bool {
+    let key = layout_key(who, n.id)
+    if c.memory.drawing.contains(key) { return false }
+    c.memory.drawing.insert(key, mark)
+    true
+}
+
+/// Whether the drawing `mark` started can be kept.
+pub fn Core.end_drawing(mut c: Core, who: Who, n: Node, mark: u64) -> bool {
+    let key = layout_key(who, n.id)
+    if c.memory.drawing.lookup(key) != .Some(mark) { return false }
+    let _ = c.memory.drawing.remove(key)
+    true
 }
 
 priv fn widget_size(n: Node) -> str {
@@ -50,17 +82,17 @@ priv fn text_layout(message: str) -> str { "{\"type\":\"text\",\"style\":\"capti
 
 priv fn layout_key(who: Who, id: str) -> str { "${who.user_id}/${id}" }
 
-pub fn Core.is_drawn(c: Core, who: Who, n: Node) -> bool needs { std.sys.Clock } {
+pub fn Core.is_drawn(c: Core, who: Who, n: Node, offset: i64) -> bool needs { std.sys.Clock } {
     match c.memory.layouts.get_view(layout_key(who, n.id)) {
-        .Some(l) => l.expires_at > now_ms() && l.revision_key == "${n.config_toml}${n.data_json}",
+        .Some(l) => l.expires_at > now_ms() && l.made_from == "${offset} ${n.config_toml}${n.data_json}",
         .None => false,
     }
 }
 
-pub fn Core.keep_layout(mut c: Core, who: Who, n: Node, json: str) needs { std.sys.Clock } {
+pub fn Core.keep_layout(mut c: Core, who: Who, n: Node, json: str, offset: i64) needs { std.sys.Clock } {
     let seconds = std.num.clamp(int_at(n.config(), "refresh_seconds") ?? DEFAULT_REFRESH_S, 5, 86_400)
     c.memory.layouts.insert(layout_key(who, n.id), Layout {
-        json: json.clone(), revision_key: "${n.config_toml}${n.data_json}", expires_at: now_ms() + seconds * 1000,
+        json: json.clone(), made_from: "${offset} ${n.config_toml}${n.data_json}", expires_at: now_ms() + seconds * 1000,
     })
 }
 
@@ -69,7 +101,9 @@ pub fn Core.keep_layout(mut c: Core, who: Who, n: Node, json: str) needs { std.s
 pub fn Core.forget_layouts(mut c: Core, events: Vec<str>) needs { std.sys.Fs } {
     let names = [e.split(".")[e.split(".").len() - 1].clone() for e in events]
     let gone: Vec<str> = []
-    for key in c.memory.layouts.keys() {
+    let keys = c.memory.layouts.keys()
+    for key in c.memory.drawing.keys() { if !keys.contains(key) { keys.push(key.clone()) } }
+    for key in keys {
         let id = key.split("/")[1].clone()
         let node = c.node(id) ?? Option<Node>.None
         let follows = match node { .Some(n) => text_list(n.config(), "refresh_on"), .None => continue }
@@ -77,10 +111,14 @@ pub fn Core.forget_layouts(mut c: Core, events: Vec<str>) needs { std.sys.Fs } {
             if names.contains(f) || events.contains(f) { gone.push(key.clone()); break }
         }
     }
-    for key in gone { let _ = c.memory.layouts.remove(key) }
+    for key in gone {
+        let _ = c.memory.layouts.remove(key)
+        let _ = c.memory.drawing.remove(key)
+    }
 }
 
-pub fn Core.snapshot_json(mut c: Core, who: Who) -> str needs { Base } fails { Fault } {
+/// Without `active` every session has all its messages.
+pub fn Core.snapshot_json(mut c: Core, who: Who, active: Option<str>) -> str needs { Base } fails { Fault } {
     let all = c.visible(who.caller)?
     let roots = [n.id.clone() for n in all if n.is_workspace && n.parent_id is .None]
     let workspaces: Vec<str> = []
@@ -97,7 +135,7 @@ pub fn Core.snapshot_json(mut c: Core, who: Who) -> str needs { Base } fails { F
             workspaces.push(shell_workspace(w.id, w.name, w.parent_id ?? "", true, roots))
         }
         if n.is_workspace && c.is_session(n) {
-            sessions.push(c.session_json(n, all)?)
+            sessions.push(c.session_json(n, all, if active is .Some(id) && id != n.id { PREVIEW_MESSAGES } else { MAX_MESSAGES })?)
             for m in c.members_json(n.id)? { members.push(m.clone()) }
             continue
         }
@@ -112,7 +150,10 @@ pub fn Core.snapshot_json(mut c: Core, who: Who) -> str needs { Base } fails { F
         let is_secret = n.type_id == one.core.store.SERVER_ENCRYPTED || n.type_id == one.core.store.E2E_ENCRYPTED
         // Browsers can't send a token, so the address itself opens the page.
         let url = if serves_pages(shape, config) { c.page_url(who.caller, n.id)? } else { text_or(config, "url", "") }
-        things.push("{\"id\":${quoted(n.id)},\"workspace\":${quoted(n.parent_id ?? "")},\"type\":${quoted(n.type_id)},\"name\":${quoted(n.title)},\"url\":${quoted(url)},\"toml\":${quoted(n.config_toml)},\"device\":${quoted(text_or(config, "device", ""))},\"private\":${is_secret}}")
+        // Only for those that have one, such as the folder of a repo.
+        let path = text_or(config, "path", "")
+        let place = if path.is_empty() || is_secret { "" } else { ",\"path\":${quoted(path)}" }
+        things.push("{\"id\":${quoted(n.id)},\"workspace\":${quoted(n.parent_id ?? "")},\"type\":${quoted(n.type_id)},\"name\":${quoted(n.title)},\"url\":${quoted(url)},\"toml\":${quoted(n.config_toml)},\"device\":${quoted(text_or(config, "device", ""))},\"private\":${is_secret}${place}}")
         if shape.calls.contains("render") {
             let layout = match c.memory.layouts.get_view(layout_key(who, n.id)) { .Some(l) => l.json.clone(), .None => text_layout("Loading") }
             widgets.push("{\"id\":${quoted(n.id)},\"workspace\":${quoted(n.parent_id ?? "")},\"title\":${quoted(n.title)},\"layout\":${layout}}")
@@ -120,7 +161,7 @@ pub fn Core.snapshot_json(mut c: Core, who: Who) -> str needs { Base } fails { F
     }
     let user = try { c.store.get_user(who.user_id)? } catch { e => fail store_fault(e) }
     let (devices, grants) = c.devices_json(who)?
-    "{\"user\":{\"name\":${quoted(user.name)}},\"workspaces\":${json_list(workspaces)},\"things\":${json_list(things)},\"members\":${json_list(members)},\"devices\":${json_list(devices)},\"grants\":${json_list(grants)},\"sessions\":${json_list(sessions)},\"widgets\":${json_list(widgets)}}"
+    "{\"user\":{\"name\":${quoted(user.name)}},\"workspaces\":${json_list(workspaces)},\"things\":${json_list(things)},\"members\":${json_list(members)},\"devices\":${json_list(devices)},\"grants\":${json_list(grants)},\"sessions\":${json_list(sessions)},\"widgets\":${json_list(widgets)},\"catalog\":${c.catalog_json(who)?}}"
 }
 
 /// Whether there is something to look at under a Thing's own address. A type can answer there while one of its
@@ -157,33 +198,6 @@ priv fn shell_workspace(id: str, name: str, parent: str, is_private: bool, roots
 pub fn Core.is_session(c: Core, n: Node) -> bool {
     let shape = c.shape_of(n.type_id)
     n.type_id != PLAIN_WORKSPACE && shape.is_workspace && shape.leaf && text_at(n.config(), "driver").is_some()
-}
-
-pub fn Core.session_json(mut c: Core, n: Node, all: Vec<Node>) -> str needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
-    let config = n.config()
-    let status = text_or(config, "status", "idle")
-    // Nothing sets this for a session that its device runs. The transcript tells, while the device is there to go on.
-    if status == "idle" && c.is_online(text_or(config, "device", "")) && c.has_open_turn(n.id)? { status = "running" }
-    let is_private = try { c.store.get_workspace(n.id)?.is_private } catch { e => fail store_fault(e) }
-    let messages: Vec<str> = []
-    for r in c.rows("SELECT role, content_json FROM (
-            SELECT seq AS at, 0 AS id, role, content_json FROM transcript WHERE session_id = ?1
-            UNION ALL SELECT after_seq, id, role, content_json FROM session_messages WHERE session_id = ?1
-        ) ORDER BY at DESC, id DESC LIMIT ?2", [text(n.id), bsqlite.OwnedVal.Int(MAX_MESSAGES)])? {
-        let content = object_of(cell(r, 1))
-        let said = text_at(content, "text") ?? text_at(content, "name") ?? text_or(content, "error", "")
-        if !said.is_empty() { messages.push("{\"role\":${quoted(cell(r, 0))},\"text\":${quoted(said)}}") }
-    }
-    messages.reverse()
-    let helpers = ["{\"name\":${quoted(h.title)},\"driver\":${quoted(text_or(h.config(), "driver", ""))},\"status\":${quoted(text_or(h.config(), "status", "idle"))}}"
-        for h in all if h.is_workspace && text_at(h.config(), "parent_session") == .Some(n.id.clone())]
-    let secret: str = "null"
-    let asked = c.rows("SELECT thing_id, label, allow_json FROM secret_requests WHERE session_id = ? ORDER BY created_at LIMIT 1", [text(n.id)])?
-    if !asked.is_empty() {
-        let places = try { [ "${r.host}${if r.path_prefix == "/" { "" } else { r.path_prefix }}" for r in std.json.decode<Vec<one.core.crypto.AllowRule>>(cell(asked[0], 2))? ] } catch { std.json.Bad { .. } => [] }
-        secret = "{\"id\":${quoted(cell(asked[0], 0))},\"label\":${quoted(cell(asked[0], 1))},\"allow\":${quoted(std.text.join(places, ", "))}}"
-    }
-    "{\"id\":${quoted(n.id)},\"workspace\":${quoted(n.parent_id ?? "")},\"title\":${quoted(n.title)},\"private\":${is_private},\"driver\":${quoted(text_or(config, "driver", ""))},\"device\":${quoted(text_or(config, "device", ""))},\"status\":${quoted(status)},\"messages\":${json_list(messages)},\"subagents\":${json_list(helpers)},\"secret\":${secret}}"
 }
 
 /// Who has a role in a workspace, given there or from above. Roles from above stop at a private one.
@@ -233,20 +247,21 @@ priv fn shell_action(app: AppServer, who: Who, body: std.json.Value) -> http.Res
     let id = need_text(body, "id")?
     match action {
         "session.new" => {
-            let made = new_session(app, who, id, body)?
-            deliver_events(app)
+            let made = app.with_core(|mut c: Core| -> str { c.new_session(who, id, body)? })?
+            deliver_soon(app)
             return json_ok("{\"ok\":true,\"id\":${quoted(made)}}")
         },
         "session.send" => {
             let n = app.with_core(|mut c: Core| -> Node { c.need(who.caller, id, .Viewer)? })?
             if text_or(n.config(), "device", "") != "" {
                 app.with_core(|mut c: Core| { c.send_from_shell(who, n, body)? })?
-                deliver_events(app)
+                deliver_soon(app)
                 return done()
             }
             // One that needs no device is up to its plugin.
             need_person(who)?
             let said = need_text(body, "text")?
+            app.with_core(|mut c: Core| { if c.runs_agents(n.type_id) && c.role(who.caller, id)? >= .Editor { c.name_after(who.caller, n, said)? } })?
             let _ = call_named(app, who.caller, id, action, object_of("{\"prompt\":${quoted(said)}}"))?
         },
         "session.stop" => {
@@ -260,6 +275,10 @@ priv fn shell_action(app: AppServer, who: Who, body: std.json.Value) -> http.Res
         },
         "session.handoff" => {
             let device = need_text(body, "device")?
+            app.with_core(|mut c: Core| {
+                let _ = c.need(who.caller, id, .Viewer)?
+                c.need_not_running(id)?
+            })?
             let moved = try call_named(app, who.caller, id, action, object_of("{\"device\":${quoted(device)}}"))
             // What the plugin couldn't do shows in the session. Not being allowed to is still refused.
             let problem = match moved { .Ok(_) => "", .Err(f) => if f.status == 502 { f.message.clone() } else { fail f.clone() } }
@@ -268,23 +287,65 @@ priv fn shell_action(app: AppServer, who: Who, body: std.json.Value) -> http.Res
         "widget.action" => return tap_widget(app, who, id, need_text(body, "tap")?)?,
         _ => app.with_core(|mut c: Core| { c.shell_action(who, action, id, body)? })?,
     }
-    deliver_events(app)
+    deliver_soon(app)
     done()
 }
 
-/// Starts a session in `workspace` and gives its id. Without a `driver` it gets the network's first one, and without
-/// a `device` one of the person's own.
-priv fn new_session(app: AppServer, who: Who, workspace: str, body: std.json.Value) -> str needs { Hosted } fails { Fault } {
+/// Starts a session in `workspace` and gives its id. Without a `driver` it gets the network's first one, without a
+/// `device` one of the person's own, without a `mode` the one that device starts with, and without a `cwd` the checkout
+/// that belongs to the workspace.
+pub fn Core.new_session(mut c: Core, who: Who, workspace: str, body: std.json.Value) -> str needs { Base } fails { Fault } {
     let driver = text_or(body, "driver", "")
-    let .Some(s) = find_starter(app, driver)? else {
+    let .Some(s) = c.find_starter(driver)? else {
         fail bad_request(if driver.is_empty() { "no plugin here can run a session" } else { "there is no driver '${driver}'" })
     }
-    app.with_core(|mut c: Core| -> str {
-        let device = text_or(body, "device", "")
-        if device.is_empty() { device = c.usual_device(who.user_id)? }
-        let title = text_or(body, "title", "").trim()
-        c.create(who.caller, starter_node(s, workspace, if title.is_empty() { s.title.clone() } else { title }, device, c.shape_of(s.type_id))?)?.id.clone()
-    })?
+    let device = text_or(body, "device", "")
+    if device.is_empty() { device = c.usual_device(who.user_id)? }
+    let mode = text_or(body, "mode", "")
+    if mode.is_empty() { mode = c.default_mode(device) }
+    check_mode(mode)?
+    let settings = std.json.object()
+    settings.push("device", std.json.Value.Str { value: device.clone() })
+    let cwd = maybe_text_at(body, "cwd")? ?? ""
+    if cwd.is_empty() { cwd = c.checkout_near(who, workspace, device)? }
+    for (key, value) in [("model", maybe_text_at(body, "model")? ?? ""), ("cwd", cwd)] {
+        if !value.is_empty() { settings.push(key, std.json.Value.Str { value: value.clone() }) }
+    }
+    let effort = maybe_text_at(body, "effort")? ?? ""
+    settings.push("options", object_of("{\"mode\":${quoted(mode)}${if effort.is_empty() { "" } else { ",\"effort\":${quoted(effort)}" }}}"))
+    let title = text_or(body, "title", "").trim()
+    c.create(who.caller, starter_node(s, workspace, if title.is_empty() { s.title.clone() } else { title }, settings.finish(), c.shape_of(s.type_id))?)?.id.clone()
+}
+
+/// The folder on `device` that work in a workspace belongs in: the one checkout this person sees there, or else in the
+/// nearest workspace above that has any. `""` when there is none, or when there are several to pick from.
+pub fn Core.checkout_near(mut c: Core, who: Who, workspace: str, device: str) -> str needs { std.sys.Fs } fails { Fault } {
+    let runs_on = match c.find_device(who.user_id, device)? { .Some(d) => d.id.clone(), .None => device.clone() }
+    let seen = c.visible(who.caller)?
+    let at: Option<str> = .Some(workspace.clone())
+    while at is .Some(here) {
+        let found: Vec<str> = []
+        for n in seen {
+            if n.is_workspace || n.parent_id != .Some(here.clone()) || !c.is_checkout(n.type_id) { continue }
+            let (path, wanted) = (text_or(n.config(), "path", ""), text_or(n.config(), "device", ""))
+            // The same path on another computer is another folder, or none.
+            let is_there = wanted.is_empty() || wanted == runs_on || (c.find_device(who.user_id, wanted)? is .Some(d) && d.id == runs_on)
+            if !path.is_empty() && is_there { found.push(path) }
+        }
+        if !found.is_empty() { return if found.len() == 1 { found[0].clone() } else { "" } }
+        at = match c.node(here)? { .Some(n) => n.parent_id.clone(), .None => .None }
+    }
+    ""
+}
+
+/// Whether Things of this type are a folder on a device: their settings need both the `device` and the `path`.
+pub fn Core.is_checkout(c: Core, type_id: str) -> bool {
+    for t in c.memory.loaded.registry.things {
+        if t.type_id != type_id { continue }
+        let needed = text_list(object_of(t.config_schema_json), "required")
+        return !t.is_workspace_type && needed.contains("device") && needed.contains("path")
+    }
+    false
 }
 
 /// The id of an active device of this person, one that's online if there is one. Without any, the session waits for
@@ -314,7 +375,8 @@ priv fn tap_widget(app: AppServer, who: Who, id: str, tap: str) -> http.Response
     let answer = object_of(call_thing(app, who.caller, id, "on_action", object_of("{\"id\":${quoted(tap)},\"size\":${quoted(widget_size(n))}}"))?)
     if answer.get_first_view("tree") is .Some(tree) {
         let json = tree.encode()
-        app.with_core(|mut c: Core| { c.keep_layout(who, n, json) })
+        let offset = app.utc_offset_minutes()
+        app.with_core(|mut c: Core| { c.keep_layout(who, n, json, offset) })
     }
     let open = match text_at(answer, "open") {
         .Some(to) => quoted(app.with_core(|mut c: Core| -> str { c.address_from(who.caller, id, to)? })?),
@@ -339,6 +401,17 @@ pub fn Core.shell_action(mut c: Core, who: Who, action: str, id: str, body: std.
     match action {
         "thing.save" => c.save_toml(who.caller, id, need_text(body, "toml")?, int_at(body, "revision"))?,
         "share.set" => c.share(who, id, need_text(body, "name")?, need_role(need_text(body, "role")?)?)?,
+        "share.add" => c.share(who, id, need_text(body, "name")?, need_role(maybe_text_at(body, "role")? ?? "member")?)?,
+        "share.remove" => c.unshare(who, id, need_text(body, "name")?)?,
+        "session.approve" => c.approve_from_shell(who, id, body)?,
+        "session.answer" => c.answer_from_shell(who, id, body)?,
+        "session.unqueue" => c.unqueue(who, id, body)?,
+        "session.config" => c.configure_session(who, id, body)?,
+        "session.rename" => {
+            let n = c.need_session(who.caller, id)?
+            c.rename(who.caller, n, need_text(body, "title")?)?
+        },
+        "session.archive" => c.archive_session(who, id)?,
         "share.private" => c.set_private(who, id, need_bool(body, "private")?)?,
         "grant.approve" => c.decide_device(who, id, true)?,
         "grant.revoke" => c.decide_device(who, id, false)?,
@@ -361,6 +434,24 @@ pub fn Core.share(mut c: Core, who: Who, id: str, name: str, role: one.core.worl
         fail conflict("that would leave you without the admin role on '${w.title}'")
     }
     c.audit(who.caller, "share.${role.name()}", id)?
+}
+
+/// Takes away the role someone was given right here. They keep what they have from above.
+pub fn Core.unshare(mut c: Core, who: Who, id: str, name: str) needs { Base } fails { Fault } {
+    need_person(who)?
+    let w = c.need(who.caller, id, .Admin)?
+    if !w.is_workspace { fail bad_request("a role is given on a workspace") }
+    let party = c.find_party(name)?
+    let had: str = ""
+    for r in try { c.store.list_roles_on(.Workspace, id)? } catch { e => fail store_fault(e) } { if r.party == party { had = r.role.clone() } }
+    if had.is_empty() { fail not_found("'${name}' has no role of their own on '${w.title}'") }
+    try { c.store.clear_role(.Workspace, id, party)? } catch { e => fail store_fault(e) }
+    // Nobody could undo it if the last admin left.
+    if c.role(who.caller, id)? < .Admin {
+        try { c.store.set_role(.Workspace, id, party, had)? } catch { e => fail store_fault(e) }
+        fail conflict("that would leave you without the admin role on '${w.title}'")
+    }
+    c.audit(who.caller, "share.remove", id)?
 }
 
 /// One user or group by id, email, username or name. A name that two of them have is refused.

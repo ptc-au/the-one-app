@@ -23,6 +23,6 @@ config = { url = "https://mail.google.com/" }
 [[thing]]
 id = "widget"
 type = "widget"
-title = "Unread"
+title = "Gmail"
 connect = [{ as = "service", to = "service" }]
 config = { code_file = "widget.ts", sizes = ["bar", "small", "medium", "large"], placements = ["home", "menu-bar", "widgetkit"], refresh_seconds = 120 }

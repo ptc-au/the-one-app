@@ -4,9 +4,11 @@ namespace one.shell_ios
 const TAB_H: f32 = 56.0
 
 pub fn draw(a: App, mut v: ui.View<Msg>) {
-    let st = v.style(ui.Style { bg: .Some(tone(BG)) })
+    // Everything takes the size of its text from this font; see `zoom`.
+    let st = v.style(ui.Style { bg: .Some(tone(BG)), font: ui.Font.sized(13.0 * a.text_scale, ui.FACE_REGULAR) })
     v.stack("root", ui.Box { style: st, w: .Fill, h: .Fill }) { mut v =>
         v.col("frame", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            if a.link == .SignIn && !a.server.is_empty() && a.typing == .Nothing { sign_in(a, mut v) }
             if !a.notice.is_empty() { notice(a, mut v) }
             v.col("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                 match a.tab {
@@ -16,8 +18,8 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
                     .Settings => settings(a, mut v)
                 }
             }
-            // The keyboard needs the room.
-            if a.typing == .Nothing { tab_bar(a, mut v) }
+            // A conversation and a sheet take the whole screen, and so does the keyboard.
+            if a.typing == .Nothing && a.sheet == .Closed && !a.starting && (a.tab != .Sessions || a.current() is .None) { tab_bar(a, mut v) }
         }
     }
 }
@@ -30,9 +32,13 @@ fn tab_bar(a: App, mut v: ui.View<Msg>) {
             for (tab, name, mark) in [(Tab.Things, "Things", "square.stack.3d.up"), (Tab.Sessions, "Sessions", "bubble.left.and.bubble.right"), (Tab.Devices, "Devices", "laptopcomputer.and.iphone"), (Tab.Settings, "Settings", "gearshape")] {
                 let on = tab == a.tab
                 let rgb = if on { GOLD } else { T2 }
+                let waiting = if tab == .Sessions { a.waiting() } else { 0 }
                 v.stack(name, ui.Box { w: .Fill, h: .Fill }) { mut v =>
                     press(mut v, name, ui.Style {}, if on { ui.SELECTED } else { 0u8 }, .Show { tab })
-                    v.col("face", ui.Box { w: .Fill, h: .Fill, gap: 3.0, align: .Center, justify: .Center }) { mut v => { v.decorative(); icon(mut v, "i", mark, 24.0, rgb); say(mut v, "t", name, rgb, 11.0, ui.FACE_MEDIUM) } }
+                    if waiting > 0 { v.describe(if on { ui.SELECTED } else { 0u8 }, if waiting == 1 { "1 needs you" } else { "$waiting need you" }) }
+                    v.col("face", ui.Box { w: .Fill, h: .Fill, gap: 3.0, align: .Center, justify: .Center }) { mut v => { v.decorative(); icon(mut v, "i", mark, 24.0, rgb); say(mut v, "t", name, rgb, 11.0 / zoom(v), ui.FACE_MEDIUM) } }
+                    // Up and to the right of the icon, where iOS puts it.
+                    if waiting > 0 { v.row("count", ui.Box { w: .Fill, h: .Hug, justify: .Center, pad: ui.Insets { left: 34.0, top: 3.0, right: 0.0, bottom: 0.0 } }) { mut v => { v.decorative(); alarm(mut v, "n", "$waiting") } } }
                 }
             }
         }
@@ -47,24 +53,42 @@ fn notice(a: App, mut v: ui.View<Msg>) {
     }
 }
 
+/// The server doesn't take the token, or there is none. It isn't gone, so this doesn't say "Offline".
+fn sign_in(a: App, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { bg: .Some(mix(AMBER, 0.14)), pad: ui.Insets.xy(SIDE, 6.0) })
+    v.row("sign-in", ui.Box { style: st, w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+        line(mut v, "t", "Sign in required", a.w - SIDE * 2.0 - 10.0 - 32.0 - v.measure_text("Sign in", font(v, 15.0, ui.FACE_MEDIUM)), AMBER, 15.0, ui.FACE_MEDIUM)
+        v.space()
+        button(mut v, "go", "Sign in", .Main, .Configure)
+    }
+}
+
 fn title(a: App, mut v: ui.View<Msg>, name: str) {
     v.row("title", ui.Box { w: .Fill, h: px(52.0), gap: 8.0, align: .Center }) { mut v =>
         say(mut v, "t", name, T1, 26.0, ui.FACE_BOLD)
         v.space()
-        if a.link != .Live && !a.server.is_empty() { say(mut v, "s", link_name(a.link), if a.link == .Offline { BAD } else { T2 }, 14.0) }
+        link_mark(a, mut v)
     }
 }
 
-fn link_name(link: Link) -> str { match link { .Live => "Live", .Connecting => "Connecting", .Offline => "Offline" } }
+/// Says when the server isn't there. The bar above everything already says when to sign in.
+fn link_mark(a: App, mut v: ui.View<Msg>) {
+    if a.server.is_empty() || a.link == .Live || a.link == .SignIn { return }
+    say(mut v, "s", link_name(a.link), link_tone(a.link), 14.0)
+}
+
+fn link_name(link: Link) -> str { match link { .Live => "Live", .Connecting => "Connecting", .Offline => "Offline", .SignIn => "Sign in required" } }
+fn link_tone(link: Link) -> u32 { match link { .Live => GOOD, .Offline => BAD, .Connecting => T2, .SignIn => AMBER } }
 
 /// The scrolling body of a tab. Each has its own key, which keeps its place.
 fn page() -> ui.Box { ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: SIDE, top: 4.0, right: SIDE, bottom: 24.0 } } }
 
-/// Shown in place of a list until Core has answered.
+/// Shown in place of a list until the server has answered.
 fn nothing_yet(a: App, mut v: ui.View<Msg>) {
     v.col("empty", ui.Box { w: .Fill, h: .Hug, gap: 14.0, align: .Center, pad: ui.Insets.xy(0.0, 60.0) }) { mut v =>
         say(mut v, "t", if a.server.is_empty() { "No server yet" } else { link_name(a.link) }, T2)
-        if a.server.is_empty() || a.link == .Offline { button(mut v, "set", "Configure Server & Token", .Main, .Configure) }
+        if a.server.is_empty() { button(mut v, "set", "Connect to server", .Main, .Configure) }
+        else if a.link == .Offline { button(mut v, "again", "Try again", .Main, .Reconnect); button(mut v, "set", "Change server", .Plain, .Configure) }
     }
 }
 
@@ -84,9 +108,7 @@ fn things(a: App, mut v: ui.View<Msg>) {
     v.scroll("things-${a.workspace}", page()) { mut v =>
         title(a, mut v, "Things")
         let .Some(at) = a.world.workspace_ix(a.workspace) else { nothing_yet(a, mut v); return }
-        let items: Vec<Pill> = []
-        for x in a.world.workspaces { items.push(Pill { label: x.name.clone(), on: x.id == a.workspace, msg: .Pick { id: x.id.clone() } }) }
-        pills(mut v, "workspaces", items, w)
+        workspace_picker(a, mut v, w)
         for i in 0..a.world.widgets.len() {
             if a.world.widgets[i].workspace != a.workspace { continue }
             v.spacer("gap-$i", px(1.0), px(12.0))
@@ -98,18 +120,57 @@ fn things(a: App, mut v: ui.View<Msg>) {
         if empty { none_yet(mut v, "Nothing in this workspace yet") }
         thing_list(a, mut v, "here", a.world.workspaces[at].name, a.workspace, w)
         let up = a.world.workspaces[at].parent.clone()
-        if a.world.workspace_ix(up) is .Some(p) { thing_list(a, mut v, "up", "From ${a.world.workspaces[p].name}", up, w) }
+        if a.world.workspace_ix(up) is .Some(_) { thing_list(a, mut v, "up", "From ${a.world.path(up)}", up, w) }
+        // Private means not taking access from the workspace above, so one at the top has nothing to switch.
+        if a.world.workspace_ix(up) is .None { return }
         let private = a.world.workspaces[at].private
         section(mut v, "sharing", "Sharing", w)
-        v.stack("private", ui.Box { w: .Fill, h: px(52.0) }) { mut v =>
+        v.stack("private", ui.Box { w: .Fill, h: tall(v, 52.0) }) { mut v =>
             press(mut v, "Private workspace", ui.Style {}, 0, .Private { on: !private })
             v.describe_switch(private)
             v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 12.0, align: .Center }) { mut v =>
                 v.decorative()
-                v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v => { say(mut v, "n", "Private"); line(mut v, "u", "Doesn't inherit access from parent", w - 58.0, T2, 14.0) } }
+                v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v => { say(mut v, "n", "Private"); line(mut v, "u", "Not shared with ${a.world.path(up)}", w - 58.0, T2, 14.0) } }
                 let track = v.style(ui.Style { radius: 14.0, bg: .Some(tone(if private { GOLD } else { FILL2 })), pad: ui.Insets.all(2.0) })
                 let knob = v.style(ui.Style { radius: 12.0, bg: .Some(tone(if private { INK } else { T1 })) })
                 v.row("switch", ui.Box { style: track, w: px(46.0), h: px(28.0), justify: if private { .End } else { .Start } }) { mut v => v.rect("k", ui.Box { style: knob, w: px(24.0), h: px(24.0) }) }
+            }
+        }
+    }
+}
+
+/// Where you are, and the whole tree of workspaces after a tap.
+fn workspace_picker(a: App, mut v: ui.View<Msg>, w: f32) {
+    let open = a.expanded == .Some(.Workspace)
+    let st = v.style(ui.Style { radius: 12.0, border_w: 1.0, border: .Some(tone(LINE)), bg: .Some(tone(BAND)), clip_children: true })
+    v.col("workspaces", ui.Box { style: st, w: .Fill, h: .Hug }) { mut v =>
+        v.stack("now", ui.Box { w: .Fill, h: tall(v, 50.0) }) { mut v =>
+            press(mut v, "Workspace", ui.Style { pressed_bg: .Some(mix(0xffffff, 0.05)) }, 0, .Expand { slot: .Workspace })
+            let path = a.world.path(a.workspace)
+            v.describe(if open { ui.EXPANDED } else { 0u8 }, path)
+            v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 10.0, align: .Center, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+                v.decorative()
+                icon(mut v, "i", "square.stack.3d.up", 18.0, GOLD)
+                line(mut v, "n", path, w - 90.0, T1, BODY, ui.FACE_MEDIUM)
+                v.space()
+                icon(mut v, "c", if open { "chevron.up" } else { "chevron.down" }, 13.0)
+            }
+        }
+        if !open { return }
+        for (i, depth) in a.world.tree() {
+            let x = a.world.workspaces[i]
+            let on = x.id == a.workspace
+            let left = std.num.min(depth, 6).to_f32() * 20.0
+            rule(mut v, "line-${x.id}")
+            v.stack("ws-${x.id}", ui.Box { w: .Fill, h: px(TOUCH) }) { mut v =>
+                press(mut v, x.name, ui.Style { pressed_bg: .Some(mix(0xffffff, 0.05)) }, if on { ui.SELECTED } else { 0u8 }, .Pick { id: x.id.clone() })
+                v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, pad: ui.Insets { left: 14.0 + left, top: 0.0, right: 14.0, bottom: 0.0 } }) { mut v =>
+                    v.decorative()
+                    line(mut v, "n", x.name, w - left - 90.0, if on { GOLD } else { T1 }, 15.0)
+                    if x.private { icon(mut v, "p", "lock.fill", 12.0) }
+                    v.space()
+                    if on { icon(mut v, "c", "checkmark", 15.0, GOLD) }
+                }
             }
         }
     }
@@ -124,7 +185,7 @@ fn thing_list(a: App, mut v: ui.View<Msg>, key: str, name: str, workspace: str, 
         for t in a.world.things {
             if t.workspace != workspace { continue }
             rule(mut v, "line-${t.id}")
-            v.row("row-${t.id}", ui.Box { w: .Fill, h: px(60.0), align: .Center }) { mut v =>
+            v.row("row-${t.id}", ui.Box { w: .Fill, h: tall(v, 60.0), align: .Center }) { mut v =>
                 let (mark, rgb) = kind_mark(t.kind)
                 let page = !page_of(t, a.server).is_empty()
                 let room = w - 48.0 - (if page { TOUCH } else { 0.0 })
@@ -135,7 +196,7 @@ fn thing_list(a: App, mut v: ui.View<Msg>, key: str, name: str, workspace: str, 
                         tile(mut v, "i", mark, rgb)
                         v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
                             line(mut v, "n", t.name, room, T1, BODY, ui.FACE_MEDIUM)
-                            line(mut v, "k", if t.device.is_empty() { t.kind.clone() } else { "${t.kind} · ${a.world.device_name(t.device)}" }, room, T2, 14.0)
+                            line(mut v, "k", if t.device.is_empty() { kind_label(t.kind) } else { "${kind_label(t.kind)} · ${a.world.device_name(t.device)}" }, room, T2, 14.0)
                         }
                     }
                 }
@@ -146,19 +207,24 @@ fn thing_list(a: App, mut v: ui.View<Msg>, key: str, name: str, workspace: str, 
     }
 }
 
-/// The unit file of one Thing, to read.
+/// One Thing, to read: the text of instructions and skills, and the unit file of the rest.
 fn unit(a: App, mut v: ui.View<Msg>) {
     let .Some(i) = a.world.thing_ix(a.thing) else { return }
     let t = a.world.things[i]
-    v.row("head", ui.Box { w: .Fill, h: px(56.0), align: .Center, pad: ui.Insets { left: 4.0, top: 0.0, right: SIDE, bottom: 0.0 } }) { mut v =>
+    let has_note = !t.note().is_empty()
+    let room = a.w - 8.0 - TOUCH * (if has_note { 3.0 } else { 2.0 }) - 16.0
+    v.row("head", ui.Box { w: .Fill, h: tall(v, 56.0), align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
         icon_button(mut v, "back", "chevron.left", "Back", .CloseThing)
         v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
-            line(mut v, "n", t.name, a.w - 64.0, T1, 17.0, ui.FACE_SEMIBOLD)
-            line(mut v, "k", t.kind, a.w - 64.0, T2, 13.0)
+            line(mut v, "n", t.name, room, T1, 17.0, ui.FACE_SEMIBOLD)
+            line(mut v, "k", kind_label(t.kind), room, T2, 13.0)
         }
+        if has_note { icon_button(mut v, "raw", if a.raw { "doc.text" } else { "curlybraces" }, if a.raw { "Show text" } else { "Show unit file" }, .Raw) }
+        copy_button(mut v, "copy", "Copy", a.copied == "unit", .CopyThing, 8.0, false)
     }
     rule(mut v, "under")
     v.scroll("unit-${t.id}", ui.Box { w: .Fill, h: .Fill, gap: 4.0, pad: ui.Insets.all(SIDE) }) { mut v =>
+        if has_note && !a.raw { if a.pages.get_view("unit") is .Some(p) { rich(a, mut v, "unit", p, a.w - SIDE * 2.0) }; return }
         let lines = t.toml.split("\n")
         for n in 0..lines.len() {
             let s = lines[n]
@@ -169,297 +235,125 @@ fn unit(a: App, mut v: ui.View<Msg>) {
     }
 }
 
-// --- Sessions ---
-
-/// How many sessions get a pill. The rest are one tap further, in the full list.
-const SESSION_PILLS: u64 = 3
-const BUBBLE: f32 = 14.0
-/// A message longer than this is cut: nobody reads a whole log on a phone, and measuring it stalls the screen.
-const TURN_MAX: u64 = 6000
-
-/// Breaks transcript text into lines before drawing, so a redraw doesn't measure every word again.
-pub fn App.wrap_turns(mut a: App, host: u64) needs { ui.WindowHost } {
-    let .Some(i) = a.world.session_ix(a.session) else { return }
-    if a.wrapped_w != a.w { a.wrapped = Map.new<str, str>(); a.wrapped_w = a.w }
-    let missing = false
-    for t in a.world.sessions[i].turns { if a.wrapped.get_view(t.text) is .None { missing = true; break } }
-    if !missing { return }
-    let next = Map.new<str, str>()
-    for t in a.world.sessions[i].turns {
-        if next.contains(t.text) { continue }
-        let out = match a.wrapped.remove(t.text) {
-            .Some(old) => move old
-            .None => {
-                let short = if t.text.len() > TURN_MAX { "${t.text[0..t.text.floor_char_boundary(TURN_MAX)]}…" } else { t.text.clone() }
-                wrap(short, turn_room(a.w, t.role), |s| ui.WindowHost.measure_text(host, s, BODY, 0, ""))
-            }
-        }
-        next.insert(t.text.clone(), out)
-    }
-    a.wrapped = move next
-}
-
-fn turn_room(w: f32, role: str) -> f32 { w - SIDE * 2.0 - (if role == "user" { BUBBLE * 2.0 + 36.0 } else { 2.0 }) }
-
-fn sessions(a: App, mut v: ui.View<Msg>) {
-    let .Some(i) = a.world.session_ix(a.session) else {
-        v.scroll("no-sessions", page()) { mut v =>
-            title(a, mut v, "Sessions")
-            if a.world.workspaces.is_empty() { nothing_yet(a, mut v) } else { say(mut v, "t", "No sessions", T2) }
-        }
-        return
-    }
-    if a.all_sessions { session_list(a, mut v); return }
-    let s = a.world.sessions[i]
-    let w = a.w - SIDE * 2.0
-    if a.typing == .Nothing {
-        v.col("head", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: SIDE, top: 4.0, right: SIDE, bottom: 12.0 } }) { mut v =>
-            title(a, mut v, "Sessions")
-            // The open one first, so it always has a pill.
-            let items: Vec<Pill> = [Pill { label: s.title.clone(), on: true, msg: .PickSession { id: s.id.clone() } }]
-            for x in a.world.sessions {
-                if x.id != s.id && items.len() < SESSION_PILLS { items.push(Pill { label: x.title.clone(), on: false, msg: .PickSession { id: x.id.clone() } }) }
-            }
-            if a.world.sessions.len() > items.len() { items.push(Pill { label: "All ${a.world.sessions.len()}", on: false, msg: .AllSessions { open: true } }) }
-            pills(mut v, "sessions", items, w)
-        }
-        rule(mut v, "under")
-    }
-    v.stack("talk", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-        // Tapping anywhere in the conversation puts the keyboard away.
-        if a.typing != .Nothing { press(mut v, "Close keyboard", ui.Style { pressed_bg: .Some(tone(0, 0.0)) }, 0, .Type { field: .Nothing }) }
-        v.scroll("turns-${s.id}", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(SIDE) }) { mut v =>
-            v.col("in", ui.Box { w: .Fill, h: .Hug, gap: 14.0 }) { mut v =>
-                for t in 0..s.turns.len() { turn(mut v, a, t, s.turns[t], w) }
-                for h in 0..s.helpers.len() { helper(mut v, h, s.helpers[h], w) }
-            }
-        }
-    }
-    v.col("foot", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: 12.0, top: 8.0, right: 12.0, bottom: 8.0 } }) { mut v =>
-        if s.ask is .Some(ask) { if a.typing != .Draft { ask_card(mut v, a, s, ask) } }
-        if a.targets { targets(a, mut v, s) }
-        if a.typing != .Secret { composer(a, mut v, s) }
-    }
-}
-
-fn session_list(a: App, mut v: ui.View<Msg>) {
-    let w = a.w - SIDE * 2.0
-    v.scroll("all-sessions", page()) { mut v =>
-        title(a, mut v, "Sessions")
-        for s in a.world.sessions {
-            rule(mut v, "line-${s.id}")
-            v.stack("row-${s.id}", ui.Box { w: .Fill, h: px(62.0) }) { mut v =>
-                press(mut v, s.title, ui.Style { pressed_bg: .Some(mix(0xffffff, 0.05)) }, if s.id == a.session { ui.SELECTED } else { 0u8 }, .PickSession { id: s.id.clone() })
-                v.col("face", ui.Box { w: .Fill, h: .Fill, gap: 2.0, justify: .Center }) { mut v =>
-                    v.decorative()
-                    line(mut v, "n", s.title, w, if s.id == a.session { GOLD } else { T1 }, BODY, ui.FACE_MEDIUM)
-                    line(mut v, "d", "${driver_label(s.driver)} · ${a.world.device_name(s.device)} · ${s.status}", w, T2, 14.0)
-                }
-            }
-        }
-        rule(mut v, "last")
-    }
-}
-
-fn turn(mut v: ui.View<Msg>, a: App, i: u64, t: Turn, w: f32) {
-    let text = match a.wrapped.get_view(t.text) { .Some(done) => done.to_owned(), .None => "" }
-    match t.role {
-        "user" => v.row_at("turn", i, ui.Box { w: .Fill, h: .Hug, justify: .End }) { mut v =>
-            let st = v.style(ui.Style { radius: 16.0, bg: .Some(tone(FILL)), pad: ui.Insets.xy(BUBBLE, 10.0) })
-            v.col("b", ui.Box { style: st, w: .Hug, h: .Hug }) { mut v => say(mut v, "t", text) }
-        }
-        "assistant" => v.col_at("turn", i, ui.Box { w: .Fill, h: .Hug }) { mut v => say(mut v, "t", text) }
-        // Smaller than it was measured for, which makes room for the bar.
-        "thinking" => v.row_at("turn", i, ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v => {
-            let bar = v.style(ui.Style { bg: .Some(tone(FILL2)), radius: 1.0 })
-            v.rect("bar", ui.Box { style: bar, w: px(2.0), h: .Fill })
-            say(mut v, "t", first_lines(text, THOUGHT_LINES), T2, 14.0)
-        } }
-        "system" => v.col_at("turn", i, ui.Box { w: .Fill, h: .Hug }) { mut v => say(mut v, "t", text, T2) }
-        _ => v.row_at("turn", i, ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v => { icon(mut v, "i", "checkmark", 14.0); line(mut v, "t", t.text, w - 24.0, T2, 14.0) } }
-    }
-}
-
-const THOUGHT_LINES: u64 = 4
-
-/// The first `most` lines that have something on them.
-pub fn first_lines(s: str, most: u64) -> str {
-    let lines = [x.clone() for x in s.split("\n") if !x.trim().is_empty()]
-    if lines.len() <= most { return std.text.join(lines, "\n") }
-    let out = std.text.join([lines[i].clone() for i in 0..most], "\n")
-    out.push("…")
-    out
-}
-
-fn helper(mut v: ui.View<Msg>, i: u64, h: Helper, w: f32) {
-    let st = v.style(ui.Style { radius: 12.0, border_w: 1.0, border: .Some(tone(LINE)), pad: ui.Insets.xy(14.0, 10.0) })
-    v.col_at("helper", i, ui.Box { style: st, w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
-        line(mut v, "n", h.name, w - 30.0, T1, 15.0, ui.FACE_MEDIUM)
-        line(mut v, "s", "${driver_label(h.driver)} · ${h.status}", w - 30.0, T2, 14.0)
-    }
-}
-
-/// The value goes straight to Core. The session only learns that it exists.
-fn ask_card(mut v: ui.View<Msg>, a: App, s: Session, ask: Ask) {
-    let st = v.style(ui.Style { radius: 14.0, border_w: 1.0, border: .Some(mix(GOLD, 0.62)), bg: .Some(mix(GOLD, 0.12)), pad: ui.Insets.all(14.0) })
-    let w = a.w - 24.0 - 30.0
-    v.col("ask", ui.Box { style: st, w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
-        v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
-            tile(mut v, "lock", "lock", GOLD)
-            v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
-                line(mut v, "a", ask.label, w - 46.0, T1, BODY, ui.FACE_SEMIBOLD)
-                line(mut v, "b", "${driver_label(s.driver)} never sees it", w - 46.0, T2, 14.0)
-            }
-        }
-        if !ask.allow.is_empty() { prose(mut v, "allow", "Only goes to ${ask.allow}", w, T2, 14.0) }
-        let dots = ""
-        for i in 0..a.secret.len() { if a.secret.is_char_boundary(i) && dots.len() < 96 { dots.push("•") } }
-        field(mut v, "secret", "Secret value", dots, w, a.typing == .Secret, .Secret)
-        v.row("go", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
-            button(mut v, "save", "Save", .Main, .SecretSave)
-            button(mut v, "no", "Decline", .Plain, .SecretDecline)
-        }
-    }
-}
-
-fn targets(a: App, mut v: ui.View<Msg>, s: Session) {
-    let st = v.style(ui.Style { radius: 14.0, border_w: 1.0, border: .Some(tone(LINE)), bg: .Some(tone(BAND)), pad: ui.Insets.xy(14.0, 4.0) })
-    v.col("targets", ui.Box { style: st, w: .Fill, h: .Hug }) { mut v =>
-        for d in a.world.devices {
-            let on = d.id == s.device
-            v.stack("to-${d.id}", ui.Box { w: .Fill, h: px(TOUCH) }) { mut v =>
-                press(mut v, d.name, ui.Style {}, if on { ui.SELECTED | ui.DISABLED } else if !d.online { ui.DISABLED } else { 0u8 }, .Handoff { device: d.id.clone() })
-                v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 10.0, align: .Center }) { mut v =>
-                    v.decorative()
-                    icon(mut v, "i", device_icon(d.os))
-                    line(mut v, "n", d.name, a.w - 170.0, if d.online { T1 } else { T2 })
-                    v.space()
-                    if on { icon(mut v, "c", "checkmark", 16.0, GOLD) } else if !d.online { say(mut v, "s", "Offline", T2, 14.0) }
-                }
-            }
-        }
-    }
-}
-
-const FIELD_LINES: u64 = 5
-
-/// A text field. Blood draws it; the system keyboard types into a hidden field in the host, whose caret is
-/// always at the end.
-fn field(mut v: ui.View<Msg>, key: str, label: str, text: str, w: f32, on: bool, which: Field) {
-    let font = ui.Font.sized(BODY, ui.FACE_REGULAR)
-    let lines = wrap(text, w - 30.0, |t| v.measure_text(t, font)).split("\n")
-    // Long text shows its end, where the typing is.
-    let from = if lines.len() > FIELD_LINES { lines.len() - FIELD_LINES } else { 0 }
-    v.stack(key, ui.Box { w: px(w), h: .Hug }) { mut v =>
-        press(mut v, label, ui.Style { radius: 12.0, border_w: 1.0, border: .Some(tone(if on { GOLD } else { FILL2 })), bg: .Some(tone(BG)) }, 0, .Type { field: which })
-        v.col("face", ui.Box { w: .Fill, h: .Hug, min_h: TOUCH, justify: .Center, pad: ui.Insets.xy(12.0, 10.0) }) { mut v =>
-            v.decorative()
-            for i in from..lines.len() {
-                v.row_ix(i - from, ui.Box { w: .Fill, h: px(21.0), align: .Center }) { mut v =>
-                    if text.is_empty() && !on { say(mut v, "hint", label, EDGE) } else { say(mut v, "t", lines[i]) }
-                    if on && i + 1 == lines.len() {
-                        let bar = v.style(ui.Style { bg: .Some(tone(GOLD)) })
-                        v.rect("caret", ui.Box { style: bar, w: px(2.0), h: px(19.0) })
-                    }
-                }
-            }
-        }
-    }
-}
-
-fn composer(a: App, mut v: ui.View<Msg>, s: Session) {
-    v.row("say", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .End }) { mut v =>
-        let running = s.status == "running"
-        field(mut v, "draft", "Message", a.draft, a.w - 24.0 - (8.0 + TOUCH) * (if running { 2.0 } else { 1.0 }), a.typing == .Draft, .Draft)
-        if running {
-            v.stack("stop", ui.Box { w: px(TOUCH), h: px(TOUCH) }) { mut v =>
-                press(mut v, "Stop", ui.Style { radius: 22.0, bg: .Some(tone(FILL)), pressed_bg: .Some(tone(FILL2)) }, 0, .Stop)
-                v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => { v.decorative(); icon(mut v, "i", "stop.fill", 16.0, T1) } }
-            }
-        }
-        let go = !a.draft.trim().is_empty()
-        v.stack("up", ui.Box { w: px(TOUCH), h: px(TOUCH) }) { mut v =>
-            press(mut v, "Send", ui.Style { radius: 22.0, bg: .Some(tone(if go { GOLD } else { FILL })) }, if go { 0u8 } else { ui.DISABLED }, .Send)
-            v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => { v.decorative(); icon(mut v, "i", "arrow.up", 20.0, if go { INK } else { T2 }) } }
-        }
-    }
-    if a.typing != .Nothing { return }
-    v.stack("hand", ui.Box { w: .Fill, h: px(TOUCH) }) { mut v =>
-        press(mut v, "Hand off to another device", ui.Style {}, if a.targets { ui.EXPANDED } else { 0u8 }, .Targets { open: !a.targets })
-        v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
-            v.decorative()
-            dot(mut v, "d", driver_tone(s.driver))
-            line(mut v, "t", "${driver_label(s.driver)} on ${a.world.device_name(s.device)}", a.w - 90.0, T2, 14.0)
-            v.space()
-            icon(mut v, "c", if a.targets { "chevron.down" } else { "chevron.up" }, 14.0)
-        }
-    }
-}
-
 // --- Devices ---
+
+fn device_state(a: App, d: Device) -> (str, u32) {
+    for g in a.world.grants { if g.device == d.id && g.id == d.id && g.status == "pending" { return ("Waiting for approval", AMBER) } }
+    if d.online { ("Online", GOOD) } else { ("Offline", T2) }
+}
+
+/// The grant that lets a device in, which goes when the device is removed.
+fn way_in(a: App, d: Device) -> Option<str> {
+    for g in a.world.grants { if g.device == d.id && g.status == "active" && g.scope == "enroll" { return .Some(g.id.clone()) } }
+    .None
+}
 
 fn devices(a: App, mut v: ui.View<Msg>) {
     let w = a.w - SIDE * 2.0
+    if a.world.device_ix(a.device) is .Some(i) { device(a, mut v, a.world.devices[i], w); return }
     v.scroll("devices", page()) { mut v =>
         title(a, mut v, "Devices")
         if a.world.workspaces.is_empty() { nothing_yet(a, mut v); return }
+        let waiting = [i for i in 0..a.world.grants.len() if a.world.grants[i].status == "pending"]
+        if !waiting.is_empty() {
+            section(mut v, "waiting", "Pending approval", w)
+            for i in waiting { newcomer(a, mut v, a.world.grants[i], w) }
+            section(mut v, "yours", "Your devices", w)
+        }
         if a.world.devices.is_empty() { none_yet(mut v, "No devices yet") }
         for d in a.world.devices {
+            // It is above, with its buttons.
+            if way_in(a, d) is .None && device_state(a, d).0 == "Waiting for approval" { continue }
             rule(mut v, "line-${d.id}")
-            v.col("dev-${d.id}", ui.Box { w: .Fill, h: .Hug, gap: 6.0, pad: ui.Insets.xy(0.0, 14.0) }) { mut v =>
-                v.row("top", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
-                    icon(mut v, "i", device_icon(d.os), 24.0)
-                    line(mut v, "n", d.name, w - 120.0, T1, 17.0, ui.FACE_SEMIBOLD)
-                    v.space()
-                    dot(mut v, "d", if d.online { GOOD } else { EDGE })
-                    say(mut v, "s", if d.online { "Online" } else { "Offline" }, if d.online { GOOD } else { T2 }, 14.0)
+            v.row("dev-${d.id}", ui.Box { w: .Fill, h: tall(v, 68.0), gap: 4.0, align: .Center }) { mut v =>
+                let grant = way_in(a, d)
+                let remove = v.measure_text("Remove device", font(v, 13.0, ui.FACE_MEDIUM)) + 12.0
+                let (state, rgb) = device_state(a, d)
+                v.stack("open", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    press(mut v, d.name, ui.Style { pressed_bg: .Some(mix(0xffffff, 0.05)) }, 0, .OpenDevice { id: d.id.clone() })
+                    v.describe(0, state)
+                    v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 12.0, align: .Center }) { mut v =>
+                        v.decorative()
+                        icon(mut v, "i", device_icon(d.os), 24.0)
+                        let room = w - 40.0 - (if grant is .Some(_) { remove + 4.0 } else { 0.0 })
+                        v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+                            line(mut v, "n", d.name, room, T1, 17.0, ui.FACE_SEMIBOLD)
+                            v.row("s", ui.Box { w: .Fill, h: .Hug, gap: 7.0, align: .Center }) { mut v => { dot(mut v, "d", if rgb == T2 { EDGE } else { rgb }); line(mut v, "t", state, room - 15.0, rgb, 14.0) } }
+                        }
+                    }
                 }
-                prose(mut v, "f", d.fingerprint, w, T2, 13.0, ui.FACE_MONO)
+                let .Some(id) = grant else { return }
+                v.stack("remove", ui.Box { w: px(remove), h: px(TOUCH) }) { mut v =>
+                    press(mut v, "Remove device", ui.Style { radius: 8.0, pressed_bg: .Some(mix(0xffffff, 0.08)) }, 0, .Remove { grant: id })
+                    v.describe(0, d.name)
+                    v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => { v.decorative(); say(mut v, "t", "Remove device", BAD, 13.0, ui.FACE_MEDIUM) } }
+                }
             }
         }
         if !a.world.devices.is_empty() { rule(mut v, "last") }
-        if a.world.grants.is_empty() { return }
-        section(mut v, "grants", "Grants", w)
-        for g in a.world.grants { grant(mut v, a, g, w) }
-        rule(mut v, "end")
     }
 }
 
-fn grant(mut v: ui.View<Msg>, a: App, g: Grant, w: f32) {
+/// A device that asks to be let in. Its fingerprint is here, to compare before saying yes.
+fn newcomer(a: App, mut v: ui.View<Msg>, g: Grant, w: f32) {
     rule(mut v, "grant-line-${g.id}")
     v.col("grant-${g.id}", ui.Box { w: .Fill, h: .Hug, gap: 10.0, pad: ui.Insets.xy(0.0, 12.0) }) { mut v =>
-        v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
-            line(mut v, "s", g.subject, w, if g.status == "revoked" { T2 } else { T1 }, BODY, ui.FACE_MEDIUM)
-            line(mut v, "p", "${g.scope} · ${a.world.device_name(g.device)}", w, T2, 13.0, ui.FACE_MONO)
+        v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+            line(mut v, "s", a.world.device_name(g.device), w, T1, BODY, ui.FACE_SEMIBOLD)
+            line(mut v, "p", "Added by ${g.subject}", w, T2, 14.0)
+            if a.world.device_ix(g.device) is .Some(i) { prose(mut v, "f", a.world.devices[i].fingerprint, w, T2, 13.0, ui.FACE_MONO) }
         }
-        let sure = a.revoking == g.id
         v.row("go", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-            match g.status {
-                "revoked" => say(mut v, "gone", "Revoked", T2, 14.0)
-                _ => {
-                    if g.status == "pending" { button(mut v, "yes", "Approve", .Main, .Approve { id: g.id.clone() }) }
-                    button(mut v, "no", if sure { "Tap again to revoke" } else { "Revoke" }, .Danger, .Revoke { id: g.id.clone() })
-                }
-            }
+            button(mut v, "yes", "Approve", .Main, .Approve { id: g.id.clone() })
+            button(mut v, "no", "Decline", .Plain, .Remove { grant: g.id.clone() })
         }
+    }
+}
+
+fn device(a: App, mut v: ui.View<Msg>, d: Device, w: f32) {
+    v.row("head", ui.Box { w: .Fill, h: tall(v, 56.0), align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+        icon_button(mut v, "back", "chevron.left", "Back", .CloseDevice)
+        line(mut v, "n", d.name, a.w - 72.0, T1, 17.0, ui.FACE_SEMIBOLD)
+    }
+    rule(mut v, "under")
+    v.scroll("device-${d.id}", page()) { mut v =>
+        let (state, rgb) = device_state(a, d)
+        fact(mut v, "Status", state, w, rgb)
+        fact(mut v, "System", match d.os { "macos" => "macOS", "ios" => "iOS", "linux" => "Linux", "windows" => "Windows", _ => plain_words(d.os) }, w)
+        fact(mut v, "Fingerprint", d.fingerprint, w)
+        v.spacer("gap", px(1.0), px(20.0))
+        if way_in(a, d) is .Some(id) { button(mut v, "remove", "Remove device", .Danger, .Remove { grant: id }) }
     }
 }
 
 // --- Settings ---
 
+/// A name with its value under it.
+fn fact(mut v: ui.View<Msg>, name: str, value: str, w: f32, rgb: u32 = T2) {
+    v.col("fact-$name", ui.Box { w: .Fill, h: .Hug, gap: 3.0, pad: ui.Insets.xy(0.0, 12.0) }) { mut v => { say(mut v, "n", name, T1, BODY, ui.FACE_MEDIUM); prose(mut v, "v", value, w, rgb, 14.0) } }
+    rule(mut v, "fact-line-$name")
+}
+
 fn settings(a: App, mut v: ui.View<Msg>) {
     let w = a.w - SIDE * 2.0
     v.scroll("settings", page()) { mut v =>
         title(a, mut v, "Settings")
-        for (name, value, rgb) in [
-            ("Server", if a.server.is_empty() { "Not set" } else { a.server.clone() }, T2)
-            ("Connection", link_name(a.link), match a.link { .Live => GOOD, .Offline => BAD, .Connecting => T2 })
-            ("Signed in as", if a.world.user.is_empty() { "Nobody yet" } else { a.world.user.clone() }, T2)
-        ] {
-            v.col(name, ui.Box { w: .Fill, h: .Hug, gap: 3.0, pad: ui.Insets.xy(0.0, 12.0) }) { mut v => { say(mut v, "n", name, T1, BODY, ui.FACE_MEDIUM); prose(mut v, "v", value, w, rgb, 14.0) } }
-            rule(mut v, "l-$name")
+        section(mut v, "server", "Server", w)
+        fact(mut v, "Status", link_name(a.link), w, link_tone(a.link))
+        fact(mut v, "Address", if a.server.is_empty() { "Not set" } else { a.server.clone() }, w)
+        let away = a.server.is_empty() || !a.token || a.link == .SignIn
+        if !away { fact(mut v, "Signed in as", if a.world.user.is_empty() { "Nobody" } else { a.world.user.clone() }, w) }
+        v.row("go", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets.xy(0.0, 14.0) }) { mut v =>
+            if away { v.row("in", ui.Box { w: .Fill, h: px(50.0) }) { mut v => wide_button(mut v, "Connect to server", .Main, .Configure) }; return }
+            button(mut v, "again", "Reconnect", .Plain, .Reconnect)
+            button(mut v, "set", "Change server", .Plain, .Configure)
         }
-        v.spacer("gap", px(1.0), px(20.0))
-        button(mut v, "set", "Configure Server & Token", .Main, .Configure)
+        section(mut v, "defaults", "New sessions", w)
+        let drivers = a.drivers("")
+        choice(a, mut v, .Driver, "Agent", if a.driver.is_empty() { drivers[0].clone() } else { a.driver.clone() }, w, [Choice { id: d.clone(), name: driver_label(d), note: "", depth: 0 } for d in drivers])
+        choice(a, mut v, .Mode, "Access", if a.mode.is_empty() { DEFAULT_MODE } else { a.mode }, w, mode_choices(a.modes(a.driver, "")))
+        section(mut v, "about", "The One App", w)
+        fact(mut v, "Version", if a.version.is_empty() { "Unknown" } else { a.version.clone() }, w)
+        if a.token && !a.server.is_empty() { v.spacer("gap", px(1.0), px(20.0)); button(mut v, "out", "Sign out", .Danger, .SignOut) }
     }
 }

@@ -18,6 +18,8 @@ pub linear struct Core {
     memory: Memory,
     /// The same table as `AppServer.replies`. Take its lock last.
     replies: std.sync.Shared<std.sync.Mutex<PendingReplies>>,
+    /// The same plugins as `AppServer.plugins`, for `Services`. Never take a turn on them with Core's lock held.
+    plugins: Plugins,
 }
 
 /// What is fine to lose in a restart.
@@ -25,6 +27,8 @@ priv struct Memory {
     challenges: Map<str, Challenge>,
     pages: Map<str, PageTicket>,
     layouts: Map<str, Layout>,
+    /// The widgets that are being drawn, by the key of their layout, each with a number of its own.
+    drawing: Map<str, u64>,
     types: Map<str, TypeShape>,
     /// The nonces of signed commands Core took, and until when each command would still be fresh.
     seen_nonces: Map<str, i64>,
@@ -34,24 +38,100 @@ priv struct Memory {
     public_url: str,
     /// Waiting for the plugins that listen.
     events: Vec<one.core.plugin_host.Event>,
+    loaded: Loaded,
+    /// What agents are writing, by session.
+    live: Map<str, LiveText>,
+    /// When each session's device last got a message that it hasn't signed yet.
+    handed: Map<str, i64>,
+    /// The agents each device has, as JSON objects.
+    catalogs: Map<str, Vec<str>>,
+}
+
+/// What the plugins registered when they were loaded. A plugin can keep the others waiting while it calls a website, so
+/// whatever only needs to know what there is reads this.
+priv struct Loaded {
+    registry: one.core.plugin_host.Registry,
+    /// The names of the plugins that run, by id.
+    names: Map<str, str>,
+    /// The answer of `GET /api/plugins`.
+    plugins_json: str,
 }
 
 /// The running server.
 ///
-/// It has three locks. Plugin code calls back into Core, so hold `plugins` before `core` and never the other
-/// way round. A plugin may hold `plugins` for as long as it waits for a device or a website, so whatever has to
-/// be quick stays away from it. `core` and `replies` are only ever held for a moment.
+/// It has three locks. Plugin code calls back into Core, so take a turn on `plugins` before `core` and never the
+/// other way round. A plugin may keep its turn for as long as it waits for a website, so whatever has to be quick stays
+/// away from it. `core` and `replies` are only ever held for a moment.
 pub linear struct AppServer {
     priv core: std.sync.Shared<std.sync.Mutex<Core>>,
-    priv plugins: std.sync.Shared<std.sync.Mutex<one.core.plugin_host.PsHost>>,
+    priv plugins: Plugins,
     priv replies: std.sync.Shared<std.sync.Mutex<PendingReplies>>,
     /// Whether this start made the database.
     priv is_fresh: bool,
+    /// What the request says in `X-UTC-Offset-Minutes`.
+    priv asked_offset: Option<i64> = .None,
+}
+
+/// The plugins, which run one call at a time.
+///
+/// Whoever has the turn has the host too, and `slot` is empty meanwhile. A call that waits for a device puts the host
+/// back and gives up its turn until the answer is there, so a slow device holds up only the call that asked it.
+pub linear struct Plugins {
+    priv slot: std.sync.Shared<std.sync.Mutex<one.core.plugin_host.PsHost>>,
+    priv turn: std.sync.Shared<std.sync.Semaphore>,
+}
+
+priv fn Plugins.new() -> Plugins {
+    Plugins { slot: std.sync.Shared.new_mutex(one.core.plugin_host.PsHost.new()), turn: std.sync.Shared.new(std.sync.Semaphore.new(1)) }
+}
+
+pub fn Plugins.share(p: Plugins) -> Plugins { Plugins { slot: p.slot.share(), turn: p.turn.share() } }
+
+pub fn Plugins.release(move p: Plugins) {
+    let Plugins { slot, turn } = move p
+    std.sync.Shared.release_mutex(move slot)
+    std.sync.Shared.release(move turn)
+}
+
+/// Ends the turn of whoever has `host`, which is an empty one from here on.
+pub fn Plugins.let_go(p: Plugins, mut host: one.core.plugin_host.PsHost) {
+    swap_host(p, mut host)
+    std.sync.Shared.with<std.sync.Semaphore, ()>(p.turn, |s: std.sync.Semaphore| { s.release(1) })
+}
+
+/// Waits for a turn and gets the plugins.
+pub fn Plugins.take_back(p: Plugins, mut host: one.core.plugin_host.PsHost) {
+    std.sync.Shared.with<std.sync.Semaphore, ()>(p.turn, |s: std.sync.Semaphore| { s.acquire(1) })
+    swap_host(p, mut host)
+}
+
+priv fn swap_host(p: Plugins, mut host: one.core.plugin_host.PsHost) {
+    std.sync.Shared.with_mutex<one.core.plugin_host.PsHost, ()>(p.slot, |mut there: one.core.plugin_host.PsHost| {
+        let mine = std.mem.replace(mut host, one.core.plugin_host.PsHost.new())
+        host = std.mem.replace(mut there, move mine)
+    })
+}
+
+/// Runs `f` with the plugins, once it's their turn.
+pub fn Plugins.with<R>(p: Plugins, f: |mut one.core.plugin_host.PsHost| -> R from { f } fails E) -> R fails E {
+    let host = one.core.plugin_host.PsHost.new()
+    p.take_back(mut host)
+    defer p.let_go(mut host)
+    f(mut host)?
+}
+
+/// The same, or `.None` when another call is running.
+pub fn Plugins.try_with<R>(p: Plugins, f: |mut one.core.plugin_host.PsHost| -> R from { f } fails E) -> Option<R> fails E {
+    if !std.sync.Shared.with<std.sync.Semaphore, bool>(p.turn, |s: std.sync.Semaphore| -> bool { s.try_acquire(1) }) { return .None }
+    let host = one.core.plugin_host.PsHost.new()
+    swap_host(p, mut host)
+    defer p.let_go(mut host)
+    .Some(f(mut host)?)
 }
 
 /// Handles for `Services` and `Routes`, for running the server's routes without `serve`.
 pub fn AppServer.share_core(app: AppServer) -> std.sync.Shared<std.sync.Mutex<Core>> { app.core.share() }
-pub fn AppServer.share_plugins(app: AppServer) -> std.sync.Shared<std.sync.Mutex<one.core.plugin_host.PsHost>> { app.plugins.share() }
+pub fn AppServer.share_plugins(app: AppServer) -> Plugins { app.plugins.share() }
 
 priv const KEY_FILE: str = "server.key"
 priv const OWNER_TOKEN_FILE: str = "owner.token"
@@ -74,12 +154,13 @@ pub fn AppServer.open(cfg: ServerConfig) -> AppServer needs { Base } fails { Sta
             }
         }
         open_owner(mut store, cfg)?
-        let memory = Memory { challenges: Map.new(), pages: Map.new(), layouts: Map.new(), types: Map.new(), seen_nonces: Map.new(), google_client: .None, public_url: "", events: [] }
+        let memory = Memory { challenges: Map.new(), pages: Map.new(), layouts: Map.new(), drawing: Map.new(), types: Map.new(), seen_nonces: Map.new(), google_client: .None, public_url: "", events: [], loaded: Loaded { registry: one.core.plugin_host.Registry.new(), names: Map.new(), plugins_json: "{\"plugins\":[],\"problems\":[]}" }, live: Map.new(), handed: Map.new(), catalogs: Map.new() }
         let replies = std.sync.Shared.new_mutex(PendingReplies { waits: Map.new() })
+        let plugins = Plugins.new()
         AppServer {
             replies: replies.share(),
-            core: std.sync.Shared.new_mutex(Core { cfg: cfg.clone(), store, db, key, hub, memory, replies }),
-            plugins: std.sync.Shared.new_mutex(one.core.plugin_host.PsHost.new()),
+            plugins: plugins.share(),
+            core: std.sync.Shared.new_mutex(Core { cfg: cfg.clone(), store, db, key, hub, memory, replies, plugins }),
             is_fresh,
         }
     } catch {
@@ -93,13 +174,11 @@ pub fn AppServer.open(cfg: ServerConfig) -> AppServer needs { Base } fails { Sta
 
 /// Lets go of the server. The databases close once the layers made from it are gone too.
 pub fn AppServer.close(move app: AppServer) needs { std.sys.Fs } {
-    let AppServer { core, plugins, replies, is_fresh: _ } = move app
+    let AppServer { core, plugins, replies, is_fresh: _, asked_offset: _ } = move app
     std.sync.Shared.release_mutex(move replies)
-    release_plugins(move plugins)
+    Plugins.release(move plugins)
     release_core(move core)
 }
-
-priv fn release_plugins(move plugins: std.sync.Shared<std.sync.Mutex<one.core.plugin_host.PsHost>>) { std.sync.Shared.release_mutex(move plugins) }
 
 priv fn release_replies(move replies: std.sync.Shared<std.sync.Mutex<PendingReplies>>) { std.sync.Shared.release_mutex(move replies) }
 
@@ -108,13 +187,19 @@ priv fn replies_of(core: std.sync.Shared<std.sync.Mutex<Core>>) -> std.sync.Shar
     std.sync.Shared.with_mutex<Core, std.sync.Shared<std.sync.Mutex<PendingReplies>>>(core, |mut c: Core| -> std.sync.Shared<std.sync.Mutex<PendingReplies>> { c.replies.share() })
 }
 
+/// Another handle to the plugins of Core's server.
+priv fn plugins_of(core: std.sync.Shared<std.sync.Mutex<Core>>) -> Plugins {
+    std.sync.Shared.with_mutex<Core, Plugins>(core, |mut c: Core| -> Plugins { c.plugins.share() })
+}
+
 /// Gives up one handle. The last one closes the databases.
 priv fn release_core(move core: std.sync.Shared<std.sync.Mutex<Core>>) needs { std.sys.Fs } {
     std.sync.Shared.release_mutex_with(move core, |move c: Core| { Core.close(move c) })
 }
 
 pub fn Core.close(move c: Core) needs { std.sys.Fs } {
-    let Core { cfg: _, store, db, key: _, hub: _, memory: _, replies } = move c
+    let Core { cfg: _, store, db, key: _, hub: _, memory: _, replies, plugins } = move c
+    Plugins.release(move plugins)
     std.sync.Shared.release_mutex(move replies)
     bsqlite.Database.close(move db)
     one.core.store.Store.close(move store)
@@ -215,7 +300,14 @@ priv fn with_lock<R>(core: std.sync.Shared<std.sync.Mutex<Core>>, f: |mut Core| 
     std.sync.Shared.with_mutex<Core, R>(core, f)?
 }
 
-/// Runs `f` with the plugins' lock held.
+/// Runs `f` with the plugins. Never call this inside itself.
 pub fn AppServer.with_plugins<R>(app: AppServer, f: |mut one.core.plugin_host.PsHost| -> R from { f } fails E) -> R fails E {
-    std.sync.Shared.with_mutex<one.core.plugin_host.PsHost, R>(app.plugins, f)?
+    app.plugins.with<R>(f)?
+}
+
+/// How far the caller's clocks are ahead of UTC now: what the request says, or else this computer's own.
+pub fn AppServer.utc_offset_minutes(app: AppServer) -> i64 needs { std.sys.Clock } {
+    if app.asked_offset is .Some(minutes) { return minutes }
+    let seconds = try { std.sys.Clock.zone_offset(std.sys.Clock.wall())? } catch { std.sys.IoError { .. } => 0 }
+    seconds / 60
 }

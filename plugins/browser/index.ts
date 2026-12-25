@@ -1,14 +1,17 @@
 /// <reference path="../plugin-api.d.ts" />
 
+// The config keys that change how the browser runs.
+const SETTINGS = ["extensions", "one_password", "sync_cookies"];
 const ONE_PASSWORD_HOST = "com.1password.1password";
 
 function checkUrl(text: string): string {
+  if (!URL.canParse(text)) throw new Error(`"${text}" isn't a web address. Use one like https://example.com.`);
   const url = new URL(text);
   if (url.protocol !== "https:" && url.protocol !== "http:") throw new Error("Only https:// and http:// pages can be opened.");
   return url.href;
 }
 
-const TAB = { tab: { type: "string", description: "A tab id from tabs_list or tabs.open." } };
+const TAB = { tab: { type: "string", description: "A tab id from tabs_list or tabs_open." } };
 const LIMIT = { limit: { type: "integer", minimum: 1, maximum: 500 } };
 
 export default {
@@ -46,7 +49,7 @@ export default {
       if (type_id === "browser-profile") await applySettings((await ctx.thing.get(thing_id))!);
     });
     ctx.event.on("thing.updated", async ({ thing_id, type_id, changed }) => {
-      if (type_id === "browser-profile" && changed.includes("config")) await applySettings((await ctx.thing.get(thing_id))!);
+      if (type_id === "browser-profile" && SETTINGS.some((key) => changed.includes(key))) await applySettings((await ctx.thing.get(thing_id))!);
     });
 
     ctx.surface.register({

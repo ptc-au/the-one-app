@@ -7,6 +7,9 @@ pub const BG: u32 = 0x171717
 pub const BAND: u32 = 0x1d1d1d
 pub const FILL: u32 = 0x292929
 pub const FILL2: u32 = 0x353535
+pub const FILL3: u32 = 0x4a4a4a
+/// Behind code and output.
+pub const DEEP: u32 = 0x111111
 pub const LINE: u32 = 0x2f2f2f
 pub const EDGE: u32 = 0x767676
 pub const GOLD: u32 = 0xdcb35c
@@ -63,15 +66,19 @@ fn ink(mut v: ui.View<Msg>, rgb: u32, size: f32, face: u8) -> ui.StyleId {
 
 pub fn say(mut v: ui.View<Msg>, key: str, s: str, rgb: u32 = T1, size: f32 = 13.0, face: u8 = SANS) {
     let st = ink(mut v, rgb, size, face)
-    v.text(key, s, st)
+    if s.contains("\n") { v.text(key, s, st) } else { v.text_box(key, s, .Hug, px(line_h(size)), st) }
 }
+
+/// How tall one line is. An even number, so that in the middle of a row it never lands on half a pixel, which cut
+/// the tails off letters such as g.
+fn line_h(size: f32) -> f32 { (size * 0.6).ceil() * 2.0 }
 
 /// One line that gives way to its neighbours, cut with an ellipsis when it doesn't fit.
 pub fn line(mut v: ui.View<Msg>, key: str, s: str, space: f32, rgb: u32 = T1, size: f32 = 13.0, face: u8 = SANS) {
     let font = ui.Font.sized(size, face)
     let st = ink(mut v, rgb, size, face)
     let room = std.num.max(space, 0.0)
-    if v.measure_text(s, font) <= room { v.text_box(key, s, px(room), .Hug, st); return }
+    if v.measure_text(s, font) <= room { v.text_box(key, s, px(room), px(line_h(size)), st); return }
     let cut = s.len()
     let shown = ""
     while cut > 0 {
@@ -79,7 +86,7 @@ pub fn line(mut v: ui.View<Msg>, key: str, s: str, space: f32, rgb: u32 = T1, si
         shown = "${s[0..cut]}…"
         if v.measure_text(shown, font) <= room { break }
     }
-    v.text_box(key, shown, px(room), .Hug, st)
+    v.text_box(key, shown, px(room), px(line_h(size)), st)
 }
 
 /// How wide `s` is on one line, with a little to spare so that rounding never cuts it.
@@ -146,7 +153,7 @@ pub fn caption(mut v: ui.View<Msg>, key: str, s: str) { say(mut v, key, s, T2, 1
 /// Without a `msg` it looks the same and does nothing. As the `tab` of a pane (its group and id) it can also be dragged.
 /// A right click opens `menu` at the pointer.
 @inline
-pub fn press(mut v: ui.View<Msg>, key: str, label: str, look: ui.Style, face: ui.Box, on: bool, move msg: Option<Msg>, draw: |mut ui.View<Msg>| -> (), tab: Option<(u64, u64)> = .None, menu: Option<Menu> = .None) {
+pub fn press(mut v: ui.View<Msg>, key: str, label: str, look: ui.Style, face: ui.Box, on: bool, move msg: Option<Msg>, draw: |mut ui.View<Msg>| -> (), tab: Option<(u64, u64)> = .None, menu: Option<Menu> = .None, tip: Option<(str, bool)> = .None) {
     let live = msg is .Some(_)
     let st = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), pad: ui.Insets.zero(), bg: .Some(look.bg ?? tone(0, 0.0)), hover_bg: if live { look.hover_bg } else { .None }, clip_children: false, ..look })
     let clip = v.style(ui.Style { clip_children: look.clip_children })
@@ -155,11 +162,13 @@ pub fn press(mut v: ui.View<Msg>, key: str, label: str, look: ui.Style, face: ui
         v.button_box("press", label, .Fill, .Fill, st, move m)
         if on { v.describe(ui.SELECTED, "") }
         // Clicks only ask the box they land on, so this can't go on the tab around it.
-        if menu is .Some(m) {
-            v.on_input { move ev => if is_menu_click(ev) { ui.Reply.Send(Msg.OpenMenu { menu: Menu { x: ev.rect.x + ev.x, y: if m.kind == .Session { .Some(ev.rect.y + ev.rect.h + 4.0) } else { .None }, ..m.clone() } }) } else { ui.Reply.Pass } }
-        }
+        if menu is .Some(_) || tip is .Some(_) { v.on_input { move ev => press_reply(ev, menu, tip) } }
         if tab is .Some((group, id)) { v.on_drag { ev => .Some(Msg.DragTab { group, tab: id, ev }) } }
-    } else { v.rect("press", ui.Box { style: st, w: .Fill, h: .Fill }) }
+    } else {
+        v.rect("press", ui.Box { style: st, w: .Fill, h: .Fill })
+        // What can't be pressed says why.
+        if tip is .Some(_) { v.on_input { move ev => press_reply(ev, .None, tip) } }
+    }
     let top = v.open_row("face", ui.Box { w: if face.w is .Hug { .Hug } else { .Fill }, h: if face.h is .Hug { .Hug } else { .Fill }, ..face })
     if live { v.decorative() }
     draw(mut v)
@@ -167,9 +176,35 @@ pub fn press(mut v: ui.View<Msg>, key: str, label: str, look: ui.Style, face: ui
     v.end(move all)
 }
 
-pub fn icon_button(mut v: ui.View<Msg>, a: App, key: str, name: str, label: str, on: bool, move msg: Msg, side: f32 = 28.0, size: f32 = 16.0, menu: Option<Menu> = .None) {
+/// A right click opens the button's menu. Resting on it shows its name.
+fn press_reply(ev: ui.InputEvent, menu: Option<Menu>, tip: Option<(str, bool)>) -> ui.Reply<Msg> {
+    if menu is .Some(m) && is_menu_click(ev) { return .Send(.OpenMenu { menu: Menu { x: ev.rect.x + ev.x, y: if m.kind == .Tab { .None } else { .Some(ev.rect.y + ev.rect.h + 4.0) }, ..m.clone() } }) }
+    if tip is .Some((text, shown)) {
+        if ev.kind is .Move && !shown { return .Send(.Hover { text: text.clone(), rect: ev.rect }) }
+        if ev.kind is .Leave { return .Send(.Hover { text: "", rect: ev.rect }) }
+    }
+    .Pass
+}
+
+/// The names of buttons that only have an icon, next to them.
+pub fn draw_tip(a: App, mut v: ui.View<Msg>) {
+    let w = text_w(mut v, a.tip, 12.0) + 18.0
+    let x = std.num.clamp(a.tip_at.x + a.tip_at.w / 2.0 - w / 2.0, 6.0, std.num.max(a.w - w - 6.0, 6.0))
+    // Above it when there is no room below.
+    let below = a.tip_at.y + a.tip_at.h + 6.0
+    let y = if below + 30.0 > a.h { a.tip_at.y - 32.0 } else { below }
+    let st = v.style(ui.Style { radius: 6.0, border_w: 1.0, border: .Some(tone(FILL3)), bg: .Some(tone(FILL)), overlay: true, blocks_input: false, shadow_blur: 14.0, shadow_dy: 4.0, shadow_alpha: 0.4 })
+    v.col("tip", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.row("at", ui.Box { style: st, w: px(w), h: px(26.0), align: .Center, justify: .Center }) { mut v => say(mut v, "t", a.tip, T1, 12.0) }
+    }
+}
+
+/// `keys` is the letter of its shortcut.
+pub fn icon_button(mut v: ui.View<Msg>, a: App, key: str, name: str, label: str, on: bool, move msg: Msg, side: f32 = 28.0, size: f32 = 16.0, menu: Option<Menu> = .None, keys: str = "") {
+    let tip = if keys.is_empty() { label.clone() } else { "$label  ${a.keys(keys)}" }
+    let shown = a.tip == tip
     let look = ui.Style { radius: 6.0, bg: if on { .Some(mix(0xffffff, 0.08)) } else { .None }, hover_bg: .Some(mix(0xffffff, 0.12)) }
-    press(mut v, key, label, look, ui.Box { w: px(side), h: px(side), align: .Center, justify: .Center }, on, .Some(move msg), { mut v => icon(mut v, a, "i", name, size) }, .None, menu)
+    press(mut v, key, label, look, ui.Box { w: px(side), h: px(side), align: .Center, justify: .Center }, on, .Some(move msg), { mut v => icon(mut v, a, "i", name, size) }, .None, menu, .Some((tip, shown)))
 }
 
 @derive(Copy, Eq) pub enum Weight { Main, Plain, Danger }
@@ -205,6 +240,15 @@ pub fn kind_mark(kind: str) -> (str, u32) {
         "folder" => ("folder", GREY), "agents-md" => ("file-text", SAND), "agent-skill" => ("book-open", SAND)
         "mcp-server" => ("plugs-connected", TEAL), "device-service" => ("cube", TEAL), "browser-profile" => ("browser", BLUE)
         _ => ("cube", GREY)
+    }
+}
+
+/// What people call a kind of Thing.
+pub fn kind_label(kind: str) -> str {
+    match kind {
+        "server-service" => "Service", "server-encrypted" | "e2e-encrypted" => "Encrypted", "agent-skill" => "Skill", "device-service" => "Device tool", "link" => "Link"
+        "database" => "Database", "widget" => "Widget", "agents-md" => "Instructions", "repo" => "Code", "terminal" => "Terminal", "file" => "File", "folder" => "Folder"
+        "mcp-server" => "Tools for agents", "browser-profile" => "Browser", "schedule" => "Schedule", _ => capital(kind.replace("-", " "))
     }
 }
 
@@ -244,6 +288,9 @@ pub fn icon_pairs() -> Vec<(str, u32)> {
     out.push(("arrow-up", BG))
     for driver in DRIVERS { let (name, rgb) = driver_mark(driver); out.push((name.clone(), rgb)) }
     out.push(("lock-key", GOLD))
+    for (name, rgb) in [("check", GOOD), ("x", BAD), ("prohibit", GOLD), ("warning", GOLD)] { out.push((name.clone(), rgb)) }
+    for rgb in [GOOD, TEAL, SAND, GOLD, BLUE, T2] { out.push(("shield-check", rgb)) }
+    for name in ["terminal-window", "pencil-simple", "file-text", "magnifying-glass", "globe-simple", "plugs-connected", "cube"] { out.push((name.clone(), GOLD)) }
     out.push(("warning", BAD))
     out.push(("1password", BLUE))
     out.push(("1password", INK))

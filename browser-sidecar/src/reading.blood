@@ -1,0 +1,152 @@
+/// Reading a page as text: a snapshot of what's on it, iframes included.
+namespace one.browser_sidecar
+
+const SNAPSHOT_MAX: u64 = 800
+/// Pages full of adverts have many iframes. This many are read.
+const FRAMES_MAX: u64 = 40
+/// How long a page has to describe itself. Tens of thousands of elements take Chrome seconds.
+const READ_MS: u64 = 15_000
+/// How long the iframes may take once the page itself is done, because any one of them may hang.
+const KIDS_MS: u64 = 500
+
+/// One frame's part. `kid` is 0 for the page's own process.
+struct Part { kid: u64, session: str, ask: u64, raw: std.bytes.Bytes }
+
+struct Reading {
+    id: str
+    tab: str
+    /// First the frames there are, then what's in them.
+    has_frames: bool = false
+    parts: Vec<Part> = []
+    started_ms: u64
+    /// Since when the page's own part is there.
+    main_ms: u64 = 0
+}
+
+fn Engine.start_reading(mut e: Engine, id: str, t: u64) -> Reading needs { std.sys.Clock } fails { Failure } {
+    let r = Reading { id: id.clone(), tab: e.tabs[t].id.clone(), started_ms: now_ms() }
+    let session = e.tabs[t].session.clone()
+    r.parts.push(Part { kid: 0, session: session.clone(), ask: e.ask(session, "Page.getFrameTree", "{}")?, raw: std.bytes.Bytes.new() })
+    let kids = e.tabs[t].kids.clone()
+    for k in kids { r.parts.push(Part { kid: k.n, session: k.session.clone(), ask: e.ask(k.session, "Page.getFrameTree", "{}")?, raw: std.bytes.Bytes.new() }) }
+    r
+}
+
+fn Host.pump_readings(mut h: Host, mut out: Vec<str>) needs { std.sys.Clock } {
+    let k: u64 = 0
+    while k < h.readings.len() {
+        let reply = try { h.step_reading(k)? } catch { Failure { message, .. } => .Some(reply_error(h.readings[k].id, -32000, message)) }
+        let .Some(row) = reply else { k += 1; continue }
+        out.push(move row)
+        let done = h.readings.remove(k) ?? return
+        if h.where_is(done.tab) is .Some((i, _)) { for part in done.parts { h.engines[i].drop_ask(part.ask) } }
+    }
+}
+
+fn Host.step_reading(mut h: Host, k: u64) -> Option<str> needs { std.sys.Clock } fails { Failure } {
+    let now = now_ms()
+    let .Some((i, t)) = h.where_is(h.readings[k].tab) else { fail engine_failure(if h.lost.contains(h.readings[k].tab) { CLOSED } else { "The tab closed" }) }
+    if !h.engines[i].tabs[t].dialog.is_empty() { fail engine_failure(HAS_DIALOG) }
+    let missing = false
+    for part in mut h.readings[k].parts {
+        if part.ask == 0 { continue }
+        if h.engines[i].answer_to(part.ask) is .Some(raw) { part.raw = raw; part.ask = 0 } else { missing = true }
+    }
+    if h.readings[k].parts[0].ask != 0 {
+        if now < h.readings[k].started_ms + READ_MS { return .None }
+        fail engine_failure(NO_ANSWER)
+    }
+    if h.readings[k].main_ms == 0 { h.readings[k].main_ms = now }
+    if missing && now < h.readings[k].main_ms + KIDS_MS { return .None }
+    let problem = error_in(h.readings[k].parts[0].raw.view_of())
+    if !problem.is_empty() { fail Failure { message: problem } }
+    if h.readings[k].has_frames { return .Some(reply_result(h.readings[k].id, snapshot_json(h.engines[i].tabs[t], h.readings[k].parts))) }
+
+    let parts: Vec<Part> = []
+    for old in h.readings[k].parts {
+        if old.ask != 0 { h.engines[i].drop_ask(old.ask); continue }
+        for frame in frames_in(old.raw.view_of()) {
+            if parts.len() == FRAMES_MAX { break }
+            let ask = h.engines[i].ask(old.session, "Accessibility.getFullAXTree", "{\"frameId\":${quoted(frame)}}")?
+            parts.push(Part { kid: old.kid, session: old.session.clone(), ask, raw: std.bytes.Bytes.new() })
+        }
+    }
+    if parts.is_empty() { fail engine_failure(NO_ANSWER) }
+    h.readings[k].parts = move parts
+    h.readings[k].has_frames = true
+    h.readings[k].main_ms = 0
+    .None
+}
+
+/// The ids of the frames in Chrome's answer to `Page.getFrameTree`, the outermost first.
+fn frames_in(raw: [u8]) -> Vec<str> {
+    let out: Vec<str> = []
+    let result = result_in(raw) ?? .Null
+    if result.get_first_view("frameTree") is .Some(tree) { add_frames(mut out, tree) }
+    out
+}
+
+fn add_frames(mut out: Vec<str>, tree: std.json.Value) {
+    if tree.get_first_view("frame") is .Some(f) { out.push(text_at(f, "id")) }
+    let .Some(kids) = tree.get_first_view("childFrames") else { return }
+    for i in 0..kids.len() { if kids.at_view(i) is .Some(kid) { add_frames(mut out, kid) } }
+}
+
+const CONTROLS: str = " button link textbox searchbox combobox checkbox radio switch slider spinbutton tab menuitem option listbox Date DateTime InputTime ColorWell "
+
+/// The page as its accessibility tree reads it: controls with refs, plus headings and text.
+fn snapshot_json(t: Tab, parts: Vec<Part>) -> str {
+    let rows = ""
+    let n: u64 = 0
+    let more = false
+    for part in parts {
+        if part.ask != 0 || more { continue }
+        // A frame that went away in the meantime has nothing to show.
+        try { more = add_rows(mut rows, mut n, part.kid, part.raw.view_of())? } catch { std.json.Bad { .. } => continue }
+    }
+    "{\"url\":${quoted(t.url)},\"title\":${quoted(t.title)},\"nodes\":[$rows],\"truncated\":$more}"
+}
+
+/// Adds what's worth reading of one frame, and says whether there was too much. A page can have tens of thousands of
+/// elements, so they're read one at a time and only up to the last one that fits.
+fn add_rows(mut rows: str, mut n: u64, kid: u64, raw: [u8]) -> bool fails { std.json.Bad } {
+    let nodes = std.json.Cursor.new(raw).field("result")?.field("nodes")?
+    while nodes.next_elem()? is .Some(node) {
+        if node.bool_or("ignored", false)? { continue }
+        let role = ax_text(node, "role")?
+        let control = !role.is_empty() && CONTROLS.contains(" $role ")
+        if !control && role != "heading" && role != "StaticText" && role != "image" { continue }
+        let name = clip(ax_text(node, "name")?, ENTRY_MAX)
+        if name.is_empty() && !control { continue }
+        if n == SNAPSHOT_MAX { return true }
+        if n > 0 { rows.push(",") }
+        rows.push("{\"role\":${quoted(role)},\"name\":${quoted(name)}")
+        if control {
+            rows.push(",\"ref\":\"${ref_of(node.u64_or("backendDOMNodeId", 0)?, kid)}\"")
+            let value = clip(ax_text(node, "value")?, ENTRY_MAX)
+            if !value.is_empty() { rows.push(",\"value\":${quoted(value)}") }
+        }
+        rows.push("}")
+        n += 1
+    }
+    false
+}
+
+fn ax_text(node: std.json.Cursor, key: str) -> str fails { std.json.Bad } {
+    let .Some(v) = node.opt_field(key)? else { return "" }
+    let .Some(x) = v.opt_field("value")? else { return "" }
+    if x.kind()? is .Str { return x.as_str()? }
+    std.text.from_utf8_lossy(x.raw()?)
+}
+
+/// `e` and the DOM node's own number, which is good until the node goes away. In an iframe that has a process of its
+/// own, the iframe's number follows.
+fn ref_of(node: u64, kid: u64) -> str { if kid == 0 { "e$node" } else { "e$node.$kid" } }
+
+fn parse_ref(r: str) -> Option<(u64, u64)> {
+    if !r.starts_with("e") { return .None }
+    let dot = std.text.find(r, ".") ?? r.len()
+    let node = std.num.parse_u64(r[1..dot]) ?? 0
+    let kid = if dot == r.len() { 0u64 } else { std.num.parse_u64(r[dot + 1..r.len()]) ?? return .None }
+    if node == 0 { .None } else { .Some((node, kid)) }
+}

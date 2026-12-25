@@ -37,7 +37,8 @@ export default {
           },
           async handler({ cols, rows }, { call: { thing } }) {
             const { device, command, args, cwd, pty } = thing.config;
-            if (pty) return { pty, started: false };
+            if (!device) throw new Error(`Pick a device for ${thing.title} first.`);
+            if (pty && !(await ctx.device.pty.read(device, pty, { after: 0, wait_ms: 0 })).exited) return { pty, started: false };
             const shell = await ctx.device.pty.spawn(device, { command, args, cwd, cols: cols ?? 80, rows: rows ?? 24 });
             await ctx.thing.update(thing.id, { config: { pty: shell.id } });
             return { pty: shell.id, started: true };

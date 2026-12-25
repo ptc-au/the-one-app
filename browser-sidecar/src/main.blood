@@ -1,32 +1,48 @@
 /// `one-browser-sidecar`: reads one JSON-RPC request per line, writes one reply per line.
 namespace one.browser_sidecar
 
-/// Chromium blocks when its event pipe fills, so a running browser is drained this often. It's also how soon a
-/// signal is noticed.
-const DRAIN_WAIT_NS: u64 = 250_000_000
+/// Chromium blocks when its event pipe fills, and holds new tabs back until they're attached, so a browser is looked
+/// after this often while something goes on in it, and less often when nothing does.
+const BUSY_WAIT_NS: u64 = 10_000_000
+const IDLE_WAIT_NS: u64 = 100_000_000
+/// How long a browser counts as busy after its last request.
+const BUSY_MS: u64 = 3_000
+/// How long to listen to the browsers for an answer before looking at the input again.
+const LISTEN_NS: u64 = 2_000_000
 
-fn serve(stop: std.sys.SignalWatcher) -> u8 needs { std.sys.Signals, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.os.Libc } {
+fn say(reply: str) -> bool needs { std.sys.Stdio } {
+    if reply.is_empty() { return true }
+    try { std.sys.Stdio.write_out("$reply\n")?; true } catch { std.sys.IoError { .. } => false }
+}
+
+fn serve() -> u8 needs { Work, std.sys.Stdio, std.os.Libc } {
+    close_stranded()
     let host = Host.new()
     let rx = std.bytes.Bytes.new()
+    // `reading` ends with the input, `open` with the output or a signal. Requests taken in before still get answers.
+    let reading = true
     let open = true
-    while open {
-        if (std.sys.Signals.try_recv(stop) ?? .None) is .Some(_) { break }
+    let asked_ms: u64 = 0
+    while open && (reading || host.is_waiting()) {
+        if Stop.asked() { break }
+        let asking = host.is_asking()
+        let wait = if asking { 0 } else if host.is_waiting() || now_ms() < asked_ms + BUSY_MS { BUSY_WAIT_NS } else { IDLE_WAIT_NS }
         let end = std.bytes.find_byte(rx.view_of(), 0, rx.len(), 10)
         if end < rx.len() {
+            asked_ms = now_ms()
             let reply = host.answer(rx.view_of()[0..end])
             rx.consume(end + 1)
-            if !reply.is_empty() {
-                reply.push("\n")
-                try { std.sys.Stdio.write_out(reply)? } catch { std.sys.IoError { .. } => open = false }
+            open = say(reply)
+        } else if reading {
+            try {
+                if std.sys.read_fd_within(0, "<stdin>", mut rx, wait, false)? == 0 { reading = false }
+            } catch {
+                std.sys.IoError { kind, .. } => if !(kind is .TimedOut) { reading = false }
             }
-            continue
-        }
-        try {
-            if std.sys.read_fd_within(0, "<stdin>", mut rx, DRAIN_WAIT_NS, false)? == 0 { open = false }
-        } catch {
-            std.sys.IoError { kind, .. } => if !(kind is .TimedOut) { open = false }
-        }
+        } else if !asking { std.sys.Clock.sleep(std.time.nanos(wait)) }
+        if asking { host.listen(LISTEN_NS) }
         host.drain()
+        for reply in host.finished() { if !say(reply) { open = false } }
     }
     Host.close(move host)
     0
@@ -36,9 +52,11 @@ pub fn main() -> u8 {
     provide { std.sys.Host, std.os.Libc } {
         std.sys.Process.ignore_sigpipe()
         // Leaving through `Host.close` stops the browsers and any sign-in window, which would otherwise live on.
-        let stop = try { std.sys.Signals.open([.Term, .Int, .Hup])? } catch { std.sys.IoError { .. } => return 1 }
-        let code = serve(stop)
-        std.sys.Signals.close(move stop) ?? ()
+        let signals = try { std.sys.Signals.open([.Term, .Int, .Hup])? } catch { std.sys.IoError { .. } => return 1 }
+        let heard = std.sync.Shared.new_mutex(false)
+        let code = provide { StopOn(signals, heard) } { serve() }
+        std.sync.Shared.release_mutex(move heard)
+        std.sys.Signals.close(move signals) ?? ()
         code
     }
 }

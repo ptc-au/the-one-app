@@ -25,10 +25,12 @@ Every day
   one call TOOL [JSON]              Call a tool, with thing_id in the JSON to say on what
   one plugins [ls | reload [ID]]    List or reload plugins
   one session ls                    List sessions
-  one session new --device NAME     Start one, with --driver, --workspace, --title, --cwd, --model
+  one session new --device NAME     Start one, with --driver, --workspace, --title, --cwd, --model, --effort, --mode
   one session send ID PROMPT        Sign a prompt with this device's key and send it
   one session tail ID [--follow]    Show what was said
   one session approve ID REQUEST    Let its agent do what it asked, or --deny it
+  one session answer ID REQUEST JSON
+                                    Answer what its agent asks: each question's text and its answer, or null
   one mcp                           Connect an agent's MCP on stdin and stdout to the server
 
 Accounts
@@ -97,7 +99,7 @@ priv fn parse_command(name: str, line: Vec<str>) -> Args fails { Failure } {
     let values: Vec<str> = match name {
         "import-v1" => ["device-dir", "v1-bin", "workspace", "board-id"],
         "device" => if is_run { ["name", "data-dir", "helpers-dir"] } else if sub == "sign-helpers" { ["data-dir", "helpers-dir"] } else { ["data-dir"] },
-        "session" => if sub == "new" { ["device", "driver", "workspace", "title", "cwd", "model"] } else { ["device-dir"] },
+        "session" => if sub == "new" { ["device", "driver", "workspace", "title", "cwd", "model", "effort", "mode"] } else { ["device-dir"] },
         "connect" => ["client-id", "client-secret"],
         _ => [],
     }
@@ -114,7 +116,7 @@ priv fn parse_command(name: str, line: Vec<str>) -> Args fails { Failure } {
         "call" => 2,
         "plugins" => if sub == "reload" { 2 } else { 1 },
         "device" => match sub { "approve" | "revoke" => 2, "trust" => 4, _ => 1 },
-        "session" => match sub { "send" | "approve" => 3, "tail" => 2, _ => 1 },
+        "session" => match sub { "answer" => 4, "send" | "approve" => 3, "tail" => 2, _ => 1 },
         _ => fail Failure { message: "there is no command '${name}'. See: one --help" },
     }
     let a = Args.parse(line, server_flags(values), switches)?
@@ -164,6 +166,10 @@ priv fn run_online(name: str, a: Args, url: str) needs { System, http.Client, Ap
             "approve" => {
                 let (id, request) = (a.need(1, "the session's id")?, a.need(2, "the request's id")?)
                 answer_request(Keys.open(a.device_dir("device-dir")?)?, id, request, !a.has("deny"))?
+            },
+            "answer" => {
+                let (id, request) = (a.need(1, "the session's id")?, a.need(2, "the request's id")?)
+                answer_question(Keys.open(a.device_dir("device-dir")?)?, id, request, a.need(3, "the answers, as JSON")?)?
             },
             other => fail Failure { message: "there is no 'one session ${other}'" },
         },

@@ -131,6 +131,7 @@ export default {
         },
       },
       async handler({ thing_id, topic, until }, { call: { actor } }) {
+        if (until !== undefined && until <= Date.now()) throw new Error("That time has already passed.");
         const id = crypto.randomUUID();
         await ctx.db.exec("INSERT INTO mutes (id, user_id, thing_id, topic, until) VALUES (?, ?, ?, ?, ?)",
           [id, actor.id, thing_id ?? null, topic ?? null, until ?? null],

@@ -20,7 +20,7 @@ fn send(mut a: App, move msg: Msg) {
 /// Everything the Shell is about to send to Core.
 fn sent(a: App) -> str {
     let out = ""
-    for job in a.todo { if job is .Core { body } { out.push(body); out.push("\n") } }
+    for job in a.todo { if job is .Core { body, .. } { out.push(body); out.push("\n") } }
     out
 }
 
@@ -94,26 +94,26 @@ test "a half typed secret goes when its session is out of sight" {
     send(mut a, .PickSession { id: "s2" })
     assert typed(a).is_empty()
     let b = asked_app("hunter2")
-    send(mut b, .Compose { session: "s1", text: "later" })
+    b.insert(.Draft { session: "s1" }, "later")
     let g = b.areas[b.at].focused
     send(mut b, .Add { group: g, view: .Devices })
     assert typed(b) == "hunter2"
     b.areas[b.at].move_tab(b.areas[b.at].focused, match b.areas[b.at].find(.Devices) { .Some(at) => at.1, .None => 0 }, g)
     b.tend()
     // What was written to the session is still there.
-    assert typed(b).is_empty() && b.chats[b.chat_ix("s1") ?? 0].draft == "later"
+    assert typed(b).is_empty() && b.chats[b.chat_ix("s1") ?? 0].draft.text == "later"
 }
 
 test "a message is kept while Core is away" {
     let a = live_app()
     let c = a.chat_ix("s1") ?? 99
     a.link = .Lost
-    send(mut a, .Compose { session: "s1", text: "hello" })
+    a.insert(.Draft { session: "s1" }, "hello")
     send(mut a, .Send { session: "s1" })
-    assert a.chats[c].draft == "hello" && a.todo.is_empty()
+    assert a.chats[c].draft.text == "hello" && a.todo.is_empty() && !a.chats[c].problem.is_empty()
     a.link = .Live
     send(mut a, .Send { session: "s1" })
-    assert a.chats[c].draft.is_empty() && sent(a).contains("\"id\":\"s1\",\"text\":\"hello\"")
+    assert a.chats[c].draft.text == "hello" && sent(a).contains("\"id\":\"s1\",\"text\":\"hello\"")
 }
 
 test "a broken unit is not sent" {
@@ -122,10 +122,10 @@ test "a broken unit is not sent" {
     send(mut a, .EditThing { id: id.clone() })
     a.units[0].edit = Edit.of("[unit\n", true)
     send(mut a, .SaveThing { thing: id.clone() })
-    assert a.todo.is_empty() && !a.notice.is_empty()
+    assert a.todo.is_empty() && a.units[0].problem.contains("Line 1")
     a.units[0].edit = Edit.of("[unit]\nname = \"a\"\n", true)
     send(mut a, .SaveThing { thing: id })
-    assert sent(a).contains("thing.save") && a.notice.is_empty()
+    assert sent(a).contains("thing.save") && a.units[0].problem.is_empty()
 }
 
 test "editing text with more than one byte a letter" {
@@ -548,11 +548,20 @@ test "Escape gives up a dragged tab" {
     assert views_here(a) == before
 }
 
+/// Presses the middle of a node of the drawn window. The scene is drawn once more after, as in the real one.
+fn host_press(mut a: App, id: ui.Id, bits: u32 = 0) needs { ui.WindowHost } {
+    let win = ui.Window.headless(.Dark)
+    let scene = ui.Scene.open<Msg>(8192, a.w, a.h)
+    let _ = scene.step_with(a, mut win, ui.OutlineText {}, draw_main)
+    let .Some(r) = scene.rect_of(id) else { assert false; return }
+    host_click(mut a, r.x + r.w / 2.0, r.y + r.h / 2.0, bits)
+}
+
 test "a workspace's name opens it and never folds it" {
     let a = live_app()
     // The row of the person's own workspace, which is open.
     for _ in 0..2 {
-        provide { ui.WindowHost } { host_click(mut a, 100.0, BAND_H + 26.0 + ROW_H * 1.5, 0) }
+        provide { ui.WindowHost } { host_press(mut a, row_id("ws-andre").child("open")) }
         assert a.folded.is_empty()
     }
     let b = live_app()
@@ -574,11 +583,10 @@ test "Settings and Expand stay in reach under many workspaces" {
 }
 
 test "the names under the message box share the room there is" {
-    assert chat_names(300.0, 80.0, 90.0) == (80.0, 90.0)
-    assert chat_names(140.0, 80.0, 90.0) == (50.0, 90.0)
-    assert chat_names(110.0, 80.0, 90.0) == (0.0, 90.0)
-    assert chat_names(40.0, 80.0, 90.0) == (0.0, 56.0)
-    assert chat_names(-8.0, 80.0, 90.0) == (0.0, 0.0)
+    assert chat_names(300.0, [80.0, 90.0, 40.0]) == [80.0, 90.0, 40.0]
+    assert chat_names(220.0, [80.0, 90.0, 60.0]) == [80.0, 90.0, 50.0]
+    assert chat_names(130.0, [80.0, 90.0, 40.0]) == [80.0, 50.0, 0.0]
+    assert chat_names(-8.0, [80.0, 90.0]) == [0.0, 0.0]
 }
 
 test "Share is always whole beside a workspace's name" {
@@ -632,39 +640,32 @@ test "a session starts with the usual driver, or one picked from the menu" {
     let a = live_app()
     send(mut a, .Pick { id: "one" })
     // The rail's + in the open workspace's row, where a right click has the other drivers.
-    let x = RAIL_W - 8.0 - 4.0 - FOLD_W * 1.5
-    let y = BAND_H + 26.0 + ROW_H * 6.5
-    provide { ui.WindowHost } { host_click(mut a, x, y, 0) }
-    assert sent(a) == "{\"action\":\"session.new\",\"id\":\"one\",\"driver\":\"claude-code\",\"title\":\"Claude Code\"}\n"
-    a.todo = []
-    provide { ui.WindowHost } { host_click(mut a, x, y, 1 << ui.engine.BUTTON_SHIFT) }
-    assert a.menu is .Some(m) && m.kind == .Session && a.todo.is_empty()
-    // The menu's second row, right under the +.
-    provide { ui.WindowHost } { host_click(mut a, x + 40.0, y + FOLD_W / 2.0 + 4.0 + 5.0 + 45.0, 0) }
-    assert sent(a) == "{\"action\":\"session.new\",\"id\":\"one\",\"driver\":\"antigravity\",\"title\":\"Antigravity\"}\n" && a.menu is .None
+    let plus = row_id("ws-one").child("end").child("new")
+    provide { ui.WindowHost } { host_press(mut a, plus) }
+    assert sent(a) == "{\"action\":\"session.new\",\"id\":\"one\",\"driver\":\"claude-code\",\"title\":\"New session\"}\n"
+    let b = live_app()
+    send(mut b, .Pick { id: "one" })
+    provide { ui.WindowHost } { host_press(mut b, plus, 1 << ui.engine.BUTTON_SHIFT) }
+    assert b.menu is .Some(m) && m.kind == .Session && b.todo.is_empty()
+    send(mut b, .NewSession { workspace: "one", driver: "antigravity" })
+    assert sent(b).contains("\"driver\":\"antigravity\"") && b.menu is .None
+}
+
+/// Something in the chat of the focused pane.
+fn in_chat(a: App, path: Vec<str>) -> ui.Id {
+    let id = (a.areas[a.at].view_id(a.areas[a.at].focused) ?? ui.Id.none()).child("chat")
+    for p in path { id = id.child(p) }
+    id
 }
 
 test "Stop shows while a session runs, and asks Core to stop it" {
     let a = live_app()
-    send(mut a, .PickSession { id: "s2" })
-    // Left of Send, at the end of the message box.
-    let x = a.stage().x + (a.stage().w + CHAT_W) / 2.0 - 12.0 - 6.0 - 1.0 - 28.0 - 6.0 - 20.0
-    let y = a.h - 12.0 - 1.0 - 6.0 - 14.0
-    provide { ui.WindowHost } { host_click(mut a, x, y, 0) }
-    assert a.todo.is_empty()
-    a.world.sessions[a.world.session_ix("s2") ?? 0].status = "running"
-    provide { ui.WindowHost } { host_click(mut a, x, y, 0) }
-    assert sent(a) == "{\"action\":\"session.stop\",\"id\":\"s2\"}\n"
-    // In a narrow window as well, with only its square.
-    a.todo = []
-    a.w = RAIL_W + 1.0 + 240.0
-    provide { ui.WindowHost } { host_click(mut a, a.w - 12.0 - 6.0 - 1.0 - 28.0 - 6.0 - 14.0, y, 0) }
-    assert sent(a) == "{\"action\":\"session.stop\",\"id\":\"s2\"}\n"
-}
-
-test "thinking shows its beginning on as few lines as it needs" {
-    assert gist("one\n\n  two ") == "one two"
-    let long = ""
-    for _ in 0..200 { long.push("né ") }
-    assert gist(long).len() <= GIST + 3 && gist(long).ends_with("…")
+    send(mut a, .PickSession { id: "s5" })
+    for w in [1440.0f32, RAIL_W + 1.0 + 240.0] {
+        a.todo = []
+        a.w = w
+        a.tend()
+        provide { ui.WindowHost } { host_press(mut a, in_chat(a, ["foot", "composer", "tools", "stop"])) }
+        assert sent(a) == "{\"action\":\"session.stop\",\"id\":\"s5\"}\n"
+    }
 }

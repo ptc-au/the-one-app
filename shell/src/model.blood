@@ -16,12 +16,28 @@ pub fn Thing.has_page(t: Thing) -> bool { !t.url.is_empty() && !t.is_encrypted()
 pub struct Member { workspace: str, name: str, kind: str, role: str, inherited: bool }
 pub struct Device { id: str, name: str, os: str, online: bool, fingerprint: str }
 pub struct Grant { id: str, device: str, subject: str, scope: str, status: str }
-pub struct Turn { role: str, text: str }
-pub struct Helper { name: str, driver: str, status: str }
+/// One change a tool made to a file.
+pub struct FileEdit { path: str, added: u64, removed: u64, diff: str }
+/// `status` is `running`, `ok`, `failed`, `denied` or `stopped`, and empty when Core didn't say.
+pub struct Tool {
+    name: str = "", kind: str = "other", title: str = "", status: str = "", ended_at: u64 = 0, code: Option<i64> = .None
+    input: str = "", output: str = "", omitted: bool = false, files: Vec<FileEdit> = []
+}
+/// `kind` is `text`, `thinking`, `tool`, `approval`, `notice` or `error`.
+pub struct Turn { id: str = "", role: str, kind: str = "text", text: str, at: u64 = 0, tool: Option<Tool> = .None }
+pub struct Approval { id: str, kind: str, title: str, command: str, detail: str }
+pub struct Helper { id: str = "", name: str, driver: str, status: str }
+pub struct Model { id: str, title: str, efforts: Vec<str> }
+/// What one driver offers on one device. `problem` says why it can't be used.
+pub struct Offer { device: str, driver: str, title: str, ready: bool, problem: str, modes: Vec<str>, models: Vec<Model> }
 pub struct Ask { id: str, label: str, allow: str }
 pub struct Session {
-    id: str, workspace: str, title: str, private: bool, driver: str, device: str, status: str
-    turns: Vec<Turn>, helpers: Vec<Helper>, ask: Option<Ask>
+    id: str, workspace: str, title: str, private: bool = false, driver: str, device: str, status: str = "idle"
+    model: str = "", effort: str = "", mode: str = "", cwd: str = ""
+    updated_at: u64 = 0, started_at: u64 = 0, error: str = "", has_earlier: bool = false
+    /// What the running turn has said so far.
+    live_text: str = "", live_thinking: str = ""
+    turns: Vec<Turn> = [], approvals: Vec<Approval> = [], helpers: Vec<Helper> = [], ask: Option<Ask> = .None
 }
 pub struct Widget { id: str, workspace: str, title: str, layout: std.json.Value }
 
@@ -34,6 +50,7 @@ pub struct World {
     grants: Vec<Grant> = []
     sessions: Vec<Session> = []
     widgets: Vec<Widget> = []
+    catalog: Vec<Offer> = []
 }
 
 pub const ROLES: [str; 4] = ["viewer", "member", "editor", "admin"]
@@ -46,6 +63,70 @@ pub fn text_at(v: std.json.Value, key: str) -> str {
 pub fn flag_at(v: std.json.Value, key: str) -> bool {
     let .Some(found) = v.get_first_view(key) else { return false }
     found.as_bool() ?? false
+}
+
+pub fn number_at(v: std.json.Value, key: str) -> Option<i64> {
+    let found = v.get_first_view(key)?
+    if found.as_f64() is .Some(n) { .Some(n.to_i64()) } else { .None }
+}
+
+/// A time or a count. Anything else counts as 0.
+fn count_at(v: std.json.Value, key: str) -> u64 { std.num.max(number_at(v, key) ?? 0, 0).to_u64() }
+
+fn words_at(v: std.json.Value, key: str) -> Vec<str> { each(v, key, |x| x.as_str() ?? "") }
+
+/// A string as it is, and anything else as readable JSON.
+fn loose_at(v: std.json.Value, key: str) -> str {
+    let .Some(found) = v.get_first_view(key) else { return "" }
+    if found.as_str() is .Some(s) { return s }
+    if found.is_null() { return "" }
+    let raw = found.encode()
+    try { std.json.format_pretty(raw)? } catch { _ => raw }
+}
+
+/// Reads one `tool` object, from a snapshot or from a whole message.
+pub fn read_tool(v: std.json.Value) -> Tool {
+    let kind = text_at(v, "kind")
+    Tool {
+        name: text_at(v, "name"), kind: if kind.is_empty() { "other" } else { kind }, title: text_at(v, "title"), status: text_at(v, "status")
+        ended_at: count_at(v, "ended_at"), code: number_at(v, "exit_code"), input: loose_at(v, "input"), output: loose_at(v, "output")
+        omitted: flag_at(v, "omitted") || count_at(v, "omitted") > 0
+        files: each(v, "files", |f| FileEdit { path: text_at(f, "path"), added: count_at(f, "added"), removed: count_at(f, "removed"), diff: text_at(f, "diff") })
+    }
+}
+
+fn read_turn(m: std.json.Value) -> Turn {
+    let role = text_at(m, "role")
+    let kind = text_at(m, "kind")
+    if kind.is_empty() { kind = if role == "tool" || role == "thinking" || role == "error" || role == "notice" { role.clone() } else { "text" } }
+    let id = text_at(m, "id")
+    if id.is_empty() && number_at(m, "id") is .Some(n) { id = "$n" }
+    Turn { id, role, kind, text: text_at(m, "text"), at: count_at(m, "at"), tool: match m.get_first_view("tool") { .Some(x) => if x.is_object() { Option.Some(read_tool(x)) } else { Option.None }, .None => Option.None } }
+}
+
+fn read_session(r: std.json.Value) -> Session {
+    let turns = each(r, "messages", read_turn)
+    // An older Core sends no ids. Each message then goes by its place.
+    for i in 0..turns.len() { if turns[i].id.is_empty() { turns[i].id = "#$i" } }
+    let live = match r.get_first_view("live") { .Some(l) => l.to_owned(), .None => std.json.Value.Null }
+    Session {
+        id: text_at(r, "id"), workspace: text_at(r, "workspace"), title: text_at(r, "title"), private: flag_at(r, "private")
+        driver: text_at(r, "driver"), device: text_at(r, "device"), status: text_at(r, "status"), cwd: text_at(r, "cwd")
+        model: text_at(r, "model"), effort: text_at(r, "effort"), mode: text_at(r, "mode")
+        updated_at: count_at(r, "updated_at"), started_at: count_at(r, "turn_started_at"), error: text_at(r, "error"), has_earlier: flag_at(r, "has_earlier")
+        live_text: text_at(live, "text"), live_thinking: text_at(live, "thinking")
+        turns: move turns
+        approvals: each(r, "approvals", |x| {
+            let title = text_at(x, "title")
+            let kind = text_at(x, "kind")
+            Approval { id: text_at(x, "id"), kind: if kind.is_empty() { "other" } else { kind }, title: if title.is_empty() { text_at(x, "tool") } else { title }, command: loose_at(x, "command"), detail: loose_at(x, "detail") }
+        })
+        helpers: each(r, "subagents", |m| Helper { id: text_at(m, "id"), name: text_at(m, "name"), driver: text_at(m, "driver"), status: text_at(m, "status") })
+        ask: match r.get_first_view("secret") {
+            .Some(s) => if s.is_object() { Option.Some(Ask { id: text_at(s, "id"), label: text_at(s, "label"), allow: text_at(s, "allow") }) } else { Option.None }
+            .None => Option.None
+        }
+    }
 }
 
 pub fn quoted(s: str) -> str {
@@ -86,16 +167,11 @@ pub fn World.parse(text: str) -> World fails { Failure } {
         grants: each(v, "grants", |r| Grant {
             id: text_at(r, "id"), device: text_at(r, "device"), subject: text_at(r, "subject"), scope: text_at(r, "scope"), status: text_at(r, "status")
         })
-        sessions: each(v, "sessions", |r| Session {
-            id: text_at(r, "id"), workspace: text_at(r, "workspace"), title: text_at(r, "title")
-            private: flag_at(r, "private"), driver: text_at(r, "driver")
-            device: text_at(r, "device"), status: text_at(r, "status")
-            turns: each(r, "messages", |m| Turn { role: text_at(m, "role"), text: text_at(m, "text") })
-            helpers: each(r, "subagents", |m| Helper { name: text_at(m, "name"), driver: text_at(m, "driver"), status: text_at(m, "status") })
-            ask: match r.get_first_view("secret") {
-                .Some(s) => if s.is_object() { Option.Some(Ask { id: text_at(s, "id"), label: text_at(s, "label"), allow: text_at(s, "allow") }) } else { Option.None }
-                .None => Option.None
-            }
+        sessions: each(v, "sessions", read_session)
+        catalog: each(v, "catalog", |r| Offer {
+            device: text_at(r, "device"), driver: text_at(r, "driver"), title: text_at(r, "title"), ready: flag_at(r, "ready"), problem: text_at(r, "problem")
+            modes: words_at(r, "modes")
+            models: each(r, "models", |m| Model { id: text_at(m, "id"), title: text_at(m, "title"), efforts: words_at(m, "efforts") })
         })
         widgets: each(v, "widgets", |r| Widget {
             id: text_at(r, "id"), workspace: text_at(r, "workspace"), title: text_at(r, "title")
@@ -156,6 +232,18 @@ pub fn World.top_of(w: World, id: str) -> str {
     at
 }
 
+/// Demo only: its times say how long ago. This turns them into real ones.
+pub fn World.since(mut w: World, now: u64) {
+    for s in mut w.sessions {
+        s.updated_at = now - s.updated_at
+        if s.started_at > 0 { s.started_at = now - s.started_at }
+        for t in mut s.turns {
+            t.at = now - t.at
+            if t.tool is .Some(old) && old.ended_at > 0 { t.tool = .Some(Tool { ended_at: now - old.ended_at, ..old.clone() }) }
+        }
+    }
+}
+
 /// Demo only: does what Core would have done, so every control can be tried without a server.
 pub fn World.pretend(mut w: World, action: std.json.Value) {
     let id = text_at(action, "id")
@@ -164,20 +252,42 @@ pub fn World.pretend(mut w: World, action: std.json.Value) {
         "share.set" => for m in mut w.members {
             if m.workspace == id && m.name == text_at(action, "name") { m.role = text_at(action, "role"); m.inherited = false }
         }
+        "share.add" => w.members.push(Member { workspace: id, name: text_at(action, "name"), kind: "user", role: text_at(action, "role"), inherited: false })
+        "share.remove" => { let name = text_at(action, "name"); w.members.retain({ m => m.workspace != id || m.name != name }) }
         "share.private" => {
             for x in mut w.workspaces { if x.id == id { x.private = flag_at(action, "private") } }
             for s in mut w.sessions { if s.id == id { s.private = flag_at(action, "private") } }
         }
         "session.new" => {
-            let device = if w.devices.is_empty() { "" } else { w.devices[0].id.clone() }
-            w.sessions.push(Session { id: "new-${w.sessions.len()}", workspace: id, title: text_at(action, "title"), private: false, driver: text_at(action, "driver"), device, status: "idle", turns: [], helpers: [], ask: .None })
+            let device = text_at(action, "device")
+            if device.is_empty() && !w.devices.is_empty() { device = w.devices[0].id.clone() }
+            w.sessions.push(Session { id: "new-${w.sessions.len()}", workspace: id, title: text_at(action, "title"), driver: text_at(action, "driver"), device, model: text_at(action, "model"), mode: text_at(action, "mode") })
         }
+        "session.archive" => w.sessions.retain({ s => s.id != id })
         "grant.approve" => for g in mut w.grants { if g.id == id { g.status = "active" } }
         "grant.revoke" => for g in mut w.grants { if g.id == id { g.status = "revoked" } }
-        "session.send" => for s in mut w.sessions { if s.id == id { s.turns.push(Turn { role: "user", text: text_at(action, "text") }) } }
-        "session.stop" => for s in mut w.sessions { if s.id == id { s.status = "idle" } }
-        "session.handoff" => for s in mut w.sessions { if s.id == id { s.device = text_at(action, "device") } }
-        "secret.submit" | "secret.decline" => for s in mut w.sessions { if s.id == id { s.ask = .None } }
+        _ => for s in mut w.sessions { if s.id == id { s.pretend(action) } }
+    }
+}
+
+fn Session.pretend(mut s: Session, action: std.json.Value) {
+    match text_at(action, "action") {
+        "session.send" => { let n = s.turns.len(); s.turns.push(Turn { id: "m$n", role: "user", text: text_at(action, "text") }) }
+        "session.approve" => {
+            let request = text_at(action, "request")
+            s.approvals.retain({ x => x.id != request })
+            if s.approvals.is_empty() { s.status = "idle" }
+        }
+        "session.rename" => s.title = text_at(action, "title")
+        "session.config" => {
+            for (key, value) in [("driver", text_at(action, "driver")), ("model", text_at(action, "model")), ("effort", text_at(action, "effort")), ("mode", text_at(action, "mode"))] {
+                if value.is_empty() { continue }
+                match key { "driver" => s.driver = value.clone(), "model" => s.model = value.clone(), "effort" => s.effort = value.clone(), _ => s.mode = value.clone() }
+            }
+        }
+        "session.stop" => { s.status = "idle"; s.live_text = ""; s.live_thinking = "" }
+        "session.handoff" => s.device = text_at(action, "device")
+        "secret.submit" | "secret.decline" => s.ask = .None
         _ => ()
     }
 }

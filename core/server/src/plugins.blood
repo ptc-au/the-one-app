@@ -10,19 +10,22 @@ priv fn load_plugins(app: AppServer) needs { Hosted } fails { Fault } {
 
 /// Keeps what the plugins registered where Core can read it while a plugin is calling.
 priv fn learn_types(app: AppServer) needs { std.sys.Clock } {
-    let types: Map<str, TypeShape> = Map.new()
-    app.with_plugins(|mut host: one.core.plugin_host.PsHost| {
-        for t in host.registry.things {
-            types.insert(t.type_id.clone(), TypeShape {
-                is_workspace: t.is_workspace_type, leaf: t.leaf, permissions: t.permissions.clone(),
-                calls: [m.name.clone() for m in t.methods],
-                tools: [x.name.clone() for x in host.registry.tools if x.thing_type == t.type_id],
-                pages: host.registry.page(t.type_id).is_some(),
-                is_signed: wants_signature(t.config_schema_json),
-            })
-        }
+    let loaded = app.with_plugins(|mut host: one.core.plugin_host.PsHost| -> Loaded {
+        let names: Map<str, str> = Map.new()
+        for p in host.plugins { names.insert(p.manifest.id.clone(), p.manifest.name.clone()) }
+        Loaded { registry: host.registry.clone(), names, plugins_json: plugins_json(host) }
     })
-    app.with_core(|mut c: Core| { c.memory.types = types.clone() })
+    let types: Map<str, TypeShape> = Map.new()
+    for t in loaded.registry.things {
+        types.insert(t.type_id.clone(), TypeShape {
+            is_workspace: t.is_workspace_type, leaf: t.leaf, permissions: t.permissions.clone(),
+            calls: [m.name.clone() for m in t.methods],
+            tools: [x.name.clone() for x in loaded.registry.tools if x.thing_type == t.type_id],
+            pages: loaded.registry.page(t.type_id).is_some(),
+            is_signed: wants_signature(t.config_schema_json),
+        })
+    }
+    app.with_core(|mut c: Core| { c.memory.types = types.clone(); c.memory.loaded = loaded.clone() })
 }
 
 /// Passes events to the plugins that listen: first Core's own, then what those cause.
@@ -31,10 +34,10 @@ priv fn deliver_events(app: AppServer) needs { Hosted } {
     forget_drawings(app, sent)
 }
 
-/// `deliver_events`, unless a plugin is busy. Then the next `tick` does it.
+/// `deliver_events`, unless a plugin is busy. Then the next `tick` does it, so nobody's request waits for what someone
+/// else asked.
 priv fn deliver_soon(app: AppServer) needs { Hosted } {
-    if app.with_core(|mut c: Core| -> bool { c.memory.events.is_empty() }) { return }
-    let sent = std.sync.Shared.try_with_mutex<one.core.plugin_host.PsHost, Vec<one.core.plugin_host.Event>>(app.plugins,
+    let sent = app.plugins.try_with<Vec<one.core.plugin_host.Event>>(
         |mut host: one.core.plugin_host.PsHost| -> Vec<one.core.plugin_host.Event> { deliver_through(app, mut host) })
     forget_drawings(app, sent ?? [])
 }
@@ -42,7 +45,11 @@ priv fn deliver_soon(app: AppServer) needs { Hosted } {
 priv fn deliver_through(app: AppServer, mut host: one.core.plugin_host.PsHost) -> Vec<one.core.plugin_host.Event> needs { Hosted } {
     let mine = app.with_core(|mut c: Core| -> Vec<one.core.plugin_host.Event> { std.mem.replace(mut c.memory.events, []) })
     // Core wrote these payloads itself, so they are JSON.
-    for e in mine { let _ = try host.publish(e.clone()) }
+    for e in mine {
+        let event = e.clone()
+        event.scope.caller.utc_offset_minutes = app.utc_offset_minutes()
+        let _ = try host.publish(event)
+    }
     host.deliver_events()
 }
 
@@ -52,10 +59,14 @@ priv fn forget_drawings(app: AppServer, sent: Vec<one.core.plugin_host.Event>) n
 
 /// Runs due jobs and passes on events. The server calls this every `TICK_MS`, next to answering requests.
 priv fn tick(app: AppServer) needs { Hosted, std.sys.Stdio } {
+    app.with_core(|mut c: Core| { c.send_overdue() })
     let due = app.with_core(|mut c: Core| -> Vec<DueJob> { c.take_due_jobs() ?? [] })
     for job in due {
+        // The clocks may have changed since it was scheduled.
+        let scope = job.scope.clone()
+        scope.caller.utc_offset_minutes = app.utc_offset_minutes()
         app.with_plugins(|mut host: one.core.plugin_host.PsHost| {
-            let ran = try host.run_due_job(job.name, job.payload_json, job.scope)
+            let ran = try host.run_due_job(job.name, job.payload_json, scope)
             if ran is .Err(e) { std.sys.Stdio.eprintln("job ${job.name} failed: ${e.message}") }
         })
     }
@@ -63,12 +74,10 @@ priv fn tick(app: AppServer) needs { Hosted, std.sys.Stdio } {
 }
 
 /// `GET /api/plugins`: every plugin, whether it runs and what it adds.
-priv fn plugins_json(app: AppServer) -> str {
-    app.with_plugins(|mut host: one.core.plugin_host.PsHost| -> str {
-        let list = [plugin_json(host, p) for p in host.plugins]
-        let problems = ["{\"plugin\":${quoted(p.plugin)},\"reason\":${quoted(p.reason)}}" for p in host.problems]
-        "{\"plugins\":${json_list(list)},\"problems\":${json_list(problems)}}"
-    })
+priv fn plugins_json(host: one.core.plugin_host.PsHost) -> str {
+    let list = [plugin_json(host, p) for p in host.plugins]
+    let problems = ["{\"plugin\":${quoted(p.plugin)},\"reason\":${quoted(p.reason)}}" for p in host.problems]
+    "{\"plugins\":${json_list(list)},\"problems\":${json_list(problems)}}"
 }
 
 priv fn plugin_json(host: one.core.plugin_host.PsHost, p: one.core.plugin_host.Plugin) -> str {
@@ -99,5 +108,5 @@ priv fn reload_plugins(app: AppServer, req: http.Request) -> http.Response needs
         },
         .None => load_plugins(app)?,
     }
-    json_ok(plugins_json(app))
+    json_ok(app.with_core(|mut c: Core| -> str { c.memory.loaded.plugins_json.clone() }))
 }

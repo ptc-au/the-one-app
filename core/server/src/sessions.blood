@@ -1,0 +1,619 @@
+namespace one.core.server
+
+// Conversations that an agent runs on a device: what people see of one, who may set it up, and answering its agent.
+
+/// The modes a session can have, from the one that lets its agent do the least to the most.
+priv const MODES: [str; 5] = ["plan", "approval-required", "auto-accept-edits", "auto", "full-access"]
+/// The mode of a session nobody picked one for, on a device that trusts this server.
+priv const DEFAULT_MODE: str = "full-access"
+/// The most a snapshot has of a tool's input, its output and its diffs. The rest comes with `session_message`.
+priv const MAX_SHOWN: u64 = 2048
+/// The most of a file list a snapshot has.
+priv const MAX_FILES: u64 = 50
+/// How much of the text an agent is still writing is kept.
+priv const MAX_LIVE: u64 = 65_536
+priv const MAX_CATALOG: u64 = 524_288
+priv const MAX_AGENTS: u64 = 32
+priv const TITLE_CHARS: u64 = 48
+priv const UNTITLED: str = "New session"
+
+/// What an agent is writing now. Nobody signed it, so it never goes in the database.
+priv struct LiveText { text: str, thinking: str }
+
+// --- Settings ---
+
+/// Whether Things of this type are conversations that an agent runs.
+pub fn Core.runs_agents(c: Core, type_id: str) -> bool {
+    let shape = c.shape_of(type_id)
+    type_id != PLAIN_WORKSPACE && shape.is_workspace && shape.leaf
+}
+
+priv fn options_in(config: std.json.Value) -> std.json.Value { object_of(raw_at(config, "options", "{}")) }
+
+/// The mode in a session's settings under the name we use for it, or `""`.
+priv fn mode_in(config: std.json.Value) -> str {
+    let mode = text_or(options_in(config), "mode", "")
+    if mode == "default" || mode == "manual" { "approval-required" } else { mode }
+}
+
+/// How much a mode lets an agent do. No mode can mean full access, and an unknown one could mean anything.
+priv fn mode_rank(mode: str) -> u64 {
+    for i in 0..MODES.len() { if MODES[i] == mode { return i } }
+    if mode.is_empty() { MODES.len() - 1 } else { MODES.len() }
+}
+
+priv fn check_mode(mode: str) fails { Fault } {
+    if mode_rank(mode) >= MODES.len() { fail bad_request("there is no mode '${mode}': use ${std.text.join([m.clone() for m in MODES], ", ")}") }
+}
+
+/// What a device does with a session that has no mode. One that doesn't trust this server says so by leaving out full access.
+pub fn Core.default_mode(c: Core, device: str) -> str {
+    if c.memory.catalogs.get_view(device) is .Some(agents) {
+        for a in agents.view_of() { if !text_list(object_of(a), "modes").contains(DEFAULT_MODE) { return "approval-required" } }
+    }
+    DEFAULT_MODE.clone()
+}
+
+/// The setting in `next` that only the device's owner may change, or `""`. These decide what runs on that device, where,
+/// and whether anybody is asked first.
+priv fn guarded_change(now: std.json.Value, next: std.json.Value) -> str {
+    for key in ["driver", "device", "cwd"] { if raw_at(now, key, "null") != raw_at(next, key, "null") { return key.clone() } }
+    let (old, new) = (mode_in(now), mode_in(next))
+    if old != new && (mode_rank(new) > mode_rank(old) || mode_rank(new) > 1) { return "mode" }
+    // Such as the `command` of a driver that runs any program.
+    let (had, has) = (options_in(now), options_in(next))
+    for v in [had.clone(), has.clone()] {
+        for m in members(v) {
+            if m.key != "mode" && m.key != "effort" && raw_at(had, m.key, "null") != raw_at(has, m.key, "null") { return "options" }
+        }
+    }
+    ""
+}
+
+/// Fails when `caller` may not turn a session's settings into `next`. Every way to save a config comes through here.
+pub fn Core.check_run_settings(mut c: Core, caller: one.core.world.Caller, n: Node, next: std.json.Value) needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
+    if !c.runs_agents(n.type_id) { return }
+    let now = n.config()
+    let what = guarded_change(now, next)
+    if what.is_empty() { return }
+    let (from, to) = (text_or(now, "device", ""), text_or(next, "device", ""))
+    if !c.decides_for(caller, n.id, from)? || (from != to && !c.decides_for(caller, n.id, to)?) {
+        fail forbidden("only the person whose device runs '${n.title}' can change its ${what}")
+    }
+    if from != to || text_or(now, "driver", "") != text_or(next, "driver", "") || text_or(now, "cwd", "") != text_or(next, "cwd", "") { c.need_not_running(c.session_of(n)?)? }
+}
+
+/// Whether `caller` may say what runs on `device`: its owner, and never an agent. A device that isn't here yet has no
+/// owner, so an admin of the session decides.
+priv fn Core.decides_for(mut c: Core, caller: one.core.world.Caller, id: str, device: str) -> bool needs { std.sys.Fs } fails { Fault } {
+    let user_id = match caller { .Server => return true, .Agent { .. } => return false, .User { user_id } => user_id.clone() }
+    let (is_mine, is_others) = (false, false)
+    try {
+        for u in c.store.list_users()? {
+            for d in c.store.list_devices(u.id)? {
+                if d.status != "active" { continue }
+                if d.id == device { return u.id == user_id }
+                if d.name == device { if u.id == user_id { is_mine = true } else { is_others = true } }
+            }
+        }
+    } catch { e => fail store_fault(e) }
+    !is_others && (is_mine || c.role(caller, id)? >= .Admin)
+}
+
+/// The id a session's transcript is under. Its settings are a Thing inside it, which can be changed by its own id too.
+priv fn Core.session_of(mut c: Core, n: Node) -> str needs { std.sys.Fs } fails { Fault } { if n.is_workspace { n.id.clone() } else { n.parent_id.clone() ?? "" } }
+
+/// Settings for a session that `caller` makes. One that an agent makes never lets its agent do more than itself may.
+pub fn Core.settings_for_new(mut c: Core, caller: one.core.world.Caller, type_id: str, asked: StoredConfig) -> StoredConfig needs { std.sys.Fs } fails { Fault } {
+    let .Agent { session_id, .. } = caller else { return asked.clone() }
+    if !c.runs_agents(type_id) { return asked.clone() }
+    let most: str = "approval-required"
+    let own = empty_object()
+    if c.node(session_id)? is .Some(n) {
+        own = n.config()
+        most = mode_in(own)
+        if most.is_empty() { most = c.default_mode(text_or(own, "device", "")) }
+    }
+    let config = config_of(asked.config_toml, asked.data_json)
+    // A driver's name or its options can hold a whole command line, which would run without anybody being asked.
+    let driver = text_or(config, "driver", "")
+    let is_known = driver.is_empty() || driver == text_or(own, "driver", "") || c.memory.loaded.registry.providers.any({ p => p.provider_id == driver })
+    if !is_known { fail forbidden("an agent can't start another one with the driver '${driver}'") }
+    for m in members(options_in(config)) {
+        if m.key != "mode" && m.key != "effort" && raw_at(options_in(own), m.key, "null") != m.value.encode() { fail forbidden("an agent can't start another one with its own '${m.key}' option") }
+    }
+    let mode = mode_in(config)
+    if mode.is_empty() {
+        let options = merge_objects(options_in(config), object_of("{\"mode\":${quoted(most)}}"))
+        return change_settings(asked.config_toml, asked.data_json, object_of("{\"options\":${options.encode()}}"))?
+    }
+    if mode_rank(mode) > mode_rank(most) { fail forbidden("an agent can't start another one in the mode '${mode}', because it only has '${most}' itself") }
+    asked.clone()
+}
+
+/// The config of `n` with `change` in it. A device only reads a session's TOML, so what it goes by has to be there.
+pub fn Core.changed_config(c: Core, n: Node, change: std.json.Value) -> StoredConfig fails { Fault } {
+    if !c.runs_agents(n.type_id) { return change_config(n.config_toml, n.data_json, change)? }
+    let (settings, rest) = (std.json.object(), std.json.object())
+    let read_there: Vec<str> = ["driver", "device", "cwd", "model", "options"]
+    for m in members(change) {
+        if read_there.contains(m.key) { settings.push(m.key, m.value) } else { rest.push(m.key, m.value) }
+    }
+    let first = change_settings(n.config_toml, n.data_json, settings.finish())?
+    change_config(first.config_toml, first.data_json, rest.finish())?
+}
+
+/// The session `id`, for a caller who may change it.
+pub fn Core.need_session(mut c: Core, caller: one.core.world.Caller, id: str) -> Node needs { std.sys.Fs } fails { Fault } {
+    let n = c.need_to_change(caller, id)?
+    if !n.is_workspace || !c.runs_agents(n.type_id) { fail bad_request("'${n.title}' isn't a session") }
+    n
+}
+
+/// `session.config` with any of `driver`, `model`, `effort`, `mode`, `cwd` and `title`. What is left out stays, and `""` goes back
+/// to the default. It counts from the next turn on.
+pub fn Core.configure_session(mut c: Core, who: Who, id: str, body: std.json.Value) needs { Base } fails { Fault } {
+    let n = c.need_session(who.caller, id)?
+    let config = n.config()
+    let driver = maybe_text_at(body, "driver")?
+    let is_other = driver is .Some(name) && name != text_or(config, "driver", "")
+    // Null takes a setting away.
+    let change = empty_object()
+    let options = options_in(config)
+    if is_other {
+        let name = driver ?? ""
+        if name.is_empty() || c.find_starter(name)? is .None { fail bad_request("there is no driver '${name}'") }
+        // The next agent has its own models and its own id for the conversation.
+        change = object_of("{\"driver\":${quoted(name)},\"model\":null,\"native_id\":null}")
+        options = merge_objects(options, object_of("{\"effort\":null}"))
+    }
+    if maybe_text_at(body, "model")? is .Some(model) {
+        change = with_key(change, "model", if model.is_empty() { "null" } else { quoted(model) })
+    }
+    if maybe_text_at(body, "cwd")? is .Some(cwd) {
+        let folder = if cwd.trim().is_empty() { c.checkout_near(who, n.parent_id ?? "", text_or(config, "device", ""))? } else { cwd.trim() }
+        change = with_key(change, "cwd", if folder.is_empty() { "null" } else { quoted(folder) })
+    }
+    if maybe_text_at(body, "effort")? is .Some(effort) { options = merge_objects(options, object_of("{\"effort\":${if effort.is_empty() { "null" } else { quoted(effort) }}}")) }
+    if maybe_text_at(body, "mode")? is .Some(mode) {
+        let picked = if mode.is_empty() { c.default_mode(text_or(config, "device", "")) } else { mode }
+        check_mode(picked)?
+        options = merge_objects(options, object_of("{\"mode\":${quoted(picked)}}"))
+    }
+    if options.encode() != options_in(config).encode() { change = with_key(change, "options", options.encode()) }
+    let _ = c.update(who.caller, id, maybe_text_at(body, "title")?, if members(change).is_empty() { .None } else { .Some(change) })?
+    c.audit(who.caller, "session.config", id)?
+}
+
+/// `v` with `json` at `key`, also when that's null.
+priv fn with_key(v: std.json.Value, key: str, json: str) -> std.json.Value {
+    let parts = ["${quoted(m.key)}:${m.value.encode()}" for m in members(v) if m.key != key]
+    parts.push("${quoted(key)}:${json}")
+    object_of("{${std.text.join(parts, ",")}}")
+}
+
+/// Fails while the session's agent is at work, because nobody would hear from it any more.
+pub fn Core.need_not_running(mut c: Core, id: str) needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
+    if c.is_running(id)? { fail conflict("wait for the agent to finish, or stop it first") }
+}
+
+/// Whether a turn is open on a device that's connected. One whose device went away can still be moved.
+pub fn Core.is_running(mut c: Core, id: str) -> bool needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
+    let .Some(n) = c.node(id)? else { return false }
+    c.is_online(text_or(n.config(), "device", "")) && c.has_open_turn(id)?
+}
+
+/// Puts a session in the archive. An agent at work there is told to stop first.
+pub fn Core.archive_session(mut c: Core, who: Who, id: str) needs { Base } fails { Fault } {
+    let n = c.need_session(who.caller, id)?
+    let _ = c.need(who.caller, id, .Admin)?
+    if c.is_running(id)? { c.stop_from_shell(who, n, empty_object())? }
+    let _ = c.memory.live.remove(id)
+    c.delete(who.caller, id)?
+}
+
+/// Names a session after the first thing said in it, unless somebody already gave it a name.
+pub fn Core.name_after(mut c: Core, caller: one.core.world.Caller, n: Node, said: str) needs { Base } fails { Fault } {
+    let first = c.rows("SELECT 1 FROM transcript WHERE session_id = ?1 AND role = 'user' UNION ALL SELECT 1 FROM session_messages WHERE session_id = ?1 AND role = 'user' LIMIT 1", [text(n.id)])?
+    if !first.is_empty() || !c.is_untitled(n.title) { return }
+    let line = std.text.join([w.clone() for w in said.trim().split("\n")[0].replace("\t", " ").replace("\0", "").split(" ") if !w.is_empty()], " ")
+    if line.is_empty() { return }
+    if line.char_count() > TITLE_CHARS {
+        let cut: str = ""
+        for word in line.split(" ") {
+            // One more for the space, and one for the dots.
+            if cut.char_count() + word.char_count() + 2 > TITLE_CHARS { break }
+            cut = if cut.is_empty() { word.clone() } else { "${cut} ${word}" }
+        }
+        line = "${if cut.is_empty() { first_chars(line, TITLE_CHARS - 1) } else { cut }}…"
+    }
+    c.rename(caller, n, line)?
+}
+
+priv fn first_chars(line: str, most: u64) -> str {
+    let end = line.floor_char_boundary(std.num.min(line.len(), most))
+    line[0..end].clone()
+}
+
+/// Whether a session still has the name it started with: its driver's, under any of the names that has.
+pub fn Core.is_untitled(c: Core, title: str) -> bool {
+    if title.trim().is_empty() || title == UNTITLED { return true }
+    for p in c.memory.loaded.registry.providers {
+        if p.provider_id == title || c.memory.loaded.names.lookup(p.plugin_id) == .Some(title.clone()) { return true }
+    }
+    false
+}
+
+// --- Where a turn is up to ---
+
+/// Something an agent waits for a person to allow or answer. `json` is what people see of it.
+priv struct WaitingRequest { id: str, json: str }
+
+/// A session's last turn, from what its device signed.
+priv struct TurnState { is_open: bool = false, started_at: i64 = 0, failed: bool = false, error: str = "", approvals: Vec<WaitingRequest> = [], questions: Vec<WaitingRequest> = [] }
+
+pub fn Core.turn_state(mut c: Core, id: str) -> TurnState needs { std.sys.Fs } fails { Fault } {
+    let out = TurnState {}
+    let start = c.rows("SELECT seq, content_json FROM transcript WHERE session_id = ? AND role = 'user' ORDER BY seq DESC LIMIT 1", [text(id)])?
+    let from: i64 = 0
+    if !start.is_empty() {
+        from = int_cell(start[0], 0)
+        out.is_open = true
+        out.started_at = int_at(object_of(cell(start[0], 1)), "at") ?? 0
+    }
+    for r in c.rows("SELECT content_json FROM transcript WHERE session_id = ? AND role = 'system' AND seq > ? ORDER BY seq", [text(id), bsqlite.OwnedVal.Int(from)])? {
+        let content = object_of(cell(r, 0))
+        let about = text_or(content, "id", "")
+        match text_or(content, "type", "") {
+            "done" => out = TurnState {},
+            "error" => out = TurnState { failed: true, error: text_or(content, "error", "") },
+            "approval_request" => out.approvals.push(WaitingRequest { id: about, json: approval_json(content) }),
+            "question_request" => out.questions.push(WaitingRequest { id: about, json: "{\"id\":${quoted(about)},\"questions\":${raw_at(content, "questions", "[]")},\"at\":${int_at(content, "at") ?? 0}}" }),
+            "approval_answer" | "question_answer" | "approval_closed" => {
+                out.approvals.retain { a => a.id != about }
+                out.questions.retain { q => q.id != about }
+            },
+            _ => (),
+        }
+    }
+    out
+}
+
+/// The command goes in whole. Nobody should say yes to something they can't see the end of.
+priv fn approval_json(content: std.json.Value) -> str {
+    let detail = raw_at(content, "detail", "null")
+    "{\"id\":${quoted(text_or(content, "id", ""))},\"tool\":${quoted(text_or(content, "tool", text_or(content, "title", "")))},\"kind\":${quoted(text_or(content, "kind", "other"))},\"title\":${quoted(text_or(content, "title", ""))},\"command\":${quoted(text_or(content, "command", ""))},\"detail\":${detail},\"at\":${int_at(content, "at") ?? 0}}"
+}
+
+/// `session.approve` with `{ request, allow, always }`: a person's answer to an agent on their own device. `always` also
+/// allows the same tool until the turn ends.
+pub fn Core.approve_from_shell(mut c: Core, who: Who, id: str, body: std.json.Value) needs { Base } fails { Fault } {
+    need_person(who)?
+    let n = c.need(who.caller, id, .Editor)?
+    let request = need_text(body, "request")?
+    let allow = need_bool(body, "allow")?
+    let .Some(d) = c.find_device(who.user_id, text_or(n.config(), "device", ""))? else { fail forbidden("only the person whose device runs '${n.title}' can answer its agent") }
+    if !c.turn_state(n.id)?.approvals.any({ a => a.id == request }) { fail conflict("the agent isn't waiting for this any more") }
+    if !c.is_online(d.id) { fail offline(d.name) }
+    let command = std.json.encode(one.core.device_link.DeviceCommand.SessionApproval { session_id: n.id.clone(), request_id: request, approved: allow })
+    let always = allow && (bool_at(body, "always") ?? false)
+    let _ = c.post_to(d, "{\"type\":\"sign_and_run\",\"session_id\":${quoted(n.id)},\"user_id\":${quoted(who.user_id)},\"sent_at_ms\":${now_ms()},\"command\":${command},\"always\":${always}}")?
+    c.audit(who.caller, if allow { "session.allow" } else { "session.deny" }, n.id)?
+}
+
+/// `session.answer` with `{ request, answers }`: what a person says to a question of an agent on their own device. `answers`
+/// has each question's text with the label they picked, a list of labels, or their own words. `null` or `{}` dismisses it.
+pub fn Core.answer_from_shell(mut c: Core, who: Who, id: str, body: std.json.Value) needs { Base } fails { Fault } {
+    need_person(who)?
+    let n = c.need(who.caller, id, .Editor)?
+    let request = need_text(body, "request")?
+    let answers = std.json.Value.parse(raw_at(body, "answers", "null")) ?? std.json.Value.Null
+    if !answers.is_null() && !answers.is_object() { fail bad_request("'answers' must be an object of each question's text and its answer") }
+    for m in members(answers) {
+        let is_text = m.value.as_str().is_some() || (m.value is .List { .. } && [v for v in 0..m.value.len() if m.value.at_view(v) is .Some(one) && one.as_str().is_none()].is_empty())
+        if !is_text { fail bad_request("the answer to '${m.key}' must be text or a list of texts") }
+    }
+    let .Some(d) = c.find_device(who.user_id, text_or(n.config(), "device", ""))? else { fail forbidden("only the person whose device runs '${n.title}' can answer its agent") }
+    if !c.turn_state(n.id)?.questions.any({ q => q.id == request }) { fail conflict("the agent isn't waiting for this any more") }
+    if !c.is_online(d.id) { fail offline(d.name) }
+    let command = std.json.encode(one.core.device_link.DeviceCommand.SessionAnswer { session_id: n.id.clone(), request_id: request, answers_json: answers.encode() })
+    let _ = c.post_to(d, "{\"type\":\"sign_and_run\",\"session_id\":${quoted(n.id)},\"user_id\":${quoted(who.user_id)},\"sent_at_ms\":${now_ms()},\"command\":${command}}")?
+    c.audit(who.caller, "session.answer", n.id)?
+}
+
+// --- What a session shows ---
+
+/// A tool call, with its result once there is one. `exit_code` and `input` are JSON. `approval` is what a person said when
+/// its agent asked first: `allowed`, `denied` or `""`.
+priv struct ToolCallView { call_id: str, name: str, kind: str, title: str, status: str, ended_at: i64 = 0, exit_code: str = "null", approval: str = "", input: str, output: str = "", files: Vec<std.json.Value> = [] }
+
+priv struct ShownMessage { id: str, role: str, kind: str, text: str, at: i64, tool: Option<ToolCallView> = .None }
+
+/// Makes messages out of a transcript's frames, fed in order. `open` has the places of the tools that still run. What an
+/// agent asked isn't a message: `asked` has the call each request is about, and `decided` what a person said of a call.
+priv struct MessageReader { messages: Vec<ShownMessage> = [], open: Vec<u64> = [], asked: Vec<(str, str)> = [], decided: Vec<(str, str)> = [] }
+
+/// Whether the frame was about a request, which is kept here instead of as a message.
+priv fn MessageReader.note_request(mut r: MessageReader, type_name: str, content: std.json.Value) -> bool {
+    let id = text_or(content, "id", "")
+    match type_name {
+        "approval_request" => {
+            r.asked.retain { a => a.0 != id }
+            r.asked.push((id, text_or(content, "tool_id", "")))
+        },
+        "approval_answer" => for (request, call_id) in r.asked.clone() {
+            if request != id || call_id.is_empty() { continue }
+            let said: str = if bool_at(content, "allow") ?? false { "allowed" } else { "denied" }
+            r.decided.retain { d => d.0 != call_id }
+            r.decided.push((call_id.clone(), said.clone()))
+            for place in r.open {
+                let t = r.messages[place].tool.clone() ?? continue
+                if t.call_id != call_id { continue }
+                t.approval = said.clone()
+                if said == "denied" { t.status = "denied" }
+                r.messages[place].tool = .Some(t)
+            }
+        },
+        "approval_closed" | "question_request" | "question_answer" => (),
+        _ => return false,
+    }
+    true
+}
+
+/// What a person said of this call, or `""`.
+priv fn MessageReader.decision(r: MessageReader, call_id: str) -> str {
+    for d in r.decided { if d.0 == call_id { return d.1.clone() } }
+    ""
+}
+
+/// `at` is for a frame that has no time of its own.
+priv fn MessageReader.feed(mut r: MessageReader, id: str, role: str, content_json: str, at: i64) {
+    let content = object_of(content_json)
+    let type_name = text_or(content, "type", "")
+    let time = int_at(content, "at") ?? at
+    if role == "tool" { return r.feed_tool(id, type_name, content, time) }
+    if r.note_request(type_name, content) { return }
+    if role == "user" || ends_turn(content_json) { r.end_tools("stopped", time) }
+    let (kind, said): (str, str) = match text_at(content, "error") {
+        .Some(why) => ("error", why),
+        .None => (match role { "user" | "assistant" => "text", "thinking" => "thinking", _ => "notice" }, text_at(content, "text") ?? text_or(content, "name", "")),
+    }
+    if !said.is_empty() { r.messages.push(ShownMessage { id: id.clone(), role: role.clone(), kind, text: said, at: time }) }
+}
+
+priv fn MessageReader.feed_tool(mut r: MessageReader, id: str, type_name: str, content: std.json.Value, at: i64) {
+    let call_id = text_or(content, "id", "")
+    if type_name == "tool_end" {
+        // Agents use some ids again, so the last one that still runs is meant.
+        for i in 0..r.open.len() {
+            let k = r.open.len() - 1 - i
+            let place = r.open[k]
+            let t = r.messages[place].tool.clone() ?? continue
+            if t.call_id != call_id { continue }
+            // An agent reports a tool that nobody let it run as one that failed.
+            t.status = if bool_at(content, "ok") ?? false { "ok" } else if t.approval == "denied" { "denied" } else { "failed" }
+            // The same id may come again for another call.
+            r.decided.retain { d => d.0 != call_id }
+            t.ended_at = at
+            t.exit_code = raw_at(content, "exit_code", "null")
+            t.output = text_or(content, "output", "")
+            t.files = items(content, "files") ?? []
+            r.messages[place].tool = .Some(t)
+            r.open.retain { p => p != place }
+            return
+        }
+        // Its start is further back than what was read.
+        return
+    }
+    let name = text_or(content, "name", "")
+    let title = text_or(content, "title", text_or(content, "text", name))
+    if title.is_empty() { title = if name.is_empty() { "tool" } else { name.clone() } }
+    let is_open = type_name == "tool_start"
+    if is_open { r.open.push(r.messages.len()) }
+    let approval = if is_open { r.decision(call_id) } else { "" }
+    let status: str = if !is_open { "ok" } else if approval == "denied" { "denied" } else { "running" }
+    r.messages.push(ShownMessage {
+        id: id.clone(), role: "tool", kind: "tool", text: title.clone(), at,
+        tool: .Some(ToolCallView { call_id, name, kind: text_or(content, "kind", "other"), title, status, approval, input: raw_at(content, "input", "null") }),
+    })
+}
+
+/// Nothing runs on after its turn.
+priv fn MessageReader.end_tools(mut r: MessageReader, status: str, at: i64) {
+    for place in r.open {
+        let t = r.messages[place].tool.clone() ?? continue
+        if t.status != "denied" { t.status = status.clone() }
+        t.ended_at = at
+        r.messages[place].tool = .Some(t)
+    }
+    r.open = []
+    r.asked = []
+    r.decided = []
+}
+
+/// With `whole` nothing is cut.
+priv fn ShownMessage.json(m: ShownMessage, whole: bool) -> str {
+    let cut = Cutter { most: if whole { 0xffff_ffff } else { MAX_SHOWN } }
+    let tool = match m.tool {
+        .Some(t) => ",\"tool\":${t.json(mut cut)}",
+        .None => "",
+    }
+    let said = if m.kind == "tool" { cut.text(m.text) } else { m.text.clone() }
+    "{\"id\":${quoted(m.id)},\"role\":${quoted(m.role)},\"kind\":${quoted(m.kind)},\"text\":${quoted(said)},\"at\":${m.at}${tool}}"
+}
+
+/// Shortens text to `most` bytes, and remembers whether it had to.
+priv struct Cutter { most: u64, did_cut: bool = false }
+
+priv fn Cutter.text(mut c: Cutter, from: str) -> str { c.text_to(from, c.most) }
+
+priv fn Cutter.text_to(mut c: Cutter, from: str, most: u64) -> str {
+    if from.len() <= most { return from.clone() }
+    c.did_cut = true
+    from[0..from.floor_char_boundary(most)].clone()
+}
+
+/// An object keeps its shape, with its long texts cut, when that's enough. Anything else becomes the start of its JSON.
+priv fn Cutter.value(mut c: Cutter, json: str) -> str {
+    if json.len() <= c.most { return json.clone() }
+    c.did_cut = true
+    let out = std.json.object()
+    for m in members(object_of(json)) {
+        out.push(m.key, match m.value { .Str { value } => std.json.Value.Str { value: c.text_to(value, c.most / 2) }, _ => m.value.clone() })
+    }
+    let shorter = out.finish().encode()
+    if shorter.len() > 2 && shorter.len() <= c.most { shorter } else { quoted(c.text(json)) }
+}
+
+priv fn ToolCallView.json(t: ToolCallView, mut cut: Cutter) -> str {
+    let title = cut.text(t.title)
+    let input = cut.value(t.input)
+    let output = cut.text(t.output)
+    let files: Vec<str> = []
+    let left = cut.most
+    for f in t.files {
+        if cut.most == MAX_SHOWN && files.len() == MAX_FILES { cut.did_cut = true; break }
+        let diff = cut.text_to(text_or(f, "diff", ""), left)
+        left -= diff.len()
+        files.push("{\"path\":${quoted(text_or(f, "path", ""))},\"added\":${int_at(f, "added") ?? 0},\"removed\":${int_at(f, "removed") ?? 0},\"diff\":${quoted(diff)}}")
+    }
+    let ended = if t.ended_at > 0 { "${t.ended_at}" } else { "null" }
+    "{\"call_id\":${quoted(t.call_id)},\"name\":${quoted(t.name)},\"kind\":${quoted(t.kind)},\"title\":${quoted(title)},\"status\":${quoted(t.status)},\"ended_at\":${ended},\"exit_code\":${t.exit_code},\"approval\":${if t.approval.is_empty() { "null" } else { quoted(t.approval) }},\"input\":${input},\"output\":${quoted(output)},\"omitted\":${cut.did_cut},\"files\":${json_list(files)}}"
+}
+
+/// With the last `most` of its messages.
+pub fn Core.session_json(mut c: Core, n: Node, all: Vec<Node>, most: u64) -> str needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
+    let config = n.config()
+    let device = text_or(config, "device", "")
+    let is_private = try { c.store.get_workspace(n.id)?.is_private } catch { e => fail store_fault(e) }
+    // One row more than is read, to know whether there are others. A tool's end always comes after its start, so what is cut
+    // off here is never the end of a tool that shows.
+    let rows = c.rows("SELECT role, content_json, at, id, created_at, about FROM (
+            SELECT seq AS at, 0 AS id, role, content_json, 0 AS created_at, 0 AS about FROM transcript WHERE session_id = ?1
+            UNION ALL SELECT after_seq, id, role, content_json, created_at, about FROM session_messages WHERE session_id = ?1
+        ) ORDER BY at DESC, id DESC LIMIT ?2", [text(n.id), bsqlite.OwnedVal.Int(MAX_ROWS + 1)])?
+    let has_earlier = rows.len() > MAX_ROWS.to_u64()
+    if has_earlier { rows.truncate(MAX_ROWS.to_u64()) }
+    rows.reverse()
+    // What waits for its turn isn't said yet. What it waits for is told next to it, not as a message.
+    let waiting = c.queued_messages(n.id)?
+    let waiting_ids = [int_cell(q, 0) for q in waiting]
+    let reader = MessageReader {}
+    for r in rows {
+        let own = int_cell(r, 3)
+        if waiting_ids.contains(own) || waiting_ids.contains(int_cell(r, 5)) { continue }
+        reader.feed(if own > 0 { "m${own}" } else { cell(r, 2) }, cell(r, 0), cell(r, 1), int_cell(r, 4))
+    }
+    let first: u64 = 0
+    if reader.messages.len() > most { first = reader.messages.len() - most; has_earlier = true }
+    let updated_at = try { if n.config_thing.is_empty() { 0 } else { c.store.get_thing(n.config_thing)?.updated_at } } catch { e => fail store_fault(e) }
+    for m in reader.messages { updated_at = std.num.max(updated_at, m.at) }
+    for q in waiting { updated_at = std.num.max(updated_at, int_cell(q, 2)) }
+    let queue = ["{\"id\":\"m${int_cell(q, 0)}\",\"text\":${quoted(text_or(object_of(cell(q, 1)), "text", ""))},\"at\":${int_cell(q, 2)},\"note\":${quoted(if int_cell(q, 3) == WAITING { text_or(object_of(cell(q, 4)), "text", "") } else { "" })}}" for q in waiting]
+    let messages = [reader.messages[i].json(false) for i in first..reader.messages.len()]
+
+    let turn = c.turn_state(n.id)?
+    let status: str = if !turn.questions.is_empty() { "needs-input" }
+        else if !turn.approvals.is_empty() { "needs-approval" }
+        else if turn.is_open && c.is_online(device) { "running" }
+        else if c.has_waiting_message(n.id)? { "queued" }
+        else if turn.failed { "failed" }
+        // One that needs no device is up to its plugin, which keeps its status here.
+        else if c.last_seq(n.id)? == 0 { text_or(config, "status", "idle") }
+        else { "idle" }
+    let started = if turn.is_open && turn.started_at > 0 && (status == "running" || status == "needs-approval" || status == "needs-input") { "${turn.started_at}" } else { "null" }
+    let error = if status == "failed" { quoted(turn.error) } else { "null" }
+    let mode = mode_in(config)
+    if mode.is_empty() { mode = c.default_mode(device) }
+    let live = match c.memory.live.get_view(n.id) { .Some(l) => if status == "running" { LiveText { text: l.text.clone(), thinking: l.thinking.clone() } } else { LiveText { text: "", thinking: "" } }, .None => LiveText { text: "", thinking: "" } }
+
+    let helpers = ["{\"id\":${quoted(h.id)},\"name\":${quoted(h.title)},\"driver\":${quoted(text_or(h.config(), "driver", ""))},\"status\":${quoted(text_or(h.config(), "status", "idle"))}}"
+        for h in all if h.is_workspace && text_at(h.config(), "parent_session") == .Some(n.id.clone())]
+    let secret: str = "null"
+    let asked = c.rows("SELECT thing_id, label, allow_json FROM secret_requests WHERE session_id = ? ORDER BY created_at LIMIT 1", [text(n.id)])?
+    if !asked.is_empty() {
+        let places = try { [ "${r.host}${if r.path_prefix == "/" { "" } else { r.path_prefix }}" for r in std.json.decode<Vec<one.core.crypto.AllowRule>>(cell(asked[0], 2))? ] } catch { std.json.Bad { .. } => [] }
+        secret = "{\"id\":${quoted(cell(asked[0], 0))},\"label\":${quoted(cell(asked[0], 1))},\"allow\":${quoted(std.text.join(places, ", "))}}"
+    }
+    let head = "\"id\":${quoted(n.id)},\"workspace\":${quoted(n.parent_id ?? "")},\"title\":${quoted(n.title)},\"private\":${is_private},\"driver\":${quoted(text_or(config, "driver", ""))},\"device\":${quoted(device)},\"cwd\":${quoted(text_or(config, "cwd", ""))},\"model\":${quoted(text_or(config, "model", ""))},\"effort\":${quoted(text_or(options_in(config), "effort", ""))},\"mode\":${quoted(mode)}"
+    let state = "\"status\":${quoted(status)},\"updated_at\":${updated_at},\"turn_started_at\":${started},\"error\":${error},\"has_earlier\":${has_earlier},\"live\":{\"text\":${quoted(live.text)},\"thinking\":${quoted(live.thinking)}}"
+    "{${head},${state},\"messages\":${json_list(messages)},\"approvals\":${json_list([a.json.clone() for a in turn.approvals])},\"questions\":${json_list([q.json.clone() for q in turn.questions])},\"queued\":${json_list(queue)},\"subagents\":${json_list(helpers)},\"secret\":${secret}}"
+}
+
+/// `GET /api/shell/session/<id>/message/<seq>`: one message of the transcript with nothing cut.
+pub fn Core.session_message(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
+    let who = c.signed_in(req)?
+    let n = c.need(who.caller, req.param(0) ?? "", .Viewer)?
+    let seq = std.text.parse_i64(req.param(1) ?? "") ?? fail not_found("there is no such message")
+    let reader = MessageReader {}
+    // An agent may ask before it says that the tool started.
+    for r in c.rows("SELECT content_json FROM transcript WHERE session_id = ?1 AND role = 'system' AND seq < ?2
+            AND seq > coalesce((SELECT max(seq) FROM transcript WHERE session_id = ?1 AND role = 'user' AND seq < ?2), 0) ORDER BY seq", [text(n.id), bsqlite.OwnedVal.Int(seq)])? {
+        let content = object_of(cell(r, 0))
+        let _ = reader.note_request(text_or(content, "type", ""), content)
+    }
+    let from = seq
+    loop {
+        let rows = c.rows("SELECT seq, role, content_json FROM transcript WHERE session_id = ? AND seq >= ? ORDER BY seq LIMIT 50", [text(n.id), bsqlite.OwnedVal.Int(from)])?
+        for r in rows {
+            if reader.messages.is_empty() && int_cell(r, 0) != seq { break }
+            reader.feed(cell(r, 0), cell(r, 1), cell(r, 2), 0)
+            from = int_cell(r, 0) + 1
+            // Only the first message counts, and it's whole once its tool has ended.
+            if reader.messages.is_empty() || !reader.open.contains(0) { break }
+        }
+        if rows.len() < 50 || reader.messages.is_empty() || !reader.open.contains(0) { break }
+    }
+    if reader.messages.is_empty() { fail not_found("there is no such message") }
+    json_ok(reader.messages[0].json(true))
+}
+
+// --- What devices say besides the transcript ---
+
+/// `POST /relay/live` with `{ session_id, text, thinking }`: what the agent is writing, in place of what was sent before.
+/// The next signed frame takes it away.
+pub fn Core.relay_live(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
+    let who = c.signed_in(req)?
+    need_person(who)?
+    let body = body_object(req)?
+    let n = c.need(who.caller, need_text(body, "session_id")?, .Editor)?
+    if !c.runs_agents(n.type_id) { fail bad_request("'${n.title}' isn't a session") }
+    let _ = c.own_device(who.user_id, text_or(n.config(), "device", ""))?
+    let live = LiveText { text: last_part(text_or(body, "text", "")), thinking: last_part(text_or(body, "thinking", "")) }
+    if (live.text.is_empty() && live.thinking.is_empty()) || !c.has_open_turn(n.id)? { let _ = c.memory.live.remove(n.id) } else { c.memory.live.insert(n.id, live) }
+    done()
+}
+
+priv fn last_part(said: str) -> str {
+    if said.len() <= MAX_LIVE { return said.clone() }
+    said[said.floor_char_boundary(said.len() - MAX_LIVE)..said.len()].clone()
+}
+
+/// `POST /relay/catalog` with `{ device_id, catalog: [{ driver, title, ready, problem, modes, models }] }`: the agents a
+/// device has. Core passes them on as they are.
+pub fn Core.relay_catalog(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
+    let who = c.signed_in(req)?
+    need_person(who)?
+    if req.body_bytes().len() > MAX_CATALOG { fail Fault { status: 413, message: "the catalog is too large" } }
+    let body = body_object(req)?
+    let d = c.own_device(who.user_id, need_text(body, "device_id")?)?
+    let agents = items(body, "catalog")?
+    if agents.len() > MAX_AGENTS { fail bad_request("a device can have at most ${MAX_AGENTS} agents") }
+    let out: Vec<str> = []
+    for a in agents {
+        let _ = need_text(a, "driver")?
+        out.push(merge_objects(a, object_of("{\"device\":${quoted(d.id)}}")).encode())
+    }
+    c.memory.catalogs.insert(d.id, out)
+    done()
+}
+
+/// The agents on this person's own devices.
+pub fn Core.catalog_json(mut c: Core, who: Who) -> str needs { std.sys.Fs } fails { Fault } {
+    let out: Vec<str> = []
+    for d in try { c.store.list_devices(who.user_id)? } catch { e => fail store_fault(e) } {
+        if d.status != "active" { continue }
+        if c.memory.catalogs.get_view(d.id) is .Some(agents) { for a in agents.view_of() { out.push(a.clone()) } }
+    }
+    json_list(out)
+}

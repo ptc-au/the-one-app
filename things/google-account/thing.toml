@@ -14,18 +14,9 @@ title = "Google account"
 
 [thing.config]
 subtype = "oauth2"
-authorize_url = "https://accounts.google.com/o/oauth2/v2/auth"
-token_url = "https://oauth2.googleapis.com/token"
-revoke_url = "https://oauth2.googleapis.com/revoke"
-# Needed for Google to give a refresh token.
-authorize_params = { access_type = "offline", prompt = "consent", include_granted_scopes = "true" }
-pkce = true
-# The OAuth client is a `server-encrypted` Thing the network's admin sets once.
-client = { required = true }
 # No scopes here: each connection asks for its own, when it's made.
 allow = [
   { host = "gmail.googleapis.com" },
   { host = "www.googleapis.com", path = "/calendar" },
   { host = "www.googleapis.com", path = "/drive" },
-  { host = "www.googleapis.com", path = "/upload/drive" },
 ]

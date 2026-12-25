@@ -2,6 +2,7 @@
 
 // Links open in a browser tab, so only web addresses are allowed. `javascript:` and `file:` are not.
 function checkUrl(text: string): string {
+  if (!URL.canParse(text)) throw new Error(`"${text}" isn't a web address. Use one like https://example.com.`);
   const url = new URL(text);
   if (url.protocol !== "https:" && url.protocol !== "http:") throw new Error("A link must start with https:// or http://.");
   return url.href;

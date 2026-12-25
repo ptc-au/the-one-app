@@ -138,9 +138,12 @@ test "a late close of an old connection doesn't take a device offline" {
     assert h.status("phone") == .Some(DeviceStatus { online: false, last_seen_ms: 500, queued: 0 })
 }
 
-test "whoever may start a turn may stop one" {
+test "whoever may start a turn may stop one and answer its questions" {
     let stop: DeviceCommand = .SessionInterrupt { session_id: "s1" }
     let start: DeviceCommand = .SessionTurn { session_id: "s1", driver: "codex", prompt: "hi" }
     assert stop.scope() == CommandScope { service: "session", method: "turn" }
     assert stop.scope() == start.scope()
+    let answer: DeviceCommand = .SessionAnswer { session_id: "s1", request_id: "0:r", answers_json: "{\"Which?\":\"A\"}" }
+    assert answer.scope() == start.scope()
+    assert std.json.encode(answer) == r#"{"SessionAnswer":{"session_id":"s1","request_id":"0:r","answers_json":"{\"Which?\":\"A\"}"}}"#
 }

@@ -67,7 +67,7 @@ pub fn serve(cfg: ServerConfig) needs {
 pub fn AppServer.answer_on(app: AppServer, move srv: http.BoundServer, signals: std.sys.SignalWatcher) needs {
     Base, http.Client, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks,
 } fails { StartError } {
-    provide { http.SseHub.None, Workers(move app.core.share(), move app.plugins.share()) } {
+    provide { http.SseHub.None, Workers(move app.core.share()) } {
         let workers = if http.WorkerPool.max_workers() < WORKERS { http.WorkerPool.max_workers() } else { WORKERS }
         let pool = try { http.WorkerPool.new(http.WorkerConfig {
             offload: http.OffloadOptions { max_in_flight: workers + MAX_QUEUED, retry_after_secs: .Some(1) }, workers, max_response_bytes: MAX_REPLY,
@@ -78,14 +78,12 @@ pub fn AppServer.answer_on(app: AppServer, move srv: http.BoundServer, signals: 
         defer pool.release()
         let core = app.core.share()
         defer release_core(move core)
-        let plugins = app.plugins.share()
-        defer release_plugins(move plugins)
         let stop = std.sync.WaitFlag.new()
         defer stop.close()
         let ended = scope {
             let work = fork { pool.run() }
             let ticks = fork {
-                let own = AppServer { core: core.share(), plugins: plugins.share(), replies: replies_of(core), is_fresh: false }
+                let own = AppServer { core: core.share(), plugins: plugins_of(core), replies: replies_of(core), is_fresh: false }
                 defer AppServer.close(move own)
                 provide { Services(move own.core.share()) } { while !stop.wait_timeout(TICK_MS * 1_000_000) { tick(own) } }
             }
@@ -114,7 +112,7 @@ pub fn AppServer.start(app: AppServer) needs { Base, http.Client, std.sys.Stdio 
     provide { Services(move app.core.share()) } {
         try {
             load_plugins(app)?
-            if app.is_fresh { seed(app)? }
+            if app.is_fresh { seed(app)? } else { refresh_seeds(app) }
         } catch { Fault { message, .. } => fail StartError { message } }
         app.with_plugins(|mut host: one.core.plugin_host.PsHost| {
             for p in host.problems { std.sys.Stdio.eprintln("plugin ${p.plugin} doesn't run: ${p.reason}") }

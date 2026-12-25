@@ -10,8 +10,9 @@ priv const MAX_TICKETS: u64 = 10_000
 priv const SITE_HEADERS: str = " set-cookie content-length transfer-encoding connection access-control-allow-origin content-security-policy service-worker-allowed clear-site-data refresh access-control-allow-credentials "
 
 priv const PAGE_CSP: str = "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads"
-/// For a page that asks for `default-src 'none'`. It gets these words and not its own, which could allow more.
-priv const STRICT_PAGE_CSP: str = "sandbox allow-forms; default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'"
+/// For a page that asks for `default-src 'none'`. It gets these words and not its own, which could allow more. Its links
+/// may open a new tab, and what opens there is an ordinary page.
+priv const STRICT_PAGE_CSP: str = "sandbox allow-forms allow-popups allow-popups-to-escape-sandbox; default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'"
 
 /// Lets one person open one Thing's pages in a browser, which can't send a bearer token.
 priv struct PageTicket { caller: one.core.world.Caller, thing_id: str, expires_at: i64 }
@@ -58,6 +59,7 @@ priv fn page(app: AppServer, req: http.Request) -> http.Response needs { Hosted 
         .Some(who) => scope_of(who, "", id),
         .None => one.core.plugin_host.Scope { plugin_id: "", thing_id: id.clone(), actor: "anonymous", caller: one.core.plugin_host.CallerInfo { kind: .Service } },
     }
+    scope.caller.utc_offset_minutes = app.utc_offset_minutes()
     let w = std.json.Writer.new()
     w.begin_object()
     w.field_str("method", method)

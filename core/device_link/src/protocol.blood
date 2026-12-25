@@ -84,6 +84,9 @@ pub enum DeviceCommand {
     DeviceToolCall { service: str, method: str, args_json: str },
     SessionTurn { session_id: str, driver: str, prompt: str },
     SessionApproval { session_id: str, request_id: str, approved: bool },
+    /// Answers a question an agent asked. `answers_json` maps each question's text to the label that was picked, a list
+    /// of labels, or the person's own words. Empty or `null` dismisses the question.
+    SessionAnswer { session_id: str, request_id: str, answers_json: str },
     /// Stops the turn that is running now. The session itself stays.
     SessionInterrupt { session_id: str },
     ScheduledPrompt { schedule_id: str, session_id: str, run_at_ms: i64, prompt: str },
@@ -109,8 +112,8 @@ pub struct CommandScope {
 pub fn DeviceCommand.scope(c: DeviceCommand) -> CommandScope {
     match c {
         .DeviceToolCall { service, method, .. } => CommandScope { service: service.clone(), method: method.clone() },
-        // Whoever may start a turn may also stop one.
-        .SessionTurn { .. } | .SessionInterrupt { .. } => CommandScope { service: "session", method: "turn" },
+        // Whoever may start a turn may also stop one, and say what its agent asks. An answer allows nothing.
+        .SessionTurn { .. } | .SessionInterrupt { .. } | .SessionAnswer { .. } => CommandScope { service: "session", method: "turn" },
         .SessionApproval { .. } => CommandScope { service: "session", method: "approve" },
         .ScheduledPrompt { .. } => CommandScope { service: "session", method: "schedule" },
         .InstallDeviceService { .. } => CommandScope { service: DEVICE_ADMIN_SERVICE.clone(), method: "install_service" },

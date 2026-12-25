@@ -1,0 +1,333 @@
+/// What a person does with a session: write, answer, set it up, read back and start a new one.
+namespace one.shell
+
+pub const DRAFT_PAD: f32 = 8.0
+pub const NOTE_PAD: f32 = 20.0
+/// The message box grows to this many lines.
+pub const DRAFT_ROWS: u64 = 6
+
+pub fn Session.has_approval(s: Session, id: str) -> bool { for x in s.approvals { if x.id == id { return true } }; false }
+pub fn Session.is_running(s: Session) -> bool { s.status == "running" || s.status == "queued" }
+
+/// The first line of the message box that shows, so that the caret always does.
+pub fn first_row(e: Edit, widths: Widths, w: f32) -> u64 {
+    let rows = wrap(widths, e.text, w - DRAFT_PAD * 2.0, PROSE, SANS)
+    let row = row_of(rows, e.at)
+    if row < DRAFT_ROWS { 0 } else { row + 1 - DRAFT_ROWS }
+}
+
+/// How wide a chat's text is in a pane.
+pub fn chat_w(room: f32) -> f32 { std.num.max(std.num.min(room, CHAT_W) - 32.0, 100.0) }
+
+/// Lays out the chats on screen that changed, and forgets the others.
+fn App.lay_pages(mut a: App) {
+    let want: Vec<(str, f32)> = []
+    for (group, view) in a.areas[a.at].visible() { if view is .Chat { session } { want.push((session.clone(), chat_w(a.rect_of(group).w))) } }
+    let rev = a.rev
+    a.pages.retain({ p => p.rev == rev && want.contains((p.session.clone(), p.w)) })
+    for (session, w) in want {
+        if a.page(session, w) is .Some(_) { continue }
+        let .Some(i) = a.world.session_ix(session) else { continue }
+        let page = lay_session(a.world.sessions[i], w, rev, Reading { open: a.opened.clone(), full: a.full.clone(), widths: a.widths.clone() })
+        a.pages.push(move page)
+    }
+}
+
+pub fn App.page(a: App, session: str, w: f32) -> Option<u64> { a.pages.find_index({ p => p.session == session && p.w == w }) }
+
+/// Whether an agent on screen is working, or something is on its way to one.
+pub fn App.is_live(a: App) -> bool {
+    for (_, view) in a.areas[a.at].visible() { if view is .Chat { session } {
+        if a.world.session_ix(session) is .Some(i) && a.world.sessions[i].is_running() { return true }
+        if a.chat_ix(session) is .Some(c) && !a.chats[c].sending.is_empty() { return true }
+    } }
+    false
+}
+
+/// The part that scrolls in a pane with a chat, an editor or a diff.
+pub fn App.scroll_id(a: App, group: u64) -> Option<ui.Id> {
+    let id = a.areas[a.at].view_id(group)?
+    let p = a.areas[a.at].pane(group)?
+    match p.shown() {
+        .Some(view) => match view {
+            .Chat { .. } => .Some(id.child("chat").child("mid").child("turns"))
+            .Unit { .. } => .Some(id.child("edit").child("lines"))
+            .Diff { repo } => if a.repo_ix(repo) is .Some(n) { .Some(id.child("body").child("diff-${a.repos[n].at}")) } else { .None }
+            _ => .None
+        }
+        .None => .None
+    }
+}
+
+/// Which of `n` lines of a scrolling part are near enough to the view to draw. `room` is how high the pane is.
+pub fn App.near(a: App, group: u64, n: u64, h: f32, room: f32) -> (u64, u64) {
+    let top = match a.scroll_id(group) { .Some(id) => match a.scroll_at(id) { .Some(x) => x.top, .None => 0.0 }, .None => 0.0 }
+    (std.num.min(std.num.max((top - 500.0) / h, 0.0).to_u64(), n), std.num.min(((top + room + 500.0) / h).to_u64() + 1, n))
+}
+
+/// The message box of the focused pane, when it shows a chat.
+fn App.box_id(a: App) -> Option<ui.Id> {
+    if a.areas[a.at].current() is .Some(view) && view is .Chat { .. } { .Some(a.areas[a.at].view_id(a.areas[a.at].focused)?.child("chat").child("foot").child("composer").child("say")) } else { .None }
+}
+
+/// Gives the message box the keyboard.
+fn App.focus_box(mut a: App, mut cmds: ui.Cmds<Msg>) {
+    if a.box_id() is .Some(id) { cmds.focus(id) }
+}
+
+// --- A new session ---
+
+/// Shows a new session at once and asks Core to make it. Until Core has, asking again only goes back to it.
+fn App.new_session(mut a: App, workspace: str, driver: str, mut cmds: ui.Cmds<Msg>) {
+    a.menu = .None
+    if a.world.workspace_ix(workspace) is .None { return }
+    if a.fresh is .Some(f) { let id = f.id.clone(); a.enter(id); a.tend(); a.focus_box(mut cmds); return }
+    let usual = if driver.is_empty() { a.prefs.driver.clone() } else { driver }
+    let id = "fresh-${a.next_key}"
+    a.next_key += 1
+    let device = a.first_device()
+    let s = Session { id: id.clone(), workspace: workspace.clone(), title: NEW_TITLE.clone(), driver: move usual, device, mode: a.prefs.mode.clone(), status: "idle", updated_at: a.now }
+    a.fresh = .Some(s.clone())
+    a.world.sessions.push(move s)
+    a.enter(id)
+    a.tend()
+    a.focus_box(mut cmds)
+    a.ask_fresh()
+}
+const NEW_TITLE: str = "New session"
+
+fn App.ask_fresh(mut a: App) {
+    let .Some(f) = a.fresh.clone() else { return }
+    a.core("session.new", f.workspace, ",\"driver\":${quoted(f.driver)},\"title\":${quoted(f.title)}${if f.mode.is_empty() { "" } else { ",\"mode\":${quoted(f.mode)}" }}")
+}
+
+/// Hands what was typed in a new session over to the real one once a snapshot has it. Until then the new one stays.
+fn App.adopt_fresh(mut a: App) {
+    let .Some(f) = a.fresh.clone() else { return }
+    if a.want.is_empty() || a.world.session_ix(a.want) is .None {
+        if a.world.session_ix(f.id) is .None && a.world.workspace_ix(f.workspace) is .Some(_) { a.world.sessions.push(f.clone()) }
+        return
+    }
+    let id = std.mem.take(mut a.want)
+    a.fresh = .None
+    a.world.sessions.retain({ s => s.id != f.id })
+    for x in mut a.areas { x.rename(f.id, id) }
+    let send = false
+    for c in mut a.chats { if c.session == f.id { c.session = id.clone(); if !c.sending.is_empty() { c.sending = ""; send = true } } }
+    if a.renaming is .Some((r, _)) && r == f.id { a.renaming = .None }
+    if send { a.send(id) }
+}
+
+// --- Writing ---
+
+/// Sends what is in the message box. It stays there until Core says it has it.
+fn App.send(mut a: App, session: str) {
+    let .Some(c) = a.chat_ix(session) else { return }
+    let text = a.chats[c].draft.text.trim()
+    if text.is_empty() || !a.chats[c].sending.is_empty() { return }
+    if a.link == .Lost { a.chats[c].problem = "Not sent: there is no connection to the server. Your message is still here."; return }
+    a.chats[c].problem = ""
+    a.chats[c].sending = a.chats[c].draft.text.clone()
+    if a.fresh is .Some(f) && f.id == session {
+        // It goes out as soon as the session is there.
+        let asked = false
+        for job in a.todo { if job is .Core { action, .. } && action == "session.new" { asked = true } }
+        if a.fresh_failed && !asked { a.fresh_failed = false; a.ask_fresh() }
+        return
+    }
+    a.core("session.send", session, ",\"text\":${quoted(text)}")
+}
+
+fn App.retry(mut a: App, session: str) {
+    let .Some(i) = a.world.session_ix(session) else { return }
+    let last = ""
+    for t in a.world.sessions[i].turns { if t.role == "user" && t.kind == "text" { last = t.text.clone() } }
+    if last.is_empty() { return }
+    if a.chat_ix(session) is .Some(c) { a.chats[c].problem = "" }
+    a.core("session.send", session, ",\"text\":${quoted(last)}")
+}
+
+/// Core answered an action. `problem` is empty when it worked, and `made` is the id of something new.
+pub fn App.answered(mut a: App, action: str, id: str, problem: str, made: str) {
+    let ok = problem.is_empty()
+    if action == "session.new" {
+        if ok { a.want = made.clone(); return }
+        a.fresh_failed = true
+        if a.fresh is .Some(f) && a.chat_ix(f.id) is .Some(c) { a.chats[c].problem = "This session couldn't start. $problem"; a.chats[c].sending = "" } else { a.notice = problem.clone() }
+        return
+    }
+    if action == "thing.save" && a.unit_ix(id) is .Some(u) { a.units[u].problem = problem.clone(); if ok { a.notice = "" }; return }
+    if action.starts_with("share.") && !a.share_target.is_empty() { a.share_problem = problem.clone(); if ok && action == "share.add" { a.share_name = "" }; return }
+    let .Some(c) = a.chat_ix(id) else { a.notice = problem.clone(); return }
+    if action == "session.send" && !a.chats[c].sending.is_empty() {
+        let sent = std.mem.take(mut a.chats[c].sending)
+        if ok {
+            // What was typed after it stays.
+            let now = a.chats[c].draft.text.clone()
+            let rest = if now.starts_with(sent) { now[sent.len()..now.len()].clone().trim_start() } else { now }
+            a.chats[c].draft = Edit { text: rest.clone(), at: rest.len(), mark: rest.len(), many: true }
+            a.todo.push(.Scroll { hop: .End })
+            a.name_after(id, sent)
+        }
+    }
+    if ok { return }
+    a.chats[c].answered = []
+    let visible = false
+    for (_, view) in a.areas[a.at].visible() { if view is .Chat { session } && session == id { visible = true } }
+    if visible { a.chats[c].problem = if action == "session.send" { "Not sent. $problem" } else { problem.clone() } } else { a.notice = problem.clone() }
+}
+
+/// A session nobody named is called after its first message.
+fn App.name_after(mut a: App, session: str, text: str) {
+    let .Some(i) = a.world.session_ix(session) else { return }
+    if a.world.sessions[i].title != NEW_TITLE { return }
+    let one = first_line(text)
+    let title = if one.len() <= 48 { one } else {
+        let cut = one[0..one.floor_char_boundary(48)].clone()
+        let at = try { std.text.rfind(cut, " ")? } catch { _ => cut.len() }
+        "${cut[0..if at > 20 { at } else { cut.len() }]}…"
+    }
+    if title.is_empty() { return }
+    a.world.sessions[i].title = title.clone()
+    a.core("session.rename", session, ",\"title\":${quoted(title)}")
+}
+
+fn App.type_draft(mut a: App, session: str, move ev: ui.InputEvent, mut cmds: ui.Cmds<Msg>) {
+    let .Some(c) = a.chat_ix(session) else { return }
+    a.chats[c].pick = .None
+    if ev.kind is .Key { key, .. } {
+        if key is .Enter && ev.mods.shift { a.chats[c].draft.insert("\n"); return }
+        if key is .Enter { a.send(session); return }
+        // At the end of the message, End goes on to the end of the chat.
+        if key is .End && a.chats[c].draft.at == a.chats[c].draft.text.len() { a.todo.push(.Scroll { hop: .End }) }
+        if key is .Escape { cmds.focus(ui.Id.none()); return }
+    }
+    a.edit(.Draft { session: session.clone() }, move ev)
+}
+
+// --- Reading ---
+
+fn App.read_input(mut a: App, session: str, move ev: ui.InputEvent, mut cmds: ui.Cmds<Msg>) {
+    let .Some(c) = a.chat_ix(session) else { return }
+    let .Some(p) = a.page(session, ev.rect.w) else { return }
+    match ev.kind {
+        .Down { clicks, .. } => {
+            let at = a.pages[p].hit(a.widths, ev.x, ev.y)
+            let (from, to) = if clicks == 2 { word_at(a.pages[p].plain, at) } else if clicks > 2 { line_at(a.pages[p].plain, at) } else { (at, at) }
+            a.chats[c].pick = .Some(Pick { from, to, live: true })
+        }
+        .Move => if a.chats[c].pick is .Some(k) && k.live { a.chats[c].pick = .Some(Pick { from: k.from, to: a.pages[p].hit(a.widths, ev.x, ev.y), live: true }) }
+        .Up { .. } | .Cancel => {
+            if a.chats[c].pick is .Some(k) { a.chats[c].pick = if k.from == k.to { .None } else { .Some(Pick { from: k.from, to: k.to, live: false }) } }
+            if a.chats[c].pick is .None { a.focus_box(mut cmds) }
+        }
+        // Typing while text is picked goes to the message.
+        .Text { text } => { a.chats[c].pick = .None; a.chats[c].draft.insert(text); a.focus_box(mut cmds) }
+        .Key { key, .. } => {
+            if key is .End { a.todo.push(.Scroll { hop: .End }) }
+            if key is .Char { ch } && (ch == 'c' || ch == 'C') && a.chats[c].pick is .Some(k) { a.todo.push(.CopyText { text: a.pages[p].between(k) }) }
+            if key is .Char { ch } && ch == 'a' { a.chats[c].pick = .Some(Pick { from: 0, to: a.pages[p].plain.len(), live: false }) }
+        }
+        _ => ()
+    }
+}
+
+/// The picked text.
+pub fn Page.between(p: Page, k: Pick) -> str {
+    let a = p.plain.floor_char_boundary(std.num.min(std.num.min(k.from, k.to), p.plain.len()))
+    let b = p.plain.floor_char_boundary(std.num.min(std.num.max(k.from, k.to), p.plain.len()))
+    p.plain[a..b].clone()
+}
+
+fn line_at(s: str, at: u64) -> (u64, u64) {
+    let a = at
+    let b = at
+    while a > 0 && s.byte(a - 1) != '\n' { a -= 1 }
+    while b < s.len() && s.byte(b) != '\n' { b += 1 }
+    (a, b)
+}
+
+// --- Setting it up ---
+
+/// Changes the driver, model, effort or mode. It shows at once, and Core has the last word.
+fn App.configure(mut a: App, session: str, driver: str, model: str, effort: str, mode: str) {
+    let .Some(i) = a.world.session_ix(session) else { return }
+    let rest = ""
+    for (key, value) in [("driver", driver.clone()), ("model", model.clone()), ("effort", effort.clone()), ("mode", mode.clone())] { if !value.is_empty() { rest.push(",\"$key\":${quoted(value)}") } }
+    if rest.is_empty() { return }
+    if !driver.is_empty() && driver != a.world.sessions[i].driver { a.world.sessions[i].driver = driver.clone(); a.world.sessions[i].model = ""; a.world.sessions[i].effort = "" }
+    if !model.is_empty() { a.world.sessions[i].model = model.clone() }
+    if !effort.is_empty() { a.world.sessions[i].effort = effort.clone() }
+    if !mode.is_empty() { a.world.sessions[i].mode = mode.clone() }
+    if a.chat_ix(session) is .Some(c) { a.chats[c].problem = "" }
+    if a.fresh is .Some(f) && f.id == session { a.fresh = .Some(a.world.sessions[i].clone()); return }
+    a.core("session.config", session, rest)
+}
+
+/// Where a new session starts: the first device that is online.
+fn App.first_device(a: App) -> str { for d in a.world.devices { if d.online { return d.id.clone() } }; "" }
+
+fn Offer.reason(o: Offer) -> str { if o.problem.is_empty() { "Not ready on this device" } else { o.problem.clone() } }
+
+/// What each driver offers on a device. Until Core says, the usual models of the ones the Shell knows.
+pub fn App.offers(a: App, device: str) -> Vec<Offer> {
+    let out = [o.clone() for o in a.world.catalog if o.device == device || o.device.is_empty()]
+    if !out.is_empty() { return out }
+    let modes: Vec<str> = MODES.to_vec()
+    for driver in DRIVERS {
+        let models: Vec<Model> = match driver {
+            "claude-code" => [Model { id: "opus", title: "Opus", efforts: EFFORTS.to_vec() }, Model { id: "sonnet", title: "Sonnet", efforts: EFFORTS.to_vec() }, Model { id: "haiku", title: "Haiku", efforts: [] }]
+            _ => []
+        }
+        out.push(Offer { device: device.clone(), driver: driver.clone(), title: driver_label(driver), ready: true, problem: "", modes: modes.clone(), models: move models })
+    }
+    out
+}
+pub const MODES: [str; 5] = ["full-access", "auto", "auto-accept-edits", "approval-required", "plan"]
+pub const EFFORTS: [str; 4] = ["low", "medium", "high", "max"]
+
+pub fn App.offer(a: App, s: Session) -> Option<Offer> {
+    for o in a.offers(s.device) { if o.driver == s.driver { return .Some(o.clone()) } }
+    .None
+}
+
+/// What people call the model of a session.
+pub fn App.model_label(a: App, s: Session) -> str {
+    if a.offer(s) is .Some(o) { for m in o.models { if m.id == s.model { return if m.title.is_empty() { m.id.clone() } else { m.title.clone() } } } }
+    if s.model.is_empty() { driver_label(s.driver) } else { s.model.clone() }
+}
+
+/// The efforts the session's model has.
+pub fn App.efforts(a: App, s: Session) -> Vec<str> {
+    if a.offer(s) is .Some(o) {
+        for m in o.models { if m.id == s.model { return m.efforts.clone() } }
+        if s.model.is_empty() && !o.models.is_empty() { return o.models[0].efforts.clone() }
+    }
+    []
+}
+
+pub fn effort_label(id: str) -> str { match id { "" => "Effort", "xhigh" => "Extra high", "max" => "Max", _ => capital(id) } }
+
+/// A mode's name, what it does, and its colour.
+pub fn mode_mark(id: str) -> (str, str, u32) {
+    match id {
+        "full-access" => ("Full access", "Never stops to ask", GOOD)
+        "auto" => ("Auto", "Asks only about risky steps", TEAL)
+        "auto-accept-edits" => ("Accept edits", "Edits files, asks before commands", SAND)
+        "approval-required" | "default" | "manual" | "" => ("Ask", "Asks before each change", GOLD)
+        "plan" => ("Plan", "Reads and plans, changes nothing", BLUE)
+        _ => (capital(id.replace("-", " ")), "", T2)
+    }
+}
+
+/// Opens the terminal, or goes back from it.
+fn App.toggle_term(mut a: App, mut cmds: ui.Cmds<Msg>) {
+    let here = a.areas[a.at].focused
+    if a.areas[a.at].current() is .Some(view) && view is .Terminal { .. } {
+        if a.areas[a.at].other_group(here) is .Some(g) { a.areas[a.at].focus(g); a.focus_box(mut cmds) }
+        return
+    }
+    for view in a.areas[a.at].views() { if view is .Terminal { .. } { a.areas[a.at].show(view); a.wants_keys = true; return } }
+    let view = a.fresh_term()
+    a.areas[a.at].show(view)
+}

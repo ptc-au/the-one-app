@@ -22,13 +22,28 @@ struct SessionLog {
 linear struct Turn {
     session_id: str, driver: str, run: one.core.device_link.DriverRun
     said: Said
-    needs_approval: bool
+    /// The number of its prompt in the transcript. Agents use the ids of their requests again, so ours start with it.
+    seq: u64
+    /// What the agent waits to be allowed to do.
+    approvals: Vec<Approval>
+    /// The agent's own ids of the questions it waits for an answer to.
+    questions: Vec<str>
+    /// The tools that need no more answers until the turn ends.
+    always: Vec<str>
+    /// What the server was last told the agent is writing, and when.
+    live: str
+    live_at: i64
     /// When to end an agent that was asked to stop and doesn't, or 0 when nobody asked.
     stop_by_ms: i64
 }
 
-/// What an agent sent in pieces and isn't in the transcript yet.
-struct Said { thinking: str = "", text: str = "" }
+struct Approval { native_id: str, tool: str }
+
+/// What an agent sent in pieces and isn't in the transcript yet: a thought or a part of the reply, never both.
+struct Said { thinking: str = "", text: str = "", at: i64 = 0 }
+
+/// The id people see for an agent's request.
+fn request_name(seq: u64, native_id: str) -> str { "${seq}:${native_id}" }
 
 /// The names a session may have, since it becomes a file name.
 priv fn check_session_id(id: str) fails { Failure } {
@@ -151,28 +166,76 @@ priv fn shortened(text: str) -> str {
 /// `text` as it is when it's JSON, or as a JSON string.
 priv fn json_or_text(text: str) -> str { (std.json.Value.parse(text) ?? return quoted(text)).encode() }
 
-/// Puts one event in the transcript. Text and thinking wait until something else happens, since some agents send them
-/// a few letters at a time. Thinking goes in first, so it never splits a reply.
-fn SessionLog.record(mut s: SessionLog, d: Device, mut said: Said, event: one.core.device_link.DriverEvent, was_stopped: bool) needs { one.core.crypto.Sodium } {
-    match event {
-        .Delta { text } => { said.text.push(text); return },
-        .Thinking { text } => { said.thinking.push(text); return },
-        .Started { .. } => return,
-        _ => (),
-    }
-    // Signed frames have no role for thinking. The server shows this `type` as one.
-    if !said.thinking.trim().is_empty() { s.add(d, .System, "{\"type\":\"thinking\",\"text\":${quoted(shortened(said.thinking))}}") }
-    if !said.text.is_empty() { s.add(d, .Assistant, "{\"text\":${quoted(said.text)}}") }
-    said = Said {}
-    match event {
-        .Delta { .. } | .Thinking { .. } | .Started { .. } => (),
-        .ToolStart { tool_id, name, input_json } => s.add(d, .Tool, "{\"type\":\"tool_start\",\"id\":${quoted(tool_id)},\"name\":${quoted(name)},\"input\":${json_or_text(shortened(input_json))}}"),
-        .ToolEnd { tool_id, output, is_error } => s.add(d, .Tool, "{\"type\":\"tool_end\",\"id\":${quoted(tool_id)},\"ok\":${!is_error},\"output\":${quoted(shortened(output))}}"),
-        .ApprovalRequest { request_id, tool, input_json } => s.add(d, .System, "{\"type\":\"approval_request\",\"id\":${quoted(request_id)},\"text\":${quoted("Wants to use ${tool}. Allow it with: one session approve ${s.chain.session_id} ${request_id}")},\"title\":${quoted(tool)},\"detail\":${json_or_text(shortened(input_json))}}"),
-        .Done { .. } => s.add(d, .System, if was_stopped { "{\"type\":\"done\",\"status\":\"interrupted\",\"text\":\"Stopped\"}" } else { "{\"type\":\"done\",\"status\":\"completed\"}" }),
-        .Error { message } => s.add(d, .System, "{\"type\":\"error\",\"error\":${quoted(shortened(message))}}"),
+/// `text` when it's a JSON list, or an empty one.
+priv fn json_list_or_none(text: str) -> str {
+    let v = std.json.Value.parse(text) ?? return "[]"
+    if v is .List { .. } { v.encode() } else { "[]" }
+}
+
+/// What a request asks for, in words.
+priv fn approval_title(kind: str, tool: str) -> str {
+    match kind {
+        "command" => "Run a command",
+        "edit" => "Edit a file",
+        "read" => "Read a file",
+        "fetch" => "Open a web page",
+        _ => "Use ${tool}",
     }
 }
+
+/// Puts what waits in `said` in the transcript.
+fn SessionLog.settle(mut s: SessionLog, d: Device, mut said: Said) needs { one.core.crypto.Sodium } {
+    // Signed frames have no role for thinking. The server shows this `type` as one.
+    if !said.thinking.trim().is_empty() { s.add(d, .System, "{\"type\":\"thinking\",\"text\":${quoted(shortened(said.thinking))},\"at\":${said.at}}") }
+    if !said.text.trim().is_empty() { s.add(d, .Assistant, "{\"text\":${quoted(said.text)},\"at\":${said.at}}") }
+    said = Said {}
+}
+
+/// Puts one event of the turn that began at `seq` in the transcript. Text and thinking wait until something else
+/// happens, since some agents send them a few letters at a time.
+fn SessionLog.record(mut s: SessionLog, d: Device, mut said: Said, event: one.core.device_link.DriverEvent, seq: u64, at: i64, was_stopped: bool) needs { one.core.crypto.Sodium } {
+    match event {
+        .Delta { text } => {
+            if !said.thinking.is_empty() { s.settle(d, mut said) }
+            if said.text.is_empty() { said.at = at }
+            said.text.push(text)
+            return
+        },
+        .Thinking { text } => {
+            if !said.text.is_empty() {
+                // An empty thought doesn't split a reply.
+                if text.trim().is_empty() { return }
+                s.settle(d, mut said)
+            }
+            if said.thinking.is_empty() { said.at = at }
+            said.thinking.push(text)
+            return
+        },
+        .Started { .. } | .Catalog { .. } => return,
+        _ => (),
+    }
+    s.settle(d, mut said)
+    match event {
+        .Delta { .. } | .Thinking { .. } | .Started { .. } | .Catalog { .. } => (),
+        .ToolStart { tool_id, name, kind, title, input_json } => s.add(d, .Tool, "{\"type\":\"tool_start\",\"id\":${quoted(tool_id)},\"name\":${quoted(name)},\"kind\":${quoted(kind)},\"title\":${quoted(shortened(title))},\"input\":${json_or_text(shortened(input_json))},\"at\":${at}}"),
+        .ToolEnd { tool_id, output, is_error, exit_code, files_json } => {
+            let has_failed = is_error || (exit_code is .Some(c) && c != 0)
+            let code = match exit_code { .Some(c) => "${c}", .None => "null" }
+            s.add(d, .Tool, "{\"type\":\"tool_end\",\"id\":${quoted(tool_id)},\"ok\":${!has_failed},\"exit_code\":${code},\"output\":${quoted(shortened(output))},\"files\":${json_list_or_none(files_json)},\"at\":${at}}")
+        },
+        .QuestionRequest { request_id, questions_json } => s.add(d, .System, "{\"type\":\"question_request\",\"id\":${quoted(request_name(seq, request_id))},\"questions\":${json_list_or_none(questions_json)},\"at\":${at}}"),
+        .ApprovalRequest { request_id, tool, kind, command, input_json, tool_id } => s.add(d, .System, "{\"type\":\"approval_request\",\"id\":${quoted(request_name(seq, request_id))},\"tool_id\":${quoted(tool_id)},\"tool\":${quoted(tool)},\"kind\":${quoted(kind)},\"title\":${quoted(approval_title(kind, tool))},\"command\":${quoted(command)},\"detail\":${json_or_text(shortened(input_json))},\"at\":${at}}"),
+        .ApprovalClosed { request_id } => s.add(d, .System, "{\"type\":\"approval_closed\",\"id\":${quoted(request_name(seq, request_id))},\"at\":${at}}"),
+        .Done { .. } => s.add(d, .System, if was_stopped { "{\"type\":\"done\",\"status\":\"interrupted\",\"text\":\"Stopped\",\"at\":${at}}" } else { "{\"type\":\"done\",\"status\":\"completed\",\"at\":${at}}" }),
+        .Error { message } => s.add(d, .System, error_frame(message, at)),
+    }
+}
+
+/// A line that ends a turn, with why it went wrong.
+fn error_frame(message: str, at: i64) -> str { "{\"type\":\"error\",\"error\":${quoted(shortened(message))},\"at\":${at}}" }
+
+/// A line from this device.
+fn note_frame(said: str, at: i64) -> str { "{\"text\":${quoted(said)},\"at\":${at}}" }
 
 // --- Sending frames ---
 

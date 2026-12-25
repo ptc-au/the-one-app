@@ -3,6 +3,16 @@ import type { Context, FetchOptions, Tool } from "../one";
 const API = "https://gmail.googleapis.com/gmail/v1/users/me";
 const text = (description: string) => ({ type: "string", minLength: 1, description });
 const object = (properties: any, required: string[] = []) => ({ type: "object", properties, required, additionalProperties: false });
+// Until someone connects an account, there is no secret. People see this message, so it says what to do.
+async function account(ctx: Context) {
+  try {
+    return await ctx.secret.handle("account");
+  } catch (error: any) {
+    if (/no secret connected/.test(error.message)) throw new Error("Connect your Google account to use Gmail");
+    throw error;
+  }
+}
+
 async function google(ctx: Context, path: string, query: Record<string, unknown> = {}, options: FetchOptions = {}) {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(query)) {
@@ -10,11 +20,13 @@ async function google(ctx: Context, path: string, query: Record<string, unknown>
   }
   const res = await ctx.http.fetch(`${API}${path}?${params}`, {
     ...options,
-    headers: { authorization: `Bearer ${await ctx.secret.handle("account")}`, ...(options.body ? { "content-type": "application/json" } : {}) },
+    headers: { authorization: `Bearer ${await account(ctx)}`, ...(options.body ? { "content-type": "application/json" } : {}) },
   });
   if (res.status >= 400) {
-    let reason = res.body.slice(0, 300);
+    // An error that isn't JSON is a web page, which nobody can read here.
+    let reason = "it couldn't answer, try again soon";
     try { reason = JSON.parse(res.body).error.message; } catch {}
+    if (res.status === 401 || (res.status === 403 && /scope/i.test(reason))) throw new Error("Connect your Google account again to use Gmail");
     throw new Error(`Google said ${res.status}: ${reason}`);
   }
   return res;
@@ -33,14 +45,18 @@ function parts(part: any): any[] {
   return part ? [part, ...(part.parts ?? []).flatMap(parts)] : [];
 }
 
-const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', nbsp: " ", "#39": "'" };
+const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", zwnj: "" };
+const unescape = (s: string) => s.replace(/&(?:#(\d{1,7})|#x([0-9a-f]{1,6})|(amp|lt|gt|quot|apos|nbsp|zwnj));/gi, (whole, dec, hex, name) => {
+  if (name) return ENTITIES[name.toLowerCase()];
+  const code = dec ? Number(dec) : parseInt(hex, 16);
+  return code <= 0x10ffff ? String.fromCodePoint(code) : whole;
+});
 
 function plain(html: string) {
-  return html
+  return unescape(html
     .replace(/<(style|script|head)\b[\s\S]*?<\/\1>/gi, "")
     .replace(/<br\s*\/?>|<\/(p|div|tr|li|h\d)>/gi, "\n")
-    .replace(/<[^>]+>/g, "")
-    .replace(/&(amp|lt|gt|quot|nbsp|#39);/g, (_, e) => ENTITIES[e])
+    .replace(/<[^>]+>/g, ""))
     .replace(/[ \t]+/g, " ").replace(/\s*\n\s*\n\s*/g, "\n\n").trim();
 }
 
@@ -54,7 +70,7 @@ function body(m: any) {
 
 const summary = (m: any) => ({
   id: m.id, thread: m.threadId, from: header(m, "From"), to: header(m, "To"), subject: header(m, "Subject"),
-  date: new Date(Number(m.internalDate)).toISOString(), unread: (m.labelIds ?? []).includes("UNREAD"), snippet: m.snippet,
+  date: new Date(Number(m.internalDate)).toISOString(), unread: (m.labelIds ?? []).includes("UNREAD"), snippet: unescape(m.snippet ?? "").trim(),
 });
 
 async function search(args: any, ctx: Context) {
@@ -126,9 +142,13 @@ const labels = async (args: any, ctx: Context) => {
 };
 
 const unread = async (args: any, ctx: Context) => {
-  const inbox = json(ctx, "/labels/INBOX");
-  const newest = args.limit === 0 ? { messages: [] } : await search({ query: "in:inbox is:unread", limit: args.limit ?? 5 }, ctx);
-  return { count: (await inbox).threadsUnread, messages: newest.messages };
+  const limit = args.limit ?? 5;
+  const { threadsUnread } = await json(ctx, "/labels/INBOX");
+  if (!limit || !threadsUnread) return { count: threadsUnread, messages: [] };
+  const newest = await search({ query: "in:inbox is:unread", limit }, ctx);
+  // A thread with several unread messages shows once, by its newest.
+  const seen = new Set<string>();
+  return { count: threadsUnread, messages: newest.messages.filter((m) => !seen.has(m.thread) && seen.add(m.thread)) };
 };
 
 const draft = async (args: any, ctx: Context) => {

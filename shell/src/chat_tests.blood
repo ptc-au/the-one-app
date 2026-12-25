@@ -1,0 +1,367 @@
+/// Reading and writing in a session.
+namespace one.shell
+
+const WIDE: f32 = 728.0
+
+/// A session that says `text`, laid out `w` wide.
+fn paged(text: str, w: f32) -> Page { lay(Session { id: "x", workspace: "one", title: "", driver: "codex", device: "", turns: [Turn { id: "m1", role: "assistant", text: text.clone() }] }, w, []) }
+fn lay(s: Session, w: f32, open: Vec<str>) -> Page { lay_session(s, w, 1, Reading { open: open.clone(), full: [], widths: Widths.guess() }) }
+
+/// Everything a page draws, one row for each line.
+fn drawn(p: Page) -> str {
+    let out = ""
+    for b in p.blocks { for l in b.lines { for r in l.runs { out.push(r.text) }; out.push("\n") } }
+    out
+}
+fn steps(tools: Vec<Tool>) -> Session {
+    Session { id: "x", workspace: "one", title: "", driver: "codex", device: "", turns: [Turn { id: "t$i", role: "tool", kind: "tool", text: "", at: 1000, tool: .Some(tools[i].clone()) } for i in 0..tools.len()] }
+}
+fn folds(p: Page) -> Vec<(str, str, u64)> { let out: Vec<(str, str, u64)> = []; for b in p.blocks { if b.kind is .Fold { title, status, failed, .. } { out.push((title.clone(), status.clone(), failed)) } }; out }
+
+test "a reply of 500 lines is there to its last line, in every pane" {
+    let text = std.text.join(["line $i of the reply" for i in 1..501], "\n")
+    let listed = std.text.join(["- item $i" for i in 1..501], "\n")
+    let block = "```\n$text\n```"
+    // The panes of a window 1440 and 960 wide, and a narrow split.
+    for w in [WIDE, 689.0, 130.0] {
+        for src in [text.clone(), listed.clone(), block.clone()] {
+            let p = paged(src, w)
+            assert drawn(p).contains("500")
+            let bottom: f32 = 0.0
+            for b in p.blocks {
+                assert b.y >= bottom - 0.01
+                bottom = b.y + b.h
+                for l in b.lines { assert l.y + l.h <= b.h + 0.01; let used: f32 = 0.0; for r in l.runs { used += r.w }; assert used <= l.w + 30.0 }
+            }
+            assert (bottom - p.h).abs() < 0.01
+        }
+    }
+    let p = paged(text, WIDE)
+    for i in [1u64, 63, 64, 65, 499, 500] { assert p.plain.contains("line $i of the reply") }
+}
+
+/// A chat with this reply, in an app as wide as `w`, drawn. Returns whether the last block is inside the window.
+fn shows_end(w: f32, split: bool) -> bool {
+    let a = live_app()
+    a.w = w
+    let s = a.world.session_ix("s3") ?? 0
+    a.world.sessions[s].turns = [Turn { id: "m1", role: "assistant", text: std.text.join(["line $i of the reply\n" for i in 1..501], "\n") }]
+    send(mut a, .PickSession { id: "s3" })
+    if split { send(mut a, .SplitHere) }
+    a.settle()
+    let win = ui.Window.headless(.Dark)
+    let scene = ui.Scene.open<Msg>(8192, a.w, a.h)
+    let _ = scene.step_with(a, mut win, ui.OutlineText {}, draw_main)
+    let g = a.areas[a.at].focused
+    let turns = a.scroll_id(g) ?? ui.Id.none()
+    let place = a.rect_of(g)
+    let .Some(range) = scene.scroll_range(place.x + place.w / 2.0, place.y + BAND_H + 4.0) else { return false }
+    let _ = scene.eph.scroll_by(turns, range.most, range.most, 0)
+    let _ = scene.step_with(a, mut win, ui.OutlineText {}, draw_main)
+    let r = a.rect_of(g)
+    let p = a.pages[a.page("s3", chat_w(r.w)) ?? 0]
+    let last = p.blocks[p.blocks.len() - 1]
+    // The Copy button right under line 500.
+    let .Some(at) = scene.rect_of(turns.child("in").child(last.key)) else { return false }
+    at.y > r.y + BAND_H && at.y + at.h < r.y + r.h
+}
+
+test "the end of a long reply is drawn when a chat opens" {
+    assert shows_end(1440.0, false) && shows_end(960.0, false) && shows_end(960.0, true)
+}
+
+test "Markdown becomes headings, lists, quotes, tables and links" {
+    let p = paged("# One\n\n## Two\n\n### Three\n\nSome **bold**, *slanted*, ~~gone~~ and `code`, and [a link](https://example.com/).\n\n1. first\n2. second\n\n> quoted\n\n---\n\n| A | B |\n|---|---:|\n| 1 | 2 |\n", WIDE)
+    let sizes: Vec<f32> = []
+    let seen = ""
+    for b in p.blocks {
+        match b.kind { .Rule => seen.push("rule "), .Grid { .. } => seen.push("table "), _ => () }
+        if b.bars > 0 { seen.push("quote ") }
+        for l in b.lines { for r in l.runs {
+            if r.text == "One" || r.text == "Two" || r.text == "Three" { sizes.push(r.size) }
+            if r.text == "bold" && (r.face == SANS_BOLD || r.face == SANS_SEMIBOLD) { seen.push("bold ") }
+            if r.text == "gone" && r.look == .Struck { seen.push("struck ") }
+            if r.text == "code" && r.look == .Code && r.face == ui.FACE_MONO { seen.push("code ") }
+            if r.text == "a link" && r.link == "https://example.com/" { seen.push("link ") }
+        } }
+    }
+    assert sizes.len() == 3 && sizes[0] > sizes[1] && sizes[1] > sizes[2] && sizes[2] > PROSE
+    assert seen == "bold struck code link quote rule table "
+    let out = drawn(p)
+    assert out.contains("1.") && out.contains("first") && !out.contains("**") && !out.contains("|")
+}
+
+test "code keeps every space, and copies exactly as it was written" {
+    let src = "def f(x):\n    if x:\n\t\treturn [\n            1,  2,\n        ]\n\n    return None"
+    let p = paged("Here:\n\n```python\n$src\n```\n", WIDE)
+    let found = false
+    for b in p.blocks { if b.kind is .Code { lang, code } {
+        found = true
+        assert lang == "python" && code.trim_end() == src
+        assert b.lines[1].runs[0].text.starts_with("    if x:") && b.lines[3].runs[0].text.starts_with("            1,  2,")
+    } }
+    assert found
+}
+
+test "a sent message shows the spaces and lines it was typed with" {
+    let said = "def f(x):\n    if x:\n\t\treturn  1\n\ndone"
+    let s = Session { id: "x", workspace: "one", title: "", driver: "codex", device: "", turns: [Turn { id: "m1", role: "user", text: said.clone() }] }
+    assert drawn(lay(s, WIDE, [])).trim_end() == "def f(x):\n    if x:\n        return  1\n\ndone"
+    // Markdown still counts several spaces as one.
+    assert drawn(paged("a   b", WIDE)).contains("a b")
+}
+
+test "steps in a row become one, and a failure never looks fine" {
+    let ran = Tool { kind: "command", title: "npm test", status: "failed", ended_at: 2500, code: .Some(1), input: "npm test", output: "1 failing" }
+    let edit = Tool { kind: "edit", title: "Edited a.ts", status: "ok", files: [FileEdit { path: "a.ts", added: 2, removed: 1, diff: "@@ -1,2 +1,3 @@\n same\n-old\n+new\n+more" }] }
+    let s = steps([ran.clone(), Tool { status: "ok", ..ran.clone() }, edit.clone()])
+    let p = lay(s, WIDE, [])
+    assert folds(p) == [("Ran 2 commands, edited 1 file · 3 steps", "failed", 1u64)]
+    assert folds(lay(s, WIDE, ["work:t0"])).len() == 4
+    // One step stands by itself.
+    assert folds(lay(steps([ran.clone()]), WIDE, [])) == [("npm test", "failed", 0u64)]
+    assert status_mark("ok") == .Some(("check", GOOD)) && status_mark("failed") == .Some(("x", BAD)) && status_mark("denied") == .Some(("prohibit", GOLD)) && status_mark("stopped") == .Some(("stop", T2))
+    // Without a word from Core there is no tick.
+    assert status_mark("") is .None && status_mark("running") is .None
+    let out = drawn(lay(steps([ran.clone()]), WIDE, ["tool:t0"]))
+    assert out.contains("npm test") && out.contains("1 failing")
+    let labels = ""
+    for b in lay(steps([ran]), WIDE, ["tool:t0"]).blocks { if b.kind is .Label { text, .. } { labels.push(text) } }
+    assert labels == "Exit code 1 · 1.5 s"
+    let marks = ""
+    for b in lay(steps([edit]), WIDE, ["tool:t0"]).blocks { for l in b.lines { if l.mark == '+' { marks.push("+") } else if l.mark == '-' { marks.push("-") } } }
+    assert marks == "-++"
+}
+
+test "thinking is one row until it is opened" {
+    let s = Session { id: "x", workspace: "", title: "", driver: "", device: "", turns: [Turn { id: "m1", role: "assistant", kind: "thinking", text: "first thought\nand the rest of it" }] }
+    assert !drawn(lay(s, WIDE, [])).contains("rest") && drawn(lay(s, WIDE, ["think:m1"])).contains("and the rest of it")
+    s.status = "running"
+    s.live_text = "so far"
+    let p = lay(s, WIDE, [])
+    assert drawn(p).contains("so far") && p.blocks[p.blocks.len() - 1].kind is .Working
+    s.status = "failed"
+    s.error = "It broke"
+    let q = lay(s, WIDE, [])
+    assert q.blocks[q.blocks.len() - 1].kind is .Alert { retry } && retry && drawn(q).contains("It broke")
+}
+
+test "one press answers an approval" {
+    for (name, want) in [("allow", "\"allow\":true,\"always\":false"), ("always", "\"allow\":true,\"always\":true"), ("deny", "\"allow\":false,\"always\":false")] {
+        let a = live_app()
+        send(mut a, .PickSession { id: "s2" })
+        assert needs_you(a.world.sessions[a.world.session_ix("s2") ?? 0])
+        a.tend()
+        provide { ui.WindowHost } { host_press(mut a, in_chat(a, ["foot", "approval", "go", name.clone()])) }
+        assert sent(a) == "{\"action\":\"session.approve\",\"id\":\"s2\",\"request\":\"a1\",$want}\n"
+        // The card goes at once, and comes back when Core says no.
+        let c = a.chat_ix("s2") ?? 0
+        assert a.chats[c].answered == ["a1"]
+        a.answered("session.approve", "s2", "Too late", "")
+        assert a.chats[c].answered.is_empty() && a.chats[c].problem == "Too late"
+    }
+}
+
+test "a refused message stays in the box with the reason above it" {
+    let a = live_app()
+    send(mut a, .PickSession { id: "s1" })
+    let c = a.chat_ix("s1") ?? 0
+    a.insert(.Draft { session: "s1" }, "hello\nthere")
+    send(mut a, .Send { session: "s1" })
+    send(mut a, .Send { session: "s1" })
+    assert sent(a) == "{\"action\":\"session.send\",\"id\":\"s1\",\"text\":\"hello\\nthere\"}\n"
+    take_action(mut a, "session.send", "s1", 403, "{\"ok\":false,\"error\":\"Viewers can't write here\"}")
+    assert a.chats[c].draft.text == "hello\nthere" && a.chats[c].problem == "Not sent. Viewers can't write here" && a.notice.is_empty()
+    // The reason sits above the box and covers nothing.
+    let win = ui.Window.headless(.Dark)
+    let scene = ui.Scene.open<Msg>(8192, a.w, a.h)
+    let _ = scene.step_with(a, mut win, ui.OutlineText {}, draw_main)
+    let none = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    let bar = scene.rect_of(in_chat(a, ["foot", "problem"])) ?? none
+    let box = scene.rect_of(in_chat(a, ["foot", "composer"])) ?? none
+    assert bar.h > 20.0 && bar.y + bar.h <= box.y
+    a.todo = []
+    send(mut a, .Send { session: "s1" })
+    // What is typed while it is on its way stays.
+    a.insert(.Draft { session: "s1" }, " more")
+    a.answered("session.send", "s1", "", "")
+    assert a.chats[c].draft.text == "more" && a.chats[c].problem.is_empty()
+}
+
+fn key_in(mut a: App, session: str, key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) {
+    send(mut a, .Draft { session: session.clone(), ev: ui.InputEvent { kind: .Key { key, repeat: false }, x: 0.0, y: 0.0, rect: ui.Rect { x: 0.0, y: 0.0, w: 400.0, h: 60.0 }, time_ns: 0, mods } })
+}
+
+test "Enter sends, Shift and Enter makes a line, and a paste keeps its lines" {
+    let a = live_app()
+    send(mut a, .PickSession { id: "s1" })
+    let c = a.chat_ix("s1") ?? 0
+    a.insert(.Draft { session: "s1" }, "one")
+    key_in(mut a, "s1", .Enter, ui.Mods { shift: true })
+    a.insert(.Draft { session: "s1" }, "two\nthree")
+    assert a.chats[c].draft.text == "one\ntwo\nthree" && a.todo.is_empty()
+    key_in(mut a, "s1", .Enter)
+    assert sent(a).contains("one\\ntwo\\nthree")
+    // The box grows with its lines and stops at six.
+    let heights: Vec<f32> = []
+    for n in [1u64, 3, 20] {
+        a.chats[c].draft = Edit { many: true }
+        a.insert(.Draft { session: "s1" }, std.text.join(["x" for _ in 0..n], "\n"))
+        let win = ui.Window.headless(.Dark)
+        let scene = ui.Scene.open<Msg>(8192, a.w, a.h)
+        let _ = scene.step_with(a, mut win, ui.OutlineText {}, draw_main)
+        heights.push((scene.rect_of(in_chat(a, ["foot", "composer", "say"])) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }).h)
+    }
+    assert heights == [PROSE_LINE + 16.0, 3.0 * PROSE_LINE + 16.0, 6.0 * PROSE_LINE + 16.0]
+}
+
+/// Keys into a drawn window that starts with the keyboard nowhere.
+fn type_keys(mut a: App, keys: Vec<(ui.KeyIn, ui.Mods)>, text: str) {
+    let win = ui.Window.headless(.Dark)
+    let scene = ui.Scene.open<Msg>(8192, a.w, a.h)
+    let _ = scene.step_with(a, mut win, ui.OutlineText {}, draw_main)
+    for (key, mods) in keys {
+        scene.input_with(mut a, .Key { key, mods }, draw_main, scene_on)
+        let _ = scene.step_with(a, mut win, ui.OutlineText {}, draw_main)
+    }
+    if !text.is_empty() { scene.input_with(mut a, .Commit { text: text.clone() }, draw_main, scene_on) }
+}
+const CTRL: ui.Mods = ui.Mods { cmd: true }
+
+test "a new session has the keyboard at once, and Space goes into its message" {
+    let a = live_app()
+    type_keys(mut a, [(.Char { ch: 'n' }, CTRL)], "a")
+    let fresh = a.areas[a.at].owner.clone()
+    assert a.fresh is .Some(_) && a.chats[a.chat_ix(fresh) ?? 0].draft.text == "a"
+    let b = live_app()
+    type_keys(mut b, [(.Char { ch: 'n' }, CTRL), (.Space, ui.Mods {}), (.Space, ui.Mods {})], "b")
+    let made = b.areas[b.at].owner.clone()
+    assert b.chats[b.chat_ix(made) ?? 0].draft.text == "  b"
+    let asked: u64 = 0
+    for job in b.todo { if job is .Core { action, .. } && action == "session.new" { asked += 1 } }
+    assert asked == 1
+}
+
+test "the shortcuts" {
+    let a = live_app()
+    type_keys(mut a, [(.Char { ch: 'b' }, CTRL)], "")
+    assert !a.rail
+    type_keys(mut a, [(.Char { ch: 'b' }, CTRL)], "")
+    assert a.rail
+    type_keys(mut a, [(.Char { ch: ',' }, CTRL)], "")
+    assert views_here(a) == "things [settings] | [s1]"
+    type_keys(mut a, [(.Tab, CTRL)], "")
+    assert views_here(a) == "[things] settings | [s1]"
+    type_keys(mut a, [(.Char { ch: '2' }, CTRL)], "")
+    assert views_here(a) == "things [settings] | [s1]"
+    type_keys(mut a, [(.Char { ch: 'w' }, CTRL)], "")
+    assert views_here(a) == "[things] | [s1]"
+    type_keys(mut a, [(.Char { ch: '\\' }, CTRL)], "")
+    assert a.areas[a.at].panes().len() == 3
+    type_keys(mut a, [(.Char { ch: 'j' }, CTRL)], "")
+    assert a.terms.len() == 1
+    let b = live_app()
+    send(mut b, .PickSession { id: "s2" })
+    b.todo = []
+    type_keys(mut b, [(.PageUp, ui.Mods {}), (.PageDown, ui.Mods {}), (.End, CTRL)], "")
+    let hops: u64 = 0
+    for job in b.todo { if job is .Scroll { .. } { hops += 1 } }
+    assert hops == 3
+}
+
+test "Escape closes what is on top first" {
+    let a = live_app()
+    send(mut a, .Share { target: "one" })
+    send(mut a, .ShareName { text: "Everyone at PTC" })
+    send(mut a, .ShareAdd)
+    assert a.question is .Some(_) && sent(a).is_empty()
+    type_keys(mut a, [(.Escape, ui.Mods {})], "")
+    assert a.question is .None && a.share_target == "one"
+    type_keys(mut a, [(.Escape, ui.Mods {})], "")
+    assert a.share_target.is_empty()
+}
+
+test "Search finds sessions, workspaces, Things and actions" {
+    let a = live_app()
+    for (query, want) in [("windows mem", "Cut memory on Windows"), ("sett", "Settings"), ("claims", "Claims"), ("signing key", "Signing key"), ("split", "Split right")] {
+        let found = a.found(query)
+        assert !found.is_empty() && found[0].title == want
+    }
+    assert a.found("nothing like this").is_empty() && a.found("")[0].msg is .PickSession { .. }
+    // Ctrl+K, a few letters, Enter.
+    let win = ui.Window.headless(.Dark)
+    let scene = ui.Scene.open<Msg>(8192, a.w, a.h)
+    let _ = scene.step_with(a, mut win, ui.OutlineText {}, draw_main)
+    for ev in [ui.Input.Key { key: .Char { ch: 'k' }, mods: CTRL }, .Commit { text: "windows" }, .Key { key: .Enter }] {
+        scene.input_with(mut a, ev, draw_main, scene_on)
+        let _ = scene.step_with(a, mut win, ui.OutlineText {}, draw_main)
+    }
+    assert a.palette is .None && a.areas[a.at].owner == "s2"
+}
+
+test "the pickers change how a session runs" {
+    let a = live_app()
+    send(mut a, .PickSession { id: "s1" })
+    let s = a.world.sessions[a.world.session_ix("s1") ?? 0].clone()
+    assert a.model_label(s) == "Opus 5.6" && a.efforts(s) == ["low", "medium", "high", "max"]
+    let rows: Vec<Choice> = []
+    picker_rows(a, s, .Model, mut rows)
+    let sonnet = rows.find_index({ r => r.label == "Sonnet 5.6" }) ?? 99
+    let .Some(msg) = rows[sonnet].msg.clone() else { assert false; return }
+    send(mut a, move msg)
+    assert sent(a) == "{\"action\":\"session.config\",\"id\":\"s1\",\"model\":\"sonnet\"}\n"
+    // One that isn't ready says why and can't be picked.
+    let mac = Session { device: "macbook-air", ..s.clone() }
+    let more: Vec<Choice> = []
+    picker_rows(a, mac, .Model, mut more)
+    let off = more.find_index({ r => r.label == "Antigravity" }) ?? 99
+    assert more[off].msg is .None && more[off].note == "Signed out on MacBook Air"
+    // A Core without a catalog still has something to pick.
+    a.world.catalog = []
+    assert a.offers("linux-box").len() == 4 && a.efforts(Session { model: "opus", ..s }) == ["low", "medium", "high", "max"]
+}
+
+test "an older Core's snapshot still reads" {
+    let w = try { World.parse("{\"workspaces\":[],\"sessions\":[{\"id\":\"a\",\"messages\":[{\"role\":\"user\",\"text\":\"hi\"},{\"role\":\"tool\",\"text\":\"Edited a\"},{\"role\":\"thinking\",\"text\":\"hm\"}]}]}")? } catch { Failure { .. } => World {} }
+    let s = w.sessions[0]
+    assert s.turns.len() == 3 && s.turns[1].kind == "tool" && s.turns[1].tool is .None && s.turns[2].kind == "thinking" && s.turns[1].id != s.turns[2].id
+    assert folds(lay(s, WIDE, []))[0] == ("Edited a", "", 0u64)
+}
+
+test "text in a chat can be selected across lines" {
+    let p = paged("First line here.\n\nSecond one there.", WIDE)
+    let w = Widths.guess()
+    let from = p.hit(w, w.of("First ", PROSE, SANS) + 1.0, p.blocks[0].y + 5.0)
+    let to = p.hit(w, w.of("Second", PROSE, SANS) + 1.0, p.blocks[1].y + 5.0)
+    assert p.between(Pick { from, to, live: false }) == "line here.\n\nSecond" && p.between(Pick { from: to, to: from, live: false }) == "line here.\n\nSecond"
+}
+
+test "instructions are edited as text and go back into their file" {
+    let a = live_app()
+    send(mut a, .EditThing { id: "agents" })
+    let u = a.unit_ix("agents") ?? 0
+    assert !a.units[u].raw && a.units[u].note.text.contains("# The One App")
+    a.units[u].note = Edit.of("Say \"hi\"\nthen stop.", true)
+    send(mut a, .SaveThing { thing: "agents" })
+    assert note_in(a.units[u].edit.text) == .Some("Say \"hi\"\nthen stop.") && a.units[u].edit.text.contains("[unit]") && sent(a).contains("thing.save")
+    // A TOML mistake names its line and keeps the text.
+    send(mut a, .Raw { thing: "agents", on: true })
+    a.units[u].edit = Edit.of("a = 1\nb = = 2\n", true)
+    send(mut a, .SaveThing { thing: "agents" })
+    assert a.units[u].problem.contains("Line 2") && a.units[u].edit.text == "a = 1\nb = = 2\n"
+}
+
+test "every kind of Thing has a plain name" {
+    for (kind, name) in [("server-service", "Service"), ("server-encrypted", "Encrypted"), ("agent-skill", "Skill"), ("device-service", "Device tool"), ("link", "Link"), ("database", "Database"), ("widget", "Widget"), ("agents-md", "Instructions")] { assert kind_label(kind) == name }
+}
+
+test "Core's own words say why something failed" {
+    assert refusal(409, "{\"ok\":false,\"error\":\"It is busy\"}") == "It is busy" && refusal(400, "{\"error\":{\"message\":\"No\"}}") == "No"
+    assert refusal(403, "{}") == "You can't do that here." && refusal(0, "") == "The server didn't answer."
+}
+
+test "how long ago" {
+    let now: u64 = 1_800_000_000_000
+    assert ago(now, now - 5000) == "now" && ago(now, now - 125_000) == "2m" && ago(now, now - 3_700_000) == "1h" && ago(now, 0) == ""
+    assert lasted(1420) == "1.4 s" && lasted(75_000) == "1 min 15 s"
+}

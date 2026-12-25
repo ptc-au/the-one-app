@@ -92,7 +92,7 @@ fn is_menu_click(ev: ui.InputEvent) -> bool {
 }
 
 /// How far in a pane's tabs start, clear of the window's own buttons.
-fn lights(a: App, r: Rect) -> f32 { if !a.rail && r.x <= RAIL_THIN + 1.0 && r.y == 0.0 { LIGHTS_W - RAIL_THIN } else { 0.0 } }
+fn lights(a: App, r: Rect) -> f32 { if a.is_mac && !a.rail && r.x <= RAIL_THIN + 1.0 && r.y == 0.0 { LIGHTS_W - RAIL_THIN } else { 0.0 } }
 
 /// A pane's tabs and the buttons that go with them.
 fn tab_bar(a: App, mut v: ui.View<Msg>, p: Pane, r: Rect) {
@@ -120,72 +120,12 @@ fn tab_bar(a: App, mut v: ui.View<Msg>, p: Pane, r: Rect) {
             }
             v.space()
             if s.share { icon_button(mut v, a, "share", "user-plus", "Share", false, .Share { target: target.clone() }) }
-            if s.split && !p.tabs.is_empty() { icon_button(mut v, a, "split", "square-split-horizontal", "Split right", false, .Split { group: p.id, tab: p.active, axis: .Horizontal }) }
+            if s.split && !p.tabs.is_empty() { icon_button(mut v, a, "split", "square-split-horizontal", "Split right", false, .Split { group: p.id, tab: p.active, axis: .Horizontal }, 28.0, 16.0, .None, "\\") }
             let open = a.menu is .Some(m) && m.group == p.id && m.kind == .Tab
             icon_button(mut v, a, "menu", "dots-three", "Pane menu", open, .OpenMenu { menu: Menu { kind: .Tab, group: p.id, tab: p.active, x: r.x + r.w - MENU_W - 4.0 } })
             v.spacer("end", px(4.0), px(1.0))
         }
         rule(mut v, "line")
-    }
-}
-
-const MENU_W: f32 = 196.0
-
-/// What a menu offers.
-fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<(str, Msg)> {
-    let group = m.group
-    let tab = m.tab
-    let out: Vec<(str, Msg)> = []
-    if m.kind == .New {
-        out.push(("Browser tab", .AddBrowser { group }))
-        out.push(("Code", .Add { group, view: .Diff { repo: a.repo_dir() } }))
-        out.push(("Terminal", .AddTerminal { group }))
-        out.push(("Things", .Add { group, view: .Things { workspace: a.workspace.clone() } }))
-        for s in a.world.sessions { if s.workspace == a.workspace && out.len() < 12 { out.push((s.title.clone(), .Add { group, view: .Chat { session: s.id.clone() } })) } }
-        return out
-    }
-    if m.kind == .Session { return [(driver_label(d), Msg.NewSession { workspace: m.workspace.clone(), driver: d.clone() }) for d in DRIVERS] }
-    let others = a.areas[a.at].other_group(group) is .Some(_)
-    if p.tab(tab) is .Some(t) {
-        let target = share_of(.Some(t.view.clone()))
-        if !target.is_empty() { out.push(("Share", .Share { target })) }
-        out.push(("Split Right", .Split { group, tab, axis: .Horizontal }))
-        out.push(("Split Down", .Split { group, tab, axis: .Vertical }))
-        if others { out.push(("Move to Other Pane", .MoveTab { group, tab })) }
-        if !t.pinned { out.push(("Close Tab", .CloseTab { group, tab })) }
-        if p.tabs.len() > 1 { out.push(("Close Other Tabs", .CloseOthers { group, tab })) }
-        out.push(("Close All Tabs", .CloseAll { group }))
-    }
-    if others { out.push(("Close Pane", .ClosePane { group })) }
-    out
-}
-
-fn draw_menu(a: App, mut v: ui.View<Msg>, m: Menu) {
-    let .Some(p) = a.areas[a.at].pane(m.group) else { return }
-    let rows = menu_rows(a, m, p)
-    let r = a.rect_of(m.group)
-    let tall = rows.len().to_f32() * 30.0 + 10.0
-    let x = std.num.clamp(m.x, 4.0, std.num.max(a.w - MENU_W - 4.0, 4.0))
-    let y = std.num.max(std.num.min(m.y ?? r.y + BAND_H + 2.0, a.h - tall - 4.0), 4.0)
-    let over = v.style(ui.Style { overlay: true })
-    v.stack("menu", ui.Box { style: over, w: .Fill, h: .Fill }) { mut v =>
-        v.rect("out", ui.Box { w: .Fill, h: .Fill })
-        v.on_click(.CloseMenu)
-        v.col("at", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) { mut v =>
-            let st = v.style(ui.Style { radius: 9.0, border_w: 1.0, border: .Some(tone(FILL2)), bg: .Some(tone(BAND)), pad: ui.Insets.all(4.0), overlay: true, shadow_blur: 24.0, shadow_dy: 6.0, shadow_alpha: 0.5 })
-            v.col("card", ui.Box { style: st, w: px(MENU_W), h: .Hug }) { mut v =>
-                // In here, because an open overlay turns off the keys of what is behind it.
-                v.key(.Escape, ui.Mods {}, .CloseMenu)
-                for i in 0..rows.len() {
-                    v.col_ix(i, ui.Box { w: .Fill, h: .Hug }) { mut v =>
-                        press(mut v, "row", rows[i].0, ui.Style { radius: 6.0, hover_bg: .Some(tone(FILL2)) }, ui.Box { w: .Fill, h: px(30.0), gap: 9.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }, false, .Some(rows[i].1.clone())) { mut v =>
-                            if m.kind == .Session { let (mark, rgb) = driver_mark(DRIVERS[i]); icon(mut v, a, "i", mark, 16.0, rgb) }
-                            line(mut v, "t", rows[i].0, MENU_W - 55.0)
-                        }
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -203,7 +143,7 @@ fn draw_panes(a: App, mut v: ui.View<Msg>) {
     let places = area.layout_rects(bounds)
     let panes = area.panes()
     // Each session and workspace has keys of its own, so none scrolls where another one was.
-    v.stack("area-${area.owner}", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+    v.stack("area-${area.key}", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         for i in 0..panes.len() { draw_pane(a, mut v, panes[i], places[i].1) }
         for d in area.dividers(bounds) {
             let st = v.style(ui.Style { bg: .Some(tone(LINE)) })
@@ -228,7 +168,7 @@ fn draw_pane(a: App, mut v: ui.View<Msg>, p: Pane, r: Rect) {
             tab_bar(a, mut v, p, r)
             // Whatever is pressed in here focuses the pane as well.
             v.scope("in", |move msg: Msg| -> Msg { .In { group: p.id, msg: move msg } }) { mut v =>
-                v.col_at("view", p.active, ui.Box { w: .Fill, h: .Fill }) { mut v => draw_view(a, mut v, p, r.w) }
+                v.col_at("view", p.active, ui.Box { w: .Fill, h: .Fill }) { mut v => draw_view(a, mut v, p, r) }
             }
         }
         // And so does a press where there is nothing to press. The handler is always there: if it went away as the
@@ -238,7 +178,8 @@ fn draw_pane(a: App, mut v: ui.View<Msg>, p: Pane, r: Rect) {
     }
 }
 
-fn draw_view(a: App, mut v: ui.View<Msg>, p: Pane, w: f32) {
+fn draw_view(a: App, mut v: ui.View<Msg>, p: Pane, r: Rect) {
+    let w = r.w
     let .Some(view) = p.shown() else {
         v.row("none", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: .Center }) { mut v =>
             button(mut v, "things", "Things", .Plain, .Show { view: .Things { workspace: a.workspace.clone() } })
@@ -247,12 +188,12 @@ fn draw_view(a: App, mut v: ui.View<Msg>, p: Pane, w: f32) {
         return
     }
     match view {
-        .Chat { session } => draw_chat(a, mut v, session, w)
+        .Chat { session } => draw_chat(a, mut v, session, p.id, r)
         .Web { key } => browser(a, mut v, key, w)
-        .Diff { repo } => diff(a, mut v, repo, w)
+        .Diff { repo } => diff(a, mut v, repo, p.id, r)
         .Terminal { id } => terminal(a, mut v, id)
         .Things { workspace } => things(a, mut v, p.id, workspace, w)
-        .Unit { thing } => unit(a, mut v, thing, w)
+        .Unit { thing } => unit(a, mut v, thing, p.id, r)
         .Devices => devices(a, mut v, w)
         .Settings => settings(a, mut v, w)
     }
@@ -324,7 +265,7 @@ fn browser(a: App, mut v: ui.View<Msg>, key: u64, w: f32) {
         if a.covered() { return ui.Reply.Pass }
         match ev.kind {
             .Down { .. } | .Text { .. } | .Wheel { .. } => ui.Reply.Send(Msg.PageIn { key, ev: move ev })
-            .Key { key: k, .. } => if is_typing(k, ev.mods) { ui.Reply.Pass } else { ui.Reply.Send(Msg.PageIn { key, ev: move ev }) }
+            .Key { key: k, .. } => if is_typing(k, ev.mods) || is_shell_key(k, ev.mods) { ui.Reply.Pass } else { ui.Reply.Send(Msg.PageIn { key, ev: move ev }) }
             _ => ui.Reply.Pass
         }
     }
@@ -336,7 +277,7 @@ fn terminal(a: App, mut v: ui.View<Msg>, id: str) {
     v.on_input { move ev =>
         if a.covered() { return ui.Reply.Pass }
         match ev.kind {
-            .Key { key, .. } => if is_typing(key, ev.mods) { return ui.Reply.Pass }
+            .Key { key, .. } => if is_typing(key, ev.mods) || is_shell_key(key, ev.mods, !a.is_mac) { return ui.Reply.Pass }
             .KeyUp { .. } | .Mods | .Leave | .Cancel => return ui.Reply.Pass
             _ => ()
         }
@@ -344,61 +285,88 @@ fn terminal(a: App, mut v: ui.View<Msg>, id: str) {
     }
 }
 
+/// How wide the list of changed files is. A narrow pane has them above the changes instead.
+const FILES_W: f32 = 216.0
+const DIFF_LINE: f32 = 21.0
+
+fn file_row(mut v: ui.View<Msg>, repo: str, d: Repo, i: u64, box: ui.Box, name_w: f32) {
+    let f = d.files[i]
+    let on = i == d.at
+    let name = file_label(d.files, i)
+    let look = ui.Style { radius: 6.0, bg: if on { .Some(tone(FILL)) } else { .None }, hover_bg: .Some(tone(FILL)) }
+    press(mut v, "file-$i", name, look, box, on, .Some(.File { repo: repo.clone(), i })) { mut v =>
+        line(mut v, "n", name, std.num.min(text_w(mut v, name, 11.5, ui.FACE_MONO), name_w), if on { T1 } else { T2 }, 11.5, ui.FACE_MONO)
+        if box.w is .Fill { v.space() }
+        counts(mut v, f.add, f.del)
+    }
+}
+
 /// The changes in a checkout, one file at a time.
-fn diff(a: App, mut v: ui.View<Msg>, repo: str, room: f32) {
+fn diff(a: App, mut v: ui.View<Msg>, repo: str, group: u64, r: Rect) {
     let .Some(n) = a.repo_ix(repo) else { return }
     let d = a.repos[n]
+    let room = r.w
+    let side = room >= 620.0 && d.files.len() > 1
     v.row("files", ui.Box { w: .Fill, h: px(TOOL_H - 1.0), gap: 2.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
-        let per = std.num.clamp(((room - 190.0) / 215.0).to_u64(), 1, 6)
-        let shown: u64 = 0
-        for i in 0..d.files.len() {
-            // As many as fit, starting so that the open one is among them; "more" moves to the next few.
-            if i / per != d.at / per { continue }
-            shown += 1
-            let f = d.files[i]
-            let on = i == d.at
-            let name = file_label(d.files, i)
-            let look = ui.Style { radius: 6.0, bg: if on { .Some(tone(FILL)) } else { .None }, hover_bg: .Some(tone(FILL)) }
-            press(mut v, "file-$i", name, look, ui.Box { w: .Hug, h: px(27.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }, on, .Some(.File { repo: repo.clone(), i })) { mut v =>
-                let wide = std.num.min(v.measure_text(name, ui.Font.sized(11.5, ui.FACE_MONO)) + 1.0, 130.0)
-                line(mut v, "n", name, wide, if i == d.at { T1 } else { T2 }, 11.5, ui.FACE_MONO)
-                if f.add > 0 { code(mut v, "a", "+${f.add}", GOOD, 11.0) }
-                if f.del > 0 { code(mut v, "d", "−${f.del}", BAD, 11.0) }
+        if side {
+            v.spacer("in", px(6.0), px(1.0))
+            say(mut v, "count", "${d.files.len()} changed files", T2, 12.0)
+        } else {
+            let per = std.num.clamp(((room - 190.0) / 215.0).to_u64(), 1, 6)
+            let shown: u64 = 0
+            for i in 0..d.files.len() {
+                // As many as fit, starting so that the open one is among them; "more" moves to the next few.
+                if i / per != d.at / per { continue }
+                shown += 1
+                file_row(mut v, repo, d, i, ui.Box { w: .Hug, h: px(27.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }, 130.0)
             }
-        }
-        if d.files.len() > shown {
-            let next = (d.at / per + 1) * per
-            button(mut v, "more", "${d.files.len() - shown} more", .Plain, .File { repo: repo.clone(), i: if next < d.files.len() { next } else { 0 } })
+            if d.files.len() > shown {
+                let next = (d.at / per + 1) * per
+                button(mut v, "more", "${d.files.len() - shown} more", .Plain, .File { repo: repo.clone(), i: if next < d.files.len() { next } else { 0 } })
+            }
         }
         v.space()
         if !d.branch.is_empty() && room >= ROOMY {
             icon(mut v, a, "b", "git-branch", 14.0)
-            line(mut v, "branch", d.branch, std.num.min(v.measure_text(d.branch, ui.Font.sized(11.5, ui.FACE_MONO)) + 1.0, 130.0), T2, 11.5, ui.FACE_MONO)
+            line(mut v, "branch", d.branch, std.num.min(text_w(mut v, d.branch, 11.5, ui.FACE_MONO), 130.0), T2, 11.5, ui.FACE_MONO)
         }
         v.spacer("end", px(6.0), px(1.0))
     }
     rule(mut v, "under")
-    if d.at < d.files.len() {
-        let f = d.files[d.at]
-        v.scroll("diff", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(0.0, 6.0) }) { mut v =>
-            for i in 0..std.num.min(f.rows.len(), DIFF_MAX) {
-                let r = f.rows[i]
-                let st = v.style(ui.Style { bg: if r.mark == '+' { .Some(mix(GOOD, 0.12)) } else if r.mark == '-' { .Some(mix(BAD, 0.11)) } else { .None } })
-                v.row_ix(i, ui.Box { style: st, w: .Fill, h: px(19.0), align: .Center }) { mut v =>
-                    if r.mark == '~' { v.spacer("s", px(36.0), px(1.0)); rule(mut v, "l"); return }
-                    let num = v.style(ui.Style { color: .Some(tone(T2)), font: ui.Font.aligned(11.0, ui.FACE_MONO, .Right) })
-                    v.text_box("n", "${r.line}", px(36.0), .Hug, num)
-                    v.spacer("g", px(8.0), px(1.0))
-                    let mark = v.style(ui.Style { color: .Some(tone(if r.mark == '+' { GOOD } else { BAD })), font: ui.Font.sized(11.5, ui.FACE_MONO) })
-                    v.text_box("m", if r.mark == '+' { "+" } else if r.mark == '-' { "−" } else { " " }, px(14.0), .Hug, mark)
-                    code(mut v, "t", r.text, T1)
+    if d.at >= d.files.len() { v.col("clean", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => say(mut v, "t", if d.ready { "No changes" } else { "Loading" }, T2) }; return }
+    v.row("body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        if side {
+            v.scroll("list", ui.Box { w: px(FILES_W), h: .Fill, gap: 2.0, pad: ui.Insets.all(8.0) }) { mut v =>
+                for i in 0..std.num.min(d.files.len(), 200) {
+                    let used = (if d.files[i].add > 0 { text_w(mut v, "+${d.files[i].add}", 11.5, ui.FACE_MONO) + 6.0 } else { 0.0 }) + (if d.files[i].del > 0 { text_w(mut v, "−${d.files[i].del}", 11.5, ui.FACE_MONO) + 6.0 } else { 0.0 })
+                    file_row(mut v, repo, d, i, ui.Box { w: .Fill, h: px(27.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }, FILES_W - 32.0 - used)
                 }
             }
-            if f.rows.len() > DIFF_MAX { say(mut v, "rest", "${f.rows.len() - DIFF_MAX} more lines", T2, 12.0) }
+            edge(mut v, "side")
         }
-    } else { v.col("clean", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => say(mut v, "t", if d.ready { "No changes" } else { "Loading" }, T2) } }
+        let rows = d.files[d.at].rows
+        let (from, to) = a.near(group, rows.len(), DIFF_LINE, r.h)
+        // A file of its own starts at its top.
+        v.scroll("diff-${d.at}", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(0.0, 6.0) }) { mut v =>
+            v.col("in", ui.Box { w: .Fill, h: px(rows.len().to_f32() * DIFF_LINE) }) { mut v =>
+                v.spacer("above", px(1.0), px(from.to_f32() * DIFF_LINE))
+                for i in from..to {
+                    let x = rows[i]
+                    let st = v.style(ui.Style { bg: if x.mark == '+' { .Some(mix(GOOD, 0.12)) } else if x.mark == '-' { .Some(mix(BAD, 0.11)) } else { .None } })
+                    v.row_ix(i, ui.Box { style: st, w: .Fill, h: px(DIFF_LINE), align: .Center }) { mut v =>
+                        if x.mark == '~' { v.spacer("s", px(36.0), px(1.0)); rule(mut v, "l"); return }
+                        let num = v.style(ui.Style { color: .Some(tone(EDGE)), font: ui.Font.aligned(11.0, ui.FACE_MONO, .Right) })
+                        v.text_box("n", "${x.line}", px(36.0), .Hug, num)
+                        v.spacer("g", px(8.0), px(1.0))
+                        let mark = v.style(ui.Style { color: .Some(tone(if x.mark == '+' { GOOD } else { BAD })), font: ui.Font.sized(12.0, ui.FACE_MONO) })
+                        v.text_box("m", if x.mark == '+' { "+" } else if x.mark == '-' { "−" } else { " " }, px(14.0), .Hug, mark)
+                        code(mut v, "t", x.text, if x.mark == '+' { GOOD } else if x.mark == '-' { BAD } else { T1 }, 12.0)
+                    }
+                }
+            }
+        }
+    }
 }
-const DIFF_MAX: u64 = 1200
 
 /// Puts a column `w` wide in the middle of a pane. A scroll doesn't do that itself.
 pub fn middle(room: f32, w: f32, top: f32) -> ui.Insets { ui.Insets.xy(std.num.max((room - w) / 2.0, 0.0), top) }
@@ -422,7 +390,7 @@ const PICK_W: f32 = 22.0
 /// Starts a session with the usual driver, and beside that a way to pick another one.
 fn new_session(a: App, mut v: ui.View<Msg>, group: u64, workspace: str, w: f32, make: f32, share: f32) {
     v.row("start", ui.Box { w: .Hug, h: px(28.0), gap: 2.0 }) { mut v =>
-        let msg = Msg.NewSession { workspace: workspace.clone(), driver: DRIVERS[0].clone() }
+        let msg = Msg.NewSession { workspace: workspace.clone(), driver: "" }
         if w >= ROOMY { button(mut v, "new", "New Session", .Plain, move msg) } else { icon_button(mut v, a, "new", "plus", "New session", false, move msg) }
         let r = a.rect_of(group)
         let x = r.x + (r.w + w) / 2.0 - share - 12.0 - make
@@ -457,7 +425,7 @@ fn things(a: App, mut v: ui.View<Msg>, group: u64, workspace: str, room: f32) {
                     for i in 0..a.world.widgets.len() { if a.world.widgets[i].workspace == workspace && left > 0 { left -= 1; card(mut v, a, i, (w - 12.0 * (n - 1).to_f32()) / n.to_f32()) } }
                 }
             }
-            thing_list(a, mut v, "here", "Here", workspace, w)
+            thing_list(a, mut v, "here", "Things", workspace, w)
             let up = a.world.workspaces[at].parent.clone()
             if a.world.workspace_ix(up) is .Some(p) { thing_list(a, mut v, "up", "From ${a.world.workspaces[p].name}", up, w) }
         }
@@ -486,7 +454,7 @@ fn thing_list(a: App, mut v: ui.View<Msg>, key: str, title: str, workspace: str,
                         if !under.is_empty() { line(mut v, "u", under, room, T2, 12.0) }
                     }
                     if t.is_encrypted() { icon(mut v, a, "lock", "lock-simple", 13.0) }
-                    if wide { code(mut v, "k", t.kind, rgb, 11.0) }
+                    if wide { say(mut v, "k", kind_label(t.kind), T2, 12.0) }
                 }
                 v.row("end", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 6.0, bottom: 0.0 } }) { mut v =>
                     icon_button(mut v, a, "edit", "code", "Edit ${t.name}", false, .EditThing { id: t.id.clone() })
@@ -497,48 +465,82 @@ fn thing_list(a: App, mut v: ui.View<Msg>, key: str, title: str, workspace: str,
     }
 }
 
-/// The raw unit file of one Thing.
-fn unit(a: App, mut v: ui.View<Msg>, thing: str, w: f32) {
+/// One Thing: its unit file, or the text inside it for the ones that are mostly text.
+fn unit(a: App, mut v: ui.View<Msg>, thing: str, group: u64, r: Rect) {
     let .Some(i) = a.world.thing_ix(thing) else { return }
-    let .Some(u) = a.unit_ix(thing) else { return }
-    let e = a.units[u].edit
+    let .Some(n) = a.unit_ix(thing) else { return }
+    let w = r.w
+    let u = a.units[n]
     let t = a.world.things[i]
     let (name, rgb) = kind_mark(t.kind)
-    let dirty = e.text != t.toml
+    let texty = is_note(t.kind)
+    let dirty = u.edit.text != t.toml || (!u.raw && u.note.text != (note_in(u.edit.text) ?? ""))
     v.row("head", ui.Box { w: .Fill, h: px(52.0), gap: 10.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
         tile(mut v, a, "i", name, rgb)
-        line(mut v, "n", t.name, std.num.min(text_w(mut v, t.name, 15.0, SANS_SEMIBOLD), std.num.max(w - 220.0, 40.0)), T1, 15.0, SANS_SEMIBOLD)
-        if w >= ROOMY - 120.0 { code(mut v, "k", t.kind, rgb, 11.0) }
+        let swap = if u.raw { "Back to text" } else { "Advanced TOML" }
+        let short = if w >= ROOMY { swap } else { "TOML" }
+        let end = (if texty { button_w(mut v, short) + 10.0 } else { 0.0 }) + (if dirty { button_w(mut v, "Save") + 10.0 } else { 0.0 })
+        let label = kind_label(t.kind)
+        let kind_w = if w >= ROOMY { text_w(mut v, label, 12.0) + 10.0 } else { 0.0 }
+        line(mut v, "n", t.name, std.num.min(text_w(mut v, t.name, 15.0, SANS_SEMIBOLD), std.num.max(w - 72.0 - end - kind_w, 40.0)), T1, 15.0, SANS_SEMIBOLD)
+        if kind_w > 0.0 { say(mut v, "k", label, T2, 12.0) }
         v.space()
+        if texty { button(mut v, "raw", short, .Plain, .Raw { thing: thing.clone(), on: !u.raw }) }
         if dirty { button(mut v, "save", "Save", .Main, .SaveThing { thing: thing.clone() }) }
     }
     rule(mut v, "under")
+    if !u.problem.is_empty() {
+        let st = v.style(ui.Style { bg: .Some(mix(BAD, 0.13)), pad: ui.Insets.xy(14.0, 9.0) })
+        v.row("problem", ui.Box { style: st, w: .Fill, h: .Hug, gap: 9.0 }) { mut v => { icon(mut v, a, "i", "warning", 15.0, BAD); prose(mut v, "t", u.problem, w - 56.0) } }
+    }
+    let focused = a.areas[a.at].focused == group && !a.covered()
+    if !u.raw {
+        let wide = std.num.min(w, 820.0)
+        let rows = wrap(a.widths, u.note.text, wide - NOTE_PAD * 2.0, PROSE, SANS)
+        let (from, to) = a.near(group, rows.len(), PROSE_LINE, r.h)
+        v.stack("edit", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.scroll("lines", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.col("in", ui.Box { w: px(wide), h: px(std.num.max(rows.len().to_f32() * PROSE_LINE + NOTE_PAD * 2.0, r.h - BAND_H - 54.0)), pad: ui.Insets.all(NOTE_PAD) }) { mut v =>
+                    v.describe(0u8, "Instructions")
+                    v.spacer("above", px(1.0), px(from.to_f32() * PROSE_LINE))
+                    draw_wrapped(mut v, a, u.note, wide - NOTE_PAD * 2.0, from, to - from, focused)
+                }
+                v.on_input { move ev => edit_reply(move ev, .Note { thing: thing.clone() }) }
+            }
+        }
+        return
+    }
+    let e = u.edit
     let (a0, b0) = e.picked()
     let (from_r, from_c) = e.spot(a0)
     let (to_r, to_c) = e.spot(b0)
     let (at_r, at_c) = e.spot(e.at)
     let lines = e.text.split("\n")
+    let (from, to) = a.near(group, lines.len(), EDIT_LINE, r.h)
     v.stack("edit", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-        v.describe(0u8, "Unit file")
-        v.scroll("lines", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(EDIT_PAD) }) { mut v =>
-            for n in 0..lines.len() {
-                v.stack_ix(n, ui.Box { w: .Fill, h: px(EDIT_LINE) }) { mut v =>
-                    if n >= from_r && n <= to_r && a0 != b0 {
-                        let x0 = if n == from_r { from_c.to_f32() } else { 0.0 }
-                        let x1 = if n == to_r { to_c.to_f32() } else { letters(lines[n]).to_f32() + 1.0 }
-                        let pick = v.style(ui.Style { bg: .Some(mix(BLUE, 0.28)) })
-                        v.row("pick", ui.Box { w: .Fill, h: .Fill }) { mut v => { v.spacer("x", px(x0 * a.cell_w), px(1.0)); v.rect("r", ui.Box { style: pick, w: px((x1 - x0) * a.cell_w), h: .Fill }) } }
-                    }
-                    v.row("t", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v => toml_line(mut v, lines[n]) }
-                    if n == at_r {
-                        let bar = v.style(ui.Style { bg: .Some(tone(T1)) })
-                        v.row("caret", ui.Box { w: .Fill, h: .Fill }) { mut v => { v.spacer("x", px(at_c.to_f32() * a.cell_w), px(1.0)); v.rect("r", ui.Box { style: bar, w: px(1.5), h: .Fill }) } }
+        v.scroll("lines", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.col("in", ui.Box { w: .Fill, h: px(std.num.max(lines.len().to_f32() * EDIT_LINE + EDIT_PAD * 2.0, r.h - BAND_H - 54.0)), pad: ui.Insets.all(EDIT_PAD) }) { mut v =>
+                v.describe(0u8, "Unit file")
+                v.spacer("above", px(1.0), px(from.to_f32() * EDIT_LINE))
+                for n in from..to {
+                    v.stack_ix(n, ui.Box { w: .Fill, h: px(EDIT_LINE) }) { mut v =>
+                        if n >= from_r && n <= to_r && a0 != b0 {
+                            let x0 = if n == from_r { from_c.to_f32() } else { 0.0 }
+                            let x1 = if n == to_r { to_c.to_f32() } else { letters(lines[n]).to_f32() + 1.0 }
+                            let pick = v.style(ui.Style { bg: .Some(mix(BLUE, 0.28)) })
+                            v.row("pick", ui.Box { w: .Fill, h: .Fill }) { mut v => { v.spacer("x", px(x0 * a.cell_w), px(1.0)); v.rect("r", ui.Box { style: pick, w: px((x1 - x0) * a.cell_w), h: .Fill }) } }
+                        }
+                        v.row("t", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v => toml_line(mut v, lines[n]) }
+                        if n == at_r && focused {
+                            let bar = v.style(ui.Style { bg: .Some(tone(T1)) })
+                            v.row("caret", ui.Box { w: .Fill, h: .Fill }) { mut v => { v.spacer("x", px(at_c.to_f32() * a.cell_w), px(1.0)); v.rect("r", ui.Box { style: bar, w: px(1.5), h: .Fill }) } }
+                        }
                     }
                 }
             }
+            v.on_input { move ev => edit_reply(move ev, .Toml { thing: thing.clone() }) }
         }
     }
-    v.on_input { move ev => edit_reply(move ev, .Toml { thing: thing.clone() }) }
 }
 
 fn toml_line(mut v: ui.View<Msg>, s: str) {
@@ -567,7 +569,7 @@ fn devices(a: App, mut v: ui.View<Msg>, room: f32) {
                     let look = ui.Style { radius: 8.0, border_w: 1.0, border: .Some(tone(if on { EDGE } else { BAND })), bg: .Some(tone(if on { FILL } else { BAND })), hover_bg: .Some(tone(FILL)) }
                     press(mut v, d.id, d.name, look, ui.Box { w: .Fill, h: px(57.0), gap: 12.0, align: .Center, pad: ui.Insets.xy(14.0, 0.0) }, on, .Some(.PickDevice { id: d.id.clone() })) { mut v =>
                         icon(mut v, a, "i", device_icon(d.os), 22.0)
-                        v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v => { line(mut v, "n", d.name, text, T1, 13.0, SANS_SEMIBOLD); say(mut v, "s", if d.online { "Online" } else { "Offline" }, T2, 12.0) } }
+                        v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v => { line(mut v, "n", d.name, text, T1, 13.0, SANS_SEMIBOLD); line(mut v, "s", "${if d.online { "Online" } else { "Offline" }}${if a.is_here(d) { " · This device" } else { "" }}", text, if a.is_here(d) { GOOD } else { T2 }, 12.0) } }
                     }
                 }
             }
@@ -577,7 +579,7 @@ fn devices(a: App, mut v: ui.View<Msg>, room: f32) {
                 rule(mut v, "l1")
                 v.row("key", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
                     icon(mut v, a, "i", "key", 17.0)
-                    v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v => { say(mut v, "c", "E2E key", T2, 12.0); prose(mut v, "f", d.fingerprint, w - 43.0, 12.0, ui.FACE_MONO) } }
+                    v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v => { say(mut v, "c", "Key fingerprint", T2, 12.0); prose(mut v, "f", d.fingerprint, w - 43.0, 12.0, ui.FACE_MONO) } }
                 }
                 rule(mut v, "l2")
             }
@@ -588,7 +590,7 @@ fn devices(a: App, mut v: ui.View<Msg>, room: f32) {
             let lists = if cols { v.open_row("cols", below) } else { v.open_col("cols", below) }
             {
                 v.col("services", ui.Box { w: px(services_w), h: .Hug }) { mut v =>
-                    v.row("cap", ui.Box { w: .Fill, h: px(26.0), pad: ui.Insets.xy(6.0, 0.0) }) { mut v => caption(mut v, "t", "Device services") }
+                    v.row("cap", ui.Box { w: .Fill, h: px(26.0), pad: ui.Insets.xy(6.0, 0.0) }) { mut v => caption(mut v, "t", "Device tools") }
                     for t in a.world.things {
                         if t.kind != "device-service" || t.device != a.device { continue }
                         rule(mut v, "l-${t.id}")
@@ -597,7 +599,7 @@ fn devices(a: App, mut v: ui.View<Msg>, room: f32) {
                     rule(mut v, "last")
                 }
                 v.col("grants", ui.Box { w: .Fill, h: .Hug }) { mut v =>
-                    v.row("cap", ui.Box { w: .Fill, h: px(26.0), pad: ui.Insets.xy(6.0, 0.0) }) { mut v => caption(mut v, "t", "Grants") }
+                    v.row("cap", ui.Box { w: .Fill, h: px(26.0), pad: ui.Insets.xy(6.0, 0.0) }) { mut v => caption(mut v, "t", "Who can use this device") }
                     for g in a.world.grants { if g.device == a.device { grant(mut v, a, g, grants_w) } }
                     rule(mut v, "last")
                 }
@@ -606,6 +608,12 @@ fn devices(a: App, mut v: ui.View<Msg>, room: f32) {
         }
     }
 }
+
+/// Whether `d` is the computer this window is on.
+pub fn App.is_here(a: App, d: Device) -> bool {
+    !a.host.is_empty() && (plain_host(d.name) == plain_host(a.host) || plain_host(d.id) == plain_host(a.host))
+}
+fn plain_host(s: str) -> str { lower(s).replace(".local", "").replace("-", " ").replace("_", " ") }
 
 fn grant(mut v: ui.View<Msg>, a: App, g: Grant, w: f32) {
     rule(mut v, "l-${g.id}")
@@ -622,23 +630,74 @@ fn grant(mut v: ui.View<Msg>, a: App, g: Grant, w: f32) {
                 button(mut v, "no", "Decline", .Plain, .Grant { id: g.id.clone(), allow: false })
                 button(mut v, "yes", "Approve", .Main, .Grant { id: g.id.clone(), allow: true })
             }
-            "active" => button(mut v, "no", "Revoke", .Danger, .Grant { id: g.id.clone(), allow: false })
+            "active" => button(mut v, "no", "Revoke", .Danger, .Ask { ask: Question { title: "Revoke access for ${g.subject}?", body: "It will no longer be able to use ${g.scope} on ${a.world.device_name(g.device)}. It has to ask again to get it back.", yes: "Revoke", msg: .Grant { id: g.id.clone(), allow: false } } })
             _ => say(mut v, "gone", "Revoked", T2, 12.0)
         }
     }
+}
+
+/// What the shortcuts do, in the order Settings lists them. The first part is the letter that goes with Ctrl or Cmd.
+pub const SHORTCUTS: [(str, str); 14] = [
+    ("K", "Search"), ("N", "New session"), ("B", "Show or hide the sidebar"), ("W", "Close the tab"), ("\\", "Split right"), ("J", "Terminal"), (",", "Settings"), ("Tab", "Next tab"), ("1 to 9", "Go to a tab")
+    ("", "Enter: send"), ("", "Shift+Enter: new line"), ("", "Page Up, Page Down: scroll the chat"), ("", "End: go to the latest message"), ("", "Escape: close what is open")
+]
+
+/// One line of Settings: a name, and what it is set to.
+fn setting(mut v: ui.View<Msg>, key: str, name: str, value: |mut ui.View<Msg>| -> ()) {
+    let row = v.open_row(key, ui.Box { w: .Fill, h: px(44.0), align: .Center, pad: ui.Insets.xy(6.0, 0.0) })
+    say(mut v, "n", name)
+    v.space()
+    value(mut v)
+    v.end(move row)
+    rule(mut v, "l-$key")
+}
+
+/// A button that shows the current choice and opens the others.
+fn choose(mut v: ui.View<Msg>, a: App, key: str, name: str, shown: str, mark: str, rgb: u32, kind: MenuKind, most: f32) {
+    let look = ui.Style { radius: 6.0, bg: .Some(tone(FILL)), hover_bg: .Some(tone(FILL2)) }
+    let open = a.menu is .Some(m) && m.kind == kind
+    press(mut v, key, "$name: $shown", look, ui.Box { w: .Hug, h: px(28.0), gap: 7.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }, open, .Some(.OpenHere { menu: Menu { kind, group: a.areas[a.at].focused } }), { mut v =>
+        if !mark.is_empty() { icon(mut v, a, "i", mark, 15.0, rgb) }
+        line(mut v, "t", shown, std.num.min(text_w(mut v, shown), most))
+        icon(mut v, a, "c", "caret-down", 10.0)
+    }, .None, .None, .Some((name.clone(), a.tip == name)))
 }
 
 fn settings(a: App, mut v: ui.View<Msg>, room: f32) {
     let w = page_w(room)
     v.scroll("settings", ui.Box { w: .Fill, h: .Fill, pad: middle(room, w, 18.0) }) { mut v =>
         v.col("in", ui.Box { w: px(w), h: .Hug }) { mut v =>
-            for (name, value) in [("Signed in as", a.world.user.clone()), ("Core", a.server.clone()), ("Connection", match a.link { .Live => "Connected", .Lost => "Offline", .Demo => "Demo" })] {
-                v.row(name, ui.Box { w: .Fill, h: px(42.0), align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v => { say(mut v, "n", name); v.space(); line(mut v, "v", value, std.num.min(text_w(mut v, value, 11.5, ui.FACE_MONO), w - 22.0 - text_w(mut v, name)), T2, 11.5, ui.FACE_MONO) } }
-                rule(mut v, "l-$name")
+            heading(mut v, "h1", "New sessions")
+            let (mark, rgb) = driver_mark(a.prefs.driver)
+            setting(mut v, "driver", "Agent") { mut v => choose(mut v, a, "pick", "Usual agent", driver_label(a.prefs.driver), mark, rgb, .UsualDriver, w - 150.0) }
+            let (mode, _, tint) = mode_mark(a.prefs.mode)
+            setting(mut v, "mode", "Permissions") { mut v => choose(mut v, a, "pick", "Usual permissions", if a.prefs.mode.is_empty() { "Decided by the agent" } else { mode }, if a.prefs.mode.is_empty() { "" } else { "shield-check" }, tint, .UsualMode, w - 170.0) }
+            heading(mut v, "h2", "Appearance")
+            setting(mut v, "density", "Sidebar rows") { mut v => density(mut v, a) }
+            heading(mut v, "h3", "Connection")
+            for (name, value) in [("Signed in as", a.world.user.clone()), ("Server", a.server.clone()), ("Status", match a.link { .Live => "Connected", .Lost => "Offline", .Demo => "Demo" })] {
+                setting(mut v, name, name) { mut v => line(mut v, "v", value, std.num.min(text_w(mut v, value), w - 22.0 - text_w(mut v, name)), T2) }
+            }
+            heading(mut v, "h4", "Keyboard shortcuts")
+            for (key, what) in SHORTCUTS {
+                let (name, keys) = if key.is_empty() { let parts = what.split(": "); (capital(parts[1]), parts[0].clone()) } else { (what.clone(), a.keys(key)) }
+                v.row("k-$what", ui.Box { w: .Fill, h: px(30.0), align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v => { line(mut v, "n", name, w - 24.0 - text_w(mut v, keys, 12.0)); v.space(); say(mut v, "v", keys, T2, 12.0) } }
             }
         }
     }
 }
+fn density(mut v: ui.View<Msg>, a: App) {
+    let seg = v.style(ui.Style { radius: 7.0, bg: .Some(tone(BAND)), pad: ui.Insets.all(2.0) })
+    v.row("pick", ui.Box { style: seg, w: .Hug, h: px(28.0) }) { mut v =>
+        for name in ["Comfortable", "Compact"] {
+            let compact = name == "Compact"
+            let on = a.prefs.compact == compact
+            let one = ui.Style { radius: 5.0, bg: if on { .Some(tone(FILL2)) } else { .None }, hover_bg: .Some(tone(FILL)) }
+            press(mut v, name, name, one, ui.Box { w: .Hug, h: px(24.0), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }, on, .Some(.Prefer { prefs: Prefs { compact, ..a.prefs.clone() } })) { mut v => say(mut v, "t", name, if on { T1 } else { T2 }, 12.0) }
+        }
+    }
+}
+fn heading(mut v: ui.View<Msg>, key: str, name: str) { v.row(key, ui.Box { w: .Fill, h: px(44.0), align: .End, pad: ui.Insets.xy(6.0, 8.0) }) { mut v => say(mut v, "t", name, T1, 15.0, SANS_SEMIBOLD) } }
 
 /// Core's own Share screen, drawn over everything so nothing on a page can pretend to be it.
 pub fn draw_share(a: App, mut v: ui.View<Msg>) {
@@ -646,6 +705,7 @@ pub fn draw_share(a: App, mut v: ui.View<Msg>) {
         .Some(i) => (a.world.sessions[i].title.clone(), a.world.sessions[i].private)
         .None => match a.world.workspace_ix(a.share_target) { .Some(i) => (a.world.workspaces[i].name.clone(), a.world.workspaces[i].private), .None => return }
     }
+    let above = a.above(a.share_target)
     let shade = v.style(ui.Style { bg: .Some(tone(0x000000, 0.72)), overlay: true })
     v.stack("shade", ui.Box { style: shade, w: .Fill, h: .Fill }) { mut v =>
         v.rect("out", ui.Box { w: .Fill, h: .Fill })
@@ -666,22 +726,35 @@ pub fn draw_share(a: App, mut v: ui.View<Msg>) {
                     rule(mut v, "l-${m.name}")
                     v.row(m.name, ui.Box { w: .Fill, h: px(50.0), gap: 10.0, align: .Center }) { mut v =>
                         icon(mut v, a, "i", if m.kind == "group" { "users" } else { "user" }, 17.0)
-                        v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v => { line(mut v, "n", m.name, 190.0, T1, 13.0, SANS_MEDIUM); if m.inherited { say(mut v, "f", "Inherited", T2, 12.0) } } }
+                        v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v => { line(mut v, "n", m.name, 180.0, T1, 13.0, SANS_MEDIUM); if m.inherited { line(mut v, "f", if above.is_empty() { "From above" } else { "From $above" }, 180.0, T2, 12.0) } } }
                         let seg = v.style(ui.Style { radius: 7.0, bg: .Some(tone(BG)), pad: ui.Insets.all(2.0) })
                         v.row("roles", ui.Box { style: seg, w: .Hug, h: px(28.0) }) { mut v =>
                             for r in ROLES {
                                 let on = r == m.role
                                 let one = ui.Style { radius: 5.0, bg: if on { .Some(tone(FILL2)) } else { .None }, hover_bg: .Some(tone(FILL)) }
                                 let msg = if on { Option<Msg>.None } else { Option<Msg>.Some(.Role { name: m.name.clone(), role: r.clone() }) }
-                                press(mut v, r, r, one, ui.Box { w: px(62.0), h: px(24.0), align: .Center, justify: .Center }, on, move msg) { mut v => say(mut v, "t", r, if on { T1 } else { T2 }, 12.0) }
+                                press(mut v, r, "${capital(r)}, ${m.name}", one, ui.Box { w: px(62.0), h: px(24.0), align: .Center, justify: .Center }, on, move msg) { mut v => say(mut v, "t", capital(r), if on { T1 } else { T2 }, 12.0) }
                             }
                         }
+                        // Someone from above can only be removed up there.
+                        if m.inherited { v.spacer("no", px(28.0), px(1.0)) } else { icon_button(mut v, a, "remove", "trash", "Remove ${m.name}", false, .ShareRemove { name: m.name.clone() }, 28.0, 15.0) }
                     }
                 }
                 rule(mut v, "l")
                 v.spacer("g2", px(1.0), px(12.0))
-                press(mut v, "private", if private { "Private, on" } else { "Private, off" }, ui.Style { radius: 6.0, hover_bg: .Some(tone(FILL)) }, ui.Box { w: .Fill, h: px(32.0), gap: 10.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }, false, .Some(.Private { on: !private })) { mut v =>
-                    say(mut v, "t", "Private: doesn't inherit access from parent", T1, 13.0, SANS_MEDIUM)
+                v.row("add", ui.Box { w: .Fill, h: px(32.0), gap: 8.0, align: .Center }) { mut v =>
+                    let bare = v.style(ui.Style { radius: 6.0, bg: .Some(tone(BG)), color: .Some(tone(if a.share_name.is_empty() { EDGE } else { T1 })), font: ui.Font.sized(13.0, SANS) })
+                    v.stack("who", ui.Box { w: .Fill, h: px(32.0) }) { mut v =>
+                        v.field("name", "Add a person or group", a.share_name, ui.FieldSpec { h: px(32.0), font: .Some(ui.Font.sized(13.0, SANS)), style: bare }) { move text => Msg.ShareName { text } }
+                        v.on_key(.Enter, ui.Mods {}, .ShareAdd)
+                    }
+                    choose(mut v, a, "role", "Role", capital(a.share_role), "", T2, .NewRole, 80.0)
+                    button(mut v, "go", "Add", .Main, .ShareAdd)
+                }
+                if !a.share_problem.is_empty() { v.col("problem", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 10.0, right: 0.0, bottom: 0.0 } }) { mut v => prose(mut v, "t", a.share_problem, 520.0, 13.0, SANS, BAD) } }
+                v.spacer("g3", px(1.0), px(10.0))
+                press(mut v, "private", if private { "Private, on" } else { "Private, off" }, ui.Style { radius: 6.0, hover_bg: .Some(tone(FILL)) }, ui.Box { w: .Fill, h: px(36.0), gap: 10.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }, false, .Some(.Private { on: !private })) { mut v =>
+                    line(mut v, "t", "Private: only people added here can open it", 440.0, T1, 13.0, SANS_MEDIUM)
                     v.space()
                     let track = v.style(ui.Style { radius: 10.0, bg: .Some(tone(if private { GOLD } else { FILL2 })), pad: ui.Insets.all(2.0) })
                     let knob = v.style(ui.Style { radius: 8.0, bg: .Some(tone(if private { INK } else { T1 })) })
@@ -689,6 +762,28 @@ pub fn draw_share(a: App, mut v: ui.View<Msg>) {
                 }
             }
         }
+    }
+}
+
+/// The shortcuts that work everywhere. A page or terminal lets these through; see `is_shell_key`.
+fn shortcuts(a: App, mut v: ui.View<Msg>) {
+    let cmd = ui.Mods { cmd: true }
+    v.key(.Char { ch: 'k' }, cmd, .Search { on: true })
+    v.key(.Char { ch: 'n' }, cmd, .NewSession { workspace: "", driver: "" })
+    v.key(.Char { ch: 'b' }, cmd, .Rail)
+    v.key(.Char { ch: 'w' }, cmd, .CloseHere)
+    v.key(.Char { ch: '\\' }, cmd, .SplitHere)
+    v.key(.Char { ch: 'j' }, cmd, .TermHere)
+    v.key(.Char { ch: ',' }, cmd, .Show { view: .Settings })
+    v.key(.Tab, cmd, .NextTab { step: 1 })
+    v.key(.Tab, ui.Mods { cmd: true, shift: true }, .NextTab { step: -1 })
+    v.key(.Tab, ui.Mods { ctrl: true }, .NextTab { step: 1 })
+    v.key(.Tab, ui.Mods { ctrl: true, shift: true }, .NextTab { step: -1 })
+    for n in 0..9u64 { v.key(.Char { ch: '1' + n.to_u32() }, cmd, .NthTab { n }) }
+    if a.areas[a.at].current() is .Some(view) && view is .Chat { .. } {
+        v.key(.PageUp, ui.Mods {}, .Page { down: false })
+        v.key(.PageDown, ui.Mods {}, .Page { down: true })
+        v.key(.End, cmd, .ToEnd)
     }
 }
 
@@ -700,17 +795,22 @@ pub fn draw_main(a: App, mut v: ui.View<Msg>) {
             edge(mut v, "e1")
         }
         draw_panes(a, mut v)
+        shortcuts(a, mut v)
         if a.drag is .Some(d) && d.moving { draw_drag(a, mut v, d) }
-        if a.menu is .Some(m) { draw_menu(a, mut v, m) }
         if !a.share_target.is_empty() { draw_share(a, mut v) }
-        if !a.notice.is_empty() { v.col("notice", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets.all(20.0) }) { mut v =>
+        if a.menu is .Some(m) { draw_menu(a, mut v, m) }
+        if a.palette is .Some(p) { draw_palette(a, mut v, p) }
+        if a.question is .Some(q) { draw_question(a, mut v, q) }
+        // At the top, where it covers no button of a chat.
+        if !a.notice.is_empty() { v.col("notice", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: 20.0, top: BAND_H + TOOL_H + 8.0, right: 20.0, bottom: 0.0 } }) { mut v =>
             let st = v.style(ui.Style { radius: 10.0, border_w: 1.0, border: .Some(tone(FILL2)), bg: .Some(tone(BAND)), pad: ui.Insets { left: 14.0, top: 5.0, right: 6.0, bottom: 5.0 }, overlay: true, shadow_blur: 24.0, shadow_dy: 6.0, shadow_alpha: 0.5 })
             v.row("card", ui.Box { style: st, w: .Hug, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
                 icon(mut v, a, "i", "warning", 16.0, BAD)
-                say(mut v, "t", a.notice, T1, 13.0)
+                prose(mut v, "t", a.notice, std.num.min(a.w - 140.0, 440.0))
                 icon_button(mut v, a, "x", "x", "Dismiss", false, .Hush)
             }
         } }
+        if a.tip_on && !a.tip.is_empty() && a.menu is .None { draw_tip(a, mut v) }
     }
 }
 

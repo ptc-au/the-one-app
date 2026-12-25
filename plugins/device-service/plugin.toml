@@ -8,4 +8,5 @@ caps = [
   { kind = "device.native", targets = ["*"] },
   { kind = "code.run" },
   { kind = "db" },
+  { kind = "jobs" },
 ]

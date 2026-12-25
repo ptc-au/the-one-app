@@ -304,6 +304,9 @@ test "Share is for the session or the workspace it was pressed in" {
     a.todo = []
     send(mut a, .Share { target: "ptc" })
     send(mut a, .Private { on: false })
+    // Letting more people in asks first.
+    assert sent(a).is_empty() && a.question is .Some(_)
+    send(mut a, .Confirm)
     assert sent(a) == "{\"action\":\"share.private\",\"id\":\"ptc\",\"private\":false}\n"
     send(mut a, .Share { target: "" })
     assert !a.covered()
@@ -314,20 +317,42 @@ test "a session says whether it is private" {
     assert w.sessions[0].private && !w.sessions[1].private
 }
 
-test "a new session opens once Core has it" {
+test "a new session is on screen at once, and what was typed goes to the real one" {
     let a = live_app()
-    send(mut a, .NewSession { workspace: "one", driver: "antigravity" })
-    assert sent(a) == "{\"action\":\"session.new\",\"id\":\"one\",\"driver\":\"antigravity\",\"title\":\"Antigravity\"}\n"
-    let waiting = true
-    assert take_core(mut a, Answer { posted: true, status: 200, text: "{\"ok\":true,\"id\":\"s9\"}" }, mut waiting)
+    // Pressing it more than once still makes one.
+    for _ in 0..3 { send(mut a, .NewSession { workspace: "one", driver: "" }) }
+    assert sent(a) == "{\"action\":\"session.new\",\"id\":\"one\",\"driver\":\"claude-code\",\"title\":\"New session\"}\n"
+    let fresh = a.areas[a.at].owner.clone()
+    a.insert(.Draft { session: fresh.clone() }, "fix it")
+    send(mut a, .Send { session: fresh.clone() })
+    // It waits for its session.
+    assert !sent(a).contains("session.send")
+    a.todo = []
+    take_action(mut a, "session.new", "one", 200, "{\"ok\":true,\"id\":\"s9\"}")
+    // A snapshot that doesn't have it yet changes nothing.
+    a.world.sessions.retain({ s => s.id != fresh })
     a.settle()
-    assert a.areas[a.at].owner == "andre"
-    a.world.pretend(try { std.json.Value.parse("{\"action\":\"session.new\",\"id\":\"one\",\"driver\":\"antigravity\",\"title\":\"Antigravity\"}")? } catch { std.json.Bad { .. } => std.json.Value.Null })
-    let last = a.world.sessions.len() - 1
-    a.world.sessions[last].id = "s9"
+    assert a.areas[a.at].owner == fresh
+    a.world.sessions.push(Session { id: "s9", workspace: "one", title: "New session", driver: "claude-code", device: "linux-box" })
     a.settle()
-    assert a.areas[a.at].owner == "s9" && views_here(a) == "[s9]" && a.want.is_empty()
-    assert a.world.sessions[last].driver == "antigravity" && a.world.sessions[last].title == "Antigravity"
+    assert a.areas[a.at].owner == "s9" && views_here(a) == "[s9]" && a.fresh is .None && a.world.session_ix(fresh) is .None
+    assert sent(a) == "{\"action\":\"session.send\",\"id\":\"s9\",\"text\":\"fix it\"}\n"
+    a.answered("session.send", "s9", "", "")
+    assert a.chats[a.chat_ix("s9") ?? 0].draft.text.is_empty() && a.world.sessions[a.world.session_ix("s9") ?? 0].title == "fix it"
+}
+
+test "a new session that Core refuses keeps what was typed" {
+    let a = live_app()
+    send(mut a, .NewSession { workspace: "one", driver: "" })
+    let fresh = a.areas[a.at].owner.clone()
+    a.insert(.Draft { session: fresh.clone() }, "fix it")
+    send(mut a, .Send { session: fresh.clone() })
+    take_action(mut a, "session.new", "one", 403, "{\"ok\":false,\"error\":\"Viewers can't start sessions\"}")
+    let c = a.chat_ix(fresh) ?? 0
+    assert a.chats[c].draft.text == "fix it" && a.chats[c].sending.is_empty() && a.chats[c].problem.contains("Viewers can't start sessions")
+    a.todo = []
+    send(mut a, .Send { session: fresh })
+    assert sent(a).contains("session.new")
 }
 
 test "one click splits any tab" {
@@ -437,7 +462,7 @@ test "the press that focuses a pane also reaches what is under it" {
     let win = ui.Window.headless(.Dark)
     let _ = w.step_with(a, mut win, ui.OutlineText {}, draw_main)
     let x = place.x + 200.0
-    let y: f32 = 741.0
+    let y = (w.rect_of((a.areas[a.at].view_id(a.areas[a.at].panes()[1].id) ?? ui.Id.none()).child("chat").child("foot").child("ask").child("field")) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }).y + 15.0
     w.input_with(mut a, .Down { x, y }, draw_main, scene_on)
     w.input_with(mut a, .Up { x, y }, draw_main, scene_on)
     assert a.areas[a.at].focused == a.areas[a.at].panes()[1].id

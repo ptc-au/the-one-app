@@ -1,0 +1,146 @@
+/// What a person types in an address bar, turned into a page to open the way Chrome does it.
+namespace one.browser_sidecar
+
+/// Not Google or DuckDuckGo: they ask headless Chrome to prove it is a person before they give any results.
+const SEARCH: str = "https://www.bing.com/search?q="
+const WEB_ONLY: str = "Only http and https addresses open here"
+
+/// The page `typed` means: an address, or else a web search. Fails for an address that must not open here.
+pub fn address_of(typed: str) -> str fails { Failure } {
+    let text = std.text.trim(typed)
+    // A long address may have been copied with line breaks in it. Words may too, but there they stand for spaces.
+    let joined = join_lines(text)
+    let low = std.text.ascii_lower_str(joined)
+    if low.starts_with("https:") || low.starts_with("http:") || !scheme_of(first_line(text)).is_empty() { text = joined }
+    text = std.text.join(std.text.split_whitespace(text), " ")
+    if text.is_empty() { fail engine_failure("Type an address or a search") }
+    low = std.text.ascii_lower_str(text)
+    if low == "about:blank" { return low }
+    for scheme in ["https", "http"] {
+        if !low.starts_with("$scheme:") { continue }
+        let from = std.text.skip_bytes(text, scheme.len() + 1, { b => b == '/' || b == '\\' })
+        let rest = text[from..text.len()].clone()
+        let host = rest[0..host_end(rest, 0)]
+        if host.is_empty() || host.contains(" ") { fail engine_failure("That address isn't valid") }
+        return "$scheme://${std.text.replace(rest, " ", "%20")}"
+    }
+    if refuses(low) { fail engine_failure(WEB_ONLY) }
+    let from: u64 = if text.starts_with("//") { 2 } else { 0 }
+    let rest = text[from..text.len()].clone()
+    let end = host_end(rest, 0)
+    let tail = rest[end..rest.len()].clone()
+    let scheme = scheme_for(rest[0..end], tail)
+    if !scheme.is_empty() { return "$scheme://${rest[0..end]}${std.text.replace(tail, " ", "%20")}" }
+    let out = SEARCH.clone()
+    // A leading question mark asks for a search, and isn't part of it.
+    std.enc.push_percent(mut out, if text.len() > 1 && text.starts_with("?") { std.text.trim(text[1..text.len()]) } else { text }, .Component)
+    out
+}
+
+/// `s` without its line breaks and what indents the lines.
+fn join_lines(s: str) -> str {
+    let out = ""
+    for line in std.text.split(std.text.replace(s, "\r", "\n"), "\n") { out.push(std.text.trim(line)) }
+    out
+}
+
+fn first_line(s: str) -> str { std.text.trim(std.text.split(std.text.replace(s, "\r", "\n"), "\n")[0]) }
+
+/// `scheme_for` of an address as it was typed.
+fn scheme_of(text: str) -> str { let end = host_end(text, 0); scheme_for(text[0..end], text[end..text.len()]) }
+
+/// Whether `low` names something on this computer, a script, or another app.
+fn refuses(low: str) -> bool {
+    if low.starts_with("/") && !low.starts_with("//") { return true }
+    let colon = std.text.find(low, ":") ?? low.len()
+    if colon == 0 || colon == low.len() { return false }
+    for i in 0..colon { if !(std.text.is_ascii_alnum(low.byte(i)) || low.byte(i) == '-' || low.byte(i) == '+' || low.byte(i) == '.') { return false } }
+    let after = low[colon + 1..low.len()]
+    if after.starts_with("//") { return true }
+    if after.starts_with(" ") { return false }
+    for name in ["file", "javascript", "data", "blob", "about", "chrome", "chrome-extension", "devtools", "view-source", "vbscript", "ftp", "mailto", "tel"] {
+        if low[0..colon] == name { return true }
+    }
+    false
+}
+
+/// Where the host that starts at `from` ends.
+fn host_end(s: str, from: u64) -> u64 { std.text.find_byte_from(s, from, { b => b == '/' || b == '?' || b == '#' || b == '\\' }) ?? s.len() }
+
+/// The scheme to open `host` with, or nothing when it reads as words to search for.
+/// Like Chrome, it's https unless the host is local, a plain IP address or on its own port.
+fn scheme_for(host: str, tail: str) -> str {
+    let name = std.text.ascii_lower_str(host)
+    if (try std.text.rfind(name, "@")) is .Ok(at) {
+        // `me@example.com` is an email address. `me:password@example.com` is a sign-in.
+        if !name[0..at].contains(":") { return "" }
+        name = name[at + 1..name.len()].clone()
+    }
+    if name.starts_with("[") { return if name.contains("]") && name.contains(":") { "http" } else { "" } }
+    let port = ""
+    if (try std.text.rfind(name, ":")) is .Ok(at) {
+        port = name[at + 1..name.len()].clone()
+        let n = std.num.parse_u64(port) ?? 0
+        if n == 0 || n > 65535 { return "" }
+        name = name[0..at].clone()
+    }
+    if name.ends_with(".") { name = name[0..name.len() - 1].clone() }
+    let labels = std.text.split(name, ".")
+    let numbers: u64 = 0
+    for label in labels {
+        if label.is_empty() { return "" }
+        for i in 0..label.len() {
+            let b = label.byte(i)
+            if !(std.text.is_ascii_alnum(b) || b == '-' || b == '_' || b >= 128) { return "" }
+        }
+        let number: Option<u64> = try std.num.parse_u64(label)
+        if number is .Some(n) { if n > 255 { return "" }; numbers += 1 }
+    }
+    if numbers == labels.len() { return if numbers == 4 { "http" } else { "" } }
+    if name == "localhost" { return "http" }
+    // One word is a search, unless it's plainly a machine on this network: `devbox:3000` or `devbox/`.
+    if labels.len() == 1 { return if !port.is_empty() || tail == "/" { "http" } else { "" } }
+    let last = labels[labels.len() - 1]
+    if last == "localhost" || last == "local" { return "http" }
+    // `array.length` and `notes.docx` have a dot but name no site. A port or a slash says that it's a machine after all.
+    if !is_tld(last) && port.is_empty() && tail != "/" { return "" }
+    if port.is_empty() || port == "443" { "https" } else { "http" }
+}
+
+/// `https://a.example:81` of `https://me@a.example:81/x`.
+pub fn origin_of(url: str) -> str {
+    let at = std.text.find(url, "://") ?? url.len()
+    if at == url.len() { return "" }
+    "${url[0..at + 3]}${host_of(url)}"
+}
+
+pub fn host_of(url: str) -> str {
+    let at = std.text.find(url, "://") ?? url.len()
+    if at == url.len() { return "" }
+    let host = url[at + 3..host_end(url, at + 3)]
+    if (try std.text.rfind(host, "@")) is .Ok(i) { return host[i + 1..host.len()].clone() }
+    host.clone()
+}
+
+/// What Chrome's error code means for the page at `url`, in words a person can act on.
+pub fn problem_text(code: str, url: str) -> str {
+    let host = host_of(url)
+    if host.is_empty() { host = "This page" }
+    let name = std.text.strip_prefix(code, "net::") ?? code.clone()
+    if name.starts_with("ERR_CERT_") || name.starts_with("ERR_SSL_") { return "$host doesn't have a safe connection, so the page was not opened" }
+    match name {
+        "ERR_NAME_NOT_RESOLVED" | "ERR_NAME_RESOLUTION_FAILED" | "ERR_DNS_TIMED_OUT" => "Can't find $host. Check the address for typing mistakes."
+        "ERR_INTERNET_DISCONNECTED" | "ERR_NETWORK_CHANGED" => "You're offline. Check your internet connection."
+        "ERR_CONNECTION_REFUSED" => "$host refused to connect"
+        "ERR_CONNECTION_TIMED_OUT" | "ERR_TIMED_OUT" => "$host took too long to answer"
+        "ERR_CONNECTION_RESET" | "ERR_CONNECTION_CLOSED" | "ERR_CONNECTION_ABORTED" | "ERR_CONNECTION_FAILED" => "The connection to $host was cut off"
+        "ERR_EMPTY_RESPONSE" => "$host didn't send any data"
+        "ERR_ADDRESS_UNREACHABLE" | "ERR_ADDRESS_INVALID" => "$host can't be reached"
+        "ERR_TOO_MANY_REDIRECTS" => "$host redirected too many times. Clearing its cookies may help."
+        "ERR_UNSAFE_PORT" => "That port isn't allowed for web pages"
+        "ERR_INVALID_URL" => "That address isn't valid"
+        "ERR_HTTP_RESPONSE_CODE_FAILURE" => "$host answered with an error and no page"
+        "ERR_BLOCKED_BY_CLIENT" | "ERR_BLOCKED_BY_RESPONSE" | "ERR_BLOCKED_BY_ADMINISTRATOR" => "$host was blocked"
+        _ => if name.is_empty() { "$host could not be opened" } else { "$host could not be opened ($name)" }
+    }
+}

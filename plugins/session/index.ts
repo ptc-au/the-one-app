@@ -34,6 +34,11 @@ export default {
     const driver = (session: Thing, method: string, input: Json) =>
       ctx.contract.call("SessionDriver", session.config.driver, method, input);
 
+    async function checkDriver(id: string) {
+      const known = await ctx.contract.list("SessionDriver");
+      if (!known.includes(id)) throw new Error(`There's no agent called ${id}. Pick one of: ${known.join(", ")}.`);
+    }
+
     async function activeTurn(session_id: string): Promise<Turn | null> {
       const [turn] = await query("SELECT * FROM turns WHERE session_id = ? AND status IN ('starting', 'running')", [session_id]);
       return turn ?? null;
@@ -243,7 +248,7 @@ export default {
     });
 
     async function send(session: Thing, prompt: string, signed?: SignedCommand) {
-      if (!prompt.trim()) throw new Error("Write a message first.");
+      if (!prompt?.trim()) throw new Error("Write a message first.");
       const id = crypto.randomUUID();
       const { driver, model, options, device } = session.config;
       const command = signed ?? (await ctx.sign.request({
@@ -389,7 +394,9 @@ export default {
           },
           async handler({ title, task, driver, model, device, options }, { call: { thing } }) {
             if ((await depth(thing)) >= MAX_DELEGATE_DEPTH) throw new Error("This task is already delegated too many times. Do it here.");
+            if (!task?.trim()) throw new Error("Say what the other agent should do.");
             const chosen = driver ?? thing.config.driver;
+            await checkDriver(chosen);
             // Another driver has its own models and options, so this session's don't carry over.
             const inherited = chosen === thing.config.driver ? { model: thing.config.model, options: thing.config.options } : {};
             const child = await ctx.thing.create({
@@ -417,6 +424,7 @@ export default {
           permission: "send",
           input_schema: { type: "object", properties: { device: { type: "string" } }, required: ["device"] },
           async handler({ device }, { call: { thing } }) {
+            if (!device) throw new Error("Pick a device to move this session to.");
             if (device === thing.config.device) return { device, cwd: thing.config.cwd ?? null };
             if (await activeTurn(thing.id)) throw new Error("Wait for the agent to finish, or stop it, before you move this session.");
             const carried = await ctx.hook.apply("session.carry", {
@@ -447,6 +455,7 @@ export default {
           permission: "send",
           async handler({ driver, model, options }, { call: { thing } }) {
             if (await activeTurn(thing.id)) throw new Error("Wait for the agent to finish before you change its settings.");
+            if (driver !== undefined) await checkDriver(driver);
             const changed = driver !== undefined && driver !== thing.config.driver;
             await ctx.thing.update(thing.id, {
               config: {

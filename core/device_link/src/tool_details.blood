@@ -1,0 +1,135 @@
+/// Works out what a tool call does, what it's called and which files it changed, from the different
+/// ways agents describe that.
+namespace one.core.device_link
+
+/// How much of its diffs one tool call keeps. Its files are still all listed.
+const MAX_DIFF_TEXT: u64 = 32_768
+
+/// One file a tool changed. `diff` has only the hunks of a unified diff.
+@derive(std.Eq, std.Show, std.Json)
+priv struct FileChange {
+    path: str,
+    added: u64,
+    removed: u64,
+    diff: str,
+}
+
+priv fn changed_file(path: str, before: str, after: str) -> FileChange {
+    patched_file(path, std.text.from_utf8_lossy(diff.format_unified(before, after, "", "", 3)))
+}
+
+/// `patch` may start with the lines that name the file.
+priv fn patched_file(path: str, patch: str) -> FileChange {
+    let change = FileChange { path: path.clone(), added: 0, removed: 0, diff: "" }
+    let rows = diff.patch_rows(patch)
+    while rows.next() is .Some(row) {
+        match row {
+            .OldFile { .. } | .NewFile { .. } | .Meta { .. } => continue,
+            .Add { .. } => change.added += 1,
+            .Delete { .. } => change.removed += 1,
+            _ => {},
+        }
+        change.diff.push(std.text.from_utf8_lossy(row.raw().slice(patch)))
+    }
+    change
+}
+
+/// The files as a JSON list. Diffs past the limit are cut at a line, with a `\` line saying so,
+/// which readers of diffs skip.
+priv fn files_json(files: [FileChange]) -> str {
+    let left = MAX_DIFF_TEXT
+    let out: Vec<FileChange> = []
+    for file in files {
+        let kept = file.clone()
+        if kept.diff.len() > left {
+            let end = std.text.rfind(kept.diff[0..kept.diff.floor_char_boundary(left)], "\n") catch { _ => 0 }
+            left = 0
+            kept.diff = if end == 0 { "\\ Diff cut short\n" } else { "${kept.diff[0..end]}\n\\ Diff cut short\n" }
+        } else {
+            left -= kept.diff.len()
+        }
+        out.push(move kept)
+    }
+    std.json.encode(out)
+}
+
+/// Such as `Changed src/a.ts (+3 -1)`, a line for each file.
+priv fn files_summary(files: [FileChange]) -> str {
+    let out = ""
+    for file in files {
+        if !out.is_empty() { out.push("\n") }
+        out.push("Changed ${file.path} (+${file.added} -${file.removed})")
+    }
+    out
+}
+
+/// The kind of a tool known only by its name.
+priv fn tool_kind(name: str) -> str {
+    if name.starts_with("mcp__") { return "mcp" }
+    match name {
+        "Bash" | "PowerShell" | "bash" | "shell" | "run_command" | "exec_command" | "terminal" => "command",
+        "Edit" | "MultiEdit" | "Write" | "NotebookEdit" | "edit" | "multiedit" | "write" | "patch" | "apply_patch" | "edit_file" | "write_file" => "edit",
+        "Read" | "read" | "read_file" | "view_file" => "read",
+        "Grep" | "Glob" | "WebSearch" | "grep" | "glob" | "search" | "grep_search" | "websearch" => "search",
+        "WebFetch" | "fetch" | "webfetch" => "fetch",
+        _ => "other",
+    }
+}
+
+/// The part of a tool's input that says what it works on, or `""`.
+priv fn input_title(kind: str, input_json: str) -> str {
+    let keys: Vec<str> = match kind {
+        "command" => ["command", "cmd", "CommandLine"],
+        "edit" | "read" => ["file_path", "path", "filePath", "notebook_path", "Path"],
+        "search" => ["pattern", "query", "Pattern", "Query"],
+        "fetch" => ["url", "Url"],
+        _ => [],
+    }
+    let doc = std.json.Doc.parse(input_json) ?? return ""
+    for key in keys {
+        let text = text_at(doc.root(), key)
+        if !text.is_empty() { return text }
+    }
+    ""
+}
+
+/// Takes the shell off a command such as `/bin/bash -lc 'ls'`, when what's inside needs no unquoting.
+priv fn plain_command(command: str) -> str {
+    let at = command.find(" -lc '") catch { _ => return command.clone() }
+    let start = at + 6
+    if command[0..at].contains(" ") || command.len() <= start || !command.ends_with("'") { return command.clone() }
+    let inner = command[start..command.len() - 1]
+    if inner.contains("'") { command.clone() } else { std.text.from_utf8_lossy(inner) }
+}
+
+/// The exit code in output that starts with `prefix` and then the number.
+priv fn exit_code_after(prefix: str, output: str) -> Option<i64> {
+    let rest = output.strip_prefix(prefix) catch { _ => return .None }
+    let end: u64 = 0
+    while end < rest.len() && (rest.byte(end) == 45 || rest.byte(end) >= 48 && rest.byte(end) <= 57) { end += 1 }
+    try std.text.parse_i64(rest[0..end])
+}
+
+/// One thing an agent asks a person, with the answers it suggests.
+@derive(std.Json)
+priv struct Question {
+    question: str,
+    header: str,
+    options: Vec<Choice>,
+    multi_select: bool,
+}
+
+@derive(std.Json)
+priv struct Choice {
+    label: str,
+    description: str,
+}
+
+@derive(std.Json)
+priv struct CatalogModel {
+    id: str,
+    title: str,
+    efforts: Vec<str>,
+}
+
+priv fn catalog_event(models: Vec<CatalogModel>) -> DriverEvent { .Catalog { models_json: std.json.encode(models) } }

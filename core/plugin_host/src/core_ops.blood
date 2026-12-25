@@ -3,7 +3,7 @@ namespace one.core.plugin_host
 // The `ctx` calls that reach other plugins, Things, devices and the rest of Core. The caps are checked
 // here. What the caller may do is checked by `PluginStore.core_call`, or here through `role_on`.
 
-priv const SIGN_KINDS: [str; 6] = ["SessionTurn", "SessionApproval", "SessionInterrupt", "ScheduledPrompt", "InstallDeviceService", "SyncAgentContext"]
+priv const SIGN_KINDS: [str; 7] = ["SessionTurn", "SessionApproval", "SessionAnswer", "SessionInterrupt", "ScheduledPrompt", "InstallDeviceService", "SyncAgentContext"]
 
 /// Calls that go straight to Core once the cap is there. `""` needs no cap.
 priv fn passed_on(op: str) -> Option<str> {
@@ -40,17 +40,17 @@ priv fn answer_core(call: PendingCall, grant: Grant, scope: Scope, mut fx: Effec
     if !grant.is_plugin { return answer_thing(call, grant, scope, mut host)? }
     if passed_on(call.op) is .Some(cap) {
         if cap != "" { need_cap(grant, cap)? }
-        return to_core(call, scope)?
+        return to_core(call, scope, mut host)?
     }
     match call.op {
         "thing.get" => PluginStore.thing(scope, text_arg(call, "id")?)? ?? "null",
         "thing.create" => {
             let type_id = text_arg(call, "type_id")?
             if host.registry.thing(type_id) is .None { fail HostError.not_found("there is no Thing type '${type_id}'") }
-            to_core(call, scope)?
+            to_core(call, scope, mut host)?
         },
         "thing.call" => call_thing_as(mut host, scope, text_arg(call, "id")?, text_arg(call, "method")?, json_arg(call, "input")?)?.value_json,
-        "tool.sync" => sync_tools(call, grant, scope, host)?,
+        "tool.sync" => sync_tools(call, grant, scope, mut host)?,
         "hook.run" => {
             let name = text_arg(call, "name")?
             need_own_name(grant.owner, name, "hook")?
@@ -91,28 +91,28 @@ priv fn answer_core(call: PendingCall, grant: Grant, scope: Scope, mut fx: Effec
             need_own_name(grant.owner, text_arg(call, "name")?, "job")?
             let _ = text_arg(call, "key")?
             if (json_arg(call, "at")? == "null") == (json_arg(call, "cron")? == "null") { fail HostError.invalid("a job needs either at or cron") }
-            to_core(call, scope)?
+            to_core(call, scope, mut host)?
         },
         "jobs.cancel" => {
             need_cap(grant, "jobs")?
             need_own_name(grant.owner, text_arg(call, "name")?, "job")?
-            to_core(call, scope)?
+            to_core(call, scope, mut host)?
         },
         "db.open.query" => {
             need_cap(grant, "db")?
             need_own_thing(host, grant, scope, text_arg(call, "thing_id")?)?
             need_read_only(text_arg(call, "sql")?)?
-            to_core(call, scope)?
+            to_core(call, scope, mut host)?
         },
         "db.open.exec" | "db.open.snapshot" => {
             need_cap(grant, "db")?
             need_own_thing(host, grant, scope, text_arg(call, "thing_id")?)?
-            to_core(call, scope)?
+            to_core(call, scope, mut host)?
         },
         "sign.request" => {
             let kind = text_arg(call, "kind")?
             if !one_of(SIGN_KINDS, kind) { fail HostError.invalid("nobody can sign a '${kind}'") }
-            to_core(call, scope)?
+            to_core(call, scope, mut host)?
         },
         "notify.send" => {
             need_cap(grant, "notify")?
@@ -121,7 +121,7 @@ priv fn answer_core(call: PendingCall, grant: Grant, scope: Scope, mut fx: Effec
             })
             match outcome {
                 .Veto { reason, .. } => "{\"delivered\":false,\"reason\":${std.json.encode<str>(reason)}}",
-                .Allow { .. } => to_core(call, scope)?,
+                .Allow { .. } => to_core(call, scope, mut host)?,
             }
         },
         "code.run" => {
@@ -134,11 +134,11 @@ priv fn answer_core(call: PendingCall, grant: Grant, scope: Scope, mut fx: Effec
             let cap = need_cap(grant, "device.process")?
             let command = text_arg(call, "command")?
             if !cap.targets_match(command) { fail HostError.denied("'${grant.owner}' may not run '${command}'") }
-            to_core(call, scope)?
+            to_core(call, scope, mut host)?
         },
         "device.files.list" | "device.files.read" => {
             let cap = need_cap(grant, "device.files")?
-            read_files(call, cap, text_arg(call, "path")?, scope)?
+            read_files(call, cap, text_arg(call, "path")?, scope, mut host)?
         },
         "device.native.install" | "device.native.remove" | "device.native.call" => {
             let cap = need_cap(grant, "device.native")?
@@ -149,15 +149,15 @@ priv fn answer_core(call: PendingCall, grant: Grant, scope: Scope, mut fx: Effec
                 let helper = if call.op == "device.native.install" { signed_helper(call)? } else { helper_of(scope, thing_id)? }
                 if !cap.targets.contains(helper) { fail HostError.denied("'${grant.owner}' may not use the helper '${helper}'") }
             }
-            to_core(call, scope)?
+            to_core(call, scope, mut host)?
         },
         "device.transcript.append" => {
             need_permission(host, scope, text_arg(call, "session_id")?, "send")?
-            to_core(call, scope)?
+            to_core(call, scope, mut host)?
         },
         "device.transcript.read" => {
             need_permission(host, scope, text_arg(call, "session_id")?, "read")?
-            to_core(call, scope)?
+            to_core(call, scope, mut host)?
         },
         _ => fail HostError.not_found("there is no host call '${call.op}'"),
     }
@@ -173,14 +173,27 @@ priv fn answer_thing(call: PendingCall, grant: Grant, scope: Scope, mut host: Ps
         },
         "helper.call" => {
             need_cap(grant, "device.native")?
-            to_core(call, scope)?
+            to_core(call, scope, mut host)?
         },
         _ => fail HostError.denied("a Thing's code can't use '${call.op}'"),
     }
 }
 
-priv fn to_core(call: PendingCall, scope: Scope) -> str needs { PluginStore } fails { HostError } {
-    let json = PluginStore.core_call(scope, call.op, call.args_json)?
+/// Others get the host while this waits for a device. Not while a plugin starts, which is at depth 0: until that's
+/// done the host isn't ready for them.
+priv fn to_core(call: PendingCall, scope: Scope, mut host: PsHost) -> str needs { PluginStore } fails { HostError } {
+    let depth = host.depth
+    let is_free = depth > 0 && waits_for_device(call.op)
+    if is_free {
+        host.depth = 0
+        PluginStore.let_go(mut host)
+    }
+    let answered = try PluginStore.core_call(scope, call.op, call.args_json)
+    if is_free {
+        PluginStore.take_back(mut host)
+        host.depth = depth
+    }
+    let json = answered?
     if json == "" { return "null" }
     if !is_one_json(json) { fail HostError.failed("Core gave a malformed answer to ${call.op}") }
     json
@@ -204,7 +217,7 @@ priv fn need_permission(host: PsHost, scope: Scope, thing_id: str, permission: s
 priv struct SyncTool { name: str, permission: str }
 
 /// Checks a Thing's tool list, then has Core save it.
-priv fn sync_tools(call: PendingCall, grant: Grant, scope: Scope, host: PsHost) -> str needs { PluginStore } fails { HostError } {
+priv fn sync_tools(call: PendingCall, grant: Grant, scope: Scope, mut host: PsHost) -> str needs { PluginStore } fails { HostError } {
     let thing_id = text_arg(call, "thing_id")?
     need_own_thing(host, grant, scope, thing_id)?
     let .Some(kind) = host.registry.thing(thing_type_of(scope, thing_id)?) else { fail HostError.not_found("there is no Thing '${thing_id}'") }
@@ -223,7 +236,7 @@ priv fn sync_tools(call: PendingCall, grant: Grant, scope: Scope, host: PsHost) 
         if !allowed.contains(t.permission) { fail HostError.invalid("tool '${t.name}' needs a role or one of its Thing's permissions, not '${t.permission}'") }
         seen.push(t.name.clone())
     }
-    to_core(call, scope)?
+    to_core(call, scope, mut host)?
 }
 
 /// Runs one function of a Thing's code, in a VM of its own with that Thing's caps and connections. The
@@ -270,7 +283,7 @@ priv fn thing_step(call: PendingCall, grant: Grant, scope: Scope, mut fx: Effect
 ///
 /// A target such as `.agents/skills` is a folder with that path anywhere on the device. On the way to
 /// one, a list shows only the next folder toward it.
-priv fn read_files(call: PendingCall, cap: PluginCap, path: str, scope: Scope) -> str needs { PluginStore } fails { HostError } {
+priv fn read_files(call: PendingCall, cap: PluginCap, path: str, scope: Scope, mut host: PsHost) -> str needs { PluginStore } fails { HostError } {
     let parts: Vec<str> = []
     for p in path.replace("\\", "/").split("/") {
         if p == "" || p == "." { continue }
@@ -279,11 +292,11 @@ priv fn read_files(call: PendingCall, cap: PluginCap, path: str, scope: Scope) -
     }
     let toward: Vec<str> = []
     for t in cap.targets {
-        if t == "*" { return to_core(call, scope)? }
+        if t == "*" { return to_core(call, scope, mut host)? }
         let target = [p.clone() for p in t.split("/") if p != "" && p != "."]
         if target.len() == 0 { continue }
         for at in 0..parts.len() {
-            if at + target.len() <= parts.len() && parts.slice(at, at + target.len()) == target { return to_core(call, scope)? }
+            if at + target.len() <= parts.len() && parts.slice(at, at + target.len()) == target { return to_core(call, scope, mut host)? }
         }
         for k in 0..target.len() {
             if k <= parts.len() && parts.slice(parts.len() - k, parts.len()) == target.slice(0, k) && !toward.contains(target[k]) {
@@ -292,7 +305,7 @@ priv fn read_files(call: PendingCall, cap: PluginCap, path: str, scope: Scope) -
         }
     }
     if call.op != "device.files.list" || toward.len() == 0 { fail HostError.denied("'${scope.plugin_id}' may not read ${path}") }
-    let all = try { std.json.decode<Vec<FileEntry>>(to_core(call, scope)?)? } catch {
+    let all = try { std.json.decode<Vec<FileEntry>>(to_core(call, scope, mut host)?)? } catch {
         std.json.Bad { .. } => fail HostError.failed("Core gave a malformed file list"),
         HostError { kind, message } => fail HostError { kind, message },
     }

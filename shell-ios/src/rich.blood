@@ -1,0 +1,566 @@
+/// Text broken into lines before it is drawn: Markdown replies, plain messages, code, output and diffs. Each run is
+/// painted straight onto its block, so a long reply costs a few views and a redraw measures nothing.
+namespace one.shell_ios
+
+/// What a run looks like. The host registers this slot, and a system face stands in until it does.
+pub const FACE_ITALIC: u8 = ui.FACE_USER
+const CODE_SIZE: f32 = 13.0
+const CODE_LINE: f32 = 18.0
+const CODE_PAD: f32 = 12.0
+const CODE_HEAD: f32 = 40.0
+const CODE_SIDE: f32 = 3.0
+const INDENT: f32 = 22.0
+const QUOTE: f32 = 14.0
+
+/// Consecutive text in one style, placed in its block.
+pub struct Run { x: f32, y: f32, w: f32, text: str, size: f32, face: u8, rgb: u32, code: bool = false, strike: bool = false, link: str = "" }
+@derive(Copy, Eq, Show) pub enum Shape { Words, Code, Rule, Row }
+/// One block. `said` is all of its text, for VoiceOver and for copying. Code and tables keep their width: `over` is
+/// how much of it doesn't fit, which a finger slides into view. The rows of a table slide with `first`, its header.
+pub struct Piece { shape: Shape, above: f32, h: f32, runs: Vec<Run>, said: str, line: f32, lang: str = "", quotes: u64 = 0, left: f32 = 0.0, over: f32 = 0.0, first: u64 = 0 }
+/// How a text is broken up and coloured. `Brief` is the start of a thought. `Mono` and `Diff` keep their lines whole;
+/// `Command` and `Change` are the same but wrap between words, for what a person must see all of before saying yes.
+@derive(Copy, Eq) pub enum Manner { Reply, Thought, Brief, Said, Note, Alert, Mono, Diff, Command, Change }
+pub struct Page { source: str, manner: Manner, pieces: Vec<Piece>, lines: u64 }
+
+@derive(Copy) struct Type { size: f32, line: f32, face: u8, rgb: u32 }
+
+/// A stretch of a paragraph in one style, or a forced new line.
+struct Ink { text: str, bold: bool = false, italic: bool = false, code: bool = false, strike: bool = false, link: str = "", ends: bool = false }
+struct Part { shape: Shape, level: u64 = 0, quotes: u64 = 0, depth: u64 = 0, tight: bool = false, mark: str = "", inks: Vec<Ink> = [], cells: Vec<Vec<Ink>> = [], columns: u64 = 0, code: str = "", lang: str = "" }
+
+/// `z` is how much larger than usual the text is.
+pub fn lay(source: str, manner: Manner, room: f32, measure: |str, f32, u8| -> f32, z: f32 = 1.0) -> Page {
+    let pieces: Vec<Piece> = match manner {
+        .Reply => lay_markdown(source, room, Type { size: BODY * z, line: 23.0 * z, face: ui.FACE_REGULAR, rgb: T1 }, measure, z)
+        .Thought => lay_markdown(source, room, Type { size: 14.0 * z, line: 20.0 * z, face: ui.FACE_REGULAR, rgb: T2 }, measure, z)
+        .Said => [lay_plain(source, room, Type { size: BODY * z, line: 22.0 * z, face: ui.FACE_REGULAR, rgb: T1 }, measure)]
+        .Note | .Brief => [lay_plain(source, room, Type { size: 14.0 * z, line: 20.0 * z, face: ui.FACE_REGULAR, rgb: T2 }, measure)]
+        .Alert => [lay_plain(source, room, Type { size: 15.0 * z, line: 21.0 * z, face: ui.FACE_REGULAR, rgb: T1 }, measure)]
+        .Mono | .Command => [lay_mono(source, room, T1, false, manner == .Command, measure, z)]
+        .Diff | .Change => [lay_mono(source, room, T2, true, manner == .Change, measure, z)]
+    }
+    let lines: u64 = 0
+    for p in pieces { lines += line_count(p) }
+    if manner == .Brief && lines > FOLDED_LINES { cut_short(mut pieces[0], room, measure) }
+    Page { source: source.clone(), manner, pieces, lines }
+}
+
+fn line_count(p: Piece) -> u64 {
+    let n: u64 = 0
+    let last: f32 = -1.0
+    for r in p.runs { if r.y != last { n += 1; last = r.y } }
+    n
+}
+
+/// Ends a thought after its first lines, with "…" to say that there is more.
+fn cut_short(mut p: Piece, room: f32, measure: |str, f32, u8| -> f32) {
+    p.runs.truncate(FOLDED_LINES)
+    let last = p.runs.len() - 1
+    let words = p.runs[last].text.split(" ")
+    let text = "${std.text.join(words, " ")}…"
+    while words.len() > 1 && measure(text, p.runs[last].size, p.runs[last].face) > room {
+        words.truncate(words.len() - 1)
+        text = "${std.text.join(words, " ")}…"
+    }
+    p.runs[last].text = text
+    p.h = p.runs[last].y + p.line
+    p.said = std.text.join([r.text.clone() for r in p.runs], " ")
+}
+
+// --- Reading Markdown ---
+
+fn read_parts(source: str) -> Vec<Part> {
+    let parts: Vec<Part> = []
+    let quotes: u64 = 0
+    let depth: u64 = 0
+    let mark = ""
+    md.parse_events(source, .Gfm, |batch, mut inlines| {
+        for i in 0..batch.events.len {
+            match batch.events[i] {
+                .Quote { count } => quotes += count
+                .EndQuote { count } => quotes -= std.num.min(count, quotes)
+                .EndList { count, .. } => { depth -= std.num.min(count, depth) }
+                .EndItem => ()
+                .Item { kind, position, task } => {
+                    if position is .First { .. } { depth += 1 }
+                    mark = match task { .Checked => "☑", .Unchecked => "☐", .None => match kind { .Ordered { start } => "$start.", .Bullet => "•" } }
+                }
+                .Heading { level, text } => { parts.push(Part { shape: .Words, level, quotes, depth, mark: mark.clone(), inks: read_inks(text.slice(batch.text), false, mut inlines) }); mark = "" }
+                .Para { text, .. } => {
+                    parts.push(Part { shape: .Words, quotes, depth, tight: md.is_tight_para(batch.events, i), mark: mark.clone(), inks: read_inks(text.slice(batch.text), false, mut inlines) })
+                    mark = ""
+                }
+                .Rule => parts.push(Part { shape: .Rule, quotes, depth })
+                .Code { info, text } => {
+                    let code = std.text.from_utf8_lossy(text.slice(batch.text))
+                    if code.ends_with("\n") { code = code[0..code.len() - 1].clone() }
+                    parts.push(Part { shape: .Code, quotes, depth, mark: mark.clone(), code, lang: std.text.from_utf8_lossy(info.slice(batch.text)).trim() })
+                    mark = ""
+                }
+                // An agent writes HTML to be read, not run.
+                .Raw { text } => parts.push(Part { shape: .Words, quotes, depth, inks: [Ink { text: std.text.from_utf8_lossy(text.slice(batch.text)).trim() }] })
+                .Table { text, layout } => {
+                    let table = text.slice(batch.text)
+                    let columns = layout.end - layout.start
+                    let head: Vec<Vec<Ink>> = []
+                    for c in layout.start..layout.end {
+                        let cell = read_inks(batch.columns[c].cell.slice(table), true, mut inlines)
+                        for k in 0..cell.len() { cell[k].bold = true }
+                        head.push(cell)
+                    }
+                    parts.push(Part { shape: .Row, quotes, depth, columns, cells: head })
+                    let at = layout.body
+                    let spans: Vec<md.Span> = []
+                    while at < table.len {
+                        let end = std.bytes.find_byte(table, at, table.len, 10u8)
+                        let row = table[at..end]
+                        md.split_table_row(row, mut spans)
+                        let cells: Vec<Vec<Ink>> = []
+                        for c in 0..columns { cells.push(if c < spans.len() { read_inks(spans[c].slice(row), true, mut inlines) } else { [] }) }
+                        parts.push(Part { shape: .Row, quotes, depth, tight: true, columns, cells })
+                        at = end + 1
+                    }
+                }
+            }
+        }
+    })
+    parts
+}
+
+fn read_inks(text: [u8], cell: bool, mut inlines: md.Inlines) -> Vec<Ink> {
+    let out: Vec<Ink> = []
+    let (bold, italic, strike): (u64, u64, u64) = (0, 0, 0)
+    let link = ""
+    if cell { inlines.parse_cell(text, |ev| take_ink(ev, mut out, mut bold, mut italic, mut strike, mut link)) }
+    else { inlines.parse(text, |ev| take_ink(ev, mut out, mut bold, mut italic, mut strike, mut link)) }
+    out
+}
+
+fn take_ink(ev: md.Inline, mut out: Vec<Ink>, mut bold: u64, mut italic: u64, mut strike: u64, mut link: str) {
+    let ink = Ink { text: "", bold: bold > 0, italic: italic > 0, strike: strike > 0, link: link.clone() }
+    match ev {
+        .Text { text } => { ink.text = std.text.from_utf8_lossy(text); out.push(move ink) }
+        .Code { text } => { ink.text = std.text.from_utf8_lossy(text); ink.code = true; out.push(move ink) }
+        .Html { text } => {
+            let tag = std.text.from_utf8_lossy(text)
+            if tag.starts_with("<br") { ink.ends = true } else { ink.text = tag }
+            out.push(move ink)
+        }
+        .Autolink { kind, text, safe } => {
+            ink.text = std.text.from_utf8_lossy(text)
+            if safe && !(kind is .Email) { ink.link = if kind is .Www { "http://${ink.text}" } else { ink.text.clone() } }
+            out.push(move ink)
+        }
+        .Open { tag } => match tag { .Strong => bold += 1, .Em => italic += 1, .Del => strike += 1 }
+        .Close { tag } => match tag { .Strong => bold -= std.num.min(bold, 1), .Em => italic -= std.num.min(italic, 1), .Del => strike -= std.num.min(strike, 1) }
+        .Link { dest, safe, .. } | .Image { dest, safe, .. } => { if safe { link = std.text.from_utf8_lossy(dest) } }
+        .EndLink | .EndImage => link = ""
+        .Break { kind } => { if kind is .Hard { ink.ends = true } else { ink.text = " " }; out.push(move ink) }
+    }
+}
+
+// --- Breaking into lines ---
+
+fn lay_markdown(source: str, room: f32, base: Type, measure: |str, f32, u8| -> f32, z: f32) -> Vec<Piece> {
+    let out: Vec<Piece> = []
+    let parts = read_parts(source)
+    let widths: Vec<f32> = []
+    let (head, over): (u64, f32) = (0, 0.0)
+    for i in 0..parts.len() {
+        let p = parts[i]
+        let left = p.quotes.to_f32() * QUOTE + p.depth.to_f32() * INDENT
+        // Deep nesting must leave some room for the words.
+        if left > room * 0.5 { left = room * 0.5 }
+        let above: f32 = if out.is_empty() { 0.0 } else if p.tight { 4.0 } else if p.level > 0 { 18.0 } else { 12.0 }
+        match p.shape {
+            .Rule => out.push(Piece { shape: .Rule, above, h: 1.0, runs: [], said: "", line: base.line, quotes: p.quotes })
+            .Code => {
+                let piece = lay_mono(p.code, room - left - CODE_PAD * 2.0, T1, p.lang == "diff", false, measure, z)
+                for k in 0..piece.runs.len() { piece.runs[k].x += left + CODE_PAD; piece.runs[k].y += CODE_HEAD }
+                piece.shape = .Code
+                piece.above = above
+                piece.h += CODE_HEAD + CODE_PAD
+                piece.lang = p.lang.clone()
+                piece.quotes = p.quotes
+                piece.left = left
+                piece.first = i
+                out.push(move piece)
+            }
+            .Row => {
+                // A header starts a table, and its columns fit what is in all of its rows.
+                if !p.tight {
+                    widths = column_widths(parts, i, room - left, base, measure)
+                    head = i
+                    over = CELL_GAP * (widths.len() - std.num.min(widths.len(), 1)).to_f32() - (room - left)
+                    for w in widths { over += w }
+                    // A rounding error is nothing to slide.
+                    if over < 1.0 { over = 0.0 }
+                }
+                let row = lay_row(p, widths, left, above, base, measure)
+                row.over = over
+                row.first = head
+                out.push(move row)
+            }
+            .Words => {
+                let type = match p.level {
+                    0 => base, 1 => Type { size: base.size + 6.0, line: base.line + 6.0, face: ui.FACE_BOLD, ..base }
+                    2 => Type { size: base.size + 3.0, line: base.line + 3.0, face: ui.FACE_SEMIBOLD, ..base }
+                    _ => Type { size: base.size + 1.0, line: base.line + 1.0, face: ui.FACE_SEMIBOLD, ..base }
+                }
+                let (runs, h, said) = flow(p.inks, room - left, type, measure)
+                for k in 0..runs.len() { runs[k].x += left }
+                if !p.mark.is_empty() {
+                    let w = measure(p.mark, type.size, ui.FACE_REGULAR)
+                    runs.push(Run { x: std.num.max(left - w - 7.0, 0.0), y: 0.0, w, text: p.mark.clone(), size: type.size, face: ui.FACE_REGULAR, rgb: T2 })
+                    said = "${p.mark} $said"
+                }
+                out.push(Piece { shape: .Words, above, h: std.num.max(h, type.line), runs, said, line: type.line, quotes: p.quotes })
+            }
+        }
+    }
+    out
+}
+
+const CELL_GAP: f32 = 14.0
+/// How many times the text's size a column stays wide, when it has that much to say. The table slides instead.
+const CELL_MIN: f32 = 7.0
+
+fn column_widths(parts: Vec<Part>, from: u64, room: f32, base: Type, measure: |str, f32, u8| -> f32) -> Vec<f32> {
+    let n = parts[from].columns
+    let widths = Vec.filled(n, 24.0f32)
+    let least = Vec.filled(n, 24.0f32)
+    for i in from..parts.len() {
+        if !(parts[i].shape is .Row) || (i > from && !parts[i].tight) { break }
+        for c in 0..parts[i].cells.len() {
+            let w: f32 = 0.0
+            let (word, longest): (f32, f32) = (0.0, 0.0)
+            for ink in parts[i].cells[c] {
+                let side: f32 = if ink.code { CODE_SIDE * 2.0 } else { 0.0 }
+                w += measure(ink.text, base.size - 2.0, face_of(ink, base)) + side + 1.0
+                let bits = ink.text.split(" ")
+                for k in 0..bits.len() {
+                    if k > 0 { word = 0.0 }
+                    word += measure(bits[k], base.size - 2.0, face_of(ink, base)) + side + 1.0
+                    longest = std.num.max(longest, word)
+                }
+            }
+            widths[c] = std.num.max(widths[c], w)
+            least[c] = std.num.max(least[c], std.num.max(longest, std.num.min(w, base.size * CELL_MIN)))
+        }
+    }
+    let free = room - CELL_GAP * (n - std.num.min(n, 1)).to_f32()
+    let sum: f32 = 0.0
+    for w in widths { sum += w }
+    if sum <= free { return widths }
+    // Narrow columns keep their width, and the wide ones share what is left.
+    let fair = free / n.to_f32()
+    let (wide, spare): (f32, f32) = (0.0, free)
+    for w in widths { if w > fair { wide += w } else { spare -= w } }
+    // A word is never cut in two for it.
+    [std.num.max(if widths[i] > fair { widths[i] / wide * std.num.max(spare, 0.0) } else { widths[i] }, least[i]) for i in 0..widths.len()]
+}
+
+fn lay_row(p: Part, widths: Vec<f32>, left: f32, above: f32, base: Type, measure: |str, f32, u8| -> f32) -> Piece {
+    let type = Type { size: base.size - 2.0, line: base.line - 3.0, ..base }
+    let runs: Vec<Run> = []
+    let h: f32 = type.line
+    let said: Vec<str> = []
+    let x = left
+    for c in 0..p.cells.len() {
+        let (some, tall, text) = flow(p.cells[c], widths[c], type, measure)
+        for r in move some { r.x += x; r.y += 6.0; runs.push(move r) }
+        h = std.num.max(h, tall)
+        said.push(text)
+        x += widths[c] + CELL_GAP
+    }
+    Piece { shape: .Row, above: if p.tight { 0.0 } else { above }, h: h + 13.0, runs, said: std.text.join(said, ", "), line: type.line, left }
+}
+
+fn face_of(ink: Ink, type: Type) -> u8 {
+    if ink.code { ui.FACE_MONO } else if ink.bold && type.face == ui.FACE_REGULAR { ui.FACE_SEMIBOLD } else if ink.italic { FACE_ITALIC } else { type.face }
+}
+
+/// A piece of a word in one style. "**foo**bar" is one word in two bits.
+struct Bit { ink: u64, text: str, w: f32 }
+
+/// Where the next word goes.
+struct Pen { runs: Vec<Run> = [], x: f32 = 0.0, y: f32 = 0.0, last: Option<u64> = Option.None, gap: f32 = 0.0, gap_ink: u64 = 0 }
+
+fn Pen.down(mut pen: Pen, by: f32) { pen.x = 0.0; pen.y += by; pen.last = .None; pen.gap = 0.0 }
+
+fn Pen.write(mut pen: Pen, bit: Bit, ink: Ink, type: Type) {
+    let spaced = pen.gap > 0.0
+    if pen.last == .Some(bit.ink) && (!spaced || pen.gap_ink == bit.ink) {
+        let at = pen.runs.len() - 1
+        if spaced { pen.runs[at].text.push(" ") }
+        pen.runs[at].text.push(bit.text)
+        pen.runs[at].w += pen.gap + bit.w
+    } else {
+        // The box behind code sticks out a little on both sides.
+        if ink.code { pen.x += CODE_SIDE }
+        if pen.last is .Some(_) { if pen.runs[pen.runs.len() - 1].code { pen.x += CODE_SIDE } }
+        let rgb = if !ink.link.is_empty() { BLUE } else if ink.code { SAND } else { type.rgb }
+        pen.runs.push(Run {
+            x: pen.x + pen.gap, y: pen.y, w: bit.w, text: bit.text.clone(), size: if ink.code { type.size - 2.0 } else { type.size }
+            face: face_of(ink, type), rgb, code: ink.code, strike: ink.strike, link: ink.link.clone()
+        })
+    }
+    pen.x += pen.gap + bit.w
+    pen.gap = 0.0
+    pen.last = .Some(bit.ink)
+}
+
+fn Pen.place(mut pen: Pen, mut word: Vec<Bit>, inks: Vec<Ink>, room: f32, type: Type, measure: |str, f32, u8| -> f32) {
+    if word.is_empty() { return }
+    let total: f32 = 0.0
+    for b in word { total += b.w }
+    if pen.x > 0.0 && pen.x + pen.gap + total > room { pen.down(type.line) }
+    if pen.x == 0.0 { pen.gap = 0.0 }
+    for b in word {
+        let ink = inks[b.ink]
+        if total <= room { pen.write(b, ink, type); continue }
+        // Wider than a whole line, such as a long address.
+        let size = if ink.code { type.size - 2.0 } else { type.size }
+        for letter in letters(b.text) {
+            let w = measure(letter, size, face_of(ink, type))
+            if pen.x > 0.0 && pen.x + w > room { pen.down(type.line) }
+            pen.write(Bit { ink: b.ink, text: letter.clone(), w }, ink, type)
+        }
+    }
+    word.clear()
+}
+
+fn letters(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < s.len() {
+        let end = i + 1
+        while !s.is_char_boundary(end) { end += 1 }
+        out.push(s[i..end].clone())
+        i = end
+    }
+    out
+}
+
+/// The runs of one paragraph, its height, and its text.
+fn flow(inks: Vec<Ink>, room: f32, type: Type, measure: |str, f32, u8| -> f32) -> (Vec<Run>, f32, str) {
+    let pen = Pen {}
+    let word: Vec<Bit> = []
+    let said = ""
+    for i in 0..inks.len() {
+        let ink = inks[i]
+        if ink.ends {
+            pen.place(mut word, inks, room, type, measure)
+            pen.down(type.line)
+            said.push("\n")
+            continue
+        }
+        said.push(ink.text)
+        let size = if ink.code { type.size - 2.0 } else { type.size }
+        let face = face_of(ink, type)
+        let bits = ink.text.replace("\n", " ").split(" ")
+        for n in 0..bits.len() {
+            if n > 0 {
+                pen.place(mut word, inks, room, type, measure)
+                if pen.x > 0.0 { pen.gap += measure(" ", size, face); pen.gap_ink = i }
+            }
+            if !bits[n].is_empty() { word.push(Bit { ink: i, text: bits[n].clone(), w: measure(bits[n], size, face) }) }
+        }
+    }
+    pen.place(mut word, inks, room, type, measure)
+    let h = pen.y + type.line
+    (move pen.runs, h, said)
+}
+
+/// Text as it was typed, with its own line breaks and spaces.
+fn lay_plain(source: str, room: f32, type: Type, measure: |str, f32, u8| -> f32) -> Piece {
+    let runs: Vec<Run> = []
+    let y: f32 = 0.0
+    for s in wrap(source, room, |t| measure(t, type.size, type.face)).split("\n") {
+        if !s.is_empty() { runs.push(Run { x: 0.0, y, w: measure(s, type.size, type.face), text: s.clone(), size: type.size, face: type.face, rgb: type.rgb }) }
+        y += type.line
+    }
+    Piece { shape: .Words, above: 0.0, h: y, runs, said: source.clone(), line: type.line }
+}
+
+/// Code and output, which keep their spaces. A line wider than the room stays whole, or `wraps` between words.
+fn lay_mono(source: str, room: f32, rgb: u32, diff: bool, wraps: bool, measure: |str, f32, u8| -> f32, z: f32) -> Piece {
+    let runs: Vec<Run> = []
+    let (size, line) = (CODE_SIZE * z, CODE_LINE * z)
+    // Every letter is as wide as the next.
+    let each = std.num.max(measure("0", size, ui.FACE_MONO), 1.0)
+    let widest: f32 = 0.0
+    let most = std.num.max((room / each).to_u64(), 8)
+    let y: f32 = 0.0
+    for whole in source.replace("\r", "").replace("\t", "    ").split("\n") {
+        let color = if !diff { rgb } else if whole.starts_with("+") { GOOD } else if whole.starts_with("-") { BAD } else if whole.starts_with("@@") { BLUE } else { rgb }
+        let s = whole.clone()
+        if s.is_empty() { y += line; continue }
+        while !s.is_empty() {
+            let cut = if wraps { word_cut(s, most) } else { s.len() }
+            let part = s[0..cut].clone()
+            if !part.trim().is_empty() {
+                let w = letter_count(part).to_f32() * each
+                widest = std.num.max(widest, w)
+                runs.push(Run { x: 0.0, y, w, text: part, size, face: ui.FACE_MONO, rgb: color })
+            }
+            y += line
+            s = s[cut..s.len()].clone()
+        }
+    }
+    Piece { shape: .Words, above: 0.0, h: y, runs, said: source.clone(), line, over: if wraps || widest <= room { 0.0 } else { widest - room } }
+}
+
+/// Where a line of at most `n` letters ends: after its last space, or in the middle of a word that alone is longer.
+fn word_cut(s: str, n: u64) -> u64 {
+    let end = after_letters(s, n)
+    if end == s.len() || s.byte(end) == 32 { return end }
+    let at = end
+    while at > 0 && s.byte(at - 1) != 32 { at -= 1 }
+    let start: view str = s[0..at]
+    if start.trim().is_empty() { end } else { at }
+}
+
+fn letter_count(s: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..s.len() { if s.is_char_boundary(i) { n += 1 } }
+    n
+}
+
+/// The byte where the first `n` letters end.
+fn after_letters(s: str, n: u64) -> u64 {
+    if s.len() <= n { return s.len() }
+    let (at, seen): (u64, u64) = (0, 0)
+    while at < s.len() && seen < n {
+        at += 1
+        while !s.is_char_boundary(at) { at += 1 }
+        seen += 1
+    }
+    at
+}
+
+// --- Drawing ---
+
+/// Which slot a block slides in; see `App.slid`. The host's own views have the small numbers.
+pub fn slide_slot(page: str, first: u64) -> u32 { (std.hash.fnv1a_from(std.hash.FNV_BASIS, std.bytes.of_str("$page#$first")) % 0x7fff_0000).to_u32() + 0x100 }
+
+/// Paints `p` in the open stack. Marks go under a view's children, so this comes before any of those.
+fn paint(a: App, mut v: ui.View<Msg>, page: str, p: Piece, w: f32, most: f32) {
+    for q in 0..p.quotes {
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(q.to_f32() * QUOTE, 0.0, 3.0, p.h), fill: tone(FILL2), radius: 1.5 })
+    }
+    match p.shape {
+        .Rule => { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, w, 1.0), fill: tone(FILL2) }) }
+        .Row => { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(p.left, p.h - 1.0, w - p.left, 1.0), fill: tone(LINE) }) }
+        _ => ()
+    }
+    if p.over <= 0.0 { paint_runs(mut v, p, most, 0.0, w); return }
+    let slot = slide_slot(page, p.first)
+    let by = a.slid.get_cloned(slot) ?? 0.0
+    let window = w - p.left
+    let st = v.style(ui.Style { clip_children: true })
+    v.row("slide", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: p.left, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.stack("in", ui.Box { style: st, w: px(window), h: .Fill }) { mut v =>
+            v.decorative()
+            paint_runs(mut v, p, most, p.left + by, window)
+            // How much there is, and where in it this is.
+            let whole = window + p.over
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(window * by / whole + 2.0, std.num.min(p.h, most + 1.0) - 4.0, window * window / whole - 4.0, 2.5), fill: mix(0xffffff, 0.3), radius: 1.2 })
+            v.surface("grip", slot, .Fill, .Fill)
+        }
+    }
+}
+
+const LONG_LINE: u64 = 300
+
+fn paint_runs(mut v: ui.View<Msg>, p: Piece, most: f32, by: f32, window: f32) {
+    for r in p.runs {
+        if r.y >= most { continue }
+        let tall = r.size + 7.0
+        let (x, w) = (r.x - by, r.w)
+        if x > window || x + w < 0.0 { continue }
+        if r.code { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - CODE_SIDE, r.y + 1.0, w + CODE_SIDE * 2.0, tall), fill: tone(FILL), radius: 5.0 }) }
+        let ink = ui.PaintText { at: ui.Rect.new(x, r.y + (if r.code { 1.0 } else { 0.0 }), w + 12.0, tall), color: tone(r.rgb), font: ui.Font.sized(r.size, r.face) }
+        if r.face == ui.FACE_MONO && r.text.len() > LONG_LINE {
+            // Such as a minified file: only the part in sight is worth drawing.
+            let each = w / letter_count(r.text).to_f32()
+            let skip = (std.num.max(-x, 0.0) / each).to_u64()
+            let from = after_letters(r.text, skip)
+            let rest = r.text[from..r.text.len()].clone()
+            let part = rest[0..after_letters(rest, (window / each).to_u64() + 2)].clone()
+            ink.at = ui.Rect.new(x + skip.to_f32() * each, r.y, window + each * 4.0, tall)
+            let _ = v.paint_text(part, ink)
+        } else { let _ = v.paint_text(r.text, ink) }
+        if r.strike { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, r.y + tall * 0.52, w, 1.0), fill: tone(r.rgb) }) }
+    }
+}
+
+/// The text of a painted block, for VoiceOver. It has no size, so it is never seen.
+pub fn spoken(mut v: ui.View<Msg>, s: str) {
+    let st = v.style(ui.Style { font: ui.Font.sized(0.0, ui.FACE_REGULAR), color: .Some(tone(0, 0.0)) })
+    v.text_box("said", s, .Fill, .Fill, st)
+}
+
+/// The first `most` lines of a page of plain text, code or a diff.
+/// `id` is where the page is kept.
+pub fn sheet_of(a: App, mut v: ui.View<Msg>, key: str, id: str, page: Page, w: f32, most: u64 = 100_000) {
+    v.col(key, ui.Box { w: px(w), h: .Hug }) { mut v =>
+        for i in 0..page.pieces.len() {
+            let p = page.pieces[i]
+            let h = std.num.min(p.h, most.to_f32() * p.line)
+            v.stack_ix(i, ui.Box { w: px(w), h: px(h) }) { mut v => { paint(a, mut v, id, p, w, h - 1.0); spoken(mut v, p.said) } }
+        }
+    }
+}
+
+/// A Markdown page. `key` is where it is kept, so a tap on Copy can find the code again.
+pub fn rich(a: App, mut v: ui.View<Msg>, key: str, page: Page, w: f32) {
+    v.col("rich", ui.Box { w: px(w), h: .Hug }) { mut v =>
+        for i in 0..page.pieces.len() {
+            let p = page.pieces[i]
+            v.col_ix(i, ui.Box { w: px(w), h: .Hug, pad: ui.Insets { left: 0.0, top: p.above, right: 0.0, bottom: 0.0 } }) { mut v =>
+                if p.shape is .Code { code_block(a, mut v, key, i, p, w); return }
+                v.stack("p", ui.Box { w: px(w), h: px(p.h) }) { mut v =>
+                    paint(a, mut v, key, p, w, p.h)
+                    if !p.said.is_empty() { spoken(mut v, p.said) }
+                    let by = if p.over > 0.0 { a.slid.get_cloned(slide_slot(key, p.first)) ?? 0.0 } else { 0.0 }
+                    for n in 0..p.runs.len() {
+                        let r = p.runs[n]
+                        // One that has been slid out of sight can't be tapped.
+                        if r.link.is_empty() || r.x - by < p.left || r.x - by > w { continue }
+                        // A little taller than the words, which are thin for a finger.
+                        v.stack_at("link", n, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: r.x - by, top: r.y, right: 0.0, bottom: 0.0 } }) { mut v =>
+                            v.stack("hit", ui.Box { w: px(r.w), h: px(r.size + 8.0) }) { mut v => press(mut v, r.text, ui.Style { radius: 4.0, pressed_bg: .Some(tone(BLUE, 0.25)) }, 0, .Link { url: r.link.clone() }) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn code_block(a: App, mut v: ui.View<Msg>, key: str, i: u64, p: Piece, w: f32) {
+    let left = p.left
+    v.stack("p", ui.Box { w: px(w), h: px(p.h) }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(left, 0.0, w - left, p.h), fill: tone(BAND), radius: 10.0, border_w: 1.0, border_color: tone(LINE) })
+        paint(a, mut v, key, p, w, p.h)
+        spoken(mut v, p.said)
+        v.row("head", ui.Box { w: .Fill, h: px(CODE_HEAD), align: .Center, pad: ui.Insets { left: left + CODE_PAD, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
+            line(mut v, "lang", p.lang, w - left - 120.0, T2, 13.0)
+            v.space()
+            copy_button(mut v, "copy", "Copy code", a.copied == "$key#$i", .Copy { page: key.clone(), piece: .Some(i) })
+        }
+    }
+}
+
+pub fn copy_button(mut v: ui.View<Msg>, key: str, label: str, copied: bool, move msg: Msg, side: f32 = 8.0, says: bool = true) {
+    v.stack(key, ui.Box { w: .Hug, h: px(CODE_HEAD), min_w: TOUCH }) { mut v =>
+        press(mut v, if copied { "Copied" } else { label.clone() }, ui.Style { radius: 8.0, pressed_bg: .Some(mix(0xffffff, 0.08)) }, 0, move msg)
+        v.row("face", ui.Box { w: .Hug, h: .Fill, min_w: TOUCH, gap: 6.0, align: .Center, justify: if side == 0.0 { .Start } else { .Center }, pad: ui.Insets.xy(side, 0.0) }) { mut v =>
+            v.decorative()
+            icon(mut v, "i", if copied { "checkmark" } else { "doc.on.doc" }, 15.0, if copied { GOOD } else { T2 })
+            if copied && says { say(mut v, "t", "Copied", GOOD, 13.0) }
+        }
+    }
+}

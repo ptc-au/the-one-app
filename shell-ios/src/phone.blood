@@ -1,4 +1,4 @@
-/// One open window: the app, the surface it draws on and the system keyboard. `ffi.blood` exports the
+/// One open window: the app, the surface it draws on and the field being typed in. `ffi.blood` exports the
 /// `phone_*` functions to C.
 namespace one.shell_ios
 
@@ -8,12 +8,33 @@ pub struct Phone {
     app: App
     /// What the host last wrote to disk.
     kept: str = ""
-    /// The field the system keyboard is editing, and the text it holds.
-    host_field: Field = .Nothing
-    host_text: str = ""
+    /// The host's own text view over the open field. `field_id` changes when it must start over with other text, so
+    /// typing meant for the old text can't land in the new.
+    field_id: i32 = 0
+    field_for: str = ""
+    field_text: str = ""
+    field_open: bool = false
+    /// Where the finger went down, the block it slides, and how fast that still glides, in points per second.
+    down_x: f32 = 0.0
+    down_y: f32 = 0.0
+    grip: Option<u32> = Option.None
+    glide: f32 = 0.0
+    glide_ns: u64 = 0
+    /// How far the list was pulled down past its top.
+    pull: f32 = 0.0
+    /// The time of day the host gave, and the event clock at that moment.
+    wall: i64 = 0
+    wall_at: u64 = 0
 }
 
 pub fn Phone.new(move app: App) -> Phone { Phone { surface: ui.ios.Surface.new<Msg>(1024, .Dark), app: move app } }
+
+/// A finger that moves sideways: `a` is how far in sixteenths of a point, and when it lets go (`b` is 1) how fast in
+/// points per second. Blood itself only scrolls up and down.
+pub const EV_SLIDE: u32 = 512u32
+/// How far the list must be pulled down to look again, and how far up the end must be to offer the way back.
+const PULL: f32 = 90.0
+const AWAY: f32 = 120.0
 
 /// Routes one host event, draws, and answers with `Surface.requests` bits. `host` is the native surface to draw on.
 pub fn Phone.event(mut p: Phone, host: u64, ev: ui.engine.HostEvent, text: str, still: bool) -> u32 needs { ui.WindowHost } {
@@ -22,28 +43,96 @@ pub fn Phone.event(mut p: Phone, host: u64, ev: ui.engine.HostEvent, text: str, 
         p.app.w = ev.a.to_f32() / 16.0
         p.surface.window.invalidate()
     }
-    if !p.typed(ev, text) {
+    let ready = p.app.ready()
+    p.tell_time(ev.t_ns)
+    if ev.kind == ui.engine.EV_DOWN { p.down_x = ev.a.to_f32() / 16.0; p.down_y = ev.b.to_f32() / 16.0; p.grip = .None; p.glide = 0.0; p.pull = 0.0 }
+    if ev.kind == EV_SLIDE { p.slide(ev) }
+    else if !p.typed(ev, text) {
         ui.ios.route_with(mut p.surface.window, mut p.app, ev, |a, mut v| draw(a, mut v), |mut a, move msg, move cmds| { a.update(move msg); move cmds })
     }
-    if p.app.tab == .Sessions { p.app.wrap_turns(host) }
+    p.go_on(ev.t_ns)
+    let chat = p.app.tab == .Sessions && p.app.sheet == .Closed && p.app.current() is .Some(_)
+    if ev.kind == ui.engine.EV_SCROLL && p.app.tab == .Sessions && p.app.sheet == .Closed && !chat { p.pulled(ev.b.to_f32() / 16.0) }
+    if p.app.watch(ready) { p.surface.window.invalidate() }
+    if p.app.lay_pages(host) { p.surface.window.invalidate() }
     p.surface.frame_with(p.app, host, |a, mut v| draw(a, mut v))
-    if p.app.tab == .Sessions && !p.app.all_sessions {
-        if ev.kind == ui.engine.EV_SCROLL { p.app.follow = p.scroll_left() < 8.0 }
-        if p.app.follow && p.scroll_to_end() { p.surface.frame_with(p.app, host, |a, mut v| draw(a, mut v)) }
+    if chat {
+        let was = p.app.away
+        if ev.kind == ui.engine.EV_SCROLL || !p.app.follow { p.app.follow = p.scroll_left() < 24.0 }
+        let moved = p.app.follow && p.scroll_to_end()
+        p.app.away = p.scroll_left() > AWAY
+        // The button that jumps to the end comes and goes with this.
+        if was != p.app.away { p.surface.window.invalidate() }
+        if moved || was != p.app.away { p.surface.frame_with(p.app, host, |a, mut v| draw(a, mut v)) }
     }
     p.requests()
+}
+
+/// Moves the code or table under the finger.
+fn Phone.slide(mut p: Phone, ev: ui.engine.HostEvent) {
+    if ev.b != 0 { p.glide = ev.a.to_f32(); p.glide_ns = ev.t_ns; return }
+    if p.grip is .None {
+        for at in p.surface.window.slab.shown.surfaces {
+            let r = at.rect
+            if p.app.reach.get_view(at.slot_id) is .Some(_) && p.down_x >= r.x && p.down_x < r.x + r.w && p.down_y >= r.y && p.down_y < r.y + r.h { p.grip = .Some(at.slot_id) }
+        }
+    }
+    let _ = p.slide_by(ev.a.to_f32() / 16.0)
+}
+
+/// Positive goes back to the start of the lines. True when that moved anything.
+fn Phone.slide_by(mut p: Phone, by: f32) -> bool {
+    let .Some(slot) = p.grip else { return false }
+    let was = p.app.slid.get_cloned(slot) ?? 0.0
+    let now = std.num.clamp(was - by, 0.0, p.app.reach.get_cloned(slot) ?? 0.0)
+    if now == was { return false }
+    p.app.slid.insert(slot, now)
+    p.surface.window.invalidate()
+    true
+}
+
+/// Lets a slid block glide to a stop, as iOS does it.
+fn Phone.go_on(mut p: Phone, t_ns: u64) {
+    if p.glide == 0.0 || t_ns <= p.glide_ns { return }
+    let ms = std.num.min((t_ns - p.glide_ns).to_f32() / 1_000_000.0, 50.0)
+    p.glide_ns = t_ns
+    let moved = p.slide_by(p.glide * ms / 1000.0)
+    // About 0.998 for each millisecond.
+    p.glide *= 1.0 - ms * 0.002
+    if !moved || std.f32.abs(p.glide) < 20.0 { p.glide = 0.0 }
+}
+
+/// Pulling the list down looks for news.
+fn Phone.pulled(mut p: Phone, by: f32) {
+    let top = match p.talk() { .Some(i) => p.surface.window.scroll_of(p.surface.window.slab.out.hits[i].id), .None => 0.0 }
+    p.pull = if top > 0.5 { 0.0 } else { std.num.max(p.pull + by, 0.0) }
+    if p.pull < PULL || p.app.refreshing { return }
+    p.pull = 0.0
+    p.app.update(.Refresh)
+    p.surface.window.invalidate()
+}
+
+/// Works out the time of day, and asks for a new frame when a time on screen reads differently.
+fn Phone.tell_time(mut p: Phone, t_ns: u64) {
+    p.app.ms = (t_ns / 1_000_000).to_i64()
+    if p.app.clock != 0 { p.wall = p.app.clock; p.wall_at = t_ns; p.app.clock = 0 }
+    if p.wall == 0 || t_ns < p.wall_at { return }
+    let now = p.wall + ((t_ns - p.wall_at) / 1_000_000).to_i64()
+    let step: i64 = if p.app.busy() { 1000 } else { 60_000 }
+    if p.app.tab == .Sessions && now / step != p.app.now / step { p.surface.window.invalidate() }
+    p.app.now = now
 }
 
 /// Text and keys for the open field. Everything else goes to the views.
 fn Phone.typed(mut p: Phone, ev: ui.engine.HostEvent, text: str) -> bool {
     if ev.kind == ui.engine.EV_COMMIT || ev.kind == ui.engine.EV_PREEDIT {
         // Text for a field that has since closed belongs nowhere.
-        if p.app.typing != .Nothing && p.host_field == p.app.typing {
-            p.app.type_text(text)
-            p.host_text = text.clone()
-        }
+        if p.app.typing == .Nothing || !p.field_open || ev.a != p.field_id { return true }
+        p.app.type_text(text)
+        p.field_text = text.clone()
+        p.app.draft_h = ev.b.to_f32() / 16.0
     } else if ev.kind == ui.engine.EV_KEY && p.app.typing != .Nothing {
-        if ev.a == KEY_ENTER { p.app.update(if p.app.typing == .Draft { .Send } else { .SecretSave }) }
+        if ev.a == KEY_ENTER { p.app.update(match p.app.typing { .Draft => .Send, .Name => .Rename, .Secret => .SecretSave, .Prompt => .Start, _ => .Type { field: .Nothing } }) }
         if ev.a == KEY_ESCAPE { p.app.typing = .Nothing }
     } else { return false }
     p.surface.window.invalidate()
@@ -52,12 +141,25 @@ fn Phone.typed(mut p: Phone, ev: ui.engine.HostEvent, text: str) -> bool {
 const KEY_ENTER: i32 = 13
 const KEY_ESCAPE: i32 = 27
 
-/// How far the open scroll view can still go down.
-fn Phone.scroll_left(p: Phone) -> f32 {
-    for h in p.surface.window.slab.out.hits {
-        if h.kind is .Scroll { return p.scroll_end(h.node.to_u64()) - p.surface.window.scroll_of(h.id) }
+/// The conversation's place in the hit list. A long command to approve scrolls too, but is never taller.
+fn Phone.talk(p: Phone) -> Option<u64> {
+    let best: Option<u64> = .None
+    let tallest: f32 = 0.0
+    let target = p.surface.window.slab.laid.target
+    let hits = p.surface.window.slab.out.hits
+    for i in 0..hits.len() {
+        if !(hits[i].kind is .Scroll) { continue }
+        let h = target[hits[i].node.to_u64()].h
+        if h > tallest { tallest = h; best = .Some(i) }
     }
-    0.0
+    best
+}
+
+/// How far the conversation can still go down.
+fn Phone.scroll_left(p: Phone) -> f32 {
+    let .Some(i) = p.talk() else { return 0.0 }
+    let h = p.surface.window.slab.out.hits[i]
+    p.scroll_end(h.node.to_u64()) - p.surface.window.scroll_of(h.id)
 }
 
 fn Phone.scroll_end(p: Phone, i: u64) -> f32 {
@@ -71,9 +173,9 @@ fn Phone.scroll_end(p: Phone, i: u64) -> f32 {
 fn Phone.scroll_to_end(mut p: Phone) -> bool {
     let left = p.scroll_left()
     if left < 0.5 { return false }
-    let id = ui.Id.none()
-    let end: f32 = 0.0
-    for h in p.surface.window.slab.out.hits { if h.kind is .Scroll { id = h.id; end = p.scroll_end(h.node.to_u64()); break } }
+    let .Some(i) = p.talk() else { return false }
+    let id = p.surface.window.slab.out.hits[i].id
+    let end = p.scroll_end(p.surface.window.slab.out.hits[i].node.to_u64())
     let now = p.surface.window.now_ns
     let moved = p.surface.window.eph.scroll_by(id, left, end, now)
     if moved { p.surface.window.pending = p.surface.window.pending.join(.Paint) }
@@ -81,21 +183,22 @@ fn Phone.scroll_to_end(mut p: Phone) -> bool {
 }
 
 fn Phone.requests(mut p: Phone) -> u32 {
-    let dirty = p.app.saved() != p.kept
-    let want = p.app.typing
-    let now = p.app.typed()
-    if p.host_field != .Nothing && (want != p.host_field || now != p.host_text) {
-        // The keyboard holds text for something else, such as a message that was just sent. Closing it for
-        // one frame makes the host start over with the right text.
-        p.host_field = .Nothing
-        p.host_text = ""
-        return p.surface.requests(0u32, dirty) | (if want == .Nothing { 0u32 } else { WANTS_FRAME })
-    }
-    p.host_field = want
-    p.host_text = now
-    p.surface.requests(if want == .Nothing { 0u32 } else { FIELD_MAX }, dirty)
+    p.place_field()
+    // The host's own text view takes all typing, so Blood's hidden field never opens.
+    p.surface.requests(0u32, p.app.saved() != p.kept) | (if p.app.turning() || p.glide != 0.0 { ui.ios.REQ_WANTS_FRAME } else { 0u32 })
 }
-const WANTS_FRAME: u32 = 1
+
+/// Notices when the host's text view holds something else than the open field should.
+fn Phone.place_field(mut p: Phone) {
+    if p.app.typing == .Nothing { p.field_open = false; return }
+    let text = p.app.typed()
+    let which = match p.app.typing { .Draft => p.app.session.clone(), .Secret => "?${p.app.secret_for}", .Name => "name", .Prompt => "prompt", _ => "search" }
+    if p.field_open && p.field_for == which && p.field_text == text { return }
+    p.field_open = true
+    p.field_id += 1
+    p.field_for = which
+    p.field_text = text
+}
 
 /// Copies `s` when it fits. Always answers with its full length, so the host can try again with more room.
 fn give(s: str, mut out: [u8]) -> u64 {
@@ -117,7 +220,7 @@ pub fn phone_event(handle: u64, kind: u32, mods: u32, a: i32, b: i32, now_ns: u6
     requests
 }
 
-/// The state to write to disk: server address, tab, workspace and session.
+/// The state to write to disk; see `App.saved`.
 pub fn phone_snapshot(handle: u64, mut out: [u8]) -> u64 {
     let .Some(p) = std.hot.try_box_take<Phone>(handle) else { return 0 }
     let saved = p.app.saved()
@@ -127,15 +230,15 @@ pub fn phone_snapshot(handle: u64, mut out: [u8]) -> u64 {
     n
 }
 
-/// Hands over a snapshot from Core or news from the host (see `App.receive`). False when it is neither.
+/// Hands over a snapshot from the server or news from the host (see `App.receive`). False when it is neither.
 /// The host then asks for a frame.
 pub fn phone_set_world(handle: u64, json: [u8]) -> bool {
     let .Some(p) = std.hot.try_box_take<Phone>(handle) else { return false }
-    let link = p.app.link
+    let (link, refreshing, told) = (p.app.link, p.app.refreshing, p.app.notice.clone())
     let text = std.text.from_utf8_lossy(json)
     let same = text == p.app.seen
     let taken = p.app.receive(text)
-    if taken && (!same || link != p.app.link) { p.surface.window.invalidate() }
+    if taken && (!same || link != p.app.link || refreshing != p.app.refreshing || told != p.app.notice) { p.surface.window.invalidate() }
     std.hot.box_put<Phone>(handle, move p)
     taken
 }
@@ -156,13 +259,34 @@ pub fn phone_take_url(handle: u64, mut out: [u8]) -> u64 {
     n
 }
 
-/// The open field, for when the system keyboard appears: `t` (text) or `s` (secret), then the text it holds.
-/// 0 when no field is open.
-pub fn phone_editing(handle: u64, mut out: [u8]) -> u64 {
+/// Where the host's text view goes while something is typed: `{"id":1,"kind":"text","label":"..","x":..,"y":..,"w":..,"h":..}`
+/// in points, or 0. `kind` is "text" for many lines, "line", "search" or "secret". With a new `id` it takes its text
+/// from `phone_draft`. It sends all of its text back in EV_COMMIT, with the `id` in `a` and the height it wants, in
+/// sixteenths of a point, in `b`.
+pub fn phone_field(handle: u64, mut out: [u8]) -> u64 {
     let .Some(p) = std.hot.try_box_take<Phone>(handle) else { return 0 }
-    let n = match p.app.typing { .Nothing => 0u64, .Draft => give("t${p.app.draft}", mut out), .Secret => give("s${p.app.secret}", mut out) }
+    let n: u64 = 0
+    if p.field_open {
+        let (kind, label) = match p.app.typing { .Secret => ("secret", "Secret value"), .Name => ("line", "Session name"), .Search => ("search", "Search sessions"), .Prompt => ("text", "First message"), _ => ("text", "Message") }
+        if p.surface.window.surface(FIELD_SLOT) is .Some(at) { n = give("{\"id\":${p.field_id},\"kind\":\"$kind\",\"label\":\"$label\",\"x\":${at.rect.x},\"y\":${at.rect.y},\"w\":${at.rect.w},\"h\":${at.rect.h}}", mut out) }
+    }
     std.hot.box_put<Phone>(handle, move p)
     n
+}
+
+pub fn phone_draft(handle: u64, mut out: [u8]) -> u64 {
+    let .Some(p) = std.hot.try_box_take<Phone>(handle) else { return 0 }
+    let n = give(p.field_text, mut out)
+    std.hot.box_put<Phone>(handle, move p)
+    n
+}
+
+/// True while a session works, so the host asks the server more often.
+pub fn phone_busy(handle: u64) -> bool {
+    let .Some(p) = std.hot.try_box_take<Phone>(handle) else { return false }
+    let busy = p.app.busy()
+    std.hot.box_put<Phone>(handle, move p)
+    busy
 }
 
 fn take_first(mut queue: Vec<str>, mut out: [u8]) -> u64 {

@@ -66,7 +66,7 @@ priv fn catalog(app: AppServer, caller: one.core.world.Caller) -> Vec<CatalogToo
     // For each type, the caller's best role on any Thing of it.
     let best: Map<str, one.core.world.Role> = Map.new()
     let added: Vec<CatalogTool> = []
-    app.with_core(|mut c: Core| {
+    let registry = app.with_core(|mut c: Core| -> one.core.plugin_host.Registry {
         for n in c.visible(caller)? {
             let role = c.role(caller, n.id)?
             if role > (best.lookup(n.type_id) ?? .None) { best.insert(n.type_id.clone(), role) }
@@ -77,16 +77,15 @@ priv fn catalog(app: AppServer, caller: one.core.world.Caller) -> Vec<CatalogToo
                 })
             }
         }
+        c.memory.loaded.registry.clone()
     })?
-    app.with_plugins(|mut host: one.core.plugin_host.PsHost| {
-        for t in host.registry.tools {
-            let role = if t.thing_type == "" { best.lookup(PLAIN_WORKSPACE) ?? .None } else { best.lookup(t.thing_type) ?? .None }
-            if role == .None || !host.registry.permissions_for(t.thing_type, role.name()).contains(t.permission_required) { continue }
-            out.push(CatalogTool {
-                name: t.name.clone(), description: t.description.clone(), input_schema_json: t.input_schema_json.clone(), thing_type: t.thing_type.clone(),
-            })
-        }
-    })
+    for t in registry.tools {
+        let role = if t.thing_type == "" { best.lookup(PLAIN_WORKSPACE) ?? .None } else { best.lookup(t.thing_type) ?? .None }
+        if role == .None || !registry.permissions_for(t.thing_type, role.name()).contains(t.permission_required) { continue }
+        out.push(CatalogTool {
+            name: t.name.clone(), description: t.description.clone(), input_schema_json: t.input_schema_json.clone(), thing_type: t.thing_type.clone(),
+        })
+    }
     // Two Things with the same name can add the same tool. The end of the id tells them apart.
     for t in added {
         let tool = t.clone()
@@ -116,7 +115,7 @@ priv fn call_tool(app: AppServer, caller: one.core.world.Caller, name: str, thin
         if t.name == name { return app.with_core(|mut c: Core| -> str { c.answer_core_tool(caller, name, thing_id, input)? })? }
     }
     let on = if thing_id == "" && caller is .Agent { session_id, .. } { session_id.clone() } else { thing_id.clone() }
-    let spec = app.with_plugins(|mut host: one.core.plugin_host.PsHost| -> Option<one.core.plugin_host.ToolSpec> { host.registry.tool(name) })
+    let spec = app.with_core(|mut c: Core| -> Option<one.core.plugin_host.ToolSpec> { c.memory.loaded.registry.tool(name) })
     let .Some(tool) = spec else {
         for t in catalog(app, caller)? {
             if t.name == name && t.thing_id != "" { return call_thing(app, caller, t.thing_id, t.own_name, input)? }
@@ -131,6 +130,7 @@ priv fn call_tool(app: AppServer, caller: one.core.world.Caller, name: str, thin
     let role = app.with_core(|mut c: Core| -> one.core.world.Role { c.role(caller, on)? })?
     let info = caller_info(caller)
     info.role = role.name()
+    info.utc_offset_minutes = app.utc_offset_minutes()
     let out = try app.with_plugins(|mut host: one.core.plugin_host.PsHost| -> str {
         host.invoke_tool(one.core.plugin_host.ToolCall {
             tool: name.clone(), input_json: input.encode(), thing_id: on.clone(), actor: person_of(caller),
@@ -148,24 +148,26 @@ priv fn call_thing(app: AppServer, caller: one.core.world.Caller, id: str, name:
         c.take_signed_turn(caller, id, input)?
     })?
     if is_sent {
-        deliver_events(app)
+        deliver_soon(app)
         return "{\"sent\":true}"
     }
     let out = try app.with_plugins(|mut host: one.core.plugin_host.PsHost| -> str {
-        host.call_thing(thing_call(caller, id, name, input))?.value_json
+        host.call_thing(thing_call(app, caller, id, name, input))?.value_json
     })
     let json = settle(app, out)?
     app.with_core(|mut c: Core| { c.audit(caller, "tool.${name}", id)? })?
     json
 }
 
-priv fn thing_call(caller: one.core.world.Caller, id: str, name: str, input: std.json.Value) -> one.core.plugin_host.ThingCall {
-    one.core.plugin_host.ThingCall { thing_id: id.clone(), name: name.clone(), input_json: input.encode(), actor: person_of(caller), caller: caller_info(caller) }
+priv fn thing_call(app: AppServer, caller: one.core.world.Caller, id: str, name: str, input: std.json.Value) -> one.core.plugin_host.ThingCall needs { std.sys.Clock } {
+    let info = caller_info(caller)
+    info.utc_offset_minutes = app.utc_offset_minutes()
+    one.core.plugin_host.ThingCall { thing_id: id.clone(), name: name.clone(), input_json: input.encode(), actor: person_of(caller), caller: info }
 }
 
 /// Hands on the events a call caused, whether it worked or not, then gives its answer.
 priv fn settle(app: AppServer, out: Result<str, one.core.plugin_host.HostError>) -> str needs { Hosted } fails { Fault } {
-    deliver_events(app)
+    deliver_soon(app)
     match out {
         .Ok(json) => json.clone(),
         .Err(e) => fail plugin_fault(e),

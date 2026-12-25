@@ -17,6 +17,8 @@ const PLAN = {
 };
 
 function checkPlan(plan: Json) {
+  if (!plan.prompt?.trim()) throw new Error("Write the prompt to send.");
+  if (!plan.driver || !plan.device) throw new Error("Pick an agent and a device.");
   if ((plan.cron === undefined) === (plan.at === undefined)) throw new Error("Pick either cron or at.");
   if (plan.cron !== undefined && !plan.timezone) throw new Error("A repeating prompt needs a timezone.");
   if (plan.at !== undefined && plan.at <= Date.now()) throw new Error("That time has already passed.");
@@ -38,8 +40,13 @@ export default {
       return { id: thing_id, next_at };
     }
 
+    function planOf(thing: Thing): SignedCommand {
+      if (!thing.config.signed) throw new Error(`${thing.title} has no plan yet. Set one with schedule_set.`);
+      return thing.config.signed;
+    }
+
     async function run(thing: Thing) {
-      const signed: SignedCommand = thing.config.signed;
+      const signed = planOf(thing);
       const { prompt, session_id, driver, device, model, options } = signed.payload;
       let target = session_id;
       if (!target) {
@@ -65,7 +72,7 @@ export default {
       } catch (error: any) {
         result.last_error = error.message;
       }
-      if (thing.config.signed.payload.at) result.next_at = null;
+      if (thing.config.signed?.payload.at) result.next_at = null;
       await ctx.thing.update(thing_id, { config: result });
       if (result.last_error) await ctx.event.emit("schedule.failed", { schedule_id: thing_id, error: result.last_error });
     });
@@ -88,7 +95,13 @@ export default {
         const schedule = await ctx.thing.create({
           type_id: "schedule", parent_id: thing.id, title, config: { paused: true },
         });
-        return arm(schedule.id, await sign(schedule.id, plan));
+        try {
+          return await arm(schedule.id, await sign(schedule.id, plan));
+        } catch (error) {
+          // Signing needs the schedule's id, so it exists by now. One that never got signed can't run.
+          await ctx.thing.delete(schedule.id);
+          throw error;
+        }
       },
     });
 
@@ -136,7 +149,11 @@ export default {
               delete plan.cron;
               delete plan.timezone;
             }
-            return arm(thing.id, await sign(thing.id, { ...plan, ...change }));
+            const signed = await sign(thing.id, { ...plan, ...change });
+            if (!thing.config.paused) return arm(thing.id, signed);
+            // Changing a paused schedule doesn't start it again.
+            await ctx.thing.update(thing.id, { config: { signed } });
+            return { id: thing.id, next_at: null };
           },
         },
         {
@@ -146,8 +163,9 @@ export default {
           input_schema: { type: "object", properties: { paused: { type: "boolean" } }, required: ["paused"] },
           async handler({ paused }, { call: { thing } }) {
             if (!paused) {
-              checkPlan(thing.config.signed.payload);
-              return arm(thing.id, thing.config.signed);
+              const signed = planOf(thing);
+              checkPlan(signed.payload);
+              return arm(thing.id, signed);
             }
             await ctx.jobs.cancel("schedule.run", thing.id);
             await ctx.thing.update(thing.id, { config: { paused: true, next_at: null } });

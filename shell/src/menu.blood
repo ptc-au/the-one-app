@@ -1,0 +1,144 @@
+/// The menus: of a pane, a tab and a session, and the pickers for a session's agent.
+namespace one.shell
+
+/// One row of a menu. A row without a `msg` is a heading, or can't be used, and then `note` says why.
+pub struct Choice { label: str, note: str = "", icon: str = "", rgb: u32 = T2, on: bool = false, head: bool = false, msg: Option<Msg> = .None }
+
+const MENU_W: f32 = 196.0
+const PICKER_W: f32 = 270.0
+const MENU_ROW: f32 = 30.0
+const NOTE_ROW: f32 = 44.0
+
+fn act(label: str, move msg: Msg) -> Choice { Choice { label: label.clone(), msg: .Some(move msg) } }
+
+/// What a menu offers.
+fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
+    let group = m.group
+    let tab = m.tab
+    let out: Vec<Choice> = []
+    match m.kind {
+        .New => {
+            out.push(act("Browser tab", .AddBrowser { group }))
+            out.push(act("Code", .Add { group, view: .Diff { repo: a.repo_dir() } }))
+            out.push(act("Terminal", .AddTerminal { group }))
+            out.push(act("Things", .Add { group, view: .Things { workspace: a.workspace.clone() } }))
+            for s in a.world.sessions { if s.workspace == a.workspace && out.len() < 12 { out.push(act(s.title, .Add { group, view: .Chat { session: s.id.clone() } })) } }
+        }
+        .Session => for o in a.offers(a.first_device()) {
+            let row = driver_choice(o.driver, o.title, if o.ready { "" } else { o.reason() }, false, .NewSession { workspace: m.workspace.clone(), driver: o.driver.clone() })
+            if !o.ready { row.msg = .None }
+            out.push(move row)
+        }
+        .Row => {
+            out.push(Choice { icon: "pencil-simple", ..act("Rename", .Rename { session: m.session.clone() }) })
+            out.push(Choice { icon: "user-plus", ..act("Share", .Share { target: m.session.clone() }) })
+            out.push(Choice { icon: "archive", ..act("Archive", .Archive { session: m.session.clone() }) })
+        }
+        .UsualDriver => for d in DRIVERS { out.push(driver_choice(d, driver_label(d), "", a.prefs.driver == d, .Prefer { prefs: Prefs { driver: d.clone(), ..a.prefs.clone() } })) }
+        .UsualMode => {
+            out.push(Choice { label: "Decided by the agent", on: a.prefs.mode.is_empty(), msg: .Some(.Prefer { prefs: Prefs { mode: "", ..a.prefs.clone() } }) })
+            for x in MODES { out.push(mode_choice(x, a.prefs.mode == x, .Prefer { prefs: Prefs { mode: x.clone(), ..a.prefs.clone() } })) }
+        }
+        .NewRole => for r in ROLES { out.push(Choice { label: capital(r), on: a.share_role == r, msg: .Some(.ShareRole { role: r.clone() }) }) }
+        .Model | .Effort | .Mode | .Device => if a.world.session_ix(m.session) is .Some(i) { picker_rows(a, a.world.sessions[i], m.kind, mut out) }
+        .Tab => {
+            let others = a.areas[a.at].other_group(group) is .Some(_)
+            if p.tab(tab) is .Some(t) {
+                let target = share_of(.Some(t.view.clone()))
+                if !target.is_empty() { out.push(act("Share", .Share { target })) }
+                out.push(act("Split Right", .Split { group, tab, axis: .Horizontal }))
+                out.push(act("Split Down", .Split { group, tab, axis: .Vertical }))
+                if others { out.push(act("Move to Other Pane", .MoveTab { group, tab })) }
+                if !t.pinned { out.push(act("Close Tab", .CloseTab { group, tab })) }
+                if p.tabs.len() > 1 { out.push(act("Close Other Tabs", .CloseOthers { group, tab })) }
+                out.push(act("Close All Tabs", .CloseAll { group }))
+            }
+            if others { out.push(act("Close Pane", .ClosePane { group })) }
+        }
+    }
+    out
+}
+
+fn driver_choice(driver: str, title: str, note: str, on: bool, move msg: Msg) -> Choice {
+    let (icon, rgb) = driver_mark(driver)
+    Choice { label: if title.is_empty() { driver_label(driver) } else { title.clone() }, note: note.clone(), icon, rgb, on, msg: .Some(move msg) }
+}
+
+fn mode_choice(mode: str, on: bool, move msg: Msg) -> Choice {
+    let (label, note, rgb) = mode_mark(mode)
+    Choice { label, note, icon: "shield-check", rgb, on, msg: .Some(move msg) }
+}
+
+fn set(s: Session, driver: str, model: str, effort: str, mode: str) -> Msg { .Config { session: s.id.clone(), driver: driver.clone(), model: model.clone(), effort: effort.clone(), mode: mode.clone() } }
+
+fn picker_rows(a: App, s: Session, kind: MenuKind, mut out: Vec<Choice>) {
+    match kind {
+        .Model => for o in a.offers(s.device) {
+            let here = o.driver == s.driver
+            let changed = if here { "" } else { o.driver.clone() }
+            if !o.ready || o.models.is_empty() {
+                let row = driver_choice(o.driver, o.title, if o.ready { "" } else { o.reason() }, here, set(s, o.driver, "", "", ""))
+                if !o.ready { row.msg = .None }
+                out.push(move row)
+                continue
+            }
+            out.push(Choice { label: if o.title.is_empty() { driver_label(o.driver) } else { o.title.clone() }, head: true })
+            let (icon, rgb) = driver_mark(o.driver)
+            for m in o.models { out.push(Choice { label: if m.title.is_empty() { m.id.clone() } else { m.title.clone() }, icon: icon.clone(), rgb, on: here && m.id == s.model, msg: .Some(set(s, changed, m.id, "", "")) }) }
+        }
+        .Effort => for e in a.efforts(s) { out.push(Choice { label: effort_label(e), on: e == s.effort, msg: .Some(set(s, "", "", e, "")) }) }
+        .Mode => {
+            let modes = match a.offer(s) { .Some(o) => if o.modes.is_empty() { MODES.to_vec() } else { o.modes.clone() }, .None => MODES.to_vec() }
+            for m in modes { out.push(mode_choice(m, m == s.mode, set(s, "", "", "", m))) }
+        }
+        _ => for d in a.world.devices {
+            let on = d.id == s.device
+            out.push(Choice { label: d.name.clone(), note: if d.online { "" } else { "Offline" }, icon: device_icon(d.os), on, msg: if on || !d.online { .None } else { .Some(.Handoff { session: s.id.clone(), device: d.id.clone() }) } })
+        }
+    }
+}
+
+fn choice_h(x: Choice) -> f32 { if x.head { 24.0 } else if x.note.is_empty() { MENU_ROW } else { NOTE_ROW } }
+
+fn draw_menu(a: App, mut v: ui.View<Msg>, m: Menu) {
+    let .Some(p) = a.areas[a.at].pane(m.group) else { return }
+    let rows = menu_rows(a, m, p)
+    let r = a.rect_of(m.group)
+    let picker = m.kind == .Model || m.kind == .Mode || m.kind == .UsualMode
+    let w = std.num.min(if picker { PICKER_W } else { MENU_W }, a.w - 8.0)
+    let all: f32 = 10.0
+    for x in rows { all += choice_h(x) }
+    let start = m.y ?? r.y + BAND_H + 2.0
+    let tall = std.num.min(all, std.num.max(if m.up { start - 8.0 } else { a.h - 8.0 }, 60.0))
+    let x = std.num.clamp(m.x, 4.0, std.num.max(a.w - w - 4.0, 4.0))
+    let y = std.num.max(std.num.min(if m.up { start - tall } else { start }, a.h - tall - 4.0), 4.0)
+    let over = v.style(ui.Style { overlay: true })
+    v.stack("menu", ui.Box { style: over, w: .Fill, h: .Fill }) { mut v =>
+        v.rect("out", ui.Box { w: .Fill, h: .Fill })
+        v.on_click(.CloseMenu)
+        v.col("at", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) { mut v =>
+            let st = v.style(ui.Style { radius: 9.0, border_w: 1.0, border: .Some(tone(FILL2)), bg: .Some(tone(BAND)), pad: ui.Insets.all(4.0), overlay: true, shadow_blur: 24.0, shadow_dy: 6.0, shadow_alpha: 0.5 })
+            v.col("card", ui.Box { style: st, w: px(w), h: px(tall) }) { mut v =>
+                // In here, because an open overlay turns off the keys of what is behind it.
+                v.key(.Escape, ui.Mods {}, .CloseMenu)
+                v.scroll("rows", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    for i in 0..rows.len() { v.col_ix(i, ui.Box { w: .Fill, h: .Hug }) { mut v => draw_choice(a, mut v, rows[i], w - 10.0) } }
+                }
+            }
+        }
+    }
+}
+
+fn draw_choice(a: App, mut v: ui.View<Msg>, c: Choice, w: f32) {
+    if c.head { v.row("head", ui.Box { w: .Fill, h: px(24.0), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v => say(mut v, "t", c.label, T2, 11.5, SANS_MEDIUM) }; return }
+    let ink = if c.msg is .None && !c.on { T2 } else { T1 }
+    press(mut v, "row", c.label, ui.Style { radius: 6.0, hover_bg: .Some(tone(FILL2)) }, ui.Box { w: .Fill, h: px(choice_h(c)), gap: 9.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }, c.on, c.msg.clone()) { mut v =>
+        if !c.icon.is_empty() { icon(mut v, a, "i", c.icon, 16.0, c.rgb) }
+        let room = w - 21.0 - (if c.icon.is_empty() { 0.0 } else { 25.0 }) - (if c.on { 24.0 } else { 0.0 })
+        v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+            line(mut v, "a", c.label, room, ink)
+            if !c.note.is_empty() { line(mut v, "b", c.note, room, T2, 11.5) }
+        }
+        if c.on { icon(mut v, a, "on", "check", 13.0, T1) }
+    }
+}

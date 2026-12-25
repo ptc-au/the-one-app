@@ -1,0 +1,69 @@
+namespace one.cli
+
+// The agents this device can run, for people to pick from.
+
+@derive(std.Json)
+struct OfferedModels { driver: str, models_json: str }
+
+priv struct KnownAgent { driver: str, title: str, program: str, efforts: str, models: str }
+
+/// The agents Core can start. `models` are there until an agent says which ones it has, so a first message can already
+/// pick one. Their ids are the ones each agent takes: a made-up one would fail that message.
+priv const KNOWN_AGENTS: [KnownAgent; 4] = [
+    KnownAgent {
+        driver: "claude-code", title: "Claude Code", program: "claude", efforts: r#"["low","medium","high","xhigh","max"]"#
+        models: r#"[{"id":"claude-opus-5-6","title":"Claude Opus 5.6","efforts":["low","medium","high","xhigh","max"]},{"id":"claude-sonnet-5-6","title":"Claude Sonnet 5.6","efforts":["low","medium","high","xhigh","max"]},{"id":"claude-haiku-5-5","title":"Claude Haiku 5.5","efforts":["low","medium","high","xhigh","max"]},{"id":"claude-haiku-4-5","title":"Claude Haiku 4.5","efforts":[]}]"#
+    },
+    KnownAgent {
+        driver: "antigravity", title: "Antigravity", program: "agy", efforts: r#"["low","medium","high","xhigh"]"#
+        models: r#"[{"id":"gemini-4-neon","title":"Gemini Neon","efforts":["low","medium","high","xhigh"]},{"id":"gemini-4-carbon","title":"Gemini Carbon","efforts":["low","medium","high"]},{"id":"gemini-helium","title":"Gemini Helium","efforts":["low","medium","high","xhigh"]}]"#
+    },
+    KnownAgent {
+        driver: "codex", title: "Codex", program: "codex", efforts: r#"["low","medium","high","xhigh","max"]"#
+        models: r#"[{"id":"gpt-6.3-astra","title":"GPT-6.3 Astra","efforts":["low","medium","high","xhigh","max"]},{"id":"gpt-6.2-astra","title":"GPT-6.2 Astra","efforts":["low","medium","high","xhigh","max"]},{"id":"gpt-6.2-sol","title":"GPT-6.2 Sol","efforts":["low","medium","high","xhigh","max"]},{"id":"gpt-6-luna","title":"GPT-6 Luna","efforts":["low","medium","high","xhigh","max"]}]"#
+    },
+    // Its models depend on the providers someone set up. No model leaves the choice to its own settings.
+    KnownAgent { driver: "opencode", title: "OpenCode", program: "opencode", efforts: "[]", models: r#"[{"id":"","title":"OpenCode default","efforts":[]}]"# },
+]
+
+priv const MODELS_FILE: str = "models.json"
+
+/// What the agents offered before this device restarted.
+fn known_models(d: Device) -> Vec<OfferedModels> needs { std.sys.Fs } fails { Failure } { load<Vec<OfferedModels>>(d.dir, MODELS_FILE)? ?? [] }
+
+/// Keeps the models an agent says it has. The server hears of them when they changed.
+fn Work.offer_models(mut w: Work, d: Device, driver: str, models_json: str) needs { std.sys.Fs } fails { Failure } {
+    let name: str = if driver == "claude" { "claude-code" } else { driver.clone() }
+    let v = std.json.Value.parse(models_json) ?? return
+    if !(v is .List { .. }) || v.len() == 0 { return }
+    if w.models.any({ m => m.driver == name && m.models_json == models_json }) { return }
+    w.models.retain { m => m.driver != name }
+    w.models.push(OfferedModels { driver: name, models_json: models_json.clone() })
+    w.is_catalog_sent = false
+    save(d.dir, MODELS_FILE, w.models)?
+}
+
+/// The agents as `POST /relay/catalog` takes them. A device that doesn't trust the server leaves out the modes it refuses.
+fn Work.catalog_json(w: Work, d: Device) -> str {
+    let modes: str = if d.shell_user.is_empty() { "[\"plan\",\"approval-required\"]" } else { "[\"plan\",\"approval-required\",\"auto-accept-edits\",\"auto\",\"full-access\"]" }
+    let rows: Vec<str> = []
+    for a in KNOWN_AGENTS {
+        let is_ready = d.policy.programs.any({ p => p.name == a.program })
+        let models = a.models.clone()
+        for m in w.models {
+            if m.driver != a.driver { continue }
+            // Its default stays on top of what it offers.
+            models = if a.driver == "opencode" { "${models[0..models.len() - 1]},${m.models_json.trim()[1..m.models_json.trim().len()]}" } else { m.models_json.clone() }
+        }
+        let problem = if is_ready { "" } else { "${a.title} isn't installed on this device" }
+        rows.push("{\"driver\":${quoted(a.driver)},\"title\":${quoted(a.title)},\"ready\":${is_ready},\"problem\":${quoted(problem)},\"modes\":${modes},\"efforts\":${a.efforts},\"models\":${models}}")
+    }
+    json_list(rows)
+}
+
+/// Tells the server which agents are here. It forgets them in a restart, and this device connects again then.
+fn Work.send_catalog(mut w: Work, d: Device) needs { Api, std.sys.Clock, std.sys.Stdio } {
+    w.is_catalog_sent = true
+    let sent = try post("/relay/catalog", "{\"device_id\":${quoted(d.trust.device_id)},\"catalog\":${w.catalog_json(d)}}")
+    if sent is .Err(Failure { message }) { log("The server didn't take the list of agents: ${message}") }
+}

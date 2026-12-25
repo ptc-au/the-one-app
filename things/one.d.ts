@@ -53,6 +53,7 @@ export type Size = "small" | "medium" | "large" | "bar";
 export type LayoutTree =
   | { type: "column" | "row"; children: LayoutTree[]; gap?: number }
   | { type: "text"; text: string; style?: "title" | "body" | "caption" | "mono"; color?: string }
+  | { type: "badge"; text: string }
   | { type: "button"; title: string; action: string }
   | { type: "row_item"; title: string; subtitle?: string; unread?: boolean; action?: string }
   | { type: "progress"; value: number }

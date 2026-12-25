@@ -12,7 +12,7 @@ config = { code_file = "service.ts" }
 as = "account"
 to = "../google-account#account"
 scopes = ["https://www.googleapis.com/auth/drive.readonly"]
-allow = [{ host = "www.googleapis.com", path = "/drive" }, { host = "www.googleapis.com", path = "/upload/drive" }]
+allow = [{ host = "www.googleapis.com", path = "/drive" }]
 
 [[thing]]
 id = "link"

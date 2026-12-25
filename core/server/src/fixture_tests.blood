@@ -2,7 +2,7 @@ namespace one.core.server
 
 // A small server to test against: one plugin with a note type and a chat type, and one folder of Things.
 
-priv const TEST_MANIFEST: str = "[[plugin]]\nid = \"kit\"\npath = \"kit\"\nenabled = true\n"
+priv const TEST_MANIFEST: str = "[[plugin]]\nid = \"kit\"\npath = \"kit\"\nenabled = true\n[[plugin]]\nid = \"other\"\npath = \"other\"\nenabled = true\n"
 
 priv const TEST_PLUGIN_TOML: str = "id = \"kit\"
 name = \"Kit\"
@@ -67,6 +67,18 @@ export default {
 };
 "
 
+priv const TEST_OTHER_TOML: str = "id = \"other\"\nname = \"Other\"\nversion = \"1.0.0\"\ndescription = \"For tests.\"\nentry = \"index.ts\"\nrequires = []\ncaps = []\n"
+
+/// A plugin that has nothing to do with the first.
+priv const TEST_OTHER: str = "
+export default {
+  id: 'other',
+  setup(ctx) {
+    ctx.tool.register({ name: 'other_ping', description: 'Answer.', permission: 'viewer', input_schema: { type: 'object', properties: {} }, handler: () => 'pong' });
+  },
+};
+"
+
 priv const TEST_THINGS: str = "name = \"start\"
 [[thing]]
 id = \"welcome\"
@@ -85,13 +97,15 @@ priv const TEST_OWNER: str = "kim@example.com"
 
 /// Writes the plugin and Things into `root` and starts a server there. A second call opens the same data.
 priv fn start_test_server(root: str) -> AppServer needs { Base, http.Client, std.sys.Stdio } fails { std.sys.IoError, StartError } {
-    for dir in ["plugins", "plugins/kit", "things", "things/start"] {
+    for dir in ["plugins", "plugins/kit", "plugins/other", "things", "things/start"] {
         let path = "${root}/${dir}"
         if !std.sys.Fs.exists(path)? { std.sys.Fs.create_dir_mode(path, 0o700u32)? }
     }
     std.sys.Fs.write("${root}/plugins/manifest.toml", std.bytes.of_str(TEST_MANIFEST))?
     std.sys.Fs.write("${root}/plugins/kit/plugin.toml", std.bytes.of_str(TEST_PLUGIN_TOML))?
     std.sys.Fs.write("${root}/plugins/kit/index.ts", std.bytes.of_str(TEST_PLUGIN))?
+    std.sys.Fs.write("${root}/plugins/other/plugin.toml", std.bytes.of_str(TEST_OTHER_TOML))?
+    std.sys.Fs.write("${root}/plugins/other/index.ts", std.bytes.of_str(TEST_OTHER))?
     std.sys.Fs.write("${root}/things/start/thing.toml", std.bytes.of_str(TEST_THINGS))?
     let app = AppServer.open(ServerConfig {
         host: "127.0.0.1", port: 0, data_dir: "${root}/data", plugins_dir: "${root}/plugins", things_dir: "${root}/things",
@@ -137,9 +151,12 @@ priv fn join(owner: str, workspace: str, role: str, email: str) -> str needs { h
 }
 
 /// Starts a server with the plugins and Things this repo ships. Run it from the root of the repo.
-priv fn start_real_server(root: str) -> AppServer needs { Base, http.Client, std.sys.Stdio } fails { StartError } {
+priv fn start_real_server(root: str) -> AppServer needs { Base, http.Client, std.sys.Stdio } fails { StartError } { start_server_with(root, "things")? }
+
+/// The same with the Things in another folder.
+priv fn start_server_with(root: str, things_dir: str) -> AppServer needs { Base, http.Client, std.sys.Stdio } fails { StartError } {
     let app = AppServer.open(ServerConfig {
-        host: "127.0.0.1", port: 0, data_dir: "${root}/data", plugins_dir: "plugins", things_dir: "things", oidc_issuer: "", oidc_client_id: "", dev_user_email: TEST_OWNER,
+        host: "127.0.0.1", port: 0, data_dir: "${root}/data", plugins_dir: "plugins", things_dir: things_dir.clone(), oidc_issuer: "", oidc_client_id: "", dev_user_email: TEST_OWNER,
     })?
     try { app.start()? } catch { StartError { message } => { AppServer.close(move app); fail StartError { message } } }
     app

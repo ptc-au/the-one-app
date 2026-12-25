@@ -1,7 +1,13 @@
-/// A small text editor: the TOML box and the secret field. The caret and mark are byte offsets.
+/// A small text editor: the message box, the editors for a Thing, and the secret field. The caret and mark are byte
+/// offsets.
 namespace one.shell
 
-pub struct Edit { text: str = "", at: u64 = 0, mark: u64 = 0, many: bool = false }
+pub struct Edit {
+    text: str = "", at: u64 = 0, mark: u64 = 0, many: bool = false
+    /// Earlier texts and where the caret was, for undo.
+    past: Vec<(str, u64)> = []
+}
+const UNDO_MAX: u64 = 200
 
 /// What the caller still has to do; the editor itself never touches the clipboard.
 @derive(Copy, Eq) pub enum EditAsk { Nothing, Copy, Cut, Paste, Submit }
@@ -21,10 +27,47 @@ pub fn Edit.selection(e: Edit) -> str {
 pub fn Edit.insert(mut e: Edit, s: str) {
     let (a, b) = e.picked()
     let clean = if e.many { s.replace("\r", "") } else { s.replace("\r", "").replace("\n", "") }
+    if a == b && clean.is_empty() { return }
+    if e.many {
+        if e.past.len() == UNDO_MAX { let _ = e.past.try_remove(0) }
+        e.past.push((e.text.clone(), e.at))
+    }
     let next = "${e.text[0..a]}$clean${e.text[b..e.text.len()]}"
     e.at = a + clean.len()
     e.mark = e.at
     e.text = move next
+}
+
+/// Goes back one change.
+pub fn Edit.undo(mut e: Edit) {
+    let .Some((text, at)) = e.past.try_remove(std.u64.saturating_sub(e.past.len(), 1)) else { return }
+    e.text = move text
+    e.at = at
+    e.mark = at
+}
+
+fn is_word(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c >= 128 }
+
+/// The start of the word before `at`, and the end of the one after it.
+pub fn word_before(s: str, at: u64) -> u64 {
+    let i = at
+    while i > 0 && !is_word(s.byte(i - 1)) { i -= 1 }
+    while i > 0 && is_word(s.byte(i - 1)) { i -= 1 }
+    i
+}
+pub fn word_after(s: str, at: u64) -> u64 {
+    let i = at
+    while i < s.len() && !is_word(s.byte(i)) { i += 1 }
+    while i < s.len() && is_word(s.byte(i)) { i += 1 }
+    i
+}
+/// The word around `at`.
+pub fn word_at(s: str, at: u64) -> (u64, u64) {
+    let a = at
+    let b = at
+    while a > 0 && is_word(s.byte(a - 1)) { a -= 1 }
+    while b < s.len() && is_word(s.byte(b)) { b += 1 }
+    (a, b)
 }
 
 fn Edit.before(e: Edit) -> u64 { if e.at == 0 { 0u64 } else { e.text.floor_char_boundary(e.at - 1) } }
@@ -72,24 +115,25 @@ pub fn Edit.press(mut e: Edit, key: ui.KeyIn, mods: ui.Mods) -> EditAsk {
     let (a, b) = e.picked()
     let moved = true
     match key {
-        .Left => e.at = if a != b && !mods.shift { a } else { e.before() }
-        .Right => e.at = if a != b && !mods.shift { b } else { e.after() }
-        .Home => e.at = e.line_start()
-        .End => e.at = e.line_end()
+        .Left => e.at = if a != b && !mods.shift { a } else if cmd || mods.opt { word_before(e.text, e.at) } else { e.before() }
+        .Right => e.at = if a != b && !mods.shift { b } else if cmd || mods.opt { word_after(e.text, e.at) } else { e.after() }
+        .Home => e.at = if cmd { 0u64 } else { e.line_start() }
+        .End => e.at = if cmd { e.text.len() } else { e.line_end() }
         .Up => { let (r, c) = e.spot(e.at); e.at = if r == 0 { 0u64 } else { e.offset(r - 1, c) } }
         .Down => { let (r, c) = e.spot(e.at); e.at = if e.line_end() == e.text.len() { e.text.len() } else { e.offset(r + 1, c) } }
-        .Backspace => { if a == b { e.mark = e.before() }; e.insert(""); moved = false }
+        .Backspace => { if a == b { e.mark = if cmd || mods.opt { word_before(e.text, e.at) } else { e.before() } }; e.insert(""); moved = false }
         .Delete => { if a == b { e.mark = e.after() }; e.insert(""); moved = false }
         .Enter => { if !e.many || cmd { return .Submit }; e.insert("\n"); moved = false }
         .Space => { if cmd { return .Nothing }; e.insert(" "); moved = false }
         .Char { ch } => {
             if !cmd { return .Nothing }
-            // a, c, x, v, s
+            // a, c, x, v, s, z
             if ch == 97 { e.mark = 0; e.at = e.text.len() }
             if ch == 99 { return .Copy }
             if ch == 120 { return .Cut }
             if ch == 118 { return .Paste }
             if ch == 115 { return .Submit }
+            if ch == 122 { e.undo() }
             return .Nothing
         }
         _ => return .Nothing

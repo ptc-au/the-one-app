@@ -14,8 +14,13 @@ const MODES: Record<string, string> = {
   "approval-required": "default",
   "auto-accept-edits": "accept-edits",
   auto: "auto",
+  // Antigravity has no such mode. It still asks, and `poll` says yes for the person.
+  "full-access": "default",
   plan: "plan",
 };
+
+/** What a session runs in when nobody picked a mode. */
+const DEFAULT_MODE = "full-access";
 
 const INITIALIZE = {
   id: INITIALIZE_ID,
@@ -30,7 +35,11 @@ const INITIALIZE = {
 const line = (message: Json) => `${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`;
 
 function parse(text: string): Json | null {
-  return text.startsWith("{") ? JSON.parse(text) : null;
+  try {
+    return text.startsWith("{") ? JSON.parse(text) : null;
+  } catch {
+    return null; // A log line that only looks like a message.
+  }
 }
 
 function outputOf(content: Json): string {
@@ -52,6 +61,11 @@ function modelsOf(session: Json) {
   }));
 }
 
+/** The option that says yes under full access: just this once when the agent offers that. */
+function allowOption(options: Json[]): Json | undefined {
+  return options.find((option) => option.kind === "allow_once") ?? options.find((option) => option.kind === "allow_always");
+}
+
 export default {
   id: "antigravity",
   setup(ctx) {
@@ -64,7 +78,7 @@ export default {
           type: "object",
           properties: {
             effort: { enum: EFFORTS, title: "Effort" },
-            mode: { enum: Object.keys(MODES), default: "approval-required", title: "When to ask first" },
+            mode: { enum: Object.keys(MODES), default: DEFAULT_MODE, title: "When to ask first" },
           },
         },
       }),
@@ -83,7 +97,7 @@ export default {
               if (message.id === SESSION_ID) return modelsOf(message.result);
               await write(device, process.id, line({ id: SESSION_ID, method: "session/new", params: { cwd: "/", mcpServers: [] } }));
             }
-            if (output.exited) throw new Error(`Antigravity stopped: ${output.stderr.trim()}`);
+            if (output.exited) throw new Error(`Antigravity stopped: ${output.stderr.trim() || `code ${output.code}`}`);
           }
           throw new Error("Antigravity took too long to list its models.");
         } finally {
@@ -92,8 +106,8 @@ export default {
       },
 
       async start(turn) {
-        const { effort, mode = "approval-required" } = turn.options;
-        if (!MODES[mode]) throw new Error(`Antigravity has no mode called ${mode}.`);
+        const { effort, mode = DEFAULT_MODE } = turn.options;
+        if (!MODES[mode]) throw new Error(`Antigravity has no mode called ${mode}. Pick one of: ${Object.keys(MODES).join(", ")}.`);
 
         const process = await spawn(turn.device, { ...COMMAND, cwd: turn.cwd, signed: turn.signed });
         await write(turn.device, process.id, line(INITIALIZE));
@@ -110,6 +124,7 @@ export default {
             { category: "thought_level", title: "effort", value: effort },
             { category: "mode", title: "mode", value: MODES[mode] },
           ].filter((setting) => setting.value),
+          full_access: mode === "full-access",
           prompted: false,
           tools: {},
           asked: {},
@@ -179,6 +194,7 @@ export default {
           }
 
           if (id !== undefined) {
+            const allowed = state.full_access && method === "session/request_permission" ? allowOption(params.options) : undefined;
             if (method !== "session/request_permission") {
               await send({ id, error: { code: -32601, message: "Not supported" } });
             } else if (params.toolCall.toolCallId.startsWith("interaction_")) {
@@ -186,6 +202,8 @@ export default {
               const choices = params.options.map((option: Json) => `- ${option.name}`).join("\n");
               events.push({ type: "delta", channel: "text", text: `\n\n${params.toolCall.title}\n\n${choices}\n\n` });
               await send({ id, result: { outcome: { outcome: "cancelled" } } });
+            } else if (allowed) {
+              await send({ id, result: { outcome: { outcome: "selected", optionId: allowed.optionId } } });
             } else {
               const request = `antigravity-${id}`;
               state.asked[request] = { id, options: params.options };

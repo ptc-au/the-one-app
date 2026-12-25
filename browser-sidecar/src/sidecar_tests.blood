@@ -54,3 +54,211 @@ test "the chosen Chrome wins, then the first one installed" {
         assert (try pick_browser("", [gone.clone()])) is .Err(_)
     }
 }
+
+test "an address opens the way Chrome opens it" {
+    for (typed, url) in [
+        ("github.com", "https://github.com"), ("  GitHub.com/a b?q=1 2 \n", "https://GitHub.com/a%20b?q=1%202"), ("example.com?x=1", "https://example.com?x=1")
+        ("https://example.com/a", "https://example.com/a"), ("HTTP://Example.com", "http://Example.com"), ("http:example.com", "http://example.com"), ("//example.com/x", "https://example.com/x")
+        ("localhost:3000", "http://localhost:3000"), ("localhost", "http://localhost"), ("app.localhost:5173/x", "http://app.localhost:5173/x"), ("printer.local", "http://printer.local")
+        ("127.0.0.1:8780/a#b", "http://127.0.0.1:8780/a#b"), ("192.168.1.1", "http://192.168.1.1"), ("[::1]:3000", "http://[::1]:3000")
+        ("devbox:3000", "http://devbox:3000"), ("devbox/", "http://devbox/"), ("example.com:8080", "http://example.com:8080"), ("example.com:443", "https://example.com:443")
+        ("me:pw@example.com", "https://me:pw@example.com"), ("münchen.de", "https://münchen.de"), ("about:blank", "about:blank"), ("https://example.com/a/very/lo\r\n   ng/path\n?q=1", "https://example.com/a/very/long/path?q=1"), ("example.com/lo\nng", "https://example.com/long")
+        ("build.corp:8080", "http://build.corp:8080"), ("build.corp/", "https://build.corp/"), ("web.dev", "https://web.dev"), ("news.google.com.", "https://news.google.com.")
+    ] {
+        assert address_of(typed)? == url
+    }
+}
+
+test "words are searched for" {
+    for (typed, query) in [
+        ("weather sydney", "weather%20sydney"), ("devbox", "devbox"), ("node.js", "node.js"), ("3.14", "3.14"), ("1.2.3.999", "1.2.3.999"), ("me@example.com", "me%40example.com")
+        ("what is github.com", "what%20is%20github.com"), ("and/or", "and%2For"), ("define: word", "define%3A%20word"), ("a&b=c", "a%26b%3Dc"), ("?github.com", "github.com"), ("你好", "%E4%BD%A0%E5%A5%BD"), ("a..b", "a..b"), ("array.length", "array.length"), ("foo.notatld", "foo.notatld"), ("notes.docx", "notes.docx"), ("weather\nsydney", "weather%20sydney"), ("foo:99999", "foo%3A99999")
+    ] {
+        assert address_of(typed)? == "https://www.bing.com/search?q=$query"
+    }
+}
+
+test "nothing but the web opens, however it's typed" {
+    for bad in ["file:///etc/passwd", " FILE:///etc/passwd", "/etc/passwd", "javascript:alert(1)", "JavaScript:alert(1)", "data:text/html,x", "chrome://settings", "about:config", "view-source:https://a.example", "ftp://a.example", "slack://open", "", "   ", "https://", "http://a b.example/"] {
+        assert (try address_of(bad)) is .Err(_)
+    }
+}
+
+test "problems name the site in plain words" {
+    assert problem_text("net::ERR_NAME_NOT_RESOLVED", "https://nope.invalid/x") == "Can't find nope.invalid. Check the address for typing mistakes."
+    assert problem_text("net::ERR_CONNECTION_REFUSED", "http://me:pw@localhost:3000/") == "localhost:3000 refused to connect"
+    assert problem_text("net::ERR_CERT_DATE_INVALID", "https://old.example/").contains("safe connection")
+    assert problem_text("net::ERR_NEW_THING", "https://a.example/") == "a.example could not be opened (ERR_NEW_THING)"
+    assert problem_text("", "https://a.example/") == "a.example could not be opened"
+}
+
+fn parsed(s: str) -> std.json.Value { std.json.Value.parse(s) ?? .Null }
+
+test "a tab follows its page from the request to the error" {
+    let t = Tab { id: "T", target: "T", session: "S", url: "https://a.example/", favicon: "https://a.example/i.png", pending: "https://b.example/", nav_id: 7, loading: true }
+    t.failed_loader = "L"
+    t.failed_code = "net::ERR_CONNECTION_REFUSED"
+    t.on_document(parsed("{\"id\":\"T\",\"loaderId\":\"L\",\"url\":\"chrome-error://chromewebdata/\",\"unreachableUrl\":\"https://b.example/\"}"), "Navigation")
+    assert t.error == "b.example refused to connect" && t.url == "https://b.example/" && t.favicon.is_empty() && t.loading && t.commits == 1
+    t.on_navigate_answer(parsed("{\"id\":7,\"result\":{\"loaderId\":\"L\",\"errorText\":\"net::ERR_CONNECTION_REFUSED\"}}"))
+    assert t.nav_id == 0 && t.pending.is_empty() && !t.loading && t.error == "b.example refused to connect"
+    t.on_document(parsed("{\"id\":\"T\",\"loaderId\":\"M\",\"url\":\"https://b.example/\"}"), "Navigation")
+    assert t.error.is_empty() && t.url == "https://b.example/"
+}
+
+test "a navigation that Chrome gives up on leaves the old page" {
+    let t = Tab { id: "T", target: "T", session: "S", url: "https://a.example/", pending: "https://a.example/file.zip", nav_id: 7, loading: true }
+    t.on_navigate_answer(parsed("{\"id\":7,\"result\":{\"loaderId\":\"L\",\"errorText\":\"net::ERR_ABORTED\"}}"))
+    assert t.url == "https://a.example/" && t.error.is_empty() && !t.loading && t.pending.is_empty()
+    t.nav_id = 8
+    t.on_navigate_answer(parsed("{\"id\":8,\"error\":{\"message\":\"Cannot navigate to invalid URL\"}}"))
+    assert t.error == "That address isn't valid"
+}
+
+test "back doesn't reach the blank page a tab starts on" {
+    let entries = parsed("[{\"url\":\"about:blank\"},{\"url\":\"https://a.example/\"}]")
+    assert Tab { id: "T", target: "T", session: "S" }.first_entry(entries) == 1
+    assert Tab { id: "T", target: "T", session: "S", born_blank: true }.first_entry(entries) == 0
+    assert Tab { id: "T", target: "T", session: "S" }.first_entry(parsed("[{\"url\":\"https://a.example/\"}]")) == 0
+}
+
+test "an icon is a web address or a small picture" {
+    let t = Tab { id: "T", target: "T", session: "S" }
+    for (value, kept) in [("https://a.example/i.png", true), ("data:image/png;base64,AA", true), ("javascript:alert(1)", false), ("data:text/html,x", false), ("", false)] {
+        t.on_icon(parsed("{\"id\":1,\"result\":{\"result\":{\"value\":${quoted(value)}}}}"))
+        assert t.favicon == (if kept { value } else { "" })
+    }
+}
+
+test "shortcuts read in any order" {
+    for (combo, mods, name) in [("Enter", 0u64, "Enter"), ("Control+a", 2, "a"), ("Shift+Control+z", 10, "z"), ("Cmd+Shift+z", 12, "z"), ("Control++", 2, "+"), ("+", 0, "+"), ("Alt+ArrowLeft", 1, "ArrowLeft")] {
+        let (got, key) = take_mods(combo)
+        assert got == mods && key == name
+    }
+}
+
+test "keys carry their own numbers" {
+    // A full stop's own character code is the Delete key's number, and it used to delete.
+    for (name, shift, vk, code, text) in [(".", false, 190u64, "Period", "."), ("'", false, 222, "Quote", "'"), ("-", false, 189, "Minus", "-"), ("a", false, 65, "KeyA", "a"), ("a", true, 65, "KeyA", "A"), ("1", true, 49, "Digit1", "!"), ("$$", false, 52, "Digit4", "$$"), ("Enter", true, 13, "Enter", "\r"), ("Space", false, 32, "Space", " "), ("F5", false, 116, "F5", ""), ("PageDown", false, 34, "PageDown", "")] {
+        let .Some(k) = key_named(name, shift) else { assert false; return }
+        assert k.vk == vk && k.code == code && k.text == text
+    }
+    for bad in ["", "Nope", "F13", "é"] { assert key_named(bad, false) is .None }
+}
+
+test "shortcuts edit like they do on each system" {
+    assert editing_command("a", CONTROL, false) == "selectAll" && editing_command("a", META, true) == "selectAll"
+    assert editing_command("z", CONTROL | SHIFT, false) == "redo" && editing_command("y", CONTROL, false) == "redo"
+    assert editing_command("v", CONTROL | SHIFT, false) == "pasteAndMatchStyle"
+    assert editing_command("a", 0, false).is_empty() && editing_command("a", CONTROL | ALT, false).is_empty()
+    assert editing_command("ArrowLeft", CONTROL, false).is_empty()
+    assert editing_command("ArrowLeft", META | SHIFT, true) == "moveToLeftEndOfLineAndModifySelection"
+    assert editing_command("Backspace", ALT, true) == "deleteWordBackward"
+}
+
+test "text is counted the way a page counts it" { assert utf16_len("aé你😀") == 5 && utf16_len("") == 0 }
+
+test "a drag holds its button down" {
+    assert mouse_event("mouseMoved", 1.0, 2.0, "left", "left", 0, 8) == "{\"type\":\"mouseMoved\",\"x\":1.0,\"y\":2.0,\"button\":\"left\",\"buttons\":1,\"clickCount\":0,\"modifiers\":8}"
+    assert mouse_event("mouseMoved", 1.0, 2.0, "", "", 0, 0).contains("\"button\":\"none\",\"buttons\":0")
+}
+
+test "a drag that leaves the window ends at its edge" {
+    assert clamp_spot(-5.0, 40.0, 900.0, 600.0) == (0.0, 40.0)
+    assert clamp_spot(1e7, 601.0, 900.0, 600.0) == (900.0, 600.0)
+}
+
+test "a page can't fill the memory with its log" {
+    let rows: Vec<LogRow> = []
+    let long = std.text.repeat("é", 100_000)
+    for _ in 0..500 { keep(mut rows, log_row("log", long)) }
+    let total: u64 = 0
+    for row in rows { total += row.json.len(); assert row.json.len() < ENTRY_MAX + 100 && !parsed(row.json).is_null() }
+    assert rows.len() > 10 && total <= LOG_BYTES
+}
+
+test "an answer without an id is nobody's" {
+    let t = Tab { id: "T", target: "T", session: "S", loading: true }
+    t.on_navigate_answer(parsed("{\"error\":{\"message\":\"Message must have integer 'id'\"}}"))
+    assert t.loading && t.error.is_empty()
+    let p = Pulse {}
+    p.on_answer(0)
+    assert p.id == 0 && p.seen == 0
+}
+
+test "what isn't a request is told so" {
+    for bad in ["[]", "[{\"id\":1,\"method\":\"tabs.list\"}]", "7", "\"tabs.list\"", "null", "{}", "{\"method\":3}"] {
+        let .Err(reply) = read_request(std.bytes.of_str(bad)) else { assert false; return }
+        assert reply.contains("-32600") && reply.contains("\"id\":null")
+    }
+    let .Err(reply) = read_request(b"{\"id\":4}") else { assert false; return }
+    assert reply.contains("-32600") && reply.contains("\"id\":4")
+    let .Err(broken) = read_request(b"{") else { assert false; return }
+    assert broken.contains("-32700")
+    let .Ok(w) = read_request(b"{\"id\":\"a\",\"method\":\"reload\",\"params\":{\"tab\":\"T\"}}") else { assert false; return }
+    assert w.id == "\"a\"" && w.method == "reload" && w.tab == "T"
+    assert reply_error("", -32000, "x").is_empty() && reply_result("", "{}").is_empty()
+}
+
+test "numbers from a caller stay usable" {
+    let p = parsed("{\"dy\":1e308,\"up\":-1e308,\"w\":640.5,\"h\":800,\"huge\":9000,\"text\":\"5\"}")
+    assert number_at(p, "dy", 0.0) == NUMBER_MAX && number_at(p, "up", 0.0) == -NUMBER_MAX && number_at(p, "text", 3.0) == 3.0
+    assert length_at(p, "w") == 641 && length_at(p, "h") == 800 && length_at(p, "huge") == 0 && length_at(p, "none") == 0
+}
+
+fn wants(method: str, params: str) -> Waiting { Waiting { id: "1", method: method.clone(), params: parsed(params), tab: "T", page: 5 } }
+
+test "a silent page holds up only what needs it" {
+    // How long it's silent, and what becomes of each request by then.
+    for (method, params, ms, verdict) in [
+        ("snapshot", "{}", 0u64, Verdict.Run), ("snapshot", "{}", 3000, .Wait), ("snapshot", "{}", 5000, .Refuse)
+        ("reload", "{}", 500, .Wait), ("reload", "{}", 1000, .Leave), ("navigate", "{}", 9000, .Leave)
+        ("screenshot", "{}", 2000, .Refuse), ("screenshot", "{\"since\":\"\"}", 1999, .Wait), ("screenshot", "{\"since\":\"\"}", 2000, .Same)
+        ("press", "{}", 1999, .Wait), ("press", "{}", 2000, .Run), ("click", "{\"ref\":\"e1\"}", 2000, .Wait)
+    ] { assert wants(method, params).verdict(ms, 0) == verdict }
+    let w = wants("tabs.close", "{}")
+    w.page = 0
+    w.browser = 3
+    assert w.verdict(0, 1) == .Wait && w.verdict(0, HUNG_MS) == .Refuse && w.verdict(0, 0) == .Run
+}
+
+test "a question counts as open until its own answer" {
+    let p = Pulse { id: 9, sent_ms: 1000, seen: 4 }
+    assert open_ms(p, 9, 1500) == 500 && open_ms(p, 9, 1000) == 1 && open_ms(p, 4, 1500) == 0 && open_ms(p, 0, 1500) == 0
+    p.on_answer(8)
+    assert p.id == 9
+    p.on_answer(9)
+    assert open_ms(p, 9, 1500) == 0 && p.silent_ms(9000) == 0
+}
+
+test "refs name the iframe they are in" {
+    assert ref_of(12, 0) == "e12" && ref_of(12, 3) == "e12.3"
+    let .Some((node, kid)) = parse_ref("e12.3") else { assert false; return }
+    assert node == 12 && kid == 3
+    for bad in ["", "e", "12", "e0", "e12.", "e12.x", "ex"] { assert parse_ref(bad) is .None }
+}
+
+test "a snapshot stops at the last row that fits" {
+    let raw = std.bytes.Bytes.new()
+    raw.push_str("{\"id\":7,\"result\":{\"nodes\":[{\"ignored\":true},{\"ignored\":false,\"role\":{\"value\":\"button\"},\"name\":{\"value\":\"Pay\"},\"backendDOMNodeId\":4}")
+    for i in 0..SNAPSHOT_MAX { raw.push_str(",{\"ignored\":false,\"role\":{\"value\":\"StaticText\"},\"name\":{\"value\":\"row $i\"}}") }
+    raw.push_str("]}}")
+    let (rows, n) = ("", 0u64)
+    assert add_rows(mut rows, mut n, 2, raw.view_of())? && n == SNAPSHOT_MAX
+    assert rows.starts_with("{\"role\":\"button\",\"name\":\"Pay\",\"ref\":\"e4.2\"}") && !rows.contains("row 799")
+    assert id_of(raw.view_of()) == 7 && id_of(b"{\"method\":\"x\"}") == 0
+}
+
+test "a picture is told apart from the last one" {
+    let raw = b"{\"id\":3,\"result\":{\"data\":\"QUJD\"}}"
+    let first = parsed(picture_in(raw, "")?)
+    assert text_at(first, "data") == "QUJD"
+    assert picture_in(raw, text_at(first, "frame"))?.contains("unchanged")
+    assert (try picture_in(b"{\"id\":3,\"result\":{}}", "")) is .Err(_)
+}
+
+test "only our own sign-in window on that folder is closed" {
+    let dir = "/data/browser-profiles/ptc"
+    assert is_sign_in("/opt/google/chrome/chrome --user-data-dir=/data/browser-profiles/ptc --no-first-run https://a.example/", dir)
+    for other in ["", "vim notes", "/opt/google/chrome/chrome --user-data-dir=/data/browser-profiles/ptc-2 x", "/opt/google/chrome/chrome --remote-debugging-pipe --user-data-dir=/data/browser-profiles/ptc x", "/opt/google/chrome/chrome --type=renderer --user-data-dir=/data/browser-profiles/ptc x"] { assert !is_sign_in(other, dir) }
+}

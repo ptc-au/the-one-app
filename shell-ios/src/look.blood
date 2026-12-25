@@ -10,6 +10,7 @@ pub const FILL2: u32 = 0x353535
 pub const LINE: u32 = 0x2f2f2f
 pub const EDGE: u32 = 0x767676
 pub const GOLD: u32 = 0xdcb35c
+pub const GOLD_ON: u32 = 0xe8c67a
 pub const INK: u32 = 0x1b1503
 pub const BAD: u32 = 0xf28b80
 pub const GOOD: u32 = 0x86c79d
@@ -19,6 +20,9 @@ pub const TEAL: u32 = 0x80c5bf
 pub const ROSE: u32 = 0xe2a3ba
 pub const GREY: u32 = 0xb4b4b1
 pub const CLAUDE: u32 = 0xe08a68
+
+/// For what needs a person but isn't broken.
+pub const AMBER: u32 = 0xf0b04a
 
 /// Space left and right of every screen.
 pub const SIDE: f32 = 16.0
@@ -43,17 +47,26 @@ fn mix_part(rgb: u32, under: u32, shift: u32, a: f32) -> u8 {
 
 pub fn px(n: f32) -> ui.Sizing { .Fixed { pt: n } }
 
+/// How much larger than usual the phone's owner wants text. As with CSS's rem, it is the size of the root's font.
+pub fn zoom(v: ui.View<Msg>) -> f32 { v.decl.styles[v.decl.style[0].to_u64()].font.scale }
+
+pub fn font(v: ui.View<Msg>, size: f32, face: u8 = ui.FACE_REGULAR) -> ui.Font { ui.Font.sized(size * zoom(v), face) }
+
+/// The height of a row of text, which grows with the text but never shrinks under what a finger needs.
+pub fn tall(v: ui.View<Msg>, h: f32) -> ui.Sizing { px(h * std.num.max(zoom(v), 1.0)) }
+
 pub fn say(mut v: ui.View<Msg>, key: str, s: str, rgb: u32 = T1, size: f32 = BODY, face: u8 = ui.FACE_REGULAR) {
-    let st = v.style(ui.Style { color: .Some(tone(rgb)), font: ui.Font.sized(size, face) })
+    let st = v.style(ui.Style { color: .Some(tone(rgb)), font: font(v, size, face) })
     v.text(key, s, st)
 }
 
 /// One line that gives way to its neighbours, cut with an ellipsis when it doesn't fit.
 pub fn line(mut v: ui.View<Msg>, key: str, s: str, room: f32, rgb: u32 = T1, size: f32 = BODY, face: u8 = ui.FACE_REGULAR) {
-    let font = ui.Font.sized(size, face)
+    let font = font(v, size, face)
     let st = v.style(ui.Style { color: .Some(tone(rgb)), font })
     let one = s.replace("\n", " ")
-    if v.measure_text(one, font) <= room { v.text_box(key, one, px(room), .Hug, st); return }
+    let wide = v.measure_text(one, font)
+    if wide <= room { v.text_box(key, one, px(std.num.min(wide + 1.0, room)), .Hug, st); return }
     // Halve the range instead of dropping letters one by one: names can be long.
     let low: u64 = 0
     let high = one.len()
@@ -101,12 +114,10 @@ pub fn wrap(s: str, room: f32, measure: |str| -> f32) -> str {
 }
 
 pub fn prose(mut v: ui.View<Msg>, key: str, s: str, room: f32, rgb: u32 = T1, size: f32 = BODY, face: u8 = ui.FACE_REGULAR) {
-    let font = ui.Font.sized(size, face)
+    let font = font(v, size, face)
     let out = wrap(s, room, |t| v.measure_text(t, font))
     say(mut v, key, out, rgb, size, face)
 }
-
-pub fn code(mut v: ui.View<Msg>, key: str, s: str, rgb: u32 = T2, size: f32 = 13.0) { say(mut v, key, s, rgb, size, ui.FACE_MONO) }
 
 /// An SF Symbol.
 pub fn icon(mut v: ui.View<Msg>, key: str, name: str, size: f32 = 20.0, rgb: u32 = T2) {
@@ -141,7 +152,7 @@ pub fn icon_button(mut v: ui.View<Msg>, key: str, name: str, label: str, move ms
 @derive(Copy, Eq) pub enum Weight { Main, Plain, Danger }
 
 pub fn button(mut v: ui.View<Msg>, key: str, label: str, weight: Weight, move msg: Msg) {
-    let (bg, over, fg) = match weight { .Main => (T1, 0xffffffu32, BG), .Plain => (FILL, FILL2, T1), .Danger => (FILL, FILL2, BAD) }
+    let (bg, over, fg) = match weight { .Main => (GOLD, GOLD_ON, INK), .Plain => (FILL, FILL2, T1), .Danger => (FILL, FILL2, BAD) }
     v.stack(key, ui.Box { w: .Hug, h: px(TOUCH) }) { mut v =>
         press(mut v, label, ui.Style { radius: 10.0, bg: .Some(tone(bg)), pressed_bg: .Some(tone(over)) }, 0, move msg)
         v.row("face", ui.Box { w: .Hug, h: .Fill, align: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v => { v.decorative(); say(mut v, "t", label, fg, 15.0, ui.FACE_MEDIUM) } }
@@ -153,37 +164,13 @@ pub fn tile(mut v: ui.View<Msg>, key: str, name: str, rgb: u32) {
     v.row(key, ui.Box { style: st, w: px(34.0), h: px(34.0), align: .Center, justify: .Center }) { mut v => icon(mut v, "i", name, 19.0, rgb) }
 }
 
-pub struct Pill { label: str, on: bool, msg: Msg }
-
-/// Pills over as many rows as they need. The host only scrolls up and down, so a sideways strip would hide some.
-pub fn pills(mut v: ui.View<Msg>, key: str, items: Vec<Pill>, room: f32) {
-    let font = ui.Font.sized(15.0, ui.FACE_MEDIUM)
-    let rows: Vec<Vec<u64>> = []
-    let used: f32 = 0.0
-    for i in 0..items.len() {
-        let w = std.num.min(v.measure_text(items[i].label, font) + 29.0, room)
-        if rows.is_empty() || used + 8.0 + w > room { rows.push([i]); used = w } else {
-            let last = rows.len() - 1
-            rows[last].push(i)
-            used += 8.0 + w
-        }
-    }
-    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
-        for r in 0..rows.len() {
-            v.row_ix(r, ui.Box { w: .Fill, h: px(38.0), gap: 8.0 }) { mut v =>
-                for i in rows[r] {
-                    let p = items[i]
-                    v.stack_ix(i, ui.Box { w: .Hug, h: px(38.0) }) { mut v =>
-                        press(mut v, p.label, ui.Style { radius: 19.0, bg: .Some(if p.on { mix(GOLD, 0.2) } else { tone(FILL) }) }, if p.on { ui.SELECTED } else { 0u8 }, p.msg.clone())
-                        v.row("face", ui.Box { w: .Hug, h: .Fill, align: .Center, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
-                            v.decorative()
-                            let wide = std.num.min(v.measure_text(p.label, font) + 1.0, room - 28.0)
-                            line(mut v, "t", p.label, wide, if p.on { GOLD } else { T1 }, 15.0, ui.FACE_MEDIUM)
-                        }
-                    }
-                }
-            }
-        }
+/// A button that shares its row evenly with the others in it. One that isn't `on` can't be pressed and looks it.
+pub fn wide_button(mut v: ui.View<Msg>, label: str, weight: Weight, move msg: Msg, on: bool = true) {
+    let (bg, over, fg) = match weight { .Main => (GOLD, GOLD_ON, INK), .Plain => (FILL2, 0x424242u32, T1), .Danger => (FILL2, 0x424242u32, BAD) }
+    if !on { bg = FILL; over = FILL; fg = T2 }
+    v.stack(label, ui.Box { w: .Fill, h: .Fill, min_h: TOUCH }) { mut v =>
+        press(mut v, label, ui.Style { radius: 11.0, bg: .Some(tone(bg)), pressed_bg: .Some(tone(over)) }, if on { 0u8 } else { ui.DISABLED }, move msg)
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => { v.decorative(); say(mut v, "t", label, fg, BODY, ui.FACE_SEMIBOLD) } }
     }
 }
 
@@ -198,11 +185,33 @@ pub fn kind_mark(kind: str) -> (str, u32) {
     }
 }
 
+/// What people call a type of Thing. One this app doesn't know keeps its own words.
+pub fn kind_label(kind: str) -> str {
+    match kind {
+        "link" => "Link", "repo" => "Code repository", "terminal" => "Terminal", "server-service" => "App", "device-service" => "App on a device"
+        "database" => "Database", "widget" => "Widget", "server-encrypted" => "Saved key", "e2e-encrypted" => "Private secret", "file" => "File"
+        "folder" => "Folder", "agents-md" => "Agent instructions", "agent-skill" => "Agent skill", "mcp-server" => "Agent tools"
+        "browser-profile" => "Browser profile", "schedule" => "Schedule", _ => plain_words(kind)
+    }
+}
+
+/// "agent-board" as "Agent board".
+pub fn plain_words(id: str) -> str {
+    let s = id.replace("-", " ").replace("_", " ").replace(".", " ").trim()
+    if s.is_empty() || !s.is_char_boundary(1) { return s }
+    let first = s.byte(0)
+    if first < 97 || first > 122 { return s }
+    let out = std.bytes.Bytes.new()
+    out.push_byte(first - 32)
+    out.push_str(s[1..s.len()])
+    std.text.from_utf8_lossy(out.view_of())
+}
+
 pub fn device_icon(os: str) -> str {
     match os { "macos" => "laptopcomputer", "ios" => "iphone", "linux" => "desktopcomputer", _ => "display" }
 }
 
-/// What people call a driver. Core only sends its id. One it doesn't know keeps its own name.
+/// What people call a driver. The server only sends its id. One it doesn't know keeps its own name.
 pub fn driver_label(driver: str) -> str {
     match driver { "claude-code" => "Claude Code", "antigravity" => "Antigravity", "codex" => "Codex", "opencode" => "OpenCode", "acp" => "ACP", _ => driver.clone() }
 }

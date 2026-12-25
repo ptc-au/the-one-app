@@ -1,5 +1,6 @@
 name = "github"
 title = "GitHub"
+workspace = "GitHub"
 params = { repo = { title = "Repo", example = "octocat/hello-world" } }
 
 [[thing]]
@@ -48,6 +49,6 @@ config = { url = "https://github.com/{{repo}}" }
 [[thing]]
 id = "widget"
 type = "widget"
-title = "Pull requests"
+title = "GitHub pull requests"
 connect = [{ as = "service", to = "service" }]
-config = { code_file = "widget.ts", sizes = ["bar", "small", "medium", "large"], placements = ["home", "menu-bar", "widgetkit"], refresh_seconds = 300, refresh_on = ["pull_request", "check_run"] }
+config = { code_file = "widget.ts", sizes = ["bar", "small", "medium", "large"], placements = ["home", "menu-bar", "widgetkit"], refresh_seconds = 120, refresh_on = ["pull_request", "check_run"] }

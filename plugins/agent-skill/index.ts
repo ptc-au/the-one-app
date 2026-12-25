@@ -9,19 +9,18 @@ const isSkillName = (name: string) => /^[a-z0-9]+(-[a-z0-9]+)*$/.test(name) && n
 
 const pathOf = (name: string) => `${SKILLS_FOLDER}/${name}/SKILL.md`;
 
-// Reads one line of the header at the top of a SKILL.md, or a folded block under it.
+// Reads one field of the header at the top of a SKILL.md. Its text can go on in indented lines below it.
 function headerField(header: string, key: string): string {
   const lines = header.split("\n");
   const start = lines.findIndex((line) => line.startsWith(`${key}:`));
   if (start < 0) return "";
   const first = lines[start].slice(key.length + 1).trim();
-  if (!/^[|>][+-]?$/.test(first)) return first.replace(/^(["'])(.*)\1$/, "$2");
-  const block = [];
+  const block = /^[|>][+-]?$/.test(first) ? [] : [first];
   for (const line of lines.slice(start + 1)) {
     if (line.trim() && !/^\s/.test(line)) break;
     block.push(line.trim());
   }
-  return block.join(" ").trim();
+  return block.join(" ").trim().replace(/^(["'])(.*)\1$/, "$2");
 }
 
 function parseSkill(text: string): { name: string; description: string } {
@@ -122,7 +121,7 @@ export default {
           // The signature goes along, so the device can check the text before its agent sees it.
           handler(_input, { call: { thing } }) {
             const signed = signedIn(thing);
-            if (!signed) throw new Error(`${thing.title} is empty.`);
+            if (!signed) throw new Error(`${thing.title} has no instructions yet. Write them with skill_write.`);
             return { path: signed.payload.path, text: signed.payload.text, signed };
           },
         },

@@ -13,26 +13,22 @@ priv const STARTER_DEVICE: str = "Linux Box"
 
 /// The first type that needs a driver and a device, with `driver`, or for `""` the first driver for it in the
 /// network's own list of plugins.
-priv fn find_starter(app: AppServer, driver: str) -> Option<Starter> needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
-    let file = app.with_core(|mut c: Core| -> str { std.path.join(c.cfg.plugins_dir, "manifest.toml") })
-    let text = try { std.sys.Fs.read_text(file)? } catch { _ => return .None }
+pub fn Core.find_starter(c: Core, driver: str) -> Option<Starter> needs { std.sys.Fs } fails { Fault } {
+    let text = try { std.sys.Fs.read_text(std.path.join(c.cfg.plugins_dir, "manifest.toml"))? } catch { _ => return .None }
     let listed = [text_or(p, "id", "") for p in items(toml_object(text)?, "plugin")?]
-    app.with_plugins(|mut host: one.core.plugin_host.PsHost| -> Option<Starter> {
-        for t in host.registry.things {
-            let needed = text_list(object_of(t.config_schema_json), "required")
-            if !t.is_workspace_type || !t.leaf || !needed.contains("driver") || !needed.contains("device") { continue }
-            for id in listed {
-                for p in host.registry.providers {
-                    if p.plugin_id != id || (driver != "" && p.provider_id != driver) { continue }
-                    if !(host.registry.contract(p.contract) is .Some(k) && k.plugin_id == t.plugin_id) { continue }
-                    let title = p.provider_id.clone()
-                    for x in host.plugins { if x.manifest.id == id { title = x.manifest.name.clone() } }
-                    return .Some(Starter { type_id: t.type_id.clone(), driver: p.provider_id.clone(), title })
-                }
+    let registry = c.memory.loaded.registry.clone()
+    for t in registry.things {
+        let needed = text_list(object_of(t.config_schema_json), "required")
+        if !t.is_workspace_type || !t.leaf || !needed.contains("driver") || !needed.contains("device") { continue }
+        for id in listed {
+            for p in registry.providers {
+                if p.plugin_id != id || (driver != "" && p.provider_id != driver) { continue }
+                if !(registry.contract(p.contract) is .Some(k) && k.plugin_id == t.plugin_id) { continue }
+                return .Some(Starter { type_id: t.type_id.clone(), driver: p.provider_id.clone(), title: c.memory.loaded.names.lookup(id) ?? p.provider_id.clone() })
             }
         }
-        .None
-    })
+    }
+    .None
 }
 
 /// Makes the first workspaces, and puts the Things and a first conversation in the owner's private one. A folder
@@ -41,8 +37,8 @@ priv fn seed(app: AppServer) needs { Hosted, std.sys.Stdio } fails { Fault } {
     let caller = app.with_core(|mut c: Core| -> one.core.world.Caller {
         one.core.world.Caller.User { user_id: try { c.store.get_user_by_email(c.cfg.dev_user_email)?.id.clone() } catch { e => fail store_fault(e) } }
     })?
-    let starter = find_starter(app, "")?
     app.with_core(|mut c: Core| {
+        let starter = c.find_starter("")?
         let root = c.create(caller, seed_workspace(.None, "Home", false))?
         let own = c.create(caller, seed_workspace(.Some(root.id.clone()), "andre", true))?
         let _ = c.create(caller, seed_workspace(.Some(root.id.clone()), "ptc", false))?
@@ -59,18 +55,18 @@ priv fn seed(app: AppServer) needs { Hosted, std.sys.Stdio } fails { Fault } {
             c.connect(caller, from, to, l.label, l.allow)?
         }
         if starter is .Some(s) {
-            let shape = c.shape_of(s.type_id)
-            let _ = c.create(caller, starter_node(s, own.id, s.title, STARTER_DEVICE, shape)?)?
+            let settings = object_of("{\"device\":${quoted(STARTER_DEVICE)},\"options\":{\"mode\":${quoted(DEFAULT_MODE)}}}")
+            let _ = c.create(caller, starter_node(s, own.id, s.title, settings, c.shape_of(s.type_id))?)?
         }
     })?
     // Everything is connected now, so plugins can read which tools the Things' code adds.
     deliver_events(app)
 }
 
-priv fn starter_node(s: Starter, workspace: str, title: str, device: str, shape: TypeShape) -> NewNode fails { Fault } {
+priv fn starter_node(s: Starter, workspace: str, title: str, settings: std.json.Value, shape: TypeShape) -> NewNode fails { Fault } {
     NewNode {
         type_id: s.type_id.clone(), parent_id: .Some(workspace.clone()), title: title.clone(),
-        config: new_config(object_of("{\"driver\":${quoted(s.driver)},\"device\":${quoted(device)}}"))?,
+        config: new_config(merge_objects(object_of("{\"driver\":${quoted(s.driver)}}"), settings))?,
         is_workspace: shape.is_workspace, leaf: shape.leaf,
     }
 }
@@ -123,6 +119,7 @@ pub fn Core.seed_set(
             is_workspace: shape.is_workspace, leaf: shape.leaf,
         })?
         made.insert(key.clone(), n.id.clone())
+        c.note_seeded(key, n.id, n.title, code)?
         if text_at(config, "schema_file") is .Some(name) { run_script(c.db_file("things", n.id)?, read_seed_file(dir, name)?)? }
         if type_id == one.core.store.SERVER_ENCRYPTED && (bool_at(config, "generate") ?? false) {
             let secret = one.core.crypto.random_hex(32)
@@ -140,6 +137,92 @@ pub fn Core.seed_set(
             links.push(SeedLink { from: key.clone(), to: target, label: need_text(l, "as")?, allow: allow_rules_in(l, "allow")? })
         }
     }
+}
+
+// --- Newer versions of the code ---
+
+/// Things made this soon after the first workspace came from the seed, in a database from before `seeded_things`.
+priv const FIRST_START_MS: i64 = 60_000
+
+pub fn Core.note_seeded(mut c: Core, key: str, id: str, title: str, code: str) needs { std.sys.Fs, one.core.crypto.Sodium } fails { Fault } {
+    let _ = c.write("INSERT OR REPLACE INTO seeded_things(key, thing_id, title, code_hash) VALUES(?, ?, ?, ?)", [text(key), text(id), text(title), text(hash_of(code))])?
+}
+
+priv fn hash_of(code: str) -> str needs { one.core.crypto.Sodium } { one.core.crypto.sha256_or_blake2b_hex(std.bytes.of_str(code)) }
+
+/// Gives the Things that were seeded the code and names that `things_dir` has now. A folder that can't be read is
+/// reported and skipped.
+priv fn refresh_seeds(app: AppServer) needs { Hosted, std.sys.Stdio } {
+    let problems = try app.with_core(|mut c: Core| -> Vec<str> {
+        let owner = one.core.world.Caller.User { user_id: try { c.store.get_user_by_email(c.cfg.dev_user_email)?.id.clone() } catch { e => fail store_fault(e) } }
+        let out: Vec<str> = []
+        for set in c.seed_sets()? {
+            let done = try c.refresh_set(owner, set)
+            if done is .Err(e) { out.push("${set}: ${e.message}") }
+        }
+        out
+    })
+    match problems {
+        .Ok(list) => for p in list { std.sys.Stdio.eprintln(p) },
+        .Err(e) => std.sys.Stdio.eprintln("the Things weren't updated: ${e.message}"),
+    }
+    // So plugins read which tools the new code adds.
+    deliver_events(app)
+}
+
+/// Changes only `code` and the name, and each only when it's new in the folder. So what someone changed here stays until
+/// then, and the Thing's history has it after that. A name someone gave a Thing stays for good. What was deleted stays
+/// deleted.
+pub fn Core.refresh_set(mut c: Core, caller: one.core.world.Caller, set: str) needs { Base } fails { Fault } {
+    let dir = std.path.join(c.cfg.things_dir, set)
+    let spec = toml_object(read_seed_file(dir, "thing.toml")?)?
+    // Those with `params` are never seeded.
+    if !members(object_of(raw_at(spec, "params", "{}"))).is_empty() { return }
+    let found: Map<str, str> = Map.new()
+    for t in items(spec, "thing")? {
+        let .Some(file) = text_at(object_of(raw_at(t, "config", "{}")), "code_file") else { continue }
+        let (own_id, type_id, title) = (need_text(t, "id")?, need_text(t, "type")?, need_text(t, "title")?)
+        let key = "${set}#${own_id}"
+        let code = read_seed_file(dir, file)?
+        let rows = c.rows("SELECT thing_id, title, code_hash FROM seeded_things WHERE key = ?", [text(key)])?
+        let (id, old_title, old_hash) = if rows.is_empty() { (c.find_seeded(t, type_id, title, found)?, "", "") } else { (cell(rows[0], 0), cell(rows[0], 1), cell(rows[0], 2)) }
+        found.insert(own_id, id.clone())
+        let .Some(n) = c.node(id)? else { continue }
+        if n.type_id != type_id { continue }
+        let is_new = hash_of(code) != old_hash && text_or(n.config(), "code", "") != code
+        let is_renamed = title != old_title && n.title != title && (old_title.is_empty() || n.title == old_title)
+        if is_new || is_renamed {
+            let change: Option<std.json.Value> = if is_new { .Some(object_of("{\"code\":${quoted(code)}}")) } else { .None }
+            let name: Option<str> = if is_renamed { .Some(title.clone()) } else { .None }
+            let _ = c.update(caller, id, name, change)?
+        }
+        if title != old_title || hash_of(code) != old_hash { c.note_seeded(key, id, title, code)? }
+    }
+}
+
+/// The Thing that an older version seeded for `t`, or `""`. It was made at the first start, and has the name `t` has or
+/// is the only one connected to the same Things of its folder, as the widgets whose names changed are.
+priv fn Core.find_seeded(mut c: Core, t: std.json.Value, type_id: str, title: str, found: Map<str, str>) -> str needs { Base } fails { Fault } {
+    let first: i64 = 0
+    for w in try { c.store.list_workspaces()? } catch { e => fail store_fault(e) } { if first == 0 || w.created_at < first { first = w.created_at } }
+    let taken = [cell(r, 0) for r in c.rows("SELECT thing_id FROM seeded_things", [])?]
+    let near: Vec<one.core.store.Thing> = []
+    for x in try { c.store.list_things_of_type(type_id)? } catch { e => fail store_fault(e) } {
+        if x.created_at - first > FIRST_START_MS || taken.contains(x.id) { continue }
+        if x.name == title { return x.id.clone() }
+        near.push(x.clone())
+    }
+    let links = items(t, "connect")?
+    let same: Vec<str> = []
+    for x in near {
+        let fits = !links.is_empty()
+        for l in links {
+            let to = found.lookup(need_text(l, "to")?) ?? ""
+            if to.is_empty() || !(c.connection(x.id, need_text(l, "as")?)? is .Some(conn) && conn.to_thing == to) { fits = false }
+        }
+        if fits { same.push(x.id.clone()) }
+    }
+    if same.len() == 1 { same[0].clone() } else { "" }
 }
 
 priv fn read_seed_file(dir: str, name: str) -> str needs { std.sys.Fs } fails { Fault } {

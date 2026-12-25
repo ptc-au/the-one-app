@@ -1,0 +1,198 @@
+/// Turns a session into a page: what was said, what was done, and what is going on now.
+namespace one.shell
+
+pub fn tool_mark(kind: str) -> Mark {
+    match kind { "command" => .Command, "edit" => .Edit, "read" => .Read, "search" => .Search, "fetch" => .Fetch, "mcp" => .Mcp, _ => .Other }
+}
+
+/// The first line of a text, for a row that stands for all of it.
+pub fn first_line(s: str) -> str {
+    for row in s.split("\n") { let one = row.trim(); if !one.is_empty() { return one.clone() } }
+    ""
+}
+
+fn counted(n: u64, one: str, many: str) -> str { if n == 1 { "$n $one" } else { "$n $many" } }
+
+/// "Ran 2 commands, edited 1 file · 3 steps".
+pub fn work_title(tools: Vec<Tool>) -> str {
+    let n = [0u64 for _ in 0..7]
+    let paths: Vec<str> = []
+    for t in tools {
+        match t.kind { "command" => n[0] += 1, "edit" => { n[1] += 1; for f in t.files { if !paths.contains(f.path) { paths.push(f.path.clone()) } } }, "read" => n[2] += 1, "search" => n[3] += 1, "fetch" => n[4] += 1, "mcp" => n[5] += 1, _ => n[6] += 1 }
+    }
+    let parts: Vec<str> = []
+    if n[0] > 0 { parts.push("ran ${counted(n[0], "command", "commands")}") }
+    if n[1] > 0 { parts.push("edited ${counted(if paths.is_empty() { n[1] } else { paths.len() }, "file", "files")}") }
+    if n[2] > 0 { parts.push("read ${counted(n[2], "file", "files")}") }
+    if n[3] > 0 { parts.push("searched ${counted(n[3], "time", "times")}") }
+    if n[4] > 0 { parts.push("opened ${counted(n[4], "page", "pages")}") }
+    if n[5] + n[6] > 0 { parts.push("used ${counted(n[5] + n[6], "tool", "tools")}") }
+    let s = std.text.join(parts, ", ")
+    if s.is_empty() { return "" }
+    "${capital(s)} · ${counted(tools.len(), "step", "steps")}"
+}
+
+/// One word for a whole group: a failure counts most, then what still runs.
+pub fn work_status(tools: Vec<Tool>) -> str {
+    for want in ["running", "failed", "denied", "stopped", "ok"] { for t in tools { if t.status == want { return want.clone() } } }
+    ""
+}
+
+/// How long something took: "0.4 s", "12 s", "3 min 5 s".
+pub fn lasted(ms: u64) -> str {
+    if ms < 10_000 { return "${ms / 1000}.${ms % 1000 / 100} s" }
+    let s = ms / 1000
+    if s < 60 { "$s s" } else { "${s / 60} min ${s % 60} s" }
+}
+
+/// How long ago: "now", "5m", "2h", "3d".
+pub fn ago(now: u64, at: u64) -> str {
+    if at == 0 || now == 0 { return "" }
+    let s = std.u64.saturating_sub(now, at) / 1000
+    if s < 60 { "now" } else if s < 3600 { "${s / 60}m" } else if s < 86_400 { "${s / 3600}h" } else { "${s / 86_400}d" }
+}
+
+/// What the page needs beside the session itself.
+pub struct Reading { open: Vec<str>, full: Vec<(str, Tool)>, widths: Widths }
+
+fn Reading.whole(r: Reading, session: str, id: str, t: Tool) -> Tool {
+    for x in r.full { if x.0 == "$session/$id" { return Tool { status: t.status.clone(), ..x.1.clone() } } }
+    t.clone()
+}
+
+const INDENT: f32 = 22.0
+pub const FOLD_H: f32 = 30.0
+
+pub fn lay_session(s: Session, w: f32, rev: u64, r: Reading) -> Page {
+    let sheet = Sheet { page: Page { session: s.id.clone(), rev, w } }
+    if s.has_earlier { sheet.text(r.widths, "earlier", "Older messages aren't shown here.", 0.0, w, 12.5, 18.0, T2, 0.0) }
+    let i: u64 = 0
+    while i < s.turns.len() {
+        let t = s.turns[i]
+        if t.kind == "tool" {
+            let to = i
+            while to < s.turns.len() && s.turns[to].kind == "tool" { to += 1 }
+            sheet.work(s, i, to, r)
+            i = to
+            continue
+        }
+        i += 1
+        match t.kind {
+            "thinking" => sheet.thought(r, t.id, t.text, false)
+            "error" => sheet.alert(r.widths, t.id, t.text, i == s.turns.len() && s.status != "running" && s.status != "queued")
+            "notice" | "approval" => sheet.text(r.widths, t.id, t.text, 0.0, w, 12.5, 18.0, T2, 12.0)
+            _ => if t.role == "user" { sheet.bubble(r.widths, t.id, t.text) } else { sheet.answer(r.widths, t.id, t.text, true) }
+        }
+    }
+    if !s.live_thinking.is_empty() { sheet.thought(r, "live", s.live_thinking, s.live_text.is_empty()) }
+    if !s.live_text.is_empty() { sheet.answer(r.widths, "live", s.live_text, false) }
+    for h in 0..s.helpers.len() { sheet.add("helper-$h", .Helper { i: h }, 0.0, w, 38.0, [], if h == 0 { 14.0 } else { 6.0 }) }
+    if s.status == "running" || s.status == "queued" { sheet.add("working", .Working, 0.0, w, 24.0, [], 14.0) }
+    let said = false
+    for t in s.turns { if t.kind == "error" && t.text == s.error { said = true } }
+    if !s.error.is_empty() && !said { sheet.alert(r.widths, "error", s.error, s.status != "running" && s.status != "queued") }
+    sheet.page
+}
+
+fn Sheet.bubble(mut s: Sheet, widths: Widths, id: str, text: str) {
+    let most = s.page.w * 0.86
+    let f = Flow.new(0.0, most - 28.0, PROSE_LINE)
+    f.typed = true
+    f.words(mut s.page.plain, widths, [Piece { text: text.replace("\t", "    ") }])
+    s.page.plain.push("\n\n")
+    let wide: f32 = 0.0
+    for l in f.lines { let sum: f32 = 0.0; for r in l.runs { sum += r.w }; wide = std.num.max(wide, sum) }
+    let w = std.num.min(wide.ceil() + 30.0, most)
+    for l in mut f.lines { l.x = 14.0; l.y += 9.0; l.w = w - 28.0 }
+    let x = s.page.w - w
+    s.add(id, .Bubble { x }, x, w, f.y + 18.0, f.lines, 20.0)
+    s.gap = 18.0
+}
+
+fn Sheet.answer(mut s: Sheet, widths: Widths, id: str, text: str, done: bool) {
+    let w = s.page.w
+    s.markdown(widths, id, text, 0.0, w, T1, PROSE, 14.0)
+    if done && !text.trim().is_empty() { s.gap = 0.0; s.add(id, .Tail { text: text.clone() }, 0.0, w, 26.0, [], 4.0) }
+}
+
+fn Sheet.thought(mut s: Sheet, r: Reading, id: str, text: str, live: bool) {
+    let key = "think:$id"
+    // Closed unless someone opens it. While it is all there is to see, it is open unless someone closes it.
+    let open = r.open.contains(key) != live
+    let w = s.page.w
+    s.add(key, .Fold { open, mark: .Thought, title: if live { "Thinking" } else { "Thought" }, note: if open { "" } else { first_line(text).replace("**", "") }, status: if live { "running" } else { "" }, failed: 0, added: 0, removed: 0, mono: false }, 0.0, w, FOLD_H, [], 8.0)
+    if open { s.markdown(r.widths, id, text, INDENT, w - INDENT, T2, 13.0, 4.0) }
+}
+
+fn Sheet.alert(mut s: Sheet, widths: Widths, id: str, text: str, retry: bool) {
+    let f = Flow.new(38.0, s.page.w - 38.0 - (if retry { 92.0 } else { 14.0 }), 19.0)
+    f.words(mut s.page.plain, widths, [Piece { text: text.clone(), size: 13.0 }])
+    s.page.plain.push("\n\n")
+    for l in mut f.lines { l.y += 11.0 }
+    let w = s.page.w
+    s.add(id, .Alert { retry }, 0.0, w, std.num.max(f.y + 22.0, if retry { 44.0 } else { 0.0 }), f.lines, 14.0)
+}
+
+/// Tools one after the other. More than one makes a group, which opens to its steps.
+fn Sheet.work(mut s: Sheet, from: Session, a: u64, b: u64, r: Reading) {
+    let tools: Vec<Tool> = []
+    for i in a..b { tools.push(match from.turns[i].tool { .Some(t) => r.whole(from.id, from.turns[i].id, t), .None => Tool { title: from.turns[i].text.clone() } }) }
+    let w = s.page.w
+    if tools.len() == 1 { s.step(from.id, from.turns[a], tools[0], 0.0, r, 10.0); return }
+    let key = "work:${from.turns[a].id}"
+    let open = r.open.contains(key)
+    let failed: u64 = 0
+    let added: u64 = 0
+    let removed: u64 = 0
+    for t in tools { if t.status == "failed" { failed += 1 }; for f in t.files { added += f.added; removed += f.removed } }
+    let title = work_title(tools)
+    // While it runs, the row says what it is doing right now.
+    let note = ""
+    for t in tools { if t.status == "running" { note = step_title(t) } }
+    s.add(key, .Fold { open, mark: .Steps, title, note, status: work_status(tools), failed, added, removed, mono: false }, 0.0, w, FOLD_H, [], 10.0)
+    if open { for i in 0..tools.len() { s.step(from.id, from.turns[a + i], tools[i], INDENT, r, 2.0) } }
+}
+
+fn step_title(t: Tool) -> str {
+    if !t.title.is_empty() { return first_line(t.title) }
+    let first = first_line(t.input)
+    if first.is_empty() { t.name.clone() } else { first }
+}
+
+/// One tool, which opens to exactly what it was given and what came back.
+fn Sheet.step(mut s: Sheet, session: str, turn: Turn, t: Tool, x: f32, r: Reading, gap: f32) {
+    let key = "tool:${turn.id}"
+    let open = r.open.contains(key)
+    let w = s.page.w - x
+    let added: u64 = 0
+    let removed: u64 = 0
+    for f in t.files { added += f.added; removed += f.removed }
+    let took = if t.ended_at > turn.at && turn.at > 0 { lasted(t.ended_at - turn.at) } else { "" }
+    s.add(key, .Fold { open, mark: tool_mark(t.kind), title: step_title(t), note: took.clone(), status: t.status.clone(), failed: 0, added, removed, mono: t.kind == "command" }, x, w, FOLD_H, [], gap)
+    if !open { return }
+    let left = x + INDENT
+    let room = s.page.w - left
+    let any = false
+    // The path and the change below say it better than the raw request of an edit.
+    if !t.input.is_empty() && t.files.is_empty() { s.panel(r.widths, key, plain_output(t.input), left, room, 4.0); any = true }
+    for f in t.files {
+        any = true
+        s.add(key, .Label { text: f.path.clone(), status: "", added: f.added, removed: f.removed }, left, room, 24.0, [], 6.0)
+        if !f.diff.is_empty() { s.diff(r.widths, key, f.diff, left, room, 2.0) }
+    }
+    let ended = std.text.join([part.clone() for part in [match t.code { .Some(c) => "Exit code $c", .None => match t.status { "failed" => "Failed", "denied" => "You said no", "stopped" => "Stopped", "running" => "Running", _ => "" } }, took] if !part.is_empty()], " · ")
+    if !ended.is_empty() { any = true; s.add(key, .Label { text: ended, status: t.status.clone(), added: 0, removed: 0 }, left, room, 22.0, [], 6.0) }
+    if !t.output.trim().is_empty() { any = true; s.panel(r.widths, key, plain_output(t.output).trim_end(), left, room, 2.0, T2) }
+    if t.omitted { any = true; s.add(key, .More { message: turn.id.clone() }, left, room, 28.0, [], 6.0) }
+    if !any { s.text(r.widths, key, "No details were kept for this step.", left, room, 12.5, 18.0, T2, 4.0) }
+    s.gap = 8.0
+}
+
+/// The same text with its first letter big, when that is an ASCII letter.
+pub fn capital(s: str) -> str {
+    if s.is_empty() || s.byte(0) < 'a' || s.byte(0) > 'z' { return s.clone() }
+    let first = std.bytes.Bytes.new()
+    first.push_byte(s.byte(0) - 32)
+    first.push_str(s[1..s.len()])
+    std.text.from_utf8_lossy(first.view_of())
+}

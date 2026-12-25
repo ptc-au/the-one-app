@@ -15,7 +15,12 @@ const MODES: Record<string, { sandbox: string; approvalPolicy: string; approvals
   "auto-accept-edits": { sandbox: "workspace-write", approvalPolicy: "on-request", approvalsReviewer: "user" },
   auto: { sandbox: "workspace-write", approvalPolicy: "on-request", approvalsReviewer: "auto_review" },
   "full-access": { sandbox: "danger-full-access", approvalPolicy: "never", approvalsReviewer: "user" },
+  // Codex has no mode for planning, so a plan gets the strictest settings.
+  plan: { sandbox: "read-only", approvalPolicy: "untrusted", approvalsReviewer: "user" },
 };
+
+/** What a session runs in when nobody picked a mode. */
+const DEFAULT_MODE = "full-access";
 
 const INITIALIZE = {
   id: INITIALIZE_ID,
@@ -26,7 +31,11 @@ const INITIALIZE = {
 const line = (message: Json) => `${JSON.stringify(message)}\n`;
 
 function parse(text: string): Json | null {
-  return text.startsWith("{") ? JSON.parse(text) : null;
+  try {
+    return text.startsWith("{") ? JSON.parse(text) : null;
+  } catch {
+    return null; // A log line that only looks like a message.
+  }
 }
 
 function toolStart(item: Json): DriverEvent | null {
@@ -66,7 +75,7 @@ export default {
           type: "object",
           properties: {
             effort: { enum: ["low", "medium", "high", "xhigh"], title: "Effort" },
-            mode: { enum: Object.keys(MODES), default: "approval-required", title: "When to ask first" },
+            mode: { enum: Object.keys(MODES), default: DEFAULT_MODE, title: "When to ask first" },
           },
         },
       }),
@@ -96,7 +105,7 @@ export default {
               if (!message.result.nextCursor) return models;
               await write(device, process.id, line({ id: message.id + 1, method: "model/list", params: { cursor: message.result.nextCursor } }));
             }
-            if (output.exited) throw new Error(`Codex stopped: ${output.stderr.trim()}`);
+            if (output.exited) throw new Error(`Codex stopped: ${output.stderr.trim() || `code ${output.code}`}`);
           }
           throw new Error("Codex took too long to list its models.");
         } finally {
@@ -105,8 +114,8 @@ export default {
       },
 
       async start(turn) {
-        const { effort, mode = "approval-required" } = turn.options;
-        if (!MODES[mode]) throw new Error(`Codex has no mode called ${mode}.`);
+        const { effort, mode = DEFAULT_MODE } = turn.options;
+        if (!MODES[mode]) throw new Error(`Codex has no mode called ${mode}. Pick one of: ${Object.keys(MODES).join(", ")}.`);
 
         const process = await spawn(turn.device, { command: COMMAND, args: ["app-server"], cwd: turn.cwd, signed: turn.signed });
         await write(turn.device, process.id, line(INITIALIZE));

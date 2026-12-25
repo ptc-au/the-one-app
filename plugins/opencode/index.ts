@@ -17,8 +17,12 @@ const MODES: Record<string, Record<string, string>> = {
   "auto-accept-edits": { ...ASK, edit: "allow" },
   // OpenCode can't review a request by itself, so the person still gets them all.
   auto: ASK,
+  "full-access": { bash: "allow", edit: "allow", webfetch: "allow", websearch: "allow", external_directory: "allow" },
   plan: { ...ASK, edit: "deny" },
 };
+
+/** What a session runs in when nobody picked a mode. */
+const DEFAULT_MODE = "full-access";
 
 const INITIALIZE = {
   id: INITIALIZE_ID,
@@ -33,7 +37,11 @@ const INITIALIZE = {
 const line = (message: Json) => `${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`;
 
 function parse(text: string): Json | null {
-  return text.startsWith("{") ? JSON.parse(text) : null;
+  try {
+    return text.startsWith("{") ? JSON.parse(text) : null;
+  } catch {
+    return null; // A log line that only looks like a message.
+  }
 }
 
 function outputOf(content: Json): string {
@@ -56,7 +64,7 @@ export default {
           type: "object",
           properties: {
             effort: { enum: EFFORTS, title: "Effort" },
-            mode: { enum: Object.keys(MODES), default: "approval-required", title: "When to ask first" },
+            mode: { enum: Object.keys(MODES), default: DEFAULT_MODE, title: "When to ask first" },
           },
         },
       }),
@@ -68,8 +76,8 @@ export default {
       },
 
       async start(turn) {
-        const { effort, mode = "approval-required" } = turn.options;
-        if (!MODES[mode]) throw new Error(`OpenCode has no mode called ${mode}.`);
+        const { effort, mode = DEFAULT_MODE } = turn.options;
+        if (!MODES[mode]) throw new Error(`OpenCode has no mode called ${mode}. Pick one of: ${Object.keys(MODES).join(", ")}.`);
 
         const process = await spawn(turn.device, {
           command: COMMAND,

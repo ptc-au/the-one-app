@@ -1,7 +1,7 @@
 namespace one.core.server
 
 /// Every address the server answers. A route's number is its place here.
-priv const ROUTES: [str; 50] = [
+priv const ROUTES: [str; 53] = [
     "GET /health",
     "POST /api/auth/login",
     "POST /api/auth/logout",
@@ -26,6 +26,7 @@ priv const ROUTES: [str; 50] = [
     "POST /api/devices/{id}/revoke",
     "GET /api/shell/snapshot",
     "POST /api/shell/action",
+    "GET /api/shell/session/{id}/message/{seq}",
     "GET /api/workspaces",
     "POST /api/workspaces",
     "GET /api/things",
@@ -45,6 +46,8 @@ priv const ROUTES: [str; 50] = [
     "POST /relay/reply",
     "POST /relay/transcript",
     "GET /relay/transcript/head/{session}",
+    "POST /relay/live",
+    "POST /relay/catalog",
     "GET /s/{thing}",
     "GET /s/{thing}/*rest",
     "POST /s/{thing}/*rest",
@@ -60,12 +63,12 @@ priv const ROUTES: [str; 50] = [
 /// `http` answers on one thread, so a request that waits would hold up all others. `serve` therefore runs every
 /// route on a pool of workers, except those that `is_quick`. Without a pool, as in tests, they all run in line.
 pub layer Routes(
-    move core_handle: std.sync.Shared<std.sync.Mutex<Core>>, move plugins_handle: std.sync.Shared<std.sync.Mutex<one.core.plugin_host.PsHost>>,
+    move core_handle: std.sync.Shared<std.sync.Mutex<Core>>, move plugins_handle: Plugins,
 ): http.App needs { Hosted } {
     let core: std.sync.Shared<std.sync.Mutex<Core>> = move core_handle
     defer release_core(move core)
-    let plugins: std.sync.Shared<std.sync.Mutex<one.core.plugin_host.PsHost>> = move plugins_handle
-    defer release_plugins(move plugins)
+    let plugins: Plugins = move plugins_handle
+    defer Plugins.release(move plugins)
 
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         for i in 0..ROUTES.len() {
@@ -76,26 +79,28 @@ pub layer Routes(
     }
 
     fn handle(mut req: http.Request) -> http.Response {
-        let app = AppServer { core: core.share(), plugins: plugins.share(), replies: replies_of(core), is_fresh: false }
+        let app = AppServer { core: core.share(), plugins: plugins.share(), replies: replies_of(core), is_fresh: false, asked_offset: offset_in(req) }
         defer AppServer.close(move app)
         answer(app, req)
     }
 }
 
 /// Answers the requests that `Routes` leaves to the pool, many at a time.
-priv layer Workers(
-    move core_handle: std.sync.Shared<std.sync.Mutex<Core>>, move plugins_handle: std.sync.Shared<std.sync.Mutex<one.core.plugin_host.PsHost>>,
-): http.WorkerHandler needs { Base, http.Client } {
+priv layer Workers(move core_handle: std.sync.Shared<std.sync.Mutex<Core>>): http.WorkerHandler needs { Base, http.Client } {
     let core: std.sync.Shared<std.sync.Mutex<Core>> = move core_handle
     defer release_core(move core)
-    let plugins: std.sync.Shared<std.sync.Mutex<one.core.plugin_host.PsHost>> = move plugins_handle
-    defer release_plugins(move plugins)
 
     fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
-        let app = AppServer { core: core.share(), plugins: plugins.share(), replies: replies_of(core), is_fresh: false }
+        let app = AppServer { core: core.share(), plugins: plugins_of(core), replies: replies_of(core), is_fresh: false, asked_offset: offset_in(req) }
         defer AppServer.close(move app)
         provide { Services(move app.core.share()) } { http.Outcome.Reply(answer(app, req)) }
     }
+}
+
+/// The caller's minutes ahead of UTC, such as 600 for Brisbane, kept within what clocks on earth can say.
+priv fn offset_in(req: http.Request) -> Option<i64> {
+    let minutes = std.text.parse_i64((req.header("X-UTC-Offset-Minutes") ?? "").trim()) ?? return .None
+    .Some(std.num.clamp(minutes, -720, 840))
 }
 
 /// Whether a route never waits for a plugin, a device or a website. What a device needs for its answer must be here,
@@ -130,7 +135,7 @@ priv fn answer_route(app: AppServer, req: http.Request, route: str) -> http.Resp
         "POST /relay/reply" => relay_reply(app, req)?,
         "GET /api/shell/snapshot" => {
             let who = app.with_core(|mut c: Core| -> Who { c.signed_in(req)? })?
-            snapshot(app, who)?
+            snapshot(app, who, req)?
         },
         "POST /api/shell/action" => {
             let who = app.with_core(|mut c: Core| -> Who { c.signed_in(req)? })?
@@ -140,8 +145,10 @@ priv fn answer_route(app: AppServer, req: http.Request, route: str) -> http.Resp
         "POST /api/rpc" => rpc(app, req)?,
         "POST /mcp" => mcp(app, req)?,
         "GET /api/plugins" => {
-            let _ = app.with_core(|mut c: Core| -> Who { c.signed_in(req)? })?
-            json_ok(plugins_json(app))
+            json_ok(app.with_core(|mut c: Core| -> str {
+                let _ = c.signed_in(req)?
+                c.memory.loaded.plugins_json.clone()
+            })?)
         },
         "POST /api/plugins/reload" => reload_plugins(app, req)?,
         _ => {
@@ -182,6 +189,9 @@ pub fn Core.answer_route(mut c: Core, req: http.Request, route: str) -> http.Res
         "GET /relay/poll/{device}" => c.relay_poll(req)?,
         "POST /relay/transcript" => c.relay_transcript(req)?,
         "GET /relay/transcript/head/{session}" => c.relay_transcript_head(req)?,
+        "POST /relay/live" => c.relay_live(req)?,
+        "POST /relay/catalog" => c.relay_catalog(req)?,
+        "GET /api/shell/session/{id}/message/{seq}" => c.session_message(req)?,
         // The REST routes are Core's own tools under other names.
         "GET /api/workspaces" => c.by_tool(req, "workspace_list", empty_object())?,
         "POST /api/workspaces" => c.by_tool(req, "workspace_create", body_object(req)?)?,

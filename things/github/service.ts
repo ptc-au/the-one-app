@@ -4,17 +4,30 @@ const API = "https://api.github.com";
 const text = (description: string) => ({ type: "string", minLength: 1, description });
 const object = (properties: any, required: string[] = []) => ({ type: "object", properties, required, additionalProperties: false });
 
+// Until someone adds a token, there is no secret. People see this message, so it says what to do.
+async function token(ctx: Context) {
+  try {
+    return await ctx.secret.handle("token");
+  } catch (error: any) {
+    if (/no secret connected/.test(error.message)) throw new Error("Add a GitHub token to use GitHub");
+    throw error;
+  }
+}
+
 async function github(ctx: Context, path: string, options: FetchOptions = {}) {
   const res = await ctx.http.fetch(API + path, {
     ...options,
     headers: {
-      authorization: `Bearer ${await ctx.secret.handle("token")}`, accept: "application/vnd.github+json",
+      authorization: `Bearer ${await token(ctx)}`, accept: "application/vnd.github+json",
       "x-github-api-version": "2022-11-28", "user-agent": "the-one-app",
     },
   });
   if (res.status >= 400) {
-    let reason = res.body.slice(0, 300);
+    // An error that isn't JSON is a web page, which nobody can read here.
+    let reason = "it couldn't answer, try again soon";
     try { reason = JSON.parse(res.body).message; } catch {}
+    if (res.status === 401) throw new Error("Your GitHub token has ended. Add a new one to use GitHub");
+    if (res.status === 404) throw new Error("GitHub can't find that, or your token can't see it");
     throw new Error(`GitHub said ${res.status}: ${reason}`);
   }
   return res;
@@ -90,6 +103,7 @@ async function prChecks(args: any, ctx: Context) {
 async function prLogs(args: any, ctx: Context) {
   // GitHub answers with a link to another host. It's fetched on its own, so the token never goes there.
   const res = await github(ctx, `/repos/${repoOf(args, ctx)}/actions/jobs/${args.job}/logs`, { redirect: "manual" });
+  if (!res.headers.location) throw new Error("GitHub has no log for this job yet");
   const log = await ctx.http.fetch(res.headers.location);
   if (log.status !== 200) throw new Error(`The log couldn't be downloaded: ${log.status}`);
   const lines = log.body.replace(/^\uFEFF/, "").trimEnd().split("\n").map((l) => l.replace(/^\d{4}-\d\d-\d\dT[\d:.]+Z /, "").trimEnd());
@@ -102,11 +116,18 @@ const issue = (i: any) => ({
 });
 
 async function issueList(args: any, ctx: Context) {
+  const wanted = args.limit ?? 30;
   const query = new URLSearchParams({ state: args.state ?? "open", per_page: "100", sort: "updated" });
   if (args.labels?.length) query.set("labels", args.labels.join(","));
-  const found = await json(ctx, `/repos/${repoOf(args, ctx)}/issues?${query}`);
-  // GitHub's issues include pull requests.
-  return { issues: found.filter((i: any) => !i.pull_request).slice(0, args.limit ?? 30).map(issue) };
+  // GitHub's issues include pull requests, so one page can hold too few issues.
+  const issues: any[] = [];
+  for (let page = 1; page <= 5 && issues.length < wanted; page++) {
+    query.set("page", String(page));
+    const found = await json(ctx, `/repos/${repoOf(args, ctx)}/issues?${query}`);
+    issues.push(...found.filter((i: any) => !i.pull_request));
+    if (found.length < 100) break;
+  }
+  return { issues: issues.slice(0, wanted).map(issue) };
 }
 
 // The secret is a handle the VM's own crypto opens, so this code never holds the key. `verify` compares in constant
@@ -136,7 +157,7 @@ async function fetch(req: HttpRequest, ctx: Context): Promise<HttpResponse> {
   try { await ctx.secret.handle("webhook"); } catch { return answer(400, "Connect the webhook's secret to this Thing as `webhook` first"); }
   if (!(await verified(req.headers["x-hub-signature-256"], req.body, ctx))) return answer(401, "Bad signature");
   const event = req.headers["x-github-event"];
-  if (ctx.config.events.includes(event)) {
+  if (ctx.config.events?.includes(event)) {
     const p = payloadOf(req);
     if (!p) return answer(400, "The body isn't a GitHub event");
     await ctx.event.emit(event, {

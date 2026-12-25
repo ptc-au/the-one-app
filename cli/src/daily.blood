@@ -125,6 +125,8 @@ fn new_session(a: Args) needs { Api, std.sys.Stdio } fails { Failure } {
     let config = "driver = ${toml.format_toml_string(a.get("driver") ?? "claude-code")}\ndevice = ${toml.format_toml_string(device)}\n"
     if a.get("cwd") is .Some(cwd) { config.push("cwd = ${toml.format_toml_string(cwd)}\n") }
     if a.get("model") is .Some(model) { config.push("model = ${toml.format_toml_string(model)}\n") }
+    let options = ["${key} = ${toml.format_toml_string(a.get(key) ?? "")}" for key in ["effort", "mode"] if a.get(key).is_some()]
+    if !options.is_empty() { config.push("options = { ${std.text.join(options, ", ")} }\n") }
     let made = post("/api/things", "{\"workspace\":${quoted(workspace)},\"type\":\"session\",\"name\":${quoted(a.get("title") ?? "New session")},\"toml\":${quoted(config)}}")?
     say(text_at(made, "id"))
 }
@@ -147,6 +149,12 @@ fn answer_request(keys: Keys, id: str, request_id: str, approved: bool) needs { 
     say(if approved { "Allowed" } else { "Denied" })
 }
 
+/// `answers` is a JSON object of each question's text and its answer, or `null` to dismiss them.
+fn answer_question(keys: Keys, id: str, request_id: str, answers: str) needs { Api, std.sys.Clock, std.sys.Stdio, one.core.crypto.Sodium } fails { Failure } {
+    dispatch(keys, session_info(id)?.device, .SessionAnswer { session_id: id.clone(), request_id: request_id.clone(), answers_json: parse_json(answers, "the answer")?.encode() })?
+    say("Answered")
+}
+
 /// Shows a session's transcript, and goes on showing it with `follow`.
 fn tail_session(id: str, follow: bool) needs { Api, std.sys.Clock, std.sys.Stdio } fails { Failure } {
     let after: i64 = 0
@@ -167,13 +175,20 @@ fn tail_session(id: str, follow: bool) needs { Api, std.sys.Clock, std.sys.Stdio
 fn frame_line(f: std.json.Value) -> str {
     let content = f.get("content") ?? f
     let role = text_at(f, "role")
-    for key in ["text", "error", "name"] {
+    if text_at(content, "type") == "approval_request" { return "[asks] ${text_at(content, "title")}: ${text_at(content, "command")} (request ${text_at(content, "id")})" }
+    if text_at(content, "type") == "question_request" {
+        let asked = ["${text_at(q, "question")} [${std.text.join([text_at(o, "label") for o in items_at(q, "options")], " | ")}]" for q in items_at(content, "questions")]
+        return "[asks] ${std.text.join(asked, " ")} (request ${text_at(content, "id")})"
+    }
+    if text_at(content, "type") == "question_answer" { return "[answered] ${(content.get("answers") ?? std.json.Value.Null).encode()}" }
+    for key in ["text", "error", "title", "name"] {
         let said = text_at(content, key)
         if !said.is_empty() { return if role == "tool" { "[tool] ${said}" } else { "${role}: ${said}" } }
     }
     let kind = text_at(content, "type")
     match kind {
         "tool_end" => "[tool] ${if bool_at(content, "ok") { "done" } else { "failed" }}",
+        "approval_closed" => "[no longer asks] request ${text_at(content, "id")}",
         "done" => "[done]",
         _ => "${role}: ${content.encode()}",
     }

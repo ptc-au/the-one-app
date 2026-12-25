@@ -135,6 +135,7 @@ interface Ctx {
     create(input: { type_id: string; parent_id: string; title: string; config: Json; connections?: string[] }): Promise<Thing>;
     /** `config` is merged key by key. A null value removes the key. */
     update(id: string, change: { title?: string; config?: Json }): Promise<Thing>;
+    delete(id: string): Promise<void>;
     /** Calls a method or a tool. */
     call(id: string, method: string, input: Json): Promise<Json>;
   };
@@ -165,7 +166,8 @@ interface Ctx {
   /** Puts an entry in the system share sheet. */
   share: { register(target: { title: string; types: string[]; handler: Handler }): void };
   event: {
-    /** Core sends `thing.created`, `thing.updated` and `thing.deleted` itself, with `{ thing_id, type_id, changed }`. */
+    /** Core sends `thing.created`, `thing.updated` and `thing.deleted` itself, with `{ thing_id, type_id, changed }`.
+     * `changed` lists the config keys that were set or removed, or `title`, `parent` or `secret`. */
     /** The name must start with the plugin's own id and a dot. */
     emit(name: string, payload: Json): Promise<void>;
     on(name: string, handler: Handler<Json, void>): void;

@@ -1,39 +1,72 @@
 /// The Shell's side of Core's HTTP API. It runs on its own task so a slow server never holds up a frame.
 ///
-/// `GET /api/shell/snapshot` returns the whole picture (see `World`). `POST /api/shell/action` takes
-/// `{"action", "id", ...}`; any 2xx means done, and the Shell reads a new snapshot after it:
-///   thing.save {toml}             id is the Thing
-///   share.set {name, role}        id is the workspace or session
-///   share.private {private}       id is the workspace or session
-///   grant.approve, grant.revoke   id is the grant
-///   session.new {driver, title}   id is the workspace; the answer's `id` is the new session
-///   session.send {text}           id is the session
-///   session.stop                  id is the session
-///   session.handoff {device}      id is the session
-///   secret.submit {secret, value} id is the session, secret is the request
-///   secret.decline {secret}       id is the session
-///   widget.action {tap}           id is the widget
+/// `GET /api/shell/snapshot` returns the whole picture (see `World`). With the `ETag` of the last one it answers 304 when
+/// nothing changed. `GET /api/shell/session/{id}/message/{message}` returns one message in full.
+/// `POST /api/shell/action` takes `{"action", "id", ...}`; any 2xx means done, anything else has the reason in `error`, and
+/// the Shell reads a new snapshot after it:
+///   thing.save {toml}                         id is the Thing
+///   share.set, share.add {name, role}         id is the workspace or session
+///   share.remove {name}                       id is the workspace or session
+///   share.private {private}                   id is the workspace or session
+///   grant.approve, grant.revoke               id is the grant
+///   session.new {driver, title, mode}         id is the workspace; the answer's `id` is the new session
+///   session.send {text}                       id is the session, as in all of these
+///   session.approve {request, allow, always}
+///   session.config {driver, model, effort, mode}
+///   session.rename {title}
+///   session.archive
+///   session.stop
+///   session.handoff {device}
+///   secret.submit {secret, value}             secret is the request
+///   secret.decline {secret}
+///   widget.action {tap}                       id is the widget
 /// Core checks every one of these against the signed-in person's role; the Shell only asks.
 namespace one.shell
 
-/// An empty `body` asks for the snapshot.
-pub struct Job { body: str }
-pub struct Answer { posted: bool, status: u64, text: str }
+pub enum Job {
+    /// `etag` is that of the last snapshot, or empty.
+    Snapshot { etag: str }
+    Action { action: str, id: str, body: str }
+    Whole { session: str, message: str }
+}
+pub struct Answer { job: Job, status: u64, text: str, etag: str }
 
 pub fn core_loop(server: str, token: str, jobs: std.sync.Channel<Job>, answers: std.sync.Channel<Answer>) needs { http.Client, std.tasks.Tasks } {
     loop {
         let job = try { jobs.recv()? } catch { _ => return }
-        let posted = !job.body.is_empty()
-        let req = if posted { http.ClientRequest.post("$server/api/shell/action").with_json_body(job.body) } else { http.ClientRequest.get("$server/api/shell/snapshot") }
-        if !token.is_empty() {
-            req = try { http.ClientRequest.with_bearer(move req, token)? } catch { _ => return }
+        let req = match job {
+            .Snapshot { .. } => http.ClientRequest.get("$server/api/shell/snapshot")
+            .Action { body, .. } => http.ClientRequest.post("$server/api/shell/action").with_json_body(body)
+            .Whole { session, message } => http.ClientRequest.get("$server/api/shell/session/${path_part(session)}/message/${path_part(message)}")
         }
+        if !token.is_empty() { req = try { http.ClientRequest.with_bearer(move req, token)? } catch { _ => return } }
+        if job is .Snapshot { etag } && !etag.is_empty() { req = try { http.ClientRequest.with_header(move req, "If-None-Match", etag)? } catch { _ => return } }
         req = req.with_timeout(http.ClientTimeout { connect_ms: 2000, headers_ms: 15000, total_ms: 20000, idle_ms: 10000 })
         let got = http.Client.execute_all([move req], 1)
         let answer = match try { Option.Some(got.pop()?) } catch { std.NotFound { .. } => Option<Result<http.ClientResponse, http.ClientError>>.None } {
-            .Some(.Ok(resp)) => Answer { posted, status: resp.status.to_u64(), text: std.text.from_utf8_lossy(resp.body.view_of()) }
-            _ => Answer { posted, status: 0, text: "" }
+            .Some(.Ok(resp)) => Answer { job: move job, status: resp.status.to_u64(), text: std.text.from_utf8_lossy(resp.body.view_of()), etag: resp.headers.get("ETag") ?? "" }
+            _ => Answer { job: move job, status: 0, text: "", etag: "" }
         }
         match answers.try_send(move answer) { _ => () }
     }
+}
+
+/// An id as one part of an address.
+fn path_part(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' { out.push_byte(c) } else { out.push_str(percent(c)) }
+    }
+    out.to_str() ?? ""
+}
+
+/// Why Core said no, in its own words when it gave any.
+pub fn refusal(status: u64, text: str) -> str {
+    let why = try {
+        let v = std.json.Value.parse(text)?
+        match v.get_first_view("error") { .Some(e) => if e.as_str() is .Some(s) { s } else { text_at(e, "message") }, .None => "" }
+    } catch { _ => "" }
+    if !why.is_empty() { return why }
+    match status { 0 => "The server didn't answer.", 403 => "You can't do that here.", 404 => "The server can't do that yet.", _ => "The server refused it ($status)." }
 }

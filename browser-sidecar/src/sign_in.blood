@@ -8,13 +8,20 @@ namespace one.browser_sidecar
 const START_NS: u64 = 1_000_000_000
 /// How long Chrome has to save its cookies when asked to quit.
 const QUIT_NS: u64 = 10_000_000_000
+/// How long a browser that lost its sidecar has to be gone.
+const LEAVE_NS: u64 = 2_000_000_000
 const ONE_PASSWORD_HOST: str = "com.1password.1password.json"
 
-pub struct SignIn { pub profile: str, child: std.sys.IoChild }
+/// Inside the profile's folder: the process ids of its sign-in window and of the sidecar that opened it. A sidecar that
+/// was killed leaves the window behind, which would keep the profile shut for good.
+const PID_FILE: str = ".signin.pid"
+const IN_USE: str = "The browser did not start. Its profile may be open somewhere else."
+
+pub struct SignIn { pub profile: str, dir: str, child: std.sys.IoChild }
 
 /// `password-store` must be what `Engine.launch` uses, or the cookies saved here couldn't be read there.
 pub fn sign_in_args(dir: str, url: str) -> Vec<str> {
-    ["--user-data-dir=$dir", "--no-first-run", "--no-default-browser-check", "--password-store=basic", url.clone()]
+    ["--user-data-dir=$dir", "--no-first-run", "--no-default-browser-check", "--password-store=basic", KEEP_SESSION, url.clone()]
 }
 
 /// Chrome looks for native messaging hosts in the profile's own folder, but the 1Password app only registers itself in
@@ -30,15 +37,18 @@ fn link_one_password(dir: str) needs { std.sys.Env, std.sys.Fs } fails { Failure
     } catch { std.sys.IoError { .. } => fail engine_failure("Could not connect 1Password to this profile") }
 }
 
-pub fn SignIn.open(profile: str, dir: str, url: str) -> SignIn needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Failure } {
+pub fn SignIn.open(profile: str, dir: str, url: str) -> SignIn needs { Work } fails { Failure } {
     let binary = find_chrome()?
     link_one_password(dir)?
+    claim_profile(dir)?
+    forget_old_tabs(dir)?
     let cmd = std.sys.Command { program: binary, args: sign_in_args(dir, url), cwd: "", stdout: .Null, stderr: .Null, timeout_ns: 0 }
     let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true }
     let child = try { std.sys.spawn_io(cmd, options)? } catch {
         std.sys.IoError { .. } => fail engine_failure("Could not start Chrome")
     }
-    let s = SignIn { profile: profile.clone(), child: move child }
+    let s = SignIn { profile: profile.clone(), dir: dir.clone(), child: move child }
+    std.sys.write_text("$dir/$PID_FILE", "${s.child.pid()} ${std.sys.Process.pid()}") ?? ()
     if s.has_ended(START_NS) {
         SignIn.close(move s)
         fail engine_failure("Chrome closed right away. It needs a screen, and the profile must not be open anywhere else.")
@@ -53,13 +63,83 @@ fn SignIn.has_ended(mut s: SignIn, wait_ns: u64) -> bool {
 
 /// Asks Chrome to quit, and stops it if it doesn't. It has to be SIGINT: Chrome takes SIGTERM as the computer shutting
 /// down, and leaves at once without saving the last half minute of cookies, which is the sign-in.
-pub fn SignIn.close(move s: SignIn) needs { std.sys.Process } {
+pub fn SignIn.close(move s: SignIn) needs { std.sys.Fs, std.sys.Process } {
     if !s.has_ended(0) {
         std.sys.Process.kill(s.child.pid().to_u64(), std.os.SIGINT) ?? ()
         let _ = s.has_ended(QUIT_NS)
     }
-    let SignIn { child, .. } = move s
+    let SignIn { child, dir, .. } = move s
     std.sys.IoChild.abort(move child)
+    std.sys.Fs.remove("$dir/$PID_FILE") ?? ()
+}
+
+/// The command line of process `pid`, or nothing when it isn't running.
+fn command_of(pid: u64) -> str needs { std.sys.Process } {
+    if pid == 0 || (try std.sys.Process.kill(pid, 0)) is .Err(_) { return "" }
+    let cmd = std.sys.Command { program: "/bin/ps", args: ["-ww", "-o", "command=", "-p", "$pid"], cwd: "", stdout: .Capture, stderr: .Null, timeout_ns: 1_000_000_000 }
+    try { std.text.from_utf8_lossy(std.sys.Process.run_status(cmd)?.stdout) } catch { std.sys.IoError { .. } => "" }
+}
+
+/// Whether `command` is a browser on the profile in `dir`. Process ids are used again, so the number alone proves nothing.
+fn runs_on(command: str, dir: str) -> bool { "$command ".contains("--user-data-dir=$dir ") }
+
+/// Whether `command` is a sign-in window of ours on `dir`: those have no debugging pipe.
+fn is_sign_in(command: str, dir: str) -> bool { runs_on(command, dir) && !command.contains("--remote-debugging") && !command.contains("--type=") }
+
+/// The sign-in window that a sidecar which is gone now left open on `dir`, or 0.
+fn stranded(dir: str) -> u64 needs { std.sys.Fs, std.sys.Process } {
+    let ids = std.text.split_whitespace(std.sys.Fs.read_text("$dir/$PID_FILE") ?? "")
+    if ids.len() < 2 { return 0 }
+    let (window, owner) = (std.num.parse_u64(ids[0]) ?? 0, std.num.parse_u64(ids[1]) ?? 0)
+    // One that belongs to another sidecar is in use.
+    let own = std.text.split(std.sys.Process.self_path() ?? "", "/")
+    if owner != std.sys.Process.pid().to_u64() && command_of(owner).contains(own[own.len() - 1]) { return 0 }
+    if is_sign_in(command_of(window), dir) { window } else { 0 }
+}
+
+/// Asks a window that was left behind to close, once: Chrome takes a second SIGINT as a reason not to save anything.
+fn ask_to_close(dir: str, window: u64) needs { std.sys.Fs, std.sys.Process } {
+    let me = std.sys.Process.pid()
+    if (std.sys.Fs.read_text("$dir/$PID_FILE") ?? "") == "$window $me asked" { return }
+    std.sys.write_text("$dir/$PID_FILE", "$window $me asked") ?? ()
+    std.sys.Process.kill(window, std.os.SIGINT) ?? ()
+}
+
+/// Asks every window that was left behind to close, so that its sign-in is saved by the time someone needs the profile.
+pub fn close_stranded() needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let root = profile_root() ?? return
+    for entry in std.sys.Fs.list(root) ?? [] {
+        if !valid_profile(entry.name) { continue }
+        let window = stranded("$root/${entry.name}")
+        if window != 0 { ask_to_close("$root/${entry.name}", window) }
+    }
+}
+
+/// The process of the browser that has the profile in `dir` open, or 0. Chrome's own lock is a link to `computer-pid`.
+fn holder(dir: str) -> u64 needs { std.sys.Fs, std.sys.Process } {
+    let lock = std.sys.Fs.read_link("$dir/SingletonLock") ?? ""
+    let .Ok(dash) = (try std.text.rfind(lock, "-")) else { return 0 }
+    let pid = std.num.parse_u64(lock[dash + 1..lock.len()]) ?? 0
+    if runs_on(command_of(pid), dir) { pid } else { 0 }
+}
+
+/// Makes sure that no browser uses the profile, or fails. A sign-in window that was left behind is closed. A browser of a
+/// sidecar that was killed quits by itself, which takes it a moment.
+fn claim_profile(dir: str) needs { Stop, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Failure } {
+    let window = stranded(dir)
+    if window != 0 { ask_to_close(dir, window) }
+    let until = std.sys.Clock.now() + if window != 0 { QUIT_NS } else { LEAVE_NS }
+    while holder(dir) != 0 {
+        if Stop.asked() { fail engine_failure(STOPPING) }
+        if std.sys.Clock.now() >= until {
+            if window == 0 { fail engine_failure(IN_USE) }
+            std.sys.Process.kill(window, std.sys.SIGKILL) ?? ()
+            until += LEAVE_NS
+            window = 0
+        }
+        std.sys.Clock.sleep(std.time.nanos(SLICE_NS))
+    }
+    if std.sys.Fs.exists("$dir/$PID_FILE") ?? false { std.sys.Fs.remove("$dir/$PID_FILE") ?? () }
 }
 
 fn Host.signing_in(h: Host, profile: str) -> Option<u64> {
@@ -68,7 +148,7 @@ fn Host.signing_in(h: Host, profile: str) -> Option<u64> {
 }
 
 /// Opens the window. Chrome allows one process per profile folder, so the profile's own browser and its tabs close.
-fn Host.sign_in(mut h: Host, p: std.json.Value) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Failure } {
+fn Host.sign_in(mut h: Host, p: std.json.Value) -> str needs { Work } fails { Failure } {
     let profile = want_profile(p)?
     let url = want_url(p)?
     let dir = profile_dir(profile)?
@@ -80,11 +160,11 @@ fn Host.sign_in(mut h: Host, p: std.json.Value) -> str needs { std.sys.Env, std.
 }
 
 /// Closes the window, if the person hasn't. The next `tabs.open` runs the usual browser on the same folder.
-fn Host.sign_in_done(mut h: Host, p: std.json.Value) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Failure } {
+fn Host.sign_in_done(mut h: Host, p: std.json.Value) -> str needs { Work } fails { Failure } {
     let profile = want_profile(p)?
-    let _ = profile_dir(profile)?
+    let dir = profile_dir(profile)?
     if h.signing_in(profile) is .Some(i) {
         try { SignIn.close(move h.sign_ins.remove(i)?) } catch { std.NotFound => () }
-    }
+    } else if stranded(dir) != 0 { claim_profile(dir)? }
     "{\"profile\":\"$profile\",\"signing_in\":false}"
 }

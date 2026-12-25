@@ -14,6 +14,7 @@ pub struct CallerInfo {
     pub role: str = ""
     /// The session an agent calls from, or `""`.
     pub session_id: str = ""
+    /// How far the clocks of whoever calls are ahead of UTC, for `ctx.now`.
     pub utc_offset_minutes: i64 = 0
 }
 
@@ -103,6 +104,21 @@ pub service PluginStore {
     /// as a process or a job key belong to `scope.plugin_id`.
     fn core_call(_scope: Scope, op: str, _args_json: str) -> str fails { HostError } {
         fail HostError.failed("this server doesn't offer ctx.${op}")
+    }
+
+    /// Lets other calls use `host` while the call that has it waits for a device. `take_back` follows, and gives
+    /// back the host as the others left it, so plugins may have restarted or gone in between. Without a body here
+    /// the host stays taken.
+    fn let_go(mut _host: PsHost) {}
+    fn take_back(mut _host: PsHost) {}
+}
+
+/// The `core_call`s that go to a device as a request and wait for its answer.
+pub fn waits_for_device(op: str) -> bool {
+    match op {
+        "device.driver.start" | "device.driver.poll" | "device.driver.approve" | "device.driver.stop" |
+        "device.process.run" | "device.files.list" | "device.native.call" => true,
+        _ => false,
     }
 }
 

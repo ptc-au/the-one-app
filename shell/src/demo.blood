@@ -1,4 +1,5 @@
-/// Shown, and labelled "Demo", until Core answers. Same JSON as `GET /api/shell/snapshot`.
+/// Shown, and labelled "Demo", until Core answers. Same JSON as `GET /api/shell/snapshot`, but
+/// its times say how many milliseconds ago; see `World.since`.
 namespace one.shell
 
 pub const DEMO: str = r#"{
@@ -20,8 +21,8 @@ pub const DEMO: str = r#"{
  {"id":"checks","workspace":"one","type":"widget","name":"Checks","url":"","toml":"[unit]\ntype = \"widget\"\nname = \"Checks\"\n\n[widget]\nplacements = [\"home\", \"menu-bar\"]\n"},
  {"id":"gh-key","workspace":"one","type":"server-encrypted","name":"GitHub token","url":"api.github.com","toml":"[unit]\ntype = \"server-encrypted\"\nname = \"GitHub token\"\n\n[allow]\nhosts = [\"api.github.com\"]\n","private":true},
  {"id":"signing","workspace":"one","type":"e2e-encrypted","name":"Signing key","url":"","toml":"[unit]\ntype = \"e2e-encrypted\"\nname = \"Signing key\"\n","private":true},
- {"id":"agents","workspace":"one","type":"agents-md","name":"AGENTS.md","url":"","toml":"[unit]\ntype = \"agents-md\"\nname = \"AGENTS.md\"\n"},
- {"id":"skill","workspace":"one","type":"agent-skill","name":"ship-a-release","url":"","toml":"[unit]\ntype = \"agent-skill\"\nname = \"ship-a-release\"\n"},
+ {"id":"agents","workspace":"one","type":"agents-md","name":"AGENTS.md","url":"","toml":"name = \"AGENTS.md\"\ntext = \"\"\"\n# The One App\n\nWork in your own git worktree, never in the main checkout.\n\n- Run `blood check` and `blood test` before you finish.\n- Say what you could not test.\n\"\"\"\n\n[unit]\ntype = \"agents-md\"\n"},
+ {"id":"skill","workspace":"one","type":"agent-skill","name":"ship-a-release","url":"","toml":"name = \"ship-a-release\"\ntext = \"\"\"\nBuild, sign and upload. Then check the update on one device before the rest.\n\"\"\"\n\n[unit]\ntype = \"agent-skill\"\n"},
  {"id":"mail","workspace":"ptc","type":"link","name":"Gmail","url":"https://mail.google.com/","toml":"[unit]\ntype = \"link\"\nname = \"Gmail\"\n\n[link]\nurl = \"https://mail.google.com/\"\n"},
  {"id":"notes","workspace":"andre","type":"file","name":"Leave ideas.md","url":"","toml":"[unit]\ntype = \"file\"\nname = \"Leave ideas.md\"\n","private":true},
  {"id":"groceries","workspace":"family","type":"server-service","name":"Groceries","url":"/things/groceries/","toml":"[unit]\ntype = \"server-service\"\nname = \"Groceries\"\n"},
@@ -50,20 +51,39 @@ pub const DEMO: str = r#"{
  {"id":"g2","device":"macbook-air","subject":"Claude Code","scope":"imessage:read","status":"pending"},
  {"id":"g3","device":"linux-box","subject":"Claude Code","scope":"terminal:the-one-app-v2","status":"active"},
  {"id":"g4","device":"linux-box","subject":"Codex","scope":"files:the-one-app-v2","status":"active"}],
+"catalog":[
+ {"device": "linux-box", "driver": "claude-code", "title": "Claude Code", "ready": true, "problem": "", "modes": ["full-access", "auto", "auto-accept-edits", "approval-required", "plan"], "models": [{"id": "opus", "title": "Opus 5.6", "efforts": ["low", "medium", "high", "max"]}, {"id": "sonnet", "title": "Sonnet 5.6", "efforts": ["low", "medium", "high", "max"]}, {"id": "haiku", "title": "Haiku 5.5", "efforts": []}]},
+ {"device": "linux-box", "driver": "codex", "title": "Codex", "ready": true, "problem": "", "modes": ["full-access", "auto", "approval-required", "plan"], "models": []},
+ {"device": "linux-box", "driver": "opencode", "title": "OpenCode", "ready": true, "problem": "", "modes": ["full-access", "approval-required", "plan"], "models": []},
+ {"device": "linux-box", "driver": "antigravity", "title": "Antigravity", "ready": true, "problem": "", "modes": ["full-access", "approval-required"], "models": []},
+ {"device": "macbook-air", "driver": "claude-code", "title": "Claude Code", "ready": true, "problem": "", "modes": ["full-access", "auto", "auto-accept-edits", "approval-required", "plan"], "models": [{"id": "opus", "title": "Opus 5.6", "efforts": ["low", "medium", "high", "max"]}, {"id": "sonnet", "title": "Sonnet 5.6", "efforts": ["low", "medium", "high", "max"]}, {"id": "haiku", "title": "Haiku 5.5", "efforts": []}]},
+ {"device": "macbook-air", "driver": "codex", "title": "Codex", "ready": true, "problem": "", "modes": ["full-access", "auto", "approval-required", "plan"], "models": []},
+ {"device": "macbook-air", "driver": "opencode", "title": "OpenCode", "ready": true, "problem": "", "modes": ["full-access", "approval-required", "plan"], "models": []},
+ {"device": "macbook-air", "driver": "antigravity", "title": "Antigravity", "ready": false, "problem": "Signed out on MacBook Air", "modes": ["full-access", "approval-required"], "models": []}],
 "sessions":[
- {"id":"s1","workspace":"one","title":"Fix DeviceLink grants","driver":"claude-code","device":"linux-box","status":"waiting",
-  "messages":[{"role":"user","text":"Devices should check grants themselves, not trust the relay. Get Codex to review it."},
-   {"role":"tool","text":"Read the open tab"},{"role":"tool","text":"Edited grant.ts, relay.ts"},
-   {"role":"assistant","text":"Each device now checks the owner's signature. The relay only passes on sealed frames."}],
-  "subagents":[{"name":"Review grant signing","driver":"codex","status":"running"}],
-  "secret":{"id":"k1","label":"Relay staging token","allow":"relay-staging.example.com"}},
- {"id":"s2","workspace":"one","title":"Cut memory on Windows","driver":"codex","device":"linux-box","status":"done",
-  "messages":[{"role":"user","text":"The Windows app keeps 130 MB in the background. Get it under 100."},{"role":"thinking","text":"Most of it is heap that Windows never gets back. The Segment Heap returns freed pages sooner, so try that before cutting caches."},{"role":"tool","text":"Edited build.rs"},
-   {"role":"assistant","text":"It now uses the Segment Heap and settles at 97 MB."}],"subagents":[],"secret":null},
- {"id":"s3","workspace":"claims","title":"Match receipts to trips","driver":"opencode","device":"macbook-air","status":"done",
-  "messages":[{"role":"user","text":"Match each receipt to the trip it was on."},{"role":"assistant","text":"41 of 43 receipts match a trip by date and place. Two have no date."}],"subagents":[],"secret":null},
- {"id":"s4","workspace":"family","title":"Sync the grocery list","driver":"antigravity","device":"macbook-air","status":"done",
-  "messages":[{"role":"user","text":"Keep Groceries and Reminders the same."},{"role":"assistant","text":"Ticking an item in either place now ticks it in both."}],"subagents":[],"secret":null}],
+ {"id": "s1", "workspace": "one", "title": "Fix DeviceLink grants", "driver": "claude-code", "device": "linux-box", "cwd": "~/the-one-app-v2", "model": "opus", "effort": "high", "mode": "full-access", "status": "waiting", "updated_at": 120000, "approvals": [], "subagents": [{"id": "s5", "name": "Review grant signing", "driver": "codex", "status": "running"}], "secret": {"id": "k1", "label": "Relay staging token", "allow": "relay-staging.example.com"},"messages":[
+  {"id": "m1", "role": "user", "kind": "text", "text": "Devices should check grants themselves, not trust the relay. Get Codex to review it.", "at": 840000},
+  {"id": "m2", "role": "assistant", "kind": "thinking", "text": "The relay checks grants today, so a relay that lies could let anyone in.\nMove the check to the device and leave the relay with sealed frames it can't read.", "at": 780000},
+  {"id": "m3", "role": "tool", "kind": "tool", "text": "Read grant.ts", "at": 780000, "tool": {"call_id": "cm3", "name": "read", "kind": "read", "title": "Read grant.ts", "status": "ok", "input": "core/device_link/grant.ts", "output": "42 lines", "ended_at": 780000}},
+  {"id": "m4", "role": "tool", "kind": "tool", "text": "Edited grant.ts and relay.ts", "at": 720000, "tool": {"call_id": "cm4", "name": "edit", "kind": "edit", "title": "Edited grant.ts and relay.ts", "status": "ok", "ended_at": 720000, "files": [{"path": "core/device_link/grant.ts", "added": 3, "removed": 1, "diff": "@@ -14,7 +14,9 @@\n export function allows(grant: Grant, ask: Ask) {\n-  return grant.relay === ask.relay;\n+  if (!verify(grant.owner, grant.signature)) return false;\n+  if (grant.revoked) return false;\n+  return grant.scope === ask.scope;\n }"}, {"path": "core/device_link/relay.ts", "added": 0, "removed": 1, "diff": "@@ -40,4 +40,3 @@\n async function pass(frame: Sealed) {\n-  if (!allows(frame.grant, frame.ask)) return;\n   await socket.send(frame.bytes);\n }"}]}},
+  {"id": "m5", "role": "tool", "kind": "tool", "text": "bun test device_link", "at": 660000, "tool": {"call_id": "cm5", "name": "Bash", "kind": "command", "title": "bun test device_link", "status": "ok", "input": "bun test device_link", "output": "18 pass\n0 fail\nRan 18 tests in 1.42s", "exit_code": 0, "ended_at": 658580}},
+  {"id": "m6", "role": "assistant", "kind": "text", "text": "Each device now checks the owner's signature. The relay only passes on **sealed frames**.\n\n```ts\nif (!verify(grant.owner, grant.signature)) return false;\n```\n\nThe `relay-staging` test needs its token before I can run it.", "at": 600000}]},
+ {"id": "s2", "workspace": "one", "title": "Cut memory on Windows", "driver": "codex", "device": "linux-box", "model": "", "effort": "", "mode": "approval-required", "status": "needs-approval", "updated_at": 360000, "approvals": [{"id": "a1", "tool": "shell", "kind": "command", "title": "Install the new build on the test PC", "command": "scp target/release/one.exe test-pc:/apps/one/\nssh test-pc 'schtasks /run /tn OneApp'", "detail": "", "at": 360000}], "subagents": [], "secret": null,"messages":[
+  {"id": "m1", "role": "user", "kind": "text", "text": "The Windows app keeps 130 MB in the background. Get it under 100.", "at": 1860000},
+  {"id": "m2", "role": "assistant", "kind": "thinking", "text": "Most of it is heap that Windows never gets back. The Segment Heap returns freed pages sooner, so try that before cutting caches.", "at": 1800000},
+  {"id": "m3", "role": "tool", "kind": "tool", "text": "cargo build --release", "at": 1800000, "tool": {"call_id": "cm3", "name": "shell", "kind": "command", "title": "cargo build --release", "status": "failed", "input": "cargo build --release", "output": "error[E0425]: cannot find value `HEAP` in this scope\n  --> build.rs:12:9", "exit_code": 101, "ended_at": 1740000}},
+  {"id": "m4", "role": "tool", "kind": "tool", "text": "Edited build.rs", "at": 1680000, "tool": {"call_id": "cm4", "name": "edit", "kind": "edit", "title": "Edited build.rs", "status": "ok", "ended_at": 1680000, "files": [{"path": "build.rs", "added": 2, "removed": 1, "diff": "@@ -10,3 +10,4 @@\n fn main() {\n-    manifest(HEAP);\n+    let heap = \"SegmentHeap\";\n+    manifest(heap);\n }"}]}},
+  {"id": "m5", "role": "tool", "kind": "tool", "text": "cargo build --release", "at": 1620000, "tool": {"call_id": "cm5", "name": "shell", "kind": "command", "title": "cargo build --release", "status": "ok", "input": "cargo build --release", "output": "Finished release in 48.2s", "exit_code": 0, "ended_at": 1560000}},
+  {"id": "m6", "role": "assistant", "kind": "text", "text": "The Segment Heap was enough.\n\n## Memory in the background\n\n| Build | Idle | After an hour |\n|---|---:|---:|\n| Before | 130 MB | 138 MB |\n| Segment Heap | 97 MB | 99 MB |\n\nIt settles at **97 MB**. What is left to do:\n\n1. Install it on the test PC\n2. Leave it for a night\n\n> The first start is 40 ms slower.", "at": 420000}]},
+ {"id": "s5", "workspace": "one", "title": "Review grant signing", "driver": "codex", "device": "linux-box", "mode": "plan", "status": "running", "updated_at": 0, "turn_started_at": 42000, "live": {"text": "The signature covers the owner and the scope, but not the", "thinking": ""}, "approvals": [], "subagents": [], "secret": null,"messages":[
+  {"id": "m1", "role": "user", "kind": "text", "text": "Review how devices check grants. Look for ways to replay an old one.", "at": 60000},
+  {"id": "m2", "role": "tool", "kind": "tool", "text": "Searched for verify(", "at": 30000, "tool": {"call_id": "cm2", "name": "search", "kind": "search", "title": "Searched for verify(", "status": "ok", "output": "grant.ts:15\ngrant.test.ts:8", "ended_at": 29000}},
+  {"id": "m3", "role": "tool", "kind": "tool", "text": "bun test grant --watch", "at": 20000, "tool": {"call_id": "cm3", "name": "command", "kind": "command", "title": "bun test grant --watch", "status": "running", "input": "bun test grant --watch"}}]},
+ {"id": "s3", "workspace": "claims", "title": "Match receipts to trips", "driver": "opencode", "device": "macbook-air", "mode": "auto", "status": "idle", "updated_at": 11400000, "approvals": [], "subagents": [], "secret": null,"messages":[
+  {"id": "m1", "role": "user", "kind": "text", "text": "Match each receipt to the trip it was on.", "at": 12000000},
+  {"id": "m2", "role": "assistant", "kind": "text", "text": "41 of 43 receipts match a trip by date and place. Two have no date:\n\n- `IMG_2041.jpg`, a taxi\n- `scan-7.pdf`, a hotel in Suva", "at": 11400000}]},
+ {"id": "s4", "workspace": "family", "title": "Sync the grocery list", "driver": "antigravity", "device": "macbook-air", "mode": "auto", "status": "failed", "updated_at": 90000000, "error": "Antigravity is signed out on MacBook Air. Sign in there and try again.", "approvals": [], "subagents": [], "secret": null,"messages":[
+  {"id": "m1", "role": "user", "kind": "text", "text": "Keep Groceries and Reminders the same.", "at": 90600000}]}],
 "widgets":[
  {"id":"checks","workspace":"one","title":"Checks","layout":{"type":"col","gap":8,"children":[
    {"type":"row","children":[{"type":"text","text":"v2","style":"title"},{"type":"spacer"},{"type":"badge","text":"3"}]},

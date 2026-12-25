@@ -1,0 +1,105 @@
+/// Noticing a page or a browser that stopped answering, and getting a tab out of such a page.
+namespace one.browser_sidecar
+
+/// A page that is silent for this long counts as hung.
+const HUNG_MS: u64 = 2_000
+/// Someone who wants to leave a silent page doesn't wait for it any longer than this.
+const LEAVE_MS: u64 = 1_000
+/// How long a hung page has to make way before the tab gets a new one.
+const HEAL_MS: u64 = 2_000
+/// How often each page is asked for a sign of life when nobody wants anything from it.
+const BEAT_MS: u64 = 1_000
+
+/// Asks the page for a sign of life, unless a question is still open. Once `pulse.seen` reaches the result, it's alive.
+fn Engine.ping_tab(mut e: Engine, t: u64) -> u64 fails { Failure } {
+    if e.tabs[t].pulse.id == 0 {
+        let session = e.tabs[t].session.clone()
+        e.tabs[t].pulse.id = e.send(session, "Runtime.evaluate", "{\"expression\":\"0\"}")?
+        e.tabs[t].pulse.sent_ms = e.now_ms
+    }
+    e.tabs[t].pulse.id
+}
+
+/// The same for the browser itself.
+fn Engine.ping(mut e: Engine) -> u64 fails { Failure } {
+    if e.pulse.id == 0 {
+        e.pulse.id = e.send("", "Browser.getVersion", "{}")?
+        e.pulse.sent_ms = e.now_ms
+    }
+    e.pulse.id
+}
+
+/// A page that shows a message is waiting, not hung.
+fn Tab.silent_ms(t: Tab, now: u64) -> u64 { if t.dialog.is_empty() { t.pulse.silent_ms(now) } else { 0 } }
+
+/// Whether the page stands still because of a message, its own or one of a tab it opened: those often share a process, and
+/// then a message in one stops the other too.
+fn Engine.is_held(e: Engine, t: u64) -> bool {
+    let tab = e.tabs[t]
+    if !tab.dialog.is_empty() { return true }
+    for other in e.tabs { if !other.dialog.is_empty() && (other.opener == tab.id || tab.opener == other.id) { return true } }
+    false
+}
+
+fn Engine.is_hung(e: Engine, t: u64, now: u64) -> bool { e.tabs[t].silent_ms(now) >= HUNG_MS && !e.is_held(t) }
+
+/// Asks every page now and then, so that one which hangs is known by the time someone looks.
+fn Engine.beat(mut e: Engine) fails { Failure } {
+    for t in 0..e.tabs.len() { if !e.tabs[t].gone && e.now_ms >= e.tabs[t].pulse.sent_ms + BEAT_MS { let _ = e.ping_tab(t)? } }
+}
+
+/// Clears the way for a navigation out of a hung page. Its scripts are cut off and kept from starting again, or a timer
+/// would hang it anew before the next page is in. `Engine.on_document` turns them back on.
+fn Engine.unstick(mut e: Engine, t: u64) fails { Failure } {
+    let session = e.tabs[t].session.clone()
+    let _ = e.send(session, "Emulation.setScriptExecutionDisabled", "{\"value\":true}")?
+    let _ = e.send(session, "Runtime.terminateExecution", "{}")?
+    e.tabs[t].healing_ms = std.num.max(e.now_ms, 1)
+}
+
+/// Tabs whose page didn't even make way for another one, because it hangs in something other than a script.
+fn Host.replace_stuck(mut h: Host) needs { Stop, std.sys.Clock } {
+    let now = now_ms()
+    for i in 0..h.engines.len() {
+        for t in 0..h.engines[i].tabs.len() {
+            let since = h.engines[i].tabs[t].healing_ms
+            if since == 0 || now < since + HEAL_MS || h.engines[i].tabs[t].gone { continue }
+            // Tried once more after the same time if this fails.
+            h.engines[i].tabs[t].healing_ms = now
+            try { h.engines[i].replace(t)? } catch { Failure { .. } => () }
+        }
+    }
+}
+
+/// Puts a new page in the tab's place, at the same address and under the same id. Only its history is lost.
+fn Engine.replace(mut e: Engine, t: u64) needs { Stop, std.sys.Clock } fails { Failure } {
+    let new = e.new_tab()?
+    // The new one takes over the old one's place in the list, and goes by its id.
+    let fresh = e.tabs.remove(new) ?? return
+    let old = e.tabs[t]
+    let url = if old.pending.is_empty() { old.url.clone() } else { old.pending.clone() }
+    let target = old.target.clone()
+    let (w, h, scale, zoom) = (old.width, old.height, old.scale, old.zoom)
+    fresh.id = old.id.clone()
+    fresh.opener = old.opener.clone()
+    fresh.holds_dialogs = old.holds_dialogs
+    fresh.trips = old.trips
+    fresh.commits = old.commits
+    let _ = std.Vec.replace(mut e.tabs, t, move fresh) ?? return
+    let _ = e.send("", "Target.closeTarget", "{\"targetId\":\"$target\"}")?
+    if w > 0 { e.resize(t, w, h, scale, zoom)? }
+    e.open_url(t, url)?
+}
+
+/// Opens a blank tab in a window of its own, and gives its place in the list.
+fn Engine.new_tab(mut e: Engine) -> u64 needs { Stop, std.sys.Clock } fails { Failure } {
+    e.opening = true
+    let made = try e.call("", "Target.createTarget", "{\"url\":\"about:blank\",\"newWindow\":true}")
+    e.opening = false
+    let target = text_at(made?, "targetId")
+    let .Some(t) = e.by_target(target) else { fail engine_failure("The tab closed") }
+    // Chrome loses a navigation that comes before it has let the new page go.
+    let session = e.tabs[t].session.clone()
+    let _ = e.call_within(session, "Runtime.runIfWaitingForDebugger", "{}", CALL_TIMEOUT_MS)?
+    t
+}

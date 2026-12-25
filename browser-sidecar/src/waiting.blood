@@ -1,0 +1,120 @@
+/// Requests that wait for a sign of life before they run, so that a page that hangs only holds up those meant for it.
+namespace one.browser_sidecar
+
+/// How long a request waits for a silent page. Pages may be this busy while they load.
+const PATIENCE_MS: u64 = 5_000
+
+/// One request for a tab, or for a profile whose browser already runs.
+struct Waiting {
+    id: str
+    method: str
+    params: std.json.Value
+    tab: str = ""
+    profile: str = ""
+    /// The questions to the page and to the browser that have to be answered first, or 0.
+    page: u64 = 0
+    browser: u64 = 0
+}
+
+@derive(Copy, Eq) enum Verdict { Wait, Run, Leave, Refuse, Same }
+
+/// Whether the request gives a place or nothing at all, rather than an element that the page has to find first.
+fn Waiting.is_plain_input(w: Waiting) -> bool {
+    match w.method { "press" | "mouse" | "click" | "scroll" | "fill" | "compose" => text_at(w.params, "ref").is_empty(), _ => false }
+}
+
+/// Going somewhere else, which has to work from a hung page too.
+fn Waiting.is_trip(w: Waiting) -> bool { match w.method { "navigate" | "back" | "forward" | "reload" => true, _ => false } }
+
+/// A request for the next picture by someone who already has one. It keeps no other request waiting.
+fn Waiting.is_poll(w: Waiting) -> bool { w.method == "screenshot" && w.params.get_first_view("since") is .Some(_) }
+
+/// What to do with `w`, given how long the page and the browser have been silent about what `w` waits for.
+fn Waiting.verdict(w: Waiting, page_silent: u64, browser_silent: u64) -> Verdict {
+    if w.browser != 0 && browser_silent > 0 { return if browser_silent >= HUNG_MS { .Refuse } else { .Wait } }
+    if w.page == 0 || page_silent == 0 { return .Run }
+    if w.is_trip() { return if page_silent >= LEAVE_MS { .Leave } else { .Wait } }
+    if w.method == "screenshot" { return if page_silent < HUNG_MS { .Wait } else if w.is_poll() { .Same } else { .Refuse } }
+    // Chrome keeps these for the page, in order.
+    if w.is_plain_input() { return if page_silent >= HUNG_MS { .Run } else { .Wait } }
+    if page_silent >= PATIENCE_MS { .Refuse } else { .Wait }
+}
+
+/// Takes a request for a tab in. It runs right away when it doesn't depend on the page.
+fn Host.enqueue(mut h: Host, move w: Waiting) -> Option<str> needs { Work } fails { Failure } {
+    let (i, t) = if w.method == "tabs.open" { (h.running(w.profile) ?? 0, 0u64) } else { h.find_tab(w.params)? }
+    h.engines[i].drain(0)?
+    let sure = match w.method { "console" | "network" => true, _ => w.is_plain_input() && !flag_at(w.params, "wait", true) }
+    match w.method {
+        "console" | "network" => ()
+        "tabs.open" | "tabs.close" | "stop" | "dialog" => w.browser = h.engines[i].ping()?
+        "back" | "forward" => { w.browser = h.engines[i].ping()?; w.page = h.engines[i].ping_tab(t)? }
+        _ => if !sure { w.page = h.engines[i].ping_tab(t)? }
+    }
+    if sure {
+        // Unless something for the same tab came first and still waits.
+        let behind = false
+        if w.method != "console" && w.method != "network" { for other in h.waiting { if other.tab == w.tab && !other.is_poll() { behind = true } } }
+        if !behind { return h.act(w, i, t)? }
+    }
+    h.waiting.push(move w)
+    .None
+}
+
+/// Runs every request whose page or browser has shown a sign of life, or has been silent for too long.
+fn Host.pump_waiting(mut h: Host, mut out: Vec<str>) needs { Work } {
+    let k: u64 = 0
+    while k < h.waiting.len() {
+        let verdict = try { h.judge(k)? } catch {
+            Failure { message, .. } => {
+                let w = h.waiting.remove(k) ?? return
+                out.push(reply_error(w.id, -32000, message))
+                continue
+            }
+        }
+        if verdict == .Wait { k += 1; continue }
+        let w = h.waiting.remove(k) ?? return
+        let reply = try { h.settle_verdict(w, verdict)? } catch { Failure { message, .. } => { out.push(reply_error(w.id, -32000, message)); continue } }
+        if reply is .Some(result) { out.push(reply_result(w.id, result)) }
+    }
+}
+
+fn Host.judge(h: Host, k: u64) -> Verdict needs { std.sys.Clock } fails { Failure } {
+    let w = h.waiting[k]
+    let now = now_ms()
+    if w.method == "tabs.open" {
+        let .Some(i) = h.running(w.profile) else { return .Run }
+        let e = h.engines[i]
+        return w.verdict(0, open_ms(e.pulse, w.browser, now))
+    }
+    let (i, t) = h.find_tab(w.params)?
+    let e = h.engines[i]
+    let tab = e.tabs[t]
+    let page_silent = if tab.dialog.is_empty() { open_ms(tab.pulse, w.page, now) } else { 0 }
+    // Its message is in another tab, so the request would otherwise wait for nothing.
+    if page_silent > 0 && e.is_held(t) && !w.is_trip() { if w.is_poll() { return .Same }; fail engine_failure(OTHER_DIALOG) }
+    let verdict = w.verdict(page_silent, open_ms(e.pulse, w.browser, now))
+    // First come, first served, except that nobody has to wait for a silent page to leave it.
+    if verdict == .Run && !w.is_poll() {
+        for n in 0..k { if h.waiting[n].tab == w.tab && !h.waiting[n].is_poll() { return .Wait } }
+    }
+    verdict
+}
+
+/// For how long the question `need` has been open, and 0 once it's answered. It's at least 1 until then.
+fn open_ms(p: Pulse, need: u64, now: u64) -> u64 { if need == 0 || p.seen >= need { 0 } else { std.num.max(p.silent_ms(now), 1) } }
+
+fn Host.settle_verdict(mut h: Host, w: Waiting, verdict: Verdict) -> Option<str> needs { Work } fails { Failure } {
+    if w.method == "tabs.open" {
+        if verdict == .Refuse { fail engine_failure(FROZEN) }
+        return h.open(w)?
+    }
+    let (i, t) = h.find_tab(w.params)?
+    match verdict {
+        .Refuse => fail engine_failure(if w.method == "screenshot" { SLOW } else if w.browser != 0 { FROZEN } else { NO_ANSWER })
+        .Same => return .Some(same_picture(w.params))
+        .Leave => h.engines[i].unstick(t)?
+        _ => ()
+    }
+    h.act(w, i, t)?
+}

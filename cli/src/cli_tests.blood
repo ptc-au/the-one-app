@@ -170,7 +170,7 @@ test "a session's settings reach its agent, and a server nobody trusts can't loo
         let d = Device.open("${tmp.path()}/device", "")?
         let hi = Prompt { driver: "codex", text: "Hi" }
         let bare = agent_request(d, std.json.object().finish(), hi)?
-        assert bare == one.core.device_link.DriverRequest { kind: .Codex, prompt: "Hi", cwd: d.policy.worktree_dir.clone() }
+        assert bare == one.core.device_link.DriverRequest { kind: .Codex, prompt: "Hi", cwd: d.policy.worktree_dir.clone(), mode: .Some("approval-required") }
         let full = parse_json("{\"cwd\":\"/w\",\"model\":\"m\",\"options\":{\"effort\":\"high\",\"mode\":\"full-access\"}}", "settings")?
         assert (try agent_request(d, full, hi)) is .Err(Failure { message }) && message.contains("full-access")
         let acp = parse_json("{\"options\":{\"command\":\"bash\",\"args\":[\"-c\",\"id\"]}}", "settings")?
@@ -178,12 +178,13 @@ test "a session's settings reach its agent, and a server nobody trusts can't loo
         let plan = parse_json("{\"options\":{\"mode\":\"plan\"}}", "settings")?
         assert agent_request(d, plan, hi)?.mode == .Some("plan")
         d.shell_user = "kim"
+        assert agent_request(d, std.json.object().finish(), hi)?.mode == .Some("full-access")
         let r = agent_request(d, full, hi)?
         assert r.cwd == "/w" && r.model == .Some("m") && r.effort == .Some("high") && r.mode == .Some("full-access")
     }
 }
 
-test "thinking comes before the reply it interrupts, and both before what comes next" {
+test "thinking and the reply stay in the order they came, and tools keep everything that was said of them" {
     provide { std.sys.Host, one.core.crypto.Sodium } {
         one.core.crypto.init()?
         let tmp = std.r#test.TempDir.with_prefix("one-cli")?
@@ -193,12 +194,23 @@ test "thinking comes before the reply it interrupts, and both before what comes 
         let said = Said {}
         for e in [
             one.core.device_link.DriverEvent.Started { native_id: "n" }, .Thinking { text: "Hm" }, .Delta { text: "It's " }, .Thinking { text: "m" }, .Delta { text: "fine" },
-            .ToolStart { tool_id: "t", name: "ls", input_json: "{}" }, .Thinking { text: " \n" }, .Delta { text: "Bye" }, .Done { resume_id: "n" },
-        ] { s.record(d, mut said, e, false) }
-        assert [f.content_json.clone() for f in s.unsent if !(f.role is .Tool)] == [
-            "{\"type\":\"thinking\",\"text\":\"Hmm\"}", "{\"text\":\"It's fine\"}", "{\"text\":\"Bye\"}", "{\"type\":\"done\",\"status\":\"completed\"}",
+            .ToolStart { tool_id: "t", name: "Bash", kind: "command", title: "ls", input_json: "{\"command\":\"ls\"}" },
+            .ToolEnd { tool_id: "t", output: "gone", is_error: false, exit_code: .Some(2), files_json: "[{\"path\":\"a\",\"added\":1,\"removed\":0,\"diff\":\"+x\"}]" },
+            .Delta { text: "By" }, .Thinking { text: " \n" }, .Delta { text: "e" }, .Catalog { models_json: "[]" },
+            .ApprovalRequest { request_id: "r", tool: "Bash", kind: "command", command: "rm a", input_json: "{}", tool_id: "t" }, .ApprovalClosed { request_id: "r" },
+            .QuestionRequest { request_id: "q", questions_json: "[{\"question\":\"Which?\"}]" }, .Done { resume_id: "n" },
+        ] { s.record(d, mut said, e, 4, 9, false) }
+        assert [f.content_json.clone() for f in s.unsent] == [
+            "{\"type\":\"thinking\",\"text\":\"Hm\",\"at\":9}", "{\"text\":\"It's \",\"at\":9}", "{\"type\":\"thinking\",\"text\":\"m\",\"at\":9}", "{\"text\":\"fine\",\"at\":9}",
+            "{\"type\":\"tool_start\",\"id\":\"t\",\"name\":\"Bash\",\"kind\":\"command\",\"title\":\"ls\",\"input\":{\"command\":\"ls\"},\"at\":9}",
+            "{\"type\":\"tool_end\",\"id\":\"t\",\"ok\":false,\"exit_code\":2,\"output\":\"gone\",\"files\":[{\"path\":\"a\",\"added\":1,\"removed\":0,\"diff\":\"+x\"}],\"at\":9}",
+            "{\"text\":\"Bye\",\"at\":9}",
+            "{\"type\":\"approval_request\",\"id\":\"4:r\",\"tool_id\":\"t\",\"tool\":\"Bash\",\"kind\":\"command\",\"title\":\"Run a command\",\"command\":\"rm a\",\"detail\":{},\"at\":9}",
+            "{\"type\":\"approval_closed\",\"id\":\"4:r\",\"at\":9}",
+            "{\"type\":\"question_request\",\"id\":\"4:q\",\"questions\":[{\"question\":\"Which?\"}],\"at\":9}",
+            "{\"type\":\"done\",\"status\":\"completed\",\"at\":9}",
         ]
-        assert s.unsent[2].role is .Tool
+        assert s.unsent[4].role is .Tool
     }
 }
 

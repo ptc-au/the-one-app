@@ -186,7 +186,8 @@ priv struct NewNode {
 /// workspace is its admin.
 pub fn Core.create(mut c: Core, caller: one.core.world.Caller, new: NewNode) -> Node needs { Base } fails { Fault } {
     let title = clean_name(new.title)?
-    let config = config_of(new.config.config_toml, new.config.data_json)
+    let settings = c.settings_for_new(caller, new.type_id, new.config)?
+    let config = config_of(settings.config_toml, settings.data_json)
     check_url(config)?
     let is_signed = c.shape_of(new.type_id).is_signed
     match new.parent_id {
@@ -209,7 +210,7 @@ pub fn Core.create(mut c: Core, caller: one.core.world.Caller, new: NewNode) -> 
             if new.type_id != PLAIN_WORKSPACE {
                 let t = c.store.create_thing(one.core.store.NewThing {
                     workspace_id: w.id.clone(), thing_type: new.type_id.clone(), name: title.clone(),
-                    config_toml: new.config.config_toml.clone(), data_json: new.config.data_json.clone(),
+                    config_toml: settings.config_toml.clone(), data_json: settings.data_json.clone(),
                 }, by)?
                 w.opens_with = .Some(t.id.clone())
                 c.store.update_workspace(w)?
@@ -218,7 +219,7 @@ pub fn Core.create(mut c: Core, caller: one.core.world.Caller, new: NewNode) -> 
         } else {
             c.store.create_thing(one.core.store.NewThing {
                 workspace_id: new.parent_id.clone() ?? "", thing_type: new.type_id.clone(), name: title.clone(),
-                config_toml: new.config.config_toml.clone(), data_json: new.config.data_json.clone(),
+                config_toml: settings.config_toml.clone(), data_json: settings.data_json.clone(),
             }, by)?.id.clone()
         }
         c.audit(caller, "thing.create", made)?
@@ -240,7 +241,7 @@ pub fn Core.update(mut c: Core, caller: one.core.world.Caller, id: str, title: O
     if title is .Some(name) { let _ = clean_name(name)? }
     if config is .Some(change) {
         if n.config_thing == "" { fail bad_request("'${n.title}' has no config") }
-        let next = change_config(n.config_toml, n.data_json, change)?
+        let next = c.changed_config(n, change)?
         c.save_config(caller, n, next.config_toml, next.data_json, .None, [m.key.clone() for m in members(change)])?
     }
     if title is .Some(name) { c.rename(caller, n, name)? }
@@ -262,8 +263,16 @@ pub fn Core.save_config(
 ) needs { Base } fails { Fault } {
     let config = config_of(config_toml, data_json)
     check_url(config)?
+    c.check_run_settings(caller, n, config)?
     c.check_context(n.id, n.type_id, config)?
     c.check_not_older(n, config)?
+    c.store_config(caller, n, config_toml, data_json, revision, changed)?
+}
+
+/// Saves a config that was checked, or that Core made itself.
+pub fn Core.store_config(
+    mut c: Core, caller: one.core.world.Caller, n: Node, config_toml: str, data_json: str, revision: Option<i64>, changed: Vec<str>,
+) needs { Base } fails { Fault } {
     try {
         let now = c.store.get_thing(n.config_thing)?.revision
         let _ = c.store.update_thing(n.config_thing, revision ?? now, config_toml, data_json, person_of(caller))?

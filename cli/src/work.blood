@@ -3,12 +3,16 @@ namespace one.cli
 // Running accepted commands. Nothing here checks who sent one: `Device.accept` already did.
 
 /// What this device is doing now.
-linear struct Work { turns: Vec<Turn>, terminals: one.core.device_link.PtyManager, open_terminals: Vec<str>, helpers: Vec<Helper> }
+linear struct Work {
+    turns: Vec<Turn>, terminals: one.core.device_link.PtyManager, open_terminals: Vec<str>, helpers: Vec<Helper>
+    /// The models each driver's agent offered, and whether the server has them.
+    models: Vec<OfferedModels>, is_catalog_sent: bool
+}
 linear struct Helper { name: str, native: one.core.device_link.NativeHelper }
 
 priv bundle Hands = { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, pty.PtySys, one.core.crypto.Sodium }
 
-fn Work.new() -> Work { Work { turns: Vec.new_linear(), terminals: one.core.device_link.PtyManager.new(), open_terminals: [], helpers: Vec.new_linear() } }
+fn Work.new() -> Work { Work { turns: Vec.new_linear(), terminals: one.core.device_link.PtyManager.new(), open_terminals: [], helpers: Vec.new_linear(), models: [], is_catalog_sent: false } }
 
 /// Stops everything this device started.
 fn Work.stop(move w: Work) needs { Hands } {
@@ -51,8 +55,9 @@ fn Work.run(mut w: Work, d: Device, command: one.core.device_link.DeviceCommand)
             w.start_next(d, session_id)?
             "{}"
         },
-        .SessionApproval { session_id, request_id, approved } => { w.approve(d, session_id, request_id, approved)?; "{}" },
-        .SessionInterrupt { session_id } => { w.interrupt(session_id); "{}" },
+        .SessionApproval { session_id, request_id, approved } => w.approve(d, session_id, request_id, approved, false)?,
+        .SessionAnswer { session_id, request_id, answers_json } => w.answer(d, session_id, request_id, answers_json)?,
+        .SessionInterrupt { session_id } => { w.interrupt(d, session_id)?; "{}" },
         .DeviceToolCall { service, method, args_json } => {
             let args = parse_json(args_json, "the arguments")?
             match service {
@@ -189,15 +194,16 @@ fn Work.start_next(mut w: Work, d: Device, id: str) needs { Api, Hands } fails {
     while !s.waiting.is_empty() {
         let next = s.waiting[0].clone()
         s.waiting = s.waiting[1..s.waiting.len()].to_vec()
-        s.add(d, .User, "{\"text\":${quoted(next.text)}}")
+        let seq = s.chain.next_seq
+        s.add(d, .User, note_frame(next.text, now_ms()))
         s.is_running = true
         s.keep(d)?
         let problem = try {
             let run = start_agent(d, mut s, next)?
-            w.turns.push_linear(Turn { session_id: id.clone(), driver: next.driver.clone(), run: move run, said: Said {}, needs_approval: false, stop_by_ms: 0 })
+            w.turns.push_linear(Turn { session_id: id.clone(), driver: next.driver.clone(), run: move run, said: Said {}, seq, approvals: [], questions: [], always: [], live: "", live_at: 0, stop_by_ms: 0 })
             return
         } catch { Failure { message } => message }
-        s.add(d, .System, "{\"type\":\"error\",\"error\":${quoted(problem)}}")
+        s.add(d, .System, error_frame(problem, now_ms()))
         s.is_running = false
         s.keep(d)?
     }
@@ -212,7 +218,7 @@ priv fn start_agent(d: Device, mut s: SessionLog, p: Prompt) -> one.core.device_
     // An agent keeps these with its session, and takes no others when it goes on with one.
     if is_first {
         request.instructions = context.instructions(s.chain.session_id)
-        for why in context.problems { s.add(d, .System, "{\"text\":${quoted(why)}}") }
+        for why in context.problems { s.add(d, .System, note_frame(why, now_ms())) }
     }
     try { one.core.device_link.DriverRun.start(d.policy, request)? } catch {
         std.sys.IoError { .. } => fail Failure { message: "can't start ${p.driver} in ${request.cwd}" },
@@ -223,13 +229,15 @@ priv fn start_agent(d: Device, mut s: SessionLog, p: Prompt) -> one.core.device_
 }
 
 /// The modes that a server this device doesn't trust may ask for. In the others an agent does things nobody approved.
-priv const CAREFUL_MODES: [str; 5] = ["", "default", "approval-required", "manual", "plan"]
+priv const CAREFUL_MODES: [str; 4] = ["default", "approval-required", "manual", "plan"]
 
-/// What a session's settings ask of its agent. They come from the server, and nobody signs them.
+/// What a session's settings ask of its agent. They come from the server, and nobody signs them. Without a mode, the
+/// agent of a device that trusts its server may do anything, and any other asks first.
 fn agent_request(d: Device, config: std.json.Value, p: Prompt) -> one.core.device_link.DriverRequest fails { Failure } {
     let options = config.get("options") ?? std.json.object().finish()
     let cwd = text_at(config, "cwd")
     let mode = text_at(options, "mode")
+    if mode.is_empty() { mode = if d.shell_user.is_empty() { "approval-required" } else { "full-access" } }
     if d.shell_user.is_empty() {
         if !has_word(CAREFUL_MODES, mode) { fail Failure { message: "this device doesn't take the mode '${mode}' from this server. Start it with --allow-shell-prompts to allow it." } }
         if p.driver == "acp" { fail Failure { message: "this device doesn't let this server pick a program. Name it in the driver, such as 'acp:gemini --acp'." } }
@@ -245,28 +253,137 @@ priv fn filled(text: str) -> Option<str> { if text.is_empty() { .None } else { .
 /// How long an agent gets to stop by itself.
 priv const STOP_MS: i64 = 10_000
 
-/// Asks the session's agent to stop. `pump` records what it still says, and ends one that doesn't listen. The prompts
-/// that wait stay. When nothing runs, there is nothing to stop.
-priv fn Work.interrupt(mut w: Work, id: str) needs { std.sys.Clock } {
+/// Asks the session's agent to stop, and drops the prompts that wait for it, so stopping never starts the next one.
+/// `pump` records what it still says, and ends one that doesn't listen. When nothing runs, there is nothing to stop.
+priv fn Work.interrupt(mut w: Work, d: Device, id: str) needs { Api, Hands } fails { Failure } {
     let at = w.turn_of(id) ?? return
+    let s = SessionLog.open(d, id)?
+    if !s.waiting.is_empty() {
+        s.waiting = []
+        s.keep(d)?
+    }
     if w.turns[at].stop_by_ms > 0 { return }
     w.turns[at].stop_by_ms = now_ms() + STOP_MS
-    w.turns[at].needs_approval = false
     // One that closed its input is about to end.
     let _: Option<()> = try w.turns[at].run.interrupt()
-}
-
-priv fn Work.approve(mut w: Work, d: Device, id: str, request_id: str, approved: bool) needs { Api, Hands } fails { Failure } {
-    let at = w.turn_of(id) ?? fail Failure { message: "no agent is at work in ${id}" }
-    try { w.turns[at].run.answer_approval(request_id, approved)? } catch {
-        std.sys.IoError { .. } => fail Failure { message: "the agent stopped listening" },
-        e => fail host_failure(e),
-    }
-    w.turns[at].needs_approval = false
-    let s = SessionLog.open(d, id)?
-    s.add(d, .System, "{\"type\":\"approval_answer\",\"id\":${quoted(request_id)},\"allow\":${approved},\"text\":${quoted(if approved { "Allowed" } else { "Denied" })}}")
+    let waiting = [a.native_id.clone() for a in std.mem.replace(mut w.turns[at].approvals, [])]
+    for q in std.mem.replace(mut w.turns[at].questions, []) { waiting.push(q.clone()) }
+    if waiting.is_empty() { return }
+    for native_id in waiting { s.record(d, mut w.turns[at].said, .ApprovalClosed { request_id: native_id.clone() }, w.turns[at].seq, now_ms(), true) }
     s.keep(d)?
 }
+
+/// Answers what the agent asked. `name` is the id people saw, which only fits the turn that runs now. With `always` the
+/// same tool needs no more answers until the turn ends.
+fn Work.approve(mut w: Work, d: Device, id: str, name: str, approved: bool, always: bool) -> str needs { Api, Hands } fails { Failure } {
+    let at = w.turn_of(id) ?? fail Failure { message: "no agent is at work in ${id}" }
+    let seq = w.turns[at].seq
+    let asked = w.turns[at].approvals.find_index({ a => request_name(seq, a.native_id) == name }) ?? fail Failure { message: "the agent isn't waiting for '${name}'" }
+    let answered: Vec<Approval> = [w.turns[at].approvals[asked].clone()]
+    if approved && always {
+        let tool = answered[0].tool.clone()
+        w.turns[at].always.push(tool.clone())
+        for a in w.turns[at].approvals { if a.tool == tool && a.native_id != answered[0].native_id { answered.push(a.clone()) } }
+    }
+    let s = SessionLog.open(d, id)?
+    let problem: str = ""
+    for a in answered {
+        w.turns[at].approvals.retain { other => other.native_id != a.native_id }
+        let sent: Option<()> = try w.turns[at].run.answer_approval(a.native_id, approved)
+        if sent is .None {
+            problem = "the agent stopped waiting for this"
+            s.record(d, mut w.turns[at].said, .ApprovalClosed { request_id: a.native_id.clone() }, seq, now_ms(), false)
+            continue
+        }
+        s.add(d, .System, "{\"type\":\"approval_answer\",\"id\":${quoted(request_name(seq, a.native_id))},\"allow\":${approved},\"text\":${quoted(if approved { "Allowed" } else { "Denied" })},\"at\":${now_ms()}}")
+    }
+    s.keep(d)?
+    if !problem.is_empty() { fail Failure { message: problem } }
+    "{}"
+}
+
+/// Passes on what a person said to a question. `name` is the id people saw. An answer the agent can't take leaves the
+/// question open.
+fn Work.answer(mut w: Work, d: Device, id: str, name: str, answers_json: str) -> str needs { Api, Hands } fails { Failure } {
+    let at = w.turn_of(id) ?? fail Failure { message: "no agent is at work in ${id}" }
+    let seq = w.turns[at].seq
+    let asked = w.turns[at].questions.find_index({ q => request_name(seq, q) == name }) ?? fail Failure { message: "the agent isn't waiting for '${name}'" }
+    let native_id = w.turns[at].questions[asked].clone()
+    let is_sent = try { w.turns[at].run.answer_question(native_id, answers_json)?; true } catch {
+        std.sys.IoError { .. } => false,
+        e => fail host_failure(e),
+    }
+    w.turns[at].questions.retain { q => q != native_id }
+    let s = SessionLog.open(d, id)?
+    if is_sent {
+        let answers: str = if answers_json.trim().is_empty() { "null" } else { answers_json.clone() }
+        s.add(d, .System, "{\"type\":\"question_answer\",\"id\":${quoted(name)},\"answers\":${answers},\"at\":${now_ms()}}")
+    } else { s.record(d, mut w.turns[at].said, .ApprovalClosed { request_id: native_id.clone() }, seq, now_ms(), false) }
+    s.keep(d)?
+    if !is_sent { fail Failure { message: "the agent stopped waiting for this" } }
+    "{}"
+}
+
+/// Keeps track of what the agent waits for. False for an event that nobody needs to see.
+priv fn Work.note_approval(mut w: Work, at: u64, event: one.core.device_link.DriverEvent) -> bool {
+    match event {
+        .ApprovalRequest { request_id, tool, .. } => {
+            // The turn is ending, so nobody can answer any more.
+            if w.turns[at].stop_by_ms > 0 { return false }
+            if w.turns[at].always.contains(tool) {
+                let sent: Option<()> = try w.turns[at].run.answer_approval(request_id, true)
+                if sent.is_some() { return false }
+            }
+            w.turns[at].approvals.retain { a => a.native_id != request_id }
+            w.turns[at].approvals.push(Approval { native_id: request_id.clone(), tool: tool.clone() })
+            true
+        },
+        .QuestionRequest { request_id, .. } => {
+            if w.turns[at].stop_by_ms > 0 { return false }
+            w.turns[at].questions.retain { q => q != request_id }
+            w.turns[at].questions.push(request_id.clone())
+            true
+        },
+        .ApprovalClosed { request_id } => {
+            let before = w.turns[at].approvals.len() + w.turns[at].questions.len()
+            w.turns[at].approvals.retain { a => a.native_id != request_id }
+            w.turns[at].questions.retain { q => q != request_id }
+            w.turns[at].approvals.len() + w.turns[at].questions.len() < before
+        },
+        _ => true,
+    }
+}
+
+// --- What an agent is writing ---
+
+/// How often the server gets the text that isn't in the transcript yet.
+priv const LIVE_MS: i64 = 200
+
+/// What to tell the server about the text of a turn.
+priv fn Turn.live_text(t: Turn) -> str { "\"text\":${quoted(t.said.text)},\"thinking\":${quoted(t.said.thinking)}" }
+
+/// Whether the server hasn't seen the newest text.
+priv fn Turn.has_news(t: Turn) -> bool { (!t.said.text.is_empty() || !t.said.thinking.is_empty()) && t.live != t.live_text() }
+
+/// How long `pump` may wait, so that text that came too soon after the last still goes out in time.
+fn Work.patience(w: Work, ms: u64) -> u64 {
+    if w.turns.find_index({ t => t.has_news() }).is_some() { std.num.min(ms, LIVE_MS.to_u64()) } else { ms }
+}
+
+/// Shows people the text agents are writing. Nobody signs it, and the frame that takes its place does count, so one that
+/// gets lost doesn't matter.
+fn Work.send_live(mut w: Work) needs { Api, std.sys.Clock } {
+    for i in 0..w.turns.len() {
+        if !w.turns[i].has_news() || now_ms() - w.turns[i].live_at < LIVE_MS { continue }
+        let news = w.turns[i].live_text()
+        w.turns[i].live_at = now_ms()
+        let sent = Api.send(.Post, "/relay/live", "{\"session_id\":${quoted(w.turns[i].session_id)},${news}}") ?? continue
+        if sent.is_ok() { w.turns[i].live = news }
+    }
+}
+
+/// The server drops the text it shows when a signed frame comes in, so what is still being written has to go again.
+fn Work.forget_live(mut w: Work, id: str) { if w.turn_of(id) is .Some(at) { w.turns[at].live = "" } }
 
 /// Reads what agents and terminals have to say, for about `ms`, and signs it into the transcripts.
 fn Work.pump(mut w: Work, d: Device, ms: u64) needs { Api, Hands } fails { Failure } {
@@ -292,12 +409,13 @@ fn Work.pump(mut w: Work, d: Device, ms: u64) needs { Api, Hands } fails { Failu
         if got.is_empty() { continue }
         let s = SessionLog.open(d, w.turns[i].session_id)?
         for e in got {
-            if e is .ApprovalRequest { .. } { w.turns[i].needs_approval = !was_stopped }
+            if e is .Catalog { models_json } { w.offer_models(d, w.turns[i].driver.clone(), models_json)? }
+            if !w.note_approval(i, e) { continue }
             if e is .Done { .. } | .Error { .. } { is_over = true }
             // Known from the start, so a turn that never ends can still be gone on with.
             let known = match e { .Started { native_id } => native_id.clone(), .Done { resume_id } => resume_id.clone(), _ => "" }
             if !known.is_empty() { s.native_id = known; s.native_driver = w.turns[i].driver.clone() }
-            s.record(d, mut w.turns[i].said, e, was_stopped)
+            s.record(d, mut w.turns[i].said, e, w.turns[i].seq, now_ms(), was_stopped)
         }
         if is_over {
             s.is_running = false

@@ -14,10 +14,17 @@ const MODES: Record<string, string> = {
   plan: "plan",
 };
 
+/** What a session runs in when nobody picked a mode. */
+const DEFAULT_MODE = "full-access";
+
 const line = (message: Json) => `${JSON.stringify(message)}\n`;
 
 function parse(text: string): Json | null {
-  return text.startsWith("{") ? JSON.parse(text) : null;
+  try {
+    return text.startsWith("{") ? JSON.parse(text) : null;
+  } catch {
+    return null; // A log line that only looks like a message.
+  }
 }
 
 function textOf(content: Json): string {
@@ -37,7 +44,7 @@ export default {
           type: "object",
           properties: {
             effort: { enum: ["low", "medium", "high", "xhigh", "max"], title: "Effort" },
-            mode: { enum: Object.keys(MODES), default: "approval-required", title: "When to ask first" },
+            mode: { enum: Object.keys(MODES), default: DEFAULT_MODE, title: "When to ask first" },
           },
         },
       }),
@@ -56,7 +63,7 @@ export default {
                 id: model.value, title: model.displayName, efforts: model.supportedEffortLevels ?? [],
               }));
             }
-            if (output.exited) throw new Error(`Claude Code stopped: ${output.stderr.trim()}`);
+            if (output.exited) throw new Error(`Claude Code stopped: ${output.stderr.trim() || `code ${output.code}`}`);
           }
           throw new Error("Claude Code took too long to list its models.");
         } finally {
@@ -65,8 +72,8 @@ export default {
       },
 
       async start(turn) {
-        const { effort, mode = "approval-required" } = turn.options;
-        if (!MODES[mode]) throw new Error(`Claude Code has no mode called ${mode}.`);
+        const { effort, mode = DEFAULT_MODE } = turn.options;
+        if (!MODES[mode]) throw new Error(`Claude Code has no mode called ${mode}. Pick one of: ${Object.keys(MODES).join(", ")}.`);
         const args = [...STREAM, "--include-partial-messages", "--permission-prompt-tool", "stdio", "--permission-mode", MODES[mode]];
         // Claude Code refuses to bypass permissions without this.
         if (mode === "full-access") args.push("--allow-dangerously-skip-permissions");

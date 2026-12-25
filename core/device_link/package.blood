@@ -6,6 +6,7 @@ Package {
     // No C symbols of its own: this only lets tests provide `std.os.Libc`.
     ffi: Ffi { symbols: [] }
     deps: [
+        Dep { name: "diff", caps: [] }
         Dep { name: "jsonrpc", caps: [] }
         Dep { name: "pty", allow_ffi: true }
         Dep { name: "vt", caps: [.Env] }

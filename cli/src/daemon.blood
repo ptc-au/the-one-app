@@ -24,6 +24,7 @@ fn run_device(cfg: DaemonConfig) needs { Daemon } fails { Failure } {
             defer { std.sys.Signals.close(move signals) ?? () }
             let w = Work.new()
             defer Work.stop(move w)
+            w.models = known_models(d)?
             recover_sessions(d)?
             run_loop(cfg, mut d, mut w, signals)?
         }?
@@ -39,11 +40,11 @@ fn log(line: str) needs { std.sys.Clock, std.sys.Stdio } {
 }
 
 /// Says in each session that was at work when this device stopped that its agent is gone.
-fn recover_sessions(d: Device) needs { Api, std.sys.Fs, one.core.crypto.Sodium } fails { Failure } {
+fn recover_sessions(d: Device) needs { Api, std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { Failure } {
     for id in session_ids(d)? {
         let s = SessionLog.open(d, id)?
         if !s.is_running { continue }
-        s.add(d, .System, "{\"type\":\"error\",\"error\":\"This device stopped before the agent was done.\"}")
+        s.add(d, .System, error_frame("This device stopped before the agent was done.", now_ms()))
         s.is_running = false
         s.keep(d)?
     }
@@ -63,7 +64,7 @@ priv fn run_loop(cfg: DaemonConfig, mut d: Device, mut w: Work, signals: std.sys
                         probe_at = now_ms() + PROBE_MS
                         let allowed = try d.allow_shell(cfg)
                         match allowed {
-                            .Ok(_) => { connection = .Some(made); "${cfg.name} is online as ${d.trust.device_id}" },
+                            .Ok(_) => { connection = .Some(made); w.is_catalog_sent = false; "${cfg.name} is online as ${d.trust.device_id}" },
                             .Err(Failure { message }) => message,
                         }
                     },
@@ -93,10 +94,15 @@ priv fn run_loop(cfg: DaemonConfig, mut d: Device, mut w: Work, signals: std.sys
             w.start_next(d, id)?
             let s = SessionLog.open(d, id)?
             if s.unsent.is_empty() || connection is .None { continue }
+            w.forget_live(id)
             if s.flush(d)? is .Some(problem) {
                 log("${id}: the server didn't take the transcript: ${problem}")
                 retry_at.insert(id.clone(), now_ms() + FLUSH_RETRY_MS)
             }
+        }
+        if connection.is_some() {
+            w.send_live()
+            if !w.is_catalog_sent { w.send_catalog(d) }
         }
         if cfg.once && has_polled && !w.is_busy() { return }
 
@@ -106,7 +112,7 @@ priv fn run_loop(cfg: DaemonConfig, mut d: Device, mut w: Work, signals: std.sys
             w.pump(d, 0)?
             is_told_to_stop = try std.sys.Signals.wait(signals, .Some(ms * 1_000_000))
         } else {
-            w.pump(d, ms)?
+            w.pump(d, w.patience(ms))?
             is_told_to_stop = try std.sys.Signals.try_recv(signals)
         }
         if is_told_to_stop is .Some(.Some(_)) {
@@ -125,7 +131,7 @@ fn Device.allow_shell(mut d: Device, cfg: DaemonConfig) needs { Api, std.sys.Clo
 }
 
 /// Whether an agent is at work that doesn't wait for a person.
-fn Work.is_busy(w: Work) -> bool { w.turns.find_index({ t => !t.needs_approval }).is_some() }
+fn Work.is_busy(w: Work) -> bool { w.turns.find_index({ t => t.approvals.is_empty() && t.questions.is_empty() }).is_some() }
 
 /// The server refuses a sender whose connection was replaced before it looks at who the envelope is for, so an
 /// envelope to nobody tells the two apart. No answer counts as connected, since the next poll will tell.
@@ -154,25 +160,29 @@ fn handle(mut d: Device, mut w: Work, connection: i64, envelope: std.json.Value)
     let e = std.json.decode<one.core.device_link.RelayEnvelope>(envelope.encode()) ?? fail Failure { message: "the envelope is malformed" }
     if read_request(e.from_device, d.unseal(e)?)? is .Some(r) { return serve_request(d, mut w, r) }
     let now = now_ms()
-    let Incoming { command, reply_to, refusal } = d.read_envelope(e, now)?
+    let Incoming { command, reply_to, refusal, always } = d.read_envelope(e, now)?
     if !refusal.is_empty() {
         // Whoever typed it is looking at the session, not at this log.
         if command.command is .SessionTurn { session_id, .. } {
             let s = SessionLog.open(d, session_id)?
-            s.add(d, .System, "{\"type\":\"error\",\"error\":${quoted(refusal)}}")
+            s.add(d, .System, error_frame(refusal, now_ms()))
             s.keep(d)?
         }
         // An error would say that the turn ended, and it goes on.
-        if command.command is .SessionInterrupt { session_id } {
-            let s = SessionLog.open(d, session_id)?
-            s.add(d, .System, "{\"text\":${quoted(refusal)}}")
+        let going_on: str = match command.command { .SessionInterrupt { session_id } => session_id.clone(), .SessionApproval { session_id, .. } => session_id.clone(), .SessionAnswer { session_id, .. } => session_id.clone(), _ => "" }
+        if !going_on.is_empty() {
+            let s = SessionLog.open(d, going_on)?
+            s.add(d, .System, note_frame(refusal, now_ms()))
             s.keep(d)?
         }
         fail Failure { message: refusal }
     }
     d.accept(command, now)?
     let scope = command.command.scope()
-    let result = try w.run(d, command.command)
+    let result = match command.command {
+        .SessionApproval { session_id, request_id, approved } => try w.approve(d, session_id, request_id, approved, always),
+        _ => try w.run(d, command.command),
+    }
     let problem = match result { .Ok(_) => "", .Err(f) => f.message.clone() }
     log("${scope.service}.${scope.method}: ${if problem.is_empty() { "ok" } else { problem }}")
     let .Some(peer) = reply_to else { return }

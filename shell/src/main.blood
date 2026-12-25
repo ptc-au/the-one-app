@@ -93,10 +93,15 @@ fn run(args: Args) -> u8
     // A token is a secret too, so it never crosses a network in the clear.
     if !token.is_empty() && !safe_for_secrets(server) { std.sys.Stdio.eprintln("one-shell: ONE_SERVER_TOKEN needs https"); return 2 }
     let world = try { World.parse(DEMO)? } catch { Failure { message } => { std.sys.Stdio.eprintln(message); return 1 } }
+    world.since(wall_ms())
     let app = App.start(move world)
     app.server = server.clone()
     app.w = args.w
     app.h = args.h
+    app.is_mac = ui.terminal.HostPlatform.current() is .MacOs
+    app.now = wall_ms()
+    app.host = std.sys.Env.hostname() ?? ""
+    if !args.demo { app.prefs = read_prefs() }
     app.dir = if args.repo.is_empty() { std.sys.Env.var("PWD") ?? "." } else { args.repo.clone() }
 
     let jobs = std.sync.Channel.new<Job>(64)
@@ -127,7 +132,9 @@ fn run(args: Args) -> u8
     code
 }
 
-const POLL_CORE_NS: u64 = 3_000_000_000
+const POLL_NS: u64 = 2_500_000_000
+/// While an agent on screen is working.
+const POLL_LIVE_NS: u64 = 500_000_000
 const DIFF_NS: u64 = 2_000_000_000
 const SHOT_LIMIT_NS: u64 = 20_000_000_000
 
@@ -140,7 +147,8 @@ fn window_loop(mut app: App, args: Args, jobs: std.sync.Channel<Job>, answers: s
     defer r.close()
     let web = WebHost.new()
     let ptys = Vec.new_linear<Pty>()
-    let ends: Vec<ChatEnd> = []
+    let etag = ""
+    let pulsed: u64 = 0
     let fds: Vec<i32> = []
     let begun = std.sys.Clock.now()
     let core_at: u64 = 0
@@ -166,7 +174,8 @@ fn window_loop(mut app: App, args: Args, jobs: std.sync.Channel<Job>, answers: s
             sh.on_change { info => Msg.Resized { info } }
             let fast = shooting || s.busy || !s.pages().is_empty() || !s.todo.is_empty() || s.wants_keys
             // Input and terminal output wake the window by themselves; the slow tick only keeps up with Core and git.
-            sh.every(if fast { "fast" } else { "slow" }, std.time.millis(if fast { 33 } else { 2000 }), Msg.Tick)
+            let pace: i64 = if fast { 33 } else if s.is_live() { 250 } else { 1000 }
+            sh.every("tick-$pace", std.time.millis(pace), Msg.Tick)
             for fd in fds { sh.fd(fd, Msg.Tick) }
         },
         { which, s, mut v => if which == .Main { draw_main(s, mut v) } else { draw_widgets(s, mut v) } },
@@ -186,29 +195,60 @@ fn window_loop(mut app: App, args: Args, jobs: std.sync.Channel<Job>, answers: s
         }
         if core_said && !looked { looked = true; app.look_at(args); changed = true }
 
+        // The seconds of a running turn, and how long ago the others were.
+        app.now = wall_ms()
+        let beat = if app.is_live() { app.now / 500 } else { app.now / 60000 }
+        if beat != pulsed { pulsed = beat; changed = true }
+
         // Core.
         loop {
             match answers.try_recv() {
-                .Ok(ans) => { if take_core(mut app, ans, mut core_waiting) { changed = true }; if !ans.posted { core_said = true } else { core_at = 0; if posts > 0 { posts -= 1 } } }
+                .Ok(ans) => {
+                    if ans.job is .Snapshot { .. } {
+                        core_waiting = false
+                        core_said = true
+                        // Asked before something was done, so it may not have it yet. Another one follows.
+                        if posts > 0 { continue }
+                        if take_snapshot(mut app, ans, mut etag) { changed = true }
+                        continue
+                    }
+                    changed = true
+                    if ans.job is .Whole { session, message } { take_whole(mut app, session, message, ans.status, ans.text) }
+                    if ans.job is .Action { action, id, .. } {
+                        if posts > 0 { posts -= 1 }
+                        core_at = 0
+                        take_action(mut app, action, id, ans.status, ans.text)
+                        // What was shown ahead of the answer may be wrong, so the next snapshot counts even if it is the same.
+                        if ans.status < 200 || ans.status >= 300 { etag = ""; app.seen = "" }
+                    }
+                }
                 .Err(_) => break
             }
         }
-        if !args.demo && !core_waiting && now - core_at >= POLL_CORE_NS {
+        if !args.demo && !core_waiting && posts == 0 && (core_at == 0 || now - core_at >= (if app.is_live() { POLL_LIVE_NS } else { POLL_NS })) {
             core_at = now
             core_waiting = true
-            match jobs.try_send(Job { body: "" }) { _ => () }
+            match jobs.try_send(.Snapshot { etag: etag.clone() }) { .Ok(_) => (), .Err(_) => core_waiting = false }
         }
 
-        if follow_chats(app, mut r, win, mut ends, now) { changed = true }
-
+        let hops: Vec<Hop> = []
         // What the last messages asked for.
         let todo = std.mem.take(mut app.todo)
         for job in move todo {
             changed = true
             match move job {
-                .Core { body } => if app.link == .Live { match jobs.try_send(Job { body: move body }) { .Ok(_) => posts += 1, .Err(_) => app.notice = "Core is busy. Try again." } } else if app.link == .Demo {
-                    try { app.world.pretend(std.json.Value.parse(body)?) } catch { std.json.Bad { .. } => () }
-                } else { app.notice = "Core is offline" }
+                .Core { action, id, body } => match app.link {
+                    .Live => match jobs.try_send(.Action { action: action.clone(), id: id.clone(), body: move body }) { .Ok(_) => posts += 1, .Err(_) => app.answered(action, id, "The server is busy. Try again.", "") }
+                    .Demo => {
+                        try { app.world.pretend(std.json.Value.parse(body)?) } catch { std.json.Bad { .. } => () }
+                        app.answered(action, id, "", if action == "session.new" { app.world.sessions[app.world.sessions.len() - 1].id.clone() } else { "" })
+                        app.settle()
+                    }
+                    .Lost => app.answered(action, id, "There is no connection to the server.", "")
+                }
+                .Whole { session, message } => if app.link == .Live { match jobs.try_send(.Whole { session, message }) { .Ok(_) => (), .Err(_) => app.notice = "The server is busy. Try again." } }
+                .Scroll { hop } => hops.push(hop)
+                .SavePrefs => if !args.demo && !save_prefs(app.prefs) { app.notice = "Your settings could not be saved on this computer" }
                 .WebOpen { key } => web.open(mut app, key)
                 .WebClose { tab } => web.call("tabs.close", "{\"tab\":${quoted(tab)}}")
                 .WebCall { method, params } => { web.call(method, params) }
@@ -224,6 +264,7 @@ fn window_loop(mut app: App, args: Args, jobs: std.sync.Channel<Job>, answers: s
                 .CopyText { text } => copy(mut r, win, text)
             }
         }
+        if follow_chats(mut app, mut r, win, hops, now) { changed = true }
 
         // Browser.
         web.wake(mut app)
@@ -319,7 +360,7 @@ fn window_loop(mut app: App, args: Args, jobs: std.sync.Channel<Job>, answers: s
 
         let reading = false
         for x in app.repos { if !x.ready && x.asked_at > 0 { reading = true } }
-        app.busy = core_waiting || posts > 0 || reading || app.opening()
+        app.busy = core_waiting || posts > 0 || reading || app.opening() || changed
         if changed { r.invalidate(win); quiet = 0 } else { quiet += 1 }
 
         if shooting {
@@ -374,47 +415,71 @@ fn load_fonts(mut r: ui.app.Runner<Win, Msg>, win: Win) needs { ui.WindowHost } 
 fn measure(mut a: App, mut r: ui.app.Runner<Win, Msg>, win: Win) needs { ui.WindowHost } {
     let m = ui.terminal.CellMetrics.default_mono()
     let toml_w: f32 = 0.0
+    let widths = a.widths.clone()
     let _ = r.with_window(win) { mut w =>
         let ten = w.measure_text("MMMMMMMMMM", 11.5, ui.FACE_MONO, "")
         if ten > 20.0 { m.cell_w = ten / 10.0 }
         if w.font_metrics(11.5, ui.FACE_MONO) is .Some(f) { if f.valid() { m.ascent = f.ascent; m.descent = f.descent } }
         toml_w = w.measure_text("MMMMMMMMMM", 12.0, ui.FACE_MONO, "") / 10.0
+        for i in 0..widths.em.len() {
+            let ch = std.bytes.Bytes.new()
+            ch.push_byte((32 + i % LETTERS).to_u8())
+            let face = if i / LETTERS == 4 { ui.FACE_MONO } else { SANS + (i / LETTERS).to_u8() }
+            // Big, so that rounding doesn't add up over a line.
+            let wide = w.measure_text(ch.to_str() ?? "", 100.0, face, "")
+            if wide > 0.0 { widths.em[i] = wide / 100.0 }
+        }
     }
     m.cell_h = 18.0
     m.pad_x = 14.0
     m.pad_y = 10.0
     m.scale_factor = a.scale
     if toml_w > 2.0 { a.cell_w = toml_w }
+    a.widths = move widths
+    a.rev += 1
+    a.tend()
     a.cell = m
     for t in mut a.terms { t.pane.set_metrics(m, 11.5) }
 }
 
-/// How far a chat on screen could scroll the last time, and whether it was at its end.
-@derive(Copy) struct ChatEnd { id: ui.Id, most: f32, at_end: bool }
-
-/// Keeps every chat that is at its end there when something is added. One that was scrolled back stays where it is.
-fn follow_chats(a: App, mut r: ui.app.Runner<Win, Msg>, win: Win, mut ends: Vec<ChatEnd>, now: u64) -> bool {
+/// Keeps every chat that is at its end there when something is added, and does what PageUp, PageDown and End ask. One that
+/// was scrolled back stays where it is. A chat opens at its end. Returns whether the window has to be drawn again.
+fn follow_chats(mut a: App, mut r: ui.app.Runner<Win, Msg>, win: Win, hops: Vec<Hop>, now: u64) -> bool {
     let .Some(slot) = r.find_slot(win) else { return false }
     let .Some(w) = r.take_slot(slot) else { return false }
     let moved = false
-    let seen: Vec<ChatEnd> = []
-    let area = a.areas[a.at]
-    for shown in area.visible() {
-        if !(shown.1 is .Chat { .. }) { continue }
+    let seen: Vec<Scrolled> = []
+    for shown in a.areas[a.at].visible() {
         let place = a.rect_of(shown.0)
-        let .Some(id) = area.view_id(shown.0) else { continue }
-        let turns = id.child("chat").child("turns")
-        let last = ChatEnd { id: turns, most: 0.0, at_end: true }
-        for x in ends { if x.id == turns { last = x } }
-        if w.session.scene.scroll_range(place.x + place.w / 2.0, place.y + BAND_H + 4.0) is .Some(range) && range.key == turns.bits {
-            if range.most != last.most && last.at_end { if w.session.scene.eph.scroll_by(turns, range.most * 2.0, range.most, now) { moved = true } } else {
-                last.at_end = w.session.scene.scroll_of(turns) >= range.most - 8.0
-            }
-            last.most = range.most
+        let .Some(turns) = a.scroll_id(shown.0) else { continue }
+        let is_chat = shown.1 is .Chat { .. }
+        let known = !is_chat || a.scroll_at(turns) is .Some(_)
+        let x = a.scroll_at(turns) ?? Scrolled { id: turns, top: 0.0, most: 0.0, view: 0.0, at_end: is_chat }
+        let range = w.session.scene.scroll_range(if is_chat { place.x + place.w / 2.0 } else { place.x + place.w - 20.0 }, if is_chat { place.y + BAND_H + 4.0 } else { place.y + place.h - 8.0 })
+        if range is .Some(g) && g.key == turns.bits {
+            let most = std.num.max(g.most, 0.0)
+            let top = w.session.scene.scroll_of(turns)
+            let to_end = is_chat && ((most != x.most && x.at_end) || !known)
+            if shown.0 == a.areas[a.at].focused { for hop in hops {
+                match hop {
+                    .End => to_end = true
+                    .Show { y, h } => {
+                        let by = if y < top + 8.0 { y - top - 8.0 } else if y + h > top + g.height - 8.0 { y + h + 8.0 - top - g.height } else { 0.0 }
+                        if by != 0.0 && w.session.scene.eph.scroll_by(turns, by, most, now) { moved = true }
+                    }
+                    .Up | .Down => if w.session.scene.eph.scroll_by(turns, (if hop is .Up { -0.85 } else { 0.85 }) * g.height, most, now) { moved = true }
+                }
+            } }
+            if to_end && w.session.scene.eph.scroll_by(turns, most - top, most, now) { moved = true }
+            let at = w.session.scene.scroll_of(turns)
+            let at_end = is_chat && at >= most - 8.0
+            // Only the lines near the view are drawn, so a longer way needs new ones.
+            if (at - x.top).abs() > 200.0 || at_end != x.at_end || (most - at > 80.0) != (x.most - x.top > 80.0) { moved = true }
+            x = Scrolled { id: turns, top: if moved || (at - x.top).abs() > 200.0 || !known { at } else { x.top }, most, view: g.height, at_end }
         }
-        seen.push(last)
+        seen.push(x)
     }
-    ends = move seen
+    a.scrolls = move seen
     r.restore_slot(slot, move w)
     moved
 }
@@ -445,47 +510,78 @@ fn term_actions(mut t: Term, mut ptys: Vec<Pty>, mut r: ui.app.Runner<Win, Msg>,
     t.pane.flush_snapshot()
 }
 
-/// Folds one answer from Core into the state. Demo data gives way the moment Core answers, and never comes back over live data.
-fn take_core(mut a: App, ans: Answer, mut waiting: bool) -> bool {
-    if ans.posted {
-        if ans.status >= 200 && ans.status < 300 {
-            a.notice = ""
-            if !ans.text.is_empty() {
-                let parsed = try { Option.Some(std.json.Value.parse(ans.text)?) } catch { _ => Option<std.json.Value>.None }
-                if parsed is .Some(v) {
-                    let target = text_at(v, "open")
-                    if !target.is_empty() {
-                        let url = address_of(target, a.server)
-                        if !url.is_empty() { a.open_web("", target.clone(), url); a.tend() }
-                    }
-                    // A new session has an id. It opens with the next snapshot.
-                    let made = text_at(v, "id")
-                    if !made.is_empty() { a.want = move made }
-                }
-            }
-            return true
-        }
-        a.notice = if ans.status == 403 { "You can't do that here" } else if ans.status == 0 { "Core didn't answer" } else { "Core refused that (${ans.status})" }
-        return true
-    }
-    waiting = false
+/// Folds one snapshot into the state. Demo data gives way the moment Core answers, and never comes back over live data.
+fn take_snapshot(mut a: App, ans: Answer, mut etag: str) -> bool {
     let before = a.link
+    if ans.status == 304 && before != .Demo {
+        a.link = .Live
+        return before != .Live
+    }
     if ans.status == 200 {
+        etag = ans.etag.clone()
         if before == .Live && ans.text == a.seen { return false }
         try {
             let world = World.parse(ans.text)?
             // Nothing of the demo is left behind.
-            if before == .Demo { a.areas = []; a.at = 0 }
+            if before == .Demo { a.areas = []; a.at = 0; a.fresh = .None }
             a.world = move world
             a.seen = ans.text.clone()
             a.link = .Live
-            if before == .Lost { a.notice = "" }
             a.settle()
             return true
-        } catch { Failure { .. } => () }
+        } catch { Failure { .. } => etag = "" }
     }
     if a.link == .Live { a.link = .Lost }
     a.link != before
+}
+
+/// Core did something that was asked for, or says why not.
+fn take_action(mut a: App, action: str, id: str, status: u64, text: str) {
+    if status < 200 || status >= 300 { a.answered(action, id, refusal(status, text), ""); return }
+    a.notice = ""
+    let v = try { std.json.Value.parse(text)? } catch { _ => std.json.Value.Null }
+    let target = address_of(text_at(v, "open"), a.server)
+    if !target.is_empty() { a.open_web("", text_at(v, "open"), target); a.tend() }
+    a.answered(action, id, "", text_at(v, "id"))
+}
+
+/// The whole of a tool that was cut short in the snapshot.
+fn take_whole(mut a: App, session: str, message: str, status: u64, text: str) {
+    if status != 200 { a.notice = refusal(status, text); return }
+    try {
+        let v = std.json.Value.parse(text)?
+        let at = match v.get_first_view("message") { .Some(m) => m.to_owned(), .None => v.clone() }
+        if at.get_first_view("tool") is .Some(tool) {
+            a.full.push(("$session/$message", read_tool(tool)))
+            a.rev += 1
+            a.tend()
+        }
+    } catch { _ => a.notice = "The server sent something that can't be read" }
+}
+
+fn wall_ms() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1_000_000).to_u64() }
+
+/// Where this computer keeps what the person prefers.
+fn prefs_path() -> (str, str) needs { std.sys.Env } {
+    let own = std.sys.Env.var("ONE_DATA_DIR") ?? ""
+    if !own.is_empty() { return (own.clone(), "$own/shell.json") }
+    let config = std.sys.Env.var("XDG_CONFIG_HOME") ?? "${std.sys.Env.var("HOME") ?? "."}/.config"
+    ("$config/one-shell", "$config/one-shell/settings.json")
+}
+
+fn read_prefs() -> Prefs needs { std.sys.Env, std.sys.Fs } {
+    let v = try { std.json.Value.parse(std.sys.Fs.read_text(prefs_path().1)?)? } catch { _ => return Prefs {} }
+    let driver = text_at(v, "driver")
+    Prefs { driver: if driver.is_empty() { DRIVERS[0].clone() } else { driver }, mode: text_at(v, "mode"), compact: flag_at(v, "compact") }
+}
+
+fn save_prefs(p: Prefs) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let (dir, path) = prefs_path()
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write(path, std.bytes.of_str("{\"driver\":${quoted(p.driver)},\"mode\":${quoted(p.mode)},\"compact\":${p.compact}}\n"))?
+        true
+    } catch { _ => false }
 }
 
 pub fn main() -> u8 {

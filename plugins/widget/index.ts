@@ -20,21 +20,49 @@ function checkTree(tree: Json): LayoutTree {
   return tree;
 }
 
+// An error without its stack or the "Error: " that each call it passed through put in front.
+const firstLine = (message: string) => message.split("\n")[0].replace(/^(Error: )+/, "");
+
+// What a person sees when a widget's code fails. A plain error was written for people, but a TypeError wasn't.
+function explain({ title }: Thing, message: string): string {
+  const text = firstLine(message);
+  const missing = text.match(/connected as '([^']+)'/);
+  if (missing) return `${title} isn't connected to its ${missing[1]} yet.`;
+  if (/^[A-Z]\w*Error: /.test(text)) return `${title} can't be shown. Its code has a problem.`;
+  return text;
+}
+
 export default {
   id: "widget",
   setup(ctx) {
     async function run({ thing, actor }: Call, method: string, input: Json) {
       if (!thing.config.code) throw new Error(`${thing.title} has no code yet.`);
       const result = await ctx.code.run({ thing_id: thing.id, source: thing.config.code, method, input, actor });
-      if (result.status === "suspended") throw new Error(`${thing.title} took too long.`);
+      if (result.status === "suspended") throw new Error(`${thing.title} took too long to answer.`);
       if (result.status === "failed") throw new Error(result.error);
       return result.value;
     }
 
     async function render(call: Call, size: string) {
       const sizes = call.thing.config.sizes;
-      if (!sizes.includes(size)) throw new Error(`${call.thing.title} doesn't come in ${size}.`);
+      if (!sizes?.includes(size)) throw new Error(`${call.thing.title} doesn't come in ${size}.`);
       return checkTree(await run(call, "render", size));
+    }
+
+    // For screens. A widget that fails still draws something. `widget_render` gives the error itself.
+    async function show(call: Call, size: string): Promise<LayoutTree> {
+      try {
+        return await render(call, size);
+      } catch (error: any) {
+        if (size === "bar") return { type: "text", text: "Not available" };
+        return {
+          type: "column",
+          children: [
+            { type: "text", text: call.thing.title, style: "title" },
+            { type: "text", text: explain(call.thing, error.message), style: "caption" },
+          ],
+        };
+      }
     }
 
     ctx.thing.register({
@@ -68,7 +96,7 @@ export default {
       tools: [
         {
           name: "widget_render",
-          description: "Draw a widget at one size.",
+          description: "Draw a widget at one size. If its code fails, this gives the full error.",
           permission: "view",
           input_schema: { type: "object", properties: { size: { enum: SIZES } }, required: ["size"] },
           handler: ({ size }, { call }) => render(call, size),
@@ -103,13 +131,20 @@ export default {
         },
       ],
       methods: {
-        render: { permission: "view", handler: ({ size }, { call }) => render(call, size) },
+        render: { permission: "view", handler: ({ size }, { call }) => show(call, size) },
         // Gives back the widget drawn again, so it changes as soon as you press. `open` is a page to go to.
         on_action: {
           permission: "use",
           async handler({ id, size }, { call }) {
-            const result = await run(call, "onAction", id);
-            return { open: result?.open ?? null, tree: await render(call, size) };
+            let result: Json;
+            try {
+              result = await run(call, "onAction", id);
+            } catch (error: any) {
+              const reason = explain(call.thing, error.message);
+              const detail = firstLine(error.message);
+              throw new Error(reason === detail ? reason : `That didn't work. ${reason} (${detail})`);
+            }
+            return { open: result?.open ?? null, tree: await show(call, size) };
           },
         },
       },

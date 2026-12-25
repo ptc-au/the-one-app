@@ -1,10 +1,15 @@
 /// The phone's state and what each message does to it. Nothing here touches the outside: requests for
-/// Core wait in `actions`, pages to open wait in `urls`, and the UIKit host takes them after each event.
+/// the server wait in `actions`, pages to open wait in `urls`, and the UIKit host takes them after each event.
 namespace one.shell_ios
 
 @derive(Copy, Eq, Show) pub enum Tab { Things, Sessions, Devices, Settings }
-@derive(Copy, Eq, Show) pub enum Link { Connecting, Live, Offline }
-@derive(Copy, Eq, Show) pub enum Field { Nothing, Draft, Secret }
+@derive(Copy, Eq, Show) pub enum Link { Connecting, Live, Offline, SignIn }
+@derive(Copy, Eq, Show) pub enum Field { Nothing, Draft, Secret, Name, Prompt, Search }
+@derive(Copy, Eq, Show) pub enum Sheet { Closed, New, Setup }
+/// What a notice is about, which says when it no longer holds.
+@derive(Copy, Eq, Show) pub enum Topic { App, Link, Session }
+/// Something with a list of choices.
+@derive(Copy, Eq, Show) pub enum Slot { Workspace, Driver, Device, Model, Effort, Mode }
 
 pub enum Msg {
     Show { tab: Tab }
@@ -12,163 +17,514 @@ pub enum Msg {
     OpenThing { id: str }
     ViewThing { id: str }
     CloseThing
+    /// Shows a unit as it is stored, or as text to read.
+    Raw
+    CopyThing
     Private { on: bool }
-    PickSession { id: str }
-    AllSessions { open: bool }
+    SetPrivate { workspace: str, on: bool }
+    OpenSession { id: str }
+    /// One step back: out of a sheet, a session or a unit file.
+    Back
+    Latest
+    /// Shows all of something, or folds it again.
+    Fold { key: str }
+    /// Shows a tool's input or output in full, and gets what the server left out.
+    Whole { message: str, page: str }
+    /// Copies a whole page, or one block of it.
+    Copy { page: str, piece: Option<u64> }
+    Link { url: str }
     Type { field: Field }
     Send
+    /// Sends the last message again after an error.
+    Retry
     /// Ends the turn that is running.
     Stop
-    Targets { open: bool }
-    Handoff { device: str }
+    Answer { request: str, allow: bool, always: bool }
+    Open { sheet: Sheet }
+    Expand { slot: Slot }
+    Choose { slot: Slot, id: str }
+    Start
+    Rename
+    Archive
+    ArchiveNow { session: str }
     SecretSave
     SecretDecline
+    OpenDevice { id: str }
+    CloseDevice
     Approve { id: str }
-    Revoke { id: str }
+    Remove { grant: str }
+    RemoveNow { grant: str }
     Act { widget: str, action: str }
     Configure
+    Reconnect
+    Refresh
+    SignOut
     Hush
+    ClearSearch
 }
 
-/// Asks the host to show its server and token form. Things can only open web addresses, so none can fake it.
+/// What the host does itself. Things can only open web addresses, so none can fake one of these.
 pub const CONFIGURE_URL: str = "one-ios:configure"
-/// The most a text field takes, in UTF-8 bytes. The host refuses anything longer.
-pub const FIELD_MAX: u32 = 16_000u32
+pub const RECONNECT_URL: str = "one-ios:reconnect"
+pub const SIGN_OUT_URL: str = "one-ios:sign-out"
+/// Followed by `{"n":1,"title":"..","message":"..","button":".."}`: a question before something that is hard to undo.
+/// A yes comes back as `{"host":{"confirmed":1}}`.
+pub const CONFIRM_URL: str = "one-ios:confirm:"
+/// Followed by `{"session":"..","id":".."}`: gets one message without anything cut.
+pub const MESSAGE_URL: str = "one-ios:message:"
+/// Followed by the text to put on the clipboard.
+pub const COPY_URL: str = "one-ios:copy:"
+pub const DEFAULT_MODE: str = "full-access"
+/// How long an answered approval stays hidden while the server still lists it.
+const ANSWER_MS: i64 = 15_000
+/// After an answer no other request shows for this long, and one that comes up takes no taps at first. So a second
+/// tap meant for the last request can't answer the next one, which nobody has read yet.
+const HOLD_MS: i64 = 700
+const SETTLE_MS: i64 = 400
+
+/// A message on its way. It goes when the server's transcript has it: after the message `after`, or past the time
+/// `since` when that one is gone. `client` names this one try. When nobody knows whether it arrived it is `unsure`,
+/// and the next snapshot decides: it is there, or it goes back in the draft. So it is never lost and never sent twice.
+pub struct Pending { client: str, session: str, text: str, after: str, since: i64, unsure: bool }
+/// The answer just given, on screen until the next request may show.
+pub struct Answering { session: str, request: str, allow: bool, said: str, at: i64, gone_at: i64 = 0 }
+pub struct Answered { key: str, at: i64 }
+/// What the New Session sheet is set to.
+pub struct Fresh { workspace: str = "", driver: str = "", device: str = "", mode: str = "" }
 
 pub struct App {
     world: World = World {}
     server: str = ""
+    version: str = ""
     link: Link = .Connecting
     tab: Tab = .Things
     workspace: str = ""
     thing: str = ""
+    /// The open conversation, or empty for the list.
     session: str = ""
-    all_sessions: bool = false
-    targets: bool = false
-    draft: str = ""
+    /// Waiting for the server to make a session, which opens once it's there.
+    starting: bool = false
+    opening: str = ""
+    sheet: Sheet = .Closed
+    expanded: Option<Slot> = Option.None
+    fresh: Fresh = Fresh {}
+    /// The first message of a new session.
+    prompt: str = ""
+    search: str = ""
+    /// The open device, or empty for the list.
+    device: str = ""
+    raw: bool = false
+    /// What new sessions start with.
+    driver: str = ""
+    mode: str = ""
+    /// Unsent text of each session.
+    drafts: Map<str, str> = Map.new<str, str>()
+    pending: Vec<Pending> = []
+    sends: u64 = 0
+    answered: Vec<Answered> = []
+    answering: Option<Answering> = Option.None
+    /// How many requests in a row were answered here, for "Request 2 of 3".
+    done: u64 = 0
+    /// The approval on screen, as "session/request", and since when.
+    card: str = ""
+    card_at: i64 = 0
+    name: str = ""
     secret: str = ""
     /// The request `secret` was typed for, so it can never go to another one.
     secret_for: str = ""
+    /// The secret was sent. It stays until the server has it.
+    saving: bool = false
     typing: Field = .Nothing
-    /// The grant whose Revoke was tapped once. A second tap sends it.
-    revoking: str = ""
+    /// What happens after a yes to the question numbered `asked`.
+    asking: Option<Msg> = Option.None
+    asked: i64 = 0
     notice: str = ""
+    topic: Topic = .App
+    /// Whether the host has a token for the server.
+    token: bool = false
+    refreshing: bool = false
     w: f32 = 390.0
     actions: Vec<str> = []
     urls: Vec<str> = []
-    /// The last snapshot as Core sent it, so an unchanged one costs no redraw.
+    /// The last snapshot as the server sent it, so an unchanged one costs no redraw.
     seen: str = ""
-    /// Transcript text already broken into lines for `wrapped_w`.
-    wrapped: Map<str, str> = Map.new<str, str>()
-    wrapped_w: f32 = 0.0
+    /// One line about each session for the list.
+    previews: Map<str, str> = Map.new<str, str>()
+    /// Text already broken into lines, for the open conversation only.
+    pages: Map<str, Page> = Map.new<str, Page>()
+    pages_w: f32 = 0.0
+    /// How much larger than usual the phone's owner wants text.
+    text_scale: f32 = 1.0
+    pages_scale: f32 = 1.0
+    /// How far code and tables were slid to the left, and how far each can go; see `slide_slot`.
+    slid: Map<u32, f32> = Map.new<u32, f32>()
+    reach: Map<u32, f32> = Map.new<u32, f32>()
+    /// Tool calls of the open session with nothing cut, and the ones on their way.
+    whole: Map<str, Tool> = Map.new<str, Tool>()
+    loading: Set<str> = Set.new<str>()
+    unlaid: bool = true
+    unfolded: Set<str> = Set.new<str>()
+    copied: str = ""
     /// Keeps the transcript at its end until the person scrolls up.
     follow: bool = true
+    /// The end is far enough away to offer a way back to it.
+    away: bool = false
+    /// Milliseconds since 1970, or 0 until the host has said.
+    now: i64 = 0
+    /// Milliseconds on a clock that only counts.
+    ms: i64 = 0
+    /// The time the host just gave, which `Phone.event` starts counting from.
+    clock: i64 = 0
+    /// How tall the host's text view wants to be.
+    draft_h: f32 = 0.0
 }
 
 /// Starts from what `App.saved` wrote last time. Anything unreadable starts fresh.
 pub fn App.restore(saved: str) -> App {
     let v = try { std.json.Value.parse(saved)? } catch { std.json.Bad { .. } => return App {} }
-    App {
-        server: text_at(v, "server"), workspace: text_at(v, "workspace"), session: text_at(v, "session")
+    let a = App {
+        server: text_at(v, "server"), workspace: text_at(v, "workspace"), driver: text_at(v, "driver"), mode: text_at(v, "mode")
         tab: match text_at(v, "tab") { "sessions" => .Sessions, "devices" => .Devices, "settings" => .Settings, _ => .Things }
+        session: text_at(v, "session"), prompt: text_at(v, "prompt")
+        // The app closed before it heard whether these arrived.
+        pending: each(v, "pending", |p| Pending {
+            client: text_at(p, "client"), session: text_at(p, "session"), text: text_at(p, "text"), after: text_at(p, "after"), since: number_at(p, "since") ?? 0, unsure: true
+        })
     }
+    for d in each(v, "drafts", |d| (text_at(d, "id"), text_at(d, "text"))) { a.drafts.insert(d.0.clone(), d.1.clone()) }
+    a
 }
 
-/// What survives a restart. Drafts, secrets and the token are never in here.
+/// What survives a restart: where the person was, and what they typed. Secrets and the token are never in here.
 pub fn App.saved(a: App) -> str {
     let tab = match a.tab { .Things => "things", .Sessions => "sessions", .Devices => "devices", .Settings => "settings" }
-    "{\"server\":${quoted(a.server)},\"workspace\":${quoted(a.workspace)},\"session\":${quoted(a.session)},\"tab\":\"$tab\"}"
+    let drafts: Vec<str> = []
+    a.drafts.for_each(|id, text| { if !text.is_empty() { drafts.push("{\"id\":${quoted(id)},\"text\":${quoted(text)}}") } })
+    let pending = ["{\"client\":${quoted(p.client)},\"session\":${quoted(p.session)},\"text\":${quoted(p.text)},\"after\":${quoted(p.after)},\"since\":${p.since}}" for p in a.pending]
+    "{\"server\":${quoted(a.server)},\"workspace\":${quoted(a.workspace)},\"driver\":${quoted(a.driver)},\"mode\":${quoted(a.mode)},\"tab\":\"$tab\",\"session\":${quoted(a.session)},\"prompt\":${quoted(a.prompt)},\"drafts\":[${std.text.join(drafts, ",")}],\"pending\":[${std.text.join(pending, ",")}]}"
 }
 
-/// Takes a snapshot from Core, or `{"host":{...}}` with news from the host:
-///   server   the address in use
-///   link     "connecting", "live" or "offline"
-///   notice   something to tell the person
-///   failed   an action Core did not take, so a message is not lost
+/// Takes a snapshot from the server, or `{"host":{...}}` with news from the host:
+///   server      the address in use
+///   signed_in   whether there is a token for it
+///   version     of this app
+///   now         the time, in milliseconds since 1970
+///   text_scale  how much larger than usual text should be
+///   link        "connecting", "live", "offline", or "sign_in" when the server doesn't take the token
+///   notice      something to tell the person
+///   failed      an action the server did not take, so nothing typed is lost
+///   unknown     with `failed`: no answer came, so it may have arrived
+///   created     the id of the session `session.new` made
+///   confirmed   the number of the question that got a yes
+///   message     one message with nothing cut, or an empty one that couldn't be had
+///   cached      the snapshot from last time, to show until the server answers
+///   back        a swipe from the left edge
+///   signed_out  the token is gone, and what it could see goes too
 pub fn App.receive(mut a: App, text: str) -> bool {
-    if text == a.seen { a.link = .Live; return true }
+    if text == a.seen { a.went_live(); return true }
     let v = try { std.json.Value.parse(text)? } catch { std.json.Bad { .. } => return false }
     if v.get_first_view("host") is .Some(host) { a.hear(host); return true }
     a.world = try { World.read(v)? } catch { Failure { .. } => return false }
     a.seen = text.clone()
-    a.link = .Live
-    a.settle()
+    a.went_live()
+    a.settle(true)
     true
 }
+
+fn App.went_live(mut a: App) {
+    a.link = .Live
+    a.token = true
+    a.refreshing = false
+    if a.topic == .Link { a.notice = "" }
+}
+
+fn App.tell(mut a: App, notice: str, topic: Topic) { a.notice = notice.clone(); a.topic = topic }
 
 fn App.hear(mut a: App, host: std.json.Value) {
     if host.get_first_view("server") is .Some(s) {
         let server = s.as_str() ?? ""
-        if server != a.server {
-            // Another server's Things must not stay on screen.
-            a.world = World {}
-            a.seen = ""
-            a.thing = ""
-            a.draft = ""
-            a.drop_secret()
-            a.typing = .Nothing
-            a.actions.clear()
-            a.server = server
-        }
+        if server != a.server { a.forget(); a.server = server }
+    }
+    if flag_at(host, "signed_out") { a.forget(); a.link = .SignIn; a.token = false }
+    if host.get_first_view("signed_in") is .Some(_) { a.token = flag_at(host, "signed_in") }
+    if host.get_first_view("version") is .Some(v) { a.version = v.as_str() ?? "" }
+    if number_at(host, "now") is .Some(now) { a.clock = now }
+    if host.get_first_view("text_scale") is .Some(z) { a.text_scale = std.num.clamp((z.as_f64() ?? 1.0).to_f32(), 0.85, 1.45); a.unlaid = true }
+    if host.get_first_view("cached") is .Some(old) {
+        if a.seen.is_empty() { try { a.world = World.read(old)?; a.settle(false) } catch { Failure { .. } => () } }
     }
     match text_at(host, "link") {
-        "live" => a.link = .Live
-        "offline" => a.link = .Offline
+        "live" => a.went_live()
+        "offline" => { a.link = .Offline; a.refreshing = false }
+        "sign_in" => { a.link = .SignIn; a.refreshing = false; if a.topic == .Link { a.notice = "" } }
         // Sent after a new address or token, so an older notice no longer holds.
         "connecting" => { a.link = .Connecting; a.notice = "" }
         _ => ()
     }
     let notice = text_at(host, "notice")
-    if !notice.is_empty() { a.notice = notice }
-    if host.get_first_view("failed") is .Some(failed) {
-        if text_at(failed, "action") == "session.send" && text_at(failed, "id") == a.session && a.draft.is_empty() { a.draft = text_at(failed, "text") }
+    let action = match host.get_first_view("failed") { .Some(failed) => text_at(failed, "action"), .None => "" }
+    let unknown = flag_at(host, "unknown")
+    // Whether that message arrived is for the next snapshot to say.
+    if !notice.is_empty() && !(action == "session.send" && unknown) {
+        a.tell(notice, if (action.starts_with("session.") && action != "session.new") || action.starts_with("secret.") { .Session } else if !text_at(host, "link").is_empty() { .Link } else { .App })
+    }
+    if host.get_first_view("failed") is .Some(failed) { a.undo(failed, unknown) }
+    let created = text_at(host, "created")
+    if a.starting && !created.is_empty() { a.begin(created) }
+    if number_at(host, "confirmed") is .Some(n) && n == a.asked { if std.mem.replace(mut a.asking, Option<Msg>.None) is .Some(msg) { a.update(msg.clone()) } }
+    if host.get_first_view("message") is .Some(got) { a.take_whole(got) }
+    if flag_at(host, "back") { a.update(.Back) }
+}
+
+/// Another server's Things, or another person's, must not stay on screen.
+fn App.forget(mut a: App) {
+    a.world = World {}
+    a.seen = ""
+    a.thing = ""
+    a.device = ""
+    a.prompt = ""
+    a.search = ""
+    a.leave()
+    a.drafts = Map.new<str, str>()
+    a.pending = []
+    a.answered = []
+    a.answering = .None
+    a.asking = .None
+    a.previews = Map.new<str, str>()
+    a.actions.clear()
+}
+
+/// Puts back what an action took away on the way to a server that didn't take it.
+fn App.undo(mut a: App, failed: std.json.Value, unknown: bool) {
+    let id = text_at(failed, "id")
+    match text_at(failed, "action") {
+        "session.send" => {
+            let client = text_at(failed, "client_id")
+            if unknown {
+                for i in 0..a.pending.len() { if a.pending[i].client == client { a.pending[i].unsure = true } }
+                // The same snapshot again must count as news.
+                a.seen = ""
+                return
+            }
+            let before = a.pending.len()
+            a.pending.retain(|p| p.client != client)
+            if a.pending.len() < before { a.back_to_draft(id, text_at(failed, "text")) }
+        }
+        "session.approve" => {
+            let request = text_at(failed, "request")
+            let key = "$id/$request"
+            let before = a.answered.len()
+            a.answered.retain(|x| x.key != key)
+            if a.answered.len() < before { a.done -= std.num.min(a.done, 1) }
+            if a.answering is .Some(x) && x.session == id && x.request == request { a.answering = .None }
+        }
+        "session.new" => { a.starting = false; a.sheet = .New }
+        "secret.submit" => a.saving = false
+        _ => ()
     }
 }
 
-/// Keeps every selection pointing at something that still exists.
-pub fn App.settle(mut a: App) {
+/// Whatever was typed since stays, after it.
+fn App.back_to_draft(mut a: App, id: str, text: str) {
+    let now = a.draft_of(id)
+    a.drafts.insert(id.clone(), if now.is_empty() { text.clone() } else { "$text\n\n$now" })
+}
+
+/// Keeps every selection pointing at something that still exists. Last time's snapshot (not `live`) can be too old to
+/// say that something is gone.
+pub fn App.settle(mut a: App, live: bool) {
+    a.unlaid = true
     if a.world.workspace_ix(a.workspace) is .None {
         a.workspace = if a.world.workspaces.is_empty() { "" } else { a.world.workspaces[0].id.clone() }
     }
-    if a.world.session_ix(a.session) is .None { a.open_session("") }
-    if a.session.is_empty() {
-        for s in a.world.sessions { if s.workspace == a.workspace { a.session = s.id.clone(); break } }
-        if a.session.is_empty() && !a.world.sessions.is_empty() { a.session = a.world.sessions[0].id.clone() }
-    }
+    a.enter()
+    if live && !a.session.is_empty() && a.world.session_ix(a.session) is .None { a.leave() }
     if a.world.thing_ix(a.thing) is .None { a.thing = "" }
+    if a.world.device_ix(a.device) is .None { a.device = "" }
     if (a.ask_id() ?? "") != a.secret_for { a.drop_secret() }
+    a.deliver(live)
+    let (world, now) = (a.world.sessions.len(), a.now)
+    a.answered.retain(|x| now - x.at < ANSWER_MS)
+    let previews = Map.with_capacity<str, str>(world)
+    for s in a.world.sessions { previews.insert(s.id.clone(), preview(s)) }
+    a.previews = move previews
+}
+
+/// The server made the new session, so its first message can go.
+fn App.begin(mut a: App, id: str) {
+    a.opening = id.clone()
+    let said = a.prompt.trim()
+    a.prompt = ""
+    if !said.is_empty() { a.post_message(id, said, "", 0) }
+    a.enter()
+}
+
+/// Opens the session that was just started, as soon as a snapshot has it.
+fn App.enter(mut a: App) {
+    if a.opening.is_empty() || a.world.session_ix(a.opening) is .None { return }
+    let id = a.opening.clone()
+    a.starting = false
+    a.opening = ""
+    a.sheet = .Closed
+    a.tab = .Sessions
+    a.open_session(id)
+}
+
+/// Drops the messages that the server's transcript has by now, and puts back the ones that never got there.
+fn App.deliver(mut a: App, live: bool) {
+    let used: Set<str> = Set.new<str>()
+    let left: Vec<Pending> = []
+    let lost: Vec<(str, str)> = []
+    for p in a.pending {
+        let there = false
+        if a.world.session_ix(p.session) is .Some(i) {
+            let rows = a.world.sessions[i].messages
+            let from: Option<u64> = .None
+            for k in 0..rows.len() { if rows[k].id == p.after { from = .Some(k + 1) } }
+            for k in 0..rows.len() {
+                if rows[k].role != "user" || rows[k].text.trim() != p.text { continue }
+                let later = match from { .Some(at) => k >= at, .None => p.since == 0 || rows[k].at > p.since }
+                // The same words sent twice are two messages.
+                if later && used.insert("${p.session}/${rows[k].id}") { there = true; break }
+            }
+        } else if live && !p.unsure && p.session != a.opening { continue }
+        if there { continue }
+        if live && p.unsure { lost.push((p.session.clone(), p.text.clone())) }
+        else { left.push(Pending { client: p.client.clone(), session: p.session.clone(), text: p.text.clone(), after: p.after.clone(), since: p.since, unsure: p.unsure }) }
+    }
+    a.pending = move left
+    for x in lost {
+        a.back_to_draft(x.0, x.1)
+        if x.0 == a.session { a.tell("Not sent. Your message is back in the box.", .Session) }
+    }
+}
+
+/// A tool call the server had cut, now in full.
+fn App.take_whole(mut a: App, got: std.json.Value) {
+    let id = text_at(got, "id")
+    let _ = a.loading.remove(id)
+    a.unlaid = true
+    if text_at(got, "session") != a.session { return }
+    let tool: Option<Tool> = match got.get_first_view("message") { .Some(m) => read_message(m, 0).tool, .None => Option.None }
+    match move tool {
+        .Some(t) => { a.whole.insert(id, move t) }
+        .None => a.tell("Couldn't get the rest", .Session)
+    }
 }
 
 fn App.drop_secret(mut a: App) {
     a.secret = ""
     a.secret_for = ""
+    a.saving = false
     if a.typing == .Secret { a.typing = .Nothing }
 }
 
 fn App.open_session(mut a: App, id: str) {
-    if id == a.session { return }
-    a.session = id.clone()
-    a.draft = ""
     a.drop_secret()
+    a.session = id.clone()
     a.typing = .Nothing
-    a.targets = false
+    a.sheet = .Closed
+    a.expanded = .None
     a.follow = true
+    a.unlaid = true
+    a.away = false
+    a.pages = Map.new<str, Page>()
+    a.slid = Map.new<u32, f32>()
+    a.whole = Map.new<str, Tool>()
+    a.loading = Set.new<str>()
+    a.done = 0
+    if a.topic == .Session { a.notice = "" }
 }
 
+/// Back to the list.
+fn App.leave(mut a: App) {
+    a.open_session("")
+    a.starting = false
+    a.opening = ""
+}
+
+pub fn App.current(a: App) -> Option<u64> { if a.session.is_empty() { .None } else { a.world.session_ix(a.session) } }
+pub fn App.draft_of(a: App, id: str) -> str { a.drafts.get_cloned(id) ?? "" }
+pub fn App.draft(a: App) -> str { a.draft_of(a.session) }
+
 pub fn App.ask_id(a: App) -> Option<str> {
-    let i = a.world.session_ix(a.session)?
+    let i = a.current()?
     match a.world.sessions[i].ask { .Some(ask) => .Some(ask.id.clone()), .None => .None }
+}
+
+/// The approvals of `s` that nobody has answered here yet.
+pub fn App.open_approvals(a: App, s: Session) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..s.approvals.len() {
+        let gone = false
+        for x in a.answered { if x.key == "${s.id}/${s.approvals[i].id}" { gone = true } }
+        if !gone { out.push(i) }
+    }
+    out
+}
+
+/// The approval that should be on screen now, as "session/request", or empty.
+fn App.due(a: App) -> str {
+    if a.tab != .Sessions || a.sheet != .Closed || a.typing != .Nothing || a.answering is .Some(_) { return "" }
+    let .Some(i) = a.current() else { return "" }
+    let open = a.open_approvals(a.world.sessions[i])
+    if open.is_empty() { "" } else { "${a.session}/${a.world.sessions[i].approvals[open[0]].id}" }
+}
+
+/// Whether the approval on screen has been there long enough to be answered.
+pub fn App.ready(a: App) -> bool { !a.card.is_empty() && a.ms - a.card_at >= SETTLE_MS }
+
+/// Whether an approval changes by itself soon, so frames must keep coming.
+pub fn App.turning(a: App) -> bool { a.answering is .Some(_) || (!a.card.is_empty() && !a.ready()) }
+
+/// Moves on from an answered approval to the next one when it's time. True when that changes the screen.
+pub fn App.watch(mut a: App, was_ready: bool) -> bool {
+    let changed = false
+    let over = false
+    if a.answering is .Some(x) {
+        let listed = false
+        if a.world.session_ix(x.session) is .Some(i) { for y in a.world.sessions[i].approvals { if y.id == x.request { listed = true } } }
+        let gone_at = if listed { 0 } else if x.gone_at == 0 { a.ms } else { x.gone_at }
+        over = a.ms - x.at >= HOLD_MS && (listed || a.ms - gone_at >= SETTLE_MS)
+        if gone_at != x.gone_at { a.answering = .Some(Answering { session: x.session.clone(), request: x.request.clone(), allow: x.allow, said: x.said.clone(), at: x.at, gone_at }) }
+    }
+    if over { a.answering = .None; changed = true }
+    let due = a.due()
+    if due != a.card { a.card = due; a.card_at = a.ms; changed = true }
+    if a.done > 0 && a.answering is .None && a.typing == .Nothing && a.card.is_empty() { a.done = 0 }
+    changed || was_ready != a.ready()
+}
+
+/// How many sessions wait for a person, for the badge on the tab.
+pub fn App.waiting(a: App) -> u64 {
+    let n: u64 = 0
+    for s in a.world.sessions { if s.waiting() > 0 { n += 1 } }
+    n
+}
+
+/// Whether something is about to change, so the host looks again soon.
+pub fn App.busy(a: App) -> bool {
+    if a.starting || !a.pending.is_empty() { return true }
+    for s in a.world.sessions { if s.busy() { return true } }
+    false
 }
 
 fn App.core(mut a: App, action: str, id: str, rest: str) {
     a.actions.push("{\"action\":\"$action\",\"id\":${quoted(id)}$rest}")
 }
 
-/// True when Core can be asked now. Otherwise it says so, and nothing typed is lost.
+/// True when the server can be asked now. Otherwise it says so, and nothing typed is lost.
 fn App.reachable(mut a: App) -> bool {
     if a.link == .Live { return true }
-    a.notice = if a.link == .Offline { "Core is offline" } else { "Still connecting" }
+    a.tell(match a.link { .Offline => "Couldn't reach the server", .SignIn => "Sign in first", _ => "Still connecting" }, .Link)
     false
+}
+
+/// Asks before something that is hard to undo; see `CONFIRM_URL`.
+fn App.ask(mut a: App, title: str, message: str, button: str, move msg: Msg) {
+    a.asked += 1
+    a.asking = .Some(move msg)
+    a.urls.push("${CONFIRM_URL}{\"n\":${a.asked},\"title\":${quoted(title)},\"message\":${quoted(message)},\"button\":${quoted(button)}}")
 }
 
 /// The web page behind a Thing, or empty when it has none.
@@ -180,76 +536,288 @@ pub fn page_of(t: Thing, server: str) -> str {
 }
 
 pub fn App.update(mut a: App, move msg: Msg) {
-    if !(msg is .Revoke { .. }) { a.revoking = "" }
+    a.unlaid = true
+    if !(msg is .Copy { .. }) { a.copied = "" }
     match move msg {
         .Show { tab } => {
-            if tab == a.tab { a.thing = "" }
+            if tab == a.tab { a.thing = ""; a.device = "" }
             a.tab = tab
-            a.typing = .Nothing
-            a.drop_secret()
-            a.all_sessions = false
-            a.targets = false
-            a.follow = true
+            a.leave()
         }
-        .Pick { id } => { a.workspace = move id; a.thing = "" }
+        .Pick { id } => { a.workspace = move id; a.thing = ""; a.expanded = .None }
         .OpenThing { id } => {
             let .Some(i) = a.world.thing_ix(id) else { return }
             let page = page_of(a.world.things[i], a.server)
-            if page.is_empty() { a.thing = move id } else { a.urls.push(page) }
+            if page.is_empty() { a.thing = move id; a.raw = false } else { a.urls.push(page) }
         }
-        .ViewThing { id } => a.thing = move id
+        .ViewThing { id } => { a.thing = move id; a.raw = false }
         .CloseThing => a.thing = ""
-        .Private { on } => if a.reachable() { let ws = a.workspace.clone(); a.core("share.private", ws, ",\"private\":$on") }
-        .PickSession { id } => { a.open_session(id); a.all_sessions = false }
-        .AllSessions { open } => { a.all_sessions = open; a.typing = .Nothing }
+        .Raw => a.raw = !a.raw
+        .CopyThing => {
+            let .Some(i) = a.world.thing_ix(a.thing) else { return }
+            let note = if a.raw { "" } else { a.world.things[i].note() }
+            let text = if note.is_empty() { a.world.things[i].toml.clone() } else { note }
+            a.copied = "unit"
+            a.urls.push("${COPY_URL}$text")
+        }
+        .Private { on } => {
+            let .Some(i) = a.world.workspace_ix(a.workspace) else { return }
+            let (id, name, up) = (a.workspace.clone(), a.world.workspaces[i].name.clone(), a.world.path(a.world.workspaces[i].parent))
+            if on { a.ask("Make '$name' private?", "People who can see it because of $up will lose access.", "Make private", .SetPrivate { workspace: id, on }) }
+            else { a.ask("Share '$name' with $up?", "Everyone with access to $up will be able to see it.", "Share", .SetPrivate { workspace: id, on }) }
+        }
+        .SetPrivate { workspace, on } => if a.reachable() { a.core("share.private", workspace, ",\"private\":$on") }
+        .OpenSession { id } => { a.tab = .Sessions; a.open_session(id) }
+        .Back => {
+            if a.sheet != .Closed { a.sheet = .Closed; a.expanded = .None; a.typing = .Nothing }
+            else if a.tab == .Sessions { a.leave() }
+            else { a.thing = ""; a.device = "" }
+        }
+        .Latest => a.follow = true
+        // What was tapped stays where it is.
+        .Fold { key } => { if !a.unfolded.insert(key.clone()) { let _ = a.unfolded.remove(key) }; a.follow = false }
+        .Whole { message, page } => {
+            let _ = a.unfolded.insert("$page/all")
+            a.follow = false
+            let .Some(i) = a.current() else { return }
+            for m in a.world.sessions[i].messages {
+                let .Some(t) = m.tool else { continue }
+                // Only what is in the transcript has a number, and only that can be asked for.
+                if m.id != message || !a.shown_tool(m.id, t).omitted || !m.numbered() { continue }
+                if a.loading.insert(message.clone()) { a.urls.push("${MESSAGE_URL}{\"session\":${quoted(a.session)},\"id\":${quoted(message)}}") }
+            }
+        }
+        .Copy { page, piece } => a.clip(page, piece)
+        .Link { url } => if url.starts_with("https://") || url.starts_with("http://") { a.urls.push(url) }
         .Type { field } => {
             a.typing = field
             if field == .Secret { a.secret_for = a.ask_id() ?? "" }
         }
-        .Send => a.send()
-        .Stop => if a.reachable() { let id = a.session.clone(); a.core("session.stop", id, "") }
-        .Targets { open } => { a.targets = open; a.typing = .Nothing }
-        .Handoff { device } => if a.reachable() {
-            let id = a.session.clone()
-            a.core("session.handoff", id, ",\"device\":${quoted(device)}")
-            a.targets = false
+        .Send => { let text = a.draft(); if a.say_to_session(text) { let id = a.session.clone(); let _ = a.drafts.remove(id) } }
+        .Retry => {
+            let text = a.last_said().trim()
+            // A second tap must not send it twice.
+            for p in a.pending { if p.session == a.session && p.text == text { return } }
+            let _ = a.say_to_session(text)
         }
+        .Stop => if a.reachable() { let id = a.session.clone(); a.core("session.stop", id, "") }
+        .Answer { request, allow, always } => {
+            // Only the request that is on screen, and only once it has been there for a moment.
+            if a.card != "${a.session}/$request" || !a.ready() || !a.reachable() { return }
+            let id = a.session.clone()
+            let said = ""
+            if a.current() is .Some(i) { for x in a.world.sessions[i].approvals { if x.id == request { said = x.name() } } }
+            a.core("session.approve", id, ",\"request\":${quoted(request)},\"allow\":$allow,\"always\":$always")
+            a.answered.push(Answered { key: "$id/$request", at: a.now })
+            a.answering = .Some(Answering { session: id, request, allow, said, at: a.ms })
+            a.card = ""
+            a.done += 1
+        }
+        .Open { sheet } => a.open_sheet(sheet)
+        .Expand { slot } => { a.typing = .Nothing; a.expanded = if a.expanded == .Some(slot) { .None } else { .Some(slot) } }
+        .Choose { slot, id } => a.choose(slot, id)
+        .Start => a.start()
+        .Rename => a.rename()
+        .Archive => {
+            let .Some(i) = a.current() else { return }
+            let (id, name) = (a.session.clone(), a.world.sessions[i].title.clone())
+            a.ask("Archive '$name'?", "It leaves your list of sessions.", "Archive", .ArchiveNow { session: id })
+        }
+        .ArchiveNow { session } => if a.reachable() { a.core("session.archive", session, ""); let _ = a.drafts.remove(session); a.leave() }
         .SecretSave => a.save_secret()
         .SecretDecline => {
             let .Some(ask) = a.ask_id() else { return }
             a.drop_secret()
             if a.reachable() { let id = a.session.clone(); a.core("secret.decline", id, ",\"secret\":${quoted(ask)}") }
         }
+        .OpenDevice { id } => a.device = move id
+        .CloseDevice => a.device = ""
         .Approve { id } => if a.reachable() { a.core("grant.approve", id, "") }
-        .Revoke { id } => {
-            if a.revoking != id { a.revoking = move id; return }
-            a.revoking = ""
-            if a.reachable() { a.core("grant.revoke", id, "") }
+        .Remove { grant } => {
+            for g in a.world.grants {
+                if g.id != grant { continue }
+                let name = a.world.device_name(g.device)
+                if g.status == "pending" { a.ask("Decline '$name'?", "It will need to be set up again to connect.", "Decline", .RemoveNow { grant }) }
+                else { a.ask("Remove '$name'?", "It will need to be set up again to reconnect.", "Remove", .RemoveNow { grant }) }
+                return
+            }
         }
+        .RemoveNow { grant } => if a.reachable() { a.core("grant.revoke", grant, "") }
         .Act { widget, action } => if a.reachable() { a.core("widget.action", widget, ",\"tap\":${quoted(action)}") }
         .Configure => { a.typing = .Nothing; a.urls.push(CONFIGURE_URL.clone()) }
+        .Reconnect => { a.link = .Connecting; a.notice = ""; a.urls.push(RECONNECT_URL.clone()) }
+        // Looks at everything again, without saying that the connection is gone.
+        .Refresh => { a.refreshing = true; a.urls.push(RECONNECT_URL.clone()) }
+        .SignOut => a.urls.push(SIGN_OUT_URL.clone())
         .Hush => a.notice = ""
+        .ClearSearch => { a.search = ""; a.typing = .Nothing }
     }
 }
 
-fn App.send(mut a: App) {
-    let text = a.draft.trim()
-    if text.is_empty() || a.session.is_empty() || !a.reachable() { return }
+/// True when the message is on its way.
+fn App.say_to_session(mut a: App, text: str) -> bool {
+    let said = text.trim()
+    let .Some(i) = a.current() else { return false }
+    if said.is_empty() || !a.reachable() { return false }
     let id = a.session.clone()
-    a.core("session.send", id, ",\"text\":${quoted(text)}")
-    a.draft = ""
+    let rows = a.world.sessions[i].messages
+    let after = if rows.is_empty() { "" } else { rows[rows.len() - 1].id.clone() }
+    let since: i64 = 0
+    for m in rows { since = std.num.max(since, m.at) }
+    a.post_message(id, said, after, since)
     a.follow = true
+    a.unlaid = true
+    true
 }
 
-/// The value goes to Core and nowhere else: it is not saved, shown, or given to the session.
+fn App.post_message(mut a: App, id: str, said: str, after: str, since: i64) {
+    a.sends += 1
+    let client = "ios-${a.now}-${a.ms}-${a.sends}"
+    a.core("session.send", id, ",\"text\":${quoted(said)},\"client_id\":${quoted(client)}")
+    a.pending.push(Pending { client, session: id.clone(), text: said.clone(), after: after.clone(), since, unsure: false })
+}
+
+fn App.last_said(a: App) -> str {
+    let .Some(i) = a.current() else { return "" }
+    let out = ""
+    for m in a.world.sessions[i].messages { if m.role == "user" { out = m.text.clone() } }
+    out
+}
+
+fn App.clip(mut a: App, page: str, piece: Option<u64>) {
+    let .Some(found) = a.pages.get_view(page) else { return }
+    let text = match piece { .Some(i) => if i < found.pieces.len() { found.pieces[i].said.clone() } else { "" }, .None => found.source.clone() }
+    if text.is_empty() { return }
+    a.copied = match piece { .Some(i) => "$page#$i", .None => page.clone() }
+    a.urls.push("${COPY_URL}$text")
+}
+
+// --- New sessions and their settings ---
+
+/// The drivers to pick from on a device: the ones it has, or the usual ones while the server lists none.
+pub fn App.drivers(a: App, device: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for c in a.world.catalog { if (device.is_empty() || c.device == device) && !out.contains(c.driver) { out.push(c.driver.clone()) } }
+    if out.is_empty() { for c in a.world.catalog { if !out.contains(c.driver) { out.push(c.driver.clone()) } } }
+    if out.is_empty() { ["claude-code", "antigravity", "codex", "opencode"] } else { out }
+}
+
+pub fn App.modes(a: App, driver: str, device: str) -> Vec<str> {
+    if a.world.agent(driver, device) is .Some(i) { if !a.world.catalog[i].modes.is_empty() { return a.world.catalog[i].modes.clone() } }
+    ["full-access", "auto-accept-edits", "auto", "approval-required", "plan"]
+}
+
+/// Why a driver can't run on a device, or empty.
+pub fn App.problem(a: App, driver: str, device: str) -> str {
+    for c in a.world.catalog {
+        if c.driver == driver && c.device == device && !c.ready { return if c.problem.is_empty() { "Not ready" } else { c.problem.clone() } }
+    }
+    ""
+}
+
+fn App.open_sheet(mut a: App, sheet: Sheet) {
+    a.typing = .Nothing
+    a.expanded = .None
+    a.sheet = sheet
+    if sheet == .Setup { if a.current() is .Some(i) { a.name = a.world.sessions[i].title.clone() } }
+    if sheet != .New { return }
+    a.typing = .Prompt
+    let device = ""
+    // One that is online and has the usual driver ready, or else any that is online.
+    for d in a.world.devices { if d.online && device.is_empty() { device = d.id.clone() } }
+    for d in a.world.devices {
+        if d.online && a.world.agent(a.driver, d.id) is .Some(i) { if a.world.catalog[i].device == d.id && a.world.catalog[i].ready { device = d.id.clone(); break } }
+    }
+    let drivers = a.drivers(device)
+    let driver = if drivers.contains(a.driver) { a.driver.clone() } else { drivers[0].clone() }
+    if a.driver.is_empty() { for x in drivers { if a.problem(x, device).is_empty() { driver = x.clone(); break } } }
+    let mode = if a.mode.is_empty() { DEFAULT_MODE.clone() } else { a.mode.clone() }
+    let modes = a.modes(driver, device)
+    if !modes.contains(mode) { mode = modes[0].clone() }
+    a.fresh = Fresh { workspace: a.workspace.clone(), driver, device, mode }
+}
+
+fn App.choose(mut a: App, slot: Slot, id: str) {
+    if a.sheet == .Setup { a.configure(slot, id); return }
+    a.expanded = .None
+    if a.sheet == .New {
+        match slot {
+            .Workspace => a.fresh.workspace = id.clone()
+            .Driver => a.fresh.driver = id.clone()
+            .Device => a.fresh.device = id.clone()
+            _ => a.fresh.mode = id.clone()
+        }
+        let modes = a.modes(a.fresh.driver, a.fresh.device)
+        if !modes.contains(a.fresh.mode) { a.fresh.mode = modes[0].clone() }
+        return
+    }
+    // In Settings, for the sessions to come.
+    match slot { .Driver => a.driver = id.clone(), .Mode => a.mode = id.clone(), _ => () }
+}
+
+/// Changes the open session. The screen shows it at once, and the next snapshot says what the server made of it.
+fn App.configure(mut a: App, slot: Slot, id: str) {
+    let .Some(i) = a.current() else { return }
+    if !a.reachable() { return }
+    let session = a.session.clone()
+    if (slot == .Driver || slot == .Device) && a.world.sessions[i].busy() { a.tell("Stop the turn first", .Session); return }
+    if slot == .Device {
+        for d in a.world.devices { if d.id == id && !d.online { a.tell("${d.name} is offline", .Session); return } }
+    }
+    a.expanded = .None
+    match slot {
+        .Device => { a.core("session.handoff", session, ",\"device\":${quoted(id)}"); a.world.sessions[i].device = id.clone() }
+        .Driver => {
+            a.core("session.config", session, ",\"driver\":${quoted(id)}")
+            a.world.sessions[i].driver = id.clone()
+            // The other driver has its own.
+            a.world.sessions[i].model = ""
+            a.world.sessions[i].effort = ""
+        }
+        .Model => { a.core("session.config", session, ",\"model\":${quoted(id)}"); a.world.sessions[i].model = id.clone() }
+        .Effort => { a.core("session.config", session, ",\"effort\":${quoted(id)}"); a.world.sessions[i].effort = id.clone() }
+        .Mode => { a.core("session.config", session, ",\"mode\":${quoted(id)}"); a.world.sessions[i].mode = id.clone() }
+        .Workspace => ()
+    }
+    // The change is only on screen, so the same snapshot again must count as news.
+    a.seen = ""
+}
+
+fn App.rename(mut a: App) {
+    let name = a.name.trim()
+    let .Some(i) = a.current() else { return }
+    if name.is_empty() || !a.reachable() { return }
+    a.typing = .Nothing
+    if name == a.world.sessions[i].title { return }
+    let id = a.session.clone()
+    a.core("session.rename", id, ",\"title\":${quoted(name)}")
+    a.world.sessions[i].title = name
+    a.seen = ""
+}
+
+fn App.start(mut a: App) {
+    if a.starting || !a.reachable() { return }
+    let f = Fresh { workspace: a.fresh.workspace.clone(), driver: a.fresh.driver.clone(), device: a.fresh.device.clone(), mode: a.fresh.mode.clone() }
+    if f.workspace.is_empty() { a.tell("There is no workspace to start in", .App); return }
+    if !a.problem(f.driver, f.device).is_empty() { return }
+    let device = if f.device.is_empty() { "" } else { ",\"device\":${quoted(f.device)}" }
+    a.core("session.new", f.workspace, ",\"driver\":${quoted(f.driver)}$device,\"mode\":${quoted(f.mode)}")
+    a.starting = true
+    a.typing = .Nothing
+    a.sheet = .Closed
+}
+
+/// The value goes to the server and nowhere else: it is not saved, shown, or given to the session. It stays in the
+/// field until the server has it, so a failure doesn't cost it.
 fn App.save_secret(mut a: App) {
     let .Some(ask) = a.ask_id() else { return }
-    if a.secret.is_empty() || a.secret_for != ask || !a.reachable() { return }
-    if !safe_for_secrets(a.server) { a.drop_secret(); a.notice = "Not sent. Core needs https or Tailscale."; return }
+    if a.saving || a.secret.is_empty() || a.secret_for != ask || !a.reachable() { return }
+    if !safe_for_secrets(a.server) { a.tell("Not sent. Secrets only go to a server with https or Tailscale.", .Session); return }
     let id = a.session.clone()
     let value = quoted(a.secret)
     a.core("secret.submit", id, ",\"secret\":${quoted(ask)},\"value\":$value")
-    a.drop_secret()
+    a.saving = true
+    a.typing = .Nothing
 }
 
 /// Https, or plain http to a Tailscale address (100.64.0.0/10), which Tailscale encrypts itself.
@@ -269,12 +837,25 @@ pub fn safe_for_secrets(server: str) -> bool {
     true
 }
 
+/// What a tool call did, in full when that was asked for.
+pub fn App.shown_tool(a: App, id: str, t: Tool) -> Tool {
+    if a.whole.get_view(id) is .Some(all) { if all.ended_at == t.ended_at { return all.to_owned() } }
+    t.clone()
+}
+
 /// The text of the field being typed in.
 pub fn App.typed(a: App) -> str {
-    match a.typing { .Draft => a.draft.clone(), .Secret => a.secret.clone(), .Nothing => "" }
+    match a.typing { .Draft => a.draft(), .Secret => a.secret.clone(), .Name => a.name.clone(), .Prompt => a.prompt.clone(), .Search => a.search.clone(), .Nothing => "" }
 }
 
 /// The host's text field always sends all of its text, so this replaces instead of inserting.
 pub fn App.type_text(mut a: App, text: str) {
-    match a.typing { .Draft => a.draft = text.clone(), .Secret => a.secret = text.clone(), .Nothing => () }
+    match a.typing {
+        .Draft => { let id = a.session.clone(); a.drafts.insert(id, text.clone()) }
+        .Secret => a.secret = text.clone()
+        .Name => a.name = text.clone()
+        .Prompt => a.prompt = text.clone()
+        .Search => a.search = text.clone()
+        .Nothing => ()
+    }
 }

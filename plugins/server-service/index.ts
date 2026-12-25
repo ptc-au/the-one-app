@@ -55,7 +55,7 @@ export default {
       return result.value;
     }
 
-    // A service exports `tools()` to say what it offers. Services without one still answer service.call.
+    // A service exports `tools()` to say what it offers. Services without one still answer service_call.
     async function publishTools(thing: Thing, actor: Call["actor"]) {
       const result = await ctx.code.run({ thing_id: thing.id, source: thing.config.code, method: "tools", input: null, actor });
       if (result.status !== "done") throw new Error(`The code didn't load: ${result.error ?? "tools() must not wait"}`);

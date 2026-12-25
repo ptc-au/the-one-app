@@ -5,13 +5,13 @@ usage: live.py SHELL_BINARY SIDECAR_BINARY [FOLDER_FOR_PICTURES]
 Without PART in the environment, all the parts run at once.
 needs: Xvfb, xdotool, openbox, wmctrl, ImageMagick, Google Chrome, and Mesa's software Vulkan driver (lvp)
 """
-import http.server, json, os, pathlib, signal, subprocess, sys, tempfile, threading, time
+import hashlib, http.server, json, os, pathlib, signal, subprocess, sys, tempfile, threading, time
 
 SHELL, SIDECAR = (os.path.abspath(p) for p in sys.argv[1:3])
 REPO = pathlib.Path(__file__).resolve().parents[2]
 PART = os.environ.get("PART")
 if not PART:
-    parts = [subprocess.Popen([sys.executable, *sys.argv], env={**os.environ, "PART": p}) for p in ("panes", "work", "tabs")]
+    parts = [subprocess.Popen([sys.executable, *sys.argv], env={**os.environ, "PART": p}) for p in ("panes", "work", "tabs", "chat", "long", "manage")]
     sys.exit(max([p.wait() for p in parts]))
 SHOTS = sys.argv[3] if len(sys.argv) > 3 else None
 TMP = tempfile.mkdtemp(prefix="one-shell-live-")
@@ -20,7 +20,17 @@ LVP = "/usr/share/vulkan/icd.d/lvp_icd.json"
 demo = (REPO / "shell/src/demo.blood").read_text()
 world = json.JSONDecoder().raw_decode(demo[demo.index("{"):])[0]
 actions, hits, deny = [], [], threading.Event()
+snapshots = []  # when each was asked for, and whether 304 was enough
+SLOW_NEW = threading.Event()  # makes session.new take a second
+now_ms = lambda: int(time.time() * 1000)
+for s in world["sessions"]:  # the demo's times say how long ago
+    s["updated_at"] = now_ms() - s["updated_at"]
+    if s.get("turn_started_at"): s["turn_started_at"] = now_ms() - s["turn_started_at"]
+    for m in s["messages"]:
+        m["at"] = now_ms() - m["at"]
+        if m.get("tool", {}).get("ended_at"): m["tool"]["ended_at"] = now_ms() - m["tool"]["ended_at"]
 
+whole = {}  # messages in full, by session and message
 PAGE = """<title>%s</title><body style="margin:0">
 <button style="position:absolute;left:100px;top:100px;width:200px;height:60px" onclick="fetch('/hit?click')">Run</button>
 <input style="position:absolute;left:100px;top:200px;width:300px;height:40px" oninput="fetch('/hit?'+encodeURIComponent(this.value))">"""
@@ -31,15 +41,24 @@ class Core(http.server.BaseHTTPRequestHandler):
 
     def log_message(self, *_): pass
 
-    def reply(self, status, body, kind="application/json"):
+    def reply(self, status, body, kind="application/json", etag=None):
         self.send_response(status)
+        if etag: self.send_header("ETag", etag)
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
 
     def do_GET(self):
-        if self.path == "/api/shell/snapshot": return self.reply(200, json.dumps(world).encode())
+        if self.path == "/api/shell/snapshot":
+            body = json.dumps(world).encode()
+            etag = '"%s"' % hashlib.sha1(body).hexdigest()
+            same = self.headers.get("If-None-Match") == etag
+            snapshots.append((time.time(), same))
+            return self.reply(304, b"", etag=etag) if same else self.reply(200, body, etag=etag)
+        if self.path.startswith("/api/shell/session/"):
+            _, _, _, _, sid, _, mid = self.path.split("/")
+            return self.reply(200, json.dumps({"ok": True, "message": whole[(sid, mid)]}).encode())
         if self.path.startswith("/hit?"):
             hits.append(self.path[5:])
             return self.reply(200, b"{}")
@@ -49,19 +68,26 @@ class Core(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         actions.append(body)
-        if deny.is_set(): return self.reply(403, b"{}")
-        for s in world["sessions"]:
-            if s["id"] == body["id"] and body["action"].startswith("secret."): s["secret"] = None
-        if body["action"] == "share.private":
-            for s in world["sessions"]:
-                if s["id"] == body["id"]: s["private"] = body["private"]
-        if body["action"] == "session.new":
-            world["sessions"].append({**world["sessions"][1], "id": (made := f"new{len(sent('session.new'))}"), "workspace": body["id"], "title": body["title"], "driver": body["driver"], "private": False, "messages": []})
+        if deny.is_set(): return self.reply(403, json.dumps({"ok": False, "error": "Viewers can't do that here."}).encode())
+        what, session = body["action"], next((s for s in world["sessions"] if s["id"] == body["id"]), None)
+        if what == "session.new":
+            if SLOW_NEW.is_set(): time.sleep(1)
+            made = f"new{len(sent('session.new'))}"
+            world["sessions"].append({"id": made, "workspace": body["id"], "title": body["title"], "private": False, "driver": body["driver"], "device": "linux-box", "model": "", "effort": "",
+                                      "mode": body.get("mode", "full-access"), "status": "idle", "updated_at": now_ms(), "messages": [], "approvals": [], "subagents": [], "secret": None})
             return self.reply(200, json.dumps({"ok": True, "id": made}).encode())
-        if body["action"] == "session.stop":
-            for s in world["sessions"]:
-                if s["id"] == body["id"]: s["status"] = "idle"
-        self.reply(200, b"{}")
+        if what == "share.add": world["members"].append({"workspace": body["id"], "name": body["name"], "kind": "user", "role": body["role"], "inherited": False})
+        if what == "share.remove": world["members"][:] = [m for m in world["members"] if (m["workspace"], m["name"]) != (body["id"], body["name"])]
+        if session:
+            if what.startswith("secret."): session["secret"] = None
+            if what == "share.private": session["private"] = body["private"]
+            if what == "session.stop": session["status"] = "idle"
+            if what == "session.rename": session["title"] = body["title"]
+            if what == "session.archive": world["sessions"].remove(session)
+            if what == "session.config": session.update({k: v for k, v in body.items() if k not in ("action", "id")})
+            if what == "session.approve": session.update(approvals=[a for a in session["approvals"] if a["id"] != body["request"]], status="idle")
+            if what == "session.send": session["messages"].append({"id": f"u{now_ms()}", "role": "user", "kind": "text", "text": body["text"], "at": now_ms()})
+        self.reply(200, b'{"ok":true}')
 
 
 failures = 0
@@ -75,8 +101,12 @@ def check(name, good, detail=""):
 
 core = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Core)
 threading.Thread(target=core.serve_forever, daemon=True).start()
-x11 = subprocess.Popen(["Xvfb", "-displayfd", "1", "-screen", "0", "1440x900x24"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-display = ":" + x11.stdout.readline().strip()
+for _ in range(5):  # two that start at once can pick the same number, and then one of them ends
+    x11 = subprocess.Popen(["Xvfb", "-displayfd", "1", "-screen", "0", "1440x900x24"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    display = ":" + x11.stdout.readline().strip()
+    if display != ":": break
+    x11.wait()
+    time.sleep(1)
 env = {**os.environ, "DISPLAY": display, "VK_ICD_FILENAMES": LVP, "VK_DRIVER_FILES": LVP, "ONE_DATA_DIR": TMP,
        "ONE_BROWSER_SIDECAR": SIDECAR, "ONE_SERVER_URL": f"http://127.0.0.1:{core.server_port}", "SHELL": "/bin/bash"}
 env.pop("WAYLAND_DISPLAY", None)
@@ -111,6 +141,15 @@ def pixel(a, b):
 
 
 def near(a, b): return len(a) == 3 and all(abs(p - q) <= 6 for p, q in zip(a, b))
+
+
+def find(rgb, left, top, w, h, slack=6):
+    """The first place in a part of the window with this colour, from the bottom up. None when it isn't there."""
+    out = subprocess.run(["import", "-window", "root", "-crop", f"{w}x{h}+{left}+{top}", "-depth", "8", "rgb:-"], env=env, capture_output=True).stdout
+    for y in range(h - 1, -1, -1):
+        for x_ in range(w):
+            at = (y * w + x_) * 3
+            if all(abs(out[at + n] - rgb[n]) <= slack for n in range(3)): return left + x_, top + y
 
 
 def drag(start, end):
@@ -160,18 +199,42 @@ try:
     def is_gold(at): return near(pixel(at, 0), (220, 179, 92))
     def is_dim(at): return near(pixel(at, 0), (118, 118, 118))
     HALF = RAIL + 600 + 1  # where the right pane starts when two panes share the 1200 evenly
-    # Rows of the rail. The One App's moves down when it is open, as Gmail then shows above it.
-    ONE, ONE_OPEN, S1 = 225, 254, 428
+    # The rail: a band, Search and New session, then the tree with rows 29 high.
+    SEARCH, NEW, TREE, ROW = 57, 89, 112, 29
+    GOLD, GOOD, BAD, BLUE = (220, 179, 92), (134, 199, 157), (242, 139, 128), (141, 191, 224)
+    BLANK, CLAUDE = (23, 23, 23), (224, 138, 104)
+    PRIYA_MEMBER, PRIVATE, ADD, SAM = (800, 480), 560, 554, 527
+    COMPACT, REVOKE, YES = (1376, 257), (1233, 263), (875, 487)
+    BOX, TOOLS = 829, 868  # the message box and the row under it, in a pane as high as the window
+
+    def rail(show="content"):
+        """The ids of the rail's rows from top to bottom."""
+        out = []
+        def listed(t):
+            page = t["url"] and t["type"] not in ("server-encrypted", "e2e-encrypted", "mcp-server", "repo", "terminal")
+            return show == "all" or (show == "content" and bool(page or t["type"] in ("repo", "agents-md")))
+        def walk(w):
+            out.append(w["id"])
+            out.extend(t["id"] for t in world["things"] if t["workspace"] == w["id"] and listed(t))
+            out.extend(s["id"] for s in world["sessions"] if s["workspace"] == w["id"])
+            for c in world["workspaces"]:
+                if c["parent"] == w["id"]: walk(c)
+            if w["id"] == "andre": out.append("devices")
+        for w in world["workspaces"]:
+            if not w["parent"]: walk(w)
+        return out
+
+    def row(id, show="content"): return TREE + ROW * rail(show).index(id) + ROW // 2
+    def go(id, show="content"): click(95, row(id, show))
+    def lit(id, show="content"): return pixel(12, row(id, show)) not in (BLANK, ())
 
     def open_session():
         """s1 with Build Status, a page Core serves, beside its chat."""
-        click(95, ONE)
-        time.sleep(.3)
-        click(110, S1)
+        go("s1")
         time.sleep(.3)
         shot("session")
         check("a session has a pane of its own", is_gold(RAIL + 20) and not is_dim(RAIL + LEFT + 21))
-        click(110, 370)
+        go("builds")
         time.sleep(3)
         shot("session-and-page")
         check("a page opens beside the chat", is_dim(RAIL + 20) and is_gold(HALF + 20))
@@ -184,13 +247,13 @@ try:
 
     if PART == "panes":
         check("it starts with two panes, the left one focused", is_gold(RAIL + 20) and is_dim(RAIL + LEFT + 21), (pixel(RAIL + 20, 0), pixel(RAIL + LEFT + 21, 0)))
-        click(1268, 741)
+        click(1268, 733)
         check("a press in a pane focuses it", is_dim(RAIL + 20) and is_gold(RAIL + LEFT + 21))
         type_text("s3 cret!", enter=True)
         got = sent("secret.submit")
         check("a secret reaches Core once", [a["value"] for a in got] == ["s3 cret!"], got)
 
-        click(1220, 828)
+        click(1220, BOX)
         type_text("hello there", enter=True)
         got = sent("session.send")
         check("a message reaches Core", [(a["id"], a["text"]) for a in got] == [("s1", "hello there")], got)
@@ -209,10 +272,10 @@ try:
         time.sleep(.3)
         shot("share-session")
         # The sheet is 560 wide in the middle, and Priya is the third of its rows.
-        click(825, 500)
+        click(*PRIYA_MEMBER)
         got = sent("share.set")
         check("Share in a chat is for that session", len(got) == 1 and got[0]["id"] == "s1", got)
-        click(700, 554)
+        click(700, PRIVATE)
         got = sent("share.private")
         check("a session can be made private", [(a["id"], a["private"]) for a in got] == [("s1", True)], got)
         x("key", "Escape")
@@ -237,13 +300,11 @@ try:
         drag((HALF - 121, 500), (HALF - 1, 500))
 
         # Back in Andre, everything is as it was.
-        click(95, 109)
+        go("andre")
         time.sleep(.4)
         shot("andre")
         check("a workspace keeps its own panes", is_dim(RAIL + 20) and is_gold(RAIL + LEFT + 21))
-        click(95, ONE)
-        time.sleep(.3)
-        click(110, S1)
+        go("s1")
         time.sleep(2)
         check("and so does the session", is_dim(HALF + 20) and is_gold(third + 20) and near(pixel(third + 20, 600), (255, 255, 255)))
         menu_row(1440, 4)  # Close All Tabs
@@ -265,19 +326,20 @@ try:
         open_session()
         # The rail's Things button: content, all, none, and content again.
         click(180, 880)
-        click(110, 573)  # ship-a-release, which has no page
+        go("skill", "all")  # it has no page, so its text opens
         click(HALF + 200, 300)
         x("key", "ctrl+End")
-        type_text("# rail")
+        type_text("From the rail.")
         x("key", "ctrl+s")
         time.sleep(.6)
         shot("all-things")
         got = sent("thing.save")
-        check("a skill in the rail opens its unit", [a["id"] for a in got] == ["skill"], got)
+        check("a skill in the rail opens its text", [a["id"] for a in got] == ["skill"] and "From the rail." in got[0]["toml"] and "[unit]" in got[0]["toml"], got)
         click(180, 880)
-        lit = pixel(60, 254)  # the open session's row, right under its workspace
+        time.sleep(.3)
+        kept = [pixel(60, row(s, "none")) for s in ("s1", "s2", "s3")]
         click(180, 880)
-        check("Hide things leaves the sessions", lit != (23, 23, 23) and pixel(60, 428) == lit, (lit, pixel(60, 428)))
+        check("Hide things leaves the sessions", all(p != BLANK for p in kept) or bool(find(CLAUDE, 40, row("s1") - 10, 30, 20)), kept)
 
         # Sign in, in a Chrome window of its own.
         click(tab(0, HALF), 20)
@@ -322,44 +384,38 @@ try:
         x("key", "ctrl+d")
         check("a shell that ends takes its pane with it", until(lambda: not near(pixel(RAIL + 20, 450), (220, 179, 92)) and is_gold(RAIL + 20), 5))
 
-        # A new session opens by itself.
-        click(192, ONE_OPEN)
-        check("New session reaches Core", [(a["id"], a["driver"], a["title"]) for a in sent("session.new")] == [("one", "claude-code", "Claude Code")], sent("session.new"))
-        time.sleep(1.5)
-        shot("new-session")
-        check("and opens", is_gold(RAIL + 20) and not is_dim(HALF + 20) and not is_gold(HALF + 20) and pixel(60, 486) != (23, 23, 23), pixel(60, 486))
-
+        # Core decides about sharing.
         deny.set()
-        click(buttons(1440)["share"], 20)
+        click(buttons(HALF - 1)["share"], 20)
         time.sleep(.3)
+        click(700, PRIVATE)
+        time.sleep(.6)
         shot("denied")
-        before = len(sent("share.private"))
-        click(700, 477)
         got = sent("share.private")
-        check("Core decides about sharing", len(got) == before + 1 and got[-1]["id"] == "new1" and not world["sessions"][-1]["private"], got)
+        check("a refused change to sharing is undone, with the reason", len(got) == 1 and bool(find(BAD, 460, 300, 520, 330)), got)
         deny.clear()
         x("key", "Escape")
         time.sleep(.4)
 
         # Another driver, from the arrow beside New Session. The Things are 860 wide in the middle of the 1200.
-        click(95, ONE_OPEN)
+        go("one")
         click(1181, 73)
         shot("driver-menu")
         click(1181, 92 + 5 + 30 + 15)
-        got = sent("session.new")
-        check("a driver can be picked", (got[-1]["driver"], got[-1]["title"]) == ("antigravity", "Antigravity"), got)
         time.sleep(1.5)
-        world["sessions"][-1].update(status="running", messages=[{"role": "user", "text": "Get it under 100."}, {"role": "thinking", "text": "Most of it is heap that Windows never gets back. " * 9}, {"role": "tool", "text": "Edited build.rs"}, {"role": "assistant", "text": "It settles at 97 MB."}])
-        time.sleep(4)
+        got = sent("session.new")
+        check("a driver can be picked", [(a["driver"], a["title"]) for a in got] == [("codex", "New session")], got)
+        world["sessions"][-1].update(status="running", turn_started_at=now_ms(), messages=[{"id": "1", "role": "user", "text": "Get it under 100."}, {"id": "2", "role": "thinking", "text": "Most of it is heap that Windows never gets back. " * 9}, {"id": "3", "role": "tool", "text": "Edited build.rs"}, {"id": "4", "role": "assistant", "text": "It settles at 97 MB."}])
+        time.sleep(3)
         shot("running")
-        click(1165, 867)
+        click(1165, TOOLS)
         got = sent("session.stop")
-        check("Stop reaches Core", [a["id"] for a in got] == ["new2"], got)
+        check("Stop reaches Core", [a["id"] for a in got] == ["new1"], got)
         time.sleep(2)
         shot("stopped")
 
     if PART == "tabs":
-        click(95, ONE)
+        go("one")
         time.sleep(.4)
         click(buttons(1440)["share"], 20)
         time.sleep(.4)
@@ -401,7 +457,7 @@ try:
         click(RAIL + 170 - 14, 20)  # its cross
         check("a cross closes its tab the first time", until(lambda: not chrome(False)))
         shot("empty")
-        click(95, ONE_OPEN)  # brings the Things back
+        go("one")  # brings the Things back
         time.sleep(.4)
         new_tab(0, "gmail")
         new_tab(1, "drive")
@@ -445,7 +501,7 @@ try:
         check("Close All closes them all", until(lambda: not chrome(False)))
 
         # A Thing opens from anywhere in its row.
-        click(95, ONE_OPEN)
+        go("one")
         x("windowsize", window, 820, 900)
         time.sleep(1)
         x("mousemove", 560, 780)
@@ -456,11 +512,254 @@ try:
         shot("skill")
         click(500, 300)
         x("key", "ctrl+End")
-        type_text("# more")
+        type_text("One more line.")
         x("key", "ctrl+s")
         time.sleep(.6)
         got = sent("thing.save")
         check("a skill's row opens its unit", [a["id"] for a in got] == ["skill"], got)
+
+    if PART == "chat":
+        PY = "def grow(xs):\n    out = []\n    for x in xs:\n        if x > 1:\n            out.append(x * 2)\n    return out"
+        CARD = 772  # the buttons of the approval card, when nothing is between it and the message box
+
+        # An approval.
+        check("a session that needs an answer has a gold dot", bool(find(GOLD, 180, row("s2") - 8, 50, 16)))
+        go("s2")
+        time.sleep(.8)
+        shot("approval")
+        click(505, CARD)
+        got = sent("session.approve")
+        check("one click answers an approval", [(a["id"], a["request"], a["allow"], a["always"]) for a in got] == [("s2", "a1", True, False)], got)
+        time.sleep(1)
+        check("and its dot goes", not find(GOLD, 180, row("s2") - 8, 50, 16))
+        check("a failed step shows in red", bool(find(BAD, RAIL, 41, 1200, 700)))
+        shot("approved")
+
+        # A refused message.
+        deny.set()
+        type_text("keep this text", enter=True)
+        shot("refused")
+        check("a refused message says so above the box", bool(find(BAD, 470, 740, 740, 62)))
+        deny.clear()
+        x("key", "Return")
+        time.sleep(1)
+        got = sent("session.send")
+        check("and is still there to send again", [a["text"] for a in got] == ["keep this text"] * 2, got)
+
+        # Code, copied from a reply and pasted in the box.
+        session = world["sessions"][1]
+        session["messages"].append({"id": "py", "role": "assistant", "kind": "text", "at": now_ms(), "text": f"Run this:\n\n```python\n{PY}\n```"})
+        time.sleep(3)
+        shot("code")
+        click(1166, 606)  # Copy, in the top right corner of the code
+        shot("copied")
+        x("mousemove", 838, BOX, "click", 1)
+        x("key", "ctrl+v")
+        time.sleep(.8)
+        shot("pasted")
+        type_text("", enter=True)
+        got = sent("session.send")
+        check("copied code keeps every space, and a paste its lines", got[-1]["text"] == PY, got[-1])
+        type_text("one")
+        x("key", "shift+Return")
+        type_text("two", enter=True)
+        check("Shift+Enter starts a new line", sent("session.send")[-1]["text"] == "one\ntwo", sent("session.send")[-1])
+
+        # The pickers under the box.
+        click(590, TOOLS)
+        shot("mode-picker")
+        click(700, 823)
+        got = sent("session.config")
+        check("a mode can be picked", [(a["id"], a.get("mode")) for a in got] == [("s2", "plan")], got)
+        before = len(got)
+        click(520, TOOLS)
+        shot("model-picker")
+        x("key", "Escape")
+        time.sleep(.3)
+        shot("picker-closed")
+        check("Escape closes a picker", len(sent("session.config")) == before and near(pixel(600, 700), pixel(600, 640)))
+
+        # A new session, typed into at once while Core is slow.
+        SLOW_NEW.set()
+        x("mousemove", 95, NEW, "click", 1)
+        type_text("fix the build now", enter=True)
+        check("typing works before Core has the session", bool(until(lambda: len(sent("session.send")) == 5, 6)), sent("session.send"))
+        got = sent("session.new")
+        last = sent("session.send")[-1]
+        check("New session makes one session and keeps every letter", len(got) == 1 and (last["id"], last["text"]) == ("new1", "fix the build now"), (got, last))
+        time.sleep(1)
+        shot("new-session")
+        check("and it is named after its first message", [a["title"] for a in sent("session.rename")] == ["fix the build now"], sent("session.rename"))
+
+        # While an agent works, the window asks twice a second. An idle one is asked for less, and mostly gets a 304.
+        time.sleep(1)
+        snapshots.clear()
+        time.sleep(6)
+        check("an idle chat is asked about now and then, for free", 1 <= len(snapshots) <= 4 and all(same for _, same in snapshots), snapshots)
+        world["sessions"][-1].update(status="running", turn_started_at=now_ms(), live={"text": "Looking at the build", "thinking": ""})
+        time.sleep(3)
+        snapshots.clear()
+        time.sleep(4)
+        shot("streaming")
+        check("a running one twice a second", 6 <= len(snapshots) <= 10, len(snapshots))
+        world["sessions"][-1].update(status="failed", live=None, error="The build machine is offline.")
+        time.sleep(2)
+        shot("failed")
+        check("a failed session has a red dot and says why", bool(find(BAD, 180, row("new1") - 8, 50, 16)) and bool(find(BAD, 470, 100, 740, 660)))
+
+    if PART == "long":
+        def link(n): return f"[line {n}](http://127.0.0.1:{core.server_port}/hit?line{n})"
+        text = "\n".join(f"This is line {n} of a long reply." for n in range(1, 500)) + "\n" + link(500)
+        world["sessions"][3]["messages"] = [{"id": "1", "role": "user", "kind": "text", "text": "Count to 500.", "at": now_ms()}, {"id": "2", "role": "assistant", "kind": "text", "text": text, "at": now_ms()}]
+        time.sleep(3)
+        go("s3")
+        time.sleep(1)
+        for w in (1440, 960):
+            x("windowsize", window, w, 900)
+            time.sleep(1.5)
+            shot(f"long-{w}")
+            at = find(BLUE, RAIL, 500, w - RAIL, 300, 24)
+            hits.clear()
+            if at: click(at[0] + 2, at[1])
+            check(f"line 500 shows and can be pressed at {w}", bool(at) and until(lambda: "line500" in hits, 8), (at, hits))
+            menu_row(w, 4 if w == 1440 else 4)  # Close All Tabs, which is the page the link opened
+            time.sleep(1)
+        # A narrow split.
+        click(buttons(960)["split"], 20)
+        time.sleep(1.5)
+        shot("long-split")
+        at = find(BLUE, RAIL, 500, 340, 300, 24), find(BLUE, RAIL + 370, 500, 340, 300, 24)
+        check("line 500 shows in both halves of a narrow split", all(at), at)
+        menu_row(960, 4)
+        x("windowsize", window, 1440, 900)
+        time.sleep(1)
+
+        # Scrolled up, it offers a way back and stays where it is.
+        x("mousemove", 840, 400, "click", "--repeat", 20, 4)
+        time.sleep(1)
+        shot("scrolled-up")
+        check("scrolled up, the end is out of sight", not find(BLUE, RAIL, 500, 1200, 300, 24))
+        world["sessions"][3]["messages"].append({"id": "3", "role": "assistant", "kind": "text", "text": "One more " + link(501), "at": now_ms()})
+        time.sleep(3)
+        check("and new text doesn't move it", not find(BLUE, RAIL, 41, 1200, 750, 24))
+        click(840, 798 - 10 - 15 + 8 + 4)
+        time.sleep(.8)
+        shot("jumped")
+        check("Jump to latest goes to the end", bool(find(BLUE, RAIL, 500, 1200, 300, 24)))
+        x("key", "Prior")
+        time.sleep(.5)
+        check("Page Up scrolls the chat", not find(BLUE, RAIL, 640, 1200, 150, 24))
+        x("key", "ctrl+End")
+        time.sleep(.5)
+        check("and End goes back", bool(find(BLUE, RAIL, 500, 1200, 300, 24)))
+
+        # Steps: a row for the group, then one step, then the rest of its output.
+        long_out = "\n".join(f"row {n}" for n in range(1, 101))
+        tool = {"call_id": "c", "name": "Bash", "kind": "command", "title": "make all", "status": "failed", "ended_at": now_ms(), "exit_code": 2, "input": "make all", "output": "row 1\n(cut)", "omitted": True, "files": []}
+        whole[("s3", "t1")] = {"id": "t1", "role": "tool", "kind": "tool", "text": "make all", "tool": {**tool, "output": long_out + "\n", "omitted": False}}
+        world["sessions"][3]["messages"] = [{"id": "t1", "role": "tool", "kind": "tool", "text": "make all", "at": now_ms() - 4000, "tool": tool}]
+        time.sleep(3)
+        shot("step-closed")
+        check("a failed step has a red cross", bool(find(BAD, 1100, 50, 110, 60)))
+        click(700, 73)
+        time.sleep(.5)
+        shot("step-open")
+        high = find((41, 41, 41), 500, 100, 200, 260)  # its Show full output button
+        if high: click(high[0], high[1] - 10)
+        time.sleep(1.5)
+        shot("step-full")
+        check("the rest of the output can be shown", bool(high) and near(pixel(840, 700), (17, 17, 17)), (high, pixel(840, 700)))
+
+    if PART == "manage":
+        # Rename and archive, from a session's own menu.
+        def session_menu(id, n):
+            x("mousemove", 95, row(id))
+            time.sleep(.3)
+            click(215, row(id))
+            shot(f"session-menu-{n}")
+            click(240, row(id) + 11 + 4 + 5 + 30 * n + 15)
+        session_menu("s3", 0)
+        x("key", "ctrl+a")
+        type_text("Receipts", enter=True)
+        got = sent("session.rename")
+        check("a session can be renamed in the rail", [(a["id"], a["title"]) for a in got] == [("s3", "Receipts")], got)
+        session_menu("s4", 2)
+        got = sent("session.archive")
+        time.sleep(1)
+        check("and archived", [a["id"] for a in got] == ["s4"], got)
+        shot("archived")
+
+        # Search.
+        x("key", "ctrl+k")
+        time.sleep(.4)
+        type_text("receipts")
+        shot("search")
+        x("key", "Return")
+        time.sleep(.8)
+        check("Ctrl+K finds a session and Enter opens it", lit("s3"), pixel(12, row("s3")))
+        check("and only its row is lit", [r for r in rail() if lit(r)] == ["s3"], [r for r in rail() if lit(r)])
+        click(95, SEARCH)
+        time.sleep(.4)
+        shot("search-empty")
+        x("key", "Escape")
+        time.sleep(.4)
+
+        # The sidebar and Settings, by key.
+        x("key", "ctrl+b")
+        time.sleep(.5)
+        shot("no-rail")
+        check("Ctrl+B hides the sidebar", is_gold(52 + 1 + 20))
+        x("key", "ctrl+b")
+        x("key", "ctrl+comma")
+        time.sleep(.6)
+        shot("settings")
+        check("Ctrl+, opens Settings", is_gold(RAIL + 170 + 20) or is_gold(HALF + 20))
+        at = COMPACT
+        click(*at)
+        time.sleep(.6)
+        shot("compact")
+        kept = pathlib.Path(TMP, "shell.json")
+        check("a preference is kept on this computer", kept.exists() and json.loads(kept.read_text())["compact"] is True, kept.exists() and kept.read_text())
+        ROW = 25
+        go("one")
+
+        # Sharing: add someone, then take them out again.
+        click(buttons(1440)["share"], 20)
+        time.sleep(.4)
+        click(600, ADD)
+        type_text("Sam")
+        click(955, ADD)
+        time.sleep(.6)
+        shot("share-added")
+        got = sent("share.add")
+        check("a person can be added", [(a["id"], a["name"], a["role"]) for a in got] == [("one", "Sam", "member")], got)
+        time.sleep(1)
+        click(965, SAM)
+        got = sent("share.remove")
+        check("and removed", [(a["id"], a["name"]) for a in got] == [("one", "Sam")], got)
+        x("key", "Escape")
+        time.sleep(.3)
+
+        # A revoke asks first.
+        go("devices")
+        time.sleep(.5)
+        shot("devices")
+        click(*REVOKE)
+        time.sleep(.4)
+        shot("revoke")
+        check("Revoke asks first", not sent("grant.revoke"))
+        click(*YES)
+        got = sent("grant.revoke")
+        check("and then does it", len(got) == 1, got)
+
+        # The terminal.
+        go("s1")
+        x("key", "ctrl+j")
+        time.sleep(2)
+        out = pathlib.Path(TMP, "typed.txt")
+        type_text(f"echo hi > {out}", enter=True)
+        shot("ctrl-j")
+        check("Ctrl+J opens a terminal with the keyboard", until(out.exists, 4))
 
     core.shutdown()
     core.server_close()

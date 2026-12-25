@@ -16,7 +16,7 @@ priv struct TypeShape {
     is_signed: bool = false
 }
 
-/// Answers `op` with JSON. `DEVICE_REQUESTS` never get here: they wait for a device, in `ask_device`.
+/// Answers `op` with JSON. What `waits_for_device` never gets here: `ask_device` does that.
 pub fn Core.answer(mut c: Core, scope: one.core.plugin_host.Scope, op: str, args: std.json.Value) -> str needs { Base } fails { Fault } {
     let caller = caller_in(scope)
     match op {

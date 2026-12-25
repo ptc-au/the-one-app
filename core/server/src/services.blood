@@ -27,6 +27,8 @@ pub layer Services(move handle: std.sync.Shared<std.sync.Mutex<Core>>): one.core
     fn synced_tool(scope: one.core.plugin_host.Scope, thing_id: str, name: str) -> Option<one.core.plugin_host.SyncedTool> fails { one.core.plugin_host.HostError } { plugin_synced_tool(core, scope, thing_id, name)? }
     fn thing_grant(scope: one.core.plugin_host.Scope) -> Option<one.core.plugin_host.Grant> fails { one.core.plugin_host.HostError } { plugin_thing_grant(core, scope)? }
     fn core_call(scope: one.core.plugin_host.Scope, op: str, args_json: str) -> str fails { one.core.plugin_host.HostError } { plugin_core_call(core, replies, scope, op, args_json)? }
+    fn let_go(mut host: one.core.plugin_host.PsHost) { plugin_let_go(core, mut host) }
+    fn take_back(mut host: one.core.plugin_host.PsHost) { plugin_take_back(core, mut host) }
     fn handle(scope: one.core.plugin_host.Scope, name: str) -> Option<str> { plugin_handle(core, scope, name) }
     fn open(scope: one.core.plugin_host.Scope, handle: str) -> Option<one.core.plugin_host.SecretGrant> { plugin_open(core, scope, handle) }
 }
@@ -128,9 +130,21 @@ priv fn plugin_thing_grant(core: std.sync.Shared<std.sync.Mutex<Core>>, scope: o
 
 priv fn plugin_core_call(core: std.sync.Shared<std.sync.Mutex<Core>>, replies: std.sync.Shared<std.sync.Mutex<PendingReplies>>, scope: one.core.plugin_host.Scope, op: str, args_json: str) -> str needs { Base } fails { one.core.plugin_host.HostError } {
     try {
-        if [x.clone() for x in DEVICE_REQUESTS].contains(op) { return ask_device(core, replies, scope, op, object_of(args_json))? }
+        if one.core.plugin_host.waits_for_device(op) { return ask_device(core, replies, scope, op, object_of(args_json))? }
         with_lock(core, |mut c: Core| -> str { c.answer(scope, op, object_of(args_json))? })?
     } catch { f => fail host_error(f) }
+}
+
+priv fn plugin_let_go(core: std.sync.Shared<std.sync.Mutex<Core>>, mut host: one.core.plugin_host.PsHost) {
+    let plugins = plugins_of(core)
+    defer Plugins.release(move plugins)
+    plugins.let_go(mut host)
+}
+
+priv fn plugin_take_back(core: std.sync.Shared<std.sync.Mutex<Core>>, mut host: one.core.plugin_host.PsHost) {
+    let plugins = plugins_of(core)
+    defer Plugins.release(move plugins)
+    plugins.take_back(mut host)
 }
 
 priv fn plugin_handle(core: std.sync.Shared<std.sync.Mutex<Core>>, scope: one.core.plugin_host.Scope, name: str) -> Option<str> needs { Base } {

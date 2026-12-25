@@ -32,6 +32,17 @@ priv fn change_config(config_toml: str, data_json: str, change: std.json.Value) 
     StoredConfig { config_toml: text, data_json: merge_objects(object_of(data_json), rest.finish()).encode() }
 }
 
+/// Applies `change`, and puts new keys in the TOML too.
+priv fn change_settings(config_toml: str, data_json: str, change: std.json.Value) -> StoredConfig fails { Fault } {
+    let text = config_toml.clone()
+    let gone = std.json.object()
+    for m in members(change) {
+        if !m.value.is_null() || toml_object(text)?.get_first_view(m.key).is_some() { text = write_toml_key(text, m.key, m.value)? }
+        gone.push(m.key, .Null)
+    }
+    StoredConfig { config_toml: text, data_json: merge_objects(object_of(data_json), gone.finish()).encode() }
+}
+
 /// A new Thing's config as TOML, except the text with several lines in it, which nobody wants to edit there.
 priv fn new_config(config: std.json.Value) -> StoredConfig fails { Fault } {
     let text: str = ""

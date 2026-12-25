@@ -846,3 +846,74 @@ export function setup(ctx) {
         }
     }
 }
+
+priv struct Lent { host: PsHost, log: Vec<str> }
+
+/// Hands the host to a restart of the plugin whose call waits for a device.
+priv layer LendingStore(): PluginStore {
+    let lent: std.sync.Shared<std.sync.Mutex<Lent>> = std.sync.Shared.new_mutex(Lent { host: PsHost.new(), log: [] })
+
+    fn kv_get(_scope: Scope, _key: str) -> Option<str> {
+        .Some(std.json.encode<str>(std.sync.Shared.with_mutex<Lent, str>(lent, |mut l: Lent| -> str { std.text.join(l.log, " ") })))
+    }
+    fn kv_set(_scope: Scope, _key: str, _value_json: str) {}
+    fn kv_delete(_scope: Scope, _key: str) {}
+    fn kv_keys(_scope: Scope, _prefix: str) -> Vec<str> { [] }
+    fn db_query(_scope: Scope, _sql: str, _params_json: str) -> str { "[]" }
+    fn db_exec(_scope: Scope, _sql: str, _params_json: str) -> u64 { 0 }
+    fn blob_put(_scope: Scope, _bytes: Vec<u8>) -> str { "" }
+    fn blob_get(_scope: Scope, _id: str) -> Option<Vec<u8>> { .None }
+    fn let_go(mut host: PsHost) {
+        std.sync.Shared.with_mutex<Lent, ()>(lent, |mut l: Lent| {
+            l.log.push("free at ${host.depth}")
+            l.host = std.mem.replace(mut host, PsHost.new())
+            // As when the plugin restarts now: another run, and no VM yet.
+            l.host.plugins[0].run_id = std.sync.next_unique_id()
+            l.host.plugins[0].image = []
+        })
+    }
+    fn take_back(mut host: PsHost) {
+        std.sync.Shared.with_mutex<Lent, ()>(lent, |mut l: Lent| {
+            l.log.push("back")
+            host = std.mem.replace(mut l.host, PsHost.new())
+        })
+    }
+    fn core_call(_scope: Scope, op: str, _args_json: str) -> str {
+        std.sync.Shared.with_mutex<Lent, ()>(lent, |mut l: Lent| { l.log.push("${op} with ${l.host.plugins.len()}") })
+        "null"
+    }
+}
+
+test "the host is free while a device is asked, and a VM from before a restart isn't used again" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, NoSecrets, LendingStore(), http.Client.Stub(no_routes()), one.core.crypto.Sodium } {
+        write_plugin("files", "description = \"x\"\nentry = \"index.ts\"\nrequires = []\ncaps = [{ kind = \"db\" }, { kind = \"device.files\", targets = [\"*\"] }]\n", r#"
+export function setup(ctx: any) {
+  ctx.tool.register({ name: "look", permission: "viewer", input_schema: { type: "object" }, description: "x", async handler() {
+    await ctx.device.files.list("mac", "/work");
+    try { await ctx.device.files.read("mac", "/work/a") } catch {}
+    return ctx.kv.get("log");
+  } });
+}
+"#)
+        let host = load_all()?
+        assert host.plugins[0].state is .Running
+        let run_id = host.plugins[0].run_id
+        // Only the call that waits for a device lets go.
+        assert use_tool(mut host, "look", "{}") == "\"free at 0 device.files.list with 1 back device.files.read with 0\""
+        assert host.depth == 0
+        assert host.plugins[0].run_id != run_id && host.plugins[0].vm is .None
+    }
+}
+
+test "ctx.now is the time on the caller's clocks" {
+    provide { std.sys.Clock.Live, NoSecrets, SlowStore(), http.Client.Stub(no_routes()), one.core.crypto.Sodium } {
+        for (offset, ending) in [(600i64, "+10:00"), (-210i64, "-03:30"), (0i64, "+00:00")] {
+            let scope = Scope { plugin_id: "x", thing_id: "", actor: "user-1", caller: CallerInfo { utc_offset_minutes: offset } }
+            let vm = vm_boot(bundle_script("x.ts", "export const now = (_input: any, ctx: any) => [ctx.now, Date.parse(ctx.now) - Date.now() > -5000 && Date.parse(ctx.now) <= Date.now()]")?, 1000)?
+            let (host, fx) = (PsHost.new(), Effects.new())
+            let logs: Vec<str> = []
+            let ended = vm_call(mut vm, "thing", "[\"now\",{},${call_info(scope)?},\"x\"]", Grant { owner: "x", caps: [] }, scope, true, mut fx, mut logs, mut host)?
+            assert value_of(ended).ends_with("${ending}\",true]")
+        }
+    }
+}

@@ -29,8 +29,9 @@ pub enum PaneNode {
 /// A `Group` on its own, for reading.
 pub struct Pane { id: u64, tabs: Vec<Tab>, active: u64 }
 
-/// The panes of one session or workspace. `next` is the next free id for a tab, group or split in it.
-pub struct Area { owner: str, is_session: bool, root: PaneNode, focused: u64, next: u64 }
+/// The panes of one session or workspace. `next` is the next free id for a tab, group or split in it. `key` names it
+/// among the drawn things, and stays the same when a new session gets its real id.
+pub struct Area { owner: str, key: str, is_session: bool, root: PaneNode, focused: u64, next: u64 }
 
 @derive(Copy, Eq, Show) pub struct Rect { x: f32, y: f32, w: f32, h: f32 }
 
@@ -150,7 +151,7 @@ fn lay_out(n: PaneNode, b: Rect, mut out: Vec<(u64, Rect)>, mut lines: Vec<Divid
 // --- Reading an area ---
 
 pub fn Area.new(owner: str, is_session: bool, move view: ViewRef) -> Area {
-    Area { owner: owner.clone(), is_session, root: .Group { id: 1, tabs: [Tab { id: 2, view: move view, pinned: is_session }], active: 2 }, focused: 1, next: 3 }
+    Area { owner: owner.clone(), key: owner.clone(), is_session, root: .Group { id: 1, tabs: [Tab { id: 2, view: move view, pinned: is_session }], active: 2 }, focused: 1, next: 3 }
 }
 
 /// Every pane, from left to right and top to bottom.
@@ -352,6 +353,22 @@ pub fn Area.prune(mut a: Area, keep: |ViewRef| -> bool) {
     for p in a.panes() { for t in p.tabs { if !keep(t.view) { a.take(p.id, t.id) } } }
 }
 
+/// Points everything that showed session `from` at `to`.
+pub fn Area.rename(mut a: Area, from: str, to: str) {
+    if a.owner == from { a.owner = to.clone() }
+    for p in a.panes() {
+        a.edit(p.id, |move n| match move n {
+            .Group { id, tabs, active } => .Some(.Group { id, active, tabs: [renamed(t, from, to) for t in tabs] })
+            other => .Some(move other)
+        })
+    }
+}
+
+fn renamed(t: Tab, from: str, to: str) -> Tab {
+    if t.view is .Chat { session } && session == from { return Tab { id: t.id, view: .Chat { session: to.clone() }, pinned: t.pinned } }
+    t.clone()
+}
+
 pub fn Area.shares(a: Area, split: u64) -> Vec<f32> { shares_in(a.root, split) }
 fn shares_in(n: PaneNode, split: u64) -> Vec<f32> {
     if n is .Split { id, children, shares, .. } {
@@ -391,7 +408,7 @@ pub fn Area.resize_split(mut a: Area, split: u64, at: u64, delta: f32, total: f3
 /// The id of what a pane shows, as `draw_panes` nests it.
 pub fn Area.view_id(a: Area, group: u64) -> Option<ui.Id> {
     let p = a.pane(group)?
-    .Some(ui.key("root").child("area-${a.owner}").child("pane-$group").child("at").child("all").child("in").child("view").index(p.active))
+    .Some(ui.key("root").child("area-${a.key}").child("pane-$group").child("at").child("all").child("in").child("view").index(p.active))
 }
 
 /// The terminal the focused pane shows, as something that can take the keyboard.

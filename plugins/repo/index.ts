@@ -6,9 +6,28 @@ function checkRef(name: string): string {
   return name;
 }
 
+const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+const STATES: Record<string, string> = {
+  A: "added", C: "copied", D: "deleted", M: "modified", R: "renamed", T: "type changed", U: "conflict",
+};
+
+interface ChangedFile {
+  path: string;
+  state: string;
+  /** The old path of a renamed file. */
+  from?: string;
+}
+
+// Git gives two letters, one for what's staged and one for what isn't. The one that isn't a dot says what happened.
+function stateOf(letters: string): string {
+  const [staged, unstaged] = letters;
+  return STATES[staged === "." ? unstaged : staged] ?? "modified";
+}
+
 // Reads `git status --porcelain=v2 --branch -z`.
 function parseStatus(output: string) {
-  const status = { branch: null as string | null, ahead: 0, behind: 0, files: [] as { path: string; state: string }[] };
+  const status = { branch: null as string | null, ahead: 0, behind: 0, files: [] as ChangedFile[] };
   const entries = output.split("\0");
   for (let index = 0; index < entries.length; index++) {
     const entry = entries[index];
@@ -22,10 +41,9 @@ function parseStatus(output: string) {
     } else if (entry.startsWith("? ")) {
       status.files.push({ path: entry.slice(2), state: "new" });
     } else if (entry.startsWith("1 ")) {
-      status.files.push({ path: entry.split(" ").slice(8).join(" "), state: entry.slice(2, 4) });
+      status.files.push({ path: entry.split(" ").slice(8).join(" "), state: stateOf(entry.slice(2, 4)) });
     } else if (entry.startsWith("2 ")) {
-      status.files.push({ path: entry.split(" ").slice(9).join(" "), state: entry.slice(2, 4) });
-      index++; // The next entry is the old name.
+      status.files.push({ path: entry.split(" ").slice(9).join(" "), state: stateOf(entry.slice(2, 4)), from: entries[++index] });
     } else if (entry.startsWith("u ")) {
       status.files.push({ path: entry.split(" ").slice(10).join(" "), state: "conflict" });
     }
@@ -33,14 +51,44 @@ function parseStatus(output: string) {
   return status;
 }
 
+// Reads `git diff -z --raw --numstat --patch`: the changed files, then their line counts in the same order, then the patch.
+function parseDiff(output: string) {
+  const files: (ChangedFile & { added: number | null; removed: number | null })[] = [];
+  let at = 0;
+  const next = () => {
+    const end = output.indexOf("\0", at);
+    const entry = output.slice(at, end);
+    at = end + 1;
+    return entry;
+  };
+  while (output[at] === ":") {
+    const letter = next().split(" ")[4][0];
+    const from = letter === "R" || letter === "C" ? next() : undefined;
+    files.push({ path: next(), state: STATES[letter] ?? "modified", ...(from === undefined ? {} : { from }), added: null, removed: null });
+  }
+  for (const file of files) {
+    const [added, removed] = next().split("\t");
+    // A renamed file's two names are entries of their own.
+    if (file.from !== undefined) at = output.indexOf("\0", output.indexOf("\0", at) + 1) + 1;
+    // A binary file has "-" for its counts.
+    if (added !== "-") Object.assign(file, { added: Number(added), removed: Number(removed) });
+  }
+  return { patch: output.slice(at).replace(/^\0/, ""), files };
+}
+
 export default {
   id: "repo",
   setup(ctx) {
-    async function git(repo: Thing, args: string[], options: { cwd?: string; stdin?: string } = {}): Promise<string> {
+    async function git(repo: Thing, args: string[], options: { cwd?: string } = {}): Promise<string> {
+      if (!repo.config.device || !repo.config.path) throw new Error(`${repo.title} isn't set up yet. It needs a device and the folder of its checkout there.`);
       const result = await ctx.device.process.run(repo.config.device, {
-        command: "git", args, cwd: options.cwd ?? repo.config.path, stdin: options.stdin, timeout_ms: 120_000,
+        command: "git", args, cwd: options.cwd ?? repo.config.path, timeout_ms: 60_000,
       });
-      if (result.code !== 0) throw new Error(`git ${args[0]} failed: ${result.stderr.trim()}`);
+      if (result.code !== 0) {
+        // Git's own errors start like this. The lines around them are hints for a terminal.
+        const reason = result.stderr.match(/^(?:fatal|error): (.*)/m)?.[1] ?? result.stderr.trim();
+        throw new Error(`git ${args[0]} failed in ${repo.title}: ${reason || `it stopped with code ${result.code}`}`);
+      }
       return result.stdout;
     }
 
@@ -87,7 +135,8 @@ export default {
       return { ...value, cwd: worktree.path };
     });
 
-    // Moves a session's work to a checkout of the same repo on another device. It arrives as uncommitted changes.
+    // Moves a session's work to a checkout of the same repo on another device. Devices only share what's on the remote,
+    // so the work has to be there first. This never commits or pushes by itself.
     ctx.transform("session.carry", async (value) => {
       const from = await repoFor(value.session_id, value.from_device);
       if (!from || !value.cwd) return value;
@@ -98,13 +147,13 @@ export default {
       const [from_url, to_url] = await Promise.all([from, to].map((repo) => git(repo, ["remote", "get-url", "origin"])));
       if (from_url.trim() !== to_url.trim()) throw new Error(`${to.title} on that device is a different repo.`);
 
-      // Start from the last commit both devices can get from the remote.
-      const base = (await git(from, ["merge-base", "HEAD", from.config.base ? checkRef(from.config.base) : "origin/HEAD"], { cwd: value.cwd })).trim();
-      await git(from, ["add", "--all"], { cwd: value.cwd });
-      const patch = await git(from, ["diff", "--cached", "--binary", base], { cwd: value.cwd });
+      const { files } = parseStatus(await git(from, ["status", "--porcelain=v2", "--branch", "-z"], { cwd: value.cwd }));
+      if (files.length) throw new Error(`This session has ${files.length} uncommitted file${files.length === 1 ? "" : "s"}. Commit and push first, then move it.`);
+      const unpushed = Number(await git(from, ["rev-list", "--count", "HEAD", "--not", "--remotes=origin"], { cwd: value.cwd }));
+      if (unpushed) throw new Error(`This session has ${unpushed} commit${unpushed === 1 ? "" : "s"} that ${unpushed === 1 ? "isn't" : "aren't"} pushed. Push first, then move it.`);
+      const head = (await git(from, ["rev-parse", "HEAD"], { cwd: value.cwd })).trim();
       await git(to, ["fetch", "origin"]);
-      const worktree = await createWorktree(to, branchFor(value.session_id), base);
-      if (patch) await git(to, ["apply", "--binary", "-"], { cwd: worktree.path, stdin: patch });
+      const worktree = await createWorktree(to, branchFor(value.session_id), head);
       return { ...value, cwd: worktree.path };
     });
 
@@ -180,17 +229,18 @@ export default {
         },
         {
           name: "repo_diff",
-          description: "Show changes as a patch. Without base, it shows uncommitted changes. With base, everything since that branch.",
+          description: "Show changes as a patch, with each changed file and its line counts. Without base, it shows uncommitted changes. With base, everything since that branch. Files that git doesn't track yet are only named, in new_files.",
           permission: "read",
           input_schema: { type: "object", properties: { ...WORKTREE, base: { type: "string" } } },
           async handler({ worktree, base }, { call: { thing } }) {
             const cwd = await folderOf(thing, worktree);
-            const against = base ? ["--merge-base", checkRef(base)] : ["HEAD"];
-            const [patch, untracked] = await Promise.all([
-              git(thing, ["diff", "--no-ext-diff", ...against], { cwd }),
-              git(thing, ["ls-files", "--others", "--exclude-standard", "-z"], { cwd }),
-            ]);
-            return { patch, new_files: untracked.split("\0").filter(Boolean) };
+            const status = await git(thing, ["status", "--porcelain=v2", "--branch", "--untracked-files=all", "-z"], { cwd });
+            // Before the first commit there's no HEAD.
+            const head = status.includes("# branch.oid (initial)") ? EMPTY_TREE : "HEAD";
+            const against = base ? ["--merge-base", checkRef(base)] : [head];
+            const diff = await git(thing, ["diff", "-z", "--raw", "--numstat", "--patch", ...against], { cwd });
+            const new_files = parseStatus(status).files.filter((file) => file.state === "new").map((file) => file.path);
+            return { ...parseDiff(diff), new_files };
           },
         },
       ],

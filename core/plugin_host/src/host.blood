@@ -27,6 +27,9 @@ pub struct Plugin {
     /// The VM's image, while a call is inside it.
     priv image: Vec<u8>
     priv image_logs: u64
+    /// A new number each time it starts, and 0 while it's stopped. A call that let go of the host can come back to
+    /// a plugin that was restarted, and must not put its old VM in there.
+    priv run_id: u64
 }
 
 /// Every loaded plugin, its VM, and what it registered. Core's server owns one.
@@ -130,6 +133,7 @@ priv fn PsHost.add(mut host: PsHost, f: Found) {
         vm: .None,
         image: [],
         image_logs: 0,
+        run_id: 0,
     })
 }
 
@@ -150,9 +154,10 @@ pub fn PsHost.state(host: PsHost, id: str) -> PluginState fails { HostError } {
 
 /// Turns a plugin off, and stops whatever needs it.
 pub fn PsHost.disable(mut host: PsHost, id: str) needs { std.sys.Fs, SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } fails { HostError } {
-    let i = host.find(id)?
+    let _ = host.find(id)?
     host.stop_tree(id)
-    host.plugins[i].enabled = false
+    // Stopping runs code, which can let go of the host.
+    host.plugins[host.find(id)?].enabled = false
     host.refresh()
 }
 
@@ -170,6 +175,7 @@ pub fn PsHost.reload(mut host: PsHost, id: str) needs { std.sys.Fs, SecretLookup
     let next = read_manifest(host.plugins[i].dir)?
     if next.id != id { fail HostError.invalid("plugin '${id}' now calls itself '${next.id}'") }
     host.stop_tree(id)
+    i = host.find(id)?
     host.plugins[i].manifest = next
     host.plugins[i].state = .Waiting { on: "" }
     host.refresh()
@@ -226,6 +232,7 @@ priv fn PsHost.start(mut host: PsHost, i: u64) needs { std.sys.Fs, SecretLookup,
     vm_keep_image(mut vm)?
     register_plugin(mut host.registry, m, regs)?
     host.plugins[i].vm = .Some(vm)
+    host.plugins[i].run_id = std.sync.next_unique_id()
     host.keep_effects(move fx)
 }
 
@@ -237,8 +244,11 @@ priv fn PsHost.stop_tree(mut host: PsHost, id: str) needs { SecretLookup, Plugin
     if !(host.plugins[i].state is .Running) { return }
     // Its last words are a courtesy: a plugin that fails to clean up still stops.
     let _ = try host.run(i, "dispose", "", "", Scope { plugin_id: id.clone(), thing_id: "", actor: "" })
+    i = host.find(id) ?? return
     unregister_plugin(mut host.registry, id)
     host.plugins[i].vm = .None
+    host.plugins[i].image = []
+    host.plugins[i].run_id = 0
     host.plugins[i].state = .Waiting { on: "" }
 }
 
@@ -265,11 +275,12 @@ priv fn PsHost.run(mut host: PsHost, i: u64, method: str, entry: str, args: str,
     if host.depth >= MAX_DEPTH { fail HostError.failed("plugins called each other over ${MAX_DEPTH} times deep") }
     let fx = Effects.new()
     let logs: Vec<str> = []
+    let run_id = host.plugins[i].run_id
     let (vm, is_spare) = host.take_vm(i)?
     host.depth += 1
     let ended = try vm_call(mut vm, method, list, grant, scope, false, mut fx, mut logs, mut host)
     host.depth -= 1
-    if !is_spare { host.put_vm_back(i, move vm) }
+    if !is_spare { host.put_vm_back(run_id, move vm) }
     // What it did before it failed still happened.
     host.keep_effects(move fx)
     match move ended {
@@ -279,7 +290,7 @@ priv fn PsHost.run(mut host: PsHost, i: u64, method: str, entry: str, args: str,
 }
 
 /// Takes the plugin's VM out for a call, so the call can reach the rest of the host. When a call is
-/// already inside it, as when a hook calls back, this makes a spare one from its image.
+/// already inside it, as when a hook calls back or it waits for a device, this makes a spare one from its image.
 priv fn PsHost.take_vm(mut host: PsHost, i: u64) -> (PluginVm, bool) needs { std.sys.Clock } fails { HostError } {
     let out: Option<PluginVm> = std.mem.replace(mut host.plugins[i].vm, .None)
     let .Some(vm) = move out else {
@@ -290,13 +301,15 @@ priv fn PsHost.take_vm(mut host: PsHost, i: u64) -> (PluginVm, bool) needs { std
     host.plugins[i].image_logs = vm.image_logs
     host.plugins[i].image = std.mem.replace(mut vm.image, [])
     if ready is .Err(e) {
-        host.put_vm_back(i, move vm)
+        host.put_vm_back(host.plugins[i].run_id, move vm)
         fail e.clone()
     }
     (move vm, false)
 }
 
-priv fn PsHost.put_vm_back(mut host: PsHost, i: u64, move vm: PluginVm) {
+/// Drops the VM when its plugin stopped or restarted in the meantime.
+priv fn PsHost.put_vm_back(mut host: PsHost, run_id: u64, move vm: PluginVm) {
+    let i = host.plugins.find_index({ p => p.run_id == run_id }) ?? return
     vm.image = std.mem.replace(mut host.plugins[i].image, [])
     host.plugins[i].vm = .Some(move vm)
 }
@@ -352,11 +365,10 @@ priv fn call_thing_as(mut host: PsHost, asker: Scope, thing_id: str, name: str, 
         }
     }
     let scope = Scope { plugin_id: kind.plugin_id.clone(), thing_id: thing_id.clone(), actor: asker.actor.clone(), caller }
-    let i = host.find(kind.plugin_id)?
     for m in kind.methods {
         if m.name != name { continue }
         if !permissions.contains(m.permission_required) { fail HostError.denied("'${name}' needs '${m.permission_required}'") }
-        return host.run(i, "handle", m.handler_entry, input_json, scope)?
+        return host.run(host.find(kind.plugin_id)?, "handle", m.handler_entry, input_json, scope)?
     }
     let .Some(tool) = PluginStore.synced_tool(asker, thing_id, name)? else {
         fail HostError.not_found("this ${kind.title} has no tool or method '${name}'")
@@ -365,7 +377,7 @@ priv fn call_thing_as(mut host: PsHost, asker: Scope, thing_id: str, name: str, 
     for m in kind.methods {
         if m.name != tool.method { continue }
         if !permissions.contains(m.permission_required) { fail HostError.denied("'${name}' needs '${m.permission_required}'") }
-        return host.run(i, "handle", m.handler_entry, "{\"tool\":${std.json.encode<str>(name)},\"input\":${input_json}}", scope)?
+        return host.run(host.find(kind.plugin_id)?, "handle", m.handler_entry, "{\"tool\":${std.json.encode<str>(name)},\"input\":${input_json}}", scope)?
     }
     fail HostError.not_found("${kind.title} has no method '${tool.method}'")
 }

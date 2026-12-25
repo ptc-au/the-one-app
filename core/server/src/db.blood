@@ -3,7 +3,7 @@ namespace one.core.server
 // What the server keeps that `one.core.store` has no place for, in `<data_dir>/server.sqlite`.
 priv const SERVER_DB_FILE: str = "server.sqlite"
 
-priv const SERVER_SCHEMA: [str; 11] = [
+priv const SERVER_SCHEMA: [str; 12] = [
     "CREATE TABLE IF NOT EXISTS passkeys (credential_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, public_key TEXT NOT NULL,
         sign_count INTEGER NOT NULL, rp_id TEXT NOT NULL, created_at INTEGER NOT NULL)",
     // What an agent asked a person to type in. The Thing is a `server-encrypted` one with nothing in it yet.
@@ -27,6 +27,8 @@ priv const SERVER_SCHEMA: [str; 11] = [
         cron TEXT NOT NULL, timezone TEXT NOT NULL, payload_json TEXT NOT NULL, scope_json TEXT NOT NULL,
         PRIMARY KEY (plugin_id, name, key))",
     "CREATE INDEX IF NOT EXISTS plugin_jobs_by_time ON plugin_jobs(next_at)",
+    // Which Thing each `<folder>#<id>` of `things_dir` became, with the name and the hash of the code it last got from there.
+    "CREATE TABLE IF NOT EXISTS seeded_things (key TEXT PRIMARY KEY, thing_id TEXT NOT NULL, title TEXT NOT NULL, code_hash TEXT NOT NULL)",
 ]
 
 /// Opens a database to write to. Its SQL clock is the time now. bsqlite's stands still, so `with_lock` sets it again

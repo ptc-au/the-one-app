@@ -56,6 +56,7 @@ export default {
 
     async function upload(parent_id: string, name: string, base64: string) {
       const title = checkName(name);
+      if (base64.length % 4 || !/^[A-Za-z0-9+\/]*={0,2}$/.test(base64)) throw new Error(`${title} couldn't be saved: its bytes aren't valid base64.`);
       const blob = await ctx.blobs.put(base64);
       return ctx.thing.create({
         type_id: "file",
@@ -82,11 +83,11 @@ export default {
       tools: [
         {
           name: "file_read",
-          description: "Read a text file. Returns its text and a version to pass to file.write.",
+          description: "Read a text file. Returns its text and a version to pass to file_write.",
           permission: "read",
           input_schema: { type: "object", properties: {} },
           async handler(_input, { call: { thing } }) {
-            if (!isText(thing.config.mime)) throw new Error(`${thing.title} isn't text. Use file.download.`);
+            if (!isText(thing.config.mime)) throw new Error(`${thing.title} isn't text. Use file_download.`);
             const bytes = Uint8Array.fromBase64(await open(thing));
             return { text: new TextDecoder().decode(bytes), version: thing.config.blob };
           },
@@ -171,6 +172,7 @@ export default {
             oneOf: [{ required: ["text"] }, { required: ["base64"] }],
           },
           async handler({ name, text, base64 }, { call: { thing } }) {
+            if (text === undefined && base64 === undefined) throw new Error("Pass the file's text, or its bytes as base64.");
             const file = await upload(thing.id, name, base64 ?? toBase64(text));
             return { id: file.id, name: file.title, size: file.config.size, mime: file.config.mime };
           },

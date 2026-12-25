@@ -23,7 +23,7 @@ macos_permissions = ["reminders"]
 [[thing]]
 id = "widget"
 type = "widget"
-title = "Reminders"
+title = "Apple Reminders"
 connect = [{ as = "service", to = "service" }]
 # `list` shows one list, such as "Groceries". Empty shows what's due by today.
-config = { code_file = "widget.ts", sizes = ["bar", "small", "medium", "large"], placements = ["home", "menu-bar", "widgetkit"], refresh_seconds = 300, list = "" }
+config = { code_file = "widget.ts", sizes = ["bar", "small", "medium", "large"], placements = ["home", "menu-bar", "widgetkit"], refresh_seconds = 60, list = "" }

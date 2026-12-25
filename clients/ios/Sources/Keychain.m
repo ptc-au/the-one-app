@@ -20,7 +20,8 @@ NSString *keychainToken(NSString *server) {
 
 BOOL keychainSetToken(NSString *server, NSString *token) {
     NSMutableDictionary *item = entry(server);
-    SecItemDelete((__bridge CFDictionaryRef)item);
+    OSStatus gone = SecItemDelete((__bridge CFDictionaryRef)item);
+    if (!token.length) return gone == errSecSuccess || gone == errSecItemNotFound;
     item[(__bridge id)kSecValueData] = [token dataUsingEncoding:NSUTF8StringEncoding];
     item[(__bridge id)kSecAttrAccessible] = (__bridge id)kSecAttrAccessibleWhenUnlockedThisDeviceOnly;
     return SecItemAdd((__bridge CFDictionaryRef)item, NULL) == errSecSuccess;

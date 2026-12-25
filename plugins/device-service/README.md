@@ -13,4 +13,5 @@ Runs your own signed code and helpers on one of your devices.
 | `device_service_logs` | Read a service's latest log lines, oldest first. |
 
 - The code is one module that exports `tools()` and one function per tool.
+- Its tools are in the catalog as soon as it has code. Until it's installed they say what to do first.
 - Installing signs the code, the device and the helper's hash together. The device refuses anything else.

@@ -30,32 +30,44 @@ export default {
 
     // Tools show as soon as there is code, so an agent can find them before the device is set up. Once the service is
     // on its device, the tools stay those of the code there: only an install changes them.
+    async function publishTools(thing: Thing, actor: Call["actor"]) {
+      if (thing.config.installed_at) return;
+      try {
+        await ctx.tool.sync(thing.id, thing.config.code ? await toolsOf(thing, thing.config.code, actor) : [], "call_tool");
+      } catch (error: any) {
+        // Nobody is waiting for this answer, so it goes in the logs. The tools stay as they were.
+        await log(thing.id, [`error: ${error.message}`]);
+      }
+    }
+
     async function codeChanged({ thing_id, type_id }: Json, { call: { actor } }: Ctx) {
       if (type_id !== "device-service") return;
       const thing = await ctx.thing.get(thing_id);
-      if (!thing || thing.config.installed_at) return;
-      try {
-        await ctx.tool.sync(thing_id, thing.config.code ? await toolsOf(thing, thing.config.code, actor) : [], "call_tool");
-      } catch (error: any) {
-        // Nobody is waiting for this answer, so it goes in the logs. The tools stay as they were.
-        await log(thing_id, [`error: ${error.message}`]);
-      }
+      if (thing) await publishTools(thing, actor);
     }
     ctx.event.on("thing.created", codeChanged);
     ctx.event.on("thing.updated", (event, call) => (event.changed.includes("code") ? codeChanged(event, call) : undefined));
+
+    // Events only cover what changes from now on. This catches services that were made before this plugin was running.
+    // It's a job because a plugin can't use its own Things until setup is done.
+    ctx.jobs.on("device-service.publish", async (_payload, { call: { actor } }) => {
+      for (const thing of await ctx.thing.list({ type_id: "device-service" })) await publishTools(thing, actor);
+    });
+    await ctx.jobs.schedule({ name: "device-service.publish", key: "all", at: Date.now(), payload: null });
 
     // The signature covers the device, the code and the helper's hash. Change any of them and the device refuses it.
     async function install({ thing, actor }: Call, change: Json) {
       const config = { ...thing.config, ...change };
       if (!config.code) throw new Error(`${thing.title} has no code yet.`);
       if (!config.device) throw new Error(notReady(thing));
+      // Before anything is signed, so broken code never reaches the device.
+      const tools = await toolsOf(thing, config.code, actor);
       const signed = await ctx.sign.request({
         kind: "InstallDeviceService",
         device: config.device,
         payload: { thing_id: thing.id, device: config.device, code: config.code, helper: config.helper ?? null },
       });
       await ctx.device.native.install(config.device, signed);
-      const tools = await toolsOf(thing, config.code, actor);
       await ctx.tool.sync(thing.id, tools, "call_tool");
       await ctx.thing.update(thing.id, { config: { ...change, installed_at: Date.now() } });
       return { device: config.device, tools: tools.map((tool: { name: string }) => tool.name) };
@@ -93,13 +105,13 @@ export default {
       config_schema: {
         type: "object",
         properties: {
-          device: { type: "string" },
+          device: { type: "string", description: "The device it runs on. Empty until you connect one." },
           code: { type: "string" },
           installed_at: { type: "integer" },
           helper: {
             type: "object",
             properties: { name: { type: "string" }, platform: { type: "string" }, sha256: { type: "string" }, signer: { type: "string" } },
-            required: ["name", "platform", "sha256", "signer"],
+            required: ["name", "platform"],
           },
           source: {
             type: "object",
@@ -109,7 +121,6 @@ export default {
             required: ["url", "ref", "path", "signer"],
           },
         },
-        required: ["device"],
       },
       tools: [
         {
@@ -145,10 +156,11 @@ export default {
           description: "Take a service off its device.",
           permission: "install",
           input_schema: { type: "object", properties: {} },
-          async handler(_input, { call: { thing } }) {
+          async handler(_input, { call: { thing, actor } }) {
+            if (!thing.config.device || !thing.config.installed_at) throw new Error(`${thing.title} isn't on a device.`);
             await ctx.device.native.remove(thing.config.device, thing.id);
-            await ctx.tool.sync(thing.id, [], "call_tool");
-            await ctx.thing.update(thing.id, { config: { installed_at: null } });
+            // Its tools stay in the catalog and say that it has to be installed.
+            await publishTools(await ctx.thing.update(thing.id, { config: { installed_at: null } }), actor);
             return { removed: true };
           },
         },

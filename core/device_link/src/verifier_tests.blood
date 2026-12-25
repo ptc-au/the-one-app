@@ -73,6 +73,7 @@ priv fn every_command() -> Vec<DeviceCommand> {
         tool("reminders:groceries", "list"),
         .SessionTurn { session_id: "s", driver: "d", prompt: "p" },
         .SessionApproval { session_id: "s", request_id: "r", approved: true },
+        .SessionAnswer { session_id: "s", request_id: "r", answers_json: "{}" },
         .ScheduledPrompt { schedule_id: "c", session_id: "s", run_at_ms: 1, prompt: "p" },
         .InstallDeviceService { service_id: "x", version: "1", package_hash: "h", source: "git" },
         .SyncAgentContext { thing_type: "agents-md", name: "n", content: "c" },

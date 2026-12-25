@@ -1,0 +1,129 @@
+/// The search box over everything: sessions, workspaces, Things and what the Shell can do.
+namespace one.shell
+
+pub struct Found { title: str, note: str, icon: str, rgb: u32, keys: str, msg: Msg }
+
+const PALETTE_W: f32 = 600.0
+const PALETTE_ROW: f32 = 38.0
+const PALETTE_ROWS: u64 = 10
+
+pub fn palette_field() -> ui.Id { ui.key("root").child("palette").child("mid").child("card").child("top").child("box").child("query") }
+
+/// A shortcut the way this computer writes it.
+pub fn App.keys(a: App, key: str) -> str { if a.is_mac { "⌘$key" } else { "Ctrl+$key" } }
+
+fn lower(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..s.len() { out.push_byte(std.text.ascii_lower(s.byte(i))) }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// How well `query` fits: every word of it must be somewhere, and the start of a name counts most. 0 is no match.
+pub fn fit_of(query: str, title: str, note: str) -> u64 {
+    let q = lower(query.trim())
+    if q.is_empty() { return 1 }
+    let name = lower(title)
+    let rest = lower(note)
+    let score: u64 = 1
+    for word in q.split_whitespace() {
+        if name.starts_with(word) { score += 8 } else if name.contains(" $word") { score += 6 } else if name.contains(word) { score += 4 } else if rest.contains(word) { score += 1 } else { return 0 }
+    }
+    score
+}
+
+/// Everything there is to find, best first. Without a query, the sessions come first and then the actions.
+pub fn App.found(a: App, query: str) -> Vec<Found> {
+    let all: Vec<Found> = []
+    for s in a.world.sessions {
+        let (icon, rgb) = driver_mark(s.driver)
+        all.push(Found { title: s.title.clone(), note: a.place(s.workspace), icon, rgb, keys: "", msg: .PickSession { id: s.id.clone() } })
+    }
+    let g = a.areas[a.at].focused
+    for (title, icon, keys, msg) in [
+        ("New session", "plus", "N", Msg.NewSession { workspace: "", driver: "" }), ("Open terminal", "terminal-window", "J", Msg.TermHere), ("Open browser tab", "browser", "", Msg.AddBrowser { group: g })
+        ("Split right", "square-split-horizontal", "\\", Msg.SplitHere), ("Close tab", "x", "W", Msg.CloseHere), ("Toggle sidebar", "sidebar-simple", "B", Msg.Rail)
+        ("Devices", "desktop-tower", "", Msg.Show { view: .Devices }), ("Settings", "gear-six", ",", Msg.Show { view: .Settings })
+    ] { all.push(Found { title: title.clone(), note: "Action", icon: icon.clone(), rgb: T2, keys: if keys.is_empty() { "" } else { a.keys(keys) }, msg: msg.clone() }) }
+    for w in a.world.workspaces { all.push(Found { title: w.name.clone(), note: "Workspace", icon: "stack", rgb: T2, keys: "", msg: .Pick { id: w.id.clone() } }) }
+    for t in a.world.things { let (icon, rgb) = kind_mark(t.kind); all.push(Found { title: t.name.clone(), note: "${kind_label(t.kind)} · ${a.place(t.workspace)}", icon, rgb, keys: "", msg: .OpenThing { id: t.id.clone() } }) }
+    let out: Vec<Found> = []
+    // Better matches first, and equal ones in the order above.
+    let scores = [fit_of(query, x.title, x.note) for x in all]
+    let best: u64 = 0
+    for s in scores { best = std.num.max(best, s) }
+    let want = best
+    while want > 0 { for i in 0..all.len() { if scores[i] == want { out.push(all[i].clone()) } }; want -= 1 }
+    out
+}
+
+fn App.place(a: App, id: str) -> str { match a.world.workspace_ix(id) { .Some(i) => a.world.workspaces[i].name.clone(), .None => "" } }
+
+pub fn draw_palette(a: App, mut v: ui.View<Msg>, p: Palette) {
+    let all = a.found(p.query)
+    let at = std.num.min(p.at, std.u64.saturating_sub(all.len(), 1))
+    let first = if at < PALETTE_ROWS { 0 } else { at + 1 - PALETTE_ROWS }
+    let w = std.num.min(PALETTE_W, a.w - 32.0)
+    let shade = v.style(ui.Style { bg: .Some(tone(0x000000, 0.5)), overlay: true })
+    v.stack("palette", ui.Box { style: shade, w: .Fill, h: .Fill }) { mut v =>
+        v.rect("out", ui.Box { w: .Fill, h: .Fill })
+        v.on_click(.Search { on: false })
+        v.col("mid", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: 0.0, top: std.num.max(a.h * 0.14, 16.0), right: 0.0, bottom: 0.0 } }) { mut v =>
+            let st = v.style(ui.Style { radius: 12.0, border_w: 1.0, border: .Some(tone(FILL2)), bg: .Some(tone(BAND)), overlay: true, shadow_blur: 40.0, shadow_dy: 12.0, shadow_alpha: 0.5, clip_children: true })
+            v.col("card", ui.Box { style: st, w: px(w), h: .Hug }) { mut v =>
+                // In here, because an open overlay turns off the keys of what is behind it.
+                v.key(.Escape, ui.Mods {}, .Search { on: false })
+                v.key(.Char { ch: 'k' }, ui.Mods { cmd: true }, .Search { on: false })
+                v.key(.Up, ui.Mods {}, .Choose { step: -1 })
+                v.key(.Down, ui.Mods {}, .Choose { step: 1 })
+                v.key(.Enter, ui.Mods {}, .Run { i: at })
+                v.row("top", ui.Box { w: .Fill, h: px(48.0), gap: 10.0, align: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+                    icon(mut v, a, "i", "magnifying-glass", 17.0)
+                    let bare = v.style(ui.Style { bg: .Some(tone(BAND)), color: .Some(tone(if p.query.is_empty() { EDGE } else { T1 })), font: ui.Font.sized(15.0, SANS) })
+                    v.stack("box", ui.Box { w: .Fill, h: px(34.0) }) { mut v =>
+                        v.field("query", "Search sessions, workspaces, Things and actions", p.query, ui.FieldSpec { h: px(34.0), font: .Some(ui.Font.sized(15.0, SANS)), style: bare }) { move text => Msg.Query { text } }
+                    }
+                }
+                rule(mut v, "line")
+                v.col("rows", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(6.0) }) { mut v =>
+                    if all.is_empty() { v.row("none", ui.Box { w: .Fill, h: px(PALETTE_ROW), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v => say(mut v, "t", "Nothing found", T2) } }
+                    for i in first..std.num.min(first + PALETTE_ROWS, all.len()) {
+                        let x = all[i]
+                        let on = i == at
+                        press(mut v, "row-$i", x.title, ui.Style { radius: 7.0, bg: if on { .Some(tone(FILL2)) } else { .None }, hover_bg: .Some(tone(if on { FILL2 } else { FILL })) }, ui.Box { w: .Fill, h: px(PALETTE_ROW), gap: 11.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }, on, .Some(.Run { i })) { mut v =>
+                            icon(mut v, a, "i", x.icon, 17.0, x.rgb)
+                            let end = text_w(mut v, x.keys, 11.5) + 4.0
+                            let room = w - 12.0 - 20.0 - 28.0 - end - 22.0
+                            let name = std.num.min(text_w(mut v, x.title), room * 0.7)
+                            line(mut v, "t", x.title, name)
+                            line(mut v, "n", x.note, room - name, T2, 12.0)
+                            v.space()
+                            if !x.keys.is_empty() { say(mut v, "k", x.keys, T2, 11.5) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A question over everything, with one button that goes ahead.
+pub fn draw_question(a: App, mut v: ui.View<Msg>, q: Question) {
+    let shade = v.style(ui.Style { bg: .Some(tone(0x000000, 0.6)), overlay: true })
+    let w = std.num.min(420.0, a.w - 32.0)
+    v.stack("question", ui.Box { style: shade, w: .Fill, h: .Fill }) { mut v =>
+        v.rect("out", ui.Box { w: .Fill, h: .Fill })
+        v.on_click(.Unask)
+        v.col("mid", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            let st = v.style(ui.Style { radius: 12.0, border_w: 1.0, border: .Some(tone(FILL2)), bg: .Some(tone(BAND)), pad: ui.Insets.all(18.0), overlay: true, shadow_blur: 40.0, shadow_dy: 12.0, shadow_alpha: 0.5 })
+            v.col("card", ui.Box { style: st, w: px(w), h: .Hug, gap: 10.0 }) { mut v =>
+                v.key(.Escape, ui.Mods {}, .Unask)
+                prose(mut v, "t", q.title, w - 38.0, 15.0, SANS_SEMIBOLD)
+                prose(mut v, "b", q.body, w - 38.0, 13.0, SANS, T2)
+                v.row("go", ui.Box { w: .Fill, h: .Hug, gap: 8.0, justify: .End, pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                    button(mut v, "no", "Cancel", .Plain, .Unask)
+                    button(mut v, "yes", q.yes, .Danger, .Confirm)
+                }
+            }
+        }
+    }
+}

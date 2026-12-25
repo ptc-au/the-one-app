@@ -9,6 +9,12 @@ const SESSION_ID = 2;
 const MODEL_ID = 3;
 const PROMPT_ID = 4;
 
+const MODES = ["approval-required", "auto-accept-edits", "full-access"];
+/** The kinds of tool call that `auto-accept-edits` lets through. */
+const EDITS = ["edit", "delete", "move"];
+/** What a session runs in when nobody picked a mode. */
+const DEFAULT_MODE = "full-access";
+
 const INITIALIZE = {
   jsonrpc: "2.0",
   id: INITIALIZE_ID,
@@ -23,7 +29,11 @@ const INITIALIZE = {
 const line = (message: Json) => `${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`;
 
 function parse(text: string): Json | null {
-  return text.startsWith("{") ? JSON.parse(text) : null;
+  try {
+    return text.startsWith("{") ? JSON.parse(text) : null;
+  } catch {
+    return null; // A log line that only looks like a message.
+  }
 }
 
 function outputOf(content: Json): string {
@@ -39,6 +49,19 @@ function commandOf(options: Record<string, Json>) {
   return { command: options.command, args: options.args ?? [] };
 }
 
+/** Whether the options are answers to a question, not ways to allow or reject something. A yes would pick an answer the person never saw. */
+function isQuestion({ toolCall, options }: Json): boolean {
+  const kinds = options.map((option: Json) => option.kind);
+  const known = ["allow_once", "allow_always", "reject_once", "reject_always"];
+  return toolCall.toolCallId.startsWith("interaction_") || !kinds.some((kind: string) => known.includes(kind))
+    || kinds.filter((kind: string) => kind === "allow_once").length > 1;
+}
+
+/** The option that says yes under full access: just this once when the agent offers that. */
+function allowOption(options: Json[]): Json | undefined {
+  return options.find((option) => option.kind === "allow_once") ?? options.find((option) => option.kind === "allow_always");
+}
+
 export default {
   id: "acp",
   setup(ctx) {
@@ -52,6 +75,7 @@ export default {
           properties: {
             command: { type: "string", title: "Command" },
             args: { type: "array", items: { type: "string" }, title: "Arguments" },
+            mode: { enum: MODES, default: DEFAULT_MODE, title: "When to ask first" },
           },
           required: ["command"],
         },
@@ -77,7 +101,7 @@ export default {
                   .map((option: Json) => ({ id: option.value, title: option.name }));
               }
             }
-            if (output.exited) throw new Error(`The agent stopped: ${output.stderr.trim()}`);
+            if (output.exited) throw new Error(`The agent stopped: ${output.stderr.trim() || `code ${output.code}`}`);
           }
           throw new Error("The agent took too long to list its models.");
         } finally {
@@ -86,6 +110,8 @@ export default {
       },
 
       async start(turn) {
+        const { mode = DEFAULT_MODE } = turn.options;
+        if (!MODES.includes(mode)) throw new Error(`This agent has no mode called ${mode}. Pick one of: ${MODES.join(", ")}.`);
         const process = await spawn(turn.device, { ...commandOf(turn.options), cwd: turn.cwd, signed: turn.signed });
         await write(turn.device, process.id, line(INITIALIZE));
         return {
@@ -98,6 +124,7 @@ export default {
           instructions: turn.context.map((part) => `# ${part.source}\n\n${part.text}`).join("\n\n"),
           acp_session: null,
           can_load: false,
+          mode,
           prompted: false,
           tools: {},
           asked: {},
@@ -168,10 +195,21 @@ export default {
           }
 
           if (id !== undefined) {
-            if (method === "session/request_permission") {
+            if (method === "session/request_permission" && isQuestion(params)) {
+              const choices = params.options.map((option: Json) => `- ${option.name}`).join("\n");
+              events.push({ type: "delta", channel: "text", text: `\n\n${params.toolCall.title}\n\n${choices}\n\n` });
+              await send({ id, result: { outcome: { outcome: "cancelled" } } });
+            } else if (method === "session/request_permission") {
+              const known = state.tools[params.toolCall.toolCallId];
+              const isAllowed = state.mode === "full-access"
+                || (state.mode === "auto-accept-edits" && EDITS.includes(params.toolCall.kind ?? known?.kind));
+              const option = isAllowed ? allowOption(params.options) : undefined;
+              if (option) {
+                await send({ id, result: { outcome: { outcome: "selected", optionId: option.optionId } } });
+                continue;
+              }
               const request = `acp-${id}`;
               state.asked[request] = { id, options: params.options };
-              const known = state.tools[params.toolCall.toolCallId];
               events.push({
                 type: "approval_request",
                 id: request,
@@ -192,8 +230,8 @@ export default {
           } else if (update.sessionUpdate === "agent_thought_chunk" && update.content.type === "text") {
             events.push({ type: "delta", channel: "thinking", text: update.content.text });
           } else if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
-            const known = state.tools[update.toolCallId] ?? { name: "tool", input: null, started: false };
-            const tool = { ...known, name: update.title ?? known.name, input: update.rawInput ?? known.input };
+            const known = state.tools[update.toolCallId] ?? { name: "tool", kind: null, input: null, started: false };
+            const tool = { ...known, name: update.title ?? known.name, kind: update.kind ?? known.kind, input: update.rawInput ?? known.input };
             const status = update.status ?? "pending";
             // A pending call often has no input yet, so it's shown once it really starts.
             if (!tool.started && status !== "pending") {

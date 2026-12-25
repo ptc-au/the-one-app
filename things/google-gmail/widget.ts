@@ -1,31 +1,43 @@
 import type { ActionResult, Context, LayoutTree, Size } from "../one";
 
 const ROWS = { bar: 0, small: 2, medium: 4, large: 10 };
-const sender = (from: string) => from.replace(/\s*<[^>]*>$/, "").replace(/^"|"$/g, "") || from;
+const sender = (from: string) => from.replace(/\s*<[^>]*>$/, "").replace(/^"|"$/g, "") || from.replace(/[<>]/g, "") || "Unknown sender";
 
-// What a call says while no Google account is connected, or its sign-in has ended.
-const NO_ACCOUNT = /connected as|Google said 401|insufficient/;
-const connect = (size: Size): LayoutTree => size === "bar"
-  ? { type: "text", text: "Not connected" }
-  : { type: "column", children: [{ type: "text", text: "Gmail", style: "title" }, { type: "text", text: "Connect Google account in Settings", style: "caption" }] };
+/** The menu bar is short, so its text is too. */
+const bar = (s: string): LayoutTree => ({ type: "text", text: [...s].length > 36 ? `${[...s].slice(0, 35).join("").trimEnd()}…` : s });
+const num = (n: number) => String(n).replace(/\B(?=(\d{3})+$)/g, ",");
+
+/** What went wrong and what to do about it: first for the menu bar, then line by line on a card. */
+const CONNECT = "one connect google --open";
+function problem(error: any): string[] {
+  const message = String(error?.message ?? error);
+  if (/again to use/.test(message)) return ["Signed out", "Google signed you out. To connect it again, run this on your computer:", CONNECT];
+  if (/connected as|Connect your Google/.test(message)) return ["Not connected", "To see your unread mail, connect Google. Run this on your computer:", CONNECT];
+  if (/needs '\w+'/.test(message)) return ["No access", "You don't have access. Ask its owner to share it with you."];
+  return ["Not loaded", "Gmail didn't load"];
+}
 
 export async function render(size: Size, ctx: Context): Promise<LayoutTree> {
   try {
     return await draw(size, ctx);
-  } catch (error: any) {
-    if (NO_ACCOUNT.test(error.message)) return connect(size);
-    throw error;
+  } catch (error) {
+    const [short, ...lines] = problem(error);
+    if (size === "bar") return bar(short);
+    // Any press draws the widget again, so this button needs no answer of its own.
+    const again: LayoutTree = { type: "row", children: [{ type: "button", title: "Try again", action: "retry" }] };
+    return { type: "column", children: [...lines.map((text): LayoutTree => ({ type: "text", text, style: text === CONNECT ? "mono" : "caption" })), again] };
   }
 }
 
 async function draw(size: Size, ctx: Context): Promise<LayoutTree> {
   const { count, messages } = await ctx.call("service", "unread", { limit: ROWS[size] });
-  if (size === "bar") return { type: "text", text: String(count) };
+  const title = count ? `${num(count)} unread` : "All read";
+  if (size === "bar") return bar(title);
   return {
     type: "column",
     children: [
-      { type: "text", text: count ? `${count} unread` : "All read", style: "title" },
-      ...messages.map((m: any): LayoutTree => ({ type: "row_item", title: sender(m.from), subtitle: m.subject || m.snippet, action: `open:${m.thread}` })),
+      { type: "text", text: title, style: "caption" },
+      ...messages.map((m: any): LayoutTree => ({ type: "row_item", title: sender(m.from), subtitle: m.subject || m.snippet || "(No subject)", action: `open:${m.thread}` })),
     ],
   };
 }
