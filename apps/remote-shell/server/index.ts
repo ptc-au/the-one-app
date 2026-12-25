@@ -138,8 +138,8 @@ interface Device {
 async function pick(env: Env<"DEVICES">, name: string | undefined, needAbout = true): Promise<Device> {
   const asked = (await env.DEVICES.list()).filter((d) => d.online && ["macos", "linux", "windows"].includes(d.os));
   if (!needAbout && asked.length > 0) {
-    const named = asked.filter((d) => typeof d.name === "string" && d.name.length > 0);
-    const found = name === undefined ? named[0] : named.find((d) => sameName(d.name!, name));
+    const named = asked.filter((d): d is typeof d & { name: string } => typeof d.name === "string" && d.name.length > 0);
+    const found = name === undefined ? named[0] : byName(named, name);
     if (found) return { id: found.id, name: found.name!, sealingKey: "", folder: "" };
   }
   const allOnline = (await env.DEVICES.list()).filter((d) => d.online);
@@ -164,7 +164,7 @@ async function pick(env: Env<"DEVICES">, name: string | undefined, needAbout = t
     }),
   );
   const devices = answers.filter((d): d is Device => d !== null);
-  const found = name === undefined ? devices[0] : devices.find((d) => sameName(d.name, name));
+  const found = name === undefined ? devices[0] : byName(devices, name);
   if (found) return found;
   throw new RefusedError(
     devices.length === 0
@@ -173,11 +173,16 @@ async function pick(env: Env<"DEVICES">, name: string | undefined, needAbout = t
   );
 }
 
-// macOS names a computer with a curly apostrophe ("Andre’s MacBook Air"), which an agent types as a straight one.
-const sameName = (a: string, b: string) => {
-  const fold = (s: string) => s.replace(/[\u2018\u2019]/g, "'").toLowerCase();
-  return fold(a) === fold(b);
-};
+// macOS names a computer with a curly apostrophe ("Andre’s MacBook Air"), which an agent types as a straight one, and
+// agents often give only part of a name ("mac"): the start of a word, or words, of its name names it when no other device's name has them.
+const fold = (s: string) => s.replace(/[\u2018\u2019]/g, "'").toLowerCase();
+function byName<D extends { name: string }>(devices: D[], name: string): D | undefined {
+  const want = fold(name);
+  const exact = devices.find((d) => fold(d.name) === want);
+  if (exact) return exact;
+  const part = devices.filter((d) => ` ${fold(d.name)}`.replace(/[^a-z0-9']+/g, " ").includes(` ${want.replace(/[^a-z0-9']+/g, " ").trim()}`));
+  return part.length === 1 ? part[0] : undefined;
+}
 
 const call = <T>(env: Env<"DEVICES">, device: Device, tool: string, args: JsonObject) =>
   env.DEVICES.call<T>(device.id, tool, args).catch((why: unknown) => {
