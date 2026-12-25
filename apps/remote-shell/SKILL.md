@@ -38,7 +38,7 @@ call keeps the file open), and `taskkill /F /PID <pid>` stops one; a call that t
   it inside unless `from` ends with `/`.
 - `download` fetches a file from a device to where you are (or a folder as a `.tar.gz` archive): the CLI writes it to
   stdout (`one remote-shell download --device MacBook --path ~/shot.png > shot.png`), and MCP returns a
-  `resource_link` the client can download.
+  `resource_link`, a link that works for a minute.
 - `upload` sends a file from where you are to a device: the CLI takes `--file-from <local path>`, and MCP takes a
   `file` name from the `upload` tool (`app: "remote-shell"`).
 

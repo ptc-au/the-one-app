@@ -342,7 +342,7 @@ async function pruneDownloads(env: Env<"BLOBS">) {
 
 export const download = query({
   description:
-    "Download a file from one of your devices to where you are, of any size (if path is a folder, returns it as a .tar.gz archive). The CLI writes the file to stdout (e.g. one remote-shell download --device MacBook --path ~/shot.png > shot.png); over MCP, returns a resource_link you can download.",
+    "Download a file from one of your devices to where you are, of any size (if path is a folder, returns it as a .tar.gz archive). The CLI writes the file to stdout (e.g. one remote-shell download --device MacBook --path ~/shot.png > shot.png); over MCP, returns a resource_link, a link that works for a minute, so fetch it at once.",
   args: {
     type: "object",
     required: ["path"],
@@ -362,10 +362,9 @@ export const download = query({
     const blob = `downloads/${Date.now()}-${random().slice(0, 16)}`;
     try {
       const sent = await call<{ path: string; kind: string }>(env, device, "sendFile", { path: args.path, key: blob, folder: device.folder });
-      const stored = await env.BLOBS.get(blob);
-      if (!stored) throw new Error("The device's file didn't arrive.");
       const type = sent.kind === "folder" ? "application/gzip" : (mime.getType(sent.path) ?? "application/octet-stream");
-      return new Response(stored.body, { headers: { "content-type": type } });
+      const { url } = await env.BLOBS.link(blob, { expiresIn: 60 });
+      return new Response(null, { status: 302, headers: { location: url, "content-type": type } });
     } catch (why) {
       await env.BLOBS.delete(blob);
       throw why;
