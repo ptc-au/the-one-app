@@ -2,8 +2,8 @@
 # Stages pkg/regex (and its test_deps sibling pkg/verify) from the public anomalyco/blood release.
 # Run from the workspace containing psychoscript/; pkg/{regex,verify} are generated.
 set -euo pipefail
-tag=v0.0.19
-pin=2d107f137191b2c89b36998034017627a48fbf34
+tag=v0.0.22
+pin=0d07ddcf89721ce27cff19f8a346029fc0f28937
 repo=${BLOOD_REPO:-../blood}
 if ! git -C "$repo" cat-file -e "$pin^{commit}" 2>/dev/null; then
     repo=${XDG_CACHE_HOME:-$HOME/.cache}/psychoscript/blood.git

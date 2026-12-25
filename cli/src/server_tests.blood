@@ -78,8 +78,8 @@ test "a device enrolls, waits to be approved, proves its key and runs only what 
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_server(tmp.path())?
         defer one.core.server.AppServer.close(move app)
-        provide { one.core.server.Services(move app.core.share()) } {
-            provide { one.core.server.Routes(move app.core.share(), move app.plugins.share()) } {
+        provide { one.core.server.Services(move app.share_core()) } {
+            provide { one.core.server.Routes(move app.share_core(), move app.share_plugins()) } {
                 provide { LocalApi(std.sys.Fs.read_text("${tmp.path()}/data/owner.token")?.trim()) } {
                     let server = "http://127.0.0.1:8780"
                     let d = Device.open("${tmp.path()}/device", "${tmp.path()}/helpers")?
@@ -179,8 +179,8 @@ test "Stop in the Shell ends the turn at work, keeps what was said, and leaves t
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_server(tmp.path())?
         defer one.core.server.AppServer.close(move app)
-        provide { one.core.server.Services(move app.core.share()) } {
-            provide { one.core.server.Routes(move app.core.share(), move app.plugins.share()) } {
+        provide { one.core.server.Services(move app.share_core()) } {
+            provide { one.core.server.Routes(move app.share_core(), move app.share_plugins()) } {
                 provide { LocalApi(std.sys.Fs.read_text("${tmp.path()}/data/owner.token")?.trim()), std.sys.Stdio.Capture } {
                     let d = Device.open("${tmp.path()}/device", "")?
                     sh(tmp.path(), "cat > claude <<'END'\n${SLOW_CLAUDE}END\nchmod 755 claude")?
@@ -276,8 +276,8 @@ test "the import can run twice and adds nothing the second time" {
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_server(tmp.path())?
         defer one.core.server.AppServer.close(move app)
-        provide { one.core.server.Services(move app.core.share()) } {
-            provide { one.core.server.Routes(move app.core.share(), move app.plugins.share()) } {
+        provide { one.core.server.Services(move app.share_core()) } {
+            provide { one.core.server.Routes(move app.share_core(), move app.share_plugins()) } {
                 provide { LocalApi(std.sys.Fs.read_text("${tmp.path()}/data/owner.token")?.trim()) } {
                     let workspace = own_workspace(get("/api/shell/snapshot")?)?
                     let group = text_at(post("/api/workspaces", "{\"parent\":${quoted(workspace)},\"name\":\"Agent Board\"}")?, "id")
@@ -323,8 +323,8 @@ test "an agent gets the signed AGENTS.md and skills of its workspaces, from the 
         })?
         defer one.core.server.AppServer.close(move app)
         app.start()?
-        provide { one.core.server.Services(move app.core.share()) } {
-            provide { one.core.server.Routes(move app.core.share(), move app.plugins.share()) } {
+        provide { one.core.server.Services(move app.share_core()) } {
+            provide { one.core.server.Routes(move app.share_core(), move app.share_plugins()) } {
                 provide { LocalApi(std.sys.Fs.read_text("${tmp.path()}/data/owner.token")?.trim()) } {
                     provide { std.sys.Stdio.Capture } {
                         let d = Device.open("${tmp.path()}/device", "")?
@@ -408,8 +408,8 @@ test "a session moves to a second device and back, and the server takes every fr
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_server(tmp.path())?
         defer one.core.server.AppServer.close(move app)
-        provide { one.core.server.Services(move app.core.share()) } {
-            provide { one.core.server.Routes(move app.core.share(), move app.plugins.share()) } {
+        provide { one.core.server.Services(move app.share_core()) } {
+            provide { one.core.server.Routes(move app.share_core(), move app.share_plugins()) } {
                 provide { LocalApi(std.sys.Fs.read_text("${tmp.path()}/data/owner.token")?.trim()), std.sys.Stdio.Capture } {
                     let devices: Vec<Device> = []
                     for name in ["linux", "mac"] {

@@ -49,6 +49,10 @@ pub linear struct AppServer {
     priv is_fresh: bool,
 }
 
+/// Handles for `Services` and `Routes`, for running the server's routes without `serve`.
+pub fn AppServer.share_core(app: AppServer) -> std.sync.Shared<std.sync.Mutex<Core>> { app.core.share() }
+pub fn AppServer.share_plugins(app: AppServer) -> std.sync.Shared<std.sync.Mutex<one.core.plugin_host.PsHost>> { app.plugins.share() }
+
 priv const KEY_FILE: str = "server.key"
 priv const OWNER_TOKEN_FILE: str = "owner.token"
 priv const DAY_MS: i64 = 86_400_000

@@ -55,7 +55,7 @@ fn Host.world(mut t: Host, json: str) -> bool needs { ui.WindowHost } { let ok =
 fn Host.find(t: Host, label: str) -> Option<(f32, f32)> {
     let p = std.hot.box_take<Phone>(t.h)
     let found = Option<(f32, f32)>.None
-    let bytes = p.surface.window.a11y.curr.bytes.view_of()
+    let bytes = p.surface.window.a11y.curr.name_bytes()
     for n in p.surface.shell.a11y_nodes {
         let at = n.label_at.to_u64()
         if std.text.from_utf8_lossy(bytes[at..at + n.label_len.to_u64()]) == label { found = .Some((n.x + n.w / 2.0, n.y + n.h / 2.0)) }
