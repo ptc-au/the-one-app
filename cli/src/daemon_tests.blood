@@ -1,0 +1,274 @@
+namespace one.cli
+
+// What must hold while things go wrong or take long: a prompt never runs twice, nothing waits for a slow helper, and
+// nobody else on the computer can read this device's or the server's files.
+
+/// A fake `claude` that keeps count of its starts in `runs`.
+priv const COUNTING_CLAUDE: str = "#!/bin/sh
+echo run >> runs
+read -r setup
+read -r prompt
+echo '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"native-7\"}'
+echo '{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Paid\"}}}'
+echo '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_id\":\"native-7\",\"result\":\"\"}'
+"
+
+/// Refuses transcripts with a 503 while the file `down` is there, and passes on all else.
+layer Unsteady(dir: str): Api needs { Api, std.sys.Fs } {
+    fn send(method: http.Method, path: str, body: str) -> Reply fails { Failure } {
+        if path == "/relay/transcript" && (std.sys.Fs.exists("${dir}/down") ?? false) { return Reply { status: 503, text: "{\"error\":\"busy\"}" } }
+        Api.send(method, path, body)?
+    }
+}
+
+priv fn core_prompt(d: Device, session: str, message_id: i64, sent_at_ms: i64, text: str) -> std.json.Value needs { one.core.crypto.Sodium } fails { Failure, one.core.crypto.CryptoError } {
+    let turn = std.json.encode(one.core.device_link.DeviceCommand.SessionTurn { session_id: session.clone(), driver: "claude-code", prompt: text.clone() })
+    let e = from_core(d, "{\"type\":\"sign_and_run\",\"message_id\":${message_id},\"sent_at_ms\":${sent_at_ms},\"user_id\":\"kim\",\"command\":${turn}}")?
+    parse_json(std.json.encode(e), "envelope")?
+}
+
+test "a prompt that Core sends again runs once, also after a 503 and a restart" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_server(tmp.path())?
+        defer one.core.server.AppServer.close(move app)
+        provide { one.core.server.Services(move app.share_core()) } {
+            provide { one.core.server.Routes(move app.share_core(), move app.share_plugins()) } {
+                provide { LocalApi(std.sys.Fs.read_text("${tmp.path()}/data/owner.token")?.trim()), Unsteady(tmp.path()), std.sys.Stdio.Capture } {
+                    let b = bench(tmp.path(), COUNTING_CLAUDE, "")?
+                    let (down, runs) = ("${tmp.path()}/down", "${tmp.path()}/project/runs")
+                    b.d.shell_user = "kim"
+                    let first = Work.new()
+                    defer Work.stop(move first)
+                    std.sys.Fs.write(down, std.bytes.of_str(""))?
+                    let pay = core_prompt(b.d, b.session, 7, 1000, "pay-invoice")?
+                    handle(mut b.d, mut first, 1, pay)?
+                    // It's on disk as handled before the agent said anything.
+                    assert SessionLog.open(b.d, b.session)?.handled == ["7@1000"]
+                    let _ = b.until(mut first, { s => !s.is_running && !s.native_id.is_empty() })?
+
+                    // The first refusal is tried again after 2 seconds, then 5, then every 10: three tries before Core's 30 seconds.
+                    for wait in RETRY_MS {
+                        first.tend_in_time(b.d, b.session, true)
+                        let r = first.retries.lookup(b.session) ?? Retry { at_ms: 0, tries: 0 }
+                        assert r.at_ms > now_ms() + wait - 1_000 && r.at_ms <= now_ms() + wait
+                        // Not before its time.
+                        first.tend_in_time(b.d, b.session, true)
+                        assert (first.retries.lookup(b.session) ?? Retry { at_ms: 0, tries: 0 }).tries == r.tries
+                        first.retries.insert(b.session.clone(), Retry { at_ms: 0, tries: r.tries })
+                    }
+                    first.tend_in_time(b.d, b.session, true)
+
+                    // Core sends it again, to this process and to one that started since.
+                    handle(mut b.d, mut first, 1, pay)?
+                    assert first.turns.is_empty() && first.retries.lookup(b.session) is .None
+                    let restarted = Device.open(b.d.dir, "")?
+                    restarted.trust.device_id = b.d.trust.device_id.clone()
+                    restarted.policy = b.d.policy.clone()
+                    restarted.shell_user = "kim"
+                    let second = Work.new()
+                    defer Work.stop(move second)
+                    handle(mut restarted, mut second, 1, pay)?
+                    assert second.turns.is_empty() && SessionLog.open(restarted, b.session)?.waiting.is_empty()
+                    assert std.sys.Fs.read_text(runs)? == "run\n"
+                    // The server is back, so what it missed goes out at once.
+                    std.sys.Fs.remove(down)?
+                    second.tend_in_time(restarted, b.session, true)
+                    assert SessionLog.open(restarted, b.session)?.unsent.is_empty() && shown(b.session)? == "user: pay-invoice|assistant: Paid"
+
+                    // Core gives the id of a message that's gone to a new one, which is another prompt.
+                    handle(mut restarted, mut second, 1, core_prompt(b.d, b.session, 7, 2000, "pay the next")?)?
+                    let _ = b.until(mut second, { s => !s.is_running && std.json.encode(s).contains("pay the next") })?
+                    assert std.sys.Fs.read_text(runs)? == "run\nrun\n"
+
+                    // Only the newest are kept.
+                    let s = SessionLog.open(restarted, b.session)?
+                    s.handled = ["${n}@1" for n in 0u64..MAX_HANDLED]
+                    s.keep(restarted)?
+                    handle(mut restarted, mut second, 1, core_prompt(b.d, b.session, 900, 3000, "third")?)?
+                    let kept = SessionLog.open(restarted, b.session)?.handled
+                    assert kept.len() == MAX_HANDLED && kept[0] == "1@1" && kept[MAX_HANDLED - 1] == "900@3000"
+                }
+            }
+        }
+    }
+}
+
+/// A helper that takes three seconds for every call.
+priv const SLOW_HELPER: str = r#"#!/bin/sh
+while read -r line; do
+  id=$(printf '%s' "$line" | sed 's/.*"id":\([0-9]*\).*/\1/')
+  sleep 3
+  printf '{"jsonrpc":"2.0","id":%s,"result":"slept"}\n' "$id"
+done
+"#
+
+/// A server that hands out `<dir>/helper`, then `prompt`, then `stop` once the agent runs, and shuts the device out once the
+/// helper's answer is in. What happens goes in `events`, with the time in front.
+layer Script(dir: str): Api needs { std.sys.Fs, std.sys.Clock } {
+    fn send(method: http.Method, path: str, body: str) -> Reply fails { Failure } { play(dir, path, body) }
+}
+
+priv fn note(dir: str, what: str) needs { std.sys.Fs, std.sys.Clock } {
+    let before = std.sys.Fs.read_text("${dir}/events") ?? ""
+    std.sys.Fs.write("${dir}/events", std.bytes.of_str("${before}${now_ms()} ${what}\n")) ?? ()
+}
+
+priv fn play(dir: str, path: str, body: str) -> Reply needs { std.sys.Fs, std.sys.Clock } {
+    let is_over = (std.sys.Fs.read_text("${dir}/events") ?? "").contains(" reply ")
+    if path.starts_with("/relay/poll/") {
+        if is_over { return Reply { status: 500, text: "{}" } }
+        for name in ["helper", "prompt", "stop"] {
+            let envelope = std.sys.Fs.read_text("${dir}/${name}") ?? continue
+            if name == "stop" && !(std.sys.Fs.exists("${dir}/project/started") ?? false) { break }
+            std.sys.Fs.remove("${dir}/${name}") ?? ()
+            note(dir, "sent ${name}")
+            return Reply { status: 200, text: "{\"envelopes\":[${envelope}]}" }
+        }
+        return Reply { status: 200, text: "{\"envelopes\":[]}" }
+    }
+    match path {
+        "/api/devices/enroll" => Reply { status: 200, text: "{\"id\":\"box\"}" },
+        "/relay/connect" => if is_over { Reply { status: 403, text: "{\"error\":\"over\"}" } } else { Reply { status: 200, text: "{\"challenge\":\"c\",\"connection\":1}" } },
+        "/api/auth/me" => Reply { status: 200, text: "{\"id\":\"kim\"}" },
+        "/api/things/s" => Reply { status: 200, text: "{\"toml\":${quoted("cwd = \"${dir}/project\"\n")}}" },
+        "/relay/transcript" => { note(dir, "frames ${body}"); Reply { status: 200, text: "{}" } },
+        "/relay/reply" => { note(dir, "reply ${body}"); Reply { status: 200, text: "{}" } },
+        _ => Reply { status: 404, text: "{}" },
+    }
+}
+
+/// When the first event with `what` in it happened.
+priv fn time_of(events: str, what: str) -> i64 fails { Failure } {
+    for line in events.lines() {
+        if line.contains(what) { return std.text.parse_i64(line.split(" ")[0]) ?? 0 }
+    }
+    fail Failure { message: "no '${what}' in ${events}" }
+}
+
+test "a prompt and a Stop run at once while a helper takes three seconds" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, one.core.crypto.Sodium, FileModes } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let (dir, helpers) = ("${root}/device", "${root}/helpers")
+        let agent = SLOW_CLAUDE.replace("read -r setup\n", "read -r setup\ntouch started\n")
+        sh(root, "mkdir project helpers; cat > claude <<'END'\n${agent}END\ncat > helpers/slow <<'END'\n${SLOW_HELPER}END\nchmod 755 claude helpers/slow")?
+        let d = Device.open(dir, helpers)?
+        save(dir, POLICY_FILE, PolicyFile { roots: [d.policy.worktree_dir.clone(), "${root}/project"], programs: [one.core.device_link.AllowedProgram { name: "claude", path: "${root}/claude" }] })?
+        let _ = sign_helpers(helpers, d.keys, d.trust.owner_pub_key)?
+        let call = from_core(d, "{\"type\":\"request\",\"request_id\":\"r1\",\"op\":\"device.native.call\",\"args\":{\"helper\":\"slow\",\"method\":\"list\"},\"user_id\":\"kim\"}")?
+        std.sys.Fs.write("${root}/helper", std.bytes.of_str(std.json.encode(call)))?
+        std.sys.Fs.write("${root}/prompt", std.bytes.of_str(core_prompt(d, "s", 1, 1, "Count")?.encode()))?
+        let stop = from_core(d, "{\"type\":\"sign_and_run\",\"user_id\":\"kim\",\"command\":${std.json.encode(one.core.device_link.DeviceCommand.SessionInterrupt { session_id: "s" })}}")?
+        std.sys.Fs.write("${root}/stop", std.bytes.of_str(std.json.encode(stop)))?
+
+        let ended = provide { Script(root), std.sys.Stdio.Capture } {
+            try run_device(DaemonConfig { dir: dir.clone(), helpers_dir: helpers.clone(), server: "http://127.0.0.1:1", name: "Box", once: false, allow_shell_prompts: false })
+        }
+        assert ended is .Err(Failure { message }) && message == "over"
+        let events = std.sys.Fs.read_text("${root}/events")?
+        let started = std.sys.Fs.stat("${root}/project/started")?.modified.ns / 1_000_000
+        let (prompt_ms, stop_ms) = (started - time_of(events, " sent prompt")?, time_of(events, "interrupted")? - time_of(events, " sent stop")?)
+        let helper_ms = time_of(events, " reply ")? - time_of(events, " sent helper")?
+        dbg("prompt ${prompt_ms} ms, Stop ${stop_ms} ms, helper ${helper_ms} ms")
+        // Both take far less than 200 ms. The rest is room for a busy computer.
+        assert prompt_ms < 1_000 && stop_ms < 1_000 && helper_ms >= 3_000
+        assert time_of(events, "interrupted")? < time_of(events, " reply ")?
+        assert events.contains("\\\"ok\\\":true") || events.contains("\"ok\":true,\"result\":\"slept\"")
+    }
+}
+
+/// Takes only an answer to a signer.
+layer SignerReply: Api {
+    fn send(method: http.Method, path: str, body: str) -> Reply fails { Failure } {
+        if path != "/relay/send" || !body.starts_with("{\"connection\":4,") { fail Failure { message: "unexpected: ${path} ${body}" } }
+        Reply { status: 200, text: "{}" }
+    }
+}
+
+test "calls to one helper wait for each other, others don't, and a signer gets its answer later" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, one.core.crypto.Sodium } { provide { std.sys.Stdio.Capture, SignerReply } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let helpers = "${tmp.path()}/helpers"
+        sh(tmp.path(), "mkdir helpers; cat > helpers/slow <<'END'\n${SLOW_HELPER.replace("sleep 3", "sleep 0.5")}END\ncat > helpers/quick <<'END'\n${FAKE_HELPER}END\nchmod 755 helpers/*")?
+        let d = Device.open("${tmp.path()}/device", helpers)?
+        d.trust.device_id = "box"
+        d.shell_user = "kim"
+        d.policy.programs.push(one.core.device_link.AllowedProgram { name: "sleep", path: "/bin/sleep" })
+        let _ = sign_helpers(helpers, d.keys, d.trust.owner_pub_key)?
+        let w = Work.new()
+        defer Work.stop(move w)
+
+        let me = Peer { device_id: "box", sign_key: d.keys.sign_public.clone(), box_key: d.keys.box_public.clone() }
+        d.peers = [me.clone()]
+        let signed = d.keys.command("box", .DeviceToolCall { service: "quick", method: "list", args_json: "{}" }, now_ms())
+        let e = d.envelope(me, "{\"type\":\"command\",\"signed\":${std.json.encode(signed)}}", now_ms())?
+        for (i, args) in [(0u64, "{\"helper\":\"slow\",\"method\":\"a\"}"), (1u64, "{\"helper\":\"slow\",\"method\":\"b\"}")] {
+            let r = request("device.native.call", args)?
+            assert w.start_request(d, r, .Plugin { request_id: "${i}", op: r.op.clone() })? is .None
+        }
+        handle(mut d, mut w, 4, parse_json(std.json.encode(e), "envelope")?)?
+        let r = request("device.process.run", "{\"command\":\"sleep\",\"args\":[\"60\"],\"timeout_ms\":300}")?
+        assert w.start_request(d, r, .Plugin { request_id: "sleep", op: r.op.clone() })? is .None
+
+        let order: Vec<str> = []
+        while !w.calls.is_empty() {
+            for done in w.finished_calls(d, 5_000) {
+                send_answer(d, 4, done.to, done.result)
+                order.push(match done.to { .Plugin { request_id, .. } => request_id.clone(), .Signer { name, .. } => name.clone() })
+                if order.len() == 2 { assert done.result is .Err(f) && f.message == "sleep took longer than 300 ms" }
+            }
+        }
+        assert order == ["quick.list", "sleep", "0", "1"] && w.programs.is_empty() && w.helpers.len() == 2
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("quick.list: ok") && !std.sys.Stdio.Capture.stdout_text()?.contains("Couldn't answer box")
+    } }
+}
+
+priv fn mode_of(path: str) -> u16 needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.stat(path)?.mode & 0o777 }
+
+test "nobody else can read the data folders, databases, keys and tokens, new or old" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium, FileModes } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        // The most open setting a computer can have.
+        let before = FileModes.umask(0)
+        defer { let _ = FileModes.umask(before) }
+
+        // From an older version, open to all. A link's target isn't ours.
+        let data = "${root}/data"
+        sh(root, "mkdir -p data/browser-profiles data/things; touch data/one.sqlite-wal data/owner.token data/things/t.sqlite outside; ln -s ../outside data/link; chmod -R a+rwX data outside")?
+        std.sys.Fs.remove("${data}/owner.token")?
+        std.sys.Fs.remove("${data}/one.sqlite-wal")?
+        keep_server_private(data)?
+        for name in ["", "/browser-profiles", "/things"] { assert mode_of("${data}${name}")? == 0o700 }
+        assert mode_of("${data}/things/t.sqlite")? == 0o600 && mode_of("${root}/outside")? == 0o666
+
+        // What the server makes itself, while it runs too.
+        let app = start_server(root)?
+        defer one.core.server.AppServer.close(move app)
+        let seen: Vec<str> = []
+        for e in std.sys.Fs.list(data)? {
+            if e.kind is .Symlink { continue }
+            assert mode_of("${data}/${e.name}")? == if e.kind is .Dir { 0o700 } else { 0o600 }
+            seen.push(e.name.clone())
+        }
+        for name in ["one.sqlite", "one.sqlite-wal", "server.sqlite", "owner.token", "server.key"] { assert seen.contains(name) }
+
+        // A device's folder is made while its umask stays as it was, because agents work with that one.
+        let _ = FileModes.umask(0)
+        let dir = "${root}/device"
+        let d = Device.open(dir, "")?
+        make_all_private(dir)?
+        assert mode_of(dir)? == 0o700
+        for e in std.sys.Fs.list(dir)? { assert mode_of("${dir}/${e.name}")? == if e.kind is .Dir { 0o700 } else { 0o600 } }
+        assert std.sys.Fs.exists("${d.dir}/keys.json")? && std.sys.Fs.exists("${dir}/keys.lock")?
+    }
+}

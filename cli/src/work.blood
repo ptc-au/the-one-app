@@ -7,29 +7,47 @@ linear struct Work {
     turns: Vec<Turn>, terminals: one.core.device_link.PtyManager, open_terminals: Vec<str>, helpers: Vec<Helper>
     /// The models each driver's agent offered, and whether the server has them.
     models: Vec<OfferedModels>, is_catalog_sent: bool
+    /// Agents whose turn is over and that are on their way out.
+    leaving: Vec<Leaving>
+    /// The marks of the sessions that had an agent here, to find what those started.
+    marks: Vec<str>
+    /// What helpers and programs do for plugins and signers, oldest first.
+    calls: Vec<Call>, programs: Vec<RunningProgram>, last_call: u64
+    /// The sessions whose transcript the server didn't take, and when to try them again.
+    retries: Map<str, Retry>
 }
+struct Retry { at_ms: i64, tries: u64 }
+linear struct Leaving { run: one.core.device_link.DriverRun, by_ms: i64 }
 linear struct Helper { name: str, native: one.core.device_link.NativeHelper }
 
 priv bundle Hands = { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, pty.PtySys, one.core.crypto.Sodium }
 
-fn Work.new() -> Work { Work { turns: Vec.new_linear(), terminals: one.core.device_link.PtyManager.new(), open_terminals: [], helpers: Vec.new_linear(), models: [], is_catalog_sent: false } }
+fn Work.new() -> Work { Work { turns: Vec.new_linear(), terminals: one.core.device_link.PtyManager.new(), open_terminals: [], helpers: Vec.new_linear(), models: [], is_catalog_sent: false, leaving: Vec.new_linear(), marks: [], calls: [], programs: Vec.new_linear(), last_call: 0, retries: Map.new() } }
 
 /// Stops everything this device started.
 fn Work.stop(move w: Work) needs { Hands } {
-    let Work { turns, terminals, helpers, .. } = move w
+    let Work { turns, terminals, helpers, leaving, marks, programs, .. } = move w
+    one.core.device_link.stop_marked(marks)
     Vec.drain_with(move turns) { move t =>
         let Turn { run, .. } = move t
+        one.core.device_link.DriverRun.stop(move run)
+    }
+    Vec.drain_with(move leaving) { move l =>
+        let Leaving { run, .. } = move l
         one.core.device_link.DriverRun.stop(move run)
     }
     Vec.drain_with(move helpers) { move h =>
         let Helper { native, .. } = move h
         one.core.device_link.NativeHelper.stop(move native)
     }
+    Vec.drain_with(move programs) { move p =>
+        let RunningProgram { run, .. } = move p
+        one.core.device_link.CommandRun.stop(move run)
+    }
     one.core.device_link.PtyManager.close_all(move terminals)
 }
 
 priv const MAX_FILE: u64 = 4_194_304
-priv const HELPER_TIMEOUT_MS: u64 = 60_000
 
 fn host_failure(e: one.core.device_link.HostError) -> Failure {
     Failure { message: match e {
@@ -49,10 +67,7 @@ fn host_failure(e: one.core.device_link.HostError) -> Failure {
 fn Work.run(mut w: Work, d: Device, command: one.core.device_link.DeviceCommand) -> str needs { Api, Hands } fails { Failure } {
     match command {
         .SessionTurn { session_id, driver, prompt } => {
-            let s = SessionLog.open(d, session_id)?
-            s.waiting.push(Prompt { driver: driver.clone(), text: prompt.clone() })
-            s.keep(d)?
-            w.start_next(d, session_id)?
+            let _ = w.take_prompt(d, session_id, driver, prompt, "")?
             "{}"
         },
         .SessionApproval { session_id, request_id, approved } => w.approve(d, session_id, request_id, approved, false)?,
@@ -63,7 +78,8 @@ fn Work.run(mut w: Work, d: Device, command: one.core.device_link.DeviceCommand)
             match service {
                 "files" => run_files(d, method, args)?,
                 "pty" => w.run_terminal(d, method, args)?,
-                _ => w.call_helper(d, service, method, args_json)?,
+                // `handle` gives the others to `call_helper`, since they can take long.
+                _ => fail Failure { message: "'${service}' isn't a part of this device" },
             }
         },
         .WorktreeOp { repo, action } => try { std.json.encode(one.core.device_link.run_worktree(d.policy, repo, action)?) } catch {
@@ -87,6 +103,29 @@ fn Work.run(mut w: Work, d: Device, command: one.core.device_link.DeviceCommand)
         },
         .ScheduledPrompt { .. } | .InstallDeviceService { .. } | .SyncAgentContext { .. } => fail Failure { message: "this device can't do that yet" },
     }
+}
+
+/// The services of a `DeviceToolCall` that this device answers itself. Any other name is a helper's.
+const OWN_SERVICES: [str; 2] = ["files", "pty"]
+
+/// Keeps a prompt for the session and starts it when its agent is free. Gives false for one that came before, which never
+/// runs again. `message` tells Core's messages apart, and is `""` for a signed prompt, whose nonce does that.
+fn Work.take_prompt(mut w: Work, d: Device, session_id: str, driver: str, prompt: str, message: str) -> bool needs { Api, Hands } fails { Failure } {
+    let s = SessionLog.open(d, session_id)?
+    if !message.is_empty() {
+        if s.handled.contains(message) {
+            // The server hasn't heard that this one ran, so send it the transcript right away.
+            let _ = w.retries.remove(session_id)
+            return false
+        }
+        s.handled.push(message.clone())
+        if s.handled.len() > MAX_HANDLED { s.handled = s.handled[s.handled.len() - MAX_HANDLED..s.handled.len()].to_vec() }
+    }
+    s.waiting.push(Prompt { driver: driver.clone(), text: prompt.clone() })
+    // One write keeps both, before anything runs, so neither a crash nor a restart can run it twice.
+    s.keep(d)?
+    w.start_next(d, session_id)?
+    true
 }
 
 /// `read { path }`, `write { path, text | data_hex }` and `list { path }`, inside the policy's folders.
@@ -156,41 +195,19 @@ priv fn Work.run_terminal(mut w: Work, d: Device, method: str, args: std.json.Va
     }
 }
 
-/// Calls a native helper, described by `<helpers-dir>/<name>.json` and signed by someone this device trusts.
-/// A helper stays open for the next call, and one that broke is started again.
-fn Work.call_helper(mut w: Work, d: Device, name: str, method: str, args_json: str) -> str needs { Hands } fails { Failure } {
-    if !is_skill_name(name) { fail Failure { message: "'${name}' isn't a helper's name" } }
-    let at = w.helpers.find_index { h => h.name == name }
-    if at is .None {
-        let package = load<one.core.device_link.HelperPackage>(d.helpers_dir, "${name}.json")? ?? fail Failure { message: "this device has no '${name}'. If it's built, run: one device sign-helpers" }
-        if !std.path.is_abs(package.path) { package.path = std.path.join(d.helpers_dir, package.path) }
-        let native = try {
-            one.core.device_link.NativeHelper.launch(d.trust, package, |key: str, message: [u8], sig: str| -> bool { verify(key, message, sig) })?
-        } catch {
-            std.sys.IoError { .. } => fail Failure { message: "can't start '${name}'" },
-            e => fail host_failure(e),
-        }
-        w.helpers.push_linear(Helper { name: name.clone(), native: move native })
-    }
-    let i = at ?? w.helpers.len() - 1
-    try { return w.helpers[i].native.call(method, args_json, HELPER_TIMEOUT_MS)? } catch {
-        // It answered, so it still works.
-        one.core.device_link.HostError.HelperFailed { message, .. } => fail Failure { message },
-        _ => (),
-    }
-    let Helper { native, .. } = w.helpers.remove(i) ?? fail Failure { message: "'${name}' stopped" }
-    one.core.device_link.NativeHelper.stop(move native)
-    fail Failure { message: "'${name}' stopped answering" }
-}
-
 // --- Sessions ---
 
-priv fn Work.turn_of(w: Work, id: str) -> Option<u64> { w.turns.find_index({ t => t.session_id == id }) }
+fn Work.turn_of(w: Work, id: str) -> Option<u64> { w.turns.find_index({ t => t.session_id == id }) }
+
+/// What an agent's processes are known by. The device's key keeps two devices on one computer apart.
+priv fn session_mark(d: Device, id: str) -> str { "${d.keys.sign_public[0..16]}.${id}" }
 
 /// Starts the session's next prompt, unless its agent is still at work on the last one.
 fn Work.start_next(mut w: Work, d: Device, id: str) needs { Api, Hands } fails { Failure } {
-    if w.turn_of(id) is .Some(_) { return }
+    if w.turn_of(id) is .Some(at) { if !w.pass_on(d, id, at)? { return } }
     let s = SessionLog.open(d, id)?
+    if s.waiting.is_empty() { return }
+    let has_moved = s.catch_up()
     while !s.waiting.is_empty() {
         let next = s.waiting[0].clone()
         s.waiting = s.waiting[1..s.waiting.len()].to_vec()
@@ -199,8 +216,10 @@ fn Work.start_next(mut w: Work, d: Device, id: str) needs { Api, Hands } fails {
         s.is_running = true
         s.keep(d)?
         let problem = try {
-            let run = start_agent(d, mut s, next)?
-            w.turns.push_linear(Turn { session_id: id.clone(), driver: next.driver.clone(), run: move run, said: Said {}, seq, approvals: [], questions: [], always: [], live: "", live_at: 0, stop_by_ms: 0 })
+            let request = session_request(d, id, next)?
+            let run = start_agent(d, mut s, next, request, has_moved)?
+            if !w.marks.contains(session_mark(d, id)) { w.marks.push(session_mark(d, id)) }
+            w.turns.push_linear(Turn { session_id: id.clone(), driver: next.driver.clone(), run: move run, said: Said {}, seq, approvals: [], questions: [], always: [], live: "", live_at: 0, stop_by_ms: 0, request })
             return
         } catch { Failure { message } => message }
         s.add(d, .System, error_frame(problem, now_ms()))
@@ -209,18 +228,82 @@ fn Work.start_next(mut w: Work, d: Device, id: str) needs { Api, Hands } fails {
     }
 }
 
-priv fn start_agent(d: Device, mut s: SessionLog, p: Prompt) -> one.core.device_link.DriverRun needs { Api, Hands } fails { Failure } {
-    let request = agent_request(d, thing_config(s.chain.session_id)?, p)?
+/// Gives the next prompt to an agent that stayed for its background work. Gives true when the session has no agent any
+/// more, so that a new one has to start.
+priv fn Work.pass_on(mut w: Work, d: Device, id: str, at: u64) -> bool needs { Api, Hands } fails { Failure } {
+    // A new prompt closes the requests before it, so one that a helper still waits on goes first.
+    if !w.turns[at].run.is_resting() || w.turns[at].stop_by_ms > 0 || !w.turns[at].approvals.is_empty() || !w.turns[at].questions.is_empty() { return false }
+    let s = SessionLog.open(d, id)?
+    if s.waiting.is_empty() { return false }
+    let next = s.waiting[0].clone()
+    let asked = try session_request(d, id, next)
+    let is_same = asked is .Ok(r) && one.core.device_link.DriverRequest { prompt: "", ..r.clone() } == one.core.device_link.DriverRequest { prompt: "", ..w.turns[at].request.clone() }
+    if is_same || asked is .Err(_) {
+        let sent: Option<()> = if is_same { try w.turns[at].run.prompt(next.text) } else { .Some(()) }
+        if sent.is_some() {
+            s.waiting = s.waiting[1..s.waiting.len()].to_vec()
+            let seq = s.chain.next_seq
+            s.add(d, .User, note_frame(next.text, now_ms()))
+            // The settings can't be used, but the work in the background is fine.
+            if asked is .Err(Failure { message }) { s.add(d, .System, error_frame(message, now_ms())) } else {
+                w.turns[at].seq = seq
+                w.turns[at].always = []
+                s.is_running = true
+            }
+            s.keep(d)?
+            return false
+        }
+    } else {
+        s.add(d, .System, note_frame("Stopped what was still running in the background, since the next message uses other settings.", now_ms()))
+        s.keep(d)?
+    }
+    let Turn { run, .. } = w.turns.remove(at) ?? return true
+    one.core.device_link.stop_marked([session_mark(d, id)])
+    one.core.device_link.DriverRun.stop(move run)
+    true
+}
+
+/// What a session's settings ask for now, in a folder this device has.
+priv fn session_request(d: Device, id: str, p: Prompt) -> one.core.device_link.DriverRequest needs { Api } fails { Failure } {
+    let request = agent_request(d, thing_config(id)?, p)?
+    request.cwd = d.full_folder(request.cwd)
+    request
+}
+
+/// What people call the agent that a driver's name stands for.
+priv fn agent_name(driver: str) -> str {
+    match driver { "claude" | "claude-code" => "Claude", "codex" => "Codex", "opencode" => "OpenCode", "antigravity" => "Antigravity", _ => driver.clone() }
+}
+
+/// What the agent of the next turn doesn't know, though people see it above, or `""` when it knows everything.
+fn missing_memory(d: Device, s: SessionLog, driver: str, has_moved: bool) -> str {
+    let (agent, device) = (agent_name(driver), if d.name.is_empty() { "this device" } else { d.name.clone() })
+    if s.native_id.is_empty() || s.native_driver != driver {
+        // A session that is new here and to the server has nothing to miss.
+        if s.native_driver.is_empty() && s.began_at == 0 { return "" }
+        return "Starting a fresh ${agent} thread on ${device}. The transcript above stays visible, but the agent hasn't seen it."
+    }
+    if has_moved { "Going on with the ${agent} thread that ${device} had. The agent hasn't seen what was said on other devices since." } else { "" }
+}
+
+priv fn start_agent(d: Device, mut s: SessionLog, p: Prompt, asked: one.core.device_link.DriverRequest, has_moved: bool) -> one.core.device_link.DriverRun needs { Api, Hands } fails { Failure } {
+    let request = asked.clone()
+    let here = d.in_folder(request.cwd)?
+    request.mark = session_mark(d, s.chain.session_id)
     let is_first = s.native_id.is_empty() || s.native_driver != p.driver
     if !is_first { request.resume_id = .Some(s.native_id.clone()) }
+    let missing = missing_memory(d, s, p.driver, has_moved)
+    if !missing.is_empty() { s.add(d, .System, note_frame(missing, now_ms())) }
     let context = read_context(d, s.chain.session_id, is_first)
-    context.write_files(d, request.cwd, s.chain.session_id)
+    context.write_files(here, request.cwd, s.chain.session_id)
     // An agent keeps these with its session, and takes no others when it goes on with one.
     if is_first {
         request.instructions = context.instructions(s.chain.session_id)
         for why in context.problems { s.add(d, .System, note_frame(why, now_ms())) }
     }
-    try { one.core.device_link.DriverRun.start(d.policy, request)? } catch {
+    // Whoever started this only keeps the session again once the agent says something.
+    s.keep(d)?
+    try { one.core.device_link.DriverRun.start(here.policy, request)? } catch {
         std.sys.IoError { .. } => fail Failure { message: "can't start ${p.driver} in ${request.cwd}" },
         one.core.device_link.HostError.ProgramNotAllowed { program } => fail Failure { message: "${program} isn't installed on this device" },
         one.core.device_link.HostError.OutsideRoots { path } => fail Failure { message: "this device's policy.json doesn't let agents work in ${path}" },
@@ -252,18 +335,37 @@ priv fn filled(text: str) -> Option<str> { if text.is_empty() { .None } else { .
 
 /// How long an agent gets to stop by itself.
 priv const STOP_MS: i64 = 10_000
+/// How long an agent whose turn is over gets to end by itself.
+priv const LEAVE_MS: i64 = 10_000
+/// How long an agent at rest stays after its last background task ended. That task usually wakes it at once.
+priv const QUIET_MS: i64 = 5_000
 
 /// Asks the session's agent to stop, and drops the prompts that wait for it, so stopping never starts the next one.
-/// `pump` records what it still says, and ends one that doesn't listen. When nothing runs, there is nothing to stop.
+/// `pump` records what it still says, and ends one that doesn't listen. After a turn this ends what that left running.
+///
+/// Without an agent here the session can still show as running, so then the stop itself is signed.
 priv fn Work.interrupt(mut w: Work, d: Device, id: str) needs { Api, Hands } fails { Failure } {
-    let at = w.turn_of(id) ?? return
+    let .Some(at) = w.turn_of(id) else {
+        one.core.device_link.stop_marked([session_mark(d, id)])
+        let s = SessionLog.open(d, id)?
+        // What the server doesn't have yet may be the end it waits for.
+        let _ = try s.flush(d)
+        if !s.is_running && s.waiting.is_empty() && !is_open_there(id) { return }
+        s.waiting = []
+        s.is_running = false
+        let said = Said {}
+        s.record(d, mut said, .Done { resume_id: "" }, 0, now_ms(), true)
+        s.keep(d)?
+        return
+    }
     let s = SessionLog.open(d, id)?
     if !s.waiting.is_empty() {
         s.waiting = []
         s.keep(d)?
     }
     if w.turns[at].stop_by_ms > 0 { return }
-    w.turns[at].stop_by_ms = now_ms() + STOP_MS
+    // One at rest has no turn to end, only its background work.
+    w.turns[at].stop_by_ms = now_ms() + if w.turns[at].run.is_resting() { 0 } else { STOP_MS }
     // One that closed its input is about to end.
     let _: Option<()> = try w.turns[at].run.interrupt()
     let waiting = [a.native_id.clone() for a in std.mem.replace(mut w.turns[at].approvals, [])]
@@ -297,6 +399,7 @@ fn Work.approve(mut w: Work, d: Device, id: str, name: str, approved: bool, alwa
         }
         s.add(d, .System, "{\"type\":\"approval_answer\",\"id\":${quoted(request_name(seq, a.native_id))},\"allow\":${approved},\"text\":${quoted(if approved { "Allowed" } else { "Denied" })},\"at\":${now_ms()}}")
     }
+    w.settle(d, mut s, at)
     s.keep(d)?
     if !problem.is_empty() { fail Failure { message: problem } }
     "{}"
@@ -319,9 +422,19 @@ fn Work.answer(mut w: Work, d: Device, id: str, name: str, answers_json: str) ->
         let answers: str = if answers_json.trim().is_empty() { "null" } else { answers_json.clone() }
         s.add(d, .System, "{\"type\":\"question_answer\",\"id\":${quoted(name)},\"answers\":${answers},\"at\":${now_ms()}}")
     } else { s.record(d, mut w.turns[at].said, .ApprovalClosed { request_id: native_id.clone() }, seq, now_ms(), false) }
+    w.settle(d, mut s, at)
     s.keep(d)?
     if !is_sent { fail Failure { message: "the agent stopped waiting for this" } }
     "{}"
+}
+
+/// Signs the end of a turn that a helper opened again by asking something while its agent rests. Its work goes on in the
+/// background, as before it asked. Does nothing for a request that never got in the transcript.
+priv fn Work.settle(mut w: Work, d: Device, mut s: SessionLog, at: u64) needs { std.sys.Clock, one.core.crypto.Sodium } {
+    let .Some(end) = w.turns[at].run.settle() else { return }
+    if !s.is_running { return }
+    s.record(d, mut w.turns[at].said, end, w.turns[at].seq, now_ms(), false)
+    s.is_running = false
 }
 
 /// Keeps track of what the agent waits for. False for an event that nobody needs to see.
@@ -360,7 +473,12 @@ priv fn Work.note_approval(mut w: Work, at: u64, event: one.core.device_link.Dri
 priv const LIVE_MS: i64 = 200
 
 /// What to tell the server about the text of a turn.
-priv fn Turn.live_text(t: Turn) -> str { "\"text\":${quoted(t.said.text)},\"thinking\":${quoted(t.said.thinking)}" }
+priv fn Turn.live_text(t: Turn) -> str { "\"text\":${quoted(last_part(t.said.text))},\"thinking\":${quoted(last_part(t.said.thinking))}" }
+
+/// The server shows no more than this of what is still being written.
+priv const MAX_LIVE: u64 = 65_536
+
+priv fn last_part(said: str) -> str { if said.len() <= MAX_LIVE { said.clone() } else { said[said.floor_char_boundary(said.len() - MAX_LIVE)..said.len()].clone() } }
 
 /// Whether the server hasn't seen the newest text.
 priv fn Turn.has_news(t: Turn) -> bool { (!t.said.text.is_empty() || !t.said.thinking.is_empty()) && t.live != t.live_text() }
@@ -388,9 +506,10 @@ fn Work.forget_live(mut w: Work, id: str) { if w.turn_of(id) is .Some(at) { w.tu
 /// Reads what agents and terminals have to say, for about `ms`, and signs it into the transcripts.
 fn Work.pump(mut w: Work, d: Device, ms: u64) needs { Api, Hands } fails { Failure } {
     for id in w.open_terminals { let _: Option<u64> = try w.terminals.pump(id, 0) }
+    w.see_off()
     if w.turns.is_empty() { return }
     let wait = std.num.max(ms / w.turns.len(), 1)
-    let ended: Vec<str> = []
+    let ended: Vec<(str, bool)> = []
     for i in 0..w.turns.len() {
         let got: Vec<one.core.device_link.DriverEvent> = []
         // The first wait is for something to happen. After that, take what's already there.
@@ -403,30 +522,68 @@ fn Work.pump(mut w: Work, d: Device, ms: u64) needs { Api, Hands } fails { Failu
             if w.turns[i].run.is_finished() { break }
             patience = 1
         }
-        let is_over = w.turns[i].run.is_finished()
         let was_stopped = w.turns[i].stop_by_ms > 0
+        if !was_stopped { for e in w.turns[i].dismiss_if_quiet() { got.push(e.clone()) } }
+        let is_over = w.turns[i].run.is_finished()
+        let is_clean = !was_stopped
         if was_stopped && !is_over && now_ms() >= w.turns[i].stop_by_ms { got.push(.Done { resume_id: "" }) }
-        if got.is_empty() { continue }
+        if got.is_empty() && !is_over { continue }
         let s = SessionLog.open(d, w.turns[i].session_id)?
         for e in got {
             if e is .Catalog { models_json } { w.offer_models(d, w.turns[i].driver.clone(), models_json)? }
             if !w.note_approval(i, e) { continue }
-            if e is .Done { .. } | .Error { .. } { is_over = true }
+            // After its reply an agent may stay for its background work.
+            if e is .Error { .. } || (e is .Done { .. } && (was_stopped || w.turns[i].run.is_finished())) { is_over = true }
+            if e is .Error { message } {
+                is_clean = false
+                // Going on with it would only fail again.
+                if message.contains("No conversation found") { s.native_id = "" }
+            }
             // Known from the start, so a turn that never ends can still be gone on with.
             let known = match e { .Started { native_id } => native_id.clone(), .Done { resume_id } => resume_id.clone(), _ => "" }
             if !known.is_empty() { s.native_id = known; s.native_driver = w.turns[i].driver.clone() }
             s.record(d, mut w.turns[i].said, e, w.turns[i].seq, now_ms(), was_stopped)
+            match e {
+                .ApprovalRequest { .. } | .QuestionRequest { .. } => s.is_running = true,
+                .Done { .. } | .Error { .. } => s.is_running = false,
+                _ => (),
+            }
         }
-        if is_over {
-            s.is_running = false
-            ended.push(s.chain.session_id.clone())
-        }
+        if !was_stopped { w.settle(d, mut s, i) }
+        // At rest it's only still open when a helper waits for an answer.
+        s.is_running = !is_over && (s.is_running || !w.turns[i].run.is_resting())
+        if is_over { ended.push((s.chain.session_id.clone(), is_clean)) }
         s.keep(d)?
     }
-    for id in ended {
+    for (id, is_clean) in ended {
         let at = w.turn_of(id) ?? continue
         let Turn { run, .. } = w.turns.remove(at) ?? continue
-        one.core.device_link.DriverRun.stop(move run)
+        // What an agent leaves running after a turn that went well is there on purpose, such as a dev server.
+        if is_clean { w.leaving.push_linear(Leaving { run: move run, by_ms: now_ms() + LEAVE_MS }) } else {
+            one.core.device_link.stop_marked([session_mark(d, id)])
+            one.core.device_link.DriverRun.stop(move run)
+        }
         w.start_next(d, id)?
+    }
+}
+
+/// Lets an agent at rest go once nothing in the background can wake it any more. Gives its last events.
+priv fn Turn.dismiss_if_quiet(mut t: Turn) -> Vec<one.core.device_link.DriverEvent> needs { std.sys.Clock, std.sys.Process } {
+    if !t.run.is_resting() || t.run.background_tasks() > 0 { t.quiet_since = 0; return [] }
+    if t.quiet_since == 0 { t.quiet_since = now_ms() }
+    if now_ms() - t.quiet_since >= QUIET_MS { t.run.dismiss() } else { [] }
+}
+
+/// Lets go of the agents that have left, and ends those that take too long.
+priv fn Work.see_off(mut w: Work) needs { Hands } {
+    let i: u64 = 0
+    while i < w.leaving.len() {
+        if !w.leaving[i].run.has_left() {
+            if now_ms() >= w.leaving[i].by_ms { w.leaving[i].run.end_alone() }
+            i += 1
+            continue
+        }
+        let Leaving { run, .. } = w.leaving.remove(i) ?? return
+        one.core.device_link.DriverRun.let_go(move run)
     }
 }

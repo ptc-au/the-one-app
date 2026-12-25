@@ -23,6 +23,7 @@ priv fn learn_types(app: AppServer) needs { std.sys.Clock } {
             tools: [x.name.clone() for x in loaded.registry.tools if x.thing_type == t.type_id],
             pages: loaded.registry.page(t.type_id).is_some(),
             is_signed: wants_signature(t.config_schema_json),
+            on_device: has_device(t.config_schema_json),
         })
     }
     app.with_core(|mut c: Core| { c.memory.types = types.clone(); c.memory.loaded = loaded.clone() })

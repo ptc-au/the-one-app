@@ -1,6 +1,27 @@
 /// <reference path="../plugin-api.d.ts" />
 
 const KEPT_PER_USER = 1000;
+const MAX_LISTED = 200;
+// Each id is one SQL parameter, and SQLite only takes so many.
+const MAX_IDS = 500;
+const MAX_MUTES = 200;
+const MAX_TITLE = 200;
+const MAX_BODY = 4000;
+const MAX_TOPIC = 200;
+// From one sender to one person. Without a limit, a loop would push everything else out of their inbox. It isn't for
+// a whole workspace, because then one noisy member could use up everyone's turns.
+const MAX_PER_MINUTE = 30;
+
+// Core checks that `ids` is a list and how long it is, but not what's in it.
+function checkIds(ids: Json[]): number[] {
+  if (!ids.every((id) => Number.isSafeInteger(id))) throw new Error("ids must be a list of whole numbers.");
+  return ids;
+}
+
+// Core doesn't check maxLength.
+function checkTopic(topic: Json) {
+  if (topic != null && (typeof topic !== "string" || topic.length > MAX_TOPIC)) throw new Error(`The topic must be text with up to ${MAX_TOPIC} characters.`);
+}
 
 export default {
   id: "notifications",
@@ -12,6 +33,21 @@ export default {
     // A rule with no Thing mutes every Thing. A rule with no topic mutes every topic.
     await ctx.db.exec(`CREATE TABLE IF NOT EXISTS mutes (
       id TEXT PRIMARY KEY, user_id TEXT NOT NULL, thing_id TEXT, topic TEXT, until INTEGER)`);
+    // What each sender sent in the last minute, from every workspace together.
+    await ctx.db.exec("CREATE TABLE IF NOT EXISTS sends (sender TEXT NOT NULL, user_id TEXT NOT NULL, at INTEGER NOT NULL)");
+
+    const forgetOldMutes = () => ctx.db.exec("DELETE FROM mutes WHERE until <= ?", [Date.now()]);
+
+    // Counts and saves in one statement, so many at once can't slip past the limit.
+    async function takeTurn(sender: string, user_id: string): Promise<boolean> {
+      const now = Date.now();
+      await ctx.db.exec("DELETE FROM sends WHERE at <= ?", [now - 60_000]);
+      const added = await ctx.db.exec(`INSERT INTO sends (sender, user_id, at) SELECT ?, ?, ?
+         WHERE (SELECT count(*) FROM sends WHERE sender = ? AND user_id = ?) < ?`,
+        [sender, user_id, now, sender, user_id, MAX_PER_MINUTE],
+      );
+      return added === 1;
+    }
 
     async function isMuted(user_id: string, thing_id: string | null, topic: string | null) {
       const rules = await ctx.db.query(`SELECT thing_id FROM mutes WHERE user_id = ? AND (until IS NULL OR until > ?) AND (topic IS NULL OR topic = ?)`,
@@ -19,8 +55,9 @@ export default {
       );
       if (rules.some((rule) => rule.thing_id === null)) return true;
       if (!rules.length || !thing_id) return false;
-      // Muting a workspace mutes everything in it.
-      const places = (await ctx.thing.path(thing_id)).map((place) => place.id);
+      // Muting a workspace mutes everything in it. This runs as the sender, who may not be allowed to see where the
+      // Thing is. Then only a rule for the Thing itself counts.
+      const places = await ctx.thing.path(thing_id).then((path) => path.map((place) => place.id), () => [thing_id]);
       return rules.some((rule) => places.includes(rule.thing_id));
     }
 
@@ -37,6 +74,7 @@ export default {
     }
 
     async function markRead(user_id: string, ids: number[] | null) {
+      if (ids?.length === 0) return { unread: await unread(user_id) };
       const chosen = ids ? `AND id IN (${ids.map(() => "?").join(", ")})` : "";
       await ctx.db.exec(`UPDATE items SET read_at = ? WHERE user_id = ? AND read_at IS NULL ${chosen}`,
         [Date.now(), user_id, ...(ids ?? [])],
@@ -47,11 +85,13 @@ export default {
 
     // A muted notification is still in the inbox, already read, so nothing is lost.
     ctx.hook.on("notify.before", async ({ input_json }) => {
-      const { user_id, thing_id, topic, title, body } = JSON.parse(input_json);
-      const muted = await isMuted(user_id, thing_id ?? null, topic ?? null);
+      const { user_id, title, body, ...about } = JSON.parse(input_json);
+      const thing_id = about.thing_id || null;
+      const topic = about.topic || null;
+      const muted = await isMuted(user_id, thing_id, topic);
       const now = Date.now();
       await ctx.db.exec("INSERT INTO items (user_id, thing_id, topic, title, body, at, read_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        [user_id, thing_id ?? null, topic ?? null, title, body, now, muted ? now : null],
+        [user_id, thing_id, topic, title, body, now, muted ? now : null],
       );
       await ctx.db.exec("DELETE FROM items WHERE user_id = ? AND id NOT IN (SELECT id FROM items WHERE user_id = ? ORDER BY id DESC LIMIT ?)",
         [user_id, user_id, KEPT_PER_USER],
@@ -81,8 +121,13 @@ export default {
         };
       },
       async on_action(action, { call: { actor } }) {
-        const id = action.slice("read:".length);
-        await markRead(actor.id, id === "all" ? null : [Number(id)]);
+        if (action === "read:all") {
+          await markRead(actor.id, null);
+          return;
+        }
+        const id = /^read:([1-9]\d*)$/.exec(action)?.[1];
+        if (!id || !Number.isSafeInteger(Number(id))) throw new Error(`The inbox has no action "${action}".`);
+        await markRead(actor.id, [Number(id)]);
       },
     });
 
@@ -92,7 +137,7 @@ export default {
       permission: "viewer",
       input_schema: {
         type: "object",
-        properties: { unread_only: { type: "boolean" }, limit: { type: "integer", minimum: 1, maximum: KEPT_PER_USER } },
+        properties: { unread_only: { type: "boolean" }, limit: { type: "integer", minimum: 1, maximum: MAX_LISTED } },
       },
       handler: async ({ unread_only, limit }, { call: { actor } }) => ({
         unread: await unread(actor.id),
@@ -104,20 +149,36 @@ export default {
       name: "notifications_read",
       description: "Mark notifications as read. Leave ids out to mark them all.",
       permission: "viewer",
-      input_schema: { type: "object", properties: { ids: { type: "array", items: { type: "integer" }, minItems: 1, maxItems: 500 } } },
-      handler: ({ ids }, { call: { actor } }) => markRead(actor.id, ids ?? null),
+      input_schema: { type: "object", properties: { ids: { type: "array", items: { type: "integer" }, minItems: 1, maxItems: MAX_IDS } } },
+      handler: ({ ids }, { call: { actor } }) => markRead(actor.id, ids == null ? null : checkIds(ids)),
     });
 
     ctx.tool.register({
       name: "notifications_send",
-      description: "Notify someone in this workspace.",
+      description: "Notify someone in this workspace. It's in their inbox when delivered is true, when saved is true, or when reason is muted: then it was saved quietly, already read. Don't send it again in any of those cases.",
       permission: "member",
       input_schema: {
         type: "object",
-        properties: { user_id: { type: "string" }, title: { type: "string" }, body: { type: "string" }, topic: { type: "string" } },
+        properties: { user_id: { type: "string" }, title: { type: "string" }, body: { type: "string" }, topic: { type: "string", maxLength: MAX_TOPIC } },
         required: ["user_id", "title", "body"],
       },
-      handler: ({ user_id, title, body, topic }, { call: { thing } }) => ctx.notify.send({ user_id, title, body, topic, thing_id: thing.id }),
+      async handler({ user_id, title, body, topic }, { call: { thing, actor } }) {
+        if (typeof user_id !== "string" || !user_id || /\s/.test(user_id)) throw new Error("Pick one person to notify, by their user id.");
+        for (const [name, text, most] of [["title", title, MAX_TITLE], ["body", body, MAX_BODY]] as const) {
+          if (typeof text !== "string" || !text.trim()) throw new Error(`A notification needs a ${name}.`);
+          if (text.length > most) throw new Error(`The ${name} can have up to ${most} characters.`);
+        }
+        checkTopic(topic);
+        const [recent] = await ctx.db.query("SELECT max(id) AS last FROM items WHERE user_id = ? AND thing_id = ?", [user_id, thing.id]);
+        // The person behind the call, so their agents share the limit.
+        if (!(await takeTurn(actor.user || actor.id, user_id))) throw new Error(`You already sent ${user_id} ${MAX_PER_MINUTE} notifications in the last minute. Wait a bit.`);
+
+        const result = await ctx.notify.send({ user_id, title, body, topic: topic || undefined, thing_id: thing.id });
+        if (result.delivered || result.reason === "muted") return result;
+        // No device showed it, but the hook above may have put it in the inbox.
+        const [saved] = await ctx.db.query("SELECT 1 FROM items WHERE user_id = ? AND thing_id = ? AND id > ?", [user_id, thing.id, recent.last ?? 0]);
+        return { saved: !!saved, ...result };
+      },
     });
 
     ctx.tool.register({
@@ -127,15 +188,20 @@ export default {
       input_schema: {
         type: "object",
         properties: {
-          thing_id: { type: "string" }, topic: { type: "string" }, until: { type: "integer", description: "Milliseconds since 1970." },
+          thing_id: { type: "string" }, topic: { type: "string", maxLength: MAX_TOPIC }, until: { type: "integer", description: "Milliseconds since 1970." },
         },
       },
       async handler({ thing_id, topic, until }, { call: { actor } }) {
-        if (until !== undefined && until <= Date.now()) throw new Error("That time has already passed.");
+        checkTopic(topic);
+        if (until != null && until <= Date.now()) throw new Error("That time has already passed.");
+        await forgetOldMutes();
         const id = crypto.randomUUID();
-        await ctx.db.exec("INSERT INTO mutes (id, user_id, thing_id, topic, until) VALUES (?, ?, ?, ?, ?)",
-          [id, actor.id, thing_id ?? null, topic ?? null, until ?? null],
+        // Counts and saves in one statement, so many at once can't slip past the limit.
+        const added = await ctx.db.exec(`INSERT INTO mutes (id, user_id, thing_id, topic, until) SELECT ?, ?, ?, ?, ?
+           WHERE (SELECT count(*) FROM mutes WHERE user_id = ?) < ?`,
+          [id, actor.id, thing_id || null, topic || null, until ?? null, actor.id, MAX_MUTES],
         );
+        if (added !== 1) throw new Error(`You already have ${MAX_MUTES} mute rules. Remove one with notifications_unmute first.`);
         return { id };
       },
     });
@@ -145,10 +211,10 @@ export default {
       description: "List what you've muted.",
       permission: "viewer",
       input_schema: { type: "object", properties: {} },
-      handler: (_input, { call: { actor } }) =>
-        ctx.db.query("SELECT id, thing_id, topic, until FROM mutes WHERE user_id = ? AND (until IS NULL OR until > ?)",
-          [actor.id, Date.now()],
-        ),
+      async handler(_input, { call: { actor } }) {
+        await forgetOldMutes();
+        return ctx.db.query("SELECT id, thing_id, topic, until FROM mutes WHERE user_id = ?", [actor.id]);
+      },
     });
 
     ctx.tool.register({

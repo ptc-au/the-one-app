@@ -94,10 +94,10 @@ test "a device enrolls, waits to be approved, proves its key and runs only what 
                     assert d.connect(server, "Box")? is .Pending { message } && message.contains("one device approve ${d.trust.device_id}")
                     let id = d.trust.device_id.clone()
                     decide_device(id, true)?
-                    let c = match d.connect(server, "Box")? { .Online { connection } => connection, _ => fail Failure { message: "not online" } }
+                    let c = match d.connect(server, "Box")? { .Online { connection, .. } => connection, _ => fail Failure { message: "not online" } }
                     // It asked to join only once.
                     assert d.trust.device_id == id && items_at(get("/api/devices")?, "devices").len() == 1
-                    assert d.is_connected(c) && !d.is_connected(c + 1)
+                    assert (try get("/relay/poll/${id}?connection=${c}")) is .Ok(_) && (try get("/relay/poll/${id}?connection=${c + 1}")) is .Err(_)
                     let fingerprint = text_at(items_at(get("/api/devices")?, "devices")[0], "fingerprint")
                     assert fingerprint == d.keys.fingerprint()
 
@@ -188,7 +188,7 @@ test "Stop in the Shell ends the turn at work, keeps what was said, and leaves t
                     assert d.connect("http://127.0.0.1:8780", "Box")? is .Pending { .. }
                     let id = d.trust.device_id.clone()
                     decide_device(id, true)?
-                    let c = match d.connect("http://127.0.0.1:8780", "Box")? { .Online { connection } => connection, _ => fail Failure { message: "not online" } }
+                    let c = match d.connect("http://127.0.0.1:8780", "Box")? { .Online { connection, .. } => connection, _ => fail Failure { message: "not online" } }
                     d.shell_user = text_at(get("/api/auth/me")?, "id")
                     let session = text_at(post("/api/things", "{\"workspace\":${quoted(own_workspace(get("/api/shell/snapshot")?)?)},\"type\":\"session\",\"name\":\"Chat\",\"toml\":${quoted("driver = \"claude-code\"\ndevice = \"${id}\"\n")}}")?, "id")
                     let w = Work.new()
@@ -286,7 +286,7 @@ test "a person allows, denies and always allows from the Shell, and sees what th
                     assert d.connect("http://127.0.0.1:8780", "Box")? is .Pending { .. }
                     let id = d.trust.device_id.clone()
                     decide_device(id, true)?
-                    let c = match d.connect("http://127.0.0.1:8780", "Box")? { .Online { connection } => connection, _ => fail Failure { message: "not online" } }
+                    let c = match d.connect("http://127.0.0.1:8780", "Box")? { .Online { connection, .. } => connection, _ => fail Failure { message: "not online" } }
                     let w = Work.new()
                     defer Work.stop(move w)
 
@@ -377,7 +377,7 @@ test "a question waits for its person even with full access, and their answer re
                     assert d.connect("http://127.0.0.1:8780", "Box")? is .Pending { .. }
                     let id = d.trust.device_id.clone()
                     decide_device(id, true)?
-                    let c = match d.connect("http://127.0.0.1:8780", "Box")? { .Online { connection } => connection, _ => fail Failure { message: "not online" } }
+                    let c = match d.connect("http://127.0.0.1:8780", "Box")? { .Online { connection, .. } => connection, _ => fail Failure { message: "not online" } }
                     d.shell_user = text_at(get("/api/auth/me")?, "id")
                     let w = Work.new()
                     defer Work.stop(move w)

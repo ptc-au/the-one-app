@@ -18,6 +18,8 @@ pub struct Node {
     data_json: str
     /// The Thing that holds the config, or `""`.
     config_thing: str
+    /// Which version of the config this is, or 0 without one.
+    revision: i64 = 0
 }
 
 /// `.None` when there is no such id, or when it or a workspace above it is in the archive.
@@ -25,7 +27,7 @@ pub fn Core.node(mut c: Core, id: str) -> Option<Node> needs { std.sys.Fs } fail
     if c.live_thing(id)? is .Some(t) {
         return .Some(Node {
             id: t.id.clone(), type_id: t.thing_type.clone(), title: t.name.clone(), parent_id: .Some(t.workspace_id.clone()), is_workspace: false,
-            config_toml: t.config_toml.clone(), data_json: t.data_json.clone(), config_thing: t.id.clone(),
+            config_toml: t.config_toml.clone(), data_json: t.data_json.clone(), config_thing: t.id.clone(), revision: t.revision,
         })
     }
     let w = try { c.store.get_workspace(id)? } catch {
@@ -45,6 +47,7 @@ pub fn Core.workspace_node(mut c: Core, w: one.core.store.Workspace) -> Node nee
         out.config_toml = t.config_toml.clone()
         out.data_json = t.data_json.clone()
         out.config_thing = t.id.clone()
+        out.revision = t.revision
     }
     out
 }
@@ -88,7 +91,7 @@ pub fn Core.role(mut c: Core, caller: one.core.world.Caller, id: str) -> one.cor
 }
 
 /// The same for one that `node` found.
-priv fn Core.role_on_node(mut c: Core, caller: one.core.world.Caller, id: str) -> one.core.world.Role needs { std.sys.Fs } fails { Fault } {
+pub fn Core.role_on_node(mut c: Core, caller: one.core.world.Caller, id: str) -> one.core.world.Role needs { std.sys.Fs } fails { Fault } {
     try {
         let on_thing = one.core.world.effective_role_on_thing(mut c.store, caller, id)?
         if on_thing != .None { return on_thing }
@@ -123,14 +126,16 @@ priv fn clean_name(name: str) -> str fails { Fault } {
 }
 priv const MAX_NAME: u64 = 256
 
-/// Fails when a config's `url` runs code or opens a file. The Shell opens a Thing's `url` whatever its type is.
+/// Fails unless a config's `url` is empty, a web or mail address, or a path on this server. The Shell opens a Thing's
+/// `url` whatever its type is.
 priv fn check_url(config: std.json.Value) fails { Fault } {
-    let start: str = ""
-    // Browsers skip spaces and control characters here, so `java\nscript:` counts too.
-    for b in std.bytes.of_str(std.text.ascii_lower_str(text_or(config, "url", ""))) { if b > 32 && b < 127 { start.push_byte(b) } }
-    for scheme in ["javascript:", "file:", "data:"] {
-        if start.starts_with(scheme) { fail bad_request("a url can't start with ${scheme}") }
-    }
+    let url = std.text.ascii_lower_str(text_or(config, "url", ""))
+    if url.is_empty() { return }
+    // Browsers drop these, so what they open could differ from what was checked.
+    for b in std.bytes.of_str(url) { if b < 32 || b == 127 { fail bad_request("a url can't have control characters in it") } }
+    // Browsers read `//host` and `/\host` as another site.
+    let is_path = url.starts_with("/") && !url.starts_with("//") && !url.starts_with("/\\")
+    if !is_path && !["https://", "http://", "mailto:"].any({ s => url.starts_with(s) }) { fail bad_request("a url must start with https://, http://, mailto: or a single /") }
 }
 
 /// What the caller can see under `parent`, or everywhere. `type_id` narrows it down.
@@ -166,7 +171,7 @@ pub fn Core.things_in(mut c: Core, caller: one.core.world.Caller, workspace_id: 
     let things = try { one.core.world.visible_things(mut c.store, caller, workspace_id)? } catch { e => fail store_fault(e) }
     [Node {
         id: t.id.clone(), type_id: t.thing_type.clone(), title: t.name.clone(), parent_id: .Some(t.workspace_id.clone()), is_workspace: false,
-        config_toml: t.config_toml.clone(), data_json: t.data_json.clone(), config_thing: t.id.clone(),
+        config_toml: t.config_toml.clone(), data_json: t.data_json.clone(), config_thing: t.id.clone(), revision: t.revision,
     } for t in things if t.id != hidden]
 }
 
@@ -181,22 +186,31 @@ priv struct NewNode {
     is_private: bool = false
 }
 
-/// Makes a Thing or workspace. It takes the member role in the workspace it goes in, or the admin role for a type that
-/// has to be signed. Whoever makes a
-/// workspace is its admin.
+/// The role it takes in a workspace to put a Thing of this type there: member, editor for a plain workspace, and admin
+/// for a type that has to be signed.
+pub fn Core.role_to_add(c: Core, type_id: str) -> one.core.world.Role {
+    if c.shape_of(type_id).is_signed { .Admin } else if type_id == PLAIN_WORKSPACE { .Editor } else { .Member }
+}
+
+/// Makes a Thing or workspace, for a caller with the `role_to_add` in the workspace it goes in. Any person can make a
+/// plain workspace at the top. Whoever makes a workspace is its admin.
 pub fn Core.create(mut c: Core, caller: one.core.world.Caller, new: NewNode) -> Node needs { Base } fails { Fault } {
     let title = clean_name(new.title)?
-    let settings = c.settings_for_new(caller, new.type_id, new.config)?
+    let settings = c.with_device_id(caller, new.type_id, empty_object(), c.settings_for_new(caller, new.type_id, new.config)?)?
     let config = config_of(settings.config_toml, settings.data_json)
     check_url(config)?
     let is_signed = c.shape_of(new.type_id).is_signed
     match new.parent_id {
         .Some(p) => {
-            let above = c.need(caller, p, if is_signed { .Admin } else { .Member })?
+            let above = c.need(caller, p, c.role_to_add(new.type_id))?
             if !above.is_workspace { fail bad_request("'${above.title}' is not a workspace") }
         },
-        .None => if !new.is_workspace || !c.is_network_owner(caller)? { fail forbidden("only the network's owner can do that at the top") },
+        .None => {
+            if caller is .Agent { .. } { fail forbidden("only a person can make a workspace at the top, not an agent") }
+            if !new.is_workspace || (new.type_id != PLAIN_WORKSPACE && !c.is_network_owner(caller)?) { fail forbidden("only a workspace can go at the top") }
+        },
     }
+    c.check_device_settings(caller, new.parent_id ?? "", new.type_id, title, empty_object(), config)?
     if is_signed && !members(config).is_empty() {
         fail bad_request("make it empty first, because what gets signed names the Thing it's for")
     }
@@ -261,12 +275,14 @@ pub fn Core.save_toml(mut c: Core, caller: one.core.world.Caller, id: str, confi
 pub fn Core.save_config(
     mut c: Core, caller: one.core.world.Caller, n: Node, config_toml: str, data_json: str, revision: Option<i64>, changed: Vec<str>,
 ) needs { Base } fails { Fault } {
-    let config = config_of(config_toml, data_json)
+    let next = c.with_device_id(caller, n.type_id, n.config(), StoredConfig { config_toml: config_toml.clone(), data_json: data_json.clone() })?
+    let config = config_of(next.config_toml, next.data_json)
     check_url(config)?
     c.check_run_settings(caller, n, config)?
+    if !c.runs_agents(n.type_id) { c.check_device_settings(caller, n.id, n.type_id, n.title, n.config(), config)? }
     c.check_context(n.id, n.type_id, config)?
     c.check_not_older(n, config)?
-    c.store_config(caller, n, config_toml, data_json, revision, changed)?
+    c.store_config(caller, n, next.config_toml, next.data_json, revision, changed)?
 }
 
 /// Saves a config that was checked, or that Core made itself.
@@ -330,30 +346,139 @@ pub fn Core.move_to(mut c: Core, caller: one.core.world.Caller, id: str, to: str
     c.announce(caller, "thing.updated", id, n.type_id, ["parent"])
 }
 
-/// Moves a Thing or workspace to the archive, where it can be restored from.
+/// Moves a Thing or workspace to the archive, where it can be restored from. A workspace stays while an agent is at
+/// work in it, and so does a session while its own is: nobody could stop that one any more.
 pub fn Core.delete(mut c: Core, caller: one.core.world.Caller, id: str) needs { Base } fails { Fault } {
     let n = c.need_to_change(caller, id)?
     if n.is_workspace { let _ = c.need(caller, id, .Admin)? }
-    if n.parent_id is .None { fail bad_request("the top workspace can't be deleted") }
+    if n.is_workspace {
+        for w in try { c.store.list_workspaces()? } catch { e => fail store_fault(e) } {
+            if w.path_ids().contains(id) && c.is_at_work(w.id)? { fail conflict("an agent is still working in '${n.title}': stop it first") }
+        }
+    }
+    c.put_away(caller, n)?
+}
+
+/// Archives what `caller` was found to be allowed to.
+pub fn Core.put_away(mut c: Core, caller: one.core.world.Caller, n: Node) needs { Base } fails { Fault } {
+    let id = n.id
+    let .Some(parent) = n.parent_id else { fail bad_request("the top workspace can't be deleted") }
     try {
+        if !n.is_workspace && c.store.get_workspace(parent)?.opens_with == .Some(id.clone()) {
+            fail bad_request("this holds the settings of the workspace it's in, so delete that instead")
+        }
         if n.is_workspace { c.store.archive_workspace(id)? } else { c.store.archive_thing(id)? }
-    } catch { e => fail store_fault(e) }
+    } catch {
+        Fault { status, message } => fail Fault { status, message },
+        e => fail store_fault(e),
+    }
     c.audit(caller, "thing.delete", id)?
     c.announce(caller, "thing.deleted", id, n.type_id, [])
 }
 
+/// The role it takes on a Thing or workspace itself to delete it or bring it back.
+pub fn Core.role_to_restore(c: Core, type_id: str, is_workspace: bool) -> one.core.world.Role {
+    if is_workspace || c.shape_of(type_id).is_signed { .Admin } else { .Editor }
+}
+
+/// Takes a Thing or workspace out of the archive again, for whoever could have deleted it and could still make it where
+/// it was. One that isn't in there stays as it is.
+pub fn Core.restore(mut c: Core, caller: one.core.world.Caller, id: str) needs { Base } fails { Fault } {
+    let gone = not_found("there is no Thing '${id}'")
+    let role = c.role_on_node(caller, id)?
+    if role == .None { fail gone }
+    try {
+        let found = try c.store.get_thing(id)
+        let (type_id, parent, archived_at, is_workspace) = match found {
+            .Ok(t) => (t.thing_type.clone(), Option.Some(t.workspace_id.clone()), t.archived_at, false),
+            .Err(_) => { let w = c.store.get_workspace(id)?; (w.kind.clone(), w.parent_id.clone(), w.archived_at, true) },
+        }
+        let needed = c.role_to_restore(type_id, is_workspace)
+        if role < needed { fail forbidden("this needs the ${needed.name()} role on it") }
+        if parent is .Some(p) && c.role_on_node(caller, p)? < c.role_to_add(type_id) { fail forbidden("you can't add things any more to the workspace it was in") }
+        if parent is .Some(p) && c.store.is_archived(p)? { fail conflict("the workspace it was in is in the archive too: restore that first") }
+        if archived_at is .None { return }
+        if is_workspace { c.store.restore_workspace(id)? } else { c.store.restore_thing(id)? }
+        c.audit(caller, "thing.restore", id)?
+        c.announce(caller, "thing.updated", id, type_id, ["archived"])
+    } catch {
+        Fault { status, message } => fail Fault { status, message },
+        one.core.store.StoreError.NotFound => fail gone,
+        e => fail store_fault(e),
+    }
+}
+
+/// A workspace that holds other things, for a caller with at least `needed`. A session is a workspace too, but it has
+/// actions of its own.
+pub fn Core.need_folder(mut c: Core, caller: one.core.world.Caller, id: str, needed: one.core.world.Role) -> Node needs { std.sys.Fs } fails { Fault } {
+    let n = c.need(caller, id, needed)?
+    if !n.is_workspace || c.runs_agents(n.type_id) { fail bad_request("'${n.title}' is not a workspace") }
+    n
+}
+
 /// Lets `from` use `to` under `label`. `allow` limits where a secret may go through it. The caller needs
-/// the editor role on both, so nobody can connect their way to a secret they don't manage.
+/// the editor role on both, so nobody can connect their way to a secret they don't manage. What is on a device takes that
+/// device's owner: `from` acts there as whoever opens it, and that can be them.
 pub fn Core.connect(
     mut c: Core, caller: one.core.world.Caller, from: str, to: str, label: str, allow: Vec<one.core.crypto.AllowRule>,
 ) needs { Base } fails { Fault } {
     let a = c.need(caller, from, .Editor)?
     let b = c.need(caller, to, .Editor)?
     if a.config_thing == "" || b.config_thing == "" { fail bad_request("a plain workspace can't be connected") }
+    let device = text_or(b.config(), "device", "")
+    if !device.is_empty() && !c.decides_for(caller, to, device)? { fail forbidden("only the person whose device runs '${b.title}' can connect something to it") }
+    if b.type_id == one.core.store.SERVER_ENCRYPTED { check_secret_rules(allow)? }
     try {
-        let _ = c.store.create_connection(one.core.store.NewConnection { from_thing: a.config_thing, to_thing: b.config_thing, label: label.clone(), allow_rules: allow.clone() })?
+        let _ = c.store.create_connection(one.core.store.NewConnection { from_thing: a.config_thing.clone(), to_thing: b.config_thing.clone(), label: label.clone(), allow_rules: allow.clone(), created_by: person_of(caller) })?
     } catch { e => fail store_fault(e) }
     c.audit(caller, "thing.connect", from)?
+    c.announce(caller, "thing.updated", a.id, a.type_id, connection_changes(a.config(), label))
+}
+
+/// Takes back what `from` may use as `label`, or only the one to `to` with that name. It takes the editor role on `from`,
+/// or on the other end: whoever manages a secret can always take it back.
+pub fn Core.disconnect(mut c: Core, caller: one.core.world.Caller, from: str, label: str, to: Option<str>) needs { Base } fails { Fault } {
+    let gone = not_found("there is no Thing '${from}'")
+    let .Some(a) = c.node(from)? else { fail gone }
+    let role = c.role_on_node(caller, from)?
+    let (cut, kept) = (0u64, 0u64)
+    for conn in c.connections(from)? {
+        if conn.label != label || (to is .Some(other) && conn.to_thing != other) { continue }
+        if role < .Editor && c.role(caller, conn.to_thing)? < .Editor { kept += 1; continue }
+        try { c.store.delete_connection(conn.id)? } catch { e => fail store_fault(e) }
+        cut += 1
+    }
+    if cut == 0 {
+        if role == .None { fail gone }
+        if kept > 0 { fail forbidden("this needs the editor role on '${a.title}' or on what it's connected to") }
+        fail not_found("'${a.title}' has no connection called '${label}'")
+    }
+    c.audit(caller, "thing.disconnect", from)?
+    c.announce(caller, "thing.updated", a.id, a.type_id, connection_changes(a.config(), label))
+}
+
+/// What a connection called `label` changes about a Thing: its connections, and each key of its config that names this
+/// one. So a plugin that listens for its settings hears of it when the secret they name is there.
+priv fn connection_changes(config: std.json.Value, label: str) -> Vec<str> {
+    let out = ["connections"]
+    for m in members(config) { if names_label(m.value, label) { out.push(m.key.clone()) } }
+    out
+}
+
+priv fn names_label(v: std.json.Value, label: str) -> bool {
+    if label.is_empty() { return false }
+    if v.as_str_view() is .Some(said) { return said == label }
+    for m in members(v) { if names_label(m.value, label) { return true } }
+    if v.is_array() { for i in 0..v.len() { if v.at_view(i) is .Some(item) && names_label(item, label) { return true } } }
+    false
+}
+
+/// Tells of a new value in the secret `id`: about the secret, and about each Thing that's connected to it.
+pub fn Core.announce_secret(mut c: Core, caller: one.core.world.Caller, id: str) needs { std.sys.Fs } fails { Fault } {
+    c.announce(caller, "thing.updated", id, one.core.store.SERVER_ENCRYPTED, ["secret"])
+    for conn in try { c.store.list_connections_to(id)? } catch { e => fail store_fault(e) } {
+        if c.node(conn.from_thing)? is .Some(n) { c.announce(caller, "thing.updated", n.id, n.type_id, connection_changes(n.config(), conn.label)) }
+    }
 }
 
 /// Queues an event about a Thing. Plugins get it once the locks are free.

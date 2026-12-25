@@ -1,0 +1,136 @@
+/// What the Shell remembers when it closes: which tabs and panes were open, and everything half written. A secret is
+/// never part of it.
+namespace one.shell
+
+fn list_of(rows: Vec<str>) -> str { "[${std.text.join(rows, ",")}]" }
+
+/// How many of the tools that the person stopped are remembered.
+const HALTED_MAX: u64 = 200
+
+/// Everything to remember, as JSON.
+pub fn App.keep(a: App) -> str {
+    let chats: Vec<str> = []
+    for c in a.chats { if !c.draft.text.is_empty() { chats.push("{\"session\":${quoted(c.session)},\"text\":${quoted(c.draft.text)}}") } }
+    let units: Vec<str> = []
+    for u in a.units { if u.is_dirty() { units.push("{\"thing\":${quoted(u.thing)},\"base\":${quoted(u.base)},\"text\":${quoted(u.edit.text)},\"note\":${quoted(u.note.text)},\"raw\":${u.raw}}") } }
+    // Without the tickets, which are secret and don't last.
+    let web = ["{\"key\":${t.key},\"workspace\":${quoted(t.workspace)},\"thing\":${quoted(t.thing)},\"title\":${quoted(t.title)},\"url\":${quoted(display_url(t.url))}}" for t in a.web if !t.closing]
+    let terms = ["{\"id\":${quoted(t.id)},\"dir\":${quoted(t.dir)}}" for t in a.terms]
+    let gone = ["{\"id\":${quoted(x.id)},\"workspace\":${quoted(x.workspace)},\"title\":${quoted(x.title)},\"at\":${x.at}}" for x in a.deleted]
+    // A new session that Core doesn't have yet only counts once something is written in it.
+    let fresh = "null"
+    let empty = ""
+    if a.fresh is .Some(f) {
+        if a.chat_ix(f.id) is .Some(c) && !a.chats[c].draft.text.is_empty() {
+            fresh = "{\"id\":${quoted(f.id)},\"workspace\":${quoted(f.workspace)},\"driver\":${quoted(f.driver)},\"device\":${quoted(f.device)},\"model\":${quoted(f.model)},\"effort\":${quoted(f.effort)},\"mode\":${quoted(f.mode)},\"cwd\":${quoted(f.cwd)}}"
+        } else { empty = f.id.clone() }
+    }
+    let areas = ["{\"owner\":${quoted(x.owner)},\"session\":${x.is_session},\"focused\":${x.focused},\"root\":${x.root.keep()}}" for x in a.areas if x.owner != empty]
+    "{\"open\":${quoted(a.areas[a.at].owner)},\"workspace\":${quoted(a.workspace)},\"next\":${a.next_key},\"rail\":${a.rail},\"folded\":${list_of([quoted(x) for x in a.folded])},\"finished\":${list_of([quoted(x) for x in a.finished])},\"halted\":${list_of([quoted(x) for x in a.halted[std.u64.saturating_sub(a.halted.len(), HALTED_MAX)..a.halted.len()]])},\"fresh\":$fresh,\"areas\":${list_of(areas)},\"web\":${list_of(web)},\"terms\":${list_of(terms)},\"chats\":${list_of(chats)},\"units\":${list_of(units)},\"deleted\":${list_of(gone)}}\n"
+}
+
+fn PaneNode.keep(n: PaneNode) -> str {
+    match n {
+        .Group { id, tabs, active } => "{\"id\":$id,\"active\":$active,\"tabs\":${list_of(["{\"id\":${t.id},\"pinned\":${t.pinned},${t.view.keep()}}" for t in tabs])}}"
+        .Split { id, axis, children, shares } => "{\"id\":$id,\"across\":${axis == .Horizontal},\"shares\":${list_of(["$s" for s in shares])},\"children\":${list_of([c.keep() for c in children])}}"
+    }
+}
+
+fn ViewRef.keep(r: ViewRef) -> str {
+    let (kind, at) = match r {
+        .Chat { session } => ("chat", session.clone()), .Web { key } => ("web", "$key"), .Diff { repo } => ("code", repo.clone()), .Terminal { id } => ("terminal", id.clone())
+        .Things { workspace } => ("things", workspace.clone()), .Unit { thing } => ("unit", thing.clone()), .Devices => ("devices", ""), .Settings => ("settings", "")
+    }
+    "\"view\":${quoted(kind)},\"at\":${quoted(at)}"
+}
+
+fn read_view(v: std.json.Value) -> Option<ViewRef> {
+    let at = text_at(v, "at")
+    match text_at(v, "view") {
+        "chat" => .Some(.Chat { session: at }), "web" => .Some(.Web { key: std.num.parse_u64(at) ?? 0 }), "code" => .Some(.Diff { repo: at }), "terminal" => .Some(.Terminal { id: at })
+        "things" => .Some(.Things { workspace: at }), "unit" => .Some(.Unit { thing: at }), "devices" => .Some(.Devices), "settings" => .Some(.Settings), _ => .None
+    }
+}
+
+/// Reads panes back. Nothing when any part of them makes no sense. `ids` collects what is taken.
+fn read_node(v: std.json.Value, mut ids: Vec<u64>) -> Option<PaneNode> {
+    let id = count_at(v, "id")
+    if id == 0 || ids.contains(id) { return .None }
+    ids.push(id)
+    if v.get_first_view("tabs") is .Some(rows) {
+        let active = count_at(v, "active")
+        let tabs: Vec<Tab> = []
+        for i in 0..rows.len() { if rows.at_view(i) is .Some(row) {
+            let n = count_at(row, "id")
+            if n == 0 || ids.contains(n) { return .None }
+            ids.push(n)
+            tabs.push(Tab { id: n, view: read_view(row)?, pinned: flag_at(row, "pinned") })
+        } }
+        if tabs.find_index({ t => t.id == active }) is .None { return .None }
+        return .Some(.Group { id, tabs: move tabs, active })
+    }
+    let shares = each(v, "shares", |x| (x.as_f64() ?? 0.0).to_f32())
+    let children: Vec<PaneNode> = []
+    if v.get_first_view("children") is .Some(rows) { for i in 0..rows.len() { if rows.at_view(i) is .Some(row) { children.push(read_node(row, mut ids)?) } } }
+    let sum: f32 = 0.0
+    for s in shares { if !(s > 0.0) { return .None }; sum += s }
+    if children.len() < 2 || shares.len() != children.len() { return .None }
+    .Some(.Split { id, axis: if flag_at(v, "across") { .Horizontal } else { .Vertical }, children: move children, shares: [s / sum for s in shares] })
+}
+
+fn read_area(v: std.json.Value) -> Option<Area> {
+    let owner = text_at(v, "owner")
+    let is_session = flag_at(v, "session")
+    let root = v.get_first_view("root")?
+    let ids: Vec<u64> = []
+    let node = read_node(root, mut ids)?
+    let next: u64 = 0
+    for n in ids { next = std.num.max(next, n) }
+    let area = Area { owner: owner.clone(), key: owner.clone(), is_session, root: move node, focused: count_at(v, "focused"), next: next + 1 }
+    // A session without its own chat is no use.
+    if is_session && area.find(.Chat { session: owner }) is .None { return .None }
+    if area.pane(area.focused) is .None { area.focused = area.panes()[0].id }
+    .Some(move area)
+}
+
+/// Puts back what `keep` wrote, over the first snapshot. What no longer exists on the server is left out here or by
+/// `settle`, which comes after it.
+pub fn App.restore(mut a: App, text: str) {
+    let v = try { std.json.Value.parse(text)? } catch { _ => return }
+    let areas: Vec<Area> = []
+    if v.get_first_view("areas") is .Some(rows) { for i in 0..rows.len() { if rows.at_view(i) is .Some(row) && read_area(row) is .Some(x) { if areas.find_index({ y => y.owner == x.owner }) is .None { areas.push(x.clone()) } } } }
+    a.next_key = std.num.max(a.next_key, count_at(v, "next"))
+    a.rail = flag_at(v, "rail")
+    a.folded = [x.clone() for x in words_at(v, "folded") if a.world.workspace_ix(x) is .Some(_)]
+    a.finished = words_at(v, "finished")
+    a.halted = words_at(v, "halted")
+    a.deleted = each(v, "deleted", |x| Gone { id: text_at(x, "id"), workspace: text_at(x, "workspace"), title: text_at(x, "title"), at: count_at(x, "at") })
+    for c in each(v, "chats", |x| (text_at(x, "session"), text_at(x, "text"))) { a.chats.push(Chat { session: c.0.clone(), draft: Edit { text: c.1.clone(), at: c.1.len(), mark: c.1.len(), many: true } }) }
+    if v.get_first_view("fresh") is .Some(f) && f.is_object() && a.world.workspace_ix(text_at(f, "workspace")) is .Some(_) {
+        let s = Session { id: text_at(f, "id"), workspace: text_at(f, "workspace"), title: NEW_TITLE.clone(), driver: text_at(f, "driver"), device: text_at(f, "device"), model: text_at(f, "model"), effort: text_at(f, "effort"), mode: text_at(f, "mode"), cwd: text_at(f, "cwd"), updated_at: a.now }
+        a.world.sessions.push(s.clone())
+        a.fresh = .Some(move s)
+        // Nothing asks Core for it any more, so the first message does.
+        a.fresh_failed = true
+    }
+    for u in each(v, "units", |x| Unit { thing: text_at(x, "thing"), base: text_at(x, "base"), edit: Edit.of(text_at(x, "text"), true), note: Edit.of(text_at(x, "note"), true), raw: flag_at(x, "raw") }) {
+        if a.world.thing_ix(u.thing) is .Some(_) { a.units.push(u.clone()) }
+    }
+    for t in each(v, "web", |x| WebTab { key: count_at(x, "key"), workspace: text_at(x, "workspace"), thing: text_at(x, "thing"), title: text_at(x, "title"), url: text_at(x, "url"), address: "" }) {
+        // The page of a Thing needs a new ticket, and is gone with the Thing.
+        let home = match a.world.thing_ix(t.thing) { .Some(i) => address_of(a.world.things[i].url, a.server), .None => "" }
+        if (!t.thing.is_empty() && home.is_empty()) || a.web_ix(t.key) is .Some(_) { continue }
+        let url = with_ticket(t.url, home)
+        a.web.push(WebTab { address: display_url(url), typing: url.is_empty(), url, ..t.clone() })
+    }
+    for (id, dir) in each(v, "terms", |x| (text_at(x, "id"), text_at(x, "dir"))) { a.make_term(id, dir) }
+    let pages = [t.key for t in a.web]
+    let shells = [t.id.clone() for t in a.terms]
+    for x in mut areas { x.prune({ r => match r { .Web { key } => pages.contains(key), .Terminal { id } => shells.contains(id), _ => true } }) }
+    a.areas = move areas
+    if a.areas.is_empty() { return }
+    let open = text_at(v, "open")
+    a.at = a.area_ix(open) ?? 0
+    a.workspace = text_at(v, "workspace")
+    a.wants_keys = true
+}

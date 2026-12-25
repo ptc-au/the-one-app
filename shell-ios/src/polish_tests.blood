@@ -1,0 +1,258 @@
+/// Sheets that slide, buttons that wake up, and what a card says, driven through the same functions as `ios_tests.blood`.
+namespace one.shell_ios
+
+/// A tap with motion, which leaves what comes next waiting for the host to ask which way it moves.
+fn Host.nudge(mut t: Host, label: str) needs { ui.WindowHost } {
+    let .Some((x, y)) = t.find(label) else { dbg(label.clone()); assert false; return }
+    t.moving(ui.engine.EV_DOWN, (x * 16.0).to_i32(), (y * 16.0).to_i32())
+    t.moving(ui.engine.EV_UP, (x * 16.0).to_i32(), (y * 16.0).to_i32())
+}
+
+test "sheets rise and sink, and a session that starts takes their place" {
+    provide { ui.WindowHost } {
+        let t = Host.team()
+        t.nudge("New session")
+        // The page before it is still there for its picture.
+        assert t.shows("the One App") && phone_turn(t.h) == TURN_UP && phone_turn(t.h) == 0
+        t.frame()
+        t.nudge("Cancel")
+        assert t.shows("Start session") && phone_turn(t.h) == TURN_DOWN
+        t.frame()
+        assert t.shows("the One App")
+        t.tap("New session")
+        t.tap("Workspace")
+        t.nudge("New workspace")
+        assert phone_turn(t.h) == TURN_UP
+        t.frame()
+        t.nudge("Cancel")
+        assert phone_turn(t.h) == TURN_DOWN
+        t.frame()
+        t.write("Find the receipts")
+        t.nudge("Start session")
+        assert phone_turn(t.h) == TURN_DOWN
+        t.frame()
+        assert t.shows("Starting…")
+        t.nudge("Back")
+        assert phone_turn(t.h) == TURN_BACK
+        assert phone_close(t.h)
+    }
+}
+
+test "a menu opens the sheet to rename in, and less motion opens it at once" {
+    provide { ui.WindowHost } {
+        let t = Host.team()
+        t.hold("Read me")
+        t.url()
+        let v = std.json.Value.parse(t.url().replace(MENU_URL, "")) ?? std.json.Value.Null
+        assert phone_set_world(t.h, std.bytes.of_str("{\"host\":{\"chosen\":${number_at(v, "n") ?? -1},\"choice\":0}}")) && phone_turn(t.h) == TURN_UP
+        t.frame()
+        assert t.shows("Rename session")
+        t.tap("Cancel")
+        assert phone_turn(t.h) == 0 && !t.shows("Rename session")
+        assert phone_close(t.h)
+    }
+}
+
+/// Whether a finger that goes down at `y` can take the sheet with it.
+fn Host.lowers(mut t: Host, y: f32) -> bool needs { ui.WindowHost } { t.send(ui.engine.EV_DOWN, 195 * 16, (y * 16.0).to_i32(), ""); let yes = phone_lowers(t.h); t.send(ui.engine.EV_BLUR, 0, 0, ""); yes }
+
+test "a finger that moves down takes a sheet with it, and only a sheet" {
+    provide { ui.WindowHost } {
+        let t = Host.team()
+        assert !t.lowers(20.0) && !t.lowers(300.0)
+        t.tap("Read me")
+        t.tap("Session settings")
+        assert t.lowers(20.0) && t.lowers(300.0)
+        // One that is scrolled down goes back up first, but its top still works.
+        for name in ["Agent", "Access", "Device"] { t.tap(name) }
+        t.send(ui.engine.EV_RESIZE, 390 * 16, 320 * 16, "")
+        t.send(ui.engine.EV_MOVE, 195 * 16, 200 * 16, "")
+        t.send(ui.engine.EV_SCROLL, 0, -120 * 16, "")
+        assert !t.lowers(200.0) && t.lowers(20.0)
+        // While the finger is down the page under it shows, and letting go of it there closes the sheet without a turn.
+        assert t.world("{\"host\":{\"peek\":true}}") && t.shows("Back") && !t.shows("Archive session")
+        assert phone_set_world(t.h, std.bytes.of_str("{\"host\":{\"back\":true}}")) && phone_turn(t.h) == 0
+        t.frame()
+        assert t.shows("Session settings") && !t.shows("Archive session")
+        assert phone_close(t.h)
+    }
+}
+
+test "a new session needs something to do" {
+    provide { ui.WindowHost } {
+        let t = Host.team()
+        t.tap("New session")
+        assert t.disabled("Start session")
+        for blank in ["", "  \n "] {
+            t.write(blank)
+            assert t.disabled("Start session")
+            t.tap("Start session")
+            t.update(.Start)
+            t.frame()
+            assert t.action().is_empty() && t.shows("Start session") && t.field().contains("First message")
+        }
+        t.write("Find the receipts")
+        assert !t.disabled("Start session")
+        assert phone_close(t.h)
+    }
+}
+
+test "going back from a new workspace goes on typing the first message" {
+    provide { ui.WindowHost } {
+        let t = Host.team()
+        t.tap("New session")
+        t.write("Book the flights")
+        t.tap("Workspace")
+        assert t.field().is_empty()
+        t.tap("New workspace")
+        t.tap("Cancel")
+        assert t.field().contains("First message") && t.draft() == "Book the flights"
+        assert phone_close(t.h)
+    }
+}
+
+test "a preview has no marks, whatever the Markdown" {
+    for (source, plain) in [
+        ("I *think* it's _done_", "I think it's done"), ("See [the docs](https://example.com/a_b) now", "See the docs now"), ("***Very*** ~~old~~ `x`", "Very old x")
+        ("2 * 3 * 4 and snake_case_name", "2 * 3 * 4 and snake_case_name"), ("# Plan\n\n1. One\n2. Two", "Plan 1. One 2. Two"), ("I **found", "I found"), ("```sh\nls -la\n```", "ls -la")
+    ] { assert unmarked(source) == plain }
+    assert unmarked("word ".repeat(1000)).len() <= 400
+}
+
+test "words that are bold and slanted are both" {
+    let p = lay("***both*** and **bold _too_** and *slanted*\n\n# Big *one*", .Reply, 340.0, |s, _, _| s.len().to_f32() * 8.0)
+    for (text, face) in [("both", FACE_BOLD_ITALIC), ("too", FACE_BOLD_ITALIC), ("bold", ui.FACE_SEMIBOLD), ("slanted", FACE_ITALIC)] { assert [r.face for r in p.pieces[0].runs if r.text == text] == [face] }
+    assert [r.face for r in p.pieces[1].runs] == [ui.FACE_BOLD, FACE_BOLD_ITALIC]
+}
+
+/// `TEAM` with an edit of `path` in place of its first command.
+fn editing(path: str, more: str = "") -> str { TEAM.replace("\"tool\":\"Bash\",\"kind\":\"command\",\"title\":\"Run a command\",\"command\":\"rm -rf build\",\"detail\":\"\"", "\"tool\":\"Edit\",\"kind\":\"edit\",\"title\":\"$path\",\"command\":\"$path\",\"detail\":{\"file_path\":\"$path\",\"old_string\":\"a\",\"new_string\":\"b\"$more}") }
+
+test "an edit says the same on its card and once it was answered, and never the server's path or a hunk line" {
+    provide { ui.WindowHost } {
+        let t = Host.team()
+        assert t.world(editing("deploy.toml"))
+        t.tap("Deploy")
+        assert t.shows("Edit deploy.toml") && t.shows("-a\n+b") && !t.shows("Allow Edit?")
+        t.wait(500)
+        t.tap("Allow")
+        assert t.shows("Edit deploy.toml") && t.shows("Allowed")
+        assert phone_close(t.h)
+    }
+    let x = Approval { id: "1", tool: "Edit", title: "/w/app/etc/deploy.toml", command: "/w/app/etc/deploy.toml", detail: "", change: "@@ /w/app/etc/deploy.toml, every match\n@@ -1,2 +1,2 @@ [a]\n-a\n+b\n@@ -9 +9 @@\n-c\n+d" }
+    assert x.about() == "Edit deploy.toml" && x.shown_change("/w/app") == "-a\n+b\n\n-c\n+d"
+    // Where it is, when that isn't clear.
+    assert x.place("/w/app") == "etc/deploy.toml · Every match" && x.place("/home") == "/w/app/etc/deploy.toml · Every match"
+    let two = Approval { change: "@@ /w/a.ts\n-a\n+b\n@@ /w/b/c.ts\n+d", ..x.clone() }
+    assert two.about() == "Edit 2 files" && two.shown_change("/w") == "a.ts\n-a\n+b\n\nb/c.ts\n+d" && two.place("/w").is_empty()
+    let git = Approval { change: "diff --git a/x.py b/x.py\nindex 1..2\n--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n--- gone\n+++ here", ..x.clone() }
+    // What only looks like the name of a file is part of the change, and stays.
+    assert git.about() == "Edit x.py" && git.shown_change("") == "--- gone\n+++ here"
+    // No diff, but still a file.
+    assert Approval { change: "", ..x.clone() }.about() == "Edit deploy.toml"
+    assert Approval { tool: "Bash", title: "", command: "cat /w/a.txt", change: "", ..x }.about() == "cat /w/a.txt"
+}
+
+test "the buttons of a card are dim until they take taps" {
+    let a = App { card: "s/1", card_at: 1000, ms: 1000 }
+    assert a.lit() == DIM && !a.ready()
+    a.ms = 1000 + SETTLE_MS - LIGHT_MS / 2
+    assert a.lit() > DIM && a.lit() < 1.0 && !a.ready()
+    a.ms = 1000 + SETTLE_MS
+    assert a.lit() == 1.0 && a.ready()
+    provide { ui.WindowHost } {
+        let t = Host.team()
+        t.tap("Deploy")
+        assert t.shows("Allow") && t.disabled("Allow") && t.disabled("Deny") && (t.last & ui.ios.REQ_WANTS_FRAME) != 0
+        t.wait(500)
+        assert !t.disabled("Allow") && !t.disabled("Deny")
+        assert phone_close(t.h)
+    }
+}
+
+test "a tool that worked says nothing twice" {
+    provide { ui.WindowHost } {
+        let t = Host.team()
+        t.tap("Match receipts")
+        t.tap("Ran 4 steps · 1 failed · 1 denied")
+        t.tap("Done: ls -la")
+        // The row doesn't have all of what went in.
+        assert t.shows("ls -la /src") && t.shows("total 4") && !t.shows("Exit code 0")
+        assert t.world(TEAM.replace("ls -la /src", "ls -la")) && !t.shows("Input") && t.shows("total 4")
+        let long = "ls -la ${"folder/".repeat(20)}"
+        assert t.world(TEAM.replace("ls -la /src", long).replace("\"title\":\"ls -la\"", "\"title\":\"$long\"")) && t.shows("Input")
+        assert phone_close(t.h)
+    }
+}
+
+test "wide lines have room under them for the mark that says where they are" {
+    let wide = lay("one\n${"word ".repeat(60)}", .Mono, 200.0, |s, _, _| s.len().to_f32() * 8.0)
+    let p = wide.pieces[0]
+    assert p.over > 0.0 && foot_of(p) == FOOT
+    let bar = slide_bar(p, 200.0, 0.0, p.h + foot_of(p))
+    assert bar.y > p.h && bar.y + bar.h < p.h + foot_of(p) && bar.x == 0.0
+    let short = lay("one", .Mono, 200.0, |s, _, _| s.len().to_f32() * 8.0)
+    assert foot_of(short.pieces[0]) == 0.0
+}
+
+test "an agent that a device lost keeps its name" {
+    provide { ui.WindowHost } {
+        let t = Host.team()
+        assert t.world(TEAM.replace("\"title\":\"Read me\",\"driver\":\"claude-code\"", "\"title\":\"Read me\",\"driver\":\"opencode\""))
+        t.tap("Read me")
+        t.tap("Session settings")
+        assert t.value("Agent") == "OpenCode"
+        assert phone_close(t.h)
+    }
+}
+
+test "a secret has one line about where it goes" {
+    provide { ui.WindowHost } {
+        let t = Host.ready()
+        t.tap("Fix grants")
+        assert t.shows("Only goes to relay.example.com") && !t.shows("Claude Code never sees it")
+        assert t.world(SNAPSHOT.replace(",\"allow\":\"relay.example.com\"", "")) && t.shows("Claude Code never sees it")
+        assert phone_close(t.h)
+    }
+}
+
+test "a device that waits says so in one line" {
+    provide { ui.WindowHost } {
+        let t = Host.ready()
+        assert t.value("Devices") == "Needs approval" && !t.shows("1 device waiting") && t.place("Devices").3 == 52.0
+        assert phone_close(t.h)
+    }
+}
+
+test "large text still says that the server is away" {
+    provide { ui.WindowHost } {
+        let t = Host.ready()
+        for scale in ["1.0", "1.45"] {
+            assert t.world("{\"host\":{\"text_scale\":$scale,\"link\":\"offline\"}}") && t.count("Offline") == 1
+        }
+        assert phone_close(t.h)
+    }
+}
+
+test "the version is in a card with Sign out" {
+    provide { ui.WindowHost } {
+        let t = Host.ready()
+        t.send(ui.engine.EV_RESIZE, 390 * 16, 1200 * 16, "")
+        t.tap("Settings")
+        let (x, y, _, _) = t.place("Version")
+        assert x == SIDE + CARD && x == t.place("Server").0 && t.place("Sign out").1 - y < 70.0
+        assert phone_close(t.h)
+    }
+}
+
+test "what a menu is about stands out" {
+    provide { ui.WindowHost } {
+        let t = Host.team()
+        t.hold("Read me")
+        t.url()
+        let row = std.json.Value.parse(t.url().replace(MENU_URL, "")) ?? std.json.Value.Null
+        let .Some(lift) = row.get_first_view("lift") else { assert false; return }
+        assert number_at(lift, "x") == .Some(8) && number_at(lift, "w") == .Some(374) && number_at(lift, "h") == .Some(62)
+        assert phone_close(t.h)
+    }
+}

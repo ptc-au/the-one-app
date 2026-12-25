@@ -2,45 +2,137 @@ namespace one.core.crypto
 
 /// One place a connection may send its secret.
 ///
-/// `host` is an exact host, or `*.example.com` for any host below `example.com` (not
-/// `example.com` itself). Add `:port` for a port other than the scheme's own. `path_prefix` starts
-/// with `/` and matches whole segments, so `/calendar` allows `/calendar/v3` but not
-/// `/calendar_evil`. `/` allows every path. A rule that breaks these forms allows nothing.
+/// `host` is an exact lowercase host, or `*.example.com` for any host below `example.com` (not
+/// `example.com` itself). A wildcard never matches an IP address or `localhost`. Add `:port` for a port
+/// other than 443. `path_prefix` starts with `/` and matches whole segments, so `/calendar` allows
+/// `/calendar` and `/calendar/v3` but not `/calendar_evil`. `/calendar/` means the same, and `/` allows
+/// every path. A rule that breaks these forms allows nothing.
 @derive(std.Eq, std.Show, std.Json)
 pub struct AllowRule { host: str, path_prefix: str }
 
-/// Whether `url` matches one of `rules`. Check every redirect target too, and fetch
-/// `std.url.parse(url).href()`, so the client requests the same URL that was checked.
+/// Whether a secret may be sent to `url`: HTTPS only, and only where one of `rules` allows. Check every
+/// redirect target too.
+///
+/// The HTTP client splits a URL with the same `std.url.parse_view`, so what was checked is what gets
+/// requested. Nothing is cleaned up first: a URL that needs it is refused.
 pub fn url_allowed(url: str, rules: [AllowRule]) -> bool {
-    let u = try { std.url.parse(url)? } catch { std.Malformed { .. } => return false }
-    if u.scheme != "https" && u.scheme != "http" { return false }
-    if u.host.is_empty() || !u.userinfo.is_empty() { return false }
-    // A secret handle (`__secret_<tag>_<id>__`) in the host would send the secret to a DNS server.
-    if u.host.contains("__") { return false }
-    // Servers disagree on whether an encoded slash or backslash splits a path.
-    let path = std.text.ascii_lower_str(u.path)
-    if path.contains("%2f") || path.contains("%5c") { return false }
+    for b in std.bytes.of_str(url) { if b <= 32 || b >= 127 || b == '\\' { return false } }
+    let u = try { std.url.parse_view(url)? } catch { std.Malformed { .. } => return false }
+    if !std.text.eq_ignore_ascii_case(u.scheme, "https") || has_user(url) { return false }
+    let host = std.text.ascii_lower_str("${u.host}")
+    // An escape in the host could spell out a secret handle (`__secret_<tag>_<id>__`), and looking the
+    // host up would send it to a DNS server.
+    if host.is_empty() || host.contains("%") || host.contains("__") { return false }
+    let port = u.port ?? 443
+    if port == 0 { return false }
+    if port != 443 { host.push(":$port") }
+    let path = if u.path.is_empty() { "/" } else { "${u.path}" }
+    if !path_is_plain(path) { return false }
     for rule in rules {
-        if host_matches(u, rule.host) && path_matches(u.path, rule.path_prefix) { return true }
+        if host_matches(host, rule.host) && path_matches(path, rule.path_prefix) { return true }
     }
     false
 }
 
-priv fn host_matches(u: std.url.Url, rule: str) -> bool {
-    let want = std.text.ascii_lower_str(rule)
-    let host = u.host.clone()
-    if u.port is .Some(p) {
-        host.push(":$p")
+/// Whether there is an `@` before the path, even one with nothing in front of it.
+priv fn has_user(url: str) -> bool {
+    let rest = url.split("://")
+    for b in std.bytes.of_str(if rest.len() > 1 { rest[1] } else { url }) {
+        if b == '/' || b == '?' || b == '#' { return false }
+        if b == '@' { return true }
     }
-    if !want.starts_with("*.") { return want == host }
-    let suffix: str = want[1..want.len()]
+    false
+}
+
+/// The rules that allow exactly what `a` and `b` both allow.
+pub fn rules_in_both(a: [AllowRule], b: [AllowRule]) -> Vec<AllowRule> {
+    let out: Vec<AllowRule> = []
+    for x in a {
+        for y in b {
+            if !is_well_formed(x) || !is_well_formed(y) { continue }
+            let host = narrower(x.host, y.host, host_covers(x.host, y.host), host_covers(y.host, x.host)) ?? continue
+            let (p, q) = (without_end_slash(x.path_prefix), without_end_slash(y.path_prefix))
+            let path = narrower(p, q, path_matches(q, p), path_matches(p, q)) ?? continue
+            let rule = AllowRule { host, path_prefix: path }
+            if !out.contains(rule) { out.push(rule) }
+        }
+    }
+    out
+}
+
+/// The one of `x` and `y` that lies inside the other, or `.None` when they have nothing in common.
+priv fn narrower(x: str, y: str, x_covers_y: bool, y_covers_x: bool) -> Option<str> {
+    if x_covers_y { .Some(y.clone()) } else if y_covers_x { .Some(x.clone()) } else { .None }
+}
+
+/// Whether every host that `inner` stands for matches `outer`.
+priv fn host_covers(outer: str, inner: str) -> bool {
+    if outer == inner { return true }
+    if !inner.starts_with("*.") { return host_matches(inner, outer) }
+    outer.starts_with("*.") && inner.ends_with(outer[1..outer.len()])
+}
+
+priv fn is_well_formed(rule: AllowRule) -> bool {
+    let name: str = if rule.host.starts_with("*.") { rule.host[2..rule.host.len()].clone() } else { rule.host.clone() }
+    !name.is_empty() && !name.contains("*") && name == std.text.ascii_lower_str(name) && rule.path_prefix.starts_with("/")
+}
+
+/// `host` has its port when that isn't 443.
+priv fn host_matches(host: str, rule: str) -> bool {
+    if !rule.starts_with("*.") { return !rule.is_empty() && host == rule }
+    let suffix: str = rule[1..rule.len()]
     // `*.` alone, or a second `*`, is not a domain.
-    suffix.len() > 1 && !suffix.contains("*") && host.len() > suffix.len() && host.ends_with(suffix)
+    suffix.len() > 1 && !suffix.contains("*") && is_domain(host) && host.len() > suffix.len() && host.ends_with(suffix)
+}
+
+/// Whether a wildcard may stand for `host`: a real domain name, not an address or `localhost`.
+priv fn is_domain(host: str) -> bool {
+    let name: str = host[0..host.find(":") ?? host.len()].clone()
+    if name.ends_with(".") { name = name[0..name.len() - 1].clone() }
+    if name.starts_with("[") || !name.contains(".") || name.ends_with(".localhost") { return false }
+    // The last label of an IPv4 address, in any spelling, starts with a digit. No top-level domain does.
+    let labels = name.split(".")
+    let last = labels[labels.len() - 1]
+    !last.is_empty() && (last.byte(0) < '0' || last.byte(0) > '9')
+}
+
+/// A prefix without the slashes it ends in. `/` stays `/`.
+priv fn without_end_slash(prefix: str) -> str {
+    let end = prefix.len()
+    while end > 1 && prefix.byte(end - 1) == '/' { end -= 1 }
+    prefix[0..end].clone()
 }
 
 priv fn path_matches(path: str, prefix: str) -> bool {
-    if !prefix.starts_with("/") || !path.starts_with(prefix) { return false }
-    path.len() == prefix.len() || prefix.ends_with("/") || path.byte(prefix.len()) == 0x2fu8
+    if !prefix.starts_with("/") { return false }
+    let want = without_end_slash(prefix)
+    want == "/" || path == want || path.starts_with("${want}/")
+}
+
+/// Whether `path` means the same to every server: no `.` or `..` parts, backslashes or control bytes,
+/// however many times it was percent-encoded. `/calendar/..%2fdrive` must not pass for `/calendar`.
+priv fn path_is_plain(path: str) -> bool {
+    let cur: Vec<u8> = std.bytes.of_str(path)
+    for _ in 0..4 {
+        let start = 0u64
+        for i in 0..=cur.len() {
+            if i < cur.len() {
+                let b = cur[i]
+                if b < 32 || b == 127 || b == '\\' { return false }
+                if b != '/' { continue }
+            }
+            // `..;x` is still `..` to servers that take path parameters.
+            let end = start
+            while end < i && cur[end] != ';' { end += 1 }
+            if end - start == 1 && cur[start] == '.' { return false }
+            if end - start == 2 && cur[start] == '.' && cur[start + 1] == '.' { return false }
+            start = i + 1
+        }
+        let next = try { std.enc.percent_decode_bytes(cur)? } catch { std.Malformed { .. } => return false }
+        if next == cur { return true }
+        cur = next
+    }
+    false
 }
 
 /// `text` with every copy of every value replaced by `[redacted]`. Values that overlap or touch

@@ -1,8 +1,96 @@
-/// Requests that wait for a sign of life before they run, so that a page that hangs only holds up those meant for it.
+/// Requests whose answer comes later, and how they wait for a sign of life before they run, so that a page that hangs only
+/// holds up those meant for it.
 namespace one.browser_sidecar
 
 /// How long a request waits for a silent page. Pages may be this busy while they load.
 const PATIENCE_MS: u64 = 5_000
+
+/// A request that still needs an answer, and what it's doing.
+struct Pending { id: str, tab: str, doing: Doing }
+
+enum Doing {
+    /// Waiting for the profile's browser to start.
+    Start { request: Waiting }
+    /// Waiting for the blank tab that the page opens in. `browser` is the process it's in.
+    Open { request: Waiting, browser: u32, blank: Blank }
+    /// Waiting for a sign of life.
+    Wait { request: Waiting }
+    Draw { shot: Shot }
+    Read { reading: Reading }
+    List { list: Listing }
+    /// Waiting for Chrome to give the page its files.
+    Upload { request: Waiting, files: Handover }
+    /// Waiting for a page to load.
+    Settle { settling: Settling }
+    /// Opening a sign-in window.
+    SignIn { signing: SigningIn }
+    /// Closing one.
+    SignOut { signing: SigningOut }
+}
+
+/// What came of a step. After `HandedOn`, another item of the table has the answer.
+enum Step { Later { doing: Doing }, Answer { result: str }, HandedOn }
+
+/// Takes the item that was at `k` one step further.
+fn Host.step(mut h: Host, k: u64, tab: str, move doing: Doing) -> Step needs { Work } fails { Failure } {
+    match move doing {
+        .Start { request } => {
+            if h.ready(request.profile)? is .None { return .Later { doing: .Start { request } } }
+            match h.run_started(request)? { .Some(result) => .Answer { result }, .None => .HandedOn }
+        }
+        .Open { request, browser, blank } => {
+            let i = h.engines.find_index({ e => e.child.pid() == browser }) ?? fail engine_failure(CLOSED)
+            let got = try h.engines[i].step_blank(mut blank)
+            match got {
+                .Ok(.None) => return .Later { doing: .Open { request, browser, blank } }
+                .Ok(.Some(t)) => {
+                    errdefer h.engines[i].discard(blank.target)
+                    match h.open_in(request, i, t)? { .Some(result) => .Answer { result }, .None => .HandedOn }
+                }
+                .Err(Failure { message }) => { h.engines[i].drop_blank(blank); fail Failure { message } }
+            }
+        }
+        .Wait { request } => {
+            let verdict = h.judge(request, k)?
+            if verdict == .Leave && h.where_is(request.tab) is .Some((i, t)) {
+                // `Host.judge` lets it go on once the page is out of the way.
+                if h.engines[i].tabs[t].healing.step == .No { h.engines[i].start_healing(t)?; return .Later { doing: .Wait { request } } }
+            }
+            if verdict == .Wait { return .Later { doing: .Wait { request } } }
+            match h.settle_verdict(request, verdict)? { .Some(result) => .Answer { result }, .None => .HandedOn }
+        }
+        .Draw { shot } => {
+            let got = try h.step_shot(tab, mut shot)
+            if got is .Ok(.None) { return .Later { doing: .Draw { shot } } }
+            if h.where_is(tab) is .Some((i, _)) { h.engines[i].drop_ask(shot.ask) }
+            .Answer { result: got? ?? "" }
+        }
+        .Read { reading } => {
+            let got = try h.step_reading(tab, mut reading)
+            if got is .Ok(.None) { return .Later { doing: .Read { reading } } }
+            if h.where_is(tab) is .Some((i, _)) { h.engines[i].drop_parts(reading) }
+            .Answer { result: got? ?? "" }
+        }
+        .List { list } => match h.step_list(list) { .Some(result) => .Answer { result }, .None => .Later { doing: .List { list } } }
+        .Upload { request, files } => {
+            let .Some((i, t)) = h.where_is(tab) else {
+                if h.lost.contains(tab) { fail engine_failure(CLOSED) }
+                return .Answer { result: TAB_CLOSED.clone() }
+            }
+            if !h.engines[i].has_files(t, files)? { return .Later { doing: .Upload { request, files } } }
+            match h.settle(request, i, t, .Act, false, files.commits)? { .Some(result) => .Answer { result }, .None => .HandedOn }
+        }
+        .Settle { settling } => match h.outcome(tab, mut settling)? { .Some(result) => .Answer { result }, .None => .Later { doing: .Settle { settling } } }
+        .SignIn { signing } => match h.step_sign_in(mut signing)? { .Some(result) => .Answer { result }, .None => .Later { doing: .SignIn { signing } } }
+        .SignOut { signing } => match h.step_sign_out(mut signing, k)? { .Some(result) => .Answer { result }, .None => .Later { doing: .SignOut { signing } } }
+    }
+}
+
+/// Whether the first `n` items have a request for `tab` that waits, and that others have to stay behind.
+fn Host.is_behind(h: Host, tab: str, n: u64) -> bool {
+    for i in 0..n { if h.pending[i].tab == tab && h.pending[i].doing is .Wait { request } && !request.is_poll() { return true } }
+    false
+}
 
 /// One request for a tab, or for a profile whose browser already runs.
 struct Waiting {
@@ -35,56 +123,40 @@ fn Waiting.verdict(w: Waiting, page_silent: u64, browser_silent: u64) -> Verdict
     if w.page == 0 || page_silent == 0 { return .Run }
     if w.is_trip() { return if page_silent >= LEAVE_MS { .Leave } else { .Wait } }
     if w.method == "screenshot" { return if page_silent < HUNG_MS { .Wait } else if w.is_poll() { .Same } else { .Refuse } }
-    // Chrome keeps these for the page, in order.
-    if w.is_plain_input() { return if page_silent >= HUNG_MS { .Run } else { .Wait } }
+    // A hung page can't ask about anything, and closes like any other. Chrome keeps input for the page, in order.
+    if w.method == "tabs.close" || w.is_plain_input() { return if page_silent >= HUNG_MS { .Run } else { .Wait } }
     if page_silent >= PATIENCE_MS { .Refuse } else { .Wait }
 }
 
 /// Takes a request for a tab in. It runs right away when it doesn't depend on the page.
 fn Host.enqueue(mut h: Host, move w: Waiting) -> Option<str> needs { Work } fails { Failure } {
     let (i, t) = if w.method == "tabs.open" { (h.running(w.profile) ?? 0, 0u64) } else { h.find_tab(w.params)? }
-    h.engines[i].drain(0)?
+    h.engines[i].drain()?
     let sure = match w.method { "console" | "network" => true, _ => w.is_plain_input() && !flag_at(w.params, "wait", true) }
     match w.method {
         "console" | "network" => ()
-        "tabs.open" | "tabs.close" | "stop" | "dialog" => w.browser = h.engines[i].ping()?
+        "tabs.close" => {
+            w.browser = h.engines[i].ping()?
+            // The page may have unsaved changes to ask about.
+            if h.engines[i].tabs[t].holds_dialogs && !flag_at(w.params, "force", false) { w.page = h.engines[i].ping_tab(t)? }
+        }
+        "tabs.open" | "stop" | "dialog" => w.browser = h.engines[i].ping()?
         "back" | "forward" => { w.browser = h.engines[i].ping()?; w.page = h.engines[i].ping_tab(t)? }
         _ => if !sure { w.page = h.engines[i].ping_tab(t)? }
     }
-    if sure {
-        // Unless something for the same tab came first and still waits.
-        let behind = false
-        if w.method != "console" && w.method != "network" { for other in h.waiting { if other.tab == w.tab && !other.is_poll() { behind = true } } }
-        if !behind { return h.act(w, i, t)? }
-    }
-    h.waiting.push(move w)
+    // Unless something for the same tab came first and still waits.
+    if sure && (w.method == "console" || w.method == "network" || !h.is_behind(w.tab, h.pending.len())) { return h.act(w, i, t)? }
+    h.pending.push(Pending { id: w.id.clone(), tab: w.tab.clone(), doing: .Wait { request: move w } })
     .None
 }
 
-/// Runs every request whose page or browser has shown a sign of life, or has been silent for too long.
-fn Host.pump_waiting(mut h: Host, mut out: Vec<str>) needs { Work } {
-    let k: u64 = 0
-    while k < h.waiting.len() {
-        let verdict = try { h.judge(k)? } catch {
-            Failure { message, .. } => {
-                let w = h.waiting.remove(k) ?? return
-                out.push(reply_error(w.id, -32000, message))
-                continue
-            }
-        }
-        if verdict == .Wait { k += 1; continue }
-        let w = h.waiting.remove(k) ?? return
-        let reply = try { h.settle_verdict(w, verdict)? } catch { Failure { message, .. } => { out.push(reply_error(w.id, -32000, message)); continue } }
-        if reply is .Some(result) { out.push(reply_result(w.id, result)) }
-    }
-}
-
-fn Host.judge(h: Host, k: u64) -> Verdict needs { std.sys.Clock } fails { Failure } {
-    let w = h.waiting[k]
+/// Runs once the page or the browser has shown a sign of life, or has been silent for too long.
+fn Host.judge(h: Host, w: Waiting, k: u64) -> Verdict needs { std.sys.Clock } fails { Failure } {
     let now = now_ms()
     if w.method == "tabs.open" {
         let .Some(i) = h.running(w.profile) else { return .Run }
         let e = h.engines[i]
+        if !e.boot.is_empty() { return .Run }
         return w.verdict(0, open_ms(e.pulse, w.browser, now))
     }
     let (i, t) = h.find_tab(w.params)?
@@ -92,13 +164,17 @@ fn Host.judge(h: Host, k: u64) -> Verdict needs { std.sys.Clock } fails { Failur
     let tab = e.tabs[t]
     let page_silent = if tab.dialog.is_empty() { open_ms(tab.pulse, w.page, now) } else { 0 }
     // Its message is in another tab, so the request would otherwise wait for nothing.
-    if page_silent > 0 && e.is_held(t) && !w.is_trip() { if w.is_poll() { return .Same }; fail engine_failure(OTHER_DIALOG) }
+    if page_silent > 0 && is_held(e.tabs, t, now) && !w.is_trip() { if w.is_poll() { return .Same }; fail engine_failure(OTHER_DIALOG) }
     let verdict = w.verdict(page_silent, open_ms(e.pulse, w.browser, now))
-    // First come, first served, except that nobody has to wait for a silent page to leave it.
-    if verdict == .Run && !w.is_poll() {
-        for n in 0..k { if h.waiting[n].tab == w.tab && !h.waiting[n].is_poll() { return .Wait } }
+    let step = tab.healing.step
+    if w.is_trip() {
+        if step == .Disabling || step == .Enabling { return .Wait }
+    } else if verdict == .Run && w.page != 0 && !w.is_poll() && w.method != "tabs.close" && (step == .Loading || step == .Enabling || step == .Checking) {
+        // This page is about to be opened once more, and doesn't run its scripts yet.
+        return .Wait
     }
-    verdict
+    // First come, first served, except that nobody has to wait for a silent page to leave it.
+    if verdict == .Run && !w.is_poll() && h.is_behind(w.tab, k) { .Wait } else { verdict }
 }
 
 /// For how long the question `need` has been open, and 0 once it's answered. It's at least 1 until then.
@@ -113,8 +189,10 @@ fn Host.settle_verdict(mut h: Host, w: Waiting, verdict: Verdict) -> Option<str>
     match verdict {
         .Refuse => fail engine_failure(if w.method == "screenshot" { SLOW } else if w.browser != 0 { FROZEN } else { NO_ANSWER })
         .Same => return .Some(same_picture(w.params))
-        .Leave => h.engines[i].unstick(t)?
         _ => ()
     }
-    h.act(w, i, t)?
+    let got = h.act(w, i, t)?
+    // Another page is on its way before the last one was done.
+    if w.is_trip() && h.engines[i].tabs[t].healing.step == .Loading { h.engines[i].tabs[t].healing = Healing { step: .Leaving, since_ms: now_ms() } }
+    got
 }

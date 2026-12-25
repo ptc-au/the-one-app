@@ -14,7 +14,7 @@ const CORE_SENDER: str = "core"
 priv const SHELLS: [str; 3] = ["bash", "zsh", "sh"]
 /// Agents run anything they like, so they only start from a session's turn.
 priv const AGENTS: [str; 4] = ["claude", "codex", "opencode", "agy"]
-/// The device answers nothing else meanwhile, and the server counts it as offline after 90 seconds.
+/// The longest a program may take.
 priv const REQUEST_TIMEOUT_MS: i64 = 60_000
 
 /// The request in an opened envelope, or `.None` when it holds something else.
@@ -27,12 +27,15 @@ fn read_request(from: str, text: str) -> Option<Request> fails { Failure } {
     .Some(Request { id, op: text_at(v, "op"), args: v.get("args") ?? std.json.object().finish(), user_id: text_at(v, "user_id"), expires_at_ms: int_at(v, "expires_at_ms") })
 }
 
-/// Runs a request and sends back how it went. A refusal is an answer too, so the server doesn't wait for nothing.
-fn serve_request(d: Device, mut w: Work, r: Request) needs { Api, Hands, std.sys.Stdio } {
-    let result = try w.run_request(d, r)
-    log("${r.op}: ${match result { .Ok(_) => "ok", .Err(f) => f.message.clone() }}")
-    let sent = try post("/relay/reply", reply_body(d.trust.device_id, r.id, result))
-    if sent is .Err(f) { log("Couldn't answer the server: ${f.message}") }
+/// Runs a request and sends back how it went, now or once it's done. A refusal is an answer too, so the server doesn't
+/// wait for nothing.
+fn serve_request(d: Device, mut w: Work, connection: i64, r: Request) needs { Api, Hands, std.sys.Stdio } {
+    let to = Asker.Plugin { request_id: r.id.clone(), op: r.op.clone() }
+    match try w.start_request(d, r, to) {
+        .Ok(.None) => (),
+        .Ok(.Some(json)) => send_answer(d, connection, to, .Ok(json)),
+        .Err(f) => send_answer(d, connection, to, .Err(f)),
+    }
 }
 
 fn reply_body(device_id: str, request_id: str, result: Result<str, Failure>) -> str {
@@ -43,18 +46,24 @@ fn reply_body(device_id: str, request_id: str, result: Result<str, Failure>) -> 
     "{\"device_id\":${quoted(device_id)},\"request_id\":${quoted(request_id)},${part}}"
 }
 
-/// Gives the answer as JSON.
-fn Work.run_request(mut w: Work, d: Device, r: Request) -> str needs { Hands } fails { Failure } {
-    if r.expires_at_ms > 0 && now_ms() > r.expires_at_ms { fail Failure { message: "this call came too late, so it didn't run" } }
+/// Gives the answer as JSON, or `.None` when `finished_calls` will have it.
+fn Work.start_request(mut w: Work, d: Device, r: Request, to: Asker) -> Option<str> needs { Hands } fails { Failure } {
+    if is_too_late(r.expires_at_ms) { fail too_late() }
     if d.shell_user.is_empty() { fail Failure { message: "this device doesn't take plugins' calls from this server. Start it with --allow-shell-prompts to allow them." } }
     if r.user_id != d.shell_user { fail Failure { message: "this device only takes plugins' calls for its owner" } }
     match r.op {
         "device.native.call" => {
             let params = match r.args.get_first_view("params") { .Some(p) => p.encode(), .None => "null" }
-            w.call_helper(d, text_at(r.args, "helper"), text_at(r.args, "method"), if params == "null" { "{}" } else { params })?
+            w.call_helper(text_at(r.args, "helper"), text_at(r.args, "method"), if params == "null" { "{}" } else { params }, r.expires_at_ms, to)?
+            .None
         },
-        "device.files.list" => list_files(d, text_at(r.args, "path"))?,
-        "device.process.run" => run_program(d, r.args)?,
+        "device.files.list" => .Some(list_files(d, text_at(r.args, "path"))?),
+        "device.process.run" => {
+            let asked = text_at(r.args, "cwd")
+            let cwd = if asked.is_empty() { d.policy.worktree_dir.clone() } else { asked }
+            w.add_call(.Program { args: r.args.clone(), cwd: cwd.clone() }, "folder ${cwd}", r.expires_at_ms, to)
+            .None
+        },
         other => fail Failure { message: "this device can't do '${other}'" },
     }
 }
@@ -76,26 +85,21 @@ priv fn list_files(d: Device, path: str) -> str needs { std.os.Libc, std.sys.Fs 
     }
 }
 
-/// `{ command, args, cwd, timeout_ms }` gives `{ code, stdout, stderr }`. A program ended by a signal has the code a
-/// shell would give it.
-priv fn run_program(d: Device, args: std.json.Value) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Failure } {
+/// Starts what `{ command, args, cwd, timeout_ms }` asks for, in `cwd`.
+fn start_program(d: Device, call_id: u64, args: std.json.Value, cwd: str) -> RunningProgram needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Failure } {
     let program = text_at(args, "command")
     if has_word(SHELLS, program) { fail Failure { message: "a plugin can't run a shell here" } }
     if has_word(AGENTS, program) { fail Failure { message: "a plugin can't run ${program} here: agents only start from a session" } }
     if !text_at(args, "stdin").is_empty() { fail Failure { message: "this device can't pass stdin to ${program} yet" } }
     let words = [v.as_str() ?? fail Failure { message: "args must be text" } for v in items_at(args, "args")]
-    let asked_cwd = text_at(args, "cwd")
-    let cwd = if asked_cwd.is_empty() { d.policy.worktree_dir.clone() } else { asked_cwd }
     let asked = int_at(args, "timeout_ms")
-    let ms = if asked < 1 || asked > REQUEST_TIMEOUT_MS { REQUEST_TIMEOUT_MS } else { asked }
+    let ms = (if asked < 1 || asked > REQUEST_TIMEOUT_MS { REQUEST_TIMEOUT_MS } else { asked }).to_u64()
     try {
-        let out = if program == "git" { run_git(d, words, cwd, ms.to_u64())? } else { one.core.device_link.run_command(d.policy, program, words, cwd, ms.to_u64())? }
-        if out.truncated { fail Failure { message: "${program} wrote too much" } }
-        let code: i64 = match out.status { .Code { code } => code.to_i64(), .Signal { number } => 128 + number.to_i64(), .Unknown => -1 }
-        "{\"code\":${code},\"stdout\":${quoted(std.text.from_utf8_lossy(out.stdout))},\"stderr\":${quoted(std.text.from_utf8_lossy(out.stderr))}}"
+        let run = if program == "git" { start_git(d, words, cwd, ms)? } else { one.core.device_link.start_command(d.policy, program, words, cwd, ms)? }
+        RunningProgram { call_id, name: program, ms, run: move run }
     } catch {
         Failure { message } => fail Failure { message },
-        std.sys.IoError { kind, .. } => fail Failure { message: if kind is .TimedOut { "${program} took longer than ${ms} ms" } else { "can't run ${program}" } },
+        std.sys.IoError { .. } => fail Failure { message: "can't run ${program}" },
         e => fail host_failure(e),
     }
 }

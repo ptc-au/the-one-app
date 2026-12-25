@@ -16,6 +16,8 @@ priv const CALL_TIMEOUT_MS: u64 = 10_000
 /// A job's running time adds up across resumes. Time spent parked doesn't count.
 priv const JOB_TIMEOUT_MS: u64 = 300_000
 priv const MAX_HEAP: u64 = 128_000_000
+/// The `kind` of a PsychoScript error for code that used all its time (`ps.DIAG_TIMEOUT_EXCEEDED`).
+priv const OUT_OF_TIME: u8 = 3
 
 /// An event a plugin emitted, for Core and other plugins.
 @derive(std.Eq, std.Show)
@@ -118,7 +120,7 @@ priv fn saved_runtime(bytes: Vec<u8>, timeout_ms: u64) -> ps.Runtime needs { std
 priv fn vm_boot(bundle: Bundle, timeout_ms: u64) -> PluginVm needs { PluginStore, std.sys.Clock } fails { HostError } {
     let rt = new_runtime(timeout_ms)?
     let out = provide { ps.NoHost, ps.InternalSecrets, ps.NoCodeStore, SealedOs } { ps.rt_session_start(mut rt, bundle.source) }
-    if !out.ok { fail HostError.failed(out.error.message) }
+    if !out.ok { fail HostError { kind: if out.error.kind == OUT_OF_TIME { .TimedOut } else { .Failed }, message: out.error.message.clone() } }
     new_vm(move rt, timeout_ms)
 }
 
@@ -184,9 +186,17 @@ priv fn vm_drive(
 ) -> Ended needs { SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } fails { HostError } {
     let out = first
     let calls: u64 = 0
+    let refused: Option<HostError> = .None
     loop {
         for line in vm.take_logs(out.logs) { logs.push(line.clone()) }
-        if !out.ok { fail HostError.failed(out.error.message) }
+        if !out.ok {
+            // A refused host call that the code let through stays the refusal it was.
+            let kind = match refused {
+                .Some(e) if out.error.message.contains(e.message) => e.kind,
+                _ => if out.error.kind == OUT_OF_TIME { ErrorKind.TimedOut } else { ErrorKind.Failed },
+            }
+            fail HostError { kind, message: out.error.message.clone() }
+        }
         let pending = ps.rt_pending_call_json(vm.rt)
         if pending == "" { return .Done { value_json: out.value_json.clone() } }
         calls += 1
@@ -200,8 +210,16 @@ priv fn vm_drive(
         let answered = try answer(call, grant, scope, mut fx, mut host)
         vm.waited_ns += std.sys.Clock.now() - asked_at
         out = match answered {
-            .Ok(json) => vm_settle(mut vm, call.id, false, "", json),
-            .Err(e) => vm_settle(mut vm, call.id, true, error_name(e.kind), e.message),
+            .Ok(json) => {
+                if std.mem.replace(mut host.refused, .None) is .Some(e) { refused = .Some(e.clone()) }
+                vm_settle(mut vm, call.id, false, "", json)
+            },
+            .Err(e) => {
+                // Code that catches this would only spend more of the time a screen waits.
+                if e.kind == .TimedOut && scope.caller.draw_ms > 0 { fail e.clone() }
+                refused = .Some(e.clone())
+                vm_settle(mut vm, call.id, true, error_name(e.kind), e.message)
+            },
         }
     }
 }
@@ -252,8 +270,9 @@ priv fn need_cap(grant: Grant, kind: str) -> PluginCap fails { HostError } {
 
 /// Answers one host call. Every capability check is here, in `answer_core` or in `http_fetch`.
 priv fn answer(call: PendingCall, grant: Grant, scope: Scope, mut fx: Effects, mut host: PsHost) -> str needs { SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } fails { HostError } {
+    if grant.only_lists { fail HostError.denied("tools() only says which tools there are, so it can't use ctx.${call.op}") }
     match call.op {
-        "http.fetch" => http_fetch(grant, scope, call.args_json)?,
+        "http.fetch" => while_free(mut host, || -> Result<str, HostError> { try http_fetch(grant, scope, call.args_json) })?,
         "secret.handle" => {
             let a = decode_args<NameArgs>(call)?
             let .Some(h) = SecretLookup.handle(scope, a.name) else {
@@ -333,7 +352,7 @@ priv fn answer(call: PendingCall, grant: Grant, scope: Scope, mut fx: Effects, m
 /// Whether `sig_hex` is the HMAC-SHA256 of the payload under the secret behind `handle`. The secret
 /// stays here, and so does the right signature.
 priv fn verify_hmac(scope: Scope, a: HmacArgs) -> bool needs { SecretLookup, one.core.crypto.Sodium } fails { HostError } {
-    let .Some(secret) = SecretLookup.open(scope, a.handle) else { fail HostError.denied("no connection here has that secret") }
+    let .Some(secret) = SecretLookup.open(scope, a.handle)? else { fail HostError.denied("no connection here has that secret") }
     // Anyone can sign with an empty key.
     if secret.value.len() == 0 { fail HostError.failed("the secret is empty") }
     let payload = try { std.enc.base64_decode_vec(std.bytes.of_str(a.payload), .Standard)? } catch {

@@ -6,5 +6,4 @@ entry = "index.ts"
 requires = []
 caps = [
   { kind = "db" },
-  { kind = "blobs" },
 ]

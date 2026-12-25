@@ -21,6 +21,7 @@ export default {
       status: 200,
       headers: {
         'content-type': 'text/html', 'set-cookie': 'a=b', refresh: '0;url=https://evil.example', 'access-control-allow-credentials': 'true',
+        'Strict-Transport-Security': 'max-age=63072000; includeSubDomains', 'alt-svc': 'h3=\":443\"', 'clear-site-data': '*', 'public-key-pins': 'x', 'x-own': 'kept',
         ...(req.path === '/strict' ? { 'content-security-policy': \"Default-Src 'none'; script-src *\" } : {}),
       },
       body: req.path === '/headers' ? Object.keys(req.headers).filter((h) => h !== 'host').join(' ') : [req.method, req.path, req.headers.authorization ?? 'no token', call.thing.title].join(' '),
@@ -111,8 +112,20 @@ priv fn start_test_server(root: str) -> AppServer needs { Base, http.Client, std
         host: "127.0.0.1", port: 0, data_dir: "${root}/data", plugins_dir: "${root}/plugins", things_dir: "${root}/things",
         oidc_issuer: "https://id.example.com", oidc_client_id: "one", dev_user_email: TEST_OWNER,
     })?
-    try { app.start()? } catch { StartError { message } => { AppServer.close(move app); fail StartError { message } } }
+    try { app.start()?; add_shared(app)? } catch { StartError { message } => { AppServer.close(move app); fail StartError { message } } }
     app
+}
+
+/// Puts two shared workspaces, "ptc" and "family", beside the owner's private "Kim" on the first start.
+priv fn add_shared(app: AppServer) needs { Base } fails { StartError } {
+    if !app.is_fresh { return }
+    try {
+        app.with_core(|mut c: Core| {
+            let caller = one.core.world.Caller.User { user_id: try { c.store.get_user_by_email(TEST_OWNER)?.id.clone() } catch { e => fail store_fault(e) } }
+            let top = c.visible(caller)?[0].id.clone()
+            for name in ["ptc", "family"] { let _ = c.create(caller, plain_workspace(.Some(top.clone()), name, false))? }
+        })?
+    } catch { Fault { message, .. } => fail StartError { message } }
 }
 
 priv fn owner_token(root: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } { std.text.from_utf8_lossy(std.sys.Fs.read("${root}/data/owner.token")?) }
@@ -158,7 +171,7 @@ priv fn start_server_with(root: str, things_dir: str) -> AppServer needs { Base,
     let app = AppServer.open(ServerConfig {
         host: "127.0.0.1", port: 0, data_dir: "${root}/data", plugins_dir: "plugins", things_dir: things_dir.clone(), oidc_issuer: "", oidc_client_id: "", dev_user_email: TEST_OWNER,
     })?
-    try { app.start()? } catch { StartError { message } => { AppServer.close(move app); fail StartError { message } } }
+    try { app.start()?; add_shared(app)? } catch { StartError { message } => { AppServer.close(move app); fail StartError { message } } }
     app
 }
 

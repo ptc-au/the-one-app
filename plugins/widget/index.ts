@@ -4,6 +4,10 @@ const SIZES = ["small", "medium", "large", "bar"];
 const PLACEMENTS = ["home", "menu-bar", "widgetkit"];
 const NODES = ["column", "col", "list", "row", "text", "badge", "button", "row_item", "image", "progress", "divider", "spacer"];
 const MAX_NODES = 200;
+// What each part can't be drawn without.
+const NEEDS: Record<string, string[]> = {
+  text: ["text"], badge: ["text"], button: ["title", "action"], row_item: ["title"], image: ["blob"],
+};
 
 // Widgets draw on the menu bar and the phone's home screen, so a bad tree is stopped here and not on a device.
 function checkTree(tree: Json): LayoutTree {
@@ -13,7 +17,10 @@ function checkTree(tree: Json): LayoutTree {
     const node = waiting.pop();
     if (!node || !NODES.includes(node.type)) throw new Error(`A widget can't draw "${node?.type}".`);
     if (++count > MAX_NODES) throw new Error(`A widget can have up to ${MAX_NODES} parts.`);
-    if ((node.type === "column" || node.type === "col" || node.type === "list" || node.type === "row") && Array.isArray(node.children)) {
+    const missing = NEEDS[node.type]?.find((key) => typeof node[key] !== "string");
+    if (missing) throw new Error(`A widget's "${node.type}" needs a ${missing}, as text.`);
+    if (["column", "col", "list", "row"].includes(node.type)) {
+      if (!Array.isArray(node.children)) throw new Error(`A widget's "${node.type}" needs a list of children.`);
       waiting.push(...node.children);
     }
   }
@@ -38,7 +45,7 @@ export default {
     async function run({ thing, actor }: Call, method: string, input: Json) {
       if (!thing.config.code) throw new Error(`${thing.title} has no code yet.`);
       const result = await ctx.code.run({ thing_id: thing.id, source: thing.config.code, method, input, actor });
-      if (result.status === "suspended") throw new Error(`${thing.title} took too long to answer.`);
+      if (result.status === "suspended") throw new Error(`${thing.title} can't use ctx.job.wait. A widget has to answer right away.`);
       if (result.status === "failed") throw new Error(result.error);
       return result.value;
     }
@@ -47,6 +54,16 @@ export default {
       const sizes = call.thing.config.sizes;
       if (!sizes?.includes(size)) throw new Error(`${call.thing.title} doesn't come in ${size}.`);
       return checkTree(await run(call, "render", size));
+    }
+
+    // Saves new code, but only once it draws at every size this widget comes in.
+    async function setCode(call: Call, code: string, source: Json) {
+      const { thing } = call;
+      const { sizes } = thing.config;
+      if (!Array.isArray(sizes) || !sizes.length) throw new Error(`${thing.title} has no sizes yet. Set them in its settings first.`);
+      const draft = { ...call, thing: { ...thing, config: { ...thing.config, code } } };
+      for (const size of sizes) await render(draft, size);
+      await ctx.thing.update(thing.id, { config: { code, source } });
     }
 
     // For screens. A widget that fails still draws something. `widget_render` gives the error itself.
@@ -81,7 +98,7 @@ export default {
           code: { type: "string" },
           sizes: { type: "array", items: { enum: SIZES }, minItems: 1 },
           placements: { type: "array", items: { enum: PLACEMENTS }, minItems: 1 },
-          refresh_seconds: { type: "integer", minimum: 1 },
+          refresh_seconds: { type: "integer", minimum: 5 },
           refresh_on: { type: "array", items: { type: "string" }, description: "Events that make it draw again." },
           source: {
             type: "object",
@@ -107,25 +124,22 @@ export default {
           permission: "edit",
           input_schema: { type: "object", properties: { code: { type: "string" } }, required: ["code"] },
           async handler({ code }, { call }) {
-            const draft = { ...call, thing: { ...call.thing, config: { ...call.thing.config, code } } };
-            for (const size of call.thing.config.sizes) await render(draft, size);
-            await ctx.thing.update(call.thing.id, { config: { code, source: null } });
+            await setCode(call, code, null);
             return { saved: true };
           },
         },
         {
           name: "widget_update",
-          description: "Get a widget's code from its git source, after checking who signed it.",
+          description: "Get a widget's code from its git source, after checking who signed it. It must draw at every size before it's saved. Doesn't work yet: Core can't get code from git.",
           permission: "edit",
           input_schema: { type: "object", properties: { ref: { type: "string" } } },
-          async handler({ ref }, { call: { thing } }) {
+          async handler({ ref }, { call }) {
+            const { thing } = call;
             if (!thing.config.source) throw new Error(`${thing.title} has no git source.`);
             const { url, path, signer } = thing.config.source;
             const wanted = ref ?? thing.config.source.ref;
             const fetched = await ctx.code.fetch({ url, ref: wanted, signer, path });
-            await ctx.thing.update(thing.id, {
-              config: { code: fetched.code, source: { url, path, signer, ref: wanted, commit: fetched.commit } },
-            });
+            await setCode(call, fetched.code, { url, path, signer, ref: wanted, commit: fetched.commit });
             return { commit: fetched.commit };
           },
         },

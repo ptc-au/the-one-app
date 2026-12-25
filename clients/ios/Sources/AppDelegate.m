@@ -12,7 +12,10 @@
                                                 appropriateForURL:nil create:YES error:nil];
     self.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
     self.window.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-    self.window.rootViewController = [[OneIOSController alloc] initWithStateURL:[folder URLByAppendingPathComponent:@"shell.json"]];
+    OneIOSController *shell = [[OneIOSController alloc] initWithStateURL:[folder URLByAppendingPathComponent:@"shell.json"]];
+    UINavigationController *pages = [[UINavigationController alloc] initWithRootViewController:shell];
+    pages.view.tintColor = UIColor.whiteColor;
+    self.window.rootViewController = pages;
     [self.window makeKeyAndVisible];
 }
 @end

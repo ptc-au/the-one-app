@@ -1,0 +1,155 @@
+namespace one.core.plugin_host
+
+/// What's wrong with `input` for the schema below, or `""`.
+priv fn wrong_with(input: str) -> str {
+    let schema = r#"{"type":"object","properties":{"channel":{"type":"string"},"limit":{"type":"integer"},"ratio":{"type":"number"},"all":{"type":"boolean"},
+        "tags":{"type":"array"},"extra":{"type":"object"},"state":{"type":"string","enum":["open","closed"]},"size":{"enum":[1,2]},"until":{"type":["string","null"]},"any":{}},
+        "required":["channel","until"]}"#
+    let r = try check_tool_input(schema, input)
+    match r { .Ok(_) => "", .Err(e) => { assert e.kind == .Invalid; e.message.clone() } }
+}
+
+test "a tool's input is checked against its schema" {
+    assert wrong_with("{}") == "missing required field 'channel'"
+    assert wrong_with(r#"{"channel":null,"until":"x"}"#) == "missing required field 'channel'"
+    assert wrong_with(r#"{"channel":"a"}"#) == "missing required field 'until'"
+    // One that may be null is there when it's null.
+    assert wrong_with(r#"{"channel":"a","until":null}"#) == ""
+    assert wrong_with(r#"{"channel":"","until":"x","limit":5,"ratio":1.5,"all":false,"tags":[],"extra":{},"state":"open","size":2,"any":[1],"other":1}"#) == ""
+    // Null leaves an optional field out.
+    assert wrong_with(r#"{"channel":"a","until":"x","limit":null,"state":null}"#) == ""
+    for (field, message) in [
+        ("\"channel\":5", "field 'channel' must be a string"), ("\"limit\":\"5\"", "field 'limit' must be an integer"), ("\"limit\":1.5", "field 'limit' must be an integer"),
+        ("\"ratio\":\"1\"", "field 'ratio' must be a number"), ("\"all\":0", "field 'all' must be a boolean"), ("\"tags\":{}", "field 'tags' must be an array"),
+        ("\"extra\":[]", "field 'extra' must be an object"), ("\"state\":\"shut\"", "field 'state' must be one of: open, closed"), ("\"size\":3", "field 'size' must be one of: 1, 2"),
+        ("\"until\":1", "field 'until' must be a string or null"),
+    ] {
+        let rest = if field.starts_with("\"channel\"") { "\"until\":\"x\"" } else if field.starts_with("\"until\"") { "\"channel\":\"a\"" } else { "\"channel\":\"a\",\"until\":\"x\"" }
+        assert wrong_with("{${rest},${field}}") == message
+    }
+    assert wrong_with(r#"{"channel":"a","until":"x","limit":5.0,"ratio":3}"#) == ""
+    assert wrong_with("[]") == "the input must be a JSON object"
+    // The code sees the last of two, so that's the one that counts.
+    assert wrong_with(r#"{"channel":"a","until":"x","limit":1,"limit":"b"}"#) == "field 'limit' must be an integer"
+    check_tool_input("{}", "{\"a\":1}")?
+    check_tool_input("not a schema", "{\"a\":1}")?
+}
+
+test "a tool's numbers and lists keep to the bounds in its schema" {
+    let schema = r#"{"properties":{"limit":{"type":"integer","minimum":1,"maximum":200},"offset":{"type":"integer","minimum":0},"ratio":{"type":"number","minimum":0.5,"maximum":1.5},
+        "ids":{"type":"array","minItems":1,"maxItems":3},"size":{"enum":[1,2,9],"maximum":2},"odd":{"minimum":"x","maxItems":null},"name":{"type":"string","minimum":5,"maxItems":1}}}"#
+    for (input, message) in [
+        ("\"limit\":-1", "field 'limit' must be at least 1"), ("\"limit\":0", "field 'limit' must be at least 1"), ("\"limit\":201", "field 'limit' must be at most 200"),
+        ("\"limit\":9223372036854775807", "field 'limit' must be at most 200"), ("\"limit\":18446744073709551615", "field 'limit' must be at most 200"),
+        ("\"offset\":-5", "field 'offset' must be at least 0"), ("\"ratio\":0.4", "field 'ratio' must be at least 0.5"), ("\"ratio\":1.6", "field 'ratio' must be at most 1.5"),
+        ("\"ids\":[]", "field 'ids' must have at least 1 item"), ("\"ids\":[1,2,3,4]", "field 'ids' must have at most 3 items"), ("\"size\":9", "field 'size' must be at most 2"),
+        // Of two, the last one counts.
+        ("\"limit\":5,\"limit\":-1", "field 'limit' must be at least 1"),
+        ("\"limit\":1,\"offset\":0,\"ratio\":0.5,\"ids\":[1],\"size\":2", ""), ("\"limit\":200,\"ratio\":1.5,\"ids\":[1,2,3]", ""), ("\"limit\":null,\"ids\":null", ""),
+        ("\"odd\":-1,\"name\":\"ab\"", ""), ("\"odd\":[1,2]", ""),
+    ] {
+        let r = try check_tool_input(schema, "{${input}}")
+        assert match r { .Ok(_) => "", .Err(e) => { assert e.kind == .Invalid; e.message.clone() } } == message
+    }
+}
+
+test "an optional field that's null is left out before a tool's code sees it" {
+    let schema = r#"{"type":"object","properties":{"id":{"type":"string"},"until":{"type":"string"},"size":{"enum":[1,2]},"note":{"type":["string","null"]},"sure":{"type":["boolean","null"]}},"required":["id","sure"]}"#
+    for (given, seen) in [
+        (r#"{"id":"a","until":null,"size":null,"sure":true}"#, r#"{"id":"a","sure":true}"#),
+        // Null says something where the schema allows it, and Core doesn't know what fields that aren't in it are for.
+        (r#"{"id":"a","note":null,"sure":null,"other":null}"#, r#"{"id":"a","note":null,"sure":null,"other":null}"#),
+        // Of two, the last one counts.
+        (r#"{"until":"x","id":"a","until":null}"#, r#"{"id":"a"}"#), (r#"{"until":null,"until":"x"}"#, r#"{"until":null,"until":"x"}"#),
+        (r#"{"id": "a", "until": "x"}"#, r#"{"id": "a", "until": "x"}"#), ("[null]", "[null]"),
+    ] { assert without_nulls(schema, given) == seen }
+    for odd in ["", "{}", "5"] { assert without_nulls(odd, r#"{"a":null}"#) == r#"{"a":null}"# }
+
+    provide { std.sys.MemFs, std.sys.Clock.Live, NoSecrets, LendingStore(), http.Client.Stub(no_routes()), one.core.crypto.Sodium } {
+        write_plugin("board", "description = \"x\"\nentry = \"index.ts\"\nrequires = []\ncaps = []\n", r#"
+export function setup(ctx: any) {
+  ctx.tool.register({
+    name: "read", permission: "viewer", description: "x",
+    input_schema: { type: "object", properties: { id: { type: "string" }, until: { type: "string" }, text: { type: "string" } }, required: ["id"] },
+    handler({ until = "now", ...rest }: any) { return [until, Object.keys(rest)]; },
+  });
+}
+"#)
+        let host = load_all()?
+        assert use_tool(mut host, "read", "{\"id\":\"a\",\"until\":null,\"text\":null}") == "[\"now\",[\"id\"]]"
+        assert use_tool(mut host, "read", "{\"id\":null}") == "Invalid: missing required field 'id'"
+    }
+}
+
+test "a tool's name has only what every client takes" {
+    let most: str = ""
+    for _ in 0..64 { most.push("a") }
+    for good in ["a", "read_all-2", most.clone()] { assert is_tool_name(good) }
+    for bad in ["", " ", "a.b/c d", "a b", "é", "a\n", "${most}a"] { assert !is_tool_name(bad) }
+    // A write someone sent can take as long as a query.
+    assert is_slow("db.open.exec") && is_slow("db.open.query") && !is_slow("thing.update")
+}
+
+/// Writes down how long each request may take, and takes a moment itself.
+priv layer NotesTimeouts(notes: std.sync.Shared<std.sync.Mutex<Vec<u64>>>): http.Client needs { http.Client } {
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        std.sync.Shared.with_mutex<Vec<u64>, ()>(notes, |mut n: Vec<u64>| { for ms in [req.timeout.connect_ms, req.timeout.headers_ms, req.timeout.total_ms, req.timeout.idle_ms] { n.push(ms) } })
+        let pause = std.sync.WaitFlag.new()
+        defer pause.close()
+        let _ = pause.wait_timeout(30_000_000)
+        http.Client.open(req)?
+    }
+    ..
+}
+
+test "bad input never reaches a tool's code, and a website gets 20 seconds in all while others use the host" {
+    let notes: std.sync.Shared<std.sync.Mutex<Vec<u64>>> = std.sync.Shared.new_mutex([])
+    defer std.sync.Shared.release_mutex(move notes)
+    let routes = no_routes().with_route(redirect_to("/a", "https://api.example.com/b")?).with_route(page("/b", "hi"))
+    provide { std.sys.MemFs, std.sys.Clock.Live, NoSecrets, LendingStore(), http.Client.Stub(move routes), NotesTimeouts(notes), one.core.crypto.Sodium } {
+        write_plugin("web", "description = \"x\"\nentry = \"index.ts\"\nrequires = []\ncaps = [{ kind = \"db\" }, { kind = \"http.fetch\", allow = [{ host = \"api.example.com\" }] }]\n", r#"
+export function setup(ctx: any) {
+  ctx.tool.register({
+    name: "get", permission: "viewer", description: "x",
+    input_schema: { type: "object", properties: { url: { type: "string" }, limit: { type: "integer" } }, required: ["url"] },
+    async handler({ url }: any) { return [(await ctx.http.fetch(url.trim())).body, await ctx.kv.get("log")]; },
+  });
+}
+"#)
+        let host = load_all()?
+        assert use_tool(mut host, "get", "{}") == "Invalid: missing required field 'url'"
+        assert use_tool(mut host, "get", "{\"url\":1}") == "Invalid: field 'url' must be a string"
+        assert use_tool(mut host, "get", "{\"url\":\"https://api.example.com/b\",\"limit\":\"x\"}") == "Invalid: field 'limit' must be an integer"
+        assert std.sync.Shared.with_mutex<Vec<u64>, u64>(notes, |mut n: Vec<u64>| -> u64 { n.len() }) == 0
+
+        assert use_tool(mut host, "get", "{\"url\":\"https://api.example.com/a\"}") == "[\"hi\",\"free at 0 back\"]"
+        assert host.depth == 0
+        let seen = std.sync.Shared.with_mutex<Vec<u64>, Vec<u64>>(notes, |mut n: Vec<u64>| -> Vec<u64> { n.clone() })
+        assert seen.len() == 8
+        assert seen[0] == 10_000 && seen[1..4].to_vec().all({ ms => ms <= 20_000 && ms > 15_000 })
+        // The redirect has what the first request left.
+        assert seen[6] + 25 < seen[2]
+    }
+}
+
+test "text that is a whole number counts as one where only a number fits" {
+    let schema = r#"{"properties":{"limit":{"type":"integer"},"id":{"type":"string"},"any":{"type":["integer","string"]}}}"#
+    assert with_numbers(schema, r#"{"limit":"-5","id":"5","any":"5","other":"5"}"#) == r#"{"limit":-5,"id":"5","any":"5","other":"5"}"#
+    for same in [r#"{"limit":"5.5"}"#, r#"{"limit":""}"#, r#"{"limit":"99999999999999999999"}"#, r#"{ "limit": 5 }"#, "[1]", "no"] { assert with_numbers(schema, same) == same }
+    assert with_numbers("no", r#"{"limit":"5"}"#) == r#"{"limit":"5"}"#
+}
+
+test "a schema that would make clients refuse every tool is found, however deep" {
+    for (json, why) in [
+        ("5", "must be an object"), ("[]", "must be an object"), ("null", "must be an object"),
+        (r#"{"properties":5}"#, "needs an object for \"properties\""), (r#"{"properties":[]}"#, "needs an object for \"properties\""), (r#"{"properties":null}"#, "needs an object for \"properties\""),
+        (r#"{"required":"a"}"#, "needs a list of field names for \"required\""), (r#"{"required":[1]}"#, "needs a list of field names for \"required\""), (r#"{"required":null}"#, "needs a list of field names for \"required\""),
+        (r#"{"type":5}"#, "needs text for \"type\""), (r#"{"properties":{"a":"string"}}"#, "has the field 'a', which must be an object"),
+        (r#"{"properties":{"a":{"properties":{"b":{"required":true}}}}}"#, "has the field 'b', which needs a list of field names for \"required\""),
+        (r#"{"items":{"properties":1}}"#, "needs an object for \"properties\""),
+        ("{}", ""), (r#"{"type":"object","properties":{},"required":[]}"#, ""),
+        (r#"{"properties":{"a":true,"b":{"type":["string","null"]},"properties":{"type":"object"},"required":{"items":{"type":"string"}}},"required":["a"],"anyOf":[{}]}"#, ""),
+    ] { assert (schema_problem(std.json.Value.parse(json)?) ?? "") == why }
+    assert bad_schema_in(r#"[{"name":"a"},{"name":"b","input_schema":null},{"name":"c","input_schema":{"properties":[]}}]"#) == .Some("the input_schema of 'c' needs an object for \"properties\"")
+    assert bad_schema_in(r#"[{"name":"a","input_schema":{}}]"#) is .None
+}

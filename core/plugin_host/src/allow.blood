@@ -1,10 +1,11 @@
 namespace one.core.plugin_host
 
-/// One place a request may go: a host and everything at or under a path.
+/// One place a cap lets a request go: a host and everything at or under a path. Where a secret may go is
+/// up to `one.core.crypto.url_allowed`.
 ///
 /// `host` is `api.example.com`, `api.example.com:8443`, `*.example.com` (subdomains only) or `*`.
 /// Rules mean HTTPS unless the host is written `http://localhost:8080`. A wildcard never matches an
-/// IP address or `localhost`, and a secret never follows `*` or plain HTTP.
+/// IP address or `localhost`.
 @derive(std.Eq, std.Show)
 pub struct AllowRule {
     pub host: str
@@ -112,15 +113,6 @@ priv fn AllowRule.matches(rule: AllowRule, t: Target) -> bool {
 priv fn allows(rules: Vec<AllowRule>, t: Target) -> bool {
     for r in rules {
         if r.matches(t) { return true }
-    }
-    false
-}
-
-/// Like `allows`, for a secret: HTTPS only, and `*` doesn't count.
-priv fn allows_secret(rules: Vec<AllowRule>, t: Target) -> bool {
-    if !t.https { return false }
-    for r in rules {
-        if r.host != "*" && r.matches(t) { return true }
     }
     false
 }

@@ -17,7 +17,7 @@ pub fn take_mods(combo: str) -> (u64, str) {
         let from = at
         for (name, bit) in [("Alt+", ALT), ("Option+", ALT), ("Control+", CONTROL), ("Ctrl+", CONTROL), ("Meta+", META), ("Cmd+", META), ("Shift+", SHIFT)] {
             let end = at + name.len()
-            if combo.len() > end && combo[at..end] == name { mods = mods | bit; at = end }
+            if combo.len() > end && combo[at..combo.len()].starts_with(name) { mods = mods | bit; at = end }
         }
         if at == from { return (mods, combo[at..combo.len()].clone()) }
     }

@@ -636,12 +636,17 @@ test "every agent's tools get a kind and a title" {
         ("Glob", r#"{"pattern":"*.ts"}"#, "search", "*.ts"),
         ("WebFetch", r#"{"url":"https://a.b","prompt":"x"}"#, "fetch", "https://a.b"),
         ("mcp__board__post", r#"{"body":"x"}"#, "mcp", "mcp__board__post"),
-        ("Task", r#"{"description":"Look around"}"#, "other", "Look around"),
+        ("Task", r#"{"description":"Look around"}"#, "agent", "Helper: Look around"),
+        ("Agent", r#"{"description":"Look around","subagent_type":"Explore","prompt":"x"}"#, "agent", "Explore helper: Look around"),
+        ("Agent", r#"{"subagent_type":"general-purpose","prompt":"Count the files\nand say"}"#, "agent", "Helper: Count the files"),
+        ("Agent", r#"{}"#, "agent", "Helper"),
         ("TodoWrite", r#"{"todos":[]}"#, "other", "TodoWrite"),
     ] {
         let d = DriverParser.new(ask(.Claude))
         let step = d.feed("{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"$name\",\"input\":$input}]}}")
         assert step.events == [.ToolStart { tool_id: "t", name: name.clone(), kind: kind.clone(), title: title.clone(), input_json: input.clone() }]
+        let asked = d.feed("{\"type\":\"control_request\",\"request_id\":\"r\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"$name\",\"tool_use_id\":\"t\",\"input\":$input}}")
+        assert asked.events == [.ApprovalRequest { request_id: "r", tool: name.clone(), kind: kind.clone(), command: title.clone(), input_json: input.clone(), tool_id: "t" }]
     }
     for (item, kind, title) in [
         (r#""type":"commandExecution","command":"/bin/bash -lc 'ls'","commandActions":[{"type":"listFiles","command":"ls"}]"#, "command", "ls"),
@@ -672,6 +677,93 @@ test "every agent's tools get a kind and a title" {
     }
     // Quotes inside would need a shell to read them.
     for command in [r#"/bin/bash -lc 'echo '"'"'hi'"'"''"#, "echo hi -lc 'x'", "bash -lc '", "ls"] { assert plain_command(command) == command }
+}
+
+/// Cut down from what Claude Code 2.1.354 really sends.
+const HELPER_STARTS: [str; 4] = [
+    r#"{"type":"system","subtype":"init","session_id":"c1"}"#,
+    r#"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b1","task_type":"local_bash"},{"task_id":"a1","task_type":"local_agent"}],"session_id":"c1"}"#,
+    r#"{"type":"system","subtype":"task_started","task_id":"a1","tool_use_id":"t1","description":"Sleepy","subagent_type":"general-purpose","is_backgrounded":true,"task_type":"local_agent","session_id":"c1"}"#,
+    r#"{"type":"user","message":{"content":[{"tool_use_id":"t1","type":"tool_result","content":[{"type":"text","text":"Async agent launched successfully. (internal)"}]}]},"session_id":"c1"}"#,
+]
+const CLAUDE_RESULT: str = r#"{"type":"result","subtype":"success","is_error":false,"session_id":"c1","result":""}"#
+
+test "claude rests while its helpers work, wakes for their reports, and takes another prompt" {
+    let d = DriverParser.new(ask(.Claude))
+    assert feed_all(mut d, HELPER_STARTS) == [.Started { native_id: "c1" }, .ToolEnd { tool_id: "t1", output: "Working in the background.", is_error: false, exit_code: .None, files_json: "[]" }]
+    assert d.prompt("Too early") is .None
+    assert d.feed(CLAUDE_RESULT).events == [.Done { resume_id: "c1" }]
+    assert d.resting && !d.is_finished() && d.background == 2
+    // What the helper itself says and uses stays out. Its report doesn't.
+    assert d.feed(r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t9","name":"Bash","input":{}}]},"parent_tool_use_id":"t1","session_id":"c1"}"#).is_quiet() && d.resting
+    let report = d.feed(r#"{"type":"system","subtype":"task_notification","task_id":"a1","tool_use_id":"t1","status":"completed","summary":"PINEAPPLE","session_id":"c1"}"#).events
+    assert report == [
+        .ToolStart { tool_id: "t1/report", name: "Agent", kind: "agent", title: "Helper: Sleepy", input_json: "{}" },
+        .ToolEnd { tool_id: "t1/report", output: "PINEAPPLE", is_error: false, exit_code: .None, files_json: "[]" },
+    ]
+    assert d.feed(r#"{"type":"system","subtype":"task_notification","task_id":"b1","tool_use_id":"t2","status":"completed","summary":"Background command done","session_id":"c1"}"#).is_quiet()
+    let _ = d.feed(r#"{"type":"stream_event","event":{"type":"message_start"},"session_id":"c1"}"#)
+    assert !d.resting && d.prompt("Not now") is .None
+    assert d.feed(CLAUDE_RESULT).events == [.Done { resume_id: "c1" }] && d.resting
+    assert d.prompt("Say \"hi\"") == .Some(r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Say \"hi\""}]}}"#) && !d.resting
+    // Its last task ended, and still something may wake it.
+    let _ = d.feed(r#"{"type":"system","subtype":"background_tasks_changed","tasks":[],"session_id":"c1"}"#)
+    assert d.feed(CLAUDE_RESULT).events.len() == 1 && d.resting && d.background == 0
+    // Its end is no error then.
+    assert d.end_of_output("").is_empty() && d.is_finished()
+
+    // One that dies at work is, and one that's told to stop doesn't stay.
+    let dies = DriverParser.new(ask(.Claude))
+    let _ = feed_all(mut dies, HELPER_STARTS)
+    assert dies.end_of_output("gone") == [.Error { message: "gone" }]
+    let stopped = DriverParser.new(ask(.Claude))
+    let _ = feed_all(mut stopped, HELPER_STARTS)
+    let _ = stopped.interrupt()
+    assert stopped.feed(CLAUDE_RESULT).events == [.Done { resume_id: "c1" }] && stopped.is_finished()
+}
+
+/// A helper asks to use a tool. Such a request has no parent.
+const HELPER_ASKS: str = r#"{"type":"control_request","request_id":"p1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"make"},"tool_use_id":"t9"}}"#
+
+priv fn at_rest_and_asked() -> DriverParser {
+    let d = DriverParser.new(ask(.Claude))
+    let _ = feed_all(mut d, HELPER_STARTS)
+    assert d.feed(CLAUDE_RESULT).events == [.Done { resume_id: "c1" }] && d.settle() is .None
+    assert d.feed(HELPER_ASKS).events.len() == 1 && d.resting && d.settle() is .None
+    d
+}
+
+test "a helper's request while claude rests ends with another done, however it ends" {
+    let done: DriverEvent = .Done { resume_id: "c1" }
+    let answered = at_rest_and_asked()
+    assert answered.answer("p1", true).is_some() && answered.settle() == .Some(done.clone())
+    // Only once, and it still rests.
+    assert answered.settle() is .None && answered.resting && !answered.is_finished() && answered.end_of_output("").is_empty()
+
+    // Answered, and gone before anyone asked for the end.
+    let left = at_rest_and_asked()
+    let _ = left.answer("p1", false)
+    assert left.end_of_output("") == [done.clone()] && left.is_finished()
+
+    let withdrawn = at_rest_and_asked()
+    assert withdrawn.feed(r#"{"type":"control_cancel_request","request_id":"p1"}"#).events == [.ApprovalClosed { request_id: "p1" }]
+    assert withdrawn.settle() == .Some(done.clone())
+
+    let dies = at_rest_and_asked()
+    assert dies.end_of_output("gone") == [done.clone()] && dies.end_of_output("").is_empty()
+
+    // A question counts too.
+    let asked = DriverParser.new(ask(.Claude))
+    let _ = feed_all(mut asked, HELPER_STARTS)
+    let _ = asked.feed(CLAUDE_RESULT)
+    let _ = asked.feed(r#"{"type":"control_request","request_id":"q1","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"question":"Which?","header":"Pick","options":[{"label":"A","description":""}],"multiSelect":false}]}}}"#)
+    assert asked.settle() is .None && (try asked.answer_question("q1", "")) is .Ok(_) && asked.settle() == .Some(done.clone())
+
+    // When claude wakes, its own end is the only one.
+    let wakes = at_rest_and_asked()
+    let _ = wakes.answer("p1", true)
+    let _ = wakes.feed(r#"{"type":"stream_event","event":{"type":"message_start"},"session_id":"c1"}"#)
+    assert wakes.settle() is .None && wakes.feed(CLAUDE_RESULT).events == [done.clone()] && wakes.settle() is .None && wakes.end_of_output("").is_empty()
 }
 
 test "a long diff is cut, and the list stays whole" {

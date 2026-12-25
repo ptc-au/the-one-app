@@ -9,7 +9,7 @@ const SNAPSHOT: str = r#"{"user":{"name":"Andre"},
  {"id":"gh","workspace":"home","type":"link","name":"GitHub","url":"https://github.com/","toml":"[unit]\ntype = \"link\"\n","device":"","private":false},
  {"id":"key","workspace":"home","type":"server-encrypted","name":"Relay token","url":"https://api.example.com","toml":"[unit]\ntype = \"server-encrypted\"\n","device":"","private":true},
  {"id":"db","workspace":"claims","type":"database","name":"claims.db","url":"","toml":"[unit]\ntype = \"database\"\n","device":"","private":false}],
-"members":[],
+"members":[{"workspace":"claims","name":"Andre","role":"admin","inherited":true},{"workspace":"claims","name":"Priya","role":"member","inherited":false}],
 "devices":[{"id":"linux","name":"Linux Box","os":"linux","online":true,"fingerprint":"C41D 08EF 7A62 B935 1E0C F4D7 296B 83A1"},
  {"id":"mac","name":"MacBook Air","os":"macos","online":true,"fingerprint":"7F3A 91C2 0B5E D4A8 63F1 2C9D E807 5AB4"}],
 "grants":[{"id":"g1","device":"mac","subject":"Claude Code","scope":"imessage:read","status":"pending"},
@@ -38,7 +38,7 @@ fn Host.open(saved: str) -> Host needs { ui.WindowHost } {
 /// Connected, with the snapshot on screen.
 fn Host.ready() -> Host needs { ui.WindowHost } {
     let t = Host.open("")
-    assert t.world("{\"host\":{\"server\":\"http://100.71.215.84:8780\"}}")
+    assert t.world("{\"host\":{\"server\":\"https://100.71.215.84:8780\"}}")
     assert t.world(SNAPSHOT)
     t
 }
@@ -51,13 +51,14 @@ fn Host.frame(mut t: Host) needs { ui.WindowHost } { t.send(ui.engine.EV_TICK, 3
 fn Host.world(mut t: Host, json: str) -> bool needs { ui.WindowHost } { let ok = phone_set_world(t.h, std.bytes.of_str(json)); t.frame(); ok }
 
 /// The middle of what a screen reader calls `label`, or `.None` when it is not on screen.
+/// Where a long label breaks into lines makes no difference.
 fn Host.find(t: Host, label: str) -> Option<(f32, f32)> {
     let p = std.hot.box_take<Phone>(t.h)
     let found = Option<(f32, f32)>.None
     let bytes = p.surface.window.a11y.curr.name_bytes()
     for n in p.surface.shell.a11y_nodes {
         let at = n.label_at.to_u64()
-        if std.text.from_utf8_lossy(bytes[at..at + n.label_len.to_u64()]) == label { found = .Some((n.x + n.w / 2.0, n.y + n.h / 2.0)) }
+        if std.text.from_utf8_lossy(bytes[at..at + n.label_len.to_u64()]).replace("\n", " ") == label.replace("\n", " ") { found = .Some((n.x + n.w / 2.0, n.y + n.h / 2.0)) }
     }
     std.hot.box_put<Phone>(t.h, move p)
     found
@@ -90,7 +91,6 @@ fn Host.update(t: Host, move msg: Msg) {
     p.surface.window.invalidate()
     std.hot.box_put<Phone>(t.h, move p)
 }
-fn Host.open_chat(mut t: Host, name: str) needs { ui.WindowHost } { t.tap("Sessions"); t.tap(name) }
 /// Lets time pass, for what only happens after a moment.
 fn Host.wait(mut t: Host, ms: u64) needs { ui.WindowHost } { t.now += ms * 1_000_000; t.frame(); t.frame() }
 /// Takes the question the app asks the host, checks its title and button, and says yes.
@@ -108,7 +108,7 @@ test "a window opens, draws, saves once and closes" {
         let t = Host.open("")
         assert t.h != 0
         assert (t.last & WANTS_SAVE) != 0
-        assert t.saved() == "{\"server\":\"\",\"workspace\":\"\",\"driver\":\"\",\"mode\":\"\",\"tab\":\"things\",\"session\":\"\",\"prompt\":\"\",\"drafts\":[],\"pending\":[]}"
+        assert t.saved() == "{\"server\":\"\",\"workspace\":\"\",\"driver\":\"\",\"mode\":\"\",\"trail\":[],\"prompt\":\"\",\"drafts\":[],\"pending\":[],\"replies\":[]}"
         t.frame()
         assert (t.last & WANTS_SAVE) == 0
         assert t.shows("Connect to server")
@@ -118,17 +118,18 @@ test "a window opens, draws, saves once and closes" {
     }
 }
 
-test "the server, tab and choices come back after a restart" {
+test "the server and the open page come back after a restart" {
     provide { ui.WindowHost } {
         let t = Host.ready()
-        t.tap("Workspace")
-        t.tap("ptc")
         t.tap("Devices")
+        t.tap("Linux Box")
         let saved = t.saved()
-        assert saved.contains("\"server\":\"http://100.71.215.84:8780\"") && saved.contains("\"workspace\":\"ptc\"") && saved.contains("\"tab\":\"devices\"")
+        assert saved.contains("\"server\":\"https://100.71.215.84:8780\"") && saved.contains("\"trail\":[{\"place\":\"devices\",\"id\":\"\"},{\"place\":\"device\",\"id\":\"linux\"}]")
         let again = Host.open(saved)
-        assert again.world(SNAPSHOT)
+        assert again.world(SNAPSHOT) && again.shows("Remove device")
         assert again.saved() == saved
+        // A page that no longer exists falls back to the one before it.
+        assert again.world(SNAPSHOT.replace("\"id\":\"linux\"", "\"id\":\"box\"")) && !again.shows("Remove device") && again.shows("MacBook Air")
         assert Host.open("not json").h != 0
         assert phone_close(t.h) && phone_close(again.h)
     }
@@ -139,8 +140,9 @@ test "a short buffer keeps what it was asked for" {
         let t = Host.ready()
         t.tap("GitHub")
         let small = Vec.filled(4, 0u8)
-        assert phone_take_url(t.h, mut small) == 19
-        assert t.url() == "https://github.com/"
+        let page = "$PAGE_URL{\"id\":\"gh\",\"name\":\"GitHub\",\"url\":\"https://github.com/\"}"
+        assert phone_take_url(t.h, mut small) == page.len()
+        assert t.url() == page
         assert t.url().is_empty()
         assert phone_close(t.h)
     }
@@ -155,20 +157,111 @@ test "only a snapshot or host news is taken" {
     }
 }
 
-test "Things: pages open on the web, the rest show their unit file" {
+test "the first screen is the tree: what needs you, then each workspace with its sessions and Things" {
+    provide { ui.WindowHost } {
+        let t = Host.ready()
+        assert t.shows("the One App") && t.shows("New session") && t.shows("Settings") && t.shows("Search")
+        assert t.top("Needs you") < t.top("Fix grants") && t.top("Fix grants") < t.top("Home")
+        assert t.top("Home") < t.top("Agent Board") && t.top("Agent Board") < t.top("ptc") && t.top("ptc") < t.top("Match receipts")
+        assert t.top("Match receipts") < t.top("Claims") && t.top("Needs you") < t.top("Devices") && t.top("Devices") < t.top("Fix grants")
+        // Saved keys and databases are parts of something, not something to open from here.
+        for gone in ["Things", "Sessions", "Back", "Relay token", "claims.db"] { assert !t.shows(gone) }
+        assert t.value("Claims") == "ptc / Claims" && t.value("Devices") == "Needs approval"
+        assert phone_close(t.h)
+    }
+}
+
+test "a device that waits to be let in needs you, also when nothing else does" {
+    // Two requests of one device are one device.
+    let more = SNAPSHOT.replace("\"grants\":[", "\"grants\":[{\"id\":\"g3\",\"device\":\"mac\",\"subject\":\"Andre\",\"scope\":\"enroll\",\"status\":\"pending\"},")
+    assert World.read(std.json.Value.parse(more)?)?.pending() == 1
+    provide { ui.WindowHost } {
+        let t = Host.ready()
+        assert t.count("Devices") == 1 && t.value("Devices") == "Needs approval"
+        t.tap("Devices")
+        assert t.shows("Approve")
+        t.tap("Back")
+        // Without a session that waits.
+        assert t.world(SNAPSHOT.replace("\"secret\":{", "\"later\":{"))
+        assert t.top("Needs you") < t.top("Devices") && t.top("Devices") < t.top("Home")
+        // Once nothing waits it goes back to its place at the end.
+        assert t.world(SNAPSHOT.replace("\"status\":\"pending\"", "\"status\":\"active\""))
+        assert t.count("Devices") == 1 && t.value("Devices").is_empty() && t.top("Claims") < t.top("Devices")
+        assert phone_close(t.h)
+    }
+}
+
+test "everything opens over the tree, and Back goes the way it came" {
     provide { ui.WindowHost } {
         let t = Host.ready()
         t.tap("Agent Board")
-        assert t.url() == "http://100.71.215.84:8780/s/abc/board/"
+        assert t.url() == "$PAGE_URL{\"id\":\"board\",\"name\":\"Agent Board\",\"url\":\"https://100.71.215.84:8780/s/abc/board/\"}" && t.shows("the One App")
+        t.tap("Home")
+        assert t.shows("Relay token") && t.shows("Checks") && !t.shows("the One App")
         t.tap("Relay token")
-        assert t.url().is_empty() && t.find("[unit]") is .Some(_)
+        assert t.url().is_empty() && t.shows("[unit]\ntype = \"server-encrypted\"\n")
+        t.tap("Copy")
+        assert t.url().starts_with(COPY_URL) && t.shows("Copied")
         t.tap("Back")
-        t.tap("Unit file of GitHub")
-        assert t.url().is_empty() && t.find("type = \"link\"") is .Some(_)
+        assert t.shows("Relay token") && t.shows("Checks")
+        t.tap("Fix grants")
+        assert t.shows("Secret value")
         t.tap("Back")
-        t.tap("Workspace")
+        assert t.shows("Checks")
+        t.tap("Back")
+        assert t.shows("the One App") && !phone_deep(t.h)
+        t.tap("ptc")
         t.tap("Claims")
-        assert t.find("claims.db") is .Some(_) && t.find("GitHub") is .None
+        assert t.shows("claims.db") && !t.shows("GitHub")
+        assert phone_close(t.h)
+    }
+}
+
+test "a swipe back shows the page before while the finger is down, and changes nothing until it lets go" {
+    provide { ui.WindowHost } {
+        let t = Host.ready()
+        assert t.world("{\"host\":{\"peek\":true}}") && t.shows("the One App")
+        t.tap("Home")
+        t.tap("Fix grants")
+        let saved = t.saved()
+        assert phone_deep(t.h) && t.world("{\"host\":{\"peek\":true}}") && t.shows("Checks") && !t.shows("Secret value") && t.saved() == saved
+        assert t.world("{\"host\":{\"peek\":false}}") && t.shows("Secret value")
+        assert t.world("{\"host\":{\"peek\":true}}") && t.world("{\"host\":{\"back\":true}}") && t.shows("Checks")
+        // A sheet goes away on its own first.
+        t.tap("New session")
+        assert t.world("{\"host\":{\"peek\":true}}") && t.shows("Checks") && !t.shows("Start session")
+        assert t.world("{\"host\":{\"back\":true}}") && t.shows("Checks")
+        assert phone_close(t.h)
+    }
+}
+
+test "the host hears which conversation is open" {
+    provide { ui.WindowHost } {
+        let t = Host.ready()
+        let out = Vec.filled(64, 0u8)
+        assert phone_session(t.h, mut out) == 0
+        t.tap("Fix grants")
+        assert phone_session(t.h, mut out) == 2 && took(2, out) == "s1"
+        t.tap("Back")
+        assert phone_session(t.h, mut out) == 0
+        assert phone_close(t.h)
+    }
+}
+
+test "a long workspace folds, and a search looks past the fold" {
+    provide { ui.WindowHost } {
+        let t = Host.ready()
+        let skills = ""
+        for i in 0..7 { skills.push("{\"id\":\"k$i\",\"workspace\":\"andre\",\"type\":\"agent-skill\",\"name\":\"skill $i\",\"url\":\"\",\"toml\":\"\",\"device\":\"\",\"private\":false},") }
+        // Without a device that waits, whose row would push the last ones off the screen.
+        assert t.world(SNAPSHOT.replace("\"things\":[", "\"things\":[$skills").replace("\"status\":\"pending\"", "\"status\":\"active\""))
+        assert t.shows("skill 4") && !t.shows("skill 5")
+        t.tap("2 more things")
+        assert t.shows("skill 6") && t.shows("Show less")
+        t.tap("Show less")
+        t.tap("Search")
+        t.write("skill 6")
+        assert t.shows("skill 6") && !t.shows("skill 1") && !t.shows("Home") && !t.shows("Devices")
         assert phone_close(t.h)
     }
 }
@@ -184,13 +277,15 @@ test "only web addresses open" {
 test "widgets act at once, and sharing asks first" {
     provide { ui.WindowHost } {
         let t = Host.ready()
+        t.tap("Home")
         t.tap("Run again")
         assert t.action() == "{\"action\":\"widget.action\",\"id\":\"w1\",\"tap\":\"rerun\"}"
-        t.tap("Workspace")
         // One at the top has nothing above it to share with.
         assert !t.shows("Private workspace")
+        t.tap("Back")
         t.tap("Claims")
-        t.tap("Workspace")
+        assert !t.shows("Private workspace")
+        t.tap("Shared with (2)")
         t.tap("Private workspace")
         t.yes("Make 'Claims' private?", "Make private")
         assert t.action() == "{\"action\":\"share.private\",\"id\":\"claims\",\"private\":true}"
@@ -200,10 +295,40 @@ test "widgets act at once, and sharing asks first" {
     }
 }
 
+test "a workspace is shared from its page" {
+    provide { ui.WindowHost } {
+        let t = Host.ready()
+        t.tap("Claims")
+        // Folded away until it is asked for.
+        assert !t.shows("Priya") && !t.shows("Add a person or group") && t.value("Shared with (2)") == "Collapsed"
+        t.tap("Shared with (2)")
+        assert t.value("Shared with (2)") == "Expanded"
+        t.update(.Role { name: "Priya", role: "editor" })
+        let body = t.action()
+        assert body == "{\"action\":\"share.set\",\"id\":\"claims\",\"name\":\"Priya\",\"role\":\"editor\"}" && t.done(body) && t.world(SNAPSHOT)
+        t.tap("Priya")
+        t.tap("Remove")
+        t.yes("Remove 'Priya'?", "Remove")
+        assert t.action() == "{\"action\":\"share.remove\",\"id\":\"claims\",\"name\":\"Priya\"}"
+        t.tap("Priya")
+        // A role from above can only be changed there.
+        t.tap("Andre")
+        assert t.shows("From ptc") && !t.shows("Remove")
+        t.tap("Andre")
+        t.tap("Add a person or group")
+        t.write("Sam")
+        t.tap("Add")
+        let body = t.action()
+        assert body == "{\"action\":\"share.add\",\"id\":\"claims\",\"name\":\"Sam\",\"role\":\"member\"}" && t.field().is_empty()
+        assert t.world("{\"host\":{\"notice\":\"There is nobody called 'Sam'\",\"failed\":$body}}") && t.value("Add a person or group") == "Sam"
+        assert phone_close(t.h)
+    }
+}
+
 test "a secret goes to the server once and is never saved" {
     provide { ui.WindowHost } {
         let t = Host.ready()
-        t.open_chat("Fix grants")
+        t.tap("Fix grants")
         t.tap("Secret value")
         assert t.field().contains("\"kind\":\"secret\"")
         t.write("hunter2")
@@ -222,7 +347,7 @@ test "a secret goes to the server once and is never saved" {
 test "a secret that didn't arrive is still there to send again" {
     provide { ui.WindowHost } {
         let t = Host.ready()
-        t.open_chat("Fix grants")
+        t.tap("Fix grants")
         t.tap("Secret value")
         t.write("hunter2")
         t.tap("Save")
@@ -244,7 +369,7 @@ test "a secret that didn't arrive is still there to send again" {
 test "a half typed secret is dropped when the request changes or the person leaves" {
     provide { ui.WindowHost } {
         let t = Host.ready()
-        t.open_chat("Fix grants")
+        t.tap("Fix grants")
         t.tap("Secret value")
         t.write("hunter2")
         assert t.world(SNAPSHOT.replace("\"id\":\"k1\"", "\"id\":\"k2\""))
@@ -257,9 +382,9 @@ test "a half typed secret is dropped when the request changes or the person leav
     }
 }
 
-test "secrets only travel over https or Tailscale" {
-    for ok in ["https://one.example.com", "http://100.71.215.84:8780", "http://100.64.0.1", "http://100.127.255.255/"] { assert safe_for_secrets(ok) }
-    for bad in ["http://one.example.com", "http://100.63.0.1", "http://100.128.0.1", "http://100.71.215.84.evil.com", "http://100.71.215.84:x@evil.com", "http://100.71.215", "http://192.168.1.2", ""] { assert !safe_for_secrets(bad) }
+test "the token and secrets only travel over https, or to this phone itself" {
+    for ok in ["https://one.example.com", "http://127.0.0.1:8780", "http://localhost", "http://[::1]:80/"] { assert safe_for_secrets(ok) }
+    for bad in ["http://one.example.com", "http://100.71.215.84:8780", "http://192.168.1.2", "http://127.0.0.1.evil.com", "http://localhost@evil.com", "http://127.0.0.1:x@evil.com", ""] { assert !safe_for_secrets(bad) }
 }
 
 test "Devices: approving takes one tap and removing asks first" {
@@ -267,13 +392,17 @@ test "Devices: approving takes one tap and removing asks first" {
         let t = Host.ready()
         assert t.world(SNAPSHOT.replace("{\"id\":\"g1\",\"device\":\"mac\"", "{\"id\":\"mac\",\"device\":\"mac\""))
         t.tap("Devices")
-        assert t.shows("Pending approval") && t.shows("Remove device")
-        for word in ["enroll", "Grants", "Revoke", "C41D 08EF 7A62 B935 1E0C F4D7 296B 83A1"] { assert !t.shows(word) }
+        assert t.shows("Added by Claude Code") && t.shows("7F3A 91C2 0B5E D4A8 63F1 2C9D E807 5AB4") && t.value("Linux Box") == "Online"
+        for word in ["enroll", "Grants", "Revoke", "Remove device", "C41D 08EF 7A62 B935 1E0C F4D7 296B 83A1"] { assert !t.shows(word) }
         t.tap("Approve")
-        assert t.action() == "{\"action\":\"grant.approve\",\"id\":\"mac\"}"
+        let body = t.action()
+        assert body == "{\"action\":\"grant.approve\",\"id\":\"mac\"}" && t.done(body)
+        assert t.world(SNAPSHOT.replace("{\"id\":\"g1\",\"device\":\"mac\"", "{\"id\":\"mac\",\"device\":\"mac\""))
+        t.tap("Linux Box")
         t.tap("Remove device")
         t.yes("Remove 'Linux Box'?", "Remove")
         assert t.action() == "{\"action\":\"grant.revoke\",\"id\":\"g2\"}"
+        t.tap("Back")
         t.tap("Decline")
         t.yes("Decline 'MacBook Air'?", "Decline")
         assert t.action() == "{\"action\":\"grant.revoke\",\"id\":\"mac\"}"
@@ -295,10 +424,12 @@ test "a device opens to its fingerprint" {
 test "an empty workspace and no devices say so" {
     provide { ui.WindowHost } {
         let t = Host.ready()
-        assert t.find("Nothing in this workspace yet") is .None
-        t.tap("Workspace")
-        t.tap("ptc")
-        assert t.find("Nothing in this workspace yet") is .Some(_)
+        t.tap("andre")
+        assert t.shows("Nothing in this workspace yet")
+        t.tap("Back")
+        t.tap("Home")
+        assert !t.shows("Nothing in this workspace yet")
+        t.tap("Back")
         t.tap("Devices")
         assert t.find("No devices yet") is .None
         assert t.world(r#"{"user":{"name":"Andre"},"workspaces":[{"id":"home","name":"Home","parent":"","private":false}],"things":[],"members":[],"devices":[],"grants":[],"sessions":[],"widgets":[]}"#)
@@ -312,19 +443,20 @@ test "Settings: status, version, reconnect, server and sign out" {
         let t = Host.ready()
         assert t.world("{\"host\":{\"version\":\"0.1.0 (7)\"}}")
         t.tap("Settings")
-        assert t.shows("Live") && t.shows("0.1.0 (7)") && t.shows("Andre") && t.shows("Sign out")
+        // A connection that works goes without saying.
+        assert !t.shows("Live") && !t.shows("Reconnect") && t.shows("0.1.0 (7)") && t.shows("Andre") && t.shows("Sign out")
         t.tap("Change server")
         assert t.url() == CONFIGURE_URL
+        assert t.world("{\"host\":{\"link\":\"offline\"}}") && t.shows("Offline")
         t.tap("Reconnect")
         assert t.url() == RECONNECT_URL && t.shows("Connecting")
         t.update(.SignOut)
         assert t.url() == SIGN_OUT_URL
         assert t.world("{\"host\":{\"signed_out\":true}}")
-        assert !t.shows("Sign out") && !t.shows("Reconnect")
+        assert !t.shows("Sign out") && !t.shows("GitHub") && t.shows("Sign in") && !t.shows("Sign in required")
+        t.tap("Settings")
         t.tap("Connect to server")
         assert t.url() == CONFIGURE_URL
-        t.tap("Things")
-        assert !t.shows("GitHub")
         assert phone_close(t.h)
     }
 }
@@ -351,10 +483,10 @@ test "news from the server clears what was said about the connection, and nothin
         assert t.world("{\"host\":{\"link\":\"offline\",\"notice\":\"Couldn't reach the server\"}}")
         assert t.world("{\"host\":{\"link\":\"live\"}}") && !t.shows("Couldn't reach the server")
         // One about a session goes when that session is left.
-        t.open_chat("Fix grants")
+        t.tap("Fix grants")
         assert t.world("{\"host\":{\"notice\":\"No\",\"failed\":{\"action\":\"session.stop\",\"id\":\"s1\"}}}")
         assert t.world(SNAPSHOT) && t.shows("No")
-        t.tap("Back to sessions")
+        t.tap("Back")
         assert !t.shows("No")
         assert phone_close(t.h)
     }
@@ -363,7 +495,7 @@ test "news from the server clears what was said about the connection, and nothin
 test "text grows with the phone's text size, within limits" {
     provide { ui.WindowHost } {
         let t = Host.ready()
-        t.open_chat("Fix grants")
+        t.tap("Fix grants")
         let high = page_h(t)
         assert t.world("{\"host\":{\"text_scale\":1.3}}") && page_h(t) > high * 1.25
         assert t.world("{\"host\":{\"text_scale\":9}}")
@@ -381,18 +513,14 @@ fn page_h(t: Host) -> f32 {
     h
 }
 
-test "instructions open as text, with the file behind a button" {
+test "instructions open as text to read" {
     provide { ui.WindowHost } {
         let t = Host.ready()
         assert t.world(SNAPSHOT.replace("\"type\":\"database\",\"name\":\"claims.db\",\"url\":\"\",\"toml\":\"[unit]\\ntype = \\\"database\\\"\\n\"", "\"type\":\"agents-md\",\"name\":\"House rules\",\"url\":\"\",\"toml\":\"text = \\\"Be **kind**\\\"\\n\""))
-        t.tap("Workspace")
-        t.tap("Claims")
         t.tap("House rules")
         assert t.shows("Be kind")
         t.tap("Copy")
         assert t.url() == "${COPY_URL}Be **kind**"
-        t.tap("Show unit file")
-        assert t.shows("text = \"Be **kind**\"") && !t.shows("Be kind")
         assert phone_close(t.h)
     }
 }
@@ -413,8 +541,8 @@ test "the defaults for new sessions are kept" {
         t.update(.Choose { slot: .Driver, id: "codex" })
         t.update(.Choose { slot: .Mode, id: "plan" })
         assert t.saved().contains("\"driver\":\"codex\",\"mode\":\"plan\"")
-        t.tap("Sessions")
         t.tap("New session")
+        t.write("Check the grants")
         t.tap("Start session")
         assert t.action() == "{\"action\":\"session.new\",\"id\":\"home\",\"driver\":\"codex\",\"device\":\"linux\",\"mode\":\"plan\"}"
         assert phone_close(t.h)
@@ -428,9 +556,146 @@ test "text wraps by width and loses nothing" {
 }
 
 test "drivers and Things go by names, never by the server's ids" {
-    for (id, name, rgb) in [("claude-code", "Claude Code", CLAUDE), ("antigravity", "Antigravity", BLUE), ("codex", "Codex", T1), ("opencode", "OpenCode", T2), ("acp", "ACP", T2), ("someone-elses", "someone-elses", T2)] {
-        assert driver_label(id) == name && driver_tone(id) == rgb
+    for (id, name) in [("claude-code", "Claude Code"), ("antigravity", "Antigravity"), ("codex", "Codex"), ("opencode", "OpenCode"), ("acp", "ACP"), ("someone-elses", "someone-elses")] {
+        assert driver_label(id) == name
     }
     assert kind_label("server-service") == "App" && kind_label("server-encrypted") == "Saved key" && kind_label("agent-board") == "Agent board" && kind_label("") == ""
+    for (id, word) in [("link", "Link"), ("repo", "Repo"), ("agents-md", "Instructions"), ("database", "Database"), ("server-encrypted", "Encrypted"), ("e2e-encrypted", "Encrypted"), ("agent-board", "Agent board")] { assert kind_word(id) == word }
     assert mode_label("full-access") == "Full access" && mode_label("something-new") == "Something new"
+}
+
+test "the palette is greys, one blue, and red and green for what failed and what was added" {
+    assert [BG, BAND, POP, SEL, LINE, RIM] == [0x000000u32, 0x111111, 0x191919, 0x1f1f1f, 0x1c1c1c, 0x292929]
+    assert [T1, T2, EDGE, BAD, GOOD, BLUE] == [0xededed, 0xa0a0a0, 0x858585, 0xf2857b, 0x7cc596, 0x82b4e6]
+    let (fill, _, words) = colours(.Main)
+    assert fill == T1 && words == BG
+    // A main button that can't be pressed looks like neither a main one nor a plain one that can.
+    assert colours(.Main, false) == (BUBBLE, BUBBLE, EDGE) && colours(.Main, false).0 != colours(.Plain).0 && colours(.Main, false).2 != colours(.Plain).2
+    // Gold is red and green well above blue. Only a red may have more red than blue, and then little green.
+    for c in [BG, BAND, POP, SEL, BUBBLE, FILL, FILL2, FILL3, LINE, RIM, T1, T2, EDGE, BAD, GOOD, BLUE] {
+        let (r, g, b) = ((c / 65536).to_i64(), (c / 256 % 256).to_i64(), (c % 256).to_i64())
+        assert !(r - b > 40 && g - b > 20)
+    }
+}
+
+/// Where what a screen reader calls `label` is: left, top, width and height.
+fn Host.place(t: Host, label: str) -> (f32, f32, f32, f32) {
+    let p = std.hot.box_take<Phone>(t.h)
+    let bytes = p.surface.window.a11y.curr.name_bytes()
+    let found = (-1.0f32, -1.0f32, 0.0f32, 0.0f32)
+    for n in p.surface.shell.a11y_nodes { if std.text.from_utf8_lossy(bytes[n.label_at.to_u64()..n.label_at.to_u64() + n.label_len.to_u64()]).replace("\n", " ") == label { found = (n.x, n.y, n.w, n.h) } }
+    std.hot.box_put<Phone>(t.h, move p)
+    found
+}
+fn Host.count(t: Host, label: str) -> u64 {
+    let p = std.hot.box_take<Phone>(t.h)
+    let bytes = p.surface.window.a11y.curr.name_bytes()
+    let n = [x.x for x in p.surface.shell.a11y_nodes if std.text.from_utf8_lossy(bytes[x.label_at.to_u64()..x.label_at.to_u64() + x.label_len.to_u64()]) == label].len()
+    std.hot.box_put<Phone>(t.h, move p)
+    n
+}
+
+test "a device that waits to be let in is only in its card" {
+    provide { ui.WindowHost } {
+        let t = Host.ready()
+        // The grant's id is its own, not the device's.
+        assert t.world(SNAPSHOT.replace("\"scope\":\"imessage:read\"", "\"scope\":\"enroll\"").replace("\"os\":\"macos\",\"online\":true", "\"os\":\"macos\",\"online\":false"))
+        t.tap("Devices")
+        assert t.count("MacBook Air") == 1 && t.shows("Approve") && t.shows("Linux Box") && !t.shows("Offline")
+        // One that is already in and asks for more keeps its row.
+        assert t.world(SNAPSHOT.replace("\"grants\":[", "\"grants\":[{\"id\":\"g3\",\"device\":\"mac\",\"subject\":\"Andre\",\"scope\":\"enroll\",\"status\":\"active\"},"))
+        assert t.count("MacBook Air") == 2 && t.value("MacBook Air") == "Online"
+        assert phone_close(t.h)
+    }
+}
+
+test "a secret that is asked for still shows while a message is typed" {
+    provide { ui.WindowHost } {
+        let t = Host.ready()
+        assert t.world(SNAPSHOT.replace("\"secret\":{", "\"later\":{"))
+        t.tap("Fix grants")
+        t.tap("Message")
+        assert t.world(SNAPSHOT)
+        assert t.shows("1 request waiting") && !t.shows("Secret value")
+        t.tap("1 request waiting")
+        assert t.shows("Secret value") && t.field().is_empty()
+        assert phone_close(t.h)
+    }
+}
+
+test "the page says once that the server is away or wants a sign-in" {
+    provide { ui.WindowHost } {
+        let t = Host.open("")
+        assert t.world("{\"host\":{\"server\":\"https://100.71.215.84:8780\"}}")
+        assert t.world("{\"host\":{\"link\":\"offline\",\"notice\":\"Couldn't reach the server\"}}")
+        assert t.count("Offline") == 1 && !t.shows("Couldn't reach the server") && t.shows("Try again")
+        assert t.world("{\"host\":{\"link\":\"sign_in\"}}")
+        // The button says it all.
+        assert !t.shows("Sign in required") && t.count("Sign in") == 1 && !t.shows("Offline")
+        t.tap("Sign in")
+        assert t.url() == CONFIGURE_URL
+        // Other news still shows.
+        assert t.world("{\"host\":{\"notice\":\"That isn't a web address\"}}") && t.shows("That isn't a web address")
+        t.tap("Settings")
+        assert t.count("Sign in required") == 1
+        assert phone_close(t.h)
+    }
+}
+
+test "a banner is under the name of the page, not over it" {
+    provide { ui.WindowHost } {
+        let t = Host.ready()
+        assert t.world("{\"host\":{\"link\":\"sign_in\"}}") && t.top("the One App") < t.top("Sign in required") && t.top("Sign in required") < t.top("Needs you")
+        t.tap("Home")
+        assert t.top("Back") < t.top("Sign in required") && t.top("Sign in required") < t.top("Checks")
+        t.tap("New session")
+        assert t.world("{\"host\":{\"notice\":\"No\"}}") && t.top("Cancel") < t.top("No") && t.top("No") < t.top("What should it do?")
+        assert phone_close(t.h)
+    }
+}
+
+test "a page opened again before the server answers has a way back and says what is wrong" {
+    provide { ui.WindowHost } {
+        let t = Host.open("{\"server\":\"https://100.71.215.84:8780\",\"trail\":[{\"place\":\"workspace\",\"id\":\"home\"}]}")
+        assert t.world("{\"host\":{\"link\":\"sign_in\"}}") && t.shows("Back") && t.count("Sign in") == 1 && !t.shows("Sign in required")
+        assert t.world(SNAPSHOT) && t.shows("Checks")
+        assert phone_close(t.h)
+    }
+}
+
+test "the first header fits at the largest text" {
+    provide { ui.WindowHost } {
+        let t = Host.ready()
+        assert t.world("{\"host\":{\"link\":\"connecting\"}}") && t.shows("Connecting")
+        assert t.world("{\"host\":{\"text_scale\":1.45}}")
+        let (x, _, w, _) = t.place("the One App")
+        let (new, _, _, _) = t.place("New session")
+        let (gear, _, gear_w, _) = t.place("Settings")
+        assert x == SIDE && x + w <= new && new + TOUCH <= gear && gear + gear_w <= 390.0
+        assert phone_close(t.h)
+    }
+}
+
+fn ink(s: str) -> u32 { words_of(std.json.Value.parse(s) ?? std.json.Value.Null).0 }
+
+test "a widget shows red where it asks for it, and wraps what is long" {
+    assert ink("{\"type\":\"text\",\"text\":\"2 overdue\",\"style\":\"caption\",\"color\":\"danger\"}") == BAD
+    assert ink("{\"type\":\"text\",\"text\":\"2 due\",\"style\":\"caption\"}") == T2 && ink("{\"type\":\"text\",\"text\":\"x\",\"color\":\"gold\"}") == T1
+    provide { ui.WindowHost } {
+        let t = Host.ready()
+        let long = "Couldn't read your reminders because the Mac that keeps them has been asleep since yesterday evening"
+        let rows = "{\"type\":\"text\",\"text\":\"$long\",\"style\":\"caption\",\"color\":\"danger\"},{\"type\":\"row\",\"children\":[{\"type\":\"button\",\"title\":\"Done\",\"action\":\"d\"},{\"type\":\"row_item\",\"title\":\"Ring $long\",\"subtitle\":\"Today\"}]},"
+        assert t.world(SNAPSHOT.replace("\"layout\":{\"type\":\"column\",\"children\":[", "\"layout\":{\"type\":\"column\",\"children\":[$rows"))
+        t.tap("Home")
+        for s in [long.clone(), "Ring $long"] {
+            let (x, _, w, h) = t.place(s)
+            assert x >= SIDE + 16.0 && x + w <= 390.0 - SIDE - 16.0 + 1.0 && h > 30.0
+        }
+        assert phone_close(t.h)
+    }
+}
+
+test "a unit file keeps its lines whole, its headings faint, and slides" {
+    let p = lay("# note\n[unit]\nurl = \"https://example.com/a/very/long/address\"", .Unit, 160.0, |s, _, _| s.len().to_f32() * 8.0)
+    assert [r.rgb for r in p.pieces[0].runs] == [EDGE, EDGE, T1] && p.pieces[0].over > 0.0 && p.lines == 3
 }

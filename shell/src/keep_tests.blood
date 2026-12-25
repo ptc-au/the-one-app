@@ -1,0 +1,462 @@
+namespace one.shell
+
+/// The same server, started again with what the last window kept.
+fn again(a: App, change: |mut World| -> ()) -> App {
+    let world = World { user: a.world.user.clone(), workspaces: a.world.workspaces.clone(), things: a.world.things.clone(), members: [], devices: a.world.devices.clone(), grants: [], sessions: [s.clone() for s in a.world.sessions if !s.id.starts_with("fresh-")], widgets: a.world.widgets.clone(), catalog: a.world.catalog.clone() }
+    change(mut world)
+    let b = App.start(World {})
+    b.server = a.server.clone()
+    b.now = a.now
+    b.link = .Live
+    b.areas = []
+    b.at = 0
+    b.world = move world
+    b.restore(a.keep())
+    b.settle()
+    b
+}
+
+test "tabs, panes and drafts are back after a restart" {
+    let a = live_app()
+    a.w = 1440.0
+    send(mut a, .PickSession { id: "s3" })
+    send(mut a, .Show { view: .Things { workspace: "claims" } })
+    a.open_web("", "Example", "https://example.com/a?b=1")
+    a.insert(.Draft { session: "s3" }, "half \"written\"\nmessage")
+    send(mut a, .PickSession { id: "s5" })
+    send(mut a, .TermHere)
+    a.insert(.Draft { session: "s5" }, "another one")
+    send(mut a, .Rail)
+    let b = again(a) { mut _w => () }
+    assert b.areas.len() == a.areas.len() && b.areas[b.at].owner == "s5" && !b.rail && b.workspace == a.workspace
+    for x in a.areas {
+        let .Some(i) = b.area_ix(x.owner) else { assert false; return }
+        assert shape(b.areas[i]) == shape(x) && b.areas[i].focused == x.focused && b.areas[i].next == x.next
+        let stage = a.stage()
+        for n in 0..x.panes().len() { assert near(b.areas[i].layout_rects(stage)[n].1.w, x.layout_rects(stage)[n].1.w) }
+    }
+    assert chat_of(b, "s3").draft.text == "half \"written\"\nmessage" && chat_of(b, "s5").draft.text == "another one"
+    assert b.web.len() == 1 && b.web[0].url == "https://example.com/a?b=1" && b.web[0].tab.is_empty() && !b.web[0].asked
+    assert b.terms.len() == 1 && b.terms[0].dir == a.terms[0].dir && !b.terms[0].started
+    // Writing it again says the same.
+    assert b.keep() == a.keep()
+}
+
+test "what is gone from the server doesn't come back" {
+    let a = live_app()
+    send(mut a, .PickSession { id: "s3" })
+    a.insert(.Draft { session: "s3" }, "for nobody")
+    send(mut a, .OpenThing { id: "agents" })
+    send(mut a, .PickSession { id: "s5" })
+    let b = again(a) { mut w => { w.sessions.retain({ s => s.id != "s3" && s.id != "s5" }); w.things.retain({ t => t.id != "agents" }) } }
+    assert b.area_ix("s3") is .None && b.area_ix("s5") is .None && b.chat_ix("s3") is .None && !b.areas.is_empty()
+    for x in b.areas { for r in x.views() { assert !(r is .Unit { .. }) } }
+    // Nor does anything that can't be read, and the window opens as it always did.
+    for bad in ["", "{", "[]", "{\"areas\":[{\"owner\":\"one\",\"root\":{\"id\":1,\"active\":9,\"tabs\":[]}}]}", "{\"areas\":[{\"owner\":\"one\",\"root\":{\"id\":1,\"across\":true,\"shares\":[0,1],\"children\":[]}}]}"] {
+        let c = live_app()
+        let was = c.areas.len()
+        c.areas = []
+        c.at = 0
+        c.restore(bad)
+        c.settle()
+        assert was > 0 && !c.areas.is_empty()
+    }
+}
+
+test "unsaved edits come back, and nobody's work is lost" {
+    let a = live_app()
+    send(mut a, .EditThing { id: "agents" })
+    a.insert(.Note { thing: "agents" }, "MINE ")
+    let mine = a.units[0].note.text.clone()
+    let b = again(a) { mut _w => () }
+    assert b.units.len() == 1 && b.units[0].is_dirty() && b.units[0].note.text == mine && b.units[0].theirs is .None
+    // Someone else saved it while the window was closed.
+    let c = again(a) { mut w => for t in mut w.things { if t.id == "agents" { t.toml = "name = \"AGENTS.md\"\ntext = \"theirs\"\n"; t.rev = .Some(8) } } }
+    assert c.units[0].note.text == mine && c.units[0].theirs is .Some(t) && t.1 == .Some(8)
+}
+
+test "a new session with something written in it comes back, and a secret never does" {
+    let a = live_app()
+    send(mut a, .PickSession { id: "s1" })
+    let i = a.chat_ix("s1") ?? 0
+    a.chats[i].secret = Edit.of("hunter2", false)
+    assert !a.keep().contains("hunter2")
+    send(mut a, .NewSession { workspace: "one", driver: "" })
+    let .Some(f) = a.fresh.clone() else { assert false; return }
+    assert again(a) { mut _w => () }.fresh is .None
+    a.insert(.Draft { session: f.id.clone() }, "start here")
+    let b = again(a) { mut _w => () }
+    assert b.fresh is .Some(g) && g.id == f.id && chat_of(b, f.id).draft.text == "start here" && b.areas[b.at].owner == f.id
+    // Sending it asks Core for the session.
+    b.todo = []
+    send(mut b, .Send { session: f.id })
+    assert sent(b).contains("session.new")
+}
+
+test "a page of a Thing is kept without its ticket" {
+    let a = live_app()
+    let ticket = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    for t in mut a.world.things { if t.id == "builds" { t.url = "/s/builds/~$ticket/" } }
+    send(mut a, .OpenThing { id: "builds" })
+    assert a.web[0].url.contains(ticket) && !a.keep().contains(ticket)
+    let fresh = "f${ticket[1..64]}"
+    let b = again(a) { mut w => for t in mut w.things { if t.id == "builds" { t.url = "/s/builds/~$fresh/" } } }
+    assert b.web.len() == 1 && b.web[0].url == "http://127.0.0.1:8780/s/builds/~$fresh/"
+}
+
+// --- Editor ---
+
+fn with_rev(mut a: App, id: str, toml: str, rev: i64) { for t in mut a.world.things { if t.id == id { t.toml = toml.clone(); t.rev = .Some(rev) } }; a.settle() }
+
+test "Ctrl+S saves with the revision it changes" {
+    let a = live_app()
+    let first = a.world.things[a.world.thing_ix("agents") ?? 0].toml.clone()
+    with_rev(mut a, "agents", first, 4)
+    send(mut a, .EditThing { id: "agents" })
+    let box = a.box_id() ?? ui.Id.none()
+    a.keys = box
+    keys_on(mut a, box, .Char { ch: 's' }, ui.Mods { cmd: true })
+    assert a.todo.is_empty()
+    a.insert(.Note { thing: "agents" }, "X")
+    keys_on(mut a, box, .Char { ch: 's' }, ui.Mods { cmd: true })
+    assert sent(a).contains("\"thing.save\"") && sent(a).contains("\"revision\":4}")
+    // And with the keyboard somewhere else.
+    a.todo = []
+    keys_on(mut a, ui.Id.none(), .Char { ch: 's' }, ui.Mods { cmd: true })
+    assert sent(a).contains("\"thing.save\"")
+    // A second save waits for the new revision.
+    let now = a.units[0].sent.clone()
+    a.todo = []
+    a.answered("thing.save", "agents", "", "")
+    a.insert(.Note { thing: "agents" }, "Y")
+    send(mut a, .SaveHere)
+    assert a.todo.is_empty() && a.units[0].waits
+    with_rev(mut a, "agents", now, 5)
+    assert sent(a).contains("\"revision\":5}") && a.units[0].theirs is .None
+}
+
+test "a save never overwrites what someone else wrote" {
+    for keep in [true, false] {
+        let a = live_app()
+        send(mut a, .EditThing { id: "agents" })
+        a.insert(.Note { thing: "agents" }, "MINE ")
+        with_rev(mut a, "agents", "name = \"AGENTS.md\"\ntext = \"theirs\"\n", 9)
+        assert a.units[0].theirs is .Some(_) && a.units[0].note.text.starts_with("MINE ")
+        send(mut a, .SaveHere)
+        assert a.todo.is_empty()
+        let bar = (a.areas[a.at].view_id(a.areas[a.at].focused) ?? ui.Id.none()).child("theirs")
+        assert place_of(a, bar.child("use")) is .Some(_) && place_of(a, bar.child("keep")) is .Some(_)
+        if keep {
+            send(mut a, .KeepMine { thing: "agents" })
+            assert sent(a).contains("MINE ") && sent(a).contains("\"revision\":9}")
+        } else {
+            send(mut a, .UseTheirs { thing: "agents" })
+            assert a.todo.is_empty() && a.units[0].note.text == "theirs" && !a.units[0].is_dirty()
+            // What was typed isn't gone for good.
+            a.units[0].note.undo()
+            assert a.units[0].note.text.starts_with("MINE ")
+        }
+    }
+}
+
+test "a new document is ready to be typed in" {
+    let a = live_app()
+    a.goal = "made-1"
+    a.wants_keys = false
+    a.world.things.push(Thing { id: "made-1", workspace: "one", kind: "agents-md", name: "Notes", url: "", toml: "name = \"Notes\"\ntext = \"\"\n", device: "", private: false })
+    a.settle()
+    assert a.wants_keys && a.box_id() == .Some((a.areas[a.at].view_id(a.areas[a.at].focused) ?? ui.Id.none()).child("edit").child("lines").child("in"))
+}
+
+test "Edit as TOML closes the menu" {
+    let a = live_app()
+    send(mut a, .EditThing { id: "agents" })
+    send(mut a, .OpenMenu { menu: Menu { kind: .Tab, group: a.areas[a.at].focused, tab: a.areas[a.at].panes()[0].active } })
+    send(mut a, .Raw { thing: "agents", on: true })
+    assert a.menu is .None && a.units[0].raw
+}
+
+// --- Widgets, archive and workspaces ---
+
+fn five_widgets() -> App {
+    let a = live_app()
+    a.world.workspaces.push(Workspace { id: "root", name: "Home", parent: "", private: false })
+    a.world.widgets = [Widget { id: "w$i", workspace: "one", title: "W$i", layout: node("{\"type\":\"text\",\"text\":\"$i\"}") } for i in 0..5]
+    for i in 0..5 { a.world.widgets.push(Widget { id: "home:w$i", workspace: "root", title: "W$i", layout: node("{\"type\":\"text\",\"text\":\"$i\"}") }) }
+    a.settle()
+    a
+}
+
+test "all five Home widgets show, over as many rows as it takes" {
+    for (w, h) in [(1440.0f32, 900.0f32), (960.0f32, 640.0f32)] {
+        let a = five_widgets()
+        a.w = w
+        a.h = h
+        send(mut a, .Pick { id: "root" })
+        let page = (a.areas[a.at].view_id(a.areas[a.at].focused) ?? ui.Id.none()).child("page").child("things").child("in")
+        let all: Vec<ui.Rect> = []
+        for i in 5..10u64 { for row in 0..5u64 { if place_of(a, page.child("cards-$row").child("widget").index(i)) is .Some(r) { all.push(r) } } }
+        assert all.len() == 5
+        for i in 0..5 {
+            assert all[i].x >= RAIL_W && all[i].x + all[i].w <= w && all[i].y + all[i].h <= h
+            for j in 0..i { assert all[i].x >= all[j].x + all[j].w || all[i].y >= all[j].y + all[j].h }
+        }
+    }
+}
+
+test "the menu bar has each widget once" {
+    let a = five_widgets()
+    let ids = [ui.key("widgets").child("widget").index(i) for i in 0..10u64]
+    let seen: u64 = 0
+    for r in places(a, ids, draw_widgets) { if r.w > 0.0 { seen += 1 } }
+    assert seen == 5
+}
+
+test "what was archived or deleted can be brought back from its workspace" {
+    let a = live_app()
+    a.world.archived = [Session { id: "old", workspace: "one", title: "Old one", driver: "codex", device: "", updated_at: NOW - 90_000_000 }]
+    send(mut a, .DeleteThing { id: "gh" })
+    send(mut a, .Confirm)
+    a.world.things.retain({ t => t.id != "gh" })
+    a.settle()
+    assert [x.id.clone() for x in a.put_away("one")] == ["gh", "old"] && a.put_away("ptc").is_empty()
+    send(mut a, .Pick { id: "one" })
+    let part = (a.areas[a.at].view_id(a.areas[a.at].focused) ?? ui.Id.none()).child("page").child("things").child("in").child("archived")
+    assert place_of(a, part) is .Some(_) && place_of(a, part.child("gone-old")) is .None
+    send(mut a, .Unfold { key: "archived:one" })
+    assert place_of(a, part.child("gone-old").child("back")) is .Some(_) && place_of(a, part.child("gone-gh").child("back")) is .Some(_)
+    a.todo = []
+    send(mut a, .Unarchive { session: "old" })
+    assert sent(a) == "{\"action\":\"session.unarchive\",\"id\":\"old\"}\n"
+    // Back on the server, it is not in the list any more.
+    a.world.things.push(Thing { id: "gh", workspace: "one", kind: "link", name: "GitHub", url: "", toml: "", device: "", private: false })
+    a.settle()
+    assert [x.id.clone() for x in a.put_away("one")] == ["old"]
+}
+
+test "Home can't be deleted, and a question counts what is really there" {
+    let a = five_widgets()
+    send(mut a, .DeleteWorkspace { id: "root" })
+    assert a.question is .None && !a.notice.is_empty() && a.todo.is_empty()
+    send(mut a, .Pick { id: "root" })
+    for x in a.found("delete") { assert !(x.msg is .DeleteWorkspace { .. }) }
+    send(mut a, .DeleteWorkspace { id: "ptc" })
+    assert a.question is .Some(q) && q.body.contains("2 workspaces, 4 sessions and ")
+    a.question = .None
+    a.world.workspaces.push(Workspace { id: "bare", name: "Bare", parent: "", private: false })
+    send(mut a, .DeleteWorkspace { id: "bare" })
+    assert a.question is .Some(q) && q.body == "It's empty."
+}
+
+test "deleting a Thing warns about what isn't saved in it" {
+    let a = live_app()
+    send(mut a, .EditThing { id: "agents" })
+    a.insert(.Note { thing: "agents" }, "X")
+    send(mut a, .DeleteThing { id: "agents" })
+    assert a.question is .Some(q) && q.body.contains("hasn't been saved")
+}
+
+// --- Turns ---
+
+test "a message can be stopped as soon as it is sent" {
+    let a = live_app()
+    send(mut a, .PickSession { id: "s3" })
+    a.insert(.Draft { session: "s3" }, "Go")
+    send(mut a, .Send { session: "s3" })
+    let i = session_at(a, "s3")
+    assert a.world.sessions[i].is_running() && a.is_live()
+    assert place_of(a, in_chat(a, ["foot", "composer", "tools", "stop"])) is .Some(_)
+    a.todo = []
+    keys_on(mut a, ui.Id.none(), .Escape)
+    assert sent(a) == "{\"action\":\"session.stop\",\"id\":\"s3\"}\n"
+    // One that didn't get there runs nothing.
+    a.answered("session.send", "s3", "No", "")
+    assert !a.world.sessions[i].is_running() && chat_of(a, "s3").draft.text == "Go"
+    assert POLL_LIVE_NS == 200_000_000
+}
+
+test "Stop is only a word while a card waits for an answer" {
+    let a = live_app()
+    send(mut a, .PickSession { id: "s2" })
+    a.now += CARD_WAIT
+    let tools: Vec<str> = ["foot", "composer", "tools", "stop"]
+    // As wide as its label, where the main one is a round button.
+    assert place_of(a, in_chat(a, tools)) is .Some(r) && r.w > 40.0 && place_of(a, in_chat(a, tools).child("face").child("i")) is .None
+    let q = quiz_app()
+    assert place_of(q, in_chat(q, tools)) is .Some(r) && r.w > 40.0 && place_of(q, in_chat(q, ["foot", "composer", "tools", "up"])) is .None
+}
+
+test "a command that waits hasn't run, and one that was stopped didn't fail" {
+    let s = Session { id: "x", workspace: "one", title: "X", driver: "codex", device: "", status: "needs-approval", approvals: [Approval { id: "a", kind: "command", title: "Run", command: "rm b", detail: "" }], turns: [Turn { id: "1", role: "user", text: "Go" }, ran("2", "rm b", "running")] }
+    assert folds(lay(s, 600.0, [])) == [("rm b", "waiting", 0)] && status_word("waiting") == .Some(("Waiting", T2))
+    s.turns.push(ran("3", "ls"))
+    let p = folds(lay(s, 600.0, []))
+    assert p[0].0 == "Ran 1 command, waiting to run 1 command" && p[0].1 == "waiting"
+    s.approvals = []
+    s.status = "idle"
+    s.turns = [Turn { id: "1", role: "user", text: "Go" }, ran("2", "sleep 9", "failed")]
+    assert folds(lay(s, 600.0, []))[0].1 == "failed"
+    let r = Reading { open: [], full: [], widths: Widths.guess(), halted: ["x/2"] }
+    assert folds(lay_session(s, 600.0, 1, r))[0].1 == "stopped"
+}
+
+test "a session that finished out of sight has a dot until it is opened" {
+    let a = live_app()
+    send(mut a, .PickSession { id: "s3" })
+    for s in mut a.world.sessions { if s.id == "s5" { s.status = "idle" } }
+    a.settle()
+    let news = row_id("session-s5").child("open").child("face").child("news")
+    assert a.finished == ["s5"] && place_of(a, news) is .Some(_)
+    send(mut a, .PickSession { id: "s5" })
+    assert a.finished.is_empty() && place_of(a, news) is .None
+}
+
+test "Back keeps what is written for a question with that question" {
+    let a = quiz_app()
+    let c = a.chat_ix("s2") ?? 0
+    send(mut a, .Answer { session: "s2", i: 0 })
+    a.now += CARD_WAIT
+    a.insert(.Draft { session: "s2" }, "for step two")
+    send(mut a, .AnswerBack { session: "s2" })
+    assert a.chats[c].draft.text.is_empty() && a.chats[c].quiz.at == 0
+    a.now += CARD_WAIT
+    send(mut a, .Answer { session: "s2", i: 1 })
+    assert a.chats[c].quiz.at == 1 && a.chats[c].draft.text == "for step two"
+}
+
+// --- Menus, search and keys ---
+
+test "the search and the menus have no pictures" {
+    let a = live_app()
+    send(mut a, .Search { on: true })
+    let row = ui.key("root").child("palette").child("mid").child("card").child("list").child("rows").child("row-0").child("face")
+    assert place_of(a, row.child("t")) is .Some(_) && place_of(a, row.child("i")) is .None
+    // There is more than shows, and it says so.
+    assert a.found("").len() > 10 && place_of(a, ui.key("root").child("palette").child("mid").child("card").child("list").child("bar").child("thumb")) is .Some(_)
+    send(mut a, .Search { on: false })
+    send(mut a, .OpenThing { id: "skill" })
+    assert a.found("delete ship")[0].title == "Delete ship-a-release"
+}
+
+test "the model menu has the default, and shows all efforts by scrolling" {
+    let a = live_app()
+    no_secret(mut a)
+    send(mut a, .PickSession { id: "s1" })
+    a.h = 640.0
+    let m = Menu { kind: .Model, group: a.areas[a.at].focused, session: "s1" }
+    send(mut a, .OpenMenu { menu: m.clone() })
+    let rows = a.menu_choices()
+    let at = rows.find_index({ x => x.label == "Default (Claude Opus 5.6)" }) ?? 0
+    assert at > 0 && !rows[at].on && rows[rows.len() - 1].label == "Max"
+    let .Some(pick) = rows[at].msg.clone() else { assert false; return }
+    a.todo = []
+    send(mut a, move pick)
+    assert sent(a) == "{\"action\":\"session.config\",\"id\":\"s1\",\"model\":\"\"}\n" && a.world.sessions[session_at(a, "s1")].model.is_empty()
+}
+
+test "a picker opens above what is written" {
+    let a = live_app()
+    no_secret(mut a)
+    a.insert(.Draft { session: "s1" }, "one\ntwo\nthree\nfour")
+    provide { ui.WindowHost } { host_press(mut a, in_chat(a, ["foot", "composer", "tools", "model"])) }
+    let .Some(card) = place_of(a, ui.key("root").child("menu").child("at").child("card")) else { assert false; return }
+    let .Some(box) = place_of(a, in_chat(a, ["foot", "composer"])) else { assert false; return }
+    assert card.y + card.h <= box.y && card.y + card.h >= box.y - 12.0
+}
+
+test "a row's menu opens under its own button" {
+    let a = live_app()
+    send(mut a, .Pick { id: "one" })
+    let row = (a.areas[a.at].view_id(a.areas[a.at].focused) ?? ui.Id.none()).child("page").child("things").child("in").child("here").child("row-term")
+    let .Some(at) = place_of(a, row) else { assert false; return }
+    // Nothing was ever under the pointer before this press.
+    provide { ui.WindowHost } { host_press(mut a, row.child("end").child("more"), 0, .Some(row)) }
+    assert a.menu is .Some(m) && m.kind == .Thing && m.about == "term" && m.x > at.x + at.w / 2.0 && m.y is .Some(y) && y > at.y
+}
+
+test "words are found in a chat, from the newest up" {
+    let a = live_app()
+    send(mut a, .PickSession { id: "s3" })
+    send(mut a, .FindHere)
+    assert chat_of(a, "s3").find == .Some("")
+    send(mut a, .ChatFind { session: "s3", text: "TRIP" })
+    let all = a.found_in("s3")
+    assert all.len() == 2 && chat_of(a, "s3").pick == .Some(Pick { from: all[1].from, to: all[1].to, live: false })
+    a.todo = []
+    send(mut a, .ChatFindStep { session: "s3", older: true })
+    assert chat_of(a, "s3").pick == .Some(Pick { from: all[0].from, to: all[0].to, live: false }) && a.todo.len() == 1 && a.todo[0] is .Scroll { .. }
+    send(mut a, .ChatFind { session: "s3", text: "zebra" })
+    assert a.found_in("s3").is_empty() && chat_of(a, "s3").pick is .None
+    send(mut a, .ChatFindOff { session: "s3" })
+    assert chat_of(a, "s3").find is .None
+}
+
+test "Alt and the arrows go through the sessions of the sidebar" {
+    let a = live_app()
+    let all = a.rail_sessions()
+    assert all.len() == a.world.sessions.len()
+    send(mut a, .PickSession { id: all[0].clone() })
+    keys_on(mut a, a.box_id() ?? ui.Id.none(), .Down, ui.Mods { opt: true })
+    assert a.areas[a.at].owner == all[1]
+    keys_on(mut a, a.box_id() ?? ui.Id.none(), .Up, ui.Mods { opt: true })
+    keys_on(mut a, a.box_id() ?? ui.Id.none(), .Up, ui.Mods { opt: true })
+    assert a.areas[a.at].owner == all[all.len() - 1]
+}
+
+test "Code is the folder of the session, with a list of files in half a window" {
+    let a = live_app()
+    no_secret(mut a)
+    for s in mut a.world.sessions { if s.id == "s1" { s.cwd = "/work/tree" } }
+    let rows = menu_rows(a, Menu { kind: .New, group: 1 }, a.areas[a.at].panes()[0])
+    assert rows[1].msg is .Some(m) && m is .Add { view, .. } && view == ViewRef.Diff { repo: "/work/tree" }
+    send(mut a, .Show { view: .Diff { repo: "/work/tree" } })
+    a.repos[0].ready = true
+    a.repos[0].files = [FileDiff { path: "src/f$i.ts", add: 1, del: 0, rows: [DiffRow { mark: '+', line: n, text: "a long line that goes on past the edge of the pane, and then on again until it is really too long for any of them" } for n in 0..80u64] } for i in 0..9]
+    let group = a.areas[a.at].focused
+    let id = a.areas[a.at].view_id(group) ?? ui.Id.none()
+    assert a.rect_of(group).w < 620.0 && place_of(a, id.child("body").child("list")) is .Some(_)
+    // The bar for long lines lies under the last line that shows.
+    let lines = id.child("body").child("lines")
+    assert place_of(a, lines.child("code").child("diff-0")) is .Some(code) && place_of(a, lines.child("aside")) is .Some(bar) && code.y + code.h <= bar.y + 0.5
+    // Narrower, "more" lists them.
+    a.w = 960.0
+    a.h = 640.0
+    provide { ui.WindowHost } { host_press(mut a, id.child("files").child("more")) }
+    assert a.menu is .Some(m) && m.kind == .Files && a.menu_choices().len() == 9
+    send(mut a, .File { repo: "/work/tree", i: 7 })
+    assert a.menu is .None && a.repos[0].at == 7
+}
+
+test "a folder on another computer isn't opened here" {
+    let a = live_app()
+    send(mut a, .PickSession { id: "s3" })
+    assert a.far_device() == "MacBook Air"
+    for x in menu_rows(a, Menu { kind: .New, group: 1 }, a.areas[a.at].panes()[0]) { if x.label == "Code" || x.label == "Terminal" { assert x.msg is .None && !x.note.is_empty() } }
+    send(mut a, .TermHere)
+    assert a.terms.is_empty() && !a.notice.is_empty()
+}
+
+test "signing out asks first, and only shows with a token" {
+    let a = live_app()
+    send(mut a, .Show { view: .Settings })
+    let row = (a.areas[a.at].view_id(a.areas[a.at].focused) ?? ui.Id.none()).child("page").child("settings").child("in").child("who").child("out")
+    assert place_of(a, row) is .None
+    a.has_token = true
+    assert place_of(a, row) is .Some(_)
+    send(mut a, .SignOut)
+    assert a.todo.is_empty() && a.question is .Some(_)
+    send(mut a, .Confirm)
+    assert a.todo.len() == 1 && a.todo[0] is .SignOut
+}
+
+test "adding a device is out of the way once there is one" {
+    let a = live_app()
+    send(mut a, .Show { view: .Devices })
+    let add = (a.areas[a.at].view_id(a.areas[a.at].focused) ?? ui.Id.none()).child("page").child("devices").child("in").child("add")
+    assert place_of(a, add.child("show")) is .Some(_) && place_of(a, add.child("c-run")) is .None
+    send(mut a, .Unfold { key: "add-device" })
+    assert place_of(a, add.child("c-run")) is .Some(_) && place_of(a, add.child("c-ls")) is .None && place_of(a, add.child("c-ok")) is .None
+    for d in mut a.world.devices { d.online = false }
+    a.opened = []
+    assert place_of(a, add.child("c-run")) is .Some(_)
+}

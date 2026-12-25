@@ -173,13 +173,16 @@ test "from_hex rejects text that is not hex" {
 test "url_allowed matches whole path segments" {
     let rules = [rule("www.example.com", "/calendar"), rule("www.example.com", "/upload/drive/")]
     for ok in ["https://www.example.com/calendar", "https://www.example.com/calendar/v3?q=1#x",
-        "https://WWW.EXAMPLE.COM/calendar?x=/drive", "http://www.example.com/calendar",
-        "https://www.example.com:443/calendar", "https://www.example.com/upload/drive/v3",
-        "https://www.example.com/drive/../calendar/v3"] {
+        "https://WWW.EXAMPLE.COM/calendar?x=/drive", "https://www.example.com/calendar?x=../drive",
+        "https://www.example.com:443/calendar", "https://www.example.com/upload/drive", "https://www.example.com/upload/drive/v3",
+        "https://www.example.com/calendar/a%2Fb", "https://www.example.com/calendar/..."] {
         assert url_allowed(ok, rules)
     }
     for bad in ["https://www.example.com/calendar_evil", "https://www.example.com/drive", "https://www.example.com/",
-        "https://www.example.com/Calendar", "https://www.example.com/upload/drive",
+        "https://www.example.com/Calendar", "https://www.example.com/upload/drive_evil",
+        "https://www.example.com/drive/../calendar/v3", "https://www.example.com/calendar/./v3", "https://www.example.com/calendar/..;x/drive",
+        "https://www.example.com/calendar/%252e%252e/drive", "https://www.example.com/calendar/%25252e%25252e%25252fdrive",
+        "https://www.example.com/calendar/%0a", "https://www.example.com/calendar%2f..%2fdrive",
         "https://www.example.com/calendar/../drive", "https://www.example.com/calendar/%2e%2e/drive",
         "https://www.example.com/calendar\\..\\drive", "https://www.example.com/calendar/..%2Fdrive",
         "https://www.example.com/calendar/..%5cdrive"] {
@@ -188,15 +191,16 @@ test "url_allowed matches whole path segments" {
 }
 
 test "url_allowed checks the scheme, host, port and user" {
-    let rules = [rule("api.example.com", "/"), rule("*.example.org", "/"), rule("localhost:8080", "/")]
-    for ok in ["https://api.example.com/x", "https://a.example.org/", "https://a.b.example.org/", "http://localhost:8080/x"] {
+    let rules = [rule("api.example.com", "/"), rule("*.example.org", "/"), rule("localhost:8080", "/"), rule("10.0.0.1", "/")]
+    for ok in ["https://api.example.com/x", "https://a.example.org/", "https://a.b.example.org/", "https://localhost:8080/x", "https://10.0.0.1/"] {
         assert url_allowed(ok, rules)
     }
     for bad in ["ftp://api.example.com/", "file:///api.example.com/", "wss://api.example.com/", "api.example.com/", "",
         "https://api.example.com.evil.net/", "https://evil.net/api.example.com", "https://xapi.example.com/",
         "https://api.example.com@evil.net/", "https://user:pw@api.example.com/", "https://evil.net#@api.example.com/",
         "https://evil.net\\@api.example.com/", "https://api.example.com:8443/", "https://example.org/",
-        "https://evilexample.org/", "http://localhost/", "http://localhost:80800/"] {
+        "https://evilexample.org/", "http://api.example.com/x", "http://localhost:8080/x", "https://localhost/", "https://localhost:80800/",
+        "https://@api.example.com/", "https://a.example.org:8443/", "https://api.example.com%2eevil.net/"] {
         assert !url_allowed(bad, rules)
     }
 }
@@ -209,12 +213,38 @@ test "url_allowed rejects a secret handle in the host, even under a wildcard" {
 }
 
 test "url_allowed refuses rules that are not well formed" {
-    for host in ["", "*", "*.", "*.*", "**.org", "https://a.example.org"] {
+    for host in ["", "*", "*.", "*.*", "**.org", "https://a.example.org", "A.example.org", "*.Example.org"] {
         assert !url_allowed("https://a.example.org/x", [rule(host, "/")])
     }
     assert !url_allowed("https://a.example.org/x", [rule("a.example.org", "")])
     assert !url_allowed("https://a.example.org/x", [rule("a.example.org", "x")])
     assert !url_allowed("https://a.example.org/x", [])
+}
+
+test "a wildcard never matches an address or localhost" {
+    for bad in ["https://10.0.0.1/", "https://127.1.0.1/", "https://0x7f.0.0.1/", "https://[::1]/", "https://a.localhost/"] {
+        assert !url_allowed(bad, [rule("*.0.0.1", "/"), rule("*.1", "/"), rule("*.1]", "/"), rule("*.localhost", "/")])
+    }
+}
+
+test "rules_in_both allows what both lists allow, and nothing else" {
+    let hosts = ["a.example.org", "b.a.example.org", "*.example.org", "*.a.example.org", "example.org", "a.example.org:8443", "*", "*.", "A.example.org", ""]
+    let paths = ["/", "/x", "/x/", "/x/y", "/xy", "", "x"]
+    let all: Vec<AllowRule> = []
+    for h in hosts { for p in paths { all.push(rule(h, p)) } }
+    let urls: Vec<str> = []
+    for h in ["a.example.org", "b.a.example.org", "c.b.a.example.org", "example.org", "z.example.org", "a.example.org:8443", "xa.example.org", "evil.net"] {
+        for p in ["", "/", "/x", "/x/", "/x/y", "/x/y/z", "/xy", "/x/../xy"] { urls.push("https://$h$p") }
+    }
+    let allowed = [[url_allowed(u, all[i..i + 1]) for u in urls] for i in 0..all.len()]
+    for i in 0..all.len() {
+        for j in 0..all.len() {
+            let both = rules_in_both(all[i..i + 1], all[j..j + 1])
+            for k in 0..urls.len() { assert url_allowed(urls[k], both) == (allowed[i][k] && allowed[j][k]) }
+        }
+    }
+    let many = rules_in_both([rule("*.example.org", "/x"), rule("evil.net", "/")], [rule("a.example.org", "/"), rule("a.example.org", "/x/y")])
+    assert many == [rule("a.example.org", "/x"), rule("a.example.org", "/x/y")]
 }
 
 test "redact_secrets hides every copy, with overlaps" {

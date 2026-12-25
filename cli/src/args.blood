@@ -4,8 +4,8 @@ namespace one.cli
 @derive(std.Eq, std.Show)
 pub struct Failure { message: str }
 
-/// One command's options and the words left over.
-pub struct Args { words: Vec<str>, flags: Map<str, str> }
+/// One command's full name, its options and the words left over.
+pub struct Args { command: str = "", words: Vec<str>, flags: Map<str, str> }
 
 /// The options every command that talks to a server takes.
 priv const SERVER_FLAGS: [str; 3] = ["server", "token", "token-file"]
@@ -46,6 +46,41 @@ fn Args.need(a: Args, i: u64, what: str) -> str fails { Failure } {
 
 /// The `i`th word, or `""`.
 fn Args.word(a: Args, i: u64) -> str { if i < a.words.len() { a.words[i].clone() } else { "" } }
+
+/// The lines of `usage` about what `line` asks help for: a command, or a whole group such as `session`. `.None` when
+/// `line` doesn't ask, and all of `usage` when it's about nothing in particular.
+fn help_for(usage: str, line: [str]) -> Option<str> {
+    if line.is_empty() { return .None }
+    let is_asked = has_word(["help", "--help", "-h"], line[0]) || (line.len() > 1 && (line[1] == "-h" || line[1] == "help"))
+    let words: Vec<str> = []
+    for word in line {
+        // What comes after `--` is text.
+        if word == "--" { break }
+        if word == "--help" { is_asked = true }
+        if !word.starts_with("-") && word != "help" { words.push(word.clone()) }
+    }
+    if !is_asked { return .None }
+    for most in [2u64, 1u64] {
+        if words.len() < most { continue }
+        let found = usage_of(usage, std.text.join(words[0..most].to_vec(), " "))
+        if !found.is_empty() { return .Some("${found}\n${usage[(usage.find("\nCommands that talk") ?? usage.len())..usage.len()]}") }
+    }
+    .Some(usage.clone())
+}
+
+/// The entries of the command `name` and those below it, each with the lines that belong to it.
+priv fn usage_of(usage: str, name: str) -> str {
+    let out: Vec<str> = []
+    let is_ours = false
+    for row in usage.split("\n") {
+        if row.starts_with("  one ") {
+            let text: str = row[6..row.len()].clone()
+            is_ours = text == name || text.starts_with("${name} ")
+        } else if !row.starts_with("      ") { is_ours = false }
+        if is_ours { out.push(row.clone()) }
+    }
+    std.text.join(out, "\n")
+}
 
 fn server_flags(more: [str]) -> Vec<str> {
     let out: Vec<str> = [f.clone() for f in SERVER_FLAGS]

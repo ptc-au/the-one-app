@@ -131,6 +131,31 @@ test "connections keep their allow rules" {
     }
 }
 
+priv fn rules_for(host: str) -> Vec<one.core.crypto.AllowRule> { [one.core.crypto.AllowRule { host: host.clone(), path_prefix: "/" }] }
+
+test "connecting under a name that's taken changes what was there" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, one.core.crypto.Sodium } {
+        let s = Store.open("/data")?
+        defer Store.close(move s)
+        let w = root(mut s, "w")?
+        let (from, one, two) = (thing(mut s, w, "a")?.id, thing(mut s, w, "b")?.id, thing(mut s, w, "c")?.id)
+        let wide = s.create_connection(NewConnection { from_thing: from.clone(), to_thing: one.clone(), label: "key", allow_rules: rules_for("*.example.com") })?
+        // As an older version left it.
+        let _ = write(mut s, "INSERT INTO connections($CONNECTION_COLS) SELECT 'zz', from_thing, to_thing, label, allow_rules_json, grant_sig, signer_pub, created_at, created_by FROM connections", [])?
+        assert s.list_connections_from(from)?.len() == 2
+        let narrow = s.create_connection(NewConnection { from_thing: from.clone(), to_thing: two.clone(), label: "key", allow_rules: rules_for("api.example.com") })?
+        assert narrow.id == wide.id && narrow.to_thing == two && narrow.allow_rules() == rules_for("api.example.com")
+        assert s.list_connections_from(from)?.len() == 1 && s.list_connections_to(one)?.is_empty()
+        // One that can't be made changes nothing.
+        assert (try s.create_connection(NewConnection { from_thing: from.clone(), to_thing: "nope", label: "key" })) is .Err(.NotFound)
+        assert s.list_connections_from(from)? == [narrow.clone()]
+
+        // Without a name there can be many, but only one to each Thing.
+        for to in [one.clone(), two.clone(), one.clone()] { let _ = s.create_connection(NewConnection { from_thing: from.clone(), to_thing: to.clone() })? }
+        assert s.list_connections_from(from)?.len() == 3
+    }
+}
+
 test "users are unique, and groups nest and may loop" {
     provide { std.sys.MemFs, std.sys.Clock.Live, one.core.crypto.Sodium } {
         let s = Store.open("/data")?
@@ -376,6 +401,83 @@ test "a database from a newer build is refused" {
         match move again {
             .Ok(o) => { Store.close(move o); assert false }
             .Err(e) => { assert e == StoreError.TooNew }
+        }
+    }
+}
+
+test "a connection says who made it last, and a Thing everyone who saved it" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, one.core.crypto.Sodium } {
+        let s = Store.open("/data")?
+        defer Store.close(move s)
+        let w = root(mut s, "w")?
+        let (from, to) = (thing(mut s, w, "a")?, thing(mut s, w, "b")?)
+        let new = NewConnection { from_thing: from.id.clone(), to_thing: to.id.clone(), label: "x" }
+        assert s.create_connection(new)?.created_by == UNKNOWN_PERSON
+        for who in ["kim", "", "lee"] {
+            new.created_by = who.clone()
+            assert s.create_connection(new)?.created_by == who
+        }
+        assert s.list_authors(from.id)? == ["tester"]
+        let _ = s.update_thing(from.id, 1, "a = 1", "{}", "lee")?
+        let _ = s.update_thing(from.id, 2, "a = 2", "{}", "tester")?
+        assert s.list_authors(from.id)? == ["lee", "tester"]
+    }
+}
+
+test "revoking a device ends every sign-in used on it, but not the one that revokes it" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, one.core.crypto.Sodium } {
+        let s = Store.open("/data")?
+        defer Store.close(move s)
+        let u = person(mut s, "kim")?
+        let ids: Vec<str> = []
+        for name in ["Mac", "Phone"] {
+            ids.push(s.create_device(NewDevice { user_id: u.id.clone(), name: name.clone(), os: "linux", arch: "x86_64", pub_sign_key: one.core.crypto.sign_keypair().public_hex(), pub_box_key: one.core.crypto.box_keypair().public_hex() })?.id.clone())
+        }
+        let tokens: Vec<str> = []
+        for _ in 0..5 { tokens.push(s.create_auth_session(u.id, .None, "passkey", LATER)?) }
+        let (both, child) = (tokens[0].clone(), tokens[1].clone())
+        let (phone, other, admin) = (tokens[2].clone(), tokens[3].clone(), tokens[4].clone())
+        for _ in 0..2 { for id in ids { s.use_on_device(both, id)? } }
+        s.use_where(child, both)?
+        s.use_on_device(phone, ids[1])?
+        s.use_on_device(admin, ids[0])?
+        s.revoke_device(ids[0], admin)?
+        assert s.get_device(ids[0])?.status == "revoked"
+        for gone in [both.clone(), child.clone()] { assert (try s.get_auth_session(gone)) is .Err(.NotFound) }
+        for kept in [phone.clone(), other.clone(), admin.clone()] { assert s.get_auth_session(kept)?.user_id == u.id }
+        // The next one to revoke it ends that one too.
+        s.revoke_device(ids[0], other)?
+        assert (try s.get_auth_session(admin)) is .Err(.NotFound)
+        assert (try s.revoke_device("nope", other)) is .Err(.NotFound)
+        let _ = s.delete_expired_auth_sessions()?
+        assert select(mut s, "SELECT 1 FROM auth_session_devices", [])?.len() == 1
+    }
+}
+
+test "a database from version 1 keeps everything, and learns who connected what" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-store")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.path.join(tmp.path(), "data")
+        let ids: Vec<str> = []
+        let old = Store.open(dir)?
+        let made = try {
+            let w = root(mut old, "w")?
+            for name in ["one", "two", "none", "seed", "to"] { ids.push(thing(mut old, w, name)?.id.clone()) }
+            for i in 0..4 { let _ = old.create_connection(NewConnection { from_thing: ids[i].clone(), to_thing: ids[4].clone(), label: "x" })? }
+            for (who, at) in [("kim", 0u64), ("kim", 0u64), ("kim", 1u64), ("lee", 1u64), ("", 3u64)] { old.audit(who, "thing.connect", ids[at], "{}")? }
+            // As version 1 had it.
+            script(mut old, "ALTER TABLE connections DROP COLUMN created_by; DROP TABLE auth_session_devices; UPDATE schema_version SET version = 1;")?
+        }
+        Store.close(move old)
+        assert made is .Ok
+        for _ in 0..2 {
+            let s = Store.open(dir)?
+            defer Store.close(move s)
+            assert [s.list_connections_from(ids[i])?[0].created_by.clone() for i in 0..4] == ["kim", UNKNOWN_PERSON, UNKNOWN_PERSON, ""]
+            assert s.list_workspaces()?.len() == 1
+            assert int_at(select(mut s, "SELECT version FROM schema_version", [])?[0], 0) == 2
+            assert select(mut s, "SELECT 1 FROM auth_session_devices", [])?.is_empty()
         }
     }
 }

@@ -6,8 +6,16 @@ pub const NOTE_PAD: f32 = 20.0
 /// The message box grows to this many lines.
 pub const DRAFT_ROWS: u64 = 6
 
-pub fn Session.has_approval(s: Session, id: str) -> bool { for x in s.approvals { if x.id == id { return true } }; false }
-pub fn Session.is_running(s: Session) -> bool { s.status == "running" || s.status == "queued" }
+/// Whether the session still asks for this: an approval, or answers to its questions.
+pub fn Session.has_approval(s: Session, id: str) -> bool {
+    for x in s.approvals { if x.id == id { return true } }
+    for x in s.quizzes { if x.id == id { return true } }
+    false
+}
+/// Whether a turn is under way, so that it can be stopped. One that waits for an answer is.
+pub fn Session.is_running(s: Session) -> bool { s.is_working() || s.status == "needs-approval" || s.status == "needs-input" }
+/// Whether the agent itself is busy right now.
+pub fn Session.is_working(s: Session) -> bool { s.status == "running" || s.status == "queued" }
 
 /// The first line of the message box that shows, so that the caret always does.
 pub fn first_row(e: Edit, widths: Widths, w: f32) -> u64 {
@@ -28,7 +36,7 @@ fn App.lay_pages(mut a: App) {
     for (session, w) in want {
         if a.page(session, w) is .Some(_) { continue }
         let .Some(i) = a.world.session_ix(session) else { continue }
-        let page = lay_session(a.world.sessions[i], w, rev, Reading { open: a.opened.clone(), full: a.full.clone(), widths: a.widths.clone() })
+        let page = lay_session(a.world.sessions[i], w, rev, Reading { open: a.opened.clone(), full: a.full.clone(), widths: a.widths.clone(), halted: a.halted.clone(), alone: a.world.devices.is_empty() })
         a.pages.push(move page)
     }
 }
@@ -44,6 +52,9 @@ pub fn App.is_live(a: App) -> bool {
     false
 }
 
+/// Whether a terminal is on screen.
+pub fn App.has_term(a: App) -> bool { for (_, view) in a.areas[a.at].visible() { if view is .Terminal { .. } { return true } }; false }
+
 /// The part that scrolls in a pane with a chat, an editor or a diff.
 pub fn App.scroll_id(a: App, group: u64) -> Option<ui.Id> {
     let id = a.areas[a.at].view_id(group)?
@@ -52,11 +63,27 @@ pub fn App.scroll_id(a: App, group: u64) -> Option<ui.Id> {
         .Some(view) => match view {
             .Chat { .. } => .Some(id.child("chat").child("mid").child("turns"))
             .Unit { .. } => .Some(id.child("edit").child("lines"))
-            .Diff { repo } => if a.repo_ix(repo) is .Some(n) { .Some(id.child("body").child("diff-${a.repos[n].at}")) } else { .None }
+            .Diff { repo } => if a.repo_ix(repo) is .Some(n) { .Some(id.child("body").child("lines").child("code").child("diff-${a.repos[n].at}")) } else { .None }
             _ => .None
         }
         .None => .None
     }
+}
+
+/// What else scrolls and has a thumb: the sidebar, the pages, and the list of changed files.
+pub fn App.other_scrolls(a: App) -> Vec<ui.Id> {
+    let out: Vec<ui.Id> = if a.rail { [ui.key("root").child("frame").child("rail").child("list").child("tree")] } else { [] }
+    for (group, view) in a.areas[a.at].visible() {
+        let .Some(id) = a.areas[a.at].view_id(group) else { continue }
+        match view {
+            .Things { .. } => out.push(id.child("page").child("things"))
+            .Devices => out.push(id.child("page").child("devices"))
+            .Settings => out.push(id.child("page").child("settings"))
+            .Diff { .. } => out.push(id.child("body").child("list").child("rows"))
+            _ => ()
+        }
+    }
+    out
 }
 
 /// Which of `n` lines of a scrolling part are near enough to the view to draw. `room` is how high the pane is.
@@ -65,12 +92,31 @@ pub fn App.near(a: App, group: u64, n: u64, h: f32, room: f32) -> (u64, u64) {
     (std.num.min(std.num.max((top - 500.0) / h, 0.0).to_u64(), n), std.num.min(((top + room + 500.0) / h).to_u64() + 1, n))
 }
 
-/// The message box of the focused pane, when it shows a chat.
-fn App.box_id(a: App) -> Option<ui.Id> {
-    if a.areas[a.at].current() is .Some(view) && view is .Chat { .. } { .Some(a.areas[a.at].view_id(a.areas[a.at].focused)?.child("chat").child("foot").child("composer").child("say")) } else { .None }
-}
+/// The address bar of a pane with a page, while it is a field.
+fn App.address_id(a: App, group: u64) -> Option<ui.Id> { .Some(a.areas[a.at].view_id(group)?.child("tools").child("url").child("f").child("address")) }
 
-/// Gives the message box the keyboard.
+/// Where typing goes in a pane: the message box, the editor, the page or its address bar, or the terminal.
+pub fn App.box_of(a: App, group: u64) -> Option<ui.Id> {
+    let id = a.areas[a.at].view_id(group)?
+    let p = a.areas[a.at].pane(group)?
+    match p.shown() {
+        .Some(view) => match view {
+            // While a secret is asked for, everything typed goes there and never to the agent.
+            .Chat { session } => { let foot = id.child("chat").child("foot"); .Some(if a.wants_secret(session) { foot.child("ask").child("field") } else { foot.child("composer").child("say") }) }
+            .Unit { .. } => .Some(id.child("edit").child("lines").child("in"))
+            .Web { key } => if a.web_ix(key) is .Some(i) && !a.web[i].typing { .Some(id.child("page")) } else { a.address_id(group) }
+            .Terminal { .. } => .Some(id.child("term"))
+            _ => .None
+        }
+        .None => .None
+    }
+}
+fn App.box_id(a: App) -> Option<ui.Id> { a.box_of(a.areas[a.at].focused) }
+
+/// Whether the box in this pane really has the keyboard, so that it shows a caret.
+pub fn App.has_keys(a: App, group: u64) -> bool { !a.covered() && a.box_of(group) is .Some(id) && id == a.keys }
+
+/// Gives the box of the focused pane the keyboard.
 fn App.focus_box(mut a: App, mut cmds: ui.Cmds<Msg>) {
     if a.box_id() is .Some(id) { cmds.focus(id) }
 }
@@ -86,7 +132,9 @@ fn App.new_session(mut a: App, workspace: str, driver: str, mut cmds: ui.Cmds<Ms
     let id = "fresh-${a.next_key}"
     a.next_key += 1
     let device = a.first_device()
-    let s = Session { id: id.clone(), workspace: workspace.clone(), title: NEW_TITLE.clone(), driver: move usual, device, mode: a.prefs.mode.clone(), status: "idle", updated_at: a.now }
+    let cwd = ""
+    for t in a.world.things { if cwd.is_empty() && t.workspace == workspace && t.kind == "repo" { cwd = t.path.clone() } }
+    let s = Session { id: id.clone(), workspace: workspace.clone(), title: NEW_TITLE.clone(), driver: move usual, device, mode: a.prefs.mode.clone(), cwd, status: "idle", updated_at: a.now }
     a.fresh = .Some(s.clone())
     a.world.sessions.push(move s)
     a.enter(id)
@@ -98,8 +146,14 @@ const NEW_TITLE: str = "New session"
 
 fn App.ask_fresh(mut a: App) {
     let .Some(f) = a.fresh.clone() else { return }
-    a.core("session.new", f.workspace, ",\"driver\":${quoted(f.driver)},\"title\":${quoted(f.title)}${if f.mode.is_empty() { "" } else { ",\"mode\":${quoted(f.mode)}" }}")
+    let more = ""
+    for (key, value) in [("model", f.model.clone()), ("effort", f.effort.clone()), ("mode", f.mode.clone()), ("cwd", f.cwd.clone())] { if !value.is_empty() { more.push(",\"$key\":${quoted(value)}") } }
+    a.core("session.new", f.workspace, ",\"driver\":${quoted(f.driver)},\"title\":${quoted(f.title)}$more")
+    a.asked = .Some(move f)
 }
+
+/// What Core still has to hear: nothing when it is what it was.
+fn changed(was: str, now: str) -> str { if was == now { "" } else if now.is_empty() { AS_USUAL.clone() } else { now.clone() } }
 
 /// Hands what was typed in a new session over to the real one once a snapshot has it. Until then the new one stays.
 fn App.adopt_fresh(mut a: App) {
@@ -115,17 +169,36 @@ fn App.adopt_fresh(mut a: App) {
     let send = false
     for c in mut a.chats { if c.session == f.id { c.session = id.clone(); if !c.sending.is_empty() { c.sending = ""; send = true } } }
     if a.renaming is .Some((r, _)) && r == f.id { a.renaming = .None }
-    if send { a.send(id) }
+    // What was picked while Core was making it.
+    if std.mem.take(mut a.asked) is .Some(old) {
+        a.configure(id, changed(old.driver, f.driver), changed(old.model, f.model), changed(old.effort, f.effort), changed(old.mode, f.mode), changed(old.cwd, f.cwd))
+    }
+    if send { a.post(id) }
 }
 
 // --- Writing ---
 
-/// Sends what is in the message box. It stays there until Core says it has it.
-fn App.send(mut a: App, session: str) {
+/// Whether a session waits for a secret. Its message box is off until then, so a pasted secret never reaches the agent.
+pub fn App.wants_secret(a: App, session: str) -> bool { a.world.session_ix(session) is .Some(i) && a.world.sessions[i].ask is .Some(_) }
+
+/// Whether a question shows, so that what is written in the message box is the answer to it.
+pub fn quiz_shows(s: Session, c: Chat) -> bool {
+    for x in s.approvals { if !c.answered.contains(x.id) { return false } }
+    open_quiz(s, c) is .Some(_)
+}
+fn App.is_asked(a: App, session: str) -> bool { a.world.session_ix(session) is .Some(i) && a.chat_ix(session) is .Some(c) && quiz_shows(a.world.sessions[i], a.chats[c]) }
+
+/// Sends what is in the message box. It stays there until Core says it has it. While a question shows, it is the answer.
+fn App.send(mut a: App, session: str, mut cmds: ui.Cmds<Msg>) {
+    if a.wants_secret(session) { return }
+    if a.is_asked(session) { a.answer_next(session, mut cmds) } else { a.post(session) }
+}
+
+fn App.post(mut a: App, session: str) {
     let .Some(c) = a.chat_ix(session) else { return }
     let text = a.chats[c].draft.text.trim()
     if text.is_empty() || !a.chats[c].sending.is_empty() { return }
-    if a.link == .Lost { a.chats[c].problem = "Not sent: there is no connection to the server. Your message is still here."; return }
+    if a.link == .Lost || a.link == .Connecting { a.chats[c].problem = "Not sent: there is no connection to the server. Your message is still here."; return }
     a.chats[c].problem = ""
     a.chats[c].sending = a.chats[c].draft.text.clone()
     if a.fresh is .Some(f) && f.id == session {
@@ -133,9 +206,168 @@ fn App.send(mut a: App, session: str) {
         let asked = false
         for job in a.todo { if job is .Core { action, .. } && action == "session.new" { asked = true } }
         if a.fresh_failed && !asked { a.fresh_failed = false; a.ask_fresh() }
+        a.begin_turn(session)
         return
     }
+    a.begin_turn(session)
     a.core("session.send", session, ",\"text\":${quoted(text)}")
+}
+
+/// Shows a message's turn as running right away, so that it can be stopped before Core has said a word about it.
+fn App.begin_turn(mut a: App, session: str) {
+    let .Some(i) = a.world.session_ix(session) else { return }
+    let .Some(c) = a.chat_ix(session) else { return }
+    if a.link != .Live || a.world.sessions[i].is_running() { return }
+    a.chats[c].begun = .Some(Begun { at: a.now, after: last_said(a.world.sessions[i]), status: "idle", error: a.world.sessions[i].error.clone() })
+    a.world.sessions[i].status = "running"
+    a.world.sessions[i].started_at = a.now
+    a.world.sessions[i].error = ""
+    a.rev += 1
+}
+/// The message didn't get there after all.
+fn App.end_turn(mut a: App, c: u64) {
+    let .Some(b) = std.mem.take(mut a.chats[c].begun) else { return }
+    if a.world.session_ix(a.chats[c].session) is .Some(i) { a.world.sessions[i].status = b.status.clone(); a.world.sessions[i].error = b.error.clone() }
+    let id = a.chats[c].session.clone()
+    a.running.retain({ x => x != id })
+    a.rev += 1
+}
+
+/// How long a turn shows as running before Core says so. A message is handed over in a second or two.
+const BEGUN_MS: u64 = 4000
+
+/// The last message of the person.
+fn last_said(s: Session) -> str { let id = ""; for t in s.turns { if is_said(t) { id = t.id.clone() } }; id }
+
+/// Whether Core did something about a message since: the turn runs, or it is already over.
+fn Session.took(s: Session, b: Begun) -> bool {
+    if s.is_running() || (!s.error.is_empty() && s.error != b.error) { return true }
+    let new = false
+    let after = false
+    // A notice, such as "Running on Mac", only says where the turn will run.
+    for t in s.turns { if is_said(t) { new = t.id != b.after; after = false } else if t.kind != "notice" { after = true } }
+    new && after
+}
+
+/// Core still says "idle" for a moment after a message. The turn keeps showing as running until Core knows better, so that
+/// Stop stays where it is.
+fn App.keep_begun(mut a: App) {
+    for c in mut a.chats {
+        let .Some(b) = c.begun.clone() else { continue }
+        let .Some(i) = a.world.session_ix(c.session) else { continue }
+        if a.now >= b.at + BEGUN_MS || a.world.sessions[i].took(b) { c.begun = .None; continue }
+        c.begun = .Some(Begun { status: a.world.sessions[i].status.clone(), error: a.world.sessions[i].error.clone(), ..b.clone() })
+        a.world.sessions[i].status = "running"
+        a.world.sessions[i].started_at = b.at
+        a.world.sessions[i].error = ""
+    }
+}
+
+/// Stops waiting for a turn that never came. Returns whether there was one.
+pub fn App.drop_begun(mut a: App) -> bool {
+    let any = false
+    for c in 0..a.chats.len() { if a.chats[c].begun is .Some(b) && a.now >= b.at + BEGUN_MS && a.chats[c].sending.is_empty() { a.end_turn(c); any = true } }
+    if any { a.tend() }
+    any
+}
+
+/// Ends the turn that runs. The tools it cuts short were stopped by the person, and didn't fail.
+fn App.stop(mut a: App, session: str) {
+    if a.fresh is .Some(f) && f.id == session && a.chat_ix(session) is .Some(c) { a.chats[c].sending = ""; a.end_turn(c); return }
+    if a.world.session_ix(session) is .Some(i) {
+        for t in a.world.sessions[i].turns { if t.tool is .Some(tool) && tool.status == "running" { a.halted.push("$session/${t.id}") } }
+        a.rev += 1
+    }
+    if a.chat_ix(session) is .Some(c) { a.end_turn(c) }
+    a.core("session.stop", session, "")
+}
+
+/// A place where the search in a chat found its words: a part of the page's text, or all of what `key` names.
+pub struct Hit { from: u64 = 0, to: u64 = 0, key: str = "" }
+/// The key of the card over the message box.
+pub const CARD: str = "card"
+
+/// Every place where the search in a chat finds its words, from the top down: what was said, the rows of what was done,
+/// the messages that wait, and the card that asks something.
+pub fn App.found_in(a: App, session: str) -> Vec<Hit> {
+    let out: Vec<Hit> = []
+    let .Some(c) = a.chat_ix(session) else { return out }
+    let .Some(i) = a.world.session_ix(session) else { return out }
+    let want = lower(a.chats[c].find ?? "")
+    if want.trim().is_empty() { return out }
+    let s = a.world.sessions[i]
+    if a.pages.find_index({ p => p.session == session }) is .Some(n) {
+        let p = a.pages[n]
+        let texts: Vec<Hit> = []
+        let all = lower(p.plain)
+        let from: u64 = 0
+        while from < all.len() {
+            let rest: view str = all[from..all.len()]
+            let at = rest.find(want) ?? break
+            texts.push(Hit { from: from + at, to: from + at + want.len() })
+            from += at + want.len()
+        }
+        let next: u64 = 0
+        for b in p.blocks {
+            // The text of the page is in the order of its blocks.
+            let end: u64 = 0
+            for l in b.lines { for r in l.runs { if r.at != BULLET { end = std.num.max(end, r.at + r.text.len()) } } }
+            while next < texts.len() && texts[next].from < end { out.push(texts[next].clone()); next += 1 }
+            if lower(row_text(s, b)).contains(want) { out.push(Hit { key: b.key.clone() }) }
+        }
+        for n in next..texts.len() { out.push(texts[n].clone()) }
+    }
+    if lower(card_text(s, a.chats[c])).contains(want) { out.push(Hit { key: CARD.clone() }) }
+    out
+}
+
+/// The words on a row of a chat that aren't part of its text.
+fn row_text(s: Session, b: Block) -> str {
+    match b.kind {
+        .Fold { title, note, .. } => "$title\n$note"
+        .Label { text, .. } => text.clone()
+        .Queued { i } => if i < s.queued.len() { "${s.queued[i].text}\n${s.queued[i].note}" } else { "" }
+        .Helper { i } => if i < s.helpers.len() { s.helpers[i].name.clone() } else { "" }
+        _ => ""
+    }
+}
+
+/// The words on the card over the message box.
+fn card_text(s: Session, c: Chat) -> str {
+    if s.ask is .Some(ask) { return "${ask.label}\n${ask.allow}" }
+    for x in s.approvals { if !c.answered.contains(x.id) {
+        let out = "${x.title}\n${if x.command.trim().is_empty() { x.detail.clone() } else { x.command.clone() }}"
+        for f in x.files { out.push("\n${f.path}\n${f.diff}") }
+        return out
+    } }
+    let .Some(q) = open_quiz(s, c) else { return "" }
+    let part = q.parts[if c.quiz.id == q.id { c.quiz.at } else { 0u64 }]
+    let out = part.text.clone()
+    for o in part.options { out.push("\n${o.0}\n${o.1}") }
+    out
+}
+
+/// Picks the place that the search is at, and scrolls to it.
+fn App.show_found(mut a: App, session: str) {
+    let .Some(c) = a.chat_ix(session) else { return }
+    let all = a.found_in(session)
+    a.chats[c].pick = .None
+    a.chats[c].spot = ""
+    if all.is_empty() { return }
+    let hit = all[std.num.min(a.chats[c].find_at, all.len() - 1)]
+    if hit.key.is_empty() { a.chats[c].pick = .Some(Pick { from: hit.from, to: hit.to, live: false }) } else { a.chats[c].spot = hit.key.clone() }
+    for p in a.pages { if p.session == session { for b in p.blocks {
+        if !hit.key.is_empty() { if b.key == hit.key { a.todo.push(.Scroll { hop: .Show { y: CHAT_PAD + b.y, h: b.h } }); return }; continue }
+        for l in b.lines { if l.picked(a.widths, hit.from, hit.to) is .Some(_) { a.todo.push(.Scroll { hop: .Show { y: CHAT_PAD + b.y + l.y, h: l.h } }); return } }
+    } } }
+}
+
+/// Notes which sessions finished out of sight, so that the sidebar can say so.
+fn App.note_finished(mut a: App) {
+    let now = [s.id.clone() for s in a.world.sessions if s.is_running()]
+    for id in a.running { if !now.contains(id) && !a.finished.contains(id) { a.finished.push(id.clone()) } }
+    a.finished.retain({ id => !now.contains(id) && a.world.session_ix(id) is .Some(_) })
+    a.running = move now
 }
 
 fn App.retry(mut a: App, session: str) {
@@ -144,6 +376,7 @@ fn App.retry(mut a: App, session: str) {
     for t in a.world.sessions[i].turns { if t.role == "user" && t.kind == "text" { last = t.text.clone() } }
     if last.is_empty() { return }
     if a.chat_ix(session) is .Some(c) { a.chats[c].problem = "" }
+    a.begin_turn(session)
     a.core("session.send", session, ",\"text\":${quoted(last)}")
 }
 
@@ -153,12 +386,35 @@ pub fn App.answered(mut a: App, action: str, id: str, problem: str, made: str) {
     if action == "session.new" {
         if ok { a.want = made.clone(); return }
         a.fresh_failed = true
-        if a.fresh is .Some(f) && a.chat_ix(f.id) is .Some(c) { a.chats[c].problem = "This session couldn't start. $problem"; a.chats[c].sending = "" } else { a.notice = problem.clone() }
+        if a.fresh is .Some(f) && a.chat_ix(f.id) is .Some(c) { a.chats[c].problem = "This session couldn't start. $problem"; a.chats[c].sending = ""; a.end_turn(c) } else { a.notice = problem.clone() }
         return
     }
-    if action == "thing.save" && a.unit_ix(id) is .Some(u) { a.units[u].problem = problem.clone(); if ok { a.notice = "" }; return }
+    if action == "workspace.new" || action == "thing.new" {
+        if ok { a.naming = .None; a.goal = made.clone(); return }
+        if a.naming is .Some(n) { a.naming = .Some(Naming { asked: false, problem: problem.clone(), ..n.clone() }) } else { a.notice = problem.clone() }
+        return
+    }
+    if action == "workspace.rename" || action == "thing.rename" {
+        if ok { a.naming = .None; a.wants_keys = true; return }
+        if a.naming is .Some(n) { a.naming = .Some(Naming { asked: false, problem: problem.clone(), ..n.clone() }); return }
+    }
+    if !ok && (action == "session.archive" || action == "thing.delete" || action == "workspace.delete") { a.undo = .None }
+    if !ok && action == "session.unarchive" { a.goal = "" }
+    if action == "thing.save" && a.unit_ix(id) is .Some(u) {
+        a.units[u].problem = problem.clone()
+        // Saved, so there is nothing left to lose.
+        if ok { a.notice = ""; a.units[u].base = a.units[u].sent.clone(); a.units[u].stale = true }
+        a.saved(id, ok)
+        return
+    }
+    if action == "share.invite" {
+        // The sheet may be closed by now, or open for something else.
+        if id == a.share_target { a.inviting = false; a.invite = made.clone(); a.share_problem = problem.clone() }
+        return
+    }
     if action.starts_with("share.") && !a.share_target.is_empty() { a.share_problem = problem.clone(); if ok && action == "share.add" { a.share_name = "" }; return }
     let .Some(c) = a.chat_ix(id) else { a.notice = problem.clone(); return }
+    if action == "session.send" { if !ok { a.end_turn(c) } }
     if action == "session.send" && !a.chats[c].sending.is_empty() {
         let sent = std.mem.take(mut a.chats[c].sending)
         if ok {
@@ -171,7 +427,10 @@ pub fn App.answered(mut a: App, action: str, id: str, problem: str, made: str) {
         }
     }
     if ok { return }
+    // The card comes back, so it can be answered again, with what was written in the message box as before.
     a.chats[c].answered = []
+    if action == "session.answer" { a.own_back(c) }
+    a.tend()
     let visible = false
     for (_, view) in a.areas[a.at].visible() { if view is .Chat { session } && session == id { visible = true } }
     if visible { a.chats[c].problem = if action == "session.send" { "Not sent. $problem" } else { problem.clone() } } else { a.notice = problem.clone() }
@@ -192,17 +451,49 @@ fn App.name_after(mut a: App, session: str, text: str) {
     a.core("session.rename", session, ",\"title\":${quoted(title)}")
 }
 
+/// Which number key made this text while Alt was down, from 0. A Mac's Option key turns each into a sign.
+fn number_of(text: str) -> Option<u64> {
+    for signs in ["1 2 3 4 5 6 7 8 9", "¡ ™ £ ¢ ∞ § ¶ • ª"] { if signs.split(" ").find_index({ x => x == text }) is .Some(i) { return .Some(i) } }
+    .None
+}
+
+/// The buttons of an approval, from left to right: its key, its label, and whether it allows and for how long. Alt and a
+/// number presses the button in that place, so the keys can never mean something else than what is on screen.
+pub const ANSWERS: [(str, str, bool, bool); 3] = [("deny", "Deny", false, false), ("always", "Always allow", true, true), ("allow", "Allow", true, false)]
+
+/// Gives the approval that a chat shows one of the `ANSWERS`. Whether there was one.
+fn App.approve_open(mut a: App, session: str, i: u64, mut cmds: ui.Cmds<Msg>) -> bool {
+    let .Some(c) = a.chat_ix(session) else { return false }
+    let .Some(s) = a.world.session_ix(session) else { return false }
+    for x in a.world.sessions[s].approvals.clone() { if !a.chats[c].answered.contains(x.id) { a.take(.Approve { session: session.clone(), request: x.id.clone(), allow: ANSWERS[i].2, always: ANSWERS[i].3 }, mut cmds); return true } }
+    false
+}
+
+/// Alt and a number answers the card over the message box. Whether that is all it does.
+fn App.press_number(mut a: App, session: str, text: str, mut cmds: ui.Cmds<Msg>) -> bool {
+    let .Some(i) = number_of(text) else { return false }
+    if a.is_asked(session) { a.answer(session, i, mut cmds); return true }
+    // Pressed once more, when there is nothing left to answer, the number doesn't end up in the message.
+    (i < ANSWERS.len() && a.approve_open(session, i, mut cmds)) || text == "${i + 1}"
+}
+
 fn App.type_draft(mut a: App, session: str, move ev: ui.InputEvent, mut cmds: ui.Cmds<Msg>) {
     let .Some(c) = a.chat_ix(session) else { return }
+    if a.wants_secret(session) { return }
     a.chats[c].pick = .None
+    // Alt and a number answers a question. The window sends that as text, not as a key.
+    if ev.kind is .Text { text } && ev.mods.opt && a.press_number(session, text, mut cmds) { return }
     if ev.kind is .Key { key, .. } {
         if key is .Enter && ev.mods.shift { a.chats[c].draft.insert("\n"); return }
-        if key is .Enter { a.send(session); return }
+        if key is .Enter { a.send(session, mut cmds); return }
         // At the end of the message, End goes on to the end of the chat.
         if key is .End && a.chats[c].draft.at == a.chats[c].draft.text.len() { a.todo.push(.Scroll { hop: .End }) }
-        if key is .Escape { cmds.focus(ui.Id.none()); return }
+        if key is .Escape {
+            if a.world.session_ix(session) is .Some(i) && a.can_stop(a.world.sessions[i]) { a.stop(session) }
+            return
+        }
     }
-    a.edit(.Draft { session: session.clone() }, move ev)
+    a.edit(.Draft { session: session.clone() }, move ev, mut cmds)
 }
 
 // --- Reading ---
@@ -222,7 +513,7 @@ fn App.read_input(mut a: App, session: str, move ev: ui.InputEvent, mut cmds: ui
             if a.chats[c].pick is .None { a.focus_box(mut cmds) }
         }
         // Typing while text is picked goes to the message.
-        .Text { text } => { a.chats[c].pick = .None; a.chats[c].draft.insert(text); a.focus_box(mut cmds) }
+        .Text { text } => { a.chats[c].pick = .None; if ev.mods.opt && a.press_number(session, text, mut cmds) { return }; if !a.wants_secret(session) { a.chats[c].draft.insert(text) }; a.focus_box(mut cmds) }
         .Key { key, .. } => {
             if key is .End { a.todo.push(.Scroll { hop: .End }) }
             if key is .Char { ch } && (ch == 'c' || ch == 'C') && a.chats[c].pick is .Some(k) { a.todo.push(.CopyText { text: a.pages[p].between(k) }) }
@@ -247,18 +538,135 @@ fn line_at(s: str, at: u64) -> (u64, u64) {
     (a, b)
 }
 
+// --- Answering ---
+
+/// How long a new card waits before it can be answered, so that a double click never answers two.
+pub const CARD_WAIT: u64 = 600
+
+/// The card a chat shows, if any: an approval, or one question of a `Quiz`.
+pub fn card_of(s: Session, c: Chat) -> str {
+    for x in s.approvals { if !c.answered.contains(x.id) { return x.id.clone() } }
+    if open_quiz(s, c) is .Some(q) { return "${q.id}#${if c.quiz.id == q.id { c.quiz.at } else { 0u64 }}" }
+    ""
+}
+pub fn open_quiz(s: Session, c: Chat) -> Option<Quiz> {
+    for x in s.quizzes { if !c.answered.contains(x.id) && !x.parts.is_empty() { return .Some(x.clone()) } }
+    .None
+}
+
+/// Whether the card has been on screen long enough to be what the person meant to press.
+pub fn App.can_answer(a: App, c: u64, card: str) -> bool { a.chats[c].card == card && a.now >= a.chats[c].card_at + CARD_WAIT }
+
+/// Whether a card on screen can't be answered yet. It looks that way too.
+pub fn App.is_cooling(a: App) -> bool {
+    for c in a.chats { if !c.card.is_empty() && a.now < c.card_at + CARD_WAIT { return true } }
+    false
+}
+
+/// The questions that show in a chat, ready to take answers. Nothing while the card is too new.
+fn App.quiz_in(mut a: App, session: str) -> Option<(u64, Quiz)> {
+    let c = a.chat_ix(session)?
+    let s = a.world.session_ix(session)?
+    let q = open_quiz(a.world.sessions[s], a.chats[c])?
+    if card_of(a.world.sessions[s], a.chats[c]) != a.chats[c].card || !a.can_answer(c, a.chats[c].card) { return .None }
+    if a.chats[c].quiz.id != q.id { a.chats[c].quiz = Quizzing { id: q.id.clone(), picks: [[] for _ in q.parts], drafts: ["" for _ in q.parts] } }
+    .Some((c, q))
+}
+
+fn App.answer(mut a: App, session: str, i: u64, mut cmds: ui.Cmds<Msg>) {
+    let .Some((c, q)) = a.quiz_in(session) else { return }
+    let at = a.chats[c].quiz.at
+    let part = q.parts[at]
+    if i >= part.options.len() { return }
+    let label = part.options[i].0.clone()
+    if part.many {
+        if a.chats[c].quiz.picks[at].contains(label) { a.chats[c].quiz.picks[at].retain({ x => x != label }) } else { a.chats[c].quiz.picks[at].push(label) }
+        return
+    }
+    a.chats[c].quiz.picks[at] = [label]
+    a.answer_on(session, c, q, mut cmds)
+}
+
+fn App.answer_next(mut a: App, session: str, mut cmds: ui.Cmds<Msg>) {
+    let .Some((c, q)) = a.quiz_in(session) else { return }
+    let at = a.chats[c].quiz.at
+    let own = a.chats[c].draft.text.trim()
+    if !own.is_empty() {
+        if q.parts[at].many { a.chats[c].quiz.picks[at].push(own) } else { a.chats[c].quiz.picks[at] = [own] }
+        a.chats[c].draft = Edit { many: true }
+    }
+    if a.chats[c].quiz.picks[at].is_empty() { return }
+    a.answer_on(session, c, q, mut cmds)
+}
+
+/// The question before this one, with what was answered.
+fn App.answer_back(mut a: App, session: str, mut cmds: ui.Cmds<Msg>) {
+    let .Some((c, _)) = a.quiz_in(session) else { return }
+    if a.chats[c].quiz.at == 0 { return }
+    a.go_to_question(c, a.chats[c].quiz.at - 1)
+    a.focus_box(mut cmds)
+}
+
+/// Shows another question. What is half written for one stays with it.
+fn App.go_to_question(mut a: App, c: u64, at: u64) {
+    let was = a.chats[c].quiz.at
+    a.chats[c].quiz.drafts[was] = a.chats[c].draft.text.clone()
+    let text = std.mem.take(mut a.chats[c].quiz.drafts[at])
+    a.chats[c].quiz.at = at
+    a.chats[c].draft = Edit { text: text.clone(), at: text.len(), mark: text.len(), many: true }
+    a.own_back(c)
+}
+
+/// Puts an answer in the person's own words back in the message box, where it can be changed.
+fn App.own_back(mut a: App, c: u64) {
+    let .Some(s) = a.world.session_ix(a.chats[c].session) else { return }
+    let .Some(q) = open_quiz(a.world.sessions[s], a.chats[c]) else { return }
+    let at = a.chats[c].quiz.at
+    if a.chats[c].quiz.id != q.id || at >= a.chats[c].quiz.picks.len() || !a.chats[c].draft.text.is_empty() { return }
+    let offered = [o.0.clone() for o in q.parts[at].options]
+    let own = std.text.join([x.clone() for x in a.chats[c].quiz.picks[at] if !offered.contains(x)], ", ")
+    a.chats[c].quiz.picks[at].retain({ x => offered.contains(x) })
+    a.chats[c].draft = Edit { text: own.clone(), at: own.len(), mark: own.len(), many: true }
+}
+
+/// On to the next question, or off with all the answers.
+fn App.answer_on(mut a: App, session: str, c: u64, q: Quiz, mut cmds: ui.Cmds<Msg>) {
+    if a.chats[c].quiz.at + 1 < q.parts.len() { a.go_to_question(c, a.chats[c].quiz.at + 1); a.focus_box(mut cmds); return }
+    let rows: Vec<str> = []
+    for n in 0..q.parts.len() {
+        let picks = [quoted(x) for x in a.chats[c].quiz.picks[n]]
+        rows.push("${quoted(q.parts[n].text)}:${if q.parts[n].many { "[${std.text.join(picks, ",")}]" } else { picks[0] }}")
+    }
+    a.chats[c].problem = ""
+    a.chats[c].answered.push(q.id.clone())
+    a.core("session.answer", session, ",\"request\":${quoted(q.id)},\"answers\":{${std.text.join(rows, ",")}}")
+    a.focus_box(mut cmds)
+}
+
+fn App.answer_skip(mut a: App, session: str, mut cmds: ui.Cmds<Msg>) {
+    let .Some((c, q)) = a.quiz_in(session) else { return }
+    a.chats[c].problem = ""
+    a.chats[c].answered.push(q.id.clone())
+    a.core("session.answer", session, ",\"request\":${quoted(q.id)},\"answers\":null")
+    a.focus_box(mut cmds)
+}
+
 // --- Setting it up ---
 
-/// Changes the driver, model, effort or mode. It shows at once, and Core has the last word.
-fn App.configure(mut a: App, session: str, driver: str, model: str, effort: str, mode: str) {
+/// The model or effort the agent takes by itself. An empty one in a `Config` means it stays as it is.
+pub const AS_USUAL: str = "usual"
+
+/// Changes the driver, model, effort, mode or folder. It shows at once, and Core has the last word.
+fn App.configure(mut a: App, session: str, driver: str, model: str, effort: str, mode: str, cwd: str) {
     let .Some(i) = a.world.session_ix(session) else { return }
     let rest = ""
-    for (key, value) in [("driver", driver.clone()), ("model", model.clone()), ("effort", effort.clone()), ("mode", mode.clone())] { if !value.is_empty() { rest.push(",\"$key\":${quoted(value)}") } }
+    for (key, value) in [("driver", driver.clone()), ("model", model.clone()), ("effort", effort.clone()), ("mode", mode.clone()), ("cwd", cwd.clone())] { if !value.is_empty() { rest.push(",\"$key\":${quoted(if value == AS_USUAL { "" } else { value })}") } }
     if rest.is_empty() { return }
     if !driver.is_empty() && driver != a.world.sessions[i].driver { a.world.sessions[i].driver = driver.clone(); a.world.sessions[i].model = ""; a.world.sessions[i].effort = "" }
-    if !model.is_empty() { a.world.sessions[i].model = model.clone() }
-    if !effort.is_empty() { a.world.sessions[i].effort = effort.clone() }
+    if !model.is_empty() { a.world.sessions[i].model = if model == AS_USUAL { "" } else { model.clone() } }
+    if !effort.is_empty() { a.world.sessions[i].effort = if effort == AS_USUAL { "" } else { effort.clone() } }
     if !mode.is_empty() { a.world.sessions[i].mode = mode.clone() }
+    if !cwd.is_empty() { a.world.sessions[i].cwd = cwd.clone() }
     if a.chat_ix(session) is .Some(c) { a.chats[c].problem = "" }
     if a.fresh is .Some(f) && f.id == session { a.fresh = .Some(a.world.sessions[i].clone()); return }
     a.core("session.config", session, rest)
@@ -268,6 +676,9 @@ fn App.configure(mut a: App, session: str, driver: str, model: str, effort: str,
 fn App.first_device(a: App) -> str { for d in a.world.devices { if d.online { return d.id.clone() } }; "" }
 
 fn Offer.reason(o: Offer) -> str { if o.problem.is_empty() { "Not ready on this device" } else { o.problem.clone() } }
+
+/// Whether there is a turn to stop. Without a computer nothing runs, and what waits is taken back where it waits.
+pub fn App.can_stop(a: App, s: Session) -> bool { s.is_running() && !a.world.devices.is_empty() }
 
 /// What each driver offers on a device. Until Core says, the usual models of the ones the Shell knows.
 pub fn App.offers(a: App, device: str) -> Vec<Offer> {
@@ -293,31 +704,52 @@ pub fn App.offer(a: App, s: Session) -> Option<Offer> {
 
 /// What people call the model of a session.
 pub fn App.model_label(a: App, s: Session) -> str {
-    if a.offer(s) is .Some(o) { for m in o.models { if m.id == s.model { return if m.title.is_empty() { m.id.clone() } else { m.title.clone() } } } }
-    if s.model.is_empty() { driver_label(s.driver) } else { s.model.clone() }
+    if a.offer(s) is .Some(o) && o.model(s.model) is .Some(m) && !m.is_usual() { return m.label() }
+    if s.model.is_empty() || s.model == "default" { driver_label(s.driver) } else { model_words(s.model) }
 }
 
 /// The efforts the session's model has.
 pub fn App.efforts(a: App, s: Session) -> Vec<str> {
     if a.offer(s) is .Some(o) {
-        for m in o.models { if m.id == s.model { return m.efforts.clone() } }
+        if !s.model.is_empty() && o.model(s.model) is .Some(m) { return m.efforts.clone() }
+        if s.model.is_empty() { for m in o.models { if m.is_usual() { return m.efforts.clone() } } }
         if s.model.is_empty() && !o.models.is_empty() { return o.models[0].efforts.clone() }
     }
     []
 }
 
-pub fn effort_label(id: str) -> str { match id { "" => "Effort", "xhigh" => "Extra high", "max" => "Max", _ => capital(id) } }
+pub fn effort_label(id: str) -> str { match id { "" => "", "xhigh" => "Extra high", "max" => "Max", _ => capital(id) } }
 
-/// A mode's name, what it does, and its colour.
-pub fn mode_mark(id: str) -> (str, str, u32) {
+/// A mode's name, and what it does.
+pub fn mode_mark(id: str) -> (str, str) {
     match id {
-        "full-access" => ("Full access", "Never stops to ask", GOOD)
-        "auto" => ("Auto", "Asks only about risky steps", TEAL)
-        "auto-accept-edits" => ("Accept edits", "Edits files, asks before commands", SAND)
-        "approval-required" | "default" | "manual" | "" => ("Ask", "Asks before each change", GOLD)
-        "plan" => ("Plan", "Reads and plans, changes nothing", BLUE)
-        _ => (capital(id.replace("-", " ")), "", T2)
+        "full-access" => ("Full access", "Never stops to ask")
+        "auto" => ("Auto", "Asks only about risky steps")
+        "auto-accept-edits" => ("Accept edits", "Edits files, asks before commands")
+        "" => ("Agent's default", "The agent decides when to ask")
+        "approval-required" | "default" | "manual" => ("Ask", "Asks before each change")
+        "plan" => ("Plan", "Reads and plans, changes nothing")
+        _ => (capital(id.replace("-", " ")), "")
     }
+}
+
+/// The sessions of a workspace, the last used one first.
+fn App.sessions_in(a: App, workspace: str) -> Vec<u64> {
+    let out = [i for i in 0..a.world.sessions.len() if a.world.sessions[i].workspace == workspace]
+    out.sort_by({ x, y => a.world.sessions[y].updated_at.cmp(a.world.sessions[x].updated_at).then(x.cmp(y)) })
+    out
+}
+
+/// The sessions in the order of the sidebar, without those in folded workspaces.
+fn App.rail_sessions(a: App) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in a.world.workspaces { if w.parent.is_empty() { a.sessions_below(w.id, 0, mut out) } }
+    out
+}
+fn App.sessions_below(a: App, workspace: str, depth: u64, mut out: Vec<str>) {
+    if a.folded.contains(workspace) || depth > DEEPEST { return }
+    for i in a.sessions_in(workspace) { out.push(a.world.sessions[i].id.clone()) }
+    for w in a.world.workspaces { if w.parent == workspace { a.sessions_below(w.id, depth + 1, mut out) } }
 }
 
 /// Opens the terminal, or goes back from it.
@@ -328,6 +760,8 @@ fn App.toggle_term(mut a: App, mut cmds: ui.Cmds<Msg>) {
         return
     }
     for view in a.areas[a.at].views() { if view is .Terminal { .. } { a.areas[a.at].show(view); a.wants_keys = true; return } }
+    let far = a.far_device()
+    if !far.is_empty() { a.notice = "This session works on $far, so its folder can't be opened here"; return }
     let view = a.fresh_term()
     a.areas[a.at].show(view)
 }

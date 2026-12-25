@@ -1,0 +1,396 @@
+/// What went wrong on a real desktop: the keyboard in the wrong pane, a key that did the opposite of its button, and
+/// answers that were folded away.
+namespace one.shell
+
+/// Draws the window again and lets a tick pass, so that what waits for the keyboard gets it.
+fn after_tick(mut a: App, mut scene: ui.Scene<Msg>, mut win: ui.Window) {
+    let _ = scene.step_with(a, mut win, ui.OutlineText {}, draw_main)
+    // Over a button of the sidebar and away again, which has nothing to do with any pane.
+    for y in [22.0f32, 890.0] {
+        scene.input_with(mut a, .Move { x: RAIL_W - 22.0, y }, draw_main, scene_on_and_tick)
+        let _ = scene.step_with(a, mut win, ui.OutlineText {}, draw_main)
+    }
+    a.keys = scene.focused()
+    let _ = scene.step_with(a, mut win, ui.OutlineText {}, draw_main)
+}
+
+/// Presses a place in a window that stays open, as a person does.
+fn desk_press(mut a: App, mut scene: ui.Scene<Msg>, mut win: ui.Window, x: f32, y: f32) needs { ui.WindowHost } {
+    scene.input_with(mut a, .Move { x, y }, draw_main, scene_on)
+    let _ = scene.step_with(a, mut win, ui.OutlineText {}, draw_main)
+    for kind in [ui.engine.EV_DOWN, ui.engine.EV_UP] {
+        let ev = ui.engine.HostEvent { kind, mods: 0, a: (x * 16.0).to_i32(), b: (y * 16.0).to_i32(), t_ns: 1000000 }
+        let _ = win.route_event_with(ev, mut scene, mut a, draw_main, scene_on)
+        let _ = scene.step_with(a, mut win, ui.OutlineText {}, draw_main)
+    }
+    after_tick(mut a, mut scene, mut win)
+}
+
+/// What the terminal was given to type.
+fn term_text(a: App) -> str {
+    let out = ""
+    for job in a.todo { if job is .Term { input, .. } && input is .Commit { text, .. } { out.push(text) } }
+    out
+}
+
+/// A session with its chat, the changes in its folder and a terminal, all in sight.
+fn split_desk() -> App {
+    let a = live_app()
+    no_secret(mut a)
+    send(mut a, .PickSession { id: "s1" })
+    send(mut a, .Show { view: .Diff { repo: "/r" } })
+    let n = a.repo_ix("/r") ?? 0
+    a.repos[n].files = [FileDiff { path: "a.ts", add: 1, del: 0, rows: [DiffRow { mark: '+', line: k, text: if k == 7 { "a needle" } else { "hay" } } for k in 0..40u64] }]
+    a.repos[n].ready = true
+    let view = a.fresh_term()
+    a.areas[a.at].open(view, .Some(.Vertical))
+    a.tend()
+    for t in mut a.terms { t.started = true }
+    a
+}
+
+/// The pane that shows a kind of view.
+fn pane_of(a: App, is_it: |ViewRef| -> bool) -> u64 {
+    for (g, view) in a.areas[a.at].visible() { if is_it(view) { return g } }
+    0
+}
+
+test "pressing anything but the terminal takes the keyboard away from it" {
+    for where in ["body", "tab", "chat", "session", "workspace"] {
+        let a = split_desk()
+        let term = pane_of(a) { v => v is .Terminal { .. } }
+        let code = pane_of(a) { v => v is .Diff { .. } }
+        assert term != 0 && code != 0 && term != code
+        let win = ui.Window.headless(.Dark)
+        let scene = ui.Scene.open<Msg>(8192, a.w, a.h)
+        scene.prefer(.Instant)
+        after_tick(mut a, mut scene, mut win)
+        provide { ui.WindowHost } {
+            let t = a.rect_of(term)
+            desk_press(mut a, mut scene, mut win, t.x + t.w / 2.0, t.y + t.h / 2.0)
+            assert a.areas[a.at].focused == term && scene.focused() == (a.box_of(term) ?? ui.Id.none()) && !scene.focused().is_none()
+            a.todo = []
+            let c = a.rect_of(if where == "chat" { pane_of(a) { v => v is .Chat { .. } } } else { code })
+            let (x, y) = match where {
+                "tab" => (c.x + 40.0, c.y + 20.0), "chat" => (c.x + c.w / 2.0, c.y + 200.0)
+                "session" | "workspace" => { let r = scene.rect_of(row_id(if where == "session" { "session-s3" } else { "ws-ptc" }).child("open")) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }; (r.x + 60.0, r.y + r.h / 2.0) }
+                _ => (c.x + c.w / 2.0, c.y + c.h * 0.6)
+            }
+            desk_press(mut a, mut scene, mut win, x, y)
+        }
+        assert scene.focused() != (a.box_of(term) ?? ui.Id.none()) || scene.focused().is_none()
+        // The pointer on its way over the terminal takes nothing back.
+        if where == "body" || where == "tab" {
+            let t = a.rect_of(term)
+            for dx in [20.0f32, 40.0] { scene.input_with(mut a, .Move { x: t.x + dx, y: t.y + t.h / 2.0 }, draw_main, scene_on); let _ = scene.step_with(a, mut win, ui.OutlineText {}, draw_main) }
+            after_tick(mut a, mut scene, mut win)
+            assert a.areas[a.at].focused == code
+            // Even while the terminal still had the keyboard, Ctrl+F is for the changes.
+            scene.input_with(mut a, .Key { key: .Char { ch: 'f' }, mods: CTRL }, draw_main, scene_on)
+            after_tick(mut a, mut scene, mut win)
+            scene.input_with(mut a, .Commit { text: "needle" }, draw_main, scene_on)
+            let _ = scene.step_with(a, mut win, ui.OutlineText {}, draw_main)
+            scene.input_with(mut a, .Key { key: .Enter, mods: ui.Mods {} }, draw_main, scene_on)
+            let n = a.repo_ix("/r") ?? 0
+            assert a.repos[n].find is .Some(x) && x.text == "needle" && x.hits == [(0, 7)]
+        } else { scene.input_with(mut a, .Commit { text: "needle" }, draw_main, scene_on) }
+        assert term_text(a).is_empty()
+        for job in a.todo { if job is .Term { input, .. } { assert !(input is .Key(_)) } }
+    }
+}
+
+test "a press on any kind of page focuses its pane" {
+    for view in [ViewRef.Diff { repo: "/r" }, .Things { workspace: "one" }, .Devices, .Settings, .Unit { thing: "skill" }, .Unit { thing: "repo" }] {
+        let a = split_desk()
+        let term = pane_of(a) { v => v is .Terminal { .. } }
+        let code = pane_of(a) { v => v is .Diff { .. } }
+        a.areas[a.at].focus(code)
+        a.areas[a.at].show(view, true)
+        a.tend()
+        a.areas[a.at].focus(term)
+        let r = a.rect_of(code)
+        // In the margin, where no row is.
+        provide { ui.WindowHost } { host_click(mut a, r.x + r.w - 10.0, r.y + r.h - 30.0, 0) }
+        assert "${view_name(a, view)} ${a.areas[a.at].focused}" == "${view_name(a, view)} $code"
+    }
+}
+
+test "Ctrl and a number goes to a tab from inside an editor too" {
+    for (thing, raw) in [("skill", false), ("skill", true), ("repo", true)] {
+        let a = live_app()
+        send(mut a, .Pick { id: "one" })
+        send(mut a, .EditThing { id: thing.clone() })
+        send(mut a, .Raw { thing: thing.clone(), on: raw })
+        let before = views_here(a)
+        let field = a.box_id() ?? ui.Id.none()
+        let text = a.units[a.unit_ix(thing) ?? 0].edit.text.clone()
+        assert place_of(a, field) is .Some(_)
+        keys_on(mut a, field, .Char { ch: '1' }, CTRL)
+        assert a.areas[a.at].current() == .Some(ViewRef.Things { workspace: "one" }) && views_here(a) != before
+        keys_on(mut a, a.box_id() ?? ui.Id.none(), .Char { ch: '2' }, CTRL)
+        assert views_here(a) == before && a.units[a.unit_ix(thing) ?? 0].edit.text == text
+    }
+}
+
+test "Ctrl and a number goes from an editor in its own pane to the chat, and back" {
+    let a = live_app()
+    send(mut a, .PickSession { id: "s1" })
+    let chat = a.areas[a.at].focused
+    send(mut a, .EditThing { id: "skill" })
+    let editor = a.areas[a.at].focused
+    let text = a.units[a.unit_ix("skill") ?? 0].edit.text.clone()
+    assert editor != chat
+    keys_on(mut a, a.box_id() ?? ui.Id.none(), .Char { ch: '1' }, CTRL)
+    assert a.areas[a.at].focused == chat
+    keys_on(mut a, a.box_id() ?? ui.Id.none(), .Char { ch: '2' }, CTRL)
+    assert a.areas[a.at].focused == editor
+    keys_on(mut a, a.box_id() ?? ui.Id.none(), .Char { ch: '3' }, CTRL)
+    assert a.areas[a.at].focused == editor && a.units[a.unit_ix("skill") ?? 0].edit.text == text
+}
+
+test "the answers to an approval stay in order in a narrow pane" {
+    let a = live_app()
+    a.rail = false
+    send(mut a, .PickSession { id: "s2" })
+    for w in [900.0f32, 320.0, 293.0, 220.0, 160.0] {
+        a.w = w
+        a.tend()
+        let go = in_chat(a, ["foot", "approval-a1", "go"])
+        let r = places(a, [go, go.child("deny"), go.child("always"), go.child("allow")], draw_main)
+        for i in 1..4u64 { assert r[i].w > 0.0 && r[i].x >= r[0].x - 0.5 && r[i].x + r[i].w <= r[0].x + r[0].w + 0.5 }
+        for i in 1..3u64 { assert r[i].x + r[i].w <= r[i + 1].x || r[i].y + r[i].h <= r[i + 1].y }
+    }
+}
+
+/// What a widget of ours draws while nobody has set it up: what to do, and a button to try again.
+fn setup_layout(lines: Vec<str>) -> std.json.Value {
+    node("{\"type\":\"column\",\"children\":[${std.text.join(["{\"type\":\"text\",\"style\":\"caption\",\"text\":${quoted(x)}}" for x in lines], ",")},{\"type\":\"row\",\"children\":[{\"type\":\"button\",\"title\":\"Try again\",\"action\":\"retry\"}]}]}")
+}
+const SETUPS: [str; 6] = [
+    "To see today's events, choose your Mac in the settings of Apple Calendar.", "To see your reminders, open the One App on your Mac and ask any agent to set up Apple Reminders."
+    "To see your unread mail, connect Google. Run this on your computer:\none connect google --open", "To see today's events, connect Google. Run this on your computer:\none connect google --open"
+    "Connect GitHub: make a token, then ask any agent to connect it here.", "Allow access to Reminders on your Mac: System Settings, Privacy & Security, Reminders."
+]
+
+test "widgets that nobody set up yet are one line in the small window" {
+    for text in SETUPS { assert needs_setup(setup_layout(text.split("\n"))) }
+    // What stopped working is news, and what works is never taken for the other.
+    for text in ["Your Mac is offline. Wake it and check the One App is running there.", "Google signed you out. To connect it again, run this on your computer:\none connect google --open", "Gmail didn't load"] { assert !needs_setup(setup_layout(text.split("\n"))) }
+    let mail = node("{\"type\":\"column\",\"children\":[{\"type\":\"text\",\"text\":\"3 unread\",\"style\":\"caption\"},{\"type\":\"row_item\",\"title\":\"Priya\",\"subtitle\":\"Connect Google and choose your Mac\",\"action\":\"open:1\"}]}")
+    assert !needs_setup(mail)
+    for w in demo_app().world.widgets { assert !needs_setup(w.layout) }
+    let a = demo_app()
+    let ready = a.world.widgets.len()
+    for i in 0..4u64 { a.world.widgets.push(Widget { id: "x$i", workspace: "andre", title: "X$i", layout: setup_layout(SETUPS[i].split("\n")) }); a.world.widgets.push(Widget { id: "home:x$i", workspace: "global", title: "X$i", layout: setup_layout(SETUPS[i].split("\n")) }) }
+    let list = ui.key("widgets")
+    let ids = [list.child("widget").index(i) for i in 0..a.world.widgets.len()]
+    ids.push(list.child("setup"))
+    ids.push(list.child("setup").child("open"))
+    let r = places(a, ids, draw_widgets)
+    for i in 0..a.world.widgets.len() { assert (r[i].w > 0.0) == (i < ready) }
+    let line = r[a.world.widgets.len()]
+    assert line.w > 0.0 && line.h < 40.0 && line.y >= r[ready - 1].y + r[ready - 1].h
+    assert setup_word(4, false) == "4 more widgets need setup" && setup_word(1, true) == "1 widget needs setup"
+    send(mut a, .OpenApp)
+    assert a.todo.len() == 1 && a.todo[0] is .OpenApp
+    // All of them, and only one.
+    a.world.widgets = [Widget { id: "x", workspace: "andre", title: "X", layout: setup_layout([SETUPS[0].clone()]) }]
+    assert places(a, [list.child("setup")], draw_widgets)[0].w > 0.0
+    a.world.widgets = []
+    assert places(a, [list.child("setup")], draw_widgets)[0].w < 0.0
+}
+
+test "a new session is on top of its workspace, in the demo too" {
+    let a = demo_app()
+    send(mut a, .PickSession { id: "s2" })
+    let body = "{\"action\":\"session.new\",\"id\":\"one\",\"title\":\"New session\",\"driver\":\"claude-code\"}"
+    a.now += 5000
+    a.world.pretend(node(body), a.now)
+    let made = a.world.sessions[a.world.sessions.len() - 1].id.clone()
+    a.settle()
+    assert a.world.sessions[a.sessions_in("one")[0]].id == made
+    // And before Core has it.
+    let b = live_app()
+    b.now += 5000
+    send(mut b, .NewSession { workspace: "one", driver: "" })
+    assert b.fresh is .Some(f) && b.world.sessions[b.sessions_in("one")[0]].id == f.id
+}
+
+test "an empty chat has a button to connect a computer" {
+    let a = live_app()
+    a.world.devices = []
+    a.world.grants = []
+    let i = session_at(a, "s3")
+    a.world.sessions[i].turns = []
+    send(mut a, .PickSession { id: "s3" })
+    a.settle()
+    provide { ui.WindowHost } { host_press(mut a, in_chat(a, ["mid", "welcome", "connect"])) }
+    assert a.areas[a.at].current() == .Some(ViewRef.Devices)
+}
+
+fn agent(id: str, call: str, title: str, input: str, output: str, at: u64 = 1000) -> Turn { Turn { id: id.clone(), role: "tool", kind: "tool", text: title.clone(), at, tool: .Some(Tool { call_id: call.clone(), name: "Agent", kind: "agent", title: title.clone(), status: "ok", ended_at: at, input: input.clone(), output: output.clone() }) } }
+fn said(id: str, text: str, at: u64 = 1000) -> Turn { Turn { id: id.clone(), role: "assistant", text: text.clone(), at } }
+fn turns_of(turns: Vec<Turn>) -> Session { Session { id: "x", workspace: "one", title: "X", driver: "claude-code", device: "", turns: turns.clone() } }
+const ASKS: str = "{\"prompt\":\"Look at the relay\"}"
+
+test "a helper and its report are one helper" {
+    let go = Turn { id: "u", role: "user", text: "Go" }
+    // The same call, or two calls with one name of which the second wasn't given anything to do.
+    for call in ["t1/report", "t1", "other", ""] {
+        let s = turns_of([go.clone(), agent("1", "t1", "Helper: Look around", ASKS, ""), agent("2", call, "Helper: Look around", "{}", "Found it")])
+        assert folds(lay(s, WIDE, [])) == [("Helper: Look around", "ok", 0u64)]
+        // It opens to what it was asked and what it found.
+        let open = drawn(lay(s, WIDE, ["tool:2"]))
+        assert open.contains("Look at the relay") && open.contains("Found it")
+    }
+    // Two that have the same name are two.
+    let two = turns_of([go.clone(), agent("1", "t1", "Helper: Look around", ASKS, ""), agent("2", "t2", "Helper: Look around", ASKS, ""), agent("3", "t1/report", "Helper: Look around", "{}", "A"), agent("4", "t2/report", "Helper: Look around", "{}", "B")])
+    assert folds(lay(two, WIDE, [])) == [("2 helpers", "ok", 0u64)]
+    assert folds(lay(two, WIDE, ["work:1"])).len() == 3
+    // A report that failed is a failure.
+    let bad = agent("2", "t1/report", "Helper: Look around", "{}", "")
+    if bad.tool is .Some(t) { bad.tool = .Some(Tool { status: "failed", ..t.clone() }) }
+    assert folds(lay(turns_of([go, agent("1", "t1", "Helper: Look around", ASKS, ""), bad]), WIDE, [])) == [("Helper: Look around", "failed", 0u64)]
+    // The way to know them is in what Core sends.
+    assert read_tool(node("{\"call_id\":\"t1/report\",\"kind\":\"agent\"}")).call_id == "t1/report"
+}
+
+/// The words of a page that aren't folded away, and its rows, in order.
+fn outline(s: Session) -> Vec<str> {
+    let p = lay(s, WIDE, [])
+    let out: Vec<str> = []
+    for b in p.blocks { match b.kind { .Fold { title, .. } => out.push("> $title"), .Tail { text } => out.push(text.clone()), _ => () } }
+    out
+}
+
+test "what was answered before a helper woke the agent stays in sight" {
+    let go = Turn { id: "u", role: "user", text: "Go" }
+    let first: Vec<Turn> = [go.clone(), said("a", "Let me see."), ran("b", "ls"), agent("c", "t1", "Helper: Look around", ASKS, ""), said("d", "I'll tell you when the helper is done.")]
+    let wake = first.clone()
+    for t in [agent("e", "t1/report", "Helper: Look around", "{}", "Found it"), ran("f", "cat it"), said("g", "Now I check it."), ran("h", "make"), said("i", "All done.")] { wake.push(t.clone()) }
+    assert outline(turns_of(wake)) == ["> Ran 1 command, 1 helper", "I'll tell you when the helper is done.", "> Ran 2 commands, 1 helper", "All done."]
+    // Each of the two opens by itself.
+    assert folds(lay(turns_of(wake), WIDE, ["turn:e"])).len() > 2
+    // Woken without a report, by new thoughts or after a while.
+    let thought = first.clone()
+    for t in [Turn { id: "e", role: "assistant", kind: "thinking", text: "Hm" }, ran("f", "cat it"), said("i", "All done.")] { thought.push(t.clone()) }
+    assert outline(turns_of(thought))[1] == "I'll tell you when the helper is done."
+    let later = first.clone()
+    for t in [Turn { at: 1000 + DONE_MS, ..ran("f", "cat it") }, ran("h", "make"), said("i", "All done.")] { later.push(t.clone()) }
+    assert outline(turns_of(later)) == ["> Ran 1 command, 1 helper", "I'll tell you when the helper is done.", "> Ran 2 commands", "All done."]
+    // What it says on its way, right before its next tool, is still folded.
+    assert outline(turns_of([go, said("a", "Let me see."), ran("b", "ls"), said("d", "Now the tests."), ran("h", "make"), said("i", "All done.")])) == ["> Ran 2 commands", "All done."]
+}
+
+fn xs(n: u64) -> str { std.text.join(["x" for _ in 0..n], "") }
+
+test "finding something that shows already never moves the lines aside" {
+    for w in [470.0f32, 700.0, 1100.0] {
+        let (a, _) = code_page(w, 1, 0)
+        let n = a.repo_ix("/r") ?? 0
+        let room = diff_room(lines_w(a.repos[n], a.rect_of(a.areas[a.at].focused).w))
+        let fits = (room / a.cell_w).to_u64()
+        // One ends exactly where the room does, and one a letter further.
+        a.repos[n].files[0].rows = [
+            DiffRow { mark: '+', line: 1, text: "${xs(fits - 6)}needle" }, DiffRow { mark: '+', line: 2, text: "${xs(fits - 5)}needle" }, DiffRow { mark: '+', line: 3, text: "needle ${xs(400)}" }
+        ]
+        let view: ViewRef = .Diff { repo: "/r" }
+        find_in(mut a, "needle")
+        assert a.repos[n].aside == 0.0
+        send(mut a, .LookStep { view: view.clone(), back: false })
+        assert a.repos[n].aside > 0.0
+        send(mut a, .LookStep { view: view.clone(), back: false })
+        assert a.repos[n].aside == 0.0
+        // Back from where someone scrolled to.
+        a.repos[n].aside = 13.0 * a.cell_w
+        send(mut a, .LookFor { view: view.clone(), text: "needle" })
+        assert a.repos[n].aside == 0.0
+    }
+}
+
+test "no letter of a change lies under the scrollbar" {
+    for w in [470.0f32, 635.0, 900.0] {
+        let (a, id) = code_page(w, 1, 0)
+        let n = a.repo_ix("/r") ?? 0
+        a.repos[n].files[0].rows = [DiffRow { mark: '+', line: k, text: std.text.join(["x" for _ in 0..400], "") } for k in 0..200u64]
+        let code = a.scroll_id(a.areas[a.at].focused) ?? ui.Id.none()
+        a.scrolls.push(Scrolled { id: code, top: 0.0, most: 3000.0, view: 700.0, at_end: false })
+        let lines = id.child("body").child("lines").child("code")
+        let r = places(a, [lines.child("bar").child("thumb"), code.child("in").index(3).child("cut")], draw_main)
+        assert r[0].w == 4.0 && r[1].w > 100.0 && r[1].x + r[1].w <= r[0].x
+    }
+}
+
+fn has_bar(a: App, g: u64) -> bool { place_of(a, (a.areas[a.at].view_id(g) ?? ui.Id.none()).child("chat").child("find")) is .Some(_) }
+
+test "the search bar is only in the pane that is used" {
+    let a = live_app()
+    send(mut a, .PickSession { id: "s3" })
+    let left = a.areas[a.at].focused
+    send(mut a, .SplitHere)
+    let right = a.areas[a.at].other_group(left) ?? 0
+    send(mut a, .FocusPane { group: left })
+    send(mut a, .FindHere)
+    assert has_bar(a, left) && !has_bar(a, right)
+    send(mut a, .FocusPane { group: right })
+    assert !has_bar(a, left) && has_bar(a, right)
+    // With the keyboard in a pane that shows something else, it stays with the first.
+    send(mut a, .Show { view: .Settings })
+    let other = a.areas[a.at].focused
+    if other != left && other != right { assert has_bar(a, left) && !has_bar(a, right) }
+}
+
+test "a page of the One App goes by the name of its Thing" {
+    let a = live_app()
+    send(mut a, .OpenThing { id: "builds" })
+    let key = a.web[0].key
+    a.web[0].title = "Nothing needs an answer · Build Status"
+    for url in ["/things/builds/", "/things/builds", "/things/builds/?ticket=1", "/things/builds/inbox#a", "/t/elsewhere"] {
+        a.web[0].url = "${a.server}$url"
+        assert view_name(a, .Web { key }) == "Build Status" && page_name(a, a.web[0]) == "Build Status"
+    }
+    // Opened by its address, and gone on to another Thing.
+    a.web[0].url = "${a.server}/things/groceries/"
+    assert view_name(a, .Web { key }) == "Groceries"
+    a.web[0].thing = ""
+    a.web[0].url = "${a.server}/things/builds/"
+    assert view_name(a, .Web { key }) == "Build Status"
+    a.web[0].url = "${a.server}/things/builds-old/"
+    assert view_name(a, .Web { key }) == a.web[0].title
+    // Out on the web a page has its own title.
+    a.web[0].thing = "builds"
+    a.web[0].url = "https://example.com/things/builds/"
+    assert view_name(a, .Web { key }) == a.web[0].title
+}
+
+fn label_of(mut a: App, id: str) -> str { let i = session_at(a, "s3"); a.world.sessions[i].model = id.clone(); a.model_label(a.world.sessions[i]) }
+
+test "a model goes by its name, whichever id it was kept under" {
+    let a = live_app()
+    let i = session_at(a, "s3")
+    a.world.sessions[i].driver = "claude-code"
+    a.world.sessions[i].device = "linux-box"
+    assert label_of(mut a, "haiku") == "Haiku 5.5" && label_of(mut a, "claude-haiku-5-5-20261001") == "Haiku 5.5"
+    assert label_of(mut a, "claude-haiku-4-5") == "Claude Haiku 4.5" && label_of(mut a, "claude-haiku-4-5-20251001") == "Claude Haiku 4.5"
+    // The name in the catalog comes first, and it is the one that is ticked.
+    for n in 0..a.world.catalog.len() { a.world.catalog[n].models.push(Model { id: "h45", title: "Claude Haiku 4.5", efforts: ["low"] }) }
+    assert label_of(mut a, "claude-haiku-4-5") == "Claude Haiku 4.5" && a.efforts(a.world.sessions[i]) == ["low"]
+    let rows = menu_rows(a, Menu { kind: .Model, group: 1, session: "s3" }, a.areas[a.at].panes()[0])
+    assert [x.label.clone() for x in rows if x.on] == ["Claude Code", "Claude Haiku 4.5"] && rows.find_index({ x => x.label == "Default (Claude Opus 5.6)" }) is .Some(_)
+    assert label_of(mut a, "gpt-5.2-codex") == "gpt-5.2-codex" && label_of(mut a, "") == "Claude Code"
+}
+
+test "a workspace's page has its sessions, and a way to make more" {
+    let a = live_app()
+    a.world.widgets = []
+    a.world.things = []
+    a.settle()
+    send(mut a, .Pick { id: "one" })
+    let page = page_in(a, "things")
+    let r = places(a, [page.child("sessions").child("row-s5"), page.child("sessions").child("row-s1"), page.child("sessions").child("row-s2"), page.child("none").child("session"), page.child("none").child("thing")], draw_main)
+    for x in r { assert x.w > 0.0 }
+    // The last used one first, and the actions after them.
+    assert r[0].y < r[1].y && r[1].y < r[2].y && r[2].y < r[3].y && r[3].y == r[4].y
+    provide { ui.WindowHost } { host_press(mut a, page.child("sessions").child("row-s2")) }
+    assert a.areas[a.at].owner == "s2"
+}

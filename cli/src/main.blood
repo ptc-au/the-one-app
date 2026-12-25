@@ -23,7 +23,8 @@ Every day
   one status                        How the server is doing
   one ls [WORKSPACE]                List workspaces and their Things
   one call TOOL [JSON]              Call a tool, with thing_id in the JSON to say on what
-  one plugins [ls | reload [ID]]    List or reload plugins
+  one plugins [ls]                  List plugins
+  one plugins reload [ID]           Load them again, or one of them
   one session ls                    List sessions
   one session new --device NAME     Start one, with --driver, --workspace, --title, --cwd, --model, --effort, --mode
   one session send ID PROMPT        Sign a prompt with this device's key and send it
@@ -47,22 +48,20 @@ ONE_TOKEN (ONE_SERVER_URL and ONE_SERVER_TOKEN work too). Without them they use 
 /// Everything the commands use, except the way to the server.
 priv bundle System = {
     std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.Signals, std.sys.Net, std.sys.Poll, std.sys.Random,
-    std.sys.TlsRoots, std.tasks.Tasks, http.HostLookup, std.os.Libc, pty.PtySys, one.core.crypto.Sodium,
+    std.sys.TlsRoots, std.tasks.Tasks, http.HostLookup, std.os.Libc, pty.PtySys, one.core.crypto.Sodium, FileModes,
 }
 
 fn main() -> u8 {
     provide {
         std.sys.SystemEnv, std.sys.FsSys, std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.Clock.Live
         std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, std.sys.Dns.Live, std.sys.Signals.Live, std.tasks.PoolTasks, std.os.Libc
-        pty.PtySys, one.core.crypto.Sodium
+        pty.PtySys, one.core.crypto.Sodium, FileModes
     } {
         provide { http.DnsLookup } {
             std.sys.Process.ignore_sigpipe()
             let line = std.os.args()
-            if line.is_empty() || has_word(["help", "--help", "-h"], line[0]) || has_word(line, "--help") {
-                say(USAGE)
-                return if line.is_empty() { 2 } else { 0 }
-            }
+            if line.is_empty() { say(USAGE); return 2 }
+            if help_for(USAGE, line) is .Some(help) { say(help); return 0 }
             if line[0] == "--version" { say(one.core.server.VERSION); return 0 }
             try {
                 one.core.crypto.init()?
@@ -76,73 +75,97 @@ fn main() -> u8 {
     }
 }
 
-priv fn run_command(name: str, line: Vec<str>) needs { System } fails { Failure } {
-    if name == "serve" { return serve(line)? }
-    let a = parse_command(name, line)?
-    // These never leave this device.
-    if name == "device" && a.word(0) == "key" { return show_keys(a)? }
-    if name == "device" && a.word(0) == "trust" { return trust_device(a)? }
-    if name == "device" && a.word(0) == "sign-helpers" { return sign_own_helpers(a)? }
+/// One command: how many words it takes after its name, and its options besides the server's.
+priv struct Command { name: str, most: u64 = 0, values: str = "", switches: str = "" }
 
-    if name == "device" { a.check_device_server()? }
-    let s = a.server()?
-    // `Args.server` made sure that plain http stays on this computer or inside Tailscale.
-    provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
-        provide { LiveApi(s.url.clone(), s.token) } { run_online(name, a, s.url)? }
-    }
+/// Every command but `serve`, which has no server to talk to. The name of a group alone is what the group does without
+/// a second word.
+priv fn commands() -> Vec<Command> {
+    let run = Command { name: "device", values: "name data-dir helpers-dir", switches: "once allow-shell-prompts" }
+    [
+        Command { name: "device run", ..run.clone() },
+        run,
+        Command { name: "device ls", values: "data-dir" },
+        Command { name: "device approve", most: 1, values: "data-dir" },
+        Command { name: "device revoke", most: 1, values: "data-dir" },
+        Command { name: "device key", values: "data-dir" },
+        Command { name: "device trust", most: 3, values: "data-dir" },
+        Command { name: "device sign-helpers", values: "data-dir helpers-dir" },
+        Command { name: "status" },
+        Command { name: "ls", most: 1 },
+        Command { name: "call", most: 2 },
+        Command { name: "plugins" },
+        Command { name: "plugins ls" },
+        Command { name: "plugins reload", most: 1 },
+        Command { name: "session" },
+        Command { name: "session ls" },
+        Command { name: "session new", values: "device driver workspace title cwd model effort mode" },
+        Command { name: "session send", most: 2, values: "device-dir" },
+        Command { name: "session tail", most: 1, switches: "follow" },
+        Command { name: "session approve", most: 2, values: "device-dir", switches: "deny" },
+        Command { name: "session answer", most: 3, values: "device-dir" },
+        Command { name: "mcp" },
+        Command { name: "connect google", values: "client-id client-secret", switches: "open" },
+        Command { name: "import-v1", values: "device-dir v1-bin workspace board-id", switches: "dry-run" },
+    ]
 }
 
-/// Reads a command's options, and refuses what it wouldn't use.
+/// Finds the command a line is for, reads its options, and refuses what it wouldn't use. The answer's `command` has the
+/// full name, such as `session send`, and `words` only what comes after that.
 priv fn parse_command(name: str, line: Vec<str>) -> Args fails { Failure } {
-    let sub = if line.is_empty() { "" } else { line[0].clone() }
-    let is_run = name == "device" && (sub.is_empty() || sub.starts_with("--") || sub == "run")
-    let values: Vec<str> = match name {
-        "import-v1" => ["device-dir", "v1-bin", "workspace", "board-id"],
-        "device" => if is_run { ["name", "data-dir", "helpers-dir"] } else if sub == "sign-helpers" { ["data-dir", "helpers-dir"] } else { ["data-dir"] },
-        "session" => if sub == "new" { ["device", "driver", "workspace", "title", "cwd", "model", "effort", "mode"] } else { ["device-dir"] },
-        "connect" => ["client-id", "client-secret"],
-        _ => [],
-    }
-    let switches: Vec<str> = match name {
-        "import-v1" => ["dry-run"],
-        "device" => if is_run { ["once", "allow-shell-prompts"] } else { [] },
-        "session" => if sub == "tail" { ["follow"] } else if sub == "approve" { ["deny"] } else { [] },
-        "connect" => ["open"],
-        _ => [],
-    }
-    let most: u64 = match name {
-        "import-v1" | "status" | "mcp" => 0,
-        "ls" | "connect" => 1,
-        "call" => 2,
-        "plugins" => if sub == "reload" { 2 } else { 1 },
-        "device" => match sub { "approve" | "revoke" => 2, "trust" => 4, _ => 1 },
-        "session" => match sub { "answer" => 4, "send" | "approve" => 3, "tail" => 2, _ => 1 },
-        _ => fail Failure { message: "there is no command '${name}'. See: one --help" },
+    let group = [c.clone() for c in commands() if c.name == name || c.name.starts_with("${name} ")]
+    if group.is_empty() { fail Failure { message: "there is no command '${name}'. See: one --help" } }
+    // An option can come before the second word, so all of the group's are read first.
+    let (values, switches): (Vec<str>, Vec<str>) = ([], [])
+    for c in group {
+        for v in c.values.split(" ") { values.push(v.clone()) }
+        for v in c.switches.split(" ") { switches.push(v.clone()) }
     }
     let a = Args.parse(line, server_flags(values), switches)?
-    if a.words.len() > most { fail Failure { message: "what is '${a.words[most]}' for? Put text with spaces in quotes" } }
+    let full = if group.len() == 1 && group[0].name == name || a.words.is_empty() { name.clone() } else { "${name} ${a.words[0]}" }
+    let .Some(at) = group.find_index({ c => c.name == full }) else {
+        let known = [c.name.clone() for c in group if c.name != name]
+        fail Failure { message: "there is no 'one ${full}'. There is: ${std.text.join(known, ", ")}" }
+    }
+    let c = group[at].clone()
+    if full != name { let _ = a.words.remove(0) ?? "" }
+    let takes = server_flags("${c.values} ${c.switches}".split(" "))
+    for flag in a.flags.keys() { if !has_word(takes, flag) { fail Failure { message: "there is no option '--${flag}' for 'one ${full}'" } } }
+    if a.words.len() > c.most { fail Failure { message: "what is '${a.words[c.most]}' for? Put text with spaces in quotes" } }
+    a.command = full
     a
 }
 
-priv fn run_online(name: str, a: Args, url: str) needs { System, http.Client, Api } fails { Failure } {
-    match name {
-        "device" => match a.word(0) {
-            "" | "run" => {
-                let dir = a.device_dir("data-dir")?
-                run_device(DaemonConfig {
-                    dir, helpers_dir: a.helpers_dir(dir)?, server: url.clone()
-                    name: a.get("name") ?? std.sys.Env.hostname() ?? "device", once: a.has("once"), allow_shell_prompts: a.has("allow-shell-prompts")
-                })?
-            },
-            "ls" => list_devices()?,
-            "approve" => decide_device(a.need(1, "the device's id")?, true)?,
-            "revoke" => decide_device(a.need(1, "the device's id")?, false)?,
-            other => fail Failure { message: "there is no 'one device ${other}'" },
+priv fn run_command(name: str, line: Vec<str>) needs { System } fails { Failure } {
+    if name == "serve" { return serve(line)? }
+    let a = parse_command(name, line)?
+    match a.command {
+        // These never leave this device.
+        "device key" => return show_keys(a)?,
+        "device trust" => return trust_device(a)?,
+        "device sign-helpers" => return sign_own_helpers(a)?,
+        _ => if name == "device" { a.check_device_server()? },
+    }
+    let s = a.server()?
+    // `Args.server` made sure that plain http stays on this computer or inside Tailscale.
+    provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+        provide { LiveApi(s.url.clone(), s.token) } { run_online(a, s.url)? }
+    }
+}
+
+priv fn run_online(a: Args, url: str) needs { System, http.Client, Api } fails { Failure } {
+    match a.command {
+        "device" | "device run" => {
+            let dir = a.device_dir("data-dir")?
+            run_device(DaemonConfig {
+                dir, helpers_dir: a.helpers_dir(dir)?, server: url.clone()
+                name: a.get("name") ?? std.sys.Env.hostname() ?? "device", once: a.has("once"), allow_shell_prompts: a.has("allow-shell-prompts")
+            })?
         },
-        "connect" => match a.need(0, "what to connect, such as google")? {
-            "google" => connect_google(a)?,
-            other => fail Failure { message: "there is no 'one connect ${other}'" },
-        },
+        "device ls" => list_devices()?,
+        "device approve" => decide_device(a.need(0, "the device's id")?, true)?,
+        "device revoke" => decide_device(a.need(0, "the device's id")?, false)?,
+        "connect google" => connect_google(a)?,
         "import-v1" => {
             let program = a.get("v1-bin") ?? "one"
             provide { OldCli(program) } { import_v1(a)? }
@@ -150,28 +173,22 @@ priv fn run_online(name: str, a: Args, url: str) needs { System, http.Client, Ap
         "status" => status(url)?,
         "ls" => list_things(a.word(0))?,
         "call" => run_tool(a.need(0, "a tool's name")?, a.word(1))?,
-        "plugins" => match a.word(0) {
-            "" | "ls" => list_plugins()?,
-            "reload" => reload_plugins(a.word(1))?,
-            other => fail Failure { message: "there is no 'one plugins ${other}'" },
+        "plugins" | "plugins ls" => list_plugins()?,
+        "plugins reload" => reload_plugins(a.word(0))?,
+        "session" | "session ls" => list_sessions()?,
+        "session new" => new_session(a)?,
+        "session tail" => tail_session(a.need(0, "the session's id")?, a.has("follow"))?,
+        "session send" => {
+            let (id, prompt) = (a.need(0, "the session's id")?, a.need(1, "the prompt, in quotes")?)
+            send_prompt(Keys.open(a.device_dir("device-dir")?)?, id, prompt)?
         },
-        "session" => match a.word(0) {
-            "" | "ls" => list_sessions()?,
-            "new" => new_session(a)?,
-            "tail" => tail_session(a.need(1, "the session's id")?, a.has("follow"))?,
-            "send" => {
-                let (id, prompt) = (a.need(1, "the session's id")?, a.need(2, "the prompt, in quotes")?)
-                send_prompt(Keys.open(a.device_dir("device-dir")?)?, id, prompt)?
-            },
-            "approve" => {
-                let (id, request) = (a.need(1, "the session's id")?, a.need(2, "the request's id")?)
-                answer_request(Keys.open(a.device_dir("device-dir")?)?, id, request, !a.has("deny"))?
-            },
-            "answer" => {
-                let (id, request) = (a.need(1, "the session's id")?, a.need(2, "the request's id")?)
-                answer_question(Keys.open(a.device_dir("device-dir")?)?, id, request, a.need(3, "the answers, as JSON")?)?
-            },
-            other => fail Failure { message: "there is no 'one session ${other}'" },
+        "session approve" => {
+            let (id, request) = (a.need(0, "the session's id")?, a.need(1, "the request's id")?)
+            answer_request(Keys.open(a.device_dir("device-dir")?)?, id, request, !a.has("deny"))?
+        },
+        "session answer" => {
+            let (id, request) = (a.need(0, "the session's id")?, a.need(1, "the request's id")?)
+            answer_question(Keys.open(a.device_dir("device-dir")?)?, id, request, a.need(2, "the answers, as JSON")?)?
         },
         _ => mcp_bridge()?,
     }
@@ -183,7 +200,7 @@ priv fn show_keys(a: Args) needs { System } fails { Failure } {
 }
 
 priv fn trust_device(a: Args) needs { System } fails { Failure } {
-    let peer = Peer { device_id: a.need(1, "the other device's id")?, sign_key: a.need(2, "its signing key")?, box_key: a.need(3, "its box key")? }
+    let peer = Peer { device_id: a.need(0, "the other device's id")?, sign_key: a.need(1, "its signing key")?, box_key: a.need(2, "its box key")? }
     trust_peer(a.device_dir("data-dir")?, peer)?
     say("This device now answers ${peer.device_id}. Restart `one device` if it's running.")
 }
@@ -204,7 +221,7 @@ priv fn serve(line: Vec<str>) needs { System } fails { Failure } {
     let number = std.text.parse_u64(port) ?? 65_536
     if number > 65_535 { fail Failure { message: "'${port}' isn't a port" } }
     let data_dir = full_path(a.get("data-dir") ?? home_path(".local/share/one-v2"))?
-    make_private_dir(data_dir)?
+    keep_server_private(data_dir)?
     let cfg = one.core.server.ServerConfig {
         host: a.get("host") ?? "127.0.0.1", port: number.to_u16(), data_dir
         plugins_dir: full_path(a.get("plugins") ?? "./plugins")?, things_dir: full_path(a.get("things") ?? "./things")?

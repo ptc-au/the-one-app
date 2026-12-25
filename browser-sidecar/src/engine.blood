@@ -6,15 +6,25 @@ const START_TIMEOUT_MS: u64 = 30_000
 const CALL_TIMEOUT_MS: u64 = 3_000
 /// Calls into a page only follow a sign of life from it (`Host.pump_waiting`), so this only runs out when the call itself hangs the page.
 const TAB_TIMEOUT_MS: u64 = 1_000
-/// This many unanswered calls to a silent browser are as many as its pipe is sure to hold.
+/// After this many unanswered calls, a silent browser gets no more of them.
 const OWED_MAX: u64 = 100
+/// How many bytes may wait for a browser to read them.
+const OUTBOX_MAX: u64 = 33_554_432
+/// How often to write again while the browser reads a long message.
+const RESEND_NS: u64 = 1_000_000
+/// How long a browser has to confirm `Browser.close` when the sidecar quits. A healthy one takes about 10 ms.
+const QUIT_CONFIRM_MS: u64 = 500
 /// A longer message is taken over as it is rather than copied.
 const RX_KEEP: u64 = 1_048_576
 /// The longest stretch that isn't interrupted to look for a signal.
 const SLICE_NS: u64 = 50_000_000
 const LOG_KEEP: u64 = 200
+/// This much of what the browser writes about itself is kept.
+const SAID_MAX: u64 = 16_384
 /// A page may log whole files. This much of one entry is kept, and this much of all of them together.
 const ENTRY_MAX: u64 = 4_096
+/// How much of a file name a message shows.
+const NAME_MAX: u64 = 200
 const LOG_BYTES: u64 = 262_144
 /// A favicon that is part of the page may be this long. Every list of tabs carries it.
 const ICON_MAX: u64 = 16_384
@@ -24,6 +34,9 @@ const CLOSED: str = "The browser closed unexpectedly. Reload to reopen."
 
 /// Chrome's words for a page that was replaced while it was being asked something.
 const REPLACED: str = "Not attached to an active page"
+const GONE: str = "That element is gone, take a new snapshot"
+const HIDDEN: str = "That element isn't visible"
+const NO_FILES: str = "That element doesn't take files"
 const HAS_DIALOG: str = "The page is showing a message. Answer it first."
 const OTHER_DIALOG: str = "A window that belongs to this page is showing a message. Answer it first."
 const NO_ANSWER: str = "This page isn't responding. Reload it to carry on."
@@ -40,7 +53,23 @@ layer StopOn(signals: view std.sys.SignalWatcher, heard: view std.sync.Shared<st
     }
 }
 
-pub struct Failure { pub message: str, pub timed_out: bool = false }
+pub struct Failure { pub message: str }
+
+/// Bytes that a pipe hasn't taken yet.
+struct Outbox { bytes: std.bytes.Bytes, sent: u64 = 0 }
+
+fn Outbox.new() -> Outbox { Outbox { bytes: std.bytes.Bytes.new() } }
+
+fn Outbox.len(o: Outbox) -> u64 { o.bytes.len() - o.sent }
+
+fn Outbox.advance(mut o: Outbox, count: u64) {
+    o.sent += count
+    // Moving the rest only once half is gone keeps a long message from being copied again for every piece of it.
+    if o.sent * 2 >= o.bytes.len() {
+        o.bytes.consume(o.sent)
+        o.sent = 0
+    }
+}
 
 /// One console line or network request, kept as ready-to-send JSON.
 struct LogRow { key: str, json: str }
@@ -62,15 +91,18 @@ fn Pulse.on_answer(mut p: Pulse, id: u64) { if id != 0 && p.id == id { p.id = 0;
 
 /// An iframe that runs in a process of its own, as those of other sites do.
 struct Kid {
-    /// Part of the refs of its elements, whose own numbers mean nothing outside its process.
-    n: u64
     session: str
     parent: str
     frame: str
+    /// The frame that the iframe element is in.
+    within: str = ""
 }
 
-/// An answer that someone asked for with `Engine.ask`, as Chrome sent it.
-struct Reply { id: u64, raw: std.bytes.Bytes }
+/// A call whose answer `Engine.answer_to` gives. `tab` is empty when it's for the browser itself.
+struct Ask { id: u64, tab: str }
+
+/// The answer to an `Ask`, as Chrome sent it.
+struct Reply { id: u64, tab: str, raw: std.bytes.Bytes }
 
 pub struct Tab {
     pub id: str
@@ -93,11 +125,19 @@ pub struct Tab {
     holds_dialogs: bool = false
     /// The tab whose page opened this one.
     pub opener: str = ""
+    /// The first tab of the chain of openers this one came from, or itself. It still links the tabs on either side of
+    /// one that closed.
+    family: str
     /// Opened as a blank page on purpose, so Back may return to it.
     born_blank: bool = false
-    /// The address asked for with `Page.navigate`, and that call, until the page is in or failed.
+    /// The address the tab is on its way to, until that page is in or failed.
     pending: str = ""
+    /// The `Page.navigate` for it, until Chrome answers. That may be well before the page is in, or without it ever coming
+    /// in, when the current one hangs.
     nav_id: u64 = 0
+    /// Chrome's id for that page, once it's known, and for the one on show.
+    landing: str = ""
+    loader: str = ""
     /// The call that asked the page for its icon.
     icon_id: u64 = 0
     /// The call that asked a page someone else opened whether it's in already.
@@ -111,20 +151,24 @@ pub struct Tab {
     window: str = ""
     front: bool = false
     last_click: Click = Click {}
-    /// The mouse button that is down.
-    held: str = ""
+    /// The mouse buttons that are down, as `button_bit` numbers them.
+    held: u32 = 0
+    /// Asked to close, unless the person answers its message about unsaved changes with no.
+    closing: bool = false
     pulse: Pulse = Pulse {}
     /// Asks for `can_back`, `can_forward`, the address and the title.
     history: Pulse = Pulse {}
     /// The last key or click that someone waits for the page to take in.
     input_id: u64 = 0
-    /// Since when `Engine.unstick` tries to get a hung page out of the way.
-    healing_ms: u64 = 0
+    healing: Healing = Healing {}
     /// How often the tab was sent somewhere, so an older request can tell that a newer one took over.
     trips: u64 = 0
     /// One more than `commits` at the time Chrome gave up on `pending`.
     gave_up: u64 = 0
     kids: Vec<Kid> = []
+    docs: Vec<Doc> = []
+    /// The call that a tab which attached during it may come from, so nobody hears about it yet, or 0.
+    hidden: u64 = 0
     /// The frame that the last find ended in.
     found_in: str = ""
     /// Closed or crashed. `Engine.sweep` removes it between requests, so tab indexes hold during one.
@@ -139,28 +183,51 @@ pub struct Tab {
 
 pub struct Engine {
     pub profile: str
+    /// The profile's folder.
+    dir: str
     child: std.sys.IoChild
+    /// The calls it has to answer before it's ready, and until when it may take over that.
+    boot: Vec<u64> = []
+    boot_until_ms: u64 = 0
+    /// Why it didn't start.
+    refusal: str = ""
+    /// The last thing it wrote about what went wrong.
+    said: std.bytes.Bytes
+    outbox: Outbox
     rx: std.bytes.Bytes
     /// `rx` up to here holds no end of a message, so a long one isn't searched again with each piece that arrives.
     scanned: u64 = 0
     next_id: u64 = 1
     pulse: Pulse = Pulse {}
-    /// When the browser last said anything.
-    heard_ms: u64 = 0
     /// The time as of the last look at what arrived.
     now_ms: u64 = 0
     /// Calls it hasn't answered.
     owed: u64 = 0
-    awaited: Vec<u64> = []
+    asks: Vec<Ask> = []
     replies: Vec<Reply> = []
-    next_kid: u64 = 1
-    /// While a tab of our own opens.
-    opening: bool = false
+    next_doc: u64 = 1
+    /// The call that makes a tab of our own, or 0. One at a time. `unwanted` when whoever asked for it gave up.
+    creating: u64 = 0
+    unwanted: bool = false
+    swaps: Vec<Swap> = []
+    /// Tabs that have files in `UPLOADS`, and how many uploads there ever were.
+    staged: Vec<str> = []
+    /// Those files, oldest first.
+    copies: Vec<Copies> = []
+    uploads: u64 = 0
+    /// Whether the blank page that Chrome starts with has come by.
+    booted: bool = false
     pub tabs: Vec<Tab> = []
     /// Tabs lost to a crash since the last sweep.
     lost: Vec<str> = []
+    /// Zoom by origin, for those that aren't at 1.
+    zooms: Map<str, f64>
     alive: bool = true
-    quitting: bool = false
+    /// When it was asked to quit, or 0, and that call.
+    quit_ms: u64 = 0
+    quit_id: u64 = 0
+    /// When it's stopped if it hasn't quit by itself, once it's in `Host.leaving`.
+    quit_by_ms: u64 = 0
 }
 
 pub fn engine_failure(message: str) -> Failure { Failure { message: message.clone() } }
@@ -183,30 +250,22 @@ fn pick_browser(chosen: str, paths: [str]) -> str needs { std.sys.Fs } fails { F
     fail engine_failure("No Chrome found. Install Chrome or set ONE_CHROME_BIN.")
 }
 
-/// The Chrome a person signs in with.
+/// The Chrome that runs tabs and that a person signs in with.
 pub fn find_chrome() -> str needs { std.sys.Env, std.sys.Fs } fails { Failure } {
     pick_browser(std.sys.Env.var("ONE_CHROME_BIN") ?? "", chrome_paths(std.os.target()))?
-}
-
-/// The browser that runs tabs: the bundled CEF host when one is shipped, else Chrome.
-pub fn find_engine() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Failure } {
-    let dir = std.path.parent(std.sys.Process.self_path() ?? "") ?? "."
-    let paths: Vec<str> = ["$dir/cef/one-cef", "$dir/../Frameworks/one-cef.app/Contents/MacOS/one-cef"]
-    for path in chrome_paths(std.os.target()) { paths.push(path.clone()) }
-    pick_browser(std.sys.Env.var("ONE_CHROME_BIN") ?? "", paths)?
 }
 
 /// Without this, Chrome signs people out of every site that uses session cookies each time it starts.
 pub const KEEP_SESSION: str = "--restore-last-session"
 
 /// `KEEP_SESSION` would also reopen the tabs of last time, which nobody would see or close.
-/// Only once `claim_profile` made sure that no browser is using them.
+/// Only once `Host.is_free` made sure that no browser is using them.
 fn forget_old_tabs(dir: str) needs { std.sys.Fs } fails { Failure } {
     try { std.sys.Fs.remove_tree("$dir/Default/Sessions")? } catch { std.sys.IoError { .. } => fail engine_failure("Could not get the profile folder ready") }
 }
 
 pub fn Engine.launch(profile: str, dir: str) -> Engine needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Failure } {
-    let binary = find_engine()?
+    let binary = find_chrome()?
     // Chromium reads CDP on fd 3 and writes it on fd 4; the shell maps our two pipes onto those.
     // `password-store` is Linux only: a locked or missing desktop keyring would hold up the first page
     // for 25 seconds, and nobody can answer its prompt here. The profile folder is private to the user.
@@ -220,42 +279,106 @@ pub fn Engine.launch(profile: str, dir: str) -> Engine needs { std.sys.Env, std.
             KEEP_SESSION,
             "about:blank",
         ]
-        cwd: "", stdout: .Capture, stderr: .Null, timeout_ns: 0
+        cwd: "", stdout: .Capture, stderr: .Capture, timeout_ns: 0
     }
-    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true }
     let child = try { std.sys.spawn_io(cmd, options)? } catch {
         std.sys.IoError { .. } => fail engine_failure("Could not start the browser")
     }
-    Engine { profile: profile.clone(), child: move child, rx: std.bytes.Bytes.new() }
+    Engine { profile: profile.clone(), dir: dir.clone(), child: move child, said: std.bytes.Bytes.new(), outbox: Outbox.new(), rx: std.bytes.Bytes.new(), zooms: load_zooms(dir) }
 }
 
 /// Attaches to every page as it opens. Chrome holds a new one back until it's told to go on, so that nothing the page
 /// does first, such as showing a message, goes unnoticed.
 const ATTACH_PAGES: str = "{\"autoAttach\":true,\"waitForDebuggerOnStart\":true,\"flatten\":true,\"filter\":[{\"type\":\"page\"},{\"exclude\":true}]}"
-/// Iframes aren't held back: the tab's own session already hears of their messages.
-const ATTACH_FRAMES: str = "{\"autoAttach\":true,\"waitForDebuggerOnStart\":false,\"flatten\":true,\"filter\":[{\"type\":\"iframe\"},{\"exclude\":true}]}"
+/// The One App is dark, so sites that have a dark look are asked for it.
+const DARK: str = "{\"features\":[{\"name\":\"prefers-color-scheme\",\"value\":\"dark\"}]}"
+/// Iframes are held back too, or their first requests would go by before anyone listens.
+const ATTACH_FRAMES: str = "{\"autoAttach\":true,\"waitForDebuggerOnStart\":true,\"flatten\":true,\"filter\":[{\"type\":\"iframe\"},{\"exclude\":true}]}"
 
-/// Handshake after launch. Separate from `launch` so the caller can release the process on failure.
-pub fn Engine.prepare(mut e: Engine) needs { Stop, std.sys.Clock } fails { Failure } {
-    let _ = e.call_within("", "Browser.setDownloadBehavior", "{\"behavior\":\"deny\"}", START_TIMEOUT_MS)?
-    let _ = e.call("", "Target.setDiscoverTargets", "{\"discover\":true}")?
-    let _ = e.call("", "Target.setAutoAttach", ATTACH_PAGES)?
+/// Handshake after launch, which `Engine.is_ready` sees through. Separate from `launch` so the caller can release the
+/// process on failure.
+fn Engine.prepare(mut e: Engine) needs { std.sys.Clock } fails { Failure } {
+    e.boot_until_ms = now_ms() + START_TIMEOUT_MS
+    e.boot.push(e.ask("", "Browser.setDownloadBehavior", "{\"behavior\":\"deny\"}")?)
+    e.boot.push(e.ask("", "Target.setDiscoverTargets", "{\"discover\":true}")?)
+    e.boot.push(e.ask("", "Target.setAutoAttach", ATTACH_PAGES)?)
+}
+
+/// Whether the browser has started. It never waits for that, and fails once it's clear that it won't.
+fn Engine.is_ready(mut e: Engine) -> bool needs { std.sys.Clock } fails { Failure } {
+    if !e.refusal.is_empty() { fail Failure { message: e.refusal.clone() } }
+    while !e.boot.is_empty() {
+        // The blank page it starts with has to come by first, or it would pass for the first tab.
+        if e.boot.len() == 1 && !e.booted && e.alive && now_ms() < e.boot_until_ms { return false }
+        let .Some(raw) = e.answer_to(e.boot[0]) else {
+            if !e.alive { fail engine_failure(CLOSED) }
+            if now_ms() >= e.boot_until_ms { fail engine_failure(FROZEN) }
+            return false
+        }
+        let _ = result_in(raw.view_of())?
+        e.boot = e.boot.slice(1, e.boot.len())
+    }
+    e.alive
+}
+
+/// Takes in what the browser writes about itself. It would stand still if nobody did.
+fn Engine.hear(mut e: Engine) {
+    while (try e.child.read_stderr_within(mut e.said, 0)) is .Ok(n) && n > 0 {
+        if e.said.len() > SAID_MAX { e.said.consume(e.said.len() - SAID_MAX) }
+    }
+}
+
+/// Why a browser gave up, from what it wrote: `[1:2:0101/120000.1:FATAL:some/file.cc:315] Socket path too long: /tmp/x`.
+/// Its errors are often about things it can do without, so only a fatal one counts.
+fn reason_in(said: str) -> str {
+    for line in std.text.split(said, "\n") {
+        if !line.contains(":FATAL:") { continue }
+        let at = std.text.find(line, "] ") ?? continue
+        return clip(std.text.trim(line[at + 2..line.len()]), 300)
+    }
+    ""
 }
 
 /// Asks the browser to quit. `Engine.shut` waits for it.
-pub fn Engine.ask_to_quit(mut e: Engine) {
-    if e.quitting { return }
-    e.quitting = true
-    try { e.child.write_all(b"{\"id\":1000000000,\"method\":\"Browser.close\"}\0")? } catch { std.sys.IoError { .. } => () }
+pub fn Engine.ask_to_quit(mut e: Engine) needs { std.sys.Clock } {
+    if e.quit_ms != 0 { return }
+    e.quit_ms = now_ms()
+    e.quit_id = e.ask("", "Browser.close", "{}") ?? 0
 }
 
-pub fn Engine.shut(move e: Engine) needs { std.sys.Clock, std.sys.Process } {
+/// How long it has to save what it has.
+fn Engine.patience_ms(e: Engine) -> u64 needs { std.sys.Clock } {
     // One that doesn't even answer the browser's own questions won't quit by itself either.
-    let patience: u64 = if e.pulse.silent_ms(now_ms()) > HUNG_MS { 200_000_000 } else { 3_000_000_000 }
+    // One that is still starting has nothing to save.
+    if !e.boot.is_empty() || e.pulse.silent_ms(now_ms()) > HUNG_MS { 200 } else { 3_000 }
+}
+
+/// Quits and waits for that, for when the sidecar itself quits. `Host.drop_dead` doesn't wait.
+pub fn Engine.shut(move e: Engine) needs { std.sys.Clock, std.sys.Process } {
     e.ask_to_quit()
+    let until = e.quit_ms + e.patience_ms()
+    let confirmed = false
+    while now_ms() < until {
+        let got = try { e.read_more(SLICE_NS)? } catch {
+            Failure { .. } => {
+                // It closed its pipe, so all that's left is for the process to end.
+                let now = now_ms()
+                let _ = has_ended(mut e.child, (std.num.max(until, now) - now) * 1_000_000)
+                break
+            }
+        }
+        e.take_in()
+        if e.answer_to(e.quit_id) is .Some(_) { confirmed = true }
+        // A frozen browser saves nothing, however long we wait.
+        if !confirmed && !got && now_ms() >= e.quit_ms + QUIT_CONFIRM_MS { break }
+    }
+    Engine.stop(move e)
+}
+
+/// Stops what is left of it, such as helper processes that a crashed browser left in its group.
+fn Engine.stop(move e: Engine) needs { std.sys.Process } {
     let Engine { child, .. } = move e
-    let gone = try { child.wait_within(patience)? is .Some(_) } catch { std.sys.IoError { .. } => false }
-    // Also stops helper processes that a crashed browser left in its group.
     std.sys.IoChild.abort(move child)
 }
 
@@ -276,7 +399,20 @@ fn Engine.lose(mut e: Engine, t: u64) {
 fn Engine.sweep(mut e: Engine) {
     let before = e.tabs.len()
     e.tabs.retain({ t => !t.gone })
-    if e.tabs.len() < before && e.tabs.is_empty() { e.alive = false }
+    if e.tabs.len() == before { return }
+    e.drop_orphans()
+    if e.is_idle() { e.alive = false }
+}
+
+/// Whether it has no tabs, and none on the way that somebody waits for.
+fn Engine.is_idle(e: Engine) -> bool { e.tabs.is_empty() && (e.creating == 0 || e.unwanted) }
+
+/// Drops the calls and answers of tabs that are gone. A snapshot of a large page is many megabytes, and nobody is left to
+/// pick it up.
+fn Engine.drop_orphans(mut e: Engine) {
+    let open = e.tabs.map({ t => t.id.clone() })
+    e.asks.retain({ a => a.tab.is_empty() || open.contains(a.tab) })
+    e.replies.retain({ r => r.tab.is_empty() || open.contains(r.tab) })
 }
 
 /// Fails when the tab behind `session` closed or crashed, because the browser won't answer for it.
@@ -287,33 +423,47 @@ fn Engine.check_open(e: Engine, session: str) fails { Failure } {
     }
 }
 
+/// Queues a call and writes what the browser takes right now. `Engine.read_more` writes the rest, so a browser that
+/// stopped reading holds up nobody.
 fn Engine.send(mut e: Engine, session: str, method: str, params: str) -> u64 fails { Failure } {
-    // Writing to a browser that stopped reading would wait forever once the pipe is full.
+    if e.outbox.len() + params.len() > OUTBOX_MAX { fail engine_failure(if e.outbox.len() == 0 { "That is too much to send at once" } else { FROZEN }) }
     if e.owed > OWED_MAX && e.pulse.silent_ms(e.now_ms) > HUNG_MS { fail engine_failure(FROZEN) }
     let id = e.next_id
     e.next_id += 1
     e.owed += 1
-    let out = std.bytes.Bytes.new()
-    out.push_str("{\"id\":$id,\"method\":\"$method\",\"params\":$params")
-    if !session.is_empty() { out.push_str(",\"sessionId\":\"$session\"") }
-    out.push_str("}")
-    out.push_byte(0)
-    try { e.child.write_all(out.view_of())? } catch {
-        std.sys.IoError { .. } => fail e.die()
-    }
+    e.outbox.bytes.push_str("{\"id\":$id,\"method\":\"$method\",\"params\":$params")
+    if !session.is_empty() { e.outbox.bytes.push_str(",\"sessionId\":\"$session\"") }
+    e.outbox.bytes.push_str("}")
+    e.outbox.bytes.push_byte(0)
+    e.flush()?
     id
 }
 
-/// Reads whatever the browser sent, waiting at most `wait_ns`. Returns false when nothing came.
+/// Writes as much of the outbox as the browser takes without waiting.
+fn Engine.flush(mut e: Engine) fails { Failure } {
+    while e.outbox.len() > 0 {
+        let count = try { e.child.write_some(e.outbox.bytes.view_of()[e.outbox.sent..e.outbox.bytes.len()])? } catch {
+            std.sys.IoError { kind, .. } => {
+                if kind is .WouldBlock { return }
+                fail e.die()
+            }
+        }
+        e.outbox.advance(count)
+    }
+}
+
+/// Reads whatever the browser sent, waiting at most `wait_ns`, and writes what it still has to get. Returns false when
+/// nothing came.
 fn Engine.read_more(mut e: Engine, wait_ns: u64) -> bool needs { std.sys.Clock } fails { Failure } {
-    let got = try { e.child.read_stdout_within(mut e.rx, wait_ns)? } catch {
+    e.flush()?
+    let wait = if e.outbox.len() > 0 { std.num.min(wait_ns, RESEND_NS) } else { wait_ns }
+    let got = try { e.child.read_stdout_within(mut e.rx, wait)? } catch {
         std.sys.IoError { kind, .. } => {
             if kind is .TimedOut { return false }
             fail e.die()
         }
     }
     if got == 0 { fail e.die() }
-    e.heard_ms = now_ms()
     true
 }
 
@@ -350,11 +500,13 @@ fn Engine.take_in(mut e: Engine) needs { std.sys.Clock } {
     while e.next_line() is .Some(line) {
         let id = id_of(line.view_of())
         if id != 0 { e.owed = if e.owed == 0 { 0 } else { e.owed - 1 } }
-        if id != 0 && e.awaited.contains(id) {
-            e.awaited.retain({ x => x != id })
-            e.replies.push(Reply { id, raw: line })
+        if e.asks.find_index({ a => a.id == id }) is .Some(at) {
+            let Ask { tab, .. } = e.asks.remove(at) ?? continue
+            e.replies.push(Reply { id, tab, raw: line })
             continue
         }
+        // Such as a snapshot that came too late, which is too long to parse for nothing.
+        if id != 0 && !e.expects(id) { continue }
         let msg = try { std.json.Value.parse_bytes(line.view_of())? } catch { std.json.Bad { .. } => continue }
         e.on_event(msg)
     }
@@ -363,8 +515,17 @@ fn Engine.take_in(mut e: Engine) needs { std.sys.Clock } {
 /// Sends a call whose answer `Engine.answer_to` gives once it's there.
 fn Engine.ask(mut e: Engine, session: str, method: str, params: str) -> u64 fails { Failure } {
     let id = e.send(session, method, params)?
-    e.awaited.push(id)
+    let tab = match e.tab_of(session) { .Some(t) => e.tabs[t].id.clone(), .None => "" }
+    e.asks.push(Ask { id, tab })
     id
+}
+
+/// Whether `Engine.on_answer` does something with the answer to `id`.
+fn Engine.expects(e: Engine, id: u64) -> bool {
+    if e.pulse.id == id { return true }
+    e.tabs.any({ t =>
+        t.pulse.id == id || t.history.id == id || t.input_id == id || t.nav_id == id || t.icon_id == id || t.early_id == id || t.healing.id == id
+    })
 }
 
 /// The raw answer to an `ask`, if it has come.
@@ -379,7 +540,7 @@ fn Engine.answer_to(mut e: Engine, id: u64) -> Option<std.bytes.Bytes> {
 
 /// Nobody wants the answer to `id` any more.
 fn Engine.drop_ask(mut e: Engine, id: u64) {
-    e.awaited.retain({ x => x != id })
+    e.asks.retain({ a => a.id != id })
     e.replies.retain({ r => r.id != id })
 }
 
@@ -424,18 +585,17 @@ fn Engine.call_within(mut e: Engine, session: str, method: str, params: str, tim
         e.check_dialog(session)?
         if Stop.asked() { fail engine_failure(STOPPING) }
         let now = std.sys.Clock.now()
-        if now >= deadline { fail Failure { message: if session.is_empty() { FROZEN } else { NO_ANSWER }, timed_out: true } }
+        if now >= deadline { fail engine_failure(if session.is_empty() { FROZEN } else { NO_ANSWER }) }
         let _ = e.read_more(std.num.min(deadline - now, SLICE_NS))?
     }
 }
 
-/// Takes in what arrived while nothing was asked, waiting at most `wait_ns` for the first.
-pub fn Engine.drain(mut e: Engine, wait_ns: u64) needs { std.sys.Clock } fails { Failure } {
-    let wait = wait_ns
+/// Takes in what arrived while nothing was asked.
+pub fn Engine.drain(mut e: Engine) needs { std.sys.Clock } fails { Failure } {
+    e.hear()
     loop {
         e.take_in()
-        if !e.read_more(wait)? { return }
-        wait = 0
+        if !e.read_more(0)? { return }
     }
 }
 
@@ -446,6 +606,7 @@ pub fn Engine.tab_index(e: Engine, id: str) -> Option<u64> {
 
 pub fn Engine.forget(mut e: Engine, target: str) {
     e.tabs.retain({ t => t.id != target })
+    e.drop_orphans()
     // Another tab of its window is in front now.
     for t in mut e.tabs { t.front = false }
 }
@@ -467,6 +628,22 @@ fn Engine.by_target(e: Engine, target: str) -> Option<u64> {
 
 /// At most `most` bytes of `s`, cut between two characters.
 fn clip(s: str, most: u64) -> str { if s.len() <= most { s.clone() } else { "${s[0..s.floor_char_boundary(most)]}…" } }
+
+/// Text from a page the way callers get to see it: without passwords, and not too long. Passwords go before the text is
+/// clipped. Only the start of a long text is searched, because a page may log a whole file.
+fn shown(text: str) -> str { shown_up_to(text, ENTRY_MAX) }
+
+/// Chrome cuts a title there itself, which may leave half a password.
+const CHROME_TITLE_MAX: u64 = 4_096
+
+fn shown_title(title: str) -> str { shown(clean(title, utf16_len(title) >= CHROME_TITLE_MAX)) }
+
+fn shown_up_to(text: str, most: u64) -> str {
+    let end = text.floor_char_boundary(std.num.min(text.len(), ENTRY_MAX * 2))
+    let out = clean(text[0..end].clone(), end < text.len())
+    // An address left out at the end can make the rest short enough, but text is still missing.
+    if end < text.len() && out.len() <= most { "$out…" } else { clip(out, most) }
+}
 
 /// Adds a row, and drops the oldest ones once there are too many or they take too much memory.
 fn keep(mut rows: Vec<LogRow>, move row: LogRow) {
@@ -491,11 +668,11 @@ fn Engine.on_event(mut e: Engine, msg: std.json.Value) {
     }
     if method == "Target.detachedFromTarget" {
         let session = text_at(p, "sessionId")
-        for t in mut e.tabs { t.kids.retain({ k => k.session != session }) }
+        for t in mut e.tabs { t.drop_docs(session, "", true); t.kids.retain({ k => k.session != session }) }
         return
     }
     if method == "Target.targetDestroyed" {
-        if e.by_target(text_at(p, "targetId")) is .Some(i) { e.tabs[i].gone = true }
+        if e.by_target(text_at(p, "targetId")) is .Some(i) { e.tabs[i].gone = true; e.tabs[i].docs.clear() }
         return
     }
     if method == "Target.targetCrashed" {
@@ -511,20 +688,32 @@ fn Engine.on_event(mut e: Engine, msg: std.json.Value) {
         if p.get_first_view("targetInfo") is .Some(info) {
             if e.by_target(text_at(info, "targetId")) is .Some(i) {
                 e.tabs[i].url = text_at(info, "url")
-                e.tabs[i].title = clip(text_at(info, "title"), ENTRY_MAX)
+                e.tabs[i].title = shown_title(text_at(info, "title"))
             }
         }
         return
     }
     let session = text_at(msg, "sessionId")
-    let at = e.tabs.len()
-    for i in 0..e.tabs.len() { if e.tabs[i].session == session { at = i } }
-    if at == e.tabs.len() { return }
+    let .Some(at) = e.tab_of(session) else { return }
+    let is_main = e.tabs[at].session == session
+    if method == "Page.frameNavigated" {
+        if p.get_first_view("frame") is .Some(f) {
+            let id = text_at(f, "id")
+            let is_root = text_at(f, "parentId").is_empty() || e.tabs[at].kids.any({ k => k.session == session && k.frame == id })
+            e.tabs[at].drop_docs(session, id, is_root)
+        }
+    }
+    // Also after `document.open`, which puts other elements in the same document.
+    if method == "DOM.documentUpdated" { e.tabs[at].docs.retain({ d => d.session != session }) }
+    if method == "Page.frameDetached" { e.tabs[at].drop_docs(session, text_at(p, "frameId"), false) }
+    // An iframe adds to the tab's log, and may start a download or ask for a file. What the tab shows is up to the page.
+    let from_any_frame = method.starts_with("Runtime.") || method.starts_with("Network.") || method.starts_with("Log.") || method == "Page.downloadWillBegin" || method == "Page.fileChooserOpened"
+    if !is_main && !from_any_frame { return }
     match method {
         "Page.javascriptDialogOpening" => {
             let kind = text_at(p, "type")
             if e.tabs[at].holds_dialogs {
-                let (message, fallback) = (clip(text_at(p, "message"), ENTRY_MAX), clip(text_at(p, "defaultPrompt"), ENTRY_MAX))
+                let (message, fallback) = (shown(text_at(p, "message")), shown(text_at(p, "defaultPrompt")))
                 e.tabs[at].dialog = "{\"type\":${quoted(kind)},\"message\":${quoted(message)},\"default\":${quoted(fallback)}}"
                 return
             }
@@ -542,38 +731,30 @@ fn Engine.on_event(mut e: Engine, msg: std.json.Value) {
         }
         "Page.frameStartedLoading" => if text_at(p, "frameId") == e.tabs[at].target { e.tabs[at].loading = true }
         "Page.frameNavigated" => if p.get_first_view("frame") is .Some(f) { if text_at(f, "id") == e.tabs[at].target { e.on_document(at, f, text_at(p, "type")) } }
-        "Page.navigatedWithinDocument" => if text_at(p, "frameId") == e.tabs[at].target { e.tabs[at].url = text_at(p, "url") }
+        "Page.navigatedWithinDocument" => if text_at(p, "frameId") == e.tabs[at].target { e.tabs[at].on_moved(text_at(p, "url")) }
         "Page.frameStoppedLoading" => if text_at(p, "frameId") == e.tabs[at].target {
             e.on_loaded(at)
         }
-        "Page.downloadWillBegin" => e.tabs[at].notice = "Downloads are turned off here, so ${text_at(p, "suggestedFilename")} was not saved"
-        "Runtime.consoleAPICalled" => {
-            let line = ""
-            if p.get_first_view("args") is .Some(args) {
-                for i in 0..args.len() {
-                    let .Some(arg) = args.at_view(i) else { continue }
-                    if line.len() > ENTRY_MAX { break }
-                    if i > 0 { line.push(" ") }
-                    let piece = match arg.get_first_view("value") {
-                        .Some(v) => v.as_str() ?? v.encode()
-                        .None => text_at(arg, "description")
-                    }
-                    line.push(piece)
-                }
-            }
-            keep(mut e.tabs[at].console, log_row(text_at(p, "type"), line))
+        "Page.downloadWillBegin" => e.tabs[at].notice = "Downloads are turned off here, so ${shown_up_to(text_at(p, "suggestedFilename"), NAME_MAX)} was not saved"
+        "Page.fileChooserOpened" => {
+            let node = count_at(p, "backendNodeId")
+            let doc = e.doc_of(at, session, text_at(p, "frameId"))
+            // A page can also ask for a file without a file field, and then there's nothing to put one in.
+            e.tabs[at].notice = if node == 0 { "This page asks for a file in a way that doesn't work here" } else { "This page asks for a file. Choose it with upload and ref ${ref_of(node, doc)}." }
         }
-        "Runtime.exceptionThrown" => {
-            let line = ""
-            if p.get_first_view("exceptionDetails") is .Some(d) {
-                line = text_at(d, "text")
-                if d.get_first_view("exception") is .Some(x) { line = text_at(x, "description") }
-            }
-            keep(mut e.tabs[at].console, log_row("error", line))
+        "Runtime.consoleAPICalled" => if p.get_first_view("args") is .Some(args) { keep(mut e.tabs[at].console, log_row(text_at(p, "type"), console_text(args))) }
+        "Runtime.exceptionThrown" => if p.get_first_view("exceptionDetails") is .Some(d) { keep(mut e.tabs[at].console, log_row("error", exception_text(d))) }
+        // What Chrome itself reports, such as a request that CORS or the page's security policy blocked.
+        "Log.entryAdded" => if p.get_first_view("entry") is .Some(entry) {
+            keep(mut e.tabs[at].console, log_row(text_at(entry, "level"), "${text_at(entry, "text")} (${text_at(entry, "url")})"))
         }
         "Network.requestWillBeSent" => {
             let .Some(r) = p.get_first_view("request") else { return }
-            let json = "{\"method\":${quoted(text_at(r, "method"))},\"url\":${quoted(clip(text_at(r, "url"), ENTRY_MAX))},\"type\":${quoted(text_at(p, "type"))}"
+            // Every hop of a redirect has the same id, and the answer to the last hop only comes with the next one.
+            if p.get_first_view("redirectResponse") is .Some(hop) {
+                finish_request(mut e.tabs[at].network, text_at(p, "requestId"), ",\"status\":${count_at(hop, "status")}}")
+            }
+            let json = "{\"method\":${quoted(text_at(r, "method"))},\"url\":${quoted(shown(text_at(r, "url")))},\"type\":${quoted(text_at(p, "type"))}"
             keep(mut e.tabs[at].network, LogRow { key: text_at(p, "requestId"), json })
         }
         "Network.responseReceived" => {
@@ -582,17 +763,21 @@ fn Engine.on_event(mut e: Engine, msg: std.json.Value) {
             finish_request(mut e.tabs[at].network, text_at(p, "requestId"), ",\"status\":$status}")
         }
         "Network.loadingFailed" => {
-            if text_at(p, "type") == "Document" {
+            if is_main && text_at(p, "type") == "Document" {
                 e.tabs[at].failed_loader = text_at(p, "requestId")
                 e.tabs[at].failed_code = text_at(p, "errorText")
             }
-            finish_request(mut e.tabs[at].network, text_at(p, "requestId"), ",\"error\":${quoted(text_at(p, "errorText"))}}")
+            finish_request(mut e.tabs[at].network, text_at(p, "requestId"), ",\"error\":${quoted(failure_text(p))}}")
         }
         _ => ()
     }
 }
 
-fn log_row(level: str, text: str) -> LogRow { LogRow { key: "", json: "{\"level\":${quoted(level)},\"text\":${quoted(clip(text, ENTRY_MAX))}}" } }
+/// Why a request failed. Chrome gives no error text for one that it blocked itself, but says what blocked it, such as `csp`.
+fn failure_text(p: std.json.Value) -> str {
+    let text = text_at(p, "errorText")
+    if text.is_empty() { text_at(p, "blockedReason") } else { text }
+}
 
 /// An answer that nobody asked for with `Engine.ask`: it updates its tab whenever it comes.
 fn Engine.on_answer(mut e: Engine, msg: std.json.Value) {
@@ -606,6 +791,7 @@ fn Engine.on_answer(mut e: Engine, msg: std.json.Value) {
             if says_yes(msg) { e.on_loaded(i) }
         }
     }
+    for i in 0..e.tabs.len() { if e.tabs[i].healing.id == id { try { e.heal_on(i)? } catch { Failure { .. } => () } } }
     for t in mut e.tabs {
         t.pulse.on_answer(id)
         if t.history.id == id {
@@ -613,16 +799,20 @@ fn Engine.on_answer(mut e: Engine, msg: std.json.Value) {
             if msg.get_first_view("result") is .Some(got) { t.on_history(got) }
         }
         if t.input_id == id { t.input_id = 0 }
-        if t.nav_id == id { t.on_navigate_answer(msg) }
+        t.on_navigate_answer(msg)
         if t.icon_id == id { t.on_icon(msg) }
     }
 }
 
-/// Chrome answers `Page.navigate` once the page is in, failed or was given up on.
+/// Chrome answers `Page.navigate` once the page is about to come in, failed or was given up on.
 fn Tab.on_navigate_answer(mut t: Tab, msg: std.json.Value) {
     if t.nav_id == 0 || count_at(msg, "id") != t.nav_id { return }
-    let url = std.mem.take(mut t.pending)
     t.nav_id = 0
+    if msg.get_first_view("result") is .Some(got) {
+        let loader = text_at(got, "loaderId")
+        if text_at(got, "errorText").is_empty() && !loader.is_empty() && loader != t.loader { t.landing = loader; return }
+    }
+    let url = std.mem.take(mut t.pending)
     let .Some(got) = msg.get_first_view("result") else {
         t.loading = false
         t.error = problem_text("ERR_INVALID_URL", url)
@@ -631,37 +821,60 @@ fn Tab.on_navigate_answer(mut t: Tab, msg: std.json.Value) {
     let code = text_at(got, "errorText")
     // Without a loader it only moved to another part of the same page.
     if code.is_empty() { if text_at(got, "loaderId").is_empty() { t.loading = false }; return }
+    // Stopped, turned into a download, or answered with no page.
+    if code == "net::ERR_ABORTED" { t.stay(); return }
     t.loading = false
-    // Stopped, turned into a download, or answered with no page. The old page stays.
-    if code == "net::ERR_ABORTED" { t.gave_up = t.commits + 1; return }
     t.error = problem_text(code, url)
     t.url = url
+}
+
+/// The old page stays after all.
+fn Tab.stay(mut t: Tab) {
+    t.nav_id = 0
+    t.pending = ""
+    t.landing = ""
+    t.loading = false
+    t.gave_up = t.commits + 1
+}
+
+/// The page changed its own address, or went back or forward within itself.
+fn Tab.on_moved(mut t: Tab, url: str) {
+    t.url = url.clone()
+    if t.nav_id == 0 && without_passwords(t.pending) == without_passwords(url) { t.pending = ""; t.landing = "" }
 }
 
 /// A new page is in, so the tab isn't stuck, whatever the last one was up to.
 fn Engine.on_document(mut e: Engine, t: u64, f: std.json.Value, how: str) {
     e.tabs[t].on_document(f, how)
     e.tabs[t].pulse = Pulse { seen: e.next_id - 1 }
-    let session = e.tabs[t].session.clone()
     try {
-        if e.tabs[t].healing_ms != 0 {
-            // This one came in with its scripts turned off, so it's opened once more.
-            e.tabs[t].healing_ms = 0
-            let _ = e.send(session, "Emulation.setScriptExecutionDisabled", "{\"value\":false}")?
-            let _ = e.send(session, "Page.reload", "{}")?
-        }
         // A page that hangs right from the start is noticed without anyone touching it.
-        let _ = e.ping_tab(t)?
+        let ping = e.ping_tab(t)?
+        match e.tabs[t].healing.step {
+            .Leaving => e.tabs[t].healing = Healing { step: .Loading, since_ms: e.now_ms }
+            .Reloading | .Checking => e.tabs[t].healing = Healing { step: .Checking, id: ping, since_ms: e.now_ms }
+            _ => ()
+        }
+        e.fit_zoom(t)?
     } catch { Failure { .. } => () }
 }
 
 /// A new document replaced the old one. `f` is its main frame.
 fn Tab.on_document(mut t: Tab, f: std.json.Value, how: str) {
     t.commits += 1
+    t.loader = text_at(f, "loaderId")
+    // Until Chrome has answered, this may still be the page before the one that was asked for.
+    if t.nav_id == 0 && !t.pending.is_empty() {
+        // The old page went elsewhere at the last moment.
+        if !t.landing.is_empty() && t.landing != t.loader { t.trips += 1 }
+        t.pending = ""
+        t.landing = ""
+    }
     t.input_id = 0
     t.found_in = ""
     t.dialog = ""
-    t.notice = ""
+    // Opening the page once more to turn its scripts on again changes nothing about what was asked for.
+    if t.healing.step != .Reloading { t.notice = "" }
     t.title = ""
     // A page kept in memory comes back whole. Any other still has to load.
     if how != "BackForwardCacheRestore" { t.loading = true }
@@ -678,6 +891,11 @@ return p?p.href:location.protocol.startsWith('http')?location.origin+'/favicon.i
 
 fn Engine.on_loaded(mut e: Engine, t: u64) {
     e.tabs[t].loading = false
+    try {
+        if e.tabs[t].healing.step == .Loading { e.enable_scripts(t)? }
+        // A page that was in before anyone listened has its zoom from the start.
+        e.fit_zoom(t)?
+    } catch { Failure { .. } => () }
     if e.tabs[t].error.is_empty() { e.ask_icon(t) }
 }
 
@@ -702,7 +920,8 @@ fn Tab.on_icon(mut t: Tab, msg: std.json.Value) {
 
 /// A request row stays an open object until its answer arrives.
 fn finish_request(mut rows: Vec<LogRow>, key: str, tail: str) {
-    for i in 0..rows.len() {
+    for back in 1..=rows.len() {
+        let i = rows.len() - back
         if rows[i].key == key && !rows[i].json.ends_with("}") {
             rows[i].json.push(tail)
             return
@@ -726,30 +945,36 @@ fn Engine.on_attached(mut e: Engine, parent: str, session: str, info: std.json.V
     let target = text_at(info, "targetId")
     if !parent.is_empty() {
         let .Some(t) = e.tab_of(parent) else { return }
-        e.tabs[t].kids.push(Kid { n: e.next_kid, session: session.clone(), parent: parent.clone(), frame: target })
-        e.next_kid += 1
-        let _ = e.send(session, "DOM.enable", "{}")?
+        // The frame was part of its parent's process until now.
+        e.tabs[t].docs.retain({ d => d.frame != target })
+        e.tabs[t].kids.push(Kid { session: session.clone(), parent: parent.clone(), frame: target, within: text_at(info, "parentFrameId") })
+        for domain in ["Page", "Runtime", "Network", "DOM", "Log"] { let _ = e.send(session, "$domain.enable", "{}")? }
+        let _ = e.send(session, "Page.setInterceptFileChooserDialog", "{\"enabled\":true}")?
+        let _ = e.send(session, "Emulation.setEmulatedMedia", DARK)?
         let _ = e.send(session, "Target.setAutoAttach", ATTACH_FRAMES)?
+        let _ = e.send(session, "Runtime.runIfWaitingForDebugger", "{}")?
         return
     }
-    // The blank page Chrome starts with is no tab of anybody's. A Control+click or middle click names no opener either, but
-    // has no address yet, and needs a tab to click in.
-    if !e.opening && text_at(info, "openerId").is_empty() && (e.tabs.is_empty() || text_at(info, "url") == "about:blank") {
+    // The blank page Chrome starts with is no tab of anybody's. Later ones are: a Control+click or a middle click names no
+    // opener either, and may still be blank because its address isn't in yet.
+    let is_ours = e.creating != 0 && text_at(info, "openerId").is_empty()
+    if !is_ours && text_at(info, "openerId").is_empty() && (e.tabs.is_empty() || (!e.booted && text_at(info, "url") == "about:blank")) {
+        e.booted = true
         let _ = e.send(session, "Runtime.runIfWaitingForDebugger", "{}")?
         let _ = e.send("", "Target.detachFromTarget", "{\"sessionId\":\"$session\"}")?
         return
     }
     let opener = e.by_target(text_at(info, "openerId"))
-    let tab = Tab { id: target.clone(), target: target.clone(), session: session.clone(), window: target.clone(), front: true, loading: true }
+    let tab = Tab { id: target.clone(), target: target.clone(), session: session.clone(), family: target.clone(), window: target.clone(), front: true, loading: true, hidden: if is_ours { e.creating } else { 0 } }
     if opener is .Some(o) {
         let from = e.tabs[o]
-        tab.opener = from.id.clone()
+        tab.join_family(from)
         tab.holds_dialogs = from.holds_dialogs
         tab.window = from.window.clone()
         tab.width = from.width
         tab.height = from.height
         tab.scale = from.scale
-    } else if !e.opening {
+    } else if !is_ours {
         // Such as a Control+click, for which Chrome doesn't say which tab it came from, and so not which window.
         tab.window = ""
         if !e.tabs.is_empty() {
@@ -762,19 +987,29 @@ fn Engine.on_attached(mut e: Engine, parent: str, session: str, info: std.json.V
     }
     let window = tab.window.clone()
     let (w, h, scale) = (tab.width, tab.height, tab.scale)
-    if !e.opening {
+    if !is_ours {
         tab.front = false
         for t in mut e.tabs { if window.is_empty() || t.window == window { t.front = false } }
     }
     e.tabs.push(move tab)
-    for domain in ["Page", "Runtime", "Network", "DOM", "Accessibility"] { let _ = e.send(session, "$domain.enable", "{}")? }
+    for domain in ["Page", "Runtime", "Network", "DOM", "Accessibility", "Log"] { let _ = e.send(session, "$domain.enable", "{}")? }
+    // There's no window to choose a file in, so the page's wish becomes a notice.
+    let _ = e.send(session, "Page.setInterceptFileChooserDialog", "{\"enabled\":true}")?
     let _ = e.send(session, "Target.setAutoAttach", ATTACH_FRAMES)?
     // Every tab on screen is one a person may be looking at, so none of them is told it's in the background.
     let _ = e.send(session, "Emulation.setFocusEmulationEnabled", "{\"enabled\":true}")?
+    let _ = e.send(session, "Emulation.setEmulatedMedia", DARK)?
     if w > 0 { let _ = e.send(session, "Emulation.setDeviceMetricsOverride", metrics(w, h, scale, 1.0))? }
     let _ = e.send(session, "Runtime.runIfWaitingForDebugger", "{}")?
     // Chrome doesn't hold back the page of a Control+click, which may have loaded before anyone listened.
-    if !e.opening { e.tabs[e.tabs.len() - 1].early_id = e.send(session, "Runtime.evaluate", EARLY)? }
+    if !is_ours { e.tabs[e.tabs.len() - 1].early_id = e.send(session, "Runtime.evaluate", EARLY)? }
 }
 
-const EARLY: str = "{\"expression\":\"document.readyState=='complete'&&location.href!='about:blank'?'yes':''\"}"
+/// `from` opened this tab.
+fn Tab.join_family(mut t: Tab, from: Tab) {
+    t.opener = from.id.clone()
+    t.family = from.family.clone()
+}
+
+/// Whether the page is in already. One that still waits for its address looks blank too, but has no history entry yet.
+const EARLY: str = "{\"expression\":\"document.readyState=='complete'&&(location.href!='about:blank'||navigation.currentEntry)?'yes':''\"}"

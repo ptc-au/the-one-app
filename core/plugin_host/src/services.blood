@@ -16,6 +16,20 @@ pub struct CallerInfo {
     pub session_id: str = ""
     /// How far the clocks of whoever calls are ahead of UTC, for `ctx.now`.
     pub utc_offset_minutes: i64 = 0
+    /// What this call came through: each Thing whose code ran for it, and each connection that code used, as
+    /// `thing/<id>` and `connection/<id>`. Whoever wrote or made one of those has a say in what the call does, so Core
+    /// looks at all of them before a device does anything. Empty when the caller asked for it directly.
+    pub chain: Vec<str> = []
+    /// How long a Thing's code may run for a call that only draws a screen, or 0 for the usual time. When that's up
+    /// the whole call ends as `TimedOut`, whatever the code in between makes of errors.
+    pub draw_ms: u64 = 0
+}
+
+/// `s` as a call that also came through these.
+priv fn scope_through(s: Scope, links: Vec<str>) -> Scope {
+    let out = s.clone()
+    for l in links { if !out.caller.chain.contains(l) { out.caller.chain.push(l.clone()) } }
+    out
 }
 
 /// Who a call runs for. Core fills this in; plugin code can read it but never set it.
@@ -43,13 +57,21 @@ pub struct SyncedTool {
     pub permission: str
     /// The method of the Thing's type that answers it, with `{ tool, input }`.
     pub method: str
+    pub input_schema_json: str = "{}"
+}
+
+/// A connection that a Thing's code uses by name.
+@derive(std.Eq, std.Show)
+pub struct Connected {
+    pub connection_id: str
+    pub thing_id: str
 }
 
 /// One secret, opened for one connection.
 pub struct SecretGrant {
     pub value: Vec<u8>
     /// The connection's own allow rules, so two Things can share an account but not each other's paths.
-    pub allow: Vec<AllowRule>
+    pub allow: Vec<one.core.crypto.AllowRule>
 }
 
 /// Secrets, as `scope`'s connections allow. Core provides it; plugin code only ever sees handles.
@@ -58,8 +80,9 @@ pub struct SecretGrant {
 pub service SecretLookup {
     /// The handle for the connection `scope` calls `name`.
     fn handle(scope: Scope, name: str) -> Option<str>
-    /// The secret behind `handle`, or `.None` when `scope` has no connection to it.
-    fn open(scope: Scope, handle: str) -> Option<SecretGrant>
+    /// The secret behind `handle`, or `.None` when `scope` has no connection to it. Fails with the reason when there is a
+    /// connection that this call may not use.
+    fn open(scope: Scope, handle: str) -> Option<SecretGrant> fails { HostError }
 }
 
 /// Storage for one plugin or Thing, and the rest of Core that `ctx` reaches. Each call carries its
@@ -76,8 +99,10 @@ pub service PluginStore {
     fn db_query(scope: Scope, sql: str, params_json: str) -> str fails { HostError }
     /// How many rows changed.
     fn db_exec(scope: Scope, sql: str, params_json: str) -> u64 fails { HostError }
-    /// Keeps `bytes` and returns the blob's id.
+    /// Keeps `bytes` for the Thing the call is about, and returns the blob's id.
     fn blob_put(scope: Scope, bytes: Vec<u8>) -> str fails { HostError }
+    /// A blob that this plugin put there for the Thing the call is about. `.None` for any other: the id of a blob is the
+    /// hash of what's in it, so knowing one must not be enough.
     fn blob_get(scope: Scope, id: str) -> Option<Vec<u8>> fails { HostError }
 
     /// `n` random bytes, from `std.sys.Random`. Without them `crypto.randomUUID()` throws.
@@ -90,8 +115,8 @@ pub service PluginStore {
     /// The caller's role on `thing_id`, or `""`. When `scope.plugin_id` is a Thing connected to
     /// `thing_id`, Core decides what the connection allows.
     fn role_on(_scope: Scope, _thing_id: str) -> str fails { HostError } { "" }
-    /// The id of the Thing that the Thing `scope.plugin_id` is connected to as `name`.
-    fn connected(_scope: Scope, _name: str) -> Option<str> fails { HostError } { .None }
+    /// What the Thing `scope.plugin_id` is connected to as `name`.
+    fn connected(_scope: Scope, _name: str) -> Option<Connected> fails { HostError } { .None }
     /// One tool from the list the last `tool.sync` saved for `thing_id`.
     fn synced_tool(_scope: Scope, _thing_id: str, _name: str) -> Option<SyncedTool> fails { HostError } { .None }
     /// The caps of the Thing `scope.plugin_id`'s own code, from its connections and config.
@@ -106,7 +131,7 @@ pub service PluginStore {
         fail HostError.failed("this server doesn't offer ctx.${op}")
     }
 
-    /// Lets other calls use `host` while the call that has it waits for a device. `take_back` follows, and gives
+    /// Lets other calls use `host` while the call that has it waits for a device or a website, or for SQL a person wrote. `take_back` follows, and gives
     /// back the host as the others left it, so plugins may have restarted or gone in between. Without a body here
     /// the host stays taken.
     fn let_go(mut _host: PsHost) {}
@@ -116,7 +141,6 @@ pub service PluginStore {
 /// The `core_call`s that go to a device as a request and wait for its answer.
 pub fn waits_for_device(op: str) -> bool {
     match op {
-        "device.driver.start" | "device.driver.poll" | "device.driver.approve" | "device.driver.stop" |
         "device.process.run" | "device.files.list" | "device.native.call" => true,
         _ => false,
     }

@@ -19,24 +19,37 @@ pub struct Tool { state: ToolState, title: str, ended_at: i64, exit_code: Option
 pub struct Message { id: str, role: str, kind: Kind, text: str, at: i64, tool: Option<Tool> }
 /// Something an agent waits to be allowed to do. `change` is a diff of what it would edit, or empty.
 pub struct Approval { id: str, tool: str, title: str, command: str, detail: str, change: str }
+pub struct Suggestion { label: str, note: str }
+pub struct Question { text: str, header: str, options: Vec<Suggestion>, many: bool }
+/// What an agent asked, which can be a few questions at once.
+pub struct Inquiry { id: str, questions: Vec<Question> }
+/// A message that waits for its turn. `note` says why, when it isn't only for the turn before it.
+pub struct Queued { id: str, text: str, at: i64, note: str }
 pub struct Session {
     id: str, workspace: str, title: str, driver: str, device: str, cwd: str, model: str, effort: str, mode: str
     status: str, updated_at: i64, turn_started_at: i64, error: str, has_earlier: bool
     live_text: str, live_thinking: str
-    messages: Vec<Message>, approvals: Vec<Approval>, helpers: Vec<Helper>, ask: Option<Ask>
+    messages: Vec<Message>, approvals: Vec<Approval>, inquiries: Vec<Inquiry>, queued: Vec<Queued>, helpers: Vec<Helper>, ask: Option<Ask>
 }
 pub struct Model { id: str, title: str, efforts: Vec<str> }
-/// One agent on one device, and what it can be set to.
-pub struct Agent { device: str, driver: str, title: str, ready: bool, problem: str, modes: Vec<str>, models: Vec<Model> }
+/// One agent on one device, and what it can be set to. `usual` is the model it takes when nobody picks one, or empty when
+/// only the agent knows.
+pub struct Agent { device: str, driver: str, title: str, ready: bool, problem: str, modes: Vec<str>, models: Vec<Model>, usual: str }
+/// Someone with a role in a workspace. An `inherited` role comes from a workspace above it.
+pub struct Member { workspace: str, name: str, role: str, inherited: bool }
+/// A session that can be brought back.
+pub struct Archived { id: str, workspace: str, title: str }
 pub struct Widget { id: str, workspace: str, title: str, layout: std.json.Value }
 
 pub struct World {
     user: str = ""
     workspaces: Vec<Workspace> = []
     things: Vec<Thing> = []
+    members: Vec<Member> = []
     devices: Vec<Device> = []
     grants: Vec<Grant> = []
     sessions: Vec<Session> = []
+    archived: Vec<Archived> = []
     widgets: Vec<Widget> = []
     catalog: Vec<Agent> = []
 }
@@ -88,6 +101,7 @@ pub fn World.read(v: std.json.Value) -> World fails { Failure } {
             id: text_at(r, "id"), workspace: text_at(r, "workspace"), kind: text_at(r, "type"), name: text_at(r, "name")
             url: text_at(r, "url"), toml: text_at(r, "toml"), device: text_at(r, "device"), private: flag_at(r, "private")
         })
+        members: each(v, "members", |r| Member { workspace: text_at(r, "workspace"), name: text_at(r, "name"), role: text_at(r, "role"), inherited: flag_at(r, "inherited") })
         devices: each(v, "devices", |r| Device {
             id: text_at(r, "id"), name: text_at(r, "name"), os: text_at(r, "os"), online: flag_at(r, "online"), fingerprint: text_at(r, "fingerprint")
         })
@@ -95,6 +109,7 @@ pub fn World.read(v: std.json.Value) -> World fails { Failure } {
             id: text_at(r, "id"), device: text_at(r, "device"), subject: text_at(r, "subject"), scope: text_at(r, "scope"), status: text_at(r, "status")
         })
         sessions: each(v, "sessions", |r| read_session(r))
+        archived: each(v, "archived_sessions", |r| Archived { id: text_at(r, "id"), workspace: text_at(r, "workspace"), title: text_at(r, "title") })
         widgets: each(v, "widgets", |r| Widget {
             id: text_at(r, "id"), workspace: text_at(r, "workspace"), title: text_at(r, "title")
             layout: match r.get_first_view("layout") { .Some(l) => l.to_owned(), .None => std.json.Value.Null }
@@ -103,13 +118,18 @@ pub fn World.read(v: std.json.Value) -> World fails { Failure } {
             device: text_at(r, "device"), driver: text_at(r, "driver"), title: text_at(r, "title"), problem: text_at(r, "problem")
             // One that says nothing about it can be tried.
             ready: r.get_first_view("ready") is .None || flag_at(r, "ready")
-            modes: texts_at(r, "modes")
+            modes: texts_at(r, "modes"), usual: text_at(r, "default_model")
             models: each(r, "models", |m| Model { id: text_at(m, "id"), title: text_at(m, "title"), efforts: texts_at(m, "efforts") })
         })
     }
 }
 
 fn texts_at(v: std.json.Value, key: str) -> Vec<str> { each(v, key, |x| x.as_str() ?? "") }
+fn texts_in(v: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..v.len() { if v.at_view(i) is .Some(x) { out.push(x.as_str() ?? "") } }
+    out
+}
 
 fn read_session(r: std.json.Value) -> Session {
     let live = r.get_first_view("live")
@@ -129,6 +149,11 @@ fn read_session(r: std.json.Value) -> Session {
             id: shown_at(a, "id"), tool: text_at(a, "tool"), title: text_at(a, "title"), command: shown_at(a, "command"), detail: shown_at(a, "detail")
             change: match a.get_first_view("detail") { .Some(d) => change_in(d, 0), .None => "" }
         })
+        inquiries: each(r, "questions", |q| Inquiry { id: shown_at(q, "id"), questions: each(q, "questions", |x| Question {
+            text: text_at(x, "question"), header: text_at(x, "header"), many: flag_at(x, "multi_select")
+            options: each(x, "options", |o| Suggestion { label: text_at(o, "label"), note: text_at(o, "description") })
+        }) })
+        queued: each(r, "queued", |q| Queued { id: shown_at(q, "id"), text: text_at(q, "text"), at: number_at(q, "at") ?? 0, note: text_at(q, "note") })
         helpers: each(r, "subagents", |m| Helper { name: text_at(m, "name"), driver: text_at(m, "driver"), status: text_at(m, "status") })
         ask: match r.get_first_view("secret") {
             .Some(s) => if s.is_object() { Option.Some(Ask { id: text_at(s, "id"), label: text_at(s, "label"), allow: text_at(s, "allow") }) } else { Option.None }
@@ -193,8 +218,8 @@ pub fn change_in(v: std.json.Value, deep: u64) -> str {
         for i in 0..v.len() { if v.at_view(i) is .Some(x) { let s = change_in(x, deep + 1); if !s.is_empty() { parts.push(s) } } }
         return std.text.join(parts, "\n")
     }
-    let path = first_text(v, ["file_path", "path", "filePath", "notebook_path"])
-    let name = if path.is_empty() { "" } else { "@@ $path${if flag_at(v, "replace_all") { ", every match" } else { "" }}\n" }
+    let path = first_text(v, PATH_KEYS)
+    let name = if path.is_empty() { "" } else { "$LABEL$path${if flag_at(v, "replace_all") { EVERY } else { "" }}\n" }
     let ready = first_text(v, ["diff", "unified_diff", "patch"])
     if !ready.is_empty() { return "$name$ready" }
     let (old, new) = (first_text(v, ["old_string", "oldText", "old_str"]), first_text(v, ["new_string", "newText", "new_str"]))
@@ -205,7 +230,7 @@ pub fn change_in(v: std.json.Value, deep: u64) -> str {
         let s = if inner is .Object { keys, values } {
             // Codex names each file by its key.
             let parts: Vec<str> = []
-            for i in 0..keys.len() { let one = change_in(values[i], deep + 1); if !one.is_empty() { parts.push("@@ ${keys[i]}\n$one") } }
+            for i in 0..keys.len() { let one = change_in(values[i], deep + 1); if !one.is_empty() { parts.push("$LABEL${keys[i]}\n$one") } }
             std.text.join(parts, "\n")
         } else { change_in(inner, deep + 1) }
         if !s.is_empty() { return "$name$s" }
@@ -236,8 +261,92 @@ pub fn Message.numbered(m: Message) -> bool {
     !m.id.is_empty()
 }
 
-/// What to call the thing it would do, in a few words.
-pub fn Approval.name(x: Approval) -> str { if !x.command.is_empty() { x.command.clone() } else if !x.title.is_empty() { x.title.clone() } else { x.tool.clone() } }
+/// `s` as one line, with a single space between its words.
+pub fn one_line(s: str) -> str { std.text.join([w.clone() for w in s.replace("\n", " ").replace("\t", " ").replace("\r", " ").split(" ") if !w.is_empty()], " ") }
+
+/// What to call the thing it would do, in a few words on one line.
+pub fn Approval.name(x: Approval) -> str { one_line(if !x.command.is_empty() { x.command.replace("\r", "").replace("\\\n", " ") } else if !x.title.is_empty() { x.title.clone() } else { x.tool.clone() }) }
+
+/// Whether it is about files, and not a command or something else.
+pub fn Approval.edits(x: Approval) -> bool {
+    !x.change.is_empty() || ["edit", "write", "multiedit", "multi_edit", "notebookedit", "apply_patch", "patch", "edit_file", "write_file", "filechange", "file_change"].any({ t => t == x.tool.lower() })
+}
+
+/// The files it would change, by their whole paths.
+pub fn Approval.files(x: Approval) -> Vec<str> {
+    let out: Vec<str> = []
+    let rows = x.change.split("\n")
+    for i in 0..rows.len() {
+        let path = if is_label(rows[i]) { after(rows[i], LABEL).replace(EVERY, "") } else if is_heading(rows, i) { after(rows[i + 1], "+++ ") } else { "" }
+        if !path.trim().is_empty() && !out.contains(path) { out.push(path) }
+    }
+    if !out.is_empty() { return out }
+    let inside = std.json.Value.parse(x.detail) ?? std.json.Value.Null
+    for path in [first_text(inside, PATH_KEYS), x.command.clone(), x.title.clone()] {
+        // Anything else that agents put here has spaces, or no slash and no dot.
+        if !path.trim().is_empty() && !path.trim().contains(" ") && (path.contains("/") || path.contains("\\") || path.contains(".")) { return [path.clone()] }
+    }
+    out
+}
+
+/// What an approval of a change to files is, in a few words. Agents often call it no more than the path.
+pub fn Approval.edit(x: Approval) -> str {
+    let files = x.files()
+    if files.len() == 1 { return "Edit ${one_line(last_part(files[0]))}" }
+    if files.is_empty() { "Edit files" } else { "Edit ${files.len()} files" }
+}
+
+/// The same few words for any approval: on its card, once it was answered, and in the list.
+pub fn Approval.about(x: Approval) -> str { if x.edits() { x.edit() } else { x.name() } }
+
+/// The end of a path.
+fn last_part(path: str) -> str { let parts = path.replace("\\", "/").split("/"); let last = parts[parts.len() - 1].clone(); if last.is_empty() { path.clone() } else { last } }
+
+/// Where the one file is that it would change, when its name alone doesn't say that: from the session's folder, or its whole path
+/// when it isn't in there, which is worth knowing before a yes.
+pub fn Approval.place(x: Approval, cwd: str) -> str {
+    let files = x.files()
+    if files.len() != 1 { return "" }
+    let from = near_path(files[0], cwd)
+    let every = x.change.split("\n").any({ r => is_label(r) && r.ends_with(EVERY) })
+    std.text.join([s.clone() for s in [if from == last_part(from) { "" } else { from }, if every { "Every match" } else { "" }] if !s.is_empty()], " · ")
+}
+fn near_path(path: str, cwd: str) -> str { if !cwd.is_empty() && path.starts_with("$cwd/") { path[cwd.len() + 1..path.len()].clone() } else { path.clone() } }
+
+/// The change without the lines that are for machines: "@@ .. @@", and the names of files over them. With more than one file each
+/// still says its name.
+pub fn Approval.shown_change(x: Approval, cwd: str) -> str {
+    let rows = x.change.split("\n")
+    let many = x.files().len() > 1
+    let out: Vec<str> = []
+    let skip = false
+    for i in 0..rows.len() {
+        if skip { skip = false; continue }
+        let r = rows[i]
+        if is_label(r) || is_heading(rows, i) {
+            let path = if is_label(r) { after(r, LABEL) } else { skip = true; after(rows[i + 1], "+++ ") }
+            if many { if !out.is_empty() { out.push("") }; out.push(near_path(path, cwd)) }
+            continue
+        }
+        // One part of a file and the next are not side by side.
+        if r.starts_with("@@") { if !out.is_empty() && !out[out.len() - 1].is_empty() && !(many && i > 0 && (is_label(rows[i - 1]) || rows[i - 1].starts_with("+++ "))) { out.push("") }; continue }
+        if r.starts_with("diff --git ") || r.starts_with("index ") { continue }
+        out.push(r.clone())
+    }
+    std.text.join(out, "\n")
+}
+/// The path behind `mark`. Git puts "b/" before its own.
+fn after(row: str, mark: str) -> str {
+    let path = row[mark.len()..row.len()].clone()
+    if mark != LABEL && path.starts_with("b/") { path[2..path.len()].clone() } else { path }
+}
+/// The line that `change_in` puts over the changes to a file.
+fn is_label(row: str) -> bool { row.starts_with(LABEL) && !row.starts_with("@@ -") }
+/// "--- a" and "+++ b" over a part of a diff. Alone they could be lines that were taken out and put in.
+fn is_heading(rows: Vec<str>, i: u64) -> bool { i + 2 < rows.len() && rows[i].starts_with("--- ") && rows[i + 1].starts_with("+++ ") && rows[i + 2].starts_with("@@ ") }
+const LABEL: str = "@@ "
+const EVERY: str = ", every match"
+const PATH_KEYS: [str; 4] = ["file_path", "path", "filePath", "notebook_path"]
 
 /// The text of a Thing that is mostly text, such as instructions for agents, or empty. A signed one has it in what
 /// was signed.
@@ -250,11 +359,11 @@ pub fn Thing.note(t: Thing) -> str {
 
 /// How many things in a session wait for a person.
 pub fn Session.waiting(s: Session) -> u64 {
-    let n = s.approvals.len() + (if s.ask is .Some(_) { 1u64 } else { 0u64 })
-    if n == 0 && s.status == "needs-approval" { 1 } else { n }
+    let n = s.approvals.len() + s.inquiries.len() + (if s.ask is .Some(_) { 1u64 } else { 0u64 })
+    if n == 0 && (s.status == "needs-approval" || s.status == "needs-input") { 1 } else { n }
 }
-/// Whether its turn is still open. One that waits for an approval is: it can be stopped, and it goes on by itself.
-pub fn Session.busy(s: Session) -> bool { s.status == "running" || s.status == "queued" || s.status == "needs-approval" }
+/// Whether its turn is still open. One that waits for a person is: it can be stopped, and it goes on by itself.
+pub fn Session.busy(s: Session) -> bool { s.status == "running" || s.status == "queued" || s.status == "needs-approval" || s.status == "needs-input" }
 
 /// Session indexes for the list: those waiting for a person, those at work, then the rest. The newest is first in
 /// each, and sessions without a time keep the server's order.
@@ -282,7 +391,18 @@ fn World.branch(w: World, i: u64, depth: u64, mut out: Vec<(u64, u64)>) {
     for k in 0..w.workspaces.len() { if k != i && w.workspaces[k].parent == w.workspaces[i].id { w.branch(k, depth + 1, mut out) } }
 }
 
-/// "ptc › Claims"
+/// Whether `id` is the workspace `top` or somewhere in it.
+pub fn World.inside(w: World, id: str, top: str) -> bool {
+    let at = id.clone()
+    for _ in 0..13 {
+        if at == top { return true }
+        let .Some(i) = w.workspace_ix(at) else { return false }
+        at = w.workspaces[i].parent.clone()
+    }
+    false
+}
+
+/// "ptc / Claims"
 pub fn World.path(w: World, id: str) -> str {
     let names: Vec<str> = []
     let at = id.clone()
@@ -292,7 +412,7 @@ pub fn World.path(w: World, id: str) -> str {
         at = w.workspaces[i].parent.clone()
     }
     names.reverse()
-    std.text.join(names, " › ")
+    std.text.join(names, " / ")
 }
 
 /// What a driver can be set to on a device, or on any device when that one said nothing.

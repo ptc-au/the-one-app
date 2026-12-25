@@ -41,6 +41,8 @@ pub struct PsHost {
     priv effects: Effects
     /// How many calls are inside each other now.
     priv depth: u64
+    /// The refusal that ended the Thing's code that ran last, until the plugin that ran it goes on.
+    priv refused: Option<HostError>
 }
 
 /// An action hooks get to judge.
@@ -110,7 +112,7 @@ pub struct ToolResult {
 }
 
 pub fn PsHost.new() -> PsHost {
-    PsHost { registry: Registry.new(), plugins: [], problems: [], effects: Effects.new(), depth: 0 }
+    PsHost { registry: Registry.new(), plugins: [], problems: [], effects: Effects.new(), depth: 0, refused: .None }
 }
 
 /// Loads and starts the plugins that `manifest.toml` in `root` lists, or every plugin in the folders of
@@ -318,9 +320,10 @@ priv fn PsHost.put_vm_back(mut host: PsHost, run_id: u64, move vm: PluginVm) {
 pub fn PsHost.invoke_tool(mut host: PsHost, call: ToolCall) -> ToolResult needs { SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } fails { HostError } {
     let .Some(tool) = host.registry.tool(call.tool) else { fail HostError.not_found("there is no tool '${call.tool}'") }
     if !is_json(call.input_json, .Object) { fail HostError.invalid("the input of '${tool.name}' must be a JSON object") }
+    if call.permissions.contains(tool.permission_required) { check_tool_input(tool.input_schema_json, call.input_json)? }
     let scope = Scope { plugin_id: tool.plugin_id.clone(), thing_id: call.thing_id.clone(), actor: call.actor.clone(), caller: call.caller.clone() }
     host.check_tool(tool.name, tool.permission_required, call.input_json, call.permissions, scope)?
-    host.run(host.find(tool.plugin_id)?, "handle", tool.handler_entry, call.input_json, scope)?
+    host.run(host.find(tool.plugin_id)?, "handle", tool.handler_entry, without_nulls(tool.input_schema_json, call.input_json), scope)?
 }
 
 /// Fails unless the caller has the permission a tool needs and every `tool.before` hook lets it run.
@@ -373,11 +376,13 @@ priv fn call_thing_as(mut host: PsHost, asker: Scope, thing_id: str, name: str, 
     let .Some(tool) = PluginStore.synced_tool(asker, thing_id, name)? else {
         fail HostError.not_found("this ${kind.title} has no tool or method '${name}'")
     }
-    host.check_tool(name, tool.permission, input_json, permissions, scope)?
+    let given = with_numbers(tool.input_schema_json, input_json)
+    if permissions.contains(tool.permission) { check_tool_input(tool.input_schema_json, given)? }
+    host.check_tool(name, tool.permission, given, permissions, scope)?
     for m in kind.methods {
         if m.name != tool.method { continue }
         if !permissions.contains(m.permission_required) { fail HostError.denied("'${name}' needs '${m.permission_required}'") }
-        return host.run(host.find(kind.plugin_id)?, "handle", m.handler_entry, "{\"tool\":${std.json.encode<str>(name)},\"input\":${input_json}}", scope)?
+        return host.run(host.find(kind.plugin_id)?, "handle", m.handler_entry, "{\"tool\":${std.json.encode<str>(name)},\"input\":${without_nulls(tool.input_schema_json, given)}}", scope)?
     }
     fail HostError.not_found("${kind.title} has no method '${tool.method}'")
 }

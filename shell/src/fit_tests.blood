@@ -1,0 +1,763 @@
+/// Things that must fit: a terminal in its pane, a long line in a change, Stop from the first moment, and the right word for each thing.
+namespace one.shell
+
+test "a terminal has the size of its pane from the start, and after each change" {
+    let a = live_app()
+    a.make_term("t", "/tmp")
+    let actions: Vec<ui.terminal.PaneAction> = []
+    let m = a.terms[0].pane.metrics
+    let now: u64 = 1_000_000_000
+    // The first size counts at once, because the shell starts with it.
+    a.terms[0].fit(1147.0, 856.0, now, mut actions)
+    let first = a.terms[0].pane.term.size()
+    assert first.rows > 30 && first.cols > 100 && first == m.grid_for(1147.0, 856.0)
+    // A later one waits a moment, and then the program inside hears of it.
+    actions.clear()
+    now += 1_000_000_000
+    a.terms[0].fit(560.0, 400.0, now, mut actions)
+    assert a.terms[0].pane.term.size() == first && a.terms[0].is_due(now)
+    now += SETTLE_NS
+    assert a.terms[0].beat(now, mut actions)
+    assert a.terms[0].pane.term.size() == m.grid_for(560.0, 400.0)
+    let told = false
+    for x in actions { if x is .ResizePty { .. } { told = true } }
+    assert told
+}
+
+const LONG: str = "if (a == 12 && b == \"cd\") { return go(34, \"ef\"); } // 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 end"
+fn long_line() -> Line {
+    let l = diff_lines_of(LONG)
+    l.clone()
+}
+/// One line of a change with its colours, as the Code page has it.
+fn diff_lines_of(text: str) -> Line {
+    let plain = ""
+    let l = raw_lines(mut plain, Widths.guess(), text, 12.0, 100000.0, CODE, CODE_LINE, T1)[0].clone()
+    paint(mut l, Widths.guess(), "js")
+    l
+}
+
+fn draw_in(mut v: ui.View<Msg>, l: Line, w: f32, cell: f32) { v.stack("pane", ui.Box { w: px(w), h: px(20.0) }) { mut v => draw_whole(mut v, l, cell) } }
+
+test "a long line of a change keeps every letter, however narrow the pane" {
+    let l = long_line()
+    assert LONG.len() >= 120 && l.runs.len() > 5
+    for w in [900.0f32, 420.0, 60.0] {
+        let a = live_app()
+        let code = ui.key("pane").child("code")
+        let at = places(a, [code.child("at-$i").child("t") for i in 0..l.runs.len()]) { a, mut v => draw_in(mut v, l, w, a.cell_w) }
+        let x: f32 = 0.0
+        for i in 0..at.len() {
+            // Wide enough for all its letters, so none turn into dots, and right after the one before it.
+            let room = letters(l.runs[i].text).to_f32() * a.cell_w
+            assert at[i].w >= room && (at[i].x - x).abs() < 1.0
+            x += room
+        }
+        assert x > 800.0
+    }
+}
+
+/// s3 is idle, and a message was just sent to it.
+fn just_sent() -> App {
+    let a = live_app()
+    send(mut a, .PickSession { id: "s3" })
+    a.insert(.Draft { session: "s3" }, "Look again")
+    send(mut a, .Send { session: "s3" })
+    a.answered("session.send", "s3", "", "")
+    a
+}
+/// Core sends its list again, with `change` made to s3.
+fn next_look(mut a: App, change: |mut Session| -> ()) {
+    let w = try { World.parse(DEMO)? } catch { Failure { .. } => World {} }
+    w.since(NOW)
+    let i = w.session_ix("s3") ?? 0
+    w.sessions[i].turns.push(Turn { id: "new", role: "user", text: "Look again", at: a.now })
+    change(mut w.sessions[i])
+    a.world = move w
+    a.settle()
+}
+fn is_on(a: App) -> bool { a.world.sessions[session_at(a, "s3")].is_running() }
+
+test "Stop stays from the moment a message goes until Core knows better" {
+    let a = just_sent()
+    assert is_on(a)
+    // Core has the message, but no turn yet.
+    a.now += 1500
+    next_look(mut a) { mut s => s.status = "idle" }
+    assert is_on(a) && !a.drop_begun()
+    // The turn runs, and then it is over: that shows at once.
+    next_look(mut a) { mut s => s.status = "running" }
+    assert is_on(a)
+    next_look(mut a) { mut s => { s.status = "idle"; s.turns.push(Turn { id: "said", role: "assistant", text: "Done", at: 0 }) } }
+    assert !is_on(a)
+    // A turn that was too quick to be seen running.
+    let b = just_sent()
+    next_look(mut b) { mut s => { s.status = "idle"; s.turns.push(Turn { id: "said", role: "assistant", text: "Done", at: 0 }) } }
+    assert !is_on(b)
+    let c = just_sent()
+    next_look(mut c) { mut s => { s.status = "failed"; s.error = "It is offline." } }
+    assert !is_on(c) && c.world.sessions[session_at(c, "s3")].error == "It is offline."
+}
+
+test "a turn that never comes stops showing after four seconds, and at once with Stop" {
+    let a = just_sent()
+    next_look(mut a) { mut s => s.status = "idle" }
+    a.now += BEGUN_MS - 1
+    assert !a.drop_begun() && is_on(a)
+    a.now += 1
+    assert a.drop_begun() && !is_on(a)
+    // It never finished, so nothing says that it did.
+    assert !a.finished.contains("s3")
+    let b = just_sent()
+    b.todo = []
+    send(mut b, .Stop { session: "s3" })
+    assert !is_on(b) && sent(b).contains("session.stop")
+    next_look(mut b) { mut s => s.status = "idle" }
+    assert !is_on(b)
+}
+
+test "a session on another computer with the same system isn't opened here" {
+    let a = live_app()
+    a.is_mac = false
+    a.here = "linux-box"
+    send(mut a, .PickSession { id: "s3" })
+    let i = session_at(a, "s3")
+    a.world.sessions[i].device = "linux-box"
+    assert a.far_device().is_empty()
+    a.world.devices.push(Device { id: "other-box", name: "Other Box", ..a.world.devices[a.world.devices.find_index({ d => d.id == "linux-box" }) ?? 0].clone() })
+    a.world.sessions[i].device = "other-box"
+    assert a.far_device() == "Other Box"
+    // By its name, before this computer is a device.
+    a.here = ""
+    a.host = "linux-box.local"
+    assert a.far_device() == "Other Box"
+    a.world.sessions[i].device = "linux-box"
+    assert a.far_device().is_empty()
+}
+
+test "an agent that lists its own default gets no second one" {
+    let a = live_app()
+    no_secret(mut a)
+    send(mut a, .PickSession { id: "s1" })
+    let i = session_at(a, "s1")
+    a.world.sessions[i].model = ""
+    let driver = a.world.sessions[i].driver.clone()
+    for id in ["", "default"] {
+        a.world.catalog = [Offer { device: "", driver: driver.clone(), title: "Claude Code", ready: true, problem: "", modes: [], models: [Model { id: id.clone(), title: "Default", efforts: ["low", "high"] }, Model { id: "big", title: "Big", efforts: ["max"] }] }]
+        let rows = menu_rows(a, Menu { kind: .Model, group: 1, session: "s1" }, a.areas[a.at].panes()[0])
+        let usual = [x.on for x in rows if lower(x.label) == "default"]
+        assert usual == [true]
+        assert rows.find_index({ x => x.label == "High" }) is .Some(_) && rows.find_index({ x => x.label == "Max" }) is .None
+    }
+}
+
+/// The keys of what a search in s2 finds, "text" for the text of the page.
+fn finds(mut a: App, text: str) -> Vec<str> {
+    send(mut a, .ChatFind { session: "s2", text: text.clone() })
+    [if h.key.is_empty() { "text" } else { h.key.clone() } for h in a.found_in("s2")]
+}
+
+test "a search in a chat finds steps, messages that wait, and what is asked" {
+    let a = live_app()
+    let i = session_at(a, "s2")
+    a.world.sessions[i].queued = [Waiting { id: "q", text: "Then tell Priya" }]
+    send(mut a, .PickSession { id: "s2" })
+    send(mut a, .FindHere)
+    a.settle()
+    let step = finds(mut a, "ran 2 commands")
+    assert step.len() == 1 && step[0] != "text" && step[0] != CARD && chat_of(a, "s2").spot == step[0]
+    let wait = finds(mut a, "tell priya")
+    assert wait.len() == 1 && wait[0] != "text"
+    assert finds(mut a, "schtasks") == [CARD] && chat_of(a, "s2").pick is .None
+    assert finds(mut a, "install the new build").contains(CARD)
+    assert finds(mut a, "zebra").is_empty() && chat_of(a, "s2").spot.is_empty()
+    // A question counts with its answers.
+    a.world.sessions[i].approvals = []
+    a.world.sessions[i].quizzes = [Quiz { id: "z", parts: [Query { text: "Which PC first?", options: [("Office", "Used every day")] }] }]
+    assert finds(mut a, "used every day") == [CARD] && finds(mut a, "which pc") == [CARD]
+}
+
+test "Devices opens on the one that asks for something" {
+    let a = live_app()
+    a.device = "linux-box"
+    send(mut a, .Show { view: .Devices })
+    assert a.device == "macbook-air"
+    for g in mut a.world.grants { g.status = "active" }
+    a.device = "linux-box"
+    send(mut a, .Show { view: .Devices })
+    assert a.device == "linux-box"
+}
+
+test "without a computer, a session says what it waits for and where to connect one" {
+    let a = live_app()
+    a.world.devices = []
+    a.world.grants = []
+    let i = session_at(a, "s5")
+    a.world.sessions[i].status = "queued"
+    a.world.sessions[i].queued = [Waiting { id: "q", text: "Then this" }]
+    send(mut a, .PickSession { id: "s5" })
+    a.settle()
+    let key = ""
+    for p in a.pages { if p.session == "s5" { for b in p.blocks { if b.kind is .Working { key = b.key.clone() } } } }
+    let .Some(link) = place_of(a, (a.scroll_id(a.areas[a.at].focused) ?? ui.Id.none()).child("in").child(key).child("block").child("working").child("connect")) else { assert false; return }
+    assert link.w > 100.0
+    // Home says so too, also with sessions, and the pages of other workspaces don't repeat it.
+    for (id, name) in [("andre", ""), ("global", "Home")] {
+        if !name.is_empty() { let n = a.world.workspace_ix(id) ?? 0; a.world.workspaces[n].name = name.clone() }
+        assert a.world.front() == id
+        for w in a.world.workspaces.clone() {
+            send(mut a, .Pick { id: w.id.clone() })
+            assert place_of(a, page_in(a, "things").child("connect")).is_some() == (w.id == id)
+        }
+    }
+}
+
+/// The column of the page that shows, inside what scrolls.
+fn page_in(a: App, scroll: str) -> ui.Id { (a.areas[a.at].view_id(a.areas[a.at].focused) ?? ui.Id.none()).child("page").child(scroll).child("in") }
+
+test "every page starts at the same height, also before there is a computer" {
+    let a = live_app()
+    send(mut a, .Pick { id: "one" })
+    let top = place_of(a, page_in(a, "things").child("head")) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    assert top.y > 0.0
+    send(mut a, .Show { view: .Settings })
+    assert place_of(a, page_in(a, "settings").child("h1")) is .Some(r) && r.y == top.y && r.h == top.h
+    send(mut a, .Show { view: .Devices })
+    assert place_of(a, page_in(a, "devices").child("pick")) is .Some(r) && r.y == top.y
+    a.world.devices = []
+    a.world.grants = []
+    assert place_of(a, page_in(a, "devices").child("add").child("head")) is .Some(r) && r.y == top.y && r.h == top.h
+}
+
+test "without a computer there is nothing to stop, and an empty chat says what to do first" {
+    let a = live_app()
+    let i = session_at(a, "s5")
+    a.world.sessions[i].status = "queued"
+    a.world.sessions[i].queued = [Waiting { id: "q", text: "Then this" }]
+    send(mut a, .PickSession { id: "s5" })
+    a.settle()
+    let stop = in_chat(a, ["foot", "composer", "tools", "stop"])
+    let up = in_chat(a, ["foot", "composer", "tools", "up"])
+    assert place_of(a, stop) is .Some(_) && place_of(a, up) is .None
+    a.world.devices = []
+    a.world.grants = []
+    assert place_of(a, stop) is .None && place_of(a, up) is .Some(_)
+    // Escape doesn't throw away what waits either.
+    a.todo = []
+    send(mut a, .StopHere)
+    assert sent(a).is_empty()
+    a.world.sessions[i] = Session { turns: [], queued: [], helpers: [], live_text: "", live_thinking: "", error: "", status: "idle", ..a.world.sessions[i].clone() }
+    a.rev += 1
+    a.settle()
+    let hint = in_chat(a, ["mid", "welcome", "connect"])
+    assert place_of(a, hint) is .Some(r) && r.w > 100.0
+    a.now += 1
+    provide { ui.WindowHost } { host_press(mut a, hint) }
+    assert a.areas[a.at].current() == .Some(ViewRef.Devices)
+    let b = live_app()
+    b.world.sessions[i] = a.world.sessions[i].clone()
+    send(mut b, .PickSession { id: "s5" })
+    b.settle()
+    assert place_of(b, in_chat(b, ["mid", "welcome", "t"])) is .Some(_) && place_of(b, in_chat(b, ["mid", "welcome", "connect"])) is .None
+}
+
+test "a search marks the chip of a message that waits, and nothing beside it" {
+    let a = live_app()
+    let i = session_at(a, "s5")
+    a.world.sessions[i].queued = [Waiting { id: "q", text: "Tell Priya" }]
+    send(mut a, .PickSession { id: "s5" })
+    a.settle()
+    send(mut a, .ChatFind { session: "s5", text: "tell priya" })
+    let key = chat_of(a, "s5").spot
+    assert !key.is_empty()
+    let block = (a.scroll_id(a.areas[a.at].focused) ?? ui.Id.none()).child("in").child(key).child("block")
+    let at = places(a, [block, block.child("queued").child("chip"), block.child("spot")], draw_main)
+    assert at[1].w > 0.0 && at[1].w < at[0].w / 2.0 && (at[1].x + at[1].w - at[0].x - at[0].w).abs() < 1.0
+    assert at[2].w < 0.0 && look_of(a, block.child("queued").child("chip"), draw_main).bg == .Some(mix(BLUE, 0.2, BAND))
+    send(mut a, .ChatFindOff { session: "s5" })
+    assert look_of(a, block.child("queued").child("chip"), draw_main).bg == .Some(tone(BAND))
+}
+
+/// The Code page of a checkout with three changed files, in a pane `w` wide.
+fn code_page(w: f32, add: u64, del: u64) -> (App, ui.Id) {
+    let a = live_app()
+    a.rail = false
+    // It opens in the right half.
+    a.w = w * 2.0 + 1.0
+    send(mut a, .Show { view: .Diff { repo: "/r" } })
+    let n = a.repo_ix("/r") ?? 0
+    a.repos[n].files = [FileDiff { path: path.clone(), add, del, rows: [DiffRow { mark: '+', line: 1, text: "a" }] } for path in ["module_1.ts", "src/a_really_long_name_for_a_file.ts", "b.ts"]]
+    a.repos[n].ready = true
+    let g = a.areas[a.at].focused
+    let id = a.areas[a.at].view_id(g) ?? ui.Id.none()
+    assert (a.rect_of(g).w - w).abs() <= 1.0
+    (move a, id)
+}
+
+fn is_inside(x: ui.Rect, box: ui.Rect, pad: f32) -> bool { x.w > 0.0 && x.x >= box.x + pad - 0.5 && x.x + x.w <= box.x + box.w - pad + 0.5 }
+
+fn draw_counts(_a: App, mut v: ui.View<Msg>, add: u64, del: u64) { v.row("c", ui.Box { w: px(400.0), h: px(20.0) }) { mut v => counts(mut v, add, del) } }
+
+test "the name of a file stays inside its pill, however narrow the pane" {
+    let whole = places(live_app(), [ui.key("c").child("added")]) { a, mut v => draw_counts(a, mut v, 147, 47) }
+    for w in [174.0f32, 200.0, 240.0, 300.0, 400.0, 519.0] {
+        for at in 0..2u64 {
+            let (a, id) = code_page(w, 147, 47)
+            let n = a.repo_ix("/r") ?? 0
+            a.repos[n].at = at
+            let pill = id.child("files").child("file-$at")
+            let r = places(a, [pill, pill.child("face").child("n"), id.child("files").child("more"), pill.child("face").child("added")], draw_main)
+            assert is_inside(r[1], r[0], FILE_PAD) && r[1].w >= 40.0
+            assert r[2].x >= r[0].x + r[0].w && r[2].x + r[2].w <= a.w
+            // A count is whole or not there.
+            assert r[3].w < 0.0 || ((r[3].w - whole[0].w).abs() < 0.6 && is_inside(r[3], r[0], FILE_PAD))
+        }
+    }
+}
+
+test "the counts beside a file are never cut" {
+    for (add, del) in [(2u64, 2u64), (147, 47), (1470, 4700)] {
+        let (a, id) = code_page(700.0, add, del)
+        for i in 0..2u64 {
+            let row = id.child("body").child("list").child("rows").child("file-$i")
+            let face = row.child("face")
+            let r = places(a, [row, face.child("n"), face.child("added"), face.child("removed")], draw_main)
+            let whole = places(a, [ui.key("c").child("added"), ui.key("c").child("removed")]) { a, mut v => draw_counts(a, mut v, add, del) }
+            assert whole[0].w > 0.0 && (r[2].w - whole[0].w).abs() < 0.6 && (r[3].w - whole[1].w).abs() < 0.6
+            for n in 1..4 { assert is_inside(r[n], r[0], FILE_PAD) }
+            assert r[1].x + r[1].w <= r[2].x && r[2].x + r[2].w <= r[3].x
+        }
+    }
+}
+
+test "the scrollbar of the search stands clear of its rows" {
+    let a = live_app()
+    send(mut a, .Search { on: true })
+    let list = ui.key("root").child("palette").child("mid").child("card").child("list")
+    let r = places(a, [list, list.child("rows").child("row-0"), list.child("bar").child("thumb")], draw_main)
+    assert r[2].w == 4.0 && r[1].x + r[1].w + 3.0 <= r[2].x && r[2].x + r[2].w + 3.0 <= r[0].x + r[0].w
+    // Without one, a row has the same space on both sides.
+    send(mut a, .Query { text: "delete" })
+    let few = places(a, [list, list.child("rows").child("row-0"), list.child("bar")], draw_main)
+    assert few[2].w < 0.0 && few[1].x - few[0].x == few[0].x + few[0].w - few[1].x - few[1].w
+}
+
+test "names under the message box are only cut when there is no room for them" {
+    // Two whole ones, with no room kept for a third that is left out.
+    assert chat_names(200.0, [70.0, 80.0, 45.0, 0.0]) == [70.0, 80.0, 0.0, 0.0]
+    assert chat_names(400.0, [70.0, 80.0, 45.0, 60.0]) == [70.0, 80.0, 45.0, 60.0]
+    assert chat_names(160.0, [70.0, 80.0, 45.0, 0.0]) == [70.0, 54.0, 0.0, 0.0]
+    // As drawn in a quarter of a window: the agent's name is as wide as in a window with room to spare.
+    let a = live_app()
+    let i = session_at(a, "s3")
+    a.world.sessions[i] = Session { driver: "claude-code", model: "", effort: "", mode: "full-access", cwd: "", ..a.world.sessions[i].clone() }
+    a.rail = false
+    send(mut a, .PickSession { id: "s3" })
+    let wide: f32 = 0.0
+    for w in [1440.0f32, 293.0] {
+        a.w = w
+        a.tend()
+        let tools = in_chat(a, ["foot", "composer", "tools"])
+        let r = places(a, [tools.child("model").child("face").child("t"), tools.child("mode"), tools.child("up"), tools], draw_main)
+        if wide == 0.0 { wide = r[0].w }
+        assert r[0].w > 50.0 && r[0].w == wide && r[1].x + r[1].w <= r[2].x && r[2].x + r[2].w <= r[3].x + r[3].w + 0.5
+    }
+}
+
+test "the default model is named when the agent says which one it is" {
+    let models: Vec<Model> = [Model { id: "opus", title: "Opus 5.6", efforts: [] }]
+    let o = Offer { device: "", driver: "claude-code", title: "Claude Code", ready: true, problem: "", modes: [], models: models.clone() }
+    assert o.default_label() == "Default"
+    assert Offer { default_model: "opus", ..o.clone() }.default_label() == "Default (Opus 5.6)" && Offer { default_model: "Sonnet 5.6", ..o.clone() }.default_label() == "Default (Sonnet 5.6)"
+    let w = try { World.parse("{\"workspaces\":[],\"catalog\":[{\"driver\":\"claude-code\",\"default_model\":\"opus\"}]}")? } catch { Failure { .. } => World {} }
+    assert w.catalog[0].default_model == "opus"
+    // In the menu, whether or not the agent lists its default as a model.
+    let a = live_app()
+    no_secret(mut a)
+    send(mut a, .PickSession { id: "s1" })
+    a.world.sessions[session_at(a, "s1")].driver = "claude-code"
+    for more in [models.clone(), [Model { id: "default", title: "Default (recommended)", efforts: [] }, models[0].clone()]] {
+        a.world.catalog = [Offer { default_model: "opus", models: more.clone(), ..o.clone() }]
+        let names = [x.label.clone() for x in menu_rows(a, Menu { kind: .Model, group: 1, session: "s1" }, a.areas[a.at].panes()[0]) if x.label.contains("Default")]
+        assert names == ["Default (Opus 5.6)"]
+    }
+}
+
+/// The style that something in the drawn window has.
+fn look_of(a: App, id: ui.Id, draw: |App, mut ui.View<Msg>| -> ()) -> ui.Style {
+    let win = ui.Window.headless(.Dark)
+    let scene = ui.Scene.open<Msg>(8192, a.w, a.h)
+    let _ = scene.step_with(a, mut win, ui.OutlineText {}, draw)
+    match scene.slab.v.decl.find(id) { .Some(i) => scene.slab.v.decl.style_of(i.to_u64()), .None => ui.Style {} }
+}
+
+test "what is unread in a widget has the same blue dot as everywhere else" {
+    let a = demo_app()
+    a.world.widgets = [Widget { id: "w", workspace: "one", title: "Mail", layout: node("{\"type\":\"row_item\",\"title\":\"Hi\",\"unread\":true}") }]
+    let st = look_of(a, ui.key("widgets").child("widget").index(0).child("i").child("face").child("d"), draw_widgets)
+    assert st.bg == .Some(tone(BLUE)) && st.radius == 3.5
+}
+
+// --- What everybody is used to ---
+
+test "a notice about where a turn will run doesn't take Stop away" {
+    let a = just_sent()
+    a.now += 400
+    let notice = Turn { id: "n", role: "system", kind: "notice", text: "Running on Linux Box…", at: 0 }
+    next_look(mut a) { mut s => { s.status = "idle"; s.turns.push(notice.clone()) } }
+    assert is_on(a) && a.is_live() && !a.drop_begun()
+    // What the agent does counts, also after a notice.
+    next_look(mut a) { mut s => { s.status = "idle"; s.turns.push(notice.clone()); s.turns.push(Turn { id: "said", role: "assistant", text: "Done", at: 0 }) } }
+    assert !is_on(a)
+    // Nothing more ever comes: then it lets go by itself.
+    let b = just_sent()
+    next_look(mut b) { mut s => { s.status = "idle"; s.turns.push(notice.clone()) } }
+    b.now += BEGUN_MS - 1
+    assert !b.drop_begun() && is_on(b)
+    b.now += 1
+    assert b.drop_begun() && !is_on(b)
+}
+
+test "a line with inline code in it never gets wider than its page" {
+    let text = "I ran the next command to create `r5_b.txt` and then `src/other_file.txt`, un`believ`able as `it is` and `a longer piece of code with spaces in it` may be."
+    let plain = text.replace("`", "")
+    for w in 60..700u64 {
+        let p = paged(text, w.to_f32())
+        let whole = ""
+        for b in p.blocks { for l in b.lines {
+            let used: f32 = 0.0
+            for r in l.runs { used += r.w + (if r.look == .Code { CODE_PAD * 2.0 } else { 0.0 }) }
+            assert used <= l.w + 0.1
+            if b.kind is .Words { whole.push(whole_line(l)) }
+        } }
+        // Each letter is still there.
+        assert whole.replace(" ", "") == plain.replace(" ", "")
+    }
+}
+
+test "Escape in a message box with nothing to stop leaves the keyboard there" {
+    let a = live_app()
+    send(mut a, .PickSession { id: "s3" })
+    let win = ui.Window.headless(.Dark)
+    let scene = ui.Scene.open<Msg>(8192, a.w, a.h)
+    let _ = scene.step_with(a, mut win, ui.OutlineText {}, draw_main)
+    let box = a.box_id() ?? ui.Id.none()
+    scene.input_with(mut a, .Focus { id: box }, draw_main, scene_on)
+    let _ = scene.step_with(a, mut win, ui.OutlineText {}, draw_main)
+    scene.input_with(mut a, .Key { key: .Escape, mods: ui.Mods {} }, draw_main, scene_on)
+    let _ = scene.step_with(a, mut win, ui.OutlineText {}, draw_main)
+    scene.input_with(mut a, .Commit { text: "still here" }, draw_main, scene_on)
+    assert chat_of(a, "s3").draft.text == "still here" && sent(a).is_empty()
+}
+
+fn typed_out(mut e: Edit, text: str) { for i in 0..text.len() { if text.byte(i) == ' ' { let _ = e.press(.Space, ui.Mods {}) } else { e.insert(text[i..i + 1].clone()) } } }
+
+test "undo goes back a word at a time, and redo brings it back" {
+    let e = Edit { many: true }
+    typed_out(mut e, "one two three")
+    e.undo()
+    assert e.text == "one two "
+    e.undo()
+    assert e.text == "one "
+    // Ctrl+Shift+Z, however the letter arrives, and Ctrl+Y.
+    let _ = e.press(.Char { ch: 'z' }, ui.Mods { cmd: true, shift: true })
+    assert e.text == "one two " && e.at == 8
+    let _ = e.press(.Char { ch: 'y' }, CTRL)
+    assert e.text == "one two three"
+    let _ = e.press(.Char { ch: 'y' }, CTRL)
+    assert e.text == "one two three"
+    let _ = e.press(.Char { ch: 'z' }, CTRL)
+    let _ = e.press(.Char { ch: 'Z' }, ui.Mods { cmd: true, shift: true })
+    assert e.text == "one two three"
+    // Something new ends what could be brought back.
+    e.undo()
+    e.insert("X")
+    e.redo()
+    assert e.text == "one two X"
+    e.undo()
+    assert e.text == "one two "
+}
+
+test "a paste, a new line and a row of deletes are one change each" {
+    let e = Edit { many: true }
+    typed_out(mut e, "ab")
+    e.insert("pasted text")
+    typed_out(mut e, "cd")
+    e.insert("\n")
+    typed_out(mut e, "ef")
+    for _ in 0..2 { let _ = e.press(.Backspace, ui.Mods {}) }
+    assert e.text == "abpasted textcd\n"
+    e.undo()
+    assert e.text == "abpasted textcd\nef"
+    for want in ["abpasted textcd\n", "abpasted textcd", "abpasted text", "ab", ""] { e.undo(); assert e.text == want }
+    // Letters typed somewhere else are another change.
+    typed_out(mut e, "ab")
+    let _ = e.press(.Left, ui.Mods {})
+    typed_out(mut e, "c")
+    e.undo()
+    assert e.text == "ab"
+    // A password keeps no copies of itself.
+    let secret = Edit {}
+    typed_out(mut secret, "ab")
+    assert secret.past.is_empty() && secret.next.is_empty()
+}
+
+/// Presses Ctrl+F, types `text` in the bar, and leaves it open.
+fn find_in(mut a: App, text: str) {
+    send(mut a, .FindHere)
+    let .Some(view) = a.areas[a.at].current() else { assert false; return }
+    send(mut a, .LookFor { view, text: text.clone() })
+}
+
+test "Ctrl+F searches an editor, goes round, and types nothing in it" {
+    let a = live_app()
+    send(mut a, .EditThing { id: "skill" })
+    send(mut a, .Raw { thing: "skill", on: true })
+    let u = a.unit_ix("skill") ?? 0
+    let text = "Alpha\nbeta alpha\ngamma ALPHA"
+    a.units[u].edit = Edit.of(text, true)
+    keys_on(mut a, a.box_id() ?? ui.Id.none(), .Char { ch: 'f' }, CTRL)
+    assert a.units[u].find is .Some(_)
+    let view: ViewRef = .Unit { thing: "skill" }
+    find_in(mut a, "alpha")
+    assert a.units[u].found().len() == 3 && a.units[u].edit.picked() == (0, 5)
+    send(mut a, .LookStep { view: view.clone(), back: false })
+    assert a.units[u].edit.picked() == (11, 16)
+    send(mut a, .LookStep { view: view.clone(), back: true })
+    send(mut a, .LookStep { view: view.clone(), back: true })
+    assert a.units[u].edit.selection() == "ALPHA" && a.units[u].edit.text == text
+    let id = a.areas[a.at].view_id(a.areas[a.at].focused) ?? ui.Id.none()
+    assert place_of(a, id.child("find").child("box").child("text")) is .Some(_) && found_word("alpha", 2, 3) == "3 of 3" && found_word("x", 0, 0) == "Not found"
+    // Escape in the bar closes it.
+    keys_on(mut a, id.child("find").child("box").child("text"), .Escape)
+    assert a.units[u].find is .None
+}
+
+test "Ctrl+F searches the changes of every file" {
+    let (a, id) = code_page(700.0, 1, 0)
+    let n = a.repo_ix("/r") ?? 0
+    for i in 0..3u64 { a.repos[n].files[i].rows = [DiffRow { mark: '+', line: k, text: if k == 30 + i { "a needle in here" } else { "hay" } } for k in 0..60u64] }
+    a.todo = []
+    find_in(mut a, "Needle")
+    let view: ViewRef = .Diff { repo: "/r" }
+    assert a.repos[n].at == 0 && a.repos[n].find is .Some(x) && x.hits == [(0, 30), (1, 31), (2, 32)]
+    assert a.todo.find_index({ x => x is .Scroll { hop } && hop is .Show { y, .. } && y == 6.0 + 30.0 * DIFF_LINE }) is .Some(_)
+    // On to the next file, and round to the first.
+    send(mut a, .LookStep { view: view.clone(), back: false })
+    assert a.repos[n].at == 1
+    send(mut a, .LookStep { view: view.clone(), back: true })
+    send(mut a, .LookStep { view: view.clone(), back: true })
+    assert a.repos[n].at == 2 && place_of(a, id.child("find")) is .Some(_)
+    send(mut a, .LookOff { view })
+    assert a.repos[n].find is .None
+}
+
+test "the wheel and the arrow keys share one list in the search" {
+    let a = live_app()
+    send(mut a, .Search { on: true })
+    let n = a.found("").len()
+    assert n > PALETTE_ROWS + 3
+    // Three rows down. The row that Enter runs comes along.
+    send(mut a, .Wheel { dy: PALETTE_ROW * 3.0 })
+    assert a.palette is .Some(p) && p.first(n) == 3 && p.at == 3
+    let list = ui.key("root").child("palette").child("mid").child("card").child("list").child("rows")
+    assert place_of(a, list.child("row-2")) is .None && place_of(a, list.child("row-3")) is .Some(_)
+    // Down moves in what shows, without a jump.
+    send(mut a, .Choose { step: 1 })
+    assert a.palette is .Some(p) && p.first(n) == 3 && p.at == 4
+    // Small turns add up, and the end is the end.
+    for _ in 0..4 { send(mut a, .Wheel { dy: PALETTE_ROW * 0.3 }) }
+    assert a.palette is .Some(p) && p.first(n) == 4
+    send(mut a, .Wheel { dy: 100_000.0 })
+    assert a.palette is .Some(p) && p.first(n) == n - PALETTE_ROWS
+    send(mut a, .Wheel { dy: -100_000.0 })
+    assert a.palette is .Some(p) && p.first(n) == 0 && p.at < PALETTE_ROWS
+}
+
+test "Share makes an invite for a workspace, with a link to copy" {
+    let a = live_app()
+    send(mut a, .Share { target: "one" })
+    let card = ui.key("root").child("shade").child("mid").child("card")
+    provide { ui.WindowHost } { host_press(mut a, card.child("invite").child("make")) }
+    assert sent(a) == "{\"action\":\"share.invite\",\"id\":\"one\",\"workspace\":\"one\",\"role\":\"member\",\"days\":7}\n"
+    // Pressed again it asks for no second one.
+    send(mut a, .Invite)
+    assert a.todo.len() == 1
+    take_action(mut a, "share.invite", "one", 200, "{\"code\":\"abc123\",\"expires_at\":1}")
+    assert a.invite == "abc123" && a.invite_link() == "http://127.0.0.1:8780/invite?code=abc123"
+    a.todo = []
+    provide { ui.WindowHost } { host_press(mut a, card.child("invite").child("copy-link")) }
+    assert a.todo.find_index({ x => x is .CopyText { text } && text == "http://127.0.0.1:8780/invite?code=abc123" }) is .Some(_)
+    // The code alone opens nothing.
+    assert place_of(a, card.child("invite").child("copy-code")) is .None
+    // It was made for one role.
+    send(mut a, .ShareRole { role: "viewer" })
+    assert a.invite.is_empty()
+    // Core's reason shows, and an admin is asked about first.
+    a.todo = []
+    send(mut a, .Invite)
+    take_action(mut a, "share.invite", "one", 403, "{\"error\":\"you can't invite people here\"}")
+    assert a.share_problem == "you can't invite people here" && !a.inviting
+    a.todo = []
+    send(mut a, .ShareRole { role: "admin" })
+    send(mut a, .Invite)
+    assert a.todo.is_empty() && a.question is .Some(_)
+    // One session has no invites of its own.
+    send(mut a, .Unask)
+    send(mut a, .Share { target: "s1" })
+    assert place_of(a, card.child("invite")) is .None && place_of(a, card.child("add")) is .Some(_)
+}
+
+test "Alt and a number presses the button in that place, wherever the keyboard is" {
+    let wants = ["\"allow\":false}", "\"allow\":true,\"always\":true}", "\"allow\":true}"]
+    for i in 0..3u64 {
+        let a = live_app()
+        send(mut a, .PickSession { id: "s2" })
+        a.now += CARD_WAIT
+        // What the button in that place, from the left, does when it is pressed.
+        let go = in_chat(a, ["foot", "approval-a1", "go"])
+        let at = places(a, [go.child(x.0) for x in ANSWERS], draw_main)
+        assert at[0].w > 0.0 && at[0].x + at[0].w <= at[1].x && at[1].x + at[1].w <= at[2].x
+        let c = live_app()
+        send(mut c, .PickSession { id: "s2" })
+        c.now += CARD_WAIT
+        provide { ui.WindowHost } { host_click(mut c, at[i].x + at[i].w / 2.0, at[i].y + at[i].h / 2.0, 0) }
+        keys_on(mut a, ui.Id.none(), .Char { ch: '1' + i.to_u32() }, ui.Mods { opt: true })
+        assert sent(a) == sent(c) && sent(a).contains("\"request\":\"a1\",${wants[i]}")
+        // As text over the chat itself, once.
+        let b = live_app()
+        send(mut b, .PickSession { id: "s2" })
+        b.now += CARD_WAIT
+        for _ in 0..2 { send(mut b, .Read { session: "s2", ev: ui.InputEvent { rect: ui.Rect { x: 0.0, y: 0.0, w: b.pages[0].w, h: 600.0 }, ..on_page(.Text { text: "${i + 1}" }, 0.0, ui.Mods { opt: true }) } }) }
+        assert sent(b) == sent(a) && chat_of(b, "s2").draft.text.is_empty()
+        // Settings says the same.
+        assert SHORTCUTS.to_vec().find_index({ x => x.0 == "Alt+${i + 1}" && x.1 == ANSWERS[i].1 }) is .Some(_)
+    }
+}
+
+test "a helper says so once, and what was stopped stays stopped after a restart" {
+    for (title, want) in [("Look for tests", "Helper: Look for tests"), ("Helper: Look for tests", "Helper: Look for tests"), ("Codex helper: tidy up", "Codex helper: tidy up"), ("", "Helper")] {
+        assert step_title(Tool { kind: "agent", title: title.clone() }) == want
+    }
+    let a = live_app()
+    a.halted = ["s1/t$i" for i in 0..HALTED_MAX + 5]
+    let b = again(a) { mut _w => () }
+    assert b.halted.len() == HALTED_MAX && b.halted.contains("s1/t204") && !b.halted.contains("s1/t0")
+}
+
+test "each model is listed once, by the name people know" {
+    let o = Offer { device: "", driver: "claude-code", title: "Claude Code", ready: true, problem: "", modes: [], models: [
+        Model { id: "claude-haiku-4-5-20251001", title: "", efforts: [] }, Model { id: "haiku", title: "Haiku 4.5", efforts: [] }, Model { id: "claude-haiku-4-5", title: "Haiku 4.5", efforts: [] }
+        Model { id: "opus", title: "opus", efforts: [] }, Model { id: "opus", title: "Opus 5.6", efforts: ["high"] }, Model { id: "opus-old", title: "Opus 5.5", efforts: [] }
+    ] }
+    assert [m.title.clone() for m in o.choices("")] == ["Haiku 4.5", "Opus 5.6", "Opus 5.5"]
+    assert [m.id.clone() for m in o.choices("")] == ["haiku", "opus", "opus-old"]
+    // The one a session has stays the one that is ticked.
+    let mine = o.choices("claude-haiku-4-5-20251001")
+    assert mine.len() == 3 && mine[0].id == "claude-haiku-4-5-20251001" && mine[0].title == "Haiku 4.5"
+}
+
+test "sessions are in the order they were last used, also for Alt and the arrows" {
+    let a = live_app()
+    for s in mut a.world.sessions { s.updated_at = match s.id { "s1" => 10, "s2" => 30, "s5" => 20, _ => 1 } }
+    assert [a.world.sessions[i].id.clone() for i in a.sessions_in("one")] == ["s2", "s5", "s1"]
+    assert [x.clone() for x in a.rail_sessions() if a.world.sessions[session_at(a, x)].workspace == "one"] == ["s2", "s5", "s1"]
+    let r = places(a, [row_id("session-s2"), row_id("session-s5"), row_id("session-s1")], draw_main)
+    assert r[0].h > 0.0 && r[0].y < r[1].y && r[1].y < r[2].y
+}
+
+test "a session whose computer is gone waits, and doesn't work" {
+    let a = live_app()
+    let s = a.world.sessions[session_at(a, "s5")].clone()
+    assert !a.has_no_computer(s)
+    a.world.devices.retain({ d => d.id != s.device })
+    assert !a.world.devices.is_empty() && a.has_no_computer(s)
+    a.world.devices = []
+    assert a.has_no_computer(s)
+}
+
+test "a diff only marks what really changed" {
+    let d = change_of("", "one\nsame\ntwo\nsame too\nthree", "ONE\nsame\ntwo\nsame too\nTHREE\nfour")
+    assert d.diff == "-one\n+ONE\n same\n two\n same too\n-three\n+THREE\n+four" && d.added == 3 && d.removed == 2
+    assert change_of("", "", "a\nb").diff == "+a\n+b" && change_of("", "a", "a").diff == " a"
+}
+
+test "a page follows its link to a new address" {
+    let a = live_app()
+    send(mut a, .OpenThing { id: "gh" })
+    let i = a.web.len() - 1
+    a.web[i].tab = "t"
+    a.todo = []
+    a.settle()
+    assert calls(a).is_empty()
+    for t in mut a.world.things { if t.id == "gh" { t.url = "https://example.org/new" } }
+    a.settle()
+    assert calls(a).len() == 1 && calls(a)[0].0 == "navigate" && calls(a)[0].1.contains("\"url\":\"https://example.org/new\"") && a.web[i].address == "https://example.org/new"
+    // Once, and not from a page the person went to by themselves.
+    a.settle()
+    a.web[i].url = "https://elsewhere.example/"
+    for t in mut a.world.things { if t.id == "gh" { t.url = "https://third.example/" } }
+    a.settle()
+    assert calls(a).len() == 1
+}
+
+test "what scrolls has a thumb, and the open change says its whole path" {
+    let (a, id) = code_page(700.0, 1, 0)
+    let n = a.repo_ix("/r") ?? 0
+    a.repos[n].at = 1
+    let lines = id.child("body").child("lines")
+    let win = ui.Window.headless(.Dark)
+    provide { ui.WindowHost } { assert place_of(a, lines.child("path").child("t")) is .Some(r) && r.w > win.measure_text("a_really_long_name", 11.5, MONO, "") }
+    let code = a.scroll_id(a.areas[a.at].focused) ?? ui.Id.none()
+    let list = id.child("body").child("list")
+    a.rail = true
+    let tree = ui.key("root").child("frame").child("rail").child("list")
+    assert a.other_scrolls() == [tree.child("tree"), list.child("rows")]
+    for (at, holder) in [(code, lines.child("code")), (list.child("rows"), list), (tree.child("tree"), tree)] {
+        assert place_of(a, holder.child("bar").child("thumb")) is .None
+        a.scrolls.push(Scrolled { id: at, top: 0.0, most: 900.0, view: 400.0, at_end: false })
+        assert place_of(a, holder.child("bar").child("thumb")) is .Some(r) && r.w == 4.0
+    }
+    // An editor and the pages have one the same way.
+    let b = live_app()
+    send(mut b, .EditThing { id: "skill" })
+    let edit = b.scroll_id(b.areas[b.at].focused) ?? ui.Id.none()
+    b.scrolls.push(Scrolled { id: edit, top: 0.0, most: 900.0, view: 400.0, at_end: false })
+    assert place_of(b, (b.areas[b.at].view_id(b.areas[b.at].focused) ?? ui.Id.none()).child("edit").child("bar").child("thumb")) is .Some(_)
+    for (view, key) in [(ViewRef.Things { workspace: "one" }, "things"), (ViewRef.Devices, "devices"), (ViewRef.Settings, "settings")] {
+        let c = live_app()
+        send(mut c, .Show { view: view.clone() })
+        let page = (c.areas[c.at].view_id(c.areas[c.at].focused) ?? ui.Id.none()).child("page")
+        c.scrolls.push(Scrolled { id: page.child(key), top: 0.0, most: 900.0, view: 400.0, at_end: false })
+        assert c.other_scrolls().contains(page.child(key)) && place_of(c, page.child("bar").child("thumb")) is .Some(_)
+    }
+}
+
+test "the words Revoke and Skip end where the text above them does" {
+    let a = live_app()
+    send(mut a, .Show { view: .Devices })
+    let page = page_in(a, "devices")
+    let g = a.world.grants[a.world.grants.find_index({ x => x.device == a.device && x.status == "active" }) ?? 0]
+    let r = places(a, [page.child("grants"), page.child("grants").child(g.id).child("no")], draw_main)
+    assert r[1].w > 0.0 && (r[1].x + r[1].w - QUIET_PAD - (r[0].x + r[0].w - DEVICE_PAD)).abs() < 1.0
+    let q = quiz_app()
+    let card = in_chat(q, ["foot", "question-q1-0"])
+    let s = places(q, [card.child("head"), card.child("go").child("skip")], draw_main)
+    assert s[1].w > 0.0 && (s[1].x + s[1].w - QUIET_PAD - s[0].x - s[0].w).abs() < 1.0
+}
+
+/// Whether the page of a workspace says that nothing is in it.
+fn says_none(mut a: App, id: str) -> bool { send(mut a, .Pick { id: id.clone() }); place_of(a, page_in(a, "things").child("none").child("t")) is .Some(_) }
+
+test "only an empty workspace says that nothing is in it" {
+    let a = live_app()
+    a.world.widgets = []
+    a.world.things = []
+    assert !says_none(mut a, "one")
+    a.world.sessions = []
+    a.settle()
+    assert says_none(mut a, "one")
+    // Workspaces in it count too.
+    let top = a.world.workspaces.find_index({ w => a.world.workspaces.find_index({ x => x.parent == w.id }) is .Some(_) })
+    if top is .Some(i) { assert !says_none(mut a, a.world.workspaces[i].id.clone()) }
+}

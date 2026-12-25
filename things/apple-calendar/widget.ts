@@ -2,17 +2,22 @@ import type { ActionResult, Context, LayoutTree, Size } from "../one";
 
 const ROWS = { small: 2, medium: 4, large: 10 };
 
+/** How early something tomorrow already shows, such as a flight at 6 am when it's 9 pm. */
+const SOON_MS = 12 * 3_600_000;
+
 /** The menu bar is short, so its text is too. */
 const bar = (s: string): LayoutTree => ({ type: "text", text: [...s].length > 36 ? `${[...s].slice(0, 35).join("").trimEnd()}…` : s });
 
 /** What went wrong and what to do about it: first for the menu bar, then line by line on a card. */
 function problem(error: any): string[] {
   const message = String(error?.message ?? error).split("\n")[0].replace(/^(\w*Error: )+/, "");
-  const [, name, state] = /^(.+?) (isn't connected|didn't answer)/.exec(message) ?? [];
+  const [, name, state] = /^(.+?) (isn't connected|is not connected|is offline|didn't answer)/.exec(message) ?? [];
   // A device that isn't known here goes by its id, which means nothing to a person.
   const mac = !name || /^[0-9a-f-]{20,}$/.test(name) ? "Your Mac" : name;
   if (state) return ["Offline", `${mac} ${state === "didn't answer" ? "isn't answering" : "is offline"}. Wake it and check the One App is running there.`];
-  if (/has no tool or method|nothing is connected as|Connect your|yet\. Install/.test(message)) {
+  if (/\boffline\b|\bnot connected\b/.test(message)) return ["Offline", "Your Mac is offline. Wake it and check the One App is running there."];
+  if (/has no Mac to run on/.test(message)) return ["Not set up", "To see today's events, choose your Mac in the settings of Apple Calendar."];
+  if (/isn't installed on your Mac|has no tool or method|nothing is connected as/.test(message)) {
     return ["Not set up", "To see today's events, open the One App on your Mac and ask any agent to set up Apple Calendar."];
   }
   if (/^macOS /.test(message)) return ["Needs access", "Allow access to Calendar on your Mac: System Settings, Privacy & Security, Calendars."];
@@ -45,10 +50,11 @@ function when(e: any, today: string) {
   const near = (date: string) => (date === today ? "" : date === addDays(today, 1) ? " tomorrow" : date === addDays(today, -1) ? " yesterday" : ` ${day(date)}`);
   const last = e.end.slice(0, 10);
   if (e.all_day) return last > today ? `All day until${near(last)}` : "All day";
-  const from = clock(e.start) + near(e.start.slice(0, 10));
-  const to = clock(e.end) + near(e.end.slice(0, 10));
+  const [from, to] = [clock(e.start), clock(e.end)];
+  const [first, end] = [e.start, e.end].map((time) => near(time.slice(0, 10)));
+  if (first !== end) return `${from}${first} – ${to}${end}`;
   // 9:00 – 10:30 am says am once.
-  return `${from.slice(-3) === to.slice(-3) && /[ap]m$/.test(from) ? from.slice(0, -3) : from} – ${to}`;
+  return `${from.slice(-3) === to.slice(-3) ? from.slice(0, -3) : from} – ${to}${end}`;
 }
 
 // What day it is where the events are. Their times come with their own offset, which is the best word on it, then the
@@ -59,40 +65,89 @@ function dayNow(ctx: Context, times: string[]) {
   return new Date(Date.parse(ctx.now) + minutes * 60_000).toISOString().slice(0, 10);
 }
 
+// Each call service: its name, its hosts, and how the path of a call starts there. Its other pages, such as zoom.us/privacy
+// or a booking page on cal.com, aren't calls.
+const CALLS = [
+  ["Zoom", "zoom\\.(?:us|com)", "(?:j|s|w|my|wc)/[^\\s/]"],
+  ["Google Meet", "meet\\.google\\.com", "(?:[a-z]{3}-[a-z]{4}-[a-z]{3}(?![a-z0-9-])|lookup/[^\\s/])"],
+  ["Teams", "teams\\.(?:microsoft\\.com|cloud\\.microsoft|live\\.com)", "(?:_#/)?(?:l/meetup-join|meet)/[^\\s/]"],
+  ["Webex", "webex\\.com", "(?:(?:meet|join)/[^\\s/]|wbxmjs/joinservice/|webappng/sites/[^\\s/]+/meeting/|(?:[a-z0-9_-]+/)*[jm]\\.php\\?)"],
+  ["Whereby", "whereby\\.com", "(?!(?:information|blog|pricing|user|org|product)(?![\\w-]))[a-z0-9]"],
+  ["Cal.com", "cal\\.com", "video/[^\\s/]"],
+  ["FaceTime", "facetime\\.apple\\.com", "join(?![\\w-])"],
+];
+// The host has to be the whole one, so zoom.us.example.com and zoom.us@example.com are neither. People also write a link
+// without its https://, as zoom.us/j/123. Then it can't be the end of a longer address.
+const CALL = new RegExp(`(?:https://|(?<![\\w@./:%=&?#~+;,!$*|\\\\-])(?=[a-z0-9.-]+/))(?:[a-z0-9-]+\\.)*(?:${CALLS.map(([, host, path]) => `(${host}/${path})`).join("|")})[^\\s<>"']*`, "i");
+
 /** Where an event is. A call's link is its name at most, as the row opens it. */
 function place(e: any) {
-  const line = e.location?.split("\n")[0].trim();
-  if (!/^https?:/.test(line)) return line;
-  return /zoom\.us/.test(line) ? "Zoom" : /meet\.google\.com/.test(line) ? "Google Meet" : /teams\.(microsoft|live)\.com/.test(line) ? "Teams" : "";
+  const line = e.location?.split("\n")[0].trim() ?? "";
+  const call = CALL.exec(line);
+  // Further along in the line, it's a part of a longer text or of another site's address.
+  if (call?.index === 0) return CALLS[call.slice(1).findIndex(Boolean)][0];
+  return /^https?:/i.test(line) ? "" : line;
 }
 
-/** Where pressing an event goes: its call or own page, or else its place on a map, or else the calendar. */
+/** A link without the punctuation after it in a sentence. A bracket that the link opened itself stays, as in /Foo_(bar). */
+function trimmed(link: string) {
+  let extra = link.split(")").length - link.split("(").length;
+  let end = link.length;
+  while (/[.,;!?\]]/.test(link[end - 1]) || (link[end - 1] === ")" && extra-- > 0)) end--;
+  return link.slice(0, end);
+}
+
+/** The first link to a call in some texts, ready to open. */
+function callIn(...texts: (string | undefined)[]) {
+  const call = texts.map((s) => CALL.exec(s ?? "")?.[0]).find(Boolean);
+  return call && trimmed(call).replace(/^(?:https:\/\/)?/i, "https://");
+}
+
+// "Level 3", "Room 3.2" and "2nd floor" have a number too, but only say where it is inside.
+const INDOORS = /\b(?:room|rm|level|lvl|floor|suite|ste|unit|desk|building|bldg|hall|studio|table|gate|shop|booth|lab|theatre|theater|zone|bay|pod|meeting|conference|boardroom)\s*#?[a-z]?\d[\w.]*|\b\d+(?:st|nd|rd|th)?\s+(?:floor|level)\b/gi;
+const STREET = "st|street|rd|road|ave|avenue|dr|drive|ln|lane|blvd|boulevard|way|ct|court|pl|place|pde|parade|hwy|highway|tce|terrace|cres|crescent|cct|circuit|sq|square|loop|broadway|esplanade|quay|close|grove|pkwy|parkway";
+// A year isn't a house number in "2026 Roadmap, HQ" or "2026 road map", but it can be one in "2026 High St".
+const YEAR = "(?:19|20)\\d\\d\\b";
+// 12 High St, or 10 Rue de Rivoli, Paris, or Hauptstrasse 5, 10115 Berlin.
+const ADDRESS = new RegExp(`(?:^|[\\s,/-])(?!${YEAR}\\s+(?:${STREET})(?![\\p{L}\\d]))\\d+[a-z]?\\s+(?:[\\p{L}\\d'’.-]+\\s+){0,4}(?:${STREET})(?![\\p{L}\\d])|(?:^|,)\\s*(?!${YEAR})\\d+[a-z]?\\s+\\p{L}[^,]*,\\s*[^,]*\\p{L}|\\p{L}\\s+(?!${YEAR})\\d+[a-z]?,\\s*\\d{4,6}\\s+\\p{L}`, "iu");
+
+/** Where pressing an event goes: its call, or its street address on a map. A room's name would only find some other place
+ *  there. Anyone can send an invitation, so of all the links in one, its own address too, only those to a call count. */
 function page(e: any) {
-  const link = [e.url, e.location, e.notes].map((s) => /https:\/\/[^\s<>"']+/.exec(s ?? "")?.[0]).find(Boolean);
-  if (link) return link;
-  return e.location ? `https://maps.apple.com/?q=${encodeURIComponent(e.location.replace(/\s+/g, " "))}` : "https://www.icloud.com/calendar/";
+  const call = callIn(e.url, e.location, e.notes);
+  if (call) return call;
+  // A place from Apple's own list has its name on the first line and its address under it.
+  const lines: string[] = (e.location ?? "").split("\n").map((l: string) => l.replace(/\s+/g, " ").trim()).filter(Boolean);
+  const isAddress = lines.some((l) => !/^https?:/i.test(l) && ADDRESS.test(l.replace(INDOORS, "")));
+  return isAddress ? `https://maps.apple.com/?q=${encodeURIComponent(lines.join(" "))}` : undefined;
 }
 
 async function draw(size: Size, ctx: Context): Promise<LayoutTree> {
   const now = Date.parse(ctx.now);
-  // The Mac counts the day from its own midnight.
-  const events = await ctx.call("service", "events", { days: 1 });
+  // The Mac counts the days from its own midnight.
+  const events = await ctx.call("service", "events", { days: 2 });
   const today = dayNow(ctx, events.filter((e: any) => !e.all_day).map((e: any) => e.start));
-  const left = events.filter((e: any) => e.all_day || Date.parse(e.end) > now);
+  const left = events.filter((e: any) => e.all_day ? e.start.slice(0, 10) <= today
+    : Date.parse(e.end) > now && (e.start.slice(0, 10) <= today || Date.parse(e.start) < now + SOON_MS));
+  const timed = left.filter((e: any) => !e.all_day);
+  const allDay = left.filter((e: any) => e.all_day);
   const started = (e: any) => !e.all_day && Date.parse(e.start) <= now;
-  const next = left.find((e: any) => !e.all_day && !started(e));
+  const next = timed.find((e: any) => !started(e));
+  const name = (e: any) => e.title || "Untitled event";
   if (size === "bar") {
-    const e = left.find(started) ?? next;
-    return bar(e ? `${started(e) ? "Now:" : clock(e.start)} ${e.title || "New event"}` : "Free");
+    const e = timed.find(started) ?? next;
+    if (!e) return bar(allDay.length ? `All day: ${name(allDay[0])}` : "Free");
+    return bar(`${started(e) ? "Now:" : `${e.start.slice(0, 10) > today ? "Tomorrow " : ""}${clock(e.start)}`} ${name(e)}`);
   }
   const more = left.length - ROWS[size];
   return {
     type: "column",
     children: [
-      ...left.slice(0, ROWS[size]).map((e: any): LayoutTree => ({
-        type: "row_item", title: e.title || "New event",
+      // Those at a set time come first, so what lasts all day can't push the next one off a small widget.
+      ...[...timed, ...allDay].slice(0, ROWS[size]).map((e: any) => ({ e, link: page(e) })).map(({ e, link }): LayoutTree => ({
+        type: "row_item", title: name(e),
         subtitle: [started(e) ? "Now" : e === next && "Next", when(e, today), place(e)].filter(Boolean).join(" · "),
-        action: `open:${page(e)}`,
+        action: link ? `open:${link}` : undefined,
       })),
       ...(left.length ? [] : [{ type: "text", text: "Nothing left today", style: "caption" } as LayoutTree]),
       ...(more > 0 ? [{ type: "text", text: `${more} more`, style: "caption" } as LayoutTree] : []),
@@ -101,5 +156,6 @@ async function draw(size: Size, ctx: Context): Promise<LayoutTree> {
 }
 
 export async function onAction(action: string): Promise<ActionResult> {
-  if (action.startsWith("open:https://")) return { open: action.slice(5) };
+  // The host only opens a lower-case https://.
+  if (/^open:https:\/\//i.test(action)) return { open: `https://${action.slice(13)}` };
 }

@@ -281,8 +281,22 @@ pub fn Store.set_device_status(mut s: Store, id: str, status: str) needs { std.s
     begin(mut s)?
     errdefer rollback(mut s)
     write_one(mut s, "UPDATE devices SET status = ? WHERE id = ?", [txt(status), txt(id)])?
-    if status == "revoked" { let _ = write(mut s, "DELETE FROM auth_sessions WHERE device_id = ?", [txt(id)])? }
+    if status == "revoked" { s.sign_out_device(id, "")? }
     commit(mut s)?
+}
+
+/// Revokes a device for someone who does it with `token`, which keeps working. Every other sign-in used on it ends.
+pub fn Store.revoke_device(mut s: Store, id: str, token: str) needs { std.sys.Fs, one.core.crypto.Sodium } fails { StoreError } {
+    begin(mut s)?
+    errdefer rollback(mut s)
+    write_one(mut s, "UPDATE devices SET status = 'revoked' WHERE id = ?", [txt(id)])?
+    s.sign_out_device(id, token_hash(token))?
+    commit(mut s)?
+}
+
+priv fn Store.sign_out_device(mut s: Store, id: str, kept_hash: str) needs { std.sys.Fs } fails { StoreError } {
+    let _ = write(mut s, "DELETE FROM auth_sessions WHERE token_hash <> ? AND (device_id = ? OR token_hash IN (SELECT token_hash FROM auth_session_devices WHERE device_id = ?))",
+        [txt(kept_hash), txt(id), txt(id)])?
 }
 
 pub fn Store.set_trusted_signers(mut s: Store, id: str, trusted_signers_json: str) needs { std.sys.Fs } fails { StoreError } {
@@ -321,12 +335,25 @@ pub fn Store.get_auth_session(mut s: Store, token: str) -> AuthSession needs { s
     }
 }
 
+/// Notes that `token` is used on a device, so revoking the device ends it. A token can be on several.
+pub fn Store.use_on_device(mut s: Store, token: str, device_id: str) needs { std.sys.Fs, one.core.crypto.Sodium } fails { StoreError } {
+    let _ = write(mut s, "INSERT OR IGNORE INTO auth_session_devices(token_hash, device_id) VALUES(?, ?)", [txt(token_hash(token)), txt(device_id)])?
+}
+
+/// Notes that `token` came from `parent`, so it ends with every device that one is used on.
+pub fn Store.use_where(mut s: Store, token: str, parent: str) needs { std.sys.Fs, one.core.crypto.Sodium } fails { StoreError } {
+    let _ = write(mut s, "INSERT OR IGNORE INTO auth_session_devices(token_hash, device_id) SELECT ?, device_id FROM auth_session_devices WHERE token_hash = ?",
+        [txt(token_hash(token)), txt(token_hash(parent))])?
+}
+
 pub fn Store.delete_auth_session(mut s: Store, token: str) needs { std.sys.Fs, one.core.crypto.Sodium } fails { StoreError } {
     write_one(mut s, "DELETE FROM auth_sessions WHERE token_hash = ?", [txt(token_hash(token))])?
 }
 
 pub fn Store.delete_expired_auth_sessions(mut s: Store) -> i64 needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
-    write(mut s, "DELETE FROM auth_sessions WHERE expires_at <= ?", [int(now_ms())])?
+    let gone = write(mut s, "DELETE FROM auth_sessions WHERE expires_at <= ?", [int(now_ms())])?
+    let _ = write(mut s, "DELETE FROM auth_session_devices WHERE token_hash NOT IN (SELECT token_hash FROM auth_sessions)", [])?
+    gone
 }
 
 // Invites

@@ -11,6 +11,8 @@ pub enum ErrorKind {
     Invalid,
     /// The plugin's code or an outside call failed.
     Failed,
+    /// Its code ran for longer than it may.
+    TimedOut,
 }
 
 @derive(std.Eq, std.Show)
@@ -31,6 +33,7 @@ priv fn error_name(k: ErrorKind) -> str {
         .NotFound => "NotFound",
         .Invalid => "Invalid",
         .Failed => "Failed",
+        .TimedOut => "TimedOut",
     }
 }
 

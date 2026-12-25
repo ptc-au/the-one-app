@@ -1,33 +1,45 @@
 /// The Shell's side of Core's HTTP API. It runs on its own task so a slow server never holds up a frame.
 ///
-/// `GET /api/shell/snapshot` returns the whole picture (see `World`). With the `ETag` of the last one it answers 304 when
-/// nothing changed. `GET /api/shell/session/{id}/message/{message}` returns one message in full.
+/// `GET /api/shell/snapshot` returns the whole picture (see `World`). With `?active=<session>` only that session has all its
+/// messages. With the `ETag` of the last one it answers 304 when nothing changed. `GET /api/shell/session/{id}/message/{message}` returns one message in full.
 /// `POST /api/shell/action` takes `{"action", "id", ...}`; any 2xx means done, anything else has the reason in `error`, and
 /// the Shell reads a new snapshot after it:
-///   thing.save {toml}                         id is the Thing
+///   thing.save {toml, revision}               id is the Thing. Refused when it has another revision by now
 ///   share.set, share.add {name, role}         id is the workspace or session
 ///   share.remove {name}                       id is the workspace or session
 ///   share.private {private}                   id is the workspace or session
 ///   grant.approve, grant.revoke               id is the grant
-///   session.new {driver, title, mode}         id is the workspace; the answer's `id` is the new session
+///   workspace.new {name}                      id is the workspace it goes in; the answer's `id` is the new one
+///   workspace.rename {name}, workspace.delete   id is the workspace
+///   thing.delete                              id is the Thing
+///   thing.new {type, name, url, path}         id is the workspace; the answer's `id` is the new Thing
+///   session.new {driver, title, model, effort, mode, cwd}
+///                                             id is the workspace; the answer's `id` is the new session
 ///   session.send {text}                       id is the session, as in all of these
-///   session.approve {request, allow, always}
-///   session.config {driver, model, effort, mode}
+///   session.approve {request, allow}
+///   session.answer {request, answers}         answers has each question's text and what was picked, or is null
+///   session.unqueue {message_id}
+///   session.config {driver, model, effort, mode, cwd}
 ///   session.rename {title}
-///   session.archive
+///   session.archive, session.unarchive
 ///   session.stop
 ///   session.handoff {device}
 ///   secret.submit {secret, value}             secret is the request
 ///   secret.decline {secret}
 ///   widget.action {tap}                       id is the widget
+/// `PATCH /api/things/{id}` takes `{"name"}` and gives a Thing another name.
+/// `POST /api/auth/invites` takes `{"workspace", "role", "days"}`; the answer's `code` lets one new person in.
+/// `POST /api/auth/logout` ends the token.
 /// Core checks every one of these against the signed-in person's role; the Shell only asks.
 namespace one.shell
 
 pub enum Job {
-    /// `etag` is that of the last snapshot, or empty.
-    Snapshot { etag: str }
+    /// `etag` is that of the last snapshot, or empty. `active` is the one session on screen, or nothing when all of them
+    /// need their messages. `offset` is how many minutes this computer's clock is ahead of UTC.
+    Snapshot { etag: str, active: Option<str>, offset: i64 }
     Action { action: str, id: str, body: str }
     Whole { session: str, message: str }
+    SignOut
 }
 pub struct Answer { job: Job, status: u64, text: str, etag: str }
 
@@ -35,12 +47,17 @@ pub fn core_loop(server: str, token: str, jobs: std.sync.Channel<Job>, answers: 
     loop {
         let job = try { jobs.recv()? } catch { _ => return }
         let req = match job {
-            .Snapshot { .. } => http.ClientRequest.get("$server/api/shell/snapshot")
+            .Snapshot { active, .. } => http.ClientRequest.get("$server/api/shell/snapshot${match active { .Some(id) => "?active=${path_part(id)}", .None => "" }}")
+            // The two things that the Shell's own actions have no word for.
+            .Action { action, id, body } if action == "thing.rename" => http.ClientRequest.patch("$server/api/things/${path_part(id)}").with_json_body("{\"name\":${quoted(new_name(body))}}")
+            .Action { action, body, .. } if action == "share.invite" => http.ClientRequest.post("$server/api/auth/invites").with_json_body(body)
             .Action { body, .. } => http.ClientRequest.post("$server/api/shell/action").with_json_body(body)
+            .SignOut => http.ClientRequest.post("$server/api/auth/logout").with_json_body("{}")
             .Whole { session, message } => http.ClientRequest.get("$server/api/shell/session/${path_part(session)}/message/${path_part(message)}")
         }
         if !token.is_empty() { req = try { http.ClientRequest.with_bearer(move req, token)? } catch { _ => return } }
-        if job is .Snapshot { etag } && !etag.is_empty() { req = try { http.ClientRequest.with_header(move req, "If-None-Match", etag)? } catch { _ => return } }
+        if job is .Snapshot { offset, .. } { req = try { http.ClientRequest.with_header(move req, "X-UTC-Offset-Minutes", "$offset")? } catch { _ => return } }
+        if job is .Snapshot { etag, .. } && !etag.is_empty() { req = try { http.ClientRequest.with_header(move req, "If-None-Match", etag)? } catch { _ => return } }
         req = req.with_timeout(http.ClientTimeout { connect_ms: 2000, headers_ms: 15000, total_ms: 20000, idle_ms: 10000 })
         let got = http.Client.execute_all([move req], 1)
         let answer = match try { Option.Some(got.pop()?) } catch { std.NotFound { .. } => Option<Result<http.ClientResponse, http.ClientError>>.None } {
@@ -70,3 +87,6 @@ pub fn refusal(status: u64, text: str) -> str {
     if !why.is_empty() { return why }
     match status { 0 => "The server didn't answer.", 403 => "You can't do that here.", 404 => "The server can't do that yet.", _ => "The server refused it ($status)." }
 }
+
+/// The name in an action.
+fn new_name(body: str) -> str { try { text_at(std.json.Value.parse(body)?, "name") } catch { _ => "" } }

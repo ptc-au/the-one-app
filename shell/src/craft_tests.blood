@@ -1,0 +1,393 @@
+/// Answering an agent, closing what isn't saved, driving a page, sharing, and the menus by key.
+namespace one.shell
+
+fn chat_of(a: App, session: str) -> Chat { a.chats[a.chat_ix(session) ?? 0].clone() }
+fn session_at(a: App, session: str) -> u64 { a.world.session_ix(session) ?? 0 }
+/// Every call to a page that is waiting to go out.
+fn calls(a: App) -> Vec<(str, str)> { let out: Vec<(str, str)> = []; for job in a.todo { if job is .WebCall { method, params } { out.push((method.clone(), params.clone())) } }; out }
+fn on_page(move kind: ui.InputKind, x: f32, mods: ui.Mods = ui.Mods {}) -> ui.InputEvent { ui.InputEvent { kind, x, y: 20.0, rect: ui.Rect { x: 0.0, y: 0.0, w: 800.0, h: 600.0 }, time_ns: 0, mods } }
+
+test "a double click never answers two approvals" {
+    let a = live_app()
+    let s = session_at(a, "s2")
+    let more = Approval { id: "a2", kind: "command", title: "Then this", command: "rm -rf build", detail: "" }
+    a.world.sessions[s].approvals.push(more)
+    send(mut a, .PickSession { id: "s2" })
+    // A card that only just came up can't be pressed, by the first press or by a second one.
+    for _ in 0..2 { provide { ui.WindowHost } { host_press(mut a, in_chat(a, ["foot", "approval-a1", "go", "allow"])) } }
+    assert sent(a).is_empty() && a.is_cooling()
+    a.now += CARD_WAIT
+    assert !a.is_cooling()
+    provide { ui.WindowHost } { host_press(mut a, in_chat(a, ["foot", "approval-a1", "go", "allow"])) }
+    assert chat_of(a, "s2").card == "a2" && chat_of(a, "s2").answered == ["a1"]
+    // The second card is in the same place, so the second half of a double click lands on it.
+    provide { ui.WindowHost } { host_press(mut a, in_chat(a, ["foot", "approval-a2", "go", "allow"])) }
+    assert !sent(a).contains("a2")
+    a.now += CARD_WAIT - 1
+    send(mut a, .Approve { session: "s2", request: "a2", allow: true })
+    assert !sent(a).contains("a2")
+    a.now += 1
+    // A press meant for the first card says so, and never counts for the second one.
+    send(mut a, .Approve { session: "s2", request: "a1", allow: true })
+    assert !sent(a).contains("a2")
+    send(mut a, .Approve { session: "s2", request: "a2", allow: false })
+    assert sent(a).contains("\"request\":\"a2\",\"allow\":false")
+}
+
+test "an approval shows its detail only without a command, and its changes in full" {
+    let a = demo_app()
+    let ask = Approval { id: "x", kind: "command", title: "Run", command: "npm test", detail: "same again" }
+    assert said_in(a, ask) == "npm test"
+    assert said_in(a, Approval { command: "", ..ask.clone() }) == "same again"
+    let edit = Approval { command: "", files: [FileEdit { path: "a.rs", added: 1, removed: 1, diff: "@@ -1 +1 @@\n-old\n+new" }], ..ask.clone() }
+    let marks = ""
+    for l in asked_lines(a, edit, 600.0) { if l.mark == '+' { marks.push("+") } else if l.mark == '-' { marks.push("-") } }
+    assert marks == "-+"
+    // A long one is all there to scroll through.
+    assert asked_lines(a, Approval { command: std.text.join(["echo $i" for i in 0..80], "\n"), ..ask }, 600.0).len() == 80
+}
+
+fn said_in(a: App, x: Approval) -> str { std.text.join([whole_line(l) for l in asked_lines(a, x, 600.0)], "\n") }
+
+/// Session s2 with two questions: pick one, then pick several.
+fn quiz_app() -> App {
+    let a = live_app()
+    let s = session_at(a, "s2")
+    a.world.sessions[s].approvals = []
+    a.world.sessions[s].status = "needs-input"
+    a.world.sessions[s].quizzes = [Quiz { id: "q1", parts: [Query { text: "Which one?", options: [("Red", "warm"), ("Blue", "")] }, Query { text: "Where?", options: [("Here", ""), ("There", ""), ("Everywhere", "")], many: true }] }]
+    send(mut a, .PickSession { id: "s2" })
+    a.now += CARD_WAIT
+    a
+}
+
+test "questions are answered with a press, a key or your own words" {
+    let a = quiz_app()
+    assert needs_you(a.world.sessions[session_at(a, "s2")]) && chat_of(a, "s2").card == "q1#0"
+    // One press is enough for the first, and the next one waits a moment.
+    provide { ui.WindowHost } { host_press(mut a, in_chat(a, ["foot", "question-q1-0", "options", "option-1"])) }
+    assert chat_of(a, "s2").card == "q1#1" && a.todo.is_empty()
+    send(mut a, .Answer { session: "s2", i: 0 })
+    assert chat_of(a, "s2").quiz.picks[1].is_empty()
+    a.now += CARD_WAIT
+    // Several, by key. Pressed again it is taken back.
+    let alt = ui.Mods { opt: true }
+    type_keys(mut a, [(.Char { ch: '1' }, alt), (.Char { ch: '3' }, alt), (.Char { ch: '1' }, alt), (.Char { ch: '2' }, alt), (.Char { ch: '9' }, alt)], "")
+    assert chat_of(a, "s2").quiz.picks[1] == ["Everywhere", "There"] && chat_of(a, "s2").draft.text.is_empty()
+    a.insert(.Draft { session: "s2" }, " At \"home\" ")
+    provide { ui.WindowHost } { host_press(mut a, in_chat(a, ["foot", "question-q1-1", "go", "next"])) }
+    assert sent(a) == "{\"action\":\"session.answer\",\"id\":\"s2\",\"request\":\"q1\",\"answers\":{\"Which one?\":\"Blue\",\"Where?\":[\"Everywhere\",\"There\",\"At \\\"home\\\"\"]}}\n"
+    assert chat_of(a, "s2").card.is_empty()
+    a.answered("session.answer", "s2", "Too late", "")
+    assert chat_of(a, "s2").card == "q1#1" && chat_of(a, "s2").problem == "Too late"
+
+    // Linux and a Mac send Alt and a number as text.
+    for text in ["2", "™"] {
+        let d = quiz_app()
+        send(mut d, .Draft { session: "s2", ev: on_page(move .Text { text: text.clone() }, 0.0, alt) })
+        assert chat_of(d, "s2").quiz.picks[0] == ["Blue"] && chat_of(d, "s2").draft.text.is_empty()
+    }
+    let b = quiz_app()
+    provide { ui.WindowHost } { host_press(mut b, in_chat(b, ["foot", "question-q1-0", "go", "skip"])) }
+    assert sent(b).contains("\"request\":\"q1\",\"answers\":null")
+    // Your own words take the place of a pick when only one counts.
+    let c = quiz_app()
+    send(mut c, .AnswerNext { session: "s2" })
+    assert chat_of(c, "s2").card == "q1#0"
+    c.insert(.Draft { session: "s2" }, "Green")
+    send(mut c, .Send { session: "s2" })
+    assert chat_of(c, "s2").quiz.picks[0] == ["Green"] && chat_of(c, "s2").draft.text.is_empty()
+}
+
+test "questions read from a snapshot" {
+    let w = try { World.parse("{\"workspaces\":[],\"sessions\":[{\"id\":\"a\",\"status\":\"needs-input\",\"questions\":[{\"id\":\"q\",\"questions\":[{\"question\":\"Which?\",\"header\":\"Pick\",\"multiSelect\":true,\"options\":[{\"label\":\"A\",\"description\":\"first\"},{\"label\":\"B\"}]}]}],\"queued\":[{\"id\":\"m1\",\"text\":\"later\"}]}]}")? } catch { Failure { .. } => World {} }
+    let q = w.sessions[0].quizzes[0]
+    assert q.id == "q" && q.parts[0].text == "Which?" && q.parts[0].many && q.parts[0].options == [("A", "first"), ("B", "")]
+    assert w.sessions[0].queued.len() == 1 && w.sessions[0].queued[0].text == "later"
+}
+
+test "only the box that has the keyboard shows a caret" {
+    let a = live_app()
+    send(mut a, .PickSession { id: "s3" })
+    let left = a.areas[a.at].focused
+    send(mut a, .Show { view: .Settings })
+    send(mut a, .FocusPane { group: left })
+    a.keys = ui.Id.none()
+    // A focused pane isn't enough: the keyboard may be elsewhere.
+    assert !a.has_keys(left)
+    a.keys_moved(a.box_of(left) ?? ui.Id.none())
+    assert a.has_keys(left)
+    send(mut a, .Search { on: true })
+    assert !a.has_keys(left)
+    send(mut a, .Search { on: false })
+    a.keys_moved(palette_field())
+    assert !a.has_keys(left)
+}
+
+test "Stop works while the agent waits for an answer, by button and by Escape" {
+    let a = live_app()
+    send(mut a, .PickSession { id: "s2" })
+    assert a.world.sessions[session_at(a, "s2")].status == "needs-approval"
+    provide { ui.WindowHost } { host_press(mut a, in_chat(a, ["foot", "composer", "tools", "stop"])) }
+    assert sent(a) == "{\"action\":\"session.stop\",\"id\":\"s2\"}\n"
+    let b = quiz_app()
+    type_keys(mut b, [(.Escape, ui.Mods {})], "")
+    assert sent(b) == "{\"action\":\"session.stop\",\"id\":\"s2\"}\n"
+}
+
+test "a wrapped bullet stays inside its room and loses no word" {
+    let words = std.text.join(["word$i" for i in 0..60], " ")
+    for w in [130.0f32, 300.0, WIDE] {
+        let p = paged("- $words\n  - $words", w)
+        for i in 0..60 { assert drawn(p).split("word$i").len() >= 3 }
+        for b in p.blocks { for l in b.lines { let wide: f32 = l.x; for r in l.runs { wide += r.w }; assert wide <= w + 1.0 } }
+    }
+}
+
+test "a waiting message can be taken back" {
+    let a = live_app()
+    let s = session_at(a, "s1")
+    a.world.sessions[s].queued = [Waiting { id: "m1", text: "first" }, Waiting { id: "m2", text: "second" }]
+    send(mut a, .PickSession { id: "s1" })
+    send(mut a, .Unqueue { session: "s1", message: "m1" })
+    assert sent(a) == "{\"action\":\"session.unqueue\",\"id\":\"s1\",\"message_id\":\"m1\"}\n"
+    assert a.world.sessions[s].queued.len() == 1 && a.world.sessions[s].queued[0].id == "m2"
+}
+
+test "closing a file that isn't saved asks first" {
+    let a = live_app()
+    send(mut a, .OpenThing { id: "agents" })
+    let (g, tab) = a.areas[a.at].find(unit_of("agents")) ?? (0, 0)
+    a.units[0].note = Edit.of("changed", true)
+    assert a.units[0].is_dirty()
+    send(mut a, .CloseTab { group: g, tab })
+    assert a.question is .Some(q) && q.title == "Discard unsaved changes?" && a.areas[a.at].find(unit_of("agents")) is .Some(_)
+    send(mut a, .Unask)
+    // By key it asks too, and so does closing the others.
+    send(mut a, .CloseHere)
+    assert a.question is .Some(_)
+    send(mut a, .Unask)
+    send(mut a, .OpenThing { id: "skill" })
+    send(mut a, .CloseOthers { group: g, tab: (a.areas[a.at].find(unit_of("skill")) ?? (0, 0)).1 })
+    assert a.question is .Some(_) && a.units.len() == 2
+    send(mut a, .Confirm)
+    assert a.areas[a.at].find(unit_of("agents")) is .None && a.units.len() == 1 && !a.sure
+    // One that didn't change just closes.
+    send(mut a, .CloseHere)
+    assert a.question is .None && a.units.is_empty()
+}
+
+test "instructions of several lines stay several lines in the file" {
+    for text in ["one", "one\ntwo", "a \"quote\"\n\\ and \"\"\" three\nend\"", "tab\there\n\n"] {
+        let a = live_app()
+        send(mut a, .EditThing { id: "agents" })
+        a.units[0].note = Edit.of(text, true)
+        send(mut a, .SaveThing { thing: "agents" })
+        assert note_in(a.units[0].edit.text) == .Some(text.clone()) && toml_problem(a.units[0].edit.text).is_empty()
+        if text.contains("\n") { assert a.units[0].edit.text.contains("\"\"\"\n") }
+    }
+}
+
+test "Code and terminals open in the folder of the Thing or the session" {
+    let a = live_app()
+    a.dir = "/checkout"
+    a.home_dir = "/home/me"
+    for t in mut a.world.things { if t.id == "repo" { t.path = "~/code/one" } }
+    send(mut a, .OpenThing { id: "repo" })
+    assert a.areas[a.at].current() == .Some(ViewRef.Diff { repo: "/home/me/code/one" })
+    let b = live_app()
+    b.dir = "/checkout"
+    b.home_dir = "/home/me"
+    let s = session_at(b, "s1")
+    b.world.sessions[s].cwd = "/srv/site"
+    send(mut b, .PickSession { id: "s1" })
+    assert b.work_dir() == "/srv/site"
+    send(mut b, .TermHere)
+    assert b.terms.len() == 1 && b.terms[0].dir == "/srv/site"
+    b.world.sessions[s].cwd = ""
+    assert b.work_dir() == "/checkout"
+}
+
+test "the mouse reaches a page as it is: down, moves and up" {
+    let a = with_tabs(1)
+    send(mut a, .PageIn { key: 1, ev: on_page(move .Down { button: .Left, clicks: 1 }, 10.0, ui.Mods { shift: true }) })
+    for x in [20.0f32, 30.0, 40.0] { send(mut a, .PageIn { key: 1, ev: on_page(move .Move, x) }) }
+    send(mut a, .PageIn { key: 1, ev: on_page(move .Up { button: .Left }, 40.0) })
+    let got = calls(a)
+    // Moves that wait behind each other are one move, to the last place.
+    assert got.len() == 3
+    for c in got { assert c.0 == "mouse" && c.1.contains("\"tab\":\"t1\"") }
+    assert got[0].1.contains("\"type\":\"down\"") && got[0].1.contains("\"clicks\":1") && got[0].1.contains("\"modifiers\":\"Shift\"")
+    assert got[1].1.contains("\"type\":\"move\"") && got[1].1.contains("\"x\":40")
+    assert got[2].1.contains("\"type\":\"up\"") && got[2].1.contains("\"button\":\"left\"")
+    // Hovering counts too, without a button.
+    a.todo = []
+    send(mut a, .PageIn { key: 1, ev: on_page(move .Move, 5.0) })
+    assert calls(a).len() == 1
+    // Copy and paste go through the window's clipboard.
+    a.todo = []
+    for ch in [99u32, 120u32, 118u32] { send(mut a, .PageIn { key: 1, ev: on_page(move .Key { key: .Char { ch }, repeat: false }, 5.0, CTRL) }) }
+    assert a.todo.len() == 3 && a.todo[0] is .WebCopy { cut, .. } && !cut && a.todo[1] is .WebCopy { cut: also, .. } && also && a.todo[2] is .WebPaste { .. }
+}
+
+test "a page's own question is answered in the Shell" {
+    let a = with_tabs(1)
+    let shots: Vec<Shot> = []
+    let asks = "[{\"tab\":\"t1\",\"url\":\"https://example.com/0\",\"can_back\":true,\"dialog\":{\"type\":\"prompt\",\"message\":\"Your name?\",\"default\":\"Sam\"}}]"
+    assert take_answer(mut a, .List, answer(asks), mut shots)
+    assert a.page_dialog() == .Some(1u64) && a.covered() && a.web[0].can_back && !a.web[0].can_forward
+    send(mut a, .DialogText { key: 1, text: "Kim" })
+    // Asked about again it is still the same one, with what was typed.
+    let _ = take_answer(mut a, .List, answer(asks), mut shots)
+    assert a.web[0].dialog is .Some(d) && d.text == "Kim"
+    provide { ui.WindowHost } { host_click(mut a, a.w - 20.0, a.h - 20.0, 0) }
+    a.todo = []
+    if a.web[0].dialog is .None { let _ = take_answer(mut a, .List, answer(asks), mut shots) }
+    a.web[0].dialog = .Some(PageDialog { kind: "prompt", message: "Your name?", text: "Kim" })
+    send(mut a, .Dialog { key: 1, accept: true })
+    assert calls(a) == [("dialog", "{\"tab\":\"t1\",\"accept\":true,\"text\":\"Kim\"}")] && a.page_dialog() is .None
+    // A list that was already on its way doesn't bring it back.
+    let _ = take_answer(mut a, .List, answer(asks), mut shots)
+    assert a.page_dialog() is .None
+    a.now += 1000
+    let _ = take_answer(mut a, .List, answer("[{\"tab\":\"t1\",\"dialog\":{\"type\":\"confirm\",\"message\":\"Leave?\"}}]"), mut shots)
+    a.todo = []
+    send(mut a, .Dialog { key: 1, accept: false })
+    assert calls(a) == [("dialog", "{\"tab\":\"t1\",\"accept\":false}")]
+}
+
+test "Find, Stop and the address bar of a page" {
+    let a = with_tabs(1)
+    type_keys(mut a, [(.Char { ch: 'f' }, CTRL)], "")
+    assert a.web[0].find == .Some("")
+    a.todo = []
+    send(mut a, .FindText { key: 1, text: "cat" })
+    send(mut a, .FindStep { key: 1, back: true })
+    assert a.todo.len() == 2 && a.todo[0] is .WebFind { next, .. } && !next && a.todo[1] is .WebFind { back, .. } && back
+    let shots: Vec<Shot> = []
+    let _ = take_answer(mut a, .Find { key: 1 }, answer("{\"matches\":3}"), mut shots)
+    assert a.web[0].matches == .Some(3u64)
+    send(mut a, .FindOff { key: 1 })
+    assert a.web[0].find is .None
+    a.todo = []
+    a.web[0].loading = true
+    send(mut a, .Nav { key: 1, what: "stop" })
+    assert !a.web[0].loading && calls(a)[0].0 == "stop"
+    type_keys(mut a, [(.Char { ch: 'l' }, CTRL)], "")
+    assert a.web[0].typing
+    let n = a.web.len()
+    type_keys(mut a, [(.Char { ch: 't' }, CTRL)], "")
+    assert a.web.len() == n + 1
+    // The One App's own pages go by their name, others by a short address.
+    let b = live_app()
+    b.open_web("builds", "x", "${b.server}/things/builds/")
+    b.open_web("", "x", "https://www.example.com/")
+    b.open_web("", "x", "https://example.com/a/")
+    assert page_name(b, b.web[0]) == "Build Status" && page_name(b, b.web[1]) == "example.com" && page_name(b, b.web[2]) == "example.com/a/"
+}
+
+test "Share asks before it lets in everyone, makes an admin, or changes you" {
+    let a = live_app()
+    send(mut a, .Share { target: "one" })
+    send(mut a, .Role { name: "Priya", role: "viewer" })
+    assert a.question is .None && sent(a).contains("\"name\":\"Priya\",\"role\":\"viewer\"")
+    let risky: Vec<(Msg, str)> = [(.Role { name: "Priya", role: "admin" }, "share.set"), (.Role { name: "Andre", role: "viewer" }, "share.set"), (.ShareRemove { name: "Andre" }, "share.remove")]
+    for (msg, action) in risky {
+        a.todo = []
+        send(mut a, msg.clone())
+        assert a.question is .Some(_) && sent(a).is_empty()
+        send(mut a, .Unask)
+        send(mut a, msg.clone())
+        send(mut a, .Confirm)
+        assert a.question is .None && sent(a).contains(action)
+    }
+    a.todo = []
+    send(mut a, .ShareName { text: "Everyone at PTC" })
+    send(mut a, .ShareAdd)
+    assert a.question is .Some(q) && q.title == "Share with Everyone at PTC?" && sent(a).is_empty()
+    send(mut a, .Confirm)
+    assert sent(a).contains("share.add")
+}
+
+test "the arrow keys and Enter work in a menu" {
+    let a = live_app()
+    send(mut a, .Pick { id: "one" })
+    let g = a.areas[a.at].focused
+    send(mut a, .OpenMenu { menu: Menu { kind: .New, group: g } })
+    let rows = a.menu_choices()
+    assert rows.len() == 4
+    let none = ui.Mods {}
+    type_keys(mut a, [(.Down, none)], "")
+    assert a.menu_at == .Some(0u64)
+    type_keys(mut a, [(.Up, none)], "")
+    assert a.menu_at == .Some(3u64)
+    type_keys(mut a, [(.Down, none), (.Down, none), (.Enter, none)], "")
+    assert a.menu is .None && views_here(a) == "things [diff]"
+    // Rows that can't be used are passed over, and Escape closes it.
+    let s = session_at(a, "s1")
+    a.world.devices[1].online = false
+    send(mut a, .OpenMenu { menu: Menu { kind: .Device, group: a.areas[a.at].focused, session: "s1" } })
+    assert a.menu_next(1) is .None
+    a.world.devices[1].online = true
+    assert a.menu_next(1) is .Some(_) && a.menu_next(1) == a.menu_next(-1) && a.world.sessions[s].device == "linux-box"
+    type_keys(mut a, [(.Escape, none)], "")
+    assert a.menu is .None
+}
+
+test "an archived session can be brought back" {
+    let a = live_app()
+    send(mut a, .Archive { session: "s4" })
+    assert a.undo is .Some(u) && u.id == "s4" && sent(a) == "{\"action\":\"session.archive\",\"id\":\"s4\"}\n"
+    a.todo = []
+    provide { ui.WindowHost } { host_press(mut a, ui.key("root").child("undo").child("card").child("go")) }
+    assert a.undo is .None && sent(a) == "{\"action\":\"session.unarchive\",\"id\":\"s4\"}\n"
+}
+
+test "a new workspace or Thing asks for a name, and where it is" {
+    let a = live_app()
+    send(mut a, .Pick { id: "one" })
+    assert a.found("new workspace")[0].msg is .Name { kind } && kind == "workspace"
+    send(mut a, .Name { kind: "workspace" })
+    send(mut a, .NameDone)
+    assert a.todo.is_empty()
+    send(mut a, .NameText { text: " Trips " })
+    send(mut a, .NameDone)
+    send(mut a, .NameDone)
+    assert sent(a) == "{\"action\":\"workspace.new\",\"id\":\"one\",\"name\":\"Trips\"}\n"
+    // What Core says about it shows in the same place, and nothing typed is lost.
+    a.answered("workspace.new", "one", "You can't do that here.", "")
+    assert a.naming is .Some(n) && n.problem == "You can't do that here." && n.name == " Trips " && !n.asked
+    a.todo = []
+    send(mut a, .Name { kind: "link" })
+    send(mut a, .NameText { text: "Docs" })
+    send(mut a, .NameDone)
+    assert a.todo.is_empty() && a.naming is .Some(m) && !m.problem.is_empty()
+    send(mut a, .NamePlace { text: "example.com" })
+    send(mut a, .NameDone)
+    assert sent(a).contains("\"type\":\"link\",\"name\":\"Docs\",\"config\":{\"url\":\"https://example.com\"}")
+}
+
+fn turn_of(id: str) -> Turn { Turn { id: id.clone(), role: "user", text: id.clone() } }
+
+test "a short snapshot keeps the messages from before" {
+    let old = World { sessions: [Session { id: "a", workspace: "", title: "", driver: "", device: "", turns: [turn_of("1"), turn_of("2"), turn_of("3")] }] }
+    let new = World { sessions: [Session { id: "a", workspace: "", title: "", driver: "", device: "", has_earlier: true, turns: [turn_of("3"), turn_of("4")] }] }
+    new.keep_turns(old)
+    assert std.text.join([t.id.clone() for t in new.sessions[0].turns], " ") == "1 2 3 4" && !new.sessions[0].has_earlier
+    // Only the session on screen comes with all of its messages, unless there are two.
+    let a = live_app()
+    send(mut a, .PickSession { id: "s1" })
+    assert a.active_session() == .Some("s1")
+    send(mut a, .Pick { id: "one" })
+    assert a.active_session() == .Some("")
+}
+
+test "the fonts are looked for beside the program first" {
+    let places = font_places("", "/opt/one/bin/one-shell")
+    assert places[0] == "/opt/one/bin/fonts" && places.contains("/opt/one/bin/../Resources/fonts") && places.contains("/opt/one/bin/../shell/fonts") && places.contains("./shell/fonts") && places.contains("./fonts")
+    assert font_places("/my/fonts", "/bin/one-shell")[0] == "/my/fonts"
+}
+
+test "permissions are said in plain English" {
+    for (scope, said) in [("enroll", "Use the One App on this device"), ("imessage:read", "Read your iMessages"), ("gmail:send", "Send email as you"), ("terminal:run", "Run any command"), ("screen:view", "See your screen"), ("something:odd", "something:odd")] { assert scope_label(scope) == said }
+}

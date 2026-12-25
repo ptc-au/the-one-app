@@ -1,4 +1,4 @@
-/// The Sessions tab, driven through the same functions as `ios_tests.blood`.
+/// Conversations, driven through the same functions as `ios_tests.blood`.
 namespace one.shell_ios
 
 /// Five sessions. "Old idea" is the newest of the quiet ones and "Deploy" waits for a person.
@@ -7,7 +7,7 @@ const TEAM: str = r#"{"user":{"name":"Andre"},
 "things":[],"members":[],"grants":[],"widgets":[],
 "devices":[{"id":"linux","name":"Linux Box","os":"linux","online":true,"fingerprint":"A"},{"id":"mac","name":"MacBook Air","os":"macos","online":false,"fingerprint":"B"}],
 "catalog":[
- {"device":"linux","driver":"claude-code","title":"Claude Code","ready":true,"problem":"","modes":["approval-required","full-access","plan"],
+ {"device":"linux","driver":"claude-code","title":"Claude Code","ready":true,"problem":"","default_model":"opus","modes":["approval-required","full-access","plan"],
   "models":[{"id":"opus","title":"Opus","efforts":["low","high"]},{"id":"sonnet","title":"Sonnet","efforts":[]}]},
  {"device":"linux","driver":"codex","title":"Codex","ready":false,"problem":"Codex isn't signed in","modes":["full-access"],"models":[]}],
 "sessions":[
@@ -34,8 +34,7 @@ const NOW: str = "{\"host\":{\"now\":1766665000000}}"
 
 fn Host.team() -> Host needs { ui.WindowHost } {
     let t = Host.open("")
-    assert t.world("{\"host\":{\"server\":\"http://100.71.215.84:8780\"}}") && t.world(NOW) && t.world(TEAM)
-    t.tap("Sessions")
+    assert t.world("{\"host\":{\"server\":\"https://100.71.215.84:8780\"}}") && t.world(NOW) && t.world(TEAM)
     t
 }
 fn Host.top(t: Host, label: str) -> f32 { match t.find(label) { .Some((_, y)) => y, .None => { dbg(label.clone()); assert false; 0.0 } } }
@@ -73,14 +72,16 @@ fn Host.disabled(t: Host, label: str) -> bool {
 }
 fn Host.with(mut t: Host, json: str) -> bool needs { ui.WindowHost } { t.world(json) }
 
-test "the tab opens on a list, with what needs a person first" {
+test "what needs a person comes first, and in each workspace what works, then the newest" {
     provide { ui.WindowHost } {
         let t = Host.team()
-        assert t.top("Needs you") < t.top("Deploy") && t.top("Deploy") < t.top("Working")
-        assert t.top("Working") < t.top("Match receipts") && t.top("Match receipts") < t.top("Recent")
-        // The newest first.
-        assert t.top("Recent") < t.top("Old idea") && t.top("Old idea") < t.top("Broken") && t.top("Broken") < t.top("Read me")
-        assert !t.shows("Back to sessions") && t.shows("Settings")
+        assert t.top("Needs you") < t.top("Deploy") && t.top("Deploy") < t.top("Home")
+        assert t.top("Home") < t.top("Old idea") && t.top("Old idea") < t.top("Broken") && t.top("Broken") < t.top("Read me")
+        assert t.top("Read me") < t.top("ptc") && t.top("Claims") < t.top("Match receipts")
+        // One word says how each is doing.
+        for (name, word) in [("Deploy", "2 requests"), ("Match receipts", "Working"), ("Broken", "Failed"), ("Old idea", "1h")] { assert t.value(name) == word }
+        t.tap("Home")
+        assert t.value("Deploy") == "Needs you" && t.top("Deploy") < t.top("Old idea")
         assert phone_close(t.h)
     }
 }
@@ -115,7 +116,7 @@ test "a session opens over the list and Back returns to it" {
         let t = Host.team()
         t.tap("Old idea")
         assert t.shows("Any **news**?") && !t.shows("Broken") && !t.shows("Settings")
-        t.tap("Back to sessions")
+        t.tap("Back")
         assert t.shows("Broken") && t.shows("Settings")
         // The swipe from the left edge does the same.
         t.tap("Old idea")
@@ -127,28 +128,14 @@ test "a session opens over the list and Back returns to it" {
     }
 }
 
-test "the tab counts the sessions that need a person" {
-    provide { ui.WindowHost } {
-        let t = Host.team()
-        t.tap("Things")
-        let p = std.hot.box_take<Phone>(t.h)
-        assert p.app.waiting() == 1
-        std.hot.box_put<Phone>(t.h, move p)
-        assert t.world(TEAM.replace("\"error\":\"\",", "\"secret\":{\"id\":\"k\",\"label\":\"Key\",\"allow\":\"\"},"))
-        let p = std.hot.box_take<Phone>(t.h)
-        assert p.app.waiting() == 2
-        std.hot.box_put<Phone>(t.h, move p)
-        assert phone_close(t.h)
-    }
-}
-
 test "New session: the prompt comes first, and Start makes the session and sends it" {
     provide { ui.WindowHost } {
         let t = Host.team()
         t.tap("New session")
         for name in ["Workspace", "Agent", "Device", "Access", "Start session"] { assert t.shows(name) }
-        // Ready to type without a tap.
-        assert t.field().contains("\"kind\":\"text\"") && t.top("What should it do?") < t.top("Agent")
+        // The keyboard is up at once, for the prompt.
+        assert t.field().contains("First message") && t.top("What should it do?") < t.top("Agent") && t.value("Access") == "Full access, Never asks"
+        assert t.field().contains("\"kind\":\"text\"")
         t.write("Find the receipts")
         t.tap("Workspace")
         t.tap("Claims")
@@ -160,7 +147,7 @@ test "New session: the prompt comes first, and Start makes the session and sends
         assert t.world("{\"host\":{\"created\":\"fresh\"}}") && t.shows("Starting…")
         assert sent(t) == ("fresh", "Find the receipts")
         assert t.world(TEAM.replace("\"sessions\":[", "\"sessions\":[{\"id\":\"fresh\",\"workspace\":\"claims\",\"title\":\"Fresh one\",\"driver\":\"claude-code\",\"device\":\"linux\",\"status\":\"idle\",\"messages\":[]},"))
-        assert t.shows("Fresh one") && t.shows("Message") && t.shows("Back to sessions") && t.shows("Sending…") && t.action().is_empty()
+        assert t.shows("Fresh one") && t.shows("Message") && t.shows("Back") && t.shows("Sending…") && t.action().is_empty()
         assert phone_close(t.h)
     }
 }
@@ -176,6 +163,7 @@ test "New session: an agent that isn't ready says why, and a refusal comes back 
     provide { ui.WindowHost } {
         let t = Host.team()
         t.tap("New session")
+        t.write("Find the receipts")
         t.tap("Agent")
         t.tap("Codex")
         t.tap("Start session")
@@ -216,8 +204,6 @@ test "session settings: model, effort, access, agent, name and archive" {
         t.tap("Save")
         assert t.action() == "{\"action\":\"session.rename\",\"id\":\"doc\",\"title\":\"Guide\"}" && t.field().is_empty()
         t.update(.Archive)
-        t.yes("Archive 'Guide'?", "Archive")
-        assert t.action() == "{\"action\":\"session.archive\",\"id\":\"doc\"}"
         t.frame()
         assert t.shows("Broken")
         assert phone_close(t.h)
@@ -234,7 +220,7 @@ test "handoff goes to a device that is online, and never in the middle of a turn
         t.frame()
         assert t.shows("Stop the turn first")
         t.tap("Done")
-        t.tap("Back to sessions")
+        t.tap("Back")
         t.tap("Read me")
         t.tap("Session settings")
         t.update(.Choose { slot: .Device, id: "mac" })
@@ -247,22 +233,22 @@ test "handoff goes to a device that is online, and never in the middle of a turn
     }
 }
 
-test "an approval shows its command, counts, and answers with Allow, Always or Deny" {
+test "an approval shows its command, counts, and answers with Allow or Deny" {
     provide { ui.WindowHost } {
-        for (label, tail) in [("Allow", "\"allow\":true,\"always\":false"), ("Always (this turn)", "\"allow\":true,\"always\":true"), ("Deny", "\"allow\":false,\"always\":false")] {
+        for (label, allow) in [("Allow", true), ("Deny", false)] {
             let t = Host.team()
             t.tap("Deploy")
-            assert t.shows("rm -rf build") && t.shows("Request 1 of 2")
+            assert t.shows("rm -rf build") && t.shows("1 of 2") && !t.shows("Always (this turn)")
             t.wait(500)
             t.tap(label)
             let body = t.action()
-            assert body == "{\"action\":\"session.approve\",\"id\":\"ask\",\"request\":\"41:7\",$tail}"
+            assert body == "{\"action\":\"session.approve\",\"id\":\"ask\",\"request\":\"41:7\",\"allow\":$allow,\"always\":false}"
             t.wait(800)
-            assert t.shows("make ship") && t.shows("Request 2 of 2") && !t.shows("rm -rf build")
+            assert t.shows("make ship") && t.shows("2 of 2") && !t.shows("rm -rf build")
             // The server didn't take it, so it is asked again.
             assert t.world("{\"host\":{\"notice\":\"Couldn't reach the server\",\"failed\":$body}}")
             t.wait(20)
-            assert t.shows("rm -rf build") && t.shows("Request 1 of 2")
+            assert t.shows("rm -rf build") && t.shows("1 of 2")
             assert phone_close(t.h)
         }
     }
@@ -278,14 +264,14 @@ test "a second tap on Allow never answers the next request" {
         t.wait(500)
         let .Some((x, y)) = t.find("Allow") else { assert false; return }
         t.press(x, y)
-        assert t.action().contains("\"request\":\"41:7\"") && t.shows("Answering…") && !t.shows("make ship")
+        assert t.action().contains("\"request\":\"41:7\"") && t.shows("Allowed") && !t.shows("make ship")
         // The same spot, again and again, also after a snapshot without the first request.
         for _ in 0..5 { t.press(x, y); t.wait(40) }
         assert t.world(TEAM.replace("{\"id\":\"41:7\",\"tool\":\"Bash\",\"kind\":\"command\",\"title\":\"Run a command\",\"command\":\"rm -rf build\",\"detail\":\"\",\"at\":1766600000000},", ""))
         for _ in 0..2 { t.press(x, y); t.wait(20) }
         assert t.action().is_empty() && !t.shows("make ship")
         t.wait(900)
-        assert t.shows("make ship") && t.shows("Request 2 of 2") && t.disabled("Allow")
+        assert t.shows("make ship") && t.shows("2 of 2") && t.disabled("Allow")
         t.press(x, y)
         assert t.action().is_empty()
         t.wait(500)
@@ -302,7 +288,8 @@ test "a session that waits for approval is still at work" {
         let t = Host.team()
         assert t.world(TEAM.replace("\"text\":\"Ship it\"}", "\"text\":\"Ship it\"},{\"id\":\"21\",\"role\":\"assistant\",\"kind\":\"text\",\"text\":\"On it\"}"))
         t.tap("Deploy")
-        assert t.shows("Waiting for approval") && t.shows("On it") && !t.shows("Copy reply") && phone_busy(t.h)
+        // The card says what it waits for.
+        assert !t.shows("Waiting for approval") && t.shows("Allow") && t.shows("On it") && phone_busy(t.h)
         t.tap("Stop")
         assert t.action() == "{\"action\":\"session.stop\",\"id\":\"ask\"}"
         assert phone_close(t.h)
@@ -317,6 +304,33 @@ test "an edit to approve shows as a diff" {
     assert [r.rgb for r in p.pieces[0].runs if r.text == "-two" || r.text == "+three"] == [BAD, GOOD]
 }
 
+test "an edit to approve is called an edit where its session is listed, not a command" {
+    let edit = Approval { id: "1", tool: "Edit", title: "/src/deploy.toml", command: "/src/deploy.toml", detail: "", change: "@@ /src/deploy.toml\n-a\n+b" }
+    assert edit.edit() == "Edit deploy.toml"
+    // What it would really change says it, not the agent's own words.
+    assert Approval { command: "", title: "Update two files", ..edit.clone() }.edit() == "Edit deploy.toml"
+    assert Approval { command: "", title: "", change: "-a\n+b", ..edit }.edit() == "Edit files"
+    provide { ui.WindowHost } {
+        let t = Host.team()
+        let was = "\"title\":\"Run a command\",\"command\":\"rm -rf build\",\"detail\":\"\""
+        assert TEAM.contains(was)
+        assert t.world(TEAM.replace(was, "\"title\":\"deploy.toml\",\"command\":\"deploy.toml\",\"detail\":{\"file_path\":\"deploy.toml\",\"old_string\":\"a\",\"new_string\":\"b\"}"))
+        let p = std.hot.box_take<Phone>(t.h)
+        let said = p.app.previews.get_cloned("ask") ?? ""
+        std.hot.box_put<Phone>(t.h, move p)
+        assert said == "Edit deploy.toml"
+        assert phone_close(t.h)
+    }
+}
+
+test "the mark under code that slides stays clear of its round corners" {
+    let code = lay("```sh\n${"word ".repeat(200)}end\n```", .Reply, 358.0, |s, _, _| s.len().to_f32() * 8.0).pieces[0].clone()
+    assert code.shape is .Code && code.over > 0.0
+    let window = 358.0 - CODE_PAD
+    let (from, to) = (slide_bar(code, window, 0.0, code.h), slide_bar(code, window, code.over, code.h))
+    assert from.x == CODE_PAD && std.f32.abs(to.x + to.w - window) < 0.1 && from.y + from.h < code.h - 4.0 && from.y > code.h - CODE_PAD
+}
+
 test "approval buttons are big enough for a finger" {
     provide { ui.WindowHost } {
         let t = Host.team()
@@ -326,10 +340,10 @@ test "approval buttons are big enough for a finger" {
         let seen: u64 = 0
         for n in p.surface.shell.a11y_nodes {
             let name = std.text.from_utf8_lossy(bytes[n.label_at.to_u64()..n.label_at.to_u64() + n.label_len.to_u64()])
-            if name == "Allow" || name == "Always (this turn)" || name == "Deny" { assert n.h >= TOUCH && n.w >= TOUCH; seen += 1 }
+            if name == "Allow" || name == "Deny" { assert n.h >= BUTTON_H && n.w >= TOUCH; seen += 1 }
         }
         std.hot.box_put<Phone>(t.h, move p)
-        assert seen == 3
+        assert seen == 2
         assert phone_close(t.h)
     }
 }
@@ -337,10 +351,15 @@ test "approval buttons are big enough for a finger" {
 test "a long command can be read in full before it is allowed" {
     provide { ui.WindowHost } {
         let t = Host.team()
-        assert t.world(TEAM.replace("rm -rf build", "a\\nb\\nc\\nd\\ne\\nf\\ng\\nh"))
+        assert t.world(TEAM.replace("rm -rf build", "a\\nb\\nc\\nd\\ne\\nf\\ng\\nh\\ni\\nj\\nk"))
         t.tap("Deploy")
-        t.tap("Show 2 more lines")
+        t.tap("Show 3 more lines")
         assert t.shows("Show less") && t.shows("Allow")
+        // The words are near the bottom of what can be tapped, under the command.
+        let (x, y, w, h) = t.place("Show less")
+        assert t.place("Allow").1 - (y + h) <= 14.5
+        t.press(x + w / 2.0, y + h - 8.0)
+        assert t.shows("Show 3 more lines")
         assert phone_close(t.h)
     }
 }
@@ -357,9 +376,9 @@ test "an approval waits for the server to be there" {
     }
 }
 
-test "only a tool that worked gets a check mark" {
-    for state in [ToolState.Unknown, .Running, .Failed, .Denied, .Stopped] { assert tool_mark(state).0 != "checkmark" }
-    assert tool_mark(.Ok).0 == "checkmark"
+test "a tool that worked says nothing, and no other state passes for it" {
+    for state in [ToolState.Running, .Failed, .Denied, .Stopped] { assert tool_word(state).1 }
+    assert tool_word(.Ok) == ("Done", false) && tool_word(.Unknown) == ("Tool", false)
     let w = World.read(std.json.Value.parse(TEAM)?)?
     let states = [t.state for m in w.sessions[1].messages if m.tool is .Some(t)]
     assert states == [ToolState.Ok, .Failed, .Denied, .Running, .Stopped]
@@ -374,10 +393,11 @@ test "a tool opens to its command, output and exit code" {
     provide { ui.WindowHost } {
         let t = Host.team()
         t.tap("Match receipts")
+        t.tap("Ran 4 steps · 1 failed · 1 denied")
         for label in ["Done: ls -la", "Failed: bun test", "Denied: src/a.ts", "Running: sleep 60", "Stopped: make"] { assert t.shows(label) }
         assert !t.shows("1 fail")
         t.tap("Failed: bun test")
-        assert t.shows("1 fail") && t.shows("bun test") && t.shows("Exit code 2") && t.shows("Show all")
+        assert t.shows("1 fail") && t.shows("Exit code 2") && t.shows("Show all")
         t.tap("Show all")
         assert t.url() == "${MESSAGE_URL}{\"session\":\"run\",\"id\":\"13\"}" && t.shows("Loading…")
         assert t.world("{\"host\":{\"message\":{\"session\":\"run\",\"id\":\"13\",\"message\":{\"id\":\"13\",\"role\":\"tool\",\"kind\":\"tool\",\"tool\":{\"title\":\"bun test\",\"status\":\"failed\",\"ended_at\":1766664991600,\"exit_code\":2,\"output\":\"all of it\"}}}}}")
@@ -395,17 +415,15 @@ test "a diff is coloured line by line" {
     assert [r.rgb for r in p.pieces[0].runs] == [BLUE, BAD, GOOD, T2]
 }
 
-test "many tools in a row fold, and say how many failed" {
+test "tools in a row are one line, and those still running show" {
     provide { ui.WindowHost } {
         let t = Host.team()
-        let more = ",{\"id\":\"17\",\"role\":\"tool\",\"kind\":\"tool\",\"tool\":{\"title\":\"last\",\"status\":\"ok\"}}]},\n {\"id\":\"ask\""
-        assert t.world(TEAM.replace("]},\n {\"id\":\"ask\"", more))
         t.tap("Match receipts")
-        assert t.shows("3 earlier steps, 2 failed") && t.shows("Done: last") && !t.shows("Done: ls -la")
-        t.tap("3 earlier steps, 2 failed")
-        t.update(.Fold { key: "11" })
-        t.frame()
-        assert t.shows("Failed: bun test")
+        assert t.shows("Ran 4 steps · 1 failed · 1 denied") && t.shows("Running: sleep 60") && !t.shows("Done: ls -la")
+        t.tap("Ran 4 steps · 1 failed · 1 denied")
+        assert t.shows("Done: ls -la") && t.shows("Failed: bun test")
+        t.tap("Ran 4 steps · 1 failed · 1 denied")
+        assert !t.shows("Done: ls -la")
         assert phone_close(t.h)
     }
 }
@@ -499,13 +517,13 @@ test "each session keeps its own draft, and a refused message comes back" {
         t.tap("Message")
         t.write("for the readme")
         t.tap("Close keyboard")
-        t.tap("Back to sessions")
+        t.tap("Back")
         t.tap("Old idea")
         t.tap("Message")
         assert t.draft().is_empty()
         t.write("for the idea")
         t.tap("Close keyboard")
-        t.tap("Back to sessions")
+        t.tap("Back")
         t.tap("Read me")
         t.tap("Message")
         assert t.draft() == "for the readme"
@@ -527,9 +545,11 @@ test "each session keeps its own draft, and a refused message comes back" {
 test "a tap in the conversation closes the keyboard, and a waiting approval stays in sight" {
     provide { ui.WindowHost } {
         let t = Host.team()
+        assert t.world(TEAM.replace("\"approvals\":[", "\"later\":["))
         t.tap("Deploy")
         t.tap("Message")
-        assert t.shows("2 approvals waiting") && !t.shows("Allow")
+        assert t.world(TEAM)
+        assert t.shows("2 requests waiting") && !t.shows("Allow")
         t.tap("Close keyboard")
         assert t.field().is_empty() && t.shows("Allow")
         assert phone_close(t.h)
@@ -601,7 +621,7 @@ test "code and replies copy, and links only open web pages" {
         t.tap("Read me")
         t.tap("Copy code")
         assert t.url() == "${COPY_URL}ls\n  -la" && t.shows("Copied")
-        t.tap("Copy reply")
+        t.copies("bad")
         assert t.url().starts_with("${COPY_URL}See [docs]")
         t.update(.Link { url: "https://example.com/a" })
         assert t.url() == "https://example.com/a"
@@ -614,8 +634,8 @@ test "code and replies copy, and links only open web pages" {
 test "last time's snapshot fills a cold start but can't be acted on" {
     provide { ui.WindowHost } {
         let t = Host.open("")
-        assert t.world("{\"host\":{\"server\":\"http://100.71.215.84:8780\",\"cached\":$TEAM}}")
-        t.open_chat("Deploy")
+        assert t.world("{\"host\":{\"server\":\"https://100.71.215.84:8780\",\"cached\":$TEAM}}")
+        t.tap("Deploy")
         assert t.shows("rm -rf build")
         t.wait(500)
         t.tap("Allow")
@@ -629,7 +649,7 @@ test "last time's snapshot fills a cold start but can't be acted on" {
 
 test "workspaces keep their tree, and a loop doesn't hang" {
     let w = World.read(std.json.Value.parse(TEAM)?)?
-    assert w.tree() == [(0u64, 0u64), (1, 0), (2, 1)] && w.path("claims") == "ptc › Claims" && w.path("nowhere") == ""
+    assert w.tree() == [(0u64, 0u64), (1, 0), (2, 1)] && w.path("claims") == "ptc / Claims" && w.path("nowhere") == ""
     w.workspaces[1].parent = "claims"
     let _ = w.path("claims")
     assert w.tree() == [(0u64, 0u64)]
@@ -653,7 +673,7 @@ test "the open session and what was typed come back after a restart" {
         assert again.saved() == saved
         // An old copy without the session doesn't close it, only the server's word does.
         assert again.world("{\"host\":{\"cached\":$SNAPSHOT}}") && again.world(TEAM)
-        assert again.shows("Back to sessions") && again.value("Message") == "half a \"thought\"" && again.action().is_empty()
+        assert again.shows("Back") && again.value("Message") == "half a \"thought\"" && again.action().is_empty()
         assert phone_close(t.h) && phone_close(again.h)
     }
 }
@@ -701,15 +721,16 @@ test "wide code and tables slide sideways and never break a word" {
 test "searching the list keeps the sessions with every word" {
     provide { ui.WindowHost } {
         let t = Host.team()
-        t.tap("Search sessions")
+        t.tap("Search")
         assert t.field().contains("\"kind\":\"search\"")
         t.write("linux IDEA")
         assert t.shows("Old idea") && !t.shows("Broken") && !t.shows("Working")
         t.write("zzz")
-        assert t.shows("No sessions match")
+        assert t.shows("Nothing matches")
         t.tap("Clear search")
         assert t.shows("Broken") && t.field().is_empty()
-        t.tap("Refresh")
+        t.update(.Refresh)
+        t.frame()
         assert t.url() == RECONNECT_URL && t.shows("Refreshing…")
         assert t.world(TEAM) && !t.shows("Refreshing…")
         assert phone_close(t.h)
@@ -720,8 +741,14 @@ test "your own messages copy too" {
     provide { ui.WindowHost } {
         let t = Host.team()
         t.tap("Old idea")
-        t.tap("Copy message")
-        assert t.url() == "${COPY_URL}Any **news**?"
+        // A tap leaves the clipboard alone, also one that puts the keyboard away.
+        t.tap("Any **news**?")
+        assert t.url().is_empty() && !t.shows("Copied") && !t.shows("Copy message")
+        t.tap("Message")
+        t.tap("Any **news**?")
+        assert t.url().is_empty() && !t.shows("Copied") && t.field().is_empty()
+        t.copies("Any **news**?")
+        assert t.url() == "${COPY_URL}Any **news**?" && t.shows("Copied") && t.shows("Any **news**?")
         assert phone_close(t.h)
     }
 }
@@ -733,6 +760,7 @@ test "long output shows its start until all of it is asked for" {
         for i in 0..80 { long.push("row $i\\n") }
         assert t.world(TEAM.replace("\"output\":\"total 4\"", "\"output\":\"$long\""))
         t.tap("Match receipts")
+        t.tap("Ran 4 steps · 1 failed · 1 denied")
         t.tap("Done: ls -la")
         t.tap("Jump to latest")
         t.wait(400)
@@ -740,6 +768,197 @@ test "long output shows its start until all of it is asked for" {
         t.tap("Jump to latest")
         t.wait(400)
         assert t.shows("Show less") && t.url().is_empty()
+        assert phone_close(t.h)
+    }
+}
+
+/// "Deploy" asks two questions instead: one answer to the first, and any number to the second.
+fn asking() -> str {
+    let from = TEAM.find("\"approvals\":[") ?? 0
+    let rest: view str = TEAM[from..TEAM.len()]
+    let to = from + (rest.find("]}") ?? 0) + 1
+    "${TEAM[0..from]}\"questions\":[{\"id\":\"0:q1\",\"at\":1,\"questions\":[{\"question\":\"Which \\\"db\\\"?\",\"header\":\"DB\",\"options\":[{\"label\":\"SQLite\",\"description\":\"One file\"},{\"label\":\"Postgres\",\"description\":\"\"}],\"multi_select\":false},{\"question\":\"Extras?\",\"header\":\"\",\"options\":[{\"label\":\"Logs\"},{\"label\":\"Backups\"}],\"multi_select\":true}]}]${TEAM[to..TEAM.len()]}".replace("needs-approval", "needs-input")
+}
+
+test "a question is answered one step at a time, with a suggestion or the person's own words" {
+    provide { ui.WindowHost } {
+        let t = Host.team()
+        assert t.world(asking()) && t.value("Deploy") == "Question"
+        t.tap("Deploy")
+        assert t.shows("Which \"db\"?") && t.shows("1 of 2") && !t.shows("Waiting for an answer") && t.value("SQLite") == "One file"
+        t.wait(500)
+        assert t.disabled("Next")
+        t.tap("SQLite")
+        // Their own words take its place.
+        t.tap("Your own answer")
+        assert t.field().contains("\"kind\":\"line\"") && !t.shows("Message")
+        t.write("DuckDB")
+        t.tap("Next")
+        assert t.action().is_empty() && t.shows("Extras?") && t.shows("2 of 2") && t.field().is_empty() && t.disabled("Answer")
+        t.wait(500)
+        t.tap("Logs")
+        t.tap("Backups")
+        t.tap("Answer")
+        let body = t.action()
+        assert body == "{\"action\":\"session.answer\",\"id\":\"ask\",\"request\":\"0:q1\",\"answers\":{\"Which \\\"db\\\"?\":\"DuckDB\",\"Extras?\":[\"Logs\",\"Backups\"]}}"
+        assert t.shows("Answered")
+        t.wait(800)
+        assert !t.shows("Extras?")
+        // The server didn't take it, so it is still there as it was answered.
+        assert t.world("{\"host\":{\"notice\":\"No\",\"failed\":$body}}")
+        t.wait(500)
+        t.tap("Answer")
+        assert t.action() == body
+        assert phone_close(t.h)
+    }
+}
+
+test "a question only takes a tap once it has been read, and can be skipped" {
+    provide { ui.WindowHost } {
+        let t = Host.team()
+        assert t.world(asking())
+        t.tap("Deploy")
+        t.tap("Skip")
+        t.tap("SQLite")
+        assert t.action().is_empty() && t.disabled("Next")
+        t.wait(500)
+        t.tap("SQLite")
+        t.tap("Next")
+        t.tap("Skip")
+        assert t.action().is_empty() && t.shows("Extras?")
+        t.wait(500)
+        // Only this one is skipped, and the answer to the first still counts.
+        t.tap("Skip")
+        assert t.action() == "{\"action\":\"session.answer\",\"id\":\"ask\",\"request\":\"0:q1\",\"answers\":{\"Which \\\"db\\\"?\":\"SQLite\"}}"
+        assert phone_close(t.h)
+    }
+}
+
+test "a question that is taken back closes the keyboard" {
+    provide { ui.WindowHost } {
+        let t = Host.team()
+        assert t.world(asking())
+        t.tap("Deploy")
+        t.tap("Your own answer")
+        t.write("half")
+        assert t.world(asking().replace("0:q1", "0:q2")) && t.field().is_empty()
+        t.wait(20)
+        t.tap("Your own answer")
+        assert t.draft().is_empty()
+        assert phone_close(t.h)
+    }
+}
+
+test "a message that waits for its turn can be taken back" {
+    provide { ui.WindowHost } {
+        let t = Host.team()
+        let queued = TEAM.replace("\"has_earlier\":true,", "\"has_earlier\":true,\"queued\":[{\"id\":\"m9\",\"text\":\"And the tests\",\"at\":1766664995000,\"note\":\"\"}],")
+        t.tap("Match receipts")
+        t.tap("Message")
+        t.write("And the tests")
+        t.tap("Send")
+        assert sent(t) == ("run", "And the tests") && t.shows("Sending…")
+        // The server has it, and it waits.
+        assert t.world(queued) && !t.shows("Sending…") && t.shows("And the tests") && t.shows("Queued")
+        t.tap("Don't send 'And the tests'")
+        assert t.action() == "{\"action\":\"session.unqueue\",\"id\":\"run\",\"message_id\":\"m9\"}" && !t.shows("Queued")
+        // Too late: the agent already has it.
+        assert t.world("{\"host\":{\"notice\":\"Too late\",\"failed\":{\"action\":\"session.unqueue\",\"id\":\"run\"}}}") && t.world(queued) && t.shows("Queued") && t.shows("Too late")
+        assert phone_close(t.h)
+    }
+}
+
+test "Back in a question goes to the one before, with its answer as it was" {
+    provide { ui.WindowHost } {
+        let t = Host.team()
+        assert t.world(asking())
+        t.tap("Deploy")
+        t.wait(500)
+        assert t.shows("DB") && t.shows("Skip") && !t.shows("Back to question 1")
+        t.tap("SQLite")
+        t.tap("Next")
+        // It has no header, and its buttons sleep for a moment.
+        assert !t.shows("DB") && t.disabled("Back to question 1")
+        t.tap("Back to question 1")
+        assert t.shows("Extras?")
+        t.wait(500)
+        t.tap("Logs")
+        t.tap("Back to question 1")
+        assert t.shows("Which \"db\"?") && t.shows("1 of 2") && t.shows("DB") && t.disabled("Next")
+        t.wait(500)
+        t.tap("Postgres")
+        t.tap("Next")
+        t.wait(500)
+        t.tap("Answer")
+        assert t.action().contains("\"answers\":{\"Which \\\"db\\\"?\":\"Postgres\",\"Extras?\":\"Logs\"}")
+        assert phone_close(t.h)
+    }
+}
+
+test "skipping every question tells the agent so, and a single one is dismissed" {
+    provide { ui.WindowHost } {
+        let t = Host.team()
+        assert t.world(asking())
+        t.tap("Deploy")
+        for _ in 0..2 { t.wait(500); t.tap("Skip") }
+        assert t.action().ends_with("\"answers\":null}") && t.shows("Skipped")
+        assert phone_close(t.h)
+        let t = Host.team()
+        let two = asking()
+        let from = two.find(",{\"question\":\"Extras?\"") ?? 0
+        let rest: view str = two[from..two.len()]
+        assert t.world("${two[0..from]}${two[from + (rest.find("]}]") ?? 0)..two.len()]}".replace("\"multi_select\":false}],\"multi_select\":true}]}", "\"multi_select\":false}]}"))
+        t.tap("Deploy")
+        t.wait(500)
+        t.tap("Dismiss question")
+        assert t.action().ends_with("\"answers\":null}")
+        assert phone_close(t.h)
+    }
+}
+
+test "what waits counts secrets, and leaves out what was answered here" {
+    let a = App.restore("")
+    assert a.receive(asking())
+    a.world.sessions[2].ask = .Some(Ask { id: "k", label: "Key", allow: "" })
+    assert a.asks(a.world.sessions[2]) == 2
+    a.answered.push(Answered { key: "ask/0:q1", at: 1 })
+    assert a.asks(a.world.sessions[2]) == 1 && a.open_inquiry(a.world.sessions[2]) is .None
+}
+
+test "a command over many lines has a name on one" {
+    let x = Approval { id: "1", tool: "Bash", title: "", command: "docker run \\\n  -v a:b\t--rm\r\n\n  image ", detail: "", change: "" }
+    assert x.name() == "docker run -v a:b --rm image"
+    assert Approval { command: "", ..x }.name() == "Bash"
+}
+
+test "code that slides ends before the edge of its box" {
+    provide { ui.WindowHost } {
+        let t = Host.team()
+        assert t.world(TEAM.replace("REPLY", "```sh\\n${"word ".repeat(200)}end\\n```"))
+        t.tap("Read me")
+        // Up to the edge of the box less the space inside it takes the finger, and after that nothing does.
+        let (_, y, _, _) = t.place("Copy code")
+        for (x, takes) in [(390.0 - SIDE - CODE_PAD - 1.0, true), (390.0 - SIDE - CODE_PAD + 1.0, false)] {
+            t.send(ui.engine.EV_DOWN, (x * 16.0).to_i32(), ((y + CODE_HEAD + 10.0) * 16.0).to_i32(), "")
+            t.send(EV_SLIDE, -80 * 16, 0, "")
+            assert (t.slid() == 80.0) == takes
+            t.send(EV_SLIDE, 9000 * 16, 0, "")
+        }
+        assert phone_close(t.h)
+    }
+}
+
+test "Workspace takes the whole row when there is no device to pick" {
+    provide { ui.WindowHost } {
+        let t = Host.team()
+        t.tap("New session")
+        assert t.place("Workspace").2 < 180.0 && t.place("Access").2 < 180.0
+        // Every setting is as high as the next.
+        for name in ["Agent", "Access", "Model", "Effort", "Workspace", "Device"] { assert t.place(name).3 == 52.0 }
+        let from = TEAM.find("\"devices\":[") ?? 0
+        let rest: view str = TEAM[from..TEAM.len()]
+        assert t.world("${TEAM[0..from]}\"devices\":[${TEAM[from + (rest.find("]") ?? 0)..TEAM.len()]}")
+        assert !t.shows("Device") && t.place("Workspace").2 == 390.0 - SIDE * 2.0
         assert phone_close(t.h)
     }
 }

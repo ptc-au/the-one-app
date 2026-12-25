@@ -1,0 +1,282 @@
+/// What takes the place of what: cards over the composer, rows that slide away, pages that turn, and what fits.
+namespace one.shell_ios
+
+/// "Deploy" with one question, whose `n` answers each have a note of `words` words.
+fn long_asking(n: u64, words: u64) -> str {
+    let many = std.text.join(["{\"label\":\"Choice $i\",\"description\":\"${"plenty of words ".repeat(words / 3)}\"}" for i in 0..n], ",")
+    asking().replace("{\"label\":\"SQLite\",\"description\":\"One file\"},{\"label\":\"Postgres\",\"description\":\"\"}", many)
+}
+
+/// A finger that goes down on `label` and moves `by` points sideways, without letting go.
+fn Host.swipe(mut t: Host, label: str, by: i32) needs { ui.WindowHost } {
+    let (x, y) = t.find(label) ?? (0.0, 0.0)
+    t.send(ui.engine.EV_DOWN, (x * 16.0).to_i32(), (y * 16.0).to_i32(), "")
+    assert phone_slides(t.h)
+    t.send(EV_SLIDE, by * 16, 0, "")
+}
+/// It lets go, still going at `speed`.
+fn Host.let_go(mut t: Host, speed: i32) needs { ui.WindowHost } { t.send(EV_SLIDE, speed, 1, ""); t.send(ui.engine.EV_BLUR, 0, 0, ""); t.frame() }
+fn Host.thumb(t: Host) -> str { let out = Vec.filled(256, 0u8); let n = phone_thumb(t.h, mut out); took(n, out) }
+const ARCHIVE_DOC: str = "{\"action\":\"session.archive\",\"id\":\"doc\"}"
+/// A finger that stays down on `label`.
+fn Host.hold(mut t: Host, label: str) needs { ui.WindowHost } {
+    let (x, y) = t.find(label) ?? (0.0, 0.0)
+    t.send(EV_HOLD, (x * 16.0).to_i32(), (y * 16.0).to_i32(), "")
+}
+
+test "a card that asks something takes the place of the composer, and Stop stays" {
+    provide { ui.WindowHost } {
+        for json in [TEAM.clone(), asking()] {
+            let t = Host.team()
+            assert t.world(json)
+            t.tap("Deploy")
+            assert !t.shows("Message") && !t.shows("Send") && t.count("Stop") == 1
+            t.tap("Stop")
+            assert t.action() == "{\"action\":\"session.stop\",\"id\":\"ask\"}"
+            assert phone_close(t.h)
+        }
+        let t = Host.ready()
+        t.tap("Fix grants")
+        assert t.shows("Secret value") && !t.shows("Message")
+        // Without anything to answer the composer is back.
+        assert t.world(SNAPSHOT.replace("\"secret\":{", "\"later\":{")) && t.shows("Message")
+        assert phone_close(t.h)
+        // Nothing moves up under the finger while an answer is on its way.
+        let t = Host.team()
+        t.tap("Deploy")
+        t.wait(500)
+        t.tap("Allow")
+        assert t.shows("Allowed") && !t.shows("Message")
+        assert phone_close(t.h)
+    }
+}
+
+test "a question and its buttons fit on every phone at every text size" {
+    provide { ui.WindowHost } {
+        for (w, h) in [(390.0f32, 760.0f32), (320.0, 548.0), (430.0, 870.0)] {
+            for (scale, z) in [("0.85", 1.0f32), ("1.0", 1.0), ("1.45", 1.45)] {
+                for (n, words) in [(2u64, 0u64), (4, 12), (9, 30)] {
+                    for more in ["", "\"notice\":\"Couldn't reach the server because of something that takes a few lines to say\","] {
+                        let t = Host.open("")
+                        t.send(ui.engine.EV_RESIZE, (w * 16.0).to_i32(), (h * 16.0).to_i32(), "")
+                        assert t.world("{\"host\":{\"server\":\"https://one.example.com\",\"text_scale\":$scale}}") && t.world(long_asking(n, words))
+                        t.update(.Go { place: .Session, id: "ask" })
+                        assert t.world("{\"host\":{$more\"now\":1766665000000}}")
+                        t.wait(500)
+                        let nav = 52.0 * z
+                        let (_, back, _, back_h) = t.place("Back")
+                        assert back >= 0.0 && back + back_h <= nav + 1.0
+                        let (_, ask, _, _) = t.place("Which \"db\"?")
+                        let (_, first, _, first_h) = t.place("Choice 0")
+                        let (_, own, _, _) = t.place("Your own answer")
+                        let (_, go, _, go_h) = t.place("Next")
+                        let (_, stop, _, stop_h) = t.place("Stop")
+                        // On the smallest phone, with the largest text and a long notice, the question scrolls together with its answers.
+                        let tight = h < 600.0 && z > 1.0 && !more.is_empty()
+                        if !(ask >= nav && ask < own && (tight || (first > ask && first_h >= TOUCH && first < own)) && go > own && go + go_h <= stop && stop + stop_h <= h) { dbg("$w x $h at $scale, $n of $words: $ask $first $own $go $stop"); assert false }
+                        // The first answer can be read without a scroll where the phone has the room for it.
+                        if (words == 0 && !tight) || (h > 700.0 && words < 30) { assert first + first_h <= own + 0.5 }
+                        assert phone_close(t.h)
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "how many questions there are stays on one line" {
+    provide { ui.WindowHost } {
+        for scale in ["1.0", "1.3", "1.45"] {
+            for json in [TEAM.clone(), asking()] {
+                let t = Host.team()
+                assert t.world("{\"host\":{\"text_scale\":$scale}}") && t.world(json)
+                t.update(.Go { place: .Session, id: "ask" })
+                t.frame()
+                let (x, _, w, h) = t.place("1 of 2")
+                assert h > 0.0 && h < 13.0 * 1.45 * 1.6 && x + w <= 390.0 - FOOT_SIDE - ASK_PAD + 0.5
+                assert phone_close(t.h)
+            }
+        }
+    }
+}
+
+test "only the last row of each table shows where in it this is" {
+    let table = "| Name | Description |\n|---|---|\n| extraordinarily | incomprehensibly |\n| extraordinarily | incomprehensibly |"
+    let p = lay("$table\n\nBetween\n\n$table", .Reply, 160.0, |s, size, face| wide(s, size, face))
+    let rows = [x.bar for x in p.pieces if x.shape == .Row]
+    assert rows == [false, false, true, false, false, true]
+}
+
+test "a reply can be copied while its turn goes on, and so can an error" {
+    provide { ui.WindowHost } {
+        let t = Host.team()
+        assert t.world(TEAM.replace("\"title\":\"Read me\",\"driver\":\"claude-code\",\"device\":\"linux\",\"status\":\"idle\"", "\"title\":\"Read me\",\"driver\":\"claude-code\",\"device\":\"linux\",\"status\":\"running\""))
+        t.tap("Read me")
+        assert t.shows("Stop")
+        t.copies("REPLY")
+        assert t.url() == "${COPY_URL}REPLY" && t.shows("Copied")
+        t.tap("Back")
+        t.tap("Broken")
+        assert t.shows("Retry")
+        t.tap("Copy")
+        assert t.url() == "${COPY_URL}The model is overloaded" && t.shows("Copied")
+        assert phone_close(t.h)
+    }
+}
+
+/// The right end of what shows of `label`.
+fn Host.edge(t: Host, label: str) -> f32 { let (x, _, w, _) = t.place(label); x + w }
+
+test "a session row slides to its Archive button, or all the way out" {
+    provide { ui.WindowHost } {
+        for page in ["", "Home"] {
+            let t = Host.team()
+            if !page.is_empty() { t.tap(page) }
+            let before = t.edge("Read me")
+            // Too little springs back.
+            t.swipe("Read me", -20)
+            assert t.edge("Read me") == before - 20.0
+            t.let_go(0)
+            assert t.edge("Read me") == before && !t.shows("Archive 'Read me'")
+            // Further than that it stays open, and a tap on the row closes it.
+            t.swipe("Read me", -60)
+            t.let_go(0)
+            assert t.edge("Read me") == before - 88.0 && t.place("Archive 'Read me'").2 == 88.0
+            t.press(60.0, t.top("Read me"))
+            assert !t.shows("Archive 'Read me'") && t.shows("Read me") && t.action().is_empty()
+            // So does a touch elsewhere, which then opens nothing.
+            t.swipe("Read me", -60)
+            t.let_go(0)
+            t.tap("Broken")
+            assert !t.shows("Archive 'Read me'") && t.shows("Old idea") && t.action().is_empty()
+            // The button archives it.
+            t.swipe("Read me", -60)
+            t.let_go(0)
+            t.tap("Archive 'Read me'")
+            assert t.action().is_empty() && t.url() == BUMP_URL && t.shows("Archived 'Read me'") && t.shows("Undo") && !t.shows("Read me")
+            // One long swipe does it at once, and is felt once, where letting go starts to archive. The one before it can't
+            // be taken back any more.
+            t.swipe("Broken", -250)
+            assert t.url() == BUMP_URL
+            t.let_go(0)
+            assert t.url().is_empty() && t.action() == ARCHIVE_DOC && t.action().is_empty() && t.shows("Archived 'Broken'")
+            assert phone_close(t.h)
+        }
+        // By itself the row takes a few frames.
+        let t = Host.team()
+        let before = t.edge("Read me")
+        t.swipe("Read me", -60)
+        t.moving(EV_SLIDE, 0, 1)
+        t.moving(ui.engine.EV_TICK, 390 * 16, 760 * 16)
+        let part = before - t.edge("Read me")
+        assert part > 60.0 && part < 88.0
+        for _ in 0..40 { t.moving(ui.engine.EV_TICK, 390 * 16, 760 * 16) }
+        assert before - t.edge("Read me") == 88.0 && (t.last & ui.ios.REQ_WANTS_FRAME) == 0
+        assert phone_close(t.h)
+    }
+}
+
+test "a workspace can be made at the top level and in another one" {
+    provide { ui.WindowHost } {
+        let t = Host.team()
+        t.tap("Claims")
+        assert !t.shows("New workspace")
+        t.choose(0)
+        assert t.value("Inside") == "ptc / Claims" || t.value("Inside") == "Claims"
+        t.write("Receipts")
+        t.tap("Inside")
+        t.tap("Home")
+        t.tap("Create workspace")
+        let body = t.action()
+        assert body == "{\"action\":\"workspace.new\",\"id\":\"home\",\"name\":\"Receipts\"}" && t.shows("Shared with") && t.field().is_empty()
+        // Refused, so the name is still there to try again.
+        assert t.world("{\"host\":{\"notice\":\"You can't do that here\",\"failed\":$body}}") && t.value("Workspace name") == "Receipts" && t.shows("You can't do that here")
+        t.tap("Cancel")
+        assert t.shows("Shared with")
+        assert phone_close(t.h)
+    }
+}
+
+test "pages turn on the way in and out, but not with less motion or a finger" {
+    provide { ui.WindowHost } {
+        let t = Host.team()
+        let (x, y) = t.find("Home") ?? (0.0, 0.0)
+        let (a, b) = ((x * 16.0).to_i32(), (y * 16.0).to_i32())
+        t.moving(ui.engine.EV_DOWN, a, b)
+        assert phone_turn(t.h) == 0
+        t.moving(ui.engine.EV_UP, a, b)
+        // The old page is still there for its picture, and the new one comes with the next frame.
+        assert t.shows("the One App") && (t.last & ui.ios.REQ_WANTS_FRAME) != 0
+        assert phone_turn(t.h) == TURN_ON && phone_turn(t.h) == 0
+        t.moving(ui.engine.EV_TICK, 390 * 16, 760 * 16)
+        assert !t.shows("the One App") && t.shows("Shared with")
+        let (x, y) = t.find("Back") ?? (0.0, 0.0)
+        t.moving(ui.engine.EV_DOWN, (x * 16.0).to_i32(), (y * 16.0).to_i32())
+        t.moving(ui.engine.EV_UP, (x * 16.0).to_i32(), (y * 16.0).to_i32())
+        assert phone_turn(t.h) == TURN_BACK
+        t.frame()
+        t.tap("Home")
+        assert phone_turn(t.h) == 0
+        assert t.world("{\"host\":{\"peek\":true}}") && t.world("{\"host\":{\"back\":true}}") && t.shows("the One App") && phone_turn(t.h) == 0
+        assert phone_close(t.h)
+    }
+}
+
+test "the mark at the right edge follows a finger, and only a finger" {
+    provide { ui.WindowHost } {
+        let t = Host.team()
+        t.tap("Read me")
+        assert t.world(talk_of(100, 60, false)) && t.thumb().is_empty()
+        t.send(ui.engine.EV_MOVE, 195 * 16, 300 * 16, "")
+        t.send(ui.engine.EV_SCROLL, 0, 200 * 16, "")
+        let at = std.json.Value.parse(t.thumb()) ?? std.json.Value.Null
+        let (y, h) = (number_at(at, "y") ?? 0, number_at(at, "h") ?? 0)
+        assert h >= 36 && y > 300 && y + h < 760
+        assert t.thumb().is_empty()
+        t.send(ui.engine.EV_SCROLL, 0, 400 * 16, "")
+        let up = std.json.Value.parse(t.thumb()) ?? std.json.Value.Null
+        assert (number_at(up, "y") ?? 999) < y
+        // A page that fits has none.
+        assert t.world(TEAM)
+        t.send(ui.engine.EV_SCROLL, 0, 10 * 16, "")
+        assert t.thumb().is_empty()
+        assert phone_close(t.h)
+    }
+}
+
+test "pulling down says what it will do, and then that it does" {
+    provide { ui.WindowHost } {
+        for page in ["", "Home"] {
+            let t = Host.team()
+            if !page.is_empty() { t.tap(page) }
+            t.send(ui.engine.EV_DOWN, 195 * 16, 400 * 16, "")
+            t.send(ui.engine.EV_SCROLL, 0, 40 * 16, "")
+            assert t.shows("Pull to refresh") && t.url().is_empty()
+            // Letting go early takes it away.
+            t.send(EV_LIFT, 0, 0, "")
+            assert !t.shows("Pull to refresh")
+            for _ in 0..3 { t.send(ui.engine.EV_SCROLL, 0, 60 * 16, "") }
+            assert t.shows("Refreshing…") && !t.shows("Pull to refresh") && t.url() == BUMP_URL && t.url() == RECONNECT_URL
+            assert t.world("{\"host\":{\"link\":\"live\"}}") && t.world(TEAM) && !t.shows("Refreshing…")
+            // The same finger doesn't ask twice.
+            for _ in 0..3 { t.send(ui.engine.EV_SCROLL, 0, 60 * 16, "") }
+            assert t.url().is_empty()
+            assert phone_close(t.h)
+        }
+    }
+}
+
+test "the page to sign in says where, and Settings has rows as wide as their card" {
+    provide { ui.WindowHost } {
+        let t = Host.open("")
+        assert t.world("{\"host\":{\"server\":\"https://one.example.com\",\"link\":\"sign_in\"}}")
+        assert t.count("the One App") == 1 && t.shows("https://one.example.com") && t.count("Sign in") == 1 && t.shows("Settings")
+        assert t.place("Sign in").2 == 320.0
+        assert phone_close(t.h)
+        let t = Host.team()
+        assert t.world("{\"host\":{\"signed_in\":true}}")
+        t.tap("Settings")
+        for row in ["Change server", "Sign out"] { let (x, _, w, h) = t.place(row); assert x == SIDE + CARD && w == 390.0 - (SIDE + CARD) * 2.0 && h == 52.0 }
+        assert phone_close(t.h)
+    }
+}

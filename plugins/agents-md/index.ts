@@ -14,19 +14,6 @@ function signedIn(thing: Thing): SignedCommand | undefined {
 export default {
   id: "agents-md",
   setup(ctx) {
-    // From the root workspace down to the session, so the closest instructions come last and win.
-    // The text comes from the signed payload, so what the agent gets is always what the owner signed.
-    ctx.transform("session.context", async (value) => {
-      const parts: ContextPart[] = [];
-      for (const place of await ctx.thing.path(value.session_id)) {
-        for (const file of await ctx.thing.list({ type_id: "agents-md", parent_id: place.id })) {
-          const signed = signedIn(file);
-          if (signed?.payload.text) parts.push({ source: `${place.title}/AGENTS.md`, text: signed.payload.text, signed });
-        }
-      }
-      return { ...value, parts: [...value.parts, ...parts] };
-    });
-
     ctx.thing.register({
       type_id: "agents-md",
       title: "AGENTS.md",
@@ -51,7 +38,7 @@ export default {
         },
         {
           name: "agents_md_write",
-          description: "Replace this place's instructions for agents. Everything inside this workspace gets them too.",
+          description: "Replace this place's instructions for agents. Everything inside this workspace gets them too. Doesn't work yet: Core can't ask your devices to sign.",
           permission: "write",
           input_schema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] },
           async handler({ text }, { call: { thing } }) {

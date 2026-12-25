@@ -12,7 +12,7 @@ priv layer TestSecrets: SecretLookup {
     }
     fn open(scope: Scope, handle: str) -> Option<SecretGrant> {
         if scope.thing_id != "trip-1" || handle != HANDLE { return .None }
-        let rule = AllowRule { host: "api.example.com", path: "/calendar", plain_http: false }
+        let rule = one.core.crypto.AllowRule { host: "api.example.com", path_prefix: "/calendar" }
         .Some(SecretGrant { value: std.bytes.of_str(SECRET), allow: [rule] })
     }
 }
@@ -270,7 +270,6 @@ test "allow rules match whole path parts and real hosts" {
     assert !allows(any, target_of("https://127.0.0.1/")?)
     assert !allows(any, target_of("https://localhost/")?)
     assert !allows(any, target_of("https://[::1]/")?)
-    assert !allows_secret(any, target_of("https://example.org/")?)
     for path in ["/calendar/../drive", "/calendar/%2e%2e/drive", "/calendar/..%2fdrive", "/calendar/%252e%252e/drive", "/calendar/..;/drive"] {
         let t = try target_of("https://api.example.com${path}")
         assert t is .Err(_)

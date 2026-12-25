@@ -5,11 +5,11 @@
 namespace one.browser_sidecar
 
 /// How long a new window has to prove it started. Chrome exits at once without a screen to draw on.
-const START_NS: u64 = 1_000_000_000
+const START_MS: u64 = 1_000
 /// How long Chrome has to save its cookies when asked to quit.
-const QUIT_NS: u64 = 10_000_000_000
+const QUIT_MS: u64 = 10_000
 /// How long a browser that lost its sidecar has to be gone.
-const LEAVE_NS: u64 = 2_000_000_000
+const VACATE_MS: u64 = 2_000
 const ONE_PASSWORD_HOST: str = "com.1password.1password.json"
 
 /// Inside the profile's folder: the process ids of its sign-in window and of the sidecar that opened it. A sidecar that
@@ -17,7 +17,13 @@ const ONE_PASSWORD_HOST: str = "com.1password.1password.json"
 const PID_FILE: str = ".signin.pid"
 const IN_USE: str = "The browser did not start. Its profile may be open somewhere else."
 
-pub struct SignIn { pub profile: str, dir: str, child: std.sys.IoChild }
+pub struct SignIn {
+    pub profile: str
+    dir: str
+    child: std.sys.IoChild
+    /// When it's stopped if it hasn't closed by itself, once it was asked to.
+    close_by_ms: u64 = 0
+}
 
 /// `password-store` must be what `Engine.launch` uses, or the cookies saved here couldn't be read there.
 pub fn sign_in_args(dir: str, url: str) -> Vec<str> {
@@ -37,10 +43,10 @@ fn link_one_password(dir: str) needs { std.sys.Env, std.sys.Fs } fails { Failure
     } catch { std.sys.IoError { .. } => fail engine_failure("Could not connect 1Password to this profile") }
 }
 
+/// Starts the window, once `Host.is_free` says that nothing else uses the folder.
 pub fn SignIn.open(profile: str, dir: str, url: str) -> SignIn needs { Work } fails { Failure } {
     let binary = find_chrome()?
     link_one_password(dir)?
-    claim_profile(dir)?
     forget_old_tabs(dir)?
     let cmd = std.sys.Command { program: binary, args: sign_in_args(dir, url), cwd: "", stdout: .Null, stderr: .Null, timeout_ns: 0 }
     let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true }
@@ -49,28 +55,36 @@ pub fn SignIn.open(profile: str, dir: str, url: str) -> SignIn needs { Work } fa
     }
     let s = SignIn { profile: profile.clone(), dir: dir.clone(), child: move child }
     std.sys.write_text("$dir/$PID_FILE", "${s.child.pid()} ${std.sys.Process.pid()}") ?? ()
-    if s.has_ended(START_NS) {
-        SignIn.close(move s)
-        fail engine_failure("Chrome closed right away. It needs a screen, and the profile must not be open anywhere else.")
-    }
     s
 }
 
-/// Whether the person closed Chrome, waiting at most `wait_ns` for that.
-fn SignIn.has_ended(mut s: SignIn, wait_ns: u64) -> bool {
-    try { s.child.wait_within(wait_ns)? is .Some(_) } catch { std.sys.IoError { kind, .. } => !(kind is .TimedOut) }
+/// Whether `child` is gone, waiting at most `wait_ns` for that.
+fn has_ended(mut child: std.sys.IoChild, wait_ns: u64) -> bool {
+    try { child.wait_within(wait_ns)? is .Some(_) } catch { std.sys.IoError { kind, .. } => !(kind is .TimedOut) }
 }
 
-/// Asks Chrome to quit, and stops it if it doesn't. It has to be SIGINT: Chrome takes SIGTERM as the computer shutting
-/// down, and leaves at once without saving the last half minute of cookies, which is the sign-in.
-pub fn SignIn.close(move s: SignIn) needs { std.sys.Fs, std.sys.Process } {
-    if !s.has_ended(0) {
-        std.sys.Process.kill(s.child.pid().to_u64(), std.os.SIGINT) ?? ()
-        let _ = s.has_ended(QUIT_NS)
-    }
+/// Asks Chrome to quit, once: it takes a second SIGINT as a reason not to save anything. It has to be SIGINT: Chrome takes
+/// SIGTERM as the computer shutting down, and leaves at once without saving the last half minute of cookies, which is the
+/// sign-in.
+fn SignIn.ask_to_close(mut s: SignIn) needs { std.sys.Clock, std.sys.Process } {
+    if s.close_by_ms != 0 { return }
+    s.close_by_ms = now_ms() + QUIT_MS
+    if !has_ended(mut s.child, 0) { std.sys.Process.kill(s.child.pid().to_u64(), std.os.SIGINT) ?? () }
+}
+
+/// Stops what is left of it.
+fn SignIn.stop(move s: SignIn) needs { std.sys.Fs, std.sys.Process } {
     let SignIn { child, dir, .. } = move s
     std.sys.IoChild.abort(move child)
     std.sys.Fs.remove("$dir/$PID_FILE") ?? ()
+}
+
+/// Closes it and waits for that, for when the sidecar itself quits.
+pub fn SignIn.close(move s: SignIn) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    s.ask_to_close()
+    let now = now_ms()
+    if now < s.close_by_ms { let _ = has_ended(mut s.child, (s.close_by_ms - now) * 1_000_000) }
+    SignIn.stop(move s)
 }
 
 /// The command line of process `pid`, or nothing when it isn't running.
@@ -123,48 +137,134 @@ fn holder(dir: str) -> u64 needs { std.sys.Fs, std.sys.Process } {
     if runs_on(command_of(pid), dir) { pid } else { 0 }
 }
 
-/// Makes sure that no browser uses the profile, or fails. A sign-in window that was left behind is closed. A browser of a
+/// Making sure that no browser uses the profile in `dir`. A sign-in window that was left behind is closed. A browser of a
 /// sidecar that was killed quits by itself, which takes it a moment.
-fn claim_profile(dir: str) needs { Stop, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Failure } {
+struct Claim { dir: str, window: u64, until_ms: u64, look_ms: u64 = 0 }
+
+fn Claim.new(dir: str) -> Claim needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
     let window = stranded(dir)
     if window != 0 { ask_to_close(dir, window) }
-    let until = std.sys.Clock.now() + if window != 0 { QUIT_NS } else { LEAVE_NS }
-    while holder(dir) != 0 {
-        if Stop.asked() { fail engine_failure(STOPPING) }
-        if std.sys.Clock.now() >= until {
-            if window == 0 { fail engine_failure(IN_USE) }
-            std.sys.Process.kill(window, std.sys.SIGKILL) ?? ()
-            until += LEAVE_NS
-            window = 0
-        }
-        std.sys.Clock.sleep(std.time.nanos(SLICE_NS))
-    }
-    if std.sys.Fs.exists("$dir/$PID_FILE") ?? false { std.sys.Fs.remove("$dir/$PID_FILE") ?? () }
+    Claim { dir: dir.clone(), window, until_ms: now_ms() + if window != 0 { QUIT_MS } else { VACATE_MS } }
 }
 
-fn Host.signing_in(h: Host, profile: str) -> Option<u64> {
+/// Whether the profile is free by now. Fails once it has been in use for too long.
+fn Claim.is_free(mut c: Claim) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Failure } {
+    let now = now_ms()
+    // Looking starts another program, so not all the time.
+    if now < c.look_ms { return false }
+    c.look_ms = now + SLICE_NS / 1_000_000
+    if holder(c.dir) != 0 {
+        if now >= c.until_ms {
+            if c.window == 0 { fail engine_failure(IN_USE) }
+            std.sys.Process.kill(c.window, std.sys.SIGKILL) ?? ()
+            c.until_ms = now + VACATE_MS
+            c.window = 0
+        }
+        return false
+    }
+    if std.sys.Fs.exists("${c.dir}/$PID_FILE") ?? false { std.sys.Fs.remove("${c.dir}/$PID_FILE") ?? () }
+    true
+}
+
+/// Whether nothing uses the profile in `dir` any more. Each call looks once and never waits.
+fn Host.is_free(mut h: Host, profile: str, dir: str) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Failure } {
+    for i in 0..h.leaving.len() { if h.leaving[i].profile == profile { return false } }
+    if h.window_of(profile) is .Some(_) { return false }
+    let at = h.claims.find_index({ c => c.dir == dir }) ?? h.claims.len()
+    if at == h.claims.len() { h.claims.push(Claim.new(dir)) }
+    let free = try h.claims[at].is_free()
+    if free is .Ok(false) { return false }
+    let _ = h.claims.remove(at) ?? return false
+    free?
+}
+
+/// The place of the profile's sign-in window, which may be closing.
+fn Host.window_of(h: Host, profile: str) -> Option<u64> {
     for i in 0..h.sign_ins.len() { if h.sign_ins[i].profile == profile { return .Some(i) } }
     .None
 }
 
-/// Opens the window. Chrome allows one process per profile folder, so the profile's own browser and its tabs close.
-fn Host.sign_in(mut h: Host, p: std.json.Value) -> str needs { Work } fails { Failure } {
-    let profile = want_profile(p)?
-    let url = want_url(p)?
+/// Whether one of the first `n` items is about to open a window on `profile`.
+fn Host.is_opening(h: Host, profile: str, n: u64) -> bool {
+    for i in 0..n { if h.pending[i].doing is .SignIn { signing } && signing.profile == profile { return true } }
+    false
+}
+
+/// Whether the profile has a sign-in window, or gets one in a moment. One that closes or is about to doesn't count.
+fn Host.is_signing_in(h: Host, profile: str) -> bool {
+    let signing_in = h.window_of(profile) is .Some(i) && h.sign_ins[i].close_by_ms == 0
+    // The last request about it decides.
+    for p in h.pending {
+        if p.doing is .SignIn { signing } && signing.profile == profile { signing_in = true }
+        if p.doing is .SignOut { signing } && signing.profile == profile { signing_in = false }
+    }
+    signing_in
+}
+
+/// A window that is about to open.
+struct SigningIn {
+    profile: str
+    dir: str
+    url: str
+    /// When it has proved that it started, or 0 while the profile isn't free yet.
+    proven_ms: u64 = 0
+}
+
+/// Makes way for the window. Chrome allows one process per profile folder, so the profile's own browser and its tabs close.
+fn Host.sign_in(mut h: Host, w: Waiting) needs { Work } fails { Failure } {
+    let profile = want_profile(w.params)?
+    let url = want_url(w.params)?
     let dir = profile_dir(profile)?
-    if h.signing_in(profile) is .Some(_) { fail engine_failure("$profile already has a sign-in window open") }
-    for i in 0..h.engines.len() { if h.engines[i].profile == profile { h.engines[i].alive = false } }
-    h.drop_dead()
-    h.sign_ins.push_linear(SignIn.open(profile, dir, url)?)
-    "{\"profile\":\"$profile\",\"signing_in\":true}"
+    if h.is_signing_in(profile) { fail engine_failure("$profile already has a sign-in window open") }
+    if h.running(profile) is .Some(i) {
+        h.engines[i].alive = false
+        // Whoever waits for it to start hears about the window instead.
+        h.engines[i].boot.clear()
+    }
+    h.pending.push(Pending { id: w.id.clone(), tab: "", doing: .SignIn { signing: SigningIn { profile, dir, url } } })
+}
+
+fn Host.step_sign_in(mut h: Host, mut s: SigningIn) -> Option<str> needs { Work } fails { Failure } {
+    if s.proven_ms == 0 {
+        if h.is_free(s.profile, s.dir)? {
+            h.sign_ins.push_linear(SignIn.open(s.profile, s.dir, s.url)?)
+            s.proven_ms = now_ms() + START_MS
+        }
+        return .None
+    }
+    let window = h.window_of(s.profile)
+    if window is .None || (window is .Some(i) && has_ended(mut h.sign_ins[i].child, 0)) {
+        fail engine_failure("Chrome closed right away. It needs a screen, and the profile must not be open anywhere else.")
+    }
+    if now_ms() < s.proven_ms { return .None }
+    .Some("{\"profile\":\"${s.profile}\",\"signing_in\":true}")
+}
+
+/// A window that is closing.
+struct SigningOut {
+    profile: str
+    dir: str
+    /// Whether it's one that another sidecar left behind.
+    was_stranded: bool = false
 }
 
 /// Closes the window, if the person hasn't. The next `tabs.open` runs the usual browser on the same folder.
-fn Host.sign_in_done(mut h: Host, p: std.json.Value) -> str needs { Work } fails { Failure } {
-    let profile = want_profile(p)?
+fn Host.sign_in_done(mut h: Host, w: Waiting) -> Option<str> needs { Work } fails { Failure } {
+    let profile = want_profile(w.params)?
     let dir = profile_dir(profile)?
-    if h.signing_in(profile) is .Some(i) {
-        try { SignIn.close(move h.sign_ins.remove(i)?) } catch { std.NotFound => () }
-    } else if stranded(dir) != 0 { claim_profile(dir)? }
-    "{\"profile\":\"$profile\",\"signing_in\":false}"
+    let s = SigningOut { profile, dir }
+    // Asked right away, so that a request which comes next knows that the window is closing.
+    let done = h.step_sign_out(mut s, h.pending.len())?
+    if done is .None { h.pending.push(Pending { id: w.id.clone(), tab: "", doing: .SignOut { signing: s } }) }
+    done
+}
+
+/// `k` is the item's place in the table. A window that an earlier item opens has to be there before it can close.
+fn Host.step_sign_out(mut h: Host, mut s: SigningOut, k: u64) -> Option<str> needs { Work } fails { Failure } {
+    if h.is_opening(s.profile, k) { return .None }
+    if h.window_of(s.profile) is .Some(i) { h.sign_ins[i].ask_to_close(); return .None }
+    if !s.was_stranded { s.was_stranded = stranded(s.dir) != 0; if s.was_stranded { let _ = h.is_free(s.profile, s.dir)?; return .None } }
+    // Someone who wants to use the profile may have seen it through already.
+    if s.was_stranded && h.claims.any({ c => c.dir == s.dir }) && !h.is_free(s.profile, s.dir)? { return .None }
+    .Some("{\"profile\":\"${s.profile}\",\"signing_in\":false}")
 }

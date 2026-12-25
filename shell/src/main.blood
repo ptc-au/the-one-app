@@ -8,7 +8,7 @@ struct Args {
     demo: bool = false, widgets: bool = false, bad: str = ""
 }
 
-const USAGE: str = "usage: one-shell [--widgets] [--demo] [--repo DIR] [--url URL] [--view things|unit|share|session|web|code|devices|settings] [--size WxH] [--screenshot OUT.png]\n\nONE_SERVER_URL   Core, http://127.0.0.1:8780 by default\nONE_SERVER_TOKEN signs requests to Core\n"
+const USAGE: str = "usage: one-shell [--widgets] [--demo] [--repo DIR] [--url URL] [--view home|things|unit|share|session|web|code|devices|settings] [--size WxH] [--screenshot OUT.png]\n\nONE_SERVER_URL   Core, http://127.0.0.1:8780 by default\nONE_SERVER_TOKEN signs requests to Core\n"
 
 /// `words` has no program name in it.
 fn read_args(words: Vec<str>) -> Args {
@@ -49,13 +49,16 @@ fn App.look_at(mut a: App, args: Args) {
         }
         "share" => { let target = a.areas[a.at].owner.clone(); a.update(.Share { target }, mut cmds) }
         "code" => {
-            let repo = a.repo_dir()
+            let repo = a.work_dir()
             a.update(.Show { view: .Diff { repo } }, mut cmds)
             let term = a.fresh_term()
             a.areas[a.at].open(term, .Some(.Vertical))
+            a.wants_keys = true
         }
         "session" => { let id = a.liveliest(); a.update(.PickSession { id }, mut cmds) }
         "devices" => { for d in a.world.devices { if d.os == "macos" { a.device = d.id.clone() } }; a.update(.Show { view: .Devices }, mut cmds) }
+        "home" => { let id = a.world.front(); a.update(.Pick { id }, mut cmds) }
+        "things" => { let workspace = a.workspace.clone(); a.update(.Pick { id: workspace }, mut cmds) }
         "settings" => a.update(.Show { view: .Settings }, mut cmds)
         _ => ()
     }
@@ -92,16 +95,23 @@ fn run(args: Args) -> u8
     let token = std.sys.Env.var("ONE_SERVER_TOKEN") ?? ""
     // A token is a secret too, so it never crosses a network in the clear.
     if !token.is_empty() && !safe_for_secrets(server) { std.sys.Stdio.eprintln("one-shell: ONE_SERVER_TOKEN needs https"); return 2 }
-    let world = try { World.parse(DEMO)? } catch { Failure { message } => { std.sys.Stdio.eprintln(message); return 1 } }
-    world.since(wall_ms())
+    let world = World {}
+    if args.demo { world = try { World.parse(DEMO)? } catch { Failure { message } => { std.sys.Stdio.eprintln(message); return 1 } }; world.since(wall_ms()) }
     let app = App.start(move world)
+    if !args.demo { app.link = .Connecting }
     app.server = server.clone()
     app.w = args.w
     app.h = args.h
     app.is_mac = ui.terminal.HostPlatform.current() is .MacOs
     app.now = wall_ms()
     app.host = std.sys.Env.hostname() ?? ""
+    app.here = if args.demo { "linux-box" } else { device_id() }
+    app.has_token = !token.is_empty()
     if !args.demo { app.prefs = read_prefs() }
+    // Only a window that is really used remembers what is open in it.
+    let keeps = !args.demo && !args.widgets && args.shot.is_empty()
+    if keeps { app.kept = try { std.sys.Fs.read_text(state_path(server))? } catch { _ => "" } }
+    app.home_dir = std.sys.Env.var("HOME") ?? ""
     app.dir = if args.repo.is_empty() { std.sys.Env.var("PWD") ?? "." } else { args.repo.clone() }
 
     let jobs = std.sync.Channel.new<Job>(64)
@@ -115,7 +125,7 @@ fn run(args: Args) -> u8
         let worker = fork { core_loop(server, token, jobs, answers) }
         let reader = fork { repo_loop(repos, changes) }
         let painter = fork { picture_loop(shots, pictures) }
-        code = window_loop(mut app, args, jobs, answers, repos, changes, shots, pictures)
+        code = window_loop(mut app, args, keeps, jobs, answers, repos, changes, shots, pictures)
         jobs.close()
         repos.close()
         shots.close()
@@ -134,11 +144,15 @@ fn run(args: Args) -> u8
 
 const POLL_NS: u64 = 2_500_000_000
 /// While an agent on screen is working.
-const POLL_LIVE_NS: u64 = 500_000_000
+const POLL_LIVE_NS: u64 = 200_000_000
+/// How often what is open and half written goes to the disk, when it changed.
+const KEEP_NS: u64 = 2_000_000_000
+/// How often to look whether this computer became a device.
+const HERE_NS: u64 = 10_000_000_000
 const DIFF_NS: u64 = 2_000_000_000
 const SHOT_LIMIT_NS: u64 = 20_000_000_000
 
-fn window_loop(mut app: App, args: Args, jobs: std.sync.Channel<Job>, answers: std.sync.Channel<Answer>, repos: std.sync.Channel<str>, changes: std.sync.Channel<Changes>, shots: std.sync.Channel<Shot>, pictures: std.sync.Channel<Picture>) -> u8
+fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job>, answers: std.sync.Channel<Answer>, repos: std.sync.Channel<str>, changes: std.sync.Channel<Changes>, shots: std.sync.Channel<Shot>, pictures: std.sync.Channel<Picture>) -> u8
     needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock }
 {
     let shooting = !args.shot.is_empty()
@@ -148,6 +162,10 @@ fn window_loop(mut app: App, args: Args, jobs: std.sync.Channel<Job>, answers: s
     let web = WebHost.new()
     let ptys = Vec.new_linear<Pty>()
     let etag = ""
+    // The session the last snapshot had in full, and the fields to mark all the text of.
+    let active: Option<str> = .Some("")
+    let marks: Vec<ui.Id> = []
+    let cooling = false
     let pulsed: u64 = 0
     let fds: Vec<i32> = []
     let begun = std.sys.Clock.now()
@@ -160,6 +178,9 @@ fn window_loop(mut app: App, args: Args, jobs: std.sync.Channel<Job>, answers: s
     let quiet: u64 = 0
     let badge: u64 = std.u64.MAX
     let result: u8 = 0
+    let kept = ""
+    let kept_at: u64 = 0
+    let here_at = begun
 
     while r.next(
         mut app,
@@ -169,17 +190,17 @@ fn window_loop(mut app: App, args: Args, jobs: std.sync.Channel<Job>, answers: s
                     kind: .Standard { initial_size: ui.app.Size { w: args.w, h: args.h }, min: .Some(ui.app.Size { w: 720.0, h: 480.0 }) }, capacity: 8192
                 })
             } else {
-                sh.window_with(.Widgets, "Widgets", ui.app.WindowSpec { kind: .FloatingPanel { size: ui.app.Size { w: WIDGETS_W, h: 480.0 }, close: .Close }, capacity: 1024 })
+                sh.window_with(.Widgets, "Widgets", ui.app.WindowSpec { kind: .FloatingPanel { size: ui.app.Size { w: WIDGETS_W, h: s.widgets_h }, close: .Close }, capacity: 1024 })
             }
             sh.on_change { info => Msg.Resized { info } }
             let fast = shooting || s.busy || !s.pages().is_empty() || !s.todo.is_empty() || s.wants_keys
             // Input and terminal output wake the window by themselves; the slow tick only keeps up with Core and git.
-            let pace: i64 = if fast { 33 } else if s.is_live() { 250 } else { 1000 }
+            let pace: i64 = if fast { 33 } else if s.is_live() { 100 } else if s.has_term() { 500 } else { 1000 }
             sh.every("tick-$pace", std.time.millis(pace), Msg.Tick)
             for fd in fds { sh.fd(fd, Msg.Tick) }
         },
         { which, s, mut v => if which == .Main { draw_main(s, mut v) } else { draw_widgets(s, mut v) } },
-        { mut s, move m, mut cmds => s.update(move m, mut cmds) },
+        { mut s, move m, mut cmds => { s.now = wall_ms(); s.update(move m, mut cmds) } },
     ) {
         let now = std.sys.Clock.now()
         let changed = false
@@ -189,7 +210,7 @@ fn window_loop(mut app: App, args: Args, jobs: std.sync.Channel<Job>, answers: s
         if !ready {
             ready = true
             changed = true
-            load_fonts(mut r, win)
+            if !load_fonts(mut r) { result = 1 }
             load_icons(mut app, mut r, win)
             measure(mut app, mut r, win)
         }
@@ -199,6 +220,14 @@ fn window_loop(mut app: App, args: Args, jobs: std.sync.Channel<Job>, answers: s
         app.now = wall_ms()
         let beat = if app.is_live() { app.now / 500 } else { app.now / 60000 }
         if beat != pulsed { pulsed = beat; changed = true }
+
+        if app.drop_begun() { changed = true }
+        if win == .Widgets && fit_widgets(mut app, mut r) { changed = true }
+        // What just came up can't be answered for a moment. It shows when it can.
+        if app.is_cooling() != cooling { cooling = !cooling; changed = true }
+        if app.undo is .Some(u) && app.now >= u.until { app.undo = .None; changed = true }
+        let keys = keyboard(mut r, win)
+        if keys != app.keys { app.keys_moved(keys); changed = true }
 
         // Core.
         loop {
@@ -213,6 +242,9 @@ fn window_loop(mut app: App, args: Args, jobs: std.sync.Channel<Job>, answers: s
                         continue
                     }
                     changed = true
+                    if ans.job is .SignOut {
+                        if (ans.status >= 200 && ans.status < 300) || ans.status == 401 { app.signed_out = true; app.link = .Connecting } else { app.notice = "Not signed out. ${refusal(ans.status, ans.text)}" }
+                    }
                     if ans.job is .Whole { session, message } { take_whole(mut app, session, message, ans.status, ans.text) }
                     if ans.job is .Action { action, id, .. } {
                         if posts > 0 { posts -= 1 }
@@ -225,13 +257,17 @@ fn window_loop(mut app: App, args: Args, jobs: std.sync.Channel<Job>, answers: s
                 .Err(_) => break
             }
         }
-        if !args.demo && !core_waiting && posts == 0 && (core_at == 0 || now - core_at >= (if app.is_live() { POLL_LIVE_NS } else { POLL_NS })) {
+        // A session that comes on screen needs its messages now.
+        if app.here.is_empty() && now - here_at >= HERE_NS { here_at = now; app.here = device_id() }
+        if app.active_session() != active { active = app.active_session(); etag = ""; core_at = 0 }
+        if !args.demo && !app.signed_out && !core_waiting && posts == 0 && (core_at == 0 || now - core_at >= (if app.is_live() && app.link == .Live { POLL_LIVE_NS } else { POLL_NS })) {
             core_at = now
             core_waiting = true
-            match jobs.try_send(.Snapshot { etag: etag.clone() }) { .Ok(_) => (), .Err(_) => core_waiting = false }
+            match jobs.try_send(.Snapshot { etag: etag.clone(), active: active.clone(), offset: utc_offset() }) { .Ok(_) => (), .Err(_) => core_waiting = false }
         }
 
         let hops: Vec<Hop> = []
+        let row: Option<(f32, f32)> = .None
         // What the last messages asked for.
         let todo = std.mem.take(mut app.todo)
         for job in move todo {
@@ -240,18 +276,31 @@ fn window_loop(mut app: App, args: Args, jobs: std.sync.Channel<Job>, answers: s
                 .Core { action, id, body } => match app.link {
                     .Live => match jobs.try_send(.Action { action: action.clone(), id: id.clone(), body: move body }) { .Ok(_) => posts += 1, .Err(_) => app.answered(action, id, "The server is busy. Try again.", "") }
                     .Demo => {
-                        try { app.world.pretend(std.json.Value.parse(body)?) } catch { std.json.Bad { .. } => () }
-                        app.answered(action, id, "", if action == "session.new" { app.world.sessions[app.world.sessions.len() - 1].id.clone() } else { "" })
+                        try { app.world.pretend(std.json.Value.parse(body)?, app.now) } catch { std.json.Bad { .. } => () }
+                        app.answered(action, id, "", match action {
+                            "session.new" => app.world.sessions[app.world.sessions.len() - 1].id.clone(), "workspace.new" => app.world.workspaces[app.world.workspaces.len() - 1].id.clone()
+                            "thing.new" => app.world.things[app.world.things.len() - 1].id.clone(), "share.invite" => "demo-invite", _ => ""
+                        })
                         app.settle()
                     }
-                    .Lost => app.answered(action, id, "There is no connection to the server.", "")
+                    .Lost | .Connecting => app.answered(action, id, "There is no connection to the server.", "")
                 }
                 .Whole { session, message } => if app.link == .Live { match jobs.try_send(.Whole { session, message }) { .Ok(_) => (), .Err(_) => app.notice = "The server is busy. Try again." } }
+                .SignOut => match jobs.try_send(.SignOut) { .Ok(_) => (), .Err(_) => app.notice = "The server is busy. Try again." }
                 .Scroll { hop } => hops.push(hop)
+                .ShowRow { y, h } => row = .Some((y, h))
+                .SelectAll { id } => marks.push(id)
                 .SavePrefs => if !args.demo && !save_prefs(app.prefs) { app.notice = "Your settings could not be saved on this computer" }
                 .WebOpen { key } => web.open(mut app, key)
-                .WebClose { tab } => web.call("tabs.close", "{\"tab\":${quoted(tab)}}")
+                .WebClose { tab, force } => web.close(tab, force)
+                .WebLeave { tab } => web.leave(tab)
                 .WebCall { method, params } => { web.call(method, params) }
+                .WebFind { key, back, next } => web.find(app, key, back, next)
+                .WebCopy { key, cut } => web.take_text(app, key, cut)
+                .WebPaste { key } => if web.waiting(.Copy) {
+                    // What was just copied in a page isn't in the clipboard yet.
+                    app.todo.push(.WebPaste { key })
+                } else { let text = clipboard(mut r, win); if !text.is_empty() { app.web_call(key, "paste", ",\"text\":${quoted(text)}") } }
                 .SignIn { profile, url } => web.sign_in(mut app, profile, url)
                 .SignInDone { profile } => web.sign_in_done(profile)
                 .DropImage { image } => { let _ = r.with_window(win) { mut w => w.release_image(image) } }
@@ -262,9 +311,11 @@ fn window_loop(mut app: App, args: Args, jobs: std.sync.Channel<Job>, answers: s
                 }
                 .Paste { into } => app.insert(into, clipboard(mut r, win))
                 .CopyText { text } => copy(mut r, win, text)
+                .OpenApp => if !open_app(args.demo) { std.sys.Stdio.eprintln("one-shell: the app could not be opened") }
             }
         }
-        if follow_chats(mut app, mut r, win, hops, now) { changed = true }
+        if !marks.is_empty() && mark_all(mut r, win, mut marks) { changed = true }
+        if follow_chats(mut app, mut r, win, hops, row, now) { changed = true }
 
         // Browser.
         web.wake(mut app)
@@ -280,6 +331,7 @@ fn window_loop(mut app: App, args: Args, jobs: std.sync.Channel<Job>, answers: s
         if web.pump(mut app, now, shots) { changed = true }
 
         // Changes and terminals. Only the ones on screen are read or started.
+        let due = false
         for seen in app.areas[app.at].visible() {
             if seen.1 is .Diff { repo } && app.repo_ix(repo) is .Some(i) {
                 if app.repos[i].asked_at == 0 || now - app.repos[i].asked_at >= DIFF_NS {
@@ -292,23 +344,24 @@ fn window_loop(mut app: App, args: Args, jobs: std.sync.Channel<Job>, answers: s
                 if !app.terms[i].started {
                     app.terms[i].started = true
                     let shell = std.sys.Env.var("SHELL") ?? "/bin/sh"
-                    let grid = app.terms[i].pane.metrics.grid_for(size.0, size.1)
+                    let early: Vec<ui.terminal.PaneAction> = []
+                    app.terms[i].fit(size.0, size.1, now, mut early)
+                    let grid = app.terms[i].pane.term.size()
                     try {
                         let session = ui.terminal.LocalSession.spawn("/usr/bin/env", shell_args(shell), app.terms[i].dir, grid)?
                         let fd = match session.wait_handle().as_raw_fd() { .Some(fd) => fd, .None => -1 }
                         ptys.push_linear(Pty { id: id.clone(), fd, session: move session })
-                        app.terms[i].pane.focused = true
                     } catch { std.sys.IoError { .. } => app.notice = "Could not start a shell" }
                     changed = true
                 }
-                if app.terms[i].w != size.0 || app.terms[i].h != size.1 {
-                    app.terms[i].w = size.0
-                    app.terms[i].h = size.1
-                    let actions: Vec<ui.terminal.PaneAction> = []
-                    app.terms[i].pane.handle_input(.Resize { width_pt: size.0, height_pt: size.1 }, now, mut actions)
-                    term_actions(mut app.terms[i], mut ptys, mut r, win, move actions, now)
-                    changed = true
-                }
+                // Its cursor only blinks while it is what the person types in.
+                let typed = app.has_keys(seen.0)
+                if app.terms[i].pane.focused != typed { app.terms[i].pane.focused = typed; changed = true }
+                let actions: Vec<ui.terminal.PaneAction> = []
+                if app.terms[i].w != size.0 || app.terms[i].h != size.1 { app.terms[i].fit(size.0, size.1, now, mut actions); changed = true }
+                if app.terms[i].beat(now, mut actions) { changed = true }
+                term_actions(mut app.terms[i], mut ptys, mut r, win, move actions, now)
+                if app.terms[i].is_due(now) { due = true }
             }
         }
         loop {
@@ -318,6 +371,7 @@ fn window_loop(mut app: App, args: Args, jobs: std.sync.Channel<Job>, answers: s
                     app.repos[i].branch = move branch
                     app.repos[i].files = move files
                     if app.repos[i].at >= app.repos[i].files.len() { app.repos[i].at = 0 }
+                    app.repos[i].look()
                     app.repos[i].ready = true
                     changed = true
                 }
@@ -356,11 +410,13 @@ fn window_loop(mut app: App, args: Args, jobs: std.sync.Channel<Job>, answers: s
             try { ui.desktop.set_dock_badge(if waiting == 0 { .None } else { .Some("$waiting") })? } catch { _ => () }
         }
 
+        if keeps && app.link != .Connecting && now - kept_at >= KEEP_NS { kept_at = now; keep_state(app, mut kept) }
+
         if !shooting { let _ = r.with_window(win) { mut w => { let _ = w.set_cursor(match app.over { .Some(axis) => if axis == .Horizontal { .ResizeEW } else { .ResizeNS }, .None => .Default }) } } }
 
         let reading = false
         for x in app.repos { if !x.ready && x.asked_at > 0 { reading = true } }
-        app.busy = core_waiting || posts > 0 || reading || app.opening() || changed
+        app.busy = core_waiting || cooling || !marks.is_empty() || posts > 0 || reading || app.opening() || app.is_closing() || due || changed
         if changed { r.invalidate(win); quiet = 0 } else { quiet += 1 }
 
         if shooting {
@@ -378,6 +434,7 @@ fn window_loop(mut app: App, args: Args, jobs: std.sync.Channel<Job>, answers: s
             }
         }
     }
+    if keeps && app.link != .Connecting { keep_state(app, mut kept) }
     Vec.drain_with(move ptys) { move p => end_pty(move p) }
     web.stop()
     result
@@ -391,24 +448,47 @@ fn load_icons(mut a: App, mut r: ui.app.Runner<Win, Msg>, win: Win) needs { ui.W
         let at: u64 = 0
         while at < ICON_NAMES.len() && ICON_NAMES[at] != name { at += 1 }
         if at == ICON_NAMES.len() { continue }
-        let key = "$name:$rgb"
-        if a.icons.contains(key) { continue }
-        let px = icon_pixels(atlas, at, rgb)
-        let id = ui.ImageId.none()
-        let _ = r.with_window(win) { mut w => id = w.upload_image(px.view_of(), ICON_CELL, ICON_CELL) }
-        a.icons.insert(key, id)
+        for side in [12u64, 16u64] {
+            if side == 12 && !(" caret-down caret-right x check plus arrow-up arrow-down ".contains(" $name ") && (rgb == T2 || rgb == EDGE || rgb == T1 || name == "check")) { continue }
+            let key = "$name:$rgb:$side"
+            if a.icons.contains(key) { continue }
+            let dots = (side.to_f32() * a.scale).round().to_u64()
+            let px = icon_pixels(atlas, at, rgb, dots)
+            let id = ui.ImageId.none()
+            let _ = r.with_window(win) { mut w => id = w.upload_image(px.view_of(), dots, dots) }
+            a.icons.insert(key, id)
+        }
     }
 }
 
-/// The first of these that is installed. Every system has one of them.
-fn load_fonts(mut r: ui.app.Runner<Win, Msg>, win: Win) needs { ui.WindowHost } {
-    for family in ["Inter", "SF Pro Text", "Helvetica Neue", "Adwaita Sans", "Noto Sans", "Liberation Sans", "DejaVu Sans"] {
-        let found = false
-        let _ = r.with_window(win) { mut w => found = w.font(SANS, family, 0u8) }
-        if !found { continue }
-        for (face, weight) in [(SANS, 0u8), (SANS_MEDIUM, 1u8), (SANS_SEMIBOLD, 2u8), (SANS_BOLD, 3u8)] { r.font(face, family, weight) }
-        return
+const FACES_FILES: [(u8, str, u8); 7] = [(SANS, "AlloUI-Regular", 0), (SANS_MEDIUM, "AlloUI-Medium", 1), (SANS_SEMIBOLD, "AlloUI-SemiBold", 2), (SANS_BOLD, "AlloUI-SemiBold", 2), (ITALIC, "AlloUI-Italic", 0), (DISPLAY, "AlloDisplay-SemiBold", 2), (MONO, "GeistMono-Regular", 0)]
+
+/// Where the fonts may be, best first: where `ONE_FONTS` says, beside the program, in the app's bundle on a Mac, in the
+/// checkout the program was built in, and in the folder it was started from.
+pub fn font_places(asked: str, program: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if !asked.is_empty() { out.push(asked.clone()) }
+    let own = std.path.parent(program) ?? ""
+    if !own.is_empty() { for end in ["fonts", "../Resources/fonts", "../shell/fonts", "../share/one-shell/fonts"] { out.push("$own/$end") } }
+    out.push("./shell/fonts")
+    out.push("./fonts")
+    out
+}
+
+fn is_there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+
+/// Loads the Shell's own fonts from the first place that has them. False, and a word about it, when any is missing.
+fn load_fonts(mut r: ui.app.Runner<Win, Msg>) -> bool needs { ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let places = font_places(std.sys.Env.var("ONE_FONTS") ?? "", std.sys.Process.self_path() ?? "")
+    let dir = places[0].clone()
+    for place in places { if is_there("$place/${FACES_FILES[0].1}.ttf") { dir = place.clone(); break } }
+    let ok = true
+    for (face, file, weight) in FACES_FILES {
+        let path = "$dir/$file.ttf"
+        if !is_there(path) { std.sys.Stdio.eprintln("one-shell: the font $file.ttf is missing. Looked in ${std.text.join(places, ", ")}"); ok = false; continue }
+        r.font(face, path, weight)
     }
+    ok
 }
 
 /// Measures the fonts this computer really has, so terminal cells and the TOML caret line up with the text.
@@ -417,14 +497,14 @@ fn measure(mut a: App, mut r: ui.app.Runner<Win, Msg>, win: Win) needs { ui.Wind
     let toml_w: f32 = 0.0
     let widths = a.widths.clone()
     let _ = r.with_window(win) { mut w =>
-        let ten = w.measure_text("MMMMMMMMMM", 11.5, ui.FACE_MONO, "")
+        let ten = w.measure_text("MMMMMMMMMM", 11.5, MONO, "")
         if ten > 20.0 { m.cell_w = ten / 10.0 }
-        if w.font_metrics(11.5, ui.FACE_MONO) is .Some(f) { if f.valid() { m.ascent = f.ascent; m.descent = f.descent } }
-        toml_w = w.measure_text("MMMMMMMMMM", 12.0, ui.FACE_MONO, "") / 10.0
+        if w.font_metrics(11.5, MONO) is .Some(f) { if f.valid() { m.ascent = f.ascent; m.descent = f.descent } }
+        toml_w = w.measure_text("MMMMMMMMMM", 12.0, MONO, "") / 10.0
         for i in 0..widths.em.len() {
             let ch = std.bytes.Bytes.new()
             ch.push_byte((32 + i % LETTERS).to_u8())
-            let face = if i / LETTERS == 4 { ui.FACE_MONO } else { SANS + (i / LETTERS).to_u8() }
+            let face = SANS + (i / LETTERS).to_u8()
             // Big, so that rounding doesn't add up over a line.
             let wide = w.measure_text(ch.to_str() ?? "", 100.0, face, "")
             if wide > 0.0 { widths.em[i] = wide / 100.0 }
@@ -444,7 +524,7 @@ fn measure(mut a: App, mut r: ui.app.Runner<Win, Msg>, win: Win) needs { ui.Wind
 
 /// Keeps every chat that is at its end there when something is added, and does what PageUp, PageDown and End ask. One that
 /// was scrolled back stays where it is. A chat opens at its end. Returns whether the window has to be drawn again.
-fn follow_chats(mut a: App, mut r: ui.app.Runner<Win, Msg>, win: Win, hops: Vec<Hop>, now: u64) -> bool {
+fn follow_chats(mut a: App, mut r: ui.app.Runner<Win, Msg>, win: Win, hops: Vec<Hop>, row: Option<(f32, f32)>, now: u64) -> bool {
     let .Some(slot) = r.find_slot(win) else { return false }
     let .Some(w) = r.take_slot(slot) else { return false }
     let moved = false
@@ -455,11 +535,15 @@ fn follow_chats(mut a: App, mut r: ui.app.Runner<Win, Msg>, win: Win, hops: Vec<
         let is_chat = shown.1 is .Chat { .. }
         let known = !is_chat || a.scroll_at(turns) is .Some(_)
         let x = a.scroll_at(turns) ?? Scrolled { id: turns, top: 0.0, most: 0.0, view: 0.0, at_end: is_chat }
-        let range = w.session.scene.scroll_range(if is_chat { place.x + place.w / 2.0 } else { place.x + place.w - 20.0 }, if is_chat { place.y + BAND_H + 4.0 } else { place.y + place.h - 8.0 })
+        let drawn = w.session.scene.rect_of(turns)
+        // Another file of a change was only just opened, so what is to show in it waits until it is drawn.
+        if drawn is .None && shown.1 is .Diff { .. } && shown.0 == a.areas[a.at].focused { for hop in hops { a.todo.push(.Scroll { hop }) } }
+        let range: Option<ui.engine.ScrollRange> = if is_chat { w.session.scene.scroll_range(place.x + place.w / 2.0, place.y + BAND_H + 4.0 + (if shown.1 is .Chat { session } && a.chat_ix(session) is .Some(c) && a.chats[c].find is .Some(_) && a.holds_find(shown.0) { FIND_H } else { 0.0 })) } else { match drawn { .Some(box) => w.session.scene.scroll_range(box.x + box.w / 2.0, box.y + box.h / 2.0), .None => .None } }
         if range is .Some(g) && g.key == turns.bits {
             let most = std.num.max(g.most, 0.0)
             let top = w.session.scene.scroll_of(turns)
-            let to_end = is_chat && ((most != x.most && x.at_end) || !known)
+            // A row that was just opened makes the chat longer, but what is on screen stays where it is.
+            let to_end = is_chat && ((most != x.most && x.at_end && a.hold == 0) || !known)
             if shown.0 == a.areas[a.at].focused { for hop in hops {
                 match hop {
                     .End => to_end = true
@@ -474,14 +558,83 @@ fn follow_chats(mut a: App, mut r: ui.app.Runner<Win, Msg>, win: Win, hops: Vec<
             let at = w.session.scene.scroll_of(turns)
             let at_end = is_chat && at >= most - 8.0
             // Only the lines near the view are drawn, so a longer way needs new ones.
-            if (at - x.top).abs() > 200.0 || at_end != x.at_end || (most - at > 80.0) != (x.most - x.top > 80.0) { moved = true }
+            if (at - x.top).abs() > 200.0 || at_end != x.at_end || (most - at > 80.0) != (x.most - x.top > 80.0) || thumb(at, most, g.height) != thumb(x.top, x.most, x.view) { moved = true }
             x = Scrolled { id: turns, top: if moved || (at - x.top).abs() > 200.0 || !known { at } else { x.top }, most, view: g.height, at_end }
         }
         seen.push(x)
     }
+    // The command of an approval has a thumb of its own, and so has a long menu.
+    let small: Vec<ui.Id> = if a.menu is .Some(_) { [menu_list()] } else { [] }
+    for shown in a.areas[a.at].visible() { if a.well_id(shown.0) is .Some(id) { small.push(id) } }
+    for id in a.other_scrolls() { small.push(id) }
+    for id in small {
+        let .Some(box) = w.session.scene.rect_of(id) else { continue }
+        let g = w.session.scene.scroll_range(box.x + box.w / 2.0, box.y + box.h / 2.0) ?? ui.engine.ScrollRange { key: 0, most: 0.0, height: 0.0 }
+        // A menu may lie over it. Then it stays as it was.
+        if g.key != id.bits { if a.scroll_at(id) is .Some(old) { seen.push(old) }; continue }
+        let x = Scrolled { id, top: w.session.scene.scroll_of(id), most: std.num.max(g.most, 0.0), view: g.height, at_end: false }
+        if a.scroll_at(id) is .Some(old) && old.top == x.top && old.most == x.most && old.view == x.view { () } else { moved = true }
+        seen.push(x)
+    }
+    // The row of a menu that the arrow keys are on stays in view.
+    if row is .Some((y, h)) && w.session.scene.rect_of(menu_list()) is .Some(box) {
+        let top = w.session.scene.scroll_of(menu_list())
+        let by = if y < top { y - top } else if y + h > top + box.h { y + h - top - box.h } else { 0.0 }
+        if by != 0.0 && w.session.scene.scroll_range(box.x + box.w / 2.0, box.y + box.h / 2.0) is .Some(g) && w.session.scene.eph.scroll_by(menu_list(), by, std.num.max(g.most, 0.0), now) { moved = true }
+    }
     a.scrolls = move seen
     r.restore_slot(slot, move w)
+    if a.hold > 0 { a.hold -= 1 }
     moved
+}
+
+/// Opens the app itself on Home, from the window with only the widgets. It stays open when this one closes.
+fn open_app(demo: bool) -> bool needs { std.sys.Process } {
+    let own = std.sys.Process.self_path() ?? return false
+    let cmd = std.sys.Command { program: own, args: if demo { ["--view", "home", "--demo"] } else { ["--view", "home"] }, cwd: "", stdout: .Null, stderr: .Null, timeout_ns: 0 }
+    try {
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true })?
+        match std.sys.IoChild.detach(move child) {
+            .Ok(_) => true
+            .Err(e) => { let std.sys.IoDetachError { child: left, .. } = move e; std.sys.IoChild.abort(move left); false }
+        }
+    } catch { std.sys.IoError { .. } => false }
+}
+
+/// Makes the window of the widgets as tall as its cards.
+fn fit_widgets(mut a: App, mut r: ui.app.Runner<Win, Msg>) -> bool {
+    let .Some(slot) = r.find_slot(.Widgets) else { return false }
+    let .Some(w) = r.take_slot(slot) else { return false }
+    let low: f32 = 0.0
+    let high: f32 = 1.0e9
+    let parts = [ui.key("widgets").child("widget").index(i) for i in 0..a.world.widgets.len()]
+    parts.push(ui.key("widgets").child("setup"))
+    for id in parts { if w.session.scene.rect_of(id) is .Some(box) { low = std.num.max(low, box.y + box.h); high = std.num.min(high, box.y) } }
+    r.restore_slot(slot, move w)
+    let tall = std.num.clamp((low - high).ceil() + 24.0, 56.0, 800.0)
+    if low == 0.0 || (tall - a.widgets_h).abs() < 1.0 { return false }
+    a.widgets_h = tall
+    true
+}
+
+/// Marks all the text of each field in `ids` that has the keyboard by now. The others wait.
+fn mark_all(mut r: ui.app.Runner<Win, Msg>, win: Win, mut ids: Vec<ui.Id>) -> bool {
+    let .Some(slot) = r.find_slot(win) else { return false }
+    let .Some(w) = r.take_slot(slot) else { return false }
+    let now = w.session.scene.focused()
+    let done = false
+    if ids.contains(now) { done = w.session.scene.eph.select(now, 0, u32.MAX); ids.clear() }
+    r.restore_slot(slot, move w)
+    done
+}
+
+/// What has the keyboard.
+fn keyboard(mut r: ui.app.Runner<Win, Msg>, win: Win) -> ui.Id {
+    let .Some(slot) = r.find_slot(win) else { return ui.Id.none() }
+    let .Some(w) = r.take_slot(slot) else { return ui.Id.none() }
+    let id = w.session.scene.focused()
+    r.restore_slot(slot, move w)
+    id
 }
 
 fn clipboard(mut r: ui.app.Runner<Win, Msg>, win: Win) -> str needs { ui.WindowHost } {
@@ -510,10 +663,10 @@ fn term_actions(mut t: Term, mut ptys: Vec<Pty>, mut r: ui.app.Runner<Win, Msg>,
     t.pane.flush_snapshot()
 }
 
-/// Folds one snapshot into the state. Demo data gives way the moment Core answers, and never comes back over live data.
+/// Folds one snapshot into the state.
 fn take_snapshot(mut a: App, ans: Answer, mut etag: str) -> bool {
     let before = a.link
-    if ans.status == 304 && before != .Demo {
+    if ans.status == 304 && before != .Connecting {
         a.link = .Live
         return before != .Live
     }
@@ -522,16 +675,22 @@ fn take_snapshot(mut a: App, ans: Answer, mut etag: str) -> bool {
         if before == .Live && ans.text == a.seen { return false }
         try {
             let world = World.parse(ans.text)?
-            // Nothing of the demo is left behind.
-            if before == .Demo { a.areas = []; a.at = 0; a.fresh = .None }
+            // The empty window before it had nothing worth keeping, but the one of last time may have.
+            if before == .Connecting { a.areas = []; a.at = 0 } else { world.keep_turns(a.world) }
             a.world = move world
+            if !a.kept.is_empty() { let text = std.mem.take(mut a.kept); a.restore(text) }
             a.seen = ans.text.clone()
             a.link = .Live
+            a.why = ""
             a.settle()
             return true
         } catch { Failure { .. } => etag = "" }
     }
     if a.link == .Live { a.link = .Lost }
+    if before == .Connecting {
+        let why = if ans.status == 200 { "The server sent something that can't be read" } else { refusal(ans.status, ans.text) }
+        if a.why != why { a.why = why; return true }
+    }
     a.link != before
 }
 
@@ -542,7 +701,7 @@ fn take_action(mut a: App, action: str, id: str, status: u64, text: str) {
     let v = try { std.json.Value.parse(text)? } catch { _ => std.json.Value.Null }
     let target = address_of(text_at(v, "open"), a.server)
     if !target.is_empty() { a.open_web("", text_at(v, "open"), target); a.tend() }
-    a.answered(action, id, "", text_at(v, "id"))
+    a.answered(action, id, "", text_at(v, if action == "share.invite" { "code" } else { "id" }))
 }
 
 /// The whole of a tool that was cut short in the snapshot.
@@ -554,12 +713,17 @@ fn take_whole(mut a: App, session: str, message: str, status: u64, text: str) {
         if at.get_first_view("tool") is .Some(tool) {
             a.full.push(("$session/$message", read_tool(tool)))
             a.rev += 1
+            // It grows where it is, and the chat stays where it was.
+            a.hold = 3
             a.tend()
         }
     } catch { _ => a.notice = "The server sent something that can't be read" }
 }
 
 fn wall_ms() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1_000_000).to_u64() }
+
+/// How many minutes this computer's clock is ahead of UTC.
+fn utc_offset() -> i64 needs { std.sys.Clock } { (std.sys.Clock.zone_offset(std.sys.Clock.wall()) ?? 0) / 60 }
 
 /// Where this computer keeps what the person prefers.
 fn prefs_path() -> (str, str) needs { std.sys.Env } {
@@ -569,17 +733,44 @@ fn prefs_path() -> (str, str) needs { std.sys.Env } {
     ("$config/one-shell", "$config/one-shell/settings.json")
 }
 
+/// The id that `one device` got for this computer. Nothing when it isn't a device.
+fn device_id() -> str needs { std.sys.Env, std.sys.Fs } {
+    let own = std.sys.Env.var("ONE_DATA_DIR") ?? ""
+    let dir = if own.is_empty() { "${std.sys.Env.var("HOME") ?? "."}/.local/share/one-v2-device" } else { own }
+    try { text_at(std.json.Value.parse(std.sys.Fs.read_text("$dir/device.json")?)?, "device_id") } catch { _ => "" }
+}
+
+/// Where this computer keeps what was open. Each server has its own, because the ids are its.
+fn state_path(server: str) -> str needs { std.sys.Env } {
+    let name = std.bytes.Bytes.new()
+    for i in 0..server.len() { let c = server.byte(i); name.push_byte(if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' { c } else { '-' }) }
+    "${prefs_path().0}/open-${name.to_str() ?? ""}.json"
+}
+
+/// Writes down what is open and half written, when that changed. A crash in the middle leaves the last one whole.
+fn keep_state(a: App, mut last: str) needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
+    let text = a.keep()
+    if text == last { return }
+    let path = state_path(a.server)
+    try {
+        std.sys.Fs.make_dir_all(prefs_path().0)?
+        std.os.replace_file(path, std.bytes.of_str(text), .Synced)?
+        last = move text
+    } catch { _ => () }
+}
+
 fn read_prefs() -> Prefs needs { std.sys.Env, std.sys.Fs } {
     let v = try { std.json.Value.parse(std.sys.Fs.read_text(prefs_path().1)?)? } catch { _ => return Prefs {} }
     let driver = text_at(v, "driver")
-    Prefs { driver: if driver.is_empty() { DRIVERS[0].clone() } else { driver }, mode: text_at(v, "mode"), compact: flag_at(v, "compact") }
+    let mode = text_at(v, "mode")
+    Prefs { driver: if driver.is_empty() { DRIVERS[0].clone() } else { driver }, mode: if mode.is_empty() { MODES[0].clone() } else { mode } }
 }
 
 fn save_prefs(p: Prefs) -> bool needs { std.sys.Env, std.sys.Fs } {
     let (dir, path) = prefs_path()
     try {
         std.sys.Fs.make_dir_all(dir)?
-        std.sys.Fs.write(path, std.bytes.of_str("{\"driver\":${quoted(p.driver)},\"mode\":${quoted(p.mode)},\"compact\":${p.compact}}\n"))?
+        std.sys.Fs.write(path, std.bytes.of_str("{\"driver\":${quoted(p.driver)},\"mode\":${quoted(p.mode)}}\n"))?
         true
     } catch { _ => false }
 }

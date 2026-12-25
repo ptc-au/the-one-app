@@ -72,6 +72,7 @@ priv fn tool_kind(name: str) -> str {
         "Read" | "read" | "read_file" | "view_file" => "read",
         "Grep" | "Glob" | "WebSearch" | "grep" | "glob" | "search" | "grep_search" | "websearch" => "search",
         "WebFetch" | "fetch" | "webfetch" => "fetch",
+        "Agent" | "Task" => "agent",
         _ => "other",
     }
 }

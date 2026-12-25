@@ -5,9 +5,12 @@ namespace one.core.server
 
 priv const SESSION_MS: i64 = 30 * DAY_MS
 priv const CHALLENGE_MS: i64 = 300_000
-priv const MAX_CHALLENGES: u64 = 10_000
+/// How many things one person or device can have started at once. The oldest makes room.
+priv const MAX_CHALLENGES: u64 = 16
 /// An auth session with this method belongs to an agent, and the rest is its session's id.
 priv const AGENT_METHOD: str = "agent:"
+/// The method of the token in `owner.token`.
+priv const OWNER_METHOD: str = "owner-token"
 
 /// Who sent a request.
 priv struct Who {
@@ -20,11 +23,23 @@ priv struct Who {
 /// Something handed out that must come back once, soon.
 priv struct Challenge { kind: ChallengeKind, expires_at: i64 }
 
+/// The same for whoever isn't signed in. The server keeps none of these, or anyone could fill its memory and keep the
+/// others out. What it handed out is encrypted in the challenge itself, with a key that a restart changes.
+@derive(std.Json)
+priv enum OpenChallengeKind {
+    UsePasskey { rp_id: str },
+    Oidc { nonce: str, verifier: str, redirect_uri: str, return_to: str, invite: str },
+}
+
+@derive(std.Json)
+priv struct OpenChallenge { kind: OpenChallengeKind, expires_at: i64 }
+
+/// One that came back. `use_open` spends it.
+priv struct ReturnedChallenge { kind: OpenChallengeKind, expires_at: i64, id: str }
+
 priv enum ChallengeKind {
     AddPasskey { user_id: str, rp_id: str },
-    UsePasskey { rp_id: str },
     ConnectDevice { device_id: str },
-    Oidc { nonce: str, verifier: str, redirect_uri: str, return_to: str, invite: str },
     /// Someone who is signed in, connecting a Google account.
     Google { user_id: str, client: GoogleClient, verifier: str, redirect_uri: str, thing_id: str, return_to: str },
     /// A finished sign-in, on its way to the app that started it.
@@ -49,11 +64,27 @@ priv fn need_person(who: Who) fails { Fault } {
     if who.caller is .Agent { .. } { fail forbidden("only a person can do this, not an agent") }
 }
 
+/// Whose challenge it is. Each has room of their own, so nobody can keep anyone else out.
+priv fn ChallengeKind.holder(k: ChallengeKind) -> str {
+    match k {
+        .ConnectDevice { device_id } => "device/${device_id}",
+        .AddPasskey { user_id, .. } | .Google { user_id, .. } | .SignedIn { user_id, .. } => "user/${user_id}",
+    }
+}
+
 /// Keeps `kind` under a new random name, which the caller gives back within five minutes.
 pub fn Core.new_challenge(mut c: Core, kind: ChallengeKind) -> str needs { Base } fails { Fault } {
     let now = now_ms()
     c.memory.challenges.retain({ (_k: str, v: Challenge) -> bool => v.expires_at > now })
-    if c.memory.challenges.len() >= MAX_CHALLENGES { fail Fault { status: 503, message: "too many people are signing in, try again soon" } }
+    let holder = kind.holder()
+    let (count, oldest, oldest_at) = (0u64, "", i64.MAX)
+    for name in c.memory.challenges.keys_view() {
+        if c.memory.challenges.get_view(name) is .Some(v) && v.kind.holder() == holder {
+            count += 1
+            if v.expires_at < oldest_at { oldest = name.clone(); oldest_at = v.expires_at }
+        }
+    }
+    if count >= MAX_CHALLENGES { let _ = c.memory.challenges.remove(oldest) }
     let name = std.enc.base64_str(one.core.crypto.random_bytes(32), .UrlNoPad)
     c.memory.challenges.insert(name.clone(), Challenge { kind: kind.clone(), expires_at: now + CHALLENGE_MS })
     name
@@ -65,10 +96,55 @@ pub fn Core.take_challenge(mut c: Core, name: str) -> ChallengeKind needs { std.
     found.kind.clone()
 }
 
+/// A challenge for someone who isn't signed in.
+pub fn Core.new_open_challenge(mut c: Core, kind: OpenChallengeKind) -> str needs { Base } fails { Fault } {
+    let nonce = one.core.crypto.random_bytes(one.core.crypto.AEAD_NONCE_LEN)
+    let said = std.json.encode<OpenChallenge>(OpenChallenge { kind: kind.clone(), expires_at: now_ms() + CHALLENGE_MS })
+    let sealed = try { one.core.crypto.aead_encrypt(c.memory.challenge_key, nonce, [], std.bytes.of_str(said))? } catch { _ => fail Fault { status: 500, message: "can't start a sign-in" } }
+    for b in sealed { nonce.push(b) }
+    std.enc.base64_str(nonce, .UrlNoPad)
+}
+
+/// Reads one that came back, for as long as nobody signed in with it.
+pub fn Core.read_open(mut c: Core, challenge: str) -> ReturnedChallenge needs { Base } fails { Fault } {
+    let over = bad_request("this sign-in took too long, start again")
+    let bytes = try { std.enc.base64_decode_vec(std.bytes.of_str(challenge), .UrlNoPad)? } catch { std.Malformed { .. } => fail over }
+    if bytes.len() <= one.core.crypto.AEAD_NONCE_LEN { fail over }
+    let nonce = bytes.view_of()[0..one.core.crypto.AEAD_NONCE_LEN].to_vec()
+    let said = try { one.core.crypto.aead_decrypt(c.memory.challenge_key, nonce, [], bytes.view_of()[nonce.len()..bytes.len()])? } catch { _ => fail over }
+    let found = std.json.decode<OpenChallenge>(std.text.from_utf8_lossy(said)) ?? fail over
+    // The nonce, because the same bytes can be written as text in more than one way.
+    let id = one.core.crypto.to_hex(nonce)
+    if found.expires_at <= now_ms() || c.memory.used_challenges.contains(id) { fail over }
+    ReturnedChallenge { kind: found.kind.clone(), expires_at: found.expires_at, id }
+}
+
+/// Spends one that somebody signed in with, so it can't be used again. Only real sign-ins are kept here.
+pub fn Core.use_open(mut c: Core, r: ReturnedChallenge) needs { std.sys.Clock } fails { Fault } {
+    let now = now_ms()
+    c.memory.used_challenges.retain({ (_k: str, until: i64) -> bool => until > now })
+    if r.expires_at <= now || c.memory.used_challenges.contains(r.id) { fail bad_request("this sign-in took too long, start again") }
+    c.memory.used_challenges.insert(r.id.clone(), r.expires_at)
+}
+
+/// A token that works for `lasts_ms`. The ones that ran out go, so they don't pile up.
+pub fn Core.new_token(mut c: Core, user_id: str, device_id: Option<str>, method: str, lasts_ms: i64) -> str needs { Base } fails { Fault } {
+    try {
+        let _ = c.store.delete_expired_auth_sessions()?
+        c.store.create_auth_session(user_id, device_id, method, now_ms() + lasts_ms)?
+    } catch { e => fail store_fault(e) }
+}
+
+/// Signs `user_id` in and gives the token.
+pub fn Core.begin_session(mut c: Core, user_id: str, method: str, device_id: Option<str>) -> str needs { Base } fails { Fault } {
+    let token = c.new_token(user_id, device_id, method, SESSION_MS)?
+    c.audit(.User { user_id: user_id.clone() }, "auth.sign_in", user_id)?
+    token
+}
+
 /// Signs `user_id` in and answers with the token.
 pub fn Core.start_session(mut c: Core, user_id: str, method: str, device_id: Option<str>) -> http.Response needs { Base } fails { Fault } {
-    let token = try { c.store.create_auth_session(user_id, device_id, method, now_ms() + SESSION_MS)? } catch { e => fail store_fault(e) }
-    c.audit(.User { user_id: user_id.clone() }, "auth.sign_in", user_id)?
+    let token = c.begin_session(user_id, method, device_id)?
     json_ok("{\"token\":${quoted(token)},\"user\":${c.user_json(user_id)?}}").with_header("Cache-Control", "no-store")
 }
 
@@ -94,6 +170,8 @@ pub fn Core.login(mut c: Core, req: http.Request) -> http.Response needs { Base 
 pub fn Core.logout(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
     let who = c.signed_in(req)?
     try { c.store.delete_auth_session(who.token)? } catch { e => fail store_fault(e) }
+    // They ended with it, because `page_caller` looks for the sign-in. This only frees them.
+    c.memory.pages.retain({ (_k: str, t: PageTicket) -> bool => t.who.token != who.token })
     done()
 }
 
@@ -104,7 +182,8 @@ pub fn Core.agent_token(mut c: Core, req: http.Request) -> http.Response needs {
     need_person(who)?
     let id = need_text(body_object(req)?, "session_id")?
     if !c.need(who.caller, id, .Editor)?.is_workspace { fail bad_request("an agent works in a workspace") }
-    let token = try { c.store.create_auth_session(who.user_id, .None, "${AGENT_METHOD}${id}", now_ms() + DAY_MS)? } catch { e => fail store_fault(e) }
+    let token = c.new_token(who.user_id, .None, "${AGENT_METHOD}${id}", DAY_MS)?
+    try { c.store.use_where(token, who.token)? } catch { e => fail store_fault(e) }
     json_ok("{\"token\":${quoted(token)}}")
 }
 
@@ -128,14 +207,15 @@ pub fn Core.open_invite(mut c: Core, code: str) -> one.core.store.Invite needs {
     let gone = "this invite was used, or it has ended"
     let invite = try { c.store.get_invite(code)? } catch { one.core.store.StoreError.NotFound => fail not_found(gone), e => fail store_fault(e) }
     if invite.used_by.is_some() || invite.expires_at <= now_ms() { fail not_found(gone) }
+    // Someone who was taken out or lost the role can't let anyone in with what they made before.
+    if c.role(.User { user_id: invite.created_by.clone() }, invite.workspace_id)? < .Admin { fail forbidden("whoever sent this invite can't invite people there any more: ask for a new one") }
     invite
 }
 
 /// `GET /api/auth/invite?code=`: what an invite is for.
 pub fn Core.show_invite(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
     let invite = c.open_invite(query_value(req, "code") ?? "")?
-    let name = match c.node(invite.workspace_id)? { .Some(n) => n.title.clone(), .None => fail not_found("that workspace is gone") }
-    json_ok("{\"workspace\":${quoted(name)},\"role\":${quoted(invite.role)}}")
+    json_ok("{\"workspace\":${quoted(c.invited_to(invite)?)},\"role\":${quoted(invite.role)}}")
 }
 
 /// `POST /api/auth/invite`: takes an invite. Someone new gives their email and name and is signed in.
@@ -150,13 +230,18 @@ pub fn Core.take_invite(mut c: Core, req: http.Request) -> http.Response needs {
         c.accept_invite(invite, who.user_id)?
         return done()
     }
+    c.start_session(c.join_as_new(invite, body)?, "invite", .None)?
+}
+
+/// Makes an account from the `email` and `name` in `body`, takes the invite with it, and gives its id.
+pub fn Core.join_as_new(mut c: Core, invite: one.core.store.Invite, body: std.json.Value) -> str needs { Base } fails { Fault } {
     let email = need_email(body)?
     let user = try { make_user(mut c.store, email, text_or(body, "name", "").trim(), .None, false)? } catch {
         one.core.store.StoreError.Conflict => fail conflict("there is an account with this email: sign in, then open the invite again"),
         e => fail store_fault(e),
     }
     c.accept_invite(invite, user.id)?
-    c.start_session(user.id, "invite", .None)?
+    user.id.clone()
 }
 
 pub fn Core.accept_invite(mut c: Core, invite: one.core.store.Invite, user_id: str) needs { Base } fails { Fault } {

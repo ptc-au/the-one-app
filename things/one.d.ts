@@ -61,3 +61,14 @@ export type LayoutTree =
 
 /** `open` is a URL, or a connection's name and an optional query to open its page. */
 export type ActionResult = { open: string } | void;
+
+declare global {
+  interface Uint8Array {
+    toHex(): string;
+    toBase64(options?: { alphabet?: "base64" | "base64url"; omitPadding?: boolean }): string;
+  }
+  interface Uint8ArrayConstructor {
+    fromHex(str: string): Uint8Array<ArrayBuffer>;
+    fromBase64(str: string, options?: { alphabet?: "base64" | "base64url"; lastChunkHandling?: "loose" | "strict" | "stop-before-partial" }): Uint8Array<ArrayBuffer>;
+  }
+}

@@ -1,0 +1,347 @@
+/// What must never go wrong for a person: a secret sent to an agent, a press that loses work, and words that are cut or hidden.
+namespace one.shell
+
+fn field_of(a: App) -> ui.Id { in_chat(a, ["foot", "ask", "field"]) }
+
+/// Where a node of the drawn window is, if it is there.
+fn place_of(a: App, id: ui.Id) -> Option<ui.Rect> {
+    let win = ui.Window.headless(.Dark)
+    let scene = ui.Scene.open<Msg>(8192, a.w, a.h)
+    let _ = scene.step_with(a, mut win, ui.OutlineText {}, draw_main)
+    scene.rect_of(id)
+}
+
+/// Presses keys with the keyboard on `id`, as the drawn window hears them.
+fn keys_on(mut a: App, id: ui.Id, key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) {
+    let win = ui.Window.headless(.Dark)
+    let scene = ui.Scene.open<Msg>(8192, a.w, a.h)
+    let _ = scene.step_with(a, mut win, ui.OutlineText {}, draw_main)
+    if !id.is_none() { scene.input_with(mut a, .Focus { id }, draw_main, scene_on) }
+    let _ = scene.step_with(a, mut win, ui.OutlineText {}, draw_main)
+    scene.input_with(mut a, .Key { key, mods }, draw_main, scene_on)
+}
+
+test "a secret can only be typed in its own field" {
+    let a = live_app()
+    send(mut a, .PickSession { id: "s1" })
+    assert a.box_id() == .Some(field_of(a)) && a.wants_keys
+    // Neither typing, a paste, nor Send gets anything to the agent.
+    a.insert(.Draft { session: "s1" }, "hunter2")
+    key_in(mut a, "s1", .Enter)
+    send(mut a, .Draft { session: "s1", ev: on_page(.Text { text: "hunter2" }, 0.0, ui.Mods {}) })
+    let c = a.chat_ix("s1") ?? 0
+    assert a.chats[c].draft.text.is_empty()
+    a.chats[c].draft = Edit.of("written before", true)
+    send(mut a, .Send { session: "s1" })
+    assert a.todo.is_empty() && a.chats[c].draft.text == "written before"
+    // There is no message box to mistake for the field. Once it is over, it is back.
+    assert place_of(a, in_chat(a, ["foot", "ask"])) is .Some(_) && place_of(a, in_chat(a, ["foot", "composer"])) is .None
+    no_secret(mut a)
+    assert place_of(a, in_chat(a, ["foot", "composer"])) is .Some(_) && a.box_id() == .Some(in_chat(a, ["foot", "composer", "say"]))
+}
+
+test "a secret that is asked for later takes the keyboard" {
+    let a = live_app()
+    send(mut a, .PickSession { id: "s3" })
+    a.wants_keys = false
+    for s in mut a.world.sessions { if s.id == "s3" { s.ask = .Some(Ask { id: "k9", label: "A token", allow: "" }) } }
+    a.settle()
+    assert a.wants_keys && a.box_id() == .Some(field_of(a))
+}
+
+test "the message box answers a question, and Back changes an answer" {
+    let a = quiz_app()
+    let c = a.chat_ix("s2") ?? 0
+    let s = session_at(a, "s2")
+    assert a.box_id() == .Some(in_chat(a, ["foot", "composer", "say"])) && a.wants_keys
+    assert composer_hint(a.world.sessions[s], a.chats[c]) == "Or answer in your own words"
+    // The card has no field of its own, and the first question no way back.
+    assert place_of(a, in_chat(a, ["foot", "question-q1-0", "own"])) is .None && place_of(a, in_chat(a, ["foot", "question-q1-0", "go", "back"])) is .None
+    a.insert(.Draft { session: "s2" }, "Purple")
+    key_in(mut a, "s2", .Enter)
+    assert a.todo.is_empty() && a.chats[c].quiz.at == 1 && a.chats[c].quiz.picks[0] == ["Purple"] && a.chats[c].draft.text.is_empty()
+    a.now += CARD_WAIT
+    provide { ui.WindowHost } { host_press(mut a, in_chat(a, ["foot", "question-q1-1", "go", "back"])) }
+    assert a.chats[c].quiz.at == 0 && a.chats[c].draft.text == "Purple"
+    a.now += CARD_WAIT
+    send(mut a, .Answer { session: "s2", i: 0 })
+    a.now += CARD_WAIT
+    // What was written stays until it is sent. More than one may be picked here, and each has a box.
+    a.chats[c].draft = Edit { many: true }
+    assert place_of(a, in_chat(a, ["foot", "question-q1-1", "options", "option-0", "face", "tick"])) is .Some(_)
+    send(mut a, .Answer { session: "s2", i: 1 })
+    key_in(mut a, "s2", .Enter)
+    assert sent(a).contains("session.answer") && !sent(a).contains("session.send")
+}
+
+test "instructions open with their text, whatever holds it" {
+    for (toml, text) in [
+        ("body = \"\"\"\n# Rules\n- Be \"kind\"\n\"\"\"\n", "# Rules\n- Be \"kind\"\n"), ("body = '''\n# Rules\n- C:\\temp\n'''\n", "# Rules\n- C:\\temp\n"), ("text = \"\"\"\nOne\nTwo\"\"\"\n", "One\nTwo")
+        ("[unit]\ntype = \"agents-md\"\n[signed.payload]\nbody = \"\"\"\nSigned\n\"\"\"\n", "Signed\n"), ("[unit]\nname = \"new\"\n", "")
+    ] { assert (note_in(toml) ?? "none") == text }
+    // And what is changed goes back where it came from.
+    let a = live_app()
+    let id = ""
+    for t in mut a.world.things { if t.kind == "agents-md" { t.toml = "body = \"\"\"\nOne\n\"\"\"\n"; id = t.id.clone() } }
+    send(mut a, .EditThing { id: id.clone() })
+    assert a.units[0].note.text == "One\n"
+    a.insert(.Note { thing: id.clone() }, "Two")
+    send(mut a, .SaveThing { thing: id })
+    let at = a.unit_ix(a.units[0].thing) ?? 0
+    assert (note_in(a.units[at].sent) ?? "none") == a.units[at].note.text && !a.units[at].sent.contains("text =")
+}
+
+test "shortcuts in the search are never cut" {
+    let a = live_app()
+    send(mut a, .Search { on: true })
+    let seen: u64 = 0
+    for query in ["new session", "open terminal", "open browser", "split right", "close tab", "toggle sidebar"] {
+        send(mut a, .Query { text: query.clone() })
+        let first = a.found(query)[0]
+        assert !first.keys.is_empty()
+        let win = ui.Window.headless(.Dark)
+        let scene = ui.Scene.open<Msg>(8192, a.w, a.h)
+        let _ = scene.step_with(a, mut win, ui.OutlineText {}, draw_main)
+        let card = ui.key("root").child("palette").child("mid").child("card")
+        let row = card.child("list").child("rows").child("row-0").child("face")
+        let .Some(k) = scene.rect_of(row.child("k")) else { assert false; return }
+        let .Some(all) = scene.rect_of(card) else { assert false; return }
+        provide { ui.WindowHost } { assert k.w >= win.measure_text(first.keys, 11.5, SANS, "") }
+        assert k.x + k.w <= all.x + all.w - 15.0
+        if scene.rect_of(row.child("t")) is .Some(t) { assert t.x + t.w <= k.x }
+        seen += 1
+    }
+    assert seen == 6
+}
+
+test "the search has the last used session on top, and can rename and delete" {
+    let a = live_app()
+    send(mut a, .PickSession { id: "s1" })
+    let all = a.found("")
+    let last = std.u64.MAX
+    for x in all { if x.msg is .PickSession { id } { let at = a.world.sessions[session_at(a, id)].updated_at; assert at <= last; last = at } }
+    for want in ["Rename session", "Archive session", "Rename workspace", "Delete workspace"] { assert all.find_index({ x => x.title == want }) is .Some(_) }
+    // A workspace gets its new name from Core.
+    send(mut a, .RenameWorkspace { id: "one" })
+    assert a.naming is .Some(n) && n.name == "the One App"
+    send(mut a, .NameText { text: "One" })
+    send(mut a, .NameDone)
+    assert sent(a) == "{\"action\":\"workspace.rename\",\"id\":\"one\",\"name\":\"One\"}\n"
+    a.answered("workspace.rename", "one", "", "")
+    assert a.naming is .None
+    // Deleting asks first, and can be undone.
+    a.todo = []
+    send(mut a, .DeleteWorkspace { id: "one" })
+    assert a.todo.is_empty() && a.question is .Some(_)
+    send(mut a, .Confirm)
+    assert sent(a) == "{\"action\":\"workspace.delete\",\"id\":\"one\"}\n" && a.undo is .Some(_)
+    a.todo = []
+    send(mut a, .DeleteThing { id: "skill" })
+    send(mut a, .Unask)
+    assert a.todo.is_empty()
+    send(mut a, .DeleteThing { id: "skill" })
+    send(mut a, .Confirm)
+    assert sent(a) == "{\"action\":\"thing.delete\",\"id\":\"skill\"}\n"
+    a.answered("thing.delete", "skill", "It is in use", "")
+    assert a.undo is .None && a.notice == "It is in use"
+}
+
+fn ran(id: str, title: str, status: str = "ok") -> Turn { Turn { id: id.clone(), role: "tool", kind: "tool", text: title.clone(), at: 1000, tool: .Some(Tool { name: "Bash", kind: "command", title: title.clone(), status: status.clone(), ended_at: 9000, input: title.clone(), output: "ok" }) } }
+
+test "an open turn shows its tools once" {
+    let s = Session { id: "x", workspace: "one", title: "X", driver: "codex", device: "", turns: [
+        Turn { id: "1", role: "user", text: "Go" }, Turn { id: "2", role: "assistant", kind: "thinking", text: "Hm" }, ran("3", "ls"), ran("4", "pwd", "denied"), Turn { id: "5", role: "assistant", text: "Done" }
+    ] }
+    let titles: Vec<str> = []
+    let page = lay_session(s, 600.0, 1, Reading { open: ["turn:2"], full: [], widths: Widths.guess() })
+    for b in page.blocks { if b.kind is .Fold { title, note, .. } { titles.push(title.clone()); if title == "pwd" { assert note.is_empty() }; if title == "ls" { assert note == "8.0 s" } } }
+    assert titles == ["Ran 1 command, 1 denied", "Thought", "ls", "pwd"]
+}
+
+test "Stop stays in reach while something is written" {
+    let a = live_app()
+    send(mut a, .PickSession { id: "s5" })
+    a.insert(.Draft { session: "s5" }, "And then this")
+    assert place_of(a, in_chat(a, ["foot", "composer", "tools", "up"])) is .Some(_)
+    send(mut a, .Hover { text: STOP_TIP, rect: ui.Rect { x: 0.0, y: 0.0, w: 32.0, h: 32.0 } })
+    provide { ui.WindowHost } { host_press(mut a, in_chat(a, ["foot", "composer", "tools", "stop"])) }
+    assert a.wants_keys && sent(a) == "{\"action\":\"session.stop\",\"id\":\"s5\"}\n"
+    // Its name goes with it.
+    a.tip = STOP_TIP
+    a.tip_on = true
+    for s in mut a.world.sessions { if s.id == "s5" { s.status = "idle" } }
+    a.settle()
+    assert !a.tip_on && a.tip.is_empty() && place_of(a, in_chat(a, ["foot", "composer", "tools", "stop"])) is .None
+}
+
+/// A page that asks whether it may be left.
+fn leaving_app() -> App {
+    let a = live_app()
+    a.open_web("", "Form", "https://example.com/form")
+    a.web[0].tab = "t1"
+    a.web[0].dialog = .Some(PageDialog { kind: "beforeunload", message: "" })
+    a.todo = []
+    a.tend()
+    a
+}
+
+test "Escape and Enter stay on a page with unsaved changes" {
+    for key in [ui.KeyIn.Escape, ui.KeyIn.Enter] {
+        let a = leaving_app()
+        keys_on(mut a, ui.Id.none(), key)
+        assert a.web[0].dialog is .None && a.todo.len() == 1 && a.todo[0] is .WebCall { method, params } && method == "dialog" && params.contains("\"accept\":false")
+    }
+    // Stay is on the right, where the main button is.
+    let a = leaving_app()
+    let go = ui.key("root").child("page-dialog").child("mid").child("card").child("go")
+    let .Some(stay) = place_of(a, go.child("no")) else { assert false; return }
+    let .Some(leave) = place_of(a, go.child("yes")) else { assert false; return }
+    assert stay.x > leave.x
+}
+
+test "a closing editor can save first, and Escape goes back to it" {
+    let a = live_app()
+    send(mut a, .EditThing { id: "skill" })
+    a.insert(.Note { thing: "skill" }, "More. ")
+    a.wants_keys = false
+    send(mut a, .CloseHere)
+    assert a.question is .Some(q) && q.keep is .Some(_)
+    a.wants_keys = false
+    keys_on(mut a, ui.Id.none(), .Escape)
+    assert a.question is .None && a.wants_keys && a.unit_ix("skill") is .Some(_)
+    send(mut a, .CloseHere)
+    keys_on(mut a, ui.Id.none(), .Enter)
+    // It stays until Core has it.
+    assert sent(a).contains("thing.save") && a.unit_ix("skill") is .Some(_)
+    a.answered("thing.save", "skill", "", "")
+    assert a.unit_ix("skill") is .None
+    // Refused, it stays with the reason.
+    let b = live_app()
+    send(mut b, .EditThing { id: "skill" })
+    b.insert(.Note { thing: "skill" }, "More. ")
+    send(mut b, .CloseHere)
+    send(mut b, .SaveFirst)
+    b.answered("thing.save", "skill", "Viewers can't", "")
+    assert b.units[0].problem == "Viewers can't" && b.leaving is .None
+}
+
+test "an approval hides nothing" {
+    assert shown_text("rm -rf ./a\u{200b}b") == "rm -rf ./a\\u200Bb"
+    assert shown_text("cp \u{202e}x \u{4f60} \u{1f600}") == "cp \\u202Ex \\u4F60 \\u{1F600}"
+    assert shown_text("a\u{1b}[8mb\u{a0}c\tcafé – ok") == "a\\u001B[8mb\\u00A0c    café – ok"
+    let a = live_app()
+    let lines = asked_lines(a, Approval { id: "x", kind: "command", title: "Go", command: "echo \u{202e}hi", detail: "" }, 400.0)
+    assert lines[0].runs[0].text == "echo \\u202Ehi"
+}
+
+test "code breaks between words" {
+    let plain = ""
+    let widths = Widths.guess()
+    let text = "kubectl rollout restart deployment/payments-service --namespace production"
+    let lines = raw_lines(mut plain, widths, text, 0.0, 220.0, 12.5, 20.0, T1)
+    assert lines.len() > 2 && plain == text
+    for i in 0..lines.len() - 1 { let row = lines[i].runs[0].text; assert row.ends_with(" ") || row.ends_with("/") }
+}
+
+test "the agent menu has a heading for each choice, and no icons" {
+    let a = live_app()
+    send(mut a, .PickSession { id: "s1" })
+    send(mut a, .OpenMenu { menu: Menu { kind: .Model, group: a.areas[a.at].focused, session: "s1", y: .Some(800.0), up: true } })
+    let rows = a.menu_choices()
+    assert [x.label.clone() for x in rows if x.head] == ["Agent", "Model", "Effort"]
+    let .Some(card) = place_of(a, ui.key("root").child("menu").child("at").child("card")) else { assert false; return }
+    assert card.h <= MENU_MOST
+}
+
+test "a session can work in any folder" {
+    let a = live_app()
+    send(mut a, .PickSession { id: "s3" })
+    send(mut a, .OpenMenu { menu: Menu { kind: .Folder, group: a.areas[a.at].focused, session: "s3", y: .Some(800.0), up: true } })
+    assert place_of(a, folder_field()) is .Some(_)
+    send(mut a, .FolderText { text: "code" })
+    keys_on(mut a, folder_field(), .Enter)
+    assert a.todo.is_empty() && !a.folder_problem.is_empty()
+    send(mut a, .FolderText { text: " ~/code/site " })
+    keys_on(mut a, folder_field(), .Enter)
+    assert sent(a) == "{\"action\":\"session.config\",\"id\":\"s3\",\"cwd\":\"~/code/site\"}\n" && a.menu is .None
+}
+
+test "a terminal leaves the search to the Shell, and keeps what programs use" {
+    let cmd = ui.Mods { cmd: true }
+    assert is_shell_key(.Char { ch: 'k' }, cmd, true)
+    let others: Vec<u32> = ['w', 'n', 'b', 't', 'l', 'f', 'c']
+    for ch in others { assert !is_shell_key(.Char { ch: ch }, cmd, true) }
+    let a = live_app()
+    send(mut a, .TermHere)
+    keys_on(mut a, a.box_id() ?? ui.Id.none(), .Char { ch: 'k' }, cmd)
+    assert a.palette is .Some(_)
+}
+
+test "a page that left its Thing goes by its own address" {
+    let a = live_app()
+    send(mut a, .OpenThing { id: "builds" })
+    assert a.thing_here(a.web[0]) == "builds"
+    a.web[0].url = "https://www.example.com/news"
+    assert a.thing_here(a.web[0]).is_empty() && page_name(a, a.web[0]) == "example.com/news"
+    // The Thing opens again in a tab of its own.
+    send(mut a, .OpenThing { id: "builds" })
+    assert a.web.len() == 2
+}
+
+test "a change with long lines goes on to the right" {
+    let a = live_app()
+    send(mut a, .Show { view: .Diff { repo: "/r" } })
+    a.repos[0].files = parse_diff("diff --git a/a.ts b/a.ts\n@@ -1,1 +1,1 @@\n+const new_name = ${std.text.join(["word" for _ in 0..80], " ")}\n")
+    a.repos[0].ready = true
+    keys_on(mut a, ui.Id.none(), .Right)
+    assert a.repos[0].aside == 80.0
+    for _ in 0..60 { keys_on(mut a, ui.Id.none(), .Right) }
+    // It stops where the longest line ends.
+    let end = a.repos[0].aside
+    assert end > 80.0 && end < 60.0 * 80.0
+    keys_on(mut a, ui.Id.none(), .Left)
+    assert a.repos[0].aside == end - 80.0
+}
+
+/// The colour of the part of a line that starts with `word`.
+fn ink_of(text: str, lang: str, word: str) -> u32 {
+    let plain = ""
+    let widths = Widths.guess()
+    let l = raw_lines(mut plain, widths, text, 0.0, 900.0, 12.0, 20.0, T1)[0].clone()
+    paint(mut l, widths, lang)
+    let at = text.find(word) ?? 0
+    for r in l.runs { if at >= r.at && at < r.at + r.text.len() { return r.rgb } }
+    0
+}
+
+test "each language has its own colours" {
+    assert ink_of("new thing", "diff", "new") == ink_of("new thing", "diff", "thing")
+    assert ink_of("new Thing()", "ts", "new") == 0xa9b9e8
+    assert ink_of("git log --oneline", "bash", "git") == BLUE && ink_of("git log --oneline", "bash", "--oneline") == 0x8fc5c2
+    assert ink_of("curl https://a.b/c", "bash", "https") != 0x858585
+    assert lang_name("bash") == "Bash" && lang_name("text").is_empty() && lang_of("src/a.ts") == "ts"
+}
+
+test "an empty tab that Chrome starts with is not a page" {
+    let a = live_app()
+    a.open_web("", "Site", "https://example.com/")
+    a.web[0].tab = "t1"
+    let shots: Vec<Shot> = []
+    let _ = take_answer(mut a, .List, answer("[{\"tab\":\"t2\",\"url\":\"about:blank\"}]"), mut shots)
+    assert a.web.len() == 1
+    // One that a page opened is, and so is the first once it has an address.
+    let _ = take_answer(mut a, .List, answer("[{\"tab\":\"t2\",\"url\":\"https://example.com/new\"},{\"tab\":\"t3\",\"url\":\"about:blank\",\"opener\":\"t1\"}]"), mut shots)
+    assert a.web.len() == 3
+}
+
+test "Undo covers no button" {
+    let a = live_app()
+    send(mut a, .PickSession { id: "s1" })
+    a.undo = .Some(Undo { id: "s4", title: "A session with quite a long name", until: a.now + 5000, word: "Archived" })
+    let card = ui.key("root").child("undo").child("card")
+    let .Some(high) = place_of(a, card) else { assert false; return }
+    assert high.y == 56.0 && high.x + high.w == a.w - 12.0
+    no_secret(mut a)
+    let .Some(low) = place_of(a, card) else { assert false; return }
+    assert low.y + low.h == a.h - 112.0
+}

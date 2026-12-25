@@ -1,0 +1,401 @@
+/// What must not be lost: a running turn, a half given answer, the way back to a sheet.
+namespace one.shell_ios
+
+const RUNNING: str = "Match receipts"
+
+test "a swipe never archives a session at work, only its button does" {
+    provide { ui.WindowHost } {
+        for (name, id) in [(RUNNING, "run"), ("Deploy", "ask")] {
+            let t = Host.team()
+            // All the way, and then fast.
+            for speed in [0i32, -4000] {
+                t.swipe(name, -370)
+                t.let_go(speed)
+                assert t.shows("Archive '$name'") && t.place("Archive '$name'").2 == 88.0
+                assert t.action().is_empty() && t.url().is_empty() && !t.shows("Undo")
+                t.press(60.0, t.top("Archive '$name'"))
+            }
+            t.swipe(name, -100)
+            t.let_go(0)
+            t.tap("Archive '$name'")
+            assert t.shows("Archived '$name'") && !t.shows(name) && t.action().is_empty()
+            // The turn goes on until Undo is gone, and with Undo nothing ever reached the server.
+            t.wait(7000)
+            assert t.world(TEAM) && t.action().is_empty() && !t.shows(name)
+            t.tap("Undo")
+            t.wait(9000)
+            assert t.shows(name) && t.action().is_empty() && t.url() == BUMP_URL && t.url().is_empty()
+            t.update(.ArchiveRow { session: id.clone() })
+            t.wait(8100)
+            assert t.action() == "{\"action\":\"session.archive\",\"id\":\"$id\"}" && t.action().is_empty()
+            assert phone_close(t.h)
+        }
+    }
+}
+
+test "an archive waits for Undo, goes out when the app does, and is dropped when it closes" {
+    provide { ui.WindowHost } {
+        let t = Host.team()
+        t.update(.ArchiveRow { session: "doc" })
+        t.wait(1000)
+        assert t.action().is_empty() && phone_busy(t.h) && !t.saved().contains("doc")
+        assert t.world("{\"host\":{\"background\":true}}") && t.action() == ARCHIVE_DOC && !t.shows("Undo") && !t.shows("Read me")
+        // Nothing waits any more, so this does nothing.
+        assert t.world("{\"host\":{\"background\":true}}") && t.action().is_empty()
+        // Still hidden by a snapshot from before, and gone once the server says so.
+        assert t.world(TEAM) && !t.shows("Read me") && t.done(ARCHIVE_DOC) && !t.shows("Read me")
+        t.update(.ArchiveRow { session: "bad" })
+        let again = Host.open(t.saved())
+        assert again.world(TEAM) && again.shows("Broken") && again.action().is_empty()
+        assert phone_close(t.h) && phone_close(again.h)
+    }
+}
+
+test "a session that got work after it was archived is not ended" {
+    provide { ui.WindowHost } {
+        let t = Host.team()
+        t.update(.ArchiveRow { session: "doc" })
+        t.frame()
+        assert t.world(TEAM.replace("\"title\":\"Read me\",\"driver\":\"claude-code\",\"device\":\"linux\",\"status\":\"idle\"", "\"title\":\"Read me\",\"driver\":\"claude-code\",\"device\":\"linux\",\"status\":\"running\""))
+        t.wait(8100)
+        assert t.action().is_empty() && t.shows("Read me") && t.shows("'Read me' is working again, so it wasn't archived")
+        assert phone_close(t.h)
+    }
+}
+
+test "an archive nobody heard about shows the session until a snapshot says it's gone" {
+    provide { ui.WindowHost } {
+        let t = Host.team()
+        t.update(.ArchiveRow { session: "doc" })
+        t.wait(8100)
+        assert t.world("{\"host\":{\"notice\":\"Couldn't reach the server\",\"unknown\":true,\"failed\":${t.action()}}}") && t.shows("Read me")
+        assert t.world(TEAM.replace("{\"id\":\"doc\",\"workspace\":\"home\"", "{\"id\":\"doc2\",\"workspace\":\"nowhere\"")) && !t.shows("Read me")
+        assert phone_close(t.h)
+    }
+}
+
+test "a finger the system takes away closes the row" {
+    provide { ui.WindowHost } {
+        let t = Host.team()
+        let before = t.edge("Read me")
+        for by in [-40i32, -300] {
+            t.swipe("Read me", by)
+            assert t.edge("Read me") < before
+            let _ = t.url()
+            t.send(EV_SLIDE, 0, 2, "")
+            t.frame()
+            assert t.edge("Read me") == before && !t.shows("Archive 'Read me'") && t.action().is_empty() && !t.shows("Undo")
+        }
+        // Blood hears no events while the app isn't active, but it does hear news.
+        t.swipe("Read me", -60)
+        assert t.world("{\"host\":{\"interrupted\":true}}") && t.edge("Read me") == before
+        // With motion it goes back over a few frames.
+        t.swipe("Read me", -60)
+        t.moving(EV_SLIDE, 0, 2)
+        for _ in 0..40 { t.moving(ui.engine.EV_TICK, 390 * 16, 760 * 16) }
+        assert t.edge("Read me") == before && (t.last & ui.ios.REQ_WANTS_FRAME) == 0
+        assert phone_close(t.h)
+    }
+}
+
+/// `asking()`, and "Broken" asks something too.
+fn both_asking() -> str {
+    asking().replace("\"title\":\"Broken\",", "\"title\":\"Broken\",\"questions\":[{\"id\":\"0:q9\",\"questions\":[{\"question\":\"Which bank?\",\"header\":\"\",\"options\":[{\"label\":\"ANZ\",\"description\":\"\"}],\"multi_select\":false}]}],")
+}
+
+test "half given answers stay with their session, also after a restart" {
+    provide { ui.WindowHost } {
+        let t = Host.team()
+        assert t.world(both_asking())
+        t.tap("Deploy")
+        t.wait(500)
+        t.tap("SQLite")
+        t.tap("Next")
+        t.wait(500)
+        t.tap("Your own answer")
+        t.write("Metrics")
+        t.tap("Back")
+        // Looking at another question takes nothing away from the first.
+        t.tap("Broken")
+        t.wait(500)
+        assert t.shows("Which bank?") && t.disabled("Answer")
+        t.tap("Your own answer")
+        t.write("Westpac")
+        let again = Host.open(t.saved())
+        assert again.world("{\"host\":{\"server\":\"https://100.71.215.84:8780\"}}") && again.world(both_asking())
+        let phones = [t, again]
+        for x in mut phones {
+            x.update(.Go { place: .Session, id: "ask" })
+            x.wait(20)
+            x.wait(500)
+            assert x.shows("Extras?") && x.shows("2 of 2") && x.value("Your own answer") == "Metrics"
+            x.update(.Go { place: .Session, id: "bad" })
+            x.wait(20)
+            x.wait(500)
+            assert x.value("Your own answer") == "Westpac"
+            x.update(.Go { place: .Session, id: "ask" })
+            x.wait(20)
+            x.wait(500)
+            x.tap("Answer")
+            assert x.action().contains("\"answers\":{\"Which \\\"db\\\"?\":\"SQLite\",\"Extras?\":\"Metrics\"}")
+            // They go with the question.
+            assert x.world(TEAM) && x.saved().contains("\"replies\":[]")
+            assert phone_close(x.h)
+        }
+    }
+}
+
+test "a new session can be told its model and effort" {
+    provide { ui.WindowHost } {
+        let t = Host.team()
+        t.tap("New session")
+        t.write("Book the flights")
+        // The agent's usual model has efforts too.
+        assert t.value("Model") == "Default (Opus)" && t.value("Effort") == "Default"
+        t.tap("Effort")
+        t.tap("Low")
+        assert t.value("Model") == "Default (Opus)" && t.value("Effort") == "Low"
+        t.tap("Model")
+        t.tap("Opus")
+        t.tap("Effort")
+        t.tap("High")
+        assert t.value("Model") == "Opus" && t.value("Effort") == "High"
+        let (x, y, w, _) = t.place("Model")
+        let (x2, y2, w2, _) = t.place("Effort")
+        assert x == SIDE && y == y2 && w == w2 && x2 + w2 == 390.0 - SIDE
+        // A model without efforts drops the one that was chosen.
+        t.tap("Model")
+        t.tap("Sonnet")
+        assert !t.shows("Effort")
+        t.tap("Model")
+        t.tap("Opus")
+        assert t.value("Effort") == "Default"
+        t.tap("Effort")
+        t.tap("Low")
+        t.tap("Start session")
+        assert t.action() == "{\"action\":\"session.new\",\"id\":\"home\",\"driver\":\"claude-code\",\"device\":\"linux\",\"mode\":\"full-access\",\"model\":\"opus\",\"effort\":\"low\"}"
+        assert phone_close(t.h)
+        // Another agent has other models.
+        let t = Host.team()
+        t.tap("New session")
+        t.tap("Model")
+        t.tap("Opus")
+        t.tap("Agent")
+        t.tap("Codex")
+        assert !t.shows("Model") && !t.shows("Effort")
+        assert phone_close(t.h)
+    }
+}
+
+test "a workspace made for a new session comes back to it, chosen" {
+    provide { ui.WindowHost } {
+        let t = Host.team()
+        t.tap("New session")
+        t.tap("What should it do?")
+        t.write("Book the flights")
+        assert !t.shows("New workspace")
+        t.tap("Workspace")
+        t.tap("New workspace")
+        assert t.field().contains("Workspace name") && t.value("Inside") == "Top level" && t.disabled("Create workspace")
+        // While a finger slides it away, New Session shows under it.
+        assert t.world("{\"host\":{\"peek\":true}}") && t.shows("Start session") && t.world("{\"host\":{\"peek\":false}}") && t.shows("Create workspace")
+        t.tap("Cancel")
+        assert t.shows("Start session") && t.value("What should it do?") == "Book the flights" && t.value("Workspace") == "Home"
+        assert !t.shows("New workspace")
+        t.tap("Workspace")
+        t.tap("New workspace")
+        t.write("Trips")
+        t.tap("Create workspace")
+        let body = t.action()
+        assert body == "{\"action\":\"workspace.new\",\"id\":\"\",\"name\":\"Trips\"}" && t.disabled("Creating…") && t.field().is_empty()
+        // Refused, so the name is still there to try again.
+        assert t.world("{\"host\":{\"notice\":\"No\",\"failed\":$body}}") && t.value("Workspace name") == "Trips" && t.shows("No")
+        t.tap("Create workspace")
+        assert t.world("{\"host\":{\"done\":${t.action()},\"made\":\"trips\"}}")
+        // Its name is there before a snapshot has it, and so is what was typed.
+        assert t.value("Workspace") == "Trips" && t.value("What should it do?") == "Book the flights"
+        assert t.world(TEAM.replace("\"workspaces\":[", "\"workspaces\":[{\"id\":\"trips\",\"name\":\"Trips\",\"parent\":\"\",\"private\":false},")) && t.value("Workspace") == "Trips"
+        t.tap("Start session")
+        assert t.action().starts_with("{\"action\":\"session.new\",\"id\":\"trips\"")
+        assert phone_close(t.h)
+    }
+}
+
+test "leaving before the workspace is made keeps the one that was chosen" {
+    provide { ui.WindowHost } {
+        let t = Host.team()
+        t.tap("New session")
+        assert !t.shows("New workspace")
+        t.tap("Workspace")
+        t.tap("New workspace")
+        t.write("Trips")
+        t.tap("Create workspace")
+        t.tap("Cancel")
+        assert t.world("{\"host\":{\"done\":${t.action()},\"made\":\"trips\"}}") && t.shows("Start session") && t.value("Workspace") == "Home"
+        assert phone_close(t.h)
+    }
+}
+
+/// Takes the menu the app asks the host for, checks its title and lines, where "!" is after what can do harm, and takes one.
+fn Host.picks(mut t: Host, title: str, lines: Vec<str>, choice: u64) -> std.json.Value needs { ui.WindowHost } {
+    let url = t.url()
+    assert url.starts_with(MENU_URL) && t.url().is_empty() && t.action().is_empty()
+    let v = std.json.Value.parse(url[MENU_URL.len()..url.len()].clone()) ?? std.json.Value.Null
+    let labels = each(v, "choices", |x| "${text_at(x, "label")}${if flag_at(x, "danger") { "!" } else { "" }}")
+    assert text_at(v, "title") == title && labels == lines && each(v, "choices", |x| text_at(x, "symbol")).all({ s => !s.is_empty() })
+    assert t.world("{\"host\":{\"chosen\":${number_at(v, "n") ?? -1},\"choice\":$choice}}")
+    v
+}
+/// The same with the menu of the open workspace, which hangs under its button.
+fn Host.choose(mut t: Host, choice: u64) needs { ui.WindowHost } {
+    t.tap("Workspace options")
+    let v = t.picks("", ["New workspace", "Rename workspace", "Delete workspace!"], choice)
+    assert number_at(v, "x") is .None
+}
+/// The same with the menu of what is under a finger that stays down, which is felt.
+fn Host.holds(mut t: Host, label: str, title: str, lines: Vec<str>, choice: u64) needs { ui.WindowHost } {
+    let (x, y) = t.find(label) ?? (0.0, 0.0)
+    assert phone_holds(t.h, (x * 16.0).to_i32(), (y * 16.0).to_i32())
+    t.hold(label)
+    assert t.url() == BUMP_URL
+    let v = t.picks(title, lines, choice)
+    assert std.f32.abs((number_at(v, "x") ?? -9).to_f32() - x) < 2.0 && std.f32.abs((number_at(v, "y") ?? -9).to_f32() - y) < 2.0
+}
+/// Copies a message with its menu.
+fn Host.copies(mut t: Host, label: str) needs { ui.WindowHost } { t.holds(label, "", ["Copy", "Share"], 0) }
+
+test "a workspace can be renamed and deleted from its page, and brought back" {
+    provide { ui.WindowHost } {
+        let t = Host.open("")
+        // Tall enough for the end of the page.
+        t.send(ui.engine.EV_RESIZE, 390 * 16, 1600 * 16, "")
+        assert t.world("{\"host\":{\"server\":\"https://100.71.215.84:8780\"}}") && t.world(SNAPSHOT)
+        t.tap("Claims")
+        t.choose(1)
+        assert t.draft() == "Claims" && t.field().contains("Workspace name")
+        t.write("Refunds")
+        t.send(ui.engine.EV_KEY, KEY_ENTER, 0, "")
+        let body = t.action()
+        assert body == "{\"action\":\"workspace.rename\",\"id\":\"claims\",\"name\":\"Refunds\"}" && t.shows("Refunds") && t.shows("Shared with (2)") && t.field().is_empty()
+        assert t.world("{\"host\":{\"notice\":\"No\",\"failed\":$body}}") && t.value("Workspace name") == "Refunds" && t.shows("No")
+        t.tap("Cancel")
+        assert t.world(SNAPSHOT) && t.shows("Claims") && !t.shows("Refunds")
+        // The same name again asks nothing of the server.
+        t.choose(1)
+        t.tap("Save")
+        assert t.action().is_empty() && t.shows("Shared with (2)")
+        t.choose(2)
+        t.yes("Delete 'Claims'?", "Delete")
+        let body = t.action()
+        assert body == "{\"action\":\"workspace.delete\",\"id\":\"claims\"}" && t.shows("Deleting…") && !t.shows("Undo")
+        let gone = SNAPSHOT.replace(",{\"id\":\"claims\",\"name\":\"Claims\",\"parent\":\"ptc\",\"private\":false}", "")
+        assert t.done(body) && t.world(gone) && t.shows("the One App") && t.shows("Deleted 'Claims'") && !t.shows("Claims")
+        t.tap("Undo")
+        let body = t.action()
+        assert body == "{\"action\":\"thing.restore\",\"id\":\"claims\"}" && !t.shows("Undo") && t.done(body) && t.world(SNAPSHOT) && t.shows("Claims")
+        assert phone_close(t.h)
+        // One where an agent works says so at once.
+        let t = Host.team()
+        t.update(.Delete { id: "ptc" })
+        t.frame()
+        assert t.url().is_empty() && t.shows("'Match receipts' is still working. Stop it first.")
+        assert phone_close(t.h)
+    }
+}
+
+test "a Thing can be deleted from its page, and from the menu of its web page" {
+    provide { ui.WindowHost } {
+        let t = Host.ready()
+        t.tap("Home")
+        t.tap("Relay token")
+        t.tap("Delete")
+        t.yes("Delete 'Relay token'?", "Delete")
+        let body = t.action()
+        assert body == "{\"action\":\"thing.delete\",\"id\":\"key\"}" && t.disabled("Deleting…")
+        // Refused, so nothing changed.
+        assert t.world("{\"host\":{\"notice\":\"No\",\"failed\":$body}}") && t.shows("Delete") && !t.shows("Undo")
+        assert t.world("{\"host\":{\"remove\":\"board\"}}")
+        t.yes("Delete 'Agent Board'?", "Delete")
+        let body = t.action()
+        assert body == "{\"action\":\"thing.delete\",\"id\":\"board\"}" && t.done(body) && t.shows("Deleted 'Agent Board'")
+        // It can be taken back for a while, and nothing more is sent after that.
+        t.wait(8100)
+        assert !t.shows("Undo") && t.action().is_empty()
+        assert phone_close(t.h)
+    }
+}
+
+test "a Thing that is called what it is says so once" {
+    provide { ui.WindowHost } {
+        let t = Host.ready()
+        assert t.value("Agent Board") == "" && t.value("GitHub") == "Link"
+        // Its own name still leaves room for the kind.
+        assert t.world(SNAPSHOT.replace("\"name\":\"Agent Board\"", "\"name\":\"Team board\"")) && t.value("Team board") == "Agent board"
+        assert phone_close(t.h)
+    }
+}
+
+test "a finger that stays on a message opens a menu to copy or share all of it" {
+    provide { ui.WindowHost } {
+        let t = Host.team()
+        t.tap("Read me")
+        assert !t.shows("Copy reply")
+        t.copies("Explain")
+        assert t.url() == "${COPY_URL}Explain" && t.count("Copied") == 1
+        t.copies("REPLY")
+        assert t.url() == "${COPY_URL}REPLY" && t.count("Copied") == 1
+        // Share hands it to another app instead.
+        t.wait(1600)
+        t.holds("REPLY", "", ["Copy", "Share"], 1)
+        assert t.url() == "${SHARE_URL}REPLY" && t.url().is_empty() && !t.shows("Copied")
+        // Beside the messages there is nothing to hold, so a button there still works.
+        for label in ["Back", "Message"] {
+            let (x, y) = t.find(label) ?? (0.0, 0.0)
+            assert !phone_holds(t.h, (x * 16.0).to_i32(), (y * 16.0).to_i32())
+            t.hold(label)
+        }
+        assert t.url().is_empty()
+        assert phone_close(t.h)
+    }
+}
+
+test "a pulled list goes back smoothly, and waits while it looks for news" {
+    provide { ui.WindowHost } {
+        let t = Host.team()
+        let before = t.top("Needs you")
+        t.moving(ui.engine.EV_MOVE, 195 * 16, 400 * 16)
+        t.moving(ui.engine.EV_SCROLL, 0, 50 * 16)
+        t.frame()
+        t.moving(ui.engine.EV_SCROLL, 0, 5 * 16)
+        assert t.shows("Pull to refresh")
+        let pulled = t.top("Needs you")
+        t.moving(EV_LIFT, 0, 0)
+        t.moving(ui.engine.EV_TICK, 390 * 16, 760 * 16)
+        let part = t.top("Needs you")
+        assert part > before && part < pulled && (t.last & ui.ios.REQ_WANTS_FRAME) != 0
+        for _ in 0..40 { t.moving(ui.engine.EV_TICK, 390 * 16, 760 * 16) }
+        assert t.top("Needs you") == before && (t.last & ui.ios.REQ_WANTS_FRAME) == 0
+        for _ in 0..4 { t.moving(ui.engine.EV_SCROLL, 0, 50 * 16) }
+        assert t.url() == BUMP_URL && t.url() == RECONNECT_URL
+        t.moving(EV_LIFT, 0, 0)
+        for _ in 0..40 { t.moving(ui.engine.EV_TICK, 390 * 16, 760 * 16) }
+        assert t.shows("Refreshing…") && t.top("Needs you") == before + REFRESH_H
+        assert phone_close(t.h)
+    }
+}
+
+test "a frame that comes before the host asked which way pages moved waits for that" {
+    provide { ui.WindowHost } {
+        let t = Host.team()
+        let (x, y) = t.find("Home") ?? (0.0, 0.0)
+        t.moving(ui.engine.EV_DOWN, (x * 16.0).to_i32(), (y * 16.0).to_i32())
+        t.moving(ui.engine.EV_UP, (x * 16.0).to_i32(), (y * 16.0).to_i32())
+        // The screen refreshes first. The old page must still be there for the host's picture.
+        for _ in 0..2 { t.moving(ui.engine.EV_TICK, 390 * 16, 760 * 16) }
+        assert (t.last & ui.ios.REQ_WANTS_FRAME) != 0 && t.shows("the One App") && !t.shows("Workspace options")
+        assert phone_turn(t.h) == TURN_ON
+        t.moving(ui.engine.EV_TICK, 390 * 16, 760 * 16)
+        assert !t.shows("the One App") && t.shows("Back") && phone_turn(t.h) == 0
+        assert phone_close(t.h)
+    }
+}

@@ -6,6 +6,41 @@
 // - Everything that crosses `ctx` is plain JSON, except the handlers a plugin registers. Bytes are base64 text.
 // - A `ctx` call outside the plugin's `caps` fails.
 
+// What the runtime has besides the language itself. TypeScript only declares these with the DOM library, and Uint8Array's
+// base64 methods only from 6.0. With the DOM library loaded, its own declarations win.
+
+interface Uint8Array<TArrayBuffer extends ArrayBufferLike> {
+  toBase64(options?: { alphabet?: "base64" | "base64url"; omitPadding?: boolean }): string;
+}
+interface Uint8ArrayConstructor {
+  fromBase64(base64: string, options?: { alphabet?: "base64" | "base64url"; lastChunkHandling?: "loose" | "strict" | "stop-before-partial" }): Uint8Array<ArrayBuffer>;
+}
+
+interface PluginURL {
+  readonly href: string;
+  readonly origin: string;
+  readonly protocol: string;
+  readonly host: string;
+  readonly hostname: string;
+  readonly port: string;
+  readonly pathname: string;
+  readonly search: string;
+  readonly hash: string;
+  readonly username: string;
+  readonly password: string;
+  toString(): string;
+}
+
+declare var URL: typeof globalThis extends { onmessage: any; URL: infer T } ? T : {
+  new (url: string, base?: string): PluginURL;
+  canParse(url: string, base?: string): boolean;
+};
+declare var TextEncoder: typeof globalThis extends { onmessage: any; TextEncoder: infer T } ? T : { new (): { encode(text?: string): Uint8Array<ArrayBuffer> } };
+declare var TextDecoder: typeof globalThis extends { onmessage: any; TextDecoder: infer T } ? T : { new (): { decode(bytes?: ArrayBufferView | ArrayBuffer): string } };
+declare var crypto: typeof globalThis extends { onmessage: any; crypto: infer T } ? T : { randomUUID(): string };
+declare function atob(base64: string): string;
+declare function btoa(bytes: string): string;
+
 type Json = any;
 type Role = "viewer" | "member" | "editor" | "admin";
 type JsonSchema = Record<string, Json>;
@@ -25,8 +60,24 @@ interface Thing {
 
 /** Who is calling, and on which Thing. For `ctx.tool`, `ctx.share` and surfaces, `thing` is the workspace it was called from. */
 interface Call {
+  /** Null in `setup`, and in jobs and events that aren't about one Thing. Tools, methods and pages always have one. */
   thing: Thing;
-  actor: { id: string; kind: "user" | "agent" | "service"; session_id: string | null };
+  /** The same id as `thing.id`, or "" when there's no Thing. */
+  thing_id: string;
+  actor: {
+    /** Empty when Core itself is calling. */
+    id: string;
+    kind: "user" | "agent" | "service";
+    /** The person behind the call, also when it's their agent calling. */
+    user: string;
+    name: string;
+    /** The caller's role on `thing`, when Core knows it. */
+    role: string | null;
+    /** The session an agent calls from. */
+    session_id: string | null;
+  };
+  /** How far the caller's clocks are ahead of UTC. */
+  utc_offset_minutes: number;
 }
 
 /** `ctx.call` says who called and on which Thing. */
@@ -63,12 +114,15 @@ interface ThingType {
 }
 
 type LayoutTree =
-  | { type: "column" | "row"; children: LayoutTree[]; gap?: number; align?: string }
+  /** "col" and "list" draw the same as "column". */
+  | { type: "column" | "col" | "list" | "row"; children: LayoutTree[]; gap?: number }
   | { type: "text"; text: string; style?: "title" | "body" | "caption" | "mono"; color?: string }
+  | { type: "badge"; text: string }
   | { type: "button"; title: string; action: string }
   | { type: "row_item"; title: string; subtitle?: string; icon?: string; unread?: boolean; action?: string }
   | { type: "image"; blob: string; alt: string }
   | { type: "progress"; value: number }
+  | { type: "divider" }
   | { type: "spacer" };
 
 interface Surface {
@@ -92,7 +146,7 @@ interface HttpResponse {
 
 /** A command with its signature. The device checks it. Neither a plugin nor the server can make one. */
 interface SignedCommand {
-  kind: "SessionTurn" | "SessionApproval" | "ScheduledPrompt" | "InstallDeviceService" | "SyncAgentContext";
+  kind: "SessionTurn" | "SessionApproval" | "SessionAnswer" | "SessionInterrupt" | "ScheduledPrompt" | "InstallDeviceService" | "SyncAgentContext";
   payload: Json;
   signature: Json;
 }
@@ -212,12 +266,10 @@ interface Ctx {
     process: {
       /** Runs to the end. No shell, so arguments are never re-read as commands. */
       run(device: string, input: { command: string; args: string[]; cwd?: string; stdin?: string; timeout_ms?: number }): Promise<{ code: number; stdout: string; stderr: string }>;
-      /** `env` is added to the device's own environment. */
-      spawn(device: string, input: { command: string; args: string[]; cwd?: string; env?: Record<string, string>; signed?: SignedCommand[] }): Promise<{ id: string }>;
+      spawn(device: string, input: { command: string; args: string[]; cwd?: string }): Promise<{ id: string }>;
       /** Whole lines only. Waits up to `wait_ms` for the first one. */
       read(device: string, id: string, options: { wait_ms: number }): Promise<{ lines: string[]; exited: boolean; code: number | null; stderr: string }>;
-      /** An approval passes its signed command, so the device can check that a person gave it. `end` closes stdin. */
-      write(device: string, id: string, text: string, options?: { end?: boolean; signed?: SignedCommand }): Promise<void>;
+      write(device: string, id: string, text: string): Promise<void>;
       kill(device: string, id: string): Promise<void>;
     };
     pty: {
@@ -235,7 +287,8 @@ interface Ctx {
     native: {
       install(device: string, signed: SignedCommand): Promise<void>;
       remove(device: string, thing_id: string): Promise<void>;
-      call(device: string, input: { thing_id: string; method: string; input: Json }): Promise<{ value: Json; logs: string[] }>;
+      /** A helper's answer as it is, or `{ value, logs }` from a service's code. */
+      call(device: string, input: { thing_id: string; method: string; input: Json }): Promise<Json>;
     };
     /** The device orders and signs each frame. The server only keeps a copy. Needs `send` on the session, not a cap. */
     transcript: {
@@ -266,48 +319,9 @@ interface Ctx {
   };
 }
 
-// --- The SessionDriver contract, which the `session` plugin calls ---
-
-interface ContextPart {
-  source: string;
-  text: string;
-  signed?: SignedCommand;
-}
-
-interface TurnStart {
-  session_id: string;
-  device: string;
-  cwd: string;
-  prompt: string;
-  model: string | null;
-  options: Record<string, Json>;
-  /** The agent's own id for this conversation, from the last turn. */
-  native_id: string | null;
-  context: ContextPart[];
-  signed: SignedCommand[];
-}
-
-type DriverEvent =
-  | { type: "delta"; channel: "text" | "thinking"; text: string }
-  | { type: "tool_start"; id: string; name: string; input: Json }
-  | { type: "tool_end"; id: string; ok: boolean; output: string }
-  | { type: "approval_request"; id: string; title: string; detail: Json }
-  | { type: "done"; status: "completed" | "interrupted" }
-  | { type: "error"; message: string };
-
-/** Plain JSON that `session` saves after every step, so a turn outlives a restart. `device` and `process` are always set. */
-type DriverState = { device: string; process: string; native_id: string | null } & Record<string, Json>;
+// --- The SessionDriver contract, which the `session` plugin defines ---
 
 interface SessionDriver {
   /** `options_schema` is the settings a person can pick, besides the model. */
   describe(): Promise<{ title: string; options_schema: JsonSchema }>;
-  models(input: { device: string; options: Record<string, Json> }): Promise<{ id: string; title: string; efforts?: string[] }[]>;
-  start(turn: TurnStart): Promise<DriverState>;
-  /** Reads what's new. The turn is over after a "done" or "error" event. */
-  poll(state: DriverState): Promise<{ state: DriverState; events: DriverEvent[] }>;
-  answer(input: { state: DriverState; id: string; allow: boolean; signed: SignedCommand }): Promise<DriverState>;
-  /** Asks the agent to stop. It still ends with a "done" event. */
-  interrupt(state: DriverState): Promise<DriverState>;
-  /** For an agent that doesn't stop when asked. */
-  kill(state: DriverState): Promise<void>;
 }

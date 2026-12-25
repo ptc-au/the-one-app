@@ -43,13 +43,17 @@ pub fn PtyManager.open(
     cwd: str,
     rows: u16,
     cols: u16,
-) -> str needs { pty.PtySys, std.sys.Fs } fails { HostError, std.sys.IoError } {
+) -> str needs { pty.PtySys, std.sys.Env, std.sys.Fs } fails { HostError, std.sys.IoError } {
     check_size(rows, cols)?
     let path = policy.program_path(program)?
     let dir = policy.approved_dir(cwd)?
+    let env: Vec<(str, str)> = [("TERM", "xterm-256color"), ("COLORTERM", "truecolor")]
+    for (name, value) in std.sys.Env.vars() {
+        if name != "TERM" && name != "COLORTERM" && SERVER_SECRETS.find_index({ s => s == name }).is_none() { env.push((name.clone(), value.clone())) }
+    }
     let child = pty.Pty.spawn(path, args, pty.SpawnOptions {
         cwd: move dir,
-        env: .Overlay([("TERM", "xterm-256color"), ("COLORTERM", "truecolor")]),
+        env: .Clear(move env),
         size: pty.WinSize.new(rows, cols),
     })?
     let id = "pty-${m.next_id}"

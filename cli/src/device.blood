@@ -18,6 +18,9 @@ struct PolicyFile {
     roots: Vec<str>,
     /// More programs that may run, on top of the known ones found on PATH.
     programs: Vec<one.core.device_link.AllowedProgram>,
+    /// More folders that a session may work in. Plugins and commands get nothing from these. `~` is the home folder, where
+    /// the folders in `SECRET_FOLDERS` still stay closed.
+    session_roots: Vec<str> = [],
 }
 
 /// Which device this is on the server.
@@ -29,6 +32,11 @@ priv const TRUST_FILE: str = "trust.json"
 priv const POLICY_FILE: str = "policy.json"
 priv const REPLAY_FILE: str = "replay.json"
 priv const KNOWN_PROGRAMS: [str; 8] = ["claude", "codex", "opencode", "agy", "git", "bash", "zsh", "sh"]
+/// Below the home folder, where keys and sign-ins are. A folder that holds one of these is closed too.
+priv const SECRET_FOLDERS: [str; 18] = [
+    ".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".password-store", ".mozilla", ".config/gcloud", ".config/gh", ".config/op",
+    ".config/google-chrome", ".config/chromium", ".local/share/keyrings", ".local/share/one-v2", ".local/share/one-v2-device", "Library/Keychains", "Library/Application Support",
+]
 priv const MAX_AGE_MS: i64 = 600_000
 priv const MAX_SKEW_MS: i64 = 120_000
 
@@ -36,6 +44,10 @@ struct Device {
     dir: str, helpers_dir: str, keys: Keys
     peers: Vec<Peer>, trust: one.core.device_link.DeviceTrustConfig
     policy: one.core.device_link.HostPolicy
+    /// `session_roots` from policy.json, and the home folder.
+    session_roots: Vec<str>, home: str
+    /// What people call this device, or `""` before it went online.
+    name: str
     /// Whose prompts and plugins' calls run without a signature, or `""` for nobody's. The server says who asked, so
     /// this trusts the server.
     shell_user: str
@@ -47,7 +59,7 @@ fn Device.open(dir: str, helpers_dir: str) -> Device needs { std.sys.Env, std.sy
     let trust = open_trust(dir)?
     let work = std.path.join(dir, "work")
     make_private_dir(work)?
-    let policy = load<PolicyFile>(dir, POLICY_FILE)? ?? PolicyFile { roots: [work.clone()], programs: [] }
+    let policy = load<PolicyFile>(dir, POLICY_FILE)? ?? PolicyFile { roots: [work.clone()], programs: [], session_roots: ["~"] }
     save(dir, POLICY_FILE, policy)?
     for root in policy.roots {
         if holds(root, dir) { fail Failure { message: "policy.json lets agents into ${root}, which holds this device's keys: name narrower folders" } }
@@ -58,11 +70,54 @@ fn Device.open(dir: str, helpers_dir: str) -> Device needs { std.sys.Env, std.sy
     }
     let owner = owner_key(dir, keys)?
     Device {
-        dir: dir.clone(), helpers_dir: helpers_dir.clone(), keys, peers: trust.peers
+        dir: dir.clone(), helpers_dir: helpers_dir.clone(), session_roots: policy.session_roots, home: std.sys.Env.var("HOME") ?? "", name: "", keys, peers: trust.peers
         trust: one.core.device_link.DeviceTrustConfig { device_id: "", owner_pub_key: owner, trusted_publishers: trust.trusted_publishers, grants: trust.grants }
         policy: one.core.device_link.HostPolicy { programs, roots: policy.roots, worktree_dir: work }, shell_user: ""
         replay: load<one.core.device_link.ReplayGuard>(dir, REPLAY_FILE)? ?? one.core.device_link.ReplayGuard.new(MAX_AGE_MS, MAX_SKEW_MS)
     }
+}
+
+/// `path` with a `~` in front as the home folder.
+fn Device.full_folder(d: Device, path: str) -> str {
+    if d.home.is_empty() || !(path == "~" || path.starts_with("~/")) { return path.clone() }
+    if path.len() <= 2 { d.home.clone() } else { std.path.join(d.home, path[2..path.len()].clone()) }
+}
+
+/// This device while it starts a session in `cwd`: that folder is open too, when policy.json lets sessions work there.
+fn Device.in_folder(d: Device, cwd: str) -> Device needs { std.sys.Fs } fails { Failure } {
+    if !std.path.is_abs(cwd) { fail Failure { message: "'${cwd}' isn't a full path, such as /home/me/project" } }
+    let found = std.sys.Fs.stat(std.path.resolve(cwd) ?? cwd) catch { _ => fail Failure { message: "there is no folder ${cwd} on this device" } }
+    if !(found.kind is .Dir) { fail Failure { message: "${cwd} isn't a folder" } }
+    for root in d.policy.roots { if holds(root, cwd) { return d.clone() } }
+    for root in d.session_roots {
+        if !holds(d.full_folder(root), cwd) { continue }
+        d.check_not_secret(cwd)?
+        let here = d.clone()
+        here.policy.roots.push(cwd.clone())
+        return here
+    }
+    fail Failure { message: "this device's policy.json doesn't let agents work in ${cwd}" }
+}
+
+/// Fails for a folder with keys or sign-ins in it, and for one that has such a folder inside. The home folder itself is
+/// the exception, since people do start there.
+priv fn Device.check_not_secret(d: Device, cwd: str) needs { std.sys.Fs } fails { Failure } {
+    if d.home.is_empty() || (holds(d.home, cwd) && holds(cwd, d.home)) { return }
+    let closed = [std.path.join(d.home, name) for name in SECRET_FOLDERS]
+    closed.push(d.dir.clone())
+    for secret in closed { if touches(secret, cwd) { fail Failure { message: "agents don't work in ${cwd}, since keys or sign-ins are kept there. To allow it anyway, add it to roots in this device's policy.json" } } }
+}
+
+/// Whether one of two folders holds the other. `secret` may be missing. macOS takes a name in any case.
+priv fn touches(secret: str, dir: str) -> bool needs { std.sys.Fs } {
+    let parent = std.path.resolve(std.path.parent(secret) ?? "/") ?? return false
+    let named = std.path.join(parent, std.path.file_name(secret) ?? "")
+    let real = std.text.ascii_lower_str(std.path.resolve(dir) ?? return true)
+    for place in [named.clone(), std.path.resolve(secret) ?? named] {
+        let closed = std.text.ascii_lower_str(place)
+        if closed == real || std.path.is_under_in(std.path.host_flavor(), real, closed) || std.path.is_under_in(std.path.host_flavor(), closed, real) { return true }
+    }
+    false
 }
 
 /// Whether `dir` is `root` or inside it, once links are followed.
@@ -105,10 +160,11 @@ fn Keys.command(k: Keys, device_id: str, command: one.core.device_link.DeviceCom
 // --- Getting in ---
 
 /// How a try to get online went.
-enum Link { Online { connection: i64 }, Pending { message: str }, Unreachable { message: str } }
+enum Link { Online { connection: i64, open_sessions: Vec<str> }, Pending { message: str }, Unreachable { message: str } }
 
 /// Asks to join, unless this device already did on this server.
 fn Device.enroll(mut d: Device, server: str, name: str) needs { Api, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, one.core.crypto.Sodium } fails { Failure } {
+    d.name = name.clone()
     if load<Enrolled>(d.dir, ENROLLED_FILE)? is .Some(e) && e.server == server {
         d.trust.device_id = e.device_id.clone()
         return
@@ -140,6 +196,9 @@ fn Device.connect(mut d: Device, server: str, name: str) -> Link
         forget_enrollment(d.dir)?
         return .Unreachable { message: "the server doesn't know this device: enrolling it again" }
     }
+    if asked.status == 401 {
+        fail Failure { message: "this device was signed out or revoked: sign in again to reconnect" }
+    }
     if asked.status == 403 {
         if asked.problem().contains("is pending") { return .Pending { message: "${asked.problem()}\nApprove it with: one device approve ${d.trust.device_id}" } }
         fail Failure { message: asked.problem() }
@@ -148,7 +207,7 @@ fn Device.connect(mut d: Device, server: str, name: str) -> Link
     let challenge = text_at(asked_json, "challenge")
     let signature = d.keys.sign(std.bytes.of_str("one-relay-connect:${challenge}"))
     let answer = post("/relay/connect", "{\"device_id\":${id},\"challenge\":${quoted(challenge)},\"signature\":${quoted(signature)}}") catch { Failure { message } => return .Unreachable { message } }
-    .Online { connection: int_at(answer, "connection") }
+    .Online { connection: int_at(answer, "connection"), open_sessions: [v.as_str() ?? "" for v in items_at(answer, "open_sessions")] }
 }
 
 // --- Envelopes ---
@@ -158,6 +217,9 @@ struct Incoming {
     command: one.core.device_link.SignedCommand, reply_to: Option<Peer>
     /// Whether the answer to an agent's request also counts for the same tool later in the turn.
     always: bool
+    /// Which of Core's messages a prompt is, or `""` for a signed one. Core gives an id again once the message that had it
+    /// is gone, so this has the time it was sent too.
+    message: str
     /// Why this must not run, for a prompt, a stop or an answer from the Shell that this device doesn't take.
     refusal: str
 }
@@ -179,6 +241,7 @@ fn Device.read_envelope(d: Device, e: one.core.device_link.RelayEnvelope, now: i
     let kind = text_at(v, "type")
     let refusal: str = ""
     let always = false
+    let message: str = ""
     let signed = match kind {
         "" => text,
         "command" => match v.get_first_view("signed") { .Some(s) => s.encode(), .None => "" },
@@ -198,6 +261,7 @@ fn Device.read_envelope(d: Device, e: one.core.device_link.RelayEnvelope, now: i
             // The Shell only sends prompts, stops them and answers what their agents ask. Anything more needs a real signature.
             if !(command is .SessionTurn { .. } | .SessionInterrupt { .. } | .SessionApproval { .. } | .SessionAnswer { .. }) { fail Failure { message: "only a prompt, a stop or an answer can come without a signature" } }
             always = bool_at(v, "always")
+            if int_at(v, "message_id") > 0 { message = "${int_at(v, "message_id")}@${int_at(v, "sent_at_ms")}" }
             std.json.encode(d.keys.command(d.trust.device_id, command, now))
         },
         _ => fail Failure { message: "it's a '${kind}', which this device doesn't know" },
@@ -209,7 +273,7 @@ fn Device.read_envelope(d: Device, e: one.core.device_link.RelayEnvelope, now: i
         if p.device_id == e.from_device && p.sign_key == command.author_pub_key
             && e.is_from(p.sign_key, d.trust.device_id, |key: str, message: [u8], sig: str| -> bool { verify(key, message, sig) }) { reply_to = .Some(p.clone()) }
     }
-    Incoming { command, reply_to, always, refusal }
+    Incoming { command, reply_to, always, message, refusal }
 }
 
 /// `message` sealed to `to` and signed by this device.

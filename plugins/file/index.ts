@@ -25,8 +25,15 @@ function detectMime(name: string, base64: string): string {
   return MIME_BY_EXTENSION[extension] ?? "application/octet-stream";
 }
 
-function isText(mime: string): boolean {
-  return mime.startsWith("text/") || mime === "image/svg+xml" || /^application\/(json|toml|yaml|xml)$/.test(mime);
+// A file made outside this plugin can have any `mime` in its config, or none.
+function isText(mime: unknown): boolean {
+  return typeof mime === "string" && (mime.startsWith("text/") || mime === "image/svg+xml" || /^application\/(json|toml|yaml|xml)$/.test(mime));
+}
+
+// The type of something we know is text, whatever its name says. Otherwise file_read would refuse it.
+function textMime(name: string, base64: string): string {
+  const mime = detectMime(name, base64);
+  return isText(mime) ? mime : "text/plain";
 }
 
 function toBase64(text: string): string {
@@ -47,23 +54,44 @@ function checkName(name: string): string {
 
 export default {
   id: "file",
-  setup(ctx) {
+  async setup(ctx) {
+    // Anyone who can edit a file can put any blob id in its config. So this keeps which contents each file was really
+    // given, and a file never opens another one's.
+    await ctx.db.exec("CREATE TABLE IF NOT EXISTS contents (thing_id TEXT NOT NULL, blob TEXT NOT NULL, PRIMARY KEY (thing_id, blob))");
+    await ctx.db.exec("CREATE TABLE IF NOT EXISTS adopted (id INTEGER PRIMARY KEY)");
+
+    const own = (thing_id: string, blob: string) => ctx.db.exec("INSERT OR IGNORE INTO contents (thing_id, blob) VALUES (?, ?)", [thing_id, blob]);
+
+    // Files from before that table keep the contents they have. It's a job because a plugin can't use its own Things
+    // until setup is done. Its row in `adopted` comes last, so a job that was cut short runs again.
+    ctx.jobs.on("file.adopt", async () => {
+      for (const file of await ctx.thing.list({ type_id: "file" })) {
+        if (typeof file.config.blob === "string") await own(file.id, file.config.blob);
+      }
+      await ctx.db.exec("INSERT OR IGNORE INTO adopted (id) VALUES (1)");
+    });
+    if (!(await ctx.db.query("SELECT id FROM adopted")).length) await ctx.jobs.schedule({ name: "file.adopt", key: "all", at: Date.now(), payload: null });
+
     async function open(file: Thing): Promise<string> {
+      const [owned] = await ctx.db.query("SELECT 1 FROM contents WHERE thing_id = ? AND blob = ?", [file.id, file.config.blob]);
+      if (!owned) throw new Error(`${file.title} can't be opened: its contents weren't saved with file_write or folder_upload.`);
       const base64 = await ctx.blobs.get(file.config.blob);
       if (base64 === null) throw new Error(`${file.title} is missing its contents.`);
       return base64;
     }
 
-    async function upload(parent_id: string, name: string, base64: string) {
+    async function upload(parent_id: string, name: string, base64: string, mimeOf = detectMime) {
       const title = checkName(name);
       if (base64.length % 4 || !/^[A-Za-z0-9+\/]*={0,2}$/.test(base64)) throw new Error(`${title} couldn't be saved: its bytes aren't valid base64.`);
       const blob = await ctx.blobs.put(base64);
-      return ctx.thing.create({
+      const file = await ctx.thing.create({
         type_id: "file",
         parent_id,
         title,
-        config: { blob, size: sizeOf(base64), mime: detectMime(title, base64) },
+        config: { blob, size: sizeOf(base64), mime: mimeOf(title, base64) },
       });
+      await own(file.id, blob);
+      return file;
     }
 
     ctx.thing.register({
@@ -102,11 +130,13 @@ export default {
             required: ["text", "version"],
           },
           async handler({ text, version }, { call: { thing } }) {
+            if (!isText(thing.config.mime)) throw new Error(`${thing.title} isn't text, so its text can't be replaced.`);
             if (version !== thing.config.blob) throw new Error("This file changed since you read it. Read it again first.");
             const base64 = toBase64(text);
             const blob = await ctx.blobs.put(base64);
+            await own(thing.id, blob);
             await ctx.thing.update(thing.id, {
-              config: { blob, size: sizeOf(base64), mime: detectMime(thing.title, base64) },
+              config: { blob, size: sizeOf(base64), mime: textMime(thing.title, base64) },
             });
             return { version: blob, size: sizeOf(base64) };
           },
@@ -120,11 +150,14 @@ export default {
             properties: { offset: { type: "integer", minimum: 0 }, length: { type: "integer", minimum: 1 } },
           },
           async handler({ offset, length }, { call: { thing } }) {
-            const { size, mime } = thing.config;
+            const { mime } = thing.config;
             const base64 = await open(thing);
-            if (offset === undefined && length === undefined) return { base64, size, mime };
+            // From the contents, because anyone who can edit the file can change the size in its config.
+            const size = sizeOf(base64);
+            if (offset == null && length == null) return { base64, size, mime };
             const start = offset ?? 0;
-            const part = Uint8Array.fromBase64(base64).slice(start, start + (length ?? size));
+            const bytes = Uint8Array.fromBase64(base64);
+            const part = bytes.slice(start, start + (length ?? bytes.length));
             return { base64: part.toBase64(), size, mime };
           },
         },
@@ -169,38 +202,16 @@ export default {
             type: "object",
             properties: { name: { type: "string" }, text: { type: "string" }, base64: { type: "string" } },
             required: ["name"],
-            oneOf: [{ required: ["text"] }, { required: ["base64"] }],
           },
           async handler({ name, text, base64 }, { call: { thing } }) {
-            if (text === undefined && base64 === undefined) throw new Error("Pass the file's text, or its bytes as base64.");
-            const file = await upload(thing.id, name, base64 ?? toBase64(text));
+            if (text == null && base64 == null) throw new Error("Pass the file's text, or its bytes as base64.");
+            if (text != null && base64 != null) throw new Error("Pass either text or base64, not both.");
+            const file = await (text == null ? upload(thing.id, name, base64) : upload(thing.id, name, toBase64(text), textMime));
             return { id: file.id, name: file.title, size: file.config.size, mime: file.config.mime };
-          },
-        },
-        {
-          name: "folder_create",
-          description: "Make a folder inside this one.",
-          permission: "write",
-          input_schema: { type: "object", properties: { name: { type: "string" } }, required: ["name"] },
-          async handler({ name }, { call: { thing } }) {
-            const folder = await ctx.thing.create({
-              type_id: "folder", parent_id: thing.id, title: checkName(name), config: {},
-            });
-            return { id: folder.id, name: folder.title };
           },
         },
       ],
       methods: {},
-    });
-
-    ctx.share.register({
-      title: "Save to the One App",
-      types: ["*/*"],
-      async handler({ items }, { call: { thing } }) {
-        const files = [];
-        for (const item of items) files.push(await upload(thing.id, item.name, item.base64));
-        return { ids: files.map((file) => file.id) };
-      },
     });
   },
 } satisfies OnePlugin;

@@ -1,84 +1,415 @@
 #import "WebController.h"
 #import <WebKit/WebKit.h>
 
+/// `T1`, `T2` and `LINE` in `look.blood`.
+static UIColor *grey(int level) { return [UIColor colorWithWhite:level / 255.0 alpha:1]; }
+
+/// Says "light" when a page has dark words on nothing, as one without any style does, and "dark" when it doesn't. Such a page
+/// counts on the white that a browser has behind it. It looks at each word it finds in sight and what is behind that, once
+/// the styles are there, and again when the page changes.
+static NSString *const kLook = @"(() => {"
+    "const paper = document.createElement('canvas').getContext('2d', { willReadFrequently: true });"
+    "paper.canvas.width = paper.canvas.height = 1;"
+    "const rgba = color => { paper.clearRect(0, 0, 1, 1); paper.fillStyle = '#000'; paper.fillStyle = color; paper.fillRect(0, 0, 1, 1); return paper.getImageData(0, 0, 1, 1).data; };"
+    "const paints = e => { const s = getComputedStyle(e); return s.backgroundImage !== 'none' || rgba(s.backgroundColor)[3] > 127; };"
+    "const media = l => !l.media || matchMedia(l.media).matches;"
+    "const waits = () => document.readyState !== 'complete' && [...document.querySelectorAll('link[rel~=stylesheet]')].some(l => !l.sheet && !l.disabled && media(l));"
+    "let last = 'dark', timer = 0;"
+    "const look = () => {"
+        "timer = 0;"
+        "if (!document.body || waits()) return;"
+        "let dark = 0, light = 0;"
+        "if (!paints(document.documentElement) && !paints(document.body)) {"
+            "const words = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT), range = document.createRange();"
+            "for (let n = 0; n < 400 && dark + light < 40 && words.nextNode(); n++) {"
+                "const on = words.currentNode.parentElement;"
+                "if (!words.currentNode.data.trim() || !on) continue;"
+                "range.selectNodeContents(words.currentNode);"
+                "const box = range.getClientRects()[0];"
+                "if (!box || !box.width || box.bottom < 0 || box.top > innerHeight) continue;"
+                "const s = getComputedStyle(on), ink = rgba(s.color);"
+                "if (s.visibility !== 'visible' || !ink[3]) continue;"
+                "let covered = document.elementsFromPoint(box.left + box.width / 2, box.top + box.height / 2).some(paints);"
+                "for (let e = on; e && !covered; e = e.parentElement) covered = paints(e);"
+                "if (covered) continue;"
+                "if (ink[0] * 0.3 + ink[1] * 0.59 + ink[2] * 0.11 < 128) dark++; else light++;"
+            "}"
+        "}"
+        "const now = dark > light ? 'light' : 'dark';"
+        "if (now !== last) { last = now; webkit.messageHandlers.canvas.postMessage(now); }"
+    "};"
+    "const soon = () => { timer = timer || setTimeout(look, 100); };"
+    "new MutationObserver(soon).observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'style'] });"
+    "document.addEventListener('DOMContentLoaded', look);"
+    "document.addEventListener('load', soon, true);"
+    "addEventListener('load', look);"
+"})()";
+
+/// WebKit holds on to who hears a page, so this one doesn't hold on to the controller.
+@interface PageEar : NSObject <WKScriptMessageHandler>
+@property(nonatomic, copy) void (^heard)(id body);
+@end
+@implementation PageEar
+- (void)userContentController:(WKUserContentController *)from didReceiveScriptMessage:(WKScriptMessage *)message { (void)from; self.heard(message.body); }
+@end
+
+/// Stands in for who decides about UIKit's swipe back, and passes on only what is public. By an inner question UIKit turns
+/// every touch away on a page with a back button of its own, though its other answers still let the swipe start.
+@interface PopSwipe : NSObject <UIGestureRecognizerDelegate>
+@property(nonatomic, weak) id<UIGestureRecognizerDelegate> owner;
+@end
+@implementation PopSwipe
+- (BOOL)respondsToSelector:(SEL)asked { return [super respondsToSelector:asked] || (![NSStringFromSelector(asked) hasPrefix:@"_"] && [self.owner respondsToSelector:asked]); }
+- (id)forwardingTargetForSelector:(SEL)asked { (void)asked; return self.owner; }
+@end
+
 @interface WebController () <WKNavigationDelegate, WKUIDelegate>
 @end
 
 @implementation WebController {
     NSURL *_url;
+    NSString *_name;
     WKWebView *_web;
-    UIBarButtonItem *_back, *_forward;
+    UIProgressView *_bar;
+    /// Over the page when it couldn't be had.
+    UIView *_failed;
+    UILabel *_why;
+    /// What Retry gets again.
+    NSURL *_wanted;
+    /// The page on its way already has a new address, so it doesn't get another.
+    BOOL _renewed;
+    /// The answer was turned down here, so WebKit's word about that means nothing.
+    BOOL _refused;
+    /// One for each swipe back that iOS has, while this page shows.
+    NSArray<PopSwipe *> *_swipes;
 }
 
-- (instancetype)initWithURL:(NSURL *)url {
-    if ((self = [super initWithNibName:nil bundle:nil])) _url = url;
+- (instancetype)initWithURL:(NSURL *)url name:(NSString *)name {
+    if ((self = [super initWithNibName:nil bundle:nil])) { _url = url; _name = [name copy]; }
     return self;
 }
 
+/// Whether `url` is in the Thing this was opened for: "/s/<id>/" on the person's own server.
+- (BOOL)isOurs:(NSURL *)url {
+    if (!self.renew) return NO;
+    NSArray<NSString *> *here = url.pathComponents, *first = _url.pathComponents;
+    return [url.scheme isEqual:_url.scheme] && [url.host isEqual:_url.host] && (url.port == _url.port || [url.port isEqual:_url.port])
+        && here.count > 2 && [[here subarrayWithRange:NSMakeRange(0, 3)] isEqual:[first subarrayWithRange:NSMakeRange(0, 3)]];
+}
+
 - (void)loadView {
-    _web = [[WKWebView alloc] initWithFrame:CGRectZero];
+    WKWebViewConfiguration *config = [[WKWebViewConfiguration alloc] init];
+    // In a world of its own, so the page neither sees this nor can call it.
+    WKContentWorld *world = [WKContentWorld worldWithName:@"canvas"];
+    __weak WebController *weak = self;
+    PageEar *ear = [[PageEar alloc] init];
+    ear.heard = ^(id body) { [weak paintCanvas:[body isEqual:@"light"]]; };
+    [config.userContentController addScriptMessageHandler:ear contentWorld:world name:@"canvas"];
+    [config.userContentController addUserScript:[[WKUserScript alloc] initWithSource:kLook injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES inContentWorld:world]];
+    _web = [[WKWebView alloc] initWithFrame:CGRectZero configuration:config];
     _web.navigationDelegate = self;
     _web.UIDelegate = self;
-    _web.allowsBackForwardNavigationGestures = YES;
+    [_web addObserver:self forKeyPath:@"canGoBack" options:NSKeyValueObservingOptionInitial context:NULL];
+    [_web addObserver:self forKeyPath:@"canGoForward" options:0 context:NULL];
+    [_web addObserver:self forKeyPath:@"estimatedProgress" options:0 context:NULL];
+    [_web addObserver:self forKeyPath:@"loading" options:0 context:NULL];
+    _web.opaque = NO;
+    [self paintCanvas:NO];
     self.view = _web;
+}
+
+/// What shows where a page paints nothing. It is black until a page turns out to need white, so a dark one never flashes.
+- (void)paintCanvas:(BOOL)light { _web.backgroundColor = _web.scrollView.backgroundColor = light ? UIColor.whiteColor : UIColor.blackColor; }
+
+- (void)dealloc { for (NSString *path in @[@"canGoBack", @"canGoForward", @"estimatedProgress", @"loading"]) [_web removeObserver:self forKeyPath:path]; }
+
+- (void)observeValueForKeyPath:(NSString *)path ofObject:(id)object change:(NSDictionary *)change context:(void *)context {
+    (void)object; (void)change; (void)context;
+    if (![path hasPrefix:@"canGo"]) { [self showProgress]; return; }
+    [self chooseSwipe];
+    [self showWhere];
+}
+
+- (void)showProgress {
+    BOOL loading = _web.loading;
+    float now = (float)_web.estimatedProgress;
+    // A new page starts over without the bar going backwards.
+    [_bar setProgress:now animated:loading && now > _bar.progress];
+    [UIView animateWithDuration:0.2 animations:^{ self->_bar.alpha = loading ? 1 : 0; }];
+}
+
+/// The bar at the top, and the message with Retry that goes over a page that failed.
+- (void)addCovers {
+    UIColor *ink = grey(0xed);
+    _bar = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleBar];
+    _bar.progressTintColor = ink;
+    _bar.trackTintColor = UIColor.clearColor;
+    _bar.alpha = 0;
+    _why = [[UILabel alloc] init];
+    _why.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+    _why.adjustsFontForContentSizeCategory = YES;
+    _why.textColor = grey(0xa0);
+    _why.textAlignment = NSTextAlignmentCenter;
+    _why.numberOfLines = 0;
+    UIButtonConfiguration *look = UIButtonConfiguration.filledButtonConfiguration;
+    look.title = @"Retry";
+    look.baseBackgroundColor = ink;
+    look.baseForegroundColor = UIColor.blackColor;
+    look.contentInsets = NSDirectionalEdgeInsetsMake(12, 24, 12, 24);
+    __weak WebController *weak = self;
+    UIButton *again = [UIButton buttonWithConfiguration:look primaryAction:[UIAction actionWithHandler:^(UIAction *action) { (void)action; [weak reload]; }]];
+    UIStackView *words = [[UIStackView alloc] initWithArrangedSubviews:@[_why, again]];
+    words.axis = UILayoutConstraintAxisVertical;
+    words.alignment = UIStackViewAlignmentCenter;
+    words.spacing = 20;
+    _failed = [[UIView alloc] init];
+    _failed.backgroundColor = UIColor.blackColor;
+    _failed.hidden = YES;
+    [_failed addSubview:words];
+    [_web addSubview:_failed];
+    [_web addSubview:_bar];
+    for (UIView *view in @[_bar, _failed, words]) view.translatesAutoresizingMaskIntoConstraints = NO;
+    UILayoutGuide *safe = _web.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [_bar.topAnchor constraintEqualToAnchor:safe.topAnchor],
+        [_bar.leadingAnchor constraintEqualToAnchor:_web.leadingAnchor],
+        [_bar.trailingAnchor constraintEqualToAnchor:_web.trailingAnchor],
+        [_bar.heightAnchor constraintEqualToConstant:2],
+        [_failed.topAnchor constraintEqualToAnchor:_web.topAnchor],
+        [_failed.bottomAnchor constraintEqualToAnchor:_web.bottomAnchor],
+        [_failed.leadingAnchor constraintEqualToAnchor:_web.leadingAnchor],
+        [_failed.trailingAnchor constraintEqualToAnchor:_web.trailingAnchor],
+        [words.centerYAnchor constraintEqualToAnchor:safe.centerYAnchor],
+        [words.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:32],
+        [words.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-32],
+    ]];
+}
+
+- (void)failedAt:(NSURL *)url because:(NSString *)why {
+    _wanted = url;
+    _why.text = why;
+    _failed.hidden = NO;
+    UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification, _why);
+}
+
+- (NSArray<UIGestureRecognizer *> *)waysBack {
+    UINavigationController *pages = self.navigationController;
+    if (@available(iOS 26.0, *)) return @[pages.interactivePopGestureRecognizer, pages.interactiveContentPopGestureRecognizer];
+    return @[pages.interactivePopGestureRecognizer];
+}
+
+/// A swipe goes back in the web page's history first, and then closes it.
+- (void)chooseSwipe {
+    _web.allowsBackForwardNavigationGestures = _web.canGoBack;
+    if (self.navigationController) for (UIGestureRecognizer *each in self.waysBack) each.enabled = !_web.canGoBack;
 }
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = _url.host;
-    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(done)];
-    _back = [self item:@"chevron.left" label:@"Back" action:@selector(back)];
-    _forward = [self item:@"chevron.right" label:@"Forward" action:@selector(forward)];
-    UIBarButtonItem *reload = [self item:@"arrow.clockwise" label:@"Reload" action:@selector(reload)];
-    UIBarButtonItem *safari = [self item:@"safari" label:@"Open in Safari" action:@selector(safari)];
-    UIBarButtonItem *space = [UIBarButtonItem flexibleSpaceItem];
-    self.toolbarItems = @[_back, space, _forward, space, reload, space, safari];
+    UINavigationBarAppearance *look = [[UINavigationBarAppearance alloc] init];
+    [look configureWithOpaqueBackground];
+    look.backgroundColor = UIColor.blackColor;
+    // As `nav_bar` in `screens.blood` draws it.
+    look.shadowColor = grey(0x1c);
+    look.titleTextAttributes = @{NSForegroundColorAttributeName: grey(0xed), NSFontAttributeName: [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold]};
+    self.navigationItem.standardAppearance = self.navigationItem.scrollEdgeAppearance = look;
+    // The system's own way back always sits on glass, unlike every other button here.
+    __weak WebController *weak = self;
+    UIBarButtonItem *back = [self button:@"chevron.left" says:@"Back"];
+    back.primaryAction = [UIAction actionWithTitle:@"" image:back.image identifier:nil handler:^(UIAction *action) { (void)action; [weak.navigationController popViewControllerAnimated:YES]; }];
+    self.navigationItem.leftBarButtonItem = back;
     [self showWhere];
-    [_web loadRequest:[NSURLRequest requestWithURL:_url]];
+    [self addCovers];
+    [self load:_url];
 }
 
-- (UIBarButtonItem *)item:(NSString *)symbol label:(NSString *)label action:(SEL)action {
-    UIBarButtonItem *item = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:symbol] style:UIBarButtonItemStylePlain target:self action:action];
+- (void)load:(NSURL *)url { [_web loadRequest:[NSURLRequest requestWithURL:url]]; }
+
+/// Gets the page a new ticket, and opens the same place in it with that.
+- (void)renewAt:(NSURL *)old {
+    __weak WebController *weak = self;
+    self.renew(^(NSURL *found) {
+        WebController *me = weak;
+        if (!me) return;
+        if (!found) { [me failedAt:old because:@"This page has expired"]; return; }
+        me->_url = found;
+        // "/s/<id>/~<ticket>/" is how every address of the page starts.
+        NSString *was = old.absoluteString;
+        NSRange start = [was rangeOfString:@"/s/[^/]+/~[^/?#]+/?" options:NSRegularExpressionSearch];
+        NSString *rest = start.location == NSNotFound ? @"" : [was substringFromIndex:NSMaxRange(start)];
+        NSString *now = found.absoluteString;
+        // The pattern took the slash after the old ticket, and the new address may end without one.
+        if (rest.length && ![now hasSuffix:@"/"]) now = [now stringByAppendingString:@"/"];
+        [me load:[NSURL URLWithString:[now stringByAppendingString:rest]] ?: found];
+    });
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self.navigationController setNavigationBarHidden:NO animated:animated];
+    [self chooseSwipe];
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    NSMutableArray<PopSwipe *> *swipes = [NSMutableArray array];
+    for (UIGestureRecognizer *each in self.waysBack) {
+        PopSwipe *swipe = [[PopSwipe alloc] init];
+        swipe.owner = each.delegate;
+        each.delegate = swipe;
+        [swipes addObject:swipe];
+    }
+    _swipes = swipes;
+}
+
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    [_swipes enumerateObjectsUsingBlock:^(PopSwipe *swipe, NSUInteger i, BOOL *stop) { (void)stop; self.waysBack[i].delegate = swipe.owner; }];
+    _swipes = nil;
+}
+
+/// A plain sign in the bar at the top, as big and bright as the ones Blood draws.
+- (UIBarButtonItem *)button:(NSString *)symbol says:(NSString *)label {
+    UIImage *image = [UIImage systemImageNamed:symbol withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:20]];
+    UIBarButtonItem *item = [[UIBarButtonItem alloc] initWithImage:image menu:nil];
     item.accessibilityLabel = label;
+    item.tintColor = grey(0xed);
+    if (@available(iOS 26.0, *)) item.hidesSharedBackground = YES;
     return item;
 }
 
-- (void)done { [self dismissViewControllerAnimated:YES completion:nil]; }
-- (void)back { [_web goBack]; }
-- (void)forward { [_web goForward]; }
-// A page that never loaded has nothing to reload.
-- (void)reload { if (_web.URL) [_web reload]; else [_web loadRequest:[NSURLRequest requestWithURL:_url]]; }
+// One that failed is asked for by its address, because the web view may still hold the page before it.
+- (void)reload {
+    _renewed = NO;
+    if (_wanted || !_web.URL) [self load:_wanted ?: _url]; else [_web reload];
+}
 - (void)safari { [UIApplication.sharedApplication openURL:_web.URL ?: _url options:@{} completionHandler:nil]; }
 
-- (void)showWhere {
-    _back.enabled = _web.canGoBack;
-    _forward.enabled = _web.canGoForward;
+- (UIAction *)choice:(NSString *)title symbol:(NSString *)symbol does:(void (^)(WebController *))does {
+    __weak WebController *weak = self;
+    return [UIAction actionWithTitle:title image:[UIImage systemImageNamed:symbol] identifier:nil handler:^(UIAction *chosen) {
+        (void)chosen;
+        WebController *me = weak;
+        if (me) does(me);
+    }];
 }
 
+- (void)showWhere {
+    NSURL *at = _web.URL ?: _url;
+    // An address of one's own server says nothing to a person.
+    self.title = ![self isOurs:at] ? at.host : _name.length ? _name : _web.title;
+    NSMutableArray<UIAction *> *choices = [NSMutableArray array];
+    if (_web.canGoBack) [choices addObject:[self choice:@"Back" symbol:@"chevron.left" does:^(WebController *me) { [me->_web goBack]; }]];
+    if (_web.canGoForward) [choices addObject:[self choice:@"Forward" symbol:@"chevron.right" does:^(WebController *me) { [me->_web goForward]; }]];
+    [choices addObject:[self choice:@"Reload" symbol:@"arrow.clockwise" does:^(WebController *me) { [me reload]; }]];
+    [choices addObject:[self choice:@"Open in Safari" symbol:@"safari" does:^(WebController *me) { [me safari]; }]];
+    if (self.remove) {
+        UIAction *gone = [self choice:[NSString stringWithFormat:@"Delete '%@'", _name] symbol:@"trash" does:^(WebController *me) { [me leaveAndRemove]; }];
+        gone.attributes = UIMenuElementAttributesDestructive;
+        [choices addObject:gone];
+    }
+    UIBarButtonItem *more = [self button:@"ellipsis" says:@"More"];
+    more.menu = [UIMenu menuWithChildren:choices];
+    self.navigationItem.rightBarButtonItem = more;
+}
+
+/// The question comes on the page before this one, where Undo will be too.
+- (void)leaveAndRemove {
+    void (^remove)(void) = self.remove;
+    UINavigationController *pages = self.navigationController;
+    [pages popViewControllerAnimated:YES];
+    if (![pages.transitionCoordinator animateAlongsideTransition:nil completion:^(id<UIViewControllerTransitionCoordinatorContext> context) { (void)context; remove(); }]) remove();
+}
+
+- (void)webView:(WKWebView *)web didCommitNavigation:(WKNavigation *)navigation {
+    (void)web; (void)navigation;
+    _renewed = NO;
+    _wanted = nil;
+    _failed.hidden = YES;
+    [self paintCanvas:NO];
+}
 - (void)webView:(WKWebView *)web didFinishNavigation:(WKNavigation *)navigation {
-    (void)navigation;
-    self.navigationItem.prompt = nil;
-    self.title = web.title.length ? web.title : web.URL.host;
+    (void)web; (void)navigation;
     [self showWhere];
 }
 - (void)webView:(WKWebView *)web didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {
     [self webView:web didFailProvisionalNavigation:navigation withError:error];
 }
 - (void)webView:(WKWebView *)web didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
-    (void)web; (void)navigation;
+    (void)navigation;
     [self showWhere];
+    if (_refused) { _refused = NO; return; }
     // Going somewhere else before a page finished is not a problem worth showing.
-    if (error.code != NSURLErrorCancelled) self.navigationItem.prompt = error.localizedDescription;
+    if ([error.domain isEqual:NSURLErrorDomain] && error.code == NSURLErrorCancelled) return;
+    // Nor is a link that another app or a download took (102), while there is a page to stay on.
+    if ([error.domain isEqual:@"WebKitErrorDomain"] && error.code == 102 && web.backForwardList.currentItem) return;
+    [self failedAt:error.userInfo[NSURLErrorFailingURLErrorKey] ?: _url because:error.localizedDescription];
+}
+// iOS ends a page that takes too much memory, which leaves it blank.
+- (void)webViewWebContentProcessDidTerminate:(WKWebView *)web { [self failedAt:web.URL ?: _url because:@"The page stopped working"]; }
+
+#pragma mark What a page asks
+
+/// Shows `box`, or answers with `otherwise` when there is no place for it. WebKit must always get one answer.
+- (void)show:(UIAlertController *)box otherwise:(void (^)(void))otherwise {
+    if (self.presentedViewController || !self.viewIfLoaded.window) { otherwise(); return; }
+    [self presentViewController:box animated:YES completion:nil];
+}
+
+- (UIAlertController *)box:(NSString *)message from:(WKFrameInfo *)frame {
+    NSString *host = frame.securityOrigin.host;
+    return [UIAlertController alertControllerWithTitle:host.length ? host : self.title message:message preferredStyle:UIAlertControllerStyleAlert];
+}
+
+- (void)webView:(WKWebView *)web runJavaScriptAlertPanelWithMessage:(NSString *)message initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(void))done {
+    (void)web;
+    UIAlertController *box = [self box:message from:frame];
+    [box addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) { (void)action; done(); }]];
+    [self show:box otherwise:done];
+}
+
+- (void)webView:(WKWebView *)web runJavaScriptConfirmPanelWithMessage:(NSString *)message initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(BOOL))done {
+    (void)web;
+    UIAlertController *box = [self box:message from:frame];
+    [box addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:^(UIAlertAction *action) { (void)action; done(NO); }]];
+    [box addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) { (void)action; done(YES); }]];
+    [self show:box otherwise:^{ done(NO); }];
+}
+
+- (void)webView:(WKWebView *)web runJavaScriptTextInputPanelWithPrompt:(NSString *)prompt defaultText:(NSString *)text initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(NSString *))done {
+    (void)web;
+    UIAlertController *box = [self box:prompt from:frame];
+    [box addTextFieldWithConfigurationHandler:^(UITextField *field) { field.text = text; }];
+    __weak UIAlertController *weak = box;
+    [box addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:^(UIAlertAction *action) { (void)action; done(nil); }]];
+    [box addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) { (void)action; done(weak.textFields.firstObject.text ?: @""); }]];
+    [self show:box otherwise:^{ done(nil); }];
 }
 
 - (void)webView:(WKWebView *)web decidePolicyForNavigationAction:(WKNavigationAction *)action decisionHandler:(void (^)(WKNavigationActionPolicy))decide {
-    (void)web;
     NSURL *url = action.request.URL;
     NSString *scheme = url.scheme.lowercaseString;
+    (void)web;
     if ([@[@"http", @"https", @"about", @"blob", @"data"] containsObject:scheme ?: @""]) { decide(WKNavigationActionPolicyAllow); return; }
     decide(WKNavigationActionPolicyCancel);
     // Mail, phone and other apps' links open there, but only when tapped.
     if (action.navigationType == WKNavigationTypeLinkActivated) [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
+}
+
+/// The server says what went wrong in JSON, which is not for people. An old ticket is one it doesn't know, and it can have a new one.
+- (void)webView:(WKWebView *)web decidePolicyForNavigationResponse:(WKNavigationResponse *)answer decisionHandler:(void (^)(WKNavigationResponsePolicy))decide {
+    (void)web;
+    NSURL *url = answer.response.URL;
+    NSInteger status = [answer.response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)answer.response).statusCode : 200;
+    BOOL old = status == 401 && !_renewed, json = [answer.response.MIMEType isEqual:@"application/json"];
+    if (!answer.forMainFrame || status < 400 || ![self isOurs:url] || !(old || json)) {
+        decide(answer.canShowMIMEType ? WKNavigationResponsePolicyAllow : WKNavigationResponsePolicyCancel);
+        return;
+    }
+    _refused = YES;
+    decide(WKNavigationResponsePolicyCancel);
+    if (old) { _renewed = YES; [self renewAt:url]; }
+    else [self failedAt:url because:status == 401 ? @"This page has expired" : @"Couldn't open this page"];
 }
 
 // Links that ask for a new window open in this one.

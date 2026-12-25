@@ -1,0 +1,56 @@
+namespace one.cli
+
+// Keeps what this device sends below what the server takes. Its limit is 8 MiB for a request, and a frame that's over
+// would come back every time and hold up all that waits behind it.
+
+/// The most text that one reply, prompt or output keeps.
+priv const MAX_TEXT: u64 = 2_097_152
+/// The most a frame's content may take up in a request, where it's a JSON text inside JSON.
+priv const MAX_CONTENT: u64 = 6_000_000
+priv const TOO_LONG: str = "output exceeded 2 MiB"
+priv const TOO_LARGE: str = "it was too large for the server"
+
+/// The first `most` bytes of `text`, and a line that says why the rest is gone.
+priv fn cut_text(text: str, most: u64, why: str) -> str {
+    if text.len() <= most { return text.clone() }
+    "${text[0..text.floor_char_boundary(most)]}\n… [truncated: ${why}]"
+}
+
+/// `content_json` with its long texts cut until it takes up at most `most` in a request.
+fn fitted(content_json: str, most: u64) -> str {
+    if is_under(content_json, most) { return content_json.clone() }
+    let v = std.json.Value.parse(content_json) ?? return "{\"text\":\"[truncated: ${TOO_LARGE}]\"}"
+    let keep: u64 = std.num.min(MAX_TEXT, most)
+    while keep >= 64 {
+        let shorter = with_short_texts(v, keep)
+        if is_under(shorter, most) { return shorter }
+        keep /= 2
+    }
+    // It isn't long texts but very many short ones. What the server and the Shell need to know of a frame is in its
+    // own plain fields.
+    let fields: Vec<str> = []
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if !(values[i] is .List { .. } | .Object { .. }) && keys[i] != "text" { fields.push("${quoted(keys[i])}:${with_short_texts(values[i], 64)}") }
+        }
+    }
+    fields.push("\"text\":\"[truncated: ${TOO_LARGE}]\"")
+    "{${std.text.join(fields, ",")}}"
+}
+
+/// Whether `content_json` takes up at most `most` in a request. Quoting at most doubles it, since it's already JSON.
+priv fn is_under(content_json: str, most: u64) -> bool { content_json.len() * 2 <= most || quoted(content_json).len() <= most }
+
+/// `v` as JSON, with every text in it cut to `most` bytes.
+priv fn with_short_texts(v: std.json.Value, most: u64) -> str {
+    match v {
+        .Str { value } => quoted(cut_text(value, most, TOO_LARGE)),
+        .List { .. } => json_list([with_short_texts(item, most) for item in items_of(v)]),
+        .Object { keys, values } => {
+            let fields: Vec<str> = []
+            for i in 0..keys.len() { fields.push("${quoted(keys[i])}:${with_short_texts(values[i], most)}") }
+            "{${std.text.join(fields, ",")}}"
+        },
+        _ => v.encode(),
+    }
+}

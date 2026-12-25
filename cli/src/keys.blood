@@ -83,6 +83,42 @@ fn make_private_dir(dir: str) needs { std.sys.Fs } fails { Failure } {
     } catch { std.sys.IoError { .. } => fail Failure { message: "can't make ${dir}" } }
 }
 
+shareable extern service FileModes {
+    fn umask(mask: u32) -> u32 = "umask";
+    fn chmod(path: std.ffi.CStr, mode: u32) -> i32 fails { std.os.Errno } = "chmod";
+}
+
+/// Makes a data folder and what is right inside it private to this user, whatever made it. Links stay as they are, since
+/// they lead to somebody else's files.
+fn make_all_private(dir: str) needs { std.sys.Fs, FileModes } fails { Failure } {
+    set_mode(dir, 0o700)?
+    let entries = std.sys.Fs.list(dir) ?? fail Failure { message: "can't read ${dir}" }
+    for e in entries {
+        match e.kind {
+            .Dir => set_mode(std.path.join(dir, e.name), 0o700)?,
+            .File => set_mode(std.path.join(dir, e.name), 0o600)?,
+            _ => (),
+        }
+    }
+}
+
+priv fn set_mode(path: str, mode: u32) needs { FileModes } fails { Failure } {
+    try { provide { std.mem.Arena } { let _ = FileModes.chmod(std.ffi.CStr.from_str(path)?, mode)? } } catch { _ => fail Failure { message: "can't make ${path} private" } }
+}
+
+/// Makes a server's data folder private, and every file this process and its children make from now on. The server's
+/// databases come and go while it runs, so their modes can't only be set once.
+fn keep_server_private(data_dir: str) needs { std.sys.Fs, FileModes } fails { Failure } {
+    let _ = FileModes.umask(0o077)
+    make_private_dir(data_dir)?
+    make_all_private(data_dir)?
+    // Where the databases of Things and plugins are.
+    for name in ["things", "plugins"] {
+        let dir = std.path.join(data_dir, name)
+        if std.sys.Fs.exists(dir) ?? false { make_all_private(dir)? }
+    }
+}
+
 /// What `save` wrote, or `.None` when there is no such file. A damaged file fails rather than starting
 /// over, since forgetting used commands or keys is worse than stopping.
 fn load<T: std.Json>(dir: str, name: str) -> Option<T> needs { std.sys.Fs } fails { Failure } {
@@ -94,6 +130,30 @@ fn load<T: std.Json>(dir: str, name: str) -> Option<T> needs { std.sys.Fs } fail
         std.sys.IoError { .. } => fail Failure { message: "can't read ${path}" },
         _ => fail Failure { message: "${path} is damaged" },
     }
+}
+
+/// Like `load`, for a file this device can do without: a damaged one is set aside and counts as missing.
+fn load_or_set_aside<T: std.Json>(dir: str, name: str) -> Option<T> needs { std.sys.Fs } fails { Failure } {
+    let path = std.path.join(dir, name)
+    try {
+        if !std.sys.Fs.exists(path)? { return .None }
+        return .Some(std.json.decode<T>(std.sys.Fs.read_text(path)?)?)
+    } catch {
+        std.sys.IoError { .. } => fail Failure { message: "can't read ${path}" },
+        _ => (),
+    }
+    set_aside(path)?
+    .None
+}
+
+/// Renames a damaged file to `<path>.corrupt`, or `<path>.2.corrupt` when there already is one.
+fn set_aside(path: str) needs { std.sys.Fs } fails { Failure } {
+    try {
+        let to = "${path}.corrupt"
+        let n: u64 = 2
+        while std.sys.Fs.exists(to)? { to = "${path}.${n}.corrupt"; n += 1 }
+        std.sys.Fs.rename(path, to)?
+    } catch { std.sys.IoError { .. } => fail Failure { message: "can't set the damaged ${path} aside" } }
 }
 
 /// Replaces a file in one step, with mode 0600 from the start.

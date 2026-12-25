@@ -30,11 +30,15 @@ priv struct FakeState {
     scripted: Vec<Scripted>
     frames: Vec<str>
     calls: Vec<str>
+    /// What the last request to a device came through.
+    chain: Vec<str>
+    /// Whether the next request to a device is refused.
+    refuses: bool
     blobs: Vec<Vec<u8>>
 }
 
 priv fn new_state() -> std.sync.Shared<std.sync.Mutex<FakeState>> {
-    std.sync.Shared.new(std.sync.Mutex.new(FakeState { things: [], jobs: [], scripted: [], frames: [], calls: [], blobs: [] }))
+    std.sync.Shared.new(std.sync.Mutex.new(FakeState { things: [], jobs: [], scripted: [], frames: [], calls: [], chain: [], refuses: false, blobs: [] }))
 }
 
 @derive(std.Json) priv struct IdArg { id: str }
@@ -42,7 +46,8 @@ priv fn new_state() -> std.sync.Shared<std.sync.Mutex<FakeState>> {
 @derive(std.Json) priv struct CreateArgs { type_id: str, parent_id: Option<str>, title: str, config: std.json.Value, connections: Option<Vec<str>> }
 @derive(std.Json) priv struct UpdateArgs { id: str, title: Option<str>, config: Option<std.json.Value> }
 @derive(std.Json) priv struct ConnectArgs { id: str, to: str, name: Option<str> }
-@derive(std.Json) priv struct FakeSyncArgs { thing_id: str, method: str, tools: Vec<SyncTool> }
+@derive(std.Json) priv struct FakeSyncArgs { thing_id: str, method: str, tools: Vec<FakeTool> }
+@derive(std.Json) priv struct FakeTool { name: str, permission: str, input_schema: Option<std.json.Value> }
 @derive(std.Json) priv struct SqlOn { thing_id: str, sql: str, params: Option<std.json.Value> }
 @derive(std.Json) priv struct FrameArgs { session_id: str, role: str, content: std.json.Value }
 @derive(std.Json) priv struct FramesArgs { session_id: str, after: u64 }
@@ -127,6 +132,10 @@ priv fn find_thing(st: FakeState, id: str) -> Option<FakeThing> {
 
 /// What `st` answers to `op`, or `.None` for the calls that need a database.
 priv fn fake_answer(mut st: FakeState, scope: Scope, op: str, args: str) -> Option<str> fails { HostError } {
+    if op.starts_with("device.") {
+        st.chain = scope.caller.chain.clone()
+        if st.refuses { st.refuses = false; fail HostError.denied("not on this device") }
+    }
     for i in 0..st.scripted.len() {
         if st.scripted[i].op == op {
             let hit = st.scripted[i].answer.encode()
@@ -145,6 +154,8 @@ priv fn fake_answer(mut st: FakeState, scope: Scope, op: str, args: str) -> Opti
             if st.jobs.len() == 0 { return .Some("null") }
             .Some(std.json.encode<FakeJob>(try { st.jobs.remove(0)? } catch { _ => fail HostError.failed("no job") }))
         },
+        "fake.chain" => .Some(std.json.encode<str>(std.text.join(st.chain, " "))),
+        "fake.refuse" => { st.refuses = true; .Some("null") },
         "fake.frames" => .Some("[${std.text.join(st.frames, ",")}]"),
         "thing.list" => {
             let want = args_of<ListArgs>(args)?
@@ -204,7 +215,7 @@ priv fn fake_answer(mut st: FakeState, scope: Scope, op: str, args: str) -> Opti
             let a = args_of<FakeSyncArgs>(args)?
             for i in 0..st.things.len() {
                 if st.things[i].id == a.thing_id {
-                    st.things[i].synced = [SyncedTool { name: t.name.clone(), permission: t.permission.clone(), method: a.method.clone() } for t in a.tools]
+                    st.things[i].synced = [SyncedTool { name: t.name.clone(), permission: t.permission.clone(), method: a.method.clone(), input_schema_json: match t.input_schema { .Some(v) => v.encode(), .None => "{}" } } for t in a.tools]
                 }
             }
             .Some("null")
@@ -220,6 +231,7 @@ priv fn fake_answer(mut st: FakeState, scope: Scope, op: str, args: str) -> Opti
             change.push("signature", std.json.Value.Str { value: "signed by ${scope.actor}" })
             .Some(merged(args_of<std.json.Value>(args)?, change.finish()).encode())
         },
+        "notify.check" => .Some("null"),
         "notify.send" => .Some("{\"delivered\":true}"),
         "device.transcript.append" => {
             let f = args_of<FrameArgs>(args)?
@@ -291,10 +303,10 @@ priv layer FakeCore(dir: str): PluginStore needs { std.sys.Fs, std.sys.Random } 
         let from_thing = std.sync.Shared.with_mutex<FakeState, bool>(state, |mut st: FakeState| -> bool { find_thing(st, scope.plugin_id) is .Some(_) })
         if from_thing { "member" } else if scope.actor == "kim" { "admin" } else if scope.actor == "lee" { "viewer" } else { "" }
     }
-    fn connected(scope: Scope, name: str) -> Option<str> {
-        std.sync.Shared.with_mutex<FakeState, Option<str>>(state, |mut st: FakeState| -> Option<str> {
+    fn connected(scope: Scope, name: str) -> Option<Connected> {
+        std.sync.Shared.with_mutex<FakeState, Option<Connected>>(state, |mut st: FakeState| -> Option<Connected> {
             if find_thing(st, scope.plugin_id) is .Some(t) {
-                for l in t.links { if l.name == name { return .Some(l.to.clone()) } }
+                for l in t.links { if l.name == name { return .Some(Connected { connection_id: "${t.id}-${name}", thing_id: l.to.clone() }) } }
             }
             .None
         })

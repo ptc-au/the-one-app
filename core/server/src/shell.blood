@@ -3,8 +3,9 @@ namespace one.core.server
 // What the Shell draws, and what it can ask for. Both only cover what the signed-in person may see and do.
 
 /// A widget's drawing, kept until it's too old or an event it follows comes in. `made_from` is what it was drawn with:
-/// the widget's config and how far the caller's clocks are ahead of UTC.
-priv struct Layout { json: str, made_from: str, expires_at: i64 }
+/// the widget's config and how far the caller's clocks are ahead of UTC. A `is_stuck` one only says that its code never
+/// finished, and events leave it alone, or a busy workspace would wait for that code again and again.
+priv struct Layout { json: str, made_from: str, expires_at: i64, is_stuck: bool = false }
 
 /// How many of a session's messages a snapshot has, and how many transcript rows it reads to find them.
 priv const MAX_MESSAGES: u64 = 200
@@ -13,12 +14,21 @@ priv const PREVIEW_MESSAGES: u64 = 2
 priv const DEFAULT_REFRESH_S: i64 = 300
 /// Drawing widgets runs their code. One snapshot spends at most this long on it, and the rest say so.
 priv const DRAW_BUDGET_MS: i64 = 3000
+/// How long one widget's code may run, and how long nobody tries again after it took longer.
+priv const WIDGET_MS: u64 = 1500
+priv const STUCK_MS: i64 = 60_000
+
+/// A widget placed on "home" gets a second row, in the top workspace. Rows need their own ids, so that one's id is
+/// the widget's with this in front. `widget.action` takes either.
+priv const HOME_ROW: str = "home:"
 
 /// `GET /api/shell/snapshot`. With `?active=<session id>` only that session has all its messages, and the others have their
 /// last `PREVIEW_MESSAGES`. A caller who names the `ETag` it has gets a 304 while nothing changed.
 priv fn snapshot(app: AppServer, who: Who, req: http.Request) -> http.Response needs { Hosted } fails { Fault } {
     draw_widgets(app, who)?
-    let json = app.with_core(|mut c: Core| -> str { c.snapshot_json(who, query_value(req, "active"))? })?
+    // Only for what it says on the screen, so a Host header that makes no sense is no reason to fail.
+    let asked_at = match try origin_of(req) { .Ok(o) => o.text.clone(), .Err(_) => "" }
+    let json = app.with_core(|mut c: Core| -> str { c.snapshot_json(who, query_value(req, "active"), asked_at)? })?
     let tag = "\"${one.core.crypto.sha256_or_blake2b_hex(std.bytes.of_str(json))}\""
     let is_same = false
     for known in (req.header("If-None-Match") ?? "").split(",") { if after(known.trim(), "W/") == tag { is_same = true } }
@@ -43,14 +53,20 @@ priv fn draw_widgets(app: AppServer, who: Who) needs { Hosted } fails { Fault } 
         let size = widget_size(n)
         let mark = std.sync.next_unique_id()
         if !app.with_core(|mut c: Core| -> bool { c.start_drawing(who, n, mark) }) { continue }
+        let call = thing_call(app, who.caller, n.id, "render", object_of("{\"size\":${quoted(size)}}"))
+        call.caller.draw_ms = WIDGET_MS
         // A plugin can be busy for seconds, calling a website. The snapshot goes out without the drawings then.
         let drawn = app.plugins.try_with<Result<str, one.core.plugin_host.HostError>>(
             |mut host: one.core.plugin_host.PsHost| -> Result<str, one.core.plugin_host.HostError> {
-                try { host.call_thing(thing_call(app, who.caller, n.id, "render", object_of("{\"size\":${quoted(size)}}")))?.value_json }
+                try { host.call_thing(call)?.value_json }
             })
         // An event it follows may have come in while it was drawn. Then what it shows is old already.
         let is_current = app.with_core(|mut c: Core| -> bool { c.end_drawing(who, n, mark) })
         let .Some(out) = drawn else { break }
+        if out is .Err(e) && e.kind == .TimedOut {
+            app.with_core(|mut c: Core| { c.keep_stuck(who, n, offset) })
+            continue
+        }
         let json = match out { .Ok(json) => json.clone(), .Err(e) => text_layout(plugin_fault(e).message) }
         deliver_soon(app)
         if is_current { app.with_core(|mut c: Core| { c.keep_layout(who, n, json, offset) }) }
@@ -80,11 +96,14 @@ priv fn widget_size(n: Node) -> str {
 
 priv fn text_layout(message: str) -> str { "{\"type\":\"text\",\"style\":\"caption\",\"text\":${quoted(message)}}" }
 
-priv fn layout_key(who: Who, id: str) -> str { "${who.user_id}/${id}" }
+/// An agent sees less than its person, so each has drawings of its own.
+priv fn layout_key(who: Who, id: str) -> str {
+    match who.caller { .Agent { session_id, .. } => "${who.user_id}:${session_id}/${id}", _ => "${who.user_id}/${id}" }
+}
 
 pub fn Core.is_drawn(c: Core, who: Who, n: Node, offset: i64) -> bool needs { std.sys.Clock } {
     match c.memory.layouts.get_view(layout_key(who, n.id)) {
-        .Some(l) => l.expires_at > now_ms() && l.made_from == "${offset} ${n.config_toml}${n.data_json}",
+        .Some(l) => l.expires_at > now_ms() && l.made_from == made_from(n, offset),
         .None => false,
     }
 }
@@ -92,9 +111,20 @@ pub fn Core.is_drawn(c: Core, who: Who, n: Node, offset: i64) -> bool needs { st
 pub fn Core.keep_layout(mut c: Core, who: Who, n: Node, json: str, offset: i64) needs { std.sys.Clock } {
     let seconds = std.num.clamp(int_at(n.config(), "refresh_seconds") ?? DEFAULT_REFRESH_S, 5, 86_400)
     c.memory.layouts.insert(layout_key(who, n.id), Layout {
-        json: json.clone(), made_from: "${offset} ${n.config_toml}${n.data_json}", expires_at: now_ms() + seconds * 1000,
+        json: json.clone(), made_from: made_from(n, offset), expires_at: now_ms() + seconds * 1000,
     })
 }
+
+/// Remembers that the widget's code didn't finish, until `STUCK_MS` is over or someone changes the widget.
+pub fn Core.keep_stuck(mut c: Core, who: Who, n: Node, offset: i64) needs { std.sys.Clock } {
+    let said = "This takes too long to draw. It tries again in a minute."
+    c.memory.layouts.insert(layout_key(who, n.id), Layout {
+        json: "{\"type\":\"column\",\"children\":[{\"type\":\"text\",\"style\":\"title\",\"text\":${quoted(n.title)}},${text_layout(said)}]}",
+        made_from: made_from(n, offset), expires_at: now_ms() + STUCK_MS, is_stuck: true,
+    })
+}
+
+priv fn made_from(n: Node, offset: i64) -> str { "${offset} ${n.config_toml}${n.data_json}" }
 
 /// Drops the drawings of widgets that follow one of these events. A Thing's own events start with its id,
 /// and widgets name only what comes after that.
@@ -112,13 +142,13 @@ pub fn Core.forget_layouts(mut c: Core, events: Vec<str>) needs { std.sys.Fs } {
         }
     }
     for key in gone {
-        let _ = c.memory.layouts.remove(key)
+        if !(c.memory.layouts.get_view(key) is .Some(l) && l.is_stuck) { let _ = c.memory.layouts.remove(key) }
         let _ = c.memory.drawing.remove(key)
     }
 }
 
-/// Without `active` every session has all its messages.
-pub fn Core.snapshot_json(mut c: Core, who: Who, active: Option<str>) -> str needs { Base } fails { Fault } {
+/// Without `active` every session has all its messages. `asked_at` is the address the request came in on.
+pub fn Core.snapshot_json(mut c: Core, who: Who, active: Option<str>, asked_at: str) -> str needs { Base } fails { Fault } {
     let all = c.visible(who.caller)?
     let roots = [n.id.clone() for n in all if n.is_workspace && n.parent_id is .None]
     let workspaces: Vec<str> = []
@@ -149,19 +179,76 @@ pub fn Core.snapshot_json(mut c: Core, who: Who, active: Option<str>) -> str nee
         let shape = c.shape_of(n.type_id)
         let is_secret = n.type_id == one.core.store.SERVER_ENCRYPTED || n.type_id == one.core.store.E2E_ENCRYPTED
         // Browsers can't send a token, so the address itself opens the page.
-        let url = if serves_pages(shape, config) { c.page_url(who.caller, n.id)? } else { text_or(config, "url", "") }
+        let url = if serves_pages(shape, config) { c.page_url(who, n.id)? } else { text_or(config, "url", "") }
         // Only for those that have one, such as the folder of a repo.
         let path = text_or(config, "path", "")
         let place = if path.is_empty() || is_secret { "" } else { ",\"path\":${quoted(path)}" }
-        things.push("{\"id\":${quoted(n.id)},\"workspace\":${quoted(n.parent_id ?? "")},\"type\":${quoted(n.type_id)},\"name\":${quoted(n.title)},\"url\":${quoted(url)},\"toml\":${quoted(n.config_toml)},\"device\":${quoted(text_or(config, "device", ""))},\"private\":${is_secret}${place}}")
+        things.push("{\"id\":${quoted(n.id)},\"workspace\":${quoted(n.parent_id ?? "")},\"type\":${quoted(n.type_id)},\"name\":${quoted(n.title)},\"url\":${quoted(url)},\"toml\":${quoted(n.config_toml)},\"device\":${quoted(text_or(config, "device", ""))},\"private\":${is_secret},\"revision\":${n.revision}${place}}")
         if shape.calls.contains("render") {
             let layout = match c.memory.layouts.get_view(layout_key(who, n.id)) { .Some(l) => l.json.clone(), .None => text_layout("Loading") }
-            widgets.push("{\"id\":${quoted(n.id)},\"workspace\":${quoted(n.parent_id ?? "")},\"title\":${quoted(n.title)},\"layout\":${layout}}")
+            let place = n.parent_id ?? ""
+            let placements = text_list(config, "placements")
+            let rest = "\"title\":${quoted(n.title)},\"placements\":${json_list([quoted(p) for p in placements])},\"layout\":${layout}}"
+            widgets.push("{\"id\":${quoted(n.id)},\"workspace\":${quoted(place)},${rest}")
+            if placements.contains("home") {
+                let root = try { c.store.get_workspace(place)?.path_ids()[0].clone() } catch { e => fail store_fault(e) }
+                if root != place { widgets.push("{\"id\":${quoted("${HOME_ROW}${n.id}")},\"workspace\":${quoted(root)},${rest}") }
+            }
         }
     }
     let user = try { c.store.get_user(who.user_id)? } catch { e => fail store_fault(e) }
     let (devices, grants) = c.devices_json(who)?
-    "{\"user\":{\"name\":${quoted(user.name)}},\"workspaces\":${json_list(workspaces)},\"things\":${json_list(things)},\"members\":${json_list(members)},\"devices\":${json_list(devices)},\"grants\":${json_list(grants)},\"sessions\":${json_list(sessions)},\"widgets\":${json_list(widgets)},\"catalog\":${c.catalog_json(who)?}}"
+    let own_url = c.memory.public_url.trim_matches("/")
+    let connect_hint = "one device --server ${if own_url.is_empty() { asked_at } else { own_url }}"
+    "{\"user\":{\"name\":${quoted(user.name)}},\"workspaces\":${json_list(workspaces)},\"things\":${json_list(things)},\"members\":${json_list(members)},\"devices\":${json_list(devices)},\"grants\":${json_list(grants)},\"sessions\":${json_list(sessions)},\"archived_sessions\":${json_list(c.archived_sessions(who)?)},\"archived_things\":${json_list(c.archived_things(who, all)?)},\"connect_hint\":${quoted(connect_hint)},\"widgets\":${json_list(widgets)},\"catalog\":${c.catalog_json(who)?}}"
+}
+
+/// How many archived sessions a snapshot has, and how many archived Things.
+priv const MAX_ARCHIVED: u64 = 50
+
+/// The archived sessions this person could restore, the last archived first. Those that went with the workspace they
+/// were in come back with that.
+pub fn Core.archived_sessions(mut c: Core, who: Who) -> Vec<str> needs { std.sys.Fs } fails { Fault } {
+    let old = [w.clone() for w in try { c.store.list_workspaces()? } catch { e => fail store_fault(e) } if w.archived_at.is_some() && c.runs_agents(w.kind)]
+    old.sort_by { (a: one.core.store.Workspace, b: one.core.store.Workspace) -> Ordering => (b.archived_at ?? 0).cmp(a.archived_at ?? 0) }
+    let out: Vec<str> = []
+    for w in old {
+        if out.len() == MAX_ARCHIVED { break }
+        let parent = w.parent_id ?? ""
+        if c.is_archived(parent)? || c.role_on_node(who.caller, w.id)? < .Admin || c.role_on_node(who.caller, parent)? < c.role_to_add(w.kind) { continue }
+        let config = match try c.store.get_thing(w.opens_with ?? "") { .Ok(t) => config_of(t.config_toml, t.data_json), .Err(_) => empty_object() }
+        out.push("{\"id\":${quoted(w.id)},\"workspace\":${quoted(parent)},\"title\":${quoted(w.name)},\"driver\":${quoted(text_or(config, "driver", ""))},\"updated_at\":${w.archived_at ?? 0}}")
+    }
+    out
+}
+
+/// Something in the archive that isn't a session or a plain workspace. A folder is a workspace.
+priv struct ArchivedThing { id: str, title: str, type_id: str, workspace_id: str, archived_at: i64, is_workspace: bool }
+
+/// The archived Things this person could restore, the last archived first. `seen` is what they see now: whoever may put a
+/// Thing back in a workspace sees that workspace.
+pub fn Core.archived_things(mut c: Core, who: Who, seen: Vec<Node>) -> Vec<str> needs { std.sys.Fs } fails { Fault } {
+    let old: Vec<ArchivedThing> = []
+    let places = [n.id.clone() for n in seen if n.is_workspace]
+    for place in places {
+        for t in try { c.store.list_archived_things(place)? } catch { e => fail store_fault(e) } {
+            old.push(ArchivedThing { id: t.id.clone(), title: t.name.clone(), type_id: t.thing_type.clone(), workspace_id: place.clone(), archived_at: t.archived_at ?? 0, is_workspace: false })
+        }
+    }
+    for w in try { c.store.list_workspaces()? } catch { e => fail store_fault(e) } {
+        let place = w.parent_id ?? ""
+        if w.archived_at is .None || w.kind == PLAIN_WORKSPACE || c.runs_agents(w.kind) || !places.contains(place) { continue }
+        old.push(ArchivedThing { id: w.id.clone(), title: w.name.clone(), type_id: w.kind.clone(), workspace_id: place.clone(), archived_at: w.archived_at ?? 0, is_workspace: true })
+    }
+    old.sort_by { (a: ArchivedThing, b: ArchivedThing) -> Ordering => b.archived_at.cmp(a.archived_at) }
+    let out: Vec<str> = []
+    for t in old {
+        if out.len() == MAX_ARCHIVED { break }
+        // What `restore` asks for.
+        if c.role_on_node(who.caller, t.id)? < c.role_to_restore(t.type_id, t.is_workspace) || c.role_on_node(who.caller, t.workspace_id)? < c.role_to_add(t.type_id) { continue }
+        out.push("{\"id\":${quoted(t.id)},\"title\":${quoted(t.title)},\"type_id\":${quoted(t.type_id)},\"workspace_id\":${quoted(t.workspace_id)},\"archived_at\":${t.archived_at}}")
+    }
+    out
 }
 
 /// Whether there is something to look at under a Thing's own address. A type can answer there while one of its
@@ -246,8 +333,10 @@ priv fn shell_action(app: AppServer, who: Who, body: std.json.Value) -> http.Res
     let action = need_text(body, "action")?
     let id = need_text(body, "id")?
     match action {
-        "session.new" => {
-            let made = app.with_core(|mut c: Core| -> str { c.new_session(who, id, body)? })?
+        "session.new" | "workspace.new" | "thing.new" => {
+            let made = app.with_core(|mut c: Core| -> str {
+                match action { "session.new" => c.new_session(who, id, body)?, "workspace.new" => c.new_workspace(who, id, body)?, _ => c.new_thing(who, id, body)? }
+            })?
             deliver_soon(app)
             return json_ok("{\"ok\":true,\"id\":${quoted(made)}}")
         },
@@ -274,17 +363,18 @@ priv fn shell_action(app: AppServer, who: Who, body: std.json.Value) -> http.Res
             }
         },
         "session.handoff" => {
-            let device = need_text(body, "device")?
-            app.with_core(|mut c: Core| {
-                let _ = c.need(who.caller, id, .Viewer)?
-                c.need_not_running(id)?
-            })?
+            need_person(who)?
+            let wanted = need_text(body, "device")?
+            // The id, because a name can be on someone else's old device too, and Things keep the id.
+            let device = app.with_core(|mut c: Core| -> str { match c.find_device(who.user_id, wanted)? { .Some(d) => d.id.clone(), .None => wanted.clone() } })?
+            // Checked before the plugin runs, because moving the work already does things on both devices.
+            if !app.with_core(|mut c: Core| -> bool { c.can_hand_off(who, id, device)? })? { return done() }
             let moved = try call_named(app, who.caller, id, action, object_of("{\"device\":${quoted(device)}}"))
             // What the plugin couldn't do shows in the session. Not being allowed to is still refused.
             let problem = match moved { .Ok(_) => "", .Err(f) => if f.status == 502 { f.message.clone() } else { fail f.clone() } }
             app.with_core(|mut c: Core| { c.after_handoff(who, id, device, problem)? })?
         },
-        "widget.action" => return tap_widget(app, who, id, need_text(body, "tap")?)?,
+        "widget.action" => return tap_widget(app, who, after(id, HOME_ROW), need_text(body, "tap")?)?,
         _ => app.with_core(|mut c: Core| { c.shell_action(who, action, id, body)? })?,
     }
     deliver_soon(app)
@@ -315,6 +405,21 @@ pub fn Core.new_session(mut c: Core, who: Who, workspace: str, body: std.json.Va
     settings.push("options", object_of("{\"mode\":${quoted(mode)}${if effort.is_empty() { "" } else { ",\"effort\":${quoted(effort)}" }}}"))
     let title = text_or(body, "title", "").trim()
     c.create(who.caller, starter_node(s, workspace, if title.is_empty() { s.title.clone() } else { title }, settings.finish(), c.shape_of(s.type_id))?)?.id.clone()
+}
+
+/// Makes a workspace called `name` in `parent`, or at the top when that's `""`. With `private`, the people in `parent`
+/// don't get in.
+pub fn Core.new_workspace(mut c: Core, who: Who, parent: str, body: std.json.Value) -> str needs { Base } fails { Fault } {
+    let above: Option<str> = if parent.is_empty() { .None } else { .Some(c.need_folder(who.caller, parent, .Editor)?.id.clone()) }
+    let is_private = if body.get_first_view("private").is_some() { need_bool(body, "private")? } else { false }
+    c.create(who.caller, plain_workspace(above, need_text(body, "name")?, is_private))?.id.clone()
+}
+
+/// Makes a Thing of `type` called `name` in `workspace`, with `config` as its settings if there are any.
+pub fn Core.new_thing(mut c: Core, who: Who, workspace: str, body: std.json.Value) -> str needs { Base } fails { Fault } {
+    let settings = raw_at(body, "config", "{}")
+    if settings != "null" && !settings.starts_with("{") { fail bad_request("'config' must be an object") }
+    c.create_thing(who.caller, workspace, need_text(body, "type")?, need_text(body, "name")?, new_config(object_of(settings))?)?.id.clone()
 }
 
 /// The folder on `device` that work in a workspace belongs in: the one checkout this person sees there, or else in the
@@ -379,7 +484,7 @@ priv fn tap_widget(app: AppServer, who: Who, id: str, tap: str) -> http.Response
         app.with_core(|mut c: Core| { c.keep_layout(who, n, json, offset) })
     }
     let open = match text_at(answer, "open") {
-        .Some(to) => quoted(app.with_core(|mut c: Core| -> str { c.address_from(who.caller, id, to)? })?),
+        .Some(to) => quoted(app.with_core(|mut c: Core| -> str { c.address_from(who, id, to)? })?),
         .None => "null",
     }
     json_ok("{\"ok\":true,\"open\":${open}}")
@@ -387,19 +492,19 @@ priv fn tap_widget(app: AppServer, who: Who, id: str, tap: str) -> http.Response
 
 /// The address behind a widget's `open`: a web address as it is, or a connection's name with an optional path or
 /// query, such as `board?thread=1`, for the page of what it's connected to.
-pub fn Core.address_from(mut c: Core, caller: one.core.world.Caller, widget: str, to: str) -> str needs { Base } fails { Fault } {
+pub fn Core.address_from(mut c: Core, who: Who, widget: str, to: str) -> str needs { Base } fails { Fault } {
     if to.starts_with("https://") || to.starts_with("http://") { return to.clone() }
     let cut = std.num.min(to.find("/") ?? to.len(), to.find("?") ?? to.len())
     let name = to[0..cut].clone()
     let .Some(conn) = c.connection(widget, name)? else { fail not_found("nothing is connected as '${name}'") }
-    let n = c.need(caller, conn.to_thing, .Viewer)?
-    if serves_pages(c.shape_of(n.type_id), n.config()) { "${c.page_url(caller, n.id)?}${after(to[cut..to.len()].clone(), "/")}" } else { need_text(n.config(), "url")? }
+    let n = c.need(who.caller, conn.to_thing, .Viewer)?
+    if serves_pages(c.shape_of(n.type_id), n.config()) { "${c.page_url(who, n.id)?}${after(to[cut..to.len()].clone(), "/")}" } else { need_text(n.config(), "url")? }
 }
 
 /// The actions that only touch Core.
 pub fn Core.shell_action(mut c: Core, who: Who, action: str, id: str, body: std.json.Value) needs { Base } fails { Fault } {
     match action {
-        "thing.save" => c.save_toml(who.caller, id, need_text(body, "toml")?, int_at(body, "revision"))?,
+        "thing.save" => c.save_toml(who.caller, id, need_text(body, "toml")?, revision_in(body)?)?,
         "share.set" => c.share(who, id, need_text(body, "name")?, need_role(need_text(body, "role")?)?)?,
         "share.add" => c.share(who, id, need_text(body, "name")?, need_role(maybe_text_at(body, "role")? ?? "member")?)?,
         "share.remove" => c.unshare(who, id, need_text(body, "name")?)?,
@@ -412,10 +517,26 @@ pub fn Core.shell_action(mut c: Core, who: Who, action: str, id: str, body: std.
             c.rename(who.caller, n, need_text(body, "title")?)?
         },
         "session.archive" => c.archive_session(who, id)?,
+        "session.unarchive" | "thing.restore" => c.restore(who.caller, id)?,
+        "workspace.rename" => {
+            let n = c.need_folder(who.caller, id, .Editor)?
+            c.rename(who.caller, n, need_text(body, "name")?)?
+        },
+        "workspace.delete" => {
+            let _ = c.need_folder(who.caller, id, .Admin)?
+            c.delete(who.caller, id)?
+        },
+        "thing.delete" => {
+            let n = c.need(who.caller, id, .Viewer)?
+            if n.is_workspace && (n.type_id == PLAIN_WORKSPACE || c.runs_agents(n.type_id)) { fail bad_request("'${n.title}' is not a Thing") }
+            c.delete(who.caller, id)?
+        },
         "share.private" => c.set_private(who, id, need_bool(body, "private")?)?,
         "grant.approve" => c.decide_device(who, id, true)?,
         "grant.revoke" => c.decide_device(who, id, false)?,
         "secret.submit" => c.submit_secret(who, id, body)?,
+        // `id` is the Thing that uses the secret, and `as` what it calls it.
+        "secret.disconnect" => c.disconnect(who.caller, id, need_text(body, "as")?, maybe_text_at(body, "to")?)?,
         "secret.decline" => c.decline_secret(who, id, need_text(body, "secret")?)?,
         _ => fail bad_request("there is no action '${action}'"),
     }
@@ -454,15 +575,17 @@ pub fn Core.unshare(mut c: Core, who: Who, id: str, name: str) needs { Base } fa
     c.audit(who.caller, "share.remove", id)?
 }
 
-/// One user or group by id, email, username or name. A name that two of them have is refused.
+/// One user or group by id, email, username or name. A name that two of them have is refused. People pick their own name,
+/// so what looks like an email address only finds whoever has that address.
 pub fn Core.find_party(mut c: Core, name: str) -> one.core.store.Party needs { std.sys.Fs } fails { Fault } {
     let found: Vec<one.core.store.Party> = []
+    let is_email = name.contains("@")
     try {
         for u in c.store.list_users()? {
-            if u.id == name || u.email == name || u.username == name || u.name == name { found.push(one.core.store.Party.user(u.id)) }
+            if u.email == name || (!is_email && (u.id == name || u.username == name || u.name == name)) { found.push(one.core.store.Party.user(u.id)) }
         }
         for g in c.store.list_groups()? {
-            if g.id == name || g.name == name { found.push(one.core.store.Party.group(g.id)) }
+            if !is_email && (g.id == name || g.name == name) { found.push(one.core.store.Party.group(g.id)) }
         }
     } catch { e => fail store_fault(e) }
     if found.is_empty() { fail not_found("there is nobody called '${name}' here: invite them first") }
@@ -489,6 +612,7 @@ pub fn Core.set_private(mut c: Core, who: Who, id: str, is_private: bool) needs 
 /// Makes a `server-encrypted` Thing with nothing in it, and asks for its secret in the session.
 pub fn Core.request_secret(mut c: Core, caller: one.core.world.Caller, session_id: str, label: str, allow: Vec<one.core.crypto.AllowRule>) -> str needs { Base } fails { Fault } {
     if allow.is_empty() { fail bad_request("'allow' must name at least one place the secret may go") }
+    check_secret_rules(allow)?
     if !c.need(caller, session_id, .Member)?.is_workspace { fail bad_request("ask in a session") }
     let places = json_list(["{\"host\":${quoted(r.host)},\"path\":${quoted(r.path_prefix)}}" for r in allow])
     let made = c.create(caller, NewNode {
@@ -517,10 +641,11 @@ pub fn Core.submit_secret(mut c: Core, who: Who, id: str, body: std.json.Value) 
     } else {
         fail not_found("nobody is asking for this secret any more")
     }
+    check_secret_rules(allow)?
     try { c.store.put_server_secret(c.key, thing_id, text_or(n.config(), "subtype", "api-key"), std.bytes.of_str(value), allow)? } catch { e => fail store_fault(e) }
     let _ = c.write("DELETE FROM secret_requests WHERE thing_id = ?", [text(thing_id)])?
     c.audit(who.caller, "secret.submit", thing_id)?
-    c.announce(who.caller, "thing.updated", thing_id, n.type_id, ["secret"])
+    c.announce_secret(who.caller, thing_id)?
 }
 
 pub fn Core.decline_secret(mut c: Core, who: Who, session_id: str, thing_id: str) needs { Base } fails { Fault } {

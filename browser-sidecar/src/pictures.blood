@@ -9,14 +9,12 @@ const SWAP_MS: u64 = 120
 const RETRY_MS: u64 = 50
 const SHOT_TRIES: u64 = 5
 
-@derive(Copy, Eq) enum Step { Size, Front, Draw, Done }
+@derive(Copy, Eq) enum ShotStep { Size, Front, Draw }
 
 struct Shot {
-    id: str
-    tab: str
     params: std.json.Value
     /// The step that `ask` belongs to, or that comes next.
-    step: Step = .Size
+    step: ShotStep = .Size
     /// The call Chrome is working on, or 0.
     ask: u64 = 0
     asked_ms: u64 = 0
@@ -30,71 +28,59 @@ struct Shot {
 
 fn same_picture(p: std.json.Value) -> str { "{\"frame\":${quoted(text_at(p, "since"))},\"unchanged\":true}" }
 
-fn Host.pump_shots(mut h: Host, mut out: Vec<str>) needs { Work } {
-    let k: u64 = 0
-    while k < h.shots.len() {
-        let reply = try { h.step_shot(k)? } catch { Failure { message, .. } => .Some(reply_error(h.shots[k].id, -32000, message)) }
-        let .Some(row) = reply else { k += 1; continue }
-        out.push(move row)
-        if h.where_is(h.shots[k].tab) is .Some((i, _)) { h.engines[i].drop_ask(h.shots[k].ask) }
-        let _ = h.shots.remove(k) ?? return
-    }
-}
-
 /// Goes one step further with a picture, if it can. A caller that passes `since` has one already, and hears `unchanged`
 /// when there is no new one to give, or not yet. PNG, because Chrome makes it as fast as JPEG and text stays sharp.
-fn Host.step_shot(mut h: Host, k: u64) -> Option<str> needs { Work } fails { Failure } {
+fn Host.step_shot(mut h: Host, id: str, mut s: Shot) -> Option<str> needs { Work } fails { Failure } {
     let now = now_ms()
-    let s = h.shots[k].clone()
     let polls = s.params.get_first_view("since") is .Some(_)
-    let (i, t) = h.find_tab(s.params)?
+    let (i, t) = h.place_of(id)?
     if !h.engines[i].tabs[t].dialog.is_empty() {
         if !polls { fail engine_failure(HAS_DIALOG) }
-        return .Some(reply_result(s.id, same_picture(s.params)))
+        return .Some(same_picture(s.params))
     }
     if s.ask == 0 {
-        if now < s.from_ms || !h.may_draw(k, i, t) { return .None }
-        h.start_step(k, i, t)?
+        if now < s.from_ms || !h.may_draw(i, t) { return .None }
+        h.start_step(mut s, i, t)?
         return .None
     }
     let .Some(raw) = h.engines[i].answer_to(s.ask) else {
-        if s.step == .Draw && s.swapped_ms == 0 && h.engines[i].tabs[t].commits != s.commits { h.shots[k].swapped_ms = now }
-        if h.shots[k].swapped_ms != 0 && now >= h.shots[k].swapped_ms + SWAP_MS {
+        if s.step == .Draw && s.swapped_ms == 0 && h.engines[i].tabs[t].commits != s.commits { s.swapped_ms = now }
+        if s.swapped_ms != 0 && now >= s.swapped_ms + SWAP_MS {
             h.engines[i].drop_ask(s.ask)
-            return h.retry_shot(k, polls)?
+            return s.try_again(polls)?
         }
         if now < s.asked_ms + SHOT_TIMEOUT_MS { return .None }
-        if polls { return .Some(reply_result(s.id, same_picture(s.params))) }
+        if polls { return .Some(same_picture(s.params)) }
         fail engine_failure(SLOW)
     }
-    h.shots[k].ask = 0
+    s.ask = 0
     let problem = error_in(raw.view_of())
-    if problem == REPLACED { return h.retry_shot(k, polls)? }
+    if problem == REPLACED { return s.try_again(polls)? }
     if !problem.is_empty() { fail Failure { message: problem } }
-    if s.step == .Draw { return .Some(reply_result(s.id, picture_in(raw.view_of(), text_at(s.params, "since"))?)) }
-    h.shots[k].step = if s.step == .Size { .Front } else { .Draw }
-    h.start_step(k, i, t)?
+    if s.step == .Draw { return .Some(picture_in(raw.view_of(), text_at(s.params, "since"))?) }
+    s.step = if s.step == .Size { .Front } else { .Draw }
+    h.start_step(mut s, i, t)?
     .None
 }
 
 /// The new page replaced the old one just as the drawing began.
-fn Host.retry_shot(mut h: Host, k: u64, polls: bool) -> Option<str> needs { std.sys.Clock } fails { Failure } {
-    if polls { return .Some(reply_result(h.shots[k].id, same_picture(h.shots[k].params))) }
-    h.shots[k].tries += 1
-    if h.shots[k].tries == SHOT_TRIES { fail engine_failure(SLOW) }
-    h.shots[k].step = .Size
-    h.shots[k].ask = 0
-    h.shots[k].swapped_ms = 0
-    h.shots[k].from_ms = now_ms() + RETRY_MS
+fn Shot.try_again(mut s: Shot, polls: bool) -> Option<str> needs { std.sys.Clock } fails { Failure } {
+    if polls { return .Some(same_picture(s.params)) }
+    s.tries += 1
+    if s.tries == SHOT_TRIES { fail engine_failure(SLOW) }
+    s.step = .Size
+    s.ask = 0
+    s.swapped_ms = 0
+    s.from_ms = now_ms() + RETRY_MS
     .None
 }
 
 /// Chrome doesn't draw a tab that another one of its window covers, so tabs of one window take turns.
-fn Host.may_draw(h: Host, k: u64, i: u64, t: u64) -> bool {
+fn Host.may_draw(h: Host, i: u64, t: u64) -> bool {
     let tab = h.engines[i].tabs[t]
-    for n in 0..h.shots.len() {
-        if n == k || h.shots[n].ask == 0 || h.shots[n].tab == tab.id { continue }
-        let .Some(o) = h.engines[i].tab_index(h.shots[n].tab) else { continue }
+    for p in h.pending {
+        if p.tab == tab.id || !(p.doing is .Draw { shot } && shot.ask != 0) { continue }
+        let .Some(o) = h.engines[i].tab_index(p.tab) else { continue }
         if h.engines[i].tabs[o].shares_window(tab) { return false }
     }
     true
@@ -103,32 +89,32 @@ fn Host.may_draw(h: Host, k: u64, i: u64, t: u64) -> bool {
 fn Tab.shares_window(t: Tab, other: Tab) -> bool { t.window.is_empty() || other.window.is_empty() || t.window == other.window }
 
 /// Sends the call of the current step, or of the first one after it that's needed.
-fn Host.start_step(mut h: Host, k: u64, i: u64, t: u64) needs { std.sys.Clock } fails { Failure } {
+fn Host.start_step(mut h: Host, mut s: Shot, i: u64, t: u64) needs { std.sys.Clock } fails { Failure } {
     let session = h.engines[i].tabs[t].session.clone()
-    if h.shots[k].step == .Size {
-        let (w, hh) = (length_at(h.shots[k].params, "width"), length_at(h.shots[k].params, "height"))
-        let scale = std.num.clamp(number_at(h.shots[k].params, "scale", 1.0), 0.5, 4.0)
+    if s.step == .Size {
+        let (w, hh) = (length_at(s.params, "width"), length_at(s.params, "height"))
+        let scale = std.num.clamp(number_at(s.params, "scale", 1.0), 0.5, 4.0)
         let tab = h.engines[i].tabs[t]
         if w > 0 && hh > 0 && !(tab.width == w && tab.height == hh && tab.scale == scale) {
             let zoom = tab.zoom
             let id = h.engines[i].resize(t, w, hh, scale, zoom)?
-            h.engines[i].awaited.push(id)
-            h.shots[k].ask = id
-        } else { h.shots[k].step = .Front }
+            h.engines[i].asks.push(Ask { id, tab: h.engines[i].tabs[t].id.clone() })
+            s.ask = id
+        } else { s.step = .Front }
     }
-    if h.shots[k].step == .Front {
-        if h.engines[i].tabs[t].front { h.shots[k].step = .Draw } else {
-            h.shots[k].ask = h.engines[i].ask(session, "Page.bringToFront", "{}")?
+    if s.step == .Front {
+        if h.engines[i].tabs[t].front { s.step = .Draw } else {
+            s.ask = h.engines[i].ask(session, "Page.bringToFront", "{}")?
             let tab = h.engines[i].tabs[t].clone()
             for other in mut h.engines[i].tabs { if other.shares_window(tab) { other.front = false } }
             h.engines[i].tabs[t].front = true
         }
     }
-    if h.shots[k].step == .Draw {
-        h.shots[k].commits = h.engines[i].tabs[t].commits
-        h.shots[k].ask = h.engines[i].ask(session, "Page.captureScreenshot", "{\"format\":\"png\"}")?
+    if s.step == .Draw {
+        s.commits = h.engines[i].tabs[t].commits
+        s.ask = h.engines[i].ask(session, "Page.captureScreenshot", "{\"format\":\"png\"}")?
     }
-    h.shots[k].asked_ms = now_ms()
+    s.asked_ms = now_ms()
 }
 
 /// The answer to a request for a picture, from Chrome's own. The picture is long, so it's passed on without unpacking it.
@@ -156,6 +142,62 @@ fn metrics(w: u64, h: u64, scale: f64, zoom: f64) -> str {
     let width = std.num.max((w.to_f64() / zoom + 0.5).to_u64(), 1)
     let height = std.num.max((h.to_f64() / zoom + 0.5).to_u64(), 1)
     "{\"width\":$width,\"height\":$height,\"deviceScaleFactor\":${scale * zoom},\"mobile\":false}"
+}
+
+/// Inside the profile's folder: the zoom of each site that isn't at 1.
+const ZOOM_FILE: str = "zooms.json"
+/// A file longer than this isn't one of ours.
+const ZOOM_BYTES: u64 = 4_194_304
+const ZOOM_MIN: f64 = 0.25
+const ZOOM_MAX: f64 = 5.0
+
+/// The zooms saved in `dir`. One that makes no sense is left out, and a broken file only means that every site is at 1.
+fn load_zooms(dir: str) -> Map<str, f64> needs { std.sys.Fs } {
+    let zooms: Map<str, f64> = Map.new<str, f64>()
+    let file = std.sys.Fs.read_regular_bounded("$dir/$ZOOM_FILE", ZOOM_BYTES) ?? return zooms
+    let rows = std.json.Value.parse_bytes(file.view_of()) ?? .Null
+    for i in 0..rows.len() {
+        let row = rows.at_view(i) ?? continue
+        let (site, zoom) = (text_at(row, "site"), number_at(row, "zoom", 1.0))
+        if !site.is_empty() && zoom != 1.0 && zoom >= ZOOM_MIN && zoom <= ZOOM_MAX { zooms.insert(site, zoom) }
+    }
+    zooms
+}
+
+fn save_zooms(dir: str, zooms: Map<str, f64>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let rows = ""
+    zooms.for_each({ site, zoom =>
+        if !rows.is_empty() { rows.push(",") }
+        rows.push("{\"site\":${quoted(site)},\"zoom\":$zoom}")
+    })
+    std.sys.Fs.write_atomic("$dir/$ZOOM_FILE", std.bytes.of_str("[$rows]"))?
+}
+
+/// Zooms the tab, and every other one of the profile on the same site, which keeps this zoom from now on.
+fn Engine.zoom_to(mut e: Engine, t: u64, zoom: f64) -> u64 needs { std.sys.Fs } fails { Failure } {
+    let site = origin_of(e.tabs[t].url)
+    let tab = e.tabs[t]
+    let (width, height, scale) = if tab.width == 0 { (1280u64, 800u64, 1.0f64) } else { (tab.width, tab.height, tab.scale) }
+    let id = e.resize(t, width, height, scale, zoom)?
+    if site.is_empty() { return id }
+    if zoom_of(e.zooms, site) != zoom {
+        if zoom == 1.0 { let _ = e.zooms.remove(site) } else { e.zooms.insert(site.clone(), zoom) }
+        try { save_zooms(e.dir, e.zooms)? } catch { std.sys.IoError { .. } => e.tabs[t].notice = "This zoom could not be saved for next time" }
+    }
+    for i in 0..e.tabs.len() { if !e.tabs[i].gone && origin_of(e.tabs[i].url) == site { e.fit_zoom(i)? } }
+    id
+}
+
+fn zoom_of(zooms: Map<str, f64>, url: str) -> f64 { zooms.get_cloned(origin_of(url)) ?? 1.0 }
+
+/// Gives the tab the zoom of the site it's on now.
+fn Engine.fit_zoom(mut e: Engine, t: u64) fails { Failure } {
+    let zoom = zoom_of(e.zooms, e.tabs[t].url)
+    let tab = e.tabs[t]
+    // A page without an address has no site to keep a zoom for.
+    if tab.width == 0 || tab.zoom == zoom { return }
+    let (w, h, scale) = (tab.width, tab.height, tab.scale)
+    let _ = e.resize(t, w, h, scale, zoom)?
 }
 
 fn Engine.resize(mut e: Engine, t: u64, w: u64, h: u64, scale: f64, zoom: f64) -> u64 fails { Failure } {

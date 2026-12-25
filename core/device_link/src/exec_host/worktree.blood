@@ -26,7 +26,7 @@ pub fn run_worktree(
     policy: HostPolicy,
     repo: str,
     action: WorktreeAction,
-) -> WorktreeResult needs { std.sys.Fs, std.sys.Process } fails { HostError, std.sys.IoError } {
+) -> WorktreeResult needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { HostError, std.sys.IoError } {
     match action {
         .Create { name, branch, base } => {
             check_revision(branch)?
@@ -78,7 +78,7 @@ priv fn require_worktree(
     policy: HostPolicy,
     repo: str,
     path: str,
-) needs { std.sys.Fs, std.sys.Process } fails { HostError, std.sys.IoError } {
+) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { HostError, std.sys.IoError } {
     for w in parse_worktrees(git(policy, repo, ["worktree", "list", "--porcelain"])?) {
         if w.path == path { return }
     }
@@ -89,7 +89,7 @@ priv fn git(
     policy: HostPolicy,
     cwd: str,
     args: [str],
-) -> str needs { std.sys.Fs, std.sys.Process } fails { HostError, std.sys.IoError } {
+) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { HostError, std.sys.IoError } {
     let out = run_command(policy, "git", args, cwd, GIT_TIMEOUT_MS)?
     if out.truncated { fail HostError.TooLarge { path: "git output" } }
     if !(out.status is .Code { code: 0 }) {

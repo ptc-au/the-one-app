@@ -16,7 +16,14 @@ struct SessionLog {
     waiting: Vec<Prompt>
     unsent: Vec<one.core.device_link.SignedTranscriptFrame>
     is_running: bool
+    /// How many frames the session already had when this device first took it.
+    began_at: u64 = 0
+    /// Core's messages that this device took, oldest first. Core sends one again when it doesn't hear about it in time.
+    handled: Vec<str> = []
 }
+
+/// How many of Core's messages a session remembers.
+const MAX_HANDLED: u64 = 256
 
 /// An agent at work.
 linear struct Turn {
@@ -35,6 +42,10 @@ linear struct Turn {
     live_at: i64
     /// When to end an agent that was asked to stop and doesn't, or 0 when nobody asked.
     stop_by_ms: i64
+    /// What it was started with. A later prompt can only go to the same agent when nothing but its text differs.
+    request: one.core.device_link.DriverRequest
+    /// Since when an agent at rest has had nothing left in the background, or 0.
+    quiet_since: i64 = 0
 }
 
 struct Approval { native_id: str, tool: str }
@@ -68,16 +79,27 @@ priv fn server_head(id: str) -> Option<TranscriptHead> needs { Api } {
     .Some(TranscriptHead { next_seq: next.to_u64(), head_hash: text_at(answer, "head_hash") })
 }
 
+/// Whether the server's copy of a transcript says that an agent is at work.
+fn is_open_there(id: str) -> bool needs { Api } {
+    let answer = get("/relay/transcript/head/${id}") ?? return false
+    bool_at(answer, "is_open")
+}
+
 /// Reads this device's file for a session. The first time, the transcript goes on from where the server's copy ends,
 /// since another device may have run the session before.
 fn SessionLog.open(d: Device, id: str) -> SessionLog needs { Api, std.sys.Fs, one.core.crypto.Sodium } fails { Failure } {
     check_session_id(id)?
     make_private_dir(sessions_dir(d))?
-    let s = match load<SessionLog>(sessions_dir(d), "${id}.json")? {
+    let found = load_or_set_aside<SessionLog>(sessions_dir(d), "${id}.json")?
+    if found is .Some(other) && other.chain.session_id != id {
+        set_aside(std.path.join(sessions_dir(d), "${id}.json"))?
+        found = .None
+    }
+    let s = match found {
         .Some(kept) => kept.clone(),
         .None => {
             let new = SessionLog { chain: one.core.device_link.TranscriptChain.new(id, d.trust.device_id), native_id: "", native_driver: "", waiting: [], unsent: [], is_running: false }
-            if server_head(id) is .Some(h) { new.chain.next_seq = h.next_seq; new.chain.head_hash = h.head_hash.clone() }
+            if server_head(id) is .Some(h) { new.chain.next_seq = h.next_seq; new.chain.head_hash = h.head_hash.clone(); new.began_at = h.next_seq }
             new
         },
     }
@@ -91,6 +113,17 @@ fn SessionLog.open(d: Device, id: str) -> SessionLog needs { Api, std.sys.Fs, on
         s.keep(d)?
     }
     s
+}
+
+/// Goes on from the server's copy when another device added to it since. Gives whether one did. Frames that still have to
+/// go are signed again when they're sent.
+fn SessionLog.catch_up(mut s: SessionLog) -> bool needs { Api } {
+    if !s.unsent.is_empty() { return false }
+    let head = server_head(s.chain.session_id) ?? return false
+    if head.next_seq <= s.chain.next_seq { return false }
+    s.chain.next_seq = head.next_seq
+    s.chain.head_hash = head.head_hash
+    true
 }
 
 /// Signs the unsent frames again, to follow `from`.
@@ -114,7 +147,7 @@ priv fn SessionLog.sent_already(s: SessionLog, head: TranscriptHead) -> Option<u
 fn SessionLog.keep(s: SessionLog, d: Device) needs { std.sys.Fs } fails { Failure } { save(sessions_dir(d), "${s.chain.session_id}.json", s)? }
 
 fn SessionLog.add(mut s: SessionLog, d: Device, role: one.core.device_link.TranscriptRole, content_json: str) needs { one.core.crypto.Sodium } {
-    s.unsent.push(s.chain.append(role, content_json,
+    s.unsent.push(s.chain.append(role, fitted(content_json, MAX_CONTENT),
         |bytes: [u8]| -> str { one.core.crypto.sha256_or_blake2b_hex(bytes) },
         |bytes: [u8]| -> str { d.keys.sign(bytes) }))
 }
@@ -187,7 +220,7 @@ priv fn approval_title(kind: str, tool: str) -> str {
 fn SessionLog.settle(mut s: SessionLog, d: Device, mut said: Said) needs { one.core.crypto.Sodium } {
     // Signed frames have no role for thinking. The server shows this `type` as one.
     if !said.thinking.trim().is_empty() { s.add(d, .System, "{\"type\":\"thinking\",\"text\":${quoted(shortened(said.thinking))},\"at\":${said.at}}") }
-    if !said.text.trim().is_empty() { s.add(d, .Assistant, "{\"text\":${quoted(said.text)},\"at\":${said.at}}") }
+    if !said.text.trim().is_empty() { s.add(d, .Assistant, "{\"text\":${quoted(cut_text(said.text, MAX_TEXT, TOO_LONG))},\"at\":${said.at}}") }
     said = Said {}
 }
 
@@ -235,32 +268,60 @@ fn SessionLog.record(mut s: SessionLog, d: Device, mut said: Said, event: one.co
 fn error_frame(message: str, at: i64) -> str { "{\"type\":\"error\",\"error\":${quoted(shortened(message))},\"at\":${at}}" }
 
 /// A line from this device.
-fn note_frame(said: str, at: i64) -> str { "{\"text\":${quoted(said)},\"at\":${at}}" }
+fn note_frame(said: str, at: i64) -> str { "{\"text\":${quoted(cut_text(said, MAX_TEXT, "the text exceeded 2 MiB"))},\"at\":${at}}" }
 
 // --- Sending frames ---
+
+/// How much goes in one request. A single frame may take more.
+priv const FRAMES_BYTES: u64 = 3_500_000
+/// A frame this small is one the server can always take.
+priv const SMALL_FRAME: u64 = 1024
+
+/// Cuts the `i`th unsent frame down to `most` and signs it and those after it again. Gives whether it got smaller.
+priv fn SessionLog.cut_frame(mut s: SessionLog, d: Device, i: u64, most: u64) -> bool needs { one.core.crypto.Sodium } {
+    let shorter = fitted(s.unsent[i].content_json, most)
+    if shorter.len() >= s.unsent[i].content_json.len() { return false }
+    let later = s.unsent[i..s.unsent.len()].to_vec()
+    s.unsent = s.unsent[0..i].to_vec()
+    s.chain.next_seq = later[0].seq
+    s.chain.head_hash = later[0].prev_hash.clone()
+    s.add(d, later[0].role, shorter)
+    for f in later[1..later.len()] { s.add(d, f.role, f.content_json) }
+    true
+}
 
 /// Sends what the server doesn't have yet. `.None` means it has everything. The frames stay on disk until then.
 fn SessionLog.flush(mut s: SessionLog, d: Device) -> Option<str> needs { Api, std.sys.Fs, one.core.crypto.Sodium } fails { Failure } {
     let is_signed_again = false
+    let most = FRAMES_BYTES
+    // An older version kept frames of any size.
+    let has_cut = false
+    for i in 0..s.unsent.len() { if s.cut_frame(d, i, MAX_CONTENT) { has_cut = true } }
+    if has_cut { s.keep(d)? }
     while !s.unsent.is_empty() {
         let part: Vec<str> = []
         let size: u64 = 0
         for f in s.unsent {
             let one = std.json.encode(f)
-            if size > 0 && size + one.len() > BATCH_BYTES { break }
+            if size > 0 && size + one.len() > most { break }
             size += one.len()
             part.push(one)
         }
         let answer = Api.send(.Post, "/relay/transcript", "{\"frames\":${json_list(part)}}") catch { Failure { message } => return .Some(message) }
-        let next = s.unsent[0].seq + part.len()
+        let sent = part.len()
         if !answer.is_ok() {
-            if answer.status == 409 && server_head(s.chain.session_id) is .Some(head) {
-                // An answer that got lost leaves frames here that the server already has.
-                if s.sent_already(head) is .Some(n) {
-                    s.unsent = s.unsent[n..s.unsent.len()].to_vec()
-                    s.keep(d)?
-                    continue
-                }
+            if answer.status == 413 {
+                // The same again would only be refused again: send fewer, and then less of the one that's left.
+                if part.len() > 1 { most = size / 2; continue }
+                let half = std.num.max(s.unsent[0].content_json.len() / 2, SMALL_FRAME)
+                if !s.cut_frame(d, 0, half) { return .Some(answer.problem()) }
+                s.keep(d)?
+                continue
+            }
+            if answer.status != 409 { return .Some(answer.problem()) }
+            let .Some(head) = server_head(s.chain.session_id) else { return .Some(answer.problem()) }
+            // An answer that got lost leaves frames here that the server already has.
+            let .Some(n) = s.sent_already(head) else {
                 // Another device ran the session in between. A second refusal has some other cause.
                 if is_signed_again { return .Some(answer.problem()) }
                 is_signed_again = true
@@ -268,23 +329,10 @@ fn SessionLog.flush(mut s: SessionLog, d: Device) -> Option<str> needs { Api, st
                 s.keep(d)?
                 continue
             }
-            let wanted = expected_seq(answer.problem()) ?? 0
-            if answer.status != 409 || wanted <= s.unsent[0].seq || wanted > s.chain.next_seq { return .Some(answer.problem()) }
-            next = wanted
+            sent = n
         }
-        s.unsent.retain { f => f.seq >= next }
+        s.unsent = s.unsent[sent..s.unsent.len()].to_vec()
         s.keep(d)?
     }
     .None
-}
-
-/// The number the server wants next, from its refusal of a frame out of order.
-fn expected_seq(problem: str) -> Option<u64> {
-    let mark = "expected_seq: "
-    let at = problem.find(mark) ?? return .None
-    let from = at + mark.len()
-    let end = from
-    let bytes = std.bytes.of_str(problem)
-    while end < bytes.len() && bytes[end] >= '0' && bytes[end] <= '9' { end += 1 }
-    .Some(std.text.parse_u64(problem[from..end]) ?? return .None)
 }

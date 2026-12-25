@@ -81,7 +81,7 @@ test "Markdown becomes headings, lists, quotes, tables and links" {
             if r.text == "One" || r.text == "Two" || r.text == "Three" { sizes.push(r.size) }
             if r.text == "bold" && (r.face == SANS_BOLD || r.face == SANS_SEMIBOLD) { seen.push("bold ") }
             if r.text == "gone" && r.look == .Struck { seen.push("struck ") }
-            if r.text == "code" && r.look == .Code && r.face == ui.FACE_MONO { seen.push("code ") }
+            if r.text == "code" && r.look == .Code && r.face == MONO { seen.push("code ") }
             if r.text == "a link" && r.link == "https://example.com/" { seen.push("link ") }
         } }
     }
@@ -98,7 +98,7 @@ test "code keeps every space, and copies exactly as it was written" {
     for b in p.blocks { if b.kind is .Code { lang, code } {
         found = true
         assert lang == "python" && code.trim_end() == src
-        assert b.lines[1].runs[0].text.starts_with("    if x:") && b.lines[3].runs[0].text.starts_with("            1,  2,")
+        assert whole_line(b.lines[1]).starts_with("    if x:") && whole_line(b.lines[3]).starts_with("            1,  2,")
     } }
     assert found
 }
@@ -116,18 +116,19 @@ test "steps in a row become one, and a failure never looks fine" {
     let edit = Tool { kind: "edit", title: "Edited a.ts", status: "ok", files: [FileEdit { path: "a.ts", added: 2, removed: 1, diff: "@@ -1,2 +1,3 @@\n same\n-old\n+new\n+more" }] }
     let s = steps([ran.clone(), Tool { status: "ok", ..ran.clone() }, edit.clone()])
     let p = lay(s, WIDE, [])
-    assert folds(p) == [("Ran 2 commands, edited 1 file · 3 steps", "failed", 1u64)]
+    assert folds(p) == [("Ran 2 commands, edited 1 file", "failed", 1u64)]
     assert folds(lay(s, WIDE, ["work:t0"])).len() == 4
     // One step stands by itself.
     assert folds(lay(steps([ran.clone()]), WIDE, [])) == [("npm test", "failed", 0u64)]
-    assert status_mark("ok") == .Some(("check", GOOD)) && status_mark("failed") == .Some(("x", BAD)) && status_mark("denied") == .Some(("prohibit", GOLD)) && status_mark("stopped") == .Some(("stop", T2))
-    // Without a word from Core there is no tick.
-    assert status_mark("") is .None && status_mark("running") is .None
+    assert status_word("failed") == .Some(("Failed", BAD)) && status_word("denied") == .Some(("Denied", T2)) && status_word("stopped") == .Some(("Stopped", T2))
+    // One that worked says nothing.
+    for quiet in ["ok", "", "running"] { assert status_word(quiet) is .None }
     let out = drawn(lay(steps([ran.clone()]), WIDE, ["tool:t0"]))
-    assert out.contains("npm test") && out.contains("1 failing")
+    // The row already says the command, so it is not said again.
+    assert !out.contains("npm test") && out.contains("1 failing")
     let labels = ""
     for b in lay(steps([ran]), WIDE, ["tool:t0"]).blocks { if b.kind is .Label { text, .. } { labels.push(text) } }
-    assert labels == "Exit code 1 · 1.5 s"
+    assert labels == "Exit code 1"
     let marks = ""
     for b in lay(steps([edit]), WIDE, ["tool:t0"]).blocks { for l in b.lines { if l.mark == '+' { marks.push("+") } else if l.mark == '-' { marks.push("-") } } }
     assert marks == "-++"
@@ -143,16 +144,16 @@ test "thinking is one row until it is opened" {
     s.status = "failed"
     s.error = "It broke"
     let q = lay(s, WIDE, [])
-    assert q.blocks[q.blocks.len() - 1].kind is .Alert { retry } && retry && drawn(q).contains("It broke")
+    assert q.blocks[q.blocks.len() - 1].kind is .Alert { retry, .. } && retry && drawn(q).contains("It broke")
 }
 
 test "one press answers an approval" {
-    for (name, want) in [("allow", "\"allow\":true,\"always\":false"), ("always", "\"allow\":true,\"always\":true"), ("deny", "\"allow\":false,\"always\":false")] {
+    for (name, want) in [("deny", "\"allow\":false"), ("always", "\"allow\":true,\"always\":true"), ("allow", "\"allow\":true")] {
         let a = live_app()
         send(mut a, .PickSession { id: "s2" })
         assert needs_you(a.world.sessions[a.world.session_ix("s2") ?? 0])
-        a.tend()
-        provide { ui.WindowHost } { host_press(mut a, in_chat(a, ["foot", "approval", "go", name.clone()])) }
+        a.now += CARD_WAIT
+        provide { ui.WindowHost } { host_press(mut a, in_chat(a, ["foot", "approval-a1", "go", name.clone()])) }
         assert sent(a) == "{\"action\":\"session.approve\",\"id\":\"s2\",\"request\":\"a1\",$want}\n"
         // The card goes at once, and comes back when Core says no.
         let c = a.chat_ix("s2") ?? 0
@@ -164,6 +165,7 @@ test "one press answers an approval" {
 
 test "a refused message stays in the box with the reason above it" {
     let a = live_app()
+    no_secret(mut a)
     send(mut a, .PickSession { id: "s1" })
     let c = a.chat_ix("s1") ?? 0
     a.insert(.Draft { session: "s1" }, "hello\nthere")
@@ -194,6 +196,7 @@ fn key_in(mut a: App, session: str, key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) {
 
 test "Enter sends, Shift and Enter makes a line, and a paste keeps its lines" {
     let a = live_app()
+    no_secret(mut a)
     send(mut a, .PickSession { id: "s1" })
     let c = a.chat_ix("s1") ?? 0
     a.insert(.Draft { session: "s1" }, "one")
@@ -249,15 +252,15 @@ test "the shortcuts" {
     type_keys(mut a, [(.Char { ch: 'b' }, CTRL)], "")
     assert a.rail
     type_keys(mut a, [(.Char { ch: ',' }, CTRL)], "")
-    assert views_here(a) == "things [settings] | [s1]"
+    assert views_here(a) == "[s1] | [settings]"
     type_keys(mut a, [(.Tab, CTRL)], "")
-    assert views_here(a) == "[things] settings | [s1]"
+    assert views_here(a) == "[s1] | [settings]"
     type_keys(mut a, [(.Char { ch: '2' }, CTRL)], "")
-    assert views_here(a) == "things [settings] | [s1]"
+    assert views_here(a) == "[s1] | [settings]"
     type_keys(mut a, [(.Char { ch: 'w' }, CTRL)], "")
-    assert views_here(a) == "[things] | [s1]"
+    assert views_here(a) == "[s1]"
     type_keys(mut a, [(.Char { ch: '\\' }, CTRL)], "")
-    assert a.areas[a.at].panes().len() == 3
+    assert a.areas[a.at].panes().len() == 2
     type_keys(mut a, [(.Char { ch: 'j' }, CTRL)], "")
     assert a.terms.len() == 1
     let b = live_app()
@@ -365,3 +368,5 @@ test "how long ago" {
     assert ago(now, now - 5000) == "now" && ago(now, now - 125_000) == "2m" && ago(now, now - 3_700_000) == "1h" && ago(now, 0) == ""
     assert lasted(1420) == "1.4 s" && lasted(75_000) == "1 min 15 s"
 }
+
+fn whole_line(l: Line) -> str { std.text.join([r.text.clone() for r in l.runs], "") }

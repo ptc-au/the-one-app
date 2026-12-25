@@ -30,18 +30,24 @@ export async function render(size: Size, ctx: Context): Promise<LayoutTree> {
 }
 
 async function draw(size: Size, ctx: Context): Promise<LayoutTree> {
-  const { count, messages } = await ctx.call("service", "unread", { limit: ROWS[size] });
+  const { count, account, messages } = await ctx.call("service", "unread", { limit: ROWS[size] });
   const title = count ? `${num(count)} unread` : "All read";
   if (size === "bar") return bar(title);
+  const of = account ? `:${account}` : "";
   return {
     type: "column",
     children: [
       { type: "text", text: title, style: "caption" },
-      ...messages.map((m: any): LayoutTree => ({ type: "row_item", title: sender(m.from), subtitle: m.subject || m.snippet || "(No subject)", action: `open:${m.thread}` })),
+      ...messages.map((m: any): LayoutTree => ({ type: "row_item", title: sender(m.from), subtitle: m.subject || m.snippet || "(No subject)", action: `open:${m.thread}${of}` })),
+      ...(count > messages.length || !count ? [{ type: "row", children: [{ type: "button", title: "Open Gmail", action: `inbox:${of}` }] } as LayoutTree] : []),
     ],
   };
 }
 
 export async function onAction(action: string): Promise<ActionResult> {
-  if (action.startsWith("open:")) return { open: `https://mail.google.com/mail/#inbox/${encodeURIComponent(action.slice(5))}` };
+  const [, verb, thread, account] = /^(open|inbox)(?::([^:]*))?(?::(.*))?$/.exec(action) ?? [];
+  if (!verb) return;
+  // Without the account, Gmail opens whichever was signed in first.
+  const inbox = `https://mail.google.com/mail/${account ? `?authuser=${encodeURIComponent(account)}` : ""}#inbox`;
+  return { open: verb === "inbox" ? inbox : `${inbox}/${encodeURIComponent(thread)}` };
 }

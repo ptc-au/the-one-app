@@ -325,29 +325,6 @@ pub fn Area.close_tab(mut a: Area, group: u64, tab: u64) {
     if p.tab(tab) is .Some(t) && !t.pinned { a.take(group, tab) }
 }
 
-pub fn Area.close_others(mut a: Area, group: u64, tab: u64) {
-    let .Some(p) = a.pane(group) else { return }
-    for t in p.tabs { if t.id != tab { a.close_tab(group, t.id) } }
-}
-
-pub fn Area.close_all(mut a: Area, group: u64) {
-    let .Some(p) = a.pane(group) else { return }
-    for t in p.tabs { a.close_tab(group, t.id) }
-}
-
-/// Closes a whole pane. A pinned tab moves to the pane before it instead.
-pub fn Area.close_pane(mut a: Area, group: u64) {
-    let all = a.panes()
-    for i in 0..all.len() {
-        if all[i].id != group { continue }
-        if all.len() > 1 {
-            let to = all[if i > 0 { i - 1 } else { 1u64 }].id
-            for t in all[i].tabs { if t.pinned { a.move_tab(group, t.id, to) } }
-        }
-        a.close_all(group)
-    }
-}
-
 /// Closes what `keep` says no to, pinned or not.
 pub fn Area.prune(mut a: Area, keep: |ViewRef| -> bool) {
     for p in a.panes() { for t in p.tabs { if !keep(t.view) { a.take(p.id, t.id) } } }

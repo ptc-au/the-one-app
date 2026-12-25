@@ -1,0 +1,139 @@
+/// The search in an editor and in the changes of a checkout.
+namespace one.shell
+
+/// What is looked for, and which of the places that were found shows. `hits` are a file and a row of the changes in a
+/// checkout. An editor looks again whenever it is drawn, because its text changes while it is open.
+pub struct Lookup { text: str = "", at: u64 = 0, hits: Vec<(u64, u64)> = [] }
+
+/// Every place in `text` that has `want`, whatever the capitals.
+pub fn places_of(text: str, want: str) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    if want.trim().is_empty() { return out }
+    let all = lower(text)
+    let word = lower(want)
+    let from: u64 = 0
+    while from < all.len() {
+        let rest: view str = all[from..all.len()]
+        let at = rest.find(word) ?? break
+        out.push((from + at, from + at + word.len()))
+        from += at + word.len()
+    }
+    out
+}
+
+pub fn Unit.found(u: Unit) -> Vec<(u64, u64)> {
+    match u.find { .Some(x) => places_of(if u.raw { u.edit.text } else { u.note.text }, x.text), .None => [] }
+}
+
+/// Looks through the changes of every file again.
+pub fn Repo.look(mut d: Repo) {
+    let .Some(x) = d.find.clone() else { return }
+    x.hits = []
+    let word = lower(x.text)
+    if !word.trim().is_empty() {
+        for i in 0..d.files.len() { for n in 0..d.files[i].rows.len() { if d.files[i].rows[n].mark != '~' && lower(d.files[i].rows[n].text).contains(word) { x.hits.push((i, n)) } } }
+    }
+    x.at = std.num.min(x.at, std.u64.saturating_sub(x.hits.len(), 1))
+    d.find = .Some(move x)
+}
+
+/// What the search bar says it found.
+pub fn found_word(text: str, at: u64, n: u64) -> str { if text.trim().is_empty() { "" } else if n == 0 { "Not found" } else { "${std.num.min(at, n - 1) + 1} of $n" } }
+
+/// The search bar over an editor or the changes of a checkout.
+fn look_bar(a: App, mut v: ui.View<Msg>, hint: str, view: ViewRef, x: Lookup, n: u64) {
+    find_row(mut v, a, hint, x.text, found_word(x.text, x.at, n), .LookStep { view: view.clone(), back: true }, .LookStep { view: view.clone(), back: false }, false, .LookOff { view: view.clone() }) { move text => Msg.LookFor { view: view.clone(), text } }
+}
+
+/// Whether the search bar of what pane `group` shows is in this pane. When two panes show the same thing, only one has it:
+/// the focused one, else the first.
+pub fn App.holds_find(a: App, group: u64) -> bool {
+    let here = a.areas[a.at].focused
+    let first: Option<u64> = .None
+    let .Some(mine) = a.view_in(group) else { return false }
+    for (g, view) in a.areas[a.at].visible() { if view == mine { if g == here { return group == here }; if first is .None { first = .Some(g) } } }
+    first == .Some(group)
+}
+fn App.view_in(a: App, group: u64) -> Option<ViewRef> { a.areas[a.at].pane(group)?.shown() }
+
+/// Ctrl+F in an editor or in changes. A word that is picked in the editor is looked for right away.
+fn App.look_here(mut a: App, view: ViewRef) {
+    if view is .Unit { thing } && a.unit_ix(thing) is .Some(u) {
+        let picked = if a.units[u].raw { a.units[u].edit.selection() } else { a.units[u].note.selection() }
+        let is_word = !picked.trim().is_empty() && !picked.contains("\n")
+        if a.units[u].find is .None { a.units[u].find = .Some(Lookup {}) }
+        if is_word { a.look_for(view, picked) }
+    }
+    if view is .Diff { repo } && a.repo_ix(repo) is .Some(n) && a.repos[n].find is .None { a.repos[n].find = .Some(Lookup {}) }
+}
+
+/// Shows the first place from where the person is now.
+fn App.look_for(mut a: App, view: ViewRef, text: str) {
+    if view is .Unit { thing } && a.unit_ix(thing) is .Some(u) {
+        a.units[u].find = .Some(Lookup { text: text.clone() })
+        let from = if a.units[u].raw { a.units[u].edit.picked().0 } else { a.units[u].note.picked().0 }
+        let at = a.units[u].found().find_index({ x => x.0 >= from }) ?? 0
+        a.units[u].find = .Some(Lookup { text: text.clone(), at })
+    }
+    if view is .Diff { repo } && a.repo_ix(repo) is .Some(n) {
+        a.repos[n].find = .Some(Lookup { text: text.clone() })
+        a.repos[n].look()
+        let here = a.repos[n].at
+        if a.repos[n].find.clone() is .Some(x) { x.at = x.hits.find_index({ h => h.0 >= here }) ?? 0; a.repos[n].find = .Some(move x) }
+    }
+    a.show_look(view)
+}
+
+/// On to the next place, or back to the one before. It goes round.
+fn App.look_step(mut a: App, view: ViewRef, back: bool) {
+    if view is .Unit { thing } && a.unit_ix(thing) is .Some(u) && a.units[u].find.clone() is .Some(x) {
+        x.at = step_of(x.at, a.units[u].found().len(), back)
+        a.units[u].find = .Some(move x)
+    }
+    if view is .Diff { repo } && a.repo_ix(repo) is .Some(n) && a.repos[n].find.clone() is .Some(x) {
+        x.at = step_of(x.at, x.hits.len(), back)
+        a.repos[n].find = .Some(move x)
+    }
+    a.show_look(view)
+}
+fn step_of(at: u64, n: u64, back: bool) -> u64 { if n == 0 { 0 } else { (std.num.min(at, n - 1) + (if back { n - 1 } else { 1u64 })) % n } }
+
+fn App.look_off(mut a: App, view: ViewRef) {
+    if view is .Unit { thing } && a.unit_ix(thing) is .Some(u) { a.units[u].find = .None }
+    if view is .Diff { repo } && a.repo_ix(repo) is .Some(n) { a.repos[n].find = .None }
+}
+
+/// Picks the place that was found and scrolls to it.
+fn App.show_look(mut a: App, view: ViewRef) {
+    let r = a.rect_of(a.areas[a.at].focused)
+    if view is .Unit { thing } && a.unit_ix(thing) is .Some(u) && a.units[u].find.clone() is .Some(x) {
+        let all = a.units[u].found()
+        if all.is_empty() { return }
+        let (from, to) = all[std.num.min(x.at, all.len() - 1)]
+        if a.units[u].raw {
+            a.units[u].edit.pick(from, to)
+            a.todo.push(.Scroll { hop: .Show { y: EDIT_PAD + a.units[u].edit.spot(from).0.to_f32() * EDIT_LINE, h: EDIT_LINE } })
+        } else {
+            a.units[u].note.pick(from, to)
+            let rows = wrap(a.widths, a.units[u].note.text, note_w(r.w) - NOTE_PAD * 2.0, PROSE, SANS)
+            a.todo.push(.Scroll { hop: .Show { y: NOTE_PAD + row_of(rows, from).to_f32() * PROSE_LINE, h: PROSE_LINE } })
+        }
+    }
+    if view is .Diff { repo } && a.repo_ix(repo) is .Some(n) && a.repos[n].find.clone() is .Some(x) {
+        if x.hits.is_empty() { return }
+        let (file, row) = x.hits[x.at]
+        if a.repos[n].at != file { a.repos[n].at = file; a.repos[n].aside = 0.0 }
+        // Far to the right in a long line counts as out of sight too.
+        let view_w = lines_w(a.repos[n], r.w)
+        let line = a.repos[n].files[file].rows[row].text
+        if places_of(line, x.text).len() > 0 {
+            let (from, to) = places_of(line, x.text)[0]
+            let left = letters(line[0..line.floor_char_boundary(from)]).to_f32() * a.cell_w
+            let right = letters(line[0..line.floor_char_boundary(to)]).to_f32() * a.cell_w
+            let room = diff_room(view_w)
+            // Back to the start of the lines whenever it shows from there.
+            if right <= room { a.repos[n].aside = 0.0 } else if left < a.repos[n].aside || right > a.repos[n].aside + room { a.repos[n].aside = std.num.clamp(right + 40.0 - room, 0.0, a.repos[n].most_aside(a.cell_w, view_w)) }
+        }
+        a.todo.push(.Scroll { hop: .Show { y: 6.0 + row.to_f32() * DIFF_LINE, h: DIFF_LINE } })
+    }
+}

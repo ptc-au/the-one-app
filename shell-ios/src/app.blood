@@ -2,28 +2,42 @@
 /// the server wait in `actions`, pages to open wait in `urls`, and the UIKit host takes them after each event.
 namespace one.shell_ios
 
-@derive(Copy, Eq, Show) pub enum Tab { Things, Sessions, Devices, Settings }
+/// What can fill the screen. The tree is `Root`, and everything else opens over it.
+@derive(Copy, Eq, Show) pub enum Place { Root, Workspace, Session, Thing, Devices, Device, Settings }
+/// `id` says which workspace, session, Thing or device.
+pub struct Spot { place: Place, id: str = "" }
 @derive(Copy, Eq, Show) pub enum Link { Connecting, Live, Offline, SignIn }
-@derive(Copy, Eq, Show) pub enum Field { Nothing, Draft, Secret, Name, Prompt, Search }
-@derive(Copy, Eq, Show) pub enum Sheet { Closed, New, Setup }
+@derive(Copy, Eq, Show) pub enum Field { Nothing, Draft, Secret, Reply, Name, Prompt, Search, Person, Space }
+@derive(Copy, Eq, Show) pub enum Sheet { Closed, New, Setup, Space, Rename }
 /// What a notice is about, which says when it no longer holds.
 @derive(Copy, Eq, Show) pub enum Topic { App, Link, Session }
 /// Something with a list of choices.
-@derive(Copy, Eq, Show) pub enum Slot { Workspace, Driver, Device, Model, Effort, Mode }
+@derive(Copy, Eq, Show) pub enum Slot { Workspace, Driver, Device, Model, Effort, Mode, Role }
 
 pub enum Msg {
-    Show { tab: Tab }
-    Pick { id: str }
+    Go { place: Place, id: str }
+    /// Opens its web page when it has one, and else shows what is in it.
     OpenThing { id: str }
-    ViewThing { id: str }
-    CloseThing
-    /// Shows a unit as it is stored, or as text to read.
-    Raw
     CopyThing
     Private { on: bool }
     SetPrivate { workspace: str, on: bool }
-    OpenSession { id: str }
-    /// One step back: out of a sheet, a session or a unit file.
+    /// Gives someone a role in the open workspace.
+    Role { name: str, role: str }
+    AddPerson
+    /// Asks for the name of a new workspace, or makes it once there is one.
+    NewWorkspace
+    /// Gives the open workspace the name that was typed.
+    RenameSpace
+    /// Asks for another name for a session from its row in a list.
+    RenameRow { session: str }
+    /// What else can be done with the open workspace.
+    WorkspaceMenu
+    /// Asks before a Thing or a workspace goes, and `DeleteNow` is the yes.
+    Delete { id: str }
+    DeleteNow { action: str, id: str }
+    Unshare { name: str }
+    UnshareNow { workspace: str, name: str }
+    /// One step back: out of a sheet, or to what the open page was opened from.
     Back
     Latest
     /// Shows all of something, or folds it again.
@@ -32,6 +46,9 @@ pub enum Msg {
     Whole { message: str, page: str }
     /// Copies a whole page, or one block of it.
     Copy { page: str, piece: Option<u64> }
+    /// Copies the text of a message, or hands it to another app.
+    CopyText { text: str }
+    ShareText { text: str }
     Link { url: str }
     Type { field: Field }
     Send
@@ -39,18 +56,33 @@ pub enum Msg {
     Retry
     /// Ends the turn that is running.
     Stop
-    Answer { request: str, allow: bool, always: bool }
+    Answer { request: str, allow: bool }
+    /// One of the answers an agent suggests, taken or taken back.
+    Suggest { label: str }
+    /// On to the next question, or to the agent after the last one.
+    Reply
+    /// On without an answer to this question. When none of them got one, the agent hears that they were skipped.
+    Skip
+    /// Back to the question before, with its answer as it was.
+    Earlier
+    Unqueue { id: str }
     Open { sheet: Sheet }
     Expand { slot: Slot }
     Choose { slot: Slot, id: str }
     Start
     Rename
+    /// Archives the open session.
     Archive
-    ArchiveNow { session: str }
+    /// Archives a session from its row in a list.
+    ArchiveRow { session: str }
+    /// Closes the row that was swiped open.
+    Unswipe
+    /// Takes back what the bar at the bottom says.
+    Undo
+    /// Brings an archived session back.
+    Unarchive { session: str }
     SecretSave
     SecretDecline
-    OpenDevice { id: str }
-    CloseDevice
     Approve { id: str }
     Remove { grant: str }
     RemoveNow { grant: str }
@@ -67,13 +99,25 @@ pub enum Msg {
 pub const CONFIGURE_URL: str = "one-ios:configure"
 pub const RECONNECT_URL: str = "one-ios:reconnect"
 pub const SIGN_OUT_URL: str = "one-ios:sign-out"
-/// Followed by `{"n":1,"title":"..","message":"..","button":".."}`: a question before something that is hard to undo.
-/// A yes comes back as `{"host":{"confirmed":1}}`.
+/// Followed by `{"n":1,"title":"..","message":"..","button":"..","danger":true}`: a question before something that is
+/// hard to undo. `danger` makes the button red. A yes comes back as `{"host":{"confirmed":1}}`.
 pub const CONFIRM_URL: str = "one-ios:confirm:"
+/// Followed by `{"n":1,"title":"..","x":1.0,"y":1.0,"lift":{"x":..,"y":..,"w":..,"h":..,"r":..},"choices":[{"label":"..","symbol":"..","danger":true}]}`:
+/// a menu, at the finger or, without `x` and `y`, under the button at the end of the bar. `lift` is what it is about, with the
+/// radius of its corners, which stands out while the menu is open. What was chosen comes back as `{"host":{"chosen":1,"choice":0}}`.
+pub const MENU_URL: str = "one-ios:menu:"
+/// The page came to its end, so it must not coast on.
+pub const HALT_URL: str = "one-ios:halt"
 /// Followed by `{"session":"..","id":".."}`: gets one message without anything cut.
 pub const MESSAGE_URL: str = "one-ios:message:"
 /// Followed by the text to put on the clipboard.
 pub const COPY_URL: str = "one-ios:copy:"
+/// Followed by the text to hand to another app, with the system's own sheet.
+pub const SHARE_URL: str = "one-ios:share:"
+/// Followed by `{"id":"..","name":"..","url":".."}`: opens the web page of a Thing.
+pub const PAGE_URL: str = "one-ios:page:"
+/// A light tap under the finger.
+pub const BUMP_URL: str = "one-ios:bump"
 pub const DEFAULT_MODE: str = "full-access"
 /// How long an answered approval stays hidden while the server still lists it.
 const ANSWER_MS: i64 = 15_000
@@ -81,29 +125,63 @@ const ANSWER_MS: i64 = 15_000
 /// tap meant for the last request can't answer the next one, which nobody has read yet.
 const HOLD_MS: i64 = 700
 const SETTLE_MS: i64 = 400
+/// How much of its light a button has until then, and how long it takes to get the rest at the end of that.
+const DIM: f32 = 0.4
+const LIGHT_MS: i64 = 120
+/// How long the answer that was tapped shows before the next question comes.
+const ADVANCE_MS: i64 = 250
+/// How long Undo stays. A session is only hidden until then, and the server hears of it after that.
+const UNDO_MS: i64 = 8000
+/// How long a turn may take to stop before Stop can be pressed again.
+const STOP_MS: i64 = 10_000
+/// How long "Copied" shows, and how much of that it takes to fade.
+const COPIED_MS: i64 = 1500
+const FADE_MS: i64 = 200
+/// The server sends this many messages of a session that isn't open, and at most this many of one that is.
+const SLIM_MESSAGES: u64 = 2
+const MAX_MESSAGES: u64 = 200
+/// Why nothing is asked of a server that would get the token in the clear.
+pub const UNSAFE: str = "Use https:// for remote servers"
 
 /// A message on its way. It goes when the server's transcript has it: after the message `after`, or past the time
 /// `since` when that one is gone. `client` names this one try. When nobody knows whether it arrived it is `unsure`,
 /// and the next snapshot decides: it is there, or it goes back in the draft. So it is never lost and never sent twice.
 pub struct Pending { client: str, session: str, text: str, after: str, since: i64, unsure: bool }
 /// The answer just given, on screen until the next request may show.
-pub struct Answering { session: str, request: str, allow: bool, said: str, at: i64, gone_at: i64 = 0 }
+pub struct Answering { session: str, request: str, word: str, said: str, at: i64, gone_at: i64 = 0 }
 pub struct Answered { key: str, at: i64 }
+/// A turn that was told to stop, which began at `turn`, or 0 while it still waited to begin, and when that was.
+pub struct Stopping { session: str, turn: i64, at: i64 }
+/// The answer to an agent's questions while a person works on it. `card` is the request, as "session/request".
+pub struct Reply { card: str = "", step: u64 = 0, picks: Vec<Vec<str>> = [], own: Vec<str> = [] }
+/// An action the server hasn't answered yet, or has (`done`) while the snapshot on screen is still from before it.
+/// `title` is what a Thing or workspace that goes is called, because a snapshot can drop it before the answer comes.
+pub struct Acting { key: str, action: str, title: str = "", done: bool = false }
+/// A session the server was asked to make, with its first message. It opens unless the person went back.
+pub struct Launch { prompt: str, open: bool }
+/// What was just archived or deleted. `sent` is whether the server did it already. `busy` is whether a turn ran when the
+/// person archived it.
+pub struct Undo { id: str, title: str, at: i64, sent: bool, busy: bool }
 /// What the New Session sheet is set to.
-pub struct Fresh { workspace: str = "", driver: str = "", device: str = "", mode: str = "" }
+pub struct Fresh { workspace: str = "", driver: str = "", device: str = "", mode: str = "", model: str = "", effort: str = "" }
 
 pub struct App {
     world: World = World {}
     server: str = ""
     version: str = ""
     link: Link = .Connecting
-    tab: Tab = .Things
+    /// The pages open over the tree. The last is on screen, and Back goes to the one before it.
+    trail: Vec<Spot> = []
+    /// Shows the page that Back would go to, while a finger still slides the open one away.
+    peek: bool = false
+    /// Where new sessions go: the workspace that was open last.
     workspace: str = ""
-    thing: str = ""
-    /// The open conversation, or empty for the list.
+    /// The conversation on screen, or empty.
     session: str = ""
     /// Waiting for the server to make a session, which opens once it's there.
     starting: bool = false
+    /// Every session asked for, the first one first. The server answers in that order.
+    launches: Vec<Launch> = []
     opening: str = ""
     sheet: Sheet = .Closed
     expanded: Option<Slot> = Option.None
@@ -111,9 +189,14 @@ pub struct App {
     /// The first message of a new session.
     prompt: str = ""
     search: str = ""
-    /// The open device, or empty for the list.
-    device: str = ""
-    raw: bool = false
+    /// Who to share the open workspace with.
+    person: str = ""
+    /// The name of a new workspace while it is typed.
+    space: str = ""
+    /// The workspace the new one goes in, or empty for the top level.
+    above: str = ""
+    /// The sheet for a new workspace was opened from New Session, and goes back there.
+    for_new: bool = false
     /// What new sessions start with.
     driver: str = ""
     mode: str = ""
@@ -128,7 +211,31 @@ pub struct App {
     /// The approval on screen, as "session/request", and since when.
     card: str = ""
     card_at: i64 = 0
+    reply: Reply = Reply {}
+    /// Answers that were started for other requests.
+    parked: Vec<Reply> = []
+    /// When the next question comes by itself, or 0.
+    advance_at: i64 = 0
+    /// What the server was asked and hasn't shown yet, so a second tap can't ask it again.
+    acts: Vec<Acting> = []
+    undo: Option<Undo> = Option.None
+    stopping: Vec<Stopping> = []
+    /// Sessions the server was asked to archive and hasn't answered about.
+    archiving: Vec<str> = []
+    /// The session whose row is swiped open, and how much of its Archive button shows.
+    swiped: str = ""
+    swipe: f32 = 0.0
+    /// How far a finger pulled the page past its top, or past its end when that is under 0, and whether it still holds it.
+    pulled: f32 = 0.0
+    pulling: bool = false
+    /// How fast `pulled` changes by itself, for each second, and the room that was under a page that fits its place.
+    pull_speed: f32 = 0.0
+    slack: f32 = 0.0
+    /// Sessions whose messages came in full at least once.
+    loaded: Set<str> = Set.new<str>()
     name: str = ""
+    /// The session that gets the name in the sheet for that, or empty when it is for the open workspace.
+    renaming: str = ""
     secret: str = ""
     /// The request `secret` was typed for, so it can never go to another one.
     secret_for: str = ""
@@ -138,12 +245,15 @@ pub struct App {
     /// What happens after a yes to the question numbered `asked`.
     asking: Option<Msg> = Option.None
     asked: i64 = 0
+    /// What each choice of the menu numbered `asked` does.
+    choices: Vec<Msg> = []
     notice: str = ""
     topic: Topic = .App
     /// Whether the host has a token for the server.
     token: bool = false
     refreshing: bool = false
     w: f32 = 390.0
+    h: f32 = 760.0
     actions: Vec<str> = []
     urls: Vec<str> = []
     /// The last snapshot as the server sent it, so an unchanged one costs no redraw.
@@ -165,12 +275,17 @@ pub struct App {
     unlaid: bool = true
     unfolded: Set<str> = Set.new<str>()
     copied: str = ""
+    copied_at: i64 = 0
+    /// It was a whole message, which has no button of its own to say so.
+    toast: bool = false
     /// Keeps the transcript at its end until the person scrolls up.
     follow: bool = true
     /// The end is far enough away to offer a way back to it.
     away: bool = false
     /// Milliseconds since 1970, or 0 until the host has said.
     now: i64 = 0
+    /// The time when the server was last there. What an agent does since then is not known.
+    live_at: i64 = 0
     /// Milliseconds on a clock that only counts.
     ms: i64 = 0
     /// The time the host just gave, which `Phone.event` starts counting from.
@@ -184,25 +299,42 @@ pub fn App.restore(saved: str) -> App {
     let v = try { std.json.Value.parse(saved)? } catch { std.json.Bad { .. } => return App {} }
     let a = App {
         server: text_at(v, "server"), workspace: text_at(v, "workspace"), driver: text_at(v, "driver"), mode: text_at(v, "mode")
-        tab: match text_at(v, "tab") { "sessions" => .Sessions, "devices" => .Devices, "settings" => .Settings, _ => .Things }
-        session: text_at(v, "session"), prompt: text_at(v, "prompt")
+        trail: each(v, "trail", |x| Spot { place: place_named(text_at(x, "place")), id: text_at(x, "id") })
+        prompt: text_at(v, "prompt")
         // The app closed before it heard whether these arrived.
         pending: each(v, "pending", |p| Pending {
             client: text_at(p, "client"), session: text_at(p, "session"), text: text_at(p, "text"), after: text_at(p, "after"), since: number_at(p, "since") ?? 0, unsure: true
         })
+        parked: each(v, "replies", |r| Reply { card: text_at(r, "card"), step: std.num.max(number_at(r, "step") ?? 0, 0).to_u64(), picks: each(r, "picks", |x| texts_in(x)), own: texts_at(r, "own") })
     }
+    a.trail.retain(|s| s.place != .Root)
+    if a.here() == .Session { a.session = a.here_id() }
     for d in each(v, "drafts", |d| (text_at(d, "id"), text_at(d, "text"))) { a.drafts.insert(d.0.clone(), d.1.clone()) }
     a
 }
 
+fn place_name(p: Place) -> str { match p { .Root => "root", .Workspace => "workspace", .Session => "session", .Thing => "thing", .Devices => "devices", .Device => "device", .Settings => "settings" } }
+fn place_named(s: str) -> Place {
+    for p in [Place.Workspace, .Session, .Thing, .Devices, .Device, .Settings] { if place_name(p) == s { return p } }
+    .Root
+}
+
 /// What survives a restart: where the person was, and what they typed. Secrets and the token are never in here.
 pub fn App.saved(a: App) -> str {
-    let tab = match a.tab { .Things => "things", .Sessions => "sessions", .Devices => "devices", .Settings => "settings" }
+    let trail = ["{\"place\":\"${place_name(s.place)}\",\"id\":${quoted(s.id)}}" for s in a.trail]
     let drafts: Vec<str> = []
     a.drafts.for_each(|id, text| { if !text.is_empty() { drafts.push("{\"id\":${quoted(id)},\"text\":${quoted(text)}}") } })
+    // One that is still being asked for goes back in the sheet, because its answer won't be heard.
+    let prompt: str = if a.prompt.is_empty() && !a.launches.is_empty() { a.launches[0].prompt.clone() } else { a.prompt.clone() }
     let pending = ["{\"client\":${quoted(p.client)},\"session\":${quoted(p.session)},\"text\":${quoted(p.text)},\"after\":${quoted(p.after)},\"since\":${p.since}}" for p in a.pending]
-    "{\"server\":${quoted(a.server)},\"workspace\":${quoted(a.workspace)},\"driver\":${quoted(a.driver)},\"mode\":${quoted(a.mode)},\"tab\":\"$tab\",\"session\":${quoted(a.session)},\"prompt\":${quoted(a.prompt)},\"drafts\":[${std.text.join(drafts, ",")}],\"pending\":[${std.text.join(pending, ",")}]}"
+    let replies = [r.saved() for r in a.parked]
+    if !a.reply.blank() { replies.push(a.reply.saved()) }
+    "{\"server\":${quoted(a.server)},\"workspace\":${quoted(a.workspace)},\"driver\":${quoted(a.driver)},\"mode\":${quoted(a.mode)},\"trail\":[${std.text.join(trail, ",")}],\"prompt\":${quoted(prompt)},\"drafts\":[${std.text.join(drafts, ",")}],\"pending\":[${std.text.join(pending, ",")}],\"replies\":[${std.text.join(replies, ",")}]}"
 }
+fn list_of(items: Vec<str>) -> str { "[${std.text.join([quoted(x) for x in items], ",")}]" }
+fn Reply.saved(r: Reply) -> str { "{\"card\":${quoted(r.card)},\"step\":${r.step},\"picks\":[${std.text.join([list_of(x) for x in r.picks], ",")}],\"own\":${list_of(r.own)}}" }
+/// Whether nothing was answered yet.
+fn Reply.blank(r: Reply) -> bool { !r.picks.any({ x => !x.is_empty() }) && !r.own.any({ x => !x.is_empty() }) }
 
 /// Takes a snapshot from the server, or `{"host":{...}}` with news from the host:
 ///   server      the address in use
@@ -214,21 +346,57 @@ pub fn App.saved(a: App) -> str {
 ///   notice      something to tell the person
 ///   failed      an action the server did not take, so nothing typed is lost
 ///   unknown     with `failed`: no answer came, so it may have arrived
+///   done        an action the server did take. The next snapshot is from after it.
+///   made        with `done`: the id of the workspace `workspace.new` made
 ///   created     the id of the session `session.new` made
 ///   confirmed   the number of the question that got a yes
+///   chosen      the number of the menu something was chosen from, and `choice` says which
 ///   message     one message with nothing cut, or an empty one that couldn't be had
 ///   cached      the snapshot from last time, to show until the server answers
-///   back        a swipe from the left edge
+///   peek        whether a swipe from the left edge is under way
+///   back        that swipe went all the way
+///   interrupted the system took the finger off the screen
+///   background  the app goes to the background, so what waits for Undo goes out now
+///   remove      the Thing to delete, from the menu of its page
 ///   signed_out  the token is gone, and what it could see goes too
 pub fn App.receive(mut a: App, text: str) -> bool {
-    if text == a.seen { a.went_live(); return true }
+    if text == a.seen { a.went_live(); a.acts.retain(|x| !x.done); return true }
     let v = try { std.json.Value.parse(text)? } catch { std.json.Bad { .. } => return false }
     if v.get_first_view("host") is .Some(host) { a.hear(host); return true }
-    a.world = try { World.read(v)? } catch { Failure { .. } => return false }
+    let next = try { World.read(v)? } catch { Failure { .. } => return false }
+    a.keep_messages(mut next)
+    a.world = move next
+    // The server may say so here before it answers.
+    let arrived = [id.clone() for id in a.archiving if a.world.archived.any({ x => x.id == id })]
+    for id in arrived { a.archived(id) }
+    a.acts.retain(|x| !x.done)
     a.seen = text.clone()
     a.went_live()
     a.settle(true)
     true
+}
+
+/// The server only sends the last messages of a session that isn't open. The ones it sent before stay, so opening it
+/// again shows them at once.
+fn App.keep_messages(mut a: App, mut next: World) {
+    for i in 0..next.sessions.len() {
+        let id = next.sessions[i].id.clone()
+        let n = next.sessions[i].messages.len()
+        if n > SLIM_MESSAGES || !next.sessions[i].has_earlier { let _ = a.loaded.insert(id); continue }
+        if n == 0 || !a.loaded.contains(id) { continue }
+        let .Some(k) = a.world.session_ix(id) else { continue }
+        let old = a.world.sessions[k].messages
+        let first = next.sessions[i].messages[0].id.clone()
+        let kept: Vec<Message> = []
+        let meets = false
+        for m in old { if m.id == first { meets = true; break }; kept.push(m.clone()) }
+        if kept.is_empty() { continue }
+        if !meets { kept.push(Message { id: "gap-$first", role: "system", kind: .Notice, text: "Some messages haven't loaded yet", at: 0, tool: .None }) }
+        for m in next.sessions[i].messages { kept.push(m.clone()) }
+        let extra = kept.len() - std.num.min(kept.len(), MAX_MESSAGES)
+        next.sessions[i].has_earlier = a.world.sessions[k].has_earlier || extra > 0
+        next.sessions[i].messages = [kept[at].clone() for at in extra..kept.len()]
+    }
 }
 
 fn App.went_live(mut a: App) {
@@ -268,58 +436,132 @@ fn App.hear(mut a: App, host: std.json.Value) {
     if !notice.is_empty() && !(action == "session.send" && unknown) {
         a.tell(notice, if (action.starts_with("session.") && action != "session.new") || action.starts_with("secret.") { .Session } else if !text_at(host, "link").is_empty() { .Link } else { .App })
     }
-    if host.get_first_view("failed") is .Some(failed) { a.undo(failed, unknown) }
+    if host.get_first_view("failed") is .Some(failed) { a.take_back(failed, unknown) }
+    if host.get_first_view("done") is .Some(sent) { let key = act_key(sent); for x in mut a.acts { if x.key == key { x.done = true } }; a.did(sent, text_at(host, "made")) }
     let created = text_at(host, "created")
-    if a.starting && !created.is_empty() { a.begin(created) }
+    if !created.is_empty() { a.begin(created) }
     if number_at(host, "confirmed") is .Some(n) && n == a.asked { if std.mem.replace(mut a.asking, Option<Msg>.None) is .Some(msg) { a.update(msg.clone()) } }
+    if number_at(host, "chosen") is .Some(n) && n == a.asked {
+        let at = number_at(host, "choice") ?? -1
+        let choices = std.mem.replace(mut a.choices, [])
+        if at >= 0 && at.to_u64() < choices.len() { a.update(choices[at.to_u64()].clone()) }
+    }
     if host.get_first_view("message") is .Some(got) { a.take_whole(got) }
-    if flag_at(host, "back") { a.update(.Back) }
+    if host.get_first_view("peek") is .Some(_) { a.peek = flag_at(host, "peek") && a.deep(); a.unpull() }
+    if flag_at(host, "back") { a.peek = false; a.update(.Back) }
+    if flag_at(host, "interrupted") { a.unswipe(); a.unpull() }
+    if flag_at(host, "background") { a.finish_undo() }
+    let gone = text_at(host, "remove")
+    if !gone.is_empty() { a.update(.Delete { id: gone }) }
+}
+
+/// The server took an action.
+fn App.did(mut a: App, sent: std.json.Value, made: str) {
+    let id = text_at(sent, "id")
+    match text_at(sent, "action") {
+        "session.archive" => a.archived(id)
+        "thing.delete" | "workspace.delete" => {
+            let key = act_key(sent)
+            let title: Option<str> = .None
+            for x in a.acts { if x.key == key { title = .Some(x.title.clone()) } }
+            if title is .Some(name) { a.offer_undo(id, name, true, false) }
+        }
+        // It was for a new session, which starts in it.
+        "workspace.new" => if a.from_new() {
+            a.space = ""
+            a.typing = .Nothing
+            a.expanded = .None
+            a.sheet = .New
+            if made.is_empty() { return }
+            if a.world.workspace_ix(made) is .None { a.world.workspaces.push(Workspace { id: made.clone(), name: text_at(sent, "name"), parent: id, private: false }) }
+            a.fresh.workspace = made.clone()
+        }
+        _ => ()
+    }
 }
 
 /// Another server's Things, or another person's, must not stay on screen.
 fn App.forget(mut a: App) {
     a.world = World {}
     a.seen = ""
-    a.thing = ""
-    a.device = ""
     a.prompt = ""
     a.search = ""
-    a.leave()
+    a.person = ""
+    a.trail = []
+    a.open_session("")
+    a.starting = false
+    a.opening = ""
+    a.launches = []
+    a.acts = []
+    a.undo = .None
+    a.stopping = []
+    a.archiving = []
+    a.space = ""
+    a.loaded = Set.new<str>()
+    a.advance_at = 0
+    a.reply = Reply {}
+    a.parked = []
     a.drafts = Map.new<str, str>()
     a.pending = []
     a.answered = []
     a.answering = .None
     a.asking = .None
+    a.choices = []
     a.previews = Map.new<str, str>()
     a.actions.clear()
 }
 
 /// Puts back what an action took away on the way to a server that didn't take it.
-fn App.undo(mut a: App, failed: std.json.Value, unknown: bool) {
+fn App.take_back(mut a: App, failed: std.json.Value, unknown: bool) {
     let id = text_at(failed, "id")
+    let key = act_key(failed)
+    a.acts.retain(|x| x.key != key)
     match text_at(failed, "action") {
         "session.send" => {
             let client = text_at(failed, "client_id")
             if unknown {
-                for i in 0..a.pending.len() { if a.pending[i].client == client { a.pending[i].unsure = true } }
+                let found = false
+                for i in 0..a.pending.len() { if a.pending[i].client == client { a.pending[i].unsure = true; found = true } }
+                // The first message of a session that no snapshot had yet.
+                if !found && a.world.session_ix(id) is .None { a.pending.push(Pending { client, session: id, text: text_at(failed, "text"), after: "", since: 0, unsure: true }) }
                 // The same snapshot again must count as news.
                 a.seen = ""
                 return
             }
             let before = a.pending.len()
             a.pending.retain(|p| p.client != client)
-            if a.pending.len() < before { a.back_to_draft(id, text_at(failed, "text")) }
+            if a.pending.len() < before || a.world.session_ix(id) is .None { a.back_to_draft(id, text_at(failed, "text")) }
         }
-        "session.approve" => {
+        "session.approve" | "session.answer" => {
             let request = text_at(failed, "request")
             let key = "$id/$request"
             let before = a.answered.len()
             a.answered.retain(|x| x.key != key)
-            if a.answered.len() < before { a.done -= std.num.min(a.done, 1) }
+            if a.answered.len() < before && text_at(failed, "action") == "session.approve" { a.done -= std.num.min(a.done, 1) }
             if a.answering is .Some(x) && x.session == id && x.request == request { a.answering = .None }
         }
-        "session.new" => { a.starting = false; a.sheet = .New }
+        "session.new" => {
+            let (prompt, open) = if a.launches.is_empty() { ("", true) } else { (a.launches[0].prompt.clone(), a.launches[0].open) }
+            if !a.launches.is_empty() { a.launches = [x.clone() for x in a.launches.view_of()[1..a.launches.len()]] }
+            if !prompt.is_empty() { a.prompt = if a.prompt.trim().is_empty() { prompt } else { "$prompt\n\n${a.prompt}" } }
+            if open { a.starting = false; a.sheet = .New }
+        }
+        "session.stop" => a.stopping.retain(|x| x.session != id)
+        // It never left, so the next snapshot has it again.
+        "session.archive" => {
+            a.archiving.retain(|x| x != id)
+            a.seen = ""
+        }
+        "workspace.rename" => {
+            a.seen = ""
+            if a.sheet == .Closed && a.here() == .Workspace && a.here_id() == id { a.space = text_at(failed, "name"); a.sheet = .Rename }
+        }
+        "workspace.new" => if a.space.is_empty() {
+            a.space = text_at(failed, "name")
+            if a.sheet == .Closed && !a.world.workspaces.is_empty() { a.above = id; a.sheet = .Space }
+        }
         "secret.submit" => a.saving = false
+        "share.add" => if a.person.is_empty() { a.person = text_at(failed, "name") }
         _ => ()
     }
 }
@@ -338,10 +580,29 @@ pub fn App.settle(mut a: App, live: bool) {
         a.workspace = if a.world.workspaces.is_empty() { "" } else { a.world.workspaces[0].id.clone() }
     }
     a.enter()
-    if live && !a.session.is_empty() && a.world.session_ix(a.session) is .None { a.leave() }
-    if a.world.thing_ix(a.thing) is .None { a.thing = "" }
-    if a.world.device_ix(a.device) is .None { a.device = "" }
+    if !a.swiped.is_empty() && a.world.session_ix(a.swiped) is .None { a.unswipe() }
+    if live {
+        let left = [Spot { place: s.place, id: s.id.clone() } for s in a.trail if a.world.has(s)]
+        a.trail = move left
+        if a.here() != .Session && !a.session.is_empty() { a.open_session("") }
+    }
     if (a.ask_id() ?? "") != a.secret_for { a.drop_secret() }
+    // The question that was being answered is gone.
+    if a.typing == .Reply && a.inquiry_card() != a.reply.card { a.typing = .Nothing }
+    if live {
+        let asked: Vec<str> = []
+        for s in a.world.sessions { for x in s.inquiries { asked.push("${s.id}/${x.id}") } }
+        a.parked.retain(|r| asked.contains(r.card))
+        if !asked.contains(a.reply.card) { a.reply = Reply {} }
+    }
+    // A turn that began since is another one. One that waits has no start yet, and is still the same when it gets one.
+    let ending: Vec<Stopping> = []
+    for x in a.stopping {
+        let .Some(i) = a.world.session_ix(x.session) else { continue }
+        let (began, busy) = (a.world.sessions[i].turn_started_at, a.world.sessions[i].busy())
+        if busy && (x.turn == 0 || began == 0 || began == x.turn) { ending.push(Stopping { session: x.session.clone(), turn: if x.turn == 0 { began } else { x.turn }, at: x.at }) }
+    }
+    a.stopping = move ending
     a.deliver(live)
     let (world, now) = (a.world.sessions.len(), a.now)
     a.answered.retain(|x| now - x.at < ANSWER_MS)
@@ -350,13 +611,14 @@ pub fn App.settle(mut a: App, live: bool) {
     a.previews = move previews
 }
 
-/// The server made the new session, so its first message can go.
+/// The server made the new session, so its first message can go, also when the person didn't wait for it.
 fn App.begin(mut a: App, id: str) {
-    a.opening = id.clone()
-    let said = a.prompt.trim()
-    a.prompt = ""
+    if a.launches.is_empty() { return }
+    let (said, open) = (a.launches[0].prompt.trim(), a.launches[0].open)
+    a.launches = [x.clone() for x in a.launches.view_of()[1..a.launches.len()]]
+    if open { a.opening = id.clone() }
     if !said.is_empty() { a.post_message(id, said, "", 0) }
-    a.enter()
+    if open { a.enter() }
 }
 
 /// Opens the session that was just started, as soon as a snapshot has it.
@@ -366,8 +628,7 @@ fn App.enter(mut a: App) {
     a.starting = false
     a.opening = ""
     a.sheet = .Closed
-    a.tab = .Sessions
-    a.open_session(id)
+    a.go(.Session, id)
 }
 
 /// Drops the messages that the server's transcript has by now, and puts back the ones that never got there.
@@ -386,6 +647,10 @@ fn App.deliver(mut a: App, live: bool) {
                 let later = match from { .Some(at) => k >= at, .None => p.since == 0 || rows[k].at > p.since }
                 // The same words sent twice are two messages.
                 if later && used.insert("${p.session}/${rows[k].id}") { there = true; break }
+            }
+            // It arrived, and waits for the turn before it.
+            for q in a.world.sessions[i].queued {
+                if !there && q.text.trim() == p.text && (p.since == 0 || q.at == 0 || q.at > p.since) && used.insert("${p.session}/${q.id}") { there = true }
             }
         } else if live && !p.unsure && p.session != a.opening { continue }
         if there { continue }
@@ -420,6 +685,8 @@ fn App.drop_secret(mut a: App) {
 }
 
 fn App.open_session(mut a: App, id: str) {
+    a.unswipe()
+    a.unpull()
     a.drop_secret()
     a.session = id.clone()
     a.typing = .Nothing
@@ -436,11 +703,55 @@ fn App.open_session(mut a: App, id: str) {
     if a.topic == .Session { a.notice = "" }
 }
 
-/// Back to the list.
-fn App.leave(mut a: App) {
-    a.open_session("")
-    a.starting = false
-    a.opening = ""
+// --- Getting around ---
+
+/// What is open, and which one of it.
+pub fn App.here(a: App) -> Place { if a.trail.is_empty() { .Root } else { a.trail[a.trail.len() - 1].place } }
+pub fn App.here_id(a: App) -> str { if a.trail.is_empty() { "" } else { a.trail[a.trail.len() - 1].id.clone() } }
+
+/// Whether there is anything to go back from.
+pub fn App.deep(a: App) -> bool { a.sheet != .Closed || a.starting || !a.trail.is_empty() }
+
+fn App.go(mut a: App, place: Place, id: str) {
+    a.typing = .Nothing
+    a.sheet = .Closed
+    a.expanded = .None
+    a.person = ""
+    if place == .Root { a.trail = [] }
+    else if a.here() != place || a.here_id() != id { a.trail.push(Spot { place, id: id.clone() }) }
+    if place == .Workspace { a.workspace = id.clone() }
+    if a.topic == .App { a.notice = "" }
+    a.open_session(if place == .Session { id.clone() } else { "" })
+}
+
+fn App.back(mut a: App) {
+    a.typing = .Nothing
+    a.expanded = .None
+    if a.sheet != .Closed {
+        let next: Sheet = if a.from_new() { .New } else { .Closed }
+        if a.sheet == .Space || a.sheet == .Rename { a.space = "" }
+        a.sheet = next
+        // Back to where they were typing.
+        if next == .New { a.typing = .Prompt }
+        return
+    }
+    if a.starting {
+        a.starting = false
+        a.opening = ""
+        for x in mut a.launches { x.open = false }
+        return
+    }
+    a.trail.truncate(a.trail.len() - std.num.min(a.trail.len(), 1))
+    a.person = ""
+    a.open_session(if a.here() == .Session { a.here_id() } else { "" })
+}
+
+/// Whether the sheet for a new workspace goes back to New Session.
+pub fn App.from_new(a: App) -> bool { a.sheet == .Space && a.for_new }
+
+/// Whether what a page shows still exists.
+fn World.has(w: World, s: Spot) -> bool {
+    match s.place { .Workspace => w.workspace_ix(s.id) is .Some(_), .Session => w.session_ix(s.id) is .Some(_), .Thing => w.thing_ix(s.id) is .Some(_), .Device => w.device_ix(s.id) is .Some(_), _ => true }
 }
 
 pub fn App.current(a: App) -> Option<u64> { if a.session.is_empty() { .None } else { a.world.session_ix(a.session) } }
@@ -463,48 +774,81 @@ pub fn App.open_approvals(a: App, s: Session) -> Vec<u64> {
     out
 }
 
-/// The approval that should be on screen now, as "session/request", or empty.
+/// The questions of `s` that nobody has answered here yet.
+fn App.open_inquiries(a: App, s: Session) -> Vec<u64> {
+    [i for i in 0..s.inquiries.len() if !s.inquiries[i].questions.is_empty() && !a.answered.any({ x => x.key == "${s.id}/${s.inquiries[i].id}" })]
+}
+pub fn App.open_inquiry(a: App, s: Session) -> Option<u64> { let open = a.open_inquiries(s); if open.is_empty() { .None } else { .Some(open[0]) } }
+
+/// How many things `s` still waits for a person to answer here.
+pub fn App.asks(a: App, s: Session) -> u64 { a.open_approvals(s).len() + a.open_inquiries(s).len() + (if s.ask is .Some(_) { 1u64 } else { 0u64 }) }
+
+/// The same as "session/request", or empty. An approval goes before it.
+fn App.inquiry_card(a: App) -> str {
+    let .Some(i) = a.current() else { return "" }
+    if !a.open_approvals(a.world.sessions[i]).is_empty() { return "" }
+    match a.open_inquiry(a.world.sessions[i]) { .Some(k) => "${a.session}/${a.world.sessions[i].inquiries[k].id}", .None => "" }
+}
+
+/// The approval or question that should be on screen now, as "session/request", or empty.
 fn App.due(a: App) -> str {
-    if a.tab != .Sessions || a.sheet != .Closed || a.typing != .Nothing || a.answering is .Some(_) { return "" }
+    if a.sheet != .Closed || (a.typing != .Nothing && a.typing != .Reply) || a.answering is .Some(_) { return "" }
     let .Some(i) = a.current() else { return "" }
     let open = a.open_approvals(a.world.sessions[i])
-    if open.is_empty() { "" } else { "${a.session}/${a.world.sessions[i].approvals[open[0]].id}" }
+    if open.is_empty() { a.inquiry_card() } else { "${a.session}/${a.world.sessions[i].approvals[open[0]].id}" }
 }
 
 /// Whether the approval on screen has been there long enough to be answered.
 pub fn App.ready(a: App) -> bool { !a.card.is_empty() && a.ms - a.card_at >= SETTLE_MS }
 
+/// How bright the buttons of the card on screen are, from `DIM` to 1 for when they take taps.
+pub fn App.lit(a: App) -> f32 {
+    if a.ready() { return 1.0 }
+    let left = if a.card.is_empty() { SETTLE_MS } else { SETTLE_MS - (a.ms - a.card_at) }
+    // Never quite 1, because it is still asleep.
+    std.num.min(DIM + (1.0 - DIM) * (1.0 - std.num.clamp(left.to_f32() / LIGHT_MS.to_f32(), 0.0, 1.0)), 0.99)
+}
+
 /// Whether an approval changes by itself soon, so frames must keep coming.
-pub fn App.turning(a: App) -> bool { a.answering is .Some(_) || (!a.card.is_empty() && !a.ready()) }
+pub fn App.turning(a: App) -> bool { !a.copied.is_empty() || a.answering is .Some(_) || a.advance_at > 0 || (!a.card.is_empty() && !a.ready()) }
 
 /// Moves on from an answered approval to the next one when it's time. True when that changes the screen.
 pub fn App.watch(mut a: App, was_ready: bool) -> bool {
     let changed = false
     let over = false
+    let ms = a.ms
+    let stops = a.stopping.len()
+    a.stopping.retain(|x| ms - x.at < STOP_MS)
+    if a.stopping.len() != stops { changed = true }
+    if !a.copied.is_empty() && ms - a.copied_at >= COPIED_MS { a.copied = ""; changed = true }
+    else if a.toast && a.toast_shade() < 1.0 { changed = true }
+    if a.undo is .Some(u) && a.ms - u.at >= UNDO_MS { a.finish_undo(); changed = true }
+    if a.advance_at > 0 && a.ms >= a.advance_at {
+        a.advance_at = 0
+        if a.inquiry() is .Some(_) && a.replied() { a.go_on(); changed = true }
+    }
     if a.answering is .Some(x) {
         let listed = false
-        if a.world.session_ix(x.session) is .Some(i) { for y in a.world.sessions[i].approvals { if y.id == x.request { listed = true } } }
+        if a.world.session_ix(x.session) is .Some(i) { for y in a.world.sessions[i].approvals { if y.id == x.request { listed = true } }; for y in a.world.sessions[i].inquiries { if y.id == x.request { listed = true } } }
         let gone_at = if listed { 0 } else if x.gone_at == 0 { a.ms } else { x.gone_at }
         over = a.ms - x.at >= HOLD_MS && (listed || a.ms - gone_at >= SETTLE_MS)
-        if gone_at != x.gone_at { a.answering = .Some(Answering { session: x.session.clone(), request: x.request.clone(), allow: x.allow, said: x.said.clone(), at: x.at, gone_at }) }
+        if gone_at != x.gone_at { a.answering = .Some(Answering { session: x.session.clone(), request: x.request.clone(), word: x.word.clone(), said: x.said.clone(), at: x.at, gone_at }) }
     }
     if over { a.answering = .None; changed = true }
     let due = a.due()
-    if due != a.card { a.card = due; a.card_at = a.ms; changed = true }
+    if due != a.card {
+        a.card = due.clone()
+        a.card_at = a.ms
+        changed = true
+        if !due.is_empty() && due == a.inquiry_card() && due != a.reply.card { a.begin_reply(due) }
+    }
     if a.done > 0 && a.answering is .None && a.typing == .Nothing && a.card.is_empty() { a.done = 0 }
-    changed || was_ready != a.ready()
-}
-
-/// How many sessions wait for a person, for the badge on the tab.
-pub fn App.waiting(a: App) -> u64 {
-    let n: u64 = 0
-    for s in a.world.sessions { if s.waiting() > 0 { n += 1 } }
-    n
+    changed || was_ready != a.ready() || (!a.card.is_empty() && !a.ready() && a.lit() > DIM)
 }
 
 /// Whether something is about to change, so the host looks again soon.
 pub fn App.busy(a: App) -> bool {
-    if a.starting || !a.pending.is_empty() { return true }
+    if a.starting || !a.launches.is_empty() || !a.pending.is_empty() || a.undo is .Some(_) || !a.archiving.is_empty() { return true }
     for s in a.world.sessions { if s.busy() { return true } }
     false
 }
@@ -513,18 +857,109 @@ fn App.core(mut a: App, action: str, id: str, rest: str) {
     a.actions.push("{\"action\":\"$action\",\"id\":${quoted(id)}$rest}")
 }
 
+/// What an action is about, or empty for one that may be asked twice.
+fn act_key(v: std.json.Value) -> str {
+    let id = text_at(v, "id")
+    match text_at(v, "action") {
+        "grant.approve" | "grant.revoke" => "grant/$id"
+        "widget.action" => "widget/$id/${text_at(v, "tap")}"
+        "share.private" => "private/$id"
+        "share.set" | "share.remove" => "role/$id/${text_at(v, "name")}"
+        "session.unarchive" => "archive/$id"
+        "workspace.new" => "workspace"
+        "workspace.rename" => "rename/$id"
+        "thing.delete" | "workspace.delete" | "thing.restore" => "gone/$id"
+        _ => ""
+    }
+}
+
+/// Asks the server once. False when it is still busy with the same thing, or can't be asked.
+fn App.act(mut a: App, action: str, id: str, rest: str) -> bool {
+    let body = std.json.Value.parse("{\"action\":\"$action\",\"id\":${quoted(id)}$rest}") ?? std.json.Value.Null
+    let key = act_key(body)
+    if !a.doing(key).is_empty() || !a.reachable() { return false }
+    let title = match action {
+        "thing.delete" => match a.world.thing_ix(id) { .Some(i) => a.world.things[i].name.clone(), .None => "" }
+        "workspace.delete" => match a.world.workspace_ix(id) { .Some(i) => a.world.workspaces[i].name.clone(), .None => "" }
+        _ => ""
+    }
+    a.acts.push(Acting { key, action: action.clone(), title })
+    a.core(action, id, rest)
+    true
+}
+
+/// The action under way for `key`, or empty; see `act_key`.
+pub fn App.doing(a: App, key: str) -> str {
+    for x in a.acts { if x.key == key { return x.action.clone() } }
+    ""
+}
+
+/// Whether the turn of a session was told to stop and hasn't yet.
+pub fn App.stops(a: App, id: str) -> bool { a.stopping.any({ x => x.session == id }) }
+
+/// The time that running turns are measured against. It stands still while the server is away.
+pub fn App.turn_now(a: App) -> i64 { if a.link == .Live { a.now } else { a.live_at } }
+
+/// Whether the address in use would send the token in the clear.
+pub fn App.is_unsafe(a: App) -> bool { !a.server.is_empty() && !safe_for_secrets(a.server) }
+
 /// True when the server can be asked now. Otherwise it says so, and nothing typed is lost.
 fn App.reachable(mut a: App) -> bool {
+    if a.is_unsafe() { a.tell(UNSAFE, .Link); return false }
     if a.link == .Live { return true }
     a.tell(match a.link { .Offline => "Couldn't reach the server", .SignIn => "Sign in first", _ => "Still connecting" }, .Link)
     false
 }
 
 /// Asks before something that is hard to undo; see `CONFIRM_URL`.
-fn App.ask(mut a: App, title: str, message: str, button: str, move msg: Msg) {
+fn App.ask(mut a: App, title: str, message: str, button: str, move msg: Msg, danger: bool = true) {
     a.asked += 1
+    a.choices = []
     a.asking = .Some(move msg)
-    a.urls.push("${CONFIRM_URL}{\"n\":${a.asked},\"title\":${quoted(title)},\"message\":${quoted(message)},\"button\":${quoted(button)}}")
+    a.urls.push("${CONFIRM_URL}{\"n\":${a.asked},\"title\":${quoted(title)},\"message\":${quoted(message)},\"button\":${quoted(button)},\"danger\":$danger}")
+}
+
+/// One line of a menu, with an SF Symbol.
+struct Item { label: str, symbol: str, msg: Msg, danger: bool = false }
+
+/// Opens the system's own menu, at the finger when that is what asked for it; see `MENU_URL`.
+fn App.menu(mut a: App, title: str, at: Option<(f32, f32)>, items: Vec<Item>, lift: Option<(ui.Rect, f32)> = Option.None) {
+    a.asked += 1
+    a.asking = .None
+    a.choices = [x.msg.clone() for x in items]
+    let place = match at { .Some((x, y)) => "\"x\":$x,\"y\":$y,", .None => "" }
+    let lines = ["{\"label\":${quoted(x.label)},\"symbol\":${quoted(x.symbol)},\"danger\":${x.danger}}" for x in items]
+    let up = match lift { .Some((r, round)) => "\"lift\":{\"x\":${r.x},\"y\":${r.y},\"w\":${r.w},\"h\":${r.h},\"r\":$round},", .None => "" }
+    a.urls.push("${MENU_URL}{\"n\":${a.asked},\"title\":${quoted(title)},$place$up\"choices\":[${std.text.join(lines, ",")}]}")
+}
+
+/// What can be done with the open workspace. Its name is right over this.
+fn App.workspace_menu(mut a: App) {
+    let id = a.here_id()
+    // It is on its way out.
+    if a.world.workspace_ix(id) is .None || !a.doing("gone/$id").is_empty() { return }
+    a.typing = .Nothing
+    a.menu("", .None, [
+        Item { label: "New workspace", symbol: "plus", msg: .Open { sheet: .Space } }
+        Item { label: "Rename workspace", symbol: "pencil", msg: .Open { sheet: .Rename } }
+        Item { label: "Delete workspace", symbol: "trash", msg: .Delete { id }, danger: true }
+    ])
+}
+
+/// What can be done with a message. The menu keeps its text, because another one can have its place by the time of the tap.
+fn App.message_menu(mut a: App, text: str, at: (f32, f32), on: ui.Rect) {
+    // A reply has no bubble, so what stands out gets some room around the words.
+    let lift: (ui.Rect, f32) = if on.w > a.w - SIDE * 2.0 - BESIDE { (ui.Rect.new(on.x - 8.0, on.y - 6.0, on.w + 16.0, on.h + 12.0), 12.0) } else { (on, 18.0) }
+    a.bump()
+    a.menu("", .Some(at), [Item { label: "Copy", symbol: "doc.on.doc", msg: .CopyText { text: text.clone() } }, Item { label: "Share", symbol: "square.and.arrow.up", msg: .ShareText { text: text.clone() } }], .Some(lift))
+}
+
+/// What can be done with a session from its row in a list.
+fn App.row_menu(mut a: App, session: str, at: (f32, f32), on: ui.Rect) {
+    let .Some(i) = a.world.session_ix(session) else { return }
+    let title = a.world.sessions[i].title.clone()
+    a.bump()
+    a.menu(title, .Some(at), [Item { label: "Rename", symbol: "pencil", msg: .RenameRow { session: session.clone() } }, Item { label: "Archive", symbol: "archivebox", msg: .ArchiveRow { session: session.clone() } }], .Some((ui.Rect.new(on.x + LIST_PAD, on.y, on.w - LIST_PAD * 2.0, on.h), 10.0)))
 }
 
 /// The web page behind a Thing, or empty when it has none.
@@ -539,40 +974,81 @@ pub fn App.update(mut a: App, move msg: Msg) {
     a.unlaid = true
     if !(msg is .Copy { .. }) { a.copied = "" }
     match move msg {
-        .Show { tab } => {
-            if tab == a.tab { a.thing = ""; a.device = "" }
-            a.tab = tab
-            a.leave()
-        }
-        .Pick { id } => { a.workspace = move id; a.thing = ""; a.expanded = .None }
+        .Go { place, id } => a.go(place, id)
         .OpenThing { id } => {
             let .Some(i) = a.world.thing_ix(id) else { return }
             let page = page_of(a.world.things[i], a.server)
-            if page.is_empty() { a.thing = move id; a.raw = false } else { a.urls.push(page) }
+            if page.is_empty() { a.go(.Thing, id); return }
+            a.typing = .Nothing
+            a.urls.push("$PAGE_URL{\"id\":${quoted(id)},\"name\":${quoted(a.world.things[i].name)},\"url\":${quoted(page)}}")
         }
-        .ViewThing { id } => { a.thing = move id; a.raw = false }
-        .CloseThing => a.thing = ""
-        .Raw => a.raw = !a.raw
         .CopyThing => {
-            let .Some(i) = a.world.thing_ix(a.thing) else { return }
-            let note = if a.raw { "" } else { a.world.things[i].note() }
-            let text = if note.is_empty() { a.world.things[i].toml.clone() } else { note }
+            let .Some(i) = a.world.thing_ix(a.here_id()) else { return }
+            let note = a.world.things[i].note()
             a.copied = "unit"
-            a.urls.push("${COPY_URL}$text")
+            a.copied_at = a.ms
+            a.toast = false
+            a.urls.push("${COPY_URL}${if note.is_empty() { a.world.things[i].toml.clone() } else { note }}")
         }
         .Private { on } => {
-            let .Some(i) = a.world.workspace_ix(a.workspace) else { return }
-            let (id, name, up) = (a.workspace.clone(), a.world.workspaces[i].name.clone(), a.world.path(a.world.workspaces[i].parent))
+            let .Some(i) = a.world.workspace_ix(a.here_id()) else { return }
+            let (id, name, up) = (a.here_id(), a.world.workspaces[i].name.clone(), a.world.path(a.world.workspaces[i].parent))
             if on { a.ask("Make '$name' private?", "People who can see it because of $up will lose access.", "Make private", .SetPrivate { workspace: id, on }) }
-            else { a.ask("Share '$name' with $up?", "Everyone with access to $up will be able to see it.", "Share", .SetPrivate { workspace: id, on }) }
+            else { a.ask("Share '$name' with $up?", "Everyone with access to $up will be able to see it.", "Share", .SetPrivate { workspace: id, on }, false) }
         }
-        .SetPrivate { workspace, on } => if a.reachable() { a.core("share.private", workspace, ",\"private\":$on") }
-        .OpenSession { id } => { a.tab = .Sessions; a.open_session(id) }
-        .Back => {
-            if a.sheet != .Closed { a.sheet = .Closed; a.expanded = .None; a.typing = .Nothing }
-            else if a.tab == .Sessions { a.leave() }
-            else { a.thing = ""; a.device = "" }
+        .SetPrivate { workspace, on } => { let _ = a.act("share.private", workspace, ",\"private\":$on") }
+        .Role { name, role } => {
+            let id = a.here_id()
+            if a.act("share.set", id, ",\"name\":${quoted(name)},\"role\":${quoted(role)}") { a.expanded = .None }
         }
+        .NewWorkspace => {
+            let name = a.space.trim()
+            if name.is_empty() { a.typing = .Space; return }
+            let above = if a.sheet == .Space { a.above.clone() } else { a.workspace.clone() }
+            if a.act("workspace.new", above, ",\"name\":${quoted(name)}") {
+                a.typing = .Nothing
+                // For a new session it waits here until the server has made it; see `App.did`.
+                if a.from_new() { a.expanded = .None; return }
+                a.space = ""
+                if a.sheet == .Space { a.sheet = .Closed; a.expanded = .None }
+            }
+        }
+        .RenameSpace => {
+            let id = a.here_id()
+            let name = a.space.trim()
+            let .Some(i) = a.world.workspace_ix(id) else { return }
+            if name.is_empty() || (name != a.world.workspaces[i].name && !a.act("workspace.rename", id, ",\"name\":${quoted(name)}")) { return }
+            a.world.workspaces[i].name = name
+            a.space = ""
+            a.typing = .Nothing
+            a.sheet = .Closed
+        }
+        .RenameRow { session } => {
+            let .Some(i) = a.world.session_ix(session) else { return }
+            a.open_sheet(.Rename)
+            a.space = ""
+            a.renaming = session.clone()
+            a.name = a.world.sessions[i].title.clone()
+            a.typing = .Name
+        }
+        .WorkspaceMenu => a.workspace_menu()
+        .Delete { id } => a.ask_delete(id)
+        .DeleteNow { action, id } => { let _ = a.act(action, id, "") }
+        .AddPerson => {
+            let name = a.person.trim()
+            if name.is_empty() || !a.reachable() { return }
+            let id = a.here_id()
+            a.core("share.add", id, ",\"name\":${quoted(name)},\"role\":\"member\"")
+            a.person = ""
+            a.typing = .Nothing
+        }
+        .Unshare { name } => {
+            let id = a.here_id()
+            let .Some(i) = a.world.workspace_ix(id) else { return }
+            a.ask("Remove '$name'?", "They lose the role they were given in ${a.world.workspaces[i].name}.", "Remove", .UnshareNow { workspace: id, name })
+        }
+        .UnshareNow { workspace, name } => { let _ = a.act("share.remove", workspace, ",\"name\":${quoted(name)}") }
+        .Back => a.back()
         .Latest => a.follow = true
         // What was tapped stays where it is.
         .Fold { key } => { if !a.unfolded.insert(key.clone()) { let _ = a.unfolded.remove(key) }; a.follow = false }
@@ -588,9 +1064,17 @@ pub fn App.update(mut a: App, move msg: Msg) {
             }
         }
         .Copy { page, piece } => a.clip(page, piece)
+        .CopyText { text } => {
+            a.copied = "text"
+            a.copied_at = a.ms
+            a.toast = true
+            a.urls.push("${COPY_URL}$text")
+        }
+        .ShareText { text } => a.urls.push("${SHARE_URL}$text")
         .Link { url } => if url.starts_with("https://") || url.starts_with("http://") { a.urls.push(url) }
         .Type { field } => {
             a.typing = field
+            a.advance_at = 0
             if field == .Secret { a.secret_for = a.ask_id() ?? "" }
         }
         .Send => { let text = a.draft(); if a.say_to_session(text) { let id = a.session.clone(); let _ = a.drafts.remove(id) } }
@@ -600,39 +1084,62 @@ pub fn App.update(mut a: App, move msg: Msg) {
             for p in a.pending { if p.session == a.session && p.text == text { return } }
             let _ = a.say_to_session(text)
         }
-        .Stop => if a.reachable() { let id = a.session.clone(); a.core("session.stop", id, "") }
-        .Answer { request, allow, always } => {
+        .Stop => {
+            let .Some(i) = a.current() else { return }
+            let id = a.session.clone()
+            if a.stops(id) || !a.reachable() { return }
+            a.core("session.stop", id, "")
+            a.stopping.push(Stopping { session: id, turn: a.world.sessions[i].turn_started_at, at: a.ms })
+        }
+        .Answer { request, allow } => {
             // Only the request that is on screen, and only once it has been there for a moment.
             if a.card != "${a.session}/$request" || !a.ready() || !a.reachable() { return }
             let id = a.session.clone()
             let said = ""
-            if a.current() is .Some(i) { for x in a.world.sessions[i].approvals { if x.id == request { said = x.name() } } }
-            a.core("session.approve", id, ",\"request\":${quoted(request)},\"allow\":$allow,\"always\":$always")
+            if a.current() is .Some(i) { for x in a.world.sessions[i].approvals { if x.id == request { said = x.about() } } }
+            a.core("session.approve", id, ",\"request\":${quoted(request)},\"allow\":$allow,\"always\":false")
             a.answered.push(Answered { key: "$id/$request", at: a.now })
-            a.answering = .Some(Answering { session: id, request, allow, said, at: a.ms })
+            a.answering = .Some(Answering { session: id, request, word: if allow { "Allowed" } else { "Denied" }, said, at: a.ms })
             a.card = ""
             a.done += 1
+        }
+        .Suggest { label } => a.suggest(label)
+        .Reply => a.next_question()
+        .Skip => a.skip_question()
+        .Earlier => if a.inquiry() is .Some(_) && a.ready() && a.reply.step > 0 { let to = a.reply.step - 1; a.turn_to(to) }
+        .Unqueue { id } => {
+            let .Some(i) = a.current() else { return }
+            if !a.reachable() { return }
+            let session = a.session.clone()
+            a.core("session.unqueue", session, ",\"message_id\":${quoted(id)}")
+            a.world.sessions[i].queued.retain(|q| q.id != id)
+            // It is only gone from the screen, so the same snapshot again must count as news.
+            a.seen = ""
         }
         .Open { sheet } => a.open_sheet(sheet)
         .Expand { slot } => { a.typing = .Nothing; a.expanded = if a.expanded == .Some(slot) { .None } else { .Some(slot) } }
         .Choose { slot, id } => a.choose(slot, id)
         .Start => a.start()
         .Rename => a.rename()
-        .Archive => {
-            let .Some(i) = a.current() else { return }
-            let (id, name) = (a.session.clone(), a.world.sessions[i].title.clone())
-            a.ask("Archive '$name'?", "It leaves your list of sessions.", "Archive", .ArchiveNow { session: id })
+        .Archive => { let id = a.session.clone(); a.bump(); a.archive_session(id) }
+        // A swipe all the way was felt when it got there.
+        .ArchiveRow { session } => { if !a.swipes_away() { a.bump() }; a.unswipe(); a.archive_session(session) }
+        .Unswipe => a.unswipe()
+        .Undo => {
+            let .Some(u) = a.undo else { return }
+            let (id, sent) = (u.id.clone(), u.sent)
+            // The server deleted it, so nothing needs to wait for the next snapshot.
+            a.acts.retain(|x| !x.done || x.key != "gone/$id")
+            if !sent || a.act("thing.restore", id, "") { a.undo = .None }
         }
-        .ArchiveNow { session } => if a.reachable() { a.core("session.archive", session, ""); let _ = a.drafts.remove(session); a.leave() }
+        .Unarchive { session } => { let _ = a.act("session.unarchive", session, "") }
         .SecretSave => a.save_secret()
         .SecretDecline => {
             let .Some(ask) = a.ask_id() else { return }
             a.drop_secret()
             if a.reachable() { let id = a.session.clone(); a.core("secret.decline", id, ",\"secret\":${quoted(ask)}") }
         }
-        .OpenDevice { id } => a.device = move id
-        .CloseDevice => a.device = ""
-        .Approve { id } => if a.reachable() { a.core("grant.approve", id, "") }
+        .Approve { id } => { let _ = a.act("grant.approve", id, "") }
         .Remove { grant } => {
             for g in a.world.grants {
                 if g.id != grant { continue }
@@ -642,8 +1149,8 @@ pub fn App.update(mut a: App, move msg: Msg) {
                 return
             }
         }
-        .RemoveNow { grant } => if a.reachable() { a.core("grant.revoke", grant, "") }
-        .Act { widget, action } => if a.reachable() { a.core("widget.action", widget, ",\"tap\":${quoted(action)}") }
+        .RemoveNow { grant } => { let _ = a.act("grant.revoke", grant, "") }
+        .Act { widget, action } => { let _ = a.act("widget.action", widget, ",\"tap\":${quoted(action)}") }
         .Configure => { a.typing = .Nothing; a.urls.push(CONFIGURE_URL.clone()) }
         .Reconnect => { a.link = .Connecting; a.notice = ""; a.urls.push(RECONNECT_URL.clone()) }
         // Looks at everything again, without saying that the connection is gone.
@@ -652,6 +1159,166 @@ pub fn App.update(mut a: App, move msg: Msg) {
         .Hush => a.notice = ""
         .ClearSearch => { a.search = ""; a.typing = .Nothing }
     }
+}
+
+// --- Archiving ---
+
+fn App.unswipe(mut a: App) { a.swiped = ""; a.swipe = 0.0 }
+fn App.unpull(mut a: App) { a.pulled = 0.0; a.pulling = false; a.pull_speed = 0.0; a.slack = 0.0 }
+
+/// Hides a session until the time for Undo is over; see `App.finish_undo`. So taking it back costs a running turn nothing.
+fn App.archive_session(mut a: App, id: str) {
+    let .Some(i) = a.world.session_ix(id) else { return }
+    if a.hides(id) || !a.reachable() { return }
+    let (title, busy) = (a.world.sessions[i].title.clone(), a.world.sessions[i].busy())
+    if a.session == id { a.sheet = .Closed; a.back() }
+    a.offer_undo(id, title, false, busy)
+}
+
+fn App.offer_undo(mut a: App, id: str, title: str, sent: bool, busy: bool) {
+    // There is one pill, so the one before it can't be taken back any more.
+    a.finish_undo()
+    a.undo = .Some(Undo { id: id.clone(), title: title.clone(), at: a.ms, sent, busy })
+}
+
+/// The time for Undo is over. A session that was only hidden is archived now, which also ends its turn.
+fn App.finish_undo(mut a: App) {
+    let .Some(u) = std.mem.replace(mut a.undo, Option<Undo>.None) else { return }
+    if u.sent { return }
+    let .Some(i) = a.world.session_ix(u.id) else { return }
+    // Someone gave it work since, which nobody here agreed to end.
+    if a.world.sessions[i].busy() && !u.busy { a.tell("'${u.title}' is working again, so it wasn't archived", .App); return }
+    a.archiving.push(u.id.clone())
+    a.core("session.archive", u.id, "")
+}
+
+/// The server archived it.
+fn App.archived(mut a: App, id: str) {
+    a.archiving.retain(|x| x != id)
+    a.world.sessions.retain(|s| s.id != id)
+    let _ = a.drafts.remove(id)
+    // The same snapshot again must count as news.
+    a.seen = ""
+}
+
+/// Whether a session is out of every list, because it was archived here.
+fn App.hides(a: App, id: str) -> bool { a.archiving.contains(id) || (a.undo is .Some(u) && u.id == id) }
+
+/// `World.ranked` without the sessions that were archived here.
+pub fn App.ranked(a: App) -> (Vec<u64>, Vec<u64>, Vec<u64>) {
+    let (needs, working, rest) = a.world.ranked()
+    ([i for i in needs if !a.hides(a.world.sessions[i].id)], [i for i in working if !a.hides(a.world.sessions[i].id)], [i for i in rest if !a.hides(a.world.sessions[i].id)])
+}
+
+fn App.bump(mut a: App) { a.urls.push(BUMP_URL.clone()) }
+
+fn App.ask_delete(mut a: App, id: str) {
+    if a.world.thing_ix(id) is .Some(i) {
+        let name = a.world.things[i].name.clone()
+        a.ask("Delete '$name'?", "It goes for everyone who can see it.", "Delete", .DeleteNow { action: "thing.delete", id: id.clone() })
+        return
+    }
+    let .Some(i) = a.world.workspace_ix(id) else { return }
+    // The server refuses it then, so nobody has to say yes first.
+    for s in a.world.sessions {
+        if s.busy() && a.world.inside(s.workspace, id) { a.tell("'${s.title}' is still working. Stop it first.", .App); return }
+    }
+    let name = a.world.workspaces[i].name.clone()
+    a.ask("Delete '$name'?", "Everything in it goes too, for everyone who can see it.", "Delete", .DeleteNow { action: "workspace.delete", id: id.clone() })
+}
+
+// --- Questions ---
+
+/// The request on the card, or `.None` when that isn't a question.
+pub fn App.inquiry(a: App) -> Option<(u64, u64)> {
+    let i = a.current()?
+    let k = a.open_inquiry(a.world.sessions[i])?
+    if a.reply.card != "${a.session}/${a.world.sessions[i].inquiries[k].id}" || a.reply.step >= a.world.sessions[i].inquiries[k].questions.len() { return .None }
+    .Some((i, k))
+}
+
+fn App.begin_reply(mut a: App, card: str) {
+    let .Some(i) = a.current() else { return }
+    let .Some(k) = a.open_inquiry(a.world.sessions[i]) else { return }
+    let n = a.world.sessions[i].inquiries[k].questions.len()
+    a.advance_at = 0
+    let old = std.mem.replace(mut a.reply, Reply {})
+    if !old.blank() { a.parked.push(move old) }
+    a.reply = Reply { card: card.clone(), picks: [[] for _ in 0..n], own: ["" for _ in 0..n] }
+    // What was answered of it before, also before the app was closed.
+    for r in a.parked { if r.card == card && r.own.len() == n && r.picks.len() == n && r.step < n { a.reply = r.clone() } }
+    a.parked.retain(|r| r.card != card)
+}
+
+/// Whether the question on screen has an answer.
+pub fn App.replied(a: App) -> bool { let n = a.reply.step; n < a.reply.own.len() && (!a.reply.picks[n].is_empty() || !a.reply.own[n].trim().is_empty()) }
+
+fn App.suggest(mut a: App, label: str) {
+    let .Some((i, k)) = a.inquiry() else { return }
+    if !a.ready() { return }
+    let at = a.reply.step
+    if a.world.sessions[i].inquiries[k].questions[at].many {
+        if a.reply.picks[at].contains(label) { a.reply.picks[at].retain(|x| x != label) } else { a.reply.picks[at].push(label.clone()) }
+        return
+    }
+    a.reply.picks[at] = [label.clone()]
+    a.reply.own[at] = ""
+    a.typing = .Nothing
+    // The last one waits for Answer, because what is sent can't be taken back.
+    a.advance_at = if at + 1 < a.world.sessions[i].inquiries[k].questions.len() { a.ms + ADVANCE_MS } else { 0 }
+}
+
+fn App.next_question(mut a: App) {
+    if a.inquiry() is .Some(_) && a.replied() && a.ready() { a.go_on() }
+}
+
+fn App.skip_question(mut a: App) {
+    if a.inquiry() is .None || !a.ready() { return }
+    let at = a.reply.step
+    a.reply.picks[at] = []
+    a.reply.own[at] = ""
+    a.go_on()
+}
+
+fn App.turn_to(mut a: App, step: u64) {
+    a.reply.step = step
+    a.advance_at = 0
+    a.typing = .Nothing
+    // The same buttons are there for this one, so a second tap must find them asleep.
+    a.card_at = a.ms
+}
+
+/// To the next question, or to the agent with every answer after the last one.
+fn App.go_on(mut a: App) {
+    let .Some((i, k)) = a.inquiry() else { return }
+    let n = a.world.sessions[i].inquiries[k].questions.len()
+    let next = a.reply.step + 1
+    if next < n { a.turn_to(next); return }
+    let parts: Vec<str> = []
+    for q in 0..n {
+        let said = a.reply.picks[q].clone()
+        let own = a.reply.own[q].trim()
+        if !own.is_empty() { said.push(own) }
+        if said.is_empty() { continue }
+        let one = if said.len() == 1 { quoted(said[0]) } else { "[${std.text.join([quoted(x) for x in said], ",")}]" }
+        parts.push("${quoted(a.world.sessions[i].inquiries[k].questions[q].text)}:$one")
+    }
+    if parts.is_empty() { a.send_reply("null", "Skipped"); return }
+    a.send_reply("{${std.text.join(parts, ",")}}", "Answered")
+}
+
+fn App.send_reply(mut a: App, answers: str, word: str) {
+    let .Some((i, k)) = a.inquiry() else { return }
+    if !a.ready() || !a.reachable() { return }
+    let session = a.session.clone()
+    let request = a.world.sessions[i].inquiries[k].id.clone()
+    let said = a.world.sessions[i].inquiries[k].questions[0].text.clone()
+    a.core("session.answer", session, ",\"request\":${quoted(request)},\"answers\":$answers")
+    a.answered.push(Answered { key: "$session/$request", at: a.now })
+    a.answering = .Some(Answering { session, request, word: word.clone(), said, at: a.ms })
+    a.card = ""
+    a.typing = .Nothing
+    a.advance_at = 0
 }
 
 /// True when the message is on its way.
@@ -684,11 +1351,16 @@ fn App.last_said(a: App) -> str {
     out
 }
 
+/// How much of the "Copied" over the page still shows, from 1 to 0.
+fn App.toast_shade(a: App) -> f32 { std.num.clamp((COPIED_MS - (a.ms - a.copied_at)).to_f32() / FADE_MS.to_f32(), 0.0, 1.0) }
+
 fn App.clip(mut a: App, page: str, piece: Option<u64>) {
     let .Some(found) = a.pages.get_view(page) else { return }
     let text = match piece { .Some(i) => if i < found.pieces.len() { found.pieces[i].said.clone() } else { "" }, .None => found.source.clone() }
     if text.is_empty() { return }
     a.copied = match piece { .Some(i) => "$page#$i", .None => page.clone() }
+    a.copied_at = a.ms
+    a.toast = piece is .None
     a.urls.push("${COPY_URL}$text")
 }
 
@@ -707,6 +1379,17 @@ pub fn App.modes(a: App, driver: str, device: str) -> Vec<str> {
     ["full-access", "auto-accept-edits", "auto", "approval-required", "plan"]
 }
 
+pub fn App.models(a: App, driver: str, device: str) -> Vec<Model> {
+    if a.world.agent(driver, device) is .Some(i) { a.world.catalog[i].models.clone() } else { [] }
+}
+
+/// How hard `model` can think, or the agent's usual one when that is empty.
+pub fn App.efforts(a: App, driver: str, device: str, model: str) -> Vec<str> {
+    if model.is_empty() && a.world.agent(driver, device) is .Some(i) && !a.world.catalog[i].usual.is_empty() { return a.efforts(driver, device, a.world.catalog[i].usual) }
+    for m in a.models(driver, device) { if m.id == model { return m.efforts.clone() } }
+    []
+}
+
 /// Why a driver can't run on a device, or empty.
 pub fn App.problem(a: App, driver: str, device: str) -> str {
     for c in a.world.catalog {
@@ -718,7 +1401,12 @@ pub fn App.problem(a: App, driver: str, device: str) -> str {
 fn App.open_sheet(mut a: App, sheet: Sheet) {
     a.typing = .Nothing
     a.expanded = .None
+    a.renaming = ""
+    a.unpull()
+    a.for_new = sheet == .Space && a.sheet == .New
     a.sheet = sheet
+    if sheet == .Space { a.above = if a.here() == .Workspace { a.here_id() } else { "" }; a.typing = .Space }
+    if sheet == .Rename { if a.world.workspace_ix(a.here_id()) is .Some(i) { a.space = a.world.workspaces[i].name.clone(); a.typing = .Space } }
     if sheet == .Setup { if a.current() is .Some(i) { a.name = a.world.sessions[i].title.clone() } }
     if sheet != .New { return }
     a.typing = .Prompt
@@ -740,13 +1428,19 @@ fn App.open_sheet(mut a: App, sheet: Sheet) {
 fn App.choose(mut a: App, slot: Slot, id: str) {
     if a.sheet == .Setup { a.configure(slot, id); return }
     a.expanded = .None
+    if a.sheet == .Space { a.above = id.clone(); return }
     if a.sheet == .New {
         match slot {
             .Workspace => a.fresh.workspace = id.clone()
             .Driver => a.fresh.driver = id.clone()
             .Device => a.fresh.device = id.clone()
+            .Model => a.fresh.model = id.clone()
+            .Effort => a.fresh.effort = id.clone()
             _ => a.fresh.mode = id.clone()
         }
+        // Another agent, device or model may not have what was chosen before.
+        if !a.models(a.fresh.driver, a.fresh.device).any({ m => m.id == a.fresh.model }) { a.fresh.model = "" }
+        if !a.efforts(a.fresh.driver, a.fresh.device, a.fresh.model).contains(a.fresh.effort) { a.fresh.effort = "" }
         let modes = a.modes(a.fresh.driver, a.fresh.device)
         if !modes.contains(a.fresh.mode) { a.fresh.mode = modes[0].clone() }
         return
@@ -777,19 +1471,21 @@ fn App.configure(mut a: App, slot: Slot, id: str) {
         .Model => { a.core("session.config", session, ",\"model\":${quoted(id)}"); a.world.sessions[i].model = id.clone() }
         .Effort => { a.core("session.config", session, ",\"effort\":${quoted(id)}"); a.world.sessions[i].effort = id.clone() }
         .Mode => { a.core("session.config", session, ",\"mode\":${quoted(id)}"); a.world.sessions[i].mode = id.clone() }
-        .Workspace => ()
+        .Workspace | .Role => ()
     }
     // The change is only on screen, so the same snapshot again must count as news.
     a.seen = ""
 }
 
+/// Gives a session the name that was typed: the open one, or the one whose row asked for it.
 fn App.rename(mut a: App) {
     let name = a.name.trim()
-    let .Some(i) = a.current() else { return }
+    let id = if a.renaming.is_empty() { a.session.clone() } else { a.renaming.clone() }
     if name.is_empty() || !a.reachable() { return }
     a.typing = .Nothing
+    if a.sheet == .Rename { a.sheet = .Closed; a.renaming = "" }
+    let .Some(i) = a.world.session_ix(id) else { return }
     if name == a.world.sessions[i].title { return }
-    let id = a.session.clone()
     a.core("session.rename", id, ",\"title\":${quoted(name)}")
     a.world.sessions[i].title = name
     a.seen = ""
@@ -797,11 +1493,17 @@ fn App.rename(mut a: App) {
 
 fn App.start(mut a: App) {
     if a.starting || !a.reachable() { return }
-    let f = Fresh { workspace: a.fresh.workspace.clone(), driver: a.fresh.driver.clone(), device: a.fresh.device.clone(), mode: a.fresh.mode.clone() }
+    let f = a.fresh.clone()
     if f.workspace.is_empty() { a.tell("There is no workspace to start in", .App); return }
     if !a.problem(f.driver, f.device).is_empty() { return }
+    // Nothing to do yet, so this asks for it.
+    if a.prompt.trim().is_empty() { a.typing = .Prompt; return }
     let device = if f.device.is_empty() { "" } else { ",\"device\":${quoted(f.device)}" }
-    a.core("session.new", f.workspace, ",\"driver\":${quoted(f.driver)}$device,\"mode\":${quoted(f.mode)}")
+    let model = if f.model.is_empty() { "" } else { ",\"model\":${quoted(f.model)}" }
+    let effort = if f.effort.is_empty() { "" } else { ",\"effort\":${quoted(f.effort)}" }
+    a.core("session.new", f.workspace, ",\"driver\":${quoted(f.driver)}$device,\"mode\":${quoted(f.mode)}$model$effort")
+    a.launches.push(Launch { prompt: a.prompt.clone(), open: true })
+    a.prompt = ""
     a.starting = true
     a.typing = .Nothing
     a.sheet = .Closed
@@ -812,7 +1514,6 @@ fn App.start(mut a: App) {
 fn App.save_secret(mut a: App) {
     let .Some(ask) = a.ask_id() else { return }
     if a.saving || a.secret.is_empty() || a.secret_for != ask || !a.reachable() { return }
-    if !safe_for_secrets(a.server) { a.tell("Not sent. Secrets only go to a server with https or Tailscale.", .Session); return }
     let id = a.session.clone()
     let value = quoted(a.secret)
     a.core("secret.submit", id, ",\"secret\":${quoted(ask)},\"value\":$value")
@@ -820,21 +1521,15 @@ fn App.save_secret(mut a: App) {
     a.typing = .Nothing
 }
 
-/// Https, or plain http to a Tailscale address (100.64.0.0/10), which Tailscale encrypts itself.
+/// Whether the token and secrets may go to `server`: over https, or plain http that never leaves this phone.
 pub fn safe_for_secrets(server: str) -> bool {
     if server.starts_with("https://") { return true }
-    if !server.starts_with("http://100.") { return false }
-    let rest: view str = server["http://".len()..server.len()]
-    let end = std.num.min(rest.find("/") ?? rest.len(), rest.find(":") ?? rest.len())
-    if rest.contains("@") { return false }
-    let host = rest[0..end].clone()
-    let parts = host.split(".")
-    if parts.len() != 4 { return false }
-    for i in 0..4u64 {
-        let n = std.num.parse_u64(parts[i]) ?? 256
-        if n > 255 || (i == 1 && (n < 64 || n > 127)) { return false }
+    for host in ["http://127.0.0.1", "http://localhost", "http://[::1]"] {
+        if !server.starts_with(host) { continue }
+        let rest: view str = server[host.len()..server.len()]
+        if rest.is_empty() || rest.starts_with(":") || rest.starts_with("/") { return !rest.contains("@") }
     }
-    true
+    false
 }
 
 /// What a tool call did, in full when that was asked for.
@@ -845,7 +1540,7 @@ pub fn App.shown_tool(a: App, id: str, t: Tool) -> Tool {
 
 /// The text of the field being typed in.
 pub fn App.typed(a: App) -> str {
-    match a.typing { .Draft => a.draft(), .Secret => a.secret.clone(), .Name => a.name.clone(), .Prompt => a.prompt.clone(), .Search => a.search.clone(), .Nothing => "" }
+    match a.typing { .Draft => a.draft(), .Secret => a.secret.clone(), .Name => a.name.clone(), .Prompt => a.prompt.clone(), .Search => a.search.clone(), .Person => a.person.clone(), .Space => a.space.clone(), .Reply => if a.reply.step < a.reply.own.len() { a.reply.own[a.reply.step].clone() } else { "" }, .Nothing => "" }
 }
 
 /// The host's text field always sends all of its text, so this replaces instead of inserting.
@@ -856,6 +1551,15 @@ pub fn App.type_text(mut a: App, text: str) {
         .Name => a.name = text.clone()
         .Prompt => a.prompt = text.clone()
         .Search => a.search = text.clone()
+        .Person => a.person = text.clone()
+        .Space => a.space = text.clone()
+        .Reply => {
+            let at = a.reply.step
+            if at >= a.reply.own.len() { return }
+            a.reply.own[at] = text.clone()
+            // Their own words go in place of a suggestion, unless there can be more than one answer.
+            if a.inquiry() is .Some((i, k)) && !a.world.sessions[i].inquiries[k].questions[at].many && !text.trim().is_empty() { a.reply.picks[at] = [] }
+        }
         .Nothing => ()
     }
 }

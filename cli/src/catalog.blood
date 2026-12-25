@@ -23,13 +23,13 @@ priv const KNOWN_AGENTS: [KnownAgent; 4] = [
         models: r#"[{"id":"gpt-6.3-astra","title":"GPT-6.3 Astra","efforts":["low","medium","high","xhigh","max"]},{"id":"gpt-6.2-astra","title":"GPT-6.2 Astra","efforts":["low","medium","high","xhigh","max"]},{"id":"gpt-6.2-sol","title":"GPT-6.2 Sol","efforts":["low","medium","high","xhigh","max"]},{"id":"gpt-6-luna","title":"GPT-6 Luna","efforts":["low","medium","high","xhigh","max"]}]"#
     },
     // Its models depend on the providers someone set up. No model leaves the choice to its own settings.
-    KnownAgent { driver: "opencode", title: "OpenCode", program: "opencode", efforts: "[]", models: r#"[{"id":"","title":"OpenCode default","efforts":[]}]"# },
+    KnownAgent { driver: "opencode", title: "OpenCode", program: "opencode", efforts: r#"["low","medium","high"]"#, models: r#"[{"id":"","title":"OpenCode default","efforts":["low","medium","high"]}]"# },
 ]
 
 priv const MODELS_FILE: str = "models.json"
 
 /// What the agents offered before this device restarted.
-fn known_models(d: Device) -> Vec<OfferedModels> needs { std.sys.Fs } fails { Failure } { load<Vec<OfferedModels>>(d.dir, MODELS_FILE)? ?? [] }
+fn known_models(d: Device) -> Vec<OfferedModels> needs { std.sys.Fs } fails { Failure } { load_or_set_aside<Vec<OfferedModels>>(d.dir, MODELS_FILE)? ?? [] }
 
 /// Keeps the models an agent says it has. The server hears of them when they changed.
 fn Work.offer_models(mut w: Work, d: Device, driver: str, models_json: str) needs { std.sys.Fs } fails { Failure } {

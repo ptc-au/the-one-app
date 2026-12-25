@@ -2,6 +2,10 @@
 
 const PROTOCOL_VERSION = "2025-06-18";
 const TIMEOUT_MS = 60_000;
+// A broken server could give pages forever.
+const MAX_PAGES = 20;
+const MAX_TOOLS = 500;
+const MAX_NAME = 64;
 // The config keys that say which server this is and how to reach it.
 const SETTINGS = ["transport", "url", "auth", "device", "command", "args"];
 
@@ -14,17 +18,46 @@ const INITIALIZE = {
 };
 
 function unwrap(message: Json): Json {
-  if (message.error) throw new Error(`The MCP server said: ${message.error.message}`);
+  if (message.error) throw new Error(`The MCP server said: ${message.error.message ?? JSON.stringify(message.error)}`);
   return message.result;
 }
 
+// A message is always an object. `null`, a number or a string is valid JSON too, but no MCP server sends one.
 function parse(text: string): Json {
+  let message: Json;
   try {
-    return JSON.parse(text);
+    message = JSON.parse(text);
   } catch {
-    throw new Error(`This doesn't look like an MCP server. It answered: ${text.trim().slice(0, 200) || "nothing"}`);
+    message = null;
   }
+  if (!isObject(message)) throw new Error(`This doesn't look like an MCP server. It answered: ${text.trim().slice(0, 200) || "nothing"}`);
+  return message;
 }
+
+// Claude refuses the whole tool list when one schema has a choice at its top level, so those are taken out. The server
+// checks its own input anyway.
+function cleanSchema(schema: Json): JsonSchema {
+  const { oneOf, anyOf, allOf, ...rest } = isObject(schema) ? schema : {};
+  return { ...rest, type: "object", properties: isObject(rest.properties) ? rest.properties : {} };
+}
+
+// Strict clients refuse the whole tool list over one name like "a.b/c d". So each tool gets a name they all take, and
+// this gives back the server's own name for each of those.
+function safeNames(names: string[]): Map<string, string> {
+  const own = [...new Set(names)];
+  const isSafe = (name: string) => name.length <= MAX_NAME && /^[A-Za-z0-9_-]+$/.test(name);
+  // These come first, so a name that was fine never changes because another one had to.
+  const safe = new Map(own.filter(isSafe).map((name) => [name, name]));
+  for (const name of own.filter((name) => !isSafe(name))) {
+    const clean = name.replace(/[^A-Za-z0-9_-]/g, "_");
+    let free = clean.slice(0, MAX_NAME);
+    for (let count = 2; safe.has(free); count++) free = `${clean.slice(0, MAX_NAME - `_${count}`.length)}_${count}`;
+    safe.set(free, name);
+  }
+  return safe;
+}
+
+const isObject = (value: Json) => typeof value === "object" && value !== null && !Array.isArray(value);
 
 // An HTTP server may answer with plain JSON or with an event stream.
 function findAnswer(response: HttpResponse, id: number): Json {
@@ -49,7 +82,10 @@ export default {
         accept: "application/json, text/event-stream",
       };
       if (auth) {
-        headers[(auth.header ?? "authorization").toLowerCase()] = `${auth.prefix ?? "Bearer "}${await ctx.secret(auth.connection)}`;
+        const header = (auth.header ?? "authorization").toLowerCase();
+        // Only this header has a scheme. `x-api-key` and the like hold the bare key.
+        const prefix = auth.prefix ?? (header === "authorization" ? "Bearer " : "");
+        headers[header] = `${prefix}${await ctx.secret(auth.connection)}`;
       }
 
       let next_id = 1;
@@ -63,7 +99,7 @@ export default {
       };
 
       const hello = await request("initialize", INITIALIZE);
-      headers["mcp-protocol-version"] = hello.protocolVersion;
+      if (hello?.protocolVersion) headers["mcp-protocol-version"] = hello.protocolVersion;
       await post({ jsonrpc: "2.0", method: "notifications/initialized" });
       try {
         return await use(request);
@@ -75,7 +111,9 @@ export default {
 
     async function withStdio<T>(thing: Thing, use: (request: Request) => Promise<T>): Promise<T> {
       const { device, command, args } = thing.config;
-      const process = await ctx.device.process.spawn(device, { command, args: args ?? [] });
+      const process = await ctx.device.process.spawn(device, { command, args: args ?? [] }).catch((error: any) => {
+        throw new Error(`${command} couldn't be started on ${device}. ${error.message.split("\n")[0]}`);
+      });
       const write = (message: Json) => ctx.device.process.write(device, process.id, `${JSON.stringify(message)}\n`);
 
       let next_id = 1;
@@ -109,35 +147,66 @@ export default {
         await write({ jsonrpc: "2.0", method: "notifications/initialized" });
         return await use(request);
       } finally {
-        await ctx.device.process.kill(device, process.id);
+        // It may have stopped by itself. A failure here must not hide the answer, or the real error.
+        await ctx.device.process.kill(device, process.id).catch(() => {});
       }
     }
 
     // Each use opens a new connection, so nothing is left running or signed in between calls.
-    function connect<T>(thing: Thing, use: (request: Request) => Promise<T>): Promise<T> {
-      return thing.config.transport === "stdio" ? withStdio(thing, use) : withHttp(thing, use);
+    async function connect<T>(thing: Thing, use: (request: Request) => Promise<T>): Promise<T> {
+      const { transport, url, device, command } = thing.config;
+      const isSet = (value: Json) => typeof value === "string" && value.trim() !== "";
+      if (transport === "stdio") {
+        if (!isSet(device) || !isSet(command)) throw new Error(`${thing.title} isn't set up yet. It needs a device and a command to run there.`);
+        return withStdio(thing, use);
+      }
+      if (!isSet(url)) throw new Error(`${thing.title} isn't set up yet. It needs the url of its server.`);
+      return withHttp(thing, use);
     }
 
+    async function listTools(request: Request) {
+      const found: Json[] = [];
+      let cursor: string | undefined;
+      for (let pages = 0; pages < MAX_PAGES && found.length <= MAX_TOOLS; pages++) {
+        const page: Json = await request("tools/list", cursor ? { cursor } : {});
+        if (!Array.isArray(page?.tools) || !page.tools.every(isObject)) throw new Error("The MCP server didn't give a list of tools.");
+        if (page.tools.some((tool: Json) => typeof tool.name !== "string" || !tool.name.trim())) throw new Error("The MCP server listed a tool without a name.");
+        found.push(...page.tools);
+        cursor = page.nextCursor;
+        if (!cursor) break;
+      }
+      return { found: found.slice(0, MAX_TOOLS), more: !!cursor || found.length > MAX_TOOLS };
+    }
+
+    // Nobody waits for a refresh after a change of settings, so what went wrong is kept where people can see it.
     async function refresh(thing: Thing) {
-      const found = await connect(thing, async (request) => {
-        const tools = [];
-        let cursor: string | undefined;
-        do {
-          const page: Json = await request("tools/list", cursor ? { cursor } : {});
-          tools.push(...page.tools);
-          cursor = page.nextCursor;
-        } while (cursor);
-        return tools;
-      });
+      try {
+        const result = await syncTools(thing);
+        if (thing.config.last_error) await ctx.thing.update(thing.id, { config: { last_error: null } });
+        return result;
+      } catch (error: any) {
+        // Failing to save it mustn't hide the real error.
+        await ctx.thing.update(thing.id, { config: { last_error: error.message.split("\n")[0] } }).catch(() => {});
+        throw error;
+      }
+    }
+
+    async function syncTools(thing: Thing) {
+      const { found, more } = await connect(thing, listTools);
+      const names = safeNames(found.map((tool) => tool.name));
+      // Saved before the tools, so no tool is ever in the catalog without a way back to its own name.
+      const renamed = Object.fromEntries([...names].filter(([name, own]) => name !== own));
+      if (JSON.stringify(renamed) !== JSON.stringify(thing.config.renamed ?? {})) await ctx.thing.update(thing.id, { config: { renamed } });
       // A server's own "read only" label can't be trusted, so every tool needs the same permission.
       await ctx.tool.sync(
         thing.id,
-        found.map((tool) => ({
-          name: tool.name, description: tool.description ?? tool.title ?? "", input_schema: tool.inputSchema, permission: "use",
-        })),
+        [...names].map(([name, own]) => {
+          const tool = found.find((tool) => tool.name === own)!;
+          return { name, description: tool.description ?? tool.title ?? "", input_schema: cleanSchema(tool.inputSchema), permission: "use" };
+        }),
         "call_tool",
       );
-      return { tools: found.map((tool) => tool.name) };
+      return { tools: [...names.keys()], ...(more ? { more } : {}) };
     }
 
     async function refreshById({ thing_id, type_id }: Json) {
@@ -162,17 +231,23 @@ export default {
       config_schema: {
         type: "object",
         properties: {
-          transport: { enum: ["http", "stdio"] },
+          transport: { enum: ["http", "stdio"], description: "Use http. stdio doesn't work yet: Core can't start programs on a device." },
           url: { type: "string", pattern: "^https://" },
           auth: {
             type: "object",
             description: "Which connected server-encrypted Thing to use, and how to send it.",
-            properties: { connection: { type: "string" }, header: { type: "string" }, prefix: { type: "string" } },
+            properties: {
+              connection: { type: "string" },
+              header: { type: "string", description: "Authorization when left out." },
+              prefix: { type: "string", description: "What goes before the secret. For Authorization that's \"Bearer \" when left out, and nothing for other headers." },
+            },
             required: ["connection"],
           },
           device: { type: "string" },
           command: { type: "string" },
           args: { type: "array", items: { type: "string" } },
+          renamed: { type: "object", description: "The server's own name for each tool whose name had to change." },
+          last_error: { type: "string", description: "Why its tools couldn't be read the last time." },
         },
         required: ["transport"],
         oneOf: [
@@ -183,7 +258,7 @@ export default {
       tools: [
         {
           name: "mcp_server_refresh",
-          description: "Get the server's list of tools again.",
+          description: "Get the server's list of tools again. Doesn't work yet for stdio servers: Core can't start programs on a device.",
           permission: "manage",
           input_schema: { type: "object", properties: {} },
           handler: (_input, { call: { thing } }) => refresh(thing),
@@ -193,9 +268,12 @@ export default {
         call_tool: {
           permission: "use",
           async handler({ tool, input }, { call: { thing } }) {
-            const result = await connect(thing, (request) => request("tools/call", { name: tool, arguments: input ?? {} }));
+            const renamed = thing.config.renamed ?? {};
+            const name = Object.hasOwn(renamed, tool) ? renamed[tool] : tool;
+            const result = await connect(thing, (request) => request("tools/call", { name, arguments: input ?? {} }));
+            if (!isObject(result)) throw new Error(`The MCP server gave no result for ${tool}.`);
             if (result.isError) {
-              const text = (result.content ?? []).filter((part: Json) => part.type === "text").map((part: Json) => part.text).join("\n");
+              const text = (Array.isArray(result.content) ? result.content : []).filter((part: Json) => part?.type === "text").map((part: Json) => part.text).join("\n");
               throw new Error(text || `${tool} failed.`);
             }
             return result.structuredContent ?? result.content;

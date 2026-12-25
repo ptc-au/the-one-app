@@ -4,11 +4,15 @@ namespace one.shell_ios
 
 /// What a run looks like. The host registers this slot, and a system face stands in until it does.
 pub const FACE_ITALIC: u8 = ui.FACE_USER
+/// The same for words that are bold too.
+pub const FACE_BOLD_ITALIC: u8 = ui.FACE_USER + 1
 const CODE_SIZE: f32 = 13.0
 const CODE_LINE: f32 = 18.0
 const CODE_PAD: f32 = 12.0
 const CODE_HEAD: f32 = 40.0
 const CODE_SIDE: f32 = 3.0
+/// Puts inline code on the same baseline as the words around it.
+const CODE_DROP: f32 = 0.7
 const INDENT: f32 = 22.0
 const QUOTE: f32 = 14.0
 
@@ -16,11 +20,12 @@ const QUOTE: f32 = 14.0
 pub struct Run { x: f32, y: f32, w: f32, text: str, size: f32, face: u8, rgb: u32, code: bool = false, strike: bool = false, link: str = "" }
 @derive(Copy, Eq, Show) pub enum Shape { Words, Code, Rule, Row }
 /// One block. `said` is all of its text, for VoiceOver and for copying. Code and tables keep their width: `over` is
-/// how much of it doesn't fit, which a finger slides into view. The rows of a table slide with `first`, its header.
-pub struct Piece { shape: Shape, above: f32, h: f32, runs: Vec<Run>, said: str, line: f32, lang: str = "", quotes: u64 = 0, left: f32 = 0.0, over: f32 = 0.0, first: u64 = 0 }
+/// how much of it doesn't fit, which a finger slides into view. The rows of a table slide with `first`, its header, and
+/// only the last one has the `bar` that says where in the table this is.
+pub struct Piece { shape: Shape, above: f32, h: f32, runs: Vec<Run>, said: str, line: f32, lang: str = "", quotes: u64 = 0, left: f32 = 0.0, over: f32 = 0.0, first: u64 = 0, bar: bool = true }
 /// How a text is broken up and coloured. `Brief` is the start of a thought. `Mono` and `Diff` keep their lines whole;
-/// `Command` and `Change` are the same but wrap between words, for what a person must see all of before saying yes.
-@derive(Copy, Eq) pub enum Manner { Reply, Thought, Brief, Said, Note, Alert, Mono, Diff, Command, Change }
+/// `Unit` is a unit file. `Command` and `Change` keep them too but wrap between words, for what a person must see all of before saying yes.
+@derive(Copy, Eq) pub enum Manner { Reply, Thought, Brief, Said, Note, Alert, Mono, Unit, Diff, Command, Change }
 pub struct Page { source: str, manner: Manner, pieces: Vec<Piece>, lines: u64 }
 
 @derive(Copy) struct Type { size: f32, line: f32, face: u8, rgb: u32 }
@@ -38,6 +43,7 @@ pub fn lay(source: str, manner: Manner, room: f32, measure: |str, f32, u8| -> f3
         .Note | .Brief => [lay_plain(source, room, Type { size: 14.0 * z, line: 20.0 * z, face: ui.FACE_REGULAR, rgb: T2 }, measure)]
         .Alert => [lay_plain(source, room, Type { size: 15.0 * z, line: 21.0 * z, face: ui.FACE_REGULAR, rgb: T1 }, measure)]
         .Mono | .Command => [lay_mono(source, room, T1, false, manner == .Command, measure, z)]
+        .Unit => [lay_unit(source, room, measure, z)]
         .Diff | .Change => [lay_mono(source, room, T2, true, manner == .Change, measure, z)]
     }
     let lines: u64 = 0
@@ -200,6 +206,7 @@ fn lay_markdown(source: str, room: f32, base: Type, measure: |str, f32, u8| -> f
                 let row = lay_row(p, widths, left, above, base, measure)
                 row.over = over
                 row.first = head
+                row.bar = i + 1 == parts.len() || !(parts[i + 1].shape is .Row) || !parts[i + 1].tight
                 out.push(move row)
             }
             .Words => {
@@ -278,7 +285,9 @@ fn lay_row(p: Part, widths: Vec<f32>, left: f32, above: f32, base: Type, measure
 }
 
 fn face_of(ink: Ink, type: Type) -> u8 {
-    if ink.code { ui.FACE_MONO } else if ink.bold && type.face == ui.FACE_REGULAR { ui.FACE_SEMIBOLD } else if ink.italic { FACE_ITALIC } else { type.face }
+    if ink.code { return ui.FACE_MONO }
+    let strong = ink.bold || type.face != ui.FACE_REGULAR
+    if ink.italic { if strong { FACE_BOLD_ITALIC } else { FACE_ITALIC } } else if ink.bold && type.face == ui.FACE_REGULAR { ui.FACE_SEMIBOLD } else { type.face }
 }
 
 /// A piece of a word in one style. "**foo**bar" is one word in two bits.
@@ -300,7 +309,7 @@ fn Pen.write(mut pen: Pen, bit: Bit, ink: Ink, type: Type) {
         // The box behind code sticks out a little on both sides.
         if ink.code { pen.x += CODE_SIDE }
         if pen.last is .Some(_) { if pen.runs[pen.runs.len() - 1].code { pen.x += CODE_SIDE } }
-        let rgb = if !ink.link.is_empty() { BLUE } else if ink.code { SAND } else { type.rgb }
+        let rgb = if !ink.link.is_empty() { BLUE } else if ink.code { T1 } else { type.rgb }
         pen.runs.push(Run {
             x: pen.x + pen.gap, y: pen.y, w: bit.w, text: bit.text.clone(), size: if ink.code { type.size - 2.0 } else { type.size }
             face: face_of(ink, type), rgb, code: ink.code, strike: ink.strike, link: ink.link.clone()
@@ -412,6 +421,13 @@ fn lay_mono(source: str, room: f32, rgb: u32, diff: bool, wraps: bool, measure: 
     Piece { shape: .Words, above: 0.0, h: y, runs, said: source.clone(), line, over: if wraps || widest <= room { 0.0 } else { widest - room } }
 }
 
+/// A unit file as it is, with its headings and comments fainter than its values.
+fn lay_unit(source: str, room: f32, measure: |str, f32, u8| -> f32, z: f32) -> Piece {
+    let p = lay_mono(source, room, T1, false, false, measure, z)
+    for i in 0..p.runs.len() { if p.runs[i].text.starts_with("#") || p.runs[i].text.starts_with("[") { p.runs[i].rgb = EDGE } }
+    p
+}
+
 /// Where a line of at most `n` letters ends: after its last space, or in the middle of a word that alone is longer.
 fn word_cut(s: str, n: u64) -> u64 {
     let end = after_letters(s, n)
@@ -458,18 +474,33 @@ fn paint(a: App, mut v: ui.View<Msg>, page: str, p: Piece, w: f32, most: f32) {
     if p.over <= 0.0 { paint_runs(mut v, p, most, 0.0, w); return }
     let slot = slide_slot(page, p.first)
     let by = a.slid.get_cloned(slot) ?? 0.0
-    let window = w - p.left
+    // Code ends before the edge of its box. A table has no box.
+    let window = w - p.left - (if p.shape is .Code { CODE_PAD } else { 0.0 })
     let st = v.style(ui.Style { clip_children: true })
     v.row("slide", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: p.left, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
         v.stack("in", ui.Box { style: st, w: px(window), h: .Fill }) { mut v =>
             v.decorative()
             paint_runs(mut v, p, most, p.left + by, window)
             // How much there is, and where in it this is.
-            let whole = window + p.over
-            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(window * by / whole + 2.0, std.num.min(p.h, most + 1.0) - 4.0, window * window / whole - 4.0, 2.5), fill: mix(0xffffff, 0.3), radius: 1.2 })
+            if p.bar { let _ = v.paint_rect(ui.PaintRect { at: slide_bar(p, window, by, std.num.min(p.h, most + 1.0) + foot_of(p)), fill: mix(0xffffff, 0.3), radius: BAR / 2.0 }) }
             v.surface("grip", slot, .Fill, .Fill)
         }
     }
+}
+
+const BAR: f32 = 2.5
+/// The room for the bar under lines that slide, which code has in its box already.
+const FOOT: f32 = CODE_PAD
+fn foot_of(p: Piece) -> f32 { if p.shape is .Words && p.over > 0.0 { FOOT } else { 0.0 } }
+
+/// The mark under what slides, in a window that ends `CODE_PAD` before the edge of a box of code. There it starts as far
+/// in, and stands in the middle of the space under the last line, clear of the round corners. Under a table it is on the
+/// room that its last row has.
+fn slide_bar(p: Piece, window: f32, by: f32, h: f32) -> ui.Rect {
+    let whole = window + p.over
+    let (left, up): (f32, f32) = match p.shape { .Code => (CODE_PAD, (CODE_PAD + BAR) / 2.0), .Words => (0.0, (FOOT + BAR) / 2.0), _ => (2.0, 4.0) }
+    let track = window - left - (if p.shape is .Row { 2.0 } else { 0.0 })
+    ui.Rect.new(left + track * by / whole, h - up, track * window / whole, BAR)
 }
 
 const LONG_LINE: u64 = 300
@@ -480,8 +511,11 @@ fn paint_runs(mut v: ui.View<Msg>, p: Piece, most: f32, by: f32, window: f32) {
         let tall = r.size + 7.0
         let (x, w) = (r.x - by, r.w)
         if x > window || x + w < 0.0 { continue }
-        if r.code { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - CODE_SIDE, r.y + 1.0, w + CODE_SIDE * 2.0, tall), fill: tone(FILL), radius: 5.0 }) }
-        let ink = ui.PaintText { at: ui.Rect.new(x, r.y + (if r.code { 1.0 } else { 0.0 }), w + 12.0, tall), color: tone(r.rgb), font: ui.Font.sized(r.size, r.face) }
+        // The words around code are 2 points larger. Text is drawn in the middle of its box, so code in a box as high as
+        // theirs only has to go down by half of how much less it rises above the line.
+        if r.code { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - CODE_SIDE, r.y + 2.0, w + CODE_SIDE * 2.0, tall - 2.0), fill: tone(FILL), radius: 5.0 }) }
+        let box = if r.code { ui.Rect.new(x, r.y + CODE_DROP, w + 12.0, tall + 2.0) } else { ui.Rect.new(x, r.y, w + 12.0, tall) }
+        let ink = ui.PaintText { at: box, color: tone(r.rgb), font: ui.Font.sized(r.size, r.face) }
         if r.face == ui.FACE_MONO && r.text.len() > LONG_LINE {
             // Such as a minified file: only the part in sight is worth drawing.
             let each = w / letter_count(r.text).to_f32()
@@ -509,7 +543,7 @@ pub fn sheet_of(a: App, mut v: ui.View<Msg>, key: str, id: str, page: Page, w: f
         for i in 0..page.pieces.len() {
             let p = page.pieces[i]
             let h = std.num.min(p.h, most.to_f32() * p.line)
-            v.stack_ix(i, ui.Box { w: px(w), h: px(h) }) { mut v => { paint(a, mut v, id, p, w, h - 1.0); spoken(mut v, p.said) } }
+            v.stack_ix(i, ui.Box { w: px(w), h: px(h + foot_of(p)) }) { mut v => { paint(a, mut v, id, p, w, h - 1.0); spoken(mut v, p.said) } }
         }
     }
 }
@@ -543,24 +577,24 @@ pub fn rich(a: App, mut v: ui.View<Msg>, key: str, page: Page, w: f32) {
 fn code_block(a: App, mut v: ui.View<Msg>, key: str, i: u64, p: Piece, w: f32) {
     let left = p.left
     v.stack("p", ui.Box { w: px(w), h: px(p.h) }) { mut v =>
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(left, 0.0, w - left, p.h), fill: tone(BAND), radius: 10.0, border_w: 1.0, border_color: tone(LINE) })
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(left, 0.0, w - left, p.h), fill: tone(BAND), radius: 10.0 })
         paint(a, mut v, key, p, w, p.h)
         spoken(mut v, p.said)
         v.row("head", ui.Box { w: .Fill, h: px(CODE_HEAD), align: .Center, pad: ui.Insets { left: left + CODE_PAD, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
-            line(mut v, "lang", p.lang, w - left - 120.0, T2, 13.0)
+            line(mut v, "lang", p.lang, w - left - 120.0, EDGE, 13.0)
             v.space()
             copy_button(mut v, "copy", "Copy code", a.copied == "$key#$i", .Copy { page: key.clone(), piece: .Some(i) })
         }
     }
 }
 
-pub fn copy_button(mut v: ui.View<Msg>, key: str, label: str, copied: bool, move msg: Msg, side: f32 = 8.0, says: bool = true) {
+pub fn copy_button(mut v: ui.View<Msg>, key: str, label: str, copied: bool, move msg: Msg) {
     v.stack(key, ui.Box { w: .Hug, h: px(CODE_HEAD), min_w: TOUCH }) { mut v =>
-        press(mut v, if copied { "Copied" } else { label.clone() }, ui.Style { radius: 8.0, pressed_bg: .Some(mix(0xffffff, 0.08)) }, 0, move msg)
-        v.row("face", ui.Box { w: .Hug, h: .Fill, min_w: TOUCH, gap: 6.0, align: .Center, justify: if side == 0.0 { .Start } else { .Center }, pad: ui.Insets.xy(side, 0.0) }) { mut v =>
+        press(mut v, if copied { "Copied" } else { label.clone() }, ui.Style { radius: 8.0, pressed_bg: .Some(tone(SEL)) }, 0, move msg)
+        v.row("face", ui.Box { w: .Hug, h: .Fill, min_w: TOUCH, gap: 6.0, align: .Center, justify: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
             v.decorative()
-            icon(mut v, "i", if copied { "checkmark" } else { "doc.on.doc" }, 15.0, if copied { GOOD } else { T2 })
-            if copied && says { say(mut v, "t", "Copied", GOOD, 13.0) }
+            icon(mut v, "i", if copied { "checkmark" } else { "doc.on.doc" }, 15.0, if copied { T1 } else { EDGE })
+            if copied { say(mut v, "t", "Copied", T2, 13.0) }
         }
     }
 }

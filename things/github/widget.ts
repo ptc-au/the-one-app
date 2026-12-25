@@ -11,7 +11,7 @@ function problem(error: any): string[] {
   if (/connected as|Add a GitHub token/.test(message)) return ["Not connected", "Connect GitHub: make a token, then ask any agent to connect it here."];
   if (/token has ended/.test(message)) return ["Signed out", "Your GitHub token has ended. Make a new one, then ask any agent to connect it here."];
   if (/can't see|Could not resolve/.test(message)) return ["Not found", "GitHub can't find this repo. Check its name, and that your token can see it."];
-  if (/Give repo/.test(message)) return ["Not set up", "Set `repo` on the GitHub Thing, such as octocat/hello-world."];
+  if (/Give repo/.test(message)) return ["Not set up", "Choose a repo in the GitHub Thing's settings, such as octocat/hello-world."];
   if (/needs '\w+'/.test(message)) return ["No access", "You don't have access. Ask its owner to share it with you."];
   return ["Not loaded", "GitHub didn't load"];
 }
@@ -33,20 +33,21 @@ export async function render(size: Size, ctx: Context): Promise<LayoutTree> {
 const LIMIT = 30;
 
 async function draw(size: Size, ctx: Context): Promise<LayoutTree> {
-  const { pull_requests: prs } = await ctx.call("service", "pr_list", { limit: LIMIT });
+  const { repo, pull_requests: prs } = await ctx.call("service", "pr_list", { limit: LIMIT });
   const plus = prs.length >= LIMIT ? "+" : "";
   const failing = prs.filter((p: any) => p.checks === "failing");
   if (size === "bar") return bar(failing.length ? `${failing.length}${plus} failing` : prs.length ? `${prs.length}${plus} open` : "None open");
-  const title = failing.length ? `${failing.length} of ${prs.length}${plus} open PRs failing` : prs.length ? `${prs.length}${plus} open` : "None open";
+  const title = failing.length ? `${failing.length} of ${prs.length}${plus} open failing` : prs.length ? `${prs.length}${plus} open` : "None open";
   const rest = prs.filter((p: any) => p.checks !== "failing");
   return {
     type: "column",
     children: [
       { type: "text", text: title, style: "caption" },
       ...[...failing, ...rest].slice(0, ROWS[size]).map((p: any): LayoutTree => ({
-        type: "row_item", title: p.title, subtitle: [`#${p.number}`, p.draft && "draft", p.checks === "running" && "checks running"].filter(Boolean).join(" · "),
-        unread: p.checks === "failing", action: `open:${p.url}`,
+        type: "row_item", title: p.title, subtitle: [p.checks === "failing" ? "Failing" : p.checks === "running" && "Checks running", p.draft && "Draft", `#${p.number}`].filter(Boolean).join(" · "),
+        action: `open:${p.url}`,
       })),
+      ...(plus || !prs.length || prs.length > ROWS[size] ? [{ type: "row", children: [{ type: "button", title: "Open GitHub", action: `open:https://github.com/${repo}/pulls` }] } as LayoutTree] : []),
     ],
   };
 }

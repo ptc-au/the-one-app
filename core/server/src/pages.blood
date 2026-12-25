@@ -7,34 +7,45 @@ priv const PAGE_TICKET_MS: i64 = 12 * 3_600_000
 priv const MAX_TICKETS: u64 = 10_000
 
 /// Headers a page can't set, because they work on the whole site or on the connection.
-priv const SITE_HEADERS: str = " set-cookie content-length transfer-encoding connection access-control-allow-origin content-security-policy service-worker-allowed clear-site-data refresh access-control-allow-credentials "
+priv const SITE_HEADERS: str = " set-cookie content-length transfer-encoding connection access-control-allow-origin content-security-policy service-worker-allowed clear-site-data refresh access-control-allow-credentials strict-transport-security alt-svc public-key-pins public-key-pins-report-only set-cookie2 nel report-to reporting-endpoints "
 
 priv const PAGE_CSP: str = "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads"
 /// For a page that asks for `default-src 'none'`. It gets these words and not its own, which could allow more. Its links
 /// may open a new tab, and what opens there is an ordinary page.
-priv const STRICT_PAGE_CSP: str = "sandbox allow-forms allow-popups allow-popups-to-escape-sandbox; default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'"
+priv const STRICT_PAGE_CSP: str = "sandbox allow-forms allow-popups allow-popups-to-escape-sandbox; default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; base-uri 'none'"
 
-/// Lets one person open one Thing's pages in a browser, which can't send a bearer token.
-priv struct PageTicket { caller: one.core.world.Caller, thing_id: str, expires_at: i64 }
+/// Pages keep a font this long before they ask for it again.
+priv const FONT_CACHE: str = "public, max-age=86400"
+
+/// Lets one person open one Thing's pages in a browser, which can't send a bearer token. It ends with the sign-in it was
+/// made for.
+priv struct PageTicket { who: Who, thing_id: str, expires_at: i64 }
 
 /// `POST /api/auth/page` with `{ thing_id }`: an address the browser can open for the next 12 hours.
 pub fn Core.page_ticket(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
     let who = c.signed_in(req)?
     let n = c.need(who.caller, need_text(body_object(req)?, "thing_id")?, .Viewer)?
-    json_ok("{\"url\":${quoted(c.page_url(who.caller, n.id)?)}}")
+    json_ok("{\"url\":${quoted(c.page_url(who, n.id)?)}}")
 }
 
 /// The address that opens a Thing's pages without a token. It stays the same for hours, so a snapshot that has it
 /// in it does too. The caller must be allowed to see the Thing.
-pub fn Core.page_url(mut c: Core, caller: one.core.world.Caller, thing_id: str) -> str needs { Base } fails { Fault } {
+pub fn Core.page_url(mut c: Core, who: Who, thing_id: str) -> str needs { Base } fails { Fault } {
     let now = now_ms()
     c.memory.pages.retain({ (_k: str, v: PageTicket) -> bool => v.expires_at > now })
     for name in c.memory.pages.keys_view() {
-        if c.memory.pages.get_view(name) is .Some(t) && t.thing_id == thing_id && t.caller == caller && t.expires_at > now + PAGE_TICKET_MS / 2 { return "/s/${thing_id}/~${name}/" }
+        if c.memory.pages.get_view(name) is .Some(t) && t.thing_id == thing_id && t.who.token == who.token && t.expires_at > now + PAGE_TICKET_MS / 2 { return "/s/${thing_id}/~${name}/" }
     }
-    if c.memory.pages.len() >= MAX_TICKETS { fail Fault { status: 503, message: "too many pages are open, try again later" } }
+    if c.memory.pages.len() >= MAX_TICKETS {
+        // The oldest makes room, so nobody can keep the others from opening theirs.
+        let (oldest, oldest_at) = ("", i64.MAX)
+        for name in c.memory.pages.keys_view() {
+            if c.memory.pages.get_view(name) is .Some(t) && t.expires_at < oldest_at { oldest = name.clone(); oldest_at = t.expires_at }
+        }
+        let _ = c.memory.pages.remove(oldest)
+    }
     let ticket = one.core.crypto.random_hex(32)
-    c.memory.pages.insert(ticket.clone(), PageTicket { caller: caller.clone(), thing_id: thing_id.clone(), expires_at: now + PAGE_TICKET_MS })
+    c.memory.pages.insert(ticket.clone(), PageTicket { who: who.clone(), thing_id: thing_id.clone(), expires_at: now + PAGE_TICKET_MS })
     "/s/${thing_id}/~${ticket}/"
 }
 
@@ -91,13 +102,48 @@ priv fn page(app: AppServer, req: http.Request) -> http.Response needs { Hosted 
     page_headers(move res, ticket, csp)
 }
 
+/// `GET /fonts/<name>.ttf`: one of the app's own fonts, for anyone.
+priv fn font(app: AppServer, req: http.Request) -> http.Response needs { Base } fails { Fault } {
+    let name = req.param(0) ?? ""
+    let dir = app.with_core(|mut c: Core| -> str { c.memory.fonts_dir.clone() })
+    if dir.is_empty() || !is_font_name(name) { fail not_found("there is no such font") }
+    let bytes = try { std.sys.Fs.read(std.path.join(dir, name))? } catch { std.sys.IoError { .. } => fail not_found("there is no such font") }
+    // A sandboxed page's origin is `null`, and a browser only gives it a font that any site may have.
+    http.Response.bytes(200, bytes).with_content_type("font/ttf")
+        .with_header("Cache-Control", FONT_CACHE)
+        .with_header("Access-Control-Allow-Origin", "*")
+        .with_header("X-Content-Type-Options", "nosniff")
+}
+
+/// Whether `name` is a plain `.ttf` file name, so it can't lead out of the fonts folder.
+priv fn is_font_name(name: str) -> bool {
+    if name.len() <= 4 || !name.ends_with(".ttf") || name.contains("..") { return false }
+    for b in std.bytes.of_str(name) { if !std.text.is_ascii_alnum(b) && b != '.' && b != '_' && b != '-' { return false } }
+    true
+}
+
+/// The folder with the app's fonts: `ONE_FONTS`, else the one beside this program or in the repo it was built in, else
+/// the one in the repo this runs from. `""` when there is none.
+priv fn find_fonts() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if std.sys.Env.var("ONE_FONTS") is .Some(dir) && !dir.is_empty() { return dir.clone() }
+    let own = std.path.parent(std.sys.Process.self_path() ?? "") ?? ""
+    let places: Vec<str> = if own.is_empty() { [] } else { [std.path.join(own, "fonts"), std.path.normalize(std.path.join(own, "../shell/fonts"))] }
+    places.push("shell/fonts")
+    for dir in places { if std.sys.Fs.exists(dir) ?? false { return dir.clone() } }
+    ""
+}
+
 /// Who opens a page. `None` is anyone, for the few requests its config lists in `http.public`.
 pub fn Core.page_caller(mut c: Core, req: http.Request, id: str, ticket: str, request: str) -> Option<one.core.world.Caller> needs { Base } fails { Fault } {
     if !ticket.is_empty() {
         let .Some(t) = c.memory.pages.lookup(ticket) else { fail unauthorized("this page's address has ended, open it again") }
         if t.thing_id != id || t.expires_at <= now_ms() { fail unauthorized("this page's address has ended, open it again") }
-        let _ = c.need(t.caller, id, .Viewer)?
-        return .Some(t.caller.clone())
+        try { let _ = c.store.get_auth_session(t.who.token)? } catch {
+            one.core.store.StoreError.NotFound => fail unauthorized("this page's address has ended, open it again"),
+            e => fail store_fault(e),
+        }
+        let _ = c.need(t.who.caller, id, .Viewer)?
+        return .Some(t.who.caller.clone())
     }
     if req.bearer().is_none() {
         if c.node(id)? is .Some(n) {

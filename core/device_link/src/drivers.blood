@@ -60,6 +60,8 @@ pub struct DriverRequest {
     pub mode: Option<str> = .None,
     /// Added to the agent's own system prompt.
     pub instructions: Option<str> = .None,
+    /// A name for `stop_marked` to find everything this run started, or `""` for none.
+    pub mark: str = "",
 }
 
 @derive(std.Eq, std.Show, std.Json)
@@ -71,7 +73,7 @@ pub enum DriverEvent {
     Delta { text: str },
     /// The next piece of the agent's thinking.
     Thinking { text: str },
-    /// `kind` is `command`, `edit`, `read`, `search`, `fetch`, `mcp` or `other`. `title` says what this
+    /// `kind` is `command`, `edit`, `read`, `search`, `fetch`, `mcp`, `agent` or `other`. `title` says what this
     /// call works on, such as the command or the file, or repeats `name` when that isn't known.
     ToolStart { tool_id: str, name: str, kind: str, title: str, input_json: str },
     /// `files_json` lists the files the tool changed: `[{"path","added","removed","diff"}]`.
@@ -89,7 +91,8 @@ pub enum DriverEvent {
     /// The models the agent offers: `[{"id","title","efforts":["low"]}]`. It comes again when more is
     /// known. `efforts` is empty when the model has none, or the agent hasn't said.
     Catalog { models_json: str },
-    /// The turn finished or was interrupted. Pass `resume_id` to a later request to go on.
+    /// The turn finished or was interrupted. Pass `resume_id` to a later request to go on. While
+    /// `DriverRun.is_resting`, more may still come, since work in the background can wake the agent.
     Done { resume_id: str },
     /// The turn ended without finishing.
     Error { message: str },
@@ -190,6 +193,16 @@ pub struct DriverParser {
     priv last_error: str,
     priv interrupted: bool,
     priv finished: bool,
+    /// How many tasks Claude runs in the background now.
+    priv background: u64,
+    /// Whether Claude ever had some. Then it stays after its reply, since they can wake it.
+    priv stays: bool,
+    priv resting: bool,
+    /// Whether a helper asked something since Claude went to rest. That opens the turn again, so another `Done` has to
+    /// close it when Claude itself doesn't wake.
+    priv asked_at_rest: bool,
+    /// The titles of the helpers Claude runs in the background, by the ID of the call that started each.
+    priv helpers: Map<str, str>,
 }
 
 pub fn DriverParser.new(request: DriverRequest) -> DriverParser {
@@ -211,6 +224,11 @@ pub fn DriverParser.new(request: DriverRequest) -> DriverParser {
         last_error: "",
         interrupted: false,
         finished: false,
+        background: 0,
+        stays: false,
+        resting: false,
+        asked_at_rest: false,
+        helpers: Map.new(),
     }
 }
 
@@ -283,8 +301,7 @@ pub fn DriverParser.opening(d: DriverParser) -> str {
     match d.request.kind {
         .Claude => {
             let setup = "{\"subtype\":\"initialize\"${optional_field("appendSystemPrompt", d.instructions())}}"
-            let content = "[{\"type\":\"text\",\"text\":${json_text(d.request.prompt)}}]"
-            "{\"type\":\"control_request\",\"request_id\":\"start\",\"request\":$setup}\n{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":$content}}\n"
+            "{\"type\":\"control_request\",\"request_id\":\"start\",\"request\":$setup}\n${claude_prompt(d.request.prompt)}\n"
         },
         .Codex => "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"one\",\"title\":\"the One App\",\"version\":\"2.0.0\"},\"capabilities\":{\"experimentalApi\":true}}}\n",
         .Acp { .. } => "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{}}}\n",
@@ -321,6 +338,7 @@ pub fn DriverParser.feed(mut d: DriverParser, line: str) -> DriverStep {
 /// explains why if the agent didn't say.
 pub fn DriverParser.end_of_output(mut d: DriverParser, stderr: str) -> Vec<DriverEvent> {
     if d.finished { return [] }
+    if d.resting { return d.leave() }
     let step = DriverStep.empty()
     let why = if !d.last_error.is_empty() {
         d.last_error.clone()
@@ -332,6 +350,22 @@ pub fn DriverParser.end_of_output(mut d: DriverParser, stderr: str) -> Vec<Drive
     d.finish_with_error(mut step, why)
     let DriverStep { events, .. } = move step
     events
+}
+
+/// Ends an agent at rest. Its turn was already over, unless a helper asked something since.
+priv fn DriverParser.leave(mut d: DriverParser) -> Vec<DriverEvent> {
+    d.finished = true
+    if !d.asked_at_rest { return [] }
+    d.asked_at_rest = false
+    [.Done { resume_id: d.resume_id.clone() }]
+}
+
+/// The `Done` that closes a turn a helper opened again by asking something while the agent rests, once nothing waits for
+/// an answer any more. `.None` when there's nothing to close.
+pub fn DriverParser.settle(mut d: DriverParser) -> Option<DriverEvent> {
+    if !d.resting || !d.asked_at_rest || !d.approvals.is_empty() || !d.questions.is_empty() { return .None }
+    d.asked_at_rest = false
+    .Some(.Done { resume_id: d.resume_id.clone() })
 }
 
 /// The line that answers an approval, or `.None` if nothing is waiting under that ID. Approving
@@ -437,6 +471,16 @@ pub fn DriverParser.interrupt(mut d: DriverParser) -> Vec<str> {
     }
 }
 
+/// The line that gives an agent at rest its next prompt, or `.None` when it takes none now.
+pub fn DriverParser.prompt(mut d: DriverParser, text: str) -> Option<str> {
+    if d.finished || d.interrupted || !d.resting { return .None }
+    d.resting = false
+    d.asked_at_rest = false
+    .Some(claude_prompt(text))
+}
+
+priv fn claude_prompt(text: str) -> str { "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":${json_text(text)}}]}}" }
+
 priv fn DriverParser.finish(mut d: DriverParser, mut step: DriverStep) {
     d.finished = true
     step.events.push(.Done { resume_id: d.resume_id.clone() })
@@ -486,7 +530,10 @@ priv fn DriverParser.feed_claude(mut d: DriverParser, line: std.json.DocNode, mu
     // A parent tool means this came from a sub-agent, whose tool already shows as running.
     if !text_at(line, "parent_tool_use_id").is_empty() { return }
     d.session_opened(text_at(line, "session_id"), mut step)
-    match text_at(line, "type") {
+    let type_name = text_at(line, "type")
+    if type_name == "stream_event" || type_name == "assistant" { d.resting = false; d.asked_at_rest = false }
+    match type_name {
+        "system" => d.claude_task(line, mut step),
         "stream_event" => {
             let .Some(event) = line.get("event") else { return }
             if text_at(event, "type") != "content_block_delta" { return }
@@ -522,6 +569,8 @@ priv fn DriverParser.feed_claude(mut d: DriverParser, line: std.json.DocNode, mu
                     "tool_result" => {
                         let output = content_text(block.get("content"))
                         let failed = bool_at(block, "is_error")
+                        // Claude Code's own text here is for the model only.
+                        if !failed && d.helpers.contains(text_at(block, "tool_use_id")) { output = "Working in the background." }
                         // The details sit beside the message, so they fit only a message with one result.
                         let files = if failed || content.len() != 1 { [] } else { claude_files(line.get("tool_use_result")) }
                         step.events.push(.ToolEnd {
@@ -540,6 +589,7 @@ priv fn DriverParser.feed_claude(mut d: DriverParser, line: std.json.DocNode, mu
             let id = text_at(line, "request_id")
             let .Some(request) = line.get("request") else { return }
             if text_at(request, "subtype") == "can_use_tool" {
+                if d.resting { d.asked_at_rest = true }
                 let input = raw_at(request, "input")
                 let tool = text_at(request, "tool_name")
                 if tool == "AskUserQuestion" && request.get("input") is .Some(asked) {
@@ -577,6 +627,9 @@ priv fn DriverParser.feed_claude(mut d: DriverParser, line: std.json.DocNode, mu
         "result" => if bool_at(line, "is_error") {
             let why = text_at(line, "result")
             d.finish_with_error(mut step, if why.is_empty() { text_at(line, "subtype") } else { why })
+        } else if d.stays && !d.interrupted {
+            d.resting = true
+            step.events.push(.Done { resume_id: d.resume_id.clone() })
         } else {
             d.finish(mut step)
         },
@@ -584,8 +637,46 @@ priv fn DriverParser.feed_claude(mut d: DriverParser, line: std.json.DocNode, mu
     }
 }
 
+/// Follows the tasks Claude runs in the background, and shows what a helper there reports.
+priv fn DriverParser.claude_task(mut d: DriverParser, line: std.json.DocNode, mut step: DriverStep) {
+    let call = text_at(line, "tool_use_id")
+    match text_at(line, "subtype") {
+        "background_tasks_changed" => {
+            d.background = match line.get("tasks") { .Some(tasks) => tasks.len(), .None => 0 }
+            if d.background > 0 { d.stays = true }
+        },
+        "task_started" => if text_at(line, "task_type") == "local_agent" && bool_at(line, "is_backgrounded") && !call.is_empty() {
+            d.helpers.insert(call, helper_title(text_at(line, "subagent_type"), text_at(line, "description"), text_at(line, "prompt")))
+        },
+        "task_notification" => {
+            let title = d.helpers.remove(call) ?? return
+            // Its own call ended when it went to the background, so the report is a row of its own.
+            let id = "$call/report"
+            step.events.push(.ToolStart { tool_id: id.clone(), name: "Agent", kind: "agent", title: move title, input_json: "{}" })
+            step.events.push(.ToolEnd { tool_id: move id, output: text_at(line, "summary"), is_error: text_at(line, "status") != "completed", exit_code: .None, files_json: "[]" })
+        },
+        _ => {},
+    }
+}
+
+/// Such as `Helper: Look around`, or `Explore helper: Look around` for one of a special kind.
+priv fn helper_title(type_name: str, description: str, prompt: str) -> str {
+    let who = if type_name.is_empty() || type_name == "general-purpose" { "Helper" } else { "$type_name helper" }
+    let what = description.trim()
+    if what.is_empty() {
+        let lines = prompt.trim().split("\n")
+        let first = if lines.is_empty() { "" } else { lines[0].clone() }
+        what = if first.len() > 80 { "${first[0..first.floor_char_boundary(80)]}…" } else { first }
+    }
+    if what.is_empty() { who } else { "$who: $what" }
+}
+
 priv fn claude_title(name: str, input_json: str) -> str {
     let kind = tool_kind(name)
+    if kind == "agent" {
+        let doc = std.json.Doc.parse(input_json) ?? return "Helper"
+        return helper_title(text_at(doc.root(), "subagent_type"), text_at(doc.root(), "description"), text_at(doc.root(), "prompt"))
+    }
     let title = input_title(kind, input_json)
     if kind == "other" {
         let doc = std.json.Doc.parse(input_json) ?? return name.clone()
@@ -1415,6 +1506,7 @@ pub fn DriverRun.start(
 ) -> DriverRun needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { HostError, std.sys.IoError } {
     let launch = request.launch()?
     let parser = DriverParser.new(request)
+    if !request.mark.is_empty() { launch.env.push((MARK_VAR, .Some(request.mark.clone()))) }
     let process = LineProcess.start(policy, launch.program, launch.args, request.cwd, launch.env)?
     errdefer LineProcess.stop(move process)
     process.child.write_all(parser.opening())?
@@ -1440,6 +1532,40 @@ pub fn DriverRun.next_events(
 }
 
 pub fn DriverRun.is_finished(r: DriverRun) -> bool { r.parser.finished }
+
+/// Whether the agent gave its reply, and stays because work in the background may wake it.
+pub fn DriverRun.is_resting(r: DriverRun) -> bool { r.parser.resting && !r.parser.finished }
+
+/// How many tasks the agent runs in the background now.
+pub fn DriverRun.background_tasks(r: DriverRun) -> u64 { r.parser.background }
+
+/// Gives an agent at rest its next prompt, so that its background work goes on. The rest of the request stays
+/// what it was at the start.
+pub fn DriverRun.prompt(mut r: DriverRun, text: str) fails { HostError, std.sys.IoError } {
+    let .Some(line) = r.parser.prompt(text) else { fail HostError.InvalidArgument { reason: "the agent takes no prompt now" } }
+    r.process.send_line(line)?
+}
+
+/// Closes a turn that a helper opened again, as `DriverParser.settle` says. Ask after each answer and each event.
+pub fn DriverRun.settle(mut r: DriverRun) -> Option<DriverEvent> { r.parser.settle() }
+
+/// Tells an agent at rest that no more comes. Then it's finished, and this gives its last events.
+pub fn DriverRun.dismiss(mut r: DriverRun) -> Vec<DriverEvent> needs { std.sys.Process } {
+    r.process.finish_input()
+    r.parser.leave()
+}
+
+/// Whether a finished agent has ended by itself. Until then, keep asking.
+pub fn DriverRun.has_left(mut r: DriverRun) -> bool { r.process.has_ended() }
+
+/// Ends an agent that doesn't leave by itself, but nothing it started. Then wait for `has_left`.
+pub fn DriverRun.end_alone(r: DriverRun) needs { std.sys.Process } { r.process.end_alone() }
+
+/// Lets go of an agent that has left. What it started runs on, until `stop_marked`.
+pub fn DriverRun.let_go(move r: DriverRun) needs { std.sys.Process } {
+    let DriverRun { process, .. } = move r
+    LineProcess.let_go(move process)
+}
 
 /// Answers an `ApprovalRequest`. Only pass on an answer that came in a verified `SessionApproval`.
 pub fn DriverRun.answer_approval(

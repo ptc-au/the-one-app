@@ -1,0 +1,293 @@
+namespace one.core.server
+
+// What keeps people out of each other's files, and slow work out of everyone's way.
+
+/// Uses a tool and gives the answer as it came.
+priv fn use(token: str, tool: str, id: str, input: str) -> Reply needs { http.App } {
+    post("/api/rpc", token, "{\"tool\":${quoted(tool)},\"thing_id\":${quoted(id)},\"input\":${input}}")
+}
+
+priv fn make(token: str, workspace: str, type_id: str, name: str, toml: str) -> str needs { http.App } {
+    id_of(post("/api/things", token, "{\"workspace\":${quoted(workspace)},\"type\":${quoted(type_id)},\"name\":${quoted(name)},\"toml\":${quoted(toml)}}").json)
+}
+
+test "knowing the hash of a private file doesn't open it" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let snap = get("/api/shell/snapshot", owner).json
+                let (hidden, shared) = (id_of(find(snap, "workspaces", "name", "Kim")), id_of(find(snap, "workspaces", "name", "family")))
+                let folder = make(owner, hidden, "folder", "Papers", "")
+                let up = use(owner, "folder_upload", folder, "{\"name\":\"will.txt\",\"text\":\"the private will\"}")
+                assert up.status == 200
+                let file = id_of(object_of(raw_at(up.json, "result", "{}")))
+                let read = use(owner, "file_read", file, "{}")
+                assert read.status == 200 && read.text.contains("the private will")
+                let hash = text_or(object_of(raw_at(read.json, "result", "{}")), "version", "")
+                assert hash.len() == 64
+
+                let sam = join(owner, shared, "member", "sam@example.com")
+                assert use(sam, "file_read", file, "{}").status == 404
+                let bait = make(sam, shared, "file", "mine.txt", "blob = \"${hash}\"\nsize = 16\nmime = \"text/plain\"\n")
+                assert !bait.is_empty()
+                for tool in ["file_read", "file_download"] {
+                    let got = use(sam, tool, bait, "{}")
+                    assert got.status >= 400 && !got.text.contains("the private will") && !got.text.contains("dGhlIHByaXZhdGUgd2lsbA")
+                }
+
+                // The same without the plugin's own check: Core has nothing for a Thing that only names the hash.
+                let as_sam = scope_of(.User { user_id: app.with_core(|mut c: Core| -> str { c.store.get_user_by_email("sam@example.com")?.id.clone() })? }, "file", bait)
+                assert one.core.plugin_host.PluginStore.blob_get(as_sam, hash)? is .None
+                // Nor through what a plugin passes on for Sam, or for another plugin, or for no Thing at all.
+                let again = one.core.plugin_host.PluginStore.core_call(as_sam, "thing.create", "{\"type_id\":\"file\",\"parent_id\":${quoted(shared)},\"title\":\"b\",\"config\":{\"blob\":${quoted(hash)}}}")?
+                let (made, other, nowhere, real) = (as_sam.clone(), as_sam.clone(), as_sam.clone(), as_sam.clone())
+                made.thing_id = id_of(object_of(again))
+                other.plugin_id = "database"
+                other.thing_id = file.clone()
+                nowhere.thing_id = ""
+                for s in [made, other, nowhere] { assert one.core.plugin_host.PluginStore.blob_get(s, hash)? is .None }
+                real.thing_id = file.clone()
+                assert one.core.plugin_host.PluginStore.blob_get(real, hash)? is .Some(_)
+
+                // Files still work for whoever may see them, also one that was shared without its folder.
+                let written = use(owner, "file_write", file, "{\"text\":\"version two\",\"version\":${quoted(hash)}}")
+                assert written.status == 200
+                assert use(owner, "file_read", file, "{}").text.contains("version two")
+                app.with_core(|mut c: Core| { c.store.set_role(.Thing, file, one.core.store.Party.user(as_sam.actor), "viewer")? })?
+                assert use(sam, "folder_list", folder, "{}").status == 404
+                assert use(sam, "file_read", file, "{}").text.contains("version two")
+            }
+        }
+    }
+}
+
+test "a new database can be read, and one query can't take all memory" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = "${tmp.path()}/new.sqlite"
+        assert query_file(path, "SELECT 1 AS one", "[]")? == "[{\"one\":1}]"
+        // Reading makes no file.
+        assert !std.sys.Fs.exists(path)?
+        std.sys.Fs.write(path, [])?
+        assert query_file(path, "SELECT ? AS n", "[5]")? == "[{\"n\":5}]"
+        assert (try query_file(path, "SELECT * FROM t", "[]")) is .Err(_)
+        fill_numbers(path)?
+        assert query_file(path, "SELECT count(*) AS n FROM t", "[]")? == "[{\"n\":300}]"
+        let huge = try query_file(path, "SELECT a.n FROM t a, t b, t c", "[]")
+        assert huge is .Err(f) && f.status == 400 && f.message.contains("add a WHERE or a LIMIT")
+
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let home = id_of(find(get("/api/shell/snapshot", owner).json, "workspaces", "name", "Kim"))
+                let db = make(owner, home, "database", "Fresh", "")
+                let got = use(owner, "database_query", db, "{\"sql\":\"SELECT 1 AS one\"}")
+                assert got.status == 200 && got.text.contains("[{\"one\":1}]")
+                assert use(owner, "database_tables", db, "{}").status == 200
+                let bad = use(owner, "database_query", db, "{}")
+                assert bad.status == 400 && bad.text.contains("missing required field 'sql'")
+            }
+        }
+    }
+}
+
+/// A table `t` with the numbers 0 to 299.
+priv fn fill_numbers(path: str) needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
+    let _ = exec_file(path, "CREATE TABLE t(n INTEGER)", "[]")?
+    let _ = exec_file(path, "INSERT INTO t(n) VALUES ${std.text.join(["(${i})" for i in 0..300], ",")}", "[]")?
+}
+
+/// Every website takes a second and a half to answer.
+priv layer SlowSites: http.Client needs { http.Client } {
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        test_sleep(1500)
+        http.Client.open(req)?
+    }
+    ..
+}
+
+/// Sends `slow`, and while that's running each of `quick`, and says for each whether it was done first.
+priv fn race_requests(port: u16, token: str, slow: str, quick: Vec<(str, str, str)>) -> Vec<str> needs { std.sys.Net, std.sys.Clock, std.tasks.Tasks } {
+    let seen: Vec<str> = []
+    scope {
+        let running = fork {
+            let r = call_over_socket(port, "POST", "/api/rpc", token, slow)
+            (r.status, std.sys.Clock.now())
+        }
+        test_sleep(300)
+        let done: Vec<u64> = []
+        for (method, path, body) in quick {
+            seen.push("${call_over_socket(port, method, path, token, body).status}")
+            done.push(std.sys.Clock.now())
+        }
+        let (status, ended) = std.tasks.Task.join_ok(move running)
+        for at in done { seen.push(if at < ended { "first" } else { "late" }) }
+        seen.push("slow ${status}")
+    }
+    seen
+}
+
+priv fn rpc_body(tool: str, id: str, input: str) -> str { "{\"tool\":${quoted(tool)},\"thing_id\":${quoted(id)},\"input\":${input}}" }
+
+test "a slow website holds up neither the plugin that asked it nor any other" {
+    provide {
+        std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks
+        http.Client.Stub(http.ClientStubConfig.empty().with_route(http.StubRoute.text(.Get, http.StubMatch.Prefix { prefix: "/v1" }, 200, "fine"))), SlowSites, one.core.crypto.Sodium
+    } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_test_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        let (note, home) = provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let snap = get("/api/shell/snapshot", owner).json
+                (id_of(find(snap, "things", "name", "Welcome")), id_of(find(snap, "workspaces", "name", "Home")))
+            }
+        }
+        let signals = std.sys.Signals.open([std.sys.Signal.Int])?
+        defer { std.sys.Signals.close(move signals) ?? () }
+        let (srv, handle) = http.BoundServer.bind(http.ServerConfig {})?
+        defer handle.release()
+        let port = srv.port()
+        let stop = handle.share()
+        defer stop.release()
+        let seen: Vec<str> = scope {
+            let client = fork {
+                let seen = race_requests(port, owner, rpc_body("note_send", note, "{\"url\":\"https://api.example.com/v1/me\"}"), [
+                    ("POST", "/api/rpc", rpc_body("other_ping", home, "{}")), ("GET", "/s/${note}/a", ""), ("POST", "/api/rpc", rpc_body("note_write", note, "{\"text\":\"x\"}")),
+                ])
+                stop.shutdown()
+                seen
+            }
+            let ran = try app.answer_on(move srv, signals)
+            let seen = std.tasks.Task.join_ok(move client)
+            if ran is .Err(e) { seen.push(e.message) }
+            seen
+        }
+        assert seen == ["200", "200", "200", "first", "first", "first", "slow 200"]
+    }
+}
+
+test "slow SQL holds up neither Core nor any plugin, whether it reads or writes" {
+    for (tool, sql) in [
+        ("database_query", "SELECT count(*) AS n FROM t a, t b, t c WHERE a.n + b.n + c.n = 5"),
+        ("database_exec", "UPDATE t SET n = 0 WHERE n < 100 AND (SELECT count(*) FROM t a, t b WHERE a.n + b.n = t.n) = -1"),
+    ] {
+        provide {
+            std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks
+            http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium
+        } {
+            let tmp = std.r#test.TempDir.with_prefix("one-server")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let app = start_real_server(tmp.path())?
+            defer AppServer.close(move app)
+            let owner = owner_token(tmp.path())?
+            let (db, other) = provide { Services(move app.core.share()) } {
+                provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                    let home = id_of(find(get("/api/shell/snapshot", owner).json, "workspaces", "name", "Kim"))
+                    (make(owner, home, "database", "Big", ""), make(owner, home, "database", "Small", ""))
+                }
+            }
+            fill_numbers(app.with_core(|mut c: Core| -> str { c.db_file("things", db)? })?)?
+            let signals = std.sys.Signals.open([std.sys.Signal.Int])?
+            defer { std.sys.Signals.close(move signals) ?? () }
+            let (srv, handle) = http.BoundServer.bind(http.ServerConfig {})?
+            defer handle.release()
+            let port = srv.port()
+            let stop = handle.share()
+            defer stop.release()
+            let seen: Vec<str> = scope {
+                let client = fork {
+                    let seen = race_requests(port, owner, rpc_body(tool, db, "{\"sql\":${quoted(sql)}}"), [
+                        ("GET", "/api/shell/snapshot", ""), ("POST", "/api/rpc", rpc_body("database_query", other, "{\"sql\":\"SELECT 1\"}")),
+                    ])
+                    stop.shutdown()
+                    seen
+                }
+                let ran = try app.answer_on(move srv, signals)
+                let seen = std.tasks.Task.join_ok(move client)
+                if ran is .Err(e) { seen.push(e.message) }
+                seen
+            }
+            assert seen[0..4] == ["200", "200", "first", "first"]
+            assert tool == "database_query" || seen[4] == "slow 200"
+        }
+    }
+}
+
+test "a server that gets its secret shows its tools, whichever comes first" {
+    let answer = "{\"jsonrpc\":\"2.0\",\"result\":{\"protocolVersion\":\"2025-06-18\",\"tools\":[{\"name\":\"ping\",\"inputSchema\":{\"type\":\"object\"}}]}}"
+    let site = http.ClientStubConfig.empty().with_route(http.StubRoute.text(.Post, http.StubMatch.Prefix { prefix: "/mcp" }, 200, answer))
+    provide { std.sys.Host, http.Client.Stub(move site), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let home = id_of(find(get("/api/shell/snapshot", owner).json, "workspaces", "name", "Kim"))
+                for (name, is_filled_first) in [("Early", true), ("Later", false)] {
+                    let server = make(owner, home, "mcp-server", name, "transport = \"http\"\nurl = \"https://mcp.example.com/mcp\"\nauth = { connection = \"key\" }\n")
+                    let secret = make(owner, home, "server-encrypted", "${name} key", "allow = [{ host = \"mcp.example.com\" }]\n")
+                    deliver_events(app)
+                    let tool = "${std.text.ascii_lower_str(name)}_ping"
+                    assert !tools_seen(owner).contains(tool)
+                    let link = "{\"tool\":\"thing_connect\",\"input\":{\"from\":${quoted(server)},\"to\":${quoted(secret)},\"as\":\"key\",\"allow\":[{\"host\":\"mcp.example.com\"}]}}"
+                    if is_filled_first { assert act(owner, "secret.submit", secret, "\"value\":\"sk-1\"").status == 200 }
+                    assert post("/api/rpc", owner, link).status == 200
+                    if !is_filled_first {
+                        deliver_events(app)
+                        assert !tools_seen(owner).contains(tool)
+                        assert act(owner, "secret.submit", secret, "\"value\":\"sk-1\"").status == 200
+                    }
+                    deliver_events(app)
+                    assert tools_seen(owner).contains(tool)
+                }
+            }
+        }
+        assert connection_changes(object_of("{\"url\":\"key-\",\"auth\":{\"connection\":\"key\"},\"list\":[\"key\"]}"), "key") == ["connections", "auth", "list"]
+        assert connection_changes(object_of("{\"url\":\"\"}"), "") == ["connections"]
+    }
+}
+
+test "no tool's schema can make Claude refuse the list" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_test_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let note = id_of(find(get("/api/shell/snapshot", owner).json, "things", "name", "Welcome"))
+                let choices = "\"oneOf\":[{\"required\":[\"a\"]}],\"anyOf\":[{\"required\":[\"b\"]}],\"allOf\":[{}]"
+                let nested = "{\"a\":{\"anyOf\":[{\"type\":\"string\"},{\"type\":\"null\"}]}}"
+                app.with_core(|mut c: Core| {
+                    c.sync_tools(.Server, object_of("{\"thing_id\":${quoted(note)},\"method\":\"render\",\"tools\":[{\"name\":\"odd\",\"permission\":\"viewer\",\"input_schema\":{\"properties\":${nested},${choices}}}]}"))?
+                })?
+                let tools = object_of(raw_at(post("/mcp", owner, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}").json, "result", "{}"))
+                let odd = object_of(raw_at(find(tools, "tools", "name", "welcome_odd"), "inputSchema", "{}"))
+                // What's inside a field stays.
+                assert raw_at(odd, "properties", "") == nested
+                for t in list_in(tools, "tools") {
+                    let schema = object_of(raw_at(t, "inputSchema", "{}"))
+                    assert text_at(schema, "type") == .Some("object")
+                    for key in ["oneOf", "anyOf", "allOf"] { assert schema.get_first_view(key) is .None }
+                }
+                // The same for a tool of a type, which also gets `thing_id`.
+                let typed = object_of(schema_with_thing(CatalogTool { name: "t", description: "", input_schema_json: "{\"type\":\"object\",\"properties\":${nested},${choices}}", thing_type: "note" }))
+                assert text_list(typed, "required") == ["thing_id"] && typed.get_first_view("oneOf") is .None && typed.get_first_view("anyOf") is .None && typed.get_first_view("allOf") is .None
+            }
+        }
+    }
+}

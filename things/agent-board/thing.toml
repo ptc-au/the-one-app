@@ -16,11 +16,11 @@ connect = [{ as = "db", to = "data" }]
 
 [thing.config]
 code_file = "service.ts"
-events = ["message_posted", "task_ready", "task_done", "task_failed", "task_blocked"]
+events = ["message_posted", "task_ready", "task_done", "task_failed", "task_blocked", "task_deleted", "board_changed"]
 
 [[thing]]
 id = "widget"
 type = "widget"
 title = "Agent Board"
 connect = [{ as = "board", to = "board" }]
-config = { code_file = "widget.ts", sizes = ["bar", "small", "medium", "large"], placements = ["home", "menu-bar", "widgetkit"], refresh_seconds = 60, refresh_on = ["message_posted", "task_ready", "task_done", "task_failed", "task_blocked"] }
+config = { code_file = "widget.ts", sizes = ["bar", "small", "medium", "large"], placements = ["home", "menu-bar", "widgetkit"], refresh_seconds = 60, refresh_on = ["message_posted", "task_ready", "task_done", "task_failed", "task_blocked", "task_deleted", "board_changed"] }

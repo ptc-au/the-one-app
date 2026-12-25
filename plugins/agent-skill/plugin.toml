@@ -3,8 +3,5 @@ name = "Agent Skill"
 version = "0.1.0"
 description = "Gives agents skills they can load when they need them."
 entry = "index.ts"
-requires = ["session"]
-caps = [
-  { kind = "hooks" },
-  { kind = "device.files", targets = [".agents/skills"] },
-]
+requires = []
+caps = []

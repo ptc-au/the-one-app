@@ -3,8 +3,8 @@ Package {
     name: "one.cli"
     entry: "one.cli.main"
     src: "src"
-    // No C symbols of its own: this only lets `main` and the tests provide `Sodium`, `Libc` and `PtySys`.
-    ffi: Ffi { symbols: [] }
+    // Only for file modes, which Blood can't set by path. This also lets `main` and the tests provide `Sodium`, `Libc` and `PtySys`.
+    ffi: Ffi { symbols: ["umask", "chmod"] }
     caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Env]
     test_caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Env]
     deps: [

@@ -15,7 +15,7 @@ fn Args.helpers_dir(a: Args, data_dir: str) -> str needs { std.sys.Fs, std.sys.P
     std.path.join(data_dir, "helpers")
 }
 
-/// Signs every helper in `dir` with this device's key and writes the `<name>.json` that `Work.call_helper` reads. A
+/// Signs every helper in `dir` with this device's key and writes the `<name>.json` that `Work.open_helper` reads. A
 /// helper that changes after this won't start, so this runs again after each build.
 fn sign_helpers(dir: str, keys: Keys, owner: str) -> Vec<str> needs { std.sys.Fs, one.core.crypto.Sodium } fails { Failure } {
     if owner != keys.sign_public { fail Failure { message: "this device obeys another key, so only that key's device can sign helpers for it" } }

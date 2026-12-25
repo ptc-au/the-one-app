@@ -31,3 +31,27 @@ pub fn blood_ios_draft(handle: u64, mut out: [u8]) -> u64 { phone_draft(handle, 
 
 @export("blood_ios_busy")
 pub fn blood_ios_busy(handle: u64) -> bool { phone_busy(handle) }
+
+@export("blood_ios_deep")
+pub fn blood_ios_deep(handle: u64) -> bool { phone_deep(handle) }
+
+@export("blood_ios_session")
+pub fn blood_ios_session(handle: u64, mut out: [u8]) -> u64 { phone_session(handle, mut out) }
+
+@export("blood_ios_slides")
+pub fn blood_ios_slides(handle: u64) -> bool { phone_slides(handle) }
+
+@export("blood_ios_lowers")
+pub fn blood_ios_lowers(handle: u64) -> bool { phone_lowers(handle) }
+
+@export("blood_ios_holds")
+pub fn blood_ios_holds(handle: u64, x: i32, y: i32) -> bool { phone_holds(handle, x, y) }
+
+@export("blood_ios_turn")
+pub fn blood_ios_turn(handle: u64) -> u32 { phone_turn(handle) }
+
+@export("blood_ios_thumb")
+pub fn blood_ios_thumb(handle: u64, mut out: [u8]) -> u64 { phone_thumb(handle, mut out) }
+
+@export("blood_ios_safe")
+pub fn blood_ios_safe(server: [u8]) -> bool { safe_for_secrets(std.text.from_utf8_lossy(server)) }

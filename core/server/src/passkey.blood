@@ -68,14 +68,15 @@ pub fn Core.passkey_register(mut c: Core, req: http.Request) -> http.Response ne
 /// can't be used to find out who has one.
 pub fn Core.passkey_options(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
     let rp_id = origin_of(req)?.rp_id
-    let challenge = c.new_challenge(.UsePasskey { rp_id: rp_id.clone() })?
+    let challenge = c.new_open_challenge(.UsePasskey { rp_id: rp_id.clone() })?
     json_ok("{\"challenge\":${quoted(challenge)},\"rpId\":${quoted(rp_id)},\"userVerification\":\"required\"}")
 }
 
 /// Whose passkey signed `body`.
 pub fn Core.check_passkey(mut c: Core, body: std.json.Value, origin: Origin) -> str needs { Base } fails { Fault } {
     let answer = read_answer(body, "webauthn.get", origin)?
-    let .UsePasskey { rp_id } = c.take_challenge(answer.challenge)? else { fail bad_request("that challenge is for something else") }
+    let returned = c.read_open(answer.challenge)?
+    let .UsePasskey { rp_id } = returned.kind else { fail bad_request("that challenge is for something else") }
     let id = need_text(body, "id")?
     let rows = c.rows("SELECT user_id, public_key, sign_count, rp_id FROM passkeys WHERE credential_id = ?", [text(id)])?
     if rows.is_empty() || rp_id != origin.rp_id || cell(rows[0], 3) != rp_id { fail unauthorized("this passkey isn't known here") }
@@ -88,6 +89,7 @@ pub fn Core.check_passkey(mut c: Core, body: std.json.Value, origin: Origin) -> 
     let count = sign_count(answer.authenticator)
     let before = int_cell(rows[0], 2)
     if (count > 0 || before > 0) && count <= before { fail unauthorized("this passkey was copied") }
+    c.use_open(returned)?
     let _ = c.write("UPDATE passkeys SET sign_count = ? WHERE credential_id = ?", [bsqlite.OwnedVal.Int(count), text(id)])?
     cell(rows[0], 0)
 }

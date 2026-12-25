@@ -16,6 +16,26 @@ test "wrong options say what is wrong" {
     let extra = try parse_command("session", ["send", "id", "two", "words"])
     assert extra is .Err(Failure { message }) && message.contains("quotes")
     assert (try parse_command("nonsense", [])) is .Err(_)
+    let other = try parse_command("session", ["sned", "id"])
+    assert other is .Err(Failure { message }) && message.contains("no 'one session sned'") && message.contains("session send")
+    let foreign = try parse_command("session", ["send", "id", "Hi", "--follow"])
+    assert foreign is .Err(Failure { message }) && message.contains("--follow") && message.contains("session send")
+    assert (try parse_command("device", ["ls", "--once"])) is .Err(_)
+}
+
+test "a command is its full name, whatever order the line has" {
+    for (name, line, command, words) in [
+        ("device", "", "device", ""), ("device", "--once --name Box", "device", ""), ("device", "run --once", "device run", ""), ("device", "trust a b c", "device trust", "a b c"),
+        ("session", "", "session", ""), ("session", "--device-dir /d send id Hi", "session send", "id Hi"), ("session", "tail id --follow", "session tail", "id"),
+        ("ls", "ptc", "ls", "ptc"), ("call", "thing_list {}", "call", "thing_list {}"), ("plugins", "reload", "plugins reload", ""), ("mcp", "--server=http://localhost", "mcp", ""),
+    ] {
+        let a = parse_command(name, [w.clone() for w in line.split(" ") if !w.is_empty()])?
+        assert a.command == command && std.text.join(a.words, " ") == words
+    }
+}
+
+test "every command is in the help" {
+    for c in commands() { assert USAGE.contains("one ${c.name}") || c.name.ends_with(" run") || c.name.ends_with(" ls") }
 }
 
 test "a token only goes over links nobody can read" {
@@ -145,12 +165,6 @@ test "the first version is only ever read" {
 
 // --- Small pieces of the device ---
 
-test "a frame refused out of order names the next one" {
-    let why = one.core.device_link.TranscriptError.OutOfOrder { expected_seq: 42 }
-    assert expected_seq("frame 3 was refused: ${why}") == .Some(42)
-    assert expected_seq("frame 3 was refused: BadSignature") is .None
-}
-
 test "driver names" {
     let none = std.json.object().finish()
     assert driver_kind("claude-code", none)? == .Claude && driver_kind("codex", none)? == .Codex
@@ -250,6 +264,12 @@ while read -r line; do
   printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$line"
 done
 "#
+
+/// Runs a request to its end.
+priv fn Work.run_request(mut w: Work, d: Device, r: Request) -> str needs { Hands } fails { Failure } {
+    if w.start_request(d, r, .Plugin { request_id: r.id.clone(), op: r.op.clone() })? is .Some(json) { return json }
+    loop { for done in w.finished_calls(d, 1000) { return done.result.clone()? } }
+}
 
 test "plugins' calls run for the owner, inside the policy, and anything else is refused" {
     provide { std.sys.Host, std.os.Libc, pty.PtySys, one.core.crypto.Sodium } {
@@ -526,7 +546,7 @@ test "an empty prompt isn't sent, and problems read as sentences" {
 
 test "one connect google takes a client, or uses the server's" {
     let a = parse_command("connect", ["google", "--client-id", "id-1", "--client-secret=s\"1", "--open"])?
-    assert a.word(0) == "google" && a.has("open")
+    assert a.command == "connect google" && a.words.is_empty() && a.has("open")
     assert google_client(a)? == .Some("{\"client_id\":\"id-1\",\"client_secret\":\"s\\\"1\"}")
     assert google_client(parse_command("connect", ["google"])?)? is .None
     assert (try google_client(parse_command("connect", ["google", "--client-id", "id-1"])?)) is .Err(_)

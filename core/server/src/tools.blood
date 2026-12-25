@@ -22,7 +22,7 @@ priv struct CatalogTool {
 priv struct CoreTool { name: str, description: str, properties: str, needed: str }
 
 /// Core's own tools. `answer_core_tool` runs them.
-priv const CORE_TOOLS: [CoreTool; 9] = [
+priv const CORE_TOOLS: [CoreTool; 10] = [
     CoreTool { name: "workspace_list", description: "List the workspaces you can see.", properties: "", needed: "" },
     CoreTool {
         name: "workspace_create", description: "Make a workspace inside another one.",
@@ -50,6 +50,10 @@ priv const CORE_TOOLS: [CoreTool; 9] = [
         needed: "\"from\",\"to\",\"as\"",
     },
     CoreTool {
+        name: "thing_disconnect", description: "Take back what a Thing may use under a name. A secret can't be sent through it any more.",
+        properties: "\"from\":{\"type\":\"string\"},\"as\":{\"type\":\"string\"},\"to\":{\"type\":\"string\"}", needed: "\"from\",\"as\"",
+    },
+    CoreTool {
         name: "secret_request",
         description: "Ask the person to type in a key or password. You never see it. `allow` lists the only places it may be sent. Connect the new Thing to whatever will use it.",
         properties: "\"session_id\":{\"type\":\"string\"},\"label\":{\"type\":\"string\"},\"allow\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"host\":{\"type\":\"string\"},\"path\":{\"type\":\"string\"}},\"required\":[\"host\"]}}",
@@ -71,9 +75,12 @@ priv fn catalog(app: AppServer, caller: one.core.world.Caller) -> Vec<CatalogToo
             let role = c.role(caller, n.id)?
             if role > (best.lookup(n.type_id) ?? .None) { best.insert(n.type_id.clone(), role) }
             for r in c.rows("SELECT name, description, input_schema_json, permission FROM thing_tools WHERE thing_id = ? ORDER BY name", [text(n.id)])? {
-                if !c.may(n.type_id, role, cell(r, 3)) { continue }
+                // An older version took any name.
+                if !c.may(n.type_id, role, cell(r, 3)) || !one.core.plugin_host.is_tool_name(cell(r, 0)) { continue }
+                // Nor did it check the schema. The tool still works without one.
+                let schema = match try std.json.Value.parse(cell(r, 2)) { .Ok(v) if one.core.plugin_host.schema_problem(v) is .None => cell(r, 2), _ => "{\"type\":\"object\"}" }
                 added.push(CatalogTool {
-                    name: "${slug(n.title).replace("-", "_")}_${cell(r, 0)}", description: cell(r, 1), input_schema_json: cell(r, 2), thing_id: n.id.clone(), own_name: cell(r, 0),
+                    name: tool_name(slug(n.title).replace("-", "_"), cell(r, 0), ""), description: cell(r, 1), input_schema_json: schema, thing_id: n.id.clone(), own_name: cell(r, 0),
                 })
             }
         }
@@ -86,13 +93,40 @@ priv fn catalog(app: AppServer, caller: one.core.world.Caller) -> Vec<CatalogToo
             name: t.name.clone(), description: t.description.clone(), input_schema_json: t.input_schema_json.clone(), thing_type: t.thing_type.clone(),
         })
     }
-    // Two Things with the same name can add the same tool. The end of the id tells them apart.
+    let taken = [t.name.clone() for t in out]
     for t in added {
         let tool = t.clone()
-        if [o.name.clone() for o in out].contains(tool.name) { tool.name = "${tool.name}_${tool.thing_id[tool.thing_id.len() - 4..tool.thing_id.len()]}" }
+        tool.name = free_name(taken, tool.name, tool.thing_id)
+        taken.push(tool.name.clone())
         out.push(tool)
     }
     out
+}
+
+/// The most characters a name made here has. Clients put their own name for this server in front, as in `mcp__one__<name>`,
+/// and allow 64 for all of it.
+priv const MAX_MADE_NAME: u64 = 48
+
+/// `name`, or else the first like it that isn't in `taken`. Two Things with the same name can add the same tool, and the
+/// end of the id tells most of them apart.
+priv fn free_name(taken: Vec<str>, name: str, thing_id: str) -> str {
+    if !taken.contains(name) { return name.clone() }
+    let end = if thing_id.len() < 4 { thing_id.clone() } else { thing_id[thing_id.len() - 4..thing_id.len()].clone() }
+    let out = tool_name(name, "", end)
+    let n: u64 = 2
+    while taken.contains(out) {
+        out = tool_name(name, "", if end.is_empty() { "${n}" } else { "${end}_${n}" })
+        n += 1
+    }
+    out
+}
+
+/// `<title>_<name>_<end>` without the parts that are empty, with first the title and then the name cut until it fits.
+priv fn tool_name(title: str, name: str, end: str) -> str {
+    let room = MAX_MADE_NAME - if end.is_empty() { 0 } else { end.len() + 1 }
+    let own = name[0..std.num.min(name.len(), room)].clone()
+    let left = if own.is_empty() { room } else if room > own.len() + 1 { room - own.len() - 1 } else { 0 }
+    std.text.join([p.clone() for p in [title[0..std.num.min(title.len(), left)].clone(), own, end.clone()] if !p.is_empty()], "_")
 }
 
 /// Whether `role` on a Thing of `type_id` includes `permission`, going by what the plugins registered.
@@ -151,8 +185,17 @@ priv fn call_thing(app: AppServer, caller: one.core.world.Caller, id: str, name:
         deliver_soon(app)
         return "{\"sent\":true}"
     }
+    let call_input = if name == "handoff" {
+        let wanted = text_or(input, "device", "")
+        if !wanted.is_empty() && caller is .User { user_id } {
+            let resolved = app.with_core(|mut c: Core| -> str {
+                match c.find_device(user_id, wanted)? { .Some(d) => d.id.clone(), .None => wanted.clone() }
+            })?
+            if resolved != wanted { object_of("{\"device\":${quoted(resolved)}}") } else { input.clone() }
+        } else { input.clone() }
+    } else { input.clone() }
     let out = try app.with_plugins(|mut host: one.core.plugin_host.PsHost| -> str {
-        host.call_thing(thing_call(app, caller, id, name, input))?.value_json
+        host.call_thing(thing_call(app, caller, id, name, call_input))?.value_json
     })
     let json = settle(app, out)?
     app.with_core(|mut c: Core| { c.audit(caller, "tool.${name}", id)? })?
@@ -178,10 +221,7 @@ pub fn Core.answer_core_tool(mut c: Core, caller: one.core.world.Caller, name: s
     match name {
         "workspace_list" => c.workspaces_json(caller)?,
         "workspace_create" => {
-            let made = c.create(caller, NewNode {
-                type_id: PLAIN_WORKSPACE, parent_id: .Some(need_text(input, "parent")?), title: need_text(input, "name")?,
-                config: StoredConfig { config_toml: "", data_json: "{}" }, is_workspace: true, is_private: bool_at(input, "private") ?? false,
-            })?
+            let made = c.create(caller, plain_workspace(.Some(need_text(input, "parent")?), need_text(input, "name")?, bool_at(input, "private") ?? false))?
             c.workspace_json(made)?
         },
         "thing_list" => {
@@ -196,19 +236,22 @@ pub fn Core.answer_core_tool(mut c: Core, caller: one.core.world.Caller, name: s
             c.thing_json(n)?
         },
         "thing_create" => {
-            let n = c.create_thing(caller, need_text(input, "workspace")?, need_text(input, "type")?, need_text(input, "name")?, text_or(input, "toml", ""))?
+            let written = StoredConfig { config_toml: text_or(input, "toml", ""), data_json: "{}" }
+            let _ = toml_object(written.config_toml)?
+            let n = c.create_thing(caller, need_text(input, "workspace")?, need_text(input, "type")?, need_text(input, "name")?, written)?
             c.thing_json(n)?
         },
         "thing_update" => {
             let id = id_in(input, thing_id)?
             let name = maybe_text_at(input, "name")?
             let config_toml = maybe_text_at(input, "toml")?
+            let revision = revision_in(input)?
             let to = if maybe_text_at(input, "parent")? is .Some(p) { Option.Some(p) } else { maybe_text_at(input, "parent_id")? }
             // All checked before the first change, so a request that's refused changes nothing. `save_toml` checks the TOML.
             let _ = c.need_to_change(caller, id)?
             if name is .Some(new) { let _ = clean_name(new)? }
             if to is .Some(p) { c.check_move(caller, id, p)? }
-            if config_toml is .Some(config_toml) { c.save_toml(caller, id, config_toml, int_at(input, "revision"))? }
+            if config_toml is .Some(config_toml) { c.save_toml(caller, id, config_toml, revision)? }
             let _ = c.update(caller, id, name, .None)?
             if to is .Some(p) { c.move_to(caller, id, p)? }
             let n = c.need(caller, id, .Viewer)?
@@ -222,12 +265,25 @@ pub fn Core.answer_core_tool(mut c: Core, caller: one.core.world.Caller, name: s
             c.connect(caller, need_text(input, "from")?, need_text(input, "to")?, need_text(input, "as")?, allow_rules_in(input, "allow")?)?
             "{\"ok\":true}"
         },
+        "thing_disconnect" => {
+            c.disconnect(caller, need_text(input, "from")?, need_text(input, "as")?, maybe_text_at(input, "to")?)?
+            "{\"ok\":true}"
+        },
         "secret_request" => {
             let session = if caller is .Agent { session_id, .. } { session_id.clone() } else { text_or(input, "session_id", thing_id) }
             c.request_secret(caller, session, need_text(input, "label")?, allow_rules_in(input, "allow")?)?
         },
         _ => fail not_found("there is no tool '${name}'"),
     }
+}
+
+/// The revision that a change was made to, if it says. One that isn't a number must not pass for none, because that
+/// would undo what someone else changed.
+priv fn revision_in(input: std.json.Value) -> Option<i64> fails { Fault } {
+    for key in ["revision", "expected_rev", "rev"] {
+        if raw_at(input, key, "null") != "null" { return .Some(int_at(input, key) ?? fail bad_request("'${key}' must be a number")) }
+    }
+    .None
 }
 
 priv fn id_in(input: std.json.Value, thing_id: str) -> str fails { Fault } {
@@ -242,20 +298,18 @@ pub fn Core.knows_type(c: Core, type_id: str) -> bool {
 }
 
 /// Makes a Thing of a type some plugin handles, or an encrypted one that waits for its secret.
-pub fn Core.create_thing(mut c: Core, caller: one.core.world.Caller, workspace: str, type_id: str, name: str, config_toml: str) -> Node needs { Base } fails { Fault } {
-    let _ = toml_object(config_toml)?
+pub fn Core.create_thing(mut c: Core, caller: one.core.world.Caller, workspace: str, type_id: str, name: str, config: StoredConfig) -> Node needs { Base } fails { Fault } {
     if !c.knows_type(type_id) { fail bad_request("there is no Thing type '${type_id}'") }
     let shape = c.shape_of(type_id)
     c.create(caller, NewNode {
-        type_id: type_id.clone(), parent_id: .Some(workspace.clone()), title: name.clone(), config: StoredConfig { config_toml: config_toml.clone(), data_json: "{}" },
+        type_id: type_id.clone(), parent_id: .Some(workspace.clone()), title: name.clone(), config: config.clone(),
         is_workspace: shape.is_workspace, leaf: shape.leaf,
     })?
 }
 
 /// A Thing for the API, with the TOML people edit.
 pub fn Core.thing_json(mut c: Core, n: Node) -> str needs { std.sys.Fs } fails { Fault } {
-    let revision = if n.config_thing == "" { 0 } else { try { c.store.get_thing(n.config_thing)?.revision } catch { e => fail store_fault(e) } }
-    "{\"id\":${quoted(n.id)},\"workspace\":${quoted(n.parent_id ?? "")},\"type\":${quoted(n.type_id)},\"name\":${quoted(n.title)},\"toml\":${quoted(n.config_toml)},\"revision\":${revision}}"
+    "{\"id\":${quoted(n.id)},\"workspace\":${quoted(n.parent_id ?? "")},\"type\":${quoted(n.type_id)},\"name\":${quoted(n.title)},\"toml\":${quoted(n.config_toml)},\"revision\":${n.revision}}"
 }
 
 pub fn Core.workspaces_json(mut c: Core, caller: one.core.world.Caller) -> str needs { std.sys.Fs } fails { Fault } {

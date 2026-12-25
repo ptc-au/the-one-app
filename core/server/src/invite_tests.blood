@@ -1,0 +1,107 @@
+namespace one.core.server
+
+priv const BROWSER: str = "Host: localhost:8780\r\nAccept: text/html,application/xhtml+xml,*/*;q=0.8\r\n"
+
+priv fn is_page(res: http.Response) -> bool {
+    (res.header("content-type") ?? "").starts_with("text/html") && (res.header("content-security-policy") ?? "").starts_with("default-src 'none'")
+        && res.header("cache-control") == .Some("no-store") && body_text(res).starts_with("<!doctype html>")
+}
+
+test "an invite link opens a page that lets someone new in" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        // This one has no sign-in provider.
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let ptc = id_of(find(snap(owner), "workspaces", "name", "ptc"))
+                assert act(owner, "workspace.rename", ptc, "\"name\":\"<script>alert(1)</script> & \\\"Co\\\"\"").status == 200
+                let code = invite_to(owner, ptc)
+                let page = http.call(.Get, "/invite?code=${code}", BROWSER)
+                assert page.status == 200 && is_page(page)
+                let html = body_text(page)
+                assert html.contains("<h1>Join &lt;script&gt;alert(1)&lt;/script&gt; &amp; &quot;Co&quot;</h1>") && !html.contains("<script")
+                assert html.contains("invited as an admin") && html.contains("action=\"/invite\"") && html.contains("value=\"${code}\"") && !html.contains("oidc")
+                assert html.contains("Bearer $$ONE_TOKEN") && html.contains("http://localhost:8780/api/auth/invite")
+                // Looking doesn't use it up, and nor does a mistake.
+                assert http.call(.Get, "/invite?code=${code}").status == 200
+                let wrong = http.call(.Post, "/invite", BROWSER, "code=${code}&email=%22%3E%3Cb%3E&name=Sam")
+                assert wrong.status == 400 && is_page(wrong) && body_text(wrong).contains("role=\"alert\"") && body_text(wrong).contains("value=\"&quot;&gt;&lt;b&gt;\"") && !body_text(wrong).contains("<b>")
+                let taken = http.call(.Post, "/invite", BROWSER, "code=${code}&email=kim%40example.com")
+                assert taken.status == 409 && body_text(taken).contains("There is an account with this email") && !body_text(taken).contains("sign-in token</summary>")
+
+                let joined = http.call(.Post, "/invite", BROWSER, "code=${code}&email=sam%40example.com&name=Sam+Lee")
+                assert joined.status == 200 && is_page(joined) && body_text(joined).contains("You've joined &lt;script&gt;".replace("'", "&#39;"))
+                let token = body_text(joined).split("<code>")[1].split("</code>")[0].clone()
+                assert text_at(get("/api/auth/me", token).json, "name") == .Some("Sam Lee") && seen_in(token, "workspaces", ptc)
+
+                // Used, unknown and missing ones all say the same, and never where they led.
+                for path in ["/invite?code=${code}", "/invite?code=%3Cb%3E", "/invite?code=", "/invite"] {
+                    let gone = http.call(.Get, path, BROWSER)
+                    assert gone.status == 404 && is_page(gone) && body_text(gone).contains("This invite was used, or it has ended.")
+                    assert !body_text(gone).contains("alert(1)") && !body_text(gone).contains("<b>") && !body_text(gone).contains("<form")
+                }
+                assert http.call(.Post, "/invite", BROWSER, "code=${code}&email=lee%40example.com").status == 404
+                assert http.call(.Post, "/invite", BROWSER, "").status == 404
+
+                // One whose sender was taken out is over.
+                let theirs = invite_to(token, ptc)
+                assert act(owner, "share.set", ptc, "\"name\":\"sam@example.com\",\"role\":\"viewer\"").status == 200
+                let over = http.call(.Get, "/invite?code=${theirs}", BROWSER)
+                assert over.status == 410 && is_page(over) && !body_text(over).contains("alert(1)")
+            }
+        }
+    }
+}
+
+test "with a sign-in provider an invite's page leads there, and a page says how it went" {
+    provide { std.sys.Host, one.core.crypto.Sodium } {
+        let joined = come_in_by_invite(BROWSER, false)?
+        assert joined.status == 200 && is_page(joined) && body_text(joined).contains("You&#39;ve joined family")
+        let late = come_in_by_invite(BROWSER, true)?
+        assert late.status == 404 && is_page(late) && body_text(late).contains("This invite was used, or it has ended.")
+        // Apps get what they always did.
+        for accept in ["", "Accept: application/json, text/html\r\n"] {
+            let answer = come_in_by_invite(accept, false)?
+            assert answer.status == 200 && !is_page(answer) && text_at(object_of(body_text(answer)), "token").is_some()
+        }
+        let refused = come_in_by_invite("", true)?
+        assert refused.status == 404 && !is_page(refused)
+    }
+}
+
+/// Takes someone new from an invite's page through the provider and back, and gives what they get in the end. With `is_late`
+/// someone else uses the invite in the meantime.
+priv fn come_in_by_invite(accept: str, is_late: bool) -> http.Response needs { Base, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, StartError } {
+    let provider = http.ClientStubConfig.empty().with_route(http.StubRoute.text(.Get, http.StubMatch.Prefix { prefix: "/.well-known" }, 200,
+        "{\"issuer\":\"https://id.example.com\",\"authorization_endpoint\":\"https://id.example.com/auth\",\"token_endpoint\":\"https://id.example.com/token\"}"))
+    provide { http.Client.Stub(move provider) } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_test_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let code = invite_to(owner, id_of(find(snap(owner), "workspaces", "name", "family")))
+                let page = http.call(.Get, "/invite?code=${code}", BROWSER)
+                assert page.status == 200 && is_page(page) && body_text(page).contains("Join family") && !body_text(page).contains("<form")
+                // Nobody gets in here with an email that no provider checked.
+                let typed = http.call(.Post, "/invite", BROWSER, "code=${code}&email=sam%40example.com")
+                assert body_text(typed).contains("Sign in to accept") && !body_text(typed).contains("joined")
+                let start = body_text(page).split("href=\"")[1].split("\"")[0].clone()
+                assert start == "/api/auth/oidc/start?invite=${code}"
+
+                let to = http.call(.Get, start).header("location") ?? ""
+                let state = to.split("state=")[1].split("&")[0].clone()
+                let nonce = to.split("nonce=")[1].split("&")[0].clone()
+                if is_late { assert post("/api/auth/invite", "", "{\"code\":${quoted(code)},\"email\":\"lee@example.com\"}").status == 200 }
+                http.ClientStubCtrl.on_post("/token", 200, "{\"id_token\":${quoted(test_id_token(nonce, "sam@example.com"))}}")
+                http.call(.Get, "/api/auth/oidc/callback?code=x&state=${state}", "${accept}Cookie: one_sign_in=${state}\r\n")
+            }
+        }
+    }
+}

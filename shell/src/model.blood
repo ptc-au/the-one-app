@@ -4,7 +4,8 @@ namespace one.shell
 pub struct Failure { pub message: str }
 
 pub struct Workspace { id: str, name: str, parent: str, private: bool }
-pub struct Thing { id: str, workspace: str, kind: str, name: str, url: str, toml: str, device: str, private: bool }
+/// `path` is the folder of a checkout. `rev` is which revision of the Thing this `toml` is.
+pub struct Thing { id: str, workspace: str, kind: str, name: str, url: str, path: str = "", toml: str, rev: Option<i64> = .None, device: str, private: bool }
 
 /// The only Things that carry a padlock.
 pub fn Thing.is_encrypted(t: Thing) -> bool { t.kind == "server-encrypted" || t.kind == "e2e-encrypted" }
@@ -19,17 +20,78 @@ pub struct Grant { id: str, device: str, subject: str, scope: str, status: str }
 /// One change a tool made to a file.
 pub struct FileEdit { path: str, added: u64, removed: u64, diff: str }
 /// `status` is `running`, `ok`, `failed`, `denied` or `stopped`, and empty when Core didn't say.
+/// `call_id` is what the agent calls it by. A helper that worked in the background reports as `<its call>/report`.
 pub struct Tool {
-    name: str = "", kind: str = "other", title: str = "", status: str = "", ended_at: u64 = 0, code: Option<i64> = .None
+    call_id: str = "", name: str = "", kind: str = "other", title: str = "", status: str = "", ended_at: u64 = 0, code: Option<i64> = .None
     input: str = "", output: str = "", omitted: bool = false, files: Vec<FileEdit> = []
 }
 /// `kind` is `text`, `thinking`, `tool`, `approval`, `notice` or `error`.
 pub struct Turn { id: str = "", role: str, kind: str = "text", text: str, at: u64 = 0, tool: Option<Tool> = .None }
-pub struct Approval { id: str, kind: str, title: str, command: str, detail: str }
+/// `files` are the changes it asks to make, when it is an edit.
+pub struct Approval { id: str, kind: str, title: str, command: str, detail: str, files: Vec<FileEdit> = [] }
+/// One question of an agent, with answers to pick from.
+pub struct Query { text: str, head: str = "", options: Vec<(str, str)> = [], many: bool = false }
+/// Everything an agent asks in one go.
+pub struct Quiz { id: str, parts: Vec<Query> }
+/// A message that waits for the turn before it. `note` says why, when Core has something to say.
+pub struct Waiting { id: str, text: str, note: str = "" }
 pub struct Helper { id: str = "", name: str, driver: str, status: str }
 pub struct Model { id: str, title: str, efforts: Vec<str> }
+/// Whether this is what the agent uses when nobody picks one.
+pub fn Model.is_usual(m: Model) -> bool { m.id.is_empty() || m.id == "default" || lower(m.title) == "default" }
 /// What one driver offers on one device. `problem` says why it can't be used.
-pub struct Offer { device: str, driver: str, title: str, ready: bool, problem: str, modes: Vec<str>, models: Vec<Model> }
+pub struct Offer { device: str, driver: str, title: str, ready: bool, problem: str, modes: Vec<str>, models: Vec<Model>
+    /// The model it uses when nobody picks one, by its id or name. Empty when it doesn't say.
+    default_model: str = ""
+}
+/// Its name for people. A raw id is no name.
+fn Model.is_named(m: Model) -> bool { !m.title.is_empty() && m.title != m.id }
+/// The letters and digits that tell one model from another: "Haiku 4.5" and "claude-haiku-4-5-20251001" are the same.
+fn Model.sort_key(m: Model) -> str {
+    let words = lower(if m.title.is_empty() { m.id } else { m.title }).replace(".", "-").replace(" ", "-").split("-")
+    std.text.join([w.clone() for w in words if w != "claude" && !(w.len() == 8 && w.starts_with("20"))], "")
+}
+/// The models to choose from, each of them once. Of two that are the same, the one that is `picked` stays, with the name
+/// that people know.
+pub fn Offer.choices(o: Offer, picked: str) -> Vec<Model> {
+    let out: Vec<Model> = []
+    for m in o.models {
+        let .Some(i) = out.find_index({ x => x.id == m.id || (x.is_usual() == m.is_usual() && x.sort_key() == m.sort_key()) }) else { out.push(m.clone()); continue }
+        let title = if out[i].is_named() || !m.is_named() { out[i].title.clone() } else { m.title.clone() }
+        if m.id == picked || (out[i].id != picked && !out[i].is_named() && m.is_named()) { out[i] = m.clone() }
+        out[i].title = move title
+    }
+    out
+}
+/// What the choice of no model in particular is called.
+pub fn Offer.default_label(o: Offer) -> str {
+    if o.default_model.is_empty() { return "Default" }
+    for m in o.models { if m.id == o.default_model && m.is_named() { return "Default (${m.title})" } }
+    "Default (${model_words(o.default_model)})"
+}
+/// The model an id stands for: the one with that id, else the same one under another id, such as with a date.
+pub fn Offer.model(o: Offer, id: str) -> Option<Model> {
+    for m in o.models { if m.id == id { return .Some(m.clone()) } }
+    let key = Model { id: id.clone(), title: "", efforts: [] }.sort_key()
+    for m in o.models { if !m.is_usual() && m.sort_key() == key { return .Some(m.clone()) } }
+    .None
+}
+/// The name for people of one model.
+pub fn Model.label(m: Model) -> str { if m.is_named() { m.title.clone() } else { model_words(m.id) } }
+/// An id that nobody named, in words: "claude-haiku-4-5-20251001" is Claude Haiku 4.5. Other makers' ids stay as they are.
+pub fn model_words(id: str) -> str {
+    if !id.starts_with("claude-") { return id.clone() }
+    let out = ""
+    let was_number = false
+    for w in id.split("-") {
+        if w.is_empty() || (w.len() == 8 && w.starts_with("20")) { continue }
+        let is_number = w.byte(0) >= '0' && w.byte(0) <= '9'
+        if !out.is_empty() { out.push(if is_number && was_number { "." } else { " " }) }
+        out.push(capital(w))
+        was_number = is_number
+    }
+    out
+}
 pub struct Ask { id: str, label: str, allow: str }
 pub struct Session {
     id: str, workspace: str, title: str, private: bool = false, driver: str, device: str, status: str = "idle"
@@ -38,6 +100,7 @@ pub struct Session {
     /// What the running turn has said so far.
     live_text: str = "", live_thinking: str = ""
     turns: Vec<Turn> = [], approvals: Vec<Approval> = [], helpers: Vec<Helper> = [], ask: Option<Ask> = .None
+    quizzes: Vec<Quiz> = [], queued: Vec<Waiting> = []
 }
 pub struct Widget { id: str, workspace: str, title: str, layout: std.json.Value }
 
@@ -51,6 +114,10 @@ pub struct World {
     sessions: Vec<Session> = []
     widgets: Vec<Widget> = []
     catalog: Vec<Offer> = []
+    /// What to run on a device to add it.
+    connect_hint: str = ""
+    /// The archived sessions the person can bring back, with only their names. `updated_at` is when each was archived.
+    archived: Vec<Session> = []
 }
 
 pub const ROLES: [str; 4] = ["viewer", "member", "editor", "admin"]
@@ -88,7 +155,7 @@ fn loose_at(v: std.json.Value, key: str) -> str {
 pub fn read_tool(v: std.json.Value) -> Tool {
     let kind = text_at(v, "kind")
     Tool {
-        name: text_at(v, "name"), kind: if kind.is_empty() { "other" } else { kind }, title: text_at(v, "title"), status: text_at(v, "status")
+        call_id: text_at(v, "call_id"), name: text_at(v, "name"), kind: if kind.is_empty() { "other" } else { kind }, title: text_at(v, "title"), status: text_at(v, "status")
         ended_at: count_at(v, "ended_at"), code: number_at(v, "exit_code"), input: loose_at(v, "input"), output: loose_at(v, "output")
         omitted: flag_at(v, "omitted") || count_at(v, "omitted") > 0
         files: each(v, "files", |f| FileEdit { path: text_at(f, "path"), added: count_at(f, "added"), removed: count_at(f, "removed"), diff: text_at(f, "diff") })
@@ -119,14 +186,52 @@ fn read_session(r: std.json.Value) -> Session {
         approvals: each(r, "approvals", |x| {
             let title = text_at(x, "title")
             let kind = text_at(x, "kind")
-            Approval { id: text_at(x, "id"), kind: if kind.is_empty() { "other" } else { kind }, title: if title.is_empty() { text_at(x, "tool") } else { title }, command: loose_at(x, "command"), detail: loose_at(x, "detail") }
+            Approval { id: text_at(x, "id"), kind: if kind.is_empty() { "other" } else { kind.clone() }, title: if title.is_empty() { text_at(x, "tool") } else { title.clone() }, command: loose_at(x, "command"), detail: loose_at(x, "detail"), files: edits_in(x, kind == "edit") }
         })
+        quizzes: each(r, "questions", |x| Quiz { id: text_at(x, "id"), parts: each(x, "questions", |q| Query {
+            text: text_at(q, "question"), head: text_at(q, "header"), many: flag_at(q, "multi_select") || flag_at(q, "multiSelect")
+            options: each(q, "options", |o| (if o.as_str() is .Some(s) { s } else { text_at(o, "label") }, text_at(o, "description")))
+        }) })
+        queued: each(r, "queued", |x| Waiting { id: text_at(x, "id"), text: text_at(x, "text"), note: text_at(x, "note") })
         helpers: each(r, "subagents", |m| Helper { id: text_at(m, "id"), name: text_at(m, "name"), driver: text_at(m, "driver"), status: text_at(m, "status") })
         ask: match r.get_first_view("secret") {
             .Some(s) => if s.is_object() { Option.Some(Ask { id: text_at(s, "id"), label: text_at(s, "label"), allow: text_at(s, "allow") }) } else { Option.None }
             .None => Option.None
         }
     }
+}
+
+/// The changes an approval asks for: as Core sends them, else read from the tool's own input.
+fn edits_in(x: std.json.Value, is_edit: bool) -> Vec<FileEdit> {
+    let sent = each(x, "files", |f| FileEdit { path: text_at(f, "path"), added: count_at(f, "added"), removed: count_at(f, "removed"), diff: text_at(f, "diff") })
+    if !sent.is_empty() || !is_edit { return sent }
+    let raw = loose_at(x, "detail")
+    let v = try { std.json.Value.parse(raw)? } catch { _ => return [] }
+    let path = text_at(v, "file_path")
+    if path.is_empty() { return [] }
+    if v.get_first_view("content") is .Some(_) { return [change_of(path, "", text_at(v, "content"))] }
+    if v.get_first_view("new_string") is .Some(_) { return [change_of(path, text_at(v, "old_string"), text_at(v, "new_string"))] }
+    each(v, "edits", |e| change_of(path, text_at(e, "old_string"), text_at(e, "new_string")))
+}
+
+/// Turns the text before and after a change into a diff.
+pub fn change_of(path: str, old: str, new: str) -> FileEdit {
+    let a: Vec<str> = if old.is_empty() { [] } else { old.split("\n") }
+    let b: Vec<str> = if new.is_empty() { [] } else { new.split("\n") }
+    let out: Vec<str> = []
+    let added: u64 = 0
+    let removed: u64 = 0
+    // Each line ends the same way, also the last one, so that only its words count.
+    let before = if old.is_empty() { "" } else { "$old\n" }
+    let after = if new.is_empty() { "" } else { "$new\n" }
+    for e in diff.diff_lines(before, after) {
+        match e.op {
+            .Equal => for i in e.a_start..e.a_start + e.a_len { out.push(" ${a[i]}") }
+            .Delete => { removed += e.a_len; for i in e.a_start..e.a_start + e.a_len { out.push("-${a[i]}") } }
+            .Insert => { added += e.b_len; for i in e.b_start..e.b_start + e.b_len { out.push("+${b[i]}") } }
+        }
+    }
+    FileEdit { path: path.clone(), added, removed, diff: std.text.join(out, "\n") }
 }
 
 pub fn quoted(s: str) -> str {
@@ -149,13 +254,14 @@ pub fn World.parse(text: str) -> World fails { Failure } {
     }
     if v.get_first_view("workspaces") is .None { fail Failure { message: "Core sent no workspaces" } }
     World {
+        connect_hint: text_at(v, "connect_hint")
         user: match v.get_first_view("user") { .Some(u) => text_at(u, "name"), .None => "" }
         workspaces: each(v, "workspaces", |r| Workspace {
             id: text_at(r, "id"), name: text_at(r, "name"), parent: text_at(r, "parent"), private: flag_at(r, "private")
         })
         things: each(v, "things", |r| Thing {
             id: text_at(r, "id"), workspace: text_at(r, "workspace"), kind: text_at(r, "type"), name: text_at(r, "name")
-            url: text_at(r, "url"), toml: text_at(r, "toml"), device: text_at(r, "device"), private: flag_at(r, "private")
+            url: text_at(r, "url"), path: text_at(r, "path"), toml: text_at(r, "toml"), rev: number_at(r, "revision"), device: text_at(r, "device"), private: flag_at(r, "private")
         })
         members: each(v, "members", |r| Member {
             workspace: text_at(r, "workspace"), name: text_at(r, "name"), kind: text_at(r, "kind"), role: text_at(r, "role")
@@ -168,9 +274,10 @@ pub fn World.parse(text: str) -> World fails { Failure } {
             id: text_at(r, "id"), device: text_at(r, "device"), subject: text_at(r, "subject"), scope: text_at(r, "scope"), status: text_at(r, "status")
         })
         sessions: each(v, "sessions", read_session)
+        archived: each(v, "archived_sessions", read_session)
         catalog: each(v, "catalog", |r| Offer {
             device: text_at(r, "device"), driver: text_at(r, "driver"), title: text_at(r, "title"), ready: flag_at(r, "ready"), problem: text_at(r, "problem")
-            modes: words_at(r, "modes")
+            modes: words_at(r, "modes"), default_model: text_at(r, "default_model")
             models: each(r, "models", |m| Model { id: text_at(m, "id"), title: text_at(m, "title"), efforts: words_at(m, "efforts") })
         })
         widgets: each(v, "widgets", |r| Widget {
@@ -221,6 +328,20 @@ pub fn World.home(w: World) -> str {
     if private.is_empty() { first } else { private }
 }
 
+/// Whether this is the workspace that everything else is in. Core never deletes it. The widgets of all workspaces have a
+/// copy there.
+pub fn World.is_top(w: World, id: str) -> bool {
+    for x in w.widgets { if x.id.starts_with(COPY) { return x.workspace == id } }
+    match w.workspace_ix(id) { .Some(i) => w.workspaces[i].parent.is_empty() && w.workspaces[i].name == "Home", .None => false }
+}
+/// The workspace that is Home: the one everything is in, or the person's own when they can't see that one.
+pub fn World.front(w: World) -> str {
+    for x in w.workspaces { if w.is_top(x.id) { return x.id.clone() } }
+    w.home()
+}
+/// How the id of a widget's copy in the top workspace starts.
+pub const COPY: str = "home:"
+
 /// The browser profile of a workspace is the one of its top parent, so everything under PTC shares a sign-in.
 pub fn World.top_of(w: World, id: str) -> str {
     let at = id.clone()
@@ -245,7 +366,7 @@ pub fn World.since(mut w: World, now: u64) {
 }
 
 /// Demo only: does what Core would have done, so every control can be tried without a server.
-pub fn World.pretend(mut w: World, action: std.json.Value) {
+pub fn World.pretend(mut w: World, action: std.json.Value, now: u64) {
     let id = text_at(action, "id")
     match text_at(action, "action") {
         "thing.save" => for t in mut w.things { if t.id == id { t.toml = text_at(action, "toml") } }
@@ -261,9 +382,26 @@ pub fn World.pretend(mut w: World, action: std.json.Value) {
         "session.new" => {
             let device = text_at(action, "device")
             if device.is_empty() && !w.devices.is_empty() { device = w.devices[0].id.clone() }
-            w.sessions.push(Session { id: "new-${w.sessions.len()}", workspace: id, title: text_at(action, "title"), driver: text_at(action, "driver"), device, model: text_at(action, "model"), mode: text_at(action, "mode") })
+            w.sessions.push(Session { id: "new-${w.sessions.len()}", workspace: id, title: text_at(action, "title"), driver: text_at(action, "driver"), device, model: text_at(action, "model"), effort: text_at(action, "effort"), cwd: text_at(action, "cwd"), mode: text_at(action, "mode"), updated_at: now })
         }
-        "session.archive" => w.sessions.retain({ s => s.id != id })
+        "session.archive" => {
+            for s in w.sessions { if s.id == id { w.archived.push(s.clone()) } }
+            w.sessions.retain({ s => s.id != id })
+        }
+        "session.unarchive" => {
+            for s in w.archived { if s.id == id { w.sessions.push(s.clone()) } }
+            w.archived.retain({ s => s.id != id })
+        }
+        "workspace.rename" => for x in mut w.workspaces { if x.id == id { x.name = text_at(action, "name") } }
+        "thing.rename" => for t in mut w.things { if t.id == id { t.name = text_at(action, "name") } }
+        "workspace.delete" => w.workspaces.retain({ x => x.id != id })
+        "thing.delete" => w.things.retain({ t => t.id != id })
+        "workspace.new" => w.workspaces.push(Workspace { id: "made-${w.workspaces.len()}", name: text_at(action, "name"), parent: id, private: false })
+        "thing.new" => {
+            let name = text_at(action, "name")
+            let kind = text_at(action, "type")
+            w.things.push(Thing { id: "made-${w.things.len()}", workspace: id, kind, name, url: text_at(action, "url"), path: text_at(action, "path"), toml: "[unit]\ntype = ${quoted(kind)}\nname = ${quoted(name)}\n", device: "", private: false })
+        }
         "grant.approve" => for g in mut w.grants { if g.id == id { g.status = "active" } }
         "grant.revoke" => for g in mut w.grants { if g.id == id { g.status = "revoked" } }
         _ => for s in mut w.sessions { if s.id == id { s.pretend(action) } }
@@ -278,11 +416,17 @@ fn Session.pretend(mut s: Session, action: std.json.Value) {
             s.approvals.retain({ x => x.id != request })
             if s.approvals.is_empty() { s.status = "idle" }
         }
+        "session.answer" => {
+            let request = text_at(action, "request")
+            s.quizzes.retain({ x => x.id != request })
+            if s.quizzes.is_empty() { s.status = "idle" }
+        }
+        "session.unqueue" => { let id = text_at(action, "message_id"); s.queued.retain({ x => x.id != id }) }
         "session.rename" => s.title = text_at(action, "title")
         "session.config" => {
-            for (key, value) in [("driver", text_at(action, "driver")), ("model", text_at(action, "model")), ("effort", text_at(action, "effort")), ("mode", text_at(action, "mode"))] {
+            for (key, value) in [("driver", text_at(action, "driver")), ("model", text_at(action, "model")), ("effort", text_at(action, "effort")), ("mode", text_at(action, "mode")), ("cwd", text_at(action, "cwd"))] {
                 if value.is_empty() { continue }
-                match key { "driver" => s.driver = value.clone(), "model" => s.model = value.clone(), "effort" => s.effort = value.clone(), _ => s.mode = value.clone() }
+                match key { "driver" => s.driver = value.clone(), "model" => s.model = value.clone(), "effort" => s.effort = value.clone(), "cwd" => s.cwd = value.clone(), _ => s.mode = value.clone() }
             }
         }
         "session.stop" => { s.status = "idle"; s.live_text = ""; s.live_thinking = "" }

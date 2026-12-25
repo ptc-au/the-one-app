@@ -34,7 +34,7 @@ Something lives in One Core *only* if it is **B**ootstrap (before plugins load),
 
 ## 3. Starting Plugins (20, Flat List, Max Dependency Depth = 1)
 All starting plugins use the exact same public Plugin API (nothing hardcoded in One Core):
-- **Needs only One Core (12):**
+- **Needs only One Core (14):**
   - `file` (`file`, `folder`, viewers, share-sheet target)
   - `database` (`database` SQLite Thing, table inspector)
   - `link` (`link` URL pointer Thing)
@@ -46,10 +46,10 @@ All starting plugins use the exact same public Plugin API (nothing hardcoded in 
   - `terminal` (`terminal` PTY Thing on a device)
   - `repo` (minimal git checkout pointer on a device, git worktree per session, basic diff — PRs live in the real browser!)
   - `mcp-server` (`mcp-server` HTTP/stdio Thing adding external tools to the catalog)
-  - `session` (`session` leaf workspace, `SessionDriver` contract, `session.*` hooks, `delegate_task`, `handoff`)
-- **Needs `session` (8):**
-  - `agents-md` (cascading `AGENTS.md` filling `session.context`)
-  - `agent-skill` (`.agents/skills/<name>/SKILL.md` filling `session.context`)
+  - `session` (`session` leaf workspace, `SessionDriver` contract, `session.carry` transform, `handoff`; no `delegate_task` until Core supports plugin-triggered subagents)
+  - `agents-md` (cascading `AGENTS.md`; the device running a session reads it, checks its signature and gives it to the agent, with no `session` hook)
+  - `agent-skill` (`.agents/skills/<name>/SKILL.md`, read and checked by the device the same way)
+- **Needs `session` (6):**
   - `schedule` (`schedule` Thing for owner-signed scheduled prompts)
   - `claude-code`, `antigravity`, `codex`, `opencode`, `acp` (one `SessionDriver` each, running on enrolled devices)
 

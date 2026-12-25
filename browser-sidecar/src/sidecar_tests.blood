@@ -6,11 +6,6 @@ test "profile names cannot leave their folder" {
     for bad in ["", "../up", "a/b", "A", "a b", ".", "~"] { assert !valid_profile(bad) }
 }
 
-test "only web addresses open" {
-    assert valid_url("https://example.com/") && valid_url("http://127.0.0.1:8780/") && valid_url("about:blank")
-    for bad in ["file:///etc/passwd", "javascript:alert(1)", "chrome://settings", "data:text/html,x", ""] { assert !valid_url(bad) }
-}
-
 test "a request row closes when its answer arrives" {
     let rows: Vec<LogRow> = [LogRow { key: "1", json: "{\"url\":\"a\"" }, LogRow { key: "2", json: "{\"url\":\"b\"" }]
     finish_request(mut rows, "2", ",\"status\":200}")
@@ -60,10 +55,10 @@ test "an address opens the way Chrome opens it" {
         ("github.com", "https://github.com"), ("  GitHub.com/a b?q=1 2 \n", "https://GitHub.com/a%20b?q=1%202"), ("example.com?x=1", "https://example.com?x=1")
         ("https://example.com/a", "https://example.com/a"), ("HTTP://Example.com", "http://Example.com"), ("http:example.com", "http://example.com"), ("//example.com/x", "https://example.com/x")
         ("localhost:3000", "http://localhost:3000"), ("localhost", "http://localhost"), ("app.localhost:5173/x", "http://app.localhost:5173/x"), ("printer.local", "http://printer.local")
-        ("127.0.0.1:8780/a#b", "http://127.0.0.1:8780/a#b"), ("192.168.1.1", "http://192.168.1.1"), ("[::1]:3000", "http://[::1]:3000")
+        ("127.0.0.1:8780/a#b", "http://127.0.0.1:8780/a#b"), ("192.168.1.1", "http://192.168.1.1"), ("[::1]:3000", "http://[::1]:3000"), ("[::1]:8080", "http://[::1]:8080"), ("[2001:db8::1]/x", "http://[2001:db8::1]/x"), ("[2001:DB8::1]", "http://[2001:DB8::1]"), ("[::ffff:10.0.0.1]:81/a b", "http://[::ffff:10.0.0.1]:81/a%20b")
         ("devbox:3000", "http://devbox:3000"), ("devbox/", "http://devbox/"), ("example.com:8080", "http://example.com:8080"), ("example.com:443", "https://example.com:443")
-        ("me:pw@example.com", "https://me:pw@example.com"), ("münchen.de", "https://münchen.de"), ("about:blank", "about:blank"), ("https://example.com/a/very/lo\r\n   ng/path\n?q=1", "https://example.com/a/very/long/path?q=1"), ("example.com/lo\nng", "https://example.com/long")
-        ("build.corp:8080", "http://build.corp:8080"), ("build.corp/", "https://build.corp/"), ("web.dev", "https://web.dev"), ("news.google.com.", "https://news.google.com.")
+        ("me:pw@example.com", "https://me:pw@example.com"), ("admin:hunter2@router", "http://admin:hunter2@router"), ("admin:hunter2@host.corp", "http://admin:hunter2@host.corp"), ("admin:hunter2@router/a b", "http://admin:hunter2@router/a%20b"), ("//admin:hunter2@router", "http://admin:hunter2@router"), ("münchen.de", "https://münchen.de"), ("about:blank", "about:blank"), ("https://example.com/a/very/lo\r\n   ng/path\n?q=1", "https://example.com/a/very/long/path?q=1"), ("example.com/lo\nng", "https://example.com/long")
+        ("build.corp:8080", "http://build.corp:8080"), ("build.corp/", "http://build.corp/"), ("devbox/api/?q=1", "http://devbox/api/?q=1"), ("devbox:8080/api", "http://devbox:8080/api"), ("localhost/api", "http://localhost/api"), ("127.0.0.1/api", "http://127.0.0.1/api"), ("dev.local/api", "http://dev.local/api"), ("myhost.internal/login", "http://myhost.internal/login"), ("github.com/a", "https://github.com/a"), ("web.dev", "https://web.dev"), ("news.google.com.", "https://news.google.com.")
     ] {
         assert address_of(typed)? == url
     }
@@ -72,10 +67,44 @@ test "an address opens the way Chrome opens it" {
 test "words are searched for" {
     for (typed, query) in [
         ("weather sydney", "weather%20sydney"), ("devbox", "devbox"), ("node.js", "node.js"), ("3.14", "3.14"), ("1.2.3.999", "1.2.3.999"), ("me@example.com", "me%40example.com")
-        ("what is github.com", "what%20is%20github.com"), ("and/or", "and%2For"), ("define: word", "define%3A%20word"), ("a&b=c", "a%26b%3Dc"), ("?github.com", "github.com"), ("你好", "%E4%BD%A0%E5%A5%BD"), ("a..b", "a..b"), ("array.length", "array.length"), ("foo.notatld", "foo.notatld"), ("notes.docx", "notes.docx"), ("weather\nsydney", "weather%20sydney"), ("foo:99999", "foo%3A99999")
+        ("what is github.com", "what%20is%20github.com"), ("devbox/api docs", "devbox%2Fapi%20docs"), ("24/7", "24%2F7"), ("devbox?q=1", "devbox%3Fq%3D1"), ("define: word", "define%3A%20word"), ("a&b=c", "a%26b%3Dc"), ("?github.com", "github.com"), ("你好", "%E4%BD%A0%E5%A5%BD"), ("a..b", "a..b"), ("note: ask bob@work", "note%3A%20ask%20bob%40work"), ("@me:matrix.org", "%40me%3Amatrix.org"), ("why postgres://me:hunter2@db fails", "why%20postgres%3A%2F%2Fdb%20fails"), ("array.length", "array.length"), ("and/or", "and%2For"), ("TCP/IP", "TCP%2FIP"), ("AC/DC", "AC%2FDC"), ("pros/cons", "pros%2Fcons"), ("km/h", "km%2Fh"), ("input/output", "input%2Foutput"), ("read/write/execute", "read%2Fwrite%2Fexecute"), ("node.js/express", "node.js%2Fexpress"), ("either/or?", "either%2For%3F"), ("foo.notatld", "foo.notatld"), ("notes.docx", "notes.docx"), ("weather\nsydney", "weather%20sydney"), ("foo:99999", "foo%3A99999")
+        ("[1:2] hello world", "%5B1%3A2%5D%20hello%20world"), ("[todo: fix]", "%5Btodo%3A%20fix%5D"), ("[1:2]", "%5B1%3A2%5D"), ("[note:x]", "%5Bnote%3Ax%5D"), ("[::1] is loopback", "%5B%3A%3A1%5D%20is%20loopback"), ("[::1]:0", "%5B%3A%3A1%5D%3A0"), ("[::1]x", "%5B%3A%3A1%5Dx"), ("[::1", "%5B%3A%3A1")
     ] {
         assert address_of(typed)? == "https://www.bing.com/search?q=$query"
     }
+}
+
+test "a password is never searched for" {
+    for typed in ["admin:hunter2@", "admin:hunter2@router is down", "?admin:hunter2@router", "admin:hun/ter2@router", "admin:hun#ter2@host.corp", "admin:hun?ter2@router", "admin:hunter2@a..b", "admin:hunter2@router:99999", "open admin:hunter2@router please", "me@a.example:hunter2@"] {
+        match try address_of(typed) {
+            .Ok(url) => { assert !url.starts_with(SEARCH) }
+            .Err(Failure { message }) => { assert !message.contains("ter2") }
+        }
+    }
+}
+
+test "a very long search is cut before it is encoded" {
+    assert address_of(std.text.repeat("x", SEARCH_MAX))? == "$SEARCH${std.text.repeat("x", SEARCH_MAX)}"
+    assert address_of(std.text.repeat("x", SEARCH_MAX + 1))? == "$SEARCH${std.text.repeat("x", SEARCH_MAX)}"
+    assert address_of("?${std.text.repeat("x", SEARCH_MAX)}")? == "$SEARCH${std.text.repeat("x", SEARCH_MAX)}"
+    // Three bytes each, so the last one that fits ends before the limit and none is cut in half.
+    assert address_of(std.text.repeat("你", 1_000_000))? == "$SEARCH${std.text.repeat("%E4%BD%A0", SEARCH_MAX / 3)}"
+    // The `@` that shows a password is past the cut.
+    assert (try address_of("why ${std.text.repeat("x", SEARCH_MAX - 20)} admin:hunter2${std.text.repeat("p", 100)}@router")) is .Err(_)
+}
+
+test "a very long host is clipped where it is shown" {
+    let most = std.text.repeat("a", HOST_MAX)
+    assert host_of("https://$most/x") == most && host_of("https://${most}b/x") == "$most…"
+    assert host_of("https://me:hunter2@${most}b/x") == "$most…"
+    assert host_of("https://${std.text.repeat("é", 5_000)}/") == "${std.text.repeat("é", HOST_MAX / 2)}…"
+    let url = "https://${std.text.repeat("a", 100_000)}/"
+    assert problem_text("net::ERR_NAME_NOT_RESOLVED", url) == "Can't find $most…. Check the address for typing mistakes."
+    let t = a_tab("T")
+    t.on_history(parsed("{\"currentIndex\":0,\"entries\":[{\"url\":\"$url\",\"title\":\"\"}]}"))
+    assert t.title == "$most…"
+    // Two sites that only differ past the cut are still two sites.
+    assert origin_of("https://${most}b/") != origin_of("https://${most}c/")
 }
 
 test "nothing but the web opens, however it's typed" {
@@ -95,7 +124,7 @@ test "problems name the site in plain words" {
 fn parsed(s: str) -> std.json.Value { std.json.Value.parse(s) ?? .Null }
 
 test "a tab follows its page from the request to the error" {
-    let t = Tab { id: "T", target: "T", session: "S", url: "https://a.example/", favicon: "https://a.example/i.png", pending: "https://b.example/", nav_id: 7, loading: true }
+    let t = Tab { id: "T", target: "T", session: "S", family: "T", url: "https://a.example/", favicon: "https://a.example/i.png", pending: "https://b.example/", nav_id: 7, loading: true }
     t.failed_loader = "L"
     t.failed_code = "net::ERR_CONNECTION_REFUSED"
     t.on_document(parsed("{\"id\":\"T\",\"loaderId\":\"L\",\"url\":\"chrome-error://chromewebdata/\",\"unreachableUrl\":\"https://b.example/\"}"), "Navigation")
@@ -107,7 +136,7 @@ test "a tab follows its page from the request to the error" {
 }
 
 test "a navigation that Chrome gives up on leaves the old page" {
-    let t = Tab { id: "T", target: "T", session: "S", url: "https://a.example/", pending: "https://a.example/file.zip", nav_id: 7, loading: true }
+    let t = Tab { id: "T", target: "T", session: "S", family: "T", url: "https://a.example/", pending: "https://a.example/file.zip", nav_id: 7, loading: true }
     t.on_navigate_answer(parsed("{\"id\":7,\"result\":{\"loaderId\":\"L\",\"errorText\":\"net::ERR_ABORTED\"}}"))
     assert t.url == "https://a.example/" && t.error.is_empty() && !t.loading && t.pending.is_empty()
     t.nav_id = 8
@@ -117,13 +146,13 @@ test "a navigation that Chrome gives up on leaves the old page" {
 
 test "back doesn't reach the blank page a tab starts on" {
     let entries = parsed("[{\"url\":\"about:blank\"},{\"url\":\"https://a.example/\"}]")
-    assert Tab { id: "T", target: "T", session: "S" }.first_entry(entries) == 1
-    assert Tab { id: "T", target: "T", session: "S", born_blank: true }.first_entry(entries) == 0
-    assert Tab { id: "T", target: "T", session: "S" }.first_entry(parsed("[{\"url\":\"https://a.example/\"}]")) == 0
+    assert Tab { id: "T", target: "T", session: "S", family: "T" }.first_entry(entries) == 1
+    assert Tab { id: "T", target: "T", session: "S", family: "T", born_blank: true }.first_entry(entries) == 0
+    assert Tab { id: "T", target: "T", session: "S", family: "T" }.first_entry(parsed("[{\"url\":\"https://a.example/\"}]")) == 0
 }
 
 test "an icon is a web address or a small picture" {
-    let t = Tab { id: "T", target: "T", session: "S" }
+    let t = Tab { id: "T", target: "T", session: "S", family: "T" }
     for (value, kept) in [("https://a.example/i.png", true), ("data:image/png;base64,AA", true), ("javascript:alert(1)", false), ("data:text/html,x", false), ("", false)] {
         t.on_icon(parsed("{\"id\":1,\"result\":{\"result\":{\"value\":${quoted(value)}}}}"))
         assert t.favicon == (if kept { value } else { "" })
@@ -131,7 +160,10 @@ test "an icon is a web address or a small picture" {
 }
 
 test "shortcuts read in any order" {
-    for (combo, mods, name) in [("Enter", 0u64, "Enter"), ("Control+a", 2, "a"), ("Shift+Control+z", 10, "z"), ("Cmd+Shift+z", 12, "z"), ("Control++", 2, "+"), ("+", 0, "+"), ("Alt+ArrowLeft", 1, "ArrowLeft")] {
+    for (combo, mods, name) in [
+        ("Enter", 0u64, "Enter"), ("Control+a", 2, "a"), ("Shift+Control+z", 10, "z"), ("Cmd+Shift+z", 12, "z"), ("Control++", 2, "+"), ("+", 0, "+"), ("Alt+ArrowLeft", 1, "ArrowLeft")
+        ("Shift+é", 8, "é"), ("café", 0, "café"), ("abcé", 0, "abcé"), ("Control+abcé", 2, "abcé"), ("日本", 0, "日本"), ("Привет", 0, "Привет"), ("👍🏽", 0, "👍🏽"), ("👨‍👩‍👧", 0, "👨‍👩‍👧")
+    ] {
         let (got, key) = take_mods(combo)
         assert got == mods && key == name
     }
@@ -159,8 +191,82 @@ test "shortcuts edit like they do on each system" {
 test "text is counted the way a page counts it" { assert utf16_len("aé你😀") == 5 && utf16_len("") == 0 }
 
 test "a drag holds its button down" {
-    assert mouse_event("mouseMoved", 1.0, 2.0, "left", "left", 0, 8) == "{\"type\":\"mouseMoved\",\"x\":1.0,\"y\":2.0,\"button\":\"left\",\"buttons\":1,\"clickCount\":0,\"modifiers\":8}"
-    assert mouse_event("mouseMoved", 1.0, 2.0, "", "", 0, 0).contains("\"button\":\"none\",\"buttons\":0")
+    assert mouse_event("mouseMoved", 1.0, 2.0, "left", 1, 0, 8) == "{\"type\":\"mouseMoved\",\"x\":1.0,\"y\":2.0,\"button\":\"left\",\"buttons\":1,\"clickCount\":0,\"modifiers\":8}"
+    assert mouse_event("mouseMoved", 1.0, 2.0, "", 0, 0, 0).contains("\"button\":\"none\",\"buttons\":0")
+}
+
+test "buttons held together let go one at a time" {
+    let held: u32 = button_bit("left") | button_bit("right")
+    assert held == 3 && drag_button(held) == "left"
+    assert mouse_event("mousePressed", 1.0, 2.0, "right", held, 1, 0).contains("\"button\":\"right\",\"buttons\":3")
+    held = held & ~button_bit("right")
+    assert mouse_event("mouseReleased", 1.0, 2.0, "right", held, 1, 0).contains("\"button\":\"right\",\"buttons\":1")
+    assert drag_button(button_bit("middle") | button_bit("right")) == "right" && drag_button(4) == "middle" && drag_button(0).is_empty()
+}
+
+test "a click leaves the other buttons as they were" {
+    let events = click_events(1.0, 2.0, "right", button_bit("left"), 1, 1, 0)
+    assert events.len() == 3 && events[0].contains("\"button\":\"left\",\"buttons\":1")
+    assert events[1].contains("mousePressed") && events[1].contains("\"button\":\"right\",\"buttons\":3")
+    assert events[2].contains("mouseReleased") && events[2].contains("\"button\":\"right\",\"buttons\":1")
+    let plain = click_events(1.0, 2.0, "left", 0, 1, 2, 0)
+    assert plain.len() == 5 && plain[0].contains("\"button\":\"none\",\"buttons\":0") && plain[1].contains("\"buttons\":1") && plain[2].contains("\"buttons\":0") && plain[4].contains("\"clickCount\":2")
+}
+
+test "each site has its own zoom" {
+    let zooms: Map<str, f64> = Map.new<str, f64>()
+    zooms.insert(origin_of("https://a.example/x"), 1.5)
+    assert zoom_of(zooms, "https://a.example/other?q=1") == 1.5
+    for url in ["https://b.example/", "http://a.example/", "https://a.example:81/", "about:blank", ""] { assert zoom_of(zooms, url) == 1.0 }
+}
+
+test "a browser that gives up says why" {
+    let said = "[1:1:1226/004823.1:ERROR:dbus/bus.cc:408] Failed to connect to the bus\n[1:1:1226/004823.6:FATAL:chrome/browser/process_singleton_posix.cc:315] Socket path too long: /tmp/x/SingletonSocket\n"
+    assert reason_in(said) == "Socket path too long: /tmp/x/SingletonSocket"
+    assert reason_in("[1:1:1226/004823.1:ERROR:dbus/bus.cc:408] Failed to connect to the bus\n").is_empty() && reason_in("").is_empty()
+}
+
+test "a tab that is coming back from a hung page counts as loading" {
+    let t = a_tab("T")
+    assert !t.is_healing()
+    t.healing = Healing { step: .Reloading }
+    assert t.is_healing()
+    // It stayed where it was, so there is nothing to wait for.
+    t.gave_up = t.commits + 1
+    assert !t.is_healing()
+}
+
+fn a_tab(id: str) -> Tab { Tab { id: id.clone(), target: id.clone(), session: id.clone(), family: id.clone() } }
+
+fn opened_by(from: Tab, id: str) -> Tab { let t = a_tab(id); t.join_family(from); t }
+
+test "a message stops every silent tab of its family" {
+    let root = a_tab("root")
+    let child = opened_by(root, "child")
+    let sibling = opened_by(root, "sibling")
+    let grandchild = opened_by(child, "grandchild")
+    let tabs: Vec<Tab> = [root, child, sibling, grandchild, a_tab("stranger")]
+    for t in mut tabs { t.pulse = Pulse { id: 1, sent_ms: 1000 } }
+    let now = 1000 + HELD_MS
+    for asking in 0..4u64 {
+        tabs[asking].dialog = "{}"
+        for t in 0..4u64 { assert is_held(tabs, t, now) }
+        assert !is_held(tabs, 4, now)
+        tabs[asking].dialog = ""
+    }
+    for t in 0..5u64 { assert !is_held(tabs, t, now) }
+    // The tab in between has closed.
+    tabs[3].dialog = "{}"
+    let _ = tabs.remove(1)?
+    assert is_held(tabs, 0, now) && is_held(tabs, 1, now) && !is_held(tabs, 3, now)
+    // A relative that still answers has a process of its own, and goes on.
+    tabs[0].pulse = Pulse {}
+    assert !is_held(tabs, 0, now)
+}
+
+test "a page with unsaved changes gets a moment to say so" {
+    let w = wants("tabs.close", "{}")
+    assert w.verdict(0, 0) == .Run && w.verdict(HUNG_MS - 1, 0) == .Wait && w.verdict(HUNG_MS, 0) == .Run
 }
 
 test "a drag that leaves the window ends at its edge" {
@@ -178,7 +284,7 @@ test "a page can't fill the memory with its log" {
 }
 
 test "an answer without an id is nobody's" {
-    let t = Tab { id: "T", target: "T", session: "S", loading: true }
+    let t = Tab { id: "T", target: "T", session: "S", family: "T", loading: true }
     t.on_navigate_answer(parsed("{\"error\":{\"message\":\"Message must have integer 'id'\"}}"))
     assert t.loading && t.error.is_empty()
     let p = Pulse {}
@@ -232,10 +338,117 @@ test "a question counts as open until its own answer" {
 }
 
 test "refs name the iframe they are in" {
-    assert ref_of(12, 0) == "e12" && ref_of(12, 3) == "e12.3"
-    let .Some((node, kid)) = parse_ref("e12.3") else { assert false; return }
-    assert node == 12 && kid == 3
-    for bad in ["", "e", "12", "e0", "e12.", "e12.x", "ex"] { assert parse_ref(bad) is .None }
+    assert ref_of(12, 3) == "e12g3"
+    let .Some((node, doc)) = parse_ref("e12g3") else { assert false; return }
+    assert node == 12 && doc == 3
+    for bad in ["", "e", "g", "eg", "12g3", "e12", "e12.3", "e0g3", "e12g", "e12g0", "e12gx", "exg3", "e12g3g4", "e12g3 ", "e12g-3", "e12g99999999999999999999"] { assert parse_ref(bad) is .None }
+}
+
+/// What a frame of `T` says when another page came in.
+fn navigated(session: str, frame: str, parent: str) -> std.json.Value {
+    let inner = if parent.is_empty() { "" } else { ",\"parentId\":\"$parent\"" }
+    parsed("{\"method\":\"Page.frameNavigated\",\"sessionId\":\"$session\",\"params\":{\"type\":\"Navigation\",\"frame\":{\"id\":\"$frame\",\"loaderId\":\"L\",\"url\":\"https://b.example/\"$inner}}}")
+}
+
+fn refers(doc: u64) -> std.json.Value { parsed("{\"ref\":\"${ref_of(4, doc)}\"}") }
+
+/// The session that knows the element of `refers(doc)`.
+fn session_of(e: Engine, doc: u64) -> str fails { Failure } { let (node, d) = e.node_of(0, refers(doc))?; if node == 4 && d.n == doc { d.session } else { "" } }
+
+fn dead(e: Engine, doc: u64) -> bool { (try e.node_of(0, refers(doc))) is .Err(Failure { message }) && message == GONE }
+
+test "a ref is good for one document only" {
+    provide { std.sys.Host } {
+        let e = deaf_engine()?
+        defer Engine.stop(move e)
+        // The page T with a frame A of its own process, and one of another site, K, with a frame B inside and yet another site in M.
+        let t = a_tab("T")
+        t.kids = [Kid { session: "K", parent: "T", frame: "K" }, Kid { session: "M", parent: "K", frame: "M" }]
+        e.tabs = [t]
+        let (page, a, k, b, m) = (e.doc_of(0, "T", "T"), e.doc_of(0, "T", "A"), e.doc_of(0, "K", "K"), e.doc_of(0, "K", "B"), e.doc_of(0, "M", "M"))
+        assert e.doc_of(0, "T", "T") == page && session_of(e, page)? == "T" && session_of(e, b)? == "K"
+        // A frame inside takes only itself along.
+        e.on_event(navigated("K", "B", "K"))
+        assert dead(e, b) && !dead(e, k) && !dead(e, page) && !dead(e, m)
+        e.on_event(parsed("{\"method\":\"Page.frameDetached\",\"sessionId\":\"T\",\"params\":{\"frameId\":\"A\",\"reason\":\"swap\"}}"))
+        assert dead(e, a) && !dead(e, page)
+        // The outermost one of a process takes everything inside along, other sites too.
+        e.on_event(navigated("K", "K", "T"))
+        assert dead(e, k) && dead(e, m) && !dead(e, page)
+        k = e.doc_of(0, "K", "K")
+        e.on_event(parsed("{\"method\":\"Target.detachedFromTarget\",\"params\":{\"sessionId\":\"K\"}}"))
+        assert dead(e, k) && !dead(e, page)
+        k = e.doc_of(0, "K", "K")
+        e.on_event(navigated("T", "T", ""))
+        assert dead(e, page) && e.tabs[0].docs.is_empty()
+        // The same place gets a new number, and an old one is never used again.
+        assert e.doc_of(0, "T", "T") > k && dead(e, page) && dead(e, 999)
+    }
+}
+
+test "a tab stays on its way until the page is in" {
+    let t = a_tab("T")
+    t.url = "https://a.example/"
+    t.loader = "A"
+    t.pending = "https://b.example/"
+    t.nav_id = 7
+    // Chrome agreed, but a page that hangs can still keep it from coming in.
+    t.on_navigate_answer(parsed("{\"id\":7,\"result\":{\"loaderId\":\"B\"}}"))
+    assert t.nav_id == 0 && t.pending == "https://b.example/" && t.commits == 0
+    t.on_document(parsed("{\"id\":\"T\",\"loaderId\":\"B\",\"url\":\"https://b.example/\"}"), "Navigation")
+    assert t.pending.is_empty() && t.trips == 0
+    // The answer may also come after the page, and another page may come before either.
+    t.pending = "https://c.example/"
+    t.nav_id = 8
+    t.on_document(parsed("{\"id\":\"T\",\"loaderId\":\"X\",\"url\":\"https://b.example/x\"}"), "Navigation")
+    assert t.pending == "https://c.example/"
+    t.on_document(parsed("{\"id\":\"T\",\"loaderId\":\"C\",\"url\":\"https://c.example/\"}"), "Navigation")
+    t.on_navigate_answer(parsed("{\"id\":8,\"result\":{\"loaderId\":\"C\"}}"))
+    assert t.pending.is_empty() && t.trips == 0
+    // What came in isn't what was asked for, so whoever asked is told.
+    t.pending = "https://d.example/"
+    t.nav_id = 9
+    t.on_navigate_answer(parsed("{\"id\":9,\"result\":{\"loaderId\":\"D\"}}"))
+    t.on_document(parsed("{\"id\":\"T\",\"loaderId\":\"Y\",\"url\":\"https://c.example/y\"}"), "Navigation")
+    assert t.pending.is_empty() && t.trips == 1
+    // Back within a page loads nothing.
+    t.head_for("https://me:pw@c.example/#a")
+    t.on_moved("https://c.example/#b")
+    assert !t.pending.is_empty()
+    t.on_moved("https://c.example/#a")
+    assert t.pending.is_empty() && t.trips == 2
+}
+
+fn attached(target: str) -> std.json.Value {
+    parsed("{\"method\":\"Target.attachedToTarget\",\"params\":{\"sessionId\":\"S$target\",\"targetInfo\":{\"targetId\":\"$target\",\"url\":\"about:blank\"}}}")
+}
+
+test "a tab that comes too late is closed, and nobody sees it" {
+    provide { std.sys.Host } {
+        let e = deaf_engine()?
+        defer Engine.stop(move e)
+        e.tabs = [a_tab("T")]
+        e.booted = true
+        let b = Blank {}
+        assert e.step_blank(mut b)? is .None && e.creating == b.ask && b.ask != 0
+        // A second one waits for its turn.
+        let c = Blank {}
+        assert e.step_blank(mut c)? is .None && c.ask == 0
+        e.on_event(attached("NEW"))
+        e.on_event(attached("CLICKED"))
+        assert e.tabs.len() == 3 && e.tabs[1].hidden != 0
+        b.until_ms = 1
+        assert (try e.step_blank(mut b)) is .Err(_)
+        e.drop_blank(b)
+        e.reap()
+        assert e.unwanted && e.tabs.len() == 3
+        e.rx.push_str("{\"id\":${b.ask},\"result\":{\"targetId\":\"NEW\"}}")
+        e.rx.push_byte(0)
+        e.take_in()
+        e.reap()
+        // The one that only came by at the same time stays.
+        assert e.tabs.len() == 2 && e.tab_index("NEW") is .None && e.tabs[1].hidden == 0 && e.creating == 0 && e.alive
+    }
 }
 
 test "a snapshot stops at the last row that fits" {
@@ -245,7 +458,7 @@ test "a snapshot stops at the last row that fits" {
     raw.push_str("]}}")
     let (rows, n) = ("", 0u64)
     assert add_rows(mut rows, mut n, 2, raw.view_of())? && n == SNAPSHOT_MAX
-    assert rows.starts_with("{\"role\":\"button\",\"name\":\"Pay\",\"ref\":\"e4.2\"}") && !rows.contains("row 799")
+    assert rows.starts_with("{\"role\":\"button\",\"name\":\"Pay\",\"ref\":\"e4g2\"}") && !rows.contains("row 799")
     assert id_of(raw.view_of()) == 7 && id_of(b"{\"method\":\"x\"}") == 0
 }
 
@@ -261,4 +474,634 @@ test "only our own sign-in window on that folder is closed" {
     let dir = "/data/browser-profiles/ptc"
     assert is_sign_in("/opt/google/chrome/chrome --user-data-dir=/data/browser-profiles/ptc --no-first-run https://a.example/", dir)
     for other in ["", "vim notes", "/opt/google/chrome/chrome --user-data-dir=/data/browser-profiles/ptc-2 x", "/opt/google/chrome/chrome --remote-debugging-pipe --user-data-dir=/data/browser-profiles/ptc x", "/opt/google/chrome/chrome --type=renderer --user-data-dir=/data/browser-profiles/ptc x"] { assert !is_sign_in(other, dir) }
+}
+
+test "requests for one tab keep their order, except that nobody waits for a picture" {
+    provide { std.sys.Host } {
+        let h = Host.new()
+        defer Host.close(move h)
+        assert !h.is_waiting() && !h.is_asking()
+        h.pending.push(Pending { id: "1", tab: "T", doing: .Wait { request: wants("screenshot", "{\"since\":\"5\"}") } })
+        assert !h.is_behind("T", 1)
+        h.pending.push(Pending { id: "2", tab: "T", doing: .Draw { shot: Shot { params: parsed("{}") } } })
+        assert !h.is_behind("T", 2)
+        h.pending.push(Pending { id: "3", tab: "T", doing: .Wait { request: wants("click", "{}") } })
+        assert h.is_behind("T", 3) && !h.is_behind("T", 2) && !h.is_behind("U", 3)
+        assert h.is_waiting() && h.is_asking()
+        h.pending.clear()
+        h.pending.push(Pending { id: "4", tab: "T", doing: .Settle { settling: Settling { did: .Act, starts_ms: 0, busy_ms: 0, until_ms: 0, commits: 0, trips: 0, quiet_ms: 0 } } })
+        assert h.is_waiting() && !h.is_asking()
+    }
+}
+
+test "each site keeps its zoom when the browser starts again" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("one-sidecar")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let file = "${tmp.path()}/$ZOOM_FILE"
+        assert load_zooms(tmp.path()).is_empty()
+        let zooms: Map<str, f64> = Map.new<str, f64>()
+        zooms.insert("https://a.example", 1.5)
+        zooms.insert("http://localhost:3000", 0.75)
+        save_zooms(tmp.path(), zooms)?
+        let back = load_zooms(tmp.path())
+        assert back.len() == 2 && zoom_of(back, "https://a.example/x") == 1.5 && zoom_of(back, "http://localhost:3000/") == 0.75
+        save_zooms(tmp.path(), Map.new<str, f64>())?
+        assert load_zooms(tmp.path()).is_empty()
+        // Whatever ended up in the file, the browser still starts.
+        for broken in ["", "{", "7", "{\"a\":1}", "[1,null,{}]", "[{\"site\":\"https://a.example\",\"zoom\":900}]", "[{\"site\":\"\",\"zoom\":2}]"] {
+            std.sys.write_text(file, broken)?
+            assert load_zooms(tmp.path()).is_empty()
+        }
+    }
+}
+
+test "only the last crashed tabs are remembered" {
+    let lost: Vec<str> = []
+    for i in 0..LOST_MAX * 3 { remember_lost(mut lost, "tab$i") }
+    assert lost.len() == LOST_MAX && lost[0] == "tab${LOST_MAX * 2}" && lost[LOST_MAX - 1] == "tab${LOST_MAX * 3 - 1}"
+}
+
+/// A new folder. Those of `TempDir` are hidden, and so nothing in them can be uploaded.
+fn plain_dir() -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let dir = "/tmp/one-sidecar-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
+    std.sys.Fs.create_dir_mode(dir, 448)?
+    dir
+}
+
+/// Why the files in the JSON list `files` can't be uploaded, or their text.
+fn upload_of(mut e: Engine, files: str) -> str needs { std.os.Libc, std.sys.Env, std.sys.Fs } {
+    try { std.text.join(e.stage("T", paths_at(parsed("{\"files\":$files}"))?)?.map({ at => std.sys.Fs.read_text(at) ?? "?" }), ",") } catch { Failure { message } => message }
+}
+
+test "only files that can be read are uploaded, as copies with the same name" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = plain_dir()?
+        defer std.sys.Fs.remove_tree(tmp) ?? ()
+        let e = deaf_engine()?
+        defer Engine.stop(move e)
+        e.dir = "$tmp/profile"
+        std.sys.Fs.make_dir_all(e.dir)?
+        std.sys.Fs.make_dir_all("$tmp/home")?
+        let env = std.sys.EnvMap.from([("HOME", "$tmp/home"), ("ONE_DATA_DIR", "$tmp/data")])?
+        provide { std.sys.Env.Fixed(move env) } {
+            let (a, b) = ("$tmp/a.txt", "$tmp/b \"two\".txt")
+            std.sys.write_text(a, "first")?
+            std.sys.write_text(b, "second")?
+            let copies = e.stage("T", [a.clone(), b.clone(), a.clone()])?
+            assert copies.len() == 3 && copies[0] != copies[2] && copies[0].ends_with("/a.txt") && copies[1].ends_with("/b \"two\".txt")
+            for copy in copies { assert copy.starts_with("${std.path.resolve(e.dir)?}/uploads/T/") }
+            assert std.sys.Fs.stat("${e.dir}/uploads")?.mode.to_u32() % 512 == 448 && std.sys.Fs.stat("${e.dir}/uploads/T")?.mode.to_u32() % 512 == 448
+            // What happens to the file afterwards doesn't matter.
+            std.sys.write_text(a, "changed")?
+            assert std.sys.Fs.read_text(copies[0])? == "first"
+            for (files, says) in [("[]", "a list"), ("\"x\"", "a list"), ("[7]", "full path"), ("[\"a.txt\"]", "full path"), ("[${quoted(a)},\"/no/such/file\"]", "no file"), ("[${quoted(tmp)}]", "isn't a file"), ("[\"/\"]", "isn't a file"), ("[\"/dev/null\"]", "is private")] {
+                assert upload_of(mut e, files).contains(says)
+            }
+            assert (try paths_at(parsed("{}"))) is .Err(_)
+            // One that failed leaves nothing behind.
+            assert std.sys.Fs.list("${e.dir}/uploads/T")?.len() == 1
+            // A link is followed first, and what it leads to counts.
+            let (link, private) = ("$tmp/link", "$tmp/private")
+            std.sys.Fs.symlink(a, link)?
+            std.sys.Fs.symlink("/etc/passwd", private)?
+            assert e.stage("T", [link.clone()])?[0].ends_with("/a.txt")
+            // Both names of a file with two are refused, because the other one may be private.
+            let hard = "$tmp/hard"
+            provide { std.sys.FsSys } { let _ = std.sys.FsSys.link(b, hard)? }
+            for path in [b.clone(), hard.clone()] { assert upload_of(mut e, "[${quoted(path)}]").contains("hard link") }
+            std.sys.Fs.remove(hard)?
+            assert upload_of(mut e, "[${quoted(b)}]") == "second"
+            for (path, says) in [(private, "is private"), ("/etc/passwd", "is private"), ("/proc/self/environ", "is private"), ("/run/x", "is private"), ("/var/log/syslog", "is private"), ("$tmp/../etc/passwd", "can't have ..")] {
+                assert upload_of(mut e, "[${quoted(path)}]").contains(says)
+            }
+            // More than a page may have, which takes no room on the disk here.
+            let big = std.sys.Fs.open("$tmp/big", .CreateNew)?
+            defer std.sys.Fs.close_quiet(move big)
+            std.sys.Fs.truncate(big, UPLOAD_MAX + 1)?
+            assert upload_of(mut e, "[${quoted("$tmp/big")}]").contains("too much")
+            // The copies go with their tab.
+            e.tabs = [a_tab("T")]
+            e.clear_uploads()
+            assert std.sys.Fs.exists(copies[0])?
+            e.tabs.clear()
+            e.clear_uploads()
+            assert !std.sys.Fs.exists("${e.dir}/uploads/T")? && e.staged.is_empty()
+        }
+    }
+}
+
+/// How many uploads of tab `id` are on the disk.
+fn kept(e: Engine, id: str) -> u64 needs { std.sys.Fs } { (std.sys.Fs.list("${e.dir}/uploads/$id") ?? []).len() }
+
+/// What the browser behind `e` answers to call `id`.
+fn answer(mut e: Engine, id: u64, says: str) needs { std.sys.Clock } { e.rx.push_str("{\"id\":$id,$says}"); e.rx.push_byte(0); e.take_in() }
+
+test "copies that a page doesn't get are removed, and so are the oldest once there are too many" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = plain_dir()?
+        defer std.sys.Fs.remove_tree(tmp) ?? ()
+        let e = deaf_engine()?
+        defer Engine.stop(move e)
+        e.dir = "$tmp/profile"
+        for name in ["profile", "home"] { std.sys.Fs.make_dir_all("$tmp/$name")? }
+        std.sys.write_text("$tmp/a.txt", "first")?
+        let env = std.sys.EnvMap.from([("HOME", "$tmp/home"), ("ONE_DATA_DIR", "$tmp/data")])?
+        provide { std.sys.Env.Fixed(move env) } {
+            let files: Vec<str> = ["$tmp/a.txt"]
+            let at = Element { object: "O", session: "T" }
+            e.tabs = [a_tab("T"), a_tab("U")]
+            let first = e.stage("T", files)?
+            let sent = e.hand_over(0, at, first, e.copies[0].folder)?
+            // It takes until Chrome has answered.
+            assert !e.has_files(0, sent)?
+            answer(mut e, sent.ask, "\"result\":{}")
+            assert e.has_files(0, sent)? && std.sys.Fs.exists(first[0])? && e.copies.len() == 1
+
+            // Chrome refuses, because the field turned into another one while the files were copied.
+            for (says, problem) in [("Node is not a file input element", NO_FILES), ("Could not find object with given id", GONE), ("Something else", "Something else")] {
+                let _ = e.stage("T", files)?
+                let refused = e.hand_over(0, at, files, e.copies[1].folder)?
+                answer(mut e, refused.ask, "\"error\":{\"code\":-32000,\"message\":\"$says\"}")
+                assert (try e.has_files(0, refused)) is .Err(Failure { message }) && message == problem
+                assert kept(e, "T") == 1 && e.copies.len() == 1 && std.sys.Fs.exists(first[0])?
+            }
+            // The iframe that the field was in is gone.
+            let _ = e.stage("T", files)?
+            let orphan = e.hand_over(0, Element { object: "O", session: "K" }, files, e.copies[1].folder)?
+            assert (try e.has_files(0, orphan)) is .Err(Failure { message }) && message == GONE && kept(e, "T") == 1
+            // A page that shows a message about the files has them.
+            let _ = e.stage("T", files)?
+            let asking = e.hand_over(0, at, files, e.copies[1].folder)?
+            e.tabs[0].dialog = "{}"
+            assert e.has_files(0, asking)? && kept(e, "T") == 2 && e.asks.is_empty()
+            e.tabs[0].dialog = ""
+
+            // Another document in the tab needs none of them, and those of other tabs stay.
+            let theirs = e.stage("U", files)?
+            e.clear_uploads()
+            assert kept(e, "T") == 2
+            e.tabs[0].commits += 1
+            e.clear_uploads()
+            assert kept(e, "T") == 0 && e.copies.len() == 1 && std.sys.Fs.exists(theirs[0])?
+            first = e.stage("T", files)?
+
+            // As many full ones as fit, and one more.
+            for n in 0..9u64 {
+                let _ = e.stage("T", files)?
+                e.copies[e.copies.len() - 1].size = UPLOAD_MAX
+                e.trim_uploads("T")
+                assert kept(e, "T") == std.num.min(n + 2, 8)
+            }
+            assert !std.sys.Fs.exists(first[0])? && std.sys.Fs.exists(theirs[0])? && e.copies.len() == 9
+            // Small ones, as in a form with many fields, all stay for much longer, but not for ever.
+            for _ in 0..12 { let _ = e.stage("U", files)?; e.trim_uploads("U") }
+            assert kept(e, "U") == 13 && std.sys.Fs.exists(theirs[0])?
+            for _ in 0..TAB_UPLOADS_MAX / UPLOAD_MIN { e.copies.push(Copies { tab: "U", folder: "$tmp/none", size: UPLOAD_MIN }) }
+            e.trim_uploads("U")
+            assert kept(e, "U") == 0 && kept(e, "T") == 8
+            e.tabs.clear()
+            e.clear_uploads()
+            assert e.copies.is_empty() && kept(e, "T") == 0
+        }
+    }
+}
+
+test "the tabs of a profile share the room for uploads, and none loses its files to another" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = plain_dir()?
+        defer std.sys.Fs.remove_tree(tmp) ?? ()
+        let e = deaf_engine()?
+        defer Engine.stop(move e)
+        e.dir = "$tmp/profile"
+        for name in ["profile", "home"] { std.sys.Fs.make_dir_all("$tmp/$name")? }
+        std.sys.write_text("$tmp/a.txt", "first")?
+        let big = std.sys.Fs.open("$tmp/big", .CreateNew)?
+        defer std.sys.Fs.close_quiet(move big)
+        std.sys.Fs.truncate(big, 30 * UPLOAD_MIN)?
+        let env = std.sys.EnvMap.from([("HOME", "$tmp/home"), ("ONE_DATA_DIR", "$tmp/data")])?
+        provide { std.sys.Env.Fixed(move env) } {
+            e.tabs = [a_tab("T"), a_tab("U")]
+            // The other tab leaves 24 MB, however little this one has.
+            for _ in 0..10 { e.copies.push(Copies { tab: "U", folder: "$tmp/none", size: UPLOAD_MAX }) }
+            assert upload_of(mut e, "[${quoted("$tmp/big")}]") == PROFILE_FULL && kept(e, "T") == 0
+            for n in 0..30u64 {
+                let _ = e.stage("T", ["$tmp/a.txt"])?
+                e.trim_uploads("T")
+                assert kept(e, "T") == std.num.min(n + 1, 24)
+            }
+            assert e.uploads_beside("T") == 10 * UPLOAD_MAX
+            e.copies.push(Copies { tab: "U", folder: "$tmp/none", size: 24 * UPLOAD_MIN })
+            assert upload_of(mut e, "[${quoted("$tmp/a.txt")}]") == PROFILE_FULL
+        }
+    }
+}
+
+fn files_param(n: u64) -> std.json.Value { parsed("{\"files\":[${std.text.join(Vec.filled(n, "\"/none\""), ",")}]}") }
+
+test "a list of too many files is refused before any is looked at" {
+    assert paths_at(files_param(UPLOAD_FILES_MAX))?.len() == 100
+    assert (try paths_at(files_param(UPLOAD_FILES_MAX + 1))) is .Err(Failure { message }) && message.contains("The most is 100")
+}
+
+test "what Chrome says about an element is told in our words" {
+    for (says, told) in [
+        ("Node is detached from document", GONE), ("No node with given id found", GONE), ("No frame for given id found", GONE), ("Cannot find context with specified id", GONE)
+        ("Node does not have a layout object", HIDDEN), ("Could not compute box model.", HIDDEN), ("Node is not a file input element", NO_FILES), (NO_ANSWER, NO_ANSWER)
+    ] { assert element_problem(says) == told }
+}
+
+test "a page that puts other elements in its document makes the old refs of its own session useless" {
+    provide { std.sys.Host } {
+        let e = deaf_engine()?
+        defer Engine.stop(move e)
+        e.tabs = [a_tab("T"), a_tab("U")]
+        e.tabs[0].kids = [Kid { session: "K", parent: "T", frame: "K" }]
+        e.tabs[0].docs = [Doc { n: 1, session: "T", frame: "T" }, Doc { n: 2, session: "K", frame: "K" }]
+        e.tabs[1].docs = [Doc { n: 3, session: "U", frame: "U" }]
+        e.on_event(parsed("{\"method\":\"DOM.documentUpdated\",\"sessionId\":\"K\",\"params\":{}}"))
+        assert e.tabs[0].docs.len() == 1 && e.tabs[0].docs[0].n == 1
+        e.on_event(parsed("{\"method\":\"DOM.documentUpdated\",\"sessionId\":\"T\",\"params\":{}}"))
+        assert e.tabs[0].docs.is_empty() && e.tabs[1].docs.len() == 1
+    }
+}
+
+test "a folder that turns into a link after the check leads nowhere" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("one-sidecar")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let base = std.path.resolve(tmp.path())?
+        for name in ["secret", "open"] {
+            std.sys.Fs.make_dir_all("$base/$name")?
+            std.sys.write_text("$base/$name/Cookies", name)?
+        }
+        std.sys.Fs.symlink("$base/secret", "$base/swapped")?
+        std.sys.Fs.symlink("$base/open/Cookies", "$base/open/link")?
+        let secret = std.sys.Fs.stat("$base/secret")?
+        let root = std.sys.Fs.open("/", .Read)?
+        defer std.sys.Fs.close_quiet(move root)
+        // The last one was renamed rather than linked, and is known by its number.
+        for (path, opens) in [("open/Cookies", true), ("swapped/Cookies", false), ("open/link", false), ("secret/Cookies", false)] {
+            let parts = std.text.split("$base/$path", "/").filter({ part => !part.is_empty() })
+            match try open_below(root, parts, path, [(secret.dev, secret.inode)]) {
+                .Ok(fd) => { std.os.close_quiet(move fd); assert opens }
+                .Err(_) => assert !opens
+            }
+        }
+    }
+}
+
+test "a sign-in window that is about to open holds the profile, and only that one" {
+    provide { std.sys.Host } {
+        let h = Host.new()
+        defer Host.close(move h)
+        h.pending.push(Pending { id: "1", tab: "", doing: .SignIn { signing: SigningIn { profile: "ptc", dir: "/none/ptc", url: "https://a.example/" } } })
+        assert h.is_signing_in("ptc") && !h.is_signing_in("andre")
+        // Only a window asked for earlier has to be there before it can close.
+        assert h.is_opening("ptc", 1) && !h.is_opening("ptc", 0)
+        assert h.is_waiting() && !h.is_asking()
+    }
+}
+
+test "nothing private is uploaded, by whatever name" {
+    provide { std.sys.Host } {
+        let tmp = plain_dir()?
+        defer std.sys.Fs.remove_tree(tmp) ?? ()
+        let home = "$tmp/home"
+        let data = "$tmp/data"
+        for name in [".aws", ".config/google-chrome/Default", "dotfiles/ssh", "projects/app", "Library/Cookies", "snap/chromium/common"] { std.sys.Fs.make_dir_all("$home/$name")? }
+        std.sys.Fs.make_dir_all("$data/browser-profiles/andre")?
+        // Kept in a folder of its own, as people do who share theirs between computers.
+        std.sys.Fs.symlink("$home/dotfiles/ssh", "$home/.ssh")?
+        let env = std.sys.EnvMap.from([("HOME", home.clone()), ("ONE_DATA_DIR", data.clone())])?
+        provide { std.sys.Env.Fixed(move env) } {
+            let places = private_places()?
+            for name in [
+                ".aws/credentials", ".config/google-chrome/Default/Cookies", ".netrc", "dotfiles/ssh/id_ed25519", "Downloads/.hidden/a.txt", "projects/app/.env", "code/app/.git/config", "a/b/c/.kube/config"
+                "snap/chromium/common/chromium/Default/Cookies", "snap", "Library/Cookies/x"
+            ] { assert is_private("$home/$name", places) }
+            for name in ["Downloads/a.pdf", "projects/app/env", "a.txt", "./a.b.c", "snapshots/a.png"] { assert !is_private("$home/$name", places) }
+            for path in ["$data/browser-profiles/andre/Cookies", "$data/token", "/etc/hosts", "/dev/null", "/proc/1/environ", "/sys/x", "/run/user/1000/x", "/var/log/syslog", "/srv/.env"] { assert is_private(path, places) }
+            assert !is_private("$tmp/a.txt", places) && !is_private("/var/lib/x", places)
+        }
+    }
+}
+
+test "without a home folder nothing is uploaded" {
+    provide { std.sys.Host } {
+        for (name, home) in [("OTHER", ""), ("HOME", ""), ("HOME", "home/me"), ("HOME", "/no/such/home")] {
+            let env = std.sys.EnvMap.from([(name.clone(), home.clone()), ("ONE_DATA_DIR", "/tmp/x")])?
+            provide { std.sys.Env.Fixed(move env) } { assert (try private_places()) is .Err(Failure { message }) && message == NO_HOME }
+        }
+    }
+}
+
+test "a request that is too long is dropped as it arrives" {
+    let input = Input.new()
+    input.bytes.push_str("{\"id\":7,\"params\":\"")
+    input.bytes.push_bytes(std.bytes.of_str(std.text.repeat("x", LINE_MAX - input.bytes.len())))
+    assert !input.has_line()
+    input.bytes.push_str("x")
+    // It's refused before its end is here, and doesn't stay in memory.
+    assert input.has_line() && input.scanned > LINE_MAX
+    assert input.refuse() == "{\"jsonrpc\":\"2.0\",\"id\":7,\"error\":{\"code\":-32600,\"message\":\"That request is too long\"}}"
+    assert input.bytes.is_empty() && !input.has_line()
+    input.bytes.push_str("more of it")
+    assert !input.has_line() && input.bytes.is_empty()
+    input.bytes.push_str("the end\"}\n{\"id\":8}\n{\"id\"")
+    assert input.has_line() && std.text.from_utf8_lossy(input.bytes.view_of()[0..input.scanned]) == "{\"id\":8}"
+    input.next()
+    assert !input.has_line()
+    // The longest that is taken, and one that is a byte longer with its end there already.
+    for extra in 0..2u64 {
+        let line = Input.new()
+        line.bytes.push_str(std.text.repeat("x", LINE_MAX + extra))
+        line.bytes.push_str("\nnext\n")
+        assert line.has_line() && line.scanned == LINE_MAX + extra
+        if extra == 1 { assert line.refuse().contains("\"id\":null") } else { line.next() }
+        assert line.has_line() && line.scanned == 4
+    }
+}
+
+test "a refusal names the whole id or none" {
+    for (line, id) in [
+        ("{\"id\":123456,\"method\":\"x\",\"params\":\"abc", "123456"), ("{\"id\":12", "null"), ("{\"id\":  12", "null"), ("{\"id\":12 ", "12"), ("{\"id\":12,", "12"), ("{\"id\":\"ab", "null"), ("{\"id\":\"ab\",", "\"ab\"")
+        ("{\"i", "null"), ("{\"id\"", "null"), ("{\"params\":\"abc", "null"), ("{\"id\":null,\"method\":\"x\"}", "null"), ("{\"params\":{\"id\":7},\"method\":\"x\",\"id\":9}", "9"), ("{\"params\":7}", "null")
+    ] {
+        let input = Input.new()
+        input.bytes.push_str(line)
+        input.scanned = line.len()
+        assert input.refuse() == "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32600,\"message\":\"That request is too long\"}}"
+    }
+    // One that wants no answer gets none.
+    let input = Input.new()
+    input.bytes.push_str("{\"method\":\"x\",\"params\":{\"id\":7}}\n")
+    input.scanned = input.bytes.len() - 1
+    assert input.refuse().is_empty() && input.bytes.is_empty()
+}
+
+layer StopNever: Stop { fn asked() -> bool { false } }
+
+test "a snapshot that fails halfway leaves no questions behind" {
+    provide { std.sys.Host, std.os.Libc, StopNever } {
+        let h = Host.new()
+        defer Host.close(move h)
+        h.engines.push_linear(deaf_engine()?)
+        h.engines[0].tabs = [a_tab("T")]
+        let tree = "{\"id\":1,\"result\":{\"frameTree\":{\"frame\":{\"id\":\"A\"},\"childFrames\":[{\"frame\":{\"id\":\"B\"}},{\"frame\":{\"id\":\"C\"}}]}}}"
+        let raw = std.bytes.Bytes.new()
+        raw.push_str(tree)
+        // An iframe that hasn't answered in time either.
+        let late = h.engines[0].ask("T", "Page.getFrameTree", "{}")?
+        let now = now_ms()
+        let reading = Reading { started_ms: now, main_ms: now - KIDS_MS, parts: [Part { session: "T", ask: 0, raw }, Part { session: "T", ask: late, raw: std.bytes.Bytes.new() }] }
+        // The browser is silent, so it gets one more question and no second.
+        h.engines[0].pulse = Pulse { id: 99, sent_ms: 1 }
+        h.engines[0].now_ms = now
+        h.engines[0].owed = OWED_MAX
+        h.pending.push(Pending { id: "1", tab: "T", doing: .Read { reading } })
+        let out = h.finished()
+        assert out.len() == 1 && out[0].contains(FROZEN)
+        assert h.engines[0].owed == OWED_MAX + 1 && h.engines[0].asks.is_empty() && h.engines[0].replies.is_empty()
+        // The same when it fails before the first answer.
+        h.engines[0].owed = OWED_MAX
+        h.engines[0].tabs[0].kids = [Kid { session: "K", parent: "T", frame: "K" }]
+        assert (try h.engines[0].start_reading(0)) is .Err(_)
+        assert h.engines[0].owed == OWED_MAX + 1 && h.engines[0].asks.is_empty()
+    }
+}
+
+test "a blocked request says what blocked it" {
+    assert failure_text(parsed("{\"errorText\":\"\",\"blockedReason\":\"csp\"}")) == "csp"
+    assert failure_text(parsed("{\"errorText\":\"net::ERR_FAILED\",\"blockedReason\":\"other\"}")) == "net::ERR_FAILED"
+}
+
+test "addresses are shown without a password" {
+    for (text, shown) in [
+        ("https://me:pw@a.example/x?y=@z", "https://a.example/x?y=@z"), ("http://me@a.example", "http://a.example"), ("https://a.example/@me", "https://a.example/@me")
+        ("Error\n at http://me:p@w@a.example:81/:3:8 and 'ws://u:p@b.example'", "Error\n at http://a.example:81/:3:8 and 'ws://b.example'"), ("me@a.example", "me@a.example"), ("a://", "a://"), ("", "")
+        ("http://a.example,me@b.example", "http://a.example,me@b.example"), ("(http://a.example)me@b.example http://a.example|me@b.example", "(http://a.example)me@b.example http://a.example|me@b.example")
+        ("http://me@a.example;you@b.example", "http://a.example;you@b.example"), ("http://a.example,http://me:pw@b.example", "http://a.example,http://b.example")
+        // A password may have such a character in it.
+        ("https://me:p,w)@a.example/", "https://a.example/"), ("https://me:pw@[::1]:81/", "https://[::1]:81/")
+        ("http://me:hun'ter2@host", "http://host"), ("http://me:hun\"ter2@host/x", "http://host/x"), ("http://o'brien:pw@host", "http://host"), ("'http://me:hun'ter2@host' and more", "'http://host' and more"), ("\"http://me:a',\"b@host\"", "\"http://host\"")
+        // Quotes that close around an address end it.
+        ("{\"site\":\"http://a.example\",\"by\":\"me@b.example\"}", "{\"site\":\"http://a.example\",\"by\":\"me@b.example\"}"), ("'http://a.example' é me@b.example", "'http://a.example' é me@b.example"), ("['http://a.example','http://me:pw@b.example']", "['http://a.example','http://b.example']")
+        // A quote that JSON escaped is part of the password.
+        (r#"{"url":"http://me:hun\"ter2@example.com/p3"}"#, r#"{"url":"http://example.com/p3"}"#), (r#"{"url":"http://me:a\",\"b@example.com","n":1}"#, r#"{"url":"http://example.com","n":1}"#), (r#"{"url":"http://sec\"ret@example.com/"}"#, r#"{"url":"http://example.com/"}"#)
+        (r#"{\"url\":\"http://me:hun\\\"ter2@example.com\"}"#, r#"{\"url\":\"http://example.com\"}"#), (r#"{"msg":"see http://me:hun\"ter2@example.com"}"#, r#"{"msg":"see http://example.com"}"#)
+        // A name alone may have one too.
+        ("useronly: http://secret'token@example.com/p4", "useronly: http://example.com/p4"), ("http://secret\"token@example.com/p4", "http://example.com/p4"), ("'http://secret'token@example.com/p4'", "'http://example.com/p4'")
+        ("https://me:p,w@host", "https://host"), ("https://me:80,w!@a.example", "https://a.example"), ("https://me:80,w@host", "https://host"), ("https://me:99999,w@a.example", "https://a.example")
+        // PHP escapes slashes, and Go escapes `&`. JSON inside JSON has more backslashes.
+        (r#"{"url":"http:\/\/me:pw@host\/x"}"#, r#"{"url":"http:\/\/host\/x"}"#), (r#"{"url":"http://me:p\u0026w@host/x"}"#, r#"{"url":"http://host/x"}"#), (r"http:\u002f\u002fme:pw@host", r"http:\u002f\u002fhost"), (r"http:\u002F\u002Fme\u003apw\u0040host", r"http:\u002F\u002Fhost")
+        (r#"{\"url\":\"http:\\\/\\\/me:p\\u0026w@host\"}"#, r#"{\"url\":\"http:\\\/\\\/host\"}"#), (r#"{"url":"http://me:a\u0022b@host"}"#, r#"{"url":"http://host"}"#), ("http:\\/\\/ü:é\\u00e9@host/é", "http:\\/\\/host/é")
+        // A backslash or a control character in a password, as JSON escapes them.
+        (r#"{"url":"http://me:p\\w@host/x"}"#, r#"{"url":"http://host/x"}"#), (r#"{"url":"http://me:p\tw@host/x"}"#, r#"{"url":"http://host/x"}"#), (r#"{"url":"http://me:p\nw@host/x"}"#, r#"{"url":"http://host/x"}"#)
+        (r#"{"url":"http://me:p\rw@host/x"}"#, r#"{"url":"http://host/x"}"#), (r#"{"url":"http://me:p\bw@host/x"}"#, r#"{"url":"http://host/x"}"#), (r#"{"url":"http://me:p\fw@host/x"}"#, r#"{"url":"http://host/x"}"#), (r#"{"url":"http://me:p\u0001w\u005cx@host/x"}"#, r#"{"url":"http://host/x"}"#)
+        (r#"{"url":"http://me:\\\\p\\\"w\\@host/x","n":1}"#, r#"{"url":"http://host/x","n":1}"#), (r#"{\"url\":\"http://me:p\\\\w\\nx@host/x\"}"#, r#"{\"url\":\"http://host/x\"}"#), (r#"{"url":"http://CORP\\me:pw@host/x"}"#, r#"{"url":"http://host/x"}"#)
+        (r#"{"msg":"see http://me:p\\w@a.example\nand http://b:p\tw@b.example"}"#, r#"{"msg":"see http://a.example\nand http://b.example"}"#), ("?u=http%3A%2F%2Fme%3Ap%5Cw%40host%2Fx", "?u=http%3A%2F%2Fhost%2Fx")
+        // An address in another one.
+        ("https://a.example/?next=http%3A%2F%2Fme%3Apw%40host%2Fx&by=me@b.c", "https://a.example/?next=http%3A%2F%2Fhost%2Fx&by=me@b.c"), ("?u=http%3a%2f%2fme%3ap%2526%252Fw%40host", "?u=http%3a%2f%2fhost"), ("?u=http%3A//me%3Apw%40host/", "?u=http%3A//host/"), ("?u=http:%2F%2Fme:pw@host", "?u=http:%2F%2Fhost")
+        ("?a=http%253A%252F%252Fme%253Apw%2540host%2526b", "?a=http%253A%252F%252Fhost%2526b"), ("http://me:p%2Fw%40@host/?u=http%3A%2F%2Fme%3Apw%40b", "http://host/?u=http%3A%2F%2Fb")
+        ("[\"http://me:pw@a.example:81\",\"http://b:pw@b.example\"]", "[\"http://a.example:81\",\"http://b.example\"]")
+    ] { assert without_passwords(text) == shown }
+    // Nothing here is a sign-in.
+    for text in [
+        r#"{"url":"http://localhost:8080","email":"me@example.com"}"#, r#"{'url':'http://localhost:8080','email':'me@example.com'}"#, r#"{"a":{"url":"http://localhost:8080"},"email":"me@example.com"}"#
+        r#"[{"url":"http://localhost:8080"},{"email":"me@example.com"}]"#, r#"{"http://localhost:8080":"me@example.com"}"#, r#"{"msg":"see http://localhost:8080","email":"me@example.com"}"#
+        r#"{\"url\":\"http://localhost:8080\",\"email\":\"me@example.com\"}"#, r#"{"a":"{\"url\":\"http://localhost:8080\"}","email":"me@example.com"}"#, r#"{"a":"{\"url\":\"http://a.example\"}","email":"me@example.com"}"#
+        r#"{"msg":"see http://a.example,me@b.example","x":"y"}"#, r#"{"url":"http://a.example\\me@b.example"}"#
+        r#"{"msg":"http://localhost:8080\nme@b.example"}"#, r#"{"msg":"http://localhost:8080\\\\me@b.example"}"#, r#"{"msg":"http://localhost:8080\n","email":"me@b.example"}"#, r#"{"msg":"http://a.example\nme@b.example"}"#
+        "http://localhost:3000|me@b.c", "http://h:80,me@b.c", "see (http://h:80)me@b.c", r#"{"url":"http:\/\/localhost:8080","email":"me@example.com"}"#, r#"{"url":"http:\/\/localhost:8080\/x","email":"me@example.com"}"#
+        "https://a.example/?next=http%3A%2F%2Fh.example&email=me@b.c", "https://a.example/?next=http%3A%2F%2Fh.example%3A81%2Fx%3Fby%3Dme%40b.c", "http%3A%2F%2Fh%3A80%2Cme%40b.c", "me%40b.c", "100%:%2F%4", r"C:\users\u00", r"http://\u004"
+        "%7B%22url%22%3A%22http%3A%2F%2Flocalhost%3A8080%22%2C%22email%22%3A%22me%40example.com%22%7D"
+    ] { assert without_passwords(text) == text }
+}
+
+test "a long row of quotes in an address takes no time" {
+    provide { std.sys.Host } {
+        for text in ["http://a:${std.text.repeat("'", 1_000_000)}", "http://a:${std.text.repeat("\\", 1_000_000)}", std.text.repeat("a://", 250_000), std.text.repeat("%3A%2F%2F", 100_000)] {
+            let begin = std.sys.Clock.now()
+            assert without_passwords("$text me@b.c") == "$text me@b.c" && std.sys.Clock.now() - begin < 2_000_000_000
+        }
+    }
+}
+
+test "many encoded sign-ins take no time" {
+    provide { std.sys.Host } {
+        let text = std.text.repeat("%3A%2F%2Fa%40", 32_000)
+        assert text.len() == 416_000
+        let begin = std.sys.Clock.now()
+        assert without_passwords(text) == std.text.repeat("%3A%2F%2F", 32_000)
+        let ms = (std.sys.Clock.now() - begin) / 1_000_000
+        assert ms < 1_000
+    }
+}
+
+test "a long text loses its passwords before it is clipped" {
+    for (before, url) in [(ENTRY_MAX - 12, "http://me:hunter2@host/"), (ENTRY_MAX * 2 - 12, "http://me:hunter2@host/"), (ENTRY_MAX * 2 - 16, "http%3A%2F%2Fme%3Ahunter2%40host%2F")] {
+        for back in 0..30u64 {
+            let text = "${std.text.repeat("x", before - back)} $url ${std.text.repeat("y", 9_000)}"
+            assert !shown(text).contains("me") && shown(text).len() <= ENTRY_MAX + 3
+        }
+    }
+    // Taking out many sign-ins brings the end of what was searched into view.
+    let many = std.text.repeat("http://me:hunter2-hunter2-hunter2@h ", 1_000)
+    assert !shown(many).contains("hunter2") && shown(many).ends_with("…")
+    // A password that is longer than all of what's searched.
+    assert shown("see http://me:${std.text.repeat("p", 20_000)}@host/") == "see http://…"
+    assert shown("http://a.example/${std.text.repeat("p", 20_000)}").starts_with("http://a.example/ppp")
+    let t = a_tab("T")
+    let title = "${std.text.repeat("x", ENTRY_MAX - 12)} http://me:hunter2@host/"
+    t.on_history(parsed("{\"currentIndex\":0,\"entries\":[{\"url\":\"http://a.example/\",\"title\":\"$title\"}]}"))
+    assert !t.title.contains("me") && t.title.contains("http://h")
+    // Chrome cuts titles too.
+    assert !shown_title("${std.text.repeat("é", CHROME_TITLE_MAX - 12)} http://me:hu").contains("me") && shown_title("http://a.example") == "http://a.example"
+}
+
+test "a list of tabs stays small, whatever a page calls its address and downloads" {
+    provide { std.sys.Host, std.os.Libc, StopNever } {
+        let e = deaf_engine()?
+        defer Engine.stop(move e)
+        e.tabs = [a_tab("T")]
+        e.tabs[0].url = "https://me:hunter2@a.example/?${std.text.repeat("q", 1_700_000)}"
+        e.on_event(parsed("{\"sessionId\":\"T\",\"method\":\"Page.downloadWillBegin\",\"params\":{\"suggestedFilename\":\"${std.text.repeat("n", 100_000)}.zip\"}}"))
+        let row = parsed(tab_json(e, 0, 0))
+        assert text_at(row, "url").starts_with("https://a.example/?qqq") && text_at(row, "url").len() <= ENTRY_MAX + 3
+        assert text_at(row, "notice") == "Downloads are turned off here, so ${std.text.repeat("n", NAME_MAX)}… was not saved"
+    }
+}
+
+test "every hop of a redirect keeps its own status" {
+    let rows: Vec<LogRow> = []
+    for (url, status) in [("/r1", 302u64), ("/r2", 302), ("/end", 200)] {
+        keep(mut rows, LogRow { key: "7", json: "{\"url\":\"$url\"" })
+        finish_request(mut rows, "7", ",\"status\":$status}")
+    }
+    assert rows_json(rows) == "[{\"url\":\"/r1\",\"status\":302},{\"url\":\"/r2\",\"status\":302},{\"url\":\"/end\",\"status\":200}]"
+}
+
+test "what a page throws keeps its text" {
+    assert exception_text(parsed("{\"text\":\"Uncaught\",\"exception\":{\"type\":\"string\",\"value\":\"text\"}}")) == "Uncaught text"
+    assert exception_text(parsed("{\"text\":\"Uncaught (in promise)\",\"exception\":{\"type\":\"undefined\"}}")) == "Uncaught (in promise) undefined"
+    assert exception_text(parsed("{\"text\":\"Uncaught\",\"exception\":{\"subtype\":\"error\",\"description\":\"Error: oops\"}}")) == "Error: oops"
+    assert exception_text(parsed("{\"text\":\"Uncaught SyntaxError\"}")) == "Uncaught SyntaxError"
+}
+
+test "logged objects show what's in them" {
+    let person = "{\"type\":\"object\",\"description\":\"Person\",\"preview\":{\"description\":\"Person\",\"overflow\":true,\"properties\":[{\"name\":\"name\",\"type\":\"string\",\"value\":\"Bo\"}]}}"
+    let list = "{\"type\":\"object\",\"subtype\":\"array\",\"preview\":{\"subtype\":\"array\",\"description\":\"Array(1)\",\"properties\":[{\"name\":\"0\",\"type\":\"number\",\"value\":\"1\"}]}}"
+    assert console_text(parsed("[{\"type\":\"string\",\"value\":\"a\"},{\"type\":\"number\",\"value\":3},$person,$list,{\"type\":\"object\",\"subtype\":\"null\",\"value\":null}]")) == "a 3 Person {name: \"Bo\", …} [1] null"
+}
+
+test "a snapshot reads in the order of the page, and says each thing once" {
+    // Chrome sends the nodes level by level.
+    let raw = "{\"id\":7,\"result\":{\"nodes\":[{\"nodeId\":\"1\",\"childIds\":[\"2\",\"3\"]}"
+    for i in 2..4u64 { raw.push(",{\"nodeId\":\"$i\",\"ignored\":true,\"childIds\":[\"-$i\",\"${i * 10}\"]}") }
+    for i in 2..4u64 {
+        raw.push(",{\"nodeId\":\"-$i\",\"role\":{\"value\":\"StaticText\"},\"name\":{\"value\":\"Item $i\"}}")
+        raw.push(",{\"nodeId\":\"${i * 10}\",\"role\":{\"value\":\"link\"},\"name\":{\"value\":\"Delete\"},\"backendDOMNodeId\":$i,\"childIds\":[\"${i * 100}\"],\"properties\":[{\"name\":\"checked\",\"value\":{\"value\":\"mixed\"}},{\"name\":\"expanded\",\"value\":{\"value\":false}},{\"name\":\"disabled\",\"value\":{\"value\":true}},{\"name\":\"url\",\"value\":{\"value\":\"https://me:pw@a.example/$i\"}}]}")
+    }
+    for i in 2..4u64 { raw.push(",{\"nodeId\":\"${i * 100}\",\"role\":{\"value\":\"StaticText\"},\"name\":{\"value\":\"Delete\"}}") }
+    raw.push("]}}")
+    let (rows, n) = ("", 0u64)
+    assert !add_rows(mut rows, mut n, 1, std.bytes.of_str(raw))? && n == 4
+    let state = "\"checked\":\"mixed\",\"expanded\":false,\"disabled\":true"
+    let expected: Vec<str> = []
+    for i in 2..4u64 { expected.push("{\"role\":\"StaticText\",\"name\":\"Item $i\"},{\"role\":\"link\",\"name\":\"Delete\",\"ref\":\"e${i}g1\",$state,\"url\":\"https://a.example/$i\"}") }
+    assert rows == std.text.join(expected, ",")
+    let part = Part { session: "S", ask: 0, raw: std.bytes.Bytes.new() }
+    part.raw.push_str(raw)
+    assert snapshot_json(a_tab("T"), [part.clone()], true).ends_with("\"truncated\":true}") && snapshot_json(a_tab("T"), [part], false).ends_with("\"truncated\":false}")
+}
+
+/// What a snapshot has of a page with just this node.
+fn rows_of(node: str) -> str fails { std.json.Bad } {
+    let (rows, n) = ("", 0u64)
+    let _ = add_rows(mut rows, mut n, 1, std.bytes.of_str("{\"result\":{\"nodes\":[$node]}}"))?
+    rows
+}
+
+fn a_node(role: str, name: str, properties: [(str, str)]) -> str {
+    let list: Vec<str> = []
+    for (key, value) in properties { list.push("{\"name\":\"$key\",\"value\":{\"value\":$value}}") }
+    "{\"nodeId\":\"1\",\"backendDOMNodeId\":5,\"role\":{\"value\":\"$role\"},\"name\":{\"value\":${quoted(name)}},\"properties\":[${std.text.join(list, ",")}]}"
+}
+
+test "a snapshot has the controls of rich pages, and their states" {
+    for role in ["treeitem", "menuitemcheckbox", "menuitemradio", "gridcell", "textbox"] {
+        assert rows_of(a_node(role, "A", []))? == "{\"role\":\"$role\",\"name\":\"A\",\"ref\":\"e5g1\"}"
+    }
+    assert rows_of(a_node("tab", "A", [("selected", "false"), ("pressed", "\"mixed\""), ("readonly", "true"), ("required", "true")]))?.ends_with(",\"selected\":false,\"pressed\":\"mixed\",\"readonly\":true,\"required\":true}")
+    assert rows_of(a_node("textbox", "A", [("readonly", "false"), ("required", "false")]))?.ends_with("\"ref\":\"e5g1\"}")
+    // An editor without a role. Only its outermost element can get the focus.
+    assert rows_of(a_node("generic", "", [("focusable", "true"), ("editable", "\"richtext\"")]))? == "{\"role\":\"textbox\",\"name\":\"\",\"ref\":\"e5g1\"}"
+    for properties in [[("editable", "\"richtext\"")], [("focusable", "true")]] { assert rows_of(a_node("generic", "A", properties))?.is_empty() }
+    assert rows_of(a_node("link", "see http://me:hunter2@a.example/", []))?.contains("\"see http://a.example/\"")
+}
+
+test "a message is shown without a password" {
+    provide { std.sys.Host } {
+        let e = deaf_engine()?
+        defer Engine.stop(move e)
+        e.tabs = [a_tab("T")]
+        e.tabs[0].holds_dialogs = true
+        e.on_event(parsed(r#"{"method":"Page.javascriptDialogOpening","sessionId":"T","params":{"type":"prompt","message":"Open http://me:hunter2@a.example?","defaultPrompt":"http:\/\/me:hunter2@a.example"}}"#))
+        assert e.tabs[0].dialog == "{\"type\":\"prompt\",\"message\":\"Open http://a.example?\",\"default\":\"http://a.example\"}"
+    }
+}
+
+/// A browser that never reads nor answers.
+fn deaf_engine() -> Engine needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.Command { program: "/bin/sleep", args: ["60"], cwd: "", stdout: .Capture, stderr: .Capture, timeout_ns: 0 }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true })?
+    Engine { profile: "deaf", dir: "/none", child: move child, said: std.bytes.Bytes.new(), outbox: Outbox.new(), rx: std.bytes.Bytes.new(), zooms: Map.new<str, f64>() }
+}
+
+test "a browser that doesn't read holds up nobody, and gets no more than so much" {
+    provide { std.sys.Host } {
+        let e = deaf_engine()?
+        defer Engine.stop(move e)
+        let begin = std.sys.Clock.now()
+        for _ in 0..3 { let _ = e.send("", "Input.insertText", quoted(std.text.repeat("x", 100_000)))? }
+        assert std.sys.Clock.now() - begin < 1_000_000_000 && e.outbox.len() > 200_000
+        let refused = false
+        for _ in 0..400 { if (try e.send("", "Input.insertText", quoted(std.text.repeat("x", 100_000)))) is .Err(_) { refused = true; break } }
+        assert refused && e.outbox.len() <= OUTBOX_MAX + 1_000
+    }
+}
+
+test "answers for a tab that closed are dropped" {
+    provide { std.sys.Host } {
+        let e = deaf_engine()?
+        defer Engine.stop(move e)
+        e.tabs = [a_tab("A"), a_tab("B")]
+        let (first, late, other) = (e.ask("A", "Accessibility.getFullAXTree", "{}")?, e.ask("A", "Page.getFrameTree", "{}")?, e.ask("B", "Page.getFrameTree", "{}")?)
+        e.rx.push_str("{\"id\":$first,\"result\":{}}")
+        e.rx.push_byte(0)
+        e.take_in()
+        assert e.replies.len() == 1 && e.asks.len() == 2
+        e.tabs[0].gone = true
+        e.sweep()
+        assert e.replies.is_empty() && e.asks.len() == 1
+        for id in [late, other] {
+            e.rx.push_str("{\"id\":$id,\"result\":{}}")
+            e.rx.push_byte(0)
+        }
+        e.take_in()
+        assert e.replies.len() == 1 && e.answer_to(other) is .Some(_) && e.replies.is_empty() && e.asks.is_empty()
+    }
+}
+
+test "a request to close the sign-in window lets the next tab wait for it" {
+    provide { std.sys.Host } {
+        let h = Host.new()
+        defer Host.close(move h)
+        h.pending.push(Pending { id: "1", tab: "", doing: .SignIn { signing: SigningIn { profile: "ptc", dir: "/none/ptc", url: "https://a.example/" } } })
+        h.pending.push(Pending { id: "2", tab: "", doing: .SignOut { signing: SigningOut { profile: "ptc", dir: "/none/ptc" } } })
+        assert !h.is_signing_in("ptc") && h.is_opening("ptc", h.pending.len())
+        h.pending.push(Pending { id: "3", tab: "", doing: .SignIn { signing: SigningIn { profile: "ptc", dir: "/none/ptc", url: "https://a.example/" } } })
+        assert h.is_signing_in("ptc")
+    }
 }

@@ -27,20 +27,17 @@ priv const GIT_VARS: [str; 19] = [
 ]
 priv const GIT_MAX_OUTPUT: u64 = 16_777_216
 
-priv fn run_git(d: Device, words: [str], cwd: str, ms: u64) -> one.core.device_link.CommandResult
+fn start_git(d: Device, words: [str], cwd: str, ms: u64) -> one.core.device_link.CommandRun
     needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Failure, one.core.device_link.HostError, std.sys.IoError }
 {
     let dir = d.policy.approved_dir(cwd)?
     let cmd = std.sys.command(d.policy.program_path("git")?)
     for word in checked_git_args(d, dir, words)? { std.sys.arg(mut cmd, word) }
     std.sys.in_dir(mut cmd, dir)
-    std.sys.timeout(mut cmd, ms * 1_000_000)
     let vars = [v.clone() for v in GIT_VARS]
     for name in GIT_KEPT_VARS { if std.sys.Env.var(name) is .Some(value) { vars.push("${name}=${value}") } }
     cmd.env = .Some(vars)
-    let out = std.sys.run_bytes(cmd, GIT_MAX_OUTPUT)?
-    if out.spawn is .Some(e) { fail e.clone() }
-    one.core.device_link.CommandResult { status: out.status, stdout: out.stdout.clone(), stderr: out.stderr.clone(), truncated: out.truncated }
+    one.core.device_link.CommandRun.spawn(cmd, GIT_MAX_OUTPUT, ms)?
 }
 
 /// The arguments to run git with in `dir`, or why it may not run.

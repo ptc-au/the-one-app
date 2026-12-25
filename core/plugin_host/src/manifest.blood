@@ -42,6 +42,8 @@ pub struct Grant {
     pub caps: Vec<PluginCap>
     /// Whether it may make the calls that only plugins have, such as creating Things. A Thing's own code may not.
     pub is_plugin: bool = false
+    /// Whether the code is only asked which tools it has. Then it gets nothing from the host, not even with a cap.
+    pub only_lists: bool = false
 }
 
 pub fn Manifest.grant(m: Manifest) -> Grant {

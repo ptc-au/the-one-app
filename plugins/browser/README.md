@@ -6,17 +6,17 @@ Tabs, sign-in profiles, and safe browser tools for agents.
 
 | Tool | What it does |
 |---|---|
-| `tabs_list` | List this profile's open tabs. |
-| `tabs_open` | Open a page in a new tab, signed in as this profile. |
-| `tabs_close` | Close a tab. |
-| `navigate` | Go to another page in a tab. |
-| `snapshot` | Read a page as text. Each element has a ref to use with click and fill. |
-| `click` | Click an element. |
-| `fill` | Replace the text in a field. |
-| `screenshot` | Take a picture of a tab. |
-| `console` | Read a tab's latest console messages. |
-| `network` | List a tab's latest requests. |
+| `browser_tabs_list` | List this profile's open tabs. |
+| `browser_tabs_open` | Open a page in a new tab, signed in as this profile. |
+| `browser_tabs_close` | Close a tab. |
+| `browser_navigate` | Go to another page in a tab. |
+| `browser_snapshot` | Read a page as text. Each element has a ref to use with browser_click and browser_fill. |
+| `browser_click` | Click an element. |
+| `browser_fill` | Replace the text in a field. |
+| `browser_screenshot` | Take a picture of a tab. |
+| `browser_console` | Read a tab's latest console messages. |
+| `browser_network` | List a tab's latest requests. |
 
 - Agents need the `drive` permission, and only reach the tabs of that one profile. There is no raw CDP.
-- A link opens in the closest profile: the one in this workspace, or the nearest one above it.
+- None of these tools work until Core can reach a browser. Until then they say so, and `last_error` on a profile says why its settings aren't in use.
 - Core seals synced cookies. This plugin never sees them.

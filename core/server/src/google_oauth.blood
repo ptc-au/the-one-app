@@ -100,7 +100,7 @@ priv fn google_callback(app: AppServer, req: http.Request) -> http.Response need
         let allow = [one.core.crypto.AllowRule { host: h.clone(), path_prefix: "/" } for h in GOOGLE_HOSTS]
         c.put_google_tokens(id, tokens, allow)?
         c.audit(caller, "google.connect", id)?
-        c.announce(caller, "thing.updated", id, one.core.store.SERVER_ENCRYPTED, ["secret"])
+        c.announce_secret(caller, id)?
     })?
     if !return_to.is_empty() { return http.Response.empty(302).with_header("Location", return_to).with_header("Cache-Control", "no-store") }
     let shown = std.text.from_utf8_lossy(std.bytes.of_str(email)).replace("&", "&amp;").replace("<", "&lt;")

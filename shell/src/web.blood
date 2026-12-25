@@ -2,7 +2,7 @@
 /// The sidecar starts with the first page, so a Shell that never browses never starts Chromium.
 namespace one.shell
 
-@derive(Eq) enum Asked { Open { key: u64 }, Shot { key: u64 }, List, Profiles, SignIn { profile: str }, Other }
+@derive(Eq) enum Asked { Open { key: u64 }, Shot { key: u64 }, Find { key: u64 }, Copy, Close { tab: str }, List, Profiles, SignIn { profile: str }, Other }
 struct Wait { id: u64, what: Asked }
 
 /// A screenshot as the sidecar sent it, base64 and PNG, on its way to `picture_loop`.
@@ -89,7 +89,7 @@ pub fn WebHost.open(mut h: WebHost, mut a: App, key: u64) needs { std.sys.Env, s
     let profile = a.world.top_of(a.web[i].workspace)
     let (w, hh) = page_size(a, key)
     let _ = h.ask(.Other, "profile.create", "{\"profile\":${quoted(profile)}}")
-    let _ = h.ask(.Open { key }, "tabs.open", "{\"profile\":${quoted(profile)},\"wait\":false,\"url\":${quoted(a.web[i].url)},\"width\":${w.to_u64()},\"height\":${hh.to_u64()},\"scale\":${a.scale}}")
+    let _ = h.ask(.Open { key }, "tabs.open", "{\"profile\":${quoted(profile)},\"wait\":false,\"url\":${quoted(a.web[i].url)},\"width\":${w.to_u64()},\"height\":${hh.to_u64()},\"scale\":${a.scale},\"dialogs\":true}")
     a.web[i].asked = true
     let _ = h.ask(.Profiles, "profile.list", "{}")
 }
@@ -121,7 +121,23 @@ pub fn WebHost.sign_in_done(mut h: WebHost, profile: str) { let _ = h.ask(.Other
 
 pub fn WebHost.call(mut h: WebHost, method: str, params: str) { let _ = h.ask(.Other, method, params) }
 
-fn WebHost.waiting(h: WebHost, what: Asked) -> bool {
+/// Closes a page. The answer says that it is gone, or what it asks first.
+pub fn WebHost.close(mut h: WebHost, tab: str, force: bool) { let _ = h.ask(.Close { tab: tab.clone() }, "tabs.close", "{\"tab\":${quoted(tab)},\"force\":$force}") }
+pub fn WebHost.leave(mut h: WebHost, tab: str) { let _ = h.ask(.Close { tab: tab.clone() }, "dialog", "{\"tab\":${quoted(tab)},\"accept\":true}") }
+
+/// Searches in a page for what its find bar says. Nothing there takes the marks off again.
+pub fn WebHost.find(mut h: WebHost, a: App, key: u64, back: bool, next: bool) {
+    let .Some(i) = a.web_ix(key) else { return }
+    if a.web[i].tab.is_empty() { return }
+    let _ = h.ask(.Find { key }, "find", "{\"tab\":${quoted(a.web[i].tab)},\"text\":${quoted(a.web[i].find ?? "")},\"next\":$next,\"back\":$back}")
+}
+
+/// Asks for the text that is picked in a page. It goes to the clipboard once it is here.
+pub fn WebHost.take_text(mut h: WebHost, a: App, key: u64, cut: bool) {
+    if a.web_ix(key) is .Some(i) && !a.web[i].tab.is_empty() { let _ = h.ask(.Copy, if cut { "cut" } else { "copy" }, "{\"tab\":${quoted(a.web[i].tab)}}") }
+}
+
+pub fn WebHost.waiting(h: WebHost, what: Asked) -> bool {
     for w in h.waits { if w.what == what { return true } }
     false
 }
@@ -147,6 +163,7 @@ pub fn WebHost.pump(mut h: WebHost, mut a: App, now: u64, shots: std.sync.Channe
         let got = try { h.child[0].read_stdout_within(mut h.rx, 0)? } catch { std.sys.IoError { kind, .. } => if kind is .TimedOut { std.u64.MAX } else { 0u64 } }
         if got == std.u64.MAX { break }
         if got == 0 {
+            for tab in [t.tab.clone() for t in a.web if t.closing] { a.page_gone(tab) }
             for t in mut a.web { t.tab = ""; t.asked = false; t.problem = "The browser stopped" }
             // The next page to open starts a new one.
             Vec.drain_with(std.mem.replace(mut h.child, Vec.new_linear<std.sys.IoChild>())) { move c => std.sys.IoChild.abort(move c) }
@@ -196,10 +213,18 @@ const SLOW: str = "The page did not answer in time"
 fn take_answer(mut a: App, what: Asked, v: std.json.Value, mut shots: Vec<Shot>) -> bool {
     if v.get_first_view("error") is .Some(err) {
         if what is .Open { key } { if a.web_ix(key) is .Some(i) { a.web[i].problem = display_url(text_at(err, "message")); return true } }
+        // The person wants it gone, and its page can't say anything any more.
+        if what is .Close { tab } {
+            if a.web.find_index({ t => t.tab == tab }) is .None { return false }
+            a.todo.push(.WebClose { tab: tab.clone(), force: true })
+            a.page_gone(tab)
+            return true
+        }
         // A page that is only slow is asked again. Any other error means its tab is gone, and Reload opens a new one.
         if what is .Shot { key } && a.web_ix(key) is .Some(i) && !a.web[i].tab.is_empty() {
             let why = text_at(err, "message")
-            if why == SLOW { return false }
+            // The answer to closing it says the rest.
+            if why == SLOW || a.web[i].closing { return false }
             a.lose_tab(i)
             a.web[i].problem = display_url(why)
             return true
@@ -217,11 +242,12 @@ fn take_answer(mut a: App, what: Asked, v: std.json.Value, mut shots: Vec<Shot>)
         .Open { key } => {
             let tab = text_at(r, "tab")
             // Closed while it was still opening.
-            let .Some(i) = a.web_ix(key) else { a.closed.push(tab.clone()); a.todo.push(.WebClose { tab }); return false }
+            let .Some(i) = a.web_ix(key) else { a.closed.push(tab.clone()); a.todo.push(.WebClose { tab, force: true }); return false }
             a.web[i].tab = move tab
             a.web[i].problem = ""
             true
         }
+        .Close { tab } => { if text_at(r, "tab").is_empty() { a.page_gone(tab) } else { a.page_stays(r) }; true }
         .Shot { key } => {
             let data = text_at(r, "data")
             let .Some(i) = a.web_ix(key) else { return false }
@@ -242,15 +268,20 @@ fn take_answer(mut a: App, what: Asked, v: std.json.Value, mut shots: Vec<Shot>)
                     let title = display_url(text_at(row, "title"))
                     if a.web[i].url != url && !url.is_empty() {
                         // Leave the address alone while someone is typing a new one.
-                        if a.web[i].address == display_url(a.web[i].url) { a.web[i].address = display_url(url) }
+                        if !a.web[i].typing { a.web[i].address = display_url(url) }
                         a.web[i].url = move url
                         changed = true
                     }
                     if a.web[i].title != title && !title.is_empty() && title != "about:blank" { a.web[i].title = move title; changed = true }
                     let loading = flag_at(row, "loading")
                     if a.web[i].loading != loading { a.web[i].loading = loading; changed = true }
+                    let (back, forward) = (flag_at(row, "can_back"), flag_at(row, "can_forward"))
+                    if a.web[i].can_back != back || a.web[i].can_forward != forward { a.web[i].can_back = back; a.web[i].can_forward = forward; changed = true }
+                    if a.now >= a.web[i].dialog_after && take_dialog(mut a.web[i], row.get_first_view("dialog")) { if a.web[i].dialog is .Some(_) { a.wants_keys = true }; changed = true }
                 }
-                if !known && !a.closed.contains(tab) && !tab.is_empty() && !a.web.is_empty() && !a.opening() {
+                // Chrome can start with an empty tab that nobody opened. A Control+click has no opener either, and comes in once its address is there.
+                let stray = text_at(row, "url") == "about:blank" && text_at(row, "opener").is_empty()
+                if !known && !stray && !a.closed.contains(tab) && !tab.is_empty() && !a.web.is_empty() && !a.opening() {
                     a.adopt(text_at(row, "profile"), display_url(text_at(row, "title")), text_at(row, "url"), tab)
                     changed = true
                 }
@@ -269,6 +300,13 @@ fn take_answer(mut a: App, what: Asked, v: std.json.Value, mut shots: Vec<Shot>)
             }
             changed
         }
+        .Find { key } => {
+            let .Some(i) = a.web_ix(key) else { return false }
+            if a.web[i].find is .Some(text) && !text.is_empty() { a.web[i].matches = .Some(std.num.max(number_at(r, "matches") ?? 0, 0).to_u64()); return true }
+            false
+        }
+        // Ahead of a paste that waited for it.
+        .Copy => { let text = text_at(r, "text"); if !text.is_empty() { let rest = std.mem.replace(mut a.todo, [Do.CopyText { text }]); for job in move rest { a.todo.push(move job) } }; false }
         // The profile's own browser had to close for the window to open.
         .SignIn { profile } => { a.drop_pages(profile); true }
         .Other => false
@@ -279,4 +317,17 @@ fn take_answer(mut a: App, what: Asked, v: std.json.Value, mut shots: Vec<Shot>)
 fn App.opening(a: App) -> bool {
     for t in a.web { if t.asked && t.tab.is_empty() && t.problem.is_empty() { return true } }
     false
+}
+
+/// Takes in what a page asks right now. What was typed in a prompt stays while it is the same one.
+fn take_dialog(mut t: WebTab, now: Option<view std.json.Value>) -> bool {
+    let next: Option<PageDialog> = match now { .Some(d) => if d.is_object() { .Some(PageDialog { kind: text_at(d, "type"), message: text_at(d, "message"), text: text_at(d, "default") }) } else { .None }, .None => .None }
+    match next {
+        .None => { let had = t.dialog is .Some(_); t.dialog = .None; had }
+        .Some(d) => {
+            if t.dialog is .Some(was) && was.kind == d.kind && was.message == d.message { return false }
+            t.dialog = .Some(d.clone())
+            true
+        }
+    }
 }

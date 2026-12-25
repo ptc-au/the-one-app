@@ -1,44 +1,49 @@
 /// Colours, sizes and the few shared pieces every view is built from.
 namespace one.shell
 
-pub const T1: u32 = 0xf1f1f0
-pub const T2: u32 = 0xa6a6a4
-pub const BG: u32 = 0x171717
-pub const BAND: u32 = 0x1d1d1d
-pub const FILL: u32 = 0x292929
-pub const FILL2: u32 = 0x353535
-pub const FILL3: u32 = 0x4a4a4a
+pub const T1: u32 = 0xededed
+pub const T2: u32 = 0xa0a0a0
+pub const BG: u32 = 0x000000
+pub const BAND: u32 = 0x111111
+pub const FILL: u32 = 0x232323
+pub const FILL2: u32 = 0x2b2b2b
+pub const FILL3: u32 = 0x3a3a3a
 /// Behind code and output.
 pub const DEEP: u32 = 0x111111
-pub const LINE: u32 = 0x2f2f2f
-pub const EDGE: u32 = 0x767676
-pub const GOLD: u32 = 0xdcb35c
-pub const INK: u32 = 0x1b1503
-pub const BAD: u32 = 0xf28b80
-pub const GOOD: u32 = 0x86c79d
-pub const BLUE: u32 = 0x8dbfe0
-pub const SAND: u32 = 0xd9b98a
-pub const TEAL: u32 = 0x80c5bf
-pub const ROSE: u32 = 0xe2a3ba
-pub const GREY: u32 = 0xb4b4b1
-pub const CLAUDE: u32 = 0xe08a68
+pub const LINE: u32 = 0x1c1c1c
+/// Menus, dialogs, the palette.
+pub const POP: u32 = 0x191919
+pub const RAIL: u32 = 0x090909
+pub const BUBBLE: u32 = 0x1c1c1c
+pub const RIM: u32 = 0x292929
+pub const SEL: u32 = 0x1f1f1f
+pub const EDGE: u32 = 0x858585
+/// Behind a row under the pointer.
+pub const HOVER: u32 = 0x151515
+pub const INK: u32 = 0x000000
+pub const BAD: u32 = 0xf2857b
+pub const GOOD: u32 = 0x7cc596
+/// "You are needed", links, and what is picked.
+pub const BLUE: u32 = 0x82b4e6
 
-/// Where macOS draws the window's red, yellow and green buttons: this far in from the left, inside the top band.
+/// Where macOS draws the window's own three buttons: this far in from the left, inside the top band.
 pub const LIGHTS_W: f32 = 78.0
 /// Below this width a pane leaves out what can be done without.
 pub const ROOMY: f32 = 400.0
 /// No pane is drawn smaller than this, across or down, as long as the window has room for all of them.
 pub const PANE_MIN: f32 = 160.0
-pub const RAIL_W: f32 = 238.0
-pub const RAIL_THIN: f32 = 52.0
+pub const RAIL_W: f32 = 264.0
 // Blood only lets an app fill the font slots from FACE_USER up.
 pub const SANS: u8 = ui.FACE_USER
 pub const SANS_MEDIUM: u8 = ui.FACE_USER + 1
 pub const SANS_SEMIBOLD: u8 = ui.FACE_USER + 2
 pub const SANS_BOLD: u8 = ui.FACE_USER + 3
+pub const ITALIC: u8 = ui.FACE_USER + 4
+pub const DISPLAY: u8 = ui.FACE_USER + 5
+pub const MONO: u8 = ui.FACE_USER + 6
 /// A conversation is easier to read when its lines aren't as long as the window.
-pub const CHAT_W: f32 = 760.0
-pub const BAND_H: f32 = 40.0
+pub const CHAT_W: f32 = 752.0
+pub const BAND_H: f32 = 44.0
 pub const TOOL_H: f32 = 40.0
 pub const EDIT_PAD: f32 = 12.0
 pub const EDIT_LINE: f32 = 19.0
@@ -125,12 +130,14 @@ pub fn prose(mut v: ui.View<Msg>, key: str, s: str, room: f32, size: f32 = 13.0,
     say(mut v, key, out, rgb, size, face)
 }
 
-pub fn code(mut v: ui.View<Msg>, key: str, s: str, rgb: u32 = T2, size: f32 = 11.5) { say(mut v, key, s, rgb, size, ui.FACE_MONO) }
+pub fn code(mut v: ui.View<Msg>, key: str, s: str, rgb: u32 = T2, size: f32 = 11.5) { say(mut v, key, s, rgb, size, MONO) }
 
-pub fn icon(mut v: ui.View<Msg>, a: App, key: str, name: str, size: f32 = 17.0, rgb: u32 = T2) {
-    match a.icons.get_view("$name:$rgb") {
-        .Some(id) => v.image(key, ui.Size { w: size, h: size }, id)
-        .None => v.spacer(key, px(size), px(size))
+pub fn icon(mut v: ui.View<Msg>, a: App, key: str, name: str, size: f32 = 16.0, rgb: u32 = T2) {
+    let side: u64 = if size < 14.0 { 12 } else if size < 24.0 { 16 } else { 48 }
+    let at = if side == 48 { size } else { side.to_f32() }
+    match a.icons.get_view("$name:$rgb:$side") {
+        .Some(id) => v.image(key, ui.Size { w: at, h: at }, id)
+        .None => v.spacer(key, px(at), px(at))
     }
 }
 
@@ -142,7 +149,7 @@ pub fn edge(mut v: ui.View<Msg>, key: str) {
     let st = v.style(ui.Style { bg: .Some(tone(LINE)) })
     v.rect(key, ui.Box { style: st, w: px(1.0), h: .Fill })
 }
-pub fn dot(mut v: ui.View<Msg>, key: str, rgb: u32 = GOLD) {
+pub fn dot(mut v: ui.View<Msg>, key: str, rgb: u32 = BLUE) {
     let st = v.style(ui.Style { bg: .Some(tone(rgb)), radius: 3.5 })
     v.rect(key, ui.Box { style: st, w: px(7.0), h: px(7.0) })
 }
@@ -158,11 +165,12 @@ pub fn press(mut v: ui.View<Msg>, key: str, label: str, look: ui.Style, face: ui
     let st = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), pad: ui.Insets.zero(), bg: .Some(look.bg ?? tone(0, 0.0)), hover_bg: if live { look.hover_bg } else { .None }, clip_children: false, ..look })
     let clip = v.style(ui.Style { clip_children: look.clip_children })
     let all = v.open_stack(key, ui.Box { style: clip, w: face.w, h: face.h })
+    let here = if msg is .Some(m) && m is .OpenHere { menu: under } { Option.Some(under.clone()) } else { Option<Menu>.None }
     if move msg is .Some(m) {
         v.button_box("press", label, .Fill, .Fill, st, move m)
         if on { v.describe(ui.SELECTED, "") }
         // Clicks only ask the box they land on, so this can't go on the tab around it.
-        if menu is .Some(_) || tip is .Some(_) { v.on_input { move ev => press_reply(ev, menu, tip) } }
+        if menu is .Some(_) || tip is .Some(_) || here is .Some(_) { v.on_input { move ev => press_reply(ev, menu, tip, here) } }
         if tab is .Some((group, id)) { v.on_drag { ev => .Some(Msg.DragTab { group, tab: id, ev }) } }
     } else {
         v.rect("press", ui.Box { style: st, w: .Fill, h: .Fill })
@@ -176,8 +184,10 @@ pub fn press(mut v: ui.View<Msg>, key: str, label: str, look: ui.Style, face: ui
     v.end(move all)
 }
 
-/// A right click opens the button's menu. Resting on it shows its name.
-fn press_reply(ev: ui.InputEvent, menu: Option<Menu>, tip: Option<(str, bool)>) -> ui.Reply<Msg> {
+/// A right click opens the button's menu, and a button that is there for a menu opens `here` right under itself. Resting on
+/// it shows its name.
+fn press_reply(ev: ui.InputEvent, menu: Option<Menu>, tip: Option<(str, bool)>, here: Option<Menu> = .None) -> ui.Reply<Msg> {
+    if here is .Some(m) && ev.kind is .Down { button, .. } && button == .Left { return .Send(.OpenMenu { menu: Menu { x: ev.rect.x, y: .Some(ev.rect.y + ev.rect.h + 4.0), ..m.clone() } }) }
     if menu is .Some(m) && is_menu_click(ev) { return .Send(.OpenMenu { menu: Menu { x: ev.rect.x + ev.x, y: if m.kind == .Tab { .None } else { .Some(ev.rect.y + ev.rect.h + 4.0) }, ..m.clone() } }) }
     if tip is .Some((text, shown)) {
         if ev.kind is .Move && !shown { return .Send(.Hover { text: text.clone(), rect: ev.rect }) }
@@ -193,7 +203,7 @@ pub fn draw_tip(a: App, mut v: ui.View<Msg>) {
     // Above it when there is no room below.
     let below = a.tip_at.y + a.tip_at.h + 6.0
     let y = if below + 30.0 > a.h { a.tip_at.y - 32.0 } else { below }
-    let st = v.style(ui.Style { radius: 6.0, border_w: 1.0, border: .Some(tone(FILL3)), bg: .Some(tone(FILL)), overlay: true, blocks_input: false, shadow_blur: 14.0, shadow_dy: 4.0, shadow_alpha: 0.4 })
+    let st = v.style(ui.Style { radius: 6.0, border_w: 1.0, border: .Some(tone(RIM)), bg: .Some(tone(POP)), overlay: true, blocks_input: false, shadow_blur: 14.0, shadow_dy: 4.0, shadow_alpha: 0.4 })
     v.col("tip", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) { mut v =>
         v.row("at", ui.Box { style: st, w: px(w), h: px(26.0), align: .Center, justify: .Center }) { mut v => say(mut v, "t", a.tip, T1, 12.0) }
     }
@@ -203,51 +213,48 @@ pub fn draw_tip(a: App, mut v: ui.View<Msg>) {
 pub fn icon_button(mut v: ui.View<Msg>, a: App, key: str, name: str, label: str, on: bool, move msg: Msg, side: f32 = 28.0, size: f32 = 16.0, menu: Option<Menu> = .None, keys: str = "") {
     let tip = if keys.is_empty() { label.clone() } else { "$label  ${a.keys(keys)}" }
     let shown = a.tip == tip
-    let look = ui.Style { radius: 6.0, bg: if on { .Some(mix(0xffffff, 0.08)) } else { .None }, hover_bg: .Some(mix(0xffffff, 0.12)) }
+    let look = ui.Style { radius: 7.0, bg: if on { .Some(tone(SEL)) } else { .None }, hover_bg: .Some(tone(SEL)) }
     press(mut v, key, label, look, ui.Box { w: px(side), h: px(side), align: .Center, justify: .Center }, on, .Some(move msg), { mut v => icon(mut v, a, "i", name, size) }, .None, menu, .Some((tip, shown)))
 }
 
 @derive(Copy, Eq) pub enum Weight { Main, Plain, Danger }
 
 /// A button is as wide as its label needs, whatever is beside it.
-pub fn button_w(mut v: ui.View<Msg>, label: str) -> f32 { text_w(mut v, label, 13.0, SANS_MEDIUM) + 22.0 }
+pub fn button_w(mut v: ui.View<Msg>, label: str) -> f32 { text_w(mut v, label, 13.0, SANS_MEDIUM) + 24.0 }
 
 pub fn button(mut v: ui.View<Msg>, key: str, label: str, weight: Weight, move msg: Msg) {
     let (bg, over, fg) = match weight { .Main => (T1, 0xffffffu32, BG), .Plain => (FILL, FILL2, T1), .Danger => (FILL, FILL2, BAD) }
-    let look = ui.Style { radius: 6.0, bg: .Some(tone(bg)), hover_bg: .Some(tone(over)) }
+    let look = ui.Style { radius: 8.0, bg: .Some(tone(bg)), hover_bg: .Some(tone(over)) }
     let w = button_w(mut v, label)
-    press(mut v, key, label, look, ui.Box { w: px(w), h: px(28.0), align: .Center, justify: .Center }, false, .Some(move msg)) { mut v => say(mut v, "t", label, fg, 13.0, SANS_MEDIUM) }
+    press(mut v, key, label, look, ui.Box { w: px(w), h: px(30.0), align: .Center, justify: .Center }, false, .Some(move msg)) { mut v => say(mut v, "t", label, fg, 13.0, SANS_MEDIUM) }
 }
 
-/// `most` is the widest it may be. A longer text is cut.
-pub fn chip(mut v: ui.View<Msg>, key: str, s: str, rgb: u32 = T1, most: f32 = 400.0) {
-    let st = v.style(ui.Style { radius: 4.0, bg: .Some(mix(0x000000, 0.28)), pad: ui.Insets.xy(6.0, 3.0) })
-    let w = std.num.min(text_w(mut v, s, 11.0, ui.FACE_MONO), most - 12.0)
-    v.row(key, ui.Box { style: st, w: .Hug, h: .Hug }) { mut v => line(mut v, "t", s, w, rgb, 11.0, ui.FACE_MONO) }
+/// The field's own text starts this far in, and an empty one says what goes there a little after its caret.
+const FIELD_PAD: f32 = 8.0
+
+/// A field of one line. The field itself is the last thing in the box around it, so keys can be added to it.
+pub fn entry(mut v: ui.View<Msg>, key: str, hint: str, text: str, h: f32, size: f32, back: u32, radius: f32, send: |move str| -> Msg) {
+    let st = v.style(ui.Style { radius, bg: .Some(tone(back)) })
+    v.rect("$key-back", ui.Box { style: st, w: .Fill, h: px(h) })
+    if text.is_empty() { v.row("$key-hint", ui.Box { w: .Fill, h: px(h), align: .Center, pad: ui.Insets { left: FIELD_PAD + HINT_GAP, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => { say(mut v, "t", hint, EDGE, size); v.decorative() } } }
+    // It would draw the hint right under its caret, so its own copy of that can't be seen.
+    let ink = v.style(ui.Style { radius, bg: .Some(tone(back, 0.0)), color: .Some(tone(T1, if text.is_empty() { 0.0 } else { 1.0 })), caret_ink: .Some(tone(T1)), font: ui.Font.sized(size, SANS) })
+    v.field(key, hint, text, ui.FieldSpec { h: px(h), font: .Some(ui.Font.sized(size, SANS)), style: ink }, send)
 }
 
-/// A small square holding an icon, tinted by what the thing is.
-pub fn tile(mut v: ui.View<Msg>, a: App, key: str, name: str, rgb: u32, size: f32 = 28.0) {
-    let st = v.style(ui.Style { radius: size * 0.23, bg: .Some(mix(rgb, 0.14)) })
-    v.row(key, ui.Box { style: st, w: px(size), h: px(size), align: .Center, justify: .Center }) { mut v => icon(mut v, a, "i", name, size * 0.58, rgb) }
-}
-
-pub fn kind_mark(kind: str) -> (str, u32) {
-    match kind {
-        "link" => ("link", GREY), "repo" => ("git-branch", TEAL), "terminal" => ("terminal-window", GREY)
-        "server-service" => ("cloud", BLUE), "database" => ("database", SAND), "widget" => ("squares-four", BLUE)
-        "server-encrypted" => ("key", GOLD), "e2e-encrypted" => ("lock-key", ROSE), "file" => ("file", GREY)
-        "folder" => ("folder", GREY), "agents-md" => ("file-text", SAND), "agent-skill" => ("book-open", SAND)
-        "mcp-server" => ("plugs-connected", TEAL), "device-service" => ("cube", TEAL), "browser-profile" => ("browser", BLUE)
-        _ => ("cube", GREY)
-    }
+/// A button with no fill, for the way out.
+/// What a quiet button has on either side of its word.
+pub const QUIET_PAD: f32 = 12.0
+pub fn quiet(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg) {
+    let w = button_w(mut v, label)
+    press(mut v, key, label, ui.Style { radius: 8.0, hover_bg: .Some(tone(FILL)) }, ui.Box { w: px(w), h: px(30.0), align: .Center, justify: .Center }, false, .Some(move msg)) { mut v => say(mut v, "t", label, T2, 13.0, SANS_MEDIUM) }
 }
 
 /// What people call a kind of Thing.
 pub fn kind_label(kind: str) -> str {
     match kind {
         "server-service" => "Service", "server-encrypted" | "e2e-encrypted" => "Encrypted", "agent-skill" => "Skill", "device-service" => "Device tool", "link" => "Link"
-        "database" => "Database", "widget" => "Widget", "agents-md" => "Instructions", "repo" => "Code", "terminal" => "Terminal", "file" => "File", "folder" => "Folder"
+        "database" => "Database", "widget" => "Widget", "agents-md" => "Instructions", "repo" => "Repo", "terminal" => "Terminal", "file" => "File", "folder" => "Folder"
         "mcp-server" => "Tools for agents", "browser-profile" => "Browser", "schedule" => "Schedule", _ => capital(kind.replace("-", " "))
     }
 }
@@ -260,54 +267,45 @@ pub fn driver_label(driver: str) -> str {
     match driver { "claude-code" => "Claude Code", "antigravity" => "Antigravity", "codex" => "Codex", "opencode" => "OpenCode", "acp" => "ACP", _ => driver.clone() }
 }
 
-pub fn driver_mark(driver: str) -> (str, u32) {
-    match driver { "claude-code" => ("claude", CLAUDE), "antigravity" => ("planet", BLUE), "codex" => ("open-ai-logo", T1), "opencode" => ("terminal-window", T2), _ => ("robot", T2) }
-}
-
-const WS_TONES: [u32; 5] = [0xe2a56a, GOOD, BLUE, ROSE, SAND]
-
-/// A workspace's coloured square. The colour comes from its place in the tree, so it stays put.
-pub fn workspace_icon(mut v: ui.View<Msg>, a: App, key: str, i: u64, size: f32 = 18.0) {
-    let w = a.world.workspaces[i]
-    let parent = false
-    for x in a.world.workspaces { if x.parent == w.id { parent = true } }
-    let name = if w.private { "user-fill" } else if parent { "briefcase-fill" } else if w.parent.is_empty() { "users-three-fill" } else { "stack" }
-    let st = v.style(ui.Style { radius: size * 0.25, bg: .Some(tone(WS_TONES[i % 5])) })
-    v.row(key, ui.Box { style: st, w: px(size), h: px(size), align: .Center, justify: .Center }) { mut v => icon(mut v, a, "i", name, size * 0.62, INK) }
-}
-
-/// Every icon and colour pair the views ask for, uploaded once per window.
+/// Every icon and colour the views ask for. Blood holds 256 pictures, and pages and widgets need some.
 pub fn icon_pairs() -> Vec<(str, u32)> {
     let out: Vec<(str, u32)> = []
-    for name in ICON_NAMES { out.push((name.clone(), T1)); out.push((name.clone(), T2)) }
-    for kind in ["link", "repo", "server-service", "database", "server-encrypted", "e2e-encrypted", "agents-md", "agent-skill", "mcp-server", "device-service", "browser-profile", "widget", "terminal", "file", "folder", ""] {
-        let (name, rgb) = kind_mark(kind)
-        out.push((name.clone(), rgb))
-    }
-    for name in ["user-fill", "briefcase-fill", "users-three-fill", "stack", "arrow-up"] { out.push((name.clone(), INK)) }
-    out.push(("arrow-up", BG))
-    for driver in DRIVERS { let (name, rgb) = driver_mark(driver); out.push((name.clone(), rgb)) }
-    out.push(("lock-key", GOLD))
-    for (name, rgb) in [("check", GOOD), ("x", BAD), ("prohibit", GOLD), ("warning", GOLD)] { out.push((name.clone(), rgb)) }
-    for rgb in [GOOD, TEAL, SAND, GOLD, BLUE, T2] { out.push(("shield-check", rgb)) }
-    for name in ["terminal-window", "pencil-simple", "file-text", "magnifying-glass", "globe-simple", "plugs-connected", "cube"] { out.push((name.clone(), GOLD)) }
-    out.push(("warning", BAD))
     out.push(("1password", BLUE))
+    out.push(("1password", T2))
     out.push(("1password", INK))
+    out.push(("arrow-up", BG))
+    out.push(("check", BG))
+    out.push(("warning", BAD))
+    for name in ["arrow-clockwise", "arrow-down", "arrow-left", "arrow-right", "arrow-up", "caret-down", "check", "copy", "desktop-tower", "dots-three", "gear-six", "laptop", "magnifying-glass", "plus", "sidebar-simple", "x"] { out.push((name.clone(), T2)) }
+    for name in ["arrow-down", "check", "caret-right"] { out.push((name.clone(), T1)) }
+    for name in ["caret-down", "caret-right"] { out.push((name.clone(), EDGE)) }
+    out.push(("arrow-left", FILL3))
+    out.push(("arrow-right", FILL3))
     out
 }
 
 /// One tinted icon as RGBA, cut from the coverage atlas.
-pub fn icon_pixels(atlas: image.Image, at: u64, rgb: u32) -> Vec<u8> {
-    let out = Vec.with_capacity<u8>(ICON_CELL * ICON_CELL * 4)
+pub fn icon_pixels(atlas: image.Image, at: u64, rgb: u32, side: u64) -> Vec<u8> {
+    // Averages every pixel of the cell that a small one covers, so thin lines stay whole at any size.
+    let out = Vec.with_capacity<u8>(side * side * 4)
     let left = (at % ICON_COLS) * ICON_CELL
     let top = (at / ICON_COLS) * ICON_CELL
-    for y in 0..ICON_CELL {
-        for x in 0..ICON_CELL {
+    let step = ICON_CELL.to_f32() / side.to_f32()
+    for y in 0..side {
+        for x in 0..side {
+            let sum: f32 = 0.0
+            for j in 0..4u64 { for i in 0..4u64 {
+                let sx = ((x.to_f32() + (i.to_f32() + 0.5) / 4.0) * step).to_u64()
+                let sy = ((y.to_f32() + (j.to_f32() + 0.5) / 4.0) * step).to_u64()
+                sum += atlas.pixels[((top + sy) * atlas.w.to_u64() + left + sx) * 4].to_f32()
+            } }
             out.push((rgb / 65536).to_u8())
             out.push((rgb / 256 % 256).to_u8())
             out.push((rgb % 256).to_u8())
-            out.push(atlas.pixels[((top + y) * atlas.w.to_u64() + left + x) * 4])
+            // Thin dark lines on a light button fade out, so black ink covers more: what is left bare is squared twice.
+            let bare = 1.0 - sum / 16.0 / 255.0
+            let cover = if rgb == BG { 1.0 - bare * bare * bare * bare } else { 1.0 - bare }
+            out.push((cover * 255.0 + 0.5).to_u8())
         }
     }
     out

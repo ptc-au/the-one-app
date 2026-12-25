@@ -1,0 +1,171 @@
+namespace one.cli
+
+// Calls to helpers and programs, which can take a minute. They run beside the daemon's loop, so prompts, stops and
+// answers never wait for one. Calls to the same helper, and programs in the same folder, run one after the other.
+
+/// Who gets the answer to a call.
+enum Asker {
+    /// A plugin, through Core.
+    Plugin { request_id: str, op: str },
+    /// Whoever signed the command. `peer` is `.None` when this device doesn't answer them.
+    Signer { envelope_id: str, name: str, peer: Option<Peer> },
+}
+
+struct Call {
+    id: u64, work: CallWork, to: Asker
+    /// Calls in the same lane wait for each other.
+    lane: str
+    /// When nobody waits for the answer any more, or 0 when that isn't known.
+    expires_at_ms: i64
+    /// When to give up on it, or 0 before it started.
+    deadline_ms: i64 = 0
+}
+
+enum CallWork { Helper { name: str, method: str, args_json: str }, Program { args: std.json.Value, cwd: str } }
+
+linear struct RunningProgram { call_id: u64, name: str, ms: u64, run: one.core.device_link.CommandRun }
+
+struct Finished { to: Asker, result: Result<str, Failure> }
+
+priv const HELPER_TIMEOUT_MS: i64 = 60_000
+/// How many programs run at once. The others wait.
+priv const MAX_PROGRAMS: u64 = 8
+priv const CALL_POLL_MS: i64 = 5
+
+/// Calls a native helper, described by `<helpers-dir>/<name>.json` and signed by someone this device trusts.
+/// A helper stays open for the next call, and one that broke is started again.
+fn Work.call_helper(mut w: Work, name: str, method: str, args_json: str, expires_at_ms: i64, to: Asker) fails { Failure } {
+    if !is_skill_name(name) { fail Failure { message: "'${name}' isn't a helper's name" } }
+    w.add_call(.Helper { name: name.clone(), method: method.clone(), args_json: args_json.clone() }, "helper ${name}", expires_at_ms, to)
+}
+
+fn Work.add_call(mut w: Work, work: CallWork, lane: str, expires_at_ms: i64, to: Asker) {
+    w.last_call += 1
+    w.calls.push(Call { id: w.last_call, work: work.clone(), to: to.clone(), lane: lane.clone(), expires_at_ms })
+}
+
+/// Starts the calls whose turn it is, and gives those that are done. Waits up to `ms` for the first.
+fn Work.finished_calls(mut w: Work, d: Device, ms: u64) -> Vec<Finished> needs { Hands } {
+    let until = std.perf.now_ns() + ms * 1_000_000
+    loop {
+        let out: Vec<Finished> = []
+        let busy: Vec<str> = []
+        let i: u64 = 0
+        while i < w.calls.len() {
+            let c = w.calls[i].clone()
+            let result: Option<Result<str, Failure>> = if busy.contains(c.lane) { .None } else { w.advance(d, i, c) }
+            if result is .Some(r) {
+                let _ = w.calls.remove(i) ?? c.clone()
+                out.push(Finished { to: c.to.clone(), result: r.clone() })
+                continue
+            }
+            busy.push(c.lane.clone())
+            i += 1
+        }
+        if !out.is_empty() || w.calls.is_empty() || std.perf.now_ns() >= until { return out }
+        std.sys.Clock.sleep(std.time.millis(CALL_POLL_MS))
+    }
+}
+
+/// The result of the `i`th call, or `.None` while it waits or runs.
+priv fn Work.advance(mut w: Work, d: Device, i: u64, c: Call) -> Option<Result<str, Failure>> needs { Hands } {
+    if c.deadline_ms == 0 {
+        if c.work is .Program { .. } && w.programs.len() >= MAX_PROGRAMS { return .None }
+        if is_too_late(c.expires_at_ms) { return .Some(.Err(too_late())) }
+        let started = try w.start_call(d, c)
+        if started is .Err(f) { return .Some(.Err(f.clone())) }
+        w.calls[i].deadline_ms = now_ms() + HELPER_TIMEOUT_MS
+    }
+    match c.work {
+        .Helper { name, .. } => w.helper_result(name, w.calls[i].deadline_ms),
+        .Program { .. } => w.program_result(c.id),
+    }
+}
+
+fn is_too_late(expires_at_ms: i64) -> bool needs { std.sys.Clock } { expires_at_ms > 0 && now_ms() > expires_at_ms }
+
+fn too_late() -> Failure { Failure { message: "this call came too late, so it didn't run" } }
+
+priv fn Work.start_call(mut w: Work, d: Device, c: Call) needs { Hands } fails { Failure } {
+    match c.work {
+        .Helper { name, method, args_json } => {
+            let at = w.open_helper(d, name)?
+            try { w.helpers[at].native.send(method, args_json)? } catch {
+                std.sys.IoError { .. } => { w.drop_helper(name); fail Failure { message: "'${name}' stopped answering" } },
+                e => fail host_failure(e),
+            }
+        },
+        .Program { args, cwd } => w.programs.push_linear(start_program(d, c.id, args, cwd)?),
+    }
+}
+
+/// Where the helper is in `helpers`, once it runs.
+priv fn Work.open_helper(mut w: Work, d: Device, name: str) -> u64 needs { Hands } fails { Failure } {
+    if w.helpers.find_index({ h => h.name == name }) is .Some(at) { return at }
+    let package = load<one.core.device_link.HelperPackage>(d.helpers_dir, "${name}.json")? ?? fail Failure { message: "this device has no '${name}'. If it's built, run: one device sign-helpers" }
+    if !std.path.is_abs(package.path) { package.path = std.path.join(d.helpers_dir, package.path) }
+    let native = try {
+        one.core.device_link.NativeHelper.launch(d.trust, package, |key: str, message: [u8], sig: str| -> bool { verify(key, message, sig) })?
+    } catch {
+        std.sys.IoError { .. } => fail Failure { message: "can't start '${name}'" },
+        e => fail host_failure(e),
+    }
+    w.helpers.push_linear(Helper { name: name.clone(), native: move native })
+    w.helpers.len() - 1
+}
+
+priv fn Work.drop_helper(mut w: Work, name: str) needs { std.sys.Process } {
+    let at = w.helpers.find_index({ h => h.name == name }) ?? return
+    let Helper { native, .. } = w.helpers.remove(at) ?? return
+    one.core.device_link.NativeHelper.stop(move native)
+}
+
+priv fn Work.helper_result(mut w: Work, name: str, deadline_ms: i64) -> Option<Result<str, Failure>> needs { std.sys.Clock, std.sys.Process } {
+    if w.helpers.find_index({ h => h.name == name }) is .Some(at) {
+        try {
+            if w.helpers[at].native.answer_within(0)? is .Some(json) { return .Some(.Ok(json.clone())) }
+            if now_ms() < deadline_ms { return .None }
+        } catch {
+            // It answered, so it still works.
+            one.core.device_link.HostError.HelperFailed { message, .. } => return .Some(.Err(Failure { message })),
+            _ => (),
+        }
+    }
+    w.drop_helper(name)
+    .Some(.Err(Failure { message: "'${name}' stopped answering" }))
+}
+
+/// `{ code, stdout, stderr }` once the program is done. One ended by a signal has the code a shell would give it.
+priv fn Work.program_result(mut w: Work, call_id: u64) -> Option<Result<str, Failure>> needs { std.sys.Process } {
+    let at = w.programs.find_index({ p => p.call_id == call_id }) ?? return .Some(.Err(Failure { message: "the program stopped" }))
+    let (name, ms) = (w.programs[at].name.clone(), w.programs[at].ms)
+    let result: Result<str, Failure> = try {
+        let out = w.programs[at].run.poll()? ?? return .None
+        if out.truncated { fail Failure { message: "${name} wrote too much" } }
+        let code: i64 = match out.status { .Code { code } => code.to_i64(), .Signal { number } => 128 + number.to_i64(), .Unknown => -1 }
+        .Ok("{\"code\":${code},\"stdout\":${quoted(std.text.from_utf8_lossy(out.stdout))},\"stderr\":${quoted(std.text.from_utf8_lossy(out.stderr))}}")
+    } catch {
+        Failure { message } => .Err(Failure { message }),
+        std.sys.IoError { kind, .. } => .Err(Failure { message: if kind is .TimedOut { "${name} took longer than ${ms} ms" } else { "can't run ${name}" } }),
+    }
+    let RunningProgram { run, .. } = w.programs.remove(at) ?? return .Some(result)
+    one.core.device_link.CommandRun.stop(move run)
+    .Some(result)
+}
+
+/// Sends back how a call went.
+fn send_answer(d: Device, connection: i64, to: Asker, result: Result<str, Failure>) needs { Api, std.sys.Clock, std.sys.Stdio, one.core.crypto.Sodium } {
+    let name = match to { .Plugin { op, .. } => op.clone(), .Signer { name, .. } => name.clone() }
+    log("${name}: ${match result { .Ok(_) => "ok", .Err(f) => f.message.clone() }}")
+    let sent: Result<(), Failure> = try {
+        match to {
+            .Plugin { request_id, .. } => { let _ = post("/relay/reply", reply_body(d.trust.device_id, request_id, result))? },
+            .Signer { envelope_id, peer, .. } => if peer is .Some(p) {
+                let part = match result { .Ok(json) => "\"ok\":true,\"result\":${json}", .Err(f) => "\"ok\":false,\"error\":${quoted(f.message)}" }
+                let reply = d.envelope(p, "{\"type\":\"result\",\"envelope_id\":${quoted(envelope_id)},${part}}", now_ms())?
+                let _ = post("/relay/send", "{\"connection\":${connection},\"envelope\":${std.json.encode(reply)}}")?
+            },
+        }
+    }
+    if sent is .Err(f) { log("Couldn't answer ${match to { .Plugin { .. } => "the server", .Signer { peer, .. } => (peer ?? Peer { device_id: "", sign_key: "", box_key: "" }).device_id }}: ${f.message}") }
+}

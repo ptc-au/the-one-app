@@ -116,6 +116,8 @@ priv fn answer_core(call: PendingCall, grant: Grant, scope: Scope, mut fx: Effec
         },
         "notify.send" => {
             need_cap(grant, "notify")?
+            // A hook may already keep it in somebody's inbox, so Core says first whether they may get it.
+            let _ = PluginStore.core_call(scope, "notify.check", call.args_json)?
             let outcome = host.run_hooks(HookAction {
                 name: "notify.before", subject: text_arg(call, "user_id")?, input_json: call.args_json.clone(), permissions: [], scope: scope.clone(),
             })
@@ -169,7 +171,8 @@ priv fn answer_thing(call: PendingCall, grant: Grant, scope: Scope, mut host: Ps
         "connection.call" => {
             let name = text_arg(call, "connection")?
             let .Some(to) = PluginStore.connected(scope, name)? else { fail HostError.not_found("nothing is connected as '${name}'") }
-            call_thing_as(mut host, scope, to, text_arg(call, "tool")?, json_arg(call, "input")?)?.value_json
+            let through = scope_through(scope, ["connection/${to.connection_id}", "thing/${to.thing_id}"])
+            call_thing_as(mut host, through, to.thing_id, text_arg(call, "tool")?, json_arg(call, "input")?)?.value_json
         },
         "helper.call" => {
             need_cap(grant, "device.native")?
@@ -179,21 +182,26 @@ priv fn answer_thing(call: PendingCall, grant: Grant, scope: Scope, mut host: Ps
     }
 }
 
-/// Others get the host while this waits for a device. Not while a plugin starts, which is at depth 0: until that's
-/// done the host isn't ready for them.
-priv fn to_core(call: PendingCall, scope: Scope, mut host: PsHost) -> str needs { PluginStore } fails { HostError } {
+/// Runs `wait`, which needs nothing from the host, and lets others have the host meanwhile. Not while a plugin starts,
+/// which is at depth 0: until that's done the host isn't ready for them.
+priv fn while_free(mut host: PsHost, wait: || -> Result<str, HostError> from { wait }) -> str needs { PluginStore } fails { HostError } {
     let depth = host.depth
-    let is_free = depth > 0 && waits_for_device(call.op)
-    if is_free {
-        host.depth = 0
-        PluginStore.let_go(mut host)
-    }
-    let answered = try PluginStore.core_call(scope, call.op, call.args_json)
-    if is_free {
-        PluginStore.take_back(mut host)
-        host.depth = depth
-    }
-    let json = answered?
+    if depth == 0 { return wait()? }
+    host.depth = 0
+    PluginStore.let_go(mut host)
+    let answered = wait()
+    PluginStore.take_back(mut host)
+    host.depth = depth
+    answered?
+}
+
+/// The calls that may take long: whatever waits for a device, and SQL that a person or an agent wrote.
+priv fn is_slow(op: str) -> bool { waits_for_device(op) || op == "db.open.query" || op == "db.open.exec" }
+
+priv fn to_core(call: PendingCall, scope: Scope, mut host: PsHost) -> str needs { PluginStore } fails { HostError } {
+    let json = if is_slow(call.op) {
+        while_free(mut host, || -> Result<str, HostError> { try PluginStore.core_call(scope, call.op, call.args_json) })?
+    } else { PluginStore.core_call(scope, call.op, call.args_json)? }
     if json == "" { return "null" }
     if !is_one_json(json) { fail HostError.failed("Core gave a malformed answer to ${call.op}") }
     json
@@ -231,29 +239,43 @@ priv fn sync_tools(call: PendingCall, grant: Grant, scope: Scope, mut host: PsHo
     for r in ROLES { allowed.push(r.clone()) }
     let seen: Vec<str> = []
     for t in tools {
-        if t.name.trim() == "" { fail HostError.invalid("a tool needs a name") }
+        if !is_tool_name(t.name) { fail HostError.invalid("'${t.name}' can't be a tool's name: use 1 to ${MAX_TOOL_NAME} letters, digits, _ and -") }
         if seen.contains(t.name) { fail HostError.invalid("tool '${t.name}' is listed twice") }
         if !allowed.contains(t.permission) { fail HostError.invalid("tool '${t.name}' needs a role or one of its Thing's permissions, not '${t.permission}'") }
         seen.push(t.name.clone())
     }
+    if bad_schema_in(json_arg(call, "tools")?) is .Some(why) { fail HostError.invalid(why) }
     to_core(call, scope, mut host)?
 }
 
+/// The function of a Thing's code that says which tools it has.
+priv const LIST_TOOLS: str = "tools"
+
 /// Runs one function of a Thing's code, in a VM of its own with that Thing's caps and connections. The
 /// caller is always the real one, whatever `actor` the plugin passed.
+///
+/// `tools` runs as soon as someone saves code, before anyone agreed to what it does. So it gets no caps, connections or
+/// secrets.
 priv fn run_thing_code(call: PendingCall, thing_id: str, scope: Scope, mut fx: Effects, mut host: PsHost) -> str needs { SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } fails { HostError } {
     if host.depth >= MAX_DEPTH { fail HostError.failed("code called itself over ${MAX_DEPTH} times deep") }
-    let inner = Scope { plugin_id: thing_id.clone(), thing_id: thing_id.clone(), actor: scope.actor.clone(), caller: scope.caller.clone() }
+    let through = scope_through(scope, ["thing/${thing_id}"])
+    let inner = Scope { plugin_id: thing_id.clone(), thing_id: thing_id.clone(), actor: scope.actor.clone(), caller: through.caller.clone() }
     inner.caller.role = PluginStore.role_on(scope, thing_id)?
-    let caps: Vec<PluginCap> = if PluginStore.thing_grant(inner)? is .Some(g) { g.caps.clone() } else { [] }
-    let grant = Grant { owner: thing_id.clone(), caps }
+    let only_lists = text_arg(call, "method")? == LIST_TOOLS
+    let caps: Vec<PluginCap> = if only_lists { [] } else if PluginStore.thing_grant(inner)? is .Some(g) { g.caps.clone() } else { [] }
+    let grant = Grant { owner: thing_id.clone(), caps, only_lists }
     let logs: Vec<str> = []
     host.depth += 1
     let ran = try thing_step(call, grant, inner, mut fx, mut logs, mut host)
     host.depth -= 1
     let printed = std.json.encode<Vec<str>>(logs)
     match ran {
-        .Err(e) => "{\"status\":\"failed\",\"error\":${std.json.encode<str>(e.message)},\"logs\":${printed}}",
+        .Err(e) => {
+            if e.kind == .TimedOut && scope.caller.draw_ms > 0 { fail e.clone() }
+            // The plugin only gets the text, so `vm_drive` needs this to know a refusal when the plugin passes it on.
+            if e.kind == .Denied { host.refused = .Some(e.clone()) }
+            "{\"status\":\"failed\",\"error\":${std.json.encode<str>(e.message)},\"logs\":${printed}}"
+        },
         .Ok(step) => match step {
             .Done { value_json } => "{\"status\":\"done\",\"value\":${value_json},\"logs\":${printed}}",
             .Failed { error } => "{\"status\":\"failed\",\"error\":${std.json.encode<str>(error.message)},\"logs\":${printed}}",
@@ -273,7 +295,7 @@ priv fn thing_step(call: PendingCall, grant: Grant, scope: Scope, mut fx: Effect
         }
         return resume_vm(bytes, .Ok("null"), grant, scope, mut fx, mut logs, mut host)?
     }
-    let vm = vm_boot(bundle_script("code.ts", text_arg(call, "source")?)?, CALL_TIMEOUT_MS)?
+    let vm = vm_boot(bundle_script("code.ts", text_arg(call, "source")?)?, if scope.caller.draw_ms > 0 { scope.caller.draw_ms } else { CALL_TIMEOUT_MS })?
     let args = "[${std.json.encode<str>(text_arg(call, "method")?)},${json_arg(call, "input")?},${call_info(scope)?},${std.json.encode<str>(grant.owner)}]"
     let ended = vm_call(mut vm, "thing", args, grant, scope, true, mut fx, mut logs, mut host)?
     job_step(vm, move ended)?

@@ -1,6 +1,6 @@
 namespace one.core.store
 
-priv const SCHEMA_VERSION: i64 = 1
+priv const SCHEMA_VERSION: i64 = 2
 
 /// `workspaces.path` is `/<root id>/<child id>/.../<own id>/`, so a subtree is one index range.
 priv const SCHEMA: str = r#"
@@ -60,7 +60,8 @@ CREATE TABLE connections(
     allow_rules_json TEXT NOT NULL,
     grant_sig TEXT,
     signer_pub TEXT,
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    created_by TEXT NOT NULL DEFAULT '?'
 );
 CREATE INDEX connections_from ON connections(from_thing);
 CREATE INDEX connections_to ON connections(to_thing);
@@ -142,6 +143,13 @@ CREATE TABLE auth_sessions(
 );
 CREATE INDEX auth_sessions_user ON auth_sessions(user_id);
 
+CREATE TABLE auth_session_devices(
+    token_hash TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    PRIMARY KEY(token_hash, device_id)
+);
+CREATE INDEX auth_session_devices_device ON auth_session_devices(device_id);
+
 CREATE TABLE invites(
     code TEXT PRIMARY KEY NOT NULL,
     workspace_id TEXT NOT NULL REFERENCES workspaces(id),
@@ -160,4 +168,16 @@ CREATE TABLE audit_log(
     created_at INTEGER NOT NULL
 );
 CREATE INDEX audit_log_target ON audit_log(target_id);
+"#
+
+/// From version 1 to 2. The log says who connected things. When it names several people for one Thing, or nobody, the
+/// connection keeps `UNKNOWN_PERSON`, and someone has to connect it again before it reaches a device.
+priv const FROM_1_TO_2: str = r#"
+ALTER TABLE connections ADD COLUMN created_by TEXT NOT NULL DEFAULT '?';
+CREATE TABLE auth_session_devices(
+    token_hash TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    PRIMARY KEY(token_hash, device_id)
+);
+CREATE INDEX auth_session_devices_device ON auth_session_devices(device_id);
 "#

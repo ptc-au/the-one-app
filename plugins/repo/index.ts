@@ -2,9 +2,12 @@
 
 // Git reads a name that starts with "-" as an option, so those are refused.
 function checkRef(name: string): string {
-  if (!name || name.startsWith("-") || /[\s~^:?*\[\\\x00-\x1f]|\.\.|@\{/.test(name)) throw new Error(`"${name}" isn't a valid branch name.`);
+  if (!name || name === "." || /^[-\/]/.test(name) || /[\s~^:?*\[\\\x00-\x1f]|\.\.|@\{/.test(name)) throw new Error(`"${name}" isn't a valid branch name.`);
   return name;
 }
+
+// The same folder can be written with or without a "/" at its end.
+const trimPath = (path: string) => path.replace(/\/+$/, "") || "/";
 
 const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
@@ -104,57 +107,104 @@ export default {
     // Only this repo's own folders can be used, never any path on the device.
     async function folderOf(repo: Thing, worktree?: string): Promise<string> {
       if (!worktree) return repo.config.path;
-      const found = (await worktrees(repo)).find((candidate) => candidate.path === worktree);
+      const found = (await worktrees(repo)).find((candidate) => trimPath(candidate.path) === trimPath(worktree));
       if (!found) throw new Error(`${repo.title} has no worktree at ${worktree}.`);
       return found.path;
     }
 
+    // The worktree that `cwd` is in, and the folder in it, or null when `cwd` isn't in any of this repo's folders.
+    async function placeOf(repo: Thing, cwd: string): Promise<{ root: string; folder: string } | null> {
+      const path = trimPath(cwd);
+      if (path.split("/").includes("..")) throw new Error(`${path} has ".." in it, so its repo can't be found. Give the session the full path of its folder.`);
+      // One worktree can be inside another, so the longest path that fits is the right one.
+      const [root] = (await worktrees(repo)).map((worktree) => trimPath(worktree.path))
+        .filter((root) => path === root || path.startsWith(root === "/" ? root : `${root}/`)).sort((a, b) => b.length - a.length);
+      if (!root) return null;
+      if (path === root) return { root, folder: "" };
+      // A folder in there can also belong to another repo, like a submodule or a clone.
+      const top = (await git(repo, ["rev-parse", "--show-toplevel"], { cwd: path })).replace(/\r?\n$/, "");
+      if (trimPath(top) !== root) throw new Error(`${path} is in another git repo inside ${repo.title}. Add that one as a repo too, so its work can move.`);
+      return { root, folder: path.slice(root.length).replace(/^\//, "") };
+    }
+
+    // A branch name can't have "~" in it, so `feat/foo` and `feat-foo` never get the same folder.
+    const pathFor = (repo: Thing, branch: string) =>
+      `${repo.config.worktrees ?? `${repo.config.path}.worktrees`}/${checkRef(branch).replaceAll("/", "~")}`;
+
     async function createWorktree(repo: Thing, branch: string, base: string) {
-      const path = `${repo.config.worktrees ?? `${repo.config.path}.worktrees`}/${checkRef(branch).replaceAll("/", "-")}`;
+      const path = pathFor(repo, branch);
       await git(repo, ["worktree", "add", "-b", branch, path, base]);
       return { path, branch };
     }
 
-    // The repo a session works in: one it's connected to, or the only one in its workspace.
-    async function repoFor(session_id: string, device: string): Promise<Thing | null> {
-      const onDevice = (thing: Thing) => thing.type_id === "repo" && thing.config.device === device;
-      const connected = (await ctx.thing.connections(session_id)).find(onDevice);
-      if (connected) return connected;
-      const session = await ctx.thing.get(session_id);
-      const nearby = (await ctx.thing.list({ type_id: "repo", parent_id: session!.parent_id! })).filter(onDevice);
-      return nearby.length === 1 ? nearby[0] : null;
+    // Opens a branch at `commit`. A session that comes back to a device finds the branch it left there, which only moves
+    // forward: if it has commits of its own, git refuses and nothing is lost.
+    async function resumeWorktree(repo: Thing, branch: string, commit: string): Promise<string> {
+      if (!(await git(repo, ["for-each-ref", `refs/heads/${branch}`])).trim()) return (await createWorktree(repo, branch, commit)).path;
+      let path = (await worktrees(repo)).find((worktree) => worktree.branch === branch)?.path;
+      if (!path) {
+        path = pathFor(repo, branch);
+        await git(repo, ["worktree", "add", path, branch]);
+      }
+      await git(repo, ["merge", "--ff-only", commit], { cwd: path });
+      return path;
     }
 
-    const branchFor = (session_id: string) => `one/${session_id.replaceAll(/[^A-Za-z0-9]/g, "").slice(-12)}`;
+    // The repos a session can work in on a device: those it's connected to, then the others in its workspace.
+    async function reposFor(session_id: string, device: string): Promise<Thing[]> {
+      const session = await ctx.thing.get(session_id);
+      const connected = await ctx.thing.connections(session_id);
+      const nearby = await ctx.thing.list({ type_id: "repo", parent_id: session!.parent_id! });
+      const repos = [...connected, ...nearby].filter((thing) => thing.type_id === "repo" && thing.config.device === device);
+      return [...new Map(repos.map((repo) => [repo.id, repo])).values()];
+    }
 
-    ctx.transform("session.prepare", async (value) => {
-      if (value.cwd) return value;
-      const repo = await repoFor(value.session_id, value.device);
-      if (!repo) return value;
-      const worktree = await createWorktree(repo, branchFor(value.session_id), repo.config.base ? checkRef(repo.config.base) : "HEAD");
-      return { ...value, cwd: worktree.path };
-    });
+    // The first thing `look` finds. A repo that can't be read is skipped, but if no other one fits, its error is
+    // thrown: it may have been the right one.
+    async function search<T>(repos: Thing[], look: (repo: Thing) => Promise<T | null>): Promise<T | null> {
+      const errors: unknown[] = [];
+      for (const repo of repos) {
+        try {
+          const found = await look(repo);
+          if (found) return found;
+        } catch (error) {
+          errors.push(error);
+        }
+      }
+      if (errors.length) throw errors[0];
+      return null;
+    }
+
+    const originOf = async (repo: Thing) => (await git(repo, ["remote", "get-url", "origin"])).trim();
+
+    const branchFor = (session_id: string) => `one/${session_id.replaceAll(/[^A-Za-z0-9]/g, "").slice(-12)}`;
 
     // Moves a session's work to a checkout of the same repo on another device. Devices only share what's on the remote,
     // so the work has to be there first. This never commits or pushes by itself.
     ctx.transform("session.carry", async (value) => {
-      const from = await repoFor(value.session_id, value.from_device);
-      if (!from || !value.cwd) return value;
-      if (!(await worktrees(from)).some((worktree) => worktree.path === value.cwd)) return value;
-      const to = await repoFor(value.session_id, value.to_device);
-      if (!to) throw new Error(`${from.title} isn't checked out on that device.`);
+      if (!value.cwd) return value;
+      const source = await search(await reposFor(value.session_id, value.from_device), async (repo) => {
+        const place = await placeOf(repo, value.cwd);
+        return place && { from: repo, place };
+      });
+      if (!source) return value;
+      const { from, place } = source;
+      const cwd = place.root;
 
-      const [from_url, to_url] = await Promise.all([from, to].map((repo) => git(repo, ["remote", "get-url", "origin"])));
-      if (from_url.trim() !== to_url.trim()) throw new Error(`${to.title} on that device is a different repo.`);
+      const origin = await originOf(from);
+      const to = await search(await reposFor(value.session_id, value.to_device), async (repo) => ((await originOf(repo)) === origin ? repo : null));
+      if (!to) throw new Error(`${from.title} isn't checked out on that device. Add a repo there with the same origin, then move this session.`);
 
-      const { files } = parseStatus(await git(from, ["status", "--porcelain=v2", "--branch", "-z"], { cwd: value.cwd }));
+      const { files } = parseStatus(await git(from, ["status", "--porcelain=v2", "--branch", "-z"], { cwd }));
       if (files.length) throw new Error(`This session has ${files.length} uncommitted file${files.length === 1 ? "" : "s"}. Commit and push first, then move it.`);
-      const unpushed = Number(await git(from, ["rev-list", "--count", "HEAD", "--not", "--remotes=origin"], { cwd: value.cwd }));
+      const unpushed = Number(await git(from, ["rev-list", "--count", "HEAD", "--not", "--remotes=origin"], { cwd }));
       if (unpushed) throw new Error(`This session has ${unpushed} commit${unpushed === 1 ? "" : "s"} that ${unpushed === 1 ? "isn't" : "aren't"} pushed. Push first, then move it.`);
-      const head = (await git(from, ["rev-parse", "HEAD"], { cwd: value.cwd })).trim();
+      const head = (await git(from, ["rev-parse", "HEAD"], { cwd })).trim();
       await git(to, ["fetch", "origin"]);
-      const worktree = await createWorktree(to, branchFor(value.session_id), head);
-      return { ...value, cwd: worktree.path };
+      // An empty or ignored folder isn't in git, so it won't be there. Then the session starts at the top.
+      const is_there = place.folder && (await git(from, ["ls-tree", "-d", head, "--", place.folder], { cwd })).includes(" tree ");
+      const root = await resumeWorktree(to, branchFor(value.session_id), head);
+      return { ...value, cwd: is_there ? `${trimPath(root)}/${place.folder}` : root, carried: true };
     });
 
     const WORKTREE = { worktree: { type: "string", description: "A worktree's path. Leave out for the main checkout." } };

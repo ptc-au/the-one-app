@@ -25,7 +25,7 @@ fn Engine.places(mut e: Engine, t: u64) -> Vec<Place> needs { Stop, std.sys.Cloc
     for n in 0..sessions.len() {
         let got = try { e.call_within(sessions[n], "Page.getFrameTree", "{}", if n == 0 { TAB_TIMEOUT_MS } else { KID_TIMEOUT_MS })? } catch {
             // An iframe may hang on its own, or be gone by now.
-            Failure { message, timed_out } => { if n == 0 { fail Failure { message, timed_out } }; continue }
+            Failure { message } => { if n == 0 { fail Failure { message } }; continue }
         }
         let frames: Vec<str> = []
         if got.get_first_view("frameTree") is .Some(tree) { add_frames(mut frames, tree) }
@@ -47,13 +47,43 @@ fn Engine.script(mut e: Engine, at: Place, js: str) -> std.json.Value needs { St
 
 fn Engine.main_place(e: Engine, t: u64) -> Place { Place { session: e.tabs[t].session.clone(), frame: e.tabs[t].target.clone() } }
 
-/// The element that `ref` names, and the session that knows it.
-fn Engine.node_of(e: Engine, t: u64, p: std.json.Value) -> (u64, str) fails { Failure } {
-    let .Some((node, kid)) = parse_ref(text_at(p, "ref")) else { fail engine_failure("ref must come from a snapshot, like e12") }
-    if kid == 0 { return (node, e.tabs[t].session.clone()) }
-    for k in e.tabs[t].kids { if k.n == kid { return (node, k.session.clone()) } }
-    fail engine_failure("That element is gone")
+/// The number of the element that `ref` names, and its document. Fails once that document is gone.
+fn Engine.node_of(e: Engine, t: u64, p: std.json.Value) -> (u64, Doc) fails { Failure } {
+    let .Some((node, doc)) = parse_ref(text_at(p, "ref")) else { fail engine_failure("ref must come from a snapshot, like e12g3") }
+    for d in e.tabs[t].docs { if d.n == doc { return (node, d.clone()) } }
+    fail engine_failure(GONE)
 }
+
+/// Chrome's words about an element, turned into ours.
+fn element_problem(message: str) -> str {
+    for part in ["given id", "specified id", "detached from document", "navigated or closed"] { if message.contains(part) { return GONE } }
+    for part in ["layout object", "Could not compute"] { if message.contains(part) { return HIDDEN } }
+    if message.contains("not a file input") { return NO_FILES }
+    message.clone()
+}
+
+/// `Engine.call` for a question about an element.
+fn Engine.call_element(mut e: Engine, session: str, method: str, params: str) -> std.json.Value needs { Stop, std.sys.Clock } fails { Failure } {
+    try { e.call(session, method, params)? } catch { Failure { message } => fail Failure { message: element_problem(message) } }
+}
+
+/// An element by the id of its object. Unlike the numbers of DOM nodes, no other page ever has the same one.
+struct Element { object: str, session: str }
+
+/// Finds the element in the isolated world of `Engine.script`, where the page can't replace what our scripts use. Chrome
+/// keeps the element in memory until `Engine.release`, so every caller defers that.
+fn Engine.element_of(mut e: Engine, t: u64, p: std.json.Value) -> Element needs { Stop, std.sys.Clock } fails { Failure } {
+    let (node, Doc { session, frame, .. }) = e.node_of(t, p)?
+    errdefer e.release(session)
+    let found = e.resolve(session, frame, node)?
+    // Another page may have come in just before the question did.
+    let _ = e.node_of(t, p)?
+    found
+}
+
+/// Lets go of every element found through `session`. Unlike `Runtime.releaseObject`, this also covers one whose id came
+/// too late for us to know it. Nobody waits for the answer.
+fn Engine.release(mut e: Engine, session: str) { let _ = e.send(session, "Runtime.releaseObjectGroup", "{\"objectGroup\":\"one\"}") ?? 0 }
 
 /// Where the iframe behind `session` begins, in the page's own pixels, after scrolling to it. Nothing for the page itself.
 fn Engine.frame_corner(mut e: Engine, t: u64, session: str, scrolls: bool) -> (f64, f64) needs { Stop, std.sys.Clock } fails { Failure } {
@@ -63,17 +93,26 @@ fn Engine.frame_corner(mut e: Engine, t: u64, session: str, scrolls: bool) -> (f
         let kid: Option<Kid> = .None
         for k in e.tabs[t].kids { if k.session == at { kid = .Some(k.clone()) } }
         let .Some(k) = kid else { return (x, y) }
-        let owner = count_at(e.call(k.parent, "DOM.getFrameOwner", "{\"frameId\":${quoted(k.frame)}}")?, "backendNodeId")
-        if scrolls { let _ = e.call(k.parent, "DOM.scrollIntoViewIfNeeded", "{\"backendNodeId\":$owner}")? }
-        let got = e.call(k.parent, "DOM.getBoxModel", "{\"backendNodeId\":$owner}")?
-        if got.get_first_view("model") is .Some(model) {
-            if model.get_first_view("content") is .Some(q) {
-                if q.at_view(0) is .Some(v) { x += v.as_f64() ?? 0.0 }
-                if q.at_view(1) is .Some(v) { y += v.as_f64() ?? 0.0 }
-            }
-        }
+        let owner = e.owner_of(k.parent, k.frame)?
+        if scrolls { let _ = e.call_element(k.parent, "DOM.scrollIntoViewIfNeeded", "{\"backendNodeId\":$owner}")? }
+        let (left, top) = e.corner_of(k.parent, owner)?
+        x += left
+        y += top
         at = k.parent
     }
+}
+
+/// Where the page inside the iframe element `owner` begins, as `session` counts.
+fn Engine.corner_of(mut e: Engine, session: str, owner: u64) -> (f64, f64) needs { Stop, std.sys.Clock } fails { Failure } {
+    let got = e.call_element(session, "DOM.getBoxModel", "{\"backendNodeId\":$owner}")?
+    let (x, y) = (0.0f64, 0.0f64)
+    if got.get_first_view("model") is .Some(model) {
+        if model.get_first_view("content") is .Some(q) {
+            if q.at_view(0) is .Some(v) { x = v.as_f64() ?? 0.0 }
+            if q.at_view(1) is .Some(v) { y = v.as_f64() ?? 0.0 }
+        }
+    }
+    (x, y)
 }
 
 /// `x` and `y` as seen in the picture, in the page's own pixels.
@@ -82,25 +121,141 @@ fn Engine.spot_of(e: Engine, t: u64, p: std.json.Value) -> Option<(f64, f64)> {
     if std.f64.is_nan(x) || std.f64.is_nan(y) { .None } else { .Some((x / e.tabs[t].zoom, y / e.tabs[t].zoom)) }
 }
 
-/// The middle of `ref`, or else `x` and `y`.
-fn Engine.point_of(mut e: Engine, t: u64, p: std.json.Value) -> (f64, f64) needs { Stop, std.sys.Clock } fails { Failure } {
+/// Whether a click on an element does anything. A modal dialog works even inside something inert.
+const CLICK_JS: str = r#"function(){
+if(!this.isConnected)return 'gone';
+const inert=()=>{for(let e=this;e;e=e.getRootNode().host){const n=e.closest('[inert],dialog:modal');if(n)return n.matches('[inert]')}return false};
+if(inert())return 'locked';
+return this.closest(':disabled:not(fieldset),[aria-disabled="true" i]')?'disabled':'ok'}"#
+
+/// Given places in this element's frame, the number of the first where a click reaches the element, or else a problem.
+///
+/// A click counts when it lands on the element, on something inside it or slotted into it, or on its label. Text slotted
+/// into a component counts as the component itself.
+const HIT_JS: str = r#"function(places){
+if(!this.isConnected)return 'gone';
+const root=this.getRootNode(),off=getComputedStyle(this).pointerEvents==='none',slots=[...this.querySelectorAll('slot')];
+const reaches=([x,y])=>{const hit=root.elementFromPoint(x,y);if(!hit)return false;
+if(this.contains(hit)||hit.closest('label')?.control===this||slots.some(s=>s.assignedNodes({flatten:true}).some(n=>n.contains(hit))))return true;
+if(!off)for(let h=root.host;h;h=h.getRootNode().host)if(h===hit)return true;return false};
+const n=places.findIndex(reaches);return n>=0?String(n):off?'ignores':places.some(([x,y])=>root.elementFromPoint(x,y))?'covered':'outside'}"#
+
+/// Which of `places`, as the session of `target` counts them, a click can use to reach `target`. Fails when there is none, or
+/// when something covers it in one of the pages around its `frame`. No page can see what is in the others, so each is asked.
+fn Engine.reach(mut e: Engine, t: u64, target: Element, frame: str, places: Vec<(f64, f64)>) -> u64 needs { Stop, std.sys.Clock } fails { Failure } {
+    let n = e.hit(t, target, frame, places)?
+    let (session, inner, place) = (target.session.clone(), frame.clone(), places[n])
+    loop {
+        let outer = e.parent_frame(t, session, inner)?
+        if outer.is_empty() {
+            // The frame has a process of its own, or is the page itself.
+            let kid: Option<Kid> = .None
+            for k in e.tabs[t].kids { if k.session == session { kid = .Some(k.clone()) } }
+            let .Some(k) = kid else { return n }
+            let (x, y) = e.corner_of(k.parent, e.owner_of(k.parent, k.frame)?)?
+            place = (place.0 + x, place.1 + y)
+            session = k.parent.clone()
+            outer = k.within.clone()
+        }
+        let owner = e.owner_of(session, inner)?
+        defer e.release(session)
+        let _ = e.hit(t, e.resolve(session, outer, owner)?, outer, [place])?
+        inner = outer.clone()
+    }
+}
+
+/// `HIT_JS` for an element in `frame`. The session counts places from its outermost frame, and the script from `frame`.
+fn Engine.hit(mut e: Engine, t: u64, target: Element, frame: str, places: Vec<(f64, f64)>) -> u64 needs { Stop, std.sys.Clock } fails { Failure } {
+    let is_outermost = e.parent_frame(t, target.session, frame)?.is_empty()
+    let (left, top) = if is_outermost { (0.0f64, 0.0f64) } else { e.corner_of(target.session, e.owner_of(target.session, frame)?)? }
+    let list = std.text.join(places.map({ at => "[${at.0 - left},${at.1 - top}]" }), ",")
+    want_hit(e.ask_element(target, HIT_JS, "[$list]")?)?
+}
+
+/// The number of the iframe element that shows `frame`.
+fn Engine.owner_of(mut e: Engine, session: str, frame: str) -> u64 needs { Stop, std.sys.Clock } fails { Failure } {
+    count_at(e.call_element(session, "DOM.getFrameOwner", "{\"frameId\":${quoted(frame)}}")?, "backendNodeId")
+}
+
+/// The frame around `frame`, or nothing when `frame` is the outermost one of its session.
+fn Engine.parent_frame(mut e: Engine, t: u64, session: str, frame: str) -> str needs { Stop, std.sys.Clock } fails { Failure } {
+    if e.tabs[t].target == frame || e.tabs[t].kids.any({ k => k.session == session && k.frame == frame }) { return "" }
+    let got = e.call_element(session, "Page.getFrameTree", "{}")?
+    let parent = match got.get_first_view("frameTree") { .Some(tree) => parent_in(tree, frame), .None => "" }
+    if parent.is_empty() { fail engine_failure(GONE) }
+    parent
+}
+
+fn parent_in(tree: std.json.Value, frame: str) -> str {
+    if tree.get_first_view("frame") is .Some(f) { if text_at(f, "id") == frame { return text_at(f, "parentId") } }
+    let .Some(kids) = tree.get_first_view("childFrames") else { return "" }
+    for i in 0..kids.len() {
+        if kids.at_view(i) is .Some(kid) { let found = parent_in(kid, frame); if !found.is_empty() { return found } }
+    }
+    ""
+}
+
+/// An element by its number, in our isolated world of its `frame`.
+fn Engine.resolve(mut e: Engine, session: str, frame: str, node: u64) -> Element needs { Stop, std.sys.Clock } fails { Failure } {
+    let world = e.call_element(session, "Page.createIsolatedWorld", "{\"frameId\":${quoted(frame)},\"worldName\":\"one\"}")?
+    let got = e.call_element(session, "DOM.resolveNode", "{\"backendNodeId\":$node,\"executionContextId\":${count_at(world, "executionContextId")},\"objectGroup\":\"one\"}")?
+    let .Some(obj) = got.get_first_view("object") else { fail engine_failure(GONE) }
+    Element { object: text_at(obj, "objectId"), session: session.clone() }
+}
+
+/// The number of the box that `HIT_JS` found.
+fn want_hit(said: str) -> u64 fails { Failure } {
+    let number: Option<u64> = try std.num.parse_u64(said)
+    if number is .Some(n) { return n }
+    match said {
+        "gone" => fail engine_failure(GONE)
+        "outside" => fail engine_failure("The middle of that element is out of view, so it can't be clicked. Give x and y instead.")
+        "ignores" => fail engine_failure("That element ignores the mouse, so it can't be clicked")
+        _ => fail engine_failure("Something else covers that element, so it can't be clicked")
+    }
+}
+
+/// The middle of the four corners in one of Chrome's quads.
+fn middle_of(quad: std.json.Value) -> (f64, f64) {
+    let (x, y) = (0.0f64, 0.0f64)
+    for i in 0..4 {
+        if quad.at_view(i * 2) is .Some(v) { x += (v.as_f64() ?? 0.0) / 4.0 }
+        if quad.at_view(i * 2 + 1) is .Some(v) { y += (v.as_f64() ?? 0.0) / 4.0 }
+    }
+    (x, y)
+}
+
+/// The middle of `ref`, or else `x` and `y`. With `clicks`, an element that a click there wouldn't reach is refused.
+fn Engine.point_of(mut e: Engine, t: u64, p: std.json.Value, clicks: bool) -> (f64, f64) needs { Stop, std.sys.Clock } fails { Failure } {
     if text_at(p, "ref").is_empty() {
         let .Some((x, y)) = e.spot_of(t, p) else { fail engine_failure("Give a ref, or x and y") }
         if x < 0.0 || y < 0.0 { fail engine_failure("That place is outside the page") }
         return (x, y)
     }
-    let (node, session) = e.node_of(t, p)?
-    let _ = e.frame_corner(t, session, true)?
-    let _ = e.call(session, "DOM.scrollIntoViewIfNeeded", "{\"backendNodeId\":$node}")?
-    let got = e.call(session, "DOM.getContentQuads", "{\"backendNodeId\":$node}")?
-    let .Some(quads) = got.get_first_view("quads") else { fail engine_failure("That element is not visible") }
-    let .Some(q) = quads.at_view(0) else { fail engine_failure("That element is not visible") }
-    let (x, y) = e.frame_corner(t, session, false)?
-    for i in 0..4 {
-        if q.at_view(i * 2) is .Some(v) { x += (v.as_f64() ?? 0.0) / 4.0 }
-        if q.at_view(i * 2 + 1) is .Some(v) { y += (v.as_f64() ?? 0.0) / 4.0 }
+    let at = e.element_of(t, p)?
+    let session = at.session
+    defer e.release(session)
+    if clicks {
+        match e.ask_element(at, CLICK_JS, "0")? {
+            "gone" => fail engine_failure(GONE)
+            "disabled" => fail engine_failure("That element is disabled, so it can't be clicked")
+            "locked" => fail engine_failure("That element is inert, so it can't be clicked")
+            _ => ()
+        }
     }
-    (x, y)
+    let _ = e.frame_corner(t, session, true)?
+    let _ = e.call_element(session, "DOM.scrollIntoViewIfNeeded", "{\"objectId\":${quoted(at.object)}}")?
+    let got = e.call_element(session, "DOM.getContentQuads", "{\"objectId\":${quoted(at.object)}}")?
+    let .Some(quads) = got.get_first_view("quads") else { fail engine_failure(HIDDEN) }
+    let places: Vec<(f64, f64)> = []
+    for i in 0..quads.len() { if quads.at_view(i) is .Some(q) { places.push(middle_of(q)) } }
+    if places.is_empty() { fail engine_failure(HIDDEN) }
+    let n = if clicks { let (_, doc) = e.node_of(t, p)?; e.reach(t, at, doc.frame, places)? } else { 0 }
+    let (x, y) = places[n]
+    let (left, top) = e.frame_corner(t, session, false)?
+    // The place means nothing on another page.
+    let _ = e.node_of(t, p)?
+    (x + left, y + top)
 }
 
 /// The nearest place inside a page of `width` by `height`. A drag may end outside the window, and still has to end.
@@ -113,6 +268,15 @@ fn button_of(p: std.json.Value) -> str fails { Failure } {
     button
 }
 
+/// Chrome's number for a button. It adds up those of all that are down.
+fn button_bit(button: str) -> u32 { match button { "left" => 1, "right" => 2, "middle" => 4, _ => 0 } }
+
+/// The first button in `held`, which is the one a move drags with.
+fn drag_button(held: u32) -> str {
+    for button in ["left", "right", "middle"] { if held & button_bit(button) != 0 { return button.clone() } }
+    ""
+}
+
 fn mods_at(p: std.json.Value) -> u64 fails { Failure } {
     let text = text_at(p, "modifiers")
     if text.is_empty() { return 0 }
@@ -121,9 +285,20 @@ fn mods_at(p: std.json.Value) -> u64 fails { Failure } {
     mods
 }
 
-fn mouse_event(kind: str, x: f64, y: f64, button: str, held: str, clicks: u64, mods: u64) -> str {
-    let buttons: u64 = match held { "left" => 1, "right" => 2, "middle" => 4, _ => 0 }
-    "{\"type\":\"$kind\",\"x\":$x,\"y\":$y,\"button\":\"${if button.is_empty() { "none" } else { button }}\",\"buttons\":$buttons,\"clickCount\":$clicks,\"modifiers\":$mods}"
+fn mouse_event(kind: str, x: f64, y: f64, button: str, held: u32, clicks: u64, mods: u64) -> str {
+    "{\"type\":\"$kind\",\"x\":$x,\"y\":$y,\"button\":\"${if button.is_empty() { "none" } else { button }}\",\"buttons\":$held,\"clickCount\":$clicks,\"modifiers\":$mods}"
+}
+
+/// What Chrome has to hear for clicks number `first` to `clicks`.
+fn click_events(x: f64, y: f64, button: str, held: u32, first: u64, clicks: u64, mods: u64) -> Vec<str> {
+    // Other buttons may be down already, and stay down.
+    let (down, up) = (held | button_bit(button), held & ~button_bit(button))
+    let out: Vec<str> = [mouse_event("mouseMoved", x, y, drag_button(held), held, 0, mods)]
+    for n in first..=clicks {
+        out.push(mouse_event("mousePressed", x, y, button, down, n, mods))
+        out.push(mouse_event("mouseReleased", x, y, button, up, n, mods))
+    }
+    out
 }
 
 /// A whole click. `clicks: 2` right after a click in the same place is that double click's second half, which is how
@@ -132,16 +307,13 @@ fn Engine.click(mut e: Engine, t: u64, p: std.json.Value) needs { Stop, std.sys.
     let wait = flag_at(p, "wait", true)
     let button = button_of(p)?
     let mods = mods_at(p)?
-    let (x, y) = e.point_of(t, p)?
+    let (x, y) = e.point_of(t, p, true)?
     let clicks = std.num.clamp(count_at(p, "clicks"), 1, 3)
     let last = e.tabs[t].last_click
     let near = (last.x - x) * (last.x - x) + (last.y - y) * (last.y - y) <= 25.0
     let first: u64 = if near && last.count + 1 == clicks && now_ms() - last.at_ms < CLICK_GAP_MS { clicks } else { 1 }
-    e.input(t, "Input.dispatchMouseEvent", mouse_event("mouseMoved", x, y, "", "", 0, mods), wait)?
-    for n in first..=clicks {
-        e.input(t, "Input.dispatchMouseEvent", mouse_event("mousePressed", x, y, button, button, n, mods), wait)?
-        e.input(t, "Input.dispatchMouseEvent", mouse_event("mouseReleased", x, y, button, "", n, mods), wait)?
-    }
+    for event in click_events(x, y, button, e.tabs[t].held, first, clicks, mods) { e.input(t, "Input.dispatchMouseEvent", event, wait)? }
+    e.tabs[t].held = e.tabs[t].held & ~button_bit(button)
     e.tabs[t].last_click = Click { x, y, count: clicks, at_ms: now_ms() }
 }
 
@@ -151,12 +323,12 @@ fn Engine.mouse(mut e: Engine, t: u64, p: std.json.Value) needs { Stop, std.sys.
     let mods = mods_at(p)?
     let tab = e.tabs[t]
     let (width, height) = (tab.width.to_f64() / tab.zoom, tab.height.to_f64() / tab.zoom)
-    let (x, y) = if text_at(p, "ref").is_empty() && e.spot_of(t, p) is .Some((sx, sy)) { clamp_spot(sx, sy, width, height) } else { e.point_of(t, p)? }
+    let (x, y) = if text_at(p, "ref").is_empty() && e.spot_of(t, p) is .Some((sx, sy)) { clamp_spot(sx, sy, width, height) } else { e.point_of(t, p, false)? }
     let clicks = std.num.clamp(count_at(p, "clicks"), 1, 3)
     let (kind, button, count) = match text_at(p, "type") {
-        "down" => { e.tabs[t].held = button_of(p)?; ("mousePressed", e.tabs[t].held.clone(), clicks) }
-        "up" => { e.tabs[t].held = ""; ("mouseReleased", button_of(p)?, clicks) }
-        "move" => ("mouseMoved", e.tabs[t].held.clone(), 0u64)
+        "down" => { let b = button_of(p)?; e.tabs[t].held = e.tabs[t].held | button_bit(b); ("mousePressed", b, clicks) }
+        "up" => { let b = button_of(p)?; e.tabs[t].held = e.tabs[t].held & ~button_bit(b); ("mouseReleased", b, clicks) }
+        "move" => ("mouseMoved", drag_button(e.tabs[t].held), 0u64)
         _ => fail engine_failure("type must be down, move or up")
     }
     e.input(t, "Input.dispatchMouseEvent", mouse_event(kind, x, y, button, e.tabs[t].held, count, mods), wait)?
@@ -165,44 +337,69 @@ fn Engine.mouse(mut e: Engine, t: u64, p: std.json.Value) needs { Stop, std.sys.
 /// Not waited for: Chrome answers only after the next frame, and a wheel sends many of these.
 fn Engine.scroll(mut e: Engine, t: u64, p: std.json.Value) needs { Stop, std.sys.Clock } fails { Failure } {
     let zoom = e.tabs[t].zoom
-    let (x, y) = if text_at(p, "ref").is_empty() { (number_at(p, "x", 200.0) / zoom, number_at(p, "y", 200.0) / zoom) } else { e.point_of(t, p)? }
+    let (x, y) = if text_at(p, "ref").is_empty() { (number_at(p, "x", 200.0) / zoom, number_at(p, "y", 200.0) / zoom) } else { e.point_of(t, p, false)? }
     e.input(t, "Input.dispatchMouseEvent", "{\"type\":\"mouseWheel\",\"x\":$x,\"y\":$y,\"deltaX\":${number_at(p, "dx", 0.0) / zoom},\"deltaY\":${number_at(p, "dy", 0.0) / zoom},\"modifiers\":${mods_at(p)?}}", false)?
 }
 
-/// Gets a field ready for `v`: selects what's in it, or sets the kinds of field nobody types in.
+/// Replaces what's in a field with `v`, all in one turn of the page, so that nothing can take the focus halfway. A page may
+/// move the focus or take the element out while it gets the focus, and then nothing is typed anywhere.
+///
+/// A number field silently drops letters, so `12abc` would become 12. A spare field checks the text first.
+///
+/// `execCommand` keeps undo working and tells the page like typing does, but doesn't send `beforeinput`, which some editors
+/// rely on, so that is sent first. It takes seconds over thousands of lines, so those are set as the value instead.
 const FIELD_JS: str = r#"function(v){
-const told=()=>{for(const n of ['input','change'])this.dispatchEvent(new Event(n,{bubbles:true}))};
-if(this.disabled||this.readOnly)return 'locked';
-if(this instanceof HTMLSelectElement){const o=[...this.options].find(o=>o.value===v||o.label===v);if(!o)return 'missing';this.value=o.value;told();return 'done'}
-if(this instanceof HTMLInputElement){
-if(['checkbox','radio','button','submit','reset','file','image','hidden'].includes(this.type))return 'not a field';
-if(['date','time','month','week','datetime-local','color','range'].includes(this.type)){
-Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(this,v);if(v&&!this.value)return 'invalid';told();return 'done'}}
-this.scrollIntoView({block:'center'});this.focus();
-if(this.select)this.select();else if(this.isContentEditable)getSelection().selectAllChildren(this);else return 'not a field';
-return 'type'}"#
+const told=()=>{for(const n of ['input','change'])this.dispatchEvent(new Event(n,{bubbles:true,composed:true}))};
+const problem=()=>!this.isConnected?'gone':this.matches(':disabled')||this.readOnly?'locked':'';
+const is=(...types)=>this instanceof HTMLInputElement&&types.includes(this.type);
+const list=this instanceof HTMLSelectElement,area=this instanceof HTMLTextAreaElement;
+const unfit=()=>problem()||(is('checkbox','radio','button','submit','reset','file','image','hidden')||!(list||area||this instanceof HTMLInputElement||this.isContentEditable)?'not a field':
+this.checkVisibility({visibilityProperty:true})?'':'hidden');
+const inert=()=>{for(let e=this;e;e=e.getRootNode().host){const n=e.closest('[inert],dialog:modal');if(n)return n.matches('[inert]')}return false};
+const lost=()=>unfit()||(this.getRootNode().activeElement===this&&!inert()?'':'unfocused');
+if(unfit())return unfit();
+if(is('number')&&v){const probe=document.createElement('input');probe.type='number';probe.value=v;if(!probe.value)return 'invalid'}
+this.scrollIntoView({block:'center'});this.focus({preventScroll:true});
+if(lost())return lost();
+if(list){const all=[...this.options].filter(o=>o.value===v||o.label===v),o=all.find(o=>!o.matches(':disabled'));
+if(!o)return all.length?'disabled':'missing';this.selectedIndex=o.index;told();return 'done'}
+if(is('date','time','month','week','datetime-local','color','range')){const old=this.value;this.value=v;if(v&&!this.value){this.value=old;return 'invalid'}told();return 'done'}
+if(this.select)this.select();else getSelection().selectAllChildren(this);
+if(!this.dispatchEvent(new InputEvent('beforeinput',{inputType:v?'insertText':'deleteContentBackward',data:v||null,bubbles:true,cancelable:true,composed:true})))return 'done';
+if(lost())return lost();
+if(!(area&&v.split('\n').length>200)&&document.execCommand(v?'insertText':'delete',false,v))return 'done';
+if(this.isContentEditable)return v?'refused':'done';
+if(lost())return lost();
+this.value=this.maxLength<0?v:v.slice(0,this.maxLength);told();return 'done'}"#
+
+/// What the function `js` says about an element, given `arg` as JSON.
+fn Engine.ask_element(mut e: Engine, at: Element, js: str, arg: str) -> str needs { Stop, std.sys.Clock } fails { Failure } {
+    let res = e.call_element(at.session, "Runtime.callFunctionOn", "{\"objectId\":${quoted(at.object)},\"functionDeclaration\":${quoted(js)},\"arguments\":[{\"value\":$arg}],\"returnByValue\":true}")?
+    match res.get_first_view("result") { .Some(r) => text_at(r, "value"), .None => "" }
+}
 
 /// With a ref, replaces that field's value. Without one, types into whatever has focus.
 fn Engine.fill(mut e: Engine, t: u64, p: std.json.Value) needs { Stop, std.sys.Clock } fails { Failure } {
     let text = text_at(p, "text")
-    let wait = flag_at(p, "wait", true)
-    if !text_at(p, "ref").is_empty() {
-        let (node, session) = e.node_of(t, p)?
-        let got = e.call(session, "DOM.resolveNode", "{\"backendNodeId\":$node}")?
-        let .Some(obj) = got.get_first_view("object") else { fail engine_failure("That element is gone") }
-        let res = e.call(session, "Runtime.callFunctionOn", "{\"objectId\":${quoted(text_at(obj, "objectId"))},\"functionDeclaration\":${quoted(FIELD_JS)},\"arguments\":[{\"value\":${quoted(text)}}],\"returnByValue\":true}")?
-        let how = match res.get_first_view("result") { .Some(r) => text_at(r, "value"), .None => "" }
-        match how {
-            "type" => ()
-            "done" => return
-            "missing" => fail engine_failure("That list has no such option")
-            "invalid" => fail engine_failure("That field doesn't take this value")
-            "locked" => fail engine_failure("That field can't be changed")
-            _ => fail engine_failure("That element is not a field")
-        }
-        if text.is_empty() { e.key(t, "Backspace", 0, wait)?; return }
+    if text_at(p, "ref").is_empty() { e.input(t, "Input.insertText", "{\"text\":${quoted(text)}}", flag_at(p, "wait", true))?; return }
+    let at = e.element_of(t, p)?
+    defer e.release(at.session)
+    let said = try { e.ask_element(at, FIELD_JS, quoted(text))? } catch {
+        // The page shows a message about what was typed. The caller sees it in the answer, and the rest follows once it's answered.
+        Failure { message } => if message == HAS_DIALOG { return } else { fail Failure { message } }
     }
-    e.input(t, "Input.insertText", "{\"text\":${quoted(text)}}", wait)?
+    match said {
+        "done" => ()
+        "gone" => fail engine_failure(GONE)
+        "hidden" => fail engine_failure(HIDDEN)
+        "unfocused" => fail engine_failure("That field can't get the focus, so nothing was typed")
+        "missing" => fail engine_failure("That list has no such option")
+        "disabled" => fail engine_failure("That option is disabled")
+        "invalid" => fail engine_failure("That field doesn't take this value")
+        "locked" => fail engine_failure("That field can't be changed")
+        "refused" => fail engine_failure("That field didn't take the text")
+        _ => fail engine_failure("That element is not a field")
+    }
 }
 
 /// Text an input method is still working on, shown underlined. `fill` without a ref finishes it, and an empty text drops it.
@@ -229,7 +426,7 @@ fn Engine.key(mut e: Engine, t: u64, name: str, mods: u64, wait: bool) needs { S
             e.input(t, "Input.insertText", "{\"text\":${quoted(name)}}", wait)?
             return
         }
-        fail engine_failure("Unknown key $name")
+        fail engine_failure("Unknown key ${clip(name, 100)}")
     }
     // Shift still types. Any other modifier makes it a shortcut.
     let text = if mods & ~SHIFT == 0 { k.text.clone() } else { "" }
@@ -258,24 +455,31 @@ const w=d.defaultView,h=e=>{if(!text&&e.defaultPrevented)text=e.clipboardData.ge
 w.addEventListener(cmd,h);try{d.execCommand(cmd)}finally{w.removeEventListener(cmd,h)}
 return text})"#
 
-fn Engine.take_text(mut e: Engine, t: u64, how: str) -> str needs { Stop, std.sys.Clock } fails { Failure } {
-    let got = e.script(e.main_place(t), "$COPY_JS('$how')")?
-    if got.is_null() {
-        for place in e.places(t)? {
-            if place.session == e.tabs[t].session { continue }
-            got = e.script(place, "document.activeElement===document.body&&!String(getSelection())?null:$COPY_JS('$how')")?
-            if !got.is_null() { break }
-        }
+/// Runs `js` in the frame that has the focus. It gives null in a frame whose focus is in an iframe it can't look into, and
+/// then that iframe is asked. A frame that lost the focus still remembers what had it, so each one is checked first.
+fn Engine.in_focus(mut e: Engine, t: u64, js: str) -> std.json.Value needs { Stop, std.sys.Clock } fails { Failure } {
+    let main = e.main_place(t)
+    let got = e.script(main, js)?
+    if !got.is_null() { return got }
+    for place in e.places(t)? {
+        if place.frame == main.frame { continue }
+        got = e.script(place, "document.hasFocus()?$js:null")?
+        if !got.is_null() { return got }
     }
+    .Null
+}
+
+fn Engine.take_text(mut e: Engine, t: u64, how: str) -> str needs { Stop, std.sys.Clock } fails { Failure } {
+    let got = e.in_focus(t, "$COPY_JS('$how')")?
     "{\"text\":${quoted(got.as_str() ?? "")}}"
 }
 
 /// Offers `text` to whatever has focus as a paste, and says whether the page took it from there. Many editors only take
-/// text with line breaks or formatting this way. It never touches a clipboard, so nothing can put other text on it.
+/// text with line breaks or formatting this way. Null when an iframe of another site has the focus. It never touches a clipboard, so nothing can put other text on it.
 const PASTE_JS: str = r#"(text=>{
 let a=document.activeElement||document.body;
 for(;;){if(a.shadowRoot&&a.shadowRoot.activeElement){a=a.shadowRoot.activeElement;continue}
-if(a.tagName!=='IFRAME')break;let i=null;try{i=a.contentDocument}catch{}if(!i)return false;a=i.activeElement||i.body}
+if(a.tagName!=='IFRAME')break;let i=null;try{i=a.contentDocument}catch{}if(!i)return null;a=i.activeElement||i.body}
 const d=new DataTransfer();d.setData('text/plain',text);
 return !a.dispatchEvent(new ClipboardEvent('paste',{clipboardData:d,bubbles:true,cancelable:true,composed:true}))})"#
 
@@ -283,7 +487,7 @@ return !a.dispatchEvent(new ClipboardEvent('paste',{clipboardData:d,bubbles:true
 fn Engine.paste(mut e: Engine, t: u64, p: std.json.Value) needs { Stop, std.sys.Clock } fails { Failure } {
     let text = text_at(p, "text")
     if text.is_empty() { return }
-    if e.script(e.main_place(t), "$PASTE_JS(${quoted(text)})")?.as_bool() ?? false { return }
+    if e.in_focus(t, "$PASTE_JS(${quoted(text)})")?.as_bool() ?? false { return }
     e.input(t, "Input.insertText", "{\"text\":${quoted(text)}}", true)?
 }
 

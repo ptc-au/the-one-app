@@ -2,6 +2,8 @@ namespace one.core.plugin_host
 
 priv const MAX_REDIRECTS: u64 = 5
 priv const DEFAULT_MAX_RESPONSE: u64 = 10_000_000
+/// How long a request may take, with all its redirects.
+priv const FETCH_TIMEOUT_MS: u64 = 20_000
 priv const HANDLE_OPEN: str = "__secret_"
 priv const REDACTED: str = "[secret]"
 
@@ -33,7 +35,7 @@ priv struct FetchResponse {
 priv struct UsedSecret {
     handle: str
     value: Vec<u8>
-    allow: Vec<AllowRule>
+    allow: Vec<one.core.crypto.AllowRule>
 }
 
 /// How to write a secret into the place its handle was.
@@ -47,7 +49,7 @@ priv enum Quoting { Raw, Url, Form, Json }
 /// response or an error is taken out again.
 ///
 /// `http.Client` must not follow redirects itself.
-pub fn http_fetch(grant: Grant, scope: Scope, req_json: str) -> str needs { SecretLookup, http.Client } fails { HostError } {
+pub fn http_fetch(grant: Grant, scope: Scope, req_json: str) -> str needs { SecretLookup, http.Client, std.sys.Clock } fails { HostError } {
     let req = try { std.json.decode<FetchRequest>(req_json)? } catch {
         std.json.Bad { .. } => fail HostError.invalid("http.fetch got a malformed request"),
     }
@@ -88,12 +90,16 @@ pub fn http_fetch(grant: Grant, scope: Scope, req_json: str) -> str needs { Secr
     if req.body is .Some(_) { cur = (move cur).with_bytes_body(fill_secrets(body_in, used, body_quoting)?) }
 
     let hops: u64 = 0
+    let began = std.sys.Clock.now()
     loop {
+        let left_ms = FETCH_TIMEOUT_MS.saturating_sub((std.sys.Clock.now() - began) / 1_000_000)
+        if left_ms == 0 { fail HostError.failed("http.fetch took over ${FETCH_TIMEOUT_MS / 1000} seconds") }
+        cur = (move cur).with_timeout(http.ClientTimeout { connect_ms: std.num.min(left_ms, 10_000), headers_ms: left_ms, total_ms: left_ms, idle_ms: left_ms })
         let t = target_of(cur.url)?
         let place = redact_text("${t.host}${t.path}", used)
         if !allows(cap.allow, t) { fail HostError.denied("http.fetch may not reach ${place}") }
         for s in used {
-            if !allows_secret(s.allow, t) { fail HostError.denied("this secret may not be sent to ${place}") }
+            if !one.core.crypto.url_allowed(cur.url, s.allow) { fail HostError.denied("this secret may not be sent to ${place}") }
         }
         let resp = try { http.Client.execute(cur)? } catch {
             err => fail HostError.failed("http.fetch failed: ${redact_text(err.describe(), used)}"),
@@ -194,7 +200,7 @@ priv fn collect_secrets(scope: Scope, bs: Vec<u8>, mut used: Vec<UsedSecret>) ne
             if s.handle == handle { have = true }
         }
         if have { continue }
-        let .Some(g) = SecretLookup.open(scope, handle) else {
+        let .Some(g) = SecretLookup.open(scope, handle)? else {
             fail HostError.denied("no connection here has that secret")
         }
         used.push(UsedSecret { handle, value: g.value.clone(), allow: g.allow.clone() })

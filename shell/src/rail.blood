@@ -1,42 +1,30 @@
-/// The left rail: one tree of workspaces with the Things, sessions and devices in them.
+/// The left rail: the workspaces with the Things and sessions in them.
 namespace one.shell
 
-const ROW_H: f32 = 29.0
+const ROW_H: f32 = 30.0
 const FOLD_W: f32 = 22.0
+/// How far in the names start. Workspaces, Things and sessions share this one edge.
+const ROW_PAD: f32 = 8.0
+/// Between two workspaces, and between the sessions and the Things of one.
+pub const SPACE_GAP: f32 = 20.0
+pub const PART_GAP: f32 = 8.0
 /// Workspaces further down than this don't show, so a tree that goes round in circles can't hang the window.
 const DEEPEST: u64 = 32
 
-fn rail_row(mut v: ui.View<Msg>, key: str, label: str, depth: u64, on: bool, h: f32, move msg: Option<Msg>, mark: |mut ui.View<Msg>| -> (), rest: |mut ui.View<Msg>, f32| -> ()) {
-    // Deeper ones line up with the fifth, so that their names keep some room.
-    let left = 8.0 + std.num.min(depth, 5).to_f32() * 17.0
-    let look = ui.Style { radius: 6.0, bg: if on { .Some(mix(0xffffff, 0.12)) } else { .None }, hover_bg: .Some(mix(0xffffff, if on { 0.12 } else { 0.065 })) }
-    press(mut v, key, label, look, ui.Box { w: .Fill, h: px(h), align: .Center, gap: 9.0, pad: ui.Insets { left, top: 0.0, right: 8.0, bottom: 0.0 } }, on, move msg) { mut v =>
-        mark(mut v)
-        rest(mut v, RAIL_W - 16.0 - left - 8.0 - 18.0 - 9.0)
-    }
-}
-
-pub fn needs_you(s: Session) -> bool { s.ask is .Some(_) || s.status == "waiting" || s.status == "needs-approval" || !s.approvals.is_empty() }
-
-/// How high a row is.
-fn App.row_h(a: App) -> f32 { if a.prefs.compact { 25.0 } else { ROW_H } }
+pub fn needs_you(s: Session) -> bool { s.ask is .Some(_) || s.status == "waiting" || s.status == "needs-approval" || s.status == "needs-input" || !s.approvals.is_empty() || !s.quizzes.is_empty() }
 
 /// The id of a row in the tree.
-pub fn row_id(key: str) -> ui.Id { ui.key("root").child("frame").child("rail").child("tree").child(key) }
+pub fn row_id(key: str) -> ui.Id { ui.key("root").child("frame").child("rail").child("list").child("tree").child(key) }
 
-/// How a session is doing, at the end of its row.
-fn session_state(mut v: ui.View<Msg>, a: App, s: Session) {
-    if needs_you(s) { dot(mut v, "dot") } else if s.is_running() { pulse(mut v, a, "live", GOOD) } else if s.status == "failed" { dot(mut v, "dot", BAD) }
-}
+/// How a row looks. Only one is ever `on`: what the focused pane shows.
+fn row_look(on: bool) -> ui.Style { ui.Style { radius: 7.0, bg: if on { .Some(tone(SEL)) } else { .None }, hover_bg: .Some(tone(if on { SEL } else { HOVER })) } }
 
 /// One workspace, what is in it, and the workspaces below it.
 fn workspace_rows(a: App, mut v: ui.View<Msg>, i: u64, depth: u64) {
     let w = a.world.workspaces[i]
     let folded = a.folded.contains(w.id)
-    let home = a.world.home() == w.id
-    let h = a.row_h()
     // Whether there is anything to fold, and whether a session that this hides needs an answer.
-    let holds = home
+    let holds = false
     let waiting = false
     for c in a.world.workspaces { if c.parent == w.id { holds = true } }
     for t in a.world.things { if t.workspace == w.id && a.lists(t) { holds = true } }
@@ -44,152 +32,146 @@ fn workspace_rows(a: App, mut v: ui.View<Msg>, i: u64, depth: u64) {
         if s.workspace == w.id { holds = true }
         if folded && needs_you(s) && a.world.inside(s.workspace, w.id) { waiting = true }
     }
-    // Only one row is ever lit: this one while its Things show, else the one for what does.
-    let here = a.areas[a.at].owner == w.id
-    let on = here && a.areas[a.at].current() is .Some(view) && view is .Things { workspace } && workspace == w.id
-    v.stack("ws-${w.id}", ui.Box { w: .Fill, h: px(h) }) { mut v =>
-        rail_row(mut v, "open", w.name, depth, on, h, .Some(.Pick { id: w.id.clone() }), { mut v => workspace_icon(mut v, a, "icon", i) }) { mut v, room =>
-            line(mut v, "name", w.name, room - 16.0 - FOLD_W * 2.0, T1, 13.0, if a.workspace == w.id { SANS_SEMIBOLD } else { SANS })
-            if waiting { dot(mut v, "dot") }
-        }
+    let on = a.areas[a.at].current() is .Some(view) && view is .Things { workspace } && workspace == w.id
+    if i > 0 { v.spacer("pad-${w.id}", px(1.0), px(SPACE_GAP)) }
+    v.stack("ws-${w.id}", ui.Box { w: .Fill, h: px(ROW_H) }) { mut v =>
+        let over = v.hover_within(row_id("ws-${w.id}"))
+        let menu = Menu { kind: .Session, group: a.areas[a.at].focused, workspace: w.id.clone() }
+        press(mut v, "open", w.name, row_look(on), ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }, on, .Some(.Pick { id: w.id.clone() }), { mut v =>
+            let room = RAIL_W - 32.0 - (if waiting { text_w(mut v, "Needs you", 12.0) + 5.0 } else { 0.0 }) - (if over { FOLD_W * 2.0 } else if folded { FOLD_W } else { 0.0 })
+            // A nested one says where it belongs, instead of moving in.
+            if a.world.workspace_ix(w.parent) is .Some(up) {
+                let above = "${a.world.workspaces[up].name} /"
+                let wide = std.num.min(text_w(mut v, above), room * 0.5)
+                line(mut v, "up", above, wide, EDGE)
+                v.spacer("gap", px(3.0), px(1.0))
+                room -= wide + 3.0
+            }
+            line(mut v, "name", w.name, room, T1, 13.0, SANS_MEDIUM)
+            v.space()
+            if waiting && !over { say(mut v, "state", "Needs you", BLUE, 12.0); if folded { v.spacer("end", px(FOLD_W), px(1.0)) } }
+        }, .None, .Some(menu.clone()))
         v.row("end", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
-            if a.workspace == w.id || v.hover_within(row_id("ws-${w.id}")) { icon_button(mut v, a, "new", "plus", "New session in ${w.name}", false, .NewSession { workspace: w.id.clone(), driver: "" }, FOLD_W, 13.0, .Some(Menu { kind: .Session, group: a.areas[a.at].focused, workspace: w.id.clone() })) }
-            if !holds { v.spacer("fold", px(FOLD_W), px(1.0)); return }
-            icon_button(mut v, a, "fold", if folded { "caret-right" } else { "caret-down" }, "${if folded { "Expand" } else { "Collapse" }} ${w.name}", false, .Fold { id: w.id.clone() }, FOLD_W, 11.0)
+            if holds && (folded || over) { icon_button(mut v, a, "fold", if folded { "caret-right" } else { "caret-down" }, "${if folded { "Expand" } else { "Collapse" }} ${w.name}", false, .Fold { id: w.id.clone() }, FOLD_W, 12.0) }
+            if over { icon_button(mut v, a, "new", "plus", "New session in ${w.name}", false, .NewSession { workspace: w.id.clone(), driver: "" }, FOLD_W, 12.0, .Some(menu.clone())) }
         }
     }
     if folded { return }
-    for t in a.world.things { if t.workspace == w.id && a.lists(t) { thing_row(a, mut v, t, depth + 1) } }
-    for s in a.world.sessions { if s.workspace == w.id { session_row(a, mut v, s, depth + 1) } }
+    // The conversations first, because they change. A little space, and then what is there to use.
+    let talks = false
+    for i in a.sessions_in(w.id) { talks = true; session_row(a, mut v, a.world.sessions[i]) }
+    for t in a.world.things { if t.workspace == w.id && a.lists(t) {
+        if talks { talks = false; v.spacer("things-${w.id}", px(1.0), px(PART_GAP)) }
+        thing_row(a, mut v, t)
+    } }
     for c in 0..a.world.workspaces.len() { if a.world.workspaces[c].parent == w.id && depth < DEEPEST { workspace_rows(a, mut v, c, depth + 1) } }
-    if home {
-        let online: u64 = 0
-        for d in a.world.devices { if d.online { online += 1 } }
-        rail_row(mut v, "devices", "Devices", depth + 1, a.areas[a.at].current() == .Some(ViewRef.Devices), h, .Some(.Show { view: .Devices }), { mut v => icon(mut v, a, "icon", "desktop-tower", 17.0) }) { mut v, room => line(mut v, "name", "Devices · $online online", room) }
-    }
 }
 
-fn thing_row(a: App, mut v: ui.View<Msg>, t: Thing, depth: u64) {
+fn thing_row(a: App, mut v: ui.View<Msg>, t: Thing) {
     let on = match a.areas[a.at].current() {
         .Some(r) => match r {
             .Unit { thing } => thing == t.id
             .Terminal { id } => id == t.id
             .Diff { repo } => t.kind == "repo" && repo == repo_of(a, t)
-            .Web { key } => match a.web_ix(key) { .Some(n) => a.web[n].thing == t.id, .None => false }
+            .Web { key } => match a.web_ix(key) { .Some(n) => a.thing_here(a.web[n]) == t.id, .None => false }
             _ => false
         }
         .None => false
     }
-    rail_row(mut v, "thing-${t.id}", t.name, depth, on, a.row_h(), .Some(.OpenThing { id: t.id.clone() }), { mut v => { let (name, _) = kind_mark(t.kind); icon(mut v, a, "icon", name, 17.0) } }) { mut v, room =>
-        line(mut v, "name", t.name, if t.is_encrypted() { room - 22.0 } else { room })
-        if t.is_encrypted() { icon(mut v, a, "lock", "lock-simple", 13.0) }
-    }
+    press(mut v, "thing-${t.id}", "${t.name}, ${kind_label(t.kind)}", row_look(on), ui.Box { w: .Fill, h: px(ROW_H), align: .Center, pad: ui.Insets.xy(ROW_PAD, 0.0) }, on, .Some(.OpenThing { id: t.id.clone() }), { mut v =>
+        line(mut v, "name", t.name, RAIL_W - 16.0 - ROW_PAD * 2.0, if on { T1 } else { T2 }, 13.0, if on { SANS_MEDIUM } else { SANS })
+    }, .None, .Some(Menu { kind: .Thing, group: a.areas[a.at].focused, about: t.id.clone() }))
 }
 
-fn session_row(a: App, mut v: ui.View<Msg>, s: Session, depth: u64) {
-    let h = a.row_h()
-    // Lit while its chat shows.
+/// Whether nothing can run this session: there is no computer at all, or its own was taken away.
+pub fn App.has_no_computer(a: App, s: Session) -> bool {
+    a.world.devices.is_empty() || (!s.device.is_empty() && a.world.devices.find_index({ d => d.id == s.device }) is .None)
+}
+
+/// How a session is doing, in words, when that matters.
+pub fn session_word(s: Session) -> Option<(str, u32)> {
+    if needs_you(s) { .Some(("Needs you", BLUE)) } else if s.status == "failed" { .Some(("Failed", BAD)) } else if s.is_running() { .Some(("Working", EDGE)) } else { .None }
+}
+
+/// The same, also when there is no computer that could do its work.
+pub fn App.session_state(a: App, s: Session) -> Option<(str, u32)> { if a.has_no_computer(s) && s.is_working() && !needs_you(s) { .Some(("Waiting", EDGE)) } else { session_word(s) } }
+
+fn session_row(a: App, mut v: ui.View<Msg>, s: Session) {
     let on = a.areas[a.at].current() is .Some(view) && view is .Chat { session } && session == s.id
     let menu = Menu { kind: .Row, group: a.areas[a.at].focused, session: s.id.clone() }
     let open = a.menu is .Some(m) && m.kind == .Row && m.session == s.id
-    v.stack("session-${s.id}", ui.Box { w: .Fill, h: px(h) }) { mut v =>
+    v.stack("session-${s.id}", ui.Box { w: .Fill, h: px(ROW_H) }) { mut v =>
         if a.renaming is .Some((id, text)) && id == s.id {
-            let look = v.style(ui.Style { radius: 6.0, bg: .Some(tone(BAND)), color: .Some(tone(T1)), font: ui.Font.sized(13.0, SANS), border_w: 1.0, border: .Some(tone(GOLD)) })
-            v.field("field", "Session name", text, ui.FieldSpec { h: px(h), font: .Some(ui.Font.sized(13.0, SANS)), style: look }) { move text => Msg.Renaming { text } }
+            let look = v.style(ui.Style { radius: 7.0, bg: .Some(tone(BAND)), color: .Some(tone(T1)), font: ui.Font.sized(13.0, SANS), border_w: 1.0, border: .Some(tone(FILL3)) })
+            v.field("field", "Session name", text, ui.FieldSpec { h: px(ROW_H), font: .Some(ui.Font.sized(13.0, SANS)), style: look }) { move text => Msg.Renaming { text } }
             v.on_key(.Enter, ui.Mods {}, .RenameDone)
             v.on_key(.Escape, ui.Mods {}, .Rename { session: "" })
             return
         }
-        // The row's own button shows in place of its time.
+        // The time, and the row's own button, show under the pointer.
         let over = open || v.hover_within(row_id("session-${s.id}"))
-        let left = 8.0 + std.num.min(depth, 5).to_f32() * 17.0
-        let look = ui.Style { radius: 6.0, bg: if on { .Some(mix(0xffffff, 0.12)) } else { .None }, hover_bg: .Some(mix(0xffffff, if on { 0.12 } else { 0.065 })) }
-        press(mut v, "open", s.title, look, ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 9.0, pad: ui.Insets { left, top: 0.0, right: 8.0, bottom: 0.0 } }, on, .Some(.PickSession { id: s.id.clone() }), { mut v =>
-            let (name, rgb) = driver_mark(s.driver)
-            icon(mut v, a, "icon", name, 17.0, if rgb == T1 { T2 } else { rgb })
-            let when = if over { "" } else { ago(a.now, s.updated_at) }
-            let end = (if over { FOLD_W + 4.0 } else if when.is_empty() { 0.0 } else { text_w(mut v, when, 11.0) + 18.0 }) + (if needs_you(s) || s.is_running() || s.status == "failed" { 16.0 } else { 0.0 })
-            line(mut v, "name", s.title, RAIL_W - 16.0 - left - 8.0 - 26.0 - end, T1, 13.0, if on { SANS_MEDIUM } else { SANS })
+        // It finished while nobody looked.
+        let news = a.finished.contains(s.id) && session_word(s) is .None
+        press(mut v, "open", if news { "${s.title}, finished" } else { s.title.clone() }, row_look(on), ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 8.0, pad: ui.Insets { left: ROW_PAD, top: 0.0, right: if over { FOLD_W + 8.0 } else { 8.0 }, bottom: 0.0 } }, on, .Some(.PickSession { id: s.id.clone() }), { mut v =>
+            let (state, rgb) = a.session_state(s) ?? (if over { ago(a.now, s.updated_at) } else { "" }, EDGE)
+            let end = if state.is_empty() { 0.0 } else { text_w(mut v, state, 12.0) }
+            line(mut v, "name", s.title, RAIL_W - 16.0 - ROW_PAD * 2.0 - (if over { FOLD_W } else { 0.0 }) - (if state.is_empty() { 0.0 } else { end + 16.0 }) - (if news { 15.0 } else { 0.0 }), if on || news { T1 } else { T2 }, 13.0, if on { SANS_MEDIUM } else { SANS })
             v.space()
-            session_state(mut v, a, s)
-            if !when.is_empty() { line(mut v, "when", when, text_w(mut v, when, 11.0), T2, 11.0) }
-            if over { v.spacer("room", px(FOLD_W - 5.0), px(1.0)) }
+            if !state.is_empty() { line(mut v, "when", state, end, rgb, 12.0) }
+            if news { dot(mut v, "news") }
         }, .None, .Some(menu.clone()))
         if over {
             v.row("end", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
-                icon_button(mut v, a, "more", "dots-three", "Rename or archive", open, .OpenHere { menu: menu.clone() }, FOLD_W, 15.0)
+                icon_button(mut v, a, "more", "dots-three", "Session menu", open, .OpenHere { menu: menu.clone() }, FOLD_W, 16.0)
             }
         }
-    }
-}
-
-/// The Things button turns none, content, all, and round again. Its icon has a layer for each step shown, and
-/// its label says what a press does.
-fn things_turn(show: ShowThings) -> (str, str, ShowThings) {
-    match show {
-        .None => ("stack-one", "Show content", .Content)
-        .Content => ("stack-two", "Show all things", .All)
-        .All => ("stack", "Hide things", .None)
     }
 }
 
 pub fn draw_rail(a: App, mut v: ui.View<Msg>) {
-    if !a.rail { draw_thin(a, mut v); return }
-    v.col("rail", ui.Box { w: px(RAIL_W), h: .Fill }) { mut v =>
-        v.row("top", ui.Box { w: .Fill, h: px(BAND_H), align: .Center, gap: 4.0, pad: ui.Insets { left: a.lights_w(12.0), top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v =>
-            if a.link != .Live { chip(mut v, "link", if a.link == .Demo { "Demo" } else { "Offline" }, if a.link == .Demo { T2 } else { BAD }) }
+    let back = v.style(ui.Style { bg: .Some(tone(RAIL)) })
+    v.col("rail", ui.Box { style: back, w: px(RAIL_W), h: .Fill }) { mut v =>
+        v.row("top", ui.Box { w: .Fill, h: px(BAND_H), align: .Center, gap: 2.0, pad: ui.Insets { left: a.lights_w(12.0), top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v =>
+            if a.link == .Demo || a.link == .Lost { say(mut v, "link", if a.link == .Demo { "Demo" } else { "Offline" }, if a.link == .Demo { EDGE } else { BAD }, 12.0) }
             v.space()
+            v.stack("devices", ui.Box { w: px(28.0), h: px(28.0) }) { mut v =>
+                icon_button(mut v, a, "b", "desktop-tower", "Devices", a.areas[a.at].current() == .Some(ViewRef.Devices), .Show { view: .Devices })
+                // Something asks to use one of them.
+                if a.world.is_asked_for("") { v.row("ask", ui.Box { w: .Fill, h: .Fill, justify: .End, pad: ui.Insets { left: 0.0, top: 2.0, right: 2.0, bottom: 0.0 } }) { mut v => dot(mut v, "d") } }
+            }
+            icon_button(mut v, a, "settings", "gear-six", "Settings", a.areas[a.at].current() == .Some(ViewRef.Settings), .Show { view: .Settings }, 28.0, 16.0, .None, ",")
             icon_button(mut v, a, "thin", "sidebar-simple", "Hide sidebar", false, .Rail, 28.0, 16.0, .None, "B")
         }
-        v.col("start", ui.Box { w: .Fill, h: .Hug, gap: 2.0, pad: ui.Insets { left: 8.0, top: 2.0, right: 8.0, bottom: 8.0 } }) { mut v =>
+        v.col("start", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 14.0 } }) { mut v =>
             for (key, mark, label, keys, msg) in [("search", "magnifying-glass", "Search", "K", Msg.Search { on: true }), ("make", "plus", "New session", "N", Msg.NewSession { workspace: "", driver: "" })] {
-                press(mut v, key, label, ui.Style { radius: 6.0, hover_bg: .Some(mix(0xffffff, 0.065)) }, ui.Box { w: .Fill, h: px(30.0), gap: 9.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }, false, .Some(msg.clone())) { mut v =>
+                press(mut v, key, label, row_look(false), ui.Box { w: .Fill, h: px(ROW_H), gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }, false, .Some(msg.clone())) { mut v =>
                     icon(mut v, a, "i", mark, 16.0)
-                    say(mut v, "t", label)
+                    say(mut v, "t", label, T2)
                     v.space()
-                    say(mut v, "k", a.keys(keys), EDGE, 11.0)
+                    say(mut v, "k", a.keys(keys), EDGE, 12.0)
                 }
             }
         }
-        v.scroll("tree", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
-            for i in 0..a.world.workspaces.len() { if a.world.workspaces[i].parent.is_empty() { workspace_rows(a, mut v, i, 0) } }
-        }
-        rule(mut v, "line")
-        v.row("foot", ui.Box { w: .Fill, h: px(40.0), align: .Center, gap: 4.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
-            v.space()
-            let (mark, label, next) = things_turn(a.show)
-            icon_button(mut v, a, "things", mark, label, false, .Things { show: next })
-            icon_button(mut v, a, "settings", "gear-six", "Settings", a.areas[a.at].current() == .Some(ViewRef.Settings), .Show { view: .Settings }, 28.0, 16.0, .None, ",")
+        v.stack("list", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.scroll("tree", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 12.0 } }) { mut v =>
+                for i in 0..a.world.workspaces.len() { if a.world.workspaces[i].parent.is_empty() { workspace_rows(a, mut v, i, 0) } }
+            }
+            bar_of(mut v, a, "tree")
         }
     }
 }
 
 pub fn device_icon(os: str) -> str { if os == "macos" { "laptop" } else { "desktop-tower" } }
 
-const THIN_FOOT_H: f32 = 72.0
-
 /// How far in from the left the top band starts: clear of the window's own buttons on a Mac.
 fn App.lights_w(a: App, usual: f32) -> f32 { if a.is_mac { LIGHTS_W } else { usual } }
 
-fn draw_thin(a: App, mut v: ui.View<Msg>) {
-    let home = a.world.home()
-    v.col("rail", ui.Box { w: px(RAIL_THIN), h: .Fill, pad: ui.Insets { left: 0.0, top: if a.is_mac { BAND_H } else { 8.0 }, right: 0.0, bottom: 0.0 } }) { mut v =>
-        v.col("start", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 8.0 } }) { mut v =>
-            icon_button(mut v, a, "search", "magnifying-glass", "Search", false, .Search { on: true }, 28.0, 16.0, .None, "K")
-            icon_button(mut v, a, "make", "plus", "New session", false, .NewSession { workspace: "", driver: "" }, 28.0, 16.0, .None, "N")
-        }
-        v.scroll("thin-tree", ui.Box { w: .Fill, h: .Fill, gap: 4.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
-            for i in 0..a.world.workspaces.len() {
-                let w = a.world.workspaces[i]
-                let on = a.workspace == w.id
-                let look = ui.Style { radius: 8.0, bg: if on { .Some(mix(0xffffff, 0.12)) } else { .None }, hover_bg: .Some(mix(0xffffff, if on { 0.12 } else { 0.065 })) }
-                press(mut v, "ws-${w.id}", w.name, look, ui.Box { w: px(36.0), h: px(34.0), align: .Center, justify: .Center }, on, .Some(.Pick { id: w.id.clone() })) { mut v => workspace_icon(mut v, a, "icon", i, 20.0) }
-                if w.id == home { v.row("own", ui.Box { w: px(36.0), h: .Hug, justify: .Center }) { mut v => icon_button(mut v, a, "devices", "desktop-tower", "Devices", a.areas[a.at].current() == .Some(ViewRef.Devices), .Show { view: .Devices }) } }
-            }
-        }
-        v.col("foot", ui.Box { w: .Fill, h: px(THIN_FOOT_H), gap: 4.0, align: .Center, justify: .End, pad: ui.Insets.xy(0.0, 6.0) }) { mut v =>
-            icon_button(mut v, a, "settings", "gear-six", "Settings", a.areas[a.at].current() == .Some(ViewRef.Settings), .Show { view: .Settings }, 28.0, 16.0, .None, ",")
-            icon_button(mut v, a, "wide", "sidebar-simple", "Show sidebar", false, .Rail, 28.0, 16.0, .None, "B")
-        }
-    }
+/// What the sidebar would say loudest while it is away: a word, its colour, and the session to open. What is open already
+/// says it itself.
+pub fn App.alarm(a: App) -> Option<(str, u32, str)> {
+    if a.link == .Lost { return .Some(("Offline", BAD, "")) }
+    let here = match a.areas[a.at].current() { .Some(view) => match view { .Chat { session } => session.clone(), _ => "" }, .None => "" }
+    for s in a.world.sessions { if s.id != here && needs_you(s) { return .Some(("Needs you", BLUE, s.id.clone())) } }
+    for s in a.world.sessions { if s.id != here && s.status == "failed" { return .Some(("Failed", BAD, s.id.clone())) } }
+    .None
 }

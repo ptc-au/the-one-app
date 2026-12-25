@@ -1,0 +1,272 @@
+/// Choosing files in a page's file fields. A website only ever gets a copy of a file that was checked, never its path, or
+/// something else could be put there between the check and the moment Chrome opens it.
+namespace one.browser_sidecar
+
+/// Inside the profile's folder, which only its owner can open: a folder for each tab, with the copies its page was given.
+const UPLOADS: str = "uploads"
+/// How much one upload may be, all files together.
+const UPLOAD_MAX: u64 = 104_857_600
+/// How much the uploads of one tab may take on the disk before the oldest ones go. A page reads a file only when it sends
+/// it, so a form with many file fields needs them all until then.
+const TAB_UPLOADS_MAX: u64 = 8 * UPLOAD_MAX
+/// How much the uploads of all tabs of a profile may take together. Files that another tab still needs are never removed
+/// for it, so past this an upload is refused.
+const PROFILE_UPLOADS_MAX: u64 = 1_073_741_824
+const PROFILE_FULL: str = "The other tabs of this profile hold too many uploaded files. Close one of them first."
+/// How many files one upload may have.
+const UPLOAD_FILES_MAX: u64 = 100
+/// What an upload counts for at least, so that small ones don't pile up either.
+const UPLOAD_MIN: u64 = 1_048_576
+const NO_HOME: str = "Files can't be uploaded, because HOME isn't a folder that can be read"
+const COPY_CHUNK: u64 = 1_048_576
+/// Linux's `O_PATH`: opens a folder to look inside, which doesn't take the right to list it.
+const O_PATH: i32 = 2_097_152
+
+/// Whether an element takes this many files.
+const UPLOAD_JS: str = r#"function(n){
+if(!this.isConnected)return 'gone';
+if(!(this instanceof HTMLInputElement)||this.type!=='file')return 'not a file field';
+if(this.matches(':disabled'))return 'locked';
+if(this.webkitdirectory)return 'folder';
+return n>1&&!this.multiple?'one':'ok'}"#
+
+/// Whether a part of `path` is hidden. Programs keep keys and sign-ins in such files and folders.
+fn has_hidden(path: str) -> bool { std.text.split(path, "/").any({ part => part.starts_with(".") && part != "." }) }
+
+/// The folders and files that no website gets anything of, by their number on the disk, because the same one may go by
+/// several names. Fails without a home folder, as nobody can tell then what's private.
+fn private_places() -> Vec<(u64, u64)> needs { std.sys.Env, std.sys.Fs } fails { Failure } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    if !home.starts_with("/") { fail engine_failure(NO_HOME) }
+    let entries = std.sys.Fs.list(home) ?? fail engine_failure(NO_HOME)
+    let paths: Vec<str> = ["/etc", "/proc", "/sys", "/dev", "/run", "/var/log", "$home/snap", "$home/Library", "$home/.local/share/one-v2", data_dir()?]
+    // They may be links to somewhere that isn't hidden.
+    for entry in entries { if entry.name.starts_with(".") { paths.push("$home/${entry.name}") } }
+    let places: Vec<(u64, u64)> = []
+    for path in paths {
+        let stat = std.sys.Fs.stat(std.path.resolve(path) ?? continue) ?? continue
+        places.push((stat.dev, stat.inode))
+    }
+    places
+}
+
+/// Whether `path` is hidden, or in one of `places`.
+fn is_private(path: str, places: Vec<(u64, u64)>) -> bool needs { std.sys.Fs } {
+    if has_hidden(path) { return true }
+    let at = path.clone()
+    loop {
+        if (try std.sys.Fs.stat(at)) is .Ok(stat) && places.contains((stat.dev, stat.inode)) { return true }
+        let above = std.path.parent(at) ?? return false
+        if above == at { return false }
+        at = above
+    }
+}
+
+/// Opens the last of `parts`, starting in `folder` and going from each one into the next without following links. So what
+/// opens is what was checked, whatever is moved or linked in the meantime. `path` is for the messages.
+fn open_below(folder: std.os.Fd, parts: [str], path: str, places: Vec<(u64, u64)>) -> std.os.Fd needs { std.os.Libc } fails { Failure } {
+    let is_last = parts.len() == 1
+    let way = if is_last { std.os.O_RDONLY | std.os.O_NONBLOCK } else { std.os.o_directory() | if std.os.target() is .Linux { O_PATH } else { std.os.O_RDONLY } }
+    let fd = try { std.os.openat(folder, parts[0], way | std.os.o_nofollow(), 0)? } catch {
+        std.os.Errno { .. } => fail engine_failure("The file at $path can't be read")
+    }
+    errdefer std.os.close_quiet(move fd)
+    let stat = try { fd.fstat()? } catch { std.os.Errno { .. } => fail engine_failure("The file at $path can't be read") }
+    if places.contains((std.sys.stat_dev(stat), std.sys.stat_ino(stat))) { fail engine_failure("$path is private, so it can't be uploaded") }
+    if is_last { return move fd }
+    let found = open_below(fd, parts[1..parts.len()], path, places)?
+    std.os.close_quiet(move fd)
+    move found
+}
+
+/// Opens the file at `path`, once it's known to be one that a website may have. Gives its real name too.
+fn open_upload(path: str, places: Vec<(u64, u64)>) -> (std.os.Fd, str) needs { std.os.Libc, std.sys.Fs } fails { Failure } {
+    // The caller's folder isn't ours, so a relative path would name some other file.
+    if !path.starts_with("/") { fail engine_failure("Each file must be a full path, starting with /") }
+    if "$path/".contains("/../") { fail engine_failure("A file's path can't have .. in it") }
+    if is_private(path, places) { fail engine_failure("$path is private, so it can't be uploaded") }
+    let real = std.path.resolve(path) ?? ""
+    if !(std.sys.Fs.exists(real) ?? false) { fail engine_failure("There is no file at $path") }
+    if is_private(real, places) { fail engine_failure("$path is private, so it can't be uploaded") }
+    let parts = std.text.split(real, "/").filter({ part => !part.is_empty() })
+    if parts.is_empty() { fail engine_failure("$path isn't a file") }
+    let root = std.sys.Fs.open("/", .Read) ?? fail engine_failure("The file at $path can't be read")
+    let opened = try open_below(root, parts, path, places)
+    std.sys.Fs.close_quiet(move root)
+    let fd = (move opened)?
+    errdefer std.os.close_quiet(move fd)
+    let stat = std.sys.Fs.stat_fd(fd) ?? fail engine_failure("The file at $path can't be read")
+    if stat.kind != .File { fail engine_failure("$path isn't a file") }
+    // Its other name may be in a private folder.
+    if stat.nlink != 1 { fail engine_failure("$path is also somewhere else on the disk (a hard link), so it can't be uploaded. Copy it first.") }
+    (move fd, parts[parts.len() - 1].clone())
+}
+
+/// Copies what's open as `from` to a new file, and gives how much that was. Fails with `too_much` after `left` bytes.
+fn copy_open(from: std.os.Fd, to: str, left: u64, too_much: str) -> u64 needs { std.sys.Fs } fails { Failure } {
+    let out = std.sys.Fs.open(to, .CreateNew) ?? fail engine_failure(NO_COPY)
+    defer std.sys.Fs.close_quiet(move out)
+    let done: u64 = 0
+    let chunk = std.bytes.Bytes.with_capacity(COPY_CHUNK)
+    loop {
+        chunk.clear()
+        let n = std.sys.Fs.read_at(from, done, COPY_CHUNK, mut chunk) ?? fail engine_failure(NO_COPY)
+        if n == 0 { return done }
+        done += n
+        if done > left { fail engine_failure(too_much) }
+        std.sys.Fs.write_all(out, chunk.view_of()) ?? fail engine_failure(NO_COPY)
+    }
+    done
+}
+
+const NO_COPY: str = "The file could not be copied for the page"
+
+fn private_dir(path: str) needs { std.sys.Fs } fails { Failure } {
+    if std.sys.Fs.exists(path) ?? false { return }
+    std.sys.Fs.create_dir_mode(path, 448) ?? fail engine_failure(NO_COPY)
+}
+
+/// The copies of one upload, and how much they take. `commits` is the tab's from when they were made: once it has another
+/// document, nobody needs them.
+struct Copies { tab: str, folder: str, size: u64, commits: u64 = 0 }
+
+/// How much the uploads of all tabs but `id` take.
+fn Engine.uploads_beside(e: Engine, id: str) -> u64 {
+    let total: u64 = 0
+    for c in e.copies { if c.tab != id { total += c.size } }
+    total
+}
+
+/// Copies the files at `paths` for tab `id`, and gives where the copies are. Each is in a folder of its own, so that it
+/// keeps its name.
+fn Engine.stage(mut e: Engine, id: str, paths: Vec<str>) -> Vec<str> needs { std.os.Libc, std.sys.Env, std.sys.Fs } fails { Failure } {
+    let beside = e.uploads_beside(id)
+    if beside + UPLOAD_MIN > PROFILE_UPLOADS_MAX { fail engine_failure(PROFILE_FULL) }
+    let most = std.num.min(UPLOAD_MAX, PROFILE_UPLOADS_MAX - beside)
+    let too_much = if most < UPLOAD_MAX { PROFILE_FULL } else { "That is too much to upload at once. The most is ${UPLOAD_MAX / 1_048_576} MB." }
+    let commits = match e.tab_index(id) { .Some(t) => e.tabs[t].commits, .None => 0 }
+    let places = private_places()?
+    let dir = "${std.path.resolve(e.dir) ?? e.dir}/$UPLOADS"
+    private_dir(dir)?
+    private_dir("$dir/$id")?
+    if !e.staged.contains(id) { e.staged.push(id.clone()) }
+    e.uploads += 1
+    let folder = "$dir/$id/${e.uploads}"
+    private_dir(folder)?
+    errdefer std.sys.Fs.remove_tree(folder) ?? ()
+    let out: Vec<str> = []
+    let left = most
+    for path in paths {
+        let (fd, name) = open_upload(path, places)?
+        defer std.os.close_quiet(move fd)
+        let to = "$folder/${out.len()}"
+        private_dir(to)?
+        left -= copy_open(fd, "$to/$name", left, too_much)?
+        out.push("$to/$name")
+    }
+    e.copies.push(Copies { tab: id.clone(), folder, size: std.num.max(most - left, UPLOAD_MIN), commits })
+    out
+}
+
+/// Removes the oldest copies of tab `id` once it has too many. The last upload always stays.
+fn Engine.trim_uploads(mut e: Engine, id: str) needs { std.sys.Fs } {
+    let most = std.num.min(TAB_UPLOADS_MAX, PROFILE_UPLOADS_MAX - std.num.min(e.uploads_beside(id), PROFILE_UPLOADS_MAX))
+    let total: u64 = 0
+    for back in 1..=e.copies.len() {
+        let at = e.copies.len() - back
+        if e.copies[at].tab != id { continue }
+        total += e.copies[at].size
+        if total > most && total > e.copies[at].size { std.sys.Fs.remove_tree(e.copies[at].folder) ?? (); e.copies[at].tab = "" }
+    }
+    e.copies.retain({ c => !c.tab.is_empty() })
+}
+
+/// Removes the copies of an upload that didn't happen.
+fn Engine.drop_copies(mut e: Engine, folder: str) needs { std.sys.Fs } {
+    std.sys.Fs.remove_tree(folder) ?? ()
+    e.copies.retain({ c => c.folder != folder })
+}
+
+/// Removes the copies of tabs that have closed, or that show another document by now.
+fn Engine.clear_uploads(mut e: Engine) needs { std.sys.Fs } {
+    if e.staged.is_empty() { return }
+    let open = e.tabs.map({ t => t.id.clone() })
+    for id in e.staged { if !open.contains(id) { std.sys.Fs.remove_tree("${e.dir}/$UPLOADS/$id") ?? () } }
+    e.staged.retain({ id => open.contains(id) })
+    let stays = e.copies.map({ c => match e.tab_index(c.tab) { .Some(t) => e.tabs[t].commits == c.commits, .None => false } })
+    for n in 0..stays.len() { if !stays[n] { std.sys.Fs.remove_tree(e.copies[n].folder) ?? (); e.copies[n].tab = "" } }
+    e.copies.retain({ c => !c.tab.is_empty() })
+}
+
+/// Removes all copies of the profile in `dir`.
+fn remove_uploads(dir: str) needs { std.sys.Fs } { std.sys.Fs.remove_tree("$dir/$UPLOADS") ?? () }
+
+fn paths_at(p: std.json.Value) -> Vec<str> fails { Failure } {
+    let list = p.get_first_view("files") ?? fail engine_failure("files must be a list of paths")
+    if !list.is_array() || list.len() == 0 { fail engine_failure("files must be a list of paths") }
+    if list.len() > UPLOAD_FILES_MAX { fail engine_failure("That is too many files to upload at once. The most is $UPLOAD_FILES_MAX.") }
+    let out: Vec<str> = []
+    for i in 0..list.len() { out.push(match list.at_view(i) { .Some(v) => v.as_str() ?? "", .None => "" }) }
+    out
+}
+
+/// Files on their way to a page: the call that hands them over, and the folder with the copies.
+struct Handover { ask: u64, session: str, folder: str, commits: u64 }
+
+/// Chooses files in a file field, as if the person had picked them. Replaces the ones it had. `Engine.has_files` says
+/// when the page has them.
+fn Engine.upload(mut e: Engine, t: u64, p: std.json.Value) -> Handover needs { Work } fails { Failure } {
+    let paths = paths_at(p)?
+    let at = e.element_of(t, p)?
+    defer e.release(at.session)
+    e.check_file_field(at, paths.len())?
+    let id = e.tabs[t].id.clone()
+    let files = e.stage(id, paths)?
+    let folder = e.copies[e.copies.len() - 1].folder.clone()
+    errdefer e.drop_copies(folder)
+    // Copying may have taken a moment. Chrome would also give files to a field that's no longer in the page.
+    e.drain()?
+    e.check_open(e.tabs[t].session)?
+    let _ = e.node_of(t, p)?
+    e.check_file_field(at, paths.len())?
+    e.hand_over(t, at, files, folder)?
+}
+
+fn Engine.check_file_field(mut e: Engine, at: Element, files: u64) needs { Stop, std.sys.Clock } fails { Failure } {
+    match e.ask_element(at, UPLOAD_JS, "$files")? {
+        "ok" => ()
+        "gone" => fail engine_failure(GONE)
+        "one" => fail engine_failure("That field takes only one file")
+        "folder" => fail engine_failure("That field takes a folder, not files")
+        "locked" => fail engine_failure("That field can't be changed")
+        _ => fail engine_failure(NO_FILES)
+    }
+}
+
+/// Gives the page the copies `files`. Not waited for here, because the page may show a message about them first.
+fn Engine.hand_over(mut e: Engine, t: u64, at: Element, files: Vec<str>, folder: str) -> Handover fails { Failure } {
+    let list = std.text.join(files.map({ f => quoted(f) }), ",")
+    let ask = e.ask(at.session, "DOM.setFileInputFiles", "{\"objectId\":${quoted(at.object)},\"files\":[$list]}")?
+    Handover { ask, session: at.session.clone(), folder: folder.clone(), commits: e.tabs[t].commits }
+}
+
+/// Whether the page has the files, or is too busy with them to say so. Fails, and removes the copies, when Chrome refused.
+fn Engine.has_files(mut e: Engine, t: u64, files: Handover) -> bool needs { std.sys.Clock, std.sys.Fs } fails { Failure } {
+    if e.answer_to(files.ask) is .Some(raw) {
+        let problem = error_in(raw.view_of())
+        if !problem.is_empty() { e.drop_copies(files.folder); fail Failure { message: element_problem(problem) } }
+    } else if e.tab_of(files.session) is .None {
+        e.drop_ask(files.ask)
+        e.drop_copies(files.folder)
+        fail engine_failure(GONE)
+    } else {
+        let now = now_ms()
+        if e.tabs[t].commits == files.commits && !is_held(e.tabs, t, now) && !e.is_hung(t, now) { return false }
+        e.drop_ask(files.ask)
+    }
+    // The page has what it asked for.
+    e.tabs[t].notice = ""
+    let id = e.tabs[t].id.clone()
+    e.trim_uploads(id)
+    true
+}

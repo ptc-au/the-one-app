@@ -8,8 +8,9 @@ priv struct SeedLink { from: str, to: str, label: str, allow: Vec<one.core.crypt
 /// A conversation to start with.
 priv struct Starter { type_id: str, driver: str, title: str }
 
-/// What the first conversation runs on, until a device with this name connects or someone moves it.
-priv const STARTER_DEVICE: str = "Linux Box"
+/// What the first conversation runs on, until its person has a device. Then `adopt_starters` moves it there. People see
+/// it as the name of a device.
+priv const STARTER_DEVICE: str = "Your computer"
 
 /// The first type that needs a driver and a device, with `driver`, or for `""` the first driver for it in the
 /// network's own list of plugins.
@@ -31,18 +32,15 @@ pub fn Core.find_starter(c: Core, driver: str) -> Option<Starter> needs { std.sy
     .None
 }
 
-/// Makes the first workspaces, and puts the Things and a first conversation in the owner's private one. A folder
+/// Makes the top workspace and the owner's own private one in it, and puts the Things and a first conversation in the private one. A folder
 /// that can't be read is reported and skipped.
 priv fn seed(app: AppServer) needs { Hosted, std.sys.Stdio } fails { Fault } {
-    let caller = app.with_core(|mut c: Core| -> one.core.world.Caller {
-        one.core.world.Caller.User { user_id: try { c.store.get_user_by_email(c.cfg.dev_user_email)?.id.clone() } catch { e => fail store_fault(e) } }
-    })?
     app.with_core(|mut c: Core| {
+        let owner = try { c.store.get_user_by_email(c.cfg.dev_user_email)? } catch { e => fail store_fault(e) }
+        let caller = one.core.world.Caller.User { user_id: owner.id.clone() }
         let starter = c.find_starter("")?
-        let root = c.create(caller, seed_workspace(.None, "Home", false))?
-        let own = c.create(caller, seed_workspace(.Some(root.id.clone()), "andre", true))?
-        let _ = c.create(caller, seed_workspace(.Some(root.id.clone()), "ptc", false))?
-        let _ = c.create(caller, seed_workspace(.Some(root.id.clone()), "family", false))?
+        let root = c.create(caller, plain_workspace(.None, "Home", false))?
+        let own = c.create(caller, plain_workspace(.Some(root.id.clone()), own_workspace_name(owner.name), true))?
 
         let made: Map<str, str> = Map.new()
         let links: Vec<SeedLink> = []
@@ -63,6 +61,15 @@ priv fn seed(app: AppServer) needs { Hosted, std.sys.Stdio } fails { Fault } {
     deliver_events(app)
 }
 
+/// What someone's own workspace is called: their first name, or the first word of their email address, which is their name
+/// when they gave none.
+priv fn own_workspace_name(name: str) -> str {
+    let words = name.clone()
+    for mark in [".", "_", "-", "+"] { words = words.replace(mark, " ") }
+    let first = words.trim().split(" ")[0].clone()
+    if first.is_empty() { "Personal" } else { capitalized(first) }
+}
+
 priv fn starter_node(s: Starter, workspace: str, title: str, settings: std.json.Value, shape: TypeShape) -> NewNode fails { Fault } {
     NewNode {
         type_id: s.type_id.clone(), parent_id: .Some(workspace.clone()), title: title.clone(),
@@ -71,7 +78,8 @@ priv fn starter_node(s: Starter, workspace: str, title: str, settings: std.json.
     }
 }
 
-priv fn seed_workspace(parent: Option<str>, name: str, is_private: bool) -> NewNode {
+/// A new workspace that is only a folder.
+priv fn plain_workspace(parent: Option<str>, name: str, is_private: bool) -> NewNode {
     NewNode { type_id: PLAIN_WORKSPACE, parent_id: parent.clone(), title: name.clone(), config: StoredConfig { config_toml: "", data_json: "{}" }, is_workspace: true, is_private }
 }
 
@@ -89,7 +97,7 @@ priv fn Core.child_workspace(mut c: Core, caller: one.core.world.Caller, parent:
     for w in try { c.store.list_children(.Some(parent.clone()))? } catch { e => fail store_fault(e) } {
         if w.kind == PLAIN_WORKSPACE && w.name == name { return w.id.clone() }
     }
-    c.create(caller, seed_workspace(.Some(parent.clone()), name, false))?.id.clone()
+    c.create(caller, plain_workspace(.Some(parent.clone()), name, false))?.id.clone()
 }
 
 /// Makes the Things of one folder, in the child workspace its `workspace` names, if any. One with `params` needs

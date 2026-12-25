@@ -14,11 +14,15 @@ priv struct TypeShape {
     pages: bool = false
     /// Whether its config only counts when someone in charge signed it. `context.blood` checks that.
     is_signed: bool = false
+    /// Whether its Things belong to a device. `check_device_settings` guards what they do there.
+    on_device: bool = false
 }
 
-/// Answers `op` with JSON. What `waits_for_device` never gets here: `ask_device` does that.
+/// Answers `op` with JSON. What `waits_for_device` never gets here, because `ask_device` does that, and neither
+/// does SQL, which `run_sql` does.
 pub fn Core.answer(mut c: Core, scope: one.core.plugin_host.Scope, op: str, args: std.json.Value) -> str needs { Base } fails { Fault } {
     let caller = caller_in(scope)
+    if acts_for_person(op) { c.check_chain(scope)? }
     match op {
         "thing.list" => c.plugin_list(c.list(caller, text_at(args, "parent_id"), text_at(args, "type_id"))?)?,
         "thing.path" => c.plugin_list(c.path_to(caller, need_text(args, "id")?)?)?,
@@ -39,12 +43,15 @@ pub fn Core.answer(mut c: Core, scope: one.core.plugin_host.Scope, op: str, args
                 type_id, parent_id: .Some(need_text(args, "parent_id")?), title: need_text(args, "title")?, config,
                 is_workspace: shape.is_workspace, leaf: shape.leaf,
             })?
+            c.hand_over_blobs(scope, made.id, made.config())?
             for to in text_list(args, "connections") { c.connect(caller, made.id, to, "", [])? }
             c.plugin_json(c.need(caller, made.id, .Viewer)?)?
         },
         "thing.update" => {
             let config: Option<std.json.Value> = match args.get_first_view("config") { .Some(v) => .Some(v.to_owned()), .None => .None }
-            c.plugin_json(c.update(caller, need_text(args, "id")?, text_at(args, "title"), config)?)?
+            let n = c.update(caller, need_text(args, "id")?, text_at(args, "title"), config)?
+            if config is .Some(change) { c.hand_over_blobs(scope, n.id, change)? }
+            c.plugin_json(n)?
         },
         "thing.delete" => {
             c.delete(caller, need_text(args, "id")?)?
@@ -65,20 +72,21 @@ pub fn Core.answer(mut c: Core, scope: one.core.plugin_host.Scope, op: str, args
             ])?
             "null"
         },
-        "db.open.query" => query_file(c.thing_file(scope, args, .Viewer)?, need_text(args, "sql")?, raw_at(args, "params", "[]"))?,
-        "db.open.exec" => "${exec_file(c.thing_file(scope, args, .Member)?, need_text(args, "sql")?, raw_at(args, "params", "[]"))?}",
         "db.open.snapshot" => {
             let path = c.thing_file(scope, args, .Viewer)?
             let bytes = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => fail not_found("it has no data yet") }
-            let hash = try { c.store.put_blob(bytes)? } catch { e => fail store_fault(e) }
-            let _ = c.write("INSERT OR IGNORE INTO plugin_blobs(owner, hash) VALUES(?, ?)", [text(scope.plugin_id), text(hash)])?
+            let hash = c.keep_blob(scope, bytes)?
             "{\"hash\":${quoted(hash)},\"size\":${bytes.len()}}"
         },
         // The host checked that the caller may read this transcript.
         "device.transcript.read" => c.read_transcript(need_text(args, "session_id")?, int_at(args, "after") ?? 0, int_at(args, "limit") ?? 200)?,
         // The host checked that the caller may send in this session.
         "device.transcript.append" => c.append_frame(scope, args)?,
-        "notify.send" => "{\"delivered\":false,\"reason\":${quoted("This server can't reach phones or computers yet.")}}",
+        "notify.check" => {
+            c.check_recipient(scope, need_text(args, "user_id")?)?
+            "null"
+        },
+        "notify.send" => c.notify_send(scope, args)?,
         "sign.request" => fail unavailable("one of your devices has to sign this, and One Core can't ask them yet"),
         "code.fetch" => fail unavailable("One Core can't get code from git yet"),
         _ => {
@@ -86,6 +94,31 @@ pub fn Core.answer(mut c: Core, scope: one.core.plugin_host.Scope, op: str, args
             fail not_found("there is no '${op}'")
         },
     }
+}
+
+/// The calls that use someone's device, or save or delete something as them. What they save counts as written by them from
+/// then on, so code of someone else must not get to do it for them.
+priv fn acts_for_person(op: str) -> bool {
+    match op {
+        "thing.create" | "thing.update" | "thing.delete" | "thing.connect" | "sign.request" | "helper.call" => true,
+        _ => op.starts_with("device.") || op.starts_with("browser."),
+    }
+}
+
+/// Fails unless `user_id` is a person who can see the Thing that the call is about. Without a Thing, people only notify
+/// themselves.
+pub fn Core.check_recipient(mut c: Core, scope: one.core.plugin_host.Scope, user_id: str) needs { std.sys.Fs } fails { Fault } {
+    try { let _ = c.store.get_user(user_id)? } catch {
+        one.core.store.StoreError.NotFound => fail not_found("there is no person '${user_id}'"),
+        e => fail store_fault(e),
+    }
+    let may = if scope.thing_id.is_empty() { scope.actor.is_empty() || scope.actor == user_id } else { c.role(.User { user_id: user_id.clone() }, scope.thing_id)? >= .Viewer }
+    if !may { fail forbidden("they can't see what this notification is about, so they can't get it") }
+}
+
+pub fn Core.notify_send(mut c: Core, scope: one.core.plugin_host.Scope, args: std.json.Value) -> str needs { std.sys.Fs } fails { Fault } {
+    c.check_recipient(scope, need_text(args, "user_id")?)?
+    "{\"delivered\":false,\"reason\":${quoted("This server can't reach phones or computers yet.")}}"
 }
 
 pub fn Core.shape_of(c: Core, type_id: str) -> TypeShape {
@@ -118,27 +151,35 @@ pub fn Core.path_to(mut c: Core, caller: one.core.world.Caller, id: str) -> Vec<
     up
 }
 
-/// The database file of the Thing in `args`, for a caller with `needed`, or for the call that is already about it.
-pub fn Core.thing_file(mut c: Core, scope: one.core.plugin_host.Scope, args: std.json.Value, needed: one.core.world.Role) -> str needs { std.sys.Fs } fails { Fault } {
+/// The database file of the Thing in `args`, for a caller with `needed`, or for the call that is already about it. The
+/// code that the call came through must be from people who may have it too.
+pub fn Core.thing_file(mut c: Core, scope: one.core.plugin_host.Scope, args: std.json.Value, needed: one.core.world.Role) -> str needs { std.sys.Fs, one.core.crypto.Sodium } fails { Fault } {
     let id = need_text(args, "thing_id")?
     if id != scope.thing_id && c.role_for(scope, id)? < needed { fail not_found("there is no Thing '${id}'") }
+    c.check_reach(scope, "", id)?
     c.db_file("things", id)?
 }
 
-/// Replaces the tools one Thing adds to the catalog.
+/// Replaces the tools one Thing adds to the catalog, all or none.
 pub fn Core.sync_tools(mut c: Core, caller: one.core.world.Caller, args: std.json.Value) needs { Base } fails { Fault } {
     let id = need_text(args, "thing_id")?
     let _ = c.need(caller, id, .Editor)?
     let method = need_text(args, "method")?
-    let _ = c.write("DELETE FROM thing_tools WHERE thing_id = ?", [text(id)])?
-    let .Some(tools) = args.get_first_view("tools") else { return }
-    for i in 0..tools.len() {
-        let .Some(t) = tools.at_view(i) else { break }
-        let _ = c.write("INSERT INTO thing_tools(thing_id, name, description, permission, input_schema_json, method) VALUES(?, ?, ?, ?, ?, ?)", [
-            text(id), text(need_text(t, "name")?), text(text_or(t, "description", "")), text(need_text(t, "permission")?),
-            text(raw_at(t, "input_schema", "{\"type\":\"object\"}")), text(method),
-        ])?
+    let rows: Vec<Vec<bsqlite.OwnedVal>> = []
+    for t in items(args, "tools")? {
+        let name = need_text(t, "name")?
+        if !one.core.plugin_host.is_tool_name(name) { fail bad_request("'${name}' can't be a tool's name") }
+        let schema = raw_at(t, "input_schema", "null")
+        if schema == "null" { schema = "{\"type\":\"object\"}" }
+        if t.get_first_view("input_schema") is .Some(given) && !given.is_null() && one.core.plugin_host.schema_problem(given) is .Some(why) { fail bad_request("the input_schema of '${name}' ${why}") }
+        rows.push([text(id), text(name), text(text_or(t, "description", "")), text(need_text(t, "permission")?), text(schema), text(method)])
     }
+    try {
+        c.db.transaction_immediate<()>(|mut db: bsqlite.Database| {
+            let _ = db.exec_params("DELETE FROM thing_tools WHERE thing_id = ?", [text(id)])?
+            for row in rows { let _ = db.exec_params("INSERT INTO thing_tools(thing_id, name, description, permission, input_schema_json, method) VALUES(?, ?, ?, ?, ?, ?)", row)? }
+        })?
+    } catch { e => fail db_fault(e) }
 }
 
 // --- Jobs ---
@@ -209,11 +250,12 @@ pub fn Core.take_due_jobs(mut c: Core) -> Vec<DueJob> needs { Base } fails { Fau
 }
 
 @derive(std.Json)
-priv struct SavedScope { thing_id: str, actor: str, is_agent: bool, session_id: str }
+priv struct SavedScope { thing_id: str, actor: str, is_agent: bool, session_id: str, chain: Vec<str> = [] }
 
 priv fn scope_text(s: one.core.plugin_host.Scope) -> str {
     std.json.encode<SavedScope>(SavedScope {
         thing_id: s.thing_id.clone(), actor: s.actor.clone(), is_agent: s.caller.kind == .Agent, session_id: s.caller.session_id.clone(),
+        chain: s.caller.chain.clone(),
     })
 }
 
@@ -223,7 +265,9 @@ priv fn scope_in(json: str, plugin_id: str) -> one.core.plugin_host.Scope {
     let caller: one.core.world.Caller = if s.actor == "" { .Server } else if s.is_agent {
         .Agent { session_id: s.session_id.clone(), user_id: s.actor.clone() }
     } else { .User { user_id: s.actor.clone() } }
-    scope_of(caller, plugin_id, s.thing_id)
+    let scope = scope_of(caller, plugin_id, s.thing_id)
+    scope.caller.chain = s.chain.clone()
+    scope
 }
 
 // --- Transcripts ---

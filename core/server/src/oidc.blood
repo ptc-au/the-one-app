@@ -20,8 +20,8 @@ priv fn oidc_start(app: AppServer, req: http.Request) -> http.Response needs { B
     let provider = find_provider(cfg)?
     let nonce = one.core.crypto.random_hex(16)
     let verifier = one.core.crypto.random_hex(32)
-    let kind: ChallengeKind = .Oidc { nonce: nonce.clone(), verifier: verifier.clone(), redirect_uri: redirect_uri.clone(), return_to, invite: query_value(req, "invite") ?? "" }
-    let state = app.with_core(|mut c: Core| -> str { c.new_challenge(kind)? })?
+    let kind: OpenChallengeKind = .Oidc { nonce: nonce.clone(), verifier: verifier.clone(), redirect_uri: redirect_uri.clone(), return_to, invite: query_value(req, "invite") ?? "" }
+    let state = app.with_core(|mut c: Core| -> str { c.new_open_challenge(kind)? })?
     let url = provider.authorize_url.clone()
     for pair in [
         ("response_type", "code"), ("client_id", cfg.oidc_client_id.clone()), ("redirect_uri", redirect_uri.clone()), ("scope", "openid email profile"),
@@ -45,8 +45,8 @@ priv fn oidc_callback(app: AppServer, req: http.Request) -> http.Response needs 
     let state = query_value(req, "state") ?? ""
     let cookie = http.cookie_str_opt(req.wire(), req.rx.view_of(), OIDC_COOKIE) ?? ""
     if state.is_empty() || !one.core.crypto.ct_eq(std.bytes.of_str(state), std.bytes.of_str(cookie)) { fail bad_request("this sign-in was started in another browser") }
-    let kind = app.with_core(|mut c: Core| -> ChallengeKind { c.take_challenge(state)? })?
-    let .Oidc { nonce, verifier, redirect_uri, return_to, invite } = kind else { fail bad_request("this sign-in is for something else") }
+    let returned = app.with_core(|mut c: Core| -> ReturnedChallenge { c.read_open(state)? })?
+    let .Oidc { nonce, verifier, redirect_uri, return_to, invite } = returned.kind else { fail bad_request("this sign-in is for something else") }
     let cfg = app.with_core(|mut c: Core| -> ServerConfig { c.cfg.clone() })
     let provider = find_provider(cfg)?
 
@@ -63,13 +63,22 @@ priv fn oidc_callback(app: AppServer, req: http.Request) -> http.Response needs 
     let answer = fetch_object(ask)?
     let claims = check_claims(need_text(answer, "id_token")?, cfg, nonce)?
 
-    app.with_core(|mut c: Core| -> http.Response {
+    // Someone who came from an invite's page gets a page back.
+    let on_page = !invite.is_empty() && return_to.is_empty() && wants_html(req)
+    let res = try app.with_core(|mut c: Core| -> http.Response {
+        c.use_open(returned)?
         let user_id = c.oidc_user(cfg.oidc_issuer, claims, invite)?
+        if on_page {
+            let workspace = try { c.store.get_invite(invite)?.workspace_id.clone() } catch { e => fail store_fault(e) }
+            let name = match c.node(workspace)? { .Some(n) => n.title.clone(), .None => "" }
+            return joined_page(name, c.begin_session(user_id, "oidc", .None)?)
+        }
         if return_to.is_empty() { return c.start_session(user_id, "oidc", .None)? }
         let code = c.new_challenge(.SignedIn { user_id, method: "oidc" })?
         let join = if return_to.contains("?") { "&" } else { "?" }
         http.Response.empty(302).with_header("Location", "${return_to}${join}code=${code}").with_header("Cache-Control", "no-store")
-    })?
+    })
+    match move res { .Ok(r) => r, .Err(f) => if on_page { invite_problem(f) } else { fail f } }
 }
 
 priv fn push_form(mut form: str, key: str, value: str) {
@@ -129,7 +138,7 @@ priv fn check_claims(id_token: str, cfg: ServerConfig, nonce: str) -> std.json.V
 }
 
 /// The account for a provider's user. The provider's own id for them decides. An email is only used the
-/// first time, and only when the provider says it checked it.
+/// first time, and only when the provider says it checked it. It never opens an account that someone made with an invite.
 pub fn Core.oidc_user(mut c: Core, issuer: str, claims: std.json.Value, invite_code: str) -> str needs { Base } fails { Fault } {
     let sub = "${issuer.trim_matches("/")}|${need_text(claims, "sub")?}"
     let known = try { Option.Some(c.store.get_user_by_oidc_sub(sub)?) } catch {
@@ -156,6 +165,9 @@ pub fn Core.oidc_first_time(mut c: Core, email: str, name: str, sub: str, invite
         if found is .Some(u) {
             // Another account at the provider already has this one.
             if u.oidc_sub.is_some() { fail forbidden("this email belongs to another account here") }
+            // Whoever takes an invite types in any email they like, and stays signed in to that account. So only the owner's
+            // email, which the server's settings name, shows whose account it is.
+            if !u.is_owner { fail conflict("there already is an account with this email, and nobody checked whose it is: sign in the way you did before, or ask the network's owner") }
             let linked = u.clone()
             linked.oidc_sub = .Some(sub.clone())
             c.store.update_user(linked)?

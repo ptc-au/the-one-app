@@ -17,8 +17,8 @@ priv const MAX_AGENTS: u64 = 32
 priv const TITLE_CHARS: u64 = 48
 priv const UNTITLED: str = "New session"
 
-/// What an agent is writing now. Nobody signed it, so it never goes in the database.
-priv struct LiveText { text: str, thinking: str }
+/// What an agent is writing now, on which device and since when. Nobody signed it, so it never goes in the database.
+priv struct LiveText { text: str, thinking: str, device: str = "", began_at: i64 = 0 }
 
 // --- Settings ---
 
@@ -83,21 +83,99 @@ pub fn Core.check_run_settings(mut c: Core, caller: one.core.world.Caller, n: No
     if from != to || text_or(now, "driver", "") != text_or(next, "driver", "") || text_or(now, "cwd", "") != text_or(next, "cwd", "") { c.need_not_running(c.session_of(n)?)? }
 }
 
-/// Whether `caller` may say what runs on `device`: its owner, and never an agent. A device that isn't here yet has no
-/// owner, so an admin of the session decides.
-priv fn Core.decides_for(mut c: Core, caller: one.core.world.Caller, id: str, device: str) -> bool needs { std.sys.Fs } fails { Fault } {
-    let user_id = match caller { .Server => return true, .Agent { .. } => return false, .User { user_id } => user_id.clone() }
-    let (is_mine, is_others) = (false, false)
+/// The settings of a Thing on a device that say what it runs and touches there.
+priv const DEVICE_SETTINGS: [str; 12] = ["device", "helper", "lists", "command", "args", "cwd", "pty", "transport", "path", "worktrees", "source", "code"]
+/// The settings of such a Thing that say who else it talks to, and with which secret.
+priv const REACH_SETTINGS: [str; 2] = ["url", "auth"]
+
+/// Whether Things with this `config_schema` belong to a device.
+priv fn has_device(config_schema_json: str) -> bool {
+    let .Some(fields) = object_of(config_schema_json).get_first_view("properties") else { return false }
+    fields.get_first_view("device").is_some()
+}
+
+/// One of `DEVICE_SETTINGS` as JSON, where all ways to leave it out are `null`. A `transport` only runs something as `stdio`.
+priv fn device_setting(config: std.json.Value, key: str) -> str {
+    let json = raw_at(config, key, "null")
+    if json == "\"\"" || json == "[]" || (key == "transport" && json != "\"stdio\"") { "null" } else { json }
+}
+
+/// Fails when `caller` may not have a Thing in or at `id` do what `next` says. A device does what its owner asks, and
+/// opening a widget is enough to ask. So whoever sets this for someone else's device gets to act as them there.
+///
+/// Only the device's owner sets it. Before there is a device, that's an admin of `id`. A device that isn't here yet could
+/// become anyone's, so naming one takes the network's owner. A session is only checked when it's made: `check_run_settings`
+/// does the rest.
+pub fn Core.check_device_settings(
+    mut c: Core, caller: one.core.world.Caller, id: str, type_id: str, title: str, now: std.json.Value, next: std.json.Value,
+) needs { std.sys.Fs } fails { Fault } {
+    let (from, to) = (text_or(now, "device", ""), text_or(next, "device", ""))
+    if c.runs_agents(type_id) {
+        if c.owner_of(person_of(caller), to)? == .SomeoneElse { fail forbidden("only the person whose device it is can start '${title}' there") }
+        return
+    }
+    if !c.may_be_on_device(type_id) { return }
+    for key in REACH_SETTINGS {
+        if raw_at(now, key, "null") != raw_at(next, key, "null") && c.role(caller, id)? < .Admin { fail forbidden("this needs the admin role to set the ${key} of '${title}'") }
+    }
+    for key in DEVICE_SETTINGS {
+        if device_setting(now, key) == device_setting(next, key) { continue }
+        for (settings, device) in [(now.clone(), from.clone()), (next.clone(), to.clone())] {
+            // Before or after this it does nothing on a device, so nobody has a say over that.
+            if DEVICE_SETTINGS.all({ k => device_setting(settings, k) == "null" }) { continue }
+            let may = if !device.is_empty() && c.owner_of(person_of(caller), device)? == .Nobody { c.is_network_owner(caller)? } else { c.decides_for(caller, id, device)? }
+            if !may { fail forbidden("only the person whose device runs '${title}' can set its ${key}") }
+        }
+    }
+}
+
+/// Whether Things of this type belong to a device. Nobody knows that of a type that isn't loaded, so those count too.
+priv fn Core.may_be_on_device(c: Core, type_id: str) -> bool { c.shape_of(type_id).on_device || !c.knows_type(type_id) }
+
+/// `asked` with the id of the caller's own device in place of its name, when that's the new `device` of a Thing on one. A
+/// name can be someone else's later, and an id can't.
+pub fn Core.with_device_id(mut c: Core, caller: one.core.world.Caller, type_id: str, now: std.json.Value, asked: StoredConfig) -> StoredConfig needs { std.sys.Fs } fails { Fault } {
+    let device = text_or(config_of(asked.config_toml, asked.data_json), "device", "")
+    if device.is_empty() || device == text_or(now, "device", "") || !(c.runs_agents(type_id) || c.may_be_on_device(type_id)) { return asked.clone() }
+    match c.find_device(person_of(caller), device)? {
+        .Some(d) if d.id != device => change_config(asked.config_toml, asked.data_json, object_of("{\"device\":${quoted(d.id)}}"))?,
+        _ => asked.clone(),
+    }
+}
+
+@derive(std.Eq)
+priv enum DeviceOwner { Them, SomeoneElse, Nobody }
+
+/// Whose device `device` is, by its id or name, seen from `user_id`.
+///
+/// An id is always the same person's, also before the device is approved and after it's revoked. A name goes by the
+/// approved devices. It's someone else's when any other person has it, or had it on a device that was in use: what was set
+/// up for that one must not go to whoever takes the name next. A name that's only on a device waiting for approval gives
+/// the person who picked it nothing.
+pub fn Core.owner_of(mut c: Core, user_id: str, device: str) -> DeviceOwner needs { std.sys.Fs } fails { Fault } {
+    if device.is_empty() { return .Nobody }
+    let (is_mine, is_others, is_asked, was_others) = (false, false, false, false)
     try {
         for u in c.store.list_users()? {
             for d in c.store.list_devices(u.id)? {
-                if d.status != "active" { continue }
-                if d.id == device { return u.id == user_id }
-                if d.name == device { if u.id == user_id { is_mine = true } else { is_others = true } }
+                if d.id == device { return if u.id == user_id { .Them } else { .SomeoneElse } }
+                if d.name != device { continue }
+                match d.status {
+                    "active" => if u.id == user_id { is_mine = true } else { is_others = true },
+                    "pending" => if u.id != user_id { is_asked = true },
+                    _ => if u.id != user_id && d.last_seen.is_some() { was_others = true },
+                }
             }
         }
     } catch { e => fail store_fault(e) }
-    !is_others && (is_mine || c.role(caller, id)? >= .Admin)
+    if is_others || (is_mine && was_others) || (!is_mine && is_asked) { .SomeoneElse } else if is_mine { .Them } else { .Nobody }
+}
+
+/// Whether `caller` may say what runs on `device`: its owner, and never an agent. A device that isn't here yet has no
+/// owner, so an admin of `id` decides.
+pub fn Core.decides_for(mut c: Core, caller: one.core.world.Caller, id: str, device: str) -> bool needs { std.sys.Fs } fails { Fault } {
+    let user_id = match caller { .Server => return true, .Agent { .. } => return false, .User { user_id } => user_id.clone() }
+    match c.owner_of(user_id, device)? { .Them => true, .SomeoneElse => false, .Nobody => c.role(caller, id)? >= .Admin }
 }
 
 /// The id a session's transcript is under. Its settings are a Thing inside it, which can be changed by its own id too.
@@ -197,19 +275,30 @@ pub fn Core.need_not_running(mut c: Core, id: str) needs { std.sys.Fs, std.sys.C
     if c.is_running(id)? { fail conflict("wait for the agent to finish, or stop it first") }
 }
 
-/// Whether a turn is open on a device that's connected. One whose device went away can still be moved.
+/// Whether an agent is at work on a device that's connected. One whose device went away can still be moved.
 pub fn Core.is_running(mut c: Core, id: str) -> bool needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
     let .Some(n) = c.node(id)? else { return false }
     c.is_online(text_or(n.config(), "device", "")) && c.has_open_turn(id)?
 }
 
-/// Puts a session in the archive. An agent at work there is told to stop first.
+/// Whether an agent runs there, or its device just got a message to start on.
+pub fn Core.is_at_work(mut c: Core, id: str) -> bool needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
+    let .Some(n) = c.node(id)? else { return false }
+    let device = text_or(n.config(), "device", "")
+    c.is_online(device) && (c.has_open_turn(id)? || c.is_taken(id, device)?)
+}
+
+/// Puts a session in the archive. An agent at work there is told to stop first. Only the person whose device it is can do
+/// that, so for anyone else the session stays.
 pub fn Core.archive_session(mut c: Core, who: Who, id: str) needs { Base } fails { Fault } {
     let n = c.need_session(who.caller, id)?
     let _ = c.need(who.caller, id, .Admin)?
-    if c.is_running(id)? { c.stop_from_shell(who, n, empty_object())? }
+    if c.is_at_work(id)? {
+        if !c.decides_for(who.caller, id, text_or(n.config(), "device", ""))? { fail conflict("an agent is still working in '${n.title}', and only the person whose device it is can stop it") }
+        c.stop_from_shell(who, n, empty_object())?
+    }
     let _ = c.memory.live.remove(id)
-    c.delete(who.caller, id)?
+    c.put_away(who.caller, n)?
 }
 
 /// Names a session after the first thing said in it, unless somebody already gave it a name.
@@ -249,7 +338,7 @@ pub fn Core.is_untitled(c: Core, title: str) -> bool {
 /// Something an agent waits for a person to allow or answer. `json` is what people see of it.
 priv struct WaitingRequest { id: str, json: str }
 
-/// A session's last turn, from what its device signed.
+/// A session's last turn, from what its device signed. An agent that woke up after its turn has it open again.
 priv struct TurnState { is_open: bool = false, started_at: i64 = 0, failed: bool = false, error: str = "", approvals: Vec<WaitingRequest> = [], questions: Vec<WaitingRequest> = [] }
 
 pub fn Core.turn_state(mut c: Core, id: str) -> TurnState needs { std.sys.Fs } fails { Fault } {
@@ -276,6 +365,10 @@ pub fn Core.turn_state(mut c: Core, id: str) -> TurnState needs { std.sys.Fs } f
             _ => (),
         }
     }
+    if !out.is_open && c.last_prompt_or_end(id)? is .Some(last) && last.is_end && c.wake_up_after(id, last.seq)? is .Some(woke) {
+        out.is_open = true
+        out.started_at = woke.at
+    }
     out
 }
 
@@ -283,6 +376,21 @@ pub fn Core.turn_state(mut c: Core, id: str) -> TurnState needs { std.sys.Fs } f
 priv fn approval_json(content: std.json.Value) -> str {
     let detail = raw_at(content, "detail", "null")
     "{\"id\":${quoted(text_or(content, "id", ""))},\"tool\":${quoted(text_or(content, "tool", text_or(content, "title", "")))},\"kind\":${quoted(text_or(content, "kind", "other"))},\"title\":${quoted(text_or(content, "title", ""))},\"command\":${quoted(text_or(content, "command", ""))},\"detail\":${detail},\"at\":${int_at(content, "at") ?? 0}}"
+}
+
+/// How long an answer has to come back from the device before someone can give it again. One can get lost on its way.
+priv const ANSWER_WAIT_MS: i64 = 30_000
+
+/// Fails when nobody waits for an answer to `request`, or it was just given.
+pub fn Core.need_waiting(mut c: Core, session_id: str, waiting: Vec<WaitingRequest>, request: str) needs { std.sys.Clock } fails { Fault } {
+    if !waiting.any({ r => r.id == request }) { fail conflict("the agent isn't waiting for this any more") }
+    if now_ms() - (c.memory.answered.lookup("${session_id}/${request}") ?? 0) < ANSWER_WAIT_MS { fail conflict("this was answered already") }
+}
+
+pub fn Core.note_answer(mut c: Core, session_id: str, request: str) needs { std.sys.Clock } {
+    let now = now_ms()
+    c.memory.answered.retain({ (_k: str, at: i64) -> bool => now - at < ANSWER_WAIT_MS })
+    c.memory.answered.insert("${session_id}/${request}", now)
 }
 
 /// `session.approve` with `{ request, allow, always }`: a person's answer to an agent on their own device. `always` also
@@ -293,11 +401,12 @@ pub fn Core.approve_from_shell(mut c: Core, who: Who, id: str, body: std.json.Va
     let request = need_text(body, "request")?
     let allow = need_bool(body, "allow")?
     let .Some(d) = c.find_device(who.user_id, text_or(n.config(), "device", ""))? else { fail forbidden("only the person whose device runs '${n.title}' can answer its agent") }
-    if !c.turn_state(n.id)?.approvals.any({ a => a.id == request }) { fail conflict("the agent isn't waiting for this any more") }
+    c.need_waiting(n.id, c.turn_state(n.id)?.approvals, request)?
     if !c.is_online(d.id) { fail offline(d.name) }
-    let command = std.json.encode(one.core.device_link.DeviceCommand.SessionApproval { session_id: n.id.clone(), request_id: request, approved: allow })
+    let command = std.json.encode(one.core.device_link.DeviceCommand.SessionApproval { session_id: n.id.clone(), request_id: request.clone(), approved: allow })
     let always = allow && (bool_at(body, "always") ?? false)
     let _ = c.post_to(d, "{\"type\":\"sign_and_run\",\"session_id\":${quoted(n.id)},\"user_id\":${quoted(who.user_id)},\"sent_at_ms\":${now_ms()},\"command\":${command},\"always\":${always}}")?
+    c.note_answer(n.id, request)
     c.audit(who.caller, if allow { "session.allow" } else { "session.deny" }, n.id)?
 }
 
@@ -314,10 +423,11 @@ pub fn Core.answer_from_shell(mut c: Core, who: Who, id: str, body: std.json.Val
         if !is_text { fail bad_request("the answer to '${m.key}' must be text or a list of texts") }
     }
     let .Some(d) = c.find_device(who.user_id, text_or(n.config(), "device", ""))? else { fail forbidden("only the person whose device runs '${n.title}' can answer its agent") }
-    if !c.turn_state(n.id)?.questions.any({ q => q.id == request }) { fail conflict("the agent isn't waiting for this any more") }
+    c.need_waiting(n.id, c.turn_state(n.id)?.questions, request)?
     if !c.is_online(d.id) { fail offline(d.name) }
-    let command = std.json.encode(one.core.device_link.DeviceCommand.SessionAnswer { session_id: n.id.clone(), request_id: request, answers_json: answers.encode() })
+    let command = std.json.encode(one.core.device_link.DeviceCommand.SessionAnswer { session_id: n.id.clone(), request_id: request.clone(), answers_json: answers.encode() })
     let _ = c.post_to(d, "{\"type\":\"sign_and_run\",\"session_id\":${quoted(n.id)},\"user_id\":${quoted(who.user_id)},\"sent_at_ms\":${now_ms()},\"command\":${command}}")?
+    c.note_answer(n.id, request)
     c.audit(who.caller, "session.answer", n.id)?
 }
 
@@ -578,9 +688,11 @@ pub fn Core.relay_live(mut c: Core, req: http.Request) -> http.Response needs { 
     let body = body_object(req)?
     let n = c.need(who.caller, need_text(body, "session_id")?, .Editor)?
     if !c.runs_agents(n.type_id) { fail bad_request("'${n.title}' isn't a session") }
-    let _ = c.own_device(who.user_id, text_or(n.config(), "device", ""))?
-    let live = LiveText { text: last_part(text_or(body, "text", "")), thinking: last_part(text_or(body, "thinking", "")) }
-    if (live.text.is_empty() && live.thinking.is_empty()) || !c.has_open_turn(n.id)? { let _ = c.memory.live.remove(n.id) } else { c.memory.live.insert(n.id, live) }
+    let d = c.own_device(who.user_id, text_or(n.config(), "device", ""))?
+    let began_at = match c.memory.live.get_view(n.id) { .Some(l) => l.began_at, .None => now_ms() }
+    let live = LiveText { text: last_part(text_or(body, "text", "")), thinking: last_part(text_or(body, "thinking", "")), device: d.id.clone(), began_at }
+    // After a turn, this is how an agent that woke up is first heard of. Before the first one there's nobody to wake.
+    if (live.text.is_empty() && live.thinking.is_empty()) || c.last_prompt_or_end(n.id)? is .None { let _ = c.memory.live.remove(n.id) } else { c.memory.live.insert(n.id, live) }
     done()
 }
 
@@ -590,7 +702,7 @@ priv fn last_part(said: str) -> str {
 }
 
 /// `POST /relay/catalog` with `{ device_id, catalog: [{ driver, title, ready, problem, modes, models }] }`: the agents a
-/// device has. Core passes them on as they are.
+/// device has. Core passes them on as they are, with the `default_model` of those that don't name one.
 pub fn Core.relay_catalog(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
     let who = c.signed_in(req)?
     need_person(who)?
@@ -602,10 +714,19 @@ pub fn Core.relay_catalog(mut c: Core, req: http.Request) -> http.Response needs
     let out: Vec<str> = []
     for a in agents {
         let _ = need_text(a, "driver")?
-        out.push(merge_objects(a, object_of("{\"device\":${quoted(d.id)}}")).encode())
+        let usual = default_model(a)
+        out.push(merge_objects(a, object_of("{\"device\":${quoted(d.id)}${if usual.is_empty() { "" } else { ",\"default_model\":${quoted(usual)}" }}}")).encode())
     }
     c.memory.catalogs.insert(d.id, out)
     done()
+}
+
+/// The model an agent uses when nobody picks one: what its device says, or else the first it lists. `""` when the list has
+/// a default of its own, because only the agent knows which model that is.
+priv fn default_model(agent: std.json.Value) -> str {
+    if text_at(agent, "default_model") is .Some(named) { return named }
+    let models = items(agent, "models") ?? []
+    if models.is_empty() || models.any({ m => text_or(m, "id", "") == "" || text_or(m, "id", "") == "default" }) { "" } else { text_or(models[0], "id", "") }
 }
 
 /// The agents on this person's own devices.

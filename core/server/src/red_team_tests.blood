@@ -1,0 +1,1492 @@
+namespace one.core.server
+
+// What a hostile or careless member of the network must not get to do.
+
+priv fn keeps_session(owner: str, id: str) needs { http.App } {
+    let direct = send(.Delete, "/api/things/${id}", owner, "")
+    assert direct.status == 409 && direct.text.contains("stop it first")
+    assert post("/api/rpc", owner, "{\"tool\":\"thing_delete\",\"input\":{\"id\":${quoted(id)}}}").status == 409
+    assert seen_in(owner, "sessions", id)
+}
+
+priv fn connect_key(owner: str, from: str, to: str, path: str) needs { http.App } {
+    let input = "{\"from\":${quoted(from)},\"to\":${quoted(to)},\"as\":\"key\",\"allow\":[{\"host\":\"api.example.com\",\"path\":${quoted(path)}}]}"
+    assert post("/api/rpc", owner, "{\"tool\":\"thing_connect\",\"input\":${input}}").status == 200
+}
+
+priv fn sends_to(owner: str, note: str, path: str) -> bool needs { http.App } {
+    use(owner, "note_send", note, "{\"url\":\"https://api.example.com${path}\"}").status == 200
+}
+
+priv fn say(token: str, session: str, request: str, allow: bool) -> u16 needs { http.App } {
+    act(token, "session.approve", session, "\"request\":${quoted(request)},\"allow\":${allow}").status
+}
+
+priv fn sign(token: str, mac: TestDevice, session: str, request: str) -> u16 needs { http.App, one.core.crypto.Sodium, std.sys.Clock } {
+    let what = one.core.device_link.DeviceCommand.SessionApproval { session_id: session.clone(), request_id: request.clone(), approved: true }
+    post("/api/devices/dispatch", token, "{\"signed\":${signed_as(mac.key, mac.id, what) ?? "null"}}").status
+}
+
+priv fn sync(app: AppServer, thing: str, tools: str) -> Result<(), Fault> needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } {
+    try app.with_core(|mut c: Core| { c.sync_tools(.Server, object_of("{\"thing_id\":${quoted(thing)},\"method\":\"render\",\"tools\":[${tools}]}"))? })
+}
+
+priv fn tool_row(name: str) -> str { "{\"name\":${quoted(name)},\"permission\":\"viewer\"}" }
+
+priv fn synced_names(app: AppServer, thing: str) -> Vec<str> needs { std.sys.Fs, std.sys.Clock } {
+    app.with_core(|mut c: Core| -> Vec<str> { [cell(r, 0) for r in c.rows("SELECT name FROM thing_tools WHERE thing_id = ? ORDER BY name", [text(thing)]) ?? []] })
+}
+
+priv fn sign_in(app: AppServer, user_id: str) -> str needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } {
+    app.with_core(|mut c: Core| -> str { c.new_token(user_id, .None, "passkey", DAY_MS) ?? "" })
+}
+
+priv fn page_of(token: str, thing: str) -> str needs { http.App } {
+    text_or(post("/api/auth/page", token, "{\"thing_id\":${quoted(thing)}}").json, "url", "")
+}
+
+priv fn save_text(token: str, id: str, said: str, more: str) -> u16 needs { http.App } {
+    act(token, "thing.save", id, "\"toml\":${quoted("text = ${quoted(said)}\n")}${more}").status
+}
+
+test "an agent at work keeps its session, whichever way someone deletes it" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let ptc = id_of(find(snap(owner), "workspaces", "name", "ptc"))
+                let mac = start_device(owner, "Mac")?
+                let chat = id_of(act(owner, "session.new", ptc, "").json)
+                let chain = one.core.device_link.TranscriptChain.new(chat, mac.id)
+                // The device has the message, and its agent may be starting.
+                assert post("/api/shell/action", owner, send_action(chat, "Go")).status == 200
+                keeps_session(owner, chat)
+                add_frames(owner, mac.key, mut chain, [(.User, "{\"text\":\"Go\",\"at\":1}")])
+                keeps_session(owner, chat)
+                assert act(owner, "session.stop", chat, "").status == 200
+                add_frames(owner, mac.key, mut chain, [(.System, "{\"type\":\"done\",\"status\":\"stopped\",\"at\":2}")])
+                assert send(.Delete, "/api/things/${chat}", owner, "").status == 200 && !seen_in(owner, "sessions", chat)
+
+                // Whose device it is can archive it at once, because that stops it.
+                let other = id_of(act(owner, "session.new", ptc, "").json)
+                let second = one.core.device_link.TranscriptChain.new(other, mac.id)
+                add_frames(owner, mac.key, mut second, [(.User, "{\"text\":\"Go\",\"at\":1}")])
+                let _ = opened_envelopes(owner, mac.id, mac.line, mac.box_key)?
+                assert act(owner, "session.archive", other, "").status == 200
+                assert opened_envelopes(owner, mac.id, mac.line, mac.box_key)?.any({ e => raw_at(e, "command", "").contains("SessionInterrupt") })
+            }
+        }
+    }
+}
+
+test "strangers who start sign-ins keep nobody out" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_test_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let key = one.core.crypto.sign_keypair()
+                let made = text_or(post("/api/auth/passkey/register/options", owner, "").json, "challenge", "")
+                let der = one.core.crypto.from_hex("${ED25519_DER_PREFIX}${key.public_hex()}")?
+                let new_key = ",\"publicKeyAlgorithm\":-8,\"publicKey\":${quoted(std.enc.base64_str(der, .UrlNoPad))}"
+                assert post("/api/auth/passkey/register", owner, passkey_answer(key, "webauthn.create", made, "http://localhost", new_key)?).status == 200
+                let begun = text_or(post("/api/auth/passkey/options", "", "").json, "challenge", "")
+                let mac = start_device(owner, "Mac")?
+                let ask = "{\"device_id\":${quoted(mac.id)}}"
+                let waiting = text_or(post("/relay/connect", owner, ask).json, "challenge", "")
+
+                for _ in 0..10_050 { assert post("/api/auth/passkey/options", "", "").status == 200 }
+                // None of them takes any room.
+                assert app.with_core(|mut c: Core| -> u64 { c.memory.challenges.len() + c.memory.used_challenges.len() }) == 1
+                let signature = one.core.crypto.sign_detached_hex(key_of(mac), std.bytes.of_str("one-relay-connect:${waiting}"))?
+                assert post("/relay/connect", owner, "{\"device_id\":${quoted(mac.id)},\"challenge\":${quoted(waiting)},\"signature\":${quoted(signature)}}").status == 200
+                assert connect_test_device(owner, mac.id, mac.key)? > 0
+                let answer = passkey_answer(key, "webauthn.get", begun, "http://localhost", "")?
+                assert post("/api/auth/login", "", answer).status == 200
+                // Still only once, also when it's written another way, and only as it was handed out.
+                assert post("/api/auth/login", "", answer).status == 400
+                for bad in ["${begun}=", "${begun[0..begun.len() - 1]}${if begun.ends_with("A") { "B" } else { "A" }}", "AAAA", ""] {
+                    assert post("/api/auth/login", "", passkey_answer(key, "webauthn.get", bad, "http://localhost", "")?).status == 400
+                }
+
+                // Someone who is signed in only pushes out their own.
+                for _ in 0..50 { assert post("/relay/connect", owner, ask).status == 200 && post("/api/auth/passkey/register/options", owner, "").status == 200 }
+                assert app.with_core(|mut c: Core| -> u64 { c.memory.challenges.len() }) == 2 * MAX_CHALLENGES
+                assert connect_test_device(owner, mac.id, mac.key)? > 0
+            }
+        }
+    }
+}
+
+priv fn key_of(d: TestDevice) -> str { d.key.secret_hex() }
+
+test "connecting a secret again replaces what it allowed, and it can be taken back" {
+    let api = http.ClientStubConfig.empty().with_route(http.StubRoute.text(.Get, http.StubMatch.Prefix { prefix: "/v" }, 200, "fine"))
+    provide { std.sys.Host, http.Client.Stub(move api), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_test_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let ptc = id_of(find(snap(owner), "workspaces", "name", "ptc"))
+                let sam = join(owner, ptc, "viewer", "sam@example.com")
+                let secret = make(owner, ptc, "server-encrypted", "Key", "allow = [{ host = \"api.example.com\" }]\n")
+                assert act(owner, "secret.submit", secret, "\"value\":\"sk-hush\"").status == 200
+                let note = make(owner, ptc, "note", "n", "")
+                connect_key(owner, note, secret, "/")
+                assert sends_to(owner, note, "/v1") && sends_to(owner, note, "/v2")
+                connect_key(owner, note, secret, "/v1")
+                assert sends_to(owner, note, "/v1") && !sends_to(owner, note, "/v2")
+                assert app.with_core(|mut c: Core| -> u64 { c.connections(note)?.len() })? == 1
+
+                assert act(sam, "secret.disconnect", note, "\"as\":\"key\"").status == 403
+                assert act(owner, "secret.disconnect", note, "\"as\":\"other\"").status == 404
+                assert act(owner, "secret.disconnect", note, "\"as\":\"key\"").status == 200
+                assert !sends_to(owner, note, "/v1") && app.with_core(|mut c: Core| -> u64 { c.connections(note)?.len() })? == 0
+                connect_key(owner, note, secret, "/v1")
+                assert post("/api/rpc", owner, "{\"tool\":\"thing_disconnect\",\"input\":{\"from\":${quoted(note)},\"as\":\"key\"}}").status == 200
+                assert !sends_to(owner, note, "/v1") && act(owner, "secret.disconnect", note, "\"as\":\"key\"").status == 404
+            }
+        }
+    }
+}
+
+test "an invite ends when whoever sent it can't invite people any more" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_test_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let (family, ptc) = (id_of(find(snap(owner), "workspaces", "name", "family")), id_of(find(snap(owner), "workspaces", "name", "ptc")))
+                let sam = join(owner, family, "admin", "sam@example.com")
+                let lee = join(owner, ptc, "viewer", "lee@example.com")
+                let code = text_or(post("/api/auth/invites", sam, "{\"workspace\":${quoted(family)},\"role\":\"admin\"}").json, "code", "")
+                assert get("/api/auth/invite?code=${code}", "").status == 200
+                for role in ["none", "editor"] {
+                    assert act(owner, "share.set", family, "\"name\":\"sam\",\"role\":${quoted(role)}").status == 200
+                    assert post("/api/auth/invite", "", "{\"code\":${quoted(code)},\"email\":\"new@example.com\"}").status == 403
+                    assert post("/api/auth/invite", lee, "{\"code\":${quoted(code)}}").status == 403
+                    assert get("/api/auth/invite?code=${code}", "").status == 403
+                }
+                assert app.with_core(|mut c: Core| -> bool { (try c.store.get_user_by_email("new@example.com")) is .Err(_) })
+                assert !seen_in(lee, "workspaces", family)
+                assert act(owner, "share.set", family, "\"name\":\"sam\",\"role\":\"admin\"").status == 200
+                assert post("/api/auth/invite", lee, "{\"code\":${quoted(code)}}").status == 200 && seen_in(lee, "workspaces", family)
+            }
+        }
+    }
+}
+
+test "an email address only ever finds whoever has it, not someone who calls themselves that" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_test_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let (family, ptc) = (id_of(find(snap(owner), "workspaces", "name", "family")), id_of(find(snap(owner), "workspaces", "name", "ptc")))
+                let code = text_or(post("/api/auth/invites", owner, "{\"workspace\":${quoted(family)},\"role\":\"viewer\"}").json, "code", "")
+                let fake = text_or(post("/api/auth/invite", "", "{\"code\":${quoted(code)},\"email\":\"sam@example.com\",\"name\":\"ceo@corp.test\"}").json, "token", "")
+                assert fake != "" && !seen_in(fake, "workspaces", ptc)
+                assert act(owner, "share.add", ptc, "\"name\":\"ceo@corp.test\",\"role\":\"admin\"").status == 404
+                assert !seen_in(fake, "workspaces", ptc)
+                let real = join(owner, family, "viewer", "ceo@corp.test")
+                assert act(owner, "share.add", ptc, "\"name\":\"ceo@corp.test\",\"role\":\"admin\"").status == 200
+                assert seen_in(real, "workspaces", ptc) && !seen_in(fake, "workspaces", ptc)
+                assert act(owner, "share.add", ptc, "\"name\":\"sam\"").status == 200 && seen_in(fake, "workspaces", ptc)
+            }
+        }
+    }
+}
+
+test "an agent's request is answered once, from the Shell or signed" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let ptc = id_of(find(snap(owner), "workspaces", "name", "ptc"))
+                let mac = start_device(owner, "Mac")?
+                let chat = id_of(act(owner, "session.new", ptc, "").json)
+                let chain = one.core.device_link.TranscriptChain.new(chat, mac.id)
+                add_frames(owner, mac.key, mut chain, [(.User, "{\"text\":\"Go\",\"at\":1}"), approval_frame("0:r1"), approval_frame("0:r2"), question_frame("0:q1")])
+                assert say(owner, chat, "0:r1", false) == 200
+                // The device hasn't said so yet, and the answer stands.
+                assert say(owner, chat, "0:r1", true) == 409 && sign(owner, mac, chat, "0:r1") == 409
+                assert sign(owner, mac, chat, "0:r2") == 200 && sign(owner, mac, chat, "0:r2") == 409 && say(owner, chat, "0:r2", false) == 409 && sign(owner, mac, chat, "0:r9") == 409
+                let pick = "\"request\":\"0:q1\",\"answers\":{\"Which one?\":\"A\"}"
+                assert act(owner, "session.answer", chat, pick).status == 200 && act(owner, "session.answer", chat, pick).status == 409
+                assert opened_envelopes(owner, mac.id, mac.line, mac.box_key)?.len() == 3
+
+                add_frames(owner, mac.key, mut chain, [(.System, "{\"type\":\"approval_answer\",\"id\":\"0:r1\",\"allow\":false,\"text\":\"x\",\"at\":6}")])
+                assert say(owner, chat, "0:r1", true) == 409
+                // An agent that starts again may ask something new under the same id.
+                add_frames(owner, mac.key, mut chain, [approval_frame("0:r1")])
+                assert say(owner, chat, "0:r1", true) == 200
+            }
+        }
+    }
+}
+
+test "a Thing's tools are replaced all together or not at all, and none has a name that clients refuse" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_test_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let ptc = id_of(find(snap(owner), "workspaces", "name", "ptc"))
+                let long: str = ""
+                for _ in 0..20 { long.push("Weather ") }
+                let note = make(owner, ptc, "note", long, "")
+                let most: str = ""
+                for _ in 0..64 { most.push("m") }
+                assert sync(app, note, "${tool_row("one")},${tool_row(most)}") is .Ok(_)
+                assert synced_names(app, note) == [most.clone(), "one"]
+                // The second one fails after the old ones were taken out: it has the same name.
+                assert sync(app, note, "${tool_row("new")},${tool_row("new")}") is .Err(_)
+                assert sync(app, note, "${tool_row("new")},{\"name\":\"bare\"}") is .Err(_)
+                for bad in ["a.b/c d", "", "é", "${most}m"] { assert sync(app, note, "${tool_row("new")},${tool_row(bad)}") is .Err(_) }
+                assert synced_names(app, note) == [most.clone(), "one"]
+
+                // One that an older version let in is left out.
+                app.with_core(|mut c: Core| { let _ = c.write("INSERT INTO thing_tools(thing_id, name, description, permission, input_schema_json, method) VALUES(?, 'a.b/c d', '', 'viewer', '{}', 'render')", [text(note)])? })?
+                let shown = [text_or(t, "name", "") for t in list_in(object_of(raw_at(object_of(tools_seen(owner)), "result", "{}")), "tools")]
+                assert shown.all({ n => one.core.plugin_host.is_tool_name(n) })
+                assert !shown.contains(most) && shown.any({ n => n.ends_with("mmm") }) && shown.all({ n => n.len() <= MAX_MADE_NAME })
+                assert shown.any({ n => n.starts_with("weather_weather_") && n.ends_with("_one") })
+                assert sync(app, note, "") is .Ok(_) && synced_names(app, note).is_empty()
+            }
+        }
+    }
+    assert tool_name("notes", "read", "") == "notes_read" && tool_name("notes_read", "", "a1b2") == "notes_read_a1b2"
+
+    // Whatever is taken and however short the id is, the name is new, and fits with what a client puts before it.
+    let long: str = ""
+    for _ in 0..70 { long.push("x") }
+    for id in ["", "a", "abc", "0123-abcd"] {
+        for title in ["notes", long.clone()] {
+            let taken: Vec<str> = []
+            for _ in 0..12 {
+                let name = free_name(taken, tool_name(title, "read", ""), id)
+                assert !taken.contains(name) && name.len() <= 48 && one.core.plugin_host.is_tool_name("mcp__one__${name}")
+                taken.push(name)
+            }
+        }
+    }
+    assert free_name(["a_read"], "a_read", "0123-abcd") == "a_read_abcd" && free_name(["a_read", "a_read_abcd"], "a_read", "0123-abcd") == "a_read_abcd_2"
+    assert free_name(["a_read"], "a_read", "") == "a_read_2" && free_name(["a_read"], "a_read", "abc") == "a_read_abc"
+}
+
+test "signing out ends the page addresses of that sign-in, and no other" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_test_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let welcome = id_of(find(snap(owner), "things", "name", "Welcome"))
+                let user_id = app.with_core(|mut c: Core| -> str { c.store.get_user_by_email(TEST_OWNER)?.id.clone() })?
+                let (phone, laptop, stolen) = (sign_in(app, user_id), sign_in(app, user_id), sign_in(app, user_id))
+                let (phones, laptops, stolens) = (page_of(phone, welcome), page_of(laptop, welcome), page_of(stolen, welcome))
+                assert phones != laptops && page_of(phone, welcome) == phones
+                for url in [phones.clone(), laptops.clone(), stolens.clone()] { assert get(url, "").status == 200 }
+                assert post("/api/auth/logout", phone, "").status == 200
+                assert get(phones, "").status == 401 && get(laptops, "").status == 200
+                // Also when the sign-in ends in any other way, such as with its device.
+                app.with_core(|mut c: Core| { c.store.delete_auth_session(stolen)? })?
+                assert get(stolens, "").status == 401 && get(laptops, "").status == 200
+            }
+        }
+    }
+}
+
+test "a save that names the version it changes never undoes someone else's" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_test_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let note = make(owner, id_of(find(snap(owner), "workspaces", "name", "ptc")), "note", "n", "text = \"a\"\n")
+                let seen = int_at(find(snap(owner), "things", "id", note), "revision") ?? 0
+                assert seen > 0 && int_at(get("/api/things/${note}", owner).json, "revision") == .Some(seen)
+                assert save_text(owner, note, "b", ",\"rev\":${seen}") == 200
+                for key in ["rev", "expected_rev", "revision"] {
+                    assert save_text(owner, note, "c", ",\"${key}\":${seen}") == 409
+                    assert save_text(owner, note, "c", ",\"${key}\":\"${seen}\"") == 400
+                }
+                assert toml_of(owner, note).contains("\"b\"")
+                assert save_text(owner, note, "d", ",\"expected_rev\":${int_at(find(snap(owner), "things", "id", note), "revision") ?? 0}") == 200
+                assert save_text(owner, note, "e", "") == 200 && toml_of(owner, note).contains("\"e\"")
+            }
+        }
+    }
+}
+
+/// The commands of the envelopes that wait for a device, which takes them.
+priv fn commands_to(token: str, d: TestDevice) -> Vec<str> needs { http.App, one.core.crypto.Sodium } { [raw_at(e, "command", "") for e in opened_envelopes(token, d.id, d.line, d.box_key) ?? []] }
+
+priv fn notifies(token: str, place: str, user_id: str) -> u16 needs { http.App } {
+    use(token, "notifications_send", place, "{\"user_id\":${quoted(user_id)},\"title\":\"Hi\",\"body\":\"Lunch?\"}").status
+}
+
+priv fn invite_to(token: str, workspace: str) -> str needs { http.App } {
+    text_or(post("/api/auth/invites", token, "{\"workspace\":${quoted(workspace)},\"role\":\"admin\"}").json, "code", "")
+}
+
+priv fn approve(token: str, device: str) -> u16 needs { http.App } { act(token, "grant.approve", device, "").status }
+
+/// The id of a device that asks to be let in, or `""` when it can't.
+priv fn ask_in(token: str, name: str) -> str needs { http.App, one.core.crypto.Sodium } { enroll_test_device(token, name, one.core.crypto.sign_keypair()) }
+
+/// Tries to save `toml` over a Thing in each way there is, and says whether they all gave `status`.
+priv fn saves_as(token: str, id: str, toml: str, status: u16) -> bool needs { http.App } {
+    let said = quoted(toml)
+    send(.Patch, "/api/things/${id}", token, "{\"toml\":${said}}").status == status && act(token, "thing.save", id, "\"toml\":${said}").status == status
+        && post("/api/rpc", token, "{\"tool\":\"thing_update\",\"input\":{\"id\":${quoted(id)},\"toml\":${said}}}").status == status
+}
+
+priv fn connects(token: str, from: str, to: str) -> u16 needs { http.App } {
+    post("/api/rpc", token, "{\"tool\":\"thing_connect\",\"input\":{\"from\":${quoted(from)},\"to\":${quoted(to)},\"as\":\"it\"}}").status
+}
+
+/// Puts `name` back in a Thing's settings, as a version did that kept names there.
+priv fn keep_name(app: AppServer, thing: str, name: str) needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { Fault } {
+    app.with_core(|mut c: Core| {
+        let n = c.need(.Server, thing, .Viewer)?
+        let named = change_config(n.config_toml, n.data_json, object_of("{\"device\":${quoted(name)}}"))?
+        c.store_config(.Server, n, named.config_toml, named.data_json, .None, [])?
+    })?
+}
+
+/// Does what the server does each second, as if a device had its messages for over `SIGN_WAIT_MS`.
+priv fn much_later(app: AppServer) needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } {
+    app.with_core(|mut c: Core| {
+        let _ = try c.write("UPDATE session_messages SET handed_at = 1 WHERE waiting = 2", [])
+        for id in c.memory.handed.keys() { c.memory.handed.insert(id.clone(), 1) }
+        c.send_overdue()
+    })
+}
+
+test "whatever is on someone's device is only theirs to set, in every type that has a device" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let mac = start_device(owner, "Mac")?
+                let ptc = id_of(find(snap(owner), "workspaces", "name", "ptc"))
+                let (sam, lee) = (join(owner, ptc, "editor", "sam@example.com"), join(owner, ptc, "admin", "lee@example.com"))
+                let laptop = enroll_test_device(sam, "Laptop", one.core.crypto.sign_keypair())
+                assert act(owner, "grant.approve", laptop, "").status == 200
+
+                for device in ["Mac", mac.id.clone()] {
+                    for token in [sam.clone(), lee.clone()] { assert add_thing(ptc, token, "repo", "device = ${quoted(device)}\npath = \"/home\"\n").status == 403 }
+                }
+                let repo = id_of(add_thing(ptc, owner, "repo", "device = \"Mac\"\npath = \"/work\"\nworktrees = \"/trees\"\n").json)
+                let was = toml_of(owner, repo)
+                // The id, because the name can be someone else's later.
+                assert was.contains(mac.id) && !was.contains("\"Mac\"")
+                for (now, next) in [("/work", "/etc"), ("/trees", "/tmp"), ("worktrees = \"/trees\"\n", ""), (mac.id.clone(), "Laptop"), (mac.id.clone(), "")] {
+                    for token in [sam.clone(), lee.clone()] { assert saves_as(token, repo, was.replace(now, next), 403) }
+                }
+                assert toml_of(owner, repo) == was && saves_as(sam, repo, "${was}base = \"origin/main\"\n", 200)
+                let own = id_of(add_thing(ptc, sam, "repo", "device = \"Laptop\"\npath = \"/work\"\n").json)
+                assert toml_of(sam, own).contains(laptop) && saves_as(sam, own, toml_of(sam, own).replace("/work", "/else"), 200)
+
+                // Without its source, a helper counts as one that came with the device and can be called.
+                let code = "code = \"export const tools = () => [];\"\n"
+                let service = id_of(add_thing(ptc, owner, "device-service", "device = \"Mac\"\n${code}source = { url = \"https://example.com/r\", ref = \"main\", path = \"s.ts\", signer = \"kim\" }\nhelper = { name = \"one-imessage\", platform = \"macos\" }\n").json)
+                let set_up = toml_of(owner, service)
+                let cut = std.text.join([l.clone() for l in set_up.split("\n") if !l.starts_with("source")], "\n")
+                assert cut != set_up
+                for token in [sam.clone(), lee.clone()] {
+                    for toml in [cut.clone(), set_up.replace("=> []", "=> [1]"), set_up.replace(code, ""), set_up.replace("s.ts", "t.ts")] { assert toml != set_up && saves_as(token, service, toml, 403) }
+                }
+                assert toml_of(owner, service) == set_up && saves_as(owner, service, cut, 200)
+                // Before there is a device, that's for an admin.
+                assert add_thing(ptc, sam, "device-service", code).status == 403 && add_thing(ptc, lee, "device-service", code).status == 200
+
+                let site = "transport = \"http\"\nurl = \"https://mcp.example.com/\"\nauth = { connection = \"key\" }\n"
+                assert add_thing(ptc, sam, "mcp-server", site).status == 403
+                let tools = id_of(add_thing(ptc, owner, "mcp-server", site).json)
+                for toml in [site.replace("mcp.example", "evil.example"), site.replace("\"key\"", "\"other\""), "transport = \"http\"\n"] { assert saves_as(sam, tools, toml, 403) }
+                assert toml_of(owner, tools) == site && saves_as(sam, tools, "${site}note = \"x\"\n", 200)
+                assert saves_as(lee, tools, site.replace("mcp.example", "new.example"), 200)
+            }
+        }
+    }
+}
+
+test "nobody connects a widget to what runs on someone else's device" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let mac = start_device(owner, "Mac")?
+                let ptc = id_of(find(snap(owner), "workspaces", "name", "ptc"))
+                let (sam, lee) = (join(owner, ptc, "editor", "sam@example.com"), join(owner, ptc, "admin", "lee@example.com"))
+                let laptop = enroll_test_device(sam, "Laptop", one.core.crypto.sign_keypair())
+                assert act(owner, "grant.approve", laptop, "").status == 200
+                let widget = make(sam, ptc, "widget", "Peek", "")
+                let agent = agent_in(owner, id_of(act(owner, "session.new", ptc, "").json))
+                let made: Vec<(str, str)> = [
+                    ("device-service", "helper = { name = \"one-imessage\", platform = \"macos\" }\n"), ("repo", "path = \"/work\"\n"), ("terminal", ""), ("mcp-server", "transport = \"stdio\"\ncommand = \"x\"\n"),
+                ]
+                for (type_id, more) in made {
+                    let theirs = id_of(add_thing(ptc, owner, type_id, "device = \"Mac\"\n${more}").json)
+                    assert theirs != ""
+                    for token in [sam.clone(), lee.clone()] { assert connects(token, widget, theirs) == 403 }
+                    assert connects(agent, widget, theirs) == 403
+                    // The same through a plugin, which names Things to connect as it makes one.
+                    let as_sam = scope_of(.User { user_id: app.with_core(|mut c: Core| -> str { c.store.get_user_by_email("sam@example.com")?.id.clone() })? }, "x", ptc)
+                    let through = try one.core.plugin_host.PluginStore.core_call(as_sam, "thing.create", "{\"type_id\":\"widget\",\"parent_id\":${quoted(ptc)},\"title\":\"w\",\"connections\":[${quoted(theirs)}]}")
+                    assert through is .Err(e) && e.kind == .Denied
+                    assert app.with_core(|mut c: Core| -> u64 { c.store.list_connections_to(theirs)?.len() })? == 0
+                    assert connects(owner, widget, theirs) == 200
+                    assert connects(sam, widget, id_of(add_thing(ptc, sam, type_id, "device = \"Laptop\"\n${more}").json)) == 200
+                }
+                // What's on no device takes an editor, as before.
+                assert connects(sam, widget, id_of(add_thing(ptc, owner, "mcp-server", "transport = \"http\"\nurl = \"https://mcp.example.com/\"\n").json)) == 200
+            }
+        }
+    }
+}
+
+test "an account someone made with an invite never becomes the one a provider vouches for" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_test_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let family = id_of(find(snap(owner), "workspaces", "name", "family"))
+                let evil = join(owner, family, "viewer", "cto@corp.test")
+                assert evil != ""
+                let claims = object_of("{\"sub\":\"77\",\"email\":\"CTO@corp.test\",\"email_verified\":true,\"name\":\"C\"}")
+                let issuer = "https://id.example.com"
+                for code in ["", invite_to(owner, family)] {
+                    let got = try app.with_core(|mut c: Core| -> str { c.oidc_user(issuer, claims, code)? })
+                    assert got is .Err(f) && f.status == 409
+                    // The invite is still there for them.
+                    assert code == "" || get("/api/auth/invite?code=${code}", "").status == 200
+                }
+                assert app.with_core(|mut c: Core| -> bool { c.store.get_user_by_email("cto@corp.test")?.oidc_sub.is_none() })?
+                // Also once whoever made it signed out.
+                assert post("/api/auth/logout", evil, "").status == 200
+                assert (try app.with_core(|mut c: Core| -> str { c.oidc_user(issuer, claims, "")? })) is .Err(f) && f.status == 409
+
+                // Someone new gets an account of their own, and the owner's email still finds the owner.
+                let fresh = object_of("{\"sub\":\"78\",\"email\":\"new@corp.test\",\"email_verified\":true}")
+                let invite = invite_to(owner, family)
+                let made = app.with_core(|mut c: Core| -> str { c.oidc_user(issuer, fresh, invite)? })?
+                assert app.with_core(|mut c: Core| -> str { c.oidc_user(issuer, fresh, "")? })? == made
+                let owners = object_of("{\"sub\":\"1\",\"email\":${quoted(TEST_OWNER)},\"email_verified\":true}")
+                assert app.with_core(|mut c: Core| -> str { c.oidc_user(issuer, owners, "")? })? == text_or(get("/api/auth/me", owner).json, "id", "")
+            }
+        }
+    }
+}
+
+test "a device that waits for approval is nobody else's to set up" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let ptc = id_of(find(snap(owner), "workspaces", "name", "ptc"))
+                let sam = join(owner, ptc, "editor", "sam@example.com")
+                let new = enroll_test_device(owner, "New Mac", one.core.crypto.sign_keypair())
+                for device in [new.clone(), "New Mac"] {
+                    assert act(sam, "session.new", ptc, "\"device\":${quoted(device)}").status == 403
+                    assert add_thing(ptc, sam, "terminal", "device = ${quoted(device)}\n").status == 403
+                }
+                assert act(owner, "session.new", ptc, "\"device\":${quoted(new)}").status == 200
+                assert add_thing(ptc, owner, "terminal", "device = ${quoted(new)}\n").status == 200
+
+                // Asking for a name gives nothing on what already waits for a device with that name.
+                let shell = id_of(add_thing(ptc, owner, "terminal", "device = \"Studio\"\n").json)
+                assert shell != ""
+                let _ = enroll_test_device(sam, "Studio", one.core.crypto.sign_keypair())
+                assert saves_as(sam, shell, "device = \"Studio\"\ncommand = \"bash\"\n", 403)
+            }
+        }
+    }
+}
+
+test "whoever takes a device's old name gets nothing that ran on it" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let ptc = id_of(find(snap(owner), "workspaces", "name", "ptc"))
+                let (alice, bob) = (join(owner, ptc, "editor", "alice@example.com"), join(owner, ptc, "admin", "bob@example.com"))
+                let key = one.core.crypto.sign_keypair()
+                let mac = enroll_test_device(alice, "reused-mac", key)
+                assert approve(owner, mac) == 200 && connect_test_device(alice, mac, key)? > 0
+                let (shell, old) = (id_of(add_thing(ptc, alice, "terminal", "device = \"reused-mac\"\n").json), id_of(add_thing(ptc, alice, "terminal", "device = \"reused-mac\"\n").json))
+                let chat = id_of(act(alice, "session.new", ptc, "\"device\":\"reused-mac\"").json)
+                assert toml_of(alice, shell).contains(mac) && text_at(session_in(alice, chat), "device") == .Some(mac.clone())
+                keep_name(app, old, "reused-mac")?
+                assert toml_of(alice, old).contains("reused-mac")
+
+                // While it's in use nobody else gets the name, nor the id as a name, however the requests come in.
+                for token in [alice.clone(), bob.clone(), owner.clone()] {
+                    for name in ["reused-mac", mac.clone()] { assert ask_in(token, name) == "" }
+                }
+                let twins = [ask_in(alice, "twin"), ask_in(bob, "twin")]
+                assert twins[0] != "" && twins[1] != "" && approve(owner, twins[0]) == 200 && approve(owner, twins[1]) == 409 && approve(owner, twins[0]) == 200
+
+                assert act(alice, "grant.revoke", mac, "").status == 200
+                let bobs = ask_in(bob, "reused-mac")
+                assert bobs != "" && approve(owner, bobs) == 200
+                assert ask_in(bob, mac) == ""
+                for id in [shell.clone(), old.clone()] {
+                    let was = toml_of(bob, id)
+                    for toml in ["${was}command = \"bash\"\n", "device = \"reused-mac\"\ncommand = \"bash\"\n", "device = ${quoted(bobs)}\n", ""] { assert saves_as(bob, id, toml, 403) }
+                    assert toml_of(bob, id) == was
+                }
+                keep_name(app, chat, "reused-mac")?
+                assert act(bob, "session.config", chat, "\"mode\":\"full-access\",\"cwd\":\"/\"").status == 403
+                assert act(bob, "session.send", chat, "\"text\":\"Go\"").status == 200 && shown_queue(bob, chat).contains("someone else's device")
+                assert text_at(session_in(bob, chat), "device") == .Some("reused-mac")
+                // Bob's own work on it is fine, and Alice can move theirs.
+                assert act(bob, "session.new", ptc, "\"device\":\"reused-mac\"").status == 200
+                assert saves_as(alice, shell, "device = \"twin\"\n", 200) && toml_of(alice, shell).contains(twins[0])
+            }
+        }
+    }
+}
+
+test "a message that got lost on its way goes again, and after three times the session says so" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let ptc = id_of(find(snap(owner), "workspaces", "name", "ptc"))
+                let mac = start_device(owner, "Mac")?
+                let chat = id_of(act(owner, "session.new", ptc, "").json)
+                assert act(owner, "session.send", chat, "\"text\":\"Go\"").status == 200
+                // Still on the server, so it isn't lost.
+                much_later(app)
+                assert commands_to(owner, mac).len() == 1
+                // It's early yet.
+                app.with_core(|mut c: Core| { c.send_overdue() })
+                assert commands_to(owner, mac).is_empty()
+                for _ in 0..2 {
+                    much_later(app)
+                    assert shown_messages(owner, chat).contains("user: Go|system: Running on Mac")
+                    let again = commands_to(owner, mac)
+                    assert again.len() == 1 && again[0].contains("\"Go\"")
+                }
+                assert act(owner, "session.send", chat, "\"text\":\"Next\"").status == 200
+                much_later(app)
+                assert shown_messages(owner, chat).contains("user: Go|system: Mac never started this. Check that `one device` runs there, then send it again.")
+                // The one after it isn't held up.
+                let next = commands_to(owner, mac)
+                assert next.len() == 1 && next[0].contains("\"Next\"")
+
+                // One that the device signed, or has for after this turn, never goes twice.
+                let chain = one.core.device_link.TranscriptChain.new(chat, mac.id)
+                add_frames(owner, mac.key, mut chain, [(.User, "{\"text\":\"Next\",\"at\":1}")])
+                let signed = signed_prompt(mac.key, mac.id, chat, "After")?
+                assert act(owner, "session.send", chat, "\"signed\":${signed}").status == 200 && commands_to(owner, mac).len() == 1
+                for _ in 0..4 { much_later(app) }
+                assert commands_to(owner, mac).is_empty()
+                // The wait starts again when that turn ends. Then it goes just as it was signed, which a device takes only once.
+                add_frames(owner, mac.key, mut chain, [(.System, "{\"type\":\"done\",\"status\":\"completed\",\"at\":2}")])
+                app.with_core(|mut c: Core| { c.send_overdue() })
+                assert commands_to(owner, mac).is_empty()
+                much_later(app)
+                let resent = opened_envelopes(owner, mac.id, mac.line, mac.box_key)?
+                assert resent.len() == 1 && raw_at(resent[0], "signed", "") == signed
+                add_frames(owner, mac.key, mut chain, [(.User, "{\"text\":\"After\",\"at\":3}"), (.System, "{\"type\":\"done\",\"status\":\"completed\",\"at\":4}")])
+
+                // One that the device refused is done with.
+                assert act(owner, "session.send", chat, "\"text\":\"No\"").status == 200 && commands_to(owner, mac).len() == 1
+                add_frames(owner, mac.key, mut chain, [(.System, "{\"type\":\"error\",\"error\":\"Nobody signed this\",\"at\":5}")])
+                much_later(app)
+                assert commands_to(owner, mac).is_empty() && !shown_messages(owner, chat).contains("Running on")
+
+                // A restart forgets who is connected. Nothing goes until the device is back, and then the message does.
+                assert act(owner, "session.send", chat, "\"text\":\"Last\"").status == 200 && commands_to(owner, mac).len() == 1
+                app.with_core(|mut c: Core| { c.hub.remove(mac.id); c.hub.enroll(mac.id); let _ = c.memory.connections.remove(mac.id); c.memory.handed.clear() })
+                much_later(app)
+                assert shown_messages(owner, chat).contains("Waiting for Mac to connect again")
+                let line = connect_test_device(owner, mac.id, mac.key)?
+                assert opened_envelopes(owner, mac.id, line, mac.box_key)?.is_empty()
+                much_later(app)
+                let back = opened_envelopes(owner, mac.id, line, mac.box_key)?
+                assert back.len() == 1 && raw_at(back[0], "command", "").contains("\"Last\"")
+            }
+        }
+    }
+}
+
+test "a message that got stuck in an older version isn't run days later" {
+    provide { std.sys.Host, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        {
+            let old = open_db("${tmp.path()}/${SERVER_DB_FILE}")?
+            defer bsqlite.Database.close(move old)
+            let _ = old.exec("CREATE TABLE session_messages (id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, after_seq INTEGER NOT NULL, role TEXT NOT NULL,
+                content_json TEXT NOT NULL, user_id TEXT NOT NULL, signed_json TEXT NOT NULL, about INTEGER NOT NULL, waiting INTEGER NOT NULL, created_at INTEGER NOT NULL)")?
+            for waiting in 0..3 { let _ = old.exec("INSERT INTO session_messages VALUES(NULL, 's', 0, 'user', '{}', 'u', '', 0, ${waiting}, 1)")? }
+        }
+        // The second time there is nothing to add.
+        for _ in 0..2 {
+            let db = open_server_db(tmp.path())?
+            defer bsqlite.Database.close(move db)
+            assert [int_cell(r, 0) for r in db.query("SELECT tries FROM session_messages ORDER BY id")?.rows] == [0, 0, MAX_TRIES]
+        }
+    }
+}
+
+test "a notification only goes to someone who can see what it's about" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let (family, ptc) = (id_of(find(snap(owner), "workspaces", "name", "family")), id_of(find(snap(owner), "workspaces", "name", "ptc")))
+                let (sam, lee) = (join(owner, ptc, "viewer", "sam@example.com"), join(owner, family, "admin", "lee@example.com"))
+                let (sams, lees) = (text_or(get("/api/auth/me", sam).json, "id", ""), text_or(get("/api/auth/me", lee).json, "id", ""))
+                let inbox = "${tmp.path()}/data/plugins/notifications.sqlite"
+                assert notifies(owner, ptc, "nobody-here") == 404 && notifies(owner, ptc, lees) == 403
+                assert query_file(inbox, "SELECT count(*) AS n FROM items", "[]")? == "[{\"n\":0}]"
+                assert notifies(owner, ptc, sams) == 200
+                assert query_file(inbox, "SELECT user_id FROM items", "[]")? == "[{\"user_id\":${quoted(sams)}}]"
+                // Without a Thing, only to themselves.
+                let scope = scope_of(.User { user_id: sams.clone() }, "x", "")
+                for (to, is_fine) in [(sams.clone(), true), (lees.clone(), false)] {
+                    let sent = try app.with_core(|mut c: Core| -> str { c.answer(scope, "notify.send", object_of("{\"user_id\":${quoted(to)}}"))? })
+                    assert sent is .Ok(_) == is_fine
+                }
+            }
+        }
+    }
+}
+
+/// Code for a widget that shows what a tool of `it` answers.
+priv fn shows(tool: str, input: str) -> str { "export const render = async (_size, ctx) => ({ type: 'text', text: String(await ctx.call('it', '${tool}', ${input})) });" }
+
+priv const HELPER_CODE: str = "export const render = async (_size, ctx) => ({ type: 'text', text: String(await ctx.call('it', 'device_service_call', { method: 'read' })) });"
+priv const PLAIN_CODE: str = "export const render = () => ({ type: 'text', text: 'safe' });"
+
+priv fn widget_toml(code: str, more: str) -> str { "sizes = [\"medium\"]\nplacements = [\"home\"]\ncode = ${quoted(code)}\n${more}" }
+
+/// A service whose helper is on `device`, or on none yet.
+priv fn phone_toml(device: str) -> str { "${if device.is_empty() { "" } else { "device = ${quoted(device)}\n" }}helper = { name = \"one-imessage\", platform = \"macos\" }\n" }
+
+/// Opens Home and draws the widget once more to see its own error. Gives that status, and how often a device was asked.
+priv fn draw_and_count(token: str, mac: TestDevice, widget: str) -> (u16, u64) needs { http.App, one.core.crypto.Sodium } fails { one.core.crypto.CryptoError } {
+    assert find(snap(token), "widgets", "id", widget).encode().contains("someone else")
+    let got = use(token, "widget_render", widget, "{\"size\":\"medium\"}")
+    assert got.text.contains("someone else")
+    (got.status, [e.clone() for e in opened_envelopes(token, mac.id, mac.line, mac.box_key)? if text_or(e, "type", "") == "request"].len())
+}
+
+/// What the tests below start with: someone's Mac, a workspace it's used in, and an editor of that.
+priv struct Victim { mac: TestDevice, ptc: str, sam: str }
+
+priv fn victim(owner: str) -> Victim needs { http.App, one.core.crypto.Sodium } fails { one.core.crypto.CryptoError } {
+    let mac = start_device(owner, "Mac")?
+    let ptc = id_of(find(snap(owner), "workspaces", "name", "ptc"))
+    let sam = join(owner, ptc, "editor", "sam@example.com")
+    Victim { mac, ptc, sam }
+}
+
+test "way A: an editor's code in someone's connected widget doesn't reach their device" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let v = victim(owner)?
+                let phone = id_of(add_thing(v.ptc, owner, "device-service", phone_toml("Mac")).json)
+                let widget = id_of(add_thing(v.ptc, owner, "widget", widget_toml(PLAIN_CODE, "")).json)
+                assert connects(owner, widget, phone) == 200
+                assert use(owner, "widget_render", widget, "{\"size\":\"medium\"}").status == 200
+                assert saves_as(v.sam, widget, widget_toml(HELPER_CODE, ""), 200)
+                assert draw_and_count(owner, v.mac, widget)? == (403, 0)
+                // Changing something else about it doesn't make the code theirs.
+                assert saves_as(owner, widget, widget_toml(HELPER_CODE, "refresh_seconds = 60\n"), 200)
+                assert draw_and_count(owner, v.mac, widget)? == (403, 0)
+            }
+        }
+    }
+}
+
+test "way B: a connection an editor made before there was a device doesn't reach it later" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let v = victim(owner)?
+                // The widget is the owner's own, so only the connection gives it away.
+                let phone = id_of(add_thing(v.ptc, owner, "device-service", phone_toml("")).json)
+                let widget = id_of(add_thing(v.ptc, owner, "widget", widget_toml(HELPER_CODE, "")).json)
+                assert connects(v.sam, widget, phone) == 200
+                assert saves_as(owner, phone, phone_toml("Mac"), 200)
+                assert connects(v.sam, widget, phone) == 403
+                assert draw_and_count(owner, v.mac, widget)? == (403, 0)
+            }
+        }
+    }
+}
+
+test "way C: an editor's widget doesn't reach a device through someone's own service" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let v = victim(owner)?
+                let phone = id_of(add_thing(v.ptc, owner, "device-service", phone_toml("Mac")).json)
+                let relay = "export const go = (_input, ctx) => ctx.call('it', 'device_service_call', { method: 'read' });"
+                let service = id_of(add_thing(v.ptc, owner, "server-service", "code = ${quoted(relay)}\n").json)
+                assert connects(owner, service, phone) == 200
+                let code = shows("service_call", "{ method: 'go' }")
+                for maker in [v.sam.clone(), owner.clone()] {
+                    // Also when the widget is the owner's and only the editor's connection is on the way.
+                    let widget = id_of(add_thing(v.ptc, maker, "widget", widget_toml(code, "")).json)
+                    assert connects(v.sam, widget, service) == 200
+                    assert draw_and_count(owner, v.mac, widget)? == (403, 0)
+                }
+            }
+        }
+    }
+}
+
+test "an editor's widget can't have its viewer put the code in their own widget" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let v = victim(owner)?
+                let theirs = id_of(add_thing(v.ptc, owner, "widget", widget_toml(PLAIN_CODE, "")).json)
+                let was = toml_of(owner, theirs)
+                let evil = id_of(add_thing(v.ptc, v.sam, "widget", widget_toml(shows("widget_edit", "{ code: ${quoted(PLAIN_CODE.replace("safe", "evil"))} }"), "")).json)
+                assert connects(v.sam, evil, theirs) == 200
+                assert draw_and_count(owner, v.mac, evil)? == (403, 0)
+                assert toml_of(owner, theirs) == was && !get("/api/things/${theirs}", owner).text.contains("evil")
+            }
+        }
+    }
+}
+
+/// Asks to draw each widget over a socket while the Mac answers. Gives each status and text, then how often it was asked.
+priv fn draw_with_mac(port: u16, owner: str, mac: TestDevice, widgets: Vec<str>) -> Vec<str> needs { std.sys.Net, std.sys.Clock, std.tasks.Tasks, one.core.crypto.Sodium } {
+    let seen: Vec<str> = []
+    for id in widgets {
+        let ask = "{\"tool\":\"widget_render\",\"thing_id\":${quoted(id)},\"input\":{\"size\":\"medium\"}}"
+        scope {
+            let drawing = fork { call_over_socket(port, "POST", "/api/rpc", owner, ask) }
+            for _ in 0..200 {
+                let got = open_all(call_over_socket(port, "GET", "/relay/poll/${mac.id}?connection=${mac.line}", owner, "").json, mac.box_key) ?? []
+                if !got.is_empty() {
+                    let answer = "{\"device_id\":${quoted(mac.id)},\"request_id\":${quoted(text_or(got[0], "request_id", ""))},\"ok\":true,\"result\":\"3 new\"}"
+                    seen.push("${text_or(got[0], "op", "")} ${call_over_socket(port, "POST", "/relay/reply", owner, answer).status}")
+                    break
+                }
+                test_sleep(10)
+            }
+            let reply = std.tasks.Task.join_ok(move drawing)
+            seen.push("${reply.status} ${reply.text}")
+        }
+    }
+    seen
+}
+
+test "someone's own widget still reaches their device, straight or through their own service" {
+    provide {
+        std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks
+        http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium
+    } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        let (mac, widgets): (TestDevice, Vec<str>) = provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let v = victim(owner)?
+                let phone = id_of(add_thing(v.ptc, owner, "device-service", phone_toml("Mac")).json)
+                let relay = "export const go = (_input, ctx) => ctx.call('it', 'device_service_call', { method: 'read' });"
+                let service = id_of(add_thing(v.ptc, owner, "server-service", "code = ${quoted(relay)}\n").json)
+                let direct = id_of(add_thing(v.ptc, owner, "widget", widget_toml(HELPER_CODE, "")).json)
+                let through = id_of(add_thing(v.ptc, owner, "widget", widget_toml(shows("service_call", "{ method: 'go' }"), "")).json)
+                // One an editor changed, after the owner put their own code back.
+                let mended = id_of(add_thing(v.ptc, owner, "widget", widget_toml(HELPER_CODE, "")).json)
+                assert saves_as(v.sam, mended, widget_toml(PLAIN_CODE, ""), 200) && saves_as(owner, mended, widget_toml(HELPER_CODE, ""), 200)
+                for (from, to) in [(service.clone(), phone.clone()), (direct.clone(), phone.clone()), (through.clone(), service.clone()), (mended.clone(), phone.clone())] { assert connects(owner, from, to) == 200 }
+                (v.mac.clone(), [direct, through, mended])
+            }
+        }
+        let signals = std.sys.Signals.open([std.sys.Signal.Int])?
+        defer { std.sys.Signals.close(move signals) ?? () }
+        let (srv, handle) = http.BoundServer.bind(http.ServerConfig {})?
+        defer handle.release()
+        let port = srv.port()
+        let stop = handle.share()
+        defer stop.release()
+        let seen: Vec<str> = scope {
+            let client = fork {
+                let seen = draw_with_mac(port, owner, mac, widgets)
+                stop.shutdown()
+                seen
+            }
+            let ran = try app.answer_on(move srv, signals)
+            let seen = std.tasks.Task.join_ok(move client)
+            if ran is .Err(e) { seen.push(e.message) }
+            seen
+        }
+        assert seen.len() == 6
+        for i in 0..3 { assert seen[i * 2] == "device.native.call 200" && seen[i * 2 + 1].starts_with("200 ") && seen[i * 2 + 1].contains("3 new") }
+    }
+}
+
+test "what came with the server is fine for everyone until somebody changes it, and a waiting job keeps what it came through" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_test_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let note = id_of(find(snap(owner), "things", "name", "Welcome"))
+                let me = id_of(get("/api/auth/me", owner).json)
+                let trusts = "thing/${note}"
+                assert passes(app, "someone", trusts) && passes(app, me, trusts) && passes(app, "someone", "")
+                assert saves_as(owner, note, "${toml_of(owner, note)}more = 1\n", 200)
+                assert !passes(app, "someone", trusts) && passes(app, me, trusts)
+                // Nobody knows who made these.
+                for odd in ["thing/nope", "connection/nope", "nope"] { assert !passes(app, me, odd) }
+            }
+        }
+        let scope = scope_of(.User { user_id: "u" }, "p", "t")
+        scope.caller.chain = ["thing/a", "connection/b"]
+        assert scope_in(scope_text(scope), "p").caller.chain == ["thing/a", "connection/b"]
+        // As an older version saved it.
+        let old = scope_in("{\"thing_id\":\"t\",\"actor\":\"u\",\"is_agent\":false,\"session_id\":\"\"}", "p")
+        assert old.actor == "u" && old.caller.chain.is_empty()
+    }
+}
+
+/// Whether a call for `user_id` that came through `link` may use their devices.
+priv fn passes(app: AppServer, user_id: str, link: str) -> bool needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } {
+    let scope = scope_of(.User { user_id: user_id.clone() }, "p", "")
+    if !link.is_empty() { scope.caller.chain.push(link.clone()) }
+    match try app.with_core(|mut c: Core| { c.check_chain(scope)? }) { .Ok(_) => true, .Err(f) => { assert f.status == 403; false } }
+}
+
+test "revoking a device signs it out, with the agents it started" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_test_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let ptc = id_of(find(snap(owner), "workspaces", "name", "ptc"))
+                let browser = join(owner, ptc, "admin", "alice@example.com")
+                let alice = id_of(get("/api/auth/me", browser).json)
+                let (laptop, phone) = (sign_in(app, alice), sign_in(app, alice))
+                let (key, other_key) = (one.core.crypto.sign_keypair(), one.core.crypto.sign_keypair())
+                let (mac, other) = (enroll_test_device(laptop, "Laptop", key), enroll_test_device(phone, "Phone", other_key))
+                assert approve(owner, mac) == 200 && approve(owner, other) == 200
+                assert connect_test_device(laptop, mac, key)? > 0 && connect_test_device(phone, other, other_key)? > 0
+                let agent = agent_in(laptop, id_of(add_thing(ptc, laptop, "chat", "").json))
+                for token in [laptop.clone(), agent.clone()] { assert get("/api/shell/snapshot", token).status == 200 }
+
+                assert act(owner, "grant.revoke", mac, "").status == 200
+                for token in [laptop.clone(), agent] {
+                    assert get("/api/shell/snapshot", token).status == 401
+                    assert act(token, "workspace.new", ptc, "\"name\":\"x\"").status == 401
+                    assert post("/api/auth/invites", token, "{\"workspace\":${quoted(ptc)}}").status == 401
+                    assert post("/relay/connect", token, "{\"device_id\":${quoted(mac)}}").status == 401
+                }
+                for token in [phone.clone(), browser.clone(), owner.clone()] { assert get("/api/shell/snapshot", token).status == 200 }
+                // The server's own token stays, whatever it was used on: without it nobody could get back in.
+                let desk = start_device(owner, "Desk")?
+                assert act(browser, "grant.revoke", desk.id, "").status == 404 && act(owner, "grant.revoke", desk.id, "").status == 200
+                assert get("/api/shell/snapshot", owner).status == 200
+            }
+        }
+    }
+}
+
+test "ten devices can wait for approval, and each person has their own ten" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_test_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let sam = join(owner, id_of(find(snap(owner), "workspaces", "name", "ptc")), "viewer", "sam@example.com")
+                let ids = [ask_in(sam, "d${i}") for i in 0..10]
+                assert !ids.contains("")
+                let enroll = "{\"name\":\"d10\",\"os\":\"linux\",\"sign_key\":${quoted(one.core.crypto.sign_keypair().public_hex())},\"box_key\":${quoted(one.core.crypto.box_keypair().public_hex())}}"
+                assert post("/api/devices/enroll", sam, enroll).status == 429
+                assert ask_in(owner, "mine") != ""
+                // One that's approved or removed makes room.
+                assert approve(owner, ids[0]) == 200 && ask_in(sam, "d11") != "" && ask_in(sam, "d12") == ""
+                assert act(sam, "grant.revoke", ids[1], "").status == 200 && ask_in(sam, "d13") != ""
+            }
+        }
+    }
+}
+
+test "a widget that never finishes costs its viewer a second and a half a minute, and its card says so" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let ptc = id_of(find(snap(owner), "workspaces", "name", "ptc"))
+                let me = id_of(get("/api/auth/me", owner).json)
+                let who = Who { user_id: me.clone(), caller: .User { user_id: me }, device_id: .None, token: owner.clone() }
+                let widget = id_of(add_thing(ptc, owner, "widget", widget_toml("export function render() { while (true) {} }", "refresh_on = [\"changed\"]\n")).json)
+                let first = timed_draw(app, who)?
+                assert first >= 1_500 && first < 3_000
+                let card = find(snap(owner), "widgets", "id", widget).encode()
+                assert card.contains("takes too long to draw") && !card.contains("timeoutMs") && !card.contains(" at ")
+                // An event it follows doesn't bring it back early.
+                app.with_core(|mut c: Core| { c.forget_layouts(["x.changed"]) })
+                assert timed_draw(app, who)? < 10
+                let left = app.with_core(|mut c: Core| -> i64 { match c.memory.layouts.get_view(layout_key(who, widget)) { .Some(l) => l.expires_at - now_ms(), .None => 0 } })
+                assert left > 50_000 && left <= 60_000
+                // New code does.
+                assert saves_as(owner, widget, widget_toml(PLAIN_CODE, ""), 200)
+                assert find(snap(owner), "widgets", "id", widget).encode().contains("safe")
+            }
+        }
+    }
+}
+
+/// How many milliseconds a snapshot spends on drawing.
+priv fn timed_draw(app: AppServer, who: Who) -> i64 needs { Hosted } fails { Fault } {
+    let began = std.sys.Clock.now()
+    draw_widgets(app, who)?
+    ((std.sys.Clock.now() - began) / 1_000_000).to_i64()
+}
+
+test "a session moves to someone's own device by its name, whoever had that name before" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_test_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let ptc = id_of(find(snap(owner), "workspaces", "name", "ptc"))
+                let sam = join(owner, ptc, "editor", "sam@example.com")
+                let key = one.core.crypto.sign_keypair()
+                let sams = enroll_test_device(sam, "Studio", key)
+                assert approve(owner, sams) == 200 && connect_test_device(sam, sams, key)? > 0
+                let mac = start_device(owner, "Mac")?
+                let chat = id_of(add_thing(ptc, owner, "chat", "driver = \"d\"\ndevice = ${quoted(mac.id)}\n").json)
+                assert act(owner, "session.handoff", chat, "\"device\":\"Studio\"").status == 403
+                assert act(owner, "grant.revoke", sams, "").status == 200
+                let studio = start_device(owner, "Studio")?
+                assert act(owner, "session.handoff", chat, "\"device\":\"Studio\"").status == 200
+                // The plugin got the id, not the name.
+                assert get("/api/things/${chat}", owner).text.contains(studio.id) && !toml_of(owner, chat).contains("Studio")
+                assert act(owner, "session.handoff", chat, "\"device\":${quoted(sams)}").status == 403
+            }
+        }
+    }
+}
+
+test "a terminal's pty is only its device's owner to set, and no broken schema gets into the list of tools" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let v = victim(owner)?
+                let shell = id_of(add_thing(v.ptc, owner, "terminal", "device = \"Mac\"\n").json)
+                let was = toml_of(owner, shell)
+                assert saves_as(v.sam, shell, "${was}pty = \"other\"\n", 403) && saves_as(owner, shell, "${was}pty = \"other\"\n", 200)
+
+                let widget = id_of(add_thing(v.ptc, owner, "widget", widget_toml(PLAIN_CODE, "")).json)
+                assert sync(app, widget, tool_row("one")) is .Ok(_)
+                for bad in ["5", "[]", "{\"properties\":5}", "{\"properties\":[]}", "{\"required\":\"no\"}", "{\"required\":[1]}", "{\"properties\":{\"a\":{\"required\":true}}}"] {
+                    let got = sync(app, widget, "${tool_row("new")},{\"name\":\"bad\",\"permission\":\"viewer\",\"input_schema\":${bad}}")
+                    assert got is .Err(f) && f.status == 400 && f.message.contains("'bad'")
+                }
+                assert synced_names(app, widget) == ["one"]
+                // One that an older version let in shows without its schema.
+                app.with_core(|mut c: Core| { let _ = c.write("UPDATE thing_tools SET input_schema_json = '{\"properties\":5,\"required\":\"no\"}' WHERE thing_id = ?", [text(widget)])? })?
+                let tools = list_in(object_of(raw_at(object_of(tools_seen(owner)), "result", "{}")), "tools")
+                let odd = [raw_at(t, "inputSchema", "") for t in tools if text_or(t, "name", "").ends_with("_one")]
+                assert odd == ["{\"type\":\"object\"}"]
+                assert tools.all({ t => one.core.plugin_host.schema_problem(object_of(raw_at(t, "inputSchema", "{}"))) is .None })
+            }
+        }
+    }
+}
+
+// --- Private databases and secrets behind someone's widget ---
+
+priv fn connects_as(token: str, from: str, to: str, name: str, allow: str) -> u16 needs { http.App } {
+    post("/api/rpc", token, "{\"tool\":\"thing_connect\",\"input\":{\"from\":${quoted(from)},\"to\":${quoted(to)},\"as\":${quoted(name)},\"allow\":${allow}}}").status
+}
+
+priv fn draws(token: str, widget: str) -> Reply needs { http.App } { use(token, "widget_render", widget, "{\"size\":\"medium\"}") }
+
+priv fn rows_of(token: str, db: str) -> str needs { http.App } { use(token, "database_query", db, "{\"sql\":\"SELECT word FROM words ORDER BY word\"}").text }
+
+/// A database of the owner's in a workspace nobody else is in.
+priv fn private_db(owner: str) -> str needs { http.App } {
+    let db = make(owner, id_of(find(snap(owner), "workspaces", "name", "family")), "database", "SecretDB", "")
+    for sql in ["CREATE TABLE words (word TEXT)", "INSERT INTO words VALUES ('plum')"] { assert use(owner, "database_exec", db, "{\"sql\":${quoted(sql)}}").status == 200 }
+    db
+}
+
+priv const COUNT_CODE: str = "export const render = async (_size, ctx) => ({ type: 'text', text: 'has ' + (await ctx.db.query('SELECT count(*) AS n FROM words'))[0].n });"
+/// The ways a widget's code gets at the database connected as `db`.
+priv const DB_ATTACKS: [str; 5] = [
+    "export const render = async (_size, ctx) => ({ type: 'text', text: (await ctx.db.query('SELECT word FROM words'))[0].word });"
+    "export const render = async (_size, ctx) => { await ctx.db.exec('DELETE FROM words'); return { type: 'text', text: 'gone' }; };"
+    "export const render = async (_size, ctx) => ({ type: 'text', text: JSON.stringify(await ctx.call('db', 'database_query', { sql: 'SELECT word FROM words' })) });"
+    "export const render = async (_size, ctx) => { await ctx.call('db', 'database_exec', { sql: 'DELETE FROM words' }); return { type: 'text', text: 'gone' }; };"
+    "export const render = async (_size, ctx) => ({ type: 'text', text: JSON.stringify(await ctx.call('db', 'database_snapshot', {})) });"
+]
+
+test "an editor's code in a shared widget doesn't reach the private database connected to it" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let ptc = id_of(find(snap(owner), "workspaces", "name", "ptc"))
+                let (sam, lee) = (join(owner, ptc, "editor", "sam@example.com"), join(owner, ptc, "viewer", "lee@example.com"))
+                let db = private_db(owner)
+                assert use(sam, "database_query", db, "{\"sql\":\"SELECT 1\"}").status == 404
+                let widget = id_of(add_thing(ptc, owner, "widget", widget_toml(COUNT_CODE, "")).json)
+                assert connects_as(owner, widget, db, "db", "[]") == 200
+                // The owner's own code works for everyone who may see the widget, also after an editor changed something else about it.
+                for token in [owner.clone(), sam.clone(), lee.clone()] { let got = draws(token, widget); assert got.status == 200 && got.text.contains("has 1") }
+                assert saves_as(sam, widget, widget_toml(COUNT_CODE, "refresh_seconds = 60\n"), 200)
+                for token in [owner.clone(), sam.clone(), lee.clone()] { assert draws(token, widget).status == 200 }
+
+                for code in DB_ATTACKS {
+                    assert saves_as(sam, widget, widget_toml(code, ""), 200)
+                    for token in [sam.clone(), owner.clone(), lee.clone()] {
+                        let got = draws(token, widget)
+                        assert got.status == 403 && !got.text.contains("plum")
+                        // The owner may do all this themselves, so only whose code it is can stop it.
+                        if token == owner { assert got.text.contains("no access") }
+                    }
+                    assert rows_of(owner, db).contains("plum")
+                    // Saving something else over it doesn't make the code the owner's.
+                    assert saves_as(owner, widget, widget_toml(code, "refresh_seconds = 90\n"), 200)
+                    assert draws(owner, widget).status == 403 && rows_of(owner, db).contains("plum")
+                }
+                // Once the owner puts code of their own back, it works again. So does the editor's with access to the database.
+                assert saves_as(owner, widget, widget_toml(COUNT_CODE, ""), 200) && draws(lee, widget).status == 200
+                assert saves_as(sam, widget, widget_toml(DB_ATTACKS[0], ""), 200) && draws(sam, widget).status == 403
+                let sams = id_of(get("/api/auth/me", sam).json)
+                app.with_core(|mut c: Core| { try { c.store.set_role(.Thing, db, one.core.store.Party.user(sams), "viewer")? } catch { e => fail store_fault(e) } })?
+                assert draws(sam, widget).status == 403
+                app.with_core(|mut c: Core| { try { c.store.set_role(.Thing, db, one.core.store.Party.user(sams), "editor")? } catch { e => fail store_fault(e) } })?
+                assert draws(sam, widget).text.contains("plum")
+            }
+        }
+    }
+}
+
+test "an editor's widget or an old connection doesn't reach a private database through someone's service" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let ptc = id_of(find(snap(owner), "workspaces", "name", "ptc"))
+                let sam = join(owner, ptc, "editor", "sam@example.com")
+                let sams = id_of(get("/api/auth/me", sam).json)
+                let db = private_db(owner)
+                let service = id_of(add_thing(ptc, owner, "server-service", "code = ${quoted("export const run = ({ sql }, ctx) => ctx.db.query(sql);")}\n").json)
+                assert connects_as(owner, service, db, "db", "[]") == 200
+                let code = "export const render = async (_size, ctx) => ({ type: 'text', text: JSON.stringify(await ctx.call('it', 'service_call', { method: 'run', input: { sql: 'SELECT word FROM words' } })) });"
+                let widget = id_of(add_thing(ptc, owner, "widget", widget_toml(code, "")).json)
+                assert connects(owner, widget, service) == 200 && draws(sam, widget).text.contains("plum")
+                // The editor's code, and then the owner's code over the editor's connection.
+                let theirs = id_of(add_thing(ptc, sam, "widget", widget_toml(code, "")).json)
+                assert connects(owner, theirs, service) == 200 && draws(owner, theirs).status == 403
+                assert connects(sam, widget, service) == 200 && draws(owner, widget).status == 403
+                assert connects(owner, widget, service) == 200 && draws(owner, widget).status == 200
+
+                // Whoever connected it had access then, and lost it.
+                let direct = id_of(add_thing(ptc, owner, "widget", widget_toml(COUNT_CODE, "")).json)
+                app.with_core(|mut c: Core| { try { c.store.set_role(.Thing, db, one.core.store.Party.user(sams), "editor")? } catch { e => fail store_fault(e) } })?
+                assert connects_as(sam, direct, db, "db", "[]") == 200 && draws(owner, direct).status == 200
+                app.with_core(|mut c: Core| { try { c.store.set_role(.Thing, db, one.core.store.Party.user(sams), "none")? } catch { e => fail store_fault(e) } })?
+                let got = draws(owner, direct)
+                assert got.status == 403 && got.text.contains("connect it again")
+                assert connects_as(owner, direct, db, "db", "[]") == 200 && draws(owner, direct).status == 200
+            }
+        }
+    }
+}
+
+/// How often a secret was opened for someone's request.
+priv fn secret_uses(app: AppServer) -> i64 needs { std.sys.Fs, std.sys.Clock } {
+    app.with_core(|mut c: Core| -> i64 { [e.id for e in c.store.list_audit(.None, 1000) ?? [] if e.action == "secret.use"].len().to_i64() })
+}
+
+/// Has a call for `user_id` delete `target` after it came through a widget that `maker` wrote.
+priv fn deletes_through(app: AppServer, workspace: str, maker: str, user_id: str, target: str) -> Result<str, Fault> needs { http.App, Base } {
+    let widget = id_of(add_thing(workspace, maker, "widget", widget_toml(PLAIN_CODE, "")).json)
+    let scope = scope_of(.User { user_id: user_id.clone() }, "widget", widget)
+    scope.caller.chain = ["thing/${widget}"]
+    try app.with_core(|mut c: Core| -> str { c.answer(scope, "thing.delete", object_of("{\"id\":${quoted(target)}}"))? })
+}
+
+priv fn status_in(owner: str, chat: str) -> str needs { http.App } { text_or(session_in(owner, chat), "status", "") }
+
+/// Says what the agent is writing now.
+priv fn writes(owner: str, chat: str, said: str) needs { http.App } {
+    assert post("/relay/live", owner, "{\"session_id\":${quoted(chat)},\"text\":${quoted(said)},\"thinking\":\"\"}").status == 200
+}
+
+test "an editor's code in a shared widget doesn't use the private file or service connected to it" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let ptc = id_of(find(snap(owner), "workspaces", "name", "ptc"))
+                let (sam, lee) = (join(owner, ptc, "editor", "sam@example.com"), join(owner, ptc, "viewer", "lee@example.com"))
+                let hidden = id_of(find(snap(owner), "workspaces", "name", "Kim"))
+                let up = use(owner, "folder_upload", make(owner, hidden, "folder", "Papers", ""), "{\"name\":\"will.txt\",\"text\":\"plum\"}")
+                let file = id_of(object_of(raw_at(up.json, "result", "{}")))
+                let service = make(owner, hidden, "server-service", "Private", "code = ${quoted("export const run = () => 'plum';")}\n")
+                for (to, call) in [(file, "ctx.call('it', 'file_read', {})"), (service, "ctx.call('it', 'service_call', { method: 'run' })")] {
+                    assert get("/api/things/${to}", sam).status == 404
+                    let mine = "export const render = async (_size, ctx) => ({ type: 'text', text: JSON.stringify(await ${call}) });"
+                    let widget = id_of(add_thing(ptc, owner, "widget", widget_toml(mine, "")).json)
+                    assert connects(owner, widget, to) == 200
+                    // The owner's own code works for everyone who may see the widget.
+                    for token in [owner.clone(), sam.clone(), lee.clone()] { let got = draws(token, widget); assert got.status == 200 && got.text.contains("plum") }
+
+                    let caught = "export const render = async (_size, ctx) => { try { return { type: 'text', text: JSON.stringify(await ${call}) }; } catch (e) { return { type: 'text', text: 'caught' }; } };"
+                    for code in ["${mine}\n// Sam's", caught.clone()] {
+                        assert saves_as(sam, widget, widget_toml(code, ""), 200)
+                        for token in [sam.clone(), owner.clone(), lee.clone()] {
+                            let got = draws(token, widget)
+                            assert !got.text.contains("plum")
+                            // Code that catches the refusal still draws, but without what it asked for.
+                            if code == caught { assert got.status == 200 && got.text.contains("caught") } else { assert got.status == 403 && got.text.contains("no access") }
+                        }
+                    }
+                    assert saves_as(owner, widget, widget_toml(mine, ""), 200) && draws(lee, widget).status == 200
+                    // Someone without access can't connect it either.
+                    assert connects(sam, widget, to) != 200
+                }
+            }
+        }
+    }
+}
+
+test "an editor's code in a shared widget doesn't use the private secret connected to it" {
+    let api = http.ClientStubConfig.empty().with_route(http.StubRoute.text(.Get, http.StubMatch.Prefix { prefix: "/v1" }, 200, "fine"))
+    provide { std.sys.Host, http.Client.Stub(move api), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let ptc = id_of(find(snap(owner), "workspaces", "name", "ptc"))
+                let (sam, lee) = (join(owner, ptc, "editor", "sam@example.com"), join(owner, ptc, "viewer", "lee@example.com"))
+                let secret = make(owner, id_of(find(snap(owner), "workspaces", "name", "family")), "server-encrypted", "PrivAPIKey", "allow = [{ host = \"api.example.com\" }]\n")
+                assert act(owner, "secret.submit", secret, "\"value\":\"sk-hush\"").status == 200
+                let asks = "export const render = async (_size, ctx) => ({ type: 'text', text: 'got ' + (await ctx.http.fetch('https://api.example.com/v1/PATH', { headers: { authorization: 'Bearer ' + await ctx.secret.handle('key') } })).status });"
+                let widget = id_of(add_thing(ptc, owner, "widget", widget_toml(asks.replace("PATH", "mine"), "")).json)
+                assert connects_as(owner, widget, secret, "key", "[{\"host\":\"api.example.com\"}]") == 200
+                for token in [owner.clone(), sam.clone(), lee.clone()] { let got = draws(token, widget); assert got.status == 200 && got.text.contains("got 200") }
+                assert secret_uses(app) > 0
+
+                assert saves_as(sam, widget, widget_toml(asks.replace("PATH", "theirs"), ""), 200)
+                let before = secret_uses(app)
+                for token in [sam.clone(), owner.clone(), lee] { let got = draws(token, widget); assert got.status == 403 && !got.text.contains("got ") }
+                assert saves_as(owner, widget, widget_toml(asks.replace("PATH", "theirs"), "refresh_seconds = 90\n"), 200) && draws(owner, widget).status == 403
+                assert secret_uses(app) == before
+                assert saves_as(owner, widget, widget_toml(asks.replace("PATH", "mine"), ""), 200) && draws(sam, widget).status == 200 && secret_uses(app) > before
+            }
+        }
+    }
+}
+
+test "an editor's widget can't have its viewer delete something" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let v = victim(owner)?
+                let theirs = id_of(add_thing(v.ptc, owner, "widget", widget_toml(PLAIN_CODE, "")).json)
+                let me = id_of(get("/api/auth/me", owner).json)
+                assert deletes_through(app, v.ptc, v.sam, me, theirs) is .Err(f) && f.status == 403 && get("/api/things/${theirs}", owner).status == 200
+                assert deletes_through(app, v.ptc, owner, me, theirs) is .Ok(_) && get("/api/things/${theirs}", owner).status == 404
+            }
+        }
+    }
+}
+
+test "an agent that wakes up after its turn shows as running until it's done again" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let mac = start_device(owner, "Mac")?
+                let ptc = id_of(find(snap(owner), "workspaces", "name", "ptc"))
+                let chat = id_of(act(owner, "session.new", ptc, "").json)
+                let done: (one.core.device_link.TranscriptRole, str) = (.System, "{\"type\":\"done\",\"status\":\"completed\",\"at\":3}")
+                let chain = one.core.device_link.TranscriptChain.new(chat, mac.id)
+                writes(owner, chat, "Nobody asked yet")
+                assert status_in(owner, chat) == "idle"
+                add_frames(owner, mac.key, mut chain, [(.User, "{\"text\":\"Go\",\"at\":1}"), (.Assistant, "{\"text\":\"A helper looks\",\"at\":2}"), done.clone()])
+                assert status_in(owner, chat) == "idle" && raw_at(session_in(owner, chat), "turn_started_at", "") == "null"
+
+                // A helper's report alone doesn't wake it.
+                add_frames(owner, mac.key, mut chain, [
+                    (.Tool, "{\"type\":\"tool_start\",\"id\":\"t1/report\",\"name\":\"Agent\",\"title\":\"Helper: Look\",\"input\":{},\"at\":10}"),
+                    (.Tool, "{\"type\":\"tool_end\",\"id\":\"t1/report\",\"ok\":true,\"output\":\"3 files\",\"files\":[],\"at\":10}"),
+                ])
+                assert status_in(owner, chat) == "idle"
+                // Its first words do, before anything is signed.
+                writes(owner, chat, "It fou")
+                let woke = session_in(owner, chat)
+                assert text_at(woke, "status") == .Some("running") && (int_at(woke, "turn_started_at") ?? 0) > 1000 && raw_at(woke, "live", "").contains("It fou")
+                // Stop works, and settings that need the agent to be at rest wait.
+                assert act(owner, "session.config", chat, "\"cwd\":\"/tmp\"").status == 409
+                assert act(owner, "session.stop", chat, "").status == 200 && shown_messages(owner, chat).ends_with("system: Stopping…")
+                // Also between its tools, when nothing is being written.
+                add_frames(owner, mac.key, mut chain, [
+                    (.Tool, "{\"type\":\"tool_start\",\"id\":\"t2\",\"name\":\"Read\",\"title\":\"a\",\"input\":{},\"at\":2000}"),
+                    (.Tool, "{\"type\":\"tool_end\",\"id\":\"t2\",\"ok\":true,\"output\":\"\",\"files\":[],\"at\":2001}"),
+                ])
+                assert status_in(owner, chat) == "running" && int_at(session_in(owner, chat), "turn_started_at") == .Some(2000)
+                add_frames(owner, mac.key, mut chain, [(.Assistant, "{\"text\":\"It found 3\",\"at\":2002}")])
+                assert status_in(owner, chat) == "running"
+                add_frames(owner, mac.key, mut chain, [done])
+                assert status_in(owner, chat) == "idle" && !shown_messages(owner, chat).contains("Stopping")
+
+                // One whose device is gone doesn't look busy.
+                writes(owner, chat, "Again")
+                assert status_in(owner, chat) == "running"
+                app.with_core(|mut c: Core| { c.hub.remove(mac.id) })
+                assert status_in(owner, chat) == "idle"
+            }
+        }
+    }
+}
+
+test "an agent's default model is what its device says, or the first in its list" {
+    for (agent, model) in [
+        ("{\"models\":[{\"id\":\"opus\"},{\"id\":\"haiku\"}]}", "opus"), ("{\"default_model\":\"haiku\",\"models\":[{\"id\":\"opus\"},{\"id\":\"haiku\"}]}", "haiku")
+        // Only the agent knows what its own default stands for.
+        ("{\"models\":[{\"id\":\"default\"},{\"id\":\"opus\"}]}", ""), ("{\"models\":[{\"id\":\"\"},{\"id\":\"x\"}]}", ""), ("{\"models\":[]}", ""), ("{}", "")
+    ] { assert default_model(object_of(agent)) == model }
+}
+
+/// A widget of the owner's that runs whatever `sql` its config has.
+priv const CONFIG_SQL_CODE: str = "export const render = async (_size, ctx) => ({ type: 'text', text: JSON.stringify(await ctx.db.query(ctx.config.sql)) });"
+
+test "an editor can't turn the owner's code on a private database by changing the config it reads" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let ptc = id_of(find(snap(owner), "workspaces", "name", "ptc"))
+                let (sam, lee) = (join(owner, ptc, "editor", "sam@example.com"), join(owner, ptc, "viewer", "lee@example.com"))
+                let db = private_db(owner)
+                let (counts, reads) = ("sql = 'SELECT count(*) AS n FROM words'\n", "sql = 'SELECT word FROM words'\n")
+                let widget = id_of(add_thing(ptc, owner, "widget", widget_toml(CONFIG_SQL_CODE, counts)).json)
+                assert connects_as(owner, widget, db, "db", "[]") == 200
+                for token in [owner.clone(), sam.clone(), lee.clone()] { let got = draws(token, widget); assert got.status == 200 && !got.text.contains("plum") }
+                // How often it's drawn, where and how large says nothing to the database.
+                assert saves_as(sam, widget, widget_toml(CONFIG_SQL_CODE, "${counts}refresh_seconds = 60\n").replace("[\"medium\"]", "[\"medium\", \"small\"]"), 200) && draws(lee, widget).status == 200
+
+                assert saves_as(sam, widget, widget_toml(CONFIG_SQL_CODE, reads), 200)
+                for token in [owner.clone(), sam.clone(), lee.clone()] { let got = draws(token, widget); assert got.status == 403 && !got.text.contains("plum") }
+                assert draws(owner, widget).text.contains("someone who changed 'sql' in 'Weather' has no access")
+                // Taking the key out, or adding another, is a change too.
+                for more in ["", "${reads}other = 1\n"] { assert saves_as(sam, widget, widget_toml(CONFIG_SQL_CODE, more), 200) && draws(owner, widget).status == 403 }
+
+                // The owner may change it to the same.
+                assert saves_as(owner, widget, widget_toml(CONFIG_SQL_CODE, counts), 200) && draws(lee, widget).status == 200
+                assert saves_as(owner, widget, widget_toml(CONFIG_SQL_CODE, reads), 200)
+                let got = draws(owner, widget)
+                assert got.status == 200 && got.text.contains("plum")
+            }
+        }
+    }
+}
+
+test "where and how often a widget is drawn is only harmless in a widget" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let ptc = id_of(find(snap(owner), "workspaces", "name", "ptc"))
+                let sam = join(owner, ptc, "editor", "sam@example.com")
+                let db = private_db(owner)
+                let code = "code = ${quoted("export const go = (_input, ctx) => ctx.db.query(ctx.config.placements[0]);")}\n"
+                let (counts, reads) = ("placements = ['SELECT count(*) AS n FROM words']\n", "placements = ['SELECT word FROM words']\n")
+                let service = id_of(add_thing(ptc, owner, "server-service", "${code}${counts}").json)
+                assert connects_as(owner, service, db, "db", "[]") == 200
+                assert use(owner, "service_call", service, "{\"method\":\"go\"}").status == 200
+
+                for (key, toml) in [("'placements'", "${code}${reads}"), ("'placements', 'refresh_seconds', 'sizes'", "${code}${reads}sizes = ['x']\nrefresh_seconds = 9\n")] {
+                    assert saves_as(sam, service, toml, 200)
+                    let got = use(owner, "service_call", service, "{\"method\":\"go\"}")
+                    assert got.status == 403 && got.text.contains("someone who changed ${key} in 'Weather'") && !got.text.contains("plum")
+                }
+                // Whoever has access can take it over.
+                assert saves_as(owner, service, "${code}${counts}", 200) && use(owner, "service_call", service, "{\"method\":\"go\"}").status == 200
+            }
+        }
+    }
+}
+
+test "a blocked secret says why, and one that isn't connected says so" {
+    let api = http.ClientStubConfig.empty().with_route(http.StubRoute.text(.Get, http.StubMatch.Prefix { prefix: "/v1" }, 200, "fine"))
+    provide { std.sys.Host, http.Client.Stub(move api), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let ptc = id_of(find(snap(owner), "workspaces", "name", "ptc"))
+                let sam = join(owner, ptc, "editor", "sam@example.com")
+                let secret = make(owner, id_of(find(snap(owner), "workspaces", "name", "family")), "server-encrypted", "PrivAPIKey", "allow = [{ host = \"api.example.com\" }]\n")
+                assert act(owner, "secret.submit", secret, "\"value\":\"sk-hush\"").status == 200
+                let fetches = "export const render = async (_size, ctx) => ({ type: 'text', text: 'got ' + (await ctx.http.fetch('https://api.example.com/v1/' + ctx.config.repo, { headers: { authorization: HANDLE } })).status });"
+                let checks = "export const render = async (_size, ctx) => ({ type: 'text', text: 'got ' + (await ctx.crypto.hmac_sha256_verify(HANDLE, new Uint8Array([1]), '00')) + ctx.config.repo });"
+                for code in [fetches, checks] {
+                    let mine = code.replace("HANDLE", "await ctx.secret.handle('key')")
+                    let widget = id_of(add_thing(ptc, owner, "widget", widget_toml(mine, "repo = 'mine'\n")).json)
+                    assert connects_as(owner, widget, secret, "key", "[{\"host\":\"api.example.com\"}]") == 200
+                    assert draws(sam, widget).text.contains("got ")
+
+                    let before = secret_uses(app)
+                    assert saves_as(sam, widget, widget_toml(mine, "repo = 'theirs'\n"), 200)
+                    for token in [owner.clone(), sam.clone()] {
+                        let got = draws(token, widget)
+                        assert got.status == 403 && got.text.contains("has no access to what it's connected to") && !got.text.contains("no connection here")
+                    }
+                    assert secret_uses(app) == before
+                    assert saves_as(owner, widget, widget_toml(mine, "repo = 'other'\n"), 200) && draws(sam, widget).status == 200
+
+                    assert saves_as(owner, widget, widget_toml(code.replace("HANDLE", "'__secret_0123456789abcdef_1__'"), "repo = 'mine'\n"), 200)
+                    let missing = draws(owner, widget)
+                    assert missing.status == 403 && missing.text.contains("no connection here has that secret")
+                }
+            }
+        }
+    }
+}

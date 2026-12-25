@@ -23,7 +23,7 @@ priv fn store_fault(e: one.core.store.StoreError) -> Fault {
 priv fn db_fault(_e: bsqlite.Error) -> Fault { Fault { status: 500, message: "the server's database failed" } }
 
 priv fn plugin_fault(e: one.core.plugin_host.HostError) -> Fault {
-    let status: u16 = match e.kind { .Denied => 403, .NotFound => 404, .Invalid => 400, .Failed => 502 }
+    let status: u16 = match e.kind { .Denied => 403, .NotFound => 404, .Invalid => 400, .Failed | .TimedOut => 502 }
     // Plugin code's errors come with where they were thrown, which is for the logs.
     let message = e.message.split("\n    at ")[0].clone()
     while message.starts_with("Error: ") { message = after(message, "Error: ") }

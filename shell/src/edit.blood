@@ -6,7 +6,12 @@ pub struct Edit {
     text: str = "", at: u64 = 0, mark: u64 = 0, many: bool = false
     /// Earlier texts and where the caret was, for undo.
     past: Vec<(str, u64)> = []
+    /// What undo took back, for redo.
+    next: Vec<(str, u64)> = []
+    /// Where the caret was left by letters typed or deleted one after the other. The next one belongs to the same change.
+    flow: Option<Flowing> = .None
 }
+@derive(Copy, Eq) struct Flowing { at: u64, deletes: bool }
 const UNDO_MAX: u64 = 200
 
 /// What the caller still has to do; the editor itself never touches the clipboard.
@@ -28,9 +33,28 @@ pub fn Edit.insert(mut e: Edit, s: str) {
     let (a, b) = e.picked()
     let clean = if e.many { s.replace("\r", "") } else { s.replace("\r", "").replace("\n", "") }
     if a == b && clean.is_empty() { return }
+    // One undo takes back a word with the space after it. Pasted text and a new line are a change of their own.
+    let typed = a == b && clean != "\n" && std.text.decode_char(clean, 0).len == clean.len()
+    let goes_on = typed && e.flow == .Some(Flowing { at: a, deletes: false }) && !(is_word(clean.byte(0)) && a > 0 && !is_word(e.text.byte(a - 1)))
+    e.replace(a, b, clean, goes_on)
+    e.flow = if typed { .Some(Flowing { at: e.at, deletes: false }) } else { .None }
+}
+
+/// Deletes from `a` to `b`. Letters deleted one after the other are one change.
+fn Edit.erase(mut e: Edit, a: u64, b: u64, single: bool) {
+    if a == b { return }
+    e.replace(a, b, "", single && e.flow == .Some(Flowing { at: e.at, deletes: true }))
+    e.flow = if single { .Some(Flowing { at: e.at, deletes: true }) } else { .None }
+}
+
+/// `goes_on` is when this is part of the change before it.
+fn Edit.replace(mut e: Edit, a: u64, b: u64, clean: str, goes_on: bool) {
     if e.many {
-        if e.past.len() == UNDO_MAX { let _ = e.past.try_remove(0) }
-        e.past.push((e.text.clone(), e.at))
+        e.next = []
+        if !goes_on {
+            if e.past.len() == UNDO_MAX { let _ = e.past.try_remove(0) }
+            e.past.push((e.text.clone(), e.at))
+        }
     }
     let next = "${e.text[0..a]}$clean${e.text[b..e.text.len()]}"
     e.at = a + clean.len()
@@ -38,12 +62,28 @@ pub fn Edit.insert(mut e: Edit, s: str) {
     e.text = move next
 }
 
+/// Picks what is between two places.
+pub fn Edit.pick(mut e: Edit, from: u64, to: u64) { e.mark = from; e.at = to; e.flow = .None }
+
 /// Goes back one change.
 pub fn Edit.undo(mut e: Edit) {
-    let .Some((text, at)) = e.past.try_remove(std.u64.saturating_sub(e.past.len(), 1)) else { return }
-    e.text = move text
+    let (text, at) = e.past.pop() ?? return
+    e.next.push((e.text.clone(), e.at))
+    e.become(text, at)
+}
+
+/// Puts back what undo took away.
+pub fn Edit.redo(mut e: Edit) {
+    let (text, at) = e.next.pop() ?? return
+    e.past.push((e.text.clone(), e.at))
+    e.become(text, at)
+}
+
+fn Edit.become(mut e: Edit, text: str, at: u64) {
+    e.text = text.clone()
     e.at = at
     e.mark = at
+    e.flow = .None
 }
 
 fn is_word(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c >= 128 }
@@ -121,23 +161,23 @@ pub fn Edit.press(mut e: Edit, key: ui.KeyIn, mods: ui.Mods) -> EditAsk {
         .End => e.at = if cmd { e.text.len() } else { e.line_end() }
         .Up => { let (r, c) = e.spot(e.at); e.at = if r == 0 { 0u64 } else { e.offset(r - 1, c) } }
         .Down => { let (r, c) = e.spot(e.at); e.at = if e.line_end() == e.text.len() { e.text.len() } else { e.offset(r + 1, c) } }
-        .Backspace => { if a == b { e.mark = if cmd || mods.opt { word_before(e.text, e.at) } else { e.before() } }; e.insert(""); moved = false }
-        .Delete => { if a == b { e.mark = e.after() }; e.insert(""); moved = false }
+        .Backspace => { if a == b { let from = if cmd || mods.opt { word_before(e.text, e.at) } else { e.before() }; e.erase(from, e.at, !cmd && !mods.opt) } else { e.erase(a, b, false) }; moved = false }
+        .Delete => { if a == b { let to = if cmd || mods.opt { word_after(e.text, e.at) } else { e.after() }; e.erase(e.at, to, !cmd && !mods.opt) } else { e.erase(a, b, false) }; moved = false }
         .Enter => { if !e.many || cmd { return .Submit }; e.insert("\n"); moved = false }
         .Space => { if cmd { return .Nothing }; e.insert(" "); moved = false }
         .Char { ch } => {
             if !cmd { return .Nothing }
-            // a, c, x, v, s, z
+            // a, c, x, v, s, y, z. With Shift, z can come as a capital.
             if ch == 97 { e.mark = 0; e.at = e.text.len() }
             if ch == 99 { return .Copy }
             if ch == 120 { return .Cut }
             if ch == 118 { return .Paste }
             if ch == 115 { return .Submit }
-            if ch == 122 { e.undo() }
+            if ch == 121 || ((ch == 122 || ch == 90) && mods.shift) { e.redo() } else if ch == 122 { e.undo() }
             return .Nothing
         }
         _ => return .Nothing
     }
-    if moved && !mods.shift { e.mark = e.at }
+    if moved { e.flow = .None; if !mods.shift { e.mark = e.at } }
     .Nothing
 }

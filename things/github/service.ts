@@ -60,7 +60,9 @@ async function prList(args: any, ctx: Context) {
   const states = state === "all" ? null : state === "closed" ? ["CLOSED", "MERGED"] : ["OPEN"];
   const res = await json(ctx, "/graphql", post({ query: PRS, variables: { owner, name, states, limit: args.limit ?? 30 } }));
   if (res.errors) throw new Error(`GitHub said: ${res.errors.map((e: any) => e.message).join("; ")}`);
+  if (!res.data?.repository) throw new Error(`GitHub can't find ${owner}/${name}, or your token can't see it`);
   return {
+    repo: `${owner}/${name}`,
     pull_requests: res.data.repository.pullRequests.nodes.map((p: any) => ({
       number: p.number, title: p.title, author: p.author?.login ?? null, branch: p.headRefName, state: p.state.toLowerCase(), draft: p.isDraft,
       checks: CHECKS[p.commits.nodes[0]?.commit.statusCheckRollup?.state] ?? "none",
@@ -80,24 +82,43 @@ async function prGet(args: any, ctx: Context) {
 }
 
 const FAILED = ["failure", "timed_out", "startup_failure", "action_required"];
+// Everything else that has finished, such as a cancelled or stale check, means the commit hasn't passed.
+const PASSED = ["passing", "neutral", "skipped"];
+
+/** Every item of a list that comes 100 at a time. GitHub keeps at most 1000 check runs for a commit. */
+async function allPages(ctx: Context, path: string, key: string) {
+  const items: any[] = [];
+  for (let page = 1; page <= 10; page++) {
+    const found = await json(ctx, `${path}?per_page=100&page=${page}`);
+    items.push(...found[key]);
+    if (items.length >= found.total_count) return { items, truncated: false };
+    // Without a count, an empty page is the end. With one, some that it counts were never given.
+    if (!found[key].length) return { items, truncated: found.total_count !== undefined };
+  }
+  return { items, truncated: true };
+}
 
 async function prChecks(args: any, ctx: Context) {
   const repo = repoOf(args, ctx);
   const { head } = await json(ctx, `/repos/${repo}/pulls/${args.number}`);
   const [runs, status] = await Promise.all([
-    json(ctx, `/repos/${repo}/commits/${head.sha}/check-runs?per_page=100`),
-    json(ctx, `/repos/${repo}/commits/${head.sha}/status?per_page=100`),
+    allPages(ctx, `/repos/${repo}/commits/${head.sha}/check-runs`, "check_runs"),
+    allPages(ctx, `/repos/${repo}/commits/${head.sha}/status`, "statuses"),
   ]);
   const checks = [
-    ...runs.check_runs.map((r: any) => ({
+    ...runs.items.map((r: any) => ({
       // Only GitHub Actions jobs have logs here, and a job's id is its check run's.
       job: r.app?.slug === "github-actions" ? r.id : null, name: r.name, url: r.html_url,
       result: r.status !== "completed" ? "running" : FAILED.includes(r.conclusion) ? "failing" : r.conclusion === "success" ? "passing" : r.conclusion,
     })),
-    ...status.statuses.map((s: any) => ({ job: null, name: s.context, url: s.target_url, result: CHECKS[s.state.toUpperCase()] })),
+    ...status.items.map((s: any) => ({ job: null, name: s.context, url: s.target_url, result: CHECKS[s.state.toUpperCase()] })),
   ];
-  const has = (result: string) => checks.some((c) => c.result === result);
-  return { sha: head.sha, result: has("failing") ? "failing" : has("running") ? "running" : checks.length ? "passing" : "none", checks };
+  const truncated = runs.truncated || status.truncated;
+  const running = checks.some((c) => c.result === "running");
+  const failing = checks.some((c) => c.result !== "running" && !PASSED.includes(c.result));
+  // With some checks unseen, nobody can say that they all pass.
+  const result = failing ? "failing" : running ? "running" : truncated ? "unknown" : checks.length ? "passing" : "none";
+  return { sha: head.sha, result, truncated, checks };
 }
 
 async function prLogs(args: any, ctx: Context) {
@@ -176,17 +197,46 @@ const pr_comment = async (args: any, ctx: Context) => {
 const issue_create = async (args: any, ctx: Context) =>
   issue(await json(ctx, `/repos/${repoOf(args, ctx)}/issues`, post({ title: args.title, body: args.body, labels: args.labels })));
 
-const webhook_verify = async (args: any, ctx: Context) => ({ valid: await verified(args.signature, args.body, ctx) });
-
 const tools = (): Tool[] => [
   { name: "pr_list", description: "List pull requests with whether their checks pass, last updated first.", input_schema: object({ repo, state, limit }) },
   { name: "pr_get", description: "Read a pull request and the files it changes.", input_schema: object({ repo, number }, ["number"]) },
-  { name: "pr_checks", description: "See each check on a pull request's latest commit. Pass a failing one's `job` to pr_logs.", input_schema: object({ repo, number }, ["number"]) },
-  { name: "pr_logs", description: "Read the end of a GitHub Actions job's log, and every error line in it.", input_schema: object({ repo, job: { type: "integer", description: "From pr_checks" }, lines: { type: "integer", minimum: 1, maximum: 5000, default: 200 } }, ["job"]) },
+  { name: "pr_checks", description: "See each check on a pull request's latest commit. `result` is passing only when every check passed or was skipped. Pass a failing one's `job` to pr_logs.", input_schema: object({ repo, number }, ["number"]) },
+  { name: "pr_logs", description: "Read the end of a GitHub Actions job's log, and every error line in it.", input_schema: object({ repo, job: { type: "integer", description: "From pr_checks", minimum: 1 }, lines: { type: "integer", minimum: 1, maximum: 5000, default: 200 } }, ["job"]) },
   { name: "pr_comment", description: "Comment on a pull request.", input_schema: object({ repo, number, body: text("Markdown") }, ["number", "body"]) },
   { name: "issue_list", description: "List issues, last updated first.", input_schema: object({ repo, state, labels: { type: "array", items: text("A label") }, limit }) },
   { name: "issue_create", description: "Open an issue.", input_schema: object({ repo, title: text("Its title"), body: text("Markdown"), labels: { type: "array", items: text("A label") } }, ["title"]) },
-  { name: "webhook_verify", description: "Check that a webhook really came from GitHub.", input_schema: object({ signature: text("The X-Hub-Signature-256 header"), body: { type: "string", description: "The request's body, unchanged" } }, ["signature", "body"]) },
 ];
 
-export { tools, fetch, prList as pr_list, prGet as pr_get, prChecks as pr_checks, prLogs as pr_logs, pr_comment, issueList as issue_list, issue_create, webhook_verify };
+const KINDS: Record<string, string> = { string: "text", integer: "a whole number", boolean: "true or false", array: "a list of texts" };
+const isBlank = (value: any) => value === undefined || (typeof value === "string" && !value.trim()) || (Array.isArray(value) && !value.length);
+
+/** A tool that checks its input against its own schema first, so that a mistake gets an answer someone can act on. A
+ *  misspelled field is one, as leaving it out in silence could do the wrong thing. Null means the same as leaving a field out. */
+const checked = (name: string, run: (args: any, ctx: Context) => Promise<any>) => async (input: any, ctx: Context) => {
+  const args: any = Object.fromEntries(Object.entries(input ?? {}).filter(([, value]) => value !== null));
+  const { properties, required } = tools().find((t) => t.name === name)!.input_schema;
+  const stray = Object.keys(input ?? {}).find((key) => !Object.hasOwn(properties, key));
+  if (stray !== undefined) throw new Error(`unknown field '${stray}'`);
+  for (const key of required) if (isBlank(args[key])) throw new Error(`${key} is required`);
+  for (const [key, { type, enum: choices, minimum = -Infinity, maximum = Infinity }] of Object.entries<any>(properties)) {
+    const value = args[key];
+    if (value === undefined) continue;
+    const fits = type === "integer" ? Number.isSafeInteger(value)
+      : type === "array" ? Array.isArray(value) && value.every((v) => typeof v === "string" && !isBlank(v))
+      : typeof value === type;
+    if (!fits) throw new Error(`${key} must be ${KINDS[type]}`);
+    if (choices && !choices.includes(value)) throw new Error(`${key} must be one of: ${choices.join(", ")}`);
+    if (value < minimum || value > maximum) throw new Error(`${key} must be ${maximum === Infinity ? `${minimum} or more` : `from ${minimum} to ${maximum}`}`);
+  }
+  return run(args, ctx);
+};
+
+const on_pr_list = checked("pr_list", prList);
+const on_pr_get = checked("pr_get", prGet);
+const on_pr_checks = checked("pr_checks", prChecks);
+const on_pr_logs = checked("pr_logs", prLogs);
+const on_pr_comment = checked("pr_comment", pr_comment);
+const on_issue_list = checked("issue_list", issueList);
+const on_issue_create = checked("issue_create", issue_create);
+
+export { tools, fetch, on_pr_list as pr_list, on_pr_get as pr_get, on_pr_checks as pr_checks, on_pr_logs as pr_logs, on_pr_comment as pr_comment, on_issue_list as issue_list, on_issue_create as issue_create };

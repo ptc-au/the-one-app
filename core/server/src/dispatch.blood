@@ -60,10 +60,142 @@ pub fn Core.post_to(mut c: Core, d: one.core.store.Device, message: str) -> str 
     id
 }
 
+/// Fails unless the person behind the call can answer for all it came through. Opening a widget runs its code as whoever
+/// opens it, so without this, whoever may write that code or connect it could use that person's devices.
+///
+/// Every Thing and connection on the way has to be theirs alone, or Core's. A Thing that came with the server and that
+/// nobody changed is fine too. Something they asked for directly came through nothing.
+pub fn Core.check_chain(mut c: Core, scope: one.core.plugin_host.Scope) needs { std.sys.Fs, one.core.crypto.Sodium } fails { Fault } {
+    for link in scope.caller.chain {
+        let id = after(link, "connection/")
+        if id != link {
+            let found = try c.store.get_connection(id)
+            let is_theirs = match found { .Ok(conn) => is_own(scope.actor, conn.created_by), .Err(_) => false }
+            if !is_theirs { fail forbidden("someone else connected this, so it can't use your devices or act for you: connect it again yourself first") }
+            continue
+        }
+        let of = c.node(after(link, "thing/"))?
+        let is_fine = match of { .Some(n) => c.is_only_from(n, scope.actor)?, .None => false }
+        if !is_fine { fail forbidden("someone else made or changed '${match of { .Some(n) => n.title.clone(), .None => "this" }}', so it can't use your devices or act for you") }
+    }
+}
+
+priv fn is_own(user_id: str, by: str) -> bool { by.is_empty() || by == user_id }
+
+/// Who last set one key of a Thing's config, and in which revision.
+priv struct KeyAuthor { by: str, revision: i64 }
+
+/// Whether `user_id` or Core made this Thing and last set everything in its config, or it's still as it came with the
+/// server. It goes by each key, so someone who changes the `text` of a Thing doesn't vouch for the `code` that somebody
+/// else put there.
+pub fn Core.is_only_from(mut c: Core, n: Node, user_id: str) -> bool needs { std.sys.Fs, one.core.crypto.Sodium } fails { Fault } {
+    if n.config_thing == "" { return false }
+    // Most Things only ever had one author, and then there is no need to read all they ever were.
+    if try { c.store.list_authors(n.config_thing)? } catch { e => fail store_fault(e) }.all({ by => is_own(user_id, by) }) { return true }
+    let authors = c.key_authors(n)?
+    if is_own(user_id, authors.maker) && authors.set_by.keys().all({ key => authors.set_by.lookup(key) is .Some(a) && is_own(user_id, a.by) }) { return true }
+    c.is_as_it_came(n, authors)?
+}
+
+/// Who made a Thing, in which revision, and who last set each key of its config.
+priv struct KeyAuthors { maker: str, first: i64, set_by: Map<str, KeyAuthor> }
+
+/// Reads all that a Thing with a config ever was.
+priv fn Core.key_authors(mut c: Core, n: Node) -> KeyAuthors needs { std.sys.Fs } fails { Fault } {
+    let past = try { c.store.list_history(n.config_thing)? } catch { e => fail store_fault(e) }
+    past.reverse()
+    let set_by: Map<str, KeyAuthor> = Map.new()
+    let before = empty_object()
+    for rev in past {
+        let next = config_of(rev.config_toml, rev.data_json)
+        let author = KeyAuthor { by: rev.changed_by.clone(), revision: rev.revision }
+        for m in members(next) { if raw_at(before, m.key, "") != m.value.encode() { set_by.insert(m.key.clone(), author.clone()) } }
+        // Taking a key out changes what the Thing does too.
+        for m in members(before) { if next.get_first_view(m.key) is .None { set_by.insert(m.key.clone(), author.clone()) } }
+        before = next
+    }
+    KeyAuthors { maker: past[0].changed_by.clone(), first: past[0].revision, set_by }
+}
+
+/// Whether a Thing came with the server and nobody changed it since.
+priv fn Core.is_as_it_came(mut c: Core, n: Node, authors: KeyAuthors) -> bool needs { std.sys.Fs, one.core.crypto.Sodium } fails { Fault } {
+    for key in authors.set_by.keys() {
+        if key != "code" && authors.set_by.lookup(key) is .Some(author) && author.revision != authors.first { return false }
+    }
+    // Its code may be newer than the rest, because a restart brings it. `seeded_things` has the hash of what it brought.
+    let seeded = c.rows("SELECT code_hash FROM seeded_things WHERE thing_id = ?", [text(n.id)])?
+    !seeded.is_empty() && cell(seeded[0], 0) == hash_of(text_or(n.config(), "code", ""))
+}
+
+/// Fails unless everyone with a say in this call may change `target` themselves: whoever last set each key of the config
+/// of each Thing with code that the call came through, and whoever made each connection on the way. `via` is the connection that leads to
+/// `target`, or `""`. Without this, someone could put code in a widget they may edit, and read a private database or use
+/// a private secret that its owner connected to it.
+///
+/// Every key counts and not only `code`, because code reads the others as `ctx.config`: someone else's `sql` or `repo` would
+/// have the owner's own code do what they want.
+///
+/// It goes by what they may do now, not when they saved it. A Thing that came with the server and that nobody
+/// changed is fine, and so is a Thing's code that uses the Thing's own data.
+pub fn Core.check_reach(mut c: Core, scope: one.core.plugin_host.Scope, via: str, target: str) needs { std.sys.Fs, one.core.crypto.Sodium } fails { Fault } {
+    let links = scope.caller.chain.clone()
+    if !via.is_empty() { links.push("connection/${via}") }
+    for link in links {
+        let id = after(link, "connection/")
+        if id != link {
+            let found = try c.store.get_connection(id)
+            let is_fine = match found {
+                .Ok(conn) => c.may_reach(conn.created_by, target)? || (c.node(conn.from_thing)? is .Some(n) && n.config_thing != "" && c.is_as_it_came(n, c.key_authors(n)?)?),
+                .Err(_) => false,
+            }
+            if !is_fine { fail forbidden("whoever connected this has no access to what it leads to: someone who has must connect it again") }
+            continue
+        }
+        let own = after(link, "thing/")
+        if own == target { continue }
+        let of = c.node(own)?
+        let .Some(n) = of else { fail forbidden("what this came through is gone, so it can't use what that was connected to") }
+        let keys = c.keys_out_of_reach(n, target)?
+        if !keys.is_empty() {
+            fail forbidden("someone who changed ${std.text.join(["'${k}'" for k in keys], ", ")} in '${n.title}' has no access to what it's connected to, so its code can't use it. Someone who has must check that and save it again")
+        }
+    }
+}
+
+/// Whether `user_id` may connect things to `target`. `""` is Core itself.
+priv fn Core.may_reach(mut c: Core, user_id: str, target: str) -> bool needs { std.sys.Fs } fails { Fault } {
+    user_id.is_empty() || c.role(.User { user_id: user_id.clone() }, target)? >= .Editor
+}
+
+/// Config that only says where and how often Core draws a widget, which is a Thing with a `render` method. Anyone who may
+/// edit the widget may set these. For any other Thing with code they are config like the rest.
+priv fn is_layout_key(shape: TypeShape, key: str) -> bool { shape.calls.contains("render") && (key == "sizes" || key == "placements" || key == "refresh_seconds") }
+
+/// The keys of a Thing's config that someone set last who may not reach `target`. There are none when the Thing has no
+/// code or is as it came.
+priv fn Core.keys_out_of_reach(mut c: Core, n: Node, target: str) -> Vec<str> needs { std.sys.Fs, one.core.crypto.Sodium } fails { Fault } {
+    if n.config_thing == "" || n.config().get_first_view("code") is .None { return [] }
+    // When everyone who ever changed it may, there is no need to read all it ever was.
+    let all_may = true
+    for by in try { c.store.list_authors(n.config_thing)? } catch { e => fail store_fault(e) } { if !c.may_reach(by, target)? { all_may = false; break } }
+    if all_may { return [] }
+    let authors = c.key_authors(n)?
+    if c.is_as_it_came(n, authors)? { return [] }
+    let shape = c.shape_of(n.type_id)
+    let out: Vec<str> = []
+    for key in authors.set_by.keys() {
+        if is_layout_key(shape, key) { continue }
+        if authors.set_by.lookup(key) is .Some(author) && !c.may_reach(author.by, target)? { out.push(key.clone()) }
+    }
+    out.sort()
+    out
+}
+
 /// Passes a plugin's `ctx.device` call on to one of the caller's own devices. `ask_device` waits for the answer.
 pub fn Core.request_device(mut c: Core, scope: one.core.plugin_host.Scope, op: str, args: std.json.Value) -> AskedDevice needs { Base } fails { Fault } {
     let sent = if op == "device.native.call" { c.helper_args(scope, args)? } else { args.clone() }
     let wanted = need_text(sent, "device")?
+    c.check_chain(scope)?
     let .Some(d) = c.find_device(scope.actor, wanted)? else { fail offline(wanted) }
     if !c.is_online(d.id) { fail offline(d.name) }
     let request_id = one.core.crypto.random_hex(16)
@@ -146,11 +278,26 @@ pub fn Core.dispatch(mut c: Core, req: http.Request) -> http.Response needs { Ba
     if command.command is .SessionTurn { session_id, .. } {
         c.send_signed(who.caller, session_id, signed)?
     } else {
+        let answered = c.answered_by(who.caller, command.command)?
         c.use_command(command)?
         let _ = c.post_to(device, "{\"type\":\"command\",\"signed\":${signed}}")?
+        if answered is .Some(a) { c.note_answer(a.0, a.1) }
     }
     c.audit(who.caller, "device.dispatch", device.id)?
     json_ok("{\"ok\":true,\"device\":${quoted(device.id)}}")
+}
+
+/// The session and the request that a signed answer is for, if it is one. Fails when nobody waits for it.
+priv fn Core.answered_by(mut c: Core, caller: one.core.world.Caller, command: one.core.device_link.DeviceCommand) -> Option<(str, str)> needs { Base } fails { Fault } {
+    let (session, request, allows) = match command {
+        .SessionApproval { session_id, request_id, .. } => (session_id.clone(), request_id.clone(), true),
+        .SessionAnswer { session_id, request_id, .. } => (session_id.clone(), request_id.clone(), false),
+        _ => return .None,
+    }
+    let id = c.need(caller, session, .Editor)?.id.clone()
+    let turn = c.turn_state(id)?
+    c.need_waiting(id, if allows { turn.approvals } else { turn.questions }, request)?
+    .Some((id, request))
 }
 
 /// Sends a prompt that is already signed. It shows in the session as it was signed.
@@ -180,7 +327,7 @@ pub fn Core.take_signed_turn(mut c: Core, caller: one.core.world.Caller, id: str
 /// Whether a session runs on this device. A session may name its device before that device exists.
 pub fn Core.runs_on(mut c: Core, session: Node, user_id: str, device_id: str) -> bool needs { std.sys.Fs } fails { Fault } {
     let wanted = text_or(session.config(), "device", "")
-    wanted == device_id || (c.find_device(user_id, wanted)? is .Some(d) && d.id == device_id)
+    wanted == device_id || (c.owner_of(user_id, wanted)? == .Them && c.find_device(user_id, wanted)? is .Some(d) && d.id == device_id)
 }
 
 // --- Messages the device hasn't signed yet ---
@@ -192,6 +339,11 @@ priv const WAITING: i64 = 1
 priv const WITH_DEVICE: i64 = 2
 /// How long a device has to sign a message it got before the next one goes. A message can get lost on its way.
 priv const SIGN_WAIT_MS: i64 = 30_000
+/// How often a message goes to its device before Core gives up: once, and two more times.
+priv const MAX_TRIES: i64 = 3
+/// How recently a device must have asked for its envelopes to count as listening. One that's away for a moment may be at
+/// work on a message already, and only not have said so yet.
+priv const LISTENING_MS: i64 = 15_000
 
 /// Shows a frame in a session without a device's signature. It never goes in the transcript, which only the
 /// device adds to. `waiting` ones still have to be sent.
@@ -230,15 +382,15 @@ pub fn Core.send_message(mut c: Core, id: i64) needs { Base } fails { Fault } {
     let n = c.need(caller, cell(row[0], 0), .Editor)?
     let config = n.config()
     let wanted = text_or(config, "device", "")
-    let target: Option<one.core.store.Device> = if signed.is_empty() { c.find_device(user_id, wanted)? } else { .Some(c.check_signed(user_id, signed)?.device) }
+    let is_theirs = c.owner_of(user_id, wanted)? == .SomeoneElse
+    let target: Option<one.core.store.Device> = if signed.is_empty() { if is_theirs { .None } else { c.find_device(user_id, wanted)? } } else { .Some(c.check_signed(user_id, signed)?.device) }
     if target is .Some(d) && !c.runs_on(n, user_id, d.id)? {
         c.tell_about(n.id, id, "This was signed for ${d.name}, where the session no longer runs. Send it again.")?
         c.mark_message(id, SHOWN)?
         return
     }
     let .Some(d) = target else {
-        let taken = try { c.store.get_device(wanted)?.user_id != user_id } catch { one.core.store.StoreError.NotFound => false, e => fail store_fault(e) }
-        c.tell_about(n.id, id, if taken { "This session runs on someone else's device, so only they can send to it." } else { queued(wanted) })?
+        c.tell_about(n.id, id, if is_theirs { "This session runs on someone else's device, so only they can send to it." } else { queued(wanted) })?
         return
     }
     if !c.is_online(d.id) {
@@ -260,7 +412,7 @@ pub fn Core.send_message(mut c: Core, id: i64) needs { Base } fails { Fault } {
         let _ = c.post_to(d, "{\"type\":\"command\",\"signed\":${signed}}")?
         let _ = c.write("DELETE FROM session_messages WHERE about = ?", [bsqlite.OwnedVal.Int(id)])?
     }
-    c.mark_message(id, WITH_DEVICE)?
+    let _ = c.write("UPDATE session_messages SET waiting = 2, handed_at = ?, tries = tries + 1 WHERE id = ?", [bsqlite.OwnedVal.Int(now_ms()), bsqlite.OwnedVal.Int(id)])?
     c.memory.handed.insert(n.id.clone(), now_ms())
     // The transcript only takes frames from the exact device. A name could be anyone's.
     if wanted != d.id && d.user_id == user_id {
@@ -286,13 +438,51 @@ pub fn Core.send_next(mut c: Core, session_id: str) needs { Base } fails { Fault
     for r in c.rows("SELECT id FROM session_messages WHERE session_id = ? AND waiting = 1 ORDER BY id", [text(session_id)])? { let _ = try c.send_message(int_cell(r, 0)) }
 }
 
-/// Goes on in the sessions whose device never signed the message it got.
+/// Sends messages again that their device never signed, and goes on in those sessions.
 pub fn Core.send_overdue(mut c: Core) needs { Base } {
+    let _ = try c.take_back_unsigned()
     for id in c.memory.handed.keys() {
         if now_ms() - (c.memory.handed.lookup(id) ?? 0) < SIGN_WAIT_MS { continue }
         let _ = c.memory.handed.remove(id)
         let _ = try c.send_next(id)
     }
+}
+
+/// Makes messages wait again when their device is there but didn't sign them in time: the answer that had them got lost, or
+/// the server restarted. After `MAX_TRIES` it says so in the session instead.
+///
+/// The device may run a message twice if it was only slow to say it had it. So nothing is taken back from one that's away,
+/// has yet to fetch its envelopes, or is at work, when it keeps the message for after this turn.
+priv fn Core.take_back_unsigned(mut c: Core) needs { Base } fails { Fault } {
+    let now = now_ms()
+    for r in c.rows("SELECT id, session_id, tries FROM session_messages WHERE waiting = 2 AND handed_at <= ? ORDER BY id LIMIT 100", [bsqlite.OwnedVal.Int(now - SIGN_WAIT_MS)])? {
+        let (id, session_id) = (int_cell(r, 0), cell(r, 1))
+        let .Some(n) = c.node(session_id)? else { c.mark_message(id, SHOWN)?; continue }
+        let device = text_or(n.config(), "device", "")
+        let name = try { c.store.get_device(device)?.name.clone() } catch { one.core.store.StoreError.NotFound => device.clone(), e => fail store_fault(e) }
+        let is_listening = c.hub.status(device) is .Some(s) && s.online && s.queued == 0 && now - s.last_seen_ms < LISTENING_MS
+        if !is_listening || c.has_open_turn(session_id)? {
+            if !c.is_online(device) { c.tell_about(session_id, id, "Waiting for ${name} to connect again via `one device`")? }
+            c.heard_from(session_id)?
+            continue
+        }
+        if int_cell(r, 2) >= MAX_TRIES {
+            c.mark_message(id, SHOWN)?
+            c.tell_about(session_id, id, "${name} never started this. Check that `one device` runs there, then send it again.")?
+            let _ = c.memory.handed.remove(session_id)
+            c.send_next(session_id)?
+            continue
+        }
+        c.mark_message(id, WAITING)?
+        c.tell_about(session_id, id, "${name} didn't answer. Sending it again…")?
+        let _ = c.memory.handed.remove(session_id)
+        c.send_next(session_id)?
+    }
+}
+
+/// Gives a session's device the whole wait again for the messages it has.
+priv fn Core.heard_from(mut c: Core, session_id: str) needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
+    let _ = c.write("UPDATE session_messages SET handed_at = ? WHERE session_id = ? AND waiting = 2", [bsqlite.OwnedVal.Int(now_ms()), text(session_id)])?
 }
 
 /// The messages that wait for their turn, oldest first: those still here, and those a device at work has.
@@ -302,13 +492,18 @@ pub fn Core.queued_messages(mut c: Core, session_id: str) -> Vec<bsqlite.OutRow>
         FROM session_messages m WHERE session_id = ? AND role = 'user' AND (waiting = 1 OR (waiting = 2 AND ?)) ORDER BY id", [text(session_id), bsqlite.OwnedVal.bool(at_work)])?
 }
 
-/// `session.unqueue` with `{ message_id }`, an `id` from the session's `queued`: takes back a message that hasn't gone out.
+/// `session.unqueue` with `{ message_id }`, an `id` from the session's `queued`: takes back a message that hasn't gone out,
+/// for whoever sent it or decides what runs on the session's device.
 pub fn Core.unqueue(mut c: Core, who: Who, id: str, body: std.json.Value) needs { Base } fails { Fault } {
     need_person(who)?
     let n = c.need_session(who.caller, id)?
     let message = std.text.parse_i64(after(need_text(body, "message_id")?, "m")) ?? fail bad_request("'message_id' must be the id of a queued message")
-    let gone = c.write("DELETE FROM session_messages WHERE id = ? AND session_id = ? AND role = 'user' AND waiting = 1", [bsqlite.OwnedVal.Int(message), text(n.id)])?
-    if gone == 0 { fail conflict("that message isn't waiting any more: the agent already has it") }
+    let found = c.rows("SELECT user_id FROM session_messages WHERE id = ? AND session_id = ? AND role = 'user' AND waiting = 1", [bsqlite.OwnedVal.Int(message), text(n.id)])?
+    if found.is_empty() { fail conflict("that message isn't waiting any more: the agent already has it") }
+    if cell(found[0], 0) != who.user_id && !c.decides_for(who.caller, n.id, text_or(n.config(), "device", ""))? {
+        fail forbidden("only who sent it, or the person whose device runs '${n.title}', can take it back")
+    }
+    let _ = c.write("DELETE FROM session_messages WHERE id = ?", [bsqlite.OwnedVal.Int(message)])?
     let _ = c.write("DELETE FROM session_messages WHERE about = ?", [bsqlite.OwnedVal.Int(message)])?
     c.audit(who.caller, "session.unqueue", n.id)?
 }
@@ -363,8 +558,9 @@ pub fn Core.stop_from_shell(mut c: Core, who: Who, n: Node, body: std.json.Value
         c.clear_queue(n.id, true)?
     } else {
         need_person(who)?
-        c.clear_queue(n.id, false)?
         let wanted = text_or(n.config(), "device", "")
+        if !c.decides_for(who.caller, n.id, wanted)? { fail forbidden("only the person whose device runs '${n.title}' can stop it") }
+        c.clear_queue(n.id, false)?
         let found = c.find_device(who.user_id, wanted)?
         let .Some(d) = found else {
             if is_busy { c.tell_stop(n.id, "Couldn't stop: this session doesn't run on a device of yours")? }
@@ -382,16 +578,45 @@ pub fn Core.stop_from_shell(mut c: Core, who: Who, n: Node, body: std.json.Value
     c.audit(who.caller, "session.stop", n.id)?
 }
 
-/// Whether the device signed a prompt and no end of that turn yet.
+/// Whether an agent is at work: its device signed a prompt and no end of that turn yet, or the agent woke up again.
 pub fn Core.has_open_turn(mut c: Core, session_id: str) -> bool needs { std.sys.Fs } fails { Fault } { c.open_turn_on(session_id)?.is_some() }
 
 /// The device whose turn has no end yet.
 pub fn Core.open_turn_on(mut c: Core, session_id: str) -> Option<str> needs { std.sys.Fs } fails { Fault } {
-    for r in c.rows("SELECT role, content_json, device_id FROM transcript WHERE session_id = ? AND role IN ('user', 'system') ORDER BY seq DESC LIMIT ?", [text(session_id), bsqlite.OwnedVal.Int(MAX_ROWS)])? {
-        if cell(r, 0) == "user" { return .Some(cell(r, 2)) }
-        if ends_turn(cell(r, 1)) { return .None }
+    match c.last_prompt_or_end(session_id)? {
+        .Some(last) => if last.is_end { match c.wake_up_after(session_id, last.seq)? { .Some(woke) => .Some(woke.device.clone()), .None => .None } } else { .Some(last.device.clone()) },
+        .None => .None,
+    }
+}
+
+priv struct TurnEdge { seq: i64, device: str, is_end: bool }
+
+/// The last prompt or end of a turn, whichever came later.
+pub fn Core.last_prompt_or_end(mut c: Core, session_id: str) -> Option<TurnEdge> needs { std.sys.Fs } fails { Fault } {
+    for r in c.rows("SELECT role, content_json, device_id, seq FROM transcript WHERE session_id = ? AND role IN ('user', 'system') ORDER BY seq DESC LIMIT ?", [text(session_id), bsqlite.OwnedVal.Int(MAX_ROWS)])? {
+        let is_end = ends_turn(cell(r, 1))
+        if cell(r, 0) == "user" || is_end { return .Some(TurnEdge { seq: int_cell(r, 3), device: cell(r, 2), is_end: cell(r, 0) != "user" }) }
     }
     .None
+}
+
+/// An agent at work without a new prompt, because something it left in the background woke it up.
+priv struct WakeUp { device: str, at: i64 }
+
+/// The wake-up that began after the turn that ended with frame `end`, if it isn't over. The agent's first words come as
+/// live text, before its device signs anything.
+pub fn Core.wake_up_after(mut c: Core, session_id: str, end: i64) -> Option<WakeUp> needs { std.sys.Fs } fails { Fault } {
+    for r in c.rows("SELECT role, content_json, device_id FROM transcript WHERE session_id = ? AND seq > ? ORDER BY seq LIMIT ?", [text(session_id), bsqlite.OwnedVal.Int(end), bsqlite.OwnedVal.Int(MAX_ROWS)])? {
+        let content = object_of(cell(r, 1))
+        let is_work = match cell(r, 0) {
+            "assistant" | "thinking" => true,
+            // A helper's report also comes while the agent rests, and may not wake it.
+            "tool" => !text_or(content, "id", "").ends_with("/report"),
+            _ => { let kind = text_or(content, "type", ""); kind == "approval_request" || kind == "question_request" },
+        }
+        if is_work { return .Some(WakeUp { device: cell(r, 2), at: int_at(content, "at") ?? 0 }) }
+    }
+    match c.memory.live.get_view(session_id) { .Some(l) => .Some(WakeUp { device: l.device.clone(), at: l.began_at }), .None => .None }
 }
 
 /// Whether a message still waits for its device.
@@ -419,12 +644,26 @@ pub fn Core.forget_stop(mut c: Core, session_id: str) needs { std.sys.Fs } fails
     let _ = c.write("DELETE FROM session_messages WHERE session_id = ? AND role = 'system' AND content_json LIKE '{\"type\":\"stop\",%'", [text(session_id)])?
 }
 
+/// Whether there is anything to move for `session.handoff`: false when the session runs on `wanted` already. Only a person
+/// who decides what runs on both devices may move it.
+pub fn Core.can_hand_off(mut c: Core, who: Who, id: str, wanted: str) -> bool needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
+    let n = c.need_session(who.caller, id)?
+    if !c.decides_for(who.caller, id, text_or(n.config(), "device", ""))? || !c.decides_for(who.caller, id, wanted)? {
+        fail forbidden("only the person whose devices they are can move '${n.title}'")
+    }
+    let to = match c.find_device(who.user_id, wanted)? { .Some(d) => d.id.clone(), .None => wanted.clone() }
+    if c.runs_on(n, who.user_id, to)? { return false }
+    c.need_not_running(id)?
+    true
+}
+
 /// Says in the session how a move went, and sends what was waiting for the new device.
 pub fn Core.after_handoff(mut c: Core, who: Who, id: str, wanted: str, problem: str) needs { Base } fails { Fault } {
     let found = c.find_device(who.user_id, wanted)?
     let name = match found { .Some(d) => d.name.clone(), .None => wanted.clone() }
     if !problem.is_empty() { return c.tell(id, "Couldn't move to ${name}: ${problem}")? }
     let _ = c.memory.handed.remove(id)
+    let _ = c.memory.live.remove(id)
     let is_there = found is .Some(d) && c.is_online(d.id)
     c.tell(id, if is_there { "Moved to ${name}" } else { "Moved to ${name}, which isn't connected yet. Run `one device` on it." })?
     c.send_waiting()?
@@ -466,6 +705,9 @@ pub fn Core.keep_frame(mut c: Core, caller: one.core.world.Caller, f: one.core.d
     if checked is .Err(why) { fail conflict("frame ${f.seq} was refused: ${why}") }
     if try { std.json.Value.parse(f.content_json)?; false } catch { std.json.Bad { .. } => true } { fail bad_request("frame ${f.seq} isn't JSON") }
     let seq = chain.next_seq.to_i64()
+    // An end without a start is how a device says it won't run the message it got.
+    if ends_turn(f.content_json) && !c.has_open_turn(session.id)? { c.settle_first(session.id)? }
+    c.heard_from(session.id)?
     let _ = c.write("INSERT INTO transcript(session_id, seq, role, content_json, device_id, hash) VALUES(?, ?, ?, ?, ?, ?)", [
         text(session.id), bsqlite.OwnedVal.Int(seq), text(role_text(f)), text(f.content_json), text(d.id), text(chain.head_hash),
     ])?
@@ -474,7 +716,17 @@ pub fn Core.keep_frame(mut c: Core, caller: one.core.world.Caller, f: one.core.d
     let _ = c.memory.live.remove(session.id)
     if f.role is .User || ends_turn(f.content_json) { let _ = c.memory.handed.remove(session.id) }
     if ends_turn(f.content_json) { c.forget_stop(session.id)? }
+    // An agent that starts again can use the same id for something else it asks.
+    if f.role is .System { let _ = c.memory.answered.remove("${session.id}/${text_or(object_of(f.content_json), "id", "")}") }
     seq
+}
+
+/// Leaves the oldest message that the device has as one that's done with.
+priv fn Core.settle_first(mut c: Core, session_id: str) needs { std.sys.Fs } fails { Fault } {
+    let found = c.rows("SELECT id FROM session_messages WHERE session_id = ? AND waiting = 2 ORDER BY id LIMIT 1", [text(session_id)])?
+    if found.is_empty() { return }
+    c.mark_message(int_cell(found[0], 0), SHOWN)?
+    let _ = c.write("DELETE FROM session_messages WHERE about = ?", [bsqlite.OwnedVal.Int(int_cell(found[0], 0))])?
 }
 
 /// The signed frame of a message takes the place of the unsigned one. Messages the device hasn't got to yet stay

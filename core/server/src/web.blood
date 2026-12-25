@@ -30,5 +30,11 @@ priv fn query_value(req: http.Request, key: str) -> Option<str> {
     .None
 }
 
+/// `text` with its first letter in upper case.
+priv fn capitalized(text: str) -> str {
+    if text.is_empty() || !std.text.is_ascii_lower(std.bytes.of_str(text)[0]) { return text.clone() }
+    "${std.text.ascii_upper_str(text[0..1].clone())}${text[1..text.len()]}"
+}
+
 /// `text` without `prefix` at its start, if it's there.
 priv fn after(text: str, prefix: str) -> str { std.text.strip_prefix(text, prefix) ?? text.clone() }

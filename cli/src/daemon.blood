@@ -2,15 +2,17 @@ namespace one.cli
 
 // `one device run`: gets this device online, then takes commands, runs them and sends back what happened.
 
-/// How often to ask for commands. An open terminal needs its output read more often than that.
-priv const POLL_MS: u64 = 1000
-priv const TERMINAL_POLL_MS: u64 = 100
-/// How often to check that the server still has our connection. A poll on an old one just looks empty.
-priv const PROBE_MS: i64 = 15_000
-priv const FLUSH_RETRY_MS: i64 = 30_000
+/// How often to ask for commands and read open terminals. The server answers a poll at once, so this is how long a
+/// prompt can wait.
+priv const POLL_MS: u64 = 100
+/// How often to look through every session's file when nothing happened.
+priv const TEND_MS: i64 = 1000
+/// How long to wait before each new try to send a transcript, the last one for all after it. Core sends a prompt again
+/// when it hears nothing for 30 seconds.
+priv const RETRY_MS: [i64; 3] = [2_000, 5_000, 10_000]
 priv const RECONNECT_MS: u64 = 2000
 
-priv bundle Daemon = { Api, Hands, std.sys.Env, std.sys.Signals, std.sys.Stdio }
+priv bundle Daemon = { Api, Hands, FileModes, std.sys.Env, std.sys.Signals, std.sys.Stdio }
 
 struct DaemonConfig { dir: str, helpers_dir: str, server: str, name: str, once: bool, allow_shell_prompts: bool }
 
@@ -20,6 +22,7 @@ fn run_device(cfg: DaemonConfig) needs { Daemon } fails { Failure } {
         // Two of these would take each other's commands and break the transcripts.
         std.sys.Fs.with_lock<()>(std.path.join(cfg.dir, "daemon.lock"), .ExclusiveNonBlocking) { =>
             let d = Device.open(cfg.dir, cfg.helpers_dir)?
+            make_all_private(cfg.dir)?
             let signals = std.sys.Signals.open([std.sys.Signal.Term, std.sys.Signal.Int])?
             defer { std.sys.Signals.close(move signals) ?? () }
             let w = Work.new()
@@ -40,28 +43,58 @@ fn log(line: str) needs { std.sys.Clock, std.sys.Stdio } {
 }
 
 /// Says in each session that was at work when this device stopped that its agent is gone.
-fn recover_sessions(d: Device) needs { Api, std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { Failure } {
+fn recover_sessions(d: Device) needs { Api, std.sys.Fs, std.sys.Clock, std.sys.Stdio, one.core.crypto.Sodium } fails { Failure } {
     for id in session_ids(d)? {
-        let s = SessionLog.open(d, id)?
-        if !s.is_running { continue }
-        s.add(d, .System, error_frame("This device stopped before the agent was done.", now_ms()))
-        s.is_running = false
-        s.keep(d)?
+        // One session that can't be read must not keep the others from running.
+        let recovered = try recover_session(d, id)
+        if recovered is .Err(Failure { message }) { log("Left out the session ${id}: ${message}") }
     }
+}
+
+/// Why a turn ended when its agent went away with this device.
+priv const STOPPED_BEFORE: str = "This device stopped before the agent was done."
+
+/// Ends the turns that the server still has open on this device though no agent is at work on them here.
+fn Work.close_left_open(w: Work, d: Device, open: Vec<str>) needs { Api, std.sys.Fs, std.sys.Clock, std.sys.Stdio, one.core.crypto.Sodium } {
+    for id in open {
+        if w.turn_of(id) is .Some(_) { continue }
+        let closed = try {
+            let s = SessionLog.open(d, id)?
+            // What still has to go there ends the turn, or goes on with it.
+            if s.waiting.is_empty() && s.unsent.is_empty() {
+                s.add(d, .System, error_frame(STOPPED_BEFORE, now_ms()))
+                s.is_running = false
+                s.keep(d)?
+            }
+        }
+        if closed is .Err(Failure { message }) { log("Left the session ${id} open: ${message}") }
+    }
+}
+
+priv fn recover_session(d: Device, id: str) needs { Api, std.sys.Fs, std.sys.Clock, std.sys.Stdio, one.core.crypto.Sodium } fails { Failure } {
+    let is_there = session_ids(d)?.contains(id)
+    let s = SessionLog.open(d, id)?
+    let why: str = STOPPED_BEFORE.clone()
+    if is_there && !session_ids(d)?.contains(id) {
+        log("The file of the session ${id} was damaged, so it was set aside as ${id}.json.corrupt")
+        why = "This device's file for this session was damaged, so it was set aside. The next message starts a new conversation with the agent."
+    } else if !s.is_running { return }
+    s.add(d, .System, error_frame(why, now_ms()))
+    s.is_running = false
+    s.keep(d)?
 }
 
 priv fn run_loop(cfg: DaemonConfig, mut d: Device, mut w: Work, signals: std.sys.SignalWatcher) needs { Daemon } fails { Failure } {
     let connection: Option<i64> = .None
     let last_said: str = ""
-    let probe_at: i64 = 0
-    let retry_at: Map<str, i64> = Map.new()
     let has_polled = false
+    let tend_at: i64 = 0
     loop {
         if !has_polled || !cfg.once {
             if connection is .None {
                 let said = match d.connect(cfg.server, cfg.name)? {
-                    .Online { connection: made } => {
-                        probe_at = now_ms() + PROBE_MS
+                    .Online { connection: made, open_sessions } => {
+                        w.close_left_open(d, open_sessions)
                         let allowed = try d.allow_shell(cfg)
                         match allowed {
                             .Ok(_) => { connection = .Some(made); w.is_catalog_sent = false; "${cfg.name} is online as ${d.trust.device_id}" },
@@ -75,7 +108,7 @@ priv fn run_loop(cfg: DaemonConfig, mut d: Device, mut w: Work, signals: std.sys
             }
             if connection is .Some(c) {
                 match poll(mut d, mut w, c) {
-                    .Ok(_) => has_polled = true,
+                    .Ok(has_news) => { has_polled = true; if has_news { tend_at = 0 } },
                     .Err(Failure { message }) => {
                         if cfg.once { fail Failure { message } }
                         log(message)
@@ -85,34 +118,30 @@ priv fn run_loop(cfg: DaemonConfig, mut d: Device, mut w: Work, signals: std.sys
                 }
             }
         }
-        if connection is .Some(c) && now_ms() >= probe_at {
-            probe_at = now_ms() + PROBE_MS
-            if !d.is_connected(c) { connection = .None }
-        }
-        for id in session_ids(d)? {
-            if (retry_at.lookup(id) ?? 0) > now_ms() { continue }
-            w.start_next(d, id)?
-            let s = SessionLog.open(d, id)?
-            if s.unsent.is_empty() || connection is .None { continue }
-            w.forget_live(id)
-            if s.flush(d)? is .Some(problem) {
-                log("${id}: the server didn't take the transcript: ${problem}")
-                retry_at.insert(id.clone(), now_ms() + FLUSH_RETRY_MS)
-            }
+        let is_due = now_ms() >= tend_at
+        if is_due { tend_at = now_ms() + TEND_MS }
+        for id in if is_due { session_ids(d)? } else { [] } {
+            w.tend_in_time(d, id, connection.is_some())
         }
         if connection.is_some() {
             w.send_live()
             if !w.is_catalog_sent { w.send_catalog(d) }
         }
-        if cfg.once && has_polled && !w.is_busy() { return }
+        if cfg.once && has_polled && !w.is_busy() && w.calls.is_empty() { return }
 
-        let ms = if !w.open_terminals.is_empty() { TERMINAL_POLL_MS } else if connection is .None { RECONNECT_MS } else { POLL_MS }
+        let ms = if connection is .None && w.open_terminals.is_empty() { RECONNECT_MS } else { POLL_MS }
         let is_told_to_stop: Option<Option<std.sys.Signal>> = .None
-        if w.turns.is_empty() {
+        if !w.calls.is_empty() {
+            if !w.turns.is_empty() { tend_at = 0 }
+            w.pump(d, 0)?
+            for done in w.finished_calls(d, ms) { send_answer(d, connection ?? 0, done.to, done.result) }
+            is_told_to_stop = try std.sys.Signals.try_recv(signals)
+        } else if w.turns.is_empty() {
             w.pump(d, 0)?
             is_told_to_stop = try std.sys.Signals.wait(signals, .Some(ms * 1_000_000))
         } else {
             w.pump(d, w.patience(ms))?
+            tend_at = 0
             is_told_to_stop = try std.sys.Signals.try_recv(signals)
         }
         if is_told_to_stop is .Some(.Some(_)) {
@@ -120,6 +149,26 @@ priv fn run_loop(cfg: DaemonConfig, mut d: Device, mut w: Work, signals: std.sys
             return
         }
     }
+}
+
+/// Tends a session, unless it failed a moment ago.
+fn Work.tend_in_time(mut w: Work, d: Device, id: str, is_online: bool) needs { Api, Hands, std.sys.Stdio } {
+    let last = w.retries.lookup(id) ?? Retry { at_ms: 0, tries: 0 }
+    if last.at_ms > now_ms() { return }
+    let tended = try w.tend(d, id, is_online)
+    if tended is .Err(Failure { message }) {
+        log("${id}: ${message}")
+        w.retries.insert(id.clone(), Retry { at_ms: now_ms() + RETRY_MS[std.num.min(last.tries, RETRY_MS.len() - 1)], tries: last.tries + 1 })
+    } else if is_online { let _ = w.retries.remove(id) }
+}
+
+/// Starts what a session waits for, and sends what it has.
+priv fn Work.tend(mut w: Work, d: Device, id: str, is_online: bool) needs { Api, Hands } fails { Failure } {
+    w.start_next(d, id)?
+    let s = SessionLog.open(d, id)?
+    if s.unsent.is_empty() || !is_online { return }
+    w.forget_live(id)
+    if s.flush(d)? is .Some(problem) { fail Failure { message: "the server didn't take the transcript: ${problem}" } }
 }
 
 /// Takes prompts typed in the Shell and plugins' calls from this device's own user, when the server is on this
@@ -133,61 +182,58 @@ fn Device.allow_shell(mut d: Device, cfg: DaemonConfig) needs { Api, std.sys.Clo
 /// Whether an agent is at work that doesn't wait for a person.
 fn Work.is_busy(w: Work) -> bool { w.turns.find_index({ t => t.approvals.is_empty() && t.questions.is_empty() }).is_some() }
 
-/// The server refuses a sender whose connection was replaced before it looks at who the envelope is for, so an
-/// envelope to nobody tells the two apart. No answer counts as connected, since the next poll will tell.
-fn Device.is_connected(d: Device, connection: i64) -> bool needs { Api, std.sys.Clock, one.core.crypto.Sodium } {
-    let e = one.core.device_link.RelayEnvelope {
-        envelope_id: one.core.crypto.random_hex(16), from_device: d.trust.device_id.clone(), to_device: "", sender_pub_key: "", ciphertext_hex: "", sig_hex: "", sent_at_ms: now_ms(),
-    }
-    let answer = Api.send(.Post, "/relay/send", "{\"connection\":${connection},\"envelope\":${std.json.encode(e)}}") ?? return true
-    answer.status != 403
-}
-
-/// Takes what waits for this device and runs it.
-fn poll(mut d: Device, mut w: Work, connection: i64) -> Result<(), Failure> needs { Api, Hands, std.sys.Stdio } {
+/// Takes what waits for this device and runs it, and says whether there was anything. The server refuses it once another
+/// connection took over.
+fn poll(mut d: Device, mut w: Work, connection: i64) -> Result<bool, Failure> needs { Api, Hands, std.sys.Stdio } {
     try {
         let answer = get("/relay/poll/${d.trust.device_id}?connection=${connection}")?
-        for v in items_at(answer, "envelopes") {
+        let envelopes = items_at(answer, "envelopes")
+        for v in envelopes {
             let told = try handle(mut d, mut w, connection, v)
             if told is .Err(Failure { message }) { log("Refused a command: ${message}") }
         }
-        .Ok(())
+        .Ok(!envelopes.is_empty())
     } catch { Failure { message } => .Err(Failure { message }) }
 }
 
 /// Checks and runs one envelope. Fails when it's refused, before anything ran.
 fn handle(mut d: Device, mut w: Work, connection: i64, envelope: std.json.Value) needs { Api, Hands, std.sys.Stdio } fails { Failure } {
     let e = std.json.decode<one.core.device_link.RelayEnvelope>(envelope.encode()) ?? fail Failure { message: "the envelope is malformed" }
-    if read_request(e.from_device, d.unseal(e)?)? is .Some(r) { return serve_request(d, mut w, r) }
+    if read_request(e.from_device, d.unseal(e)?)? is .Some(r) { return serve_request(d, mut w, connection, r) }
     let now = now_ms()
-    let Incoming { command, reply_to, refusal, always } = d.read_envelope(e, now)?
+    let Incoming { command, reply_to, refusal, always, message } = d.read_envelope(e, now)?
     if !refusal.is_empty() {
-        // Whoever typed it is looking at the session, not at this log.
-        if command.command is .SessionTurn { session_id, .. } {
-            let s = SessionLog.open(d, session_id)?
-            s.add(d, .System, error_frame(refusal, now_ms()))
-            s.keep(d)?
+        // Whoever typed it is looking at the session, not at this log. Only a prompt that didn't run ends with an error:
+        // the others are about a turn that goes on.
+        let told: Option<(str, str)> = match command.command {
+            .SessionTurn { session_id, .. } => .Some((session_id.clone(), error_frame(refusal, now))),
+            .SessionInterrupt { session_id } => .Some((session_id.clone(), note_frame(refusal, now))),
+            .SessionApproval { session_id, .. } => .Some((session_id.clone(), note_frame(refusal, now))),
+            .SessionAnswer { session_id, .. } => .Some((session_id.clone(), note_frame(refusal, now))),
+            _ => .None,
         }
-        // An error would say that the turn ended, and it goes on.
-        let going_on: str = match command.command { .SessionInterrupt { session_id } => session_id.clone(), .SessionApproval { session_id, .. } => session_id.clone(), .SessionAnswer { session_id, .. } => session_id.clone(), _ => "" }
-        if !going_on.is_empty() {
-            let s = SessionLog.open(d, going_on)?
-            s.add(d, .System, note_frame(refusal, now_ms()))
+        if told is .Some((session_id, frame)) {
+            let s = SessionLog.open(d, session_id)?
+            s.add(d, .System, frame)
             s.keep(d)?
         }
         fail Failure { message: refusal }
     }
     d.accept(command, now)?
     let scope = command.command.scope()
+    let to = Asker.Signer { envelope_id: e.envelope_id.clone(), name: "${scope.service}.${scope.method}", peer: reply_to }
     let result = match command.command {
         .SessionApproval { session_id, request_id, approved } => try w.approve(d, session_id, request_id, approved, always),
+        .SessionTurn { session_id, driver, prompt } => try {
+            if !w.take_prompt(d, session_id, driver, prompt, message)? { log("Got the message ${message} for ${session_id} again, so it didn't run") }
+            "{}"
+        },
+        .DeviceToolCall { service, method, args_json } => if has_word(OWN_SERVICES, service) { try w.run(d, command.command) } else {
+            // `finished_calls` has the answer later.
+            let queued = try w.call_helper(service, method, args_json, 0, to)
+            if queued is .Err(f) { Result<str, Failure>.Err(f.clone()) } else { return }
+        },
         _ => try w.run(d, command.command),
     }
-    let problem = match result { .Ok(_) => "", .Err(f) => f.message.clone() }
-    log("${scope.service}.${scope.method}: ${if problem.is_empty() { "ok" } else { problem }}")
-    let .Some(peer) = reply_to else { return }
-    let part = match result { .Ok(json) => "\"ok\":true,\"result\":${json}", .Err(f) => "\"ok\":false,\"error\":${quoted(f.message)}" }
-    let reply = d.envelope(peer, "{\"type\":\"result\",\"envelope_id\":${quoted(e.envelope_id)},${part}}", now_ms())?
-    let sent = try post("/relay/send", "{\"connection\":${connection},\"envelope\":${std.json.encode(reply)}}")
-    if sent is .Err(f) { log("Couldn't answer ${peer.device_id}: ${f.message}") }
+    send_answer(d, connection, to, result)
 }

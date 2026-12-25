@@ -63,10 +63,12 @@ priv fn HostPolicy.command(
     program: str,
     args: [str],
     cwd: str,
-) -> std.sys.Command needs { std.sys.Fs } fails { HostError, std.sys.IoError } {
+    env: [(str, Option<str>)],
+) -> std.sys.Command needs { std.sys.Env, std.sys.Fs } fails { HostError, std.sys.IoError } {
     let cmd = std.sys.command(p.program_path(program)?)
     for a in args { std.sys.arg(mut cmd, a) }
     std.sys.in_dir(mut cmd, p.approved_dir(cwd)?)
+    cmd.env = .Some(child_env(env)?)
     cmd
 }
 
@@ -86,8 +88,8 @@ pub fn run_command(
     args: [str],
     cwd: str,
     timeout_ms: u64,
-) -> CommandResult needs { std.sys.Fs, std.sys.Process } fails { HostError, std.sys.IoError } {
-    let cmd = policy.command(program, args, cwd)?
+) -> CommandResult needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { HostError, std.sys.IoError } {
+    let cmd = policy.command(program, args, cwd, [])?
     std.sys.timeout(mut cmd, timeout_ms * 1_000_000)
     let out = std.sys.run_bytes(cmd, DEFAULT_MAX_OUTPUT)?
     if out.spawn is .Some(e) { fail e.clone() }
@@ -97,6 +99,71 @@ pub fn run_command(
         stderr: out.stderr.clone(),
         truncated: out.truncated,
     }
+}
+
+/// A program that runs while its caller does other things. Ask `poll` how it's doing until it answers or fails, and
+/// end it with `stop`, also after that.
+pub struct CommandRun {
+    priv child: std.sys.IoChild,
+    priv program: str,
+    priv stdout: std.bytes.Bytes,
+    priv stderr: std.bytes.Bytes,
+    priv max_output: u64,
+    priv deadline_ns: u64,
+}
+
+/// Starts an allowlisted program, like `run_command`, without waiting for it.
+pub fn start_command(
+    policy: HostPolicy,
+    program: str,
+    args: [str],
+    cwd: str,
+    timeout_ms: u64,
+) -> CommandRun needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { HostError, std.sys.IoError } {
+    CommandRun.spawn(policy.command(program, args, cwd, [])?, DEFAULT_MAX_OUTPUT, timeout_ms)?
+}
+
+/// Starts a command that the caller has checked itself.
+pub fn CommandRun.spawn(cmd: std.sys.Command, max_output: u64, timeout_ms: u64) -> CommandRun needs { std.sys.Process } fails { std.sys.IoError } {
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true })?
+    CommandRun {
+        child: move child, program: cmd.program.clone(), stdout: std.bytes.Bytes.new(), stderr: std.bytes.Bytes.new(), max_output
+        deadline_ns: std.perf.now_ns() + timeout_ms * 1_000_000
+    }
+}
+
+/// How the program ended, or `.None` while it runs. Never waits. Past its time this fails `IoKind.TimedOut`.
+pub fn CommandRun.poll(mut r: CommandRun) -> Option<CommandResult> fails { std.sys.IoError } {
+    let is_done = r.read_all()?
+    if r.stdout.len() > r.max_output || r.stderr.len() > r.max_output {
+        return .Some(CommandResult { status: .Unknown, stdout: [], stderr: [], truncated: true })
+    }
+    if is_done && r.child.wait_within(0)? is .Some(status) {
+        return .Some(CommandResult { status, stdout: r.stdout.view_of().to_vec(), stderr: r.stderr.view_of().to_vec(), truncated: false })
+    }
+    if std.perf.now_ns() >= r.deadline_ns { fail std.sys.io(.TimedOut, r.program) }
+    .None
+}
+
+/// Takes the output that's there now. Gives whether the program closed both of its streams.
+priv fn CommandRun.read_all(mut r: CommandRun) -> bool fails { std.sys.IoError } {
+    let is_out_closed = loop {
+        if r.stdout.len() > r.max_output { break false }
+        let n = r.child.read_stdout_within(mut r.stdout, 0) catch { std.sys.IoError { kind: .TimedOut, .. } => break false, _ => ? }
+        if n == 0 { break true }
+    }
+    let is_err_closed = loop {
+        if r.stderr.len() > r.max_output { break false }
+        let n = r.child.read_stderr_within(mut r.stderr, 0) catch { std.sys.IoError { kind: .TimedOut, .. } => break false, _ => ? }
+        if n == 0 { break true }
+    }
+    is_out_closed && is_err_closed
+}
+
+/// Ends the program and everything in its process group, if it still runs.
+pub fn CommandRun.stop(move r: CommandRun) needs { std.sys.Process } {
+    let CommandRun { child, .. } = move r
+    std.sys.IoChild.abort(move child)
 }
 
 /// A running program that talks in lines over stdin and stdout. End it with `stop`.
@@ -121,7 +188,7 @@ priv fn LineProcess.spawn(cmd: std.sys.Command) -> LineProcess needs { std.sys.P
 }
 
 /// Starts an allowlisted program for a line-by-line conversation. `env` changes the environment it
-/// inherits: `.Some(value)` sets a variable and `.None` removes it.
+/// inherits: `.Some(value)` sets a variable and `.None` removes it. `SERVER_SECRETS` are never inherited.
 pub fn LineProcess.start(
     policy: HostPolicy,
     program: str,
@@ -129,14 +196,18 @@ pub fn LineProcess.start(
     cwd: str,
     env: [(str, Option<str>)],
 ) -> LineProcess needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { HostError, std.sys.IoError } {
-    let cmd = policy.command(program, args, cwd)?
-    if !env.is_empty() { cmd.env = .Some(patched_env(env)?) }
+    let cmd = policy.command(program, args, cwd, env)?
     LineProcess.spawn(cmd)?
 }
 
-/// This process's environment with `changes` made to it, as `KEY=VALUE` strings.
-priv fn patched_env(changes: [(str, Option<str>)]) -> Vec<str> needs { std.sys.Env } fails { HostError } {
+/// Variables that sign in to the server as this device's owner. Nothing this device starts may inherit them.
+const SERVER_SECRETS: [str; 4] = ["ONE_SERVER_TOKEN", "ONE_TOKEN", "ONE_DEVICE_TOKEN", "ONE_OWNER_TOKEN"]
+
+/// The environment for a child, as `KEY=VALUE` strings: this process's own without `SERVER_SECRETS`, and with
+/// `changes` made to it.
+priv fn child_env(changes: [(str, Option<str>)]) -> Vec<str> needs { std.sys.Env } fails { HostError } {
     let changed: Set<str> = Set.new()
+    for name in SERVER_SECRETS { let _ = changed.insert(name.clone()) }
     let out: Vec<str> = []
     for (name, value) in changes {
         if name.is_empty() || name.contains("=") { fail .InvalidArgument { reason: "not an environment variable name" } }
@@ -217,6 +288,67 @@ pub fn LineProcess.stop(move p: LineProcess) needs { std.sys.Process } {
     std.sys.IoChild.abort(move child)
 }
 
+/// Whether the program has ended. This also keeps its output from filling up.
+pub fn LineProcess.has_ended(mut p: LineProcess) -> bool {
+    match (try p.child.wait_within(0)) { .Ok(status) => status.is_some(), .Err(_) => true }
+}
+
+/// Kills the program, but nothing it started. Only for one that hasn't ended.
+pub fn LineProcess.end_alone(p: LineProcess) needs { std.sys.Process } {
+    let pid = p.child.pid()
+    if pid > 0 { let _ = try std.sys.Process.kill(pid.to_u64(), std.sys.SIGKILL) }
+}
+
+/// Lets go of a program that has ended. What it started runs on.
+pub fn LineProcess.let_go(move p: LineProcess) needs { std.sys.Process } {
+    let LineProcess { child, .. } = move p
+    match std.sys.IoChild.detach(move child) {
+        .Ok(_) => (),
+        .Err(std.sys.IoDetachError { child: left, .. }) => std.sys.IoChild.abort(move left),
+    }
+}
+
+/// The environment variable that tells whose a process is. Children inherit it, also those that left their
+/// process group or lost their parent, which a signal to the group doesn't reach.
+const MARK_VAR: str = "ONE_AGENT_SESSION"
+
+/// Kills every process with one of these marks, and all they started. Call this before the agent itself is ended: macOS
+/// doesn't show the environment of its own programs, such as `sleep`, so there only their parents lead to them.
+pub fn stop_marked(marks: [str]) needs { std.sys.Process } {
+    if marks.is_empty() { return }
+    // One may start another while this looks, so look again.
+    for _ in 0u64..5u64 {
+        let found = marked_processes(marks)
+        if found.is_empty() { return }
+        for pid in found { let _ = try std.sys.Process.kill(pid, std.sys.SIGKILL) }
+    }
+}
+
+priv fn marked_processes(marks: [str]) -> Vec<u64> needs { std.sys.Process } {
+    let out: Vec<u64> = []
+    let cmd = std.sys.command("ps")
+    // Both list every process with its environment after its arguments.
+    for word in if std.os.target() is .MacOs { ["-axEww", "-o", "pid=,ppid=,command="] } else { ["axeww", "-o", "pid=,ppid=,args="] } { std.sys.arg(mut cmd, word) }
+    std.sys.timeout(mut cmd, 5_000_000_000)
+    let listed = std.sys.run_bytes(cmd, 268_435_456) catch { _ => return out }
+    let parents: Vec<(u64, u64)> = []
+    let own = std.sys.Process.pid().to_u64()
+    for line in std.text.from_utf8_lossy(listed.stdout).lines() {
+        let words = [w.clone() for w in line.split(" ") if !w.is_empty()]
+        if words.len() < 2 { continue }
+        let pid = std.text.parse_u64(words[0]) ?? continue
+        if pid == own || pid < 2 { continue }
+        parents.push((pid, std.text.parse_u64(words[1]) ?? 0))
+        for mark in marks { if words.contains("$MARK_VAR=$mark") { out.push(pid); break } }
+    }
+    let i: u64 = 0
+    while i < out.len() {
+        for (pid, parent) in parents { if parent == out[i] && !out.contains(pid) { out.push(pid) } }
+        i += 1
+    }
+    out
+}
+
 /// A small native program that ships with a device service, signed by its publisher.
 @derive(std.Eq, std.Show, std.Json)
 pub struct HelperPackage {
@@ -238,7 +370,10 @@ pub fn HelperPackage.signing_bytes(h: HelperPackage, program: [u8]) -> std.bytes
 /// A running helper that answers newline-delimited JSON-RPC 2.0. End it with `stop`.
 pub struct NativeHelper {
     priv process: LineProcess,
-    priv next_id: i64,
+    /// The id of the last call.
+    priv last_id: i64,
+    /// The part of the last call that the helper hasn't taken yet.
+    priv unsent: std.bytes.Bytes,
 }
 
 /// Starts a helper after checking that the owner or a trusted publisher signed this exact file.
@@ -249,7 +384,7 @@ pub fn NativeHelper.launch(
     trust: DeviceTrustConfig,
     helper: HelperPackage,
     verify_sig: (str, [u8], str) -> bool,
-) -> NativeHelper needs { std.sys.Fs, std.sys.Process } fails { HostError, std.sys.IoError } {
+) -> NativeHelper needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { HostError, std.sys.IoError } {
     if !trust.trusts_publisher(helper.publisher_pub_key) || helper.sig_hex.is_empty() {
         fail HostError.UntrustedHelper { name: helper.name.clone() }
     }
@@ -260,32 +395,54 @@ pub fn NativeHelper.launch(
     }
     let cmd = std.sys.command(path)
     for a in helper.args { std.sys.arg(mut cmd, a) }
-    NativeHelper { process: LineProcess.spawn(cmd)?, next_id: 1 }
+    cmd.env = .Some(child_env([])?)
+    NativeHelper { process: LineProcess.spawn(cmd)?, last_id: 0, unsent: std.bytes.Bytes.new() }
 }
 
-/// Calls `method` and returns the result as JSON. `params_json` is a JSON object or array.
-/// `timeout_ms` covers the whole call.
-pub fn NativeHelper.call(
-    mut h: NativeHelper,
-    method: str,
-    params_json: str,
-    timeout_ms: u64,
-) -> str fails { HostError, std.sys.IoError } {
-    let id = jsonrpc.Id.int(h.next_id)
-    h.next_id += 1
-    let request = rpc_request(id, method, params_json)?
-    h.process.send_line(request)?
+/// Calls `method`, and leaves the answer to `answer_within`. `params_json` is a JSON object or array. Call this again only
+/// once the last call was answered or given up.
+pub fn NativeHelper.send(mut h: NativeHelper, method: str, params_json: str) fails { HostError, std.sys.IoError } {
+    let request = rpc_request(jsonrpc.Id.int(h.last_id + 1), method, params_json)?
+    if request.contains("\n") { fail HostError.InvalidArgument { reason: "a line can't hold a newline" } }
+    h.last_id += 1
+    h.unsent.push_str(request)
+    h.unsent.push_byte('\n')
+    h.push_out()?
+}
+
+/// Writes what the helper takes now. One that's slow to read must not hold up its caller.
+priv fn NativeHelper.push_out(mut h: NativeHelper) fails { std.sys.IoError } {
+    let sent: u64 = 0
+    while sent < h.unsent.len() {
+        sent += h.process.child.write_some(h.unsent.view_of()[sent..h.unsent.len()]) catch { std.sys.IoError { kind: .WouldBlock, .. } => break, _ => ? }
+    }
+    if sent == 0 { return }
+    let rest = std.bytes.Bytes.new()
+    rest.push_bytes(h.unsent.view_of()[sent..h.unsent.len()])
+    h.unsent = move rest
+}
+
+/// The result of the last call as JSON, or `.None` when it doesn't come within `timeout_ms`. With 0 this never waits.
+pub fn NativeHelper.answer_within(mut h: NativeHelper, timeout_ms: u64) -> Option<str> fails { HostError, std.sys.IoError } {
+    let id = jsonrpc.Id.int(h.last_id)
     let deadline = std.perf.now_ns() + timeout_ms * 1_000_000
     loop {
+        h.push_out()?
         let now = std.perf.now_ns()
-        if now >= deadline { fail std.sys.io(.TimedOut, method) }
-        let .Some(line) = h.process.next_line((deadline - now) / 1_000_000)? else { fail HostError.ProcessClosed }
+        let left = if now >= deadline { 0 } else { (deadline - now) / 1_000_000 }
+        // While some of the call still has to go out, look again soon.
+        let wait = if h.unsent.is_empty() { left } else { std.num.min(left, 10) }
+        let read = h.process.next_line(wait) catch {
+            std.sys.IoError { kind: .TimedOut, .. } => { if left == 0 { return .None }; continue },
+            _ => ?,
+        }
+        let .Some(line) = read else { fail HostError.ProcessClosed }
         let message = jsonrpc.parse_message(line) ?? continue
-        // Notifications and late answers to calls that timed out are skipped.
+        // Notifications and late answers to calls that were given up are skipped.
         let jsonrpc.Message.Response { response } = message else { continue }
         if response.id != id { continue }
         match response.outcome {
-            .Result { raw } => return raw.clone(),
+            .Result { raw } => return .Some(raw.clone()),
             .Error { error } => fail HostError.HelperFailed { code: error.code, message: error.message.clone() },
         }
     }

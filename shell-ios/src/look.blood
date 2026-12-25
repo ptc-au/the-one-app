@@ -1,28 +1,29 @@
 /// Colours, sizes and the few shared pieces every screen is built from. The colours are the desktop Shell's.
 namespace one.shell_ios
 
-pub const T1: u32 = 0xf1f1f0
-pub const T2: u32 = 0xa6a6a4
-pub const BG: u32 = 0x171717
-pub const BAND: u32 = 0x1d1d1d
-pub const FILL: u32 = 0x292929
-pub const FILL2: u32 = 0x353535
-pub const LINE: u32 = 0x2f2f2f
-pub const EDGE: u32 = 0x767676
-pub const GOLD: u32 = 0xdcb35c
-pub const GOLD_ON: u32 = 0xe8c67a
-pub const INK: u32 = 0x1b1503
-pub const BAD: u32 = 0xf28b80
-pub const GOOD: u32 = 0x86c79d
-pub const BLUE: u32 = 0x8dbfe0
-pub const SAND: u32 = 0xd9b98a
-pub const TEAL: u32 = 0x80c5bf
-pub const ROSE: u32 = 0xe2a3ba
-pub const GREY: u32 = 0xb4b4b1
-pub const CLAUDE: u32 = 0xe08a68
-
-/// For what needs a person but isn't broken.
-pub const AMBER: u32 = 0xf0b04a
+pub const BG: u32 = 0x000000
+/// Fields, cards, code and widgets.
+pub const BAND: u32 = 0x111111
+/// What floats over a page.
+pub const POP: u32 = 0x191919
+/// Under a finger, and what is chosen.
+pub const SEL: u32 = 0x1f1f1f
+pub const BUBBLE: u32 = 0x1c1c1c
+pub const FILL: u32 = 0x232323
+pub const FILL2: u32 = 0x2b2b2b
+pub const FILL3: u32 = 0x3a3a3a
+pub const LINE: u32 = 0x1c1c1c
+/// Around what floats or takes input, and nothing else.
+pub const RIM: u32 = 0x292929
+pub const T1: u32 = 0xededed
+pub const T2: u32 = 0xa0a0a0
+/// The third ink. Too faint on `FILL`.
+pub const EDGE: u32 = 0x858585
+pub const BAD: u32 = 0xf2857b
+/// Lines added. Never "all good".
+pub const GOOD: u32 = 0x7cc596
+/// Links, and the status words that say something waits for a person.
+pub const BLUE: u32 = 0x82b4e6
 
 /// Space left and right of every screen.
 pub const SIDE: f32 = 16.0
@@ -129,11 +130,6 @@ pub fn rule(mut v: ui.View<Msg>, key: str) {
     v.rect(key, ui.Box { style: st, w: .Fill, h: px(1.0) })
 }
 
-pub fn dot(mut v: ui.View<Msg>, key: str, rgb: u32 = GOLD) {
-    let st = v.style(ui.Style { bg: .Some(tone(rgb)), radius: 4.0 })
-    v.rect(key, ui.Box { style: st, w: px(8.0), h: px(8.0) })
-}
-
 /// Makes the open `v.stack` a button. What it looks like goes on top of this, in a box marked `decorative`, so
 /// VoiceOver reads `label` once and can press it. `View.on_click` would only cover a box's last child.
 pub fn press(mut v: ui.View<Msg>, label: str, look: ui.Style, flags: u8, move msg: Msg) {
@@ -142,46 +138,61 @@ pub fn press(mut v: ui.View<Msg>, label: str, look: ui.Style, flags: u8, move ms
     if flags != 0 { v.describe(flags, "") }
 }
 
-pub fn icon_button(mut v: ui.View<Msg>, key: str, name: str, label: str, move msg: Msg) {
+pub fn icon_button(mut v: ui.View<Msg>, key: str, name: str, label: str, move msg: Msg, rgb: u32 = T1, size: f32 = 20.0) {
     v.stack(key, ui.Box { w: px(TOUCH), h: px(TOUCH) }) { mut v =>
-        press(mut v, label, ui.Style { radius: 10.0, pressed_bg: .Some(mix(0xffffff, 0.08)) }, 0, move msg)
-        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => { v.decorative(); icon(mut v, "i", name) } }
+        press(mut v, label, ui.Style { radius: 22.0, pressed_bg: .Some(tone(SEL)) }, 0, move msg)
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => { v.decorative(); icon(mut v, "i", name, size, rgb) } }
     }
 }
 
 @derive(Copy, Eq) pub enum Weight { Main, Plain, Danger }
 
-pub fn button(mut v: ui.View<Msg>, key: str, label: str, weight: Weight, move msg: Msg) {
-    let (bg, over, fg) = match weight { .Main => (GOLD, GOLD_ON, INK), .Plain => (FILL, FILL2, T1), .Danger => (FILL, FILL2, BAD) }
+/// A button's fill, its fill under a finger, and its words. A main one that can't be pressed is darker than a plain one
+/// that can, with an edge around it, so it is still a button on a card.
+fn colours(weight: Weight, on: bool = true) -> (u32, u32, u32) {
+    if !on { return if weight == .Main { (BUBBLE, BUBBLE, EDGE) } else { (FILL, FILL, T2) } }
+    match weight { .Main => (T1, 0xc8c8c8, BG), .Plain => (FILL, FILL3, T1), .Danger => (FILL, FILL3, BAD) }
+}
+
+/// The edge around a button, which only a main one that can't be pressed has.
+fn edge_of(weight: Weight, on: bool) -> f32 { if weight == .Main && !on { 1.0 } else { 0.0 } }
+
+pub fn button(mut v: ui.View<Msg>, key: str, label: str, weight: Weight, move msg: Msg, on: bool = true) {
+    let (bg, over, fg) = colours(weight, on)
     v.stack(key, ui.Box { w: .Hug, h: px(TOUCH) }) { mut v =>
-        press(mut v, label, ui.Style { radius: 10.0, bg: .Some(tone(bg)), pressed_bg: .Some(tone(over)) }, 0, move msg)
+        press(mut v, label, ui.Style { radius: 10.0, border_w: edge_of(weight, on), border: .Some(tone(RIM)), bg: .Some(tone(bg)), pressed_bg: .Some(tone(over)) }, if on { 0u8 } else { ui.DISABLED }, move msg)
         v.row("face", ui.Box { w: .Hug, h: .Fill, align: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v => { v.decorative(); say(mut v, "t", label, fg, 15.0, ui.FACE_MEDIUM) } }
     }
 }
 
-pub fn tile(mut v: ui.View<Msg>, key: str, name: str, rgb: u32) {
-    let st = v.style(ui.Style { radius: 8.0, bg: .Some(mix(rgb, 0.14)) })
-    v.row(key, ui.Box { style: st, w: px(34.0), h: px(34.0), align: .Center, justify: .Center }) { mut v => icon(mut v, "i", name, 19.0, rgb) }
-}
-
-/// A button that shares its row evenly with the others in it. One that isn't `on` can't be pressed and looks it.
-pub fn wide_button(mut v: ui.View<Msg>, label: str, weight: Weight, move msg: Msg, on: bool = true) {
-    let (bg, over, fg) = match weight { .Main => (GOLD, GOLD_ON, INK), .Plain => (FILL2, 0x424242u32, T1), .Danger => (FILL2, 0x424242u32, BAD) }
-    if !on { bg = FILL; over = FILL; fg = T2 }
-    v.stack(label, ui.Box { w: .Fill, h: .Fill, min_h: TOUCH }) { mut v =>
-        press(mut v, label, ui.Style { radius: 11.0, bg: .Some(tone(bg)), pressed_bg: .Some(tone(over)) }, if on { 0u8 } else { ui.DISABLED }, move msg)
-        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => { v.decorative(); say(mut v, "t", label, fg, BODY, ui.FACE_SEMIBOLD) } }
+/// A row as wide as the card it is in, as Settings on the iPhone has them. `more` says that it opens something.
+pub fn card_row(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg, rgb: u32 = T1, more: bool = false) {
+    v.stack(key, ui.Box { w: .Fill, h: tall(v, 52.0) }) { mut v =>
+        press(mut v, label, ui.Style { pressed_bg: .Some(tone(SEL)) }, 0, move msg)
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            v.decorative()
+            say(mut v, "t", label, rgb, BODY, ui.FACE_MEDIUM)
+            v.space()
+            if more { icon(mut v, "c", "chevron.right", 12.0, EDGE) }
+        }
     }
 }
 
-pub fn kind_mark(kind: str) -> (str, u32) {
-    match kind {
-        "link" => ("link", GREY), "repo" => ("arrow.triangle.branch", TEAL), "terminal" => ("terminal", GREY)
-        "server-service" => ("cloud", BLUE), "database" => ("cylinder.split.1x2", SAND), "widget" => ("square.grid.2x2", BLUE)
-        "server-encrypted" => ("key", GOLD), "e2e-encrypted" => ("lock", ROSE), "file" => ("doc", GREY)
-        "folder" => ("folder", GREY), "agents-md" => ("doc.text", SAND), "agent-skill" => ("book", SAND)
-        "mcp-server" => ("powerplug", TEAL), "device-service" => ("shippingbox", TEAL), "browser-profile" => ("globe", BLUE)
-        _ => ("cube", GREY)
+/// A button that shares its row evenly with the others in it. One that isn't `on` can't be pressed and looks it.
+/// `spoken` is what VoiceOver reads when the label alone isn't clear. `lit` is under 1 for one that can be pressed in a
+/// moment: it has its own colours by then, only dimmer, and takes no taps yet.
+pub fn wide_button(mut v: ui.View<Msg>, label: str, weight: Weight, move msg: Msg, on: bool = true, spoken: str = "", lit: f32 = 1.0) {
+    let (bg, over, fg) = colours(weight, on)
+    let dim = on && lit < 1.0
+    let fill = if dim && weight == .Main { mix(bg, lit) } else { tone(bg) }
+    let ink = if dim && weight != .Main { mix(fg, lit, bg) } else { tone(fg) }
+    v.stack(label, ui.Box { w: .Fill, h: .Fill, min_h: TOUCH }) { mut v =>
+        press(mut v, if spoken.is_empty() { label.clone() } else { spoken }, ui.Style { radius: 12.0, border_w: edge_of(weight, on), border: .Some(tone(RIM)), bg: .Some(fill), pressed_bg: .Some(tone(over)) }, if on && !dim { 0u8 } else { ui.DISABLED }, move msg)
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            let st = v.style(ui.Style { color: .Some(ink), font: font(v, BODY, ui.FACE_SEMIBOLD) })
+            v.text("t", label, st)
+        }
     }
 }
 
@@ -192,6 +203,14 @@ pub fn kind_label(kind: str) -> str {
         "database" => "Database", "widget" => "Widget", "server-encrypted" => "Saved key", "e2e-encrypted" => "Private secret", "file" => "File"
         "folder" => "Folder", "agents-md" => "Agent instructions", "agent-skill" => "Agent skill", "mcp-server" => "Agent tools"
         "browser-profile" => "Browser profile", "schedule" => "Schedule", _ => plain_words(kind)
+    }
+}
+
+/// The same in one short word, for the end of a row.
+pub fn kind_word(kind: str) -> str {
+    match kind {
+        "repo" => "Repo", "device-service" => "App", "server-encrypted" | "e2e-encrypted" => "Encrypted", "agents-md" => "Instructions"
+        "agent-skill" => "Skill", "mcp-server" => "Tools", "browser-profile" => "Browser", _ => kind_label(kind)
     }
 }
 
@@ -207,13 +226,7 @@ pub fn plain_words(id: str) -> str {
     std.text.from_utf8_lossy(out.view_of())
 }
 
-pub fn device_icon(os: str) -> str {
-    match os { "macos" => "laptopcomputer", "ios" => "iphone", "linux" => "desktopcomputer", _ => "display" }
-}
-
 /// What people call a driver. The server only sends its id. One it doesn't know keeps its own name.
 pub fn driver_label(driver: str) -> str {
     match driver { "claude-code" => "Claude Code", "antigravity" => "Antigravity", "codex" => "Codex", "opencode" => "OpenCode", "acp" => "ACP", _ => driver.clone() }
 }
-
-pub fn driver_tone(driver: str) -> u32 { match driver { "claude-code" => CLAUDE, "antigravity" => BLUE, "codex" => T1, _ => T2 } }

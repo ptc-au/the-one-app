@@ -103,6 +103,12 @@ while read -r line; do
 done
 "##
 
+/// Calls a helper and waits for its answer.
+priv fn call(mut h: NativeHelper, method: str, params_json: str, timeout_ms: u64) -> str fails { HostError, std.sys.IoError } {
+    h.send(method, params_json)?
+    h.answer_within(timeout_ms)? ?? fail std.sys.io(.TimedOut, method)
+}
+
 test "a signed helper answers calls, and an unsigned or changed one never starts" {
     provide { std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("one-helper")?
@@ -116,12 +122,12 @@ test "a signed helper answers calls, and an unsigned or changed one never starts
 
         let h = NativeHelper.launch(laptop(), package, { (k: str, m: [u8], s: str) -> bool => test_verify(k, m, s) })?
         defer NativeHelper.stop(move h)
-        assert h.call("lists", "{}", 5_000)? == "[\"Groceries\"]"
-        assert try { let _ = h.call("nope", "{}", 5_000)?; false } catch { HostError.HelperFailed { code: -32601, .. } => true, _ => false }
-        assert try { let _ = h.call("lists", "3", 5_000)?; false } catch { HostError.InvalidArgument { .. } => true, _ => false }
-        assert try { let _ = h.call("hang", "{}", 200)?; false } catch { _ => true }
-        assert h.call("lists", "{}", 5_000)? == "[\"Groceries\"]"
-        assert try { let _ = h.call("quit", "{}", 5_000)?; false } catch { HostError.ProcessClosed => true, _ => false }
+        assert call(mut h, "lists", "{}", 5_000)? == "[\"Groceries\"]"
+        assert try { let _ = call(mut h, "nope", "{}", 5_000)?; false } catch { HostError.HelperFailed { code: -32601, .. } => true, _ => false }
+        assert try { let _ = call(mut h, "lists", "3", 5_000)?; false } catch { HostError.InvalidArgument { .. } => true, _ => false }
+        assert try { let _ = call(mut h, "hang", "{}", 200)?; false } catch { _ => true }
+        assert call(mut h, "lists", "{}", 5_000)? == "[\"Groceries\"]"
+        assert try { let _ = call(mut h, "quit", "{}", 5_000)?; false } catch { HostError.ProcessClosed => true, _ => false }
 
         // Signed by someone this device doesn't trust.
         let by_server = HelperPackage { publisher_pub_key: SERVER, ..package.clone() }
@@ -135,7 +141,44 @@ test "a signed helper answers calls, and an unsigned or changed one never starts
     }
 }
 
-priv fn assert_not_launched(package: HelperPackage) needs { std.sys.Fs, std.sys.Process, std.test.Asserts } {
+priv fn finish(mut r: CommandRun) -> CommandResult needs { std.sys.Clock } fails { std.sys.IoError } {
+    loop { if r.poll()? is .Some(done) { return done }; std.sys.Clock.sleep(std.time.millis(5)) }
+}
+
+test "a program and a helper run while their caller goes on" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("one-helper")?
+        defer std.r#test.TempDir.close(move t)?
+        let policy = test_policy(t)?
+        let dir = policy.roots[0].clone()
+        let start = std.perf.now_ns()
+        let slow = start_command(policy, "sh", ["-c", "echo out; echo err >&2; sleep 0.5; exit 3"], dir, 5_000)?
+        defer CommandRun.stop(move slow)
+        assert slow.poll()? is .None && std.perf.now_ns() - start < 200_000_000
+        let done = finish(mut slow)?
+        assert done.status is .Code { code: 3 } && std.text.from_utf8_lossy(done.stdout) == "out\n" && std.text.from_utf8_lossy(done.stderr) == "err\n"
+        let late = start_command(policy, "sh", ["-c", "sleep 60"], dir, 100)?
+        defer CommandRun.stop(move late)
+        assert (try finish(mut late)) is .Err(std.sys.IoError { kind: .TimedOut, .. })
+        let loud = start_command(policy, "sh", ["-c", "head -c 20000000 /dev/zero"], dir, 20_000)?
+        defer CommandRun.stop(move loud)
+        assert finish(mut loud)?.truncated
+
+        // A helper that reads nothing holds up nobody, however much it's sent.
+        let deaf = "#!/bin/sh\nsleep 60\n"
+        std.sys.write_text("${dir}/deaf", deaf)?
+        let _ = run_command(policy, "sh", ["-c", "chmod 755 deaf"], dir, 5_000)?
+        let package = HelperPackage { name: "deaf", path: "${dir}/deaf", args: [], publisher_pub_key: PUBLISHER, sig_hex: "" }
+        package.sig_hex = test_sign(PUBLISHER, package.signing_bytes(std.bytes.of_str(deaf)))
+        let h = NativeHelper.launch(laptop(), package, { (k: str, m: [u8], s: str) -> bool => test_verify(k, m, s) })?
+        defer NativeHelper.stop(move h)
+        let sent_at = std.perf.now_ns()
+        h.send("list", "{\"text\":\"${"x".repeat(1_000_000)}\"}")?
+        assert h.answer_within(0)? is .None && std.perf.now_ns() - sent_at < 1_000_000_000
+    }
+}
+
+priv fn assert_not_launched(package: HelperPackage) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.test.Asserts } {
     let refused = try {
         let h = NativeHelper.launch(laptop(), package, { (k: str, m: [u8], s: str) -> bool => test_verify(k, m, s) })?
         NativeHelper.stop(move h)
@@ -187,6 +230,8 @@ test "a terminal runs a shell, takes input, resizes and shows its screen" {
         for _ in 0..50 {
             let _ = m.pump(id, 100)?
             if m.exit_status(id)?.is_some() { break }
+            // A shell that has closed its screen makes `pump` return at once, a little before its exit is known.
+            std.sys.Clock.sleep(std.time.millis(20))
         }
         assert m.exit_status(id)? == .Some(pty.ExitStatus.Exited(7))
         assert m.close(id)? == pty.ExitStatus.Exited(7)
@@ -260,6 +305,45 @@ test "a line process gets its environment changes" {
     }
 }
 
+test "nothing this device starts sees the server's tokens" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys } {
+        let t = std.r#test.TempDir.with_prefix("one-secrets")?
+        defer std.r#test.TempDir.close(move t)?
+        let policy = test_policy(t)?
+        let root = policy.roots[0].clone()
+        let patch = std.sys.EnvPatch.set(std.sys.EnvPatch.new(), "ONE_KEPT", "kept")?
+        for name in SERVER_SECRETS { patch = std.sys.EnvPatch.set(move patch, name, "secret-owner-tok")? }
+        provide { std.sys.Env.Overlay(move patch) } {
+            assert std.sys.Env.var("ONE_SERVER_TOKEN") == .Some("secret-owner-tok")
+            let show = "echo \"$${ONE_KEPT-unset} [$$(env | grep -c secret-owner-tok)] $${ONE_SERVER_TOKEN-unset} $${ONE_TOKEN-unset} $${ONE_DEVICE_TOKEN-unset} $${ONE_OWNER_TOKEN-unset} $${ONE_SESSION_TOKEN-none}\""
+            let clean = "kept [0] unset unset unset unset"
+            assert first_line(policy, show, [])? == "$clean none"
+            // What an agent is given on purpose still reaches it.
+            assert first_line(policy, show, [("ONE_SESSION_TOKEN", .Some("own"))])? == "$clean own"
+            assert text_of(run_command(policy, "sh", ["-c", show.clone()], root, 5_000)?.stdout).trim() == "$clean none"
+
+            // Each agent, started the way a session starts it.
+            let agent = std.path.join(root, "agent")
+            std.sys.write_text(agent, "#!/bin/sh\n$show > seen.tmp; mv seen.tmp seen\nsleep 5\n")?
+            let _ = run_command(policy, "sh", ["-c", "chmod 755 agent"], root, 5_000)?
+            for name in ["claude", "codex", "opencode", "agy"] { policy.programs.push(AllowedProgram { name: name.clone(), path: agent.clone() }) }
+            for kind in [DriverKind.Claude, DriverKind.Codex, DriverKind.opencode(), DriverKind.antigravity()] {
+                let run = DriverRun.start(policy, DriverRequest { cwd: root.clone(), mark: "m", ..ask(kind.clone()) })?
+                defer DriverRun.stop(move run)
+                let seen = std.path.join(root, "seen")
+                for _ in 0u64..200u64 { if std.sys.Fs.exists(seen)? { break }; std.sys.Clock.sleep(std.time.millis(20)) }
+                assert std.sys.Fs.read_text(seen)?.trim() == "$clean none"
+                std.sys.Fs.rename(seen, "$seen.old")?
+            }
+
+            let m = PtyManager.new()
+            defer PtyManager.close_all(move m)
+            let id = m.open(policy, "sh", ["-c", "$show; sleep 5"], root, 24, 100)?
+            assert wait_for_screen(mut m, id, "$clean none")?
+        }
+    }
+}
+
 test "stopping a line process ends its children too" {
     provide { std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("one-group")?
@@ -271,5 +355,29 @@ test "stopping a line process ends its children too" {
         // It may stay a zombie for a moment, until whoever adopted it notices.
         let check = "for i in 1 2 3 4 5 6 7 8 9 10; do case \"$$(ps -o stat= -p $child)\" in ''|Z*) exit 0;; esac; sleep 0.1; done; exit 1"
         assert run_command(policy, "sh", ["-c", check], root, 5_000)?.status == std.sys.Exit.Code { code: 0 }
+    }
+}
+
+priv fn is_alive(policy: HostPolicy, pid: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { HostError, std.sys.IoError } {
+    run_command(policy, "sh", ["-c", "sleep 0.1; case \"$$(ps -o stat= -p $pid)\" in ''|Z*) exit 1;; esac"], policy.roots[0], 5_000)?.status == std.sys.Exit.Code { code: 0 }
+}
+
+test "a mark finds what left the process group and lost its parent, and nothing else" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("one-mark")?
+        defer std.r#test.TempDir.close(move t)?
+        let policy = test_policy(t)?
+        let own = std.path.file_name(t.path()) ?? "x"
+        let pids: Vec<str> = []
+        for mark in ["$own.a", "$own.ab"] {
+            pids.push(first_line(policy, "setsid sleep 300 > /dev/null 2>&1 & sleep 0.3; echo $$!", [(MARK_VAR, .Some(mark.clone()))])?)
+        }
+        // `first_line` already ended their group.
+        assert is_alive(policy, pids[0])? && is_alive(policy, pids[1])?
+        stop_marked([])
+        stop_marked(["$own.a"])
+        assert !is_alive(policy, pids[0])? && is_alive(policy, pids[1])?
+        stop_marked(["$own.ab"])
+        assert !is_alive(policy, pids[1])?
     }
 }

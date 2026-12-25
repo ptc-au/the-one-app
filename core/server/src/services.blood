@@ -23,14 +23,14 @@ pub layer Services(move handle: std.sync.Shared<std.sync.Mutex<Core>>): one.core
     fn person_name(scope: one.core.plugin_host.Scope) -> str { plugin_person_name(core, scope) }
     fn thing(scope: one.core.plugin_host.Scope, id: str) -> Option<str> fails { one.core.plugin_host.HostError } { plugin_thing(core, scope, id)? }
     fn role_on(scope: one.core.plugin_host.Scope, thing_id: str) -> str fails { one.core.plugin_host.HostError } { plugin_role_on(core, scope, thing_id)? }
-    fn connected(scope: one.core.plugin_host.Scope, name: str) -> Option<str> fails { one.core.plugin_host.HostError } { plugin_connected(core, scope, name)? }
+    fn connected(scope: one.core.plugin_host.Scope, name: str) -> Option<one.core.plugin_host.Connected> fails { one.core.plugin_host.HostError } { plugin_connected(core, scope, name)? }
     fn synced_tool(scope: one.core.plugin_host.Scope, thing_id: str, name: str) -> Option<one.core.plugin_host.SyncedTool> fails { one.core.plugin_host.HostError } { plugin_synced_tool(core, scope, thing_id, name)? }
     fn thing_grant(scope: one.core.plugin_host.Scope) -> Option<one.core.plugin_host.Grant> fails { one.core.plugin_host.HostError } { plugin_thing_grant(core, scope)? }
     fn core_call(scope: one.core.plugin_host.Scope, op: str, args_json: str) -> str fails { one.core.plugin_host.HostError } { plugin_core_call(core, replies, scope, op, args_json)? }
     fn let_go(mut host: one.core.plugin_host.PsHost) { plugin_let_go(core, mut host) }
     fn take_back(mut host: one.core.plugin_host.PsHost) { plugin_take_back(core, mut host) }
     fn handle(scope: one.core.plugin_host.Scope, name: str) -> Option<str> { plugin_handle(core, scope, name) }
-    fn open(scope: one.core.plugin_host.Scope, handle: str) -> Option<one.core.plugin_host.SecretGrant> { plugin_open(core, scope, handle) }
+    fn open(scope: one.core.plugin_host.Scope, handle: str) -> Option<one.core.plugin_host.SecretGrant> fails { one.core.plugin_host.HostError } { plugin_open(core, scope, handle)? }
 }
 
 priv fn plugin_kv_get(core: std.sync.Shared<std.sync.Mutex<Core>>, scope: one.core.plugin_host.Scope, key: str) -> Option<str> needs { Base } fails { one.core.plugin_host.HostError } {
@@ -65,27 +65,20 @@ priv fn plugin_kv_keys(core: std.sync.Shared<std.sync.Mutex<Core>>, scope: one.c
 }
 
 priv fn plugin_db_query(core: std.sync.Shared<std.sync.Mutex<Core>>, scope: one.core.plugin_host.Scope, sql: str, params_json: str) -> str needs { Base } fails { one.core.plugin_host.HostError } {
-    try { with_lock(core, |mut c: Core| -> str { c.query_for(scope, sql, params_json)? })? } catch { f => fail host_error(f) }
+    try { query_file(with_lock(core, |mut c: Core| -> str { c.db_path(scope)? })?, sql, params_json)? } catch { f => fail host_error(f) }
 }
 
 priv fn plugin_db_exec(core: std.sync.Shared<std.sync.Mutex<Core>>, scope: one.core.plugin_host.Scope, sql: str, params_json: str) -> u64 needs { Base } fails { one.core.plugin_host.HostError } {
-    try { with_lock(core, |mut c: Core| -> u64 { c.exec_for(scope, sql, params_json)? })? } catch { f => fail host_error(f) }
+    try { exec_file(with_lock(core, |mut c: Core| -> str { c.db_path(scope)? })?, sql, params_json)? } catch { f => fail host_error(f) }
 }
 
 priv fn plugin_blob_put(core: std.sync.Shared<std.sync.Mutex<Core>>, scope: one.core.plugin_host.Scope, bytes: Vec<u8>) -> str needs { Base } fails { one.core.plugin_host.HostError } {
-    let owner = scope.plugin_id
-    try { with_lock(core, |mut c: Core| -> str {
-        let hash = try { c.store.put_blob(bytes)? } catch { e => fail store_fault(e) }
-        let _ = c.write("INSERT OR IGNORE INTO plugin_blobs(owner, hash) VALUES(?, ?)", [text(owner), text(hash)])?
-        hash
-    })? } catch { f => fail host_error(f) }
+    try { with_lock(core, |mut c: Core| -> str { c.keep_blob(scope, bytes)? })? } catch { f => fail host_error(f) }
 }
 
 priv fn plugin_blob_get(core: std.sync.Shared<std.sync.Mutex<Core>>, scope: one.core.plugin_host.Scope, id: str) -> Option<Vec<u8>> needs { Base } fails { one.core.plugin_host.HostError } {
-    let owner = scope.plugin_id
     try { with_lock(core, |mut c: Core| -> Option<Vec<u8>> {
-        // Blobs are stored once for everyone, so knowing a hash must not be enough to read one.
-        if c.rows("SELECT 1 FROM plugin_blobs WHERE owner = ? AND hash = ?", [text(owner), text(id)])?.is_empty() { return .None }
+        if !c.holds_blob(scope, id)? { return .None }
         try { .Some(c.store.get_blob(id)?) } catch { e => fail store_fault(e) }
     })? } catch { f => fail host_error(f) }
 }
@@ -110,17 +103,19 @@ priv fn plugin_role_on(core: std.sync.Shared<std.sync.Mutex<Core>>, scope: one.c
     })? } catch { f => fail host_error(f) }
 }
 
-priv fn plugin_connected(core: std.sync.Shared<std.sync.Mutex<Core>>, scope: one.core.plugin_host.Scope, name: str) -> Option<str> needs { Base } fails { one.core.plugin_host.HostError } {
-    try { with_lock(core, |mut c: Core| -> Option<str> {
-        match c.connection(scope.plugin_id, name)? { .Some(found) => .Some(found.to_thing.clone()), .None => .None }
+priv fn plugin_connected(core: std.sync.Shared<std.sync.Mutex<Core>>, scope: one.core.plugin_host.Scope, name: str) -> Option<one.core.plugin_host.Connected> needs { Base } fails { one.core.plugin_host.HostError } {
+    try { with_lock(core, |mut c: Core| -> Option<one.core.plugin_host.Connected> {
+        let .Some(found) = c.connection(scope.plugin_id, name)? else { return .None }
+        c.check_reach(scope, found.id, found.to_thing)?
+        .Some(one.core.plugin_host.Connected { connection_id: found.id.clone(), thing_id: found.to_thing.clone() })
     })? } catch { f => fail host_error(f) }
 }
 
 priv fn plugin_synced_tool(core: std.sync.Shared<std.sync.Mutex<Core>>, scope: one.core.plugin_host.Scope, thing_id: str, name: str) -> Option<one.core.plugin_host.SyncedTool> needs { Base } fails { one.core.plugin_host.HostError } {
     try { with_lock(core, |mut c: Core| -> Option<one.core.plugin_host.SyncedTool> {
-        let rows = c.rows("SELECT permission, method FROM thing_tools WHERE thing_id = ? AND name = ?", [text(thing_id), text(name)])?
+        let rows = c.rows("SELECT permission, method, input_schema_json FROM thing_tools WHERE thing_id = ? AND name = ?", [text(thing_id), text(name)])?
         if rows.is_empty() { return .None }
-        .Some(one.core.plugin_host.SyncedTool { name: name.clone(), permission: cell(rows[0], 0), method: cell(rows[0], 1) })
+        .Some(one.core.plugin_host.SyncedTool { name: name.clone(), permission: cell(rows[0], 0), method: cell(rows[0], 1), input_schema_json: cell(rows[0], 2) })
     })? } catch { f => fail host_error(f) }
 }
 
@@ -131,6 +126,7 @@ priv fn plugin_thing_grant(core: std.sync.Shared<std.sync.Mutex<Core>>, scope: o
 priv fn plugin_core_call(core: std.sync.Shared<std.sync.Mutex<Core>>, replies: std.sync.Shared<std.sync.Mutex<PendingReplies>>, scope: one.core.plugin_host.Scope, op: str, args_json: str) -> str needs { Base } fails { one.core.plugin_host.HostError } {
     try {
         if one.core.plugin_host.waits_for_device(op) { return ask_device(core, replies, scope, op, object_of(args_json))? }
+        if op == "db.open.query" || op == "db.open.exec" { return run_sql(core, scope, op, object_of(args_json))? }
         with_lock(core, |mut c: Core| -> str { c.answer(scope, op, object_of(args_json))? })?
     } catch { f => fail host_error(f) }
 }
@@ -155,12 +151,12 @@ priv fn plugin_handle(core: std.sync.Shared<std.sync.Mutex<Core>>, scope: one.co
     } catch { Fault { .. } => .None }
 }
 
-priv fn plugin_open(core: std.sync.Shared<std.sync.Mutex<Core>>, scope: one.core.plugin_host.Scope, handle: str) -> Option<one.core.plugin_host.SecretGrant> needs { Base, http.Client } {
+priv fn plugin_open(core: std.sync.Shared<std.sync.Mutex<Core>>, scope: one.core.plugin_host.Scope, handle: str) -> Option<one.core.plugin_host.SecretGrant> needs { Base, http.Client } fails { one.core.plugin_host.HostError } {
     try {
         let .Some(o) = with_lock(core, |mut c: Core| -> Option<OpenedSecret> { c.open_handle(scope, handle)? })? else { return .None }
         let value = if o.schema == OAUTH_SECRET { access_token_in(core, o.thing_id, o.value)? } else { o.value.clone() }
         .Some(one.core.plugin_host.SecretGrant { value, allow: o.allow.clone() })
-    } catch { Fault { .. } => .None }
+    } catch { f => fail host_error(f) }
 }
 
 /// The caller's role for a plugin or a Thing's code. What a Thing is connected to, its code may use as a
@@ -200,11 +196,12 @@ pub fn Core.handle_of(mut c: Core, conn: one.core.store.Connection) -> Option<st
     .Some("__secret_${tag[0..16]}_1__")
 }
 
-priv struct OpenedSecret { thing_id: str, schema: str, value: Vec<u8>, allow: Vec<one.core.plugin_host.AllowRule> }
+priv struct OpenedSecret { thing_id: str, schema: str, value: Vec<u8>, allow: Vec<one.core.crypto.AllowRule> }
 
 pub fn Core.open_handle(mut c: Core, scope: one.core.plugin_host.Scope, handle: str) -> Option<OpenedSecret> needs { Base } fails { Fault } {
     for conn in c.connections(scope.thing_id)? {
-        if c.handle_of(conn)? != .Some(handle.clone()) { continue }
+        if c.live_thing(conn.to_thing)? is .None || c.handle_of(conn)? != .Some(handle.clone()) { continue }
+        c.check_reach(scope, conn.id, conn.to_thing)?
         let allow = c.rules_through(conn)?
         let schema = try { c.store.get_server_encrypted(conn.to_thing)?.schema.clone() } catch { e => fail store_fault(e) }
         let value = try { c.store.open_server_secret(c.key, conn.to_thing)? } catch { e => fail store_fault(e) }
@@ -215,25 +212,10 @@ pub fn Core.open_handle(mut c: Core, scope: one.core.plugin_host.Scope, handle: 
 }
 
 /// Where a secret may go through `conn`: only what the connection's rules and the secret's own rules both
-/// allow. `connection_allows` is the judge, so this can only narrow. The host checks these on every
-/// request and redirect.
-pub fn Core.rules_through(mut c: Core, conn: one.core.store.Connection) -> Vec<one.core.plugin_host.AllowRule> needs { std.sys.Fs } fails { Fault } {
+/// allow. The host checks these on every request and redirect.
+pub fn Core.rules_through(mut c: Core, conn: one.core.store.Connection) -> Vec<one.core.crypto.AllowRule> needs { std.sys.Fs } fails { Fault } {
     let secret = try { c.store.get_server_encrypted(conn.to_thing)?.allow_rules() } catch { e => fail store_fault(e) }
-    let out: Vec<one.core.plugin_host.AllowRule> = []
-    for a in conn.allow_rules() {
-        for b in secret {
-            for host in [a.host.clone(), b.host.clone()] {
-                for path in [a.path_prefix.clone(), b.path_prefix.clone()] {
-                    let sample = "https://${host.replace("*.", "any-name-below.")}${path}"
-                    let allowed = try { one.core.world.connection_allows(mut c.store, conn.from_thing, conn.id, sample)? } catch { e => fail store_fault(e) }
-                    if !allowed { continue }
-                    let rule = one.core.plugin_host.AllowRule.parse(host, path) ?? continue
-                    if !out.contains(rule) { out.push(rule) }
-                }
-            }
-        }
-    }
-    out
+    one.core.crypto.rules_in_both(conn.allow_rules(), secret)
 }
 
 // --- Things' own code ---
@@ -264,26 +246,69 @@ priv fn host_rule(r: one.core.crypto.AllowRule) -> one.core.plugin_host.AllowRul
     try { one.core.plugin_host.AllowRule.parse(r.host, r.path_prefix)? } catch { e => fail plugin_fault(e) }
 }
 
-/// The `[{ host, path }]` list at `key`. A rule without a path means the whole host.
+/// Fails when `one.core.crypto.url_allowed` would let a secret go nowhere under one of these rules, while someone can
+/// still fix that.
+priv fn check_secret_rules(rules: Vec<one.core.crypto.AllowRule>) fails { Fault } {
+    for r in rules {
+        // `*.example.com` stands for hosts such as `a.example.com`.
+        if !one.core.crypto.url_allowed("https://${r.host.replace("*", "a")}${r.path_prefix}", [r.clone()]) {
+            fail bad_request("a secret can't be sent to '${r.host}${r.path_prefix}': it only goes over https:// to a named host, and a wildcard can't stand for localhost or an IP address")
+        }
+    }
+}
+
+/// The `[{ host, path }]` list at `key`. A rule without a path means the whole host. `https://` in front of a host says
+/// nothing new, so it's left out.
 priv fn allow_rules_in(config: std.json.Value, key: str) -> Vec<one.core.crypto.AllowRule> fails { Fault } {
     let out: Vec<one.core.crypto.AllowRule> = []
     let .Some(list) = config.get_first_view(key) else { return out }
     if !list.is_array() { fail bad_request("'${key}' must be a list of { host, path }") }
     for i in 0..list.len() {
         let .Some(item) = list.at_view(i) else { break }
-        let rule = one.core.crypto.AllowRule { host: need_text(item, "host")?, path_prefix: text_or(item, "path", "/") }
+        let rule = one.core.crypto.AllowRule { host: after(need_text(item, "host")?, "https://"), path_prefix: text_or(item, "path", "/") }
         let _ = host_rule(rule)?
         out.push(rule)
     }
     out
 }
 
+// --- Blobs ---
+
+// A blob is stored once for everyone, and its id is the hash of what's in it. So Core keeps which Things hold it, and
+// only a call about one of those gets it back. Whoever may make such a call has a role on that Thing.
+
+/// Stores `bytes` for the Thing the call is about.
+pub fn Core.keep_blob(mut c: Core, scope: one.core.plugin_host.Scope, bytes: Vec<u8>) -> str needs { Base } fails { Fault } {
+    let hash = try { c.store.put_blob(bytes)? } catch { e => fail store_fault(e) }
+    let _ = c.write("INSERT OR IGNORE INTO thing_blobs(owner, thing_id, hash) VALUES(?, ?, ?)", [text(scope.plugin_id), text(scope.thing_id), text(hash)])?
+    hash
+}
+
+pub fn Core.holds_blob(mut c: Core, scope: one.core.plugin_host.Scope, hash: str) -> bool needs { std.sys.Fs } fails { Fault } {
+    !c.rows("SELECT 1 FROM thing_blobs WHERE owner = ? AND thing_id = ? AND hash = ?", [text(scope.plugin_id), text(scope.thing_id), text(hash)])?.is_empty()
+}
+
+/// Gives the Thing `to` the blobs that `config` names, when plugin code puts that config there. That's how an upload to
+/// a folder becomes a file's. Only blobs that the call's own Thing holds: a config from anyone else can name any hash,
+/// and so gives nothing.
+pub fn Core.hand_over_blobs(mut c: Core, scope: one.core.plugin_host.Scope, to: str, config: std.json.Value) needs { Base } fails { Fault } {
+    if to == scope.thing_id { return }
+    for m in members(config) {
+        if m.value.as_str() is .Some(hash) && c.holds_blob(scope, hash)? {
+            let _ = c.write("INSERT OR IGNORE INTO thing_blobs(owner, thing_id, hash) VALUES(?, ?, ?)", [text(scope.plugin_id), text(to), text(hash)])?
+        }
+    }
+}
+
 // --- Plugin and Thing databases ---
 
+// SQL from plugins, people and agents runs without Core's lock, so a slow query holds up nobody who needs Core.
+
 /// A plugin has a file of its own. A Thing's code uses the Thing connected as `db`, or a file of its own.
-pub fn Core.db_path(mut c: Core, scope: one.core.plugin_host.Scope) -> str needs { std.sys.Fs } fails { Fault } {
+pub fn Core.db_path(mut c: Core, scope: one.core.plugin_host.Scope) -> str needs { std.sys.Fs, one.core.crypto.Sodium } fails { Fault } {
     if c.node(scope.plugin_id)? is .Some(n) {
-        let id = match c.connection(n.id, "db")? { .Some(conn) => conn.to_thing.clone(), .None => n.id.clone() }
+        let (via, id): (str, str) = match c.connection(n.id, "db")? { .Some(conn) => (conn.id.clone(), conn.to_thing.clone()), .None => ("", n.id.clone()) }
+        c.check_reach(scope, via, id)?
         return c.db_file("things", id)?
     }
     c.db_file("plugins", scope.plugin_id)?
@@ -299,21 +324,21 @@ pub fn Core.db_file(c: Core, folder: str, id: str) -> str needs { std.sys.Fs } f
     std.path.join(dir, "${id}.sqlite")
 }
 
-pub fn Core.query_for(mut c: Core, scope: one.core.plugin_host.Scope, sql: str, params_json: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
-    query_file(c.db_path(scope)?, sql, params_json)?
-}
-
-pub fn Core.exec_for(mut c: Core, scope: one.core.plugin_host.Scope, sql: str, params_json: str) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
-    exec_file(c.db_path(scope)?, sql, params_json)?
+/// Answers `db.open.query` and `db.open.exec`. Never call this with Core's lock held.
+priv fn run_sql(core: std.sync.Shared<std.sync.Mutex<Core>>, scope: one.core.plugin_host.Scope, op: str, args: std.json.Value) -> str needs { Base } fails { Fault } {
+    let reads = op == "db.open.query"
+    let path = with_lock(core, |mut c: Core| -> str { c.thing_file(scope, args, if reads { .Viewer } else { .Member })? })?
+    let (sql, params) = (need_text(args, "sql")?, raw_at(args, "params", "[]"))
+    if reads { query_file(path, sql, params)? } else { "${exec_file(path, sql, params)?}" }
 }
 
 /// Runs one reading statement with the file opened read-only.
 priv fn query_file(path: str, sql: str, params_json: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
     let params = sql_params(params_json)?
     try {
-        // Nothing was ever written to it.
-        if !std.sys.Fs.exists(path)? { let made = bsqlite.Database.open_rw(path)?; bsqlite.Database.close(move made) }
-        let db = bsqlite.Database.open(path)?
+        // Nothing was ever written to it, and bsqlite can't read a file that isn't there or is empty.
+        let is_new = !std.sys.Fs.exists(path)? || std.sys.Fs.stat(path)?.len == 0
+        let db = if is_new { bsqlite.Database.open_memory_rw()? } else { bsqlite.Database.open(path)? }
         defer bsqlite.Database.close(move db)
         db.set_busy_timeout(std.time.seconds(5))
         db.set_clock_wall_ns(std.sys.Clock.wall().ns)
@@ -337,6 +362,7 @@ priv fn exec_file(path: str, sql: str, params_json: str) -> u64 needs { std.sys.
 /// SQL mistakes come from the code that wrote the SQL, so it gets to know which one.
 priv fn sql_fault(e: bsqlite.Error, sql: str) -> Fault {
     match e {
+        .ResourceLimit => bad_request("this reads too much at once: add a WHERE or a LIMIT"),
         .Sql { at } => bad_request("SQL error near: ${sql[sql.floor_char_boundary(at)..sql.len()]}"),
         _ => bad_request("the database refused it: ${e}"),
     }

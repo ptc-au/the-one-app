@@ -284,6 +284,11 @@ pub fn Store.list_history(mut s: Store, thing_id: str) -> Vec<ThingRevision> nee
     out
 }
 
+/// Everyone who ever saved the Thing's contents, with whoever made it. `""` is Core itself.
+pub fn Store.list_authors(mut s: Store, thing_id: str) -> Vec<str> needs { std.sys.Fs } fails { StoreError } {
+    [text_at(r, 0) for r in select(mut s, "SELECT DISTINCT changed_by FROM thing_history WHERE thing_id = ? ORDER BY changed_by", [txt(thing_id)])?]
+}
+
 /// Saves an old revision's contents as a new revision.
 pub fn Store.restore_revision(mut s: Store, thing_id: str, revision: i64, changed_by: str) -> Thing needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let rows = select(mut s, "SELECT config_toml, data_json FROM thing_history WHERE thing_id = ? AND revision = ?", [txt(thing_id), int(revision)])?
@@ -305,7 +310,12 @@ pub struct Connection {
     grant_sig: Option<str>,
     signer_pub: Option<str>,
     created_at: i64,
+    /// The person who made it, or last changed it. `""` is Core itself, and `UNKNOWN_PERSON` is anyone.
+    created_by: str,
 }
+
+/// Stands for whoever made something before this was written down. Nobody has it as an id.
+pub const UNKNOWN_PERSON: str = "?"
 
 pub struct NewConnection {
     from_thing: str,
@@ -314,6 +324,7 @@ pub struct NewConnection {
     allow_rules: Vec<one.core.crypto.AllowRule> = [],
     grant_sig: Option<str> = .None,
     signer_pub: Option<str> = .None,
+    created_by: str = "?",
 }
 
 /// The connection's rules. Text that does not parse gives no rules, which allows nothing.
@@ -324,7 +335,7 @@ priv fn parse_rules(json: str) -> Vec<one.core.crypto.AllowRule> {
     try { std.json.decode<Vec<one.core.crypto.AllowRule>>(json)? } catch { std.json.Bad { .. } => none }
 }
 
-priv const CONNECTION_COLS: str = "id, from_thing, to_thing, label, allow_rules_json, grant_sig, signer_pub, created_at"
+priv const CONNECTION_COLS: str = "id, from_thing, to_thing, label, allow_rules_json, grant_sig, signer_pub, created_at, created_by"
 
 priv fn connections_of(rows: Vec<bsqlite.OutRow>) -> Vec<Connection> {
     let out: Vec<Connection> = []
@@ -332,17 +343,33 @@ priv fn connections_of(rows: Vec<bsqlite.OutRow>) -> Vec<Connection> {
         out.push(Connection {
             id: text_at(r, 0), from_thing: text_at(r, 1), to_thing: text_at(r, 2), label: text_at(r, 3),
             allow_rules_json: text_at(r, 4), grant_sig: opt_text_at(r, 5), signer_pub: opt_text_at(r, 6), created_at: int_at(r, 7),
+            created_by: text_at(r, 8),
         })
     }
     out
 }
 
+/// Connects two Things. A Thing knows what it's connected to by `label`, so a connection that's already there under it is
+/// changed instead, and keeps its id. Without a label only one to the same Thing is.
 pub fn Store.create_connection(mut s: Store, new: NewConnection) -> Connection needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { StoreError } {
+    begin(mut s)?
+    errdefer rollback(mut s)
+    let old = [c.id.clone() for c in s.list_connections_from(new.from_thing)? if c.label == new.label && (!new.label.is_empty() || c.to_thing == new.to_thing)]
+    if !old.is_empty() {
+        write_one(mut s, "UPDATE connections SET to_thing = ?, allow_rules_json = ?, grant_sig = ?, signer_pub = ?, created_by = ? WHERE id = ?", [
+            txt(new.to_thing), txt(std.json.encode(new.allow_rules)), opt_txt(new.grant_sig), opt_txt(new.signer_pub), txt(new.created_by), txt(old[0]),
+        ])?
+        // Older versions added one next to it.
+        for i in 1..old.len() { s.delete_connection(old[i])? }
+        commit(mut s)?
+        return s.get_connection(old[0])?
+    }
     let id = new_id()
-    let _ = write(mut s, "INSERT INTO connections($CONNECTION_COLS) VALUES(?,?,?,?,?,?,?,?)", [
+    let _ = write(mut s, "INSERT INTO connections($CONNECTION_COLS) VALUES(?,?,?,?,?,?,?,?,?)", [
         txt(id), txt(new.from_thing), txt(new.to_thing), txt(new.label), txt(std.json.encode(new.allow_rules)),
-        opt_txt(new.grant_sig), opt_txt(new.signer_pub), int(now_ms()),
+        opt_txt(new.grant_sig), opt_txt(new.signer_pub), int(now_ms()), txt(new.created_by),
     ])?
+    commit(mut s)?
     s.get_connection(id)?
 }
 
@@ -362,4 +389,14 @@ pub fn Store.list_connections_to(mut s: Store, thing_id: str) -> Vec<Connection>
 
 pub fn Store.delete_connection(mut s: Store, id: str) needs { std.sys.Fs } fails { StoreError } {
     write_one(mut s, "DELETE FROM connections WHERE id = ?", [txt(id)])?
+}
+
+/// Fills in who made each connection, for a database from before that was kept. The log has it under the Thing, or
+/// under the workspace that the Thing holds the settings of.
+pub fn Store.find_connectors(mut s: Store) needs { std.sys.Fs } fails { StoreError } {
+    for r in select(mut s, "SELECT DISTINCT from_thing FROM connections", [])? {
+        let from = text_at(r, 0)
+        let by = select(mut s, "SELECT DISTINCT actor FROM audit_log WHERE action = 'thing.connect' AND (target_id = ? OR target_id IN (SELECT id FROM workspaces WHERE opens_with = ?))", [txt(from), txt(from)])?
+        if by.len() == 1 { let _ = write(mut s, "UPDATE connections SET created_by = ? WHERE from_thing = ?", [txt(text_at(by[0], 0)), txt(from)])? }
+    }
 }

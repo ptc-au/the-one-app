@@ -27,13 +27,6 @@ export default {
       },
       tools: [
         {
-          name: "link_get",
-          description: "Get a link's address.",
-          permission: "open",
-          input_schema: { type: "object", properties: {} },
-          handler: (_input, { call: { thing } }) => ({ title: thing.title, url: checkUrl(thing.config.url), icon: thing.config.icon ?? null }),
-        },
-        {
           name: "link_set",
           description: "Change a link's address, title or icon.",
           permission: "edit",

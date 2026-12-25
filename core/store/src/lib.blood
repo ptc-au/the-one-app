@@ -68,8 +68,14 @@ priv fn migrate(mut s: Store) needs { std.sys.Fs } fails { StoreError } {
     if version > SCHEMA_VERSION { fail .TooNew }
     begin(mut s)?
     errdefer rollback(mut s)
-    script(mut s, SCHEMA)?
-    let _ = write(mut s, "INSERT INTO schema_version(version) VALUES(?)", [int(SCHEMA_VERSION)])?
+    if version == 0 {
+        script(mut s, SCHEMA)?
+        let _ = write(mut s, "INSERT INTO schema_version(version) VALUES(?)", [int(SCHEMA_VERSION)])?
+    } else {
+        script(mut s, FROM_1_TO_2)?
+        s.find_connectors()?
+        let _ = write(mut s, "UPDATE schema_version SET version = ?", [int(SCHEMA_VERSION)])?
+    }
     commit(mut s)?
 }
 

@@ -1,0 +1,135 @@
+/// Colours, edges and lines that must be exactly right, and pages that ask before they close.
+namespace one.shell
+
+/// Where things of the drawn window are.
+fn places(a: App, ids: Vec<ui.Id>, draw: |App, mut ui.View<Msg>| -> ()) -> Vec<ui.Rect> {
+    let win = ui.Window.headless(.Dark)
+    let scene = ui.Scene.open<Msg>(8192, a.w, a.h)
+    let _ = scene.step_with(a, mut win, ui.OutlineText {}, draw)
+    [scene.rect_of(id) ?? ui.Rect { x: -1.0, y: -1.0, w: -1.0, h: -1.0 } for id in ids]
+}
+
+fn node(text: str) -> std.json.Value { try { std.json.Value.parse(text)? } catch { std.json.Bad { .. } => std.json.Value.Null } }
+
+test "what needs you is blue, and what never asks looks like the other modes" {
+    let a = demo_app()
+    let s = a.world.sessions[session_at(a, "s2")]
+    assert session_word(s) == .Some(("Needs you", BLUE)) && mode_mark("full-access") == ("Full access", "Never stops to ask")
+}
+
+fn thing_name(page: ui.Id, id: str) -> ui.Id { page.child("here").child("row-$id").child("open").child("face").child("n") }
+
+test "workspaces, Things and sessions share one left edge" {
+    let a = live_app()
+    send(mut a, .Pick { id: "one" })
+    let ids: Vec<ui.Id> = [row_id("ws-andre").child("open").child("face").child("name"), row_id("thing-gh").child("face").child("name"), row_id("thing-repo").child("face").child("name"), row_id("session-s1").child("open").child("face").child("name")]
+    for r in places(a, ids, draw_main) { assert r.x == 8.0 + ROW_PAD }
+    // On the workspace's page the Things start where its name does.
+    let page = (a.areas[a.at].view_id(a.areas[a.at].focused) ?? ui.Id.none()).child("page").child("things").child("in")
+    let at = places(a, [page.child("head").child("name"), thing_name(page, "gh"), thing_name(page, "repo"), thing_name(page, "skill")], draw_main)
+    for r in at { assert r.x > 0.0 && r.x == at[0].x }
+}
+
+test "the command of an approval never shows part of a line" {
+    for room in 40..900 {
+        let rows = well_rows(1000, room.to_f32())
+        assert rows >= 1 && rows.to_f32() * CODE_LINE + WELL_PAD * 2.0 <= room.to_f32() && (rows + 1).to_f32() * CODE_LINE + WELL_PAD * 2.0 > room.to_f32()
+    }
+    assert well_rows(3, 200.0) == 3
+    // As drawn: what scrolls is a whole number of lines tall, with the space around it outside.
+    let a = live_app()
+    let s = session_at(a, "s2")
+    a.world.sessions[s].approvals = [Approval { id: "long", kind: "command", title: "Run", command: std.text.join(["echo $i" for i in 0..40], "\n"), detail: "" }]
+    send(mut a, .PickSession { id: "s2" })
+    for h in [900.0f32, 700.0, 511.0] {
+        a.h = h
+        let well = in_chat(a, ["foot", "approval-long", "what"])
+        let at = places(a, [well, well.child("in")], draw_main)
+        let lines = at[1].h / CODE_LINE
+        assert lines >= 1.0 && lines == lines.round() && at[0].h == at[1].h + WELL_PAD * 2.0 && at[1].y == at[0].y + WELL_PAD
+    }
+}
+
+test "the caret stands clear of the hint in an empty box" {
+    let a = live_app()
+    send(mut a, .PickSession { id: "s3" })
+    a.keys = a.box_id() ?? ui.Id.none()
+    let hint = in_chat(a, ["foot", "composer", "say", "text", "hint"])
+    let at = places(a, [hint.child("at").child("t"), hint.child("caret").child("r")], draw_main)
+    assert at[1].w > 0.0 && at[0].x >= at[1].x + at[1].w
+}
+
+test "a widget's overdue text is red" {
+    assert text_look(node("{\"type\":\"text\",\"text\":\"2 overdue\",\"style\":\"caption\",\"color\":\"danger\"}")) == (12.0, SANS, BAD)
+    assert text_look(node("{\"type\":\"text\",\"text\":\"18 of 25 passed\",\"style\":\"caption\"}")) == (12.0, SANS, T2)
+}
+
+/// How tall a caption is drawn in the widget window.
+fn caption_h(text: str) -> f32 {
+    let a = demo_app()
+    a.world.widgets = [Widget { id: "w", workspace: "one", title: "GitHub", layout: node("{\"type\":\"column\",\"children\":[{\"type\":\"text\",\"style\":\"caption\",\"text\":${quoted(text)}}]}") }]
+    places(a, [ui.key("widgets").child("widget").index(0).child("c").index(0).child("t")], draw_widgets)[0].h
+}
+
+test "long help in a widget goes on over more lines" {
+    let one = caption_h("Not connected")
+    assert one > 0.0 && caption_h("Connect GitHub: make a token, then ask any agent to connect it here.") >= one * 1.5
+}
+
+const ASKING: str = "{\"tab\":\"t1\",\"profile\":\"andre\",\"title\":\"Form\",\"url\":\"https://example.com/0\",\"dialog\":{\"type\":\"beforeunload\",\"message\":\"\",\"default\":\"\"}}"
+
+test "a page with unsaved changes asks before its tab closes" {
+    let a = with_tabs(2)
+    let shots: Vec<Shot> = []
+    let (g, first) = at_web(a, 1)
+    send(mut a, .CloseTab { group: g, tab: first })
+    assert a.todo.len() == 1 && a.todo[0] is .WebClose { tab, force } && tab == "t1" && !force
+    // It comes to the front to ask.
+    assert take_answer(mut a, .Close { tab: "t1" }, answer(ASKING), mut shots)
+    assert views_here(a) == "things [web1] web2" && a.page_dialog() == .Some(1u64)
+    // Stay keeps it, and closing it asks again.
+    a.todo = []
+    send(mut a, .Dialog { key: 1, accept: false })
+    assert calls(a) == [("dialog", "{\"tab\":\"t1\",\"accept\":false}")] && !a.web[0].closing && views_here(a) == "things [web1] web2"
+    a.todo = []
+    send(mut a, .CloseHere)
+    assert closes(a) == 1
+    let _ = take_answer(mut a, .Close { tab: "t1" }, answer(ASKING), mut shots)
+    // The picture asked for before it closed can't come any more, which is no reason to say it broke.
+    a.todo = []
+    send(mut a, .Dialog { key: 1, accept: true })
+    assert a.todo.len() == 1 && a.todo[0] is .WebLeave { tab } && tab == "t1"
+    assert !take_answer(mut a, .Shot { key: 1 }, broke("The tab closed"), mut shots)
+    close_pages(mut a)
+    assert views_here(a) == "things [web2]" && a.web.len() == 1 && a.page_dialog() is .None
+}
+
+test "a page whose session is gone comes back to ask" {
+    let a = with_tabs(1)
+    let shots: Vec<Shot> = []
+    for x in mut a.areas { x.prune({ r => !(r is .Web { .. }) }) }
+    a.tend()
+    assert a.web.is_empty() && closes(a) == 1
+    let _ = take_answer(mut a, .Close { tab: "t1" }, answer(ASKING), mut shots)
+    assert a.web.len() == 1 && a.web[0].tab == "t1" && a.web[0].closing && a.page_dialog() == .Some(a.web[0].key) && !a.closed.contains("t1")
+}
+
+test "a page that can't be closed doesn't keep its tab" {
+    let a = with_tabs(1)
+    let shots: Vec<Shot> = []
+    send(mut a, .CloseHere)
+    a.todo = []
+    let _ = take_answer(mut a, .Close { tab: "t1" }, broke("The browser isn't responding"), mut shots)
+    assert a.web.is_empty() && a.todo.len() == 1 && a.todo[0] is .WebClose { force, .. } && force
+    // It isn't asked for ever.
+    a.todo = []
+    assert !take_answer(mut a, .Close { tab: "t1" }, broke("The browser isn't responding"), mut shots) && a.todo.is_empty()
+}
+
+test "what was copied in a page reaches the clipboard before a paste that waited for it" {
+    let a = with_tabs(1)
+    let shots: Vec<Shot> = []
+    a.todo.push(.WebPaste { key: 1 })
+    let _ = take_answer(mut a, .Copy, answer("{\"text\":\"hello\"}"), mut shots)
+    assert a.todo.len() == 2 && a.todo[0] is .CopyText { text } && text == "hello" && a.todo[1] is .WebPaste { .. }
+}

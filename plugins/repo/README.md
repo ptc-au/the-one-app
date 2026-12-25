@@ -1,6 +1,6 @@
 # Repo
 
-A git checkout on a device, with a worktree for each session.
+A git checkout on a device, and its worktrees.
 
 **Adds:** `repo`
 
@@ -12,7 +12,6 @@ A git checkout on a device, with a worktree for each session.
 | `worktree_remove` | Remove a worktree. Its branch stays. Fails if it has uncommitted changes, unless discard is true. |
 | `repo_diff` | Show changes as a patch, with each changed file and its line counts. Without base, it shows uncommitted changes. With base, everything since that branch. Files that git doesn't track yet are only named, in new_files. |
 
-- `session.prepare` gives a session its own worktree, on a branch called `one/<id>`.
-- `session.carry` moves a session's work to the same repo on another device. Commit and push it first.
-- A session uses the repo it's connected to, or the only one in its workspace.
+- `session.carry` moves a session's work to the same repo on another device, on a branch called `one/<id>`. Commit and push it first. Moving back picks up the branch it left there. A session in a subfolder stays in that subfolder.
+- A session's repo is the one its folder is in, from those it's connected to and those in its workspace. The new device needs a repo with the same origin, or the session doesn't move.
 - Pull requests are in the browser, not here.

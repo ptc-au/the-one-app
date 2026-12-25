@@ -1,0 +1,371 @@
+namespace one.core.server
+
+// Making, renaming, deleting and restoring workspaces, Things and sessions from the Shell, and what a new user sees.
+
+priv fn snap(token: str) -> std.json.Value needs { http.App } { get("/api/shell/snapshot", token).json }
+
+priv fn seen_in(token: str, list: str, id: str) -> bool needs { http.App } { id_of(find(snap(token), list, "id", id)) == id }
+
+test "the Shell makes, renames, deletes and restores workspaces" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let before = snap(owner)
+                let ptc = id_of(find(before, "workspaces", "name", "ptc"))
+                let root = app.with_core(|mut c: Core| -> str { c.store.list_workspaces()?[0].id.clone() })?
+
+                let made = act(owner, "workspace.new", ptc, "\"name\":\" Events \"")
+                assert made.status == 200 && bool_at(made.json, "ok") == .Some(true)
+                let events = id_of(made.json)
+                let shown = find(snap(owner), "workspaces", "id", events)
+                assert text_at(shown, "name") == .Some("Events") && text_at(shown, "parent") == .Some(ptc.clone()) && bool_at(shown, "private") == .Some(false)
+                let secret = id_of(act(owner, "workspace.new", events, "\"name\":\"Plans\",\"private\":true").json)
+                assert bool_at(find(snap(owner), "workspaces", "id", secret), "private") == .Some(true)
+                // One that's open by mistake would be worse than an error.
+                assert act(owner, "workspace.new", events, "\"name\":\"x\",\"private\":\"yes\"").status == 400
+                assert act(owner, "workspace.new", events, "\"name\":\"  \"").status == 400
+                assert act(owner, "workspace.new", events, "").status == 400
+                assert act(owner, "workspace.new", "nope", "\"name\":\"x\"").status == 404
+
+                // It takes an editor to make or rename one, and an admin to delete it.
+                let sam = join(owner, ptc, "member", "sam@example.com")
+                let lee = join(owner, ptc, "editor", "lee@example.com")
+                let kim = join(owner, id_of(find(before, "workspaces", "name", "family")), "admin", "kim2@example.com")
+                assert act(sam, "workspace.new", ptc, "\"name\":\"Mine\"").status == 403
+                assert act(sam, "workspace.rename", events, "\"name\":\"Mine\"").status == 403
+                assert act(lee, "workspace.new", ptc, "\"name\":\"Lee's\"").status == 200
+                assert act(lee, "workspace.rename", events, "\"name\":\"Camps\"").status == 200
+                assert text_at(find(snap(owner), "workspaces", "id", events), "name") == .Some("Camps")
+                assert act(lee, "workspace.delete", events, "").status == 403
+                for action in ["workspace.new", "workspace.rename", "workspace.delete", "thing.restore"] {
+                    assert act(kim, action, events, "\"name\":\"x\"").status == 404
+                    assert act(lee, action, secret, "\"name\":\"x\"").status == 404
+                }
+
+                // A session and a Thing aren't workspaces, and the top one stays.
+                let chat = id_of(act(owner, "session.new", events, "").json)
+                let link = id_of(act(owner, "thing.new", events, "\"type\":\"link\",\"name\":\"Site\",\"config\":{\"url\":\"https://example.com\"}").json)
+                for id in [chat.clone(), link.clone()] {
+                    for action in ["workspace.new", "workspace.rename", "workspace.delete"] { assert act(owner, action, id, "\"name\":\"x\"").status == 400 }
+                }
+                assert act(owner, "workspace.delete", root, "").status == 400
+                assert seen_in(owner, "workspaces", ptc)
+
+                // Nothing goes away under an agent at work.
+                let mac = start_device(owner, "Mac")?
+                let busy = id_of(act(owner, "session.new", events, "\"device\":${quoted(mac.id)}").json)
+                let chain = one.core.device_link.TranscriptChain.new(busy, mac.id)
+                add_frames(owner, mac.key, mut chain, [(.User, "{\"text\":\"Go\",\"at\":1}")])
+                assert act(owner, "workspace.delete", events, "").status == 409
+                add_frames(owner, mac.key, mut chain, [(.System, "{\"type\":\"done\",\"status\":\"completed\",\"at\":2}")])
+
+                assert act(owner, "workspace.delete", events, "").status == 200
+                for (list, id) in [("workspaces", events.clone()), ("workspaces", secret.clone()), ("sessions", chat.clone()), ("things", link.clone())] { assert !seen_in(owner, list, id) }
+                assert act(owner, "workspace.delete", events, "").status == 404
+                // What went with it comes back with it, and not alone.
+                assert !seen_in(owner, "archived_sessions", chat)
+                assert act(owner, "thing.restore", link, "").status == 409
+                assert act(lee, "thing.restore", events, "").status == 403
+                assert act(owner, "thing.restore", events, "").status == 200
+                for (list, id) in [("workspaces", events.clone()), ("workspaces", secret.clone()), ("sessions", chat.clone()), ("things", link.clone())] { assert seen_in(owner, list, id) }
+            }
+        }
+    }
+}
+
+test "the Shell makes, deletes and restores Things of every kind" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let ptc = id_of(find(snap(owner), "workspaces", "name", "ptc"))
+                let lee = join(owner, ptc, "editor", "lee@example.com")
+                let vera = join(owner, ptc, "viewer", "vera@example.com")
+                let made: Map<str, str> = Map.new()
+                for (type_id, config) in [
+                    ("link", "{\"url\":\"https://example.com/a\"}"), ("repo", "{\"device\":\"Mac\",\"path\":\"/src/app\"}"), ("agents-md", "{}"), ("agent-skill", "{}"),
+                    ("server-encrypted", "{\"allow\":[{\"host\":\"api.example.com\",\"path\":\"/v1\"}]}"), ("file", "{\"blob\":\"\",\"size\":0,\"mime\":\"text/plain\"}"),
+                ] {
+                    let res = act(owner, "thing.new", ptc, "\"type\":${quoted(type_id)},\"name\":${quoted("My ${type_id}")},\"config\":${config}")
+                    assert res.status == 200 && bool_at(res.json, "ok") == .Some(true)
+                    let t = find(snap(owner), "things", "id", id_of(res.json))
+                    assert text_at(t, "type") == .Some(type_id.clone()) && text_at(t, "name") == .Some("My ${type_id}") && text_at(t, "workspace") == .Some(ptc.clone())
+                    made.insert(type_id.clone(), id_of(res.json))
+                }
+                let link = made.lookup("link") ?? ""
+                assert text_at(find(snap(owner), "things", "id", link), "url") == .Some("https://example.com/a")
+                assert text_at(find(snap(owner), "things", "id", made.lookup("repo") ?? ""), "path") == .Some("/src/app")
+                // The settings are optional.
+                assert act(owner, "thing.new", ptc, "\"type\":\"link\",\"name\":\"Later\"").status == 200
+
+                assert act(owner, "thing.new", ptc, "\"type\":\"no-such\",\"name\":\"x\"").status == 400
+                assert act(owner, "thing.new", ptc, "\"type\":\"link\",\"name\":\"x\",\"config\":\"url\"").status == 400
+                assert act(owner, "thing.new", ptc, "\"type\":\"link\",\"name\":\"x\",\"config\":{\"url\":\"javascript:alert(1)\"}").status == 400
+                assert act(owner, "thing.new", ptc, "\"type\":\"link\"").status == 400
+                assert act(owner, "thing.new", link, "\"type\":\"link\",\"name\":\"x\"").status == 400
+                assert act(vera, "thing.new", ptc, "\"type\":\"link\",\"name\":\"x\"").status == 403
+                // What tells agents what to do takes an admin.
+                assert act(lee, "thing.new", ptc, "\"type\":\"agents-md\",\"name\":\"x\"").status == 403
+                assert act(lee, "thing.delete", made.lookup("agents-md") ?? "", "").status == 403
+
+                for id in made.values() {
+                    assert act(vera, "thing.delete", id, "").status == 403
+                    assert act(owner, "thing.delete", id, "").status == 200
+                    assert !seen_in(owner, "things", id)
+                }
+                assert act(owner, "thing.delete", link, "").status == 404
+                assert act(owner, "thing.delete", ptc, "").status == 400
+                assert act(vera, "thing.restore", link, "").status == 403
+                assert act(lee, "thing.restore", made.lookup("agents-md") ?? "", "").status == 403
+                assert act(lee, "thing.restore", link, "").status == 200
+                assert text_at(find(snap(lee), "things", "id", link), "url") == .Some("https://example.com/a")
+                for id in made.values() { assert act(owner, "thing.restore", id, "").status == 200 && seen_in(owner, "things", id) }
+                assert act(owner, "thing.restore", "nope", "").status == 404
+            }
+        }
+    }
+}
+
+test "an archived session can be found and brought back" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let ptc = id_of(find(snap(owner), "workspaces", "name", "ptc"))
+                let sam = join(owner, ptc, "editor", "sam@example.com")
+                assert list_in(snap(owner), "archived_sessions").is_empty()
+                let chat = id_of(act(owner, "session.new", ptc, "\"title\":\"Fix login\"").json)
+                let driver = text_or(session_in(owner, chat), "driver", "")
+                assert !driver.is_empty()
+                // Its settings are in a Thing inside it, which can't go on its own.
+                let settings = app.with_core(|mut c: Core| -> str { c.store.get_workspace(chat)?.opens_with ?? "" })?
+                assert act(owner, "thing.delete", settings, "").status == 400
+                assert act(owner, "thing.delete", chat, "").status == 400
+
+                assert act(owner, "session.archive", chat, "").status == 200
+                assert !seen_in(owner, "sessions", chat)
+                let old = find(snap(owner), "archived_sessions", "id", chat)
+                assert text_at(old, "title") == .Some("Fix login") && text_at(old, "workspace") == .Some(ptc.clone()) && text_at(old, "driver") == .Some(driver)
+                assert (int_at(old, "updated_at") ?? 0) > now_ms() - 60_000
+                // Only those who may bring it back see it.
+                assert !seen_in(sam, "archived_sessions", chat)
+                assert act(sam, "session.unarchive", chat, "").status == 403
+
+                assert act(owner, "session.unarchive", chat, "").status == 200
+                assert text_at(session_in(owner, chat), "title") == .Some("Fix login")
+                assert list_in(snap(owner), "archived_sessions").is_empty()
+                assert act(owner, "session.unarchive", chat, "").status == 200
+                assert act(owner, "session.send", chat, "\"text\":\"Hi again\"").status == 200
+            }
+        }
+    }
+}
+
+/// What the snapshot says to someone who opened the server at `host`.
+priv fn hint_at(token: str, host: str) -> str needs { http.App } {
+    text_or(object_of(body_text(http.call(.Get, "/api/shell/snapshot", "Authorization: Bearer ${token}\r\nHost: ${host}\r\n", ""))), "connect_hint", "")
+}
+
+test "the snapshot says how to connect the first device" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_test_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                assert hint_at(owner, "localhost:8780") == "one device --server http://localhost:8780"
+                assert hint_at(owner, "one.example.ts.net") == "one device --server https://one.example.ts.net"
+                app.with_core(|mut c: Core| { c.memory.public_url = "https://one.example.com/" })
+                assert hint_at(owner, "localhost:8780") == "one device --server https://one.example.com"
+            }
+        }
+    }
+}
+
+/// A token that already ran out.
+priv fn expired_token(app: AppServer, user_id: str) -> str needs { Base } fails { one.core.store.StoreError } {
+    app.with_core(|mut c: Core| -> str { c.store.create_auth_session(user_id, .None, "passkey", now_ms() - 1)? })?
+}
+
+test "signing in clears out the sign-ins that ran out" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_test_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let before = snap(owner)
+                let family = id_of(find(before, "workspaces", "name", "family"))
+                let chat = id_of(post("/api/things", owner, "{\"workspace\":${quoted(family)},\"type\":\"chat\",\"name\":\"x\"}").json)
+                let me = id_of(get("/api/auth/me", owner).json)
+                let old = expired_token(app, me)?
+                assert get("/api/auth/me", old).status == 401
+                let sam = join(owner, family, "member", "sam@example.com")
+                assert app.with_core(|mut c: Core| -> i64 { c.store.delete_expired_auth_sessions()? })? == 0
+                let _ = expired_token(app, me)?
+                let agent = text_or(post("/api/auth/agent", owner, "{\"session_id\":${quoted(chat)}}").json, "token", "")
+                assert app.with_core(|mut c: Core| -> i64 { c.store.delete_expired_auth_sessions()? })? == 0
+                for token in [owner.clone(), sam, agent] { assert get("/api/auth/me", token).status == 200 }
+            }
+        }
+    }
+}
+
+test "a device whose connection is over is told so" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_test_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let mac = start_device(owner, "Mac")?
+                let polled = "/relay/poll/${mac.id}?connection="
+                assert get("${polled}${mac.line}", owner).status == 200
+                assert get("${polled}${mac.line + 1}", owner).status == 409
+                let next = connect_test_device(owner, mac.id, mac.key)?
+                assert get("${polled}${mac.line}", owner).status == 409
+                assert get("${polled}${next}", owner).status == 200
+                // A restart forgets every connection.
+                app.with_core(|mut c: Core| { c.memory.connections = Map.new() })
+                assert get("${polled}${next}", owner).status == 409
+                let again = connect_test_device(owner, mac.id, mac.key)?
+                assert get("${polled}${again}", owner).status == 200
+            }
+        }
+    }
+}
+
+// --- Where secrets may go ---
+
+/// A connection whose secret may go where `rules` say, as `Core.rules_through` hands them to the host.
+priv layer SecretFor(rules: Vec<one.core.crypto.AllowRule>): one.core.plugin_host.SecretLookup {
+    fn handle(_scope: one.core.plugin_host.Scope, _name: str) -> Option<str> { .None }
+    fn open(_scope: one.core.plugin_host.Scope, _handle: str) -> Option<one.core.plugin_host.SecretGrant> {
+        .Some(one.core.plugin_host.SecretGrant { value: std.bytes.of_str("hush"), allow: rules.clone() })
+    }
+}
+
+priv fn rule(host: str, path_prefix: str) -> one.core.crypto.AllowRule { one.core.crypto.AllowRule { host: host.clone(), path_prefix: path_prefix.clone() } }
+
+test "the host sends a secret exactly where url_allowed says it may go" {
+    let sets: Vec<Vec<one.core.crypto.AllowRule>> = [
+        [rule("api.example.com", "/calendar")], [rule("api.example.com", "/calendar/")], [rule("api.example.com", "/")], [rule("*.example.com", "/calendar")],
+        [rule("api.example.com:8443", "/")], [rule("localhost", "/"), rule("10.0.0.1", "/")], [rule("*.0.0.1", "/"), rule("*.localhost", "/")],
+        [rule("*", "/")], [rule("*.", "/")], [rule("API.example.com", "/")], [],
+        one.core.crypto.rules_in_both([rule("*.example.com", "/calendar"), rule("evil.net", "/")], [rule("api.example.com", "/")]),
+    ]
+    let hosts = ["api.example.com", "API.Example.com", "a.api.example.com", "example.com", "xapi.example.com", "api.example.com:443", "api.example.com:8443", "localhost", "a.localhost", "10.0.0.1", "evil.net", "u@api.example.com", "api%2eexample.com"]
+    let paths = [
+        "", "/", "/calendar", "/calendar/", "/calendar/v3?q=../x", "/calendar_evil", "/Calendar", "/drive", "/calendar/../drive", "/drive/../calendar", "/calendar/./x", "/calendar/%2e%2e/drive",
+        "/calendar/..%2fdrive", "/calendar/%252e%252e/drive", "/calendar/..;x/drive", "/calendar/a%2fb", "/calendar%2fv3", "/calendar/%5c", "/calendar/%0a", "/calendar/%zz", "/calendar/...",
+    ]
+    let anywhere = ["*", "localhost", "10.0.0.1", "a.localhost", "api.example.com:8443", "http://api.example.com", "http://localhost"]
+    let grant = one.core.plugin_host.Grant {
+        owner: "x", caps: [one.core.plugin_host.PluginCap { kind: "http.fetch", allow: [one.core.plugin_host.AllowRule.parse(h, "")? for h in anywhere], targets: [], max_bytes: .None }],
+    }
+    let scope = one.core.plugin_host.Scope { plugin_id: "x", thing_id: "t", actor: "" }
+    let (sent, kept) = (0u64, 0u64)
+    for rules in sets {
+        provide { std.sys.Clock.Live, http.Client.Stub(http.ClientStubConfig.empty().with_default_reply(.Ok { status: 200 })), SecretFor(rules) } {
+            for scheme in ["https", "http"] {
+                for host in hosts {
+                    for path in paths {
+                        let url = "${scheme}://${host}${path}"
+                        let got = try one.core.plugin_host.http_fetch(grant, scope, "{\"method\":\"GET\",\"url\":${quoted(url)},\"headers\":[{\"name\":\"x-key\",\"value\":\"__secret_0123456789abcdef_1__\"}],\"body\":null,\"base64\":false}")
+                        assert got is .Ok(_) == one.core.crypto.url_allowed(url, rules)
+                        if got is .Ok(_) { sent += 1 } else { kept += 1 }
+                    }
+                }
+            }
+        }
+    }
+    assert sent > 50 && kept > 50
+}
+
+test "an archived Thing shows to whoever could bring it back" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let ptc = id_of(find(snap(owner), "workspaces", "name", "ptc"))
+                let place = id_of(act(owner, "workspace.new", ptc, "\"name\":\"Trips\"").json)
+                let (sam, lee) = (join(owner, ptc, "editor", "sam@example.com"), join(owner, ptc, "viewer", "lee@example.com"))
+                assert list_in(snap(owner), "archived_things").is_empty()
+                let link = make(owner, place, "link", "Flights", "url = \"https://example.com/a\"\n")
+                let skill = make(owner, place, "agent-skill", "tidy", "")
+                let chat = id_of(act(owner, "session.new", place, "").json)
+                for id in [link.clone(), skill.clone()] { assert act(owner, "thing.delete", id, "").status == 200 }
+                assert act(owner, "session.archive", chat, "").status == 200
+
+                let old = find(snap(owner), "archived_things", "id", link)
+                assert text_at(old, "title") == .Some("Flights") && text_at(old, "type_id") == .Some("link") && text_at(old, "workspace_id") == .Some(place.clone())
+                assert (int_at(old, "archived_at") ?? 0) > now_ms() - 60_000 && members(old).len() == 5
+                // Its settings, and the session itself, are in the other list.
+                assert list_in(snap(owner), "archived_things").len() == 2 && seen_in(owner, "archived_sessions", chat)
+
+                // Each sees what `thing.restore` would take from them.
+                assert seen_in(sam, "archived_things", link) && !seen_in(sam, "archived_things", skill) && act(sam, "thing.restore", skill, "").status == 403
+                assert list_in(snap(lee), "archived_things").is_empty() && act(lee, "thing.restore", link, "").status == 403
+                assert act(sam, "thing.restore", link, "").status == 200
+                assert !seen_in(owner, "archived_things", link) && seen_in(owner, "things", link)
+
+                // What went with its workspace comes back with that.
+                assert act(owner, "workspace.delete", place, "").status == 200
+                assert list_in(snap(owner), "archived_things").is_empty()
+            }
+        }
+    }
+}
+
+test "a new network starts with a workspace named after its owner, and nobody else's" {
+    for (name, own) in [
+        ("sam", "Sam"), ("andre", "Andre"), ("sam.smith", "Sam"), ("Lee Ann Park", "Lee"), ("jo+one", "Jo"), ("7up", "7up"), ("Émile", "Émile"), ("", "Personal"), (" . ", "Personal"),
+    ] { assert own_workspace_name(name) == own }
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = AppServer.open(ServerConfig {
+            host: "127.0.0.1", port: 0, data_dir: "${tmp.path()}/data", plugins_dir: "plugins", things_dir: "", oidc_issuer: "", oidc_client_id: "", dev_user_email: "sam@example.com",
+        })?
+        defer AppServer.close(move app)
+        app.start()?
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let first = snap(owner)
+                let names = [text_or(w, "name", "") for w in list_in(first, "workspaces")]
+                assert names == ["Home", "Sam"]
+                assert bool_at(find(first, "workspaces", "name", "Sam"), "private") == .Some(true)
+                let chat = list_in(first, "sessions")[0].clone()
+                assert text_at(chat, "device") == .Some(STARTER_DEVICE.clone())
+                // It moves to the first real computer.
+                let laptop = enroll_test_device(owner, "Laptop", one.core.crypto.sign_keypair())
+                assert act(owner, "grant.approve", laptop, "").status == 200
+                assert text_at(session_in(owner, id_of(chat)), "device") == .Some(laptop.clone())
+            }
+        }
+    }
+}

@@ -37,14 +37,16 @@ priv const MAX_REPLY: u64 = 67_108_864
 
 /// Runs the server until it's told to stop.
 pub fn serve(cfg: ServerConfig) needs {
-    Base, http.Client, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks,
+    Base, http.Client, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks,
 } fails { StartError } {
     let addr = try { std.sys.Ipv4Addr.parse(cfg.host)?.bits() } catch { _ => fail StartError { message: "'${cfg.host}' is not an IPv4 address" } }
     let app = AppServer.open(cfg)?
     defer AppServer.close(move app)
     let google = google_client_in_env()
     let public_url = std.sys.Env.var("ONE_PUBLIC_URL") ?? ""
+    let fonts_dir = find_fonts()
     app.with_core(|mut c: Core| {
+        c.memory.fonts_dir = fonts_dir.clone()
         c.memory.google_client = google.clone()
         c.memory.public_url = public_url.clone()
     })

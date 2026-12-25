@@ -25,6 +25,12 @@ pub linear struct Core {
 /// What is fine to lose in a restart.
 priv struct Memory {
     challenges: Map<str, Challenge>,
+    /// Seals the challenges of people who aren't signed in.
+    challenge_key: Vec<u8>,
+    /// Those that somebody signed in with, and until when they would still be good.
+    used_challenges: Map<str, i64>,
+    /// When each request of an agent was last answered, by `<session>/<request>`.
+    answered: Map<str, i64>,
     pages: Map<str, PageTicket>,
     layouts: Map<str, Layout>,
     /// The widgets that are being drawn, by the key of their layout, each with a number of its own.
@@ -36,6 +42,8 @@ priv struct Memory {
     google_client: Option<GoogleClient>,
     /// `ONE_PUBLIC_URL`: the address people reach this server at, or `""`.
     public_url: str,
+    /// The folder `/fonts/` serves, or `""` for none.
+    fonts_dir: str,
     /// Waiting for the plugins that listen.
     events: Vec<one.core.plugin_host.Event>,
     loaded: Loaded,
@@ -43,6 +51,8 @@ priv struct Memory {
     live: Map<str, LiveText>,
     /// When each session's device last got a message that it hasn't signed yet.
     handed: Map<str, i64>,
+    /// The connection each device has now. The hub knows it too, but doesn't tell.
+    connections: Map<str, u64>,
     /// The agents each device has, as JSON objects.
     catalogs: Map<str, Vec<str>>,
 }
@@ -154,7 +164,7 @@ pub fn AppServer.open(cfg: ServerConfig) -> AppServer needs { Base } fails { Sta
             }
         }
         open_owner(mut store, cfg)?
-        let memory = Memory { challenges: Map.new(), pages: Map.new(), layouts: Map.new(), drawing: Map.new(), types: Map.new(), seen_nonces: Map.new(), google_client: .None, public_url: "", events: [], loaded: Loaded { registry: one.core.plugin_host.Registry.new(), names: Map.new(), plugins_json: "{\"plugins\":[],\"problems\":[]}" }, live: Map.new(), handed: Map.new(), catalogs: Map.new() }
+        let memory = Memory { challenges: Map.new(), challenge_key: one.core.crypto.random_bytes(one.core.crypto.AEAD_KEY_LEN), used_challenges: Map.new(), answered: Map.new(), pages: Map.new(), layouts: Map.new(), drawing: Map.new(), types: Map.new(), seen_nonces: Map.new(), google_client: .None, public_url: "", fonts_dir: "", events: [], loaded: Loaded { registry: one.core.plugin_host.Registry.new(), names: Map.new(), plugins_json: "{\"plugins\":[],\"problems\":[]}" }, live: Map.new(), handed: Map.new(), connections: Map.new(), catalogs: Map.new() }
         let replies = std.sync.Shared.new_mutex(PendingReplies { waits: Map.new() })
         let plugins = Plugins.new()
         AppServer {
@@ -243,7 +253,7 @@ priv fn open_owner(mut store: one.core.store.Store, cfg: ServerConfig) needs { B
         let works = try { store.get_auth_session(token)?.user_id == owner.id } catch { one.core.store.StoreError.NotFound => false, _ => ? }
         if works { return }
     }
-    let token = store.create_auth_session(owner.id, .None, "owner-token", now_ms() + 3650 * DAY_MS)?
+    let token = store.create_auth_session(owner.id, .None, OWNER_METHOD, now_ms() + 3650 * DAY_MS)?
     write_private(path, token)?
 }
 

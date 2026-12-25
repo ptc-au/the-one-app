@@ -17,10 +17,11 @@ priv const SERVER_SCHEMA: [str; 12] = [
     // from Core that is `about` a message goes when that message does.
     "CREATE TABLE IF NOT EXISTS session_messages (id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, after_seq INTEGER NOT NULL,
         role TEXT NOT NULL, content_json TEXT NOT NULL, user_id TEXT NOT NULL, signed_json TEXT NOT NULL, about INTEGER NOT NULL,
-        waiting INTEGER NOT NULL, created_at INTEGER NOT NULL)",
+        waiting INTEGER NOT NULL, created_at INTEGER NOT NULL, handed_at INTEGER NOT NULL DEFAULT 0, tries INTEGER NOT NULL DEFAULT 0)",
     "CREATE INDEX IF NOT EXISTS session_messages_by_session ON session_messages(session_id, after_seq, id)",
     "CREATE TABLE IF NOT EXISTS plugin_kv (owner TEXT NOT NULL, key TEXT NOT NULL, value_json TEXT NOT NULL, PRIMARY KEY (owner, key))",
-    "CREATE TABLE IF NOT EXISTS plugin_blobs (owner TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (owner, hash))",
+    // Which blobs each Thing holds, by the plugin that put them there. `thing_id` is `""` for a call that's about no Thing.
+    "CREATE TABLE IF NOT EXISTS thing_blobs (owner TEXT NOT NULL, thing_id TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (owner, thing_id, hash))",
     "CREATE TABLE IF NOT EXISTS thing_tools (thing_id TEXT NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL,
         permission TEXT NOT NULL, input_schema_json TEXT NOT NULL, method TEXT NOT NULL, PRIMARY KEY (thing_id, name))",
     "CREATE TABLE IF NOT EXISTS plugin_jobs (plugin_id TEXT NOT NULL, name TEXT NOT NULL, key TEXT NOT NULL, next_at INTEGER NOT NULL,
@@ -44,6 +45,14 @@ priv fn open_server_db(data_dir: str) -> bsqlite.Database needs { std.sys.Fs, st
     let db = open_db(std.path.join(data_dir, SERVER_DB_FILE))?
     errdefer bsqlite.Database.close(move db)
     for sql in SERVER_SCHEMA { let _ = db.exec(sql)? }
+    // A database from before a device had to say it got a message. What is stuck in there may be days old, so it's given
+    // up on instead of run now.
+    if !db.query("SELECT * FROM session_messages LIMIT 0")?.columns.any({ col => col.name == "handed_at" }) {
+        let _ = db.exec("ALTER TABLE session_messages ADD COLUMN handed_at INTEGER NOT NULL DEFAULT 0")?
+        let _ = db.exec("ALTER TABLE session_messages ADD COLUMN tries INTEGER NOT NULL DEFAULT 0")?
+        let _ = db.exec("UPDATE session_messages SET tries = ${MAX_TRIES} WHERE waiting = 2")?
+    }
+    let _ = db.exec("CREATE INDEX IF NOT EXISTS session_messages_with_device ON session_messages(waiting, handed_at)")?
     db
 }
 

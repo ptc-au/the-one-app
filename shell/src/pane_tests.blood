@@ -116,7 +116,7 @@ test "closing the last tab of a pane gives its room back" {
     a.close_tab(holding(a, unit_of("a")), match a.find(unit_of("a")) { .Some(at) => at.1, .None => 0 })
     assert shape(a) == "[things]" && a.root is .Group { .. } && is_sound(a)
     // The last pane stays, empty.
-    a.close_all(a.focused)
+    a.close_tab(a.focused, match a.find(.Things { workspace: "w" }) { .Some(at) => at.1, .None => 0 })
     assert a.panes().len() == 1 && a.views().is_empty() && a.current() is .None
     a.open(unit_of("a"), .Some(.Horizontal))
     assert shape(a) == "[a]" && is_sound(a)
@@ -131,25 +131,16 @@ test "the next tab takes the place of a closed one" {
     assert shape(a) == "things [b] c"
     a.close_tab(g, match a.find(unit_of("b")) { .Some(at) => at.1, .None => 0 })
     assert shape(a) == "things [c]"
-    a.close_others(g, match a.find(unit_of("c")) { .Some(at) => at.1, .None => 0 })
-    assert shape(a) == "[c]"
 }
 
 test "a session's own chat can't close" {
     let a = Area.new("s", true, chat("s"))
     let .Some((g, tab)) = a.find(chat("s")) else { assert false; return }
     a.close_tab(g, tab)
-    a.close_all(g)
-    a.close_pane(g)
     assert shape(a) == "[s]"
     a.open(unit_of("a"))
-    a.open(unit_of("b"))
-    a.close_all(g)
-    assert shape(a) == "[s]"
-    // Its pane can. The chat moves over.
-    a.open(unit_of("a"), .Some(.Horizontal))
-    a.close_pane(g)
-    assert shape(a) == "a [s]" && a.pane(a.focused) is .Some(p) && p.is_pinned() && is_sound(a)
+    a.close_tab(g, tab)
+    assert shape(a) == "s [a]" && is_sound(a)
 }
 
 test "a session keeps its chat in sight" {
@@ -238,7 +229,7 @@ test "any mix of changes leaves a sound layout" {
             3 => a.move_tab(p.id, tab, q.id, .Some(axis), n % 3 == 0)
             4 => a.close_tab(p.id, tab)
             5 => a.show(if n % 3 == 0 { ViewRef.Terminal { id: "t$step" } } else { ViewRef.Web { key: step } })
-            6 => if all.len() > 6 { a.close_pane(p.id) } else { a.focus(q.id) }
+            6 => if all.len() > 6 { for t in p.tabs { a.close_tab(p.id, t.id) } } else { a.focus(q.id) }
             _ => for d in a.dividers(WINDOW) { a.resize_split(d.split, d.at, (n % 400).to_f32() - 200.0, d.total); break }
         }
         assert is_sound(a) && a.find(chat("s")) is .Some(_)
@@ -249,11 +240,16 @@ test "any mix of changes leaves a sound layout" {
 
 fn views_here(a: App) -> str { shape(a.areas[a.at]) }
 
-test "the Shell starts with the person's Things beside the session that needs them" {
+test "the Shell starts with one pane, on the session that needs you" {
     let a = demo_app()
-    assert a.areas[a.at].owner == "andre" && views_here(a) == "[things] | [s1]"
+    assert a.areas[a.at].owner == "s1" && views_here(a) == "[s1]"
     let r = a.rects()
-    assert r[0].1.x == RAIL_W + 1.0 && near(r[0].1.w, ((a.w - RAIL_W - 2.0) * 0.65).floor()) && r[1].1.x + r[1].1.w == a.w
+    assert r.len() == 1 && r[0].1.x == RAIL_W + 1.0 && r[0].1.w == a.w - RAIL_W - 1.0
+    // With no session at all, it is the person's own workspace.
+    let world = try { World.parse(DEMO)? } catch { Failure { .. } => World {} }
+    world.sessions = []
+    let b = App.start(move world)
+    assert b.areas[b.at].owner == "andre" && views_here(b) == "[things]"
 }
 
 test "every session and workspace keeps its own panes" {
@@ -321,7 +317,7 @@ test "a new session is on screen at once, and what was typed goes to the real on
     let a = live_app()
     // Pressing it more than once still makes one.
     for _ in 0..3 { send(mut a, .NewSession { workspace: "one", driver: "" }) }
-    assert sent(a) == "{\"action\":\"session.new\",\"id\":\"one\",\"driver\":\"claude-code\",\"title\":\"New session\"}\n"
+    assert sent(a) == "{\"action\":\"session.new\",\"id\":\"one\",\"driver\":\"claude-code\",\"title\":\"New session\",\"mode\":\"full-access\"}\n"
     let fresh = a.areas[a.at].owner.clone()
     a.insert(.Draft { session: fresh.clone() }, "fix it")
     send(mut a, .Send { session: fresh.clone() })
@@ -407,14 +403,15 @@ test "a dragged tab lands where it was let go" {
 
 test "a dragged line stays under the pointer" {
     let a = demo_app()
+    send(mut a, .Show { view: .Settings })
     let .Split { id, .. } = a.areas[a.at].root else { assert false; return }
     send(mut a, .DragLine { split: id, at: 0, axis: .Horizontal, total: 1000.0, ev: drag(.Start, 0.0, 0.0) })
     send(mut a, .DragLine { split: id, at: 0, axis: .Horizontal, total: 1000.0, ev: drag(.Move, 900.0, 0.0) })
     assert near(a.areas[a.at].shares(id)[0], 0.85)
     send(mut a, .DragLine { split: id, at: 0, axis: .Horizontal, total: 1000.0, ev: drag(.Move, -100.0, 0.0) })
-    assert near(a.areas[a.at].shares(id)[0], 0.55)
+    assert near(a.areas[a.at].shares(id)[0], 0.4)
     send(mut a, .DragLine { split: id, at: 0, axis: .Horizontal, total: 1000.0, ev: drag(.Cancel, 0.0, 0.0) })
-    assert near(a.areas[a.at].shares(id)[0], 0.65) && a.grip.is_empty()
+    assert near(a.areas[a.at].shares(id)[0], 0.5) && a.grip.is_empty()
 }
 
 test "a page and a file in each of two panes" {
@@ -450,11 +447,13 @@ test "terminals are kept apart and end on their own" {
     assert a.terms.len() == 2 && a.terms[0].id != a.terms[1].id
     let first = a.terms[0].id.clone()
     a.end_term(first)
-    assert a.terms.len() == 1 && a.terms[0].id != first && a.areas[a.at].views().len() == 3
+    assert a.terms.len() == 1 && a.terms[0].id != first && a.areas[a.at].views().len() == 2
 }
 
 test "the press that focuses a pane also reaches what is under it" {
     let a = live_app()
+    send(mut a, .SplitHere)
+    send(mut a, .FocusPane { group: a.areas[a.at].panes()[0].id })
     assert a.areas[a.at].panes().len() == 2 && a.chat_ix("s1") is .Some(_)
     let place = a.areas[a.at].layout_rects(a.stage())[1].1
     assert a.areas[a.at].focused != a.areas[a.at].panes()[1].id

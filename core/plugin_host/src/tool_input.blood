@@ -1,0 +1,182 @@
+namespace one.core.plugin_host
+
+/// Fails unless `input_json` has every field a tool's `input_schema` requires, and the fields it has are of the kind
+/// the schema gives them. So a tool's code never starts on input it can't use, and every tool says what's wrong the
+/// same way.
+///
+/// It looks at the schema's own fields, not inside them. A field that isn't required may be null, which means the same
+/// as leaving it out.
+priv fn check_tool_input(input_schema_json: str, input_json: str) fails { HostError } {
+    let input = try { std.json.Value.parse(input_json)? } catch { std.json.Bad { .. } => fail HostError.invalid("the input must be a JSON object") }
+    if !input.is_object() { fail HostError.invalid("the input must be a JSON object") }
+    // A plugin that gives no schema, or a broken one, checks its input itself.
+    let schema = try { std.json.Value.parse(input_schema_json)? } catch { std.json.Bad { .. } => return }
+    let fields = schema.get_first_view("properties")
+    if schema.get_first_view("required") is .Some(needed) {
+        for i in 0..needed.len() {
+            let .Some(item) = needed.at_view(i) else { break }
+            let .Some(name) = item.as_str() else { continue }
+            let null_is_fine = fields is .Some(f) && f.get_first_view(name) is .Some(rule) && kinds_in(rule).contains("null")
+            let is_there = input.get_view(name) is .Some(v) && (null_is_fine || !v.is_null())
+            if !is_there { fail HostError.invalid("missing required field '${name}'") }
+        }
+    }
+    let .Some(rules) = fields else { return }
+    let .Object { keys, values } = rules else { return }
+    for i in 0..keys.len() {
+        // The last one is what the tool's code sees when a field is there twice.
+        if input.get_view(keys[i]) is .Some(v) && !v.is_null() { check_field(keys[i], values[i], v)? }
+    }
+}
+
+/// `input_json` without the optional fields that are null, so a tool's code only ever sees them left out. A field whose
+/// schema says it may be null keeps it, because null means something there.
+priv fn without_nulls(input_schema_json: str, input_json: str) -> str {
+    let schema = try { std.json.Value.parse(input_schema_json)? } catch { std.json.Bad { .. } => return input_json.clone() }
+    let input = try { std.json.Value.parse(input_json)? } catch { std.json.Bad { .. } => return input_json.clone() }
+    let .Some(rules) = schema.get_first_view("properties") else { return input_json.clone() }
+    let .Object { keys, values } = input else { return input_json.clone() }
+    let needed: Vec<str> = []
+    if schema.get_first_view("required") is .Some(list) {
+        for i in 0..list.len() { if list.at_view(i) is .Some(item) && item.as_str() is .Some(name) { needed.push(name) } }
+    }
+    let out = std.json.object()
+    let is_changed = false
+    for i in 0..keys.len() {
+        // Of a field that's there twice, the code sees the last one.
+        let is_null = input.get_view(keys[i]) is .Some(v) && v.is_null()
+        if is_null && !needed.contains(keys[i]) && rules.get_first_view(keys[i]) is .Some(rule) && !kinds_in(rule).contains("null") {
+            is_changed = true
+            continue
+        }
+        out.push(keys[i], values[i])
+    }
+    if is_changed { out.finish().encode() } else { input_json.clone() }
+}
+
+/// `input_json` with a whole number in place of text such as `"5"`, in the fields whose schema only takes one. Agents write
+/// those now and then, and the code of a Thing took them before its input was checked here.
+priv fn with_numbers(input_schema_json: str, input_json: str) -> str {
+    let schema = try { std.json.Value.parse(input_schema_json)? } catch { std.json.Bad { .. } => return input_json.clone() }
+    let input = try { std.json.Value.parse(input_json)? } catch { std.json.Bad { .. } => return input_json.clone() }
+    let .Some(rules) = schema.get_first_view("properties") else { return input_json.clone() }
+    let .Object { keys, values } = input else { return input_json.clone() }
+    let out = std.json.object()
+    let is_changed = false
+    for i in 0..keys.len() {
+        let number: Option<i64> = if values[i].as_str() is .Some(said) { try std.text.parse_i64(said) } else { .None }
+        let takes_only_that = rules.get_first_view(keys[i]) is .Some(rule) && kinds_in(rule) == ["integer"]
+        if takes_only_that && number is .Some(n) {
+            is_changed = true
+            out.push(keys[i], std.json.Value.from_i64(n))
+        } else { out.push(keys[i], values[i]) }
+    }
+    if is_changed { out.finish().encode() } else { input_json.clone() }
+}
+
+/// Whether every client takes `name` as a tool's name: 1 to 64 letters, digits, `_` and `-`. A single other one makes
+/// strict clients refuse the whole list.
+pub fn is_tool_name(name: str) -> bool {
+    if name.is_empty() || name.len() > MAX_TOOL_NAME { return false }
+    for b in std.bytes.of_str(name) { if !std.text.is_ascii_alnum(b) && b != '_' && b != '-' { return false } }
+    true
+}
+pub const MAX_TOOL_NAME: u64 = 64
+
+priv fn check_field(name: str, rule: std.json.Value, v: std.json.Value) fails { HostError } {
+    let kinds = kinds_in(rule)
+    if !kinds.is_empty() && !kinds.any({ k => is_kind(v, k) }) {
+        fail HostError.invalid("field '${name}' must be ${std.text.join([with_article(k) for k in kinds], " or ")}")
+    }
+    check_bounds(name, rule, v)?
+    if rule.get_first_view("enum") is .Some(choices) && choices.is_array() {
+        let shown: Vec<str> = []
+        for i in 0..choices.len() {
+            let .Some(c) = choices.at_view(i) else { break }
+            if c.encode() == v.encode() { return }
+            shown.push(c.as_str() ?? c.encode())
+        }
+        fail HostError.invalid("field '${name}' must be one of: ${std.text.join(shown, ", ")}")
+    }
+}
+
+/// Fails when a number is outside `minimum` and `maximum`, or a list is shorter than `minItems` or longer than `maxItems`.
+priv fn check_bounds(name: str, rule: std.json.Value, v: std.json.Value) fails { HostError } {
+    let is_list = v.is_array()
+    let .Some(size) = if is_list { Option.Some(v.len().to_f64()) } else { v.as_f64() } else { return }
+    let (least, most): (str, str) = if is_list { ("minItems", "maxItems") } else { ("minimum", "maximum") }
+    let must = if is_list { "have" } else { "be" }
+    if rule.get_first_view(least) is .Some(bound) && bound.as_f64() is .Some(n) && size < n {
+        let unit = if is_list { items_word(n) } else { "" }
+        fail HostError.invalid("field '${name}' must ${must} at least ${bound.encode()}${unit}")
+    }
+    if rule.get_first_view(most) is .Some(bound) && bound.as_f64() is .Some(n) && size > n {
+        let unit = if is_list { items_word(n) } else { "" }
+        fail HostError.invalid("field '${name}' must ${must} at most ${bound.encode()}${unit}")
+    }
+}
+
+priv fn items_word(n: f64) -> str { if n == 1.0 { " item" } else { " items" } }
+
+/// The schema types a field may have, or none when the schema doesn't say. A type this doesn't know counts as not said.
+priv fn kinds_in(rule: std.json.Value) -> Vec<str> {
+    let .Some(said) = rule.get_first_view("type") else { return [] }
+    let kinds: Vec<str> = []
+    if said.as_str() is .Some(one) { kinds.push(one) }
+    if said.is_array() {
+        for i in 0..said.len() { if said.at_view(i) is .Some(k) && k.as_str() is .Some(text) { kinds.push(text) } }
+    }
+    if kinds.any({ k => !one_of(["string", "number", "integer", "boolean", "array", "object", "null"], k) }) { return [] }
+    kinds
+}
+
+priv fn is_kind(v: std.json.Value, kind: str) -> bool {
+    match kind {
+        "string" => v.is_str(),
+        "number" => v.is_number(),
+        // `5.0` is an integer too. A float this big has no fraction left.
+        "integer" => v.as_i64().is_some() || v.as_u64().is_some() || (v.as_f64() is .Some(n) && std.f64.trunc(n) == n),
+        "boolean" => v.is_bool(),
+        "array" => v.is_array(),
+        "object" => v.is_object(),
+        _ => v.is_null(),
+    }
+}
+
+priv fn with_article(kind: str) -> str {
+    match kind { "integer" | "array" | "object" => "an ${kind}", "null" => "null", _ => "a ${kind}" }
+}
+
+/// Why a tool can't have this `input_schema`, or `.None` when it's fine. Strict clients refuse the whole list of tools
+/// for one schema like that. It looks at the fields of objects and the items of lists too, however deep.
+pub fn schema_problem(schema: std.json.Value) -> Option<str> {
+    if !schema.is_object() { return .Some("must be an object") }
+    if schema.get_first_view("properties") is .Some(fields) {
+        let .Object { keys, values } = fields else { return .Some("needs an object for \"properties\"") }
+        for i in 0..keys.len() {
+            // `true` and `false` are schemas too, which let anything or nothing through.
+            if values[i].is_bool() { continue }
+            if schema_problem(values[i]) is .Some(why) { return .Some(if why.starts_with("has the field ") { why } else { "has the field '${keys[i]}', which ${why}" }) }
+        }
+    }
+    if schema.get_first_view("required") is .Some(needed) {
+        let bad = "needs a list of field names for \"required\""
+        if !needed.is_array() { return .Some(bad) }
+        for i in 0..needed.len() { if needed.at_view(i) is .Some(name) && !name.is_str() { return .Some(bad) } }
+    }
+    if schema.get_first_view("type") is .Some(said) && !said.is_str() && !said.is_array() { return .Some("needs text for \"type\"") }
+    if schema.get_first_view("items") is .Some(each) && each.is_object() { return schema_problem(each) }
+    .None
+}
+
+/// What's wrong with the first bad `input_schema` in a list of tools. A tool may leave it out.
+priv fn bad_schema_in(tools_json: str) -> Option<str> {
+    let tools = try { std.json.Value.parse(tools_json)? } catch { std.json.Bad { .. } => return .None }
+    for i in 0..tools.len() {
+        let .Some(t) = tools.at_view(i) else { break }
+        let .Some(schema) = t.get_first_view("input_schema") else { continue }
+        if schema.is_null() { continue }
+        if schema_problem(schema) is .Some(why) { return .Some("the input_schema of '${match t.get_first_view("name") { .Some(n) => n.as_str() ?? "", .None => "" }}' ${why}") }
+    }
+    .None
+}
