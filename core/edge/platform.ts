@@ -979,7 +979,7 @@ export async function vaultContents(env: Env, whose: Whose, a: Record<string, an
   if (sealedItem) {
     try {
       const opened = await callDeviceOp(env, "keys.open", { artifact: `${subject}/made/vault/items`, name: itemKey }, sealedItem, undefined, onDev);
-      const plain = opened.stream ? new Uint8Array(await new Response(opened.stream).arrayBuffer()) : new Uint8Array();
+      const plain = opened.body ?? (opened.stream ? new Uint8Array(await new Response(opened.stream).arrayBuffer()) : new Uint8Array());
       const v = JSON.parse(decoder.decode(plain)) as { contents?: Record<string, { blob?: string }> };
       const blob = v.contents?.[name]?.blob;
       if (typeof blob === "string") candidates.push(`${subject}/made/vault/${blob}`);
@@ -1002,7 +1002,7 @@ export async function vaultContents(env: Env, whose: Whose, a: Record<string, an
     const streamIn = streamOnce(plain);
     plain = null;
     const res = await callDeviceOp(env, "keys.seal", { artifact: `${subject}/made/vault/items`, name: newFull }, undefined, streamIn, onDev);
-    const sealed = res.stream ? new Uint8Array(await new Response(res.stream).arrayBuffer()) : new Uint8Array();
+    const sealed = res.body ?? (res.stream ? new Uint8Array(await new Response(res.stream).arrayBuffer()) : new Uint8Array());
     await bucket.put(env, newFull, sealed);
     await bucket.remove(env, old);
     return { key: newKey, size };
