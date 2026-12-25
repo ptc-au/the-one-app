@@ -12,7 +12,7 @@ pub fn App.keep(a: App) -> str {
     let chats: Vec<str> = []
     for c in a.chats { if !c.draft.text.is_empty() { chats.push("{\"session\":${quoted(c.session)},\"text\":${quoted(c.draft.text)}}") } }
     let units: Vec<str> = []
-    for u in a.units { if u.is_dirty() { units.push("{\"thing\":${quoted(u.thing)},\"base\":${quoted(u.base)},\"text\":${quoted(u.edit.text)},\"note\":${quoted(u.note.text)},\"raw\":${u.raw}}") } }
+    for u in a.units { if u.is_dirty() { units.push("{\"thing\":${quoted(u.thing)},\"base\":${quoted(u.base)},\"text\":${quoted(u.edit.text)},\"note\":${quoted(u.note.text)},\"raw\":${u.raw},\"version\":${quoted(u.version)}}") } }
     // Without the tickets, which are secret and don't last.
     let web = ["{\"key\":${t.key},\"workspace\":${quoted(t.workspace)},\"thing\":${quoted(t.thing)},\"title\":${quoted(t.title)},\"url\":${quoted(display_url(t.url))}}" for t in a.web if !t.closing]
     let terms = ["{\"id\":${quoted(t.id)},\"dir\":${quoted(t.dir)}}" for t in a.terms]
@@ -113,8 +113,8 @@ pub fn App.restore(mut a: App, text: str) {
         // Nothing asks Core for it any more, so the first message does.
         a.fresh_failed = true
     }
-    for u in each(v, "units", |x| Unit { thing: text_at(x, "thing"), base: text_at(x, "base"), edit: Edit.of(text_at(x, "text"), true), note: Edit.of(text_at(x, "note"), true), raw: flag_at(x, "raw") }) {
-        if a.world.thing_ix(u.thing) is .Some(_) { a.units.push(u.clone()) }
+    for u in each(v, "units", |x| Unit { thing: text_at(x, "thing"), base: text_at(x, "base"), edit: Edit.of(text_at(x, "text"), true), note: Edit.of(text_at(x, "note"), true), raw: flag_at(x, "raw"), version: text_at(x, "version") }) {
+        if a.world.thing_ix(u.thing) is .Some(i) { a.units.push(if a.world.things[i].kind == "file" { Unit { file: true, raw: false, note: if u.raw { u.edit.clone() } else { u.note.clone() }, ..u.clone() } } else { u.clone() }) }
     }
     for t in each(v, "web", |x| WebTab { key: count_at(x, "key"), workspace: text_at(x, "workspace"), thing: text_at(x, "thing"), title: text_at(x, "title"), url: text_at(x, "url"), address: "" }) {
         // The page of a Thing needs a new ticket, and is gone with the Thing.

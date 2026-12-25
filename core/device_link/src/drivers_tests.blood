@@ -783,6 +783,15 @@ test "agents list their models and efforts" {
     let claude = r#"{"type":"control_response","response":{"subtype":"success","request_id":"start","response":{"models":[{"value":"opus","displayName":"Opus","supportedEffortLevels":["low","max"]},{"value":"haiku","displayName":"Haiku"}]}}}"#
     let d = DriverParser.new(ask(.Claude))
     assert d.feed(claude).events == [.Catalog { models_json: r#"[{"id":"opus","title":"Opus","efforts":["low","max"]},{"id":"haiku","title":"Haiku","efforts":[]}]"# }]
+    // Its default comes under the name of the model it stands for, whether or not that is in the list too.
+    let usual = r#"{"value":"default","resolvedModel":"claude-opus-5-6","displayName":"Default (recommended)","description":"Opus 5.6 · For complex work"}"#
+    let opus = r#"{"value":"opus","resolvedModel":"claude-opus-5-6","displayName":"Opus 5.6"}"#
+    for (models, title) in [("$usual,$opus", "Default (Opus 5.6)"), (usual.clone(), "Default (Opus 5.6)"), (r#"{"value":"default","displayName":"Default (recommended)"}"#, "Default")] {
+        let d = DriverParser.new(ask(.Claude))
+        let events = d.feed("{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"start\",\"response\":{\"models\":[$models]}}}").events
+        assert events[0] is .Catalog { models_json } && models_json.starts_with("[{\"id\":\"default\",\"title\":\"$title\",") && !models_json.contains("recommended")
+        if models.contains("\"opus\"") { assert events[0] is .Catalog { models_json } && models_json.contains("{\"id\":\"opus\",\"title\":\"Opus 5.6\"") }
+    }
 
     let agy = r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"g1","models":{"availableModels":[{"modelId":"neon-high"},{"modelId":"neon-low"},{"modelId":"carbon-medium"},{"modelId":"pro"}]},"configOptions":[{"id":"model","category":"model","currentValue":"neon","options":[{"value":"neon","name":"Neon"},{"value":"carbon","name":"Carbon"},{"value":"pro","name":"Pro"}]},{"id":"thought_level","category":"thought_level","options":[{"value":"low"},{"value":"high"}]}]}}"#
     let d = DriverParser.new(ask(DriverKind.antigravity()))

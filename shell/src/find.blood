@@ -46,13 +46,24 @@ fn look_bar(a: App, mut v: ui.View<Msg>, hint: str, view: ViewRef, x: Lookup, n:
 }
 
 /// Whether the search bar of what pane `group` shows is in this pane. When two panes show the same thing, only one has it:
-/// the focused one, else the first.
+/// the one where the search was started, wherever the person clicks after that. The first one, when that pane is gone.
 pub fn App.holds_find(a: App, group: u64) -> bool {
-    let here = a.areas[a.at].focused
-    let first: Option<u64> = .None
     let .Some(mine) = a.view_in(group) else { return false }
-    for (g, view) in a.areas[a.at].visible() { if view == mine { if g == here { return group == here }; if first is .None { first = .Some(g) } } }
+    let first: Option<u64> = .None
+    for (g, view) in a.areas[a.at].visible() { if view == mine {
+        if a.finds.contains((a.areas[a.at].owner.clone(), g, view.clone())) { return g == group }
+        if first is .None { first = .Some(g) }
+    } }
     first == .Some(group)
+}
+
+/// Puts the search bar of what the focused pane shows in that pane.
+fn App.hold_find(mut a: App) {
+    let group = a.areas[a.at].focused
+    let .Some(mine) = a.view_in(group) else { return }
+    let owner = a.areas[a.at].owner.clone()
+    a.finds.retain({ x => x.0 != owner || x.2 != mine })
+    a.finds.push((owner, group, mine))
 }
 fn App.view_in(a: App, group: u64) -> Option<ViewRef> { a.areas[a.at].pane(group)?.shown() }
 

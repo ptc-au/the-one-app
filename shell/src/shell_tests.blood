@@ -26,7 +26,11 @@ fn send(mut a: App, move msg: Msg) {
 /// Everything the Shell is about to send to Core.
 fn sent(a: App) -> str {
     let out = ""
-    for job in a.todo { if job is .Core { body, .. } { out.push(body); out.push("\n") } }
+    for job in a.todo {
+        if job is .Core { body, .. } { out.push(body); out.push("\n") }
+        // Before it is signed.
+        if job is .Sign { thing } { let b = App.start(a.world.clone()); b.units = a.units.clone(); b.core_save(b.unit_ix(thing) ?? 0); out.push(sent(b)) }
+    }
     out
 }
 
@@ -382,6 +386,7 @@ test "a click on any Thing opens it" {
             "link" | "server-service" => view is .Web { key } && a.web[a.web_ix(key) ?? 0].thing == t.id
             "repo" => view is .Diff { .. }
             "terminal" => view is .Terminal { id } && id == t.id
+            "file" => view is .Unit { thing } && thing == t.id && a.units[a.unit_ix(thing) ?? 0].ready
             _ => view is .Unit { thing } && thing == t.id && a.units[a.unit_ix(thing) ?? 0].edit.text == t.toml
         }
     }

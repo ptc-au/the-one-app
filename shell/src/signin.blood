@@ -1,0 +1,99 @@
+/// Signing in with a token, for whoever has no other way in on this computer.
+namespace one.shell
+
+/// Whether the window asks for a token: Core wants one, or the person signed out.
+pub fn App.needs_token(a: App) -> bool { a.link == .Connecting && (a.signed_out || a.refused) }
+
+pub fn token_field() -> ui.Id { ui.key("root").child("sign-in").child("form").child("token") }
+
+/// Why this can't be a token to use with this server. Empty when it can.
+pub fn token_problem(token: str, server: str) -> str {
+    if token.is_empty() { return "Paste your sign-in token first." }
+    // A token is a secret, so it never crosses a network in the clear.
+    if !safe_for_secrets(server) { return "A token can only be sent over https. This server's address is $server" }
+    if token.len() > 4096 { return "That is too long for a token." }
+    for i in 0..token.len() { if token.byte(i) <= ' ' || token.byte(i) > '~' { return "A token is one word, without spaces. Copy it again." } }
+    ""
+}
+
+/// Asks Core whether it takes the token. It is only kept once it does.
+fn App.try_token(mut a: App) {
+    if a.token_busy { return }
+    let token = a.token.text.trim()
+    let server = tidy_server(a.server_text ?? a.server)
+    a.token_problem = if server.is_empty() { "That isn't the address of a server." } else { token_problem(token, server) }
+    if !a.token_problem.is_empty() { return }
+    a.token_busy = true
+    a.todo.push(.UseToken { server, token })
+}
+
+/// The address of a server as a person types it, made whole. Empty when it can't be one.
+pub fn tidy_server(typed: str) -> str {
+    let s = typed.trim()
+    if !s.contains("://") && !s.is_empty() { s = if s.starts_with("localhost") || s.starts_with("127.0.0.1") || s.starts_with("[::1]") { "http://$s" } else { "https://$s" } }
+    while s.ends_with("/") { s = s[0..s.len() - 1].clone() }
+    for i in 0..s.len() { if s.byte(i) <= ' ' || s.byte(i) > '~' { return "" } }
+    for start in ["https://", "http://"] { if s.starts_with(start) && s.len() > start.len() && s.byte(start.len()) != '/' { return s } }
+    ""
+}
+
+/// Core looked at the token. Whether it is good.
+pub fn App.took_token(mut a: App, status: u64, text: str) -> bool {
+    a.token_busy = false
+    if status != 200 {
+        a.token_problem = if status == 401 { "This token doesn't work. It may have ended, or a part of it is missing." } else { refusal(status, text) }
+        a.wants_keys = true
+        return false
+    }
+    a.token = Edit {}
+    a.token_problem = ""
+    a.server_text = .None
+    a.has_token = true
+    a.signed_out = false
+    a.refused = false
+    a.why = ""
+    true
+}
+
+/// Forgets everything of the person who signed out, except which tabs and drafts to bring back when they sign in again.
+pub fn App.sign_off(mut a: App) {
+    let kept = a.keep()
+    // Pages and shells end with the tabs they are in.
+    a.areas = []
+    a.at = 0
+    a.world = World {}
+    a.fresh = .None
+    a.want = ""
+    a.goal = ""
+    a.seen = ""
+    a.notice = ""
+    a.menu = .None
+    a.naming = .None
+    a.palette = .None
+    a.question = .None
+    a.undo = .None
+    a.settle()
+    a.kept = move kept
+    a.has_token = false
+    a.signed_out = true
+    a.link = .Connecting
+    a.wants_keys = true
+}
+
+/// The window while Core doesn't know who this is.
+fn sign_in(a: App, mut v: ui.View<Msg>) {
+    let w = std.num.min(a.w - 40.0, 360.0)
+    v.col("sign-in", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.col("form", ui.Box { w: px(w), h: .Hug, gap: 10.0 }) { mut v =>
+            say(mut v, "t", if a.signed_out { "Signed out" } else { "Sign in to the One App" }, T1, 15.0, SANS_SEMIBOLD)
+            v.stack("server", ui.Box { w: .Fill, h: px(32.0) }) { mut v =>
+                entry(mut v, "field", "Server address", a.server_text ?? a.server, 32.0, 13.0, FILL, 8.0) { move text => Msg.ServerText { text } }
+                v.on_key(.Enter, ui.Mods {}, .TokenDone)
+            }
+            secret_box(mut v, "token", "Sign-in token", "Sign-in token", a.token, w, a.keys == token_field(), .Token, FILL)
+            prose(mut v, "hint", "Paste your sign-in token from the One App or an invite link", w, 12.0, SANS, T2)
+            if !a.token_problem.is_empty() { prose(mut v, "problem", a.token_problem, w, 13.0, SANS, BAD) }
+            v.row("go", ui.Box { w: .Fill, h: .Hug, justify: .End }) { mut v => button(mut v, "in", if a.token_busy { "Signing in" } else { "Sign in" }, .Main, .TokenDone) }
+        }
+    }
+}

@@ -63,6 +63,12 @@ test "a finger that moves down takes a sheet with it, and only a sheet" {
         t.tap("Read me")
         t.tap("Session settings")
         assert t.lowers(20.0) && t.lowers(300.0)
+        // What is in it stays where it is in the sheet meanwhile.
+        let was = t.top("Access")
+        t.send(ui.engine.EV_DOWN, 195 * 16, 300 * 16, "")
+        t.moving(ui.engine.EV_SCROLL, 0, 48 * 16)
+        assert t.top("Access") == was
+        t.send(ui.engine.EV_BLUR, 0, 0, "")
         // One that is scrolled down goes back up first, but its top still works.
         for name in ["Agent", "Access", "Device"] { t.tap(name) }
         t.send(ui.engine.EV_RESIZE, 390 * 16, 320 * 16, "")
@@ -151,6 +157,106 @@ test "an edit says the same on its card and once it was answered, and never the 
     // No diff, but still a file.
     assert Approval { change: "", ..x.clone() }.about() == "Edit deploy.toml"
     assert Approval { tool: "Bash", title: "", command: "cat /w/a.txt", change: "", ..x }.about() == "cat /w/a.txt"
+}
+
+/// An approval of an edit, from what its tool was given.
+fn edit_of(detail: str) -> Approval { Approval { id: "1", tool: "Edit", title: "/srv/app/deploy.toml", command: "", detail: detail.clone(), change: change_in(std.json.Value.parse(detail) ?? std.json.Value.Null, 0) } }
+
+test "a file that a tool and its diff both name is one file" {
+    let one = edit_of("{\"file_path\":\"/srv/app/deploy.toml\",\"diff\":\"--- a/srv/app/deploy.toml\\n+++ b/srv/app/deploy.toml\\n@@ -1 +1 @@\\n-a\\n+b\"}")
+    assert one.files() == ["/srv/app/deploy.toml"] && one.about() == "Edit deploy.toml"
+    assert one.shown_change("/srv/app") == "-a\n+b" && one.place("/srv/app").is_empty() && one.place("/home") == "/srv/app/deploy.toml"
+    // The whole path is the better one, whichever came first.
+    let late = Approval { change: "--- a/w/a.ts\n+++ b/w/a.ts\n@@ -1 +1 @@\n-a\n+b\n@@ /w/a.ts\n+c", ..one.clone() }
+    assert late.files() == ["/w/a.ts"] && late.about() == "Edit a.ts"
+    // With a second file in the diff each says its name once.
+    let two = edit_of("{\"file_path\":\"/srv/app/deploy.toml\",\"diff\":\"--- a/srv/app/deploy.toml\\n+++ b/srv/app/deploy.toml\\n@@ -1 +1 @@\\n-a\\n+b\\n--- a/srv/app/etc/env.toml\\n+++ b/srv/app/etc/env.toml\\n@@ -1 +1 @@\\n-c\\n+d\"}")
+    assert two.files() == ["/srv/app/deploy.toml", "srv/app/etc/env.toml"] && two.about() == "Edit 2 files"
+    assert two.shown_change("/srv/app") == "deploy.toml\n-a\n+b\n\nsrv/app/etc/env.toml\n-c\n+d"
+    // The same name in two folders is two files.
+    let far = Approval { change: "--- a/x/a.ts\n+++ b/x/a.ts\n@@ -1 +1 @@\n+b\n--- a/y/a.ts\n+++ b/y/a.ts\n@@ -1 +1 @@\n+c", ..one.clone() }
+    assert far.about() == "Edit 2 files" && far.shown_change("") == "x/a.ts\n+b\n\ny/a.ts\n+c"
+    let every = Approval { change: "@@ /w/a.ts, every match\n--- a/w/a.ts\n+++ b/w/a.ts\n@@ -1 +1 @@\n+b\n@@ /w/c.ts\n+d", ..one }
+    assert every.about() == "Edit 2 files" && every.shown_change("/w") == "a.ts, every match\n+b\n\nc.ts\n+d"
+}
+
+/// The diff of a file that Git calls `name`.
+fn diff_of(name: str) -> str { "--- a/$name\n+++ b/$name\n@@ -1 +1 @@\n-a\n+b" }
+
+test "a diff that names a file from the repo's folder is about the same file" {
+    for name in ["deploy.toml", "app/deploy.toml", "srv/app/deploy.toml"] {
+        let x = Approval { id: "1", tool: "Edit", title: "/srv/app/deploy.toml", command: "", detail: "", change: "@@ /srv/app/deploy.toml\n${diff_of(name)}" }
+        assert x.files() == ["/srv/app/deploy.toml"] && x.about() == "Edit deploy.toml" && x.shown_change("/srv/app") == "-a\n+b"
+        // The other way around too.
+        let late = Approval { change: "${diff_of(name)}\n@@ /srv/app/deploy.toml\n+c", ..x }
+        assert late.files() == ["/srv/app/deploy.toml"] && late.shown_change("/srv/app") == "-a\n+b\n+c"
+    }
+    let given = edit_of("{\"file_path\":\"/srv/app/deploy.toml\",\"diff\":\"--- a/deploy.toml\\n+++ b/deploy.toml\\n@@ -1 +1 @@\\n-a\\n+b\"}")
+    assert given.about() == "Edit deploy.toml" && given.shown_change("/srv/app") == "-a\n+b"
+    // Part of a name is no match, and neither are two relative paths.
+    assert same_file("/w/deploy.toml", "deploy.toml") && !same_file("/w/my-deploy.toml", "deploy.toml") && !same_file("a/deploy.toml", "deploy.toml")
+    let two = Approval { change: "${diff_of("a/deploy.toml")}\n${diff_of("b/deploy.toml")}", ..given.clone() }
+    assert two.files() == ["a/deploy.toml", "b/deploy.toml"] && two.about() == "Edit 2 files"
+    // Where it isn't clear which file is meant, each still counts.
+    let near = Approval { change: "@@ /w/etc/deploy.toml\n${diff_of("deploy.toml")}\n${diff_of("etc/deploy.toml")}", ..given.clone() }
+    assert near.files() == ["/w/etc/deploy.toml", "deploy.toml"] && near.about() == "Edit 2 files"
+    let far = Approval { change: "@@ /w/a/deploy.toml\n+c\n@@ /w/b/deploy.toml\n+d\n${diff_of("deploy.toml")}", ..given }
+    assert far.files() == ["/w/a/deploy.toml", "/w/b/deploy.toml", "deploy.toml"]
+}
+
+test "a small chip leaves out Claude under Claude Code" {
+    let a = App.restore("")
+    assert a.receive(TEAM.replace("\"default_model\":\"opus\"", "\"default_model\":\"Claude Sonnet 4.6\""))
+    let models = model_choices(a, "claude-code", "linux")
+    assert models[0].called(true) == "Sonnet 4.6" && models[0].called(false) == "Default (Claude Sonnet 4.6)"
+    assert brief_model("claude-code", "Claude Opus 5.6") == "Opus 5.6"
+    // Another agent doesn't say whose model it is.
+    assert brief_model("opencode", "Claude Opus 5.6") == "Claude Opus 5.6"
+}
+
+test "a finger that pulls the conversation down puts the keyboard away" {
+    provide { ui.WindowHost } {
+        let t = Host.team()
+        let long = "${"A line of the answer.\\n\\n".repeat(60)}The very end"
+        assert t.world(TEAM.replace("REPLY", long))
+        t.tap("Read me")
+        t.tap("Message")
+        t.write("Half a thought")
+        // The keyboard takes its room.
+        t.send(ui.engine.EV_RESIZE, 390 * 16, 460 * 16, "")
+        t.frame()
+        assert !t.field().is_empty() && t.shows("The very end")
+        // Not from the composer, not on the way up, and not by itself.
+        let (x, y) = t.find("Send") ?? (0.0, 0.0)
+        t.send(ui.engine.EV_DOWN, (x * 16.0).to_i32(), (y * 16.0).to_i32(), "")
+        t.moving(ui.engine.EV_SCROLL, 0, 10 * 16)
+        assert !t.field().is_empty()
+        t.send(ui.engine.EV_DOWN, 195 * 16, 200 * 16, "")
+        t.moving(ui.engine.EV_SCROLL, 0, -10 * 16)
+        assert !t.field().is_empty()
+        t.coast(10 * 16)
+        assert !t.field().is_empty()
+        t.moving(ui.engine.EV_SCROLL, 0, 10 * 16)
+        assert t.field().is_empty()
+        // The page goes on under the finger while it gets its room back, and doesn't leave its end by that.
+        t.send(ui.engine.EV_RESIZE, 390 * 16, 760 * 16, "")
+        t.moving(ui.engine.EV_SCROLL, 0, 10 * 16)
+        assert t.past() == 0.0
+        // What was typed is still there.
+        t.tap("Message")
+        assert t.draft() == "Half a thought"
+        assert phone_close(t.h)
+    }
+}
+
+test "a small chip says the usual model by its own name" {
+    let a = App.restore("")
+    assert a.receive(TEAM)
+    let models = model_choices(a, "claude-code", "linux")
+    assert models[0].called(true) == "Opus" && models[0].called(false) == "Default (Opus)"
+    // One that was picked is called the same everywhere, and so is a default nobody knows.
+    assert models[1].called(true) == "Opus" && models[1].called(false) == "Opus"
+    assert model_choices(a, "nobody", "linux")[0].called(true) == "Default"
 }
 
 test "the buttons of a card are dim until they take taps" {

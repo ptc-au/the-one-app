@@ -197,7 +197,7 @@ fn Device.connect(mut d: Device, server: str, name: str) -> Link
         return .Unreachable { message: "the server doesn't know this device: enrolling it again" }
     }
     if asked.status == 401 {
-        fail Failure { message: "this device was signed out or revoked: sign in again to reconnect" }
+        fail Failure { message: "this device was signed out or revoked: sign in again with `one login` to reconnect" }
     }
     if asked.status == 403 {
         if asked.problem().contains("is pending") { return .Pending { message: "${asked.problem()}\nApprove it with: one device approve ${d.trust.device_id}" } }
@@ -215,7 +215,7 @@ fn Device.connect(mut d: Device, server: str, name: str) -> Link
 /// What a device does with an envelope: run a command, and perhaps answer whoever sent it.
 struct Incoming {
     command: one.core.device_link.SignedCommand, reply_to: Option<Peer>
-    /// Whether the answer to an agent's request also counts for the same tool later in the turn.
+    /// Whether the answer to an agent's request also counts for the same tool later in the session.
     always: bool
     /// Which of Core's messages a prompt is, or `""` for a signed one. Core gives an id again once the message that had it
     /// is gone, so this has the time it was sent too.

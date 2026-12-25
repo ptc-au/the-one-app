@@ -5,13 +5,13 @@ usage: live.py SHELL_BINARY SIDECAR_BINARY [FOLDER_FOR_PICTURES]
 Without PART in the environment, all the parts run at once.
 needs: Xvfb, xdotool, openbox, wmctrl, ImageMagick, Google Chrome, and Mesa's software Vulkan driver (lvp)
 """
-import hashlib, http.server, json, os, pathlib, signal, subprocess, sys, tempfile, threading, time
+import hashlib, http.server, json, os, pathlib, signal, subprocess, sys, tempfile, threading, time, tomllib
 
 SHELL, SIDECAR = (os.path.abspath(p) for p in sys.argv[1:3])
 REPO = pathlib.Path(__file__).resolve().parents[2]
 PART = os.environ.get("PART")
 if not PART:
-    parts = [subprocess.Popen([sys.executable, *sys.argv], env={**os.environ, "PART": p}) for p in ("panes", "work", "tabs", "chat", "long", "manage", "care", "back", "home", "fit", "ask", "habits", "finding", "desk")]
+    parts = [subprocess.Popen([sys.executable, *sys.argv], env={**os.environ, "PART": p}) for p in ("panes", "work", "tabs", "chat", "long", "manage", "care", "back", "home", "fit", "ask", "habits", "finding", "desk", "finish", "signin")]
     sys.exit(max([p.wait() for p in parts]))
 SHOTS = sys.argv[3] if len(sys.argv) > 3 else None
 TMP = tempfile.mkdtemp(prefix="one-shell-live-")
@@ -22,10 +22,13 @@ world = json.JSONDecoder().raw_decode(demo[demo.index("{"):])[0]
 actions, hits, deny = [], [], threading.Event()
 pages = []  # the pages that were asked for
 snapshots = []  # when each was asked for, whether 304 was enough, and which session it was for
+GOOD = "tok-good-1234"  # the token that Core takes in the part about signing in
+files = {}  # the text of files, by Thing
 SLOW_NEW = threading.Event()  # makes session.new take a second
 now_ms = lambda: int(time.time() * 1000)
 for t in world["things"]: t["revision"] = 1
 world["archived_sessions"] = []
+world["archived_things"] = []
 for s in world["sessions"]:  # the demo's times say how long ago
     s["updated_at"] = now_ms() - s["updated_at"]
     if s.get("turn_started_at"): s["turn_started_at"] = now_ms() - s["turn_started_at"]
@@ -59,7 +62,16 @@ class Core(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def locked(self):
+        """Core doesn't know who asks."""
+        if PART != "signin" or not self.path.startswith("/api/") or self.headers.get("Authorization") == f"Bearer {GOOD}": return False
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        self.reply(401, json.dumps({"ok": False, "error": "sign in first"}).encode())
+        return True
+
     def do_GET(self):
+        if self.locked(): return
+        if self.path == "/api/auth/me": return self.reply(200, b'{"id":"u1","name":"Andre"}')
         if self.path.split("?")[0] == "/api/shell/snapshot":
             body = json.dumps(world).encode()
             etag = '"%s"' % hashlib.sha1(body).hexdigest()
@@ -77,7 +89,22 @@ class Core(http.server.BaseHTTPRequestHandler):
         asks = "<script>onbeforeunload=e=>e.preventDefault()</script>" if name == "Unsaved" else ""
         self.reply(200, (PAGE % name + asks).encode(), "text/html")
 
+    def rpc(self, body):
+        """What plugins/file does, with the version of a file as its blob."""
+        thing, given = next(t for t in world["things"] if t["id"] == body["thing_id"]), body["input"]
+        actions.append({"action": body["tool"], "id": thing["id"], **given})
+        config = tomllib.loads(thing["toml"])
+        no = lambda why: self.reply(502, json.dumps({"ok": False, "error": why}).encode())
+        if not config.get("mime", "").startswith("text/"): return no(f"{thing['name']} isn't text. Use file_download.")
+        if body["tool"] == "file_read": return self.reply(200, json.dumps({"ok": True, "result": {"text": files[thing["id"]], "version": config["blob"]}}).encode())
+        if given["version"] != config.get("blob"): return no("This file changed since you read it. Read it again first.")
+        put(thing, given["text"])
+        self.reply(200, json.dumps({"ok": True, "result": {"version": tomllib.loads(thing["toml"])["blob"], "size": len(given["text"])}}).encode())
+
     def do_POST(self):
+        if self.locked(): return
+        if self.path == "/api/rpc": return self.rpc(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+        if self.path == "/api/auth/logout": self.rfile.read(int(self.headers["Content-Length"])); return self.reply(200, b'{"ok":true}')
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if self.path == "/api/auth/invites":
             actions.append({**body, "action": "INVITE"})
@@ -98,7 +125,7 @@ class Core(http.server.BaseHTTPRequestHandler):
         if what == "session.unarchive":
             of, back = archived[body["id"]]
             world[of].append(back)
-            world["archived_sessions"] = [s for s in world["archived_sessions"] if s["id"] != body["id"]]
+            for key_ in ("archived_sessions", "archived_things"): world[key_] = [s for s in world[key_] if s["id"] != body["id"]]
             return self.reply(200, b'{"ok":true}')
         if what == "workspace.rename": next(w for w in world["workspaces"] if w["id"] == body["id"])["name"] = body["name"]
         if what in ("thing.delete", "workspace.delete"):
@@ -106,8 +133,10 @@ class Core(http.server.BaseHTTPRequestHandler):
             gone = next(t for t in world[of] if t["id"] == body["id"])
             world[of].remove(gone)
             archived[gone["id"]] = (of, gone)
+            if of == "things": world["archived_things"].insert(0, {"id": gone["id"], "title": gone["name"], "type_id": gone["type"], "workspace_id": gone["workspace"], "archived_at": now_ms()})
         if what == "thing.save":
             thing = next(t for t in world["things"] if t["id"] == body["id"])
+            if thing["type"] in ("agents-md", "agent-skill") and list(tomllib.loads(body["toml"])) != ["signed"]: return self.reply(400, json.dumps({"ok": False, "error": "a device of the owner has to sign this"}).encode())
             if body.get("revision", thing["revision"]) != thing["revision"]: return self.reply(409, json.dumps({"ok": False, "error": "Someone else changed this."}).encode())
             thing.update(toml=body["toml"], revision=thing["revision"] + 1)
         if what == "share.set": next(m for m in world["members"] if (m["workspace"], m["name"]) == (body["id"], body["name"]))["role"] = body["role"]
@@ -134,6 +163,12 @@ class Core(http.server.BaseHTTPRequestHandler):
         self.reply(200, b'{"ok":true}')
 
 
+def put(thing, text):
+    """Gives a file this text."""
+    files[thing["id"]] = text
+    thing.update(toml=f'blob = "{hashlib.sha1(text.encode()).hexdigest()}"\nsize = {len(text)}\nmime = "text/markdown"\n', revision=thing["revision"] + 1)
+
+
 failures = 0
 
 
@@ -158,6 +193,7 @@ env = {**os.environ, "DISPLAY": display, "VK_ICD_FILENAMES": LVP, "VK_DRIVER_FIL
        "ONE_BROWSER_SIDECAR": SIDECAR, "ONE_SERVER_URL": f"http://127.0.0.1:{core.server_port}", "SHELL": "/bin/bash"}
 env.pop("WAYLAND_DISPLAY", None)
 env["ONE_SERVER_TOKEN"] = env["ONE_TOKEN"] = "for-core-only"
+if PART == "signin": del env["ONE_SERVER_TOKEN"]
 quiet = {"env": env, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
 FOLDER = REPO
 WIDE = "if(a==12&&b==\"cd\"||" * 5 + "f(1)==\"end\"){go(34)}"  # 119 letters, of eight kinds and without a space
@@ -179,6 +215,9 @@ if PART in ("finding", "desk"):  # two changed files, one of them long
 def start(): return subprocess.Popen([SHELL, "--repo", str(FOLDER), "--size", "1440x900"], env=env)
 # What `one device` keeps for the computer it runs on.
 pathlib.Path(TMP, "device.json").write_text(json.dumps({"server": env["ONE_SERVER_URL"], "device_id": "linux-box"}))
+# The first test key of RFC 8032.
+PUBLIC = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+pathlib.Path(TMP, "keys.json").write_text(json.dumps({"sign_public": PUBLIC, "sign_secret": "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60" + PUBLIC, "box_public": "", "box_secret": ""}))
 shell = start()
 
 
@@ -283,7 +322,7 @@ try:
     BAD, BLUE, WHITE = (242, 133, 123), (130, 180, 230), (255, 255, 255)
     BOX, TOOLS, CARD = 826, 866, 763  # the message box, the row under it, and the buttons of a card above it
     SEARCH, NEW, TREE, ROW = 59, 89, 118, 30
-    PAGE_Y = BAR + 40  # where a page starts, under its address bar
+    PAGE_Y, SITE_Y = BAR, BAR + 40  # where the page of a Thing starts, and one in a plain browser tab, under its address bar
 
     COPY, UNQUEUE, MORE = (1191, 600), (1189, 757), (565, 195)  # in a chat, once it is scrolled to its end
     UNDO, AGENT, REVOKE = (1393, 75), (1390, 114), (1248, 232)
@@ -433,7 +472,7 @@ try:
         time.sleep(2)
         away()
         check("and so does the session", is_dim(HALF) and is_focused(third) and until(lambda: white(third)))
-        menu_row(1440, 2)  # Close tab
+        menu_row(1440, 3)  # Close tab, after Reload
         time.sleep(.5)
         away()
         check("closing a pane's last tab closes the pane", is_focused(HALF) and not line_at(third - 1))
@@ -459,7 +498,9 @@ try:
         key("ctrl+s")
         got = sent("thing.save")
         shot("skill")
-        check("a skill opens as text, ready to type in", [a["id"] for a in got] == ["skill"] and "From the search." in got[0]["toml"] and '"""\n' in got[0]["toml"] and "[unit]" in got[0]["toml"], got)
+        check("a skill opens as text, ready to type in", [a["id"] for a in got] == ["skill"] and "From the search." in got[0]["toml"], got)
+        signed = tomllib.loads(got[0]["toml"]).get("signed", {}) if got else {}
+        check("and saves signed by this computer", signed.get("payload", {}).get("thing_id") == "skill" and signed["payload"]["name"] == "ship-a-release" and signed["signature"]["author_pub_key"] == PUBLIC, got)
         time.sleep(2)
         type_text("Not saved.")
         away()
@@ -478,7 +519,7 @@ try:
         key("ctrl+t")
         type_text("/t/unsaved", enter=True)
         check("a page opens to type in", until(lambda: white(HALF)))
-        click(HALF + 200, PAGE_Y + 220)
+        click(HALF + 200, SITE_Y + 220)
         type_text("draft")
         check("and takes what is typed", until(lambda: hits[-1:] == ["draft"], 5), hits)
         key("ctrl+w")
@@ -499,7 +540,7 @@ try:
         check("so does going to another page", 100 < pixel(HALF + 20, 700)[0] < 220)
         key("Escape")
         check("and Escape stays there too", until(lambda: white(HALF), 5))
-        click(HALF + 250, PAGE_Y + 220)
+        click(HALF + 250, SITE_Y + 220)
         type_text("t")
         check("on the same page", until(lambda: hits[-1:] == ["draftst"], 5), hits)
         key("ctrl+w")
@@ -530,7 +571,7 @@ try:
         check("Done closes it", until(lambda: not chrome(True)))
         check("and the page comes back", until(lambda: white(HALF)))
         time.sleep(1)
-        click(HALF + 200, PAGE_Y + 130)
+        click(HALF + 200, SITE_Y + 130)
         check("and works", until(lambda: len(hits) > before, 5), hits)
 
         # A terminal goes below the chat.
@@ -1589,6 +1630,173 @@ try:
         shot("new-on-top")
         first = [id for id in rows() if id in {s["id"] for s in world["sessions"] if s["workspace"] == "one"}][0]
         check("a new session is the first of its workspace", first == "new1" and is_lit("new1"), first)
+
+    if PART == "finish":
+        thing = lambda id, kind, name, **more: {"id": id, "workspace": "one", "type": kind, "name": name, "url": "", "toml": "", "revision": 1, **more}
+        note, new, photo = thing("note", "file", "Notes.md"), thing("new-file", "file", "Fresh.md"), thing("photo", "file", "Photo.png", toml='blob = "p"\nsize = 2345678\nmime = "image/png"\n')
+        put(note, "# Notes\n\nOne = [\n")
+        world["things"] += [note, new, photo]
+        world["workspaces"].append({"id": "ab", "name": "Agent Board", "parent": "ptc", "private": False})
+        world["things"] += [thing("ab-widget", "widget", "Agent Board", workspace="ab"), thing("ab-data", "database", "Agent Board data", workspace="ab"), thing("ab-app", "server-service", "Agent Board", workspace="ab", url="/s/agent-board/")]
+        time.sleep(3)
+
+        # The board, and not the workspace around it.
+        go("one")
+        key("ctrl+k")
+        type_text("Agent Board")
+        shot("search-agent-board")
+        key("Return")
+        check("Ctrl+K, Agent Board and Enter open the board", until(lambda: "/s/agent-board/" in pages, 8), pages)
+        check("and it has all the room under the tabs", until(lambda: near(pixel(START + 20, BAR + 4), WHITE), 8), pixel(START + 20, BAR + 4))
+        away()
+        shot("agent-board-no-address")
+        key("ctrl+l")
+        time.sleep(.6)
+        check("Ctrl+L still asks for an address", not near(pixel(START + 20, BAR + 20), WHITE))
+        shot("agent-board-ctrl-l")
+        type_text(f"http://localhost:{core.server_port}/t/site", enter=True)
+        time.sleep(3)
+        away()
+        shot("other-site-address")
+        check("a page of someone else has its address", not near(pixel(START + 20, BAR + 20), WHITE) and until(lambda: near(pixel(START + 20, SITE_Y + 4), WHITE), 5))
+
+        # Files.
+        def open_named(name):
+            key("ctrl+k")
+            type_text(name, enter=True)
+            time.sleep(1.2)
+        open_named("Notes.md")
+        key("ctrl+End")
+        type_text("two = maybe")
+        key("ctrl+s")
+        time.sleep(1)
+        shot("file-saved")
+        got = sent("file_write")
+        check("a text file is edited and saved as it is", [(a["id"], a["text"]) for a in got] == [("note", "# Notes\n\nOne = [\ntwo = maybe")] and not sent("thing.save"), got)
+        time.sleep(3)
+        type_text("!")
+        key("ctrl+s")
+        check("and again", until(lambda: files["note"].endswith("maybe!"), 4), files["note"])
+        open_named("Fresh.md")
+        type_text("First words")
+        key("ctrl+s")
+        check("a new file takes text too", until(lambda: files.get("new-file") == "First words", 4), actions[-3:])
+        time.sleep(1)
+        shot("file-new")
+        open_named("Photo.png")
+        away()
+        shot("file-binary")
+
+        # Two commands at once: the row names the one that the card asks for.
+        run = lambda n: {"id": f"t{n}", "role": "tool", "kind": "tool", "text": f"make {n}", "at": now_ms(), "tool": {"call_id": f"toolu_{n}", "name": "Bash", "kind": "command", "title": f"make {n}", "status": "running", "input": {"command": f"make {n}"}}}
+        ask = lambda n: {"id": f"7:r{n}", "tool": "Bash", "tool_id": f"toolu_{n}", "kind": "command", "title": "Run a command", "command": f"make {n}", "detail": {"command": f"make {n}"}, "at": now_ms()}
+        s2 = next(s for s in world["sessions"] if s["id"] == "s2")
+        s2.update(status="needs-approval", messages=[{"id": "u", "role": "user", "kind": "text", "text": "Build all three.", "at": now_ms()}, run("one"), run("two"), run("three")], approvals=[ask("one"), ask("two")])
+        time.sleep(3)
+        x("mousemove", 95, row("s2"), "click", 1)
+        until(lambda: near(pixel(1190, CARD - 10), (237, 237, 237)) or like(pixel(1190, CARD), (0, 0, 0)), .4)
+        shot("approval-arming")
+        time.sleep(1.2)
+        away()
+        shot("approval-ready")
+        click(1174, CARD)
+        check("Allow answers the first", [a["request"] for a in sent("session.approve")] == ["7:rone"], sent("session.approve"))
+        time.sleep(1.2)
+        away()
+        shot("approval-second")
+        s2.update(status="idle", approvals=[], messages=s2["messages"][:1])
+
+        # The same new session, however often it is asked for.
+        go("one")
+        for _ in range(2):
+            key("ctrl+n")
+            time.sleep(3)
+        go("s1")
+        go("one")
+        key("ctrl+n")
+        time.sleep(1.5)
+        away()
+        shot("new-once")
+        check("Ctrl+N goes back to the unused session", len(sent("session.new")) == 1 and is_lit("new1"), sent("session.new"))
+
+        # A session whose folder is gone, and its row while its code or terminal is in front.
+        next(s for s in world["sessions"] if s["id"] == "new1")["cwd"] = "/no/such/folder"
+        time.sleep(3)
+        click(START + 8 + 220 + 4 + 14, 22)  # +
+        shot("new-menu-finish")
+        click(START + 8 + 220 + 60, BAR + 2 + 5 + 30 * 1 + 15)
+        time.sleep(3)
+        away()
+        shot("folder-not-found")
+        check("the session stays lit with its code in front", is_lit("new1"))
+
+        # Instructions, on a computer that isn't connected.
+        pathlib.Path(TMP, "keys.json").unlink()
+        pathlib.Path(TMP, "device.json").unlink()
+        go("one")
+        go("agents")
+        time.sleep(1)
+        key("ctrl+End")
+        go("agents")
+        type_text("More.")
+        key("ctrl+s")
+        time.sleep(.6)
+        shot("instructions-not-connected")
+        check("nothing unsigned is sent", not any(a["id"] == "agents" for a in sent("thing.save")), sent("thing.save"))
+        check("a press on the open row keeps the keyboard in the editor", bool(find((242, 133, 123), START, BAR, 60, 40, 30)))
+        click(1360, BAR + 24)
+        time.sleep(.6)
+        away()
+        shot("connect-a-computer")
+        check("and the button goes to the devices", not is_lit("agents"))
+
+    if PART == "signin":
+        token = lambda: list(pathlib.Path(TMP).glob("token-*"))
+        shot("sign-in")
+        check("without a token there is nothing on the disk", not token())
+        type_text("wrong-token", enter=True)
+        time.sleep(1)
+        shot("sign-in-wrong")
+        check("a wrong one says so", bool(find(BAD, 500, 350, 440, 250, 30)) and not token())
+        x("key", "ctrl+a")
+        type_text(GOOD, enter=True)
+        check("a good one connects at once", until(lambda: is_lit("s1"), 6))
+        shot("signed-in")
+        check("and is kept for this person only", [(f.read_text(), f.stat().st_mode & 0o777) for f in token()] == [(GOOD, 0o600)], token())
+        click(700, BOX)
+        check("it closes", close())
+        wm.terminate(); wm.wait()
+        shell = start()
+        window = find_window()
+        check("the next start needs no token", until(lambda: is_lit("s1"), 6))
+        key("ctrl+comma")
+        time.sleep(1)
+        shot("sign-out")
+        click(1385, 232)
+        key("Return")
+        check("signing out asks for a token again, and forgets the old one", until(lambda: not token() and not is_lit("s1"), 6), token())
+        time.sleep(.6)
+        shot("signed-out")
+        type_text(GOOD, enter=True)
+        check("and a token brings the open tabs back", until(lambda: is_dim(START) and is_focused(HALF), 6) and bool(token()))
+        time.sleep(1)
+        shot("signed-in-again")
+
+        # Another server, typed by hand.
+        key("ctrl+comma")
+        time.sleep(1)
+        click(1385, 232)
+        key("Return")
+        check("signing out works again", until(lambda: not token(), 6))
+        time.sleep(.6)
+        click(720, 410)
+        key("ctrl+a")
+        type_text(f"localhost:{core.server_port}")
+        shot("sign-in-server")
+        click(720, 452)
+        type_text(GOOD, enter=True)
+        saved = pathlib.Path(TMP, "server")
+        check("the server can be typed, and is kept with its token", until(lambda: is_lit("s1") and saved.exists(), 6) and saved.read_text() == f"http://localhost:{core.server_port}" and "localhost" in token()[0].name, token())
 
     core.shutdown()
     core.server_close()

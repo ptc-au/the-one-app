@@ -35,6 +35,7 @@ Every day
   one mcp                           Connect an agent's MCP on stdin and stdout to the server
 
 Accounts
+  one login                         Sign this computer in to --server, with a token it asks for
   one connect google [--open]       Sign in to Google, and open the page with --open
       --client-id ID  --client-secret SECRET
 
@@ -43,17 +44,18 @@ Moving
       --device-dir DIR  --v1-bin one  --workspace NAME  --board-id ID
 
 Commands that talk to a server take --server URL, --token TOKEN and --token-file FILE, or ONE_SERVER and
-ONE_TOKEN (ONE_SERVER_URL and ONE_SERVER_TOKEN work too). Without them they use http://127.0.0.1:8780 and the token its server left on this computer."
+ONE_TOKEN (ONE_SERVER_URL and ONE_SERVER_TOKEN work too). Without them they use http://127.0.0.1:8780, and the token from `one login` or the one its
+server left on this computer."
 
 /// Everything the commands use, except the way to the server.
 priv bundle System = {
-    std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.Signals, std.sys.Net, std.sys.Poll, std.sys.Random,
+    std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Tty, std.sys.Process, std.sys.Signals, std.sys.Net, std.sys.Poll, std.sys.Random,
     std.sys.TlsRoots, std.tasks.Tasks, http.HostLookup, std.os.Libc, pty.PtySys, one.core.crypto.Sodium, FileModes,
 }
 
 fn main() -> u8 {
     provide {
-        std.sys.SystemEnv, std.sys.FsSys, std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.Clock.Live
+        std.sys.SystemEnv, std.sys.FsSys, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Tty.Live, std.sys.SystemProcess, std.sys.Clock.Live
         std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, std.sys.Dns.Live, std.sys.Signals.Live, std.tasks.PoolTasks, std.os.Libc
         pty.PtySys, one.core.crypto.Sodium, FileModes
     } {
@@ -105,6 +107,7 @@ priv fn commands() -> Vec<Command> {
         Command { name: "session approve", most: 2, values: "device-dir", switches: "deny" },
         Command { name: "session answer", most: 3, values: "device-dir" },
         Command { name: "mcp" },
+        Command { name: "login" },
         Command { name: "connect google", values: "client-id client-secret", switches: "open" },
         Command { name: "import-v1", values: "device-dir v1-bin workspace board-id", switches: "dry-run" },
     ]
@@ -146,9 +149,10 @@ priv fn run_command(name: str, line: Vec<str>) needs { System } fails { Failure 
         "device sign-helpers" => return sign_own_helpers(a)?,
         _ => if name == "device" { a.check_device_server()? },
     }
-    let s = a.server()?
-    // `Args.server` made sure that plain http stays on this computer or inside Tailscale.
+    // `Args.server_url` makes sure that plain http stays on this computer or inside Tailscale.
     provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+        if a.command == "login" { return login(a)? }
+        let s = a.server()?
         provide { LiveApi(s.url.clone(), s.token) } { run_online(a, s.url)? }
     }
 }

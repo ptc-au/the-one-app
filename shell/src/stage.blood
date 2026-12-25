@@ -225,38 +225,45 @@ pub fn page_name(a: App, t: WebTab) -> str {
 pub fn App.thing_name(a: App, t: WebTab) -> Option<str> {
     if a.world.thing_ix(a.thing_here(t)) is .Some(i) { return .Some(a.world.things[i].name.clone()) }
     if !is_own(a, t.url) { return .None }
-    for x in a.world.things { if x.has_page() && is_under(t.url, address_of(x.url, a.server)) && is_own(a, address_of(x.url, a.server)) { return .Some(x.name.clone()) } }
     // Where its own Thing sent it, still on the same server.
     let i = a.world.thing_ix(t.thing)?
     if is_own(a, address_of(a.world.things[i].url, a.server)) { .Some(a.world.things[i].name.clone()) } else { .None }
 }
 /// Whether an address is `home` or below it. The server's own first page has everything below it, which says nothing.
-fn is_under(url: str, home: str) -> bool {
-    let top = home.split("?")[0].clone()
+fn is_under(at: str, home: str) -> bool {
+    // Each snapshot may bring another ticket for the same page.
+    let url = display_url(at)
+    let top = display_url(home).split("?")[0].clone()
     while top.ends_with("/") { top = top[0..top.len() - 1].clone() }
     if top.split("/").len() < 4 || !url.starts_with(top) { return false }
     url.len() == top.len() || url.byte(top.len()) == '/' || url.byte(top.len()) == '?' || url.byte(top.len()) == '#'
 }
 
-/// The Thing a page belongs to, or nothing once it went somewhere else.
+/// The Thing whose page a tab shows, however it got there. Nothing when it is somewhere else.
 pub fn App.thing_here(a: App, t: WebTab) -> str {
-    let .Some(i) = a.world.thing_ix(t.thing) else { return "" }
-    let home = address_of(a.world.things[i].url, a.server)
-    if a.is_at(t.url, home) { t.thing.clone() } else { "" }
+    if a.world.thing_ix(t.thing) is .Some(i) && a.is_at(t.url, address_of(a.world.things[i].url, a.server)) { return t.thing.clone() }
+    if !is_own(a, t.url) { return "" }
+    for x in a.world.things { if x.has_page() { let home = address_of(x.url, a.server); if is_own(a, home) && is_under(t.url, home) { return x.id.clone() } } }
+    ""
 }
 /// Whether `url` is a page of the Thing at `home`.
-fn App.is_at(a: App, url: str, home: str) -> bool { if is_own(a, home) { url.starts_with(home.split("?")[0].clone()) } else { host_of(url) == host_of(home) } }
+fn App.is_at(a: App, url: str, home: str) -> bool { if is_own(a, home) { display_url(url).starts_with(display_url(home).split("?")[0].clone()) } else { host_of(url) == host_of(home) } }
 fn host_of(url: str) -> str { let host = lower(url.replace("https://", "").replace("http://", "").split("/")[0].split("?")[0].clone()); if host.starts_with("www.") { host[4..host.len()].clone() } else { host } }
 
 /// Whether an address is one of the One App's own pages.
 fn is_own(a: App, url: str) -> bool { !a.server.is_empty() && (url == a.server || url.starts_with("${a.server}/")) }
+
+/// Whether a page has the bar with its address. A tab that belongs to a Thing says nothing with it on the One App's own
+/// pages, so there it only has one while something is typed, when the page doesn't load, and while its profile is in a
+/// sign-in window. A plain browser tab always has one, wherever it goes.
+pub fn App.has_bar(a: App, i: u64) -> bool { a.web[i].thing.is_empty() || !is_own(a, a.web[i].url) || a.web[i].typing || !a.web[i].problem.is_empty() || a.is_signing_in(i) }
 
 fn browser(a: App, mut v: ui.View<Msg>, key: u64, w: f32) {
     let .Some(i) = a.web_ix(key) else { return }
     let t = a.web[i]
     let away = a.is_signing_in(i)
     let loading = t.loading && !t.url.is_empty() && t.problem.is_empty() && !away
-    v.row("tools", ui.Box { w: .Fill, h: px(TOOL_H - 1.0), gap: 4.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+    if a.has_bar(i) { v.row("tools", ui.Box { w: .Fill, h: px(TOOL_H - 1.0), gap: 4.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
         if t.can_back || w >= ROOMY - 120.0 { step_button(mut v, a, "back", "arrow-left", "Back", t.can_back, key) }
         if t.can_forward { step_button(mut v, a, "forward", "arrow-right", "Forward", true, key) }
         if loading { icon_button(mut v, a, "stop", "x", "Stop loading", false, .Nav { key, what: "stop" }) } else { icon_button(mut v, a, "reload", "arrow-clockwise", "Reload", false, .Nav { key, what: "reload" }) }
@@ -277,8 +284,7 @@ fn browser(a: App, mut v: ui.View<Msg>, key: u64, w: f32) {
         if away { button(mut v, "sign-in", "Done signing in", .Main, .SignInDone { key }) } else if is_web(t.url) && !is_own(a, t.url) {
             icon_button(mut v, a, "sign-in", "1password", "Sign in to $name", false, .SignIn { key })
         }
-    }
-    rule(mut v, "under")
+    }; rule(mut v, "under") }
     if t.find is .Some(text) { find_bar(a, mut v, key, text, t.matches) }
     let clip = v.style(ui.Style { clip_children: true })
     v.stack("page", ui.Box { style: clip, w: .Fill, h: .Fill }) { mut v =>
@@ -433,7 +439,7 @@ fn diff(a: App, mut v: ui.View<Msg>, repo: str, group: u64, r: Rect) {
     let room = r.w
     let side = d.has_side(room)
     if d.find is .Some(x) && a.holds_find(group) { look_bar(a, mut v, "Find in changes", .Diff { repo: repo.clone() }, x, x.hits.len()) }
-    if !side {
+    if !side && !d.missing {
         v.row("files", ui.Box { w: .Fill, h: px(TOOL_H - 1.0), gap: 2.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
             // The open file, and "more" lists them all. What stands beside it takes its room first.
             let more = if d.files.len() > 1 { "${d.files.len() - 1} more" } else { "" }
@@ -450,7 +456,10 @@ fn diff(a: App, mut v: ui.View<Msg>, repo: str, group: u64, r: Rect) {
         }
         rule(mut v, "under")
     }
-    if d.at >= d.files.len() { v.col("clean", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => say(mut v, "t", if d.ready { "No changes" } else { "Loading" }, T2) }; return }
+    if d.at >= d.files.len() { v.col("clean", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 6.0 }) { mut v =>
+        say(mut v, "t", if d.missing { "Folder not found" } else if d.ready { "No changes" } else { "Loading" }, T2)
+        if d.missing { line(mut v, "at", d.dir, std.num.min(text_w(mut v, d.dir, 11.5, MONO), std.num.max(room - 40.0, 40.0)), EDGE, 11.5, MONO) }
+    }; return }
     v.row("body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         if side {
             v.stack("list", ui.Box { w: px(FILES_W), h: .Fill }) { mut v => {
@@ -465,6 +474,7 @@ fn diff(a: App, mut v: ui.View<Msg>, repo: str, group: u64, r: Rect) {
             edge(mut v, "side")
         }
         let rows = d.files[d.at].rows
+        if rows.is_empty() { v.col("no-lines", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => say(mut v, "t", if d.files[d.at].binary { "Binary file changed" } else { "No lines to show" }, T2) }; return }
         let lang = lang_of(d.files[d.at].path)
         let view_w = lines_w(d, room)
         let most = d.most_aside(a.cell_w, view_w)
@@ -622,6 +632,7 @@ const CARD_GAP: f32 = 12.0
 /// What was archived or deleted in a workspace, newest first.
 pub fn App.put_away(a: App, workspace: str) -> Vec<Gone> {
     let out = [Gone { id: s.id.clone(), workspace: workspace.clone(), title: s.title.clone(), at: s.updated_at } for s in a.world.archived if s.workspace == workspace]
+    for x in a.world.archived_things { if x.workspace == workspace { out.push(x.clone()) } }
     for x in a.deleted { if x.workspace == workspace { out.push(x.clone()) } }
     out.sort_by({ x, y => y.at.cmp(x.at) })
     out
@@ -698,7 +709,7 @@ fn thing_list(a: App, mut v: ui.View<Msg>, group: u64, key: str, title: str, wor
 /// How someone else's text differs from what is typed here, with two lines around the change.
 pub fn theirs_lines(a: App, u: Unit, w: f32) -> Vec<Line> {
     let .Some((text, _)) = u.theirs else { return [] }
-    let (mine, new) = if u.raw { (u.edit.text.clone(), text.clone()) } else { (u.note.text.clone(), note_in(text) ?? "") }
+    let (mine, new) = if u.file { (u.note.text.clone(), text.clone()) } else if u.raw { (u.edit.text.clone(), text.clone()) } else { (u.note.text.clone(), note_in(text) ?? "") }
     let rows = change_of("", mine.trim_end().clone(), new.trim_end().clone()).diff.split("\n")
     let first = rows.find_index({ x => x.starts_with("-") || x.starts_with("+") }) ?? rows.len()
     let last: u64 = 0
@@ -719,7 +730,19 @@ fn unit(a: App, mut v: ui.View<Msg>, thing: str, group: u64, r: Rect) {
     let u = a.units[n]
     if !u.problem.is_empty() {
         let st = v.style(ui.Style { bg: .Some(tone(BAND)), pad: ui.Insets.xy(14.0, 9.0) })
-        v.row("problem", ui.Box { style: st, w: .Fill, h: .Hug, gap: 9.0 }) { mut v => { icon(mut v, a, "i", "warning", 16.0, BAD); prose(mut v, "t", u.problem, w - 56.0) } }
+        v.row("problem", ui.Box { style: st, w: .Fill, h: .Hug, gap: 9.0, align: if u.problem == NOT_A_DEVICE { .Center } else { .Start } }) { mut v =>
+            icon(mut v, a, "i", "warning", 16.0, BAD)
+            let go = "Connect a computer"
+            let end = if u.problem == NOT_A_DEVICE { button_w(mut v, go) + 9.0 } else { 0.0 }
+            v.col("text", ui.Box { w: .Fill, h: .Hug }) { mut v => prose(mut v, "t", u.problem, std.num.max(w - 56.0 - end, 60.0)) }
+            if end > 0.0 { button(mut v, "connect", go, .Plain, .ConnectHere) }
+        }
+    }
+    if u.file && !u.ready {
+        let info = a.info_of(thing)
+        let said = if !info.is_text() { std.text.join([match a.world.thing_ix(thing) { .Some(i) => a.world.things[i].name.clone(), .None => "" }, info.mime.clone(), size_word(info.size)], " · ") } else if u.problem.is_empty() { "Loading" } else { "" }
+        v.col("about", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => prose(mut v, "t", said, std.num.min(text_w(mut v, said) + 2.0, std.num.max(w - 40.0, 60.0)), 13.0, SANS, T2) }
+        return
     }
     if u.theirs is .Some(_) {
         let st = v.style(ui.Style { bg: .Some(tone(BAND)), pad: ui.Insets.xy(14.0, 8.0) })
@@ -753,7 +776,7 @@ fn unit(a: App, mut v: ui.View<Msg>, thing: str, group: u64, r: Rect) {
         v.stack("edit", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             v.scroll("lines", ui.Box { w: .Fill, h: .Fill, pad: middle(w, wide, 0.0) }) { mut v =>
                 v.col("in", ui.Box { w: px(wide), h: px(std.num.max(rows.len().to_f32() * PROSE_LINE + NOTE_PAD * 2.0, under)), pad: ui.Insets.all(NOTE_PAD) }) { mut v =>
-                    v.describe(0u8, "Instructions")
+                    v.describe(0u8, if u.file { "File text" } else { "Instructions" })
                     v.spacer("above", px(1.0), px(from.to_f32() * PROSE_LINE))
                     draw_wrapped(mut v, a, u.note, wide - NOTE_PAD * 2.0, from, to - from, focused)
                 }
@@ -956,7 +979,7 @@ fn grant(mut v: ui.View<Msg>, a: App, g: Grant, w: f32) {
 /// What the shortcuts do, in the order Settings lists them, with the letter that goes with Ctrl or Cmd.
 pub const SHORTCUTS: [(str, str); 19] = [
     ("K", "Search"), ("N", "New session"), ("T", "New browser tab"), ("L", "Address bar"), ("F", "Find"), ("S", "Save"), ("Z", "Undo"), ("Shift+Z", "Redo"), ("J", "Terminal"), ("W", "Close the tab"), ("\\", "Split right")
-    ("Alt+Up or Down", "Session above or below"), ("Alt+1", "Deny"), ("Alt+2", "Always allow"), ("Alt+3", "Allow"), ("Tab", "Next tab"), ("1 to 9", "Go to a tab"), ("B", "Show or hide the sidebar"), (",", "Settings")
+    ("Alt+Up or Down", "Session above or below"), ("Alt+1", "Deny"), ("Alt+2", "Allow all for this tool"), ("Alt+3", "Allow"), ("Tab", "Next tab"), ("1 to 9", "Go to a tab"), ("B", "Show or hide the sidebar"), (",", "Settings")
 ]
 
 /// Its words end where the others in Settings do.
@@ -1087,9 +1110,7 @@ fn invite_row(a: App, mut v: ui.View<Msg>) {
     v.row("invite", ui.Box { style: st, w: .Fill, h: px(44.0), gap: 8.0, align: .Center, pad: ui.Insets { left: 12.0, top: 0.0, right: 6.0, bottom: 0.0 } }) { mut v =>
         let ends = button_w(mut v, if a.copied == "invite-link" { "Copied" } else { "Copy link" })
         let about = "$role, one person, $INVITE_DAYS days"
-        let about_w = text_w(mut v, about, 12.0)
-        line(mut v, "code", a.invite, std.num.min(text_w(mut v, a.invite, 12.5, MONO), 522.0 - 18.0 - 24.0 - ends - about_w), T1, 12.5, MONO)
-        line(mut v, "about", about, about_w, T2, 12.0)
+        line(mut v, "about", about, 522.0 - 18.0 - 16.0 - ends)
         v.space()
         quiet(mut v, "copy-link", if a.copied == "invite-link" { "Copied" } else { "Copy link" }, .CopyText { key: "invite-link", text: a.invite_link() })
     }
@@ -1133,6 +1154,10 @@ fn shortcuts(a: App, mut v: ui.View<Msg>) {
     }
 }
 
+/// The room on each side of a notice, and what stands beside its words.
+const NOTICE_GAP: f32 = 12.0
+const NOTICE_ENDS: f32 = 86.0
+
 pub fn draw_main(a: App, mut v: ui.View<Msg>) {
     let st = v.style(ui.Style { bg: .Some(tone(BG)) })
     v.stack("root", ui.Box { style: st, w: .Fill, h: .Fill }) { mut v =>
@@ -1149,12 +1174,13 @@ pub fn draw_main(a: App, mut v: ui.View<Msg>) {
         if a.naming is .Some(n) { draw_naming(a, mut v, n) }
         if a.palette is .Some(p) { draw_palette(a, mut v, p) }
         if a.question is .Some(q) { draw_question(a, mut v, q) }
-        // At the top, where it covers no button of a chat.
-        if !a.notice.is_empty() { v.col("notice", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: 20.0, top: BAND_H + TOOL_H + 8.0, right: 20.0, bottom: 0.0 } }) { mut v =>
+        // At the top, where it covers no button of a chat, and inside the pane that has the focus.
+        let pane = a.rect_of(a.areas[a.at].focused)
+        if !a.notice.is_empty() { v.col("notice", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: pane.x + NOTICE_GAP, top: pane.y + BAND_H + TOOL_H + 8.0, right: std.num.max(a.w - pane.x - pane.w, 0.0) + NOTICE_GAP, bottom: 0.0 } }) { mut v =>
             let st = v.style(ui.Style { radius: 10.0, border_w: 1.0, border: .Some(tone(RIM)), bg: .Some(tone(POP)), pad: ui.Insets { left: 14.0, top: 5.0, right: 6.0, bottom: 5.0 }, overlay: true, shadow_blur: 24.0, shadow_dy: 6.0, shadow_alpha: 0.5 })
             v.row("card", ui.Box { style: st, w: .Hug, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
                 icon(mut v, a, "i", "warning", 16.0, BAD)
-                prose(mut v, "t", a.notice, std.num.min(a.w - 140.0, 440.0))
+                prose(mut v, "t", a.notice, std.num.clamp(pane.w - NOTICE_GAP * 2.0 - NOTICE_ENDS, 40.0, 440.0))
                 icon_button(mut v, a, "x", "x", "Dismiss", false, .Hush)
             }
         } }
@@ -1175,8 +1201,8 @@ pub fn draw_main(a: App, mut v: ui.View<Msg>) {
 
 /// The window before the server has answered for the first time.
 fn connecting(a: App, mut v: ui.View<Msg>) {
+    if a.needs_token() { sign_in(a, mut v); return }
     v.col("connecting", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 8.0 }) { mut v =>
-        if a.signed_out { say(mut v, "t", "Signed out", T1, 15.0); say(mut v, "why", "Start the One App with a new token to sign in again.", T2); return }
         say(mut v, "t", "Connecting…", T2, 15.0)
         if !a.why.is_empty() { say(mut v, "why", a.why, EDGE, 12.0); say(mut v, "at", a.server, EDGE, 12.0) }
     }

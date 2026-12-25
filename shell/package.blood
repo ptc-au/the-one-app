@@ -1,4 +1,4 @@
-/// The One App's native window (`one-shell`).
+/// `one-shell`: the native window of the One App.
 Package {
     name: "one.shell"
     entry: "one.shell.main"
@@ -17,6 +17,8 @@ Package {
         Dep { name: "toml" }
         Dep { name: "vt", caps: [.Env] }
         Dep { name: "pty", allow_ffi: true }
+        Dep { name: "one.core.crypto", caps: [.Random], allow_ffi: true }
+        Dep { name: "one.core.device_link", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Env], allow_ffi: true }
     ]
     // The PTY and the UI bring their own C; this package only provides `std.os.Libc` to them.
     ffi: .Some { value: Ffi { symbols: [] } }

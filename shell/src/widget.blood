@@ -127,12 +127,27 @@ pub fn card(mut v: ui.View<Msg>, a: App, i: u64, w: f32, h: ui.Sizing = .Hug) {
 pub fn draw_widgets(a: App, mut v: ui.View<Msg>) {
     let st = v.style(ui.Style { bg: .Some(tone(BG)), pad: ui.Insets.all(12.0) })
     v.scroll("widgets", ui.Box { style: st, w: .Fill, h: .Fill, gap: 10.0 }) { mut v =>
+        if a.widgets_state() is .Some(word) { state_card(mut v, word) }
         let waiting: u64 = 0
         for i in 0..a.world.widgets.len() {
             if a.world.widgets[i].id.starts_with(COPY) { continue }
             if needs_setup(a.world.widgets[i].layout) { waiting += 1 } else { card(mut v, a, i, WIDGETS_W - 24.0) }
         }
         if waiting > 0 { setup_row(mut v, waiting, waiting == a.world.widgets_once()) }
+    }
+}
+
+/// Why the widgets aren't there or may be old, when that is so.
+pub fn App.widgets_state(a: App) -> Option<str> {
+    if a.refused { .Some("Sign in to the One App") } else if a.link == .Lost || (a.link == .Connecting && !a.why.is_empty()) { .Some("Offline") } else { .None }
+}
+
+fn state_card(mut v: ui.View<Msg>, word: str) {
+    let st = v.style(ui.Style { radius: 14.0, bg: .Some(tone(BAND)), pad: ui.Insets.xy(16.0, 12.0) })
+    v.row("state", ui.Box { style: st, w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        say(mut v, "t", word, T1, 13.0, SANS_SEMIBOLD)
+        v.space()
+        button(mut v, "open", "Open", .Plain, .OpenApp)
     }
 }
 

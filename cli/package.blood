@@ -5,8 +5,8 @@ Package {
     src: "src"
     // Only for file modes, which Blood can't set by path. This also lets `main` and the tests provide `Sodium`, `Libc` and `PtySys`.
     ffi: Ffi { symbols: ["umask", "chmod"] }
-    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Env]
-    test_caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Env]
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Tty, .Env]
+    test_caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Tty, .Env]
     deps: [
         Dep { name: "http", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "toml", caps: [] }

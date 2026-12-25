@@ -4,7 +4,8 @@
 /// messages. With the `ETag` of the last one it answers 304 when nothing changed. `GET /api/shell/session/{id}/message/{message}` returns one message in full.
 /// `POST /api/shell/action` takes `{"action", "id", ...}`; any 2xx means done, anything else has the reason in `error`, and
 /// the Shell reads a new snapshot after it:
-///   thing.save {toml, revision}               id is the Thing. Refused when it has another revision by now
+///   thing.save {toml, revision}               id is the Thing. Refused when it has another revision by now,
+///                                             and for instructions and skills when a device of someone in charge didn't sign it
 ///   share.set, share.add {name, role}         id is the workspace or session
 ///   share.remove {name}                       id is the workspace or session
 ///   share.private {private}                   id is the workspace or session
@@ -21,12 +22,16 @@
 ///   session.unqueue {message_id}
 ///   session.config {driver, model, effort, mode, cwd}
 ///   session.rename {title}
-///   session.archive, session.unarchive
+///   session.archive, session.unarchive         session.unarchive brings back Things and workspaces too
 ///   session.stop
 ///   session.handoff {device}
 ///   secret.submit {secret, value}             secret is the request
 ///   secret.decline {secret}
 ///   widget.action {tap}                       id is the widget
+/// `POST /api/rpc` takes `{"tool", "thing_id", "input"}`. The Shell only uses it for the text in a file:
+///   file_read {}                              the answer's `result` has `text` and `version`
+///   file_write {text, version}                refused when the file has another version by now; `result` has the new one
+/// `GET /api/auth/me` says whose token it is, or 401.
 /// `PATCH /api/things/{id}` takes `{"name"}` and gives a Thing another name.
 /// `POST /api/auth/invites` takes `{"workspace", "role", "days"}`; the answer's `code` lets one new person in.
 /// `POST /api/auth/logout` ends the token.
@@ -40,10 +45,16 @@ pub enum Job {
     Action { action: str, id: str, body: str }
     Whole { session: str, message: str }
     SignOut
+    /// Tries another token, maybe at another server, and uses both from then on when Core takes it.
+    SignIn { server: str, token: str }
 }
+/// Whether an action is one of the two tools of a file, which have an address of their own.
+fn is_file_tool(action: str) -> bool { action == "file.read" || action == "file.write" }
 pub struct Answer { job: Job, status: u64, text: str, etag: str }
 
-pub fn core_loop(server: str, token: str, jobs: std.sync.Channel<Job>, answers: std.sync.Channel<Answer>) needs { http.Client, std.tasks.Tasks } {
+pub fn core_loop(first: str, token: str, jobs: std.sync.Channel<Job>, answers: std.sync.Channel<Answer>) needs { http.Client, std.tasks.Tasks } {
+    let using = token.clone()
+    let server = first.clone()
     loop {
         let job = try { jobs.recv()? } catch { _ => return }
         let req = match job {
@@ -51,11 +62,14 @@ pub fn core_loop(server: str, token: str, jobs: std.sync.Channel<Job>, answers: 
             // The two things that the Shell's own actions have no word for.
             .Action { action, id, body } if action == "thing.rename" => http.ClientRequest.patch("$server/api/things/${path_part(id)}").with_json_body("{\"name\":${quoted(new_name(body))}}")
             .Action { action, body, .. } if action == "share.invite" => http.ClientRequest.post("$server/api/auth/invites").with_json_body(body)
+            .Action { action, body, .. } if is_file_tool(action) => http.ClientRequest.post("$server/api/rpc").with_json_body(body)
             .Action { body, .. } => http.ClientRequest.post("$server/api/shell/action").with_json_body(body)
+            .SignIn { server: other, .. } => http.ClientRequest.get("$other/api/auth/me")
             .SignOut => http.ClientRequest.post("$server/api/auth/logout").with_json_body("{}")
             .Whole { session, message } => http.ClientRequest.get("$server/api/shell/session/${path_part(session)}/message/${path_part(message)}")
         }
-        if !token.is_empty() { req = try { http.ClientRequest.with_bearer(move req, token)? } catch { _ => return } }
+        let bearer = if job is .SignIn { token: other, .. } { other.clone() } else { using.clone() }
+        if !bearer.is_empty() { req = try { http.ClientRequest.with_bearer(move req, bearer)? } catch { _ => return } }
         if job is .Snapshot { offset, .. } { req = try { http.ClientRequest.with_header(move req, "X-UTC-Offset-Minutes", "$offset")? } catch { _ => return } }
         if job is .Snapshot { etag, .. } && !etag.is_empty() { req = try { http.ClientRequest.with_header(move req, "If-None-Match", etag)? } catch { _ => return } }
         req = req.with_timeout(http.ClientTimeout { connect_ms: 2000, headers_ms: 15000, total_ms: 20000, idle_ms: 10000 })
@@ -64,6 +78,7 @@ pub fn core_loop(server: str, token: str, jobs: std.sync.Channel<Job>, answers: 
             .Some(.Ok(resp)) => Answer { job: move job, status: resp.status.to_u64(), text: std.text.from_utf8_lossy(resp.body.view_of()), etag: resp.headers.get("ETag") ?? "" }
             _ => Answer { job: move job, status: 0, text: "", etag: "" }
         }
+        if answer.job is .SignIn { server: there, token: other } && answer.status == 200 { using = other.clone(); server = there.clone() }
         match answers.try_send(move answer) { _ => () }
     }
 }

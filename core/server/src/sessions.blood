@@ -375,7 +375,7 @@ pub fn Core.turn_state(mut c: Core, id: str) -> TurnState needs { std.sys.Fs } f
 /// The command goes in whole. Nobody should say yes to something they can't see the end of.
 priv fn approval_json(content: std.json.Value) -> str {
     let detail = raw_at(content, "detail", "null")
-    "{\"id\":${quoted(text_or(content, "id", ""))},\"tool\":${quoted(text_or(content, "tool", text_or(content, "title", "")))},\"kind\":${quoted(text_or(content, "kind", "other"))},\"title\":${quoted(text_or(content, "title", ""))},\"command\":${quoted(text_or(content, "command", ""))},\"detail\":${detail},\"at\":${int_at(content, "at") ?? 0}}"
+    "{\"id\":${quoted(text_or(content, "id", ""))},\"tool_id\":${quoted(text_or(content, "tool_id", ""))},\"tool\":${quoted(text_or(content, "tool", text_or(content, "title", "")))},\"kind\":${quoted(text_or(content, "kind", "other"))},\"title\":${quoted(text_or(content, "title", ""))},\"command\":${quoted(text_or(content, "command", ""))},\"detail\":${detail},\"at\":${int_at(content, "at") ?? 0}}"
 }
 
 /// How long an answer has to come back from the device before someone can give it again. One can get lost on its way.
@@ -394,7 +394,7 @@ pub fn Core.note_answer(mut c: Core, session_id: str, request: str) needs { std.
 }
 
 /// `session.approve` with `{ request, allow, always }`: a person's answer to an agent on their own device. `always` also
-/// allows the same tool until the turn ends.
+/// allows the same tool for the rest of the session.
 pub fn Core.approve_from_shell(mut c: Core, who: Who, id: str, body: std.json.Value) needs { Base } fails { Fault } {
     need_person(who)?
     let n = c.need(who.caller, id, .Editor)?

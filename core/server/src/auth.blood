@@ -49,6 +49,11 @@ priv enum ChallengeKind {
 /// The bearer token's owner.
 pub fn Core.signed_in(mut c: Core, req: http.Request) -> Who needs { Base } fails { Fault } {
     let .Some(token) = req.bearer() else { fail unauthorized("sign in first") }
+    c.who_has(token)?
+}
+
+/// Whose `token` it is.
+pub fn Core.who_has(mut c: Core, token: str) -> Who needs { Base } fails { Fault } {
     let s = try { c.store.get_auth_session(token)? } catch {
         one.core.store.StoreError.NotFound => fail unauthorized("this sign-in has ended"),
         e => fail store_fault(e),
@@ -56,7 +61,7 @@ pub fn Core.signed_in(mut c: Core, req: http.Request) -> Who needs { Base } fail
     let caller: one.core.world.Caller = if s.method.starts_with(AGENT_METHOD) {
         .Agent { session_id: s.method[AGENT_METHOD.len()..s.method.len()].clone(), user_id: s.user_id.clone() }
     } else { .User { user_id: s.user_id.clone() } }
-    Who { user_id: s.user_id.clone(), caller, device_id: s.device_id.clone(), token }
+    Who { user_id: s.user_id.clone(), caller, device_id: s.device_id.clone(), token: token.clone() }
 }
 
 /// Signing in, devices and secrets are for people. An agent may not do these for its person.

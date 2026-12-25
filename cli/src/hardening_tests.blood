@@ -547,3 +547,67 @@ test "Stop and a new start each free a session that runs nowhere" {
         }
     }
 }
+
+// --- Always allow ---
+
+/// A fake `claude` that asks before its one command in every turn, and says how it was answered.
+priv const CAREFUL_CLAUDE: str = "#!/bin/sh
+read -r setup
+read -r prompt
+echo '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"native-8\"}'
+echo '{\"type\":\"control_request\",\"request_id\":\"p1\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"Bash\",\"input\":{\"command\":\"make\"}}}'
+read -r answer
+case \"$$answer\" in *'\"behavior\":\"allow\"'*) echo ran >> runs;; esac
+echo '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_id\":\"native-8\",\"result\":\"\"}'
+"
+
+/// Runs a turn that has to ask, and answers it.
+priv fn Bench.asks(b: Bench, mut w: Work, approved: bool, always: bool) needs { Api, Hands, std.test.Asserts } fails { Failure } {
+    b.ask(mut w, "Go")?
+    let asked = b.until(mut w, { s => last_frame(s).contains("approval_request") })?
+    let _ = w.approve(b.d, b.session, text_at(parse_json(last_frame(asked), "frame")?, "id"), approved, always)?
+    let _ = b.until(mut w, { s => !s.is_running })?
+    assert w.turn_of(b.session) is .None
+}
+
+test "a tool that is always allowed stays so in its session, until Stop, another mode or a restart" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_server(tmp.path())?
+        defer one.core.server.AppServer.close(move app)
+        provide { one.core.server.Services(move app.share_core()) } {
+            provide { one.core.server.Routes(move app.share_core(), move app.share_plugins()) } {
+                provide { LocalApi(std.sys.Fs.read_text("${tmp.path()}/data/owner.token")?.trim()), std.sys.Stdio.Capture } {
+                    let b = bench(tmp.path(), CAREFUL_CLAUDE, "options = { mode = \"approval-required\" }\n")?
+                    let settings = "driver = \"claude-code\"\ndevice = \"${b.d.trust.device_id}\"\ncwd = \"${b.root}/project\"\n"
+                    let made = post("/api/things", "{\"workspace\":${quoted(own_workspace(get("/api/shell/snapshot")?)?)},\"type\":\"session\",\"name\":\"Other\",\"toml\":${quoted(settings)}}")?
+                    let other = Bench { d: b.d.clone(), session: text_at(made, "id"), root: b.root.clone() }
+                    let w = Work.new()
+                    defer Work.stop(move w)
+
+                    b.asks(mut w, true, true)?
+                    // The next turn runs to its end with nobody there to answer.
+                    b.ask(mut w, "Again")?
+                    let second = b.until(mut w, { s => !s.is_running })?
+                    assert std.json.encode(second).split("approval_request").len() == 2
+                    assert std.sys.Fs.read_text("${b.root}/project/runs")? == "ran\nran\n"
+                    // Another session still asks, and a plain yes there is for once.
+                    other.asks(mut w, true, false)?
+                    other.asks(mut w, false, false)?
+
+                    // Stop counts between turns too.
+                    let _ = w.run(b.d, .SessionInterrupt { session_id: b.session.clone() })?
+                    b.asks(mut w, true, true)?
+                    assert Api.send(.Patch, "/api/things/${b.session}", "{\"toml\":${quoted("${settings}options = { mode = \"default\" }\n")}}")?.is_ok()
+                    b.asks(mut w, true, true)?
+                    // A restart starts with a new `Work`.
+                    let next = Work.new()
+                    defer Work.stop(move next)
+                    b.asks(mut next, true, false)?
+                }
+            }
+        }
+    }
+}

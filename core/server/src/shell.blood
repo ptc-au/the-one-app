@@ -199,7 +199,10 @@ pub fn Core.snapshot_json(mut c: Core, who: Who, active: Option<str>, asked_at: 
     let user = try { c.store.get_user(who.user_id)? } catch { e => fail store_fault(e) }
     let (devices, grants) = c.devices_json(who)?
     let own_url = c.memory.public_url.trim_matches("/")
-    let connect_hint = "one device --server ${if own_url.is_empty() { asked_at } else { own_url }}"
+    let server = if own_url.is_empty() { asked_at.clone() } else { own_url }
+    // Only this computer can use a loopback address, and it has a token already. Any other has to sign in first.
+    let is_here = server.starts_with("http://localhost") || server.starts_with("http://127.")
+    let connect_hint = if is_here { "one device --server ${server}" } else { "one login --server ${server} && one device --server ${server}" }
     "{\"user\":{\"name\":${quoted(user.name)}},\"workspaces\":${json_list(workspaces)},\"things\":${json_list(things)},\"members\":${json_list(members)},\"devices\":${json_list(devices)},\"grants\":${json_list(grants)},\"sessions\":${json_list(sessions)},\"archived_sessions\":${json_list(c.archived_sessions(who)?)},\"archived_things\":${json_list(c.archived_things(who, all)?)},\"connect_hint\":${quoted(connect_hint)},\"widgets\":${json_list(widgets)},\"catalog\":${c.catalog_json(who)?}}"
 }
 
@@ -222,11 +225,11 @@ pub fn Core.archived_sessions(mut c: Core, who: Who) -> Vec<str> needs { std.sys
     out
 }
 
-/// Something in the archive that isn't a session or a plain workspace. A folder is a workspace.
+/// Something in the archive that isn't a session: a Thing or a workspace.
 priv struct ArchivedThing { id: str, title: str, type_id: str, workspace_id: str, archived_at: i64, is_workspace: bool }
 
-/// The archived Things this person could restore, the last archived first. `seen` is what they see now: whoever may put a
-/// Thing back in a workspace sees that workspace.
+/// The archived Things and workspaces this person could restore, the last archived first. `seen` is what they see now:
+/// whoever may put something back in a workspace sees that workspace. One at the top has no `workspace_id`.
 pub fn Core.archived_things(mut c: Core, who: Who, seen: Vec<Node>) -> Vec<str> needs { std.sys.Fs } fails { Fault } {
     let old: Vec<ArchivedThing> = []
     let places = [n.id.clone() for n in seen if n.is_workspace]
@@ -237,7 +240,7 @@ pub fn Core.archived_things(mut c: Core, who: Who, seen: Vec<Node>) -> Vec<str> 
     }
     for w in try { c.store.list_workspaces()? } catch { e => fail store_fault(e) } {
         let place = w.parent_id ?? ""
-        if w.archived_at is .None || w.kind == PLAIN_WORKSPACE || c.runs_agents(w.kind) || !places.contains(place) { continue }
+        if w.archived_at is .None || c.runs_agents(w.kind) || (w.parent_id.is_some() && !places.contains(place)) { continue }
         old.push(ArchivedThing { id: w.id.clone(), title: w.name.clone(), type_id: w.kind.clone(), workspace_id: place.clone(), archived_at: w.archived_at ?? 0, is_workspace: true })
     }
     old.sort_by { (a: ArchivedThing, b: ArchivedThing) -> Ordering => b.archived_at.cmp(a.archived_at) }
@@ -245,7 +248,8 @@ pub fn Core.archived_things(mut c: Core, who: Who, seen: Vec<Node>) -> Vec<str> 
     for t in old {
         if out.len() == MAX_ARCHIVED { break }
         // What `restore` asks for.
-        if c.role_on_node(who.caller, t.id)? < c.role_to_restore(t.type_id, t.is_workspace) || c.role_on_node(who.caller, t.workspace_id)? < c.role_to_add(t.type_id) { continue }
+        if c.role_on_node(who.caller, t.id)? < c.role_to_restore(t.type_id, t.is_workspace) { continue }
+        if !t.workspace_id.is_empty() && c.role_on_node(who.caller, t.workspace_id)? < c.role_to_add(t.type_id) { continue }
         out.push("{\"id\":${quoted(t.id)},\"title\":${quoted(t.title)},\"type_id\":${quoted(t.type_id)},\"workspace_id\":${quoted(t.workspace_id)},\"archived_at\":${t.archived_at}}")
     }
     out

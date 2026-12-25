@@ -62,18 +62,29 @@ priv fn first_var(names: [str]) -> Option<str> needs { std.sys.Env } {
     .None
 }
 
-/// The server and token from the options, then the environment, then the token the server left on this computer.
-fn Args.server(a: Args) -> Server needs { std.sys.Env, std.sys.Fs } fails { Failure } {
+/// The server from the options, then the environment, then the one on this computer.
+fn Args.server_url(a: Args) -> str needs { std.sys.Env } fails { Failure } {
     let url = a.get("server") ?? first_var(["ONE_SERVER", "ONE_SERVER_URL"]) ?? DEFAULT_SERVER
     while url.ends_with("/") { url = url[0..url.len() - 1].clone() }
     if !is_private_link(url) { fail Failure { message: "${url} would send your sign-in unencrypted: use https" } }
-    let token = a.get("token") ?? ""
-    if token.is_empty() && !a.has("token-file") { token = first_var(["ONE_TOKEN", "ONE_SERVER_TOKEN"]) ?? "" }
+    url
+}
+
+/// The token from the options, then the environment, or `""`.
+fn Args.given_token(a: Args) -> str needs { std.sys.Env, std.sys.Fs } fails { Failure } {
+    if a.get("token") is .Some(token) && !token.is_empty() { return token }
+    if a.get("token-file") is .Some(path) { return (std.sys.Fs.read_text(path) ?? fail Failure { message: "can't read a sign-in token from ${path}" }).trim() }
+    first_var(["ONE_TOKEN", "ONE_SERVER_TOKEN"]) ?? ""
+}
+
+/// The server, with the token given for it, then the one `one login` kept, then the one a server left on this computer.
+fn Args.server(a: Args) -> Server needs { std.sys.Env, std.sys.Fs } fails { Failure } {
+    let url = a.server_url()?
+    let token = a.given_token()?
+    if token.is_empty() { token = kept_token(url)? }
     if token.is_empty() {
-        let path = a.get("token-file") ?? home_path(".local/share/one-v2/owner.token")
-        token = try { std.sys.Fs.read_text(path)?.trim() } catch {
-            _ => fail Failure { message: "no sign-in token: pass --token or --token-file, or set ONE_TOKEN (tried ${path})" },
-        }
+        let missing = Failure { message: "no sign-in token for ${url}: run `one login --server ${url}` first, or pass --token or --token-file" }
+        token = (std.sys.Fs.read_text(home_path(".local/share/one-v2/owner.token")) ?? fail missing).trim()
     }
     Server { url, token }
 }

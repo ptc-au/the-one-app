@@ -516,6 +516,12 @@ fn counter(mut v: ui.View<Msg>, count: str) {
     v.text_box("n", count, px(counter_room(mut v, count) - 10.0), .Hug, st)
 }
 
+/// Whether the card of an approval folds away some of what it would allow. Nobody can allow what they can't see.
+fn App.folded_ask(a: App, request: str) -> bool {
+    let key = "ask-$request"
+    match a.pages.get_view(key) { .Some(p) => p.lines > COMMAND_LINES && !a.unfolded.contains(key), .None => true }
+}
+
 fn approval_card(a: App, mut v: ui.View<Msg>, s: Session, open: Vec<u64>) {
     let x = s.approvals[open[0]]
     let w = ask_room(a)
@@ -552,7 +558,7 @@ fn approval_card(a: App, mut v: ui.View<Msg>, s: Session, open: Vec<u64>) {
         }
         v.row("go", ui.Box { w: .Fill, h: tall(v, BUTTON_H), gap: 8.0 }) { mut v =>
             wide_button(mut v, "Deny", .Plain, .Answer { request: x.id.clone(), allow: false }, true, "", a.lit())
-            wide_button(mut v, "Allow", .Main, .Answer { request: x.id.clone(), allow: true }, true, "", a.lit())
+            wide_button(mut v, "Allow", .Main, .Answer { request: x.id.clone(), allow: true }, !a.folded_ask(x.id), "", a.lit())
         }
     }
 }
@@ -798,7 +804,9 @@ fn round_button(mut v: ui.View<Msg>, key: str, name: str, label: str, lit: bool,
 
 // --- Sheets ---
 
-struct Choice { id: str, name: str, note: str, depth: u64 }
+/// `brief` is what a small chip calls it, where that isn't its name.
+struct Choice { id: str, name: str, note: str, depth: u64, brief: str = "" }
+fn Choice.called(c: Choice, small: bool) -> str { if small && !c.brief.is_empty() { c.brief.clone() } else { c.name.clone() } }
 
 /// What people call a choice that is not in the list any more, such as an agent that its device lost.
 fn App.word_for(a: App, slot: Slot, id: str) -> str {
@@ -871,16 +879,22 @@ fn device_choices(a: App) -> Vec<Choice> {
 fn mode_choices(modes: Vec<str>) -> Vec<Choice> { [Choice { id: m.clone(), name: mode_label(m), note: mode_note(m), depth: 0 } for m in modes] }
 
 fn model_choices(a: App, driver: str, device: str) -> Vec<Choice> {
-    let out: Vec<Choice> = [Choice { id: "", name: usual_model(a, driver, device), note: "", depth: 0 }]
-    for m in a.models(driver, device) { out.push(Choice { id: m.id.clone(), name: if m.title.is_empty() { m.id.clone() } else { m.title.clone() }, note: "", depth: 0 }) }
+    let usual = usual_model(a, driver, device)
+    let out: Vec<Choice> = [Choice { id: "", name: if usual.is_empty() { "Default" } else { "Default ($usual)" }, note: "", depth: 0, brief: brief_model(driver, usual) }]
+    for m in a.models(driver, device) {
+        let name = if m.title.is_empty() { m.id.clone() } else { m.title.clone() }
+        out.push(Choice { id: m.id.clone(), name: name.clone(), note: "", depth: 0, brief: brief_model(driver, name) })
+    }
     out
 }
-/// The model an agent takes by itself, where the server knows it.
+/// The Agent chip right above already says "Claude Code", so a small chip leaves "Claude" out of the model's name.
+fn brief_model(driver: str, name: str) -> str { if driver == "claude-code" && name.starts_with("Claude ") { name["Claude ".len()..name.len()].clone() } else { name.clone() } }
+/// The model an agent takes by itself, or empty when the server doesn't know it.
 fn usual_model(a: App, driver: str, device: str) -> str {
-    let .Some(i) = a.world.agent(driver, device) else { return "Default" }
+    let .Some(i) = a.world.agent(driver, device) else { return "" }
     let name = a.world.catalog[i].usual.trim()
     for m in a.world.catalog[i].models { if m.id == name && !m.title.is_empty() { name = m.title.clone() } }
-    if name.is_empty() || name.lower().starts_with("default") { "Default" } else { "Default ($name)" }
+    if name.is_empty() || name.lower().starts_with("default") { "" } else { name }
 }
 fn effort_choices(a: App, driver: str, device: str, model: str) -> Vec<Choice> {
     let out: Vec<Choice> = [Choice { id: "", name: "Default", note: "", depth: 0 }]
@@ -905,7 +919,9 @@ fn sheet_head(a: App, mut v: ui.View<Msg>, name: str, done: str) {
 fn chip(a: App, mut v: ui.View<Msg>, slot: Slot, name: str, now: str, w: f32, choices: Vec<Choice>) {
     let open = a.expanded == .Some(slot)
     let (shown, note) = (a.word_for(slot, now), "")
-    for c in choices { if c.id == now { shown = c.name.clone(); note = c.note.clone() } }
+    // Next to another chip there is no room for more than the name itself. VoiceOver always says all of it.
+    let seen = shown.clone()
+    for c in choices { if c.id == now { shown = c.name.clone(); note = c.note.clone(); seen = c.called(w < a.w / 2.0) } }
     let st = v.style(ui.Style { radius: 12.0, border_w: 1.0, border: .Some(tone(if open { FILL3 } else { RIM })), bg: .Some(tone(BAND)) })
     v.stack("chip-$name", ui.Box { style: st, w: px(w), h: tall(v, CHIP_H) }) { mut v =>
         press(mut v, name, ui.Style { radius: 12.0, pressed_bg: .Some(tone(SEL)) }, 0, .Expand { slot })
@@ -914,7 +930,7 @@ fn chip(a: App, mut v: ui.View<Msg>, slot: Slot, name: str, now: str, w: f32, ch
             v.decorative()
             v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
                 line(mut v, "n", name, w - 46.0, T2, 12.0)
-                line(mut v, "v", shown, w - 46.0, T1, 15.0, ui.FACE_MEDIUM)
+                line(mut v, "v", seen, w - 42.0, T1, 15.0, ui.FACE_MEDIUM)
             }
             icon(mut v, "c", if open { "chevron.up" } else { "chevron.down" }, 12.0)
         }

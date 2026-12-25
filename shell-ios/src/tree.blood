@@ -154,7 +154,7 @@ fn session_state(a: App, s: Session) -> (str, u32) {
 
 /// What a session waits for, where the words over it already say that it does.
 fn wanted_word(s: Session) -> str {
-    if s.waiting() > 1 { "${s.waiting()} requests" } else if s.ask is .Some(_) { "Secret" } else if !s.inquiries.is_empty() || s.status == "needs-input" { "Question" } else { "Approval" }
+    if s.waiting() > 1 { "${s.waiting()} requests" } else if s.ask is .Some(_) || s.asked_secret { "Secret" } else if !s.inquiries.is_empty() || s.status == "needs-input" { "Question" } else { "Approval" }
 }
 
 fn session_row(a: App, mut v: ui.View<Msg>, s: Session, w: f32, left: f32, told: bool) {

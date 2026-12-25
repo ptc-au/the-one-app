@@ -1,0 +1,562 @@
+/// New sessions, the search, files, approvals, signing in, and what stays put when something else is pressed.
+namespace one.shell
+
+fn unused(id: str, at: u64) -> Session { Session { id: id.clone(), workspace: "one", title: "New session", driver: "claude-code", device: "linux-box", status: "idle", updated_at: at } }
+
+test "Ctrl+N goes back to a session nobody used yet" {
+    let a = live_app()
+    a.world.sessions.push(unused("n1", 5))
+    a.world.sessions.push(unused("n2", 9))
+    a.settle()
+    for _ in 0..3 { send(mut a, .NewSession { workspace: "one", driver: "" }) }
+    // The newest one, and Core isn't asked for another.
+    assert a.areas[a.at].owner == "n2" && sent(a).is_empty() && a.fresh is .None
+    send(mut a, .PickSession { id: "n1" })
+    send(mut a, .NewSession { workspace: "one", driver: "" })
+    assert a.areas[a.at].owner == "n1" && sent(a).is_empty()
+    // With something else in front, its chat comes back.
+    send(mut a, .Show { view: .Settings })
+    send(mut a, .NewSession { workspace: "one", driver: "" })
+    assert a.areas[a.at].current() == .Some(.Chat { session: "n1" })
+    // Another agent that was asked for by name counts.
+    send(mut a, .NewSession { workspace: "one", driver: "codex" })
+    assert a.areas[a.at].owner == "n1" && sent(a) == "{\"action\":\"session.config\",\"id\":\"n1\",\"driver\":\"codex\"}\n"
+    // One in another workspace is no use here.
+    a.todo = []
+    send(mut a, .NewSession { workspace: "claims", driver: "" })
+    assert sent(a).contains("session.new") && sent(a).contains("\"id\":\"claims\"")
+}
+
+test "Ctrl+N makes a new session when every other one was used" {
+    let used: Vec<Session> = [
+        Session { title: "Plan", ..unused("x", 9) }, Session { status: "running", ..unused("x", 9) }, Session { has_earlier: true, ..unused("x", 9) }, Session { error: "no", ..unused("x", 9) }
+        Session { turns: [Turn { id: "1", role: "user", text: "hi" }], ..unused("x", 9) }, Session { queued: [Waiting { id: "q", text: "hi" }], ..unused("x", 9) }, Session { live_text: "h", ..unused("x", 9) }
+    ]
+    for s in used {
+        let a = live_app()
+        a.world.sessions.push(s.clone())
+        a.settle()
+        send(mut a, .NewSession { workspace: "one", driver: "" })
+        assert a.areas[a.at].owner != "x" && sent(a).contains("session.new")
+    }
+    // What is half written counts too.
+    let a = live_app()
+    a.world.sessions.push(unused("x", 9))
+    a.settle()
+    send(mut a, .PickSession { id: "x" })
+    a.insert(.Draft { session: "x" }, "half")
+    send(mut a, .NewSession { workspace: "one", driver: "" })
+    assert a.areas[a.at].owner != "x" && sent(a).contains("session.new")
+}
+
+fn thing_of(id: str, workspace: str, kind: str, name: str, url: str = "", toml: str = "") -> Thing { Thing { id: id.clone(), workspace: workspace.clone(), kind: kind.clone(), name: name.clone(), url: url.clone(), toml: toml.clone(), rev: .Some(1), device: "", private: false } }
+
+test "Agent Board in the search opens the board and not its workspace" {
+    let a = live_app()
+    a.world.workspaces.push(Workspace { id: "ab", name: "Agent Board", parent: "ptc", private: false })
+    a.world.things.push(thing_of("ab-widget", "ab", "widget", "Agent Board"))
+    a.world.things.push(thing_of("ab-data", "ab", "database", "Agent Board data"))
+    a.world.things.push(thing_of("ab-app", "ab", "server-service", "Agent Board", "/s/ab-app/"))
+    a.world.sessions.push(Session { title: "Agent Board colours", ..unused("talk", 9) })
+    a.settle()
+    let all = a.found("Agent Board")
+    assert all[0].title == "Agent Board" && all[1].title == "Agent Board"
+    assert all[0].note == "Service · Agent Board" && all[1].note == "Workspace"
+    assert all[0].msg is .OpenThing { id } && id == "ab-app" && all[1].msg is .Pick { id: w } && w == "ab"
+    // Its own widget and database aren't in the way, and nobody else's go missing.
+    for x in a.found("") { assert !(x.msg is .OpenThing { id } && (id == "ab-widget" || id == "ab-data")) }
+    for (query, want) in [("Checks", "checks"), ("builds.db", "builds-db"), ("claims.db", "trips")] { assert a.found(query)[0].msg is .OpenThing { id } && id == want }
+    send(mut a, .Search { on: true })
+    send(mut a, .Query { text: "agent board" })
+    send(mut a, .Run { i: 0 })
+    assert a.areas[a.at].current() is .Some(view) && view is .Web { key } && a.web[a.web_ix(key) ?? 0].thing == "ab-app"
+}
+
+// --- Files ---
+
+const NOTES: str = "blob = \"v1\"\nsize = 5\nmime = \"text/markdown\"\n"
+
+fn file_app(toml: str) -> App {
+    let a = live_app()
+    a.world.things.push(thing_of("f", "one", "file", "Notes.md", "", toml))
+    a.settle()
+    send(mut a, .OpenThing { id: "f" })
+    a
+}
+/// Types at the end of the file.
+fn add_text(mut a: App, text: str) {
+    let u = a.unit_ix("f") ?? 0
+    a.units[u].note.at = a.units[u].note.text.len()
+    a.units[u].note.mark = a.units[u].note.at
+    a.insert(.Note { thing: "f" }, text)
+}
+fn file_unit(a: App) -> Unit { a.units[a.unit_ix("f") ?? 0].clone() }
+fn file_rpc(tool: str, input: str) -> str { "{\"tool\":\"$tool\",\"thing_id\":\"f\",\"input\":$input}\n" }
+
+test "a text file opens with its text and saves it" {
+    let a = file_app(NOTES)
+    assert sent(a) == file_rpc("file_read", "{}") && !file_unit(a).ready
+    // Nothing can be typed before the text is here.
+    assert place_of(a, a.box_id() ?? ui.Id.none()) is .None
+    a.todo = []
+    take_action(mut a, "file.read", "f", 200, "{\"ok\":true,\"result\":{\"text\":\"# Hi\\n\",\"version\":\"v1\"}}")
+    assert file_unit(a).note.text == "# Hi\n" && !file_unit(a).is_dirty() && place_of(a, a.box_id() ?? ui.Id.none()) is .Some(_)
+    add_text(mut a, "key = [")
+    send(mut a, .SaveHere)
+    assert file_unit(a).problem.is_empty() && sent(a) == file_rpc("file_write", "{\"text\":\"# Hi\\nkey = [\",\"version\":\"v1\"}")
+    // Saved again while that is on its way, it goes after it, on top of the new version.
+    add_text(mut a, "1]")
+    send(mut a, .SaveHere)
+    a.todo = []
+    take_action(mut a, "file.write", "f", 200, "{\"ok\":true,\"result\":{\"version\":\"v2\",\"size\":12}}")
+    assert sent(a) == file_rpc("file_write", "{\"text\":\"# Hi\\nkey = [1]\",\"version\":\"v2\"}")
+    take_action(mut a, "file.write", "f", 200, "{\"ok\":true,\"result\":{\"version\":\"v3\",\"size\":14}}")
+    a.todo = []
+    with_rev(mut a, "f", "blob = \"v3\"\nsize = 14\nmime = \"text/markdown\"\n", 3)
+    assert !file_unit(a).is_dirty() && file_unit(a).note.text == "# Hi\nkey = [1]" && sent(a).is_empty()
+}
+
+test "a new file can be written in at once" {
+    let a = file_app("")
+    assert sent(a).is_empty() && file_unit(a).ready
+    add_text(mut a, "First words")
+    send(mut a, .SaveHere)
+    assert sent(a) == "{\"action\":\"thing.save\",\"id\":\"f\",\"toml\":\"blob = \\\"\\\"\\nsize = 0\\nmime = \\\"text/plain\\\"\\n\",\"revision\":1}\n"
+    a.todo = []
+    take_action(mut a, "thing.save", "f", 200, "{\"ok\":true}")
+    assert sent(a) == file_rpc("file_write", "{\"text\":\"First words\",\"version\":\"\"}") && file_unit(a).is_dirty()
+    take_action(mut a, "file.write", "f", 200, "{\"ok\":true,\"result\":{\"version\":\"v1\",\"size\":11}}")
+    assert !file_unit(a).is_dirty() && file_unit(a).problem.is_empty() && file_unit(a).version == "v1"
+}
+
+test "someone else's change to a file never gets lost, and neither does what was typed" {
+    let a = file_app(NOTES)
+    a.file_read("f", "one", "v1")
+    // Without anything typed, their text just shows.
+    a.todo = []
+    with_rev(mut a, "f", "blob = \"v2\"\nsize = 3\nmime = \"text/markdown\"\n", 2)
+    assert sent(a) == file_rpc("file_read", "{}")
+    a.file_read("f", "two", "v2")
+    assert file_unit(a).note.text == "two" && file_unit(a).theirs is .None
+    add_text(mut a, " mine")
+    send(mut a, .SaveHere)
+    a.todo = []
+    take_action(mut a, "file.write", "f", 502, "{\"ok\":false,\"error\":\"This file changed since you read it. Read it again first.\"}")
+    assert file_unit(a).problem.contains("changed") && file_unit(a).note.text == "two mine" && sent(a) == file_rpc("file_read", "{}")
+    a.file_read("f", "three", "v3")
+    assert file_unit(a).theirs is .Some(_) && file_unit(a).problem.is_empty()
+    // It is still there after a restart.
+    let b = again(a) { mut _w => () }
+    assert b.units[b.unit_ix("f") ?? 0].note.text == "two mine" && b.units[b.unit_ix("f") ?? 0].version == "v2"
+    let c = file_app(NOTES)
+    c.units = a.units.clone()
+    a.todo = []
+    send(mut a, .KeepMine { thing: "f" })
+    assert sent(a) == file_rpc("file_write", "{\"text\":\"two mine\",\"version\":\"v3\"}")
+    send(mut c, .UseTheirs { thing: "f" })
+    assert file_unit(c).note.text == "three" && !file_unit(c).is_dirty() && file_unit(c).version == "v3"
+}
+
+test "a file that isn't text says what it is, and has nothing to type in" {
+    let a = file_app("blob = \"v1\"\nsize = 2345678\nmime = \"image/png\"\n")
+    assert sent(a).is_empty()
+    let id = a.areas[a.at].view_id(a.areas[a.at].focused) ?? ui.Id.none()
+    assert place_of(a, id.child("about")) is .Some(_) && place_of(a, id.child("edit")) is .None
+    send(mut a, .SaveHere)
+    assert sent(a).is_empty() && file_unit(a).problem.is_empty()
+    assert size_word(2_345_678) == "2.3 MB" && size_word(1) == "1 byte" && size_word(999) == "999 bytes" && size_word(1500) == "1.5 KB"
+}
+
+// --- Approvals ---
+
+fn open_tool(id: str, command: str) -> Turn {
+    Turn { id: id.clone(), role: "tool", kind: "tool", text: command.clone(), at: 1000, tool: .Some(Tool { call_id: "toolu_$id", name: "Bash", kind: "command", title: command.clone(), status: "running", input: "{\"command\":\"$command\"}" }) }
+}
+fn ask_of(id: str) -> Approval { Approval { id: id.clone(), kind: "command", title: "Run a command", command: "", detail: "", tool: "Bash" } }
+fn note_of(s: Session, card: Approval) -> str {
+    let page = lay_session(s, 600.0, 1, Reading { open: [], full: [], widths: Widths.guess(), card: .Some(card.clone()) })
+    for b in page.blocks { if b.kind is .Fold { note, .. } { return note.clone() } }
+    "no row"
+}
+
+test "the activity row names the command that the card asks for" {
+    let s = Session { id: "x", workspace: "one", title: "X", driver: "claude-code", device: "", status: "needs-approval", turns: [Turn { id: "0", role: "user", text: "Go" }, open_tool("1", "make a"), open_tool("2", "make b"), open_tool("3", "make c")] }
+    for (n, want) in [("1", "make a"), ("2", "make b"), ("3", "make c")] {
+        // By the call it names, by its own id, by the same input, and by the command.
+        for x in [Approval { call_id: "toolu_$n", ..ask_of("a") }, ask_of("4:toolu_$n"), Approval { detail: "{\"command\":\"$want\"}", ..ask_of("a") }, Approval { command: want.clone(), ..ask_of("a") }] {
+            s.approvals = [x.clone()]
+            assert note_of(s, x) == want
+            assert s.awaits(1) == (n == "1") && s.awaits(2) == (n == "2") && s.awaits(3) == (n == "3")
+        }
+    }
+    // Nothing is better than the name of another command.
+    for x in [ask_of("a"), Approval { call_id: "gone", command: "make b", ..ask_of("a") }] { s.approvals = [x.clone()]; assert note_of(s, x).is_empty() && !s.awaits(1) && !s.awaits(3) }
+}
+
+test "the activity row moves on with the card" {
+    let a = live_app()
+    let i = session_at(a, "s2")
+    a.world.sessions[i].turns = [Turn { id: "0", role: "user", text: "Go" }, open_tool("1", "make a"), open_tool("2", "make b")]
+    a.world.sessions[i].approvals = [Approval { call_id: "toolu_1", ..ask_of("a1") }, Approval { call_id: "toolu_2", ..ask_of("a2") }]
+    send(mut a, .PickSession { id: "s2" })
+    assert a.pages[0].card == "a1"
+    a.now += CARD_WAIT
+    send(mut a, .Approve { session: "s2", request: "a1", allow: true })
+    assert a.pages.len() == 1 && a.pages[0].card == "a2"
+    let note = ""
+    for b in a.pages[0].blocks { if b.kind is .Fold { note: n, .. } { note = n.clone() } }
+    assert note == "make b"
+}
+
+test "the button that keeps allowing says what it allows" {
+    for (tool, want) in [("Bash", "Allow all Bash"), ("Edit", "Allow all Edit"), ("shell", "Allow all Shell"), ("mcp__one__gmail_send", "Allow all gmail_send"), ("", "Always allow"), ("Install the new build", "Always allow")] {
+        assert always_label(Approval { tool: tool.clone(), ..ask_of("a") }) == want
+    }
+    let w = try { World.parse("{\"workspaces\":[],\"sessions\":[{\"id\":\"s\",\"approvals\":[{\"id\":\"4:r\",\"tool\":\"Bash\",\"tool_id\":\"toolu_1\",\"title\":\"Run a command\"}]}]}")? } catch { Failure { .. } => World {} }
+    assert w.sessions[0].approvals[0].tool == "Bash" && w.sessions[0].approvals[0].call_id == "toolu_1"
+}
+
+test "Allow looks different until it can be pressed" {
+    let a = live_app()
+    send(mut a, .PickSession { id: "s2" })
+    assert a.is_cooling() && allow_inks(a.is_cooling()) == (FILL3, T2, EDGE)
+    send(mut a, .ApproveHere { i: 2 })
+    assert sent(a).is_empty()
+    a.now += CARD_WAIT
+    assert !a.is_cooling() && allow_inks(a.is_cooling()) == (T1, BG, FILL3)
+    send(mut a, .ApproveHere { i: 2 })
+    assert sent(a).contains("session.approve")
+}
+
+// --- Signing in ---
+
+fn locked_app() -> App {
+    let a = App.start(World {})
+    a.server = "http://127.0.0.1:8780"
+    a.link = .Connecting
+    a.now = NOW
+    a
+}
+
+test "without a token the window asks for one, and connects with it" {
+    let a = locked_app()
+    assert !a.needs_token() && place_of(a, token_field()) is .None
+    let etag = ""
+    let refused = Answer { job: .Snapshot { etag: "", active: .None, offset: 0 }, status: 401, text: "{\"ok\":false,\"error\":\"sign in first\"}", etag: "" }
+    assert take_snapshot(mut a, refused, mut etag) && a.needs_token() && a.wants_keys && place_of(a, token_field()) is .Some(_)
+    // Ready to be typed in at once, and Enter signs in.
+    let cmds = ui.Cmds.new<Msg>()
+    a.update(.Tick, mut cmds)
+    a.keys = token_field()
+    a.insert(.Token, " tok-1\n")
+    keys_on(mut a, token_field(), .Enter)
+    assert a.token_busy && a.todo.len() == 1 && a.todo[0] is .UseToken { token, .. } && token == "tok-1"
+    // One that is no good says so, and what was typed stays.
+    a.todo = []
+    assert !a.took_token(401, "{\"error\":\"this sign-in has ended\"}") && a.needs_token() && a.token_problem.contains("doesn't work") && !a.token.text.is_empty()
+    send(mut a, .TokenDone)
+    assert a.took_token(200, "{}") && !a.needs_token() && a.has_token && a.token.text.is_empty() && place_of(a, token_field()) is .None
+    // It is in nothing that is kept.
+    assert !a.keep().contains("tok-1")
+}
+
+test "a token that can't be right is never sent" {
+    for (token, server, word) in [("", "https://one.example", "Paste"), ("two words", "https://one.example", "one word"), ("fine", "http://one.example", "https")] {
+        let a = locked_app()
+        a.server = server.clone()
+        a.refused = true
+        a.insert(.Token, token)
+        send(mut a, .TokenDone)
+        assert a.todo.is_empty() && a.token_problem.contains(word)
+    }
+}
+
+test "signing out clears the window, and signing in brings the tabs and drafts back" {
+    let a = live_app()
+    send(mut a, .PickSession { id: "s3" })
+    a.insert(.Draft { session: "s3" }, "half")
+    let world = a.world.clone()
+    a.sign_off()
+    assert a.needs_token() && a.world.sessions.is_empty() && a.chats.is_empty() && place_of(a, token_field()) is .Some(_)
+    assert a.took_token(200, "{}")
+    a.world = move world
+    let text = std.mem.take(mut a.kept)
+    a.areas = []
+    a.restore(text)
+    a.link = .Live
+    a.settle()
+    assert a.areas[a.at].owner == "s3" && chat_of(a, "s3").draft.text == "half"
+}
+
+test "the token file is only for the person whose computer it is" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("one-shell")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("ONE_DATA_DIR", tmp.path())])?) } {
+            let server = "http://127.0.0.1:8780"
+            assert read_token(server).is_empty() && save_token(server, "tok-1") && read_token(server) == "tok-1"
+            assert std.sys.Fs.lstat(token_path(server))?.mode & 0o777 == 0o600
+            // Each server has its own.
+            assert read_token("http://127.0.0.1:9999").is_empty()
+            assert save_token(server, "tok-2") && read_token(server) == "tok-2"
+            drop_token(server)
+            assert read_token(server).is_empty()
+        }
+    }
+}
+
+test "saving instructions without a connected computer shows the way to connect one" {
+    let a = live_app()
+    send(mut a, .EditThing { id: "agents" })
+    let id = a.areas[a.at].view_id(a.areas[a.at].focused) ?? ui.Id.none()
+    a.units[a.unit_ix("agents") ?? 0].problem = "Something else"
+    assert place_of(a, id.child("problem").child("connect")) is .None
+    a.units[a.unit_ix("agents") ?? 0].problem = NOT_A_DEVICE.clone()
+    let go = id.child("problem").child("connect")
+    assert place_of(a, go) is .Some(_)
+    provide { ui.WindowHost } { host_press(mut a, go) }
+    assert a.areas[a.at].current() == .Some(.Devices) && a.opened.contains("add-device")
+}
+
+// --- What stays put ---
+
+test "pressing the row of what is already open keeps the keyboard in it" {
+    let a = live_app()
+    send(mut a, .OpenThing { id: "skill" })
+    let box = a.box_id() ?? ui.Id.none()
+    a.keys = box
+    let cmds = ui.Cmds.new<Msg>()
+    a.update(.OpenThing { id: "skill" }, mut cmds)
+    let to = ui.Id.none()
+    ui.Cmds.drain(mut cmds) { move c => if c is .Focus { key } { to = key } }
+    assert to == box
+}
+
+test "code and a terminal light up the session or workspace they are in" {
+    let a = live_app()
+    send(mut a, .PickSession { id: "s1" })
+    assert a.lit() == "s1"
+    send(mut a, .TermHere)
+    assert a.areas[a.at].current() is .Some(t) && t is .Terminal { .. } && a.lit() == "s1"
+    send(mut a, .Show { view: .Diff { repo: "/r" } })
+    assert a.lit() == "s1"
+    send(mut a, .Pick { id: "family" })
+    send(mut a, .TermHere)
+    assert a.lit() == "family"
+    // A repo has a row of its own in its workspace.
+    send(mut a, .Pick { id: "one" })
+    send(mut a, .OpenThing { id: "repo" })
+    assert a.lit() == "repo"
+}
+
+test "a folder that isn't there says so" {
+    let (a, id) = code_page(700.0, 1, 0)
+    let n = a.repo_ix("/r") ?? 0
+    a.repos[n].files = []
+    assert place_of(a, id.child("clean").child("at")) is .None
+    a.repos[n].missing = true
+    assert place_of(a, id.child("clean").child("at")) is .Some(_)
+}
+
+test "only pages of others have a bar with their address" {
+    let a = live_app()
+    a.w = 1440.0
+    send(mut a, .Pick { id: "one" })
+    send(mut a, .OpenThing { id: "builds" })
+    let g = a.areas[a.at].focused
+    let id = a.areas[a.at].view_id(g) ?? ui.Id.none()
+    let i = a.web.len() - 1
+    a.web[i].tab = "t1"
+    a.web[i].can_back = true
+    let own = a.pages()[0].2
+    assert place_of(a, id.child("tools")) is .None && own == a.h - BAND_H
+    // What the bar had is in the tab's menu.
+    let tab = match a.areas[a.at].pane(g) { .Some(p) => p.active, .None => 0u64 }
+    send(mut a, .OpenMenu { menu: Menu { kind: .Tab, group: g, tab } })
+    let labels = [c.label.clone() for c in a.menu_choices()]
+    assert labels.contains("Reload") && labels.contains("Back")
+    // Ctrl+L still asks for an address, and it goes again when that is over.
+    send(mut a, .CloseMenu)
+    send(mut a, .AddressHere)
+    assert place_of(a, id.child("tools")) is .Some(_) && a.pages()[0].2 == own - TOOL_H
+    a.web[i].typing = false
+    a.web[i].problem = "It crashed"
+    assert place_of(a, id.child("tools").child("reload")) is .Some(_)
+    a.web[i].problem = ""
+    a.web[i].url = "https://example.com/"
+    assert place_of(a, id.child("tools")) is .Some(_) && a.pages()[0].2 == own - TOOL_H
+}
+
+// --- Before the first deploy ---
+
+test "only a tab of a Thing goes without its address" {
+    let a = live_app()
+    send(mut a, .OpenThing { id: "builds" })
+    assert !a.has_bar(0)
+    a.open_web("", "New Tab", "https://example.com/")
+    assert a.has_bar(1)
+    for url in ["${a.server}/health", a.server.clone(), "${a.server}/things/builds/"] { a.web[1].url = url.clone(); assert a.has_bar(1) }
+    a.web[0].url = "https://example.com/"
+    assert a.has_bar(0)
+    // A second look at a Thing is still that Thing's.
+    let b = live_app()
+    send(mut b, .PickSession { id: "s1" })
+    send(mut b, .OpenThing { id: "builds" })
+    send(mut b, .SplitHere)
+    assert b.web.len() == 2 && b.web[1].thing == "builds" && b.web[1].home == b.web[0].home && !b.has_bar(1)
+}
+
+fn ticket_page(c: str) -> str { "/s/builds/~${std.text.join([c.clone() for _ in 0..64], "")}/" }
+
+test "a Thing that is open in a tab gets no second one" {
+    let a = live_app()
+    let i = a.world.thing_ix("builds") ?? 0
+    a.world.things[i].url = ticket_page("a")
+    send(mut a, .OpenThing { id: "builds" })
+    let key = a.web[0].key
+    // Every snapshot may bring a new ticket, and the page may be deeper in.
+    a.world.things[i].url = ticket_page("b")
+    a.web[0].url = "${a.web[0].url}inbox"
+    send(mut a, .Show { view: .Settings })
+    send(mut a, .OpenThing { id: "builds" })
+    assert a.web.len() == 1 && a.areas[a.at].current() is .Some(view) && view is .Web { key: shown } && shown == key && a.lit() == "builds"
+    // A plain tab that went there by its address counts too.
+    a.web[0].thing = ""
+    send(mut a, .Show { view: .Settings })
+    send(mut a, .OpenThing { id: "builds" })
+    assert a.web.len() == 1 && a.has_bar(0)
+}
+
+test "the widgets' window says when it is offline or signed out" {
+    let a = locked_app()
+    let state = ui.key("widgets").child("state")
+    let ids: Vec<ui.Id> = [state, state.child("open")]
+    assert a.widgets_state() is .None
+    let etag = ""
+    let answer = Answer { job: .Snapshot { etag: "", active: .None, offset: 0 }, status: 401, text: "{}", etag: "" }
+    assert take_snapshot(mut a, answer, mut etag) && a.widgets_state() == .Some("Sign in to the One App")
+    for r in places(a, ids, draw_widgets) { assert r.w > 0.0 }
+    let b = locked_app()
+    assert take_snapshot(mut b, Answer { status: 0, text: "", ..answer.clone() }, mut etag) && b.widgets_state() == .Some("Offline")
+    for r in places(b, ids, draw_widgets) { assert r.w > 0.0 }
+    // The same after it had worked.
+    let c = live_app()
+    assert c.widgets_state() is .None && take_snapshot(mut c, answer, mut etag) && c.widgets_state() == .Some("Sign in to the One App") && !c.needs_token()
+    assert take_snapshot(mut c, Answer { status: 0, ..answer.clone() }, mut etag) && c.widgets_state() == .Some("Offline")
+    let _ = take_snapshot(mut c, Answer { status: 304, ..answer.clone() }, mut etag)
+    assert c.widgets_state() is .None && places(c, ids, draw_widgets)[0].w < 0.0
+}
+
+test "the server on the sign-in screen can be another one" {
+    for (typed, want) in [(" one.example/ ", "https://one.example"), ("localhost:8780", "http://localhost:8780"), ("http://127.0.0.1:9//", "http://127.0.0.1:9"), ("", ""), ("https://", ""), ("two words", ""), ("ftp://one.example", "")] { assert tidy_server(typed) == want }
+    let a = locked_app()
+    a.refused = true
+    let form = ui.key("root").child("sign-in").child("form")
+    assert place_of(a, form.child("server").child("field")) is .Some(_) && place_of(a, form.child("hint")) is .Some(_)
+    a.insert(.Token, "tok-1")
+    send(mut a, .ServerText { text: "http://one.example" })
+    send(mut a, .TokenDone)
+    assert a.todo.is_empty() && a.token_problem.contains("https")
+    send(mut a, .ServerText { text: "one.example" })
+    assert a.token_problem.is_empty()
+    send(mut a, .TokenDone)
+    assert a.todo.len() == 1 && a.todo[0] is .UseToken { server, token } && server == "https://one.example" && token == "tok-1"
+    // It only counts once that server takes the token.
+    assert a.server == "http://127.0.0.1:8780"
+}
+
+test "a notice stays inside the pane that has the focus" {
+    let a = live_app()
+    send(mut a, .PickSession { id: "s1" })
+    for view in [ViewRef.Settings, ViewRef.Devices] {
+        send(mut a, .Show { view: view.clone() })
+        send(mut a, .SplitHere)
+    }
+    a.notice = "Could not start a shell, and this goes on for long enough that it takes more than one line in any pane"
+    let panes = a.rects()
+    assert panes.len() > 1
+    for (group, r) in panes {
+        send(mut a, .FocusPane { group })
+        let .Some(at) = place_of(a, ui.key("root").child("notice").child("card")) else { assert false; return }
+        assert at.x >= r.x && at.x + at.w <= r.x + r.w
+    }
+}
+
+test "the model menu ticks an effort when none was picked" {
+    let a = live_app()
+    no_secret(mut a)
+    send(mut a, .PickSession { id: "s1" })
+    for (effort, want) in [("", "Default"), ("high", "High")] {
+        a.world.sessions[session_at(a, "s1")].effort = effort.clone()
+        send(mut a, .OpenMenu { menu: Menu { kind: .Model, group: a.areas[a.at].focused, session: "s1" } })
+        let rows = a.menu_choices()
+        let head = rows.find_index({ x => x.label == "Effort" }) ?? 0
+        assert head > 0 && [x.label.clone() for x in rows[head..rows.len()].to_vec() if x.on] == [want.clone()]
+    }
+}
+
+/// An edit whose first change is after eight lines that stay.
+fn far_edit(more: u64) -> Approval {
+    let diff = "@@ -1,9 +1,9 @@"
+    for i in 0..8u64 { diff.push("\n same $i") }
+    diff.push("\n-old\n+new")
+    for i in 0..more { diff.push("\n+more $i") }
+    Approval { id: "far", kind: "edit", title: "Edit a file", command: "", detail: "", tool: "Edit", files: [FileEdit { path: "a.rs", added: 1 + more, removed: 1, diff }] }
+}
+
+fn far_app() -> App {
+    let a = live_app()
+    a.world.sessions[session_at(a, "s2")].approvals = [far_edit(20)]
+    send(mut a, .PickSession { id: "s2" })
+    a.now += CARD_WAIT
+    a
+}
+
+test "a long change opens at what changes, and is only allowed once all of it showed" {
+    let a = live_app()
+    let lines = asked_lines(a, far_edit(20), 600.0)
+    let part = glimpse(lines, 6)
+    assert part.len() == 6 && whole_line(part[0]) == "a.rs" && part[2].mark == '-' && part[3].mark == '+'
+    assert glimpse(lines, lines.len()).len() == lines.len()
+    a = far_app()
+    assert a.hides("s2", "far")
+    for i in [1u64, 2] { send(mut a, .ApproveHere { i }); assert sent(a).is_empty() && chat_of(a, "s2").problem == SHOW_FIRST }
+    let b = far_app()
+    send(mut b, .ApproveHere { i: 0 })
+    assert sent(b).contains("\"allow\":false")
+    provide { ui.WindowHost } { host_press(mut a, in_chat(a, ["foot", "approval-far", "more"])) }
+    assert !a.hides("s2", "far") && chat_of(a, "s2").problem.is_empty()
+    provide { ui.WindowHost } { host_press(mut a, in_chat(a, ["foot", "approval-far", "go", "allow"])) }
+    assert sent(a).contains("\"request\":\"far\",\"allow\":true")
+}
+
+test "every call that waits for an answer counts as waiting" {
+    let s = Session { id: "x", workspace: "one", title: "X", driver: "claude-code", device: "", status: "needs-approval", turns: [Turn { id: "0", role: "user", text: "Go" }, open_tool("1", "make a"), open_tool("2", "make a")] }
+    let same = Approval { command: "make a", ..ask_of("a") }
+    let gone = Approval { call_id: "gone", ..ask_of("b") }
+    let pairs: Vec<Vec<Approval>> = [[Approval { call_id: "toolu_1", ..ask_of("a") }, Approval { call_id: "toolu_2", ..ask_of("b") }], [same.clone(), Approval { id: "b", ..same.clone() }], [same.clone(), gone.clone()]]
+    for pair in pairs {
+        s.approvals = pair.clone()
+        assert title_of(s) == "Waiting to run 2 commands"
+    }
+    s.approvals = [Approval { call_id: "toolu_1", ..ask_of("a") }]
+    assert title_of(s) == "Running 1 command, waiting to run 1 command"
+}
+fn title_of(s: Session) -> str {
+    for b in lay_session(s, 600.0, 1, Reading { open: [], full: [], widths: Widths.guess() }).blocks { if b.kind is .Fold { title, .. } { return title.clone() } }
+    ""
+}
+
+test "a binary file in the changes says so" {
+    let files = parse_diff("diff --git a/a.png b/a.png\nindex 1..2 100644\nBinary files a/a.png and b/a.png differ\ndiff --git a/b.txt b/b.txt\n@@ -1 +1 @@\n-Binary files old\n+Binary files new\n")
+    assert files.len() == 2 && files[0].binary && files[0].rows.is_empty() && !files[1].binary && files[1].rows.len() == 2
+    assert new_file("x.bin", "a\0b").binary && !new_file("x.txt", "").binary
+    let a = live_app()
+    send(mut a, .OpenThing { id: "repo" })
+    a.repos[0].files = move files
+    a.repos[0].ready = true
+    let notice = (a.areas[a.at].view_id(a.areas[a.at].focused) ?? ui.Id.none()).child("body").child("no-lines")
+    assert place_of(a, notice) is .Some(_)
+    a.repos[0].at = 1
+    assert place_of(a, notice) is .None
+}

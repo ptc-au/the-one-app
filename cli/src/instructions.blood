@@ -64,7 +64,8 @@ priv fn things_in(workspace: str, thing_type: str) -> Vec<std.json.Value> needs 
 priv fn signed_text(d: Device, thing: std.json.Value, tool: str) -> std.json.Value needs { Api, one.core.crypto.Sodium } fails { Failure } {
     let (id, name) = (text_at(thing, "id"), text_at(thing, "name"))
     let answer = call_tool(tool, id, "{}") catch { Failure { message } => fail Failure { message: "Left out '${name}': ${message}" } }
-    if answer.get_first_view("signed") is .Some(signed) {
+    // `signed` is null for one that nobody saved yet.
+    if answer.get_first_view("signed") is .Some(signed) && !(signed is .Null) {
         let payload = signed.get("payload") ?? std.json.object().finish()
         if text_at(payload, "thing_id") != id || text_at(payload, "type") != text_at(thing, "type") { fail Failure { message: "Left out '${name}': it was signed for another Thing" } }
         let author = match signed.get_first_view("signature") { .Some(s) => text_at(s, "author_pub_key"), .None => "" }

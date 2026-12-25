@@ -27,8 +27,9 @@ pub struct Tool {
 }
 /// `kind` is `text`, `thinking`, `tool`, `approval`, `notice` or `error`.
 pub struct Turn { id: str = "", role: str, kind: str = "text", text: str, at: u64 = 0, tool: Option<Tool> = .None }
-/// `files` are the changes it asks to make, when it is an edit.
-pub struct Approval { id: str, kind: str, title: str, command: str, detail: str, files: Vec<FileEdit> = [] }
+/// `files` are the changes it asks to make, when it is an edit. `call_id` is the tool call it is about, when Core says, and
+/// `tool` what the agent calls that tool.
+pub struct Approval { id: str, kind: str, title: str, command: str, detail: str, files: Vec<FileEdit> = [], call_id: str = "", tool: str = "" }
 /// One question of an agent, with answers to pick from.
 pub struct Query { text: str, head: str = "", options: Vec<(str, str)> = [], many: bool = false }
 /// Everything an agent asks in one go.
@@ -118,6 +119,11 @@ pub struct World {
     connect_hint: str = ""
     /// The archived sessions the person can bring back, with only their names. `updated_at` is when each was archived.
     archived: Vec<Session> = []
+    /// The archived Things the person can bring back, the last archived first.
+    archived_things: Vec<Gone> = []
+    /// Demo only: what was deleted, whole.
+    bin: Vec<Thing> = []
+    bin_spaces: Vec<Workspace> = []
 }
 
 pub const ROLES: [str; 4] = ["viewer", "member", "editor", "admin"]
@@ -186,7 +192,7 @@ fn read_session(r: std.json.Value) -> Session {
         approvals: each(r, "approvals", |x| {
             let title = text_at(x, "title")
             let kind = text_at(x, "kind")
-            Approval { id: text_at(x, "id"), kind: if kind.is_empty() { "other" } else { kind.clone() }, title: if title.is_empty() { text_at(x, "tool") } else { title.clone() }, command: loose_at(x, "command"), detail: loose_at(x, "detail"), files: edits_in(x, kind == "edit") }
+            Approval { id: text_at(x, "id"), kind: if kind.is_empty() { "other" } else { kind.clone() }, title: if title.is_empty() { text_at(x, "tool") } else { title.clone() }, command: loose_at(x, "command"), detail: loose_at(x, "detail"), files: edits_in(x, kind == "edit"), call_id: if text_at(x, "call_id").is_empty() { text_at(x, "tool_id") } else { text_at(x, "call_id") }, tool: text_at(x, "tool") }
         })
         quizzes: each(r, "questions", |x| Quiz { id: text_at(x, "id"), parts: each(x, "questions", |q| Query {
             text: text_at(q, "question"), head: text_at(q, "header"), many: flag_at(q, "multi_select") || flag_at(q, "multiSelect")
@@ -275,6 +281,7 @@ pub fn World.parse(text: str) -> World fails { Failure } {
         })
         sessions: each(v, "sessions", read_session)
         archived: each(v, "archived_sessions", read_session)
+        archived_things: each(v, "archived_things", |r| Gone { id: text_at(r, "id"), workspace: text_at(r, "workspace_id"), title: text_at(r, "title"), at: count_at(r, "archived_at") })
         catalog: each(v, "catalog", |r| Offer {
             device: text_at(r, "device"), driver: text_at(r, "driver"), title: text_at(r, "title"), ready: flag_at(r, "ready"), problem: text_at(r, "problem")
             modes: words_at(r, "modes"), default_model: text_at(r, "default_model")
@@ -391,11 +398,22 @@ pub fn World.pretend(mut w: World, action: std.json.Value, now: u64) {
         "session.unarchive" => {
             for s in w.archived { if s.id == id { w.sessions.push(s.clone()) } }
             w.archived.retain({ s => s.id != id })
+            for t in w.bin { if t.id == id { w.things.push(t.clone()) } }
+            w.bin.retain({ t => t.id != id })
+            w.archived_things.retain({ t => t.id != id })
+            for x in w.bin_spaces { if x.id == id { w.workspaces.push(x.clone()) } }
+            w.bin_spaces.retain({ x => x.id != id })
         }
         "workspace.rename" => for x in mut w.workspaces { if x.id == id { x.name = text_at(action, "name") } }
         "thing.rename" => for t in mut w.things { if t.id == id { t.name = text_at(action, "name") } }
-        "workspace.delete" => w.workspaces.retain({ x => x.id != id })
-        "thing.delete" => w.things.retain({ t => t.id != id })
+        "workspace.delete" => {
+            for x in w.workspaces { if x.id == id { w.bin_spaces.push(x.clone()) } }
+            w.workspaces.retain({ x => x.id != id })
+        }
+        "thing.delete" => {
+            for t in w.things { if t.id == id { w.bin.push(t.clone()); w.archived_things.push(Gone { id: id.clone(), workspace: t.workspace.clone(), title: t.name.clone(), at: now }) } }
+            w.things.retain({ t => t.id != id })
+        }
         "workspace.new" => w.workspaces.push(Workspace { id: "made-${w.workspaces.len()}", name: text_at(action, "name"), parent: id, private: false })
         "thing.new" => {
             let name = text_at(action, "name")

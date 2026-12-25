@@ -323,7 +323,7 @@ test "no letter of a change lies under the scrollbar" {
 
 fn has_bar(a: App, g: u64) -> bool { place_of(a, (a.areas[a.at].view_id(g) ?? ui.Id.none()).child("chat").child("find")) is .Some(_) }
 
-test "the search bar is only in the pane that is used" {
+test "the search bar stays in the pane where the search was started" {
     let a = live_app()
     send(mut a, .PickSession { id: "s3" })
     let left = a.areas[a.at].focused
@@ -333,8 +333,15 @@ test "the search bar is only in the pane that is used" {
     send(mut a, .FindHere)
     assert has_bar(a, left) && !has_bar(a, right)
     send(mut a, .FocusPane { group: right })
+    assert has_bar(a, left) && !has_bar(a, right)
+    // Ctrl+F in the other one is what moves it.
+    send(mut a, .FindHere)
     assert !has_bar(a, left) && has_bar(a, right)
-    // With the keyboard in a pane that shows something else, it stays with the first.
+    send(mut a, .FocusPane { group: left })
+    assert !has_bar(a, left) && has_bar(a, right)
+    send(mut a, .FindHere)
+    // With the keyboard in a pane that shows something else, it stays there too.
+    send(mut a, .FocusPane { group: right })
     send(mut a, .Show { view: .Settings })
     let other = a.areas[a.at].focused
     if other != left && other != right { assert has_bar(a, left) && !has_bar(a, right) }
@@ -376,7 +383,7 @@ test "a model goes by its name, whichever id it was kept under" {
     for n in 0..a.world.catalog.len() { a.world.catalog[n].models.push(Model { id: "h45", title: "Claude Haiku 4.5", efforts: ["low"] }) }
     assert label_of(mut a, "claude-haiku-4-5") == "Claude Haiku 4.5" && a.efforts(a.world.sessions[i]) == ["low"]
     let rows = menu_rows(a, Menu { kind: .Model, group: 1, session: "s3" }, a.areas[a.at].panes()[0])
-    assert [x.label.clone() for x in rows if x.on] == ["Claude Code", "Claude Haiku 4.5"] && rows.find_index({ x => x.label == "Default (Claude Opus 5.6)" }) is .Some(_)
+    assert [x.label.clone() for x in rows if x.on] == ["Claude Code", "Claude Haiku 4.5", "Default"] && rows.find_index({ x => x.label == "Default (Claude Opus 5.6)" }) is .Some(_)
     assert label_of(mut a, "gpt-5.2-codex") == "gpt-5.2-codex" && label_of(mut a, "") == "Claude Code"
 }
 

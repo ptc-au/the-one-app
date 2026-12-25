@@ -88,14 +88,14 @@ fn nav_bar(a: App, mut v: ui.View<Msg>, name: str, under: str, told: bool, ends:
 /// What is wrong, under the top of a page. `told` is when the page itself says how the connection is, which once is
 /// enough for.
 fn banners(a: App, mut v: ui.View<Msg>, told: bool) {
-    if a.link == .SignIn && !a.server.is_empty() && a.typing == .Nothing && !told { sign_in(a, mut v) }
+    if a.link == .SignIn && !a.server.is_empty() && !told { sign_in(a, mut v) }
     if !a.notice.is_empty() && !(told && a.topic == .Link) { notice(a, mut v) }
 }
 
 /// About how high `banners` is on a page that doesn't say itself how the connection is.
 fn banners_h(a: App, mut v: ui.View<Msg>) -> f32 {
     let out: f32 = 0.0
-    if a.link == .SignIn && !a.server.is_empty() && a.typing == .Nothing { out += TOUCH + 12.0 }
+    if a.link == .SignIn && !a.server.is_empty() { out += TOUCH + 12.0 }
     if !a.notice.is_empty() { out += std.num.max(words_h(mut v, a.notice, a.w - SIDE - 62.0, 15.0, ui.FACE_REGULAR) + 20.0, TOUCH) }
     out
 }

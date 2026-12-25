@@ -719,9 +719,18 @@ fn App.go(mut a: App, place: Place, id: str) {
     a.person = ""
     if place == .Root { a.trail = [] }
     else if a.here() != place || a.here_id() != id { a.trail.push(Spot { place, id: id.clone() }) }
-    if place == .Workspace { a.workspace = id.clone() }
     if a.topic == .App { a.notice = "" }
     a.open_session(if place == .Session { id.clone() } else { "" })
+    a.settle_in()
+}
+
+/// A new session starts in the workspace that is open, or in the one of the session that is.
+fn App.settle_in(mut a: App) {
+    match a.here() {
+        .Workspace => a.workspace = a.here_id()
+        .Session => if a.current() is .Some(i) { a.workspace = a.world.sessions[i].workspace.clone() }
+        _ => ()
+    }
 }
 
 fn App.back(mut a: App) {
@@ -744,6 +753,7 @@ fn App.back(mut a: App) {
     a.trail.truncate(a.trail.len() - std.num.min(a.trail.len(), 1))
     a.person = ""
     a.open_session(if a.here() == .Session { a.here_id() } else { "" })
+    a.settle_in()
 }
 
 /// Whether the sheet for a new workspace goes back to New Session.
@@ -1093,7 +1103,7 @@ pub fn App.update(mut a: App, move msg: Msg) {
         }
         .Answer { request, allow } => {
             // Only the request that is on screen, and only once it has been there for a moment.
-            if a.card != "${a.session}/$request" || !a.ready() || !a.reachable() { return }
+            if a.card != "${a.session}/$request" || !a.ready() || (allow && a.folded_ask(request)) || !a.reachable() { return }
             let id = a.session.clone()
             let said = ""
             if a.current() is .Some(i) { for x in a.world.sessions[i].approvals { if x.id == request { said = x.about() } } }

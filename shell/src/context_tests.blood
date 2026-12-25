@@ -1,0 +1,87 @@
+/// Signing instructions and skills.
+namespace one.shell
+
+/// Whether the file is signed by the key in it, for exactly what it holds.
+fn holds(text: str) -> bool needs { one.core.crypto.Sodium } {
+    let sig = std.json.decode<ContextSignature>(part_of(text, "signature").encode()) ?? return false
+    one.core.crypto.verify_detached_hex(sig.author_pub_key, context_command(sig, payload_of(text)).signing_bytes(), sig.payload_sig)
+}
+
+test "instructions and skills are signed for their Thing, and open again as their text" {
+    provide { std.sys.Host, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-shell")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+        let key = one.core.crypto.sign_keypair()
+        std.sys.Fs.write("$dir/keys.json", std.bytes.of_str("{\"sign_public\":\"${key.public_hex()}\",\"sign_secret\":\"${key.secret_hex()}\",\"box_public\":\"\",\"box_secret\":\"\"}"))?
+        std.sys.Fs.write("$dir/device.json", std.bytes.of_str("{\"server\":\"x\",\"device_id\":\"d1\"}"))?
+        for kind in ["agents-md", "agent-skill"] {
+            let a = live_app()
+            // A new Thing has nothing in it yet, only its id.
+            a.world.things.push(Thing { id: "new-1", workspace: "one", kind: kind.clone(), name: "Tidy Up", url: "", toml: "", rev: .Some(1), device: "", private: false })
+            a.settle()
+            send(mut a, .EditThing { id: "new-1" })
+            let text = "# Say \"hi\"\n\n- C:\\temp, é and '''\n\"\"\"\ttab\n"
+            a.insert(.Note { thing: "new-1" }, text)
+            send(mut a, .SaveHere)
+            assert a.todo.len() == 1 && a.todo[0] is .Sign { thing } && thing == "new-1"
+            a.todo = []
+            a.sign_thing("new-1", dir)
+            let u = a.unit_ix("new-1") ?? 0
+            let file = a.units[u].sent.clone()
+            assert a.units[u].problem.is_empty() && sent(a).contains("\"thing.save\"") && sent(a).contains("\"revision\":1}")
+            let .Table { .. } = toml.parse(file)? else { assert false; return }
+            assert toml.encode_json(toml.parse(file)?, false).starts_with("{\"signed\":{\"kind\":\"SyncAgentContext\",\"payload\":{")
+            assert holds(file) && !holds(file.replace("Say", "Sag")) && !holds(file.replace("new-1", "new-2"))
+            let p = payload_of(file)
+            assert text_at(p, "type") == kind && text_at(p, "thing_id") == "new-1" && text_at(p, "text") == text
+            if kind == "agent-skill" { assert text_at(p, "name") == "tidy-up" && text_at(p, "path") == ".agents/skills/tidy-up/SKILL.md" && text_at(p, "description") == "Say \"hi\"" }
+            // Saved, and the editor has nothing left to save.
+            a.answered("thing.save", "new-1", "", "")
+            assert !a.units[u].is_dirty() && a.units[u].note.text == text
+            with_rev(mut a, "new-1", file, 2)
+            assert a.units[u].theirs is .None && a.units[u].note.text == text && !a.units[u].is_dirty()
+            // It is signed again after a change, never earlier than before.
+            a.todo = []
+            a.now -= 60_000
+            a.insert(.Note { thing: "new-1" }, "More. ")
+            send(mut a, .SaveHere)
+            a.sign_thing("new-1", dir)
+            let next = a.units[u].sent.clone()
+            assert holds(next) && next != file && signed_at(next) == signed_at(file) && (note_in(next) ?? "").contains("More. ")
+        }
+    }
+}
+
+test "a skill keeps its files, and its header says what it is" {
+    let t = Thing { id: "t", workspace: "one", kind: "agent-skill", name: "Old", url: "", toml: "", device: "", private: false }
+    let head = "---\nname: ship-it\ndescription: >\n  Ships\n  it\n---\nDo it.\n"
+    let file = "signed = { kind = \"k\", payload = { name = \"was\", description = \"Was so\", text = ${toml.format_toml_string(head)}, files = [{ path = \"a.md\", text = \"x\" }] } }"
+    let p = context_payload(t, file, file)?
+    assert text_at(p, "name") == "ship-it" && text_at(p, "description") == "Ships it" && canonical(p).contains("\"files\":[{\"path\":\"a.md\",\"text\":\"x\"}]")
+    // Without a header it stays what it was. One that only had its first line follows that.
+    let plain = file.replace(toml.format_toml_string(head), "\"Do it.\"")
+    assert text_at(context_payload(t, plain, plain)?, "name") == "was" && text_at(context_payload(t, plain, plain)?, "description") == "Was so"
+    let lined = plain.replace("Was so", "Do it.")
+    assert text_at(context_payload(t, lined, lined.replace("text = \"Do it.\"", "text = \"Do more.\""))?, "description") == "Do more."
+    for bad in ["text = \"\"", "text = \"---\\nname: Not Good\\ndescription: x\\n---\\n\""] { assert (try context_payload(t, "", bad)) is .Err(_) }
+    assert skill_name("Ship a release!") == "ship-a-release" && skill_name("é") == ""
+}
+
+test "a computer that isn't connected says so, and keeps what was typed" {
+    provide { std.sys.Host, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-shell")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        // Signed out of its server, it still has its key.
+        for files in [false, true] {
+            if files { std.sys.Fs.write("${tmp.path()}/keys.json", std.bytes.of_str("{}"))?; std.sys.Fs.write("${tmp.path()}/device.json", std.bytes.of_str("{\"server\":\"\",\"device_id\":\"\"}"))? }
+            let a = live_app()
+            send(mut a, .EditThing { id: "agents" })
+            a.insert(.Note { thing: "agents" }, "MINE ")
+            send(mut a, .SaveHere)
+            a.todo = []
+            a.sign_thing("agents", tmp.path())
+            assert a.todo.is_empty() && a.units[0].problem == "Connect this computer first to sign and save instructions." && a.units[0].note.text.starts_with("MINE ") && a.units[0].is_dirty()
+        }
+    }
+}

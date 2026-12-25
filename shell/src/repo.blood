@@ -1,7 +1,8 @@
 /// Reads a checkout's changes with git, on its own task so a big repo never holds up a frame.
 namespace one.shell
 
-pub struct Changes { dir: str, branch: str, files: Vec<FileDiff> }
+/// `missing` is whether there is no such folder on this computer.
+pub struct Changes { dir: str, branch: str, files: Vec<FileDiff>, missing: bool = false }
 
 /// New files shown at most, and the biggest one that is read.
 const NEW_MAX: u64 = 200
@@ -27,18 +28,19 @@ pub fn repo_loop(asks: std.sync.Channel<str>, answers: std.sync.Channel<Changes>
             let body = try { std.text.from_utf8_lossy(std.sys.Fs.read_regular_bounded_nofollow("$root/$path", NEW_BYTES)?.view_of()) } catch { std.sys.IoError { .. } => "" }
             files.push(new_file(path, body))
         } }
-        match answers.try_send(Changes { branch: git(dir, ["branch", "--show-current"]).trim(), files: move files, dir: move dir }) { _ => () }
+        match answers.try_send(Changes { branch: git(dir, ["branch", "--show-current"]).trim(), files: move files, missing: !is_there(dir), dir: move dir }) { _ => () }
     }
 }
 
 /// A file git doesn't track yet, shown as all added. A binary one has no lines to show.
 pub fn new_file(path: str, body: str) -> FileDiff {
     let rows: Vec<DiffRow> = []
-    if !body.contains("\0") {
+    let binary = body.contains("\0")
+    if !binary {
         let line: u64 = 0
         for text in body.replace("\t", "    ").split("\n") { line += 1; rows.push(DiffRow { mark: '+', line, text: text.clone() }) }
         // The end of the last line is not another line.
         if body.is_empty() || body.ends_with("\n") { let _ = rows.pop() ?? DiffRow { mark: '+', line: 0, text: "" } }
     }
-    FileDiff { path: path.clone(), add: rows.len(), del: 0, rows: move rows }
+    FileDiff { path: path.clone(), add: rows.len(), del: 0, rows: move rows, binary }
 }

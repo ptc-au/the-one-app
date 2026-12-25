@@ -1,0 +1,60 @@
+namespace one.cli
+
+// `one login`: keeps a person's sign-in on this computer, so the other commands need no token.
+
+@derive(std.Json)
+priv struct Login { server: str, token: str }
+
+/// In the device's folder, which only this user can read and no agent may.
+priv const LOGINS_FILE: str = "logins.json"
+priv const MAX_TOKEN: u64 = 4096
+
+priv fn logins() -> Vec<Login> needs { std.sys.Env, std.sys.Fs } fails { Failure } { load<Vec<Login>>(home_path(DEVICE_DIR), LOGINS_FILE)? ?? [] }
+
+/// The token kept for exactly this server, or `""`.
+fn kept_token(url: str) -> str needs { std.sys.Env, std.sys.Fs } fails { Failure } {
+    for l in logins()? { if l.server == url { return l.token.clone() } }
+    ""
+}
+
+priv fn keep_token(url: str, token: str) needs { std.sys.Env, std.sys.Fs } fails { Failure } {
+    let all = logins()?
+    all.retain { l => l.server != url }
+    all.push(Login { server: url.clone(), token: token.clone() })
+    make_private_dir(home_path(DEVICE_DIR))?
+    save(home_path(DEVICE_DIR), LOGINS_FILE, all)?
+}
+
+/// Whose token this is, or `.None` when the server doesn't take it.
+priv fn owner_of(url: str, token: str) -> Option<str> needs { http.Client } fails { Failure } {
+    provide { LiveApi(url.clone(), token.clone()) } {
+        let answer = Api.send(.Get, "/api/auth/me", "")?
+        if answer.status == 401 { return .None }
+        .Some(text_at(answer.json()?, "name"))
+    }
+}
+
+/// Signs this computer in to a server. It asks for a token only when none was given and none that's here works.
+fn login(a: Args) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Tty, http.Client } fails { Failure } {
+    let url = a.server_url()?
+    let token = a.given_token()?
+    if token.is_empty() {
+        if (try a.server()) is .Ok(s) && owner_of(url, s.token)? is .Some(name) { say("Already signed in to ${url} as ${name}"); return }
+        token = ask_token(url)?
+    }
+    let name = owner_of(url, token)? ?? fail Failure { message: "${url} doesn't take this sign-in token: check that you copied all of it" }
+    keep_token(url, token)?
+    say("Signed in to ${url} as ${name}")
+}
+
+priv fn ask_token(url: str) -> str needs { std.sys.Stdio, std.sys.Tty } fails { Failure } {
+    let typed = try {
+        if std.sys.Stdio.is_tty(0i32) {
+            say("Paste your sign-in token for ${url}. The owner's is in ~/.local/share/one-v2/owner.token on the server's computer.")
+            std.sys.Tty.prompt_no_echo("Token (hidden): ", MAX_TOKEN)?
+        } else { std.sys.Stdio.read_all_bytes(MAX_TOKEN)? }
+    } catch { _ => fail Failure { message: "can't read the sign-in token" } }
+    let token = std.text.from_utf8_lossy(typed).trim()
+    if token.is_empty() { fail Failure { message: "no sign-in token was given" } }
+    token
+}

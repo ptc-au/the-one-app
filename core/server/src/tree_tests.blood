@@ -189,9 +189,9 @@ test "the snapshot says how to connect the first device" {
         provide { Services(move app.core.share()) } {
             provide { Routes(move app.core.share(), move app.plugins.share()) } {
                 assert hint_at(owner, "localhost:8780") == "one device --server http://localhost:8780"
-                assert hint_at(owner, "one.example.ts.net") == "one device --server https://one.example.ts.net"
+                assert hint_at(owner, "one.example.ts.net") == "one login --server https://one.example.ts.net && one device --server https://one.example.ts.net"
                 app.with_core(|mut c: Core| { c.memory.public_url = "https://one.example.com/" })
-                assert hint_at(owner, "localhost:8780") == "one device --server https://one.example.com"
+                assert hint_at(owner, "localhost:8780") == "one login --server https://one.example.com && one device --server https://one.example.com"
             }
         }
     }
@@ -334,7 +334,14 @@ test "an archived Thing shows to whoever could bring it back" {
 
                 // What went with its workspace comes back with that.
                 assert act(owner, "workspace.delete", place, "").status == 200
-                assert list_in(snap(owner), "archived_things").is_empty()
+                let gone = find(snap(owner), "archived_things", "id", place)
+                assert list_in(snap(owner), "archived_things").len() == 1 && text_at(gone, "title") == .Some("Trips") && text_at(gone, "type_id") == .Some("workspace") && text_at(gone, "workspace_id") == .Some(ptc.clone())
+                assert (int_at(gone, "archived_at") ?? 0) > now_ms() - 60_000 && members(gone).len() == 5
+                // An editor there may not delete a workspace, so not restore one either.
+                assert !seen_in(sam, "archived_things", place) && act(sam, "thing.restore", place, "").status == 403
+                assert !seen_in(lee, "archived_things", place)
+                assert act(owner, "thing.restore", place, "").status == 200
+                assert !seen_in(owner, "archived_things", place) && seen_in(owner, "workspaces", place) && seen_in(owner, "things", link) && seen_in(owner, "archived_things", skill)
             }
         }
     }

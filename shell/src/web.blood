@@ -78,7 +78,8 @@ pub fn WebHost.stop(move h: WebHost) needs { std.sys.Process } {
 fn page_size(a: App, key: u64) -> (f32, f32) {
     for p in a.pages() { if p.0 == key { return (p.1, p.2) } }
     let r = a.stage()
-    (std.num.max(r.w, 50.0), std.num.max(r.h - BAND_H - TOOL_H, 50.0))
+    let bar = if a.web_ix(key) is .Some(i) && !a.has_bar(i) { 0.0 } else { TOOL_H }
+    (std.num.max(r.w, 50.0), std.num.max(r.h - BAND_H - bar, 50.0))
 }
 
 pub fn WebHost.open(mut h: WebHost, mut a: App, key: u64) needs { std.sys.Env, std.sys.Process } {

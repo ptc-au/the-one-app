@@ -343,7 +343,7 @@ test "instructions are edited as text and go back into their file" {
     let a = live_app()
     send(mut a, .EditThing { id: "agents" })
     let u = a.unit_ix("agents") ?? 0
-    assert !a.units[u].raw && a.units[u].note.text.contains("# The One App")
+    assert !a.units[u].raw && a.units[u].note.text.contains("# the One App")
     a.units[u].note = Edit.of("Say \"hi\"\nthen stop.", true)
     send(mut a, .SaveThing { thing: "agents" })
     assert note_in(a.units[u].edit.text) == .Some("Say \"hi\"\nthen stop.") && a.units[u].edit.text.contains("[unit]") && sent(a).contains("thing.save")

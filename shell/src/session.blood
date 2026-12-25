@@ -27,16 +27,25 @@ pub fn first_row(e: Edit, widths: Widths, w: f32) -> u64 {
 /// How wide a chat's text is in a pane.
 pub fn chat_w(room: f32) -> f32 { std.num.max(std.num.min(room, CHAT_W) - 32.0, 100.0) }
 
-/// Lays out the chats on screen that changed, and forgets the others.
+/// The approval that the card of a chat asks for.
+pub fn App.asked_now(a: App, session: str) -> Option<Approval> {
+    let s = a.world.session_ix(session)?
+    let c = a.chat_ix(session)?
+    for x in a.world.sessions[s].approvals { if !a.chats[c].answered.contains(x.id) { return .Some(x.clone()) } }
+    .None
+}
+
+/// Lays out the chats on screen that changed, and forgets the others. A page names what its card asks for, so it changes
+/// with the card.
 fn App.lay_pages(mut a: App) {
-    let want: Vec<(str, f32)> = []
-    for (group, view) in a.areas[a.at].visible() { if view is .Chat { session } { want.push((session.clone(), chat_w(a.rect_of(group).w))) } }
+    let want: Vec<(str, f32, str)> = []
+    for (group, view) in a.areas[a.at].visible() { if view is .Chat { session } { want.push((session.clone(), chat_w(a.rect_of(group).w), match a.asked_now(session) { .Some(x) => x.id.clone(), .None => "" })) } }
     let rev = a.rev
-    a.pages.retain({ p => p.rev == rev && want.contains((p.session.clone(), p.w)) })
-    for (session, w) in want {
+    a.pages.retain({ p => p.rev == rev && want.contains((p.session.clone(), p.w, p.card.clone())) })
+    for (session, w, _) in want {
         if a.page(session, w) is .Some(_) { continue }
         let .Some(i) = a.world.session_ix(session) else { continue }
-        let page = lay_session(a.world.sessions[i], w, rev, Reading { open: a.opened.clone(), full: a.full.clone(), widths: a.widths.clone(), halted: a.halted.clone(), alone: a.world.devices.is_empty() })
+        let page = lay_session(a.world.sessions[i], w, rev, Reading { open: a.opened.clone(), full: a.full.clone(), widths: a.widths.clone(), halted: a.halted.clone(), alone: a.world.devices.is_empty(), card: a.asked_now(session) })
         a.pages.push(move page)
     }
 }
@@ -111,7 +120,7 @@ pub fn App.box_of(a: App, group: u64) -> Option<ui.Id> {
         .None => .None
     }
 }
-fn App.box_id(a: App) -> Option<ui.Id> { a.box_of(a.areas[a.at].focused) }
+fn App.box_id(a: App) -> Option<ui.Id> { if a.needs_token() { return .Some(token_field()) }; a.box_of(a.areas[a.at].focused) }
 
 /// Whether the box in this pane really has the keyboard, so that it shows a caret.
 pub fn App.has_keys(a: App, group: u64) -> bool { !a.covered() && a.box_of(group) is .Some(id) && id == a.keys }
@@ -123,11 +132,41 @@ fn App.focus_box(mut a: App, mut cmds: ui.Cmds<Msg>) {
 
 // --- A new session ---
 
-/// Shows a new session at once and asks Core to make it. Until Core has, asking again only goes back to it.
+/// Whether nothing was ever said or set up in a session, here or by an agent.
+fn App.is_unused(a: App, s: Session) -> bool {
+    let quiet = s.title == NEW_TITLE && (s.status.is_empty() || s.status == "idle") && s.error.is_empty() && s.ask is .None && !s.has_earlier
+    if !quiet || !s.turns.is_empty() || !s.live_text.is_empty() || !s.live_thinking.is_empty() || !s.queued.is_empty() || !s.approvals.is_empty() || !s.quizzes.is_empty() || !s.helpers.is_empty() { return false }
+    match a.chat_ix(s.id) { .Some(c) => a.chats[c].draft.text.is_empty() && a.chats[c].sending.is_empty() && a.chats[c].begun is .None, .None => true }
+}
+
+/// An unused session in this workspace: the open one when it is that, else the newest. Empty when there is none.
+fn App.unused_in(a: App, workspace: str) -> str {
+    let best = ""
+    let last: u64 = 0
+    for s in a.world.sessions {
+        if s.workspace != workspace || !a.is_unused(s) { continue }
+        if s.id == a.areas[a.at].owner { return s.id.clone() }
+        if best.is_empty() || s.updated_at > last { best = s.id.clone(); last = s.updated_at }
+    }
+    best
+}
+
+/// Shows a new session at once and asks Core to make it. One that is still unused in this workspace is as good as new, so
+/// asking again only goes back to it.
 fn App.new_session(mut a: App, workspace: str, driver: str, mut cmds: ui.Cmds<Msg>) {
     a.menu = .None
     if a.world.workspace_ix(workspace) is .None { return }
     if a.fresh is .Some(f) { let id = f.id.clone(); a.enter(id); a.tend(); a.focus_box(mut cmds); return }
+    let unused = a.unused_in(workspace)
+    if a.world.session_ix(unused) is .Some(i) {
+        if !driver.is_empty() && driver != a.world.sessions[i].driver { a.configure(unused, driver, "", "", "", "") }
+        a.enter(unused)
+        // Its chat comes to the front, whatever else is open beside it.
+        a.areas[a.at].show(.Chat { session: unused })
+        a.tend()
+        a.focus_box(mut cmds)
+        return
+    }
     let usual = if driver.is_empty() { a.prefs.driver.clone() } else { driver }
     let id = "fresh-${a.next_key}"
     a.next_key += 1
@@ -400,6 +439,8 @@ pub fn App.answered(mut a: App, action: str, id: str, problem: str, made: str) {
     }
     if !ok && (action == "session.archive" || action == "thing.delete" || action == "workspace.delete") { a.undo = .None }
     if !ok && action == "session.unarchive" { a.goal = "" }
+    if action == "file.read" { a.file_unread(id, problem); return }
+    if a.unit_ix(id) is .Some(u) && a.units[u].file && (action == "thing.save" || action == "file.write") { a.file_answered(id, action, problem, made); return }
     if action == "thing.save" && a.unit_ix(id) is .Some(u) {
         a.units[u].problem = problem.clone()
         // Saved, so there is nothing left to lose.
@@ -459,7 +500,7 @@ fn number_of(text: str) -> Option<u64> {
 
 /// The buttons of an approval, from left to right: its key, its label, and whether it allows and for how long. Alt and a
 /// number presses the button in that place, so the keys can never mean something else than what is on screen.
-pub const ANSWERS: [(str, str, bool, bool); 3] = [("deny", "Deny", false, false), ("always", "Always allow", true, true), ("allow", "Allow", true, false)]
+pub const ANSWERS: [(str, str, bool, bool); 3] = [("deny", "Deny", false, false), ("always", "Allow all for this tool", true, true), ("allow", "Allow", true, false)]
 
 /// Gives the approval that a chat shows one of the `ANSWERS`. Whether there was one.
 fn App.approve_open(mut a: App, session: str, i: u64, mut cmds: ui.Cmds<Msg>) -> bool {

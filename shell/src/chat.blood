@@ -252,24 +252,7 @@ fn ask_card(mut v: ui.View<Msg>, a: App, s: Session, ask: Ask, secret: Edit, w: 
     v.col("ask", ui.Box { style: st, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
         prose(mut v, "a", ask.label, w - 30.0, 14.0, SANS_SEMIBOLD)
         prose(mut v, "b", "${if ask.allow.is_empty() { "" } else { "Only sent to ${ask.allow}. " }}${driver_label(s.driver)} never sees it.", w - 30.0, 13.0, SANS, T2)
-        let box = v.style(ui.Style { radius: 8.0, bg: .Some(tone(BG)), clip_children: true })
-        v.stack("field", ui.Box { style: box, w: .Fill, h: px(32.0) }) { mut v =>
-            v.describe(0u8, "Secret value")
-            v.row("in", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(EDIT_PAD, 0.0) }) { mut v =>
-                let dots = ""
-                let caret: u64 = 0
-                for i in 0..secret.text.len() { if secret.text.is_char_boundary(i) { if i < secret.at { caret += 1 }; dots.push("•") } }
-                let bar = v.style(ui.Style { bg: .Some(tone(T1)) })
-                v.stack("line", ui.Box { w: .Fill, h: px(16.0) }) { mut v =>
-                    if dots.is_empty() { v.row("hint", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: HINT_GAP, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => say(mut v, "t", "Type or paste it here", EDGE, 13.0) } } else { code(mut v, "dots", dots, T1, 12.0) }
-                    if has_keys { v.row("caret", ui.Box { w: .Fill, h: .Fill }) { mut v => {
-                        v.spacer("x", px(caret.to_f32() * v.measure_text("•", ui.Font.sized(12.0, MONO))), px(1.0))
-                        v.rect("bar", ui.Box { style: bar, w: px(1.5), h: px(16.0) })
-                    } } }
-                }
-            }
-        }
-        v.on_input { move ev => edit_reply(move ev, .Secret { session: s.id.clone() }) }
+        secret_box(mut v, "field", "Secret value", "Type or paste it here", secret, w - 30.0, has_keys, .Secret { session: s.id.clone() })
         let both = button_w(mut v, "Save") + 8.0 + button_w(mut v, "Decline")
         let box = ui.Box { w: .Fill, h: .Hug, gap: 8.0, justify: .End }
         let go = if both <= w - 18.0 { v.open_row("go", box) } else { v.open_col("go", box) }
@@ -277,6 +260,31 @@ fn ask_card(mut v: ui.View<Msg>, a: App, s: Session, ask: Ask, secret: Edit, w: 
         button(mut v, "save", "Save", .Main, .SecretSave { session: s.id.clone() })
         v.end(move go)
     }
+}
+
+/// A field that shows a dot for every letter. The end of a long one shows, where typing goes on.
+pub fn secret_box(mut v: ui.View<Msg>, key: str, name: str, hint: str, secret: Edit, w: f32, has_keys: bool, into: Field, back: u32 = BG) {
+    let box = v.style(ui.Style { radius: 8.0, bg: .Some(tone(back)), clip_children: true })
+    v.stack(key, ui.Box { style: box, w: .Fill, h: px(32.0) }) { mut v =>
+        v.describe(0u8, name)
+        v.row("in", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(EDIT_PAD, 0.0) }) { mut v =>
+            let one = v.measure_text("•", ui.Font.sized(12.0, MONO))
+            let most = std.num.max((w - EDIT_PAD * 2.0) / one - 1.0, 1.0).to_u64()
+            let n: u64 = 0
+            let caret: u64 = 0
+            for i in 0..secret.text.len() { if secret.text.is_char_boundary(i) { if i < secret.at { caret += 1 }; n += 1 } }
+            let off = std.u64.saturating_sub(caret, most)
+            let bar = v.style(ui.Style { bg: .Some(tone(T1)) })
+            v.stack("line", ui.Box { w: .Fill, h: px(16.0) }) { mut v =>
+                if n == 0 { v.row("hint", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: HINT_GAP, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => say(mut v, "t", hint, EDGE, 13.0) } } else { code(mut v, "dots", std.text.join(["•" for _ in 0..std.num.min(n - off, most)], ""), T1, 12.0) }
+                if has_keys { v.row("caret", ui.Box { w: .Fill, h: .Fill }) { mut v => {
+                    v.spacer("x", px((caret - off).to_f32() * one), px(1.0))
+                    v.rect("bar", ui.Box { style: bar, w: px(1.5), h: px(16.0) })
+                } } }
+            }
+        }
+    }
+    v.on_input { move ev => edit_reply(move ev, into.clone()) }
 }
 
 /// What scrolls in the approval that a pane shows.
@@ -346,6 +354,44 @@ const WELL_PAD: f32 = 10.0
 /// How many of `n` lines the command of an approval shows in `room`. Only whole ones, so none is cut through the middle.
 pub fn well_rows(n: u64, room: f32) -> u64 { std.num.min(n, std.num.max((room - WELL_PAD * 2.0) / CODE_LINE, 1.0).to_u64()) }
 
+/// Why an approval can't be allowed yet.
+pub const SHOW_FIRST: str = "Show all lines before you allow it"
+fn card_key(x: Approval) -> str { "card:${x.id}" }
+/// How much room there is over the message box in a pane this tall.
+fn card_most(h: f32) -> f32 { std.num.max(h * 0.5, 100.0) }
+/// How wide the words of a card are in a pane of `room`.
+fn card_inner(room: f32) -> f32 { std.num.min(std.num.max(room, 124.0), CHAT_W) - 24.0 - 30.0 }
+/// How many of `n` lines a card shows before someone opens it.
+fn closed_rows(n: u64, most: f32) -> u64 { well_rows(n, std.num.clamp(most * 0.5, 100.0, 200.0)) }
+
+/// Whether an approval has lines that no pane has shown in full, so nobody can know yet what they allow.
+pub fn App.hides(a: App, session: str, request: str) -> bool {
+    let .Some(s) = a.world.session_ix(session) else { return false }
+    let .Some(n) = a.world.sessions[s].approvals.find_index({ x => x.id == request }) else { return false }
+    let x = a.world.sessions[s].approvals[n]
+    if a.opened.contains(card_key(x)) { return false }
+    let hidden = false
+    for (group, view) in a.areas[a.at].visible() {
+        if !(view is .Chat { session: shown } && shown == session) { continue }
+        let r = a.rect_of(group)
+        let lines = asked_lines(a, x, card_inner(r.w)).len()
+        if closed_rows(lines, card_most(r.h)) == lines { return false }
+        hidden = true
+    }
+    hidden
+}
+
+/// The part of a long change that shows first: its file, and then from right before the first line that changes. Without
+/// a change further down it is just the start.
+pub fn glimpse(lines: Vec<Line>, shown: u64) -> Vec<Line> {
+    let first = lines.find_index({ l => l.mark == '+' || l.mark == '-' }) ?? 0
+    if first + 3 <= shown || shown < 3 || lines.len() <= shown { return lines.clone() }
+    let from = std.num.min(first - 1, lines.len() - (shown - 1))
+    let out = [lines[0].clone()]
+    for i in from..from + shown - 1 { out.push(lines[i].clone()) }
+    out
+}
+
 /// What the agent wants to do, with everything it would run, and the two answers.
 fn approval_card(mut v: ui.View<Msg>, a: App, s: Session, x: Approval, i: u64, n: u64, w: f32, most: f32, cooling: bool, found: bool) {
     let st = card_style(mut v, cooling, found)
@@ -354,11 +400,12 @@ fn approval_card(mut v: ui.View<Msg>, a: App, s: Session, x: Approval, i: u64, n
         card_head(mut v, if x.title.is_empty() { "${driver_label(s.driver)} wants to go ahead" } else { shown_text(first_line(x.title)) }, i, n, inner)
         let lines = asked_lines(a, x, inner)
         if !lines.is_empty() {
-            let key = "card:${x.id}"
+            let key = card_key(x)
             let all = a.opened.contains(key)
-            let shown = well_rows(lines.len(), if all { std.num.max(most, 120.0) } else { std.num.clamp(most * 0.5, 100.0, 200.0) })
+            let shown = well_rows(lines.len(), if all { std.num.max(most, 120.0) } else { 0.0 })
+            if !all { shown = closed_rows(lines.len(), most) }
             let cut = shown < lines.len()
-            well(mut v, a, "what", lines, shown)
+            well(mut v, a, "what", if all { lines.clone() } else { glimpse(lines, shown) }, shown)
             // Never cut short without saying so.
             if cut || all {
                 let label = if !all { "Show all ${lines.len()} lines" } else if cut { "Scroll to read all ${lines.len()} lines" } else { "Show less" }
@@ -366,17 +413,31 @@ fn approval_card(mut v: ui.View<Msg>, a: App, s: Session, x: Approval, i: u64, n
                 press(mut v, "more", label, ui.Style { radius: 7.0, hover_bg: .Some(tone(FILL)) }, ui.Box { w: px(wide + 36.0), h: px(24.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }, false, .Some(.Unfold { key })) { mut v => { say(mut v, "t", label, T2, 12.0); icon(mut v, a, "c", if all { "arrow-up" } else { "arrow-down" }, 12.0) } }
             }
         }
-        answers(mut v, a, s.id, x.id, inner)
+        answers(mut v, a, s.id, x, inner, cooling, a.hides(s.id, x.id))
     }
 }
 
+/// What the button says that also allows the same tool until the turn ends. It names that tool when Core knows its name.
+/// Where it doesn't, it sends a sentence instead.
+pub fn always_label(x: Approval) -> str {
+    let parts = x.tool.trim().split("__")
+    let name = parts[parts.len() - 1].clone()
+    if name.is_empty() || name.contains(" ") || name.len() > 32 { return "Always allow" }
+    "Allow all ${if name.contains("_") { name } else { capital(name) }}"
+}
+
+/// The colours of Allow: its fill, its label and its key. White only once it can be pressed.
+pub fn allow_inks(cooling: bool) -> (u32, u32, u32) { if cooling { (FILL3, T2, EDGE) } else { (T1, BG, FILL3) } }
+
 /// The answers to an approval, each with its key beside it. The keys give way when there is little room, and after that
-/// the buttons go below each other, in the same order.
-fn answers(mut v: ui.View<Msg>, a: App, session: str, request: str, room: f32) {
+/// the buttons go below each other, in the same order. While the card is `cooling`, Allow doesn't look ready, because it isn't.
+/// While it is `locked`, some of its lines don't show, and then it can only be denied.
+fn answers(mut v: ui.View<Msg>, a: App, session: str, x: Approval, room: f32, cooling: bool, locked: bool) {
+    let labels = [if row.3 { always_label(x) } else { row.1.clone() } for row in ANSWERS]
     let plain: f32 = 0.0
     let full: f32 = 0.0
     for i in 0..ANSWERS.len() {
-        plain += button_w(mut v, ANSWERS[i].1) + (if i > 0 { 8.0 } else { 0.0 })
+        plain += button_w(mut v, labels[i]) + (if i > 0 { 8.0 } else { 0.0 })
         full += text_w(mut v, a.keys("Alt+${i + 1}"), 11.5) + 7.0
     }
     let hints = plain + full <= room
@@ -384,17 +445,19 @@ fn answers(mut v: ui.View<Msg>, a: App, session: str, request: str, room: f32) {
     let box = ui.Box { w: .Fill, h: .Hug, gap: 8.0, justify: if beside { .End } else { .Start } }
     let go = if beside { v.open_row("go", box) } else { v.open_col("go", ui.Box { gap: 4.0, ..box }) }
     for i in 0..ANSWERS.len() {
-        let (key, label, allow, always) = ANSWERS[i]
+        let (key, _, allow, always) = ANSWERS[i]
+        let label = labels[i].clone()
         let main = allow && !always
         let hint = a.keys("Alt+${i + 1}")
         let hint_w = if hints { text_w(mut v, hint, 11.5) + 7.0 } else { 0.0 }
-        let look = if main { ui.Style { radius: 8.0, bg: .Some(tone(T1)), hover_bg: .Some(tone(0xffffffu32)) } } else { ui.Style { radius: 8.0, hover_bg: .Some(tone(FILL)) } }
+        let (fill, ink, key_ink) = allow_inks(cooling || locked)
+        let look = if main { ui.Style { radius: 8.0, bg: .Some(tone(fill)), hover_bg: .Some(tone(if cooling || locked { fill } else { 0xffffffu32 })) } } else { ui.Style { radius: 8.0, hover_bg: .Some(tone(FILL)) } }
         // How long it counts for is what its name leaves open.
-        let tip = if always { "Until this turn ends" } else { "" }
+        let tip = if allow && locked { SHOW_FIRST.clone() } else if always { "Until this turn ends" } else { "" }
         let face = ui.Box { w: if beside { px(button_w(mut v, label) + hint_w) } else { .Fill }, h: px(30.0), gap: 6.0, align: .Center, justify: .Center }
-        press(mut v, key, "$label, $hint", look, face, false, .Some(.Approve { session: session.clone(), request: request.clone(), allow, always }), { mut v =>
-            say(mut v, "t", label, if main { BG } else { T2 }, 13.0, SANS_MEDIUM)
-            if hints { say(mut v, "k", hint, if main { FILL3 } else { EDGE }, 11.5) }
+        press(mut v, key, "$label, $hint", look, face, false, if allow && locked { .None } else { .Some(.Approve { session: session.clone(), request: x.id.clone(), allow, always }) }, { mut v =>
+            say(mut v, "t", label, if main { ink } else if locked && allow { EDGE } else { T2 }, 13.0, SANS_MEDIUM)
+            if hints { say(mut v, "k", hint, if main { key_ink } else { EDGE }, 11.5) }
         }, .None, .None, if tip.is_empty() { .None } else { .Some((tip.clone(), a.tip == tip)) })
     }
     v.end(move go)
@@ -450,11 +513,12 @@ pub fn edit_reply(move ev: ui.InputEvent, into: Field) -> ui.Reply<Msg> {
     match ev.kind {
         .Key { key, .. } => if is_typing(key, ev.mods) || is_shell_key(key, ev.mods) || key is .Tab || key is .PageUp || key is .PageDown || (key is .Escape && !(into is .Draft { .. })) || (into is .Draft { .. } && ev.mods.opt && key is .Char { .. }) { return .Pass }
         .Text { .. } | .Down { .. } => ()
-        .Move => if into is .Secret { .. } { return .Pass }
+        .Move => if into is .Secret { .. } || into is .Token { return .Pass }
         _ => return .Pass
     }
     match into {
         .Secret { session } => .Send(.Secret { session: session.clone(), ev: move ev })
+        .Token => .Send(.Token { ev: move ev })
         .Toml { thing } => .Send(.Toml { thing: thing.clone(), ev: move ev })
         .Note { thing } => .Send(.Note { thing: thing.clone(), ev: move ev })
         .Draft { session } => .Send(.Draft { session: session.clone(), ev: move ev })
@@ -720,7 +784,7 @@ pub fn draw_chat(a: App, mut v: ui.View<Msg>, session: str, group: u64, r: Rect)
             }
         }
         v.col("foot", ui.Box { w: px(wide), h: .Hug, gap: 8.0, pad: ui.Insets { left: 12.0, top: 4.0, right: 12.0, bottom: 12.0 } }) { mut v =>
-            let most = std.num.max(r.h * 0.5, 100.0)
+            let most = card_most(r.h)
             if s.ask is .Some(ask) { ask_card(mut v, a, s, ask, chat.secret, w, a.has_keys(group), chat.spot == CARD) }
             let open: Vec<u64> = []
             for n in 0..s.approvals.len() { if !chat.answered.contains(s.approvals[n].id) { open.push(n) } }

@@ -79,6 +79,11 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
             if !target.is_empty() { out.push(act("Share", .Share { target })) }
             out.push(act("Split right", .Split { group, tab, axis: .Horizontal }))
             out.push(act("Split down", .Split { group, tab, axis: .Vertical }))
+            // The One App's own pages have no bar with these.
+            if t.view is .Web { key } && a.web_ix(key) is .Some(i) && !a.has_bar(i) {
+                if a.web[i].can_back { out.push(act("Back", .Nav { key, what: "back" })) }
+                out.push(act("Reload", .Nav { key, what: "reload" }))
+            }
             if !t.pinned { out.push(act("Close tab", .CloseTab { group, tab })) }
             if p.tabs.len() > 1 { out.push(act("Close other tabs", .CloseOthers { group, tab })) }
             if t.view is .Chat { session } { out.push(act("Archive", .Archive { session: session.clone() })) }
@@ -141,7 +146,10 @@ fn picker_rows(a: App, s: Session, kind: MenuKind, mut out: Vec<Choice>) {
                 for m in o.choices(mine) { out.push(Choice { label: if m.is_usual() && (m.title.is_empty() || !o.default_model.is_empty()) { o.default_label() } else { m.label() }, on: m.id == mine || (s.model.is_empty() && m.is_usual()), msg: .Some(.Config { session: s.id.clone(), model: if m.id.is_empty() { AS_USUAL.clone() } else { m.id.clone() } }) }) }
             }
             let efforts = a.efforts(s)
-            if !efforts.is_empty() { out.push(Choice { label: "Effort", head: true }) }
+            if !efforts.is_empty() {
+                out.push(Choice { label: "Effort", head: true })
+                out.push(Choice { label: "Default", on: s.effort.is_empty(), msg: .Some(.Config { session: s.id.clone(), effort: AS_USUAL.clone() }) })
+            }
             for e in efforts { out.push(Choice { label: effort_label(e), on: e == s.effort, msg: .Some(.Config { session: s.id.clone(), effort: e.clone() }) }) }
         }
         .Mode => {

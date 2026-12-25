@@ -576,3 +576,73 @@ test "the Google link is shown, and only a web page is" {
         }
     }
 }
+
+// --- Signing in ---
+
+test "one login keeps a sign-in for its own server only, and the other commands use it" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let set: Vec<(str, str)> = [("HOME", tmp.path().clone())]
+        let taken = http.ClientStubConfig.empty().with_route(http.StubRoute.text(.Get, http.StubMatch.Prefix { prefix: "/api/auth/me" }, 200, "{\"name\":\"Sam\"}"))
+        let refused = http.ClientStubConfig.empty().with_route(http.StubRoute.text(.Get, http.StubMatch.Prefix { prefix: "/api/auth/me" }, 401, "{\"error\":\"this sign-in has ended\"}"))
+        let line: Vec<str> = ["--server", "https://one.example.com/"]
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from(set)?), std.sys.Stdio.Capture, std.sys.Tty.Live } {
+            let a = parse_command("login", line)?
+            assert (try parse_command("device", line)?.server()) is .Err(Failure { message }) && message.contains("one login --server https://one.example.com`")
+            provide { http.Client.Stub(move refused) } {
+                std.sys.Stdio.Capture.feed_text("bad\n")
+                assert (try login(a)) is .Err(Failure { message }) && message.contains("doesn't take this sign-in token")
+                assert (try login(a)) is .Err(Failure { message }) && message.contains("no sign-in token was given")
+                assert kept_token("https://one.example.com")?.is_empty()
+            }
+            provide { http.Client.Stub(move taken) } {
+                std.sys.Stdio.Capture.feed_text(" t1 \n")
+                login(a)?
+                // It doesn't ask again.
+                login(a)?
+            }
+            assert std.sys.Stdio.Capture.stdout_text()? == "Signed in to https://one.example.com as Sam\nAlready signed in to https://one.example.com as Sam\n"
+            assert parse_command("device", line)?.server()?.token == "t1"
+            assert parse_command("device", ["--token", "t2", "--server", "https://one.example.com"])?.server()?.token == "t2"
+            assert (try parse_command("device", ["--server", "https://other.example.com"])?.server()) is .Err(_)
+            assert std.sys.Fs.stat("${tmp.path()}/${DEVICE_DIR}/${LOGINS_FILE}")?.mode & 0o777 == 0o600
+        }
+    }
+}
+
+// --- Instructions nobody signed ---
+
+/// What `agents_md_read` gives for a config.
+priv fn with_text(config: str) -> str { "{\"text\":\"Be kind\",${config[1..config.len()]}" }
+
+/// A server whose tools all give this answer.
+layer ToolAnswer(result: str): Api {
+    fn send(_method: http.Method, _path: str, _body: str) -> Reply fails { Failure } { Reply { status: 200, text: "{\"result\":${result}}" } }
+}
+
+test "instructions that nobody saved yet are no problem, and ones with a wrong signature are" {
+    provide { std.sys.Host, one.core.crypto.Sodium } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let d = Device.open(tmp.path(), "")?
+        let thing = parse_json("{\"id\":\"t\",\"type\":\"agents-md\",\"name\":\"AGENTS.md\"}", "thing")?
+        let own = signed_context(d.keys, agents_md_payload("t", "Be kind"), 1)
+        let moved = signed_context(d.keys, agents_md_payload("other", "Be kind"), 1)
+        for user in ["", "me"] {
+            d.shell_user = user.clone()
+            for empty in ["{\"text\":\"\",\"signed\":null}", "{\"text\":\"\"}"] {
+                provide { ToolAnswer(empty) } { assert text_at(signed_text(d, thing, "agents_md_read")?, "text").is_empty() }
+            }
+            provide { ToolAnswer(with_text(own)) } { assert text_at(signed_text(d, thing, "agents_md_read")?, "text") == "Be kind" }
+            provide { ToolAnswer(with_text(own.replace("Be kind", "Be mean"))) } { assert (try signed_text(d, thing, "agents_md_read")) is .Err(Failure { message }) && message.contains("its signature is wrong") }
+            for config in [moved.clone(), "{\"signed\":{}}"] {
+                provide { ToolAnswer(with_text(config)) } { assert (try signed_text(d, thing, "agents_md_read")) is .Err(Failure { message }) && message.contains("signed for another Thing") }
+            }
+        }
+        // Text without a signature still doesn't count on a server this device doesn't trust.
+        d.shell_user = ""
+        provide { ToolAnswer("{\"text\":\"Be mean\",\"signed\":null}") } { assert (try signed_text(d, thing, "agents_md_read")) is .Err(_) }
+    }
+}

@@ -1,8 +1,12 @@
 #import "WebController.h"
 #import <WebKit/WebKit.h>
+#import <arpa/inet.h>
 
 /// `T1`, `T2` and `LINE` in `look.blood`.
 static UIColor *grey(int level) { return [UIColor colorWithWhite:level / 255.0 alpha:1]; }
+
+/// Where a swipe back starts, in points from the left edge.
+static const CGFloat kEdge = 24;
 
 /// Says "light" when a page has dark words on nothing, as one without any style does, and "dark" when it doesn't. Such a page
 /// counts on the white that a browser has behind it. It looks at each word it finds in sight and what is behind that, once
@@ -43,6 +47,8 @@ static NSString *const kLook = @"(() => {"
     "document.addEventListener('DOMContentLoaded', look);"
     "document.addEventListener('load', soon, true);"
     "addEventListener('load', look);"
+    // One that comes back as it was left starts on black again, and nothing in it changes.
+    "addEventListener('pageshow', e => { if (e.persisted) { last = 'dark'; look(); } });"
 "})()";
 
 /// WebKit holds on to who hears a page, so this one doesn't hold on to the controller.
@@ -63,7 +69,7 @@ static NSString *const kLook = @"(() => {"
 - (id)forwardingTargetForSelector:(SEL)asked { (void)asked; return self.owner; }
 @end
 
-@interface WebController () <WKNavigationDelegate, WKUIDelegate>
+@interface WebController () <WKNavigationDelegate, WKUIDelegate, UIGestureRecognizerDelegate>
 @end
 
 @implementation WebController {
@@ -80,8 +86,16 @@ static NSString *const kLook = @"(() => {"
     BOOL _renewed;
     /// The answer was turned down here, so WebKit's word about that means nothing.
     BOOL _refused;
-    /// One for each swipe back that iOS has, while this page shows.
-    NSArray<PopSwipe *> *_swipes;
+    /// The page has loaded or failed, so a title that is still empty stays empty.
+    BOOL _settled;
+    /// Decides about iOS's own swipe back from the edge, while this page shows.
+    PopSwipe *_swipe;
+    /// Goes back in the web page's own history, or closes the first page, from as close to the edge as `_edge` in `OneIOSController.m`. A pan and not one for
+    /// screen edges, as WebKit's own is: that one turns down each touch that doesn't say it came from the bezel.
+    UIPanGestureRecognizer *_past;
+    CGPoint _touched;
+    /// Lies over the page while a finger slides a picture of it away.
+    UIView *_cover;
 }
 
 - (instancetype)initWithURL:(NSURL *)url name:(NSString *)name {
@@ -109,6 +123,13 @@ static NSString *const kLook = @"(() => {"
     _web = [[WKWebView alloc] initWithFrame:CGRectZero configuration:config];
     _web.navigationDelegate = self;
     _web.UIDelegate = self;
+    _past = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(swipedBack:)];
+    _past.delegate = self;
+    _past.maximumNumberOfTouches = 1;
+    [_web addGestureRecognizer:_past];
+    // What scrolls in the page waits until this is no swipe back.
+    [_web.scrollView.panGestureRecognizer requireGestureRecognizerToFail:_past];
+    [_web addObserver:self forKeyPath:@"title" options:0 context:NULL];
     [_web addObserver:self forKeyPath:@"canGoBack" options:NSKeyValueObservingOptionInitial context:NULL];
     [_web addObserver:self forKeyPath:@"canGoForward" options:0 context:NULL];
     [_web addObserver:self forKeyPath:@"estimatedProgress" options:0 context:NULL];
@@ -121,10 +142,11 @@ static NSString *const kLook = @"(() => {"
 /// What shows where a page paints nothing. It is black until a page turns out to need white, so a dark one never flashes.
 - (void)paintCanvas:(BOOL)light { _web.backgroundColor = _web.scrollView.backgroundColor = light ? UIColor.whiteColor : UIColor.blackColor; }
 
-- (void)dealloc { for (NSString *path in @[@"canGoBack", @"canGoForward", @"estimatedProgress", @"loading"]) [_web removeObserver:self forKeyPath:path]; }
+- (void)dealloc { for (NSString *path in @[@"title", @"canGoBack", @"canGoForward", @"estimatedProgress", @"loading"]) [_web removeObserver:self forKeyPath:path]; }
 
 - (void)observeValueForKeyPath:(NSString *)path ofObject:(id)object change:(NSDictionary *)change context:(void *)context {
     (void)object; (void)change; (void)context;
+    if ([path isEqual:@"title"]) { [self showTitle]; return; }
     if (![path hasPrefix:@"canGo"]) { [self showProgress]; return; }
     [self chooseSwipe];
     [self showWhere];
@@ -192,16 +214,60 @@ static NSString *const kLook = @"(() => {"
     UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification, _why);
 }
 
-- (NSArray<UIGestureRecognizer *> *)waysBack {
-    UINavigationController *pages = self.navigationController;
-    if (@available(iOS 26.0, *)) return @[pages.interactivePopGestureRecognizer, pages.interactiveContentPopGestureRecognizer];
-    return @[pages.interactivePopGestureRecognizer];
+/// A swipe from the left edge goes back in the web page's history first, and then closes it. Since iOS 26 a swipe that starts
+/// anywhere closes it too, but sliders, maps and cards in a page need those, so that one is off while a page shows.
+- (void)chooseSwipe {
+    self.navigationController.interactivePopGestureRecognizer.enabled = !_web.canGoBack;
+    [self swipeAnywhere:NO];
 }
 
-/// A swipe goes back in the web page's history first, and then closes it.
-- (void)chooseSwipe {
-    _web.allowsBackForwardNavigationGestures = _web.canGoBack;
-    if (self.navigationController) for (UIGestureRecognizer *each in self.waysBack) each.enabled = !_web.canGoBack;
+- (void)swipeAnywhere:(BOOL)on {
+    if (@available(iOS 26.0, *)) self.navigationController.interactiveContentPopGestureRecognizer.enabled = on;
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture shouldReceiveTouch:(UITouch *)touch {
+    (void)gesture;
+    _touched = [touch locationInView:_web];
+    return _touched.x < kEdge;
+}
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gesture {
+    CGPoint at = [gesture locationInView:_web];
+    return !_cover && at.x - _touched.x > fabs(at.y - _touched.y);
+}
+/// iOS's own swipe back goes first, as the page it closes follows the finger. It only takes a finger that came over the bezel.
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture shouldRequireFailureOfGestureRecognizer:(UIGestureRecognizer *)other {
+    return gesture == _past && other == self.navigationController.interactivePopGestureRecognizer;
+}
+
+/// The page follows the finger, and far or fast enough it goes, as a page of the app does; see `swipedAway:` in `OneIOSController.m`.
+- (void)swipedBack:(UIPanGestureRecognizer *)swipe {
+    CGFloat far = _web.bounds.size.width, by = MIN(MAX([swipe translationInView:_web].x, 0), far), speed = [swipe velocityInView:_web].x;
+    BOOL gone = swipe.state == UIGestureRecognizerStateEnded && speed > -200 && (by > far * 0.4 || speed > 600);
+    if (!_cover && !_web.canGoBack) { if (gone) [self.navigationController popViewControllerAnimated:YES]; return; }
+    if (swipe.state == UIGestureRecognizerStateBegan) {
+        UIView *shown = [_web snapshotViewAfterScreenUpdates:NO];
+        if (!shown) return;
+        _cover = [[UIView alloc] initWithFrame:_web.bounds];
+        _cover.backgroundColor = UIColor.blackColor;
+        [_cover addSubview:shown];
+        [_web addSubview:_cover];
+    }
+    if (!_cover) return;
+    UIView *cover = _cover, *page = cover.subviews.firstObject;
+    if (swipe.state == UIGestureRecognizerStateBegan || swipe.state == UIGestureRecognizerStateChanged) { page.transform = CGAffineTransformMakeTranslation(by, 0); return; }
+    _cover = nil;
+    WKBackForwardListItem *to = gone ? _web.backForwardList.backItem : nil;
+    if (gone) [_web goBack];
+    NSTimeInterval time = UIAccessibilityIsReduceMotionEnabled() ? 0 : MIN(MAX((gone ? far - by : by) / MAX(fabs(speed), 900), 0.08), 0.3);
+    [UIView animateWithDuration:time delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
+        page.transform = CGAffineTransformMakeTranslation(gone ? far : 0, 0);
+    } completion:^(BOOL finished) { (void)finished; [self lift:cover at:to tries:20]; }];
+}
+
+/// Takes the cover away once the page at `to` is there, or after a second, so the one that left doesn't show again.
+- (void)lift:(UIView *)cover at:(WKBackForwardListItem *)to tries:(int)tries {
+    if (!to || !tries || _web.backForwardList.currentItem == to) { [cover removeFromSuperview]; return; }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 20), dispatch_get_main_queue(), ^{ [self lift:cover at:to tries:tries - 1]; });
 }
 
 - (void)viewDidLoad {
@@ -252,20 +318,19 @@ static NSString *const kLook = @"(() => {"
 
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
-    NSMutableArray<PopSwipe *> *swipes = [NSMutableArray array];
-    for (UIGestureRecognizer *each in self.waysBack) {
-        PopSwipe *swipe = [[PopSwipe alloc] init];
-        swipe.owner = each.delegate;
-        each.delegate = swipe;
-        [swipes addObject:swipe];
-    }
-    _swipes = swipes;
+    UIGestureRecognizer *edge = self.navigationController.interactivePopGestureRecognizer;
+    _swipe = [[PopSwipe alloc] init];
+    _swipe.owner = edge.delegate;
+    edge.delegate = _swipe;
 }
 
 - (void)viewWillDisappear:(BOOL)animated {
     [super viewWillDisappear:animated];
-    [_swipes enumerateObjectsUsingBlock:^(PopSwipe *swipe, NSUInteger i, BOOL *stop) { (void)stop; self.waysBack[i].delegate = swipe.owner; }];
-    _swipes = nil;
+    UIGestureRecognizer *edge = self.navigationController.interactivePopGestureRecognizer;
+    if (_swipe) edge.delegate = _swipe.owner;
+    _swipe = nil;
+    edge.enabled = YES;
+    [self swipeAnywhere:YES];
 }
 
 /// A plain sign in the bar at the top, as big and bright as the ones Blood draws.
@@ -294,10 +359,27 @@ static NSString *const kLook = @"(() => {"
     }];
 }
 
-- (void)showWhere {
+/// The site that `url` is on, or nil when that is only a number, or this very device.
+static NSString *siteOf(NSURL *url) {
+    NSString *host = url.host;
+    struct in6_addr room;
+    BOOL number = [host containsString:@":"] || (host.length && inet_pton(AF_INET, host.UTF8String, &room) == 1);
+    return number || [host isEqual:@"localhost"] ? nil : host;
+}
+
+/// The page's own name. While it loads, the name from before stays: at first that is the Thing's, or none. Only a page that turns
+/// out to have no name is called after its site, but an address of one's own server says nothing to a person.
+- (void)showTitle {
     NSURL *at = _web.URL ?: _url;
-    // An address of one's own server says nothing to a person.
-    self.title = ![self isOurs:at] ? at.host : _name.length ? _name : _web.title;
+    BOOL ours = [self isOurs:at];
+    if (ours && _name.length) self.title = _name;
+    else if (_web.title.length) self.title = _web.title;
+    else if (_settled) self.title = (ours ? nil : siteOf(at)) ?: _name;
+    else if (!self.title.length) self.title = _name;
+}
+
+- (void)showWhere {
+    [self showTitle];
     NSMutableArray<UIAction *> *choices = [NSMutableArray array];
     if (_web.canGoBack) [choices addObject:[self choice:@"Back" symbol:@"chevron.left" does:^(WebController *me) { [me->_web goBack]; }]];
     if (_web.canGoForward) [choices addObject:[self choice:@"Forward" symbol:@"chevron.right" does:^(WebController *me) { [me->_web goForward]; }]];
@@ -321,6 +403,7 @@ static NSString *const kLook = @"(() => {"
     if (![pages.transitionCoordinator animateAlongsideTransition:nil completion:^(id<UIViewControllerTransitionCoordinatorContext> context) { (void)context; remove(); }]) remove();
 }
 
+- (void)webView:(WKWebView *)web didStartProvisionalNavigation:(WKNavigation *)navigation { (void)web; (void)navigation; _settled = NO; }
 - (void)webView:(WKWebView *)web didCommitNavigation:(WKNavigation *)navigation {
     (void)web; (void)navigation;
     _renewed = NO;
@@ -330,6 +413,7 @@ static NSString *const kLook = @"(() => {"
 }
 - (void)webView:(WKWebView *)web didFinishNavigation:(WKNavigation *)navigation {
     (void)web; (void)navigation;
+    _settled = YES;
     [self showWhere];
 }
 - (void)webView:(WKWebView *)web didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {
@@ -337,8 +421,9 @@ static NSString *const kLook = @"(() => {"
 }
 - (void)webView:(WKWebView *)web didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
     (void)navigation;
+    if (_refused) { _refused = NO; [self showWhere]; return; }
+    _settled = YES;
     [self showWhere];
-    if (_refused) { _refused = NO; return; }
     // Going somewhere else before a page finished is not a problem worth showing.
     if ([error.domain isEqual:NSURLErrorDomain] && error.code == NSURLErrorCancelled) return;
     // Nor is a link that another app or a download took (102), while there is a page to stay on.

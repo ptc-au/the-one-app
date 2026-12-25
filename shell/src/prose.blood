@@ -79,7 +79,10 @@ pub enum Kind {
 pub struct Block { key: str, kind: Kind, x: f32, y: f32, w: f32, h: f32, lines: Vec<Line> = [], bars: u64 = 0 }
 
 /// A whole chat laid out for one width. `plain` is all of its text, for selecting and copying.
-pub struct Page { session: str, rev: u64, w: f32, h: f32 = 0.0, blocks: Vec<Block> = [], plain: str = "" }
+pub struct Page { session: str, rev: u64, w: f32, h: f32 = 0.0, blocks: Vec<Block> = [], plain: str = ""
+    /// The approval that the chat's card asked for when this was laid out.
+    card: str = ""
+}
 
 /// Breaks text into lines while keeping track of where each letter is in the plain text.
 /// With `typed`, every space counts, as a person typed it. Without, several count as one, the way Markdown shows them.

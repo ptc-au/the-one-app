@@ -16,6 +16,24 @@ pub fn needs_you(s: Session) -> bool { s.ask is .Some(_) || s.status == "waiting
 /// The id of a row in the tree.
 pub fn row_id(key: str) -> ui.Id { ui.key("root").child("frame").child("rail").child("list").child("tree").child(key) }
 
+/// The row for what the focused pane shows: the id of a workspace, session or Thing. Code and a terminal belong to the session
+/// or workspace they are open in.
+pub fn App.lit(a: App) -> str {
+    let .Some(view) = a.areas[a.at].current() else { return "" }
+    match view {
+        .Things { workspace } => workspace.clone()
+        .Chat { session } => session.clone()
+        .Unit { thing } => thing.clone()
+        .Web { key } => match a.web_ix(key) { .Some(n) => a.thing_here(a.web[n]), .None => "" }
+        .Diff { repo } => {
+            if !a.areas[a.at].is_session { for t in a.world.things { if t.kind == "repo" && repo_of(a, t) == repo { return t.id.clone() } } }
+            a.areas[a.at].owner.clone()
+        }
+        .Terminal { .. } => a.areas[a.at].owner.clone()
+        _ => ""
+    }
+}
+
 /// How a row looks. Only one is ever `on`: what the focused pane shows.
 fn row_look(on: bool) -> ui.Style { ui.Style { radius: 7.0, bg: if on { .Some(tone(SEL)) } else { .None }, hover_bg: .Some(tone(if on { SEL } else { HOVER })) } }
 
@@ -32,7 +50,7 @@ fn workspace_rows(a: App, mut v: ui.View<Msg>, i: u64, depth: u64) {
         if s.workspace == w.id { holds = true }
         if folded && needs_you(s) && a.world.inside(s.workspace, w.id) { waiting = true }
     }
-    let on = a.areas[a.at].current() is .Some(view) && view is .Things { workspace } && workspace == w.id
+    let on = a.lit() == w.id
     if i > 0 { v.spacer("pad-${w.id}", px(1.0), px(SPACE_GAP)) }
     v.stack("ws-${w.id}", ui.Box { w: .Fill, h: px(ROW_H) }) { mut v =>
         let over = v.hover_within(row_id("ws-${w.id}"))
@@ -68,16 +86,7 @@ fn workspace_rows(a: App, mut v: ui.View<Msg>, i: u64, depth: u64) {
 }
 
 fn thing_row(a: App, mut v: ui.View<Msg>, t: Thing) {
-    let on = match a.areas[a.at].current() {
-        .Some(r) => match r {
-            .Unit { thing } => thing == t.id
-            .Terminal { id } => id == t.id
-            .Diff { repo } => t.kind == "repo" && repo == repo_of(a, t)
-            .Web { key } => match a.web_ix(key) { .Some(n) => a.thing_here(a.web[n]) == t.id, .None => false }
-            _ => false
-        }
-        .None => false
-    }
+    let on = a.lit() == t.id
     press(mut v, "thing-${t.id}", "${t.name}, ${kind_label(t.kind)}", row_look(on), ui.Box { w: .Fill, h: px(ROW_H), align: .Center, pad: ui.Insets.xy(ROW_PAD, 0.0) }, on, .Some(.OpenThing { id: t.id.clone() }), { mut v =>
         line(mut v, "name", t.name, RAIL_W - 16.0 - ROW_PAD * 2.0, if on { T1 } else { T2 }, 13.0, if on { SANS_MEDIUM } else { SANS })
     }, .None, .Some(Menu { kind: .Thing, group: a.areas[a.at].focused, about: t.id.clone() }))
@@ -97,7 +106,7 @@ pub fn session_word(s: Session) -> Option<(str, u32)> {
 pub fn App.session_state(a: App, s: Session) -> Option<(str, u32)> { if a.has_no_computer(s) && s.is_working() && !needs_you(s) { .Some(("Waiting", EDGE)) } else { session_word(s) } }
 
 fn session_row(a: App, mut v: ui.View<Msg>, s: Session) {
-    let on = a.areas[a.at].current() is .Some(view) && view is .Chat { session } && session == s.id
+    let on = a.lit() == s.id
     let menu = Menu { kind: .Row, group: a.areas[a.at].focused, session: s.id.clone() }
     let open = a.menu is .Some(m) && m.kind == .Row && m.session == s.id
     v.stack("session-${s.id}", ui.Box { w: .Fill, h: px(ROW_H) }) { mut v =>

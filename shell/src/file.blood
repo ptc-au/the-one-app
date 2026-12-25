@@ -1,0 +1,130 @@
+/// Text files that people keep as Things. What is in one is not in its unit file, so it is read and saved on its own.
+namespace one.shell
+
+/// What the unit file of a file says. `is_set` is whether it has a place for contents yet: a file that was only just made
+/// has none.
+pub struct FileInfo { blob: str = "", mime: str = "", size: u64 = 0, is_set: bool = false }
+
+pub fn file_info(text: str) -> FileInfo {
+    let v = try { toml.parse(text)? } catch { _ => return FileInfo {} }
+    FileInfo { blob: v.get_str("blob") ?? "", mime: v.get_str("mime") ?? "", size: std.num.max(v.get_int("size") ?? 0, 0).to_u64(), is_set: v.get_str("blob") is .Some(_) }
+}
+
+/// Whether it can be read and written as text. The same kinds as in `plugins/file`, and one that doesn't say yet.
+pub fn FileInfo.is_text(f: FileInfo) -> bool {
+    match f.mime { "" | "image/svg+xml" | "application/json" | "application/toml" | "application/yaml" | "application/xml" => true, _ => f.mime.starts_with("text/") }
+}
+
+/// How big something is, in words.
+pub fn size_word(bytes: u64) -> str {
+    if bytes < 1000 { return if bytes == 1 { "1 byte" } else { "$bytes bytes" } }
+    if bytes < 1_000_000 { return "${bytes / 1000}.${bytes % 1000 / 100} KB" }
+    if bytes < 1_000_000_000 { return "${bytes / 1_000_000}.${bytes % 1_000_000 / 100_000} MB" }
+    "${bytes / 1_000_000_000}.${bytes % 1_000_000_000 / 100_000_000} GB"
+}
+
+/// The editor of a Thing. That of a file starts empty until its text is here.
+pub fn editor_of(t: Thing) -> Unit {
+    if t.kind != "file" { return Unit { thing: t.id.clone(), base: t.toml.clone(), rev: t.rev, edit: Edit.of(t.toml, true), note: Edit.of(note_in(t.toml) ?? "", true), raw: !is_note(t.kind) } }
+    let info = file_info(t.toml)
+    Unit { thing: t.id.clone(), base: "", edit: Edit.of("", true), note: Edit.of("", true), file: true, version: info.blob.clone(), ready: info.is_text() && info.blob.is_empty() }
+}
+
+fn App.info_of(a: App, thing: str) -> FileInfo { match a.world.thing_ix(thing) { .Some(i) => file_info(a.world.things[i].toml), .None => FileInfo {} } }
+
+fn App.use_file(mut a: App, action: str, tool: str, thing: str, input: str) {
+    a.todo.push(.Core { action: action.clone(), id: thing.clone(), body: "{\"tool\":${quoted(tool)},\"thing_id\":${quoted(thing)},\"input\":$input}" })
+}
+
+/// Asks for the text of every open file that isn't here yet.
+fn App.read_files(mut a: App) {
+    let want = [u.thing.clone() for u in a.units if u.file && !u.ready && !u.asked && u.problem.is_empty() && a.info_of(u.thing).is_text()]
+    for id in want { a.read_file(id) }
+}
+fn App.read_file(mut a: App, thing: str) {
+    let .Some(u) = a.unit_ix(thing) else { return }
+    if a.units[u].asked { return }
+    a.units[u].asked = true
+    a.use_file("file.read", "file_read", thing, "{}")
+}
+
+/// A snapshot came in. A file that has other contents by now is read again, and one that couldn't be read gets another try.
+fn App.follow_files(mut a: App) {
+    let old: Vec<str> = []
+    for u in mut a.units {
+        if !u.file { continue }
+        let .Some(i) = a.world.thing_ix(u.thing) else { continue }
+        let info = file_info(a.world.things[i].toml)
+        if !u.ready { u.problem = ""; continue }
+        if info.is_text() && !info.blob.is_empty() && info.blob != u.version && info.blob != u.their_version && !u.stale { old.push(u.thing.clone()) }
+    }
+    for id in old { a.read_file(id) }
+}
+
+/// The text of a file is here.
+pub fn App.file_read(mut a: App, thing: str, text: str, version: str) {
+    let .Some(u) = a.unit_ix(thing) else { return }
+    a.units[u].asked = false
+    if a.units[u].ready && version == a.units[u].version { return }
+    // Something typed here waits for the person to pick one of the two, unless both say the same.
+    if a.units[u].ready && a.units[u].is_dirty() && a.units[u].note.text != text {
+        a.units[u].theirs = .Some((text.clone(), .None))
+        a.units[u].their_version = version.clone()
+        a.units[u].problem = ""
+        a.units[u].waits = false
+        a.leaving = .None
+        return
+    }
+    if !a.units[u].ready { a.wants_keys = true }
+    a.units[u].ready = true
+    a.units[u].problem = ""
+    a.units[u].version = version.clone()
+    if a.units[u].note.text == text { a.units[u].base = text.clone() } else { a.units[u].show(text) }
+}
+
+/// It couldn't be read. That only matters while there is nothing to show.
+fn App.file_unread(mut a: App, thing: str, problem: str) {
+    let .Some(u) = a.unit_ix(thing) else { return }
+    a.units[u].asked = false
+    if !a.units[u].ready { a.units[u].problem = problem.clone() }
+}
+
+fn App.save_file(mut a: App, u: u64) {
+    let thing = a.units[u].thing.clone()
+    if !a.units[u].is_dirty() { a.saved(thing, true); return }
+    // The person picks between the two texts first.
+    if a.units[u].theirs is .Some(_) { a.leaving = .None; return }
+    // One is on its way. This one follows it.
+    if a.units[u].stale { a.units[u].waits = true; return }
+    a.units[u].waits = false
+    a.units[u].stale = true
+    a.units[u].sent = a.units[u].note.text.clone()
+    if a.info_of(thing).is_set || !a.units[u].version.is_empty() { a.write_file(u); return }
+    // A new file first has to say that it is text, or nothing can be written in it. Core works out the exact kind itself.
+    let rev = match a.world.thing_ix(thing) { .Some(i) => a.world.things[i].rev, .None => Option<i64>.None }
+    a.core("thing.save", thing, ",\"toml\":${quoted("blob = \"\"\nsize = 0\nmime = \"text/plain\"\n")}${match rev { .Some(n) => ",\"revision\":$n", .None => "" }}")
+}
+fn App.write_file(mut a: App, u: u64) {
+    let input = "{\"text\":${quoted(a.units[u].sent)},\"version\":${quoted(a.units[u].version)}}"
+    let thing = a.units[u].thing.clone()
+    a.use_file("file.write", "file_write", thing, input)
+}
+
+/// Core has what was saved, or says why not. `version` is what the file is at now.
+fn App.file_answered(mut a: App, thing: str, action: str, problem: str, version: str) {
+    let .Some(u) = a.unit_ix(thing) else { return }
+    if problem.is_empty() && action == "thing.save" { a.write_file(u); return }
+    a.units[u].stale = false
+    a.units[u].problem = problem.clone()
+    if !problem.is_empty() {
+        a.units[u].waits = false
+        a.saved(thing, false)
+        // It may be that someone else saved it. Then their text comes up beside this one.
+        a.read_file(thing)
+        return
+    }
+    a.notice = ""
+    a.units[u].base = a.units[u].sent.clone()
+    a.units[u].version = version.clone()
+    if a.units[u].waits { a.save_thing(thing) } else { a.saved(thing, true) }
+}

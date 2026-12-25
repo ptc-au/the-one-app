@@ -737,9 +737,25 @@ priv fn claude_models(setup: Option<std.json.DocNode>) -> Vec<CatalogModel> {
                 if levels.at(j) is .Some(level) && level.as_str() is .Some(name) { efforts.push(name) }
             }
         }
-        out.push(CatalogModel { id: text_at(model, "value"), title: text_at(model, "displayName"), efforts: move efforts })
+        out.push(CatalogModel { id: text_at(model, "value"), title: claude_model_title(models, model), efforts: move efforts })
     }
     out
+}
+
+/// A model's name for people. Claude Code lists its default once more as "Default (recommended)", which doesn't say which
+/// model that is, so this does.
+priv fn claude_model_title(models: std.json.DocNode, model: std.json.DocNode) -> str {
+    let title = text_at(model, "displayName")
+    if text_at(model, "value") != "default" { return title }
+    let resolved = text_at(model, "resolvedModel")
+    for i in 0..models.len() {
+        let .Some(other) = models.at(i) else { continue }
+        let name = text_at(other, "displayName")
+        if !resolved.is_empty() && !name.is_empty() && text_at(other, "value") != "default" && text_at(other, "resolvedModel") == resolved { return "Default ($name)" }
+    }
+    // Its description starts with the name, as in "Opus 5.6 · For complex work".
+    let parts = text_at(model, "description").split(" · ")
+    if parts.len() > 1 { "Default (${parts[0]})" } else { "Default" }
 }
 
 // Codex

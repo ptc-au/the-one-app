@@ -524,13 +524,16 @@ test "an agent gets the signed AGENTS.md and skills of its workspaces, from the 
                         let inner = text_at(post("/api/workspaces", "{\"parent\":${quoted(top)},\"name\":\"Inner\"}")?, "id")
                         let skills = skills_workspace(top)?
                         let session = text_at(post("/api/things", "{\"workspace\":${quoted(inner)},\"type\":\"session\",\"name\":\"Chat\",\"toml\":${quoted("driver = \"claude-code\"\ndevice = \"${id}\"\n")}}")?, "id")
-                        for (place, text) in [(top, "Be kind."), (inner, "Be brief.")] {
+                        for (place, text) in [(top, "Be kind."), (inner.clone(), "Be brief.")] {
                             let made = text_at(post("/api/things", "{\"workspace\":${quoted(place)},\"type\":\"agents-md\",\"name\":\"AGENTS.md\",\"toml\":\"\"}")?, "id")
                             let _ = post("/api/import/v1", "{\"things\":[${import_thing(place, "agents-md", "AGENTS.md", signed_context(d.keys, agents_md_payload(made, text), now_ms()))}]}")?
                         }
                         let made = text_at(post("/api/things", "{\"workspace\":${quoted(skills)},\"type\":\"agent-skill\",\"name\":\"show-me\",\"toml\":\"\"}")?, "id")
                         let payload = skill_payload(made, "show-me", "Shows it", [SkillFile { path: "SKILL.md", text: "Do it." }, SkillFile { path: "more/a.md", text: "More." }])?
                         let _ = post("/api/import/v1", "{\"things\":[${import_thing(skills, "agent-skill", "show-me", signed_context(d.keys, payload, now_ms()))}]}")?
+
+                        // One that was made and never saved says nothing, and that's no problem.
+                        let _ = post("/api/things", "{\"workspace\":${quoted(inner)},\"type\":\"agents-md\",\"name\":\"New\",\"toml\":\"\"}")?
 
                         // Even without trusting the server, both AGENTS.md and skills carry the owner's signature and pass strict verification.
                         let strict = read_context(d, session, true)

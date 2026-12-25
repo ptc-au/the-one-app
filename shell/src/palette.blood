@@ -28,7 +28,8 @@ pub fn fit_of(query: str, title: str, note: str) -> u64 {
     if q.is_empty() { return 1 }
     let name = lower(title)
     let rest = lower(note)
-    let score: u64 = 1
+    // The whole name typed out is what was meant, whatever else has those words.
+    let score: u64 = if name == q { 100 } else { 1 }
     for word in q.split_whitespace() {
         if name.starts_with(word) { score += 8 } else if name.contains(" $word") { score += 6 } else if name.contains(word) { score += 4 } else if rest.contains(word) { score += 1 } else { return 0 }
     }
@@ -67,8 +68,9 @@ pub fn App.found(a: App, query: str) -> Vec<Found> {
     if a.world.thing_ix(open) is .Some(i) { all.push(Found { title: "Rename ${a.world.things[i].name}", note: kind_label(a.world.things[i].kind), msg: .RenameThing { id: open.clone() } }) }
     if a.world.thing_ix(open) is .Some(i) { all.push(Found { title: "Delete ${a.world.things[i].name}", note: kind_label(a.world.things[i].kind), msg: .DeleteThing { id: open.clone() } }) }
     for (kind, label) in NEW_THINGS { all.push(Found { title: "New ${lower(label)}", note: "New Thing in ${a.place(a.workspace)}", msg: .Name { kind: kind.clone() } }) }
+    // What can be used comes before the workspace around it, which often has the same name. Pages come first.
+    for pages in [true, false] { for t in a.world.things { if t.has_page() == pages && !a.is_helper(t) { all.push(Found { title: t.name.clone(), note: "${kind_label(t.kind)} · ${a.place(t.workspace)}", msg: .OpenThing { id: t.id.clone() } }) } } }
     for w in a.world.workspaces { all.push(Found { title: w.name.clone(), note: "Workspace", msg: .Pick { id: w.id.clone() } }) }
-    for t in a.world.things { all.push(Found { title: t.name.clone(), note: "${kind_label(t.kind)} · ${a.place(t.workspace)}", msg: .OpenThing { id: t.id.clone() } }) }
     let out: Vec<Found> = []
     // Better matches first, and equal ones in the order above.
     let scores = [std.num.min(fit_of(query, x.title, "${x.note} ${x.also}"), if x.last && !query.trim().is_empty() { 1u64 } else { std.u64.MAX }) for x in all]
@@ -77,6 +79,17 @@ pub fn App.found(a: App, query: str) -> Vec<Found> {
     let want = best
     while want > 0 { for i in 0..all.len() { if scores[i] == want { out.push(all[i].clone()) } }; want -= 1 }
     out
+}
+
+/// Whether a widget or database only belongs to something else with its name, such as "Agent Board data" to Agent Board.
+/// The search leaves it out. It is still in its workspace.
+fn App.is_helper(a: App, t: Thing) -> bool {
+    if t.kind != "widget" && t.kind != "database" { return false }
+    let name = lower(t.name)
+    if t.kind == "database" && name.ends_with(" data") { name = name[0..name.len() - 5].clone() }
+    if lower(a.place(t.workspace)) == name { return true }
+    for x in a.world.things { if x.workspace == t.workspace && x.kind != "widget" && x.kind != "database" && lower(x.name) == name { return true } }
+    false
 }
 
 fn App.place(a: App, id: str) -> str { match a.world.workspace_ix(id) { .Some(i) => a.world.workspaces[i].name.clone(), .None => "" } }

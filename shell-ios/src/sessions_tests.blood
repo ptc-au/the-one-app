@@ -353,13 +353,78 @@ test "a long command can be read in full before it is allowed" {
         let t = Host.team()
         assert t.world(TEAM.replace("rm -rf build", "a\\nb\\nc\\nd\\ne\\nf\\ng\\nh\\ni\\nj\\nk"))
         t.tap("Deploy")
+        t.wait(500)
+        // Not while some of it is out of sight, but it can always be turned down.
+        assert t.disabled("Allow") && !t.disabled("Deny")
+        t.tap("Allow")
+        t.update(.Answer { request: "41:7", allow: true })
+        assert t.action().is_empty()
         t.tap("Show 3 more lines")
-        assert t.shows("Show less") && t.shows("Allow")
+        assert t.shows("Show less") && !t.disabled("Allow")
         // The words are near the bottom of what can be tapped, under the command.
         let (x, y, w, h) = t.place("Show less")
         assert t.place("Allow").1 - (y + h) <= 14.5
         t.press(x + w / 2.0, y + h - 8.0)
-        assert t.shows("Show 3 more lines")
+        assert t.shows("Show 3 more lines") && t.disabled("Allow")
+        t.tap("Show 3 more lines")
+        t.tap("Allow")
+        assert t.action().contains("\"request\":\"41:7\",\"allow\":true")
+        assert phone_close(t.h)
+    }
+}
+
+test "a long change can't be allowed while part of it is hidden, only denied" {
+    provide { ui.WindowHost } {
+        let t = Host.team()
+        let rows = std.text.join(["line $i" for i in 0..20], "\\n")
+        assert t.world(TEAM.replace("\"command\":\"rm -rf build\",\"detail\":\"\"", "\"command\":\"/src/a.ts\",\"detail\":{\"file_path\":\"/src/a.ts\",\"old_string\":\"\",\"new_string\":\"$rows\"}"))
+        t.tap("Deploy")
+        t.wait(500)
+        assert t.disabled("Allow") && !t.disabled("Deny")
+        t.tap("Deny")
+        assert t.action().contains("\"allow\":false")
+        assert phone_close(t.h)
+    }
+}
+
+test "a new session starts in the workspace of the session that was open" {
+    provide { ui.WindowHost } {
+        let t = Host.team()
+        t.tap("Match receipts")
+        t.tap("Back")
+        t.tap("New session")
+        assert t.value("Workspace").contains("Claims")
+        t.tap("Cancel")
+        // Back on the page of a workspace, that one counts again.
+        t.update(.Go { place: .Workspace, id: "home" })
+        t.update(.Go { place: .Session, id: "run" })
+        t.update(.Back)
+        t.update(.Open { sheet: .New })
+        t.frame()
+        assert t.value("Workspace").contains("Home")
+        assert phone_close(t.h)
+    }
+}
+
+test "a secret from last time's snapshot is still called one" {
+    provide { ui.WindowHost } {
+        let t = Host.open("")
+        let old = TEAM.replace("\"id\":\"doc\",\"workspace\":\"home\",", "\"id\":\"doc\",\"workspace\":\"home\",\"asked_secret\":true,").replace("\"status\":\"idle\",\"updated_at\":1766640000000", "\"status\":\"needs-input\",\"updated_at\":1766640000000")
+        assert t.world("{\"host\":{\"server\":\"https://one.example.com\",\"cached\":$old}}") && t.world("{\"host\":{\"link\":\"offline\"}}")
+        assert t.value("Read me") == "Secret"
+        assert phone_close(t.h)
+    }
+}
+
+test "a refused token asks to sign in while a message is typed too" {
+    provide { ui.WindowHost } {
+        let t = Host.team()
+        t.tap("Read me")
+        t.tap("Message")
+        t.write("half a thought")
+        assert t.world("{\"host\":{\"link\":\"sign_in\"}}") && t.shows("Sign in required") && t.draft() == "half a thought"
+        t.tap("Sign in")
+        assert t.url() == CONFIGURE_URL
         assert phone_close(t.h)
     }
 }

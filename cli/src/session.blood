@@ -35,8 +35,6 @@ linear struct Turn {
     approvals: Vec<Approval>
     /// The agent's own ids of the questions it waits for an answer to.
     questions: Vec<str>
-    /// The tools that need no more answers until the turn ends.
-    always: Vec<str>
     /// What the server was last told the agent is writing, and when.
     live: str
     live_at: i64

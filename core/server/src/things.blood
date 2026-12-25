@@ -280,7 +280,7 @@ pub fn Core.save_config(
     check_url(config)?
     c.check_run_settings(caller, n, config)?
     if !c.runs_agents(n.type_id) { c.check_device_settings(caller, n.id, n.type_id, n.title, n.config(), config)? }
-    c.check_context(n.id, n.type_id, config)?
+    c.check_context(n.id, n.type_id, config, true)?
     c.check_not_older(n, config)?
     c.store_config(caller, n, next.config_toml, next.data_json, revision, changed)?
 }

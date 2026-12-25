@@ -712,8 +712,12 @@ static NSString *serverFrom(NSString *typed) {
 /// A swipe back starts at the left edge, when there is something to go back to. Everywhere else a sideways finger slides what is too wide.
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture shouldReceiveTouch:(UITouch *)touch {
     // Every recognizer is asked before the view hears of the touch, so this is the first moment to stop a page.
-    if (_coast) { [self stopCoasting]; _haltedAt = touch.timestamp; }
     _touched = [touch locationInView:self.view];
+    if (_coast) {
+        [self stopCoasting];
+        // The bar at the top doesn't move with the page, so a tap there is meant for its buttons.
+        if (_touched.y >= self.view.safeAreaInsets.top + 56 * MAX(textScale(), 1.0)) _haltedAt = touch.timestamp;
+    }
     if (gesture == _halt) return touch.view == _surface && touch.timestamp == _haltedAt;
     if (gesture == _drag) return touch.view == _surface;
     BOOL edge = _touched.x < kEdge;
@@ -818,7 +822,9 @@ static NSString *serverFrom(NSString *typed) {
         [self hideThumb];
         // A sheet that comes back still has its keyboard, so that stays until the sheet is gone.
         if (!down) [self.view endEditing:YES];
-        _leaving = [self.view snapshotViewAfterScreenUpdates:sliding];
+        // The picture has what was typed, but a caret that stands still in it is no caret.
+        if (down) _draft.tintColor = _line.tintColor = UIColor.clearColor;
+        _leaving = [self.view snapshotViewAfterScreenUpdates:sliding || (down && _typing)];
         if (down) { [self edge:_leaving]; _typing.alpha = 0; }
         else { _leaving.layer.shadowOpacity = 0.6f; _leaving.layer.shadowRadius = 12; }
         [self.view addSubview:_leaving];
@@ -842,6 +848,7 @@ static NSString *serverFrom(NSString *typed) {
             [self->_leaving removeFromSuperview];
             self->_leaving = nil;
             self->_draft.alpha = self->_line.alpha = 1;
+            self->_draft.tintColor = self->_line.tintColor = textColor();
         });
     }];
 }
@@ -941,7 +948,11 @@ static NSString *serverFrom(NSString *typed) {
     NSMutableDictionary *snapshot = [NSJSONSerialization JSONObjectWithData:_unsaved options:NSJSONReadingMutableContainers error:nil];
     _unsaved = nil;
     if (![snapshot isKindOfClass:NSMutableDictionary.class]) return;
-    for (NSMutableDictionary *session in [self rows:@"sessions" of:snapshot]) [session removeObjectForKey:@"secret"];
+    for (NSMutableDictionary *session in [self rows:@"sessions" of:snapshot]) {
+        // Only that there was one, so its row still says what it waits for.
+        if ([session[@"secret"] isKindOfClass:NSDictionary.class]) session[@"asked_secret"] = @YES;
+        [session removeObjectForKey:@"secret"];
+    }
     for (NSMutableDictionary *thing in [self rows:@"things" of:snapshot]) {
         if ([textIn(thing, @"type") hasSuffix:@"-encrypted"]) [thing removeObjectForKey:@"toml"];
     }
@@ -1212,7 +1223,9 @@ static void (^moreTime(void))(void) {
     CGFloat bar = 52.0 * MAX(textScale(), 1.0);
     CGRect at = menu[@"x"] && menu[@"y"] ? CGRectMake([menu[@"x"] doubleValue], [menu[@"y"] doubleValue], 1, 1) : CGRectMake(_surface.bounds.size.width - 48, bar, 44, 1);
     _anchor.frame = [self.view convertRect:at fromView:_surface];
-    NSDictionary *lift = [menu[@"lift"] isKindOfClass:NSDictionary.class] ? menu[@"lift"] : nil;
+    // The page moves when the keyboard comes or goes, and a picture over it would stay behind as a second bubble.
+    BOOL still = !_glide && !_draft.isFirstResponder && !_line.isFirstResponder && !_brink.layer.animationKeys.count;
+    NSDictionary *lift = still && [menu[@"lift"] isKindOfClass:NSDictionary.class] ? menu[@"lift"] : nil;
     _anchor.onOpen = lift ? ^{ [weak lift:lift]; } : nil;
     _anchor.onEnd = ^{ [weak dropLifted]; };
     _anchor.menu = [UIMenu menuWithTitle:textIn(menu, @"title") ?: @"" children:lines];

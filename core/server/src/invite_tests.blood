@@ -25,18 +25,36 @@ test "an invite link opens a page that lets someone new in" {
                 let html = body_text(page)
                 assert html.contains("<h1>Join &lt;script&gt;alert(1)&lt;/script&gt; &amp; &quot;Co&quot;</h1>") && !html.contains("<script")
                 assert html.contains("invited as an admin") && html.contains("action=\"/invite\"") && html.contains("value=\"${code}\"") && !html.contains("oidc")
-                assert html.contains("Bearer $$ONE_TOKEN") && html.contains("http://localhost:8780/api/auth/invite")
+                assert !html.contains("curl") && html.contains("name=\"token\"") && html.contains("<details><summary>I already have an account here")
                 // Looking doesn't use it up, and nor does a mistake.
                 assert http.call(.Get, "/invite?code=${code}").status == 200
                 let wrong = http.call(.Post, "/invite", BROWSER, "code=${code}&email=%22%3E%3Cb%3E&name=Sam")
                 assert wrong.status == 400 && is_page(wrong) && body_text(wrong).contains("role=\"alert\"") && body_text(wrong).contains("value=\"&quot;&gt;&lt;b&gt;\"") && !body_text(wrong).contains("<b>")
                 let taken = http.call(.Post, "/invite", BROWSER, "code=${code}&email=kim%40example.com")
-                assert taken.status == 409 && body_text(taken).contains("There is an account with this email") && !body_text(taken).contains("sign-in token</summary>")
+                assert taken.status == 409 && body_text(taken).contains("There is an account with this email") && body_text(taken).contains("<details open>") && !body_text(taken).contains("id=\"token\"")
 
                 let joined = http.call(.Post, "/invite", BROWSER, "code=${code}&email=sam%40example.com&name=Sam+Lee")
                 assert joined.status == 200 && is_page(joined) && body_text(joined).contains("You've joined &lt;script&gt;".replace("'", "&#39;"))
-                let token = body_text(joined).split("<code>")[1].split("</code>")[0].clone()
+                let token = body_text(joined).split("<code id=\"token\">")[1].split("</code>")[0].clone()
                 assert text_at(get("/api/auth/me", token).json, "name") == .Some("Sam Lee") && seen_in(token, "workspaces", ptc)
+
+                let page = body_text(joined)
+                assert page.contains("Copy token</button>") && page.contains("Don't close this tab before you've copied it") && !page.contains("<details")
+                // Only that one script may run there.
+                let hash = std.enc.base64_str(one.core.crypto.sha256(std.bytes.of_str(page.split("<script>")[1].split("</script>")[0])), .Standard)
+                assert (joined.header("content-security-policy") ?? "").ends_with("; script-src 'sha256-${hash}'")
+
+                // Someone with an account gives its token instead, and a wrong one uses nothing up.
+                let family = id_of(find(snap(owner), "workspaces", "name", "family"))
+                let second = invite_to(owner, family)
+                for wrong in ["", "nope%22%3E%3Cb%3E"] {
+                    let refused = http.call(.Post, "/invite", BROWSER, "code=${second}&token=${wrong}")
+                    assert refused.status == 401 && is_page(refused) && body_text(refused).contains("This sign-in token doesn&#39;t work") && body_text(refused).contains("<details open>") && !body_text(refused).contains("nope")
+                }
+                assert !seen_in(token, "workspaces", family)
+                let known = http.call(.Post, "/invite", BROWSER, "code=${second}&token=+${token}+")
+                assert known.status == 200 && is_page(known) && body_text(known).contains("joined family") && !body_text(known).contains(token)
+                assert seen_in(token, "workspaces", family) && http.call(.Get, "/invite?code=${second}", BROWSER).status == 404
 
                 // Used, unknown and missing ones all say the same, and never where they led.
                 for path in ["/invite?code=${code}", "/invite?code=%3Cb%3E", "/invite?code=", "/invite"] {

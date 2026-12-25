@@ -126,6 +126,12 @@ pub enum Msg {
     /// To the session above or below the open one in the sidebar.
     NearSession { step: i64 }
     SignOut
+    /// Typing in the field for a token, and signing in with it.
+    Token { ev: ui.InputEvent }
+    TokenDone
+    ServerText { text: str }
+    /// To where this computer can be connected.
+    ConnectHere
     Prefer { prefs: Prefs }
     Note { thing: str, ev: ui.InputEvent }
     Raw { thing: str, on: bool }
@@ -195,7 +201,7 @@ pub enum Msg {
 }
 
 /// Which text a paste or an edit is for.
-@derive(Eq) pub enum Field { Toml { thing: str }, Note { thing: str }, Secret { session: str }, Draft { session: str } }
+@derive(Eq) pub enum Field { Toml { thing: str }, Note { thing: str }, Secret { session: str }, Draft { session: str }, Token }
 
 /// A question with one button that goes ahead. With `keep`, another one saves first.
 pub struct Question { title: str, body: str, yes: str, msg: Msg, keep: Option<Leaving> = .None }
@@ -224,9 +230,13 @@ pub enum Do {
     SelectAll { id: ui.Id }
     /// `id` is what the action is about, so that an error can show there.
     Core { action: str, id: str, body: str }
+    /// Signs what an editor has, and then saves it.
+    Sign { thing: str }
     /// One whole message, for output that was cut short.
     Whole { session: str, message: str }
     SignOut
+    /// Signs in at `server`, which becomes the Shell's own once it takes the token.
+    UseToken { server: str, token: str }
     Scroll { hop: Hop }
     /// Brings a row of the open menu into view.
     ShowRow { y: f32, h: f32 }
@@ -303,6 +313,9 @@ pub struct Unit { thing: str, base: str, edit: Edit, note: Edit = Edit {}, raw: 
     theirs: Option<(str, Option<i64>)> = .None
     /// The search in it.
     find: Option<Lookup> = .None
+    /// A text file. Its text is in `note`, `base` is the text Core has, and `version` says which one that is. It is `ready`
+    /// once the text is here, and `asked` while that is on its way.
+    file: bool = false, version: str = "", their_version: str = "", ready: bool = true, asked: bool = false
 }
 
 /// What a person has half done in a session.
@@ -340,9 +353,9 @@ pub struct Begun { at: u64, after: str, status: str, error: str }
 /// `drafts` is what was in the message box when each question was left.
 pub struct Quizzing { id: str = "", at: u64 = 0, picks: Vec<Vec<str>> = [], drafts: Vec<str> = [] }
 
-pub struct Repo { dir: str, branch: str = "", files: Vec<FileDiff> = [], at: u64 = 0, asked_at: u64 = 0, ready: bool = false, aside: f32 = 0.0, find: Option<Lookup> = .None }
+pub struct Repo { dir: str, branch: str = "", files: Vec<FileDiff> = [], at: u64 = 0, asked_at: u64 = 0, ready: bool = false, missing: bool = false, aside: f32 = 0.0, find: Option<Lookup> = .None }
 
-pub struct FileDiff { path: str, add: u64, del: u64, rows: Vec<DiffRow> }
+pub struct FileDiff { path: str, add: u64, del: u64, rows: Vec<DiffRow>, binary: bool = false }
 pub struct DiffRow { mark: u8, line: u64, text: str }
 
 /// `New` is a pane's + menu, `Tab` the menu of one tab, `Session` the drivers for a new session in `workspace`, and
@@ -358,7 +371,7 @@ pub struct Naming { kind: str, parent: str, name: str = "", place: str = "", pro
 /// A session that was just archived, or a workspace or Thing that was just deleted. Core keeps them all.
 pub struct Undo { id: str, title: str, until: u64, word: str = "Archived" }
 
-/// A workspace or Thing that was deleted here. Core only lists archived sessions, so the Shell remembers these itself.
+/// Something in the archive.
 pub struct Gone { id: str, workspace: str, title: str, at: u64 }
 
 /// A tab on its way to another pane.
@@ -449,6 +462,7 @@ pub struct App {
     naming: Option<Naming> = .None
     undo: Option<Undo> = .None
     leaving: Option<Leaving> = .None
+    /// The workspaces that were deleted here. Core lists every other thing in its archive, but not these.
     deleted: Vec<Gone> = []
     /// The sessions that ran when Core was last heard, and those that finished since without being looked at.
     running: Vec<str> = []
@@ -458,6 +472,13 @@ pub struct App {
     /// Whether the Shell signs its requests, and whether the person signed out.
     has_token: bool = false
     signed_out: bool = false
+    /// Core wants to know who this is. `token` is what is typed for that, and `token_busy` is while Core looks at it.
+    refused: bool = false
+    token: Edit = Edit {}
+    token_problem: str = ""
+    token_busy: bool = false
+    /// The address of the server as it is typed on the sign-in screen, once that was touched.
+    server_text: Option<str> = .None
     /// What the window looked like when it was last closed, until the first snapshot.
     kept: str = ""
     /// The person just said yes to a question.
@@ -479,6 +500,8 @@ pub struct App {
     notice: str = ""
     /// The last snapshot as Core sent it, so an unchanged one costs no redraw.
     seen: str = ""
+    /// Which pane has the search bar of something that shows in more than one: the owner of the panes, the pane, and what it shows.
+    finds: Vec<(str, u64, ViewRef)> = []
     icons: Map<str, ui.ImageId> = Map.new<str, ui.ImageId>()
     cell_w: f32 = 7.0
     cell: ui.terminal.CellMetrics = ui.terminal.CellMetrics.default_mono()
@@ -499,7 +522,7 @@ pub fn App.settle(mut a: App) {
     a.adopt_fresh()
     if a.link == .Live { a.keep_begun() }
     a.note_finished()
-    a.deleted.retain({ x => a.world.thing_ix(x.id) is .None && a.world.workspace_ix(x.id) is .None })
+    a.deleted.retain({ x => a.world.workspace_ix(x.id) is .None && a.world.archived_things.find_index({ y => y.id == x.id }) is .None })
     for i in 0..a.chats.len() {
         let .Some(s) = a.world.session_ix(a.chats[i].session) else { continue }
         a.chats[i].answered = [x.clone() for x in a.chats[i].answered if a.world.sessions[s].has_approval(x)]
@@ -517,7 +540,9 @@ pub fn App.settle(mut a: App) {
         } })
     }
     a.areas = move areas
+    a.follow_files()
     for u in mut a.units {
+        if u.file { continue }
         let .Some(i) = a.world.thing_ix(u.thing) else { continue }
         let now = a.world.things[i].toml.clone()
         let rev = a.world.things[i].rev
@@ -629,14 +654,13 @@ pub fn App.tend(mut a: App) {
     for r in held {
         match r {
             .Terminal { id } => if a.term_ix(id) is .None { let dir = a.work_dir(); a.make_term(id, dir) }
-            .Unit { thing } => if a.unit_ix(thing) is .None && a.world.thing_ix(thing) is .Some(i) {
-                a.units.push(Unit { thing: thing.clone(), base: a.world.things[i].toml.clone(), rev: a.world.things[i].rev, edit: Edit.of(a.world.things[i].toml, true), note: Edit.of(note_in(a.world.things[i].toml) ?? "", true), raw: !is_note(a.world.things[i].kind) })
-            }
+            .Unit { thing } => if a.unit_ix(thing) is .None && a.world.thing_ix(thing) is .Some(i) { a.units.push(editor_of(a.world.things[i])) }
             .Diff { repo } => if a.repo_ix(repo) is .None { a.repos.push(Repo { dir: repo.clone() }) }
             .Chat { session } => if a.chat_ix(session) is .None { a.chats.push(Chat { session: session.clone() }) }
             _ => ()
         }
     }
+    a.read_files()
     a.finished.retain({ id => !shown.contains(ViewRef.Chat { session: id.clone() }) })
     // A half typed secret doesn't wait around out of sight.
     for c in mut a.chats { if !c.secret.text.is_empty() && !shown.contains(ViewRef.Chat { session: c.session.clone() }) { c.secret = Edit {} } }
@@ -817,7 +841,7 @@ pub fn App.pages(a: App) -> Vec<(u64, f32, f32)> {
     for seen in a.areas[a.at].visible() {
         if seen.1 is .Web { key } {
             let r = a.rect_of(seen.0)
-            out.push((key, std.num.max(r.w, 50.0), std.num.max(r.h - BAND_H - TOOL_H - (if a.web_ix(key) is .Some(i) && a.web[i].find is .Some(_) { FIND_H } else { 0.0 }), 50.0)))
+            out.push((key, std.num.max(r.w, 50.0), std.num.max(r.h - BAND_H - (if a.web_ix(key) is .Some(i) && !a.has_bar(i) { 0.0 } else { TOOL_H }) - (if a.web_ix(key) is .Some(i) && a.web[i].find is .Some(_) { FIND_H } else { 0.0 }), 50.0)))
         }
     }
     out
@@ -1054,13 +1078,15 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .DropTab => a.drag = .None
         .PickDevice { id } => a.device = move id
-        .OpenThing { id } => a.open_thing(id)
+        // Its row took the keyboard when it was pressed. What it opened is there to be typed in, also when it was open before.
+        .OpenThing { id } => { a.open_thing(id); a.focus_box(mut cmds) }
         .EditThing { id } => {
             a.menu = .None
             let .Some(i) = a.world.thing_ix(id) else { return }
             let home = a.world.things[i].workspace.clone()
             a.reach(home)
             a.areas[a.at].show(.Unit { thing: id })
+            a.focus_box(mut cmds)
         }
         .Toml { thing, ev } => a.edit(.Toml { thing }, move ev, mut cmds)
         .SaveThing { thing } => a.save_thing(thing)
@@ -1069,6 +1095,7 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .KeepMine { thing } => if a.unit_ix(thing) is .Some(u) && std.mem.take(mut a.units[u].theirs) is .Some((text, rev)) {
             // The rest of a file that is mostly text is theirs. Only the text in it is mine.
             if !a.units[u].raw { a.units[u].edit = Edit.of(text, true) }
+            if a.units[u].file { a.units[u].version = std.mem.take(mut a.units[u].their_version) }
             a.units[u].base = move text
             a.units[u].rev = rev
             a.save_thing(thing)
@@ -1080,6 +1107,7 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if !url.is_empty() { a.go_to(i, url) }
         }
         .Nav { key, what } => {
+            a.menu = .None
             let .Some(i) = a.web_ix(key) else { return }
             let t = a.web[i]
             if what != "reload" || !t.tab.is_empty() {
@@ -1109,7 +1137,7 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .DialogText { key, text } => if a.web_ix(key) is .Some(i) && a.web[i].dialog is .Some(d) { a.web[i].dialog = .Some(PageDialog { text: move text, ..d.clone() }) }
         .BrowserHere => { let group = a.areas[a.at].focused; a.take(.AddBrowser { group }, mut cmds) }
         .AddressHere => if a.areas[a.at].current() is .Some(view) && view is .Web { key } { a.take(.AddressOn { key }, mut cmds); a.wants_keys = true }
-        .FindHere => if a.areas[a.at].current() is .Some(view) && view is .Chat { session } && a.chat_ix(session) is .Some(c) {
+        .FindHere => { a.hold_find(); if a.areas[a.at].current() is .Some(view) && view is .Chat { session } && a.chat_ix(session) is .Some(c) {
             if a.chats[c].find is .None { a.chats[c].find = .Some("") }
             if a.areas[a.at].view_id(a.areas[a.at].focused) is .Some(id) { let field = id.child("chat").child("find").child("box").child("text"); cmds.focus(field); a.todo.push(.SelectAll { id: field }) }
         } else if a.areas[a.at].current() is .Some(view) && view is .Web { key } && a.web_ix(key) is .Some(i) {
@@ -1118,7 +1146,7 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         } else if a.areas[a.at].current() is .Some(view) && (view is .Unit { .. } || view is .Diff { .. }) {
             a.look_here(view)
             if a.areas[a.at].view_id(a.areas[a.at].focused) is .Some(id) { let field = id.child("find").child("box").child("text"); cmds.focus(field); a.todo.push(.SelectAll { id: field }) }
-        }
+        } }
         .LookFor { view, text } => a.look_for(view, text)
         .LookStep { view, back } => a.look_step(view, back)
         .LookOff { view } => { a.look_off(view); if a.box_id() is .Some(id) { cmds.focus(id) } else { cmds.focus(ui.Id.none()) } }
@@ -1183,6 +1211,7 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Approve { session, request, allow, always } => {
             let .Some(c) = a.chat_ix(session) else { return }
             if !a.can_answer(c, request) { return }
+            if allow && a.hides(session, request) { a.chats[c].problem = SHOW_FIRST.clone(); return }
             a.chats[c].problem = ""
             a.chats[c].answered.push(request.clone())
             a.core("session.approve", session, ",\"request\":${quoted(request)},\"allow\":$allow${if always { ",\"always\":true" } else { "" }}")
@@ -1199,6 +1228,7 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Config { session, driver, model, effort, mode, cwd } => { a.menu = .None; a.configure(session, driver, model, effort, mode, cwd); a.focus_box(mut cmds) }
         .Unfold { key } => {
+            for c in mut a.chats { if c.problem == SHOW_FIRST { c.problem = "" } }
             if a.opened.contains(key) { a.opened.retain({ x => x != key }) } else { a.opened.push(move key) }
             a.rev += 1
             a.hold = 3
@@ -1249,7 +1279,6 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let name = a.world.things[i].name.clone()
             let unsaved = a.unit_ix(id) is .Some(u) && a.units[u].is_dirty()
             if !a.sure { a.question = .Some(Question { title: "Delete $name?", body: if unsaved { "What you changed in it hasn't been saved, and will be lost. Agents and Things that use it can't any more." } else { "Agents and Things that use it can't any more." }, yes: "Delete", msg: .DeleteThing { id } }); return }
-            a.keep_gone(id, a.world.things[i].workspace.clone(), name)
             a.undo = .Some(Undo { id: id.clone(), title: name, until: a.now + UNDO_MS, word: "Deleted" })
             a.core("thing.delete", id, "")
         }
@@ -1262,7 +1291,10 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 a.question = .Some(Question { title: "Delete $name?", body: a.contents(id), yes: "Delete", msg: .DeleteWorkspace { id } })
                 return
             }
-            a.keep_gone(id, a.world.workspaces[i].parent.clone(), name)
+            let up = a.world.workspaces[i].parent.clone()
+            a.deleted.retain({ x => x.id != id })
+            if a.deleted.len() == GONE_MAX { let _ = a.deleted.try_remove(0) }
+            a.deleted.push(Gone { id: id.clone(), workspace: if up.is_empty() { a.world.home() } else { up }, title: name.clone(), at: a.now })
             a.undo = .Some(Undo { id: id.clone(), title: name, until: a.now + UNDO_MS, word: "Deleted" })
             a.core("workspace.delete", id, "")
         }
@@ -1410,6 +1442,13 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if !a.sure { a.question = .Some(Question { title: "Sign out on this computer?", body: "Your tabs and drafts stay here for when you sign in again.", yes: "Sign out", msg: .SignOut }); return }
             a.todo.push(.SignOut)
         }
+        .Token { ev } => a.edit(.Token, move ev, mut cmds)
+        .TokenDone => a.try_token()
+        .ServerText { text } => { a.server_text = .Some(move text); a.token_problem = "" }
+        .ConnectHere => {
+            if !a.opened.contains("add-device") { a.opened.push("add-device") }
+            a.take(.Show { view: .Devices }, mut cmds)
+        }
         .Prefer { prefs } => { a.menu = .None; a.prefs = move prefs; a.todo.push(.SavePrefs) }
         .Note { thing, ev } => a.edit(.Note { thing }, move ev, mut cmds)
         .Raw { thing, on } => { a.menu = .None; a.show_raw(thing, on); a.wants_keys = true }
@@ -1437,19 +1476,19 @@ fn App.open_thing(mut a: App, id: str) {
 }
 
 /// Whether what is in an editor differs from what Core has.
-pub fn Unit.is_dirty(u: Unit) -> bool { u.edit.text != u.base || (!u.raw && u.note.text != (note_in(u.edit.text) ?? "")) }
+pub fn Unit.is_dirty(u: Unit) -> bool { if u.file { u.note.text != u.base } else { u.edit.text != u.base || (!u.raw && u.note.text != (note_in(u.edit.text) ?? "")) } }
 
 /// Shows the file as Core has it now.
 fn Unit.show(mut u: Unit, text: str) {
     u.edit = Edit.of(text, true)
-    u.note = Edit.of(note_in(text) ?? "", true)
+    u.note = Edit.of(if u.file { text.clone() } else { note_in(text) ?? "" }, true)
     u.base = text.clone()
     u.theirs = .None
 }
 
 /// Puts someone else's text in place of what was typed here. Undo still has that.
 fn Unit.take_theirs(mut u: Unit, text: str, rev: Option<i64>) {
-    let into = if u.raw { text.clone() } else { note_in(text) ?? "" }
+    let into = if u.raw || u.file { text.clone() } else { note_in(text) ?? "" }
     let was = if u.raw { u.edit.clone() } else { u.note.clone() }
     was.mark = 0
     was.at = was.text.len()
@@ -1459,14 +1498,9 @@ fn Unit.take_theirs(mut u: Unit, text: str, rev: Option<i64>) {
     if u.raw { u.edit = move was } else { u.note = move was }
     u.problem = ""
     u.rev = rev
+    if u.file { u.version = std.mem.take(mut u.their_version) }
 }
 
-/// Remembers something that is about to be deleted, to offer it again under Archived.
-fn App.keep_gone(mut a: App, id: str, workspace: str, title: str) {
-    a.deleted.retain({ x => x.id != id })
-    if a.deleted.len() == GONE_MAX { let _ = a.deleted.try_remove(0) }
-    a.deleted.push(Gone { id: id.clone(), workspace: if workspace.is_empty() { a.world.home() } else { workspace.clone() }, title: title.clone(), at: a.now })
-}
 const GONE_MAX: u64 = 50
 
 /// What goes with a workspace when it is deleted.
@@ -1590,7 +1624,9 @@ fn App.split(mut a: App, group: u64, tab: u64, axis: Axis) {
     if t.view is .Web { key } && a.web_ix(key) is .Some(i) {
         let title = a.web[i].title.clone()
         let url = a.web[i].url.clone()
-        view = .Web { key: a.make_web("", title, url) }
+        let (thing, home) = (a.web[i].thing.clone(), a.web[i].home.clone())
+        view = .Web { key: a.make_web(thing, title, url) }
+        a.web[a.web.len() - 1].home = home
     }
     if t.view is .Terminal { .. } { view = a.fresh_term() }
     a.areas[a.at].copy_beside(group, axis, view)
@@ -1628,6 +1664,7 @@ fn App.ask_id(a: App, session: str) -> Option<str> {
 
 fn App.save_thing(mut a: App, thing: str) {
     let .Some(u) = a.unit_ix(thing) else { return }
+    if a.units[u].file { a.save_file(u); return }
     a.units[u].problem = ""
     if !a.units[u].raw && !a.put_note(u) { a.leaving = .None; return }
     let text = a.units[u].edit.text.clone()
@@ -1638,8 +1675,15 @@ fn App.save_thing(mut a: App, thing: str) {
     if a.units[u].theirs is .Some(_) { a.leaving = .None; return }
     if a.link == .Live && a.units[u].stale { a.units[u].waits = true; return }
     a.units[u].waits = false
-    a.units[u].sent = text.clone()
-    a.core("thing.save", thing, ",\"toml\":${quoted(text)}${match a.units[u].rev { .Some(n) => ",\"revision\":$n", .None => "" }}")
+    a.units[u].sent = move text
+    // The demo has no Core that asks for a signature.
+    if a.link != .Demo && a.world.thing_ix(thing) is .Some(i) && is_note(a.world.things[i].kind) { a.todo.push(.Sign { thing: thing.clone() }) } else { a.core_save(u) }
+}
+
+/// Sends the file of a unit to Core.
+fn App.core_save(mut a: App, u: u64) {
+    let thing = a.units[u].thing.clone()
+    a.core("thing.save", thing, ",\"toml\":${quoted(a.units[u].sent)}${match a.units[u].rev { .Some(n) => ",\"revision\":$n", .None => "" }}")
 }
 
 /// Puts the text of a unit back into its file. False when it doesn't fit there.
@@ -1734,6 +1778,7 @@ fn App.with_edit(mut a: App, into: Field, f: |mut Edit| -> EditAsk) -> EditAsk {
         .Note { thing } => if a.unit_ix(thing) is .Some(u) { a.units[u].problem = ""; f(mut a.units[u].note) } else { .Nothing }
         .Secret { session } => if a.chat_ix(session) is .Some(c) { f(mut a.chats[c].secret) } else { .Nothing }
         .Draft { session } => if a.chat_ix(session) is .Some(c) { f(mut a.chats[c].draft) } else { .Nothing }
+        .Token => { a.token_problem = ""; f(mut a.token) }
     }
 }
 
@@ -1749,7 +1794,7 @@ fn App.edit(mut a: App, into: Field, move ev: ui.InputEvent, mut cmds: ui.Cmds<M
     let wide = ev.rect.w
     let typed = ev.kind is .Text { .. } || ev.kind is .Key { .. }
     let ask = match into {
-        .Toml { .. } | .Secret { .. } => a.with_edit(into) { mut e => type_in(mut e, ev, cell) }
+        .Toml { .. } | .Secret { .. } | .Token => a.with_edit(into) { mut e => type_in(mut e, ev, cell) }
         .Note { .. } => a.with_edit(into) { mut e => type_wrapped(mut e, ev, widths, NOTE_PAD, 0) }
         .Draft { .. } => a.with_edit(into) { mut e => { let first = first_row(e, widths, ev.rect.w); type_wrapped(mut e, ev, widths, DRAFT_PAD, first) } }
     }
@@ -1761,11 +1806,11 @@ fn App.edit(mut a: App, into: Field, move ev: ui.InputEvent, mut cmds: ui.Cmds<M
     } }
     match ask {
         .Nothing => ()
-        .Submit => match into { .Toml { thing } | .Note { thing } => a.save_thing(thing), .Secret { session } => a.save_secret(session), .Draft { session } => a.send(session, mut cmds) }
+        .Submit => match into { .Toml { thing } | .Note { thing } => a.save_thing(thing), .Secret { session } => a.save_secret(session), .Draft { session } => a.send(session, mut cmds), .Token => a.try_token() }
         .Paste => a.todo.push(.Paste { into: into.clone() })
         // A secret can be typed or pasted in, but never copied back out.
         .Copy | .Cut => {
-            if into is .Secret { .. } { return }
+            if into is .Secret { .. } || into is .Token { return }
             let picked = ""
             let _ = a.with_edit(into) { mut e => picked = e.selection(); if ask == .Cut { e.insert("") }; .Nothing }
             a.todo.push(.CopyText { text: picked })
@@ -1947,6 +1992,7 @@ pub fn parse_diff(text: str) -> Vec<FileDiff> {
             body = true
             continue
         }
+        if !body && line.starts_with("Binary files ") { files[f].binary = true }
         if !body || line.is_empty() { continue }
         let mark = line.byte(0)
         let rest: view str = line[1..line.len()]

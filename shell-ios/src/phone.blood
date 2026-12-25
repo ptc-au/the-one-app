@@ -112,6 +112,8 @@ pub fn Phone.event(mut p: Phone, host: u64, ev: ui.engine.HostEvent, text: str, 
     let ev = ev.clone()
     // How fast a page coasts, in points per second. Blood would take it for a sideways scroll.
     let speed = if coasts { ev.a.to_f32() } else { 0.0 }
+    // A finger that pulls the conversation down puts the keyboard away, as in Messages.
+    if ev.kind == ui.engine.EV_SCROLL && ev.b > 0 && !coasts && p.app.typing != .Nothing && p.on_chat() { p.app.update(.Type { field: .Nothing }); p.surface.window.invalidate() }
     if ev.kind == ui.engine.EV_SCROLL { ev.a = 0; ev.b = p.unpulled(ev.b, coasts) }
     let from = p.scrolled_to()
     if ev.kind == EV_TOP { p.app.unpull(); p.rising = true; p.rise_ns = ev.t_ns; p.app.follow = false }
@@ -132,7 +134,7 @@ pub fn Phone.event(mut p: Phone, host: u64, ev: ui.engine.HostEvent, text: str, 
     p.rise(ev.t_ns, still)
     p.settle_on(ev.t_ns)
     p.pull_back(ev.t_ns, still)
-    let chat = !p.app.peek && p.app.sheet == .Closed && !p.app.starting && p.app.current() is .Some(_)
+    let chat = p.app.chatting()
     // What a page couldn't scroll any more pulls it past its end.
     if ev.kind == ui.engine.EV_SCROLL && ev.b != 0 {
         let by = ev.b.to_f32() / 16.0
@@ -167,6 +169,16 @@ pub fn Phone.event(mut p: Phone, host: u64, ev: ui.engine.HostEvent, text: str, 
     p.page_at = p.scrolled_to()
     if (ev.kind == ui.engine.EV_SCROLL || p.rising) && p.page_at != was_at { p.scrolled = true }
     p.requests()
+}
+
+/// Whether a conversation is on screen, with no sheet over it.
+fn App.chatting(a: App) -> bool { !a.peek && a.sheet == .Closed && !a.starting && a.current() is .Some(_) }
+
+/// Whether the finger is on the messages, and not on the composer or a card under them.
+fn Phone.on_chat(p: Phone) -> bool {
+    if !p.app.chatting() { return false }
+    let .Some(i) = p.talk() else { return false }
+    inside(p.surface.window.slab.laid.target[p.surface.window.slab.out.hits[i].node.to_u64()], p.at_x, p.at_y)
 }
 
 fn Phone.scrolled_to(p: Phone) -> f32 { match p.talk() { .Some(i) => p.surface.window.scroll_of(p.surface.window.slab.out.hits[i].id), .None => 0.0 } }
@@ -373,6 +385,8 @@ fn Phone.slack(p: Phone) -> f32 {
 /// Pulls the page past its end. Far enough past the top of a list, that looks for news.
 fn Phone.pulled(mut p: Phone, by: f32) {
     if p.spent || p.app.refreshing { return }
+    // This finger is about to take the whole sheet along. What is in it must not go ahead, and away from the host's text view.
+    if by > 0.0 && p.app.pulled == 0.0 && p.lowers() { return }
     if p.app.pulled == 0.0 { p.app.slack = p.slack() }
     // A page caught on its way back goes on from where it is.
     if p.pull == 0.0 && p.app.pulled * by > 0.0 { p.pull = p.app.pulled }
@@ -665,14 +679,17 @@ pub fn phone_slides(handle: u64) -> bool {
     slides
 }
 
+fn Phone.lowers(p: Phone) -> bool {
+    if p.app.sheet == .Closed || p.app.peek { return false }
+    let .Some(i) = p.talk() else { return false }
+    p.down_y < p.surface.window.slab.laid.target[p.surface.window.slab.out.hits[i].node.to_u64()].y || p.scrolled_to() < 1.0
+}
+
 /// Whether a finger that went down here and moves down takes the open sheet with it: from the top of the sheet, or anywhere
 /// when what is in it can't go down any more itself.
 pub fn phone_lowers(handle: u64) -> bool {
     let .Some(p) = std.hot.try_box_take<Phone>(handle) else { return false }
-    let lowers = false
-    if p.app.sheet != .Closed && !p.app.peek && p.talk() is .Some(i) {
-        lowers = p.down_y < p.surface.window.slab.laid.target[p.surface.window.slab.out.hits[i].node.to_u64()].y || p.scrolled_to() < 1.0
-    }
+    let lowers = p.lowers()
     std.hot.box_put<Phone>(handle, move p)
     lowers
 }

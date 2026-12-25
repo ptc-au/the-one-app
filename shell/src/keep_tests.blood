@@ -215,11 +215,12 @@ test "the menu bar has each widget once" {
 test "what was archived or deleted can be brought back from its workspace" {
     let a = live_app()
     a.world.archived = [Session { id: "old", workspace: "one", title: "Old one", driver: "codex", device: "", updated_at: NOW - 90_000_000 }]
-    send(mut a, .DeleteThing { id: "gh" })
-    send(mut a, .Confirm)
+    // Core says what was deleted, on whichever computer that was.
+    a.world.archived_things = World.parse("{\"workspaces\":[],\"archived_things\":[{\"id\":\"gh\",\"title\":\"GitHub\",\"type_id\":\"link\",\"workspace_id\":\"one\",\"archived_at\":$NOW}]}")?.archived_things
     a.world.things.retain({ t => t.id != "gh" })
     a.settle()
     assert [x.id.clone() for x in a.put_away("one")] == ["gh", "old"] && a.put_away("ptc").is_empty()
+    assert a.put_away("one")[0].title == "GitHub" && a.put_away("one")[0].at == NOW
     send(mut a, .Pick { id: "one" })
     let part = (a.areas[a.at].view_id(a.areas[a.at].focused) ?? ui.Id.none()).child("page").child("things").child("in").child("archived")
     assert place_of(a, part) is .Some(_) && place_of(a, part.child("gone-old")) is .None
@@ -228,10 +229,38 @@ test "what was archived or deleted can be brought back from its workspace" {
     a.todo = []
     send(mut a, .Unarchive { session: "old" })
     assert sent(a) == "{\"action\":\"session.unarchive\",\"id\":\"old\"}\n"
-    // Back on the server, it is not in the list any more.
-    a.world.things.push(Thing { id: "gh", workspace: "one", kind: "link", name: "GitHub", url: "", toml: "", device: "", private: false })
+    a.todo = []
+    send(mut a, .Unarchive { session: "gh" })
+    assert sent(a) == "{\"action\":\"session.unarchive\",\"id\":\"gh\"}\n"
+}
+
+test "a deleted Thing is Core's to remember, and a deleted workspace is still kept here" {
+    let a = live_app()
+    send(mut a, .DeleteThing { id: "gh" })
+    send(mut a, .Confirm)
+    assert sent(a).contains("thing.delete") && a.deleted.is_empty() && !a.keep().contains("GitHub")
+    send(mut a, .DeleteWorkspace { id: "claims" })
+    send(mut a, .Confirm)
+    a.world.workspaces.retain({ x => x.id != "claims" })
     a.settle()
-    assert [x.id.clone() for x in a.put_away("one")] == ["old"]
+    let up = a.deleted[0].workspace.clone()
+    assert [x.id.clone() for x in a.put_away(up)] == ["claims"]
+    let b = again(a) { mut _w => () }
+    assert [x.id.clone() for x in b.put_away(up)] == ["claims"]
+    // Once Core lists it, it is there once.
+    b.world.archived_things = [b.deleted[0].clone()]
+    b.settle()
+    assert b.deleted.is_empty() && b.put_away(up).len() == 1
+}
+
+test "the demo brings back what was deleted in it" {
+    let w = World.parse(DEMO)?
+    let things = w.things.len()
+    let spaces = w.workspaces.len()
+    for (action, id) in [("thing.delete", "gh"), ("workspace.delete", "claims")] { w.pretend(std.json.Value.parse("{\"action\":\"$action\",\"id\":\"$id\"}")?, NOW) }
+    assert w.things.len() == things - 1 && w.workspaces.len() == spaces - 1 && w.archived_things.len() == 1 && w.archived_things[0].workspace == "one"
+    for id in ["gh", "claims"] { w.pretend(std.json.Value.parse("{\"action\":\"session.unarchive\",\"id\":\"$id\"}")?, NOW) }
+    assert w.things.len() == things && w.workspaces.len() == spaces && w.archived_things.is_empty() && w.thing_ix("gh") is .Some(_) && w.workspace_ix("claims") is .Some(_)
 }
 
 test "Home can't be deleted, and a question counts what is really there" {

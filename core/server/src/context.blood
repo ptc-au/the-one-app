@@ -21,8 +21,9 @@ priv fn wants_signature(config_schema_json: str) -> bool {
     text_at(signed, "signed_as") == .Some(CONTEXT_KIND.clone())
 }
 
-/// Fails unless `config` is one that Thing `id` may have. Types that don't ask for a signature may have any.
-pub fn Core.check_context(mut c: Core, id: str, type_id: str, config: std.json.Value) needs { std.sys.Fs, one.core.crypto.Sodium } fails { Fault } {
+/// Fails unless `config` is one that Thing `id` may have. Types that don't ask for a signature may have any. `is_saving`
+/// tells the person who saves it what to do about their computer.
+pub fn Core.check_context(mut c: Core, id: str, type_id: str, config: std.json.Value, is_saving: bool) needs { std.sys.Fs, one.core.crypto.Sodium } fails { Fault } {
     let fields = members(config)
     if !c.shape_of(type_id).is_signed || fields.is_empty() { return }
     let unsigned = bad_request("a device of the owner has to sign this")
@@ -36,7 +37,15 @@ pub fn Core.check_context(mut c: Core, id: str, type_id: str, config: std.json.V
     if !one.core.crypto.verify_detached_hex(sig.author_pub_key, context_command(sig, payload).signing_bytes(), sig.payload_sig) {
         fail bad_request("the signature doesn't match, so this was changed after it was signed")
     }
-    if !c.may_sign(id, sig.author_pub_key)? { fail forbidden("the device that signed this isn't an active device of someone in charge here") }
+    if !c.may_sign(id, sig.author_pub_key)? {
+        if is_saving {
+            let found = c.statuses_of(sig.author_pub_key)?
+            // One that was revoked and asked to come back has both.
+            if found.contains("pending") { fail forbidden("Approve this computer in Devices first before saving instructions.") }
+            if found.contains("revoked") && !found.contains("active") { fail forbidden("This computer was revoked; reconnect it to save instructions.") }
+        }
+        fail forbidden("the device that signed this isn't an active device of someone in charge here")
+    }
 }
 
 /// Fails when `next` would empty a signed config, or put back one that was signed earlier than what's there. An old
@@ -65,10 +74,17 @@ pub fn Core.may_sign(mut c: Core, id: str, sign_key: str) -> bool needs { std.sy
     false
 }
 
+/// The status of every device with this key.
+priv fn Core.statuses_of(mut c: Core, sign_key: str) -> Vec<str> needs { std.sys.Fs } fails { Fault } {
+    let out: Vec<str> = []
+    try { for u in c.store.list_users()? { for d in c.store.list_devices(u.id)? { if d.pub_sign_key == sign_key { out.push(d.status.clone()) } } } } catch { e => fail store_fault(e) }
+    out
+}
+
 /// The Thing as plugins see it. If its signature no longer holds, they get `{ refused: <why> }` as its config, never
 /// the text.
 pub fn Core.plugin_json(mut c: Core, n: Node) -> str needs { std.sys.Fs, one.core.crypto.Sodium } fails { Fault } {
-    let checked = try c.check_context(n.id, n.type_id, n.config())
+    let checked = try c.check_context(n.id, n.type_id, n.config(), false)
     if checked is .Err(f) { return n.json_with(object_of("{\"refused\":${quoted(f.message)}}")) }
     n.json()
 }

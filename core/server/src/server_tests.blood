@@ -1351,7 +1351,8 @@ test "instructions and skills only count when a device in charge signed exactly 
                     let good = signed_config(key, payload)?
                     if type_id == "agents-md" {
                         // The device isn't let in yet.
-                        assert bring(owner, ptc, type_id, name, good).status == 403
+                        let early = bring(owner, ptc, type_id, name, good)
+                        assert early.status == 403 && early.text.contains("Approve this computer in Devices first before saving instructions.")
                         assert act(owner, "grant.approve", device, "").status == 200
                     }
                     assert bring(owner, ptc, type_id, name, good).status == 200
@@ -1388,7 +1389,10 @@ test "instructions and skills only count when a device in charge signed exactly 
                     assert post("/api/rpc", owner, read).text.contains("Be brave")
                     if type_id == "agents-md" { continue }
                     assert act(owner, "grant.revoke", device, "").status == 200
-                    assert post("/api/rpc", owner, read).status == 502
+                    let unread = post("/api/rpc", owner, read)
+                    assert unread.status == 502 && !unread.text.contains("This computer was revoked")
+                    let late = bring(owner, ptc, type_id, name, signed_config(key, next)?)
+                    assert late.status == 403 && late.text.contains("This computer was revoked; reconnect it to save instructions.")
                 }
             }
         }
@@ -1869,7 +1873,7 @@ test "a person's answer reaches the agent that waits for it, and only while it w
                 add_frames(owner, mac.key, mut chain, [(.User, "{\"text\":\"Go\",\"at\":1}"), approval_frame("0:r1"), approval_frame("0:r2"), approval_frame("0:r3")])
                 let s = session_in(owner, chat)
                 assert text_at(s, "status") == .Some("needs-approval") && [id_of(a) for a in list_in(s, "approvals")] == ["0:r1", "0:r2", "0:r3"]
-                assert list_in(s, "approvals")[0].encode() == "{\"id\":\"0:r1\",\"tool\":\"Bash\",\"kind\":\"command\",\"title\":\"Run a command\",\"command\":\"make\",\"detail\":{\"command\":\"make\"},\"at\":5}"
+                assert list_in(s, "approvals")[0].encode() == "{\"id\":\"0:r1\",\"tool_id\":\"\",\"tool\":\"Bash\",\"kind\":\"command\",\"title\":\"Run a command\",\"command\":\"make\",\"detail\":{\"command\":\"make\"},\"at\":5}"
 
                 let sam = join(owner, ptc, "admin", "sam@example.com")
                 let agent = text_or(post("/api/auth/agent", owner, "{\"session_id\":${quoted(chat)}}").json, "token", "")

@@ -87,12 +87,11 @@ fn end_pty(move p: Pty) needs { pty.PtySys, std.os.Libc } {
 }
 
 fn run(args: Args) -> u8
-    needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, http.Client }
+    needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, http.Client, one.core.crypto.Sodium }
 {
-    let server = std.sys.Env.var("ONE_SERVER_URL") ?? ""
-    if server.is_empty() { server = "http://127.0.0.1:8780" }
-    while server.ends_with("/") { let cut: view str = server[0..server.len() - 1]; let next = cut.to_owned(); server = move next }
+    let server = chosen_server()
     let token = std.sys.Env.var("ONE_SERVER_TOKEN") ?? ""
+    if token.is_empty() { token = read_token(server) }
     // A token is a secret too, so it never crosses a network in the clear.
     if !token.is_empty() && !safe_for_secrets(server) { std.sys.Stdio.eprintln("one-shell: ONE_SERVER_TOKEN needs https"); return 2 }
     let world = World {}
@@ -105,12 +104,12 @@ fn run(args: Args) -> u8
     app.is_mac = ui.terminal.HostPlatform.current() is .MacOs
     app.now = wall_ms()
     app.host = std.sys.Env.hostname() ?? ""
-    app.here = if args.demo { "linux-box" } else { device_id() }
+    app.here = if args.demo { "linux-box" } else { enrolled_id(device_dir()) }
     app.has_token = !token.is_empty()
     if !args.demo { app.prefs = read_prefs() }
     // Only a window that is really used remembers what is open in it.
     let keeps = !args.demo && !args.widgets && args.shot.is_empty()
-    if keeps { app.kept = try { std.sys.Fs.read_text(state_path(server))? } catch { _ => "" } }
+    if keeps { app.kept = read_state(server) }
     app.home_dir = std.sys.Env.var("HOME") ?? ""
     app.dir = if args.repo.is_empty() { std.sys.Env.var("PWD") ?? "." } else { args.repo.clone() }
 
@@ -153,7 +152,7 @@ const DIFF_NS: u64 = 2_000_000_000
 const SHOT_LIMIT_NS: u64 = 20_000_000_000
 
 fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job>, answers: std.sync.Channel<Answer>, repos: std.sync.Channel<str>, changes: std.sync.Channel<Changes>, shots: std.sync.Channel<Shot>, pictures: std.sync.Channel<Picture>) -> u8
-    needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock }
+    needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, one.core.crypto.Sodium }
 {
     let shooting = !args.shot.is_empty()
     let win: Win = if args.widgets { .Widgets } else { .Main }
@@ -181,6 +180,8 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
     let kept = ""
     let kept_at: u64 = 0
     let here_at = begun
+    let token_at = begun
+    let tried = ("", "")
 
     while r.next(
         mut app,
@@ -243,7 +244,25 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
                     }
                     changed = true
                     if ans.job is .SignOut {
-                        if (ans.status >= 200 && ans.status < 300) || ans.status == 401 { app.signed_out = true; app.link = .Connecting } else { app.notice = "Not signed out. ${refusal(ans.status, ans.text)}" }
+                        if (ans.status >= 200 && ans.status < 300) || ans.status == 401 {
+                            drop_token(app.server)
+                            if keeps { keep_state(app, mut kept) }
+                            app.sign_off()
+                            etag = ""
+                        } else { app.notice = "Not signed out. ${refusal(ans.status, ans.text)}" }
+                    }
+                    if ans.job is .SignIn { server, token } {
+                        if ans.status == 200 {
+                            etag = ""
+                            core_at = 0
+                            if server != app.server {
+                                app.server = server.clone()
+                                // What was open there, because the ids are that server's.
+                                if keeps { app.kept = read_state(server) }
+                                if !save_server(server) { app.notice = "The server's address could not be saved on this computer. You will need it again next time." }
+                            }
+                        }
+                        if app.took_token(ans.status, ans.text) && !save_token(app.server, token) { app.notice = "You are signed in, but the token could not be saved on this computer. You will need it again next time." }
                     }
                     if ans.job is .Whole { session, message } { take_whole(mut app, session, message, ans.status, ans.text) }
                     if ans.job is .Action { action, id, .. } {
@@ -257,8 +276,15 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
                 .Err(_) => break
             }
         }
+        // The window with only the widgets has nowhere to type a token, so it takes the one that the app was given.
+        if win == .Widgets && app.refused && !app.token_busy && now - token_at >= POLL_NS {
+            token_at = now
+            let server = chosen_server()
+            let token = read_token(server)
+            if !token.is_empty() && (server != tried.0 || token != tried.1) { tried = (server.clone(), token.clone()); app.token_busy = true; app.todo.push(.UseToken { server, token }) }
+        }
         // A session that comes on screen needs its messages now.
-        if app.here.is_empty() && now - here_at >= HERE_NS { here_at = now; app.here = device_id() }
+        if app.here.is_empty() && now - here_at >= HERE_NS { here_at = now; app.here = enrolled_id(device_dir()) }
         if app.active_session() != active { active = app.active_session(); etag = ""; core_at = 0 }
         if !args.demo && !app.signed_out && !core_waiting && posts == 0 && (core_at == 0 || now - core_at >= (if app.is_live() && app.link == .Live { POLL_LIVE_NS } else { POLL_NS })) {
             core_at = now
@@ -285,8 +311,10 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
                     }
                     .Lost | .Connecting => app.answered(action, id, "There is no connection to the server.", "")
                 }
+                .Sign { thing } => app.sign_thing(thing, device_dir())
                 .Whole { session, message } => if app.link == .Live { match jobs.try_send(.Whole { session, message }) { .Ok(_) => (), .Err(_) => app.notice = "The server is busy. Try again." } }
                 .SignOut => match jobs.try_send(.SignOut) { .Ok(_) => (), .Err(_) => app.notice = "The server is busy. Try again." }
+                .UseToken { server, token } => match jobs.try_send(.SignIn { server, token }) { .Ok(_) => (), .Err(_) => { let _ = app.took_token(0, "") } }
                 .Scroll { hop } => hops.push(hop)
                 .ShowRow { y, h } => row = .Some((y, h))
                 .SelectAll { id } => marks.push(id)
@@ -367,7 +395,8 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
         loop {
             match changes.try_recv() {
                 .Ok(got) => if app.repo_ix(got.dir) is .Some(i) {
-                    let Changes { branch, files, .. } = move got
+                    let Changes { branch, files, missing, .. } = move got
+                    app.repos[i].missing = missing
                     app.repos[i].branch = move branch
                     app.repos[i].files = move files
                     if app.repos[i].at >= app.repos[i].files.len() { app.repos[i].at = 0 }
@@ -609,6 +638,7 @@ fn fit_widgets(mut a: App, mut r: ui.app.Runner<Win, Msg>) -> bool {
     let high: f32 = 1.0e9
     let parts = [ui.key("widgets").child("widget").index(i) for i in 0..a.world.widgets.len()]
     parts.push(ui.key("widgets").child("setup"))
+    parts.push(ui.key("widgets").child("state"))
     for id in parts { if w.session.scene.rect_of(id) is .Some(box) { low = std.num.max(low, box.y + box.h); high = std.num.min(high, box.y) } }
     r.restore_slot(slot, move w)
     let tall = std.num.clamp((low - high).ceil() + 24.0, 56.0, 800.0)
@@ -668,6 +698,7 @@ fn take_snapshot(mut a: App, ans: Answer, mut etag: str) -> bool {
     let before = a.link
     if ans.status == 304 && before != .Connecting {
         a.link = .Live
+        a.refused = false
         return before != .Live
     }
     if ans.status == 200 {
@@ -682,12 +713,16 @@ fn take_snapshot(mut a: App, ans: Answer, mut etag: str) -> bool {
             a.seen = ans.text.clone()
             a.link = .Live
             a.why = ""
+            a.refused = false
             a.settle()
             return true
         } catch { Failure { .. } => etag = "" }
     }
+    if before != .Connecting && a.refused != (ans.status == 401) { a.refused = !a.refused; a.link = .Lost; return true }
     if a.link == .Live { a.link = .Lost }
     if before == .Connecting {
+        // The field for a token comes up, ready to be typed in.
+        if (ans.status == 401) != a.refused { a.refused = !a.refused; if a.refused { a.wants_keys = true } }
         let why = if ans.status == 200 { "The server sent something that can't be read" } else { refusal(ans.status, ans.text) }
         if a.why != why { a.why = why; return true }
     }
@@ -701,6 +736,12 @@ fn take_action(mut a: App, action: str, id: str, status: u64, text: str) {
     let v = try { std.json.Value.parse(text)? } catch { _ => std.json.Value.Null }
     let target = address_of(text_at(v, "open"), a.server)
     if !target.is_empty() { a.open_web("", text_at(v, "open"), target); a.tend() }
+    if is_file_tool(action) {
+        let got = match v.get_first_view("result") { .Some(x) => x.to_owned(), .None => std.json.Value.Null }
+        if action == "file.read" { a.file_read(id, text_at(got, "text"), text_at(got, "version")); return }
+        a.answered(action, id, "", text_at(got, "version"))
+        return
+    }
     a.answered(action, id, "", text_at(v, if action == "share.invite" { "code" } else { "id" }))
 }
 
@@ -733,19 +774,60 @@ fn prefs_path() -> (str, str) needs { std.sys.Env } {
     ("$config/one-shell", "$config/one-shell/settings.json")
 }
 
-/// The id that `one device` got for this computer. Nothing when it isn't a device.
-fn device_id() -> str needs { std.sys.Env, std.sys.Fs } {
+/// Where `one device` keeps the key and the id of this computer.
+fn device_dir() -> str needs { std.sys.Env } {
     let own = std.sys.Env.var("ONE_DATA_DIR") ?? ""
-    let dir = if own.is_empty() { "${std.sys.Env.var("HOME") ?? "."}/.local/share/one-v2-device" } else { own }
-    try { text_at(std.json.Value.parse(std.sys.Fs.read_text("$dir/device.json")?)?, "device_id") } catch { _ => "" }
+    if own.is_empty() { "${std.sys.Env.var("HOME") ?? "."}/.local/share/one-v2-device" } else { own }
 }
 
 /// Where this computer keeps what was open. Each server has its own, because the ids are its.
-fn state_path(server: str) -> str needs { std.sys.Env } {
+fn state_path(server: str) -> str needs { std.sys.Env } { "${prefs_path().0}/open-${server_word(server)}.json" }
+
+/// A server's address as part of a file's name.
+fn server_word(server: str) -> str {
     let name = std.bytes.Bytes.new()
     for i in 0..server.len() { let c = server.byte(i); name.push_byte(if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' { c } else { '-' }) }
-    "${prefs_path().0}/open-${name.to_str() ?? ""}.json"
+    name.to_str() ?? ""
 }
+
+fn read_state(server: str) -> str needs { std.sys.Env, std.sys.Fs } { try { std.sys.Fs.read_text(state_path(server))? } catch { _ => "" } }
+
+/// The server to use: the one the Shell was started for, else the one that was last typed on the sign-in screen.
+fn chosen_server() -> str needs { std.sys.Env, std.sys.Fs } {
+    let named = tidy_server(std.sys.Env.var("ONE_SERVER_URL") ?? "")
+    if !named.is_empty() { return named }
+    let saved = tidy_server(try { std.sys.Fs.read_text("${prefs_path().0}/server")? } catch { _ => "" })
+    if saved.is_empty() { "http://127.0.0.1:8780" } else { saved }
+}
+fn save_server(server: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    try {
+        std.sys.Fs.make_dir_all(prefs_path().0)?
+        std.sys.Fs.write("${prefs_path().0}/server", std.bytes.of_str(server))?
+        true
+    } catch { _ => false }
+}
+
+/// Where this computer keeps the token it signs in with. Only the person whose computer it is can read it.
+fn token_path(server: str) -> str needs { std.sys.Env } { "${prefs_path().0}/token-${server_word(server)}" }
+
+fn read_token(server: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let text = try { std.sys.Fs.read_text(token_path(server))?.trim() } catch { _ => "" }
+    if token_problem(text, server).is_empty() { text } else { "" }
+}
+
+/// Never readable by anyone else, not even while it is written.
+fn save_token(server: str, token: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    try {
+        std.sys.Fs.make_dir_all(prefs_path().0)?
+        let file = std.sys.AtomicFile.create(token_path(server), 0o600u32)?
+        let wrote = try file.write_all(std.bytes.of_str(token))
+        if wrote is .Err(_) { std.sys.AtomicFile.abort(move file); return false }
+        std.sys.AtomicFile.commit_durable(move file, .Ordered)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+fn drop_token(server: str) needs { std.sys.Env, std.os.Libc } { std.os.unlink_quiet(token_path(server)) }
 
 /// Writes down what is open and half written, when that changed. A crash in the middle leaves the last one whole.
 fn keep_state(a: App, mut last: str) needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
@@ -779,7 +861,7 @@ pub fn main() -> u8 {
     provide {
         std.sys.SystemEnv, std.sys.FsSys, std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.Clock.Live
         std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, std.sys.Dns.Live, std.os.Libc
-        pty.PtySys, ui.WindowHost, ui.desktop.DesktopSys, std.tasks.Tasks = std.tasks.PoolTasks
+        pty.PtySys, one.core.crypto.Sodium, ui.WindowHost, ui.desktop.DesktopSys, std.tasks.Tasks = std.tasks.PoolTasks
     } {
         provide { http.DnsLookup, ui.desktop.Host.Live } {
             // Core is often plain http on this computer. What may travel over it is `safe_for_secrets`'s job.
