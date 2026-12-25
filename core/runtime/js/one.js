@@ -330,6 +330,7 @@ export function errorFrom(text) {
 /** Another app's answer as its code gave it, from the plain data it came as: a `ToolResult`, or a `Response` for a file. */
 function answered(value) {
   if (value?.$result) return new ToolResult(value.$result.structuredContent, value.$result.images);
+  if (value?.$file?.link) return new Response(null, { status: 302, headers: { location: value.$file.link, "content-type": value.$file.mimeType } });
   if (value?.$file) return new Response(Uint8Array.fromBase64(value.$file.base64), { headers: { "content-type": value.$file.mimeType } });
   return value;
 }
@@ -746,8 +747,11 @@ export function describe(ns) {
 export async function plain(value) {
   if (value instanceof ToolResult) return { $result: { structuredContent: value.structuredContent, images: value.images } };
   if (!(value instanceof Response)) return value;
+  const mimeType = value.headers.get("content-type") ?? "application/octet-stream";
+  // A redirect is a file by its link, which is how a large one is answered, where its bytes don't fit in an answer.
+  if (value.status >= 300 && value.status < 400 && value.headers.has("location")) return { $file: { mimeType, link: value.headers.get("location") } };
   const bytes = new Uint8Array(await value.arrayBuffer());
-  return { $file: { mimeType: value.headers.get("content-type") ?? "application/octet-stream", size: bytes.length, base64: bytes.toBase64() } };
+  return { $file: { mimeType, size: bytes.length, base64: bytes.toBase64() } };
 }
 
 /** A call's context: who it's for and who asked, and the work it hands `waitUntil` (`waiting`). */

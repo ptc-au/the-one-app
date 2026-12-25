@@ -64,7 +64,9 @@ export function answered(answer: Json): Json {
     return { content, structuredContent: structured };
   }
   if (answer && typeof answer === "object" && "$file" in answer) {
-    const { mimeType = "application/octet-stream", base64, size } = answer.$file;
+    const { mimeType = "application/octet-stream", base64, size, link } = answer.$file;
+    // A large file is a short-lived link to its blob, named by the link without its signature, which never names another.
+    if (link) return { content: [{ type: "resource_link", uri: link, name: link.split("?")[0], mimeType }], structuredContent: { mimeType } };
     const content = mimeType.startsWith("image/") ? { type: "image", mimeType, data: base64 } : { type: "resource", resource: { uri: "one://file", mimeType, blob: base64 } };
     return { content: [content], structuredContent: { mimeType, size } };
   }

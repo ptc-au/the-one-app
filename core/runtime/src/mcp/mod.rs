@@ -48,6 +48,10 @@ pub fn answered(answer: Value) -> Value {
     }
     if let Some(file) = answer.get("$file") {
         let kind = file["mimeType"].as_str().unwrap_or("application/octet-stream").to_string();
+        if let Some(link) = file["link"].as_str() {
+            let name = link.split('?').next().unwrap_or(link);
+            return json!({ "content": [{ "type": "resource_link", "uri": link, "name": name, "mimeType": kind }], "structuredContent": { "mimeType": kind } });
+        }
         let data = file["base64"].clone();
         let content = if kind.starts_with("image/") {
             json!({ "type": "image", "mimeType": kind, "data": data })

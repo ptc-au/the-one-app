@@ -252,7 +252,11 @@ export interface Artifact {
     readonly truncated: boolean;
     readonly cursor?: string;
   }>;
-  /** A short-lived presigned URL to download `key`, saved as `filename` if given, valid for `expiresIn` seconds. */
+  /**
+   * A short-lived presigned URL to download `key`, saved as `filename` if given, valid for `expiresIn` seconds. A tool
+   * answers with a file too large for its answer by redirecting to it: `new Response(null, { status: 302, headers: {
+   * location: url, "content-type": type } })`, which its caller is given as a link to fetch, as MCP's `resource_link`.
+   */
   link(key: string, options?: { readonly filename?: string; readonly expiresIn?: number }): Promise<{ readonly url: string }>;
 }
 

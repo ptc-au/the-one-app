@@ -1352,6 +1352,10 @@ fn format_mcp_answer(answer: &Value) -> Value {
     }
     if let Some(file) = answer.get("$file") {
         let mime = file["mimeType"].as_str().unwrap_or("application/octet-stream");
+        if let Some(link) = file["link"].as_str() {
+            let name = link.split('?').next().unwrap_or(link);
+            return json!({ "content": [{ "type": "resource_link", "uri": link, "name": name, "mimeType": mime }], "structuredContent": { "mimeType": mime } });
+        }
         let base64 = &file["base64"];
         let size = &file["size"];
         let item = if mime.starts_with("image/") {
