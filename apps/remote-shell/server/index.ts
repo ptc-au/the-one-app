@@ -132,16 +132,15 @@ interface Device {
   readonly folder: string;
 }
 
-// Resolves the target computer from `DEVICES.list()`, avoiding per-device `about` calls when `needAbout` is false
-// (e.g. `run` without Vault secrets). Falls back to probing `about` when `sealingKey`/`folder` is needed or name isn't matched.
+// Resolves the target computer from `DEVICES.list()`. A device named in the list needs no `about` call when `needAbout` is
+// false (`run` without Vault secrets). Otherwise each online device is asked, and the first that answers is it.
 async function pick(env: Env<"DEVICES">, name: string | undefined, needAbout = true): Promise<Device> {
-  const asked = (await env.DEVICES.list()).filter((d) => d.online && ["macos", "linux", "windows"].includes(d.os));
-  if (!needAbout && asked.length > 0) {
-    const named = asked.filter((d): d is typeof d & { name: string } => typeof d.name === "string" && d.name.length > 0);
-    const found = name === undefined ? named[0] : byName(named, name);
-    if (found) return { id: found.id, name: found.name!, sealingKey: "", folder: "" };
-  }
   const allOnline = (await env.DEVICES.list()).filter((d) => d.online);
+  if (!needAbout && name !== undefined) {
+    const asked = allOnline.filter((d): d is typeof d & { name: string } => ["macos", "linux", "windows"].includes(d.os) && typeof d.name === "string" && d.name.length > 0);
+    const found = byName(asked, name);
+    if (found) return { id: found.id, name: found.name, sealingKey: "", folder: "" };
+  }
   const whys = new Set<string>();
   const answers = await Promise.all(
     allOnline.map(async (d): Promise<Device | null> => {
