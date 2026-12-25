@@ -694,8 +694,13 @@ export interface AgentFiles {
  * no file or folder x on this device.").
  */
 export interface Files {
-  /** What's at `path`, and its bytes: a file's, or a folder's as a gzipped tar of what's in it, with modes and links. */
+  /**
+   * What's at `path`, and its bytes: a file's, or a folder's as a gzipped tar of what's in it, with modes and links.
+   * On Workers the bytes come whole, up to Workers' 32 MiB for a call; for more, read it into a blob with `to`.
+   */
   read(path: string): Promise<DeviceFile & { readonly body: ReadableStream<Uint8Array> }>;
+  /** What's at `path`, with its bytes put in this app's `env.BLOBS` as `to`, of any size, never passing through the function. */
+  read(path: string, options: { readonly to: string }): Promise<DeviceFile>;
   /**
    * Writes `body`, as `read` gave it, at `path`, where nothing reads half of it. A file goes inside `path` if that's
    * an existing folder or ends in `/`, keeping its `name`; a folder goes inside an existing one too, unless

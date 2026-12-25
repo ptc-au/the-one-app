@@ -256,10 +256,22 @@ export class DevicesBinding extends WorkerEntrypoint<Env, Whose> {
     requireSystem(this.ctx.props, "devices.call");
     return scoped(this.ctx.props, "callDeviceTool", () => this.#call(device, named, args));
   }
-  op(what: string, args: unknown, body?: Uint8Array, stream?: ReadableStream<Uint8Array>) {
+  /**
+   * Runs a device op. Its bytes never come back as a stream: returning a ReadableStream over RPC gets the call cancelled
+   * as hung once the caller reads slower than the bytes arrive (workerd#8674). With `to`, they go into the app's blob
+   * `to` and only the value comes back; otherwise they come back buffered as `body`.
+   */
+  op(what: string, args: unknown, body?: Uint8Array, stream?: ReadableStream<Uint8Array>, to?: string) {
     requireSystem(this.ctx.props, what);
     if (!isDeviceOp(what)) throw refused(`${what} is not a device operation.`);
-    return scoped(this.ctx.props, "callDeviceOp", () => callDeviceOp(this.env, what, args, body, stream, this.ctx.props));
+    return scoped(this.ctx.props, "callDeviceOp", async () => {
+      const done = await callDeviceOp(this.env, what, args, body, stream, this.ctx.props);
+      if (to !== undefined) {
+        await blobsPut(this.env, this.ctx.props, to, undefined, done.stream);
+        return { value: done.value };
+      }
+      return { value: done.value, body: done.stream && new Uint8Array(await new Response(done.stream).arrayBuffer()) };
+    });
   }
 
   async #call(device: string, named: string, args: unknown): Promise<unknown> {

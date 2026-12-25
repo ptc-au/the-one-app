@@ -274,8 +274,8 @@ async function workerFetch(input, init = {}) {
   return new Response(responseBody, { status: r.status, headers: r.headers });
 }
 
-function deviceOp(what, args = {}, body, stream) {
-  return rpc(sys("DEVICES", what).op(what, args, body, stream));
+function deviceOp(what, args = {}, body, stream, to) {
+  return rpc(sys("DEVICES", what).op(what, args, body, stream, to));
 }
 
 function deviceBindings() {
@@ -310,7 +310,8 @@ function deviceBindings() {
       run: async (command, options = {}) => (await deviceOp("shell.run", { command, ...options })).value,
     }),
     FILES: Object.freeze({
-      async read(path) {
+      async read(path, options = {}) {
+        if (options.to !== undefined) return (await deviceOp("files.read", { path }, undefined, undefined, options.to)).value;
         const r = await deviceOp("files.read", { path });
         return { ...(r.value ?? {}), get body() { return makeStream(r); } };
       },
