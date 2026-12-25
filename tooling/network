@@ -246,7 +246,7 @@ step "creates the network's bucket" "$root/core/edge" env ACCESS="$access" SECRE
 step "builds and deploys local apps into the bucket" "$root" env PERSIST="$folder/edge" bun "$root/tooling/local-deploy.ts" "$root"
 
 (cd "$root/core/edge" && BUCKET=http://$bucket/$name ACCESS_KEY_ID=$access SECRET_ACCESS_KEY=$secret \
-  WRANGLER_SEND_METRICS=false exec bun edge.js dev "${live[@]}" --port "$edge_port" \
+  WRANGLER_SEND_METRICS=false exec bun edge.js dev "${live[@]}" --port "$edge_port" --var "ADDRESS:http://localhost:$gateway" \
   --inspector-port "$(free_port)" --persist-to "$folder/edge") >"$folder/edge.log" 2>&1 &
 started+=($!) names+=(edge)
 edge=$!
