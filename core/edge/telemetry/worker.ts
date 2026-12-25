@@ -62,7 +62,7 @@ interface LogLine {
 
 /** What Logpush says of one Worker's event (`workers_trace_events`). */
 interface Pushed {
-  Event?: { Request?: { URL: string; Method: string }; Response?: { Status: number }; RPCMethod?: string };
+  Event?: { Request?: { URL: string; Method: string }; Response?: { Status: number }; RPCMethod?: string } & Record<string, unknown>;
   EventTimestampMs?: number;
   EventType?: string;
   /** An uncaught exception, which Logpush reports by its name, message and time: a stack is the Worker's own to log. */
@@ -154,7 +154,15 @@ function span(item: Pushed): Reach | undefined {
   const kind = item.EventType;
   const name =
     record.name ??
-    (request ? `${request.Method} ${path}` : rpcMethod ? [worker, rpcMethod].filter(Boolean).join(" ") : record.traceparent ? worker : error ? [worker, kind].filter(Boolean).join(" ") : null);
+    (request
+      ? `${request.Method} ${path}`
+      : rpcMethod
+        ? [worker, rpcMethod].filter(Boolean).join(" ")
+        : record.traceparent
+          ? worker
+          : error
+            ? [worker, item.Entrypoint, kind].filter(Boolean).join(" ")
+            : null);
   const durable = item.EventType === "alarm" || (!!item.Entrypoint && !!request);
   const routine = !record.name && !record.traceparent && (durable || (path ? ROUTINE.test(path) : rpcMethod !== "forward"));
   const now = Date.now();
@@ -206,6 +214,11 @@ function span(item: Pushed): Reach | undefined {
       startTime: start,
       attributes: {
         ...(worker && { "one.worker": worker }),
+        ...(item.Entrypoint && { "cloudflare.entrypoint": item.Entrypoint }),
+        ...(kind && { "cloudflare.event_type": kind }),
+        ...(item.Outcome && { "cloudflare.outcome": item.Outcome }),
+        // Without a request, the event's own details are all that says which call this was.
+        ...(!request && item.Event && { "cloudflare.event": JSON.stringify(item.Event).slice(0, 1000) }),
         ...(request && { "http.request.method": request.Method, "http.route": path! }),
         ...(status !== undefined && { "http.response.status_code": status }),
         ...record.attributes,
