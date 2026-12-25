@@ -53,6 +53,20 @@ function sys(key, op) {
   return binding;
 }
 
+/**
+ * Calls a binding whose answer may carry bytes: `send(sink, answered)` hands it a stream of ours to write them into and a
+ * callback for the answer's other fields, which arrive first (`sent` in `bindings.ts`). Once the bytes have started, a
+ * failure reaches whoever reads them as the stream's error, so the call's own rejection is left to that.
+ */
+function receive(send) {
+  const { readable, writable } = new IdentityTransformStream();
+  let early;
+  const answered = new Promise((resolve) => (early = resolve));
+  const done = rpc(send(writable, async (fields) => early({ ...fields, stream: readable })));
+  done.catch(() => {});
+  return Promise.race([done, answered]);
+}
+
 function bytesStream(bytes) {
   const data = bytes ?? new Uint8Array();
   const s = new ReadableStream({
@@ -224,7 +238,7 @@ function blobArtifact(name) {
   return Object.freeze({
     name,
     head: async (key) => blobObject(await rpc(call().bindings.BLOBS.head(key, name))),
-    get: async (key) => blobObject(await rpc(call().bindings.BLOBS.get(key, name))),
+    get: async (key) => blobObject(await receive((sink, answered) => call().bindings.BLOBS.get(key, name, sink, answered))),
     async put(key, value, options = {}) {
       const { body, stream, size } = await toPayload(value);
       return blobObject(await rpc(call().bindings.BLOBS.put(key, body, stream, { artifact: name, size, onlyIf: options.onlyIf, httpMetadata: options.httpMetadata })));
@@ -238,7 +252,7 @@ function blobArtifact(name) {
 function artifactsBinding() {
   return Object.freeze({
     head: async (key) => blobObject(await rpc(sys("ARTIFACTS", "artifacts.head").head(key))),
-    get: async (key) => blobObject(await rpc(sys("ARTIFACTS", "artifacts.get").get(key))),
+    get: async (key) => blobObject(await receive((sink, answered) => sys("ARTIFACTS", "artifacts.get").get(key, sink, answered))),
     async put(key, value, options = {}) {
       const { body, stream, size } = await toPayload(value);
       return blobObject(await rpc(sys("ARTIFACTS", "artifacts.put").put(key, body, stream, { size, onlyIf: options.onlyIf, httpMetadata: options.httpMetadata })));
@@ -269,13 +283,13 @@ async function workerFetch(input, init = {}) {
   if (typeof init.account === "string") req.account = init.account;
   if (init.query != null) req.query = init.query;
   const { body, stream } = await toPayload(bodyInput);
-  const r = await rpc(call().bindings.FETCH.request(req, body, stream));
+  const r = await receive((sink, answered) => call().bindings.FETCH.request(req, body, stream, sink, answered));
   const responseBody = [101, 204, 205, 304].includes(r.status) ? null : makeStream(r);
   return new Response(responseBody, { status: r.status, headers: r.headers });
 }
 
 function deviceOp(what, args = {}, body, stream) {
-  return rpc(sys("DEVICES", what).op(what, args, body, stream));
+  return receive((sink, answered) => sys("DEVICES", what).op(what, args, body, stream, sink, answered));
 }
 
 function deviceBindings() {
@@ -506,8 +520,8 @@ function workerEnv(appName, actorName, reading = false) {
           log: (opts) => rpc(sys("GIT", "git.log").log(name, opts)),
           readCommit: (hash) => rpc(sys("GIT", "git.readCommit").readCommit(name, hash)),
           readTree: (hash) => rpc(sys("GIT", "git.readTree").readTree(name, hash)),
-          readBlob: async (hash) => blobLike(await rpc(sys("GIT", "git.readBlob").readBlob(name, hash))),
-          readFile: async (args) => blobLike(await rpc(sys("GIT", "git.readFile").readFile(name, args.ref, args.path))),
+          readBlob: async (hash) => blobLike(await receive((sink, answered) => sys("GIT", "git.readBlob").readBlob(name, hash, sink, answered))),
+          readFile: async (args) => blobLike(await receive((sink, answered) => sys("GIT", "git.readFile").readFile(name, args.ref, args.path, sink, answered))),
         }),
     }),
     ENVIRONMENT: Object.freeze({
