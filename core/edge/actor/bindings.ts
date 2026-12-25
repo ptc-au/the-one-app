@@ -69,14 +69,25 @@ type Answered = (fields: Record<string, unknown>) => Promise<void>;
  * Writes an answer's bytes into the caller's `sink` and hands back its other fields first, returning once the last byte
  * is written. Returning the ReadableStream over RPC instead leaves the call waiting, after the last byte, for the caller
  * to release the stream, and workerd cancels it as hung meanwhile (https://github.com/cloudflare/workerd/issues/8674).
+ * The sink is closed or aborted on every path: a WritableStream received over RPC and left open keeps the call waiting
+ * in the same way.
  */
 async function sent<T extends { stream?: ReadableStream<Uint8Array> } | null>(
-  answer: Promise<T>,
   sink: WritableStream<Uint8Array>,
   answered: Answered,
+  answer: () => Promise<T>,
 ): Promise<T | null> {
-  const got = await answer;
-  if (!got?.stream) return got;
+  let got: T;
+  try {
+    got = await answer();
+  } catch (error) {
+    await sink.abort(error);
+    throw error;
+  }
+  if (!got?.stream) {
+    await sink.close();
+    return got;
+  }
   const { stream, ...fields } = got;
   await answered(fields);
   await stream.pipeTo(sink);
@@ -104,7 +115,7 @@ export class BlobsBinding extends WorkerEntrypoint<Env, Whose> {
     return scoped(this.ctx.props, "blobsHead", () => blobsHead(this.env, this.ctx.props, key, artifact, false));
   }
   get(key: string, artifact: string | undefined, sink: WritableStream<Uint8Array>, answered: Answered) {
-    return scoped(this.ctx.props, "blobsGet", () => sent(blobsGet(this.env, this.ctx.props, key, artifact, false), sink, answered));
+    return scoped(this.ctx.props, "blobsGet", () => sent(sink, answered, () => blobsGet(this.env, this.ctx.props, key, artifact, false)));
   }
   put(
     key: string,
@@ -139,8 +150,10 @@ export class ArtifactsBinding extends WorkerEntrypoint<Env, Whose> {
     return blobsHead(this.env, this.ctx.props, key, undefined, true);
   }
   get(key: string, sink: WritableStream<Uint8Array>, answered: Answered) {
-    requireSystem(this.ctx.props, "artifacts.get");
-    return sent(blobsGet(this.env, this.ctx.props, key, undefined, true), sink, answered);
+    return sent(sink, answered, async () => {
+      requireSystem(this.ctx.props, "artifacts.get");
+      return blobsGet(this.env, this.ctx.props, key, undefined, true);
+    });
   }
   put(
     key: string,
@@ -206,7 +219,7 @@ export class FetchBinding extends WorkerEntrypoint<Env, Whose> {
     sink: WritableStream<Uint8Array>,
     answered: Answered,
   ) {
-    const fetched = () => sent(platformFetch(this.env, this.ctx.props, req, body, stream), sink, answered);
+    const fetched = () => sent(sink, answered, () => platformFetch(this.env, this.ctx.props, req, body, stream));
     if (!req.vault && !req.account) return fetched();
     return scoped(this.ctx.props, "platformFetch", fetched);
   }
@@ -298,9 +311,13 @@ export class DevicesBinding extends WorkerEntrypoint<Env, Whose> {
     sink: WritableStream<Uint8Array>,
     answered: Answered,
   ) {
-    requireSystem(this.ctx.props, what);
-    if (!isDeviceOp(what)) throw refused(`${what} is not a device operation.`);
-    return scoped(this.ctx.props, "callDeviceOp", () => sent(callDeviceOp(this.env, what, args, body, stream, this.ctx.props), sink, answered));
+    return scoped(this.ctx.props, "callDeviceOp", () =>
+      sent(sink, answered, async () => {
+        requireSystem(this.ctx.props, what);
+        if (!isDeviceOp(what)) throw refused(`${what} is not a device operation.`);
+        return callDeviceOp(this.env, what, args, body, stream, this.ctx.props);
+      }),
+    );
   }
 
   async #call(device: string, named: string, args: unknown): Promise<unknown> {
@@ -441,16 +458,20 @@ export class GitBinding extends WorkerEntrypoint<Env, Whose> {
     });
   }
   readBlob(name: string, hash: string, sink: WritableStream<Uint8Array>, answered: Answered) {
-    return this.#run("readBlob", async (a) => {
-      using repo = await a.get(name);
-      return await sent(repo.readBlob(hash).then(blobAnswer), sink, answered);
-    });
+    return sent(sink, answered, () =>
+      this.#run("readBlob", async (a) => {
+        using repo = await a.get(name);
+        return blobAnswer(await repo.readBlob(hash));
+      }),
+    );
   }
   readFile(name: string, ref: string, path: string, sink: WritableStream<Uint8Array>, answered: Answered) {
-    return this.#run("readFile", async (a) => {
-      using repo = await a.get(name);
-      return await sent(repo.readFile({ ref, path }).then(blobAnswer), sink, answered);
-    });
+    return sent(sink, answered, () =>
+      this.#run("readFile", async (a) => {
+        using repo = await a.get(name);
+        return blobAnswer(await repo.readFile({ ref, path }));
+      }),
+    );
   }
 }
 
