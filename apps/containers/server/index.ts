@@ -543,7 +543,7 @@ export const readFile = mutation({
       if ((await env.SHELL.run(`[ -d ${q(file)} ]`)).exit === 0) return { refused: `${args.path} is a folder.\n\n\`exec\` with ls lists it or packs one with tar.` };
       const size = Number((await env.SHELL.run(`wc -c <${q(file)}`)).stdout.trim());
       if (size > args.limit) return { refused: `${args.path} is larger than 16 MB.\n\n\`exec\` reads part of it.` };
-      await env.BLOBS.put(args.key, (await env.FILES.read(file)).body);
+      await env.FILES.read(file, { to: args.key });
       return { size };
     }, args.folder);
   },
@@ -595,7 +595,7 @@ export const screenshotOf = mutation({
       const file = `${folder}/shot.png`;
       const done = await env.SHELL.run(`podman exec ${q(args.id)} import -window root png:- >${q(file)}`, { timeout: 30 });
       if (done.exit !== 0) throw new Error(`No screenshot: ${done.stderr.trim()}. It needs a display, as the image desktop has`);
-      await env.BLOBS.put(args.key, (await env.FILES.read(file)).body);
+      await env.FILES.read(file, { to: args.key });
       return {};
     }, args.folder);
   },
@@ -691,6 +691,7 @@ export const requestPort = mutation({
         }
       }
       const size = Number((await env.SHELL.run(`wc -c <${q(out)}`)).stdout.trim());
+      if (size > LARGEST) await env.SHELL.run(`truncate -s ${LARGEST} ${q(out)}`);
       const body = await new Response((await env.FILES.read(out)).body).text();
       return { status: Number(done.stdout.trim()), headers: response, body: size > LARGEST ? body.slice(0, LARGEST) : body };
     });
