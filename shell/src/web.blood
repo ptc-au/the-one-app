@@ -84,13 +84,14 @@ fn page_size(a: App, key: u64) -> (f32, f32) {
 
 pub fn WebHost.open(mut h: WebHost, mut a: App, key: u64) needs { std.sys.Env, std.sys.Process } {
     let .Some(i) = a.web_ix(key) else { return }
+    if a.is_demo_page(i) { a.web[i].loading = false; return }
     // Its profile is in the sign-in window. `wake` opens the page after that.
     if h.is_away(a, i) { return }
     if !h.start() { a.web[i].problem = "The browser isn't installed"; return }
     let profile = a.world.top_of(a.web[i].workspace)
     let (w, hh) = page_size(a, key)
     let _ = h.ask(.Other, "profile.create", "{\"profile\":${quoted(profile)}}")
-    let _ = h.ask(.Open { key }, "tabs.open", "{\"profile\":${quoted(profile)},\"wait\":false,\"url\":${quoted(a.web[i].url)},\"width\":${w.to_u64()},\"height\":${hh.to_u64()},\"scale\":${a.scale},\"dialogs\":true}")
+    let _ = h.ask(.Open { key }, "tabs.open", "{\"profile\":${quoted(profile)},\"wait\":false,\"url\":${quoted(a.page_url(i))},\"width\":${w.to_u64()},\"height\":${hh.to_u64()},\"scale\":${a.scale},\"dialogs\":true}")
     a.web[i].asked = true
     let _ = h.ask(.Profiles, "profile.list", "{}")
 }

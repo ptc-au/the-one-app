@@ -151,27 +151,42 @@ pub fn Core.forget_layouts(mut c: Core, events: Vec<str>) needs { std.sys.Fs } {
 pub fn Core.snapshot_json(mut c: Core, who: Who, active: Option<str>, asked_at: str) -> str needs { Base } fails { Fault } {
     let all = c.visible(who.caller)?
     let roots = [n.id.clone() for n in all if n.is_workspace && n.parent_id is .None]
+    let open = [n.id.clone() for n in all if n.is_workspace]
     let workspaces: Vec<str> = []
     let things: Vec<str> = []
     let members: Vec<str> = []
     let sessions: Vec<str> = []
     let widgets: Vec<str> = []
+    let invites: Vec<str> = []
     let named: Vec<str> = []
+    let roles = try { one.core.world.visible_roles(mut c.store, who.caller)? } catch { e => fail store_fault(e) }
+    // Whether a device only takes messages from someone else, by its name or id.
+    let of_others: Map<str, bool> = Map.new()
     for n in all {
-        // Someone may see a Thing or session without the workspaces it's in. Then the way there gets names, and nothing else.
-        for w in try { one.core.world.inert_ancestors(mut c.store, who.caller, if n.is_workspace { n.id } else { n.parent_id ?? "" })? } catch { e => fail store_fault(e) } {
-            if named.contains(w.id) { continue }
-            named.push(w.id.clone())
-            workspaces.push(shell_workspace(w.id, w.name, w.parent_id ?? "", true, roots))
+        let role = roles.lookup(n.id) ?? .None
+        // Someone may see a Thing or session without the workspace it's in. Then that one gets a name, and nothing else. The
+        // closed ones further up are left out, because there is nothing in them for this person.
+        let place = n.parent_id ?? ""
+        if (!n.is_workspace || c.is_session(n)) && !open.contains(place) && !named.contains(place) {
+            for w in try { one.core.world.inert_ancestors(mut c.store, who.caller, if n.is_workspace { n.id } else { place })? } catch { e => fail store_fault(e) } {
+                if w.id != place { continue }
+                named.push(w.id.clone())
+                workspaces.push(shell_workspace(w.id, w.name, w.parent_id ?? "", true, .None, open, roots))
+            }
         }
         if n.is_workspace && c.is_session(n) {
-            sessions.push(c.session_json(n, all, if active is .Some(id) && id != n.id { PREVIEW_MESSAGES } else { MAX_MESSAGES })?)
+            let device = text_or(n.config(), "device", "")
+            if of_others.lookup(device) is .None { of_others.insert(device.clone(), c.owner_of(who.user_id, device)? == .SomeoneElse) }
+            // What `send_from_shell` asks for.
+            let can_send = !(who.caller is .Agent { .. }) && role >= .Editor && !(of_others.lookup(device) ?? true)
+            sessions.push(c.session_json(n, all, role, can_send, if active is .Some(id) && id != n.id { PREVIEW_MESSAGES } else { MAX_MESSAGES })?)
             for m in c.members_json(n.id)? { members.push(m.clone()) }
             continue
         }
         if n.is_workspace {
             let w = try { c.store.get_workspace(n.id)? } catch { e => fail store_fault(e) }
-            workspaces.push(shell_workspace(w.id, w.name, w.parent_id ?? "", w.is_private, roots))
+            workspaces.push(shell_workspace(w.id, w.name, w.parent_id ?? "", w.is_private, role, open, roots))
+            for i in c.invites_json(who, n.id)? { invites.push(i.clone()) }
             for m in c.members_json(n.id)? { members.push(m.clone()) }
             continue
         }
@@ -183,7 +198,10 @@ pub fn Core.snapshot_json(mut c: Core, who: Who, active: Option<str>, asked_at: 
         // Only for those that have one, such as the folder of a repo.
         let path = text_or(config, "path", "")
         let place = if path.is_empty() || is_secret { "" } else { ",\"path\":${quoted(path)}" }
-        things.push("{\"id\":${quoted(n.id)},\"workspace\":${quoted(n.parent_id ?? "")},\"type\":${quoted(n.type_id)},\"name\":${quoted(n.title)},\"url\":${quoted(url)},\"toml\":${quoted(n.config_toml)},\"device\":${quoted(text_or(config, "device", ""))},\"private\":${is_secret},\"revision\":${n.revision}${place}}")
+        // Only for a file, so the Shell knows how to open it.
+        let mime = text_or(config, "mime", "")
+        let kind = if mime.is_empty() || is_secret { "" } else { ",\"mime\":${quoted(mime)}" }
+        things.push("{\"id\":${quoted(n.id)},\"workspace\":${quoted(n.parent_id ?? "")},\"type\":${quoted(n.type_id)},\"name\":${quoted(n.title)},\"url\":${quoted(url)},\"toml\":${quoted(n.config_toml)},\"device\":${quoted(text_or(config, "device", ""))},\"private\":${is_secret},\"role\":${quoted(role.name())},\"revision\":${n.revision}${place}${kind}}")
         if shape.calls.contains("render") {
             let layout = match c.memory.layouts.get_view(layout_key(who, n.id)) { .Some(l) => l.json.clone(), .None => text_layout("Loading") }
             let place = n.parent_id ?? ""
@@ -200,10 +218,17 @@ pub fn Core.snapshot_json(mut c: Core, who: Who, active: Option<str>, asked_at: 
     let (devices, grants) = c.devices_json(who)?
     let own_url = c.memory.public_url.trim_matches("/")
     let server = if own_url.is_empty() { asked_at.clone() } else { own_url }
-    // Only this computer can use a loopback address, and it has a token already. Any other has to sign in first.
-    let is_here = server.starts_with("http://localhost") || server.starts_with("http://127.")
+    // Only this computer can use a loopback address, and there the token of the owner this server started with is in a file
+    // that `one` finds. Anyone else, another owner too, and any other computer has to sign in first.
+    let is_dev_owner = user.email == std.text.lower(c.cfg.dev_user_email) && !(who.caller is .Agent { .. })
+    let is_here = is_loopback(server) && is_dev_owner && (std.sys.Fs.exists(std.path.join(c.cfg.data_dir, OWNER_TOKEN_FILE)) ?? false)
     let connect_hint = if is_here { "one device --server ${server}" } else { "one login --server ${server} && one device --server ${server}" }
-    "{\"user\":{\"name\":${quoted(user.name)}},\"workspaces\":${json_list(workspaces)},\"things\":${json_list(things)},\"members\":${json_list(members)},\"devices\":${json_list(devices)},\"grants\":${json_list(grants)},\"sessions\":${json_list(sessions)},\"archived_sessions\":${json_list(c.archived_sessions(who)?)},\"archived_things\":${json_list(c.archived_things(who, all)?)},\"connect_hint\":${quoted(connect_hint)},\"widgets\":${json_list(widgets)},\"catalog\":${c.catalog_json(who)?}}"
+    "{\"user\":{\"name\":${quoted(user.name)},\"is_owner\":${user.is_owner && !(who.caller is .Agent { .. })}},\"workspaces\":${json_list(workspaces)},\"things\":${json_list(things)},\"members\":${json_list(members)},\"invites\":${json_list(invites)},\"devices\":${json_list(devices)},\"grants\":${json_list(grants)},\"sessions\":${json_list(sessions)},\"archived_sessions\":${json_list(c.archived_sessions(who)?)},\"archived_things\":${json_list(c.archived_things(who, all)?)},\"connect_hint\":${quoted(connect_hint)},\"widgets\":${json_list(widgets)},\"catalog\":${c.catalog_json(who)?}}"
+}
+
+/// Whether an address only works on the computer that it's opened on.
+priv fn is_loopback(address: str) -> bool {
+    is_loopback_name(after(address, "http://").split("/")[0].split(":")[0].clone())
 }
 
 /// How many archived sessions a snapshot has, and how many archived Things.
@@ -218,7 +243,7 @@ pub fn Core.archived_sessions(mut c: Core, who: Who) -> Vec<str> needs { std.sys
     for w in old {
         if out.len() == MAX_ARCHIVED { break }
         let parent = w.parent_id ?? ""
-        if c.is_archived(parent)? || c.role_on_node(who.caller, w.id)? < .Admin || c.role_on_node(who.caller, parent)? < c.role_to_add(w.kind) { continue }
+        if c.is_archived(parent)? || c.role_on_node(who.caller, w.id)? < .Admin || c.role_on_node(who.caller, parent)? < c.role_to_add(w.kind, parent)? { continue }
         let config = match try c.store.get_thing(w.opens_with ?? "") { .Ok(t) => config_of(t.config_toml, t.data_json), .Err(_) => empty_object() }
         out.push("{\"id\":${quoted(w.id)},\"workspace\":${quoted(parent)},\"title\":${quoted(w.name)},\"driver\":${quoted(text_or(config, "driver", ""))},\"updated_at\":${w.archived_at ?? 0}}")
     }
@@ -249,7 +274,7 @@ pub fn Core.archived_things(mut c: Core, who: Who, seen: Vec<Node>) -> Vec<str> 
         if out.len() == MAX_ARCHIVED { break }
         // What `restore` asks for.
         if c.role_on_node(who.caller, t.id)? < c.role_to_restore(t.type_id, t.is_workspace) { continue }
-        if !t.workspace_id.is_empty() && c.role_on_node(who.caller, t.workspace_id)? < c.role_to_add(t.type_id) { continue }
+        if !t.workspace_id.is_empty() && c.role_on_node(who.caller, t.workspace_id)? < c.role_to_add(t.type_id, t.workspace_id)? { continue }
         out.push("{\"id\":${quoted(t.id)},\"title\":${quoted(t.title)},\"type_id\":${quoted(t.type_id)},\"workspace_id\":${quoted(t.workspace_id)},\"archived_at\":${t.archived_at}}")
     }
     out
@@ -279,10 +304,11 @@ priv fn exports(code: str, name: str) -> bool {
 }
 
 /// The network's top workspace is where shared roles go, not a place with its own sign-ins. The Shell
-/// takes the topmost parent as the browser profile, so what is right below the top has no parent here.
-priv fn shell_workspace(id: str, name: str, parent: str, is_private: bool, roots: Vec<str>) -> str {
-    let shown = if roots.contains(parent) { "" } else { parent.clone() }
-    "{\"id\":${quoted(id)},\"name\":${quoted(name)},\"parent\":${quoted(shown)},\"private\":${is_private}}"
+/// takes the topmost parent as the browser profile, so what is right below the top has no parent here. Nor has one whose
+/// parent this person can't open: they were invited to it, and it stands on its own for them.
+priv fn shell_workspace(id: str, name: str, parent: str, is_private: bool, role: one.core.world.Role, open: Vec<str>, roots: Vec<str>) -> str {
+    let shown = if roots.contains(parent) || !open.contains(parent) { "" } else { parent.clone() }
+    "{\"id\":${quoted(id)},\"name\":${quoted(name)},\"parent\":${quoted(shown)},\"private\":${is_private},\"role\":${quoted(role.name())}}"
 }
 
 /// A conversation is a workspace type that nothing goes inside and that some driver runs.
@@ -305,6 +331,22 @@ pub fn Core.members_json(mut c: Core, id: str) -> Vec<str> needs { std.sys.Fs } 
             out.push("{\"workspace\":${quoted(id)},\"name\":${quoted(name)},\"kind\":${quoted(kind)},\"role\":${quoted(r.role)},\"inherited\":${here != id}}")
         }
         at = if w.is_private { .None } else { w.parent_id.clone() }
+    }
+    out
+}
+
+/// The invites to a workspace that still let someone in, for its admins. A used one is gone from here, and so is one whose
+/// sender can't invite people any more.
+pub fn Core.invites_json(mut c: Core, who: Who, id: str) -> Vec<str> needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
+    // The code lets anybody in with that role, so agents don't get it.
+    if who.caller is .Agent { .. } || c.role(who.caller, id)? < .Admin { return [] }
+    let out: Vec<str> = []
+    for i in try { c.store.list_invites(id)? } catch { e => fail store_fault(e) } {
+        if i.used_by.is_some() || i.expires_at <= now_ms() { continue }
+        let by = one.core.world.Caller.User { user_id: i.created_by.clone() }
+        if c.role(by, id)? < .Admin { continue }
+        let (name, _) = c.party_name(one.core.store.Party.user(i.created_by))?
+        out.push("{\"workspace\":${quoted(id)},\"code\":${quoted(i.code)},\"role\":${quoted(i.role)},\"expires_at\":${i.expires_at},\"by\":${quoted(name)}}")
     }
     out
 }
@@ -337,10 +379,12 @@ priv fn shell_action(app: AppServer, who: Who, body: std.json.Value) -> http.Res
     let action = need_text(body, "action")?
     let id = need_text(body, "id")?
     match action {
+        "repo.commit" | "repo.write" | "repo.discard" | "repo.checkout" | "worktree.remove" => return change_repo(app, who, action, id, body)?,
+        "device.allow_folder" => return allow_folder(app, who, id, body)?,
         "session.new" | "workspace.new" | "thing.new" => {
-            let made = app.with_core(|mut c: Core| -> str {
+            let made = if action == "session.new" && (bool_at(body, "worktree") ?? false) { new_session_in_worktree(app, who, id, body)? } else { app.with_core(|mut c: Core| -> str {
                 match action { "session.new" => c.new_session(who, id, body)?, "workspace.new" => c.new_workspace(who, id, body)?, _ => c.new_thing(who, id, body)? }
-            })?
+            })? }
             deliver_soon(app)
             return json_ok("{\"ok\":true,\"id\":${quoted(made)}}")
         },
@@ -360,7 +404,9 @@ priv fn shell_action(app: AppServer, who: Who, body: std.json.Value) -> http.Res
         "session.stop" => {
             let n = app.with_core(|mut c: Core| -> Node { c.need(who.caller, id, .Editor)? })?
             if text_or(n.config(), "device", "") != "" {
-                app.with_core(|mut c: Core| { c.stop_from_shell(who, n, body)? })?
+                let dropped = app.with_core(|mut c: Core| -> Vec<str> { c.stop_from_shell(who, n, body)? })?
+                deliver_soon(app)
+                return json_ok("{\"ok\":true,\"returned_queue\":${json_list([quoted(said) for said in dropped])}}")
             } else {
                 need_person(who)?
                 let _ = call_named(app, who.caller, id, action, object_of("{}"))?
@@ -385,17 +431,22 @@ priv fn shell_action(app: AppServer, who: Who, body: std.json.Value) -> http.Res
     done()
 }
 
-/// Starts a session in `workspace` and gives its id. Without a `driver` it gets the network's first one, without a
+/// Starts a session in `workspace` and gives its id.
+pub fn Core.new_session(mut c: Core, who: Who, workspace: str, body: std.json.Value) -> str needs { Base } fails { Fault } {
+    c.create(who.caller, c.session_to_make(who, workspace, body)?)?.id.clone()
+}
+
+/// What `session.new` asks for. Without a `driver` it gets the network's first one, without a
 /// `device` one of the person's own, without a `mode` the one that device starts with, and without a `cwd` the checkout
 /// that belongs to the workspace.
-pub fn Core.new_session(mut c: Core, who: Who, workspace: str, body: std.json.Value) -> str needs { Base } fails { Fault } {
+pub fn Core.session_to_make(mut c: Core, who: Who, workspace: str, body: std.json.Value) -> NewNode needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
     let driver = text_or(body, "driver", "")
     let .Some(s) = c.find_starter(driver)? else {
         fail bad_request(if driver.is_empty() { "no plugin here can run a session" } else { "there is no driver '${driver}'" })
     }
     let device = text_or(body, "device", "")
     if device.is_empty() { device = c.usual_device(who.user_id)? }
-    let mode = text_or(body, "mode", "")
+    let mode = mode_name(text_or(body, "mode", ""))
     if mode.is_empty() { mode = c.default_mode(device) }
     check_mode(mode)?
     let settings = std.json.object()
@@ -408,7 +459,7 @@ pub fn Core.new_session(mut c: Core, who: Who, workspace: str, body: std.json.Va
     let effort = maybe_text_at(body, "effort")? ?? ""
     settings.push("options", object_of("{\"mode\":${quoted(mode)}${if effort.is_empty() { "" } else { ",\"effort\":${quoted(effort)}" }}}"))
     let title = text_or(body, "title", "").trim()
-    c.create(who.caller, starter_node(s, workspace, if title.is_empty() { s.title.clone() } else { title }, settings.finish(), c.shape_of(s.type_id))?)?.id.clone()
+    starter_node(s, workspace, if title.is_empty() { s.title.clone() } else { title }, settings.finish(), c.shape_of(s.type_id))?
 }
 
 /// Makes a workspace called `name` in `parent`, or at the top when that's `""`. With `private`, the people in `parent`

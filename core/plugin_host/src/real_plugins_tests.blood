@@ -366,7 +366,7 @@ test "the GitHub Thing works" {
             expect_part(bad.value_json, r#""status":401"#)?
 
             let widget = new_widget(mut host, "github", "service", id)?
-            expect(ask(mut host, "lee", widget, "widget_render", r#"{"size":"bar"}"#), r#"{"type":"text","text":"1 failing"}"#)?
+            expect(ask(mut host, "lee", widget, "widget_render", r#"{"size":"bar"}"#), r#"{"type":"text","text":"1 PR failing"}"#)?
         }
     }
 }

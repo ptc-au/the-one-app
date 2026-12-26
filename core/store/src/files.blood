@@ -13,13 +13,23 @@ pub fn Store.put_blob(s: Store, bytes: [u8]) -> str needs { std.sys.Fs, one.core
 /// Reads a blob and checks it still matches its hash.
 pub fn Store.get_blob(s: Store, hash: str) -> Vec<u8> needs { std.sys.Fs, one.core.crypto.Sodium } fails { StoreError } {
     // Also keeps `hash` from naming a file outside `blobs/`.
-    if hash.len() != 64 || !std.enc.is_lower_hex(hash) { fail .Invalid }
+    if !is_hash(hash) { fail .Invalid }
     let bytes = try { std.sys.Fs.read(blob_path(s, hash))? } catch {
         std.sys.IoError { kind, .. } => if kind is .NotFound { fail StoreError.NotFound } else { fail StoreError.Io }
     }
     if one.core.crypto.sha256_or_blake2b_hex(bytes) != hash { fail .Corrupt }
     bytes
 }
+
+/// How many bytes a blob has, without reading it.
+pub fn Store.blob_size(s: Store, hash: str) -> u64 needs { std.sys.Fs } fails { StoreError } {
+    if !is_hash(hash) { fail .Invalid }
+    try { std.sys.Fs.stat(blob_path(s, hash))?.len } catch {
+        std.sys.IoError { kind, .. } => fail if kind == .NotFound { StoreError.NotFound } else { StoreError.Io },
+    }
+}
+
+priv fn is_hash(text: str) -> bool { text.len() == 64 && std.enc.is_lower_hex(text) }
 
 priv fn blob_path(s: Store, hash: str) -> str { std.path.join(std.path.join(s.data_dir, "blobs"), hash) }
 

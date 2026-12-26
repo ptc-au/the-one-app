@@ -189,6 +189,17 @@ test "the snapshot says how to connect the first device" {
         provide { Services(move app.core.share()) } {
             provide { Routes(move app.core.share(), move app.plugins.share()) } {
                 assert hint_at(owner, "localhost:8780") == "one device --server http://localhost:8780"
+                assert hint_at(owner, "127.0.0.1:8780") == "one device --server http://127.0.0.1:8780"
+                // Only the owner this server started with has a token on its computer.
+                let ptc = id_of(find(snap(owner), "workspaces", "name", "ptc"))
+                let sam = join(owner, ptc, "admin", "sam@example.com")
+                app.with_core(|mut c: Core| {
+                    let u = c.store.get_user_by_email("sam@example.com")?
+                    u.is_owner = true
+                    c.store.update_user(u)?
+                })?
+                assert hint_at(sam, "localhost:8780") == "one login --server http://localhost:8780 && one device --server http://localhost:8780"
+                for host in ["localhost.example.com", "127.example.com"] { assert hint_at(owner, host).starts_with("one login --server ") }
                 assert hint_at(owner, "one.example.ts.net") == "one login --server https://one.example.ts.net && one device --server https://one.example.ts.net"
                 app.with_core(|mut c: Core| { c.memory.public_url = "https://one.example.com/" })
                 assert hint_at(owner, "localhost:8780") == "one login --server https://one.example.com && one device --server https://one.example.com"

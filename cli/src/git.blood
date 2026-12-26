@@ -18,26 +18,32 @@ priv const GIT_REFUSED_OPTIONS: [str; 13] = [
 /// All that git gets from this program's own environment.
 priv const GIT_KEPT_VARS: [str; 6] = ["PATH", "HOME", "USER", "LANG", "TMPDIR", "SSH_AUTH_SOCK"]
 /// Only the repo's own settings count, and not the ones that name a program to run.
-priv const GIT_VARS: [str; 19] = [
+const GIT_VARS: [str; 19] = [
     "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=true",
     "GIT_EDITOR=true", "GIT_SEQUENCE_EDITOR=true", "GIT_PAGER=cat", "GIT_SSH_COMMAND=ssh -oBatchMode=yes", "GIT_CONFIG_COUNT=5",
     "GIT_CONFIG_KEY_0=core.hooksPath", "GIT_CONFIG_VALUE_0=/dev/null", "GIT_CONFIG_KEY_1=core.fsmonitor", "GIT_CONFIG_VALUE_1=false",
     "GIT_CONFIG_KEY_2=protocol.ext.allow", "GIT_CONFIG_VALUE_2=never", "GIT_CONFIG_KEY_3=credential.helper", "GIT_CONFIG_VALUE_3=",
     "GIT_CONFIG_KEY_4=gpg.program", "GIT_CONFIG_VALUE_4=gpg",
 ]
-priv const GIT_MAX_OUTPUT: u64 = 16_777_216
+const GIT_MAX_OUTPUT: u64 = 16_777_216
 
 fn start_git(d: Device, words: [str], cwd: str, ms: u64) -> one.core.device_link.CommandRun
     needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Failure, one.core.device_link.HostError, std.sys.IoError }
 {
     let dir = d.policy.approved_dir(cwd)?
-    let cmd = std.sys.command(d.policy.program_path("git")?)
-    for word in checked_git_args(d, dir, words)? { std.sys.arg(mut cmd, word) }
-    std.sys.in_dir(mut cmd, dir)
     let vars = [v.clone() for v in GIT_VARS]
+    one.core.device_link.CommandRun.spawn(git_command(d, checked_git_args(d, dir, words)?, dir, vars)?, GIT_MAX_OUTPUT, ms)?
+}
+
+/// Git in `dir`, with `vars` and `GIT_KEPT_VARS` as all of its environment. Nothing here checks `words`.
+fn git_command(d: Device, words: [str], dir: str, set: Vec<str>) -> std.sys.Command needs { std.sys.Env } fails { one.core.device_link.HostError } {
+    let cmd = std.sys.command(d.policy.program_path("git")?)
+    for word in words { std.sys.arg(mut cmd, word) }
+    std.sys.in_dir(mut cmd, dir)
+    let vars = set.clone()
     for name in GIT_KEPT_VARS { if std.sys.Env.var(name) is .Some(value) { vars.push("${name}=${value}") } }
     cmd.env = .Some(vars)
-    one.core.device_link.CommandRun.spawn(cmd, GIT_MAX_OUTPUT, ms)?
+    cmd
 }
 
 /// The arguments to run git with in `dir`, or why it may not run.

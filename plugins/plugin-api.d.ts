@@ -56,6 +56,8 @@ interface Thing {
   title: string;
   parent_id: string | null;
   config: Record<string, Json>;
+  /** Goes up with every change to the config. 0 when it has none. */
+  revision: number;
 }
 
 /** Who is calling, and on which Thing. For `ctx.tool`, `ctx.share` and surfaces, `thing` is the workspace it was called from. */
@@ -106,8 +108,11 @@ interface ThingType {
   is_workspace: boolean;
   /** Can't hold a workspace. */
   leaf: boolean;
-  /** Each named permission and the lowest role that has it. */
-  permissions: { permission: string; title: string; role: Role }[];
+  /**
+   * Each named permission and the lowest role that has it. With `agents`, an agent has it too on the Things of its session's
+   * workspace when its person does. Without it, agents are at most a member outside their own session.
+   */
+  permissions: { permission: string; title: string; role: Role; agents?: boolean }[];
   config_schema: JsonSchema;
   tools: Tool[];
   methods: Record<string, Method>;
@@ -187,8 +192,9 @@ interface Ctx {
     /** Things this one is connected to. */
     connections(id: string): Promise<Thing[]>;
     create(input: { type_id: string; parent_id: string; title: string; config: Json; connections?: string[] }): Promise<Thing>;
-    /** `config` is merged key by key. A null value removes the key. */
-    update(id: string, change: { title?: string; config?: Json }): Promise<Thing>;
+    /** `config` is merged key by key. A null value removes the key. With `revision`, it fails when someone changed the
+     * Thing since that one. */
+    update(id: string, change: { title?: string; config?: Json; revision?: number }): Promise<Thing>;
     delete(id: string): Promise<void>;
     /** Calls a method or a tool. */
     call(id: string, method: string, input: Json): Promise<Json>;

@@ -1,0 +1,156 @@
+namespace one.core.server
+
+// `GET /api/shell/search`: finds text in what the caller can see. It reads as it goes, without an index, so every part of
+// it has a limit, and Core's lock is only held for one Thing or one page of a transcript at a time.
+
+priv const MAX_FOUND: u64 = 50
+priv const USUAL_FOUND: u64 = 20
+priv const MAX_QUERY: u64 = 200
+/// How long one search may take. It answers with what it has by then.
+priv const SEARCH_MS: i64 = 1500
+/// A file larger than this is only found by its name.
+priv const MAX_SEARCHED_FILE: u64 = 1_048_576
+/// How many of a session's newest frames it looks through, and how many at once.
+priv const MAX_SEARCHED_FRAMES: i64 = 8000
+priv const FRAME_PAGE: i64 = 200
+/// So that one long conversation doesn't take every place.
+priv const MAX_IN_SESSION: u64 = 3
+/// How much text a snippet has before and after the match.
+priv const SNIPPET_BEFORE: u64 = 40
+priv const SNIPPET_AFTER: u64 = 100
+
+/// Names come first, then what's in Things, then what was said in sessions, the newest first.
+priv fn search(app: AppServer, who: Who, query: str, limit: str) -> http.Response needs { Base } fails { Fault } {
+    let wanted = std.text.lower(query.trim())
+    if wanted.is_empty() { return json_ok("{\"results\":[]}") }
+    if wanted.char_count() > MAX_QUERY { fail bad_request("search for at most ${MAX_QUERY} characters") }
+    let most = if limit.is_empty() { USUAL_FOUND } else { std.num.clamp(std.text.parse_u64(limit) ?? fail bad_request("'limit' must be a number"), 1, MAX_FOUND) }
+    let until = now_ms() + SEARCH_MS
+    // Everything below only looks at these, so nothing the caller can't see gets in.
+    let seen: Vec<(Node, str)> = app.with_core(|mut c: Core| -> Vec<(Node, str)> {
+        let all = c.visible(who.caller)?
+        let names: Map<str, str> = Map.new()
+        for n in all { if n.is_workspace { names.insert(n.id.clone(), n.title.clone()) } }
+        // A plain workspace isn't one of the kinds this finds.
+        [(n.clone(), names.lookup(n.parent_id ?? "") ?? "") for n in all if !n.is_workspace || c.is_session(n)]
+    })?
+    let out: Vec<str> = []
+    let rest: Vec<(Node, str)> = []
+    for (n, workspace) in seen {
+        if out.len() == most { break }
+        if snippet(n.title, wanted) is .Some(said) { out.push(found(if n.is_workspace { "session" } else { "thing" }, n, workspace, said, "")) } else if !n.is_workspace { rest.push((n.clone(), workspace.clone())) }
+    }
+    for (n, workspace) in rest {
+        if out.len() == most || now_ms() >= until { break }
+        let inside = app.with_core(|mut c: Core| -> Option<str> { c.text_in_thing(n, wanted)? })?
+        if inside is .Some(said) { out.push(found("thing", n, workspace, said, "")) }
+    }
+    for (n, workspace) in seen {
+        if out.len() == most || now_ms() >= until { break }
+        if !n.is_workspace { continue }
+        let (hits, left, before, before_own) = (0u64, MAX_SEARCHED_FRAMES, i64.MAX, i64.MAX)
+        for asked in app.with_core(|mut c: Core| -> Vec<bsqlite.OutRow> { c.rows("SELECT label, allow_json FROM secret_requests WHERE session_id = ? ORDER BY created_at", [text(n.id)])? })? {
+            if hits == MAX_IN_SESSION || out.len() == most { break }
+            for said in [cell(asked, 0), allowed_places(cell(asked, 1))] {
+                if snippet(said, wanted) is .Some(cut) { out.push(found("message", n, workspace, cut, "")); hits += 1; break }
+            }
+        }
+        while hits < MAX_IN_SESSION && left > 0 && out.len() < most && now_ms() < until {
+            let page = app.with_core(|mut c: Core| -> Vec<bsqlite.OutRow> {
+                // How a tool ended can be long, and its title came with its start.
+                c.rows("SELECT at, id, role, content_json FROM (
+                        SELECT seq AS at, 0 AS id, role, content_json FROM transcript WHERE session_id = ?1 AND content_json NOT LIKE '{\"type\":\"tool_end\"%'
+                        UNION ALL SELECT after_seq, id, role, content_json FROM session_messages WHERE session_id = ?1
+                    ) WHERE at < ?2 OR (at = ?2 AND id < ?3) ORDER BY at DESC, id DESC LIMIT ?4",
+                    [text(n.id), bsqlite.OwnedVal.Int(before), bsqlite.OwnedVal.Int(before_own), bsqlite.OwnedVal.Int(FRAME_PAGE)])?
+            })?
+            for r in page {
+                if hits == MAX_IN_SESSION || out.len() == most { break }
+                let content = object_of(cell(r, 3))
+                let message_id: str = if is_request(content) { "" } else if int_cell(r, 1) > 0 { "m${int_cell(r, 1)}" } else { cell(r, 0) }
+                for said in shown_texts(cell(r, 2), content) {
+                    if snippet(said, wanted) is .Some(cut) { out.push(found("message", n, workspace, cut, message_id)); hits += 1; break }
+                }
+            }
+            if page.len() < FRAME_PAGE.to_u64() { break }
+            before = int_cell(page[page.len() - 1], 0)
+            before_own = int_cell(page[page.len() - 1], 1)
+            left -= FRAME_PAGE
+        }
+    }
+    json_ok("{\"results\":${json_list(out)}}")
+}
+
+/// `message_id` is as in the session's `messages`, or `""` when a message isn't what was found.
+priv fn found(kind: str, n: Node, workspace: str, said: str, message_id: str) -> str {
+    let message = if message_id.is_empty() { "" } else { ",\"message_id\":${quoted(message_id)}" }
+    "{\"kind\":${quoted(kind)},\"id\":${quoted(n.id)},\"title\":${quoted(n.title)},\"workspace\":${quoted(workspace)},\"snippet\":${quoted(said)}${message}}"
+}
+
+/// Whether an agent asked something here. That isn't one of the session's `messages`.
+priv fn is_request(content: std.json.Value) -> bool { ["approval_request", "question_request"].any({ t => t == text_or(content, "type", "") }) }
+
+/// The texts of a frame that people see in the session: what was said, what a tool did in a few words, and what the agent
+/// asked. What went in and out of a tool is left out, because that's mostly code.
+priv fn shown_texts(role: str, content: std.json.Value) -> Vec<str> {
+    match text_or(content, "type", "") {
+        "tool_end" | "approval_answer" | "approval_closed" | "question_answer" => [],
+        "approval_request" => [text_or(content, "title", ""), text_or(content, "command", "")],
+        "question_request" => {
+            let out: Vec<str> = []
+            for q in items(content, "questions") ?? [] {
+                out.push(text_or(q, "question", ""))
+                out.push(text_or(q, "header", ""))
+                for o in items(q, "options") ?? [] { out.push(text_or(o, "label", "")); out.push(text_or(o, "description", "")) }
+            }
+            out
+        },
+        _ => if role == "tool" { [text_or(content, "title", text_or(content, "text", text_or(content, "name", "")))] }
+            else { [text_at(content, "error") ?? text_at(content, "text") ?? text_or(content, "name", "")] },
+    }
+}
+
+/// The text around the first match in a Thing's settings, or in a text file it holds.
+pub fn Core.text_in_thing(mut c: Core, n: Node, wanted: str) -> Option<str> needs { Base } fails { Fault } {
+    // What these hold is for nobody to read here.
+    if n.type_id == one.core.store.SERVER_ENCRYPTED || n.type_id == one.core.store.E2E_ENCRYPTED { return .None }
+    let config = n.config()
+    // `code` is a program, and nobody who searches for a word means the ones in there.
+    for m in members(config) { if m.key != "code" && text_in(m.value, wanted) is .Some(said) { return .Some(said) } }
+    if !is_text_type(text_or(config, "mime", "")) { return .None }
+    for m in members(config) {
+        let .Some(hash) = m.value.as_str() else { continue }
+        // Anyone who can edit the Thing can put any hash in its settings, so only what it was really given counts.
+        if c.rows("SELECT 1 FROM thing_blobs WHERE thing_id = ? AND hash = ? LIMIT 1", [text(n.id), text(hash)])?.is_empty() { continue }
+        let size = try { c.store.blob_size(hash)? } catch { _ => continue }
+        if size > MAX_SEARCHED_FILE { continue }
+        let bytes = try { c.store.get_blob(hash)? } catch { _ => continue }
+        if snippet(std.text.from_utf8_lossy(bytes), wanted) is .Some(said) { return .Some(said) }
+    }
+    .None
+}
+
+/// Looks through every text in `v`, however deep.
+priv fn text_in(v: std.json.Value, wanted: str) -> Option<str> {
+    if v.as_str() is .Some(said) { return snippet(said, wanted) }
+    for m in members(v) { if text_in(m.value, wanted) is .Some(said) { return .Some(said) } }
+    if v.is_array() { for i in 0..v.len() { if v.at_view(i) is .Some(item) && text_in(item, wanted) is .Some(said) { return .Some(said) } } }
+    .None
+}
+
+priv fn is_text_type(mime: str) -> bool {
+    mime.starts_with("text/") || ["application/json", "application/toml", "application/yaml", "application/xml", "image/svg+xml"].any({ t => t == mime })
+}
+
+/// The part of `said` around the first `wanted`, on one line, or `.None` when it isn't there. `wanted` is in lower case.
+priv fn snippet(said: str, wanted: str) -> Option<str> {
+    let low = std.text.lower(said)
+    let at = low.find(wanted) ?? return .None
+    // A few letters take more or fewer bytes in lower case. Then the match is cut from the lower-case text.
+    let from = if low.len() == said.len() { said.clone() } else { low }
+    let start = from.floor_char_boundary(if at > SNIPPET_BEFORE { at - SNIPPET_BEFORE } else { 0 })
+    let end = from.floor_char_boundary(std.num.min(from.len(), at + wanted.len() + SNIPPET_AFTER))
+    let around: str = from[start..end].clone()
+    let cut = std.text.join([w.clone() for w in around.replace("\n", " ").replace("\r", " ").replace("\t", " ").split(" ") if !w.is_empty()], " ")
+    .Some("${if start > 0 { "…" } else { "" }}${cut}${if end < from.len() { "…" } else { "" }}")
+}

@@ -49,7 +49,7 @@ fn App.look_at(mut a: App, args: Args) {
         }
         "share" => { let target = a.areas[a.at].owner.clone(); a.update(.Share { target }, mut cmds) }
         "code" => {
-            let repo = a.work_dir()
+            let repo = if args.repo.is_empty() { a.code_dir() } else { args.repo.clone() }
             a.update(.Show { view: .Diff { repo } }, mut cmds)
             let term = a.fresh_term()
             a.areas[a.at].open(term, .Some(.Vertical))
@@ -112,46 +112,64 @@ fn run(args: Args) -> u8
     if keeps { app.kept = read_state(server) }
     app.home_dir = std.sys.Env.var("HOME") ?? ""
     app.dir = if args.repo.is_empty() { std.sys.Env.var("PWD") ?? "." } else { args.repo.clone() }
+    app.has_repo = !args.repo.is_empty()
 
     let jobs = std.sync.Channel.new<Job>(64)
     let answers = std.sync.Channel.new<Answer>(64)
-    let repos = std.sync.Channel.new<str>(8)
-    let changes = std.sync.Channel.new<Changes>(8)
+    // Another computer can take long to answer, and the chats don't wait for that.
+    let far_jobs = std.sync.Channel.new<Job>(64)
+    let repos = std.sync.Channel.new<RepoAsk>(64)
+    let changes = std.sync.Channel.new<RepoSaid>(64)
+    let picks = std.sync.Channel.new<PickAsk>(8)
+    let picked = std.sync.Channel.new<Picked>(8)
     let shots = std.sync.Channel.unbounded<Shot>()
     let pictures = std.sync.Channel.unbounded<Picture>()
+    let big = std.sync.Channel.unbounded<(str, u64)>()
+    let small = std.sync.Channel.unbounded<Small>()
     let code: u8 = 0
     scope {
         let worker = fork { core_loop(server, token, jobs, answers) }
+        let far_worker = fork { core_loop(server, token, far_jobs, answers) }
         let reader = fork { repo_loop(repos, changes) }
+        let picker = fork { pick_loop(picks, picked) }
         let painter = fork { picture_loop(shots, pictures) }
-        code = window_loop(mut app, args, keeps, jobs, answers, repos, changes, shots, pictures)
+        let shrinker = fork { thumb_loop(big, small) }
+        code = window_loop(mut app, args, keeps, jobs, far_jobs, answers, repos, changes, picks, picked, shots, pictures, big, small)
         jobs.close()
+        far_jobs.close()
         repos.close()
+        picks.close()
         shots.close()
+        big.close()
         std.tasks.Task.join_ok(move worker)
+        std.tasks.Task.join_ok(move far_worker)
         std.tasks.Task.join_ok(move reader)
         std.tasks.Task.join_ok(move painter)
+        std.tasks.Task.join_ok(move shrinker)
+        std.tasks.Task.join_ok(move picker)
     }
     std.sync.Channel.release(move jobs)
+    std.sync.Channel.release(move far_jobs)
     std.sync.Channel.release(move answers)
     std.sync.Channel.release(move repos)
     std.sync.Channel.release(move changes)
+    std.sync.Channel.release(move picks)
+    std.sync.Channel.release(move picked)
     std.sync.Channel.release(move shots)
     std.sync.Channel.release(move pictures)
+    std.sync.Channel.release(move big)
+    std.sync.Channel.release(move small)
     code
 }
 
 const POLL_NS: u64 = 2_500_000_000
 /// While an agent on screen is working.
 const POLL_LIVE_NS: u64 = 200_000_000
-/// How often what is open and half written goes to the disk, when it changed.
-const KEEP_NS: u64 = 2_000_000_000
 /// How often to look whether this computer became a device.
 const HERE_NS: u64 = 10_000_000_000
-const DIFF_NS: u64 = 2_000_000_000
 const SHOT_LIMIT_NS: u64 = 20_000_000_000
 
-fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job>, answers: std.sync.Channel<Answer>, repos: std.sync.Channel<str>, changes: std.sync.Channel<Changes>, shots: std.sync.Channel<Shot>, pictures: std.sync.Channel<Picture>) -> u8
+fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job>, far_jobs: std.sync.Channel<Job>, answers: std.sync.Channel<Answer>, repos: std.sync.Channel<RepoAsk>, changes: std.sync.Channel<RepoSaid>, picks: std.sync.Channel<PickAsk>, picked: std.sync.Channel<Picked>, shots: std.sync.Channel<Shot>, pictures: std.sync.Channel<Picture>, big: std.sync.Channel<(str, u64)>, small: std.sync.Channel<Small>) -> u8
     needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, one.core.crypto.Sodium }
 {
     let shooting = !args.shot.is_empty()
@@ -180,6 +198,7 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
     let kept = ""
     let kept_at: u64 = 0
     let here_at = begun
+    let folders_at = begun
     let token_at = begun
     let tried = ("", "")
 
@@ -229,6 +248,8 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
         if app.undo is .Some(u) && app.now >= u.until { app.undo = .None; changed = true }
         let keys = keyboard(mut r, win)
         if keys != app.keys { app.keys_moved(keys); changed = true }
+        let (x, y) = pointer(mut r, win)
+        if app.hold_rail(win == .Main && app.rail && x >= 0.0 && x < RAIL_W && y >= 0.0) { changed = true }
 
         // Core.
         loop {
@@ -252,6 +273,7 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
                         } else { app.notice = "Not signed out. ${refusal(ans.status, ans.text)}" }
                     }
                     if ans.job is .SignIn { server, token } {
+                        if ans.status == 200 { match far_jobs.try_send(.Token { server: server.clone(), token: token.clone() }) { _ => () } }
                         if ans.status == 200 {
                             etag = ""
                             core_at = 0
@@ -264,6 +286,16 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
                         }
                         if app.took_token(ans.status, ans.text) && !save_token(app.server, token) { app.notice = "You are signed in, but the token could not be saved on this computer. You will need it again next time." }
                     }
+                    if ans.job is .LookInvite { code, .. } { app.saw_invite(code, ans.status, ans.text); continue }
+                    if ans.job is .Join { .. } { app.joined(ans.status, ans.text); continue }
+                    if ans.job is .Upload { key, .. } {
+                        let got = try { std.json.Value.parse(ans.text)? } catch { _ => std.json.Value.Null }
+                        let ok = ans.status >= 200 && ans.status < 300
+                        app.uploaded(key, if ok { "" } else { refusal(ans.status, ans.text) }, match got.get_first_view("result") { .Some(x) => text_at(x, "id"), .None => "" })
+                        continue
+                    }
+                    if ans.job is .Repo { ask } { app.repo_said(read_said(ask, ans.status, ans.text)); continue }
+                    if ans.job is .Search { query } { app.took_search(query, ans.status, ans.text) }
                     if ans.job is .Whole { session, message } { take_whole(mut app, session, message, ans.status, ans.text) }
                     if ans.job is .Action { action, id, .. } {
                         if posts > 0 { posts -= 1 }
@@ -292,6 +324,8 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
             match jobs.try_send(.Snapshot { etag: etag.clone(), active: active.clone(), offset: utc_offset() }) { .Ok(_) => (), .Err(_) => core_waiting = false }
         }
 
+        if app.search_due() is .Some(query) { match jobs.try_send(.Search { query: query.clone() }) { .Ok(_) => app.searched = query, .Err(_) => () } }
+
         let hops: Vec<Hop> = []
         let row: Option<(f32, f32)> = .None
         // What the last messages asked for.
@@ -302,6 +336,7 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
                 .Core { action, id, body } => match app.link {
                     .Live => match jobs.try_send(.Action { action: action.clone(), id: id.clone(), body: move body }) { .Ok(_) => posts += 1, .Err(_) => app.answered(action, id, "The server is busy. Try again.", "") }
                     .Demo => {
+                        if action == "file.read" { app.file_read(id, DEMO_NOTES, "demo"); continue }
                         try { app.world.pretend(std.json.Value.parse(body)?, app.now) } catch { std.json.Bad { .. } => () }
                         app.answered(action, id, "", match action {
                             "session.new" => app.world.sessions[app.world.sessions.len() - 1].id.clone(), "workspace.new" => app.world.workspaces[app.world.workspaces.len() - 1].id.clone()
@@ -312,6 +347,7 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
                     .Lost | .Connecting => app.answered(action, id, "There is no connection to the server.", "")
                 }
                 .Sign { thing } => app.sign_thing(thing, device_dir())
+                .Repo { ask } => if far_session(ask.repo).is_empty() { match repos.try_send(move ask) { _ => () } } else if app.link == .Live { match far_jobs.try_send(.Repo { ask: move ask }) { _ => () } } else { app.repo_said(RepoSaid { repo: ask.repo.clone(), what: ask.what.clone(), problem: if app.link == .Demo { "This session works on another computer" } else { "There is no connection to the server." } }) }
                 .Whole { session, message } => if app.link == .Live { match jobs.try_send(.Whole { session, message }) { .Ok(_) => (), .Err(_) => app.notice = "The server is busy. Try again." } }
                 .SignOut => match jobs.try_send(.SignOut) { .Ok(_) => (), .Err(_) => app.notice = "The server is busy. Try again." }
                 .UseToken { server, token } => match jobs.try_send(.SignIn { server, token }) { .Ok(_) => (), .Err(_) => { let _ = app.took_token(0, "") } }
@@ -331,13 +367,42 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
                 } else { let text = clipboard(mut r, win); if !text.is_empty() { app.web_call(key, "paste", ",\"text\":${quoted(text)}") } }
                 .SignIn { profile, url } => web.sign_in(mut app, profile, url)
                 .SignInDone { profile } => web.sign_in_done(profile)
+                .Thumb { path } => match big.try_send((path, ((SENT_PIC - 8.0) * app.scale).round().to_u64())) { _ => () }
+                .LookInvite { server, code } => match jobs.try_send(.LookInvite { server, code }) { _ => () }
+                .Join { server, body } => match jobs.try_send(.Join { server, body }) { .Ok(_) => (), .Err(_) => app.joined(0, "") }
                 .DropImage { image } => { let _ = r.with_window(win) { mut w => w.release_image(image) } }
                 .Term { id, input } => if app.term_ix(id) is .Some(t) {
                     let actions: Vec<ui.terminal.PaneAction> = []
                     app.terms[t].pane.handle_input(input, now, mut actions)
                     term_actions(mut app.terms[t], mut ptys, mut r, win, move actions, now)
                 }
-                .Paste { into } => app.insert(into, clipboard(mut r, win))
+                .Paste { into } => {
+                    let text = clipboard(mut r, win)
+                    if into is .Draft { session } {
+                        // A Mac says itself which files or picture were copied.
+                        let files: Vec<str> = try { ui.desktop.clipboard_read_files()? } catch { _ => [] }
+                        if files.is_empty() { files = pasted_paths(text) }
+                        if !files.is_empty() && files.all({ f => is_file(f) }) { app.attach(session, files); continue }
+                        if text.is_empty() || is_png(text) {
+                            let to = "${attach_dir()}/Pasted ${wall_ms()}.png"
+                            let png = try { ui.desktop.clipboard_read_png()? } catch { _ => .None }
+                            if png is .Some(bytes) { if save_picture(to, bytes.view_of()) { app.attach(session.clone(), [to]) } else { app.notice = "The picture could not be saved on this computer" } } else { match picks.try_send(.Picture { session: session.clone(), to }) { _ => () } }
+                            continue
+                        }
+                    }
+                    app.insert(into, text)
+                }
+                .PickFile { session } => if app.is_mac {
+                    let got = try { ui.desktop.open_files(ui.desktop.OpenFileOptions { title: .Some("Attach a file"), prompt: .Some("Attach"), allows_multiple: true })? } catch { _ => .None }
+                    if got is .Some(paths) { app.attach(session, paths) }
+                } else { match picks.try_send(.File { session }) { _ => () } }
+                .AttachPath { session, path } => if is_file(path) { app.attaching = .None; app.attach(session, [path]) } else if app.attaching is .Some(x) { app.attaching = .Some(Attaching { problem: "There is no such file", ..x.clone() }) }
+                .Upload { key, path, name, folder } => {
+                    let bytes = try { Option<std.bytes.Bytes>.Some(std.sys.Fs.read_regular_bounded(path, ATTACH_MAX)?) } catch { std.sys.IoError { .. } => Option<std.bytes.Bytes>.None }
+                    let .Some(b) = bytes else { app.uploaded(key, "It is gone, or bigger than 5 MB.", ""); continue }
+                    let body = "{\"tool\":\"folder_upload\",\"thing_id\":${quoted(folder)},\"input\":{\"name\":${quoted(name)},\"base64\":${quoted(std.enc.base64_str(b.view_of(), .Standard))}}}"
+                    match far_jobs.try_send(.Upload { key: key.clone(), body }) { .Ok(_) => (), .Err(_) => app.uploaded(key, "The server is busy.", "") }
+                }
                 .CopyText { text } => copy(mut r, win, text)
                 .OpenApp => if !open_app(args.demo) { std.sys.Stdio.eprintln("one-shell: the app could not be opened") }
             }
@@ -356,16 +421,23 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
                 .Err(_) => break
             }
         }
+        loop {
+            match small.try_recv() {
+                .Ok(pic) => if app.thumbs.find_index({ t => t.path == pic.path }) is .Some(i) && !pic.pixels.is_empty() && app.thumbs[i].image.is_none() {
+                    let _ = r.with_window(win) { mut w => app.thumbs[i].image = w.upload_image(pic.pixels.view_of(), pic.side, pic.side) }
+                    changed = true
+                }
+                .Err(_) => break
+            }
+        }
         if web.pump(mut app, now, shots) { changed = true }
 
         // Changes and terminals. Only the ones on screen are read or started.
+        app.follow_repos(now)
+        if now - folders_at >= HERE_NS { folders_at = now; app.folders = [] }
+        if app.unknown_folder() is .Some(dir) { let here = is_there(dir); app.folders.push((dir, here)); changed = true }
         let due = false
         for seen in app.areas[app.at].visible() {
-            if seen.1 is .Diff { repo } && app.repo_ix(repo) is .Some(i) {
-                if app.repos[i].asked_at == 0 || now - app.repos[i].asked_at >= DIFF_NS {
-                    match repos.try_send(repo.clone()) { .Ok(_) => app.repos[i].asked_at = now, .Err(_) => () }
-                }
-            }
             if seen.1 is .Terminal { id } && app.term_ix(id) is .Some(i) {
                 let place = app.rect_of(seen.0)
                 let size = (place.w, std.num.max(place.h - BAND_H, 1.0))
@@ -394,14 +466,14 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
         }
         loop {
             match changes.try_recv() {
-                .Ok(got) => if app.repo_ix(got.dir) is .Some(i) {
-                    let Changes { branch, files, missing, .. } = move got
-                    app.repos[i].missing = missing
-                    app.repos[i].branch = move branch
-                    app.repos[i].files = move files
-                    if app.repos[i].at >= app.repos[i].files.len() { app.repos[i].at = 0 }
-                    app.repos[i].look()
-                    app.repos[i].ready = true
+                .Ok(got) => { app.repo_said(move got); changed = true }
+                .Err(_) => break
+            }
+        }
+        loop {
+            match picked.try_recv() {
+                .Ok(got) => {
+                    if got.none { app.attaching = .Some(Attaching { session: got.session.clone() }); app.wants_keys = true } else { app.attach(got.session, got.paths) }
                     changed = true
                 }
                 .Err(_) => break
@@ -439,13 +511,13 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
             try { ui.desktop.set_dock_badge(if waiting == 0 { .None } else { .Some("$waiting") })? } catch { _ => () }
         }
 
-        if keeps && app.link != .Connecting && now - kept_at >= KEEP_NS { kept_at = now; keep_state(app, mut kept) }
+        if keeps && app.link != .Connecting && keep_due(app.touched, now - kept_at) { kept_at = now; app.touched = false; keep_state(app, mut kept) }
 
         if !shooting { let _ = r.with_window(win) { mut w => { let _ = w.set_cursor(match app.over { .Some(axis) => if axis == .Horizontal { .ResizeEW } else { .ResizeNS }, .None => .Default }) } } }
 
         let reading = false
         for x in app.repos { if !x.ready && x.asked_at > 0 { reading = true } }
-        app.busy = core_waiting || cooling || !marks.is_empty() || posts > 0 || reading || app.opening() || app.is_closing() || due || changed
+        app.busy = core_waiting || app.is_searching() || cooling || !marks.is_empty() || posts > 0 || reading || app.opening() || app.is_closing() || due || changed || (keeps && app.touched)
         if changed { r.invalidate(win); quiet = 0 } else { quiet += 1 }
 
         if shooting {
@@ -492,6 +564,25 @@ fn load_icons(mut a: App, mut r: ui.app.Runner<Win, Msg>, win: Win) needs { ui.W
 
 const FACES_FILES: [(u8, str, u8); 7] = [(SANS, "AlloUI-Regular", 0), (SANS_MEDIUM, "AlloUI-Medium", 1), (SANS_SEMIBOLD, "AlloUI-SemiBold", 2), (SANS_BOLD, "AlloUI-SemiBold", 2), (ITALIC, "AlloUI-Italic", 0), (DISPLAY, "AlloDisplay-SemiBold", 2), (MONO, "GeistMono-Regular", 0)]
 
+/// Fonts that a computer may have for the letters that the Shell's own lack, best first. One in only pictures, such as Noto
+/// Color Emoji, can't be drawn on Linux. A Mac finds these by itself, and so they are only looked for as well.
+const SPARE_FONTS: [(u8, str); 25] = [
+    (FAR_EAST, "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"), (FAR_EAST, "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc"), (FAR_EAST, "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc")
+    (FAR_EAST, "/usr/share/fonts/google-noto-sans-cjk-fonts/NotoSansCJK-Regular.ttc"), (FAR_EAST, "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc"), (FAR_EAST, "/usr/share/fonts/truetype/noto/NotoSansJP-Regular.ttf")
+    (FAR_EAST, "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc"), (FAR_EAST, "/usr/share/fonts/wenquanyi/wqy-zenhei/wqy-zenhei.ttc"), (FAR_EAST, "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf")
+    (FAR_EAST, "/usr/share/fonts/opentype/unifont/unifont.otf"), (FAR_EAST, "/System/Library/Fonts/PingFang.ttc"), (FAR_EAST, "/System/Library/Fonts/Hiragino Sans GB.ttc")
+    (EMOJI, "/usr/share/fonts/truetype/noto/NotoEmoji-Regular.ttf"), (EMOJI, "/usr/share/fonts/noto/NotoEmoji-Regular.ttf"), (EMOJI, "/usr/share/fonts/truetype/ancient-scripts/Symbola_hint.ttf")
+    (EMOJI, "/usr/share/fonts/gdouros-symbola/Symbola.ttf"), (EMOJI, "/usr/share/fonts/opentype/unifont/unifont_upper.otf"), (EMOJI, "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"), (EMOJI, "/System/Library/Fonts/Apple Color Emoji.ttc")
+    (SIGNS, "/usr/share/fonts/truetype/noto/NotoSansSymbols2-Regular.ttf"), (SIGNS, "/usr/share/fonts/truetype/ancient-scripts/Symbola_hint.ttf"), (SIGNS, "/usr/share/fonts/truetype/freefont/FreeSans.ttf")
+    (SIGNS, "/usr/share/fonts/gnu-free/FreeSans.otf"), (SIGNS, "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"), (SIGNS, "/System/Library/Fonts/Apple Symbols.ttf")
+]
+/// The first font there is for each of the spare faces. A face without one is left out, and its letters stay blank.
+pub fn spare_fonts(has: |str| -> bool) -> Vec<(u8, str)> {
+    let out: Vec<(u8, str)> = []
+    for (face, path) in SPARE_FONTS { if !out.any({ x => x.0 == face }) && has(path) { out.push((face, path.clone())) } }
+    out
+}
+
 /// Where the fonts may be, best first: where `ONE_FONTS` says, beside the program, in the app's bundle on a Mac, in the
 /// checkout the program was built in, and in the folder it was started from.
 pub fn font_places(asked: str, program: str) -> Vec<str> {
@@ -517,6 +608,8 @@ fn load_fonts(mut r: ui.app.Runner<Win, Msg>) -> bool needs { ui.WindowHost, std
         if !is_there(path) { std.sys.Stdio.eprintln("one-shell: the font $file.ttf is missing. Looked in ${std.text.join(places, ", ")}"); ok = false; continue }
         r.font(face, path, weight)
     }
+    // Not having these is no reason to stop.
+    for (face, path) in spare_fonts({ x => is_there(x) }) { r.font(face, path, 0) }
     ok
 }
 
@@ -537,6 +630,10 @@ fn measure(mut a: App, mut r: ui.app.Runner<Win, Msg>, win: Win) needs { ui.Wind
             // Big, so that rounding doesn't add up over a line.
             let wide = w.measure_text(ch.to_str() ?? "", 100.0, face, "")
             if wide > 0.0 { widths.em[i] = wide / 100.0 }
+        }
+        for (i, face, letter) in [(0u64, FAR_EAST, "中"), (1, EMOJI, "🚀"), (2, SIGNS, "✅")] {
+            let wide = w.measure_text(letter, 100.0, face, "")
+            if wide > 0.0 { widths.spare[i] = wide / 100.0 }
         }
     }
     m.cell_h = 18.0
@@ -568,15 +665,21 @@ fn follow_chats(mut a: App, mut r: ui.app.Runner<Win, Msg>, win: Win, hops: Vec<
         // Another file of a change was only just opened, so what is to show in it waits until it is drawn.
         if drawn is .None && shown.1 is .Diff { .. } && shown.0 == a.areas[a.at].focused { for hop in hops { a.todo.push(.Scroll { hop }) } }
         let range: Option<ui.engine.ScrollRange> = if is_chat { w.session.scene.scroll_range(place.x + place.w / 2.0, place.y + BAND_H + 4.0 + (if shown.1 is .Chat { session } && a.chat_ix(session) is .Some(c) && a.chats[c].find is .Some(_) && a.holds_find(shown.0) { FIND_H } else { 0.0 })) } else { match drawn { .Some(box) => w.session.scene.scroll_range(box.x + box.w / 2.0, box.y + box.h / 2.0), .None => .None } }
+        // A chat that was only just opened goes to its end first, and what is to show in it comes after that.
+        let ready = known && range is .Some(g0) && g0.key == turns.bits
+        if is_chat && !ready && shown.0 == a.areas[a.at].focused { if a.hop_tries < 60 { for hop in hops { if hop is .Show { .. } { a.hop_tries += 1; a.todo.push(.Scroll { hop }) } } } } else if !hops.is_empty() { a.hop_tries = 0 }
         if range is .Some(g) && g.key == turns.bits {
             let most = std.num.max(g.most, 0.0)
             let top = w.session.scene.scroll_of(turns)
             // A row that was just opened makes the chat longer, but what is on screen stays where it is.
             let to_end = is_chat && ((most != x.most && x.at_end && a.hold == 0) || !known)
-            if shown.0 == a.areas[a.at].focused { for hop in hops {
+            if shown.0 == a.areas[a.at].focused && (ready || !is_chat) { for hop in hops {
                 match hop {
                     .End => to_end = true
                     .Show { y, h } => {
+                        to_end = false
+                        // Letters typed fast ask for more than one of these at once, and each starts where the last one ended.
+                        let top = w.session.scene.scroll_of(turns)
                         let by = if y < top + 8.0 { y - top - 8.0 } else if y + h > top + g.height - 8.0 { y + h + 8.0 - top - g.height } else { 0.0 }
                         if by != 0.0 && w.session.scene.eph.scroll_by(turns, by, most, now) { moved = true }
                     }
@@ -667,6 +770,15 @@ fn keyboard(mut r: ui.app.Runner<Win, Msg>, win: Win) -> ui.Id {
     id
 }
 
+/// Where the pointer is in the window. Below 0 when it is somewhere else.
+fn pointer(mut r: ui.app.Runner<Win, Msg>, win: Win) -> (f32, f32) {
+    let .Some(slot) = r.find_slot(win) else { return (-1.0, -1.0) }
+    let .Some(w) = r.take_slot(slot) else { return (-1.0, -1.0) }
+    let at = (w.session.scene.eph.pointer_x, w.session.scene.eph.pointer_y)
+    r.restore_slot(slot, move w)
+    at
+}
+
 fn clipboard(mut r: ui.app.Runner<Win, Msg>, win: Win) -> str needs { ui.WindowHost } {
     ui.engine.host_clipboard_read(r.window_handle(win)) ?? ""
 }
@@ -734,12 +846,14 @@ fn take_action(mut a: App, action: str, id: str, status: u64, text: str) {
     if status < 200 || status >= 300 { a.answered(action, id, refusal(status, text), ""); return }
     a.notice = ""
     let v = try { std.json.Value.parse(text)? } catch { _ => std.json.Value.Null }
+    if action == "session.stop" { a.returned(id, v) }
     let target = address_of(text_at(v, "open"), a.server)
     if !target.is_empty() { a.open_web("", text_at(v, "open"), target); a.tend() }
     if is_file_tool(action) {
         let got = match v.get_first_view("result") { .Some(x) => x.to_owned(), .None => std.json.Value.Null }
-        if action == "file.read" { a.file_read(id, text_at(got, "text"), text_at(got, "version")); return }
-        a.answered(action, id, "", text_at(got, "version"))
+        let rev = number_at(got, "revision")
+        if action == "file.read" { a.file_read(id, text_at(got, "text"), text_at(got, "version"), rev); return }
+        a.file_answered(id, action, "", text_at(got, "version"), rev)
         return
     }
     a.answered(action, id, "", text_at(v, if action == "share.invite" { "code" } else { "id" }))
@@ -774,10 +888,26 @@ fn prefs_path() -> (str, str) needs { std.sys.Env } {
     ("$config/one-shell", "$config/one-shell/settings.json")
 }
 
+/// Where a picture that was pasted is kept, so that an agent can open it.
+fn attach_dir() -> str needs { std.sys.Env } { "${prefs_path().0}/attachments" }
+
 /// Where `one device` keeps the key and the id of this computer.
-fn device_dir() -> str needs { std.sys.Env } {
+fn device_dir() -> str needs { std.sys.Env, std.sys.Fs } {
     let own = std.sys.Env.var("ONE_DATA_DIR") ?? ""
-    if own.is_empty() { "${std.sys.Env.var("HOME") ?? "."}/.local/share/one-v2-device" } else { own }
+    if !own.is_empty() { return own }
+    let shares: Vec<str> = []
+    // Empty or relative counts as not set.
+    let named = std.sys.Env.var("XDG_DATA_HOME") ?? ""
+    if named.starts_with("/") { shares.push(named) }
+    shares.push("${std.sys.Env.var("HOME") ?? "."}/.local/share")
+    for share in shares {
+        for name in ["one-v2-device", "one-v2"] {
+            let dir = "$share/$name"
+            if is_there("$dir/keys.json") { return dir }
+            if moved_device_dir(dir) is .Some(moved) { return moved }
+        }
+    }
+    "${shares[0]}/one-v2-device"
 }
 
 /// Where this computer keeps what was open. Each server has its own, because the ids are its.
@@ -845,7 +975,7 @@ fn read_prefs() -> Prefs needs { std.sys.Env, std.sys.Fs } {
     let v = try { std.json.Value.parse(std.sys.Fs.read_text(prefs_path().1)?)? } catch { _ => return Prefs {} }
     let driver = text_at(v, "driver")
     let mode = text_at(v, "mode")
-    Prefs { driver: if driver.is_empty() { DRIVERS[0].clone() } else { driver }, mode: if mode.is_empty() { MODES[0].clone() } else { mode } }
+    Prefs { driver: if driver.is_empty() { DRIVERS[0].clone() } else { driver }, mode: if mode.is_empty() { MODES[0].clone() } else { mode_now(mode) } }
 }
 
 fn save_prefs(p: Prefs) -> bool needs { std.sys.Env, std.sys.Fs } {

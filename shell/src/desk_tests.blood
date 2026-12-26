@@ -263,23 +263,40 @@ fn outline(s: Session) -> Vec<str> {
     out
 }
 
-test "what was answered before a helper woke the agent stays in sight" {
+test "what an agent says before a tool or a helper stays in sight when its turn is over" {
     let go = Turn { id: "u", role: "user", text: "Go" }
-    let first: Vec<Turn> = [go.clone(), said("a", "Let me see."), ran("b", "ls"), agent("c", "t1", "Helper: Look around", ASKS, ""), said("d", "I'll tell you when the helper is done.")]
-    let wake = first.clone()
-    for t in [agent("e", "t1/report", "Helper: Look around", "{}", "Found it"), ran("f", "cat it"), said("g", "Now I check it."), ran("h", "make"), said("i", "All done.")] { wake.push(t.clone()) }
-    assert outline(turns_of(wake)) == ["> Ran 1 command, 1 helper", "I'll tell you when the helper is done.", "> Ran 2 commands, 1 helper", "All done."]
-    // Each of the two opens by itself.
-    assert folds(lay(turns_of(wake), WIDE, ["turn:e"])).len() > 2
-    // Woken without a report, by new thoughts or after a while.
-    let thought = first.clone()
-    for t in [Turn { id: "e", role: "assistant", kind: "thinking", text: "Hm" }, ran("f", "cat it"), said("i", "All done.")] { thought.push(t.clone()) }
-    assert outline(turns_of(thought))[1] == "I'll tell you when the helper is done."
-    let later = first.clone()
-    for t in [Turn { at: 1000 + DONE_MS, ..ran("f", "cat it") }, ran("h", "make"), said("i", "All done.")] { later.push(t.clone()) }
-    assert outline(turns_of(later)) == ["> Ran 1 command, 1 helper", "I'll tell you when the helper is done.", "> Ran 2 commands", "All done."]
-    // What it says on its way, right before its next tool, is still folded.
-    assert outline(turns_of([go, said("a", "Let me see."), ran("b", "ls"), said("d", "Now the tests."), ran("h", "make"), said("i", "All done.")])) == ["> Ran 2 commands", "All done."]
+    let s = turns_of([go.clone(), said("a", "We added delete."), ran("b", "ls"), agent("c", "t1", "Helper: Look around", ASKS, ""), agent("e", "t1/report", "Helper: Look around", "{}", "Found it"), said("d", "It has 7 functions.")])
+    let still = outline(s)
+    assert still == ["We added delete.", "> Ran 1 command, 1 helper", "It has 7 functions."]
+    // The same as while it ran.
+    s.status = "running"
+    assert outline(s) == still
+    s.status = "idle"
+    // Only what it did and thought between two texts is one row, and that opens by itself.
+    s.turns = [go, Turn { id: "t", role: "assistant", kind: "thinking", text: "Hm" }, ran("b", "ls"), said("d", "Now the tests."), ran("h", "make"), said("i", "All done.")]
+    assert outline(s) == ["> Ran 1 command", "Now the tests.", "> make", "All done."]
+    assert folds(lay(s, WIDE, ["turn:t"])).len() > 2
+}
+
+fn says_background(a: App) -> bool { for p in a.pages { for b in p.blocks { if p.session == "s3" && b.kind is .Background { return true } } }; false }
+
+test "a helper that still works after the turn shows, and can be stopped" {
+    let a = live_app()
+    let i = session_at(a, "s3")
+    a.world.sessions[i].approvals = []
+    a.world.sessions[i].status = "idle"
+    a.world.sessions[i].active_helpers = 1
+    send(mut a, .PickSession { id: "s3" })
+    a.settle()
+    assert says_background(a)
+    send(mut a, .Stop { session: "s3" })
+    assert sent(a).contains("session.stop")
+    // While the agent itself works, that is what shows.
+    a.world.sessions[i].status = "running"
+    a.settle()
+    assert !says_background(a)
+    let s = read_session(node("{\"id\":\"x\",\"active_helpers\":2,\"branch\":\"main\"}"))
+    assert s.active_helpers == 2 && s.branch == "main"
 }
 
 fn xs(n: u64) -> str { std.text.join(["x" for _ in 0..n], "") }
@@ -387,17 +404,118 @@ test "a model goes by its name, whichever id it was kept under" {
     assert label_of(mut a, "gpt-5.2-codex") == "gpt-5.2-codex" && label_of(mut a, "") == "Claude Code"
 }
 
-test "a workspace's page has its sessions, and a way to make more" {
+test "a workspace's page always has a way to make more, and doesn't repeat the sidebar" {
     let a = live_app()
     a.world.widgets = []
-    a.world.things = []
-    a.settle()
     send(mut a, .Pick { id: "one" })
-    let page = page_in(a, "things")
-    let r = places(a, [page.child("sessions").child("row-s5"), page.child("sessions").child("row-s1"), page.child("sessions").child("row-s2"), page.child("none").child("session"), page.child("none").child("thing")], draw_main)
-    for x in r { assert x.w > 0.0 }
-    // The last used one first, and the actions after them.
-    assert r[0].y < r[1].y && r[1].y < r[2].y && r[2].y < r[3].y && r[3].y == r[4].y
-    provide { ui.WindowHost } { host_press(mut a, page.child("sessions").child("row-s2")) }
-    assert a.areas[a.at].owner == "s2"
+    for things in [a.world.things.clone(), []] { for w in [1440.0f32, 720.0] {
+        a.w = w
+        a.world.things = things.clone()
+        a.settle()
+        let page = page_in(a, "things")
+        let at = if w > 1000.0 { "head" } else { "make" }
+        let r = places(a, [page.child(at).child("session"), page.child(at).child("thing"), page.child("sessions")], draw_main)
+        assert r[0].w > 0.0 && r[1].w > 0.0 && r[0].y == r[1].y && r[2].w < 0.0
+    } }
+}
+
+/// Core made the session that was asked for, and the next snapshot has it.
+fn core_makes(mut a: App, id: str) {
+    a.answered("session.new", "one", "", id)
+    a.todo = []
+    a.world.sessions.retain({ s => a.fresh is .None || !(a.fresh is .Some(f) && f.id == s.id) })
+    a.world.sessions.push(unused(id, a.now))
+    a.settle()
+}
+
+fn has_new(a: App) -> bool { a.world.sessions.find_index({ s => s.title == NEW_TITLE }) is .Some(_) }
+
+test "a new session nobody touched goes away when the person leaves it" {
+    // Core has it.
+    let a = live_app()
+    send(mut a, .NewSession { workspace: "one", driver: "" })
+    core_makes(mut a, "n1")
+    assert a.areas[a.at].owner == "n1" && has_new(a)
+    send(mut a, .PickSession { id: "s3" })
+    assert !has_new(a) && a.areas[a.at].owner == "s3" && a.undo is .None
+    assert sent(a).contains("{\"action\":\"session.archive\",\"id\":\"n1\"}")
+    // Core is still making it.
+    let b = live_app()
+    send(mut b, .NewSession { workspace: "one", driver: "" })
+    b.todo = []
+    send(mut b, .PickSession { id: "s3" })
+    assert !has_new(b) && !sent(b).contains("session.archive")
+    b.answered("session.new", "one", "", "n1")
+    assert sent(b).contains("\"id\":\"n1\"") && b.want.is_empty()
+    // Something typed in it, set up, or open beside it keeps it.
+    for n in 0..3u64 {
+        let c = live_app()
+        send(mut c, .NewSession { workspace: "one", driver: "" })
+        core_makes(mut c, "n1")
+        if n == 0 { c.insert(.Draft { session: "n1" }, "Hello") }
+        if n == 1 { send(mut c, .Config { session: "n1", mode: "auto" }) }
+        if n == 2 { send(mut c, .Show { view: .Devices }) }
+        send(mut c, .PickSession { id: "s3" })
+        assert has_new(c)
+    }
+    // One that Core made for someone else is not this window's to throw away.
+    let d = live_app()
+    d.world.sessions.push(unused("n9", 5))
+    d.settle()
+    send(mut d, .PickSession { id: "n9" })
+    send(mut d, .PickSession { id: "s3" })
+    assert has_new(d)
+}
+
+test "a Thing someone else renamed has its new name in the tab and the sidebar" {
+    let a = live_app()
+    send(mut a, .EditThing { id: "skill" })
+    let was = view_name(a, .Unit { thing: "skill" })
+    // The way it comes in: a snapshot in which only the name is another.
+    let text = DEMO.replace(quoted(was), quoted("Renamed"))
+    let etag = ""
+    a.seen = DEMO.clone()
+    assert take_snapshot(mut a, Answer { job: .Snapshot { etag: "", active: .None, offset: 0 }, status: 200, text, etag: "2" }, mut etag)
+    assert view_name(a, .Unit { thing: "skill" }) == "Renamed" && a.world.things[a.world.thing_ix("skill") ?? 0].name == "Renamed"
+}
+
+test "the name of a button goes away with the button" {
+    let a = live_app()
+    send(mut a, .PickSession { id: "s3" })
+    send(mut a, .Show { view: .Devices })
+    let g = a.areas[a.at].focused
+    let tab = (a.areas[a.at].find(.Devices) ?? (0, 0)).1
+    send(mut a, .Hover { text: "Close Devices", rect: ui.Rect { x: 0.0, y: 0.0, w: 20.0, h: 20.0 } })
+    send(mut a, .ShowTip { text: "Close Devices" })
+    assert a.tip_on
+    send(mut a, .CloseTab { group: g, tab })
+    // Its timer may still be on its way.
+    send(mut a, .ShowTip { text: "Close Devices" })
+    assert a.tip.is_empty() && !(a.tip_on && !a.tip.is_empty())
+}
+
+test "a widget that needs a Mac stays away while there is none" {
+    let a = live_app()
+    a.world.widgets = [Widget { id: "cal", workspace: "one", title: "Apple Calendar", layout: setup_layout(["Choose your Mac in Apple Calendar to see today's events."]) }, Widget { id: "mail", workspace: "one", title: "Gmail", layout: setup_layout(["Connect Google to see unread mail."]) }]
+    for d in mut a.world.devices { d.os = "linux" }
+    assert a.world.needs_mac(0) && !a.world.needs_mac(1) && a.world.widgets_once() == 1
+    a.world.devices[0].os = "macos"
+    assert !a.world.needs_mac(0) && a.world.widgets_once() == 2
+    // One that works shows, wherever its events come from.
+    for d in mut a.world.devices { d.os = "linux" }
+    a.world.widgets[0].layout = node("{\"type\":\"text\",\"text\":\"Nothing on your Mac today\"}")
+    assert !a.world.needs_mac(0)
+}
+
+test "only the owner is told to approve a device" {
+    assert World.is_owned(node("{}")) && World.is_owned(node("{\"user\":{\"name\":\"Sam\"}}")) && !World.is_owned(node("{\"user\":{\"is_owner\":false}}"))
+    let a = live_app()
+    a.world.grants = [Grant { id: "g1", device: a.world.devices[0].id.clone(), subject: "Sam", scope: "enroll", status: "pending" }]
+    send(mut a, .Show { view: .Devices })
+    a.device = a.world.devices[0].id.clone()
+    let row = page_in(a, "devices").child("grants").child("g1")
+    assert places(a, [row.child("yes")], draw_main)[0].w > 0.0
+    a.world.is_owner = false
+    let r = places(a, [row.child("yes"), row.child("no"), row.child("wait")], draw_main)
+    assert r[0].w < 0.0 && r[1].w < 0.0 && r[2].w > 0.0
 }

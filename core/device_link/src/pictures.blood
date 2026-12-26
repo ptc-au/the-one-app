@@ -1,0 +1,67 @@
+/// The files that go along with a prompt. An agent gets the pictures among them with the message itself, so it doesn't have
+/// to open them first.
+namespace one.core.device_link
+
+/// A PNG, JPEG, WebP or GIF that every model takes.
+@derive(std.Eq, std.Show)
+pub struct Picture {
+    pub mime: str,
+    pub base64: str,
+}
+
+/// The biggest picture file to read. One that is too big for a model is made smaller.
+pub const MAX_PICTURE_FILE: u64 = 20_000_000
+/// The most base64 that goes with one message. A model takes 32 MB in all, and the conversation needs some of that too.
+pub const MAX_PICTURES: u64 = 16_000_000
+
+/// One line `Attached: ...` at the end of a message.
+@derive(std.Eq, std.Show)
+pub enum Attached {
+    /// On the computer that the agent runs on.
+    File { path: str },
+    /// A Thing on the server, for an agent on another computer than the person.
+    Thing { id: str, name: str },
+}
+
+priv const ATTACHED_LINE: str = "Attached: "
+priv const THING_NOTE: str = " (a File in the One App, read it with file_download, thing id "
+
+/// What a message has attached, in order.
+pub fn attached_to(prompt: str) -> Vec<Attached> {
+    let out: Vec<Attached> = []
+    let lines = prompt.trim_end().split("\n")
+    while !lines.is_empty() {
+        let line = lines.pop() ?? break
+        let said = line.trim_end().strip_prefix(ATTACHED_LINE) ?? break
+        if said.starts_with("/") { out.push(.File { path: said.clone() }); continue }
+        let at = said.find(THING_NOTE) ?? break
+        let id = said[at + THING_NOTE.len()..said.len()].strip_suffix(")") ?? break
+        out.push(.Thing { id: id.clone(), name: said[0..at].clone() })
+    }
+    out.reverse()
+    out
+}
+
+/// `prompt` without the advice to download this Thing, for when its picture is there already.
+pub fn without_advice(prompt: str, id: str) -> str { prompt.replace("${THING_NOTE}${id})", " (shown here, thing id ${id})") }
+
+/// The picture in these bytes, whatever its name says, or `.None` when they aren't one that a model takes.
+pub fn picture_in(bytes: [u8]) -> Option<Picture> {
+    let format = (image.probe(bytes, image.Caps {}) ?? return .None).format
+    if !(format is .Png | .Jpeg | .Webp | .Gif) { return .None }
+    // One that fits stays exactly as it is.
+    let fitted = image.normalize(bytes, image.Limits { auto_resize: false })
+    if fitted is .SizeError { .. } { fitted = image.normalize(bytes, image.Limits {}) }
+    match fitted {
+        .Unchanged => .Some(Picture { mime: format.mime(), base64: base64_of(bytes) }),
+        .Content { bytes: smaller, mime } => .Some(Picture { mime: mime.clone(), base64: base64_of(smaller) }),
+        _ => .None,
+    }
+}
+
+priv fn base64_of(bytes: [u8]) -> str { std.enc.base64_str(bytes, std.enc.Base64.Standard) }
+
+/// The picture in a file that `policy` lets agents see. Anything else about it is for the agent to find out.
+pub fn picture_at(policy: HostPolicy, path: str) -> Option<Picture> needs { std.os.Libc, std.sys.Fs } {
+    picture_in(read_file(policy, path, MAX_PICTURE_FILE) ?? return .None)
+}

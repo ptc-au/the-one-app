@@ -17,6 +17,8 @@ linear struct Work {
     retries: Map<str, Retry>
     /// What people always allow in each session. A restart of this device forgets it.
     allowed: Map<str, Allowed>
+    /// The folder of each session that had an agent here, and what the server was last told about it.
+    places: Map<str, str>, told_places: Map<str, str>
 }
 /// The tools that need no more answers in a session, for as long as it keeps this agent and mode.
 struct Allowed { driver: str, mode: Option<str>, tools: Vec<str> }
@@ -26,7 +28,7 @@ linear struct Helper { name: str, native: one.core.device_link.NativeHelper }
 
 priv bundle Hands = { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, pty.PtySys, one.core.crypto.Sodium }
 
-fn Work.new() -> Work { Work { turns: Vec.new_linear(), terminals: one.core.device_link.PtyManager.new(), open_terminals: [], helpers: Vec.new_linear(), models: [], is_catalog_sent: false, leaving: Vec.new_linear(), marks: [], calls: [], programs: Vec.new_linear(), last_call: 0, retries: Map.new(), allowed: Map.new() } }
+fn Work.new() -> Work { Work { turns: Vec.new_linear(), terminals: one.core.device_link.PtyManager.new(), open_terminals: [], helpers: Vec.new_linear(), models: [], is_catalog_sent: false, leaving: Vec.new_linear(), marks: [], calls: [], programs: Vec.new_linear(), last_call: 0, retries: Map.new(), allowed: Map.new(), places: Map.new(), told_places: Map.new() } }
 
 /// Stops everything this device started.
 fn Work.stop(move w: Work) needs { Hands } {
@@ -219,15 +221,18 @@ fn Work.start_next(mut w: Work, d: Device, id: str) needs { Api, Hands } fails {
         s.add(d, .User, note_frame(next.text, now_ms()))
         s.is_running = true
         s.keep(d)?
+        let folder: str = ""
         let problem = try {
             let request = session_request(d, id, next)?
+            folder = request.cwd.clone()
             w.forget_allowed_unless(id, next.driver, request.mode)
             let run = start_agent(d, mut s, next, request, has_moved)?
+            w.places.insert(id.clone(), request.cwd.clone())
             if !w.marks.contains(session_mark(d, id)) { w.marks.push(session_mark(d, id)) }
             w.turns.push_linear(Turn { session_id: id.clone(), driver: next.driver.clone(), run: move run, said: Said {}, seq, approvals: [], questions: [], live: "", live_at: 0, stop_by_ms: 0, request })
             return
         } catch { Failure { message } => message }
-        s.add(d, .System, error_frame(problem, now_ms()))
+        s.add(d, .System, if !folder.is_empty() && d.is_closed(folder) { closed_folder_frame(problem, folder, d.policy_path(), now_ms()) } else { error_frame(problem, now_ms()) })
         s.is_running = false
         s.keep(d)?
     }
@@ -250,7 +255,8 @@ priv fn Work.pass_on(mut w: Work, d: Device, id: str, at: u64) -> bool needs { A
     let asked = try session_request(d, id, next)
     let is_same = asked is .Ok(r) && one.core.device_link.DriverRequest { prompt: "", ..r.clone() } == one.core.device_link.DriverRequest { prompt: "", ..w.turns[at].request.clone() }
     if is_same || asked is .Err(_) {
-        let sent: Option<()> = if is_same { try w.turns[at].run.prompt(next.text) } else { .Some(()) }
+        let (text, pictures) = d.with_pictures(next.text)
+        let sent: Option<()> = if is_same { try w.turns[at].run.prompt(text, pictures) } else { .Some(()) }
         if sent.is_some() {
             s.waiting = s.waiting[1..s.waiting.len()].to_vec()
             let seq = s.chain.next_seq
@@ -280,6 +286,37 @@ priv fn session_request(d: Device, id: str, p: Prompt) -> one.core.device_link.D
     request
 }
 
+/// A prompt for the agent, with the pictures that are attached to it. A file that is no picture, or that can't be read, is
+/// only named in the text, and the agent opens it itself.
+fn Device.with_pictures(d: Device, prompt: str) -> (str, Vec<one.core.device_link.Picture>) needs { Api, std.os.Libc, std.sys.Fs } {
+    let (text, out, size) = (prompt.clone(), Vec.new<one.core.device_link.Picture>(), 0u64)
+    for a in one.core.device_link.attached_to(prompt) {
+        let found = match a { .File { path } => d.picture_at(path), .Thing { id, .. } => picture_on_server(id) }
+        let .Some(p) = found else { continue }
+        if size + p.base64.len() > one.core.device_link.MAX_PICTURES { break }
+        size += p.base64.len()
+        if a is .Thing { id, .. } { text = one.core.device_link.without_advice(text, id) }
+        out.push(p)
+    }
+    (text, out)
+}
+
+/// The picture in a file on this device. Whoever sent the prompt picked it, so any folder will do, except those with keys
+/// or sign-ins.
+priv fn Device.picture_at(d: Device, path: str) -> Option<one.core.device_link.Picture> needs { std.os.Libc, std.sys.Fs } {
+    let folder = std.path.resolve(std.path.parent(path) ?? return .None) ?? return .None
+    if (try d.check_not_secret(folder)) is .Err(_) { return .None }
+    let there = one.core.device_link.HostPolicy { programs: [], roots: [folder.clone()], worktree_dir: "" }
+    one.core.device_link.picture_at(there, std.path.join(folder, std.path.file_name(path) ?? return .None))
+}
+
+/// The picture in a File on the server, which came from another computer.
+priv fn picture_on_server(id: str) -> Option<one.core.device_link.Picture> needs { Api } {
+    let answer = call_tool("file_download", id, "{}") ?? return .None
+    let bytes = std.enc.base64_decode_vec(std.bytes.of_str(text_at(answer, "base64")), std.enc.Base64.Standard) ?? return .None
+    one.core.device_link.picture_in(bytes)
+}
+
 /// What people call the agent that a driver's name stands for.
 priv fn agent_name(driver: str) -> str {
     match driver { "claude" | "claude-code" => "Claude", "codex" => "Codex", "opencode" => "OpenCode", "antigravity" => "Antigravity", _ => driver.clone() }
@@ -296,10 +333,21 @@ fn missing_memory(d: Device, s: SessionLog, driver: str, has_moved: bool) -> str
     if has_moved { "Going on with the ${agent} thread that ${device} had. The agent hasn't seen what was said on other devices since." } else { "" }
 }
 
+/// The server's tools, for the agent of a session. Its token is the session's own, which may do less than this device's.
+priv fn session_mcp(d: Device, id: str) -> Option<one.core.device_link.McpServer> needs { Api } fails { Failure } {
+    let made = post("/api/auth/agent", "{\"session_id\":${quoted(id)}}")?
+    let token = text_at(made, "token")
+    if token.is_empty() { fail Failure { message: "the server gave no token" } }
+    .Some(one.core.device_link.McpServer { name: "one", url: "${d.server}/mcp", token })
+}
+
 priv fn start_agent(d: Device, mut s: SessionLog, p: Prompt, asked: one.core.device_link.DriverRequest, has_moved: bool) -> one.core.device_link.DriverRun needs { Api, Hands } fails { Failure } {
     let request = asked.clone()
     let here = d.in_folder(request.cwd)?
     request.mark = session_mark(d, s.chain.session_id)
+    let (text, pictures) = d.with_pictures(p.text)
+    request.prompt = text
+    request.pictures = pictures
     let is_first = s.native_id.is_empty() || s.native_driver != p.driver
     if !is_first { request.resume_id = .Some(s.native_id.clone()) }
     let missing = missing_memory(d, s, p.driver, has_moved)
@@ -311,18 +359,23 @@ priv fn start_agent(d: Device, mut s: SessionLog, p: Prompt, asked: one.core.dev
         request.instructions = context.instructions(s.chain.session_id)
         for why in context.problems { s.add(d, .System, note_frame(why, now_ms())) }
     }
+    request.mcp = session_mcp(d, s.chain.session_id) catch { Failure { message } => {
+        s.add(d, .System, note_frame("The agent can't use the workspace's tools this time: ${message}", now_ms()))
+        .None
+    } }
+    s.cwd = request.cwd.clone()
     // Whoever started this only keeps the session again once the agent says something.
     s.keep(d)?
     try { one.core.device_link.DriverRun.start(here.policy, request)? } catch {
         std.sys.IoError { .. } => fail Failure { message: "can't start ${p.driver} in ${request.cwd}" },
         one.core.device_link.HostError.ProgramNotAllowed { program } => fail Failure { message: "${program} isn't installed on this device" },
-        one.core.device_link.HostError.OutsideRoots { path } => fail Failure { message: "this device's policy.json doesn't let agents work in ${path}" },
+        one.core.device_link.HostError.OutsideRoots { path } => fail Failure { message: "this device doesn't let agents work in ${path}. To allow it, add it to session_roots in ${d.policy_path()}" },
         e => fail host_failure(e),
     }
 }
 
 /// The modes that a server this device doesn't trust may ask for. In the others an agent does things nobody approved.
-priv const CAREFUL_MODES: [str; 4] = ["default", "approval-required", "manual", "plan"]
+priv const CAREFUL_MODES: [str; 3] = ["default", "approval-required", "manual"]
 
 /// What a session's settings ask of its agent. They come from the server, and nobody signs them. Without a mode, the
 /// agent of a device that trusts its server may do anything, and any other asks first.
@@ -330,6 +383,8 @@ fn agent_request(d: Device, config: std.json.Value, p: Prompt) -> one.core.devic
     let options = config.get("options") ?? std.json.object().finish()
     let cwd = text_at(config, "cwd")
     let mode = text_at(options, "mode")
+    // Old sessions can still have the mode that only planned.
+    if mode == "plan" { mode = "approval-required" }
     if mode.is_empty() { mode = if d.shell_user.is_empty() { "approval-required" } else { "full-access" } }
     if d.shell_user.is_empty() {
         if !has_word(CAREFUL_MODES, mode) { fail Failure { message: "this device doesn't take the mode '${mode}' from this server. Start it with --allow-shell-prompts to allow it." } }

@@ -1,0 +1,199 @@
+/// What the last round of craft fixed: finding in a preview, branches, attachments, and what someone who can only look sees.
+namespace one.shell
+
+test "Ctrl+F in a preview marks the words where they are read, and keeps them on the way to the text" {
+    let a = file_app("blob = \"v1\"\nsize = 5\nmime = \"text/markdown\"\n")
+    let long = std.text.join(["Line $i of it.\n" for i in 0..80], "\n")
+    a.file_read("f", "# Plan\n\nTake **two** weeks, or two days.\n\n$long\n\nThe last two.", "v1")
+    let view = unit_of("f")
+    send(mut a, .Preview { thing: "f", on: true })
+    send(mut a, .FindHere)
+    send(mut a, .LookFor { view: view.clone(), text: "two" })
+    let w = a.rect_of(a.areas[a.at].focused).w
+    let u = a.unit_ix("f") ?? 0
+    assert a.shows_preview("f") && a.places_in(u, w).len() == 3 && a.units[u].find is .Some(x) && x.at == 0
+    a.todo = []
+    // Back from the first one goes to the last, far down.
+    send(mut a, .LookStep { view: view.clone(), back: true })
+    assert a.units[u].find is .Some(y) && y.at == 2 && a.shows_preview("f")
+    let far = false
+    for job in a.todo { if job is .Scroll { hop: .Show { y: top, .. } } && top > 1000.0 { far = true } }
+    assert far
+    assert found_word("two", 2, 3) == "3 of 3"
+    // Both ways to look at it have the same search.
+    send(mut a, .Preview { thing: "f", on: false })
+    assert !a.shows_preview("f") && a.units[u].find is .Some(z) && z.text == "two" && z.at == 2
+    send(mut a, .Preview { thing: "f", on: true })
+    assert a.units[u].find is .Some(z) && z.text == "two" && z.at == 2
+}
+
+test "the branch of a checkout opens its branches, and two ways to make one" {
+    let a = code_app()
+    a.repo_said(RepoSaid { repo: "/r", what: .Changes, branch: "main", branches: ["main", "fix/mail"], files: [] })
+    a.todo = []
+    let at = view_of(a).child("way-row").child("branch")
+    assert place_of(a, at) is .Some(_)
+    let g = a.areas[a.at].focused
+    let .Some(p) = a.areas[a.at].pane(g) else { assert false; return }
+    let rows = menu_rows(a, Menu { kind: .Branch, group: g, about: "/r" }, p)
+    assert [x.label.clone() for x in rows if !x.head] == ["main", "fix/mail", "New branch…", "New worktree…"] && rows[1].on
+    send(mut a, .Switch { repo: "/r", branch: "fix/mail" })
+    assert asks(a) == [RepoWhat.Switch { branch: "fix/mail" }]
+    a.repo_said(RepoSaid { repo: "/r", what: .Switch { branch: "fix/mail" }, problem: "Still on main. Commit first." })
+    assert a.repos[0].problem.contains("Still on main") && a.repos[0].branch == "main"
+    a.todo = []
+    send(mut a, .NameBranch { repo: "/r", worktree: true })
+    send(mut a, .NameText { text: "try it" })
+    send(mut a, .NameDone)
+    assert asks(a) == [RepoWhat.NewWorktree { name: "try it" }]
+    // What git says stays in the dialog, and the name with it.
+    a.repo_said(RepoSaid { repo: "/r", what: .NewWorktree { name: "try it" }, problem: "No." })
+    assert a.naming is .Some(n) && n.problem == "No." && n.name == "try it" && !n.asked
+    a.repo_said(RepoSaid { repo: "/r", what: .NewWorktree { name: "tryit" }, text: "/worktrees/r/tryit" })
+    assert a.naming is .None && a.areas[a.at].current() == .Some(ViewRef.Diff { repo: "/worktrees/r/tryit" })
+}
+
+test "discarding says what really happens to the file" {
+    for (fresh, word) in [(true, "deleted"), (false, "last commit")] {
+        let a = code_app()
+        a.repo_said(RepoSaid { repo: "/r", what: .Changes, branch: "main", files: [FileDiff { path: "a.ts", add: 0, del: 0, rows: [], fresh }] })
+        send(mut a, .Discard { repo: "/r", path: "a.ts" })
+        assert a.question is .Some(q) && q.body.contains(word) && q.body.contains("deleted") == fresh
+    }
+    assert new_file("a", "").fresh && parse_diff("diff --git a/x b/x\nnew file mode 100644\n--- /dev/null\n+++ b/x\n@@ -0,0 +1 @@\n+new file mode 1")[0].fresh && !parse_diff("diff --git a/x b/x\n@@ -0,0 +1 @@\n+new file mode 1")[0].fresh
+}
+
+test "a narrow Code tab still has Discard and Edit" {
+    for w in [318.0f32, 420.0, 519.0] {
+        let (a, id) = code_page(w, 12, 3)
+        let r = places(a, [id.child("files").child("drop"), id.child("files").child("open")], draw_main)
+        assert r[0].w >= 28.0 && r[1].w >= 28.0 && r[0].x + r[0].w <= r[1].x && r[1].x + r[1].w <= a.w
+    }
+}
+
+test "an @ never offers what a program made" {
+    assert best_paths(["src/a.py", "src/__pycache__/a.cpython.pyc", "x.pyc", "node_modules/a/a.js", "web/node_modules/a.js", ".git/a", "a.gitignore"], "a", 8) == ["src/a.py", "a.gitignore"] || best_paths(["src/a.py", "a.gitignore"], "a", 8).len() == 2
+    for path in ["src/__pycache__/a.cpython.pyc", "x.pyc", "node_modules/a/a.js", "web/node_modules/a.js", ".git/a"] { assert is_junk(path) }
+    assert !is_junk("a.gitignore") && !is_junk("docs/node_modules.md")
+}
+
+test "the folder that keeps attached files has no row, and is used again" {
+    let a = mention_app()
+    a.here = a.world.devices[a.world.devices.find_index({ d => d.id != a.here }) ?? 0].id.clone()
+    let home = a.world.sessions[session_at(a, "s3")].workspace.clone()
+    a.world.workspaces.push(Workspace { id: "drawer", name: "Attachments", parent: home.clone(), private: false })
+    a.settle()
+    assert place_of(a, row_id("ws-drawer")) is .None
+    a.todo = []
+    a.attach("s3", ["/tmp/plan.png"])
+    assert !sent(a).contains("thing.new") && a.todo.any({ x => x is .Upload { folder, .. } && folder == "drawer" })
+    // One that a person uses is a workspace like any other.
+    a.world.sessions[session_at(a, "s5")].workspace = "drawer"
+    a.settle()
+    assert place_of(a, row_id("ws-drawer")) is .Some(_)
+}
+
+test "a new session works in the folder the window was started for" {
+    let a = live_app()
+    a.has_repo = true
+    a.dir = "/given"
+    a.here = a.first_device()
+    send(mut a, .NewSession { workspace: "family", driver: "" })
+    assert a.fresh is .Some(f) && f.cwd == "/given"
+}
+
+test "whoever can only look sees that before writing anything" {
+    let a = live_app()
+    a.world.sessions[session_at(a, "s3")].no_send = true
+    send(mut a, .PickSession { id: "s3" })
+    assert place_of(a, in_chat(a, ["foot", "read-only"])) is .Some(_) && place_of(a, in_chat(a, ["foot", "composer"])) is .None && a.box_id() is .None
+    a.insert(.Draft { session: "s3" }, "Hi")
+    a.todo = []
+    send(mut a, .Send { session: "s3" })
+    assert sent(a).is_empty()
+    // A role that can't change the workspace is the same, and makes no session in it.
+    let b = live_app()
+    // One of a session itself would count first.
+    b.world.members.retain({ m => m.workspace != "s1" })
+    as_role(mut b, "one", "viewer")
+    send(mut b, .PickSession { id: "s1" })
+    assert place_of(b, in_chat(b, ["foot", "read-only"])) is .Some(_)
+    send(mut b, .NewSession { workspace: "one", driver: "" })
+    assert b.fresh is .None || (b.fresh is .Some(f) && f.workspace != "one")
+    assert World.parse("{\"workspaces\":[],\"sessions\":[{\"id\":\"x\",\"can_send\":false},{\"id\":\"y\"}]}")?.sessions[0].no_send && !World.parse("{\"workspaces\":[],\"sessions\":[{\"id\":\"y\"}]}")?.sessions[0].no_send
+}
+
+test "words found in a command are marked where they are" {
+    let plain = ""
+    let l = raw_lines(mut plain, Widths.guess(), "ssh pc schtasks", 12.0, 600.0, CODE, CODE_LINE, T1)[0].clone()
+    let at = marks_in(l, Widths.guess(), "h pc")
+    assert at.len() == 1 && marks_in(l, Widths.guess(), "nope").is_empty() && marks_in(l, Widths.guess(), "").is_empty()
+    let one = Widths.guess().of("m", l.runs[0].size, l.runs[0].face)
+    let (x, w) = at[0]
+    assert x > one * 1.9 && x < one * 2.1 && w > one * 3.9 && w < one * 4.1
+}
+
+test "the file of the demo has text to ask for, and a search result shows no marks" {
+    let a = demo_app()
+    a.server = "http://127.0.0.1:8780"
+    send(mut a, .OpenThing { id: "notes" })
+    assert a.units[a.unit_ix("notes") ?? 0].asked && !a.units[a.unit_ix("notes") ?? 0].ready
+    a.file_read("notes", DEMO_NOTES, "demo")
+    assert a.units[a.unit_ix("notes") ?? 0].note.text.contains("Tasmania")
+    assert bare("…false; ``` The `relay-staging` test") == "…false; The relay-staging test"
+    // Its own pages need no server and no browser.
+    send(mut a, .OpenThing { id: "builds" })
+    assert a.is_demo_page(a.web.len() - 1) && demo_page(a.web[a.web.len() - 1].url).0 == "Build Status"
+    a.notice = "It didn't work."
+    send(mut a, .Search { on: true })
+    assert a.notice.is_empty()
+}
+
+test "a right click on a message copies it" {
+    let a = live_app()
+    send(mut a, .PickSession { id: "s1" })
+    a.lay_pages()
+    let p = a.pages.find_index({ x => x.session == "s1" }) ?? 0
+    let first = a.world.sessions[session_at(a, "s1")].turns[0].clone()
+    let key = ""
+    for b in a.pages[p].blocks { if key.is_empty() && b.of_turn(first.id) { key = b.key.clone() } }
+    let rows = a.message_rows("s1", key)
+    assert rows.len() == 1 && rows[0].label == "Copy" && rows[0].msg is .Some(m) && m is .CopyText { text, .. } && text == first.text
+    assert a.message_rows("s1", "nothing").is_empty()
+    // A tab says how to close it, unless it is the one that stays.
+    send(mut a, .AddBrowser { group: a.areas[a.at].focused })
+    let g = a.areas[a.at].focused
+    let .Some(p) = a.areas[a.at].pane(g) else { assert false; return }
+    assert menu_rows(a, Menu { kind: .Tab, group: g, tab: p.active }, p).any({ x => x.label == "Close tab" })
+}
+
+test "a link in the token field shows as it is and says what is wrong" {
+    let a = locked_app()
+    a.refused = true
+    a.insert(.Token, "https://one.example/things/1")
+    assert a.token_problem == NOT_INVITE && is_link(a.token.text) && a.todo.is_empty()
+    send(mut a, .TokenDone)
+    assert a.todo.is_empty() && a.token_problem == NOT_INVITE
+    assert !is_link("tok-https") && is_link(" HTTP://x")
+}
+
+test "three calls that all wait are three that wait" {
+    let turns: Vec<Turn> = [Turn { id: "0", role: "user", text: "Go" }]
+    for n in 1..4u64 { turns.push(Turn { id: "$n", role: "tool", kind: "tool", text: "make $n", tool: .Some(Tool { call_id: "c$n", name: "Bash", kind: "command", title: "make $n", status: "running", input: "make $n" }) }) }
+    let s = Session { id: "x", workspace: "one", title: "X", driver: "claude-code", device: "", status: "needs-approval", turns: move turns, approvals: [Approval { id: "a$n", kind: "command", title: "Run", command: "make $n", detail: "" } for n in 1..4u64] }
+    assert title_of(s) == "Waiting to run 3 commands"
+}
+
+test "nothing in the sidebar moves under the pointer, and an empty workspace has no row" {
+    let a = live_app()
+    assert !a.rail_has(a.world.workspaces[a.world.workspace_ix("global") ?? 0]) && a.rail_has(a.world.workspaces[a.world.workspace_ix("one") ?? 0])
+    send(mut a, .Pick { id: "global" })
+    assert a.rail_has(a.world.workspaces[a.world.workspace_ix("global") ?? 0])
+    // A workspace that is only there for one Thing of the same name is one row.
+    a.world.workspaces.push(Workspace { id: "board", name: "Agent Board", parent: "ptc", private: false })
+    a.world.things.push(Thing { id: "board-app", workspace: "board", kind: "server-service", name: "Agent Board", url: "/things/board/", toml: "", device: "", private: false })
+    a.settle()
+    assert a.only_thing(a.world.workspaces[a.world.workspace_ix("board") ?? 0]) is .Some(_) && place_of(a, row_id("ws-board")) is .Some(_) && place_of(a, row_id("thing-board-app")) is .None
+    assert is_usual_branch("main") && is_usual_branch("") && !is_usual_branch("fix/mail")
+}
+

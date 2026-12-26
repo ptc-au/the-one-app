@@ -23,6 +23,7 @@ pub layer Services(move handle: std.sync.Shared<std.sync.Mutex<Core>>): one.core
     fn person_name(scope: one.core.plugin_host.Scope) -> str { plugin_person_name(core, scope) }
     fn thing(scope: one.core.plugin_host.Scope, id: str) -> Option<str> fails { one.core.plugin_host.HostError } { plugin_thing(core, scope, id)? }
     fn role_on(scope: one.core.plugin_host.Scope, thing_id: str) -> str fails { one.core.plugin_host.HostError } { plugin_role_on(core, scope, thing_id)? }
+    fn agent_permissions(scope: one.core.plugin_host.Scope, thing_id: str) -> Vec<str> fails { one.core.plugin_host.HostError } { plugin_agent_permissions(core, scope, thing_id)? }
     fn connected(scope: one.core.plugin_host.Scope, name: str) -> Option<one.core.plugin_host.Connected> fails { one.core.plugin_host.HostError } { plugin_connected(core, scope, name)? }
     fn synced_tool(scope: one.core.plugin_host.Scope, thing_id: str, name: str) -> Option<one.core.plugin_host.SyncedTool> fails { one.core.plugin_host.HostError } { plugin_synced_tool(core, scope, thing_id, name)? }
     fn thing_grant(scope: one.core.plugin_host.Scope) -> Option<one.core.plugin_host.Grant> fails { one.core.plugin_host.HostError } { plugin_thing_grant(core, scope)? }
@@ -100,6 +101,12 @@ priv fn plugin_role_on(core: std.sync.Shared<std.sync.Mutex<Core>>, scope: one.c
     try { with_lock(core, |mut c: Core| -> str {
         let role = c.role_for(scope, thing_id)?
         if role == .None { "" } else { role.name() }
+    })? } catch { f => fail host_error(f) }
+}
+
+priv fn plugin_agent_permissions(core: std.sync.Shared<std.sync.Mutex<Core>>, scope: one.core.plugin_host.Scope, thing_id: str) -> Vec<str> needs { Base } fails { one.core.plugin_host.HostError } {
+    try { with_lock(core, |mut c: Core| -> Vec<str> {
+        match c.node(thing_id)? { .Some(n) => c.agent_permissions(caller_in(scope), n)?, .None => [] }
     })? } catch { f => fail host_error(f) }
 }
 

@@ -1,0 +1,450 @@
+namespace one.core.server
+
+// Search, files, repos, devices and invites, as the Shell asks for them.
+
+priv fn found_in(token: str, query: str) -> Vec<str> needs { http.App } {
+    ["${text_or(r, "kind", "")} ${text_or(r, "title", "")} in ${text_or(r, "workspace", "")}" for r in list_in(get("/api/shell/search?q=${query}", token).json, "results")]
+}
+
+test "search finds names, settings, files and messages, and only what the caller can see" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let ptc = id_of(find(snap(owner), "workspaces", "name", "ptc"))
+                let secret = id_of(act(owner, "workspace.new", ptc, "\"name\":\"Plans\",\"private\":true").json)
+                let mac = start_device(owner, "Mac")?
+                for (place, name) in [(ptc.clone(), "Open"), (secret.clone(), "Closed")] {
+                    assert act(owner, "thing.new", place, "\"type\":\"link\",\"name\":\"${name} walrus\",\"config\":{\"url\":\"https://example.com/ostrich\"}").status == 200
+                    let folder = make(owner, place, "folder", "${name} files", "")
+                    assert use(owner, "folder_upload", folder, "{\"name\":\"${name}.txt\",\"text\":\"First line\\nThe Pelican lands here\"}").status == 200
+                    let chat = id_of(act(owner, "session.new", place, "\"title\":\"${name} chat\"").json)
+                    let chain = one.core.device_link.TranscriptChain.new(chat, mac.id)
+                    add_frames(owner, mac.key, mut chain, [(.User, "{\"text\":\"Where is the FLAMINGO?\",\"at\":1}"), (.Assistant, "{\"text\":\"No idea\",\"at\":2}")])
+                }
+                let sam = join(owner, ptc, "viewer", "sam@example.com")
+                let lee = join(owner, id_of(find(snap(owner), "workspaces", "name", "family")), "admin", "lee@example.com")
+
+                for (query, what) in [("WALRUS", "thing Open walrus in ptc"), ("ostrich", "thing Open walrus in ptc"), ("pelican", "thing Open.txt in Open files"), ("flamingo", "message Open chat in ptc"), ("open%20chat", "session Open chat in ptc")] {
+                    assert found_in(sam, query) == [what.clone()]
+                    assert found_in(lee, query).is_empty()
+                }
+                for query in ["walrus", "ostrich", "pelican", "flamingo"] { assert found_in(owner, query).len() == 2 }
+                // A message comes with the id it has in the session.
+                let said = list_in(get("/api/shell/search?q=flamingo", sam).json, "results")[0].clone()
+                let first = list_in(find(snap(sam), "sessions", "title", "Open chat"), "messages")[0].clone()
+                assert text_at(said, "message_id") == .Some(id_of(first)) && text_or(first, "text", "").contains("FLAMINGO")
+                assert get("/api/shell/session/${id_of(said)}/message/${text_or(said, "message_id", "")}", sam).status == 200
+                assert list_in(get("/api/shell/search?q=pelican", sam).json, "results")[0].get_first_view("message_id") is .None
+
+                // The code of a Thing isn't something people search for. Its other settings are.
+                let coded = act(owner, "thing.new", ptc, "\"type\":\"server-service\",\"name\":\"Weather\",\"config\":{\"code\":\"export function platypus() { return new Set() }\",\"note\":\"armadillo\"}")
+                assert coded.status == 200 && get("/api/things/${id_of(coded.json)}", owner).text.contains("platypus")
+                assert found_in(owner, "platypus").is_empty() && found_in(owner, "armadillo") == ["thing Weather in ptc"]
+                for r in list_in(get("/api/shell/search?q=set&limit=50", owner).json, "results") { assert !text_or(r, "snippet", "").contains("=>") && !text_or(r, "snippet", "").contains("export ") }
+                // An agent sees no more than the person it works for.
+                assert found_in(agent_in(sam, id_of(find(snap(sam), "sessions", "title", "Open chat"))), "closed").is_empty()
+
+                let hit = list_in(get("/api/shell/search?q=pelican", sam).json, "results")[0].clone()
+                assert text_or(hit, "snippet", "") == "First line The Pelican lands here" && !id_of(hit).is_empty()
+                assert list_in(get("/api/shell/search?q=walrus&limit=1", owner).json, "results").len() == 1
+                assert found_in(owner, "").is_empty()
+                assert get("/api/shell/search?q=a&limit=x", owner).status == 400 && get("/api/shell/search?q=walrus", "").status == 401
+            }
+        }
+    }
+}
+
+test "search finds all that people see in a session: what agents asked, what tools did, and the secrets they want" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let ptc = id_of(find(snap(owner), "workspaces", "name", "ptc"))
+                let mac = start_device(owner, "Mac")?
+                let sam = join(owner, ptc, "viewer", "sam@example.com")
+                let lee = join(owner, id_of(find(snap(owner), "workspaces", "name", "family")), "admin", "lee@example.com")
+                let chat = id_of(act(owner, "session.new", ptc, "\"title\":\"Deploy\"").json)
+                let chain = one.core.device_link.TranscriptChain.new(chat, mac.id)
+                add_frames(owner, mac.key, mut chain, [
+                    (.User, "{\"text\":\"Start the pelican\",\"at\":1}"),
+                    (.Tool, "{\"type\":\"tool_start\",\"id\":\"t\",\"name\":\"Bash\",\"kind\":\"command\",\"title\":\"ssh wombat\",\"input\":{\"code\":\"let platypus = 1\"},\"at\":3}"),
+                    (.Tool, "{\"type\":\"tool_end\",\"id\":\"t\",\"ok\":true,\"exit_code\":0,\"output\":\"let platypus = 1\",\"at\":4}"),
+                    (.System, "{\"type\":\"approval_request\",\"id\":\"0:a\",\"tool_id\":\"u\",\"tool\":\"Bash\",\"kind\":\"command\",\"title\":\"Run a command\",\"command\":\"make quokka\",\"detail\":{},\"at\":5}"),
+                    (.System, "{\"type\":\"question_request\",\"id\":\"0:q\",\"questions\":[{\"question\":\"Which numbat?\",\"header\":\"Pick\",\"options\":[{\"label\":\"The bilby\",\"description\":\"\"}],\"multi_select\":false}],\"at\":6}"),
+                    (.Assistant, "{\"text\":\"It runs on relay-staging now\",\"at\":7}"),
+                    (.System, "{\"error\":\"The echidna stopped\",\"at\":8}"),
+                ])
+                // One Core's own notices and the messages that wait are there too.
+                app.with_core(|mut c: Core| { let _ = c.keep_message(chat, "system", "{\"text\":\"Moved to the cassowary\"}", "", "", false)? })?
+                for word in ["pelican", "wombat", "quokka", "numbat", "bilby", "relay-staging", "echidna", "cassowary"] {
+                    assert found_in(sam, word) == ["message Deploy in ptc"]
+                    assert found_in(lee, word).is_empty()
+                }
+                assert found_in(owner, "platypus").is_empty()
+
+                // Each comes with the id of its message, but what an agent asked isn't a message.
+                let shown = [id_of(m) for m in list_in(session_in(sam, chat), "messages")]
+                for word in ["wombat", "relay-staging", "cassowary"] { assert shown.contains(text_or(list_in(get("/api/shell/search?q=${word}", sam).json, "results")[0], "message_id", "")) }
+                assert list_in(get("/api/shell/search?q=quokka", sam).json, "results")[0].get_first_view("message_id") is .None
+
+                // A secret that an agent asks for is found by its label and by where it goes.
+                let ask = id_of(act(owner, "session.new", ptc, "\"title\":\"Keys\"").json)
+                let made = use(agent_in(owner, ask), "secret_request", "", "{\"label\":\"Token for relay-staging\",\"allow\":[{\"host\":\"kookaburra.example.com\"}]}")
+                assert made.status == 200
+                let hits = found_in(sam, "relay-staging")
+                assert hits.contains("message Keys in ptc") && hits.contains("message Deploy in ptc")
+                assert found_in(sam, "kookaburra").contains("message Keys in ptc") && found_in(lee, "kookaburra").is_empty()
+            }
+        }
+    }
+}
+
+test "the snapshot says what role people have, and in which sessions they can send" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let ptc = id_of(find(snap(owner), "workspaces", "name", "ptc"))
+                let mac = start_device(owner, "Mac")?
+                let on_mac = id_of(act(owner, "session.new", ptc, "\"device\":${quoted(mac.id)}").json)
+                let note = make(owner, ptc, "link", "Site", "url = \"https://example.com\"")
+                let (sam, lee) = (join(owner, ptc, "editor", "sam@example.com"), join(owner, ptc, "viewer", "lee@example.com"))
+                for (token, role, can_send) in [(owner.clone(), "admin", true), (sam.clone(), "editor", false), (lee, "viewer", false), (agent_in(owner, on_mac), "editor", false)] {
+                    let session = session_in(token, on_mac)
+                    assert text_at(session, "role") == .Some(role.clone()) && bool_at(session, "can_send") == .Some(can_send)
+                    let sent = post("/api/shell/action", token, send_action(on_mac, "Hi")).status == 200
+                    assert sent == can_send
+                    let here: str = if role == "editor" && token != sam { "member" } else { role.clone() }
+                    assert text_at(find(snap(token), "workspaces", "id", ptc), "role") == .Some(here.clone())
+                    assert text_at(find(snap(token), "things", "id", note), "role") == .Some(here)
+                }
+                // On their own device an editor can.
+                let laptop = id_of(post("/api/devices/enroll", sam, "{\"name\":\"Laptop\",\"os\":\"linux\",\"arch\":\"x86_64\",\"sign_key\":${quoted(one.core.crypto.sign_keypair().public_hex())},\"box_key\":${quoted(one.core.crypto.box_keypair().public_hex())}}").json)
+                assert act(owner, "grant.approve", laptop, "").status == 200
+                let own = id_of(act(sam, "session.new", ptc, "\"device\":${quoted(laptop)}").json)
+                assert bool_at(session_in(sam, own), "can_send") == .Some(true) && bool_at(session_in(owner, own), "can_send") == .Some(false)
+            }
+        }
+    }
+}
+
+test "a file is in the snapshot with its kind and revision, and an old revision can't replace a newer one" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let folder = make(owner, id_of(find(snap(owner), "workspaces", "name", "ptc")), "folder", "Notes", "")
+                assert use(owner, "folder_upload", folder, "{\"name\":\"a.txt\",\"text\":\"one\"}").status == 200
+                let shown = find(snap(owner), "things", "name", "a.txt")
+                let (file, old) = (id_of(shown), int_at(shown, "revision") ?? -1)
+                assert text_at(shown, "type") == .Some("file") && text_at(shown, "mime") == .Some("text/plain")
+                let read = object_of(raw_at(use(owner, "file_read", file, "{}").json, "result", "{}"))
+                assert int_at(read, "revision") == .Some(old)
+                let version = text_or(read, "version", "")
+
+                // Only the settings changed, so `version` is still right. The revision isn't.
+                assert act(owner, "thing.save", file, "\"toml\":${quoted("${toml_of(owner, file)}\nnote = \"x\"\n")}").status == 200
+                let late = use(owner, "file_write", file, "{\"text\":\"mine\",\"version\":${quoted(version)},\"revision\":${old}}")
+                assert late.status == 409 && late.text.contains("changed since you read it")
+                assert use(owner, "file_read", file, "{}").text.contains("one")
+
+                let now = int_at(find(snap(owner), "things", "id", file), "revision") ?? -1
+                assert now > old
+                let saved = use(owner, "file_write", file, "{\"text\":\"mine\",\"version\":${quoted(version)},\"revision\":${now}}")
+                assert saved.status == 200 && int_at(object_of(raw_at(saved.json, "result", "{}")), "revision") == int_at(find(snap(owner), "things", "id", file), "revision")
+                assert use(owner, "file_read", file, "{}").text.contains("mine")
+            }
+        }
+    }
+}
+
+priv fn is_owner(snapshot: std.json.Value) -> Option<bool> { bool_at(object_of(raw_at(snapshot, "user", "{}")), "is_owner") }
+
+test "someone invited sees their own workspaces, how to sign in, and no invite that was used" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_test_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let ptc = id_of(find(snap(owner), "workspaces", "name", "ptc"))
+                let plans = id_of(act(owner, "workspace.new", ptc, "\"name\":\"Plans\",\"private\":true").json)
+                let camps = id_of(act(owner, "workspace.new", plans, "\"name\":\"Camps\"").json)
+                let sam = join(owner, camps, "editor", "sam@example.com")
+
+                let seen = snap(sam)
+                assert [text_or(w, "name", "") for w in list_in(seen, "workspaces")] == ["Camps"]
+                assert text_at(list_in(seen, "workspaces")[0], "parent") == .Some("")
+                assert is_owner(seen) == .Some(false) && is_owner(snap(owner)) == .Some(true)
+                assert hint_at(owner, "localhost:8780") == "one device --server http://localhost:8780"
+                assert hint_at(sam, "localhost:8780") == "one login --server http://localhost:8780 && one device --server http://localhost:8780"
+
+                // Sam's was used, so it isn't there.
+                assert list_in(snap(owner), "invites").is_empty()
+                let code = invite_to(owner, camps)
+                let open = list_in(snap(owner), "invites")
+                assert open.len() == 1 && text_at(open[0], "code") == .Some(code.clone()) && text_at(open[0], "workspace") == .Some(camps.clone()) && text_at(open[0], "role") == .Some("admin")
+                // It lets anybody in as an admin, so an editor doesn't get it.
+                assert !get("/api/shell/snapshot", sam).text.contains(code)
+                assert post("/api/auth/invite", "", "{\"code\":${quoted(code)},\"email\":\"lee@example.com\",\"name\":\"Lee\"}").status == 200
+                assert list_in(snap(owner), "invites").is_empty()
+            }
+        }
+    }
+}
+
+test "agents aren't offered tools that can't work yet" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let ptc = id_of(find(snap(owner), "workspaces", "name", "ptc"))
+                assert act(owner, "session.new", ptc, "").status == 200
+                let folder = make(owner, ptc, "folder", "Notes", "")
+                assert use(owner, "folder_upload", folder, "{\"name\":\"a.txt\",\"text\":\"one\"}").status == 200
+                assert !make(owner, ptc, "terminal", "Shell", "").is_empty()
+                let tools = tools_seen(owner)
+                assert !tools.contains("Doesn't work yet:") && !tools.contains("\"terminal_spawn\"")
+                // These work in part.
+                assert tools.contains("\"session_send\"") && tools.contains("\"file_write\"")
+            }
+        }
+    }
+}
+
+priv fn places_with(mac: str, chat: str, helpers: i64) -> str {
+    "{\"device_id\":${quoted(mac)},\"sessions\":[{\"session_id\":${quoted(chat)},\"branch\":\"fix/login\",\"active_helpers\":${helpers}},{\"session_id\":\"nope\"}]}"
+}
+
+test "the Shell shows a session's branch and helpers, and a message that was sent again once" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let ptc = id_of(find(snap(owner), "workspaces", "name", "ptc"))
+                let mac = start_device(owner, "Mac")?
+                let sam = join(owner, ptc, "editor", "sam@example.com")
+                let chat = id_of(act(owner, "session.new", ptc, "").json)
+                assert int_at(session_in(owner, chat), "active_helpers") == .Some(0)
+                assert post("/relay/places", sam, places_with(mac.id, chat, 9)).status >= 403
+                assert post("/relay/places", owner, places_with(mac.id, chat, 2)).status == 200
+                let shown = session_in(sam, chat)
+                assert text_at(shown, "branch") == .Some("fix/login") && int_at(shown, "active_helpers") == .Some(2)
+
+                let closed = "{\"type\":\"error\",\"error\":\"not in /x\",\"closed_folder\":{\"folder\":\"/x\",\"policy_file\":\"/d/policy.json\"},\"at\":2}"
+                let chain = one.core.device_link.TranscriptChain.new(chat, mac.id)
+                add_frames(owner, mac.key, mut chain, [(.User, "{\"text\":\"Fix it\",\"at\":1}"), (.System, closed.clone())])
+                assert text_at(object_of(raw_at(session_in(owner, chat), "closed_folder", "{}")), "folder") == .Some("/x")
+                add_frames(owner, mac.key, mut chain, [(.User, "{\"text\":\"Fix it\",\"at\":3}"), (.System, closed)])
+                assert shown_messages(owner, chat) == "user: Fix it|system: not in /x"
+                add_frames(owner, mac.key, mut chain, [(.User, "{\"text\":\"Fix it\",\"at\":4}"), (.Assistant, "{\"text\":\"Done\",\"at\":5}")])
+                assert shown_messages(owner, chat) == "user: Fix it|assistant: Done"
+                assert raw_at(session_in(owner, chat), "closed_folder", "") == "null"
+                // Said again after an answer, it's a new message.
+                add_frames(owner, mac.key, mut chain, [(.User, "{\"text\":\"Fix it\",\"at\":6}")])
+                assert shown_messages(owner, chat) == "user: Fix it|assistant: Done|user: Fix it"
+            }
+        }
+    }
+}
+
+priv fn look(session: str, mode: str) -> str { "/api/shell/repo?session=${session}&mode=${mode}" }
+
+test "only a session's readers look in its repo, and only the device's owner changes it" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let ptc = id_of(find(snap(owner), "workspaces", "name", "ptc"))
+                let mac = start_device(owner, "Mac")?
+                let chat = id_of(act(owner, "session.new", ptc, "\"cwd\":\"/w\"").json)
+                let link = id_of(act(owner, "thing.new", ptc, "\"type\":\"link\",\"name\":\"Site\",\"config\":{\"url\":\"https://example.com\"}").json)
+                let sam = join(owner, ptc, "editor", "sam@example.com")
+                let lee = join(owner, id_of(find(snap(owner), "workspaces", "name", "family")), "admin", "lee@example.com")
+
+                assert get(look(chat, "files"), lee).status == 404 && get(look(chat, "files"), "").status == 401
+                for path in ["../x", "a/../../x", "/etc/passwd", ".git/config", "a/.GIT/config", ""] {
+                    assert get(look(chat, "read&path=${path}"), owner).status == 400
+                    assert act(owner, "repo.write", chat, "\"path\":${quoted(path)},\"text\":\"x\"").status == 400
+                    assert act(owner, "repo.discard", chat, "\"path\":${quoted(path)}").status == 400
+                    assert act(owner, "repo.commit", chat, "\"message\":\"m\",\"files\":[\"fine\",${quoted(path)}]").status == 400
+                }
+                assert get(look(chat, "nope"), owner).status == 400 && get(look(link, "files"), owner).status >= 400
+                for (action, more) in [("repo.commit", "\"message\":\"m\",\"push\":true"), ("repo.write", "\"path\":\"a\",\"text\":\"x\""), ("repo.discard", "\"path\":\"a\""), ("repo.checkout", "\"branch\":\"main\""), ("worktree.remove", "\"x\":1")] {
+                    assert act(sam, action, chat, more).status == 403
+                    assert act(lee, action, chat, more).status == 404
+                    assert act(agent_in(owner, chat), action, chat, more).status == 403
+                }
+                assert act(owner, "repo.commit", chat, "\"message\":\"  \"").status == 400
+                for bad in ["-f", "--detach", "a..b", "a\nb", "a b", "a/", "/a", ".a", "a.lock", "a~1", "HEAD", "@{-1}", ""] {
+                    assert act(owner, "repo.checkout", chat, "\"branch\":${quoted(bad)}").status == 400
+                    if !bad.is_empty() { assert act(owner, "session.new", ptc, "\"cwd\":\"/w\",\"worktree\":true,\"branch_name\":${quoted(bad)}").status == 400 }
+                }
+                for files in ["[]", "\"a\"", "[1]"] { assert act(owner, "repo.commit", chat, "\"message\":\"m\",\"files\":${files}").status == 400 }
+
+                // A folder is only for the owner of the device to allow, and never for an agent.
+                let folder = "\"path\":\"/w\""
+                assert act(sam, "device.allow_folder", mac.id, folder).status == 403
+                assert act(agent_in(owner, chat), "device.allow_folder", mac.id, folder).status == 403
+                assert act(owner, "device.allow_folder", "nope", folder).status == 404
+                assert opened_envelopes(owner, mac.id, mac.line, mac.box_key)?.is_empty()
+            }
+        }
+    }
+}
+
+/// Sends a request and answers for the device it needs. Gives what the server said, and what it asked the device.
+priv fn with_device(port: u16, owner: str, d: TestDevice, token: str, method: str, path: str, body: str, answer: str) -> (Reply, std.json.Value)
+    needs { std.sys.Net, std.sys.Clock, std.tasks.Tasks, one.core.crypto.Sodium }
+{
+    scope {
+        let asking = fork { call_over_socket(port, method, path, token, body) }
+        let asked = empty_object()
+        for _ in 0..300 {
+            let got = open_all(call_over_socket(port, "GET", "/relay/poll/${d.id}?connection=${d.line}", owner, "").json, d.box_key) ?? []
+            if !got.is_empty() { asked = got[0].clone(); break }
+            test_sleep(10)
+        }
+        let _ = call_over_socket(port, "POST", "/relay/reply", owner, "{\"device_id\":${quoted(d.id)},\"request_id\":${quoted(text_or(asked, "request_id", ""))},${answer}}")
+        (std.tasks.Task.join_ok(move asking), asked)
+    }
+}
+
+priv fn told(got: (Reply, std.json.Value)) -> str {
+    let (reply, asked) = got
+    "${reply.status} ${reply.text} < ${text_or(asked, "op", "")} ${raw_at(asked, "args", "")}"
+}
+
+priv fn action_body(name: str, id: str, more: str) -> str { "{\"action\":${quoted(name)},\"id\":${quoted(id)},${more}}" }
+
+/// Does what a person does in the Shell with a repo, and gives what came of each step.
+priv fn play_repo(port: u16, owner: str, sam: str, d: TestDevice, ptc: str, chat: str) -> Vec<str> needs { std.sys.Net, std.sys.Clock, std.tasks.Tasks, one.core.crypto.Sodium } {
+    let out: Vec<str> = []
+    // Sam only reads. The device works for its owner, so it's asked in their name.
+    out.push(told(with_device(port, owner, d, sam, "GET", "/api/shell/repo?session=${chat}&mode=changes", "", "\"ok\":true,\"result\":{\"ok\":true,\"branch\":\"main\",\"diff\":\"+x\"}")))
+    out.push(told(with_device(port, owner, d, owner, "GET", "/api/shell/repo?session=${chat}&mode=read&path=src/a.ts", "", "\"ok\":false,\"error\":\"src/a.ts isn't text\"")))
+    out.push(told(with_device(port, owner, d, owner, "POST", "/api/shell/action", action_body("repo.commit", chat, "\"message\":\"Fix\",\"push\":true"), "\"ok\":true,\"result\":{\"ok\":true,\"branch\":\"main\"}")))
+    out.push(told(with_device(port, owner, d, owner, "POST", "/api/shell/action", action_body("repo.commit", chat, "\"message\":\"Fix\",\"files\":[\"a.ts\",\"b c.ts\"]"), "\"ok\":true,\"result\":{\"ok\":true,\"branch\":\"main\"}")))
+    out.push(told(with_device(port, owner, d, owner, "POST", "/api/shell/action", action_body("repo.discard", chat, "\"path\":\"src/a.ts\""), "\"ok\":true,\"result\":{\"ok\":true,\"branch\":\"main\"}")))
+    out.push(told(with_device(port, owner, d, owner, "POST", "/api/shell/action", action_body("device.allow_folder", d.id, "\"path\":\"/w\""), "\"ok\":true,\"result\":{\"ok\":true,\"folder\":\"/w\"}")))
+    let (made, asked) = with_device(port, owner, d, owner, "POST", "/api/shell/action", action_body("session.new", ptc, "\"title\":\"Fix login\",\"cwd\":\"/w\",\"worktree\":true"), "\"ok\":true,\"result\":{\"ok\":true,\"cwd\":\"/trees/x\",\"branch\":\"one/x\"}")
+    let args = object_of(raw_at(asked, "args", "{}"))
+    out.push("${made.status} ${text_or(asked, "op", "")} ${text_or(args, "cwd", "")} ${text_or(args, "name", "").starts_with("fix-login-")} ${text_or(args, "branch", "") == "one/${text_or(args, "name", "")}"}")
+    let there = find(call_over_socket(port, "GET", "/api/shell/snapshot", owner, "").json, "sessions", "id", id_of(made.json))
+    out.push("${text_or(there, "cwd", "")} ${text_or(there, "branch", "")}")
+    out.push(told(with_device(port, owner, d, sam, "GET", "/api/shell/repo?session=${chat}&mode=branches", "", "\"ok\":true,\"result\":{\"ok\":true,\"branch\":\"main\",\"branches\":[\"main\",\"fix\"]}")))
+    out.push(told(with_device(port, owner, d, owner, "POST", "/api/shell/action", action_body("repo.checkout", id_of(made.json), "\"branch\":\"fix/a\",\"create\":true"), "\"ok\":true,\"result\":{\"ok\":true,\"branch\":\"fix/a\"}")))
+    out.push(text_or(find(call_over_socket(port, "GET", "/api/shell/snapshot", owner, "").json, "sessions", "id", id_of(made.json)), "branch", ""))
+    out.push(told(with_device(port, owner, d, owner, "POST", "/api/shell/action", action_body("worktree.remove", id_of(made.json), "\"x\":1"), "\"ok\":true,\"result\":{\"ok\":true,\"branch\":\"\",\"kept_branch\":\"fix/a\"}")))
+    let gone = find(call_over_socket(port, "GET", "/api/shell/snapshot", owner, "").json, "sessions", "id", id_of(made.json))
+    out.push("${text_or(gone, "branch", "-")}|${gone.encode().contains("Its branch fix/a is still in the repo")}")
+    let (_, named) = with_device(port, owner, d, owner, "POST", "/api/shell/action", action_body("session.new", ptc, "\"title\":\"Two\",\"cwd\":\"/w\",\"worktree\":true,\"branch_name\":\"fix/two\",\"base\":\"origin/main\""), "\"ok\":true,\"result\":{\"ok\":true,\"cwd\":\"/trees/two\",\"branch\":\"fix/two\"}")
+    out.push("${text_or(object_of(raw_at(named, "args", "{}")), "branch", "")} from ${text_or(object_of(raw_at(named, "args", "{}")), "base", "")}")
+    // A device that can't make the worktree leaves no session behind.
+    let (refused, _) = with_device(port, owner, d, owner, "POST", "/api/shell/action", action_body("session.new", ptc, "\"title\":\"Lost\",\"cwd\":\"/w\",\"worktree\":true"), "\"ok\":false,\"error\":\"/w isn't in a git repo\"")
+    out.push("${refused.status} ${refused.text} ${call_over_socket(port, "GET", "/api/shell/snapshot", owner, "").text.contains("Lost")}")
+    out
+}
+
+test "a session's repo, a new worktree and an allowed folder go through its device" {
+    provide {
+        std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks
+        http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium
+    } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        let (mac, ptc, chat, sam) = provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let ptc = id_of(find(snap(owner), "workspaces", "name", "ptc"))
+                let mac = start_device(owner, "Mac")?
+                let chat = id_of(act(owner, "session.new", ptc, "\"cwd\":\"/w\"").json)
+                (mac, ptc, chat, join(owner, ptc, "viewer", "sam@example.com"))
+            }
+        }
+        let signals = std.sys.Signals.open([std.sys.Signal.Int])?
+        defer { std.sys.Signals.close(move signals) ?? () }
+        let (srv, handle) = http.BoundServer.bind(http.ServerConfig {})?
+        defer handle.release()
+        let port = srv.port()
+        let stop = handle.share()
+        defer stop.release()
+        let seen: Vec<str> = scope {
+            let client = fork {
+                let seen = play_repo(port, owner, sam, mac, ptc, chat)
+                stop.shutdown()
+                seen
+            }
+            let ran = try app.answer_on(move srv, signals)
+            let seen = std.tasks.Task.join_ok(move client)
+            if ran is .Err(e) { seen.push(e.message) }
+            seen
+        }
+        assert std.text.join(seen, "\n") == std.text.join([
+            "200 {\"ok\":true,\"branch\":\"main\",\"diff\":\"+x\"} < repo.changes {\"cwd\":\"/w\"}",
+            "400 {\"ok\":false,\"error\":\"src/a.ts isn't text\"} < repo.read {\"path\":\"src/a.ts\",\"cwd\":\"/w\"}",
+            "200 {\"ok\":true,\"branch\":\"main\"} < repo.commit {\"message\":\"Fix\",\"push\":true,\"cwd\":\"/w\"}",
+            "200 {\"ok\":true,\"branch\":\"main\"} < repo.commit {\"message\":\"Fix\",\"push\":false,\"files\":[\"a.ts\",\"b c.ts\"],\"cwd\":\"/w\"}",
+            "200 {\"ok\":true,\"branch\":\"main\"} < repo.discard {\"path\":\"src/a.ts\",\"cwd\":\"/w\"}",
+            "200 {\"ok\":true,\"folder\":\"/w\"} < policy.allow_folder {\"path\":\"/w\"}",
+            "200 repo.worktree /w true true",
+            "/trees/x one/x",
+            "200 {\"ok\":true,\"branch\":\"main\",\"branches\":[\"main\",\"fix\"]} < repo.branches {\"cwd\":\"/w\"}",
+            "200 {\"ok\":true,\"branch\":\"fix/a\"} < repo.checkout {\"branch\":\"fix/a\",\"create\":true,\"cwd\":\"/trees/x\"}",
+            "fix/a",
+            "200 {\"ok\":true,\"branch\":\"\",\"kept_branch\":\"fix/a\"} < repo.worktree_remove {\"cwd\":\"/trees/x\"}",
+            "|true",
+            "fix/two from origin/main",
+            "400 {\"ok\":false,\"error\":\"/w isn't in a git repo\"} false",
+        ], "\n")
+    }
+}
+
+test "a worktree is named after what the session is about" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        app.with_core(|mut c: Core| {
+            let unnamed = "New session"
+            assert c.worktree_name("Fix login", "Something else", "/code/app") == "fix-login"
+            assert c.worktree_name(unnamed, "Why does the sign-in page flash white on Safari?", "/code/app") == "why-does-the-sign-in-page-flash"
+            assert c.worktree_name(unnamed, "", "/code/The One App/") == "the-one-app" && c.worktree_name("", "修复登录", "C:\\code\\shop") == "shop"
+            assert c.worktree_name("", "a".repeat(50), "/x") == "a".repeat(32) && c.worktree_name("", "", "/") == "session"
+        })
+    }
+}

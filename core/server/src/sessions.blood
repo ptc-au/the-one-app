@@ -3,7 +3,7 @@ namespace one.core.server
 // Conversations that an agent runs on a device: what people see of one, who may set it up, and answering its agent.
 
 /// The modes a session can have, from the one that lets its agent do the least to the most.
-priv const MODES: [str; 5] = ["plan", "approval-required", "auto-accept-edits", "auto", "full-access"]
+priv const MODES: [str; 4] = ["approval-required", "auto-accept-edits", "auto", "full-access"]
 /// The mode of a session nobody picked one for, on a device that trusts this server.
 priv const DEFAULT_MODE: str = "full-access"
 /// The most a snapshot has of a tool's input, its output and its diffs. The rest comes with `session_message`.
@@ -31,10 +31,10 @@ pub fn Core.runs_agents(c: Core, type_id: str) -> bool {
 priv fn options_in(config: std.json.Value) -> std.json.Value { object_of(raw_at(config, "options", "{}")) }
 
 /// The mode in a session's settings under the name we use for it, or `""`.
-priv fn mode_in(config: std.json.Value) -> str {
-    let mode = text_or(options_in(config), "mode", "")
-    if mode == "default" || mode == "manual" { "approval-required" } else { mode }
-}
+priv fn mode_in(config: std.json.Value) -> str { mode_name(text_or(options_in(config), "mode", "")) }
+
+/// The name we use for a mode. Old sessions can still have `plan`, a mode that is gone: their agents ask first now.
+priv fn mode_name(mode: str) -> str { if mode == "default" || mode == "manual" || mode == "plan" { "approval-required" } else { mode.clone() } }
 
 /// How much a mode lets an agent do. No mode can mean full access, and an unknown one could mean anything.
 priv fn mode_rank(mode: str) -> u64 {
@@ -59,7 +59,7 @@ pub fn Core.default_mode(c: Core, device: str) -> str {
 priv fn guarded_change(now: std.json.Value, next: std.json.Value) -> str {
     for key in ["driver", "device", "cwd"] { if raw_at(now, key, "null") != raw_at(next, key, "null") { return key.clone() } }
     let (old, new) = (mode_in(now), mode_in(next))
-    if old != new && (mode_rank(new) > mode_rank(old) || mode_rank(new) > 1) { return "mode" }
+    if old != new && (mode_rank(new) > mode_rank(old) || mode_rank(new) > 0) { return "mode" }
     // Such as the `command` of a driver that runs any program.
     let (had, has) = (options_in(now), options_in(next))
     for v in [had.clone(), has.clone()] {
@@ -254,12 +254,12 @@ pub fn Core.configure_session(mut c: Core, who: Who, id: str, body: std.json.Val
     }
     if maybe_text_at(body, "effort")? is .Some(effort) { options = merge_objects(options, object_of("{\"effort\":${if effort.is_empty() { "null" } else { quoted(effort) }}}")) }
     if maybe_text_at(body, "mode")? is .Some(mode) {
-        let picked = if mode.is_empty() { c.default_mode(text_or(config, "device", "")) } else { mode }
+        let picked = if mode.is_empty() { c.default_mode(text_or(config, "device", "")) } else { mode_name(mode) }
         check_mode(picked)?
         options = merge_objects(options, object_of("{\"mode\":${quoted(picked)}}"))
     }
     if options.encode() != options_in(config).encode() { change = with_key(change, "options", options.encode()) }
-    let _ = c.update(who.caller, id, maybe_text_at(body, "title")?, if members(change).is_empty() { .None } else { .Some(change) })?
+    let _ = c.update(who.caller, id, maybe_text_at(body, "title")?, if members(change).is_empty() { .None } else { .Some(change) }, .None)?
     c.audit(who.caller, "session.config", id)?
 }
 
@@ -295,7 +295,7 @@ pub fn Core.archive_session(mut c: Core, who: Who, id: str) needs { Base } fails
     let _ = c.need(who.caller, id, .Admin)?
     if c.is_at_work(id)? {
         if !c.decides_for(who.caller, id, text_or(n.config(), "device", ""))? { fail conflict("an agent is still working in '${n.title}', and only the person whose device it is can stop it") }
-        c.stop_from_shell(who, n, empty_object())?
+        let _ = c.stop_from_shell(who, n, empty_object())?
     }
     let _ = c.memory.live.remove(id)
     c.put_away(who.caller, n)?
@@ -338,8 +338,9 @@ pub fn Core.is_untitled(c: Core, title: str) -> bool {
 /// Something an agent waits for a person to allow or answer. `json` is what people see of it.
 priv struct WaitingRequest { id: str, json: str }
 
-/// A session's last turn, from what its device signed. An agent that woke up after its turn has it open again.
-priv struct TurnState { is_open: bool = false, started_at: i64 = 0, failed: bool = false, error: str = "", approvals: Vec<WaitingRequest> = [], questions: Vec<WaitingRequest> = [] }
+/// A session's last turn, from what its device signed. `closed_folder` is JSON: the folder its device doesn't let agents
+/// into and the file that says so, when that's why the turn failed. An agent that woke up after its turn has it open again.
+priv struct TurnState { is_open: bool = false, started_at: i64 = 0, failed: bool = false, error: str = "", closed_folder: str = "null", approvals: Vec<WaitingRequest> = [], questions: Vec<WaitingRequest> = [] }
 
 pub fn Core.turn_state(mut c: Core, id: str) -> TurnState needs { std.sys.Fs } fails { Fault } {
     let out = TurnState {}
@@ -355,7 +356,7 @@ pub fn Core.turn_state(mut c: Core, id: str) -> TurnState needs { std.sys.Fs } f
         let about = text_or(content, "id", "")
         match text_or(content, "type", "") {
             "done" => out = TurnState {},
-            "error" => out = TurnState { failed: true, error: text_or(content, "error", "") },
+            "error" => out = TurnState { failed: true, error: text_or(content, "error", ""), closed_folder: raw_at(content, "closed_folder", "null") },
             "approval_request" => out.approvals.push(WaitingRequest { id: about, json: approval_json(content) }),
             "question_request" => out.questions.push(WaitingRequest { id: about, json: "{\"id\":${quoted(about)},\"questions\":${raw_at(content, "questions", "[]")},\"at\":${int_at(content, "at") ?? 0}}" }),
             "approval_answer" | "question_answer" | "approval_closed" => {
@@ -488,7 +489,21 @@ priv fn MessageReader.feed(mut r: MessageReader, id: str, role: str, content_jso
         .Some(why) => ("error", why),
         .None => (match role { "user" | "assistant" => "text", "thinking" => "thinking", _ => "notice" }, text_at(content, "text") ?? text_or(content, "name", "")),
     }
+    if role == "user" { r.drop_failed_try(said) }
     if !said.is_empty() { r.messages.push(ShownMessage { id: id.clone(), role: role.clone(), kind, text: said, at: time }) }
+}
+
+/// Takes away the last message and its error when the same message comes again and no agent did anything with the first
+/// one. That's what Retry sends, and people should see what they said once.
+priv fn MessageReader.drop_failed_try(mut r: MessageReader, said: str) {
+    let failed = false
+    for i in 0..r.messages.len() {
+        let at = r.messages.len() - 1 - i
+        if r.messages[at].kind == "error" { failed = true; continue }
+        if r.messages[at].kind == "notice" { continue }
+        if failed && r.messages[at].role == "user" && r.messages[at].text == said { r.messages.truncate(at) }
+        return
+    }
 }
 
 priv fn MessageReader.feed_tool(mut r: MessageReader, id: str, type_name: str, content: std.json.Value, at: i64) {
@@ -591,8 +606,14 @@ priv fn ToolCallView.json(t: ToolCallView, mut cut: Cutter) -> str {
     "{\"call_id\":${quoted(t.call_id)},\"name\":${quoted(t.name)},\"kind\":${quoted(t.kind)},\"title\":${quoted(title)},\"status\":${quoted(t.status)},\"ended_at\":${ended},\"exit_code\":${t.exit_code},\"approval\":${if t.approval.is_empty() { "null" } else { quoted(t.approval) }},\"input\":${input},\"output\":${quoted(output)},\"omitted\":${cut.did_cut},\"files\":${json_list(files)}}"
 }
 
-/// With the last `most` of its messages.
-pub fn Core.session_json(mut c: Core, n: Node, all: Vec<Node>, most: u64) -> str needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
+/// The places a secret may go, as people read them.
+priv fn allowed_places(allow_json: str) -> str {
+    let rules = try { std.json.decode<Vec<one.core.crypto.AllowRule>>(allow_json)? } catch { std.json.Bad { .. } => [] }
+    std.text.join(["${r.host}${if r.path_prefix == "/" { "" } else { r.path_prefix }}" for r in rules], ", ")
+}
+
+/// With the last `most` of its messages. `role` and `can_send` are what the one who asks has and may do here.
+pub fn Core.session_json(mut c: Core, n: Node, all: Vec<Node>, role: one.core.world.Role, can_send: bool, most: u64) -> str needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
     let config = n.config()
     let device = text_or(config, "device", "")
     let is_private = try { c.store.get_workspace(n.id)?.is_private } catch { e => fail store_fault(e) }
@@ -633,6 +654,8 @@ pub fn Core.session_json(mut c: Core, n: Node, all: Vec<Node>, most: u64) -> str
         else { "idle" }
     let started = if turn.is_open && turn.started_at > 0 && (status == "running" || status == "needs-approval" || status == "needs-input") { "${turn.started_at}" } else { "null" }
     let error = if status == "failed" { quoted(turn.error) } else { "null" }
+    let closed_folder = if status == "failed" { turn.closed_folder.clone() } else { "null" }
+    let place = c.place_of(n.id, device)
     let mode = mode_in(config)
     if mode.is_empty() { mode = c.default_mode(device) }
     let live = match c.memory.live.get_view(n.id) { .Some(l) => if status == "running" { LiveText { text: l.text.clone(), thinking: l.thinking.clone() } } else { LiveText { text: "", thinking: "" } }, .None => LiveText { text: "", thinking: "" } }
@@ -642,11 +665,10 @@ pub fn Core.session_json(mut c: Core, n: Node, all: Vec<Node>, most: u64) -> str
     let secret: str = "null"
     let asked = c.rows("SELECT thing_id, label, allow_json FROM secret_requests WHERE session_id = ? ORDER BY created_at LIMIT 1", [text(n.id)])?
     if !asked.is_empty() {
-        let places = try { [ "${r.host}${if r.path_prefix == "/" { "" } else { r.path_prefix }}" for r in std.json.decode<Vec<one.core.crypto.AllowRule>>(cell(asked[0], 2))? ] } catch { std.json.Bad { .. } => [] }
-        secret = "{\"id\":${quoted(cell(asked[0], 0))},\"label\":${quoted(cell(asked[0], 1))},\"allow\":${quoted(std.text.join(places, ", "))}}"
+        secret = "{\"id\":${quoted(cell(asked[0], 0))},\"label\":${quoted(cell(asked[0], 1))},\"allow\":${quoted(allowed_places(cell(asked[0], 2)))}}"
     }
-    let head = "\"id\":${quoted(n.id)},\"workspace\":${quoted(n.parent_id ?? "")},\"title\":${quoted(n.title)},\"private\":${is_private},\"driver\":${quoted(text_or(config, "driver", ""))},\"device\":${quoted(device)},\"cwd\":${quoted(text_or(config, "cwd", ""))},\"model\":${quoted(text_or(config, "model", ""))},\"effort\":${quoted(text_or(options_in(config), "effort", ""))},\"mode\":${quoted(mode)}"
-    let state = "\"status\":${quoted(status)},\"updated_at\":${updated_at},\"turn_started_at\":${started},\"error\":${error},\"has_earlier\":${has_earlier},\"live\":{\"text\":${quoted(live.text)},\"thinking\":${quoted(live.thinking)}}"
+    let head = "\"id\":${quoted(n.id)},\"workspace\":${quoted(n.parent_id ?? "")},\"title\":${quoted(n.title)},\"private\":${is_private},\"role\":${quoted(role.name())},\"can_send\":${can_send},\"driver\":${quoted(text_or(config, "driver", ""))},\"device\":${quoted(device)},\"cwd\":${quoted(text_or(config, "cwd", ""))},\"model\":${quoted(text_or(config, "model", ""))},\"effort\":${quoted(text_or(options_in(config), "effort", ""))},\"mode\":${quoted(mode)},\"branch\":${quoted(place.branch)},\"active_helpers\":${place.helpers}"
+    let state = "\"status\":${quoted(status)},\"updated_at\":${updated_at},\"turn_started_at\":${started},\"error\":${error},\"closed_folder\":${closed_folder},\"has_earlier\":${has_earlier},\"live\":{\"text\":${quoted(live.text)},\"thinking\":${quoted(live.thinking)}}"
     "{${head},${state},\"messages\":${json_list(messages)},\"approvals\":${json_list([a.json.clone() for a in turn.approvals])},\"questions\":${json_list([q.json.clone() for q in turn.questions])},\"queued\":${json_list(queue)},\"subagents\":${json_list(helpers)},\"secret\":${secret}}"
 }
 
@@ -719,6 +741,38 @@ pub fn Core.relay_catalog(mut c: Core, req: http.Request) -> http.Response needs
     }
     c.memory.catalogs.insert(d.id, out)
     done()
+}
+
+/// Where a session's agent works, as its device says: the git branch there or `""`, and how many of its helpers still run in
+/// the background.
+priv struct SessionPlace { device: str = "", branch: str = "", helpers: i64 = 0 }
+
+/// The most sessions that one `relay_places` may name.
+priv const MAX_PLACES: u64 = 1000
+
+/// `POST /relay/places` with `{ device_id, sessions: [{ session_id, branch, active_helpers }] }`. Sessions it leaves out stay
+/// as they were, and those that aren't on this device are skipped.
+pub fn Core.relay_places(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
+    let who = c.signed_in(req)?
+    need_person(who)?
+    let body = body_object(req)?
+    let d = c.own_device(who.user_id, need_text(body, "device_id")?)?
+    let sessions = items(body, "sessions")?
+    if sessions.len() > MAX_PLACES { fail bad_request("send at most ${MAX_PLACES} sessions at once") }
+    for s in sessions {
+        let .Some(n) = c.node(need_text(s, "session_id")?)? else { continue }
+        if !c.runs_agents(n.type_id) || !c.runs_on(n, who.user_id, d.id)? { continue }
+        c.memory.places.insert(n.id, SessionPlace { device: d.id.clone(), branch: first_chars(text_or(s, "branch", ""), MAX_NAME), helpers: std.num.max(int_at(s, "active_helpers") ?? 0, 0) })
+    }
+    done()
+}
+
+/// What `relay_places` last said of a session that's on `device` now. Helpers count only while that's online.
+pub fn Core.place_of(c: Core, id: str, device: str) -> SessionPlace needs { std.sys.Clock } {
+    let known = c.memory.places.lookup(id) ?? return SessionPlace {}
+    if known.device != device { return SessionPlace {} }
+    if !c.is_online(device) { known.helpers = 0 }
+    known
 }
 
 /// The model an agent uses when nobody picks one: what its device says, or else the first it lists. `""` when the list has

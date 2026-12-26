@@ -9,6 +9,8 @@ pub enum ErrorKind {
     NotFound,
     /// The input, manifest or registration is malformed.
     Invalid,
+    /// Someone else changed it first.
+    Conflict,
     /// The plugin's code or an outside call failed.
     Failed,
     /// Its code ran for longer than it may.
@@ -24,6 +26,7 @@ pub struct HostError {
 pub fn HostError.denied(message: str) -> HostError { HostError { kind: .Denied, message: message.clone() } }
 pub fn HostError.not_found(message: str) -> HostError { HostError { kind: .NotFound, message: message.clone() } }
 pub fn HostError.invalid(message: str) -> HostError { HostError { kind: .Invalid, message: message.clone() } }
+pub fn HostError.conflict(message: str) -> HostError { HostError { kind: .Conflict, message: message.clone() } }
 pub fn HostError.failed(message: str) -> HostError { HostError { kind: .Failed, message: message.clone() } }
 
 /// The error name plugin code sees.
@@ -32,6 +35,7 @@ priv fn error_name(k: ErrorKind) -> str {
         .Denied => "Denied",
         .NotFound => "NotFound",
         .Invalid => "Invalid",
+        .Conflict => "Conflict",
         .Failed => "Failed",
         .TimedOut => "TimedOut",
     }

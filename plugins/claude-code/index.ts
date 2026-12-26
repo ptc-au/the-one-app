@@ -11,7 +11,7 @@ export default {
           type: "object",
           properties: {
             effort: { enum: ["low", "medium", "high", "xhigh", "max"], title: "Effort" },
-            mode: { enum: ["approval-required", "auto-accept-edits", "auto", "full-access", "plan"], default: "full-access", title: "When to ask first" },
+            mode: { enum: ["approval-required", "auto-accept-edits", "auto", "full-access"], default: "full-access", title: "When to ask first" },
           },
         },
       }),

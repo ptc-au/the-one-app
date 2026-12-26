@@ -134,6 +134,30 @@ pub fn visible_things(mut store: one.core.store.Store, caller: Caller, workspace
     out
 }
 
+/// The caller's role on every workspace and Thing they can see, by id, worked out in one go.
+pub fn visible_roles(mut store: one.core.store.Store, caller: Caller) -> Map<str, Role> needs { std.sys.Fs } fails { one.core.store.StoreError } {
+    let who = load_access(mut store, caller)?
+    let open: Map<str, Access> = Map.new()
+    let out: Map<str, Role> = Map.new()
+    for w in store.list_workspaces()? {
+        if w.archived_at.is_some() { continue }
+        let above = match w.parent_id {
+            .None => who.start(),
+            // A parent that is not in the map is archived.
+            .Some(p) => match open.lookup(p) { .Some(a) => a, .None => continue },
+        }
+        let here = who.enter(above, w)
+        let role = who.cap(here.role, w, false)
+        if role > Role.None { out.insert(w.id.clone(), role) }
+        for t in store.list_things(w.id)? {
+            let on = who.role_on(t, w, here)
+            if on > Role.None { out.insert(t.id.clone(), on) }
+        }
+        open.insert(w.id.clone(), here)
+    }
+    out
+}
+
 /// The closed workspaces on the way to one the caller can open, root first. If they can only see a
 /// Thing inside the target, the target is in the list too. Empty when they can see nothing there,
 /// so this can't be used to look up names.

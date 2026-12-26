@@ -13,7 +13,7 @@ pub fn pulse(mut v: ui.View<Msg>, a: App, key: str, rgb: u32 = T2) {
 }
 
 /// The lines of a block that are on screen. `top` and `bottom` are measured from the start of the block.
-fn draw_lines(mut v: ui.View<Msg>, a: App, b: Block, top: f32, bottom: f32, pick: Option<Pick>) {
+fn draw_lines(mut v: ui.View<Msg>, a: App, b: Block, top: f32, bottom: f32, pick: Option<Pick>, hits: Vec<Hit> = []) {
     v.col("lines", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         let cursor: f32 = 0.0
         let i: u64 = 0
@@ -30,10 +30,15 @@ fn draw_lines(mut v: ui.View<Msg>, a: App, b: Block, top: f32, bottom: f32, pick
             let st = v.style(ui.Style { bg: back })
             let from = i
             v.stack_ix(i, ui.Box { style: st, w: .Fill, h: px(h) }) { mut v =>
+                for h in 0..hits.len() {
+                    if !hits[h].key.is_empty() || (pick is .Some(k) && k.from == hits[h].from && k.to == hits[h].to) { continue }
+                    for n in from..to { if b.lines[n].picked(a.widths, hits[h].from, hits[h].to) is .Some((x0, x1)) { hit_mark(mut v, h * 100 + n - from, x0, x1 - x0) } }
+                }
                 if pick is .Some(k) {
+                    let now = hits.any({ h => h.key.is_empty() && h.from == k.from && h.to == k.to })
                     for n in from..to {
                         if b.lines[n].picked(a.widths, std.num.min(k.from, k.to), std.num.max(k.from, k.to)) is .Some((x0, x1)) {
-                            let glow = v.style(ui.Style { bg: .Some(tone(BLUE, 0.3)) })
+                            let glow = v.style(ui.Style { bg: .Some(tone(BLUE, if now { HIT_NOW } else { 0.3 })), radius: if now { 2.0 } else { 0.0 } })
                             v.row("pick-$n", ui.Box { w: .Fill, h: .Fill }) { mut v => { v.spacer("x", px(x0), px(1.0)); v.rect("r", ui.Box { style: glow, w: px(std.num.max(x1 - x0, 2.0)), h: .Fill }) } }
                         }
                     }
@@ -60,9 +65,8 @@ fn draw_whole(mut v: ui.View<Msg>, l: Line, cell: f32) {
     v.stack("code", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         for i in 0..l.runs.len() {
             let r = l.runs[i]
-            let st = v.style(ui.Style { color: .Some(tone(r.rgb)), font: ui.Font.sized(r.size, r.face) })
-            let wide = std.num.max(v.measure_text(r.text, ui.Font.sized(r.size, r.face)), letters(r.text).to_f32() * cell).ceil() + 1.0
-            v.row("at-$i", ui.Box { w: px(x + wide), h: .Fill, align: .Center, pad: ui.Insets { left: x, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => v.text_box("t", r.text, px(wide), px(line_h(r.size)), st) }
+            let wide = std.num.max(wide_of(mut v, r.text, r.size, r.face), letters(r.text).to_f32() * cell).ceil() + 1.0
+            v.row("at-$i", ui.Box { w: px(x + wide), h: .Fill, align: .Center, pad: ui.Insets { left: x, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => text_line(mut v, "t", r.text, px(wide), r.rgb, r.size, r.face) }
             x += letters(r.text).to_f32() * cell
         }
     }
@@ -78,20 +82,41 @@ fn draw_run(mut v: ui.View<Msg>, l: Line, i: u64) {
     let live = !r.link.is_empty()
     let st = v.style(ui.Style { color: .Some(tone(r.rgb)), hover_color: if live { .Some(tone(T1)) } else { .None }, font: ui.Font.sized(r.size, r.face) })
     match r.look {
-        .Plain => v.text(key, r.text, st)
+        .Plain => {
+            let parts = faced(r.text, r.face)
+            if parts.len() == 1 && parts[0].1 == r.face { v.text(key, r.text, st) } else { v.row(key, ui.Box { w: .Hug, h: .Hug, align: .Center }) { mut v => for n in 0..parts.len() { v.text("$n", parts[n].0, v.style(ui.Style { color: .Some(tone(r.rgb)), font: ui.Font.sized(r.size, parts[n].1) })) } } }
+        }
         .Code => {
             let pill = v.style(ui.Style { radius: 4.0, bg: .Some(tone(SEL)), pad: ui.Insets.xy(CODE_PAD, 1.0) })
-            v.row(key, ui.Box { style: pill, w: .Hug, h: .Hug, align: .Center }) { mut v => v.text("t", r.text, st) }
+            v.row(key, ui.Box { style: pill, w: .Hug, h: .Hug, align: .Center }) { mut v => say(mut v, "t", r.text, r.rgb, r.size, r.face) }
         }
         .Struck => {
             let bar = v.style(ui.Style { bg: .Some(tone(r.rgb)) })
             v.stack(key, ui.Box { w: .Hug, h: .Hug }) { mut v => {
-                v.text("t", r.text, st)
+                say(mut v, "t", r.text, r.rgb, r.size, r.face)
                 v.col("over", ui.Box { w: .Fill, h: .Fill, justify: .Center }) { mut v => v.rect("bar", ui.Box { style: bar, w: .Fill, h: px(1.0) }) }
             } }
         }
     }
     if live { v.on_click(.OpenLink { url: r.link.clone() }) }
+}
+
+/// A file that went with a message: its name, and a small picture of it when it is one that is on this computer.
+fn draw_sent(mut v: ui.View<Msg>, a: App, f: Sent, i: u64) {
+    let place = v.style(ui.Style { pad: ui.Insets { left: f.x, top: f.y, right: 0.0, bottom: 0.0 } })
+    v.row("file-$i", ui.Box { style: place, w: .Fill, h: .Fill, align: .Start }) { mut v =>
+        let pic = is_picture(f.path)
+        let st = v.style(ui.Style { radius: 8.0, bg: .Some(tone(FILL)), clip_children: true })
+        v.row("chip", ui.Box { style: st, w: px(f.w), h: px(f.h), gap: 8.0, align: .Center, pad: ui.Insets { left: if pic { 4.0 } else { 10.0 }, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v =>
+            v.describe(0u8, "Attached ${f.name}")
+            let side = SENT_PIC - 8.0
+            if pic { match a.thumb_of(f.path) {
+                .Some(id) => v.image("pic", ui.Size { w: side, h: side }, id)
+                .None => v.row("no-pic", ui.Box { w: px(side), h: px(side), align: .Center, justify: .Center }) { mut v => icon(mut v, a, "i", "file") }
+            } } else { icon(mut v, a, "i", "file-text") }
+            line(mut v, "t", f.name, f.w - (if pic { side + 20.0 } else { 42.0 }), T1, 12.5)
+        }
+    }
 }
 
 /// A button that copies, with only an icon. It is there while the pointer is on what it copies.
@@ -109,23 +134,24 @@ fn counts(mut v: ui.View<Msg>, added: u64, removed: u64) {
     if removed > 0 { code(mut v, "removed", "−$removed", BAD, 11.5) }
 }
 
-fn draw_block(mut v: ui.View<Msg>, a: App, s: Session, b: Block, top: f32, bottom: f32, pick: Option<Pick>, found: bool) {
+fn draw_block(mut v: ui.View<Msg>, a: App, s: Session, b: Block, top: f32, bottom: f32, pick: Option<Pick>, found: bool, hits: Vec<Hit>) {
     match b.kind {
-        .Words => draw_lines(mut v, a, b, top, bottom, pick)
-        .Bubble { .. } => {
+        .Words => draw_lines(mut v, a, b, top, bottom, pick, hits)
+        .Bubble { files, .. } => {
             let st = v.style(ui.Style { radius: 14.0, bg: .Some(tone(BUBBLE)) })
             v.rect("bubble", ui.Box { style: st, w: .Fill, h: .Fill })
-            draw_lines(mut v, a, b, top, bottom, pick)
+            draw_lines(mut v, a, b, top, bottom, pick, hits)
+            for i in 0..files.len() { draw_sent(mut v, a, files[i], i) }
         }
         .Panel => {
             let st = v.style(ui.Style { radius: 8.0, bg: .Some(tone(DEEP)) })
             v.rect("panel", ui.Box { style: st, w: .Fill, h: .Fill })
-            draw_lines(mut v, a, b, top, bottom, pick)
+            draw_lines(mut v, a, b, top, bottom, pick, hits)
         }
         .Code { lang, code: src } => {
             let st = v.style(ui.Style { radius: 10.0, bg: .Some(tone(DEEP)) })
             v.rect("panel", ui.Box { style: st, w: .Fill, h: .Fill })
-            draw_lines(mut v, a, b, top, bottom, pick)
+            draw_lines(mut v, a, b, top, bottom, pick, hits)
             let name = lang_name(lang)
             let over = a.hot == b.key || a.copied == b.key || v.hover_within(v.scope_id().child("head"))
             if over || !name.is_empty() {
@@ -142,7 +168,7 @@ fn draw_block(mut v: ui.View<Msg>, a: App, s: Session, b: Block, top: f32, botto
                 let cursor: f32 = 0.0
                 for i in 0..rules.len() { v.spacer("g-$i", px(1.0), px(rules[i] - cursor - 1.0)); rule(mut v, "r-$i"); cursor = rules[i] }
             }
-            draw_lines(mut v, a, b, top, bottom, pick)
+            draw_lines(mut v, a, b, top, bottom, pick, hits)
         }
         .Fold { open, leaf, title, note, status, failed, added, removed, mono } => {
             let look = ui.Style { radius: 7.0, hover_bg: .Some(tone(HOVER)) }
@@ -173,18 +199,24 @@ fn draw_block(mut v: ui.View<Msg>, a: App, s: Session, b: Block, top: f32, botto
         }
         .Tail { text } => if fold_key(a.hot) == fold_key(b.key) || a.copied == b.key || v.hover_within(v.scope_id().child("tail")) { v.row("tail", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v => copy_icon(mut v, a, b.key, text, "Copy message") } }
         .More { message } => v.row("more", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v => button(mut v, "show", "Show full output", .Plain, .Whole { session: s.id.clone(), message: message.clone() }) }
-        .Alert { retry, raw } => {
+        .Alert { retry, allow, raw } => {
+            let below = allow && b.w < ALLOW_BELOW
             let st = v.style(ui.Style { radius: 10.0, bg: .Some(tone(BAND)) })
             v.rect("back", ui.Box { style: st, w: .Fill, h: .Fill })
             v.row("i", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 12.0, top: 14.0, right: 0.0, bottom: 0.0 } }) { mut v => icon(mut v, a, "w", "warning", 16.0, BAD) }
-            draw_lines(mut v, a, b, top, bottom, pick)
-            v.row("end", ui.Box { w: .Fill, h: .Fill, gap: 4.0, align: .Center, justify: .End, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            draw_lines(mut v, a, b, top, bottom, pick, hits)
+            v.row("end", ui.Box { w: .Fill, h: .Fill, gap: 4.0, align: if below { .End } else { .Center }, justify: .End, pad: ui.Insets.xy(8.0, if below { 8.0 } else { 0.0 }) }) { mut v =>
                 if !raw.is_empty() { copy_icon(mut v, a, b.key, raw, "Copy the whole error") }
-                if retry { button(mut v, "retry", "Retry", .Plain, .Retry { session: s.id.clone() }) }
+                if allow { button(mut v, "allow", "Allow folder", .Plain, .AllowFolder { session: s.id.clone() }) } else if retry { button(mut v, "retry", "Retry", .Plain, .Retry { session: s.id.clone() }) }
             }
         }
         .Queued { i } => draw_queued(mut v, a, s, i, b.w, found)
         .Helper { i } => draw_helper(mut v, a, s, i, b.w)
+        .Background => v.row("background", ui.Box { w: .Fill, h: .Fill, gap: 9.0, align: .Center }) { mut v =>
+            pulse(mut v, a, "live")
+            say(mut v, "t", if s.active_helpers == 1 { "Background task running" } else { "${s.active_helpers} background tasks running" }, T2, 12.5)
+            quiet(mut v, "stop", "Stop", .Stop { session: s.id.clone() })
+        }
         .Working => v.row("working", ui.Box { w: .Fill, h: .Fill, gap: 9.0, align: .Center }) { mut v =>
             if a.world.devices.is_empty() {
                 say(mut v, "t", "Waiting for a computer", T2, 12.5)
@@ -206,24 +238,38 @@ pub fn brief(ms: u64) -> str { let s = ms / 1000; if s < 60 { "${s}s" } else { "
 /// The part of a block's key that names its row. The rest is its place on the page.
 fn fold_key(key: str) -> str { try { key[0..std.text.rfind(key, "/")?].clone() } catch { _ => key.clone() } }
 
-/// A message that waits, with a way to take it back. The first one says that it is next, unless Core has more to say.
+/// The caption of a message that waits.
+pub const QUEUED: str = "Queued"
+
+/// A message that waits, always under the turn that runs. It says so, or why it waits when Core knows. Pressed, or with the
+/// pencil, it goes back in the message box to be changed, and the cross forgets it.
 /// The chip is narrower than its block, so it shows by itself that a search found it.
 fn draw_queued(mut v: ui.View<Msg>, a: App, s: Session, i: u64, w: f32, found: bool) {
     if i >= s.queued.len() { return }
     let q = s.queued[i]
     // Without a computer, the line above it already says what it waits for.
-    let label = if a.world.devices.is_empty() { "" } else if !q.note.is_empty() { q.note.clone() } else if i == 0 { "Next" } else { "" }
-    let st = v.style(ui.Style { radius: 14.0, bg: .Some(chip_back(found)) })
-    let label_w = if label.is_empty() { 0.0 } else { std.num.min(text_w(mut v, label, 12.0), w * 0.4) }
-    let text = first_line(q.text)
+    let label = if q.note.is_empty() || a.world.devices.is_empty() { QUEUED.clone() } else { q.note.clone() }
+    let label_w = std.num.min(text_w(mut v, label, 12.0), w * 0.4)
+    let (said, files) = take_apart(q.text)
+    let text = if said == ONLY_FILES && !files.is_empty() { std.text.join([f.name.clone() for f in files], ", ") } else { first_line(said) }
+    let text_wide = std.num.max(std.num.min(text_w(mut v, text), std.num.min(w, 560.0) - label_w - 14.0 - 10.0 - QUEUED_END), 20.0)
+    let edit = Msg.EditQueued { session: s.id.clone(), message: q.id.clone() }
     v.row("queued", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
-        v.row("chip", ui.Box { style: st, w: .Hug, h: .Fill, gap: 10.0, align: .Center, pad: ui.Insets { left: 14.0, top: 0.0, right: 6.0, bottom: 0.0 } }) { mut v =>
-            line(mut v, "t", text, std.num.min(text_w(mut v, text), std.num.min(w, 560.0) - label_w - 68.0), T2)
-            if !label.is_empty() { line(mut v, "q", label, label_w, EDGE, 12.0) }
-            icon_button(mut v, a, "x", "x", "Don't send", false, .Unqueue { session: s.id.clone(), message: q.id.clone() }, 24.0, 12.0)
+        v.stack("chip", ui.Box { w: px(14.0 + label_w + 10.0 + text_wide + QUEUED_END), h: .Fill }) { mut v =>
+            let look = ui.Style { radius: 14.0, bg: .Some(chip_back(found)), hover_bg: .Some(tone(POP)) }
+            press(mut v, "edit", "$label, edit message: $text", look, ui.Box { w: .Fill, h: .Fill, gap: 10.0, align: .Center, pad: ui.Insets { left: 14.0, top: 0.0, right: QUEUED_END, bottom: 0.0 } }, false, .Some(edit.clone())) { mut v => {
+                line(mut v, "q", label, label_w, EDGE, 12.0)
+                line(mut v, "t", text, text_wide, T2)
+            } }
+            v.row("end", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 6.0, bottom: 0.0 } }) { mut v => {
+                icon_button(mut v, a, "pen", "pencil-simple", "Edit message", false, edit.clone(), 24.0)
+                icon_button(mut v, a, "x", "x", "Don't send", false, .Unqueue { session: s.id.clone(), message: q.id.clone() }, 24.0, 12.0)
+            } }
         }
     }
 }
+/// The pencil and the cross of a message that waits, with the space around them.
+const QUEUED_END: f32 = 64.0
 
 fn chip_back(found: bool) -> ui.Color { if found { mix(BLUE, 0.2, BAND) } else { tone(BAND) } }
 
@@ -247,11 +293,11 @@ fn draw_helper(mut v: ui.View<Msg>, a: App, s: Session, i: u64, w: f32) {
 }
 
 /// Core draws this, not a plugin: the value goes straight to Core and the session only learns that it exists.
-fn ask_card(mut v: ui.View<Msg>, a: App, s: Session, ask: Ask, secret: Edit, w: f32, has_keys: bool, found: bool) {
-    let st = v.style(ui.Style { radius: 14.0, border_w: 1.0, border: .Some(tone(if found { BLUE } else { RIM })), bg: .Some(tone(BAND)), pad: ui.Insets.all(14.0) })
+fn ask_card(mut v: ui.View<Msg>, a: App, s: Session, ask: Ask, secret: Edit, w: f32, has_keys: bool, want: str, found: bool) {
+    let st = v.style(ui.Style { radius: 14.0, border_w: 1.0, border: .Some(tone(RIM)), bg: .Some(tone(BAND)), pad: ui.Insets.all(14.0) })
     v.col("ask", ui.Box { style: st, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
-        prose(mut v, "a", ask.label, w - 30.0, 14.0, SANS_SEMIBOLD)
-        prose(mut v, "b", "${if ask.allow.is_empty() { "" } else { "Only sent to ${ask.allow}. " }}${driver_label(s.driver)} never sees it.", w - 30.0, 13.0, SANS, T2)
+        marked(mut v, "a", ask.label, w - 30.0, want, found, 14.0, SANS_SEMIBOLD)
+        marked(mut v, "b", "${if ask.allow.is_empty() { "" } else { "Only sent to ${ask.allow}. " }}${driver_label(s.driver)} never sees it.", w - 30.0, want, found && !lower(ask.label).contains(lower(want)), 13.0, SANS, T2)
         secret_box(mut v, "field", "Secret value", "Type or paste it here", secret, w - 30.0, has_keys, .Secret { session: s.id.clone() })
         let both = button_w(mut v, "Save") + 8.0 + button_w(mut v, "Decline")
         let box = ui.Box { w: .Fill, h: .Hug, gap: 8.0, justify: .End }
@@ -262,7 +308,29 @@ fn ask_card(mut v: ui.View<Msg>, a: App, s: Session, ask: Ask, secret: Edit, w: 
     }
 }
 
-/// A field that shows a dot for every letter. The end of a long one shows, where typing goes on.
+/// Text from its letter `n` on.
+fn rest_after(s: str, n: u64) -> str {
+    let i: u64 = 0
+    let left = n
+    while i < s.len() && left > 0 { i += 1; if s.is_char_boundary(i) { left -= 1 } }
+    s[i..s.len()].clone()
+}
+
+/// `prose` with the words that are looked for marked in it. `now` is whether the search is at this place.
+fn marked(mut v: ui.View<Msg>, key: str, text: str, room: f32, want: str, now: bool, size: f32 = 13.0, face: u8 = SANS, rgb: u32 = T1) {
+    if places_of(text, want).is_empty() { prose(mut v, key, text, room, size, face, rgb); return }
+    let lines = broken(mut v, text, room, size, face).split("\n")
+    v.col(key, ui.Box { w: .Fill, h: .Hug }) { mut v => for i in 0..lines.len() { v.stack_ix(i, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        for (from, to) in places_of(lines[i], want) {
+            let x = wide_of(mut v, lines[i][0..from], size, face)
+            let glow = v.style(ui.Style { bg: .Some(tone(BLUE, if now { HIT_NOW } else { HIT })), radius: 2.0 })
+            v.row("hit-$from", ui.Box { w: .Fill, h: .Fill }) { mut v => { v.spacer("x", px(x), px(1.0)); v.rect("r", ui.Box { style: glow, w: px(wide_of(mut v, lines[i][from..to], size, face)), h: .Fill }) } }
+        }
+        say(mut v, "t", lines[i], rgb, size, face)
+    } } }
+}
+
+/// A field that shows a dot for every letter, but an address as it is. The end of a long one shows, where typing goes on.
 pub fn secret_box(mut v: ui.View<Msg>, key: str, name: str, hint: str, secret: Edit, w: f32, has_keys: bool, into: Field, back: u32 = BG) {
     let box = v.style(ui.Style { radius: 8.0, bg: .Some(tone(back)), clip_children: true })
     v.stack(key, ui.Box { style: box, w: .Fill, h: px(32.0) }) { mut v =>
@@ -270,13 +338,15 @@ pub fn secret_box(mut v: ui.View<Msg>, key: str, name: str, hint: str, secret: E
         v.row("in", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(EDIT_PAD, 0.0) }) { mut v =>
             let one = v.measure_text("•", ui.Font.sized(12.0, MONO))
             let most = std.num.max((w - EDIT_PAD * 2.0) / one - 1.0, 1.0).to_u64()
+            // Whoever pastes the wrong thing has to see that. An address is no secret.
+            let open = into is .Token && is_link(secret.text)
             let n: u64 = 0
             let caret: u64 = 0
             for i in 0..secret.text.len() { if secret.text.is_char_boundary(i) { if i < secret.at { caret += 1 }; n += 1 } }
             let off = std.u64.saturating_sub(caret, most)
             let bar = v.style(ui.Style { bg: .Some(tone(T1)) })
             v.stack("line", ui.Box { w: .Fill, h: px(16.0) }) { mut v =>
-                if n == 0 { v.row("hint", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: HINT_GAP, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => say(mut v, "t", hint, EDGE, 13.0) } } else { code(mut v, "dots", std.text.join(["•" for _ in 0..std.num.min(n - off, most)], ""), T1, 12.0) }
+                if n == 0 { v.row("hint", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: HINT_GAP, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => say(mut v, "t", hint, EDGE, 13.0) } } else { code(mut v, "dots", if open { first_letters(rest_after(secret.text, off), most) } else { std.text.join(["•" for _ in 0..std.num.min(n - off, most)], "") }, T1, 12.0) }
                 if has_keys { v.row("caret", ui.Box { w: .Fill, h: .Fill }) { mut v => {
                     v.spacer("x", px((caret - off).to_f32() * one), px(1.0))
                     v.rect("bar", ui.Box { style: bar, w: px(1.5), h: px(16.0) })
@@ -300,7 +370,7 @@ pub fn App.well_id(a: App, group: u64) -> Option<ui.Id> {
 }
 
 /// Lines of code in a box of its own, as tall as `shown` of them, with a thumb while there are more.
-fn well(mut v: ui.View<Msg>, a: App, key: str, lines: Vec<Line>, shown: u64) {
+fn well(mut v: ui.View<Msg>, a: App, key: str, lines: Vec<Line>, shown: u64, want: str = "", found: bool = false) {
     let back = v.style(ui.Style { radius: 8.0, bg: .Some(tone(BG)), clip_children: true, pad: ui.Insets.xy(0.0, WELL_PAD) })
     // The space above and below is around what scrolls and not in it, where the next line would show through.
     v.stack(key, ui.Box { style: back, w: .Fill, h: px(shown.to_f32() * CODE_LINE + WELL_PAD * 2.0) }) { mut v =>
@@ -308,7 +378,13 @@ fn well(mut v: ui.View<Msg>, a: App, key: str, lines: Vec<Line>, shown: u64) {
         v.scroll("in", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             for k in 0..lines.len() {
                 let row = v.style(ui.Style { bg: tint_of(lines[k].mark) })
-                v.row_ix(k, ui.Box { style: row, w: .Fill, h: px(CODE_LINE), align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v => for r in 0..lines[k].runs.len() { draw_run(mut v, lines[k], r) } }
+                v.stack_ix(k, ui.Box { style: row, w: .Fill, h: px(CODE_LINE) }) { mut v =>
+                    for (x, w) in marks_in(lines[k], a.widths, want) {
+                        let glow = v.style(ui.Style { bg: .Some(tone(BLUE, if found { HIT_NOW } else { HIT })), radius: 2.0 })
+                        v.row("hit-$x", ui.Box { w: .Fill, h: .Fill }) { mut v => { v.spacer("x", px(12.0 + x), px(1.0)); v.rect("r", ui.Box { style: glow, w: px(w), h: .Fill }) } }
+                    }
+                    v.row("t", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v => for r in 0..lines[k].runs.len() { draw_run(mut v, lines[k], r) } }
+                }
             }
         }
         if shown < lines.len() {
@@ -318,16 +394,33 @@ fn well(mut v: ui.View<Msg>, a: App, key: str, lines: Vec<Line>, shown: u64) {
     }
 }
 
+/// Where on a line of code the words that are looked for are, and how wide each place is.
+pub fn marks_in(l: Line, widths: Widths, want: str) -> Vec<(f32, f32)> {
+    let text = ""
+    for r in l.runs { text = "$text${r.text}" }
+    [(edge_at(l, widths, from), edge_at(l, widths, to) - edge_at(l, widths, from)) for (from, to) in places_of(text, want)]
+}
+fn edge_at(l: Line, widths: Widths, at: u64) -> f32 {
+    let x: f32 = 0.0
+    let past: u64 = 0
+    for r in l.runs {
+        if at <= past { break }
+        x += widths.of(r.text[0..std.num.min(at - past, r.text.len())], r.size, r.face)
+        past += r.text.len()
+    }
+    x
+}
+
 /// A card over the message box. Nothing on it can be pressed until it has been there for a moment, and it is a new
 /// one for every request, so a press never lands on something that wasn't there when it began.
 fn card_style(mut v: ui.View<Msg>, cooling: bool, found: bool) -> ui.StyleId { v.style(ui.Style { radius: 14.0, border_w: 1.0, border: .Some(tone(if found { BLUE } else { RIM })), bg: .Some(tone(BAND)), pad: ui.Insets.all(14.0), opacity: if cooling { 0.6 } else { 1.0 } }) }
 
 /// The title of a card and, when there are more of them, which one this is.
-fn card_head(mut v: ui.View<Msg>, title: str, i: u64, n: u64, w: f32) {
+fn card_head(mut v: ui.View<Msg>, title: str, i: u64, n: u64, w: f32, want: str = "", found: bool = false) {
     let count = if n > 1 { "$i of $n" } else { "" }
     let end = if n > 1 { text_w(mut v, count, 12.0) } else { 0.0 }
     v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Start }) { mut v =>
-        v.col("t", ui.Box { w: .Fill, h: .Hug }) { mut v => prose(mut v, "t", title, w - (if n > 1 { end + 11.0 } else { 0.0 }), 14.0, SANS_SEMIBOLD) }
+        v.col("t", ui.Box { w: .Fill, h: .Hug }) { mut v => marked(mut v, "t", title, w - (if n > 1 { end + 11.0 } else { 0.0 }), want, found, 14.0, SANS_SEMIBOLD) }
         if n > 1 { v.row("n", ui.Box { w: px(end), h: px(18.0), align: .Center }) { mut v => say(mut v, "t", count, T2, 12.0) } }
     }
 }
@@ -394,18 +487,22 @@ pub fn glimpse(lines: Vec<Line>, shown: u64) -> Vec<Line> {
 
 /// What the agent wants to do, with everything it would run, and the two answers.
 fn approval_card(mut v: ui.View<Msg>, a: App, s: Session, x: Approval, i: u64, n: u64, w: f32, most: f32, cooling: bool, found: bool) {
-    let st = card_style(mut v, cooling, found)
+    let want = if a.chat_ix(s.id) is .Some(c) { a.chats[c].find ?? "" } else { "" }
     let inner = w - 30.0
+    let lines = asked_lines(a, x, inner)
+    let all = a.opened.contains(card_key(x))
+    let shown = if all { well_rows(lines.len(), std.num.max(most, 120.0)) } else { closed_rows(lines.len(), most) }
+    let cut = shown < lines.len()
+    let part = if all { lines.clone() } else { glimpse(lines, shown) }
+    // The edge only lights up for words that are out of sight.
+    let seen = lower(x.title).contains(lower(want))
+    for k in 0..std.num.min(shown, part.len()) { if !marks_in(part[k], a.widths, want).is_empty() { seen = true } }
+    let st = card_style(mut v, cooling, found && !seen)
     v.col("approval-${x.id}", ui.Box { style: st, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
-        card_head(mut v, if x.title.is_empty() { "${driver_label(s.driver)} wants to go ahead" } else { shown_text(first_line(x.title)) }, i, n, inner)
-        let lines = asked_lines(a, x, inner)
+        card_head(mut v, if x.title.is_empty() { "${driver_label(s.driver)} wants to go ahead" } else { shown_text(first_line(x.title)) }, i, n, inner, want, found)
         if !lines.is_empty() {
             let key = card_key(x)
-            let all = a.opened.contains(key)
-            let shown = well_rows(lines.len(), if all { std.num.max(most, 120.0) } else { 0.0 })
-            if !all { shown = closed_rows(lines.len(), most) }
-            let cut = shown < lines.len()
-            well(mut v, a, "what", if all { lines.clone() } else { glimpse(lines, shown) }, shown)
+            well(mut v, a, "what", part, shown, want, found)
             // Never cut short without saying so.
             if cut || all {
                 let label = if !all { "Show all ${lines.len()} lines" } else if cut { "Scroll to read all ${lines.len()} lines" } else { "Show less" }
@@ -475,24 +572,30 @@ fn question_card(mut v: ui.View<Msg>, a: App, s: Session, chat: Chat, q: Quiz, w
     let at = if mine { chat.quiz.at } else { 0u64 }
     let part = q.parts[at]
     let picks: Vec<str> = if mine { chat.quiz.picks[at].clone() } else { [] }
-    let st = card_style(mut v, cooling, chat.spot == CARD)
+    let want = chat.find ?? ""
+    let found = chat.spot == CARD
+    let st = card_style(mut v, cooling, found && !lower(part.text).contains(lower(want)))
     let inner = w - 30.0
     v.col("question-${q.id}-$at", ui.Box { style: st, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
-        card_head(mut v, part.text, at + 1, q.parts.len(), inner)
+        card_head(mut v, part.text, at + 1, q.parts.len(), inner, want, found)
         let tall: f32 = 0.0
         for o in part.options { tall += (if o.1.is_empty() { 34.0 } else { 50.0 }) + 4.0 }
         if !part.options.is_empty() { v.scroll("options", ui.Box { w: .Fill, h: px(std.num.min(tall - 4.0, std.num.max(most, 100.0))), gap: 4.0 }) { mut v =>
             for i in 0..part.options.len() {
                 let (label, about) = part.options[i].clone()
                 let on = picks.contains(label)
+                // Its key, while that leaves enough room for the answer.
+                let hint = if i < 9 && inner >= 260.0 { a.keys("Alt+${i + 1}") } else { "" }
+                let end = if hint.is_empty() { 0.0 } else { text_w(mut v, hint, 11.5) + 10.0 }
                 let look = ui.Style { radius: 8.0, bg: .Some(tone(if on { FILL2 } else { SEL })), hover_bg: .Some(tone(FILL2)) }
                 press(mut v, "option-$i", label, look, ui.Box { w: .Fill, h: px(if about.is_empty() { 34.0 } else { 50.0 }), gap: 10.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }, on, .Some(.Answer { session: s.id.clone(), i })) { mut v =>
                     if part.many { tick(mut v, a, on) }
                     v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
-                        line(mut v, "a", label, inner - 70.0, T1, 13.0, SANS_MEDIUM)
-                        if !about.is_empty() { line(mut v, "b", about, inner - 70.0, T2, 12.0) }
+                        line(mut v, "a", label, inner - 70.0 - end, T1, 13.0, SANS_MEDIUM)
+                        if !about.is_empty() { line(mut v, "b", about, inner - 70.0 - end, T2, 12.0) }
                     }
                     if on && !part.many { icon(mut v, a, "on", "check", 12.0, T1) }
+                    if !hint.is_empty() { say(mut v, "k", hint, EDGE, 11.5) }
                 }
             }
         } }
@@ -511,14 +614,17 @@ fn question_card(mut v: ui.View<Msg>, a: App, s: Session, chat: Chat, q: Quiz, w
 /// Printable keys come again as text, so they are left alone here. So are the Shell's own shortcuts.
 pub fn edit_reply(move ev: ui.InputEvent, into: Field) -> ui.Reply<Msg> {
     match ev.kind {
-        .Key { key, .. } => if is_typing(key, ev.mods) || is_shell_key(key, ev.mods) || key is .Tab || key is .PageUp || key is .PageDown || (key is .Escape && !(into is .Draft { .. })) || (into is .Draft { .. } && ev.mods.opt && key is .Char { .. }) { return .Pass }
-        .Text { .. } | .Down { .. } => ()
+        .Key { key, .. } => if is_typing(key, ev.mods) || is_shell_key(key, ev.mods) || (key is .Tab && !(into is .Code { .. } && !ev.mods.shift && !ev.mods.ctrl)) || key is .PageUp || key is .PageDown || (key is .Escape && !(into is .Draft { .. })) || (into is .Draft { .. } && ev.mods.opt && key is .Char { .. }) { return .Pass }
+        .Text { .. } => ()
+        // A right click leaves the caret and what is picked alone.
+        .Down { button, .. } => if button != .Left { return .Pass }
         .Move => if into is .Secret { .. } || into is .Token { return .Pass }
         _ => return .Pass
     }
     match into {
         .Secret { session } => .Send(.Secret { session: session.clone(), ev: move ev })
         .Token => .Send(.Token { ev: move ev })
+        .Code { repo } => .Send(.Code { repo: repo.clone(), ev: move ev })
         .Toml { thing } => .Send(.Toml { thing: thing.clone(), ev: move ev })
         .Note { thing } => .Send(.Note { thing: thing.clone(), ev: move ev })
         .Draft { session } => .Send(.Draft { session: session.clone(), ev: move ev })
@@ -533,24 +639,37 @@ fn draw_caret(mut v: ui.View<Msg>, x: f32) {
     v.row("caret", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v => { v.spacer("x", px(x), px(1.0)); v.rect("r", ui.Box { style: bar, w: px(1.5), h: px(18.0) }) } }
 }
 
+/// How strong the place a search is at shows, and the other places it found.
+const HIT_NOW: f32 = 0.55
+const HIT: f32 = 0.18
+pub fn hit_mark(mut v: ui.View<Msg>, n: u64, x: f32, w: f32) {
+    let glow = v.style(ui.Style { bg: .Some(tone(BLUE, HIT)), radius: 2.0 })
+    v.row("hit-$n", ui.Box { w: .Fill, h: .Fill }) { mut v => { v.spacer("x", px(x), px(1.0)); v.rect("r", ui.Box { style: glow, w: px(w), h: .Fill }) } }
+}
+
 /// The text of an editor that wraps, `w` wide, from line `first`. `caret` is whether it has the keyboard.
-pub fn draw_wrapped(mut v: ui.View<Msg>, a: App, e: Edit, w: f32, first: u64, most: u64, caret: bool, rgb: u32 = T1) {
+pub fn draw_wrapped(mut v: ui.View<Msg>, a: App, e: Edit, w: f32, first: u64, most: u64, caret: bool, rgb: u32 = T1, hits: Vec<(u64, u64)> = []) {
     let rows = wrap(a.widths, e.text, w, PROSE, SANS)
     let (from, to) = e.picked()
     let at = row_of(rows, e.at)
     for i in first..std.num.min(first + most, rows.len()) {
         let (a0, b0) = rows[i]
         v.stack_ix(i, ui.Box { w: .Fill, h: px(PROSE_LINE) }) { mut v =>
-            let font = ui.Font.sized(PROSE, SANS)
+            for n in 0..hits.len() {
+                let (h0, h1) = hits[n]
+                if h0 >= b0 || h1 <= a0 || (h0 == from && h1 == to) { continue }
+                let x0 = wide_of(mut v, e.text[a0..std.num.max(h0, a0)], PROSE, SANS)
+                hit_mark(mut v, n, x0, wide_of(mut v, e.text[a0..std.num.min(h1, b0)], PROSE, SANS) - x0)
+            }
             if from != to && from <= b0 && to >= a0 {
-                let x0 = v.measure_text(e.text[a0..std.num.max(from, a0)], font)
-                let x1 = v.measure_text(e.text[a0..std.num.min(to, b0)], font) + (if to > b0 { 4.0 } else { 0.0 })
-                let glow = v.style(ui.Style { bg: .Some(tone(BLUE, 0.3)) })
+                let x0 = wide_of(mut v, e.text[a0..std.num.max(from, a0)], PROSE, SANS)
+                let x1 = wide_of(mut v, e.text[a0..std.num.min(to, b0)], PROSE, SANS) + (if to > b0 { 4.0 } else { 0.0 })
+                let glow = v.style(ui.Style { bg: .Some(tone(BLUE, if hits.is_empty() { 0.3 } else { HIT_NOW })) })
                 if x1 > x0 { v.row("pick", ui.Box { w: .Fill, h: .Fill }) { mut v => { v.spacer("x", px(x0), px(1.0)); v.rect("r", ui.Box { style: glow, w: px(x1 - x0), h: .Fill }) } } }
             }
             v.row("t", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v => say(mut v, "t", e.text[a0..b0], rgb, PROSE) }
             if caret && i == at {
-                draw_caret(mut v, v.measure_text(e.text[a0..e.at], font))
+                draw_caret(mut v, wide_of(mut v, e.text[a0..e.at], PROSE, SANS))
             }
         }
     }
@@ -558,12 +677,12 @@ pub fn draw_wrapped(mut v: ui.View<Msg>, a: App, e: Edit, w: f32, first: u64, mo
 
 /// How wide the names under the message box are, in the order given, when the buttons around them share `room`. The last
 /// ones give way first. One without room for a few letters is left out, and then takes no room for its button either.
-pub fn chat_names(room: f32, wants: Vec<f32>) -> Vec<f32> {
+pub fn chat_names(room: f32, wants: Vec<f32>, pad: f32 = PICK_PAD) -> Vec<f32> {
     let out = [0.0f32 for _ in wants]
     let left = room
     for i in 0..wants.len() {
         if wants[i] <= 0.0 { continue }
-        let most = left - PICK_PAD - PICK_GAP
+        let most = left - pad - PICK_GAP
         if most < std.num.min(wants[i], NAME_MIN) { break }
         out[i] = std.num.min(wants[i], most)
         left = most - out[i]
@@ -583,29 +702,29 @@ fn problem_bar(mut v: ui.View<Msg>, a: App, session: str, problem: str, w: f32) 
 }
 
 /// One of the pickers under the message box. Its menu opens above it.
-fn picker(mut v: ui.View<Msg>, a: App, key: str, label: str, shown: str, name_w: f32, rgb: u32, menu: Menu, live: bool) {
+fn picker(mut v: ui.View<Msg>, a: App, key: str, label: str, shown: str, name_w: f32, rgb: u32, menu: Menu, live: bool, pad: f32) {
     let open = a.menu is .Some(m) && m.kind == menu.kind && m.group == menu.group
     let look = ui.Style { radius: 7.0, bg: if open { .Some(tone(SEL)) } else { .None }, hover_bg: .Some(tone(SEL)) }
-    press(mut v, key, "$label: $shown", look, ui.Box { w: px(name_w + PICK_PAD), h: px(28.0), align: .Center, pad: ui.Insets.xy(PICK_PAD / 2.0, 0.0) }, open, if live { .Some(.OpenMenu { menu: menu.clone() }) } else { .None }, { mut v => line(mut v, "t", shown, name_w, rgb) }, .None, .None, .Some((label.clone(), a.tip == label)))
+    press(mut v, key, "$label: $shown", look, ui.Box { w: px(name_w + pad), h: px(28.0), align: .Center, pad: ui.Insets.xy(PICK_PAD / 2.0, 0.0) }, open, if live { .Some(.OpenMenu { menu: menu.clone() }) } else { .None }, { mut v =>
+        line(mut v, "t", shown, name_w, rgb)
+        // There is more to choose from.
+        if live && pad > PICK_PAD { v.spacer("gap", px(4.0), px(1.0)); icon(mut v, a, "more", "caret-down", 12.0, EDGE) }
+    }, .None, .None, .Some((label.clone(), a.tip == label)))
 }
 const PICK_PAD: f32 = 16.0
+/// The same with an arrow after the name, where there is room for one.
+const PICK_MORE: f32 = 32.0
 /// What is between two of them.
 const PICK_GAP: f32 = 2.0
 
 /// The button that ends a turn, by its name when the pointer rests on it.
 pub const STOP_TIP: str = "Stop  Esc"
 
-/// Ends the turn. It is the main button until something is written, and then stands quietly beside Send. While a card
-/// waits for an answer it is only a word, because the answer is what matters then.
-fn stop_button(mut v: ui.View<Msg>, a: App, session: str, main: bool, carded: bool) {
-    if carded {
-        let w = button_w(mut v, "Stop")
-        press(mut v, "stop", "Stop", ui.Style { radius: 8.0, hover_bg: .Some(tone(SEL)) }, ui.Box { w: px(w), h: px(30.0), align: .Center, justify: .Center }, false, .Some(.Stop { session: session.clone() }), { mut v => say(mut v, "t", "Stop", T2, 13.0, SANS_MEDIUM) }, .None, .None, .Some((STOP_TIP.clone(), a.tip == STOP_TIP)))
-        return
-    }
-    let look = ui.Style { radius: 16.0, bg: if main { .Some(tone(T1)) } else { .None }, hover_bg: .Some(tone(if main { 0xffffffu32 } else { SEL })) }
+/// Ends the turn. It always looks the same and is always in the same place, right before Send.
+fn stop_button(mut v: ui.View<Msg>, a: App, session: str) {
+    let look = ui.Style { radius: 16.0, bg: .Some(tone(FILL2)), hover_bg: .Some(tone(FILL3)) }
     press(mut v, "stop", "Stop", look, ui.Box { w: px(32.0), h: px(32.0), align: .Center, justify: .Center }, false, .Some(.Stop { session: session.clone() }), { mut v =>
-        let square = v.style(ui.Style { radius: 2.0, bg: .Some(tone(if main { BG } else { T2 })) })
+        let square = v.style(ui.Style { radius: 2.0, bg: .Some(tone(T1)) })
         v.rect("i", ui.Box { style: square, w: px(10.0), h: px(10.0) })
     }, .None, .None, .Some((STOP_TIP.clone(), a.tip == STOP_TIP)))
 }
@@ -622,6 +741,7 @@ fn composer(a: App, mut v: ui.View<Msg>, s: Session, chat: Chat, group: u64, wid
         let rows = wrap(a.widths, chat.draft.text, box_w - DRAFT_PAD * 2.0, PROSE, SANS).len()
         let first = first_row(chat.draft, a.widths, box_w)
         let shown_rows = std.num.min(rows, DRAFT_ROWS)
+        draw_chips(mut v, a, s.id, chat.files, box_w)
         let clip = v.style(ui.Style { clip_children: true })
         v.stack("say", ui.Box { style: clip, w: .Fill, h: px(shown_rows.to_f32() * PROSE_LINE + DRAFT_PAD * 2.0) }) { mut v =>
             v.describe(0u8, "Message")
@@ -632,46 +752,87 @@ fn composer(a: App, mut v: ui.View<Msg>, s: Session, chat: Chat, group: u64, wid
                 } } } else { draw_wrapped(mut v, a, chat.draft, box_w - DRAFT_PAD * 2.0, first, DRAFT_ROWS, has_keys, if sending { T2 } else { T1 }) }
             }
         }
-        v.on_input { move ev => if a.covered() { ui.Reply.Pass } else { edit_reply(move ev, .Draft { session: s.id.clone() }) } }
+        let naming = !a.mentions(s.id).is_empty()
+        v.on_input { move ev =>
+            if a.covered() { return ui.Reply.Pass }
+            // Tab takes the file that is picked. Otherwise it goes on to the next button.
+            if naming && ev.kind is .Key { key, .. } && key is .Tab && !ev.mods.shift { return ui.Reply.Send(Msg.Draft { session: s.id.clone(), ev: move ev }) }
+            edit_reply(move ev, .Draft { session: s.id.clone() })
+        }
         v.row("tools", ui.Box { w: .Fill, h: px(32.0), gap: PICK_GAP, align: .Center }) { mut v =>
             let running = a.can_stop(s)
             let is_fresh = a.fresh is .Some(f) && f.id == s.id
             let (mode_name, _) = mode_mark(s.mode)
             let effort = if a.efforts(s).is_empty() { "" } else { effort_label(s.effort) }
-            let model = "${a.model_label(s)}${if effort.is_empty() { "" } else { " $effort" }}"
-            let folder = if s.cwd.is_empty() { "Folder" } else { file_name(s.cwd) }
+            let end = if effort.is_empty() { "" } else { " $effort" }
+            let model = "${a.agent_label(s)}$end"
+            let folder = if s.cwd.is_empty() { "Folder" } else if s.worktree { "${file_name(s.cwd)}, new worktree" } else { file_name(s.cwd) }
+            let pad = if w >= ROOMY { PICK_MORE } else { PICK_PAD }
             let online: u64 = 0
             for d in a.world.devices { if d.online { online += 1 } }
             let device = if online > 1 && !is_fresh && !s.device.is_empty() { a.world.device_name(s.device) } else { "" }
             // What it may do always shows, so it takes its room first.
-            let wants = [text_w(mut v, mode_name), text_w(mut v, model), text_w(mut v, folder), text_w(mut v, device)]
-            let empty = chat.draft.text.trim().is_empty()
+            let empty = chat.draft.text.trim().is_empty() && chat.files.is_empty()
             let go = !empty && !sending
             // How wide the buttons at the end are.
-            let stop_w = if !running { 0.0 } else if carded { button_w(mut v, "Stop") } else { 32.0 }
-            let ends = stop_w + (if !running || go { 32.0 } else { 0.0 }) + (if running && go { 2.0 } else { 0.0 })
-            let names = chat_names(w - 14.0 - ends - PICK_GAP, [wants[0], wants[1], wants[2], if device.is_empty() { 0.0 } else { wants[3] }])
-            let x = r.x + std.num.max((r.w - wide) / 2.0, 0.0) + 19.0
+            let ends = if running { 64.0 + PICK_GAP * 3.0 } else { 32.0 }
+            // In a narrow pane there is only room to add it to the queue.
+            let now_w = if running && go && !carded && w >= NOW_FROM { button_w(mut v, "Send now") + PICK_GAP * 2.0 } else { 0.0 }
+            let room = w - 14.0 - ends - now_w - PICK_GAP - ATTACH_W
+            let wants: Vec<f32> = [text_w(mut v, mode_name), text_w(mut v, model), text_w(mut v, folder), if device.is_empty() { 0.0 } else { text_w(mut v, device) }]
+            // The model says more than the agent it runs in, so without room for both only the model stays.
+            if wants[0] + wants[1] + (pad + PICK_GAP) * 2.0 > room { let parts = a.agent_label(s).split(" · "); model = "${parts[parts.len() - 1]}$end"; wants[1] = text_w(mut v, model) }
+            if wants[0] + wants[1] + (pad + PICK_GAP) * 2.0 > room && model.starts_with("Claude Code") { model = "Claude$end"; wants[1] = text_w(mut v, model) }
+            let names = chat_names(room, wants, pad)
+            let x = r.x + std.num.max((r.w - wide) / 2.0, 0.0) + 19.0 + ATTACH_W
             // Above the whole box, so that a menu never covers what is written in it.
-            let y = r.y + r.h - 12.0 - 7.0 - 32.0 - 4.0 - (shown_rows.to_f32() * PROSE_LINE + DRAFT_PAD * 2.0) - 7.0 - 6.0
+            let y = over_composer(a, chat, r).1
             let menu = Menu { kind: .Model, group, x, y: .Some(y), up: true, session: s.id.clone() }
             let used: f32 = 0.0
             // While a card waits, what matters is the answer.
             if !carded {
-            if names[1] > 0.0 { picker(mut v, a, "model", "Agent and model", model, names[1], T1, menu, true); used += names[1] + PICK_PAD + PICK_GAP }
-            picker(mut v, a, "mode", "What it may do without asking", mode_name, names[0], T2, Menu { kind: .Mode, x: x + used, ..menu.clone() }, true)
-            used += names[0] + PICK_PAD + PICK_GAP
-            if names[2] > 0.0 { picker(mut v, a, "folder", if running { "Stop the active turn before changing the folder" } else { "Project folder" }, folder, names[2], T2, Menu { kind: .Folder, x: x + used, ..menu.clone() }, !running); used += names[2] + PICK_PAD + PICK_GAP }
-            if names[3] > 0.0 && !device.is_empty() { picker(mut v, a, "hand", if running { "Stop the active turn before moving" } else { "Move to another device" }, device, names[3], T2, Menu { kind: .Device, x: x + used, ..menu.clone() }, !running) }
+            icon_button(mut v, a, "attach", "plus", "Attach a file", false, .Attach { session: s.id.clone() })
+            if names[1] > 0.0 { picker(mut v, a, "model", "Agent and model", model, names[1], T1, menu, true, pad); used += names[1] + pad + PICK_GAP }
+            picker(mut v, a, "mode", "What it may do without asking", mode_name, names[0], T2, Menu { kind: .Mode, x: x + used, ..menu.clone() }, true, pad)
+            used += names[0] + pad + PICK_GAP
+            if names[2] > 0.0 { picker(mut v, a, "folder", if running { "Stop the active turn before changing the folder" } else { "Project folder" }, folder, names[2], T2, Menu { kind: .Folder, x: x + used, ..menu.clone() }, !running, pad); used += names[2] + pad + PICK_GAP }
+            if names[3] > 0.0 && !device.is_empty() { picker(mut v, a, "hand", if running { "Stop the active turn before moving" } else { "Move to another device" }, device, names[3], T2, Menu { kind: .Device, x: x + used, ..menu.clone() }, !running, pad) }
             }
             v.space()
-            if running { stop_button(mut v, a, s.id, !go, carded) }
-            if !running || go {
+            if now_w > 0.0 {
+                let tip = "Stop the active turn and send this"
+                press(mut v, "now", "Send now", ui.Style { radius: 16.0, bg: .Some(tone(FILL)), hover_bg: .Some(tone(FILL2)) }, ui.Box { w: px(now_w - PICK_GAP * 2.0), h: px(32.0), align: .Center, justify: .Center }, false, .Some(.SendNow { session: s.id.clone() }), { mut v => say(mut v, "t", "Send now", T1, 13.0, SANS_MEDIUM) }, .None, .None, .Some((tip.clone(), a.tip == tip)))
+                v.spacer("after-now", px(PICK_GAP), px(1.0))
+            }
+            if running { stop_button(mut v, a, s.id); v.spacer("after-stop", px(PICK_GAP), px(1.0)) }
+            {
                 let up = ui.Style { radius: 16.0, bg: .Some(tone(if go { T1 } else { FILL })), hover_bg: .Some(tone(if go { 0xffffffu32 } else { FILL })) }
                 press(mut v, "up", if sending { "Sending" } else if asked { "Answer" } else { "Send" }, up, ui.Box { w: px(32.0), h: px(32.0), align: .Center, justify: .Center }, false, .Some(.Send { session: s.id.clone() })) { mut v => if sending { pulse(mut v, a, "wait", T2) } else { icon(mut v, a, "i", "arrow-up", 16.0, if go { BG } else { T2 }) } }
             }
         }
     }
+}
+
+/// In place of the message box, for someone who can only look.
+fn read_only(mut v: ui.View<Msg>, a: App, s: Session, w: f32) {
+    let st = v.style(ui.Style { radius: 14.0, border_w: 1.0, border: .Some(tone(RIM)), pad: ui.Insets.xy(14.0, 12.0) })
+    v.col("read-only", ui.Box { style: st, w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+        say(mut v, "t", "Read only", T1, 13.0, SANS_MEDIUM)
+        prose(mut v, "why", "You can follow this session. Only its editors can send messages${if needs_you(s) { " and answer what it asks" } else { "" }}.", w - 30.0, 13.0, SANS, T2)
+    }
+}
+
+/// How wide the message box is before "Send now" shows beside its arrow.
+const NOW_FROM: f32 = 420.0
+/// The button that attaches a file, with the space after it.
+const ATTACH_W: f32 = 30.0
+
+/// Where something right over the message box starts and ends, and how wide the box is.
+pub fn over_composer(a: App, chat: Chat, r: Rect) -> (f32, f32, f32) {
+    let wide = std.num.min(std.num.max(r.w, 124.0), CHAT_W)
+    let box_w = wide - 38.0
+    let rows = std.num.min(wrap(a.widths, chat.draft.text, box_w - DRAFT_PAD * 2.0, PROSE, SANS).len(), DRAFT_ROWS)
+    (r.x + std.num.max((r.w - wide) / 2.0, 0.0) + 12.0, r.y + r.h - 12.0 - 7.0 - 32.0 - 4.0 - (rows.to_f32() * PROSE_LINE + DRAFT_PAD * 2.0) - chips_h(a.widths, chat.files, box_w) - 7.0 - 6.0, wide - 24.0)
 }
 
 /// What the message box is for right now.
@@ -740,33 +901,14 @@ pub fn draw_chat(a: App, mut v: ui.View<Msg>, session: str, group: u64, r: Rect)
             let from = top - SPARE
             let to = top + r.h + SPARE
             v.scroll("turns", ui.Box { w: .Fill, h: .Fill, pad: middle(r.w, w, CHAT_PAD) }) { mut v => {
-                v.col("in", ui.Box { w: px(w), h: px(page.h) }) { mut v =>
-                    let cursor: f32 = 0.0
-                    for b in page.blocks {
-                        if b.y + b.h < from || b.y > to { continue }
-                        v.spacer("gap-${b.key}", px(1.0), px(b.y - cursor))
-                        v.row(b.key, ui.Box { w: .Fill, h: px(b.h) }) { mut v =>
-                            let left: f32 = b.x
-                            if b.bars > 0 {
-                                let bar = v.style(ui.Style { bg: .Some(tone(FILL3)), radius: 1.0 })
-                                v.spacer("in", px(std.num.max(left - 14.0, 0.0)), px(1.0))
-                                v.rect("bar", ui.Box { style: bar, w: px(3.0), h: .Fill })
-                                v.spacer("out", px(11.0), px(1.0))
-                            } else if left > 0.0 { v.spacer("in", px(left), px(1.0)) }
-                            v.stack("block", ui.Box { w: px(b.w), h: .Fill }) { mut v =>
-                                let found = chat.spot == b.key
-                                if found && !(b.kind is .Queued { .. }) { v.rect("spot", ui.Box { style: v.style(ui.Style { radius: 7.0, bg: .Some(tone(BLUE, 0.12)) }), w: .Fill, h: .Fill }) }
-                                draw_block(mut v, a, s, b, from - b.y, to - b.y, chat.pick, found)
-                            }
-                        }
-                        cursor = b.y + b.h
-                    }
-                }
+                draw_page(mut v, a, s, page, w, from, to, chat.pick, chat.spot, if chat.find is .Some(_) { a.found_in(s.id) } else { [] })
                 let picking = chat.pick is .Some(k) && k.live
                 v.on_input { move ev => match ev.kind {
                     .Move if !picking => { let on = block_under(page, ev.y); if on == a.hot { ui.Reply.Pass } else { ui.Reply.Send(Msg.Over { key: on }) } }
                     .Leave => if a.hot.is_empty() { ui.Reply.Pass } else { ui.Reply.Send(Msg.Over { key: "" }) }
-                    .Down { button, .. } => if button == .Left { ui.Reply.Send(Msg.Read { session: s.id.clone(), ev: move ev }) } else { ui.Reply.Pass }
+                    .Down { button, .. } => if button == .Left { ui.Reply.Send(Msg.Read { session: s.id.clone(), ev: move ev }) } else if button == .Right && !a.message_rows(s.id, block_under(page, ev.y)).is_empty() {
+                        ui.Reply.Send(Msg.OpenMenu { menu: Menu { kind: .Message, group, x: ev.rect.x + ev.x, y: .Some(ev.rect.y + ev.y), session: s.id.clone(), about: block_under(page, ev.y) } })
+                    } else { ui.Reply.Pass }
                     .Move | .Up { .. } | .Cancel => if picking { ui.Reply.Send(Msg.Read { session: s.id.clone(), ev: move ev }) } else { ui.Reply.Pass }
                     .Text { .. } => ui.Reply.Send(Msg.Read { session: s.id.clone(), ev: move ev })
                     .Key { key, .. } => if key is .End || (key is .Char { ch } && (ch == 'c' || ch == 'C' || ch == 'a') && (ev.mods.cmd || ev.mods.ctrl)) { ui.Reply.Send(Msg.Read { session: s.id.clone(), ev: move ev }) } else { ui.Reply.Pass }
@@ -776,7 +918,7 @@ pub fn draw_chat(a: App, mut v: ui.View<Msg>, session: str, group: u64, r: Rect)
             if place is .Some(x) {
                 draw_scrollbar(mut v, x)
                 if x.most - x.top > 80.0 {
-                    v.col("latest", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 16.0, bottom: 8.0 } }) { mut v =>
+                    v.col("latest", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 8.0 } }) { mut v =>
                         let look = ui.Style { radius: 16.0, border_w: 1.0, border: .Some(tone(RIM)), bg: .Some(tone(POP)), hover_bg: .Some(tone(FILL)) }
                         press(mut v, "go", "Jump to latest", look, ui.Box { w: px(32.0), h: px(32.0), align: .Center, justify: .Center }, false, .Some(.ToEnd), { mut v => icon(mut v, a, "i", "arrow-down", 16.0, T1) }, .None, .None, .Some(("Jump to latest", a.tip == "Jump to latest")))
                     }
@@ -785,7 +927,8 @@ pub fn draw_chat(a: App, mut v: ui.View<Msg>, session: str, group: u64, r: Rect)
         }
         v.col("foot", ui.Box { w: px(wide), h: .Hug, gap: 8.0, pad: ui.Insets { left: 12.0, top: 4.0, right: 12.0, bottom: 12.0 } }) { mut v =>
             let most = card_most(r.h)
-            if s.ask is .Some(ask) { ask_card(mut v, a, s, ask, chat.secret, w, a.has_keys(group), chat.spot == CARD) }
+            if !a.can_send(s) { read_only(mut v, a, s, wide - 24.0); return }
+            if s.ask is .Some(ask) { ask_card(mut v, a, s, ask, chat.secret, w, a.has_keys(group), chat.find ?? "", chat.spot == CARD) }
             let open: Vec<u64> = []
             for n in 0..s.approvals.len() { if !chat.answered.contains(s.approvals[n].id) { open.push(n) } }
             let cooling = a.now < chat.card_at + CARD_WAIT
@@ -793,6 +936,33 @@ pub fn draw_chat(a: App, mut v: ui.View<Msg>, session: str, group: u64, r: Rect)
             if !chat.problem.is_empty() { problem_bar(mut v, a, s.id, chat.problem, wide - 24.0) }
             // While a secret is asked for, its field is the only place to type.
             if s.ask is .None { composer(a, mut v, s, chat, group, wide, r) }
+        }
+    }
+}
+
+/// The blocks of a page between two heights.
+pub fn draw_page(mut v: ui.View<Msg>, a: App, s: Session, page: Page, w: f32, from: f32, to: f32, pick: Option<Pick>, spot: str, hits: Vec<Hit> = []) {
+    v.col("in", ui.Box { w: px(w), h: px(page.h) }) { mut v =>
+        let cursor: f32 = 0.0
+        for b in page.blocks {
+            if b.y + b.h < from || b.y > to { continue }
+            v.spacer("gap-${b.key}", px(1.0), px(b.y - cursor))
+            v.row(b.key, ui.Box { w: .Fill, h: px(b.h) }) { mut v =>
+                let left: f32 = b.x
+                if b.bars > 0 {
+                    let bar = v.style(ui.Style { bg: .Some(tone(FILL3)), radius: 1.0 })
+                    v.spacer("in", px(std.num.max(left - 14.0, 0.0)), px(1.0))
+                    v.rect("bar", ui.Box { style: bar, w: px(3.0), h: .Fill })
+                    v.spacer("out", px(11.0), px(1.0))
+                } else if left > 0.0 { v.spacer("in", px(left), px(1.0)) }
+                v.stack("block", ui.Box { w: px(b.w), h: .Fill }) { mut v =>
+                    let found = spot == b.key
+                    let one = found || hits.any({ h => !h.key.is_empty() && h.key == b.key })
+                    if one && !(b.kind is .Queued { .. }) { v.rect("spot", ui.Box { style: v.style(ui.Style { radius: 7.0, bg: .Some(tone(BLUE, if found { 0.3 } else { 0.1 })) }), w: .Fill, h: .Fill }) }
+                    draw_block(mut v, a, s, b, from - b.y, to - b.y, pick, found, hits)
+                }
+            }
+            cursor = b.y + b.h
         }
     }
 }

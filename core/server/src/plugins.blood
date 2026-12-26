@@ -18,7 +18,7 @@ priv fn learn_types(app: AppServer) needs { std.sys.Clock } {
     let types: Map<str, TypeShape> = Map.new()
     for t in loaded.registry.things {
         types.insert(t.type_id.clone(), TypeShape {
-            is_workspace: t.is_workspace_type, leaf: t.leaf, permissions: t.permissions.clone(),
+            is_workspace: t.is_workspace_type, leaf: t.leaf, plugin_id: t.plugin_id.clone(), permissions: t.permissions.clone(),
             calls: [m.name.clone() for m in t.methods],
             tools: [x.name.clone() for x in loaded.registry.tools if x.thing_type == t.type_id],
             pages: loaded.registry.page(t.type_id).is_some(),

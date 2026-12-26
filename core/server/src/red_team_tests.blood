@@ -588,7 +588,7 @@ test "whoever takes a device's old name gets nothing that ran on it" {
                 }
                 keep_name(app, chat, "reused-mac")?
                 assert act(bob, "session.config", chat, "\"mode\":\"full-access\",\"cwd\":\"/\"").status == 403
-                assert act(bob, "session.send", chat, "\"text\":\"Go\"").status == 200 && shown_queue(bob, chat).contains("someone else's device")
+                assert act(bob, "session.send", chat, "\"text\":\"Go\"").status == 403 && shown_queue(bob, chat) == ""
                 assert text_at(session_in(bob, chat), "device") == .Some("reused-mac")
                 // Bob's own work on it is fine, and Alice can move theirs.
                 assert act(bob, "session.new", ptc, "\"device\":\"reused-mac\"").status == 200

@@ -41,6 +41,10 @@ pub const SANS_BOLD: u8 = ui.FACE_USER + 3
 pub const ITALIC: u8 = ui.FACE_USER + 4
 pub const DISPLAY: u8 = ui.FACE_USER + 5
 pub const MONO: u8 = ui.FACE_USER + 6
+/// What the computer itself has for the letters that the Shell's own fonts lack. Any of them may be missing.
+pub const FAR_EAST: u8 = ui.FACE_USER + 7
+pub const EMOJI: u8 = ui.FACE_USER + 8
+pub const SIGNS: u8 = ui.FACE_USER + 9
 /// A conversation is easier to read when its lines aren't as long as the window.
 pub const CHAT_W: f32 = 752.0
 pub const BAND_H: f32 = 44.0
@@ -69,9 +73,53 @@ fn ink(mut v: ui.View<Msg>, rgb: u32, size: f32, face: u8) -> ui.StyleId {
     v.style(ui.Style { color: .Some(tone(rgb)), font: ui.Font.sized(size, face) })
 }
 
+fn on_mac() -> bool { ui.terminal.HostPlatform.current() is .MacOs }
+
+/// The parts of a text and the face each is drawn with. Linux has no way to find the font of a letter by itself, so
+/// Chinese, Japanese and Korean letters, emoji and signs get faces of their own. A Mac finds them on its own.
+pub fn faced(s: str, face: u8, is_mac: bool = on_mac()) -> Vec<(str, u8)> {
+    let out: Vec<(str, u8)> = []
+    if is_mac { return [(s.clone(), face)] }
+    let from: u64 = 0
+    let now = face
+    let at: u64 = 0
+    while at < s.len() {
+        // Latin letters are one or two bytes, and most text has nothing else.
+        if s.byte(at) < 0xe1 { if now != face { if at > from { out.push((s[from..at].clone(), now)) }; from = at; now = face }; at += 1; while !s.is_char_boundary(at) { at += 1 }; continue }
+        let d = std.text.decode_char(s, at)
+        // What joins two emoji, or says how one looks, stays with it.
+        let next = if d.c == 0x200d || (d.c >= 0xfe00 && d.c <= 0xfe0f) { now } else { face_of(d.c, face) }
+        if next != now { if at > from { out.push((s[from..at].clone(), now)) }; from = at; now = next }
+        at += d.len
+    }
+    if from < s.len() || out.is_empty() { out.push((s[from..s.len()].clone(), now)) }
+    out
+}
+/// The face that has a letter which the Shell's own fonts lack.
+pub fn face_of(ch: u32, face: u8) -> u8 {
+    if (ch >= 0x1100 && ch < 0x1200) || (ch >= 0x2e80 && ch < 0xa4d0) || (ch >= 0xac00 && ch < 0xd7b0) || (ch >= 0xf900 && ch < 0xfb00) || (ch >= 0xfe30 && ch < 0xfe50) || (ch >= 0xff00 && ch < 0xfff0) || (ch >= 0x20000 && ch < 0x32000) { return FAR_EAST }
+    if ch >= 0x1f000 && ch < 0x1fc00 { return EMOJI }
+    if (ch >= 0x2600 && ch < 0x27c0) || (ch >= 0x2b00 && ch < 0x2c00) || (ch >= 0x2300 && ch < 0x2400) { return SIGNS }
+    face
+}
+/// How wide a text is, every letter in the face it is drawn with.
+pub fn wide_of(mut v: ui.View<Msg>, s: str, size: f32, face: u8) -> f32 {
+    let sum: f32 = 0.0
+    for (part, f) in faced(s, face) { sum += v.measure_text(part, ui.Font.sized(size, f)) }
+    sum
+}
+/// One line of text, `w` wide, in as many faces as it needs.
+fn text_line(mut v: ui.View<Msg>, key: str, s: str, w: ui.Sizing, rgb: u32, size: f32, face: u8) {
+    let parts = faced(s, face)
+    if parts.len() == 1 { v.text_box(key, s, w, px(line_h(size)), ink(mut v, rgb, size, parts[0].1)); return }
+    v.row(key, ui.Box { w, h: px(line_h(size)), align: .Center }) { mut v => for i in 0..parts.len() { v.text_box("$i", parts[i].0, .Hug, px(line_h(size)), ink(mut v, rgb, size, parts[i].1)) } }
+}
+
 pub fn say(mut v: ui.View<Msg>, key: str, s: str, rgb: u32 = T1, size: f32 = 13.0, face: u8 = SANS) {
-    let st = ink(mut v, rgb, size, face)
-    if s.contains("\n") { v.text(key, s, st) } else { v.text_box(key, s, .Hug, px(line_h(size)), st) }
+    if !s.contains("\n") { text_line(mut v, key, s, .Hug, rgb, size, face); return }
+    if faced(s, face).len() == 1 { v.text(key, s, ink(mut v, rgb, size, face)); return }
+    let lines = s.split("\n")
+    v.col(key, ui.Box { w: .Hug, h: .Hug }) { mut v => for i in 0..lines.len() { text_line(mut v, "$i", lines[i], .Hug, rgb, size, face) } }
 }
 
 /// How tall one line is. An even number, so that in the middle of a row it never lands on half a pixel, which cut
@@ -80,28 +128,28 @@ fn line_h(size: f32) -> f32 { (size * 0.6).ceil() * 2.0 }
 
 /// One line that gives way to its neighbours, cut with an ellipsis when it doesn't fit.
 pub fn line(mut v: ui.View<Msg>, key: str, s: str, space: f32, rgb: u32 = T1, size: f32 = 13.0, face: u8 = SANS) {
-    let font = ui.Font.sized(size, face)
-    let st = ink(mut v, rgb, size, face)
     let room = std.num.max(space, 0.0)
-    if v.measure_text(s, font) <= room { v.text_box(key, s, px(room), px(line_h(size)), st); return }
+    if wide_of(mut v, s, size, face) <= room { text_line(mut v, key, s, px(room), rgb, size, face); return }
     let cut = s.len()
     let shown = ""
     while cut > 0 {
         cut = s.floor_char_boundary(cut - 1)
         shown = "${s[0..cut]}…"
-        if v.measure_text(shown, font) <= room { break }
+        if wide_of(mut v, shown, size, face) <= room { break }
     }
-    v.text_box(key, shown, px(room), px(line_h(size)), st)
+    text_line(mut v, key, shown, px(room), rgb, size, face)
 }
 
 /// How wide `s` is on one line, with a little to spare so that rounding never cuts it.
-pub fn text_w(mut v: ui.View<Msg>, s: str, size: f32 = 13.0, face: u8 = SANS) -> f32 { v.measure_text(s, ui.Font.sized(size, face)).ceil() + 1.0 }
+pub fn text_w(mut v: ui.View<Msg>, s: str, size: f32 = 13.0, face: u8 = SANS) -> f32 { wide_of(mut v, s, size, face).ceil() + 1.0 }
 
 /// Text over several lines. Blood's own wrapping can reserve one line too few and drop the last words,
 /// so the lines are broken here.
-pub fn prose(mut v: ui.View<Msg>, key: str, s: str, room: f32, size: f32 = 13.0, face: u8 = SANS, rgb: u32 = T1) {
-    let font = ui.Font.sized(size, face)
-    let space = v.measure_text(" ", font)
+pub fn prose(mut v: ui.View<Msg>, key: str, s: str, room: f32, size: f32 = 13.0, face: u8 = SANS, rgb: u32 = T1) { say(mut v, key, broken(mut v, s, room, size, face), rgb, size, face) }
+
+/// Text with an end of the line wherever it runs out of `room`.
+pub fn broken(mut v: ui.View<Msg>, s: str, room: f32, size: f32, face: u8) -> str {
+    let space = v.measure_text(" ", ui.Font.sized(size, face))
     let out = ""
     let first = true
     for para in s.split("\n") {
@@ -109,7 +157,7 @@ pub fn prose(mut v: ui.View<Msg>, key: str, s: str, room: f32, size: f32 = 13.0,
         first = false
         let used: f32 = 0.0
         for word in para.split(" ") {
-            let w = v.measure_text(word, font)
+            let w = wide_of(mut v, word, size, face)
             if used > 0.0 && used + space + w > room { out.push("\n"); used = 0.0 }
             if used > 0.0 { out.push(" "); used += space }
             if w <= room { out.push(word); used += w; continue }
@@ -120,14 +168,14 @@ pub fn prose(mut v: ui.View<Msg>, key: str, s: str, room: f32, size: f32 = 13.0,
                 while !word.is_char_boundary(end) { end += 1 }
                 let one: view str = word[i..end]
                 let letter = one.to_owned()
-                let lw = v.measure_text(letter, font)
+                let lw = wide_of(mut v, letter, size, face)
                 if used + lw > room { out.push("\n"); used = 0.0 }
                 out.push(letter)
                 used += lw
             }
         }
     }
-    say(mut v, key, out, rgb, size, face)
+    out
 }
 
 pub fn code(mut v: ui.View<Msg>, key: str, s: str, rgb: u32 = T2, size: f32 = 11.5) { say(mut v, key, s, rgb, size, MONO) }
@@ -245,9 +293,9 @@ pub fn entry(mut v: ui.View<Msg>, key: str, hint: str, text: str, h: f32, size: 
 /// A button with no fill, for the way out.
 /// What a quiet button has on either side of its word.
 pub const QUIET_PAD: f32 = 12.0
-pub fn quiet(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg) {
+pub fn quiet(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg, on: bool = false) {
     let w = button_w(mut v, label)
-    press(mut v, key, label, ui.Style { radius: 8.0, hover_bg: .Some(tone(FILL)) }, ui.Box { w: px(w), h: px(30.0), align: .Center, justify: .Center }, false, .Some(move msg)) { mut v => say(mut v, "t", label, T2, 13.0, SANS_MEDIUM) }
+    press(mut v, key, label, ui.Style { radius: 8.0, bg: if on { .Some(tone(FILL)) } else { .None }, hover_bg: .Some(tone(FILL)) }, ui.Box { w: px(w), h: px(30.0), align: .Center, justify: .Center }, on, .Some(move msg)) { mut v => say(mut v, "t", label, if on { T1 } else { T2 }, 13.0, SANS_MEDIUM) }
 }
 
 /// What people call a kind of Thing.
@@ -276,9 +324,10 @@ pub fn icon_pairs() -> Vec<(str, u32)> {
     out.push(("arrow-up", BG))
     out.push(("check", BG))
     out.push(("warning", BAD))
-    for name in ["arrow-clockwise", "arrow-down", "arrow-left", "arrow-right", "arrow-up", "caret-down", "check", "copy", "desktop-tower", "dots-three", "gear-six", "laptop", "magnifying-glass", "plus", "sidebar-simple", "x"] { out.push((name.clone(), T2)) }
+    for name in ["arrow-clockwise", "arrow-down", "arrow-left", "arrow-right", "arrow-up", "caret-down", "check", "copy", "desktop-tower", "dots-three", "gear-six", "laptop", "magnifying-glass", "pencil-simple", "plus", "sidebar-simple", "trash", "x"] { out.push((name.clone(), T2)) }
     for name in ["arrow-down", "check", "caret-right"] { out.push((name.clone(), T1)) }
     for name in ["caret-down", "caret-right"] { out.push((name.clone(), EDGE)) }
+    for name in ["file", "file-text"] { out.push((name.clone(), T2)) }
     out.push(("arrow-left", FILL3))
     out.push(("arrow-right", FILL3))
     out

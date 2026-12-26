@@ -7,7 +7,7 @@ const TEAM: str = r#"{"user":{"name":"Andre"},
 "things":[],"members":[],"grants":[],"widgets":[],
 "devices":[{"id":"linux","name":"Linux Box","os":"linux","online":true,"fingerprint":"A"},{"id":"mac","name":"MacBook Air","os":"macos","online":false,"fingerprint":"B"}],
 "catalog":[
- {"device":"linux","driver":"claude-code","title":"Claude Code","ready":true,"problem":"","default_model":"opus","modes":["approval-required","full-access","plan"],
+ {"device":"linux","driver":"claude-code","title":"Claude Code","ready":true,"problem":"","default_model":"opus","modes":["approval-required","full-access","auto-accept-edits"],
   "models":[{"id":"opus","title":"Opus","efforts":["low","high"]},{"id":"sonnet","title":"Sonnet","efforts":[]}]},
  {"device":"linux","driver":"codex","title":"Codex","ready":false,"problem":"Codex isn't signed in","modes":["full-access"],"models":[]}],
 "sessions":[
@@ -62,6 +62,13 @@ fn Host.value(t: Host, label: str) -> str {
     std.hot.box_put<Phone>(t.h, move p)
     out
 }
+/// The text a field holds. One that isn't typed in says that it is a field, because Blood draws it as a button.
+fn Host.typed(t: Host, label: str) -> str {
+    let says = t.value(label)
+    if says == TEXT_FIELD { return "" }
+    let end = ", $TEXT_FIELD"
+    if says.ends_with(end) { says[0..says.len() - end.len()].clone() } else { says }
+}
 fn Host.disabled(t: Host, label: str) -> bool {
     let p = std.hot.box_take<Phone>(t.h)
     let bytes = p.surface.window.a11y.curr.name_bytes()
@@ -75,9 +82,10 @@ fn Host.with(mut t: Host, json: str) -> bool needs { ui.WindowHost } { t.world(j
 test "what needs a person comes first, and in each workspace what works, then the newest" {
     provide { ui.WindowHost } {
         let t = Host.team()
-        assert t.top("Needs you") < t.top("Deploy") && t.top("Deploy") < t.top("Home")
-        assert t.top("Home") < t.top("Old idea") && t.top("Old idea") < t.top("Broken") && t.top("Broken") < t.top("Read me")
-        assert t.top("Read me") < t.top("ptc") && t.top("Claims") < t.top("Match receipts")
+        // One that failed needs someone too, after the ones that wait for an answer.
+        assert t.top("Needs you") < t.top("Deploy") && t.top("Deploy") < t.top("Broken") && t.top("Broken") < t.top("Home") && t.count("Broken") == 1
+        assert t.top("Home") < t.top("Old idea") && t.top("Old idea") < t.top("Read me")
+        assert t.top("Read me") < t.top("Claims") && t.top("Claims") < t.top("Match receipts")
         // One word says how each is doing.
         for (name, word) in [("Deploy", "2 requests"), ("Match receipts", "Working"), ("Broken", "Failed"), ("Old idea", "1h")] { assert t.value(name) == word }
         t.tap("Home")
@@ -89,7 +97,7 @@ test "what needs a person comes first, and in each workspace what works, then th
 test "ranking puts secrets and approvals first and keeps the server's order without times" {
     let w = World.read(std.json.Value.parse(TEAM)?)?
     let (needs, working, rest) = w.ranked()
-    assert needs == [2] && working == [1] && rest == [0, 3, 4]
+    assert needs == [2, 3] && working == [1] && rest == [0, 4]
     for i in 0..w.sessions.len() { w.sessions[i].updated_at = 0 }
     w.sessions[3].ask = .Some(Ask { id: "k", label: "Key", allow: "" })
     let (needs, _, rest) = w.ranked()
@@ -137,9 +145,8 @@ test "New session: the prompt comes first, and Start makes the session and sends
         assert t.field().contains("First message") && t.top("What should it do?") < t.top("Agent") && t.value("Access") == "Full access, Never asks"
         assert t.field().contains("\"kind\":\"text\"")
         t.write("Find the receipts")
-        t.tap("Workspace")
-        t.tap("Claims")
-        assert t.value("What should it do?") == "Find the receipts"
+        t.takes("Workspace", "Claims")
+        assert t.typed("What should it do?") == "Find the receipts"
         t.tap("Start session")
         assert t.action() == "{\"action\":\"session.new\",\"id\":\"claims\",\"driver\":\"claude-code\",\"device\":\"linux\",\"mode\":\"full-access\"}"
         assert t.shows("Starting…") && phone_busy(t.h) && t.action().is_empty()
@@ -164,17 +171,14 @@ test "New session: an agent that isn't ready says why, and a refusal comes back 
         let t = Host.team()
         t.tap("New session")
         t.write("Find the receipts")
-        t.tap("Agent")
-        t.tap("Codex")
+        t.takes("Agent", "Codex")
         t.tap("Start session")
         assert t.disabled("Start session") && t.action().is_empty() && t.shows("Codex isn't signed in")
-        t.tap("Agent")
-        t.tap("Claude Code")
-        t.tap("Access")
-        t.tap("Plan only")
+        t.takes("Agent", "Claude Code")
+        t.takes("Access", "Ask first")
         t.tap("Start session")
         let body = t.action()
-        assert body.contains("\"mode\":\"plan\"")
+        assert body.contains("\"mode\":\"approval-required\"")
         assert t.world("{\"host\":{\"notice\":\"No\",\"failed\":$body}}") && t.shows("Start session")
         t.tap("Cancel")
         assert t.shows("Broken")
@@ -187,14 +191,11 @@ test "session settings: model, effort, access, agent, name and archive" {
         let t = Host.team()
         t.tap("Read me")
         t.tap("Session settings")
-        t.tap("Model")
-        t.tap("Opus")
+        t.takes("Model", "Opus")
         assert t.action() == "{\"action\":\"session.config\",\"id\":\"doc\",\"model\":\"opus\"}"
-        t.tap("Effort")
-        t.tap("High")
+        t.takes("Effort", "High")
         assert t.action() == "{\"action\":\"session.config\",\"id\":\"doc\",\"effort\":\"high\"}"
-        t.tap("Access")
-        t.tap("Ask first")
+        t.takes("Access", "Ask first")
         assert t.action() == "{\"action\":\"session.config\",\"id\":\"doc\",\"mode\":\"approval-required\"}"
         t.update(.Choose { slot: .Driver, id: "codex" })
         assert t.action() == "{\"action\":\"session.config\",\"id\":\"doc\",\"driver\":\"codex\"}"
@@ -351,24 +352,47 @@ test "approval buttons are big enough for a finger" {
 test "a long command can be read in full before it is allowed" {
     provide { ui.WindowHost } {
         let t = Host.team()
-        assert t.world(TEAM.replace("rm -rf build", "a\\nb\\nc\\nd\\ne\\nf\\ng\\nh\\ni\\nj\\nk"))
+        assert t.world(TEAM.replace("rm -rf build", std.text.join(["line $i" for i in 0..15], "\\n")))
         t.tap("Deploy")
         t.wait(500)
         // Not while some of it is out of sight, but it can always be turned down.
-        assert t.disabled("Allow") && !t.disabled("Deny")
+        assert t.value("Allow") == READ_FIRST && !t.disabled("Deny") && !t.shows(READ_FIRST)
+        // A tap on it says what to do, and moves no button.
+        let was = t.place("Allow")
         t.tap("Allow")
+        assert t.shows(READ_FIRST) && t.place("Allow") == was
         t.update(.Answer { request: "41:7", allow: true })
         assert t.action().is_empty()
         t.tap("Show 3 more lines")
-        assert t.shows("Show less") && !t.disabled("Allow")
-        // The words are near the bottom of what can be tapped, under the command.
+        assert t.shows("Show less") && t.value("Allow").is_empty() && !t.shows(READ_FIRST)
+        // Only the words beside the title fold it again, and they take no row of their own. A tap on the command itself is part of reading it.
         let (x, y, w, h) = t.place("Show less")
-        assert t.place("Allow").1 - (y + h) <= 14.5
+        let (_, title, _, title_h) = t.place("Run a command")
+        assert h == TOUCH && std.f32.abs(y + h / 2.0 - title - title_h / 2.0) < 1.0 && x + w <= 390.0 - FOOT_SIDE - ASK_PAD + 0.5
+        t.press(x + w / 2.0, t.place("Allow").1 - 30.0)
+        t.press(x + w / 2.0, t.place("Allow").1 - 150.0)
+        assert t.shows("Show less") && t.value("Allow").is_empty()
         t.press(x + w / 2.0, y + h - 8.0)
-        assert t.shows("Show 3 more lines") && t.disabled("Allow")
+        assert t.shows("Show 3 more lines") && t.value("Allow") == READ_FIRST
         t.tap("Show 3 more lines")
         t.tap("Allow")
         assert t.action().contains("\"request\":\"41:7\",\"allow\":true")
+        assert phone_close(t.h)
+    }
+}
+
+test "on a phone that lies on its side, a long command leaves room for every button" {
+    provide { ui.WindowHost } {
+        let t = Host.team()
+        assert t.world(TEAM.replace("rm -rf build", std.text.join(["line $i" for i in 0..40], "\\n")))
+        t.tap("Deploy")
+        t.send(ui.engine.EV_RESIZE, 750 * 16, 382 * 16, "")
+        t.wait(500)
+        for more in [true, false] {
+            for label in ["Deny", "Allow"] { let (_, y, _, h) = t.place(label); assert y >= 0.0 && y + h <= 382.0 }
+            assert (t.value("Allow") == READ_FIRST) == more
+            if more { t.tap("Show 36 more lines") }
+        }
         assert phone_close(t.h)
     }
 }
@@ -380,7 +404,7 @@ test "a long change can't be allowed while part of it is hidden, only denied" {
         assert t.world(TEAM.replace("\"command\":\"rm -rf build\",\"detail\":\"\"", "\"command\":\"/src/a.ts\",\"detail\":{\"file_path\":\"/src/a.ts\",\"old_string\":\"\",\"new_string\":\"$rows\"}"))
         t.tap("Deploy")
         t.wait(500)
-        assert t.disabled("Allow") && !t.disabled("Deny")
+        assert t.value("Allow") == READ_FIRST && !t.disabled("Deny")
         t.tap("Deny")
         assert t.action().contains("\"allow\":false")
         assert phone_close(t.h)
@@ -424,7 +448,7 @@ test "a refused token asks to sign in while a message is typed too" {
         t.write("half a thought")
         assert t.world("{\"host\":{\"link\":\"sign_in\"}}") && t.shows("Sign in required") && t.draft() == "half a thought"
         t.tap("Sign in")
-        assert t.url() == CONFIGURE_URL
+        assert t.shows("Cancel") && t.field().contains("\"kind\":\"secret\"") && t.url().is_empty()
         assert phone_close(t.h)
     }
 }
@@ -470,9 +494,18 @@ test "a tool opens to its command, output and exit code" {
         t.tap("Failed: bun test")
         assert !t.shows("all of it")
         t.tap("Denied: src/a.ts")
-        assert t.shows("+3") && t.shows("−1") && t.shows("@@ -1 +1 @@\n-old\n+new")
+        // The row already says which file it is, so what opens under it starts with the change.
+        assert t.shows("@@ -1 +1 @@\n-old\n+new") && !t.shows("+3") && !t.shows("−1") && t.count("src/a.ts") == 0
+        // Another file, or more than one, has its own line.
+        assert t.world(TEAM.replace("\"path\":\"src/a.ts\"", "\"path\":\"src/b.ts\""))
+        assert t.shows("+3") && t.shows("−1") && t.shows("src/b.ts")
         assert phone_close(t.h)
     }
+}
+
+test "a title names a file by its path or the end of it" {
+    assert names_file("src/a.ts", "src/a.ts") && names_file("Edit src/a.ts", "src/a.ts") && names_file("Edit a.ts", "/work/src/a.ts")
+    assert !names_file("Edit a.ts", "src/ba.ts") && !names_file("Edit files", "src/a.ts") && !names_file("", "src/a.ts") && !names_file("Edit", "")
 }
 
 test "a diff is coloured line by line" {
@@ -738,7 +771,7 @@ test "the open session and what was typed come back after a restart" {
         assert again.saved() == saved
         // An old copy without the session doesn't close it, only the server's word does.
         assert again.world("{\"host\":{\"cached\":$SNAPSHOT}}") && again.world(TEAM)
-        assert again.shows("Back") && again.value("Message") == "half a \"thought\"" && again.action().is_empty()
+        assert again.shows("Back") && again.typed("Message") == "half a \"thought\"" && again.action().is_empty()
         assert phone_close(t.h) && phone_close(again.h)
     }
 }
@@ -1013,17 +1046,24 @@ test "code that slides ends before the edge of its box" {
     }
 }
 
-test "Workspace takes the whole row when there is no device to pick" {
+test "Access shows the two that people switch between, and the rest behind the arrows" {
     provide { ui.WindowHost } {
         let t = Host.team()
         t.tap("New session")
-        assert t.place("Workspace").2 < 180.0 && t.place("Access").2 < 180.0
+        assert t.shows("Full access") && t.shows("Ask first") && !t.shows("Auto-accept edits") && t.value("Access") == "Full access, Never asks"
+        t.tap("Ask first")
+        assert t.value("Access") == "Ask first, Asks before acting" && t.url().is_empty() && t.field().contains("First message")
+        t.tap("Full access")
+        assert t.value("Access") == "Full access, Never asks"
+        // Another one from the menu takes the second place.
+        t.takes("Access", "Auto-accept edits")
+        assert t.shows("Auto-accept edits") && !t.shows("Ask first") && t.value("Access") == "Auto-accept edits, Asks before commands"
         // Every setting is as high as the next.
-        for name in ["Agent", "Access", "Model", "Effort", "Workspace", "Device"] { assert t.place(name).3 == 52.0 }
+        for name in ["Agent", "Model", "Effort", "Workspace", "Device"] { assert t.place(name).3 == 52.0 }
         let from = TEAM.find("\"devices\":[") ?? 0
         let rest: view str = TEAM[from..TEAM.len()]
         assert t.world("${TEAM[0..from]}\"devices\":[${TEAM[from + (rest.find("]") ?? 0)..TEAM.len()]}")
-        assert !t.shows("Device") && t.place("Workspace").2 == 390.0 - SIDE * 2.0
+        assert !t.shows("Device") && t.shows("Access")
         assert phone_close(t.h)
     }
 }

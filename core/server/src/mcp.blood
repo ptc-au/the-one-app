@@ -24,7 +24,7 @@ priv fn mcp(app: AppServer, req: http.Request) -> http.Response needs { Hosted }
         },
         "ping" => "{}",
         "tools/list" => {
-            let tools = ["{\"name\":${quoted(t.name)},\"description\":${quoted(t.description)},\"inputSchema\":${schema_with_thing(t)}}" for t in catalog(app, who.caller)?]
+            let tools = ["{\"name\":${quoted(t.name)},\"description\":${quoted(t.description)},\"inputSchema\":${schema_with_thing(t)}}" for t in catalog(app, who.caller)? if !is_unfinished(t)]
             "{\"tools\":${json_list(tools)}}"
         },
         "tools/call" => call_mcp_tool(app, who, params)?,
@@ -48,6 +48,10 @@ priv fn mcp(app: AppServer, req: http.Request) -> http.Response needs { Hosted }
     }
     json_ok("{\"jsonrpc\":\"2.0\",\"id\":${id},\"result\":${result}}")
 }
+
+/// Whether nothing in a tool works yet, which its description says in these words. One that works for some input says
+/// "yet for" or "yet without", and stays.
+priv fn is_unfinished(t: CatalogTool) -> bool { t.description.contains("Doesn't work yet:") }
 
 /// A tool's own failure is part of the result, so the model sees it and can try something else.
 priv fn call_mcp_tool(app: AppServer, who: Who, params: std.json.Value) -> str needs { Hosted } fails { Fault } {

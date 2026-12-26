@@ -9,6 +9,8 @@ struct Skill { name: str, description: str, text: str, files: Vec<SkillFile> }
 
 struct WorkspaceContext {
     agents_md: str, skills: Vec<Skill>
+    /// One line with the files in the session's workspace, or `""`.
+    files: str = ""
     /// What was left out, and why.
     problems: Vec<str>
 }
@@ -56,6 +58,41 @@ priv fn WorkspaceContext.read(mut c: WorkspaceContext, d: Device, session_id: st
             }
         }
     }
+    if with_skills && places.len() > 1 { c.files = files_line(d, workspaces, places[places.len() - 2])? }
+}
+
+priv const MAX_LISTED_FILES: u64 = 20
+priv const MAX_LISTED_NAME: u64 = 80
+
+/// The files in a workspace and in the folders right inside it. Names are what anyone there typed, and nobody signed them,
+/// so an agent only gets them from a server this device trusts. From any other it gets the ids.
+priv fn files_line(d: Device, workspaces: Vec<std.json.Value>, place: str) -> str needs { Api } fails { Failure } {
+    let is_trusted = !d.shell_user.is_empty()
+    let (title, folders): (str, Vec<str>) = ("", [place.clone()])
+    for w in workspaces {
+        if text_at(w, "id") == place { title = text_at(w, "name") }
+        if text_at(w, "parent") == place && text_at(w, "type") == "folder" { folders.push(text_at(w, "id")) }
+    }
+    let files: Vec<str> = []
+    for folder in folders {
+        if files.len() > MAX_LISTED_FILES { break }
+        for t in things_in(folder, "file")? {
+            let id = text_at(t, "id")
+            if !is_skill_name(id) { continue }
+            files.push(if is_trusted { "${one_line(text_at(t, "name"))} (${id})" } else { id })
+        }
+    }
+    if files.is_empty() { return "" }
+    let more: str = if files.len() > MAX_LISTED_FILES { ", and more" } else { "" }
+    files.truncate(MAX_LISTED_FILES)
+    let place_name: str = if is_trusted { " ${one_line(title)}" } else { "" }
+    "Files in the workspace${place_name}, by thing_id for the tools file_read and file_write: ${std.text.join(files, ", ")}${more}"
+}
+
+/// A name as it goes in a line of its own, not too long.
+priv fn one_line(name: str) -> str {
+    let flat = name.replace("\n", " ").replace("\r", " ")
+    if flat.len() <= MAX_LISTED_NAME { flat } else { "${flat[0..flat.floor_char_boundary(MAX_LISTED_NAME)]}…" }
 }
 
 priv fn things_in(workspace: str, thing_type: str) -> Vec<std.json.Value> needs { Api } fails { Failure } { items_of(get("/api/things?workspace=${workspace}&type=${thing_type}")?) }
@@ -87,13 +124,14 @@ priv fn skills_folder(session_id: str) -> str { ".agents/one/${session_id}" }
 
 /// The instructions and the list of skills, to add to an agent's own.
 fn WorkspaceContext.instructions(c: WorkspaceContext, session_id: str) -> Option<str> {
-    if c.agents_md.is_empty() && c.skills.is_empty() { return .None }
+    if c.agents_md.is_empty() && c.skills.is_empty() && c.files.is_empty() { return .None }
     let out = "[Workspace Context]\n"
     if !c.agents_md.is_empty() { out.push("Instructions from AGENTS.md:\n\n${shortened(c.agents_md)}\n") }
     if !c.skills.is_empty() {
         out.push("\nSkills. Before you use one, read its file:\n")
         for s in c.skills { out.push("- ${s.name}: ${s.description} (${skills_folder(session_id)}/${s.name}/SKILL.md)\n") }
     }
+    if !c.files.is_empty() { out.push("\n${c.files}\n") }
     out.push("[End of Workspace Context]")
     .Some(out)
 }
@@ -125,7 +163,7 @@ priv fn WorkspaceContext.write_all(c: WorkspaceContext, d: Device, cwd: str, ses
     }
 }
 
-priv fn is_ours(path: str) -> bool needs { std.sys.Fs } { (std.sys.Fs.read_text(path) ?? "").contains(WRITTEN_BY_ONE) }
+fn is_ours(path: str) -> bool needs { std.sys.Fs } { (std.sys.Fs.read_text(path) ?? "").contains(WRITTEN_BY_ONE) }
 
 /// Writes a file unless someone else's is there. Gives whether it did.
 priv fn put_file(d: Device, cwd: str, path: str, text: str) -> bool needs { std.os.Libc, std.sys.Fs } fails { Failure } {

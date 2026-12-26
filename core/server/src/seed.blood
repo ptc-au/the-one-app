@@ -202,7 +202,7 @@ pub fn Core.refresh_set(mut c: Core, caller: one.core.world.Caller, set: str) ne
         if is_new || is_renamed {
             let change: Option<std.json.Value> = if is_new { .Some(object_of("{\"code\":${quoted(code)}}")) } else { .None }
             let name: Option<str> = if is_renamed { .Some(title.clone()) } else { .None }
-            let _ = c.update(caller, id, name, change)?
+            let _ = c.update(caller, id, name, change, .None)?
         }
         if title != old_title || hash_of(code) != old_hash { c.note_seeded(key, id, title, code)? }
     }

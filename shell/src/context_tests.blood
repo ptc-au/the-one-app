@@ -85,3 +85,69 @@ test "a computer that isn't connected says so, and keeps what was typed" {
         }
     }
 }
+
+test "a device with a folder of its own is found by the note it leaves" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("one-shell")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        let usual = "$home/.local/share/one-v2-device"
+        let moved = "$home/elsewhere"
+        std.sys.Fs.make_dir_all(usual)?
+        std.sys.Fs.make_dir_all(moved)?
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", home.clone())])?) } {
+            assert device_dir() == usual
+            std.sys.Fs.write("$usual.path", std.bytes.of_str("  $moved\n"))?
+            // A note about a folder without a device says nothing.
+            assert device_dir() == usual
+            std.sys.Fs.write("$moved/keys.json", std.bytes.of_str("{\"sign_public\":\"p\",\"sign_secret\":\"s\"}"))?
+            std.sys.Fs.write("$moved/device.json", std.bytes.of_str("{\"device_id\":\"d7\"}"))?
+            assert device_dir() == moved && enrolled_id(device_dir()) == "d7" && sign_keys(device_dir())?.sign_public == "p"
+        }
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", home.clone()), ("ONE_DATA_DIR", "/own")])?) } { assert device_dir() == "/own" }
+        // The usual folder's own device goes first.
+        std.sys.Fs.write("$usual/keys.json", std.bytes.of_str("{}"))?
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", home.clone())])?) } { assert device_dir() == usual }
+    }
+}
+
+test "the key of this computer is found where XDG_DATA_HOME says, and in the usual place after that" {
+    provide { std.sys.Host, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-shell")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        let share = "$home/data"
+        let key = one.core.crypto.sign_keypair()
+        for dir in ["$home/.local/share/one-v2-device", "$share/one-v2", "$share/one-v2-device", "$home/moved"] {
+            std.sys.Fs.make_dir_all(dir)?
+            std.sys.Fs.write("$dir/device.json", std.bytes.of_str("{\"device_id\":\"d1\"}"))?
+        }
+        let keys = "{\"sign_public\":\"${key.public_hex()}\",\"sign_secret\":\"${key.secret_hex()}\"}"
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", home.clone()), ("XDG_DATA_HOME", share.clone())])?) } {
+            // Nothing is connected yet, and a skill isn't called instructions.
+            for (kind, said) in [("agent-skill", "Connect this computer first to sign and save this skill."), ("agents-md", "Connect this computer first to sign and save instructions.")] {
+                let a = live_app()
+                a.world.things.push(Thing { id: "n", workspace: "one", kind: kind.clone(), name: "Tidy", url: "", toml: "", rev: .Some(1), device: "", private: false })
+                a.settle()
+                send(mut a, .EditThing { id: "n" })
+                a.insert(.Note { thing: "n" }, "Do it.")
+                send(mut a, .SaveHere)
+                a.todo = []
+                a.sign_thing("n", device_dir())
+                assert a.units[a.unit_ix("n") ?? 0].problem == said && wants_device(said) && sent(a).is_empty()
+            }
+            // Each place counts before the ones after it, so the last one written here wins.
+            for dir in ["$home/.local/share/one-v2-device", "$share/one-v2"] {
+                std.sys.Fs.write("$dir/keys.json", std.bytes.of_str(keys))?
+                assert device_dir() == dir
+            }
+            std.sys.Fs.write("$home/moved/keys.json", std.bytes.of_str(keys))?
+            std.sys.Fs.write("$share/one-v2-device.path", std.bytes.of_str("$home/moved\n"))?
+            assert device_dir() == "$home/moved"
+            std.sys.Fs.write("$share/one-v2-device/keys.json", std.bytes.of_str(keys))?
+            assert device_dir() == "$share/one-v2-device" && sign_keys(device_dir())?.sign_public == key.public_hex()
+        }
+        // One that is empty or no full path counts as not set.
+        for odd in ["", "data"] { provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", home.clone()), ("XDG_DATA_HOME", odd.clone())])?) } { assert device_dir() == "$home/.local/share/one-v2-device" } }
+    }
+}

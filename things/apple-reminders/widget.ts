@@ -15,7 +15,7 @@ function problem(error: any): string[] {
   const mac = !name || /^[0-9a-f-]{20,}$/.test(name) ? "Your Mac" : name;
   if (state) return ["Offline", `${mac} ${state === "didn't answer" ? "isn't answering" : "is offline"}. Wake it and check the One App is running there.`];
   if (/\boffline\b|\bnot connected\b/.test(message)) return ["Offline", "Your Mac is offline. Wake it and check the One App is running there."];
-  if (/has no Mac to run on/.test(message)) return ["Not set up", "To see your reminders, choose your Mac in the settings of Apple Reminders."];
+  if (/has no Mac to run on/.test(message)) return ["Not set up", "Choose your Mac in Apple Reminders to see your reminders."];
   if (/isn't installed on your Mac|has no tool or method|nothing is connected as/.test(message)) {
     return ["Not set up", "To see your reminders, open the One App on your Mac and ask any agent to set up Apple Reminders."];
   }
@@ -32,7 +32,7 @@ export async function render(size: Size, ctx: Context): Promise<LayoutTree> {
     const [short, ...lines] = problem(error);
     if (size === "bar") return bar(short);
     // Any press draws the widget again, so this button needs no answer of its own.
-    const again: LayoutTree = { type: "row", children: [{ type: "button", title: "Try again", action: "retry" }] };
+    const again: LayoutTree = { type: "row", children: [{ type: "button", title: short === "Not set up" ? "Refresh" : "Try again", action: "retry" }] };
     return { type: "column", children: [...lines.map((text): LayoutTree => ({ type: "text", text, style: "caption" })), again] };
   }
 }

@@ -4,6 +4,9 @@ namespace one.shell
 
 const CONTEXT_KIND: str = "SyncAgentContext"
 const NOT_A_DEVICE: str = "Connect this computer first to sign and save instructions."
+const NO_DEVICE_SKILL: str = "Connect this computer first to sign and save this skill."
+/// Whether a problem goes away once this computer is connected.
+fn wants_device(problem: str) -> bool { problem == NOT_A_DEVICE || problem == NO_DEVICE_SKILL }
 
 /// What `one device` keeps in `keys.json`, as far as signing needs it.
 @derive(std.Json) struct SignKeys { sign_public: str, sign_secret: str }
@@ -14,6 +17,14 @@ const NOT_A_DEVICE: str = "Connect this computer first to sign and save instruct
 fn sign_keys(dir: str) -> SignKeys needs { std.sys.Fs } fails { Failure } {
     if enrolled_id(dir).is_empty() || !is_there("$dir/keys.json") { fail Failure { message: NOT_A_DEVICE.clone() } }
     try { std.json.decode<SignKeys>(std.sys.Fs.read_text("$dir/keys.json")?)? } catch { _ => fail Failure { message: "This computer's key can't be read: $dir/keys.json" } }
+}
+
+/// The folder of a device that was started with `--data-dir`, which it notes in a file next to the usual folder. Only while
+/// the usual folder has no device of its own. `cli/src/args.blood` writes that file and reads it the same way.
+fn moved_device_dir(usual: str) -> Option<str> needs { std.sys.Fs } {
+    if is_there("$usual/keys.json") { return .None }
+    let dir = (std.sys.Fs.read_text("$usual.path") ?? return .None).trim()
+    if dir.starts_with("/") && is_there("$dir/keys.json") { .Some(dir) } else { .None }
 }
 
 /// The id that `one device` got for this computer. Nothing when it isn't a device.
@@ -35,7 +46,7 @@ pub fn App.sign_thing(mut a: App, thing: str, dir: str) needs { std.sys.Fs, one.
         a.units[u].edit = Edit.of(text, true)
         a.units[u].sent = move text
         a.core_save(u)
-    } catch { Failure { message } => { a.units[u].problem = message; a.leaving = .None } }
+    } catch { Failure { message } => { a.units[u].problem = if message == NOT_A_DEVICE && a.world.things[i].kind == "agent-skill" { NO_DEVICE_SKILL.clone() } else { message }; a.leaving = .None } }
 }
 
 /// What gets signed for a Thing. `text` is its file as it was typed, and `base` the one before that.

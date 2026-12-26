@@ -57,13 +57,15 @@ priv fn google_start(app: AppServer, req: http.Request) -> http.Response needs {
     (move res).with_header("Cache-Control", "no-store")
 }
 
+/// Whether a host name always means the computer that uses it.
+priv fn is_loopback_name(name: str) -> bool { name == "localhost" || (name.starts_with("127.") && (try std.sys.Ipv4Addr.parse(name)) is .Ok(_)) }
+
 /// The address in the Host header, if it's one this server can have: this computer, a tailnet name or `public_url`.
 /// Anyone can send any other name, and Google would send the sign-in's code there.
 priv fn trusted_origin(req: http.Request, public_url: str) -> str fails { Fault } {
     let origin = origin_of(req)?
     let name = origin.rp_id
-    let is_loopback = name == "localhost" || (name.starts_with("127.") && (try std.sys.Ipv4Addr.parse(name)) is .Ok(_))
-    if is_loopback || name.ends_with(".ts.net") { return origin.text.clone() }
+    if is_loopback_name(name) || name.ends_with(".ts.net") { return origin.text.clone() }
     let own = std.text.ascii_lower_str(public_url).trim_matches("/")
     if own == "https://${after(origin.text, "https://")}" || own == "http://${after(origin.text, "https://")}" { return own }
     fail bad_request("this server doesn't know the address '${name}'. Set ONE_PUBLIC_URL to the address people open it at.")

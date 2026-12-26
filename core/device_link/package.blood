@@ -7,6 +7,7 @@ Package {
     ffi: Ffi { symbols: [] }
     deps: [
         Dep { name: "diff", caps: [] }
+        Dep { name: "image", caps: [] }
         Dep { name: "jsonrpc", caps: [] }
         Dep { name: "pty", allow_ffi: true }
         Dep { name: "vt", caps: [.Env] }

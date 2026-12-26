@@ -358,6 +358,7 @@ priv fn call_thing_as(mut host: PsHost, asker: Scope, thing_id: str, name: str, 
     let .Some(kind) = host.registry.thing(type_id) else { fail HostError.not_found("nothing here handles '${type_id}' Things") }
     let role = PluginStore.role_on(asker, thing_id)?
     let permissions = host.registry.permissions_for(type_id, role)
+    for p in PluginStore.agent_permissions(asker, thing_id)? { if !permissions.contains(p) { permissions.push(p.clone()) } }
     let caller = asker.caller.clone()
     caller.role = role
     for t in host.registry.tools.clone() {
@@ -388,11 +389,13 @@ priv fn call_thing_as(mut host: PsHost, asker: Scope, thing_id: str, name: str, 
 }
 
 @derive(std.Json)
-priv struct ThingHead { type_id: str }
+priv struct ThingHead { type_id: str, title: str = "" }
 
-priv fn thing_type_of(asker: Scope, thing_id: str) -> str needs { PluginStore } fails { HostError } {
+priv fn thing_type_of(asker: Scope, thing_id: str) -> str needs { PluginStore } fails { HostError } { thing_head(asker, thing_id)?.type_id }
+
+priv fn thing_head(asker: Scope, thing_id: str) -> ThingHead needs { PluginStore } fails { HostError } {
     let .Some(json) = PluginStore.thing(asker, thing_id)? else { fail HostError.not_found("there is no Thing '${thing_id}'") }
-    try { std.json.decode<ThingHead>(json)?.type_id } catch {
+    try { std.json.decode<ThingHead>(json)? } catch {
         std.json.Bad { .. } => fail HostError.failed("Core gave a malformed Thing"),
     }
 }

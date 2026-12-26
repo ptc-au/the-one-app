@@ -21,7 +21,7 @@ struct Call {
     deadline_ms: i64 = 0
 }
 
-enum CallWork { Helper { name: str, method: str, args_json: str }, Program { args: std.json.Value, cwd: str } }
+enum CallWork { Helper { name: str, method: str, args_json: str }, Program { args: std.json.Value, cwd: str }, Repo { job: RepoJob } }
 
 linear struct RunningProgram { call_id: u64, name: str, ms: u64, run: one.core.device_link.CommandRun }
 
@@ -70,7 +70,7 @@ fn Work.finished_calls(mut w: Work, d: Device, ms: u64) -> Vec<Finished> needs {
 /// The result of the `i`th call, or `.None` while it waits or runs.
 priv fn Work.advance(mut w: Work, d: Device, i: u64, c: Call) -> Option<Result<str, Failure>> needs { Hands } {
     if c.deadline_ms == 0 {
-        if c.work is .Program { .. } && w.programs.len() >= MAX_PROGRAMS { return .None }
+        if !(c.work is .Helper { .. }) && w.programs.len() >= MAX_PROGRAMS { return .None }
         if is_too_late(c.expires_at_ms) { return .Some(.Err(too_late())) }
         let started = try w.start_call(d, c)
         if started is .Err(f) { return .Some(.Err(f.clone())) }
@@ -78,7 +78,16 @@ priv fn Work.advance(mut w: Work, d: Device, i: u64, c: Call) -> Option<Result<s
     }
     match c.work {
         .Helper { name, .. } => w.helper_result(name, w.calls[i].deadline_ms),
-        .Program { .. } => w.program_result(c.id),
+        .Program { .. } => match w.program_result(c.id) {
+            .Some(.Ok(out)) => .Some(.Ok("{\"code\":${out.code},\"stdout\":${quoted(out.stdout)},\"stderr\":${quoted(out.stderr)}}")),
+            .Some(.Err(f)) => .Some(.Err(f.clone())),
+            .None => .None,
+        },
+        .Repo { job } => match w.program_result(c.id) {
+            .Some(.Ok(out)) => w.go_on_with_repo(d, i, c, job, out),
+            .Some(.Err(f)) => { job.clean_up(); .Some(.Err(f.clone())) },
+            .None => .None,
+        },
     }
 }
 
@@ -96,6 +105,7 @@ priv fn Work.start_call(mut w: Work, d: Device, c: Call) needs { Hands } fails {
             }
         },
         .Program { args, cwd } => w.programs.push_linear(start_program(d, c.id, args, cwd)?),
+        .Repo { job } => w.programs.push_linear(job.start(d, c.id)?),
     }
 }
 
@@ -135,15 +145,18 @@ priv fn Work.helper_result(mut w: Work, name: str, deadline_ms: i64) -> Option<R
     .Some(.Err(Failure { message: "'${name}' stopped answering" }))
 }
 
-/// `{ code, stdout, stderr }` once the program is done. One ended by a signal has the code a shell would give it.
-priv fn Work.program_result(mut w: Work, call_id: u64) -> Option<Result<str, Failure>> needs { std.sys.Process } {
+/// How a program ended, and what it wrote.
+struct Written { code: i64, stdout: str, stderr: str }
+
+/// What a program wrote, once it's done. One ended by a signal has the code a shell would give it.
+priv fn Work.program_result(mut w: Work, call_id: u64) -> Option<Result<Written, Failure>> needs { std.sys.Process } {
     let at = w.programs.find_index({ p => p.call_id == call_id }) ?? return .Some(.Err(Failure { message: "the program stopped" }))
     let (name, ms) = (w.programs[at].name.clone(), w.programs[at].ms)
-    let result: Result<str, Failure> = try {
+    let result: Result<Written, Failure> = try {
         let out = w.programs[at].run.poll()? ?? return .None
         if out.truncated { fail Failure { message: "${name} wrote too much" } }
         let code: i64 = match out.status { .Code { code } => code.to_i64(), .Signal { number } => 128 + number.to_i64(), .Unknown => -1 }
-        .Ok("{\"code\":${code},\"stdout\":${quoted(std.text.from_utf8_lossy(out.stdout))},\"stderr\":${quoted(std.text.from_utf8_lossy(out.stderr))}}")
+        .Ok(Written { code, stdout: std.text.from_utf8_lossy(out.stdout), stderr: std.text.from_utf8_lossy(out.stderr) })
     } catch {
         Failure { message } => .Err(Failure { message }),
         std.sys.IoError { kind, .. } => .Err(Failure { message: if kind is .TimedOut { "${name} took longer than ${ms} ms" } else { "can't run ${name}" } }),

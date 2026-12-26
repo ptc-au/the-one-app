@@ -37,26 +37,43 @@ pub fn App.lit(a: App) -> str {
 /// How a row looks. Only one is ever `on`: what the focused pane shows.
 fn row_look(on: bool) -> ui.Style { ui.Style { radius: 7.0, bg: if on { .Some(tone(SEL)) } else { .None }, hover_bg: .Some(tone(if on { SEL } else { HOVER })) } }
 
+/// Whether a workspace has anything to show under its name.
+fn App.holds_any(a: App, id: str) -> bool {
+    a.world.sessions.any({ s => s.workspace == id }) || a.world.things.any({ t => t.workspace == id && a.lists(t) }) || a.world.workspaces.any({ c => c.parent == id && a.rail_has(c) })
+}
+/// Whether a workspace has a row. An empty one only while it is open, because its name alone says nothing. It is still in
+/// the search and on the page of the workspace above it.
+pub fn App.rail_has(a: App, w: Workspace) -> bool { !a.world.is_drawer(w) && (a.holds_any(w.id) || a.workspace == w.id) }
+/// The one at the top.
+fn App.rail_first(a: App) -> u64 { for i in 0..a.world.workspaces.len() { if a.world.workspaces[i].parent.is_empty() && a.rail_has(a.world.workspaces[i]) { return i } }; 0 }
+/// The one Thing in a workspace that is there for nothing else and has the same name, so that one row stands for both.
+pub fn App.only_thing(a: App, w: Workspace) -> Option<u64> {
+    if a.world.sessions.any({ s => s.workspace == w.id }) || a.world.workspaces.any({ c => c.parent == w.id && a.rail_has(c) }) { return .None }
+    let all = [i for i in 0..a.world.things.len() if a.world.things[i].workspace == w.id && a.lists(a.world.things[i])]
+    if all.len() == 1 && lower(a.world.things[all[0]].name.trim()) == lower(w.name.trim()) { .Some(all[0]) } else { .None }
+}
+
 /// One workspace, what is in it, and the workspaces below it.
 fn workspace_rows(a: App, mut v: ui.View<Msg>, i: u64, depth: u64) {
     let w = a.world.workspaces[i]
-    let folded = a.folded.contains(w.id)
+    if !a.rail_has(w) { return }
+    let only = a.only_thing(w)
+    let folded = a.folded.contains(w.id) && only is .None
     // Whether there is anything to fold, and whether a session that this hides needs an answer.
-    let holds = false
+    let holds = only is .None && a.holds_any(w.id)
     let waiting = false
-    for c in a.world.workspaces { if c.parent == w.id { holds = true } }
-    for t in a.world.things { if t.workspace == w.id && a.lists(t) { holds = true } }
     for s in a.world.sessions {
-        if s.workspace == w.id { holds = true }
         if folded && needs_you(s) && a.world.inside(s.workspace, w.id) { waiting = true }
     }
-    let on = a.lit() == w.id
-    if i > 0 { v.spacer("pad-${w.id}", px(1.0), px(SPACE_GAP)) }
+    let on = a.lit() == w.id || (only is .Some(t) && a.lit() == a.world.things[t].id)
+    let can = a.may_change(w.id)
+    if i != a.rail_first() { v.spacer("pad-${w.id}", px(1.0), px(SPACE_GAP)) }
     v.stack("ws-${w.id}", ui.Box { w: .Fill, h: px(ROW_H) }) { mut v =>
         let over = v.hover_within(row_id("ws-${w.id}"))
         let menu = Menu { kind: .Session, group: a.areas[a.at].focused, workspace: w.id.clone() }
-        press(mut v, "open", w.name, row_look(on), ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }, on, .Some(.Pick { id: w.id.clone() }), { mut v =>
-            let room = RAIL_W - 32.0 - (if waiting { text_w(mut v, "Needs you", 12.0) + 5.0 } else { 0.0 }) - (if over { FOLD_W * 2.0 } else if folded { FOLD_W } else { 0.0 })
+        press(mut v, "open", w.name, row_look(on), ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }, on, .Some(if only is .Some(t) { .OpenThing { id: a.world.things[t].id.clone() } } else { .Pick { id: w.id.clone() } }), { mut v =>
+            // The end always keeps its room, so nothing moves under the pointer.
+            let room = RAIL_W - 32.0 - std.num.max(FOLD_W * 2.0, if waiting { text_w(mut v, "Needs you", 12.0) + 5.0 + (if folded { FOLD_W } else { 0.0 }) } else { 0.0 })
             // A nested one says where it belongs, instead of moving in.
             if a.world.workspace_ix(w.parent) is .Some(up) {
                 let above = "${a.world.workspaces[up].name} /"
@@ -68,13 +85,13 @@ fn workspace_rows(a: App, mut v: ui.View<Msg>, i: u64, depth: u64) {
             line(mut v, "name", w.name, room, T1, 13.0, SANS_MEDIUM)
             v.space()
             if waiting && !over { say(mut v, "state", "Needs you", BLUE, 12.0); if folded { v.spacer("end", px(FOLD_W), px(1.0)) } }
-        }, .None, .Some(menu.clone()))
+        }, .None, if can { .Some(menu.clone()) } else { .None })
         v.row("end", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
             if holds && (folded || over) { icon_button(mut v, a, "fold", if folded { "caret-right" } else { "caret-down" }, "${if folded { "Expand" } else { "Collapse" }} ${w.name}", false, .Fold { id: w.id.clone() }, FOLD_W, 12.0) }
-            if over { icon_button(mut v, a, "new", "plus", "New session in ${w.name}", false, .NewSession { workspace: w.id.clone(), driver: "" }, FOLD_W, 12.0, .Some(menu.clone())) }
+            if over && can { icon_button(mut v, a, "new", "plus", "New session in ${w.name}", false, .NewSession { workspace: w.id.clone(), driver: "" }, FOLD_W, 12.0, .Some(menu.clone())) }
         }
     }
-    if folded { return }
+    if folded || only is .Some(_) { return }
     // The conversations first, because they change. A little space, and then what is there to use.
     let talks = false
     for i in a.sessions_in(w.id) { talks = true; session_row(a, mut v, a.world.sessions[i]) }
@@ -105,6 +122,10 @@ pub fn session_word(s: Session) -> Option<(str, u32)> {
 /// The same, also when there is no computer that could do its work.
 pub fn App.session_state(a: App, s: Session) -> Option<(str, u32)> { if a.has_no_computer(s) && s.is_working() && !needs_you(s) { .Some(("Waiting", EDGE)) } else { session_word(s) } }
 
+/// How much of a branch shows beside the name of a session.
+const BRANCH_MOST: f32 = 84.0
+pub fn is_usual_branch(name: str) -> bool { name.is_empty() || name == "main" || name == "master" }
+
 fn session_row(a: App, mut v: ui.View<Msg>, s: Session) {
     let on = a.lit() == s.id
     let menu = Menu { kind: .Row, group: a.areas[a.at].focused, session: s.id.clone() }
@@ -117,17 +138,19 @@ fn session_row(a: App, mut v: ui.View<Msg>, s: Session) {
             v.on_key(.Escape, ui.Mods {}, .Rename { session: "" })
             return
         }
-        // The time, and the row's own button, show under the pointer.
+        // The row's own button shows under the pointer.
         let over = open || v.hover_within(row_id("session-${s.id}"))
         // It finished while nobody looked.
         let news = a.finished.contains(s.id) && session_word(s) is .None
-        press(mut v, "open", if news { "${s.title}, finished" } else { s.title.clone() }, row_look(on), ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 8.0, pad: ui.Insets { left: ROW_PAD, top: 0.0, right: if over { FOLD_W + 8.0 } else { 8.0 }, bottom: 0.0 } }, on, .Some(.PickSession { id: s.id.clone() }), { mut v =>
-            let (state, rgb) = a.session_state(s) ?? (if over { ago(a.now, s.updated_at) } else { "" }, EDGE)
-            let end = if state.is_empty() { 0.0 } else { text_w(mut v, state, 12.0) }
-            line(mut v, "name", s.title, RAIL_W - 16.0 - ROW_PAD * 2.0 - (if over { FOLD_W } else { 0.0 }) - (if state.is_empty() { 0.0 } else { end + 16.0 }) - (if news { 15.0 } else { 0.0 }), if on || news { T1 } else { T2 }, 13.0, if on { SANS_MEDIUM } else { SANS })
+        press(mut v, "open", if news { "${s.title}, finished" } else { s.title.clone() }, row_look(on), ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 8.0, pad: ui.Insets { left: ROW_PAD, top: 0.0, right: 8.0, bottom: 0.0 } }, on, .Some(.PickSession { id: s.id.clone() }), { mut v =>
+            // How it is doing, else the branch it is on when that isn't the usual one. Its button takes the place of that word, so
+            // the name keeps its room.
+            let (state, rgb) = a.session_state(s) ?? (if is_usual_branch(s.branch) || news { "" } else { s.branch.clone() }, EDGE)
+            let end = if state.is_empty() { 0.0 } else { std.num.min(text_w(mut v, state, 12.0), BRANCH_MOST) }
+            line(mut v, "name", s.title, RAIL_W - 16.0 - ROW_PAD * 2.0 - std.num.max(FOLD_W, if state.is_empty() { 0.0 } else { end + 16.0 }), if on || news { T1 } else { T2 }, 13.0, if on { SANS_MEDIUM } else { SANS })
             v.space()
-            if !state.is_empty() { line(mut v, "when", state, end, rgb, 12.0) }
-            if news { dot(mut v, "news") }
+            if !state.is_empty() && !over { line(mut v, "when", state, end, rgb, 12.0) }
+            if news && !over { dot(mut v, "news") }
         }, .None, .Some(menu.clone()))
         if over {
             v.row("end", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>

@@ -116,6 +116,15 @@ priv fn write_replacing(dir: std.os.DirFd, leaf: str, bytes: [u8]) needs { std.o
     }
 }
 
+/// Deletes a file, or a link itself and not what it leads to. One that's gone already is fine, and a folder is refused.
+pub fn delete_file(policy: HostPolicy, path: str) needs { std.os.Libc } fails { HostError, std.sys.IoError } {
+    let Parent { dir, leaf } = policy.open_parent(path)?
+    defer std.os.DirFd.close_quiet(move dir)
+    dir.unlink_at(leaf, 0) catch {
+        std.os.Errno { code } => if code != std.os.ENOENT { fail std.sys.io_of(code, path) },
+    }
+}
+
 /// Permission bits to keep when replacing a file, or `0644` for a new one. Refuses to replace
 /// anything that isn't a regular file.
 priv fn existing_mode(dir: std.os.DirFd, leaf: str) -> u32 needs { std.os.Libc } fails { std.os.Errno } {

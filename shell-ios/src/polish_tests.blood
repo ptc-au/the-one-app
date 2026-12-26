@@ -12,17 +12,20 @@ test "sheets rise and sink, and a session that starts takes their place" {
     provide { ui.WindowHost } {
         let t = Host.team()
         t.nudge("New session")
-        // The page before it is still there for its picture.
-        assert t.shows("the One App") && phone_turn(t.h) == TURN_UP && phone_turn(t.h) == 0
+        // The page before it is still there for its picture, which waits until the button doesn't look pressed any more.
+        assert t.shows("the One App") && phone_turn(t.h) == 0 && phone_sheets(t.h) == 0
+        for _ in 0..2 { t.moving(ui.engine.EV_TICK, 390 * 16, 760 * 16) }
+        assert t.shows("the One App") && phone_sheets(t.h) == 1 && phone_turn(t.h) == TURN_UP && phone_turn(t.h) == 0
         t.frame()
         t.nudge("Cancel")
         assert t.shows("Start session") && phone_turn(t.h) == TURN_DOWN
         t.frame()
         assert t.shows("the One App")
         t.tap("New session")
-        t.tap("Workspace")
-        t.nudge("New workspace")
-        assert phone_turn(t.h) == TURN_UP
+        let (names, n) = t.offers("Workspace")
+        assert names[names.len() - 1] == "New workspace" && phone_sheets(t.h) == 1
+        assert phone_set_world(t.h, std.bytes.of_str("{\"host\":{\"chosen\":$n,\"choice\":${names.len() - 1}}}"))
+        assert phone_turn(t.h) == TURN_UP && phone_sheets(t.h) == 2
         t.frame()
         t.nudge("Cancel")
         assert phone_turn(t.h) == TURN_DOWN
@@ -70,7 +73,6 @@ test "a finger that moves down takes a sheet with it, and only a sheet" {
         assert t.top("Access") == was
         t.send(ui.engine.EV_BLUR, 0, 0, "")
         // One that is scrolled down goes back up first, but its top still works.
-        for name in ["Agent", "Access", "Device"] { t.tap(name) }
         t.send(ui.engine.EV_RESIZE, 390 * 16, 320 * 16, "")
         t.send(ui.engine.EV_MOVE, 195 * 16, 200 * 16, "")
         t.send(ui.engine.EV_SCROLL, 0, -120 * 16, "")
@@ -108,9 +110,8 @@ test "going back from a new workspace goes on typing the first message" {
         let t = Host.team()
         t.tap("New session")
         t.write("Book the flights")
-        t.tap("Workspace")
-        assert t.field().is_empty()
-        t.tap("New workspace")
+        t.takes("Workspace", "New workspace")
+        assert t.shows("Create workspace") && t.draft().is_empty()
         t.tap("Cancel")
         assert t.field().contains("First message") && t.draft() == "Book the flights"
         assert phone_close(t.h)
@@ -333,7 +334,7 @@ test "a device that waits says so in one line" {
 test "large text still says that the server is away" {
     provide { ui.WindowHost } {
         let t = Host.ready()
-        for scale in ["1.0", "1.45"] {
+        for scale in ["1.0", "1.45", "2.0"] {
             assert t.world("{\"host\":{\"text_scale\":$scale,\"link\":\"offline\"}}") && t.count("Offline") == 1
         }
         assert phone_close(t.h)

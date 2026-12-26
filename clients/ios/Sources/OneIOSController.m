@@ -1,7 +1,11 @@
 #import "OneIOSController.h"
+#import "Alerts.h"
 #import "BloodApp.h"
 #import "Keychain.h"
+#import "Look.h"
+#import "Server.h"
 #import "WebController.h"
+#import "Words.h"
 #import "mac/ui_abi.h"
 
 // A dev build can start signed in. DevConfig.h is not in git:
@@ -40,8 +44,9 @@ enum { kTurnOn = 1, kTurnBack, kTurnUp, kTurnDown };
 static const CGFloat kTurnStiffness = 900, kTurnDamping = 60;
 /// The same for sheets, which have further to go: 90% of the way after 0.17 seconds.
 static const CGFloat kSheetStiffness = 500, kSheetDamping = 44.72;
-/// How much of its light a page keeps under a sheet, and the corners a sheet has while it moves.
-static const CGFloat kSheetDim = 0.4, kSheetCorner = 16;
+/// How far under the top of its page a sheet starts, so that the page shows behind it, how much smaller and darker the page is there, and the
+/// corners of both.
+static const CGFloat kSheetGap = 10, kSheetShrink = 0.92, kSheetDim = 0.45, kSheetCorner = 20;
 /// The longest a new page takes no touches. It takes them as soon as it is in its place; see `endTurn`.
 static const NSTimeInterval kTurnDeaf = 0.25;
 /// How far the page underneath moves, as a part of its width.
@@ -63,8 +68,12 @@ static NSString *const kConfirm = @"one-ios:confirm:", *const kMessage = @"one-i
 static NSString *const kMenu = @"one-ios:menu:", *const kShare = @"one-ios:share:";
 /// The same for a web page to open, with the name and id of its Thing.
 static NSString *const kPage = @"one-ios:page:";
-/// Used until a person picks another in Settings.
-static NSString *const kDefaultServer = @"https://workspace.pizzly-chromatic.ts.net:8780";
+/// The same for what to sign in with, for notifications to go on or off, for text to pick some words from, and for a file to read.
+static NSString *const kSignIn = @"one-ios:sign-in:", *const kNotify = @"one-ios:notify:", *const kSelect = @"one-ios:select:", *const kFile = @"one-ios:file:";
+/// The same for messages from before the ones in a snapshot.
+static NSString *const kEarlier = @"one-ios:earlier:";
+/// The same for what an invite is for, and for who takes it.
+static NSString *const kInvite = @"one-ios:invite:", *const kJoin = @"one-ios:join:";
 
 /// The parts of BloodViewController's own view this needs. Its class is private, but these are its properties.
 @protocol OneBloodSurface <NSObject>
@@ -74,18 +83,12 @@ static NSString *const kDefaultServer = @"https://workspace.pizzly-chromatic.ts.
 - (BOOL)send:(uint32_t)kind mods:(uint32_t)mods a:(int32_t)a b:(int32_t)b text:(NSData *)text;
 @end
 
-/// `T1` in `look.blood`.
-static UIColor *textColor(void) { return [UIColor colorWithRed:0xed / 255.0 green:0xed / 255.0 blue:0xed / 255.0 alpha:1]; }
-
 /// Has a display link run at 120 frames a second where the screen can.
 static void quicken(CADisplayLink *link) { link.preferredFrameRateRange = CAFrameRateRangeMake(60, 120, 120); }
 
-/// `RIM` there.
-static UIColor *rimColor(void) { return [UIColor colorWithWhite:0x29 / 255.0 alpha:1]; }
-
 /// What a menu hangs from. Blood draws what is there, so nobody sees or touches this.
 @interface AnchorButton : UIButton
-/// The menu comes up, and it goes again.
+/// The menu comes up, and it goes again. The button is only there in between.
 @property(nonatomic, copy) void (^onOpen)(void), (^onEnd)(void);
 @end
 
@@ -93,7 +96,10 @@ static UIColor *rimColor(void) { return [UIColor colorWithWhite:0x29 / 255.0 alp
 - (instancetype)initWithFrame:(CGRect)frame {
     if (!(self = [super initWithFrame:frame])) return nil;
     self.showsMenuAsPrimaryAction = YES;
+    // A button without a word is still a button to VoiceOver, unless it is hidden from it.
     self.isAccessibilityElement = NO;
+    self.accessibilityElementsHidden = YES;
+    self.hidden = YES;
     return self;
 }
 - (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event { (void)point; (void)event; return NO; }
@@ -103,6 +109,7 @@ static UIColor *rimColor(void) { return [UIColor colorWithWhite:0x29 / 255.0 alp
 }
 - (void)contextMenuInteraction:(UIContextMenuInteraction *)menu willEndForConfiguration:(UIContextMenuConfiguration *)what animator:(id<UIContextMenuInteractionAnimating>)animator {
     [super contextMenuInteraction:menu willEndForConfiguration:what animator:animator];
+    self.hidden = YES;
     if (self.onEnd) self.onEnd();
 }
 @end
@@ -116,8 +123,8 @@ static UIColor *rimColor(void) { return [UIColor colorWithWhite:0x29 / 255.0 alp
 - (instancetype)initWithFrame:(CGRect)frame {
     if (!(self = [super initWithFrame:frame textContainer:nil])) return nil;
     self.backgroundColor = UIColor.clearColor;
-    self.textColor = textColor();
-    self.tintColor = textColor();
+    self.textColor = grey(0xed);
+    self.tintColor = grey(0xed);
     self.textContainerInset = UIEdgeInsetsMake(12, 8, 12, 8);
     self.textContainer.lineFragmentPadding = 4;
     self.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
@@ -143,29 +150,53 @@ static UIColor *rimColor(void) { return [UIColor colorWithWhite:0x29 / 255.0 alp
 @interface LineField : UITextField
 @end
 
-@implementation LineField
+@implementation LineField {
+    /// Has a long secret run out at its left, where a dot would be cut in half.
+    CAGradientLayer *_fade;
+}
 - (instancetype)initWithFrame:(CGRect)frame {
     if (!(self = [super initWithFrame:frame])) return nil;
-    self.textColor = textColor();
-    self.tintColor = textColor();
+    self.textColor = grey(0xed);
+    self.tintColor = grey(0xed);
     self.hidden = YES;
     return self;
 }
 - (CGRect)textRectForBounds:(CGRect)bounds { return CGRectInset(bounds, 12, 0); }
 - (CGRect)editingRectForBounds:(CGRect)bounds { return CGRectInset(bounds, 12, 0); }
-/// Sets it up for "line", "name", "search" or "secret".
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat dot = [@"•" sizeWithAttributes:@{NSFontAttributeName: self.font ?: [UIFont systemFontOfSize:16]}].width, wide = self.bounds.size.width;
+    BOOL cut = self.secureTextEntry && self.text.length * dot > wide - 24;
+    if (!cut) { self.layer.mask = nil; return; }
+    if (!_fade) {
+        _fade = [CAGradientLayer layer];
+        _fade.startPoint = CGPointMake(0, 0.5);
+        _fade.endPoint = CGPointMake(1, 0.5);
+        _fade.colors = @[(id)UIColor.clearColor.CGColor, (id)UIColor.clearColor.CGColor, (id)UIColor.blackColor.CGColor];
+    }
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _fade.frame = self.bounds;
+    _fade.locations = @[@0, @(22 / wide), @(42 / wide)];
+    self.layer.mask = _fade;
+    [CATransaction commit];
+}
+/// Sets it up for "line", "name", "person", "email", "search", "url" or "secret".
 - (void)take:(NSString *)kind {
-    BOOL secret = [kind isEqual:@"secret"], search = [kind isEqual:@"search"], name = [kind isEqual:@"name"], plain = secret || search || name;
+    BOOL secret = [kind isEqual:@"secret"], search = [kind isEqual:@"search"], name = [kind isEqual:@"name"], person = [kind isEqual:@"person"], email = [kind isEqual:@"email"], url = [kind isEqual:@"url"];
+    BOOL exact = secret || search || name || person || email || url;
     self.secureTextEntry = secret;
+    self.keyboardType = url ? UIKeyboardTypeURL : email ? UIKeyboardTypeEmailAddress : UIKeyboardTypeDefault;
     // A key isn't a password or a code from a text message, so the keyboard shouldn't offer those.
     self.textContentType = nil;
-    self.autocorrectionType = plain ? UITextAutocorrectionTypeNo : UITextAutocorrectionTypeDefault;
-    self.spellCheckingType = plain ? UITextSpellCheckingTypeNo : UITextSpellCheckingTypeDefault;
-    self.autocapitalizationType = plain ? UITextAutocapitalizationTypeNone : UITextAutocapitalizationTypeSentences;
+    self.passwordRules = nil;
+    self.autocorrectionType = exact ? UITextAutocorrectionTypeNo : UITextAutocorrectionTypeDefault;
+    self.spellCheckingType = exact ? UITextSpellCheckingTypeNo : UITextSpellCheckingTypeDefault;
+    self.autocapitalizationType = person ? UITextAutocapitalizationTypeWords : exact ? UITextAutocapitalizationTypeNone : UITextAutocapitalizationTypeSentences;
     self.smartQuotesType = UITextSmartQuotesTypeNo;
     self.smartDashesType = UITextSmartDashesTypeNo;
     self.smartInsertDeleteType = UITextSmartInsertDeleteTypeNo;
-    self.returnKeyType = search ? UIReturnKeySearch : name ? UIReturnKeyDefault : UIReturnKeyDone;
+    self.returnKeyType = search ? UIReturnKeySearch : name ? UIReturnKeyDefault : url || person ? UIReturnKeyNext : UIReturnKeyDone;
     [self reloadInputViews];
 }
 @end
@@ -180,17 +211,6 @@ static UIColor *rimColor(void) { return [UIColor colorWithWhite:0x29 / 255.0 alp
 - (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event { return event && event.timestamp < self.until && [super pointInside:point withEvent:event]; }
 @end
 
-/// How much larger than usual the phone's owner wants text. The accessibility sizes go further than these screens can.
-static double textScale(void) {
-    UIContentSizeCategory size = UIApplication.sharedApplication.preferredContentSizeCategory;
-    if (UIContentSizeCategoryIsAccessibilityCategory(size)) return 1.45;
-    NSNumber *scale = @{
-        UIContentSizeCategoryExtraSmall: @0.85, UIContentSizeCategorySmall: @0.9, UIContentSizeCategoryMedium: @0.95,
-        UIContentSizeCategoryExtraLarge: @1.1, UIContentSizeCategoryExtraExtraLarge: @1.2, UIContentSizeCategoryExtraExtraExtraLarge: @1.3,
-    }[size];
-    return scale ? scale.doubleValue : 1;
-}
-
 /// Everything one of Blood's `out, cap` exports has to say, or nil.
 static NSData *take(uint64_t handle, uint64_t (*from)(uint64_t, uint8_t *, size_t)) {
     uint64_t n = from(handle, NULL, 0);
@@ -199,19 +219,7 @@ static NSData *take(uint64_t handle, uint64_t (*from)(uint64_t, uint8_t *, size_
     return from(handle, data.mutableBytes, data.length) == n ? data : nil;
 }
 
-static id jsonOf(NSData *data) { return data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil; }
-static NSString *textIn(id json, NSString *key) {
-    id value = [json isKindOfClass:NSDictionary.class] ? json[key] : nil;
-    return [value isKindOfClass:NSString.class] ? value : nil;
-}
-
 static id jsonAfter(NSString *url, NSString *prefix) { return jsonOf([[url substringFromIndex:prefix.length] dataUsingEncoding:NSUTF8StringEncoding]); }
-
-/// Whether the token may go to `server`; see `safe_for_secrets` in `app.blood`.
-static BOOL isSafe(NSString *server) {
-    NSData *text = [server dataUsingEncoding:NSUTF8StringEncoding];
-    return blood_ios_safe(text.bytes, text.length);
-}
 
 /// `scheme://host:port` of what a person typed, or nil. Without a scheme it gets https, and this phone itself http.
 static NSString *serverFrom(NSString *typed) {
@@ -282,6 +290,15 @@ static NSString *serverFrom(NSString *typed) {
     UIView *_leaving;
     /// The same while pages slide by themselves.
     UIView *_turning;
+    /// How many sheets are open. While there is one, `_ceiling` keeps the surface under the top of the page behind it, and `_behind` has a picture of
+    /// that page.
+    uint32_t _sheets;
+    NSLayoutConstraint *_ceiling;
+    UIView *_behind;
+    /// The sheet that closes, while it slides down.
+    UIView *_sinking;
+    /// The heights that Blood last heard about; see `home_room` in `screens.blood`.
+    CGFloat _fullHeight, _homeHeight;
     /// Waits for the frame after the new page was drawn at `_turnDrawn`, and which way that page comes in.
     CADisplayLink *_turnLink;
     CFTimeInterval _turnDrawn;
@@ -293,7 +310,9 @@ static NSString *serverFrom(NSString *typed) {
     NSString *_active;
     DraftView *_draft;
     LineField *_line;
-    /// The one of those two that is typed in.
+    /// For a secret, and there only while one is typed. iOS goes on offering passwords in a field that once held one, so `_line` never does.
+    LineField *_secret;
+    /// The one of those that is typed in.
     UIView<UITextInput> *_typing;
     /// Which text `_typing` was given, or 0 while it's away; see `phone_field` in `phone.blood`.
     int32_t _draftID;
@@ -313,17 +332,10 @@ static NSString *serverFrom(NSString *typed) {
     // The Keychain outlives a reinstall, so the token in the build always replaces an older one.
     if ([_server isEqual:serverFrom(ONE_DEV_SERVER)]) keychainSetToken(_server, ONE_DEV_TOKEN);
 #endif
-    if (!_server.length) _server = kDefaultServer;
     return self;
 }
 
 - (UIStatusBarStyle)preferredStatusBarStyle { return UIStatusBarStyleLightContent; }
-
-- (void)viewWillAppear:(BOOL)animated {
-    [super viewWillAppear:animated];
-    // Blood draws its own bar. A web page has the system's.
-    [self.navigationController setNavigationBarHidden:YES animated:animated];
-}
 
 /// The view gets a new display link each time it comes on screen, also after a web page.
 - (void)viewIsAppearing:(BOOL)animated {
@@ -343,10 +355,7 @@ static NSString *serverFrom(NSString *typed) {
     _draft = [[DraftView alloc] initWithFrame:CGRectZero];
     _draft.delegate = self;
     [self.view addSubview:_draft];
-    _line = [[LineField alloc] initWithFrame:CGRectZero];
-    _line.delegate = self;
-    [_line addTarget:self action:@selector(sendDraft) forControlEvents:UIControlEventEditingChanged];
-    [self.view addSubview:_line];
+    _line = [self addLine];
     _thumb = [[UIView alloc] initWithFrame:CGRectZero];
     _thumb.backgroundColor = [UIColor colorWithWhite:1 alpha:0.35];
     _thumb.layer.cornerRadius = 1.5;
@@ -379,6 +388,8 @@ static NSString *serverFrom(NSString *typed) {
     _top.accessibilityElementsHidden = YES;
     _top.panGestureRecognizer.enabled = NO;
     _top.delegate = self;
+    // Blood gives the view behind it the colour of a sheet, but around one it is dark.
+    _top.backgroundColor = UIColor.blackColor;
     [self.view insertSubview:_top atIndex:0];
     _bump = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
     _buzz = [[UINotificationFeedbackGenerator alloc] init];
@@ -389,7 +400,8 @@ static NSString *serverFrom(NSString *typed) {
     _session = [NSURLSession sessionWithConfiguration:config delegate:self delegateQueue:NSOperationQueue.mainQueue];
 
     NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
-    [nc addObserver:self selector:@selector(textSizeChanged) name:UIContentSizeCategoryDidChangeNotification object:nil];
+    for (NSString *name in @[UIContentSizeCategoryDidChangeNotification, UIAccessibilityBoldTextStatusDidChangeNotification, UIAccessibilityDarkerSystemColorsStatusDidChangeNotification])
+        [nc addObserver:self selector:@selector(textChanged) name:name object:nil];
     [self setFonts];
     [nc addObserver:self selector:@selector(start) name:UIApplicationDidBecomeActiveNotification object:nil];
     [nc addObserver:self selector:@selector(stop) name:UIApplicationWillResignActiveNotification object:nil];
@@ -404,6 +416,15 @@ static NSString *serverFrom(NSString *typed) {
         [weak collect];
     });
     CFRunLoopAddObserver(CFRunLoopGetMain(), _observer, kCFRunLoopCommonModes);
+    Alerts.shared.changed = ^(NSString *state) {
+        OneIOSController *me = weak;
+        if (!me) return;
+        // The next snapshot must come in full, so its badge is right at once.
+        me->_etag = nil;
+        [me news:@{@"notify": state}];
+    };
+    Alerts.shared.opened = ^(NSString *session) { [weak openSession:session]; };
+    [Alerts.shared follow:_server];
     [self start];
 }
 
@@ -414,6 +435,36 @@ static NSString *serverFrom(NSString *typed) {
     _top.contentSize = CGSizeMake(size.width, size.height * 2);
     _top.contentOffset = CGPointMake(0, size.height / 2);
     [self followKeyboard];
+    [self measure];
+}
+
+/// The phone was turned. Blood draws everything anew for the other width, but a picture of the page as it was fits nowhere.
+- (void)viewWillTransitionToSize:(CGSize)size withTransitionCoordinator:(id<UIViewControllerTransitionCoordinator>)coordinator {
+    [super viewWillTransitionToSize:size withTransitionCoordinator:coordinator];
+    [self stopCoasting];
+    [self endTurn];
+    [self hideThumb];
+    [self dropLifted];
+    [coordinator animateAlongsideTransition:^(id<UIViewControllerTransitionCoordinatorContext> context) {
+        (void)context;
+        uint32_t sheets = self->_sheets;
+        if (!sheets) return;
+        self->_sheets = 0;
+        [self setSheets:sheets over:nil];
+    } completion:nil];
+}
+
+/// Tells Blood how high its surface is without a keyboard, and how much of that the home bar lies over: lists run under it.
+- (NSDictionary *)heights {
+    UIEdgeInsets safe = self.view.safeAreaInsets;
+    _fullHeight = lrint(self.view.bounds.size.height - safe.top - _ceiling.constant);
+    _homeHeight = lrint(safe.bottom);
+    return @{@"full_h": @(_fullHeight), @"home_h": @(_homeHeight)};
+}
+- (void)measure {
+    CGFloat full = _fullHeight, home = _homeHeight;
+    NSDictionary *now = [self heights];
+    if (_introduced && (full != _fullHeight || home != _homeHeight)) [self news:now];
 }
 
 #pragma mark The keyboard
@@ -427,7 +478,10 @@ static NSString *serverFrom(NSString *typed) {
     _surface.layer.contentsScale = self.traitCollection.displayScale;
     for (NSLayoutConstraint *each in self.view.constraints) {
         if (each.firstItem == _surface && each.firstAttribute == NSLayoutAttributeBottom) each.active = NO;
+        if (each.firstItem == _surface && each.firstAttribute == NSLayoutAttributeTop) _ceiling = each;
     }
+    // Without a keyboard the surface goes down to the end of the screen, behind the home bar.
+    self.view.keyboardLayoutGuide.usesBottomSafeArea = NO;
     _brink = [[UIView alloc] init];
     _brink.hidden = YES;
     _brink.translatesAutoresizingMaskIntoConstraints = NO;
@@ -545,9 +599,11 @@ static NSString *serverFrom(NSString *typed) {
         ui_metal_register_face(_surface.renderer, kBoldItalicFace, (const uint8_t *)both, strlen(both), 0);
         NSDictionary *info = NSBundle.mainBundle.infoDictionary;
         NSMutableDictionary *host = [@{
-            @"server": _server, @"now": [self now], @"text_scale": @(textScale()), @"signed_in": @([self hasToken]),
+            @"server": _server, @"now": [self now], @"signed_in": @([self hasToken]), @"notify": Alerts.shared.state,
             @"version": [NSString stringWithFormat:@"%@ (%@)", info[@"CFBundleShortVersionString"], info[@"CFBundleVersion"]],
         } mutableCopy];
+        [host addEntriesFromDictionary:[self textLook]];
+        [host addEntriesFromDictionary:[self heights]];
         host[@"cached"] = [self savedSnapshot];
         [self news:host];
         [self read];
@@ -562,6 +618,8 @@ static NSString *serverFrom(NSString *typed) {
     if (asked) { [self post]; [self pace]; }
     uint32_t way = blood_ios_turn(handle);
     if (way) [self turn:way];
+    // Without any motion there is no turn.
+    else if (!_leaving && !_turning && blood_ios_sheets(handle) != _sheets) [self setSheets:blood_ios_sheets(handle) over:nil];
     [self showThumb];
     [self placeDraft];
     // Only the open conversation comes in full, so another one has to be asked for. Its first read can't wait for a poll.
@@ -576,14 +634,20 @@ static NSString *serverFrom(NSString *typed) {
     for (NSData *data; (data = take(handle, blood_ios_take_url));) {
         NSString *url = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
         dispatch_async(dispatch_get_main_queue(), ^{
-            if ([url isEqual:@"one-ios:configure"]) [self configure];
-            else if ([url isEqual:@"one-ios:reconnect"]) [self reconnect];
+            if ([url isEqual:@"one-ios:reconnect"]) [self reconnect];
             else if ([url isEqual:@"one-ios:sign-out"]) [self signOut];
+            else if ([url hasPrefix:kSignIn]) [self signIn:jsonAfter(url, kSignIn)];
+            else if ([url hasPrefix:kInvite]) [self seeInvite:jsonAfter(url, kInvite)];
+            else if ([url hasPrefix:kJoin]) [self join:jsonAfter(url, kJoin)];
+            else if ([url hasPrefix:kNotify]) [Alerts.shared turn:[url hasSuffix:@"on"]];
+            else if ([url hasPrefix:kSelect]) [self select:jsonAfter(url, kSelect)];
+            else if ([url hasPrefix:kFile]) [self readFile:jsonAfter(url, kFile)];
             else if ([url hasPrefix:kConfirm]) [self confirm:jsonAfter(url, kConfirm)];
             else if ([url hasPrefix:kMenu]) [self choose:jsonAfter(url, kMenu)];
             else if ([url hasPrefix:kShare]) [self share:[url substringFromIndex:kShare.length]];
             else if ([url isEqual:@"one-ios:halt"]) [self stopCoasting];
             else if ([url hasPrefix:kMessage]) [self getMessage:jsonAfter(url, kMessage)];
+            else if ([url hasPrefix:kEarlier]) [self getEarlier:jsonAfter(url, kEarlier)];
             else if ([url hasPrefix:kPage]) { id page = jsonAfter(url, kPage); [self open:textIn(page, @"url") name:textIn(page, @"name") thing:textIn(page, @"id")]; }
             else if ([url isEqual:@"one-ios:bump"]) [self->_bump impactOccurred];
             else if ([url hasPrefix:kCopy]) { UIPasteboard.generalPasteboard.string = [url substringFromIndex:kCopy.length]; [self->_bump impactOccurred]; UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, @"Copied"); }
@@ -606,16 +670,22 @@ static NSString *serverFrom(NSString *typed) {
     [self endTurn];
     // A second tap was meant for the page that goes, so the new one takes none yet.
     _shield.until = CACurrentMediaTime() + kTurnDeaf;
-    if (_leaving || !self.view.window || UIAccessibilityIsReduceMotionEnabled()) { [self wake]; return; }
-    UIView *old = [self.view snapshotViewAfterScreenUpdates:sliding];
-    if (!old) { [self wake]; return; }
+    uint32_t sheets = blood_ios_sheets(_surface.handle);
+    BOOL still = UIAccessibilityIsReduceMotionEnabled();
+    UIView *old = _leaving || !self.view.window ? nil : [self.view snapshotViewAfterScreenUpdates:sliding];
+    if (!old || still) { [self setSheets:sheets over:old]; [self wake]; return; }
     old.userInteractionEnabled = NO;
     old.accessibilityElementsHidden = YES;
+    // Only the sheet itself goes down.
+    if (way == kTurnDown && _sheets) _sinking = [self sheetPicture:sliding];
     _turning = old;
     [self.view addSubview:old];
     [self hideThumb];
     // Metal doesn't wait for the rest of the screen, so the new page would show for a frame before its cover does.
     [CATransaction flush];
+    // The first sheet has the page it opens over behind it. The next one lies over the first, in the same place.
+    BOOL first = way == kTurnUp && sheets && !_sheets;
+    [self setSheets:sheets over:first ? [self.view snapshotViewAfterScreenUpdates:NO] : nil];
     CGSize size = _surface.bounds.size;
     [_surface send:kTickEvent mods:0 a:(int32_t)(floor(size.width) * 16) b:(int32_t)(floor(size.height) * 16) text:nil];
     // What was drawn just now is on its way to the screen, and the old page covers it until then.
@@ -637,27 +707,107 @@ static NSString *serverFrom(NSString *typed) {
     BOOL sheet = _turnWay == kTurnUp || _turnWay == kTurnDown, closes = _turnWay == kTurnBack || _turnWay == kTurnDown;
     CGSize size = self.view.bounds.size;
     CGFloat far = sheet ? size.height : size.width, under = sheet ? 0 : -far * kTurnUnder;
-    if (!closes) [self.view insertSubview:old belowSubview:_surface];
+    UIView *goes = old;
+    if (sheet && closes && _sinking) {
+        // The new page is drawn by now, so the picture that covered it can go.
+        [self.view addSubview:_sinking];
+        [old removeFromSuperview];
+        goes = _sinking;
+    } else if (!closes) [self.view insertSubview:old belowSubview:_surface];
     [CATransaction begin];
     [CATransaction setCompletionBlock:^{ if (self->_turning == old) [self endTurn]; }];
     NSString *way = sheet ? @"transform.translation.y" : @"transform.translation.x";
-    [self move:_surface along:way from:closes ? under : far to:0];
-    [self move:old along:way from:0 to:closes ? far : under];
-    if (sheet) {
-        [self edge:closes ? old : _surface];
-        [self move:closes ? _surface : old along:@"opacity" from:closes ? kSheetDim : 1 to:closes ? 1 : kSheetDim];
+    if (sheet && closes) {
+        // The page behind comes forward again.
+        if (!_sheets) {
+            CGFloat high = _surface.bounds.size.height;
+            _surface.layer.cornerRadius = kSheetCorner;
+            _surface.clipsToBounds = YES;
+            [self move:_surface along:@"transform.scale" from:kSheetShrink to:1];
+            [self move:_surface along:way from:-high * (1 - kSheetShrink) / 2 to:0];
+            [self move:_surface along:@"opacity" from:kSheetDim to:1];
+        }
+    } else [self move:_surface along:way from:closes ? under : far to:0];
+    if (!sheet || closes) [self move:goes along:way from:0 to:closes ? far : under];
+    if (sheet && !closes) {
+        // `_behind` has the same picture, and goes back while the sheet comes.
+        if (_behind && _sheets == 1) {
+            [old removeFromSuperview];
+            [self move:_behind along:@"transform.scale" from:1 to:kSheetShrink];
+            [self move:_behind.subviews.firstObject along:@"opacity" from:1 to:kSheetDim];
+        }
         // What is typed in lies over the surface, and comes up with it.
-        if (!closes && _typing) [self move:_typing along:way from:far to:0];
+        if (_typing) [self move:_typing along:way from:far to:0];
     }
     [CATransaction commit];
 }
 
-/// The outline of a sheet that moves. It is as black as the page under it, so without this nobody sees where it ends.
+/// The outline of a sheet, which shows where it ends.
 - (void)edge:(UIView *)sheet {
     sheet.layer.cornerRadius = kSheetCorner;
-    sheet.layer.borderWidth = 1;
-    sheet.layer.borderColor = rimColor().CGColor;
+    sheet.layer.cornerCurve = kCACornerCurveContinuous;
+    sheet.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
     sheet.clipsToBounds = YES;
+}
+
+/// Where the page is that a sheet opens over.
+- (CGRect)pageRect {
+    CGSize size = self.view.bounds.size;
+    UIEdgeInsets safe = self.view.safeAreaInsets;
+    return CGRectMake(safe.left, safe.top, size.width - safe.left - safe.right, size.height - safe.top);
+}
+
+/// Makes the surface as high as a page or a sheet is. `page` is a picture of the whole screen from before the first sheet, or nil.
+- (void)setSheets:(uint32_t)sheets over:(UIView *)page {
+    BOOL was = _sheets > 0, now = sheets > 0;
+    _sheets = sheets;
+    if (was == now) return;
+    _ceiling.constant = now ? kSheetGap : 0;
+    [_behind removeFromSuperview];
+    _behind = nil;
+    if (now) {
+        CGRect at = [self pageRect];
+        // It shrinks towards the middle of its top.
+        _behind = [[UIView alloc] init];
+        _behind.layer.anchorPoint = CGPointMake(0.5, 0);
+        _behind.bounds = CGRectMake(0, 0, at.size.width, at.size.height);
+        _behind.center = CGPointMake(CGRectGetMidX(at), at.origin.y);
+        _behind.transform = CGAffineTransformMakeScale(kSheetShrink, kSheetShrink);
+        _behind.backgroundColor = grey(0x1c);
+        _behind.userInteractionEnabled = NO;
+        _behind.accessibilityElementsHidden = YES;
+        [self edge:_behind];
+        _behind.layer.borderWidth = 1;
+        _behind.layer.borderColor = grey(0x29).CGColor;
+        UIView *picture = page ?: [[UIView alloc] init];
+        picture.frame = CGRectMake(-at.origin.x, -at.origin.y, self.view.bounds.size.width, self.view.bounds.size.height);
+        picture.alpha = kSheetDim;
+        [_behind addSubview:picture];
+        [self.view insertSubview:_behind belowSubview:_surface];
+    }
+    [self shapeSurface];
+    [UIView performWithoutAnimation:^{ [self.view layoutIfNeeded]; }];
+    [self measure];
+}
+
+- (void)shapeSurface {
+    if (_sheets) { [self edge:_surface]; return; }
+    _surface.layer.cornerRadius = 0;
+    _surface.clipsToBounds = NO;
+}
+
+/// A picture of the sheet on screen, down to the end of the screen, also where the keyboard was.
+- (UIView *)sheetPicture:(BOOL)updated {
+    CGRect at = _surface.frame;
+    UIView *shown = [self.view resizableSnapshotViewFromRect:at afterScreenUpdates:updated withCapInsets:UIEdgeInsetsZero];
+    if (!shown) return nil;
+    UIView *sheet = [[UIView alloc] initWithFrame:CGRectMake(at.origin.x, at.origin.y, at.size.width, self.view.bounds.size.height - at.origin.y)];
+    sheet.backgroundColor = grey(0x16);
+    sheet.userInteractionEnabled = NO;
+    sheet.accessibilityElementsHidden = YES;
+    [sheet addSubview:shown];
+    [self edge:sheet];
+    return sheet;
 }
 
 /// Only what is shown moves. The view itself stays where it is.
@@ -684,9 +834,12 @@ static NSString *serverFrom(NSString *typed) {
     // The page is in its place, so the next tap is meant for it.
     _shield.until = 0;
     [old removeFromSuperview];
-    for (UIView *view in @[_surface, _draft, _line]) for (NSString *path in @[@"transform.translation.x", @"transform.translation.y", @"opacity"]) [view.layer removeAnimationForKey:path];
-    _surface.layer.cornerRadius = _surface.layer.borderWidth = 0;
-    _surface.clipsToBounds = NO;
+    [_sinking removeFromSuperview];
+    _sinking = nil;
+    for (UIView *view in [@[_surface] arrayByAddingObjectsFromArray:[self fields]]) for (NSString *path in @[@"transform.translation.x", @"transform.translation.y", @"transform.scale", @"opacity"]) [view.layer removeAnimationForKey:path];
+    [_behind.layer removeAllAnimations];
+    [_behind.subviews.firstObject.layer removeAllAnimations];
+    [self shapeSurface];
 }
 
 /// Shows how far down the page is, until a moment after it was last moved.
@@ -715,12 +868,13 @@ static NSString *serverFrom(NSString *typed) {
     _touched = [touch locationInView:self.view];
     if (_coast) {
         [self stopCoasting];
-        // The bar at the top doesn't move with the page, so a tap there is meant for its buttons.
-        if (_touched.y >= self.view.safeAreaInsets.top + 56 * MAX(textScale(), 1.0)) _haltedAt = touch.timestamp;
+        // Only what moves is caught by the finger. The bar at the top and the buttons under a page stand still, so a tap there is meant for them.
+        CGPoint at = [touch locationInView:_surface];
+        if (_surface.handle && blood_ios_coasts(_surface.handle, (int32_t)lrint(at.x * 16), (int32_t)lrint(at.y * 16))) _haltedAt = touch.timestamp;
     }
     if (gesture == _halt) return touch.view == _surface && touch.timestamp == _haltedAt;
     if (gesture == _drag) return touch.view == _surface;
-    BOOL edge = _touched.x < kEdge;
+    BOOL edge = _touched.x < self.view.safeAreaInsets.left + kEdge;
     return gesture == _edge ? edge : !edge && touch.view == _surface;
 }
 
@@ -811,10 +965,18 @@ static NSString *serverFrom(NSString *typed) {
 /// The page or the sheet follows the finger, and the one before it shows underneath.
 - (void)swipedAway:(UIPanGestureRecognizer *)swipe {
     BOOL down = swipe == _lower;
+    // The page behind the only sheet is there already, as a picture.
+    BOOL last = down && _sheets == 1 && _behind;
     CGSize size = self.view.bounds.size;
     CGPoint moved = [swipe translationInView:self.view], speeds = [swipe velocityInView:self.view];
     CGFloat far = down ? size.height : size.width, by = MIN(MAX(down ? moved.y : moved.x, 0), far);
-    CGAffineTransform (^at)(CGFloat) = ^(CGFloat n) { return CGAffineTransformMakeTranslation(down ? 0 : n, down ? n : 0); };
+    void (^put)(CGFloat) = ^(CGFloat n) {
+        self->_leaving.transform = CGAffineTransformMakeTranslation(down ? 0 : n, down ? n : 0);
+        if (!last) return;
+        CGFloat part = n / far, scale = kSheetShrink + (1 - kSheetShrink) * part;
+        self->_behind.transform = CGAffineTransformMakeScale(scale, scale);
+        self->_behind.subviews.firstObject.alpha = kSheetDim + (1 - kSheetDim) * part;
+    };
     if (swipe.state == UIGestureRecognizerStateBegan) {
         [self dropDrag];
         BOOL sliding = _turning != nil;
@@ -823,43 +985,70 @@ static NSString *serverFrom(NSString *typed) {
         // A sheet that comes back still has its keyboard, so that stays until the sheet is gone.
         if (!down) [self.view endEditing:YES];
         // The picture has what was typed, but a caret that stands still in it is no caret.
-        if (down) _draft.tintColor = _line.tintColor = UIColor.clearColor;
-        _leaving = [self.view snapshotViewAfterScreenUpdates:sliding || (down && _typing)];
-        if (down) { [self edge:_leaving]; _typing.alpha = 0; }
+        if (down) for (UIView *field in [self fields]) field.tintColor = UIColor.clearColor;
+        BOOL updated = sliding || (down && _typing);
+        _leaving = down ? [self sheetPicture:updated] : [self.view snapshotViewAfterScreenUpdates:updated];
+        if (down) _typing.alpha = 0;
         else { _leaving.layer.shadowOpacity = 0.6f; _leaving.layer.shadowRadius = 12; }
         [self.view addSubview:_leaving];
+        if (last) _surface.alpha = 0;
         // Blood's frames go out on their own, so the picture has to be up before what lies beneath is drawn.
         [CATransaction flush];
-        [self news:@{@"peek": @YES}];
+        if (!last) [self news:@{@"peek": @YES}];
     }
     if (!_leaving) return;
-    if (swipe.state == UIGestureRecognizerStateBegan || swipe.state == UIGestureRecognizerStateChanged) { _leaving.transform = at(by); return; }
+    if (swipe.state == UIGestureRecognizerStateBegan || swipe.state == UIGestureRecognizerStateChanged) { put(by); return; }
     CGFloat speed = down ? speeds.y : speeds.x;
     BOOL gone = swipe.state == UIGestureRecognizerStateEnded && speed > -200 && (by > far * (down ? 0.25 : 0.4) || speed > 600);
     CGFloat left = gone ? far - by : by;
     NSTimeInterval time = UIAccessibilityIsReduceMotionEnabled() ? 0 : MIN(MAX(left / MAX(fabs(speed), 900), 0.08), 0.3);
     [UIView animateWithDuration:time delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
-        self->_leaving.transform = at(gone ? far : 0);
+        put(gone ? far : 0);
     } completion:^(BOOL finished) {
         (void)finished;
-        [self news:gone ? @{@"back": @YES} : @{@"peek": @NO}];
+        UIView *behind = last && gone ? self->_behind : nil;
+        if (gone || !last) [self news:gone ? @{@"back": @YES} : @{@"peek": @NO}];
+        if (behind) {
+            // It is the page now, until the page itself is drawn under it.
+            self->_behind = nil;
+            [self.view insertSubview:behind aboveSubview:self->_surface];
+            behind.layer.cornerRadius = behind.layer.borderWidth = 0;
+        }
+        self->_surface.alpha = 1;
+        if (gone && down) [self setSheets:blood_ios_sheets(self->_surface.handle) over:nil];
         // The picture stays until Blood has drawn what goes in its place.
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 15), dispatch_get_main_queue(), ^{
+            [behind removeFromSuperview];
             [self->_leaving removeFromSuperview];
             self->_leaving = nil;
-            self->_draft.alpha = self->_line.alpha = 1;
-            self->_draft.tintColor = self->_line.tintColor = textColor();
+            for (UIView *field in [self fields]) { field.alpha = 1; field.tintColor = grey(0xed); }
         });
     }];
 }
 
 - (void)sendKey:(int32_t)key { [_surface send:kKeyEvent mods:0 a:key b:0 text:nil]; }
 
-- (void)setFonts { _draft.font = _line.font = [UIFont systemFontOfSize:16 * textScale()]; }
+/// The fields that iOS draws look like the words around them.
+- (UIFont *)fieldFont { return [UIFont systemFontOfSize:16 * textScale() weight:UIAccessibilityIsBoldTextEnabled() ? UIFontWeightMedium : UIFontWeightRegular]; }
+- (void)setFonts { _draft.font = _line.font = _secret.font = [self fieldFont]; }
 
-- (void)textSizeChanged {
+- (NSArray<UIView *> *)fields { return _secret ? @[_draft, _line, _secret] : @[_draft, _line]; }
+
+- (LineField *)addLine {
+    LineField *line = [[LineField alloc] initWithFrame:CGRectZero];
+    line.delegate = self;
+    line.font = [self fieldFont];
+    [line addTarget:self action:@selector(sendDraft) forControlEvents:UIControlEventEditingChanged];
+    [self.view addSubview:line];
+    return line;
+}
+
+/// How the phone's owner wants text, for Blood to draw it so.
+- (NSDictionary *)textLook { return @{@"text_scale": @(textScale()), @"bold": @(UIAccessibilityIsBoldTextEnabled()), @"sharp": @(UIAccessibilityDarkerSystemColorsEnabled())}; }
+
+- (void)textChanged {
     [self setFonts];
-    if (_introduced) [self news:@{@"text_scale": @(textScale())}];
+    if (_introduced) [self news:[self textLook]];
     if (_draftID) [self sendDraft];
 }
 
@@ -879,7 +1068,9 @@ static NSString *serverFrom(NSString *typed) {
         return;
     }
     NSString *kind = textIn(field, @"kind");
-    UIView<UITextInput> *view = [kind isEqual:@"text"] ? _draft : _line;
+    if ([kind isEqual:@"secret"] && !_secret) _secret = [self addLine];
+    LineField *line = [kind isEqual:@"text"] ? nil : [kind isEqual:@"secret"] ? _secret : _line;
+    UIView<UITextInput> *view = line ?: _draft;
     CGRect frame = CGRectMake([field[@"x"] doubleValue], [field[@"y"] doubleValue], [field[@"w"] doubleValue], [field[@"h"] doubleValue]);
     frame = [self.view convertRect:frame fromView:_surface];
     if (!CGRectEqualToRect(view.frame, frame)) view.frame = frame;
@@ -889,12 +1080,14 @@ static NSString *serverFrom(NSString *typed) {
         UIView *old = view == _typing ? nil : _typing;
         _draftID = fieldID;
         _typing = view;
-        if (view == _line) [_line take:kind];
+        [line take:kind];
         view.accessibilityLabel = textIn(field, @"label");
         NSData *text = take(_surface.handle, blood_ios_draft);
         NSString *said = text ? [[NSString alloc] initWithData:text encoding:NSUTF8StringEncoding] : @"";
-        if (view == _line) _line.text = said; else _draft.text = said;
+        if (line) line.text = said; else _draft.text = said;
         view.hidden = NO;
+        // iOS takes a field next to a secret one for a name to sign in with, and offers passwords there too. So that one is gone first.
+        if (old && old == _secret) { [self putAway:old]; old = nil; }
         if (opening) [view becomeFirstResponder];
         // The new one has the keyboard by now, so it doesn't go down and up again.
         [self putAway:old];
@@ -906,13 +1099,15 @@ static NSString *serverFrom(NSString *typed) {
 - (void)putAway:(UIView *)view {
     [view resignFirstResponder];
     view.hidden = YES;
-    if (view == _line) _line.text = @""; else if (view == _draft) _draft.text = @"";
+    if (view == _draft) _draft.text = @""; else if (view == _line) _line.text = @"";
+    else if (view && view == _secret) { [_secret removeFromSuperview]; _secret = nil; }
 }
 
 - (void)sendDraft {
     if (!_draftID) return;
-    BOOL line = _typing == _line;
-    NSData *text = [(line ? _line.text : _draft.text) dataUsingEncoding:NSUTF8StringEncoding];
+    LineField *line = _typing == _draft ? nil : (LineField *)_typing;
+    [line setNeedsLayout];
+    NSData *text = [(line ? line.text : _draft.text) dataUsingEncoding:NSUTF8StringEncoding];
     CGFloat height = line ? 0 : ceil([_draft sizeThatFits:CGSizeMake(_draft.bounds.size.width, CGFLOAT_MAX)].height);
     _draftUnsent = ![_surface send:UI_EV_COMMIT mods:0 a:_draftID b:(int32_t)(MIN(height, 1000) * 16) text:text];
     [self wake];
@@ -981,14 +1176,7 @@ static NSString *serverFrom(NSString *typed) {
 
 /// Nil for a server that would get the token in the clear.
 - (NSMutableURLRequest *)request:(NSString *)path {
-    NSURL *url = isSafe(_server) ? [NSURL URLWithString:[_server stringByAppendingString:path]] : nil;
-    if (!url) return nil;
-    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];
-    NSString *token = keychainToken(_server);
-    if (token.length) [request setValue:[@"Bearer " stringByAppendingString:token] forHTTPHeaderField:@"Authorization"];
-    // "Today" on a widget means today here.
-    [request setValue:[NSString stringWithFormat:@"%ld", (long)(NSTimeZone.localTimeZone.secondsFromGMT / 60)] forHTTPHeaderField:@"X-UTC-Offset-Minutes"];
-    return request;
+    return requestTo(_server, path, keychainToken(_server));
 }
 
 /// The conversation on screen, or "".
@@ -1036,6 +1224,7 @@ static NSString *serverFrom(NSString *typed) {
             me->_live = YES;
             me->_problem = nil;
         } else if (status == 200 && [me tell:data]) {
+            [Alerts.shared heard:data];
             me->_etag = [(NSHTTPURLResponse *)response valueForHTTPHeaderField:@"ETag"];
             BOOL first = !me->_live;
             me->_live = YES;
@@ -1132,7 +1321,8 @@ static void (^moreTime(void))(void) {
     id answer = jsonOf(data);
     if (status >= 200 && status < 300) {
         NSString *page = textIn(answer, @"open"), *action = textIn(jsonOf(body), @"action"), *made = textIn(answer, @"id");
-        if (page.length) [self open:page name:nil thing:nil];
+        // Blood knows which Thing the page is of, and so what to call it.
+        if (page.length) [self news:@{@"page": page}];
         if (made.length && [action isEqual:@"session.new"]) [self news:@{@"created": made}];
         NSMutableDictionary *news = [@{@"done": [self sent:body]} mutableCopy];
         if ([action isEqual:@"workspace.new"]) news[@"made"] = made;
@@ -1186,7 +1376,67 @@ static void (^moreTime(void))(void) {
     }] resume];
 }
 
+/// Gets a part of a transcript, for someone who goes back in a conversation.
+- (void)getEarlier:(NSDictionary *)which {
+    NSString *session = textIn(which, @"session"), *server = _server;
+    if (!session) return;
+    NSMutableURLRequest *request = [self request:@"/api/rpc"];
+    __weak OneIOSController *weak = self;
+    void (^say)(NSArray *) = ^(NSArray *frames) {
+        NSMutableDictionary *got = [which mutableCopy];
+        got[@"frames"] = frames;
+        [weak news:@{@"earlier": got}];
+    };
+    if (!request) { say(nil); return; }
+    request.HTTPMethod = @"POST";
+    request.HTTPBody = [NSJSONSerialization dataWithJSONObject:@{@"tool": @"session_read", @"thing_id": session, @"input": @{@"after": which[@"after"] ?: @0, @"limit": which[@"limit"] ?: @100}} options:0 error:nil];
+    request.timeoutInterval = 30;
+    [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+    [[_session dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        OneIOSController *me = weak;
+        if (!me || ![me->_server isEqual:server]) return;
+        id answer = !error && ((NSHTTPURLResponse *)response).statusCode == 200 ? jsonOf(data) : nil;
+        id result = [answer isKindOfClass:NSDictionary.class] ? answer[@"result"] : nil;
+        id frames = [result isKindOfClass:NSDictionary.class] ? result[@"frames"] : nil;
+        say([frames isKindOfClass:NSArray.class] ? frames : nil);
+    }] resume];
+}
+
+/// Gets the words of a text file, whose Thing only says which contents it has.
+- (void)readFile:(NSDictionary *)which {
+    NSString *thing = textIn(which, @"id"), *contents = textIn(which, @"contents"), *server = _server;
+    if (!thing || !contents) return;
+    NSMutableURLRequest *request = [self request:@"/api/rpc"];
+    __weak OneIOSController *weak = self;
+    void (^say)(NSString *) = ^(NSString *text) {
+        NSMutableDictionary *got = [@{@"id": thing, @"contents": contents} mutableCopy];
+        got[@"text"] = text;
+        [weak news:@{@"file": got}];
+    };
+    if (!request) { say(nil); return; }
+    request.HTTPMethod = @"POST";
+    request.HTTPBody = [NSJSONSerialization dataWithJSONObject:@{@"tool": @"file_read", @"thing_id": thing, @"input": @{}} options:0 error:nil];
+    request.timeoutInterval = 30;
+    [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+    [[_session dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        OneIOSController *me = weak;
+        if (!me || ![me->_server isEqual:server]) return;
+        id answer = !error && ((NSHTTPURLResponse *)response).statusCode == 200 ? jsonOf(data) : nil;
+        say(textIn([answer isKindOfClass:NSDictionary.class] ? answer[@"result"] : nil, @"text"));
+    }] resume];
+}
+
 #pragma mark Pages and settings
+
+/// A notification about this session was tapped.
+- (void)openSession:(NSString *)session {
+    [self dismissViewControllerAnimated:NO completion:nil];
+    [self.navigationController popToViewController:self animated:NO];
+    // Blood is there once the first page is.
+    if (!_introduced) { dispatch_async(dispatch_get_main_queue(), ^{ [self openSession:session]; }); return; }
+    [self news:@{@"open": session}];
+    [self read];
+}
 
 /// Asks before something that is hard to undo. Only a yes goes back.
 - (void)confirm:(NSDictionary *)question {
@@ -1204,28 +1454,38 @@ static void (^moreTime(void))(void) {
     [self presentViewController:sure animated:YES completion:nil];
 }
 
-/// A menu at the finger that asked for it, or right under the button at the end of the bar, where the page's name stays in sight.
+/// The rectangle that Blood wrote as `x`, `y`, `w` and `h`.
+static CGRect rectOf(NSDictionary *at) { return CGRectMake([at[@"x"] doubleValue], [at[@"y"] doubleValue], [at[@"w"] doubleValue], [at[@"h"] doubleValue]); }
+
+/// A menu next to what the finger stayed on, which it must not cover, at the setting it is for, or right under the button at the end of the bar, where the page's name stays in sight.
 - (void)choose:(NSDictionary *)menu {
     NSArray *choices = [menu isKindOfClass:NSDictionary.class] ? menu[@"choices"] : nil;
     if (self.presentedViewController || !menu[@"n"] || ![choices isKindOfClass:NSArray.class]) return;
     __weak OneIOSController *weak = self;
-    NSMutableArray<UIAction *> *lines = [NSMutableArray array];
+    // What stands apart from the rest is under a line of its own.
+    NSMutableArray<UIMenuElement *> *lines = [NSMutableArray array], *apart = [NSMutableArray array];
     [choices enumerateObjectsUsingBlock:^(id choice, NSUInteger i, BOOL *stop) {
         (void)stop;
-        UIAction *line = [UIAction actionWithTitle:textIn(choice, @"label") image:[UIImage systemImageNamed:textIn(choice, @"symbol") ?: @""] identifier:nil handler:^(UIAction *action) {
+        if (![choice isKindOfClass:NSDictionary.class]) return;
+        NSString *symbol = textIn(choice, @"symbol"), *note = textIn(choice, @"note");
+        UIAction *line = [UIAction actionWithTitle:textIn(choice, @"label") ?: @"" image:symbol.length ? [UIImage systemImageNamed:symbol] : nil identifier:nil handler:^(UIAction *action) {
             (void)action;
             [weak news:@{@"chosen": menu[@"n"], @"choice": @(i)}];
         }];
-        if ([choice isKindOfClass:NSDictionary.class] && [choice[@"danger"] isEqual:@YES]) line.attributes = UIMenuElementAttributesDestructive;
-        [lines addObject:line];
+        if (note.length) line.subtitle = note;
+        if ([choice[@"on"] isEqual:@YES]) line.state = UIMenuElementStateOn;
+        if ([choice[@"danger"] isEqual:@YES]) line.attributes = UIMenuElementAttributesDestructive;
+        [[choice[@"apart"] isEqual:@YES] ? apart : lines addObject:line];
     }];
-    // `nav_bar` in `screens.blood` is this high, and grows with the text but never shrinks.
-    CGFloat bar = 52.0 * MAX(textScale(), 1.0);
-    CGRect at = menu[@"x"] && menu[@"y"] ? CGRectMake([menu[@"x"] doubleValue], [menu[@"y"] doubleValue], 1, 1) : CGRectMake(_surface.bounds.size.width - 48, bar, 44, 1);
+    if (apart.count) [lines addObject:[UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:apart]];
+    NSDictionary *from = [menu[@"from"] isKindOfClass:NSDictionary.class] ? menu[@"from"] : nil, *held = [menu[@"lift"] isKindOfClass:NSDictionary.class] ? menu[@"lift"] : nil;
+    CGRect at = from ? rectOf(from) : held ? CGRectIntersection(rectOf(held), _surface.bounds)
+        : menu[@"x"] && menu[@"y"] ? CGRectMake([menu[@"x"] doubleValue], [menu[@"y"] doubleValue], 1, 1) : CGRectMake(_surface.bounds.size.width - 48, barHeight(), 44, 1);
     _anchor.frame = [self.view convertRect:at fromView:_surface];
     // The page moves when the keyboard comes or goes, and a picture over it would stay behind as a second bubble.
-    BOOL still = !_glide && !_draft.isFirstResponder && !_line.isFirstResponder && !_brink.layer.animationKeys.count;
-    NSDictionary *lift = still && [menu[@"lift"] isKindOfClass:NSDictionary.class] ? menu[@"lift"] : nil;
+    BOOL still = !_glide && !_typing.isFirstResponder && !_brink.layer.animationKeys.count;
+    NSDictionary *lift = still ? held : nil;
+    _anchor.hidden = NO;
     _anchor.onOpen = lift ? ^{ [weak lift:lift]; } : nil;
     _anchor.onEnd = ^{ [weak dropLifted]; };
     _anchor.menu = [UIMenu menuWithTitle:textIn(menu, @"title") ?: @"" children:lines];
@@ -1237,8 +1497,7 @@ static void (^moreTime(void))(void) {
 /// Shows what a menu is about over the page, a little larger and lighter.
 - (void)lift:(NSDictionary *)at {
     [_lifted removeFromSuperview];
-    CGRect box = CGRectMake([at[@"x"] doubleValue], [at[@"y"] doubleValue], [at[@"w"] doubleValue], [at[@"h"] doubleValue]);
-    box = CGRectIntersection(box, _surface.bounds);
+    CGRect box = CGRectIntersection(rectOf(at), _surface.bounds);
     UIView *picture = CGRectIsEmpty(box) ? nil : [_surface resizableSnapshotViewFromRect:box afterScreenUpdates:NO withCapInsets:UIEdgeInsetsZero];
     if (!picture) return;
     UIView *up = [[UIView alloc] initWithFrame:[self.view convertRect:box fromView:_surface]];
@@ -1268,6 +1527,17 @@ static void (^moreTime(void))(void) {
 - (void)share:(NSString *)text {
     if (self.presentedViewController) return;
     [self presentViewController:[[UIActivityViewController alloc] initWithActivityItems:@[text] applicationActivities:nil] animated:YES completion:nil];
+}
+
+/// Shows the text of a message where some of its words can be picked.
+- (void)select:(NSDictionary *)picked {
+    if (self.presentedViewController || !picked) return;
+    UINavigationController *sheet = [[UINavigationController alloc] initWithRootViewController:[[WordsController alloc] initWithPicked:picked]];
+    UISheetPresentationController *look = sheet.sheetPresentationController;
+    look.detents = @[UISheetPresentationControllerDetent.mediumDetent, UISheetPresentationControllerDetent.largeDetent];
+    look.prefersGrabberVisible = YES;
+    look.preferredCornerRadius = kSheetCorner;
+    [self presentViewController:sheet animated:YES completion:nil];
 }
 
 /// `name` and `thing` say which Thing the page is of, when it is one.
@@ -1305,54 +1575,53 @@ static void (^moreTime(void))(void) {
     }] resume];
 }
 
-- (void)configure { [self configureWith:_server token:@"" problem:nil]; }
+/// Tries what was typed. Blood hears why it can't be used, or how the connection is once the server has answered.
+- (void)signIn:(NSDictionary *)typed {
+    [self refuse:[self useServer:textIn(typed, @"server") ?: @"" token:textIn(typed, @"token") ?: @""]];
+}
 
-/// `problem` is what was wrong with what was typed last time, which is all still there.
-- (void)configureWith:(NSString *)server token:(NSString *)token problem:(NSString *)problem {
-    if (self.presentedViewController) return;
-    UIAlertController *form = [UIAlertController alertControllerWithTitle:@"Server & Token" message:problem preferredStyle:UIAlertControllerStyleAlert];
-    NSString *now = _server;
-    // iOS offers to save as a password what a secret field holds when it leaves the screen, whatever kind of field it says it
-    // is. So the token is kept here, and the field is empty by then.
-    __block NSString *secret = token;
-    __weak UIAlertController *weakForm = form;
-    void (^empty)(void) = ^{ if (weakForm.isBeingDismissed) weakForm.textFields.lastObject.text = @""; };
-    [form addTextFieldWithConfigurationHandler:^(UITextField *field) {
-        field.text = server;
-        field.placeholder = kDefaultServer;
-        field.keyboardType = UIKeyboardTypeURL;
-        field.textContentType = UITextContentTypeURL;
-        field.autocapitalizationType = UITextAutocapitalizationTypeNone;
-        field.autocorrectionType = UITextAutocorrectionTypeNo;
-        field.accessibilityLabel = @"Server";
-        [field addAction:[UIAction actionWithHandler:^(UIAction *action) { (void)action; empty(); }] forControlEvents:UIControlEventEditingDidEnd];
-    }];
-    [form addTextFieldWithConfigurationHandler:^(UITextField *field) {
-        field.text = token;
-        field.placeholder = keychainToken(now).length ? @"Token (saved)" : @"Token";
-        field.secureTextEntry = YES;
-        // The keyboard shouldn't offer passwords either.
-        field.textContentType = UITextContentTypeOneTimeCode;
-        field.passwordRules = nil;
-        field.autocapitalizationType = UITextAutocapitalizationTypeNone;
-        field.autocorrectionType = UITextAutocorrectionTypeNo;
-        field.spellCheckingType = UITextSpellCheckingTypeNo;
-        field.accessibilityLabel = @"Token";
-        [field addAction:[UIAction actionWithHandler:^(UIAction *action) { secret = ((UITextField *)action.sender).text; }] forControlEvents:UIControlEventEditingChanged];
-        [field addAction:[UIAction actionWithHandler:^(UIAction *action) { (void)action; empty(); }] forControlEvents:UIControlEventEditingDidEnd];
-    }];
-    [form addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
-    UIAlertAction *save = [UIAlertAction actionWithTitle:@"Save" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
-        (void)action;
-        NSString *typed = weakForm.textFields[0].text ?: @"", *typedToken = secret ?: @"";
-        NSString *wrong = [self useServer:typed token:typedToken];
-        if (!wrong) return;
-        [self->_buzz notificationOccurred:UINotificationFeedbackTypeError];
-        dispatch_async(dispatch_get_main_queue(), ^{ [self configureWith:typed token:typedToken problem:wrong]; });
-    }];
-    [form addAction:save];
-    form.preferredAction = save;
-    [self presentViewController:form animated:YES completion:nil];
+/// Says why someone can't sign in, or nothing when they can.
+- (void)refuse:(NSString *)wrong {
+    if (!wrong) return;
+    [_buzz notificationOccurred:UINotificationFeedbackTypeError];
+    [self news:@{@"refused": wrong}];
+}
+
+/// Asks what an invite is for. Whoever has its link needs no token for that.
+- (void)seeInvite:(NSDictionary *)link {
+    NSString *code = textIn(link, @"code"), *server = serverFrom(textIn(link, @"server") ?: @"");
+    NSMutableURLRequest *request = server && code ? requestTo(server, [@"/api/auth/invite?code=" stringByAppendingString:code], nil) : nil;
+    if (!request) return;
+    __weak OneIOSController *weak = self;
+    [[_session dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        NSInteger status = error ? 0 : ((NSHTTPURLResponse *)response).statusCode;
+        NSMutableDictionary *got = [@{@"code": code, @"gone": @(status == 403 || status == 404)} mutableCopy];
+        if (status == 200) for (NSString *key in @[@"workspace", @"role"]) got[key] = textIn(jsonOf(data), key);
+        [weak news:@{@"invite": got}];
+    }] resume];
+}
+
+/// Takes an invite for someone new, and signs in with the token that comes back.
+- (void)join:(NSDictionary *)typed {
+    NSString *server = serverFrom(textIn(typed, @"server") ?: @"");
+    if (!server) { [self refuse:@"That isn't a server address"]; return; }
+    NSMutableURLRequest *request = requestTo(server, @"/api/auth/invite", nil);
+    if (!request) { [self refuse:kUnsafe]; return; }
+    request.HTTPMethod = @"POST";
+    request.HTTPBody = [NSJSONSerialization dataWithJSONObject:@{@"code": textIn(typed, @"code") ?: @"", @"name": textIn(typed, @"name") ?: @"", @"email": textIn(typed, @"email") ?: @""} options:0 error:nil];
+    [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+    void (^done)(void) = moreTime();
+    __weak OneIOSController *weak = self;
+    [[_session dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        NSInteger status = error ? 0 : ((NSHTTPURLResponse *)response).statusCode;
+        id answer = jsonOf(data);
+        NSString *token = status == 200 ? textIn(answer, @"token") : nil;
+        if (token.length) [weak refuse:[weak useServer:server token:token]];
+        else if (status == 403 || status == 404) [weak refuse:@"This invite was used already, or it has ended. Ask for a new one."];
+        else if (status == 409) [weak refuse:@"This email already has an account. Sign in with its token instead."];
+        else [weak refuse:textIn(answer, @"error") ?: @"Couldn't reach the server"];
+        done();
+    }] resume];
 }
 
 /// Nil, or why it can't be used.
@@ -1367,6 +1636,7 @@ static void (^moreTime(void))(void) {
     [self dropRequests];
     if (![server isEqual:_server]) [self dropActions];
     _server = server;
+    [Alerts.shared follow:server];
     [self news:@{@"server": server, @"link": @"connecting", @"signed_in": @([self hasToken])}];
     // It was on its way to this same server, so the next snapshot says whether it got there.
     if (cut) [self failed:cut notice:nil unknown:YES];
@@ -1419,6 +1689,7 @@ static void (^moreTime(void))(void) {
         [me dropRequests];
         [me dropActions];
         [me forgetSnapshot];
+        [Alerts.shared forget];
         [me news:@{@"signed_out": @YES}];
         [me read];
     }]];

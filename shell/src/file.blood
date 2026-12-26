@@ -25,15 +25,44 @@ pub fn size_word(bytes: u64) -> str {
 
 /// The editor of a Thing. That of a file starts empty until its text is here.
 pub fn editor_of(t: Thing) -> Unit {
-    if t.kind != "file" { return Unit { thing: t.id.clone(), base: t.toml.clone(), rev: t.rev, edit: Edit.of(t.toml, true), note: Edit.of(note_in(t.toml) ?? "", true), raw: !is_note(t.kind) } }
+    if t.kind != "file" { return Unit { thing: t.id.clone(), name: t.name.clone(), base: t.toml.clone(), rev: t.rev, edit: Edit.of(t.toml, true), note: Edit.of(note_in(t.toml) ?? "", true), raw: !is_note(t.kind) } }
     let info = file_info(t.toml)
-    Unit { thing: t.id.clone(), base: "", edit: Edit.of("", true), note: Edit.of("", true), file: true, version: info.blob.clone(), ready: info.is_text() && info.blob.is_empty() }
+    Unit { thing: t.id.clone(), name: t.name.clone(), base: "", edit: Edit.of("", true), note: Edit.of("", true), file: true, version: info.blob.clone(), ready: info.is_text() && info.blob.is_empty() }
 }
 
 fn App.info_of(a: App, thing: str) -> FileInfo { match a.world.thing_ix(thing) { .Some(i) => file_info(a.world.things[i].toml), .None => FileInfo {} } }
 
 fn App.use_file(mut a: App, action: str, tool: str, thing: str, input: str) {
     a.todo.push(.Core { action: action.clone(), id: thing.clone(), body: "{\"tool\":${quoted(tool)},\"thing_id\":${quoted(thing)},\"input\":$input}" })
+}
+
+/// Whether the person can only read this Thing.
+pub fn App.is_locked(a: App, thing: str) -> bool { a.world.thing_ix(thing) is .Some(i) && a.world.is_read_only(a.world.things[i].workspace) }
+
+/// Whether the person's role lets them change a Thing, session or workspace, or decide who can open it.
+pub fn App.may_change(a: App, id: str) -> bool {
+    for m in a.world.members { if m.workspace == id && m.name == a.world.user { return !(m.role == "viewer" || m.role == "member") } }
+    if a.world.thing_ix(id) is .Some(i) { return !a.world.is_read_only(a.world.things[i].workspace) }
+    if a.world.session_ix(id) is .Some(i) { return !a.world.is_read_only(a.world.sessions[i].workspace) }
+    a.world.workspace_ix(id) is .Some(_)
+}
+
+/// Whether a Thing is a document that can show laid out: instructions, a skill, or a plain text or Markdown file.
+pub fn App.can_preview(a: App, thing: str) -> bool {
+    let .Some(i) = a.world.thing_ix(thing) else { return false }
+    if is_note(a.world.things[i].kind) { return true }
+    if a.world.things[i].kind != "file" { return false }
+    match a.info_of(thing).mime { "" | "text/plain" | "text/markdown" => true, _ => false }
+}
+pub fn App.shows_preview(a: App, thing: str) -> bool { a.unit_ix(thing) is .Some(u) && a.units[u].preview && !a.units[u].raw }
+
+fn App.preview(mut a: App, thing: str, on: bool) {
+    if a.unit_ix(thing) is .Some(u) && a.units[u].raw { a.show_raw(thing, false); if a.units[u].raw { return } }
+    if a.unit_ix(thing) is .Some(u) {
+        a.units[u].preview = on
+        // What was looked for stays, and shows where it is now.
+        if a.units[u].find is .Some(_) { a.show_look(.Unit { thing: thing.clone() }) }
+    }
 }
 
 /// Asks for the text of every open file that isn't here yet.
@@ -56,19 +85,21 @@ fn App.follow_files(mut a: App) {
         let .Some(i) = a.world.thing_ix(u.thing) else { continue }
         let info = file_info(a.world.things[i].toml)
         if !u.ready { u.problem = ""; continue }
+        // A new name counts as a change too, and leaves the contents alone.
+        if info.blob == u.version && !u.stale && u.rev is .Some(_) { u.rev = a.world.things[i].rev }
         if info.is_text() && !info.blob.is_empty() && info.blob != u.version && info.blob != u.their_version && !u.stale { old.push(u.thing.clone()) }
     }
     for id in old { a.read_file(id) }
 }
 
 /// The text of a file is here.
-pub fn App.file_read(mut a: App, thing: str, text: str, version: str) {
+pub fn App.file_read(mut a: App, thing: str, text: str, version: str, rev: Option<i64> = .None) {
     let .Some(u) = a.unit_ix(thing) else { return }
     a.units[u].asked = false
-    if a.units[u].ready && version == a.units[u].version { return }
+    if a.units[u].ready && version == a.units[u].version { a.units[u].rev = rev; return }
     // Something typed here waits for the person to pick one of the two, unless both say the same.
     if a.units[u].ready && a.units[u].is_dirty() && a.units[u].note.text != text {
-        a.units[u].theirs = .Some((text.clone(), .None))
+        a.units[u].theirs = .Some((text.clone(), rev))
         a.units[u].their_version = version.clone()
         a.units[u].problem = ""
         a.units[u].waits = false
@@ -79,6 +110,7 @@ pub fn App.file_read(mut a: App, thing: str, text: str, version: str) {
     a.units[u].ready = true
     a.units[u].problem = ""
     a.units[u].version = version.clone()
+    a.units[u].rev = rev
     if a.units[u].note.text == text { a.units[u].base = text.clone() } else { a.units[u].show(text) }
 }
 
@@ -105,13 +137,13 @@ fn App.save_file(mut a: App, u: u64) {
     a.core("thing.save", thing, ",\"toml\":${quoted("blob = \"\"\nsize = 0\nmime = \"text/plain\"\n")}${match rev { .Some(n) => ",\"revision\":$n", .None => "" }}")
 }
 fn App.write_file(mut a: App, u: u64) {
-    let input = "{\"text\":${quoted(a.units[u].sent)},\"version\":${quoted(a.units[u].version)}}"
+    let input = "{\"text\":${quoted(a.units[u].sent)},\"version\":${quoted(a.units[u].version)}${match a.units[u].rev { .Some(n) => ",\"revision\":$n", .None => "" }}}"
     let thing = a.units[u].thing.clone()
     a.use_file("file.write", "file_write", thing, input)
 }
 
 /// Core has what was saved, or says why not. `version` is what the file is at now.
-fn App.file_answered(mut a: App, thing: str, action: str, problem: str, version: str) {
+fn App.file_answered(mut a: App, thing: str, action: str, problem: str, version: str, rev: Option<i64> = .None) {
     let .Some(u) = a.unit_ix(thing) else { return }
     if problem.is_empty() && action == "thing.save" { a.write_file(u); return }
     a.units[u].stale = false
@@ -126,5 +158,7 @@ fn App.file_answered(mut a: App, thing: str, action: str, problem: str, version:
     a.notice = ""
     a.units[u].base = a.units[u].sent.clone()
     a.units[u].version = version.clone()
+    a.units[u].rev = rev
+    a.units[u].saved = true
     if a.units[u].waits { a.save_thing(thing) } else { a.saved(thing, true) }
 }

@@ -9,6 +9,8 @@ const TAB_MAX: f32 = 220.0
 const MORE_W: f32 = 30.0
 /// The + and the menu at the end, with the space around them.
 const BAR_END: f32 = 78.0
+/// Between the word that something needs the person and the first tab, so that it doesn't look like one.
+const ALARM_GAP: f32 = 14.0
 
 pub fn strip(room: f32, tabs: u64) -> Strip {
     let left = std.num.max(room - BAR_END, 24.0)
@@ -26,8 +28,8 @@ fn view_name(a: App, view: ViewRef) -> str {
         .Web { key } => match a.web_ix(key) { .Some(i) => a.thing_name(a.web[i]) ?? a.web[i].title.clone(), .None => "Browser" }
         .Diff { .. } => "Code"
         .Terminal { id } => match a.world.thing_ix(id) { .Some(t) => a.world.things[t].name.clone(), .None => "Terminal" }
-        .Things { workspace } => a.place(workspace)
-        .Unit { thing } => match a.world.thing_ix(thing) { .Some(t) => a.world.things[t].name.clone(), .None => "Thing" }
+        .Things { workspace } => if a.world.workspaces.is_empty() { "Home" } else { a.place(workspace) }
+        .Unit { thing } => a.unit_name(thing)
         .Devices => "Devices"
         .Settings => "Settings"
     }
@@ -42,20 +44,22 @@ pub fn share_of(view: Option<ViewRef>) -> str {
 }
 
 /// Whether a tab has something typed in it that isn't saved.
-fn App.is_dirty(a: App, view: ViewRef) -> bool { view is .Unit { thing } && a.unit_ix(thing) is .Some(u) && a.units[u].is_dirty() }
+fn App.is_dirty(a: App, view: ViewRef) -> bool { (view is .Unit { thing } && a.unit_ix(thing) is .Some(u) && a.units[u].is_dirty()) || (view is .Diff { repo } && a.repo_ix(repo) is .Some(n) && a.repos[n].is_dirty()) }
 
 /// One tab, `w` wide.
-fn draw_tab(mut v: ui.View<Msg>, a: App, group: u64, t: Tab, w: f32, on: bool, focused: bool, can_close: bool) {
+fn draw_tab(mut v: ui.View<Msg>, a: App, group: u64, t: Tab, w: f32, on: bool, focused: bool, can_close: bool, line_after: bool) {
     let clip = v.style(ui.Style { clip_children: true })
     let title = view_name(a, t.view)
     v.stack_at("tab", t.id, ui.Box { style: clip, w: px(w), h: px(28.0) }) { mut v =>
         let over = v.hover_within(v.scope_id())
         let dirty = a.is_dirty(t.view)
-        let look = ui.Style { radius: 7.0, bg: if on { .Some(tone(if focused { SEL } else { HOVER })) } else { .None }, hover_bg: .Some(tone(if on { SEL } else { HOVER })) }
+        let look = ui.Style { radius: 7.0, bg: if on { .Some(tone(if focused { SEL } else { HOVER })) } else { .None }, hover_bg: .Some(tone(if on { SEL } else { BUBBLE })) }
         let end: f32 = if can_close { 26.0 } else { 8.0 }
         press(mut v, "pick", if dirty { "$title, not saved" } else { title.clone() }, look, ui.Box { w: .Fill, h: .Fill, gap: 7.0, align: .Center, pad: ui.Insets { left: 10.0, top: 0.0, right: end, bottom: 0.0 } }, on, .Some(.PickTab { group, tab: t.id }), |mut v| {
             line(mut v, "n", title, std.num.max(w - 11.0 - end, 1.0), if on { T1 } else { T2 }, 13.0, if on { SANS_MEDIUM } else { SANS })
         }, .Some((group, t.id)), .Some(Menu { kind: .Tab, group, tab: t.id }))
+        // Two closed tabs beside each other would read as one line of text.
+        if line_after && !over { v.row("after", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End }) { mut v => { let st = v.style(ui.Style { bg: .Some(tone(FILL3)) }); v.rect("line", ui.Box { style: st, w: px(1.0), h: px(14.0) }) } } }
         if can_close && w >= 44.0 && (dirty || on || over) {
             v.row("end", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
                 if dirty && !over { v.row("dirty", ui.Box { w: px(20.0), h: px(20.0), align: .Center, justify: .Center }) { mut v => dot(mut v, "d", T2) } } else {
@@ -79,7 +83,7 @@ fn tab_bar(a: App, mut v: ui.View<Msg>, p: Pane, r: Rect) {
     let focused = a.areas[a.at].focused == p.id
     let toggle = holds_toggle(a, r)
     let alarm = if toggle { a.alarm() } else { Option<(str, u32, str)>.None }
-    let alarm_w = match alarm { .Some((word, _, _)) => text_w(mut v, word, 12.0) + 16.0, .None => 0.0 }
+    let alarm_w = match alarm { .Some((word, _, _)) => text_w(mut v, word, 12.0) + 16.0 + ALARM_GAP, .None => 0.0 }
     let lights = if toggle && a.is_mac { LIGHTS_W - 8.0 } else { 0.0 }
     let indent = lights + (if toggle { 32.0 } else { 0.0 }) + alarm_w
     let s = strip(r.w - indent, p.tabs.len())
@@ -90,26 +94,30 @@ fn tab_bar(a: App, mut v: ui.View<Msg>, p: Pane, r: Rect) {
             if toggle {
                 icon_button(mut v, a, "wide", "sidebar-simple", "Show sidebar", false, .Rail, 28.0, 16.0, .None, "B")
                 if alarm is .Some((word, rgb, session)) {
-                    press(mut v, "alarm", word, ui.Style { radius: 7.0, hover_bg: .Some(tone(HOVER)) }, ui.Box { w: px(alarm_w), h: px(28.0), align: .Center, justify: .Center }, false, if session.is_empty() { .None } else { .Some(.PickSession { id: session.clone() }) }) { mut v => say(mut v, "t", word, rgb, 12.0) }
+                    press(mut v, "alarm", word, ui.Style { radius: 7.0, hover_bg: .Some(tone(HOVER)) }, ui.Box { w: px(alarm_w - ALARM_GAP), h: px(28.0), align: .Center, justify: .Center }, false, if session.is_empty() { .None } else { .Some(.PickSession { id: session.clone() }) }) { mut v => say(mut v, "t", word, rgb, 12.0) }
                 }
-                v.spacer("after", px(4.0), px(1.0))
+                v.spacer("after", px(if alarm_w > 0.0 { 4.0 + ALARM_GAP } else { 4.0 }), px(1.0))
             }
             // The last view of all has nothing behind it to close to.
             let alone = p.tabs.len() == 1 && a.areas[a.at].panes().len() == 1
             // When they don't all fit, the ones around the open tab, and "more" for the next few.
             let at = p.tabs.find_index({ t => t.id == p.active }) ?? 0
             let first = if s.fits >= p.tabs.len() { 0 } else { std.num.min(at / s.fits * s.fits, p.tabs.len() - s.fits) }
-            for n in first..std.num.min(first + s.fits, p.tabs.len()) { draw_tab(mut v, a, p.id, p.tabs[n], s.tab, p.tabs[n].id == p.active, focused, !p.tabs[n].pinned && !(alone && p.tabs[n].view is .Things { .. })) }
+            let to = std.num.min(first + s.fits, p.tabs.len())
+            for n in first..to { draw_tab(mut v, a, p.id, p.tabs[n], s.tab, p.tabs[n].id == p.active, focused, !p.tabs[n].pinned && !(alone && p.tabs[n].view is .Things { .. }), n + 1 < to && p.tabs[n].id != p.active && p.tabs[n + 1].id != p.active) }
             if p.tabs.len() > s.fits {
                 let next = if first + s.fits < p.tabs.len() { first + s.fits } else { 0 }
                 press(mut v, "more", "More tabs", ui.Style { hover_bg: .Some(tone(FILL)) }, ui.Box { w: px(MORE_W), h: .Fill, align: .Center, justify: .Center }, false, .Some(.PickTab { group: p.id, tab: p.tabs[next].id })) { mut v => say(mut v, "t", "+${p.tabs.len() - s.fits}", T2, 12.0, SANS_MEDIUM) }
             }
+            // A terminal under the rest is only that: the panes above it have the buttons for more.
+            let docked = p.tabs.len() == 1 && p.tabs[0].view is .Terminal { .. } && a.areas[a.at].panes().len() > 1
+            if docked { return }
             let used = indent + std.num.min(s.fits, p.tabs.len()).to_f32() * s.tab + (if p.tabs.len() > s.fits { MORE_W } else { 0.0 })
             v.spacer("gap", px(4.0), px(1.0))
             let making = a.menu is .Some(m) && m.group == p.id && m.kind == .New
             icon_button(mut v, a, "new", "plus", "New tab", making, .OpenMenu { menu: Menu { kind: .New, group: p.id, tab: 0, x: r.x + used + 8.0 } })
             v.space()
-            let open = a.menu is .Some(m) && m.group == p.id && (m.kind == .Tab || m.kind == .NewThing)
+            let open = a.menu is .Some(m) && m.group == p.id && (m.kind == .Tab || (m.kind == .NewThing && m.y is .None))
             icon_button(mut v, a, "menu", "dots-three", "Pane menu", open, .OpenMenu { menu: Menu { kind: .Tab, group: p.id, tab: p.active, x: r.x + r.w - MENU_W - 4.0 } })
             v.spacer("end", px(4.0), px(1.0))
         }
@@ -289,7 +297,13 @@ fn browser(a: App, mut v: ui.View<Msg>, key: u64, w: f32) {
     let clip = v.style(ui.Style { clip_children: true })
     v.stack("page", ui.Box { style: clip, w: .Fill, h: .Fill }) { mut v =>
         // At its own size, so a page being resized is cut off for a moment instead of squashed.
-        if !away && !t.frame.is_none() && t.problem.is_empty() { v.image("frame", ui.Size { w: t.w, h: t.h }, t.frame) } else {
+        if a.web_ix(key) is .Some(i) && a.is_demo_page(i) {
+            let (name, rows) = demo_page(t.url)
+            v.col("demo", ui.Box { w: .Fill, h: .Hug, gap: 14.0, pad: ui.Insets.all(28.0) }) { mut v =>
+                say(mut v, "name", name, T1, 20.0, SANS_SEMIBOLD)
+                for n in 0..rows.len() { v.row_ix(n, ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v => { say(mut v, "a", rows[n].0, T1, 14.0); if !rows[n].1.is_empty() { say(mut v, "b", rows[n].1, T2, 14.0) } } } }
+            }
+        } else if !away && !t.frame.is_none() && t.problem.is_empty() { v.image("frame", ui.Size { w: t.w, h: t.h }, t.frame) } else {
             v.col("wait", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 10.0 }) { mut v =>
                 if away { icon(mut v, a, "i", "1password"); say(mut v, "t", "Sign in using the Chrome window", T2) } else if !t.problem.is_empty() { icon(mut v, a, "i", "warning", 16.0, BAD); prose(mut v, "t", t.problem, std.num.max(w - 40.0, 60.0), 13.0, SANS, T2) } else if !t.url.is_empty() { say(mut v, "t", "Loading", T2) }
             }
@@ -398,6 +412,13 @@ const FILE_GAP: f32 = 6.0
 const FILE_NAME_MIN: f32 = 80.0
 
 /// A changed file in `room`: `wide` takes all of it, else it is a pill around its name. The name gives way, never a count.
+/// The box before a changed file: whether it goes with the next commit.
+const TAKE_W: f32 = 26.0
+fn take_in(mut v: ui.View<Msg>, a: App, d: Repo, i: u64) {
+    let on = !d.left_out.contains(d.files[i].path)
+    press(mut v, "take-$i", "Commit ${d.files[i].path}", ui.Style { radius: 6.0, hover_bg: .Some(tone(HOVER)) }, ui.Box { w: px(TAKE_W), h: px(26.0), align: .Center, justify: .Center }, on, .Some(.TakeIn { repo: d.dir.clone(), i })) { mut v => tick(mut v, a, on) }
+}
+
 fn file_row(mut v: ui.View<Msg>, repo: str, d: Repo, i: u64, room: f32, wide: bool) {
     let f = d.files[i]
     let on = i == d.at
@@ -438,25 +459,44 @@ fn diff(a: App, mut v: ui.View<Msg>, repo: str, group: u64, r: Rect) {
     let d = a.repos[n]
     let room = r.w
     let side = d.has_side(room)
-    if d.find is .Some(x) && a.holds_find(group) { look_bar(a, mut v, "Find in changes", .Diff { repo: repo.clone() }, x, x.hits.len()) }
-    if !side && !d.missing {
+    if !d.missing && d.refused.is_empty() { code_head(a, mut v, d, room) }
+    if d.find is .Some(x) && a.holds_find(group) { look_bar(a, mut v, if d.files_on { "Find in file" } else { "Find in changes" }, .Diff { repo: repo.clone() }, x, if d.files_on { places_of(d.code.text, x.text).len() } else { x.hits.len() }) }
+    if d.files_on && !d.missing && d.refused.is_empty() { code_files(a, mut v, d, group, r); return }
+    if !side && !d.files.is_empty() {
         v.row("files", ui.Box { w: .Fill, h: px(TOOL_H - 1.0), gap: 2.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
             // The open file, and "more" lists them all. What stands beside it takes its room first.
             let more = if d.files.len() > 1 { "${d.files.len() - 1} more" } else { "" }
             let more_w = if more.is_empty() { 0.0 } else { button_w(mut v, more) + 2.0 }
-            let branch_w = if d.branch.is_empty() || room < ROOMY { 0.0 } else { std.num.min(text_w(mut v, d.branch, 11.5, MONO), 130.0) }
-            let branch_room = if branch_w > 0.0 { branch_w + 10.0 } else { 0.0 }
-            if d.at < d.files.len() { file_row(mut v, repo, d, d.at, room - 16.0 - 2.0 - more_w - branch_room, false) }
+            let drop_w = if d.can_pick() { button_w(mut v, "Discard") + 2.0 } else { 0.0 }
+            let edit_w = button_w(mut v, "Edit") + 2.0
+            // The path matters more than their words, so in a narrow pane they are only icons.
+            let small = room - 16.0 - more_w - drop_w - edit_w - TAKE_W < 150.0
+            if small { edit_w = 30.0; if d.can_pick() { drop_w = 30.0 } }
+            // Without room for a name beside both, the tick and Files still have what they do.
+            if room - 16.0 - more_w - drop_w - edit_w < 84.0 { edit_w = 0.0 }
+            if room - 16.0 - more_w - drop_w < 64.0 { drop_w = 0.0 }
+            let can_drop = drop_w > 0.0
+            drop_w += edit_w
+            let take = d.can_pick() && d.files.len() > 1 && d.at < d.files.len() && room - 16.0 - more_w - drop_w - TAKE_W >= 130.0
+            if take { take_in(mut v, a, d, d.at) }
+            if d.at < d.files.len() { file_row(mut v, repo, d, d.at, room - 16.0 - 2.0 - more_w - drop_w - (if take { TAKE_W + 2.0 } else { 0.0 }), false) }
             if !more.is_empty() { quiet(mut v, "more", more, .OpenHere { menu: Menu { kind: .Files, group, about: repo.clone() } }) }
-            v.space()
-            if branch_w > 0.0 {
-                line(mut v, "branch", d.branch, branch_w, T2, 11.5, MONO)
-                v.spacer("end", px(6.0), px(1.0))
+            if d.at < d.files.len() {
+                let path = d.files[d.at].path.clone()
+                v.space()
+                if small {
+                    if can_drop { icon_button(mut v, a, "drop", "trash", "Discard changes", false, .Discard { repo: repo.clone(), path: path.clone() }) }
+                    if edit_w > 0.0 { icon_button(mut v, a, "open", "pencil-simple", "Edit file", false, .OpenFile { repo: repo.clone(), path }) }
+                } else {
+                    if d.can_pick() { quiet(mut v, "drop", "Discard", .Discard { repo: repo.clone(), path: path.clone() }) }
+                    quiet(mut v, "open", "Edit", .OpenFile { repo: repo.clone(), path })
+                }
             }
         }
         rule(mut v, "under")
     }
     if d.at >= d.files.len() { v.col("clean", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 6.0 }) { mut v =>
+        if !d.refused.is_empty() { prose(mut v, "why", d.refused, std.num.min(text_w(mut v, d.refused) + 2.0, std.num.max(room - 40.0, 60.0)), 13.0, SANS, T2); return }
         say(mut v, "t", if d.missing { "Folder not found" } else if d.ready { "No changes" } else { "Loading" }, T2)
         if d.missing { line(mut v, "at", d.dir, std.num.min(text_w(mut v, d.dir, 11.5, MONO), std.num.max(room - 40.0, 40.0)), EDGE, 11.5, MONO) }
     }; return }
@@ -464,9 +504,8 @@ fn diff(a: App, mut v: ui.View<Msg>, repo: str, group: u64, r: Rect) {
         if side {
             v.stack("list", ui.Box { w: px(FILES_W), h: .Fill }) { mut v => {
             v.scroll("rows", ui.Box { w: .Fill, h: .Fill, gap: 2.0, pad: ui.Insets.all(8.0) }) { mut v =>
-                if !d.branch.is_empty() { v.row("branch", ui.Box { w: .Fill, h: px(26.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => line(mut v, "t", d.branch, FILES_W - 32.0, EDGE, 11.5, MONO) } }
                 for i in 0..std.num.min(d.files.len(), 200) {
-                    file_row(mut v, repo, d, i, FILES_W - 16.0, true)
+                    if d.can_pick() { v.row("pick-$i", ui.Box { w: .Fill, h: px(27.0), align: .Center }) { mut v => { take_in(mut v, a, d, i); file_row(mut v, repo, d, i, FILES_W - 16.0 - TAKE_W, true) } } } else { file_row(mut v, repo, d, i, FILES_W - 16.0, true) }
                 }
             }
             bar_of(mut v, a, "rows")
@@ -487,7 +526,7 @@ fn diff(a: App, mut v: ui.View<Msg>, repo: str, group: u64, r: Rect) {
         v.col("lines", ui.Box { style: clip, w: .Fill, h: .Fill }) { mut v => {
         // The list beside it only has names, and cuts the long ones.
         if side {
-            v.row("path", ui.Box { w: .Fill, h: px(TOOL_H - 1.0), align: .Center, pad: ui.Insets.xy(14.0, 0.0) }) { mut v => let path = path_in(mut v, d.files[d.at].path, view_w - 28.0); line(mut v, "t", path, view_w - 28.0, T2, 11.5, MONO) }
+            v.row("path", ui.Box { w: .Fill, h: px(TOOL_H - 1.0), align: .Center, pad: ui.Insets { left: 14.0, top: 0.0, right: 6.0, bottom: 0.0 } }) { mut v => { let wide = view_w - 28.0 - 60.0 - (if d.can_pick() { button_w(mut v, "Discard") } else { 0.0 }); let path = path_in(mut v, d.files[d.at].path, wide); line(mut v, "t", path, wide, T2, 11.5, MONO); v.space(); if d.can_pick() { quiet(mut v, "drop", "Discard", .Discard { repo: repo.clone(), path: d.files[d.at].path.clone() }) }; quiet(mut v, "open", "Edit", .OpenFile { repo: repo.clone(), path: d.files[d.at].path.clone() }) } }
             rule(mut v, "path-under")
         }
         v.stack("code", ui.Box { w: .Fill, h: .Fill }) { mut v => {
@@ -532,6 +571,7 @@ fn diff(a: App, mut v: ui.View<Msg>, repo: str, group: u64, r: Rect) {
         }
         } }
     }
+    commit_bar(mut v, d, room)
 }
 
 /// Whether a chat shows, and whether one of them has a card that waits for an answer.
@@ -585,10 +625,20 @@ fn page_w(w: f32) -> f32 { std.num.clamp(w - 40.0, 120.0, 860.0) }
 
 fn things(a: App, mut v: ui.View<Msg>, group: u64, workspace: str, room: f32) {
     let w = page_w(room)
+    if a.world.workspaces.is_empty() { no_workspaces(a, mut v, w); return }
     let .Some(at) = a.world.workspace_ix(workspace) else { return }
     v.scroll("things", ui.Box { w: .Fill, h: .Fill, pad: middle(room, w, 18.0) }) { mut v =>
         v.col("in", ui.Box { w: px(w), h: .Hug }) { mut v =>
-            v.row("head", ui.Box { w: .Fill, h: px(30.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => line(mut v, "name", a.world.workspaces[at].name, w - 16.0, T1, 20.0, DISPLAY) }
+            let (chat, thing) = ("+ New session", "+ New Thing")
+            let both = if a.may_change(workspace) { button_w(mut v, chat) + button_w(mut v, thing) } else { text_w(mut v, "Read only", 12.0) + 8.0 }
+            // In a narrow pane they go under the name.
+            let beside = w >= both + 200.0
+            v.row("head", ui.Box { w: .Fill, h: px(30.0), align: .Center, pad: ui.Insets { left: 8.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                line(mut v, "name", a.world.workspaces[at].name, w - 16.0 - (if beside { both } else { 0.0 }), T1, 20.0, DISPLAY)
+                v.space()
+                if beside { make_buttons(mut v, a, group, workspace) }
+            }
+            if !beside { v.row("make", ui.Box { w: .Fill, h: px(38.0), align: .Center }) { mut v => make_buttons(mut v, a, group, workspace) } }
             // Once, on Home, and not again on every page under it.
             if a.world.devices.is_empty() && workspace == a.world.front() {
                 v.col("connect", ui.Box { w: .Fill, h: .Hug, gap: 10.0, pad: ui.Insets { left: 8.0, top: 18.0, right: 8.0, bottom: 6.0 } }) { mut v =>
@@ -598,7 +648,7 @@ fn things(a: App, mut v: ui.View<Msg>, group: u64, workspace: str, room: f32) {
                 }
             }
             // What has a card needs no row as well.
-            let cards = [i for i in 0..a.world.widgets.len() if a.world.widgets[i].workspace == workspace]
+            let cards = [i for i in 0..a.world.widgets.len() if a.world.widgets[i].workspace == workspace && !a.world.needs_mac(i)]
             let carded = [a.world.widgets[i].id.clone() for i in cards]
             // As many beside each other as have room, over as many rows as it takes.
             let across = std.num.min(std.num.clamp(((w + CARD_GAP) / (CARD_MIN + CARD_GAP)).to_u64(), 1, 3), std.num.max(cards.len(), 1))
@@ -609,18 +659,43 @@ fn things(a: App, mut v: ui.View<Msg>, group: u64, workspace: str, room: f32) {
                 v.row("cards-${from / across}", ui.Box { w: .Fill, h: .Hug, gap: CARD_GAP }) { mut v => for n in from..std.num.min(from + across, cards.len()) { card(mut v, a, cards[n], card_w, .Fill) } }
             }
             thing_list(a, mut v, group, "here", "", workspace, carded, w)
-            let sessions = a.sessions_in(workspace)
-            if !sessions.is_empty() { session_list(a, mut v, group, sessions, w) }
-            // Only an empty workspace says so.
-            let is_empty = sessions.is_empty() && a.world.workspaces.find_index({ x => x.parent == workspace }) is .None
-            if !sessions.is_empty() || (cards.is_empty() && a.world.things.find_index({ t => t.workspace == workspace }) is .None) { v.row("none", ui.Box { w: .Fill, h: px(48.0), align: .Center, pad: ui.Insets.xy(if is_empty { 8.0 } else { 0.0 }, 0.0) }) { mut v =>
-                if is_empty { say(mut v, "t", "No Things here yet", EDGE); v.space() }
-                quiet(mut v, "session", "+ New session", .NewSession { workspace: workspace.clone(), driver: "" })
-                quiet(mut v, "thing", "+ New Thing", .OpenHere { menu: Menu { kind: .NewThing, group } })
-            } }
+            // Its sessions and the workspaces in it are in the sidebar, but a page is never empty when there are any.
+            if cards.is_empty() && a.world.things.find_index({ t => t.workspace == workspace }) is .None { inside_rows(a, mut v, workspace, w) }
             let up = a.world.workspaces[at].parent.clone()
             if a.world.workspace_ix(up) is .Some(p) { thing_list(a, mut v, group, "up", "From ${a.world.workspaces[p].name}", up, [], w) }
             archived(a, mut v, workspace, w)
+        }
+    }
+}
+
+/// What shows once the last workspace is gone: a way to make one, and what can be brought back.
+fn no_workspaces(a: App, mut v: ui.View<Msg>, w: f32) {
+    let n = a.put_away("").len()
+    let open = a.opened.contains("archived:")
+    v.col("things", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 14.0 }) { mut v =>
+        say(mut v, "t", "No workspaces yet", T1, 20.0, DISPLAY)
+        v.row("go", ui.Box { w: .Hug, h: .Hug, gap: 8.0 }) { mut v =>
+            button(mut v, "new", "+ New workspace", .Plain, .Name { kind: "workspace" })
+            if n > 0 { quiet(mut v, "old", "Archived", .Unfold { key: "archived:" }, open) }
+        }
+        if open && n > 0 { let wide = std.num.min(w, 460.0); v.stack("old", ui.Box { w: px(wide), h: px(std.num.min(n.to_f32() * 36.0, 288.0)) }) { mut v => { v.scroll("rows", ui.Box { w: .Fill, h: .Fill }) { mut v => put_away_rows(a, mut v, "", wide) }; bar_of(mut v, a, "rows") } } }
+    }
+}
+
+/// The sessions and workspaces of a workspace that has nothing else to show.
+fn inside_rows(a: App, mut v: ui.View<Msg>, workspace: str, w: f32) {
+    let rows: Vec<(str, str, Msg)> = [(a.world.sessions[i].title.clone(), match a.session_state(a.world.sessions[i]) { .Some((word, _)) => word, .None => ago(a.now, a.world.sessions[i].updated_at) }, Msg.PickSession { id: a.world.sessions[i].id.clone() }) for i in a.sessions_in(workspace)]
+    for x in a.world.workspaces { if x.parent == workspace { rows.push((x.name.clone(), "Workspace", .Pick { id: x.id.clone() })) } }
+    v.col("inside", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        if rows.is_empty() { v.row("none", ui.Box { w: .Fill, h: px(48.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => say(mut v, "t", "Nothing here yet", T2) } }
+        for i in 0..rows.len() {
+            let (title, note, msg) = rows[i].clone()
+            press(mut v, "row-$i", "$title, $note", ui.Style { radius: 7.0, hover_bg: .Some(tone(HOVER)) }, ui.Box { w: .Fill, h: px(36.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }, false, .Some(move msg)) { mut v =>
+                let end = text_w(mut v, note, 12.0)
+                line(mut v, "n", title, w - 26.0 - end)
+                v.space()
+                line(mut v, "w", note, end, EDGE, 12.0)
+            }
         }
     }
 }
@@ -629,11 +704,13 @@ fn things(a: App, mut v: ui.View<Msg>, group: u64, workspace: str, room: f32) {
 const CARD_MIN: f32 = 200.0
 const CARD_GAP: f32 = 12.0
 
-/// What was archived or deleted in a workspace, newest first.
+/// What was archived or deleted in a workspace, newest first. A session still called "New session" never had a message, so
+/// there is nothing to bring back.
 pub fn App.put_away(a: App, workspace: str) -> Vec<Gone> {
-    let out = [Gone { id: s.id.clone(), workspace: workspace.clone(), title: s.title.clone(), at: s.updated_at } for s in a.world.archived if s.workspace == workspace]
-    for x in a.world.archived_things { if x.workspace == workspace { out.push(x.clone()) } }
-    for x in a.deleted { if x.workspace == workspace { out.push(x.clone()) } }
+    let out = [Gone { id: s.id.clone(), workspace: workspace.clone(), title: s.title.clone(), at: s.updated_at } for s in a.world.archived if (workspace.is_empty() || s.workspace == workspace) && s.title != NEW_TITLE]
+    // Without a workspace, everything.
+    for x in a.world.archived_things { if workspace.is_empty() || x.workspace == workspace { out.push(x.clone()) } }
+    for x in a.deleted { if workspace.is_empty() || x.workspace == workspace { out.push(x.clone()) } }
     out.sort_by({ x, y => y.at.cmp(x.at) })
     out
 }
@@ -646,34 +723,29 @@ fn archived(a: App, mut v: ui.View<Msg>, workspace: str, w: f32) {
     let open = a.opened.contains(key)
     v.col("archived", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 22.0, right: 0.0, bottom: 0.0 } }) { mut v =>
         press(mut v, "show", "Archived, ${all.len()}", ui.Style { radius: 7.0, hover_bg: .Some(tone(HOVER)) }, ui.Box { w: .Fill, h: px(36.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }, false, .Some(.Unfold { key })) { mut v => { say(mut v, "t", "Archived (${all.len()})", T2); icon(mut v, a, "c", if open { "caret-down" } else { "caret-right" }, 12.0, EDGE); v.space() } }
-        if !open { return }
-        let end = button_w(mut v, "Restore")
-        for x in all { v.row("gone-${x.id}", ui.Box { w: .Fill, h: px(36.0), gap: 10.0, align: .Center, pad: ui.Insets { left: 8.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        if open { put_away_rows(a, mut v, workspace, w) }
+    }
+}
+fn put_away_rows(a: App, mut v: ui.View<Msg>, workspace: str, w: f32) {
+    let end = button_w(mut v, "Restore")
+    let can = workspace.is_empty() || a.may_change(workspace)
+        for x in a.put_away(workspace) { v.row("gone-${x.id}", ui.Box { w: .Fill, h: px(36.0), gap: 10.0, align: .Center, pad: ui.Insets { left: 8.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
             let when = ago(a.now, x.at)
             let when_w = text_w(mut v, when, 12.0)
             line(mut v, "n", x.title, w - 8.0 - end - when_w - 21.0, T2)
             v.space()
             line(mut v, "w", when, when_w, EDGE, 12.0)
-            quiet(mut v, "back", "Restore", .Unarchive { session: x.id.clone() })
+            if can { quiet(mut v, "back", "Restore", .Unarchive { session: x.id.clone() }) }
         } }
-    }
 }
 
-/// The sessions of a workspace, the last used one first.
-fn session_list(a: App, mut v: ui.View<Msg>, group: u64, sessions: Vec<u64>, w: f32) {
-    v.col("sessions", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 22.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-        v.row("cap", ui.Box { w: .Fill, h: px(26.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => caption(mut v, "t", "Sessions") }
-        for i in sessions {
-            let s = a.world.sessions[i]
-            let (state, rgb) = a.session_state(s) ?? (ago(a.now, s.updated_at), EDGE)
-            press(mut v, "row-${s.id}", if state.is_empty() { s.title.clone() } else { "${s.title}, $state" }, ui.Style { radius: 7.0, hover_bg: .Some(tone(HOVER)) }, ui.Box { w: .Fill, h: px(36.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }, false, .Some(.PickSession { id: s.id.clone() }), { mut v =>
-                let state_w = if state.is_empty() { 0.0 } else { text_w(mut v, state, 12.0) }
-                line(mut v, "n", s.title, w - 26.0 - state_w)
-                v.space()
-                if !state.is_empty() { line(mut v, "s", state, state_w, rgb, 12.0) }
-            }, .None, .Some(Menu { kind: .Row, group, session: s.id.clone() }))
-        }
-    }
+/// The two things to add to a workspace, always in the same place on its page.
+fn make_buttons(mut v: ui.View<Msg>, a: App, group: u64, workspace: str) {
+    if !a.may_change(workspace) { v.row("locked", ui.Box { w: .Hug, h: px(30.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => say(mut v, "t", "Read only", T2, 12.0) }; return }
+    quiet(mut v, "session", "+ New session", .NewSession { workspace: workspace.clone(), driver: "" })
+    // Its menu opens under it, and that of the pane has no place of its own.
+    let open = a.menu is .Some(m) && m.kind == .NewThing && m.group == group && m.y is .Some(_)
+    quiet(mut v, "thing", "+ New Thing", .OpenHere { menu: Menu { kind: .NewThing, group } }, open)
 }
 
 fn thing_list(a: App, mut v: ui.View<Msg>, group: u64, key: str, title: str, workspace: str, skip: Vec<str>, w: f32) {
@@ -723,17 +795,29 @@ pub fn theirs_lines(a: App, u: Unit, w: f32) -> Vec<Line> {
 /// How wide the text of a Thing is in a pane.
 pub fn note_w(w: f32) -> f32 { std.num.min(w, 820.0) }
 
+/// Over an editor whose Thing somebody deleted.
+pub const GONE_TEXT: str = "This was deleted. Your unsaved text is still here."
+
 /// One Thing: its unit file, or the text inside it for the ones that are mostly text.
 fn unit(a: App, mut v: ui.View<Msg>, thing: str, group: u64, r: Rect) {
     let .Some(n) = a.unit_ix(thing) else { return }
     let w = r.w
     let u = a.units[n]
-    if !u.problem.is_empty() {
+    if u.gone {
+        let st = v.style(ui.Style { bg: .Some(tone(BAND)), pad: ui.Insets.xy(14.0, 8.0) })
+        v.row("gone", ui.Box { style: st, w: .Fill, h: .Hug, gap: 9.0, align: .Center }) { mut v =>
+            icon(mut v, a, "i", "warning", 16.0, BAD)
+            let key = "gone:$thing"
+            let label = if a.copied == key { "Copied" } else { "Copy text" }
+            v.col("t", ui.Box { w: .Fill, h: .Hug }) { mut v => prose(mut v, "t", GONE_TEXT, std.num.max(w - 62.0 - button_w(mut v, label), 60.0)) }
+            button(mut v, "copy", label, .Plain, .CopyText { key, text: u.typed() })
+        }
+    } else if !u.problem.is_empty() {
         let st = v.style(ui.Style { bg: .Some(tone(BAND)), pad: ui.Insets.xy(14.0, 9.0) })
-        v.row("problem", ui.Box { style: st, w: .Fill, h: .Hug, gap: 9.0, align: if u.problem == NOT_A_DEVICE { .Center } else { .Start } }) { mut v =>
+        v.row("problem", ui.Box { style: st, w: .Fill, h: .Hug, gap: 9.0, align: if wants_device(u.problem) { .Center } else { .Start } }) { mut v =>
             icon(mut v, a, "i", "warning", 16.0, BAD)
             let go = "Connect a computer"
-            let end = if u.problem == NOT_A_DEVICE { button_w(mut v, go) + 9.0 } else { 0.0 }
+            let end = if wants_device(u.problem) { button_w(mut v, go) + 9.0 } else { 0.0 }
             v.col("text", ui.Box { w: .Fill, h: .Hug }) { mut v => prose(mut v, "t", u.problem, std.num.max(w - 56.0 - end, 60.0)) }
             if end > 0.0 { button(mut v, "connect", go, .Plain, .ConnectHere) }
         }
@@ -764,11 +848,27 @@ fn unit(a: App, mut v: ui.View<Msg>, thing: str, group: u64, r: Rect) {
             rule(mut v, "change-end")
         }
     }
-    if u.find is .Some(x) && a.holds_find(group) { look_bar(a, mut v, "Find", .Unit { thing: thing.clone() }, x, u.found().len()) }
+    let is_doc = a.can_preview(thing)
+    let locked = a.is_locked(thing)
+    if is_doc { doc_bar(mut v, u, locked) }
+    let found = if a.holds_find(group) { a.places_in(n, w) } else { [] }
+    if u.find is .Some(x) && a.holds_find(group) { look_bar(a, mut v, "Find", .Unit { thing: thing.clone() }, x, found.len()) }
     // As tall as what is left under the bars, so that a short text doesn't scroll and a press under it still counts.
-    let under = r.h - BAND_H - (if u.find is .Some(_) && a.holds_find(group) { FIND_H } else { 0.0 })
+    let under = r.h - BAND_H - (if u.find is .Some(_) && a.holds_find(group) { FIND_H } else { 0.0 }) - (if a.can_preview(thing) { DOC_BAR } else { 0.0 })
     if a.scroll_id(group) is .Some(id) && a.scroll_at(id) is .Some(x) && x.view > 0.0 { under = std.num.min(under, x.view) }
-    let focused = a.has_keys(group)
+    // Without a caret nobody expects to type there.
+    let focused = a.has_keys(group) && !locked
+    if a.shows_preview(thing) {
+        let wide = note_w(w)
+        let page = preview_of(a, u, w)
+        let top = (match a.scroll_id(group) { .Some(id) => match a.scroll_at(id) { .Some(x) => x.top, .None => 0.0 }, .None => 0.0 }) - NOTE_PAD
+        v.stack("edit", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            if page.blocks.is_empty() { v.col("none", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => say(mut v, "t", "Nothing written yet", T2) }; return }
+            v.scroll("lines", ui.Box { w: .Fill, h: .Fill, pad: middle(w, wide - NOTE_PAD * 2.0, NOTE_PAD) }) { mut v => draw_page(mut v, a, Session { id: "", workspace: "", title: "", driver: "", device: "" }, page, page.w, top - 700.0, top + r.h + 700.0, if u.find is .Some(x) && !found.is_empty() { let (from, to) = found[std.num.min(x.at, found.len() - 1)]; .Some(Pick { from, to, live: false }) } else { .None }, "", [Hit { from: h.0, to: h.1 } for h in found]) }
+            bar_of(mut v, a, "lines")
+        }
+        return
+    }
     if !u.raw {
         let wide = note_w(w)
         let rows = wrap(a.widths, u.note.text, wide - NOTE_PAD * 2.0, PROSE, SANS)
@@ -778,12 +878,11 @@ fn unit(a: App, mut v: ui.View<Msg>, thing: str, group: u64, r: Rect) {
                 v.col("in", ui.Box { w: px(wide), h: px(std.num.max(rows.len().to_f32() * PROSE_LINE + NOTE_PAD * 2.0, under)), pad: ui.Insets.all(NOTE_PAD) }) { mut v =>
                     v.describe(0u8, if u.file { "File text" } else { "Instructions" })
                     v.spacer("above", px(1.0), px(from.to_f32() * PROSE_LINE))
-                    draw_wrapped(mut v, a, u.note, wide - NOTE_PAD * 2.0, from, to - from, focused)
+                    draw_wrapped(mut v, a, u.note, wide - NOTE_PAD * 2.0, from, to - from, focused, T1, found)
                 }
                 v.on_input { move ev => edit_reply(move ev, .Note { thing: thing.clone() }) }
             }
             bar_of(mut v, a, "lines")
-            save_button(mut v, u)
         }
         return
     }
@@ -801,10 +900,14 @@ fn unit(a: App, mut v: ui.View<Msg>, thing: str, group: u64, r: Rect) {
                 v.spacer("above", px(1.0), px(from.to_f32() * EDIT_LINE))
                 for n in from..to {
                     v.stack_ix(n, ui.Box { w: .Fill, h: px(EDIT_LINE) }) { mut v =>
+                        if u.find is .Some(x) && !found.is_empty() { for k in places_of(lines[n], x.text) {
+                            let c0 = letters(lines[n][0..k.0])
+                            if n != from_r || c0 != from_c { hit_mark(mut v, k.0, c0.to_f32() * a.cell_w, letters(lines[n][k.0..k.1]).to_f32() * a.cell_w) }
+                        } }
                         if n >= from_r && n <= to_r && a0 != b0 {
                             let x0 = if n == from_r { from_c.to_f32() } else { 0.0 }
                             let x1 = if n == to_r { to_c.to_f32() } else { letters(lines[n]).to_f32() + 1.0 }
-                            let pick = v.style(ui.Style { bg: .Some(mix(BLUE, 0.28)) })
+                            let pick = v.style(ui.Style { bg: .Some(mix(BLUE, if found.is_empty() { 0.28 } else { HIT_NOW })) })
                             v.row("pick", ui.Box { w: .Fill, h: .Fill }) { mut v => { v.spacer("x", px(x0 * a.cell_w), px(1.0)); v.rect("r", ui.Box { style: pick, w: px((x1 - x0) * a.cell_w), h: .Fill }) } }
                         }
                         v.row("t", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v => toml_line(mut v, lines[n]) }
@@ -818,14 +921,55 @@ fn unit(a: App, mut v: ui.View<Msg>, thing: str, group: u64, r: Rect) {
             v.on_input { move ev => edit_reply(move ev, .Toml { thing: thing.clone() }) }
         }
         bar_of(mut v, a, "lines")
-        save_button(mut v, u)
+        if !is_doc { save_corner(mut v, u, locked) }
     }
 }
 
-/// Save floats over the corner of an editor, and only when there is something to save.
-fn save_button(mut v: ui.View<Msg>, u: Unit) {
-    if !u.is_dirty() || u.theirs is .Some(_) { return }
-    v.row("save", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End, pad: ui.Insets.all(16.0) }) { mut v => button(mut v, "go", "Save", .Main, .SaveThing { thing: u.thing.clone() }) }
+/// How an editor stands with Core, in a word.
+fn doc_word(u: Unit, locked: bool) -> str {
+    if locked { "Read only" } else if u.file && u.stale { "Saving" } else if u.is_dirty() { "Unsaved" } else if u.saved { "Saved" } else { "" }
+}
+
+const DOC_BAR: f32 = 40.0
+/// Over a document: whether it is saved, and whether it shows laid out or as the text to type in.
+fn doc_bar(mut v: ui.View<Msg>, u: Unit, locked: bool) {
+    v.row("doc", ui.Box { w: .Fill, h: px(DOC_BAR), gap: 10.0, align: .Center, pad: ui.Insets { left: 14.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v =>
+        v.space()
+        let word = doc_word(u, locked)
+        if !word.is_empty() { say(mut v, "state", word, T2, 12.0) }
+        if u.is_dirty() && !locked && u.theirs is .None { button(mut v, "go", "Save", .Main, .SaveThing { thing: u.thing.clone() }) }
+        two_ways(mut v, "way", ("Preview", .Preview { thing: u.thing.clone(), on: true }), (if locked { "Text" } else { "Edit" }, .Preview { thing: u.thing.clone(), on: false }), u.preview && !u.raw)
+    }
+}
+
+/// Two ways to look at the same thing, side by side. `first` is whether the first one shows.
+fn two_ways(mut v: ui.View<Msg>, key: str, one: (str, Msg), two: (str, Msg), first: bool) {
+    let back = v.style(ui.Style { radius: 8.0, bg: .Some(tone(BAND)), pad: ui.Insets.all(2.0) })
+    v.row(key, ui.Box { style: back, w: .Hug, h: px(28.0), gap: 2.0 }) { mut v =>
+        for (at, way) in [(true, one.clone()), (false, two.clone())] {
+            let on = at == first
+            let w = text_w(mut v, way.0, 12.0, SANS_MEDIUM) + 20.0
+            press(mut v, way.0, way.0, ui.Style { radius: 6.0, bg: if on { .Some(tone(FILL2)) } else { .None }, hover_bg: .Some(tone(if on { FILL2 } else { SEL })) }, ui.Box { w: px(w), h: .Fill, align: .Center, justify: .Center }, on, .Some(way.1.clone())) { mut v => say(mut v, "t", way.0, if on { T1 } else { T2 }, 12.0, SANS_MEDIUM) }
+        }
+    }
+}
+
+/// A document laid out like an answer in a chat.
+pub fn doc_page(widths: Widths, text: str, w: f32) -> Page {
+    let sheet = Sheet { page: Page { session: "", rev: 0, w } }
+    sheet.markdown(widths, "doc", text, 0.0, w, T1, PROSE, 14.0)
+    sheet.page
+}
+
+/// The same for a unit file, over the corner of its editor.
+fn save_corner(mut v: ui.View<Msg>, u: Unit, locked: bool) {
+    let word = doc_word(u, locked)
+    let can_save = !locked && u.is_dirty() && u.theirs is .None
+    if word.is_empty() { return }
+    v.row("save", ui.Box { w: .Fill, h: .Fill, gap: 10.0, align: .End, justify: .End, pad: ui.Insets.all(16.0) }) { mut v => {
+        v.row("w", ui.Box { w: .Hug, h: px(30.0), align: .Center }) { mut v => say(mut v, "state", word, T2, 12.0) }
+        if can_save { button(mut v, "go", "Save", .Main, .SaveThing { thing: u.thing.clone() }) }
+    } }
 }
 
 fn toml_line(mut v: ui.View<Msg>, s: str) {
@@ -847,18 +991,19 @@ fn devices(a: App, mut v: ui.View<Msg>, room: f32) {
             let n = std.num.max(a.world.devices.len(), 1).to_f32()
             let each = (w - 8.0 * (n - 1.0)) / n
             let beside = each >= 170.0
-            let text = (if beside { each } else { w }) - 64.0 - 19.0
+            let text = (if beside { each } else { w }) - 64.0 - 19.0 - 24.0
             let box = ui.Box { w: .Fill, h: .Hug, gap: 8.0 }
             let pick = if beside { v.open_row("pick", box) } else { v.open_col("pick", box) }
             {
                 for d in a.world.devices {
                     let on = d.id == a.device
-                    let look = ui.Style { radius: 10.0, bg: .Some(tone(if on { SEL } else { RAIL })), hover_bg: .Some(tone(if on { SEL } else { HOVER })) }
+                    let look = ui.Style { radius: 10.0, border_w: 1.0, border: .Some(tone(if on { T2 } else { RIM })), bg: .Some(tone(if on { SEL } else { RAIL })), hover_bg: .Some(tone(if on { SEL } else { HOVER })) }
                     press(mut v, d.id, d.name, look, ui.Box { w: .Fill, h: px(57.0), gap: 12.0, align: .Center, pad: ui.Insets.xy(DEVICE_PAD, 0.0) }, on, .Some(.PickDevice { id: d.id.clone() })) { mut v =>
                         icon(mut v, a, "i", device_icon(d.os))
                         v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v => { line(mut v, "n", d.name, text, T1, 13.0, SANS_SEMIBOLD); line(mut v, "s", "${if d.online { "Online" } else { "Offline" }}${if a.is_here(d) { " · This device" } else { "" }}", text, T2, 12.0) } }
                         // Someone waits for an answer about this one.
                         if a.world.is_asked_for(d.id) { dot(mut v, "ask") }
+                        if on { icon(mut v, a, "on", "check", 12.0, T1) }
                     }
                 }
             }
@@ -875,7 +1020,7 @@ fn devices(a: App, mut v: ui.View<Msg>, room: f32) {
             }
             if !a.device.is_empty() {
                 v.col("grants", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-                    v.row("cap", ui.Box { w: .Fill, h: px(26.0), align: .Center, pad: ui.Insets.xy(DEVICE_PAD, 0.0) }) { mut v => caption(mut v, "t", "Who can use this device") }
+                    v.row("cap", ui.Box { w: .Fill, h: px(26.0), align: .Center, pad: ui.Insets.xy(DEVICE_PAD, 0.0) }) { mut v => caption(mut v, "t", "Who can use ${a.world.device_name(a.device)}") }
                     let any = false
                     for g in a.world.grants { if g.device == a.device { any = true; grant(mut v, a, g, w) } }
                     if !any { v.row("none", ui.Box { w: .Fill, h: px(36.0), align: .Center, pad: ui.Insets.xy(DEVICE_PAD, 0.0) }) { mut v => say(mut v, "t", "Only you", T2) } }
@@ -917,7 +1062,7 @@ fn add_device(a: App, mut v: ui.View<Msg>, w: f32) {
             press(mut v, "show", "Add a device", ui.Style {}, ui.Box { w: .Fill, h: px(30.0), gap: 6.0, align: .Center }, open, .Some(.Unfold { key: "add-device" })) { mut v => { say(mut v, "t", "Add a device", T2); icon(mut v, a, "c", if open { "caret-down" } else { "caret-right" }, 12.0, EDGE); v.space() } }
         } else { v.row("head", ui.Box { w: .Fill, h: px(30.0), align: .Center }) { mut v => say(mut v, "t", "Add a device", T1, 15.0, SANS_SEMIBOLD) } }
         if !open { return }
-        prose(mut v, "what", "Run this on the computer you want to add, and leave it running. Then approve it here.", inner, 13.0, SANS, T2)
+        prose(mut v, "what", if a.world.is_owner { "Run this on the computer you want to add, and leave it running. Then approve it here." } else { "Run this on the computer you want to add, and leave it running. Then the owner of this network has to approve it." }, inner, 13.0, SANS, T2)
         command_row(mut v, a, "run", run, inner)
     }
 }
@@ -956,8 +1101,11 @@ pub fn scope_label(scope: str) -> str {
     match how { "read" => "Read your $what", "send" => "Send $what as you", "write" => "Read and change your $what", "" | "*" => "Read and change your $what", _ => "Use your $what: $how" }
 }
 
+const FOR_OWNER: str = "Waiting for the owner"
+
 fn grant(mut v: ui.View<Msg>, a: App, g: Grant, w: f32) {
-    let end = match g.status { "pending" => button_w(mut v, "Decline") + 10.0 + button_w(mut v, "Approve"), "active" => button_w(mut v, "Revoke"), _ => text_w(mut v, "Revoked", 12.0) }
+    let mine = a.world.is_owner
+    let end = match g.status { "pending" => if !mine { text_w(mut v, FOR_OWNER, 12.0) } else { button_w(mut v, "Decline") + 10.0 + button_w(mut v, "Approve") }, "active" => button_w(mut v, "Revoke"), _ => text_w(mut v, "Revoked", 12.0) }
     let room = w - DEVICE_PAD * 2.0 - 10.0 - end
     // All of it shows, over as many lines as it takes: nobody approves half a sentence.
     v.row(g.id, ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, pad: ui.Insets { left: DEVICE_PAD, top: 8.0, right: if g.status == "active" { DEVICE_PAD - QUIET_PAD } else { DEVICE_PAD }, bottom: 8.0 } }) { mut v =>
@@ -966,7 +1114,7 @@ fn grant(mut v: ui.View<Msg>, a: App, g: Grant, w: f32) {
             prose(mut v, "p", shown_text(scope_label(g.scope)), room, 12.0, SANS, T2)
         }
         match g.status {
-            "pending" => {
+            "pending" => if !mine { say(mut v, "wait", FOR_OWNER, EDGE, 12.0) } else {
                 button(mut v, "no", "Decline", .Plain, .Grant { id: g.id.clone(), allow: false })
                 button(mut v, "yes", "Approve", .Main, .Grant { id: g.id.clone(), allow: true })
             }
@@ -1019,12 +1167,9 @@ fn settings(a: App, mut v: ui.View<Msg>, room: f32) {
             setting(mut v, "mode", "Permissions", true) { mut v => choose(mut v, a, "pick", "Usual permissions", mode, T1, Menu { kind: .UsualMode, group }, w - 170.0) }
             heading(mut v, "h3", "Connection")
             let where = display_url(a.server)
-            setting(mut v, "who", if a.world.user.is_empty() { "Server" } else { "Signed in as ${a.world.user}" }, a.has_token) { mut v =>
-                line(mut v, "v", where, std.num.min(text_w(mut v, where), w * 0.4), T2)
-                if a.has_token {
-                    sign_out(mut v)
-                }
-            }
+            // Each has a row of its own, so that neither is cut while there is room.
+            setting(mut v, "server", "Server", false) { mut v => line(mut v, "v", where, std.num.min(text_w(mut v, where), w - 16.0 - text_w(mut v, "Server") - 16.0), T2) }
+            if a.has_token || !a.world.user.is_empty() { setting(mut v, "who", if a.world.user.is_empty() { "Signed in" } else { "Signed in as ${a.world.user}" }, a.has_token) { mut v => if a.has_token { sign_out(mut v) } } }
             v.spacer("g4", px(1.0), px(GROUP_GAP))
             let open = a.opened.contains("shortcuts")
             press(mut v, "shortcuts", "Keyboard shortcuts", ui.Style { radius: 7.0, hover_bg: .Some(tone(HOVER)) }, ui.Box { w: .Fill, h: px(36.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }, false, .Some(.Unfold { key: "shortcuts" })) { mut v => { say(mut v, "t", "Keyboard shortcuts", T1, 15.0, SANS_SEMIBOLD); icon(mut v, a, "i", if open { "caret-down" } else { "caret-right" }, 12.0, EDGE) } }
@@ -1146,7 +1291,7 @@ fn shortcuts(a: App, mut v: ui.View<Msg>) {
     if a.areas[a.at].current() is .Some(view) && view is .Chat { session } && a.world.session_ix(session) is .Some(s) && !a.is_asked(session) && !a.world.sessions[s].approvals.is_empty() {
         for i in 0..ANSWERS.len() { v.key(.Char { ch: '1' + i.to_u32() }, ui.Mods { opt: true }, .ApproveHere { i }) }
     }
-    if a.areas[a.at].current() is .Some(view) && view is .Diff { repo } && a.repo_ix(repo) is .Some(n) {
+    if a.areas[a.at].current() is .Some(view) && view is .Diff { repo } && a.repo_ix(repo) is .Some(n) && !a.repos[n].files_on {
         let d = a.repos[n]
         let room = a.rect_of(a.areas[a.at].focused).w
         let most = d.most_aside(a.cell_w, lines_w(d, room))
@@ -1169,7 +1314,9 @@ pub fn draw_main(a: App, mut v: ui.View<Msg>) {
         shortcuts(a, mut v)
         if a.drag is .Some(d) && d.moving { draw_drag(a, mut v, d) }
         if !a.share_target.is_empty() { draw_share(a, mut v) }
+        draw_mentions(a, mut v)
         if a.menu is .Some(m) { draw_menu(a, mut v, m) }
+        if a.attaching is .Some(x) { draw_attach(a, mut v, x) }
         if a.page_dialog() is .Some(key) { draw_page_dialog(a, mut v, key) }
         if a.naming is .Some(n) { draw_naming(a, mut v, n) }
         if a.palette is .Some(p) { draw_palette(a, mut v, p) }

@@ -20,6 +20,8 @@ struct SessionLog {
     began_at: u64 = 0
     /// Core's messages that this device took, oldest first. Core sends one again when it doesn't hear about it in time.
     handled: Vec<str> = []
+    /// The folder its agent last worked in.
+    cwd: str = ""
 }
 
 /// How many of Core's messages a session remembers.
@@ -63,7 +65,7 @@ priv fn check_session_id(id: str) fails { Failure } {
     if !is_ok { fail Failure { message: "'${id}' isn't a session id" } }
 }
 
-priv fn sessions_dir(d: Device) -> str { std.path.join(d.dir, "sessions") }
+fn sessions_dir(d: Device) -> str { std.path.join(d.dir, "sessions") }
 
 /// Where the server's copy of a transcript ends: the number and `prev_hash` its next frame needs.
 @derive(std.Eq, std.Show)
@@ -264,6 +266,11 @@ fn SessionLog.record(mut s: SessionLog, d: Device, mut said: Said, event: one.co
 
 /// A line that ends a turn, with why it went wrong.
 fn error_frame(message: str, at: i64) -> str { "{\"type\":\"error\",\"error\":${quoted(shortened(message))},\"at\":${at}}" }
+
+/// The same for a folder that this device keeps agents out of, so that the Shell can offer to allow it.
+fn closed_folder_frame(message: str, folder: str, policy_file: str, at: i64) -> str {
+    "{\"type\":\"error\",\"error\":${quoted(shortened(message))},\"closed_folder\":{\"folder\":${quoted(folder)},\"policy_file\":${quoted(policy_file)}},\"at\":${at}}"
+}
 
 /// A line from this device.
 fn note_frame(said: str, at: i64) -> str { "{\"text\":${quoted(cut_text(said, MAX_TEXT, "the text exceeded 2 MiB"))},\"at\":${at}}" }

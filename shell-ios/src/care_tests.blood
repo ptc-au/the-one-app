@@ -3,29 +3,28 @@ namespace one.shell_ios
 
 const RUNNING: str = "Match receipts"
 
-test "a swipe never archives a session at work, only its button does" {
+test "a full swipe archives any session, also one at work, and Undo has it back" {
     provide { ui.WindowHost } {
-        for (name, id) in [(RUNNING, "run"), ("Deploy", "ask")] {
+        for (name, id) in [("Read me", "doc"), (RUNNING, "run"), ("Deploy", "ask")] {
             let t = Host.team()
-            // All the way, and then fast.
-            for speed in [0i32, -4000] {
-                t.swipe(name, -370)
-                t.let_go(speed)
-                assert t.shows("Archive '$name'") && t.place("Archive '$name'").2 == 88.0
-                assert t.action().is_empty() && t.url().is_empty() && !t.shows("Undo")
-                t.press(60.0, t.top("Archive '$name'"))
-            }
+            // Not far enough: the button stays, and is as wide as it was.
             t.swipe(name, -100)
             t.let_go(0)
-            t.tap("Archive '$name'")
-            assert t.shows("Archived '$name'") && !t.shows(name) && t.action().is_empty()
-            // The turn goes on until Undo is gone, and with Undo nothing ever reached the server.
+            assert t.place("Archive '$name'").2 == 88.0 && t.action().is_empty() && !t.shows("Undo")
+            t.press(60.0, t.top("Archive '$name'"))
+            // All the way. A bump says that letting go archives it, and only one.
+            t.swipe(name, -370)
+            assert t.url() == BUMP_URL && t.url().is_empty() && t.place("Archive '$name'").2 > 300.0
+            t.let_go(0)
+            assert t.shows("Archived '$name'") && !t.shows(name) && t.action().is_empty() && t.url().is_empty()
+            // Its turn goes on until Undo is gone, and with Undo nothing ever reached the server.
             t.wait(7000)
             assert t.world(TEAM) && t.action().is_empty() && !t.shows(name)
             t.tap("Undo")
             t.wait(9000)
-            assert t.shows(name) && t.action().is_empty() && t.url() == BUMP_URL && t.url().is_empty()
-            t.update(.ArchiveRow { session: id.clone() })
+            assert t.shows(name) && t.action().is_empty()
+            t.swipe(name, -370)
+            t.let_go(0)
             t.wait(8100)
             assert t.action() == "{\"action\":\"session.archive\",\"id\":\"$id\"}" && t.action().is_empty()
             assert phone_close(t.h)
@@ -128,11 +127,11 @@ test "half given answers stay with their session, also after a restart" {
             x.update(.Go { place: .Session, id: "ask" })
             x.wait(20)
             x.wait(500)
-            assert x.shows("Extras?") && x.shows("2 of 2") && x.value("Your own answer") == "Metrics"
+            assert x.shows("Extras?") && x.shows("2 of 2") && x.typed("Your own answer") == "Metrics"
             x.update(.Go { place: .Session, id: "bad" })
             x.wait(20)
             x.wait(500)
-            assert x.value("Your own answer") == "Westpac"
+            assert x.typed("Your own answer") == "Westpac"
             x.update(.Go { place: .Session, id: "ask" })
             x.wait(20)
             x.wait(500)
@@ -152,36 +151,28 @@ test "a new session can be told its model and effort" {
         t.write("Book the flights")
         // The agent's usual model has efforts too.
         assert t.value("Model") == "Default (Opus)" && t.value("Effort") == "Default"
-        t.tap("Effort")
-        t.tap("Low")
+        t.takes("Effort", "Low")
         assert t.value("Model") == "Default (Opus)" && t.value("Effort") == "Low"
-        t.tap("Model")
-        t.tap("Opus")
-        t.tap("Effort")
-        t.tap("High")
+        t.takes("Model", "Opus")
+        t.takes("Effort", "High")
         assert t.value("Model") == "Opus" && t.value("Effort") == "High"
         let (x, y, w, _) = t.place("Model")
         let (x2, y2, w2, _) = t.place("Effort")
         assert x == SIDE && y == y2 && w == w2 && x2 + w2 == 390.0 - SIDE
         // A model without efforts drops the one that was chosen.
-        t.tap("Model")
-        t.tap("Sonnet")
+        t.takes("Model", "Sonnet")
         assert !t.shows("Effort")
-        t.tap("Model")
-        t.tap("Opus")
+        t.takes("Model", "Opus")
         assert t.value("Effort") == "Default"
-        t.tap("Effort")
-        t.tap("Low")
+        t.takes("Effort", "Low")
         t.tap("Start session")
         assert t.action() == "{\"action\":\"session.new\",\"id\":\"home\",\"driver\":\"claude-code\",\"device\":\"linux\",\"mode\":\"full-access\",\"model\":\"opus\",\"effort\":\"low\"}"
         assert phone_close(t.h)
         // Another agent has other models.
         let t = Host.team()
         t.tap("New session")
-        t.tap("Model")
-        t.tap("Opus")
-        t.tap("Agent")
-        t.tap("Codex")
+        t.takes("Model", "Opus")
+        t.takes("Agent", "Codex")
         assert !t.shows("Model") && !t.shows("Effort")
         assert phone_close(t.h)
     }
@@ -194,26 +185,24 @@ test "a workspace made for a new session comes back to it, chosen" {
         t.tap("What should it do?")
         t.write("Book the flights")
         assert !t.shows("New workspace")
-        t.tap("Workspace")
-        t.tap("New workspace")
+        t.takes("Workspace", "New workspace")
         assert t.field().contains("Workspace name") && t.value("Inside") == "Top level" && t.disabled("Create workspace")
         // While a finger slides it away, New Session shows under it.
         assert t.world("{\"host\":{\"peek\":true}}") && t.shows("Start session") && t.world("{\"host\":{\"peek\":false}}") && t.shows("Create workspace")
         t.tap("Cancel")
-        assert t.shows("Start session") && t.value("What should it do?") == "Book the flights" && t.value("Workspace") == "Home"
+        assert t.shows("Start session") && t.typed("What should it do?") == "Book the flights" && t.value("Workspace") == "Home"
         assert !t.shows("New workspace")
-        t.tap("Workspace")
-        t.tap("New workspace")
+        t.takes("Workspace", "New workspace")
         t.write("Trips")
         t.tap("Create workspace")
         let body = t.action()
         assert body == "{\"action\":\"workspace.new\",\"id\":\"\",\"name\":\"Trips\"}" && t.disabled("Creating…") && t.field().is_empty()
         // Refused, so the name is still there to try again.
-        assert t.world("{\"host\":{\"notice\":\"No\",\"failed\":$body}}") && t.value("Workspace name") == "Trips" && t.shows("No")
+        assert t.world("{\"host\":{\"notice\":\"No\",\"failed\":$body}}") && t.typed("Workspace name") == "Trips" && t.shows("No")
         t.tap("Create workspace")
         assert t.world("{\"host\":{\"done\":${t.action()},\"made\":\"trips\"}}")
         // Its name is there before a snapshot has it, and so is what was typed.
-        assert t.value("Workspace") == "Trips" && t.value("What should it do?") == "Book the flights"
+        assert t.value("Workspace") == "Trips" && t.typed("What should it do?") == "Book the flights"
         assert t.world(TEAM.replace("\"workspaces\":[", "\"workspaces\":[{\"id\":\"trips\",\"name\":\"Trips\",\"parent\":\"\",\"private\":false},")) && t.value("Workspace") == "Trips"
         t.tap("Start session")
         assert t.action().starts_with("{\"action\":\"session.new\",\"id\":\"trips\"")
@@ -226,8 +215,7 @@ test "leaving before the workspace is made keeps the one that was chosen" {
         let t = Host.team()
         t.tap("New session")
         assert !t.shows("New workspace")
-        t.tap("Workspace")
-        t.tap("New workspace")
+        t.takes("Workspace", "New workspace")
         t.write("Trips")
         t.tap("Create workspace")
         t.tap("Cancel")
@@ -246,6 +234,25 @@ fn Host.picks(mut t: Host, title: str, lines: Vec<str>, choice: u64) -> std.json
     assert t.world("{\"host\":{\"chosen\":${number_at(v, "n") ?? -1},\"choice\":$choice}}")
     v
 }
+/// The menu of a setting: what it offers, with "*" after the one it is set to, and its number.
+fn Host.offers(mut t: Host, setting: str) -> (Vec<str>, i64) needs { ui.WindowHost } {
+    let (x, y, w, h) = t.place(setting)
+    t.tap(setting)
+    let url = t.url()
+    assert url.starts_with(MENU_URL)
+    let v = std.json.Value.parse(url[MENU_URL.len()..url.len()].clone()) ?? std.json.Value.Null
+    // It hangs from the setting itself.
+    let from = v.get_first_view("from") ?? std.json.Value.Null
+    for (key, n) in [("x", x), ("y", y), ("w", w), ("h", h)] { assert std.f32.abs((number_at(from, key) ?? -99).to_f32() - n) < 2.0 }
+    (each(v, "choices", |c| "${text_at(c, "label")}${if flag_at(c, "on") { "*" } else { "" }}"), number_at(v, "n") ?? -1)
+}
+/// Sets one, with its menu.
+fn Host.takes(mut t: Host, setting: str, choice: str) needs { ui.WindowHost } {
+    let (names, n) = t.offers(setting)
+    for i in 0..names.len() { if names[i].replace("*", "") == choice { assert t.world("{\"host\":{\"chosen\":$n,\"choice\":$i}}"); return } }
+    dbg(names)
+    assert false
+}
 /// The same with the menu of the open workspace, which hangs under its button.
 fn Host.choose(mut t: Host, choice: u64) needs { ui.WindowHost } {
     t.tap("Workspace options")
@@ -262,7 +269,7 @@ fn Host.holds(mut t: Host, label: str, title: str, lines: Vec<str>, choice: u64)
     assert std.f32.abs((number_at(v, "x") ?? -9).to_f32() - x) < 2.0 && std.f32.abs((number_at(v, "y") ?? -9).to_f32() - y) < 2.0
 }
 /// Copies a message with its menu.
-fn Host.copies(mut t: Host, label: str) needs { ui.WindowHost } { t.holds(label, "", ["Copy", "Share"], 0) }
+fn Host.copies(mut t: Host, label: str) needs { ui.WindowHost } { t.holds(label, "", ["Copy", "Select text", "Share"], 0) }
 
 test "a workspace can be renamed and deleted from its page, and brought back" {
     provide { ui.WindowHost } {
@@ -270,6 +277,7 @@ test "a workspace can be renamed and deleted from its page, and brought back" {
         // Tall enough for the end of the page.
         t.send(ui.engine.EV_RESIZE, 390 * 16, 1600 * 16, "")
         assert t.world("{\"host\":{\"server\":\"https://100.71.215.84:8780\"}}") && t.world(SNAPSHOT)
+        t.tap("Other workspaces (2)")
         t.tap("Claims")
         t.choose(1)
         assert t.draft() == "Claims" && t.field().contains("Workspace name")
@@ -277,7 +285,7 @@ test "a workspace can be renamed and deleted from its page, and brought back" {
         t.send(ui.engine.EV_KEY, KEY_ENTER, 0, "")
         let body = t.action()
         assert body == "{\"action\":\"workspace.rename\",\"id\":\"claims\",\"name\":\"Refunds\"}" && t.shows("Refunds") && t.shows("Shared with (2)") && t.field().is_empty()
-        assert t.world("{\"host\":{\"notice\":\"No\",\"failed\":$body}}") && t.value("Workspace name") == "Refunds" && t.shows("No")
+        assert t.world("{\"host\":{\"notice\":\"No\",\"failed\":$body}}") && t.typed("Workspace name") == "Refunds" && t.shows("No")
         t.tap("Cancel")
         assert t.world(SNAPSHOT) && t.shows("Claims") && !t.shows("Refunds")
         // The same name again asks nothing of the server.
@@ -308,12 +316,16 @@ test "a Thing can be deleted from its page, and from the menu of its web page" {
         let t = Host.ready()
         t.tap("Home")
         t.tap("Relay token")
-        t.tap("Delete")
+        t.tap("More")
+        let _ = t.picks("", ["Delete!"], 0)
         t.yes("Delete 'Relay token'?", "Delete")
         let body = t.action()
-        assert body == "{\"action\":\"thing.delete\",\"id\":\"key\"}" && t.disabled("Deleting…")
+        assert body == "{\"action\":\"thing.delete\",\"id\":\"key\"}" && t.shows("Deleting…")
+        // It is on its way out, so there is nothing more to do with it.
+        t.tap("More")
+        assert t.url().is_empty()
         // Refused, so nothing changed.
-        assert t.world("{\"host\":{\"notice\":\"No\",\"failed\":$body}}") && t.shows("Delete") && !t.shows("Undo")
+        assert t.world("{\"host\":{\"notice\":\"No\",\"failed\":$body}}") && !t.shows("Deleting…") && !t.shows("Undo")
         assert t.world("{\"host\":{\"remove\":\"board\"}}")
         t.yes("Delete 'Agent Board'?", "Delete")
         let body = t.action()
@@ -346,7 +358,7 @@ test "a finger that stays on a message opens a menu to copy or share all of it" 
         assert t.url() == "${COPY_URL}REPLY" && t.count("Copied") == 1
         // Share hands it to another app instead.
         t.wait(1600)
-        t.holds("REPLY", "", ["Copy", "Share"], 1)
+        t.holds("REPLY", "", ["Copy", "Select text", "Share"], 2)
         assert t.url() == "${SHARE_URL}REPLY" && t.url().is_empty() && !t.shows("Copied")
         // Beside the messages there is nothing to hold, so a button there still works.
         for label in ["Back", "Message"] {
@@ -397,5 +409,298 @@ test "a frame that comes before the host asked which way pages moved waits for t
         t.moving(ui.engine.EV_TICK, 390 * 16, 760 * 16)
         assert !t.shows("the One App") && t.shows("Back") && phone_turn(t.h) == 0
         assert phone_close(t.h)
+    }
+}
+
+// --- Craft lock ---
+
+test "a skill shows what it is for and its Markdown, not the settings over it" {
+    let text = "---\nname: release-notes\ndescription: \"Read before writing \\\"release\\\" notes.\"\n---\n\n# Release notes\n\n1. List them.\n"
+    assert split_front(text) == ("Read before writing \"release\" notes.", "# Release notes\n\n1. List them.")
+    // A long one goes on over more lines, with or without a sign that it does.
+    assert split_front("---\r\ndescription: >-\r\n  Read this\r\n  first.\r\nname: x\r\n---\r\nGo") == ("Read this first.", "Go")
+    assert split_front("---\nname: x\ndescription: Read this\n  first.\n---\nGo") == ("Read this first.", "Go")
+    assert split_front("---\nname: x\n---\nGo") == ("", "Go")
+    // These only have a rule in them, or no end.
+    for plain in ["---\n\nTwo parts\n\n---\n\nEnd", "---\nname: x\nGo", "# Rules\n\n---\n\nEnd", "", "---"] { assert split_front(plain) == ("", plain.clone()) }
+    provide { ui.WindowHost } {
+        let t = Host.kinds()
+        assert t.world(KINDS.replace("text = \\\"Push first\\\"", "text = \\\"---\\\\nname: deploying\\\\ndescription: Read before a deploy.\\\\n---\\\\n\\\\n\\u0023 Deploying it\\\\n\\\\nPush **first**\\\""))
+        t.update(.Go { place: .Thing, id: "skill" })
+        t.frame()
+        assert t.shows("Read before a deploy.") && t.shows("Deploying it") && t.shows("Push first") && t.shows("Agent skill")
+        assert t.top("Read before a deploy.") < t.top("Deploying it") && !t.words().contains("name:") && !t.words().contains("---")
+        assert phone_close(t.h)
+    }
+}
+
+test "text to pick from has no Markdown marks, and says how each part looks" {
+    let v = std.json.Value.parse(picked_text("## What I found\n\nThe **pool** has *ten*, see `a.ts` and [the docs](https://example.com).\n\n- One\n\n```ts\nlet x = 1\n```\n\n| A | B |\n|---|---|\n| 1 | 2 |", .Reply))?
+    let lines = each(v, "lines", |l| std.text.join(each(l, "runs", |r| text_at(r, "t")), ""))
+    assert lines == ["What I found", "The pool has ten, see a.ts and the docs.", "One", "let x = 1", "A\tB", "1\t2"]
+    let looks = each(v, "lines", |l| (number_at(l, "level") ?? 0, text_at(l, "mark"), flag_at(l, "block"), flag_at(l, "row")))
+    assert looks == [(2, "", false, false), (0, "", false, false), (0, "•", false, false), (0, "", true, false), (0, "", false, true), (0, "", false, true)]
+    for look in ["{\"t\":\"pool\",\"b\":true}", "{\"t\":\"ten\",\"i\":true}", "{\"t\":\"a.ts\",\"c\":true}", "{\"t\":\"the docs\",\"u\":\"https://example.com\"}"] { assert picked_text("The **pool** has *ten*, see `a.ts` and [the docs](https://example.com).", .Reply).contains(look) }
+    // What a person typed and a script stay as they are.
+    assert picked_text("## a **b**", .Said) == "{\"lines\":[{\"runs\":[{\"t\":\"## a **b**\"}]}]}"
+    assert picked_text("a = 1", .Mono) == "{\"lines\":[{\"runs\":[{\"t\":\"a = 1\",\"c\":true}]}]}"
+    // The description of a skill comes first.
+    assert picked_text("---\ndescription: For notes.\n---\nGo", .Reply).starts_with("{\"lines\":[{\"runs\":[{\"t\":\"For notes.\"}],\"quiet\":true},{\"runs\":[{\"t\":\"Go\"}]")
+}
+
+test "a search puts what is called so before what only is somewhere that is" {
+    provide { ui.WindowHost } {
+        let t = Host.ready()
+        let more = "{\"id\":\"notes\",\"workspace\":\"claims\",\"type\":\"agents-md\",\"name\":\"Rules\",\"url\":\"\",\"toml\":\"\",\"device\":\"\",\"private\":false},{\"id\":\"old\",\"workspace\":\"home\",\"type\":\"agents-md\",\"name\":\"My claims\",\"url\":\"\",\"toml\":\"\",\"device\":\"\",\"private\":false},"
+        assert t.world(SNAPSHOT.replace("\"things\":[", "\"things\":[$more").replace("Check the grants", "Check the claims"))
+        t.tap("Search")
+        t.write("claims")
+        // The workspace itself, a Thing with the word in its name, and only then what is in the workspace or says the word.
+        assert t.top("Claims") < t.top("My claims") && t.top("My claims") < t.top("Rules") && !t.shows("Needs you") && t.count("Claims") == 1
+        assert t.value("Rules").ends_with("ptc / Claims")
+        // A session that waits is no better match for that.
+        t.write("agent board")
+        assert t.shows("Agent Board") && !t.shows("Fix grants") && !t.shows("Needs you")
+        t.write("g")
+        assert t.top("GitHub") < t.top("Fix grants")
+        t.write("zzz")
+        assert t.shows("Nothing matches")
+        assert phone_close(t.h)
+    }
+}
+
+test "a row never hides just one" {
+    provide { ui.WindowHost } {
+        for (n, more) in [(5u64, ""), (6, ""), (7, "2 more things"), (8, "3 more things")] {
+            let t = Host.ready()
+            let skills = std.text.join(["{\"id\":\"k$i\",\"workspace\":\"andre\",\"type\":\"agent-skill\",\"name\":\"skill $i\",\"url\":\"\",\"toml\":\"\",\"device\":\"\",\"private\":false}," for i in 0..n], "")
+            assert t.world(SNAPSHOT.replace("\"things\":[", "\"things\":[$skills")) && !t.shows("1 more thing") && !t.shows("Show less")
+            if more.is_empty() { assert t.shows("skill ${n - 1}") } else { assert t.shows(more) && t.shows("skill 4") && !t.shows("skill 5") }
+            assert phone_close(t.h)
+        }
+    }
+    assert [queue_shown(n) for n in [2u64, 3, 4, 5]] == [2, 3, 4, 3]
+}
+
+test "a diff doesn't name its file, and never loses a line of it" {
+    assert plain_diff("diff --git a/x.ts b/x.ts\nindex 1..2\n--- a/x.ts\n+++ b/x.ts\n@@ -1 +1 @@\n-a\n+b") == "@@ -1 +1 @@\n-a\n+b"
+    assert plain_diff("--- a/x.ts\t2026-01-01\n+++ b/x.ts\n-a\n+b") == "-a\n+b" && plain_diff("--- /dev/null\n+++ b/x.ts\n+b") == "+b"
+    // A comment of SQL that went, and lines that came.
+    for kept in ["@@ -1 +1 @@\n--- old\n+++ new", "--- a/x.ts\n+++ b/y.ts", "+index 5\n index 5", "-a\n+b"] { assert plain_diff(kept) == kept }
+    let x = Approval { id: "1", tool: "Edit", title: "x.ts", command: "", detail: "", change: "@@ /w/x.ts\n--- a/x.ts\n+++ b/x.ts\n-a\n+b" }
+    assert x.shown_change("/w") == "-a\n+b" && x.files() == ["/w/x.ts"]
+    let page = lay("--- a/x.ts\n+++ b/x.ts\n@@ -1 +1 @@\n-a\n+b", .Diff, 300.0, |s, size, _face| s.len().to_f32() * size * 0.5)
+    // What is copied is still a patch.
+    assert [r.text.clone() for r in page.pieces[0].runs] == ["@@ -1 +1 @@", "-a", "+b"] && page.source.contains("+++ b/x.ts")
+}
+
+/// An iPhone SE on its side, 667 by 375 points, with a keyboard that high.
+fn Host.on_side(mut t: Host, keyboard: f32) needs { ui.WindowHost } { t.send(ui.engine.EV_RESIZE, 667 * 16, ((375.0 - keyboard) * 16.0).to_i32(), ""); t.wait(500) }
+fn Host.in_sight(t: Host, label: str, h: f32) {
+    let (x, y, w, tall) = t.place(label)
+    if !(x >= 0.0 && x + w <= 667.0 && y >= 0.0 && y + tall <= h && w > 0.0) { dbg("$label: $x $y $w $tall in $h"); assert false }
+}
+
+test "a question on a small iPhone on its side keeps its field and buttons over the keyboard" {
+    provide { ui.WindowHost } {
+        for keyboard in [169.0f32, 210.0] {
+            let h = 375.0 - keyboard
+            let t = Host.open("")
+            assert t.world("{\"host\":{\"server\":\"https://one.example.com\"}}") && t.world(long_asking(4, 12))
+            t.update(.Go { place: .Session, id: "ask" })
+            t.on_side(0.0)
+            for label in ["Your own answer", "Skip", "Next"] { t.in_sight(label, 375.0) }
+            assert t.place("Your own answer").1 == t.place("Next").1
+            t.tap("Your own answer")
+            t.on_side(keyboard)
+            for label in ["Your own answer", "Skip", "Next"] { t.in_sight(label, h) }
+            let v = std.json.Value.parse(t.field())?
+            assert (number_at(v, "y") ?? -1) >= 0 && (number_at(v, "y") ?? 999) + (number_at(v, "h") ?? 999) <= h.to_i64()
+            // Every suggestion can be scrolled to over the field.
+            let own = t.place("Your own answer").1
+            assert t.top("Which \"db\"?") >= 0.0 && t.top("Which \"db\"?") < own
+            t.send(ui.engine.EV_MOVE, 300 * 16, 30 * 16, "")
+            for _ in 0..8 { t.send(ui.engine.EV_SCROLL, 0, -100 * 16, "") }
+            t.frame()
+            let (_, y, _, tall) = t.place("Choice 3")
+            assert y + tall <= own && t.field().contains("Your own answer")
+            t.write("Neither")
+            t.tap("Next")
+            assert !t.shows("Neither")
+            assert phone_close(t.h)
+        }
+    }
+}
+
+test "a secret on a small iPhone on its side keeps its field and buttons over the keyboard" {
+    provide { ui.WindowHost } {
+        for keyboard in [169.0f32, 210.0] {
+            let h = 375.0 - keyboard
+            let t = Host.ready()
+            t.tap("Fix grants")
+            t.on_side(0.0)
+            t.tap("Secret value")
+            t.on_side(keyboard)
+            for label in ["Relay token", "Secret value", "Decline", "Save"] { t.in_sight(label, h) }
+            t.write("s3cret")
+            t.tap("Save")
+            assert t.action().contains("secret.submit")
+            assert phone_close(t.h)
+        }
+    }
+}
+
+test "a new session on a small iPhone on its side keeps what is typed in sight, and every setting in reach" {
+    provide { ui.WindowHost } {
+        for keyboard in [169.0f32, 210.0] {
+            let h = 375.0 - keyboard
+            let t = Host.team()
+            t.tap("New session")
+            t.on_side(keyboard)
+            for label in ["What should it do?", "Start session", "Cancel"] { t.in_sight(label, h) }
+            // A long text scrolls in its field, which never gets higher than its place.
+            let v = std.json.Value.parse(t.field())?
+            t.send(ui.engine.EV_COMMIT, (number_at(v, "id") ?? -1).to_i32(), 400 * 16, "A long one")
+            t.frame()
+            t.in_sight("What should it do?", h)
+            t.send(ui.engine.EV_MOVE, 300 * 16, 90 * 16, "")
+            for label in ["Workspace", "Agent", "Device", "Full access", "Access"] {
+                for _ in 0..20 { if t.place(label).2 > 0.0 && t.place(label).1 + t.place(label).3 <= h { break }; t.send(ui.engine.EV_SCROLL, 0, -30 * 16, ""); t.frame() }
+                t.in_sight(label, h)
+            }
+            assert phone_close(t.h)
+        }
+    }
+}
+
+test "the page to sign in scrolls to the field that is typed in" {
+    provide { ui.WindowHost } {
+        let t = Host.open("")
+        t.on_side(0.0)
+        t.tap("Paste your token or invite link")
+        t.on_side(210.0)
+        t.in_sight("Paste your token or invite link", 165.0)
+        assert phone_close(t.h)
+    }
+}
+
+test "a session can start in the folder of a repo" {
+    provide { ui.WindowHost } {
+        let t = Host.kinds()
+        let catalog = "\"catalog\":[{\"device\":\"linux\",\"driver\":\"codex\",\"title\":\"Codex\",\"ready\":true,\"modes\":[\"full-access\"],\"models\":[]}],\"grants\""
+        assert t.world(KINDS.replace("\"grants\"", catalog))
+        t.update(.Go { place: .Thing, id: "repo" })
+        t.frame()
+        t.tap("New session in this repo")
+        assert t.shows("In /srv/app") && t.value("Device") == "Linux Box" && t.value("Workspace") == "Home" && t.value("Agent") == "Codex"
+        t.write("Fix the tests")
+        t.tap("Start session")
+        let body = t.action()
+        assert body.contains("\"action\":\"session.new\",\"id\":\"home\"") && body.contains("\"device\":\"linux\"") && body.ends_with(",\"cwd\":\"/srv/app\"}")
+        assert phone_close(t.h)
+        // The folder is on that device, so it goes when another one is picked. A plain new session has none.
+        let t = Host.kinds()
+        t.update(.NewIn { thing: "repo" })
+        t.frame()
+        t.takes("Device", "MacBook Air")
+        assert !t.shows("In /srv/app")
+        t.tap("Cancel")
+        t.update(.Open { sheet: .New })
+        t.frame()
+        assert !t.shows("In /srv/app")
+        assert phone_close(t.h)
+    }
+}
+
+test "an invite link that is pasted to sign in asks who takes it" {
+    assert invite_in(" https://one.example.com/invite?code=ab12&x=1#y ") == .Some(("https://one.example.com", "ab12"))
+    assert invite_in("one.example.com/invite?x=1&code=ab12") == .Some(("https://one.example.com", "ab12"))
+    for bad in ["https://one.example.com", "https://one.example.com/invite?code=", "https://one.example.com/invite?code=a\"b", "tok-123"] { assert invite_in(bad) is .None }
+    provide { ui.WindowHost } {
+        for name in ["Server URL", "Paste your token or invite link"] {
+            let t = Host.open("")
+            t.tap(name)
+            t.write("https://one.example.com/invite?code=ab12")
+            t.frame()
+            assert t.url() == "$INVITE_URL{\"server\":\"https://one.example.com\",\"code\":\"ab12\"}" && t.disabled("Join")
+            assert t.world("{\"host\":{\"invite\":{\"code\":\"ab12\",\"workspace\":\"Claims\",\"role\":\"member\"}}}")
+            assert t.shows("Join Claims") && t.shows("As a member on one.example.com") && t.field().contains("Your name") && t.draft().is_empty()
+            // The button is over the keyboard of the smallest iPhone, and the way back is under it.
+            t.send(ui.engine.EV_RESIZE, 375 * 16, 387 * 16, "")
+            t.wait(500)
+            assert t.place("Join").1 + t.place("Join").3 <= 387.0 && t.top("Join") < t.top("Use a token instead")
+            t.write("Sam")
+            t.send(ui.engine.EV_KEY, KEY_ENTER, 0, "")
+            t.frame()
+            assert t.field().contains("Your email address") && t.disabled("Join")
+            t.write("sam@example.com")
+            t.tap("Join")
+            assert t.url() == "$JOIN_URL{\"server\":\"https://one.example.com\",\"code\":\"ab12\",\"name\":\"Sam\",\"email\":\"sam@example.com\"}" && t.disabled("Joining…") && !t.saved().contains("ab12")
+            assert t.world("{\"host\":{\"refused\":\"No\"}}") && t.shows("No") && !t.disabled("Join")
+            t.tap("Use a token instead")
+            assert t.shows("Sign in to the One App") && t.field().contains("Token")
+            assert phone_close(t.h)
+        }
+        // One that is typed by hand is taken when its owner is done.
+        let t = Host.open("")
+        t.tap("Server URL")
+        for part in ["https://one.example.com", "https://one.example.com/invite", "https://one.example.com/invite?co", "https://one.example.com/invite?code=a", "https://one.example.com/invite?code=ab"] { t.write(part); assert t.url().is_empty() && !t.shows("Join") }
+        t.tap("Sign in")
+        assert t.url().contains("\"code\":\"ab\"") && t.shows("Join")
+        assert phone_close(t.h)
+        // One that would go in the clear is not used at all.
+        let t = Host.open("")
+        t.tap("Server URL")
+        t.write("http://one.example.com/invite?code=ab12")
+        t.frame()
+        assert t.shows(INVITE_UNSAFE) && t.url().is_empty() && !t.shows("Join")
+        assert phone_close(t.h)
+    }
+}
+
+test "the page of a Thing opens under its own name, from a widget and a link too" {
+    provide { ui.WindowHost } {
+        let t = Host.ready()
+        let page = "$PAGE_URL{\"id\":\"board\",\"name\":\"Agent Board\",\"url\":\"https://100.71.215.84:8780/s/board/~t/\"}"
+        assert t.world("{\"host\":{\"page\":\"/s/board/~t/\"}}") && t.url() == page
+        t.update(.Link { url: "https://100.71.215.84:8780/s/board/~t/" })
+        assert t.url() == page
+        assert t.world("{\"host\":{\"page\":\"https://example.com/s/board/\"}}") && t.url() == "https://example.com/s/board/"
+        // A server can't have the phone do anything but open a page.
+        assert t.world("{\"host\":{\"page\":\"one-ios:sign-out\"}}") && t.url().is_empty() && t.shows("That isn't a web address")
+        assert phone_close(t.h)
+    }
+}
+
+/// How far under the top of a field, and in from its left, the words in it are drawn.
+fn Host.hint_at(t: Host, label: str) -> (f32, f32) {
+    let (x, y, w, h) = t.place(label)
+    let p = std.hot.box_take<Phone>(t.h)
+    let at = (-1.0f32, -1.0f32)
+    let target = p.surface.window.slab.laid.target
+    for i in 0..target.len() {
+        let r = target[i]
+        if r.w > 20.0 && r.x > x + 4.0 && r.x + r.w <= x + w && r.y > y + 4.0 && r.y + r.h < y + h - 4.0 { at = (r.x - x, r.y + r.h / 2.0 - y) }
+    }
+    std.hot.box_put<Phone>(t.h, move p)
+    at
+}
+
+test "the words in an empty field stay where they are when it is typed in" {
+    provide { ui.WindowHost } {
+        for (page, name) in [("", "Paste your token or invite link"), ("", "Server URL"), ("ask", "Your own answer"), ("s1", "Secret value"), ("home", "Search"), ("new", "What should it do?")] {
+            let t = if page.is_empty() { Host.open("") } else { Host.ready() }
+            if page == "ask" { assert t.world(long_asking(2, 2)) }
+            if page == "ask" || page == "s1" { t.update(.Go { place: .Session, id: page.clone() }) }
+            if page == "new" { t.update(.Open { sheet: .New }); t.update(.Type { field: .Nothing }) }
+            t.wait(500)
+            let was = t.hint_at(name)
+            t.tap(name)
+            t.wait(500)
+            let now = t.hint_at(name)
+            // UIKit puts a line in the middle of its field, 12 points in. A search has its sign before that.
+            if !(was.0 >= 12.0 && was == now) { dbg("$name $was $now"); assert false }
+            assert phone_close(t.h)
+        }
     }
 }

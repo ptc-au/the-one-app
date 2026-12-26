@@ -84,7 +84,7 @@ fn Args.server(a: Args) -> Server needs { std.sys.Env, std.sys.Fs } fails { Fail
     if token.is_empty() { token = kept_token(url)? }
     if token.is_empty() {
         let missing = Failure { message: "no sign-in token for ${url}: run `one login --server ${url}` first, or pass --token or --token-file" }
-        token = (std.sys.Fs.read_text(home_path(".local/share/one-v2/owner.token")) ?? fail missing).trim()
+        token = (std.sys.Fs.read_text(std.path.join(data_path(SERVER_DIR), OWNER_TOKEN)) ?? fail missing).trim()
     }
     Server { url, token }
 }
@@ -92,7 +92,7 @@ fn Args.server(a: Args) -> Server needs { std.sys.Env, std.sys.Fs } fails { Fail
 /// Stops a device with a folder of its own, as tests have, from joining the live server on this computer by accident.
 fn Args.check_device_server(a: Args) needs { std.sys.Env, std.sys.Fs } fails { Failure } {
     if !a.has("data-dir") || a.has("server") || a.has("token-file") || first_var(["ONE_SERVER", "ONE_SERVER_URL"]).is_some() { return }
-    if a.device_dir("data-dir")? == full_path(home_path(DEVICE_DIR))? { return }
+    if a.device_dir("data-dir")? == full_path(data_path(DEVICE_DIR))? { return }
     fail Failure { message: "with --data-dir, also say which server to use, with --server or ONE_SERVER" }
 }
 

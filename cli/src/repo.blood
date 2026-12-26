@@ -1,0 +1,446 @@
+namespace one.cli
+
+// The git repo a session works in: what changed, its files, commits, pushes and new worktrees. The server checks who asks.
+// This device checks that the repo is in a folder where sessions may work, and that a path stays inside the repo.
+//
+// Git runs as this device's owner here, with their own name, sign-ins and settings. Only hooks stay off, as they do for
+// plugins. A job is one git command after the other, beside the daemon's loop like any other program.
+
+/// One git command of a job.
+enum RepoStep {
+    /// Adds new files to a copy of the index, so that a diff shows them. The repo's own index stays as it is.
+    MarkNew,
+    Diff, List,
+    /// Whether git lists the file at `path`. An ignored one, such as `.env`, stays on this device.
+    Find,
+    /// Which of the picked files git can add. One that `git rm` took out can't be, and is ready as it is.
+    FindPicked,
+    Stage, HasStaged, Commit, FindRemote, Push, AddWorktree,
+    /// To discard: a file that the last commit has comes back from there. A new one leaves the index and is deleted.
+    FindInHead, Restore, FindNew, Unstage,
+    ListBranches, Checkout,
+    /// To take a worktree away: first whether everything in it is committed.
+    FindUnsaved, RemoveWorktree,
+}
+
+struct RepoJob {
+    step: RepoStep, root: str
+    /// The branch when the job began, or `""` when none is checked out.
+    branch: str
+    /// The copy of the index, or `""`.
+    index: str = ""
+    /// What `Diff` compares with.
+    base: str = "HEAD"
+    /// The files to commit, or none for every change, and those of them to add first.
+    picked: Vec<str> = [], to_add: Vec<str> = []
+    path: str = "", message: str = "", push: bool = false, has_committed: bool = false, remote: str = "origin"
+    /// What to run git with, when that depends on what was asked, and where a session in a new worktree works.
+    cwd: str = "", words: Vec<str> = []
+}
+
+/// A folder with nothing in it, which git knows in every repo.
+priv const EMPTY_TREE: str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+priv const REPO_GIT_VARS: [str; 13] = [
+    "GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=true", "GIT_EDITOR=true", "GIT_SEQUENCE_EDITOR=true", "GIT_PAGER=cat", "GIT_SSH_COMMAND=ssh -oBatchMode=yes",
+    "GIT_CONFIG_COUNT=3", "GIT_CONFIG_KEY_0=core.hooksPath", "GIT_CONFIG_VALUE_0=/dev/null", "GIT_CONFIG_KEY_1=core.fsmonitor", "GIT_CONFIG_VALUE_1=false",
+    "GIT_CONFIG_KEY_2=protocol.ext.allow", "GIT_CONFIG_VALUE_2=never",
+]
+priv const REPO_STEP_MS: u64 = 60_000
+/// The server takes 8 MB at once.
+priv const MAX_REPO_ANSWER: u64 = 7_000_000
+priv const MAX_REPO_FILE: u64 = 1_048_576
+priv const MAX_REPO_FILES: u64 = 20_000
+priv const MAX_BRANCHES: u64 = 1000
+
+/// Starts one of the server's `repo` requests. Gives the answer when it's there at once.
+fn Work.start_repo(mut w: Work, d: Device, r: Request, to: Asker) -> Option<str> needs { Hands } fails { Failure } {
+    let asked = text_at(r.args, "cwd")
+    let cwd = if asked.is_empty() { d.policy.worktree_dir.clone() } else { d.full_folder(asked) }
+    let root = repo_of(d, cwd)?
+    let job = RepoJob { step: .List, root: root.clone(), branch: branch_of(root) }
+    match r.op {
+        "repo.changes" => {
+            job.step = .MarkNew
+            job.index = std.path.join(d.dir, "index-${w.last_call + 1}")
+            job.copy_index()?
+        },
+        "repo.files" => (),
+        "repo.read" => { job.step = .Find; job.path = inside_repo(text_at(r.args, "path"))? },
+        "repo.write" => {
+            write_in_repo(d, root, inside_repo(text_at(r.args, "path"))?, text_at(r.args, "text"))?
+            return .Some("{\"ok\":true}")
+        },
+        "repo.commit" => {
+            job.step = .Stage
+            job.message = text_at(r.args, "message").trim()
+            job.push = bool_at(r.args, "push")
+            if job.message.is_empty() { fail Failure { message: "a commit needs a message" } }
+            if r.args.get_first_view("files").is_some() {
+                for file in items_at(r.args, "files") { job.picked.push(inside_repo(file.as_str() ?? "")?) }
+                if job.picked.is_empty() { fail Failure { message: "pick at least one file to commit" } }
+                job.step = .FindPicked
+            }
+        },
+        "repo.discard" => { job.step = .FindInHead; job.path = inside_repo(text_at(r.args, "path"))? },
+        "repo.branches" => job.step = .ListBranches,
+        "repo.checkout" => {
+            let branch = text_at(r.args, "branch")
+            one.core.device_link.check_branch(branch) catch { e => fail host_failure(e) }
+            w.need_no_agent_in(root, false)?
+            job.step = .Checkout
+            job.words = ["switch", if bool_at(r.args, "create") { "--create" } else { "--no-guess" }, branch]
+        },
+        "repo.worktree_remove" => {
+            let made_here = std.path.resolve(d.policy.worktree_dir) ?? d.policy.worktree_dir.clone()
+            // In a worktree `.git` is a file. In a repo of its own it's a folder with everything there is.
+            let is_worktree = (try std.sys.Fs.lstat(std.path.join(root, ".git"))) is .Ok(s) && s.kind is .File
+            if !is_worktree || (std.path.parent(root) ?? "") != made_here { fail Failure { message: "this folder isn't a worktree that this device made, so it stays" } }
+            w.need_no_agent_in(root, true)?
+            job.step = .FindUnsaved
+        },
+        "repo.worktree" => {
+            let branch = text_at(r.args, "branch")
+            let base = text_at(r.args, "base")
+            let (path, words) = one.core.device_link.worktree_add(d.policy, text_at(r.args, "name"), branch, if base.is_empty() { "HEAD" } else { base }) catch {
+                std.sys.IoError { .. } => fail Failure { message: "can't use ${d.policy.worktree_dir}" },
+                e => fail host_failure(e),
+            }
+            // The session works in the same folder of the repo as before.
+            let real = std.path.resolve(cwd) ?? cwd.clone()
+            job.step = .AddWorktree
+            job.branch = branch
+            job.words = words
+            job.path = path.clone()
+            job.cwd = if real == root { path } else { std.path.join(path, std.path.relative(root, real)) }
+        },
+        other => fail Failure { message: "this device can't do '${other}'" },
+    }
+    w.add_call(.Repo { job }, "folder ${root}", r.expires_at_ms, to)
+    .None
+}
+
+/// Fails while an agent works in this checkout, since its files would change under it. With `even_resting`, also for one
+/// that only stays for what it left running.
+priv fn Work.need_no_agent_in(w: Work, root: str, even_resting: bool) needs { std.sys.Fs } fails { Failure } {
+    for t in w.turns {
+        let .Some(cwd) = w.places.lookup(t.session_id) else { continue }
+        if holds(root, cwd) && (even_resting || !t.run.is_resting()) { fail Failure { message: "an agent is at work in ${root}: wait for it to finish, or stop it first" } }
+    }
+}
+
+/// The top folder of the repo that `cwd` is in.
+priv fn repo_of(d: Device, cwd: str) -> str needs { std.sys.Fs } fails { Failure } {
+    let _ = d.in_folder(cwd)?
+    let at = std.path.resolve(cwd) ?? cwd.clone()
+    let root = repo_root(at) ?? fail Failure { message: "${cwd} isn't in a git repo" }
+    // The folder above may be closed though this one is open.
+    let _ = d.in_folder(root)?
+    if !d.home.is_empty() && holds(root, d.home) && !d.policy.roots.any({ open => holds(open, root) }) {
+        fail Failure { message: "the git repo here is the whole home folder, where keys and sign-ins are, so it stays closed" }
+    }
+    root
+}
+
+/// The nearest folder at or above `dir` with a `.git` in it.
+priv fn repo_root(dir: str) -> Option<str> needs { std.sys.Fs } {
+    let at = dir.clone()
+    loop {
+        if std.sys.Fs.exists(std.path.join(at, ".git")) ?? false { return .Some(at) }
+        let up = std.path.parent(at) ?? return .None
+        if up == at { return .None }
+        at = up
+    }
+}
+
+/// Where git keeps what belongs to this checkout. In a worktree, `.git` is a file that names the folder.
+priv fn git_dir(root: str) -> str needs { std.sys.Fs } {
+    let at = std.path.join(root, ".git")
+    let named = (std.sys.Fs.read_text(at) ?? return at).trim()
+    if !named.starts_with("gitdir:") { return at }
+    let dir: str = named[7..named.len()].trim().clone()
+    if std.path.is_abs(dir) { dir } else { std.path.join(root, dir) }
+}
+
+/// The branch that's checked out in the repo at `root`, or `""`.
+priv fn branch_of(root: str) -> str needs { std.sys.Fs } {
+    let head = (std.sys.Fs.read_text(std.path.join(git_dir(root), "HEAD")) ?? return "").trim()
+    if head.starts_with("ref: refs/heads/") { head[16..head.len()].clone() } else { "" }
+}
+
+/// `path` when it leads somewhere in the repo and not to git's own files.
+priv fn inside_repo(path: str) -> str fails { Failure } {
+    let is_ok = !path.is_empty() && !path.contains("\\") && !path.contains("\0")
+    for part in path.split("/") {
+        if part.is_empty() || part == "." || part == ".." || std.text.ascii_lower_str(part) == ".git" { is_ok = false }
+    }
+    if !is_ok { fail Failure { message: "'${path}' isn't a path inside the repo" } }
+    path.clone()
+}
+
+/// Only the repo's own files, where no link is followed.
+priv fn repo_policy(d: Device, root: str) -> one.core.device_link.HostPolicy { one.core.device_link.HostPolicy { roots: [root.clone()], ..d.policy.clone() } }
+
+priv fn write_in_repo(d: Device, root: str, path: str, text: str) needs { std.os.Libc, std.sys.Fs } fails { Failure } {
+    if text.len() > MAX_REPO_FILE { fail Failure { message: "${path} is too large to save here" } }
+    try { one.core.device_link.write_file(repo_policy(d, root), std.path.join(root, path), std.bytes.of_str(text))? } catch {
+        std.sys.IoError { .. } => fail Failure { message: "can't write ${path}: its folder must exist, and neither may be a link" },
+        e => fail host_failure(e),
+    }
+}
+
+priv fn delete_in_repo(d: Device, root: str, path: str) needs { std.os.Libc } fails { Failure } {
+    try { one.core.device_link.delete_file(repo_policy(d, root), std.path.join(root, path))? } catch {
+        std.sys.IoError { .. } => fail Failure { message: "can't delete ${path}: it's a folder, or a link leads to it" },
+        e => fail host_failure(e),
+    }
+}
+
+priv fn read_in_repo(d: Device, root: str, path: str) -> str needs { std.os.Libc, std.sys.Fs } fails { Failure } {
+    let bytes = try { one.core.device_link.read_file(repo_policy(d, root), std.path.join(root, path), MAX_REPO_FILE)? } catch {
+        std.sys.IoError { .. } => fail Failure { message: "can't read ${path}: it's gone, or it's a link" },
+        one.core.device_link.HostError.TooLarge { .. } => fail Failure { message: "${path} is too large to show" },
+        e => fail host_failure(e),
+    }
+    let text = std.bytes.to_str(bytes) catch { _ => fail Failure { message: "${path} isn't text" } }
+    if text.contains("\0") { fail Failure { message: "${path} isn't text" } }
+    text
+}
+
+priv fn RepoJob.copy_index(j: RepoJob) needs { std.sys.Fs } fails { Failure } {
+    let from = std.path.join(git_dir(j.root), "index")
+    j.clean_up()
+    // A new repo has none.
+    if !(std.sys.Fs.exists(from) ?? false) { return }
+    let _ = std.sys.Fs.copy_file(from, j.index) ?? fail Failure { message: "can't read the repo's index" }
+}
+
+fn RepoJob.clean_up(j: RepoJob) needs { std.sys.Fs } {
+    if !j.index.is_empty() { let _ = try std.sys.Fs.remove(j.index) }
+}
+
+/// What to run git with for this step.
+priv fn RepoJob.git_words(j: RepoJob) -> Vec<str> {
+    match j.step {
+        .MarkNew => ["add", "--intent-to-add", "--", "."],
+        .Diff => ["-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", j.base.clone(), "--"],
+        .List => ["ls-files", "--cached", "--others", "--exclude-standard", "-z"],
+        .Find | .FindNew => on_files(["ls-files", "--cached", "--others", "--exclude-standard", "-z"], [j.path.clone()]),
+        .FindPicked => on_files(["ls-files", "--cached", "--others", "--exclude-standard", "-z"], j.picked),
+        .Stage => on_files(["add", "--all"], j.to_add),
+        .HasStaged => on_files(["diff", "--cached", "--quiet", "--no-ext-diff"], j.picked),
+        // With files, git leaves alone what was staged of the others.
+        .Commit => on_files(["commit", "--quiet", "--message=${j.message}"], j.picked),
+        .FindInHead => on_files(["ls-tree", "-z", "HEAD"], [j.path.clone()]),
+        .Restore => on_files(["restore", "--source=HEAD", "--staged", "--worktree"], [j.path.clone()]),
+        .Unstage => on_files(["rm", "--cached", "--force", "--quiet", "--ignore-unmatch"], [j.path.clone()]),
+        .FindRemote => ["config", "--get", "branch.${j.branch}.remote"],
+        .Push => ["push", "--set-upstream", "--", j.remote.clone(), "HEAD"],
+        .AddWorktree | .Checkout | .RemoveWorktree => j.words.clone(),
+        .ListBranches => ["for-each-ref", "--sort=-committerdate", "--count=${MAX_BRANCHES}", "--format=%(refname)", "refs/heads"],
+        .FindUnsaved => ["status", "--porcelain", "-z", "--untracked-files=all"],
+    }
+}
+
+/// Git words for these files and no others, whatever is in their names. Without files, git takes them all.
+priv fn on_files(words: Vec<str>, files: Vec<str>) -> Vec<str> {
+    if files.is_empty() { return words.clone() }
+    let out: Vec<str> = ["--literal-pathspecs"]
+    for w in words { out.push(w.clone()) }
+    out.push("--")
+    for f in files { out.push(f.clone()) }
+    out
+}
+
+fn RepoJob.start(j: RepoJob, d: Device, call_id: u64) -> RunningProgram needs { std.sys.Env, std.sys.Process } fails { Failure } {
+    let vars = [v.clone() for v in REPO_GIT_VARS]
+    if !j.index.is_empty() { vars.push("GIT_INDEX_FILE=${j.index}") }
+    try {
+        RunningProgram { call_id, name: "git", ms: REPO_STEP_MS, run: one.core.device_link.CommandRun.spawn(git_command(d, j.git_words(), j.root, vars)?, GIT_MAX_OUTPUT, REPO_STEP_MS)? }
+    } catch {
+        std.sys.IoError { .. } => fail Failure { message: "can't run git" },
+        e => fail host_failure(e),
+    }
+}
+
+/// Takes what a step wrote and starts the next. Gives the answer once there is none.
+fn Work.go_on_with_repo(mut w: Work, d: Device, i: u64, c: Call, job: RepoJob, out: Written) -> Option<Result<str, Failure>> needs { Hands } {
+    let went = try {
+        let next = job.clone()
+        match next.after(d, out)? {
+            .Some(json) => { job.clean_up(); return .Some(.Ok(json.clone())) },
+            .None => (),
+        }
+        if is_too_late(c.expires_at_ms) { fail Failure { message: next.told("this took too long, so it stopped") } }
+        w.programs.push_linear(next.start(d, c.id)?)
+        w.calls[i].work = .Repo { job: next }
+    }
+    if went is .Err(Failure { message }) {
+        job.clean_up()
+        return .Some(.Err(Failure { message }))
+    }
+    .None
+}
+
+/// Moves on to the step that follows, or gives the answer after the last one.
+priv fn RepoJob.after(mut j: RepoJob, d: Device, out: Written) -> Option<str> needs { std.os.Libc, std.sys.Fs } fails { Failure } {
+    let is_fine = match j.step {
+        // These say no with a 1.
+        .HasStaged | .FindRemote => out.code == 0 || out.code == 1,
+        .Diff => out.code == 0 || (j.base == "HEAD" && out.stderr.contains("bad revision 'HEAD'")),
+        // Before the first commit there is no HEAD.
+        .FindInHead => out.code == 0 || out.stderr.contains("Not a valid object name HEAD"),
+        _ => out.code == 0,
+    }
+    if !is_fine { fail Failure { message: j.told(git_problem(out)) } }
+    match j.step {
+        .MarkNew => j.step = .Diff,
+        .Diff => {
+            if out.code != 0 {
+                // There is no commit yet, so everything is new.
+                j.base = EMPTY_TREE.clone()
+                return .None
+            }
+            let json = "{\"ok\":true,\"branch\":${quoted(j.branch)},\"diff\":${quoted(out.stdout)}}"
+            if json.len() > MAX_REPO_ANSWER { fail Failure { message: "these changes are too large to show" } }
+            return .Some(json)
+        },
+        .List => return .Some(j.files_json(out.stdout)),
+        .Find => {
+            if !out.stdout.split("\0").any({ name => name == j.path }) { fail Failure { message: "the repo has no file ${j.path}, or git ignores it" } }
+            return .Some("{\"ok\":true,\"text\":${quoted(read_in_repo(d, j.root, j.path)?)}}")
+        },
+        .FindPicked => {
+            j.to_add = [name.clone() for name in out.stdout.split("\0") if !name.is_empty()]
+            j.step = if j.to_add.is_empty() { .HasStaged } else { .Stage }
+        },
+        .Stage => j.step = .HasStaged,
+        .FindInHead => {
+            j.step = .FindNew
+            for entry in out.stdout.split("\0") {
+                if !entry.ends_with("\t${j.path}") { continue }
+                if !entry.contains(" blob ") { fail Failure { message: "${j.path} is a folder: discard its files one by one" } }
+                j.step = .Restore
+            }
+        },
+        .FindNew => {
+            if !out.stdout.split("\0").any({ name => name == j.path }) { fail Failure { message: "there is no change to discard in ${j.path}, or git ignores it" } }
+            j.step = .Unstage
+        },
+        .Unstage => {
+            delete_in_repo(d, j.root, j.path)?
+            return .Some(j.done_json())
+        },
+        .Restore => return .Some(j.done_json()),
+        .HasStaged => {
+            if out.code == 0 && !j.push { fail Failure { message: "there is nothing to commit" } }
+            j.step = if out.code == 1 { .Commit } else { j.first_of_push()? }
+        },
+        .Commit => {
+            j.has_committed = true
+            if !j.push { return .Some(j.done_json()) }
+            j.step = j.first_of_push()?
+        },
+        .FindRemote => {
+            let named = out.stdout.trim()
+            // A branch that follows a local one has "." here.
+            if !named.is_empty() && named != "." && !named.starts_with("-") { j.remote = named }
+            j.step = .Push
+        },
+        .Push => return .Some(j.done_json()),
+        .ListBranches => {
+            let names = [quoted(line.strip_prefix("refs/heads/") ?? continue) for line in out.stdout.lines()]
+            return .Some("{\"ok\":true,\"branch\":${quoted(j.branch)},\"branches\":${json_list(names)}}")
+        },
+        .Checkout => {
+            j.branch = branch_of(j.root)
+            return .Some(j.done_json())
+        },
+        .FindUnsaved => {
+            let ours: Vec<str> = []
+            for entry in out.stdout.split("\0") {
+                if entry.is_empty() { continue }
+                let path = std.path.join(j.root, entry.strip_prefix("?? ") ?? "")
+                // This device puts one there itself, for the agent.
+                if !entry.starts_with("?? ") || (std.path.file_name(path) ?? "") != "CLAUDE.md" || !is_ours(path) { fail Failure { message: "this worktree has changes that aren't committed: commit or discard them first" } }
+                ours.push(std.path.relative(j.root, path))
+            }
+            for path in ours { delete_in_repo(d, j.root, path)? }
+            // Git runs from outside the folder that goes, for the repo that it belongs to.
+            let own = git_dir(j.root)
+            let common = (std.sys.Fs.read_text(std.path.join(own, "commondir")) ?? fail Failure { message: "can't tell which repo this worktree belongs to" }).trim()
+            let repo = if std.path.is_abs(common) { common } else { std.path.normalize(std.path.join(own, common)) }
+            j.words = ["--git-dir=${repo}", "worktree", "remove", "--", j.root.clone()]
+            j.root = d.policy.worktree_dir.clone()
+            j.step = .RemoveWorktree
+        },
+        .RemoveWorktree => return .Some("{\"ok\":true,\"branch\":\"\",\"kept_branch\":${quoted(j.branch)}}"),
+        .AddWorktree => {
+            // A folder that no commit has isn't in the new checkout.
+            let cwd = if std.sys.Fs.exists(j.cwd) ?? false { j.cwd.clone() } else { j.path.clone() }
+            return .Some("{\"ok\":true,\"cwd\":${quoted(cwd)},\"branch\":${quoted(j.branch)}}")
+        },
+    }
+    .None
+}
+
+priv fn RepoJob.first_of_push(j: RepoJob) -> RepoStep fails { Failure } {
+    if j.branch.is_empty() { fail Failure { message: j.told("no branch is checked out, so there is nothing to push to") } }
+    .FindRemote
+}
+
+priv fn RepoJob.done_json(j: RepoJob) -> str { "{\"ok\":true,\"branch\":${quoted(j.branch)}}" }
+
+/// A problem in words. After the commit was made, it says so, or people would commit twice.
+priv fn RepoJob.told(j: RepoJob, problem: str) -> str { if j.has_committed { "Committed, but not pushed: ${problem}" } else { problem.clone() } }
+
+/// The files that are there, without links and folders of other repos.
+priv fn RepoJob.files_json(j: RepoJob, listed: str) -> str needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let is_cut = false
+    for name in listed.split("\0") {
+        if name.is_empty() { continue }
+        if !((std.sys.Fs.lstat(std.path.join(j.root, name)) ?? continue).kind is .File) { continue }
+        if out.len() >= MAX_REPO_FILES { is_cut = true; break }
+        out.push(quoted(name))
+    }
+    "{\"ok\":true,\"branch\":${quoted(j.branch)},\"files\":${json_list(out)},\"is_cut\":${is_cut}}"
+}
+
+/// Why git said no, in its own words.
+priv fn git_problem(out: Written) -> str {
+    let said = if out.stderr.trim().is_empty() { out.stdout.trim() } else { out.stderr.trim() }
+    if said.is_empty() { "git failed" } else { cut_text(said, 2000, "git said more") }
+}
+
+// --- What the Shell shows beside a session ---
+
+/// Where each session that this device has a file for last worked.
+fn known_places(d: Device) -> Map<str, str> needs { std.sys.Fs } fails { Failure } {
+    let out: Map<str, str> = Map.new()
+    for id in session_ids(d)? {
+        // `recover_sessions` said what's wrong with a damaged one.
+        if (try load<SessionLog>(sessions_dir(d), "${id}.json")) is .Ok(.Some(s)) && !s.cwd.is_empty() { out.insert(id.clone(), s.cwd.clone()) }
+    }
+    out
+}
+
+/// The most sessions the server takes at once.
+priv const MAX_PLACES: u64 = 1000
+
+/// Tells the server the branch of each session, and how much its agent left running in the background, where that changed.
+fn Work.send_places(mut w: Work, d: Device) needs { Api, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let news: Vec<str> = []
+    for id in w.places.keys() {
+        let cwd = w.places.lookup(id) ?? continue
+        if news.len() >= MAX_PLACES { break }
+        let branch = match repo_root(cwd) { .Some(root) => branch_of(root), .None => "" }
+        let helpers = match w.turn_of(id) { .Some(at) => w.turns[at].run.background_tasks(), .None => 0 }
+        let line = "{\"session_id\":${quoted(id)},\"branch\":${quoted(branch)},\"active_helpers\":${helpers}}"
+        if w.told_places.lookup(id) is .Some(told) && told == line { continue }
+        w.told_places.insert(id.clone(), line.clone())
+        news.push(line)
+    }
+    if news.is_empty() { return }
+    let sent = try post("/relay/places", "{\"device_id\":${quoted(d.trust.device_id)},\"sessions\":${json_list(news)}}")
+    if sent is .Err(Failure { message }) { log("The server didn't take the sessions' branches: ${message}") }
+}

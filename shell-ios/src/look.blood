@@ -6,6 +6,8 @@ pub const BG: u32 = 0x000000
 pub const BAND: u32 = 0x111111
 /// What floats over a page.
 pub const POP: u32 = 0x191919
+/// A sheet, a little lighter than the page it lies over.
+pub const SHEET: u32 = 0x161616
 /// Under a finger, and what is chosen.
 pub const SEL: u32 = 0x1f1f1f
 pub const BUBBLE: u32 = 0x1c1c1c
@@ -51,20 +53,49 @@ pub fn px(n: f32) -> ui.Sizing { .Fixed { pt: n } }
 /// How much larger than usual the phone's owner wants text. As with CSS's rem, it is the size of the root's font.
 pub fn zoom(v: ui.View<Msg>) -> f32 { v.decl.styles[v.decl.style[0].to_u64()].font.scale }
 
-pub fn font(v: ui.View<Msg>, size: f32, face: u8 = ui.FACE_REGULAR) -> ui.Font { ui.Font.sized(size * zoom(v), face) }
+/// The largest that text gets, and the largest the bar at the top and what is in a button get. The rest of a page scrolls,
+/// but those have to stay in their place.
+pub const ZOOM_MOST: f32 = 2.0
+pub const BAR_MOST: f32 = 1.3
+pub const BUTTON_MOST: f32 = 1.45
+/// `size` for text that grows no further than `most`.
+pub fn up_to(v: ui.View<Msg>, size: f32, most: f32) -> f32 { size * std.num.min(zoom(v), most) / zoom(v) }
+/// The height of the bar at the top of a page.
+pub fn bar_h(z: f32) -> f32 { 52.0 * std.num.clamp(z, 1.0, BAR_MOST) }
+
+/// Whether the phone's owner wants bold text, and more contrast. As with `zoom`, the root says so: by its face and its colour.
+pub fn is_bold(v: ui.View<Msg>) -> bool { v.decl.styles[v.decl.style[0].to_u64()].font.face != ui.FACE_REGULAR }
+pub fn is_sharp(v: ui.View<Msg>) -> bool { v.decl.styles[v.decl.style[0].to_u64()].color == .Some(tone(SHARP)) }
+const SHARP: u32 = 0xffffff
+
+/// One weight up, for bold text. Code and italics keep theirs.
+pub fn heavier(face: u8) -> u8 {
+    if face == ui.FACE_REGULAR { ui.FACE_MEDIUM } else if face == ui.FACE_MEDIUM { ui.FACE_SEMIBOLD } else if face == ui.FACE_SEMIBOLD { ui.FACE_BOLD } else { face }
+}
+
+/// The same colour with more contrast against the page.
+pub fn sharper(rgb: u32) -> u32 {
+    match rgb { T1 => 0xffffff, T2 => 0xd0d0d0, EDGE => 0xb8b8b8, LINE => 0x4a4a4a, RIM => 0x6e6e6e, FILL3 => 0x8a8a8a, BAD => 0xffa8a0, BLUE => 0xa9d0f5, GOOD => 0x9fe0b6, _ => rgb }
+}
+/// `rgb` as this person needs to see it.
+pub fn shade(v: ui.View<Msg>, rgb: u32) -> ui.Color { tone(if is_sharp(v) { sharper(rgb) } else { rgb }) }
+
+pub fn font(v: ui.View<Msg>, size: f32, face: u8 = ui.FACE_REGULAR) -> ui.Font { ui.Font.sized(size * zoom(v), if is_bold(v) { heavier(face) } else { face }) }
 
 /// The height of a row of text, which grows with the text but never shrinks under what a finger needs.
 pub fn tall(v: ui.View<Msg>, h: f32) -> ui.Sizing { px(h * std.num.max(zoom(v), 1.0)) }
+/// The same for a button, which stops growing where its word does.
+pub fn button_h(v: ui.View<Msg>, h: f32) -> ui.Sizing { px(h * std.num.clamp(zoom(v), 1.0, BUTTON_MOST)) }
 
 pub fn say(mut v: ui.View<Msg>, key: str, s: str, rgb: u32 = T1, size: f32 = BODY, face: u8 = ui.FACE_REGULAR) {
-    let st = v.style(ui.Style { color: .Some(tone(rgb)), font: font(v, size, face) })
+    let st = v.style(ui.Style { color: .Some(shade(v, rgb)), font: font(v, size, face) })
     v.text(key, s, st)
 }
 
 /// One line that gives way to its neighbours, cut with an ellipsis when it doesn't fit.
 pub fn line(mut v: ui.View<Msg>, key: str, s: str, room: f32, rgb: u32 = T1, size: f32 = BODY, face: u8 = ui.FACE_REGULAR) {
     let font = font(v, size, face)
-    let st = v.style(ui.Style { color: .Some(tone(rgb)), font })
+    let st = v.style(ui.Style { color: .Some(shade(v, rgb)), font })
     let one = s.replace("\n", " ")
     let wide = v.measure_text(one, font)
     if wide <= room { v.text_box(key, one, px(std.num.min(wide + 1.0, room)), .Hug, st); return }
@@ -122,11 +153,12 @@ pub fn prose(mut v: ui.View<Msg>, key: str, s: str, room: f32, rgb: u32 = T1, si
 
 /// An SF Symbol.
 pub fn icon(mut v: ui.View<Msg>, key: str, name: str, size: f32 = 20.0, rgb: u32 = T2) {
-    v.system_symbol(key, name, size, size * 0.85, ui.FACE_REGULAR, .Color { color: tone(rgb) })
+    v.system_symbol(key, name, size, size * 0.85, if is_bold(v) { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, .Color { color: shade(v, rgb) })
 }
 
-pub fn rule(mut v: ui.View<Msg>, key: str) {
-    let st = v.style(ui.Style { bg: .Some(tone(LINE)) })
+/// A thin line. The one between the rows of a card that is lighter than usual is `FILL3`.
+pub fn rule(mut v: ui.View<Msg>, key: str, rgb: u32 = LINE) {
+    let st = v.style(ui.Style { bg: .Some(shade(v, rgb)) })
     v.rect(key, ui.Box { style: st, w: .Fill, h: px(1.0) })
 }
 
@@ -145,6 +177,24 @@ pub fn icon_button(mut v: ui.View<Msg>, key: str, name: str, label: str, move ms
     }
 }
 
+/// What an open menu of choices hangs from: two arrows, as on the iPhone's own.
+pub fn arrows(mut v: ui.View<Msg>) { icon(mut v, "c", "chevron.up.chevron.down", 12.0, EDGE) }
+
+/// A switch. `under` is a line that says more, or empty. It reads as one thing, and takes no taps while it isn't `on`.
+pub fn switch_row(mut v: ui.View<Msg>, name: str, spoken: str, under: str, lit: bool, on: bool, w: f32, side: f32, move msg: Msg) {
+    v.stack("switch-$name", ui.Box { w: .Fill, h: tall(v, if under.is_empty() { 54.0 } else { 60.0 }) }) { mut v =>
+        press(mut v, spoken, ui.Style {}, if on { 0u8 } else { ui.DISABLED }, move msg)
+        if on { v.describe_switch(lit) }
+        v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 12.0, align: .Center, pad: ui.Insets.xy(side, 0.0) }) { mut v =>
+            v.decorative()
+            v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v => { line(mut v, "n", name, w - 62.0, if on { T1 } else { T2 }, BODY, if side > 0.0 { ui.FACE_REGULAR } else { ui.FACE_MEDIUM }); if !under.is_empty() { line(mut v, "u", under, w - 62.0, T2, 14.0) } } }
+            let track = v.style(ui.Style { radius: 15.0, bg: .Some(tone(if lit && on { T1 } else if is_sharp(v) { FILL3 } else { FILL2 })), pad: ui.Insets.all(2.0) })
+            let knob = v.style(ui.Style { radius: 13.0, bg: .Some(tone(if lit && on { BG } else { T2 })) })
+            v.row("switch", ui.Box { style: track, w: px(50.0), h: px(30.0), justify: if lit { .End } else { .Start } }) { mut v => v.rect("k", ui.Box { style: knob, w: px(26.0), h: px(26.0) }) }
+        }
+    }
+}
+
 @derive(Copy, Eq) pub enum Weight { Main, Plain, Danger }
 
 /// A button's fill, its fill under a finger, and its words. A main one that can't be pressed is darker than a plain one
@@ -160,15 +210,36 @@ fn edge_of(weight: Weight, on: bool) -> f32 { if weight == .Main && !on { 1.0 } 
 pub fn button(mut v: ui.View<Msg>, key: str, label: str, weight: Weight, move msg: Msg, on: bool = true) {
     let (bg, over, fg) = colours(weight, on)
     v.stack(key, ui.Box { w: .Hug, h: px(TOUCH) }) { mut v =>
-        press(mut v, label, ui.Style { radius: 10.0, border_w: edge_of(weight, on), border: .Some(tone(RIM)), bg: .Some(tone(bg)), pressed_bg: .Some(tone(over)) }, if on { 0u8 } else { ui.DISABLED }, move msg)
-        v.row("face", ui.Box { w: .Hug, h: .Fill, align: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v => { v.decorative(); say(mut v, "t", label, fg, 15.0, ui.FACE_MEDIUM) } }
+        press(mut v, label, ui.Style { radius: 10.0, border_w: edge_of(weight, on), border: .Some(shade(v, RIM)), bg: .Some(tone(bg)), pressed_bg: .Some(tone(over)) }, if on { 0u8 } else { ui.DISABLED }, move msg)
+        v.row("face", ui.Box { w: .Hug, h: .Fill, align: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v => { v.decorative(); say(mut v, "t", label, fg, up_to(v, 15.0, BUTTON_MOST), ui.FACE_MEDIUM) } }
+    }
+}
+
+/// The button that a sheet is for: its fill, the edge around it, and its word. With more contrast, one that can't be pressed
+/// must not get brighter: then it is only an outline with a dim word in it.
+pub fn act_look(on: bool, sharp: bool) -> (Option<u32>, Option<u32>, u32) {
+    if on { return (.Some(T1), .None, BG) }
+    if sharp { (.None, .Some(sharper(RIM)), EDGE) } else { (.Some(FILL), .None, T2) }
+}
+
+/// The edge of a box where what is in it goes on.
+@derive(Copy, Eq) pub enum Fade { Right, Left, Down }
+
+/// Has what is cut off at one edge of `at` run out into `rgb`, which says that there is more.
+pub fn run_out(mut v: ui.View<Msg>, at: ui.Rect, rgb: u32, edge: Fade) {
+    let n: u64 = 8
+    let down = edge == .Down
+    let (w, h) = if down { (at.w, at.h / n.to_f32()) } else { (at.w / n.to_f32(), at.h) }
+    for i in 0..n {
+        let k = i.to_f32()
+        let _ = v.paint_rect(ui.PaintRect { at: if down { ui.Rect.new(at.x, at.y + h * k, w, h) } else { ui.Rect.new(at.x + w * k, at.y, w, h) }, fill: tone(rgb, (if edge == .Left { n.to_f32() - k } else { k + 1.0 }) / n.to_f32() * 0.95) })
     }
 }
 
 /// A row as wide as the card it is in, as Settings on the iPhone has them. `more` says that it opens something.
 pub fn card_row(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg, rgb: u32 = T1, more: bool = false) {
     v.stack(key, ui.Box { w: .Fill, h: tall(v, 52.0) }) { mut v =>
-        press(mut v, label, ui.Style { pressed_bg: .Some(tone(SEL)) }, 0, move msg)
+        press(mut v, label, ui.Style { radius: 8.0, pressed_bg: .Some(tone(SEL)) }, 0, move msg)
         v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
             v.decorative()
             say(mut v, "t", label, rgb, BODY, ui.FACE_MEDIUM)
@@ -181,16 +252,17 @@ pub fn card_row(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg, rgb: u
 /// A button that shares its row evenly with the others in it. One that isn't `on` can't be pressed and looks it.
 /// `spoken` is what VoiceOver reads when the label alone isn't clear. `lit` is under 1 for one that can be pressed in a
 /// moment: it has its own colours by then, only dimmer, and takes no taps yet.
-pub fn wide_button(mut v: ui.View<Msg>, label: str, weight: Weight, move msg: Msg, on: bool = true, spoken: str = "", lit: f32 = 1.0) {
+pub fn wide_button(mut v: ui.View<Msg>, label: str, weight: Weight, move msg: Msg, on: bool = true, spoken: str = "", lit: f32 = 1.0, why: str = "") {
     let (bg, over, fg) = colours(weight, on)
     let dim = on && lit < 1.0
     let fill = if dim && weight == .Main { mix(bg, lit) } else { tone(bg) }
     let ink = if dim && weight != .Main { mix(fg, lit, bg) } else { tone(fg) }
     v.stack(label, ui.Box { w: .Fill, h: .Fill, min_h: TOUCH }) { mut v =>
-        press(mut v, if spoken.is_empty() { label.clone() } else { spoken }, ui.Style { radius: 12.0, border_w: edge_of(weight, on), border: .Some(tone(RIM)), bg: .Some(fill), pressed_bg: .Some(tone(over)) }, if on && !dim { 0u8 } else { ui.DISABLED }, move msg)
+        press(mut v, if spoken.is_empty() { label.clone() } else { spoken }, ui.Style { radius: 12.0, border_w: edge_of(weight, on), border: .Some(shade(v, RIM)), bg: .Some(fill), pressed_bg: .Some(tone(over)) }, if (on && !dim) || !why.is_empty() { 0u8 } else { ui.DISABLED }, move msg)
+        if !why.is_empty() { v.describe(0, why) }
         v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.decorative()
-            let st = v.style(ui.Style { color: .Some(ink), font: font(v, BODY, ui.FACE_SEMIBOLD) })
+            let st = v.style(ui.Style { color: .Some(ink), font: font(v, up_to(v, BODY, BUTTON_MOST), ui.FACE_SEMIBOLD) })
             v.text("t", label, st)
         }
     }

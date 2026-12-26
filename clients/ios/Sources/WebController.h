@@ -1,6 +1,6 @@
 #import <UIKit/UIKit.h>
 
-/// One web page with Back, Forward, Reload, Safari and Done.
+/// One web page, under the same bar that the pages of the app have.
 @interface WebController : UIViewController
 /// `name` is what a page of the person's own server is called, if it has one.
 - (instancetype)initWithURL:(NSURL *)url name:(NSString *)name;

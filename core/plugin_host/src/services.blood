@@ -115,6 +115,8 @@ pub service PluginStore {
     /// The caller's role on `thing_id`, or `""`. When `scope.plugin_id` is a Thing connected to
     /// `thing_id`, Core decides what the connection allows.
     fn role_on(_scope: Scope, _thing_id: str) -> str fails { HostError } { "" }
+    /// The permissions with `agents` that an agent has on `thing_id` beyond its own role. None for people.
+    fn agent_permissions(_scope: Scope, _thing_id: str) -> Vec<str> fails { HostError } { [] }
     /// What the Thing `scope.plugin_id` is connected to as `name`.
     fn connected(_scope: Scope, _name: str) -> Option<Connected> fails { HostError } { .None }
     /// One tool from the list the last `tool.sync` saved for `thing_id`.

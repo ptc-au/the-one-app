@@ -29,6 +29,7 @@ fn run_device(cfg: DaemonConfig) needs { Daemon } fails { Failure } {
             defer Work.stop(move w)
             w.models = known_models(d)?
             recover_sessions(d)?
+            w.places = known_places(d)?
             run_loop(cfg, mut d, mut w, signals)?
         }?
     } catch {
@@ -90,6 +91,7 @@ priv fn run_loop(cfg: DaemonConfig, mut d: Device, mut w: Work, signals: std.sys
     let has_polled = false
     let tend_at: i64 = 0
     loop {
+        d.refresh_policy()
         if !has_polled || !cfg.once {
             if connection is .None {
                 let said = match d.connect(cfg.server, cfg.name)? {
@@ -97,7 +99,7 @@ priv fn run_loop(cfg: DaemonConfig, mut d: Device, mut w: Work, signals: std.sys
                         w.close_left_open(d, open_sessions)
                         let allowed = try d.allow_shell(cfg)
                         match allowed {
-                            .Ok(_) => { connection = .Some(made); w.is_catalog_sent = false; "${cfg.name} is online as ${d.trust.device_id}" },
+                            .Ok(_) => { connection = .Some(made); w.is_catalog_sent = false; w.told_places = Map.new(); "${cfg.name} is online as ${d.trust.device_id}" },
                             .Err(Failure { message }) => message,
                         }
                     },
@@ -119,7 +121,7 @@ priv fn run_loop(cfg: DaemonConfig, mut d: Device, mut w: Work, signals: std.sys
             }
         }
         let is_due = now_ms() >= tend_at
-        if is_due { tend_at = now_ms() + TEND_MS }
+        if is_due { tend_at = now_ms() + TEND_MS; if connection.is_some() { w.send_places(d) } }
         for id in if is_due { session_ids(d)? } else { [] } {
             w.tend_in_time(d, id, connection.is_some())
         }
@@ -199,6 +201,8 @@ fn poll(mut d: Device, mut w: Work, connection: i64) -> Result<bool, Failure> ne
 /// Checks and runs one envelope. Fails when it's refused, before anything ran.
 fn handle(mut d: Device, mut w: Work, connection: i64, envelope: std.json.Value) needs { Api, Hands, std.sys.Stdio } fails { Failure } {
     let e = std.json.decode<one.core.device_link.RelayEnvelope>(envelope.encode()) ?? fail Failure { message: "the envelope is malformed" }
+    // A folder that was just allowed counts from the next message on.
+    d.refresh_policy()
     if read_request(e.from_device, d.unseal(e)?)? is .Some(r) { return serve_request(d, mut w, connection, r) }
     let now = now_ms()
     let Incoming { command, reply_to, refusal, always, message } = d.read_envelope(e, now)?

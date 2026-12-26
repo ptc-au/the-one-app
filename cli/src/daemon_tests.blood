@@ -133,6 +133,7 @@ priv fn play(dir: str, path: str, body: str) -> Reply needs { std.sys.Fs, std.sy
         "/api/devices/enroll" => Reply { status: 200, text: "{\"id\":\"box\"}" },
         "/relay/connect" => if is_over { Reply { status: 403, text: "{\"error\":\"over\"}" } } else { Reply { status: 200, text: "{\"challenge\":\"c\",\"connection\":1}" } },
         "/api/auth/me" => Reply { status: 200, text: "{\"id\":\"kim\"}" },
+        "/api/auth/agent" => Reply { status: 200, text: "{\"token\":\"t\"}" },
         "/api/things/s" => Reply { status: 200, text: "{\"toml\":${quoted("cwd = \"${dir}/project\"\n")}}" },
         "/relay/transcript" => { note(dir, "frames ${body}"); Reply { status: 200, text: "{}" } },
         "/relay/reply" => { note(dir, "reply ${body}"); Reply { status: 200, text: "{}" } },

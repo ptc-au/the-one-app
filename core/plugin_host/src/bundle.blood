@@ -302,7 +302,7 @@ function __one_ctx(call) {
           is_workspace_type: !!(spec.is_workspace ?? spec.is_workspace_type),
           leaf: !!spec.leaf,
           permissions: (spec.permissions ?? []).map((p) => ({
-            permission: __one_text(p.permission), role: __one_text(p.role), title: __one_text(p.title),
+            permission: __one_text(p.permission), role: __one_text(p.role), title: __one_text(p.title), agents: p.agents === true,
           })),
           config_schema_json: JSON.stringify(spec.config_schema ?? { type: "object" }),
           methods: Object.entries(spec.methods ?? {}).map(([name, m]) => ({

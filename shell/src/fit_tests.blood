@@ -240,7 +240,7 @@ test "without a computer there is nothing to stop, and an empty chat says what t
     a.settle()
     let stop = in_chat(a, ["foot", "composer", "tools", "stop"])
     let up = in_chat(a, ["foot", "composer", "tools", "up"])
-    assert place_of(a, stop) is .Some(_) && place_of(a, up) is .None
+    assert place_of(a, stop) is .Some(_) && place_of(a, up) is .Some(_)
     a.world.devices = []
     a.world.grants = []
     assert place_of(a, stop) is .None && place_of(a, up) is .Some(_)
@@ -275,9 +275,9 @@ test "a search marks the chip of a message that waits, and nothing beside it" {
     let block = (a.scroll_id(a.areas[a.at].focused) ?? ui.Id.none()).child("in").child(key).child("block")
     let at = places(a, [block, block.child("queued").child("chip"), block.child("spot")], draw_main)
     assert at[1].w > 0.0 && at[1].w < at[0].w / 2.0 && (at[1].x + at[1].w - at[0].x - at[0].w).abs() < 1.0
-    assert at[2].w < 0.0 && look_of(a, block.child("queued").child("chip"), draw_main).bg == .Some(mix(BLUE, 0.2, BAND))
+    assert at[2].w < 0.0 && look_of(a, block.child("queued").child("chip").child("edit").child("press"), draw_main).bg == .Some(mix(BLUE, 0.2, BAND))
     send(mut a, .ChatFindOff { session: "s5" })
-    assert look_of(a, block.child("queued").child("chip"), draw_main).bg == .Some(tone(BAND))
+    assert look_of(a, block.child("queued").child("chip").child("edit").child("press"), draw_main).bg == .Some(tone(BAND))
 }
 
 /// The Code page of a checkout with three changed files, in a pane `w` wide.
@@ -321,7 +321,7 @@ test "the counts beside a file are never cut" {
     for (add, del) in [(2u64, 2u64), (147, 47), (1470, 4700)] {
         let (a, id) = code_page(700.0, add, del)
         for i in 0..2u64 {
-            let row = id.child("body").child("list").child("rows").child("file-$i")
+            let row = id.child("body").child("list").child("rows").child("pick-$i").child("file-$i")
             let face = row.child("face")
             let r = places(a, [row, face.child("n"), face.child("added"), face.child("removed")], draw_main)
             let whole = places(a, [ui.key("c").child("added"), ui.key("c").child("removed")]) { a, mut v => draw_counts(a, mut v, add, del) }
@@ -344,15 +344,19 @@ test "the scrollbar of the search stands clear of its rows" {
     assert few[2].w < 0.0 && few[1].x - few[0].x == few[0].x + few[0].w - few[1].x - few[1].w
 }
 
+fn name_alone(mut v: ui.View<Msg>, name: str) { v.row("r", ui.Box { w: px(400.0), h: px(20.0) }) { mut v => { let w = text_w(mut v, name); line(mut v, "t", name, w, T1) } } }
+
 test "names under the message box are only cut when there is no room for them" {
     // Two whole ones, with no room kept for a third that is left out.
     assert chat_names(200.0, [70.0, 80.0, 45.0, 0.0]) == [70.0, 80.0, 0.0, 0.0]
     assert chat_names(400.0, [70.0, 80.0, 45.0, 60.0]) == [70.0, 80.0, 45.0, 60.0]
     assert chat_names(160.0, [70.0, 80.0, 45.0, 0.0]) == [70.0, 54.0, 0.0, 0.0]
-    // As drawn in a quarter of a window: the agent's name is as wide as in a window with room to spare.
+    // As drawn in a quarter of a window: the agent's name is whole, as in a window with room to spare.
     let a = live_app()
     let i = session_at(a, "s3")
     a.world.sessions[i] = Session { driver: "claude-code", model: "", effort: "", mode: "full-access", cwd: "", ..a.world.sessions[i].clone() }
+    // Nobody says which model it is, so there is only the agent to name.
+    a.world.catalog = []
     a.rail = false
     send(mut a, .PickSession { id: "s3" })
     let wide: f32 = 0.0
@@ -361,8 +365,11 @@ test "names under the message box are only cut when there is no room for them" {
         a.tend()
         let tools = in_chat(a, ["foot", "composer", "tools"])
         let r = places(a, [tools.child("model").child("face").child("t"), tools.child("mode"), tools.child("up"), tools], draw_main)
-        if wide == 0.0 { wide = r[0].w }
-        assert r[0].w > 50.0 && r[0].w == wide && r[1].x + r[1].w <= r[2].x && r[2].x + r[2].w <= r[3].x + r[3].w + 0.5
+        // Claude Code goes by its first name there.
+        let name = if w > 300.0 { "Claude Code" } else { "Claude" }
+        let bare = places(a, [ui.key("r").child("t")]) { _a, mut v => name_alone(mut v, name) }
+        wide = bare[0].w
+        assert r[0].w + 0.5 >= wide && r[1].x + r[1].w <= r[2].x && r[2].x + r[2].w <= r[3].x + r[3].w + 0.5
     }
 }
 
@@ -749,17 +756,50 @@ test "the words Revoke and Skip end where the text above them does" {
 }
 
 /// Whether the page of a workspace says that nothing is in it.
-fn says_none(mut a: App, id: str) -> bool { send(mut a, .Pick { id: id.clone() }); place_of(a, page_in(a, "things").child("none").child("t")) is .Some(_) }
+fn says_none(mut a: App, id: str) -> bool { send(mut a, .Pick { id: id.clone() }); place_of(a, page_in(a, "things").child("inside").child("none").child("t")) is .Some(_) }
 
 test "only an empty workspace says that nothing is in it" {
     let a = live_app()
     a.world.widgets = []
     a.world.things = []
-    assert !says_none(mut a, "one")
-    a.world.sessions = []
-    a.settle()
-    assert says_none(mut a, "one")
+    // Its sessions are on the page, so that is never a blank one.
+    assert !says_none(mut a, "one") && place_of(a, page_in(a, "things").child("inside").child("row-0")) is .Some(_)
     // Workspaces in it count too.
     let top = a.world.workspaces.find_index({ w => a.world.workspaces.find_index({ x => x.parent == w.id }) is .Some(_) })
     if top is .Some(i) { assert !says_none(mut a, a.world.workspaces[i].id.clone()) }
+    a.world.sessions = []
+    a.world.workspaces.retain({ w => w.id == "one" })
+    a.settle()
+    assert says_none(mut a, "one")
+}
+
+test "the search finds words inside sessions and Things" {
+    let a = live_app()
+    send(mut a, .Search { on: true })
+    send(mut a, .Query { text: "concise" })
+    // Only once the person stops typing for a moment, and then once.
+    assert a.search_due() is .None && a.is_searching()
+    a.now += SEARCH_WAIT
+    assert a.search_due() == .Some("concise")
+    a.searched = "concise"
+    assert a.search_due() is .None
+    let answer = "{\"results\":[{\"kind\":\"message\",\"id\":\"s3\",\"title\":\"Cut memory\",\"workspace\":\"One\",\"snippet\":\"be concise please\"},{\"kind\":\"message\",\"id\":\"s3\",\"title\":\"Cut memory\",\"snippet\":\"concise again\"},{\"kind\":\"thing\",\"id\":\"skill\",\"title\":\"ship\",\"snippet\":\"Be concise.\"},{\"kind\":\"thing\",\"id\":\"gone\",\"title\":\"Gone\",\"snippet\":\"\"}]}"
+    // An answer to something else that was typed before doesn't count.
+    a.took_search("conc", 200, answer)
+    assert a.found("concise").is_empty()
+    a.took_search("concise", 200, answer)
+    assert !a.is_searching() && [(x.title.clone(), x.note.clone()) for x in a.found("concise")] == [("Cut memory", "be concise please"), ("ship", "Be concise.")]
+    send(mut a, .Run { i: 0 })
+    assert a.areas[a.at].owner == "s3" && a.palette is .None
+    // A server that can't do it yet: the names are still found.
+    send(mut a, .Search { on: true })
+    send(mut a, .Query { text: "ship" })
+    a.searched = "ship"
+    a.took_search("ship", 404, "")
+    assert !a.is_searching() && !a.found("ship").is_empty()
+    // Without a server nothing is asked.
+    a.link = .Demo
+    send(mut a, .Query { text: "words" })
+    a.now += 1000
+    assert a.search_due() is .None && !a.is_searching()
 }

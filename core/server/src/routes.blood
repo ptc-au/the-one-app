@@ -1,7 +1,7 @@
 namespace one.core.server
 
 /// Every address the server answers. A route's number is its place here.
-priv const ROUTES: [str; 53] = [
+priv const ROUTES: [str; 56] = [
     "GET /health",
     "POST /api/auth/login",
     "POST /api/auth/logout",
@@ -24,6 +24,8 @@ priv const ROUTES: [str; 53] = [
     "POST /api/devices/dispatch",
     "GET /api/shell/snapshot",
     "POST /api/shell/action",
+    "GET /api/shell/search",
+    "GET /api/shell/repo",
     "GET /api/shell/session/{id}/message/{seq}",
     "GET /api/workspaces",
     "POST /api/workspaces",
@@ -45,6 +47,7 @@ priv const ROUTES: [str; 53] = [
     "GET /relay/transcript/head/{session}",
     "POST /relay/live",
     "POST /relay/catalog",
+    "POST /relay/places",
     "GET /fonts/{name}",
     "GET /invite",
     "POST /invite",
@@ -142,6 +145,14 @@ priv fn answer_route(app: AppServer, req: http.Request, route: str) -> http.Resp
             let who = app.with_core(|mut c: Core| -> Who { c.signed_in(req)? })?
             shell_action(app, who, body_object(req)?)?
         },
+        "GET /api/shell/search" => {
+            let who = app.with_core(|mut c: Core| -> Who { c.signed_in(req)? })?
+            search(app, who, query_value(req, "q") ?? "", query_value(req, "limit") ?? "")?
+        },
+        "GET /api/shell/repo" => {
+            let who = app.with_core(|mut c: Core| -> Who { c.signed_in(req)? })?
+            look_in_repo(app, who, req)?
+        },
         "POST /api/rpc" => rpc(app, req)?,
         "POST /mcp" => mcp(app, req)?,
         "GET /api/plugins" => {
@@ -191,6 +202,7 @@ pub fn Core.answer_route(mut c: Core, req: http.Request, route: str) -> http.Res
         "GET /relay/transcript/head/{session}" => c.relay_transcript_head(req)?,
         "POST /relay/live" => c.relay_live(req)?,
         "POST /relay/catalog" => c.relay_catalog(req)?,
+        "POST /relay/places" => c.relay_places(req)?,
         "GET /api/shell/session/{id}/message/{seq}" => c.session_message(req)?,
         // The REST routes are Core's own tools under other names.
         "GET /api/workspaces" => c.by_tool(req, "workspace_list", empty_object())?,

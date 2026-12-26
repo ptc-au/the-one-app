@@ -7,8 +7,8 @@ namespace one.shell_ios
 /// `id` says which workspace, session, Thing or device.
 pub struct Spot { place: Place, id: str = "" }
 @derive(Copy, Eq, Show) pub enum Link { Connecting, Live, Offline, SignIn }
-@derive(Copy, Eq, Show) pub enum Field { Nothing, Draft, Secret, Reply, Name, Prompt, Search, Person, Space }
-@derive(Copy, Eq, Show) pub enum Sheet { Closed, New, Setup, Space, Rename }
+@derive(Copy, Eq, Show) pub enum Field { Nothing, Draft, Secret, Reply, Name, Prompt, Search, Person, Space, Server, Token, JoinName, JoinEmail }
+@derive(Copy, Eq, Show) pub enum Sheet { Closed, New, Setup, Space, Rename, Server }
 /// What a notice is about, which says when it no longer holds.
 @derive(Copy, Eq, Show) pub enum Topic { App, Link, Session }
 /// Something with a list of choices.
@@ -18,7 +18,8 @@ pub enum Msg {
     Go { place: Place, id: str }
     /// Opens its web page when it has one, and else shows what is in it.
     OpenThing { id: str }
-    CopyThing
+    /// What can be done with the open Thing.
+    ThingMenu
     Private { on: bool }
     SetPrivate { workspace: str, on: bool }
     /// Gives someone a role in the open workspace.
@@ -44,11 +45,15 @@ pub enum Msg {
     Fold { key: str }
     /// Shows a tool's input or output in full, and gets what the server left out.
     Whole { message: str, page: str }
+    /// Gets the messages before the first one on screen.
+    Older
     /// Copies a whole page, or one block of it.
     Copy { page: str, piece: Option<u64> }
     /// Copies the text of a message, or hands it to another app.
     CopyText { text: str }
     ShareText { text: str }
+    /// Opens the text of a message where any part of it can be chosen.
+    SelectText { text: str, manner: Manner }
     Link { url: str }
     Type { field: Field }
     Send
@@ -57,6 +62,8 @@ pub enum Msg {
     /// Ends the turn that is running.
     Stop
     Answer { request: str, allow: bool }
+    /// Says why a folded request can't be allowed yet.
+    ReadFirst { request: str }
     /// One of the answers an agent suggests, taken or taken back.
     Suggest { label: str }
     /// On to the next question, or to the agent after the last one.
@@ -67,7 +74,10 @@ pub enum Msg {
     Earlier
     Unqueue { id: str }
     Open { sheet: Sheet }
-    Expand { slot: Slot }
+    /// Starts a session in the folder of a repo, on its device.
+    NewIn { thing: str }
+    /// Opens the choices of a setting, from where it stands.
+    Pick { slot: Slot }
     Choose { slot: Slot, id: str }
     Start
     Rename
@@ -87,7 +97,13 @@ pub enum Msg {
     Remove { grant: str }
     RemoveNow { grant: str }
     Act { widget: str, action: str }
+    /// Asks for the server and the token, or takes what was typed for them.
     Configure
+    SignIn
+    /// Forgets the invite that was pasted, and asks for a token again.
+    JoinOff
+    /// Whether the phone says when a session needs someone.
+    Notify { on: bool }
     Reconnect
     Refresh
     SignOut
@@ -96,24 +112,43 @@ pub enum Msg {
 }
 
 /// What the host does itself. Things can only open web addresses, so none can fake one of these.
-pub const CONFIGURE_URL: str = "one-ios:configure"
+/// Followed by `{"server":"..","token":".."}`: the server to use from now on. The token is empty for the one the host has.
+/// What is wrong with them comes back as `{"host":{"refused":".."}}`.
+pub const SIGN_IN_URL: str = "one-ios:sign-in:"
+/// Followed by `{"server":"..","code":".."}`: asks what an invite is for. That comes back as
+/// `{"host":{"invite":{"code":"..","workspace":"..","role":".."}}}`, or with `"gone":true` when it can't be used any more.
+pub const INVITE_URL: str = "one-ios:invite:"
+/// Followed by `{"server":"..","code":"..","name":"..","email":".."}`: takes an invite, and signs in with the token that gives.
+/// What went wrong comes back as with `SIGN_IN_URL`.
+pub const JOIN_URL: str = "one-ios:join:"
+/// Followed by "on" or "off". The host asks iOS for leave the first time, and answers with `{"host":{"notify":".."}}`.
+pub const NOTIFY_URL: str = "one-ios:notify:"
 pub const RECONNECT_URL: str = "one-ios:reconnect"
 pub const SIGN_OUT_URL: str = "one-ios:sign-out"
 /// Followed by `{"n":1,"title":"..","message":"..","button":"..","danger":true}`: a question before something that is
 /// hard to undo. `danger` makes the button red. A yes comes back as `{"host":{"confirmed":1}}`.
 pub const CONFIRM_URL: str = "one-ios:confirm:"
 /// Followed by `{"n":1,"title":"..","x":1.0,"y":1.0,"lift":{"x":..,"y":..,"w":..,"h":..,"r":..},"choices":[{"label":"..","symbol":"..","danger":true}]}`:
-/// a menu, at the finger or, without `x` and `y`, under the button at the end of the bar. `lift` is what it is about, with the
+/// a menu, at the finger, at the box `from` of what opened it, or without either under the button at the end of the bar. A
+/// choice can have a `note` under it, be the one that is `on`, and stand `apart` from those before it. `lift` is what it is about, with the
 /// radius of its corners, which stands out while the menu is open. What was chosen comes back as `{"host":{"chosen":1,"choice":0}}`.
 pub const MENU_URL: str = "one-ios:menu:"
 /// The page came to its end, so it must not coast on.
 pub const HALT_URL: str = "one-ios:halt"
 /// Followed by `{"session":"..","id":".."}`: gets one message without anything cut.
 pub const MESSAGE_URL: str = "one-ios:message:"
+/// Followed by `{"session":"..","before":101,"after":0,"limit":150}`: gets that part of a transcript. It comes back as
+/// `{"earlier":{"session":"..","before":101,"after":0,"frames":[..]}}`, without `frames` when it couldn't be had.
+pub const EARLIER_URL: str = "one-ios:earlier:"
+/// Asks for the words of a text file, by its id. They come back as `{"file":{"id":"..","contents":"..","text":".."}}`, without
+/// `text` when they couldn't be had.
+pub const FILE_URL: str = "one-ios:file:"
 /// Followed by the text to put on the clipboard.
 pub const COPY_URL: str = "one-ios:copy:"
 /// Followed by the text to hand to another app, with the system's own sheet.
 pub const SHARE_URL: str = "one-ios:share:"
+/// Followed by the text to show where any part of it can be chosen, as `picked_text` writes it.
+pub const SELECT_URL: str = "one-ios:select:"
 /// Followed by `{"id":"..","name":"..","url":".."}`: opens the web page of a Thing.
 pub const PAGE_URL: str = "one-ios:page:"
 /// A light tap under the finger.
@@ -140,8 +175,14 @@ const FADE_MS: i64 = 200
 /// The server sends this many messages of a session that isn't open, and at most this many of one that is.
 const SLIM_MESSAGES: u64 = 2
 const MAX_MESSAGES: u64 = 200
+/// How many frames of a transcript come at a time when someone goes back in it, and how many after those, for the ends of
+/// the tools in them.
+const OLDER_FRAMES: i64 = 100
+const OLDER_ENDS: i64 = 50
 /// Why nothing is asked of a server that would get the token in the clear.
 pub const UNSAFE: str = "Use https:// for remote servers"
+const INVITE_UNSAFE: str = "An invite only works over https"
+const INVITE_GONE: str = "This invite was used already, or it has ended. Ask for a new one."
 
 /// A message on its way. It goes when the server's transcript has it: after the message `after`, or past the time
 /// `since` when that one is gone. `client` names this one try. When nobody knows whether it arrived it is `unsure`,
@@ -162,8 +203,10 @@ pub struct Launch { prompt: str, open: bool }
 /// What was just archived or deleted. `sent` is whether the server did it already. `busy` is whether a turn ran when the
 /// person archived it.
 pub struct Undo { id: str, title: str, at: i64, sent: bool, busy: bool }
-/// What the New Session sheet is set to.
-pub struct Fresh { workspace: str = "", driver: str = "", device: str = "", mode: str = "", model: str = "", effort: str = "" }
+/// What the New Session sheet is set to. `cwd` is the folder of the repo it was opened from.
+pub struct Fresh { workspace: str = "", driver: str = "", device: str = "", mode: str = "", model: str = "", effort: str = "", cwd: str = "" }
+/// An invite that was pasted to sign in with, what the server said it is for, and who takes it.
+pub struct Joining { server: str, code: str, workspace: str = "", role: str = "", name: str = "", email: str = "" }
 
 pub struct App {
     world: World = World {}
@@ -184,7 +227,8 @@ pub struct App {
     launches: Vec<Launch> = []
     opening: str = ""
     sheet: Sheet = .Closed
-    expanded: Option<Slot> = Option.None
+    /// The setting whose choices open once this event is done; see `Phone.event`.
+    picking: Option<Slot> = Option.None
     fresh: Fresh = Fresh {}
     /// The first message of a new session.
     prompt: str = ""
@@ -211,6 +255,8 @@ pub struct App {
     /// The approval on screen, as "session/request", and since when.
     card: str = ""
     card_at: i64 = 0
+    /// The request whose Allow was tapped while some of it was folded, which says what to do first.
+    unread: str = ""
     reply: Reply = Reply {}
     /// Answers that were started for other requests.
     parked: Vec<Reply> = []
@@ -233,6 +279,17 @@ pub struct App {
     slack: f32 = 0.0
     /// Sessions whose messages came in full at least once.
     loaded: Set<str> = Set.new<str>()
+    /// Sessions where someone went back: every frame after this one is here. The ones that are being asked for.
+    back_to: Map<str, i64> = Map.new<str, i64>()
+    fetching: Set<str> = Set.new<str>()
+    /// The ones where that failed. They are only asked for again by a tap.
+    stuck: Set<str> = Set.new<str>()
+    /// Messages were put over the ones on screen, which must stay where they are.
+    grew: bool = false
+    /// How far the long command on a card was scrolled.
+    read_to: f32 = 0.0
+    /// How much further what scrolls on a card can go down.
+    below: f32 = 0.0
     name: str = ""
     /// The session that gets the name in the sheet for that, or empty when it is for the open workspace.
     renaming: str = ""
@@ -251,9 +308,20 @@ pub struct App {
     topic: Topic = .App
     /// Whether the host has a token for the server.
     token: bool = false
+    /// What is typed to sign in, whether the host is trying that, and why it didn't work. None of it is ever saved here.
+    address: str = ""
+    key: str = ""
+    signing: bool = false
+    trouble: str = ""
+    joining: Option<Joining> = Option.None
+    /// Whether the phone says when a session needs someone: "on", "off", or "denied" when iOS doesn't allow it.
+    notify: str = "off"
     refreshing: bool = false
     w: f32 = 390.0
     h: f32 = 760.0
+    /// How high the page is without a keyboard, and how much of its end the home indicator lies over then.
+    full_h: f32 = 0.0
+    home_h: f32 = 0.0
     actions: Vec<str> = []
     urls: Vec<str> = []
     /// The last snapshot as the server sent it, so an unchanged one costs no redraw.
@@ -266,12 +334,19 @@ pub struct App {
     /// How much larger than usual the phone's owner wants text.
     text_scale: f32 = 1.0
     pages_scale: f32 = 1.0
+    /// Whether they want bold text, and more contrast.
+    bold: bool = false
+    pages_bold: bool = false
+    sharp: bool = false
     /// How far code and tables were slid to the left, and how far each can go; see `slide_slot`.
     slid: Map<u32, f32> = Map.new<u32, f32>()
     reach: Map<u32, f32> = Map.new<u32, f32>()
     /// Tool calls of the open session with nothing cut, and the ones on their way.
     whole: Map<str, Tool> = Map.new<str, Tool>()
     loading: Set<str> = Set.new<str>()
+    /// The words of the text files that were opened, by the contents they had, and the ones that are on their way.
+    files: Map<str, str> = Map.new<str, str>()
+    reading: Set<str> = Set.new<str>()
     unlaid: bool = true
     unfolded: Set<str> = Set.new<str>()
     copied: str = ""
@@ -298,7 +373,7 @@ pub struct App {
 pub fn App.restore(saved: str) -> App {
     let v = try { std.json.Value.parse(saved)? } catch { std.json.Bad { .. } => return App {} }
     let a = App {
-        server: text_at(v, "server"), workspace: text_at(v, "workspace"), driver: text_at(v, "driver"), mode: text_at(v, "mode")
+        server: text_at(v, "server"), workspace: text_at(v, "workspace"), driver: text_at(v, "driver"), mode: mode_of(text_at(v, "mode"))
         trail: each(v, "trail", |x| Spot { place: place_named(text_at(x, "place")), id: text_at(x, "id") })
         prompt: text_at(v, "prompt")
         // The app closed before it heard whether these arrived.
@@ -342,6 +417,12 @@ fn Reply.blank(r: Reply) -> bool { !r.picks.any({ x => !x.is_empty() }) && !r.ow
 ///   version     of this app
 ///   now         the time, in milliseconds since 1970
 ///   text_scale  how much larger than usual text should be
+///   bold        whether text should be bold
+///   sharp       whether there should be more contrast
+///   full_h      how high the page is without a keyboard, and `home_h` how much of that the home indicator lies over
+///   notify      "on", "off", or "denied"; see `App.notify`
+///   refused     why it can't sign in with what was typed
+///   open        the session to open, from a notification
 ///   link        "connecting", "live", "offline", or "sign_in" when the server doesn't take the token
 ///   notice      something to tell the person
 ///   failed      an action the server did not take, so nothing typed is lost
@@ -352,9 +433,12 @@ fn Reply.blank(r: Reply) -> bool { !r.picks.any({ x => !x.is_empty() }) && !r.ow
 ///   confirmed   the number of the question that got a yes
 ///   chosen      the number of the menu something was chosen from, and `choice` says which
 ///   message     one message with nothing cut, or an empty one that couldn't be had
+///   earlier     a part of a transcript from before what is here; see `EARLIER_URL`
 ///   cached      the snapshot from last time, to show until the server answers
 ///   peek        whether a swipe from the left edge is under way
 ///   back        that swipe went all the way
+///   page        the address that an action of a widget opens
+///   invite      what an invite is for; see `INVITE_URL`
 ///   interrupted the system took the finger off the screen
 ///   background  the app goes to the background, so what waits for Undo goes out now
 ///   remove      the Thing to delete, from the menu of its page
@@ -382,7 +466,9 @@ fn App.keep_messages(mut a: App, mut next: World) {
     for i in 0..next.sessions.len() {
         let id = next.sessions[i].id.clone()
         let n = next.sessions[i].messages.len()
-        if n > SLIM_MESSAGES || !next.sessions[i].has_earlier { let _ = a.loaded.insert(id); continue }
+        let back = a.back_to.get_cloned(id)
+        let whole = n > SLIM_MESSAGES || !next.sessions[i].has_earlier
+        if whole { let _ = a.loaded.insert(id.clone()); if back is .None { continue } }
         if n == 0 || !a.loaded.contains(id) { continue }
         let .Some(k) = a.world.session_ix(id) else { continue }
         let old = a.world.sessions[k].messages
@@ -390,9 +476,12 @@ fn App.keep_messages(mut a: App, mut next: World) {
         let kept: Vec<Message> = []
         let meets = false
         for m in old { if m.id == first { meets = true; break }; kept.push(m.clone()) }
-        if kept.is_empty() { continue }
+        // So much came that what someone went back to doesn't join up with it any more.
+        if whole && !meets { let _ = a.back_to.remove(id); continue }
+        if kept.is_empty() && back is .None { continue }
         if !meets { kept.push(Message { id: "gap-$first", role: "system", kind: .Notice, text: "Some messages haven't loaded yet", at: 0, tool: .None }) }
         for m in next.sessions[i].messages { kept.push(m.clone()) }
+        if back is .Some(at) { next.sessions[i].has_earlier = at > 0; next.sessions[i].messages = move kept; continue }
         let extra = kept.len() - std.num.min(kept.len(), MAX_MESSAGES)
         next.sessions[i].has_earlier = a.world.sessions[k].has_earlier || extra > 0
         next.sessions[i].messages = [kept[at].clone() for at in extra..kept.len()]
@@ -404,6 +493,11 @@ fn App.went_live(mut a: App) {
     a.token = true
     a.refreshing = false
     if a.topic == .Link { a.notice = "" }
+    if a.signing && a.sheet == .Server { a.sheet = .Closed; a.typing = .Nothing }
+    a.signing = false
+    a.trouble = ""
+    a.key = ""
+    a.joining = .None
 }
 
 fn App.tell(mut a: App, notice: str, topic: Topic) { a.notice = notice.clone(); a.topic = topic }
@@ -411,24 +505,31 @@ fn App.tell(mut a: App, notice: str, topic: Topic) { a.notice = notice.clone(); 
 fn App.hear(mut a: App, host: std.json.Value) {
     if host.get_first_view("server") is .Some(s) {
         let server = s.as_str() ?? ""
-        if server != a.server { a.forget(); a.server = server }
+        if server != a.server { a.forget(); a.server = server.clone() }
+        a.address = plain_address(server)
     }
     if flag_at(host, "signed_out") { a.forget(); a.link = .SignIn; a.token = false }
     if host.get_first_view("signed_in") is .Some(_) { a.token = flag_at(host, "signed_in") }
     if host.get_first_view("version") is .Some(v) { a.version = v.as_str() ?? "" }
     if number_at(host, "now") is .Some(now) { a.clock = now }
-    if host.get_first_view("text_scale") is .Some(z) { a.text_scale = std.num.clamp((z.as_f64() ?? 1.0).to_f32(), 0.85, 1.45); a.unlaid = true }
+    if host.get_first_view("text_scale") is .Some(z) { a.text_scale = std.num.clamp((z.as_f64() ?? 1.0).to_f32(), 0.85, ZOOM_MOST); a.unlaid = true }
+    if host.get_first_view("bold") is .Some(_) { a.bold = flag_at(host, "bold"); a.unlaid = true }
+    if host.get_first_view("sharp") is .Some(_) { a.sharp = flag_at(host, "sharp") }
+    if number_at(host, "full_h") is .Some(h) { a.full_h = h.to_f32() }
+    if number_at(host, "home_h") is .Some(h) { a.home_h = h.to_f32() }
+    if host.get_first_view("notify") is .Some(x) { a.notify = x.as_str() ?? "off" }
     if host.get_first_view("cached") is .Some(old) {
         if a.seen.is_empty() { try { a.world = World.read(old)?; a.settle(false) } catch { Failure { .. } => () } }
     }
     match text_at(host, "link") {
         "live" => a.went_live()
-        "offline" => { a.link = .Offline; a.refreshing = false }
-        "sign_in" => { a.link = .SignIn; a.refreshing = false; if a.topic == .Link { a.notice = "" } }
+        "offline" => { a.link = .Offline; a.refreshing = false; a.not_in("Couldn't reach the server") }
+        "sign_in" => { a.link = .SignIn; a.refreshing = false; a.not_in("The server didn't take this token"); if a.topic == .Link { a.notice = "" } }
         // Sent after a new address or token, so an older notice no longer holds.
         "connecting" => { a.link = .Connecting; a.notice = "" }
         _ => ()
     }
+    a.not_in(text_at(host, "refused"))
     let notice = text_at(host, "notice")
     let action = match host.get_first_view("failed") { .Some(failed) => text_at(failed, "action"), .None => "" }
     let unknown = flag_at(host, "unknown")
@@ -447,13 +548,35 @@ fn App.hear(mut a: App, host: std.json.Value) {
         if at >= 0 && at.to_u64() < choices.len() { a.update(choices[at.to_u64()].clone()) }
     }
     if host.get_first_view("message") is .Some(got) { a.take_whole(got) }
+    if host.get_first_view("earlier") is .Some(got) { a.take_older(got) }
+    if host.get_first_view("invite") is .Some(got) { a.saw_invite(got) }
+    let page = text_at(host, "page")
+    if !page.is_empty() { a.open_page(page) }
+    if host.get_first_view("file") is .Some(got) {
+        let key = "${text_at(got, "id")}/${text_at(got, "contents")}"
+        let _ = a.reading.remove(key)
+        if got.get_first_view("text") is .Some(text) { a.files.insert(key, text.as_str() ?? ""); a.unlaid = true }
+    }
     if host.get_first_view("peek") is .Some(_) { a.peek = flag_at(host, "peek") && a.deep(); a.unpull() }
     if flag_at(host, "back") { a.peek = false; a.update(.Back) }
     if flag_at(host, "interrupted") { a.unswipe(); a.unpull() }
     if flag_at(host, "background") { a.finish_undo() }
     let gone = text_at(host, "remove")
     if !gone.is_empty() { a.update(.Delete { id: gone }) }
+    let wanted = text_at(host, "open")
+    // One that isn't here yet opens as soon as a snapshot has it.
+    if !wanted.is_empty() { a.sheet = .Closed; a.typing = .Nothing; a.opening = wanted; a.enter() }
 }
+
+/// The try to sign in that was under way failed.
+fn App.not_in(mut a: App, why: str) {
+    if !a.signing || why.is_empty() { return }
+    a.signing = false
+    a.trouble = why.clone()
+}
+
+/// An address without what goes without saying.
+fn plain_address(server: str) -> str { if server.starts_with("https://") { server["https://".len()..server.len()].clone() } else { server.clone() } }
 
 /// The server took an action.
 fn App.did(mut a: App, sent: std.json.Value, made: str) {
@@ -470,7 +593,6 @@ fn App.did(mut a: App, sent: std.json.Value, made: str) {
         "workspace.new" => if a.from_new() {
             a.space = ""
             a.typing = .Nothing
-            a.expanded = .None
             a.sheet = .New
             if made.is_empty() { return }
             if a.world.workspace_ix(made) is .None { a.world.workspaces.push(Workspace { id: made.clone(), name: text_at(sent, "name"), parent: id, private: false }) }
@@ -483,6 +605,8 @@ fn App.did(mut a: App, sent: std.json.Value, made: str) {
 /// Another server's Things, or another person's, must not stay on screen.
 fn App.forget(mut a: App) {
     a.world = World {}
+    a.files = Map.new<str, str>()
+    a.reading = Set.new<str>()
     a.seen = ""
     a.prompt = ""
     a.search = ""
@@ -498,6 +622,9 @@ fn App.forget(mut a: App) {
     a.archiving = []
     a.space = ""
     a.loaded = Set.new<str>()
+    a.back_to = Map.new<str, i64>()
+    a.fetching = Set.new<str>()
+    a.stuck = Set.new<str>()
     a.advance_at = 0
     a.reply = Reply {}
     a.parked = []
@@ -561,6 +688,8 @@ fn App.take_back(mut a: App, failed: std.json.Value, unknown: bool) {
             if a.sheet == .Closed && !a.world.workspaces.is_empty() { a.above = id; a.sheet = .Space }
         }
         "secret.submit" => a.saving = false
+        // The next snapshot says which device it is on.
+        "thing.save" => a.seen = ""
         "share.add" => if a.person.is_empty() { a.person = text_at(failed, "name") }
         _ => ()
     }
@@ -604,6 +733,7 @@ pub fn App.settle(mut a: App, live: bool) {
     }
     a.stopping = move ending
     a.deliver(live)
+    if live { a.read_file() }
     let (world, now) = (a.world.sessions.len(), a.now)
     a.answered.retain(|x| now - x.at < ANSWER_MS)
     let previews = Map.with_capacity<str, str>(world)
@@ -677,6 +807,56 @@ fn App.take_whole(mut a: App, got: std.json.Value) {
     }
 }
 
+/// The number of the first frame of `s` that is here, or 0 when that isn't known.
+fn App.first_frame(a: App, s: Session) -> i64 {
+    if a.back_to.get_cloned(s.id) is .Some(at) { return at + 1 }
+    for m in s.messages { if m.numbered() { return std.text.parse_i64(m.id) ?? 0 } }
+    0
+}
+
+/// Asks for the messages before the ones that are here.
+fn App.get_older(mut a: App) {
+    let .Some(i) = a.current() else { return }
+    let id = a.session.clone()
+    let before = a.first_frame(a.world.sessions[i])
+    if before <= 1 || a.fetching.contains(id) || !a.reachable() { return }
+    let _ = a.stuck.remove(id)
+    let _ = a.fetching.insert(id.clone())
+    // From here on the snapshots leave what is on screen, so no gap can open before the answer comes.
+    a.back_to.insert(id.clone(), before - 1)
+    a.follow = false
+    let after = std.num.max(before - 1 - OLDER_FRAMES, 0)
+    a.urls.push("${EARLIER_URL}{\"session\":${quoted(id)},\"before\":$before,\"after\":$after,\"limit\":${before - 1 - after + OLDER_ENDS}}")
+}
+
+/// Whether the messages before the first one here can come by themselves, once someone scrolls close to it.
+fn App.wants_older(a: App) -> bool {
+    if a.link != .Live || a.is_unsafe() || !a.loaded.contains(a.session) || a.stuck.contains(a.session) || a.fetching.contains(a.session) { return false }
+    let .Some(i) = a.current() else { return false }
+    a.world.sessions[i].has_earlier && a.first_frame(a.world.sessions[i]) > 1
+}
+
+fn App.take_older(mut a: App, got: std.json.Value) {
+    let id = text_at(got, "session")
+    if !a.fetching.remove(id) { return }
+    let before = number_at(got, "before") ?? 0
+    let .Some(i) = a.world.session_ix(id) else { return }
+    if got.get_first_view("frames") is .None { let _ = a.stuck.insert(id.clone()); if id == a.session { a.tell("Couldn't load earlier messages", .Session) }; return }
+    // More came in the meantime than a snapshot has.
+    if a.back_to.get_cloned(id) != .Some(before - 1) { return }
+    let after = number_at(got, "after") ?? 0
+    a.back_to.insert(id.clone(), after)
+    let rows = read_frames(got, before)
+    let none = rows.is_empty()
+    for m in a.world.sessions[i].messages { rows.push(m.clone()) }
+    a.world.sessions[i].messages = move rows
+    a.world.sessions[i].has_earlier = after > 0
+    a.unlaid = true
+    a.grew = id == a.session
+    // Nothing in there was for people, so the part before it is wanted.
+    if none && after > 0 && id == a.session { a.get_older() }
+}
+
 fn App.drop_secret(mut a: App) {
     a.secret = ""
     a.secret_for = ""
@@ -691,7 +871,7 @@ fn App.open_session(mut a: App, id: str) {
     a.session = id.clone()
     a.typing = .Nothing
     a.sheet = .Closed
-    a.expanded = .None
+    a.picking = .None
     a.follow = true
     a.unlaid = true
     a.away = false
@@ -715,13 +895,31 @@ pub fn App.deep(a: App) -> bool { a.sheet != .Closed || a.starting || !a.trail.i
 fn App.go(mut a: App, place: Place, id: str) {
     a.typing = .Nothing
     a.sheet = .Closed
-    a.expanded = .None
     a.person = ""
     if place == .Root { a.trail = [] }
     else if a.here() != place || a.here_id() != id { a.trail.push(Spot { place, id: id.clone() }) }
     if a.topic == .App { a.notice = "" }
     a.open_session(if place == .Session { id.clone() } else { "" })
     a.settle_in()
+    a.read_file()
+}
+
+/// Asks for the words of the file that is open, when they aren't here yet.
+fn App.read_file(mut a: App) {
+    if a.here() != .Thing { return }
+    let .Some(i) = a.world.thing_ix(a.here_id()) else { return }
+    let contents = a.world.things[i].contents()
+    let key = "${a.here_id()}/$contents"
+    if contents.is_empty() || a.files.contains(key) || !a.reading.insert(key) { return }
+    a.urls.push("${FILE_URL}{\"id\":${quoted(a.here_id())},\"contents\":${quoted(contents)}}")
+}
+
+/// The words of a Thing that is mostly text, or empty.
+fn App.note(a: App, t: Thing) -> str {
+    let contents = t.contents()
+    if contents.is_empty() { return t.note() }
+    if a.files.get_view("${t.id}/$contents") is .Some(s) { return s.to_owned() }
+    ""
 }
 
 /// A new session starts in the workspace that is open, or in the one of the session that is.
@@ -735,10 +933,10 @@ fn App.settle_in(mut a: App) {
 
 fn App.back(mut a: App) {
     a.typing = .Nothing
-    a.expanded = .None
     if a.sheet != .Closed {
         let next: Sheet = if a.from_new() { .New } else { .Closed }
         if a.sheet == .Space || a.sheet == .Rename { a.space = "" }
+        if a.sheet == .Server { a.key = ""; a.trouble = ""; a.signing = false }
         a.sheet = next
         // Back to where they were typing.
         if next == .New { a.typing = .Prompt }
@@ -879,6 +1077,7 @@ fn act_key(v: std.json.Value) -> str {
         "workspace.new" => "workspace"
         "workspace.rename" => "rename/$id"
         "thing.delete" | "workspace.delete" | "thing.restore" => "gone/$id"
+        "thing.save" => "save/$id"
         _ => ""
     }
 }
@@ -929,18 +1128,19 @@ fn App.ask(mut a: App, title: str, message: str, button: str, move msg: Msg, dan
     a.urls.push("${CONFIRM_URL}{\"n\":${a.asked},\"title\":${quoted(title)},\"message\":${quoted(message)},\"button\":${quoted(button)},\"danger\":$danger}")
 }
 
-/// One line of a menu, with an SF Symbol.
-struct Item { label: str, symbol: str, msg: Msg, danger: bool = false }
+/// One line of a menu, with an SF Symbol or none; see `MENU_URL`.
+struct Item { label: str, symbol: str, msg: Msg, danger: bool = false, note: str = "", on: bool = false, apart: bool = false }
 
 /// Opens the system's own menu, at the finger when that is what asked for it; see `MENU_URL`.
-fn App.menu(mut a: App, title: str, at: Option<(f32, f32)>, items: Vec<Item>, lift: Option<(ui.Rect, f32)> = Option.None) {
+fn App.menu(mut a: App, title: str, at: Option<(f32, f32)>, items: Vec<Item>, lift: Option<(ui.Rect, f32)> = Option.None, from: Option<ui.Rect> = Option.None) {
     a.asked += 1
     a.asking = .None
     a.choices = [x.msg.clone() for x in items]
     let place = match at { .Some((x, y)) => "\"x\":$x,\"y\":$y,", .None => "" }
-    let lines = ["{\"label\":${quoted(x.label)},\"symbol\":${quoted(x.symbol)},\"danger\":${x.danger}}" for x in items]
+    let lines = ["{\"label\":${quoted(x.label)},\"symbol\":${quoted(x.symbol)},\"note\":${quoted(x.note)},\"danger\":${x.danger},\"on\":${x.on},\"apart\":${x.apart}}" for x in items]
     let up = match lift { .Some((r, round)) => "\"lift\":{\"x\":${r.x},\"y\":${r.y},\"w\":${r.w},\"h\":${r.h},\"r\":$round},", .None => "" }
-    a.urls.push("${MENU_URL}{\"n\":${a.asked},\"title\":${quoted(title)},$place$up\"choices\":[${std.text.join(lines, ",")}]}")
+    let under = match from { .Some(r) => "\"from\":{\"x\":${r.x},\"y\":${r.y},\"w\":${r.w},\"h\":${r.h}},", .None => "" }
+    a.urls.push("${MENU_URL}{\"n\":${a.asked},\"title\":${quoted(title)},$place$up$under\"choices\":[${std.text.join(lines, ",")}]}")
 }
 
 /// What can be done with the open workspace. Its name is right over this.
@@ -956,12 +1156,68 @@ fn App.workspace_menu(mut a: App) {
     ])
 }
 
+/// What can be done with the open Thing.
+fn App.thing_menu(mut a: App) {
+    let id = a.here_id()
+    let .Some(i) = a.world.thing_ix(id) else { return }
+    if !a.doing("gone/$id").is_empty() { return }
+    let note = a.note(a.world.things[i])
+    let items: Vec<Item> = []
+    if !note.is_empty() {
+        items.push(Item { label: "Copy", symbol: "doc.on.doc", msg: .CopyText { text: note.clone() } })
+        items.push(Item { label: "Select text", symbol: "character.cursor.ibeam", msg: .SelectText { text: note.clone(), manner: if a.world.things[i].is_code() { .Mono } else { .Reply } } })
+        items.push(Item { label: "Share", symbol: "square.and.arrow.up", msg: .ShareText { text: note } })
+    }
+    items.push(Item { label: "Delete", symbol: "trash", msg: .Delete { id }, danger: true, apart: !items.is_empty() })
+    a.menu("", .None, items)
+}
+
+/// Opens the choices of a setting where it stands.
+fn App.pick(mut a: App, slot: Slot, at: ui.Rect) {
+    let (now, choices) = a.picks(slot)
+    let items = [Item { label: c.name.clone(), symbol: "", msg: .Choose { slot, id: c.id.clone() }, note: c.note.clone(), on: c.id == now } for c in choices]
+    if slot == .Workspace && a.sheet == .New { items.push(Item { label: "New workspace", symbol: "plus", msg: .Open { sheet: .Space }, apart: true }) }
+    a.menu("", .None, items, .None, .Some(at))
+}
+
+/// What a setting is now, and what it can be, wherever it is on screen.
+fn App.picks(a: App, slot: Slot) -> (str, Vec<Choice>) {
+    if a.sheet == .Space {
+        let places: Vec<Choice> = [Choice { id: "", name: "Top level", note: "" }]
+        for c in workspace_choices(a) { places.push(c.clone()) }
+        return (a.above.clone(), places)
+    }
+    if a.sheet == .Setup && a.current() is .Some(i) {
+        let s = a.world.sessions[i]
+        return match slot {
+            .Driver => (s.driver.clone(), driver_choices(a, s.device)), .Device => (s.device.clone(), device_choices(a, ""))
+            .Model => (s.model.clone(), model_choices(a, s.driver, s.device)), .Effort => (s.effort.clone(), effort_choices(a, s.driver, s.device, s.model))
+            _ => (if s.mode.is_empty() { DEFAULT_MODE.clone() } else { s.mode.clone() }, mode_choices(a.modes(s.driver, s.device)))
+        }
+    }
+    if a.sheet == .Closed && a.here() == .Thing {
+        let .Some(i) = a.world.thing_ix(a.here_id()) else { return ("", []) }
+        return (a.world.things[i].device.clone(), device_choices(a, a.world.things[i].system()))
+    }
+    if a.sheet == .Closed {
+        // In Settings, for the sessions to come.
+        let drivers = driver_choices(a, "")
+        return if slot == .Driver { (if a.driver.is_empty() { drivers[0].id.clone() } else { a.driver.clone() }, drivers) } else { (if a.mode.is_empty() { DEFAULT_MODE.clone() } else { a.mode.clone() }, mode_choices(a.modes(a.driver, ""))) }
+    }
+    let f = a.fresh
+    match slot {
+        .Workspace => (f.workspace.clone(), workspace_choices(a)), .Driver => (f.driver.clone(), driver_choices(a, f.device)), .Device => (f.device.clone(), device_choices(a, ""))
+        .Model => (f.model.clone(), model_choices(a, f.driver, f.device)), .Effort => (f.effort.clone(), effort_choices(a, f.driver, f.device, f.model))
+        _ => (f.mode.clone(), mode_choices(a.modes(f.driver, f.device)))
+    }
+}
+
 /// What can be done with a message. The menu keeps its text, because another one can have its place by the time of the tap.
-fn App.message_menu(mut a: App, text: str, at: (f32, f32), on: ui.Rect) {
+fn App.message_menu(mut a: App, text: str, manner: Manner, at: (f32, f32), on: ui.Rect) {
     // A reply has no bubble, so what stands out gets some room around the words.
     let lift: (ui.Rect, f32) = if on.w > a.w - SIDE * 2.0 - BESIDE { (ui.Rect.new(on.x - 8.0, on.y - 6.0, on.w + 16.0, on.h + 12.0), 12.0) } else { (on, 18.0) }
     a.bump()
-    a.menu("", .Some(at), [Item { label: "Copy", symbol: "doc.on.doc", msg: .CopyText { text: text.clone() } }, Item { label: "Share", symbol: "square.and.arrow.up", msg: .ShareText { text: text.clone() } }], .Some(lift))
+    a.menu("", .Some(at), [Item { label: "Copy", symbol: "doc.on.doc", msg: .CopyText { text: text.clone() } }, Item { label: "Select text", symbol: "character.cursor.ibeam", msg: .SelectText { text: text.clone(), manner } }, Item { label: "Share", symbol: "square.and.arrow.up", msg: .ShareText { text: text.clone() } }], .Some(lift))
 }
 
 /// What can be done with a session from its row in a list.
@@ -980,6 +1236,18 @@ pub fn page_of(t: Thing, server: str) -> str {
     ""
 }
 
+fn App.push_page(mut a: App, i: u64, page: str) { a.urls.push("$PAGE_URL{\"id\":${quoted(a.world.things[i].id)},\"name\":${quoted(a.world.things[i].name)},\"url\":${quoted(page)}}") }
+
+/// Opens an address from a message or a widget. The page of a Thing, "/s/<id>/" on this server, opens under the Thing's own name.
+fn App.open_page(mut a: App, url: str) {
+    let own = !a.server.is_empty() && url.starts_with("${a.server}/")
+    let path = if own { url[a.server.len()..url.len()].clone() } else { url.clone() }
+    if path.starts_with("/s/") && a.world.thing_ix(path.split("/")[2]) is .Some(i) && !a.world.things[i].private { a.push_page(i, "${a.server}$path"); return }
+    if url.starts_with("https://") || url.starts_with("http://") { a.urls.push(url.clone()) }
+    else if url.starts_with("/") && !url.starts_with("//") && !a.server.is_empty() { a.urls.push("${a.server}$url") }
+    else { a.tell("That isn't a web address", .App) }
+}
+
 pub fn App.update(mut a: App, move msg: Msg) {
     a.unlaid = true
     if !(msg is .Copy { .. }) { a.copied = "" }
@@ -990,16 +1258,9 @@ pub fn App.update(mut a: App, move msg: Msg) {
             let page = page_of(a.world.things[i], a.server)
             if page.is_empty() { a.go(.Thing, id); return }
             a.typing = .Nothing
-            a.urls.push("$PAGE_URL{\"id\":${quoted(id)},\"name\":${quoted(a.world.things[i].name)},\"url\":${quoted(page)}}")
+            a.push_page(i, page)
         }
-        .CopyThing => {
-            let .Some(i) = a.world.thing_ix(a.here_id()) else { return }
-            let note = a.world.things[i].note()
-            a.copied = "unit"
-            a.copied_at = a.ms
-            a.toast = false
-            a.urls.push("${COPY_URL}${if note.is_empty() { a.world.things[i].toml.clone() } else { note }}")
-        }
+        .ThingMenu => a.thing_menu()
         .Private { on } => {
             let .Some(i) = a.world.workspace_ix(a.here_id()) else { return }
             let (id, name, up) = (a.here_id(), a.world.workspaces[i].name.clone(), a.world.path(a.world.workspaces[i].parent))
@@ -1009,7 +1270,7 @@ pub fn App.update(mut a: App, move msg: Msg) {
         .SetPrivate { workspace, on } => { let _ = a.act("share.private", workspace, ",\"private\":$on") }
         .Role { name, role } => {
             let id = a.here_id()
-            if a.act("share.set", id, ",\"name\":${quoted(name)},\"role\":${quoted(role)}") { a.expanded = .None }
+            if a.act("share.set", id, ",\"name\":${quoted(name)},\"role\":${quoted(role)}") { let _ = a.unfolded.remove("person-$name") }
         }
         .NewWorkspace => {
             let name = a.space.trim()
@@ -1018,9 +1279,9 @@ pub fn App.update(mut a: App, move msg: Msg) {
             if a.act("workspace.new", above, ",\"name\":${quoted(name)}") {
                 a.typing = .Nothing
                 // For a new session it waits here until the server has made it; see `App.did`.
-                if a.from_new() { a.expanded = .None; return }
+                if a.from_new() { return }
                 a.space = ""
-                if a.sheet == .Space { a.sheet = .Closed; a.expanded = .None }
+                if a.sheet == .Space { a.sheet = .Closed }
             }
         }
         .RenameSpace => {
@@ -1061,7 +1322,7 @@ pub fn App.update(mut a: App, move msg: Msg) {
         .Back => a.back()
         .Latest => a.follow = true
         // What was tapped stays where it is.
-        .Fold { key } => { if !a.unfolded.insert(key.clone()) { let _ = a.unfolded.remove(key) }; a.follow = false }
+        .Fold { key } => { if !a.unfolded.insert(key.clone()) { let _ = a.unfolded.remove(key) }; a.follow = false; a.unread = "" }
         .Whole { message, page } => {
             let _ = a.unfolded.insert("$page/all")
             a.follow = false
@@ -1073,6 +1334,7 @@ pub fn App.update(mut a: App, move msg: Msg) {
                 if a.loading.insert(message.clone()) { a.urls.push("${MESSAGE_URL}{\"session\":${quoted(a.session)},\"id\":${quoted(message)}}") }
             }
         }
+        .Older => a.get_older()
         .Copy { page, piece } => a.clip(page, piece)
         .CopyText { text } => {
             a.copied = "text"
@@ -1081,7 +1343,8 @@ pub fn App.update(mut a: App, move msg: Msg) {
             a.urls.push("${COPY_URL}$text")
         }
         .ShareText { text } => a.urls.push("${SHARE_URL}$text")
-        .Link { url } => if url.starts_with("https://") || url.starts_with("http://") { a.urls.push(url) }
+        .SelectText { text, manner } => a.urls.push("${SELECT_URL}${picked_text(text, manner)}")
+        .Link { url } => if url.starts_with("https://") || url.starts_with("http://") { a.open_page(url) }
         .Type { field } => {
             a.typing = field
             a.advance_at = 0
@@ -1113,6 +1376,7 @@ pub fn App.update(mut a: App, move msg: Msg) {
             a.card = ""
             a.done += 1
         }
+        .ReadFirst { request } => a.unread = request.clone()
         .Suggest { label } => a.suggest(label)
         .Reply => a.next_question()
         .Skip => a.skip_question()
@@ -1127,7 +1391,15 @@ pub fn App.update(mut a: App, move msg: Msg) {
             a.seen = ""
         }
         .Open { sheet } => a.open_sheet(sheet)
-        .Expand { slot } => { a.typing = .Nothing; a.expanded = if a.expanded == .Some(slot) { .None } else { .Some(slot) } }
+        .NewIn { thing } => {
+            let .Some(i) = a.world.thing_ix(thing) else { return }
+            let (workspace, device, cwd) = (a.world.things[i].workspace.clone(), a.world.things[i].device.clone(), a.world.things[i].folder())
+            a.open_sheet(.New)
+            if !device.is_empty() && device != a.fresh.device { a.set_up(device) }
+            a.fresh.workspace = workspace
+            a.fresh.cwd = cwd
+        }
+        .Pick { slot } => a.picking = .Some(slot)
         .Choose { slot, id } => a.choose(slot, id)
         .Start => a.start()
         .Rename => a.rename()
@@ -1161,7 +1433,10 @@ pub fn App.update(mut a: App, move msg: Msg) {
         }
         .RemoveNow { grant } => { let _ = a.act("grant.revoke", grant, "") }
         .Act { widget, action } => { let _ = a.act("widget.action", widget, ",\"tap\":${quoted(action)}") }
-        .Configure => { a.typing = .Nothing; a.urls.push(CONFIGURE_URL.clone()) }
+        .Configure => { if a.outside() { a.typing = .Server } else { a.open_sheet(.Server) } }
+        .SignIn => a.sign_in()
+        .JoinOff => { a.joining = .None; a.trouble = ""; a.typing = .Token }
+        .Notify { on } => a.urls.push("$NOTIFY_URL${if on { "on" } else { "off" }}")
         .Reconnect => { a.link = .Connecting; a.notice = ""; a.urls.push(RECONNECT_URL.clone()) }
         // Looks at everything again, without saying that the connection is gone.
         .Refresh => { a.refreshing = true; a.urls.push(RECONNECT_URL.clone()) }
@@ -1386,7 +1661,7 @@ pub fn App.drivers(a: App, device: str) -> Vec<str> {
 
 pub fn App.modes(a: App, driver: str, device: str) -> Vec<str> {
     if a.world.agent(driver, device) is .Some(i) { if !a.world.catalog[i].modes.is_empty() { return a.world.catalog[i].modes.clone() } }
-    ["full-access", "auto-accept-edits", "auto", "approval-required", "plan"]
+    ["full-access", "auto-accept-edits", "auto", "approval-required"]
 }
 
 pub fn App.models(a: App, driver: str, device: str) -> Vec<Model> {
@@ -1410,13 +1685,13 @@ pub fn App.problem(a: App, driver: str, device: str) -> str {
 
 fn App.open_sheet(mut a: App, sheet: Sheet) {
     a.typing = .Nothing
-    a.expanded = .None
     a.renaming = ""
     a.unpull()
     a.for_new = sheet == .Space && a.sheet == .New
     a.sheet = sheet
     if sheet == .Space { a.above = if a.here() == .Workspace { a.here_id() } else { "" }; a.typing = .Space }
     if sheet == .Rename { if a.world.workspace_ix(a.here_id()) is .Some(i) { a.space = a.world.workspaces[i].name.clone(); a.typing = .Space } }
+    if sheet == .Server { a.address = plain_address(a.server); a.key = ""; a.trouble = ""; a.typing = if a.server.is_empty() || a.is_unsafe() || (a.token && a.link != .SignIn) { .Server } else { .Token } }
     if sheet == .Setup { if a.current() is .Some(i) { a.name = a.world.sessions[i].title.clone() } }
     if sheet != .New { return }
     a.typing = .Prompt
@@ -1426,24 +1701,29 @@ fn App.open_sheet(mut a: App, sheet: Sheet) {
     for d in a.world.devices {
         if d.online && a.world.agent(a.driver, d.id) is .Some(i) { if a.world.catalog[i].device == d.id && a.world.catalog[i].ready { device = d.id.clone(); break } }
     }
+    a.set_up(device)
+}
+
+/// Sets the New Session sheet to the usual agent and access on a device, or to what that device has.
+fn App.set_up(mut a: App, device: str) {
     let drivers = a.drivers(device)
     let driver = if drivers.contains(a.driver) { a.driver.clone() } else { drivers[0].clone() }
     if a.driver.is_empty() { for x in drivers { if a.problem(x, device).is_empty() { driver = x.clone(); break } } }
     let mode = if a.mode.is_empty() { DEFAULT_MODE.clone() } else { a.mode.clone() }
     let modes = a.modes(driver, device)
     if !modes.contains(mode) { mode = modes[0].clone() }
-    a.fresh = Fresh { workspace: a.workspace.clone(), driver, device, mode }
+    a.fresh = Fresh { workspace: a.workspace.clone(), driver, device: device.clone(), mode }
 }
 
 fn App.choose(mut a: App, slot: Slot, id: str) {
     if a.sheet == .Setup { a.configure(slot, id); return }
-    a.expanded = .None
+    if a.sheet == .Closed && a.here() == .Thing { a.place_thing(a.here_id(), id); return }
     if a.sheet == .Space { a.above = id.clone(); return }
     if a.sheet == .New {
         match slot {
             .Workspace => a.fresh.workspace = id.clone()
             .Driver => a.fresh.driver = id.clone()
-            .Device => a.fresh.device = id.clone()
+            .Device => { if id != a.fresh.device { a.fresh.cwd = "" }; a.fresh.device = id.clone() }
             .Model => a.fresh.model = id.clone()
             .Effort => a.fresh.effort = id.clone()
             _ => a.fresh.mode = id.clone()
@@ -1459,6 +1739,83 @@ fn App.choose(mut a: App, slot: Slot, id: str) {
     match slot { .Driver => a.driver = id.clone(), .Mode => a.mode = id.clone(), _ => () }
 }
 
+/// Has a Thing run on another device. The screen shows it at once, and the next snapshot says what the server made of it.
+fn App.place_thing(mut a: App, thing: str, device: str) {
+    let .Some(i) = a.world.thing_ix(thing) else { return }
+    if a.world.things[i].device == device { return }
+    let toml = try { toml.set_value(a.world.things[i].toml, "device", quoted(device))? } catch { _ => { a.tell("Couldn't read the settings of '${a.world.things[i].name}'", .App); return } }
+    let from = match a.world.things[i].revision { .Some(n) => ",\"revision\":$n", .None => "" }
+    if a.act("thing.save", thing, ",\"toml\":${quoted(toml)}$from") { a.world.things[i].device = device.clone(); a.seen = "" }
+}
+
+/// Gives the host what was typed to sign in with. The screen stays until the server has answered.
+fn App.sign_in(mut a: App) {
+    if a.signing { return }
+    if a.joining is .Some(j) {
+        let (name, email) = (j.name.trim(), j.email.trim())
+        if name.is_empty() { a.typing = .JoinName; return }
+        if !is_email(email) { a.typing = .JoinEmail; return }
+        a.urls.push("$JOIN_URL{\"server\":${quoted(j.server)},\"code\":${quoted(j.code)},\"name\":${quoted(name)},\"email\":${quoted(email)}}")
+        a.signing = true
+        a.trouble = ""
+        a.typing = .Nothing
+        return
+    }
+    let (address, key) = (a.address.clone(), a.key.clone())
+    if a.take_invite(address) || a.take_invite(key) { return }
+    if a.address.trim().is_empty() { a.typing = .Server; return }
+    if a.key.trim().is_empty() && (!a.token || a.link == .SignIn) { a.typing = .Token; return }
+    a.signing = true
+    a.trouble = ""
+    a.typing = .Nothing
+    a.urls.push("$SIGN_IN_URL{\"server\":${quoted(a.address.trim())},\"token\":${quoted(a.key.trim())}}")
+}
+
+/// Enough to tell a typed address from a name. The server looks at the rest.
+fn is_email(s: str) -> bool { let at = s.find("@") ?? 0; at > 0 && at + 1 < s.len() && !s.contains(" ") }
+
+/// The server and the code in an invite link, such as `https://one.example/invite?code=abc`.
+pub fn invite_in(text: str) -> Option<(str, str)> {
+    let link = text.trim()
+    let at = link.find("/invite?") ?? return .None
+    let server = link[0..at].clone()
+    if !server.contains("://") { server = "https://$server" }
+    let rest: str = link[at + "/invite?".len()..link.len()].clone()
+    for part in rest.split("#")[0].split("&") {
+        if !part.starts_with("code=") { continue }
+        let code: str = part["code=".len()..part.len()].clone()
+        if code.is_empty() || code.len() > 512 { return .None }
+        // The server makes a code of letters, digits, "-" and "_", which an address never escapes.
+        for i in 0..code.len() { let c = code.byte(i); if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') { return .None } }
+        return .Some((server, code))
+    }
+    .None
+}
+
+/// Whether a field got much at once. A link that is typed by hand is not whole until its owner says so.
+fn pasted(was: str, now: str) -> bool { now.len() > was.len() + 8 }
+
+/// Takes the invite in what was pasted, if there is one. Neither field keeps it.
+fn App.take_invite(mut a: App, text: str) -> bool {
+    let .Some((server, code)) = invite_in(text) else { return false }
+    a.key = ""
+    a.address = plain_address(server)
+    if !safe_for_secrets(server) { a.trouble = INVITE_UNSAFE.clone(); return true }
+    a.trouble = ""
+    a.typing = .JoinName
+    a.urls.push("$INVITE_URL{\"server\":${quoted(server)},\"code\":${quoted(code)}}")
+    a.joining = .Some(Joining { server, code })
+    true
+}
+
+/// What the server says an invite is for. Without an answer it can still be tried.
+fn App.saw_invite(mut a: App, got: std.json.Value) {
+    let .Some(j) = a.joining.clone() else { return }
+    if text_at(got, "code") != j.code { return }
+    if flag_at(got, "gone") { a.trouble = INVITE_GONE.clone(); return }
+    a.joining = .Some(Joining { workspace: text_at(got, "workspace"), role: text_at(got, "role"), ..j })
+}
+
 /// Changes the open session. The screen shows it at once, and the next snapshot says what the server made of it.
 fn App.configure(mut a: App, slot: Slot, id: str) {
     let .Some(i) = a.current() else { return }
@@ -1468,7 +1825,6 @@ fn App.configure(mut a: App, slot: Slot, id: str) {
     if slot == .Device {
         for d in a.world.devices { if d.id == id && !d.online { a.tell("${d.name} is offline", .Session); return } }
     }
-    a.expanded = .None
     match slot {
         .Device => { a.core("session.handoff", session, ",\"device\":${quoted(id)}"); a.world.sessions[i].device = id.clone() }
         .Driver => {
@@ -1511,7 +1867,8 @@ fn App.start(mut a: App) {
     let device = if f.device.is_empty() { "" } else { ",\"device\":${quoted(f.device)}" }
     let model = if f.model.is_empty() { "" } else { ",\"model\":${quoted(f.model)}" }
     let effort = if f.effort.is_empty() { "" } else { ",\"effort\":${quoted(f.effort)}" }
-    a.core("session.new", f.workspace, ",\"driver\":${quoted(f.driver)}$device,\"mode\":${quoted(f.mode)}$model$effort")
+    let cwd = if f.cwd.is_empty() { "" } else { ",\"cwd\":${quoted(f.cwd)}" }
+    a.core("session.new", f.workspace, ",\"driver\":${quoted(f.driver)}$device,\"mode\":${quoted(f.mode)}$model$effort$cwd")
     a.launches.push(Launch { prompt: a.prompt.clone(), open: true })
     a.prompt = ""
     a.starting = true
@@ -1550,7 +1907,9 @@ pub fn App.shown_tool(a: App, id: str, t: Tool) -> Tool {
 
 /// The text of the field being typed in.
 pub fn App.typed(a: App) -> str {
-    match a.typing { .Draft => a.draft(), .Secret => a.secret.clone(), .Name => a.name.clone(), .Prompt => a.prompt.clone(), .Search => a.search.clone(), .Person => a.person.clone(), .Space => a.space.clone(), .Reply => if a.reply.step < a.reply.own.len() { a.reply.own[a.reply.step].clone() } else { "" }, .Nothing => "" }
+    match a.typing { .Draft => a.draft(), .Secret => a.secret.clone(), .Name => a.name.clone(), .Prompt => a.prompt.clone(), .Search => a.search.clone(), .Person => a.person.clone(), .Space => a.space.clone(), .Server => a.address.clone(), .Token => a.key.clone()
+        .JoinName => if a.joining is .Some(j) { j.name.clone() } else { "" }, .JoinEmail => if a.joining is .Some(j) { j.email.clone() } else { "" }
+        .Reply => if a.reply.step < a.reply.own.len() { a.reply.own[a.reply.step].clone() } else { "" }, .Nothing => "" }
 }
 
 /// The host's text field always sends all of its text, so this replaces instead of inserting.
@@ -1563,6 +1922,10 @@ pub fn App.type_text(mut a: App, text: str) {
         .Search => a.search = text.clone()
         .Person => a.person = text.clone()
         .Space => a.space = text.clone()
+        .Server => if !(pasted(a.address, text) && a.take_invite(text)) { a.address = text.clone() }
+        .Token => if !(pasted(a.key, text) && a.take_invite(text)) { a.key = text.clone() }
+        .JoinName => if a.joining.clone() is .Some(j) { a.joining = .Some(Joining { name: text.clone(), ..j }) }
+        .JoinEmail => if a.joining.clone() is .Some(j) { a.joining = .Some(Joining { email: text.clone(), ..j }) }
         .Reply => {
             let at = a.reply.step
             if at >= a.reply.own.len() { return }

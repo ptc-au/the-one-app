@@ -1,0 +1,473 @@
+/// Nothing a person wrote gets lost, and what the search, the cards and the sign-in screen show is what is there.
+namespace one.shell
+
+test "Ctrl+F in a preview types in the search bar, never in the document" {
+    let a = file_app(NOTES)
+    a.file_read("f", "# Plan\n\nTake two weeks.", "v1")
+    send(mut a, .Preview { thing: "f", on: true })
+    let was = file_unit(a).note.text.clone()
+    a.wants_keys = true
+    send(mut a, .FindHere)
+    assert a.shows_preview("f") && file_unit(a).find is .Some(_)
+    let .Some(field) = a.find_field() else { assert false; return }
+    // The field is there right away, and it is what gets the keyboard next.
+    assert place_of(a, field) is .Some(_) && a.wants_find
+    provide { ui.WindowHost } {
+        let win = ui.Window.headless(.Dark)
+        let scene = ui.Scene.open<Msg>(8192, a.w, a.h)
+        scene.prefer(.Instant)
+        after_tick(mut a, mut scene, mut win)
+        scene.input_with(mut a, .Commit { text: "weeks" }, draw_main, scene_on)
+    }
+    assert file_unit(a).find is .Some(x) && x.text == "weeks" && file_unit(a).note.text == was
+}
+
+test "a deleted Thing with unsaved text stays open, and says so" {
+    let a = live_app()
+    send(mut a, .EditThing { id: "skill" })
+    send(mut a, .Raw { thing: "skill", on: true })
+    let u = a.unit_ix("skill") ?? 0
+    a.insert(.Toml { thing: "skill" }, "my words ")
+    assert a.units[u].is_dirty()
+    a.world.things.retain({ t => t.id != "skill" })
+    a.settle()
+    let .Some(n) = a.unit_ix("skill") else { assert false; return }
+    assert a.is_gone("skill") && a.units[n].typed().contains("my words") && a.areas[a.at].current() == .Some(unit_of("skill")) && a.unit_name("skill") == "ship-a-release"
+    let bar = view_of(a).child("gone")
+    assert place_of(a, bar.child("copy")) is .Some(_)
+    a.todo = []
+    provide { ui.WindowHost } { host_press(mut a, bar.child("copy")) }
+    let copied = ""
+    for job in a.todo { if job is .CopyText { text } { copied = text.clone() } }
+    assert copied.contains("my words")
+    // Core has nothing to save it to.
+    a.todo = []
+    send(mut a, .SaveThing { thing: "skill" })
+    assert sent(a).is_empty()
+    // It is still there after a restart.
+    let b = again(a) { mut _w => () }
+    assert b.unit_ix("skill") is .Some(m) && b.units[m].typed().contains("my words")
+    // One without changes just closes.
+    let c = live_app()
+    send(mut c, .EditThing { id: "skill" })
+    c.world.things.retain({ t => t.id != "skill" })
+    c.settle()
+    assert c.unit_ix("skill") is .None
+}
+
+test "unsaved text outlives the workspace it was open in" {
+    let a = live_app()
+    let .Some(i) = a.world.thing_ix("skill") else { assert false; return }
+    let home = a.world.things[i].workspace.clone()
+    send(mut a, .Pick { id: home.clone() })
+    send(mut a, .EditThing { id: "skill" })
+    send(mut a, .Raw { thing: "skill", on: true })
+    a.insert(.Toml { thing: "skill" }, "my words ")
+    a.world.things.retain({ t => t.workspace != home })
+    a.world.sessions.retain({ s => s.workspace != home })
+    a.world.workspaces.retain({ w => w.id != home })
+    a.settle()
+    let open = false
+    for x in a.areas { for r in x.views() { if r == unit_of("skill") { open = true } } }
+    assert open && a.unit_ix("skill") is .Some(n) && a.units[n].typed().contains("my words")
+}
+
+/// Session s3 at work, with two messages that wait.
+fn waiting_app() -> App {
+    let a = live_app()
+    let i = session_at(a, "s3")
+    a.world.sessions[i].status = "running"
+    a.world.sessions[i].turns = [turn_of("m1")]
+    a.world.sessions[i].queued = [Waiting { id: "q1", text: "First\n\nAttached: /tmp/plan.png" }, Waiting { id: "q2", text: "Second" }]
+    send(mut a, .PickSession { id: "s3" })
+    a.settle()
+    a.todo = []
+    a
+}
+
+test "Stop puts what waited back in the message box" {
+    let a = waiting_app()
+    a.insert(.Draft { session: "s3" }, "half written")
+    send(mut a, .Stop { session: "s3" })
+    assert sent(a).contains("session.stop")
+    a.returned("s3", node("{\"ok\":true,\"returned_queue\":[\"First\\n\\nAttached: /tmp/plan.png\",\"Second\"]}"))
+    let c = chat_of(a, "s3")
+    assert c.draft.text == "First\nSecond\nhalf written" && [f.name.clone() for f in c.files] == ["plan.png"]
+    assert a.world.sessions[session_at(a, "s3")].queued.is_empty()
+    // A Core that says nothing about it: the next snapshot shows what it dropped.
+    let b = waiting_app()
+    send(mut b, .Stop { session: "s3" })
+    b.answered("session.stop", "s3", "", "")
+    assert chat_of(b, "s3").draft.text.is_empty()
+    let i = session_at(b, "s3")
+    b.world.sessions[i].queued = []
+    b.world.sessions[i].status = "idle"
+    b.settle()
+    assert chat_of(b, "s3").draft.text == "First\nSecond"
+    // One that didn't stop drops nothing.
+    let d = waiting_app()
+    send(mut d, .Stop { session: "s3" })
+    d.answered("session.stop", "s3", "No.", "")
+    d.settle()
+    assert chat_of(d, "s3").draft.text.is_empty()
+}
+
+test "a message that waits comes back into the box with a press" {
+    let a = waiting_app()
+    let block = (a.scroll_id(a.areas[a.at].focused) ?? ui.Id.none()).child("in").child("queued-q2/3").child("block")
+    provide { ui.WindowHost } { host_press(mut a, block.child("queued").child("chip").child("edit")) }
+    assert sent(a).contains("session.unqueue") && sent(a).contains("q2") && chat_of(a, "s3").draft.text.is_empty()
+    a.answered("session.unqueue", "s3", "", "")
+    assert chat_of(a, "s3").draft.text == "Second" && a.world.sessions[session_at(a, "s3")].queued.len() == 1
+    // Core started on it already, so it isn't sent twice.
+    let b = waiting_app()
+    send(mut b, .EditQueued { session: "s3", message: "q2" })
+    b.answered("session.unqueue", "s3", "It started already.", "")
+    assert chat_of(b, "s3").draft.text.is_empty()
+}
+
+test "Send now ends the turn, and what waited goes after it" {
+    let a = waiting_app()
+    a.insert(.Draft { session: "s3" }, "Do this instead")
+    send(mut a, .SendNow { session: "s3" })
+    assert sent(a).contains("session.stop") && !sent(a).contains("session.send")
+    a.returned("s3", node("{\"ok\":true,\"returned_queue\":[\"Second\"]}"))
+    let all = sent(a)
+    let first = all.find("Do this instead") ?? all.len()
+    let then = all.find("Second") ?? 0
+    assert first < then && chat_of(a, "s3").files.is_empty()
+}
+
+test "sessions keep their places while the pointer is on the sidebar" {
+    let a = live_app()
+    let was = [a.world.sessions[i].id.clone() for i in a.sessions_in("one")]
+    assert was.len() > 1
+    let last = was[was.len() - 1].clone()
+    let _ = a.hold_rail(true)
+    let n = session_at(a, last)
+    a.world.sessions[n].updated_at = NOW + 5000
+    a.settle()
+    assert [a.world.sessions[i].id.clone() for i in a.sessions_in("one")] == was
+    // Away from it, the newest is on top again.
+    assert a.hold_rail(false) && a.world.sessions[a.sessions_in("one")[0]].id == last
+}
+
+test "there is no plan mode any more, and nobody gets to do more than they could" {
+    assert !MODES.to_vec().contains("plan") && mode_now("plan") == "approval-required" && mode_now("auto") == "auto"
+    let w = World.parse("{\"workspaces\":[],\"sessions\":[{\"id\":\"p\",\"mode\":\"plan\"}],\"catalog\":[{\"driver\":\"codex\",\"modes\":[\"auto\",\"plan\"]}]}")?
+    assert w.sessions[0].mode == "approval-required" && w.catalog[0].modes == ["auto"]
+    let a = live_app()
+    for m in a.world.catalog { assert !m.modes.contains("plan") }
+    let i = session_at(a, "s3")
+    a.world.sessions[i].mode = mode_now("plan")
+    a.world.sessions[i].old_mode = true
+    // Core only hears about it with the next message, and before that one.
+    send(mut a, .PickSession { id: "s3" })
+    assert !sent(a).contains("session.config")
+    a.insert(.Draft { session: "s3" }, "Go on")
+    send(mut a, .Send { session: "s3" })
+    let said = sent(a)
+    assert (said.find("session.config") ?? 9999) < (said.find("session.send") ?? 0) && said.contains("\"mode\":\"approval-required\"")
+    // What was kept with the old mode comes back with the new one.
+    a.setups = [Setup { workspace: "one", mode: "plan" }]
+    let kept = a.keep()
+    a.restore(kept)
+    assert a.setups[0].mode == "approval-required"
+    // An agent that still sends a plan gets the same card as for anything else.
+    assert always_label(Approval { id: "p", kind: "other", title: "ExitPlanMode", command: "", detail: "", tool: "ExitPlanMode" }) == "Allow all ExitPlanMode"
+}
+
+test "what waits is under the turn that runs, and says that it is queued" {
+    let a = App.start(World.parse(DEMO)?)
+    let i = session_at(a, "s5")
+    a.world.sessions[i].status = "running"
+    a.world.sessions[i].live_text = "Still at it"
+    a.world.pretend(node("{\"action\":\"session.send\",\"id\":\"s5\",\"text\":\"And then this\"}"), 5)
+    let s = a.world.sessions[i]
+    assert s.queued.len() == 1 && s.queued[0].text == "And then this" && !s.turns.any({ t => t.text == "And then this" })
+    let p = lay_session(s, 700.0, 1, Reading { open: [], full: [], widths: a.widths.clone() })
+    let kinds = [b.key.clone() for b in p.blocks]
+    let live = kinds.find_index({ k => k.starts_with("live") }) ?? 999
+    let working = kinds.find_index({ k => k.starts_with("working") }) ?? 999
+    let waits = kinds.find_index({ k => k.starts_with("queued-") }) ?? 0
+    assert live < working && working < waits && waits == kinds.len() - 1
+    a.world.sessions[i].status = "idle"
+    a.world.pretend(node("{\"action\":\"session.send\",\"id\":\"s5\",\"text\":\"Now\"}"), 5)
+    assert a.world.sessions[i].turns.any({ t => t.text == "Now" })
+}
+
+test "an invite link says where it goes and with what code" {
+    assert invite_in("https://one.example/invite?code=ab-12") == .Some(("https://one.example", "ab-12"))
+    assert invite_in("  http://localhost:8780/invite?x=1&code=a%2Db#top\n") == .Some(("http://localhost:8780", "a-b"))
+    for bad in ["", "tok-1", "https://one.example/invite", "https://one.example/invite?code=", "https://one.example/other?code=1", "/invite?code=1"] { assert invite_in(bad) is .None }
+}
+
+test "a pasted invite asks for a name and an email, and signs in" {
+    let a = locked_app()
+    a.refused = true
+    a.insert(.Token, "https://one.example/invite?code=ab-12")
+    assert a.joining is .Some(j) && j.server == "https://one.example" && j.code == "ab-12" && a.token.text.is_empty()
+    assert a.todo.any({ x => x is .LookInvite { .. } })
+    a.saw_invite("ab-12", 200, "{\"workspace\":\"Family\",\"role\":\"member\"}")
+    let form = ui.key("root").child("sign-in").child("form")
+    assert a.joining is .Some(k) && k.workspace == "Family" && place_of(a, form.child("name").child("field")) is .Some(_) && place_of(a, form.child("email").child("field")) is .Some(_) && place_of(a, token_field()) is .None
+    a.todo = []
+    send(mut a, .JoinGo)
+    assert a.todo.is_empty() && !a.token_problem.is_empty()
+    send(mut a, .JoinName { text: "Sam" })
+    send(mut a, .JoinEmail { text: "sam@example.com" })
+    send(mut a, .JoinGo)
+    assert a.token_busy && a.todo.len() == 1 && a.todo[0] is .Join { server, body } && server == "https://one.example" && body == "{\"code\":\"ab-12\",\"name\":\"Sam\",\"email\":\"sam@example.com\"}"
+    a.joined(409, "{\"error\":\"taken\"}")
+    assert !a.token_busy && a.token_problem.contains("already has an account")
+    a.todo = []
+    a.joined(200, "{\"token\":\"tok-9\",\"user\":\"sam\"}")
+    assert a.todo.len() == 1 && a.todo[0] is .UseToken { server: at, token } && at == "https://one.example" && token == "tok-9"
+    assert a.took_token(200, "{}") && a.joining is .None && !a.needs_token()
+    // A code is as good as a token, so it isn't sent in the clear. The server's field takes a link too.
+    let b = locked_app()
+    b.refused = true
+    send(mut b, .ServerText { text: "http://one.example/invite?code=ab" })
+    assert b.joining is .None && b.todo.is_empty() && b.token_problem.contains("https")
+}
+
+test "Ctrl+J opens the terminal, puts it away, and brings the same one back" {
+    let a = live_app()
+    send(mut a, .PickSession { id: "s5" })
+    send(mut a, .TermHere)
+    assert a.terms.len() == 1 && a.areas[a.at].current() is .Some(view) && view is .Terminal { .. }
+    let id = a.terms[0].id.clone()
+    let panes = a.areas[a.at].panes().len()
+    a.terms[0].started = true
+    send(mut a, .TermHere)
+    // Away, and what runs in it goes on.
+    assert a.areas[a.at].panes().len() == panes - 1 && a.terms.len() == 1 && a.terms[0].started
+    send(mut a, .TermHere)
+    assert a.areas[a.at].panes().len() == panes && a.areas[a.at].current() == .Some(ViewRef.Terminal { id }) && a.terms.len() == 1
+}
+
+test "files that went with a message are chips, not paths" {
+    let whole = with_files("Look at these", [Attachment { key: "a", name: "Pasted.png", path: "/tmp/x/Pasted.png" }, Attachment { key: "b", name: "far.txt", path: "", id: "f1" }])
+    let (said, files) = take_apart(whole)
+    assert said == "Look at these" && [(f.name.clone(), f.path.clone(), f.id.clone()) for f in files] == [("Pasted.png", "/tmp/x/Pasted.png", ""), ("far.txt", "", "f1")]
+    // Only the lines at the end count, and only ones that name a file.
+    for text in ["Attached: something else", "Attached: /a.txt\nand more", "plain"] { assert take_apart(text).1.is_empty() && take_apart(text).0 == text }
+    let p = lay(Session { id: "x", workspace: "one", title: "", driver: "codex", device: "", turns: [Turn { id: "m1", role: "user", text: whole }] }, 600.0, [])
+    assert !p.plain.contains("/tmp") && p.plain.contains("Look at these") && p.blocks[0].kind is .Bubble { files: chips, .. } && [c.name.clone() for c in chips] == ["Pasted.png", "far.txt"]
+    assert p.blocks[0].kind is .Bubble { files: again, .. } && again.all({ c => c.x + c.w <= p.blocks[0].w && c.y + c.h <= p.blocks[0].h })
+    // A picture on this computer is asked for once, and let go of with its chat.
+    let a = live_app()
+    let i = session_at(a, "s3")
+    a.world.sessions[i].turns.push(Turn { id: "pic", role: "user", text: "Attached: /tmp/x/Pasted.png" })
+    send(mut a, .PickSession { id: "s3" })
+    a.settle()
+    a.settle()
+    let asked: u64 = 0
+    for job in a.todo { if job is .Thumb { path } && path == "/tmp/x/Pasted.png" { asked += 1 } }
+    assert asked == 1 && a.thumbs.len() == 1
+    send(mut a, .PickSession { id: "s5" })
+    a.settle()
+    assert a.thumbs.is_empty()
+}
+
+test "a picture becomes a small square of its middle" {
+    // Four dots wide and two tall: red, green, green, blue.
+    let row: Vec<u8> = [255, 0, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255]
+    let pixels = row.clone()
+    for x in row { pixels.push(x) }
+    let small = square_of(image.Image { w: 4, h: 2, pixels }, 2)
+    assert small.len() == 16
+    for i in 0..4u64 { assert small[i * 4] == 0 && small[i * 4 + 1] == 255 && small[i * 4 + 2] == 0 }
+    assert square_of(image.Image { w: 0, h: 0, pixels: [] }, 2).is_empty()
+}
+
+test "every place that was found in a chat glows, and one of them more" {
+    let a = live_app()
+    send(mut a, .PickSession { id: "s3" })
+    send(mut a, .ChatFind { session: "s3", text: "trip" })
+    let hits = a.found_in("s3")
+    assert hits.len() == 2
+    let glows: Vec<ui.Color> = []
+    for p in a.pages { if p.session == "s3" { for b in p.blocks { for n in 0..b.lines.len() { for h in 0..hits.len() {
+        if b.lines[n].picked(a.widths, hits[h].from, hits[h].to) is .None { continue }
+        let first = n
+        while first > 0 && b.lines[first - 1].y == b.lines[n].y { first -= 1 }
+        let line = (a.scroll_id(a.areas[a.at].focused) ?? ui.Id.none()).child("in").child(b.key).child("block").child("lines").index(first)
+        for key in ["pick-$n", "hit-${h * 100 + n - first}"] { if place_of(a, line.child(key).child("r")) is .Some(_) { if look_of(a, line.child(key).child("r"), draw_main).bg is .Some(c) { glows.push(c) } } }
+    } } } } }
+    assert glows.len() == 2 && glows.contains(tone(BLUE, HIT)) && glows.contains(tone(BLUE, HIT_NOW))
+}
+
+test "a message from the search opens its chat right there" {
+    let a = live_app()
+    let i = session_at(a, "s3")
+    a.world.sessions[i].turns = [Turn { id: "m$n", role: if n % 2 == 0 { "user" } else { "assistant" }, text: "The zebra number $n" } for n in 0..12u64]
+    a.world.sessions[i].status = "idle"
+    send(mut a, .Pick { id: "one" })
+    a.settle()
+    send(mut a, .Search { on: true })
+    send(mut a, .Query { text: "zebra" })
+    a.searched = "zebra"
+    a.took_search("zebra", 200, "{\"results\":[{\"kind\":\"message\",\"id\":\"s3\",\"title\":\"Trip\",\"workspace\":\"One\",\"snippet\":\"The zebra number 4\",\"message_id\":\"m4\"}]}")
+    let all = a.found("zebra")
+    let .Some(row) = all.find_index({ x => x.msg is .PickMessage { .. } }) else { assert false; return }
+    a.todo = []
+    send(mut a, .Run { i: row })
+    a.settle()
+    assert a.areas[a.at].owner == "s3" && a.jump is .None && chat_of(a, "s3").find == .Some("zebra") && chat_of(a, "s3").find_at == 4
+    assert chat_of(a, "s3").pick is .Some(_) && a.todo.any({ x => x is .Scroll { .. } })
+    // One in a row that is closed opens that row.
+    let c = live_app()
+    c.world.sessions[i].turns = [Turn { id: "u", role: "user", text: "Go" }, said("early", "A hidden zebra here."), ran("t1", "ls"), ran("t2", "pwd"), said("end", "All done.")]
+    c.world.sessions[i].status = "idle"
+    c.settle()
+    send(mut c, .PickMessage { session: "s3", message: "t1", words: "", query: "ls" })
+    c.settle()
+    assert c.jump is .None && (c.opened.len() > 0 || c.pages[0].blocks.any({ b => b.of_turn("t1") }))
+    // Without the id of the message, its words say which one it is.
+    let b = live_app()
+    b.world.sessions[i].turns = a.world.sessions[i].turns.clone()
+    b.world.sessions[i].status = "idle"
+    send(mut b, .PickMessage { session: "s3", message: "", words: "…zebra number 7", query: "zebra" })
+    b.settle()
+    assert chat_of(b, "s3").find_at == 7
+}
+
+test "a new session starts like the last one in its workspace" {
+    let a = live_app()
+    let i = session_at(a, "s3")
+    let s = a.world.sessions[i].clone()
+    a.world.sessions[i].cwd = "/work/x"
+    a.world.sessions[i].mode = "ask"
+    a.note_setup("s3", true)
+    let at = a.setup_of(s.workspace)
+    assert at.driver == s.driver && at.mode == "ask" && at.cwd == "/work/x"
+    assert a.recent_folders(s.device)[0] == "/work/x" && a.setup_of("family").cwd.is_empty()
+    let b = again(a) { mut _w => () }
+    assert b.setup_of(s.workspace) == a.setup_of(s.workspace) && b.recent == a.recent
+}
+
+test "a role without the right to change things isn't offered it" {
+    let a = live_app()
+    assert a.may_change("one") && a.found("new workspace").any({ x => x.msg is .Name { .. } })
+    for role in ["viewer", "member"] {
+        let b = live_app()
+        for w in b.world.workspaces.clone() { as_role(mut b, w.id, role) }
+        assert !b.may_change("one")
+        for word in ["new", "delete", "rename"] { for x in b.found(word) { assert !(x.msg is .Name { .. } || x.msg is .DeleteThing { .. } || x.msg is .DeleteWorkspace { .. } || x.msg is .RenameThing { .. } || x.msg is .RenameWorkspace { .. }) } }
+    }
+}
+
+test "without a workspace the window says what to do" {
+    let a = live_app()
+    a.world.workspaces = []
+    a.world.sessions = []
+    a.world.things = []
+    a.settle()
+    let page = view_of(a).child("page").child("things")
+    assert view_name(a, .Things { workspace: a.workspace.clone() }) == "Home"
+    assert place_of(a, page.child("t")) is .Some(_) && place_of(a, page.child("go").child("new")) is .Some(_)
+}
+
+test "only the ticked files are committed, and a file is only discarded after a yes" {
+    let a = code_app()
+    a.repo_said(RepoSaid { repo: "/r", what: .Changes, branch: "main", files: [FileDiff { path: "a.ts", add: 1, del: 0, rows: [] }, FileDiff { path: "b.ts", add: 1, del: 0, rows: [], was: "old.ts" }, FileDiff { path: "c.ts", add: 1, del: 0, rows: [] }] })
+    send(mut a, .CommitText { repo: "/r", text: "Fix it" })
+    send(mut a, .TakeIn { repo: "/r", i: 0 })
+    assert a.repos[0].taken() == 2
+    send(mut a, .Commit { repo: "/r", push: false })
+    assert asks(a) == [RepoWhat.Commit { message: "Fix it", push: false, only: ["b.ts", "old.ts", "c.ts"] }]
+    a.repos[0].committing = false
+    a.todo = []
+    send(mut a, .TakeIn { repo: "/r", i: 1 })
+    send(mut a, .TakeIn { repo: "/r", i: 2 })
+    send(mut a, .Commit { repo: "/r", push: false })
+    assert asks(a).is_empty()
+    send(mut a, .Discard { repo: "/r", path: "a.ts" })
+    assert asks(a).is_empty() && a.question is .Some(q) && q.title.contains("a.ts") && q.body.contains("can't be undone")
+    send(mut a, .Confirm)
+    assert asks(a) == [RepoWhat.Discard { paths: ["a.ts"] }]
+}
+
+test "letters that the Shell's fonts lack get a font of the computer" {
+    assert faced("Hi 中文 there 🚀", SANS, false) == [("Hi ", SANS), ("中文", FAR_EAST), (" there ", SANS), ("🚀", EMOJI)]
+    assert faced("Hi 中文", SANS, true) == [("Hi 中文", SANS)]
+    // The first one that is there counts, and none at all is fine.
+    assert spare_fonts({ _p => false }).is_empty()
+    let some = spare_fonts({ p => p.contains("NotoSansCJK") || p.contains("wqy") })
+    assert some.len() == 1 && some[0].0 == FAR_EAST && some[0].1.contains("NotoSansCJK")
+}
+
+test "Ctrl+K finds the words inside sessions without a Core, and with one that found nothing" {
+    let a = demo_app()
+    send(mut a, .Search { on: true })
+    for q in ["relay-staging", "RELAY-Staging", "token needs"] {
+        send(mut a, .Query { text: q.clone() })
+        assert a.found(q)[0].title == "Fix DeviceLink grants" && a.found(q)[0].msg is .PickMessage { session, .. } && session == "s1"
+    }
+    assert a.found("relay-staging")[0].note.contains("relay-staging")
+    // A secret that is asked for, a question, a command that waits, a queued message, and what a tool did.
+    let i = session_at(a, "s3")
+    a.world.sessions[i].ask = .Some(Ask { id: "k", label: "Zebra key", allow: "api.zebra.example" })
+    a.world.sessions[i].quizzes = [Quiz { id: "q", parts: [Query { text: "Which giraffe?", options: [("Tall one", "")] }] }]
+    a.world.sessions[i].approvals = [Approval { id: "x", kind: "command", title: "Feed the lion", command: "feed --lion", detail: "" }]
+    a.world.sessions[i].queued = [Waiting { id: "w", text: "Then the walrus" }]
+    a.world.sessions[i].turns.push(Turn { id: "t9", role: "tool", kind: "tool", text: "", tool: .Some(Tool { title: "Run badger", output: "one ferret" }) })
+    a.settle()
+    for q in ["zebra key", "api.zebra.example", "giraffe", "tall one", "feed the lion", "--lion", "walrus", "badger", "ferret"] {
+        send(mut a, .Query { text: q.clone() })
+        assert a.found(q).any({ x => x.title == a.world.sessions[i].title })
+    }
+    assert a.found("no such words here").is_empty()
+    // Core's own results come first, and what only shows here is added to them.
+    let b = live_app()
+    send(mut b, .Search { on: true })
+    send(mut b, .Query { text: "relay-staging" })
+    assert b.found("relay-staging").len() >= 1
+    b.searched = "relay-staging"
+    b.took_search("relay-staging", 200, "{\"results\":[]}")
+    assert !b.found("relay-staging").is_empty()
+    b.took_search("relay-staging", 200, "{\"results\":[{\"kind\":\"message\",\"id\":\"s1\",\"title\":\"Fix DeviceLink grants\",\"snippet\":\"from Core\",\"message_id\":\"m1\"}]}")
+    assert [x.note.clone() for x in b.found("relay-staging") if x.msg is .PickMessage { session, .. } && session == "s1"] == ["from Core"]
+}
+
+test "a whole workspace that goes takes nothing with it that isn't saved" {
+    for live in [false, true] {
+        let a = if live { live_app() } else { demo_app() }
+        send(mut a, .EditThing { id: "agents" })
+        a.insert(.Note { thing: "agents" }, "Mine. ")
+        send(mut a, .EditThing { id: "builds" })
+        send(mut a, .PickSession { id: "s3" })
+        let was = a.areas[a.at].owner.clone()
+        // From an older place of the same workspace, and from the one on screen.
+        send(mut a, .Pick { id: "one" })
+        if live { a.world.workspaces.retain({ w => w.id != "ptc" && w.parent != "ptc" }); let left = [w.id.clone() for w in a.world.workspaces]; a.world.things.retain({ t => left.contains(t.workspace) }); a.world.sessions.retain({ s => left.contains(s.workspace) }) } else { a.world.pretend(node("{\"action\":\"workspace.delete\",\"id\":\"ptc\"}"), NOW) }
+        a.settle()
+        assert !was.is_empty() && a.world.workspace_ix("one") is .None
+        let u = a.unit_ix("agents") ?? 99
+        assert u != 99 && a.units[u].gone && a.units[u].note.text.starts_with("Mine. ") && a.areas.any({ x => x.find(.Unit { thing: "agents" }) is .Some(_) })
+        // Its editor had nothing to lose.
+        assert a.unit_ix("builds") is .None
+        // The words that say so stand over the text and not on it.
+        a.at = a.areas.find_index({ x => x.find(.Unit { thing: "agents" }) is .Some(_) }) ?? 0
+        let here = a.at
+        a.areas[here].show(.Unit { thing: "agents" })
+        let id = a.areas[a.at].view_id(a.areas[a.at].focused) ?? ui.Id.none()
+        let at = places(a, [id.child("gone"), id.child("edit")], draw_main)
+        assert at[0].h > 20.0 && at[0].y + at[0].h <= at[1].y
+        assert a.keep().contains("Mine. ")
+        if !live { a.world.pretend(node("{\"action\":\"session.unarchive\",\"id\":\"ptc\"}"), NOW); a.settle(); assert a.world.workspace_ix("one") is .Some(_) && !a.is_gone("agents") && a.units[a.unit_ix("agents") ?? 0].is_dirty() }
+    }
+}
+
+test "what is typed goes to the disk within a third of a second" {
+    assert !keep_due(true, 299_000_000) && keep_due(true, 300_000_000) && !keep_due(false, 1_000_000_000) && keep_due(false, 2_000_000_000)
+    let a = live_app()
+    a.touched = false
+    send(mut a, .Tick)
+    send(mut a, .Over { key: "x" })
+    assert !a.touched
+    a.wants_keys = false
+    send(mut a, .Draft { session: "s3", ev: ui.InputEvent { kind: .Text { text: "x" }, x: 0.0, y: 0.0, rect: ui.Rect { x: 0.0, y: 0.0, w: 500.0, h: 40.0 }, time_ns: 0, mods: ui.Mods {} } })
+    assert a.touched
+}

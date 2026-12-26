@@ -76,6 +76,8 @@ pub fn Node.json_with(n: Node, config: std.json.Value) -> str {
     w.field_str("title", n.title)
     w.field_opt<str>("parent_id", n.parent_id)
     w.field_bool("is_workspace", n.is_workspace)
+    w.key("revision")
+    w.i64(n.revision)
     w.key("config")
     w.value<std.json.Value>(config)
     w.end_object()
@@ -114,6 +116,21 @@ pub fn Core.need(mut c: Core, caller: one.core.world.Caller, id: str, needed: on
 pub fn Core.need_to_change(mut c: Core, caller: one.core.world.Caller, id: str) -> Node needs { std.sys.Fs } fails { Fault } {
     let n = c.need(caller, id, .Editor)?
     if c.shape_of(n.type_id).is_signed { c.need(caller, id, .Admin)? } else { n }
+}
+
+/// The permissions an agent has on a Thing beyond its own role, because the Thing's type gives them to agents too. Only in
+/// the workspace that its session is in or below that, only what its person could do as an editor, and never on what holds
+/// a secret or tells agents what to do.
+pub fn Core.agent_permissions(mut c: Core, caller: one.core.world.Caller, n: Node) -> Vec<str> needs { std.sys.Fs } fails { Fault } {
+    let .Agent { session_id, user_id } = caller else { return [] }
+    let shape = c.shape_of(n.type_id)
+    if n.is_workspace || shape.is_signed || shape.on_device || !shape.permissions.any({ p => p.agents }) { return [] }
+    let .Some(session) = c.node(session_id)? else { return [] }
+    let .Some(home) = session.parent_id.clone() else { return [] }
+    let at = try { c.store.get_workspace(n.parent_id ?? "")? } catch { _ => return [] }
+    if !at.path_ids().contains(home) || c.role_on_node(caller, n.id)? == .None { return [] }
+    let role = std.num.min(c.role_on_node(.User { user_id: user_id.clone() }, n.id)?, one.core.world.Role.Editor)
+    [p.permission.clone() for p in shape.permissions if p.agents && role >= (one.core.world.Role.from_name(p.role) ?? .Admin)]
 }
 
 /// A name for a Thing or workspace, without the spaces around it.
@@ -186,10 +203,13 @@ priv struct NewNode {
     is_private: bool = false
 }
 
-/// The role it takes in a workspace to put a Thing of this type there: member, editor for a plain workspace, and admin
-/// for a type that has to be signed.
-pub fn Core.role_to_add(c: Core, type_id: str) -> one.core.world.Role {
-    if c.shape_of(type_id).is_signed { .Admin } else if type_id == PLAIN_WORKSPACE { .Editor } else { .Member }
+/// The role it takes to put a Thing of this type in the workspace `into`. It's admin for a type that has to be signed, and
+/// editor for a plain workspace. Members add everything else, but only in a plain workspace: a workspace of a plugin's type
+/// is a thing of its own, so adding to it changes it.
+pub fn Core.role_to_add(mut c: Core, type_id: str, into: str) -> one.core.world.Role needs { std.sys.Fs } fails { Fault } {
+    if c.shape_of(type_id).is_signed { return .Admin }
+    let is_plain = c.node(into)? is .Some(n) && n.type_id == PLAIN_WORKSPACE
+    if type_id == PLAIN_WORKSPACE || !is_plain { .Editor } else { .Member }
 }
 
 /// Makes a Thing or workspace, for a caller with the `role_to_add` in the workspace it goes in. Any person can make a
@@ -202,7 +222,7 @@ pub fn Core.create(mut c: Core, caller: one.core.world.Caller, new: NewNode) -> 
     let is_signed = c.shape_of(new.type_id).is_signed
     match new.parent_id {
         .Some(p) => {
-            let above = c.need(caller, p, c.role_to_add(new.type_id))?
+            let above = c.need(caller, p, c.role_to_add(new.type_id, p)?)?
             if !above.is_workspace { fail bad_request("'${above.title}' is not a workspace") }
         },
         .None => {
@@ -248,18 +268,25 @@ pub fn Core.create(mut c: Core, caller: one.core.world.Caller, new: NewNode) -> 
 /// A workspace that is only a folder.
 priv const PLAIN_WORKSPACE: str = "workspace"
 
-/// Renames a Thing, merges `config` into its config, or both.
-pub fn Core.update(mut c: Core, caller: one.core.world.Caller, id: str, title: Option<str>, config: Option<std.json.Value>) -> Node needs { Base } fails { Fault } {
+/// Renames a Thing, merges `config` into its config, or both. With a `revision` it fails when the Thing isn't at that one
+/// any more.
+pub fn Core.update(mut c: Core, caller: one.core.world.Caller, id: str, title: Option<str>, config: Option<std.json.Value>, revision: Option<i64>) -> Node needs { Base } fails { Fault } {
     let n = c.need_to_change(caller, id)?
+    c.update_node(caller, n, title, config, revision)?
+}
+
+/// The same for one that the caller may change. Whoever calls this checked that.
+pub fn Core.update_node(mut c: Core, caller: one.core.world.Caller, n: Node, title: Option<str>, config: Option<std.json.Value>, revision: Option<i64>) -> Node needs { Base } fails { Fault } {
+    if revision is .Some(read) && read != n.revision { fail conflict("'${n.title}' changed since you read it: read it again first") }
     // Before the config is saved, so a bad name changes nothing.
     if title is .Some(name) { let _ = clean_name(name)? }
     if config is .Some(change) {
         if n.config_thing == "" { fail bad_request("'${n.title}' has no config") }
         let next = c.changed_config(n, change)?
-        c.save_config(caller, n, next.config_toml, next.data_json, .None, [m.key.clone() for m in members(change)])?
+        c.save_config(caller, n, next.config_toml, next.data_json, revision, [m.key.clone() for m in members(change)])?
     }
     if title is .Some(name) { c.rename(caller, n, name)? }
-    c.need(caller, id, .Viewer)?
+    c.need(caller, n.id, .Viewer)?
 }
 
 /// Saves a config that someone edited as a whole.
@@ -395,7 +422,7 @@ pub fn Core.restore(mut c: Core, caller: one.core.world.Caller, id: str) needs {
         }
         let needed = c.role_to_restore(type_id, is_workspace)
         if role < needed { fail forbidden("this needs the ${needed.name()} role on it") }
-        if parent is .Some(p) && c.role_on_node(caller, p)? < c.role_to_add(type_id) { fail forbidden("you can't add things any more to the workspace it was in") }
+        if parent is .Some(p) && c.role_on_node(caller, p)? < c.role_to_add(type_id, p)? { fail forbidden("you can't add things any more to the workspace it was in") }
         if parent is .Some(p) && c.store.is_archived(p)? { fail conflict("the workspace it was in is in the archive too: restore that first") }
         if archived_at is .None { return }
         if is_workspace { c.store.restore_workspace(id)? } else { c.store.restore_thing(id)? }

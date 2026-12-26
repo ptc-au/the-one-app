@@ -5,13 +5,13 @@ usage: live.py SHELL_BINARY SIDECAR_BINARY [FOLDER_FOR_PICTURES]
 Without PART in the environment, all the parts run at once.
 needs: Xvfb, xdotool, openbox, wmctrl, ImageMagick, Google Chrome, and Mesa's software Vulkan driver (lvp)
 """
-import hashlib, http.server, json, os, pathlib, signal, subprocess, sys, tempfile, threading, time, tomllib
+import hashlib, http.server, json, os, pathlib, re, signal, subprocess, sys, tempfile, threading, time, tomllib, urllib.parse
 
 SHELL, SIDECAR = (os.path.abspath(p) for p in sys.argv[1:3])
 REPO = pathlib.Path(__file__).resolve().parents[2]
 PART = os.environ.get("PART")
 if not PART:
-    parts = [subprocess.Popen([sys.executable, *sys.argv], env={**os.environ, "PART": p}) for p in ("panes", "work", "tabs", "chat", "long", "manage", "care", "back", "home", "fit", "ask", "habits", "finding", "desk", "finish", "signin")]
+    parts = [subprocess.Popen([sys.executable, *sys.argv], env={**os.environ, "PART": p}) for p in ("panes", "work", "tabs", "chat", "long", "manage", "care", "back", "home", "fit", "ask", "habits", "finding", "desk", "finish", "signin", "bench", "rescue")]
     sys.exit(max([p.wait() for p in parts]))
 SHOTS = sys.argv[3] if len(sys.argv) > 3 else None
 TMP = tempfile.mkdtemp(prefix="one-shell-live-")
@@ -20,10 +20,11 @@ LVP = "/usr/share/vulkan/icd.d/lvp_icd.json"
 demo = (REPO / "shell/src/demo.blood").read_text()
 world = json.JSONDecoder().raw_decode(demo[demo.index("{"):])[0]
 actions, hits, deny = [], [], threading.Event()
+searches = []  # what was looked for inside messages and documents
 pages = []  # the pages that were asked for
 snapshots = []  # when each was asked for, whether 304 was enough, and which session it was for
 GOOD = "tok-good-1234"  # the token that Core takes in the part about signing in
-files = {}  # the text of files, by Thing
+files = {"notes": "# Leave ideas\n\n- Two weeks in Tasmania"}  # the text of files, by Thing
 SLOW_NEW = threading.Event()  # makes session.new take a second
 now_ms = lambda: int(time.time() * 1000)
 for t in world["things"]: t["revision"] = 1
@@ -64,6 +65,7 @@ class Core(http.server.BaseHTTPRequestHandler):
 
     def locked(self):
         """Core doesn't know who asks."""
+        if self.path.split("?")[0] == "/api/auth/invite": return False
         if PART != "signin" or not self.path.startswith("/api/") or self.headers.get("Authorization") == f"Bearer {GOOD}": return False
         self.rfile.read(int(self.headers.get("Content-Length") or 0))
         self.reply(401, json.dumps({"ok": False, "error": "sign in first"}).encode())
@@ -71,6 +73,7 @@ class Core(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.locked(): return
+        if self.path == "/api/auth/invite?code=in-42": return self.reply(200, b'{"workspace":"Family","role":"member"}')
         if self.path == "/api/auth/me": return self.reply(200, b'{"id":"u1","name":"Andre"}')
         if self.path.split("?")[0] == "/api/shell/snapshot":
             body = json.dumps(world).encode()
@@ -81,6 +84,11 @@ class Core(http.server.BaseHTTPRequestHandler):
         if self.path.startswith("/api/shell/session/"):
             _, _, _, _, sid, _, mid = self.path.split("/")
             return self.reply(200, json.dumps({"ok": True, "message": whole[(sid, mid)]}).encode())
+        if self.path.startswith("/api/shell/search?"):
+            asked = urllib.parse.parse_qs(self.path.partition("?")[2])
+            searches.append(asked["q"][0])
+            found = [{"kind": "message", "id": s["id"], "workspace": s["workspace"], "title": s["title"], "snippet": m["text"], "message_id": m["id"]} for s in world["sessions"] for m in s["messages"] if asked["q"][0].lower() in m.get("text", "").lower()]
+            return self.reply(200, json.dumps({"results": found}).encode())
         if self.path.startswith("/hit?"):
             hits.append(self.path[5:])
             return self.reply(200, b"{}")
@@ -96,10 +104,10 @@ class Core(http.server.BaseHTTPRequestHandler):
         config = tomllib.loads(thing["toml"])
         no = lambda why: self.reply(502, json.dumps({"ok": False, "error": why}).encode())
         if not config.get("mime", "").startswith("text/"): return no(f"{thing['name']} isn't text. Use file_download.")
-        if body["tool"] == "file_read": return self.reply(200, json.dumps({"ok": True, "result": {"text": files[thing["id"]], "version": config["blob"]}}).encode())
+        if body["tool"] == "file_read": return self.reply(200, json.dumps({"ok": True, "result": {"text": files[thing["id"]], "version": config["blob"], "revision": thing["revision"]}}).encode())
         if given["version"] != config.get("blob"): return no("This file changed since you read it. Read it again first.")
         put(thing, given["text"])
-        self.reply(200, json.dumps({"ok": True, "result": {"version": tomllib.loads(thing["toml"])["blob"], "size": len(given["text"])}}).encode())
+        self.reply(200, json.dumps({"ok": True, "result": {"version": tomllib.loads(thing["toml"])["blob"], "size": len(given["text"]), "revision": thing["revision"]}}).encode())
 
     def do_POST(self):
         if self.locked(): return
@@ -109,6 +117,9 @@ class Core(http.server.BaseHTTPRequestHandler):
         if self.path == "/api/auth/invites":
             actions.append({**body, "action": "INVITE"})
             return self.reply(200, json.dumps({"code": "c0de" * 8, "expires_at": now_ms() + 7 * 86400000}).encode())
+        if self.path == "/api/auth/invite":
+            actions.append({**body, "action": "JOIN"})
+            return self.reply(200, json.dumps({"token": GOOD, "user": "u2"}).encode())
         if self.path != "/api/shell/action": return self.reply(404, b"{}")  # not the Shell: a port gets used again
         actions.append(body)
         if deny.is_set(): return self.reply(403, json.dumps({"ok": False, "error": "Viewers can't do that here."}).encode())
@@ -145,7 +156,10 @@ class Core(http.server.BaseHTTPRequestHandler):
         if session:
             if what.startswith("secret."): session["secret"] = None
             if what == "share.private": session["private"] = body["private"]
-            if what == "session.stop": session["status"] = "idle"
+            if what == "session.stop":
+                dropped = [q["text"] for q in session.get("queued", [])]
+                session.update(status="idle", queued=[])
+                return self.reply(200, json.dumps({"ok": True, "returned_queue": dropped}).encode())
             if what == "session.rename": session["title"] = body["title"]
             if what == "session.archive": world["sessions"].remove(session); archived[session["id"]] = ("sessions", session); world["archived_sessions"].append(session)
             if what == "session.answer": session.update(questions=[], status="idle")
@@ -182,7 +196,7 @@ def check(name, good, detail=""):
 core = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Core)
 threading.Thread(target=core.serve_forever, daemon=True).start()
 for _ in range(5):  # two that start at once can pick the same number, and then one of them ends
-    x11 = subprocess.Popen(["Xvfb", "-displayfd", "1", "-screen", "0", "1440x900x24"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    x11 = subprocess.Popen(["Xvfb", "-noreset", "-displayfd", "1", "-screen", "0", "1440x900x24"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     display = ":" + x11.stdout.readline().strip()
     time.sleep(1)
     if display != ":" and x11.poll() is None: break
@@ -212,6 +226,23 @@ if PART in ("finding", "desk"):  # two changed files, one of them long
     (FOLDER / "a.js").write_text("".join(f"line({n}){' // a needle' if n == 200 else ''}\n" for n in range(400)))
     (FOLDER / "src/deep/down/in/the/tree/a_file_with_a_long_name.js").write_text("one()\ntwo() // needle\n")
     git("add", ".")
+if PART == "bench":  # a checkout with something to commit and somewhere to push it
+    FOLDER = pathlib.Path(TMP, "code")
+    (FOLDER / "src").mkdir(parents=True)
+    git = lambda *a: subprocess.run(["git", *a], cwd=FOLDER, check=True, capture_output=True, text=True).stdout.strip()
+    git("init", "-qb", "polish"); git("config", "user.name", "t"); git("config", "user.email", "t@localhost")
+    git("init", "-q", "--bare", str(pathlib.Path(TMP, "far.git"))); git("remote", "add", "origin", str(pathlib.Path(TMP, "far.git")))
+    (FOLDER / "README.md").write_text("# Demo\n"); (FOLDER / "src/main.ts").write_text("one()\n"); (FOLDER / "src/other.ts").write_text("two()\n")
+    git("add", "."); git("commit", "-qm", "one")
+    (FOLDER / "src/main.ts").write_text("one()\nmore()\n")
+if PART == "rescue":  # three changed files, one of them new
+    FOLDER = pathlib.Path(TMP, "code")
+    FOLDER.mkdir()
+    git = lambda *a: subprocess.run(["git", *a], cwd=FOLDER, check=True, capture_output=True, text=True).stdout.strip()
+    git("init", "-qb", "main"); git("config", "user.name", "t"); git("config", "user.email", "t@localhost")
+    for name in ("a.ts", "b.ts"): (FOLDER / name).write_text("one()\n")
+    git("add", "."); git("commit", "-qm", "one")
+    for name in ("a.ts", "b.ts", "new.ts"): (FOLDER / name).write_text("one()\nmore()\n")
 def start(): return subprocess.Popen([SHELL, "--repo", str(FOLDER), "--size", "1440x900"], env=env)
 # What `one device` keeps for the computer it runs on.
 pathlib.Path(TMP, "device.json").write_text(json.dumps({"server": env["ONE_SERVER_URL"], "device_id": "linux-box"}))
@@ -324,6 +355,7 @@ try:
     SEARCH, NEW, TREE, ROW = 59, 89, 118, 30
     PAGE_Y, SITE_Y = BAR, BAR + 40  # where the page of a Thing starts, and one in a plain browser tab, under its address bar
 
+    STOP = 1156  # always left of Send
     COPY, UNQUEUE, MORE = (1191, 600), (1189, 757), (565, 195)  # in a chat, once it is scrolled to its end
     UNDO, AGENT, REVOKE = (1393, 75), (1390, 114), (1248, 232)
 
@@ -337,6 +369,7 @@ try:
     def away(): x("mousemove", 30, 895); time.sleep(.2)
     def white(start): return near(pixel(start + 20, 700), WHITE)
 
+    opened = [""]  # a workspace that is open with nothing in it
     def rows():
         """The rail's rows with how far down each one is."""
         out, at = {}, TREE
@@ -344,12 +377,17 @@ try:
             nonlocal at
             out[id] = at + ROW // 2
             at += ROW
+        shows = lambda t: t["type"] in ("repo", "agents-md", "agent-skill", "file") or t["url"] and t["type"] in ("link", "server-service")
+        def has(w):
+            """An empty workspace only has a row while it is open."""
+            return w["id"] == opened[0] or any(s["workspace"] == w["id"] for s in world["sessions"]) or any(t["workspace"] == w["id"] and shows(t) for t in world["things"]) or any(c["parent"] == w["id"] and has(c) for c in world["workspaces"])
         def walk(w):
             nonlocal at
-            if w is not world["workspaces"][0]: at += 20
+            if not has(w): return
+            if out: at += 20
             add(w["id"])
             sessions = [s["id"] for s in sorted(world["sessions"], key=lambda s: -s["updated_at"]) if s["workspace"] == w["id"]]
-            things = [t["id"] for t in world["things"] if t["workspace"] == w["id"] and (t["type"] in ("repo", "agents-md", "agent-skill") or t["url"] and t["type"] in ("link", "server-service"))]
+            things = [t["id"] for t in world["things"] if t["workspace"] == w["id"] and shows(t)]
             for id in sessions: add(id)
             if sessions and things: at += 8
             for id in things: add(id)
@@ -496,6 +534,7 @@ try:
         key("ctrl+End")
         type_text("From the search.")
         key("ctrl+s")
+        until(lambda: sent("thing.save"), 6)
         got = sent("thing.save")
         shot("skill")
         check("a skill opens as text, ready to type in", [a["id"] for a in got] == ["skill"] and "From the search." in got[0]["toml"], got)
@@ -621,7 +660,7 @@ try:
         time.sleep(1.5)
         got = sent("session.new")
         check("the + in a workspace starts a session there", [(a["id"], a["driver"], a["title"]) for a in got] == [("one", "claude-code", "New session")], got)
-        click(520, TOOLS)
+        click(600, TOOLS)
         shot("driver-menu")
         key("Down", "Down", "Return")
         got = sent("session.config")
@@ -629,7 +668,7 @@ try:
         world["sessions"][-1].update(status="running", turn_started_at=now_ms(), messages=[{"id": "1", "role": "user", "text": "Get it under 100."}, {"id": "2", "role": "thinking", "text": "Most of it is heap that Windows never gets back. " * 9}, {"id": "3", "role": "tool", "text": "Edited build.rs"}, {"id": "4", "role": "assistant", "text": "It settles at 97 MB."}])
         time.sleep(3)
         shot("running")
-        click(1194, TOOLS)
+        click(STOP, TOOLS)
         got = sent("session.stop")
         check("Stop reaches Core", [a["id"] for a in got] == ["new1"], got)
         world["sessions"][-1].update(status="needs-input")
@@ -748,6 +787,7 @@ try:
         got = sent("workspace.new")
         away()
         shot("made")
+        opened[0] = "made"
         check("a new workspace opens once it is there", [(a["id"], a["name"]) for a in got] == [("one", "Trips")] and is_lit("made"), got)
 
     if PART == "chat":
@@ -845,30 +885,42 @@ try:
         session.update(status="running", turn_started_at=now_ms(), queued=[{"id": "m9", "text": "Then clean up"}, {"id": "m10", "text": "And tell Priya"}])
         time.sleep(3)
         shot("queued")
+        CHIP = (17, 17, 17)
+        working = find((160, 160, 160), 508, 560, 80, 230, 30)
+        check("what waits is below what the agent is doing", bool(working) and bool(find(CHIP, 1020, working[1] + 12, 120, 780 - working[1], 1)) and not find(CHIP, 1020, 560, 120, working[1] - 570, 1), working)
         click(*UNQUEUE)
         got = sent("session.unqueue")
         check("a queued message can be taken back", [(a["id"], a["message_id"]) for a in got] == [("s2", "m10")], got)
         x("mousemove", 838, BOX, "click", 1)
         type_text("One more thing")
         shot("stop-and-send")
-        click(1160, TOOLS)
+        click(STOP, TOOLS)
         check("Stop stays next to Send while something is written", [a["id"] for a in sent("session.stop")] == ["s2"], sent("session.stop"))
         key("ctrl+a", "BackSpace")
+        # Its pencil takes one back into the box, to go again changed.
+        session.update(status="running", turn_started_at=now_ms(), queued=[{"id": "m11", "text": "Tell Sam"}])
+        time.sleep(3)
+        click(UNQUEUE[0] - 24, UNQUEUE[1])
+        time.sleep(1)
+        shot("queued-edit")
+        x("key", "End")
+        type_text(" too", enter=True)
+        check("a queued message can be changed", sent("session.unqueue")[-1]["message_id"] == "m11" and sent("session.send")[-1]["text"] == "Tell Sam too", sent("session.send")[-1])
         session.update(status="idle", queued=[])
         time.sleep(3)
 
         # The pickers under the box.
-        click(568, TOOLS)
+        click(626, TOOLS)
         shot("mode-picker")
         key("Up", "Return")
         got = sent("session.config")
-        check("a mode can be picked with the keys", [(a["id"], a.get("mode")) for a in got] == [("s2", "plan")], got)
-        click(520, TOOLS)
+        check("a mode can be picked with the keys", [(a["id"], a.get("mode")) for a in got] == [("s2", "approval-required")], got)
+        click(560, TOOLS)
         shot("model-picker")
         key("Escape")
         shot("picker-closed")
         check("Escape closes a picker", len(sent("session.config")) == 1 and len(sent("session.stop")) == 1)
-        click(622, TOOLS)
+        click(690, TOOLS)
         shot("folder-picker")
         key("Escape")
 
@@ -939,7 +991,7 @@ try:
         world["sessions"][3]["messages"].append({"id": "3", "role": "assistant", "kind": "text", "text": "One more " + link(501), "at": now_ms()})
         time.sleep(3)
         check("and new text doesn't move it", not last(top=50, h=720))
-        click(1440 - 16 - 16, 800 - 4 - 8 - 16)
+        click(852, 772)  # in the middle, above the message box
         time.sleep(.8)
         shot("jumped")
         check("Jump to latest goes to the end", bool(last()))
@@ -1005,7 +1057,7 @@ try:
         key("ctrl+b")
         away()
         shot("no-rail")
-        check("Ctrl+B hides the sidebar", is_focused(113) and near(pixel(12, 700), (0, 0, 0)))
+        check("Ctrl+B hides the sidebar", is_focused(123) and near(pixel(12, 700), (0, 0, 0)))
         key("ctrl+b")
         key("ctrl+comma")
         time.sleep(.4)
@@ -1130,6 +1182,7 @@ try:
         for of in ("sessions", "things", "widgets"): world[of].clear()
         time.sleep(4)
         shot("devices-none")
+        opened[0] = "one"  # the only empty one that is listed is the one that is open
         go("one")
         shot("fresh")
         x("windowsize", window, 1440, 900)
@@ -1225,8 +1278,8 @@ try:
         time.sleep(4)
         shot("widgets")
         places = [int(line.split("=")[1]) for line in x("getwindowgeometry", "--shell", x("search", "--pid", small.pid).split("\n")[-1]).splitlines() if line[:2] in ("X=", "Y=")]
-        count = bands(places[0] + 18, places[1], 900) if len(places) == 2 else 0
-        check("the menu bar window shows every widget once", count == 5, (places, count))
+        def count(): return bands(places[0] + 18, places[1], 900) if len(places) == 2 else 0
+        check("the menu bar window shows every widget once", until(lambda: count() == 5, 8), (places, count()))
         small.terminate()
         small.wait(10)
 
@@ -1256,7 +1309,11 @@ try:
         archived["s4"] = ("sessions", gone)
         world["archived_sessions"].append(gone)
         time.sleep(4)
-        go("andre")
+        # Nothing is left in it, so the sidebar doesn't list it. The search does.
+        check("an empty workspace has no row", "andre" not in rows())
+        key("ctrl+k")
+        type_text("Andre", enter=True)
+        opened[0] = "andre"
         time.sleep(.5)
         away()
         shot("archived-closed")
@@ -1371,7 +1428,7 @@ try:
         s3["messages"].append({"id": "where", "role": "system", "kind": "notice", "text": "Running on MacBook Air\u2026", "at": now_ms()})
         time.sleep(1.2)
         shot("stop-with-notice")
-        click(1194, TOOLS)
+        click(STOP, TOOLS)
         check("Stop stays while only a notice has come", [a["id"] for a in sent("session.stop")] == ["s3"], actions)
 
         # Inline code near the end of a line.
@@ -1408,7 +1465,7 @@ try:
 
     if PART == "finding":
         def thumb_at(right, top, h): return find((42, 42, 42), right - 7, top, 4, h, 4)
-        def blue(left, top, w, h): return find((52, 72, 92), left, top, w, h, 14) or find((78, 108, 138), left, top, w, h, 14)
+        def blue(left, top, w, h): return find((52, 72, 92), left, top, w, h, 14) or find((78, 108, 138), left, top, w, h, 14) or find((98, 137, 176), left, top, w, h, 14)
 
         # In a text: nothing of the search is typed in it.
         skill = next(t for t in world["things"] if t["id"] == "skill")
@@ -1446,7 +1503,9 @@ try:
         shot("changes")
         check("a long change has a thumb", bool(thumb_at(1440, 90, 760)))
         key("ctrl+f")
-        type_text("needle")
+        # So fast that several letters come in one frame, and still it stops at the word.
+        x("type", "--delay", 0, "needle")
+        time.sleep(.8)
         shot("changes-find")
         first = blue(1300, 90, 60, 808)
         check("Ctrl+F finds in changes", bool(first), first)
@@ -1461,13 +1520,13 @@ try:
         type_text("Look again", enter=True)
         time.sleep(1.6)
         shot("stop-early")
-        click(1194, TOOLS)
+        click(STOP, TOOLS)
         check("Stop works before Core says that the turn runs", [a["id"] for a in sent("session.stop")] == ["s3"], actions)
         time.sleep(.5)
         shot("stop-early-done")
         type_text("And again", enter=True)
         time.sleep(4.5)
-        click(1194, TOOLS)
+        click(STOP, TOOLS)
         check("and goes away when no turn comes", len(sent("session.stop")) == 1 and len(sent("session.send")) == 2, actions)
 
         # A search in a chat finds what was done, and what is asked.
@@ -1479,8 +1538,22 @@ try:
         key("ctrl+a")
         type_text("schtasks")
         shot("find-card")
-        check("and the card that asks something", bool(find(BLUE, 480, 560, 30, 230, 12)))
+        check("and marks the word itself in the card that asks something", bool(find((98, 137, 176), 500, 670, 300, 60, 12)) and not find(BLUE, 480, 560, 30, 230, 12))
         key("Escape")
+
+        # Whoever may only look sees that at once, in place of the message box.
+        said = next(s for s in world["sessions"] if s["id"] == "s3")
+        said["can_send"] = False
+        time.sleep(3)
+        go("s3")
+        away()
+        shot("read-only")
+        before = len(sent("session.send"))
+        type_text("Hello", enter=True)
+        check("nothing can be sent to a session that is read only", len(sent("session.send")) == before and not find((237, 237, 237), 1170, TOOLS - 16, 40, 32, 20))
+        del said["can_send"]
+        time.sleep(3)
+        go("s2")
 
         # Another computer with the same system is still another computer.
         world["devices"].append({**next(d for d in world["devices"] if d["id"] == "linux-box"), "id": "other-box", "name": "Other Box"})
@@ -1711,16 +1784,20 @@ try:
         for _ in range(2):
             key("ctrl+n")
             time.sleep(3)
-        go("s1")
-        go("one")
-        key("ctrl+n")
-        time.sleep(1.5)
         away()
         shot("new-once")
         check("Ctrl+N goes back to the unused session", len(sent("session.new")) == 1 and is_lit("new1"), sent("session.new"))
+        go("s1")
+        time.sleep(3)
+        shot("new-gone")
+        check("leaving it untouched takes it away", [a["id"] for a in sent("session.archive")] == ["new1"] and "new1" not in rows(), sent("session.archive"))
+        go("one")
+        key("ctrl+n")
+        until(lambda: "new2" in rows(), 5)
+        time.sleep(2)
 
         # A session whose folder is gone, and its row while its code or terminal is in front.
-        next(s for s in world["sessions"] if s["id"] == "new1")["cwd"] = "/no/such/folder"
+        next(s for s in world["sessions"] if s["id"] == "new2")["cwd"] = "/no/such/folder"
         time.sleep(3)
         click(START + 8 + 220 + 4 + 14, 22)  # +
         shot("new-menu-finish")
@@ -1728,7 +1805,7 @@ try:
         time.sleep(3)
         away()
         shot("folder-not-found")
-        check("the session stays lit with its code in front", is_lit("new1"))
+        check("the session stays lit with its code in front", is_lit("new2"))
 
         # Instructions, on a computer that isn't connected.
         pathlib.Path(TMP, "keys.json").unlink()
@@ -1772,7 +1849,7 @@ try:
         key("ctrl+comma")
         time.sleep(1)
         shot("sign-out")
-        click(1385, 232)
+        click(1385, 268)  # Sign out
         key("Return")
         check("signing out asks for a token again, and forgets the old one", until(lambda: not token() and not is_lit("s1"), 6), token())
         time.sleep(.6)
@@ -1785,7 +1862,7 @@ try:
         # Another server, typed by hand.
         key("ctrl+comma")
         time.sleep(1)
-        click(1385, 232)
+        click(1385, 268)  # Sign out
         key("Return")
         check("signing out works again", until(lambda: not token(), 6))
         time.sleep(.6)
@@ -1797,6 +1874,321 @@ try:
         type_text(GOOD, enter=True)
         saved = pathlib.Path(TMP, "server")
         check("the server can be typed, and is kept with its token", until(lambda: is_lit("s1") and saved.exists(), 6) and saved.read_text() == f"http://localhost:{core.server_port}" and "localhost" in token()[0].name, token())
+
+        # An invite instead of a token: the link is pasted, and a name and an email are all that is missing.
+        key("ctrl+comma")
+        time.sleep(1)
+        click(1385, 268)  # Sign out
+        key("Return")
+        until(lambda: not token(), 6)
+        time.sleep(.6)
+        subprocess.run(["xclip", "-selection", "clipboard"], input=f"http://localhost:{core.server_port}/invite?code=in-42".encode(), **quiet)
+        key("ctrl+v")
+        time.sleep(1.5)
+        shot("invite")
+        type_text("Sam")
+        key("Tab")
+        type_text("sam@example.com")
+        shot("invite-filled")
+        key("Return")
+        subprocess.run(["pkill", "-f", f"xclip .*{TMP}"])
+        check("a pasted invite signs in with a name and an email", until(lambda: is_dim(START) and bool(token()), 6) and [(a["code"], a["name"], a["email"]) for a in sent("JOIN")] == [("in-42", "Sam", "sam@example.com")], sent("JOIN"))
+        shot("invite-joined")
+
+    if PART == "rescue":
+        said = {s["id"]: s for s in world["sessions"]}
+        for s in world["sessions"]: s["secret"] = None
+        LOW = 450
+        # Ctrl+F in a preview types in the search bar, never in the document.
+        key("ctrl+k")
+        type_text("ship-a-release", enter=True)
+        time.sleep(1)
+        click(1351, 64)
+        away()
+        shot("preview")
+        key("ctrl+f")
+        type_text("update")
+        shot("preview-find")
+        check("and marks the word in the preview", bool(until(lambda: find((98, 137, 176), HALF, 130, 580, 60, 12), 4)))
+        key("ctrl+s")
+        time.sleep(1)
+        check("Ctrl+F in a preview types nothing in the document", not sent("thing.save"), sent("thing.save"))
+        key("Escape")
+        key("ctrl+w")
+        away()
+        check("so its tab closes without a question", not line_at(HALF - 1))
+
+        # A right click opens the menu of what is under the pointer.
+        POP = (24, 24, 24)
+        for what, at in (("session", (95, row("s3"))), ("Thing", (95, row("builds"))), ("tab", (START + 60, 22))):
+            before = subprocess.run(["import", "-window", "root", "-depth", "8", "rgb:-"], env=env, capture_output=True).stdout
+            x("mousemove", *at)
+            time.sleep(.3)
+            x("click", 3)
+            time.sleep(.6)
+            shot(f"right-click-{what}")
+            after = subprocess.run(["import", "-window", "root", "-depth", "8", "rgb:-"], env=env, capture_output=True).stdout
+            changed = sum(before[n:n + 3] != after[n:n + 3] for n in range(0, len(before), 3))
+            check(f"a right click on a {what} opens its menu", changed > 8000, changed)
+            key("Escape")
+        x("mousemove", 95, row("s3"))
+        x("click", 3)
+        time.sleep(.6)
+        key("Down", "Return")
+        time.sleep(.5)
+        shot("right-click-picked")
+        key("Escape")
+
+        # Ctrl+J opens the terminal, and puts it away.
+        go("s5")
+        time.sleep(1)
+        there = lambda: line_at(START + 100, LOW - 1)
+        key("ctrl+j")
+        check("Ctrl+J opens the terminal", until(there, 4))
+        time.sleep(1)
+        type_text("KEPT=yes", enter=True)
+        shot("terminal-open")
+        key("ctrl+j")
+        check("and again puts it away", until(lambda: not there(), 4))
+        shot("terminal-away")
+        key("ctrl+j")
+        time.sleep(1)
+        out = pathlib.Path(TMP, "kept.txt")
+        type_text(f"echo $KEPT > {out}", enter=True)
+        check("and the same one comes back", there() and out.exists() and out.read_text() == "yes\n", out.exists() and out.read_text())
+        key("ctrl+j")
+
+        # Only the ticked files are committed, and one is put back once the person says yes.
+        go("s3")
+        said["s3"].update(cwd=str(FOLDER), device="linux-box")
+        time.sleep(3)
+        click(START + 8 + 220 + 4 + 14, 22)  # +
+        click(START + 8 + 220 + 60, BAR + 2 + 5 + 30 * 1 + 15)
+        time.sleep(2)
+        click(HALF + 21, 105)
+        away()
+        shot("code-ticks")
+        click(HALF + 120, 874)
+        type_text("Only two", enter=True)
+        check("a file that isn't ticked stays out of the commit", until(lambda: git("log", "-1", "--format=%s") == "Only two", 6) and git("status", "--porcelain").split() == ["M", "a.ts"], git("status", "--porcelain"))
+        time.sleep(2)
+        away()
+        shot("code-one-left")
+        at = 1344  # beside Edit
+        click(at, 104)
+        shot("discard-asks")
+        check("Discard asks first", git("status", "--porcelain").split() == ["M", "a.ts"])
+        key("Return")
+        check("and then puts the file back", until(lambda: not git("status", "--porcelain"), 5) and (FOLDER / "a.ts").read_text() == "one()\n", git("status", "--porcelain"))
+        shot("code-clean")
+        key("ctrl+w")
+
+        # What waits comes back on Stop, and Send now goes before it.
+        picture = pathlib.Path(TMP, "Pasted1798236768709.png")
+        subprocess.run(["convert", "-size", "400x300", "gradient:#3a7bd5-#00d2ff", str(picture)], **quiet)
+        said["s3"].update(status="running", turn_started_at=now_ms(), approvals=[], queued=[{"id": "q1", "text": "Then book the hotel"}, {"id": "q2", "text": "And tell Priya"}])
+        said["s3"]["messages"] += [{"id": "pic", "role": "user", "kind": "text", "at": now_ms(), "text": f"你好 🚀 Is this the right map? 日本語 ✅\n\nAttached: {picture}\nAttached: {TMP}/README.md"}, {"id": "ans", "role": "assistant", "kind": "text", "at": now_ms(), "text": "Yes. 这是正确的地图 🎉 한국어"}]
+        go("s3")
+        time.sleep(3)
+        away()
+        shot("attachments")
+        click(1150 - 120, BOX)
+        type_text("Look here first")
+        shot("send-now")
+        click(STOP, TOOLS)
+        time.sleep(1)
+        shot("stopped-queue")
+        key("End")
+        type_text("!", enter=True)
+        got = [a["text"] for a in sent("session.send")]
+        check("Stop puts what waited back in the message box", got == ["Then book the hotel\nAnd tell Priya\nLook here first!"], got)
+
+        # A message that the search found, right where it is.
+        said["s3"].update(status="idle", messages=[{"id": f"n{n}", "role": "user" if n % 2 == 0 else "assistant", "kind": "text", "at": now_ms(), "text": f"Note {n}. " + ("The ferry leaves at nine, and the ferry back is at five." if n in (6, 30) else "Something else entirely. " * 8)} for n in range(40)])
+        go("one")
+        time.sleep(3)
+        key("ctrl+k")
+        type_text("ferry leaves")
+        time.sleep(1)
+        shot("search-message")
+        key("Return")
+        time.sleep(1.5)
+        away()
+        shot("search-jump")
+        check("a message from the search is in view and marked", is_lit("s3") and bool(find((103, 143, 184), 290, 90, 1100, 700, 12)))
+        key("ctrl+f")
+        key("ctrl+a")
+        type_text("ferry")
+        away()
+        shot("find-all")
+        key("Escape")
+
+        # A question to answer.
+        said["s3"].update(approvals=[], questions=[{"id": "ask", "questions": [{"question": "Which disk?", "header": "", "multiSelect": False, "options": [{"label": "The new one", "description": "Two terabytes, empty"}, {"label": "The old one", "description": ""}]}]}])
+        time.sleep(3)
+        shot("question")
+        said["s3"].update(questions=[], status="idle")
+
+        # Something with unsaved text is deleted by someone else.
+        key("ctrl+k")
+        type_text("ship-a-release", enter=True)
+        time.sleep(1)
+        key("ctrl+End")
+        type_text("Worth keeping.")
+        gone = next(t for t in world["things"] if t["id"] == "skill")
+        world["things"].remove(gone)
+        time.sleep(4)
+        away()
+        shot("deleted")
+        check("a deleted Thing with unsaved text stays open", bool(find(BAD, 280, 50, 30, 36, 20)))
+        key("ctrl+w")
+        shot("deleted-discard")
+        click(876, 481)
+        time.sleep(.5)
+        check("a deleted Thing goes once its text is discarded", not find(BAD, 280, 50, 30, 36, 20))
+
+        # The last workspace is gone.
+        keep = {k: world[k] for k in ("workspaces", "things", "sessions", "members")}
+        world.update(workspaces=[], things=[], sessions=[], members=[])
+        time.sleep(4)
+        away()
+        shot("no-workspaces")
+        check("no workspaces left says so in the middle", bool(find((240, 240, 240), 650, 380, 380, 140, 20)))
+        world.update(keep)
+        time.sleep(3)
+
+    if PART == "bench":
+        # Words that are in no name are found in what was said.
+        said = {s["id"]: s for s in world["sessions"]}
+        key("ctrl+k")
+        type_text("taxi")
+        check("the search looks inside messages, once the typing stops", until(lambda: searches[-1:] == ["taxi"], 4) and len(searches) <= 2, searches)
+        time.sleep(.5)
+        shot("search-inside")
+        key("Return")
+        away()
+        check("and Enter goes to the session that says it", until(lambda: is_lit("s3"), 3))
+
+        # A message with a file, and the name of one that starts with an @.
+        said["s3"].update(cwd=str(FOLDER), device="linux-box")
+        time.sleep(3)
+        (FOLDER.parent / "a plan.txt").write_text("plan")
+        subprocess.run(["xclip", "-selection", "clipboard"], input=f"file://{TMP}/a%20plan.txt".encode(), **quiet)
+        click(838, BOX)
+        key("ctrl+v")
+        type_text("Look at @mai")
+        time.sleep(1)
+        shot("attached-and-mention")
+        key("Tab")
+        shot("mentioned")
+        type_text("now", enter=True)
+        got = sent("session.send")
+        check("a pasted file and an @ file go with the message", [a["text"] for a in got] == [f"Look at @src/main.ts now\n\nAttached: {TMP}/a plan.txt"], got)
+        time.sleep(1)
+        shot("attached-sent")
+        click(508, TOOLS)
+        time.sleep(1.5)
+        shot("attach")
+        type_text(str(FOLDER / "README.md"), enter=True)
+        time.sleep(.5)
+        shot("attach-chip")
+        type_text("", enter=True)
+        got = sent("session.send")[1:]
+        check("a file goes without a word too", len(got) == 1 and got[0]["text"].endswith(f"Attached: {FOLDER}/README.md"), got)
+        subprocess.run(["convert", "-size", "8x8", "xc:red", f"{TMP}/red.png"], **quiet)
+        subprocess.run(["xclip", "-selection", "clipboard", "-target", "image/png", "-i", f"{TMP}/red.png"], **quiet)
+        key("ctrl+v")
+        time.sleep(1.5)
+        shot("attach-picture")
+        type_text("And this", enter=True)
+        got = sent("session.send")[-1]["text"]
+        picture = pathlib.Path(got.partition("Attached: ")[2])
+        check("a copied picture goes along as a file", "Attached:" in got and picture.is_file() and picture.read_bytes()[1:4] == b"PNG", got)
+
+        subprocess.run(["pkill", "-f", f"xclip .*{TMP}"])  # it stays for as long as the picture is on the clipboard
+
+        # The code: its files, one of them changed, and all of it committed and pushed.
+        click(START + 8 + 220 + 4 + 14, 22)  # +
+        click(START + 8 + 220 + 60, BAR + 2 + 5 + 30 * 1 + 15)
+        time.sleep(2)
+        away()
+        shot("code-changes")
+        click(HALF + 107, 64)
+        time.sleep(1)
+        shot("code-tree")
+        click(HALF + 50, 104 + 28)
+        time.sleep(1)
+        key("ctrl+End")
+        type_text("Hello")
+        shot("code-typed")
+        key("ctrl+s")
+        check("a file of the checkout is edited and saved", until(lambda: (FOLDER / "README.md").read_text() == "# Demo\nHello", 4), (FOLDER / "README.md").read_text())
+        click(HALF + 45, 64)
+        time.sleep(1.5)
+        click(HALF + 150, 874)
+        type_text("Say hello")
+        shot("code-message")
+        click(1370, 874)
+        check("Commit & push does both", until(lambda: git("log", "-1", "--format=%s") == "Say hello" and git("ls-remote", "origin", "polish").startswith(git("rev-parse", "HEAD")), 8), git("log", "--oneline"))
+        check("with every change in it", not git("status", "--porcelain"), git("status", "--porcelain"))
+        time.sleep(2)
+        away()
+        shot("code-committed")
+        key("ctrl+w")
+
+        # A new session in a worktree of its own, asked for with its first message.
+        go("one")
+        key("ctrl+n")
+        until(lambda: "new1" in rows(), 5)
+        next(s for s in world["sessions"] if s["id"] == "new1")["cwd"] = str(FOLDER)
+        time.sleep(3)
+        shot("worktree-before")
+        at = find((160, 160, 160), 780, TOOLS - 8, 120, 16, 40)
+        click(at[0] if at else 850, TOOLS)
+        shot("worktree-menu")
+        key("Up", "Return")
+        time.sleep(1)
+        away()
+        shot("worktree-on")
+        click(838, BOX)
+        type_text("Try it", enter=True)
+        check("a new worktree is asked for with the first message", until(lambda: [a.get("worktree") for a in sent("session.new")] == [None, True] and sent("session.send")[-1]["text"] == "Try it", 6), sent("session.new"))
+
+        # Something renamed by someone else.
+        go("builds")
+        time.sleep(2)
+        next(t for t in world["things"] if t["id"] == "builds")["name"] = "All Builds"
+        time.sleep(4)
+        away()
+        shot("renamed-by-someone")
+
+        # Two chats side by side, pressed again and again right after a start that followed a crash.
+        for s in world["sessions"]: s["secret"] = None
+        time.sleep(3)
+        go("s3")
+        key("ctrl+backslash")
+        time.sleep(2)
+        back = []
+        def written():
+            """How many letters the kept draft has: what a killed window leaves on the screen can't be mistaken for it."""
+            return max(map(len, re.findall("a+", "".join(f.read_text() for f in pathlib.Path(TMP).glob("open-*.json")).partition('"chats"')[2])), default=0)
+        for n in range(3):
+            shell.kill()
+            shell.wait()
+            shell = start()
+            until(lambda: x("search", "--name", "the One App"), 10)
+            window = x("search", "--name", "the One App")
+            x("windowmove", window, 0, 0)
+            x("windowfocus", window)
+            # From before anything is drawn until well after both boxes take text.
+            tries, want, end = 0, written() + 15, time.time() + 20
+            while written() < want and time.time() < end and shell.poll() is None:
+                x("mousemove", (1140, 560)[tries % 4 == 3], BOX, "click", 1, "key", "End", "type", "a")  # quick presses in one place select a word, and End lets go of it
+                tries += 1
+            back.append(written() >= want)
+        away()
+        shot("split-after-crash")
+        check("pressing the message boxes of a split right after a start is safe", back == [True] * 3 and line_at(HALF - 1) and shell.poll() is None, (back, shell.returncode))
 
     core.shutdown()
     core.server_close()

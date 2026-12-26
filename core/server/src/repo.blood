@@ -1,0 +1,172 @@
+namespace one.core.server
+
+// The git repo a session works in, on its device. Core has no files of its own there: it checks who asks, and the device
+// checks the path and does the work.
+
+/// `GET /api/shell/repo?session=<id>&mode=changes|files|branches|read&path=<path in the repo>`, for whoever can read the session.
+priv fn look_in_repo(app: AppServer, who: Who, req: http.Request) -> http.Response needs { Base } fails { Fault } {
+    let id = query_value(req, "session") ?? fail bad_request("'session' must be a session's id")
+    let mode = query_value(req, "mode") ?? ""
+    let more = match mode {
+        "changes" | "files" | "branches" => empty_object(),
+        "read" => object_of("{\"path\":${quoted(repo_path(query_value(req, "path") ?? "")?)}}"),
+        _ => fail bad_request("'mode' must be changes, files, branches or read"),
+    }
+    json_ok(ask_repo(app, who, id, .Viewer, "repo.${mode}", more)?)
+}
+
+/// `repo.commit` with `{ message, push, files }`, `repo.write` with `{ path, text }` and `repo.discard` with `{ path }`. A
+/// commit without `files` takes every change. `repo.checkout` with `{ branch, create }` switches to a branch or makes one,
+/// and `worktree.remove` takes away the worktree the session works in, but not its branch. They all act as the person whose device it is, so only they can.
+priv fn change_repo(app: AppServer, who: Who, action: str, id: str, body: std.json.Value) -> http.Response needs { Base } fails { Fault } {
+    need_person(who)?
+    let more = match action {
+        "repo.write" => object_of("{\"path\":${quoted(repo_path(need_text(body, "path")?)?)},\"text\":${quoted(need_text(body, "text")?)}}"),
+        "repo.discard" => object_of("{\"path\":${quoted(repo_path(need_text(body, "path")?)?)}}"),
+        "repo.checkout" => object_of("{\"branch\":${quoted(branch_name(need_text(body, "branch")?)?)},\"create\":${bool_at(body, "create") ?? false}}"),
+        "worktree.remove" => empty_object(),
+        _ => commit_args(body)?,
+    }
+    let answer = ask_repo(app, who, id, .Editor, if action == "worktree.remove" { "repo.worktree_remove" } else { action }, more)?
+    app.with_core(|mut c: Core| {
+        if action == "worktree.remove" { c.tell(id, "Removed this session's worktree. Its branch ${text_or(object_of(answer), "kept_branch", "")} is still in the repo.")? }
+        c.audit(who.caller, action, id)?
+    })?
+    json_ok(answer)
+}
+
+priv fn commit_args(body: std.json.Value) -> std.json.Value fails { Fault } {
+    let message = need_text(body, "message")?.trim()
+    if message.is_empty() { fail bad_request("a commit needs a message") }
+    let push = if body.get_first_view("push").is_some() { need_bool(body, "push")? } else { false }
+    let files = match body.get_first_view("files") { .Some(list) => ",\"files\":${json_list(picked_files(list)?)}", .None => "" }
+    object_of("{\"message\":${quoted(message)},\"push\":${push}${files}}")
+}
+
+/// A name that git takes for a branch. The device checks it again.
+priv fn branch_name(name: str) -> str fails { Fault } {
+    one.core.device_link.check_branch(name) catch { _ => fail bad_request("'${name}' can't be the name of a branch") }
+    name.clone()
+}
+
+/// The files somebody picked for a commit, as JSON texts.
+priv fn picked_files(list: std.json.Value) -> Vec<str> fails { Fault } {
+    let out: Vec<str> = []
+    if list.is_array() { for i in 0..list.len() { if list.at_view(i) is .Some(item) { out.push(quoted(repo_path(item.as_str() ?? "")?)) } } }
+    if out.is_empty() { fail bad_request("'files' must be a list of at least one path, or left out for every change") }
+    out
+}
+
+/// A path inside a repo. The device checks it again, together with the links on the way.
+priv fn repo_path(path: str) -> str fails { Fault } {
+    let is_inside = !path.is_empty() && !path.starts_with("/") && !path.contains("\\") && !path.contains("\0")
+    if !is_inside || path.split("/").any({ part => part == ".." || std.text.ascii_lower_str(part) == ".git" }) { fail bad_request("'${path}' isn't a path inside the repo") }
+    path.clone()
+}
+
+/// Has the session's device do `op` in the session's folder, and gives its answer. Never call this with Core's lock held.
+priv fn ask_repo(app: AppServer, who: Who, id: str, needed: one.core.world.Role, op: str, more: std.json.Value) -> str needs { Base } fails { Fault } {
+    let asked = app.with_core(|mut c: Core| -> AskedDevice {
+        let n = c.need(who.caller, id, needed)?
+        if !n.is_workspace || !c.runs_agents(n.type_id) { fail bad_request("'${n.title}' isn't a session") }
+        let config = n.config()
+        let device = text_or(config, "device", "")
+        if needed > .Viewer && c.find_device(who.user_id, device)? is .None { fail forbidden("only the person whose device runs '${n.title}' can change its files") }
+        let d = c.device_with_id(device)? ?? fail offline(c.device_name(device)?)
+        if !c.is_online(d.id) { fail offline(d.name) }
+        let args = merge_objects(more, object_of("{\"cwd\":${quoted(text_or(config, "cwd", ""))}}"))
+        // The device only works for its owner. They picked the session's folder and who can read the session.
+        let scope = one.core.plugin_host.Scope { plugin_id: "", thing_id: n.id.clone(), actor: d.user_id.clone(), caller: caller_info(.User { user_id: d.user_id.clone() }) }
+        c.post_request(d, scope, op, args, MOST_DEVICE_WAIT_MS)?
+    })?
+    let answer = said_by_device(app, asked)?
+    if text_at(object_of(answer), "branch") is .Some(branch) {
+        app.with_core(|mut c: Core| {
+            if c.memory.places.lookup(id) is .Some(p) { c.memory.places.insert(id.clone(), SessionPlace { branch: branch.clone(), ..p }) }
+        })
+    }
+    answer
+}
+
+/// Waits for what a device says. What it refuses is a 400 with its reason, because the person can do something about it.
+priv fn said_by_device(app: AppServer, asked: AskedDevice) -> str needs { Base } fails { Fault } {
+    wait_for_device(app.replies, asked) catch {
+        Fault { status, message } if status == 502 => fail bad_request(after(message, "${asked.name}: ")),
+        f => fail f,
+    }
+}
+
+/// Whoever's device this is, by its id.
+priv fn Core.device_with_id(mut c: Core, id: str) -> Option<one.core.store.Device> needs { std.sys.Fs } fails { Fault } {
+    let d = try { c.store.get_device(id)? } catch {
+        one.core.store.StoreError.NotFound => return .None,
+        e => fail store_fault(e),
+    }
+    if d.status == "active" { .Some(d) } else { .None }
+}
+
+/// `session.new` with `"worktree": true`: makes a git worktree on the device, on a branch of its own, and starts the
+/// session there. `branch_name` names that branch, and `base` is the branch or commit it begins at, in place of the one
+/// that's checked out. Only for the person's own device.
+priv fn new_session_in_worktree(app: AppServer, who: Who, workspace: str, body: std.json.Value) -> str needs { Base } fails { Fault } {
+    need_person(who)?
+    let (wanted, base) = (text_or(body, "branch_name", "").trim(), text_or(body, "base", "").trim())
+    if !wanted.is_empty() { let _ = branch_name(wanted)? }
+    let asked = app.with_core(|mut c: Core| -> AskedDevice {
+        // All that could refuse the session comes first, so a refusal leaves no worktree behind.
+        let new = c.session_to_make(who, workspace, body)?
+        let settings = config_of(new.config.config_toml, new.config.data_json)
+        let _ = c.need(who.caller, workspace, c.role_to_add(new.type_id, workspace)?)?
+        let device = text_or(settings, "device", "")
+        let d = c.find_device(who.user_id, device)? ?? fail forbidden("a worktree can only be made on a device of your own")
+        if !c.is_online(d.id) { fail offline(d.name) }
+        let cwd = text_or(settings, "cwd", "")
+        if cwd.is_empty() { fail bad_request("pick the folder of a git repo to make a worktree from") }
+        let name = "${c.worktree_name(text_or(body, "title", ""), text_or(body, "prompt", ""), cwd)}-${one.core.crypto.random_hex(3)}"
+        let scope = one.core.plugin_host.Scope { plugin_id: "", thing_id: workspace.clone(), actor: who.user_id.clone(), caller: caller_info(who.caller) }
+        c.post_request(d, scope, "repo.worktree", object_of("{\"cwd\":${quoted(cwd)},\"name\":${quoted(name)},\"branch\":${quoted(if wanted.is_empty() { "one/${name}" } else { wanted })}${if base.is_empty() { "" } else { ",\"base\":${quoted(base)}" }}}"), MOST_DEVICE_WAIT_MS)?
+    })?
+    let made = object_of(said_by_device(app, asked)?)
+    let there = need_text(made, "cwd")?
+    app.with_core(|mut c: Core| -> str {
+        let id = c.new_session(who, workspace, merge_objects(body, object_of("{\"cwd\":${quoted(there)}}")))?
+        let device = match c.node(id)? { .Some(n) => text_or(n.config(), "device", ""), .None => "" }
+        c.memory.places.insert(id.clone(), SessionPlace { device, branch: text_or(made, "branch", "") })
+        id
+    })?
+}
+
+/// What a new worktree is about, in a few words: the session's title, or else its first `prompt`, or else the repo's folder.
+pub fn Core.worktree_name(c: Core, title: str, prompt: str, cwd: str) -> str {
+    let folders = [part.clone() for part in cwd.replace("\\", "/").split("/") if !part.is_empty()]
+    for text in [if c.is_untitled(title) { "" } else { title.clone() }, prompt.clone(), folders.pop() ?? ""] {
+        let name = ""
+        for word in slug(first_chars(text, 200)).split("-") {
+            let longer = if name.is_empty() { first_chars(word, MAX_WORKTREE_NAME) } else { "${name}-${word}" }
+            if longer.len() > MAX_WORKTREE_NAME { break }
+            name = longer
+        }
+        // `slug` only keeps ASCII letters, so it has nothing for some languages.
+        if std.bytes.of_str(text).any({ b => std.text.is_ascii_alnum(b) }) { return name }
+    }
+    "session"
+}
+priv const MAX_WORKTREE_NAME: u64 = 32
+
+/// `device.allow_folder` with `{ path }`: a device's owner lets sessions work in one more folder there. The device checks the
+/// folder and adds it to its own `policy.json`.
+priv fn allow_folder(app: AppServer, who: Who, id: str, body: std.json.Value) -> http.Response needs { Base } fails { Fault } {
+    need_person(who)?
+    let path = need_text(body, "path")?.trim()
+    let asked = app.with_core(|mut c: Core| -> AskedDevice {
+        let d = c.device_with_id(id)?
+        let .Some(own) = d else { fail not_found("there is no device '${id}'") }
+        if own.user_id != who.user_id { fail forbidden("only the person whose device it is can allow a folder on it") }
+        if !c.is_online(own.id) { fail offline(own.name) }
+        let scope = one.core.plugin_host.Scope { plugin_id: "", thing_id: "", actor: who.user_id.clone(), caller: caller_info(who.caller) }
+        c.post_request(own, scope, "policy.allow_folder", object_of("{\"path\":${quoted(path)}}"), DEVICE_WAIT_MS)?
+    })?
+    let answer = said_by_device(app, asked)?
+    app.with_core(|mut c: Core| { c.audit(who.caller, "device.allow_folder", id)? })?
+    json_ok(answer)
+}

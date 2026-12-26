@@ -5,7 +5,8 @@ namespace one.shell_ios
 pub struct Failure { pub message: str }
 
 pub struct Workspace { id: str, name: str, parent: str, private: bool }
-pub struct Thing { id: str, workspace: str, kind: str, name: str, url: str, toml: str, device: str, private: bool }
+/// `path` is the folder or file it is about, and `revision` says which of its changes this is.
+pub struct Thing { id: str, workspace: str, kind: str, name: str, url: str, toml: str, device: str, private: bool, path: str = "", revision: Option<i64> = Option.None }
 pub struct Device { id: str, name: str, os: str, online: bool, fingerprint: str }
 pub struct Grant { id: str, device: str, subject: str, scope: str, status: str }
 pub struct Helper { name: str, driver: str, status: str }
@@ -102,6 +103,7 @@ pub fn World.read(v: std.json.Value) -> World fails { Failure } {
         things: each(v, "things", |r| Thing {
             id: text_at(r, "id"), workspace: text_at(r, "workspace"), kind: text_at(r, "type"), name: text_at(r, "name")
             url: text_at(r, "url"), toml: text_at(r, "toml"), device: text_at(r, "device"), private: flag_at(r, "private")
+            path: text_at(r, "path"), revision: number_at(r, "revision")
         })
         members: each(v, "members", |r| Member { workspace: text_at(r, "workspace"), name: text_at(r, "name"), role: text_at(r, "role"), inherited: flag_at(r, "inherited") })
         devices: each(v, "devices", |r| Device {
@@ -120,7 +122,7 @@ pub fn World.read(v: std.json.Value) -> World fails { Failure } {
             device: text_at(r, "device"), driver: text_at(r, "driver"), title: text_at(r, "title"), problem: text_at(r, "problem")
             // One that says nothing about it can be tried.
             ready: r.get_first_view("ready") is .None || flag_at(r, "ready")
-            modes: texts_at(r, "modes"), usual: text_at(r, "default_model")
+            modes: [m.clone() for m in texts_at(r, "modes") if m != OLD_PLAN], usual: text_at(r, "default_model")
             models: each(r, "models", |m| Model { id: text_at(m, "id"), title: text_at(m, "title"), efforts: texts_at(m, "efforts") })
         })
     }
@@ -133,6 +135,10 @@ fn texts_in(v: std.json.Value) -> Vec<str> {
     out
 }
 
+/// A mode this app no longer offers. Servers and saved settings may still name it, and asking first is the closest to it.
+const OLD_PLAN: str = "plan"
+pub fn mode_of(mode: str) -> str { if mode == OLD_PLAN { "approval-required" } else { mode.clone() } }
+
 fn read_session(r: std.json.Value) -> Session {
     let live = r.get_first_view("live")
     let messages: Vec<Message> = []
@@ -141,7 +147,7 @@ fn read_session(r: std.json.Value) -> Session {
     }
     Session {
         id: text_at(r, "id"), workspace: text_at(r, "workspace"), title: text_at(r, "title"), driver: text_at(r, "driver")
-        device: text_at(r, "device"), cwd: text_at(r, "cwd"), model: text_at(r, "model"), effort: text_at(r, "effort"), mode: text_at(r, "mode")
+        device: text_at(r, "device"), cwd: text_at(r, "cwd"), model: text_at(r, "model"), effort: text_at(r, "effort"), mode: mode_of(text_at(r, "mode"))
         status: text_at(r, "status"), updated_at: number_at(r, "updated_at") ?? 0, turn_started_at: number_at(r, "turn_started_at") ?? 0
         error: shown_at(r, "error"), has_earlier: flag_at(r, "has_earlier")
         live_text: match live { .Some(l) => text_at(l, "text"), .None => "" }
@@ -187,18 +193,99 @@ pub fn read_message(m: std.json.Value, i: u64) -> Message {
 fn read_tool(t: std.json.Value, text: str) -> Tool {
     let title = text_at(t, "title")
     if title.is_empty() { title = if text.is_empty() { text_at(t, "name") } else { text.clone() } }
-    // A command reads better without the JSON around it.
+    Tool {
+        // Only "ok" is success. A word this app doesn't know must not look like it.
+        state: match text_at(t, "status") { "running" => .Running, "ok" => .Ok, "failed" => .Failed, "denied" => .Denied, "stopped" => .Stopped, _ => .Unknown }
+        title, ended_at: number_at(t, "ended_at") ?? 0, exit_code: number_at(t, "exit_code"), input: input_of(t)
+        output: shown_at(t, "output"), omitted: flag_at(t, "omitted")
+        files: files_of(t)
+    }
+}
+
+/// What went into a tool. A command reads better without the JSON around it.
+fn input_of(t: std.json.Value) -> str {
     let input = match t.get_first_view("input") {
         .Some(v) => match v.get_first_view("command") { .Some(c) => c.as_str() ?? shown_at(t, "input"), .None => shown_at(t, "input") }
         .None => ""
     }
-    Tool {
-        // Only "ok" is success. A word this app doesn't know must not look like it.
-        state: match text_at(t, "status") { "running" => .Running, "ok" => .Ok, "failed" => .Failed, "denied" => .Denied, "stopped" => .Stopped, _ => .Unknown }
-        title, ended_at: number_at(t, "ended_at") ?? 0, exit_code: number_at(t, "exit_code"), input: if input == "{}" { "" } else { input }
-        output: shown_at(t, "output"), omitted: flag_at(t, "omitted")
-        files: each(t, "files", |f| FileChange { path: text_at(f, "path"), added: count_at(f, "added"), removed: count_at(f, "removed"), diff: text_at(f, "diff") })
+    if input == "{}" { "" } else { input }
+}
+
+fn files_of(t: std.json.Value) -> Vec<FileChange> {
+    each(t, "files", |f| FileChange { path: text_at(f, "path"), added: count_at(f, "added"), removed: count_at(f, "removed"), diff: text_at(f, "diff") })
+}
+
+/// Takes away the last message and its error when the same words come again and no agent did anything with the first ones. That
+/// is what Retry sends, and people should see what they said once.
+fn drop_failed_try(mut out: Vec<Message>, said: str) {
+    let n = out.len()
+    let failed = false
+    while n > 0 && out[n - 1].kind is .Error | .Notice {
+        if out[n - 1].kind is .Error { failed = true }
+        n -= 1
     }
+    if failed && n > 0 && out[n - 1].role == "user" && out[n - 1].text == said { out.truncate(n - 1) }
+}
+
+/// Makes messages of the frames of a transcript, as the server does for a snapshot. The frames from `before` on are on screen
+/// already, and here only say how the tools before them ended.
+pub fn read_frames(got: std.json.Value, before: i64) -> Vec<Message> {
+    let out: Vec<Message> = []
+    // The tools that still run, by their call. An approval names its request, and only that names the call.
+    let open: Vec<(str, u64)> = []
+    let asked: Vec<(str, str)> = []
+    let denied: Vec<str> = []
+    let .Some(rows) = got.get_first_view("frames") else { return out }
+    for i in 0..rows.len() {
+        let .Some(f) = rows.at_view(i) else { continue }
+        let (seq, role) = (number_at(f, "seq") ?? 0, text_at(f, "role"))
+        let .Some(c) = f.get_first_view("content") else { continue }
+        let (type_, id, at) = (text_at(c, "type"), text_at(c, "id"), number_at(c, "at") ?? 0)
+        if role == "tool" && type_ == "tool_end" {
+            let k = open.len()
+            // An agent can use an id again, so the last one is meant.
+            while k > 0 && open[k - 1].0 != id { k -= 1 }
+            if k == 0 { continue }
+            let place = open[k - 1].1
+            let no = denied.contains(id)
+            let title = match out[place].tool { .Some(t) => t.title.clone(), .None => "" }
+            let input = match out[place].tool { .Some(t) => t.input.clone(), .None => "" }
+            out[place].tool = .Some(Tool { state: if flag_at(c, "ok") { .Ok } else if no { .Denied } else { .Failed }, title, ended_at: at, exit_code: number_at(c, "exit_code"), input, output: shown_at(c, "output"), omitted: false, files: files_of(c) })
+            open = [open[n].clone() for n in 0..open.len() if n != k - 1]
+            denied.retain(|x| x != id)
+            continue
+        }
+        if role == "tool" {
+            if seq >= before { continue }
+            let title = first_text(c, ["title", "text", "name"])
+            if title.is_empty() { title = "tool" }
+            let runs = type_ == "tool_start"
+            if runs { open.push((id, out.len())) }
+            out.push(Message { id: "$seq", role, kind: .Tool, text: title.clone(), at, tool: .Some(Tool { state: if runs { .Unknown } else { .Ok }, title, ended_at: 0, exit_code: .None, input: input_of(c), output: "", omitted: false, files: [] }) })
+            continue
+        }
+        match type_ {
+            "approval_request" => { asked.push((id, text_at(c, "tool_id"))); continue }
+            "approval_answer" => { if !flag_at(c, "allow") { for x in asked { if x.0 == id { denied.push(x.1.clone()) } } }; continue }
+            "approval_closed" | "question_request" | "question_answer" => continue
+            _ => ()
+        }
+        // Nothing runs on after its turn.
+        if role == "user" || type_ == "done" || type_ == "error" {
+            for x in open { if out[x.1].tool is .Some(t) { let over = t.clone(); over.state = if denied.contains(x.0) { .Denied } else { .Stopped }; over.ended_at = at; out[x.1].tool = .Some(over) } }
+            open = []
+            asked = []
+            denied = []
+        }
+        if seq >= before { continue }
+        let why = text_at(c, "error")
+        let text = if why.is_empty() { first_text(c, ["text", "name"]) } else { why.clone() }
+        if text.is_empty() { continue }
+        let kind = if !why.is_empty() { Kind.Error } else { match role { "user" | "assistant" => Kind.Text, "thinking" => Kind.Thinking, _ => Kind.Notice } }
+        if role == "user" { drop_failed_try(mut out, text) }
+        out.push(Message { id: "$seq", role, kind, text, at, tool: .None })
+    }
+    out
 }
 
 fn count_at(v: std.json.Value, key: str) -> u64 { std.num.max(number_at(v, key) ?? 0, 0).to_u64() }
@@ -375,8 +462,32 @@ fn after(row: str, mark: str) -> str {
 }
 /// The line that `change_in` puts over the changes to a file.
 fn is_label(row: str) -> bool { row.starts_with(LABEL) && !row.starts_with("@@ -") }
-/// "--- a" and "+++ b" over a part of a diff. Alone they could be lines that were taken out and put in.
-fn is_heading(rows: Vec<str>, i: u64) -> bool { i + 2 < rows.len() && rows[i].starts_with("--- ") && rows[i + 1].starts_with("+++ ") && rows[i + 2].starts_with("@@ ") }
+/// "--- a/x" and "+++ b/x" over a part of a diff. Alone they could be lines that were taken out and put in, so the next line has
+/// to start a part, or both have to name one file the way git does.
+fn is_heading(rows: Vec<str>, i: u64) -> bool {
+    if i + 1 >= rows.len() || !rows[i].starts_with("--- ") || !rows[i + 1].starts_with("+++ ") { return false }
+    if i + 2 < rows.len() && rows[i + 2].starts_with("@@ ") { return true }
+    let (old, new) = (path_after(rows[i], "--- "), path_after(rows[i + 1], "+++ "))
+    let (from, to) = (old.starts_with("a/"), new.starts_with("b/"))
+    (from && to && old[2..old.len()] == new[2..new.len()]) || (from && new == "/dev/null") || (old == "/dev/null" && to)
+}
+
+/// The path behind `mark`, without the time that some tools put after a tab.
+fn path_after(row: str, mark: str) -> str { let rest: str = row[mark.len()..row.len()].clone(); rest.split("\t")[0].trim() }
+
+/// A diff of one file without the lines that name it, which are for machines. Whoever shows it already says which file it is.
+pub fn plain_diff(diff: str) -> str {
+    let rows = diff.split("\n")
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < rows.len() {
+        if is_heading(rows, i) { i += 2; continue }
+        // Only over the first part. Further down these can be lines of the file.
+        if !(out.is_empty() && (rows[i].starts_with("diff --git ") || rows[i].starts_with("index "))) { out.push(rows[i].clone()) }
+        i += 1
+    }
+    std.text.join(out, "\n")
+}
 const LABEL: str = "@@ "
 const EVERY: str = ", every match"
 const PATH_KEYS: [str; 4] = ["file_path", "path", "filePath", "notebook_path"]
@@ -384,11 +495,102 @@ const PATH_KEYS: [str; 4] = ["file_path", "path", "filePath", "notebook_path"]
 /// The text of a Thing that is mostly text, such as instructions for agents, or empty. A signed one has it in what
 /// was signed.
 pub fn Thing.note(t: Thing) -> str {
-    if t.kind != "agents-md" && t.kind != "agent-skill" { return "" }
+    if t.kind != "agents-md" && t.kind != "agent-skill" && t.kind != "file" { return "" }
     let v = try { toml.parse(t.toml)? } catch { _ => return "" }
     if v.get("signed") is .Some(signed) && signed.get("payload") is .Some(payload) && payload.get_str("text") is .Some(s) { return s }
-    v.get_str("text") ?? ""
+    if t.kind == "file" { v.get_str("text") ?? v.get_str("content") ?? "" } else { v.get_str("text") ?? "" }
 }
+
+/// What stands over the Markdown of a skill between two lines of "---", for agents, and the Markdown itself. Of the first only the
+/// `description` is for people. A text without that is all Markdown.
+pub fn split_front(text: str) -> (str, str) {
+    let whole = text.replace("\r\n", "\n")
+    let rows = whole.split("\n")
+    if rows[0].trim() != "---" || rows.len() < 3 || !is_yaml_key(rows[1]) { return ("", text.clone()) }
+    let end: u64 = 1
+    while end < rows.len() && rows[end].trim() != "---" { end += 1 }
+    if end == rows.len() { return ("", text.clone()) }
+    let said: Vec<str> = []
+    let inside = false
+    for i in 1..end {
+        // A long one goes on over the next lines, which stand in.
+        if inside && !rows[i].trim().is_empty() && !rows[i].starts_with(" ") && !rows[i].starts_with("\t") { inside = false }
+        if inside { said.push(rows[i].trim()) }
+        if rows[i].starts_with("description:") {
+            inside = true
+            let first = rows[i]["description:".len()..rows[i].len()].trim()
+            if !["|", ">", "|-", ">-", "|+", ">+"].any({ x => x == first }) { said.push(first) }
+        }
+    }
+    let about = one_line(std.text.join(said, " "))
+    if about.len() > 1 && about.starts_with("\"") && about.ends_with("\"") { let inside: str = about[1..about.len() - 1].clone(); about = inside.replace("\\\"", "\"") }
+    else if about.len() > 1 && about.starts_with("'") && about.ends_with("'") { let inside: str = about[1..about.len() - 1].clone(); about = inside.replace("''", "'") }
+    (about, std.text.join([rows[i].clone() for i in end + 1..rows.len()], "\n").trim())
+}
+/// Whether a line starts with a name and a colon, as every setting in YAML does. A rule in Markdown can be followed by anything.
+fn is_yaml_key(row: str) -> bool {
+    let at = row.find(":") ?? return false
+    for i in 0..at { let c = row.byte(i); if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') { return false } }
+    at > 0
+}
+
+/// Which contents a text file has now, or empty for anything else. Its words themselves aren't in a snapshot.
+pub fn Thing.contents(t: Thing) -> str {
+    if t.kind != "file" { return "" }
+    let mime = t.setting("mime")
+    let is_text = mime.starts_with("text/") || mime == "image/svg+xml" || ["json", "toml", "yaml", "xml"].any({ x => mime == "application/$x" })
+    if is_text { t.setting("blob") } else { "" }
+}
+
+/// Whether the words of a Thing are to be read as they are, with every line whole, such as a script. Anything without a
+/// name for what it is, or that is called Markdown or text, is for people.
+pub fn Thing.is_code(t: Thing) -> bool {
+    if t.kind != "file" { return false }
+    let mime = t.setting("mime")
+    if !mime.is_empty() && mime != "text/plain" { return mime != "text/markdown" }
+    let name = (if t.path.is_empty() { t.name } else { t.path }).lower()
+    let steps = name.split("/")
+    let parts = steps[steps.len() - 1].split(".")
+    if parts.len() < 2 { return false }
+    let last = parts[parts.len() - 1].clone()
+    !(last == "md" || last == "markdown" || last == "txt" || last == "text")
+}
+
+/// One of the words in a Thing's settings, or empty. They can also stand in a table that is called what the Thing is.
+fn Thing.setting(t: Thing, key: str) -> str {
+    let v = try { toml.parse(t.toml)? } catch { _ => return "" }
+    if v.get_str(key) is .Some(s) { return s }
+    for table in ["config", t.kind.clone(), "unit"] { if v.get(table) is .Some(x) && x.get_str(key) is .Some(s) { return s } }
+    ""
+}
+
+/// The system a Thing's device must have, such as "macos", or empty when any will do.
+pub fn Thing.system(t: Thing) -> str {
+    let v = try { toml.parse(t.toml)? } catch { _ => return "" }
+    if v.get("helper") is .Some(x) { x.get_str("platform") ?? "" } else { "" }
+}
+
+/// What there is to say about a Thing, each with its name. Its settings as they are written are not for people, so only
+/// the ones that mean something to them are here.
+pub fn Thing.facts(t: Thing) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    if t.private { return out }
+    let path = if t.path.is_empty() { t.setting("path") } else { t.path.clone() }
+    if !path.is_empty() { out.push(("Path", path)) }
+    // The address of a page of the server itself lets anyone in who has it.
+    let url = if t.url.starts_with("https://") || t.url.starts_with("http://") { t.url.clone() } else { t.setting("url") }
+    if url.starts_with("https://") || url.starts_with("http://") { out.push(("Address", url)) }
+    for (key, name) in [("engine", "Engine"), ("remote", "Remote"), ("branch", "Branch"), ("host", "Host"), ("command", "Command"), ("cwd", "Folder"), ("cron", "Repeats"), ("timezone", "Time zone"), ("prompt", "Prompt"), ("driver", "Agent")] {
+        let s = t.setting(key)
+        if !s.is_empty() { out.push((name.clone(), match key { "driver" => driver_label(s), "engine" => engine_name(s), _ => s })) }
+    }
+    out
+}
+
+fn engine_name(engine: str) -> str { match engine.lower() { "sqlite" => "SQLite", "postgres" | "postgresql" => "PostgreSQL", "mysql" => "MySQL", _ => plain_words(engine) } }
+
+/// The folder that a repo is in on its device, or empty.
+pub fn Thing.folder(t: Thing) -> str { if t.kind != "repo" { "" } else if t.path.is_empty() { t.setting("path") } else { t.path.clone() } }
 
 /// How many things in a session wait for a person.
 pub fn Session.waiting(s: Session) -> u64 {
@@ -398,15 +600,17 @@ pub fn Session.waiting(s: Session) -> u64 {
 /// Whether its turn is still open. One that waits for a person is: it can be stopped, and it goes on by itself.
 pub fn Session.busy(s: Session) -> bool { s.status == "running" || s.status == "queued" || s.status == "needs-approval" || s.status == "needs-input" }
 
-/// Session indexes for the list: those waiting for a person, those at work, then the rest. The newest is first in
-/// each, and sessions without a time keep the server's order.
+/// Session indexes for the list: those that need a person, those at work, then the rest. The ones that failed come after the ones
+/// that wait for an answer. The newest is first in each, and sessions without a time keep the server's order.
 pub fn World.ranked(w: World) -> (Vec<u64>, Vec<u64>, Vec<u64>) {
     let (needs, working, rest): (Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [])
+    let failed: Vec<u64> = []
     let order = [i for i in 0..w.sessions.len()]
     order.sort_by(|a, b| w.sessions[b].updated_at.cmp(w.sessions[a].updated_at))
     for i in order {
-        if w.sessions[i].waiting() > 0 { needs.push(i) } else if w.sessions[i].busy() { working.push(i) } else { rest.push(i) }
+        if w.sessions[i].waiting() > 0 { needs.push(i) } else if w.sessions[i].status == "failed" { failed.push(i) } else if w.sessions[i].busy() { working.push(i) } else { rest.push(i) }
     }
+    for i in failed { needs.push(i) }
     (needs, working, rest)
 }
 

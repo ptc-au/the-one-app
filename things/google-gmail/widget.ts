@@ -8,11 +8,10 @@ const bar = (s: string): LayoutTree => ({ type: "text", text: [...s].length > 36
 const num = (n: number) => String(n).replace(/\B(?=(\d{3})+$)/g, ",");
 
 /** What went wrong and what to do about it: first for the menu bar, then line by line on a card. */
-const CONNECT = "one connect google --open";
 function problem(error: any): string[] {
   const message = String(error?.message ?? error);
-  if (/again to use/.test(message)) return ["Signed out", "Google signed you out. To connect it again, run this on your computer:", CONNECT];
-  if (/connected as|Connect your Google/.test(message)) return ["Not connected", "To see your unread mail, connect Google. Run this on your computer:", CONNECT];
+  if (/again to use/.test(message)) return ["Signed out", "Google signed you out. Connect it again to see unread mail."];
+  if (/connected as|Connect your Google/.test(message)) return ["Not connected", "Connect Google to see unread mail."];
   if (/needs '\w+'/.test(message)) return ["No access", "You don't have access. Ask its owner to share it with you."];
   return ["Not loaded", "Gmail didn't load"];
 }
@@ -23,9 +22,10 @@ export async function render(size: Size, ctx: Context): Promise<LayoutTree> {
   } catch (error) {
     const [short, ...lines] = problem(error);
     if (size === "bar") return bar(short);
-    // Any press draws the widget again, so this button needs no answer of its own.
-    const again: LayoutTree = { type: "row", children: [{ type: "button", title: "Try again", action: "retry" }] };
-    return { type: "column", children: [...lines.map((text): LayoutTree => ({ type: "text", text, style: text === CONNECT ? "mono" : "caption" })), again] };
+    // The Shell knows a widget that waits for setup by its "retry" button. Trying again can't help before Google is
+    // connected, so there it opens Gmail. Any other press just draws the widget again.
+    const press = short === "Not connected" ? { title: "Open Gmail", action: "retry" } : { title: "Try again", action: "again" };
+    return { type: "column", children: [...lines.map((text): LayoutTree => ({ type: "text", text, style: "caption" })), { type: "row", children: [{ type: "button", ...press }] }] };
   }
 }
 
@@ -45,6 +45,7 @@ async function draw(size: Size, ctx: Context): Promise<LayoutTree> {
 }
 
 export async function onAction(action: string): Promise<ActionResult> {
+  if (action === "retry") return { open: "https://mail.google.com/" };
   const [, verb, thread, account] = /^(open|inbox)(?::([^:]*))?(?::(.*))?$/.exec(action) ?? [];
   if (!verb) return;
   // Without the account, Gmail opens whichever was signed in first.

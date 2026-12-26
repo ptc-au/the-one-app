@@ -161,6 +161,7 @@ priv fn run_online(a: Args, url: str) needs { System, http.Client, Api } fails {
     match a.command {
         "device" | "device run" => {
             let dir = a.device_dir("data-dir")?
+            note_device_dir(dir)?
             run_device(DaemonConfig {
                 dir, helpers_dir: a.helpers_dir(dir)?, server: url.clone()
                 name: a.get("name") ?? std.sys.Env.hostname() ?? "device", once: a.has("once"), allow_shell_prompts: a.has("allow-shell-prompts")
@@ -224,7 +225,7 @@ priv fn serve(line: Vec<str>) needs { System } fails { Failure } {
     let port = a.get("port") ?? "8780"
     let number = std.text.parse_u64(port) ?? 65_536
     if number > 65_535 { fail Failure { message: "'${port}' isn't a port" } }
-    let data_dir = full_path(a.get("data-dir") ?? home_path(".local/share/one-v2"))?
+    let data_dir = full_path(a.get("data-dir") ?? data_path(SERVER_DIR))?
     keep_server_private(data_dir)?
     let cfg = one.core.server.ServerConfig {
         host: a.get("host") ?? "127.0.0.1", port: number.to_u16(), data_dir

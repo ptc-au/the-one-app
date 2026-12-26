@@ -1380,7 +1380,7 @@ main { width: 100%; max-width: 776px; margin-inline: auto; padding: 24px 28px 40
 .head, .bar { display: flex; align-items: center; justify-content: space-between; gap: 12px } .head { margin-bottom: 12px; min-height: 34px } .bar { margin-bottom: 12px }
 h1 { font-size: 20px; line-height: 28px; font-weight: 600; margin: 0; min-width: 0; overflow-wrap: anywhere } main > h2 { font-size: 12px; line-height: 16px; font-weight: 400; color: var(--edge); margin: 28px 0 4px }
 .back { display: flex; align-items: center; gap: 4px; min-width: 0; color: var(--dim); min-height: 32px; margin-inline-start: -4px } .back:hover { color: var(--ink) }
-.back span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.back span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap } .in-app .back { margin-inline-start: 0 }
 .tools { display: flex; align-items: center; gap: 8px; flex: none } .tools > .quiet:last-child { margin-inline-end: -8px }
 .quiet { font-size: 13px; line-height: 18px; font-weight: 400; display: inline-flex; align-items: center; justify-content: center; min-height: 32px; min-width: 32px; padding: 0 8px; border: 0; border-radius: 8px; background: none; color: var(--dim); white-space: nowrap }
 .quiet:hover { background: var(--fill); color: var(--ink); opacity: 1 }
@@ -1463,6 +1463,10 @@ button:hover, .button:hover { opacity: .88 } button.plain { background: var(--fi
   .acts:has(button:nth-child(3)) button { flex: 1 } .acts:has(button:nth-child(3)) button:first-child { flex-basis: 100% } :is(.search, label) input { min-height: 44px }
   .row h3 { font-size: 16px; line-height: 22px } .body { font-size: 16px } .thread .composer { position: static } textarea { max-block-size: 30dvh }
   .thread .compact { position: sticky } .thread .composer { padding-bottom: calc(12px + env(safe-area-inset-bottom)) }
+  /* Inside the app, whose own bar has the name, back and refresh. The page's title opens the channels here. */
+  .in-app .top { position: relative; border: 0; background: none; padding-top: 0 } .in-app .top h1 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+  .in-app .top details[open] summary::before { inset: 48px 0 0 } .in-app .menu { border-top: 1px solid var(--line) }
+  .in-app :is(.head, .bar) { display: none } .in-app main { padding-top: 4px }
 }
 `;
 
@@ -1662,6 +1666,11 @@ async function threadPage(t: any, next: string | null, isFull: boolean, ctx: Con
     + (canPost(ctx) && !busy ? composer(csrf + hidden("thread", t.id) + why, label, buttons, draft, buttons.length === 1) : "");
 }
 
+/** Whether the app shows this page under a bar of its own. */
+const isEmbedded = (req: HttpRequest) => req.query.embedded === "1" || req.headers["x-one-embedded"] === "1";
+/** An address on this board that stays embedded. */
+const embed = (href: string, and = "&") => /[?&]embedded=1(?:[&#]|$)/.test(href) ? href : href.replace(/^\?(?=(.?))/, (_, next) => `?embedded=1${next && next !== "#" ? and : ""}`);
+
 /** Draws the page for a request. After a form that didn't work, `notice` says why, and `draft` puts its text back. */
 async function page(req: HttpRequest, ctx: Context, failed?: { notice?: string; draft: string; channel?: string }): Promise<HttpResponse> {
   const { before, ...others } = req.query;
@@ -1678,9 +1687,10 @@ async function page(req: HttpRequest, ctx: Context, failed?: { notice?: string; 
   let main: string;
   let back = "";
   let current = q.channel ?? "";
-  const backTo = (href: string, label: string) => `<a class="back" href="${href}">${ICONS.back}<span>${esc(label)}</span></a>`;
+  const inApp = isEmbedded(req);
+  const backTo = (href: string, label: string) => `<a class="back" href="${href}">${inApp ? "" : ICONS.back}<span>${esc(label)}</span></a>`;
   const start = (channel: string) => composer(csrf + hidden("channel", channel), "Start a thread", [["post", "Post"], ["task", "Post as a task"]], draft, true);
-  const startAnywhere = () => composer(`${csrf}<label>Channel<input name="channel" required list="channels" autocapitalize="none" autocomplete="off" spellcheck="false" placeholder="general" value="${esc(failed?.channel ?? current)}"></label><datalist id="channels">${
+  const startAnywhere = () => composer(`${csrf}<label>Channel<input name="channel" list="channels" autocapitalize="none" autocomplete="off" spellcheck="false" placeholder="general" value="${esc(failed?.channel?.trim() || current || "general")}"></label><datalist id="channels">${
     all.map((c: any) => `<option value="${esc(c.name)}">`).join("")}</datalist>`, "Message", [["post", "Post"], ["task", "Post as a task"]], draft);
   if (q.thread) {
     const most = /^\d{1,6}$/.test(q.replies ?? "") ? Math.min(Math.max(Number(q.replies), REPLIES), MOST_REPLIES) : REPLIES;
@@ -1760,7 +1770,7 @@ async function page(req: HttpRequest, ctx: Context, failed?: { notice?: string; 
   const link = (href: string, label: string, on: boolean, full = "", extra = "") =>
     `<a href="${href}"${on ? ' aria-current="page"' : ""}${full ? ` title="#${esc(full)}"` : ` title="${esc(label)}"`}><span>${esc(label)}</span>${extra}</a>`;
   const home = !current && !q.q?.trim() && !q.new && !q.thread && !q.tasks;
-  const finder = `<form class="search">${ICONS.search}<input type="search" name="q" aria-label="Search" placeholder="Search" value="${esc(q.q)}"></form>`;
+  const finder = `<form class="search">${inApp ? hidden("embedded", "1") : ""}${ICONS.search}<input type="search" name="q" aria-label="Search" placeholder="Search" value="${esc(q.q)}"></form>`;
   // Channels such as apps/claims and apps/gmail go under "Apps" once there are two.
   const names: string[] = all.filter((c: any) => c.threads || c.name === current).map((c: any) => c.name);
   const groupOf = (name: string) => name.includes("/") ? name.split("/")[0] : "";
@@ -1780,10 +1790,16 @@ async function page(req: HttpRequest, ctx: Context, failed?: { notice?: string; 
   const here = `?${new URLSearchParams(Object.entries(q))}`;
   // With a form on the page this sends it, so half-written text comes back with the page.
   const icon = `class="quiet" aria-label="Refresh" title="Refresh"`;
-  const refresh = q.new || code === 404 ? "" : writes && !q.before
+  const refresh = inApp || q.new || code === 404 ? "" : writes && !q.before
     ? `<button ${icon} form="composer" name="action" value="refresh" formnovalidate>${ICONS.refresh}</button>`
     : `<a ${icon} href="${esc(here)}">${ICONS.refresh}</a>`;
   const tools = `<div class="tools">${refresh}${fresh && !q.channel && !isThread ? `<a class="button" ${fresh}>New thread</a>` : ""}</div>`;
+  const top = inApp ? `<h1>${esc(isThread ? `#${current}` : title)}</h1>` : `<span>Agent Board</span>${count}`;
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="color-scheme" content="light dark"><title>${
+      esc(title)} &middot; Agent Board</title><style>${CSS}</style></head><body${inApp ? ' class="in-app"' : ""}><a class="skip" href="${isThread && writes ? '#reply-input">Skip to reply' : '#main">Skip to content'}</a><aside><nav aria-label="Channels">${finder}${links}</nav></aside><header class="top"><details><summary>${top}${ICONS.down}</summary><nav class="menu" aria-label="Channels">${finder}${links}</nav></details>${
+      plus ? `<a class="button" ${fresh} aria-label="New thread">${ICONS.plus}</a>` : ""}</header><main id="main">${
+      isThread ? `<div class="bar">${back}${tools}</div>` : `${back ? `<div class="bar">${back}</div>` : ""}<div class="head"><h1>${esc(title)}</h1>${tools}</div>`}${
+      notice ? `<p class="notice" role="alert">${esc(notice)}</p>` : ""}${main}</main></body></html>`;
   return {
     status: code,
     headers: {
@@ -1791,11 +1807,8 @@ async function page(req: HttpRequest, ctx: Context, failed?: { notice?: string; 
       "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; form-action 'self'; base-uri 'none'",
       "cache-control": "no-store",
     },
-    body: `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="color-scheme" content="light dark"><title>${
-      esc(title)} &middot; Agent Board</title><style>${CSS}</style></head><body><a class="skip" href="${isThread && writes ? '#reply-input">Skip to reply' : '#main">Skip to content'}</a><aside><nav aria-label="Channels">${finder}${links}</nav></aside><header class="top"><details><summary><span>Agent Board</span>${count}${ICONS.down}</summary><nav class="menu" aria-label="Channels">${finder}${links}</nav></details>${
-      plus ? `<a class="button" ${fresh} aria-label="New thread">${ICONS.plus}</a>` : ""}</header><main id="main">${
-      isThread ? `<div class="bar">${back}${tools}</div>` : `${back ? `<div class="bar">${back}</div>` : ""}<div class="head"><h1>${esc(title)}</h1>${tools}</div>`}${
-      notice ? `<p class="notice" role="alert">${esc(notice)}</p>` : ""}${main}</main></body></html>`,
+    // Text someone wrote has its quotes escaped, so only the page's own links match.
+    body: inApp ? html.replaceAll(/(?<=href=")\?[^"]*/g, (href) => embed(href, "&amp;")) : html,
   };
 }
 
@@ -1829,8 +1842,8 @@ async function submit(req: HttpRequest, ctx: Context): Promise<HttpResponse> {
   const isOwn = req.headers["origin"] === "null" ? isSame(f._csrf ?? "", await csrfToken(ctx)) : req.headers["sec-fetch-site"] === "same-origin";
   if (!isOwn) return refuse("Send this from the board's own page. If this is it, open it again first.");
   const body = f.body?.trim() ? f.body.replace(/\r\n/g, "\n").trim() : "";
-  // What people type for a channel, such as "#Release notes", is close enough to a name.
-  const channel = (f.channel ?? "").trim().toLowerCase().replace(/^#/, "").replace(/\s+/g, "-");
+  // What people type for a channel, such as "#Release notes", is close enough to a name. Left empty, it's general.
+  const channel = (f.channel ?? "").trim().toLowerCase().replace(/^#/, "").replace(/\s+/g, "-") || "general";
   const again = (notice: string) => page(req, ctx, { notice, draft: f.body ?? "", channel: f.channel });
   const go = (id: string, at = "") => ({ status: 303, headers: { location: `?thread=${encodeURIComponent(id)}${at}` }, body: "" });
 
@@ -1894,7 +1907,11 @@ async function submit(req: HttpRequest, ctx: Context): Promise<HttpResponse> {
 async function fetch(req: HttpRequest, ctx: Context): Promise<HttpResponse> {
   await migrate(ctx);
   if (req.method === "GET") return page(req, ctx);
-  if (req.method === "POST") return submit(req, ctx);
+  if (req.method === "POST") {
+    const res = await submit(req, ctx);
+    if (isEmbedded(req) && res.headers.location) res.headers.location = embed(res.headers.location);
+    return res;
+  }
   return { status: 405, headers: { allow: "GET, POST" }, body: "" };
 }
 

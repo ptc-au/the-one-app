@@ -62,6 +62,7 @@ priv fn make_board(path: str) needs { std.sys.Fs } fails { bsqlite.Error, std.sy
 /// A fake `claude`: it thinks between the pieces of its answer to every prompt.
 priv const FAKE_CLAUDE: str = "#!/bin/sh
 read -r setup
+read -r tools
 read -r prompt
 echo '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"native-1\"}'
 echo '{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"Let me \"}}}'
@@ -162,6 +163,7 @@ priv fn status_of(session: str) -> str needs { Api } fails { Failure } {
 /// A fake `claude` that works until it's asked to stop. After `deaf` it doesn't listen either.
 priv const SLOW_CLAUDE: str = "#!/bin/sh
 read -r setup
+read -r tools
 read -r prompt
 echo '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"native-2\"}'
 echo '{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"One, \"}}}'
@@ -240,6 +242,7 @@ test "Stop in the Shell ends the turn at work, keeps what was said, and leaves t
 /// A fake `claude` that asks before every command, and says in the end how it was answered.
 priv const ASKING_CLAUDE: str = "#!/bin/sh
 read -r setup
+read -r tools
 read -r prompt
 ask() { echo '{\"type\":\"control_request\",\"request_id\":\"'$$1'\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"'$$2'\",\"input\":{\"command\":\"ls\"}}}'; }
 answer() { read -r got; case \"$$got\" in *'\"behavior\":\"allow\"'*) said=\"$$said yes\";; *) said=\"$$said no\";; esac; }
@@ -294,7 +297,7 @@ test "a person allows, denies and always allows from the Shell, and sees what th
                     w.send_catalog(d)
                     let careful = items_at(get("/api/shell/snapshot")?, "catalog")
                     assert [text_at(a, "driver") for a in careful] == ["claude-code", "antigravity", "codex", "opencode"] && text_at(careful[0], "device") == id
-                    assert bool_at(careful[0], "ready") && !bool_at(careful[2], "ready") && text_at(careful[2], "problem").contains("isn't installed") && items_at(careful[0], "modes").len() == 2
+                    assert bool_at(careful[0], "ready") && !bool_at(careful[2], "ready") && text_at(careful[2], "problem").contains("isn't installed") && items_at(careful[0], "modes").len() == 1
                     // Every agent has models to pick from before any of them ever ran.
                     for a in careful { assert !items_at(a, "models").is_empty() }
                     assert [text_at(items_at(a, "models")[0], "id") for a in careful] == ["claude-opus-5-6", "gemini-4-neon", "gpt-6.3-astra", ""]
@@ -304,7 +307,7 @@ test "a person allows, denies and always allows from the Shell, and sees what th
                     assert !w.is_catalog_sent && known_models(d)?.len() == 1
                     w.send_catalog(d)
                     let open = items_at(get("/api/shell/snapshot")?, "catalog")[0].clone()
-                    assert w.is_catalog_sent && items_at(open, "modes").len() == 5 && text_at(items_at(open, "models")[0], "id") == "new"
+                    assert w.is_catalog_sent && items_at(open, "modes").len() == 4 && text_at(items_at(open, "models")[0], "id") == "new"
 
                     let session = text_at(post("/api/things", "{\"workspace\":${quoted(own_workspace(get("/api/shell/snapshot")?)?)},\"type\":\"session\",\"name\":\"Chat\",\"toml\":${quoted("driver = \"claude-code\"\ndevice = \"${id}\"\noptions = { mode = \"approval-required\" }\n")}}")?, "id")
                     let _ = post("/api/shell/action", "{\"action\":\"session.send\",\"id\":${quoted(session)},\"text\":\"Go\"}")?
@@ -346,6 +349,7 @@ test "a person allows, denies and always allows from the Shell, and sees what th
 /// A fake `claude` that asks its person something, and says in the end what it got back.
 priv const CURIOUS_CLAUDE: str = "#!/bin/sh
 read -r setup
+read -r tools
 read -r prompt
 ask() { echo '{\"type\":\"control_request\",\"request_id\":\"'$$1'\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"AskUserQuestion\",\"input\":{\"questions\":[{\"question\":\"Which one?\",\"header\":\"Pick\",\"multiSelect\":false,\"options\":[{\"label\":\"A\",\"description\":\"\"},{\"label\":\"B\",\"description\":\"\"}]}]}}}'; }
 echo '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"native-4\"}'
@@ -493,6 +497,7 @@ test "the import can run twice and adds nothing the second time" {
 /// A fake `claude` that keeps what it's told in `setup.txt` and `prompt.txt`.
 priv const LISTENING_CLAUDE: str = "#!/bin/sh
 read -r setup
+read -r tools
 read -r prompt
 printf '%s\\n' \"$$setup\" >> setup.txt
 printf '%s\\n' \"$$prompt\" >> prompt.txt
@@ -539,6 +544,14 @@ test "an agent gets the signed AGENTS.md and skills of its workspaces, from the 
                         let strict = read_context(d, session, true)
                         assert strict.skills.len() == 1 && strict.agents_md == "Be kind.\n\nBe brief." && strict.problems.is_empty()
 
+                        // It learns which files its workspace has. Only a server this device trusts gets to say their names.
+                        assert strict.files.is_empty()
+                        let notes = text_at(post("/api/things", "{\"workspace\":${quoted(inner)},\"type\":\"folder\",\"name\":\"Notes\",\"toml\":\"\"}")?, "id")
+                        let plan = text_at(call_tool("folder_upload", notes, "{\"name\":\"Plan.md\",\"text\":\"x\"}")?, "id")
+                        let by_id = read_context(d, session, true).files
+                        assert by_id.contains(plan) && !by_id.contains("Plan.md") && !by_id.contains("Inner")
+                        assert read_context(d, session, false).files.is_empty()
+
                         d.shell_user = "me"
                         let w = Work.new()
                         defer Work.stop(move w)
@@ -555,7 +568,7 @@ test "an agent gets the signed AGENTS.md and skills of its workspaces, from the 
                             assert text_at(items_at(message, "content")[0], "text") == ["First", "Second"][i]
                             let setup = parse_json(std.sys.Fs.read_text("${work}/setup.txt")?.trim().split("\n")[i], "setup")?
                             let added = text_at(setup.get("request") ?? setup, "appendSystemPrompt")
-                            assert if i == 0 { added.contains("Be kind.\n\nBe brief.") && added.contains("- show-me: Shows it") } else { added.is_empty() }
+                            assert if i == 0 { added.contains("Be kind.\n\nBe brief.") && added.contains("- show-me: Shows it") && added.contains("Files in the workspace Inner, by thing_id for the tools file_read and file_write: Plan.md (${plan})\n") } else { added.is_empty() }
                         }
                         // The session shows only what was typed.
                         assert !std.json.encode(SessionLog.open(d, session)?).contains("Workspace Context")
@@ -563,6 +576,24 @@ test "an agent gets the signed AGENTS.md and skills of its workspaces, from the 
                         assert std.sys.Fs.read_text("${work}/CLAUDE.md")?.contains("@.agents/AGENTS.md")
                         let folder = "${work}/${skills_folder(session)}/show-me"
                         assert std.sys.Fs.read_text("${folder}/SKILL.md")? == "Do it." && std.sys.Fs.read_text("${folder}/more/a.md")? == "More."
+
+                        // A picture goes along with the prompt, from this device or from the server.
+                        let dot = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+                        sh(tmp.path(), "mkdir pics && printf %s '${dot}' | base64 -d > pics/dot.png && ln -s ${tmp.path()}/pics linked && cp pics/dot.png device/dot.png")?
+                        let folder = text_at(post("/api/things", "{\"workspace\":${quoted(inner)},\"type\":\"folder\",\"name\":\"Attachments\",\"toml\":\"\"}")?, "id")
+                        let far = text_at(call_tool("folder_upload", folder, "{\"name\":\"dot.png\",\"base64\":${quoted(dot)}}")?, "id")
+                        let seen = one.core.device_link.Picture { mime: "image/png", base64: dot.clone() }
+                        let here = "Look\n\nAttached: ${tmp.path()}/pics/dot.png\nAttached: ${tmp.path()}/linked/dot.png"
+                        assert d.with_pictures(here) == (here.clone(), [seen.clone(), seen.clone()])
+                        let (text, pictures) = d.with_pictures("Look\n\nAttached: dot.png (a File in the One App, read it with file_download, thing id ${far})")
+                        assert pictures == [seen.clone()] && text == "Look\n\nAttached: dot.png (shown here, thing id ${far})"
+                        // Not one next to this device's keys, nor a file that is gone. Those stay as they were written.
+                        let closed = "Look\n\nAttached: ${d.dir}/dot.png\nAttached: gone.png (a File in the One App, read it with file_download, thing id nope)"
+                        assert d.with_pictures(closed) == (closed.clone(), [])
+                        let _ = w.run(d, .SessionTurn { session_id: session.clone(), driver: "claude-code", prompt: here.clone() })?
+                        for _ in 0u64..100u64 { if !w.is_busy() { break }; w.pump(d, 100)? }
+                        let last = std.sys.Fs.read_text("${work}/prompt.txt")?.trim().split("\n")[2].clone()
+                        assert last.contains("\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"${dot}\"}")
 
                         // A checkout's own files stay as they are, and nothing goes in one outside the worktrees but `.agents`.
                         let repo = "${tmp.path()}/repo"
@@ -619,6 +650,57 @@ test "a session moves to a second device and back, and the server takes every fr
                         total += 2
                         assert int_at(get("/relay/transcript/head/${session}")?, "next_seq") == total.to_i64()
                     }
+                }
+            }
+        }
+    }
+}
+
+/// A fake `claude` that keeps the MCP servers it was given, its arguments, and what a command it runs has in its environment.
+priv const MCP_CLAUDE: str = "#!/bin/sh
+echo \"$$@\" > args
+sh -c env > env
+read -r setup
+read -r tools
+read -r prompt
+echo \"$$tools\" > tools
+echo '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"native-9\"}'
+echo '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_id\":\"native-9\",\"result\":\"\"}'
+"
+
+test "a session's agent gets the server's tools, and its commands get no token" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_server(tmp.path())?
+        defer one.core.server.AppServer.close(move app)
+        provide { one.core.server.Services(move app.share_core()) } {
+            provide { one.core.server.Routes(move app.share_core(), move app.share_plugins()) } {
+                let owner = std.sys.Fs.read_text("${tmp.path()}/data/owner.token")?.trim()
+                provide { LocalApi(owner.clone()), std.sys.Stdio.Capture } {
+                    let b = bench(tmp.path(), MCP_CLAUDE, "")?
+                    let w = Work.new()
+                    defer Work.stop(move w)
+                    b.ask(mut w, "Go")?
+                    let _ = b.until(mut w, { s => !s.is_running && !s.native_id.is_empty() })?
+
+                    let given = parse_json(std.sys.Fs.read_text("${b.root}/project/tools")?, "tools")?
+                    let request = given.get("request") ?? std.json.object().finish()
+                    let server = (request.get("servers") ?? std.json.object().finish()).get("one") ?? std.json.object().finish()
+                    assert text_at(request, "subtype") == "mcp_set_servers" && text_at(server, "url") == "http://127.0.0.1:8780/mcp"
+                    let bearer = text_at(server.get("headers") ?? std.json.object().finish(), "Authorization")
+                    let token = bearer.replace("Bearer ", "")
+                    // The session's own token, and never the device's.
+                    assert bearer.starts_with("Bearer ") && token.len() > 20 && token != owner
+                    for name in ["args", "env"] {
+                        let seen = std.sys.Fs.read_text("${b.root}/project/${name}")?
+                        assert !seen.is_empty() && !seen.contains(token) && !seen.contains(owner)
+                    }
+
+                    let res = http.call(.Post, "/mcp", "Authorization: ${bearer}\r\n", "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"thing_list\",\"arguments\":{}}}")
+                    let said = std.text.from_utf8_lossy(res.body.as_bytes())
+                    assert res.status == 200 && said.contains("\"isError\":false")
                 }
             }
         }

@@ -1,9 +1,7 @@
 #import "WebController.h"
+#import "Look.h"
 #import <WebKit/WebKit.h>
 #import <arpa/inet.h>
-
-/// `T1`, `T2` and `LINE` in `look.blood`.
-static UIColor *grey(int level) { return [UIColor colorWithWhite:level / 255.0 alpha:1]; }
 
 /// Where a swipe back starts, in points from the left edge.
 static const CGFloat kEdge = 24;
@@ -67,6 +65,8 @@ static NSString *const kLook = @"(() => {"
 @implementation PopSwipe
 - (BOOL)respondsToSelector:(SEL)asked { return [super respondsToSelector:asked] || (![NSStringFromSelector(asked) hasPrefix:@"_"] && [self.owner respondsToSelector:asked]); }
 - (id)forwardingTargetForSelector:(SEL)asked { (void)asked; return self.owner; }
+/// UIKit's own answer is no while its bar is hidden, which here it always is. There is always a page under this one.
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gesture { (void)gesture; return YES; }
 @end
 
 @interface WebController () <WKNavigationDelegate, WKUIDelegate, UIGestureRecognizerDelegate>
@@ -76,6 +76,12 @@ static NSString *const kLook = @"(() => {"
     NSURL *_url;
     NSString *_name;
     WKWebView *_web;
+    /// The page's name and the menu at the top, as `nav_bar` in `screens.blood` draws them.
+    UIView *_head;
+    UILabel *_title;
+    /// What the menu hangs from, right under the bar, where the name stays in sight.
+    UIButton *_menu;
+    NSLayoutConstraint *_headHeight;
     UIProgressView *_bar;
     /// Over the page when it couldn't be had.
     UIView *_failed;
@@ -136,7 +142,70 @@ static NSString *const kLook = @"(() => {"
     [_web addObserver:self forKeyPath:@"loading" options:0 context:NULL];
     _web.opaque = NO;
     [self paintCanvas:NO];
-    self.view = _web;
+    self.view = [[UIView alloc] init];
+    self.view.backgroundColor = UIColor.blackColor;
+    [self.view addSubview:_web];
+    [self addHead];
+}
+
+/// The bar at the top. It has the same height, signs and words in the same places as the one Blood draws, so nothing moves
+/// between a page of the app and this one.
+- (void)addHead {
+    _head = [[UIView alloc] init];
+    _title = [[UILabel alloc] init];
+    _title.textColor = grey(0xed);
+    _title.textAlignment = NSTextAlignmentCenter;
+    _title.accessibilityTraits = UIAccessibilityTraitHeader;
+    __weak WebController *weak = self;
+    UIButton *back = [self button:@"chevron.left" says:@"Back"];
+    [back addAction:[UIAction actionWithHandler:^(UIAction *action) { (void)action; [weak.navigationController popViewControllerAnimated:YES]; }] forControlEvents:UIControlEventPrimaryActionTriggered];
+    UIButton *more = [self button:@"ellipsis" says:@"More"];
+    [more addAction:[UIAction actionWithHandler:^(UIAction *action) { (void)action; WebController *me = weak; if (me) [me->_menu performPrimaryAction]; }] forControlEvents:UIControlEventPrimaryActionTriggered];
+    _menu = [[UIButton alloc] init];
+    _menu.showsMenuAsPrimaryAction = YES;
+    // It has no words, and `more` is what VoiceOver presses.
+    _menu.isAccessibilityElement = NO;
+    _menu.accessibilityElementsHidden = YES;
+    UIView *line = [[UIView alloc] init];
+    line.backgroundColor = grey(0x1c);
+    for (UIView *view in @[back, _title, more, line, _menu]) { view.translatesAutoresizingMaskIntoConstraints = NO; [_head addSubview:view]; }
+    [self.view addSubview:_head];
+    _head.translatesAutoresizingMaskIntoConstraints = _web.translatesAutoresizingMaskIntoConstraints = NO;
+    _headHeight = [_head.heightAnchor constraintEqualToConstant:52];
+    UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        _headHeight,
+        [_head.topAnchor constraintEqualToAnchor:safe.topAnchor],
+        [_head.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor],
+        [_head.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor],
+        [back.leadingAnchor constraintEqualToAnchor:_head.leadingAnchor constant:5.3],
+        [back.centerYAnchor constraintEqualToAnchor:_head.centerYAnchor],
+        [more.trailingAnchor constraintEqualToAnchor:_head.trailingAnchor constant:-4],
+        [more.centerYAnchor constraintEqualToAnchor:_head.centerYAnchor],
+        [_title.leadingAnchor constraintEqualToAnchor:back.trailingAnchor],
+        [_title.trailingAnchor constraintEqualToAnchor:more.leadingAnchor],
+        [_title.centerYAnchor constraintEqualToAnchor:_head.centerYAnchor],
+        [_menu.topAnchor constraintEqualToAnchor:_head.bottomAnchor],
+        [_menu.heightAnchor constraintEqualToConstant:1],
+        [_menu.leadingAnchor constraintEqualToAnchor:more.leadingAnchor],
+        [_menu.trailingAnchor constraintEqualToAnchor:more.trailingAnchor],
+        [line.topAnchor constraintEqualToAnchor:_head.bottomAnchor],
+        [line.heightAnchor constraintEqualToConstant:1],
+        [line.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [line.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [_web.topAnchor constraintEqualToAnchor:line.bottomAnchor],
+        [_web.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [_web.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [_web.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
+    ]];
+    [self sizeHead];
+    NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
+    for (NSString *name in @[UIContentSizeCategoryDidChangeNotification, UIAccessibilityBoldTextStatusDidChangeNotification]) [nc addObserver:self selector:@selector(sizeHead) name:name object:nil];
+}
+
+- (void)sizeHead {
+    _headHeight.constant = barHeight();
+    _title.font = [UIFont systemFontOfSize:16 * barScale() weight:UIFontWeightSemibold];
 }
 
 /// What shows where a page paints nothing. It is black until a page turns out to need white, so a dark one never flashes.
@@ -160,7 +229,7 @@ static NSString *const kLook = @"(() => {"
     [UIView animateWithDuration:0.2 animations:^{ self->_bar.alpha = loading ? 1 : 0; }];
 }
 
-/// The bar at the top, and the message with Retry that goes over a page that failed.
+/// How far the page is, and the message with Retry that goes over a page that failed.
 - (void)addCovers {
     UIColor *ink = grey(0xed);
     _bar = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleBar];
@@ -188,12 +257,12 @@ static NSString *const kLook = @"(() => {"
     _failed.backgroundColor = UIColor.blackColor;
     _failed.hidden = YES;
     [_failed addSubview:words];
-    [_web addSubview:_failed];
-    [_web addSubview:_bar];
+    [self.view insertSubview:_failed aboveSubview:_web];
+    [self.view addSubview:_bar];
     for (UIView *view in @[_bar, _failed, words]) view.translatesAutoresizingMaskIntoConstraints = NO;
-    UILayoutGuide *safe = _web.safeAreaLayoutGuide;
+    UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[
-        [_bar.topAnchor constraintEqualToAnchor:safe.topAnchor],
+        [_bar.topAnchor constraintEqualToAnchor:_web.topAnchor],
         [_bar.leadingAnchor constraintEqualToAnchor:_web.leadingAnchor],
         [_bar.trailingAnchor constraintEqualToAnchor:_web.trailingAnchor],
         [_bar.heightAnchor constraintEqualToConstant:2],
@@ -272,24 +341,22 @@ static NSString *const kLook = @"(() => {"
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    UINavigationBarAppearance *look = [[UINavigationBarAppearance alloc] init];
-    [look configureWithOpaqueBackground];
-    look.backgroundColor = UIColor.blackColor;
-    // As `nav_bar` in `screens.blood` draws it.
-    look.shadowColor = grey(0x1c);
-    look.titleTextAttributes = @{NSForegroundColorAttributeName: grey(0xed), NSFontAttributeName: [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold]};
-    self.navigationItem.standardAppearance = self.navigationItem.scrollEdgeAppearance = look;
-    // The system's own way back always sits on glass, unlike every other button here.
-    __weak WebController *weak = self;
-    UIBarButtonItem *back = [self button:@"chevron.left" says:@"Back"];
-    back.primaryAction = [UIAction actionWithTitle:@"" image:back.image identifier:nil handler:^(UIAction *action) { (void)action; [weak.navigationController popViewControllerAnimated:YES]; }];
-    self.navigationItem.leftBarButtonItem = back;
     [self showWhere];
     [self addCovers];
     [self load:_url];
 }
 
-- (void)load:(NSURL *)url { [_web loadRequest:[NSURLRequest requestWithURL:url]]; }
+/// A page of the person's own server is told that it's in the app, which has its name and Reload at the top already.
+- (void)load:(NSURL *)url { [_web loadRequest:[NSURLRequest requestWithURL:[self isOurs:url] ? [self say:YES in:url] : url]]; }
+
+- (NSURL *)say:(BOOL)embedded in:(NSURL *)url {
+    NSURLComponents *parts = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:YES];
+    NSMutableArray<NSURLQueryItem *> *query = [NSMutableArray array];
+    for (NSURLQueryItem *each in parts.percentEncodedQueryItems) if (![each.name isEqual:@"embedded"]) [query addObject:each];
+    if (embedded) [query addObject:[NSURLQueryItem queryItemWithName:@"embedded" value:@"1"]];
+    parts.percentEncodedQueryItems = query.count ? query : nil;
+    return parts.URL ?: url;
+}
 
 /// Gets the page a new ticket, and opens the same place in it with that.
 - (void)renewAt:(NSURL *)old {
@@ -312,7 +379,6 @@ static NSString *const kLook = @"(() => {"
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
-    [self.navigationController setNavigationBarHidden:NO animated:animated];
     [self chooseSwipe];
 }
 
@@ -333,14 +399,25 @@ static NSString *const kLook = @"(() => {"
     [self swipeAnywhere:YES];
 }
 
-/// A plain sign in the bar at the top, as big and bright as the ones Blood draws.
-- (UIBarButtonItem *)button:(NSString *)symbol says:(NSString *)label {
-    UIImage *image = [UIImage systemImageNamed:symbol withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:20]];
-    UIBarButtonItem *item = [[UIBarButtonItem alloc] initWithImage:image menu:nil];
-    item.accessibilityLabel = label;
-    item.tintColor = grey(0xed);
-    if (@available(iOS 26.0, *)) item.hidesSharedBackground = YES;
-    return item;
+/// A plain sign in the bar at the top, as big and bright as the ones Blood draws, on a circle while a finger is on it. Blood makes one of 20
+/// points as wide as UIKit does one of 17.5, and its arrow stands a point further in.
+- (UIButton *)button:(NSString *)symbol says:(NSString *)label {
+    UIButtonConfiguration *look = UIButtonConfiguration.plainButtonConfiguration;
+    look.image = [UIImage systemImageNamed:symbol];
+    look.preferredSymbolConfigurationForImage = [UIImageSymbolConfiguration configurationWithPointSize:17.5 weight:UIImageSymbolWeightRegular scale:UIImageSymbolScaleMedium];
+    look.contentInsets = NSDirectionalEdgeInsetsZero;
+    look.background.cornerRadius = 22;
+    look.cornerStyle = UIButtonConfigurationCornerStyleFixed;
+    look.baseForegroundColor = grey(0xed);
+    UIButton *button = [UIButton buttonWithConfiguration:look primaryAction:nil];
+    button.configurationUpdateHandler = ^(UIButton *each) {
+        UIButtonConfiguration *now = each.configuration;
+        now.background.backgroundColor = each.highlighted ? grey(0x1f) : UIColor.clearColor;
+        each.configuration = now;
+    };
+    button.accessibilityLabel = label;
+    [NSLayoutConstraint activateConstraints:@[[button.widthAnchor constraintEqualToConstant:44], [button.heightAnchor constraintEqualToConstant:44]]];
+    return button;
 }
 
 // One that failed is asked for by its address, because the web view may still hold the page before it.
@@ -348,7 +425,23 @@ static NSString *const kLook = @"(() => {"
     _renewed = NO;
     if (_wanted || !_web.URL) [self load:_wanted ?: _url]; else [_web reload];
 }
-- (void)safari { [UIApplication.sharedApplication openURL:_web.URL ?: _url options:@{} completionHandler:nil]; }
+- (void)safari {
+    NSURL *at = _web.URL ?: _url;
+    [UIApplication.sharedApplication openURL:[self isOurs:at] ? [self say:NO in:at] : at options:@{} completionHandler:nil];
+}
+
+- (void)copyLink {
+    UIPasteboard.generalPasteboard.URL = _web.URL ?: _url;
+    UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, @"Copied");
+}
+
+- (void)share {
+    if (self.presentedViewController) return;
+    UIActivityViewController *sheet = [[UIActivityViewController alloc] initWithActivityItems:@[_web.URL ?: _url] applicationActivities:nil];
+    // Only an iPad hangs it from something, and can't show it without.
+    sheet.popoverPresentationController.sourceView = _menu;
+    [self presentViewController:sheet animated:YES completion:nil];
+}
 
 - (UIAction *)choice:(NSString *)title symbol:(NSString *)symbol does:(void (^)(WebController *))does {
     __weak WebController *weak = self;
@@ -376,23 +469,28 @@ static NSString *siteOf(NSURL *url) {
     else if (_web.title.length) self.title = _web.title;
     else if (_settled) self.title = (ours ? nil : siteOf(at)) ?: _name;
     else if (!self.title.length) self.title = _name;
+    _title.text = self.title;
 }
 
 - (void)showWhere {
     [self showTitle];
-    NSMutableArray<UIAction *> *choices = [NSMutableArray array];
+    NSMutableArray<UIMenuElement *> *choices = [NSMutableArray array];
     if (_web.canGoBack) [choices addObject:[self choice:@"Back" symbol:@"chevron.left" does:^(WebController *me) { [me->_web goBack]; }]];
     if (_web.canGoForward) [choices addObject:[self choice:@"Forward" symbol:@"chevron.right" does:^(WebController *me) { [me->_web goForward]; }]];
     [choices addObject:[self choice:@"Reload" symbol:@"arrow.clockwise" does:^(WebController *me) { [me reload]; }]];
     [choices addObject:[self choice:@"Open in Safari" symbol:@"safari" does:^(WebController *me) { [me safari]; }]];
+    // The address of a Thing's own page has a ticket in it, which lets whoever gets it in as this person. Without one it opens for nobody.
+    if (![self isOurs:_web.URL ?: _url]) {
+        [choices addObject:[self choice:@"Copy Link" symbol:@"link" does:^(WebController *me) { [me copyLink]; }]];
+        [choices addObject:[self choice:@"Share" symbol:@"square.and.arrow.up" does:^(WebController *me) { [me share]; }]];
+    }
     if (self.remove) {
         UIAction *gone = [self choice:[NSString stringWithFormat:@"Delete '%@'", _name] symbol:@"trash" does:^(WebController *me) { [me leaveAndRemove]; }];
         gone.attributes = UIMenuElementAttributesDestructive;
-        [choices addObject:gone];
+        // Under a line of its own, away from what a thumb is after.
+        [choices addObject:[UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[gone]]];
     }
-    UIBarButtonItem *more = [self button:@"ellipsis" says:@"More"];
-    more.menu = [UIMenu menuWithChildren:choices];
-    self.navigationItem.rightBarButtonItem = more;
+    _menu.menu = [UIMenu menuWithChildren:choices];
 }
 
 /// The question comes on the page before this one, where Undo will be too.

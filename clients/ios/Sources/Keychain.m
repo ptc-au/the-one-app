@@ -26,3 +26,9 @@ BOOL keychainSetToken(NSString *server, NSString *token) {
     item[(__bridge id)kSecAttrAccessible] = (__bridge id)kSecAttrAccessibleWhenUnlockedThisDeviceOnly;
     return SecItemAdd((__bridge CFDictionaryRef)item, NULL) == errSecSuccess;
 }
+
+void keychainOpenWhileLocked(NSString *server, BOOL open) {
+    id when = (__bridge id)(open ? kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly : kSecAttrAccessibleWhenUnlockedThisDeviceOnly);
+    OSStatus done = SecItemUpdate((__bridge CFDictionaryRef)entry(server), (__bridge CFDictionaryRef)@{(__bridge id)kSecAttrAccessible: when});
+    if (done != errSecSuccess && done != errSecItemNotFound) NSLog(@"Cannot change who can read the token: %d", (int)done);
+}

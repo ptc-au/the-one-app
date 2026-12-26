@@ -17,6 +17,9 @@ pub struct PermissionRule {
     pub permission: str
     pub role: str
     pub title: str = ""
+    /// Whether an agent has it on the Things of its session's workspace when its person does. Usually agents get no more
+    /// than a member's permissions outside their own session.
+    pub agents: bool = false
 }
 
 /// One tool, served as UI RPC, a CLI command and an MCP tool.

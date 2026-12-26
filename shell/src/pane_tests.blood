@@ -285,7 +285,7 @@ test "a Thing opens here when it comes from here or above" {
     send(mut a, .OpenThing { id: "mail" })
     assert a.web.len() == 1
     send(mut a, .OpenThing { id: "groceries" })
-    assert a.areas[a.at].owner == "family" && views_here(a) == "things [web2]"
+    assert a.areas[a.at].owner == "family" && views_here(a) == "[web2]"
 }
 
 test "Share is for the session or the workspace it was pressed in" {

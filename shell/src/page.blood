@@ -94,6 +94,8 @@ pub struct Reading { open: Vec<str>, full: Vec<(str, Tool)>, widths: Widths, hal
     alone: bool = false
     /// The approval that the chat's card asks for right now.
     card: Option<Approval> = .None
+    /// Whether the person can open a folder that a computer keeps closed.
+    can_allow: bool = false
 }
 
 fn Reading.whole(r: Reading, session: str, id: str, t: Tool) -> Tool {
@@ -115,10 +117,10 @@ pub fn lay_session(s: Session, w: f32, rev: u64, r: Reading) -> Page {
         let to = i
         while to < s.turns.len() && !is_said(s.turns[to]) { to += 1 }
         let last = if to < s.turns.len() || !s.is_running() { answer_at(s, i, to) } else { i }
-        // It is over, so what matters are its answers. The way to each of them is one row.
+        // It is over, so what it did between two things it said is one row. What it said always stays in sight.
         while i < last {
             let end = i
-            while end < last && !is_reply(s, i, end, last) { end += 1 }
+            while end < last && s.turns[end].kind != "text" { end += 1 }
             if pieces_in(s, i, end) >= 2 {
                 let key = "turn:${s.turns[i].id}"
                 let open = r.open.contains(key)
@@ -135,8 +137,10 @@ pub fn lay_session(s: Session, w: f32, rev: u64, r: Reading) -> Page {
     if !s.live_text.is_empty() { sheet.answer(r.widths, "live", s.live_text, false) }
     for h in 0..s.helpers.len() { sheet.add("helper-$h", .Helper { i: h }, 0.0, w, 38.0, [], if h == 0 { 14.0 } else { 6.0 }) }
     // One failure is one card: the last message is already it.
-    if !s.error.is_empty() && !(!s.turns.is_empty() && s.turns[s.turns.len() - 1].kind == "error") { sheet.alert(r.widths, "error", s.error, !s.is_running()) }
+    if !s.error.is_empty() && !(!s.turns.is_empty() && s.turns[s.turns.len() - 1].kind == "error") { sheet.alert(r.widths, "error", s.error, !s.is_running(), r.can_allow && !s.closed_folder.is_empty()) }
     if s.is_working() && (r.alone || !(s.status == "queued" && !s.queued.is_empty())) { sheet.add("working", .Working, 0.0, w, 24.0, [], 14.0) }
+    // The turn is over, but something it started still runs.
+    if !s.is_running() && s.active_helpers > 0 { sheet.add("background", .Background, 0.0, w, 30.0, [], 14.0) }
     for n in 0..s.queued.len() { sheet.add("queued-${s.queued[n].id}", .Queued { i: n }, 0.0, w, 36.0, [], if n == 0 { 14.0 } else { 6.0 }) }
     sheet.page
 }
@@ -152,34 +156,6 @@ fn answer_at(s: Session, a: u64, b: u64) -> u64 {
         if s.turns[i].kind == "error" { return a }
     }
     at
-}
-
-/// How long after its last words an agent is surely done with them. Its next tool comes much sooner.
-const DONE_MS: u64 = 10_000
-
-/// Whether text `n` was the answer of a turn that had ended, before something in the background woke the agent again. What
-/// it says between its tools isn't: that text has its next tool right after it. `from` is where the stretch begins.
-fn is_reply(s: Session, from: u64, n: u64, to: u64) -> bool {
-    if s.turns[n].kind != "text" { return false }
-    let next = n + 1
-    while next < s.turns.len() && (s.turns[next].kind == "approval" || s.turns[next].kind == "notice") { next += 1 }
-    if next > to || next >= s.turns.len() { return false }
-    let after = s.turns[next]
-    if after.tool is .Some(t) && is_report(s, next, t) { return true }
-    // Without a report it takes something that was left in the background, and new thoughts or a long wait after the text.
-    let left = false
-    let start = from
-    while start > 0 && !is_said(s.turns[start - 1]) { start -= 1 }
-    for i in start..n { if s.turns[i].tool is .Some(t) && (t.kind == "agent" || t.input.contains("run_in_background")) { left = true } }
-    left && (after.kind == "thinking" || after.kind == "text" || (s.turns[n].at > 0 && after.at >= s.turns[n].at + DONE_MS))
-}
-
-/// Whether the tool of message `n` is the report of a helper that began before it.
-fn is_report(s: Session, n: u64, t: Tool) -> bool {
-    if t.call_id.ends_with(REPORT) { return true }
-    let i = n
-    while i > 0 && !is_said(s.turns[i - 1]) { i -= 1; if s.turns[i].tool is .Some(o) && t.reports_on(o) { return true } }
-    false
 }
 
 /// How many rows a stretch of messages takes: runs of tools, thoughts and texts.
@@ -205,7 +181,7 @@ fn Sheet.turns(mut sheet: Sheet, s: Session, a: u64, b: u64, r: Reading, flat: b
         i += 1
         match t.kind {
             "thinking" => sheet.thought(r, t.id, t.text, false)
-            "error" => sheet.alert(r.widths, t.id, t.text, i == s.turns.len() && !s.is_running())
+            "error" => sheet.alert(r.widths, t.id, t.text, i == s.turns.len() && !s.is_running(), r.can_allow && !s.closed_folder.is_empty())
             "notice" => sheet.text(r.widths, t.id, t.text, 0.0, sheet.page.w, 12.5, 18.0, T2, 12.0)
             // The answer to one is on the tool it was about.
             "approval" => ()
@@ -214,18 +190,39 @@ fn Sheet.turns(mut sheet: Sheet, s: Session, a: u64, b: u64, r: Reading, flat: b
     }
 }
 
+/// How tall a file on a bubble is, and one that is a picture.
+const SENT_FILE: f32 = 28.0
+pub const SENT_PIC: f32 = 56.0
+
 fn Sheet.bubble(mut s: Sheet, widths: Widths, id: str, text: str) {
     let most = std.num.min(s.page.w * 0.86, 560.0)
+    let (said, with) = take_apart(text)
+    if said == ONLY_FILES && !with.is_empty() { said = "" }
     let f = Flow.new(0.0, most - 28.0, PROSE_LINE)
     f.typed = true
-    f.words(mut s.page.plain, widths, [Piece { text: text.replace("\t", "    "), size: PROSE }])
+    if !said.is_empty() { f.words(mut s.page.plain, widths, [Piece { text: said.replace("\t", "    "), size: PROSE }]) }
     s.page.plain.push("\n\n")
     let wide: f32 = 0.0
     for l in f.lines { let sum: f32 = 0.0; for r in l.runs { sum += r.w }; wide = std.num.max(wide, sum) }
+    let files: Vec<Sent> = []
+    let tall = if said.is_empty() { 0.0 } else { f.y + 8.0 }
+    let (x1, y1, row) = (0.0f32, tall, 0.0f32)
+    // Beside a picture, a file is as tall as that.
+    let h: f32 = if with.any({ t => is_picture(t.path) }) { SENT_PIC } else { SENT_FILE }
+    for t in with {
+        let pic = is_picture(t.path)
+        let need = std.num.min(widths.of(t.name, 12.5, SANS).ceil() + (if pic { SENT_PIC + 14.0 } else { 44.0 }), most - 28.0)
+        if x1 > 0.0 && x1 + need > most - 28.0 { x1 = 0.0; y1 += row + 6.0; row = 0.0 }
+        files.push(Sent { name: t.name.clone(), path: t.path.clone(), x: x1 + 14.0, y: y1 + 8.0, w: need, h })
+        x1 += need + 6.0
+        row = std.num.max(row, h)
+        wide = std.num.max(wide, x1 - 8.0)
+    }
+    let under = if files.is_empty() { f.y + 16.0 } else { y1 + row + 18.0 }
     let w = std.num.min(wide.ceil() + 30.0, most)
     for l in mut f.lines { l.x = 14.0; l.y += 8.0; l.w = w - 28.0 }
     let x = (s.page.w - w).floor()
-    s.add(id, .Bubble { x }, x, w, f.y + 16.0, f.lines, 24.0)
+    s.add(id, .Bubble { x, files }, x, w, under, f.lines, 24.0)
     s.gap = 18.0
 }
 
@@ -253,15 +250,21 @@ pub fn plain_error(text: str) -> str {
     if said.is_empty() { text.clone() } else { said }
 }
 
-fn Sheet.alert(mut s: Sheet, widths: Widths, id: str, text: str, retry: bool) {
+/// In an alert narrower than this, "Allow folder" goes under the words.
+pub const ALLOW_BELOW: f32 = 320.0
+
+fn Sheet.alert(mut s: Sheet, widths: Widths, id: str, text: str, retry: bool, can_allow: bool) {
+    let allow = retry && can_allow
+    let below = allow && s.page.w < ALLOW_BELOW
+    let button = if !retry || below { 0.0 } else if allow { 116.0 } else { 78.0 }
     let said = plain_error(text)
     let raw = if said == text { "" } else { text.clone() }
-    let f = Flow.new(38.0, s.page.w - 38.0 - 14.0 - (if retry { 78.0 } else { 0.0 }) - (if raw.is_empty() { 0.0 } else { 32.0 }), 19.0)
+    let f = Flow.new(38.0, s.page.w - 38.0 - 14.0 - button - (if raw.is_empty() { 0.0 } else { 32.0 }), 19.0)
     f.words(mut s.page.plain, widths, [Piece { text: said, size: 13.0 }])
     s.page.plain.push("\n\n")
     for l in mut f.lines { l.y += 12.0 }
     let w = s.page.w
-    s.add(id, .Alert { retry, raw }, 0.0, w, std.num.max(f.y + 24.0, 44.0), f.lines, 14.0)
+    s.add(id, .Alert { retry, allow, raw }, 0.0, w, std.num.max(f.y + 24.0, 44.0) + (if below { 34.0 } else { 0.0 }), f.lines, 14.0)
 }
 
 fn Sheet.fold(mut s: Sheet, from: Session, a: u64, b: u64, key: str, open: bool, r: Reading) {
@@ -283,6 +286,8 @@ fn tool_of(from: Session, i: u64, r: Reading) -> Tool {
 
 /// Whether the tool in turn `i` is what an open approval is about.
 fn Session.awaits(s: Session, i: u64) -> bool {
+    // With an answer to give for every call that is open, none of them runs yet.
+    if s.turns[i].tool is .Some(t) && t.status == "running" && s.approvals.len() >= [n for n in 0..s.turns.len() if s.turns[n].tool is .Some(x) && x.status == "running"].len() { return true }
     let named: Vec<u64> = []
     let unnamed: u64 = 0
     for x in s.approvals { match s.turn_of(x) { .Some(n) if !named.contains(n) => named.push(n), _ => unnamed += 1 } }

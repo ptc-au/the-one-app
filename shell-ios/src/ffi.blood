@@ -47,6 +47,9 @@ pub fn blood_ios_lowers(handle: u64) -> bool { phone_lowers(handle) }
 @export("blood_ios_holds")
 pub fn blood_ios_holds(handle: u64, x: i32, y: i32) -> bool { phone_holds(handle, x, y) }
 
+@export("blood_ios_coasts")
+pub fn blood_ios_coasts(handle: u64, x: i32, y: i32) -> bool { phone_coasts(handle, x, y) }
+
 @export("blood_ios_turn")
 pub fn blood_ios_turn(handle: u64) -> u32 { phone_turn(handle) }
 
@@ -55,3 +58,9 @@ pub fn blood_ios_thumb(handle: u64, mut out: [u8]) -> u64 { phone_thumb(handle, 
 
 @export("blood_ios_safe")
 pub fn blood_ios_safe(server: [u8]) -> bool { safe_for_secrets(std.text.from_utf8_lossy(server)) }
+
+@export("blood_ios_sheets")
+pub fn blood_ios_sheets(handle: u64) -> u32 { phone_sheets(handle) }
+
+@export("blood_ios_alerts")
+pub fn blood_ios_alerts(was: [u8], snapshot: [u8], mut out: [u8]) -> u64 { give(alerts(std.text.from_utf8_lossy(was), std.text.from_utf8_lossy(snapshot)), mut out) }

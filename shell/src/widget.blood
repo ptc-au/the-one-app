@@ -130,7 +130,7 @@ pub fn draw_widgets(a: App, mut v: ui.View<Msg>) {
         if a.widgets_state() is .Some(word) { state_card(mut v, word) }
         let waiting: u64 = 0
         for i in 0..a.world.widgets.len() {
-            if a.world.widgets[i].id.starts_with(COPY) { continue }
+            if a.world.widgets[i].id.starts_with(COPY) || a.world.needs_mac(i) { continue }
             if needs_setup(a.world.widgets[i].layout) { waiting += 1 } else { card(mut v, a, i, WIDGETS_W - 24.0) }
         }
         if waiting > 0 { setup_row(mut v, waiting, waiting == a.world.widgets_once()) }
@@ -152,7 +152,7 @@ fn state_card(mut v: ui.View<Msg>, word: str) {
 }
 
 /// How many widgets there are, without the copies for Home.
-fn World.widgets_once(w: World) -> u64 { let n: u64 = 0; for x in w.widgets { if !x.id.starts_with(COPY) { n += 1 } }; n }
+fn World.widgets_once(w: World) -> u64 { let n: u64 = 0; for i in 0..w.widgets.len() { if !w.widgets[i].id.starts_with(COPY) && !w.needs_mac(i) { n += 1 } }; n }
 
 /// One line for all the widgets that can't show anything yet. How to set each of them up is on Home, in the app.
 fn setup_row(mut v: ui.View<Msg>, n: u64, all: bool) {
@@ -173,6 +173,14 @@ pub fn needs_setup(layout: std.json.Value) -> bool {
     if !tries || said.contains("again") { return false }
     for words in ["not connected", "not set up", "connect google", "connect github", "choose your mac", "choose a repo", "ask any agent to set up", "allow access to"] { if said.contains(words) { return true } }
     false
+}
+
+/// Whether a widget can only be set up on a Mac, and there is none. Nothing the person does here would help, so it stays away.
+pub fn World.needs_mac(w: World, i: u64) -> bool {
+    if w.devices.find_index({ d => d.os == "macos" }) is .Some(_) || !needs_setup(w.widgets[i].layout) { return false }
+    let (said, tries) = ("", false)
+    gather(w.widgets[i].layout, 0, mut said, mut tries)
+    said.contains("your mac")
 }
 
 /// All that a widget says in small letters, and whether it has a button to try again.

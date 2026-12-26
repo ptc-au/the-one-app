@@ -89,7 +89,7 @@ test "claude's questions are asked in every mode, and answered in its own form" 
     let line = r#"{"type":"control_request","request_id":"q1","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"question":"Which \"db\"?","header":"DB","options":[{"label":"SQLite","description":"Small"},{"label":"Postgres"}],"multiSelect":false},{"question":"Extras?","header":"More","options":[{"label":"A"},{"label":"B"}],"multiSelect":true}]}}}"#
     let raw = r#"[{"question":"Which \"db\"?","header":"DB","options":[{"label":"SQLite","description":"Small"},{"label":"Postgres"}],"multiSelect":false},{"question":"Extras?","header":"More","options":[{"label":"A"},{"label":"B"}],"multiSelect":true}]"#
     let shown = r#"[{"question":"Which \"db\"?","header":"DB","options":[{"label":"SQLite","description":"Small"},{"label":"Postgres","description":""}],"multi_select":false},{"question":"Extras?","header":"More","options":[{"label":"A","description":""},{"label":"B","description":""}],"multi_select":true}]"#
-    for mode in ["full-access", "auto", "approval-required", "plan"] {
+    for mode in ["full-access", "auto", "approval-required"] {
         let d = DriverParser.new(DriverRequest { mode: .Some(mode.clone()), ..ask(.Claude) })
         let step = d.feed(line)
         assert step.events == [.QuestionRequest { request_id: "q1", questions_json: shown.clone() }] && step.replies.is_empty()
@@ -115,18 +115,19 @@ test "claude's options" {
     assert plain.program == "claude"
     assert plain.args == [
         "-p", "--output-format", "stream-json", "--verbose", "--input-format", "stream-json", "--thinking=adaptive",
-        "--thinking-display=summarized", "--permission-prompt-tool=stdio", "--include-partial-messages",
+        "--thinking-display=summarized", "--permission-prompt-tool=stdio", "--include-partial-messages", "--replay-user-messages",
         "--permission-mode=default",
     ]
     assert plain.env == [("CLAUDE_CODE_ENTRYPOINT", .Some("sdk-ts")), ("NODE_OPTIONS", .None)]
     let full = DriverRequest { effort: .Some("xhigh"), model: .Some("m"), mode: .Some("full-access"), resume_id: .Some("c1"), ..ask(.Claude) }
     let args = full.launch()?.args
-    assert args.view_of()[10..args.len()] == ["--effort=xhigh", "--model=m", "--permission-mode=bypassPermissions", "--allow-dangerously-skip-permissions", "--resume=c1"]
-    for (mode, flag) in [("approval-required", "default"), ("manual", "default"), ("default", "default"), ("auto-accept-edits", "acceptEdits"), ("auto", "auto"), ("plan", "plan")] {
+    assert args.view_of()[11..args.len()] == ["--effort=xhigh", "--model=m", "--permission-mode=bypassPermissions", "--allow-dangerously-skip-permissions", "--resume=c1"]
+    for (mode, flag) in [("approval-required", "default"), ("manual", "default"), ("default", "default"), ("auto-accept-edits", "acceptEdits"), ("auto", "auto")] {
         let args = DriverRequest { mode: .Some(mode.clone()), ..ask(.Claude) }.launch()?.args
         assert args.contains("--permission-mode=$flag") && !args.contains("--allow-dangerously-skip-permissions")
     }
     assert (try DriverRequest { effort: .Some("huge"), ..ask(.Claude) }.launch()) is .Err(.InvalidArgument { .. })
+    for kind in [DriverKind.Claude, .Codex, DriverKind.opencode(), DriverKind.antigravity()] { assert (try DriverRequest { mode: .Some("plan"), ..ask(kind.clone()) }.launch()) is .Err(.InvalidArgument { .. }) }
 }
 
 const CODEX_READY: str = r#"{"id":1,"result":{"userAgent":"one"}}"#
@@ -154,7 +155,6 @@ test "codex is set up and prompted" {
         ("default", "untrusted", "read-only", "user"),
         ("manual", "untrusted", "read-only", "user"),
         ("approval-required", "untrusted", "read-only", "user"),
-        ("plan", "untrusted", "read-only", "user"),
         ("auto-accept-edits", "on-request", "workspace-write", "user"),
         ("auto", "on-request", "workspace-write", "auto_review"),
         ("full-access", "never", "danger-full-access", "user"),
@@ -322,7 +322,6 @@ test "opencode gets its permissions from the environment" {
     for (mode, shell, edit) in [
         ("default", "ask", "ask"),
         ("approval-required", "ask", "ask"),
-        ("plan", "ask", "ask"),
         ("auto-accept-edits", "ask", "allow"),
         ("auto", "ask", "ask"),
         ("full-access", "allow", "allow"),
@@ -336,7 +335,7 @@ test "opencode gets its permissions from the environment" {
 const OPENCODE_OPTIONS: str = r#""configOptions":[{"id":"model","category":"model"},{"id":"effort","category":"thought_level"},{"id":"mode","category":"mode"}]"#
 
 test "opencode is given a model, effort and mode in turn" {
-    let request = DriverRequest { model: .Some("go/m"), effort: .Some("high"), mode: .Some("plan"), instructions: .Some("Be brief"), ..ask(DriverKind.opencode()) }
+    let request = DriverRequest { model: .Some("go/m"), effort: .Some("high"), mode: .Some("auto"), instructions: .Some("Be brief"), ..ask(DriverKind.opencode()) }
     let d = DriverParser.new(request)
     let _ = d.feed(ACP_READY)
     let step = d.feed("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"sessionId\":\"o1\",$OPENCODE_OPTIONS}}")
@@ -344,7 +343,7 @@ test "opencode is given a model, effort and mode in turn" {
     let step = d.feed("{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{$OPENCODE_OPTIONS}}")
     assert step.replies == [r#"{"jsonrpc":"2.0","id":4,"method":"session/set_config_option","params":{"sessionId":"o1","configId":"effort","value":"high"}}"#]
     let step = d.feed("{\"jsonrpc\":\"2.0\",\"id\":4,\"result\":{$OPENCODE_OPTIONS}}")
-    assert step.replies == [r#"{"jsonrpc":"2.0","id":5,"method":"session/set_config_option","params":{"sessionId":"o1","configId":"mode","value":"plan"}}"#]
+    assert step.replies == [r#"{"jsonrpc":"2.0","id":5,"method":"session/set_config_option","params":{"sessionId":"o1","configId":"mode","value":"build"}}"#]
     let step = d.feed(r#"{"jsonrpc":"2.0","id":5,"result":{}}"#)
     assert step.replies == [r#"{"jsonrpc":"2.0","id":6,"method":"session/prompt","params":{"sessionId":"o1","prompt":[{"type":"text","text":"Be brief"},{"type":"text","text":"say \"hi\""}]}}"#]
 
@@ -440,7 +439,6 @@ test "antigravity gets its instructions, thinking level and mode" {
         ("auto-accept-edits", "accept-edits"),
         ("auto", "auto"),
         ("full-access", "default"),
-        ("plan", "plan"),
     ] {
         let d = DriverParser.new(DriverRequest { mode: .Some(mode.clone()), ..ask(DriverKind.antigravity()) })
         let _ = d.feed(ACP_READY)
@@ -492,7 +490,7 @@ test "full access answers an ACP agent without asking" {
         }
     }
     // Every other mode leaves a command to the person.
-    for mode in ["default", "approval-required", "auto-accept-edits", "auto", "plan"] {
+    for mode in ["default", "approval-required", "auto-accept-edits", "auto"] {
         let d = acp_in_mode(DriverKind.antigravity(), mode, AGY_MODES)
         let step = d.feed(permission(AGY_COMMAND, ACP_ALLOW_OR_DENY))
         assert step.replies.is_empty()
@@ -691,7 +689,7 @@ const CLAUDE_RESULT: str = r#"{"type":"result","subtype":"success","is_error":fa
 test "claude rests while its helpers work, wakes for their reports, and takes another prompt" {
     let d = DriverParser.new(ask(.Claude))
     assert feed_all(mut d, HELPER_STARTS) == [.Started { native_id: "c1" }, .ToolEnd { tool_id: "t1", output: "Working in the background.", is_error: false, exit_code: .None, files_json: "[]" }]
-    assert d.prompt("Too early") is .None
+    assert d.prompt("Too early", []) is .None
     assert d.feed(CLAUDE_RESULT).events == [.Done { resume_id: "c1" }]
     assert d.resting && !d.is_finished() && d.background == 2
     // What the helper itself says and uses stays out. Its report doesn't.
@@ -703,9 +701,9 @@ test "claude rests while its helpers work, wakes for their reports, and takes an
     ]
     assert d.feed(r#"{"type":"system","subtype":"task_notification","task_id":"b1","tool_use_id":"t2","status":"completed","summary":"Background command done","session_id":"c1"}"#).is_quiet()
     let _ = d.feed(r#"{"type":"stream_event","event":{"type":"message_start"},"session_id":"c1"}"#)
-    assert !d.resting && d.prompt("Not now") is .None
+    assert !d.resting && d.prompt("Not now", []) is .None
     assert d.feed(CLAUDE_RESULT).events == [.Done { resume_id: "c1" }] && d.resting
-    assert d.prompt("Say \"hi\"") == .Some(r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Say \"hi\""}]}}"#) && !d.resting
+    assert d.prompt("Say \"hi\"", []) == .Some(r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Say \"hi\""}]}}"#) && !d.resting
     // Its last task ended, and still something may wake it.
     let _ = d.feed(r#"{"type":"system","subtype":"background_tasks_changed","tasks":[],"session_id":"c1"}"#)
     assert d.feed(CLAUDE_RESULT).events.len() == 1 && d.resting && d.background == 0
@@ -886,4 +884,139 @@ test "a turn runs through a real process" {
         let request = DriverRequest { cwd: root.clone(), ..ask(DriverKind.opencode()) }
         assert try { let _ = run_turn(policy, request, true)?; false } catch { HostError.ProgramNotAllowed { .. } => true, _ => false }
     }
+}
+
+/// What Claude Code 2.1.354 sends first when it goes on with a session whose background command was stopped, cut down.
+const STOPPED_TASK: [str; 3] = [
+    r#"{"type":"system","subtype":"task_notification","task_id":"b1","tool_use_id":"t2","status":"stopped","summary":"Background command stopped","reason":"unfinished_at_resume","session_id":"c1"}"#,
+    r#"{"type":"system","subtype":"init","session_id":"c1"}"#,
+    TASK_RESULT,
+]
+const TASK_RESULT: str = r#"{"type":"result","subtype":"success","is_error":false,"num_turns":0,"stop_reason":null,"result":"","origin":{"kind":"task-notification"},"session_id":"c1"}"#
+/// Claude takes up the person's prompt.
+const PROMPT_TAKEN: str = r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"say \"hi\""}]},"isReplay":true,"session_id":"c1"}"#
+const SAYS_HI: str = r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"hi"}},"session_id":"c1"}"#
+
+test "news of a stopped background task doesn't end the turn of the next prompt" {
+    let d = DriverParser.new(DriverRequest { resume_id: .Some("c1"), ..ask(.Claude) })
+    assert feed_all(mut d, STOPPED_TASK) == [.Started { native_id: "c1" }]
+    assert !d.is_finished() && !d.resting
+    assert feed_all(mut d, [PROMPT_TAKEN.clone(), SAYS_HI.clone()]) == [.Delta { text: "hi" }]
+    assert d.feed(CLAUDE_RESULT).events == [.Done { resume_id: "c1" }] && d.is_finished()
+
+    // The same for a prompt to a Claude that stayed.
+    let stayed = DriverParser.new(ask(.Claude))
+    let _ = feed_all(mut stayed, HELPER_STARTS)
+    let _ = feed_all(mut stayed, [PROMPT_TAKEN.clone(), CLAUDE_RESULT.clone()])
+    assert stayed.prompt("Go on", []).is_some()
+    assert stayed.feed(TASK_RESULT).is_quiet() && !stayed.resting
+    assert feed_all(mut stayed, [PROMPT_TAKEN.clone(), SAYS_HI.clone(), CLAUDE_RESULT.clone()]) == [.Delta { text: "hi" }, .Done { resume_id: "c1" }]
+
+    // Claude can take the prompt up inside the turn about the task. Then that turn's end is the prompt's too.
+    let merged = DriverParser.new(ask(.Claude))
+    let notice = r#"{"type":"user","message":{"role":"user","content":"<task-notification>done</task-notification>"},"isReplay":true,"session_id":"c1"}"#
+    assert merged.feed(notice).events == [.Started { native_id: "c1" }] && merged.feed(TASK_RESULT).is_quiet()
+    assert feed_all(mut merged, [PROMPT_TAKEN.clone(), TASK_RESULT.clone()]) == [.Done { resume_id: "c1" }]
+
+    // Someone who presses Stop doesn't wait for the prompt's own turn.
+    let stopped = DriverParser.new(ask(.Claude))
+    let _ = stopped.interrupt()
+    assert feed_all(mut stopped, STOPPED_TASK) == [.Started { native_id: "c1" }, .Done { resume_id: "c1" }]
+}
+
+test "agents get the MCP server over stdin" {
+    let server = McpServer { name: "one", url: "http://here/mcp", token: "agent-secret" }
+    let bearer = "Bearer agent-secret"
+    for kind in [DriverKind.claude(), DriverKind.codex(), DriverKind.opencode(), DriverKind.antigravity()] {
+        let launch = DriverRequest { mcp: .Some(server.clone()), ..ask(kind.clone()) }.launch()?
+        // Other people on the computer can read the arguments, and everything the agent runs gets the environment.
+        assert launch == ask(kind.clone()).launch()?
+    }
+    let claude = DriverParser.new(DriverRequest { mcp: .Some(server.clone()), ..ask(.Claude) }).opening().split("\n")
+    assert claude[1] == r#"{"type":"control_request","request_id":"mcp","request":{"subtype":"mcp_set_servers","servers":{"one":{"type":"http","url":"http://here/mcp","headers":{"Authorization":"Bearer agent-secret"}}}}}"#
+    assert claude[2].contains(r#""type":"user""#) && claude.len() == 4
+
+    for resume_id in [Option<str>.None, .Some("x1")] {
+        let codex = DriverParser.new(DriverRequest { mcp: .Some(server.clone()), resume_id: resume_id.clone(), ..ask(.Codex) })
+        assert codex.feed(CODEX_READY).replies[1].ends_with(r#","config":{"mcp_servers.one":{"url":"http://here/mcp","http_headers":{"Authorization":"Bearer agent-secret"}}}}}"#)
+    }
+
+    let ready = r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"mcpCapabilities":{"http":true}}}}"#
+    for kind in [DriverKind.opencode(), DriverKind.antigravity()] {
+        for resume_id in [Option<str>.None, .Some("old")] {
+            let request = DriverRequest { mcp: .Some(server.clone()), resume_id: resume_id.clone(), ..ask(kind.clone()) }
+            let d = DriverParser.new(request.clone())
+            assert d.feed(ready).replies[0].contains(r#""mcpServers":[{"type":"http","name":"one","url":"http://here/mcp","headers":[{"name":"Authorization","value":"Bearer agent-secret"}]}]"#)
+            // An agent that can't take one still works, without it.
+            let without = DriverParser.new(request)
+            let reply = without.feed(ACP_READY).replies[0].clone()
+            assert reply.contains(r#""mcpServers":[]"#) && !reply.contains(bearer)
+        }
+    }
+}
+
+test "codex asks before it calls an MCP tool" {
+    let line = r#"{"id":0,"method":"mcpServer/elicitation/request","params":{"threadId":"x1","serverName":"one","mode":"form","_meta":{"codex_approval_kind":"mcp_tool_call","tool_name":"file_read","tool_params":{"name":"a.md"}},"message":"Allow?"}}"#
+    for (approved, reply) in [(true, r#"{"id":0,"result":{"action":"accept","content":{}}}"#), (false, r#"{"id":0,"result":{"action":"decline"}}"#)] {
+        let d = codex_at_work()
+        let events = d.feed(line).events
+        assert events.len() == 1 && events[0] is .ApprovalRequest { tool, kind, .. } && tool == "one.file_read" && kind == "mcp"
+        assert d.answer("0", approved) == .Some(reply.clone())
+    }
+    // A server that wants something else typed in gets a no.
+    let d = codex_at_work()
+    let other = d.feed(r#"{"id":1,"method":"mcpServer/elicitation/request","params":{"threadId":"x1","serverName":"other","mode":"form","message":"Your name?"}}"#)
+    assert other.events.is_empty() && other.replies[0].contains("Method not found")
+}
+
+test "an attached PNG goes to each agent as a picture, and other files stay text" {
+    provide { std.sys.Host, std.os.Libc } {
+        let t = std.r#test.TempDir.with_prefix("one-pictures")?
+        defer std.r#test.TempDir.close(move t)?
+        let policy = test_policy(t)?
+        let root = policy.roots[0].clone()
+        let png = image.png_encode(image.Image { w: 2, h: 1, pixels: [255, 0, 0, 255, 0, 0, 255, 255] })?
+        std.sys.Fs.write("$root/plan.png", png)?
+        std.sys.Fs.write("$root/notes.png", std.bytes.of_str("only text"))?
+        let prompt = "What is this?\n\nAttached: $root/plan.png\nAttached: $root/notes.png\nAttached: $root/gone.png\nAttached: a b.png (a File in the One App, read it with file_download, thing id 01-a)"
+        assert attached_to(prompt) == [.File { path: "$root/plan.png" }, .File { path: "$root/notes.png" }, .File { path: "$root/gone.png" }, .Thing { id: "01-a", name: "a b.png" }]
+        assert without_advice(prompt, "01-a").ends_with("Attached: a b.png (shown here, thing id 01-a)")
+        for none in ["", "Attached: later", "Attached: /a.png\nis what I said"] { assert attached_to(none).is_empty() }
+
+        let pictures: Vec<Picture> = []
+        for a in attached_to(prompt) { if a is .File { path } && picture_at(policy, path) is .Some(p) { pictures.push(p) } }
+        let data = std.enc.base64_str(png, std.enc.Base64.Standard)
+        assert pictures == [Picture { mime: "image/png", base64: data.clone() }]
+
+        // Claude Code takes it in the message itself, first and later on.
+        let block = "{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"$data\"}}"
+        let said = "\"message\":{\"role\":\"user\",\"content\":[$block,{\"type\":\"text\",\"text\":${json_text(prompt)}}]}"
+        assert DriverParser.new(DriverRequest { prompt: prompt.clone(), pictures: pictures.clone(), ..ask(.Claude) }).opening().contains(said)
+        assert claude_prompt(prompt, pictures).contains(said)
+
+        let codex = DriverParser.new(DriverRequest { pictures: pictures.clone(), ..ask(.Codex) })
+        let _ = codex.feed(CODEX_READY)
+        assert codex.feed(CODEX_THREAD).replies[0].contains("\"input\":[{\"type\":\"image\",\"url\":\"data:image/png;base64,$data\"},{\"type\":\"text\"")
+
+        // An ACP agent only gets it when it says it takes pictures.
+        for sees in [true, false] {
+            let d = DriverParser.new(DriverRequest { pictures: pictures.clone(), ..ask(DriverKind.acp("agent", [])) })
+            let _ = d.feed("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"agentCapabilities\":{\"promptCapabilities\":{\"image\":$sees}}}}")
+            let sent = d.feed(r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"a1"}}"#).replies[0].clone()
+            assert sent.contains("\"prompt\":[{\"type\":\"image\",\"mimeType\":\"image/png\",\"data\":\"$data\"},{\"type\":\"text\"") == sees && sent.contains("\"image\"") == sees
+        }
+
+        // A picture outside the folders of the policy, or behind a link, stays closed.
+        std.sys.Fs.write("${t.path()}/out.png", png)?
+        std.sys.Fs.symlink("${t.path()}/out.png", "$root/link.png")?
+        for path in ["${t.path()}/out.png", "$root/link.png", root.clone()] { assert picture_at(policy, path) is .None }
+    }
+}
+
+test "a picture that is too big for a model gets smaller" {
+    let wide = image.Image { w: 3000, h: 10, pixels: [((i / 4) % 251).to_u8() for i in 0..120_000u64] }
+    let .Some(p) = picture_in(image.png_encode(wide)?) else { assert false; return }
+    let small = image.decode(std.enc.base64_decode_vec(std.bytes.of_str(p.base64), std.enc.Base64.Standard)?, image.Caps {})?
+    assert small.w == 2000 && small.h == 7
+    assert picture_in(image.bmp_encode(image.Image { w: 1, h: 1, pixels: [1, 2, 3, 255] })?) is .None
 }

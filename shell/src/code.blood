@@ -1,0 +1,525 @@
+/// The Code tab: the changes in a checkout with a way to commit them, or its files with an editor.
+namespace one.shell
+
+/// How long between two looks at a checkout, here and on another computer, and at the list of its files.
+const DIFF_NS: u64 = 2_000_000_000
+const FAR_NS: u64 = 5_000_000_000
+const PATHS_NS: u64 = 10_000_000_000
+/// An answer that takes longer than this isn't waited for any more.
+const LOST_NS: u64 = 30_000_000_000
+
+pub fn Repo.is_dirty(d: Repo) -> bool { d.loaded && d.code.text != d.base }
+
+fn App.ask_repo(mut a: App, n: u64, move what: RepoWhat) { a.todo.push(.Repo { ask: RepoAsk { repo: a.repos[n].dir.clone(), what: move what } }) }
+
+/// Looks again at every checkout on screen, when it is time.
+pub fn App.follow_repos(mut a: App, now: u64) {
+    for (_, view) in a.areas[a.at].visible() {
+        let .Diff { repo } = view else { continue }
+        let .Some(n) = a.repo_ix(repo) else { continue }
+        let every = if far_session(repo).is_empty() { DIFF_NS } else { FAR_NS }
+        if a.repos[n].asked_at > 0 && now - a.repos[n].asked_at < (if a.repos[n].asking { LOST_NS } else { every }) { continue }
+        a.repos[n].asked_at = now
+        a.repos[n].asking = true
+        a.ask_repo(n, .Changes)
+        if !a.repos[n].files_on { continue }
+        if a.repos[n].paths_at == 0 || now - a.repos[n].paths_at >= PATHS_NS { a.repos[n].paths_at = now; a.ask_repo(n, .Files) }
+        if a.repos[n].loaded && !a.repos[n].saving { let path = a.repos[n].file.clone(); a.ask_repo(n, .Read { path }) }
+    }
+}
+
+/// Something came back about a checkout.
+pub fn App.repo_said(mut a: App, move said: RepoSaid) {
+    if said.what is .Files && said.problem.is_empty() { for x in mut a.listings { if x.repo == said.repo { x.paths = said.paths.clone() } } }
+    let .Some(n) = a.repo_ix(said.repo) else { return }
+    let RepoSaid { what, problem, branch, branches, files, paths, text, missing, committed, .. } = move said
+    if !branch.is_empty() { a.repos[n].branch = move branch }
+    match what {
+        .Changes => {
+            a.repos[n].asking = false
+            a.repos[n].ready = true
+            a.repos[n].missing = missing
+            a.repos[n].refused = problem.clone()
+            if !problem.is_empty() { return }
+            // The same file stays open when others come before it.
+            let open = if a.repos[n].at < a.repos[n].files.len() { a.repos[n].files[a.repos[n].at].path.clone() } else { "" }
+            a.repos[n].files = move files
+            a.repos[n].branches = move branches
+            a.repos[n].at = a.repos[n].files.find_index({ f => f.path == open }) ?? 0
+            let names = [f.path.clone() for f in a.repos[n].files]
+            a.repos[n].left_out.retain({ x => names.contains(x) })
+            a.repos[n].look()
+        }
+        .Files => if problem.is_empty() { a.repos[n].paths = tree_order(paths) }
+        .Read { path } => a.file_here(n, path, problem, text)
+        .Write { path, text: sent } => {
+            if path != a.repos[n].file { return }
+            a.repos[n].saving = false
+            a.repos[n].file_problem = problem.clone()
+            if !problem.is_empty() { return }
+            a.repos[n].base = sent.clone()
+            a.repos[n].saved = true
+            a.repos[n].asked_at = 0
+        }
+        .Discard { paths: gone } => {
+            a.repos[n].problem = problem.clone()
+            a.repos[n].note = if problem.is_empty() { "Discarded" } else { "" }
+            a.repos[n].asked_at = 0
+            // The editor shows what the file is by now.
+            if gone.contains(a.repos[n].file) && !a.repos[n].is_dirty() { let file = a.repos[n].file.clone(); a.repos[n].loaded = false; a.ask_repo(n, .Read { path: file }) }
+        }
+        .Switch { branch: to } => {
+            a.repos[n].problem = problem.clone()
+            a.repos[n].note = if problem.is_empty() { "On $to" } else { "" }
+            a.look_anew(n)
+        }
+        .NewBranch { name } | .NewWorktree { name } => {
+            let mine = a.naming is .Some(x) && x.parent == a.repos[n].dir && (x.kind == BRANCH || x.kind == WORKTREE)
+            if !problem.is_empty() {
+                if mine && a.naming is .Some(x) { a.naming = .Some(Naming { asked: false, problem: problem.clone(), ..x.clone() }) } else { a.repos[n].problem = problem.clone() }
+                return
+            }
+            if mine { a.naming = .None }
+            a.look_anew(n)
+            if text.is_empty() { a.repos[n].note = "On $name"; return }
+            a.notice = "$name is in $text"
+            a.areas[a.at].show(.Diff { repo: text.clone() })
+            a.tend()
+        }
+        .Commit { push, .. } => {
+            a.repos[n].committing = false
+            a.repos[n].problem = problem.clone()
+            a.repos[n].note = if problem.is_empty() { if push { "Committed and pushed" } else { "Committed" } } else { "" }
+            if committed { a.repos[n].message = ""; a.repos[n].left_out = [] }
+            a.repos[n].asked_at = 0
+        }
+    }
+}
+
+/// Looks at a checkout again right away: everything in it can be different now.
+fn App.look_anew(mut a: App, n: u64) {
+    a.repos[n].asked_at = 0
+    a.repos[n].paths_at = 0
+    if a.repos[n].loaded && !a.repos[n].saving { let path = a.repos[n].file.clone(); a.ask_repo(n, .Read { path }) }
+}
+
+/// The text of the open file is here. Before a save this makes sure that nobody else changed it in the meantime.
+fn App.file_here(mut a: App, n: u64, path: str, problem: str, text: str) {
+    if path != a.repos[n].file { return }
+    if !problem.is_empty() {
+        if !a.repos[n].loaded || a.repos[n].saving { a.repos[n].file_problem = problem.clone() }
+        a.repos[n].saving = false
+        return
+    }
+    if !a.repos[n].loaded {
+        a.repos[n].code = Edit.of(text, true)
+        a.repos[n].base = text.clone()
+        a.repos[n].loaded = true
+        a.repos[n].file_problem = ""
+        a.wants_keys = true
+        return
+    }
+    let mine = a.repos[n].code.text.clone()
+    let same = text == a.repos[n].base
+    if a.repos[n].saving && (same || text == mine) { a.ask_repo(n, .Write { path: path.clone(), text: mine }); return }
+    if same { return }
+    if mine == a.repos[n].base || mine == text {
+        // Nothing typed here gets lost, so it just shows what is there now.
+        let at = text.floor_char_boundary(std.num.min(a.repos[n].code.at, text.len()))
+        if mine != text { a.repos[n].code = Edit { at, mark: at, ..Edit.of(text, true) } }
+        a.repos[n].base = text.clone()
+        a.repos[n].theirs = .None
+        return
+    }
+    a.repos[n].saving = false
+    a.repos[n].theirs = .Some(text.clone())
+}
+
+/// Turns between the changes and the files of a checkout.
+fn App.show_files(mut a: App, repo: str, on: bool) {
+    let .Some(n) = a.repo_ix(repo) else { return }
+    a.repos[n].files_on = on
+    a.repos[n].find = .None
+    if on { a.repos[n].asked_at = 0; a.wants_keys = true }
+}
+
+/// Opens a file of a checkout in its editor. An empty path goes back to the list.
+fn App.open_file(mut a: App, repo: str, path: str) {
+    let .Some(n) = a.repo_ix(repo) else { return }
+    if path == a.repos[n].file && a.repos[n].files_on { return }
+    if a.repos[n].is_dirty() && path != a.repos[n].file && !a.sure {
+        a.question = .Some(Question { title: "Discard unsaved changes?", body: "What you changed in ${file_name(a.repos[n].file)} hasn't been saved.", yes: "Discard", msg: .OpenFile { repo: repo.clone(), path: path.clone() } })
+        return
+    }
+    a.show_files(repo, true)
+    if path == a.repos[n].file { return }
+    a.repos[n].file = path.clone()
+    a.repos[n].loaded = false
+    a.repos[n].saving = false
+    a.repos[n].saved = false
+    a.repos[n].file_problem = ""
+    a.repos[n].theirs = .None
+    a.repos[n].code = Edit { many: true }
+    a.repos[n].base = ""
+    if path.is_empty() { return }
+    a.unfold_to(n, path)
+    a.ask_repo(n, .Read { path: path.clone() })
+}
+
+/// Opens every folder on the way to a file.
+fn App.unfold_to(mut a: App, n: u64, path: str) {
+    for i in 0..path.len() { if path.byte(i) == '/' { let dir: str = path[0..i].clone(); if !a.repos[n].open.contains(dir) { a.repos[n].open.push(dir) } } }
+}
+
+fn App.save_code(mut a: App, repo: str) {
+    let .Some(n) = a.repo_ix(repo) else { return }
+    if !a.repos[n].files_on || !a.repos[n].is_dirty() || a.repos[n].saving || a.repos[n].theirs is .Some(_) { return }
+    a.repos[n].saving = true
+    a.repos[n].file_problem = ""
+    let path = a.repos[n].file.clone()
+    a.ask_repo(n, .Read { path })
+}
+
+/// Picks between two versions of a file that both changed.
+fn App.settle_code(mut a: App, repo: str, mine: bool) {
+    let .Some(n) = a.repo_ix(repo) else { return }
+    let .Some(theirs) = std.mem.take(mut a.repos[n].theirs) else { return }
+    a.repos[n].base = theirs.clone()
+    if mine { a.save_code(repo) } else {
+        // Undo still has what was typed.
+        a.repos[n].code.pick(0, a.repos[n].code.text.len())
+        a.repos[n].code.replace(0, a.repos[n].code.text.len(), theirs, false)
+    }
+    a.wants_keys = true
+}
+
+fn App.commit(mut a: App, repo: str, push: bool) {
+    let .Some(n) = a.repo_ix(repo) else { return }
+    let message = a.repos[n].message.trim()
+    if message.is_empty() || a.repos[n].committing || a.repos[n].files.is_empty() || a.repos[n].taken() == 0 { return }
+    a.repos[n].committing = true
+    a.repos[n].problem = ""
+    a.repos[n].note = ""
+    let only: Vec<str> = []
+    if !a.repos[n].left_out.is_empty() { for f in a.repos[n].files { if !a.repos[n].left_out.contains(f.path) { only.push(f.path.clone()); if !f.was.is_empty() { only.push(f.was.clone()) } } } }
+    a.ask_repo(n, .Commit { message, push, only })
+}
+
+/// Whether files can be left out and discarded. Core can't do that yet in a checkout on another computer.
+pub fn Repo.can_pick(d: Repo) -> bool { far_session(d.dir).is_empty() }
+/// How many of the changed files go with the next commit.
+pub fn Repo.taken(d: Repo) -> u64 { let n: u64 = 0; for f in d.files { if !d.left_out.contains(f.path) { n += 1 } }; n }
+fn Repo.take_in(mut d: Repo, i: u64) {
+    if i >= d.files.len() || !d.can_pick() { return }
+    let path = d.files[i].path.clone()
+    if d.left_out.contains(path) { d.left_out.retain({ x => x != path }) } else { d.left_out.push(path) }
+}
+
+/// Puts one file back to how it was at the last commit, once the person says yes.
+fn App.discard(mut a: App, repo: str, path: str) {
+    let .Some(n) = a.repo_ix(repo) else { return }
+    let .Some(i) = a.repos[n].files.find_index({ f => f.path == path }) else { return }
+    if !a.repos[n].can_pick() || a.repos[n].committing { return }
+    if !a.sure {
+        a.question = .Some(Question { title: "Discard changes to ${file_name(path)}?", body: if a.repos[n].files[i].fresh { "This file is new, so it is deleted. This can't be undone." } else { "It goes back to the last commit. This can't be undone." }, yes: "Discard", msg: .Discard { repo: repo.clone(), path: path.clone() } })
+        return
+    }
+    let paths: Vec<str> = [path.clone()]
+    if !a.repos[n].files[i].was.is_empty() { paths.push(a.repos[n].files[i].was.clone()) }
+    a.repos[n].problem = ""
+    a.repos[n].note = ""
+    a.ask_repo(n, .Discard { paths })
+}
+
+// --- The tree of files ---
+
+/// Folders before the files beside them, each by name.
+pub fn tree_order(paths: Vec<str>) -> Vec<str> {
+    let keyed = [(tree_key(p), p.clone()) for p in paths]
+    keyed.sort_by({ x, y => x.0.cmp(y.0) })
+    let out: Vec<str> = []
+    // A file in the middle of a merge is listed more than once.
+    for (_, p) in keyed { if out.is_empty() || out[out.len() - 1] != p { out.push(p.clone()) } }
+    out
+}
+fn tree_key(path: str) -> str {
+    let parts = path.split("/")
+    std.text.join(["${if i + 1 == parts.len() { "2" } else { "1" }}${lower(parts[i])}" for i in 0..parts.len()], "/")
+}
+
+/// A row of the tree: a folder that opens, or a file.
+@derive(Eq, Show) pub struct TreeRow { path: str, depth: u64, dir: bool, open: bool }
+
+/// The rows that show while the folders in `open` are open.
+pub fn tree_rows(paths: Vec<str>, open: Vec<str>) -> Vec<TreeRow> {
+    let out: Vec<TreeRow> = []
+    let last = ""
+    for path in paths {
+        let depth: u64 = 0
+        let shown = true
+        for i in 0..path.len() {
+            if path.byte(i) != '/' { continue }
+            let dir: str = path[0..i].clone()
+            // The folder of the file before this one has its row already.
+            let is_new = !(last.starts_with(dir) && last.len() > i && last.byte(i) == '/')
+            let is_open = open.contains(dir)
+            if shown && is_new { out.push(TreeRow { path: dir.clone(), depth, dir: true, open: is_open }) }
+            if !is_open { shown = false }
+            depth += 1
+        }
+        if shown { out.push(TreeRow { path: path.clone(), depth, dir: false, open: false }) }
+        last = path.clone()
+    }
+    out
+}
+
+// --- Typing in code ---
+
+/// How many letters wide a tab is.
+const TAB_W: u64 = 4
+/// How far a place in a line is from its start, in letters.
+pub fn cells(s: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..s.len() { if s.byte(i) == '\t' { n += TAB_W - n % TAB_W } else if s.is_char_boundary(i) { n += 1 } }
+    n
+}
+/// The byte in a line that is nearest to `want` letters from its start.
+pub fn at_cell(s: str, want: f32) -> u64 {
+    let i: u64 = 0
+    while i < s.len() {
+        let next = i + 1
+        while next < s.len() && !s.is_char_boundary(next) { next += 1 }
+        let a = cells(s[0..i]).to_f32()
+        let b = cells(s[0..next]).to_f32()
+        if want < (a + b) / 2.0 { return i }
+        i = next
+    }
+    s.len()
+}
+/// A line as it is drawn: its tabs as spaces.
+fn untabbed(s: str) -> str {
+    if !s.contains("\t") && !s.contains("\r") { return s.clone() }
+    let out = ""
+    for i in 0..s.len() {
+        if s.byte(i) == '\t' { let from = cells(s[0..i]); for _ in from..cells(s[0..i + 1]) { out.push(" ") } } else if s.byte(i) != '\r' && s.is_char_boundary(i) {
+            let to = i + 1
+            while to < s.len() && !s.is_char_boundary(to) { to += 1 }
+            out.push(s[i..to])
+        }
+    }
+    out
+}
+
+fn start_of_line(e: Edit, at: u64) -> u64 { let i = at; while i > 0 && e.text.byte(i - 1) != '\n' { i -= 1 }; i }
+/// The numbers of the lines stand before them.
+const LINE_NO: f32 = 48.0
+/// How many letters at the start of every line are out of sight, so that the caret always shows.
+pub fn code_skip(e: Edit, w: f32, cell_w: f32) -> u64 {
+    let fits = std.num.max((w - LINE_NO - EDIT_PAD * 2.0) / cell_w, 12.0).to_u64()
+    let at = cells(e.text[start_of_line(e, e.at)..e.at])
+    if at + 4 < fits { 0 } else { at + 8 - fits }
+}
+
+/// Typing in the editor for code. Tab puts a tab where the file has them, else four spaces.
+fn type_code(mut e: Edit, ev: ui.InputEvent, cell_w: f32) -> EditAsk {
+    match ev.kind {
+        .Key { key, .. } if key is .Tab && !ev.mods.shift => { e.insert(if e.text.contains("\n\t") { "\t" } else { "    " }); .Nothing }
+        .Down { .. } | .Move => {
+            let skip = code_skip(e, ev.rect.w, cell_w)
+            let start = e.offset(std.num.max((ev.y - EDIT_PAD) / EDIT_LINE, 0.0).to_u64(), 0)
+            let end = start
+            while end < e.text.len() && e.text.byte(end) != '\n' { end += 1 }
+            e.at = start + at_cell(e.text[start..end], std.num.max((ev.x - EDIT_PAD - LINE_NO) / cell_w, 0.0) + skip.to_f32())
+            if ev.kind is .Down { .. } && !ev.mods.shift { e.mark = e.at }
+            e.flow = .None
+            .Nothing
+        }
+        _ => type_in(mut e, ev, cell_w)
+    }
+}
+
+// --- What shows ---
+
+/// Over a checkout: its changes or its files, its branch, and what was last done.
+fn code_head(a: App, mut v: ui.View<Msg>, d: Repo, room: f32) {
+    v.row("way-row", ui.Box { w: .Fill, h: px(TOOL_H - 1.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+        two_ways(mut v, "way", ("Changes", .CodeFiles { repo: d.dir.clone(), on: false }), ("Files", .CodeFiles { repo: d.dir.clone(), on: true }), !d.files_on)
+        let left = room - 16.0 - text_w(mut v, "Changes", 12.0, SANS_MEDIUM) - text_w(mut v, "Files", 12.0, SANS_MEDIUM) - 46.0 - 8.0
+        if !d.branch.is_empty() && left > 60.0 {
+            // One on another computer only says where it is.
+            let can = d.can_pick()
+            let w = std.num.min(text_w(mut v, d.branch, 11.5, MONO), std.num.min(left - 18.0 - (if can { 16.0 } else { 0.0 }), 240.0))
+            let menu = Menu { kind: .Branch, group: a.areas[a.at].focused, about: d.dir.clone() }
+            let look = ui.Style { radius: 7.0, border_w: 1.0, border: .Some(tone(RIM)), bg: if a.menu is .Some(m) && m.kind == .Branch && m.about == d.dir { .Some(tone(SEL)) } else { .None }, hover_bg: if can { .Some(tone(HOVER)) } else { .None } }
+            press(mut v, "branch", "Branch ${d.branch}", look, ui.Box { w: .Hug, h: px(24.0), gap: 4.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }, false, if can { .Some(.OpenHere { menu: menu.clone() }) } else { .None }, { mut v =>
+                line(mut v, "t", d.branch, w, T2, 11.5, MONO)
+                if can { icon(mut v, a, "more", "caret-down", 12.0, EDGE) }
+            }, .None, if can { .Some(menu.clone()) } else { .None }, if can { .Some(("Branch", a.tip == "Branch")) } else { .None })
+            left -= w + 26.0 + (if can { 16.0 } else { 0.0 })
+        }
+        v.space()
+        let word = if d.committing { "Committing" } else { d.note }
+        if !word.is_empty() && left > text_w(mut v, word, 12.0) + 8.0 { say(mut v, "note", word, T2, 12.0) }
+    }
+    rule(mut v, "way-under")
+    if !d.problem.is_empty() { code_problem(mut v, a, d.problem, room) }
+}
+fn code_problem(mut v: ui.View<Msg>, a: App, problem: str, room: f32) {
+    let st = v.style(ui.Style { bg: .Some(tone(BAND)), pad: ui.Insets.xy(14.0, 9.0) })
+    v.row("problem", ui.Box { style: st, w: .Fill, h: .Hug, gap: 9.0 }) { mut v => { icon(mut v, a, "i", "warning", 16.0, BAD); v.col("text", ui.Box { w: .Fill, h: .Hug }) { mut v => prose(mut v, "t", problem, std.num.max(room - 56.0, 60.0)) } } }
+}
+
+/// The message and the two ways to commit everything that changed.
+fn commit_bar(mut v: ui.View<Msg>, d: Repo, room: f32) {
+    rule(mut v, "commit-over")
+    let ends = button_w(mut v, "Commit") + button_w(mut v, "Commit & push") + 8.0
+    // Without room for a message beside them, the buttons go under it.
+    let beside = room - 16.0 - ends - 8.0 >= 140.0
+    let box = ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets.all(8.0) }
+    let bar = if beside { v.open_row("commit", box) } else { v.open_col("commit", box) }
+    let repo = d.dir.clone()
+    v.stack("message", ui.Box { w: .Fill, h: px(30.0) }) { mut v =>
+        entry(mut v, "field", if d.left_out.is_empty() { "Commit message" } else { "Message for ${d.taken()} of ${d.files.len()} files" }, d.message, 30.0, 13.0, BAND, 8.0) { move text => Msg.CommitText { repo: repo.clone(), text } }
+        v.on_key(.Enter, ui.Mods {}, .Commit { repo: d.dir.clone(), push: false })
+    }
+    v.row("go", ui.Box { w: .Hug, h: px(30.0), gap: 8.0 }) { mut v =>
+        let can = !d.message.trim().is_empty() && !d.committing && d.taken() > 0
+        for (key, label, push) in [("one", "Commit", false), ("two", "Commit & push", true)] {
+            let w = button_w(mut v, label)
+            let main = push && can
+            press(mut v, key, label, ui.Style { radius: 8.0, bg: .Some(tone(if main { T1 } else { FILL })), hover_bg: .Some(tone(if main { 0xffffffu32 } else { FILL2 })) }, ui.Box { w: px(w), h: px(30.0), align: .Center, justify: .Center }, false, if can { .Some(.Commit { repo: d.dir.clone(), push }) } else { .None }) { mut v => say(mut v, "t", label, if main { BG } else if can { T1 } else { EDGE }, 13.0, SANS_MEDIUM) }
+        }
+    }
+    v.end(move bar)
+}
+
+const TREE_ROW: f32 = 26.0
+const TREE_W: f32 = 236.0
+
+/// The files of a checkout, with the open one beside them, or in front of them when there isn't room for both.
+fn code_files(a: App, mut v: ui.View<Msg>, d: Repo, group: u64, r: Rect) {
+    let side = r.w >= FILES_FROM
+    v.row("body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        if side || d.file.is_empty() { file_tree(a, mut v, d, if side { TREE_W } else { r.w }, side, r) }
+        if side { edge(mut v, "side") }
+        if d.file.is_empty() {
+            if side { v.col("none", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => say(mut v, "t", "Pick a file to open it", T2) } }
+            return
+        }
+        code_file(a, mut v, d, group, r.w - (if side { TREE_W + 1.0 } else { 0.0 }), side, r)
+    }
+}
+
+fn file_tree(a: App, mut v: ui.View<Msg>, d: Repo, w: f32, side: bool, r: Rect) {
+    let rows = tree_rows(d.paths, d.open)
+    v.stack("list", ui.Box { w: if side { px(w) } else { .Fill }, h: .Fill }) { mut v =>
+        if rows.is_empty() { v.col("none", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => say(mut v, "t", if d.paths_at == 0 || !d.ready { "Loading" } else { "No files" }, T2) }; return }
+        let top = match a.scroll_at(v.scope_id().child("rows")) { .Some(x) => x.top, .None => 0.0 }
+        let from = std.num.min((std.num.max(top - 400.0, 0.0) / TREE_ROW).to_u64(), rows.len())
+        let to = std.num.min(((top + r.h + 400.0) / TREE_ROW).to_u64() + 1, rows.len())
+        v.scroll("rows", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(8.0) }) { mut v =>
+            v.col("in", ui.Box { w: .Fill, h: px(rows.len().to_f32() * TREE_ROW) }) { mut v =>
+                v.spacer("above", px(1.0), px(from.to_f32() * TREE_ROW))
+                for i in from..to {
+                    let x = rows[i]
+                    let on = !x.dir && x.path == d.file
+                    let name = file_name(x.path)
+                    let left = 6.0 + std.num.min(x.depth, 12).to_f32() * 12.0
+                    let look = ui.Style { radius: 7.0, bg: if on { .Some(tone(SEL)) } else { .None }, hover_bg: .Some(tone(if on { SEL } else { HOVER })) }
+                    press(mut v, "at-${x.path}", if x.dir { "$name, folder" } else { name.clone() }, look, ui.Box { w: .Fill, h: px(TREE_ROW), gap: 6.0, align: .Center, pad: ui.Insets { left, top: 0.0, right: 6.0, bottom: 0.0 } }, on || x.open, .Some(if x.dir { .FoldDir { repo: d.dir.clone(), path: x.path.clone() } } else { .OpenFile { repo: d.dir.clone(), path: x.path.clone() } })) { mut v =>
+                        if x.dir { icon(mut v, a, "c", if x.open { "caret-down" } else { "caret-right" }, 12.0, EDGE) } else { v.spacer("c", px(12.0), px(1.0)) }
+                        line(mut v, "n", name, std.num.max(w - 16.0 - left - 6.0 - 18.0, 20.0), if on { T1 } else { T2 }, 12.5)
+                    }
+                }
+            }
+        }
+        bar_of(mut v, a, "rows")
+    }
+}
+
+/// The open file: where it is, whether it is saved, and its text.
+fn code_file(a: App, mut v: ui.View<Msg>, d: Repo, group: u64, w: f32, side: bool, r: Rect) {
+    v.col("edit", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.row("path", ui.Box { w: .Fill, h: px(TOOL_H - 1.0), gap: 8.0, align: .Center, pad: ui.Insets { left: if side { 14.0 } else { 6.0 }, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v =>
+            if !side { icon_button(mut v, a, "back", "arrow-left", "All files", false, .OpenFile { repo: d.dir.clone(), path: "" }) }
+            let word = if d.saving { "Saving" } else if d.is_dirty() { "Unsaved" } else if d.saved { "Saved" } else { "" }
+            let can_save = d.is_dirty() && !d.saving && d.theirs is .None
+            let ends = (if word.is_empty() { 0.0 } else { text_w(mut v, word, 12.0) + 8.0 }) + (if can_save { button_w(mut v, "Save") + 8.0 } else { 0.0 }) + (if side { 22.0 } else { 50.0 })
+            let room = std.num.max(w - ends, 40.0)
+            let path = path_in(mut v, d.file, room)
+            line(mut v, "t", path, std.num.min(text_w(mut v, path, 11.5, MONO), room), T2, 11.5, MONO)
+            v.space()
+            if !word.is_empty() { say(mut v, "state", word, T2, 12.0) }
+            if can_save { button(mut v, "go", "Save", .Main, .SaveCode { repo: d.dir.clone() }) }
+        }
+        rule(mut v, "path-under")
+        if !d.file_problem.is_empty() { code_problem(mut v, a, d.file_problem, w) }
+        if d.theirs is .Some(_) {
+            let st = v.style(ui.Style { bg: .Some(tone(BAND)), pad: ui.Insets.xy(14.0, 8.0) })
+            v.row("theirs", ui.Box { style: st, w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                v.col("t", ui.Box { w: .Fill, h: .Hug }) { mut v => prose(mut v, "t", "This file changed since you opened it.", std.num.max(w - 29.0 - button_w(mut v, "Use theirs") - button_w(mut v, "Save mine") - 16.0, 60.0)) }
+                quiet(mut v, "use", "Use theirs", .CodeTheirs { repo: d.dir.clone(), mine: false })
+                button(mut v, "keep", "Save mine", .Plain, .CodeTheirs { repo: d.dir.clone(), mine: true })
+            }
+        }
+        if !d.loaded { v.col("none", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => if d.file_problem.is_empty() { say(mut v, "t", "Loading", T2) } }; return }
+        code_lines(a, mut v, d, group, w, r)
+    }
+}
+
+/// Where a place in a line is drawn, with `skip` letters of it out of sight.
+fn code_x(s: str, at: u64, skip: u64, cell_w: f32) -> f32 { (cells(s[0..at]).to_f32() - skip.to_f32()) * cell_w }
+
+fn code_lines(a: App, mut v: ui.View<Msg>, d: Repo, group: u64, w: f32, r: Rect) {
+    let e = d.code
+    let (a0, b0) = e.picked()
+    let (from_r, _) = e.spot(a0)
+    let (to_r, _) = e.spot(b0)
+    let (at_r, _) = e.spot(e.at)
+    let lines = e.text.split("\n")
+    let (from, to) = a.near(group, lines.len(), EDIT_LINE, r.h)
+    let skip = code_skip(e, w, a.cell_w)
+    let lang = lang_of(d.file)
+    let focused = a.has_keys(group)
+    let want = if d.find is .Some(x) && a.holds_find(group) { x.text.clone() } else { "" }
+    let under = match a.scroll_id(group) { .Some(id) => match a.scroll_at(id) { .Some(x) => x.view, .None => 0.0 }, .None => 0.0 }
+    let clip = v.style(ui.Style { clip_children: true })
+    // Where each line that shows starts in the text.
+    let start: u64 = 0
+    for n in 0..from { start += lines[n].len() + 1 }
+    v.stack("text", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.scroll("lines", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.col("in", ui.Box { w: .Fill, h: px(std.num.max(lines.len().to_f32() * EDIT_LINE + EDIT_PAD * 2.0, under)), pad: ui.Insets.all(EDIT_PAD) }) { mut v =>
+                v.describe(0u8, "Text of ${d.file}")
+                v.spacer("above", px(1.0), px(from.to_f32() * EDIT_LINE))
+                for n in from..to {
+                    let s = lines[n]
+                    v.row_ix(n, ui.Box { w: .Fill, h: px(EDIT_LINE), align: .Center }) { mut v =>
+                        v.text_box("n", "${n + 1}", px(LINE_NO - 14.0), .Hug, v.style(ui.Style { color: .Some(tone(if n == at_r && focused { T2 } else { FILL3 })), font: ui.Font.aligned(11.0, MONO, .Right) }))
+                        v.spacer("g", px(14.0), px(1.0))
+                        v.stack("s", ui.Box { style: clip, w: .Fill, h: .Fill }) { mut v =>
+                            for (h0, h1) in places_of(s, want) { if start + h0 != a0 || start + h1 != b0 { band(mut v, "hit-$h0", code_x(s, h0, skip, a.cell_w), code_x(s, h1, skip, a.cell_w), HIT) } }
+                            if n >= from_r && n <= to_r && a0 != b0 { band(mut v, "pick", code_x(s, if n == from_r { a0 - start } else { 0u64 }, skip, a.cell_w), if n == to_r { code_x(s, b0 - start, skip, a.cell_w) } else { code_x(s, s.len(), skip, a.cell_w) + a.cell_w }, if want.is_empty() { 0.28 } else { HIT_NOW }) }
+                            let l = Line { x: 0.0, y: 0.0, w, h: EDIT_LINE, runs: [Run { text: first_letters(untabbed(s), skip + (w / a.cell_w).to_u64() + 2), at: 0, size: 12.0, face: MONO, rgb: T1, link: "", look: .Plain, w: 0.0 }] }
+                            paint(mut l, a.widths, lang)
+                            drop_letters(mut l, skip)
+                            draw_whole(mut v, l, a.cell_w)
+                            if n == at_r && focused { let x = code_x(s, e.at - start, skip, a.cell_w); v.row("caret", ui.Box { w: .Fill, h: .Fill }) { mut v => { v.spacer("x", px(x), px(1.0)); v.rect("r", ui.Box { style: v.style(ui.Style { bg: .Some(tone(T1)) }), w: px(1.5), h: .Fill }) } } }
+                        }
+                    }
+                    start += s.len() + 1
+                }
+            }
+            v.on_input { move ev => edit_reply(move ev, .Code { repo: d.dir.clone() }) }
+        }
+        bar_of(mut v, a, "lines")
+    }
+}
+
+/// Colour behind the letters from `x0` to `x1`.
+fn band(mut v: ui.View<Msg>, key: str, x0: f32, x1: f32, strong: f32) {
+    let from = std.num.max(x0, 0.0)
+    if x1 <= from { return }
+    let glow = v.style(ui.Style { bg: .Some(tone(BLUE, strong)) })
+    v.row(key, ui.Box { w: .Fill, h: .Fill }) { mut v => { v.spacer("x", px(from), px(1.0)); v.rect("r", ui.Box { style: glow, w: px(x1 - from), h: .Fill }) } }
+}

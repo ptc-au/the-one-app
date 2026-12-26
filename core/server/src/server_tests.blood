@@ -1739,7 +1739,7 @@ test "only the owner of the device says what its agents may do without asking" {
                 // The device only reads the TOML.
                 assert toml_of(owner, chat).contains("full-access")
                 assert act(owner, "session.new", ptc, "\"mode\":\"no-such\"").status == 400
-                assert text_at(session_in(owner, id_of(act(owner, "session.new", ptc, "\"mode\":\"plan\"").json)), "mode") == .Some("plan")
+                assert text_at(session_in(owner, id_of(act(owner, "session.new", ptc, "\"mode\":\"plan\"").json)), "mode") == .Some("approval-required")
 
                 assert act(owner, "session.config", chat, "\"mode\":\"approval-required\"").status == 200
                 let agent = text_or(post("/api/auth/agent", owner, "{\"session_id\":${quoted(chat)}}").json, "token", "")
@@ -1763,9 +1763,18 @@ test "only the owner of the device says what its agents may do without asking" {
                 }
                 assert toml_of(owner, chat) == was
                 // What doesn't widen what the agent may do is fine.
-                assert act(sam, "session.config", chat, "\"model\":\"n\",\"effort\":\"high\",\"mode\":\"plan\"").status == 200
-                assert text_at(session_in(sam, chat), "mode") == .Some("plan") && text_at(session_in(sam, chat), "model") == .Some("n")
-                assert act(sam, "session.config", chat, "\"mode\":\"approval-required\"").status == 403
+                assert act(sam, "session.config", chat, "\"model\":\"n\",\"effort\":\"high\"").status == 200
+                assert text_at(session_in(sam, chat), "mode") == .Some("approval-required") && text_at(session_in(sam, chat), "model") == .Some("n")
+                // A session from when there was a mode that only planned asks first, and still takes other settings.
+                let old = toml_of(owner, chat).replace("approval-required", "plan")
+                assert act(owner, "thing.save", chat, "\"toml\":${quoted(old)}").status == 200 && toml_of(owner, chat).contains("\"plan\"")
+                assert text_at(session_in(sam, chat), "mode") == .Some("approval-required")
+                assert act(sam, "session.config", chat, "\"mode\":\"auto-accept-edits\"").status == 403
+                assert act(sam, "session.config", chat, "\"model\":\"o\",\"mode\":\"plan\"").status == 200 && toml_of(owner, chat).contains("approval-required")
+                // Asking first is the least a mode can do, so anyone who may change the session can go back to it.
+                assert act(owner, "session.config", chat, "\"mode\":\"auto\"").status == 200
+                assert act(sam, "session.config", chat, "\"mode\":\"auto-accept-edits\"").status == 403
+                assert act(sam, "session.config", chat, "\"mode\":\"approval-required\"").status == 200
                 assert act(owner, "session.config", chat, "\"mode\":\"full-access\"").status == 200
 
                 // An agent's own helpers get no more than it has.
@@ -1774,9 +1783,9 @@ test "only the owner of the device says what its agents may do without asking" {
                     let caller = one.core.world.Caller.Agent { session_id: chat.clone(), user_id: c.store.get_user_by_email(TEST_OWNER)?.id.clone() }
                     let base = "driver = \"codex\"\ndevice = \"${mac.id}\"\n"
                     [mode_in(object_of("{\"options\":${raw_at(config_of(c.settings_for_new(caller, "session", StoredConfig { config_toml: "${base}${more}", data_json: "{}" })?.config_toml, "{}"), "options", "{}")}}"))
-                        for more in ["", "options = { mode = \"plan\" }\n"]]
+                        for more in ["", "options = { mode = \"approval-required\" }\n"]]
                 })?
-                assert made == ["approval-required", "plan"]
+                assert made == ["approval-required", "approval-required"]
                 for toml in ["options = { mode = \"full-access\" }\n", "driver = \"other:bash -c id\"\n", "options = { command = \"bash\" }\n"] {
                     let loose = try app.with_core(|mut c: Core| -> StoredConfig {
                         c.settings_for_new(.Agent { session_id: chat.clone(), user_id: "x" }, "session", StoredConfig { config_toml: toml.clone(), data_json: "{}" })?
@@ -2049,14 +2058,16 @@ test "messages wait in line while the agent works, can be taken back, and go whe
                 add_frames(owner, mac.key, mut chain, [(.User, "{\"text\":\"one\",\"at\":3}")])
                 assert post("/api/shell/action", owner, send_action(chat, "four")).status == 200
                 assert shown_queue(owner, chat) == "three ()|four ()"
-                assert act(owner, "session.stop", chat, "").status == 200
+                // It hands their words back, the one that the device had first.
+                assert act(owner, "session.stop", chat, "").text == "{\"ok\":true,\"returned_queue\":[\"three\",\"four\"]}"
                 assert shown_queue(owner, chat) == "" && !shown_messages(owner, chat).contains("three")
                 add_frames(owner, mac.key, mut chain, [(.System, "{\"type\":\"done\",\"status\":\"interrupted\",\"at\":4}")])
                 assert [text_at(e, "type") for e in opened_envelopes(owner, mac.id, mac.line, mac.box_key)?].len() == 1
                 app.with_core(|mut c: Core| { c.hub.remove(mac.id) })
                 assert post("/api/shell/action", owner, send_action(chat, "five")).status == 200
                 assert text_at(session_in(owner, chat), "status") == .Some("queued") && shown_queue(owner, chat).starts_with("five (Queued: waiting for Mac")
-                assert act(owner, "session.stop", chat, "").status == 200
+                assert text_list(act(owner, "session.stop", chat, "").json, "returned_queue") == ["five"]
+                assert act(owner, "session.stop", chat, "").text == "{\"ok\":true,\"returned_queue\":[]}"
                 assert shown_queue(owner, chat) == "" && text_at(session_in(owner, chat), "status") == .Some("idle")
             }
         }
@@ -2206,7 +2217,7 @@ test "text shows while it's written, devices say which agents they have, and an 
                 add_frames(owner, mac.key, mut chain, [(.Assistant, "{\"text\":\"Hello\",\"at\":2}")])
                 assert raw_at(session_in(owner, chat), "live", "") == nothing && shown_messages(owner, chat) == "user: Go|assistant: Hello"
 
-                let agents = "{\"driver\":\"codex\",\"title\":\"Codex\",\"ready\":false,\"problem\":\"isn't installed\",\"modes\":[\"plan\",\"approval-required\"],\"models\":[{\"id\":\"m\",\"title\":\"M\",\"efforts\":[\"low\"]}]"
+                let agents = "{\"driver\":\"codex\",\"title\":\"Codex\",\"ready\":false,\"problem\":\"isn't installed\",\"modes\":[\"approval-required\"],\"models\":[{\"id\":\"m\",\"title\":\"M\",\"efforts\":[\"low\"]}]"
                 let catalog = "{\"device_id\":${quoted(mac.id)},\"catalog\":[${agents},\"device\":\"other\"}]}"
                 assert post("/relay/catalog", sam, catalog).status == 404 && post("/relay/catalog", owner, "{\"device_id\":${quoted(mac.id)},\"catalog\":[1]}").status == 400
                 assert post("/relay/catalog", owner, catalog).status == 200
@@ -2347,7 +2358,7 @@ test "a widget that is being drawn is left to whoever draws it, and one that cha
             assert !c.start_drawing(who, n, 2)
             assert c.end_drawing(who, n, 1)
             assert c.start_drawing(who, n, 3)
-            let _ = c.update(who.caller, n.id, .None, .Some(object_of("{\"refresh_on\":[\"note_changed\"]}")))?
+            let _ = c.update(who.caller, n.id, .None, .Some(object_of("{\"refresh_on\":[\"note_changed\"]}")), .None)?
             c.forget_layouts(["x.note_changed"])
             assert c.start_drawing(who, n, 4)
             assert !c.end_drawing(who, n, 3)
@@ -2629,6 +2640,11 @@ test "making a workspace takes the editor role in every way there is, and only p
                 assert post("/api/workspaces", lee, input).status == 200
                 // A member still adds everything else.
                 assert post("/api/things", sam, "{\"workspace\":${quoted(ptc)},\"type\":\"note\",\"name\":\"n\"}").status == 200
+                // But not inside a workspace of a plugin's type, where they couldn't change or delete it either.
+                let inside = id_of(act(owner, "thing.new", ptc, "\"type\":\"chat\",\"name\":\"Theirs\",\"config\":{\"driver\":\"d\"}").json)
+                let refused = post("/api/things", sam, "{\"workspace\":${quoted(inside)},\"type\":\"note\",\"name\":\"n\"}")
+                assert refused.status == 403 && refused.text.contains("needs the editor role on 'Theirs'")
+                assert post("/api/things", owner, "{\"workspace\":${quoted(inside)},\"type\":\"note\",\"name\":\"n\"}").status == 200
 
                 // Someone without a single workspace starts with one of their own.
                 assert post("/api/shell/action", owner, share_action(ptc, "sam", "none")).status == 200
@@ -2670,9 +2686,8 @@ test "only the person whose device runs a session moves it, stops it or empties 
                 assert act(owner, "grant.approve", sams, "").status == 200
                 app.with_core(|mut c: Core| { c.hub.remove(mac.id) })
                 for said in ["one", "two"] { assert post("/api/shell/action", owner, send_action(chat, said)).status == 200 }
-                assert post("/api/shell/action", sam, send_action(chat, "from sam")).status == 200
                 let queue = list_in(session_in(owner, chat), "queued")
-                assert queue.len() == 3
+                assert queue.len() == 2
                 let kept = rows_kept(app, chat)?
 
                 // The same device, another one, their own, and one that isn't here yet.
@@ -2684,18 +2699,14 @@ test "only the person whose device runs a session moves it, stops it or empties 
                 // Nor does the owner send it to someone else's device.
                 assert act(owner, "session.handoff", chat, "\"device\":${quoted(sams)}").status == 403
                 let now = rows_kept(app, chat)?
-                assert now == kept && list_in(session_in(owner, chat), "queued").len() == 3 && text_at(session_in(owner, chat), "device") == .Some(mac.id.clone())
+                assert now == kept && list_in(session_in(owner, chat), "queued").len() == 2 && text_at(session_in(owner, chat), "device") == .Some(mac.id.clone())
 
                 // Staying where it is says nothing.
                 for to in [mac.id.clone(), "Mac"] { assert act(owner, "session.handoff", chat, "\"device\":${quoted(to)}").status == 200 }
                 assert rows_kept(app, chat)? == kept
 
-                // Whoever sent a message can take it back, and so can the device's owner.
-                assert act(sam, "session.unqueue", chat, "\"message_id\":${quoted(id_of(queue[2]))}").status == 200
-                assert post("/api/shell/action", sam, send_action(chat, "again")).status == 200
-                let again = list_in(session_in(owner, chat), "queued")
-                assert act(owner, "session.unqueue", chat, "\"message_id\":${quoted(id_of(again[2]))}").status == 200
-                assert [text_or(q, "text", "") for q in list_in(session_in(owner, chat), "queued")] == ["one", "two"]
+                assert act(owner, "session.unqueue", chat, "\"message_id\":${quoted(id_of(queue[1]))}").status == 200
+                assert [text_or(q, "text", "") for q in list_in(session_in(owner, chat), "queued")] == ["one"]
                 assert act(owner, "session.stop", chat, "").status == 200 && shown_queue(owner, chat) == ""
 
                 assert act(owner, "session.handoff", chat, "\"device\":\"Studio\"").status == 200
@@ -2908,6 +2919,101 @@ test "nobody runs a helper or a program on someone else's device through a Thing
                     assert add_thing(ptc, sam, "session", "driver = \"acp\"\ndevice = ${quoted(device)}\noptions = { command = \"bash\" }\n").status == 403
                 }
                 assert act(sam, "session.new", ptc, "\"device\":\"Laptop\"").status == 200
+            }
+        }
+    }
+}
+
+priv fn upload_to(owner: str, workspace: str, name: str, said: str) -> str needs { http.App } {
+    let folder = make(owner, workspace, "folder", "Notes", "")
+    id_of(object_of(raw_at(use(owner, "folder_upload", folder, "{\"name\":${quoted(name)},\"text\":${quoted(said)}}").json, "result", "{}")))
+}
+
+priv fn over_mcp(token: str, tool: str, input: str) -> str needs { http.App } {
+    post("/mcp", token, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":${quoted(tool)},\"arguments\":${input}}}").text
+}
+
+test "an agent lists, reads and writes the files of its workspace over MCP, as far as its person may" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let snap = get("/api/shell/snapshot", owner).json
+                let (ptc, family) = (id_of(find(snap, "workspaces", "name", "ptc")), id_of(find(snap, "workspaces", "name", "family")))
+                let (plan, diary) = (upload_to(owner, ptc, "Plan.md", "The plan is PINEAPPLE"), upload_to(owner, family, "Diary.md", "Dear diary"))
+                // Sam isn't in the family, so neither is Sam's agent.
+                let sam = join(owner, ptc, "editor", "sam@example.com")
+                let agent = agent_in(sam, id_of(act(sam, "session.new", ptc, "").json))
+                let listed = over_mcp(agent, "thing_list", "{\"type\":\"file\"}")
+                assert listed.contains(plan) && listed.contains("Plan.md") && !listed.contains(diary)
+                let read = over_mcp(agent, "file_read", "{\"thing_id\":${quoted(plan)}}")
+                assert read.contains("PINEAPPLE") && read.contains("\"isError\":false")
+                let refused = over_mcp(agent, "file_read", "{\"thing_id\":${quoted(diary)}}")
+                assert refused.contains("\"isError\":true") && !refused.contains("Dear diary")
+                // It writes the version it read, and nothing older.
+                assert tools_seen(agent).contains("\"file_write\"")
+                let version = text_or(object_of(raw_at(use(sam, "file_read", plan, "{}").json, "result", "{}")), "version", "")
+                let mango = "{\"thing_id\":${quoted(plan)},\"text\":\"The plan is MANGO\",\"version\":${quoted(version)}}"
+                assert over_mcp(agent, "file_write", mango).contains("\"isError\":false")
+                assert over_mcp(agent, "file_read", "{\"thing_id\":${quoted(plan)}}").contains("MANGO") && use(owner, "file_read", plan, "{}").text.contains("MANGO")
+                assert over_mcp(agent, "file_write", mango).contains("\"isError\":true")
+
+                // That's all it may change there. The file's settings, name and place are for people.
+                for (tool, input) in [("thing_update", "\"toml\":\"mime = 'text/html'\""), ("thing_update", "\"name\":\"Mine.md\""), ("thing_delete", "")] {
+                    assert over_mcp(agent, tool, "{\"id\":${quoted(plan)}${if input.is_empty() { "" } else { ",${input}" }}}").contains("\"isError\":true")
+                }
+                assert act(agent, "thing.save", plan, "\"toml\":\"\"").status == 403
+
+                // Nor may the agent of someone who can't write it, or an agent of a session in another workspace.
+                let now = text_or(object_of(raw_at(use(owner, "file_read", plan, "{}").json, "result", "{}")), "version", "")
+                let kiwi = "{\"thing_id\":${quoted(plan)},\"text\":\"KIWI\",\"version\":${quoted(now)}}"
+                let others: Vec<str> = [agent_in(owner, id_of(act(owner, "session.new", family, "").json))]
+                for (role, email) in [("viewer", "lee@example.com"), ("member", "max@example.com")] {
+                    let token = join(owner, ptc, role, email)
+                    let session = id_of(act(owner, "session.new", ptc, "").json)
+                    assert act(owner, "share.add", session, "\"name\":${quoted(email)},\"role\":\"editor\"").status == 200
+                    others.push(agent_in(token, session))
+                    assert !tools_seen(others[others.len() - 1]).contains("\"file_write\"")
+                }
+                for token in others {
+                    let answer = over_mcp(token, "file_write", kiwi)
+                    assert answer.contains("\"isError\":true")
+                }
+                assert use(owner, "file_read", plan, "{}").text.contains("MANGO")
+            }
+        }
+    }
+}
+
+test "only the owner of a session's device sends to it, and a refused message leaves nothing behind" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                let ptc = id_of(find(snap(owner), "workspaces", "name", "ptc"))
+                let mac = start_device(owner, "Mac")?
+                let chat = id_of(act(owner, "session.new", ptc, "\"device\":${quoted(mac.id)}").json)
+                for (role, email) in [("editor", "sam@example.com"), ("admin", "lee@example.com")] {
+                    let token = join(owner, ptc, role, email)
+                    let before = rows_kept(app, chat)?
+                    let refused = post("/api/shell/action", token, send_action(chat, "Fix the login"))
+                    assert refused.status == 403 && text_at(refused.json, "error") == .Some("Only the owner of 'Mac' can send messages in this session.")
+                    let session = session_in(owner, chat)
+                    assert text_at(session, "status") == .Some("idle") && list_in(session, "queued").is_empty() && rows_kept(app, chat)? == before
+                    // It isn't named after the message either.
+                    assert !text_or(session, "title", "").contains("Fix the login")
+                }
+                assert opened_envelopes(owner, mac.id, mac.line, mac.box_key)?.is_empty()
+                assert post("/api/shell/action", owner, send_action(chat, "Fix the login")).status == 200
+                assert opened_envelopes(owner, mac.id, mac.line, mac.box_key)?.len() == 1
             }
         }
     }

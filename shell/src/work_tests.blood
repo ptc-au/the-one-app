@@ -1,0 +1,470 @@
+/// Documents, the Code tab, and what goes with a message.
+namespace one.shell
+
+fn as_role(mut a: App, workspace: str, role: str) {
+    a.world.members.retain({ m => m.workspace != workspace || m.name != a.world.user })
+    a.world.members.push(Member { workspace: workspace.clone(), name: a.world.user.clone(), kind: "user", role: role.clone(), inherited: false })
+}
+fn view_of(a: App) -> ui.Id { a.areas[a.at].view_id(a.areas[a.at].focused) ?? ui.Id.none() }
+
+test "a document shows laid out or as text, and what was typed stays" {
+    let a = file_app(NOTES)
+    a.file_read("f", "# Plan\n\nTake **two** weeks.", "v1")
+    assert a.can_preview("f") && !a.shows_preview("f") && a.box_id() is .Some(_)
+    add_text(mut a, " Or three.")
+    send(mut a, .Preview { thing: "f", on: true })
+    assert a.shows_preview("f") && a.box_id() is .None && file_unit(a).is_dirty()
+    let shown = drawn(doc_page(a.widths, file_unit(a).note.text, 700.0))
+    assert shown.contains("Plan") && shown.contains("two") && !shown.contains("#") && !shown.contains("**")
+    assert place_of(a, view_of(a).child("doc").child("way")) is .Some(_) && place_of(a, view_of(a).child("edit").child("lines").child("in")) is .Some(_)
+    // The search stays in it.
+    send(mut a, .FindHere)
+    assert a.shows_preview("f") && file_unit(a).note.text.ends_with("Or three.")
+    // Instructions have both ways too, and also from their unit file. A page or a picture hasn't.
+    send(mut a, .EditThing { id: "agents" })
+    send(mut a, .Raw { thing: "agents", on: true })
+    send(mut a, .Preview { thing: "agents", on: true })
+    assert a.shows_preview("agents") && !a.can_preview("checks")
+    let b = file_app("blob = \"v1\"\nsize = 5\nmime = \"application/json\"\n")
+    assert !b.can_preview("f")
+}
+
+test "who can only look at a workspace can't type in its documents" {
+    for role in ["viewer", "member"] {
+        let a = file_app(NOTES)
+        as_role(mut a, "one", role)
+        a.file_read("f", "two words", "v1")
+        assert a.is_locked("f") && doc_word(file_unit(a), true) == "Read only"
+        add_text(mut a, " more")
+        assert file_unit(a).note.text == "two words" && !file_unit(a).is_dirty()
+        a.todo = []
+        send(mut a, .SaveHere)
+        assert sent(a).is_empty()
+        // Its text can still be picked and copied.
+        let _ = a.with_edit(.Note { thing: "f" }) { mut e => e.pick(0, 3); .Nothing }
+        assert file_unit(a).note.selection() == "two"
+        // It opens to read.
+        let b = live_app()
+        as_role(mut b, "one", role)
+        send(mut b, .EditThing { id: "agents" })
+        assert b.shows_preview("agents")
+    }
+    let a = file_app(NOTES)
+    as_role(mut a, "one", "editor")
+    assert !a.is_locked("f")
+}
+
+test "a file is saved on the revision that was read, and a refusal shows both texts" {
+    let a = file_app(NOTES)
+    a.todo = []
+    take_action(mut a, "file.read", "f", 200, "{\"ok\":true,\"result\":{\"text\":\"one\",\"version\":\"v1\",\"revision\":4}}")
+    add_text(mut a, " two")
+    send(mut a, .SaveHere)
+    assert sent(a) == file_rpc("file_write", "{\"text\":\"one two\",\"version\":\"v1\",\"revision\":4}") && doc_word(file_unit(a), false) == "Saving"
+    a.todo = []
+    take_action(mut a, "file.write", "f", 409, "{\"error\":\"This file changed since you read it. Read it again first.\"}")
+    assert sent(a) == file_rpc("file_read", "{}")
+    take_action(mut a, "file.read", "f", 200, "{\"ok\":true,\"result\":{\"text\":\"theirs\",\"version\":\"v2\",\"revision\":5}}")
+    assert file_unit(a).theirs is .Some(_) && file_unit(a).problem.is_empty()
+    a.todo = []
+    send(mut a, .KeepMine { thing: "f" })
+    assert sent(a) == file_rpc("file_write", "{\"text\":\"one two\",\"version\":\"v2\",\"revision\":5}")
+    take_action(mut a, "file.write", "f", 200, "{\"ok\":true,\"result\":{\"version\":\"v3\",\"size\":7,\"revision\":6}}")
+    assert !file_unit(a).is_dirty() && doc_word(file_unit(a), false) == "Saved" && file_unit(a).rev == .Some(6)
+    // Another name is a new revision of the same contents.
+    with_rev(mut a, "f", "blob = \"v3\"\nsize = 7\nmime = \"text/markdown\"\n", 9)
+    assert file_unit(a).rev == .Some(9)
+}
+
+test "the search in an editor marks every place it finds" {
+    let a = file_app(NOTES)
+    a.file_read("f", "tea and tea and tea", "v1")
+    send(mut a, .FindHere)
+    send(mut a, .LookFor { view: .Unit { thing: "f" }, text: "tea" })
+    assert file_unit(a).found().len() == 3
+    let row = view_of(a).child("edit").child("lines").child("in").index(0)
+    // The one it is at is the picked text, and the others have a mark of their own.
+    assert place_of(a, row.child("pick")) is .Some(_) && place_of(a, row.child("hit-0")) is .None && place_of(a, row.child("hit-1")) is .Some(_) && place_of(a, row.child("hit-2")) is .Some(_)
+    send(mut a, .LookStep { view: .Unit { thing: "f" }, back: false })
+    assert place_of(a, row.child("hit-0")) is .Some(_) && place_of(a, row.child("hit-1")) is .None
+}
+
+test "files are in the sidebar and in New Thing" {
+    let a = file_app(NOTES)
+    assert a.lists(a.world.things[a.world.thing_ix("f") ?? 0])
+    assert NEW_THINGS[0].0 == "file"
+}
+
+// --- Code ---
+
+const TREE: [str; 5] = ["README.md", "src/z.ts", "src/lib/a.ts", "src/lib/b.ts", "zoo/a.ts"]
+/// The Code tab of a checkout that has been looked at.
+fn code_app() -> App {
+    let a = live_app()
+    send(mut a, .Show { view: .Diff { repo: "/r" } })
+    a.repo_said(RepoSaid { repo: "/r", what: .Changes, branch: "main", files: [FileDiff { path: "src/z.ts", add: 1, del: 0, rows: [DiffRow { mark: '+', line: 1, text: "x" }] }] })
+    a.repo_said(RepoSaid { repo: "/r", what: .Files, branch: "main", paths: TREE.to_vec() })
+    a.todo = []
+    a
+}
+/// What the Shell is about to ask of a checkout.
+fn asks(a: App) -> Vec<RepoWhat> { let out: Vec<RepoWhat> = []; for job in a.todo { if job is .Repo { ask } { out.push(ask.what.clone()) } }; out }
+fn has_file(mut a: App, path: str, text: str) { a.repo_said(RepoSaid { repo: "/r", what: .Read { path: path.clone() }, text: text.clone() }) }
+
+test "the Code tab turns between changes and files" {
+    let a = code_app()
+    let id = view_of(a)
+    assert place_of(a, id.child("way-row").child("way").child("Files")) is .Some(_) && place_of(a, id.child("way-row").child("branch")) is .Some(_)
+    assert place_of(a, id.child("commit")) is .Some(_) && place_of(a, id.child("body").child("lines")) is .Some(_)
+    send(mut a, .CodeFiles { repo: "/r", on: true })
+    assert place_of(a, id.child("commit")) is .None && place_of(a, id.child("body").child("list").child("rows").child("in").child("at-README.md")) is .Some(_)
+    // Looking again asks for the changes and the list, and not before the last answer is here.
+    a.todo = []
+    a.follow_repos(100)
+    a.follow_repos(5_000_000_000)
+    assert asks(a) == [RepoWhat.Changes, .Files]
+    send(mut a, .CodeFiles { repo: "/r", on: false })
+    assert place_of(a, id.child("commit")) is .Some(_)
+}
+
+test "folders come before files, and open one by one" {
+    let all = tree_order(TREE.to_vec())
+    assert all == ["src/lib/a.ts", "src/lib/b.ts", "src/z.ts", "zoo/a.ts", "README.md"]
+    assert [r.path.clone() for r in tree_rows(all, [])] == ["src", "zoo", "README.md"]
+    assert [(r.path.clone(), r.depth) for r in tree_rows(all, ["src"])] == [("src", 0), ("src/lib", 1), ("src/z.ts", 1), ("zoo", 0), ("README.md", 0)]
+    // An open folder in a closed one waits.
+    assert tree_rows(all, ["src/lib"]).len() == 3
+}
+
+test "a file of a checkout opens, saves, and never writes over someone else's change" {
+    let a = code_app()
+    send(mut a, .OpenFile { repo: "/r", path: "src/lib/a.ts" })
+    assert a.repos[0].files_on && a.repos[0].open == ["src", "src/lib"] && asks(a) == [RepoWhat.Read { path: "src/lib/a.ts" }]
+    has_file(mut a, "src/lib/a.ts", "one\n")
+    a.insert(.Code { repo: "/r" }, "zero ")
+    assert a.repos[0].is_dirty() && a.is_dirty(.Diff { repo: "/r" })
+    a.todo = []
+    // It reads the file once more before it writes.
+    send(mut a, .SaveHere)
+    assert asks(a) == [RepoWhat.Read { path: "src/lib/a.ts" }]
+    a.todo = []
+    has_file(mut a, "src/lib/a.ts", "one\n")
+    assert asks(a) == [RepoWhat.Write { path: "src/lib/a.ts", text: "zero one\n" }]
+    a.repo_said(RepoSaid { repo: "/r", what: .Write { path: "src/lib/a.ts", text: "zero one\n" } })
+    assert !a.repos[0].is_dirty() && a.repos[0].saved && !a.repos[0].saving
+    // An agent changed it. Without anything typed, that just shows.
+    has_file(mut a, "src/lib/a.ts", "agent\n")
+    assert a.repos[0].code.text == "agent\n" && a.repos[0].theirs is .None
+    a.insert(.Code { repo: "/r" }, "me ")
+    let mine = a.repos[0].code.text.clone()
+    a.todo = []
+    send(mut a, .SaveHere)
+    has_file(mut a, "src/lib/a.ts", "agent two\n")
+    for w in asks(a) { assert !(w is .Write { .. }) }
+    assert a.repos[0].theirs is .Some(_) && place_of(a, view_of(a).child("body").child("edit").child("theirs")) is .Some(_)
+    let b = code_app()
+    b.repos = a.repos.clone()
+    a.todo = []
+    send(mut a, .CodeTheirs { repo: "/r", mine: true })
+    has_file(mut a, "src/lib/a.ts", "agent two\n")
+    assert asks(a).contains(RepoWhat.Write { path: "src/lib/a.ts", text: mine })
+    send(mut b, .CodeTheirs { repo: "/r", mine: false })
+    assert b.repos[0].code.text == "agent two\n" && !b.repos[0].is_dirty()
+}
+
+test "what was typed in a file is asked about before it goes" {
+    let a = code_app()
+    send(mut a, .OpenFile { repo: "/r", path: "README.md" })
+    has_file(mut a, "README.md", "hi")
+    a.insert(.Code { repo: "/r" }, "x")
+    send(mut a, .OpenFile { repo: "/r", path: "zoo/a.ts" })
+    assert a.question is .Some(_) && a.repos[0].file == "README.md"
+    send(mut a, .Confirm)
+    assert a.repos[0].file == "zoo/a.ts" && !a.repos[0].loaded
+}
+
+test "a commit needs a message, and says how it went" {
+    let a = code_app()
+    send(mut a, .Commit { repo: "/r", push: false })
+    assert asks(a).is_empty()
+    send(mut a, .CommitText { repo: "/r", text: "Fix it" })
+    send(mut a, .Commit { repo: "/r", push: true })
+    send(mut a, .Commit { repo: "/r", push: true })
+    assert asks(a) == [RepoWhat.Commit { message: "Fix it", push: true, only: [] }] && a.repos[0].committing
+    let sent = RepoSaid { repo: "/r", what: .Commit { message: "Fix it", push: true, only: [] } }
+    // It is in, but it didn't get out. The message isn't needed again.
+    a.repo_said(RepoSaid { problem: "Committed, but not pushed. No remote", committed: true, ..sent.clone() })
+    assert a.repos[0].message.is_empty() && a.repos[0].problem.contains("not pushed") && !a.repos[0].committing
+    a.repo_said(RepoSaid { committed: true, ..sent.clone() })
+    assert a.repos[0].note == "Committed and pushed" && a.repos[0].problem.is_empty()
+}
+
+test "a checkout on another computer goes through Core" {
+    let ask = RepoAsk { repo: far_repo("s3"), what: .Files }
+    assert far_session(ask.repo) == "s3" && far_session("/r").is_empty()
+    let files = read_said(ask, 200, "{\"ok\":true,\"branch\":\"main\",\"files\":[\"a.ts\",\"b/c.ts\"]}")
+    assert files.branch == "main" && files.paths == ["a.ts", "b/c.ts"]
+    let changes = read_said(RepoAsk { what: .Changes, ..ask.clone() }, 200, "{\"ok\":true,\"branch\":\"x\",\"diff\":\"diff --git a/a.ts b/a.ts\\n@@ -1,1 +1,1 @@\\n+new\\n\"}")
+    assert changes.files.len() == 1 && changes.files[0].add == 1
+    // An older Core says so.
+    assert !read_said(ask, 404, "").problem.is_empty()
+    let a = live_app()
+    send(mut a, .PickSession { id: "s3" })
+    assert a.code_dir() == "session:s3"
+    // Its folder is here after all, or another one was asked for.
+    let i = session_at(a, "s3")
+    a.world.sessions[i].cwd = "/work/x"
+    assert a.unknown_folder() == .Some("/work/x")
+    a.folders = [("/work/x", true)]
+    assert a.code_dir() == "/work/x" && a.far_device().is_empty()
+    a.folders = [("/work/x", false)]
+    a.has_repo = true
+    a.dir = "/given"
+    assert a.code_dir() == "/given" && a.far_device().is_empty()
+}
+
+test "tabs in code are as wide as they look" {
+    assert cells("\tab") == 6 && cells("a\tb") == 5 && untabbed("a\tb") == "a   b"
+    assert at_cell("\tab", 0.4) == 0 && at_cell("\tab", 3.9) == 1 && at_cell("\tab", 99.0) == 3
+    // A caret far to the right moves the lines aside, until it shows.
+    let e = Edit { at: 300, mark: 300, ..Edit.of(std.text.join(["x" for _ in 0..300], ""), true) }
+    assert code_skip(e, 600.0, 7.0) > 200 && code_skip(Edit { at: 0, ..e.clone() }, 600.0, 7.0) == 0
+}
+
+// --- What goes with a message ---
+
+fn edit_at(text: str) -> Edit { Edit { at: text.len(), mark: text.len(), ..Edit.of(text, true) } }
+/// A session on this computer, in a folder with a few files.
+fn mention_app() -> App {
+    let a = live_app()
+    let i = session_at(a, "s3")
+    a.world.sessions[i].cwd = "/work/x"
+    a.folders = [("/work/x", true)]
+    a.here = a.world.sessions[i].device.clone()
+    send(mut a, .PickSession { id: "s3" })
+    a.todo = []
+    a
+}
+
+fn write(mut a: App, text: str) { send(mut a, .Draft { session: "s3", ev: on_page(.Text { text: text.clone() }, 0.0) }) }
+
+test "an @ starts a file name, but not inside a word" {
+    assert mention_at(edit_at("see @ma")) == .Some((4u64, "ma")) && mention_at(edit_at("@")) == .Some((0u64, ""))
+    assert mention_at(edit_at("me@example.com")) is .None && mention_at(edit_at("see @main.ts and")) is .None
+    assert mention_at(Edit { at: 1, mark: 3, ..edit_at("@ma") }) is .None
+}
+
+test "the files that fit an @ best come first" {
+    let paths: Vec<str> = ["src/domain.ts", "src/main.ts", "main/readme.md", "src/main_test.ts", "docs/plan.md"]
+    assert best_paths(paths, "main", 8) == ["src/main.ts", "src/main_test.ts", "src/domain.ts", "main/readme.md"]
+    assert best_paths(paths, "MAIN.TS", 8)[0] == "src/main.ts" && best_paths(paths, "dpl", 8) == ["docs/plan.md"]
+    assert best_paths(paths, "", 2) == ["src/domain.ts", "src/main.ts"] && best_paths(paths, "zzz", 8).is_empty()
+}
+
+test "an @ in a message lists the files of the folder, and Tab or Enter puts one in" {
+    for key in [ui.KeyIn.Tab, ui.KeyIn.Enter] {
+        let a = mention_app()
+        write(mut a, "Look at @mai")
+        assert asks(a) == [RepoWhat.Files]
+        a.repo_said(RepoSaid { repo: "/work/x", what: .Files, paths: ["docs/mail.md", "src/main.ts"] })
+        assert a.mentions("s3") == ["docs/mail.md", "src/main.ts"] || a.mentions("s3") == ["src/main.ts", "docs/mail.md"]
+        a.keys = a.box_id() ?? ui.Id.none()
+        assert place_of(a, ui.key("root").child("mentions").child("at").child("file-1")) is .Some(_)
+        let want = a.mentions("s3")[1].clone()
+        a.todo = []
+        key_in(mut a, "s3", .Down)
+        key_in(mut a, "s3", key)
+        let c = chat_of(a, "s3")
+        // It only goes in. The message is not sent by the same key.
+        assert c.draft.text == "Look at @$want " && sent(a).is_empty() && a.mentions("s3").is_empty()
+    }
+    // Escape puts the list away, and Enter sends again.
+    let a = mention_app()
+    write(mut a, "Ask @ma")
+    a.repo_said(RepoSaid { repo: "/work/x", what: .Files, paths: ["src/main.ts"] })
+    a.todo = []
+    key_in(mut a, "s3", .Escape)
+    assert a.mentions("s3").is_empty() && sent(a).is_empty()
+    key_in(mut a, "s3", .Enter)
+    assert sent(a).contains("Ask @ma")
+}
+
+test "attached files go with the message, and leave the box once Core has it" {
+    let a = mention_app()
+    a.attach("s3", ["/tmp/plan.png", "/tmp/a.txt", "/tmp/plan.png"])
+    assert chat_of(a, "s3").files.len() == 2
+    send(mut a, .Detach { session: "s3", key: chat_of(a, "s3").files[1].key.clone() })
+    let files = in_chat(a, ["foot", "composer", "files"])
+    assert chat_of(a, "s3").files.len() == 1 && place_of(a, files) is .Some(_)
+    // Without a word, the message says to look at them.
+    send(mut a, .Send { session: "s3" })
+    assert sent(a).contains("See what I attached.\\n\\nAttached: /tmp/plan.png")
+    // One that is attached while the message is on its way waits for the next.
+    a.attach("s3", ["/tmp/b.txt"])
+    a.answered("session.send", "s3", "", "")
+    assert [f.name.clone() for f in chat_of(a, "s3").files] == ["b.txt"] && chat_of(a, "s3").draft.text.is_empty()
+}
+
+test "a message that was refused keeps its files" {
+    let a = mention_app()
+    a.attach("s3", ["/tmp/plan.png"])
+    a.insert(.Draft { session: "s3" }, "Look")
+    send(mut a, .Send { session: "s3" })
+    a.answered("session.send", "s3", "No.", "")
+    assert chat_of(a, "s3").files.len() == 1 && chat_of(a, "s3").draft.text == "Look"
+}
+
+test "a file for an agent on another computer goes to Core first" {
+    let a = mention_app()
+    a.here = a.world.devices[a.world.devices.find_index({ d => d.id != a.here }) ?? 0].id.clone()
+    assert a.runs_far("s3")
+    let workspace = a.world.sessions[session_at(a, "s3")].workspace.clone()
+    a.attach("s3", ["/tmp/plan.png"])
+    a.attach("s3", ["/tmp/b.png"])
+    // One folder for both.
+    assert sent(a).split("thing.new").len() == 2
+    a.insert(.Draft { session: "s3" }, "Look")
+    a.todo = []
+    send(mut a, .Send { session: "s3" })
+    assert sent(a).is_empty() && chat_of(a, "s3").problem.contains("still on its way")
+    a.answered("attach.folder", workspace, "", "folder1")
+    let keys: Vec<str> = []
+    for job in a.todo { if job is .Upload { key, folder, .. } { assert folder == "folder1"; keys.push(key.clone()) } }
+    assert keys.len() == 2
+    a.uploaded(keys[0], "", "f1")
+    a.uploaded(keys[1], "It is gone, or bigger than 5 MB.", "")
+    send(mut a, .Send { session: "s3" })
+    assert sent(a).is_empty() && chat_of(a, "s3").problem.contains("b.png can't be sent")
+    send(mut a, .Detach { session: "s3", key: keys[1].clone() })
+    a.todo = []
+    send(mut a, .Send { session: "s3" })
+    assert sent(a).contains("thing id f1)") && !sent(a).contains("/tmp/")
+}
+
+test "a pasted address of a file is a file, other text is text" {
+    assert pasted_paths("file:///home/me/My%20plan.png\r\n") == ["/home/me/My plan.png"]
+    assert pasted_paths("/tmp/a.txt\n/tmp/b.txt") == ["/tmp/a.txt", "/tmp/b.txt"]
+    assert is_png("\u{FFFD}PNG\r\n\u{1A}\nmore") && !is_png("PNG or JPG") && !is_png("é, a letter, and a PNG") && !is_png("")
+    assert pasted_paths("Look at /tmp/a.txt").is_empty() && pasted_paths("/tmp/a.txt\nand more").is_empty() && pasted_paths("").is_empty()
+}
+
+test "the message box says which model the agent runs" {
+    let a = live_app()
+    a.world.catalog = [Offer { device: "", driver: "claude-code", title: "Claude Code", ready: true, problem: "", modes: [], default_model: "opus", models: [Model { id: "opus", title: "Opus 5.6", efforts: [] }, Model { id: "sonnet", title: "Sonnet 5.6", efforts: [] }] }]
+    let s = Session { driver: "claude-code", model: "", ..a.world.sessions[session_at(a, "s3")].clone() }
+    assert a.agent_label(s) == "Claude Code · Opus 5.6" && a.agent_label(Session { model: "sonnet", ..s.clone() }) == "Claude Code · Sonnet 5.6"
+    a.world.catalog = []
+    assert a.agent_label(s) == "Claude Code"
+}
+
+test "a new session can work in a new worktree, which is made with its first message" {
+    let a = live_app()
+    send(mut a, .NewSession { workspace: "one", driver: "" })
+    core_makes(mut a, "n1")
+    send(mut a, .Config { session: "n1", cwd: "/work/x" })
+    a.world.sessions[session_at(a, "n1")].cwd = "/work/x"
+    a.insert(.Draft { session: "n1" }, "Fix it")
+    a.todo = []
+    send(mut a, .Worktree { session: "n1", on: true })
+    let id = a.areas[a.at].owner.clone()
+    assert id != "n1" && a.world.session_ix("n1") is .None && a.world.sessions[session_at(a, id)].worktree
+    assert chat_of(a, id).draft.text == "Fix it" && !sent(a).contains("session.new")
+    send(mut a, .Send { session: id.clone() })
+    assert sent(a).contains("\"action\":\"session.new\"") && sent(a).contains("\"worktree\":true") && sent(a).contains("\"cwd\":\"/work/x\"")
+    core_makes(mut a, "n2")
+    assert a.areas[a.at].owner == "n2" && sent(a).contains("Fix it")
+    // It can be turned off again before that.
+    let b = live_app()
+    send(mut b, .NewSession { workspace: "one", driver: "" })
+    core_makes(mut b, "n1")
+    b.world.sessions[session_at(b, "n1")].cwd = "/work/x"
+    send(mut b, .Worktree { session: "n1", on: true })
+    let id = b.areas[b.at].owner.clone()
+    send(mut b, .Worktree { session: id.clone(), on: false })
+    b.insert(.Draft { session: id.clone() }, "Hi")
+    b.todo = []
+    send(mut b, .Send { session: id.clone() })
+    assert sent(b).contains("session.new") && !sent(b).contains("worktree")
+}
+
+test "a split from last time can be clicked and typed in on both sides" {
+    let a = live_app()
+    no_secret(mut a)
+    send(mut a, .PickSession { id: "s3" })
+    send(mut a, .Show { view: .Chat { session: "s1" } })
+    assert a.areas[a.at].panes().len() == 2
+    let b = again(a) { mut _w => () }
+    for n in 0..b.areas[b.at].panes().len() {
+        let g = b.areas[b.at].panes()[n].id
+        let say = (b.areas[b.at].view_id(g) ?? ui.Id.none()).child("chat").child("foot").child("composer").child("say")
+        provide { ui.WindowHost } { host_press(mut b, say) }
+        assert b.areas[b.at].focused == g
+    }
+}
+
+test "a page of a Thing opens without its own header" {
+    for (url, want) in [("/s/b/", "/s/b/?embedded=1"), ("/s/b/?ticket=x", "/s/b/?ticket=x&embedded=1"), ("/s/b/?q=1#top?a", "/s/b/?q=1&embedded=1#top?a"), ("/s/b/#top", "/s/b/?embedded=1#top"), ("/s/b/?", "/s/b/?embedded=1"), ("/s/b/?embedded=1&q=2", "/s/b/?embedded=1&q=2"), ("/s/b/?notembedded=1", "/s/b/?notembedded=1&embedded=1")] {
+        assert embedded(url) == want && embedded(want) == want
+    }
+    let a = live_app()
+    send(mut a, .OpenThing { id: "builds" })
+    let plain = a.web[0].url.clone()
+    assert a.page_url(0) == embedded(plain) && a.page_url(0) != plain
+    a.web[0].tab = "t1"
+    a.todo = []
+    a.go_to(0, "${a.server}/things/builds/?ticket=x")
+    assert a.todo[0] is .WebCall { params, .. } && params.contains("/things/builds/?ticket=x&embedded=1")
+    // Not out on the web, and not in a plain tab.
+    a.web[0].url = "https://example.com/"
+    assert a.page_url(0) == "https://example.com/"
+    a.web[0].url = plain.clone()
+    a.web[0].thing = ""
+    assert a.page_url(0) == plain
+}
+
+/// Whether a chat on screen has the button that opens a closed folder.
+fn offers_folder(a: App) -> bool { for p in a.pages { for b in p.blocks { if b.kind is .Alert { allow, .. } && allow { return true } } }; false }
+
+test "the owner opens a closed folder from the error, and the message goes again" {
+    assert read_session(node("{\"id\":\"x\",\"closed_folder\":null}")).closed_folder.is_empty()
+    assert read_session(node("{\"id\":\"x\",\"closed_folder\":{\"folder\":\"/w\",\"policy_file\":\"/d/policy.json\"}}")).closed_folder == "/w"
+    let a = live_app()
+    send(mut a, .PickSession { id: "s4" })
+    let i = session_at(a, "s4")
+    a.world.sessions[i].closed_folder = "/home/me/work"
+    a.rev += 1
+    a.settle()
+    assert offers_folder(a)
+    a.world.is_owner = false
+    a.rev += 1
+    a.settle()
+    assert !offers_folder(a)
+    a.world.is_owner = true
+    a.rev += 1
+    a.settle()
+    let device = a.world.sessions[i].device.clone()
+    let ask = "{\"action\":\"device.allow_folder\",\"id\":${quoted(device)},\"path\":\"/home/me/work\"}\n"
+    a.todo = []
+    let key = ""
+    for p in a.pages { for b in p.blocks { if b.kind is .Alert { .. } { key = b.key.clone() } } }
+    let end = (a.scroll_id(a.areas[a.at].focused) ?? ui.Id.none()).child("in").child(key).child("block").child("end")
+    // One button, not two that do nearly the same.
+    assert place_of(a, end.child("retry")) is .None
+    provide { ui.WindowHost } { host_press(mut a, end.child("allow")) }
+    // A second press while it is asked does nothing.
+    send(mut a, .AllowFolder { session: "s4" })
+    assert sent(a) == ask
+    a.todo = []
+    a.answered("device.allow_folder", device, "There is no folder there", "")
+    assert a.chats[a.chat_ix("s4") ?? 0].problem == "There is no folder there" && sent(a).is_empty() && offers_folder(a)
+    send(mut a, .AllowFolder { session: "s4" })
+    assert a.chats[a.chat_ix("s4") ?? 0].problem.is_empty()
+    a.todo = []
+    a.answered("device.allow_folder", device, "", "")
+    assert sent(a).contains("\"action\":\"session.send\",\"id\":\"s4\"") && a.world.sessions[session_at(a, "s4")].closed_folder.is_empty() && a.world.sessions[session_at(a, "s4")].is_running()
+    // In a narrow pane the button goes under the words, so they keep their room.
+    let s = Session { id: "x", workspace: "one", title: "", driver: "codex", device: "", status: "failed", error: "Not in a folder this computer lets agents into.", closed_folder: "/w" }
+    let read = Reading { open: [], full: [], widths: Widths.guess() }
+    let owner = Reading { can_allow: true, ..read.clone() }
+    for w in [130.0f32, 300.0] { let p = lay_session(s, w, 1, owner); for l in p.blocks[0].lines { assert l.y + 19.0 + 34.0 <= p.blocks[0].h } }
+}

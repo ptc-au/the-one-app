@@ -3,8 +3,9 @@ namespace one.shell_ios
 
 pub fn draw(a: App, mut v: ui.View<Msg>) {
     // Everything takes the size of its text from this font; see `zoom`.
-    let st = v.style(ui.Style { bg: .Some(tone(BG)), font: ui.Font.sized(13.0 * a.text_scale, ui.FACE_REGULAR) })
     let over = a.sheet != .Closed || a.starting
+    let sheet = a.sheet != .Closed && (!a.peek || a.from_new())
+    let st = v.style(ui.Style { bg: .Some(tone(if sheet { SHEET } else { BG })), color: .Some(tone(if a.sharp { SHARP } else { T1 })), font: ui.Font.sized(13.0 * a.text_scale, if a.bold { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }) })
     // While a finger slides the open page away, the one before it shows.
     let depth = a.trail.len() - (if a.peek && !over { std.num.min(a.trail.len(), 1) } else { 0 })
     v.stack("root", ui.Box { style: st, w: .Fill, h: .Fill }) { mut v =>
@@ -15,6 +16,7 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
                     if a.sheet == .New { new_sheet(a, mut v); return }
                     if a.sheet == .Space { space_sheet(a, mut v); return }
                     if a.sheet == .Rename { rename_sheet(a, mut v); return }
+                    if a.sheet == .Server { server_sheet(a, mut v); return }
                     if a.starting { starting(a, mut v); return }
                     if a.current() is .Some(i) { setup_sheet(a, mut v, a.world.sessions[i]); return }
                 }
@@ -34,17 +36,19 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
             }
         }
         // A conversation has it over its composer.
-        if !over && (depth == 0 || a.trail[depth - 1].place != .Session) { floats(a, mut v) }
+        if !over && (depth == 0 || a.trail[depth - 1].place != .Session) { floats(a, mut v, a.home_room()) }
     }
 }
 
 /// What floats over the end of a page for a moment and moves nothing: "Copied", and the way to take back what was just
-/// archived or deleted.
-fn floats(a: App, mut v: ui.View<Msg>) {
+/// archived or deleted. `under` is what the home indicator takes there.
+fn floats(a: App, mut v: ui.View<Msg>, under: f32) {
     let said = a.toast && !a.copied.is_empty()
     if !said && a.undo is .None { return }
-    v.col("floats", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: .End, pad: ui.Insets.xy(0.0, FLOAT_UP) }) { mut v =>
+    v.col("floats", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: FLOAT_UP, right: 0.0, bottom: FLOAT_UP + under } }) { mut v =>
         if said { toast(mut v, "Copied", a.toast_shade()) }
+        // The way to the end of a conversation stands between these.
+        if said && a.away && a.here() == .Session { v.spacer("round", px(1.0), px(TOUCH)) }
         if a.undo is .Some(u) { undo_pill(a, mut v, u) }
     }
 }
@@ -54,13 +58,11 @@ const UNDO_H: f32 = 44.0
 const UNDO_SLOT: u32 = 2
 
 fn undo_pill(a: App, mut v: ui.View<Msg>, u: Undo) {
-    let st = v.style(ui.Style { radius: UNDO_H / 2.0 * std.num.max(zoom(v), 1.0), bg: .Some(tone(POP)), border_w: 1.0, border: .Some(tone(RIM)), fade_enter: true })
+    let st = v.style(ui.Style { radius: UNDO_H / 2.0 * std.num.max(zoom(v), 1.0), bg: .Some(tone(POP)), border_w: 1.0, border: .Some(shade(v, RIM)), fade_enter: true })
     v.stack("undo", ui.Box { style: st, w: .Hug, h: tall(v, UNDO_H) }) { mut v =>
         v.surface("at", UNDO_SLOT, .Fill, .Fill)
         v.row("in", ui.Box { w: .Hug, h: .Fill, gap: 10.0, align: .Center, pad: ui.Insets { left: 18.0, top: 0.0, right: 12.0, bottom: 0.0 } }) { mut v =>
-            // A conversation has its button that jumps to the end beside this.
-            let beside = if a.away && a.here() == .Session { 12.0 + TOUCH + 8.0 } else { SIDE }
-            line(mut v, "t", "${if u.sent { "Deleted" } else { "Archived" }} '${u.title}'", a.w - beside * 2.0 - 48.0 - v.measure_text("Undo", font(v, 14.0, ui.FACE_MEDIUM)), T2, 14.0)
+            line(mut v, "t", "${if u.sent { "Deleted" } else { "Archived" }} '${u.title}'", a.w - SIDE * 2.0 - 48.0 - v.measure_text("Undo", font(v, 14.0, ui.FACE_MEDIUM)), T2, 14.0)
             text_button(mut v, "go", "Undo", .Undo)
         }
     }
@@ -68,16 +70,20 @@ fn undo_pill(a: App, mut v: ui.View<Msg>, u: Undo) {
 /// The room that a page has under it, so its last line can come out from under the pill.
 fn App.undo_room(a: App) -> f32 { if a.undo is .Some(_) { UNDO_H * std.num.max(a.text_scale, 1.0) + FLOAT_UP } else { 0.0 } }
 
+/// What the home indicator lies over at the end of the page. A page goes on under it, and only its last line stays clear of
+/// it. The keyboard takes that room away.
+pub fn App.home_room(a: App) -> f32 { std.num.clamp(a.home_h - (a.full_h - a.h), 0.0, a.home_h) }
+
 /// The top of every page but the first, and what is wrong under it. `end` draws `ends` buttons at most, and the other
 /// side keeps as much room, so the name stays in the middle. Every page says here when the server is away. `told` is for `banners`.
 fn nav_bar(a: App, mut v: ui.View<Msg>, name: str, under: str, told: bool, ends: f32, end: |mut ui.View<Msg>| -> ()) {
-    v.row("head", ui.Box { w: .Fill, h: tall(v, 52.0), align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+    v.row("head", ui.Box { w: .Fill, h: px(bar_h(zoom(v))), align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
         v.row("start", ui.Box { w: px(TOUCH * ends), h: px(TOUCH) }) { mut v => icon_button(mut v, "back", "chevron.left", "Back", .Back) }
         let room = a.w - 8.0 - TOUCH * ends * 2.0
         v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 1.0, align: .Center }) { mut v =>
-            line(mut v, "n", name, room, T1, BODY, ui.FACE_SEMIBOLD)
-            if a.link == .Offline { line(mut v, "u", link_name(.Offline), room, BAD, 12.0) }
-            else if !under.is_empty() { line(mut v, "u", under, room, T2, 12.0) }
+            line(mut v, "n", name, room, T1, up_to(v, BODY, BAR_MOST), ui.FACE_SEMIBOLD)
+            if a.link == .Offline { line(mut v, "u", link_name(.Offline), room, BAD, up_to(v, 12.0, BAR_MOST)) }
+            else if !under.is_empty() { line(mut v, "u", under, room, T2, up_to(v, 12.0, BAR_MOST)) }
         }
         v.row("end", ui.Box { w: px(TOUCH * ends), h: px(TOUCH), justify: .End }) { mut v => end(mut v) }
     }
@@ -96,14 +102,14 @@ fn banners(a: App, mut v: ui.View<Msg>, told: bool) {
 fn banners_h(a: App, mut v: ui.View<Msg>) -> f32 {
     let out: f32 = 0.0
     if a.link == .SignIn && !a.server.is_empty() { out += TOUCH + 12.0 }
-    if !a.notice.is_empty() { out += std.num.max(words_h(mut v, a.notice, a.w - SIDE - 62.0, 15.0, ui.FACE_REGULAR) + 20.0, TOUCH) }
+    if !a.notice.is_empty() { out += std.num.max(words_h(mut v, a.notice, a.w - SIDE - 62.0, up_to(v, 15.0, BAR_MOST), ui.FACE_REGULAR) + 20.0, TOUCH) }
     out
 }
 
 fn notice(a: App, mut v: ui.View<Msg>) {
     let st = v.style(ui.Style { bg: .Some(tone(POP)), pad: ui.Insets { left: SIDE, top: 0.0, right: 4.0, bottom: 0.0 } })
     v.row("notice", ui.Box { style: st, w: .Fill, h: .Hug, min_h: TOUCH, gap: 10.0, align: .Center }) { mut v =>
-        v.col("t", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 10.0) }) { mut v => prose(mut v, "t", a.notice, a.w - SIDE - 62.0, T1, 15.0) }
+        v.col("t", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 10.0) }) { mut v => prose(mut v, "t", a.notice, a.w - SIDE - 62.0, T1, up_to(v, 15.0, BAR_MOST)) }
         icon_button(mut v, "x", "xmark", "Dismiss", .Hush, T2, 16.0)
     }
 }
@@ -122,7 +128,7 @@ fn link_name(link: Link) -> str { match link { .Live => "Live", .Connecting => "
 fn link_tone(link: Link) -> u32 { if link == .Offline { BAD } else { T2 } }
 
 /// The scrolling body of a page. Each has its own key, which keeps its place.
-fn page(a: App) -> ui.Box { a.stretched(ui.Insets { left: SIDE, top: 4.0, right: SIDE, bottom: 24.0 + a.undo_room() }) }
+fn page(a: App) -> ui.Box { a.stretched(ui.Insets { left: SIDE, top: 4.0, right: SIDE, bottom: 24.0 + a.home_room() + a.undo_room() }) }
 
 /// How far a page moves for each point that a finger pulls it past its end.
 const GIVE: f32 = 0.35
@@ -144,32 +150,40 @@ const REFRESH_H: f32 = 36.0
 fn App.refresh_h(a: App) -> f32 { REFRESH_H * std.num.max(a.text_scale, 1.0) }
 
 /// Whether the first page is only there to sign in.
-fn App.outside(a: App) -> bool { a.link == .SignIn && !a.server.is_empty() && !a.is_unsafe() && a.world.workspaces.is_empty() && a.here() == .Root }
+fn App.outside(a: App) -> bool {
+    if a.here() != .Root || !a.world.workspaces.is_empty() { return false }
+    a.server.is_empty() || a.is_unsafe() || !a.token || a.link == .SignIn || a.signing || !a.trouble.is_empty()
+}
 
-/// The name of the app, the server it is for, and the way in.
+/// What the page to sign in is called.
+fn App.sign_in_title(a: App) -> str { match a.joining { .Some(j) => if j.workspace.is_empty() { "Join the One App" } else { "Join ${j.workspace}" }, .None => "Sign in to the One App" } }
+/// The word on the button that signs in.
+fn App.sign_in_word(a: App) -> str { if a.joining is .Some(_) { if a.signing { "Joining…" } else { "Join" } } else if a.signing { "Signing in…" } else { "Sign in" } }
+
+/// The first page before there is anything to show: where to sign in, with what, and the button. Nothing else.
 fn welcome(a: App, mut v: ui.View<Msg>) {
-    let w = std.num.min(a.w - SIDE * 2.0, 320.0)
-    let f = font(v, 15.0)
-    let server = wrap(a.server, w, |t| v.measure_text(t, f))
-    v.col("welcome", ui.Box { w: .Fill, h: .Hug, align: .Center, pad: ui.Insets.xy(0.0, a.h * 0.2) }) { mut v =>
-        say(mut v, "t", "the One App", T1, 28.0, ui.FACE_SEMIBOLD)
-        v.spacer("a", px(1.0), px(8.0))
-        let st = v.style(ui.Style { color: .Some(tone(T2)), font: f, text_align: .Some(.Center) })
-        v.text_box("s", server, px(w), .Hug, st)
-        v.spacer("b", px(1.0), px(28.0))
-        v.row("go", ui.Box { w: px(w), h: tall(v, 50.0) }) { mut v => wide_button(mut v, "Sign in", .Main, .Configure) }
+    let w = std.num.min(a.w - SIDE * 3.0, 340.0)
+    v.scroll("welcome", a.stretched(ui.Insets { left: 0.0, top: if a.h < LOW { 16.0 } else { a.h * 0.17 }, right: 0.0, bottom: 24.0 + a.home_room() })) { mut v =>
+        v.row("in", ui.Box { w: .Fill, h: .Hug, justify: .Center }) { mut v => v.col("form", ui.Box { w: px(w), h: .Hug }) { mut v =>
+            v.col("title", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v => prose(mut v, "t", a.sign_in_title(), w, T1, up_to(v, 26.0, BAR_MOST), ui.FACE_SEMIBOLD) }
+            v.spacer("a", px(1.0), px(32.0))
+            sign_in_fields(a, mut v, w)
+            v.spacer("b", px(1.0), px(24.0))
+            v.row("go", ui.Box { w: .Fill, h: button_h(v, 50.0) }) { mut v => wide_button(mut v, a.sign_in_word(), .Main, .SignIn, a.can_sign_in()) }
+            v.spacer("c", px(1.0), px(8.0))
+            no_invite(a, mut v)
+        } }
     }
 }
 
 /// Shown in place of a list until the server has answered.
 fn nothing_yet(a: App, mut v: ui.View<Msg>) {
-    if a.outside() { welcome(a, mut v); return }
     v.col("empty", ui.Box { w: .Fill, h: .Hug, gap: 14.0, align: .Center, pad: ui.Insets.xy(0.0, 60.0) }) { mut v =>
         if a.is_unsafe() { prose(mut v, "t", UNSAFE, a.w - SIDE * 2.0, T2); button(mut v, "set", "Change server", .Main, .Configure); return }
         // The button to sign in says so itself, and the top of every page but the first says "Offline".
         if a.link != .SignIn && !(a.link == .Offline && a.here() != .Root) { say(mut v, "t", if a.server.is_empty() { "No server yet" } else if a.link == .Live { "No workspaces yet" } else { link_name(a.link) }, T2) }
         if a.link == .Live { new_workspace(a, mut v); return }
-        if a.server.is_empty() { button(mut v, "set", "Connect to server", .Main, .Configure) }
+        if a.server.is_empty() { button(mut v, "set", "Sign in", .Main, .Configure) }
         else if a.link == .SignIn { button(mut v, "in", "Sign in", .Main, .Configure) }
         else if a.link == .Offline { button(mut v, "again", "Try again", .Main, .Reconnect); button(mut v, "set", "Change server", .Plain, .Configure) }
     }
@@ -193,19 +207,59 @@ fn section(mut v: ui.View<Msg>, key: str, name: str, room: f32) {
     v.row(key, ui.Box { w: .Fill, h: tall(v, 44.0), align: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 6.0 } }) { mut v => line(mut v, "t", name, room, T2, 13.0, ui.FACE_MEDIUM) }
 }
 
-/// One Thing, to read: the text of instructions and skills, and the unit file of the rest.
+/// One Thing. Instructions, skills and files show what is in them, and the rest what there is to know about them.
 fn unit(a: App, mut v: ui.View<Msg>, id: str) {
     let .Some(i) = a.world.thing_ix(id) else { return }
     let t = a.world.things[i]
-    let copied = a.copied == "unit"
+    let note = a.pages.get_view("note")
     let kind = kind_label(t.kind)
-    nav_bar(a, mut v, t.name, if kind.lower() == t.name.trim().lower() { "" } else { kind }, false, 1.0) { mut v => icon_button(mut v, "copy", if copied { "checkmark" } else { "doc.on.doc" }, if copied { "Copied" } else { "Copy" }, .CopyThing, T1, 18.0) }
-    v.scroll("unit-${t.id}", ui.Box { gap: 4.0, ..a.stretched(ui.Insets.all(SIDE)) }) { mut v =>
-        if a.pages.get_view("unit") is .Some(p) { if p.manner == .Unit { sheet_of(a, mut v, "toml", "unit", p, chat_room(a)) } else { rich(a, mut v, "unit", p, chat_room(a)) } }
-        v.spacer("gap", px(1.0), px(20.0))
-        let on = a.doing("gone/${t.id}").is_empty()
-        button(mut v, "delete", if on { "Delete" } else { "Deleting…" }, .Danger, .Delete { id: t.id.clone() }, on)
+    let about = a.pages.get_view("about")
+    let under = if !a.doing("gone/$id").is_empty() { "Deleting…" } else if kind.lower() == t.name.trim().lower() { "" } else { kind.clone() }
+    nav_bar(a, mut v, t.name, under, false, 1.0) { mut v => icon_button(mut v, "more", "ellipsis", "More", .ThingMenu) }
+    v.scroll("unit-${t.id}", page(a)) { mut v =>
+        v.spacer("top", px(1.0), px(12.0))
+        // What a skill is for, over the skill itself.
+        if about is .Some(p) { sheet_of(a, mut v, "about", "about", p, chat_room(a)); v.spacer("about-gap", px(1.0), px(16.0)) }
+        if note is .Some(p) { if p.manner == .Reply { rich(a, mut v, "note", p, chat_room(a)) } else { sheet_of(a, mut v, "text", "note", p, chat_room(a)) }; return }
+        if about is .Some(_) { return }
+        if a.reading.contains("$id/${t.contents()}") { none_yet(mut v, "Loading…"); return }
+        if !t.folder().is_empty() {
+            v.row("new", ui.Box { w: .Fill, h: button_h(v, BUTTON_H) }) { mut v => wide_button(mut v, "New session in this repo", .Main, .NewIn { thing: id.clone() }) }
+            v.spacer("new-gap", px(1.0), px(16.0))
+        }
+        let rows = a.facts_of(t)
+        if rows.is_empty() && t.kind != "device-service" { none_yet(mut v, if t.kind == "file" { "No preview on iPhone" } else { "Nothing to show here" }); return }
+        let card = v.style(ui.Style { radius: CARD, bg: .Some(tone(BAND)), pad: ui.Insets.xy(CARD, 0.0) })
+        let w = a.w - (SIDE + CARD) * 2.0
+        v.col("about", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v =>
+            if t.kind == "device-service" {
+                let system = t.system()
+                // On a Mac it is called one, which also says what to pick.
+                choice(a, mut v, .Device, if system == "macos" { "Mac" } else { "Device" }, w, a.doing("save/$id").is_empty() && !device_choices(a, system).is_empty(), if device_choices(a, system).is_empty() { "None yet" } else { "Choose" })
+                rule(mut v, "r1")
+                detail(mut v, "Status", if t.device.is_empty() { "Not set up" } else if a.world.device_ix(t.device) is .Some(d) && a.world.devices[d].online { "Online" } else { "Offline" }, w)
+            }
+            for k in 0..rows.len() { if k > 0 || t.kind == "device-service" { rule(mut v, "f$k") }; detail(mut v, rows[k].0, rows[k].1, w) }
+        }
     }
+}
+
+/// What there is to say about a Thing, with the device it is on first. An app that runs on one has its own row to pick that.
+fn App.facts_of(a: App, t: Thing) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    if !t.device.is_empty() && t.kind != "device-service" { out.push(("Device", a.world.device_name(t.device))) }
+    for x in t.facts() { out.push(x.clone()) }
+    out
+}
+
+/// A row of a card: a name, and its value at the other end, or under it when that is too long.
+fn detail(mut v: ui.View<Msg>, name: str, value: str, w: f32) {
+    let room = w - v.measure_text(name, font(v, BODY, ui.FACE_MEDIUM)) - 16.0
+    if value.contains("\n") || v.measure_text(value, font(v, BODY)) > room {
+        v.col("detail-$name", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets.xy(0.0, 14.0) }) { mut v => { say(mut v, "n", name, T1, BODY, ui.FACE_MEDIUM); prose(mut v, "v", value, w, T2, 15.0) } }
+        return
+    }
+    v.row("detail-$name", ui.Box { w: .Fill, h: tall(v, 54.0), align: .Center }) { mut v => { say(mut v, "n", name, T1, BODY, ui.FACE_MEDIUM); v.space(); say(mut v, "v", value, T2) } }
 }
 
 // --- Devices ---
@@ -256,10 +310,11 @@ fn newcomer(a: App, mut v: ui.View<Msg>, g: Grant, w: f32) {
                 line(mut v, "p", "Added by ${g.subject}", w - 34.0, T2, 14.0)
             }
             if a.world.device_ix(g.device) is .Some(i) {
+                prose(mut v, "check", FINGERPRINT_HINT, w - 34.0, T2, 14.0)
                 let well = v.style(ui.Style { radius: 10.0, bg: .Some(tone(BG)), pad: ui.Insets.all(12.0) })
                 v.col("well", ui.Box { style: well, w: .Fill, h: .Hug }) { mut v => prose(mut v, "f", a.world.devices[i].fingerprint, w - 58.0, T1, 12.0, ui.FACE_MONO) }
             }
-            v.row("go", ui.Box { w: .Fill, h: tall(v, BUTTON_H), gap: 8.0 }) { mut v =>
+            v.row("go", ui.Box { w: .Fill, h: button_h(v, BUTTON_H), gap: 8.0 }) { mut v =>
                 let doing = a.doing("grant/${g.id}")
                 wide_button(mut v, if doing == "grant.revoke" { "Declining…" } else { "Decline" }, .Plain, .Remove { grant: g.id.clone() }, doing.is_empty())
                 wide_button(mut v, if doing == "grant.approve" { "Approving…" } else { "Approve" }, .Main, .Approve { id: g.id.clone() }, doing.is_empty())
@@ -267,6 +322,8 @@ fn newcomer(a: App, mut v: ui.View<Msg>, g: Grant, w: f32) {
         }
     }
 }
+
+const FINGERPRINT_HINT: str = "Check that this fingerprint matches the device."
 
 fn device(a: App, mut v: ui.View<Msg>, id: str) {
     let .Some(i) = a.world.device_ix(id) else { return }
@@ -307,15 +364,18 @@ fn settings(a: App, mut v: ui.View<Msg>) {
             let state = if a.is_unsafe() { UNSAFE } else if a.link != .Live && a.link != .Offline && !a.server.is_empty() { link_name(a.link) } else { "" }
             if !state.is_empty() { v.col("link", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 10.0 } }) { mut v => prose(mut v, "t", state, w, if a.is_unsafe() { BAD } else { T2 }, 14.0) } }
             rule(mut v, "r2")
-            card_row(mut v, "set", if away { "Connect to server" } else { "Change server" }, .Configure, T1, true)
+            card_row(mut v, "set", if away { "Sign in" } else { "Change server" }, .Configure, T1, true)
             if !away && a.link != .Live { rule(mut v, "r3"); card_row(mut v, "again", "Reconnect", .Reconnect) }
         }
         section(mut v, "defaults", "New sessions", w)
-        let drivers = a.drivers("")
         v.col("picks", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v =>
-            choice(a, mut v, .Driver, "Agent", if a.driver.is_empty() { drivers[0].clone() } else { a.driver.clone() }, w - CARD * 2.0, [Choice { id: d.clone(), name: driver_label(d), note: "", depth: 0 } for d in drivers])
+            choice(a, mut v, .Driver, "Agent", w - CARD * 2.0)
             rule(mut v, "between")
-            choice(a, mut v, .Mode, "Access", if a.mode.is_empty() { DEFAULT_MODE } else { a.mode }, w - CARD * 2.0, mode_choices(a.modes(a.driver, "")))
+            choice(a, mut v, .Mode, "Access", w - CARD * 2.0)
+        }
+        v.spacer("gap0", px(1.0), px(24.0))
+        v.col("alerts", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v =>
+            switch_row(mut v, "Notifications", "Notifications", if a.notify == "denied" { "Off in iPhone Settings" } else { "" }, a.notify == "on", true, w - CARD * 2.0, 0.0, .Notify { on: a.notify != "on" })
         }
         v.spacer("gap", px(1.0), px(24.0))
         v.col("about", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v =>

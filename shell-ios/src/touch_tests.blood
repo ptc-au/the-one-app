@@ -102,6 +102,7 @@ test "a workspace keeps New, Rename and Delete in the menu of its bar" {
         let t = Host.open("")
         t.send(ui.engine.EV_RESIZE, 390 * 16, 1600 * 16, "")
         assert t.world(SNAPSHOT)
+        t.tap("Other workspaces (2)")
         t.tap("Claims")
         assert !t.shows("Rename workspace") && !t.shows("Delete workspace") && !t.shows("New workspace") && t.shows("Shared with (2)")
         let (x, y, w, _) = t.place("Workspace options")
@@ -415,8 +416,9 @@ test "Undo floats over every page, and a chat at its end makes room for it" {
         t.frame()
         assert t.shows("Undo") && std.f32.abs(was - t.top("Message 159") - UNDO_H - FLOAT_UP) < 1.0 && t.top("Message 159") < t.place("Undo").1
         t.drag(300)
-        let (x, _, w, _) = t.place("Undo")
-        assert t.shows("Jump to latest") && x + w <= t.place("Jump to latest").0
+        let (x, y, w, h) = t.place("Jump to latest")
+        // In the middle and over the pill, away from the Copy buttons at the right edge.
+        assert x + w / 2.0 == 195.0 && y + h <= t.place("Undo").1
         t.wait(8100)
         assert !t.shows("Undo") && t.action().contains("session.archive")
         assert phone_close(t.h)

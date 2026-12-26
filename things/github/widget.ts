@@ -36,8 +36,9 @@ async function draw(size: Size, ctx: Context): Promise<LayoutTree> {
   const { repo, pull_requests: prs } = await ctx.call("service", "pr_list", { limit: LIMIT });
   const plus = prs.length >= LIMIT ? "+" : "";
   const failing = prs.filter((p: any) => p.checks === "failing");
-  if (size === "bar") return bar(failing.length ? `${failing.length}${plus} failing` : prs.length ? `${prs.length}${plus} open` : "None open");
-  const title = failing.length ? `${failing.length} of ${prs.length}${plus} open failing` : prs.length ? `${prs.length}${plus} open` : "None open";
+  const open = prs.length ? `${prs.length}${plus} open ${prs.length === 1 ? "PR" : "PRs"}` : "No open PRs";
+  if (size === "bar") return bar(failing.length ? `${failing.length}${plus} ${failing.length === 1 && !plus ? "PR" : "PRs"} failing` : open);
+  const title = failing.length ? `${failing.length} of ${open} failing` : open;
   const rest = prs.filter((p: any) => p.checks !== "failing");
   return {
     type: "column",

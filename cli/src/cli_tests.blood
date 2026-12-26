@@ -190,7 +190,7 @@ test "a session's settings reach its agent, and a server nobody trusts can't loo
         let acp = parse_json("{\"options\":{\"command\":\"bash\",\"args\":[\"-c\",\"id\"]}}", "settings")?
         assert (try agent_request(d, acp, Prompt { driver: "acp", text: "Hi" })) is .Err(_)
         let plan = parse_json("{\"options\":{\"mode\":\"plan\"}}", "settings")?
-        assert agent_request(d, plan, hi)?.mode == .Some("plan")
+        assert agent_request(d, plan, hi)?.mode == .Some("approval-required")
         d.shell_user = "kim"
         assert agent_request(d, std.json.object().finish(), hi)?.mode == .Some("full-access")
         let r = agent_request(d, full, hi)?
@@ -266,7 +266,7 @@ done
 "#
 
 /// Runs a request to its end.
-priv fn Work.run_request(mut w: Work, d: Device, r: Request) -> str needs { Hands } fails { Failure } {
+fn Work.run_request(mut w: Work, d: Device, r: Request) -> str needs { Hands } fails { Failure } {
     if w.start_request(d, r, .Plugin { request_id: r.id.clone(), op: r.op.clone() })? is .Some(json) { return json }
     loop { for done in w.finished_calls(d, 1000) { return done.result.clone()? } }
 }
@@ -606,7 +606,7 @@ test "one login keeps a sign-in for its own server only, and the other commands 
             assert parse_command("device", line)?.server()?.token == "t1"
             assert parse_command("device", ["--token", "t2", "--server", "https://one.example.com"])?.server()?.token == "t2"
             assert (try parse_command("device", ["--server", "https://other.example.com"])?.server()) is .Err(_)
-            assert std.sys.Fs.stat("${tmp.path()}/${DEVICE_DIR}/${LOGINS_FILE}")?.mode & 0o777 == 0o600
+            assert std.sys.Fs.stat("${tmp.path()}/.local/share/${DEVICE_DIR}/${LOGINS_FILE}")?.mode & 0o777 == 0o600
         }
     }
 }

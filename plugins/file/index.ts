@@ -101,7 +101,7 @@ export default {
       leaf: true,
       permissions: [
         { permission: "read", title: "Open and download", role: "viewer" },
-        { permission: "write", title: "Change", role: "editor" },
+        { permission: "write", title: "Change", role: "editor", agents: true },
       ],
       config_schema: {
         type: "object",
@@ -111,34 +111,36 @@ export default {
       tools: [
         {
           name: "file_read",
-          description: "Read a text file. Returns its text and a version to pass to file_write.",
+          description: "Read a text file. Returns its text, and a version and a revision to pass to file_write.",
           permission: "read",
           input_schema: { type: "object", properties: {} },
           async handler(_input, { call: { thing } }) {
             if (!isText(thing.config.mime)) throw new Error(`${thing.title} isn't text. Use file_download.`);
             const bytes = Uint8Array.fromBase64(await open(thing));
-            return { text: new TextDecoder().decode(bytes), version: thing.config.blob };
+            return { text: new TextDecoder().decode(bytes), version: thing.config.blob, revision: thing.revision };
           },
         },
         {
           name: "file_write",
-          description: "Replace a file's text. Fails if the file changed since the version you read.",
+          description: "Replace a file's text. Fails if the file changed since the version you read, or since the revision if you pass one.",
           permission: "write",
           input_schema: {
             type: "object",
-            properties: { text: { type: "string" }, version: { type: "string" } },
+            properties: { text: { type: "string" }, version: { type: "string" }, revision: { type: "integer" } },
             required: ["text", "version"],
           },
-          async handler({ text, version }, { call: { thing } }) {
+          async handler({ text, version, revision }, { call: { thing } }) {
             if (!isText(thing.config.mime)) throw new Error(`${thing.title} isn't text, so its text can't be replaced.`);
             if (version !== thing.config.blob) throw new Error("This file changed since you read it. Read it again first.");
             const base64 = toBase64(text);
             const blob = await ctx.blobs.put(base64);
             await own(thing.id, blob);
-            await ctx.thing.update(thing.id, {
+            // Between that check and this save another device can save too. Core refuses a revision that isn't the newest.
+            const saved = await ctx.thing.update(thing.id, {
               config: { blob, size: sizeOf(base64), mime: textMime(thing.title, base64) },
+              revision: revision ?? thing.revision,
             });
-            return { version: blob, size: sizeOf(base64) };
+            return { version: blob, size: sizeOf(base64), revision: saved.revision };
           },
         },
         {

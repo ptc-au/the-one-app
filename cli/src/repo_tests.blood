@@ -1,0 +1,336 @@
+namespace one.cli
+
+// The repo a session works in, and the folders this device opens, with real git and files.
+
+priv fn ask_repo(op: str, cwd: str, more: str) -> Request fails { Failure } { request(op, "{\"cwd\":${quoted(cwd)}${if more.is_empty() { "" } else { ",${more}" }}}")? }
+
+/// A device whose policy opens `<root>/code`, with a repo in `code/app` and a bare one it pushes to.
+priv fn repo_device(root: str) -> Device needs { std.sys.Env, std.sys.Fs, std.sys.Process, one.core.crypto.Sodium } fails { Failure, std.sys.IoError } {
+    let d = Device.open("${root}/device", "")?
+    d.shell_user = "kim"
+    d.home = "${root}/home"
+    d.policy.roots.push("${root}/code")
+    sh(root, "mkdir -p home code/app/src code/plain outside && git init -q --bare -b main hub.git && cd code/app && git init -q -b main . && git config user.name Kim && git config user.email kim@example.com
+        printf 'one\n' > src/a.txt && printf '.env\n' > .gitignore && git add -A && git commit -qm first && git remote add origin ../../hub.git
+        printf 'two\n' >> src/a.txt && printf 'new\n' > 'src/b ü.txt' && printf 'KEY=1' > .env && printf 'a\\000b' > src/bin && ln -s ../../outside src/out && ln -s ../.env src/env
+        printf '#!/bin/sh\ntouch ran\n' > .git/hooks/pre-commit && chmod 755 .git/hooks/pre-commit")?
+    d
+}
+
+test "a repo's changes and files are shown, and nothing from outside it or that git ignores" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, one.core.crypto.Sodium } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (d, app) = (repo_device(tmp.path())?, "${tmp.path()}/code/app")
+        let w = Work.new()
+        defer Work.stop(move w)
+
+        // A session may work below the top of its repo.
+        let changes = parse_json(w.run_request(d, ask_repo("repo.changes", "${app}/src", "")?)?, "changes")?
+        let diff = text_at(changes, "diff")
+        assert bool_at(changes, "ok") && text_at(changes, "branch") == "main"
+        assert diff.contains("+two") && diff.contains("b/src/b ü.txt") && diff.contains("+new") && !diff.contains("KEY=1")
+        // The repo's own index has no new files, and the copy is gone.
+        sh(app, "test -z \"$$(git diff --cached --name-only)\" && git status --porcelain | grep -q '^?? src/bin' && ! ls ../../device | grep index-")?
+
+        let files = [v.as_str() ?? "" for v in items_at(parse_json(w.run_request(d, ask_repo("repo.files", app, "")?)?, "files")?, "files")]
+        files.sort()
+        assert files == [".gitignore", "src/a.txt", "src/b ü.txt", "src/bin"]
+
+        assert w.run_request(d, ask_repo("repo.read", app, "\"path\":\"src/b ü.txt\"")?)? == "{\"ok\":true,\"text\":\"new\\n\"}"
+        for (path, why) in [(".env", "git ignores it"), ("src/env", "a link"), ("src/out/x", "no file"), ("src/bin", "isn't text"), ("src", "no file"), ("nope", "no file"), ("../plain/x", "inside the repo"), ("/etc/passwd", "inside the repo"), (".git/config", "inside the repo"), ("src/../.git/config", "inside the repo"), ("", "inside the repo")] {
+            assert refusal(try w.run_request(d, ask_repo("repo.read", app, "\"path\":${quoted(path)}")?)).contains(why)
+        }
+        assert refusal(try w.run_request(d, ask_repo("repo.files", "${tmp.path()}/code/plain", "")?)).contains("isn't in a git repo")
+        assert refusal(try w.run_request(d, ask_repo("repo.files", "${tmp.path()}/outside", "")?)).contains("policy.json")
+        d.shell_user = "lee"
+        assert refusal(try w.run_request(d, ask_repo("repo.files", app, "")?)).contains("for its owner")
+        d.shell_user = "kim"
+
+        // Before the first commit, everything is new.
+        sh("${tmp.path()}/code", "git init -q -b dev empty && echo hi > empty/x")?
+        let first = parse_json(w.run_request(d, ask_repo("repo.changes", "${tmp.path()}/code/empty", "")?)?, "changes")?
+        assert text_at(first, "branch") == "dev" && text_at(first, "diff").contains("+hi")
+
+        // A repo that is the whole home folder has keys in it.
+        sh("${tmp.path()}/home", "git init -q .")?
+        d.session_roots = ["~"]
+        assert refusal(try w.run_request(d, ask_repo("repo.files", "${tmp.path()}/home", "")?)).contains("home folder")
+    }
+}
+
+test "the owner saves, commits, pushes and gets worktrees, and hears why when something fails" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, one.core.crypto.Sodium } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (d, app) = (repo_device(tmp.path())?, "${tmp.path()}/code/app")
+        let w = Work.new()
+        defer Work.stop(move w)
+
+        assert w.run_request(d, ask_repo("repo.write", app, "\"path\":\"src/a.txt\",\"text\":\"changed\\n\"")?)? == "{\"ok\":true}"
+        assert std.sys.Fs.read_text("${app}/src/a.txt")? == "changed\n"
+        for path in ["src/out/x", "src/env", "none/x", "../plain/x", ".git/hooks/x", "/tmp/x"] {
+            assert !refusal(try w.run_request(d, ask_repo("repo.write", app, "\"path\":${quoted(path)},\"text\":\"x\"")?)).starts_with("it ran")
+        }
+        assert std.sys.Fs.read_text("${app}/.env")? == "KEY=1" && !std.sys.Fs.exists("${tmp.path()}/outside/x")?
+
+        assert w.run_request(d, ask_repo("repo.commit", app, "\"message\":\"--amend it\",\"push\":true")?)? == "{\"ok\":true,\"branch\":\"main\"}"
+        sh(tmp.path(), "test \"$$(git -C hub.git log --format=%s main)\" = \"--amend it\nfirst\" && test -z \"$$(git -C code/app status --porcelain)\" && ! test -e code/app/ran")?
+        assert refusal(try w.run_request(d, ask_repo("repo.commit", app, "\"message\":\"again\"")?)).contains("nothing to commit")
+        assert refusal(try w.run_request(d, ask_repo("repo.commit", app, "\"message\":\" \"")?)).contains("needs a message")
+        // With nothing new, a push still sends what was committed before.
+        sh(app, "echo x > x && git add x && git -c core.hooksPath=/dev/null commit -qm third")?
+        assert w.run_request(d, ask_repo("repo.commit", app, "\"message\":\"m\",\"push\":true")?)?.contains("true")
+        sh(tmp.path(), "test \"$$(git -C hub.git log -1 --format=%s main)\" = third")?
+        sh(app, "echo y > y && git remote set-url origin ../../gone.git")?
+        assert refusal(try w.run_request(d, ask_repo("repo.commit", app, "\"message\":\"fourth\",\"push\":true")?)).starts_with("Committed, but not pushed: ")
+        sh(app, "test \"$$(git log -1 --format=%s)\" = fourth")?
+
+        let made = parse_json(w.run_request(d, ask_repo("repo.worktree", "${app}/src", "\"name\":\"fix-1a\",\"branch\":\"one/fix-1a\"")?)?, "worktree")?
+        let there = text_at(made, "cwd")
+        assert there == "${d.policy.worktree_dir}/fix-1a/src" && text_at(made, "branch") == "one/fix-1a"
+        assert std.sys.Fs.read_text("${there}/a.txt")? == "changed\n" && d.in_folder(there)?.home == d.home
+        assert text_at(parse_json(w.run_request(d, ask_repo("repo.changes", there, "")?)?, "changes")?, "branch") == "one/fix-1a"
+        for name in ["fix-1a", "../x", "", "-x"] { assert !refusal(try w.run_request(d, ask_repo("repo.worktree", app, "\"name\":${quoted(name)},\"branch\":\"one/fix-1a\"")?)).starts_with("it ran") }
+    }
+}
+
+test "branches are listed, switched and made, and a worktree goes away once it's safe" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, one.core.crypto.Sodium } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (d, app) = (repo_device(tmp.path())?, "${tmp.path()}/code/app")
+        let w = Work.new()
+        defer Work.stop(move w)
+        // A tag of the same name changes nothing.
+        sh(app, "git branch fix/login && git tag fix/login")?
+        let listed = parse_json(w.run_request(d, ask_repo("repo.branches", "${app}/src", "")?)?, "branches")?
+        let names = [v.as_str() ?? "" for v in items_at(listed, "branches")]
+        names.sort()
+        assert text_at(listed, "branch") == "main" && names == ["fix/login", "main"]
+
+        // What isn't committed comes along, as git does it.
+        assert w.run_request(d, ask_repo("repo.checkout", app, "\"branch\":\"fix/login\"")?)? == "{\"ok\":true,\"branch\":\"fix/login\"}"
+        assert w.run_request(d, ask_repo("repo.checkout", app, "\"branch\":\"new\",\"create\":true")?)? == "{\"ok\":true,\"branch\":\"new\"}"
+        sh(app, "test \"$$(git branch --show-current)\" = new && grep -q two src/a.txt && ! test -e ran")?
+        for (branch, create, why) in [("nope", false, "nope"), ("main", true, "already exists"), ("-f", false, "name of a branch"), ("a..b", true, "name of a branch"), ("a\nb", true, "name of a branch"), ("", false, "name of a branch"), ("--orphan", true, "name of a branch")] {
+            assert refusal(try w.run_request(d, ask_repo("repo.checkout", app, "\"branch\":${quoted(branch)},\"create\":${create}")?)).contains(why)
+        }
+        assert branch_of(app) == "new"
+
+        // The main checkout stays, and so does a worktree that somebody made elsewhere.
+        assert refusal(try w.run_request(d, ask_repo("repo.worktree_remove", app, "")?)).contains("isn't a worktree")
+        sh(app, "git worktree add -q -b own ../own main && git init -q ${d.policy.worktree_dir}/repo")?
+        for folder in ["${tmp.path()}/code/own", "${d.policy.worktree_dir}/repo"] { assert refusal(try w.run_request(d, ask_repo("repo.worktree_remove", folder, "")?)).contains("isn't a worktree") }
+
+        // A worktree can begin at any commit.
+        sh(app, "git add -A && git -c core.hooksPath=/dev/null commit -qm second")?
+        let there = text_at(parse_json(w.run_request(d, ask_repo("repo.worktree", "${app}/src", "\"name\":\"t1\",\"branch\":\"fix/two\",\"base\":\"main\"")?)?, "worktree")?, "cwd")
+        assert std.sys.Fs.read_text("${there}/a.txt")? == "one\n"
+        for base in ["--help", "main..new", "no-such"] { assert !refusal(try w.run_request(d, ask_repo("repo.worktree", app, "\"name\":\"t2\",\"branch\":\"x\",\"base\":${quoted(base)}")?)).starts_with("it ran") }
+        std.sys.Fs.write("${there}/more.txt", std.bytes.of_str("mine"))?
+        std.sys.Fs.write("${there}/CLAUDE.md", std.bytes.of_str("<!-- ${WRITTEN_BY_ONE} -->"))?
+        assert refusal(try w.run_request(d, ask_repo("repo.worktree_remove", there, "")?)).contains("aren't committed")
+        assert std.sys.Fs.read_text("${there}/more.txt")? == "mine" && std.sys.Fs.exists("${there}/CLAUDE.md")?
+        std.sys.Fs.remove("${there}/more.txt")?
+        assert w.run_request(d, ask_repo("repo.worktree_remove", there, "")?)? == "{\"ok\":true,\"branch\":\"\",\"kept_branch\":\"fix/two\"}"
+        assert !std.sys.Fs.exists("${d.policy.worktree_dir}/t1")?
+        sh(app, "git show-ref --verify -q refs/heads/fix/two && ! git worktree list | grep -q t1")?
+    }
+}
+
+test "policy.json counts as soon as it changes, and the owner can add a folder that has no keys" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, one.core.crypto.Sodium } { provide { std.sys.Stdio.Capture } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (dir, code) = ("${tmp.path()}/home/.device", "${tmp.path()}/code")
+        sh(tmp.path(), "mkdir -p home/.ssh home/.device code/app other && ln -s ../home/.ssh code/link && ln -s home way")?
+        std.sys.Fs.write("${dir}/policy.json", std.bytes.of_str("{\"roots\":[],\"programs\":[]}"))?
+        let d = Device.open(dir, "")?
+        d.home = "${tmp.path()}/home"
+        d.shell_user = "kim"
+        let w = Work.new()
+        defer Work.stop(move w)
+        assert d.is_closed(code) && (try d.in_folder(code)) is .Err(Failure { message }) && message.contains(code) && message.contains("${dir}/policy.json")
+        assert !d.is_closed("${tmp.path()}/nope") && !d.is_closed("${tmp.path()}/home/.ssh")
+
+        for path in [dir.clone(), "${tmp.path()}/home", tmp.path(), "/", "${tmp.path()}/home/.ssh", "${code}/link", "${tmp.path()}/way", "${tmp.path()}/way/.device", "${tmp.path()}/nope", "code", ""] {
+            assert !refusal(try w.run_request(d, request("policy.allow_folder", "{\"path\":${quoted(path)}}")?)).starts_with("it ran")
+        }
+        for _ in 0..2 { assert text_at(parse_json(w.run_request(d, request("policy.allow_folder", "{\"path\":${quoted(code)}}")?)?, "answer")?, "folder") == std.path.resolve(code)? }
+        d.refresh_policy()
+        let _ = d.in_folder("${code}/app")?
+        assert d.session_roots == [std.path.resolve(code)?]
+        // Sessions may work there. Plugins and commands got nothing.
+        assert d.policy.roots.is_empty()
+
+        // One that's damaged, or that opens the keys, changes nothing.
+        for text in ["{", "{\"roots\":[${quoted(tmp.path())}],\"programs\":[]}"] {
+            std.sys.Clock.sleep(std.time.millis(20))
+            std.sys.Fs.write("${dir}/policy.json", std.bytes.of_str(text))?
+            d.refresh_policy()
+            d.refresh_policy()
+            assert d.policy.roots.is_empty() && (try d.in_folder("${code}/app")) is .Ok(_)
+        }
+        assert std.sys.Stdio.Capture.stdout_text()?.split("Still going by").len() == 3
+        std.sys.Clock.sleep(std.time.millis(20))
+        std.sys.Fs.write("${dir}/policy.json", std.bytes.of_str("{\"roots\":[${quoted("${tmp.path()}/other")}],\"programs\":[]}"))?
+        d.refresh_policy()
+        let _ = d.in_folder("${tmp.path()}/other")?
+        assert d.is_closed(code)
+    } }
+}
+
+test "a closed folder is named in the session, which goes on once it's allowed, and the server hears the branch" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_server(tmp.path())?
+        defer one.core.server.AppServer.close(move app)
+        provide { one.core.server.Services(move app.share_core()) } {
+            provide { one.core.server.Routes(move app.share_core(), move app.share_plugins()) } {
+                provide { LocalApi(std.sys.Fs.read_text("${tmp.path()}/data/owner.token")?.trim()), std.sys.Stdio.Capture } {
+                    let b = bench(tmp.path(), COUNTING_CLAUDE, "")?
+                    let project = "${tmp.path()}/project"
+                    sh(project, "git init -q -b fix/login .")?
+                    b.d.policy.roots = [b.d.policy.worktree_dir.clone()]
+                    b.d.session_roots = []
+                    let w = Work.new()
+                    defer Work.stop(move w)
+                    b.ask(mut w, "pay")?
+                    let error = parse_json(last_frame(SessionLog.open(b.d, b.session)?), "frame")?.get("closed_folder") ?? fail Failure { message: "no closed_folder" }
+                    assert text_at(error, "folder") == project && text_at(error, "policy_file") == "${b.d.dir}/policy.json"
+                    assert flush_now(b.d, b.session)?
+                    assert (session_row(b.session)?.get("closed_folder") ?? fail Failure { message: "not in the snapshot" }) == error
+
+                    let _ = b.d.allow_folder(project)?
+                    b.d.session_roots = [project.clone()]
+                    b.ask(mut w, "pay")?
+                    let _ = b.until(mut w, { s => !s.is_running && !s.native_id.is_empty() })?
+                    assert flush_now(b.d, b.session)?
+                    assert shown(b.session)? == "user: pay|assistant: Paid"
+
+                    w.send_places(b.d)
+                    assert text_at(session_row(b.session)?, "branch") == "fix/login"
+                    // It's still known after a restart.
+                    assert known_places(b.d)?.lookup(b.session) == .Some(project.clone())
+                    sh(project, "git checkout -q -b next")?
+                    w.send_places(b.d)
+                    assert text_at(session_row(b.session)?, "branch") == "next"
+                }
+            }
+        }
+    }
+}
+
+test "what signs on this computer finds a device in another folder, unless there is one in the usual place" {
+    provide { std.sys.Host, one.core.crypto.Sodium } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (home, elsewhere) = ("${tmp.path()}/home", "${tmp.path()}/elsewhere")
+        make_private_dir(home)?
+        make_private_dir(elsewhere)?
+        let _ = Keys.open(elsewhere)?
+        let usual = "${home}/.local/share/${DEVICE_DIR}"
+        let plain = Args.parse([], ["device-dir", "data-dir"], [])?
+        // Somebody who sets ONE_DATA_DIR keeps things apart.
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", home.clone()), ("ONE_DATA_DIR", elsewhere.clone())])?) } {
+            note_device_dir(elsewhere)?
+            assert plain.device_dir("device-dir")? == usual
+        }
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", home.clone())])?) } {
+            note_device_dir(elsewhere)?
+            assert plain.device_dir("device-dir")? == elsewhere
+            // A device itself never moves by this.
+            assert plain.device_dir("data-dir")? == usual
+            assert Args.parse(["--device-dir", home.clone()], ["device-dir"], [])?.device_dir("device-dir")? == home
+            make_private_dir(usual)?
+            let _ = Keys.open(usual)?
+            assert plain.device_dir("device-dir")? == usual
+        }
+    }
+}
+
+test "XDG_DATA_HOME moves everything this computer keeps, and stays closed to agents" {
+    provide { std.sys.Host, one.core.crypto.Sodium } { provide { std.sys.Stdio.Capture } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (home, share, elsewhere) = ("${tmp.path()}/home", "${tmp.path()}/share", "${tmp.path()}/elsewhere")
+        for dir in [home.clone(), share.clone(), elsewhere.clone()] { make_private_dir(dir)? }
+        let _ = Keys.open(elsewhere)?
+        let plain = Args.parse([], ["device-dir", "data-dir"], [])?
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", home.clone()), ("XDG_DATA_HOME", "${share}/")])?) } {
+            assert plain.device_dir("device-dir")? == "${share}/one-v2-device"
+            // So does the note that says where a device with a folder of its own is.
+            note_device_dir(elsewhere)?
+            assert std.sys.Fs.read_text("${share}/one-v2-device.path")?.trim() == elsewhere && !std.sys.Fs.exists("${home}/.local")?
+            assert plain.device_dir("device-dir")? == elsewhere && plain.device_dir("data-dir")? == "${share}/one-v2-device"
+            // A server on this computer leaves its owner's token there.
+            make_private_dir("${share}/one-v2")?
+            std.sys.Fs.write("${share}/one-v2/owner.token", std.bytes.of_str("t1\n"))?
+            assert Args.parse([], SERVER_FLAGS, [])?.server()?.token == "t1"
+
+            let d = Device.open("${share}/one-v2-device", "")?
+            d.session_roots = [tmp.path().clone()]
+            make_private_dir("${home}/.local/share/one-v2")?
+            for closed in ["${share}/one-v2", "${share}/one-v2-device", share.clone(), "${home}/.local/share/one-v2"] { assert (try d.in_folder(closed)) is .Err(Failure { message }) && message.contains("keys or sign-ins") }
+            let _ = d.in_folder(elsewhere)?
+        }
+        // By the XDG rules these count as not set.
+        for unset in ["", "share", "./share"] {
+            provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", home.clone()), ("XDG_DATA_HOME", unset.clone())])?) } { assert plain.device_dir("data-dir")? == "${home}/.local/share/one-v2-device" }
+        }
+    } }
+}
+
+test "a commit takes only the picked files, and one file's changes can be thrown away" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, one.core.crypto.Sodium } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (d, app) = (repo_device(tmp.path())?, "${tmp.path()}/code/app")
+        let w = Work.new()
+        defer Work.stop(move w)
+        let done = "{\"ok\":true,\"branch\":\"main\"}"
+
+        // One that's new, one that git took out and one with a pattern in its name. `other` was staged before, and stays so.
+        sh(app, "echo x > gone && echo x > 'x*' && echo x > xy && git add gone && git -c core.hooksPath=/dev/null commit -qm gone && git rm -q gone && echo x > other && git add other")?
+        assert w.run_request(d, ask_repo("repo.commit", app, "\"message\":\"Some\",\"files\":[\"src/b ü.txt\",\"gone\",\"x*\"]")?)? == done
+        sh(app, "test \"$$(git -c core.quotePath=false show --no-renames --format= --name-status HEAD)\" = \"$$(printf 'D\\tgone\\nA\\tsrc/b ü.txt\\nA\\tx*')\" && test \"$$(git diff --cached --name-only)\" = other && git status --porcelain | grep -q '^ M src/a.txt'")?
+        for (files, why) in [("[\"src/b ü.txt\"]", "nothing to commit"), ("[]", "at least one"), ("[\"nope\"]", "nothing to commit"), ("[\"../plain/x\"]", "inside the repo"), ("[\"/etc/passwd\"]", "inside the repo"), ("[\"src/a.txt\",\".git/config\"]", "inside the repo"), ("[7]", "inside the repo")] {
+            assert refusal(try w.run_request(d, ask_repo("repo.commit", app, "\"message\":\"m\",\"files\":${files}")?)).contains(why)
+        }
+
+        // What was committed comes back, also when it was staged or deleted. Nothing else changes.
+        sh(app, "git add src/a.txt && echo three >> src/a.txt && rm 'src/b ü.txt'")?
+        for path in ["src/a.txt", "src/b ü.txt"] { assert w.run_request(d, ask_repo("repo.discard", app, "\"path\":${quoted(path)}")?)? == done }
+        assert std.sys.Fs.read_text("${app}/src/a.txt")? == "one\n" && std.sys.Fs.read_text("${app}/src/b ü.txt")? == "new\n"
+        // A new file goes, staged or not. A link goes, and what it leads to stays.
+        for path in ["other", "xy", "src/env"] { assert w.run_request(d, ask_repo("repo.discard", app, "\"path\":${quoted(path)}")?)? == done }
+        sh(app, "! test -e other && ! test -e xy && ! test -L src/env && test -e 'x*' && test \"$$(cat .env)\" = KEY=1 && test -z \"$$(git diff --cached --name-only)\"")?
+
+        sh(tmp.path(), "echo keep > outside/x && echo keep > code/plain/x")?
+        for (path, why) in [("../plain/x", "inside the repo"), ("${tmp.path()}/outside/x", "inside the repo"), ("src/../../plain/x", "inside the repo"), (".git/config", "inside the repo"), ("", "inside the repo"), ("src/out/x", ""), (".env", "git ignores it"), ("src", "a folder"), ("nope", "no change")] {
+            let said = refusal(try w.run_request(d, ask_repo("repo.discard", app, "\"path\":${quoted(path)}")?))
+            assert said.contains(why) && !said.starts_with("it ran")
+        }
+        sh(tmp.path(), "test \"$$(cat outside/x code/plain/x)\" = \"$$(printf 'keep\\nkeep')\" && test -e code/app/.git/config && test -e code/app/src/a.txt")?
+
+        // A folder that became a link doesn't lead git outside.
+        sh(app, "mv src moved && ln -s ../../outside src && echo keep > ../../outside/a.txt")?
+        let _ = try w.run_request(d, ask_repo("repo.discard", app, "\"path\":\"src/a.txt\"")?)
+        assert std.sys.Fs.read_text("${tmp.path()}/outside/a.txt")? == "keep\n"
+
+        // Before the first commit, everything is new.
+        sh("${tmp.path()}/code", "git init -q -b dev empty && echo hi > empty/x")?
+        assert w.run_request(d, ask_repo("repo.discard", "${tmp.path()}/code/empty", "\"path\":\"x\"")?)? == "{\"ok\":true,\"branch\":\"dev\"}"
+        assert !std.sys.Fs.exists("${tmp.path()}/code/empty/x")?
+    }
+}

@@ -21,12 +21,10 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
     match m.kind {
         .New => {
             out.push(act("Browser", .AddBrowser { group }))
-            // The folder of a session on another computer isn't here.
+            // Core can look at a folder on another computer, but a terminal only runs here.
             let far = a.far_device()
-            if far.is_empty() {
-                out.push(act("Code", .Add { group, view: .Diff { repo: a.work_dir() } }))
-                out.push(act("Terminal", .AddTerminal { group }))
-            } else { for label in ["Code", "Terminal"] { out.push(Choice { label: label.clone(), note: "This session works on $far" }) } }
+            out.push(act("Code", .Add { group, view: .Diff { repo: a.code_dir() } }))
+            out.push(if far.is_empty() { act("Terminal", .AddTerminal { group }) } else { Choice { label: "Terminal", note: "This session works on $far" } })
             out.push(act("Things", .Add { group, view: .Things { workspace: a.workspace.clone() } }))
         }
         .Session => for o in a.offers(a.first_device()) {
@@ -35,21 +33,27 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
             out.push(move row)
         }
         .Row => {
-            out.push(act("Rename", .Rename { session: m.session.clone() }))
-            out.push(act("Share", .Share { target: m.session.clone() }))
-            if a.world.session_ix(m.session) is .Some(i) {
+            if a.may_change(m.session) {
+                out.push(act("Rename", .Rename { session: m.session.clone() }))
+                out.push(act("Share", .Share { target: m.session.clone() }))
+            }
+            if a.may_change(m.session) && a.world.session_ix(m.session) is .Some(i) {
                 let s = a.world.sessions[i]
                 for d in a.world.devices { if d.online && d.id != s.device && !s.device.is_empty() {
                     out.push(Choice { label: "Move to ${d.name}", note: if s.is_running() { "Stop the active turn first" } else { "" }, msg: if s.is_running() { .None } else { .Some(.Handoff { session: s.id.clone(), device: d.id.clone() }) } })
                 } }
             }
-            out.push(act("Archive", .Archive { session: m.session.clone() }))
+            out.push(if a.may_change(m.session) { act("Archive", .Archive { session: m.session.clone() }) } else { Choice { label: "Read only" } })
         }
+        .Message => for x in a.message_rows(m.session, m.about) { out.push(x.clone()) }
         .Thing => {
             out.push(act("Open", .OpenThing { id: m.about.clone() }))
-            out.push(act("Edit", .EditThing { id: m.about.clone() }))
-            out.push(act("Rename", .RenameThing { id: m.about.clone() }))
-            out.push(risky("Delete", .DeleteThing { id: m.about.clone() }))
+            // Someone who can't change it still gets to read what it is.
+            out.push(act(if a.may_change(m.about) { "Edit" } else { "View" }, .EditThing { id: m.about.clone() }))
+            if a.may_change(m.about) {
+                out.push(act("Rename", .RenameThing { id: m.about.clone() }))
+                out.push(risky("Delete", .DeleteThing { id: m.about.clone() }))
+            }
         }
         .Role => {
             for x in a.world.members { if x.workspace == a.share_target && x.name == m.about {
@@ -62,6 +66,15 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
         .UsualDriver => for d in DRIVERS { out.push(driver_choice(d, driver_label(d), "", a.prefs.driver == d, .Prefer { prefs: Prefs { driver: d.clone(), ..a.prefs.clone() } })) }
         .UsualMode => for x in MODES { out.push(mode_choice(x, a.prefs.mode == x, .Prefer { prefs: Prefs { mode: x.clone(), ..a.prefs.clone() } })) }
         .Files => if a.repo_ix(m.about) is .Some(n) { for i in 0..a.repos[n].files.len() { out.push(Choice { label: file_label(a.repos[n].files, i), on: i == a.repos[n].at, msg: .Some(.File { repo: m.about.clone(), i }) }) } }
+        .Branch => if a.repo_ix(m.about) is .Some(n) {
+            let d = a.repos[n]
+            out.push(Choice { label: "Branches", head: true })
+            if !d.branches.contains(d.branch) { out.push(Choice { label: d.branch.clone(), on: true }) }
+            for b in d.branches { out.push(Choice { label: b.clone(), on: b == d.branch, msg: if b == d.branch { .None } else { .Some(.Switch { repo: d.dir.clone(), branch: b.clone() }) } }) }
+            out.push(Choice { label: "Make one", head: true })
+            out.push(act("New branch…", .NameBranch { repo: d.dir.clone(), worktree: false }))
+            out.push(act("New worktree…", .NameBranch { repo: d.dir.clone(), worktree: true }))
+        }
         .NewRole => for r in ROLES { out.push(Choice { label: capital(r), on: a.share_role == r, msg: .Some(.ShareRole { role: r.clone() }) }) }
         .Model | .Mode | .Device | .Folder => if a.world.session_ix(m.session) is .Some(i) { picker_rows(a, a.world.sessions[i], m.kind, mut out) }
         .Tab => if p.tab(tab) is .Some(t) {
@@ -69,14 +82,14 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
             if t.view is .Unit { thing } && a.unit_ix(thing) is .Some(u) && a.world.thing_ix(thing) is .Some(i) && is_note(a.world.things[i].kind) {
                 out.push(act(if a.units[u].raw { "Edit as text" } else { "Edit as TOML" }, .Raw { thing: thing.clone(), on: !a.units[u].raw }))
             }
-            if t.view is .Things { .. } {
+            if t.view is .Things { workspace } && a.may_change(workspace) {
                 out.push(act("New workspace", .Name { kind: "workspace" }))
                 out.push(act("New Thing", .OpenMenu { menu: Menu { kind: .NewThing, ..m.clone() } }))
             }
-            if t.view is .Chat { session } { out.push(act("Rename", .Rename { session: session.clone() })) }
-            if t.view is .Unit { thing } { out.push(act("Rename", .RenameThing { id: thing.clone() })) }
-            if t.view is .Things { workspace } { out.push(act("Rename workspace", .RenameWorkspace { id: workspace.clone() })) }
-            if !target.is_empty() { out.push(act("Share", .Share { target })) }
+            if t.view is .Chat { session } && a.may_change(session) { out.push(act("Rename", .Rename { session: session.clone() })) }
+            if t.view is .Unit { thing } && a.may_change(thing) { out.push(act("Rename", .RenameThing { id: thing.clone() })) }
+            if t.view is .Things { workspace } && a.may_change(workspace) { out.push(act("Rename workspace", .RenameWorkspace { id: workspace.clone() })) }
+            if !target.is_empty() && a.may_change(target) { out.push(act("Share", .Share { target })) }
             out.push(act("Split right", .Split { group, tab, axis: .Horizontal }))
             out.push(act("Split down", .Split { group, tab, axis: .Vertical }))
             // The One App's own pages have no bar with these.
@@ -86,9 +99,9 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
             }
             if !t.pinned { out.push(act("Close tab", .CloseTab { group, tab })) }
             if p.tabs.len() > 1 { out.push(act("Close other tabs", .CloseOthers { group, tab })) }
-            if t.view is .Chat { session } { out.push(act("Archive", .Archive { session: session.clone() })) }
-            if t.view is .Unit { thing } { out.push(risky("Delete", .DeleteThing { id: thing.clone() })) }
-            if t.view is .Things { workspace } && !a.world.is_top(workspace) { out.push(risky("Delete workspace", .DeleteWorkspace { id: workspace.clone() })) }
+            if t.view is .Chat { session } && a.may_change(session) { out.push(act("Archive", .Archive { session: session.clone() })) }
+            if t.view is .Unit { thing } && a.may_change(thing) { out.push(risky("Delete", .DeleteThing { id: thing.clone() })) }
+            if t.view is .Things { workspace } && !a.world.is_top(workspace) && a.may_change(workspace) { out.push(risky("Delete workspace", .DeleteWorkspace { id: workspace.clone() })) }
         }
         .NewThing => for (kind, label) in NEW_THINGS { out.push(act(label, .Name { kind: kind.clone() })) }
     }
@@ -96,13 +109,28 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
 }
 
 /// The Things a person can make right here, and what the menu calls them.
-pub const NEW_THINGS: [(str, str); 4] = [("link", "Link"), ("repo", "Repo"), ("agents-md", "Instructions"), ("agent-skill", "Skill")]
+pub const NEW_THINGS: [(str, str); 5] = [("file", "File"), ("link", "Link"), ("repo", "Repo"), ("agents-md", "Instructions"), ("agent-skill", "Skill")]
 
 /// The rows of the menu that is open.
 fn App.menu_choices(a: App) -> Vec<Choice> {
     let .Some(m) = a.menu else { return [] }
     let .Some(p) = a.areas[a.at].pane(m.group) else { return [] }
     menu_rows(a, m, p)
+}
+
+/// What a right click on a part of a chat can copy: what is picked, the code under the pointer, and the whole message.
+pub fn App.message_rows(a: App, session: str, key: str) -> Vec<Choice> {
+    let out: Vec<Choice> = []
+    let .Some(c) = a.chat_ix(session) else { return out }
+    let .Some(i) = a.world.session_ix(session) else { return out }
+    let .Some(n) = a.pages.find_index({ p => p.session == session }) else { return out }
+    if a.chats[c].pick is .Some(k) && k.from != k.to {
+        out.push(act("Copy selection", .CopyText { key: "picked", text: a.pages[n].between(k) }))
+    }
+    let .Some(b) = a.pages[n].blocks.find_index({ x => x.key == key }) else { return out }
+    if a.pages[n].blocks[b].kind is .Code { code: src, .. } { out.push(act("Copy code", .CopyText { key: "code", text: src.clone() })) }
+    for t in a.world.sessions[i].turns { if !t.text.trim().is_empty() && t.tool is .None && a.pages[n].blocks[b].of_turn(t.id) { out.push(act("Copy", .CopyText { key: t.id.clone(), text: take_apart(t.text).0 })); break } }
+    out
 }
 
 /// The next row that can be used, up or down from the one the arrow keys are on. It goes round.
@@ -164,6 +192,12 @@ fn picker_rows(a: App, s: Session, kind: MenuKind, mut out: Vec<Choice>) {
                 if t.kind != "repo" || t.path.is_empty() || !a.world.inside(s.workspace, t.workspace) { continue }
                 out.push(Choice { label: t.name.clone(), note: t.path.clone(), on: t.path == s.cwd, msg: .Some(.Config { session: s.id.clone(), cwd: t.path.clone() }) })
             }
+            // The ones used last, so that nobody has to type the way to one again.
+            let recent = [x.clone() for x in a.recent_folders(s.device) if x != s.cwd && !out.any({ y => y.note == x })]
+            if !recent.is_empty() { out.push(Choice { label: "Recent folders", head: true }) }
+            for n in 0..std.num.min(recent.len(), RECENT_SHOWN) { out.push(Choice { label: file_name(recent[n]), note: recent[n].clone(), msg: .Some(.Config { session: s.id.clone(), cwd: recent[n].clone() }) }) }
+            // Only before anything was said, because a session can't move into one later.
+            if a.is_new(s) && !s.cwd.is_empty() { out.push(Choice { label: "New worktree", note: "Its own branch and folder", on: s.worktree, msg: .Some(.Worktree { session: s.id.clone(), on: !s.worktree }) }) }
         }
         _ => for d in a.world.devices {
             let on = d.id == s.device
@@ -171,6 +205,8 @@ fn picker_rows(a: App, s: Session, kind: MenuKind, mut out: Vec<Choice>) {
         }
     }
 }
+
+const RECENT_SHOWN: u64 = 6
 
 /// The line above a row that takes something away.
 const CUT_H: f32 = 9.0
@@ -187,14 +223,14 @@ fn draw_menu(a: App, mut v: ui.View<Msg>, m: Menu) {
     let .Some(p) = a.areas[a.at].pane(m.group) else { return }
     let rows = menu_rows(a, m, p)
     let r = a.rect_of(m.group)
-    let picker = m.kind == .Model || m.kind == .Mode || m.kind == .UsualMode || m.kind == .Folder || m.kind == .Files
+    let picker = m.kind == .Model || m.kind == .Mode || m.kind == .UsualMode || m.kind == .Folder || m.kind == .Files || m.kind == .Branch
     let w = std.num.min(if picker { PICKER_W } else { MENU_W }, a.w - 8.0)
     // The folder menu takes any other folder as well.
     let extra = if m.kind != .Folder { 0.0 } else if a.folder_problem.is_empty() { FOLDER_H } else { FOLDER_H + 20.0 }
     let all: f32 = 10.0 + extra
     for x in rows { all += choice_h(x) }
     let start = m.y ?? r.y + BAND_H + 2.0
-    let tall = std.num.min(std.num.min(all, MENU_MOST), std.num.max(if m.up { start - 8.0 } else { a.h - 8.0 }, 60.0))
+    let tall = std.num.min(std.num.min(all, std.num.min(MENU_MOST, std.num.max(a.h * 0.62, 200.0))), std.num.max(if m.up { start - 8.0 } else { a.h - 8.0 }, 60.0))
     let x = std.num.clamp(m.x, 4.0, std.num.max(a.w - w - 4.0, 4.0))
     let y = std.num.max(std.num.min(if m.up { start - tall } else { start }, a.h - tall - 4.0), 4.0)
     let over = v.style(ui.Style { overlay: true })

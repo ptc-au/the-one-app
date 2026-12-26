@@ -41,10 +41,22 @@ pub fn DriverKind.acp(program: str, args: [str]) -> DriverKind {
     .Acp { program: program.clone(), args: move owned, env: [], profile: .Generic }
 }
 
+/// An MCP server the agent may use, over HTTP. The agent gets it over stdin, so `token` is never in the process list or
+/// in the environment of what the agent runs.
+@derive(std.Eq, std.Show)
+pub struct McpServer {
+    pub name: str,
+    pub url: str,
+    /// Sent as `Authorization: Bearer`.
+    pub token: str,
+}
+
 @derive(std.Eq, std.Show)
 pub struct DriverRequest {
     pub kind: DriverKind,
     pub prompt: str,
+    /// What the agent sees along with the prompt. One that takes no pictures only gets the prompt.
+    pub pictures: Vec<Picture> = [],
     pub cwd: str,
     pub model: Option<str> = .None,
     /// The agent's own session ID, from an earlier `Started` or `Done`, to continue that session.
@@ -56,12 +68,13 @@ pub struct DriverRequest {
     /// - `auto-accept-edits`: it edits files freely, and asks before the rest.
     /// - `auto`: the agent decides what's safe. One that can't asks.
     /// - `full-access`: it never asks.
-    /// - `plan`: it plans, and changes nothing.
     pub mode: Option<str> = .None,
     /// Added to the agent's own system prompt.
     pub instructions: Option<str> = .None,
     /// A name for `stop_marked` to find everything this run started, or `""` for none.
     pub mark: str = "",
+    /// Added to the MCP servers the person set up for the agent themselves.
+    pub mcp: Option<McpServer> = .None,
 }
 
 @derive(std.Eq, std.Show, std.Json)
@@ -121,7 +134,6 @@ priv enum AccessMode {
     AcceptEdits,
     Auto,
     Full,
-    Plan,
 }
 
 priv fn AccessMode.parse(mode: Option<str>) -> Option<AccessMode> {
@@ -131,7 +143,6 @@ priv fn AccessMode.parse(mode: Option<str>) -> Option<AccessMode> {
         "auto-accept-edits" => .Some(.AcceptEdits),
         "auto" => .Some(.Auto),
         "full-access" => .Some(.Full),
-        "plan" => .Some(.Plan),
         _ => .None,
     }
 }
@@ -181,6 +192,8 @@ pub struct DriverParser {
     priv acp_efforts: Map<str, Vec<str>>,
     /// Whether the agent itself allows edits. What it still asks about then isn't a plain edit.
     priv agent_accepts_edits: bool,
+    /// Whether an ACP agent takes pictures in a prompt.
+    priv acp_sees: bool,
     priv stage: Stage,
     /// The ID of the last request we sent. Only an answer to it moves `stage` on.
     priv last_id: i64,
@@ -201,6 +214,8 @@ pub struct DriverParser {
     /// Whether a helper asked something since Claude went to rest. That opens the turn again, so another `Done` has to
     /// close it when Claude itself doesn't wake.
     priv asked_at_rest: bool,
+    /// Whether Claude hasn't taken up the last prompt yet. It may first finish a turn of its own about background work.
+    priv prompt_waits: bool,
     /// The titles of the helpers Claude runs in the background, by the ID of the call that started each.
     priv helpers: Map<str, str>,
 }
@@ -216,6 +231,7 @@ pub fn DriverParser.new(request: DriverRequest) -> DriverParser {
         acp_tools: Map.new(),
         acp_efforts: Map.new(),
         agent_accepts_edits: false,
+        acp_sees: false,
         stage: .Starting,
         last_id: 1,
         acp_options: "[]",
@@ -228,6 +244,7 @@ pub fn DriverParser.new(request: DriverRequest) -> DriverParser {
         stays: false,
         resting: false,
         asked_at_rest: false,
+        prompt_waits: true,
         helpers: Map.new(),
     }
 }
@@ -248,7 +265,7 @@ pub fn DriverRequest.launch(r: DriverRequest) -> DriverLaunch fails { HostError 
             let args: Vec<str> = [
                 "-p", "--output-format", "stream-json", "--verbose", "--input-format", "stream-json",
                 "--thinking=adaptive", "--thinking-display=summarized", "--permission-prompt-tool=stdio",
-                "--include-partial-messages",
+                "--include-partial-messages", "--replay-user-messages",
             ]
             if r.effort is .Some(effort) {
                 match effort {
@@ -262,7 +279,6 @@ pub fn DriverRequest.launch(r: DriverRequest) -> DriverLaunch fails { HostError 
                 .AcceptEdits => "acceptEdits",
                 .Auto => "auto",
                 .Full => "bypassPermissions",
-                .Plan => "plan",
             }
             args.push("--permission-mode=$mode")
             if access == .Full { args.push("--allow-dangerously-skip-permissions") }
@@ -301,7 +317,11 @@ pub fn DriverParser.opening(d: DriverParser) -> str {
     match d.request.kind {
         .Claude => {
             let setup = "{\"subtype\":\"initialize\"${optional_field("appendSystemPrompt", d.instructions())}}"
-            "{\"type\":\"control_request\",\"request_id\":\"start\",\"request\":$setup}\n${claude_prompt(d.request.prompt)}\n"
+            let servers = match d.request.mcp {
+                .Some(s) => "{\"type\":\"control_request\",\"request_id\":\"mcp\",\"request\":{\"subtype\":\"mcp_set_servers\",\"servers\":{${json_text(s.name)}:{\"type\":\"http\",\"url\":${json_text(s.url)},\"headers\":{\"Authorization\":${json_text("Bearer ${s.token}")}}}}}}\n",
+                .None => "",
+            }
+            "{\"type\":\"control_request\",\"request_id\":\"start\",\"request\":$setup}\n$servers${claude_prompt(d.request.prompt, d.request.pictures)}\n"
         },
         .Codex => "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"one\",\"title\":\"the One App\",\"version\":\"2.0.0\"},\"capabilities\":{\"experimentalApi\":true}}}\n",
         .Acp { .. } => "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{}}}\n",
@@ -386,6 +406,8 @@ pub fn DriverParser.answer(mut d: DriverParser, request_id: str, approved: bool)
             let result = if saved.is_empty() {
                 let decision = if approved { "accept" } else { "decline" }
                 "{\"decision\":\"$decision\"}"
+            } else if saved == CODEX_MCP_CALL {
+                if approved { "{\"action\":\"accept\",\"content\":{}}" } else { "{\"action\":\"decline\"}" }
             } else {
                 let granted = if approved { saved } else { "{}" }
                 "{\"permissions\":$granted,\"scope\":\"turn\"}"
@@ -472,14 +494,19 @@ pub fn DriverParser.interrupt(mut d: DriverParser) -> Vec<str> {
 }
 
 /// The line that gives an agent at rest its next prompt, or `.None` when it takes none now.
-pub fn DriverParser.prompt(mut d: DriverParser, text: str) -> Option<str> {
+pub fn DriverParser.prompt(mut d: DriverParser, text: str, pictures: [Picture]) -> Option<str> {
     if d.finished || d.interrupted || !d.resting { return .None }
     d.resting = false
     d.asked_at_rest = false
-    .Some(claude_prompt(text))
+    d.prompt_waits = true
+    .Some(claude_prompt(text, pictures))
 }
 
-priv fn claude_prompt(text: str) -> str { "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":${json_text(text)}}]}}" }
+/// Claude Code reads the last block as what was typed, so the pictures go before it.
+priv fn claude_prompt(text: str, pictures: [Picture]) -> str {
+    let shown = ["{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":${json_text(p.mime)},\"data\":${json_text(p.base64)}}}," for p in pictures]
+    "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[${std.text.join(shown, "")}{\"type\":\"text\",\"text\":${json_text(text)}}]}}"
+}
 
 priv fn DriverParser.finish(mut d: DriverParser, mut step: DriverStep) {
     d.finished = true
@@ -551,6 +578,8 @@ priv fn DriverParser.feed_claude(mut d: DriverParser, line: std.json.DocNode, mu
         "assistant" | "user" => {
             let .Some(message) = line.get("message") else { return }
             let .Some(content) = message.get("content") else { return }
+            // Claude repeats each prompt as it takes it up. Its own notices come this way too, but as plain text.
+            if bool_at(line, "isReplay") && content.as_str() is .None { d.prompt_waits = false }
             for i in 0..content.len() {
                 let .Some(block) = content.at(i) else { continue }
                 match text_at(block, "type") {
@@ -605,8 +634,8 @@ priv fn DriverParser.feed_claude(mut d: DriverParser, line: std.json.DocNode, mu
                     request_id: move id,
                     kind: tool_kind(tool),
                     command: claude_title(tool, input),
+                    input_json: input,
                     tool: move tool,
-                    input_json: move input,
                     tool_id: text_at(request, "tool_use_id"),
                 })
             } else {
@@ -624,7 +653,10 @@ priv fn DriverParser.feed_claude(mut d: DriverParser, line: std.json.DocNode, mu
             let models = claude_models(response.get("response"))
             if !models.is_empty() { step.events.push(catalog_event(models)) }
         },
-        "result" => if bool_at(line, "is_error") {
+        // This ends a turn Claude started itself, such as for a task that stopped. The prompt's own turn is still to come.
+        "result" => if d.prompt_waits && !d.interrupted && is_about_a_task(line) {
+            return
+        } else if bool_at(line, "is_error") {
             let why = text_at(line, "result")
             d.finish_with_error(mut step, if why.is_empty() { text_at(line, "subtype") } else { why })
         } else if d.stays && !d.interrupted {
@@ -634,6 +666,14 @@ priv fn DriverParser.feed_claude(mut d: DriverParser, line: std.json.DocNode, mu
             d.finish(mut step)
         },
         _ => {},
+    }
+}
+
+/// Whether a notice about background work started the turn this result ends.
+priv fn is_about_a_task(result: std.json.DocNode) -> bool {
+    match result.get("origin") {
+        .Some(origin) => text_at(origin, "kind") == "task-notification",
+        .None => false,
     }
 }
 
@@ -760,6 +800,9 @@ priv fn claude_model_title(models: std.json.DocNode, model: std.json.DocNode) ->
 
 // Codex
 
+/// Saved for an approval of an MCP tool call, which Codex wants answered in another form.
+const CODEX_MCP_CALL: str = "mcp"
+
 priv fn DriverParser.feed_codex(mut d: DriverParser, message: std.json.DocNode, mut step: DriverStep) {
     let method = text_at(message, "method")
     // Codex numbers its own requests from 0, so an ID alone doesn't say whose request it is.
@@ -846,7 +889,8 @@ priv fn DriverParser.codex_response(mut d: DriverParser, message: std.json.DocNo
             }
             d.session_opened(thread, mut step)
             let more = "${optional_field("model", d.request.model)}${optional_field("effort", d.request.effort)}"
-            let input = "[{\"type\":\"text\",\"text\":${json_text(d.request.prompt)}}]"
+            let shown = ["{\"type\":\"image\",\"url\":${json_text("data:${p.mime};base64,${p.base64}")}}," for p in d.request.pictures]
+            let input = "[${std.text.join(shown, "")}{\"type\":\"text\",\"text\":${json_text(d.request.prompt)}}]"
             step.replies.push("{\"id\":${d.next_id()},\"method\":\"turn/start\",\"params\":{\"threadId\":${json_text(d.resume_id)},\"input\":$input,\"summary\":\"auto\"$more}}")
             d.stage = .Prompting
         },
@@ -856,14 +900,16 @@ priv fn DriverParser.codex_response(mut d: DriverParser, message: std.json.DocNo
 
 priv fn DriverParser.codex_thread_params(d: DriverParser) -> str {
     let (approval, sandbox) = match d.request.access() {
-        // Codex has no read-only plan switch here, so a plan gets the strictest settings.
-        .Ask | .Plan => ("untrusted", "read-only"),
+        .Ask => ("untrusted", "read-only"),
         .AcceptEdits | .Auto => ("on-request", "workspace-write"),
         .Full => ("never", "danger-full-access"),
     }
     // Without this, Codex may pick a model to review approvals instead of the person.
     let reviewer = if d.request.access() == .Auto { "auto_review" } else { "user" }
     let more = "${optional_field("threadId", d.request.resume_id)}${optional_field("model", d.request.model)}${optional_field("developerInstructions", d.instructions())}"
+    if d.request.mcp is .Some(s) {
+        more.push(",\"config\":{${json_text("mcp_servers.${s.name}")}:{\"url\":${json_text(s.url)},\"http_headers\":{\"Authorization\":${json_text("Bearer ${s.token}")}}}}")
+    }
     "{\"cwd\":${json_text(d.request.cwd)},\"approvalPolicy\":\"$approval\",\"sandbox\":\"$sandbox\",\"approvalsReviewer\":\"$reviewer\"$more}"
 }
 
@@ -877,12 +923,20 @@ priv fn DriverParser.codex_interrupt(mut d: DriverParser) -> str {
     "{\"id\":${d.next_id()},\"method\":\"turn/interrupt\",\"params\":{\"threadId\":${json_text(d.resume_id)},\"turnId\":${json_text(d.turn_id)}}}"
 }
 
+/// The MCP tool Codex asks to call, as `server.tool`, or `""` when the request is about something else.
+priv fn codex_mcp_tool(params: std.json.DocNode) -> str {
+    let .Some(about) = params.get("_meta") else { return "" }
+    if text_at(about, "codex_approval_kind") != "mcp_tool_call" { return "" }
+    "${text_at(params, "serverName")}.${text_at(about, "tool_name")}"
+}
+
 /// Handles something Codex asks of us. `id` is its JSON-RPC ID, as JSON.
 priv fn DriverParser.codex_request(mut d: DriverParser, id: str, method: str, params: std.json.DocNode, mut step: DriverStep) {
     let (tool, kind, saved) = match method {
         "item/commandExecution/requestApproval" => ("commandExecution", "command", ""),
         "item/fileChange/requestApproval" => ("fileChange", "edit", ""),
         "item/permissions/requestApproval" => ("permissions", "other", raw_at(params, "permissions")),
+        "mcpServer/elicitation/request" if codex_mcp_tool(params) != "" => (codex_mcp_tool(params), "mcp", CODEX_MCP_CALL.clone()),
         _ => {
             step.replies.push("{\"id\":$id,\"error\":{\"code\":-32601,\"message\":\"Method not found\"}}")
             return
@@ -1229,7 +1283,10 @@ priv fn DriverParser.acp_response(mut d: DriverParser, profile: AcpProfile, mess
     }
     let .Some(result) = message.get("result") else { return }
     match d.stage {
-        .Starting => d.acp_open_session(profile, result, mut step),
+        .Starting => {
+            d.acp_sees = acp_takes(result, "promptCapabilities", "image")
+            d.acp_open_session(profile, result, mut step)
+        },
         .Prompting => match text_at(result, "stopReason") {
             "end_turn" | "cancelled" => d.finish(mut step),
             reason => d.finish_with_error(mut step, "The agent stopped early: $reason"),
@@ -1317,7 +1374,11 @@ priv fn DriverParser.acp_open_session(mut d: DriverParser, profile: AcpProfile, 
         d.finish(mut step)
         return
     }
-    let place = "\"cwd\":${json_text(d.request.cwd)},\"mcpServers\":[]"
+    let servers = match d.request.mcp {
+        .Some(s) if acp_takes(initialized, "mcpCapabilities", "http") => "{\"type\":\"http\",\"name\":${json_text(s.name)},\"url\":${json_text(s.url)},\"headers\":[{\"name\":\"Authorization\",\"value\":${json_text("Bearer ${s.token}")}}]}",
+        _ => "",
+    }
+    let place = "\"cwd\":${json_text(d.request.cwd)},\"mcpServers\":[$servers]"
     let .Some(old) = d.request.resume_id.clone() else {
         if profile == .Antigravity && d.instructions() is .Some(text) {
             place.push(",\"_meta\":{\"antigravity\":{\"systemPrompt\":{\"append\":${json_text(text)}}}}")
@@ -1339,6 +1400,13 @@ priv fn DriverParser.acp_open_session(mut d: DriverParser, profile: AcpProfile, 
     } else {
         d.finish_with_error(mut step, "This agent can't continue an old session.")
     }
+}
+
+/// Whether an agent says it can do something, such as use MCP servers over `http` in `mcpCapabilities`.
+priv fn acp_takes(initialized: std.json.DocNode, group: str, name: str) -> bool {
+    let .Some(all) = initialized.get("agentCapabilities") else { return false }
+    let .Some(able) = all.get(group) else { return false }
+    bool_at(able, name)
 }
 
 /// Sends the next setting the request asks for, or the prompt once they're all set.
@@ -1369,18 +1437,17 @@ priv fn DriverParser.acp_next_step(mut d: DriverParser, profile: AcpProfile, mut
             // Its config already allows edits in this mode.
             d.agent_accepts_edits = access == .AcceptEdits
             if acp_option_id(d.acp_options, "mode", "mode") is .Some(id) {
-                d.acp_set_option(.SettingMode, id, if access == .Plan { "plan" } else { "build" }, mut step)
+                d.acp_set_option(.SettingMode, id, "build", mut step)
                 return
             }
-        } else if access == .Plan || profile == .Antigravity {
+        } else if profile == .Antigravity {
             // Antigravity has no full access: it asks, and `acp_permission` answers.
             let mode = match access {
-                .Plan => "plan",
                 .AcceptEdits => "accept-edits",
                 .Auto => "auto",
                 .Ask | .Full => "default",
             }
-            if access != .Plan && !acp_offers_mode(d.acp_modes, mode) { mode = "default" }
+            if !acp_offers_mode(d.acp_modes, mode) { mode = "default" }
             if acp_offers_mode(d.acp_modes, mode) {
                 d.agent_accepts_edits = mode == "accept-edits"
                 d.acp_send(.SettingMode, "session/set_mode", "{\"sessionId\":$session,\"modeId\":\"$mode\"}", mut step)
@@ -1389,6 +1456,10 @@ priv fn DriverParser.acp_next_step(mut d: DriverParser, profile: AcpProfile, mut
         }
     }
     let blocks = "{\"type\":\"text\",\"text\":${json_text(d.request.prompt)}}"
+    if d.acp_sees {
+        let shown = ["{\"type\":\"image\",\"mimeType\":${json_text(p.mime)},\"data\":${json_text(p.base64)}}," for p in d.request.pictures]
+        blocks = "${std.text.join(shown, "")}$blocks"
+    }
     // ACP itself has no system prompt. An old session already has these in its history.
     if profile != .Antigravity && d.request.resume_id.is_none() && d.instructions() is .Some(text) {
         blocks = "{\"type\":\"text\",\"text\":${json_text(text)}},$blocks"
@@ -1557,8 +1628,8 @@ pub fn DriverRun.background_tasks(r: DriverRun) -> u64 { r.parser.background }
 
 /// Gives an agent at rest its next prompt, so that its background work goes on. The rest of the request stays
 /// what it was at the start.
-pub fn DriverRun.prompt(mut r: DriverRun, text: str) fails { HostError, std.sys.IoError } {
-    let .Some(line) = r.parser.prompt(text) else { fail HostError.InvalidArgument { reason: "the agent takes no prompt now" } }
+pub fn DriverRun.prompt(mut r: DriverRun, text: str, pictures: [Picture]) fails { HostError, std.sys.IoError } {
+    let .Some(line) = r.parser.prompt(text, pictures) else { fail HostError.InvalidArgument { reason: "the agent takes no prompt now" } }
     r.process.send_line(line)?
 }
 

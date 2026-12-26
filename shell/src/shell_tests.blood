@@ -386,7 +386,7 @@ test "a click on any Thing opens it" {
             "link" | "server-service" => view is .Web { key } && a.web[a.web_ix(key) ?? 0].thing == t.id
             "repo" => view is .Diff { .. }
             "terminal" => view is .Terminal { id } && id == t.id
-            "file" => view is .Unit { thing } && thing == t.id && a.units[a.unit_ix(thing) ?? 0].ready
+            "file" => view is .Unit { thing } && thing == t.id && (a.units[a.unit_ix(thing) ?? 0].ready || a.units[a.unit_ix(thing) ?? 0].asked)
             _ => view is .Unit { thing } && thing == t.id && a.units[a.unit_ix(thing) ?? 0].edit.text == t.toml
         }
     }

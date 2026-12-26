@@ -2,6 +2,8 @@
 ///
 /// `GET /api/shell/snapshot` returns the whole picture (see `World`). With `?active=<session>` only that session has all its
 /// messages. With the `ETag` of the last one it answers 304 when nothing changed. `GET /api/shell/session/{id}/message/{message}` returns one message in full.
+/// `GET /api/shell/search?q=<words>&limit=20` returns `{"results": [{"kind", "id", "title", "workspace", "snippet"}]}`, where `id`
+/// is a session or a Thing.
 /// `POST /api/shell/action` takes `{"action", "id", ...}`; any 2xx means done, anything else has the reason in `error`, and
 /// the Shell reads a new snapshot after it:
 ///   thing.save {toml, revision}               id is the Thing. Refused when it has another revision by now,
@@ -25,12 +27,13 @@
 ///   session.archive, session.unarchive         session.unarchive brings back Things and workspaces too
 ///   session.stop
 ///   session.handoff {device}
+///   device.allow_folder {path}                id is the device; only its owner can
 ///   secret.submit {secret, value}             secret is the request
 ///   secret.decline {secret}
 ///   widget.action {tap}                       id is the widget
 /// `POST /api/rpc` takes `{"tool", "thing_id", "input"}`. The Shell only uses it for the text in a file:
-///   file_read {}                              the answer's `result` has `text` and `version`
-///   file_write {text, version}                refused when the file has another version by now; `result` has the new one
+///   file_read {}                              the answer's `result` has `text`, `version` and `revision`
+///   file_write {text, version, revision?}     refused when the file has another version or revision by now; `result` has the new ones
 /// `GET /api/auth/me` says whose token it is, or 401.
 /// `PATCH /api/things/{id}` takes `{"name"}` and gives a Thing another name.
 /// `POST /api/auth/invites` takes `{"workspace", "role", "days"}`; the answer's `code` lets one new person in.
@@ -44,9 +47,20 @@ pub enum Job {
     Snapshot { etag: str, active: Option<str>, offset: i64 }
     Action { action: str, id: str, body: str }
     Whole { session: str, message: str }
+    /// Looks inside every session and Thing.
+    Search { query: str }
+    /// A file that goes with a message.
+    Upload { key: str, body: str }
+    /// About the folder of a session on another computer.
+    Repo { ask: RepoAsk }
+    /// Another server and token to use from now on, that Core already took.
+    Token { server: str, token: str }
     SignOut
     /// Tries another token, maybe at another server, and uses both from then on when Core takes it.
     SignIn { server: str, token: str }
+    /// What an invite is for, and taking it. Both go without a token, because whoever has none asks.
+    LookInvite { server: str, code: str }
+    Join { server: str, body: str }
 }
 /// Whether an action is one of the two tools of a file, which have an address of their own.
 fn is_file_tool(action: str) -> bool { action == "file.read" || action == "file.write" }
@@ -57,18 +71,36 @@ pub fn core_loop(first: str, token: str, jobs: std.sync.Channel<Job>, answers: s
     let server = first.clone()
     loop {
         let job = try { jobs.recv()? } catch { _ => return }
+        if job is .Token { server: there, token: other } { using = other.clone(); server = there.clone(); continue }
         let req = match job {
+            .Token { .. } => continue
+            .Upload { body, .. } => http.ClientRequest.post("$server/api/rpc").with_json_body(body)
+            .Repo { ask } => {
+                let session = far_session(ask.repo)
+                match ask.what {
+                    .Changes => http.ClientRequest.get("$server/api/shell/repo?session=${path_part(session)}&mode=changes")
+                    .Files => http.ClientRequest.get("$server/api/shell/repo?session=${path_part(session)}&mode=files")
+                    .Read { path } => http.ClientRequest.get("$server/api/shell/repo?session=${path_part(session)}&mode=read&path=${path_part(path)}")
+                    .Write { path, text } => http.ClientRequest.post("$server/api/shell/action").with_json_body("{\"action\":\"repo.write\",\"id\":${quoted(session)},\"path\":${quoted(path)},\"text\":${quoted(text)}}")
+                    // Core has no word for these, and nothing here asks them of another computer.
+                    .Discard { .. } | .Switch { .. } | .NewBranch { .. } | .NewWorktree { .. } => continue
+                    .Commit { message, push, .. } => http.ClientRequest.post("$server/api/shell/action").with_json_body("{\"action\":\"repo.commit\",\"id\":${quoted(session)},\"message\":${quoted(message)},\"push\":$push}")
+                }
+            }
             .Snapshot { active, .. } => http.ClientRequest.get("$server/api/shell/snapshot${match active { .Some(id) => "?active=${path_part(id)}", .None => "" }}")
             // The two things that the Shell's own actions have no word for.
             .Action { action, id, body } if action == "thing.rename" => http.ClientRequest.patch("$server/api/things/${path_part(id)}").with_json_body("{\"name\":${quoted(new_name(body))}}")
             .Action { action, body, .. } if action == "share.invite" => http.ClientRequest.post("$server/api/auth/invites").with_json_body(body)
             .Action { action, body, .. } if is_file_tool(action) => http.ClientRequest.post("$server/api/rpc").with_json_body(body)
             .Action { body, .. } => http.ClientRequest.post("$server/api/shell/action").with_json_body(body)
+            .Search { query } => http.ClientRequest.get("$server/api/shell/search?q=${path_part(query)}&limit=20")
             .SignIn { server: other, .. } => http.ClientRequest.get("$other/api/auth/me")
+            .LookInvite { server: other, code } => http.ClientRequest.get("$other/api/auth/invite?code=${path_part(code)}")
+            .Join { server: other, body } => http.ClientRequest.post("$other/api/auth/invite").with_json_body(body)
             .SignOut => http.ClientRequest.post("$server/api/auth/logout").with_json_body("{}")
             .Whole { session, message } => http.ClientRequest.get("$server/api/shell/session/${path_part(session)}/message/${path_part(message)}")
         }
-        let bearer = if job is .SignIn { token: other, .. } { other.clone() } else { using.clone() }
+        let bearer = if job is .SignIn { token: other, .. } { other.clone() } else if job is .LookInvite { .. } || job is .Join { .. } { "" } else { using.clone() }
         if !bearer.is_empty() { req = try { http.ClientRequest.with_bearer(move req, bearer)? } catch { _ => return } }
         if job is .Snapshot { offset, .. } { req = try { http.ClientRequest.with_header(move req, "X-UTC-Offset-Minutes", "$offset")? } catch { _ => return } }
         if job is .Snapshot { etag, .. } && !etag.is_empty() { req = try { http.ClientRequest.with_header(move req, "If-None-Match", etag)? } catch { _ => return } }

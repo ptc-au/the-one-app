@@ -70,10 +70,13 @@ priv fn catalog(app: AppServer, caller: one.core.world.Caller) -> Vec<CatalogToo
     // For each type, the caller's best role on any Thing of it.
     let best: Map<str, one.core.world.Role> = Map.new()
     let added: Vec<CatalogTool> = []
+    // What an agent may do beyond its role, as `<type>/<permission>`.
+    let let_in: Vec<str> = []
     let registry = app.with_core(|mut c: Core| -> one.core.plugin_host.Registry {
         for n in c.visible(caller)? {
             let role = c.role(caller, n.id)?
             if role > (best.lookup(n.type_id) ?? .None) { best.insert(n.type_id.clone(), role) }
+            for p in c.agent_permissions(caller, n)? { if !let_in.contains("${n.type_id}/${p}") { let_in.push("${n.type_id}/${p}") } }
             for r in c.rows("SELECT name, description, input_schema_json, permission FROM thing_tools WHERE thing_id = ? ORDER BY name", [text(n.id)])? {
                 // An older version took any name.
                 if !c.may(n.type_id, role, cell(r, 3)) || !one.core.plugin_host.is_tool_name(cell(r, 0)) { continue }
@@ -88,7 +91,8 @@ priv fn catalog(app: AppServer, caller: one.core.world.Caller) -> Vec<CatalogToo
     })?
     for t in registry.tools {
         let role = if t.thing_type == "" { best.lookup(PLAIN_WORKSPACE) ?? .None } else { best.lookup(t.thing_type) ?? .None }
-        if role == .None || !registry.permissions_for(t.thing_type, role.name()).contains(t.permission_required) { continue }
+        let may = registry.permissions_for(t.thing_type, role.name()).contains(t.permission_required) || let_in.contains("${t.thing_type}/${t.permission_required}")
+        if role == .None || !may { continue }
         out.push(CatalogTool {
             name: t.name.clone(), description: t.description.clone(), input_schema_json: t.input_schema_json.clone(), thing_type: t.thing_type.clone(),
         })
@@ -252,7 +256,7 @@ pub fn Core.answer_core_tool(mut c: Core, caller: one.core.world.Caller, name: s
             if name is .Some(new) { let _ = clean_name(new)? }
             if to is .Some(p) { c.check_move(caller, id, p)? }
             if config_toml is .Some(config_toml) { c.save_toml(caller, id, config_toml, revision)? }
-            let _ = c.update(caller, id, name, .None)?
+            let _ = c.update(caller, id, name, .None, .None)?
             if to is .Some(p) { c.move_to(caller, id, p)? }
             let n = c.need(caller, id, .Viewer)?
             c.thing_json(n)?

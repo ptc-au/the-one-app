@@ -29,11 +29,9 @@ pub fn run_worktree(
 ) -> WorktreeResult needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { HostError, std.sys.IoError } {
     match action {
         .Create { name, branch, base } => {
-            check_revision(branch)?
-            check_revision(base)?
-            let path = policy.worktree_path(name)?
-            let _ = git(policy, repo, ["worktree", "add", "-b", branch.clone(), "--", path.clone(), base.clone()])?
-            .Created { path: move path }
+            let (path, words) = worktree_add(policy, name, branch, base)?
+            let _ = git(policy, repo, words)?
+            .Created { path }
         },
         .List => .Listed { worktrees: parse_worktrees(git(policy, repo, ["worktree", "list", "--porcelain"])?) },
         .Diff { name, base } => {
@@ -57,6 +55,14 @@ pub fn run_worktree(
     }
 }
 
+/// Where a new worktree called `name` goes, and what to run git with to make it there. For a caller that runs git itself.
+pub fn worktree_add(policy: HostPolicy, name: str, branch: str, base: str) -> (str, Vec<str>) needs { std.sys.Fs } fails { HostError, std.sys.IoError } {
+    check_branch(branch)?
+    check_revision(base)?
+    let path = policy.worktree_path(name)?
+    (path.clone(), ["worktree", "add", "-b", branch.clone(), "--", path, base.clone()])
+}
+
 priv fn HostPolicy.worktree_path(p: HostPolicy, name: str) -> str needs { std.sys.Fs } fails { HostError, std.sys.IoError } {
     let ok = !name.is_empty() && !name.starts_with(".") && !name.starts_with("-")
     for b in std.bytes.of_str(name) {
@@ -67,11 +73,19 @@ priv fn HostPolicy.worktree_path(p: HostPolicy, name: str) -> str needs { std.sy
     std.path.join(p.approved_dir(p.worktree_dir)?, name)
 }
 
-/// Stops a branch or commit name from being read as a git option.
+/// Stops a branch or commit name from being read as a git option, or as a range of commits.
 priv fn check_revision(name: str) fails { HostError } {
-    if name.is_empty() || name.starts_with("-") || name.contains("\0") {
+    if name.is_empty() || name.starts_with("-") || name.contains("..") || std.bytes.of_str(name).any({ b => b <= ' ' || b == 0x7f }) {
         fail .InvalidArgument { reason: "not a branch or commit name" }
     }
+}
+
+/// Fails for a name that git doesn't take for a branch, by the rules of `git check-ref-format --branch`.
+pub fn check_branch(name: str) fails { HostError } {
+    let is_ok = (try check_revision(name)) is .Ok(_) && name != "HEAD" && name != "@" && !name.contains("@{") && !name.ends_with(".")
+    for c in ["~", "^", ":", "?", "*", "[", "\\"] { if name.contains(c) { is_ok = false } }
+    for part in name.split("/") { if part.is_empty() || part.starts_with(".") || part.ends_with(".lock") { is_ok = false } }
+    if !is_ok { fail .InvalidArgument { reason: "'$name' can't be the name of a branch" } }
 }
 
 priv fn require_worktree(

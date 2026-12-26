@@ -36,3 +36,13 @@ pub fn with_ticket(typed: str, open: str) -> str {
     if !rest.is_empty() && !rest.starts_with("/") { return typed.clone() }
     "${open[0..end]}${if rest.is_empty() { "/" } else { rest.to_owned() }}"
 }
+
+/// An address that asks the page to leave out the header that the Shell already shows.
+pub fn embedded(url: str) -> str {
+    let hash = url.find("#") ?? url.len()
+    let page: view str = url[0..hash]
+    let at = page.find("?") ?? page.len()
+    if at < page.len() && "&${page[at + 1..page.len()]}".contains("&embedded=") { return url.clone() }
+    let join = if at == page.len() { "?" } else if page.ends_with("?") || page.ends_with("&") { "" } else { "&" }
+    "$page${join}embedded=1${url[hash..url.len()]}"
+}

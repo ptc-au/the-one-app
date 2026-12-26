@@ -1,0 +1,451 @@
+/// What goes along with a message: files and pictures, and the names of files that start with an @.
+namespace one.shell
+
+/// A file that goes with the next message. `path` is where it is on this computer. An agent on another computer can't read
+/// it there, so it goes to Core first: it is `busy` until it has an `id` there.
+pub struct Attachment { key: str, name: str, path: str, id: str = "", busy: bool = false, problem: str = "" }
+
+/// The files of a folder that an @ can name, and when they were last asked for.
+pub struct Listing { repo: str, paths: Vec<str> = [], at: u64 = 0 }
+
+/// The folder in a workspace that files for an agent on another computer are kept in. Core has no other place for them, and
+/// says that it is a workspace.
+const ATTACHED: str = "Attachments"
+/// Whether a workspace is nothing but that folder, which nobody made or needs to see.
+pub fn World.is_drawer(w: World, x: Workspace) -> bool {
+    x.name == ATTACHED && !x.parent.is_empty() && !w.workspaces.any({ y => y.parent == x.id }) && !w.sessions.any({ s => s.workspace == x.id }) && !w.things.any({ t => t.workspace == x.id && t.kind != "file" })
+}
+/// Core takes no request bigger than 8 MB, and in one a file is a third bigger than it is on the disk.
+pub const ATTACH_MAX: u64 = 5_000_000
+/// What a message without any words says, so that it isn't empty.
+const ONLY_FILES: str = "See what I attached."
+
+/// Whether the agent of a session runs on another computer.
+fn App.runs_far(a: App, session: str) -> bool {
+    let .Some(i) = a.world.session_ix(session) else { return false }
+    for d in a.world.devices { if d.id == a.world.sessions[i].device { return !a.may_be_here(d) } }
+    false
+}
+
+/// Puts files with the next message of a session. One that is there already stays there once.
+pub fn App.attach(mut a: App, session: str, paths: Vec<str>) {
+    let .Some(c) = a.chat_ix(session) else { return }
+    let far = a.link == .Live && a.runs_far(session)
+    for path in paths {
+        if path.is_empty() || a.chats[c].files.find_index({ f => f.path == path }) is .Some(_) { continue }
+        a.chats[c].files.push(Attachment { key: "attach-${a.next_key}", name: file_name(path), path: path.clone(), busy: far })
+        a.next_key += 1
+    }
+    a.wants_keys = true
+    if far { a.send_files() }
+}
+
+/// Sends the files that wait to the folder of their workspace, which is made for the first one.
+fn App.send_files(mut a: App) {
+    let jobs: Vec<Do> = []
+    let need: Vec<str> = []
+    for c in a.chats {
+        let .Some(i) = a.world.session_ix(c.session) else { continue }
+        let workspace = a.world.sessions[i].workspace.clone()
+        for f in c.files {
+            if !f.busy || !f.id.is_empty() || a.uploading.contains(f.key) { continue }
+            let folder = ""
+            for w in a.world.workspaces { if w.parent == workspace && a.world.is_drawer(w) { folder = w.id.clone() } }
+            for (w, id) in a.folders_made { if folder.is_empty() && w == workspace { folder = id.clone() } }
+            if folder.is_empty() { if !need.contains(workspace) { need.push(workspace.clone()) }; continue }
+            jobs.push(.Upload { key: f.key.clone(), path: f.path.clone(), name: f.name.clone(), folder })
+        }
+    }
+    for job in jobs { if job is .Upload { key, .. } { a.uploading.push(key.clone()) }; a.todo.push(job.clone()) }
+    for w in need {
+        if a.folders_asked.contains(w) { continue }
+        a.folders_asked.push(w.clone())
+        a.todo.push(.Core { action: "attach.folder", id: w.clone(), body: "{\"action\":\"thing.new\",\"id\":${quoted(w)},\"type\":\"folder\",\"name\":${quoted(ATTACHED)}}" })
+    }
+}
+/// The folder for a workspace is there, or not.
+fn App.folder_made(mut a: App, workspace: str, problem: str, made: str) {
+    a.folders_asked.retain({ w => w != workspace })
+    if problem.is_empty() { a.folders_made.push((workspace.clone(), made.clone())); a.send_files(); return }
+    let sessions = [s.id.clone() for s in a.world.sessions if s.workspace == workspace]
+    for c in mut a.chats { if sessions.contains(c.session) { for f in mut c.files { if f.busy { f.busy = false; f.problem = problem.clone() } } } }
+}
+/// A file is in Core, or not.
+pub fn App.uploaded(mut a: App, key: str, problem: str, id: str) {
+    a.uploading.retain({ k => k != key })
+    for c in mut a.chats { for f in mut c.files { if f.key == key { f.busy = false; f.problem = problem.clone(); f.id = id.clone() } } }
+}
+
+/// Why a message can't go yet because of what is attached to it.
+fn files_wait(files: Vec<Attachment>) -> str {
+    for f in files { if f.busy { return "${f.name} is still on its way. Send it when that is done." } }
+    for f in files { if !f.problem.is_empty() { return "${f.name} can't be sent. ${f.problem}" } }
+    ""
+}
+
+/// A message with what is attached to it. An agent on the same computer reads a file where it is.
+pub fn with_files(text: str, files: Vec<Attachment>) -> str {
+    if files.is_empty() { return text.clone() }
+    let out = "$text\n"
+    for f in files { out.push(if f.id.is_empty() { "\n$ATTACHED_ROW${f.path}" } else { "\n$ATTACHED_ROW${f.name}$FAR_FILE${f.id})" }) }
+    out
+}
+
+/// The other way round: the words of a message, and what was attached to it.
+pub fn take_apart(whole: str) -> (str, Vec<Attachment>) {
+    let lines = whole.split("\n")
+    let files: Vec<Attachment> = []
+    let n = lines.len()
+    while n > 0 {
+        let row = lines[n - 1].trim_end()
+        if !row.starts_with(ATTACHED_ROW) { break }
+        let at = row[ATTACHED_ROW.len()..row.len()].trim()
+        if at.is_empty() { break }
+        let (path, id) = (at.clone(), "")
+        let cut = at.find(FAR_FILE) ?? at.len()
+        if cut < at.len() && at.ends_with(")") { id = at[cut + FAR_FILE.len()..at.len() - 1].clone(); path = at[0..cut].clone() } else if !at.starts_with("/") { break }
+        files.push(Attachment { key: "", name: if id.is_empty() { file_name(path) } else { path.clone() }, path: if id.is_empty() { path } else { "" }, id })
+        n -= 1
+    }
+    if files.is_empty() { return (whole.clone(), []) }
+    // They come in the order they were attached.
+    let out: Vec<Attachment> = []
+    for i in 0..files.len() { out.push(files[files.len() - 1 - i].clone()) }
+    (std.text.join([lines[i].clone() for i in 0..n], "\n").trim_end(), out)
+}
+const ATTACHED_ROW: str = "Attached: "
+const FAR_FILE: str = " (a File in the One App, read it with file_download, thing id "
+
+/// A small picture of an attached file, once `image` is there. A file that is gone, or isn't a picture, never gets one.
+pub struct Thumb { path: str, image: ui.ImageId = ui.ImageId.none() }
+/// One on its way from `thumb_loop`, `side` dots wide and tall. No pixels means that there is nothing to show.
+pub struct Small { path: str, side: u64, pixels: Vec<u8> }
+
+/// The window can only hold so many pictures, and pages and icons need most of them.
+const THUMBS: u64 = 24
+const THUMB_BYTES: u64 = 20_000_000
+
+/// Whether a file on this computer has the name of a picture that can be read.
+pub fn is_picture(path: str) -> bool {
+    let name = lower(path)
+    path.starts_with("/") && [".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"].any({ x => name.ends_with(x) })
+}
+
+fn App.thumb_of(a: App, path: str) -> Option<ui.ImageId> { for t in a.thumbs { if t.path == path && !t.image.is_none() { return .Some(t.image) } }; .None }
+
+/// Asks for the pictures in the chats on screen, the newest first, and lets go of the others.
+fn App.tend_thumbs(mut a: App) {
+    let want: Vec<str> = []
+    for p in a.pages {
+        let i = p.blocks.len()
+        while i > 0 {
+            i -= 1
+            if p.blocks[i].kind is .Bubble { files, .. } { for f in files { if is_picture(f.path) && want.len() < THUMBS && !want.contains(f.path) { want.push(f.path.clone()) } } }
+        }
+    }
+    // And those that wait to go along.
+    for (_, view) in a.areas[a.at].visible() { if view is .Chat { session } && a.chat_ix(session) is .Some(c) { for f in a.chats[c].files { if is_picture(f.path) && want.len() < THUMBS && !want.contains(f.path) { want.push(f.path.clone()) } } } }
+    for t in a.thumbs { if !want.contains(t.path) && !t.image.is_none() { a.todo.push(.DropImage { image: t.image }) } }
+    a.thumbs.retain({ t => want.contains(t.path) })
+    for path in want { if a.thumbs.find_index({ t => t.path == path }) is .None { a.thumbs.push(Thumb { path: path.clone() }); a.todo.push(.Thumb { path: path.clone() }) } }
+}
+
+/// Reads pictures and makes them small on a task of its own, so that a big one never holds up a frame.
+pub fn thumb_loop(asks: std.sync.Channel<(str, u64)>, answers: std.sync.Channel<Small>) needs { std.sys.Fs } {
+    loop {
+        let (path, side) = try { asks.recv()? } catch { _ => return }
+        let pic = try { image.decode(std.sys.Fs.read_regular_bounded_nofollow(path, THUMB_BYTES)?.view_of(), image.Caps {})? } catch { _ => image.Image { w: 0, h: 0, pixels: [] } }
+        match answers.try_send(Small { path, side, pixels: square_of(pic, side) }) { _ => () }
+    }
+}
+
+/// The middle of a picture as a square, `side` dots wide. Every dot is the middle colour of what it stands for.
+pub fn square_of(pic: image.Image, side: u64) -> Vec<u8> {
+    let w = pic.w.to_u64()
+    let h = pic.h.to_u64()
+    if w == 0 || h == 0 || side == 0 || pic.pixels.len() < w * h * 4 { return [] }
+    let whole = std.num.min(w, h)
+    let left = (w - whole) / 2
+    let top = (h - whole) / 2
+    let out = Vec.with_capacity<u8>(side * side * 4)
+    for y in 0..side { for x in 0..side {
+        let sum: [u64; 4] = [0, 0, 0, 0]
+        // At most 4 by 4 of them, which is enough for something this small.
+        for j in 0..4u64 { for i in 0..4u64 {
+            let sx = left + (x * 4 + i) * whole / (side * 4)
+            let sy = top + (y * 4 + j) * whole / (side * 4)
+            for c in 0..4u64 { sum[c] += pic.pixels[(sy * w + sx) * 4 + c].to_u64() }
+        } }
+        for c in 0..4u64 { out.push((sum[c] / 16).to_u8()) }
+    } }
+    out
+}
+
+/// The files that pasted text names, when it is nothing but the addresses of files, one on each line.
+pub fn pasted_paths(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for raw in text.trim().split("\n") {
+        let line = raw.trim()
+        if line.is_empty() || line == "copy" || line.starts_with("x-special/") { continue }
+        if line.starts_with("file:///") { out.push(unescaped(line[7..line.len()])); continue }
+        if !line.starts_with("/") || line.contains("\0") { return [] }
+        out.push(line.clone())
+    }
+    out
+}
+/// Whether a clipboard that was asked for text gave the bytes of a picture instead, as some programs do.
+pub fn is_png(text: str) -> bool { text.len() > 6 && text.byte(0) >= 0x80 && text[0..text.floor_char_boundary(8)].contains("PNG") }
+/// An address with its %20 and the like as the letters they stand for.
+fn unescaped(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == '%' && i + 2 < s.len() && hex_of(s.byte(i + 1)) is .Some(a) && hex_of(s.byte(i + 2)) is .Some(b) { out.push_byte(a * 16 + b); i += 3; continue }
+        out.push_byte(s.byte(i))
+        i += 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+fn hex_of(c: u8) -> Option<u8> { if c >= '0' && c <= '9' { .Some(c - '0') } else if c >= 'a' && c <= 'f' { .Some(c - 'a' + 10) } else if c >= 'A' && c <= 'F' { .Some(c - 'A' + 10) } else { .None } }
+
+/// Asks for a file, or for the picture that was copied. A window to pick one in can stay open for long, so this has a task
+/// of its own.
+pub enum PickAsk { File { session: str }, Picture { session: str, to: str } }
+/// `none` is when this computer has no window to pick a file in.
+pub struct Picked { session: str, paths: Vec<str> = [], none: bool = false }
+
+pub fn pick_loop(asks: std.sync.Channel<PickAsk>, answers: std.sync.Channel<Picked>) needs { std.sys.Process, std.sys.Fs } {
+    loop {
+        let ask = try { asks.recv()? } catch { _ => return }
+        let got = match move ask {
+            .File { session } => {
+                let out = Picked { session: session.clone(), none: true }
+                let ways: Vec<Vec<str>> = [["zenity", "--file-selection", "--multiple", "--separator=\n", "--title=Attach a file"], ["kdialog", "--getopenfilename", "--multiple", "--separate-output"]]
+                for args in ways {
+                    let (code, bytes) = said_by(args, 600_000_000_000)
+                    // 127 is when there is no such program. Anything else but 0 is a person who changed their mind.
+                    if code != 127 { out = Picked { session: session.clone(), paths: if code == 0 { [p.clone() for p in std.text.from_utf8_lossy(bytes.view_of()).trim().split("\n")] } else { [] } }; break }
+                }
+                out
+            }
+            .Picture { session, to } => {
+                let out = Picked { session: session.clone() }
+                let ways: Vec<Vec<str>> = [["wl-paste", "--type", "image/png"], ["xclip", "-selection", "clipboard", "-target", "image/png", "-out"]]
+                for args in ways {
+                    let (code, bytes) = said_by(args, 3_000_000_000)
+                    if code == 0 && bytes.len() > 8 && bytes[1] == 'P' && bytes[2] == 'N' && bytes[3] == 'G' { if save_picture(to, bytes.view_of()) { out.paths = [to.clone()] }; break }
+                }
+                out
+            }
+        }
+        match answers.try_send(move got) { _ => () }
+    }
+}
+/// What a program ended with, and what it said.
+fn said_by(args: Vec<str>, ns: u64) -> (u8, Vec<u8>) needs { std.sys.Process } {
+    let cmd = std.sys.Command { program: "/usr/bin/env", args: args.clone(), cwd: "", stdout: .Capture, stderr: .Null, timeout_ns: ns }
+    try {
+        let out = std.sys.run_bytes(cmd, 50_000_000)?
+        (match out.status { .Code { code } => code, _ => 1u8 }, out.stdout.clone())
+    } catch { std.sys.IoError { .. } => (127u8, []) }
+}
+fn save_picture(to: str, bytes: [u8]) -> bool needs { std.sys.Fs } {
+    let dir: str = to[0..last_of(to, "/") ?? 0].clone()
+    try { std.sys.Fs.make_dir_all(dir)?; std.sys.Fs.write_atomic(to, bytes)?; true } catch { std.sys.IoError { .. } => false }
+}
+fn is_file(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.stat(path)?.kind is .File } catch { std.sys.IoError { .. } => false } }
+
+// --- @ and a file ---
+
+/// Where the @ before the caret is, and what was typed after it. An @ inside a word, such as in an address, is no such one.
+pub fn mention_at(e: Edit) -> Option<(u64, str)> {
+    if e.at != e.mark { return .None }
+    let i = e.at
+    while i > 0 {
+        let c = e.text.byte(i - 1)
+        if c == ' ' || c == '\n' || c == '\t' { return .None }
+        i -= 1
+        if c != '@' { continue }
+        if i > 0 && !(e.text.byte(i - 1) == ' ' || e.text.byte(i - 1) == '\n' || e.text.byte(i - 1) == '(') { return .None }
+        return .Some((i, e.text[i + 1..e.at].clone()))
+    }
+    .None
+}
+
+/// How well a path fits what was typed: its name first, then the way to it, then the letters in the same order anywhere.
+/// 0 is no match.
+pub fn path_fit(path: str, query: str) -> u64 {
+    let q = lower(query)
+    if q.is_empty() { return 1 }
+    let all = lower(path)
+    let name = file_name(all)
+    if name == q { return 100 }
+    if name.starts_with(q) { return 80 }
+    if name.contains(q) { return 60 }
+    if all.contains(q) { return 40 }
+    let at: u64 = 0
+    for i in 0..all.len() { if at < q.len() && all.byte(i) == q.byte(at) { at += 1 } }
+    if at == q.len() { 10 } else { 0 }
+}
+/// Whether a path is something a program made or keeps for itself, which nobody means with an @.
+pub fn is_junk(path: str) -> bool { path.ends_with(".pyc") || path.split("/").any({ x => x == "__pycache__" || x == "node_modules" || x == ".git" }) }
+/// The best few files for what was typed. Of two that fit the same, the shorter path comes first.
+pub fn best_paths(paths: Vec<str>, query: str, most: u64) -> Vec<str> {
+    let fit = [(path_fit(p, query), p.clone()) for p in paths if !is_junk(p)]
+    fit.retain({ x => x.0 > 0 })
+    if !query.is_empty() { fit.sort_by({ x, y => y.0.cmp(x.0).then(x.1.len().cmp(y.1.len())).then(x.1.cmp(y.1)) }) }
+    [fit[i].1.clone() for i in 0..std.num.min(fit.len(), most)]
+}
+const PATHS_MOST: u64 = 8
+
+/// The folder that a session works in, as the Code tab would ask for it.
+fn App.folder_of(a: App, session: str) -> str {
+    let .Some(i) = a.world.session_ix(session) else { return "" }
+    if a.world.sessions[i].cwd.is_empty() { return "" }
+    let dir = full_path(a, a.world.sessions[i].cwd)
+    if a.is_folder(dir) { dir } else if a.has_repo { a.dir.clone() } else if a.runs_far(session) { far_repo(session) } else { dir }
+}
+
+/// The files to choose from while an @ is typed in the message box of a session.
+pub fn App.mentions(a: App, session: str) -> Vec<str> {
+    let .Some(c) = a.chat_ix(session) else { return [] }
+    let .Some((at, query)) = mention_at(a.chats[c].draft) else { return [] }
+    if a.chats[c].at_off == .Some(at) || a.wants_secret(session) { return [] }
+    let dir = a.folder_of(session)
+    for x in a.listings { if x.repo == dir { return best_paths(x.paths, query, PATHS_MOST) } }
+    []
+}
+
+/// Asks for the files of the folder once an @ needs them, and again when that was a while ago.
+fn App.want_paths(mut a: App, session: str) {
+    let .Some(c) = a.chat_ix(session) else { return }
+    if mention_at(a.chats[c].draft) is .None { a.chats[c].at_off = .None; a.chats[c].at_row = 0; return }
+    let repo = a.folder_of(session)
+    if repo.is_empty() { return }
+    let i = a.listings.find_index({ x => x.repo == repo }) ?? a.listings.len()
+    if i == a.listings.len() { a.listings.push(Listing { repo: repo.clone() }) } else if a.now < a.listings[i].at + 10_000 { return }
+    a.listings[i].at = a.now
+    a.todo.push(.Repo { ask: RepoAsk { repo, what: .Files } })
+}
+
+/// The keys that belong to the list of files while it is open. Whether this was one of them.
+fn App.mention_key(mut a: App, session: str, key: ui.KeyIn, mods: ui.Mods) -> bool {
+    let n = a.mentions(session).len()
+    let .Some(c) = a.chat_ix(session) else { return false }
+    if n == 0 || mods.shift || mods.ctrl || mods.cmd || mods.opt { return false }
+    let row = std.num.min(a.chats[c].at_row, n - 1)
+    match key {
+        .Up => a.chats[c].at_row = (row + n - 1) % n
+        .Down => a.chats[c].at_row = (row + 1) % n
+        .Tab | .Enter => a.pick_mention(session, row)
+        .Escape => a.chats[c].at_off = match mention_at(a.chats[c].draft) { .Some((at, _)) => .Some(at), .None => .None }
+        _ => return false
+    }
+    true
+}
+
+/// Puts a file in place of the @ and what was typed after it.
+fn App.pick_mention(mut a: App, session: str, i: u64) {
+    let all = a.mentions(session)
+    let .Some(c) = a.chat_ix(session) else { return }
+    let .Some((at, _)) = mention_at(a.chats[c].draft) else { return }
+    if i >= all.len() { return }
+    let end = a.chats[c].draft.at
+    a.chats[c].draft.pick(at, end)
+    a.chats[c].draft.insert("@${all[i]} ")
+    a.chats[c].at_row = 0
+    a.wants_keys = true
+}
+
+// --- What shows ---
+
+const CHIP_H: f32 = 28.0
+const CHIP_GAP: f32 = 4.0
+const CHIP_NAME: f32 = 180.0
+/// What a chip has around its name: its ends, the cross, and the dot while the file is on its way.
+const CHIP_ENDS: f32 = 46.0
+
+/// Which chips are in each row, in a box `w` wide.
+pub fn chip_rows(widths: Widths, files: Vec<Attachment>, w: f32) -> Vec<Vec<u64>> {
+    let out: Vec<Vec<u64>> = []
+    let left: f32 = 0.0
+    for i in 0..files.len() {
+        let wide = chip_w(widths, files[i], w)
+        if out.is_empty() || wide + CHIP_GAP > left { out.push([]); left = w }
+        let last = out.len() - 1
+        out[last].push(i)
+        left -= wide + CHIP_GAP
+    }
+    out
+}
+fn chip_w(widths: Widths, f: Attachment, w: f32) -> f32 { std.num.min(std.num.min(widths.of(f.name, 12.5, SANS) + 2.0, CHIP_NAME) + CHIP_ENDS + (if is_picture(f.path) { CHIP_PIC } else { 0.0 }), w) }
+/// How much more a picture takes: itself, as it is.
+const CHIP_PIC: f32 = 20.0
+/// How much room they take over the message box.
+pub fn chips_h(widths: Widths, files: Vec<Attachment>, w: f32) -> f32 { chip_rows(widths, files, w).len().to_f32() * (CHIP_H + CHIP_GAP) }
+
+fn draw_chips(mut v: ui.View<Msg>, a: App, session: str, files: Vec<Attachment>, w: f32) {
+    if files.is_empty() { return }
+    let rows = chip_rows(a.widths, files, w)
+    v.col("files", ui.Box { w: .Fill, h: px(rows.len().to_f32() * (CHIP_H + CHIP_GAP) - CHIP_GAP), gap: CHIP_GAP }) { mut v =>
+        for n in 0..rows.len() { v.row_ix(n, ui.Box { w: .Fill, h: px(CHIP_H), gap: CHIP_GAP }) { mut v => for i in rows[n] {
+            let f = files[i]
+            let st = v.style(ui.Style { radius: 8.0, bg: .Some(tone(FILL)), pad: ui.Insets { left: if is_picture(f.path) { 4.0 } else { 10.0 }, top: 0.0, right: 2.0, bottom: 0.0 } })
+            let wide = chip_w(a.widths, f, w)
+            v.row(f.key, ui.Box { style: st, w: px(wide), h: .Fill, gap: 4.0, align: .Center }) { mut v =>
+                v.describe(0u8, "Attached ${f.name}${if f.busy { ", on its way" } else if f.problem.is_empty() { "" } else { ", ${f.problem}" }}")
+                let pic = is_picture(f.path)
+                if pic { match a.thumb_of(f.path) {
+                    .Some(id) => v.image("pic", ui.Size { w: 20.0, h: 20.0 }, id)
+                    .None => v.row("no-pic", ui.Box { w: px(20.0), h: px(20.0), align: .Center, justify: .Center }) { mut v => icon(mut v, a, "i", "file", 16.0) }
+                } }
+                line(mut v, "n", f.name, wide - CHIP_ENDS - (if pic { CHIP_PIC } else { 0.0 }), if f.problem.is_empty() { T1 } else { BAD }, 12.5)
+                v.space()
+                if f.busy { pulse(mut v, a, "wait", T2) }
+                icon_button(mut v, a, "x", "x", "Remove ${f.name}", false, .Detach { session: session.clone(), key: f.key.clone() }, 22.0, 12.0)
+            }
+        } } }
+    }
+}
+
+const PATH_ROW: f32 = 30.0
+/// The files to choose from, right over the message box that has the @.
+pub fn draw_mentions(a: App, mut v: ui.View<Msg>) {
+    let group = a.areas[a.at].focused
+    let .Some(p) = a.areas[a.at].pane(group) else { return }
+    if a.covered() || !(p.shown() is .Some(_)) { return }
+    let session = match p.shown() { .Some(view) => match view { .Chat { session } => session.clone(), _ => return }, .None => return }
+    let all = a.mentions(session)
+    let .Some(c) = a.chat_ix(session) else { return }
+    if all.is_empty() || !a.has_keys(group) { return }
+    let r = a.rect_of(group)
+    let (x, bottom, wide) = over_composer(a, a.chats[c], r)
+    let w = std.num.min(wide, 460.0)
+    let h = all.len().to_f32() * PATH_ROW + 10.0
+    let at = std.num.min(a.chats[c].at_row, all.len() - 1)
+    let st = v.style(ui.Style { radius: 10.0, border_w: 1.0, border: .Some(tone(RIM)), bg: .Some(tone(POP)), pad: ui.Insets.all(4.0), shadow_blur: 24.0, shadow_dy: 6.0, shadow_alpha: 0.5 })
+    put(mut v, "mentions", Rect { x, y: std.num.max(bottom - h, 4.0), w, h }, st) { mut v =>
+        for i in 0..all.len() {
+            let name = file_name(all[i])
+            let dir: str = all[i][0..all[i].len() - name.len()].clone()
+            press(mut v, "file-$i", all[i], ui.Style { radius: 7.0, bg: if i == at { .Some(tone(FILL)) } else { .None }, hover_bg: .Some(tone(FILL)) }, ui.Box { w: .Fill, h: px(PATH_ROW), gap: 8.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }, i == at, .Some(.PickMention { session: session.clone(), i })) { mut v =>
+                let name_w = std.num.min(text_w(mut v, name), w - 40.0)
+                line(mut v, "n", name, name_w, T1)
+                if !dir.is_empty() && w - 40.0 - name_w > 40.0 { line(mut v, "d", dir, w - 40.0 - name_w - 8.0, T2, 12.0) }
+            }
+        }
+    }
+}
+
+/// Where a file is, typed in by hand, on a computer without a window to pick one in.
+pub fn draw_attach(a: App, mut v: ui.View<Msg>, x: Attaching) {
+    dialog(mut v, a, "attaching", 420.0, .AttachStop, .AttachDone) { mut v, w =>
+        prose(mut v, "t", "Attach a file", w, 15.0, SANS_SEMIBOLD)
+        dialog_field(mut v, "name", "Where it is, such as ~/Pictures/plan.png", x.path, .AttachDone, .AttachStop) { move text => Msg.AttachText { text } }
+        if !x.problem.is_empty() { prose(mut v, "p", x.problem, w, 13.0, SANS, BAD) }
+        dialog_end(mut v) { mut v => {
+            button(mut v, "no", "Cancel", .Plain, .AttachStop)
+            button(mut v, "yes", "Attach", .Main, .AttachDone)
+        } }
+    }
+}

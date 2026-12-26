@@ -11,7 +11,10 @@ pub const CODE_LINE: f32 = 20.0
 
 /// How wide each ASCII letter is at 1 point, for the four sans weights and then the mono face. The Shell measures
 /// them once when it starts, because Blood only measures a few hundred texts a frame.
-pub struct Widths { em: Vec<f32> }
+pub struct Widths { em: Vec<f32>
+    /// Of the letters that the Shell's own fonts lack: Chinese and the like, emoji, and signs.
+    spare: Vec<f32> = [1.0, 1.0, 1.0]
+}
 
 const FACES: u64 = 7
 const LETTERS: u64 = 95
@@ -23,6 +26,8 @@ fn face_slot(face: u8) -> u64 { (face - SANS).to_u64() }
 pub fn Widths.letter(w: Widths, ch: u32, size: f32, face: u8) -> f32 {
     if ch >= 32 && ch < 127 { return w.em[face_slot(face) * LETTERS + (ch - 32).to_u64()] * size }
     if ch < 32 { return 0.0 }
+    let own = face_of(ch, face)
+    if own != face { return w.spare[(own - FAR_EAST).to_u64()] * size }
     let mono = face == MONO
     // Chinese, Japanese and Korean letters and emoji are about twice as wide as Latin ones.
     if ch >= 0x1100 && !(ch >= 0x2000 && ch < 0x2e80) { return size * (if mono { 1.2 } else { 1.25 }) }
@@ -48,10 +53,14 @@ pub struct Run { text: str, at: u64, size: f32, face: u8, rgb: u32, link: str, l
 /// One line, placed inside its block. Cells of a table row share a `y`.
 pub struct Line { x: f32, y: f32, w: f32, h: f32, runs: Vec<Run> = [], side: Side = .Start, mark: u8 = 0 }
 
+/// A file on a bubble, placed from its corner. A picture on this computer shows small when it has a `path`.
+pub struct Sent { name: str, path: str, x: f32, y: f32, w: f32, h: f32 }
+
 pub enum Kind {
     Words
     /// What a person wrote, on a bubble that starts at `x`.
-    Bubble { x: f32 }
+    /// `files` are the ones that went with it, on the bubble under its words.
+    Bubble { x: f32, files: Vec<Sent> }
     Code { lang: str, code: str }
     /// Mono text on a darker box: a command, its output, or a change to a file.
     Panel
@@ -68,11 +77,14 @@ pub enum Kind {
     /// Asks Core for the rest of a tool's output.
     More { message: str }
     /// `raw` is what came exactly, when the text on the card is only the part that people can read.
-    Alert { retry: bool, raw: str }
+    /// With `allow`, its button opens the folder that was closed and then sends the message again.
+    Alert { retry: bool, allow: bool, raw: str }
     Helper { i: u64 }
     /// A message that waits for this turn to end.
     Queued { i: u64 }
     Working
+    /// Something the last turn started still runs.
+    Background
 }
 
 /// Something in a chat, `h` tall. `bars` counts the quotes it is in.
@@ -211,6 +223,25 @@ pub fn shown_text(s: str) -> str {
         at += d.len
     }
     std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Text to read before saying yes to it. Letters of every language stay as they are. Only what doesn't show, or turns
+/// around the order of what does, is written out.
+pub fn seen_text(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let at: u64 = 0
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        let one: str = s[at..at + d.len].clone()
+        if d.c == 9 || is_blank(d.c) { out.push_str(shown_text(one)) } else { out.push_str(one) }
+        at += d.len
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+fn is_blank(ch: u32) -> bool {
+    if ch == 10 { return false }
+    for (a, b) in [(0u32, 0x1fu32), (0x7f, 0x9f), (0xad, 0xad), (0x34f, 0x34f), (0x61c, 0x61c), (0x115f, 0x1160), (0x17b4, 0x17b5), (0x180b, 0x180f), (0x200b, 0x200f), (0x2028, 0x202e), (0x2060, 0x206f), (0x3164, 0x3164), (0xfeff, 0xfeff), (0xffa0, 0xffa0), (0xe0000, 0xe0fff)] { if ch >= a && ch <= b { return true } }
+    false
 }
 
 /// Where a line of code that is too long may end: after a space, else after a sign that joins two parts. `to` when there is neither.
@@ -720,8 +751,33 @@ pub fn lang_name(lang: str) -> str {
 /// The language of a file, by the end of its name.
 pub fn lang_of(path: str) -> str { let name = file_name(path); match last_of(name, ".") { .Some(at) => name[at + 1..name.len()].clone(), .None => "" } }
 
+/// The headings, lists and code of Markdown that shows as it was typed.
+fn paint_md(mut l: Line, widths: Widths) {
+    let r = l.runs[0].clone()
+    let s = r.text.clone()
+    let lead = s.trim_start()
+    if lead.starts_with("#") { l.runs = [Run { rgb: 0xa9b9e8, ..r }]; return }
+    if lead.starts_with("```") || lead.starts_with(">") || lead.starts_with("---") { l.runs = [Run { rgb: 0x8d8d8d, ..r }]; return }
+    let runs: Vec<Run> = []
+    let from: u64 = 0
+    // Its mark, and then what is between two backticks.
+    if lead.starts_with("- ") || lead.starts_with("* ") { from = s.len() - lead.len() + 1; runs.push(Run { text: s[0..from].clone(), rgb: 0x8d8d8d, w: widths.of(s[0..from], r.size, MONO), ..r.clone() }) }
+    while from < s.len() {
+        let rest: view str = s[from..s.len()]
+        let at = from + (rest.find("`") ?? rest.len())
+        if at > from { runs.push(Run { text: s[from..at].clone(), at: r.at + from, w: widths.of(s[from..at], r.size, MONO), ..r.clone() }) }
+        if at == s.len() { break }
+        let after: view str = s[at + 1..s.len()]
+        let to = std.num.min(at + 2 + (after.find("`") ?? after.len()), s.len())
+        runs.push(Run { text: s[at..to].clone(), at: r.at + at, rgb: 0x9ecba6, w: widths.of(s[at..to], r.size, MONO), ..r.clone() })
+        from = to
+    }
+    if !runs.is_empty() { l.runs = move runs }
+}
+
 /// Splits one line of code into coloured runs.
 fn paint(mut l: Line, widths: Widths, lang: str) {
+    if lower(lang) == "md" || lower(lang) == "markdown" { paint_md(mut l, widths); return }
     let kind = lang_kind(lang)
     if kind.is_empty() || kind == "diff" { return }
     let shell = kind == "shell"

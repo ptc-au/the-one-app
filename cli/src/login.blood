@@ -9,7 +9,7 @@ priv struct Login { server: str, token: str }
 priv const LOGINS_FILE: str = "logins.json"
 priv const MAX_TOKEN: u64 = 4096
 
-priv fn logins() -> Vec<Login> needs { std.sys.Env, std.sys.Fs } fails { Failure } { load<Vec<Login>>(home_path(DEVICE_DIR), LOGINS_FILE)? ?? [] }
+priv fn logins() -> Vec<Login> needs { std.sys.Env, std.sys.Fs } fails { Failure } { load<Vec<Login>>(data_path(DEVICE_DIR), LOGINS_FILE)? ?? [] }
 
 /// The token kept for exactly this server, or `""`.
 fn kept_token(url: str) -> str needs { std.sys.Env, std.sys.Fs } fails { Failure } {
@@ -21,8 +21,8 @@ priv fn keep_token(url: str, token: str) needs { std.sys.Env, std.sys.Fs } fails
     let all = logins()?
     all.retain { l => l.server != url }
     all.push(Login { server: url.clone(), token: token.clone() })
-    make_private_dir(home_path(DEVICE_DIR))?
-    save(home_path(DEVICE_DIR), LOGINS_FILE, all)?
+    make_private_dir(data_path(DEVICE_DIR))?
+    save(data_path(DEVICE_DIR), LOGINS_FILE, all)?
 }
 
 /// Whose token this is, or `.None` when the server doesn't take it.
@@ -50,7 +50,7 @@ fn login(a: Args) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Tty, h
 priv fn ask_token(url: str) -> str needs { std.sys.Stdio, std.sys.Tty } fails { Failure } {
     let typed = try {
         if std.sys.Stdio.is_tty(0i32) {
-            say("Paste your sign-in token for ${url}. The owner's is in ~/.local/share/one-v2/owner.token on the server's computer.")
+            say("Paste your sign-in token for ${url}. The owner's is in ${OWNER_TOKEN} in the data folder of the server's computer, usually ~/.local/share/one-v2.")
             std.sys.Tty.prompt_no_echo("Token (hidden): ", MAX_TOKEN)?
         } else { std.sys.Stdio.read_all_bytes(MAX_TOKEN)? }
     } catch { _ => fail Failure { message: "can't read the sign-in token" } }

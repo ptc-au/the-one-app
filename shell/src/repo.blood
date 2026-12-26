@@ -1,35 +1,149 @@
-/// Reads a checkout's changes with git, on its own task so a big repo never holds up a frame.
+/// What the Code tab asks of a checkout: its changes, its files, saving one and committing. A checkout on this computer is
+/// asked on a task of its own, so a big one never holds up a frame. One on another computer is asked through Core.
 namespace one.shell
 
-/// `missing` is whether there is no such folder on this computer.
-pub struct Changes { dir: str, branch: str, files: Vec<FileDiff>, missing: bool = false }
+/// `repo` is a folder on this computer, or `far_repo` of a session on another one.
+pub struct RepoAsk { repo: str, what: RepoWhat }
+@derive(Eq) pub enum RepoWhat {
+    Changes
+    Files
+    Read { path: str }
+    Write { path: str, text: str }
+    /// Everything that changed goes in, or only the files in `only`. With `push` it is sent off as well.
+    Commit { message: str, push: bool, only: Vec<str> }
+    /// Puts files back to how they were at the last commit. One that is new since then goes away.
+    Discard { paths: Vec<str> }
+    Switch { branch: str }
+    NewBranch { name: str }
+    /// A branch of its own in a folder of its own. The answer has that folder as its `text`.
+    NewWorktree { name: str }
+}
+/// The answer. `problem` is why it didn't work. `missing` is whether there is no such folder on this computer, and
+/// `committed` whether the commit was made, also when sending it off failed.
+pub struct RepoSaid { repo: str, what: RepoWhat, problem: str = "", branch: str = "", branches: Vec<str> = [], files: Vec<FileDiff> = [], paths: Vec<str> = [], text: str = "", missing: bool = false, committed: bool = false }
+
+const FAR: str = "session:"
+pub fn far_repo(session: str) -> str { "$FAR$session" }
+/// The session whose folder this is, when that is on another computer.
+pub fn far_session(repo: str) -> str { if repo.starts_with(FAR) { repo[FAR.len()..repo.len()].clone() } else { "" } }
 
 /// New files shown at most, and the biggest one that is read.
 const NEW_MAX: u64 = 200
-const NEW_BYTES: u64 = 400_000
+const FILE_BYTES: u64 = 400_000
+/// A commit can run checks first, and sending it off takes as long as the network does.
+const COMMIT_NS: u64 = 120_000_000_000
 
-fn git(dir: str, args: Vec<str>) -> str needs { std.sys.Process } {
-    let all: Vec<str> = ["-C", dir.clone()]
+/// Runs git in `dir`: whether it worked, what it said, and what it complained about. What git starts can't read the
+/// tokens of the Shell, and nothing waits for a password nobody sees being asked for.
+fn run_git(dir: str, args: Vec<str>, ns: u64 = 5_000_000_000) -> (bool, str, str) needs { std.sys.Process } {
+    let all: Vec<str> = ["-u", "ONE_SERVER_TOKEN", "-u", "ONE_TOKEN", "GIT_TERMINAL_PROMPT=0", "git", "-C", dir.clone()]
     for x in args { all.push(x.clone()) }
-    let cmd = std.sys.Command { program: "git", args: move all, cwd: "", stdout: .Capture, stderr: .Null, timeout_ns: 5_000_000_000 }
-    try { std.text.from_utf8_lossy(std.sys.run_bytes(cmd, 4_000_000)?.stdout.view_of()) } catch { std.sys.IoError { .. } => "" }
+    let cmd = std.sys.Command { program: "/usr/bin/env", args: move all, cwd: "", stdout: .Capture, stderr: .Capture, timeout_ns: ns }
+    try {
+        let out = std.sys.run_bytes(cmd, 4_000_000)?
+        (out.status == std.sys.Exit.Code { code: 0u8 }, std.text.from_utf8_lossy(out.stdout.view_of()), std.text.from_utf8_lossy(out.stderr.view_of()))
+    } catch { std.sys.IoError { .. } => (false, "", "git could not be run") }
+}
+fn git(dir: str, args: Vec<str>) -> str needs { std.sys.Process } { run_git(dir, args).1 }
+
+pub fn repo_loop(asks: std.sync.Channel<RepoAsk>, answers: std.sync.Channel<RepoSaid>) needs { std.sys.Process, std.sys.Fs } {
+    loop {
+        let ask = try { asks.recv()? } catch { _ => return }
+        match answers.try_send(do_repo(move ask)) { _ => () }
+    }
 }
 
-pub fn repo_loop(asks: std.sync.Channel<str>, answers: std.sync.Channel<Changes>) needs { std.sys.Process, std.sys.Fs } {
-    loop {
-        let dir = try { asks.recv()? } catch { _ => return }
-        let files = parse_diff(git(dir, ["diff", "HEAD", "--no-color", "--no-ext-diff"]))
-        // git leaves files it doesn't track yet out of a diff.
-        let root = git(dir, ["rev-parse", "--show-toplevel"]).trim()
-        let seen: u64 = 0
-        if !root.is_empty() { for path in git(root, ["ls-files", "--others", "--exclude-standard", "-z"]).split("\0") {
-            if path.is_empty() || seen == NEW_MAX { continue }
-            seen += 1
-            let body = try { std.text.from_utf8_lossy(std.sys.Fs.read_regular_bounded_nofollow("$root/$path", NEW_BYTES)?.view_of()) } catch { std.sys.IoError { .. } => "" }
-            files.push(new_file(path, body))
-        } }
-        match answers.try_send(Changes { branch: git(dir, ["branch", "--show-current"]).trim(), files: move files, missing: !is_there(dir), dir: move dir }) { _ => () }
+/// Does what is asked in a folder on this computer.
+pub fn do_repo(move ask: RepoAsk) -> RepoSaid needs { std.sys.Process, std.sys.Fs } {
+    let RepoAsk { repo: dir, what } = move ask
+    let root = git(dir, ["rev-parse", "--show-toplevel"]).trim()
+    let none = RepoSaid { repo: dir.clone(), what: what.clone(), missing: !is_there(dir) }
+    if root.is_empty() { return RepoSaid { problem: if none.missing { "" } else { "This folder isn't a git repo" }, ..none } }
+    match what {
+        .Changes => {
+            let files = parse_diff(git(root, ["-c", "core.quotePath=off", "diff", "HEAD", "--no-color", "--no-ext-diff"]))
+            // git leaves files it doesn't track yet out of a diff.
+            let seen: u64 = 0
+            for path in git(root, ["ls-files", "--others", "--exclude-standard", "-z"]).split("\0") {
+                if path.is_empty() || seen == NEW_MAX { continue }
+                seen += 1
+                files.push(new_file(path, try { std.text.from_utf8_lossy(std.sys.Fs.read_regular_bounded_nofollow("$root/$path", FILE_BYTES)?.view_of()) } catch { std.sys.IoError { .. } => "" }))
+            }
+            RepoSaid { files: move files, branch: branch_of(root), branches: branches_of(root), ..none }
+        }
+        .Files => RepoSaid { paths: [x.clone() for x in git(root, ["ls-files", "--cached", "--others", "--exclude-standard", "-z"]).split("\0") if !x.is_empty()], branch: branch_of(root), ..none }
+        .Read { path } => {
+            let text = try { std.sys.Fs.read_regular_bounded_nofollow("$root/$path", FILE_BYTES)?.to_str()? } catch {
+                std.sys.IoError { .. } => return RepoSaid { problem: "This file is gone, or too big to open here", ..none }
+                std.Malformed { .. } => "\0"
+            }
+            if text.contains("\0") { RepoSaid { problem: "This file isn't text", ..none } } else { RepoSaid { text, ..none } }
+        }
+        .Write { path, text } => try { std.sys.Fs.write_atomic("$root/$path", std.bytes.of_str(text))?; none.clone() } catch { std.sys.IoError { .. } => RepoSaid { problem: "The file could not be saved", ..none } }
+        .Discard { paths } => {
+            let problem = ""
+            for x in paths {
+                let path = x.clone()
+                // The name of a file is never a pattern here.
+                let had = !git(root, ["--literal-pathspecs", "ls-tree", "--name-only", "-z", "HEAD", "--", path.clone()]).is_empty()
+                let _ = run_git(root, ["--literal-pathspecs", "reset", "--quiet", "--", path.clone()])
+                let (ok, _, why) = run_git(root, if had { ["--literal-pathspecs", "checkout", "HEAD", "--", path.clone()] } else { ["--literal-pathspecs", "clean", "--force", "--quiet", "--", path] })
+                if !ok { problem = "Not discarded. ${why.trim()}" }
+            }
+            RepoSaid { problem, ..none }
+        }
+        .Switch { branch } => {
+            let (ok, _, why) = run_git(root, ["switch", "--no-guess", "--quiet", branch], COMMIT_NS)
+            RepoSaid { problem: if ok { "" } else { "Still on ${branch_of(root)}. ${why.trim()}" }, branch: branch_of(root), ..none }
+        }
+        .NewBranch { name } => {
+            if !run_git(root, ["check-ref-format", "--branch", name.clone()]).0 { return RepoSaid { problem: BAD_BRANCH.clone(), ..none } }
+            let (ok, _, why) = run_git(root, ["switch", "--quiet", "--create", name], COMMIT_NS)
+            RepoSaid { problem: if ok { "" } else { why.trim() }, branch: branch_of(root), ..none }
+        }
+        .NewWorktree { name } => {
+            if !run_git(root, ["check-ref-format", "--branch", name.clone()]).0 { return RepoSaid { problem: BAD_BRANCH.clone(), ..none } }
+            // Beside the repo itself, also when this one is a worktree of it.
+            let common = git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]).trim()
+            let main = if common.ends_with("/.git") { common[0..common.len() - 5].clone() } else { root.clone() }
+            let to = "${main[0..last_of(main, "/") ?? 0]}/worktrees/${file_name(main)}/${name.replace("/", "-")}"
+            let (ok, _, why) = run_git(root, ["worktree", "add", "--quiet", "-b", name, to.clone()], COMMIT_NS)
+            RepoSaid { problem: if ok { "" } else { why.trim() }, text: if ok { to } else { "" }, ..none }
+        }
+        .Commit { message, push, only } => {
+            let what: Vec<str> = ["--literal-pathspecs", "commit", "--message=$message"]
+            if only.is_empty() {
+                let (added, _, why) = run_git(root, ["add", "-A"], COMMIT_NS)
+                if !added { return RepoSaid { problem: "Not committed. ${why.trim()}", ..none } }
+            } else {
+                what.push("--")
+                // Only a file git doesn't know yet has to be added. For one that is gone already this does nothing.
+                for x in only { what.push(x.clone()); let _ = run_git(root, ["--literal-pathspecs", "add", "--", x.clone()]) }
+            }
+            let (made, said, no) = run_git(root, what, COMMIT_NS)
+            if !made { return RepoSaid { problem: "Not committed. ${if no.trim().is_empty() { said.trim() } else { no.trim() }}", ..none } }
+            if push {
+                // A branch that was never sent off goes to the usual place.
+                let known = run_git(root, ["rev-parse", "--abbrev-ref", "@{upstream}"]).0
+                let (sent, _, bad) = run_git(root, if known { ["push"] } else { ["push", "--set-upstream", "origin", "HEAD"] }, COMMIT_NS)
+                if !sent { return RepoSaid { problem: "Committed, but not pushed. ${bad.trim()}", committed: true, ..none } }
+            }
+            RepoSaid { committed: true, ..none }
+        }
     }
+}
+const BAD_BRANCH: str = "A branch can't have that name. Leave out spaces and marks such as ~ ^ : ?"
+/// The branches of a checkout, the ones used last first.
+const BRANCHES_MOST: str = "--count=60"
+fn branches_of(root: str) -> Vec<str> needs { std.sys.Process } { [x.clone() for x in git(root, ["for-each-ref", "--sort=-committerdate", BRANCHES_MOST.clone(), "--format=%(refname:short)", "refs/heads"]).split("\n") if !x.is_empty()] }
+fn branch_of(root: str) -> str needs { std.sys.Process } { git(root, ["branch", "--show-current"]).trim() }
+
+/// What Core said about a checkout on another computer.
+pub fn read_said(ask: RepoAsk, status: u64, text: str) -> RepoSaid {
+    let none = RepoSaid { repo: ask.repo.clone(), what: ask.what.clone() }
+    if status < 200 || status >= 300 { return RepoSaid { problem: refusal(status, text), ..none } }
+    let v = try { std.json.Value.parse(text)? } catch { _ => return RepoSaid { problem: refusal(0, ""), ..none } }
+    RepoSaid { branch: text_at(v, "branch"), files: parse_diff(text_at(v, "diff")), paths: words_at(v, "files"), text: text_at(v, "text"), committed: ask.what is .Commit { .. }, ..none }
 }
 
 /// A file git doesn't track yet, shown as all added. A binary one has no lines to show.
@@ -42,5 +156,5 @@ pub fn new_file(path: str, body: str) -> FileDiff {
         // The end of the last line is not another line.
         if body.is_empty() || body.ends_with("\n") { let _ = rows.pop() ?? DiffRow { mark: '+', line: 0, text: "" } }
     }
-    FileDiff { path: path.clone(), add: rows.len(), del: 0, rows: move rows, binary }
+    FileDiff { path: path.clone(), add: rows.len(), del: 0, rows: move rows, binary, fresh: true }
 }

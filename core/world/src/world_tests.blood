@@ -278,6 +278,37 @@ test "inert ancestors show the closed way in, and nothing to people who see noth
     }
 }
 
+test "all visible roles at once are the same as one at a time" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, one.core.crypto.Sodium } {
+        let s = one.core.store.Store.open("/data")?
+        defer one.core.store.Store.close(move s)
+        let top = space(mut s, .None, "top", false)?
+        let low = space(mut s, .Some(top.clone()), "low", false)?
+        let own = space(mut s, .Some(low.clone()), "own", true)?
+        let old = space(mut s, .Some(top.clone()), "old", false)?
+        let ids: Vec<str> = [top.clone(), low.clone(), own.clone(), old.clone()]
+        for w in [top.clone(), low.clone(), own.clone(), old.clone()] {
+            for kind in ["note", one.core.store.SERVER_ENCRYPTED] { ids.push(item(mut s, w, kind, "x")?) }
+        }
+        let (kim, lee, max) = (user(mut s, "kim")?, user(mut s, "lee")?, user(mut s, "max")?)
+        give(mut s, top, kim, "admin")?
+        give(mut s, low, kim, "none")?
+        give(mut s, own, kim, "editor")?
+        s.set_role(.Thing, ids[4], one.core.store.Party.user(lee), "viewer")?
+        s.set_role(.Thing, ids[8], one.core.store.Party.user(lee), "editor")?
+        s.archive_workspace(old)?
+        for caller in [as_user(kim), as_user(lee), as_user(max), Caller.Agent { session_id: own.clone(), user_id: kim.clone() }] {
+            let all = visible_roles(mut s, caller)?
+            for id in ids {
+                let is_old = id == old || id == ids[10] || id == ids[11]
+                let one = std.num.max(effective_role_at_workspace(mut s, caller, id)?, effective_role_on_thing(mut s, caller, id)?)
+                assert (all.lookup(id) ?? .None) == if is_old { Role.None } else { one }
+            }
+        }
+        assert visible_roles(mut s, as_user(max))?.is_empty()
+    }
+}
+
 test "archived workspaces hide everything inside them" {
     provide { std.sys.MemFs, std.sys.Clock.Live, one.core.crypto.Sodium } {
         let s = one.core.store.Store.open("/data")?

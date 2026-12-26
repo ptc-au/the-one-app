@@ -100,11 +100,44 @@ fn has_word(list: [str], word: str) -> bool {
     false
 }
 
-priv const DEVICE_DIR: str = ".local/share/one-v2-device"
+/// Where programs keep what they know of this person. Per the XDG rules, a relative `XDG_DATA_HOME` counts as not set.
+fn data_home() -> str needs { std.sys.Env } {
+    let named = std.sys.Env.var("XDG_DATA_HOME") ?? ""
+    if std.path.is_abs(named) { std.path.normalize(named) } else { home_path(".local/share") }
+}
+fn data_path(rest: str) -> str needs { std.sys.Env } { std.path.join(data_home(), rest) }
+
+priv const DEVICE_DIR: str = "one-v2-device"
+/// The server's own folder, with the token of its owner.
+priv const SERVER_DIR: str = "one-v2"
+priv const OWNER_TOKEN: str = "owner.token"
 
 /// The one named folder every device command shares.
 fn Args.device_dir(a: Args, flag: str) -> str needs { std.sys.Env, std.sys.Fs } fails { Failure } {
-    full_path(a.get(flag) ?? home_path(DEVICE_DIR))?
+    let usual = data_path(DEVICE_DIR)
+    if a.get(flag) is .Some(named) { return full_path(named)? }
+    // Signing something takes the keys of the device that runs here, also when that has a folder of its own.
+    full_path(if flag == "device-dir" { moved_device_dir(usual) ?? usual } else { usual })?
+}
+
+/// Where a device that runs with `--data-dir` says its folder is: a file next to the usual one, for whatever signs on this
+/// computer.
+priv const DEVICE_DIR_NOTE: str = ".path"
+
+/// The folder in that file, while the usual folder has no device of its own.
+priv fn moved_device_dir(usual: str) -> Option<str> needs { std.sys.Fs } {
+    if std.sys.Fs.exists(std.path.join(usual, KEYS_FILE)) ?? true { return .None }
+    let dir = (std.sys.Fs.read_text("${usual}${DEVICE_DIR_NOTE}") ?? return .None).trim()
+    if std.path.is_abs(dir) && (std.sys.Fs.exists(std.path.join(dir, KEYS_FILE)) ?? false) { .Some(dir) } else { .None }
+}
+
+/// Writes that file for a device in `dir`. A computer whose usual folder has a device keeps to that one, and so does
+/// whoever sets `ONE_DATA_DIR`, because they keep things apart on purpose.
+fn note_device_dir(dir: str) needs { std.sys.Env, std.sys.Fs } fails { Failure } {
+    let usual = data_path(DEVICE_DIR)
+    if dir == usual || std.sys.Env.var("ONE_DATA_DIR").is_some() || (std.sys.Fs.exists(std.path.join(usual, KEYS_FILE)) ?? true) { return }
+    make_private_dir(std.path.parent(usual) ?? "/")?
+    std.sys.Fs.write_atomic("${usual}${DEVICE_DIR_NOTE}", std.bytes.of_str("${dir}\n")) ?? fail Failure { message: "can't write ${usual}${DEVICE_DIR_NOTE}" }
 }
 
 fn say(line: str) needs { std.sys.Stdio } {

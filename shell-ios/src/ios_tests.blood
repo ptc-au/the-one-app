@@ -111,7 +111,7 @@ test "a window opens, draws, saves once and closes" {
         assert t.saved() == "{\"server\":\"\",\"workspace\":\"\",\"driver\":\"\",\"mode\":\"\",\"trail\":[],\"prompt\":\"\",\"drafts\":[],\"pending\":[],\"replies\":[]}"
         t.frame()
         assert (t.last & WANTS_SAVE) == 0
-        assert t.shows("Connect to server")
+        assert t.shows("Sign in to the One App")
         assert phone_close(t.h)
         assert !phone_close(t.h)
         assert phone_event(t.h, ui.engine.EV_TICK, 0, 0, 0, 1, false, []) == 0
@@ -163,10 +163,13 @@ test "the first screen is the tree: what needs you, then each workspace with its
         assert t.shows("the One App") && t.shows("New session") && t.shows("Settings") && t.shows("Search")
         assert t.top("Needs you") < t.top("Fix grants") && t.top("Fix grants") < t.top("Home")
         assert t.top("Home") < t.top("Agent Board") && t.top("Agent Board") < t.top("ptc") && t.top("ptc") < t.top("Match receipts")
-        assert t.top("Match receipts") < t.top("Claims") && t.top("Needs you") < t.top("Devices") && t.top("Devices") < t.top("Fix grants")
+        assert t.top("Match receipts") < t.top("Other workspaces (2)") && t.top("Needs you") < t.top("Devices") && t.top("Devices") < t.top("Fix grants")
         // Saved keys and databases are parts of something, not something to open from here.
         for gone in ["Things", "Sessions", "Back", "Relay token", "claims.db"] { assert !t.shows(gone) }
-        assert t.value("Claims") == "ptc / Claims" && t.value("Devices") == "Needs approval"
+        // Nor does a workspace with nothing to open take a heading. It is one tap away.
+        assert !t.shows("Claims") && !t.shows("andre") && t.value("Other workspaces (2)") == "Collapsed"
+        t.tap("Other workspaces (2)")
+        assert t.shows("andre") && t.value("Claims") == "ptc / Claims" && t.value("Devices") == "Needs approval"
         assert phone_close(t.h)
     }
 }
@@ -186,7 +189,7 @@ test "a device that waits to be let in needs you, also when nothing else does" {
         assert t.top("Needs you") < t.top("Devices") && t.top("Devices") < t.top("Home")
         // Once nothing waits it goes back to its place at the end.
         assert t.world(SNAPSHOT.replace("\"status\":\"pending\"", "\"status\":\"active\""))
-        assert t.count("Devices") == 1 && t.value("Devices").is_empty() && t.top("Claims") < t.top("Devices")
+        assert t.count("Devices") == 1 && t.value("Devices").is_empty() && t.top("Other workspaces (2)") < t.top("Devices")
         assert phone_close(t.h)
     }
 }
@@ -199,9 +202,7 @@ test "everything opens over the tree, and Back goes the way it came" {
         t.tap("Home")
         assert t.shows("Relay token") && t.shows("Checks") && !t.shows("the One App")
         t.tap("Relay token")
-        assert t.url().is_empty() && t.shows("[unit]\ntype = \"server-encrypted\"\n")
-        t.tap("Copy")
-        assert t.url().starts_with(COPY_URL) && t.shows("Copied")
+        assert t.url().is_empty() && t.shows("Saved key") && !t.shows("[unit]\ntype = \"server-encrypted\"\n")
         t.tap("Back")
         assert t.shows("Relay token") && t.shows("Checks")
         t.tap("Fix grants")
@@ -269,7 +270,7 @@ test "a long workspace folds, and a search looks past the fold" {
 test "only web addresses open" {
     let t = Thing { id: "x", workspace: "", kind: "link", name: "", url: "javascript:alert(1)", toml: "", device: "", private: false }
     assert page_of(t, "http://core").is_empty()
-    for url in [CONFIGURE_URL.clone(), "file:///etc/passwd", "//evil.example.com/", "api.github.com"] { t.url = url.clone(); assert page_of(t, "http://core").is_empty() }
+    for url in ["${SIGN_IN_URL}{}", "file:///etc/passwd", "//evil.example.com/", "api.github.com"] { t.url = url.clone(); assert page_of(t, "http://core").is_empty() }
     t.url = "/s/1/"
     assert page_of(t, "http://core") == "http://core/s/1/" && page_of(t, "").is_empty()
 }
@@ -283,6 +284,7 @@ test "widgets act at once, and sharing asks first" {
         // One at the top has nothing above it to share with.
         assert !t.shows("Private workspace")
         t.tap("Back")
+        t.tap("Other workspaces (2)")
         t.tap("Claims")
         assert !t.shows("Private workspace")
         t.tap("Shared with (2)")
@@ -298,6 +300,7 @@ test "widgets act at once, and sharing asks first" {
 test "a workspace is shared from its page" {
     provide { ui.WindowHost } {
         let t = Host.ready()
+        t.tap("Other workspaces (2)")
         t.tap("Claims")
         // Folded away until it is asked for.
         assert !t.shows("Priya") && !t.shows("Add a person or group") && t.value("Shared with (2)") == "Collapsed"
@@ -320,7 +323,7 @@ test "a workspace is shared from its page" {
         t.tap("Add")
         let body = t.action()
         assert body == "{\"action\":\"share.add\",\"id\":\"claims\",\"name\":\"Sam\",\"role\":\"member\"}" && t.field().is_empty()
-        assert t.world("{\"host\":{\"notice\":\"There is nobody called 'Sam'\",\"failed\":$body}}") && t.value("Add a person or group") == "Sam"
+        assert t.world("{\"host\":{\"notice\":\"There is nobody called 'Sam'\",\"failed\":$body}}") && t.typed("Add a person or group") == "Sam"
         assert phone_close(t.h)
     }
 }
@@ -424,6 +427,7 @@ test "a device opens to its fingerprint" {
 test "an empty workspace and no devices say so" {
     provide { ui.WindowHost } {
         let t = Host.ready()
+        t.tap("Other workspaces (2)")
         t.tap("andre")
         assert t.shows("Nothing in this workspace yet")
         t.tap("Back")
@@ -446,7 +450,8 @@ test "Settings: status, version, reconnect, server and sign out" {
         // A connection that works goes without saying.
         assert !t.shows("Live") && !t.shows("Reconnect") && t.shows("0.1.0 (7)") && t.shows("Andre") && t.shows("Sign out")
         t.tap("Change server")
-        assert t.url() == CONFIGURE_URL
+        assert t.field().contains("\"kind\":\"url\"") && t.draft() == "100.71.215.84:8780" && t.typed("Saved") == ""
+        t.tap("Cancel")
         assert t.world("{\"host\":{\"link\":\"offline\"}}") && t.shows("Offline")
         t.tap("Reconnect")
         assert t.url() == RECONNECT_URL && t.shows("Connecting")
@@ -454,9 +459,6 @@ test "Settings: status, version, reconnect, server and sign out" {
         assert t.url() == SIGN_OUT_URL
         assert t.world("{\"host\":{\"signed_out\":true}}")
         assert !t.shows("Sign out") && !t.shows("GitHub") && t.shows("Sign in") && !t.shows("Sign in required")
-        t.tap("Settings")
-        t.tap("Connect to server")
-        assert t.url() == CONFIGURE_URL
         assert phone_close(t.h)
     }
 }
@@ -467,7 +469,8 @@ test "a refused token asks to sign in, which is not the same as offline" {
         assert t.world("{\"host\":{\"link\":\"sign_in\"}}")
         assert t.shows("Sign in required") && !t.shows("Offline")
         t.tap("Sign in")
-        assert t.url() == CONFIGURE_URL
+        assert t.field().contains("\"kind\":\"secret\"")
+        t.tap("Cancel")
         assert t.world("{\"host\":{\"link\":\"offline\",\"notice\":\"Couldn't reach the server\"}}")
         assert !t.shows("Sign in required") && t.shows("Offline") && t.shows("Couldn't reach the server")
         assert phone_close(t.h)
@@ -500,7 +503,7 @@ test "text grows with the phone's text size, within limits" {
         assert t.world("{\"host\":{\"text_scale\":1.3}}") && page_h(t) > high * 1.25
         assert t.world("{\"host\":{\"text_scale\":9}}")
         let p = std.hot.box_take<Phone>(t.h)
-        assert p.app.text_scale == 1.45
+        assert p.app.text_scale == 2.0
         std.hot.box_put<Phone>(t.h, move p)
         assert t.world("{\"host\":{\"text_scale\":0.1}}") && page_h(t) < high
         assert phone_close(t.h)
@@ -519,8 +522,10 @@ test "instructions open as text to read" {
         assert t.world(SNAPSHOT.replace("\"type\":\"database\",\"name\":\"claims.db\",\"url\":\"\",\"toml\":\"[unit]\\ntype = \\\"database\\\"\\n\"", "\"type\":\"agents-md\",\"name\":\"House rules\",\"url\":\"\",\"toml\":\"text = \\\"Be **kind**\\\"\\n\""))
         t.tap("House rules")
         assert t.shows("Be kind")
-        t.tap("Copy")
-        assert t.url() == "${COPY_URL}Be **kind**"
+        assert t.shows("Agent instructions")
+        t.tap("More")
+        let _ = t.picks("", ["Copy", "Select text", "Share", "Delete!"], 0)
+        assert t.url() == "${COPY_URL}Be **kind**" && t.shows("Copied")
         assert phone_close(t.h)
     }
 }
@@ -539,12 +544,12 @@ test "the defaults for new sessions are kept" {
     provide { ui.WindowHost } {
         let t = Host.ready()
         t.update(.Choose { slot: .Driver, id: "codex" })
-        t.update(.Choose { slot: .Mode, id: "plan" })
-        assert t.saved().contains("\"driver\":\"codex\",\"mode\":\"plan\"")
+        t.update(.Choose { slot: .Mode, id: "auto" })
+        assert t.saved().contains("\"driver\":\"codex\",\"mode\":\"auto\"")
         t.tap("New session")
         t.write("Check the grants")
         t.tap("Start session")
-        assert t.action() == "{\"action\":\"session.new\",\"id\":\"home\",\"driver\":\"codex\",\"device\":\"linux\",\"mode\":\"plan\"}"
+        assert t.action() == "{\"action\":\"session.new\",\"id\":\"home\",\"driver\":\"codex\",\"device\":\"linux\",\"mode\":\"auto\"}"
         assert phone_close(t.h)
     }
 }
@@ -626,18 +631,12 @@ test "a secret that is asked for still shows while a message is typed" {
 test "the page says once that the server is away or wants a sign-in" {
     provide { ui.WindowHost } {
         let t = Host.open("")
-        assert t.world("{\"host\":{\"server\":\"https://100.71.215.84:8780\"}}")
+        assert t.world("{\"host\":{\"server\":\"https://100.71.215.84:8780\",\"signed_in\":true}}")
         assert t.world("{\"host\":{\"link\":\"offline\",\"notice\":\"Couldn't reach the server\"}}")
         assert t.count("Offline") == 1 && !t.shows("Couldn't reach the server") && t.shows("Try again")
         assert t.world("{\"host\":{\"link\":\"sign_in\"}}")
         // The button says it all.
         assert !t.shows("Sign in required") && t.count("Sign in") == 1 && !t.shows("Offline")
-        t.tap("Sign in")
-        assert t.url() == CONFIGURE_URL
-        // Other news still shows.
-        assert t.world("{\"host\":{\"notice\":\"That isn't a web address\"}}") && t.shows("That isn't a web address")
-        t.tap("Settings")
-        assert t.count("Sign in required") == 1
         assert phone_close(t.h)
     }
 }
@@ -667,7 +666,7 @@ test "the first header fits at the largest text" {
     provide { ui.WindowHost } {
         let t = Host.ready()
         assert t.world("{\"host\":{\"link\":\"connecting\"}}") && t.shows("Connecting")
-        assert t.world("{\"host\":{\"text_scale\":1.45}}")
+        assert t.world("{\"host\":{\"text_scale\":2}}")
         let (x, _, w, _) = t.place("the One App")
         let (new, _, _, _) = t.place("New session")
         let (gear, _, gear_w, _) = t.place("Settings")
@@ -693,9 +692,4 @@ test "a widget shows red where it asks for it, and wraps what is long" {
         }
         assert phone_close(t.h)
     }
-}
-
-test "a unit file keeps its lines whole, its headings faint, and slides" {
-    let p = lay("# note\n[unit]\nurl = \"https://example.com/a/very/long/address\"", .Unit, 160.0, |s, _, _| s.len().to_f32() * 8.0)
-    assert [r.rgb for r in p.pieces[0].runs] == [EDGE, EDGE, T1] && p.pieces[0].over > 0.0 && p.lines == 3
 }

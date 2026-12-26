@@ -6,8 +6,8 @@ Keeps files and folders.
 
 | Tool | What it does |
 |---|---|
-| `file_read` | Read a text file. Returns its text and a version to pass to file_write. |
-| `file_write` | Replace a file's text. Fails if the file changed since the version you read. |
+| `file_read` | Read a text file. Returns its text, and a version and revision to pass to file_write. |
+| `file_write` | Replace a file's text. Fails if the file changed since the version you read, or since the `revision` if you pass one. |
 | `file_download` | Get a file's bytes as base64. Use offset and length to get a big file in parts. |
 | `folder_list` | List the files and folders in a folder. |
 | `folder_upload` | Add a file to a folder. Pass text, or base64 for anything else. |

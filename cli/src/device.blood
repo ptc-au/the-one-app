@@ -33,10 +33,12 @@ priv const POLICY_FILE: str = "policy.json"
 priv const REPLAY_FILE: str = "replay.json"
 priv const KNOWN_PROGRAMS: [str; 8] = ["claude", "codex", "opencode", "agy", "git", "bash", "zsh", "sh"]
 /// Below the home folder, where keys and sign-ins are. A folder that holds one of these is closed too.
-priv const SECRET_FOLDERS: [str; 18] = [
+priv const SECRET_FOLDERS: [str; 15] = [
     ".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".password-store", ".mozilla", ".config/gcloud", ".config/gh", ".config/op",
-    ".config/google-chrome", ".config/chromium", ".local/share/keyrings", ".local/share/one-v2", ".local/share/one-v2-device", "Library/Keychains", "Library/Application Support",
+    ".config/google-chrome", ".config/chromium", "Library/Keychains", "Library/Application Support",
 ]
+/// The same, in `~/.local/share` and in whatever folder `XDG_DATA_HOME` names in its place.
+priv const SECRET_DATA: [str; 3] = ["keyrings", SERVER_DIR, DEVICE_DIR]
 priv const MAX_AGE_MS: i64 = 600_000
 priv const MAX_SKEW_MS: i64 = 120_000
 
@@ -45,34 +47,96 @@ struct Device {
     peers: Vec<Peer>, trust: one.core.device_link.DeviceTrustConfig
     policy: one.core.device_link.HostPolicy
     /// `session_roots` from policy.json, and the home folder.
-    session_roots: Vec<str>, home: str
-    /// What people call this device, or `""` before it went online.
-    name: str
+    session_roots: Vec<str>, home: str, data_home: str
+    /// What people call this device, and its server's address, or `""` before it went online.
+    name: str, server: str = ""
     /// Whose prompts and plugins' calls run without a signature, or `""` for nobody's. The server says who asked, so
     /// this trusts the server.
     shell_user: str
     replay: one.core.device_link.ReplayGuard
+    /// When policy.json last changed, as far as this read it.
+    policy_at: i64 = 0
 }
+
+/// policy.json, with the known programs on PATH added to its own.
+priv fn read_policy(dir: str) -> Option<PolicyFile> needs { std.sys.Env, std.sys.Fs } fails { Failure } {
+    let policy = load<PolicyFile>(dir, POLICY_FILE)? ?? return .None
+    for root in policy.roots {
+        if holds(root, dir) { fail Failure { message: "policy.json lets agents into ${root}, which holds this device's keys: name narrower folders" } }
+    }
+    for name in KNOWN_PROGRAMS {
+        if std.sys.which(name, .BinaryOnly) is .Some(path) { policy.programs.push(one.core.device_link.AllowedProgram { name: name.clone(), path }) }
+    }
+    .Some(policy)
+}
+
+/// When policy.json last changed, or 0 when that can't be told.
+priv fn policy_time(dir: str) -> i64 needs { std.sys.Fs } { (std.sys.Fs.stat(std.path.join(dir, POLICY_FILE)) ?? return 0).modified.ns }
+
+/// Reads policy.json again when it changed. One that can't be used changes nothing, and this says why once.
+fn Device.refresh_policy(mut d: Device) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let at = policy_time(d.dir)
+    if at == 0 || at == d.policy_at { return }
+    d.policy_at = at
+    match try read_policy(d.dir) {
+        .Ok(.Some(p)) => {
+            d.policy.programs = p.programs.clone()
+            d.policy.roots = p.roots.clone()
+            d.session_roots = p.session_roots.clone()
+            log("Read policy.json again")
+        },
+        .Ok(.None) => (),
+        .Err(Failure { message }) => log("Still going by the last policy.json that worked: ${message}"),
+    }
+}
+
+/// Lets sessions work in one more folder, which goes in `session_roots` of policy.json, so plugins and commands get nothing
+/// from it. Never one with keys or sign-ins: only someone at this computer can open those. Gives the folder's real path.
+fn Device.allow_folder(d: Device, asked: str) -> str needs { std.sys.Fs } fails { Failure } {
+    let path = d.full_folder(asked.trim())
+    let real = check_folder(path)?
+    if touches(d.dir, real) { fail Failure { message: "${real} holds this device's keys, or is among them, so agents can't work there" } }
+    if !d.home.is_empty() && holds(real, d.home) { fail Failure { message: "${real} is too wide: name a folder for the project" } }
+    d.check_not_secret(real)?
+    let policy = load<PolicyFile>(d.dir, POLICY_FILE)? ?? fail Failure { message: "this device has no policy.json" }
+    let is_open = policy.roots.any({ root => holds(root, real) }) || policy.session_roots.any({ root => holds(d.full_folder(root), real) })
+    if !is_open {
+        policy.session_roots.push(real.clone())
+        save(d.dir, POLICY_FILE, policy)?
+    }
+    real
+}
+
+/// The real path of a folder that's there.
+priv fn check_folder(path: str) -> str needs { std.sys.Fs } fails { Failure } {
+    if !std.path.is_abs(path) { fail Failure { message: "'${path}' isn't a full path, such as /home/me/project" } }
+    let real = std.path.resolve(path) ?? path.clone()
+    let found = std.sys.Fs.stat(real) catch { _ => fail Failure { message: "there is no folder ${path} on this device" } }
+    if !(found.kind is .Dir) { fail Failure { message: "${path} isn't a folder" } }
+    real
+}
+
+/// Whether `path` is a folder here that only policy.json keeps agents out of.
+fn Device.is_closed(d: Device, path: str) -> bool needs { std.sys.Fs } {
+    (try check_folder(path)) is .Ok(_) && (try d.check_not_secret(path)) is .Ok(_) && (try d.in_folder(path)) is .Err(_)
+}
+
+fn Device.policy_path(d: Device) -> str { std.path.join(d.dir, POLICY_FILE) }
 
 fn Device.open(dir: str, helpers_dir: str) -> Device needs { std.sys.Env, std.sys.Fs, one.core.crypto.Sodium } fails { Failure } {
     let keys = Keys.open(dir)?
     let trust = open_trust(dir)?
     let work = std.path.join(dir, "work")
     make_private_dir(work)?
-    let policy = load<PolicyFile>(dir, POLICY_FILE)? ?? PolicyFile { roots: [work.clone()], programs: [], session_roots: ["~"] }
-    save(dir, POLICY_FILE, policy)?
-    for root in policy.roots {
-        if holds(root, dir) { fail Failure { message: "policy.json lets agents into ${root}, which holds this device's keys: name narrower folders" } }
-    }
-    let programs = policy.programs.clone()
-    for name in KNOWN_PROGRAMS {
-        if std.sys.which(name, .BinaryOnly) is .Some(path) { programs.push(one.core.device_link.AllowedProgram { name: name.clone(), path }) }
-    }
+    // Written out in full, so people see what they can set.
+    save(dir, POLICY_FILE, load<PolicyFile>(dir, POLICY_FILE)? ?? PolicyFile { roots: [work.clone()], programs: [], session_roots: ["~"] })?
+    let policy_at = policy_time(dir)
+    let policy = read_policy(dir)? ?? fail Failure { message: "can't read ${POLICY_FILE}" }
     let owner = owner_key(dir, keys)?
     Device {
-        dir: dir.clone(), helpers_dir: helpers_dir.clone(), session_roots: policy.session_roots, home: std.sys.Env.var("HOME") ?? "", name: "", keys, peers: trust.peers
+        dir: dir.clone(), helpers_dir: helpers_dir.clone(), session_roots: policy.session_roots, home: std.sys.Env.var("HOME") ?? "", data_home: data_home(), name: "", keys, peers: trust.peers
         trust: one.core.device_link.DeviceTrustConfig { device_id: "", owner_pub_key: owner, trusted_publishers: trust.trusted_publishers, grants: trust.grants }
-        policy: one.core.device_link.HostPolicy { programs, roots: policy.roots, worktree_dir: work }, shell_user: ""
+        policy: one.core.device_link.HostPolicy { programs: policy.programs, roots: policy.roots, worktree_dir: work }, shell_user: "", policy_at
         replay: load<one.core.device_link.ReplayGuard>(dir, REPLAY_FILE)? ?? one.core.device_link.ReplayGuard.new(MAX_AGE_MS, MAX_SKEW_MS)
     }
 }
@@ -85,9 +149,7 @@ fn Device.full_folder(d: Device, path: str) -> str {
 
 /// This device while it starts a session in `cwd`: that folder is open too, when policy.json lets sessions work there.
 fn Device.in_folder(d: Device, cwd: str) -> Device needs { std.sys.Fs } fails { Failure } {
-    if !std.path.is_abs(cwd) { fail Failure { message: "'${cwd}' isn't a full path, such as /home/me/project" } }
-    let found = std.sys.Fs.stat(std.path.resolve(cwd) ?? cwd) catch { _ => fail Failure { message: "there is no folder ${cwd} on this device" } }
-    if !(found.kind is .Dir) { fail Failure { message: "${cwd} isn't a folder" } }
+    let _ = check_folder(cwd)?
     for root in d.policy.roots { if holds(root, cwd) { return d.clone() } }
     for root in d.session_roots {
         if !holds(d.full_folder(root), cwd) { continue }
@@ -96,16 +158,17 @@ fn Device.in_folder(d: Device, cwd: str) -> Device needs { std.sys.Fs } fails { 
         here.policy.roots.push(cwd.clone())
         return here
     }
-    fail Failure { message: "this device's policy.json doesn't let agents work in ${cwd}" }
+    fail Failure { message: "this device doesn't let agents work in ${cwd}. To allow it, add it to session_roots in ${d.policy_path()}" }
 }
 
 /// Fails for a folder with keys or sign-ins in it, and for one that has such a folder inside. The home folder itself is
 /// the exception, since people do start there.
-priv fn Device.check_not_secret(d: Device, cwd: str) needs { std.sys.Fs } fails { Failure } {
+fn Device.check_not_secret(d: Device, cwd: str) needs { std.sys.Fs } fails { Failure } {
     if d.home.is_empty() || (holds(d.home, cwd) && holds(cwd, d.home)) { return }
     let closed = [std.path.join(d.home, name) for name in SECRET_FOLDERS]
+    for share in [std.path.join(d.home, ".local/share"), d.data_home.clone()] { for name in SECRET_DATA { closed.push(std.path.join(share, name)) } }
     closed.push(d.dir.clone())
-    for secret in closed { if touches(secret, cwd) { fail Failure { message: "agents don't work in ${cwd}, since keys or sign-ins are kept there. To allow it anyway, add it to roots in this device's policy.json" } } }
+    for secret in closed { if touches(secret, cwd) { fail Failure { message: "agents don't work in ${cwd}, since keys or sign-ins are kept there. To allow it anyway, add it to roots in ${d.policy_path()}" } } }
 }
 
 /// Whether one of two folders holds the other. `secret` may be missing. macOS takes a name in any case.
@@ -121,7 +184,7 @@ priv fn touches(secret: str, dir: str) -> bool needs { std.sys.Fs } {
 }
 
 /// Whether `dir` is `root` or inside it, once links are followed.
-priv fn holds(root: str, dir: str) -> bool needs { std.sys.Fs } {
+fn holds(root: str, dir: str) -> bool needs { std.sys.Fs } {
     let (outer, inner) = (std.path.resolve(root) ?? return false, std.path.resolve(dir) ?? return true)
     outer == inner || std.path.is_under_in(std.path.host_flavor(), inner, outer)
 }
@@ -165,6 +228,7 @@ enum Link { Online { connection: i64, open_sessions: Vec<str> }, Pending { messa
 /// Asks to join, unless this device already did on this server.
 fn Device.enroll(mut d: Device, server: str, name: str) needs { Api, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, one.core.crypto.Sodium } fails { Failure } {
     d.name = name.clone()
+    d.server = server.clone()
     if load<Enrolled>(d.dir, ENROLLED_FILE)? is .Some(e) && e.server == server {
         d.trust.device_id = e.device_id.clone()
         return

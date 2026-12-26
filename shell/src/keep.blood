@@ -4,6 +4,11 @@ namespace one.shell
 
 fn list_of(rows: Vec<str>) -> str { "[${std.text.join(rows, ",")}]" }
 
+/// How soon what the person just did goes to the disk, and how soon anything else that changed. A crash loses no more than that.
+const KEEP_NS: u64 = 300_000_000
+const KEEP_REST_NS: u64 = 2_000_000_000
+pub fn keep_due(touched: bool, waited: u64) -> bool { waited >= if touched { KEEP_NS } else { KEEP_REST_NS } }
+
 /// How many of the tools that the person stopped are remembered.
 const HALTED_MAX: u64 = 200
 
@@ -12,21 +17,23 @@ pub fn App.keep(a: App) -> str {
     let chats: Vec<str> = []
     for c in a.chats { if !c.draft.text.is_empty() { chats.push("{\"session\":${quoted(c.session)},\"text\":${quoted(c.draft.text)}}") } }
     let units: Vec<str> = []
-    for u in a.units { if u.is_dirty() { units.push("{\"thing\":${quoted(u.thing)},\"base\":${quoted(u.base)},\"text\":${quoted(u.edit.text)},\"note\":${quoted(u.note.text)},\"raw\":${u.raw},\"version\":${quoted(u.version)}}") } }
+    for u in a.units { if u.is_dirty() { units.push("{\"thing\":${quoted(u.thing)},\"base\":${quoted(u.base)},\"text\":${quoted(u.edit.text)},\"note\":${quoted(u.note.text)},\"raw\":${u.raw},\"version\":${quoted(u.version)},\"file\":${u.file},\"name\":${quoted(a.unit_name(u.thing))}}") } }
     // Without the tickets, which are secret and don't last.
     let web = ["{\"key\":${t.key},\"workspace\":${quoted(t.workspace)},\"thing\":${quoted(t.thing)},\"title\":${quoted(t.title)},\"url\":${quoted(display_url(t.url))}}" for t in a.web if !t.closing]
     let terms = ["{\"id\":${quoted(t.id)},\"dir\":${quoted(t.dir)}}" for t in a.terms]
     let gone = ["{\"id\":${quoted(x.id)},\"workspace\":${quoted(x.workspace)},\"title\":${quoted(x.title)},\"at\":${x.at}}" for x in a.deleted]
+    let setups = ["{\"workspace\":${quoted(x.workspace)},\"driver\":${quoted(x.driver)},\"model\":${quoted(x.model)},\"effort\":${quoted(x.effort)},\"mode\":${quoted(x.mode)},\"device\":${quoted(x.device)},\"cwd\":${quoted(x.cwd)}}" for x in a.setups]
+    let recent = ["{\"device\":${quoted(x.0)},\"path\":${quoted(x.1)}}" for x in a.recent]
     // A new session that Core doesn't have yet only counts once something is written in it.
     let fresh = "null"
     let empty = ""
     if a.fresh is .Some(f) {
         if a.chat_ix(f.id) is .Some(c) && !a.chats[c].draft.text.is_empty() {
-            fresh = "{\"id\":${quoted(f.id)},\"workspace\":${quoted(f.workspace)},\"driver\":${quoted(f.driver)},\"device\":${quoted(f.device)},\"model\":${quoted(f.model)},\"effort\":${quoted(f.effort)},\"mode\":${quoted(f.mode)},\"cwd\":${quoted(f.cwd)}}"
+            fresh = "{\"id\":${quoted(f.id)},\"workspace\":${quoted(f.workspace)},\"driver\":${quoted(f.driver)},\"device\":${quoted(f.device)},\"model\":${quoted(f.model)},\"effort\":${quoted(f.effort)},\"mode\":${quoted(f.mode)},\"cwd\":${quoted(f.cwd)},\"worktree\":${f.worktree}}"
         } else { empty = f.id.clone() }
     }
     let areas = ["{\"owner\":${quoted(x.owner)},\"session\":${x.is_session},\"focused\":${x.focused},\"root\":${x.root.keep()}}" for x in a.areas if x.owner != empty]
-    "{\"open\":${quoted(a.areas[a.at].owner)},\"workspace\":${quoted(a.workspace)},\"next\":${a.next_key},\"rail\":${a.rail},\"folded\":${list_of([quoted(x) for x in a.folded])},\"finished\":${list_of([quoted(x) for x in a.finished])},\"halted\":${list_of([quoted(x) for x in a.halted[std.u64.saturating_sub(a.halted.len(), HALTED_MAX)..a.halted.len()]])},\"fresh\":$fresh,\"areas\":${list_of(areas)},\"web\":${list_of(web)},\"terms\":${list_of(terms)},\"chats\":${list_of(chats)},\"units\":${list_of(units)},\"deleted\":${list_of(gone)}}\n"
+    "{\"open\":${quoted(a.areas[a.at].owner)},\"workspace\":${quoted(a.workspace)},\"next\":${a.next_key},\"rail\":${a.rail},\"folded\":${list_of([quoted(x) for x in a.folded])},\"finished\":${list_of([quoted(x) for x in a.finished])},\"halted\":${list_of([quoted(x) for x in a.halted[std.u64.saturating_sub(a.halted.len(), HALTED_MAX)..a.halted.len()]])},\"fresh\":$fresh,\"areas\":${list_of(areas)},\"web\":${list_of(web)},\"terms\":${list_of(terms)},\"chats\":${list_of(chats)},\"units\":${list_of(units)},\"deleted\":${list_of(gone)},\"setups\":${list_of(setups)},\"recent\":${list_of(recent)}}\n"
 }
 
 fn PaneNode.keep(n: PaneNode) -> str {
@@ -105,16 +112,19 @@ pub fn App.restore(mut a: App, text: str) {
     a.finished = words_at(v, "finished")
     a.halted = words_at(v, "halted")
     a.deleted = each(v, "deleted", |x| Gone { id: text_at(x, "id"), workspace: text_at(x, "workspace"), title: text_at(x, "title"), at: count_at(x, "at") })
+    a.setups = each(v, "setups", |x| Setup { workspace: text_at(x, "workspace"), driver: text_at(x, "driver"), model: text_at(x, "model"), effort: text_at(x, "effort"), mode: mode_now(text_at(x, "mode")), device: text_at(x, "device"), cwd: text_at(x, "cwd") })
+    a.recent = each(v, "recent", |x| (text_at(x, "device"), text_at(x, "path")))
     for c in each(v, "chats", |x| (text_at(x, "session"), text_at(x, "text"))) { a.chats.push(Chat { session: c.0.clone(), draft: Edit { text: c.1.clone(), at: c.1.len(), mark: c.1.len(), many: true } }) }
     if v.get_first_view("fresh") is .Some(f) && f.is_object() && a.world.workspace_ix(text_at(f, "workspace")) is .Some(_) {
-        let s = Session { id: text_at(f, "id"), workspace: text_at(f, "workspace"), title: NEW_TITLE.clone(), driver: text_at(f, "driver"), device: text_at(f, "device"), model: text_at(f, "model"), effort: text_at(f, "effort"), mode: text_at(f, "mode"), cwd: text_at(f, "cwd"), updated_at: a.now }
+        let s = Session { id: text_at(f, "id"), workspace: text_at(f, "workspace"), title: NEW_TITLE.clone(), driver: text_at(f, "driver"), device: text_at(f, "device"), model: text_at(f, "model"), effort: text_at(f, "effort"), mode: mode_now(text_at(f, "mode")), cwd: text_at(f, "cwd"), worktree: flag_at(f, "worktree"), updated_at: a.now }
         a.world.sessions.push(s.clone())
         a.fresh = .Some(move s)
         // Nothing asks Core for it any more, so the first message does.
         a.fresh_failed = true
     }
-    for u in each(v, "units", |x| Unit { thing: text_at(x, "thing"), base: text_at(x, "base"), edit: Edit.of(text_at(x, "text"), true), note: Edit.of(text_at(x, "note"), true), raw: flag_at(x, "raw"), version: text_at(x, "version") }) {
-        if a.world.thing_ix(u.thing) is .Some(i) { a.units.push(if a.world.things[i].kind == "file" { Unit { file: true, raw: false, note: if u.raw { u.edit.clone() } else { u.note.clone() }, ..u.clone() } } else { u.clone() }) }
+    a.chats.retain({ c => a.world.session_ix(c.session) is .Some(_) })
+    for u in each(v, "units", |x| Unit { thing: text_at(x, "thing"), base: text_at(x, "base"), edit: Edit.of(text_at(x, "text"), true), note: Edit.of(text_at(x, "note"), true), raw: flag_at(x, "raw"), version: text_at(x, "version"), file: flag_at(x, "file"), name: text_at(x, "name") }) {
+        if a.world.thing_ix(u.thing) is .Some(i) { a.units.push(if a.world.things[i].kind == "file" { Unit { file: true, raw: false, note: if u.raw { u.edit.clone() } else { u.note.clone() }, ..u.clone() } } else { Unit { file: false, ..u.clone() } }) } else if u.is_dirty() { a.units.push(Unit { gone: true, ..u.clone() }) }
     }
     for t in each(v, "web", |x| WebTab { key: count_at(x, "key"), workspace: text_at(x, "workspace"), thing: text_at(x, "thing"), title: text_at(x, "title"), url: text_at(x, "url"), address: "" }) {
         // The page of a Thing needs a new ticket, and is gone with the Thing.

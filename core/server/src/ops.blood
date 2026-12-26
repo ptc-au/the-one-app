@@ -6,6 +6,8 @@ namespace one.core.server
 priv struct TypeShape {
     is_workspace: bool
     leaf: bool
+    /// The plugin that handles it, or `""`.
+    plugin_id: str = ""
     permissions: Vec<one.core.plugin_host.PermissionRule> = []
     /// The names of its methods.
     calls: Vec<str> = []
@@ -49,7 +51,11 @@ pub fn Core.answer(mut c: Core, scope: one.core.plugin_host.Scope, op: str, args
         },
         "thing.update" => {
             let config: Option<std.json.Value> = match args.get_first_view("config") { .Some(v) => .Some(v.to_owned()), .None => .None }
-            let n = c.update(caller, need_text(args, "id")?, text_at(args, "title"), config)?
+            let id = need_text(args, "id")?
+            // The host let an agent through to this Thing, and its type's own plugin saves what the agent asked for.
+            let is_let_in = id == scope.thing_id && c.node(id)? is .Some(on) && c.shape_of(on.type_id).plugin_id == scope.plugin_id && !c.agent_permissions(caller, on)?.is_empty()
+            let on = if is_let_in { c.need(caller, id, .Viewer)? } else { c.need_to_change(caller, id)? }
+            let n = c.update_node(caller, on, text_at(args, "title"), config, revision_in(args)?)?
             if config is .Some(change) { c.hand_over_blobs(scope, n.id, change)? }
             c.plugin_json(n)?
         },

@@ -209,15 +209,16 @@ priv fn to_core(call: PendingCall, scope: Scope, mut host: PsHost) -> str needs 
 
 /// A plugin handles its own types' Things: their databases, code and helpers. Not another plugin's.
 priv fn need_own_thing(host: PsHost, grant: Grant, scope: Scope, thing_id: str) needs { PluginStore } fails { HostError } {
-    let type_id = thing_type_of(scope, thing_id)?
+    let ThingHead { type_id, title } = thing_head(scope, thing_id)?
     if host.registry.thing(type_id) is .Some(t) && t.plugin_id == grant.owner { return }
-    fail HostError.denied("'${thing_id}' is a '${type_id}', which isn't '${grant.owner}''s")
+    fail HostError.denied("'${title}' is a '${type_id}', which isn't '${grant.owner}''s")
 }
 
 priv fn need_permission(host: PsHost, scope: Scope, thing_id: str, permission: str) needs { PluginStore } fails { HostError } {
     let role = PluginStore.role_on(scope, thing_id)?
-    if !host.registry.permissions_for(thing_type_of(scope, thing_id)?, role).contains(permission) {
-        fail HostError.denied("this needs '${permission}' on '${thing_id}'")
+    let ThingHead { type_id, title } = thing_head(scope, thing_id)?
+    if !host.registry.permissions_for(type_id, role).contains(permission) {
+        fail HostError.denied("this needs '${permission}' on '${title}'")
     }
 }
 
