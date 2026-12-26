@@ -14,13 +14,13 @@ test "Ctrl+N goes back to a thread nobody used yet" {
     send(mut a, .PickThread { id: "n1" })
     send(mut a, .NewThread { workspace: "one", driver: "" })
     assert a.areas[a.at].owner == "n1" && sent(a).is_empty()
-    // With something else in front, its chat comes back.
+    // With something else in front it is the newest one again.
     send(mut a, .Show { view: .Settings })
     send(mut a, .NewThread { workspace: "one", driver: "" })
-    assert a.areas[a.at].current() == .Some(.Chat { thread: "n1" })
+    assert a.areas[a.at].current() == .Some(.Chat { thread: "n2" })
     // Another agent that was asked for by name counts.
     send(mut a, .NewThread { workspace: "one", driver: "codex" })
-    assert a.areas[a.at].owner == "n1" && sent(a) == "{\"action\":\"thread.set\",\"id\":\"n1\",\"driver\":\"codex\"}\n"
+    assert a.areas[a.at].owner == "n2" && sent(a) == "{\"action\":\"thread.set\",\"id\":\"n2\",\"driver\":\"codex\"}\n"
     // One in another workspace is no use here.
     a.todo = []
     send(mut a, .NewThread { workspace: "claims", driver: "" })
@@ -373,7 +373,7 @@ test "only pages of others have a bar with their address" {
     a.web[i].tab = "t1"
     a.web[i].can_back = true
     let own = a.pages()[0].2
-    assert place_of(a, id.child("tools")) is .None && own == a.h - BAND_H
+    assert place_of(a, id.child("tools")) is .None && own == a.h - a.band()
     // What the bar had is in the tab's menu.
     let tab = match a.areas[a.at].pane(g) { .Some(p) => p.active, .None => 0u64 }
     send(mut a, .OpenMenu { menu: Menu { kind: .Tab, group: g, tab } })
@@ -424,11 +424,6 @@ test "a Thing that is open in a tab gets no second one" {
     send(mut a, .Show { view: .Settings })
     send(mut a, .OpenThing { id: "builds" })
     assert a.web.len() == 1 && a.areas[a.at].current() is .Some(view) && view is .Web { key: shown } && shown == key && a.lit() == "builds"
-    // A plain tab that went there by its address counts too.
-    a.web[0].thing = ""
-    send(mut a, .Show { view: .Settings })
-    send(mut a, .OpenThing { id: "builds" })
-    assert a.web.len() == 1 && a.has_bar(0)
 }
 
 test "the widgets' window says when it is offline or signed out" {

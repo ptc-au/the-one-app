@@ -5,8 +5,9 @@ namespace one.shell_ios
 pub struct Failure { pub message: str }
 
 pub struct Workspace { id: str, name: str, parent: str, private: bool }
-/// `path` is the folder or file it is about, and `revision` says which of its changes this is.
-pub struct Thing { id: str, workspace: str, kind: str, name: str, url: str, toml: str, device: str, private: bool, path: str = "", revision: Option<i64> = Option.None, runtime: str = "", has_blood_ui: bool = false, blood_ui_url: str = "" }
+/// `path` is the folder or file it is about, and `revision` says which of its changes this is. A Thing is pinned unless the server
+/// says otherwise, and a thread only when it does.
+pub struct Thing { id: str, workspace: str, kind: str, name: str, url: str, toml: str, device: str, private: bool, path: str = "", revision: Option<i64> = Option.None, runtime: str = "", has_blood_ui: bool = false, blood_ui_url: str = "", pinned: bool = true, favorite: bool = false }
 pub struct Device { id: str, name: str, os: str, online: bool, fingerprint: str }
 pub struct Grant { id: str, device: str, subject: str, scope: str, status: str }
 pub struct Helper { name: str, driver: str, status: str }
@@ -33,6 +34,7 @@ pub struct Thread {
     messages: Vec<Message>, approvals: Vec<Approval>, inquiries: Vec<Inquiry>, queued: Vec<Queued>, helpers: Vec<Helper>, ask: Option<Ask>
     /// Last time's snapshot only knows that it asked for a secret, not which.
     asked_secret: bool
+    pinned: bool = false, favorite: bool = false
 }
 pub struct Model { id: str, title: str, efforts: Vec<str> }
 /// One agent on one device, and what it can be set to. `usual` is the model it takes when nobody picks one, or empty when
@@ -66,6 +68,12 @@ pub fn text_at(v: std.json.Value, key: str) -> str {
 pub fn flag_at(v: std.json.Value, key: str) -> bool {
     let .Some(found) = v.get_first_view(key) else { return false }
     found.as_bool() ?? false
+}
+
+/// The same for one that a server may leave out, which then is `usual`.
+fn flag_or(v: std.json.Value, key: str, usual: bool) -> bool {
+    let .Some(found) = v.get_first_view(key) else { return usual }
+    found.as_bool() ?? usual
 }
 
 pub fn number_at(v: std.json.Value, key: str) -> Option<i64> {
@@ -114,6 +122,7 @@ pub fn World.read(v: std.json.Value) -> World fails { Failure } {
             url: text_at(r, "url"), toml: text_at(r, "toml"), device: text_at(r, "device"), private: flag_at(r, "private")
             path: text_at(r, "path"), revision: number_at(r, "revision")
             runtime: text_at(r, "runtime"), has_blood_ui: flag_at(r, "has_blood_ui"), blood_ui_url: text_at(r, "blood_ui_url")
+            pinned: flag_or(r, "pinned", true), favorite: flag_at(r, "favorite")
         })
         members: each(v, "members", |r| Member { workspace: text_at(r, "workspace"), name: text_at(r, "name"), role: text_at(r, "role"), inherited: flag_at(r, "inherited") })
         devices: each(v, "devices", |r| Device {
@@ -177,7 +186,7 @@ fn read_thread(r: std.json.Value) -> Thread {
             .Some(s) => if s.is_object() { Option.Some(Ask { id: text_at(s, "id"), label: text_at(s, "label"), allow: text_at(s, "allow") }) } else { Option.None }
             .None => Option.None
         }
-        asked_secret: flag_at(r, "asked_secret")
+        asked_secret: flag_at(r, "asked_secret"), pinned: flag_at(r, "pinned"), favorite: flag_at(r, "favorite")
     }
 }
 
@@ -604,6 +613,12 @@ fn engine_name(engine: str) -> str { match engine.lower() { "sqlite" => "SQLite"
 
 /// The folder that a repo is in on its device, or empty.
 pub fn Thing.folder(t: Thing) -> str { if t.kind != "repo" { "" } else if t.path.is_empty() { t.setting("path") } else { t.path.clone() } }
+
+/// The part of a workspace that something is in.
+@derive(Copy, Eq, Show) pub enum Zone { Favorites, Pinned, Today }
+fn zone_of(pinned: bool, favorite: bool) -> Zone { if favorite { .Favorites } else if pinned { .Pinned } else { .Today } }
+pub fn Thing.zone(t: Thing) -> Zone { zone_of(t.pinned, t.favorite) }
+pub fn Thread.zone(s: Thread) -> Zone { zone_of(s.pinned, s.favorite) }
 
 /// How many things in a thread wait for a person.
 pub fn Thread.waiting(s: Thread) -> u64 {

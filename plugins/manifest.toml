@@ -22,6 +22,11 @@ path = "server-service"
 enabled = true
 
 [[plugin]]
+id = "device"
+path = "device"
+enabled = true
+
+[[plugin]]
 id = "device-service"
 path = "device-service"
 enabled = true

@@ -75,6 +75,12 @@ priv fn tick(app: AppServer) needs { Hosted, std.sys.Stdio } {
         })
     }
     deliver_events(app)
+    let is_time = app.with_core(|mut c: Core| -> bool {
+        let is_time = now_ms() - c.memory.purged_at >= PURGE_EVERY_MS
+        if is_time { c.memory.purged_at = now_ms() }
+        is_time
+    })
+    if is_time { purge_archive(app, now_ms()) }
 }
 
 /// `GET /api/plugins`: every plugin, whether it runs and what it adds.

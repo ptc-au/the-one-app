@@ -99,14 +99,14 @@ test "a snapshot says what is in the archive, the last first" {
     assert ["${x.workspace}/${x.id}/${x.kind}/${x.driver}" for x in w.archived] == ["home/r9/repo/", "home/t9/thread/opencode", "claims/c9/folder/"]
 }
 
-test "a workspace is one list of threads and Things, with its archive under it" {
+test "what a workspace has comes before its archive" {
     provide { ui.WindowHost } {
         for page in ["", "Home"] {
             let t = Host.ready()
             assert !t.shows("Archived (2)") && t.world(archived_world())
-            if !page.is_empty() { t.tap(page); assert t.top("Fix grants") < t.top("Agent Board") }
+            if !page.is_empty() { t.tap(page); assert t.top("Agent Board") < t.top("Fix grants") }
             for gone in ["Threads", "Things", "Sessions"] { assert !t.shows(gone) }
-            assert t.top("GitHub") < t.top("Archived (2)") && t.value("Archived (2)") == "Collapsed" && !t.shows("Restore 'Old plan'") && t.has_icon("archivebox", "${EDGE}")
+            assert t.top("GitHub") < t.top("Archived (2)") && t.top("Fix grants") < t.top("Archived (2)") && t.value("Archived (2)") == "Collapsed" && !t.shows("Restore 'Old plan'") && t.has_icon("archivebox", "${EDGE}")
             t.tap("Archived (2)")
             assert t.top("Restore 'old-repo'") < t.top("Restore 'Old plan'") && !t.shows("Restore 'Drafts'")
             assert t.has_icon("one-provider-opencode", "native") && t.has_icon("arrow.triangle.branch", "${0x4EC9B0u32}")

@@ -274,7 +274,7 @@ test "Home can't be deleted, and a question counts what is really there" {
     send(mut a, .Pick { id: "root" })
     for x in a.found("delete") { assert !(x.msg is .DeleteWorkspace { .. }) }
     send(mut a, .DeleteWorkspace { id: "ptc" })
-    assert a.question is .Some(q) && q.body.contains("2 workspaces, 4 threads and ")
+    assert a.question is .Some(q) && q.body.contains("2 workspaces, 6 threads and ")
     a.question = .None
     a.world.workspaces.push(Workspace { id: "bare", name: "Bare", parent: "", private: false })
     send(mut a, .DeleteWorkspace { id: "bare" })
@@ -300,6 +300,8 @@ test "a message can be stopped as soon as it is sent" {
     assert a.world.threads[i].is_running() && a.is_live()
     assert place_of(a, in_chat(a, ["foot", "composer", "tools", "stop"])) is .Some(_)
     a.todo = []
+    keys_on(mut a, ui.Id.none(), .Escape)
+    assert sent(a).is_empty()
     keys_on(mut a, ui.Id.none(), .Escape)
     assert sent(a) == "{\"action\":\"thread.stop\",\"id\":\"s3\"}\n"
     // One that didn't get there runs nothing.
@@ -341,7 +343,7 @@ test "a command that waits hasn't run, and one that was stopped didn't fail" {
 
 test "a thread that finished out of sight has a dot until it is opened" {
     let a = live_app()
-    send(mut a, .PickThread { id: "s3" })
+    send(mut a, .PickThread { id: "s2" })
     for s in mut a.world.threads { if s.id == "s5" { s.status = "idle" } }
     a.settle()
     let news = row_id("thread-s5").child("open").child("face").child("news")
@@ -433,7 +435,7 @@ test "words are found in a chat, from the newest up" {
 test "Alt and the arrows go through the threads of the sidebar" {
     let a = live_app()
     let all = a.rail_threads()
-    assert all.len() == a.world.threads.len()
+    assert all.len() == a.threads_in("one").len()
     send(mut a, .PickThread { id: all[0].clone() })
     keys_on(mut a, a.box_id() ?? ui.Id.none(), .Down, ui.Mods { opt: true })
     assert a.areas[a.at].owner == all[1]
@@ -447,7 +449,7 @@ test "Code is the folder of the thread, with a list of files in half a window" {
     no_secret(mut a)
     for s in mut a.world.threads { if s.id == "s1" { s.cwd = "/work/tree" } }
     let rows = menu_rows(a, Menu { kind: .New, group: 1 }, a.areas[a.at].panes()[0])
-    assert rows[1].msg is .Some(m) && m is .Add { view, .. } && view == ViewRef.Diff { repo: "/work/tree" }
+    assert rows.any({ x => x.msg is .Some(m) && m is .Add { view, .. } && view == ViewRef.Diff { repo: "/work/tree" } })
     send(mut a, .Show { view: .Diff { repo: "/work/tree" } })
     a.repos[0].ready = true
     a.repos[0].files = [FileDiff { path: "src/f$i.ts", add: 1, del: 0, rows: [DiffRow { mark: '+', line: n, text: "a long line that goes on past the edge of the pane, and then on again until it is really too long for any of them" } for n in 0..80u64] } for i in 0..9]

@@ -55,7 +55,7 @@ fn shows_end(w: f32, split: bool) -> bool {
     let g = a.areas[a.at].focused
     let turns = a.scroll_id(g) ?? ui.Id.none()
     let place = a.rect_of(g)
-    let .Some(range) = scene.scroll_range(place.x + place.w / 2.0, place.y + BAND_H + 4.0) else { return false }
+    let .Some(range) = scene.scroll_range(place.x + place.w / 2.0, place.y + a.band() + 4.0) else { return false }
     let _ = scene.eph.scroll_by(turns, range.most, range.most, 0)
     let _ = scene.step_with(a, mut win, ui.OutlineText {}, draw_main)
     let r = a.rect_of(g)
@@ -63,7 +63,7 @@ fn shows_end(w: f32, split: bool) -> bool {
     let last = p.blocks[p.blocks.len() - 1]
     // The Copy button right under line 500.
     let .Some(at) = scene.rect_of(turns.child("in").child(last.key)) else { return false }
-    at.y > r.y + BAND_H && at.y + at.h < r.y + r.h
+    at.y > r.y + a.band() && at.y + at.h < r.y + r.h
 }
 
 test "the end of a long reply is drawn when a chat opens" {
@@ -252,11 +252,15 @@ test "the shortcuts" {
     type_keys(mut a, [(.Char { ch: 'b' }, CTRL)], "")
     assert a.rail
     type_keys(mut a, [(.Char { ch: ',' }, CTRL)], "")
-    assert views_here(a) == "[s1] | [settings]"
+    assert views_here(a) == "[settings]"
+    // To what was open before.
     type_keys(mut a, [(.Tab, CTRL)], "")
-    assert views_here(a) == "[s1] | [settings]"
-    type_keys(mut a, [(.Char { ch: '2' }, CTRL)], "")
-    assert views_here(a) == "[s1] | [settings]"
+    assert views_here(a) == "[s1]"
+    type_keys(mut a, [(.Char { ch: '3' }, CTRL)], "")
+    assert a.space == "family"
+    type_keys(mut a, [(.Char { ch: '4' }, CTRL)], "")
+    assert a.space == "one" && views_here(a) == "[s1]"
+    type_keys(mut a, [(.Char { ch: ',' }, CTRL)], "")
     type_keys(mut a, [(.Char { ch: 'w' }, CTRL)], "")
     assert views_here(a) == "[s1]"
     type_keys(mut a, [(.Char { ch: '\\' }, CTRL)], "")

@@ -289,8 +289,8 @@ fn seconds(from: u64, to: u64) -> f32 { std.num.min((to - std.num.min(from, to))
 /// How much of the way something goes in `s` seconds that slows down as it gets there. Two half steps come to one whole.
 fn eased(rate: f32, s: f32) -> f32 { 1.0 - std.f32.exp(-rate * s) }
 
-/// What a finger that stays down has a menu for: a message, by its text, or the row of a thread. `at` is where it is.
-enum Held { Message { text: str, manner: Manner, at: ui.Rect }, Row { thread: str, at: ui.Rect } }
+/// What a finger that stays down has a menu for: a message, by its text, or the row of a thread or a Thing. `at` is where it is.
+enum Held { Message { text: str, manner: Manner, at: ui.Rect }, Row { id: str, at: ui.Rect } }
 
 /// The part of `r` that is on the page.
 fn seen_of(r: ui.Rect, page: ui.Rect) -> ui.Rect {
@@ -308,7 +308,8 @@ fn Phone.held(p: Phone, x: f32, y: f32) -> Option<Held> {
     for s in p.surface.window.slab.shown.surfaces {
         if !inside(s.rect, x, y) { continue }
         for key in keys { if hold_slot(key) == s.slot_id && p.app.pages.get_view(key) is .Some(found) { return .Some(.Message { text: found.source.clone(), manner: found.manner, at: seen_of(s.rect, ui.Rect.new(page.x, page.y + 8.0, page.w, page.h - 16.0)) }) } }
-        for row in p.app.world.threads { if swipe_slot(row.id) == s.slot_id { return .Some(.Row { thread: row.id.clone(), at: seen_of(s.rect, page) }) } }
+        for row in p.app.world.threads { if swipe_slot(row.id) == s.slot_id { return .Some(.Row { id: row.id.clone(), at: seen_of(s.rect, page) }) } }
+        for row in p.app.world.things { if thing_slot(row.id) == s.slot_id { return .Some(.Row { id: row.id.clone(), at: seen_of(s.rect, page) }) } }
     }
     .None
 }
@@ -316,7 +317,7 @@ fn Phone.held(p: Phone, x: f32, y: f32) -> Option<Held> {
 /// Opens the menu of what is under a finger that stays down, and says whether there was anything.
 fn Phone.hold(mut p: Phone, x: f32, y: f32) -> bool {
     let .Some(found) = p.held(x, y) else { return false }
-    match move found { .Message { text, manner, at } => p.app.message_menu(text, manner, (x, y), at), .Row { thread, at } => p.app.row_menu(thread, (x, y), at) }
+    match move found { .Message { text, manner, at } => p.app.message_menu(text, manner, (x, y), at), .Row { id, at } => p.app.row_menu(id, (x, y), at) }
     p.surface.window.invalidate()
     true
 }

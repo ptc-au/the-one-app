@@ -535,7 +535,7 @@ test "Ctrl+F searches an editor, goes round, and types nothing in it" {
     send(mut a, .LookStep { view: view.clone(), back: true })
     send(mut a, .LookStep { view: view.clone(), back: true })
     assert a.units[u].edit.selection() == "ALPHA" && a.units[u].edit.text == text
-    let id = a.areas[a.at].view_id(a.areas[a.at].focused) ?? ui.Id.none()
+    let id = (a.areas[a.at].lay_id(a.areas[a.at].focused) ?? ui.Id.none()).child("over")
     assert place_of(a, id.child("find").child("box").child("text")) is .Some(_) && found_word("alpha", 2, 3) == "3 of 3" && found_word("x", 0, 0) == "Not found"
     // Escape in the bar closes it.
     keys_on(mut a, id.child("find").child("box").child("text"), .Escape)
@@ -556,7 +556,7 @@ test "Ctrl+F searches the changes of every file" {
     assert a.repos[n].at == 1
     send(mut a, .LookStep { view: view.clone(), back: true })
     send(mut a, .LookStep { view: view.clone(), back: true })
-    assert a.repos[n].at == 2 && place_of(a, id.child("find")) is .Some(_)
+    assert a.repos[n].at == 2 && place_of(a, (a.areas[a.at].lay_id(a.areas[a.at].focused) ?? ui.Id.none()).child("over").child("find")) is .Some(_)
     send(mut a, .LookOff { view })
     assert a.repos[n].find is .None
 }
@@ -669,9 +669,10 @@ test "each model is listed once, by the name people know" {
 test "threads are in the order they were last used, also for Alt and the arrows" {
     let a = live_app()
     for s in mut a.world.threads { s.updated_at = match s.id { "s1" => 10, "s2" => 30, "s5" => 20, _ => 1 } }
-    assert [a.world.threads[i].id.clone() for i in a.threads_in("one")] == ["s2", "s5", "s1"]
-    assert [x.clone() for x in a.rail_threads() if a.world.threads[thread_at(a, x)].workspace == "one"] == ["s2", "s5", "s1"]
-    let r = places(a, [row_id("thread-s2"), row_id("thread-s5"), row_id("thread-s1")], draw_main)
+    assert [a.world.threads[i].id.clone() for i in a.threads_in("one")][0..3] == ["s2", "s5", "s1"]
+    assert [x.clone() for x in a.rail_threads() if a.world.threads[thread_at(a, x)].workspace == "one"][0..3] == ["s5", "s2", "s1"]
+    // The pinned one is above the line.
+    let r = places(a, [row_id("thread-s5"), row_id("thread-s2"), row_id("thread-s1")], draw_main)
     assert r[0].h > 0.0 && r[0].y < r[1].y && r[1].y < r[2].y
 }
 

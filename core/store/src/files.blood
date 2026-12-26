@@ -29,6 +29,14 @@ pub fn Store.blob_size(s: Store, hash: str) -> u64 needs { std.sys.Fs } fails { 
     }
 }
 
+/// Deletes a blob. One that isn't there is fine.
+pub fn Store.delete_blob(s: Store, hash: str) needs { std.sys.Fs } fails { StoreError } {
+    if !is_hash(hash) { fail .Invalid }
+    try { std.sys.Fs.remove(blob_path(s, hash))? } catch {
+        std.sys.IoError { kind, .. } => if kind != .NotFound { fail StoreError.Io },
+    }
+}
+
 priv fn is_hash(text: str) -> bool { text.len() == 64 && std.enc.is_lower_hex(text) }
 
 priv fn blob_path(s: Store, hash: str) -> str { std.path.join(std.path.join(s.data_dir, "blobs"), hash) }

@@ -2,7 +2,7 @@
 namespace one.shell
 
 /// Whether the window asks for a token: Core wants one, or the person signed out.
-pub fn App.needs_token(a: App) -> bool { a.link == .Connecting && (a.signed_out || a.refused) }
+pub fn App.needs_token(a: App) -> bool { a.picking_server || (a.link == .Connecting && (a.signed_out || a.refused)) }
 
 pub fn token_field() -> ui.Id { ui.key("root").child("sign-in").child("form").child("token") }
 
@@ -21,6 +21,9 @@ pub fn token_problem(token: str, server: str) -> str {
     ""
 }
 
+/// What `took_token` gets when this computer has no token for the server that was picked.
+pub const NO_TOKEN: u64 = 1
+
 /// Asks Core whether it takes the token. It is only kept once it does.
 fn App.try_token(mut a: App) {
     if a.token_busy { return }
@@ -29,7 +32,10 @@ fn App.try_token(mut a: App) {
     if a.take_link(typed) || a.take_link(where) { return }
     let token = a.token.text.trim()
     let server = tidy_server(a.server_text ?? a.server)
-    a.token_problem = if server.is_empty() { "That isn't the address of a server." } else { token_problem(token, server) }
+    a.token_problem = if server.is_empty() { "That isn't the address of a server." } else if a.picking_server && token.is_empty() && safe_for_secrets(server) {
+        // This computer may still have the token of a server it was signed in to before.
+        ""
+    } else { token_problem(token, server) }
     if !a.token_problem.is_empty() { return }
     a.token_busy = true
     a.todo.push(.UseToken { server, token })
@@ -144,7 +150,7 @@ pub fn tidy_server(typed: str) -> str {
 pub fn App.took_token(mut a: App, status: u64, text: str) -> bool {
     a.token_busy = false
     if status != 200 {
-        a.token_problem = if status == 401 { "This token doesn't work. It may have ended, or a part of it is missing." } else { refusal(status, text) }
+        a.token_problem = if status == NO_TOKEN { "Paste a link or your sign-in token for this server." } else if status == 401 { "This token doesn't work. It may have ended, or a part of it is missing." } else { refusal(status, text) }
         a.wants_keys = true
         return false
     }
@@ -153,6 +159,7 @@ pub fn App.took_token(mut a: App, status: u64, text: str) -> bool {
     a.token_problem = ""
     a.server_text = .None
     a.has_token = true
+    a.picking_server = false
     a.signed_out = false
     a.refused = false
     a.why = ""
@@ -167,6 +174,12 @@ pub fn App.sign_off(mut a: App) {
     a.chats = []
     a.at = 0
     a.world = World {}
+    a.space = ""
+    a.trail = []
+    a.cuts = []
+    a.keeping = .None
+    a.unpins = []
+    a.picking_server = false
     a.fresh = .None
     a.want = ""
     a.goal = ""
@@ -189,16 +202,13 @@ pub fn App.sign_off(mut a: App) {
 
 /// Whether a server runs on this computer.
 fn is_local(server: str) -> bool { for host in ["localhost", "127.0.0.1", "[::1]"] { for at in ["http://$host", "https://$host"] { if server == at || server.starts_with("$at:") { return true } } }; false }
-/// Where `one serve` leaves the token of its owner.
-const LOCAL_TOKEN: str = "The owner's token for a server on this computer is in ~/.local/share/one-v2/owner.token"
-
 /// The window while Core doesn't know who this is.
 fn sign_in(a: App, mut v: ui.View<Msg>) {
     let w = std.num.min(a.w - 40.0, 360.0)
     v.col("sign-in", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
         v.col("form", ui.Box { w: px(w), h: .Hug, gap: 10.0 }) { mut v =>
             if a.joining is .Some(j) { join_form(a, mut v, j, w); return }
-            say(mut v, "t", if a.signed_out { "Signed out" } else { "Sign in to the One App" }, T1, 15.0, SANS_SEMIBOLD)
+            say(mut v, "t", if a.picking_server { "Change server" } else if a.signed_out { "Signed out" } else { "Sign in to the One App" }, T1, 15.0, SANS_SEMIBOLD)
             prose(mut v, "hint", "Paste an invite link, a sign-in link or your sign-in token.", w, 13.0, SANS, T2)
             secret_box(mut v, "token", "Link or token", "Link or token", a.token, w, a.keys == token_field(), .Token, FILL)
             if !a.token_problem.is_empty() { prose(mut v, "problem", a.token_problem, w, 13.0, SANS, BAD) }
@@ -207,8 +217,11 @@ fn sign_in(a: App, mut v: ui.View<Msg>) {
                 entry(mut v, "field", "Server address", a.server_text ?? a.server, 32.0, 13.0, FILL, 8.0) { move text => Msg.ServerText { text } }
                 v.on_key(.Enter, ui.Mods {}, .TokenDone)
             }
-            if is_local(tidy_server(a.server_text ?? a.server)) { prose(mut v, "local", LOCAL_TOKEN, w, 12.0, SANS, T2) }
-            v.row("go", ui.Box { w: .Fill, h: .Hug, justify: .End }) { mut v => button(mut v, "in", if a.token_busy { "Signing in" } else { "Sign in" }, .Main, .TokenDone) }
+            if is_local(tidy_server(a.server_text ?? a.server)) { prose(mut v, "local", "The owner's token for a server on this computer is in ${a.token_path}", w, 12.0, SANS, T2) }
+            v.row("go", ui.Box { w: .Fill, h: .Hug, gap: 8.0, justify: .End }) { mut v => {
+                if a.picking_server { quiet(mut v, "off", "Cancel", .KeepServer) }
+                button(mut v, "in", if a.token_busy { "Signing in" } else { "Sign in" }, .Main, .TokenDone)
+            } }
         }
     }
 }

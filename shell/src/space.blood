@@ -1,0 +1,482 @@
+/// The sidebar is the tabs: every item in it has an area of its own, which keeps what was split beside it. A Space is the
+/// workspace that the sidebar shows, and here is what is in it and how to get around.
+namespace one.shell
+
+/// Something that is open without being a thread or a Thing: a loose page, a scratch terminal, the changes of a folder.
+/// These names can't be ids that Core gives.
+fn is_loose(owner: str) -> bool { for x in ["web-", "term-", "code:", "old:"] { if owner.starts_with(x) { return true } }; is_visit(owner) }
+/// What is only looked at. It has no row, and is gone once the person goes elsewhere.
+fn is_visit(owner: str) -> bool { owner == "settings" || owner == "devices" || owner.starts_with("old:") }
+
+/// Which item of the sidebar a view belongs to.
+pub fn App.item_of(a: App, view: ViewRef) -> str {
+    match view {
+        .Chat { thread } => thread.clone()
+        .Unit { thing } => thing.clone()
+        .Things { workspace } => workspace.clone()
+        .Terminal { id } => id.clone()
+        .Web { key } => if a.web_ix(key) is .Some(i) && a.world.thing_ix(a.web[i].thing) is .Some(_) { a.web[i].thing.clone() } else { "web-$key" }
+        .BloodUi { key } => if a.blood_ix(key) is .Some(i) { a.blood[i].thing.clone() } else { "web-$key" }
+        .Diff { repo } => { for t in a.world.things { if t.kind == "repo" && repo_of(a, t) == repo { return t.id.clone() } }; code_key(repo) }
+        .Archived { id } => "old:$id"
+        .Devices => "devices"
+        .Settings => "settings"
+    }
+}
+
+/// The pane of area `n` that shows an item.
+fn App.group_in(a: App, n: u64, id: str) -> Option<u64> {
+    for (g, view) in a.areas[n].visible() { if a.item_of(view) == id { return .Some(g) } }
+    .None
+}
+
+/// Where an item is open: in the area on screen, in its own, or beside another item. The changes of a checkout can be open
+/// in any number of threads, and so only its own place counts for those.
+fn App.spot_of(a: App, id: str) -> Option<(u64, u64)> {
+    if a.at < a.areas.len() && a.group_in(a.at, id) is .Some(g) { return .Some((a.at, g)) }
+    if a.area_ix(id) is .Some(n) { return .Some((n, a.group_in(n, id) ?? a.areas[n].focused)) }
+    if a.world.thing_ix(id) is .Some(i) && a.world.things[i].kind == "repo" { return .None }
+    for n in 0..a.areas.len() { if a.group_in(n, id) is .Some(g) { return .Some((n, g)) } }
+    .None
+}
+
+/// The workspace that an item is in, or the workspace itself.
+fn App.home_of(a: App, owner: str) -> str {
+    if a.world.thread_ix(owner) is .Some(i) { return a.world.threads[i].workspace.clone() }
+    if a.world.thing_ix(owner) is .Some(i) { return a.thing_home(a.world.things[i]) }
+    if a.world.workspace_ix(owner) is .None && a.area_ix(owner) is .Some(n) { return a.areas[n].workspace.clone() }
+    owner.clone()
+}
+/// A Thing can be in a thread too. It shows in the workspace of that thread.
+fn App.thing_home(a: App, t: Thing) -> str { match a.world.thread_ix(t.workspace) { .Some(i) => a.world.threads[i].workspace.clone(), .None => t.workspace.clone() } }
+
+/// Whether an area is still about something. The editor of a deleted Thing with unsaved text is.
+fn App.is_there(a: App, x: Area) -> bool {
+    if a.world.thread_ix(x.owner) is .Some(_) || a.world.workspace_ix(x.owner) is .Some(_) { return true }
+    if a.world.thing_ix(x.owner) is .Some(i) && a.world.workspace_ix(a.thing_home(a.world.things[i])) is .Some(_) { return true }
+    (is_loose(x.owner) || a.is_gone(x.owner)) && a.world.workspace_ix(x.workspace) is .Some(_)
+}
+
+// --- Going places ---
+
+/// Goes to an item as it was left, with everything that is split beside it. Pressed while it is on screen, its pane gets
+/// the focus.
+fn App.enter(mut a: App, owner: str) {
+    let id = owner.clone()
+    if a.spot_of(id) is .Some((n, g)) {
+        if n == a.at || a.areas[n].owner != id { a.areas[n].focus(g) }
+        a.at = n
+        a.arrive()
+        return
+    }
+    let is_thread = a.world.thread_ix(id) is .Some(_)
+    let home = a.home_of(id)
+    if a.world.workspace_ix(home) is .Some(_) { a.workspace = home.clone() }
+    let view: ViewRef = if is_thread { .Chat { thread: id.clone() } } else if a.world.thing_ix(id) is .Some(i) { let t = a.world.things[i].clone(); a.thing_view(t) } else if a.world.workspace_ix(id) is .Some(_) || a.areas.is_empty() { .Things { workspace: id.clone() } } else { return }
+    a.areas.push(Area { workspace: home, ..Area.new(id, is_thread, view) })
+    a.at = a.areas.len() - 1
+    a.arrive()
+}
+
+/// The sidebar follows to the Space of what is on screen, with the way to it unfolded.
+fn App.arrive(mut a: App) {
+    let id = a.areas[a.at].owner.clone()
+    a.workspace = a.home_of(id)
+    if !a.shows(a.workspace, a.space) { a.space = a.workspace.clone() }
+    let folded: Vec<str> = []
+    for x in a.folded { if x == id || !a.world.inside(a.workspace, x) { folded.push(x.clone()) } }
+    a.folded = move folded
+}
+
+/// Shows something without a row in an area of its own, and goes there.
+fn App.own(mut a: App, view: ViewRef) {
+    let id = a.item_of(view)
+    if a.spot_of(id) is .Some(_) { a.enter(id); return }
+    let workspace = a.workspace.clone()
+    a.own_quietly(view, workspace)
+    a.at = a.areas.len() - 1
+    a.arrive()
+}
+/// The same without going there.
+fn App.own_quietly(mut a: App, view: ViewRef, workspace: str) {
+    let id = a.item_of(view)
+    if a.area_ix(id) is .Some(_) { if view is .Web { key } { id = "web-$key" } else if view is .BloodUi { key } { id = "web-$key" } else { return } }
+    let is_thread = view is .Chat { .. }
+    a.areas.push(Area { workspace: workspace.clone(), ..Area.new(id, is_thread, view.clone()) })
+}
+
+/// What a Thing shows when it is opened. Its page opens in the browser of its workspace.
+fn App.thing_view(mut a: App, t: Thing) -> ViewRef {
+    if t.kind == "repo" { return .Diff { repo: repo_of(a, t) } }
+    if t.kind == "terminal" { return .Terminal { id: t.id.clone() } }
+    if !t.has_page() { return .Unit { thing: t.id.clone() } }
+    // The demo has no server to give its code.
+    if t.has_blood_ui && a.link != .Demo { return .BloodUi { key: a.make_blood(t.id) } }
+    let was = a.workspace.clone()
+    a.workspace = a.thing_home(t)
+    let key = a.make_web(t.id, t.name, address_of(t.url, a.server))
+    a.workspace = was
+    .Web { key }
+}
+
+/// Puts an item beside what is on screen, or where it was dropped. It leaves the place where it was.
+fn App.beside(mut a: App, id: str, drop: Option<Drop>) {
+    a.menu = .None
+    let group = match drop { .Some(d) => d.group, .None => a.areas[a.at].focused }
+    let axis: Axis = match drop { .Some(d) => d.axis ?? .Horizontal, .None => if a.can_split(group, .Horizontal) { .Horizontal } else { .Vertical } }
+    let before = match drop { .Some(d) => d.before, .None => false }
+    if a.group_in(a.at, id) is .Some(from) {
+        let .Some(p) = a.areas[a.at].pane(from) else { return }
+        if drop is .Some(_) && from != group { a.areas[a.at].move_tab(from, p.active, group, .Some(axis), before) } else { a.areas[a.at].focus(from) }
+        return
+    }
+    if !a.can_split(group, axis) { a.notice = NO_ROOM.clone(); return }
+    let owner = a.areas[a.at].owner.clone()
+    let .Some(view) = a.lift(id) else { return }
+    let tab = Tab { id: a.areas[a.at].fresh(), view: move view }
+    let _ = a.areas[a.at].split_group(group, axis, tab, before)
+    a.at = a.area_ix(owner) ?? a.at
+}
+pub const NO_ROOM: str = "There isn't room to split this pane"
+
+/// Takes an item out of the area it is in, so that it can go somewhere else.
+fn App.lift(mut a: App, id: str) -> Option<ViewRef> {
+    for n in 0..a.areas.len() {
+        if n == a.at || a.group_in(n, id) is .None { continue }
+        let g = a.group_in(n, id) ?? 0
+        let .Some(p) = a.areas[n].pane(g) else { continue }
+        let .Some(view) = p.shown() else { continue }
+        // A checkout stays in the thread it is open in.
+        if view is .Diff { .. } && a.areas[n].owner != id { continue }
+        a.areas[n].take(g, p.active)
+        return .Some(view)
+    }
+    if a.world.thread_ix(id) is .Some(_) { return .Some(.Chat { thread: id.clone() }) }
+    if a.world.thing_ix(id) is .Some(i) { let t = a.world.things[i].clone(); return .Some(a.thing_view(t)) }
+    if a.world.workspace_ix(id) is .Some(_) { return .Some(.Things { workspace: id.clone() }) }
+    .None
+}
+
+/// Whether an item can be gone back to without opening anything new.
+fn App.is_item(a: App, id: str) -> bool { !is_visit(id) && (a.world.thread_ix(id) is .Some(_) || a.world.workspace_ix(id) is .Some(_) || a.area_ix(id) is .Some(_)) }
+
+/// Goes to the item that was used before this one. Without any, to the page of the Space.
+fn App.step_back(mut a: App) { let here = a.areas[a.at].owner.clone(); a.go_back_from(here) }
+fn App.go_back_from(mut a: App, here: str) {
+    for n in 0..a.trail.len() {
+        let id = a.trail[a.trail.len() - 1 - n].clone()
+        if id != here && a.is_item(id) { a.enter(id); return }
+    }
+    // After a start nothing was used yet, but what was open is.
+    for n in 0..a.areas.len() {
+        let id = a.areas[a.areas.len() - 1 - n].owner.clone()
+        if id != here && a.is_item(id) && a.world.workspace_ix(id) is .None && a.shows(a.home_of(id), a.space) { a.enter(id); return }
+    }
+    a.enter(if a.world.workspace_ix(a.space) is .Some(_) { a.space.clone() } else { a.world.home() })
+}
+
+// --- Keeping one thing in each pane ---
+
+/// A pane shows one thing. Whatever another one took the place of gets a row of its own when there is something to lose, and
+/// else closes. A thread's own chat isn't covered, so what came over it goes beside it.
+fn App.untab(mut a: App) {
+    let out: Vec<(ViewRef, str)> = []
+    for n in 0..a.areas.len() {
+        let home = a.home_of(a.areas[n].owner)
+        for p in a.areas[n].panes() {
+            if p.tabs.len() < 2 { continue }
+            let keep = p.active
+            for t in p.tabs { if t.pinned && t.id != p.active { keep = t.id } }
+            if keep != p.active { a.areas[n].move_tab(p.id, p.active, p.id, .Some(.Horizontal)) }
+            for t in p.tabs { if t.id != keep && t.id != p.active { a.areas[n].take(p.id, t.id); out.push((t.view.clone(), home.clone())) } }
+        }
+    }
+    for (view, home) in out { if a.is_worth(view) { a.own_quietly(view, home) } }
+}
+fn App.is_worth(a: App, view: ViewRef) -> bool {
+    match view {
+        .Web { key } => a.web_ix(key) is .Some(i) && !a.web[i].url.is_empty()
+        .Terminal { .. } | .BloodUi { .. } => true
+        .Unit { thing } => a.unit_ix(thing) is .Some(u) && a.units[u].is_dirty()
+        .Diff { repo } => a.repo_ix(repo) is .Some(n) && a.repos[n].is_dirty()
+        _ => false
+    }
+}
+
+/// Closes the areas that have nothing left in them, and visits once they are over. An area whose own item was closed goes on
+/// as that of what is left in it.
+fn App.sweep(mut a: App) {
+    for x in mut a.areas {
+        if x.root is .Group { tabs, .. } && tabs.is_empty() && a.world.workspace_ix(x.owner) is .Some(_) { let owner = x.owner.clone(); x.open(.Things { workspace: owner }) }
+    }
+    for n in 0..a.areas.len() {
+        let seen = a.areas[n].visible()
+        if seen.is_empty() || a.group_in(n, a.areas[n].owner) is .Some(_) { continue }
+        let id = a.item_of(seen[0].1)
+        if a.area_ix(id) is .Some(_) { continue }
+        a.areas[n].workspace = a.home_of(a.areas[n].owner)
+        a.areas[n].is_thread = a.world.thread_ix(id) is .Some(_)
+        a.areas[n].owner = id
+    }
+    let here = a.areas[a.at].owner.clone()
+    a.areas.retain({ x => !(x.root is .Group { tabs, .. } && tabs.is_empty()) && (x.owner == here || !is_visit(x.owner) || x.panes().len() > 1) })
+    match a.area_ix(here) { .Some(n) => a.at = n, .None => { a.at = 0; a.go_back_from(here) } }
+}
+
+fn App.note_trail(mut a: App) {
+    let here = a.areas[a.at].owner.clone()
+    if !a.trail.is_empty() && a.trail[a.trail.len() - 1] == here { return }
+    a.trail.retain({ x => x != here })
+    a.trail.push(here)
+    if a.trail.len() > TRAIL_MAX { let _ = a.trail.try_remove(0) }
+}
+const TRAIL_MAX: u64 = 40
+
+// --- Closing ---
+
+/// Ctrl+W. In a split it closes the pane. Else an unpinned item is archived, and a pinned one only put away.
+fn App.close_here(mut a: App, mut cmds: ui.Cmds<Msg>) {
+    let g = a.areas[a.at].focused
+    let .Some(p) = a.areas[a.at].pane(g) else { return }
+    let id = a.areas[a.at].owner.clone()
+    if a.areas[a.at].panes().len() > 1 || is_loose(id) { a.take(.CloseTab { group: g, tab: p.active }, mut cmds); a.tend(); a.focus_box(mut cmds); return }
+    if a.world.workspace_ix(id) is .Some(_) { return }
+    if a.world.thread_ix(id) is .Some(i) {
+        if a.world.threads[i].pinned || a.is_unused(a.world.threads[i]) { a.step_back() } else { a.take(.CloseItem { id }, mut cmds) }
+    } else if a.world.thing_ix(id) is .Some(i) && !a.world.things[i].pinned { a.take(.CloseItem { id }, mut cmds) } else { a.take(.CloseTab { group: g, tab: p.active }, mut cmds) }
+    a.tend()
+    a.focus_box(mut cmds)
+}
+
+/// The × of a row under Today.
+fn App.close_item(mut a: App, id: str, mut cmds: ui.Cmds<Msg>) {
+    a.menu = .None
+    if a.world.thread_ix(id) is .Some(i) {
+        let s = a.world.threads[i]
+        if !a.sure && s.is_running() { a.question = .Some(Question { title: "Archive ${s.title}?", body: "It's still working. Archiving stops it.", yes: "Archive", msg: .CloseItem { id: id.clone() } }); return }
+        a.leave(id)
+        a.take(.Archive { thread: id.clone() }, mut cmds)
+        return
+    }
+    if a.world.thing_ix(id) is .Some(_) {
+        let unsaved = a.unit_ix(id) is .Some(u) && a.units[u].is_dirty()
+        if !unsaved { a.leave(id) }
+        let sure = a.sure
+        a.sure = sure || !unsaved
+        a.take(.DeleteThing { id: id.clone() }, mut cmds)
+        a.sure = sure
+        return
+    }
+    // A page may ask to stay, and a shell just ends.
+    if a.area_ix(id) is .Some(n) {
+        for (_, view) in a.areas[n].visible() { if view is .Web { key } && a.web_ix(key) is .Some(i) && !a.web[i].tab.is_empty() {
+            if !a.web[i].closing { a.web[i].closing = true; a.todo.push(.WebClose { tab: a.web[i].tab.clone(), force: false }) }
+            return
+        } }
+        let g = a.areas[n].focused
+        if a.areas[n].pane(g) is .Some(p) { a.areas[n].take(g, p.active) }
+    }
+}
+/// Goes on to the item before when this one is all that is on screen.
+fn App.leave(mut a: App, id: str) { if a.areas[a.at].owner == id && a.areas[a.at].panes().len() == 1 { a.step_back() } }
+
+// --- Spaces ---
+
+/// The workspaces of the switcher: the ones at the top, and the ones right inside the workspace that everything is in.
+pub fn App.spaces(a: App) -> Vec<str> { [x.id.clone() for x in a.world.workspaces if !a.world.is_drawer(x) && a.is_space(x)] }
+fn App.is_space(a: App, x: Workspace) -> bool { x.parent.is_empty() || a.world.is_top(x.parent) || a.world.workspace_ix(x.parent) is .None }
+
+/// The one of the switcher that a workspace is in.
+pub fn App.space_of(a: App, workspace: str) -> str {
+    let at = workspace.clone()
+    for _ in 0..a.world.workspaces.len() {
+        let .Some(i) = a.world.workspace_ix(at) else { break }
+        if a.is_space(a.world.workspaces[i]) { break }
+        at = a.world.workspaces[i].parent.clone()
+    }
+    at
+}
+
+/// Whether the sidebar has what is in `workspace` while it shows `space`.
+pub fn App.shows(a: App, workspace: str, space: str) -> bool { if space.is_empty() { false } else if a.world.is_top(space) { workspace == space } else { a.world.inside(workspace, space) } }
+
+/// The folders in the sidebar right below a workspace.
+pub fn App.folders_in(a: App, workspace: str) -> Vec<u64> {
+    if a.world.is_top(workspace) { return [] }
+    [i for i in 0..a.world.workspaces.len() if a.world.workspaces[i].parent == workspace && !a.world.is_drawer(a.world.workspaces[i])]
+}
+
+/// Goes to a Space, to what was used there last and the workspace that it is in. Pressed again, it shows the whole Space.
+fn App.go_to_space(mut a: App, id: str) {
+    if a.world.workspace_ix(id) is .None { return }
+    let was = a.areas[a.at].owner.clone()
+    // From elsewhere it is as it was left. One that isn't at the top was picked by its own name.
+    let here = a.space_of(a.space) == id
+    a.space = if here || a.space_of(id) != id { id.clone() } else { "" }
+    if here && !is_visit(was) { return }
+    for n in 0..a.trail.len() {
+        let x = a.trail[a.trail.len() - 1 - n].clone()
+        if x != was && a.is_item(x) && a.shows(a.home_of(x), id) { a.enter(x); return }
+    }
+    if a.shows(a.home_of(was), id) && !is_visit(was) { a.arrive(); return }
+    a.enter(id)
+}
+
+/// The threads that wait for the person and aren't in the Space on screen, the one that waits longest first.
+pub fn App.needed_elsewhere(a: App) -> Vec<u64> {
+    let out = [i for i in 0..a.world.threads.len() if needs_you(a.world.threads[i]) && !a.shows(a.world.threads[i].workspace, a.space)]
+    out.sort_by({ x, y => a.world.threads[x].updated_at.cmp(a.world.threads[y].updated_at).then(x.cmp(y)) })
+    out
+}
+/// Whether something in another Space waits.
+pub fn App.space_waits(a: App, id: str) -> bool { a.needed_elsewhere().any({ i => a.space_of(a.world.threads[i].workspace) == id }) }
+
+// --- The three zones ---
+
+/// An item of the sidebar: a thread, a Thing, or the area of something loose.
+@derive(Copy, Eq) pub enum Item { Thread { i: u64 }, Thing { i: u64 }, Loose { n: u64 } }
+
+pub fn App.item_id(a: App, x: Item) -> str { match x { .Thread { i } => a.world.threads[i].id.clone(), .Thing { i } => a.world.things[i].id.clone(), .Loose { n } => a.areas[n].owner.clone() } }
+
+/// The Things of a workspace, by kind and then in the order they came. None are left out.
+fn App.things_in(a: App, workspace: str) -> Vec<u64> { [i for i in 0..a.world.things.len() if a.thing_home(a.world.things[i]) == workspace] }
+
+pub fn App.favorites(a: App) -> Vec<Item> {
+    let out: Vec<Item> = [.Thread { i } for i in a.threads_in(a.space) if a.world.threads[i].favorite && !a.is_renamed(a.world.threads[i].id)]
+    for i in a.things_in(a.space) { if a.world.things[i].favorite { out.push(.Thing { i }) } }
+    out
+}
+/// A favorite that gets another name needs a row to type it in.
+fn App.is_renamed(a: App, id: str) -> bool { a.renaming is .Some((x, _)) && x == id }
+
+pub fn App.pinned(a: App) -> Vec<Item> {
+    let out: Vec<Item> = [.Thread { i } for i in a.threads_in(a.space) if a.world.threads[i].pinned && (!a.world.threads[i].favorite || a.is_renamed(a.world.threads[i].id))]
+    for i in a.things_in(a.space) { if a.world.things[i].pinned && !a.world.things[i].favorite { out.push(.Thing { i }) } }
+    out
+}
+pub fn App.today(a: App) -> Vec<Item> {
+    let out: Vec<Item> = [.Thread { i } for i in a.threads_in(a.space) if !a.world.threads[i].pinned]
+    for i in a.things_in(a.space) { if !a.world.things[i].pinned { out.push(.Thing { i }) } }
+    for n in 0..a.areas.len() { if a.is_loose_row(n) && a.shows(a.areas[n].workspace, a.space) { out.push(.Loose { n }) } }
+    out
+}
+fn App.is_loose_row(a: App, n: u64) -> bool { is_loose(a.areas[n].owner) && !is_visit(a.areas[n].owner) && a.world.thing_ix(a.areas[n].owner) is .None }
+
+/// Everything in a folder of the sidebar.
+pub fn App.folder_items(a: App, workspace: str) -> Vec<Item> {
+    let out: Vec<Item> = [.Thread { i } for i in a.threads_in(workspace)]
+    for i in a.things_in(workspace) { out.push(.Thing { i }) }
+    out
+}
+
+/// What "Clear" would archive: whatever is unpinned right in this Space, with nothing going on in it.
+pub fn App.clearable(a: App) -> Vec<str> {
+    if !a.may_change(a.space) { return [] }
+    let out = [s.id.clone() for s in a.world.threads if s.workspace == a.space && s.is_idle_today() && !(a.fresh is .Some(f) && f.id == s.id)]
+    for t in a.world.things { if t.workspace == a.space && !t.pinned && !(a.unit_ix(t.id) is .Some(u) && a.units[u].is_dirty()) { out.push(t.id.clone()) } }
+    out
+}
+
+fn App.clear_today(mut a: App) {
+    let ids = a.clearable()
+    if ids.is_empty() { return }
+    let here = a.areas[a.at].owner.clone()
+    if ids.contains(here) && a.areas[a.at].panes().len() == 1 {
+        a.trail.retain({ x => !ids.contains(x) })
+        a.step_back()
+    }
+    a.undo = .Some(Undo { id: a.space.clone(), title: counted(ids.len(), "item", "items"), until: a.now + UNDO_MS, kind: TODAY, ids: move ids })
+    let id = a.space.clone()
+    a.core("workspace.clear_today", id, "")
+}
+/// The kind of an `Undo` for all that "Clear" took away.
+pub const TODAY: str = "today"
+
+/// Core says what it archived, which can be less than what was idle here a moment ago.
+pub fn App.cleared(mut a: App, ids: Vec<str>) {
+    let .Some(u) = a.undo else { return }
+    if u.kind != TODAY { return }
+    a.undo = if ids.is_empty() { .None } else { .Some(Undo { title: counted(ids.len(), "item", "items"), ids: ids.clone(), ..u.clone() }) }
+}
+
+// --- Pins ---
+
+/// Moves an item above the line or below it, or makes it a tile. It shows at once, and Core hears of it.
+fn App.pin(mut a: App, id: str, on: bool, star: Option<bool>, mut cmds: ui.Cmds<Msg>) {
+    a.menu = .None
+    let more = "${match star { .Some(x) => ",\"favorite\":$x", .None => "" }}"
+    if a.world.thread_ix(id) is .Some(i) {
+        // Core doesn't have it yet.
+        if a.fresh is .Some(f) && f.id == id { a.notice = "Send the first message, then pin it"; return }
+        let s = a.world.threads[i]
+        a.unpins.push((id.clone(), s.pinned, s.favorite))
+        a.untouched.retain({ x => x != id })
+        a.world.threads[i].favorite = on && (star ?? s.favorite)
+        a.world.threads[i].pinned = on
+        a.core("thread.pin", id, ",\"pinned\":$on$more")
+        return
+    }
+    if a.world.thing_ix(id) is .Some(i) {
+        let t = a.world.things[i]
+        a.unpins.push((id.clone(), t.pinned, t.favorite))
+        a.world.things[i].favorite = on && (star ?? t.favorite)
+        a.world.things[i].pinned = on
+        a.core("thing.pin", id, ",\"pinned\":$on$more")
+        return
+    }
+    // A loose page becomes a link.
+    let .Some(n) = a.area_ix(id) else { return }
+    for (_, view) in a.areas[n].visible() { if view is .Web { key } && "web-$key" == id && a.web_ix(key) is .Some(i) && is_web(a.web[i].url) {
+        a.keeping = .Some(key)
+        let home = a.areas[n].workspace.clone()
+        let name = if a.web[i].title.trim().is_empty() || a.web[i].title == "New Tab" { host_of(a.web[i].url) } else { a.web[i].title.clone() }
+        a.core("thing.new", home, ",\"type\":\"link\",\"name\":${quoted(name)}$more,\"pinned\":true,\"config\":{\"url\":${quoted(a.web[i].url)}}")
+        return
+    } }
+}
+
+/// Core pinned it, or not. When not, it goes back to where it was.
+fn App.pin_done(mut a: App, id: str, ok: bool) {
+    let .Some(n) = a.unpins.find_index({ x => x.0 == id }) else { return }
+    let was = a.unpins[n].clone()
+    a.unpins.retain({ x => x.0 != id })
+    if ok { return }
+    if a.world.thread_ix(id) is .Some(i) { a.world.threads[i].pinned = was.1; a.world.threads[i].favorite = was.2 }
+    if a.world.thing_ix(id) is .Some(i) { a.world.things[i].pinned = was.1; a.world.things[i].favorite = was.2 }
+}
+
+// --- What was said before Stop ---
+
+/// What an agent had written when it was stopped, after which message. Core may forget it, and people read it.
+pub struct Cut { thread: str, after: str, text: str }
+const CUT_MAX: u64 = 40
+
+fn App.keep_cut(mut a: App, thread: str) {
+    let .Some(i) = a.world.thread_ix(thread) else { return }
+    let s = a.world.threads[i]
+    if s.live_text.trim().is_empty() { return }
+    let after = if s.turns.is_empty() { "" } else { s.turns[s.turns.len() - 1].id.clone() }
+    a.cuts.retain({ x => x.thread != thread || x.after != after })
+    if a.cuts.len() >= CUT_MAX { let _ = a.cuts.try_remove(0) }
+    a.cuts.push(Cut { thread: thread.clone(), after, text: s.live_text.clone() })
+}
+
+/// Puts what was cut short back in its place, unless Core has it.
+fn App.follow_cuts(mut a: App) {
+    for x in a.cuts.clone() {
+        let .Some(i) = a.world.thread_ix(x.thread) else { continue }
+        // It still shows as what is being written.
+        if !a.world.threads[i].live_text.is_empty() || a.world.threads[i].turns.any({ t => t.id == "cut:${x.after}" }) { continue }
+        let turns = std.mem.take(mut a.world.threads[i].turns)
+        let at = match turns.find_index({ t => t.id == x.after }) { .Some(n) => n + 1, .None => if x.after.is_empty() { 0u64 } else { a.world.threads[i].turns = move turns; continue } }
+        let start = x.text.trim()
+        let has = false
+        for n in at..turns.len() { if turns[n].role == "user" { break }; if turns[n].role == "assistant" && turns[n].kind == "text" && turns[n].text.trim().starts_with(start) { has = true } }
+        if has { a.world.threads[i].turns = move turns; continue }
+        let all = [turns[n].clone() for n in 0..at]
+        all.push(Turn { id: "cut:${x.after}", role: "assistant", text: x.text.clone(), at: if at > 0 { turns[at - 1].at } else { a.now } })
+        for n in at..turns.len() { all.push(turns[n].clone()) }
+        a.world.threads[i].turns = move all
+        a.rev += 1
+    }
+}

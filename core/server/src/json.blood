@@ -62,6 +62,11 @@ priv fn need_bool(v: std.json.Value, key: str) -> bool fails { Fault } {
     bool_at(v, key) ?? fail bad_request("'${key}' must be true or false")
 }
 
+/// The same for one that can be left out.
+priv fn maybe_bool_at(v: std.json.Value, key: str) -> Option<bool> fails { Fault } {
+    if raw_at(v, key, "null") == "null" { .None } else { .Some(need_bool(v, key)?) }
+}
+
 /// The JSON of `key`, or `fallback`.
 priv fn raw_at(v: std.json.Value, key: str, fallback: str) -> str {
     match v.get_first_view(key) { .Some(found) => found.encode(), .None => fallback.clone() }

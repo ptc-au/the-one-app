@@ -160,11 +160,11 @@ test "a right click on a message copies it" {
     let rows = a.message_rows("s1", key)
     assert rows.len() == 1 && rows[0].label == "Copy" && rows[0].msg is .Some(m) && m is .CopyText { text, .. } && text == first.text
     assert a.message_rows("s1", "nothing").is_empty()
-    // A tab says how to close it, unless it is the one that stays.
-    send(mut a, .AddBrowser { group: a.areas[a.at].focused })
+    // A pane of a split says how to close it.
+    send(mut a, .SplitHere)
     let g = a.areas[a.at].focused
     let .Some(p) = a.areas[a.at].pane(g) else { assert false; return }
-    assert menu_rows(a, Menu { kind: .Tab, group: g, tab: p.active }, p).any({ x => x.label == "Close tab" })
+    assert menu_rows(a, Menu { kind: .Tab, group: g, tab: p.active }, p).any({ x => x.label == "Close pane" })
 }
 
 test "a link in the token field shows as it is and says what is wrong" {
@@ -184,12 +184,13 @@ test "three calls that all wait are three that wait" {
     assert title_of(s) == "Waiting to run 3 commands"
 }
 
-test "a workspace that is only there for one Thing of the same name is one row" {
+test "a workspace that is only there for one Thing of the same name is there with that Thing" {
     let a = live_app()
     a.world.workspaces.push(Workspace { id: "board", name: "Agent Board", parent: "ptc", private: false })
     a.world.things.push(Thing { id: "board-app", workspace: "board", kind: "server-service", name: "Agent Board", url: "/things/board/", toml: "", device: "", private: false })
     a.settle()
-    assert a.only_thing(a.world.workspaces[a.world.workspace_ix("board") ?? 0]) is .Some(_) && place_of(a, row_id("ws-board")) is .Some(_) && place_of(a, row_id("thing-board-app")) is .None
+    send(mut a, .PickSpace { id: "ptc" })
+    assert place_of(a, row_id("ws-board")) is .Some(_) && place_of(a, row_id("thing-board-app")) is .Some(_)
     assert is_usual_branch("main") && is_usual_branch("") && !is_usual_branch("fix/mail")
 }
 

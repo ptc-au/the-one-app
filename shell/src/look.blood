@@ -47,7 +47,11 @@ pub const EMOJI: u8 = ui.FACE_USER + 8
 pub const SIGNS: u8 = ui.FACE_USER + 9
 /// A conversation is easier to read when its lines aren't as long as the window.
 pub const CHAT_W: f32 = 752.0
-pub const BAND_H: f32 = 44.0
+/// The header over the one thing on screen, and the slim one over each pane of a split.
+pub const HEAD_H: f32 = 40.0
+pub const STRIP_H: f32 = 32.0
+/// How dark the window gets behind every dialog.
+pub const SCRIM: f32 = 0.72
 pub const TOOL_H: f32 = 40.0
 pub const EDIT_PAD: f32 = 12.0
 pub const EDIT_LINE: f32 = 19.0
@@ -206,9 +210,9 @@ pub fn caption(mut v: ui.View<Msg>, key: str, s: str) { say(mut v, key, s, T2, 1
 /// A box that is one button all over. `View.on_click` only covers a box's last child, so the button lies under
 /// everything `draw` puts in `face`. Nothing in `draw` can be pressed by itself: put a second button beside this.
 /// Without a `msg` it looks the same and does nothing. As the `tab` of a pane (its group and id) it can also be dragged.
-/// A right click opens `menu` at the pointer.
+/// A right click opens `menu` at the pointer. The `row` of an item in the sidebar can be dragged to a pane.
 @inline
-pub fn press(mut v: ui.View<Msg>, key: str, label: str, look: ui.Style, face: ui.Box, on: bool, move msg: Option<Msg>, draw: |mut ui.View<Msg>| -> (), tab: Option<(u64, u64)> = .None, menu: Option<Menu> = .None, tip: Option<(str, bool)> = .None) {
+pub fn press(mut v: ui.View<Msg>, key: str, label: str, look: ui.Style, face: ui.Box, on: bool, move msg: Option<Msg>, draw: |mut ui.View<Msg>| -> (), tab: Option<(u64, u64)> = .None, menu: Option<Menu> = .None, tip: Option<(str, bool)> = .None, row: str = "") {
     let live = msg is .Some(_)
     let st = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), pad: ui.Insets.zero(), bg: .Some(look.bg ?? tone(0, 0.0)), hover_bg: if live { look.hover_bg } else { .None }, clip_children: false, ..look })
     let clip = v.style(ui.Style { clip_children: look.clip_children })
@@ -219,6 +223,7 @@ pub fn press(mut v: ui.View<Msg>, key: str, label: str, look: ui.Style, face: ui
         if on { v.describe(ui.SELECTED, "") }
         // Clicks only ask the box they land on, so this can't go on the tab around it.
         if menu is .Some(_) || tip is .Some(_) || here is .Some(_) { v.on_input { move ev => press_reply(ev, menu, tip, here) } }
+        if !row.is_empty() { v.on_drag { ev => .Some(Msg.DragRow { id: row.clone(), ev }) } }
         if tab is .Some((group, id)) { v.on_drag { ev => .Some(Msg.DragTab { group, tab: id, ev }) } }
     } else {
         v.rect("press", ui.Box { style: st, w: .Fill, h: .Fill })
@@ -279,7 +284,7 @@ pub fn button(mut v: ui.View<Msg>, key: str, label: str, weight: Weight, move ms
 
 /// A button that does nothing yet, because something is still missing.
 pub fn dim_button(mut v: ui.View<Msg>, key: str, label: str) {
-    let st = v.style(ui.Style { radius: 8.0, bg: .Some(tone(FILL)) })
+    let st = v.style(ui.Style { radius: 8.0, bg: .Some(tone(BAND)) })
     v.row(key, ui.Box { style: st, w: px(button_w(mut v, label)), h: px(30.0), align: .Center, justify: .Center }) { mut v => say(mut v, "t", label, EDGE, 13.0, SANS_MEDIUM) }
 }
 
@@ -338,7 +343,7 @@ pub fn thing_mark(kind: str, name: str, id: str = "") -> Mark {
     match kind {
         "repo" => Mark { name: "git-branch", rgb: 0x4ec9b0 }, "file" => file_mark(name), "folder" => Mark { name: "folder", rgb: 0x8ab4f8 }
         "agents-md" => Mark { name: "scroll", rgb: 0xc084fc }, "agent-skill" => Mark { name: "book-open", rgb: 0x38bdf8 }
-        "terminal" => Mark { name: "terminal-window", rgb: 0x4ade80 }, "database" => Mark { name: "database", rgb: 0x60a5fa }, "link" => Mark { name: "globe-simple", rgb: 0x60a5fa }
+        "terminal" => Mark { name: "terminal-window", rgb: 0x4ade80 }, "database" => Mark { name: "database", rgb: 0x60a5fa }, "link" => if words.contains("github") { Mark { name: "github", rgb: 0xe5e7eb } } else { Mark { name: "globe-simple", rgb: 0x60a5fa } }
         "server-service" | "device-service" => if words.contains("github") { Mark { name: "github", rgb: 0xe5e7eb } } else if words.contains("browser") { Mark { name: "browser", rgb: 0x38bdf8 } } else { Mark { name: "squares-four", rgb: 0x818cf8 } }
         "widget" => Mark { name: "squares-four", rgb: 0xa78bfa }, "mcp-server" => Mark { name: "plugs-connected", rgb: 0x2dd4bf }
         "server-encrypted" | "e2e-encrypted" => Mark { name: "lock-simple", rgb: 0xf472b6 }, "schedule" => Mark { name: "circle-notch", rgb: 0x818cf8 }, "browser-profile" => Mark { name: "browser", rgb: 0x38bdf8 }
@@ -393,7 +398,8 @@ pub fn icon_pairs() -> Vec<(str, u32)> {
     out.push(("check", BG))
     out.push(("warning", BAD))
     for name in ["arrow-clockwise", "arrow-down", "arrow-left", "arrow-right", "arrow-up", "caret-down", "check", "copy", "desktop-tower", "dots-three", "gear-six", "laptop", "magnifying-glass", "pencil-simple", "plus", "sidebar-simple", "trash", "x"] { out.push((name.clone(), T2)) }
-    for name in ["arrow-down", "check", "caret-right"] { out.push((name.clone(), T1)) }
+    for name in ["arrow-down", "check", "caret-right", "plus"] { out.push((name.clone(), T1)) }
+    for name in ["code", "key", "push-pin", "star", "users"] { out.push((name.clone(), T2)) }
     for name in ["caret-down", "caret-right"] { out.push((name.clone(), EDGE)) }
     out.push(("caret-right", T2))
     for name in ["file", "file-text"] { out.push((name.clone(), T2)) }

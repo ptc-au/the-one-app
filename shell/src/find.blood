@@ -48,8 +48,8 @@ pub fn Repo.look(mut d: Repo) {
 pub fn found_word(text: str, at: u64, n: u64) -> str { if text.trim().is_empty() { "" } else if n == 0 { "Not found" } else { "${std.num.min(at, n - 1) + 1} of $n" } }
 
 /// The search bar over an editor or the changes of a checkout.
-fn look_bar(a: App, mut v: ui.View<Msg>, hint: str, view: ViewRef, x: Lookup, n: u64) {
-    find_row(mut v, a, hint, x.text, found_word(x.text, x.at, n), .LookStep { view: view.clone(), back: true }, .LookStep { view: view.clone(), back: false }, false, .LookOff { view: view.clone() }) { move text => Msg.LookFor { view: view.clone(), text } }
+fn look_bar(a: App, mut v: ui.View<Msg>, hint: str, view: ViewRef, x: Lookup, n: u64, w: f32) {
+    find_row(mut v, a, w, hint, x.text, found_word(x.text, x.at, n), .LookStep { view: view.clone(), back: true }, .LookStep { view: view.clone(), back: false }, false, .LookOff { view: view.clone() }) { move text => Msg.LookFor { view: view.clone(), text } }
 }
 
 /// Whether the search bar of what pane `group` shows is in this pane. When two panes show the same thing, only one has it:
@@ -75,9 +75,9 @@ fn App.hold_find(mut a: App) {
 /// The field of the search bar in the focused pane, while that is open.
 pub fn App.find_field(a: App) -> Option<ui.Id> {
     let group = a.areas[a.at].focused
-    let id = a.areas[a.at].view_id(group)?
+    let id = a.areas[a.at].lay_id(group)?.child("over")
     let open = match a.view_in(group)? {
-        .Chat { thread } => { id = id.child("chat"); a.chats[a.chat_ix(thread)?].find is .Some(_) }
+        .Chat { thread } => { a.chats[a.chat_ix(thread)?].find is .Some(_) }
         .Web { key } => a.web[a.web_ix(key)?].find is .Some(_)
         .Unit { thing } => a.units[a.unit_ix(thing)?].find is .Some(_)
         .Diff { repo } => a.repos[a.repo_ix(repo)?].find is .Some(_)

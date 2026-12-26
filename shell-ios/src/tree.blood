@@ -115,7 +115,7 @@ fn App.hits(a: App) -> Vec<Hit> {
     for (i, _) in a.world.tree() { if a.match_of(a.world.workspaces[i].name, a.world.path(a.world.workspaces[i].parent)) is .Some(n) { found.push((n, .Workspace { at: i })) } }
     for i in 0..a.world.things.len() {
         let t = a.world.things[i]
-        if a.lists(t) && a.match_of(t.name, "${kind_label(t.kind)} ${a.world.path(t.workspace)}") is .Some(n) { found.push((n, .Thing { at: i })) }
+        if a.match_of(t.name, "${kind_label(t.kind)} ${a.world.path(t.workspace)}") is .Some(n) { found.push((n, .Thing { at: i })) }
     }
     let (needs, working, rest) = a.ranked()
     for group in [needs, working, rest] { for i in group { if a.match_of(a.world.threads[i].title, a.thread_words(a.world.threads[i])) is .Some(n) { found.push((n, .Thread { at: i })) } } }
@@ -136,7 +136,7 @@ fn results(a: App, mut v: ui.View<Msg>, w: f32) {
                 let c = a.world.workspaces[at]
                 found_row(mut v, "ws-${c.id}", c.name, a.world.path(c.parent), "Workspace", w, .Go { place: .Workspace, id: c.id.clone() }) { mut v => thing_icon(mut v, a, "i", c.id, "workspace", "") }
             }
-            .Thing { at } => { let t = a.world.things[at]; found_row(mut v, "thing-${t.id}", t.name, a.world.path(t.workspace), if a.says_kind(t) { "" } else { kind_word(t.kind) }, w, .OpenThing { id: t.id.clone() }) { mut v => thing_icon(mut v, a, "i", t.id, t.kind, t.file_name(), t.runtime) } }
+            .Thing { at } => { let t = a.world.things[at]; held_row(mut v, t.id, if a.world.path(t.workspace).is_empty() { 52.0 } else { 62.0 }) { mut v => found_row(mut v, "thing-${t.id}", t.name, a.world.path(t.workspace), if a.says_kind(t) { "" } else { kind_word(t.kind) }, w, .OpenThing { id: t.id.clone() }) { mut v => thing_icon(mut v, a, "i", t.id, t.kind, t.file_name(), t.runtime) } } }
             .Thread { at } => thread_row(a, mut v, a.world.threads[at], w, false, a.world.path(a.world.threads[at].workspace))
             .Devices => devices_row(mut v, a.world.pending())
         }
@@ -160,11 +160,6 @@ fn found_words(mut v: ui.View<Msg>, name: str, place: str, kind: str, w: f32) {
 
 fn App.thread_words(a: App, s: Thread) -> str { "${s.title} ${a.previews.get_cloned(s.id) ?? ""} ${driver_label(s.driver)} ${a.world.device_name(s.device)} ${a.world.path(s.workspace)}" }
 
-/// Whether a Thing is something to open, and not only part of how another one works.
-fn App.lists(a: App, t: Thing) -> bool {
-    match t.kind { "repo" | "device-service" | "agents-md" | "agent-skill" | "file" | "folder" => true, "widget" => false, _ => !page_of(t, a.server).is_empty() }
-}
-
 /// The name of a workspace over what is in it.
 fn branch_head(a: App, mut v: ui.View<Msg>, x: Workspace, w: f32) {
     list_row(mut v, "ws-${x.id}", x.name, if x.parent.is_empty() { "" } else { a.world.path(x.id) }, TOUCH, .Go { place: .Workspace, id: x.id.clone() }) { mut v =>
@@ -185,7 +180,7 @@ fn branch(a: App, mut v: ui.View<Msg>, i: u64, w: f32) -> bool {
     let (_, working, rest) = a.ranked()
     let threads = [n for n in working if a.world.threads[n].workspace == x.id]
     for n in rest { if a.world.threads[n].workspace == x.id { threads.push(n) } }
-    let things = [n for n in 0..a.world.things.len() if a.world.things[n].workspace == x.id && a.lists(a.world.things[n])]
+    let things = [n for n in 0..a.world.things.len() if a.world.things[n].workspace == x.id]
     let count = threads.len() + things.len()
     if count == 0 { return false }
     v.spacer("gap-${x.id}", px(1.0), px(GROUP_GAP))
@@ -209,16 +204,22 @@ fn contents(a: App, mut v: ui.View<Msg>, threads: Vec<u64>, things: Vec<u64>, mo
 /// Whether a Thing is called what it is, which then needs no saying.
 fn App.says_kind(a: App, t: Thing) -> bool { plain_words(t.kind).lower() == t.name.trim().lower() || kind_label(t.kind).lower() == t.name.trim().lower() }
 
+/// The row of a Thing, which opens its menu when a finger stays on it; see `Phone.held`.
+fn held_row(mut v: ui.View<Msg>, id: str, h: f32, inside: |mut ui.View<Msg>| -> ()) {
+    v.stack("hold-$id", ui.Box { w: .Fill, h: tall(v, h) }) { mut v => { v.surface("grip", thing_slot(id), .Fill, .Fill); inside(mut v) } }
+}
+fn thing_slot(id: str) -> u32 { slide_slot("thing/$id", 0) }
+
 fn thing_row(a: App, mut v: ui.View<Msg>, t: Thing, w: f32) {
     let named = a.says_kind(t)
     let kind = std.text.join([x.clone() for x in [if named { "" } else { kind_label(t.kind) }, if t.device.is_empty() { "" } else { a.world.device_name(t.device) }] if !x.is_empty()], ", ")
-    list_row(mut v, "thing-${t.id}", t.name, kind, TOUCH, .OpenThing { id: t.id.clone() }) { mut v => 
+    held_row(mut v, t.id, TOUCH) { mut v => list_row(mut v, "thing-${t.id}", t.name, kind, TOUCH, .OpenThing { id: t.id.clone() }) { mut v =>
         let word = if named { "" } else { kind_word(t.kind) }
         lead(mut v) { mut v => thing_icon(mut v, a, "i", t.id, t.kind, t.file_name(), t.runtime) }
         line(mut v, "n", t.name, w - ROW_LEAD - 12.0 - v.measure_text(word, font(v, 12.0)))
         v.space()
         if !word.is_empty() { say(mut v, "k", word, EDGE, 12.0) }
-    }
+    } }
 }
 
 /// How a thread is doing, in one word.
@@ -310,11 +311,20 @@ fn workspace(a: App, mut v: ui.View<Msg>, id: str) {
         let (needs, working, rest) = a.ranked()
         let threads: Vec<u64> = []
         for group in [needs, working, rest] { for i in group { if a.world.threads[i].workspace == id { threads.push(i) } } }
-        let things = [i for i in 0..a.world.things.len() if a.world.things[i].workspace == id && a.world.things[i].kind != "widget"]
-        if !threads.is_empty() || !things.is_empty() {
+        let things = [i for i in 0..a.world.things.len() if a.world.things[i].workspace == id]
+        let over = false
+        for zone in [Zone.Favorites, Zone.Pinned, Zone.Today] {
+            let some = [i for i in threads if a.world.threads[i].zone() == zone]
+            let units = [i for i in things if a.world.things[i].zone() == zone]
+            if some.is_empty() && units.is_empty() { continue }
             empty = false
-            v.spacer("top", px(1.0), px(8.0))
-            contents(a, mut v, threads, things, threads.len() + things.len(), w)
+            match zone {
+                .Favorites => caption(mut v, "favorites", "Favorites")
+                .Pinned => caption(mut v, "pinned", "Pinned")
+                .Today => today_head(a, mut v, id, over, !units.is_empty() || some.any({ i => !a.world.threads[i].busy() && a.world.threads[i].waiting() == 0 }))
+            }
+            over = true
+            contents(a, mut v, some, units, some.len() + units.len(), w)
         }
         let below = [i for i in 0..a.world.workspaces.len() if i != at && a.world.workspaces[i].parent == id]
         if !below.is_empty() {
@@ -329,6 +339,18 @@ fn workspace(a: App, mut v: ui.View<Msg>, id: str) {
         v.spacer("more-gap", px(1.0), px(10.0))
         archive(a, mut v, id, w)
         sharing(a, mut v, x, up, w)
+    }
+}
+
+/// The words over what isn't pinned, under a line when something is. `idle` is whether there is anything to clear away.
+fn today_head(a: App, mut v: ui.View<Msg>, id: str, over: bool, idle: bool) {
+    if over { v.row("today-line", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: SIDE, top: 10.0, right: SIDE, bottom: 0.0 } }) { mut v => rule(mut v, "r", RIM) } }
+    let on = a.doing("clear/$id").is_empty()
+    // The word itself ends at the margin, not the room around it that takes a finger.
+    v.row("today", ui.Box { w: .Fill, h: tall(v, TOUCH), align: .Center, pad: ui.Insets { left: SIDE, top: 0.0, right: SIDE - 4.0, bottom: 0.0 } }) { mut v =>
+        say(mut v, "t", "Today", T2, 13.0, ui.FACE_MEDIUM)
+        v.space()
+        if idle || !on { text_button(mut v, "clear", if on { "Clear" } else { "Clearing…" }, .ClearToday { workspace: id.clone() }, T2, if on { "Clear Today" } else { "" }, on) }
     }
 }
 

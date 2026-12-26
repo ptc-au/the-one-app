@@ -105,11 +105,9 @@ test "a half typed secret goes when its thread is out of sight" {
     assert typed(a).is_empty()
     let b = asked_app("hunter2")
     b.chats[b.chat_ix("s1") ?? 0].draft = Edit.of("later", true)
-    let g = b.areas[b.at].focused
-    send(mut b, .Add { group: g, view: .Devices })
+    send(mut b, .OpenBeside { id: "skill" })
     assert typed(b) == "hunter2"
-    b.areas[b.at].move_tab(b.areas[b.at].focused, match b.areas[b.at].find(.Devices) { .Some(at) => at.1, .None => 0 }, g)
-    b.tend()
+    send(mut b, .Show { view: .Devices })
     // What was written to the thread is still there.
     assert typed(b).is_empty() && b.chats[b.chat_ix("s1") ?? 0].draft.text == "later"
 }
@@ -209,27 +207,11 @@ test "opening a thread unfolds the way to it" {
     assert a.workspace == "one" && a.areas[a.at].owner == "s1" && a.folded.is_empty()
 }
 
-test "a pane's tab bar never needs more room than there is" {
-    for w in 72..2000 {
-        for n in 0..12 {
-            let room = w.to_f32()
-            let s = strip(room, n)
-            let shown = std.num.min(s.fits, n)
-            let used = shown.to_f32() * s.tab + BAR_END + (if n > shown { MORE_W } else { 0.0 })
-            assert (used <= room || w < 134) && s.tab <= TAB_MAX
-            if n > 0 { assert s.tab >= 24.0 && shown >= 1 }
-            // Room for the cross and a letter or two.
-            if n > 0 && w >= 180 { assert s.tab >= 44.0 }
-        }
-    }
-}
-
-
 fn with_tabs(n: u64) -> App {
     let a = live_app()
-    // One pane, with the Things and these pages.
+    // The page of a workspace, and these pages after it, each in a row of its own.
     send(mut a, .Pick { id: "andre" })
-    for i in 0..n { a.open_web("", "Tab $i", "https://example.com/$i") }
+    for i in 0..n { a.open_web("", "Tab $i", "https://example.com/$i"); a.tend() }
     for t in mut a.web { t.tab = "t${t.key}"; t.asked = true }
     a.tend()
     a.todo = []
@@ -250,34 +232,23 @@ fn close_pages(mut a: App) {
 /// The pane and tab of the page `key`.
 fn at_web(a: App, key: u64) -> (u64, u64) { a.areas[a.at].find(.Web { key }) ?? (0, 0) }
 
-test "closing tabs" {
-    let a = with_tabs(4)
-    let (g, second) = at_web(a, 2)
-    send(mut a, .PickTab { group: g, tab: second })
-    // Another tab's cross leaves the open one alone.
-    send(mut a, .CloseTab { group: g, tab: at_web(a, 1).1 })
-    // Its page may have something to ask, so the tab stays until the browser says it is gone. Pressed again it isn't asked twice.
-    send(mut a, .CloseTab { group: g, tab: at_web(a, 1).1 })
-    assert views_here(a) == "things web1 [web2] web3 web4" && closes(a) == 1 && a.is_closing()
+test "closing pages" {
+    let a = with_tabs(3)
+    // The cross of another row leaves what is open alone.
+    send(mut a, .CloseItem { id: "web-1" })
+    // Its page may have something to ask, so it stays until the browser says it is gone. Pressed again it isn't asked twice.
+    send(mut a, .CloseItem { id: "web-1" })
+    assert views_here(a) == "[web3]" && closes(a) == 1 && a.is_closing() && a.area_ix("web-1") is .Some(_)
     close_pages(mut a)
-    assert views_here(a) == "things [web2] web3 web4" && !a.is_closing()
-    send(mut a, .CloseTab { group: g, tab: second })
-    close_pages(mut a)
-    assert views_here(a) == "things [web3] web4" && a.web.len() == 2
-    let last = at_web(a, 4).1
-    send(mut a, .OpenMenu { menu: Menu { kind: .Tab, group: g, tab: last, x: 0.0 } })
-    send(mut a, .CloseOthers { group: g, tab: last })
-    assert closes(a) == 1 && a.menu is .None
-    close_pages(mut a)
-    assert views_here(a) == "[web4]" && a.web.len() == 1
-    // Tabs of another workspace stay.
-    send(mut a, .Pick { id: "family" })
-    send(mut a, .OpenThing { id: "groceries" })
+    assert views_here(a) == "[web3]" && !a.is_closing() && a.area_ix("web-1") is .None && a.web.len() == 2
+    // Closing the open one goes back to what was open before.
     send(mut a, .CloseHere)
-    assert a.web.len() == 1 && a.web[0].key == 4 && views_here(a) == "[things]"
-    // The last tab of a workspace gives way to its Things.
-    send(mut a, .Show { view: .Settings })
-    send(mut a, .CloseTab { group: a.areas[a.at].focused, tab: (a.areas[a.at].find(.Things { workspace: "family" }) ?? (0, 0)).1 })
+    close_pages(mut a)
+    assert views_here(a) == "[web2]" && a.web.len() == 1
+    send(mut a, .CloseHere)
+    close_pages(mut a)
+    assert a.web.is_empty() && views_here(a) == "[things]"
+    // The page of a workspace has nothing behind it, so it stays.
     send(mut a, .CloseHere)
     assert views_here(a) == "[things]"
 }
@@ -302,18 +273,15 @@ fn host_click(mut a: App, x: f32, y: f32, bits: u32) needs { ui.WindowHost } {
     }
 }
 
-test "a right click or Ctrl and a click opens a tab's menu" {
+test "a right click or Ctrl and a click opens a row's menu" {
     let ctrl: u32 = 8
-    // The bar holds Things, then the first page.
-    let x = RAIL_W + 1.0 + TAB_MAX + 50.0
     for bits in [1 << ui.engine.BUTTON_SHIFT, ctrl] {
         let a = with_tabs(2)
-        provide { ui.WindowHost } { host_click(mut a, x, 20.0, bits) }
-        let .Some(m) = a.menu else { assert false; return }
-        assert m.kind == .Tab && m.tab == at_web(a, 1).1 && (m.x - x).abs() < 1.0
+        provide { ui.WindowHost } { host_press(mut a, row_id("open-web-1"), bits) }
+        assert a.menu is .Some(m) && m.kind == .Loose && m.about == "web-1" && a.lit() == "web-2"
     }
     let a = with_tabs(2)
-    provide { ui.WindowHost } { host_click(mut a, x, 20.0, 0) }
+    provide { ui.WindowHost } { host_press(mut a, row_id("open-web-1")) }
     assert a.menu is .None && a.drag is .None && a.areas[a.at].current() == .Some(ViewRef.Web { key: 1 })
 }
 
@@ -338,8 +306,7 @@ test "a closed tab doesn't come back" {
     let a = with_tabs(2)
     let shots: Vec<Shot> = []
     // The list was on its way when the tab closed.
-    let (g, first) = at_web(a, 1)
-    send(mut a, .CloseTab { group: g, tab: first })
+    send(mut a, .CloseItem { id: "web-1" })
     close_pages(mut a)
     let _ = take_answer(mut a, .List, answer("[{\"tab\":\"t1\",\"url\":\"https://example.com/0\"},{\"tab\":\"t2\"}]"), mut shots)
     assert a.web.len() == 1
@@ -386,6 +353,7 @@ test "a click on any Thing opens it" {
         send(mut a, .OpenThing { id: t.id.clone() })
         let .Some(view) = a.areas[a.at].current() else { assert false; return }
         assert match t.kind {
+            "server-service" if t.has_blood_ui => view is .BloodUi { .. }
             "link" | "server-service" => view is .Web { key } && a.web[a.web_ix(key) ?? 0].thing == t.id
             "repo" => view is .Diff { .. }
             "terminal" => view is .Terminal { id } && id == t.id
@@ -395,14 +363,24 @@ test "a click on any Thing opens it" {
     }
 }
 
-fn listed(a: App, workspace: str) -> str {
-    std.text.join([t.id.clone() for t in a.world.things if t.workspace == workspace && a.lists(t)], " ")
+/// The tile of a favorite.
+fn tile_of(a: App, id: str) -> ui.Id {
+    let all = a.favorites()
+    let c = tile_columns(all.len())
+    for n in 0..all.len() { if a.item_id(all[n]) == id { return rail_tree().child("tiles").index(n / c * c).child("tile-$id") } }
+    ui.Id.none()
 }
 
-test "the rail lists what can be used, and the workspace page the rest" {
+test "the sidebar leaves out no kind of Thing" {
     let a = live_app()
-    // A skill counts wherever it is.
-    assert listed(a, "one").contains("skill")
+    a.h = 6000.0
+    for w in ["global", "one", "claims", "ptc", "family"] {
+        send(mut a, .PickSpace { id: w.clone() })
+        for t in a.world.things {
+            if t.workspace != w { continue }
+            assert place_of(a, row_id("thing-${t.id}")) is .Some(_) || place_of(a, tile_of(a, t.id)) is .Some(_)
+        }
+    }
 }
 
 test "opening a workspace unfolds the way to it" {
@@ -431,6 +409,7 @@ test "a screenshot shows once it is unpacked, unless its page is gone" {
     let _ = take_answer(mut a, .Shot { key: 1 }, answer("{\"frame\":\"f1\",\"data\":\"AAAA\"}"), mut shots)
     assert shots.len() == 1 && shots[0].tab == "t1" && a.web[0].seen.is_empty()
     h.unpacking = [1, 2]
+    send(mut a, .Pick { id: "web-1" })
     assert h.unpacked(mut a, pic) == .Some(0u64) && a.web[0].seen == "f1" && a.web[0].w == 100.0 && h.unpacking == [2]
     // A picture still on its way when its thread went out of sight isn't put up, and one that was up comes down.
     a.web[0].frame = ui.ImageId { raw: 7 }
@@ -438,12 +417,11 @@ test "a screenshot shows once it is unpacked, unless its page is gone" {
     send(mut a, .PickThread { id: "s1" })
     assert a.web[0].frame.is_none() && a.web[0].seen.is_empty() && a.todo.len() == 1 && a.todo[0] is .DropImage { .. }
     assert h.unpacked(mut a, pic) is .None
-    send(mut a, .Pick { id: "andre" })
+    send(mut a, .Pick { id: "web-1" })
     assert h.unpacked(mut a, pic) is .Some(_)
     a.drop_pages(a.profile())
     assert h.unpacked(mut a, pic) is .None && a.web[0].seen.is_empty()
-    let (g, first) = at_web(a, 1)
-    send(mut a, .CloseTab { group: g, tab: first })
+    send(mut a, .CloseItem { id: "web-1" })
     assert h.unpacked(mut a, pic) is .None
     provide { std.sys.SystemProcess } { h.stop() }
 }
@@ -560,7 +538,7 @@ test "the address bar hides the ticket and the page keeps it" {
 
 test "Escape gives up a dragged tab" {
     let a = with_tabs(2)
-    let (group, tab) = at_web(a, 1)
+    let (group, tab) = at_web(a, 2)
     let before = views_here(a)
     a.drag = .Some(TabDrag { group, tab, x: 900.0, y: 500.0, moving: true })
     assert a.covered()
@@ -590,10 +568,10 @@ fn host_press(mut a: App, id: ui.Id, bits: u32 = 0, over: Option<ui.Id> = .None)
 
 test "a workspace's name opens it and never folds it" {
     let a = live_app()
-    // The row of the person's own workspace, which is open.
     for _ in 0..2 {
-        provide { ui.WindowHost } { host_press(mut a, row_id("ws-andre").child("open")) }
-        assert a.folded.is_empty()
+        send(mut a, .PickSpace { id: "ptc" })
+        provide { ui.WindowHost } { host_press(mut a, row_id("ws-one").child("open")) }
+        assert a.folded.is_empty() && a.areas[a.at].owner == "one"
     }
     let b = live_app()
     send(mut b, .Pick { id: "ptc" })
@@ -664,7 +642,8 @@ test "drivers have a name of their own" {
 test "a thread starts with the usual driver, or one picked from the menu" {
     let a = live_app()
     send(mut a, .Pick { id: "one" })
-    // The rail's + in the open workspace's row asks which one.
+    // The + in the row of a folder asks which one.
+    send(mut a, .PickSpace { id: "ptc" })
     let plus = row_id("ws-one").child("end").child("new")
     provide { ui.WindowHost } { host_press(mut a, plus, 0, .Some(row_id("ws-one"))) }
     assert a.menu is .Some(m) && m.kind == .Thread && a.todo.is_empty()

@@ -39,6 +39,11 @@ priv fn Core.revision_text(mut c: Core, n: Node, config: std.json.Value) -> (u64
     (said.len(), if said.len() > MAX_REVISION_TEXT { "" } else { said })
 }
 
+/// Whether a Thing holds a file with nothing in it, and held nothing before either.
+pub fn Core.is_empty_file(mut c: Core, n: Node, before: std.json.Value, now: std.json.Value) -> bool needs { Base } fails { Fault } {
+    text_at(now, "blob").is_some() && c.revision_text(n, before)?.0 == 0 && c.revision_text(n, now)?.0 == 0
+}
+
 /// What people call whoever made a change.
 priv fn Core.actor_name(mut c: Core, user_id: str) -> str needs { std.sys.Fs } {
     if user_id.is_empty() { return "the One App" }

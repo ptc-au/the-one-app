@@ -41,7 +41,7 @@ pub fn App.make_blood(mut a: App, thing: str) -> u64 {
 pub fn App.blood_pages(a: App) -> Vec<(u64, f32, f32)> {
     let out: Vec<(u64, f32, f32)> = []
     for seen in a.areas[a.at].visible() {
-        if seen.1 is .BloodUi { key } && !out.any({ x => x.0 == key }) { let r = a.rect_of(seen.0); out.push((key, std.num.max(r.w, 50.0), std.num.max(r.h - BAND_H, 50.0))) }
+        if seen.1 is .BloodUi { key } && !out.any({ x => x.0 == key }) { let r = a.rect_of(seen.0); out.push((key, std.num.max(r.w, 50.0), std.num.max(r.h - a.band(), 50.0))) }
     }
     out
 }
@@ -340,7 +340,7 @@ fn BloodHost.start(mut h: BloodHost, mut a: App, key: u64, hash: str, now: u64) 
 fn blood_size(a: App, key: u64) -> (f32, f32) {
     for p in a.blood_pages() { if p.0 == key { return (p.1.floor(), p.2.floor()) } }
     let r = a.stage()
-    (std.num.max(r.w, 50.0).floor(), std.num.max(r.h - BAND_H, 50.0).floor())
+    (std.num.max(r.w, 50.0).floor(), std.num.max(r.h - a.band(), 50.0).floor())
 }
 
 fn BloodHost.drop_pane(mut h: BloodHost, key: u64) needs { std.sys.Process } {

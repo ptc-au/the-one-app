@@ -19,6 +19,10 @@ pub struct Workspace {
     archived_at: Option<i64>,
     created_at: i64,
     updated_at: i64,
+    /// Unpinned things are only there for now. In the archive they go for good after a while.
+    pinned: bool,
+    /// Always pinned too.
+    favorite: bool,
 }
 
 pub struct NewWorkspace {
@@ -29,6 +33,8 @@ pub struct NewWorkspace {
     is_private: bool = false,
     opens_with: Option<str> = .None,
     shows_things: bool = true,
+    pinned: bool = true,
+    favorite: bool = false,
 }
 
 /// The ids on this workspace's path, root first and itself last.
@@ -38,13 +44,14 @@ pub fn Workspace.path_ids(w: Workspace) -> Vec<str> {
     ids
 }
 
-priv const WORKSPACE_COLS: str = "id, parent_id, path, name, kind, leaf, is_private, opens_with, shows_things, archived_at, created_at, updated_at"
+priv const WORKSPACE_COLS: str = "id, parent_id, path, name, kind, leaf, is_private, opens_with, shows_things, archived_at, created_at, updated_at, pinned, favorite"
 
 priv fn workspace_of(r: bsqlite.OutRow) -> Workspace {
     Workspace {
         id: text_at(r, 0), parent_id: opt_text_at(r, 1), path: text_at(r, 2), name: text_at(r, 3), kind: text_at(r, 4),
         leaf: bool_at(r, 5), is_private: bool_at(r, 6), opens_with: opt_text_at(r, 7), shows_things: bool_at(r, 8),
         archived_at: opt_int_at(r, 9), created_at: int_at(r, 10), updated_at: int_at(r, 11),
+        pinned: bool_at(r, 12), favorite: bool_at(r, 13),
     }
 }
 
@@ -69,9 +76,9 @@ pub fn Store.create_workspace(mut s: Store, new: NewWorkspace) -> Workspace need
     begin(mut s)?
     errdefer rollback(mut s)
     let base = path_under(mut s, new.parent_id)?
-    let _ = write(mut s, "INSERT INTO workspaces($WORKSPACE_COLS) VALUES(?,?,?,?,?,?,?,?,?,NULL,?,?)", [
+    let _ = write(mut s, "INSERT INTO workspaces($WORKSPACE_COLS) VALUES(?,?,?,?,?,?,?,?,?,NULL,?,?,?,?)", [
         txt(id), opt_txt(new.parent_id), txt("$base$id/"), txt(new.name), txt(new.kind), flag(new.leaf), flag(new.is_private),
-        opt_txt(new.opens_with), flag(new.shows_things), int(now), int(now),
+        opt_txt(new.opens_with), flag(new.shows_things), int(now), int(now), flag(new.pinned || new.favorite), flag(new.favorite),
     ])?
     let made = s.get_workspace(id)?
     commit(mut s)?
@@ -137,6 +144,33 @@ pub fn Store.restore_workspace(mut s: Store, id: str) needs { std.sys.Fs } fails
     write_one(mut s, "UPDATE workspaces SET archived_at = NULL WHERE id = ?", [txt(id)])?
 }
 
+/// A favorite is always pinned.
+pub fn Store.pin_workspace(mut s: Store, id: str, pinned: bool, favorite: bool) needs { std.sys.Fs } fails { StoreError } {
+    write_one(mut s, "UPDATE workspaces SET pinned = ?, favorite = ? WHERE id = ?", [flag(pinned || favorite), flag(favorite), txt(id)])?
+}
+
+/// The unpinned leaves that were archived before `before`. One that still holds something pinned, besides its own
+/// settings, isn't in there.
+pub fn Store.list_expired_workspaces(mut s: Store, before: i64) -> Vec<Workspace> needs { std.sys.Fs } fails { StoreError } {
+    let out: Vec<Workspace> = []
+    for w in workspaces_of(select(mut s, "SELECT $WORKSPACE_COLS FROM workspaces WHERE leaf = 1 AND pinned = 0 AND archived_at < ? ORDER BY id", [int(before)])?) {
+        let holds_pinned = !select(mut s, "SELECT 1 FROM things WHERE workspace_id = ? AND pinned = 1 AND id != ? LIMIT 1", [txt(w.id), txt(w.opens_with ?? "")])?.is_empty()
+        if !holds_pinned { out.push(w.clone()) }
+    }
+    out
+}
+
+/// Deletes a workspace for good, once there is nothing in it any more.
+pub fn Store.purge_workspace(mut s: Store, id: str) needs { std.sys.Fs } fails { StoreError } {
+    begin(mut s)?
+    errdefer rollback(mut s)
+    let _ = write(mut s, "DELETE FROM invites WHERE workspace_id = ?", [txt(id)])?
+    let _ = write(mut s, "UPDATE groups SET workspace_id = NULL WHERE workspace_id = ?", [txt(id)])?
+    let _ = write(mut s, "DELETE FROM roles WHERE target_type = 'workspace' AND target_id = ?", [txt(id)])?
+    write_one(mut s, "DELETE FROM workspaces WHERE id = ?", [txt(id)])?
+    commit(mut s)?
+}
+
 // Things
 
 @derive(std.Eq, std.Show, std.Json)
@@ -155,6 +189,10 @@ pub struct Thing {
     archived_at: Option<i64>,
     created_at: i64,
     updated_at: i64,
+    /// Unpinned things are only there for now. In the archive they go for good after a while.
+    pinned: bool,
+    /// Always pinned too.
+    favorite: bool,
 }
 
 pub struct NewThing {
@@ -167,12 +205,14 @@ pub struct NewThing {
     source_signer: Option<str> = .None,
     config_toml: str = "",
     data_json: str = "{}",
+    pinned: bool = true,
+    favorite: bool = false,
 }
 
 @derive(std.Eq, std.Show, std.Json)
 pub struct ThingRevision { thing_id: str, revision: i64, config_toml: str, data_json: str, changed_by: str, created_at: i64 }
 
-priv const THING_COLS: str = "id, workspace_id, thing_type, name, subtype, source_url, source_ref, source_signer, config_toml, data_json, revision, archived_at, created_at, updated_at"
+priv const THING_COLS: str = "id, workspace_id, thing_type, name, subtype, source_url, source_ref, source_signer, config_toml, data_json, revision, archived_at, created_at, updated_at, pinned, favorite"
 
 priv fn thing_of(r: bsqlite.OutRow) -> Thing {
     Thing {
@@ -180,6 +220,7 @@ priv fn thing_of(r: bsqlite.OutRow) -> Thing {
         source_url: opt_text_at(r, 5), source_ref: opt_text_at(r, 6), source_signer: opt_text_at(r, 7),
         config_toml: text_at(r, 8), data_json: text_at(r, 9), revision: int_at(r, 10),
         archived_at: opt_int_at(r, 11), created_at: int_at(r, 12), updated_at: int_at(r, 13),
+        pinned: bool_at(r, 14), favorite: bool_at(r, 15),
     }
 }
 
@@ -202,9 +243,10 @@ pub fn Store.create_thing(mut s: Store, new: NewThing, changed_by: str) -> Thing
     let now = now_ms()
     begin(mut s)?
     errdefer rollback(mut s)
-    let _ = write(mut s, "INSERT INTO things($THING_COLS) VALUES(?,?,?,?,?,?,?,?,?,?,1,NULL,?,?)", [
+    let _ = write(mut s, "INSERT INTO things($THING_COLS) VALUES(?,?,?,?,?,?,?,?,?,?,1,NULL,?,?,?,?)", [
         txt(id), txt(new.workspace_id), txt(new.thing_type), txt(new.name), opt_txt(new.subtype), opt_txt(new.source_url),
         opt_txt(new.source_ref), opt_txt(new.source_signer), txt(new.config_toml), txt(new.data_json), int(now), int(now),
+        flag(new.pinned || new.favorite), flag(new.favorite),
     ])?
     record_revision(mut s, id, changed_by, now)?
     let made = s.get_thing(id)?
@@ -248,9 +290,14 @@ pub fn Store.update_thing(mut s: Store, id: str, expected_revision: i64, config_
     saved
 }
 
+/// The Thing of a device shares its id, so this renames the device too.
 pub fn Store.rename_thing(mut s: Store, id: str, name: str) needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     if name.is_empty() { fail .Invalid }
+    begin(mut s)?
+    errdefer rollback(mut s)
     write_one(mut s, "UPDATE things SET name = ?, updated_at = ? WHERE id = ?", [txt(name), int(now_ms()), txt(id)])?
+    let _ = write(mut s, "UPDATE devices SET name = ? WHERE id = ?", [txt(name), txt(id)])?
+    commit(mut s)?
 }
 
 pub fn Store.move_thing(mut s: Store, id: str, workspace_id: str) needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
@@ -269,6 +316,37 @@ pub fn Store.archive_thing(mut s: Store, id: str) needs { std.sys.Fs, std.sys.Cl
 
 pub fn Store.restore_thing(mut s: Store, id: str) needs { std.sys.Fs } fails { StoreError } {
     write_one(mut s, "UPDATE things SET archived_at = NULL WHERE id = ?", [txt(id)])?
+}
+
+/// A favorite is always pinned.
+pub fn Store.pin_thing(mut s: Store, id: str, pinned: bool, favorite: bool) needs { std.sys.Fs } fails { StoreError } {
+    write_one(mut s, "UPDATE things SET pinned = ?, favorite = ? WHERE id = ?", [flag(pinned || favorite), flag(favorite), txt(id)])?
+}
+
+/// The unpinned Things that were archived before `before`.
+pub fn Store.list_expired_things(mut s: Store, before: i64) -> Vec<Thing> needs { std.sys.Fs } fails { StoreError } {
+    things_of(select(mut s, "SELECT $THING_COLS FROM things WHERE pinned = 0 AND archived_at < ? ORDER BY id", [int(before)])?)
+}
+
+/// Every Thing in a workspace, archived ones included.
+pub fn Store.list_all_things(mut s: Store, workspace_id: str) -> Vec<Thing> needs { std.sys.Fs } fails { StoreError } {
+    things_of(select(mut s, "SELECT $THING_COLS FROM things WHERE workspace_id = ? ORDER BY id", [txt(workspace_id)])?)
+}
+
+/// Deletes a Thing for good, with its history, its secret and its connections.
+pub fn Store.purge_thing(mut s: Store, id: str) needs { std.sys.Fs } fails { StoreError } {
+    begin(mut s)?
+    errdefer rollback(mut s)
+    for table in ["thing_history", "server_encrypted", "e2e_encrypted"] { let _ = write(mut s, "DELETE FROM $table WHERE thing_id = ?", [txt(id)])? }
+    let _ = write(mut s, "DELETE FROM connections WHERE from_thing = ?1 OR to_thing = ?1", [txt(id)])?
+    let _ = write(mut s, "DELETE FROM roles WHERE target_type = 'thing' AND target_id = ?", [txt(id)])?
+    write_one(mut s, "DELETE FROM things WHERE id = ?", [txt(id)])?
+    commit(mut s)?
+}
+
+/// Takes one revision out of a Thing's history.
+pub fn Store.forget_revision(mut s: Store, thing_id: str, revision: i64) needs { std.sys.Fs } fails { StoreError } {
+    write_one(mut s, "DELETE FROM thing_history WHERE thing_id = ? AND revision = ?", [txt(thing_id), int(revision)])?
 }
 
 /// Every revision of a Thing, newest first. The first one is what it holds now.

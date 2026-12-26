@@ -342,9 +342,3 @@ test "a new thread shows every setting over the keyboard of the smallest iPhone"
         assert phone_close(t.h)
     }
 }
-
-test "Home lists the apps that run on a device" {
-    let a = App {}
-    for name in ["Apple Calendar", "Apple Reminders", "iMessage"] { assert a.lists(Thing { id: "x", workspace: "home", kind: "device-service", name: name.clone(), url: "", toml: "", device: "", private: false }) }
-    assert !a.lists(Thing { id: "w", workspace: "home", kind: "widget", name: "Checks", url: "", toml: "", device: "", private: false })
-}

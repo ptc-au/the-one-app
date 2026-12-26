@@ -3,10 +3,14 @@ namespace one.core.plugin_host
 /// Roles from least to most, as Core defines them.
 pub const ROLES: [str; 4] = ["viewer", "member", "editor", "admin"]
 
-/// Types Core owns, which no plugin may register.
+/// Types Core owns, which no plugin may register. The one exception is `DESCRIBED_TYPE`.
 pub const CORE_TYPES: [str; 9] = [
     "workspace", "thing", "user", "group", "device", "role", "permission", "server-encrypted", "e2e-encrypted",
 ]
+
+/// The type that only the plugin with this same id may register, to say what people see and which tools there are. Core
+/// still makes these Things itself, and never takes their keys, status or owner from a plugin.
+pub const DESCRIBED_TYPE: str = "device"
 
 /// Actions no plugin may hook, by the part of the name before the first dot.
 pub const UNHOOKABLE: [str; 3] = ["auth", "grant", "encrypt"]
@@ -323,7 +327,7 @@ priv fn Registry.add_all(mut r: Registry, m: Manifest, regs: Registrations) fail
     let id = m.id.clone()
     for t in regs.things {
         if !is_name(t.type_id, "-") { fail HostError.invalid("'${t.type_id}' is not a Thing type id") }
-        if one_of(CORE_TYPES, t.type_id) { fail HostError.denied("Thing type '${t.type_id}' belongs to Core") }
+        if one_of(CORE_TYPES, t.type_id) && !(t.type_id == DESCRIBED_TYPE && id == DESCRIBED_TYPE) { fail HostError.denied("Thing type '${t.type_id}' belongs to Core") }
         if r.thing(t.type_id) is .Some(o) {
             fail HostError.invalid("Thing type '${t.type_id}' is already registered by '${o.plugin_id}'")
         }

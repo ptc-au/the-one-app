@@ -333,7 +333,7 @@ test "an archived Thing shows to whoever could bring it back" {
 
                 let old = find(snap(owner), "archived_things", "id", link)
                 assert text_at(old, "title") == .Some("Flights") && text_at(old, "type_id") == .Some("link") && text_at(old, "workspace_id") == .Some(place.clone())
-                assert (int_at(old, "archived_at") ?? 0) > now_ms() - 60_000 && members(old).len() == 5
+                assert (int_at(old, "archived_at") ?? 0) > now_ms() - 60_000 && members(old).len() == 6 && bool_at(old, "pinned") == .Some(true)
                 // Its settings, and the thread itself, are in the other list.
                 assert list_in(snap(owner), "archived_things").len() == 2 && seen_in(owner, "archived_threads", chat)
 
@@ -347,7 +347,7 @@ test "an archived Thing shows to whoever could bring it back" {
                 assert act(owner, "workspace.delete", place, "").status == 200
                 let gone = find(snap(owner), "archived_things", "id", place)
                 assert list_in(snap(owner), "archived_things").len() == 1 && text_at(gone, "title") == .Some("Trips") && text_at(gone, "type_id") == .Some("workspace") && text_at(gone, "workspace_id") == .Some(ptc.clone())
-                assert (int_at(gone, "archived_at") ?? 0) > now_ms() - 60_000 && members(gone).len() == 5
+                assert (int_at(gone, "archived_at") ?? 0) > now_ms() - 60_000 && members(gone).len() == 6
                 // An editor there may not delete a workspace, so not restore one either.
                 assert !seen_in(sam, "archived_things", place) && act(sam, "thing.restore", place, "").status == 403
                 assert !seen_in(lee, "archived_things", place)

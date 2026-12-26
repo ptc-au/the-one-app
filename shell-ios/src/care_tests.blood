@@ -277,7 +277,6 @@ test "a workspace can be renamed and deleted from its page, and brought back" {
         // Tall enough for the end of the page.
         t.send(ui.engine.EV_RESIZE, 390 * 16, 1600 * 16, "")
         assert t.world("{\"host\":{\"server\":\"https://100.71.215.84:8780\",\"favicons\":[\"gh\"]}}") && t.world(SNAPSHOT)
-        t.tap("Other workspaces (2)")
         t.tap("Claims")
         t.choose(1)
         assert t.draft() == "Claims" && t.field().contains("Workspace name")

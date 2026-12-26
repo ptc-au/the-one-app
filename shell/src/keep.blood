@@ -34,8 +34,9 @@ pub fn App.keep(a: App) -> str {
             fresh = "{\"id\":${quoted(f.id)},\"workspace\":${quoted(f.workspace)},\"driver\":${quoted(f.driver)},\"device\":${quoted(f.device)},\"model\":${quoted(f.model)},\"effort\":${quoted(f.effort)},\"mode\":${quoted(f.mode)},\"cwd\":${quoted(f.cwd)},\"worktree\":${f.worktree}}"
         } else { empty = f.id.clone() }
     }
-    let areas = ["{\"owner\":${quoted(x.owner)},\"thread\":${x.is_thread},\"focused\":${x.focused},\"root\":${x.root.keep()}}" for x in a.areas if x.owner != empty]
-    "{\"open\":${quoted(a.areas[a.at].owner)},\"workspace\":${quoted(a.workspace)},\"next\":${a.next_key},\"rail\":${a.rail},\"folded\":${list_of([quoted(x) for x in a.folded])},\"archived\":${list_of([quoted(x) for x in a.archived_open])},\"finished\":${list_of([quoted(x) for x in a.finished])},\"halted\":${list_of([quoted(x) for x in a.halted[std.u64.saturating_sub(a.halted.len(), HALTED_MAX)..a.halted.len()]])},\"told\":${list_of(told)},\"fresh\":$fresh,\"areas\":${list_of(areas)},\"web\":${list_of(web)},\"blood\":${list_of(blood)},\"terms\":${list_of(terms)},\"chats\":${list_of(chats)},\"units\":${list_of(units)},\"deleted\":${list_of(gone)},\"setups\":${list_of(setups)},\"recent\":${list_of(recent)}}\n"
+    let areas = ["{\"owner\":${quoted(x.owner)},\"workspace\":${quoted(x.workspace)},\"thread\":${x.is_thread},\"focused\":${x.focused},\"root\":${x.root.keep()}}" for x in a.areas if x.owner != empty]
+    let cuts = ["{\"thread\":${quoted(x.thread)},\"after\":${quoted(x.after)},\"text\":${quoted(x.text)}}" for x in a.cuts]
+    "{\"open\":${quoted(a.areas[a.at].owner)},\"workspace\":${quoted(a.workspace)},\"space\":${quoted(a.space)},\"cuts\":${list_of(cuts)},\"next\":${a.next_key},\"rail\":${a.rail},\"folded\":${list_of([quoted(x) for x in a.folded])},\"archived\":${list_of([quoted(x) for x in a.archived_open])},\"finished\":${list_of([quoted(x) for x in a.finished])},\"halted\":${list_of([quoted(x) for x in a.halted[std.u64.saturating_sub(a.halted.len(), HALTED_MAX)..a.halted.len()]])},\"told\":${list_of(told)},\"fresh\":$fresh,\"areas\":${list_of(areas)},\"web\":${list_of(web)},\"blood\":${list_of(blood)},\"terms\":${list_of(terms)},\"chats\":${list_of(chats)},\"units\":${list_of(units)},\"deleted\":${list_of(gone)},\"setups\":${list_of(setups)},\"recent\":${list_of(recent)}}\n"
 }
 
 fn PaneNode.keep(n: PaneNode) -> str {
@@ -95,7 +96,7 @@ fn read_area(v: std.json.Value) -> Option<Area> {
     let node = read_node(root, mut ids)?
     let next: u64 = 0
     for n in ids { next = std.num.max(next, n) }
-    let area = Area { owner: owner.clone(), key: owner.clone(), is_thread, root: move node, focused: count_at(v, "focused"), next: next + 1 }
+    let area = Area { owner: owner.clone(), key: owner.clone(), workspace: text_at(v, "workspace"), is_thread, root: move node, focused: count_at(v, "focused"), next: next + 1 }
     // A thread without its own chat is no use.
     if is_thread && area.find(.Chat { thread: owner }) is .None { return .None }
     if area.pane(area.focused) is .None { area.focused = area.panes()[0].id }
@@ -117,6 +118,7 @@ pub fn App.restore(mut a: App, text: str) {
     a.deleted = each(v, "deleted", |x| Gone { id: text_at(x, "id"), workspace: text_at(x, "workspace"), title: text_at(x, "title"), at: count_at(x, "at") })
     a.setups = each(v, "setups", |x| Setup { workspace: text_at(x, "workspace"), driver: text_at(x, "driver"), model: text_at(x, "model"), effort: text_at(x, "effort"), mode: mode_now(text_at(x, "mode")), device: text_at(x, "device"), cwd: text_at(x, "cwd") })
     a.told = each(v, "told", |x| Told { thread: text_at(x, "thread"), after: text_at(x, "after"), asked: text_at(x, "asked"), text: text_at(x, "text") })
+    a.cuts = each(v, "cuts", |x| Cut { thread: text_at(x, "thread"), after: text_at(x, "after"), text: text_at(x, "text") })
     a.recent = each(v, "recent", |x| (text_at(x, "device"), text_at(x, "path")))
     for c in each(v, "chats", |x| (text_at(x, "thread"), text_at(x, "text"))) { a.chats.push(Chat { thread: c.0.clone(), draft: Edit { text: c.1.clone(), at: c.1.len(), mark: c.1.len(), many: true } }) }
     if v.get_first_view("fresh") is .Some(f) && f.is_object() && a.world.workspace_ix(text_at(f, "workspace")) is .Some(_) {
@@ -150,5 +152,6 @@ pub fn App.restore(mut a: App, text: str) {
     let open = text_at(v, "open")
     a.at = a.area_ix(open) ?? 0
     a.workspace = text_at(v, "workspace")
+    a.space = text_at(v, "space")
     a.wants_keys = true
 }

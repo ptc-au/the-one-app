@@ -14,6 +14,37 @@ pub struct Jump { thread: str, message: str, words: str, query: str }
 const PALETTE_W: f32 = 600.0
 const PALETTE_ROW: f32 = 38.0
 const PALETTE_ROWS: u64 = 10
+/// The name over each group of what was found.
+const PALETTE_HEAD: f32 = 26.0
+/// How many threads and Things show before anything is typed, so that the actions under them do too.
+const PALETTE_FEW: u64 = 4
+
+/// The group that a row is in.
+pub fn Found.group(x: Found) -> str {
+    match x.msg {
+        .PickThread { .. } | .PickMessage { .. } => "Threads", .OpenThing { .. } => "Things"
+        .Pick { .. } => "Workspaces", .OpenArchived { .. } => "Archived", _ => "Actions"
+    }
+}
+/// The rows by group. The group with the best match is first, and inside of a group nothing moves.
+fn grouped(all: Vec<Found>, few: bool) -> Vec<Found> {
+    let order: Vec<str> = if few { ["Threads", "Things", "Actions"] } else { [] }
+    for x in all { let g = x.group(); if !order.contains(g) { order.push(g) } }
+    let out: Vec<Found> = []
+    for g in order {
+        let n: u64 = 0
+        for x in all { if x.group() == g { n += 1; if !few || n <= PALETTE_FEW || (g != "Threads" && g != "Things") { out.push(x.clone()) } } }
+    }
+    out
+}
+/// Whether row `i` is the first of its group.
+fn heads(all: Vec<Found>, i: u64) -> bool { i == 0 || all[i].group() != all[i - 1].group() }
+/// How tall the rows are from `from` on. The first one always says its group.
+fn rows_h(all: Vec<Found>, from: u64) -> f32 {
+    let h: f32 = 0.0
+    for i in from..all.len() { h += PALETTE_ROW + if i == from || heads(all, i) { PALETTE_HEAD } else { 0.0 } }
+    h
+}
 
 pub fn palette_field() -> ui.Id { ui.key("root").child("palette").child("mid").child("card").child("top").child("box").child("query") }
 
@@ -97,6 +128,7 @@ pub fn App.found(a: App, query: str) -> Vec<Found> {
     while want > 0 { for i in 0..all.len() { if scores[i] == want { out.push(all[i].clone()) } }; want -= 1 }
     // Then what has the words inside it, once each and only when it isn't there by its name.
     // Core knows every message, and what is here may be newer or, without a Core, all there is.
+    if query.trim().is_empty() { return grouped(out, true) }
     let inside: Vec<Match> = if !query.trim().is_empty() && query.trim() == a.matched { a.matches.clone() } else { [] }
     if !query.trim().is_empty() { for m in if query.trim() == a.inside_for { a.inside.clone() } else { a.look_inside(query) } { inside.push(m.clone()) } }
     for m in inside {
@@ -107,7 +139,7 @@ pub fn App.found(a: App, query: str) -> Vec<Found> {
             .Some(n) => if msg is .PickMessage { .. } && out[n].msg is .PickThread { .. } && !lower(out[n].title).contains(lower(query.trim())) { out[n].note = m.snippet.clone(); out[n].msg = msg }
         }
     }
-    out
+    grouped(out, false)
 }
 
 /// Where the words of a search are in the threads as they are here: what was said, what was done, what waits, and what is asked
@@ -308,9 +340,15 @@ fn found_mark(mut v: ui.View<Msg>, a: App, msg: Msg) {
 pub fn draw_palette(a: App, mut v: ui.View<Msg>, p: Palette) {
     let all = a.found(p.query)
     let at = std.num.min(p.at, std.u64.saturating_sub(all.len(), 1))
+    let groups: u64 = 0
+    for i in 0..all.len() { if heads(all, i) { groups += 1 } }
+    // As tall for every place in the list, so that nothing jumps while it moves.
+    let height = std.num.max(std.num.min(rows_h(all, 0), PALETTE_ROWS.to_f32() * PALETTE_ROW + std.num.min(groups, 3).to_f32() * PALETTE_HEAD), PALETTE_ROW) + 12.0
     let first = p.first(all.len())
+    // At the end of the list the rows fill it.
+    while first > 0 && rows_h(all, first - 1) + 12.0 <= height { first -= 1 }
     let w = std.num.min(PALETTE_W, a.w - 32.0)
-    let shade = v.style(ui.Style { bg: .Some(tone(0x000000, 0.72)), overlay: true })
+    let shade = v.style(ui.Style { bg: .Some(tone(0x000000, SCRIM)), overlay: true })
     v.stack("palette", ui.Box { style: shade, w: .Fill, h: .Fill }) { mut v =>
         v.rect("out", ui.Box { w: .Fill, h: .Fill })
         v.on_click(.Search { on: false })
@@ -330,14 +368,21 @@ pub fn draw_palette(a: App, mut v: ui.View<Msg>, p: Palette) {
                     }
                 }
                 rule(mut v, "line")
-                let height = std.num.min(std.num.max(all.len(), 1), PALETTE_ROWS).to_f32() * PALETTE_ROW + 12.0
-                v.stack("list", ui.Box { w: .Fill, h: px(height) }) { mut v => {
+                v.stack("list", ui.Box { style: v.style(ui.Style { clip_children: true }), w: .Fill, h: px(height) }) { mut v => {
                 // The thumb of the scrollbar has room of its own beside the rows.
                 let right: f32 = if all.len() > PALETTE_ROWS { 12.0 } else { 6.0 }
                 v.col("rows", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 6.0, top: 6.0, right, bottom: 6.0 } }) { mut v =>
                     if all.is_empty() { v.row("none", ui.Box { w: .Fill, h: px(PALETTE_ROW), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v => say(mut v, "t", if a.is_searching() { "Searching" } else { "Nothing found" }, T2) } }
-                    for i in first..std.num.min(first + PALETTE_ROWS, all.len()) {
+                    let y: f32 = 6.0
+                    for i in first..all.len() {
                         let x = all[i]
+                        if i == first || heads(all, i) {
+                            if y + PALETTE_HEAD + PALETTE_ROW * 0.5 > height { break }
+                            v.row("head-${x.group()}", ui.Box { w: .Fill, h: px(PALETTE_HEAD), align: .End, pad: ui.Insets { left: 10.0, top: 0.0, right: 10.0, bottom: 5.0 } }) { mut v => say(mut v, "t", x.group(), T2, 11.5, SANS_MEDIUM) }
+                            y += PALETTE_HEAD
+                        }
+                        if y >= height { break }
+                        y += PALETTE_ROW
                         let on = i == at
                         press(mut v, "row-$i", x.title, ui.Style { radius: 7.0, bg: if on { .Some(tone(FILL2)) } else { .None }, hover_bg: .Some(tone(if on { FILL2 } else { FILL })) }, ui.Box { w: .Fill, h: px(PALETTE_ROW), gap: 11.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }, on, .Some(.Run { i })) { mut v =>
                             found_mark(mut v, a, x.msg)
@@ -364,7 +409,7 @@ pub fn draw_palette(a: App, mut v: ui.View<Msg>, p: Palette) {
 /// A card in the middle of the window, over everything. A press beside it, or Escape, sends `out`, and Enter sends `yes`.
 @inline
 pub fn dialog(mut v: ui.View<Msg>, a: App, key: str, most: f32, move out: Msg, yes: Msg, body: |mut ui.View<Msg>, f32| -> ()) {
-    let shade = v.style(ui.Style { bg: .Some(tone(0x000000, 0.7)), overlay: true })
+    let shade = v.style(ui.Style { bg: .Some(tone(0x000000, SCRIM)), overlay: true })
     let w = std.num.min(most, a.w - 32.0)
     v.stack(key, ui.Box { style: shade, w: .Fill, h: .Fill }) { mut v =>
         v.rect("out", ui.Box { w: .Fill, h: .Fill })
@@ -422,10 +467,19 @@ pub fn draw_naming(a: App, mut v: ui.View<Msg>, n: Naming) {
     let above = if n.kind == BRANCH || n.kind == WORKTREE { file_name(n.parent) } else { match a.world.thing_ix(n.parent) { .Some(i) => a.world.things[i].name.clone(), .None => a.place(n.parent) } }
     let again = n.kind == RENAME || n.kind == RENAME_THING
     dialog(mut v, a, "naming", 420.0, .NameStop, .NameDone) { mut v, w =>
-        prose(mut v, "t", if again { "Rename $above" } else if above.is_empty() { "New $what" } else { "New $what in $above" }, w, 15.0, SANS_SEMIBOLD)
+        prose(mut v, "t", if again { "Rename $above" } else if above.is_empty() { "New $what" } else if n.kind == "workspace" { "New workspace" } else { "New $what in $above" }, w, 15.0, SANS_SEMIBOLD)
         if n.kind == "link" { dialog_field(mut v, "place", "Address", n.place, .NameDone, .NameStop) { move text => Msg.NamePlace { text } } }
         dialog_field(mut v, "name", if n.kind == WORKTREE { "Name of its branch" } else { "Name" }, n.name, .NameDone, .NameStop) { move text => Msg.NameText { text } }
         if n.kind == "repo" { dialog_field(mut v, "place", "Folder", n.place, .NameDone, .NameStop) { move text => Msg.NamePlace { text } } }
+        // Any workspace can hold the new one, or none.
+        if n.kind == "workspace" {
+            let menu = Menu { kind: .Parent, group: a.areas[a.at].focused, x: (a.w - w) / 2.0, y: .Some(a.h / 2.0 + 38.0) }
+            v.row("parent", ui.Box { w: .Fill, h: px(34.0), align: .Center }) { mut v => {
+                say(mut v, "t", "Inside", T2, 13.0)
+                v.space()
+                choose(mut v, a, "pick", "Parent workspace", if above.is_empty() { "None" } else { above }, T1, menu, w - 80.0)
+            } }
+        }
         if !n.problem.is_empty() { prose(mut v, "p", n.problem, w, 13.0, SANS, BAD) }
         dialog_end(mut v) { mut v =>
             button(mut v, "no", "Cancel", .Plain, .NameStop)

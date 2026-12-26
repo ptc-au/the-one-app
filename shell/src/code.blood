@@ -100,7 +100,7 @@ pub fn App.repo_said(mut a: App, move said: RepoSaid) {
             let at = if a.areas[a.at].find(from) is .Some(_) { a.at } else { a.areas.find_index({ x => x.find(from) is .Some(_) }) ?? a.at }
             // It takes the place of the checkout it came from, unless that has something typed in it.
             if a.repos[n].is_dirty() || a.areas[at].find(.Diff { repo: text.clone() }) is .Some(_) { a.areas[at].show(.Diff { repo: text.clone() }) } else { a.areas[at].turn_into(from, .Diff { repo: text.clone() }) }
-            a.move_thread(a.areas[at].owner.clone(), text)
+            if a.areas[at].is_thread { a.move_thread(a.areas[at].owner.clone(), text) }
             a.tend()
         }
         .Pull => {
@@ -189,7 +189,7 @@ fn App.open_link(mut a: App, url: str) {
             if tidy_path("/$dir/$path") is .Some(to) { a.open_at(repo, to[1..to.len()].clone(), line) }
         }
         .Some(.Chat { thread }) => a.open_file_link(thread, path, line)
-        _ => a.open_file_link(a.areas[a.at].owner.clone(), path, line)
+        _ => a.open_file_link(a.here_thread(), path, line)
     }
 }
 
@@ -282,7 +282,7 @@ fn App.open_file(mut a: App, repo: str, path: str) {
     let .Some(n) = a.repo_ix(repo) else { return }
     if path == a.repos[n].file && a.repos[n].files_on { return }
     if a.repos[n].is_dirty() && path != a.repos[n].file && !a.sure {
-        a.question = .Some(Question { title: "Discard unsaved changes?", body: "What you changed in ${file_name(a.repos[n].file)} hasn't been saved.", yes: "Discard", msg: .OpenFile { repo: repo.clone(), path: path.clone() }, keep: .Some(Leaving { things: [code_key(repo)], owner: "", group: 0, tab: 0, others: false, open: .Some(path.clone()) }) })
+        a.question = .Some(Question { title: "Discard unsaved changes?", body: "What you changed in ${file_name(a.repos[n].file)} hasn't been saved.", yes: "Discard", msg: .OpenFile { repo: repo.clone(), path: path.clone() }, keep: .Some(Leaving { things: [code_key(repo)], owner: "", group: 0, tab: 0, open: .Some(path.clone()) }) })
         return
     }
     a.show_files(repo, true)
@@ -577,12 +577,13 @@ fn commit_bar(mut v: ui.View<Msg>, d: Repo, room: f32) {
     let bar = if beside { v.open_row("commit", box) } else { v.open_col("commit", box) }
     let repo = d.dir.clone()
     v.stack("message", ui.Box { w: .Fill, h: px(30.0) }) { mut v =>
-        entry(mut v, "field", if d.left_out.is_empty() { "Commit message" } else { "Message for ${d.taken()} of ${d.files.len()} files" }, d.message, 30.0, 13.0, BAND, 8.0) { move text => Msg.CommitText { repo: repo.clone(), text } }
+        entry(mut v, "field", if d.left_out.is_empty() { "Write a commit message" } else { "Message for ${d.taken()} of ${d.files.len()} files" }, d.message, 30.0, 13.0, BAND, 8.0) { move text => Msg.CommitText { repo: repo.clone(), text } }
         v.on_key(.Enter, ui.Mods {}, .Commit { repo: d.dir.clone(), push: false })
     }
     v.row("go", ui.Box { w: .Hug, h: px(30.0), gap: 8.0 }) { mut v =>
         let can = !d.message.trim().is_empty() && !d.committing && d.taken() > 0
         for (key, label, push) in [("one", "Commit", false), ("two", "Commit & push", true)] {
+            if !can { dim_button(mut v, key, label); continue }
             let w = button_w(mut v, label)
             let main = push && can
             press(mut v, key, label, ui.Style { radius: 8.0, bg: .Some(tone(if main { T1 } else { FILL })), hover_bg: .Some(tone(if main { 0xffffffu32 } else { FILL2 })) }, ui.Box { w: px(w), h: px(30.0), align: .Center, justify: .Center }, false, if can { .Some(.Commit { repo: d.dir.clone(), push }) } else { .None }) { mut v => say(mut v, "t", label, if main { BG } else if can { T1 } else { EDGE }, 13.0, SANS_MEDIUM) }

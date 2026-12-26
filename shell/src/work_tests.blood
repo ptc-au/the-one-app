@@ -92,7 +92,7 @@ test "the search in an editor marks every place it finds" {
 
 test "files are in the sidebar and in New Thing" {
     let a = file_app(NOTES)
-    assert a.lists(a.world.things[a.world.thing_ix("f") ?? 0])
+    assert a.rail_in_view().contains("f")
     assert NEW_THINGS[0].0 == "file"
 }
 

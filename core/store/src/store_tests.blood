@@ -1,6 +1,8 @@
 namespace one.core.store
 
 priv const LATER: i64 = 9_000_000_000_000
+/// Takes away what version 4 added.
+priv const NO_PINS: str = "ALTER TABLE things DROP COLUMN pinned; ALTER TABLE things DROP COLUMN favorite; ALTER TABLE workspaces DROP COLUMN pinned; ALTER TABLE workspaces DROP COLUMN favorite;"
 
 priv fn root(mut s: Store, name: str) -> Workspace needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { StoreError } {
     s.create_workspace(NewWorkspace { name: name.clone(), kind: "folder" })?
@@ -238,6 +240,32 @@ test "devices start pending, and revoking one signs it out" {
     }
 }
 
+test "a device has one Thing with its id, which shares its name and is archived when it's revoked" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, one.core.crypto.Sodium } {
+        let s = Store.open("/data")?
+        defer Store.close(move s)
+        let u = person(mut s, "kim")?
+        let w = root(mut s, "home")?
+        let new = NewDevice { user_id: u.id.clone(), name: "Mac", os: "macos", arch: "aarch64", pub_sign_key: one.core.crypto.sign_keypair().public_hex(), pub_box_key: one.core.crypto.box_keypair().public_hex() }
+        // Without a workspace that's there, nothing is made.
+        let lost = new.clone()
+        lost.workspace_id = .Some("nope")
+        assert (try s.create_device(lost)) is .Err(.NotFound) && s.list_devices(u.id)?.is_empty()
+
+        let d = s.create_device(new)?
+        assert (try s.get_thing(d.id)) is .Err(.NotFound)
+        s.place_device(d.id, w.id)?
+        assert (try s.place_device(d.id, w.id)) is .Err(.Conflict)
+        let t = s.get_thing(d.id)?
+        assert t.thing_type == DEVICE && t.name == "Mac" && t.workspace_id == w.id && t.pinned && t.config_toml.is_empty() && t.data_json == "{}"
+        assert s.list_history(d.id)?.len() == 1 && s.list_roles_on(.Thing, d.id)?[0].role == "admin"
+        s.rename_thing(d.id, "Studio")?
+        assert s.get_device(d.id)?.name == "Studio" && s.get_device(d.id)?.status == "pending"
+        s.set_device_status(d.id, "revoked")?
+        assert s.get_thing(d.id)?.archived_at.is_some() && (try s.place_device(d.id, w.id)) is .Err(.Invalid)
+    }
+}
+
 test "auth sessions store only a hash, and expire" {
     provide { std.sys.MemFs, std.sys.Clock.Live, one.core.crypto.Sodium } {
         let s = Store.open("/data")?
@@ -467,7 +495,7 @@ test "a database from version 1 keeps everything, and learns who connected what"
             for i in 0..4 { let _ = old.create_connection(NewConnection { from_thing: ids[i].clone(), to_thing: ids[4].clone(), label: "x" })? }
             for (who, at) in [("kim", 0u64), ("kim", 0u64), ("kim", 1u64), ("lee", 1u64), ("", 3u64)] { old.audit(who, "thing.connect", ids[at], "{}")? }
             // As version 1 had it.
-            script(mut old, "ALTER TABLE connections DROP COLUMN created_by; DROP TABLE auth_session_devices; UPDATE schema_version SET version = 1;")?
+            script(mut old, "ALTER TABLE connections DROP COLUMN created_by; DROP TABLE auth_session_devices; ${NO_PINS} UPDATE schema_version SET version = 1;")?
         }
         Store.close(move old)
         assert made is .Ok
@@ -476,7 +504,7 @@ test "a database from version 1 keeps everything, and learns who connected what"
             defer Store.close(move s)
             assert [s.list_connections_from(ids[i])?[0].created_by.clone() for i in 0..4] == ["kim", UNKNOWN_PERSON, UNKNOWN_PERSON, ""]
             assert s.list_workspaces()?.len() == 1
-            assert int_at(select(mut s, "SELECT version FROM schema_version", [])?[0], 0) == 3
+            assert int_at(select(mut s, "SELECT version FROM schema_version", [])?[0], 0) == 4
             assert select(mut s, "SELECT 1 FROM auth_session_devices", [])?.is_empty()
         }
     }
@@ -498,15 +526,16 @@ test "a database from version 2 has its sessions as threads" {
             // Someone's own words and another type's settings stay as they are.
             let note = old.create_thing(NewThing { workspace_id: w, thing_type: "note", name: "n", config_toml: "parent_session = \"mine\"\n", data_json: "{\"parent_session\":\"mine\"}" }, "")?
             for id in [chat, written.id.clone(), note.id.clone()] { ids.push(id.clone()) }
-            script(mut old, "UPDATE schema_version SET version = 2;")?
+            script(mut old, "${NO_PINS} UPDATE schema_version SET version = 2;")?
         }
         Store.close(move old)
         assert made is .Ok
         for _ in 0..2 {
             let s = Store.open(dir)?
             defer Store.close(move s)
-            assert int_at(select(mut s, "SELECT version FROM schema_version", [])?[0], 0) == 3
-            assert s.get_workspace(ids[0])?.kind == "thread"
+            assert int_at(select(mut s, "SELECT version FROM schema_version", [])?[0], 0) == 4
+            assert s.get_workspace(ids[0])?.kind == "thread" && !s.get_workspace(ids[0])?.pinned
+            assert s.get_thing(ids[2])?.pinned && s.list_workspaces()?.any({ w => w.name == "w" && w.pinned && !w.favorite })
             let t = s.get_thing(ids[1])?
             assert t.thing_type == "thread" && t.config_toml == "driver = \"codex\"\nparent_thread = \"p1\"\n"
             assert t.data_json == "{\"status\":\"idle\",\"parent_thread\":\"p2\"}"
@@ -516,5 +545,51 @@ test "a database from version 2 has its sessions as threads" {
             let note = s.get_thing(ids[2])?
             assert note.config_toml == "parent_session = \"mine\"\n" && note.data_json == "{\"parent_session\":\"mine\"}"
         }
+    }
+}
+
+/// A Thing that was archived `days` ago.
+priv fn archived(mut s: Store, w: Workspace, days: i64, pinned: bool) -> str needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { StoreError } {
+    let id = s.create_thing(NewThing { workspace_id: w.id.clone(), thing_type: SERVER_ENCRYPTED, name: "t", pinned }, "kim")?.id.clone()
+    write_one(mut s, "UPDATE things SET archived_at = ? WHERE id = ?", [int(now_ms() - days * 86_400_000), txt(id)])?
+    id
+}
+
+test "only what is unpinned and long archived is expired, and it goes with everything about it" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, one.core.crypto.Sodium } {
+        let s = Store.open("/data")?
+        defer Store.close(move s)
+        let w = root(mut s, "w")?
+        let day: i64 = 86_400_000
+        let (old, young, kept) = (archived(mut s, w, 31, false)?, archived(mut s, w, 29, false)?, archived(mut s, w, 31, true)?)
+        let here = s.create_thing(NewThing { workspace_id: w.id.clone(), thing_type: "note", name: "here", pinned: false }, "kim")?.id.clone()
+        assert [t.id.clone() for t in s.list_expired_things(now_ms() - 30 * day)?] == [old.clone()]
+
+        let _ = s.create_connection(NewConnection { from_thing: here.clone(), to_thing: old.clone(), label: "x" })?
+        s.put_server_secret(one.core.crypto.random_bytes(32), old, "api-key", std.bytes.of_str("x"), [])?
+        s.purge_thing(old)?
+        assert (try s.get_thing(old)) is .Err(.NotFound) && s.list_history(old)?.is_empty() && s.list_connections_from(here)?.is_empty()
+        for id in [young, kept, here.clone()] { assert s.get_thing(id)?.id == id }
+        assert (try s.purge_thing(old)) is .Err(.NotFound)
+
+        // A chat goes with its own settings in it, but not with something pinned.
+        let chat = s.create_workspace(NewWorkspace { parent_id: .Some(w.id.clone()), name: "chat", kind: "x", leaf: true, pinned: false })?
+        let settings = thing(mut s, chat, "x")?.id.clone()
+        chat.opens_with = .Some(settings.clone())
+        s.update_workspace(chat)?
+        let inside = thing(mut s, chat, "note")?.id.clone()
+        s.archive_workspace(chat.id)?
+        assert s.list_expired_workspaces(LATER)?.is_empty()
+        s.pin_thing(inside, false, false)?
+        assert s.list_expired_workspaces(now_ms() - 30 * day)?.is_empty() && [x.id.clone() for x in s.list_expired_workspaces(LATER)?] == [chat.id.clone()]
+        s.pin_workspace(chat.id, true, false)?
+        assert s.list_expired_workspaces(LATER)?.is_empty()
+        for t in s.list_all_things(chat.id)? { s.purge_thing(t.id)? }
+        s.purge_workspace(chat.id)?
+        assert (try s.get_workspace(chat.id)) is .Err(.NotFound) && s.get_workspace(w.id)?.id == w.id
+
+        // A favorite is pinned.
+        s.pin_thing(here, false, true)?
+        assert s.get_thing(here)?.pinned && s.get_thing(here)?.favorite
     }
 }

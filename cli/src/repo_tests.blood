@@ -44,7 +44,7 @@ test "a repo's changes and files are shown, and nothing from outside it or that 
             assert refusal(try w.run_request(d, ask_repo("repo.read", app, "\"path\":${quoted(path)}")?)).contains(why)
         }
         assert refusal(try w.run_request(d, ask_repo("repo.files", "${tmp.path()}/code/plain", "")?)).contains("isn't in a git repo")
-        assert refusal(try w.run_request(d, ask_repo("repo.files", "${tmp.path()}/outside", "")?)) == NOT_ALLOWED_YET
+        assert refusal(try w.run_request(d, ask_repo("repo.files", "${tmp.path()}/outside", "")?)) == one.core.device_link.FOLDER_NOT_ALLOWED
         d.shell_user = "lee"
         assert refusal(try w.run_request(d, ask_repo("repo.files", app, "")?)).contains("for its owner")
         d.shell_user = "kim"
@@ -191,6 +191,7 @@ test "branches are listed, switched and made, and a worktree goes away once it's
         let names = [v.as_str() ?? "" for v in items_at(listed, "branches")]
         names.sort()
         assert text_at(listed, "branch") == "main" && names == ["fix/login", "main"]
+        assert listed.get("worktrees")?.encode() == "[{\"branch\":\"main\",\"path\":${quoted(std.path.resolve(app)?)},\"is_main\":true}]"
 
         // What isn't committed comes along, as git does it.
         assert w.run_request(d, ask_repo("repo.checkout", app, "\"branch\":\"fix/login\"")?)? == "{\"ok\":true,\"branch\":\"fix/login\"}"
@@ -222,6 +223,45 @@ test "branches are listed, switched and made, and a worktree goes away once it's
     }
 }
 
+test "a branch that another worktree has checked out moves the thread there" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, one.core.crypto.Sodium } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (d, app) = (repo_device(tmp.path())?, std.path.resolve("${tmp.path()}/code/app") ?? "")
+        let w = Work.new()
+        defer Work.stop(move w)
+        let made = text_at(parse_json(w.run_request(d, ask_repo("repo.worktree", app, "\"name\":\"t1\",\"branch\":\"fix/two\"")?)?, "worktree")?, "cwd")
+        let there = std.path.resolve(made)?
+        let trees = "[{\"branch\":\"main\",\"path\":${quoted(app)},\"is_main\":true},{\"branch\":\"fix/two\",\"path\":${quoted(there)},\"is_main\":false}]"
+        for cwd in [app.clone(), there.clone()] { assert w.run_request(d, ask_repo("repo.branches", cwd, "")?)?.ends_with(",\"worktrees\":${trees}}") }
+
+        // Back to main, and to the worktree again. Neither checkout changes.
+        let before = std.sys.Fs.read_text("${app}/src/a.txt")?
+        assert w.run_request(d, ask_repo("repo.checkout", there, "\"branch\":\"main\"")?)? == "{\"ok\":true,\"branch\":\"main\",\"cwd\":${quoted(app)},\"switched_worktree\":true}"
+        assert w.run_request(d, ask_repo("repo.checkout", app, "\"branch\":\"fix/two\"")?)? == "{\"ok\":true,\"branch\":\"fix/two\",\"cwd\":${quoted(there)},\"switched_worktree\":true}"
+        assert branch_of(app) == "main" && branch_of(there) == "fix/two" && std.sys.Fs.read_text("${app}/src/a.txt")? == before
+        // The branch that's here already stays here, and one that's free is switched to as ever.
+        assert w.run_request(d, ask_repo("repo.checkout", app, "\"branch\":\"main\"")?)? == "{\"ok\":true,\"branch\":\"main\"}"
+        sh(app, "git branch free")?
+        assert w.run_request(d, ask_repo("repo.checkout", there, "\"branch\":\"free\"")?)? == "{\"ok\":true,\"branch\":\"free\"}" && branch_of(there) == "free"
+        assert refusal(try w.run_request(d, ask_repo("repo.checkout", there, "\"branch\":\"main\",\"create\":true")?)).contains("already exists")
+
+        // A thread in a folder of the repo stays in that folder, unless the branch hasn't got it.
+        assert text_at(parse_json(w.run_request(d, ask_repo("repo.checkout", "${there}/src", "\"branch\":\"main\"")?)?, "checkout")?, "cwd") == "${app}/src"
+        sh(there, "mkdir own")?
+        assert text_at(parse_json(w.run_request(d, ask_repo("repo.checkout", "${there}/own", "\"branch\":\"main\"")?)?, "checkout")?, "cwd") == app
+
+        // A thread never moves to a folder where it may not work, and a worktree that's gone isn't one.
+        sh(app, "git worktree add -q -b away ../../outside/away && git worktree add -q -b gone ../gone && rm -r ../gone")?
+        let said = refusal(try w.run_request(d, ask_repo("repo.checkout", app, "\"branch\":\"away\"")?))
+        assert said.starts_with("away is checked out in ") && said.ends_with(one.core.device_link.FOLDER_NOT_ALLOWED)
+        assert refusal(try w.run_request(d, ask_repo("repo.checkout", app, "\"branch\":\"gone\"")?)).contains("gone")
+        assert !w.run_request(d, ask_repo("repo.branches", app, "")?)?.contains("code/gone")
+        assert branch_of(app) == "main"
+    }
+}
+
 test "policy.json counts as soon as it changes, and the owner can add a folder that has no keys" {
     provide { std.sys.Host, std.os.Libc, pty.PtySys, one.core.crypto.Sodium } { provide { std.sys.Stdio.Capture } {
         one.core.crypto.init()?
@@ -235,16 +275,17 @@ test "policy.json counts as soon as it changes, and the owner can add a folder t
         d.shell_user = "kim"
         let w = Work.new()
         defer Work.stop(move w)
-        assert d.is_closed(code) && (try d.in_folder(code)) is .Err(Failure { message }) && message == "This folder isn't allowed on this computer yet."
-        assert !d.is_closed("${tmp.path()}/nope") && !d.is_closed("${tmp.path()}/home/.ssh")
+        assert (try d.in_folder(code)) is .Err(Failure { message }) && message == "This folder isn't allowed on this computer yet."
+        // Only what the owner can allow is called not allowed yet. A folder above the keys isn't, though no root holds it.
+        for (path, why) in [("${tmp.path()}/nope", "there is no folder"), ("${tmp.path()}/home/.ssh", "keys or sign-ins"), (tmp.path(), "keys or sign-ins")] { assert (try d.in_folder(path)) is .Err(Failure { message }) && message.contains(why) }
 
         for path in [dir.clone(), "${tmp.path()}/home", tmp.path(), "/", "${tmp.path()}/home/.ssh", "${code}/link", "${tmp.path()}/way", "${tmp.path()}/way/.device", "${tmp.path()}/nope", "code", ""] {
             assert !refusal(try w.run_request(d, request("policy.allow_folder", "{\"path\":${quoted(path)}}")?)).starts_with("it ran")
         }
         for _ in 0..2 { assert text_at(parse_json(w.run_request(d, request("policy.allow_folder", "{\"path\":${quoted(code)}}")?)?, "answer")?, "folder") == std.path.resolve(code)? }
-        d.refresh_policy()
+        assert d.refresh_policy() && !d.refresh_policy()
         let _ = d.in_folder("${code}/app")?
-        assert d.thread_roots == [std.path.resolve(code)?]
+        assert d.thread_roots == [std.path.resolve(code)?] && d.open_folders() == d.thread_roots
         // Threads may work there. Plugins and commands got nothing.
         assert d.policy.roots.is_empty()
 
@@ -252,16 +293,16 @@ test "policy.json counts as soon as it changes, and the owner can add a folder t
         for text in ["{", "{\"roots\":[${quoted(tmp.path())}],\"programs\":[]}"] {
             std.sys.Clock.sleep(std.time.millis(20))
             std.sys.Fs.write("${dir}/policy.json", std.bytes.of_str(text))?
-            d.refresh_policy()
-            d.refresh_policy()
+            let _ = d.refresh_policy()
+            let _ = d.refresh_policy()
             assert d.policy.roots.is_empty() && (try d.in_folder("${code}/app")) is .Ok(_)
         }
         assert std.sys.Stdio.Capture.stdout_text()?.split("Still going by").len() == 3
         std.sys.Clock.sleep(std.time.millis(20))
         std.sys.Fs.write("${dir}/policy.json", std.bytes.of_str("{\"roots\":[${quoted("${tmp.path()}/other")}],\"programs\":[]}"))?
-        d.refresh_policy()
+        let _ = d.refresh_policy()
         let _ = d.in_folder("${tmp.path()}/other")?
-        assert d.is_closed(code)
+        assert (try d.in_folder(code)) is .Err(Failure { message }) && message == one.core.device_link.FOLDER_NOT_ALLOWED
     } }
 }
 

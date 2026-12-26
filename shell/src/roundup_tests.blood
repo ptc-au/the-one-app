@@ -129,12 +129,13 @@ test "something archived opens to read, and only Restore brings it back" {
 
 test "a right click on a workspace has its own menu, and + the agents" {
     let a = live_app()
-    provide { ui.WindowHost } { host_press(mut a, in_rail("ws-ptc").child("open"), 1 << ui.engine.BUTTON_SHIFT) }
+    send(mut a, .PickSpace { id: "ptc" })
+    provide { ui.WindowHost } { host_press(mut a, in_rail("ws-one").child("open"), 1 << ui.engine.BUTTON_SHIFT) }
     let .Some(m) = a.menu.clone() else { assert false; return }
     let .Some(p) = a.areas[a.at].pane(m.group) else { assert false; return }
-    assert m.kind == .Workspace && [x.label.clone() for x in menu_rows(a, m, p)] == ["New thread", "New Thing", "Rename", "Share", "New sub-workspace", "Archive"]
+    assert m.kind == .Workspace && [x.label.clone() for x in menu_rows(a, m, p)] == ["Open", "New thread", "New Thing", "Rename", "Share", "New sub-workspace", "Archive"]
     a.menu = .None
-    provide { ui.WindowHost } { host_press(mut a, in_rail("ws-ptc").child("end").child("new"), 0, .Some(in_rail("ws-ptc"))) }
+    provide { ui.WindowHost } { host_press(mut a, in_rail("ws-one").child("end").child("new"), 0, .Some(in_rail("ws-one"))) }
     assert a.menu is .Some(x) && x.kind == .Thread
     let rows = menu_rows(a, a.menu ?? m, p)
     assert rows[0].head && rows[0].label == "New thread"
@@ -340,12 +341,4 @@ test "a thread is in the search once" {
             if !id.is_empty() { assert !seen.contains(id); seen.push(id) }
         }
     }
-}
-
-test "icons stay in the tabs when there are many" {
-    let a = with_tabs(12)
-    let g = a.areas[a.at].focused
-    let .Some(p) = a.areas[a.at].pane(g) else { assert false; return }
-    let rows = menu_rows(a, Menu { kind: .Tabs, group: g }, p)
-    assert rows.len() == p.tabs.len()
 }

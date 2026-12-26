@@ -85,6 +85,10 @@ pub enum Msg {
     Archive
     /// Archives a thread from its row in a list.
     ArchiveRow { thread: str }
+    /// Pins a thread or a Thing, or takes that back. A favorite is pinned too.
+    Pin { id: str, pinned: bool, favorite: bool }
+    /// Archives what isn't pinned in a workspace, apart from what is still at work.
+    ClearToday { workspace: str }
     /// Closes the row that was swiped open.
     Unswipe
     /// Takes back what the bar at the bottom says.
@@ -701,8 +705,8 @@ fn App.take_back(mut a: App, failed: std.json.Value, unknown: bool) {
             if a.sheet == .Closed && !a.world.workspaces.is_empty() { a.above = id; a.sheet = .Space }
         }
         "secret.submit" => a.saving = false
-        // The next snapshot says which device it is on.
-        "thing.save" => a.seen = ""
+        // The next snapshot says which device it is on, or where it is pinned.
+        "thing.save" | "thing.pin" | "thread.pin" => a.seen = ""
         "share.add" => if a.person.is_empty() { a.person = text_at(failed, "name") }
         _ => ()
     }
@@ -1106,6 +1110,8 @@ fn act_key(v: std.json.Value) -> str {
         "workspace.rename" => "rename/$id"
         "thing.delete" | "workspace.delete" | "thing.restore" | "thread.unarchive" => "gone/$id"
         "thing.save" => "save/$id"
+        "thing.pin" | "thread.pin" => "pin/$id"
+        "workspace.clear_today" => "clear/$id"
         _ => ""
     }
 }
@@ -1248,12 +1254,20 @@ fn App.message_menu(mut a: App, text: str, manner: Manner, at: (f32, f32), on: u
     a.menu("", .Some(at), [Item { label: "Copy", symbol: "doc.on.doc", msg: .CopyText { text: text.clone() } }, Item { label: "Select text", symbol: "character.cursor.ibeam", msg: .SelectText { text: text.clone(), manner } }, Item { label: "Share", symbol: "square.and.arrow.up", msg: .ShareText { text: text.clone() } }], .Some(lift))
 }
 
-/// What can be done with a thread from its row in a list.
-fn App.row_menu(mut a: App, thread: str, at: (f32, f32), on: ui.Rect) {
-    let .Some(i) = a.world.thread_ix(thread) else { return }
-    let title = a.world.threads[i].title.clone()
+/// What can be done with a thread or a Thing from its row in a list.
+fn App.row_menu(mut a: App, id: str, at: (f32, f32), on: ui.Rect) {
+    let thread = a.world.thread_ix(id)
+    let (title, zone) = if thread is .Some(i) { (a.world.threads[i].title.clone(), a.world.threads[i].zone()) } else if a.world.thing_ix(id) is .Some(i) { (a.world.things[i].name.clone(), a.world.things[i].zone()) } else { return }
+    let items: Vec<Item> = [
+        if zone == .Today { Item { label: "Pin", symbol: "pin", msg: .Pin { id: id.clone(), pinned: true, favorite: false } } } else { Item { label: "Unpin", symbol: "pin.slash", msg: .Pin { id: id.clone(), pinned: false, favorite: false } } }
+        if zone == .Favorites { Item { label: "Remove from Favorites", symbol: "star.slash", msg: .Pin { id: id.clone(), pinned: true, favorite: false } } } else { Item { label: "Add to Favorites", symbol: "star", msg: .Pin { id: id.clone(), pinned: true, favorite: true } } }
+    ]
+    if thread is .Some(_) {
+        items.push(Item { label: "Rename", symbol: "pencil", msg: .RenameRow { thread: id.clone() }, apart: true })
+        items.push(Item { label: "Archive", symbol: "archivebox", msg: .ArchiveRow { thread: id.clone() } })
+    }
     a.bump()
-    a.menu(title, .Some(at), [Item { label: "Rename", symbol: "pencil", msg: .RenameRow { thread: thread.clone() } }, Item { label: "Archive", symbol: "archivebox", msg: .ArchiveRow { thread: thread.clone() } }], .Some((ui.Rect.new(on.x + LIST_PAD, on.y, on.w - LIST_PAD * 2.0, on.h), 10.0)))
+    a.menu(title, .Some(at), items, .Some((ui.Rect.new(on.x + LIST_PAD, on.y, on.w - LIST_PAD * 2.0, on.h), 10.0)))
 }
 
 fn web_url(url: str, server: str) -> str {
@@ -1264,7 +1278,8 @@ fn web_url(url: str, server: str) -> str {
 
 /// The web page behind a Thing, or empty when it has none.
 pub fn page_of(t: Thing, server: str) -> str {
-    if t.private { return "" }
+    // What agents call there is no page for people.
+    if t.private || (t.kind == "mcp-server" && !t.has_blood_ui && !t.url.starts_with("/")) { return "" }
     if t.has_blood_ui && !t.blood_ui_url.is_empty() {
         let page = web_url(t.blood_ui_url, server)
         if !page.is_empty() { return page }
@@ -1442,6 +1457,16 @@ pub fn App.update(mut a: App, move msg: Msg) {
         .Archive => { let id = a.thread.clone(); a.bump(); a.archive_thread(id) }
         // A swipe all the way was felt when it got there.
         .ArchiveRow { thread } => { if !a.swipes_away() { a.bump() }; a.unswipe(); a.archive_thread(thread) }
+        .Pin { id, pinned, favorite } => {
+            let thread = a.world.thread_ix(id)
+            if (thread is .None && a.world.thing_ix(id) is .None) || !a.act(if thread is .Some(_) { "thread.pin" } else { "thing.pin" }, id, ",\"pinned\":$pinned,\"favorite\":$favorite") { return }
+            // It moves at once, so the same snapshot again must count as news.
+            if thread is .Some(i) { a.world.threads[i].pinned = pinned; a.world.threads[i].favorite = favorite }
+            else if a.world.thing_ix(id) is .Some(i) { a.world.things[i].pinned = pinned; a.world.things[i].favorite = favorite }
+            a.seen = ""
+        }
+        // A thread that waits for Undo goes with the rest, so that can't be taken back any more.
+        .ClearToday { workspace } => if a.act("workspace.clear_today", workspace, "") { a.finish_undo() }
         .Unswipe => a.unswipe()
         .Undo => {
             let .Some(u) = a.undo else { return }

@@ -22,7 +22,9 @@ enum RepoStep {
     FindUpstream, Pull, PullFastForward, AbortPull,
     /// To discard: a file that the last commit has comes back from there. A new one leaves the index and is deleted.
     FindInHead, Restore, FindNew, Unstage,
-    ListBranches, Checkout,
+    ListBranches, ListWorktrees,
+    /// To switch: git refuses a branch that another worktree has checked out, so look for one first.
+    FindCheckout, Checkout,
     /// To take a worktree away: first whether everything in it is committed.
     FindUnsaved, RemoveWorktree,
 }
@@ -40,6 +42,8 @@ struct RepoJob {
     diff: str = "", path: str = "", message: str = "", push: bool = false, has_committed: bool = false, remote: str = "origin"
     /// What to run git with, when that depends on what was asked, and where a thread in a new worktree works.
     cwd: str = "", words: Vec<str> = []
+    /// The branch to switch to, and the names of all of them as JSON texts.
+    wanted: str = "", branches: Vec<str> = []
     /// Why the pull failed, to say once it's undone.
     problem: str = ""
 }
@@ -99,8 +103,11 @@ fn Work.start_repo(mut w: Work, d: Device, r: Request, to: Asker) -> Option<str>
             let branch = text_at(r.args, "branch")
             one.core.device_link.check_branch(branch) catch { e => fail host_failure(e) }
             w.need_no_agent_in(root, false)?
-            job.step = .Checkout
-            job.words = ["switch", if bool_at(r.args, "create") { "--create" } else { "--no-guess" }, branch]
+            let is_new = bool_at(r.args, "create")
+            job.step = if is_new || branch == job.branch { .Checkout } else { .FindCheckout }
+            job.words = ["switch", if is_new { "--create" } else { "--no-guess" }, branch.clone()]
+            job.wanted = branch
+            job.path = subfolder(root, cwd)
         },
         "repo.worktree_remove" => {
             let made_here = std.path.resolve(d.policy.worktree_dir) ?? d.policy.worktree_dir.clone()
@@ -118,12 +125,11 @@ fn Work.start_repo(mut w: Work, d: Device, r: Request, to: Asker) -> Option<str>
                 e => fail host_failure(e),
             }
             // The thread works in the same folder of the repo as before.
-            let real = std.path.resolve(cwd) ?? cwd.clone()
             job.step = .AddWorktree
             job.branch = branch
             job.words = words
             job.path = path.clone()
-            job.cwd = if real == root { path } else { std.path.join(path, std.path.relative(root, real)) }
+            job.cwd = std.path.join(path, subfolder(root, cwd))
         },
         other => fail Failure { message: "this device can't do '${other}'" },
     }
@@ -162,6 +168,17 @@ priv fn repo_root(dir: str) -> Option<str> needs { std.sys.Fs } {
         if up == at { return .None }
         at = up
     }
+}
+
+/// Where `cwd` is inside the repo at `root`, or `""` for the top.
+priv fn subfolder(root: str, cwd: str) -> str needs { std.sys.Fs } {
+    let real = std.path.resolve(cwd) ?? cwd.clone()
+    if real == root { "" } else { std.path.relative(root, real) }
+}
+
+/// The worktrees in what git listed that are still there. A bare repo has no files to work on, so it isn't one.
+priv fn worktrees_in(listed: str) -> Vec<one.core.device_link.Worktree> needs { std.sys.Fs } {
+    [t.clone() for t in one.core.device_link.parse_worktrees(listed) if std.sys.Fs.exists(std.path.join(t.path, ".git")) ?? false]
 }
 
 /// Where git keeps what belongs to this checkout. In a worktree, `.git` is a file that names the folder.
@@ -253,6 +270,7 @@ priv fn RepoJob.git_words(j: RepoJob) -> Vec<str> {
         .AbortPull => ["rebase", "--abort"],
         .AddWorktree | .Checkout | .RemoveWorktree => j.words.clone(),
         .ListBranches => ["for-each-ref", "--sort=-committerdate", "--count=${MAX_BRANCHES}", "--format=%(refname)", "refs/heads"],
+        .ListWorktrees | .FindCheckout => ["worktree", "list", "--porcelain"],
         .FindUnsaved => ["status", "--porcelain", "-z", "--untracked-files=all"],
     }
 }
@@ -399,8 +417,23 @@ priv fn RepoJob.after(mut j: RepoJob, d: Device, out: Written) -> Option<str> ne
         },
         .AbortPull => fail Failure { message: if j.is_rebasing() { "The pull stopped halfway and couldn't be undone: ${git_problem(out)}" } else { j.problem.clone() } },
         .ListBranches => {
-            let names = [quoted(line.strip_prefix("refs/heads/") ?? continue) for line in out.stdout.lines()]
-            return .Some("{\"ok\":true,\"branch\":${quoted(j.branch)},\"branches\":${json_list(names)}}")
+            j.branches = [quoted(line.strip_prefix("refs/heads/") ?? continue) for line in out.stdout.lines()]
+            j.step = .ListWorktrees
+        },
+        .ListWorktrees => {
+            let trees = ["{\"branch\":${quoted(t.branch ?? "")},\"path\":${quoted(t.path)},\"is_main\":${t.is_main}}" for t in worktrees_in(out.stdout)]
+            return .Some("{\"ok\":true,\"branch\":${quoted(j.branch)},\"branches\":${json_list(j.branches)},\"worktrees\":${json_list(trees)}}")
+        },
+        .FindCheckout => {
+            for t in worktrees_in(out.stdout) {
+                if t.branch != .Some(j.wanted.clone()) || t.path == j.root { continue }
+                let _ = repo_of(d, t.path) catch { Failure { message } => fail Failure { message: "${j.wanted} is checked out in ${t.path}. ${message}" } }
+                // The thread stays in the same folder of the repo, if this branch has it.
+                let same = std.path.join(t.path, j.path)
+                let cwd = if !j.path.is_empty() && (std.sys.Fs.exists(same) ?? false) { same } else { t.path.clone() }
+                return .Some("{\"ok\":true,\"branch\":${quoted(j.wanted)},\"cwd\":${quoted(cwd)},\"switched_worktree\":true}")
+            }
+            j.step = .Checkout
         },
         .Checkout => {
             j.branch = branch_of(j.root)

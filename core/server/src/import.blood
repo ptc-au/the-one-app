@@ -43,7 +43,7 @@ pub fn Core.import_v1(mut c: Core, req: http.Request) -> http.Response needs { B
             if n.title == name { id = n.id.clone() }
         }
         if id.is_empty() && c.shape_of(type_id).is_signed && !members(config).is_empty() { fail bad_request("make '${name}' with an empty config first, then sign it") }
-        if id.is_empty() { id = c.create_thing(who.caller, workspace, type_id, name, new_config(empty_object())?)?.id.clone() }
+        if id.is_empty() { id = c.create_thing(who.caller, workspace, type_id, name, new_config(empty_object())?, Pins {})?.id.clone() }
         let _ = c.update(who.caller, id, .None, .Some(config), .None)?
         counts[3] += 1
     }

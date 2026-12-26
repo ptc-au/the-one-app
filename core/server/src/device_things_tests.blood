@@ -1,0 +1,239 @@
+namespace one.core.server
+
+// Devices as Things: where they go, who has a say over them, and that only Core says what they are.
+
+/// The Thing of a device, as the snapshot of `token` has it.
+priv fn device_thing(token: str, id: str) -> std.json.Value needs { http.App } { find(snap(token), "things", "id", id) }
+
+priv fn workspace_named(token: str, name: str) -> str needs { http.App } { id_of(find(snap(token), "workspaces", "name", name)) }
+
+/// The ids of the devices for work in a workspace.
+priv fn devices_at(token: str, workspace: str) -> Vec<str> needs { http.App } { [id_of(d) for d in list_in(get("/api/devices?workspace=${workspace}", token).json, "devices")] }
+
+priv fn new_space(token: str, parent: str, name: str, is_private: bool) -> str needs { http.App } {
+    id_of(act(token, "workspace.new", parent, "\"name\":${quoted(name)},\"private\":${is_private}").json)
+}
+
+priv fn enroll_in(token: str, name: str, workspace: str) -> Reply needs { http.App, one.core.crypto.Sodium } {
+    let (key, box_key) = (one.core.crypto.sign_keypair(), one.core.crypto.box_keypair())
+    post("/api/devices/enroll", token, "{\"name\":${quoted(name)},\"workspace\":${quoted(workspace)},\"os\":\"linux\",\"sign_key\":${quoted(key.public_hex())},\"box_key\":${quoted(box_key.public_hex())}}")
+}
+
+priv fn status_seen(token: str, id: str) -> str needs { http.App } { text_or(device_thing(token, id), "status", "") }
+
+/// Its status in the list of devices, which has the revoked ones too.
+priv fn status_kept(token: str, id: str) -> str needs { http.App } { text_or(find(get("/api/devices", token).json, "devices", "id", id), "status", "") }
+
+priv fn move_to(token: str, id: str, workspace: str) -> u16 needs { http.App } { send(.Patch, "/api/things/${id}", token, "{\"parent\":${quoted(workspace)}}").status }
+
+/// The device that a new thread in `workspace` runs on.
+priv fn picked_in(token: str, workspace: str) -> str needs { http.App } { text_or(thread_in(token, new_chat(token, workspace)), "device", "") }
+
+priv fn link_to(token: str, from: str, to: str) -> u16 needs { http.App } {
+    post("/api/rpc", token, "{\"tool\":\"thing_connect\",\"input\":{\"from\":${quoted(from)},\"to\":${quoted(to)},\"as\":\"runs on\"}}").status
+}
+
+test "a device that enrolls gets a pending Thing in its person's root workspace" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let (home, ptc) = (workspace_named(owner, "Home"), workspace_named(owner, "ptc"))
+                let mac = enroll_test_device(owner, "Mac", one.core.crypto.sign_keypair())
+                let t = device_thing(owner, mac)
+                assert ["${key}=${text_or(t, key, "")}" for key in ["type", "name", "workspace", "device_id", "os", "status", "role"]] == ["type=device", "name=Mac", "workspace=${home}", "device_id=${mac}", "os=linux", "status=pending", "role=admin"]
+                assert bool_at(t, "pinned") == .Some(true) && bool_at(t, "online") == .Some(false) && bool_at(t, "is_owner") == .Some(true)
+                assert raw_at(t, "drivers", "") == "[]" && raw_at(t, "folders", "") == "[]"
+                let listed = find(snap(owner), "devices", "id", mac)
+                assert text_at(listed, "workspace") == .Some(home.clone()) && text_at(listed, "fingerprint") == text_at(t, "fingerprint") && text_or(t, "fingerprint", "").len() > 30
+
+                // It can ask for another workspace, where its person may add Things.
+                let sam = join(owner, ptc, "member", "sam@example.com")
+                let viewer = join(owner, ptc, "viewer", "lee@example.com")
+                let box = id_of(enroll_in(owner, "Box", ptc).json)
+                assert text_at(device_thing(owner, box), "workspace") == .Some(ptc.clone())
+                assert enroll_in(sam, "X", home).status == 404
+                assert enroll_in(viewer, "X", ptc).status == 403
+                assert !app.with_core(|mut c: Core| -> bool { c.store.list_things_of_type("device")?.any({ x => x.name == "X" }) })?
+
+                // The one of someone else goes in the workspace they are in. Whoever is there sees it, but not whose folders it opens.
+                let sams = enroll_test_device(sam, "Sam's", one.core.crypto.sign_keypair())
+                assert text_at(device_thing(sam, sams), "workspace") == .Some(ptc.clone()) && bool_at(device_thing(owner, sams), "is_owner") == .Some(false)
+                // Someone who may only look around has no place for theirs, until they get one.
+                let lees = enroll_test_device(viewer, "Lee's", one.core.crypto.sign_keypair())
+                assert id_of(device_thing(viewer, lees)) == "" && text_at(find(snap(viewer), "devices", "id", lees), "workspace") == .Some("")
+                assert act(owner, "share.set", ptc, "\"name\":\"lee@example.com\",\"role\":\"member\"").status == 200
+                assert act(owner, "grant.approve", lees, "").status == 200
+                assert text_at(device_thing(viewer, lees), "workspace") == .Some(ptc.clone())
+            }
+        }
+    }
+}
+
+test "only the network's owner makes a device active, and nothing saved in its Thing does" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let ptc = workspace_named(owner, "ptc")
+                let sam = join(owner, ptc, "admin", "sam@example.com")
+                let lee = join(owner, ptc, "admin", "lee@example.com")
+                let key = one.core.crypto.sign_keypair()
+                let laptop = enroll_test_device(sam, "Laptop", key)
+                let forged = "status = \"active\"\npub_sign_key = \"00\"\n"
+                for token in [owner.clone(), sam.clone(), lee.clone()] {
+                    assert act(token, "thing.save", laptop, "\"toml\":${quoted(forged)}").status == 403
+                    assert send(.Patch, "/api/things/${laptop}", token, "{\"name\":\"Mine\",\"toml\":${quoted(forged)}}").status == 403
+                    assert act(token, "thing.new", ptc, "\"type\":\"device\",\"name\":\"Fake\",\"config\":{\"status\":\"active\"}").status == 400
+                    assert post("/api/things", token, "{\"workspace\":${quoted(ptc)},\"type\":\"device\",\"name\":\"Fake\"}").status == 400
+                }
+                // What a plugin saves as them goes the same way.
+                let sams = one.core.world.Caller.User { user_id: app.with_core(|mut c: Core| -> str { c.store.get_device(laptop)?.user_id.clone() })? }
+                assert (try app.with_core(|mut c: Core| { let _ = c.update(sams, laptop, .None, .Some(object_of("{\"status\":\"active\"}")), .None)? })) is .Err(_)
+                assert act(sam, "grant.approve", laptop, "").status == 403
+                assert status_seen(sam, laptop) == "pending" && connect_test_device(sam, laptop, key)? == 0
+
+                // Text that got in some other way still changes nothing.
+                app.with_core(|mut c: Core| { let _ = c.store.update_thing(laptop, 1, forged, "{\"status\":\"active\",\"device_id\":\"x\"}", "")? })?
+                assert status_seen(sam, laptop) == "pending" && text_at(device_thing(sam, laptop), "device_id") == .Some(laptop.clone()) && connect_test_device(sam, laptop, key)? == 0
+                assert text_at(object_of(app.with_core(|mut c: Core| -> str { c.need(.Server, laptop, .Viewer)?.data_json.clone() })?), "status") == .Some("pending")
+
+                assert act(owner, "grant.approve", laptop, "").status == 200
+                assert status_seen(sam, laptop) == "active" && status_seen(lee, laptop) == "active" && connect_test_device(sam, laptop, key)? > 0
+                assert bool_at(device_thing(lee, laptop), "online") == .Some(true)
+                assert post("/api/rpc", lee, "{\"tool\":\"device_info\",\"thing_id\":${quoted(laptop)},\"input\":{}}").text.contains("\"status\":\"active\"")
+
+                // What it says it can run and open.
+                let said = "{\"device_id\":${quoted(laptop)},\"catalog\":[{\"driver\":\"codex\",\"ready\":true},{\"driver\":\"opencode\",\"ready\":false}],\"folders\":[\"/w\"]}"
+                assert post("/relay/catalog", sam, said).status == 200
+                assert raw_at(device_thing(sam, laptop), "drivers", "") == "[\"codex\"]" && raw_at(device_thing(sam, laptop), "folders", "") == "[\"/w\"]"
+                assert raw_at(device_thing(owner, laptop), "folders", "") == "[\"/w\"]" && raw_at(device_thing(lee, laptop), "folders", "") == "[]"
+            }
+        }
+    }
+}
+
+test "a device that's moved is there for its workspace and the ones below, and only its person moves it" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let home = workspace_named(owner, "Home")
+                let (a, b) = (new_space(owner, home, "A", false), new_space(owner, home, "B", false))
+                let (sub, closed) = (new_space(owner, b, "sub", false), new_space(owner, b, "closed", true))
+                let mac = start_device(owner, "Mac")?
+                for place in [home.clone(), a.clone(), b.clone(), sub.clone(), closed.clone()] { assert devices_at(owner, place) == [mac.id.clone()] }
+
+                let sam = join(owner, b, "admin", "sam@example.com")
+                let lee = join(owner, sub, "admin", "lee@example.com")
+                assert act(owner, "share.set", closed, "\"name\":\"sam@example.com\",\"role\":\"admin\"").status == 200
+                assert move_to(owner, mac.id, b) == 200
+                assert text_at(device_thing(owner, mac.id), "workspace") == .Some(b.clone()) && text_at(find(snap(owner), "devices", "id", mac.id), "workspace") == .Some(b.clone())
+                assert devices_at(owner, a).is_empty() && devices_at(owner, home).is_empty()
+                for place in [b.clone(), sub.clone(), closed.clone()] { assert devices_at(owner, place) == [mac.id.clone()] }
+                // Others get it as far as they see it, and a private workspace gets nothing of someone else from above.
+                assert devices_at(sam, b) == [mac.id.clone()] && devices_at(sam, sub) == [mac.id.clone()] && devices_at(sam, closed).is_empty()
+                assert devices_at(lee, sub).is_empty() && get("/api/devices?workspace=${b}", lee).status == 404
+
+                // A new thread takes a device from its own workspace or above, and otherwise waits for one.
+                assert picked_in(owner, sub) == mac.id && picked_in(owner, closed) == mac.id && picked_in(owner, a) == STARTER_DEVICE
+
+                // Being an admin there isn't enough to change someone else's device, and an agent never does.
+                assert move_to(sam, mac.id, sub) == 403 && act(sam, "thing.delete", mac.id, "").status == 403 && act(sam, "thing.pin", mac.id, "\"pinned\":false").status == 403
+                assert send(.Patch, "/api/things/${mac.id}", sam, "{\"name\":\"Sam's now\"}").status == 403
+                let agent = agent_in(owner, new_chat(owner, b))
+                assert move_to(agent, mac.id, sub) == 403 && send(.Delete, "/api/things/${mac.id}", agent, "").status == 403
+                // Nor does it go in a thread.
+                assert move_to(owner, mac.id, new_chat(owner, b)) == 400
+
+                // Its person takes it along from where they may only add Things.
+                let sams = enroll_test_device(sam, "Laptop", one.core.crypto.sign_keypair())
+                assert act(owner, "grant.approve", sams, "").status == 200
+                assert text_at(device_thing(sam, sams), "workspace") == .Some(b.clone())
+                assert act(owner, "share.set", b, "\"name\":\"sam@example.com\",\"role\":\"member\"").status == 200
+                assert send(.Patch, "/api/things/${sams}", sam, "{\"parent\":${quoted(sub)}}").status == 200 && devices_at(lee, sub) == [sams.clone()]
+
+                // What's connected to a device takes its person too.
+                let note = id_of(act(owner, "thing.new", sub, "\"type\":\"link\",\"name\":\"Page\",\"config\":{\"url\":\"https://example.com/\"}").json)
+                assert act(owner, "share.set", b, "\"name\":\"sam@example.com\",\"role\":\"admin\"").status == 200
+                assert link_to(sam, note, mac.id) == 403 && link_to(owner, note, mac.id) == 200
+            }
+        }
+    }
+}
+
+test "a device and its Thing have one name and end together" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let home = workspace_named(owner, "Home")
+                let (mac, box, old) = (start_device(owner, "Mac")?, start_device(owner, "Box")?, start_device(owner, "Old")?)
+                assert send(.Patch, "/api/things/${mac.id}", owner, "{\"name\":\"Studio\"}").status == 200
+                assert text_at(find(snap(owner), "devices", "id", mac.id), "name") == .Some("Studio") && text_at(find(get("/api/devices", owner).json, "devices", "id", mac.id), "name") == .Some("Studio")
+                assert send(.Patch, "/api/things/${mac.id}", owner, "{\"name\":\"Box\"}").status == 409 && text_at(device_thing(owner, mac.id), "name") == .Some("Studio")
+
+                // Clearing up never revokes one.
+                assert act(owner, "thing.pin", mac.id, "\"pinned\":false").status == 200
+                assert act(owner, "workspace.clear_today", home, "").status == 200 && text_at(device_thing(owner, mac.id), "status") == .Some("active")
+
+                assert act(owner, "grant.revoke", box.id, "").status == 200
+                assert act(owner, "thing.delete", mac.id, "").status == 200
+                assert send(.Delete, "/api/things/${old.id}", owner, "").status == 200
+                for d in [mac.clone(), box.clone(), old.clone()] {
+                    assert status_kept(owner, d.id) == "revoked" && id_of(device_thing(owner, d.id)) == "" && id_of(find(snap(owner), "archived_things", "id", d.id)) == ""
+                    // Bringing the Thing back would look as if the device was let in again.
+                    assert act(owner, "thing.restore", d.id, "").status == 409 && act(owner, "grant.approve", d.id, "").status == 409
+                    assert status_kept(owner, d.id) == "revoked" && connect_test_device(owner, d.id, d.key)? == 0
+                }
+            }
+        }
+    }
+}
+
+test "devices from before they had Things get them at the next start, once" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let ids: Vec<str> = []
+        for round in 0..3 {
+            let app = start_real_server(tmp.path())?
+            defer AppServer.close(move app)
+            let owner = owner_token(tmp.path())?
+            provide { Services(move app.core.share()) } {
+                provide { Routes(move app.core.share()) } {
+                    let (home, ptc) = (workspace_named(owner, "Home"), workspace_named(owner, "ptc"))
+                    if round == 0 {
+                        let sam = join(owner, ptc, "member", "sam@example.com")
+                        ids = [start_device(owner, "Mac")?.id.clone(), enroll_test_device(sam, "Laptop", one.core.crypto.sign_keypair()), start_device(owner, "Old")?.id.clone()]
+                        assert act(owner, "grant.revoke", ids[2], "").status == 200
+                        // As an older version left it.
+                        app.with_core(|mut c: Core| { for id in ids { c.store.purge_thing(id)? } })?
+                        assert id_of(device_thing(owner, ids[0])) == ""
+                        continue
+                    }
+                    let (mac, laptop) = (device_thing(owner, ids[0]), device_thing(owner, ids[1]))
+                    assert text_at(mac, "status") == .Some("active") && text_at(mac, "workspace") == .Some(home) && text_at(mac, "name") == .Some("Mac")
+                    assert text_at(laptop, "status") == .Some("pending") && text_at(laptop, "workspace") == .Some(ptc)
+                    assert app.with_core(|mut c: Core| -> u64 { c.store.list_things_of_type("device")?.len() })? == 2
+                }
+            }
+        }
+    }
+}

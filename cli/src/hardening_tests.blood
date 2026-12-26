@@ -155,7 +155,7 @@ test "a new device lets threads work in the home folder, but not where keys are"
             own.home = home.clone()
             let _ = own.in_folder("${tmp.path()}/outside")?
             let _ = own.in_folder("${home}/.ssh")?
-            assert (try own.in_folder("${home}/project")) is .Err(Failure { message }) && message == NOT_ALLOWED_YET
+            assert (try own.in_folder("${home}/project")) is .Err(Failure { message }) && message == one.core.device_link.FOLDER_NOT_ALLOWED
         }
     }
 }

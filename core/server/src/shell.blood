@@ -210,7 +210,8 @@ pub fn Core.snapshot_json(mut c: Core, who: Who, active: Option<str>, asked_at: 
         let content = if blob.is_empty() || is_secret { "" } else { ",\"blob\":${quoted(blob)},\"size\":${int_at(config, "size") ?? 0}" }
         let runtime = if runs_blood(config) { ",\"runtime\":\"blood\"" } else { "" }
         let screen = if has_screen { ",\"has_blood_ui\":true,\"blood_ui_url\":${quoted(blood_ui_url)}" } else { "" }
-        things.push("{\"id\":${quoted(n.id)},\"workspace\":${quoted(n.parent_id ?? "")},\"type\":${quoted(n.type_id)},\"name\":${quoted(n.title)},\"url\":${quoted(url)},\"toml\":${quoted(n.config_toml)},\"device\":${quoted(text_or(config, "device", ""))},\"private\":${is_secret},\"role\":${quoted(role.name())},\"revision\":${n.revision}${place}${kind}${content}${runtime}${screen}}")
+        let device = if n.type_id == one.core.store.DEVICE { c.device_members(who, n.id)? } else { "" }
+        things.push("{\"id\":${quoted(n.id)},\"workspace\":${quoted(n.parent_id ?? "")},\"type\":${quoted(n.type_id)},\"name\":${quoted(n.title)},\"url\":${quoted(url)},\"toml\":${quoted(n.config_toml)},\"device\":${quoted(text_or(config, "device", ""))},\"private\":${is_secret},\"role\":${quoted(role.name())},\"revision\":${n.revision},\"pinned\":${n.pinned},\"favorite\":${n.favorite}${place}${kind}${content}${runtime}${screen}${device}}")
         if shape.calls.contains("render") {
             let layout = match c.memory.layouts.get_view(layout_key(who, n.id)) { .Some(l) => l.json.clone(), .None => text_layout("Loading") }
             let place = n.parent_id ?? ""
@@ -224,7 +225,7 @@ pub fn Core.snapshot_json(mut c: Core, who: Who, active: Option<str>, asked_at: 
         }
     }
     let user = try { c.store.get_user(who.user_id)? } catch { e => fail store_fault(e) }
-    let (devices, grants) = c.devices_json(who)?
+    let (devices, grants) = c.devices_json(who, all)?
     let server = c.address(asked_at)
     // Only this computer can use a loopback address, and there the token of the owner this server started with is in a file
     // that `one` finds. Anyone else, another owner too, and any other computer has to sign in first.
@@ -253,7 +254,7 @@ pub fn Core.archived_threads(mut c: Core, who: Who, active: str) -> Vec<str> nee
         // The active one is there even when it's older than all others.
         if (out.len() >= MAX_ARCHIVED && !is_active) || !c.may_restore_thread(who, w)? { continue }
         let n = c.archived_node(w)?
-        let line = "\"archived\":true,\"can_send\":false,\"can_send_reason\":\"This thread is archived\",\"updated_at\":${w.archived_at ?? 0}"
+        let line = "\"archived\":true,\"can_send\":false,\"can_send_reason\":\"This thread is archived\",\"updated_at\":${w.archived_at ?? 0},\"archived_at\":${w.archived_at ?? 0},\"pinned\":${w.pinned}"
         if is_active {
             // Whatever it was doing ended when it was archived.
             let whole = object_of(c.thread_json(n, [], c.role_on_node(who.caller, w.id)?, "This thread is archived", MAX_MESSAGES)?)
@@ -289,7 +290,7 @@ pub fn Core.archived_thread(mut c: Core, who: Who, id: str) -> Option<Node> need
 }
 
 /// Something in the archive that isn't a thread: a Thing or a workspace.
-priv struct ArchivedThing { id: str, title: str, type_id: str, workspace_id: str, archived_at: i64, is_workspace: bool }
+priv struct ArchivedThing { id: str, title: str, type_id: str, workspace_id: str, archived_at: i64, pinned: bool, is_workspace: bool }
 
 /// The archived Things and workspaces this person could restore, the last archived first. `seen` is what they see now:
 /// whoever may put something back in a workspace sees that workspace. One at the top has no `workspace_id`.
@@ -298,22 +299,24 @@ pub fn Core.archived_things(mut c: Core, who: Who, seen: Vec<Node>) -> Vec<str> 
     let places = [n.id.clone() for n in seen if n.is_workspace]
     for place in places {
         for t in try { c.store.list_archived_things(place)? } catch { e => fail store_fault(e) } {
-            old.push(ArchivedThing { id: t.id.clone(), title: t.name.clone(), type_id: t.thing_type.clone(), workspace_id: place.clone(), archived_at: t.archived_at ?? 0, is_workspace: false })
+            old.push(ArchivedThing { id: t.id.clone(), title: t.name.clone(), type_id: t.thing_type.clone(), workspace_id: place.clone(), archived_at: t.archived_at ?? 0, pinned: t.pinned, is_workspace: false })
         }
     }
     for w in try { c.store.list_workspaces()? } catch { e => fail store_fault(e) } {
         let place = w.parent_id ?? ""
         if w.archived_at is .None || c.runs_agents(w.kind) || (w.parent_id.is_some() && !places.contains(place)) { continue }
-        old.push(ArchivedThing { id: w.id.clone(), title: w.name.clone(), type_id: w.kind.clone(), workspace_id: place.clone(), archived_at: w.archived_at ?? 0, is_workspace: true })
+        old.push(ArchivedThing { id: w.id.clone(), title: w.name.clone(), type_id: w.kind.clone(), workspace_id: place.clone(), archived_at: w.archived_at ?? 0, pinned: w.pinned, is_workspace: true })
     }
     old.sort_by { (a: ArchivedThing, b: ArchivedThing) -> Ordering => b.archived_at.cmp(a.archived_at) }
     let out: Vec<str> = []
     for t in old {
         if out.len() == MAX_ARCHIVED { break }
+        // It was revoked, and that's for good.
+        if t.type_id == one.core.store.DEVICE { continue }
         // What `restore` asks for.
         if c.role_on_node(who.caller, t.id)? < c.role_to_restore(t.type_id, t.is_workspace) { continue }
         if !t.workspace_id.is_empty() && c.role_on_node(who.caller, t.workspace_id)? < c.role_to_add(t.type_id, t.workspace_id)? { continue }
-        out.push("{\"id\":${quoted(t.id)},\"title\":${quoted(t.title)},\"type_id\":${quoted(t.type_id)},\"workspace_id\":${quoted(t.workspace_id)},\"archived_at\":${t.archived_at}}")
+        out.push("{\"id\":${quoted(t.id)},\"title\":${quoted(t.title)},\"type_id\":${quoted(t.type_id)},\"workspace_id\":${quoted(t.workspace_id)},\"archived_at\":${t.archived_at},\"pinned\":${t.pinned}}")
     }
     out
 }
@@ -402,13 +405,15 @@ pub fn Core.party_name(mut c: Core, p: one.core.store.Party) -> (str, str) needs
     } catch { e => fail store_fault(e) }
 }
 
-/// The caller's devices and the grants that go with them. The network's owner sees everyone's.
-pub fn Core.devices_json(mut c: Core, who: Who) -> (Vec<str>, Vec<str>) needs { Base } fails { Fault } {
+/// The caller's devices and the grants that go with them. The network's owner sees everyone's. `workspace` is `""` when
+/// the device's Thing isn't in `seen`, which is all that the caller sees.
+pub fn Core.devices_json(mut c: Core, who: Who, seen: Vec<Node>) -> (Vec<str>, Vec<str>) needs { Base } fails { Fault } {
     let devices: Vec<str> = []
     let grants: Vec<str> = []
     for (d, user) in c.devices_seen(who)? {
         if d.status == "revoked" { continue }
-        devices.push("{\"id\":${quoted(d.id)},\"name\":${quoted(d.name)},\"os\":${quoted(d.os)},\"online\":${c.is_online(d.id)},\"fingerprint\":${quoted(fingerprint(d))}}")
+        let place = match seen.find_index({ n => n.id == d.id }) { .Some(i) => seen[i].parent_id.clone() ?? "", .None => "" }
+        devices.push("{\"id\":${quoted(d.id)},\"workspace\":${quoted(place)},\"name\":${quoted(d.name)},\"os\":${quoted(d.os)},\"online\":${c.is_online(d.id)},\"fingerprint\":${quoted(fingerprint(d))}}")
         grants.push("{\"id\":${quoted(d.id)},\"device\":${quoted(d.id)},\"subject\":${quoted(user)},\"scope\":\"enroll\",\"status\":${quoted(d.status)}}")
     }
     (devices, grants)
@@ -476,6 +481,11 @@ priv fn shell_action(app: AppServer, who: Who, req: http.Request) -> http.Respon
             let problem = match moved { .Ok(_) => "", .Err(f) => if f.status == 502 { f.message.clone() } else { fail f.clone() } }
             app.with_core(|mut c: Core| { c.after_handoff(who, id, device, problem)? })?
         },
+        "workspace.clear_today" => {
+            let gone = app.with_core(|mut c: Core| -> Vec<str> { c.clear_today(who, id)? })?
+            deliver_soon(app)
+            return json_ok("{\"ok\":true,\"archived_ids\":${json_list([quoted(one) for one in gone])}}")
+        },
         "widget.action" => return tap_widget(app, who, after(id, HOME_ROW), need_text(body, "tap")?)?,
         _ => app.with_core(|mut c: Core| { c.shell_action(who, action, id, body)? })?,
     }
@@ -497,7 +507,7 @@ pub fn Core.thread_to_make(mut c: Core, who: Who, workspace: str, body: std.json
         fail bad_request(if driver.is_empty() { "no plugin here can run a thread" } else { "there is no driver '${driver}'" })
     }
     let device = text_or(body, "device", "")
-    if device.is_empty() { device = c.usual_device(who.user_id)? }
+    if device.is_empty() { device = c.usual_device(who.user_id, workspace)? }
     let mode = mode_name(text_or(body, "mode", ""))
     if mode.is_empty() { mode = c.default_mode(device) }
     check_mode(mode)?
@@ -511,7 +521,9 @@ pub fn Core.thread_to_make(mut c: Core, who: Who, workspace: str, body: std.json
     let effort = maybe_text_at(body, "effort")? ?? ""
     settings.push("options", object_of("{\"mode\":${quoted(mode)}${if effort.is_empty() { "" } else { ",\"effort\":${quoted(effort)}" }}}"))
     let title = text_or(body, "title", "").trim()
-    starter_node(s, workspace, if title.is_empty() { s.title.clone() } else { title }, settings.finish(), c.shape_of(s.type_id))?
+    let out = starter_node(s, workspace, if title.is_empty() { s.title.clone() } else { title }, settings.finish(), c.shape_of(s.type_id))?
+    out.pins = pins_in(body)?
+    out
 }
 
 /// Makes a workspace called `name` in `parent`, or at the top when that's `""`. With `private`, the people in `parent`
@@ -526,7 +538,7 @@ pub fn Core.new_workspace(mut c: Core, who: Who, parent: str, body: std.json.Val
 pub fn Core.new_thing(mut c: Core, who: Who, workspace: str, body: std.json.Value) -> str needs { Base } fails { Fault } {
     let settings = raw_at(body, "config", "{}")
     if settings != "null" && !settings.starts_with("{") { fail bad_request("'config' must be an object") }
-    c.create_thing(who.caller, workspace, need_text(body, "type")?, need_text(body, "name")?, new_config(object_of(settings))?)?.id.clone()
+    c.create_thing(who.caller, workspace, need_text(body, "type")?, need_text(body, "name")?, new_config(object_of(settings))?, pins_in(body)?)?.id.clone()
 }
 
 /// The folder on `device` that work in a workspace belongs in: the one checkout this person sees there, or else in the
@@ -560,10 +572,10 @@ pub fn Core.is_checkout(c: Core, type_id: str) -> bool {
     false
 }
 
-/// The id of an active device of this person, one that's online if there is one. Without any, the thread waits for
-/// `STARTER_DEVICE`, as the first one does.
-pub fn Core.usual_device(mut c: Core, user_id: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
-    let active = [d.id.clone() for d in try { c.store.list_devices(user_id)? } catch { e => fail store_fault(e) } if d.status == "active"]
+/// The id of an active device of this person for work in `workspace`, one that's online if there is one. Without any, the
+/// thread waits for `STARTER_DEVICE`, as the first one does.
+pub fn Core.usual_device(mut c: Core, user_id: str, workspace: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
+    let active = [d.id.clone() for d in c.devices_for(user_id, workspace)? if d.status == "active" && d.user_id == user_id]
     for id in active { if c.is_online(id) { return id.clone() } }
     if active.is_empty() { STARTER_DEVICE.clone() } else { active[0].clone() }
 }
@@ -621,6 +633,15 @@ pub fn Core.shell_action(mut c: Core, who: Who, action: str, id: str, body: std.
             let n = c.need_thread(who.caller, id)?
             c.rename(who.caller, n, need_text(body, "title")?)?
         },
+        "thread.pin" => {
+            let n = c.need_thread(who.caller, id)?
+            c.pin(who.caller, n, body)?
+        },
+        "thing.pin" => {
+            let n = c.need_to_change(who.caller, id)?
+            if n.is_workspace { fail bad_request("'${n.title}' is not a Thing") }
+            c.pin(who.caller, n, body)?
+        },
         "thread.archive" => c.archive_thread(who, id)?,
         "thread.unarchive" | "thing.restore" => c.restore(who.caller, id)?,
         "workspace.rename" => {
@@ -634,7 +655,11 @@ pub fn Core.shell_action(mut c: Core, who: Who, action: str, id: str, body: std.
         "thing.delete" => {
             let n = c.need(who.caller, id, .Viewer)?
             if n.is_workspace && (n.type_id == PLAIN_WORKSPACE || c.runs_agents(n.type_id)) { fail bad_request("'${n.title}' is not a Thing") }
-            c.delete(who.caller, id)?
+            if n.type_id == one.core.store.DEVICE && c.known_device(id)? is .Some(d) {
+                let _ = c.need_to_change(who.caller, id)?
+                // Unlike `delete`, this keeps the sign-in of whoever asks.
+                c.revoke(who.caller, who.token, d)?
+            } else { c.delete(who.caller, id)? }
         },
         "share.private" => c.set_private(who, id, need_bool(body, "private")?)?,
         "grant.approve" => c.decide_device(who, id, true)?,
@@ -645,6 +670,24 @@ pub fn Core.shell_action(mut c: Core, who: Who, action: str, id: str, body: std.
         "secret.decline" => c.decline_secret(who, id, need_text(body, "secret")?)?,
         _ => fail bad_request("there is no action '${action}'"),
     }
+}
+
+/// `workspace.clear_today`: archives what is unpinned right in this workspace, and gives the ids. A thread whose agent is at
+/// work or waits for a person stays, and so does what this person couldn't archive themselves.
+pub fn Core.clear_today(mut c: Core, who: Who, id: str) -> Vec<str> needs { Base } fails { Fault } {
+    let _ = c.need_folder(who.caller, id, .Editor)?
+    let out: Vec<str> = []
+    for n in c.list(who.caller, .Some(id.clone()), .None)? {
+        // Clearing up never revokes a device.
+        if n.pinned || n.type_id == one.core.store.DEVICE || c.role_on_node(who.caller, n.id)? < c.role_to_restore(n.type_id, n.is_workspace) { continue }
+        if n.is_workspace {
+            let status = c.thread_status(n, c.turn_state(n.id)?)?
+            if status == "running" || status == "needs-approval" || status == "needs-input" || c.is_at_work(n.id)? || c.wants_secret(n.id)? { continue }
+            c.archive_thread(who, n.id)?
+        } else { c.delete(who.caller, n.id)? }
+        out.push(n.id.clone())
+    }
+    out
 }
 
 /// Gives a person or group a role in a workspace, or shuts them out with `none`.

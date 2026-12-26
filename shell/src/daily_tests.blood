@@ -271,7 +271,7 @@ test "a Thing stays marked while its page is on another website" {
     a.web[0].url = "https://accounts.google.com/signin"
     assert a.lit() == "builds"
     send(mut a, .Show { view: .Devices })
-    assert a.shows_view(.Devices) && !a.shows_view(.Settings) && a.lit().is_empty()
+    assert a.shows_view(.Devices) && !a.shows_view(.Settings) && a.lit() == "devices"
 }
 
 test "roles, links and devices are said and offered right" {

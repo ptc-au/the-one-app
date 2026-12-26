@@ -355,6 +355,16 @@ priv struct WaitingRequest { id: str, json: str }
 /// into and the file that says so, when that's why the turn failed. An agent that woke up after its turn has it open again.
 priv struct TurnState { is_open: bool = false, started_at: i64 = 0, failed: bool = false, error: str = "", closed_folder: str = "null", approvals: Vec<WaitingRequest> = [], questions: Vec<WaitingRequest> = [] }
 
+/// The `closed_folder` of a turn whose device only said it in words, as older ones do, or `null` when it failed for another
+/// reason. `cwd` is where the thread works. Older words name the folder themselves.
+priv fn closed_folder_in(error: str, cwd: str) -> str {
+    let folder: str = if error == one.core.device_link.FOLDER_NOT_ALLOWED { cwd.clone() } else {
+        let parts = (error.strip_prefix("this device doesn't let agents work in ") ?? "").split(". To allow it, add it to ")
+        if parts.len() == 2 { parts[0].clone() } else { "" }
+    }
+    if folder.is_empty() { "null" } else { "{\"folder\":${quoted(folder)},\"policy_file\":\"\"}" }
+}
+
 pub fn Core.turn_state(mut c: Core, id: str) -> TurnState needs { std.sys.Fs } fails { Fault } {
     let out = TurnState {}
     let start = c.rows("SELECT seq, content_json FROM transcript WHERE thread_id = ? AND role = 'user' ORDER BY seq DESC LIMIT 1", [text(id)])?
@@ -650,6 +660,24 @@ priv fn allowed_places(allow_json: str) -> str {
     std.text.join(["${r.host}${if r.path_prefix == "/" { "" } else { r.path_prefix }}" for r in rules], ", ")
 }
 
+/// What a thread is up to. `turn` is its `turn_state`.
+pub fn Core.thread_status(mut c: Core, n: Node, turn: TurnState) -> str needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
+    let config = n.config()
+    if !turn.questions.is_empty() { "needs-input" }
+        else if !turn.approvals.is_empty() { "needs-approval" }
+        else if turn.is_open && c.is_online(text_or(config, "device", "")) { "running" }
+        else if c.has_waiting_message(n.id)? { "queued" }
+        else if turn.failed { "failed" }
+        // One that needs no device is up to its plugin, which keeps its status here.
+        else if c.last_seq(n.id)? == 0 { text_or(config, "status", "idle") }
+        else { "idle" }
+}
+
+/// Whether a thread's agent asked for a secret that nobody typed in yet.
+pub fn Core.wants_secret(mut c: Core, id: str) -> bool needs { std.sys.Fs } fails { Fault } {
+    !c.rows("SELECT 1 FROM secret_requests WHERE thread_id = ? LIMIT 1", [text(id)])?.is_empty()
+}
+
 /// With the last `most` of its messages. `role` is what the one who asks has here, and `no_send` why they can't send
 /// anything, or `""` when they can.
 pub fn Core.thread_json(mut c: Core, n: Node, all: Vec<Node>, role: one.core.world.Role, no_send: str, most: u64) -> str needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
@@ -689,17 +717,10 @@ pub fn Core.thread_json(mut c: Core, n: Node, all: Vec<Node>, role: one.core.wor
     let messages = [reader.messages[i].json(false) for i in first..reader.messages.len()]
 
     let turn = c.turn_state(n.id)?
-    let status: str = if !turn.questions.is_empty() { "needs-input" }
-        else if !turn.approvals.is_empty() { "needs-approval" }
-        else if turn.is_open && c.is_online(device) { "running" }
-        else if c.has_waiting_message(n.id)? { "queued" }
-        else if turn.failed { "failed" }
-        // One that needs no device is up to its plugin, which keeps its status here.
-        else if c.last_seq(n.id)? == 0 { text_or(config, "status", "idle") }
-        else { "idle" }
+    let status = c.thread_status(n, turn)?
     let started = if turn.is_open && turn.started_at > 0 && (status == "running" || status == "needs-approval" || status == "needs-input") { "${turn.started_at}" } else { "null" }
     let error = if status == "failed" { quoted(turn.error) } else { "null" }
-    let closed_folder = if status == "failed" { turn.closed_folder.clone() } else { "null" }
+    let closed_folder = if status != "failed" { "null" } else if turn.closed_folder != "null" { turn.closed_folder.clone() } else { closed_folder_in(turn.error, text_or(config, "cwd", "")) }
     let place = c.place_of(n.id, device)
     let mode = mode_in(config)
     if mode.is_empty() { mode = c.default_mode(device) }
@@ -712,7 +733,7 @@ pub fn Core.thread_json(mut c: Core, n: Node, all: Vec<Node>, role: one.core.wor
     if !asked.is_empty() {
         secret = "{\"id\":${quoted(cell(asked[0], 0))},\"label\":${quoted(cell(asked[0], 1))},\"allow\":${quoted(allowed_places(cell(asked[0], 2)))}}"
     }
-    let head = "\"id\":${quoted(n.id)},\"workspace\":${quoted(n.parent_id ?? "")},\"title\":${quoted(n.title)},\"private\":${is_private},\"role\":${quoted(role.name())},\"can_send\":${no_send.is_empty()},\"can_send_reason\":${quoted(no_send)},\"driver\":${quoted(text_or(config, "driver", ""))},\"device\":${quoted(device)},\"cwd\":${quoted(text_or(config, "cwd", ""))},\"model\":${quoted(text_or(config, "model", ""))},\"effort\":${quoted(text_or(options_in(config), "effort", ""))},\"mode\":${quoted(mode)},\"branch\":${quoted(place.branch)},\"active_helpers\":${place.helpers}"
+    let head = "\"id\":${quoted(n.id)},\"workspace\":${quoted(n.parent_id ?? "")},\"title\":${quoted(n.title)},\"private\":${is_private},\"pinned\":${n.pinned},\"favorite\":${n.favorite},\"role\":${quoted(role.name())},\"can_send\":${no_send.is_empty()},\"can_send_reason\":${quoted(no_send)},\"driver\":${quoted(text_or(config, "driver", ""))},\"device\":${quoted(device)},\"cwd\":${quoted(text_or(config, "cwd", ""))},\"model\":${quoted(text_or(config, "model", ""))},\"effort\":${quoted(text_or(options_in(config), "effort", ""))},\"mode\":${quoted(mode)},\"branch\":${quoted(place.branch)},\"active_helpers\":${place.helpers}"
     let state = "\"status\":${quoted(status)},\"updated_at\":${updated_at},\"turn_started_at\":${started},\"error\":${error},\"closed_folder\":${closed_folder},\"has_earlier\":${has_earlier},\"live\":{\"text\":${quoted(live.text)},\"thinking\":${quoted(live.thinking)}}"
     "{${head},${state},\"messages\":${json_list(messages)},\"approvals\":${json_list([a.json.clone() for a in turn.approvals])},\"questions\":${json_list([q.json.clone() for q in turn.questions])},\"queued\":${json_list(queue)},\"subagents\":${json_list(helpers)},\"secret\":${secret}}"
 }
@@ -776,8 +797,8 @@ priv fn last_part(said: str) -> str {
     said[said.floor_char_boundary(said.len() - MAX_LIVE)..said.len()].clone()
 }
 
-/// `POST /relay/catalog` with `{ device_id, catalog: [{ driver, title, ready, problem, modes, models }] }`: the agents a
-/// device has. Core passes them on as they are, with the `default_model` of those that don't name one.
+/// `POST /relay/catalog` with `{ device_id, catalog: [{ driver, title, ready, problem, modes, models }], folders }`: the agents a
+/// device has, and the folders it lets them work in. Core passes them on as they are, with the `default_model` of those that don't name one.
 pub fn Core.relay_catalog(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
     let who = c.signed_in(req)?
     need_person(who)?
@@ -792,7 +813,8 @@ pub fn Core.relay_catalog(mut c: Core, req: http.Request) -> http.Response needs
         let usual = default_model(a)
         out.push(merge_objects(a, object_of("{\"device\":${quoted(d.id)}${if usual.is_empty() { "" } else { ",\"default_model\":${quoted(usual)}" }}}")).encode())
     }
-    c.memory.catalogs.insert(d.id, out)
+    c.memory.catalogs.insert(d.id.clone(), out)
+    c.memory.folders.insert(d.id, text_list(body, "folders"))
     done()
 }
 

@@ -115,38 +115,22 @@ test "a press on any kind of page focuses its pane" {
     }
 }
 
-test "Ctrl and a number goes to a tab from inside an editor too" {
+test "Ctrl and a number goes to a Space from inside an editor too, and back to that editor" {
     for (thing, raw) in [("skill", false), ("skill", true), ("repo", true)] {
         let a = live_app()
-        send(mut a, .Pick { id: "one" })
         send(mut a, .EditThing { id: thing.clone() })
         send(mut a, .Raw { thing: thing.clone(), on: raw })
         let before = views_here(a)
         let field = a.box_id() ?? ui.Id.none()
         let text = a.units[a.unit_ix(thing) ?? 0].edit.text.clone()
-        assert place_of(a, field) is .Some(_)
-        keys_on(mut a, field, .Char { ch: '1' }, CTRL)
-        assert a.areas[a.at].current() == .Some(ViewRef.Things { workspace: "one" }) && views_here(a) != before
-        keys_on(mut a, a.box_id() ?? ui.Id.none(), .Char { ch: '2' }, CTRL)
-        assert views_here(a) == before && a.units[a.unit_ix(thing) ?? 0].edit.text == text
+        assert place_of(a, field) is .Some(_) && a.spaces()[2] == "family" && a.spaces()[3] == "ptc"
+        keys_on(mut a, field, .Char { ch: '3' }, CTRL)
+        assert a.space == "family" && views_here(a) != before
+        keys_on(mut a, a.box_id() ?? ui.Id.none(), .Char { ch: '4' }, CTRL)
+        assert a.space == "one" && views_here(a) == before && a.units[a.unit_ix(thing) ?? 0].edit.text == text
     }
 }
 
-test "Ctrl and a number goes from an editor in its own pane to the chat, and back" {
-    let a = live_app()
-    send(mut a, .PickThread { id: "s1" })
-    let chat = a.areas[a.at].focused
-    send(mut a, .EditThing { id: "skill" })
-    let editor = a.areas[a.at].focused
-    let text = a.units[a.unit_ix("skill") ?? 0].edit.text.clone()
-    assert editor != chat
-    keys_on(mut a, a.box_id() ?? ui.Id.none(), .Char { ch: '1' }, CTRL)
-    assert a.areas[a.at].focused == chat
-    keys_on(mut a, a.box_id() ?? ui.Id.none(), .Char { ch: '2' }, CTRL)
-    assert a.areas[a.at].focused == editor
-    keys_on(mut a, a.box_id() ?? ui.Id.none(), .Char { ch: '3' }, CTRL)
-    assert a.areas[a.at].focused == editor && a.units[a.unit_ix("skill") ?? 0].edit.text == text
-}
 
 test "the answers to an approval stay in order in a narrow pane" {
     let a = live_app()
@@ -338,7 +322,7 @@ test "no letter of a change lies under the scrollbar" {
     }
 }
 
-fn has_bar(a: App, g: u64) -> bool { place_of(a, (a.areas[a.at].view_id(g) ?? ui.Id.none()).child("chat").child("find")) is .Some(_) }
+fn has_bar(a: App, g: u64) -> bool { place_of(a, (a.areas[a.at].view_id(g) ?? ui.Id.none()).child("chat")) is .Some(_) && a.areas[a.at].lay_id(g) is .Some(id) && place_of(a, id.child("over").child("find")) is .Some(_) }
 
 test "the search bar stays in the pane where the search was started" {
     let a = live_app()
@@ -454,7 +438,7 @@ test "a new thread nobody touched goes away when the person leaves it" {
         core_makes(mut c, "n1")
         if n == 0 { c.insert(.Draft { thread: "n1" }, "Hello") }
         if n == 1 { send(mut c, .Config { thread: "n1", mode: "auto" }) }
-        if n == 2 { send(mut c, .Show { view: .Devices }) }
+        if n == 2 { send(mut c, .CodeHere) }
         send(mut c, .PickThread { id: "s3" })
         assert has_new(c)
     }

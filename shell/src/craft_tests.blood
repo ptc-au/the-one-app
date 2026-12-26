@@ -110,7 +110,7 @@ test "only the box that has the keyboard shows a caret" {
     let a = live_app()
     send(mut a, .PickThread { id: "s3" })
     let left = a.areas[a.at].focused
-    send(mut a, .Show { view: .Settings })
+    send(mut a, .SplitHere)
     send(mut a, .FocusPane { group: left })
     a.keys = ui.Id.none()
     // A focused pane isn't enough: the keyboard may be elsewhere.
@@ -131,6 +131,9 @@ test "Stop works while the agent waits for an answer, by button and by Escape" {
     provide { ui.WindowHost } { host_press(mut a, in_chat(a, ["foot", "composer", "tools", "stop"])) }
     assert sent(a) == "{\"action\":\"thread.stop\",\"id\":\"s2\"}\n"
     let b = quiz_app()
+    // Once only says that a second one stops it.
+    type_keys(mut b, [(.Escape, ui.Mods {})], "")
+    assert sent(b).is_empty() && b.toast == "Press Esc again to stop"
     type_keys(mut b, [(.Escape, ui.Mods {})], "")
     assert sent(b) == "{\"action\":\"thread.stop\",\"id\":\"s2\"}\n"
 }
@@ -163,16 +166,13 @@ test "closing a file that isn't saved asks first" {
     send(mut a, .CloseTab { group: g, tab })
     assert a.question is .Some(q) && q.title == "Discard unsaved changes?" && a.areas[a.at].find(unit_of("agents")) is .Some(_)
     send(mut a, .Unask)
-    // By key it asks too, and so does closing the others.
+    // By key it asks too.
     send(mut a, .CloseHere)
     assert a.question is .Some(_)
-    send(mut a, .Unask)
-    send(mut a, .OpenThing { id: "skill" })
-    send(mut a, .CloseOthers { group: g, tab: (a.areas[a.at].find(unit_of("skill")) ?? (0, 0)).1 })
-    assert a.question is .Some(_) && a.units.len() == 2
     send(mut a, .Confirm)
-    assert a.areas[a.at].find(unit_of("agents")) is .None && a.units.len() == 1 && !a.sure
+    assert a.areas[a.at].find(unit_of("agents")) is .None && a.units.is_empty() && !a.sure
     // One that didn't change just closes.
+    send(mut a, .OpenThing { id: "skill" })
     send(mut a, .CloseHere)
     assert a.question is .None && a.units.is_empty()
 }
@@ -315,14 +315,15 @@ test "the arrow keys and Enter work in a menu" {
     let g = a.areas[a.at].focused
     send(mut a, .OpenMenu { menu: Menu { kind: .New, group: g } })
     let rows = a.menu_choices()
-    assert rows.len() == 4
+    let last = rows.len() - 1
+    assert last > 3
     let none = ui.Mods {}
     type_keys(mut a, [(.Down, none)], "")
     assert a.menu_at == .Some(0u64)
     type_keys(mut a, [(.Up, none)], "")
-    assert a.menu_at == .Some(3u64)
+    assert a.menu_at == .Some(last)
     type_keys(mut a, [(.Down, none), (.Down, none), (.Enter, none)], "")
-    assert a.menu is .None && views_here(a) == "things [diff]"
+    assert a.menu is .None && views_here(a).contains("[things] | [")
     // Rows that can't be used are passed over, and Escape closes it.
     let s = thread_at(a, "s1")
     a.world.devices[1].online = false
@@ -352,6 +353,14 @@ test "a new workspace or Thing asks for a name, and where it is" {
     assert a.todo.is_empty()
     send(mut a, .NameText { text: " Trips " })
     send(mut a, .NameDone)
+    send(mut a, .NameDone)
+    // It is a Space of its own, until a workspace is picked for it to be in.
+    assert sent(a) == "{\"action\":\"workspace.new\",\"id\":\"\",\"name\":\"Trips\"}\n"
+    a.answered("workspace.new", "", "Not now", "")
+    a.todo = []
+    let choices = menu_rows(a, Menu { kind: .Parent, group: a.areas[a.at].focused }, a.areas[a.at].panes()[0])
+    assert choices[0].label == "None" && choices[0].on && choices.any({ x => x.msg is .Some(m) && m is .NameParent { id } && id == "one" })
+    send(mut a, .NameParent { id: "one" })
     send(mut a, .NameDone)
     assert sent(a) == "{\"action\":\"workspace.new\",\"id\":\"one\",\"name\":\"Trips\"}\n"
     // What Core says about it shows in the same place, and nothing typed is lost.

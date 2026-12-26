@@ -9,6 +9,8 @@ pub struct Worktree {
     pub head: str,
     /// `.None` when no branch is checked out.
     pub branch: Option<str>,
+    /// The repo's own checkout, which every other worktree was made from.
+    pub is_main: bool,
 }
 
 @derive(std.Eq, std.Show, std.Json)
@@ -126,11 +128,12 @@ priv fn git(
     std.text.from_utf8_lossy(out.stdout)
 }
 
-priv fn parse_worktrees(porcelain: str) -> Vec<Worktree> {
+/// What `git worktree list --porcelain` prints. Git always lists the main checkout first.
+pub fn parse_worktrees(porcelain: str) -> Vec<Worktree> {
     let out: Vec<Worktree> = []
     for line in porcelain.lines() {
         if line.starts_with("worktree ") {
-            out.push(Worktree { path: line["worktree ".len()..line.len()].clone(), head: "", branch: .None })
+            out.push(Worktree { path: line["worktree ".len()..line.len()].clone(), head: "", branch: .None, is_main: out.is_empty() })
         } else if !out.is_empty() {
             let last = out.len() - 1
             if line.starts_with("HEAD ") { out[last].head = line["HEAD ".len()..line.len()].clone() }

@@ -235,7 +235,7 @@ fn Work.start_next(mut w: Work, d: Device, id: str) needs { Api, Hands } fails {
             w.turns.push_linear(Turn { thread_id: id.clone(), driver: next.driver.clone(), run: move run, said: Said { driver: next.driver.clone() }, seq, approvals: [], questions: [], live: "", live_at: 0, stop_by_ms: 0, request })
             return
         } catch { Failure { message } => message }
-        s.add(d, .System, if !folder.is_empty() && d.is_closed(folder) { closed_folder_frame(problem, folder, d.policy_path(), now_ms()) } else { error_frame(problem, now_ms()) })
+        s.add(d, .System, if problem == one.core.device_link.FOLDER_NOT_ALLOWED { closed_folder_frame(problem, folder, d.policy_path(), now_ms()) } else { error_frame(problem, now_ms()) })
         s.is_running = false
         s.keep(d)?
     }
@@ -400,7 +400,7 @@ priv fn start_agent(d: Device, mut s: ThreadLog, p: Prompt, asked: one.core.devi
     try { one.core.device_link.DriverRun.start(here.policy, request)? } catch {
         std.sys.IoError { .. } => fail Failure { message: "can't start ${p.driver} in ${request.cwd}" },
         one.core.device_link.HostError.ProgramNotAllowed { program } => fail Failure { message: "${program} isn't installed on this device" },
-        one.core.device_link.HostError.OutsideRoots { .. } => fail Failure { message: NOT_ALLOWED_YET.clone() },
+        one.core.device_link.HostError.OutsideRoots { .. } => fail Failure { message: one.core.device_link.FOLDER_NOT_ALLOWED.clone() },
         e => fail host_failure(e),
     }
 }

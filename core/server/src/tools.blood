@@ -34,8 +34,8 @@ priv const CORE_TOOLS: [CoreTool; 10] = [
     },
     CoreTool { name: "thing_get", description: "Get one Thing with its config.", properties: "\"id\":{\"type\":\"string\"}", needed: "\"id\"" },
     CoreTool {
-        name: "thing_create", description: "Make a Thing in a workspace. Its config is TOML.",
-        properties: "\"workspace\":{\"type\":\"string\"},\"type\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"toml\":{\"type\":\"string\"}",
+        name: "thing_create", description: "Make a Thing in a workspace. Its config is TOML. Pass `pinned` false for one that's only needed for now.",
+        properties: "\"workspace\":{\"type\":\"string\"},\"type\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"toml\":{\"type\":\"string\"},\"pinned\":{\"type\":\"boolean\"},\"favorite\":{\"type\":\"boolean\"}",
         needed: "\"workspace\",\"type\",\"name\"",
     },
     CoreTool {
@@ -242,7 +242,7 @@ pub fn Core.answer_core_tool(mut c: Core, caller: one.core.world.Caller, name: s
         "thing_create" => {
             let written = StoredConfig { config_toml: text_or(input, "toml", ""), data_json: "{}" }
             let _ = toml_object(written.config_toml)?
-            let n = c.create_thing(caller, need_text(input, "workspace")?, need_text(input, "type")?, need_text(input, "name")?, written)?
+            let n = c.create_thing(caller, need_text(input, "workspace")?, need_text(input, "type")?, need_text(input, "name")?, written, pins_in(input)?)?
             c.thing_json(n)?
         },
         "thing_update" => {
@@ -302,12 +302,12 @@ pub fn Core.knows_type(c: Core, type_id: str) -> bool {
 }
 
 /// Makes a Thing of a type some plugin handles, or an encrypted one that waits for its secret.
-pub fn Core.create_thing(mut c: Core, caller: one.core.world.Caller, workspace: str, type_id: str, name: str, config: StoredConfig) -> Node needs { Base } fails { Fault } {
+pub fn Core.create_thing(mut c: Core, caller: one.core.world.Caller, workspace: str, type_id: str, name: str, config: StoredConfig, pins: Pins) -> Node needs { Base } fails { Fault } {
     if !c.knows_type(type_id) { fail bad_request("there is no Thing type '${type_id}'") }
     let shape = c.shape_of(type_id)
     c.create(caller, NewNode {
         type_id: type_id.clone(), parent_id: .Some(workspace.clone()), title: name.clone(), config: config.clone(),
-        is_workspace: shape.is_workspace, leaf: shape.leaf,
+        is_workspace: shape.is_workspace, leaf: shape.leaf, pins: pins.clone(),
     })?
 }
 

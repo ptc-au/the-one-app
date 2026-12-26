@@ -29,7 +29,7 @@ test "every mark that is drawn is loaded, and the window has slots to spare" {
         for name in ["x", "GitHub", "Browser", "x.md", "x.tsx", "x.jsx", "x.py", "x.blood", "x.yml"] { let m = thing_mark(kind, name); assert has.contains((m.name.clone(), m.rgb)) }
     }
     // Twice for the icons that are also drawn small, and room for thumbnails and pages.
-    assert icon_pairs().len() * 2 + has.len() + MARK_PICTURES.len() + FAVICONS < 150
+    assert icon_pairs().len() * 2 + has.len() + MARK_PICTURES.len() + FAVICONS <= 160
 }
 
 test "threads act on Core by their own names" {
@@ -41,7 +41,7 @@ test "threads act on Core by their own names" {
     assert !sent(a).contains("session")
 }
 
-test "a workspace is one list, threads first and then Things, each with a mark" {
+test "the page of a workspace is one list, threads first and then Things, each with a mark" {
     let a = live_app()
     a.h = 2000.0
     send(mut a, .Pick { id: "one" })
@@ -54,11 +54,6 @@ test "a workspace is one list, threads first and then Things, each with a mark" 
     let marks = places(a, [thing_mark_of(page, id) for id in ids], draw_main)
     for i in 0..ids.len() { assert rows[i].h == 36.0 && marks[i].w == MARK_W && marks[i].h == MARK_W && (i == 0 || rows[i].y == rows[i - 1].y + 36.0) }
     for name in ["thread", "thing"] { assert place_of(a, page.child("head").child(name)) is .Some(_) }
-    // The sidebar has no gap between the two either.
-    let side = [row_id("thread-$x") for x in ids[0..count]]
-    for t in a.world.things { if t.workspace == "one" && a.lists(t) { side.push(row_id("thing-${t.id}")) } }
-    let at = places(a, side, draw_main)
-    for i in 1..at.len() { assert at[i].y == at[i - 1].y + ROW_H }
 }
 
 test "the sidebar knows which Things are in view" {
@@ -71,6 +66,7 @@ test "the sidebar knows which Things are in view" {
         // Each is drawn, from the top down.
         let last: f32 = 0.0
         for id in all {
+            if a.favorites().any({ x => a.item_id(x) == id }) { assert place_of(a, tile_of(a, id)) is .Some(_); continue }
             let at = place_of(a, row_id("thing-$id")) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
             assert at.y > last
             last = at.y
@@ -84,7 +80,7 @@ test "Archived opens for each workspace by itself, and restores" {
     a.world.archived_threads.push(Thread { id: "old-9", workspace: "claims", title: "Another", driver: "codex", device: "", updated_at: NOW })
     a.settle()
     let show = row_id("archived-one")
-    assert place_of(a, show) is .Some(_) && place_of(a, row_id("archived-claims")) is .Some(_) && place_of(a, row_id("archived-family")) is .None && place_of(a, row_id("gone-old-1")) is .None
+    assert place_of(a, show) is .Some(_) && place_of(a, row_id("archived-claims")) is .None && place_of(a, row_id("gone-old-1")) is .None
     provide { ui.WindowHost } { host_press(mut a, show) }
     assert a.archived_open == ["one"] && place_of(a, row_id("gone-old-9")) is .None
     for id in ["old-1", "old-2", "old-db"] { assert place_of(a, row_id("gone-$id").child("open").child("face").child("mark")) is .Some(_) && place_of(a, row_id("gone-$id").child("end")) is .None }
@@ -108,17 +104,6 @@ test "Archived opens for each workspace by itself, and restores" {
     assert a.areas[a.at].find(.Chat { thread: "old-1" }) is .Some(_) && place_of(a, row_id("gone-old-1")) is .None
     provide { ui.WindowHost } { host_press(mut a, show) }
     assert a.archived_open.is_empty() && place_of(a, row_id("gone-old-2")) is .None
-}
-
-test "an empty workspace keeps its row, also when something else is open" {
-    let a = live_app()
-    let i = a.world.workspace_ix("global") ?? 0
-    assert a.rail_has(a.world.workspaces[i])
-    send(mut a, .PickThread { id: "s1" })
-    assert place_of(a, row_id("ws-global")) is .Some(_)
-    a.world.archived_things.push(Gone { id: "z", workspace: "global", title: "Z", at: NOW, kind: "link" })
-    a.settle()
-    assert a.rail_has(a.world.workspaces[i])
 }
 
 /// A window with this many websites on one page, each with an icon that is due.

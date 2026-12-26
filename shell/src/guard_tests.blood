@@ -25,17 +25,23 @@ test "a secret can only be typed in its own field" {
     let a = live_app()
     send(mut a, .PickThread { id: "s1" })
     assert a.box_id() == .Some(field_of(a)) && a.wants_keys
-    // Neither typing, a paste, nor Send gets anything to the agent.
-    a.insert(.Draft { thread: "s1" }, "hunter2")
-    key_in(mut a, "s1", .Enter)
-    send(mut a, .Draft { thread: "s1", ev: on_page(.Text { text: "hunter2" }, 0.0, ui.Mods {}) })
+    // What is typed goes in the field, and never in the message box under it.
+    a.keys_moved(field_of(a))
+    keys_on(mut a, field_of(a), .Char { ch: 'x' })
     let c = a.chat_ix("s1") ?? 0
-    assert a.chats[c].draft.text.is_empty()
-    a.chats[c].draft = Edit.of("written before", true)
+    assert a.chats[c].draft.text.is_empty() && a.in_secret(a.areas[a.at].focused)
+    let ask = place_of(a, in_chat(a, ["foot", "ask"]))
+    let box = place_of(a, in_chat(a, ["foot", "composer"]))
+    assert ask is .Some(over) && box is .Some(under) && over.y + over.h <= under.y
+    // The message box still works once it is picked, and says that what is sent waits.
+    assert composer_hint(a.world.threads[thread_at(a, "s1")], a.chats[c]) == "Add to the queue"
+    a.keys_moved(in_chat(a, ["foot", "composer", "say"]))
+    assert a.box_id() == .Some(in_chat(a, ["foot", "composer", "say"])) && !a.in_secret(a.areas[a.at].focused)
+    a.insert(.Draft { thread: "s1" }, "And run the tests")
     send(mut a, .Send { thread: "s1" })
-    assert a.todo.is_empty() && a.chats[c].draft.text == "written before"
-    // There is no message box to mistake for the field. Once it is over, it is back.
-    assert place_of(a, in_chat(a, ["foot", "ask"])) is .Some(_) && place_of(a, in_chat(a, ["foot", "composer"])) is .None
+    assert sent(a).contains("And run the tests")
+    a.answered("thread.send", "s1", "", "")
+    a.keys_moved(ui.Id.none())
     no_secret(mut a)
     assert place_of(a, in_chat(a, ["foot", "composer"])) is .Some(_) && a.box_id() == .Some(in_chat(a, ["foot", "composer", "say"]))
 }
@@ -283,9 +289,10 @@ test "a page that left its Thing goes by its own address" {
     assert a.thing_here(a.web[0]) == "builds"
     a.web[0].url = "https://www.example.com/news"
     assert a.thing_here(a.web[0]).is_empty() && page_name(a, a.web[0]) == "example.com/news"
-    // The Thing opens again in a tab of its own.
+    // Its row still goes back to it.
+    send(mut a, .PickThread { id: "s1" })
     send(mut a, .OpenThing { id: "builds" })
-    assert a.web.len() == 2
+    assert a.web.len() == 1 && a.lit() == "builds"
 }
 
 test "a change with long lines goes on to the right" {

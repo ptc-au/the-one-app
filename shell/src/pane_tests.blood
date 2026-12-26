@@ -143,30 +143,17 @@ test "a thread's own chat can't close" {
     assert shape(a) == "s [a]" && is_sound(a)
 }
 
-test "a thread keeps its chat in sight" {
+test "what opens beside a thread takes the place of the same kind, and a terminal goes under" {
     let a = Area.new("s", true, chat("s"))
-    a.show(.Web { key: 1 })
-    assert shape(a) == "[s] | [web1]" && a.root is .Split { axis, .. } && axis == .Horizontal
-    a.focus(holding(a, chat("s")))
     a.show(.Diff { repo: "/r" })
-    assert shape(a) == "[s] | web1 [diff]"
-    // A terminal goes below the chat, whatever has the focus, and the next one joins it.
+    assert shape(a) == "[s] | [diff]" && a.root is .Split { axis, .. } && axis == .Horizontal
+    a.focus(holding(a, chat("s")))
+    a.show(.Diff { repo: "/r2" })
+    assert a.panes().len() == 2 && a.find(.Diff { repo: "/r2" }) is .Some(_)
+    a.focus(holding(a, chat("s")))
     a.show(.Terminal { id: "t1" })
-    a.show(.Web { key: 2 })
-    a.show(.Terminal { id: "t2" })
-    assert shape(a) == "[s] | t1 [t2] | web1 diff [web2]" && is_sound(a)
     let r = a.layout_rects(WINDOW)
-    assert r[1].1.y > r[0].1.y && r[1].1.x == r[0].1.x
-    // Asked for in a certain pane, it opens there.
-    a.focus(holding(a, .Web { key: 1 }))
-    a.show(.Terminal { id: "t3" }, true)
-    assert shape(a) == "[s] | t1 [t2] | web1 diff web2 [t3]"
-
-    // A workspace has nothing to keep in sight.
-    let w = Area.new("w", false, .Things { workspace: "w" })
-    w.show(.Web { key: 1 })
-    w.show(.Terminal { id: "t1" })
-    assert shape(w) == "things web1 [t1]"
+    assert shape(a) == "[s] | [t1] | diff [diff]" && r[1].1.y > r[0].1.y && r[1].1.x == r[0].1.x && is_sound(a)
 }
 
 test "resizing stops before a pane gets too small" {
@@ -252,40 +239,38 @@ test "the Shell starts with one pane, on the thread that needs you" {
     assert b.areas[b.at].owner == "andre" && views_here(b) == "[things]"
 }
 
-test "every thread and workspace keeps its own panes" {
+test "every item keeps what is split beside it" {
     let a = live_app()
     send(mut a, .PickThread { id: "s1" })
     assert views_here(a) == "[s1]" && a.workspace == "one"
-    send(mut a, .OpenThing { id: "gh" })
+    send(mut a, .OpenBeside { id: "gh" })
+    assert views_here(a) == "[s1] | [web1]" && a.pages().len() == 1
     send(mut a, .PickThread { id: "s2" })
-    assert views_here(a) == "[s2]"
-    send(mut a, .OpenThing { id: "skill" })
+    assert views_here(a) == "[s2]" && a.pages().is_empty()
+    send(mut a, .OpenBeside { id: "skill" })
     send(mut a, .Pick { id: "one" })
     assert views_here(a) == "[things]"
+    // Going back brings the whole split back, also from the row of the other half.
     send(mut a, .PickThread { id: "s1" })
     assert views_here(a) == "[s1] | [web1]" && a.pages().len() == 1
     send(mut a, .PickThread { id: "s2" })
-    assert views_here(a) == "[s2] | [skill]" && a.pages().is_empty()
-    // What goes from Core goes from the Shell, with the pages in it.
-    for t in mut a.web { t.tab = "t1" }
-    a.todo = []
+    send(mut a, .OpenThing { id: "gh" })
+    assert views_here(a) == "[s1] | [web1]" && a.web.len() == 1 && a.lit() == "gh" && a.is_beside("s1") && a.is_beside("gh")
+    // What goes from Core goes from the Shell, with what was split beside it.
     a.world.threads.retain({ s => s.id != "s1" })
     a.settle()
-    assert a.area_ix("s1") is .None && a.web.is_empty() && closes(a) == 1 && views_here(a) == "[s2] | [skill]"
-    a.world.threads.retain({ s => s.id != "s2" })
-    a.settle()
-    assert a.areas[a.at].owner == "one"
+    assert a.area_ix("s1") is .None && a.web.is_empty() && a.areas[a.at].owner == "one"
 }
 
-test "a Thing opens here when it comes from here or above" {
+test "a Thing opens by itself, in its own Space" {
     let a = live_app()
     send(mut a, .PickThread { id: "s1" })
     send(mut a, .OpenThing { id: "mail" })
-    assert a.areas[a.at].owner == "s1" && views_here(a) == "[s1] | [web1]"
+    assert a.areas[a.at].owner == "mail" && views_here(a) == "[web1]"
     send(mut a, .OpenThing { id: "mail" })
     assert a.web.len() == 1
     send(mut a, .OpenThing { id: "groceries" })
-    assert a.areas[a.at].owner == "family" && views_here(a) == "[web2]"
+    assert a.areas[a.at].owner == "groceries" && a.space == "family" && views_here(a) == "[web2]"
 }
 
 test "Share is for the thread or the workspace it was pressed in" {
@@ -351,14 +336,12 @@ test "a new thread that Core refuses keeps what was typed" {
     assert sent(a).contains("thread.new")
 }
 
-test "one click splits any tab" {
+test "one click splits any pane" {
     let a = with_tabs(1)
-    let g = a.areas[a.at].focused
-    let .Some(p) = a.areas[a.at].pane(g) else { assert false; return }
-    // One of two tabs moves over.
-    send(mut a, .Split { group: g, tab: p.active, axis: .Horizontal })
+    send(mut a, .Pick { id: "andre" })
+    send(mut a, .OpenBeside { id: "web-1" })
     assert views_here(a) == "[things] | [web1]" && a.pages().len() == 1
-    // The only one stays, and the same page opens beside it.
+    // The same page opens beside it.
     let right = a.areas[a.at].focused
     let .Some(q) = a.areas[a.at].pane(right) else { assert false; return }
     send(mut a, .Split { group: right, tab: q.active, axis: .Vertical })
@@ -374,36 +357,35 @@ test "one click splits any tab" {
 
 fn drag(kind: ui.DragKind, x: f32, y: f32) -> ui.DragEvent { ui.DragEvent { kind, x, y, start_x: 0.0, start_y: 0.0, dx: x, dy: y, rect: ui.Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 } } }
 
-test "a dragged tab lands where it was let go" {
+test "a dragged pane or row lands where it was let go" {
     let a = with_tabs(2)
     a.areas[a.at].open(unit_of("skill"), .Some(.Horizontal))
     let .Some((g, tab)) = a.areas[a.at].find(.Web { key: 2 }) else { assert false; return }
     let r = a.rect_of(holding(a.areas[a.at], unit_of("skill")))
-    // A press that hardly moves only picks the tab.
+    // A press that hardly moves only picks the pane.
     send(mut a, .DragTab { group: g, tab, ev: drag(.Start, 0.0, 0.0) })
     send(mut a, .DragTab { group: g, tab, ev: drag(.Move, 2.0, 2.0) })
     send(mut a, .DragTab { group: g, tab, ev: drag(.End, 2.0, 2.0) })
-    assert views_here(a) == "things web1 [web2] | [skill]" && a.drag is .None
+    assert views_here(a) == "[web2] | [skill]" && a.drag is .None
     // On the bottom edge it takes that half.
     send(mut a, .DragTab { group: g, tab, ev: drag(.Start, 0.0, 0.0) })
     send(mut a, .DragTab { group: g, tab, ev: drag(.Move, r.x + r.w / 2.0, r.h - 10.0) })
     assert a.drag is .Some(d) && a.drop_at(d) is .Some(to) && to.axis == .Some(Axis.Vertical) && !to.before
     send(mut a, .DragTab { group: g, tab, ev: drag(.End, 0.0, 0.0) })
-    assert views_here(a) == "things [web1] | [skill] | [web2]"
-    // On the tabs it joins them.
-    let .Some((from, web)) = a.areas[a.at].find(.Web { key: 1 }) else { assert false; return }
-    send(mut a, .DragTab { group: from, tab: web, ev: drag(.Start, 0.0, 0.0) })
-    send(mut a, .DragTab { group: from, tab: web, ev: drag(.Move, r.x + 30.0, 10.0) })
-    send(mut a, .DragTab { group: from, tab: web, ev: drag(.End, 0.0, 0.0) })
-    assert views_here(a) == "[things] | skill [web1] | [web2]"
-    // Out of the window, or given up, it goes nowhere.
-    send(mut a, .DragTab { group: from, tab: web, ev: drag(.Cancel, 0.0, 0.0) })
-    assert a.drop_at(TabDrag { group: from, tab: web, x: -50.0, y: 10.0, moving: true }) is .None
+    assert views_here(a) == "[skill] | [web2]"
+    // A row of the sidebar on the left edge splits there, and its old place goes.
+    let s = a.stage()
+    send(mut a, .DragRow { id: "web-1", ev: drag(.Start, 0.0, 0.0) })
+    send(mut a, .DragRow { id: "web-1", ev: drag(.Move, s.x + 12.0, s.h / 4.0) })
+    send(mut a, .DragRow { id: "web-1", ev: drag(.End, s.x + 12.0, s.h / 4.0) })
+    assert a.areas[a.at].panes().len() == 3 && a.areas[a.at].find(.Web { key: 1 }) is .Some(_) && a.area_ix("web-1") is .None && a.drag is .None
+    // Out of the window it goes nowhere.
+    assert a.drop_at(TabDrag { group: g, tab, x: -50.0, y: 10.0, moving: true }) is .None
 }
 
 test "a dragged line stays under the pointer" {
     let a = demo_app()
-    send(mut a, .Show { view: .Settings })
+    send(mut a, .SplitHere)
     let .Split { id, .. } = a.areas[a.at].root else { assert false; return }
     send(mut a, .DragLine { split: id, at: 0, axis: .Horizontal, total: 1000.0, ev: drag(.Start, 0.0, 0.0) })
     send(mut a, .DragLine { split: id, at: 0, axis: .Horizontal, total: 1000.0, ev: drag(.Move, 900.0, 0.0) })

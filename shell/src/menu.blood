@@ -16,6 +16,12 @@ fn with_mark(mark: Mark, move c: Choice) -> Choice { Choice { mark: .Some(mark.c
 
 fn risky(label: str, move msg: Msg) -> Choice { Choice { label: label.clone(), bad: true, msg: .Some(move msg) } }
 
+/// Where an item goes in the sidebar.
+fn pin_rows(id: str, pinned: bool, favorite: bool, mut out: Vec<Choice>) {
+    out.push(act(if favorite { "Remove from Favorites" } else { "Add to Favorites" }, .Pin { id: id.clone(), on: true, star: .Some(!favorite) }))
+    out.push(act(if pinned { "Unpin" } else { "Pin" }, .Pin { id: id.clone(), on: !pinned }))
+}
+
 /// What a menu offers.
 fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
     let group = m.group
@@ -23,12 +29,28 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
     let out: Vec<Choice> = []
     match m.kind {
         .New => {
-            out.push(with_mark(thing_mark("browser-profile", ""), act("Browser", .AddBrowser { group })))
             // Core can look at a folder on another computer, but a terminal only runs here.
             let far = a.far_device()
-            out.push(with_mark(thing_mark("repo", ""), act("Code", .Add { group, view: .Diff { repo: a.code_dir() } })))
+            if !a.here_thread().is_empty() { out.push(with_mark(thing_mark("repo", ""), act("Code", .Add { group, view: .Diff { repo: a.code_dir() } }))) }
             out.push(with_mark(thing_mark("terminal", ""), if far.is_empty() { act("Terminal", .AddTerminal { group }) } else { Choice { label: "Terminal", note: "This thread works on $far" } }))
-            out.push(with_mark(WORKSPACE_MARK, act("Things", .Add { group, view: .Things { workspace: a.workspace.clone() } })))
+            out.push(with_mark(thing_mark("browser-profile", ""), act("Browser", .AddBrowser { group })))
+            out.push(with_mark(Mark { name: "square-split-horizontal" }, act("Same again", .SplitHere)))
+            // Anything else of the Space. The ones on screen already have a pane.
+            let all = a.favorites()
+            for x in a.pinned() { all.push(x) }
+            for x in a.today() { all.push(x) }
+            let rows: Vec<Choice> = []
+            for x in all {
+                let id = a.item_id(x)
+                if a.group_in(a.at, id) is .Some(_) { continue }
+                let (name, mark) = match x {
+                    .Thread { i } => (a.world.threads[i].title.clone(), driver_mark(a.world.threads[i].driver))
+                    .Thing { i } => { let t = a.world.things[i]; (t.name.clone(), thing_mark(t.kind, t.name, t.id)) }
+                    .Loose { n } => match a.areas[n].current() { .Some(view) => (view_name(a, view), mark_of(a, view)), .None => continue }
+                }
+                rows.push(with_mark(mark, act(name, .OpenBeside { id })))
+            }
+            if !rows.is_empty() { out.push(Choice { label: a.place(a.space), head: true }); for c in rows { out.push(c.clone()) } }
         }
         .Thread => {
             out.push(Choice { label: "New thread", head: true })
@@ -40,6 +62,7 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
         }
         .Workspace => {
             let id = m.workspace
+            if id != a.space { out.push(act("Open", .Pick { id: id.clone() })) }
             out.push(act("New thread", .NewThread { workspace: id.clone(), driver: "" }))
             out.push(act("New Thing", .OpenMenu { menu: Menu { kind: .NewThing, ..m.clone() } }))
             out.push(act("Rename", .RenameWorkspace { id: id.clone() }))
@@ -47,8 +70,27 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
             out.push(act("New sub-workspace", .Name { kind: "workspace", workspace: id.clone() }))
             if !a.world.is_top(id) { out.push(act("Archive", .DeleteWorkspace { id: id.clone() })) }
         }
-        .Tabs => for t in p.tabs { out.push(Choice { label: view_name(a, t.view), on: t.id == p.active, mark: .Some(mark_of(a, t.view)), msg: .Some(.PickTab { group, tab: t.id }) }) }
+        .Spaces => for x in a.world.workspaces { if a.world.is_drawer(x) { continue }
+            let above = if a.is_space(x) { "" } else { a.place(x.parent) }
+            let waits = a.world.threads.any({ s => s.workspace == x.id && needs_you(s) })
+            out.push(Choice { label: x.name.clone(), note: std.text.join([s.clone() for s in [if waits { "Needs you" } else { "" }, if above.is_empty() { "" } else { "In $above" }] if !s.is_empty()], " · "), on: x.id == a.space, mark: .Some(WORKSPACE_MARK), msg: .Some(.PickSpace { id: x.id.clone() }) })
+        }
+        .Parent => if a.naming is .Some(n) {
+            out.push(Choice { label: "None", on: n.parent.is_empty(), msg: .Some(.NameParent { id: "" }) })
+            for x in a.world.workspaces { if !a.world.is_drawer(x) && a.may_change(x.id) { out.push(Choice { label: x.name.clone(), on: x.id == n.parent, mark: .Some(WORKSPACE_MARK), msg: .Some(.NameParent { id: x.id.clone() }) }) } }
+        }
+        .Loose => {
+            out.push(act("Open", .Pick { id: m.about.clone() }))
+            if a.can_keep(m.about) {
+                out.push(act("Pin", .Pin { id: m.about.clone(), on: true }))
+                out.push(act("Add to Favorites", .Pin { id: m.about.clone(), on: true, star: .Some(true) }))
+            }
+            out.push(act("Open in split", .OpenBeside { id: m.about.clone() }))
+            out.push(act("Close", .CloseItem { id: m.about.clone() }))
+        }
         .Row => {
+            if a.may_change(m.thread) && a.world.thread_ix(m.thread) is .Some(i) { pin_rows(m.thread, a.world.threads[i].pinned, a.world.threads[i].favorite, mut out) }
+            out.push(act("Open in split", .OpenBeside { id: m.thread.clone() }))
             if a.may_change(m.thread) {
                 out.push(act("Rename", .Rename { thread: m.thread.clone() }))
                 out.push(act("Share", .Share { target: m.thread.clone() }))
@@ -63,7 +105,9 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
         }
         .Message => for x in a.message_rows(m.thread, m.about) { out.push(x.clone()) }
         .Thing => {
+            if a.may_change(m.about) && a.world.thing_ix(m.about) is .Some(i) { pin_rows(m.about, a.world.things[i].pinned, a.world.things[i].favorite, mut out) }
             out.push(act("Open", .OpenThing { id: m.about.clone() }))
+            out.push(act("Open in split", .OpenBeside { id: m.about.clone() }))
             // Someone who can't change it still gets to read what it is.
             out.push(act(if a.may_change(m.about) { "Edit" } else { "View" }, .EditThing { id: m.about.clone() }))
             if a.may_change(m.about) {
@@ -132,13 +176,16 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
                 }
             }
             if t.view is .BloodUi { key } { out.push(act("Reload", .BloodReload { key })) }
-            if !t.pinned { out.push(act("Close tab", .CloseTab { group, tab })) }
-            if p.tabs.len() > 1 { out.push(act("Close other tabs", .CloseOthers { group, tab })) }
+            if a.areas[a.at].panes().len() > 1 { out.push(act("Close pane", .CloseTab { group, tab })) } else if is_loose(a.areas[a.at].owner) { out.push(act("Close", .CloseHere)) }
             if t.view is .Chat { thread } && a.may_change(thread) { out.push(act("Archive", .Archive { thread: thread.clone() })) }
             if t.view is .Unit { thing } && a.may_change(thing) { out.push(act("Archive", .DeleteThing { id: thing.clone() })) }
             if t.view is .Things { workspace } && !a.world.is_top(workspace) && a.may_change(workspace) { out.push(act("Archive workspace", .DeleteWorkspace { id: workspace.clone() })) }
         }
-        .NewThing => for (kind, label) in NEW_THINGS { out.push(with_mark(thing_mark(kind, ""), act(label, .Name { kind: kind.clone(), workspace: m.workspace.clone() }))) }
+        .NewThing => {
+            out.push(with_mark(thing_mark("browser-profile", ""), act("Browser tab", .BrowserHere)))
+            out.push(with_mark(thing_mark("terminal", ""), act("Terminal", .NewTerminal)))
+            for (kind, label) in NEW_THINGS { out.push(with_mark(thing_mark(kind, ""), act(label, .Name { kind: kind.clone(), workspace: m.workspace.clone() }))) }
+        }
         .Archived => {
             out.push(act("Open", .OpenArchived { id: m.about.clone() }))
             if a.gone(m.about) is .Some(x) && a.may_change(x.workspace) { out.push(act("Restore", .Unarchive { id: m.about.clone(), open: false })) }
@@ -290,7 +337,7 @@ fn draw_menu(a: App, mut v: ui.View<Msg>, m: Menu) {
     let extra = if finds { FOLDER_H } else if m.kind != .Folder { 0.0 } else if a.folder_problem.is_empty() { FOLDER_H } else { FOLDER_H + 20.0 }
     let all: f32 = 10.0 + extra
     for x in rows { all += choice_h(x) }
-    let start = m.y ?? r.y + BAND_H + 2.0
+    let start = m.y ?? r.y + a.band() + 2.0
     let tall = menu_tall(all, start, m.up, a.h)
     let x = std.num.clamp(m.x, 4.0, std.num.max(a.w - w - 4.0, 4.0))
     let y = std.num.max(std.num.min(if m.up { start - tall } else { start }, a.h - tall - 4.0), 4.0)

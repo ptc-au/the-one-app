@@ -227,6 +227,8 @@ fn unit(a: App, mut v: ui.View<Msg>, id: str) {
             v.row("new", ui.Box { w: .Fill, h: button_h(v, BUTTON_H) }) { mut v => wide_button(mut v, "New thread in this repo", .Main, .NewIn { thing: id.clone() }) }
             v.spacer("new-gap", px(1.0), px(16.0))
         }
+        // A widget is what it shows.
+        for k in 0..a.world.widgets.len() { if a.world.widgets[k].id == id { card(mut v, a, k, a.w - SIDE * 2.0); return } }
         let rows = a.facts_of(t)
         if rows.is_empty() && t.kind != "device-service" { none_yet(mut v, if t.kind == "file" { "No preview on iPhone" } else { "Nothing to show here" }); return }
         let card = v.style(ui.Style { radius: CARD, bg: .Some(tone(BAND)), pad: ui.Insets.xy(CARD, 0.0) })
@@ -249,6 +251,9 @@ fn App.facts_of(a: App, t: Thing) -> Vec<(str, str)> {
     let out: Vec<(str, str)> = []
     if !t.device.is_empty() && t.kind != "device-service" { out.push(("Device", a.world.device_name(t.device))) }
     for x in t.facts() { out.push(x.clone()) }
+    if t.private { out.push(("Value", "Hidden")) }
+    // One that says nothing about itself still belongs somewhere. What is mostly text is just empty then.
+    if out.is_empty() && !["file", "agents-md", "agent-skill", "device-service"].any({ k => k == t.kind }) { out.push(("Workspace", a.world.path(t.workspace))) }
     out
 }
 

@@ -102,7 +102,6 @@ test "a workspace keeps New, Rename and Delete in the menu of its bar" {
         let t = Host.open("")
         t.send(ui.engine.EV_RESIZE, 390 * 16, 1600 * 16, "")
         assert t.world("{\"host\":{\"favicons\":[\"gh\"]}}") && t.world(SNAPSHOT)
-        t.tap("Other workspaces (2)")
         t.tap("Claims")
         assert !t.shows("Rename workspace") && !t.shows("Delete workspace") && !t.shows("New workspace") && t.shows("Shared with (2)")
         let (x, y, w, _) = t.place("Workspace options")
@@ -430,16 +429,16 @@ test "a finger that stays on a thread's row can rename or archive it" {
         for page in ["", "Home"] {
             let t = Host.team()
             if !page.is_empty() { t.tap(page) }
-            t.holds("Read me", "Read me", ["Rename", "Archive"], 0)
+            t.holds("Read me", "Read me", ["Pin", "Add to Favorites", "Rename", "Archive"], 2)
             assert t.shows("Rename thread") && t.draft() == "Read me" && t.field().contains("Thread name")
             t.write("Read us")
             t.send(ui.engine.EV_KEY, KEY_ENTER, 0, "")
             assert t.action() == "{\"action\":\"thread.rename\",\"id\":\"doc\",\"title\":\"Read us\"}" && t.shows("Read us") && !t.shows("Rename thread") && t.field().is_empty()
             // Cancel leaves it, and the sheet for a workspace is not mixed up with it.
-            t.holds("Read us", "Read us", ["Rename", "Archive"], 0)
+            t.holds("Read us", "Read us", ["Pin", "Add to Favorites", "Rename", "Archive"], 2)
             t.tap("Cancel")
             assert t.action().is_empty() && t.shows("Read us")
-            t.holds("Read us", "Read us", ["Rename", "Archive"], 1)
+            t.holds("Read us", "Read us", ["Pin", "Add to Favorites", "Rename", "Archive"], 3)
             assert t.shows("Archived 'Read us'") && t.shows("Undo") && t.action().is_empty() && t.url() == BUMP_URL
             t.tap("Undo")
             assert t.shows("Read us")

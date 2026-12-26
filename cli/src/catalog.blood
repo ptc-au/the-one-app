@@ -101,9 +101,9 @@ fn Work.catalog_json(w: Work, d: Device) -> str {
     json_list(rows)
 }
 
-/// Tells the server which agents are here. It forgets them in a restart, and this device connects again then.
+/// Tells the server which agents are here and which folders they may work in. It forgets them in a restart, and this device connects again then.
 fn Work.send_catalog(mut w: Work, d: Device) needs { Api, std.sys.Clock, std.sys.Stdio } {
     w.is_catalog_sent = true
-    let sent = try post("/relay/catalog", "{\"device_id\":${quoted(d.trust.device_id)},\"catalog\":${w.catalog_json(d)}}")
+    let sent = try post("/relay/catalog", "{\"device_id\":${quoted(d.trust.device_id)},\"catalog\":${w.catalog_json(d)},\"folders\":${json_list([quoted(path) for path in d.open_folders()])}}")
     if sent is .Err(Failure { message }) { log("The server didn't take the list of agents: ${message}") }
 }

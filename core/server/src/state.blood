@@ -57,10 +57,14 @@ priv struct Memory {
     connections: Map<str, u64>,
     /// The agents each device has, as JSON objects.
     catalogs: Map<str, Vec<str>>,
+    /// The folders each device lets agents work in, as it last said.
+    folders: Map<str, Vec<str>>,
     /// Where each thread's agent works, by thread, as its device last said.
     places: Map<str, ThreadPlace>,
     /// The icons of websites that Things point to, by the address of the page.
     icons: Map<str, CachedIcon>,
+    /// When the archive was last cleaned up.
+    purged_at: i64,
 }
 
 /// What the plugins registered when they were loaded. A plugin can keep the others waiting while it calls a website, so
@@ -169,7 +173,9 @@ pub fn AppServer.open(cfg: ServerConfig) -> AppServer needs { Base } fails { Sta
             }
         }
         let cfg = ServerConfig { dev_user_email: open_owner(mut store, cfg)?, ..cfg.clone() }
-        let memory = Memory { challenges: Map.new(), challenge_key: one.core.crypto.random_bytes(one.core.crypto.AEAD_KEY_LEN), used_challenges: Map.new(), answered: Map.new(), pages: Map.new(), layouts: Map.new(), drawing: Map.new(), types: Map.new(), seen_nonces: Map.new(), google_client: .None, public_url: "", fonts_dir: "", blood_tools: BloodTools {}, events: [], loaded: Loaded { registry: one.core.plugin_host.Registry.new(), names: Map.new(), plugins_json: "{\"plugins\":[],\"problems\":[]}" }, live: Map.new(), handed: Map.new(), connections: Map.new(), catalogs: Map.new(), places: Map.new(), icons: Map.new() }
+        // Those from before devices had Things, and those whose person had no workspace to put one in.
+        for u in store.list_users()? { place_devices(mut store, u.id)? }
+        let memory = Memory { challenges: Map.new(), challenge_key: one.core.crypto.random_bytes(one.core.crypto.AEAD_KEY_LEN), used_challenges: Map.new(), answered: Map.new(), pages: Map.new(), layouts: Map.new(), drawing: Map.new(), types: Map.new(), seen_nonces: Map.new(), google_client: .None, public_url: "", fonts_dir: "", blood_tools: BloodTools {}, events: [], loaded: Loaded { registry: one.core.plugin_host.Registry.new(), names: Map.new(), plugins_json: "{\"plugins\":[],\"problems\":[]}" }, live: Map.new(), handed: Map.new(), connections: Map.new(), catalogs: Map.new(), folders: Map.new(), places: Map.new(), icons: Map.new(), purged_at: 0 }
         let replies = std.sync.Shared.new_mutex(PendingReplies { waits: Map.new() })
         let plugins = Plugins.new()
         AppServer {

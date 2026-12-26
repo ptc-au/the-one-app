@@ -761,7 +761,7 @@ fn composer(a: App, mut v: ui.View<Msg>, s: Thread, chat: Chat, group: u64, wide
     let sending = !chat.sending.is_empty()
     let asked = quiz_shows(s, chat)
     let carded = !card_of(s, chat).is_empty()
-    let has_keys = a.has_keys(group)
+    let has_keys = a.has_keys(group) && !a.in_secret(group)
     let st = v.style(ui.Style { radius: 14.0, border_w: 1.0, border: .Some(tone(if has_keys { FILL3 } else { RIM })), bg: .Some(tone(BAND)), pad: ui.Insets.all(6.0) })
     v.col("composer", ui.Box { style: st, w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
         let box_w = w - 14.0
@@ -888,7 +888,7 @@ pub fn over_composer(a: App, chat: Chat, r: Rect) -> (f32, f32, f32) {
 /// What the message box is for right now.
 pub fn composer_hint(s: Thread, chat: Chat) -> str {
     if open_quiz(s, chat) is .Some(q) && quiz_shows(s, chat) { return if q.parts[if chat.quiz.id == q.id { chat.quiz.at } else { 0u64 }].options.is_empty() { "Type your answer" } else { "Or answer in your own words" } }
-    if s.is_running() { "Add to the queue" } else { "Message ${driver_label(s.driver)}" }
+    if s.is_running() || s.ask is .Some(_) { "Add to the queue" } else { "Message ${driver_label(s.driver)}" }
 }
 
 /// What to do first when there is no computer.
@@ -941,7 +941,6 @@ pub fn draw_chat(a: App, mut v: ui.View<Msg>, thread: str, group: u64, r: Rect) 
     let id = a.scroll_id(group) ?? ui.Id.none()
     let place = a.scroll_at(id)
     v.col("chat", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
-        if chat.find is .Some(text) && a.holds_find(group) { chat_find(a, mut v, s.id, text, chat.find_at) }
         v.stack("mid", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             let .Some(n) = a.page(thread, w) else { return }
             let page = a.pages[n]
@@ -978,14 +977,14 @@ pub fn draw_chat(a: App, mut v: ui.View<Msg>, thread: str, group: u64, r: Rect) 
         v.col("foot", ui.Box { w: px(wide), h: .Hug, gap: 8.0, pad: ui.Insets { left: 12.0, top: 4.0, right: 12.0, bottom: 12.0 } }) { mut v =>
             let most = card_most(r.h)
             if !a.can_send(s) { read_only(mut v, a, s, wide - 24.0); return }
-            if s.ask is .Some(ask) { ask_card(mut v, a, s, ask, chat.secret, w, a.has_keys(group), chat.find ?? "", chat.spot == CARD) }
+            if s.ask is .Some(ask) { ask_card(mut v, a, s, ask, chat.secret, w, a.in_secret(group), chat.find ?? "", chat.spot == CARD) }
             let open: Vec<u64> = []
             for n in 0..s.approvals.len() { if !chat.answered.contains(s.approvals[n].id) { open.push(n) } }
             let cooling = a.now < chat.card_at + CARD_WAIT
             if !open.is_empty() { approval_card(mut v, a, s, s.approvals[open[0]], s.approvals.len() - open.len() + 1, s.approvals.len(), wide - 24.0, most, cooling, chat.spot == CARD) } else if open_quiz(s, chat) is .Some(q) { question_card(mut v, a, s, chat, q, wide - 24.0, most * 0.6, cooling) }
             if !chat.problem.is_empty() { problem_bar(mut v, a, s.id, chat.problem, wide - 24.0) }
-            // While a secret is asked for, its field is the only place to type.
-            if s.ask is .None { composer(a, mut v, s, chat, group, wide, r) }
+            // It stays while a card waits, so there is always a way to add to the queue.
+            composer(a, mut v, s, chat, group, wide, r)
         }
     }
 }
@@ -1018,11 +1017,11 @@ pub fn draw_page(mut v: ui.View<Msg>, a: App, s: Thread, page: Page, w: f32, fro
 }
 
 /// Searches in a chat. It starts at the newest place, and goes up from there.
-fn chat_find(a: App, mut v: ui.View<Msg>, thread: str, text: str, at: u64) {
+fn chat_find(a: App, mut v: ui.View<Msg>, thread: str, text: str, at: u64, w: f32) {
     let n = a.found_in(thread).len()
     let count = if text.trim().is_empty() { "" } else if n == 0 { "Not found" } else { "${std.num.min(at, n - 1) + 1} of $n" }
     let id = thread.clone()
-    find_row(mut v, a, "Find in chat", text, count, .ChatFindStep { thread: id.clone(), older: true }, .ChatFindStep { thread: id.clone(), older: false }, true, .ChatFindOff { thread: id.clone() }) { move text => Msg.ChatFind { thread: id.clone(), text } }
+    find_row(mut v, a, w, "Find in chat", text, count, .ChatFindStep { thread: id.clone(), older: true }, .ChatFindStep { thread: id.clone(), older: false }, true, .ChatFindOff { thread: id.clone() }) { move text => Msg.ChatFind { thread: id.clone(), text } }
 }
 
 /// The block of a page at a height.

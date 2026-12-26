@@ -73,10 +73,11 @@ priv fn read_policy(dir: str) -> Option<PolicyFile> needs { std.sys.Env, std.sys
 /// When policy.json last changed, or 0 when that can't be told.
 priv fn policy_time(dir: str) -> i64 needs { std.sys.Fs } { (std.sys.Fs.stat(std.path.join(dir, POLICY_FILE)) ?? return 0).modified.ns }
 
-/// Reads policy.json again when it changed. One that can't be used changes nothing, and this says why once.
-fn Device.refresh_policy(mut d: Device) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+/// Reads policy.json again when it changed, and says whether it did. One that can't be used changes nothing, and this
+/// says why once.
+fn Device.refresh_policy(mut d: Device) -> bool needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let at = policy_time(d.dir)
-    if at == 0 || at == d.policy_at { return }
+    if at == 0 || at == d.policy_at { return false }
     d.policy_at = at
     match try read_policy(d.dir) {
         .Ok(.Some(p)) => {
@@ -84,10 +85,20 @@ fn Device.refresh_policy(mut d: Device) needs { std.sys.Clock, std.sys.Env, std.
             d.policy.roots = p.roots.clone()
             d.thread_roots = p.thread_roots.clone()
             log("Read policy.json again")
+            true
         },
-        .Ok(.None) => (),
-        .Err(Failure { message }) => log("Still going by the last policy.json that worked: ${message}"),
+        .Ok(.None) => false,
+        .Err(Failure { message }) => { log("Still going by the last policy.json that worked: ${message}"); false },
     }
+}
+
+/// The folders that threads may work in, as policy.json has them, without the one this device makes for itself.
+fn Device.open_folders(d: Device) -> Vec<str> {
+    let out: Vec<str> = []
+    for list in [d.policy.roots.clone(), d.thread_roots.clone()] {
+        for path in list { if path != d.policy.worktree_dir && !out.contains(path) { out.push(path.clone()) } }
+    }
+    out
 }
 
 /// Lets threads work in one more folder, which goes in `thread_roots` of policy.json, so plugins and commands get nothing
@@ -114,11 +125,6 @@ priv fn check_folder(path: str) -> str needs { std.sys.Fs } fails { Failure } {
     let found = std.sys.Fs.stat(real) catch { _ => fail Failure { message: "there is no folder ${path} on this device" } }
     if !(found.kind is .Dir) { fail Failure { message: "${path} isn't a folder" } }
     real
-}
-
-/// Whether `path` is a folder here that only policy.json keeps agents out of.
-fn Device.is_closed(d: Device, path: str) -> bool needs { std.sys.Fs } {
-    (try check_folder(path)) is .Ok(_) && (try d.check_not_secret(path)) is .Ok(_) && (try d.in_folder(path)) is .Err(_)
 }
 
 fn Device.policy_path(d: Device) -> str { std.path.join(d.dir, POLICY_FILE) }
@@ -169,9 +175,6 @@ fn Device.full_folder(d: Device, path: str) -> str {
     if path.len() <= 2 { d.home.clone() } else { std.path.join(d.home, path[2..path.len()].clone()) }
 }
 
-/// What a thread says of a closed folder. The Shell shows a button beside it that opens the folder.
-const NOT_ALLOWED_YET: str = "This folder isn't allowed on this computer yet."
-
 /// This device while it starts a thread in `cwd`: that folder is open too, when policy.json lets threads work there.
 fn Device.in_folder(d: Device, cwd: str) -> Device needs { std.sys.Fs } fails { Failure } {
     let _ = check_folder(cwd)?
@@ -183,7 +186,9 @@ fn Device.in_folder(d: Device, cwd: str) -> Device needs { std.sys.Fs } fails { 
         here.policy.roots.push(cwd.clone())
         return here
     }
-    fail Failure { message: NOT_ALLOWED_YET.clone() }
+    // Nobody can allow a folder with keys from the Shell, so say that and not that it isn't allowed yet.
+    d.check_not_secret(cwd)?
+    fail Failure { message: one.core.device_link.FOLDER_NOT_ALLOWED.clone() }
 }
 
 /// Fails for a folder with keys or sign-ins in it, and for one that has such a folder inside. The home folder itself is

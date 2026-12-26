@@ -413,6 +413,19 @@ test "nobody can hook sign-in, grants or encryption" {
     }
 }
 
+test "no plugin registers a type of Core's, except that the plugin called device describes devices" {
+    for (id, type_id) in [("sly", "device"), ("sly", "workspace"), ("device", "user"), ("workspace", "workspace"), ("device", "device")] {
+        provide { std.sys.MemFs, std.sys.Clock.Live, TestSecrets, TestStore(), http.Client.Stub(no_routes()), one.core.crypto.Sodium } {
+            write_plugin(id, "", "export function setup(ctx) { ctx.thing.register({ type_id: '${type_id}', title: 'X', is_workspace: false, leaf: true, permissions: [], config_schema: {}, tools: [], methods: {} }) }")
+            let host = load_all()?
+            match host.state(id)? {
+                .Failed { reason } => assert !(id == DESCRIBED_TYPE && type_id == DESCRIBED_TYPE) && reason.contains("belongs to Core"),
+                state => assert id == DESCRIBED_TYPE && type_id == DESCRIBED_TYPE && state is .Running,
+            }
+        }
+    }
+}
+
 test "turning a plugin off stops what needs it" {
     provide { std.sys.MemFs, std.sys.Clock.Live, TestSecrets, TestStore(), http.Client.Stub(no_routes()), one.core.crypto.Sodium } {
         let say = "export function setup(ctx) { ctx.tool.register({ name: 'NAME', permission: 'viewer', handler: () => 'VALUE' }) }"

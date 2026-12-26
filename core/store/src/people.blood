@@ -207,6 +207,10 @@ pub fn Store.list_roles_of(mut s: Store, party: Party) -> Vec<RoleRow> needs { s
 
 // Devices
 
+/// The type of the Things that stand for devices. Such a Thing has the id of its device and says which workspace that's in.
+/// Everything else about the device is only in `devices`, so nobody can change it by editing the Thing.
+pub const DEVICE: str = "device"
+
 /// Keys are hex: Ed25519 for `pub_sign_key` and X-Wing for `pub_box_key`. `status` is `pending`, `active` or `revoked`.
 @derive(std.Eq, std.Show, std.Json)
 pub struct Device {
@@ -231,6 +235,8 @@ pub struct NewDevice {
     pub_sign_key: str,
     pub_box_key: str,
     trusted_signers_json: str = "[]",
+    /// Where its Thing goes. Without one it gets no Thing until `place_device`.
+    workspace_id: Option<str> = .None,
 }
 
 priv const DEVICE_COLS: str = "id, user_id, name, os, arch, pub_sign_key, pub_box_key, trusted_signers_json, last_seen, status, created_at"
@@ -259,11 +265,35 @@ priv fn is_key(hex: str, len: u64) -> bool {
 pub fn Store.create_device(mut s: Store, new: NewDevice) -> Device needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { StoreError } {
     if !is_key(new.pub_sign_key, one.core.crypto.SIGN_PUBLIC_LEN) || !is_key(new.pub_box_key, one.core.crypto.BOX_PK_LEN) { fail .Invalid }
     let id = new_id()
+    begin(mut s)?
+    errdefer rollback(mut s)
     let _ = write(mut s, "INSERT INTO devices($DEVICE_COLS) VALUES(?,?,?,?,?,?,?,?,NULL,'pending',?)", [
         txt(id), txt(new.user_id), txt(new.name), txt(new.os), txt(new.arch), txt(new.pub_sign_key), txt(new.pub_box_key),
         txt(new.trusted_signers_json), int(now_ms()),
     ])?
-    s.get_device(id)?
+    let made = s.get_device(id)?
+    if new.workspace_id is .Some(w) { add_device_thing(mut s, made, w)? }
+    commit(mut s)?
+    made
+}
+
+/// Makes the Thing of a device that has none yet. A revoked device doesn't get one.
+pub fn Store.place_device(mut s: Store, id: str, workspace_id: str) needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    begin(mut s)?
+    errdefer rollback(mut s)
+    let d = s.get_device(id)?
+    if d.status == "revoked" { fail .Invalid }
+    add_device_thing(mut s, d, workspace_id)?
+    commit(mut s)?
+}
+
+/// The person whose device it is gets the admin role on its Thing, so they see it wherever it's moved.
+priv fn add_device_thing(mut s: Store, d: Device, workspace_id: str) needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let now = now_ms()
+    let _ = write(mut s, "INSERT INTO things(id, workspace_id, thing_type, name, config_toml, data_json, revision, created_at, updated_at) VALUES(?,?,?,?,'','{}',1,?,?)",
+        [txt(d.id), txt(workspace_id), txt(DEVICE), txt(d.name), int(now), int(now)])?
+    record_revision(mut s, d.id, d.user_id, now)?
+    s.set_role(.Thing, d.id, Party.user(d.user_id), "admin")?
 }
 
 pub fn Store.get_device(mut s: Store, id: str) -> Device needs { std.sys.Fs } fails { StoreError } {
@@ -276,25 +306,26 @@ pub fn Store.list_devices(mut s: Store, user_id: str) -> Vec<Device> needs { std
     devices_of(select(mut s, "SELECT $DEVICE_COLS FROM devices WHERE user_id = ? ORDER BY id", [txt(user_id)])?)
 }
 
-/// Revoking a device also signs it out.
-pub fn Store.set_device_status(mut s: Store, id: str, status: str) needs { std.sys.Fs } fails { StoreError } {
+/// Revoking a device also signs it out and archives its Thing.
+pub fn Store.set_device_status(mut s: Store, id: str, status: str) needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     begin(mut s)?
     errdefer rollback(mut s)
     write_one(mut s, "UPDATE devices SET status = ? WHERE id = ?", [txt(status), txt(id)])?
-    if status == "revoked" { s.sign_out_device(id, "")? }
+    if status == "revoked" { s.end_device(id, "")? }
     commit(mut s)?
 }
 
 /// Revokes a device for someone who does it with `token`, which keeps working. Every other sign-in used on it ends.
-pub fn Store.revoke_device(mut s: Store, id: str, token: str) needs { std.sys.Fs, one.core.crypto.Sodium } fails { StoreError } {
+pub fn Store.revoke_device(mut s: Store, id: str, token: str) needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { StoreError } {
     begin(mut s)?
     errdefer rollback(mut s)
     write_one(mut s, "UPDATE devices SET status = 'revoked' WHERE id = ?", [txt(id)])?
-    s.sign_out_device(id, token_hash(token))?
+    s.end_device(id, token_hash(token))?
     commit(mut s)?
 }
 
-priv fn Store.sign_out_device(mut s: Store, id: str, kept_hash: str) needs { std.sys.Fs } fails { StoreError } {
+priv fn Store.end_device(mut s: Store, id: str, kept_hash: str) needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let _ = write(mut s, "UPDATE things SET archived_at = ? WHERE id = ? AND archived_at IS NULL", [int(now_ms()), txt(id)])?
     let _ = write(mut s, "DELETE FROM auth_sessions WHERE token_hash <> ? AND (device_id = ? OR token_hash IN (SELECT token_hash FROM auth_session_devices WHERE device_id = ?))",
         [txt(kept_hash), txt(id), txt(id)])?
 }

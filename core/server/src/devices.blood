@@ -7,16 +7,21 @@ namespace one.core.server
 priv const MAX_PENDING: u64 = 10
 
 /// `POST /api/devices/enroll`: asks for a device to be let in. It stays `pending`, and can do nothing,
-/// until the network's owner approves it.
+/// until the network's owner approves it. Its Thing goes in `workspace`, or without one in the person's `home_of`.
 pub fn Core.enroll_device(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
     let who = c.signed_in(req)?
     need_person(who)?
     let body = body_object(req)?
+    let asked = maybe_text_at(body, "workspace")? ?? ""
+    let into: Option<str> = if asked.is_empty() { try { home_of(mut c.store, who.user_id)? } catch { e => fail store_fault(e) } } else {
+        .Some(c.need_folder(who.caller, asked, c.role_to_add(one.core.store.DEVICE, asked)?)?.id.clone())
+    }
     let new = one.core.store.NewDevice {
+        workspace_id: into.clone(),
         user_id: who.user_id.clone(), name: need_text(body, "name")?.trim(), os: need_text(body, "os")?, arch: text_or(body, "arch", ""),
         pub_sign_key: need_text(body, "sign_key")?, pub_box_key: need_text(body, "box_key")?,
     }
-    if new.name.is_empty() { fail bad_request("the device needs a name") }
+    new.name = clean_name(new.name)?
     c.need_free_name(new.name, "")?
     let waiting = [d.id.clone() for d in try { c.store.list_devices(who.user_id)? } catch { e => fail store_fault(e) } if d.status == "pending"].len()
     if waiting >= MAX_PENDING { fail Fault { status: 429, message: "you already have ${MAX_PENDING} devices waiting for approval: approve or remove some first" } }
@@ -26,6 +31,7 @@ pub fn Core.enroll_device(mut c: Core, req: http.Request) -> http.Response needs
     }
     c.sign_in_on(who, d.id)?
     c.audit(who.caller, "device.enroll", d.id)?
+    if into.is_some() { c.announce(who.caller, "thing.created", d.id, one.core.store.DEVICE, []) }
     // Messages that waited for it say what they wait for now.
     c.send_waiting()?
     json_ok("{\"id\":${quoted(d.id)},\"status\":${quoted(d.status)},\"fingerprint\":${quoted(fingerprint(d))}}")
@@ -41,7 +47,7 @@ priv fn Core.sign_in_on(mut c: Core, who: Who, device_id: str) needs { Base } fa
 
 /// Fails when an approved device other than `id` has this name, whoever it belongs to. An id can't be a name either, because
 /// settings may have either one.
-priv fn Core.need_free_name(mut c: Core, name: str, id: str) needs { std.sys.Fs } fails { Fault } {
+pub fn Core.need_free_name(mut c: Core, name: str, id: str) needs { std.sys.Fs } fails { Fault } {
     let taken = conflict("there already is a device called '${name}': pick another name, or revoke that one first")
     try {
         for u in c.store.list_users()? {
@@ -77,11 +83,107 @@ pub fn Core.devices_seen(mut c: Core, who: Who) -> Vec<(one.core.store.Device, s
     } catch { e => fail store_fault(e) }
 }
 
-/// `GET /api/devices`, with the ones that wait for approval and the revoked ones.
+// --- A device as a Thing in a workspace ---
+
+/// Any device by its id, also one that waits for approval or was revoked.
+pub fn Core.known_device(mut c: Core, id: str) -> Option<one.core.store.Device> needs { std.sys.Fs } fails { Fault } {
+    try { .Some(c.store.get_device(id)?) } catch {
+        one.core.store.StoreError.NotFound => .None,
+        e => fail store_fault(e),
+    }
+}
+
+/// The workspace that a person's new devices go in: the highest one where they may add Things, and the oldest of those.
+priv fn home_of(mut store: one.core.store.Store, user_id: str) -> Option<str> needs { std.sys.Fs } fails { one.core.store.StoreError } {
+    let caller = one.core.world.Caller.User { user_id: user_id.clone() }
+    let roles = one.core.world.visible_roles(mut store, caller)?
+    let best: Option<one.core.store.Workspace> = .None
+    for w in one.core.world.visible_workspaces(mut store, caller)? {
+        if w.kind != PLAIN_WORKSPACE || w.leaf || (roles.lookup(w.id) ?? .None) < .Member { continue }
+        let is_better = match best { .None => true, .Some(b) => {
+            let (depth, most) = (w.path_ids().len(), b.path_ids().len())
+            depth < most || (depth == most && w.created_at < b.created_at)
+        } }
+        if is_better { best = .Some(w.clone()) }
+    }
+    match best { .Some(w) => .Some(w.id.clone()), .None => .None }
+}
+
+/// Makes the Things that this person's devices don't have yet, if there is a workspace for them.
+priv fn place_devices(mut store: one.core.store.Store, user_id: str) needs { std.sys.Fs, std.sys.Clock } fails { one.core.store.StoreError } {
+    for d in store.list_devices(user_id)? {
+        if d.status == "revoked" || (try store.get_thing(d.id)) is .Ok(_) { continue }
+        let .Some(home) = home_of(mut store, user_id)? else { return }
+        store.place_device(d.id, home)?
+    }
+}
+
+/// What plugins and settings get to see of a device in the `data_json` of its Thing. It's read from `devices` each time
+/// and never saved.
+pub fn Core.device_data(mut c: Core, t: one.core.store.Thing) -> str needs { std.sys.Fs } fails { Fault } {
+    if t.thing_type != one.core.store.DEVICE { return t.data_json.clone() }
+    match c.known_device(t.id)? {
+        .Some(d) => "{\"os\":${quoted(d.os)},\"arch\":${quoted(d.arch)},\"status\":${quoted(d.status)}}",
+        .None => "{}",
+    }
+}
+
+/// Fails unless the caller has a say over the device behind `n`: the person whose device it is, or the network's owner. A
+/// role in the workspace it's in is not enough, and an agent never has one.
+pub fn Core.need_device_say(mut c: Core, caller: one.core.world.Caller, n: Node) needs { std.sys.Fs } fails { Fault } {
+    let .Some(d) = c.known_device(n.id)? else { return }
+    let may = match caller { .Server => true, .Agent { .. } => false, .User { user_id } => d.user_id == user_id || c.is_network_owner(caller)? }
+    if !may { fail forbidden("only the person whose device '${n.title}' is, or the network's owner, can change it") }
+}
+
+/// The devices for work in `workspace`: those in it and in the workspaces above, as far as this person sees them. A private
+/// workspace gets nothing of other people from above. Their own devices they also have when these are in their
+/// `home_of`, or in no workspace.
+pub fn Core.devices_for(mut c: Core, user_id: str, workspace: str) -> Vec<one.core.store.Device> needs { std.sys.Fs } fails { Fault } {
+    let (open, closed): (Vec<str>, Vec<str>) = ([], [])
+    let is_cut = false
+    let at: Option<str> = .Some(workspace.clone())
+    while at is .Some(here) {
+        let w = try { c.store.get_workspace(here)? } catch { e => fail store_fault(e) }
+        if is_cut { closed.push(w.id.clone()) } else { open.push(w.id.clone()) }
+        is_cut = is_cut || w.is_private
+        at = w.parent_id.clone()
+    }
+    let out: Vec<one.core.store.Device> = []
+    for d in try { c.store.list_devices(user_id)? } catch { e => fail store_fault(e) } {
+        if d.status == "revoked" { continue }
+        let place = match c.node(d.id)? { .Some(n) => n.parent_id.clone() ?? "", .None => "" }
+        let is_home = place.is_empty() || try { home_of(mut c.store, user_id)? } catch { e => fail store_fault(e) } == .Some(place.clone())
+        if is_home || open.contains(place) || closed.contains(place) { out.push(d.clone()) }
+    }
+    for n in c.list(.User { user_id: user_id.clone() }, .None, .Some(one.core.store.DEVICE.clone()))? {
+        if open.contains(n.parent_id ?? "") && c.known_device(n.id)? is .Some(d) && d.user_id != user_id && d.status != "revoked" { out.push(d) }
+    }
+    out
+}
+
+/// What a snapshot says of the device behind a Thing, as JSON members after a comma. Its folders are only for those who
+/// have a say over it.
+pub fn Core.device_members(mut c: Core, who: Who, id: str) -> str needs { Base } fails { Fault } {
+    let .Some(d) = c.known_device(id)? else { return "" }
+    let is_owner = d.user_id == who.user_id && !(who.caller is .Agent { .. })
+    let folders = if is_owner || c.is_network_owner(who.caller)? { c.memory.folders.lookup(id) ?? [] } else { [] }
+    let drivers = [text_or(object_of(a), "driver", "") for a in c.memory.catalogs.lookup(id) ?? [] if bool_at(object_of(a), "ready") ?? true]
+    ",\"device_id\":${quoted(id)},\"os\":${quoted(d.os)},\"arch\":${quoted(d.arch)},\"status\":${quoted(d.status)},\"online\":${d.status == "active" && c.is_online(id)},\"fingerprint\":${quoted(fingerprint(d))},\"drivers\":${json_list([quoted(name) for name in drivers])},\"folders\":${json_list([quoted(path) for path in folders])},\"is_owner\":${is_owner}"
+}
+
+/// `GET /api/devices`, with the ones that wait for approval and the revoked ones. With `?workspace=<id>` it's what
+/// `devices_for` has there.
 pub fn Core.list_devices(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
     let who = c.signed_in(req)?
     let out: Vec<str> = []
-    for (d, user) in c.devices_seen(who)? {
+    let found: Vec<(one.core.store.Device, str)> = []
+    if query_value(req, "workspace") is .Some(place) {
+        let w = c.need(who.caller, place, .Viewer)?
+        if !w.is_workspace { fail bad_request("'${w.title}' is not a workspace") }
+        for d in c.devices_for(who.user_id, w.id)? { found.push((d.clone(), c.party_name(one.core.store.Party.user(d.user_id))?.0)) }
+    } else { found = c.devices_seen(who)? }
+    for (d, user) in found {
         out.push("{\"id\":${quoted(d.id)},\"name\":${quoted(d.name)},\"user\":${quoted(user)},\"os\":${quoted(d.os)},\"arch\":${quoted(d.arch)},\"status\":${quoted(d.status)},\"online\":${c.is_online(d.id)},\"pub_sign_key\":${quoted(d.pub_sign_key)},\"pub_box_key\":${quoted(d.pub_box_key)},\"fingerprint\":${quoted(fingerprint(d))},\"last_seen\":${std.json.encode<Option<i64>>(d.last_seen)}}")
     }
     json_ok("{\"devices\":${json_list(out)}}")
@@ -100,13 +202,29 @@ pub fn Core.decide_device(mut c: Core, who: Who, id: str, approve: bool) needs {
     if !is_owner && d.user_id != who.user_id { fail not_found("there is no grant '${id}'") }
     if approve && !is_owner { fail forbidden("only the network's owner can approve a device") }
     if approve && d.status == "revoked" { fail conflict("this device was revoked: enroll it again") }
+    if !approve { return c.revoke(who.caller, who.token, d)? }
     // Two can ask for the same name before either is approved.
-    if approve { c.need_free_name(d.name, d.id)? }
-    try { if approve { c.store.set_device_status(id, "active")? } else { c.store.revoke_device(id, who.token)? } } catch { e => fail store_fault(e) }
-    if approve { c.hub.enroll(id) } else { c.hub.remove(id); let _ = c.memory.connections.remove(id) }
-    c.audit(who.caller, if approve { "grant.approve" } else { "grant.revoke" }, id)?
+    c.need_free_name(d.name, d.id)?
+    try {
+        c.store.set_device_status(id, "active")?
+        place_devices(mut c.store, d.user_id)?
+    } catch { e => fail store_fault(e) }
+    c.hub.enroll(id)
+    c.audit(who.caller, "grant.approve", id)?
+    c.announce(who.caller, "thing.updated", id, one.core.store.DEVICE, ["status"])
     // The device is in by now, so a thread that can't move must not make this look refused.
-    if approve { c.adopt_starters(d) }
+    c.adopt_starters(d)
+    let _ = try c.send_waiting()
+}
+
+/// Shuts a device out for good and archives its Thing, for a caller who was found to be allowed to. The sign-in with `token`
+/// stays.
+pub fn Core.revoke(mut c: Core, caller: one.core.world.Caller, token: str, d: one.core.store.Device) needs { Base } fails { Fault } {
+    try { c.store.revoke_device(d.id, token)? } catch { e => fail store_fault(e) }
+    c.hub.remove(d.id)
+    let _ = c.memory.connections.remove(d.id)
+    c.audit(caller, "grant.revoke", d.id)?
+    if d.status != "revoked" { c.announce(caller, "thing.deleted", d.id, one.core.store.DEVICE, []) }
     let _ = try c.send_waiting()
 }
 
@@ -127,6 +245,7 @@ priv fn Core.adopt_starter(mut c: Core, n: Node, d: one.core.store.Device) needs
     if !n.is_workspace || !c.runs_agents(n.type_id) || text_or(n.config(), "device", "") != STARTER_DEVICE { return }
     let caller = one.core.world.Caller.User { user_id: d.user_id.clone() }
     if c.role(caller, n.id)? < .Editor || !c.is_only_from(n, d.user_id)? { return }
+    if !c.devices_for(d.user_id, n.id)?.any({ near => near.id == d.id }) { return }
     let next = c.changed_config(n, object_of("{\"device\":${quoted(d.id)}}"))?
     c.store_config(caller, n, next.config_toml, next.data_json, .None, ["device"])?
     c.send_next(n.id)?

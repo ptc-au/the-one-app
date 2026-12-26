@@ -1,0 +1,253 @@
+/// The sidebar as tabs: its three zones, the Spaces under it, and what is split beside an item.
+namespace one.shell
+
+fn ids_of(a: App, all: Vec<Item>) -> str { std.text.join([a.item_id(x) for x in all], " ") }
+
+test "favorites are tiles, pinned rows are above the line, and the rest is under Today" {
+    let a = live_app()
+    assert a.space == "one" && ids_of(a, a.favorites()) == "gh builds builds-db"
+    assert ids_of(a, a.pinned()).starts_with("s5 claims-app repo term ") && ids_of(a, a.today()) == "s1 s2 s6 s7"
+    for id in ["gh", "builds", "builds-db"] { assert place_of(a, tile_of(a, id)) is .Some(r) && r.h == TILE_H }
+    let top = place_of(a, tile_of(a, "gh")) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    let r = places(a, [row_id("thing-repo"), row_id("today"), row_id("thread-s1")], draw_main)
+    assert top.y < r[0].y && r[0].y < r[1].y && r[1].y < r[2].y
+    // An older Core says nothing of pins: threads start under Today, and Things above it.
+    let w = try { World.parse("{\"workspaces\":[],\"threads\":[{\"id\":\"a\"}],\"things\":[{\"id\":\"b\",\"type_id\":\"link\"}]}")? } catch { Failure { .. } => World {} }
+    assert !w.threads[0].pinned && !w.threads[0].favorite && w.things[0].pinned && !w.things[0].favorite
+}
+
+test "tiles are two to four in a row" {
+    assert tile_columns(1) == 2 && tile_columns(2) == 2 && tile_columns(3) == 3 && tile_columns(4) == 4 && tile_columns(9) <= 4
+}
+
+test "pinning shows at once, and goes back when Core says no" {
+    let a = live_app()
+    send(mut a, .Pin { id: "s1", on: true })
+    assert sent(a) == "{\"action\":\"thread.pin\",\"id\":\"s1\",\"pinned\":true}\n" && ids_of(a, a.pinned()).contains("s1")
+    a.answered("thread.pin", "s1", "You can't do that here.", "")
+    assert !ids_of(a, a.pinned()).contains("s1") && ids_of(a, a.today()).contains("s1") && a.notice.contains("You can't do that here.")
+    a.todo = []
+    send(mut a, .Pin { id: "repo", on: true, star: .Some(true) })
+    assert sent(a) == "{\"action\":\"thing.pin\",\"id\":\"repo\",\"pinned\":true,\"favorite\":true}\n" && ids_of(a, a.favorites()).contains("repo")
+    a.answered("thing.pin", "repo", "", "")
+    assert ids_of(a, a.favorites()).contains("repo")
+    // Unpinned it is no favorite any more either.
+    send(mut a, .Pin { id: "repo", on: false })
+    assert ids_of(a, a.today()).contains("repo") && !ids_of(a, a.favorites()).contains("repo")
+}
+
+fn labels(a: App, m: Menu) -> str { std.text.join([x.label.clone() for x in menu_rows(a, m, a.areas[a.at].panes()[0])], " · ") }
+
+test "every row can be pinned, split, renamed and archived from its menu" {
+    let a = live_app()
+    let thread = labels(a, Menu { kind: .Row, group: 1, thread: "s1" })
+    for x in ["Pin", "Add to Favorites", "Open in split", "Rename", "Archive"] { assert thread.contains(x) }
+    let tile = labels(a, Menu { kind: .Thing, group: 1, about: "gh" })
+    for x in ["Remove from Favorites", "Unpin", "Archive"] { assert tile.contains(x) }
+}
+
+test "Clear archives what is idle under Today, and can be undone" {
+    let a = live_app()
+    // s1 and s2 wait for the person, so they stay.
+    assert std.text.join(a.clearable(), " ") == "s6 s7"
+    provide { ui.WindowHost } { host_press(mut a, row_id("today").child("end").child("clear")) }
+    assert sent(a) == "{\"action\":\"workspace.clear_today\",\"id\":\"one\"}\n" && a.undo is .Some(u) && u.word() == "Cleared"
+    a.todo = []
+    take_action(mut a, "workspace.clear_today", "one", 200, "{\"ok\":true,\"archived_ids\":[\"s6\"]}")
+    assert a.undo is .Some(x) && x.ids == ["s6"] && x.title == "1 item"
+    send(mut a, .UndoLast)
+    assert sent(a).contains("\"thread.unarchive\",\"id\":\"s6\"") && !sent(a).contains("s7")
+    // With nothing idle there is nothing to clear.
+    let b = live_app()
+    for s in mut b.world.threads { s.pinned = true }
+    assert b.clearable().is_empty() && place_of(b, row_id("today").child("end").child("clear")) is .None
+}
+
+test "the switcher has every Space, and going to one brings back what was open there" {
+    let a = live_app()
+    assert a.spaces() == ["global", "andre", "family", "ptc"] && a.space_of("one") == "ptc" && a.space_of("family") == "family"
+    let foot = ui.key("root").child("frame").child("rail").child("foot")
+    let at = place_of(a, foot.child("space-family"))
+    assert at is .Some(r) && r.y > a.h - 60.0 && place_of(a, foot.child("add")) is .Some(_)
+    provide { ui.WindowHost } { host_press(mut a, foot.child("space-family")) }
+    assert a.space == "family" && place_of(a, row_id("thread-s1")) is .None
+    provide { ui.WindowHost } { host_press(mut a, foot.child("space-ptc")) }
+    assert a.areas[a.at].owner == "s1" && a.space == "one"
+    // Once more shows the whole Space, with its folders.
+    provide { ui.WindowHost } { host_press(mut a, foot.child("space-ptc")) }
+    assert a.folders_in("ptc").len() == 2 && place_of(a, row_id("ws-one")) is .Some(_)
+}
+
+test "a thread that waits in another Space is one press away" {
+    let a = live_app()
+    assert a.space_waits("family") && !a.space_waits("andre")
+    let start = ui.key("root").child("frame").child("rail").child("start")
+    let row = start.child("needs-family")
+    assert place_of(a, row) is .Some(_) && place_of(a, start.child("needs-ptc")) is .None
+    provide { ui.WindowHost } { host_press(mut a, row) }
+    let s = a.world.threads[thread_at(a, a.areas[a.at].owner)].clone()
+    assert a.space == "family" && s.workspace == "family" && needs_you(s)
+    // Now the ones that wait are in the Space it came from.
+    assert place_of(a, row) is .None && a.space_waits("ptc")
+}
+
+test "in a split the pane with the focus says so" {
+    let a = live_app()
+    send(mut a, .PickThread { id: "s3" })
+    let only = a.areas[a.at].focused
+    assert place_of(a, (a.areas[a.at].lay_id(only) ?? ui.Id.none())) is .Some(_) && a.band() == HEAD_H
+    send(mut a, .SplitHere)
+    let right = a.areas[a.at].focused
+    let left = a.areas[a.at].other_group(right) ?? 0
+    assert a.band() == STRIP_H && has_line(a, right) && !has_line(a, left)
+    send(mut a, .FocusPane { group: left })
+    assert has_line(a, left) && !has_line(a, right)
+}
+/// Whether the header of a pane has the line of the focus.
+fn has_line(a: App, g: u64) -> bool {
+    let at = a.rect_of(g)
+    let win = ui.Window.headless(.Dark)
+    let scene = ui.Scene.open<Msg>(8192, a.w, a.h)
+    let _ = scene.step_with(a, mut win, ui.OutlineText {}, draw_main)
+    let id = ui.key("root").child("area-${a.areas[a.at].key}").child("pane-$g").child("at").child("all").child("band").child("focus")
+    scene.rect_of(id) is .Some(r) && r.w >= at.w - 2.0 && r.h > 0.0
+}
+
+test "Escape has to be pressed twice, soon after each other, to stop an agent" {
+    let a = live_app()
+    send(mut a, .PickThread { id: "s5" })
+    a.todo = []
+    send(mut a, .StopHere)
+    assert a.todo.is_empty() && a.toast == "Press Esc again to stop"
+    a.now += ESC_MS + 1
+    send(mut a, .StopHere)
+    assert a.todo.is_empty()
+    send(mut a, .StopHere)
+    assert sent(a).contains("thread.stop") && a.toast.is_empty()
+}
+
+test "stopping keeps what the agent had written" {
+    let a = live_app()
+    send(mut a, .PickThread { id: "s5" })
+    let i = thread_at(a, "s5")
+    a.world.threads[i].live_text = "Half of an answer"
+    let last = a.world.threads[i].turns.len()
+    send(mut a, .Stop { thread: "s5" })
+    // Core says it stopped, and nothing of the text.
+    let next = a.world.clone()
+    next.threads[i].live_text = ""
+    next.threads[i].status = "idle"
+    a.world = move next
+    a.settle()
+    assert a.world.threads[i].turns.any({ t => t.text == "Half of an answer" && t.role == "assistant" })
+    a.settle()
+    assert a.world.threads[i].turns.len() == last + 1
+    // It is still there after a restart.
+    assert a.keep().contains("Half of an answer")
+}
+
+test "without a server there is always something to press" {
+    let a = live_app()
+    a.link = .Connecting
+    a.why = "The server didn't answer."
+    let go = ui.key("root").child("connecting").child("go")
+    for x in ["retry", "server", "settings"] { assert place_of(a, go.child(x)) is .Some(_) }
+    provide { ui.WindowHost } { host_press(mut a, go.child("retry")) }
+    assert a.todo.any({ x => x is .Retry })
+    provide { ui.WindowHost } { host_press(mut a, go.child("server")) }
+    assert a.needs_token() && place_of(a, token_field()) is .Some(_)
+    // This computer may still have the token for that server.
+    a.todo = []
+    send(mut a, .ServerText { text: "other.example.com" })
+    send(mut a, .TokenDone)
+    assert a.todo.any({ x => x is .UseToken { server, token } && server == "https://other.example.com" && token.is_empty() })
+    assert !a.took_token(NO_TOKEN, "") && a.token_problem.contains("Paste") && a.picking_server
+    send(mut a, .KeepServer)
+    assert !a.picking_server
+    provide { ui.WindowHost } { host_press(mut a, go.child("settings")) }
+    assert place_of(a, ui.key("root").child("alone")) is .Some(_)
+}
+
+test "the server can be changed from Settings, and the way back is Cancel" {
+    let a = live_app()
+    send(mut a, .Show { view: .Settings })
+    send(mut a, .ChangeServer)
+    let off = ui.key("root").child("sign-in").child("form").child("go").child("off")
+    assert place_of(a, off) is .Some(_)
+    a.token_path = "/data/owner.token"
+    provide { ui.WindowHost } { host_press(mut a, off) }
+    assert !a.picking_server && a.link == .Live && a.areas[a.at].owner == "settings"
+}
+
+test "every dialog darkens the window the same" {
+    // What is behind it is 28% as bright.
+    assert SCRIM == 0.72
+    for open in [Msg.Name { kind: "workspace" }, Msg.Name { kind: "file" }, Msg.Name { kind: "link" }, Msg.Search { on: true }, Msg.Share { target: "s1" }, Msg.DeleteWorkspace { id: "family" }] {
+        let a = live_app()
+        send(mut a, open.clone())
+        assert a.covered()
+        let key = if a.naming is .Some(_) { "naming" } else if a.palette is .Some(_) { "palette" } else if a.question is .Some(_) { "question" } else { "shade" }
+        assert place_of(a, ui.key("root").child(key)) is .Some(r) && r.w == a.w && r.h == a.h
+    }
+}
+
+test "the search has a name over each group, and Enter still runs the best match" {
+    let a = live_app()
+    let all = a.found("")
+    let groups: Vec<str> = []
+    for x in all { if groups.is_empty() || groups[groups.len() - 1] != x.group() { groups.push(x.group()) } }
+    assert groups == ["Threads", "Things", "Actions", "Workspaces"]
+    for query in ["gr", "claims", "new", "build"] {
+        let seen: Vec<str> = []
+        let was = ""
+        for x in a.found(query) { let g = x.group(); if g != was { assert !seen.contains(g); seen.push(g.clone()); was = g } }
+    }
+    assert a.found("settings")[0].msg is .Show { .. }
+}
+
+test "a loose page can be pinned, and then it is a link" {
+    let a = with_tabs(1)
+    assert a.can_keep("web-1") && ids_of(a, a.today()).contains("web-1")
+    send(mut a, .Pin { id: "web-1", on: true })
+    assert sent(a).contains("\"thing.new\",\"id\":\"andre\",\"type\":\"link\"") && sent(a).contains("\"pinned\":true") && sent(a).contains("https://example.com/0")
+}
+
+test "the Space, its splits and loose pages are there after a restart" {
+    let a = live_app()
+    send(mut a, .PickThread { id: "s2" })
+    send(mut a, .OpenBeside { id: "skill" })
+    let b = again(a, { mut w => () })
+    assert b.space == "one" && views_here(b) == "[s2] | [skill]" && b.areas[b.at].workspace == a.areas[a.at].workspace
+}
+
+test "a Space comes back as it was left, and pressed again shows all of it" {
+    let a = live_app()
+    assert a.space == "one"
+    send(mut a, .PickSpace { id: "family" })
+    assert a.space == "family"
+    send(mut a, .PickSpace { id: "ptc" })
+    assert a.space == "one" && a.areas[a.at].owner == "s1"
+    send(mut a, .PickSpace { id: "ptc" })
+    assert a.space == "ptc" && a.areas[a.at].owner == "s1"
+    // From Settings it goes back to work.
+    send(mut a, .Show { view: .Settings })
+    send(mut a, .PickSpace { id: "ptc" })
+    assert a.space == "ptc" && a.areas[a.at].owner == "s1"
+}
+
+test "what an agent wrote is above the word that it was stopped, also before Core has it" {
+    let s = Thread { id: "x", workspace: "one", title: "X", driver: "codex", device: "", status: "idle", live_text: "Half a", turns: [Turn { id: "u", role: "user", text: "Go" }] }
+    let text = drawn(lay_thread(s, 600.0, 1, Reading { open: [], full: [], widths: Widths.guess(), halted: stop_marks(s) }))
+    assert text.find("Half a")? < text.find("Stopped")?
+}
+
+test "the name of Code or Pin goes when it is pressed" {
+    let a = live_app()
+    for (tip, msg) in [("Code", Msg.CodeHere), ("Pin", Msg.Pin { id: "s1", on: true })] {
+        send(mut a, .Hover { text: tip.clone(), rect: ui.Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 } })
+        send(mut a, msg.clone())
+        // The pointer hadn't rested long enough yet when it was pressed.
+        send(mut a, .ShowTip { text: tip.clone() })
+        assert !a.tip_on
+    }
+}

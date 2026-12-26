@@ -111,6 +111,8 @@ fn run(args: Args) -> u8
     let keeps = !args.demo && !args.widgets && args.shot.is_empty()
     if keeps { app.kept = read_state(server) }
     app.home_dir = std.sys.Env.var("HOME") ?? ""
+    let data = std.sys.Env.var("ONE_DATA_DIR") ?? ""
+    if !data.is_empty() { app.token_path = "$data/owner.token" }
     app.dir = std.sys.Env.var("PWD") ?? "."
     if !args.repo.is_empty() { app.dir = whole_path(app.dir, full_path(app, args.repo)) }
     app.has_repo = !args.repo.is_empty()
@@ -298,6 +300,8 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
                             etag = ""
                             core_at = 0
                             if server != app.server {
+                                // The window still shows the other server, whose tabs come back when the person does.
+                                if app.link != .Connecting { if keeps { keep_state(app, mut kept) }; app.sign_off(); app.kept = "" }
                                 app.server = server.clone()
                                 // What was open there, because the ids are that server's.
                                 if keeps { app.kept = read_state(server) }
@@ -380,8 +384,13 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
                 .Sign { thing } => app.sign_thing(thing, device_dir())
                 .Repo { ask } => if far_thread(ask.repo).is_empty() { match repos.try_send(move ask) { _ => () } } else if app.link == .Live { match far_jobs.try_send(.Repo { ask: move ask }) { _ => () } } else { app.repo_said(RepoSaid { repo: ask.repo.clone(), what: ask.what.clone(), problem: if app.link == .Demo { "This thread works on another computer" } else { "There is no connection to the server." } }) }
                 .Whole { thread, message } => if app.link == .Live { match jobs.try_send(.Whole { thread, message }) { .Ok(_) => (), .Err(_) => app.notice = "The server is busy. Try again." } }
+                .Retry => { core_at = 0; etag = "" }
                 .SignOut => match jobs.try_send(.SignOut) { .Ok(_) => (), .Err(_) => app.notice = "The server is busy. Try again." }
-                .UseToken { server, token } => match jobs.try_send(.SignIn { server, token }) { .Ok(_) => (), .Err(_) => { let _ = app.took_token(0, "") } }
+                .UseToken { server, token } => {
+                    if token.is_empty() { token = read_token(server) }
+                    if token.is_empty() { let _ = app.took_token(NO_TOKEN, ""); continue }
+                    match jobs.try_send(.SignIn { server, token }) { .Ok(_) => (), .Err(_) => { let _ = app.took_token(0, "") } }
+                }
                 .Scroll { hop } => hops.push(hop)
                 .ShowRow { y, h } => row = .Some((y, h))
                 .SelectAll { id } => marks.push(id)
@@ -495,7 +504,7 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
         for seen in app.areas[app.at].visible() {
             if seen.1 is .Terminal { id } && app.term_ix(id) is .Some(i) {
                 let place = app.rect_of(seen.0)
-                let size = (place.w, std.num.max(place.h - BAND_H, 1.0))
+                let size = (place.w, std.num.max(place.h - app.band(), 1.0))
                 if !app.terms[i].started {
                     app.terms[i].started = true
                     let shell = std.sys.Env.var("SHELL") ?? "/bin/sh"
@@ -732,7 +741,7 @@ fn follow_chats(mut a: App, mut r: ui.app.Runner<Win, Msg>, win: Win, hops: Vec<
         let drawn = w.session.scene.rect_of(turns)
         // Another file of a change was only just opened, so what is to show in it waits until it is drawn.
         if drawn is .None && shown.1 is .Diff { .. } && shown.0 == a.areas[a.at].focused { for hop in hops { a.todo.push(.Scroll { hop }) } }
-        let range: Option<ui.engine.ScrollRange> = if shown.1 is .Chat { .. } { w.session.scene.scroll_range(place.x + place.w / 2.0, place.y + BAND_H + 4.0 + (if shown.1 is .Chat { thread } && a.chat_ix(thread) is .Some(c) && a.chats[c].find is .Some(_) && a.holds_find(shown.0) { FIND_H } else { 0.0 })) } else { match drawn { .Some(box) => w.session.scene.scroll_range(box.x + box.w / 2.0, box.y + box.h / 2.0), .None => .None } }
+        let range: Option<ui.engine.ScrollRange> = if shown.1 is .Chat { .. } { w.session.scene.scroll_range(place.x + place.w / 2.0, place.y + a.band() + 4.0) } else { match drawn { .Some(box) => w.session.scene.scroll_range(box.x + box.w / 2.0, box.y + box.h / 2.0), .None => .None } }
         // A chat that was only just opened goes to its end first, and what is to show in it comes after that.
         let ready = known && range is .Some(g0) && g0.key == turns.bits
         if is_chat && !ready && shown.0 == a.areas[a.at].focused { if a.hop_tries < 60 { for hop in hops { if hop is .Show { .. } { a.hop_tries += 1; a.todo.push(.Scroll { hop }) } } } } else if !hops.is_empty() { a.hop_tries = 0 }
@@ -748,7 +757,9 @@ fn follow_chats(mut a: App, mut r: ui.app.Runner<Win, Msg>, win: Win, hops: Vec<
                         to_end = false
                         // Letters typed fast ask for more than one of these at once, and each starts where the last one ended.
                         let top = w.session.scene.scroll_of(turns)
-                        let by = if y < top + 8.0 { y - top - 8.0 } else if y + h > top + g.height - 8.0 { y + h + 8.0 - top - g.height } else { 0.0 }
+                        // The bar of a search floats over the top.
+                        let over = if a.holds_find(a.areas[a.at].focused) { FIND_H + 16.0 } else { 8.0 }
+                        let by = if y < top + over { y - top - over } else if y + h > top + g.height - 8.0 { y + h + 8.0 - top - g.height } else { 0.0 }
                         if by != 0.0 && w.session.scene.eph.scroll_by(turns, by, most, now) { moved = true }
                     }
                     .Up | .Down => if w.session.scene.eph.scroll_by(turns, (if hop is .Up { -0.85 } else { 0.85 }) * g.height, most, now) { moved = true }
@@ -930,6 +941,7 @@ fn take_action(mut a: App, action: str, id: str, status: u64, text: str) {
         a.file_answered(id, action, "", text_at(got, "version"), rev)
         return
     }
+    if action == "workspace.clear_today" { a.cleared(words_at(v, "archived_ids")); return }
     a.answered(action, id, "", text_at(v, match action { "share.invite" => "code", "member.signin_link" => "signin_link", "auth.connect-code" => if id == TO_CONNECT { "device_command" } else { "signin_link" }, _ => "id" }))
 }
 

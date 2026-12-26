@@ -1,0 +1,7 @@
+id = "device"
+name = "Device"
+version = "0.1.0"
+description = "A computer connected to your workspace."
+entry = "index.ts"
+requires = []
+caps = []

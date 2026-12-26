@@ -273,6 +273,23 @@ test "the Shell shows a thread's branch and helpers, and a message that was sent
                 // Said again after an answer, it's a new message.
                 add_frames(owner, mac.key, mut chain, [(.User, "{\"text\":\"Fix it\",\"at\":6}")])
                 assert shown_messages(owner, chat) == "user: Fix it|assistant: Done|user: Fix it"
+
+                // A device that only says it in words names the folder too, and no other problem does.
+                add_frames(owner, mac.key, mut chain, [(.System, "{\"type\":\"done\",\"status\":\"completed\",\"at\":7}")])
+                assert act(owner, "thread.set", chat, "\"cwd\":\"/work/app\"").status == 200
+                let at: i64 = 10
+                for (error, folder) in [
+                    ("This folder isn't allowed on this computer yet.", "/work/app"),
+                    ("this device doesn't let agents work in /old/my app. To allow it, add it to thread_roots in /d/policy.json", "/old/my app"),
+                    ("Agents don't work in /work/app, because keys or sign-ins are kept there.", ""), ("claude isn't installed on this device", ""),
+                ] {
+                    add_frames(owner, mac.key, mut chain, [(.User, "{\"text\":\"Go\",\"at\":${at}}"), (.System, "{\"type\":\"error\",\"error\":${quoted(error)},\"at\":${at + 1}}")])
+                    let row = thread_in(owner, chat)
+                    assert text_at(row, "status") == .Some("failed") && text_or(object_of(raw_at(row, "closed_folder", "{}")), "folder", "") == folder
+                    at += 2
+                }
+                add_frames(owner, mac.key, mut chain, [(.User, "{\"text\":\"Go\",\"at\":20}"), (.Assistant, "{\"text\":\"Done\",\"at\":21}")])
+                assert raw_at(thread_in(owner, chat), "closed_folder", "") == "null"
             }
         }
     }
@@ -372,6 +389,11 @@ priv fn play_repo(port: u16, owner: str, sam: str, d: TestDevice, ptc: str, chat
     out.push(told(with_device(port, owner, d, sam, "GET", "/api/shell/repo?thread=${chat}&mode=branches", "", "\"ok\":true,\"result\":{\"ok\":true,\"branch\":\"main\",\"branches\":[\"main\",\"fix\"]}")))
     out.push(told(with_device(port, owner, d, owner, "POST", "/api/shell/action", action_body("repo.checkout", id_of(made.json), "\"branch\":\"fix/a\",\"create\":true"), "\"ok\":true,\"result\":{\"ok\":true,\"branch\":\"fix/a\"}")))
     out.push(text_or(find(call_over_socket(port, "GET", "/api/shell/snapshot", owner, "").json, "threads", "id", id_of(made.json)), "branch", ""))
+    // Main is checked out in the folder the worktree came from, so the thread goes back there.
+    out.push(told(with_device(port, owner, d, owner, "POST", "/api/shell/action", action_body("repo.checkout", id_of(made.json), "\"branch\":\"main\""), "\"ok\":true,\"result\":{\"ok\":true,\"branch\":\"main\",\"cwd\":\"/w\",\"switched_worktree\":true}")))
+    let back = find(call_over_socket(port, "GET", "/api/shell/snapshot", owner, "").json, "threads", "id", id_of(made.json))
+    out.push("${text_or(back, "cwd", "")} ${text_or(back, "branch", "")}")
+    out.push("${call_over_socket(port, "POST", "/api/shell/action", owner, action_body("thread.set", id_of(made.json), "\"cwd\":\"/trees/x\"")).status}")
     out.push(told(with_device(port, owner, d, owner, "POST", "/api/shell/action", action_body("worktree.remove", id_of(made.json), "\"x\":1"), "\"ok\":true,\"result\":{\"ok\":true,\"branch\":\"\",\"kept_branch\":\"fix/a\"}")))
     let gone = find(call_over_socket(port, "GET", "/api/shell/snapshot", owner, "").json, "threads", "id", id_of(made.json))
     out.push("${text_or(gone, "branch", "-")}|${gone.encode().contains("Its branch fix/a is still in the repo")}")
@@ -434,6 +456,9 @@ test "a thread's repo, a new worktree and an allowed folder go through its devic
             "200 {\"ok\":true,\"branch\":\"main\",\"branches\":[\"main\",\"fix\"]} < repo.branches {\"cwd\":\"/w\"}",
             "200 {\"ok\":true,\"branch\":\"fix/a\"} < repo.checkout {\"branch\":\"fix/a\",\"create\":true,\"cwd\":\"/trees/x\"}",
             "fix/a",
+            "200 {\"ok\":true,\"branch\":\"main\",\"cwd\":\"/w\",\"switched_worktree\":true} < repo.checkout {\"branch\":\"main\",\"create\":false,\"cwd\":\"/trees/x\"}",
+            "/w main",
+            "200",
             "200 {\"ok\":true,\"branch\":\"\",\"kept_branch\":\"fix/a\"} < repo.worktree_remove {\"cwd\":\"/trees/x\"}",
             "|true",
             "fix/two from origin/main",

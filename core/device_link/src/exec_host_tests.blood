@@ -261,6 +261,7 @@ test "worktrees are made, listed, compared and removed" {
         let .Listed { worktrees } = run_worktree(policy, repo, .List)? else { return }
         assert worktrees.len() == 2
         assert worktrees[1].path == path && worktrees[1].branch == .Some("thread/s1") && worktrees[1].head.len() == 40
+        assert worktrees[0].branch == .Some("main") && worktrees[0].is_main && !worktrees[1].is_main
 
         std.sys.write_text(std.path.join(path, "a"), "two\n")?
         std.sys.write_text(std.path.join(path, "new file"), "x")?

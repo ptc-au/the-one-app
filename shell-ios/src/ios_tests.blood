@@ -163,12 +163,13 @@ test "the first screen is the tree: what needs you, then each workspace with its
         assert t.shows("the One App") && t.shows("New thread") && t.shows("Settings") && t.shows("Search")
         assert t.top("Needs you") < t.top("Fix grants") && t.top("Fix grants") < t.top("Home")
         assert t.top("Home") < t.top("Agent Board") && t.top("Agent Board") < t.top("ptc") && t.top("ptc") < t.top("Match receipts")
-        assert t.top("Match receipts") < t.top("Other workspaces (2)") && t.top("Needs you") < t.top("Devices") && t.top("Devices") < t.top("Fix grants")
-        // Saved keys and databases are parts of something, not something to open from here.
-        for gone in ["Things", "Threads", "Back", "Relay token", "claims.db"] { assert !t.shows(gone) }
-        // Nor does a workspace with nothing to open take a heading. It is one tap away.
-        assert !t.shows("Claims") && !t.shows("andre") && t.value("Other workspaces (2)") == "Collapsed"
-        t.tap("Other workspaces (2)")
+        assert t.top("Match receipts") < t.top("Other workspaces (1)") && t.top("Needs you") < t.top("Devices") && t.top("Devices") < t.top("Fix grants")
+        // Every Thing is here, whatever it is.
+        assert t.top("Home") < t.top("Relay token") && t.top("Relay token") < t.top("ptc") && t.top("Claims") < t.top("claims.db")
+        for gone in ["Things", "Threads", "Back"] { assert !t.shows(gone) }
+        // A workspace with nothing in it takes no heading. It is one tap away.
+        assert !t.shows("andre") && t.value("Other workspaces (1)") == "Collapsed"
+        t.tap("Other workspaces (1)")
         assert t.shows("andre") && t.value("Claims") == "ptc / Claims" && t.value("Devices") == "Needs approval"
         assert phone_close(t.h)
     }
@@ -189,7 +190,7 @@ test "a device that waits to be let in needs you, also when nothing else does" {
         assert t.top("Needs you") < t.top("Devices") && t.top("Devices") < t.top("Home")
         // Once nothing waits it goes back to its place at the end.
         assert t.world(SNAPSHOT.replace("\"status\":\"pending\"", "\"status\":\"active\""))
-        assert t.count("Devices") == 1 && t.value("Devices").is_empty() && t.top("Other workspaces (2)") < t.top("Devices")
+        assert t.count("Devices") == 1 && t.value("Devices").is_empty() && t.top("Other workspaces (1)") < t.top("Devices")
         assert phone_close(t.h)
     }
 }
@@ -284,7 +285,6 @@ test "widgets act at once, and sharing asks first" {
         // One at the top has nothing above it to share with.
         assert !t.shows("Private workspace")
         t.tap("Back")
-        t.tap("Other workspaces (2)")
         t.tap("Claims")
         assert !t.shows("Private workspace")
         t.tap("Shared with (2)")
@@ -300,7 +300,6 @@ test "widgets act at once, and sharing asks first" {
 test "a workspace is shared from its page" {
     provide { ui.WindowHost } {
         let t = Host.ready()
-        t.tap("Other workspaces (2)")
         t.tap("Claims")
         // Folded away until it is asked for.
         assert !t.shows("Priya") && !t.shows("Add a person or group") && t.value("Shared with (2)") == "Collapsed"
@@ -427,7 +426,7 @@ test "a device opens to its fingerprint" {
 test "an empty workspace and no devices say so" {
     provide { ui.WindowHost } {
         let t = Host.ready()
-        t.tap("Other workspaces (2)")
+        t.tap("Other workspaces (1)")
         t.tap("andre")
         assert t.shows("Nothing in this workspace yet")
         t.tap("Back")

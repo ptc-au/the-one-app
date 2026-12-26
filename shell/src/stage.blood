@@ -1,26 +1,12 @@
 /// Everything right of the rail: the panes of the open thread or workspace, and what goes in them.
 namespace one.shell
 
-/// How the tabs of a pane share its bar: how wide each is, and how many fit.
-@derive(Copy)
-pub struct Strip { tab: f32, fits: u64 }
-/// Room for a mark, some of the name and the way to close it. With less, the tabs that don't fit go in a menu.
-const TAB_MIN: f32 = 96.0
-const TAB_MAX: f32 = 220.0
-const MORE_W: f32 = 30.0
-/// The + and the menu at the end, with the space around them.
-const BAR_END: f32 = 78.0
-/// Between the word that something needs the person and the first tab, so that it doesn't look like one.
+/// Between the word that something needs the person and the title, so that it doesn't look like a part of it.
 const ALARM_GAP: f32 = 14.0
-
-pub fn strip(room: f32, tabs: u64) -> Strip {
-    let left = std.num.max(room - BAR_END, 24.0)
-    let each = left / std.num.max(tabs, 1).to_f32()
-    if each >= TAB_MIN || tabs <= 1 { return Strip { tab: std.num.min(each, TAB_MAX).floor(), fits: tabs } }
-    let most = std.num.max(left - MORE_W, 24.0)
-    let fits = std.num.max(most / TAB_MIN, 1.0).to_u64()
-    Strip { tab: std.num.min(most / fits.to_f32(), TAB_MAX).floor(), fits }
-}
+/// The widest a dragged name gets.
+const TAB_MAX: f32 = 220.0
+/// Below this width the buttons of a header are only icons.
+const WORDS_W: f32 = 560.0
 
 /// What a tab is called.
 fn view_name(a: App, view: ViewRef) -> str {
@@ -76,32 +62,6 @@ fn mark_of(a: App, view: ViewRef) -> Mark {
     }
 }
 
-/// One tab, `w` wide.
-fn draw_tab(mut v: ui.View<Msg>, a: App, group: u64, t: Tab, w: f32, on: bool, focused: bool, can_close: bool, line_after: bool) {
-    let clip = v.style(ui.Style { clip_children: true })
-    let title = view_name(a, t.view)
-    v.stack_at("tab", t.id, ui.Box { style: clip, w: px(w), h: px(28.0) }) { mut v =>
-        let over = v.hover_within(v.scope_id())
-        let dirty = a.is_dirty(t.view)
-        let look = ui.Style { radius: 7.0, bg: if on { .Some(tone(if focused { SEL } else { HOVER })) } else { .None }, hover_bg: .Some(tone(if on { SEL } else { BUBBLE })) }
-        // The button to close it takes room only while it shows, so that a narrow bar has more of every name.
-        let end: f32 = if can_close && w >= 44.0 && (dirty || on || over) { 26.0 } else { 8.0 }
-        press(mut v, "pick", if dirty { "$title, not saved" } else { title.clone() }, look, ui.Box { w: .Fill, h: .Fill, gap: 7.0, align: .Center, pad: ui.Insets { left: 10.0, top: 0.0, right: end, bottom: 0.0 } }, on, .Some(.PickTab { group, tab: t.id }), |mut v| {
-            view_mark(mut v, a, t.view)
-            line(mut v, "n", title, std.num.max(w - 11.0 - end - MARK_W - 7.0, 1.0), if on { T1 } else { T2 }, 13.0, if on { SANS_MEDIUM } else { SANS })
-        }, .Some((group, t.id)), .Some(Menu { kind: .Tab, group, tab: t.id }))
-        // Two closed tabs beside each other would read as one line of text.
-        if line_after && !over { v.row("after", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End }) { mut v => { let st = v.style(ui.Style { bg: .Some(tone(FILL3)) }); v.rect("line", ui.Box { style: st, w: px(1.0), h: px(14.0) }) } } }
-        if can_close && w >= 44.0 && (dirty || on || over) {
-            v.row("end", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
-                if dirty && !over { v.row("dirty", ui.Box { w: px(20.0), h: px(20.0), align: .Center, justify: .Center }) { mut v => dot(mut v, "d", T2) } } else {
-                    icon_button(mut v, a, "x", "x", "Close $title", false, .CloseTab { group, tab: t.id }, 20.0, 12.0)
-                }
-            }
-        }
-    }
-}
-
 /// A right click, or Ctrl and a click, which is the same thing on a Mac.
 fn is_menu_click(ev: ui.InputEvent) -> bool {
     match ev.kind { .Down { button, .. } => button == .Right || ev.mods.ctrl, _ => false }
@@ -110,51 +70,71 @@ fn is_menu_click(ev: ui.InputEvent) -> bool {
 /// Whether a pane is where the sidebar's own button goes while the sidebar is away.
 fn holds_toggle(a: App, r: Rect) -> bool { !a.rail && r.x == 0.0 && r.y == 0.0 }
 
-/// A pane's tabs and the buttons that go with them.
-fn tab_bar(a: App, mut v: ui.View<Msg>, p: Pane, r: Rect) {
-    let focused = a.areas[a.at].focused == p.id
+/// One of the few things to do with a pane, as a word, or as an icon where there is no room for one.
+fn head_button(mut v: ui.View<Msg>, a: App, key: str, mark: str, label: str, keys: str, words: bool, on: bool, move msg: Msg) {
+    if !words { icon_button(mut v, a, key, mark, label, on, move msg, 28.0, 16.0, .None, keys); return }
+    let tip = "$label  ${a.keys(keys)}"
+    let w = text_w(mut v, label, 12.0, SANS_MEDIUM) + 18.0
+    press(mut v, key, label, ui.Style { radius: 7.0, bg: if on { .Some(tone(SEL)) } else { .None }, hover_bg: .Some(tone(SEL)) }, ui.Box { w: px(w), h: px(26.0), align: .Center, justify: .Center }, on, .Some(move msg), { mut v => say(mut v, "t", label, if on { T1 } else { T2 }, 12.0, SANS_MEDIUM) }, .None, .None, .Some((tip.clone(), a.tip == tip)))
+}
+
+/// Over a single pane: what it is, and what can go beside it. In a split each pane has a slim one, and the pane that is used
+/// has a line along its top.
+fn pane_head(a: App, mut v: ui.View<Msg>, p: Pane, r: Rect) {
+    let .Some(t) = p.tab(p.active) else { return }
+    let split = a.areas[a.at].panes().len() > 1
+    let focused = !split || a.areas[a.at].focused == p.id
     let toggle = holds_toggle(a, r)
     let alarm = if toggle { a.alarm() } else { Option<(str, u32, str)>.None }
     let alarm_w = match alarm { .Some((word, _, _)) => text_w(mut v, word, 12.0) + 16.0 + ALARM_GAP, .None => 0.0 }
     let lights = if toggle && a.is_mac { LIGHTS_W - 8.0 } else { 0.0 }
-    let indent = lights + (if toggle { 32.0 } else { 0.0 }) + alarm_w
-    let s = strip(r.w - indent, p.tabs.len())
-    let st = v.style(ui.Style { bg: .Some(tone(BG)) })
-    v.col("band", ui.Box { style: st, w: .Fill, h: px(BAND_H) }) { mut v =>
-        v.row("in", ui.Box { w: .Fill, h: px(BAND_H - 1.0), align: .Center, pad: ui.Insets { left: 8.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
+    let dirty = a.is_dirty(t.view)
+    let title = view_name(a, t.view)
+    let high = a.band()
+    let visit = is_visit(a.item_of(t.view))
+    let st = v.style(ui.Style { bg: .Some(tone(if split && focused { BAND } else { BG })) })
+    v.stack("band", ui.Box { style: st, w: .Fill, h: px(high) }) { mut v =>
+        v.row("in", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 2.0, pad: ui.Insets { left: 6.0, top: 0.0, right: if split { 4.0 } else { 6.0 }, bottom: 0.0 } }) { mut v =>
             if lights > 0.0 { v.spacer("lights", px(lights), px(1.0)) }
             if toggle {
                 icon_button(mut v, a, "wide", "sidebar-simple", "Show sidebar", false, .Rail, 28.0, 16.0, .None, "B")
                 if alarm is .Some((word, rgb, thread)) {
-                    press(mut v, "alarm", word, ui.Style { radius: 7.0, hover_bg: .Some(tone(HOVER)) }, ui.Box { w: px(alarm_w - ALARM_GAP), h: px(28.0), align: .Center, justify: .Center }, false, if thread.is_empty() { .None } else { .Some(.PickThread { id: thread.clone() }) }) { mut v => say(mut v, "t", word, rgb, 12.0) }
+                    press(mut v, "alarm", word, ui.Style { radius: 7.0, hover_bg: .Some(tone(HOVER)) }, ui.Box { w: px(alarm_w - ALARM_GAP), h: px(26.0), align: .Center, justify: .Center }, false, if thread.is_empty() { .None } else { .Some(.PickThread { id: thread.clone() }) }) { mut v => say(mut v, "t", word, rgb, 12.0) }
                 }
-                v.spacer("after", px(if alarm_w > 0.0 { 4.0 + ALARM_GAP } else { 4.0 }), px(1.0))
             }
-            // The last view of all has nothing behind it to close to.
-            let alone = p.tabs.len() == 1 && a.areas[a.at].panes().len() == 1
-            // When they don't all fit, the ones around the open tab, and a menu with all of them.
-            let at = p.tabs.find_index({ t => t.id == p.active }) ?? 0
-            let first = if s.fits >= p.tabs.len() { 0 } else { std.num.min(at / s.fits * s.fits, p.tabs.len() - s.fits) }
-            let to = std.num.min(first + s.fits, p.tabs.len())
-            for n in first..to { draw_tab(mut v, a, p.id, p.tabs[n], s.tab, p.tabs[n].id == p.active, focused, !p.tabs[n].pinned && !(alone && p.tabs[n].view is .Things { .. }), n + 1 < to && p.tabs[n].id != p.active && p.tabs[n + 1].id != p.active) }
-            if p.tabs.len() > s.fits {
-                let all = Menu { kind: .Tabs, group: p.id, x: r.x + indent + 8.0 + s.fits.to_f32() * s.tab }
-                let listed = a.menu is .Some(m) && m.group == p.id && m.kind == .Tabs
-                press(mut v, "more", "All tabs", ui.Style { radius: 7.0, bg: if listed { .Some(tone(SEL)) } else { .None }, hover_bg: .Some(tone(FILL)) }, ui.Box { w: px(MORE_W), h: px(28.0), align: .Center, justify: .Center }, listed, .Some(.OpenMenu { menu: all })) { mut v => say(mut v, "t", "+${p.tabs.len() - s.fits}", T2, 12.0, SANS_MEDIUM) }
-            }
-            // A terminal under the rest is only that: the panes above it have the buttons for more.
-            let docked = p.tabs.len() == 1 && p.tabs[0].view is .Terminal { .. } && a.areas[a.at].panes().len() > 1
-            if docked { return }
-            let used = indent + std.num.min(s.fits, p.tabs.len()).to_f32() * s.tab + (if p.tabs.len() > s.fits { MORE_W } else { 0.0 })
-            v.spacer("gap", px(4.0), px(1.0))
-            let making = a.menu is .Some(m) && m.group == p.id && m.kind == .New
-            icon_button(mut v, a, "new", "plus", "New tab", making, .OpenMenu { menu: Menu { kind: .New, group: p.id, tab: 0, x: r.x + used + 8.0 } })
+            let words = r.w >= WORDS_W
+            let thread = if t.view is .Chat { thread } { thread.clone() } else { "" }
+            // How much the buttons take, so that the title gives way to them.
+            let ends = if split { if focused { 56.0 } else { 28.0 } } else if visit { 0.0 } else if words { 36.0 + text_w(mut v, "Split", 12.0, SANS_MEDIUM) + 20.0 + (if thread.is_empty() { 0.0 } else { text_w(mut v, "Code", 12.0, SANS_MEDIUM) + text_w(mut v, "Terminal", 12.0, SANS_MEDIUM) + 40.0 }) } else { 30.0 * (if thread.is_empty() { 2.0 } else { 4.0 }) }
+            let start = lights + (if toggle { 30.0 + (if alarm_w > 0.0 { alarm_w - ALARM_GAP + 2.0 } else { 0.0 }) } else { 0.0 })
+            let room = std.num.max(r.w - 12.0 - start - ends - 8.0, 24.0)
+            let menu = Menu { kind: .Tab, group: p.id, tab: t.id }
+            press(mut v, "pick", if dirty { "$title, not saved" } else { title.clone() }, ui.Style { radius: 7.0 }, ui.Box { w: px(room), h: px(high - 4.0), gap: 7.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }, split && focused, .Some(.PickTab { group: p.id, tab: t.id }), { mut v =>
+                view_mark(mut v, a, t.view)
+                let face = if focused { SANS_MEDIUM } else { SANS }
+                line(mut v, "n", title, std.num.min(text_w(mut v, title, 13.0, face), room - 12.0 - MARK_W - 7.0 - (if dirty { 14.0 } else { 0.0 })), if focused { T1 } else { EDGE }, 13.0, face)
+                if dirty { dot(mut v, "dirty", T2) }
+            }, if split { .Some((p.id, t.id)) } else { .None }, .Some(menu.clone()))
             v.space()
-            let open = a.menu is .Some(m) && m.group == p.id && (m.kind == .Tab || (m.kind == .NewThing && m.y is .None))
-            icon_button(mut v, a, "menu", "dots-three", "Pane menu", open, .OpenMenu { menu: Menu { kind: .Tab, group: p.id, tab: p.active, x: r.x + r.w - MENU_W - 4.0 } })
-            v.spacer("end", px(4.0), px(1.0))
+            let open = a.menu is .Some(m) && m.group == p.id && m.kind == .Tab
+            if split {
+                if focused { icon_button(mut v, a, "menu", "dots-three", "Pane menu", open, .OpenHere { menu: menu.clone() }, 24.0) }
+                icon_button(mut v, a, "x", "x", "Close $title", false, .CloseTab { group: p.id, tab: t.id }, 24.0, 12.0)
+                return
+            }
+            if visit { return }
+            if !thread.is_empty() {
+                head_button(mut v, a, "code", "code", "Code", "Shift+G", words, false, .CodeHere)
+                head_button(mut v, a, "term", "terminal-window", "Terminal", "J", words, false, .TermHere)
+            }
+            head_button(mut v, a, "split", "square-split-horizontal", "Split", "\\", words, a.menu is .Some(m) && m.group == p.id && m.kind == .New, .OpenHere { menu: Menu { kind: .New, group: p.id, tab: t.id } })
+            icon_button(mut v, a, "menu", "dots-three", "More", open, .OpenHere { menu: menu.clone() })
         }
-        rule(mut v, "line")
+        if split {
+            v.col("under", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v => { rule(mut v, "line"); v.decorative() } }
+            // The pane that the keyboard is for.
+            if focused { let st = v.style(ui.Style { bg: .Some(tone(T1)) }); v.rect("focus", ui.Box { style: st, w: .Fill, h: px(2.0) }) }
+        }
     }
 }
 
@@ -194,10 +174,13 @@ fn draw_pane(a: App, mut v: ui.View<Msg>, p: Pane, r: Rect) {
     let clip = v.style(ui.Style { clip_children: true })
     put(mut v, "pane-${p.id}", r, clip) { mut v =>
         v.col("all", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            tab_bar(a, mut v, p, r)
+            pane_head(a, mut v, p, r)
             // Whatever is pressed in here focuses the pane as well.
             v.scope("in", |move msg: Msg| -> Msg { if is_passing(msg) { move msg } else { .In { group: p.id, msg: move msg } } }) { mut v =>
-                v.col_at("view", p.active, ui.Box { w: .Fill, h: .Fill }) { mut v => draw_view(a, mut v, p, r) }
+                v.stack("lay", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    v.col_at("view", p.active, ui.Box { w: .Fill, h: .Fill }) { mut v => draw_view(a, mut v, p, r) }
+                    draw_find(a, mut v, p, r)
+                }
             }
         }
         // And so does a press where there is nothing to press. The handler is always there: if it went away as the
@@ -244,15 +227,16 @@ fn draw_drag(a: App, mut v: ui.View<Msg>, d: TabDrag) {
         let st = v.style(ui.Style { bg: .Some(tone(BLUE, 0.12)), border_w: 1.0, border: .Some(tone(BLUE)), overlay: true, blocks_input: false })
         put(mut v, "drop", to.rect, st) { mut _v => () }
     }
-    let .Some(p) = a.areas[a.at].pane(d.group) else { return }
-    let .Some(t) = p.tab(d.tab) else { return }
-    let title = view_name(a, t.view)
+    // The name of a pane, or of a row of the sidebar.
+    let view = match a.areas[a.at].pane(d.group) { .Some(p) => p.shown(), .None => Option<ViewRef>.None }
+    let row = a.drag_row.clone()
+    let title = if view is .Some(x) { view_name(a, x) } else if a.world.thread_ix(row) is .Some(i) { a.world.threads[i].title.clone() } else if a.world.thing_ix(row) is .Some(i) { a.world.things[i].name.clone() } else if a.world.workspace_ix(row) is .Some(_) { a.place(row) } else if a.area_ix(row) is .Some(n) && a.areas[n].current() is .Some(x) { view_name(a, x) } else { return }
     let st = v.style(ui.Style { radius: 7.0, border_w: 1.0, border: .Some(tone(RIM)), bg: .Some(tone(POP)), pad: ui.Insets.xy(10.0, 6.0), overlay: true, blocks_input: false })
     v.col("dragged", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: d.x + 10.0, top: d.y + 8.0, right: 0.0, bottom: 0.0 } }) { mut v =>
         v.row("at", ui.Box { style: st, w: px(TAB_MAX), h: px(30.0), align: .Center, gap: 7.0 }) { mut v =>
             // In here, because an open overlay turns off the keys of what is behind it.
             v.key(.Escape, ui.Mods {}, .DropTab)
-            view_mark(mut v, a, t.view)
+            if view is .Some(x) { view_mark(mut v, a, x) } else if a.world.thread_ix(row) is .Some(i) { draw_mark(mut v, a, "mark", driver_mark(a.world.threads[i].driver)) } else if a.world.thing_ix(row) is .Some(i) { draw_thing_mark(mut v, a, "mark", a.world.things[i]) } else if a.area_ix(row) is .Some(n) && a.areas[n].current() is .Some(x) { view_mark(mut v, a, x) } else { draw_mark(mut v, a, "mark", WORKSPACE_MARK) }
             line(mut v, "t", title, TAB_MAX - 29.0 - MARK_W)
         }
     }
@@ -323,17 +307,26 @@ fn browser(a: App, mut v: ui.View<Msg>, key: u64, w: f32) {
                     v.on_key(.Enter, ui.Mods {}, .Go { key })
                 } else {
                     let name = page_name(a, t)
-                    let room = w - 28.0 * 3.0 - 90.0
+                    let room = w - 28.0 * 3.0 - 130.0
                     press(mut v, "name", "Address: $name", ui.Style { radius: 8.0, hover_bg: .Some(tone(HOVER)) }, ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }, false, .Some(.AddressOn { key })) { mut v => { line(mut v, "t", name, std.num.max(std.num.min(text_w(mut v, name), room), 20.0)); if loading { pulse(mut v, a, "loading", EDGE) } } }
                 }
             }
         }
         let name = a.place(a.world.top_of(t.workspace))
-        if away { button(mut v, "sign-in", "Done signing in", .Main, .SignInDone { key }) } else if is_web(t.url) && !is_own(a, t.url) {
-            icon_button(mut v, a, "sign-in", "1password", "Sign in to $name", false, .SignIn { key })
+        if !away && is_web(t.url) && !is_own(a, t.url) {
+            let tip = "Sign in to $name in a Chrome window"
+            let word = w >= ROOMY
+            press(mut v, "sign-in", "Sign in", ui.Style { radius: 7.0, hover_bg: .Some(tone(SEL)) }, ui.Box { w: px(if word { text_w(mut v, "Sign in", 12.0, SANS_MEDIUM) + 40.0 } else { 28.0 }), h: px(28.0), gap: 6.0, align: .Center, justify: .Center }, false, .Some(.SignIn { key }), { mut v => { icon(mut v, a, "i", "key"); if word { say(mut v, "t", "Sign in", T2, 12.0, SANS_MEDIUM) } } }, .None, .None, .Some((tip.clone(), a.tip == tip)))
         }
     }; rule(mut v, "under") }
-    if t.find is .Some(text) { find_bar(a, mut v, key, text, t.matches) }
+    if away {
+        let st = v.style(ui.Style { bg: .Some(tone(BAND)), pad: ui.Insets.xy(14.0, 8.0) })
+        v.row("signing", ui.Box { style: st, w: .Fill, h: .Hug, gap: 9.0, align: .Center }) { mut v =>
+            icon(mut v, a, "i", "key")
+            v.col("t", ui.Box { w: .Fill, h: .Hug }) { mut v => prose(mut v, "t", "Signed-in browser window is open. Finish signing in there, then click Done.", std.num.max(w - 62.0 - button_w(mut v, "Done"), 60.0)) }
+            button(mut v, "done", "Done", .Main, .SignInDone { key })
+        }
+    }
     let clip = v.style(ui.Style { clip_children: true })
     v.stack("page", ui.Box { style: clip, w: .Fill, h: .Fill }) { mut v =>
         // At its own size, so a page being resized is cut off for a moment instead of squashed.
@@ -345,7 +338,7 @@ fn browser(a: App, mut v: ui.View<Msg>, key: u64, w: f32) {
             }
         } else if !away && !t.frame.is_none() && t.problem.is_empty() { v.image("frame", ui.Size { w: t.w, h: t.h }, t.frame) } else {
             v.col("wait", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 10.0 }) { mut v =>
-                if away { icon(mut v, a, "i", "1password"); say(mut v, "t", "Sign in using the Chrome window", T2) } else if !t.problem.is_empty() { icon(mut v, a, "i", "warning", 16.0, BAD); prose(mut v, "t", t.problem, std.num.max(w - 40.0, 60.0), 13.0, SANS, T2) } else if !t.url.is_empty() { say(mut v, "t", "Loading", T2) }
+                if away { icon(mut v, a, "i", "key") } else if !t.problem.is_empty() { icon(mut v, a, "i", "warning", 16.0, BAD); prose(mut v, "t", t.problem, std.num.max(w - 40.0, 60.0), 13.0, SANS, T2) } else if !t.url.is_empty() { say(mut v, "t", "Loading", T2) }
             }
         }
     }
@@ -366,30 +359,52 @@ fn step_button(mut v: ui.View<Msg>, a: App, key: str, mark: str, label: str, liv
 }
 
 /// Searches in the page.
-fn find_bar(a: App, mut v: ui.View<Msg>, key: u64, text: str, matches: Option<u64>) {
+fn find_bar(a: App, mut v: ui.View<Msg>, key: u64, text: str, matches: Option<u64>, w: f32) {
     let count = if text.is_empty() { "" } else { match matches { .Some(n) => if n == 0 { "Not found" } else if n == 1 { "1 match" } else { "$n matches" }, .None => "" } }
-    find_row(mut v, a, "Find in page", text, count, .FindStep { key, back: true }, .FindStep { key, back: false }, false, .FindOff { key }) { move text => Msg.FindText { key, text } }
+    find_row(mut v, a, w, "Find in page", text, count, .FindStep { key, back: true }, .FindStep { key, back: false }, false, .FindOff { key }) { move text => Msg.FindText { key, text } }
 }
 
 /// The bar of a search: a field, what it found, and the way to the places before and after. Enter goes to the next one,
 /// which is `up` in a chat, and Shift with it goes the other way.
-fn find_row(mut v: ui.View<Msg>, a: App, hint: str, text: str, count: str, before: Msg, after: Msg, up: bool, out: Msg, send: |move str| -> Msg) {
-    v.row("find", ui.Box { w: .Fill, h: px(FIND_H - 1.0), gap: 4.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+fn find_row(mut v: ui.View<Msg>, a: App, w: f32, hint: str, text: str, count: str, before: Msg, after: Msg, up: bool, out: Msg, send: |move str| -> Msg) {
+    let look = v.style(ui.Style { radius: 10.0, border_w: 1.0, border: .Some(tone(RIM)), bg: .Some(tone(POP)), pad: ui.Insets.xy(4.0, 0.0), shadow_blur: 24.0, shadow_dy: 6.0, shadow_alpha: 0.5, blocks_input: true })
+    v.row("find", ui.Box { style: look, w: px(w), h: px(FIND_H), gap: 2.0, align: .Center }) { mut v =>
         v.stack("box", ui.Box { w: .Fill, h: px(28.0) }) { mut v =>
-            entry(mut v, "text", hint, text, 28.0, 13.0, BAND, 8.0, send)
+            entry(mut v, "text", hint, text, 28.0, 13.0, POP, 6.0, send)
             v.on_key(.Enter, ui.Mods {}, if up { before.clone() } else { after.clone() })
             v.on_key(.Enter, ui.Mods { shift: true }, if up { after.clone() } else { before.clone() })
             v.on_key(.Escape, ui.Mods {}, out.clone())
         }
-        if !count.is_empty() { say(mut v, "n", count, T2, 12.0) }
-        icon_button(mut v, a, "up", "arrow-up", "Previous match", false, before.clone())
-        icon_button(mut v, a, "down", "arrow-down", "Next match", false, after.clone())
-        icon_button(mut v, a, "x", "x", "Close", false, out.clone(), 28.0, 12.0)
+        if !count.is_empty() { say(mut v, "n", count, T2, 12.0); v.spacer("g", px(4.0), px(1.0)) }
+        icon_button(mut v, a, "up", "arrow-up", "Previous match", false, before.clone(), 26.0)
+        icon_button(mut v, a, "down", "arrow-down", "Next match", false, after.clone(), 26.0)
+        icon_button(mut v, a, "x", "x", "Close", false, out.clone(), 26.0, 12.0)
     }
-    rule(mut v, "find-under")
 }
-/// How tall the search in a page or chat is.
-pub const FIND_H: f32 = 40.0
+/// The search floats over the top right corner of a pane, so that nothing in there moves.
+pub const FIND_H: f32 = 36.0
+const FIND_W: f32 = 340.0
+/// Clear of a scrollbar.
+const FIND_GAP: f32 = 14.0
+
+fn draw_find(a: App, mut v: ui.View<Msg>, p: Pane, r: Rect) {
+    let .Some(view) = p.shown() else { return }
+    if !a.holds_find(p.id) { return }
+    let down: f32 = match view {
+        .Web { key } => if a.web_ix(key) is .Some(i) && a.has_bar(i) { TOOL_H } else { 0.0 }
+        .Diff { .. } => TOOL_H
+        .Unit { thing } => if a.can_preview(thing) || (a.unit_ix(thing) is .Some(u) && a.units[u].file) { DOC_BAR } else { 0.0 }
+        _ => 0.0
+    }
+    let w = std.num.min(FIND_W, r.w - FIND_GAP * 2.0)
+    v.col("over", ui.Box { w: .Fill, h: .Fill, align: .End, pad: ui.Insets { left: 0.0, top: down + 8.0, right: FIND_GAP, bottom: 0.0 } }) { mut v => match view {
+        .Chat { thread } => if a.chat_ix(thread) is .Some(c) && a.chats[c].find is .Some(text) { chat_find(a, mut v, thread, text, a.chats[c].find_at, w) }
+        .Web { key } => if a.web_ix(key) is .Some(i) && a.web[i].find is .Some(text) { find_bar(a, mut v, key, text, a.web[i].matches, w) }
+        .Unit { thing } => if a.unit_ix(thing) is .Some(u) && a.units[u].find is .Some(x) { look_bar(a, mut v, "Find", view, x, a.places_in(u, r.w).len(), w) }
+        .Diff { repo } => if a.repo_ix(repo) is .Some(n) && a.repos[n].find is .Some(x) { look_bar(a, mut v, if a.repos[n].files_on { "Find in file" } else { "Find in changes" }, view, x, if a.repos[n].files_on { a.code_places(a.repos[n], r.w).len() } else { x.hits.len() }, w) }
+        _ => ()
+    } }
+}
 
 pub fn page_dialog_field() -> ui.Id { ui.key("root").child("page-dialog").child("mid").child("card").child("text").child("field") }
 
@@ -502,7 +517,6 @@ fn diff(a: App, mut v: ui.View<Msg>, repo: str, group: u64, r: Rect) {
     let room = r.w
     let side = d.has_side(room)
     if !d.missing && d.refused.is_empty() { code_head(a, mut v, d, room) }
-    if d.find is .Some(x) && a.holds_find(group) { look_bar(a, mut v, if d.files_on { "Find in file" } else { "Find in changes" }, .Diff { repo: repo.clone() }, x, if d.files_on { a.code_places(d, room).len() } else { x.hits.len() }) }
     if d.files_on && !d.missing && d.refused.is_empty() { code_files(a, mut v, d, group, r); return }
     if !side && !d.files.is_empty() {
         v.row("files", ui.Box { w: .Fill, h: px(TOOL_H - 1.0), gap: 2.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
@@ -958,9 +972,8 @@ fn unit(a: App, mut v: ui.View<Msg>, thing: str, group: u64, r: Rect) {
     let has_bar = is_doc || u.file
     if has_bar { doc_bar(mut v, u, locked, is_doc, lang_name(lang)) }
     let found = if a.holds_find(group) { a.places_in(n, w) } else { [] }
-    if u.find is .Some(x) && a.holds_find(group) { look_bar(a, mut v, "Find", .Unit { thing: thing.clone() }, x, found.len()) }
     // As tall as what is left under the bars, so that a short text doesn't scroll and a press under it still counts.
-    let under = r.h - BAND_H - (if u.find is .Some(_) && a.holds_find(group) { FIND_H } else { 0.0 }) - (if has_bar { DOC_BAR } else { 0.0 })
+    let under = r.h - a.band() - (if has_bar { DOC_BAR } else { 0.0 })
     if a.scroll_id(group) is .Some(id) && a.scroll_at(id) is .Some(x) && x.view > 0.0 { under = std.num.min(under, x.view) }
     // Without a caret nobody expects to type there.
     let focused = a.has_keys(group) && !locked
@@ -1274,9 +1287,9 @@ fn grant(mut v: ui.View<Msg>, a: App, g: Grant, w: f32) {
 }
 
 /// What the shortcuts do, in the order Settings lists them, with the letter that goes with Ctrl or Cmd.
-pub const SHORTCUTS: [(str, str); 20] = [
-    ("K", "Search"), ("N", "New thread"), ("T", "New browser tab"), ("L", "Address bar"), ("F", "Find"), ("S", "Save"), ("Z", "Undo"), ("Shift+Z", "Redo"), ("J", "Terminal"), ("Shift+G", "Code"), ("W", "Close the tab"), ("\\", "Split right")
-    ("Alt+Up or Down", "Thread above or below"), ("Alt+1", "Deny"), ("Alt+2", "Allow all for this tool"), ("Alt+3", "Allow"), ("Tab", "Next tab"), ("1 to 9", "Go to a tab"), ("B", "Show or hide the sidebar"), (",", "Settings")
+pub const SHORTCUTS: [(str, str); 21] = [
+    ("K", "Search"), ("N", "New thread"), ("T", "New browser tab"), ("L", "Address bar"), ("F", "Find"), ("S", "Save"), ("Z", "Undo"), ("Shift+Z", "Redo"), ("J", "Terminal"), ("Shift+G", "Code"), ("W", "Close the pane, or archive what's in Today"), ("\\", "Split right"), (".", "Stop the agent (or Esc twice)")
+    ("Alt+Up or Down", "Thread above or below"), ("Alt+1", "Deny"), ("Alt+2", "Allow all for this tool"), ("Alt+3", "Allow"), ("Tab", "Next pane, or the last item"), ("1 to 9", "Go to a workspace"), ("B", "Show or hide the sidebar"), (",", "Settings")
 ]
 
 /// Its words end where the others in Settings do.
@@ -1317,7 +1330,10 @@ fn settings(a: App, mut v: ui.View<Msg>, room: f32) {
             heading(mut v, "h3", "Connection")
             let where = display_url(a.server)
             // Each has a row of its own, so that neither is cut while there is room.
-            setting(mut v, "server", "Server", false) { mut v => line(mut v, "v", where, std.num.min(text_w(mut v, where), w - 16.0 - text_w(mut v, "Server") - 16.0), T2) }
+            setting(mut v, "server", "Server", true) { mut v =>
+                line(mut v, "v", where, std.num.min(text_w(mut v, where), w - 24.0 - text_w(mut v, "Server") - button_w(mut v, "Change")), T2)
+                if a.link != .Demo { quiet(mut v, "change", "Change", .ChangeServer) } else { v.spacer("end", px(4.0), px(1.0)) }
+            }
             if a.has_token || !a.world.user.is_empty() { setting(mut v, "who", if a.world.user.is_empty() { "Signed in" } else { "Signed in as ${a.world.user}" }, a.has_token) { mut v => if a.has_token { sign_out(mut v) } } }
             if !a.world.user.is_empty() { setting(mut v, "another", if a.copied == ANOTHER { "Open the link on your other device within 10 minutes" } else { "Another device" }, true) { mut v => quiet(mut v, "copy", if a.copied == ANOTHER { "Link copied" } else { "Sign in another device" }, .CopySignIn { member: "" }) } }
             v.spacer("g4", px(1.0), px(GROUP_GAP))
@@ -1340,7 +1356,7 @@ pub fn draw_share(a: App, mut v: ui.View<Msg>) {
         .None => match a.world.workspace_ix(a.share_target) { .Some(i) => (a.world.workspaces[i].name.clone(), a.world.workspaces[i].private), .None => return }
     }
     let above = a.above(a.share_target)
-    let shade = v.style(ui.Style { bg: .Some(tone(0x000000, 0.72)), overlay: true })
+    let shade = v.style(ui.Style { bg: .Some(tone(0x000000, SCRIM)), overlay: true })
     v.stack("shade", ui.Box { style: shade, w: .Fill, h: .Fill }) { mut v =>
         v.rect("out", ui.Box { w: .Fill, h: .Fill })
         v.on_click(.Share { target: "" })
@@ -1436,12 +1452,13 @@ fn shortcuts(a: App, mut v: ui.View<Msg>) {
     v.key(.Up, ui.Mods { opt: true }, .NearThread { step: -1 })
     v.key(.Down, ui.Mods { opt: true }, .NearThread { step: 1 })
     v.key(.Escape, ui.Mods {}, .StopHere)
+    v.key(.Char { ch: '.' }, cmd, .StopNow)
     v.key(.Char { ch: ',' }, cmd, .Show { view: .Settings })
     v.key(.Tab, cmd, .NextTab { step: 1 })
     v.key(.Tab, ui.Mods { cmd: true, shift: true }, .NextTab { step: -1 })
     v.key(.Tab, ui.Mods { ctrl: true }, .NextTab { step: 1 })
     v.key(.Tab, ui.Mods { ctrl: true, shift: true }, .NextTab { step: -1 })
-    for n in 0..9u64 { v.key(.Char { ch: '1' + n.to_u32() }, cmd, .NthTab { n }) }
+    for n in 0..9u64 { v.key(.Char { ch: '1' + n.to_u32() }, cmd, .NthSpace { n }) }
     if a.areas[a.at].current() is .Some(view) && view is .Chat { .. } {
         v.key(.PageUp, ui.Mods {}, .Page { down: false })
         v.key(.PageDown, ui.Mods {}, .Page { down: true })
@@ -1465,7 +1482,12 @@ const NOTICE_ENDS: f32 = 86.0
 pub fn draw_main(a: App, mut v: ui.View<Msg>) {
     let st = v.style(ui.Style { bg: .Some(tone(BG)) })
     v.stack("root", ui.Box { style: st, w: .Fill, h: .Fill }) { mut v =>
-        if a.link == .Connecting { connecting(a, mut v); return }
+        if a.link == .Connecting || a.picking_server {
+            if a.areas[a.at].owner == "settings" && !a.needs_token() { alone_settings(a, mut v) } else { connecting(a, mut v) }
+            if a.menu is .Some(m) { draw_menu(a, mut v, m) }
+            if a.question is .Some(q) { draw_question(a, mut v, q) }
+            return
+        }
         v.row("frame", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             if a.rail { draw_rail(a, mut v); edge(mut v, "e1") }
         }
@@ -1474,16 +1496,19 @@ pub fn draw_main(a: App, mut v: ui.View<Msg>) {
         if a.drag is .Some(d) && d.moving { draw_drag(a, mut v, d) }
         if !a.share_target.is_empty() { draw_share(a, mut v) }
         draw_mentions(a, mut v)
-        if a.menu is .Some(m) { draw_menu(a, mut v, m) }
+        if a.menu is .Some(m) && m.kind != .Parent { draw_menu(a, mut v, m) }
         if a.attaching is .Some(x) { draw_attach(a, mut v, x) }
         if a.page_dialog() is .Some(key) { draw_page_dialog(a, mut v, key) }
-        if a.naming is .Some(n) { draw_naming(a, mut v, n) }
+        if a.naming is .Some(n) {
+            draw_naming(a, mut v, n)
+            if a.menu is .Some(m) && m.kind == .Parent { draw_menu(a, mut v, m) }
+        }
         if a.palette is .Some(p) { draw_palette(a, mut v, p) }
         if a.history is .Some(h) { draw_history(a, mut v, h) }
         if a.question is .Some(q) { draw_question(a, mut v, q) }
         // At the top, where it covers no button of a chat, and inside the pane that has the focus.
         let pane = a.rect_of(a.areas[a.at].focused)
-        if !a.notice.is_empty() { v.col("notice", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: pane.x + NOTICE_GAP, top: pane.y + BAND_H + TOOL_H + 8.0, right: std.num.max(a.w - pane.x - pane.w, 0.0) + NOTICE_GAP, bottom: 0.0 } }) { mut v =>
+        if !a.notice.is_empty() { v.col("notice", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: pane.x + NOTICE_GAP, top: pane.y + a.band() + TOOL_H + 8.0, right: std.num.max(a.w - pane.x - pane.w, 0.0) + NOTICE_GAP, bottom: 0.0 } }) { mut v =>
             let st = v.style(ui.Style { radius: 10.0, border_w: 1.0, border: .Some(tone(RIM)), bg: .Some(tone(POP)), pad: ui.Insets { left: 14.0, top: 5.0, right: 6.0, bottom: 5.0 }, overlay: true, shadow_blur: 24.0, shadow_dy: 6.0, shadow_alpha: 0.5 })
             v.row("card", ui.Box { style: st, w: .Hug, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
                 icon(mut v, a, "i", "warning", 16.0, BAD)
@@ -1511,8 +1536,27 @@ pub fn draw_main(a: App, mut v: ui.View<Msg>) {
 fn connecting(a: App, mut v: ui.View<Msg>) {
     if a.needs_token() { sign_in(a, mut v); return }
     v.col("connecting", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 8.0 }) { mut v =>
-        say(mut v, "t", "Connecting…", T2, 15.0)
-        if !a.why.is_empty() { say(mut v, "why", a.why, EDGE, 12.0); say(mut v, "at", a.server, EDGE, 12.0) }
+        let room = std.num.min(a.w - 60.0, 460.0)
+        // Until there is something to say, it is only on its way.
+        if a.why.is_empty() { say(mut v, "t", "Connecting…", T2, 15.0) } else {
+            say(mut v, "t", "Can't reach the server", T1, 15.0, SANS_SEMIBOLD)
+            prose(mut v, "why", a.why, room, 13.0, SANS, T2)
+            prose(mut v, "at", display_url(a.server), room, 12.0, SANS, T2)
+        }
+        v.spacer("g", px(1.0), px(10.0))
+        v.row("go", ui.Box { w: .Hug, h: .Hug, gap: 8.0 }) { mut v =>
+            button(mut v, "retry", if a.why.is_empty() { "Retrying…" } else { "Retry" }, .Main, .TryAgain)
+            button(mut v, "server", "Change server", .Plain, .ChangeServer)
+            button(mut v, "settings", "Settings", .Plain, .Show { view: .Settings })
+        }
+    }
+}
+
+/// Settings while there is no server, and so nothing else to show beside them.
+fn alone_settings(a: App, mut v: ui.View<Msg>) {
+    v.col("alone", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.row("top", ui.Box { w: .Fill, h: px(HEAD_H), align: .Center, pad: ui.Insets { left: a.lights_w(8.0), top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v => icon_button(mut v, a, "back", "arrow-left", "Back", false, .CloseHere) }
+        v.stack("page", ui.Box { w: .Fill, h: .Fill }) { mut v => { settings(a, mut v, a.w); bar_of(mut v, a, "settings") } }
     }
 }
 

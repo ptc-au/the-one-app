@@ -25,6 +25,8 @@
 ///   thread.set {driver, model, effort, mode, cwd}
 ///   thread.rename {title}
 ///   thread.archive, thread.unarchive
+///   thread.pin, thing.pin {pinned, favorite?}  a favorite is always pinned too
+///   workspace.clear_today                     archives what is unpinned and idle in the workspace; the answer has `archived_ids`
 ///   thing.restore                             brings back an archived Thing or workspace
 ///   thread.stop
 ///   thread.handoff {device}

@@ -32,13 +32,14 @@ Something lives in One Core *only* if it is **B**ootstrap (before plugins load),
 2. If yes → **only that piece is a plugin**; everything left over is a Thing.
 3. Needing a secret, tools, a page, a webhook, a schedule, a widget, or a native helper is **never** a reason to be a plugin.
 
-## 3. Starting Plugins (20, Flat List, Max Dependency Depth = 1)
+## 3. Starting Plugins (21, Flat List, Max Dependency Depth = 1)
 All starting plugins use the exact same public Plugin API (nothing hardcoded in One Core):
-- **Needs only One Core (14):**
+- **Needs only One Core (15):**
   - `file` (`file`, `folder`, viewers, share-sheet target; agents read and write a workspace's files through the MCP tools `file_read` and `file_write`, never as files on the device's disk)
   - `database` (`database` SQLite Thing, table inspector)
   - `link` (`link` URL pointer Thing)
   - `server-service` (`server-service` PsychoScript Thing: internal HTTP pages + single typed RPC + durable `PSB1` snapshots + `source` git URL/version/signer)
+  - `device` (`device` Thing: Core makes one for each enrolled computer, with the same id, so it can live in a workspace, be linked and be inherited by the workspaces below; its keys, status and owner approval stay in Core's `devices` table, never in the Thing)
   - `device-service` (`device-service` Thing running on a linked `device`: PsychoScript + signed native helpers/Wasm + `source`)
   - `widget` (`widget` declarative `LayoutTree` + `onAction` rendered in `pkg/ui`, menu bar/tray, iOS `WidgetKit` + `source`)
   - `browser` (tabs, address bar, `browser-profile` with extensions/1Password & Core-sealed CDP `e2e-encrypted` cookies, plus permission-gated agent browser actions `snapshot`, `click`, `fill`, `console`, `network`, `screenshot` — never raw CDP)

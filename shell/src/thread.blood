@@ -124,8 +124,8 @@ pub fn App.box_of(a: App, group: u64) -> Option<ui.Id> {
     let p = a.areas[a.at].pane(group)?
     match p.shown() {
         .Some(view) => match view {
-            // While a secret is asked for, everything typed goes there and never to the agent.
-            .Chat { thread } => { if a.world.thread_ix(thread) is .Some(i) && !a.can_send(a.world.threads[i]) { return .None }; let foot = id.child("chat").child("foot"); .Some(if a.wants_secret(thread) { foot.child("ask").child("field") } else { foot.child("composer").child("say") }) }
+            // A secret that is asked for is what the keyboard is for, until the person picks the message box.
+            .Chat { thread } => { if a.world.thread_ix(thread) is .Some(i) && !a.can_send(a.world.threads[i]) { return .None }; let foot = id.child("chat").child("foot"); .Some(if a.wants_secret(thread) && a.keys != foot.child("composer").child("say") { foot.child("ask").child("field") } else { foot.child("composer").child("say") }) }
             .Unit { thing } => if a.shows_preview(thing) { .None } else { .Some(id.child("edit").child("lines").child("in")) }
             .Web { key } => if a.web_ix(key) is .Some(i) && !a.web[i].typing { .Some(id.child("page")) } else { a.address_id(group) }
             .BloodUi { .. } => .Some(id.child("page"))
@@ -140,6 +140,9 @@ fn App.box_id(a: App) -> Option<ui.Id> { if a.needs_token() { return .Some(if a.
 
 /// Whether the box in this pane really has the keyboard, so that it shows a caret.
 pub fn App.has_keys(a: App, group: u64) -> bool { !a.covered() && a.box_of(group) is .Some(id) && id == a.keys }
+
+/// Whether that is the field of a secret, with the message box right under it.
+pub fn App.in_secret(a: App, group: u64) -> bool { a.has_keys(group) && a.areas[a.at].view_id(group) is .Some(id) && a.keys == id.child("chat").child("foot").child("ask").child("field") }
 
 /// Gives the box of the focused pane the keyboard.
 fn App.focus_box(mut a: App, mut cmds: ui.Cmds<Msg>) {
@@ -185,7 +188,6 @@ fn App.new_thread(mut a: App, workspace: str, driver: str, mut cmds: ui.Cmds<Msg
         a.fill_folder(unused)
         a.enter(unused)
         // Its chat comes to the front, whatever else is open beside it.
-        a.areas[a.at].show(.Chat { thread: unused })
         a.tend()
         a.focus_box(mut cmds)
         return
@@ -364,7 +366,7 @@ fn App.adopt_fresh(mut a: App) {
 
 // --- Writing ---
 
-/// Whether a thread waits for a secret. Its message box is off until then, so a pasted secret never reaches the agent.
+/// Whether a thread waits for a secret.
 pub fn App.wants_secret(a: App, thread: str) -> bool { a.world.thread_ix(thread) is .Some(i) && a.world.threads[i].ask is .Some(_) }
 
 /// Whether a question shows, so that what is written in the message box is the answer to it.
@@ -380,7 +382,6 @@ pub fn App.can_send(a: App, s: Thread) -> bool { !s.no_send && a.may_change(s.id
 
 fn App.send(mut a: App, thread: str, mut cmds: ui.Cmds<Msg>) {
     if a.world.thread_ix(thread) is .Some(i) && !a.can_send(a.world.threads[i]) { return }
-    if a.wants_secret(thread) { return }
     if a.is_asked(thread) { a.answer_next(thread, mut cmds) } else { a.post(thread) }
 }
 
@@ -491,6 +492,7 @@ fn App.stop(mut a: App, thread: str) {
         // Core throws away what waits, and people wrote that.
         if a.world.thread_ix(thread) is .Some(i) { a.chats[c].back = a.world.threads[i].queued.clone(); a.chats[c].stopped = false }
     }
+    a.keep_cut(thread)
     a.core("thread.stop", thread, "")
 }
 
@@ -709,6 +711,13 @@ pub fn App.answered(mut a: App, action: str, id: str, problem: str, made: str) {
         if a.fresh is .Some(f) && a.chat_ix(f.id) is .Some(c) { a.chats[c].problem = "This thread couldn't start. $problem"; a.chats[c].sending = ""; a.end_turn(c) } else { a.notice = problem.clone() }
         return
     }
+    if action == "thread.pin" || action == "thing.pin" { a.pin_done(id, ok); if !ok { a.notice = problem.clone() }; return }
+    if action == "workspace.clear_today" { if !ok { if a.undo is .Some(u) && u.kind == TODAY { a.undo = .None }; a.notice = problem.clone() }; return }
+    if action == "thing.new" && a.keeping is .Some(key) {
+        a.keeping = .None
+        if ok { if a.web_ix(key) is .Some(i) { a.web[i].thing = made.clone(); a.web[i].home = a.web[i].url.clone() } } else { a.notice = problem.clone() }
+        return
+    }
     if action == "workspace.new" || action == "thing.new" {
         if ok { a.naming = .None; a.goal = made.clone(); return }
         if a.naming is .Some(n) { a.naming = .Some(Naming { asked: false, problem: problem.clone(), ..n.clone() }) } else { a.notice = problem.clone() }
@@ -839,7 +848,6 @@ fn App.press_number(mut a: App, thread: str, text: str, mut cmds: ui.Cmds<Msg>) 
 
 fn App.type_draft(mut a: App, thread: str, move ev: ui.InputEvent, mut cmds: ui.Cmds<Msg>) {
     let .Some(c) = a.chat_ix(thread) else { return }
-    if a.wants_secret(thread) { return }
     a.chats[c].pick = .None
     if ev.kind is .Key { key, .. } && a.mention_key(thread, key, ev.mods) { return }
     // Alt and a number answers a question. The window sends that as text, not as a key.
@@ -850,8 +858,7 @@ fn App.type_draft(mut a: App, thread: str, move ev: ui.InputEvent, mut cmds: ui.
         // At the end of the message, End goes on to the end of the chat.
         if key is .End && a.chats[c].draft.at == a.chats[c].draft.text.len() { a.todo.push(.Scroll { hop: .End }) }
         if key is .Escape {
-            if a.renaming is .Some(_) { a.take(.StopHere, mut cmds); return }
-            if a.world.thread_ix(thread) is .Some(i) && a.can_stop(a.world.threads[i]) { a.stop(thread) }
+            a.take(.StopHere, mut cmds)
             return
         }
     }
@@ -876,7 +883,7 @@ fn App.read_input(mut a: App, thread: str, move ev: ui.InputEvent, mut cmds: ui.
             if a.chats[c].pick is .None { a.focus_box(mut cmds) }
         }
         // Typing while text is picked goes to the message.
-        .Text { text } => { a.chats[c].pick = .None; if ev.mods.opt && a.press_number(thread, text, mut cmds) { return }; if !a.wants_secret(thread) { a.chats[c].draft.insert(text) }; a.focus_box(mut cmds) }
+        .Text { text } => { a.chats[c].pick = .None; if ev.mods.opt && a.press_number(thread, text, mut cmds) { return }; a.chats[c].draft.insert(text); if a.areas[a.at].view_id(a.areas[a.at].focused) is .Some(id) { cmds.focus(id.child("chat").child("foot").child("composer").child("say")) } }
         .Key { key, .. } => {
             if key is .End { a.todo.push(.Scroll { hop: .End }) }
             if key is .Char { ch } && (ch == 'c' || ch == 'C') && a.chats[c].pick is .Some(k) { a.todo.push(.CopyText { text: a.pages[p].between(k) }) }
@@ -1148,22 +1155,24 @@ pub fn App.hold_rail(mut a: App, over: bool) -> bool {
     was != a.rail_threads()
 }
 
-/// The threads in the order of the sidebar, without those in folded workspaces.
+/// The threads in the order of the sidebar: favorites, pinned, those in open folders, and then Today.
 fn App.rail_threads(a: App) -> Vec<str> {
-    let out: Vec<str> = []
-    for w in a.world.workspaces { if w.parent.is_empty() { a.threads_below(w.id, 0, mut out) } }
+    let out = [a.item_id(x) for x in a.favorites() if x is .Thread { .. }]
+    for x in a.pinned() { if x is .Thread { .. } { out.push(a.item_id(x)) } }
+    for w in a.folders_in(a.space) { a.threads_below(a.world.workspaces[w].id, 1, mut out) }
+    for x in a.today() { if x is .Thread { .. } { out.push(a.item_id(x)) } }
     out
 }
 fn App.threads_below(a: App, workspace: str, depth: u64, mut out: Vec<str>) {
     if a.folded.contains(workspace) || depth > DEEPEST { return }
     for i in a.threads_in(workspace) { out.push(a.world.threads[i].id.clone()) }
-    for w in a.world.workspaces { if w.parent == workspace { a.threads_below(w.id, depth + 1, mut out) } }
+    for w in a.folders_in(workspace) { a.threads_below(a.world.workspaces[w].id, depth + 1, mut out) }
 }
 
 /// Opens the terminal, or puts it away. What runs in it goes on, and it comes back as it was.
 fn App.toggle_code(mut a: App, mut cmds: ui.Cmds<Msg>) {
     a.palette = .None
-    for (group, view) in a.areas[a.at].visible() { if view is .Diff { .. } && a.areas[a.at].find(view) is .Some(at) { a.take(.CloseTab { group, tab: at.1 }, mut cmds); a.focus_box(mut cmds); return } }
+    for (group, view) in a.areas[a.at].visible() { if view is .Diff { .. } && a.areas[a.at].panes().len() > 1 && a.areas[a.at].find(view) is .Some(at) { a.take(.CloseTab { group, tab: at.1 }, mut cmds); a.focus_box(mut cmds); return } }
     for view in a.areas[a.at].views() { if view is .Diff { .. } { a.areas[a.at].show(view); a.wants_keys = true; return } }
     a.areas[a.at].show(.Diff { repo: a.code_dir() })
     a.wants_keys = true
@@ -1172,7 +1181,7 @@ fn App.toggle_code(mut a: App, mut cmds: ui.Cmds<Msg>) {
 fn App.toggle_term(mut a: App, mut cmds: ui.Cmds<Msg>) {
     let owner = a.areas[a.at].owner.clone()
     let shown: Vec<str> = []
-    for (_, view) in a.areas[a.at].visible() { if view is .Terminal { id } { shown.push(id.clone()) } }
+    if a.areas[a.at].panes().len() > 1 { for (_, view) in a.areas[a.at].visible() { if view is .Terminal { id } { shown.push(id.clone()) } } }
     if !shown.is_empty() {
         for id in shown { a.tucked.push((owner.clone(), id.clone())) }
         a.areas[a.at].prune({ r => match r { .Terminal { id } => !shown.contains(id), _ => true } })

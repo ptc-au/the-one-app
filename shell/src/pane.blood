@@ -35,7 +35,10 @@ pub struct Pane { id: u64, tabs: Vec<Tab>, active: u64 }
 
 /// The panes of one thread or workspace. `next` is the next free id for a tab, group or split in it. `key` names it
 /// among the drawn things, and stays the same when a new thread gets its real id.
-pub struct Area { owner: str, key: str, is_thread: bool, root: PaneNode, focused: u64, next: u64 }
+pub struct Area { owner: str, key: str, is_thread: bool, root: PaneNode, focused: u64, next: u64
+    /// The workspace of something that is neither a thread nor a Thing, such as a loose page.
+    workspace: str = ""
+}
 
 @derive(Copy, Eq, Show) pub struct Rect { x: f32, y: f32, w: f32, h: f32 }
 
@@ -255,24 +258,25 @@ pub fn Area.open(mut a: Area, view: ViewRef, split: Option<Axis> = .None) {
     match split { .Some(axis) => { let _ = a.split_group(group, axis, tab) }, .None => a.add(group, tab) }
 }
 
-/// Opens a view where it belongs. A thread keeps its own chat in sight: a terminal goes below it and everything
-/// else beside it. `here` means the person chose the focused pane.
+/// Opens a view beside what is there. A terminal takes the place of a terminal, and everything else that of the pane beside
+/// the first one, or of a thread's own chat. `here` means the person chose the focused pane, which is then split.
 pub fn Area.show(mut a: Area, view: ViewRef, here: bool = false) {
-    let chat = if a.is_thread { a.find(.Chat { thread: a.owner.clone() }) } else { Option<(u64, u64)>.None }
-    let .Some((home, _)) = chat else { a.open(view); return }
-    if a.find(view) is .Some(_) || (here && a.focused != home) { a.open(view); return }
+    if a.find(view) is .Some(_) { a.open(view); return }
+    let all = a.panes()
+    if all.len() == 1 && all[0].tabs.is_empty() { a.open(view); return }
+    if here && all.len() < PANES_MAX { a.open(view, .Some(.Horizontal)); return }
+    let home = if a.is_thread && a.find(.Chat { thread: a.owner.clone() }) is .Some((g, _)) { g } else { all[0].id }
     let is_term = view is .Terminal { .. }
     let best: Option<u64> = .None
-    for p in a.panes() {
-        let terms = false
-        for t in p.tabs { if t.view is .Terminal { .. } { terms = true } }
-        if p.id != home && terms == is_term && (best is .None || p.id == a.focused) { best = .Some(p.id) }
-    }
+    for p in all { if p.id != home && (p.shown() is .Some(.Terminal { .. })) == is_term && (best is .None || p.id == a.focused) { best = .Some(p.id) } }
     match best {
         .Some(group) => { a.focused = group; a.open(view) }
-        .None => { a.focused = home; a.open(view, .Some(if is_term { .Vertical } else { .Horizontal })) }
+        // The first one goes side by side. A terminal after that goes below the pane that is used.
+        .None => { if !(is_term && all.len() > 1) { a.focused = home }; a.open(view, .Some(if is_term && all.len() > 1 { .Vertical } else { .Horizontal })) }
     }
 }
+/// More than this side by side is too narrow for anything.
+pub const PANES_MAX: u64 = 4
 
 /// Splits a pane in half and puts `tab` in the new half, after it or `before` it. Gives the new pane's id.
 pub fn Area.split_group(mut a: Area, group: u64, axis: Axis, tab: Tab, before: bool = false) -> u64 {
@@ -406,10 +410,12 @@ pub fn Area.resize_split(mut a: Area, split: u64, at: u64, delta: f32, total: f3
 
 // --- Where a pane is in the window's tree of drawn things ---
 
-/// The id of what a pane shows, as `draw_panes` nests it.
+/// Everything under the header of a pane, as `draw_panes` nests it.
+pub fn Area.lay_id(a: Area, group: u64) -> Option<ui.Id> { let _ = a.pane(group)?; .Some(ui.key("root").child("area-${a.key}").child("pane-$group").child("at").child("all").child("in").child("lay")) }
+/// The id of what a pane shows.
 pub fn Area.view_id(a: Area, group: u64) -> Option<ui.Id> {
     let p = a.pane(group)?
-    .Some(ui.key("root").child("area-${a.key}").child("pane-$group").child("at").child("all").child("in").child("view").index(p.active))
+    .Some(ui.key("root").child("area-${a.key}").child("pane-$group").child("at").child("all").child("in").child("lay").child("view").index(p.active))
 }
 
 /// The terminal the focused pane shows, as something that can take the keyboard.

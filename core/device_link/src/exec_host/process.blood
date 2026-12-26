@@ -39,6 +39,10 @@ pub enum HostError {
     UnknownPty { pty_id: str },
 }
 
+/// Why a turn failed when policy.json keeps agents out of its folder and the device's owner can change that. The Shell shows a
+/// button beside it that allows the folder.
+pub const FOLDER_NOT_ALLOWED: str = "This folder isn't allowed on this computer yet."
+
 /// The file that `program` means on this device.
 pub fn HostPolicy.program_path(p: HostPolicy, program: str) -> str fails { HostError } {
     for allowed in p.programs {

@@ -268,6 +268,8 @@ pub fn Core.accept_invite(mut c: Core, invite: one.core.store.Invite, user_id: s
         }
         let _ = c.store.redeem_invite(invite.code, user_id)?
         if (one.core.world.Role.from_name(invite.role) ?? had) <= had { c.store.set_role(.Workspace, invite.workspace_id, party, had.name())? }
+        // The first workspace of someone whose devices had none to go in.
+        place_devices(mut c.store, user_id)?
     } catch { e => fail store_fault(e) }
     c.audit(.User { user_id: user_id.clone() }, "invite.accept", invite.workspace_id)?
 }

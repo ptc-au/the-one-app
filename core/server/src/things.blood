@@ -20,6 +20,8 @@ pub struct Node {
     config_thing: str
     /// Which version of the config this is, or 0 without one.
     revision: i64 = 0
+    pinned: bool = true
+    favorite: bool = false
 }
 
 /// `.None` when there is no such id, or when it or a workspace above it is in the archive.
@@ -27,7 +29,7 @@ pub fn Core.node(mut c: Core, id: str) -> Option<Node> needs { std.sys.Fs } fail
     if c.live_thing(id)? is .Some(t) {
         return .Some(Node {
             id: t.id.clone(), type_id: t.thing_type.clone(), title: t.name.clone(), parent_id: .Some(t.workspace_id.clone()), is_workspace: false,
-            config_toml: t.config_toml.clone(), data_json: t.data_json.clone(), config_thing: t.id.clone(), revision: t.revision,
+            config_toml: t.config_toml.clone(), data_json: c.device_data(t)?, config_thing: t.id.clone(), revision: t.revision, pinned: t.pinned, favorite: t.favorite,
         })
     }
     let w = try { c.store.get_workspace(id)? } catch {
@@ -41,7 +43,7 @@ pub fn Core.node(mut c: Core, id: str) -> Option<Node> needs { std.sys.Fs } fail
 pub fn Core.workspace_node(mut c: Core, w: one.core.store.Workspace) -> Node needs { std.sys.Fs } fails { Fault } {
     let out = Node {
         id: w.id.clone(), type_id: w.kind.clone(), title: w.name.clone(), parent_id: w.parent_id.clone(), is_workspace: true,
-        config_toml: "", data_json: "{}", config_thing: "",
+        config_toml: "", data_json: "{}", config_thing: "", pinned: w.pinned, favorite: w.favorite,
     }
     if w.opens_with is .Some(id) && c.live_thing(id)? is .Some(t) && t.workspace_id == w.id && t.thing_type == w.kind {
         out.config_toml = t.config_toml.clone()
@@ -112,9 +114,11 @@ pub fn Core.need(mut c: Core, caller: one.core.world.Caller, id: str, needed: on
 }
 
 /// The Thing or workspace, for a caller who may change it. What tells agents what to do takes the admin role, because
-/// a signature alone doesn't stop anyone from moving it, deleting it or putting an old one back.
+/// a signature alone doesn't stop anyone from moving it, deleting it or putting an old one back. The Thing of a device
+/// takes a say over the device.
 pub fn Core.need_to_change(mut c: Core, caller: one.core.world.Caller, id: str) -> Node needs { std.sys.Fs } fails { Fault } {
     let n = c.need(caller, id, .Editor)?
+    if n.type_id == one.core.store.DEVICE { c.need_device_say(caller, n)? }
     if c.shape_of(n.type_id).is_signed { c.need(caller, id, .Admin)? } else { n }
 }
 
@@ -188,7 +192,7 @@ pub fn Core.things_in(mut c: Core, caller: one.core.world.Caller, workspace_id: 
     let things = try { one.core.world.visible_things(mut c.store, caller, workspace_id)? } catch { e => fail store_fault(e) }
     [Node {
         id: t.id.clone(), type_id: t.thing_type.clone(), title: t.name.clone(), parent_id: .Some(t.workspace_id.clone()), is_workspace: false,
-        config_toml: t.config_toml.clone(), data_json: t.data_json.clone(), config_thing: t.id.clone(), revision: t.revision,
+        config_toml: t.config_toml.clone(), data_json: c.device_data(t)?, config_thing: t.id.clone(), revision: t.revision, pinned: t.pinned, favorite: t.favorite,
     } for t in things if t.id != hidden]
 }
 
@@ -201,6 +205,23 @@ priv struct NewNode {
     is_workspace: bool = false
     leaf: bool = false
     is_private: bool = false
+    pins: Pins = Pins {}
+}
+
+/// Whether something should be pinned and a favorite, where somebody said so.
+priv struct Pins { pinned: Option<bool> = .None, favorite: Option<bool> = .None }
+
+/// The `pinned` and `favorite` of a request.
+priv fn pins_in(body: std.json.Value) -> Pins fails { Fault } {
+    Pins { pinned: maybe_bool_at(body, "pinned")?, favorite: maybe_bool_at(body, "favorite")? }
+}
+
+/// Pins something or takes that back, for a caller who may change it. A favorite stays one until it's unpinned.
+pub fn Core.pin(mut c: Core, caller: one.core.world.Caller, n: Node, body: std.json.Value) needs { Base } fails { Fault } {
+    let pinned = need_bool(body, "pinned")?
+    let favorite = pins_in(body)?.favorite ?? (pinned && n.favorite)
+    try { if n.is_workspace { c.store.pin_workspace(n.id, pinned, favorite)? } else { c.store.pin_thing(n.id, pinned, favorite)? } } catch { e => fail store_fault(e) }
+    c.announce(caller, "thing.updated", n.id, n.type_id, ["pinned"])
 }
 
 /// The role it takes to put a Thing of this type in the workspace `into`. It's admin for a type that has to be signed, and
@@ -216,6 +237,7 @@ pub fn Core.role_to_add(mut c: Core, type_id: str, into: str) -> one.core.world.
 /// plain workspace at the top. Whoever makes a workspace is its admin.
 pub fn Core.create(mut c: Core, caller: one.core.world.Caller, new: NewNode) -> Node needs { Base } fails { Fault } {
     let title = clean_name(new.title)?
+    if new.type_id == one.core.store.DEVICE { fail bad_request("run `one device` on a computer to add it") }
     let settings = c.with_device_id(caller, new.type_id, empty_object(), c.settings_for_new(caller, new.type_id, new.config)?)?
     let config = config_of(settings.config_toml, settings.data_json)
     check_url(config)?
@@ -235,10 +257,14 @@ pub fn Core.create(mut c: Core, caller: one.core.world.Caller, new: NewNode) -> 
         fail bad_request("make it empty first, because what gets signed names the Thing it's for")
     }
     let by = person_of(caller)
+    let is_thread = c.runs_agents(new.type_id)
+    // A workspace that isn't a thread is never only there for now.
+    let favorite = (is_thread || !new.is_workspace) && (new.pins.favorite ?? false)
+    let pinned = if new.is_workspace && !is_thread { true } else { new.pins.pinned ?? !is_thread }
     try {
         let made = if new.is_workspace {
             let w = c.store.create_workspace(one.core.store.NewWorkspace {
-                parent_id: new.parent_id.clone(), name: title.clone(), kind: new.type_id.clone(), leaf: new.leaf, is_private: new.is_private,
+                parent_id: new.parent_id.clone(), name: title.clone(), kind: new.type_id.clone(), leaf: new.leaf, is_private: new.is_private, pinned, favorite,
             })?
             if by != "" { c.store.set_role(.Workspace, w.id, one.core.store.Party.user(by), "admin")? }
             if new.type_id != PLAIN_WORKSPACE {
@@ -253,7 +279,7 @@ pub fn Core.create(mut c: Core, caller: one.core.world.Caller, new: NewNode) -> 
         } else {
             c.store.create_thing(one.core.store.NewThing {
                 workspace_id: new.parent_id.clone() ?? "", thing_type: new.type_id.clone(), name: title.clone(),
-                config_toml: settings.config_toml.clone(), data_json: settings.data_json.clone(),
+                config_toml: settings.config_toml.clone(), data_json: settings.data_json.clone(), pinned, favorite,
             }, by)?.id.clone()
         }
         c.audit(caller, "thing.create", made)?
@@ -302,6 +328,7 @@ pub fn Core.save_toml(mut c: Core, caller: one.core.world.Caller, id: str, confi
 pub fn Core.save_config(
     mut c: Core, caller: one.core.world.Caller, n: Node, config_toml: str, data_json: str, revision: Option<i64>, changed: Vec<str>,
 ) needs { Base } fails { Fault } {
+    if n.type_id == one.core.store.DEVICE { fail forbidden("a device has no settings here: it says itself what it is, and its status changes by approving or revoking it") }
     let next = c.with_device_id(caller, n.type_id, n.config(), StoredConfig { config_toml: config_toml.clone(), data_json: data_json.clone() })?
     let config = config_of(next.config_toml, next.data_json)
     check_url(config)?
@@ -319,12 +346,21 @@ pub fn Core.store_config(
     try {
         let now = c.store.get_thing(n.config_thing)?.revision
         let _ = c.store.update_thing(n.config_thing, revision ?? now, config_toml, data_json, person_of(caller))?
-    } catch { e => fail store_fault(e) }
+        // A new file is saved once more, still empty, to say what kind of file it is. That's one version, not two.
+        if c.is_empty_file(n, n.config(), config_of(config_toml, data_json))? {
+            let past = c.store.list_history(n.config_thing)?
+            if past.len() == 2 && past[0].changed_by == past[1].changed_by { c.store.forget_revision(n.config_thing, past[1].revision)? }
+        }
+    } catch {
+        Fault { status, message } => fail Fault { status, message },
+        e => fail store_fault(e),
+    }
     c.announce(caller, "thing.updated", n.id, n.type_id, changed)
 }
 
 pub fn Core.rename(mut c: Core, caller: one.core.world.Caller, n: Node, title: str) needs { Base } fails { Fault } {
     let name = clean_name(title)?
+    if n.type_id == one.core.store.DEVICE { c.need_free_name(name, n.id)? }
     try {
         if n.is_workspace {
             let w = c.store.get_workspace(n.id)?
@@ -339,9 +375,10 @@ pub fn Core.rename(mut c: Core, caller: one.core.world.Caller, n: Node, title: s
 
 /// Fails unless the caller may move `id` into the workspace `to`. It takes the editor role on it, where it is and
 /// where it goes. A workspace takes the admin role on itself, because moving it changes who gets in. A Thing that has to
-/// be signed takes the admin role on all three.
+/// be signed takes the admin role on all three. Whoever has a say over a device takes it wherever they may add Things.
 pub fn Core.check_move(mut c: Core, caller: one.core.world.Caller, id: str, to: str) needs { std.sys.Fs } fails { Fault } {
     let n = c.need_to_change(caller, id)?
+    if n.type_id == one.core.store.DEVICE { let _ = c.need_folder(caller, to, c.role_to_add(n.type_id, to)?)?; return }
     if n.is_workspace { let _ = c.need(caller, id, .Admin)? }
     let around: one.core.world.Role = if c.shape_of(n.type_id).is_signed { .Admin } else { .Editor }
     let .Some(from) = n.parent_id else { fail bad_request("the top workspace can't be moved") }
@@ -374,9 +411,10 @@ pub fn Core.move_to(mut c: Core, caller: one.core.world.Caller, id: str, to: str
 }
 
 /// Moves a Thing or workspace to the archive, where it can be restored from. A workspace stays while an agent is at
-/// work in it, and so does a thread while its own is: nobody could stop that one any more.
+/// work in it, and so does a thread while its own is: nobody could stop that one any more. Deleting a device revokes it.
 pub fn Core.delete(mut c: Core, caller: one.core.world.Caller, id: str) needs { Base } fails { Fault } {
     let n = c.need_to_change(caller, id)?
+    if n.type_id == one.core.store.DEVICE && c.known_device(id)? is .Some(d) { return c.revoke(caller, "", d)? }
     if n.is_workspace { let _ = c.need(caller, id, .Admin)? }
     if n.is_workspace {
         for w in try { c.store.list_workspaces()? } catch { e => fail store_fault(e) } {
@@ -425,6 +463,7 @@ pub fn Core.restore(mut c: Core, caller: one.core.world.Caller, id: str) needs {
         if parent is .Some(p) && c.role_on_node(caller, p)? < c.role_to_add(type_id, p)? { fail forbidden("you can't add things any more to the workspace it was in") }
         if parent is .Some(p) && c.store.is_archived(p)? { fail conflict("the workspace it was in is in the archive too: restore that first") }
         if archived_at is .None { return }
+        if type_id == one.core.store.DEVICE { fail conflict("this device was revoked: run `one device` on it to add it again") }
         if is_workspace { c.store.restore_workspace(id)? } else { c.store.restore_thing(id)? }
         c.audit(caller, "thing.restore", id)?
         c.announce(caller, "thing.updated", id, type_id, ["archived"])
@@ -452,7 +491,7 @@ pub fn Core.connect(
     let a = c.need(caller, from, .Editor)?
     let b = c.need(caller, to, .Editor)?
     if a.config_thing == "" || b.config_thing == "" { fail bad_request("a plain workspace can't be connected") }
-    let device = text_or(b.config(), "device", "")
+    let device = if b.type_id == one.core.store.DEVICE { b.id.clone() } else { text_or(b.config(), "device", "") }
     if !device.is_empty() && !c.decides_for(caller, to, device)? { fail forbidden("only the person whose device runs '${b.title}' can connect something to it") }
     if b.type_id == one.core.store.SERVER_ENCRYPTED { check_secret_rules(allow)? }
     try {
