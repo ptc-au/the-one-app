@@ -10,6 +10,10 @@ pub struct Edit {
     next: Vec<(str, u64)> = []
     /// Where the caret was left by letters typed or deleted one after the other. The next one belongs to the same change.
     flow: Option<Flowing> = .None
+    /// How many letters at the start of the lines the person scrolled out of sight. Without it, the caret decides.
+    aside: Option<u64> = .None
+    /// The mouse button is down since a press in it, so moving picks text.
+    held: bool = false
 }
 @derive(Copy, Eq) struct Flowing { at: u64, deletes: bool }
 const UNDO_MAX: u64 = 200
@@ -63,7 +67,10 @@ fn Edit.replace(mut e: Edit, a: u64, b: u64, clean: str, goes_on: bool) {
 }
 
 /// Picks what is between two places.
-pub fn Edit.pick(mut e: Edit, from: u64, to: u64) { e.mark = from; e.at = to; e.flow = .None }
+pub fn Edit.pick(mut e: Edit, from: u64, to: u64) { e.mark = from; e.at = to; e.flow = .None; e.aside = .None }
+
+/// Lets go of what is picked. The caret stays where it is.
+pub fn Edit.unpick(mut e: Edit) { e.mark = e.at }
 
 /// Goes back one change.
 pub fn Edit.undo(mut e: Edit) {

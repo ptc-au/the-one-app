@@ -621,7 +621,9 @@ test "the sidebar goes away whole, and its button stays with what matters most" 
 test "the names under the message box share the room there is" {
     // Each one shown takes 18 more, for the button around it.
     assert chat_names(354.0, [80.0, 90.0, 40.0]) == [80.0, 90.0, 40.0]
-    assert chat_names(274.0, [80.0, 90.0, 60.0]) == [80.0, 90.0, 50.0]
+    // The longest gets shorter first, and the last ones stay in sight.
+    assert chat_names(274.0, [80.0, 90.0, 60.0]) == [80.0, 80.0, 60.0]
+    assert chat_names(400.0, [80.0, 180.0, 120.0, 60.0]) == [80.0, 94.0, 94.0, 60.0]
     assert chat_names(166.0, [80.0, 90.0, 40.0]) == [80.0, 50.0, 0.0]
     assert chat_names(-8.0, [80.0, 90.0]) == [0.0, 0.0]
 }
@@ -636,8 +638,9 @@ test "Reload opens a page again after its browser crashed" {
     let shots: Vec<Shot> = []
     // A slow page keeps its tab.
     assert !take_answer(mut a, .Shot { key: 1 }, broke("The page did not answer in time"), mut shots) && a.web[0].tab == "t1"
-    assert take_answer(mut a, .Shot { key: 1 }, broke("The tab closed"), mut shots)
-    assert a.web[0].tab.is_empty() && !a.web[0].asked && a.web[0].problem == "The tab closed" && a.closed.contains("t1") && opens(a) == 0
+    let crash = "The browser closed unexpectedly. Reload to reopen."
+    assert take_answer(mut a, .Shot { key: 1 }, broke(crash), mut shots)
+    assert a.web[0].tab.is_empty() && !a.web[0].asked && a.web[0].problem == crash && a.closed.contains("t1") && opens(a) == 0
     // Back and Forward have nowhere to go.
     send(mut a, .Nav { key: 1, what: "back" })
     assert opens(a) == 0

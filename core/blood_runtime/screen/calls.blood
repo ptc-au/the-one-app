@@ -1,0 +1,26 @@
+/// How a screen talks to its Thing's own code. The desktop app compiles this file too, so the same screen runs there
+/// without a browser.
+///
+/// A screen has `pub struct App`, `pub enum Msg`, `pub fn open() -> App` and `impl ui.App<Msg> for App`. To call its
+/// Thing it also has both of these:
+///
+///     pub fn App.take_call(mut a: App) -> Option<Call>    // the next call to make, asked for after every frame
+///     pub fn answered(a: Answer) -> Msg                   // turns an answer into a message for `on`
+namespace one.thing
+
+/// One call to the Thing's `handle`. `input` is JSON.
+pub struct Call { pub method: str, pub input: str = "{}" }
+
+/// What came back: `json` when it worked, and `error` when it didn't.
+pub struct Answer { pub method: str, pub json: str = "null", pub error: str = "" }
+
+/// The value at `key` of a JSON object as JSON, or `null`.
+pub fn json_at(json: str, key: str) -> str {
+    match std.json.Cursor.new(std.bytes.of_str(json)).get_field(key) ?? Option<std.json.Cursor>.None {
+        .Some(c) => match try c.raw() { .Ok(raw) => std.text.from_utf8_lossy(raw), .Err(_) => "null" },
+        .None => "null",
+    }
+}
+
+/// The text of a JSON string, or `""` for any other JSON.
+pub fn text_in(json: str) -> str { std.json.Cursor.new(std.bytes.of_str(json)).as_str() ?? "" }

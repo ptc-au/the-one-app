@@ -45,9 +45,11 @@ pub fn serve(cfg: ServerConfig) needs {
     defer AppServer.close(move app)
     let google = google_client_in_env()
     let public_url = std.sys.Env.var("ONE_PUBLIC_URL") ?? ""
-    let fonts_dir = find_fonts()
+    let fonts_dir = find_folder("ONE_FONTS", "fonts", "shell/fonts")
+    let blood_tools = find_blood_tools()
     app.with_core(|mut c: Core| {
         c.memory.fonts_dir = fonts_dir.clone()
+        c.memory.blood_tools = blood_tools.clone()
         c.memory.google_client = google.clone()
         c.memory.public_url = public_url.clone()
     })
@@ -68,7 +70,7 @@ pub fn serve(cfg: ServerConfig) needs {
 /// Answers requests until a signal comes or `srv`'s handle is shut down. One thread reads and answers the quick
 /// ones, workers do the rest, and plugins' jobs and events have a task of their own.
 pub fn AppServer.answer_on(app: AppServer, move srv: http.BoundServer, signals: std.sys.SignalWatcher) needs {
-    Base, http.Client, IconSite, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks,
+    Base, http.Client, IconSite, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks,
 } fails { StartError } {
     provide { http.SseHub.None, Workers(move app.core.share()) } {
         let workers = if http.WorkerPool.max_workers() < WORKERS { http.WorkerPool.max_workers() } else { WORKERS }
@@ -111,7 +113,7 @@ pub fn AppServer.answer_on(app: AppServer, move srv: http.BoundServer, signals: 
 }
 
 /// Loads the plugins, and fills a new database.
-pub fn AppServer.start(app: AppServer) needs { Base, http.Client, std.sys.Stdio } fails { StartError } {
+pub fn AppServer.start(app: AppServer) needs { Base, http.Client, std.sys.Process, std.sys.Stdio } fails { StartError } {
     provide { Services(move app.core.share()) } {
         try {
             load_plugins(app)?

@@ -1,0 +1,5 @@
+/// For a screen that never calls its Thing.
+namespace one.thing
+
+pub fn next_call(mut a: App) -> Option<Call> { .None }
+pub fn message_for(a: Answer) -> Option<Msg> { .None }

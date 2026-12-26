@@ -157,7 +157,7 @@ export default {
       if (thing) await publishTools(thing, actor);
     }
     ctx.event.on("thing.created", codeChanged);
-    ctx.event.on("thing.updated", (event, call) => (event.changed.includes("code") ? codeChanged(event, call) : undefined));
+    ctx.event.on("thing.updated", (event, call) => (event.changed.includes("code") || event.changed.includes("runtime") ? codeChanged(event, call) : undefined));
 
     // Events only cover what changes from now on. This catches services that were made before this plugin was running.
     // It's a job because a plugin can't use its own Things until setup is done.
@@ -211,6 +211,10 @@ export default {
         type: "object",
         properties: {
           code: { type: "string" },
+          // Core runs "blood" as a program of its own, and only when an owner of the network wrote it.
+          runtime: { type: "string", enum: ["psychoscript", "blood"] },
+          // A screen in Blood, for any runtime. Core compiles it, and its calls come in through `ui_call`.
+          ui_code: { type: "string" },
           source: {
             type: "object",
             properties: {
@@ -277,6 +281,7 @@ export default {
       ],
       methods: {
         call_tool: { permission: "use", handler: ({ tool, input }, { call: { thing, actor } }) => call(thing, actor, tool, input) },
+        ui_call: { permission: "use", handler: ({ method, input }, { call: { thing, actor } }) => call(thing, actor, method, input ?? null) },
       },
     });
   },

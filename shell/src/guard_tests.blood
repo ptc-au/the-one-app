@@ -250,7 +250,7 @@ test "the agent menu has a heading for each choice, and no icons" {
     let rows = a.menu_choices()
     assert [x.label.clone() for x in rows if x.head] == ["Agent", "Model", "Effort"]
     let .Some(card) = place_of(a, ui.key("root").child("menu").child("at").child("card")) else { assert false; return }
-    assert card.h <= MENU_MOST
+    assert card.h <= a.h - 8.0
 }
 
 test "a thread can work in any folder" {

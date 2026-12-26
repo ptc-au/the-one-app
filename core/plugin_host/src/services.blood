@@ -133,6 +133,14 @@ pub service PluginStore {
         fail HostError.failed("this server doesn't offer ctx.${op}")
     }
 
+    /// Gives a running copy of the Blood program `source`, for the Thing whose code `scope` runs, and compiles it first when
+    /// that's needed. It belongs to this call until `native_close`. Fails as `Denied` when nobody may run that code natively.
+    fn native_open(_scope: Scope, _source: str) -> str fails { HostError } { fail HostError.failed("this server can't run Blood code") }
+    /// Sends one line of JSON to it and waits up to `timeout_ns` for the line it says next.
+    fn native_turn(_worker: str, _line: str, _timeout_ns: u64) -> str fails { HostError } { fail HostError.failed("this server can't run Blood code") }
+    /// Gives it back, to `keep` for the Thing's next call or to end.
+    fn native_close(_worker: str, _keep: bool) {}
+
     /// Lets other calls use `host` while the call that has it waits for a device or a website, or for SQL a person wrote. `take_back` follows, and gives
     /// back the host as the others left it, so plugins may have restarted or gone in between. Without a body here
     /// the host stays taken.

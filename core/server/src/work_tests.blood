@@ -123,7 +123,7 @@ test "the snapshot says what role people have, and in which threads they can sen
                 let note = make(owner, ptc, "link", "Site", "url = \"https://example.com\"")
                 let (sam, lee) = (join(owner, ptc, "editor", "sam@example.com"), join(owner, ptc, "viewer", "lee@example.com"))
                 let kims: str = "Runs on kim's computer: only they can send messages here"
-                for (token, role, reason) in [(owner.clone(), "admin", ""), (sam.clone(), "editor", kims), (lee, "viewer", "Read only: you have Viewer access"), (agent_in(owner, on_mac), "editor", "Only a person can send messages here")] {
+                for (token, role, reason) in [(owner.clone(), "admin", ""), (sam.clone(), "editor", kims), (lee, "viewer", "You have Viewer access"), (agent_in(owner, on_mac), "editor", "Only a person can send messages here")] {
                     let can_send = reason.is_empty()
                     let thread = thread_in(token, on_mac)
                     assert text_at(thread, "role") == .Some(role.clone()) && bool_at(thread, "can_send") == .Some(can_send) && text_at(thread, "can_send_reason") == .Some(reason.clone())

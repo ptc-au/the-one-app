@@ -1,0 +1,5 @@
+/// For a screen that calls its Thing.
+namespace one.thing
+
+pub fn next_call(mut a: App) -> Option<Call> { a.take_call() }
+pub fn message_for(a: Answer) -> Option<Msg> { .Some(answered(a)) }

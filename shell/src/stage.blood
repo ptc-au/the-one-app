@@ -27,6 +27,7 @@ fn view_name(a: App, view: ViewRef) -> str {
     match view {
         .Chat { thread } => match a.world.thread_ix(thread) { .Some(i) => a.world.threads[i].title.clone(), .None => "Thread" }
         .Web { key } => match a.web_ix(key) { .Some(i) => a.thing_name(a.web[i]) ?? a.web[i].title.clone(), .None => "Browser" }
+        .BloodUi { .. } => match a.world.thing_ix(a.thing_of(view)) { .Some(i) => a.world.things[i].name.clone(), .None => "Screen" }
         // Two checkouts in one place are told apart by where they are and their branch.
         .Diff { repo } => code_name(a, repo)
         .Archived { id } => match a.gone(id) { .Some(x) => x.title.clone(), .None => "Archived" }
@@ -64,12 +65,12 @@ fn view_mark(mut v: ui.View<Msg>, a: App, view: ViewRef) {
     draw_mark(mut v, a, "mark", mark_of(a, view))
 }
 /// The Thing that a tab shows, if it shows one.
-fn App.thing_of(a: App, view: ViewRef) -> str { match view { .Web { key } => match a.web_ix(key) { .Some(i) => a.thing_here(a.web[i]), .None => "" }, .Unit { thing } => thing.clone(), _ => "" } }
+fn App.thing_of(a: App, view: ViewRef) -> str { match view { .Web { key } => match a.web_ix(key) { .Some(i) => a.thing_here(a.web[i]), .None => "" }, .BloodUi { key } => match a.blood_ix(key) { .Some(i) => a.blood[i].thing.clone(), .None => "" }, .Unit { thing } => thing.clone(), _ => "" } }
 fn mark_of(a: App, view: ViewRef) -> Mark {
     if a.world.thing_ix(a.thing_of(view)) is .Some(i) { return thing_mark(a.world.things[i].kind, a.world.things[i].name, a.world.things[i].id) }
     match view {
         .Chat { thread } => driver_mark(match a.world.thread_ix(thread) { .Some(i) => a.world.threads[i].driver.clone(), .None => "" })
-        .Web { .. } => thing_mark("browser-profile", ""), .Diff { .. } => thing_mark("repo", ""), .Terminal { .. } => thing_mark("terminal", ""), .Things { .. } => WORKSPACE_MARK
+        .Web { .. } | .BloodUi { .. } => thing_mark("browser-profile", ""), .Diff { .. } => thing_mark("repo", ""), .Terminal { .. } => thing_mark("terminal", ""), .Things { .. } => WORKSPACE_MARK
         .Unit { .. } => thing_mark("", ""), .Devices => Mark { name: "desktop-tower" }, .Settings => Mark { name: "gear-six" }
         .Archived { id } => match a.gone(id) { .Some(x) => x.mark(), .None => Mark { name: "archive" } }
     }
@@ -83,7 +84,8 @@ fn draw_tab(mut v: ui.View<Msg>, a: App, group: u64, t: Tab, w: f32, on: bool, f
         let over = v.hover_within(v.scope_id())
         let dirty = a.is_dirty(t.view)
         let look = ui.Style { radius: 7.0, bg: if on { .Some(tone(if focused { SEL } else { HOVER })) } else { .None }, hover_bg: .Some(tone(if on { SEL } else { BUBBLE })) }
-        let end: f32 = if can_close { 26.0 } else { 8.0 }
+        // The button to close it takes room only while it shows, so that a narrow bar has more of every name.
+        let end: f32 = if can_close && w >= 44.0 && (dirty || on || over) { 26.0 } else { 8.0 }
         press(mut v, "pick", if dirty { "$title, not saved" } else { title.clone() }, look, ui.Box { w: .Fill, h: .Fill, gap: 7.0, align: .Center, pad: ui.Insets { left: 10.0, top: 0.0, right: end, bottom: 0.0 } }, on, .Some(.PickTab { group, tab: t.id }), |mut v| {
             view_mark(mut v, a, t.view)
             line(mut v, "n", title, std.num.max(w - 11.0 - end - MARK_W - 7.0, 1.0), if on { T1 } else { T2 }, 13.0, if on { SANS_MEDIUM } else { SANS })
@@ -213,6 +215,7 @@ fn is_passing(msg: Msg) -> bool {
     match msg {
         .Hover { .. } | .Over { .. } => true
         .PageIn { ev, .. } => ev.kind is .Move
+        .BloodIn { ev, .. } => ev.kind is .Move || ev.kind is .Leave
         .TermIn { ev, .. } => match ev.kind { .Down { .. } | .Key { .. } | .Text { .. } | .Composing { .. } => false, _ => true }
         _ => false
     }
@@ -224,11 +227,12 @@ fn draw_view(a: App, mut v: ui.View<Msg>, p: Pane, r: Rect) {
     match view {
         .Chat { thread } => draw_chat(a, mut v, thread, p.id, r)
         .Web { key } => browser(a, mut v, key, w)
+        .BloodUi { key } => blood_pane(a, mut v, key)
         .Diff { repo } => diff(a, mut v, repo, p.id, r)
         .Terminal { id } => terminal(a, mut v, id)
         .Things { workspace } => v.stack("page", ui.Box { w: .Fill, h: .Fill }) { mut v => { things(a, mut v, p.id, workspace, w); bar_of(mut v, a, "things") } }
         .Unit { thing } => unit(a, mut v, thing, p.id, r)
-        .Archived { id } => archived_page(a, mut v, id, w)
+        .Archived { id } => archived_page(a, mut v, id, p.id, r)
         .Devices => v.stack("page", ui.Box { w: .Fill, h: .Fill }) { mut v => { devices(a, mut v, w); bar_of(mut v, a, "devices") } }
         .Settings => v.stack("page", ui.Box { w: .Fill, h: .Fill }) { mut v => { settings(a, mut v, w); bar_of(mut v, a, "settings") } }
     }
@@ -459,11 +463,13 @@ fn file_row(mut v: ui.View<Msg>, repo: str, d: Repo, i: u64, room: f32, wide: bo
     let f = d.files[i]
     let on = i == d.at
     // Alone at the top, it says where the file is too.
-    let name = if wide { file_label(d.files, i) } else { path_in(mut v, d.files[i].path, std.num.max(room - FILE_PAD * 2.0 - counts_w(mut v, d.files[i].add, d.files[i].del, FILE_GAP), 0.0)) }
+    let name = if wide { parent_label(f.path) } else { path_in(mut v, d.files[i].path, std.num.max(room - FILE_PAD * 2.0 - counts_w(mut v, d.files[i].add, d.files[i].del, FILE_GAP), 0.0)) }
     let look = ui.Style { radius: 7.0, bg: if on { .Some(tone(SEL)) } else { .None }, hover_bg: .Some(tone(if on { SEL } else { HOVER })) }
     let whole = text_w(mut v, name, 11.5, MONO)
     let inner = std.num.max(room - FILE_PAD * 2.0, 0.0)
     let left = inner - counts_w(mut v, f.add, f.del, FILE_GAP) - (if wide { FILE_GAP } else { 0.0 })
+    // The folder goes first when there is no room for both, unless only that tells it from another file.
+    if wide && whole > left { name = file_label(d.files, i); whole = text_w(mut v, name, 11.5, MONO) }
     let counted = wide || left >= std.num.min(whole, FILE_NAME_MIN)
     let name_w = std.num.min(whole, if counted { left } else { inner })
     press(mut v, "file-$i", name, look, ui.Box { w: if wide { .Fill } else { .Hug }, h: px(27.0), gap: FILE_GAP, align: .Center, pad: ui.Insets.xy(FILE_PAD, 0.0) }, on, .Some(.File { repo: repo.clone(), i })) { mut v =>
@@ -496,26 +502,28 @@ fn diff(a: App, mut v: ui.View<Msg>, repo: str, group: u64, r: Rect) {
     let room = r.w
     let side = d.has_side(room)
     if !d.missing && d.refused.is_empty() { code_head(a, mut v, d, room) }
-    if d.find is .Some(x) && a.holds_find(group) { look_bar(a, mut v, if d.files_on { "Find in file" } else { "Find in changes" }, .Diff { repo: repo.clone() }, x, if d.files_on { places_of(d.code.text, x.text).len() } else { x.hits.len() }) }
+    if d.find is .Some(x) && a.holds_find(group) { look_bar(a, mut v, if d.files_on { "Find in file" } else { "Find in changes" }, .Diff { repo: repo.clone() }, x, if d.files_on { a.code_places(d, room).len() } else { x.hits.len() }) }
     if d.files_on && !d.missing && d.refused.is_empty() { code_files(a, mut v, d, group, r); return }
     if !side && !d.files.is_empty() {
         v.row("files", ui.Box { w: .Fill, h: px(TOOL_H - 1.0), gap: 2.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
             // The open file, and "more" lists them all. What stands beside it takes its room first.
-            let more = if d.files.len() > 1 { "${d.files.len() - 1} more" } else { "" }
+            let more = if d.files.len() < 2 { "" } else if room < 240.0 { "+${d.files.len() - 1}" } else { "${d.files.len() - 1} more" }
             let more_w = if more.is_empty() { 0.0 } else { button_w(mut v, more) + 2.0 }
             let drop_w = if d.can_pick() { button_w(mut v, "Discard") + 2.0 } else { 0.0 }
             let edit_w = button_w(mut v, "Edit") + 2.0
             // The path matters more than their words, so in a narrow pane they are only icons.
-            let small = room - 16.0 - more_w - drop_w - edit_w - TAKE_W < 150.0
+            // Without its box, a file that was left out could never go in again, so that never gives way.
+            let take = d.can_pick() && d.at < d.files.len()
+            let take_w = if take { TAKE_W + 2.0 } else { 0.0 }
+            let small = room - 16.0 - more_w - drop_w - edit_w - take_w < 150.0
             if small { edit_w = 30.0; if d.can_pick() { drop_w = 30.0 } }
-            // Without room for a name beside both, the tick and Files still have what they do.
-            if room - 16.0 - more_w - drop_w - edit_w < 84.0 { edit_w = 0.0 }
-            if room - 16.0 - more_w - drop_w < 64.0 { drop_w = 0.0 }
+            // Without room for a name beside both, the box and Files still have what they do.
+            if room - 16.0 - more_w - drop_w - edit_w - take_w < 84.0 { edit_w = 0.0 }
+            if room - 16.0 - more_w - drop_w - take_w < 64.0 { drop_w = 0.0 }
             let can_drop = drop_w > 0.0
             drop_w += edit_w
-            let take = d.can_pick() && d.files.len() > 1 && d.at < d.files.len() && room - 16.0 - more_w - drop_w - TAKE_W >= 130.0
             if take { take_in(mut v, a, d, d.at) }
-            if d.at < d.files.len() { file_row(mut v, repo, d, d.at, room - 16.0 - 2.0 - more_w - drop_w - (if take { TAKE_W + 2.0 } else { 0.0 }), false) }
+            if d.at < d.files.len() { file_row(mut v, repo, d, d.at, room - 16.0 - 2.0 - more_w - drop_w - take_w, false) }
             if !more.is_empty() { quiet(mut v, "more", more, .OpenHere { menu: Menu { kind: .Files, group, about: repo.clone() } }) }
             if d.at < d.files.len() {
                 let path = d.files[d.at].path.clone()
@@ -593,18 +601,7 @@ fn diff(a: App, mut v: ui.View<Msg>, repo: str, group: u64, r: Rect) {
         } }
         bar_of(mut v, a, "diff-${d.at}")
         } }
-        // Long lines go on to the right, and this is how far. It has room of its own, so it never covers a line.
-        if most > 0.0 {
-            let tall = std.num.max(view_w * view_w / (view_w + most), 40.0)
-            let at = std.num.min(d.aside, most) / most * (view_w - tall - 4.0) + 2.0
-            v.col("aside", ui.Box { w: .Fill, h: px(ASIDE_H), justify: .Center, pad: ui.Insets { left: at, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-                v.col("grab", ui.Box { w: px(tall), h: px(7.0), justify: .Center }) { mut v =>
-                    let st = v.style(ui.Style { radius: 2.0, bg: .Some(tone(FILL2)), hover_bg: .Some(tone(FILL3)) })
-                    v.rect("thumb", ui.Box { style: st, w: .Fill, h: px(4.0) })
-                    v.on_drag { ev => .Some(Msg.DragAside { repo: repo.clone(), most, step: most / std.num.max(view_w - tall - 4.0, 1.0), ev }) }
-                }
-            }
-        }
+        side_bar(mut v, view_w, d.aside, most) { step, ev => Msg.DragAside { repo: repo.clone(), most, step, ev } }
         } }
     }
     commit_bar(mut v, d, room)
@@ -620,6 +617,21 @@ fn App.at_foot(a: App) -> (bool, bool) {
         }
     }
     (has_chat, false)
+}
+
+/// Long lines go on to the right, and this is how far: `most`, of which `now` is out of sight. It has room of its own, so it
+/// never covers a line. `drag` gets how far the lines go for every point that the thumb moves.
+fn side_bar(mut v: ui.View<Msg>, w: f32, now: f32, most: f32, drag: |f32, ui.DragEvent| -> Msg) {
+    if most <= 0.0 { return }
+    let long = std.num.max(w * w / (w + most), 40.0)
+    let at = std.num.min(now, most) / most * (w - long - 4.0) + 2.0
+    v.col("aside", ui.Box { w: .Fill, h: px(ASIDE_H), justify: .Center, pad: ui.Insets { left: at, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.col("grab", ui.Box { w: px(long), h: px(7.0), justify: .Center }) { mut v =>
+            let st = v.style(ui.Style { radius: 2.0, bg: .Some(tone(FILL2)), hover_bg: .Some(tone(FILL3)) })
+            v.rect("thumb", ui.Box { style: st, w: .Fill, h: px(4.0) })
+            v.on_drag { ev => .Some(drag(most / std.num.max(w - long - 4.0, 1.0), ev)) }
+        }
+    }
 }
 
 /// How far the longest line of the open file goes on past the right edge.
@@ -740,6 +752,8 @@ const CARD_MIN: f32 = 200.0
 const CARD_GAP: f32 = 12.0
 
 /// Something in the archive, by its id.
+/// Whether something that was archived can be brought back from here.
+pub fn App.can_restore(a: App, id: str) -> bool { a.gone(id) is .Some(x) && (a.may_change(x.workspace) || a.world.workspace_ix(x.workspace) is .None) }
 pub fn App.gone(a: App, id: str) -> Option<Gone> { for x in a.put_away("") { if x.id == id { return .Some(x.clone()) } }; .None }
 
 /// What was archived in a workspace, newest first. A thread still called "New thread" never had a message, so
@@ -781,9 +795,11 @@ fn put_away_rows(a: App, mut v: ui.View<Msg>, workspace: str, w: f32) {
     } }
 }
 
-/// Something in the archive: what it is, and the way back. Core only sends its name until it is restored.
-fn archived_page(a: App, mut v: ui.View<Msg>, id: str, w: f32) {
+/// Something in the archive: what it is, and the way back. A thread shows what was said in it, to read. Of the rest Core only
+/// sends the name until it is restored.
+fn archived_page(a: App, mut v: ui.View<Msg>, id: str, group: u64, r: Rect) {
     let .Some(x) = a.gone(id) else { return }
+    let w = r.w
     let can = a.may_change(x.workspace) || a.world.workspace_ix(x.workspace) is .None
     let (kind, what) = match x.kind { "thread" => ("Thread with ${driver_label(x.driver)}", "This thread is archived"), "workspace" => ("Workspace", "This workspace is archived"), _ => (kind_label(x.kind), "This item is archived") }
     let st = v.style(ui.Style { bg: .Some(tone(BAND)), pad: ui.Insets.xy(14.0, 8.0) })
@@ -791,6 +807,16 @@ fn archived_page(a: App, mut v: ui.View<Msg>, id: str, w: f32) {
         icon(mut v, a, "i", "archive")
         v.col("t", ui.Box { w: .Fill, h: .Hug }) { mut v => prose(mut v, "t", what, std.num.max(w - 62.0 - button_w(mut v, "Restore"), 60.0)) }
         if can { button(mut v, "restore", "Restore", .Main, .Unarchive { id: id.clone() }) }
+    }
+    if a.old_thread(id) is .Some(i) && a.page(id, chat_w(w)) is .Some(p) {
+        let page = a.pages[p]
+        let s = a.world.archived_threads[i]
+        let top = (match a.scroll_id(group) { .Some(at) => match a.scroll_at(at) { .Some(y) => y.top, .None => std.num.max(page.h - r.h, 0.0) }, .None => 0.0 }) - CHAT_PAD
+        v.stack("old", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.scroll("turns", ui.Box { w: .Fill, h: .Fill, pad: middle(w, page.w, CHAT_PAD) }) { mut v => draw_page(mut v, a, s, page, page.w, top - SPARE, top + r.h + SPARE, .None, "") }
+            bar_of(mut v, a, "turns")
+        }
+        return
     }
     v.col("about", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 6.0 }) { mut v =>
         let room = std.num.max(w - 40.0, 60.0)
@@ -872,7 +898,7 @@ pub fn theirs_lines(a: App, u: Unit, w: f32) -> Vec<Line> {
 pub fn note_w(w: f32) -> f32 { std.num.min(w, 820.0) }
 
 /// Over an editor whose Thing somebody archived.
-pub const GONE_TEXT: str = "This was archived. Your unsaved text is still here."
+pub const GONE_TEXT: str = "Archived. Restore to save."
 
 /// One Thing: its unit file, or the text inside it for the ones that are mostly text.
 fn unit(a: App, mut v: ui.View<Msg>, thing: str, group: u64, r: Rect) {
@@ -885,8 +911,10 @@ fn unit(a: App, mut v: ui.View<Msg>, thing: str, group: u64, r: Rect) {
             icon(mut v, a, "i", "warning", 16.0, BAD)
             let key = "gone:$thing"
             let label = if a.copied == key { "Copied" } else { "Copy text" }
-            v.col("t", ui.Box { w: .Fill, h: .Hug }) { mut v => prose(mut v, "t", GONE_TEXT, std.num.max(w - 62.0 - button_w(mut v, label), 60.0)) }
+            let back = a.can_restore(thing)
+            v.col("t", ui.Box { w: .Fill, h: .Hug }) { mut v => prose(mut v, "t", if back { GONE_TEXT } else { "Deleted. Copy what you wrote before you close it." }, std.num.max(w - 62.0 - button_w(mut v, label) - (if back { button_w(mut v, "Restore") + 9.0 } else { 0.0 }), 60.0)) }
             button(mut v, "copy", label, .Plain, .CopyText { key, text: u.typed() })
+            if back { button(mut v, "restore", "Restore", .Main, .Unarchive { id: thing.clone() }) }
         }
     } else if !u.problem.is_empty() {
         let st = v.style(ui.Style { bg: .Some(tone(BAND)), pad: ui.Insets.xy(14.0, 9.0) })
@@ -937,14 +965,7 @@ fn unit(a: App, mut v: ui.View<Msg>, thing: str, group: u64, r: Rect) {
     // Without a caret nobody expects to type there.
     let focused = a.has_keys(group) && !locked
     if a.shows_preview(thing) {
-        let wide = note_w(w)
-        let page = preview_of(a, u, w)
-        let top = (match a.scroll_id(group) { .Some(id) => match a.scroll_at(id) { .Some(x) => x.top, .None => 0.0 }, .None => 0.0 }) - NOTE_PAD
-        v.stack("edit", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            if page.blocks.is_empty() { v.col("none", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => say(mut v, "t", "Nothing written yet", T2) }; return }
-            v.scroll("lines", ui.Box { w: .Fill, h: .Fill, pad: middle(w, wide - NOTE_PAD * 2.0, NOTE_PAD) }) { mut v => draw_page(mut v, a, Thread { id: "", workspace: "", title: "", driver: "", device: "" }, page, page.w, top - 700.0, top + r.h + 700.0, if u.find is .Some(x) && !found.is_empty() { let (from, to) = found[std.num.min(x.at, found.len() - 1)]; .Some(Pick { from, to, live: false }) } else { .None }, "", [Hit { from: h.0, to: h.1 } for h in found]) }
-            bar_of(mut v, a, "lines")
-        }
+        page_view(a, mut v, "edit", preview_of(a, u, w), found, if u.find is .Some(x) && !found.is_empty() { .Some(found[std.num.min(x.at, found.len() - 1)]) } else { .None }, group, w, r.h)
         return
     }
     if !u.raw && !lang.is_empty() {
@@ -952,20 +973,7 @@ fn unit(a: App, mut v: ui.View<Msg>, thing: str, group: u64, r: Rect) {
         return
     }
     if !u.raw {
-        let wide = note_w(w)
-        let rows = wrap(a.widths, u.note.text, wide - NOTE_PAD * 2.0, PROSE, SANS)
-        let (from, to) = a.near(group, rows.len(), PROSE_LINE, r.h)
-        v.stack("edit", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            v.scroll("lines", ui.Box { w: .Fill, h: .Fill, pad: middle(w, wide, 0.0) }) { mut v =>
-                v.col("in", ui.Box { w: px(wide), h: px(std.num.max(rows.len().to_f32() * PROSE_LINE + NOTE_PAD * 2.0, under)), pad: ui.Insets.all(NOTE_PAD) }) { mut v =>
-                    v.describe(0u8, if u.file { "File text" } else { "Instructions" })
-                    v.spacer("above", px(1.0), px(from.to_f32() * PROSE_LINE))
-                    draw_wrapped(mut v, a, u.note, wide - NOTE_PAD * 2.0, from, to - from, focused, T1, found)
-                }
-                v.on_input { move ev => edit_reply(move ev, .Note { thing: thing.clone() }) }
-            }
-            bar_of(mut v, a, "lines")
-        }
+        note_view(a, mut v, "edit", if u.file { "File text" } else { "Instructions" }, u.note, found, focused, group, w, r.h, under, .Note { thing: thing.clone() })
         return
     }
     let e = u.edit
@@ -1007,9 +1015,38 @@ fn unit(a: App, mut v: ui.View<Msg>, thing: str, group: u64, r: Rect) {
     }
 }
 
+/// A document laid out, to read. `found` is what the search found in it, and `at` the one that it is on.
+fn page_view(a: App, mut v: ui.View<Msg>, key: str, page: Page, found: Vec<(u64, u64)>, at: Option<(u64, u64)>, group: u64, w: f32, h: f32) {
+    let top = (match a.scroll_id(group) { .Some(id) => match a.scroll_at(id) { .Some(x) => x.top, .None => 0.0 }, .None => 0.0 }) - NOTE_PAD
+    v.stack(key, ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        if page.blocks.is_empty() { v.col("none", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => say(mut v, "t", "Nothing written yet", T2) }; return }
+        let pick: Option<Pick> = match at { .Some((from, to)) => .Some(Pick { from, to, live: false }), .None => .None }
+        v.scroll("lines", ui.Box { w: .Fill, h: .Fill, pad: middle(w, note_w(w) - NOTE_PAD * 2.0, NOTE_PAD) }) { mut v => draw_page(mut v, a, Thread { id: "", workspace: "", title: "", driver: "", device: "" }, page, page.w, top - 700.0, top + h + 700.0, pick, "", [Hit { from: x.0, to: x.1 } for x in found]) }
+        bar_of(mut v, a, "lines")
+    }
+}
+
+/// The text of a document, to type in. Its lines wrap.
+fn note_view(a: App, mut v: ui.View<Msg>, key: str, name: str, e: Edit, found: Vec<(u64, u64)>, focused: bool, group: u64, w: f32, h: f32, under: f32, into: Field) {
+    let wide = note_w(w)
+    let rows = wrap(a.widths, e.text, wide - NOTE_PAD * 2.0, PROSE, SANS)
+    let (from, to) = a.near(group, rows.len(), PROSE_LINE, h)
+    v.stack(key, ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.scroll("lines", ui.Box { w: .Fill, h: .Fill, pad: middle(w, wide, 0.0) }) { mut v =>
+            v.col("in", ui.Box { w: px(wide), h: px(std.num.max(rows.len().to_f32() * PROSE_LINE + NOTE_PAD * 2.0, under)), pad: ui.Insets.all(NOTE_PAD) }) { mut v =>
+                v.describe(0u8, name)
+                v.spacer("above", px(1.0), px(from.to_f32() * PROSE_LINE))
+                draw_wrapped(mut v, a, e, wide - NOTE_PAD * 2.0, from, to - from, focused, T1, found)
+            }
+            v.on_input { move ev => edit_reply(move ev, into.clone()) }
+        }
+        bar_of(mut v, a, "lines")
+    }
+}
+
 /// How an editor stands with Core, in a word.
 fn doc_word(u: Unit, locked: bool) -> str {
-    if locked { "Read only" } else if u.file && u.stale { "Saving" } else if u.is_dirty() { "Unsaved" } else if u.saved { "Saved" } else { "" }
+    if locked { "Read only" } else if u.gone { "Archived" } else if u.file && u.stale { "Saving" } else if u.is_dirty() { "Unsaved" } else if u.saved { "Saved" } else { "" }
 }
 
 const DOC_BAR: f32 = 40.0
@@ -1021,7 +1058,7 @@ fn doc_bar(mut v: ui.View<Msg>, u: Unit, locked: bool, ways: bool, lang: str) {
         v.space()
         let word = doc_word(u, locked)
         if !word.is_empty() { say(mut v, "state", word, T2, 12.0) }
-        if u.is_dirty() && !locked && u.theirs is .None { button(mut v, "go", "Save", .Main, .SaveThing { thing: u.thing.clone() }) }
+        if u.is_dirty() && !locked && !u.gone && u.theirs is .None { button(mut v, "go", "Save", .Main, .SaveThing { thing: u.thing.clone() }) }
         if ways { two_ways(mut v, "way", ("Preview", .Preview { thing: u.thing.clone(), on: true }), (if locked { "Text" } else { "Edit" }, .Preview { thing: u.thing.clone(), on: false }), u.preview && !u.raw) }
     }
 }
@@ -1048,7 +1085,7 @@ pub fn doc_page(widths: Widths, text: str, w: f32) -> Page {
 /// The same for a unit file, over the corner of its editor.
 fn save_corner(mut v: ui.View<Msg>, u: Unit, locked: bool) {
     let word = doc_word(u, locked)
-    let can_save = !locked && u.is_dirty() && u.theirs is .None
+    let can_save = !locked && !u.gone && u.is_dirty() && u.theirs is .None
     if word.is_empty() { return }
     v.row("save", ui.Box { w: .Fill, h: .Fill, gap: 10.0, align: .End, justify: .End, pad: ui.Insets.all(16.0) }) { mut v => {
         v.row("w", ui.Box { w: .Hug, h: px(30.0), align: .Center }) { mut v => say(mut v, "state", word, T2, 12.0) }
@@ -1448,13 +1485,14 @@ pub fn draw_main(a: App, mut v: ui.View<Msg>) {
         // At the foot of the panes, and over the message box when there is one. While a card waits there for an answer it is at
         // the top, so it covers no button.
         let (has_chat, has_card) = a.at_foot()
-        if a.undo is .Some(u) { v.col("undo", ui.Box { w: .Fill, h: .Fill, align: .End, justify: if has_card { .Start } else { .End }, pad: ui.Insets { left: 12.0, top: 56.0, right: 12.0, bottom: if has_chat { 112.0 } else { 12.0 } } }) { mut v =>
-            let st = v.style(ui.Style { radius: 10.0, border_w: 1.0, border: .Some(tone(RIM)), bg: .Some(tone(POP)), pad: ui.Insets { left: 14.0, top: 5.0, right: 6.0, bottom: 5.0 }, overlay: true, shadow_blur: 24.0, shadow_dy: 6.0, shadow_alpha: 0.5 })
-            v.row("card", ui.Box { style: st, w: .Hug, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+        if a.undo is .Some(_) || !a.toast.is_empty() { v.col("undo", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .End, justify: if has_card { .Start } else { .End }, pad: ui.Insets { left: 12.0, top: 56.0, right: 12.0, bottom: if has_chat { 112.0 } else { 12.0 } } }) { mut v =>
+            let look = ui.Style { radius: 10.0, border_w: 1.0, border: .Some(tone(RIM)), bg: .Some(tone(POP)), pad: ui.Insets { left: 14.0, top: 5.0, right: 6.0, bottom: 5.0 }, overlay: true, shadow_blur: 24.0, shadow_dy: 6.0, shadow_alpha: 0.5 }
+            if !a.toast.is_empty() { v.row("done", ui.Box { style: v.style(ui.Style { pad: ui.Insets.xy(14.0, 9.0), ..look }), w: .Hug, h: .Hug }) { mut v => prose(mut v, "t", a.toast, std.num.min(text_w(mut v, a.toast) + 2.0, std.num.min(a.w - 60.0, 420.0))) } }
+            if a.undo is .Some(u) { v.row("card", ui.Box { style: v.style(look), w: .Hug, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
                 let text = "${u.word()} ${u.title}"
                 line(mut v, "t", text, std.num.min(text_w(mut v, text), 260.0))
                 quiet(mut v, "go", "Undo", .UndoLast)
-            }
+            } }
         } }
         if a.tip_on && !a.tip.is_empty() && a.menu is .None { draw_tip(a, mut v) }
     }

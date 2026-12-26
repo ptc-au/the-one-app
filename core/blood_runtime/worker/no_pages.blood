@@ -1,0 +1,4 @@
+/// For code without a `pub fn http`.
+namespace one.thing
+
+priv fn answer_http(req: HttpReq, mut ctx: ThingCtx) -> HttpRes needs { One } fails { ThingError } { fail ThingError { message: "this code has no pages" } }

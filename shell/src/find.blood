@@ -110,8 +110,8 @@ fn App.look_for(mut a: App, view: ViewRef, text: str) {
     if view is .Diff { repo } && a.repo_ix(repo) is .Some(n) {
         a.repos[n].find = .Some(Lookup { text: text.clone() })
         if a.repos[n].files_on {
-            let from = a.repos[n].code.picked().0
-            a.repos[n].find = .Some(Lookup { text: text.clone(), at: places_of(a.repos[n].code.text, text).find_index({ x => x.0 >= from }) ?? 0 })
+            let from = if a.repos[n].shows_page() { 0u64 } else { a.repos[n].code.picked().0 }
+            a.repos[n].find = .Some(Lookup { text: text.clone(), at: a.code_places(a.repos[n], a.rect_of(a.areas[a.at].focused).w).find_index({ x => x.0 >= from }) ?? 0 })
             a.show_look(view)
             return
         }
@@ -129,7 +129,7 @@ fn App.look_step(mut a: App, view: ViewRef, back: bool) {
         a.units[u].find = .Some(move x)
     }
     if view is .Diff { repo } && a.repo_ix(repo) is .Some(n) && a.repos[n].find.clone() is .Some(x) {
-        x.at = step_of(x.at, if a.repos[n].files_on { places_of(a.repos[n].code.text, x.text).len() } else { x.hits.len() }, back)
+        x.at = step_of(x.at, if a.repos[n].files_on { a.code_places(a.repos[n], a.rect_of(a.areas[a.at].focused).w).len() } else { x.hits.len() }, back)
         a.repos[n].find = .Some(move x)
     }
     a.show_look(view)
@@ -146,7 +146,8 @@ fn App.show_look(mut a: App, view: ViewRef) {
     let r = a.rect_of(a.areas[a.at].focused)
     if view is .Unit { thing } && a.unit_ix(thing) is .Some(u) && a.units[u].find.clone() is .Some(x) {
         let all = a.places_in(u, r.w)
-        if all.is_empty() { return }
+        // What was found before isn't it any more.
+        if all.is_empty() { a.units[u].edit.unpick(); a.units[u].note.unpick(); return }
         let (from, to) = all[std.num.min(x.at, all.len() - 1)]
         if a.shows_preview(thing) {
             if preview_of(a, a.units[u], r.w).line_of(a.widths, from, to) is .Some((y, h)) { a.todo.push(.Scroll { hop: .Show { y: NOTE_PAD + y, h } }) }
@@ -164,10 +165,15 @@ fn App.show_look(mut a: App, view: ViewRef) {
     }
     if view is .Diff { repo } && a.repo_ix(repo) is .Some(n) && a.repos[n].find.clone() is .Some(x) {
         if a.repos[n].files_on {
-            let all = places_of(a.repos[n].code.text, x.text)
-            if all.is_empty() { return }
+            let all = a.code_places(a.repos[n], r.w)
+            if a.repos[n].shows_page() {
+                if !all.is_empty() { let (from, to) = all[std.num.min(x.at, all.len() - 1)]; if a.code_page(a.repos[n], r.w).line_of(a.widths, from, to) is .Some((y, h)) { a.todo.push(.Scroll { hop: .Show { y: NOTE_PAD + y, h } }) } }
+                return
+            }
+            if all.is_empty() { a.repos[n].code.unpick(); return }
             let (from, to) = all[std.num.min(x.at, all.len() - 1)]
             a.repos[n].code.pick(from, to)
+            if a.repos[n].is_doc() { a.todo.push(.Scroll { hop: .Show { y: NOTE_PAD + row_of(wrap(a.widths, a.repos[n].code.text, note_w(code_w(r.w)) - NOTE_PAD * 2.0, PROSE, SANS), from).to_f32() * PROSE_LINE, h: PROSE_LINE } }); return }
             a.todo.push(.Scroll { hop: .Show { y: EDIT_PAD + a.repos[n].code.spot(from).0.to_f32() * EDIT_LINE, h: EDIT_LINE } })
             return
         }

@@ -49,7 +49,7 @@ fn App.look_at(mut a: App, args: Args) {
         }
         "share" => { let target = a.areas[a.at].owner.clone(); a.update(.Share { target }, mut cmds) }
         "code" => {
-            let repo = if args.repo.is_empty() { a.code_dir() } else { args.repo.clone() }
+            let repo = if args.repo.is_empty() { a.code_dir() } else { a.dir.clone() }
             a.update(.Show { view: .Diff { repo } }, mut cmds)
             let term = a.fresh_term()
             a.areas[a.at].open(term, .Some(.Vertical))
@@ -111,7 +111,8 @@ fn run(args: Args) -> u8
     let keeps = !args.demo && !args.widgets && args.shot.is_empty()
     if keeps { app.kept = read_state(server) }
     app.home_dir = std.sys.Env.var("HOME") ?? ""
-    app.dir = if args.repo.is_empty() { std.sys.Env.var("PWD") ?? "." } else { args.repo.clone() }
+    app.dir = std.sys.Env.var("PWD") ?? "."
+    if !args.repo.is_empty() { app.dir = whole_path(app.dir, full_path(app, args.repo)) }
     app.has_repo = !args.repo.is_empty()
 
     let jobs = std.sync.Channel.new<Job>(64)
@@ -183,6 +184,7 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
     let r = if shooting { ui.app.Runner.open_headless<Win, Msg>(.Retina2x) } else { ui.app.Runner.open<Win, Msg>() }
     defer r.close()
     let web = WebHost.new()
+    let blood = BloodHost.new(prefs_path().0)
     let ptys = Vec.new_linear<Pty>()
     let etag = ""
     // The thread the last snapshot had in full, and the fields to mark all the text of.
@@ -219,7 +221,7 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
                 sh.window_with(.Widgets, "Widgets", ui.app.WindowSpec { kind: .FloatingPanel { size: ui.app.Size { w: WIDGETS_W, h: s.widgets_h }, close: .Close }, capacity: 1024 })
             }
             sh.on_change { info => Msg.Resized { info } }
-            let fast = shooting || s.busy || !s.pages().is_empty() || !s.todo.is_empty() || s.wants_keys
+            let fast = shooting || s.busy || !s.pages().is_empty() || !s.blood_pages().is_empty() || !s.todo.is_empty() || s.wants_keys
             // Input and terminal output wake the window by themselves; the slow tick only keeps up with Core and git.
             let pace: i64 = if fast { 33 } else if s.is_live() { 100 } else if s.has_term() { 500 } else { 1000 }
             sh.every("tick-$pace", std.time.millis(pace), Msg.Tick)
@@ -251,7 +253,7 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
         if win == .Widgets && fit_widgets(mut app, mut r) { changed = true }
         // What just came up can't be answered for a moment. It shows when it can.
         if app.is_cooling() != cooling { cooling = !cooling; changed = true }
-        if app.undo is .Some(u) && app.now >= u.until { app.undo = .None; changed = true }
+        if app.expire() { changed = true }
         let keys = keyboard(mut r, win)
         if keys != app.keys { app.keys_moved(keys); changed = true }
         let (x, y) = pointer(mut r, win)
@@ -313,6 +315,8 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
                         app.uploaded(key, if ok { "" } else { refusal(ans.status, ans.text) }, match got.get_first_view("result") { .Some(x) => text_at(x, "id"), .None => "" })
                         continue
                     }
+                    if ans.job is .BloodUi { key, .. } { if app.blood_said(key, ans.status, ans.text, blood.can_build()) { blood.open(mut app, key, now) }; continue }
+                    if ans.job is .BloodCall { run, id, .. } { blood.answer(run, id, ans.status, ans.text); continue }
                     if ans.job is .Repo { ask } { app.repo_said(read_said(ask, ans.status, ans.text)); continue }
                     if ans.job is .Search { query } { app.took_search(query, ans.status, ans.text) }
                     if ans.job is .Whole { thread, message } { take_whole(mut app, thread, message, ans.status, ans.text) }
@@ -391,6 +395,8 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
                     // What was just copied in a page isn't in the clipboard yet.
                     app.todo.push(.WebPaste { key })
                 } else { let text = clipboard(mut r, win); if !text.is_empty() { app.web_call(key, "paste", ",\"text\":${quoted(text)}") } }
+                .BloodSend { key, method, params } => blood.send(key, method, params)
+                .BloodPaste { key } => { let text = clipboard(mut r, win); if !text.is_empty() { blood.send(key, "text", "{\"text\":${quoted(text)}}") } }
                 .SignIn { profile, url } => web.sign_in(mut app, profile, url)
                 .SignInDone { profile } => web.sign_in_done(profile)
                 .Thumb { path } => match big.try_send((path, ((SENT_PIC - 8.0) * app.scale).round().to_u64())) { _ => () }
@@ -458,6 +464,19 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
             }
         }
         if web.pump(mut app, now, shots) { changed = true }
+
+        // Blood screens. Their code may take Core a while, so nothing else waits for it.
+        if app.link == .Live { for due in app.blood_due() { match far_jobs.try_send(.BloodUi { key: due.0, thing: due.1.clone() }) { .Ok(_) => (), .Err(_) => app.blood_unasked(due.0) } } }
+        let drawn: Vec<u64> = []
+        if blood.pump(mut app, now, far_jobs, mut drawn) { changed = true }
+        for key in drawn {
+            let .Some(i) = app.blood_ix(key) else { continue }
+            let .Some(n) = blood.pane_ix(key) else { continue }
+            let (w, h, dots) = (blood.panes[n].w, blood.panes[n].h, blood.panes[n].scale.to_f32())
+            let _ = r.with_window(win) { mut x => app.blood[i].frame = x.replace_image(app.blood[i].frame, blood.panes[n].pixels.view_of(), w, h) }
+            app.blood[i].w = w.to_f32() / dots
+            app.blood[i].h = h.to_f32() / dots
+        }
 
         // Changes and terminals. Only the ones on screen are read or started.
         app.follow_repos(now)
@@ -553,6 +572,7 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
             for page in app.pages() {
                 if app.web_ix(page.0) is .Some(i) && !app.web[i].url.is_empty() && app.web[i].problem.is_empty() && (app.web[i].loading || app.web[i].frame.is_none()) { page_ready = false }
             }
+            for page in app.blood_pages() { if app.blood_ix(page.0) is .Some(i) && app.blood[i].stage != .Stopped && app.blood[i].frame.is_none() { page_ready = false } }
             let term_ready = !reading && (app.terms.is_empty() || old > 1_500_000_000)
             if (looked && page_ready && term_ready && !app.awaits_favicon() && quiet >= 12) || old > SHOT_LIMIT_NS {
                 let ok = false
@@ -565,6 +585,7 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
     if keeps && app.link != .Connecting { keep_state(app, mut kept) }
     Vec.drain_with(move ptys) { move p => end_pty(move p) }
     web.stop()
+    blood.stop()
     result
 }
 
@@ -695,13 +716,14 @@ fn follow_chats(mut a: App, mut r: ui.app.Runner<Win, Msg>, win: Win, hops: Vec<
     for shown in a.areas[a.at].visible() {
         let place = a.rect_of(shown.0)
         let .Some(turns) = a.scroll_id(shown.0) else { continue }
-        let is_chat = shown.1 is .Chat { .. }
+        // What was said in an archived thread starts at its end as well.
+        let is_chat = shown.1 is .Chat { .. } || shown.1 is .Archived { .. }
         let known = !is_chat || a.scroll_at(turns) is .Some(_)
         let x = a.scroll_at(turns) ?? Scrolled { id: turns, top: 0.0, most: 0.0, view: 0.0, at_end: is_chat }
         let drawn = w.session.scene.rect_of(turns)
         // Another file of a change was only just opened, so what is to show in it waits until it is drawn.
         if drawn is .None && shown.1 is .Diff { .. } && shown.0 == a.areas[a.at].focused { for hop in hops { a.todo.push(.Scroll { hop }) } }
-        let range: Option<ui.engine.ScrollRange> = if is_chat { w.session.scene.scroll_range(place.x + place.w / 2.0, place.y + BAND_H + 4.0 + (if shown.1 is .Chat { thread } && a.chat_ix(thread) is .Some(c) && a.chats[c].find is .Some(_) && a.holds_find(shown.0) { FIND_H } else { 0.0 })) } else { match drawn { .Some(box) => w.session.scene.scroll_range(box.x + box.w / 2.0, box.y + box.h / 2.0), .None => .None } }
+        let range: Option<ui.engine.ScrollRange> = if shown.1 is .Chat { .. } { w.session.scene.scroll_range(place.x + place.w / 2.0, place.y + BAND_H + 4.0 + (if shown.1 is .Chat { thread } && a.chat_ix(thread) is .Some(c) && a.chats[c].find is .Some(_) && a.holds_find(shown.0) { FIND_H } else { 0.0 })) } else { match drawn { .Some(box) => w.session.scene.scroll_range(box.x + box.w / 2.0, box.y + box.h / 2.0), .None => .None } }
         // A chat that was only just opened goes to its end first, and what is to show in it comes after that.
         let ready = known && range is .Some(g0) && g0.key == turns.bits
         if is_chat && !ready && shown.0 == a.areas[a.at].focused { if a.hop_tries < 60 { for hop in hops { if hop is .Show { .. } { a.hop_tries += 1; a.todo.push(.Scroll { hop }) } } } } else if !hops.is_empty() { a.hop_tries = 0 }

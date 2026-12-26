@@ -696,7 +696,8 @@ pub fn Core.thread_json(mut c: Core, n: Node, all: Vec<Node>, role: one.core.wor
 /// `GET /api/shell/thread/<id>/message/<seq>`: one message of the transcript with nothing cut.
 pub fn Core.thread_message(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
     let who = c.signed_in(req)?
-    let n = c.need(who.caller, req.param(0) ?? "", .Viewer)?
+    let id = req.param(0) ?? ""
+    let n = c.archived_thread(who, id)? ?? c.need(who.caller, id, .Viewer)?
     let seq = std.text.parse_i64(req.param(1) ?? "") ?? fail not_found("there is no such message")
     let reader = MessageReader {}
     // An agent may ask before it says that the tool started.

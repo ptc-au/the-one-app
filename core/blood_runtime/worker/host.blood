@@ -1,0 +1,133 @@
+/// Runs a Thing's code for Core, one JSON message a line. Core sends requests on stdin:
+///
+///     {"id":1,"method":"tools","params":{}}
+///     {"id":2,"method":"call","params":{"method":"add","input":{},"actor":{}}}
+///     {"id":3,"method":"http","params":{"method":"GET","path":"/","query":{},"headers":{},"body":"","actor":{}}}
+///
+/// The answer on stdout has the same `id` and a `result` or an `error`. Before that the code may ask Core for something,
+/// with a line that has a `method` of its own, and Core answers that one first.
+namespace one.thing
+
+/// Why a call didn't work. The caller sees `message`.
+@derive(std.Show)
+pub struct ThingError { pub message: str }
+
+/// The way to Core. `ThingCtx` uses it, so a function that calls `ctx` has `needs { One }`.
+pub service One {
+    fn ask(method: str, params_json: str) -> str fails { ThingError }
+}
+
+/// What a Thing's code can do besides computing.
+pub struct ThingCtx {
+    /// Who is calling, as JSON: `{ "id", "kind", "user", "name", "role", "thread_id" }`.
+    pub actor: str
+}
+
+/// Rows of the Thing's own database, as a JSON array of objects. `params` is a JSON array for the `?`s.
+pub fn ThingCtx.db_query(mut c: ThingCtx, sql: str, params: str = "[]") -> str needs { One } fails { ThingError } {
+    One.ask("db.query", "{\"sql\":${json_text(sql)},\"params\":$params}")?
+}
+
+/// Runs one statement and says how many rows it changed.
+pub fn ThingCtx.db_exec(mut c: ThingCtx, sql: str, params: str = "[]") -> u64 needs { One } fails { ThingError } {
+    std.text.parse_u64(One.ask("db.exec", "{\"sql\":${json_text(sql)},\"params\":$params}")?) ?? 0
+}
+
+/// Sends a request to a place the Thing may reach. `options` is `{ "method", "headers", "body", "redirect" }`, and the
+/// answer is `{ "status", "headers", "body" }`, both JSON.
+pub fn ThingCtx.http_fetch(mut c: ThingCtx, url: str, options: str = "{}") -> str needs { One } fails { ThingError } {
+    One.ask("http.fetch", "{\"url\":${json_text(url)},\"options\":$options}")?
+}
+
+/// A stand-in for a connected secret, to put in a request. Core swaps in the real value, so the code never has it.
+pub fn ThingCtx.secret(mut c: ThingCtx, connection: str) -> str needs { One } fails { ThingError } {
+    text_in(One.ask("secret.get", "{\"name\":${json_text(connection)}}")?)
+}
+
+/// What the Thing is connected to, as a JSON array of `{ "name", "type", "title" }`.
+pub fn ThingCtx.connected(mut c: ThingCtx) -> str needs { One } fails { ThingError } { One.ask("connected.list", "{}")? }
+
+/// Calls a tool of a connected Thing. `input` and the answer are JSON.
+pub fn ThingCtx.call(mut c: ThingCtx, connection: str, tool: str, input: str = "{}") -> str needs { One } fails { ThingError } {
+    One.ask("call", "{\"connection\":${json_text(connection)},\"tool\":${json_text(tool)},\"input\":$input}")?
+}
+
+/// Adds a line to the Thing's logs.
+pub fn ThingCtx.log(mut c: ThingCtx, line: str) needs { One } {
+    let _ = try One.ask("log", "{\"line\":${json_text(line)}}")
+}
+
+/// A request for one of the Thing's pages. `query` and `headers` are JSON objects.
+pub struct HttpReq { pub method: str, pub path: str, pub query: str, pub headers: str, pub body: str }
+
+pub struct HttpRes { pub status: u16 = 200, pub content_type: str = "text/html; charset=utf-8", pub body: str = "" }
+
+/// `text` as a JSON string, quotes included.
+pub fn json_text(text: str) -> str { std.json.encode<str>(text) }
+
+/// The text of a JSON string, or `""` for any other JSON.
+pub fn text_in(json: str) -> str { std.json.Cursor.new(std.bytes.of_str(json)).as_str() ?? "" }
+
+/// The value at `key` of a JSON object as JSON, or `null`.
+pub fn json_at(json: str, key: str) -> str {
+    match std.json.Cursor.new(std.bytes.of_str(json)).get_field(key) ?? Option<std.json.Cursor>.None {
+        .Some(c) => match try c.raw() { .Ok(raw) => std.text.from_utf8_lossy(raw), .Err(_) => "null" },
+        .None => "null",
+    }
+}
+
+/// Talks to Core over stdin and stdout.
+priv layer Pipe: One needs { std.sys.Stdio } {
+    fn ask(method: str, params_json: str) -> str fails { ThingError } {
+        say("{\"method\":${json_text(method)},\"params\":${one_line(params_json)?}}")
+        let answer = next_message() ?? fail ThingError { message: "the One App is gone" }
+        let error = text_in(json_at(answer, "error"))
+        if !error.is_empty() { fail ThingError { message: error } }
+        json_at(answer, "result")
+    }
+}
+
+/// Writes one message. When Core is gone nobody reads it, and the next read ends the program.
+priv fn say(json: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out(std.bytes.of_str("$json\n")) }
+
+/// The next message, or `.None` when there won't be any. Core never sends two at once.
+priv fn next_message() -> Option<str> needs { std.sys.Stdio } {
+    let got = std.bytes.Bytes.new()
+    while !got.view_of().ends_with([10u8]) {
+        if (std.sys.Stdio.read_in(mut got) ?? 0) == 0 { return .None }
+    }
+    .Some(std.text.from_utf8_lossy(got.view_of()))
+}
+
+/// `json` checked, and without the line breaks it may have between its parts.
+priv fn one_line(json: str) -> str fails { ThingError } {
+    let v = try std.json.Value.parse(json)
+    match v { .Ok(value) => value.encode(), .Err(_) => fail ThingError { message: "this isn't JSON: ${json[0..json.floor_char_boundary(std.num.min(json.len(), 200))]}" } }
+}
+
+priv fn run(method: str, params: str) -> str needs { One } fails { ThingError } {
+    let ctx = ThingCtx { actor: json_at(params, "actor") }
+    match method {
+        "tools" => one_line(tools())?,
+        "call" => one_line(handle(text_in(json_at(params, "method")), json_at(params, "input"), mut ctx)?)?,
+        "http" => {
+            let res = answer_http(HttpReq {
+                method: text_in(json_at(params, "method")), path: text_in(json_at(params, "path")), query: json_at(params, "query"),
+                headers: json_at(params, "headers"), body: text_in(json_at(params, "body")),
+            }, mut ctx)?
+            "{\"status\":${res.status},\"headers\":{\"content-type\":${json_text(res.content_type)}},\"body\":${json_text(res.body)}}"
+        },
+        _ => fail ThingError { message: "there is no '$method'" },
+    }
+}
+
+pub fn main() needs { std.sys.Stdio } {
+    provide { Pipe } {
+        while next_message() is .Some(request) {
+            let id = json_at(request, "id")
+            say(try { "{\"id\":$id,\"result\":${run(text_in(json_at(request, "method")), json_at(request, "params"))?}}" } catch {
+                ThingError { message } => "{\"id\":$id,\"error\":${json_text(message)}}",
+            })
+        }
+    }
+}

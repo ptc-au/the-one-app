@@ -1,0 +1,42 @@
+# Things in Blood
+
+A service can be written in Blood, and any service can have a screen in Blood. Core puts the files in this folder around the code, compiles it once and keeps the result in `<data-dir>/blood-cache/`. `example/` has a counter with both.
+
+```toml
+runtime = "blood"
+code = """..."""     # example/app.blood
+ui_code = """..."""  # example/screen.blood
+```
+
+## The code (`worker/`)
+
+```blood
+pub fn tools() -> str { "[]" }
+
+pub fn handle(method: str, input: str, mut ctx: ThingCtx) -> str needs { One } fails { ThingError } {
+    ctx.db_query("SELECT 1 AS n")?
+}
+```
+
+- `tools()` lists the tools as JSON: `[{ name, description, input_schema }]`. It can't use `ctx`.
+- `handle` answers every tool and every call from the screen. `input` and the answer are JSON.
+- `pub fn http(req: HttpReq, mut ctx: ThingCtx) -> HttpRes needs { One } fails { ThingError }` is optional and answers the Thing's pages.
+- `ctx` has `db_query`, `db_exec`, `http_fetch`, `secret`, `connected`, `call` and `log`. Core answers these with the same checks that PsychoScript code gets.
+- It runs as a program on the server, so only code that an owner of the network wrote is compiled. Anyone else gets a 403.
+- The program stays running for the next call, and stops after 5 minutes without one or when its code changes. It can serve many calls in a row, so keep nothing in it that has to last.
+
+## The screen (`screen/`)
+
+```blood
+pub enum Msg { ... }
+pub struct App { ... }
+pub fn open() -> App { App {} }
+impl ui.App<Msg> for App { ... }
+```
+
+To call the Thing's code it also has `pub fn App.take_call(mut a: App) -> Option<Call>` and `pub fn answered(a: Answer) -> Msg`. `screen/calls.blood` says how.
+
+- The Desktop app compiles an owner's screen itself. Everywhere else it's WebAssembly at `/things/<id>/blood-ui/`.
+- Core needs a `wasm-ld` of LLVM 21 or newer. It finds the one that Rust brings, or set `BLOOD_WASM_LD`.
+
+Core looks for the compiler in `ONE_BLOOD_BIN`, for this folder in `ONE_BLOOD_RUNTIME`, and for the UI packages in `ONE_PKG`. Without those it uses `~/.blood/bin/blood` and the folders beside `one-v2` or in this repo.

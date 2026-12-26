@@ -588,7 +588,7 @@ test "Share makes an invite for a workspace, with a link to copy" {
     send(mut a, .Share { target: "one" })
     let card = ui.key("root").child("shade").child("mid").child("card")
     provide { ui.WindowHost } { host_press(mut a, card.child("invite").child("make")) }
-    assert sent(a) == "{\"action\":\"share.invite\",\"id\":\"one\",\"workspace\":\"one\",\"role\":\"member\",\"days\":7}\n"
+    assert sent(a) == "{\"action\":\"share.invite\",\"id\":\"one\",\"workspace\":\"one\",\"role\":\"editor\",\"days\":7}\n"
     // Pressed again it asks for no second one.
     send(mut a, .Invite)
     assert a.todo.len() == 1

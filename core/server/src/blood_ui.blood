@@ -1,0 +1,105 @@
+namespace one.core.server
+
+// The screen of a Thing with `ui_code`, under `/things/<thing-id>/blood-ui/`. A browser can't send a token with a page's own
+// files, so the address people get has a ticket in it, like that of any other page.
+
+/// The files of `ui/web` that the page loads. Nothing else in that folder is served.
+priv const SCREEN_SCRIPTS: [str; 6] = ["abi.js", "window.js", "host.js", "render.js", "editor.js", "trap.js"]
+
+/// The page's script is ours, and the Thing's own code is a WebAssembly module without imports. So neither can reach anything
+/// but this server, and there only what `window.oneCall` asks for.
+priv const SCREEN_CSP: str = "default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; img-src 'self' data: blob:; base-uri 'self'; form-action 'none'; frame-ancestors 'self'"
+
+/// `/things/<id>/blood-ui/`, which only needs a token, with a ticket for whoever has none to send.
+pub fn Core.blood_ui_url(mut c: Core, who: Who, thing_id: str) -> str needs { Base } fails { Fault } { "/things/${thing_id}/blood-ui/~${c.page_ticket_for(who, thing_id)?}/" }
+
+/// `GET /api/shell/blood-ui?thing=<id>`: a screen's source, for the Desktop app to compile. It only runs that on the
+/// computer itself when `owner_trusted` says that an owner wrote it.
+pub fn Core.blood_ui_source(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
+    let who = c.signed_in(req)?
+    let n = c.need(who.caller, query_value(req, "thing") ?? "", .Viewer)?
+    let code = ui_code_of(n)?
+    json_ok("{\"ok\":true,\"thing_id\":${quoted(n.id)},\"hash\":${quoted(compiled_name(c.memory.blood_tools, code))},\"ui_code\":${quoted(code)},\"wasm_url\":${quoted(c.blood_ui_url(who, n.id)?)},\"owner_trusted\":${c.is_from_owners(n, ["ui_code"])?}}")
+}
+
+priv fn ui_code_of(n: Node) -> str fails { Fault } {
+    let code = text_or(n.config(), "ui_code", "")
+    if code.is_empty() { fail not_found("'${n.title}' has no Blood screen") }
+    code
+}
+
+priv struct OpenedScreen { caller: one.core.world.Caller, title: str, code: str, base: str, data_dir: str, tools: BloodTools }
+
+/// `/things/<id>/blood-ui/<file>`, or `/things/<id>/blood-ui/~<ticket>/<file>`. A folder that starts with `-` may come before the
+/// file. The page has the hash of its code there, so a browser never uses an old module for new code.
+priv fn blood_ui(app: AppServer, req: http.Request) -> http.Response needs { Hosted } fails { Fault } {
+    let id = req.param(0) ?? ""
+    let path = std.text.from_utf8_lossy(req.path())
+    let rest = after(path, "/things/${id}/blood-ui")
+    let ticket: str = ""
+    if rest.starts_with("/~") {
+        ticket = after(rest.split("/")[1], "~")
+        rest = after(rest, "/~${ticket}")
+    }
+    if rest.is_empty() { return http.Response.empty(308).with_header("Location", "${path}/") }
+    if rest.starts_with("/-") { rest = after(rest, "/${rest.split("/")[1]}") }
+
+    let s = app.with_core(|mut c: Core| -> OpenedScreen {
+        let (caller, base) = if ticket.is_empty() {
+            let who = c.signed_in(req)?
+            let _ = c.need(who.caller, id, .Viewer)?
+            (who.caller.clone(), c.blood_ui_url(who, id)?)
+        } else { (c.page_caller(req, id, ticket, "")? ?? fail unauthorized("sign in first"), "/things/${id}/blood-ui/~${ticket}/") }
+        let n = c.need(caller, id, .Viewer)?
+        OpenedScreen { caller, title: n.title.clone(), code: ui_code_of(n)?, base, data_dir: c.cfg.data_dir.clone(), tools: c.memory.blood_tools.clone() }
+    })?
+    if req.method().name() == "POST" {
+        if rest != "/call" { fail not_found("there is nothing at this address") }
+        let body = body_object(req)?
+        let input = std.json.object()
+        input.push("method", std.json.Value.Str { value: need_text(body, "method")? })
+        if body.get_first_view("input") is .Some(given) { input.push("input", given.to_owned()) }
+        return json_ok("{\"result\":${call_thing(app, s.caller, id, "ui_call", input.finish())?}}")
+    }
+    if rest.starts_with("/js/") {
+        let name = after(rest, "/js/")
+        if !SCREEN_SCRIPTS.any({ n => n == name }) { fail not_found("there is no such file") }
+        let bytes = try { std.sys.Fs.read(std.path.join(s.tools.pkg_dir, "ui/web/js/${name}"))? } catch { std.sys.IoError { .. } => fail not_found("there is no such file") }
+        return screen_file(bytes, "text/javascript; charset=utf-8")
+    }
+    if rest != "/" && rest != "/app.wasm" && rest != "/surface.wasm" { fail not_found("there is no such file") }
+    let things = blood_things_of(app.core)
+    defer BloodThings.release(move things)
+    let built = try build_screen(things, s.tools, s.data_dir, s.code)
+    if rest == "/" { return screen_page(s, id, built)? }
+    // `host.js` calls it `surface.wasm`.
+    let bytes = try { std.sys.Fs.read(built?)? } catch {
+        std.sys.IoError { .. } => fail Fault { status: 500, message: "can't read this screen" },
+        Fault { status, message } => fail Fault { status, message },
+    }
+    screen_file(bytes, "application/wasm")
+}
+
+priv fn screen_file(move bytes: Vec<u8>, content_type: str) -> http.Response {
+    http.Response.bytes(200, move bytes).with_content_type(content_type)
+        .with_header("Cache-Control", "private, max-age=3600")
+        .with_header("X-Content-Type-Options", "nosniff")
+}
+
+/// The page around a screen, or one that says why its code doesn't compile.
+priv fn screen_page(s: OpenedScreen, id: str, built: Result<str, Fault>) -> http.Response needs { std.sys.Fs, one.core.crypto.Sodium } fails { Fault } {
+    let nonce = one.core.crypto.random_hex(16)
+    let (status, html): (u16, str) = match built {
+        .Ok(_) => {
+            let page = try { std.sys.Fs.read_text(std.path.join(s.tools.runtime_dir, "screen/page.html"))? } catch { _ => fail Fault { status: 500, message: "this server doesn't have the page for Blood screens" } }
+            // The title goes last, so nothing in it is taken for one of the others.
+            (200, page.replace("{{nonce}}", nonce).replace("{{id}}", quoted(id)).replace("{{base}}", "${s.base}-${compiled_name(s.tools, s.code)[0..16]}/").replace("{{title}}", html_text(s.title)))
+        },
+        .Err(f) => (f.status, "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>${html_text(s.title)}</title></head><body style=\"margin:0;padding:24px;background:#000000;color:#efeff1\"><pre style=\"white-space:pre-wrap;font:13px/1.5 ui-monospace,monospace\">${html_text(f.message)}</pre></body></html>"),
+    }
+    http.Response.text(status, html).with_content_type("text/html; charset=utf-8")
+        .with_header("Content-Security-Policy", "${SCREEN_CSP}; script-src 'self' 'nonce-${nonce}' 'wasm-unsafe-eval'")
+        .with_header("Cache-Control", "private, no-store")
+        .with_header("Referrer-Policy", "no-referrer")
+        .with_header("X-Content-Type-Options", "nosniff")
+}

@@ -86,7 +86,7 @@ pub fn App.repo_said(mut a: App, move said: RepoSaid) {
             if mine { a.naming = .None }
             a.look_anew(n)
             if text.is_empty() { a.repos[n].note = "On $name"; return }
-            a.notice = "$name is in $text"
+            a.say_done("$name is in ${a.short_path(text)}")
             // It takes the place of the checkout it came from, unless that has something typed in it.
             if a.repos[n].is_dirty() || a.areas[a.at].find(.Diff { repo: text.clone() }) is .Some(_) { a.areas[a.at].show(.Diff { repo: text.clone() }) } else { a.areas[a.at].turn_into(.Diff { repo: a.repos[n].dir.clone() }, .Diff { repo: text.clone() }) }
             a.tend()
@@ -335,17 +335,36 @@ fn start_of_line(e: Edit, at: u64) -> u64 { let i = at; while i > 0 && e.text.by
 const LINE_NO: f32 = 48.0
 /// How many letters at the start of every line are out of sight, so that the caret always shows.
 pub fn code_skip(e: Edit, w: f32, cell_w: f32) -> u64 {
-    let fits = std.num.max((w - LINE_NO - EDIT_PAD * 2.0) / cell_w, 12.0).to_u64()
+    if e.aside is .Some(n) { return std.num.min(n, code_most(e, w, cell_w)) }
+    let fits = code_fits(w, cell_w)
     let at = cells(e.text[start_of_line(e, e.at)..e.at])
     if at + 4 < fits { 0 } else { at + 8 - fits }
+}
+/// How many letters of a line fit in an editor `w` wide.
+fn code_fits(w: f32, cell_w: f32) -> u64 { std.num.max((w - LINE_NO - EDIT_PAD * 2.0) / cell_w, 12.0).to_u64() }
+/// How many letters at the start can go out of sight before the end of the longest line shows.
+pub fn code_most(e: Edit, w: f32, cell_w: f32) -> u64 {
+    let long: u64 = 0
+    for s in e.text.split("\n") { if s.len() > long || s.contains("\t") { long = std.num.max(long, cells(s)) } }
+    let fits = code_fits(w, cell_w)
+    if long + 1 <= fits { 0 } else { long + 4 - fits }
+}
+/// After a key the caret shows again, and the lines move no further than that takes.
+fn Edit.show_caret(mut e: Edit, w: f32, cell_w: f32) {
+    let .Some(was) = e.aside else { return }
+    let at = cells(e.text[start_of_line(e, e.at)..e.at])
+    let fits = code_fits(w, cell_w)
+    e.aside = .Some(if at < was { std.u64.saturating_sub(at, 8) } else if at + 2 > was + fits { at + 8 - fits } else { was })
 }
 
 /// Typing in the editor for code. Tab puts a tab where the file has them, else four spaces.
 fn type_code(mut e: Edit, ev: ui.InputEvent, cell_w: f32) -> EditAsk {
     match ev.kind {
-        .Key { key, .. } if key is .Tab && !ev.mods.shift => { e.insert(if e.text.contains("\n\t") { "\t" } else { "    " }); .Nothing }
+        .Key { key, .. } if key is .Tab && !ev.mods.shift => { e.insert(if e.text.contains("\n\t") { "\t" } else { "    " }); e.show_caret(ev.rect.w, cell_w); .Nothing }
         .Down { .. } | .Move => {
             let skip = code_skip(e, ev.rect.w, cell_w)
+            // The lines stay where they are under the pointer, whichever one the caret goes to.
+            e.aside = .Some(skip)
             let start = e.offset(std.num.max((ev.y - EDIT_PAD) / EDIT_LINE, 0.0).to_u64(), 0)
             let end = start
             while end < e.text.len() && e.text.byte(end) != '\n' { end += 1 }
@@ -357,8 +376,31 @@ fn type_code(mut e: Edit, ev: ui.InputEvent, cell_w: f32) -> EditAsk {
             e.flow = .None
             .Nothing
         }
-        _ => type_in(mut e, ev, cell_w)
+        _ => { let ask = type_in(mut e, ev, cell_w); e.show_caret(ev.rect.w, cell_w); ask }
     }
+}
+
+/// Moves the lines of a code editor to the side. The caret stays where it is.
+fn App.code_aside(mut a: App, into: Field, to: u64) {
+    match into {
+        .Code { repo } => if a.repo_ix(repo) is .Some(n) { a.repos[n].code.aside = .Some(to) }
+        .Source { thing } => if a.unit_ix(thing) is .Some(u) { a.units[u].note.aside = .Some(to) }
+        _ => ()
+    }
+}
+
+/// Whether the open file is a document that can show laid out.
+pub fn Repo.is_doc(d: Repo) -> bool { let end = lower(lang_of(d.file)); end == "md" || end == "markdown" }
+fn App.types_doc(a: App, repo: str) -> bool { a.repo_ix(repo) is .Some(n) && a.repos[n].is_doc() }
+pub fn Repo.shows_page(d: Repo) -> bool { d.files_on && d.preview && d.is_doc() }
+/// How wide the editor is in a pane of `room`.
+fn code_w(room: f32) -> f32 { room - (if room >= FILES_FROM { TREE_W + 1.0 } else { 0.0 }) }
+/// The open document laid out.
+pub fn App.code_page(a: App, d: Repo, room: f32) -> Page { doc_page(a.widths, d.code.text, note_w(code_w(room)) - NOTE_PAD * 2.0) }
+/// Where in the open file the search finds something, in the text that shows.
+pub fn App.code_places(a: App, d: Repo, room: f32) -> Vec<(u64, u64)> {
+    let .Some(x) = d.find else { return [] }
+    places_of(if d.shows_page() { a.code_page(d, room).plain } else { d.code.text.clone() }, x.text)
 }
 
 // --- What shows ---
@@ -474,13 +516,14 @@ fn code_file(a: App, mut v: ui.View<Msg>, d: Repo, group: u64, w: f32, side: boo
             if !side { icon_button(mut v, a, "back", "arrow-left", "All files", false, .OpenFile { repo: d.dir.clone(), path: "" }) }
             let word = if d.saving { "Saving" } else if d.is_dirty() { "Unsaved" } else if d.saved { "Saved" } else { "" }
             let can_save = d.is_dirty() && !d.saving && d.theirs is .None
-            let ends = (if word.is_empty() { 0.0 } else { text_w(mut v, word, 12.0) + 8.0 }) + (if can_save { button_w(mut v, "Save") + 8.0 } else { 0.0 }) + (if side { 22.0 } else { 50.0 })
+            let ends = (if word.is_empty() { 0.0 } else { text_w(mut v, word, 12.0) + 8.0 }) + (if can_save { button_w(mut v, "Save") + 8.0 } else { 0.0 }) + (if side { 22.0 } else { 50.0 }) + (if d.is_doc() { text_w(mut v, "Preview", 12.0, SANS_MEDIUM) + text_w(mut v, "Edit", 12.0, SANS_MEDIUM) + 54.0 } else { 0.0 })
             let room = std.num.max(w - ends, 40.0)
             let path = path_in(mut v, d.file, room)
             line(mut v, "t", path, std.num.min(text_w(mut v, path, 11.5, MONO), room), T2, 11.5, MONO)
             v.space()
             if !word.is_empty() { say(mut v, "state", word, T2, 12.0) }
             if can_save { button(mut v, "go", "Save", .Main, .SaveCode { repo: d.dir.clone() }) }
+            if d.is_doc() { two_ways(mut v, "way", ("Preview", .CodePreview { repo: d.dir.clone(), on: true }), ("Edit", .CodePreview { repo: d.dir.clone(), on: false }), d.preview) }
         }
         rule(mut v, "path-under")
         if !d.file_problem.is_empty() { code_problem(mut v, a, d.file_problem, w) }
@@ -493,6 +536,15 @@ fn code_file(a: App, mut v: ui.View<Msg>, d: Repo, group: u64, w: f32, side: boo
             }
         }
         if !d.loaded { v.col("none", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => if d.file_problem.is_empty() { say(mut v, "t", "Loading", T2) } }; return }
+        if d.is_doc() {
+            let found = if a.holds_find(group) { a.code_places(d, r.w) } else { [] }
+            let at: Option<(u64, u64)> = if d.find is .Some(x) && !found.is_empty() { .Some(found[std.num.min(x.at, found.len() - 1)]) } else { .None }
+            if d.preview { page_view(a, mut v, "text", a.code_page(d, r.w), found, at, group, w, r.h) } else {
+                let under = match a.scroll_id(group) { .Some(id) => match a.scroll_at(id) { .Some(x) => x.view, .None => 0.0 }, .None => 0.0 }
+                note_view(a, mut v, "text", "Text of ${d.file}", d.code, found, a.has_keys(group), group, w, r.h, under, .Code { repo: d.dir.clone() })
+            }
+            return
+        }
         let want = if d.find is .Some(x) && a.holds_find(group) { x.text.clone() } else { "" }
         code_lines(a, mut v, "text", d.file, d.code, lang_of(d.file), want, a.has_keys(group), group, w, r, .Code { repo: d.dir.clone() })
     }
@@ -510,6 +562,7 @@ fn code_lines(a: App, mut v: ui.View<Msg>, key: str, name: str, e: Edit, lang: s
     let lines = e.text.split("\n")
     let (from, to) = a.near(group, lines.len(), EDIT_LINE, r.h)
     let skip = code_skip(e, w, a.cell_w)
+    let most = code_most(e, w, a.cell_w)
     let under = match a.scroll_id(group) { .Some(id) => match a.scroll_at(id) { .Some(x) => x.view, .None => 0.0 }, .None => 0.0 }
     let clip = v.style(ui.Style { clip_children: true })
     // Where each line that shows starts in the text.
@@ -538,10 +591,21 @@ fn code_lines(a: App, mut v: ui.View<Msg>, key: str, name: str, e: Edit, lang: s
                     start += s.len() + 1
                 }
             }
-            v.on_input { move ev => edit_reply(move ev, into.clone()) }
+            v.on_input { move ev =>
+                // With Shift, or on a trackpad, the wheel goes along the lines.
+                if ev.kind is .Wheel { dx, dy, .. } && most > 0 && (dx != 0.0 || ev.mods.shift) { return ui.Reply.Send(Msg.CodeAside { into: into.clone(), to: moved_aside(skip, most, if dx != 0.0 { dx } else { dy }, a.cell_w) }) }
+                edit_reply(move ev, into.clone())
+            }
         }
         bar_of(mut v, a, "lines")
     }
+    side_bar(mut v, w, skip.to_f32() * a.cell_w, most.to_f32() * a.cell_w) { step, ev => Msg.DragCode { into: into.clone(), now: skip, most, step: step / a.cell_w, ev } }
+}
+
+/// How many letters are out of sight after the wheel turned by `by` points. The smallest turn is a letter.
+pub fn moved_aside(now: u64, most: u64, by: f32, cell_w: f32) -> u64 {
+    let step = std.num.max((by.abs() / cell_w + 0.5).to_u64(), 1)
+    if by < 0.0 { std.u64.saturating_sub(now, step) } else { std.num.min(now + step, most) }
 }
 
 /// Colour behind the letters from `x0` to `x1`.

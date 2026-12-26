@@ -1,7 +1,7 @@
 namespace one.core.server
 
 /// Every address the server answers. A route's number is its place here.
-priv const ROUTES: [str; 60] = [
+priv const ROUTES: [str; 64] = [
     "GET /health",
     "POST /api/auth/login",
     "POST /api/auth/logout",
@@ -30,6 +30,7 @@ priv const ROUTES: [str; 60] = [
     "GET /api/shell/repo",
     "GET /api/shell/favicon",
     "GET /api/shell/thread/{id}/message/{seq}",
+    "GET /api/shell/blood-ui",
     "GET /api/workspaces",
     "POST /api/workspaces",
     "GET /api/things",
@@ -62,6 +63,9 @@ priv const ROUTES: [str; 60] = [
     "PATCH /s/{thing}/*rest",
     "DELETE /s/{thing}/*rest",
     "OPTIONS /s/{thing}/*rest",
+    "GET /things/{thing}/blood-ui",
+    "GET /things/{thing}/blood-ui/*rest",
+    "POST /things/{thing}/blood-ui/*rest",
 ]
 
 /// The server's HTTP side, with its own handle to an `AppServer`'s `Core`. Provide `Services`
@@ -89,7 +93,7 @@ pub layer Routes(move core_handle: std.sync.Shared<std.sync.Mutex<Core>>): http.
 }
 
 /// Answers the requests that `Routes` leaves to the pool, many at a time.
-priv layer Workers(move core_handle: std.sync.Shared<std.sync.Mutex<Core>>): http.WorkerHandler needs { Base, http.Client, IconSite } {
+priv layer Workers(move core_handle: std.sync.Shared<std.sync.Mutex<Core>>): http.WorkerHandler needs { Base, http.Client, std.sys.Process, IconSite } {
     let core: std.sync.Shared<std.sync.Mutex<Core>> = move core_handle
     defer release_core(move core)
 
@@ -129,6 +133,7 @@ priv fn answer(app: AppServer, req: http.Request) -> http.Response needs { Hoste
 
 priv fn answer_route(app: AppServer, req: http.Request, route: str) -> http.Response needs { Hosted, IconSite } fails { Fault } {
     if route.split(" ")[1].starts_with("/s/") { return page(app, req)? }
+    if route.split(" ")[1].starts_with("/things/") { return blood_ui(app, req)? }
     match route {
         "GET /health" => json_ok("{\"ok\":true,\"version\":${quoted(VERSION)}}"),
         "GET /fonts/{name}" => font(app, req)?,
@@ -208,6 +213,7 @@ pub fn Core.answer_route(mut c: Core, req: http.Request, route: str) -> http.Res
         "POST /relay/catalog" => c.relay_catalog(req)?,
         "POST /relay/places" => c.relay_places(req)?,
         "GET /api/shell/thread/{id}/message/{seq}" => c.thread_message(req)?,
+        "GET /api/shell/blood-ui" => c.blood_ui_source(req)?,
         // The REST routes are Core's own tools under other names.
         "GET /api/workspaces" => c.by_tool(req, "workspace_list", empty_object())?,
         "POST /api/workspaces" => c.by_tool(req, "workspace_create", body_object(req)?)?,

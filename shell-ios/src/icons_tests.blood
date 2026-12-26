@@ -32,6 +32,7 @@ test "each type of Thing has its icon and colour" {
         ("file", "a.py", "chevron.left.forwardslash.chevron.right", 0x5AA9E6), ("file", "a.blood", "chevron.left.forwardslash.chevron.right", 0xE06C75), ("file", "a.yml", "chevron.left.forwardslash.chevron.right", 0x98C379)
         ("file", "LICENSE", "doc.text", 0xA8B5C8)
     ] { assert kind_look(kind, name) == (symbol.clone(), rgb) }
+    assert kind_look("server-service", "", "blood") == ("bolt.fill", 0xE06C75u32)
 }
 
 test "threads and Things show their icons in every list" {

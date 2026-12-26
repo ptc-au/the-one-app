@@ -16,3 +16,4 @@ Runs your own code on the server, with pages, tools and saved progress.
 - A run that has to wait is saved as `PSB1` bytes and carries on after a restart. It has to say when with `at`, because nothing else can wake it yet. `fetch` can't wait. The latest 200 ended runs are kept.
 - `service_edit` stops the service following its git source. `service_update` starts it again.
 - `service_update` can't work until Core can get code from git. Until then it says so and changes nothing.
+- With `runtime = "blood"` in its config, `code` is Blood instead, and runs as a program of its own. Only an owner of the network can write that. `ui_code` gives a service of either kind a screen in Blood. See `core/blood_runtime/README.md`.

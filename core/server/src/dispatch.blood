@@ -106,7 +106,7 @@ pub fn Core.is_only_from(mut c: Core, n: Node, user_id: str) -> bool needs { std
 priv struct KeyAuthors { maker: str, first: i64, set_by: Map<str, KeyAuthor> }
 
 /// Reads all that a Thing with a config ever was.
-priv fn Core.key_authors(mut c: Core, n: Node) -> KeyAuthors needs { std.sys.Fs } fails { Fault } {
+pub fn Core.key_authors(mut c: Core, n: Node) -> KeyAuthors needs { std.sys.Fs } fails { Fault } {
     let past = try { c.store.list_history(n.config_thing)? } catch { e => fail store_fault(e) }
     past.reverse()
     let set_by: Map<str, KeyAuthor> = Map.new()

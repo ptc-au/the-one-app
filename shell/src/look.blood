@@ -277,6 +277,12 @@ pub fn button(mut v: ui.View<Msg>, key: str, label: str, weight: Weight, move ms
     press(mut v, key, label, look, ui.Box { w: px(w), h: px(30.0), align: .Center, justify: .Center }, false, .Some(move msg)) { mut v => say(mut v, "t", label, fg, 13.0, SANS_MEDIUM) }
 }
 
+/// A button that does nothing yet, because something is still missing.
+pub fn dim_button(mut v: ui.View<Msg>, key: str, label: str) {
+    let st = v.style(ui.Style { radius: 8.0, bg: .Some(tone(FILL)) })
+    v.row(key, ui.Box { style: st, w: px(button_w(mut v, label)), h: px(30.0), align: .Center, justify: .Center }) { mut v => say(mut v, "t", label, EDGE, 13.0, SANS_MEDIUM) }
+}
+
 /// The field's own text starts this far in, and an empty one says what goes there a little after its caret.
 const FIELD_PAD: f32 = 8.0
 

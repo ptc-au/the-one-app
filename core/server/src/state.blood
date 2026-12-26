@@ -20,6 +20,7 @@ pub linear struct Core {
     replies: std.sync.Shared<std.sync.Mutex<PendingReplies>>,
     /// The same plugins as `AppServer.plugins`, for `Services`. Never take a turn on them with Core's lock held.
     plugins: Plugins,
+    blood_things: BloodThings,
 }
 
 /// What is fine to lose in a restart.
@@ -44,6 +45,7 @@ priv struct Memory {
     public_url: str,
     /// The folder `/fonts/` serves, or `""` for none.
     fonts_dir: str,
+    blood_tools: BloodTools,
     /// Waiting for the plugins that listen.
     events: Vec<one.core.plugin_host.Event>,
     loaded: Loaded,
@@ -167,13 +169,13 @@ pub fn AppServer.open(cfg: ServerConfig) -> AppServer needs { Base } fails { Sta
             }
         }
         let cfg = ServerConfig { dev_user_email: open_owner(mut store, cfg)?, ..cfg.clone() }
-        let memory = Memory { challenges: Map.new(), challenge_key: one.core.crypto.random_bytes(one.core.crypto.AEAD_KEY_LEN), used_challenges: Map.new(), answered: Map.new(), pages: Map.new(), layouts: Map.new(), drawing: Map.new(), types: Map.new(), seen_nonces: Map.new(), google_client: .None, public_url: "", fonts_dir: "", events: [], loaded: Loaded { registry: one.core.plugin_host.Registry.new(), names: Map.new(), plugins_json: "{\"plugins\":[],\"problems\":[]}" }, live: Map.new(), handed: Map.new(), connections: Map.new(), catalogs: Map.new(), places: Map.new(), icons: Map.new() }
+        let memory = Memory { challenges: Map.new(), challenge_key: one.core.crypto.random_bytes(one.core.crypto.AEAD_KEY_LEN), used_challenges: Map.new(), answered: Map.new(), pages: Map.new(), layouts: Map.new(), drawing: Map.new(), types: Map.new(), seen_nonces: Map.new(), google_client: .None, public_url: "", fonts_dir: "", blood_tools: BloodTools {}, events: [], loaded: Loaded { registry: one.core.plugin_host.Registry.new(), names: Map.new(), plugins_json: "{\"plugins\":[],\"problems\":[]}" }, live: Map.new(), handed: Map.new(), connections: Map.new(), catalogs: Map.new(), places: Map.new(), icons: Map.new() }
         let replies = std.sync.Shared.new_mutex(PendingReplies { waits: Map.new() })
         let plugins = Plugins.new()
         AppServer {
             replies: replies.share(),
             plugins: plugins.share(),
-            core: std.sync.Shared.new_mutex(Core { cfg, store, db, key, hub, memory, replies, plugins }),
+            core: std.sync.Shared.new_mutex(Core { cfg, store, db, key, hub, memory, replies, plugins, blood_things: BloodThings.new() }),
             is_fresh,
         }
     } catch {
@@ -186,7 +188,7 @@ pub fn AppServer.open(cfg: ServerConfig) -> AppServer needs { Base } fails { Sta
 }
 
 /// Lets go of the server. The databases close once the layers made from it are gone too.
-pub fn AppServer.close(move app: AppServer) needs { std.sys.Fs } {
+pub fn AppServer.close(move app: AppServer) needs { std.sys.Fs, std.sys.Process } {
     let AppServer { core, plugins, replies, is_fresh: _, asked_offset: _ } = move app
     std.sync.Shared.release_mutex(move replies)
     Plugins.release(move plugins)
@@ -206,12 +208,13 @@ priv fn plugins_of(core: std.sync.Shared<std.sync.Mutex<Core>>) -> Plugins {
 }
 
 /// Gives up one handle. The last one closes the databases.
-priv fn release_core(move core: std.sync.Shared<std.sync.Mutex<Core>>) needs { std.sys.Fs } {
+priv fn release_core(move core: std.sync.Shared<std.sync.Mutex<Core>>) needs { std.sys.Fs, std.sys.Process } {
     std.sync.Shared.release_mutex_with(move core, |move c: Core| { Core.close(move c) })
 }
 
-pub fn Core.close(move c: Core) needs { std.sys.Fs } {
-    let Core { cfg: _, store, db, key: _, hub: _, memory: _, replies, plugins } = move c
+pub fn Core.close(move c: Core) needs { std.sys.Fs, std.sys.Process } {
+    let Core { cfg: _, store, db, key: _, hub: _, memory: _, replies, plugins, blood_things } = move c
+    BloodThings.release(move blood_things)
     Plugins.release(move plugins)
     std.sync.Shared.release_mutex(move replies)
     bsqlite.Database.close(move db)

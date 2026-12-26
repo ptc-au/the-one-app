@@ -1,0 +1,174 @@
+/// What `pkg/ui/web/js/window.js` calls, and `take_call` and `answer_call`, which `page.html` calls.
+namespace one.thing
+
+priv struct Screen {
+    app: App
+    surface: ui.web.Surface<Msg>
+    /// The next call, until the page takes it.
+    call: str = ""
+    /// How many calls have no answer yet.
+    open_calls: u32 = 0
+}
+
+/// How soon the page asks for a frame again while a call has no answer.
+priv const CALL_POLL_NS: u64 = 30_000_000
+
+@export("open_surface")
+pub fn open_surface(width: f32, height: f32, reduced: u32) -> u64 {
+    std.hot.box_new<Screen>(Screen { app: open(), surface: ui.web.Surface.open<Msg>(width, height, reduced != 0) })
+}
+
+@export("close_surface")
+pub fn close_surface(handle: u64) { let _ = std.hot.try_box_drop<Screen>(handle) }
+
+@export("step_surface")
+pub fn step_surface(handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i32, mut header: [u32]) -> u32 {
+    let s = std.hot.try_box_take<Screen>(handle) ?? return 0
+    let frame = s.surface.step<App, Msg>(mut s.app, now_ns, kind, mods, a, b)
+    if s.call.is_empty() {
+        if next_call(mut s.app) is .Some(call) {
+            s.call = "{\"method\":${std.json.encode<str>(call.method)},\"input\":${call.input}}"
+            s.open_calls += 1
+        }
+    }
+    // The page only draws when it's told to, so it has to come back for the answer.
+    if s.open_calls > 0 && !frame.quit {
+        let soon = now_ns + CALL_POLL_NS
+        match frame.wakeup {
+            .Now => (),
+            .At { deadline_ns } => if deadline_ns > soon { frame.wakeup = .At { deadline_ns: soon } },
+            .Idle => frame.wakeup = .At { deadline_ns: soon },
+        }
+    }
+    std.hot.box_put<Screen>(handle, s)
+    ui.web.write_header(frame, mut header)
+}
+
+@export("edit_surface")
+pub fn edit_surface(handle: u64, id: u64, now_ns: u64, basis: u64, command: u32, anchor: u32, caret: u32, text: [u8]) -> u32 {
+    let done = std.hot.try_with_box_mut<Screen, bool>(handle, |mut s: Screen| -> bool {
+        s.surface.edit<App, Msg>(mut s.app, id, now_ns, basis, command, anchor, caret, text)
+    }) ?? false
+    if done { 1 } else { 0 }
+}
+
+/// Writes the next call as `{ "method", "input" }` and gives its length, or 0 when there is none. One that's longer than
+/// `out` isn't written, and the page asks again with more room.
+@export("take_call")
+pub fn take_call(handle: u64, mut out: [u8]) -> u32 {
+    let s = std.hot.try_box_take<Screen>(handle) ?? return 0
+    let n = s.call.len()
+    if n <= out.len() {
+        std.slice.copy_from<u8>(mut out[0..n], std.bytes.of_str(s.call))
+        s.call = ""
+    }
+    std.hot.box_put<Screen>(handle, s)
+    n.to_u32()
+}
+
+/// Takes `{ "method", "json" }` or `{ "method", "error" }`.
+@export("answer_call")
+pub fn answer_call(handle: u64, json: [u8]) {
+    let said = std.text.from_utf8_lossy(json)
+    let _ = std.hot.try_with_box_mut<Screen, ()>(handle, |mut s: Screen| {
+        if s.open_calls > 0 { s.open_calls -= 1 }
+        let answer = Answer { method: text_in(json_at(said, "method")), json: json_at(said, "json"), error: text_in(json_at(said, "error")) }
+        if message_for(answer) is .Some(msg) { ui.dispatch<App, Msg>(mut s.surface.win, mut s.app, msg) }
+    })
+}
+
+@export("read_surface_quads")
+pub fn read_surface_quads(handle: u64, mut out: [ui.engine.QuadInst]) -> u32 {
+    let s = std.hot.try_box_take<Screen>(handle) ?? return 0
+    let n = s.surface.copy_quads(mut out)
+    std.hot.box_put<Screen>(handle, s)
+    n
+}
+
+@export("read_surface_tris")
+pub fn read_surface_tris(handle: u64, mut out: [ui.engine.TriInst]) -> u32 {
+    let s = std.hot.try_box_take<Screen>(handle) ?? return 0
+    let n = s.surface.copy_tris(mut out)
+    std.hot.box_put<Screen>(handle, s)
+    n
+}
+
+@export("read_surface_icons")
+pub fn read_surface_icons(handle: u64, mut out: [ui.engine.IconRun]) -> u32 {
+    let s = std.hot.try_box_take<Screen>(handle) ?? return 0
+    let n = s.surface.copy_icons(mut out)
+    std.hot.box_put<Screen>(handle, s)
+    n
+}
+
+@export("read_surface_runs")
+pub fn read_surface_runs(handle: u64, mut out: [ui.engine.TextRun]) -> u32 {
+    let s = std.hot.try_box_take<Screen>(handle) ?? return 0
+    let n = s.surface.copy_runs(mut out)
+    std.hot.box_put<Screen>(handle, s)
+    n
+}
+
+@export("read_surface_glyphs")
+pub fn read_surface_glyphs(handle: u64, mut out: [ui.engine.GlyphInst]) -> u32 {
+    let s = std.hot.try_box_take<Screen>(handle) ?? return 0
+    let n = s.surface.copy_glyphs(mut out)
+    std.hot.box_put<Screen>(handle, s)
+    n
+}
+
+@export("read_surface_strokes")
+pub fn read_surface_strokes(handle: u64, mut out: [ui.engine.StrokeInst]) -> u32 {
+    let s = std.hot.try_box_take<Screen>(handle) ?? return 0
+    let n = s.surface.copy_strokes(mut out)
+    std.hot.box_put<Screen>(handle, s)
+    n
+}
+
+@export("read_surface_images")
+pub fn read_surface_images(handle: u64, mut out: [ui.engine.ImageInst]) -> u32 {
+    let s = std.hot.try_box_take<Screen>(handle) ?? return 0
+    let n = s.surface.copy_images(mut out)
+    std.hot.box_put<Screen>(handle, s)
+    n
+}
+
+@export("read_surface_clips")
+pub fn read_surface_clips(handle: u64, mut out: [ui.engine.ClipRect]) -> u32 {
+    let s = std.hot.try_box_take<Screen>(handle) ?? return 0
+    let n = s.surface.copy_clips(mut out)
+    std.hot.box_put<Screen>(handle, s)
+    n
+}
+
+@export("read_surface_text")
+pub fn read_surface_text(handle: u64, mut out: [u8]) -> u32 {
+    let s = std.hot.try_box_take<Screen>(handle) ?? return 0
+    let n = s.surface.copy_text(mut out)
+    std.hot.box_put<Screen>(handle, s)
+    n
+}
+
+@export("read_surface_controls")
+pub fn read_surface_controls(handle: u64, mut out: [ui.engine.A11yNode]) -> u32 {
+    let s = std.hot.try_box_take<Screen>(handle) ?? return 0
+    let n = s.surface.copy_controls(mut out)
+    std.hot.box_put<Screen>(handle, s)
+    n
+}
+
+@export("read_surface_names")
+pub fn read_surface_names(handle: u64, mut out: [u8]) -> u32 {
+    let s = std.hot.try_box_take<Screen>(handle) ?? return 0
+    let n = s.surface.copy_names(mut out)
+    std.hot.box_put<Screen>(handle, s)
+    n
+}
+
+@export("read_surface_surfaces")
+pub fn read_surface_surfaces(handle: u64, mut out: [ui.web.SurfaceWire]) -> u32 {
+    let s = std.hot.try_box_take<Screen>(handle) ?? return 0
+    let n = s.surface.copy_surfaces(mut out)
+    std.hot.box_put<Screen>(handle, s)
+    n
+}

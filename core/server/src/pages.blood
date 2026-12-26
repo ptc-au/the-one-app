@@ -30,11 +30,13 @@ pub fn Core.page_ticket(mut c: Core, req: http.Request) -> http.Response needs {
 
 /// The address that opens a Thing's pages without a token. It stays the same for hours, so a snapshot that has it
 /// in it does too. The caller must be allowed to see the Thing.
-pub fn Core.page_url(mut c: Core, who: Who, thing_id: str) -> str needs { Base } fails { Fault } {
+pub fn Core.page_url(mut c: Core, who: Who, thing_id: str) -> str needs { Base } fails { Fault } { "/s/${thing_id}/~${c.page_ticket_for(who, thing_id)?}/" }
+
+pub fn Core.page_ticket_for(mut c: Core, who: Who, thing_id: str) -> str needs { Base } fails { Fault } {
     let now = now_ms()
     c.memory.pages.retain({ (_k: str, v: PageTicket) -> bool => v.expires_at > now })
     for name in c.memory.pages.keys_view() {
-        if c.memory.pages.get_view(name) is .Some(t) && t.thing_id == thing_id && t.who.token == who.token && t.expires_at > now + PAGE_TICKET_MS / 2 { return "/s/${thing_id}/~${name}/" }
+        if c.memory.pages.get_view(name) is .Some(t) && t.thing_id == thing_id && t.who.token == who.token && t.expires_at > now + PAGE_TICKET_MS / 2 { return name.clone() }
     }
     if c.memory.pages.len() >= MAX_TICKETS {
         // The oldest makes room, so nobody can keep the others from opening theirs.
@@ -46,7 +48,7 @@ pub fn Core.page_url(mut c: Core, who: Who, thing_id: str) -> str needs { Base }
     }
     let ticket = one.core.crypto.random_hex(32)
     c.memory.pages.insert(ticket.clone(), PageTicket { who: who.clone(), thing_id: thing_id.clone(), expires_at: now + PAGE_TICKET_MS })
-    "/s/${thing_id}/~${ticket}/"
+    ticket
 }
 
 /// `/s/<thing-id>/<path>`, or `/s/<thing-id>/~<ticket>/<path>`.
@@ -120,17 +122,6 @@ priv fn is_font_name(name: str) -> bool {
     if name.len() <= 4 || !name.ends_with(".ttf") || name.contains("..") { return false }
     for b in std.bytes.of_str(name) { if !std.text.is_ascii_alnum(b) && b != '.' && b != '_' && b != '-' { return false } }
     true
-}
-
-/// The folder with the app's fonts: `ONE_FONTS`, else the one beside this program or in the repo it was built in, else
-/// the one in the repo this runs from. `""` when there is none.
-priv fn find_fonts() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    if std.sys.Env.var("ONE_FONTS") is .Some(dir) && !dir.is_empty() { return dir.clone() }
-    let own = std.path.parent(std.sys.Process.self_path() ?? "") ?? ""
-    let places: Vec<str> = if own.is_empty() { [] } else { [std.path.join(own, "fonts"), std.path.normalize(std.path.join(own, "../shell/fonts"))] }
-    places.push("shell/fonts")
-    for dir in places { if std.sys.Fs.exists(dir) ?? false { return dir.clone() } }
-    ""
 }
 
 /// Who opens a page. `None` is anyone, for the few requests its config lists in `http.public`.

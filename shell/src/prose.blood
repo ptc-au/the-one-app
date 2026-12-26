@@ -69,7 +69,7 @@ pub enum Kind {
     Grid { rules: Vec<f32> }
     /// A row that opens and closes what is under it.
     /// `leaf` is one with nothing under it.
-    Fold { open: bool, leaf: bool, title: str, note: str, status: str, failed: u64, added: u64, removed: u64, mono: bool }
+    Fold { open: bool, leaf: bool, title: str, note: str, status: str, failed: u64, added: u64, removed: u64, mono: bool, verb: str }
     /// A small label over what follows.
     Label { text: str, mono: bool, added: u64, removed: u64 }
     /// Copies the answer above it, as the Markdown it was written in.

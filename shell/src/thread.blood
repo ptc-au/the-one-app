@@ -40,12 +40,24 @@ pub fn App.asked_now(a: App, thread: str) -> Option<Approval> {
 fn App.lay_pages(mut a: App) {
     let want: Vec<(str, f32, str)> = []
     for (group, view) in a.areas[a.at].visible() { if view is .Chat { thread } { want.push((thread.clone(), chat_w(a.rect_of(group).w), match a.asked_now(thread) { .Some(x) => x.id.clone(), .None => "" })) } }
+    for (group, view) in a.areas[a.at].visible() { if view is .Archived { id } { want.push((id.clone(), chat_w(a.rect_of(group).w), "")) } }
     let rev = a.rev
     a.pages.retain({ p => p.rev == rev && want.contains((p.thread.clone(), p.w, p.card.clone())) })
     for (thread, w, _) in want {
         if a.page(thread, w) is .Some(_) { continue }
         let .Some(i) = a.world.thread_ix(thread) else { continue }
         let page = lay_thread(a.world.threads[i], w, rev, Reading { open: a.opened.clone(), full: a.full.clone(), widths: a.widths.clone(), halted: a.halted.clone(), alone: a.world.devices.is_empty(), card: a.asked_now(thread), can_allow: a.world.is_owner })
+        a.pages.push(move page)
+    }
+    // What was said in an archived thread is only there to read: nothing in it runs, waits or can be tried again.
+    for (group, view) in a.areas[a.at].visible() {
+        let .Archived { id } = view else { continue }
+        let w = chat_w(a.rect_of(group).w)
+        let .Some(i) = a.old_thread(id) else { continue }
+        if a.world.archived_threads[i].turns.is_empty() || a.page(id, w) is .Some(_) { continue }
+        let s = Thread { status: "idle", queued: [], approvals: [], quizzes: [], live_text: "", live_thinking: "", active_helpers: 0, ..a.world.archived_threads[i].clone() }
+        let page = lay_thread(s, w, rev, Reading { open: a.opened.clone(), full: a.full.clone(), widths: a.widths.clone(), halted: a.halted.clone() })
+        for b in mut page.blocks { if b.kind is .Alert { raw, .. } { b.kind = .Alert { retry: false, allow: false, raw: raw.clone() } } }
         a.pages.push(move page)
     }
 }
@@ -71,6 +83,7 @@ pub fn App.scroll_id(a: App, group: u64) -> Option<ui.Id> {
     match p.shown() {
         .Some(view) => match view {
             .Chat { .. } => .Some(id.child("chat").child("mid").child("turns"))
+            .Archived { id: old } => if a.old_thread(old) is .Some(_) { .Some(id.child("old").child("turns")) } else { .None }
             .Unit { .. } => .Some(id.child("edit").child("lines"))
             .Diff { repo } => if a.repo_ix(repo) is .Some(n) { if a.repos[n].files_on { return if a.repos[n].loaded { .Some(id.child("body").child("edit").child("text").child("lines")) } else { .None } }; .Some(id.child("body").child("lines").child("code").child("diff-${a.repos[n].at}")) } else { .None }
             _ => .None
@@ -114,8 +127,9 @@ pub fn App.box_of(a: App, group: u64) -> Option<ui.Id> {
             .Chat { thread } => { if a.world.thread_ix(thread) is .Some(i) && !a.can_send(a.world.threads[i]) { return .None }; let foot = id.child("chat").child("foot"); .Some(if a.wants_secret(thread) { foot.child("ask").child("field") } else { foot.child("composer").child("say") }) }
             .Unit { thing } => if a.shows_preview(thing) { .None } else { .Some(id.child("edit").child("lines").child("in")) }
             .Web { key } => if a.web_ix(key) is .Some(i) && !a.web[i].typing { .Some(id.child("page")) } else { a.address_id(group) }
+            .BloodUi { .. } => .Some(id.child("page"))
             .Terminal { .. } => .Some(id.child("term"))
-            .Diff { repo } => if a.repo_ix(repo) is .Some(n) && a.repos[n].files_on && a.repos[n].loaded { .Some(id.child("body").child("edit").child("text").child("lines").child("in")) } else { .None }
+            .Diff { repo } => if a.repo_ix(repo) is .Some(n) && a.repos[n].files_on && a.repos[n].loaded && !a.repos[n].shows_page() { .Some(id.child("body").child("edit").child("text").child("lines").child("in")) } else { .None }
             _ => .None
         }
         .None => .None
@@ -167,6 +181,7 @@ fn App.new_thread(mut a: App, workspace: str, driver: str, mut cmds: ui.Cmds<Msg
     let unused = a.unused_in(workspace)
     if a.world.thread_ix(unused) is .Some(i) {
         if !driver.is_empty() && driver != a.world.threads[i].driver { a.configure(unused, driver, "", "", "", "") }
+        a.fill_folder(unused)
         a.enter(unused)
         // Its chat comes to the front, whatever else is open beside it.
         a.areas[a.at].show(.Chat { thread: unused })
@@ -194,6 +209,14 @@ fn App.new_thread(mut a: App, workspace: str, driver: str, mut cmds: ui.Cmds<Msg
     a.tend()
     a.focus_box(mut cmds)
     a.ask_fresh()
+}
+/// Gives a thread that has no folder yet the one this window was started for.
+pub fn App.fill_folder(mut a: App, thread: str) {
+    let .Some(i) = a.world.thread_ix(thread) else { return }
+    let s = a.world.threads[i]
+    if !a.has_repo || !a.dir.starts_with("/") || !s.cwd.is_empty() || !a.is_unused(s) || !(a.here.is_empty() || s.device == a.here || s.device.is_empty()) { return }
+    let dir = a.dir.clone()
+    a.configure(thread, "", "", "", "", dir)
 }
 const NEW_TITLE: str = "New thread"
 

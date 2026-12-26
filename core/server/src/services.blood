@@ -5,7 +5,7 @@ namespace one.core.server
 
 /// Serves plugin code from an `AppServer`'s `core`, of which it takes a handle. It takes Core's lock for each call,
 /// so never provide it with that lock held. It lets go of the lock while it waits for a device or a website.
-pub layer Services(move handle: std.sync.Shared<std.sync.Mutex<Core>>): one.core.plugin_host.PluginStore, one.core.plugin_host.SecretLookup needs { Base, http.Client } {
+pub layer Services(move handle: std.sync.Shared<std.sync.Mutex<Core>>): one.core.plugin_host.PluginStore, one.core.plugin_host.SecretLookup needs { Base, http.Client, std.sys.Process } {
     let core: std.sync.Shared<std.sync.Mutex<Core>> = move handle
     defer release_core(move core)
     let replies: std.sync.Shared<std.sync.Mutex<PendingReplies>> = replies_of(core)
@@ -28,6 +28,9 @@ pub layer Services(move handle: std.sync.Shared<std.sync.Mutex<Core>>): one.core
     fn synced_tool(scope: one.core.plugin_host.Scope, thing_id: str, name: str) -> Option<one.core.plugin_host.SyncedTool> fails { one.core.plugin_host.HostError } { plugin_synced_tool(core, scope, thing_id, name)? }
     fn thing_grant(scope: one.core.plugin_host.Scope) -> Option<one.core.plugin_host.Grant> fails { one.core.plugin_host.HostError } { plugin_thing_grant(core, scope)? }
     fn core_call(scope: one.core.plugin_host.Scope, op: str, args_json: str) -> str fails { one.core.plugin_host.HostError } { plugin_core_call(core, replies, scope, op, args_json)? }
+    fn native_open(scope: one.core.plugin_host.Scope, source: str) -> str fails { one.core.plugin_host.HostError } { plugin_native_open(core, scope, source)? }
+    fn native_turn(worker: str, line: str, timeout_ns: u64) -> str fails { one.core.plugin_host.HostError } { plugin_native_turn(core, worker, line, timeout_ns)? }
+    fn native_close(worker: str, keep: bool) { plugin_native_close(core, worker, keep) }
     fn let_go(mut host: one.core.plugin_host.PsHost) { plugin_let_go(core, mut host) }
     fn take_back(mut host: one.core.plugin_host.PsHost) { plugin_take_back(core, mut host) }
     fn handle(scope: one.core.plugin_host.Scope, name: str) -> Option<str> { plugin_handle(core, scope, name) }

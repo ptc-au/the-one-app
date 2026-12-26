@@ -1,0 +1,37 @@
+// The counter's screen. It reads the number when it opens, and `+1` goes through the Thing's own code.
+
+@derive(Eq)
+pub enum Msg { Add, Got { count: str }, Failed { why: str } }
+
+pub struct App { count: str = "", why: str = "", calls: Vec<Call> = [] }
+
+pub fn open() -> App { App { calls: [Call { method: "count" }] } }
+
+pub fn App.take_call(mut a: App) -> Option<Call> { .Some(a.calls.remove(0) ?? return .None) }
+
+pub fn answered(a: Answer) -> Msg {
+    if !a.error.is_empty() { return .Failed { why: a.error.clone() } }
+    let first = std.json.Cursor.new(std.bytes.of_str(json_at(a.json, "rows"))).index(0) ?? return .Got { count: "0" }
+    .Got { count: "${first.i64_or("n", 0) ?? 0}" }
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: App, mut v: ui.View<Msg>) {
+        let t = ui.Theme.dark()
+        let page = v.style(ui.Style { bg: .Some(ui.Color.srgb(0, 0, 0, 1.0)), color: .Some(t.text), pad: ui.Insets.all(24.0) })
+        let big = v.style(ui.Style { font: ui.Font.sized(48.0, ui.FACE_SEMIBOLD) })
+        let muted = v.style(ui.Style { color: .Some(t.muted) })
+        v.col("page", ui.Box { w: .Fill, h: .Fill, gap: 16.0, align: .Center, style: page }) { mut v =>
+            v.text("count", if s.count.is_empty() { "..." } else { s.count }, big)
+            v.button("add", "+1", .Add)
+            if !s.why.is_empty() { v.text("why", s.why, muted) }
+        }
+    }
+    fn on(mut s: App, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Add => s.calls.push(Call { method: "add" }),
+            .Got { count } => { s.count = count.clone(); s.why = "" },
+            .Failed { why } => s.why = why.clone(),
+        }
+    }
+}

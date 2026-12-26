@@ -1,0 +1,20 @@
+// A counter that keeps its number in the Thing's database.
+
+pub fn tools() -> str {
+    "[{\"name\":\"add\",\"description\":\"Add to the counter.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"by\":{\"type\":\"integer\"}}}},
+      {\"name\":\"count\",\"description\":\"Read the counter.\",\"input_schema\":{\"type\":\"object\",\"properties\":{}}}]"
+}
+
+pub fn handle(method: str, input: str, mut ctx: ThingCtx) -> str needs { One } fails { ThingError } {
+    let _ = ctx.db_exec("CREATE TABLE IF NOT EXISTS counter (id INTEGER PRIMARY KEY CHECK (id = 1), n INTEGER NOT NULL)")?
+    match method {
+        "add" => {
+            let by = std.text.parse_i64(json_at(input, "by")) ?? 1
+            let _ = ctx.db_exec("INSERT INTO counter (id, n) VALUES (1, ?1) ON CONFLICT (id) DO UPDATE SET n = n + ?1", "[$by]")?
+            ctx.log("added $by")
+        },
+        "count" => (),
+        _ => fail ThingError { message: "there is no tool '$method'" },
+    }
+    "{\"rows\":${ctx.db_query("SELECT n FROM counter")?}}"
+}

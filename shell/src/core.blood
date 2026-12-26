@@ -37,6 +37,8 @@
 /// `POST /api/rpc` takes `{"tool", "thing_id", "input"}`. The Shell only uses it for the text in a file:
 ///   file_read {}                              the answer's `result` has `text`, `version` and `revision`
 ///   file_write {text, version, revision?}     refused when the file has another version or revision by now; `result` has the new ones
+/// `GET /api/shell/blood-ui?thing=<id>` is the code of a Thing's Blood screen: `{"ui_code", "wasm_url", "owner_trusted"}`, or 404.
+/// `POST /things/{id}/blood-ui/call` takes a `{"method", "input"}` of that screen; the answer has the `result` or an `error`.
 /// `GET /api/auth/me` says whose token it is, or 401.
 /// `PATCH /api/things/{id}` takes `{"name"}` and gives a Thing another name.
 /// `POST /api/auth/invites` takes `{"workspace", "role", "days"}`; the answer's `code` lets one new person in.
@@ -59,6 +61,9 @@ pub enum Job {
     Upload { key: str, body: str }
     /// The icon of the website that a Thing links to, `side` dots wide.
     Favicon { thing: str, url: str, side: u64 }
+    /// The code of a Thing's Blood screen, and a call that such a screen makes to its Thing. `run` is the program that asked.
+    BloodUi { key: u64, thing: str }
+    BloodCall { run: u64, id: u64, thing: str, body: str }
     /// About the folder of a thread on another computer.
     Repo { ask: RepoAsk }
     /// Another server and token to use from now on, that Core already took.
@@ -85,6 +90,8 @@ pub fn core_loop(first: str, token: str, jobs: std.sync.Channel<Job>, answers: s
         if job is .Token { server: there, token: other } { using = other.clone(); server = there.clone(); continue }
         let req = match job {
             .Token { .. } => continue
+            .BloodUi { thing, .. } => http.ClientRequest.get("$server/api/shell/blood-ui?thing=${path_part(thing)}")
+            .BloodCall { thing, body, .. } => http.ClientRequest.post("$server/things/${path_part(thing)}/blood-ui/call").with_json_body(body)
             .Upload { body, .. } => http.ClientRequest.post("$server/api/rpc").with_json_body(body)
             .Repo { ask } => {
                 let thread = far_thread(ask.repo)

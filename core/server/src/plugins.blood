@@ -61,6 +61,9 @@ priv fn forget_drawings(app: AppServer, sent: Vec<one.core.plugin_host.Event>) n
 /// Runs due jobs and passes on events. The server calls this every `TICK_MS`, next to answering requests.
 priv fn tick(app: AppServer) needs { Hosted, std.sys.Stdio } {
     app.with_core(|mut c: Core| { c.send_overdue() })
+    let things = blood_things_of(app.core)
+    defer BloodThings.release(move things)
+    things.stop_unused()
     let due = app.with_core(|mut c: Core| -> Vec<DueJob> { c.take_due_jobs() ?? [] })
     for job in due {
         // The clocks may have changed since it was scheduled.

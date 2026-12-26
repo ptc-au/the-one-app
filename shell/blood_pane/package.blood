@@ -1,0 +1,13 @@
+/// Draws a Thing's Blood screen for the Shell. The Shell copies this folder next to the Thing's code and builds both into
+/// one program, which it runs beside itself.
+Package {
+    name: "one.pane"
+    entry: "one.pane.main"
+    src: "src"
+    caps: [.Clock, .Env, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.tokens" }
+        Dep { name: "one.thing", allow_ffi: true }
+    ]
+}

@@ -1,0 +1,376 @@
+namespace one.core.server
+
+// Things written in Blood. A service with `runtime = "blood"` runs as a program of its own, and a Thing with `ui_code` has
+// a screen, which the Desktop app compiles itself and everything else gets as WebAssembly.
+//
+// A native program isn't in a sandbox that would hold somebody who wants out. So only code that an owner of the network
+// wrote is ever compiled to one. A screen as WebAssembly is in one, the browser's, so anyone who may edit the Thing can
+// write it.
+
+priv const NATIVE_IDLE_MS: i64 = 5 * 60_000
+priv const COMPILE_NS: u64 = 120_000_000_000
+/// The longest line a program may answer with.
+priv const MAX_NATIVE_LINE: u64 = 16_777_216
+
+/// What it takes to compile Blood, found when the server starts.
+priv struct BloodTools {
+    /// `ONE_BLOOD_BIN`, or `blood`.
+    compiler: str = "blood"
+    /// The folder with what goes around a Thing's code, `core/blood_runtime`, or `""`.
+    runtime_dir: str = ""
+    /// The folder with the packages a screen uses, `pkg`, or `""`.
+    pkg_dir: str = ""
+    home: str = ""
+    path: str = ""
+    /// `BLOOD_WASM_LD`, or `""` to look for one.
+    wasm_ld: str = ""
+    /// The hash of all that isn't the Thing's own code, so another version of it compiles everything again.
+    version: str = ""
+}
+
+/// The parts of `pkg` that a screen is made of.
+priv const SCREEN_PACKAGES: [str; 9] = ["abi", "ui", "ui/authority", "ui/doc", "ui/handoff", "ui/render_plan", "ui/tokens", "ui/web", "verify"]
+
+priv fn find_blood_tools() -> BloodTools needs { std.sys.Env, std.sys.Fs, std.sys.Process, one.core.crypto.Sodium } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let path = std.sys.Env.var("PATH") ?? "/usr/local/bin:/usr/bin:/bin"
+    let compiler = std.sys.Env.var("ONE_BLOOD_BIN") ?? ""
+    if compiler.is_empty() {
+        // A service's PATH is often only the system's own folders.
+        let own = std.path.join(home, ".blood/bin/blood")
+        compiler = if std.sys.Fs.exists(own) ?? false { own } else { "blood" }
+    }
+    let out = BloodTools {
+        compiler, home, path, wasm_ld: std.sys.Env.var("BLOOD_WASM_LD") ?? "",
+        runtime_dir: find_folder("ONE_BLOOD_RUNTIME", "blood_runtime", "core/blood_runtime"), pkg_dir: find_folder("ONE_PKG", "pkg", "pkg"),
+    }
+    let parts: str = ""
+    for name in ["worker/package.blood", "worker/host.blood", "worker/pages.blood", "worker/no_pages.blood", "screen/package.blood", "screen/host.blood", "screen/calls.blood", "screen/with_calls.blood", "screen/no_calls.blood"] {
+        parts.push(std.sys.Fs.read_text(std.path.join(out.runtime_dir, name)) ?? "")
+    }
+    for name in ["surface.blood", "js/abi.js"] { parts.push(std.sys.Fs.read_text(std.path.join(out.pkg_dir, "ui/web/${name}")) ?? "") }
+    out.version = hash_of(parts)
+    out
+}
+
+/// The folder `env` names, else `beside` next to this program, else `in_repo` in the repo it was built in or that this runs
+/// from, or `""`.
+priv fn find_folder(env: str, beside: str, in_repo: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if std.sys.Env.var(env) is .Some(dir) && !dir.is_empty() { return dir.clone() }
+    let own = std.path.parent(std.sys.Process.self_path() ?? "") ?? ""
+    let places: Vec<str> = if own.is_empty() { [] } else { [std.path.join(own, beside), std.path.normalize(std.path.join(own, "../${in_repo}"))] }
+    places.push(in_repo.clone())
+    // A compiler that runs in another folder needs the whole path.
+    for dir in places { if std.sys.Fs.exists(dir) ?? false { return std.sys.Fs.resolve(dir) ?? dir.clone() } }
+    ""
+}
+
+// --- Who may ---
+
+/// Whether an owner of the network last set this. `by` is `""` for Core itself.
+pub fn Core.is_owners(mut c: Core, by: str) -> bool needs { std.sys.Fs } fails { Fault } {
+    by.is_empty() || c.is_network_owner(one.core.world.Caller.User { user_id: by.clone() })?
+}
+
+/// Whether owners of the network last set each of these keys of a Thing's config.
+pub fn Core.is_from_owners(mut c: Core, n: Node, keys: Vec<str>) -> bool needs { std.sys.Fs } fails { Fault } {
+    if n.config_thing.is_empty() { return false }
+    let authors = c.key_authors(n)?
+    for key in keys {
+        let by = match authors.set_by.lookup(key) { .Some(a) => a.by.clone(), .None => authors.maker.clone() }
+        if !c.is_owners(by)? { return false }
+    }
+    true
+}
+
+/// Fails unless `source` may run as a program for the Thing whose code `scope` runs. Saved code goes by who saved it. Code
+/// that is only being tried out goes by who tries it, and everything that call came through has to be theirs too, or
+/// someone else's code could have an owner try something.
+pub fn Core.check_native(mut c: Core, scope: one.core.plugin_host.Scope, source: str) needs { Base } fails { Fault } {
+    let n = c.node(scope.plugin_id)? ?? fail not_found("there is no Thing '${scope.plugin_id}'")
+    let is_fine = if source == text_or(n.config(), "code", "") { c.is_from_owners(n, ["code", "runtime"])? } else {
+        let before = scope.clone()
+        before.caller.chain.retain({ (link: str) -> bool => link != "thing/${n.id}" })
+        c.check_chain(before)?
+        c.is_owners(person_of(caller_in(scope)))? && !person_of(caller_in(scope)).is_empty()
+    }
+    if !is_fine { fail forbidden("only code by an owner of this network can run as Blood, and '${n.title}' has someone else's") }
+}
+
+// --- Compiling ---
+
+/// Compiled code, and the programs that run now.
+///
+/// Take no other lock while holding `pool`, and never hold it while waiting for a program.
+pub linear struct BloodThings {
+    priv pool: std.sync.Shared<std.sync.Mutex<WorkerPool>>,
+    /// Whoever compiles has this. One at a time, because a build uses every processor anyway.
+    priv building: std.sync.Shared<std.sync.Semaphore>,
+}
+
+pub fn BloodThings.new() -> BloodThings {
+    BloodThings { pool: std.sync.Shared.new_mutex(WorkerPool { idle: Vec.new_linear<Worker>(), busy: Vec.new_linear<Worker>() }), building: std.sync.Shared.new(std.sync.Semaphore.new(1)) }
+}
+
+pub fn BloodThings.share(b: BloodThings) -> BloodThings { BloodThings { pool: b.pool.share(), building: b.building.share() } }
+
+/// Gives up one handle. The last one ends the programs.
+pub fn BloodThings.release(move b: BloodThings) needs { std.sys.Process } {
+    let BloodThings { pool, building } = move b
+    std.sync.Shared.release_mutex_with(move pool, |move p: WorkerPool| {
+        let WorkerPool { idle, busy } = move p
+        Vec.drain_with(move idle) { move w => Worker.stop(move w) }
+        Vec.drain_with(move busy) { move w => Worker.stop(move w) }
+    })
+    std.sync.Shared.release(move building)
+}
+
+/// Another handle to the Blood programs of Core's server.
+priv fn blood_things_of(core: std.sync.Shared<std.sync.Mutex<Core>>) -> BloodThings {
+    std.sync.Shared.with_mutex<Core, BloodThings>(core, |mut c: Core| -> BloodThings { c.blood_things.share() })
+}
+
+/// The name compiled code has in the cache.
+priv fn compiled_name(tools: BloodTools, source: str) -> str needs { one.core.crypto.Sodium } { hash_of("${tools.version}\n${source}") }
+
+/// `source` in the namespace that the files around it use. It stays on its own lines, so the compiler's line numbers fit.
+priv fn in_namespace(source: str) -> str {
+    for line in source.split("\n") { if line.trim().starts_with("namespace ") { return source.clone() } }
+    "namespace one.thing; ${source}"
+}
+
+/// Compiles a Thing's code unless that was done before, and gives the path of the program.
+priv fn build_worker(things: BloodThings, tools: BloodTools, data_dir: str, source: str) -> str needs { std.sys.Fs, std.sys.Process, one.core.crypto.Sodium } fails { Fault } {
+    let pages = if source.contains("fn http(") { "pages.blood" } else { "no_pages.blood" }
+    build(things, tools, data_dir, "native", "app", source, [("host.blood", "host.blood"), (pages, "pages.blood")])?
+}
+
+/// Compiles a Thing's screen to WebAssembly unless that was done before, and gives the path of the module.
+priv fn build_screen(things: BloodThings, tools: BloodTools, data_dir: str, source: str) -> str needs { std.sys.Fs, std.sys.Process, one.core.crypto.Sodium } fails { Fault } {
+    let calls = if source.contains("fn App.take_call(") { "with_calls.blood" } else { "no_calls.blood" }
+    build(things, tools, data_dir, "wasm", "app.wasm", source, [("host.blood", "host.blood"), ("calls.blood", "calls.blood"), (calls, "next_call.blood")])?
+}
+
+/// Puts the packages a screen is made of in `dir`. The compiler takes no links there, so they are real copies.
+priv fn copy_packages(tools: BloodTools, dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let mark = std.path.join(dir, "pkg.version")
+    if (std.sys.Fs.read_text(mark) ?? "") == tools.version { return }
+    std.sys.Fs.remove_tree(std.path.join(dir, "pkg"))?
+    for name in ["abi", "ui", "verify"] { copy_package(std.path.join(tools.pkg_dir, name), std.path.join(dir, "pkg/${name}"))? }
+    std.sys.Fs.write_atomic(std.path.join(dir, "workspace.blood"), std.bytes.of_str("Workspace { members: [\".\", ${std.text.join([quoted("pkg/${p}") for p in SCREEN_PACKAGES], ", ")}] }\n"))?
+    std.sys.Fs.write_atomic(mark, std.bytes.of_str(tools.version))?
+}
+
+/// Copies the Blood files of a package. The compiler wants the tests there too, though it never builds them.
+priv fn copy_package(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(to)?
+    for e in std.sys.Fs.list(from)? {
+        if e.name.starts_with(".") { continue }
+        let path = std.path.join(from, e.name)
+        if e.kind == .Dir {
+            copy_package(path, std.path.join(to, e.name))?
+        } else if e.name.ends_with(".blood") {
+            std.sys.Fs.write_atomic(std.path.join(to, e.name), std.sys.Fs.read(path)?)?
+        }
+    }
+}
+
+/// Gives `<data-dir>/blood-cache/<kind>/<hash>/<file>`, and compiles it first when it isn't there. Each kind has one folder
+/// that it's always built in, so what a build shares with the one before isn't compiled again. `files` go around the Thing's
+/// code: each has its name in the runtime folder, and the one it gets.
+priv fn build(
+    things: BloodThings, tools: BloodTools, data_dir: str, kind: str, file: str, source: str, files: Vec<(str, str)>,
+) -> str needs { std.sys.Fs, std.sys.Process, one.core.crypto.Sodium } fails { Fault } {
+    let cache = std.path.join(std.sys.Fs.resolve(data_dir) ?? data_dir, "blood-cache")
+    let home = std.path.join(cache, "${kind}/${compiled_name(tools, source)}")
+    let out = std.path.join(home, file)
+    if std.sys.Fs.exists(out) ?? false { return out }
+    let is_screen = kind == "wasm"
+    if tools.runtime_dir.is_empty() || (is_screen && tools.pkg_dir.is_empty()) { fail Fault { status: 500, message: "this server doesn't have the files that Blood code needs: set ONE_BLOOD_RUNTIME and ONE_PKG" } }
+    std.sync.Shared.with<std.sync.Semaphore, ()>(things.building, |s: std.sync.Semaphore| { s.acquire(1) })
+    defer std.sync.Shared.with<std.sync.Semaphore, ()>(things.building, |s: std.sync.Semaphore| { s.release(1) })
+    // Someone else may have compiled the same just now.
+    if std.sys.Fs.exists(out) ?? false { return out }
+    let dir = std.path.join(cache, "build/${kind}")
+    let made = std.path.join(dir, file)
+    try {
+        std.sys.Fs.make_dir_all(home)?
+        std.sys.Fs.remove_tree(std.path.join(dir, "src"))?
+        std.sys.Fs.make_dir_all(std.path.join(dir, "src"))?
+        let from = std.path.join(tools.runtime_dir, if is_screen { "screen" } else { "worker" })
+        std.sys.Fs.write_atomic(std.path.join(dir, "package.blood"), std.sys.Fs.read(std.path.join(from, "package.blood"))?)?
+        for (name, to) in files { std.sys.Fs.write_atomic(std.path.join(dir, "src/${to}"), std.sys.Fs.read(std.path.join(from, name))?)? }
+        if is_screen { copy_packages(tools, dir)? }
+        std.sys.Fs.write_atomic(std.path.join(dir, "src/app.blood"), std.bytes.of_str(in_namespace(source)))?
+    } catch { std.sys.IoError { path, .. } => fail Fault { status: 500, message: "can't write ${path}" } }
+    // Only what a compiler needs, so nothing secret from this server's own environment gets near the code.
+    let env: Vec<str> = ["HOME=${tools.home}", "PATH=${tools.path}"]
+    if is_screen {
+        let wasm_ld = if tools.wasm_ld.is_empty() { newest_wasm_ld(tools.home) } else { tools.wasm_ld.clone() }
+        if !wasm_ld.is_empty() { env.push("BLOOD_WASM_LD=${wasm_ld}") }
+    }
+    let args: Vec<str> = if is_screen {
+        ["--no-color", "build", "one.thing", "--target", "wasm32-unknown-unknown", "--emit", "cdylib", "--release", "-o", made.clone()]
+    } else { ["--no-color", "build", "one.thing.main", "--release", "-o", made.clone()] }
+    try { let _ = std.sys.Process.run(std.sys.Command { program: tools.compiler.clone(), args, cwd: dir, env: .Some(env), stdout: .Capture, stderr: .Capture, timeout_ns: COMPILE_NS })? } catch {
+        std.sys.Nonzero { output } => fail bad_request("this Blood code doesn't compile:\n${shown_errors(output)}"),
+        std.sys.IoError { kind, .. } => fail Fault { status: 500, message: if kind == .TimedOut { "this Blood code takes too long to compile" } else { "can't run '${tools.compiler}': install Blood, or set ONE_BLOOD_BIN" } },
+    }
+    try { std.sys.Fs.rename(made, out)? } catch { std.sys.IoError { path, .. } => fail Fault { status: 500, message: "can't write ${path}" } }
+    out
+}
+
+/// The most of a compiler's errors that anyone gets.
+priv const MAX_ERRORS: u64 = 8000
+
+priv fn shown_errors(output: std.sys.Output) -> str {
+    let said = "${std.text.from_utf8_lossy(output.stderr)}${std.text.from_utf8_lossy(output.stdout)}".trim()
+    said[0..said.floor_char_boundary(std.num.min(said.len(), MAX_ERRORS))].clone()
+}
+
+/// The newest linker for WebAssembly on this computer, or `""` to let `blood` look. Blood needs a newer one than most
+/// systems have, and Rust brings its own.
+priv fn newest_wasm_ld(home: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    let found = ["/usr/lib/llvm-${v}/bin/wasm-ld" for v in ["23", "22", "21", "20"]]
+    let toolchains = std.path.join(home, ".rustup/toolchains")
+    for t in std.sys.Fs.list(toolchains) ?? [] {
+        let libs = std.path.join(toolchains, "${t.name}/lib/rustlib")
+        for host in std.sys.Fs.list(libs) ?? [] { found.push(std.path.join(libs, "${host.name}/bin/gcc-ld/wasm-ld")) }
+    }
+    let best: str = ""
+    let best_major: u64 = 0
+    for path in found {
+        if !(std.sys.Fs.exists(path) ?? false) { continue }
+        let ran: Option<std.sys.Output> = try std.sys.Process.run(std.sys.Command { program: path.clone(), args: ["--version"], cwd: "", stdout: .Capture, stderr: .Null, timeout_ns: 5_000_000_000 })
+        let .Some(output) = ran else { continue }
+        // Such as `LLD 23.1.1 (...)`.
+        let major = std.text.parse_u64(after(std.text.from_utf8_lossy(output.stdout), "LLD ").split(".")[0]) ?? 0
+        if major > best_major { best = path.clone(); best_major = major }
+    }
+    best
+}
+
+// --- Programs that run ---
+
+/// One running program. It serves one call at a time, and only ever the one Thing.
+priv linear struct Worker {
+    id: str,
+    thing_id: str,
+    /// The path of the program, which has the hash of its code in it.
+    program: str,
+    child: std.sys.IoChild,
+    /// What it said after the last whole line.
+    rx: std.bytes.Bytes,
+    used_at: i64,
+}
+
+priv linear struct WorkerPool {
+    idle: Vec<Worker>,
+    /// Those a call has, while it isn't waiting for them.
+    busy: Vec<Worker>,
+}
+
+priv fn Worker.stop(move w: Worker) needs { std.sys.Process } {
+    let Worker { child, .. } = move w
+    std.sys.IoChild.abort(move child)
+}
+
+/// Takes out the first worker that `is_it` says yes to.
+priv fn take_worker(mut list: Vec<Worker>, is_it: |Worker| -> bool) -> Option<Worker> {
+    for i in 0..list.len_linear() {
+        if is_it(list[i]) { return .Some(list.swap_remove(i) ?? return .None) }
+    }
+    .None
+}
+
+/// Ends the idle ones that `is_old` says yes to.
+pub fn BloodThings.stop_idle(b: BloodThings, is_old: |Worker| -> bool) needs { std.sys.Process } {
+    loop {
+        let old = std.sync.Shared.with_mutex<WorkerPool, Option<Worker>>(b.pool, |mut p: WorkerPool| -> Option<Worker> { take_worker(mut p.idle, is_old) })
+        match move old { .Some(w) => Worker.stop(move w), .None => return }
+    }
+}
+
+/// Ends the programs that nobody has called for a while. `tick` does this.
+pub fn BloodThings.stop_unused(b: BloodThings) needs { std.sys.Process, std.sys.Clock } {
+    let before = now_ms() - NATIVE_IDLE_MS
+    b.stop_idle({ (w: Worker) -> bool => w.used_at < before })
+}
+
+priv fn plugin_native_open(core: std.sync.Shared<std.sync.Mutex<Core>>, scope: one.core.plugin_host.Scope, source: str) -> str needs { Base, std.sys.Process } fails { one.core.plugin_host.HostError } {
+    let things = blood_things_of(core)
+    defer BloodThings.release(move things)
+    try {
+        let (data_dir, tools) = with_lock(core, |mut c: Core| -> (str, BloodTools) {
+            c.check_native(scope, source)?
+            (c.cfg.data_dir.clone(), c.memory.blood_tools.clone())
+        })?
+        let program = build_worker(things, tools, data_dir, source)?
+        // Those with the code from before a change have nothing left to do.
+        things.stop_idle({ (w: Worker) -> bool => w.thing_id == scope.plugin_id && w.program != program })
+        let ready = std.sync.Shared.with_mutex<WorkerPool, str>(things.pool, |mut p: WorkerPool| -> str {
+            match move take_worker(mut p.idle, { (w: Worker) -> bool => w.thing_id == scope.plugin_id && w.program == program }) {
+                .Some(w) => { let id = w.id.clone(); p.busy.push_linear(move w); id },
+                .None => "",
+            }
+        })
+        if !ready.is_empty() { return ready }
+        // It gets nothing from this server's own environment, and `own_group` has all it starts end with it.
+        let child = try {
+            std.sys.spawn_io(
+                std.sys.Command { program: program.clone(), args: [], cwd: std.path.parent(program) ?? "", env: .Some([]), stdout: .Capture, stderr: .Null, timeout_ns: 0 },
+                std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true },
+            )?
+        } catch { std.sys.IoError { .. } => fail Fault { status: 500, message: "can't start this Thing's code" } }
+        let id = one.core.crypto.random_hex(16)
+        let w = Worker { id: id.clone(), thing_id: scope.plugin_id.clone(), program, child, rx: std.bytes.Bytes.new(), used_at: now_ms() }
+        std.sync.Shared.with_mutex<WorkerPool, ()>(things.pool, |mut p: WorkerPool| { p.busy.push_linear(move w) })
+        id
+    } catch { f => fail host_error(f) }
+}
+
+priv fn plugin_native_turn(core: std.sync.Shared<std.sync.Mutex<Core>>, worker: str, line: str, timeout_ns: u64) -> str needs { Base, std.sys.Process } fails { one.core.plugin_host.HostError } {
+    let things = blood_things_of(core)
+    defer BloodThings.release(move things)
+    let taken = std.sync.Shared.with_mutex<WorkerPool, Option<Worker>>(things.pool, |mut p: WorkerPool| -> Option<Worker> { take_worker(mut p.busy, { (w: Worker) -> bool => w.id == worker }) })
+    let .Some(w) = move taken else { fail one.core.plugin_host.HostError.failed("this Thing's code isn't running any more") }
+    let said = try w.ask(line, timeout_ns)
+    std.sync.Shared.with_mutex<WorkerPool, ()>(things.pool, |mut p: WorkerPool| { p.busy.push_linear(move w) })
+    said?
+}
+
+/// Sends one line and waits for the next one.
+priv fn Worker.ask(mut w: Worker, line: str, timeout_ns: u64) -> str needs { std.sys.Clock } fails { one.core.plugin_host.HostError } {
+    let end = std.sys.Clock.now() + timeout_ns
+    try {
+        w.child.write_all(std.bytes.of_str("${line}\n"))?
+        loop {
+            let got = w.rx.view_of()
+            if got.len() > 0 && got[got.len() - 1] == 10 {
+                let said = std.text.from_utf8_lossy(got[0..got.len() - 1])
+                w.rx.clear()
+                return said
+            }
+            if got.len() > MAX_NATIVE_LINE { fail one.core.plugin_host.HostError.failed("the code's answer is too long") }
+            let now = std.sys.Clock.now()
+            if now >= end { fail std.sys.io(.TimedOut, "") }
+            if w.child.read_stdout_within(mut w.rx, end - now)? == 0 { fail one.core.plugin_host.HostError.failed("the code stopped before it answered") }
+        }
+    } catch {
+        std.sys.IoError { kind, .. } => fail if kind == .TimedOut {
+            one.core.plugin_host.HostError { kind: .TimedOut, message: "the code ran for too long" }
+        } else { one.core.plugin_host.HostError.failed("the code stopped before it answered") },
+        one.core.plugin_host.HostError { kind, message } => fail one.core.plugin_host.HostError { kind, message },
+    }
+}
+
+priv fn plugin_native_close(core: std.sync.Shared<std.sync.Mutex<Core>>, worker: str, keep: bool) needs { Base, std.sys.Process } {
+    let things = blood_things_of(core)
+    defer BloodThings.release(move things)
+    let at = now_ms()
+    let taken = std.sync.Shared.with_mutex<WorkerPool, Option<Worker>>(things.pool, |mut p: WorkerPool| -> Option<Worker> { take_worker(mut p.busy, { (w: Worker) -> bool => w.id == worker }) })
+    let .Some(w) = move taken else { return }
+    if !keep { Worker.stop(move w); return }
+    w.used_at = at
+    std.sync.Shared.with_mutex<WorkerPool, ()>(things.pool, |mut p: WorkerPool| { p.idle.push_linear(move w) })
+}

@@ -1,0 +1,27 @@
+#!/bin/sh
+# build.sh BLOOD ROOT CACHE HASH NEXT_CALL
+# Builds CACHE/HASH/app.blood, the code of a Thing's screen, into CACHE/HASH/pane. ROOT is this repo. NEXT_CALL is the file
+# in core/blood_runtime/screen that goes with a screen that calls its Thing, or with one that doesn't.
+# Every build is in the same folder, so what doesn't change isn't compiled again.
+set -eu
+blood=$1 root=$2 cache=$3 home=$3/$4 next=$5
+build=$cache/build
+from=$root/shell/blood_pane
+calls=$root/core/blood_runtime/screen
+mkdir -p "$build/src" "$build/screen/src"
+rm -rf "$build/pkg"
+mkdir "$build/pkg"
+cp -R "$root/pkg/abi" "$root/pkg/ui" "$root/pkg/verify" "$build/pkg/"
+cp "$from/workspace.blood" "$from/package.blood" "$build/"
+cp "$from/main.blood" "$build/src/"
+cp "$from/screen/package.blood" "$build/screen/"
+cp "$calls/calls.blood" "$build/screen/src/"
+cp "$calls/$next" "$build/screen/src/next_call.blood"
+cp "$home/app.blood" "$build/screen/src/"
+cd "$build"
+"$blood" --no-color build one.pane.main --release -o "$home/pane.new"
+# Another Shell may have started a build here in the meantime. This one could then have its code.
+cmp "$home/app.blood" "$build/screen/src/app.blood"
+mv "$home/pane.new" "$home/pane"
+# What nobody built again for a month.
+find "$cache" -mindepth 1 -maxdepth 1 -type d -name '????????????????*' -mtime +30 -exec rm -rf {} +

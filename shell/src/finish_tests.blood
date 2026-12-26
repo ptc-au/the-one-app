@@ -118,13 +118,17 @@ test "a text file opens with its text and saves it" {
 
 test "a new file can be written in at once" {
     let a = file_app("")
-    assert sent(a).is_empty() && file_unit(a).ready
+    // Its text is always asked for, because what the window has may not say yet that somebody wrote in it.
+    assert sent(a) == file_rpc("file_read", "{}") && !file_unit(a).ready
+    a.todo = []
+    a.file_read("f", "", "", .Some(0))
+    assert file_unit(a).ready && !file_unit(a).is_dirty()
     add_text(mut a, "First words")
     send(mut a, .SaveHere)
     assert sent(a) == "{\"action\":\"thing.save\",\"id\":\"f\",\"toml\":\"blob = \\\"\\\"\\nsize = 0\\nmime = \\\"text/plain\\\"\\n\",\"revision\":1}\n"
     a.todo = []
     take_action(mut a, "thing.save", "f", 200, "{\"ok\":true}")
-    assert sent(a) == file_rpc("file_write", "{\"text\":\"First words\",\"version\":\"\"}") && file_unit(a).is_dirty()
+    assert sent(a) == file_rpc("file_write", "{\"text\":\"First words\",\"version\":\"\",\"revision\":0}") && file_unit(a).is_dirty()
     take_action(mut a, "file.write", "f", 200, "{\"ok\":true,\"result\":{\"version\":\"v1\",\"size\":11}}")
     assert !file_unit(a).is_dirty() && file_unit(a).problem.is_empty() && file_unit(a).version == "v1"
 }

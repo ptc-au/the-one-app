@@ -170,10 +170,10 @@ fn draw_block(mut v: ui.View<Msg>, a: App, s: Thread, b: Block, top: f32, bottom
             }
             draw_lines(mut v, a, b, top, bottom, pick, hits)
         }
-        .Fold { open, leaf, title, note, status, failed, added, removed, mono } => {
+        .Fold { open, leaf, title, note, status, failed, added, removed, mono, verb } => {
             let look = ui.Style { radius: 7.0, hover_bg: .Some(tone(HOVER)) }
             let msg = if leaf { Option<Msg>.None } else { Option<Msg>.Some(.Unfold { key: fold_key(b.key) }) }
-            press(mut v, "fold", "$title${if status.is_empty() { "" } else { ", $status" }}", look, ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center }, open, move msg) { mut v =>
+            press(mut v, "fold", "${if verb.is_empty() { "" } else { "$verb " }}$title${if status.is_empty() { "" } else { ", $status" }}", look, ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center }, open, move msg) { mut v =>
                 let face = if mono { MONO } else { SANS }
                 let size: f32 = if mono { 12.5 } else { 13.0 }
                 let (word, ink) = if failed > 0 { ("$failed failed", BAD) } else { status_word(status) ?? ("", T2) }
@@ -182,6 +182,7 @@ fn draw_block(mut v: ui.View<Msg>, a: App, s: Thread, b: Block, top: f32, bottom
                 // The end, and the gaps between everything.
                 let rest = 32.0 + counts_w(mut v, added, removed, 8.0)
                 if !word.is_empty() { rest += text_w(mut v, word, 12.0) + 8.0 }
+                if !verb.is_empty() { say(mut v, "v", verb, T1, 12.5, SANS_MEDIUM); rest += text_w(mut v, verb, 12.5, SANS_MEDIUM) + 8.0 }
                 let room = std.num.max(b.w - rest, 40.0)
                 let wide = std.num.min(text_w(mut v, title, size, face), room)
                 line(mut v, "t", title, wide, T2, size, face)
@@ -619,7 +620,7 @@ pub fn edit_reply(move ev: ui.InputEvent, into: Field) -> ui.Reply<Msg> {
         .Text { .. } => ()
         // A right click leaves the caret and what is picked alone.
         .Down { button, .. } => if button != .Left { return .Pass }
-        .Move => if into is .Secret { .. } || into is .Token { return .Pass }
+        .Move | .Up { .. } | .Cancel => if into is .Secret { .. } || into is .Token { return .Pass }
         _ => return .Pass
     }
     match into {
@@ -679,17 +680,31 @@ pub fn draw_wrapped(mut v: ui.View<Msg>, a: App, e: Edit, w: f32, first: u64, mo
     }
 }
 
-/// How wide the names under the message box are, in the order given, when the buttons around them share `room`. The last
-/// ones give way first. One without room for a few letters is left out, and then takes no room for its button either.
+/// How wide the names under the message box are, in the order given, when the buttons around them share `room`. The first
+/// one stays whole, and of the others the longest get shorter first, so that all of them stay in sight. Only without room
+/// for a few letters of each is the last one left out, and then it takes no room for its button either.
 pub fn chat_names(room: f32, wants: Vec<f32>, pad: f32 = PICK_PAD) -> Vec<f32> {
     let out = [0.0f32 for _ in wants]
-    let left = room
-    for i in 0..wants.len() {
-        if wants[i] <= 0.0 { continue }
-        let most = left - pad - PICK_GAP
-        if most < std.num.min(wants[i], NAME_MIN) { break }
-        out[i] = std.num.min(wants[i], most)
-        left = most - out[i]
+    let shown = [i for i in 0..wants.len() if wants[i] > 0.0]
+    while !shown.is_empty() {
+        let first = shown[0]
+        let rest = [shown[k] for k in 1..shown.len()]
+        let left = room - (pad + PICK_GAP) * shown.len().to_f32()
+        let least: f32 = 0.0
+        for i in rest { least += std.num.min(wants[i], NAME_MIN) }
+        if left - least < std.num.min(wants[first], if rest.is_empty() { NAME_MIN } else { wants[first] }) { let _ = shown.pop() ?? 0; continue }
+        out[first] = std.num.min(wants[first], left - least)
+        left -= out[first]
+        // Shortest first: what one doesn't need goes to the longer ones.
+        while !rest.is_empty() {
+            let k: u64 = 0
+            for n in 1..rest.len() { if wants[rest[n]] < wants[rest[k]] { k = n } }
+            let i = rest[k]
+            out[i] = std.num.min(wants[i], left / rest.len().to_f32())
+            left -= out[i]
+            rest.retain({ x => x != i })
+        }
+        break
     }
     out
 }
@@ -774,7 +789,6 @@ fn composer(a: App, mut v: ui.View<Msg>, s: Thread, chat: Chat, group: u64, wide
             let end = if effort.is_empty() { "" } else { " $effort" }
             let model = "${a.agent_label(s)}$end"
             let folder = if s.cwd.is_empty() { "Folder" } else if s.worktree { "${file_name(s.cwd)}, new worktree" } else { file_name(s.cwd) }
-            let pad = if w >= ROOMY { PICK_MORE } else { PICK_PAD }
             let online: u64 = 0
             for d in a.world.devices { if d.online { online += 1 } }
             let device = if online > 1 && !is_fresh && !s.device.is_empty() { a.world.device_name(s.device) } else { "" }
@@ -787,12 +801,16 @@ fn composer(a: App, mut v: ui.View<Msg>, s: Thread, chat: Chat, group: u64, wide
             let now_w = if running && go && !carded && w >= NOW_FROM { button_w(mut v, "Send now") + PICK_GAP * 2.0 } else { 0.0 }
             let room = w - 14.0 - ends - now_w - PICK_GAP - ATTACH_W
             let wants: Vec<f32> = [text_w(mut v, mode_name), text_w(mut v, model), text_w(mut v, folder), if device.is_empty() { 0.0 } else { text_w(mut v, device) }]
+            // The buttons are wider when that costs no name anything, and the mark of the agent goes before any word does.
+            let pad = if w >= ROOMY && names_w(wants, PICK_MORE) <= room { PICK_MORE } else { PICK_PAD }
             // The model says more than the agent it runs in, so without room for both only the model stays.
-            if wants[0] + wants[1] + (pad + PICK_GAP) * 2.0 > room { let parts = a.agent_label(s).split(" · "); model = "${parts[parts.len() - 1]}$end"; wants[1] = text_w(mut v, model) }
+            if names_w(wants, pad) > room { let parts = a.agent_label(s).split(" · "); model = "${parts[parts.len() - 1]}$end"; wants[1] = text_w(mut v, model) }
             if wants[0] + wants[1] + (pad + PICK_GAP) * 2.0 > room && model.starts_with("Claude Code") { model = "Claude$end"; wants[1] = text_w(mut v, model) }
-            let mark: Option<Mark> = if w >= ROOMY && wants[0] + wants[1] + PICK_MARK + (pad + PICK_GAP) * 2.0 <= room { .Some(driver_mark(s.driver)) } else { .None }
+            let mark: Option<Mark> = if w >= ROOMY && names_w(wants, pad) + PICK_MARK <= room { .Some(driver_mark(s.driver)) } else { .None }
             if mark is .Some(_) { wants[1] += PICK_MARK }
             let names = chat_names(room, wants, pad)
+            // What has no room is one press away, with the file to attach.
+            let left_out = [n for n in 0..wants.len() if wants[n] > 0.0 && names[n] == 0.0]
             let x = r.x + std.num.max((r.w - wide) / 2.0, 0.0) + 19.0 + ATTACH_W
             // Above the whole box, so that a menu never covers what is written in it.
             let y = over_composer(a, chat, r).1
@@ -800,7 +818,9 @@ fn composer(a: App, mut v: ui.View<Msg>, s: Thread, chat: Chat, group: u64, wide
             let used: f32 = 0.0
             // While a card waits, what matters is the answer.
             if !carded {
-            icon_button(mut v, a, "attach", "plus", "Attach a file", false, .Attach { thread: s.id.clone() })
+            if left_out.is_empty() { icon_button(mut v, a, "attach", "plus", "Attach a file", false, .Attach { thread: s.id.clone() }) } else {
+                icon_button(mut v, a, "picks", "dots-three", "Attach a file, and more settings", a.menu is .Some(m) && m.kind == .Picks && m.thread == s.id, .OpenMenu { menu: Menu { kind: .Picks, x: x - ATTACH_W, tab: left_out[0], ..menu.clone() } })
+            }
             if names[1] > 0.0 { picker(mut v, a, "model", "Agent and model", model, names[1], T1, menu, true, pad, mark); used += names[1] + pad + PICK_GAP }
             picker(mut v, a, "mode", "What it may do without asking", mode_name, names[0], T2, Menu { kind: .Mode, x: x + used, ..menu.clone() }, true, pad)
             used += names[0] + pad + PICK_GAP
@@ -825,6 +845,9 @@ fn composer(a: App, mut v: ui.View<Msg>, s: Thread, chat: Chat, group: u64, wide
     v.on_input { move ev => if !covered && ev.kind is .Down { button, .. } && button == .Left { ui.Reply.Send(Msg.FocusBox { group }) } else { ui.Reply.Pass } }
 }
 
+/// How much the buttons under the message box take with every name whole.
+fn names_w(wants: Vec<f32>, pad: f32) -> f32 { let sum: f32 = 0.0; for w in wants { if w > 0.0 { sum += w + pad + PICK_GAP } }; sum }
+
 /// How long "Allow all" counts for.
 const ALWAYS_TIP: str = "For this thread"
 
@@ -838,7 +861,11 @@ fn read_only(mut v: ui.View<Msg>, a: App, s: Thread, w: f32) {
 }
 
 /// Core knows why someone can't write, and an older one leaves that open.
-fn read_only_why(s: Thread) -> str { if !s.no_send_why.is_empty() { s.no_send_why.clone() } else { "You can follow this thread. Only its editors can send messages${if needs_you(s) { " and answer what it asks" } else { "" }}." } }
+pub fn read_only_why(s: Thread) -> str {
+    // The title over it says that much already.
+    let why = s.no_send_why.trim()
+    for lead in ["read only", "read-only"] { if lower(why).starts_with(lead) { let rest = why[lead.len()..why.len()].trim(); why = capital(if rest.starts_with(":") || rest.starts_with(".") { rest[1..rest.len()].trim() } else { rest }) } }
+    if !why.is_empty() { why } else { "You can follow this thread. Only its editors can send messages${if needs_you(s) { " and answer what it asks" } else { "" }}." } }
 
 /// How wide the message box is before "Send now" shows beside its arrow.
 const NOW_FROM: f32 = 420.0

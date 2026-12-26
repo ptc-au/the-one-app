@@ -209,6 +209,11 @@ pub fn WebHost.pump(mut h: WebHost, mut a: App, now: u64, shots: std.sync.Channe
     changed
 }
 
+/// Whether the sidecar says that a tab isn't there any more, while its browser still runs.
+fn is_tab_gone(why: str) -> bool { why.starts_with("No open tab") || why.starts_with("The tab closed") }
+/// A page that closes again this soon after it came back isn't opened a second time.
+const BACK_MS: u64 = 10_000
+
 /// What the sidecar says when a page is busy.
 const SLOW: str = "The page did not answer in time"
 
@@ -227,6 +232,17 @@ fn take_answer(mut a: App, what: Asked, v: std.json.Value, mut shots: Vec<Shot>)
             let why = text_at(err, "message")
             // The answer to closing it says the rest.
             if why == SLOW || a.web[i].closing { return false }
+            if is_tab_gone(why) {
+                // A window that another page opened closed itself, as after a sign-in, so its tab goes as well.
+                if a.web[i].popup { let tab = a.web[i].tab.clone(); a.page_gone(tab); return true }
+                // Any other page comes back at its address by itself. One that goes again right away says so instead.
+                let again = a.web[i].back_at > 0 && a.now < a.web[i].back_at + BACK_MS
+                a.lose_tab(i)
+                a.web[i].back_at = std.num.max(a.now, 1)
+                if !again { a.web[i].loading = true; return true }
+                a.web[i].problem = "This page closed itself"
+                return true
+            }
             a.lose_tab(i)
             a.web[i].problem = display_url(why)
             return true

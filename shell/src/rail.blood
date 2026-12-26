@@ -26,7 +26,7 @@ pub fn App.lit(a: App) -> str {
         .Things { workspace } => workspace.clone()
         .Chat { thread } => thread.clone()
         .Unit { thing } => thing.clone()
-        .Web { key } => match a.web_ix(key) { .Some(n) => a.thing_here(a.web[n]), .None => "" }
+        .Web { .. } | .BloodUi { .. } => a.thing_of(view)
         .Diff { repo } => {
             if !a.areas[a.at].is_thread { for t in a.world.things { if t.kind == "repo" && repo_of(a, t) == repo { return t.id.clone() } } }
             a.areas[a.at].owner.clone()
@@ -95,7 +95,7 @@ fn workspace_rows(a: App, mut v: ui.View<Msg>, i: u64, depth: u64) {
             if waiting && !over { say(mut v, "state", "Needs you", BLUE, 12.0); if folded { v.spacer("end", px(FOLD_W), px(1.0)) } }
         }, .None, if can { .Some(menu.clone()) } else { .None })
         v.row("end", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
-            if holds && (folded || over) { icon_button(mut v, a, "fold", if folded { "caret-right" } else { "caret-down" }, "${if folded { "Expand" } else { "Collapse" }} ${w.name}", false, .Fold { id: w.id.clone() }, FOLD_W, 12.0) }
+            if holds && (folded || over) { icon_button(mut v, a, "fold", if folded { "caret-right" } else { "caret-down" }, fold_tip(w.name, folded), false, .Fold { id: w.id.clone() }, FOLD_W, 12.0) }
             if over && can { icon_button(mut v, a, "new", "plus", "New thread in ${w.name}", making, .OpenHere { menu: agents.clone() }, FOLD_W, 12.0) }
         }
     }
@@ -106,6 +106,9 @@ fn workspace_rows(a: App, mut v: ui.View<Msg>, i: u64, depth: u64) {
     archived_rows(a, mut v, w)
     for c in 0..a.world.workspaces.len() { if a.world.workspaces[c].parent == w.id && depth < DEEPEST { workspace_rows(a, mut v, c, depth + 1) } }
 }
+
+/// What the button that folds a workspace does.
+pub fn fold_tip(name: str, folded: bool) -> str { "${if folded { "Expand" } else { "Collapse" }} $name" }
 
 /// The Things that the sidebar shows right now, from the top down. It goes over the same rows as `workspace_rows`.
 pub fn App.rail_in_view(a: App) -> Vec<str> {

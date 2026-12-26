@@ -37,6 +37,14 @@ pub fn Core.answer(mut c: Core, scope: one.core.plugin_host.Scope, op: str, args
             }
             c.plugin_list(out)?
         },
+        // What a Thing's own code may use, by the names it uses them under.
+        "connected.list" => {
+            let out: Vec<str> = []
+            for conn in c.connections(scope.plugin_id)? {
+                if c.node(conn.to_thing)? is .Some(n) { out.push("{\"name\":${quoted(conn.label)},\"type\":${quoted(n.type_id)},\"title\":${quoted(n.title)}}") }
+            }
+            json_list(out)
+        },
         "thing.create" => {
             let type_id = need_text(args, "type_id")?
             let shape = c.shape_of(type_id)

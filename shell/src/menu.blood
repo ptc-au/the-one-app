@@ -93,6 +93,17 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
             out.push(act("New worktree…", .NameBranch { repo: d.dir.clone(), worktree: true }))
         }
         .NewRole => for r in ROLES { out.push(Choice { label: capital(r), on: a.share_role == r, msg: .Some(.ShareRole { role: r.clone() }) }) }
+        .Picks => if a.world.thread_ix(m.thread) is .Some(i) {
+            let s = a.world.threads[i]
+            let running = a.can_stop(s)
+            out.push(act("Attach a file", .Attach { thread: s.id.clone() }))
+            if m.tab <= 1 { out.push(Choice { label: "Agent and model", note: a.agent_label(s), msg: .Some(.OpenMenu { menu: Menu { kind: .Model, ..m.clone() } }) }) }
+            for (kind, label, now) in [(MenuKind.Folder, "Project folder", if s.cwd.is_empty() { "None yet" } else { file_name(s.cwd) }), (.Device, "Device", a.world.device_name(s.device))] {
+                if kind == .Device && (s.device.is_empty() || a.world.devices.len() < 2) { continue }
+                // Neither can change in the middle of a turn.
+                out.push(Choice { label: label.clone(), note: now.clone(), msg: if running { .None } else { .Some(.OpenMenu { menu: Menu { kind, ..m.clone() } }) } })
+            }
+        }
         .Model | .Mode | .Device | .Folder => if a.world.thread_ix(m.thread) is .Some(i) { picker_rows(a, a.world.threads[i], m.kind, mut out) }
         .Tab => if p.tab(tab) is .Some(t) {
             let target = share_of(.Some(t.view.clone()))
@@ -114,6 +125,7 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
                 if a.web[i].can_back { out.push(act("Back", .Nav { key, what: "back" })) }
                 out.push(act("Reload", .Nav { key, what: "reload" }))
             }
+            if t.view is .BloodUi { key } { out.push(act("Reload", .BloodReload { key })) }
             if !t.pinned { out.push(act("Close tab", .CloseTab { group, tab })) }
             if p.tabs.len() > 1 { out.push(act("Close other tabs", .CloseOthers { group, tab })) }
             if t.view is .Chat { thread } && a.may_change(thread) { out.push(act("Archive", .Archive { thread: thread.clone() })) }
@@ -234,8 +246,12 @@ const CUT_H: f32 = 9.0
 fn choice_h(x: Choice) -> f32 { (if x.bad { CUT_H } else { 0.0 }) + row_h(x) }
 fn row_h(x: Choice) -> f32 { if x.head { 24.0 } else if x.note.is_empty() { MENU_ROW } else { NOTE_ROW } }
 
-/// The menus stay this short, and the rest scrolls.
-const MENU_MOST: f32 = 640.0
+/// How tall a menu gets that opens at `start` in a window of `h`: all of it when there is room, and else as much as fits on
+/// its side, so that the rest scrolls.
+pub fn menu_tall(all: f32, start: f32, up: bool, h: f32) -> f32 {
+    let room = if up { std.num.min(start, h) - 8.0 } else { h - 8.0 }
+    std.num.min(all, std.num.max(room, 60.0))
+}
 const FOLDER_H: f32 = 42.0
 pub fn folder_field() -> ui.Id { ui.key("root").child("menu").child("at").child("card").child("any").child("typed").child("folder").child("field") }
 pub fn menu_list() -> ui.Id { ui.key("root").child("menu").child("at").child("card").child("list").child("rows") }
@@ -251,7 +267,7 @@ fn draw_menu(a: App, mut v: ui.View<Msg>, m: Menu) {
     let all: f32 = 10.0 + extra
     for x in rows { all += choice_h(x) }
     let start = m.y ?? r.y + BAND_H + 2.0
-    let tall = std.num.min(std.num.min(all, std.num.min(MENU_MOST, std.num.max(a.h * 0.62, 200.0))), std.num.max(if m.up { start - 8.0 } else { a.h - 8.0 }, 60.0))
+    let tall = menu_tall(all, start, m.up, a.h)
     let x = std.num.clamp(m.x, 4.0, std.num.max(a.w - w - 4.0, 4.0))
     let y = std.num.max(std.num.min(if m.up { start - tall } else { start }, a.h - tall - 4.0), 4.0)
     let over = v.style(ui.Style { overlay: true })

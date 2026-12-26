@@ -6,7 +6,7 @@ pub struct Failure { pub message: str }
 
 pub struct Workspace { id: str, name: str, parent: str, private: bool }
 /// `path` is the folder or file it is about, and `revision` says which of its changes this is.
-pub struct Thing { id: str, workspace: str, kind: str, name: str, url: str, toml: str, device: str, private: bool, path: str = "", revision: Option<i64> = Option.None }
+pub struct Thing { id: str, workspace: str, kind: str, name: str, url: str, toml: str, device: str, private: bool, path: str = "", revision: Option<i64> = Option.None, runtime: str = "", has_blood_ui: bool = false, blood_ui_url: str = "" }
 pub struct Device { id: str, name: str, os: str, online: bool, fingerprint: str }
 pub struct Grant { id: str, device: str, subject: str, scope: str, status: str }
 pub struct Helper { name: str, driver: str, status: str }
@@ -113,6 +113,7 @@ pub fn World.read(v: std.json.Value) -> World fails { Failure } {
             id: text_at(r, "id"), workspace: text_at(r, "workspace"), kind: text_at(r, "type"), name: text_at(r, "name")
             url: text_at(r, "url"), toml: text_at(r, "toml"), device: text_at(r, "device"), private: flag_at(r, "private")
             path: text_at(r, "path"), revision: number_at(r, "revision")
+            runtime: text_at(r, "runtime"), has_blood_ui: flag_at(r, "has_blood_ui"), blood_ui_url: text_at(r, "blood_ui_url")
         })
         members: each(v, "members", |r| Member { workspace: text_at(r, "workspace"), name: text_at(r, "name"), role: text_at(r, "role"), inherited: flag_at(r, "inherited") })
         devices: each(v, "devices", |r| Device {

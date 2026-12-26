@@ -1,0 +1,133 @@
+namespace one.core.plugin_host
+
+// A Thing whose config says `runtime = "blood"` runs as a program of its own instead of in a VM. Core compiles and starts
+// it, and it talks back in JSON, one message at a time. Whatever it asks for is answered by the same `answer` that VMs
+// use, so it has exactly the caps, connections and checks that PsychoScript code has.
+
+/// Whether a Thing's own code is Blood.
+priv fn runs_blood(scope: Scope) -> bool needs { PluginStore } fails { HostError } {
+    let .Some(thing) = PluginStore.thing(scope, scope.thing_id)? else { return false }
+    text_part(part(thing, "config"), "runtime") == "blood"
+}
+
+/// The text at `key`, or `""`.
+priv fn text_part(json: str, key: str) -> str { std.json.Cursor.new(part(json, key)).as_str() ?? "" }
+
+/// The value at `key` as JSON, or `null`.
+priv fn part(json: str, key: str) -> str {
+    match std.json.Cursor.new(json).get_field(key) ?? Option<std.json.Cursor>.None {
+        .Some(c) => match try c.raw() { .Ok(raw) => std.text.from_utf8_lossy(raw), .Err(_) => "null" },
+        .None => "null",
+    }
+}
+
+/// Runs one function of a Thing's Blood code: `tools`, `fetch` for its pages, or anything else through its `handle`.
+priv fn native_step(call: PendingCall, grant: Grant, scope: Scope, mut fx: Effects, mut logs: Vec<str>, mut host: PsHost) -> JobStep needs { SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } fails { HostError } {
+    let (method, input, source) = (text_arg(call, "method")?, json_arg(call, "input")?, text_arg(call, "source")?)
+    let actor = part(call_info(scope)?, "actor")
+    let request = match method {
+        "tools" => "{\"id\":1,\"method\":\"tools\",\"params\":{}}",
+        "fetch" => "{\"id\":1,\"method\":\"http\",\"params\":{\"method\":${part(input, "method")},\"path\":${part(input, "path")},\"query\":${part(input, "query")},\"headers\":${part(input, "headers")},\"body\":${part(input, "body")},\"actor\":${actor}}}",
+        _ => "{\"id\":1,\"method\":\"call\",\"params\":{\"method\":${std.json.encode<str>(method)},\"input\":${input},\"actor\":${actor}}}",
+    }
+    // The first time this compiles the code, so others get the host meanwhile.
+    let worker = while_free(mut host, || -> Result<str, HostError> { try PluginStore.native_open(scope, source) })?
+    let ran = try native_talk(worker, request, grant, scope, mut fx, mut logs, mut host)
+    // One that didn't get to its answer may still be busy, so nobody can use it again.
+    PluginStore.native_close(worker, ran.is_ok())
+    ran?
+}
+
+/// Answers what the code asks for until its own answer is there. Fails only when the program can't be used any more.
+priv fn native_talk(worker: str, request: str, grant: Grant, scope: Scope, mut fx: Effects, mut logs: Vec<str>, mut host: PsHost) -> JobStep needs { SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } fails { HostError } {
+    // Only the code's own time counts, and not how long Core takes to answer it.
+    let left_ns = (if scope.caller.draw_ms > 0 { scope.caller.draw_ms } else { CALL_TIMEOUT_MS }) * 1_000_000
+    let line = one_line(request)?
+    let refused: Option<HostError> = .None
+    for _ in 0..MAX_HOST_CALLS {
+        let asked_at = std.sys.Clock.now()
+        let said = while_free(mut host, || -> Result<str, HostError> { try PluginStore.native_turn(worker, line, left_ns) })?
+        let took = std.sys.Clock.now() - asked_at
+        left_ns = if took < left_ns { left_ns - took } else { 0 }
+        if !is_json(said, .Object) { fail HostError.failed("the code wrote something to stdout that isn't an answer") }
+        let method = text_part(said, "method")
+        if method.is_empty() {
+            let error = text_part(said, "error")
+            if error.is_empty() { return .Done { value_json: part(said, "result") } }
+            // A refusal that the code passes on stays one.
+            let kind = match refused { .Some(e) if error.contains(e.message) => e.kind, _ => ErrorKind.Failed }
+            return .Failed { error: HostError { kind, message: error } }
+        }
+        let params = part(said, "params")
+        if method == "log" {
+            logs.push(text_part(params, "line"))
+            line = "{\"result\":null}"
+            continue
+        }
+        line = match try native_answer(method, params, grant, scope, mut fx, mut host) {
+            .Ok(json) => {
+                if std.mem.replace(mut host.refused, .None) is .Some(e) { refused = .Some(e.clone()) }
+                "{\"result\":${one_line(json)?}}"
+            },
+            .Err(e) => {
+                // Code that catches this would only spend more of the time a screen waits.
+                if e.kind == .TimedOut && scope.caller.draw_ms > 0 { fail e.clone() }
+                refused = .Some(e.clone())
+                "{\"error\":${std.json.encode<str>(e.message)}}"
+            },
+        }
+    }
+    fail HostError.failed("'${grant.owner}' made over ${MAX_HOST_CALLS} host calls in one go")
+}
+
+/// The same call under the name and shape it has for PsychoScript.
+priv fn native_answer(method: str, params: str, grant: Grant, scope: Scope, mut fx: Effects, mut host: PsHost) -> str needs { SecretLookup, PluginStore, http.Client, std.sys.Clock, one.core.crypto.Sodium } fails { HostError } {
+    let (op, args): (str, str) = match method {
+        "db.query" | "db.exec" => (method.clone(), "{\"sql\":${part(params, "sql")},\"params_json\":${std.json.encode<str>(part(params, "params"))}}"),
+        "secret.get" => ("secret.handle", params.clone()),
+        "connected.list" => (method.clone(), "{}"),
+        "call" => ("connection.call", params.clone()),
+        "http.fetch" => (method.clone(), fetch_args(params)?),
+        _ => fail HostError.not_found("Core has no '${method}'"),
+    }
+    let answered = answer(PendingCall { id: 0, op, args_json: args }, grant, scope, mut fx, mut host)?
+    if method == "http.fetch" { fetch_result(answered)? } else { answered }
+}
+
+/// `{ url, options: { method, headers, body, redirect } }` as `http_fetch` takes it.
+priv fn fetch_args(params: str) -> str fails { HostError } {
+    let options = part(params, "options")
+    let headers: Vec<HeaderPair> = []
+    let named = part(options, "headers")
+    if named != "null" {
+        let all = try { std.json.Value.parse(named)? } catch { _ => fail HostError.invalid("http.fetch got the wrong headers") }
+        let .Object { keys, values } = all else { fail HostError.invalid("http.fetch needs its headers as an object") }
+        for i in 0..keys.len() { headers.push(HeaderPair { name: keys[i].clone(), value: values[i].as_str() ?? values[i].encode() }) }
+    }
+    let method = text_part(options, "method")
+    let redirect = text_part(options, "redirect")
+    std.json.encode<FetchRequest>(FetchRequest {
+        method: if method.is_empty() { "GET" } else { method }, url: text_part(params, "url"), headers,
+        body: if part(options, "body") == "null" { .None } else { .Some(text_part(options, "body")) },
+        base64: false, redirect: if redirect.is_empty() { "follow" } else { redirect },
+    })
+}
+
+priv fn fetch_result(json: str) -> str fails { HostError } {
+    let res = try { std.json.decode<FetchResponse>(json)? } catch { std.json.Bad { .. } => fail HostError.failed("Core gave a malformed answer to http.fetch") }
+    let headers: Vec<str> = []
+    let seen: Vec<str> = []
+    for h in res.headers {
+        // An object can't have a name twice.
+        if seen.contains(h.name) { continue }
+        seen.push(h.name.clone())
+        headers.push("${std.json.encode<str>(h.name)}:${std.json.encode<str>(h.value)}")
+    }
+    "{\"status\":${res.status},\"url\":${std.json.encode<str>(res.url)},\"headers\":{${std.text.join(headers, ",")}},\"body\":${std.json.encode<str>(res.body)}}"
+}
+
+/// `json` without the line breaks it may have between its parts, because a message is one line.
+priv fn one_line(json: str) -> str fails { HostError } {
+    if !json.contains("\n") && !json.contains("\r") { return json.clone() }
+    try { std.json.Value.parse(json)?.encode() } catch { _ => fail HostError.failed("Core gave a malformed answer") }
+}

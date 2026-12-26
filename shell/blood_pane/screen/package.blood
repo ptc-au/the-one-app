@@ -1,0 +1,8 @@
+/// The Thing's own code. It gets no caps, so it can't open files or the network. All it can do is draw, and ask Core
+/// through `take_call`.
+Package {
+    name: "one.thing"
+    src: "src"
+    caps: []
+    deps: [Dep { name: "ui", allow_ffi: true }]
+}

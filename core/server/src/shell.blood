@@ -179,7 +179,7 @@ pub fn Core.snapshot_json(mut c: Core, who: Who, active: Option<str>, asked_at: 
             if refusals.lookup(device) is .None { refusals.insert(device.clone(), c.device_refusal(who.user_id, device)?) }
             // What `send_from_shell` asks for.
             let no_send = if who.caller is .Agent { .. } { "Only a person can send messages here" }
-                else if role < .Editor { "Read only: you have ${capitalized(role.name())} access" }
+                else if role < .Editor { "You have ${capitalized(role.name())} access" }
                 else { refusals.lookup(device) ?? "" }
             threads.push(c.thread_json(n, all, role, no_send, if active is .Some(id) && id != n.id { PREVIEW_MESSAGES } else { MAX_MESSAGES })?)
             for m in c.members_json(n.id)? { members.push(m.clone()) }
@@ -196,14 +196,21 @@ pub fn Core.snapshot_json(mut c: Core, who: Who, active: Option<str>, asked_at: 
         let shape = c.shape_of(n.type_id)
         let is_secret = n.type_id == one.core.store.SERVER_ENCRYPTED || n.type_id == one.core.store.E2E_ENCRYPTED
         // Browsers can't send a token, so the address itself opens the page.
-        let url = if serves_pages(shape, config) { c.page_url(who, n.id)? } else { text_or(config, "url", "") }
+        let has_screen = !is_secret && !text_or(config, "ui_code", "").is_empty()
+        let blood_ui_url = if has_screen { c.blood_ui_url(who, n.id)? } else { "" }
+        let url = if has_screen { blood_ui_url.clone() } else if serves_pages(shape, config) { c.page_url(who, n.id)? } else { text_or(config, "url", "") }
         // Only for those that have one, such as the folder of a repo.
         let path = text_or(config, "path", "")
         let place = if path.is_empty() || is_secret { "" } else { ",\"path\":${quoted(path)}" }
         // Only for a file, so the Shell knows how to open it.
         let mime = text_or(config, "mime", "")
         let kind = if mime.is_empty() || is_secret { "" } else { ",\"mime\":${quoted(mime)}" }
-        things.push("{\"id\":${quoted(n.id)},\"workspace\":${quoted(n.parent_id ?? "")},\"type\":${quoted(n.type_id)},\"name\":${quoted(n.title)},\"url\":${quoted(url)},\"toml\":${quoted(n.config_toml)},\"device\":${quoted(text_or(config, "device", ""))},\"private\":${is_secret},\"role\":${quoted(role.name())},\"revision\":${n.revision}${place}${kind}}")
+        // Its contents: the blob's id and how many bytes it has. A plugin saves these, so they aren't in the TOML.
+        let blob = text_or(config, "blob", "")
+        let content = if blob.is_empty() || is_secret { "" } else { ",\"blob\":${quoted(blob)},\"size\":${int_at(config, "size") ?? 0}" }
+        let runtime = if runs_blood(config) { ",\"runtime\":\"blood\"" } else { "" }
+        let screen = if has_screen { ",\"has_blood_ui\":true,\"blood_ui_url\":${quoted(blood_ui_url)}" } else { "" }
+        things.push("{\"id\":${quoted(n.id)},\"workspace\":${quoted(n.parent_id ?? "")},\"type\":${quoted(n.type_id)},\"name\":${quoted(n.title)},\"url\":${quoted(url)},\"toml\":${quoted(n.config_toml)},\"device\":${quoted(text_or(config, "device", ""))},\"private\":${is_secret},\"role\":${quoted(role.name())},\"revision\":${n.revision}${place}${kind}${content}${runtime}${screen}}")
         if shape.calls.contains("render") {
             let layout = match c.memory.layouts.get_view(layout_key(who, n.id)) { .Some(l) => l.json.clone(), .None => text_layout("Loading") }
             let place = n.parent_id ?? ""
@@ -224,7 +231,7 @@ pub fn Core.snapshot_json(mut c: Core, who: Who, active: Option<str>, asked_at: 
     let is_dev_owner = user.email == std.text.lower(c.cfg.dev_user_email) && !(who.caller is .Agent { .. })
     let is_here = is_loopback(server) && is_dev_owner && (std.sys.Fs.exists(std.path.join(c.cfg.data_dir, OWNER_TOKEN_FILE)) ?? false)
     let connect_hint = if is_here { "one device --server ${server}" } else { "one login --server ${server} && one device --server ${server}" }
-    "{\"user\":{\"name\":${quoted(user.name)},\"is_owner\":${user.is_owner && !(who.caller is .Agent { .. })}},\"workspaces\":${json_list(workspaces)},\"things\":${json_list(things)},\"members\":${json_list(members)},\"invites\":${json_list(invites)},\"devices\":${json_list(devices)},\"grants\":${json_list(grants)},\"threads\":${json_list(threads)},\"archived_threads\":${json_list(c.archived_threads(who)?)},\"archived_things\":${json_list(c.archived_things(who, all)?)},\"connect_hint\":${quoted(connect_hint)},\"widgets\":${json_list(widgets)},\"catalog\":${c.catalog_json(who)?}}"
+    "{\"user\":{\"name\":${quoted(user.name)},\"is_owner\":${user.is_owner && !(who.caller is .Agent { .. })}},\"workspaces\":${json_list(workspaces)},\"things\":${json_list(things)},\"members\":${json_list(members)},\"invites\":${json_list(invites)},\"devices\":${json_list(devices)},\"grants\":${json_list(grants)},\"threads\":${json_list(threads)},\"archived_threads\":${json_list(c.archived_threads(who, active ?? "")?)},\"archived_things\":${json_list(c.archived_things(who, all)?)},\"connect_hint\":${quoted(connect_hint)},\"widgets\":${json_list(widgets)},\"catalog\":${c.catalog_json(who)?}}"
 }
 
 /// Whether an address only works on the computer that it's opened on.
@@ -236,19 +243,49 @@ priv fn is_loopback(address: str) -> bool {
 priv const MAX_ARCHIVED: u64 = 50
 
 /// The archived threads this person could restore, the last archived first. Those that went with the workspace they
-/// were in come back with that.
-pub fn Core.archived_threads(mut c: Core, who: Who) -> Vec<str> needs { std.sys.Fs } fails { Fault } {
+/// were in come back with that. The `active` one comes with all that a thread in `threads` has, to read.
+pub fn Core.archived_threads(mut c: Core, who: Who, active: str) -> Vec<str> needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
     let old = [w.clone() for w in try { c.store.list_workspaces()? } catch { e => fail store_fault(e) } if w.archived_at.is_some() && c.runs_agents(w.kind)]
     old.sort_by { (a: one.core.store.Workspace, b: one.core.store.Workspace) -> Ordering => (b.archived_at ?? 0).cmp(a.archived_at ?? 0) }
     let out: Vec<str> = []
     for w in old {
-        if out.len() == MAX_ARCHIVED { break }
-        let parent = w.parent_id ?? ""
-        if c.is_archived(parent)? || c.role_on_node(who.caller, w.id)? < .Admin || c.role_on_node(who.caller, parent)? < c.role_to_add(w.kind, parent)? { continue }
-        let config = match try c.store.get_thing(w.opens_with ?? "") { .Ok(t) => config_of(t.config_toml, t.data_json), .Err(_) => empty_object() }
-        out.push("{\"id\":${quoted(w.id)},\"workspace\":${quoted(parent)},\"title\":${quoted(w.name)},\"driver\":${quoted(text_or(config, "driver", ""))},\"updated_at\":${w.archived_at ?? 0}}")
+        let is_active = w.id == active
+        // The active one is there even when it's older than all others.
+        if (out.len() >= MAX_ARCHIVED && !is_active) || !c.may_restore_thread(who, w)? { continue }
+        let n = c.archived_node(w)?
+        let line = "\"archived\":true,\"can_send\":false,\"can_send_reason\":\"This thread is archived\",\"updated_at\":${w.archived_at ?? 0}"
+        if is_active {
+            // Whatever it was doing ended when it was archived.
+            let whole = object_of(c.thread_json(n, [], c.role_on_node(who.caller, w.id)?, "This thread is archived", MAX_MESSAGES)?)
+            out.push(merge_objects(whole, object_of("{${line},\"status\":\"idle\",\"approvals\":[],\"questions\":[],\"queued\":[]}")).encode())
+            continue
+        }
+        out.push("{\"id\":${quoted(w.id)},\"workspace\":${quoted(w.parent_id ?? "")},\"title\":${quoted(w.name)},\"driver\":${quoted(text_or(n.config(), "driver", ""))},${line}}")
     }
     out
+}
+
+/// Whether this person could bring an archived thread back on its own.
+pub fn Core.may_restore_thread(mut c: Core, who: Who, w: one.core.store.Workspace) -> bool needs { std.sys.Fs } fails { Fault } {
+    let parent = w.parent_id ?? ""
+    !c.is_archived(parent)? && c.role_on_node(who.caller, w.id)? >= .Admin && c.role_on_node(who.caller, parent)? >= c.role_to_add(w.kind, parent)?
+}
+
+/// A workspace in the archive with its settings, which `node` doesn't give.
+pub fn Core.archived_node(mut c: Core, w: one.core.store.Workspace) -> Node needs { std.sys.Fs } fails { Fault } {
+    let out = c.workspace_node(w)?
+    match try c.store.get_thing(w.opens_with ?? "") {
+        .Ok(t) => { out.config_toml = t.config_toml.clone(); out.data_json = t.data_json.clone(); out.config_thing = t.id.clone() },
+        .Err(_) => (),
+    }
+    out
+}
+
+/// The archived thread `id`, for whoever could restore it, or `.None`.
+pub fn Core.archived_thread(mut c: Core, who: Who, id: str) -> Option<Node> needs { std.sys.Fs } fails { Fault } {
+    let w = match try c.store.get_workspace(id) { .Ok(w) => w.clone(), .Err(_) => return .None }
+    if w.archived_at is .None || !c.runs_agents(w.kind) || !c.may_restore_thread(who, w)? { return .None }
+    .Some(c.archived_node(w)?)
 }
 
 /// Something in the archive that isn't a thread: a Thing or a workspace.
@@ -288,8 +325,11 @@ priv fn serves_pages(shape: TypeShape, config: std.json.Value) -> bool {
     if !shape.pages { return false }
     let code = text_or(config, "code", "")
     if code.is_empty() { return config.get_first_view("http").is_some() }
-    exports(code, "fetch") && code.contains("text/html")
+    (exports(code, "fetch") || (runs_blood(config) && code.contains("fn http("))) && code.contains("text/html")
 }
+
+/// Whether a Thing's own code is Blood, and not PsychoScript.
+priv fn runs_blood(config: std.json.Value) -> bool { text_or(config, "runtime", "") == "blood" }
 
 /// Whether a module exports `name`, on the declaration or in an `export { ... }` list.
 priv fn exports(code: str, name: str) -> bool {

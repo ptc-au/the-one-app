@@ -1,0 +1,302 @@
+namespace one.core.server
+
+// These compile and run real Blood code, so they need the compiler, `core/blood_runtime` and `pkg`.
+
+priv fn use_blood(app: AppServer) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, one.core.crypto.Sodium } {
+    let tools = find_blood_tools()
+    app.with_core(|mut c: Core| { c.memory.blood_tools = tools.clone() })
+}
+
+priv fn example(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } { std.text.from_utf8_lossy(std.sys.Fs.read("core/blood_runtime/example/${name}")?) }
+
+/// A service's config with this code. A JSON string is a TOML one too.
+priv fn blood_toml(code: str, ui_code: str) -> str { "runtime = \"blood\"\ncode = ${quoted(code)}\n${if ui_code.is_empty() { "" } else { "ui_code = ${quoted(ui_code)}\n" }}" }
+
+/// How many programs are ready for a call.
+priv fn idle_programs(app: AppServer) -> u64 needs { std.sys.Process } {
+    let things = blood_things_of(app.core)
+    defer BloodThings.release(move things)
+    std.sync.Shared.with_mutex<WorkerPool, u64>(things.pool, |mut p: WorkerPool| -> u64 { p.idle.len_linear() })
+}
+
+/// Stops what nobody used for 5 minutes, as if the last calls were longer ago than that.
+priv fn stop_after_a_while(app: AppServer) needs { std.sys.Process, std.sys.Clock } {
+    let things = blood_things_of(app.core)
+    defer BloodThings.release(move things)
+    things.stop_unused()
+    std.sync.Shared.with_mutex<WorkerPool, ()>(things.pool, |mut p: WorkerPool| { for i in 0..p.idle.len_linear() { p.idle[i].used_at -= NATIVE_IDLE_MS + 1000 } })
+    things.stop_unused()
+}
+
+priv fn run(token: str, id: str, method: str, input: str) -> Reply needs { http.App } { use(token, "service_call", id, "{\"method\":${quoted(method)},\"input\":${input}}") }
+
+test "an owner's service in Blood runs as a program, and keeps its data" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        use_blood(app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let ptc = id_of(find(snap(owner), "workspaces", "name", "ptc"))
+                let code = example("app.blood")?
+                let counter = make(owner, ptc, "server-service", "Counter", blood_toml(code, ""))
+                assert text_at(find(snap(owner), "things", "id", counter), "runtime") == .Some("blood")
+
+                // Its own list puts the tools in the catalog, and they work like any other.
+                assert tools_seen(owner).contains("\"counter_add\"")
+                assert raw_at(use(owner, "service_call", counter, "{\"method\":\"add\",\"input\":{\"by\":2}}").json, "result", "") == "{\"rows\":[{\"n\":2}]}"
+                assert over_mcp(owner, "counter_add", "{\"by\":3}").contains("5")
+                assert use(owner, "service_logs", counter, "{}").text.contains("added 2")
+                let wrong = use(owner, "service_call", counter, "{\"method\":\"nope\"}")
+                assert wrong.status == 502 && wrong.text.contains("there is no tool 'nope'")
+
+                // A program that's still there answers right away.
+                let began = std.sys.Clock.now()
+                for _ in 0..20 { assert use(owner, "service_call", counter, "{\"method\":\"count\"}").status == 200 }
+                let each_us = (std.sys.Clock.now() - began) / 20_000
+                std.sys.Stdio.eprintln("a warm call took ${each_us} µs")
+                assert each_us < 100_000
+
+                // New code gets a new program, and finds the same data.
+                let doubled = code.replace("n = n + ?1", "n = n + 2 * ?1")
+                assert doubled != code
+                assert use(owner, "service_edit", counter, "{\"code\":${quoted(doubled)}}").status == 200
+                assert use(owner, "service_call", counter, "{\"method\":\"add\",\"input\":{\"by\":5}}").text.contains("15")
+                assert idle_programs(app) == 1
+
+                // Code that doesn't compile says where, and the old code stays.
+                let broken = use(owner, "service_edit", counter, "{\"code\":${quoted(code.replace("ctx.log(", "ctx.logg("))}}")
+                assert broken.status != 200 && broken.text.contains("src/app.blood:14:")
+                assert use(owner, "service_call", counter, "{\"method\":\"count\"}").text.contains("15")
+
+                // One that nobody calls stops, and starts again when somebody does.
+                assert idle_programs(app) == 1
+                stop_after_a_while(app)
+                assert idle_programs(app) == 0
+                assert use(owner, "service_call", counter, "{\"method\":\"count\"}").text.contains("15")
+            }
+        }
+    }
+}
+
+test "Blood code only runs when an owner of the network wrote it" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        use_blood(app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let ptc = id_of(find(snap(owner), "workspaces", "name", "ptc"))
+                let sam = join(owner, ptc, "admin", "sam@example.com")
+                let code = example("app.blood")?
+                let toml = blood_toml(code, "")
+                let count = "{\"method\":\"count\"}"
+
+                // An admin of a workspace isn't an owner of the network. Who calls it doesn't matter, only who wrote it.
+                let sams = make(sam, ptc, "server-service", "Sam's", toml)
+                for token in [sam.clone(), owner.clone()] {
+                    let refused = use(token, "service_call", sams, count)
+                    assert refused.status == 403 && refused.text.contains("only code by an owner of this network can run as Blood")
+                }
+                assert use(sam, "service_edit", sams, "{\"code\":${quoted("${code}\n")}}").status == 403
+                assert post("/things/${sams}/blood-ui/call", sam, count).status == 404
+                // Nothing of theirs was compiled.
+                assert !(std.sys.Fs.exists("${tmp.path()}/data/blood-cache")?)
+
+                // They may call an owner's, but one change to its code and nobody can, until an owner saves it again.
+                let owners = make(owner, ptc, "server-service", "Counter", toml)
+                assert use(sam, "service_call", owners, count).status == 200
+                assert http.call(.Patch, "/api/things/${owners}", "Authorization: Bearer ${sam}\r\n", "{\"toml\":${quoted(blood_toml("${code}\n// by Sam\n", ""))}}").status == 200
+                for token in [sam.clone(), owner.clone()] { assert use(token, "service_call", owners, count).status == 403 }
+                assert use(owner, "service_edit", owners, "{\"code\":${quoted(code)}}").status == 200
+                assert use(sam, "service_call", owners, count).status == 200
+
+                // Nor can they turn an owner's code into Blood.
+                let plain = make(owner, ptc, "server-service", "Plain", "code = ${quoted(code)}")
+                assert http.call(.Patch, "/api/things/${plain}", "Authorization: Bearer ${sam}\r\n", "{\"toml\":${quoted(toml)}}").status == 200
+                assert use(owner, "service_call", plain, count).status == 403
+            }
+        }
+    }
+}
+
+priv const PAGES_AND_FRIENDS: str = "
+pub fn tools() -> str { \"[]\" }
+pub fn handle(method: str, input: str, mut ctx: ThingCtx) -> str needs { One } fails { ThingError } {
+    match method {
+        \"who\" => json_at(ctx.actor, \"kind\"),
+        \"friends\" => ctx.connected()?,
+        \"ask\" => ctx.call(\"notes\", \"service_call\", input)?,
+        \"far\" => ctx.http_fetch(\"https://example.com/\")?,
+        \"spin\" => {
+            let n: u64 = 1
+            while n != 0 { n = if n == 7 { 1 } else { n + 1 } }
+            \"null\"
+        },
+        _ => fail ThingError { message: \"there is no such method\" },
+    }
+}
+pub fn http(req: HttpReq, mut ctx: ThingCtx) -> HttpRes needs { One } fails { ThingError } {
+    HttpRes { status: 201, content_type: \"text/html\", body: std.text.concat(req.method, req.path) }
+}
+"
+
+test "Blood code reaches other Things, websites and pages only through Core's checks" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        use_blood(app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let ptc = id_of(find(snap(owner), "workspaces", "name", "ptc"))
+                let made = make(owner, ptc, "server-service", "Hub", blood_toml(PAGES_AND_FRIENDS, ""))
+                let notes = make(owner, ptc, "server-service", "Notes", "code = 'export const hello = ({ name }) => \"hi \" + name'")
+
+                assert raw_at(run(owner, made, "who", "null").json, "result", "") == "\"user\""
+                assert raw_at(run(owner, made, "friends", "null").json, "result", "") == "[]"
+                let unknown = run(owner, made, "ask", "{\"method\":\"hello\",\"input\":{\"name\":\"you\"}}")
+                assert unknown.status != 200 && unknown.text.contains("nothing is connected as 'notes'")
+                assert use(owner, "thing_connect", "", "{\"from\":${quoted(made)},\"to\":${quoted(notes)},\"as\":\"notes\"}").status == 200
+                assert raw_at(run(owner, made, "friends", "null").json, "result", "").contains("\"name\":\"notes\"")
+                assert run(owner, made, "ask", "{\"method\":\"hello\",\"input\":{\"name\":\"you\"}}").text.contains("hi you")
+                assert run(owner, made, "far", "null").status == 403
+
+                let page = get("/s/${made}/a/b", owner)
+                assert page.status == 201 && page.text == "GET/a/b"
+
+                // Code that never answers is stopped, and the next call gets a program of its own.
+                let stuck = run(owner, made, "spin", "null")
+                assert stuck.status != 200 && stuck.text.contains("ran for too long")
+                assert run(owner, made, "who", "null").status == 200
+            }
+        }
+    }
+}
+
+test "a screen in Blood is compiled to WebAssembly and served with its page" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        use_blood(app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let ptc = id_of(find(snap(owner), "workspaces", "name", "ptc"))
+                let sam = join(owner, ptc, "editor", "sam@example.com")
+                let lee = join(owner, ptc, "viewer", "lee@example.com")
+                let family = join(owner, id_of(find(snap(owner), "workspaces", "name", "family")), "viewer", "max@example.com")
+                let made = make(owner, ptc, "server-service", "Count </title>", blood_toml(example("app.blood")?, example("screen.blood")?))
+                let base = "/things/${made}/blood-ui"
+
+                let seen = find(snap(lee), "things", "id", made)
+                assert bool_at(seen, "has_blood_ui") == .Some(true) && text_or(seen, "blood_ui_url", "").starts_with("${base}/~")
+                let source = get("/api/shell/blood-ui?thing=${made}", owner)
+                assert source.status == 200 && text_or(source.json, "ui_code", "") == example("screen.blood")? && text_or(source.json, "hash", "").len() == 64
+                assert bool_at(source.json, "owner_trusted") == .Some(true)
+
+                let page = http.call(.Get, "${base}/", "Authorization: Bearer ${owner}\r\n", "")
+                assert page.status == 200 && page.header("Content-Type") == .Some("text/html; charset=utf-8")
+                let html = body_text(page)
+                assert html.contains("window.ONE_THING_ID = ${quoted(made)}") && html.contains("Count &lt;/title&gt;") && !html.contains("{{")
+                let module = http.call(.Get, "${base}/app.wasm", "Authorization: Bearer ${owner}\r\n", "")
+                assert module.status == 200 && module.header("Content-Type") == .Some("application/wasm") && module.header("Cache-Control") == .Some("private, max-age=3600")
+                assert module.body.as_bytes()[0..4] == std.bytes.of_str("\0asm")
+                for name in ["abi.js", "window.js", "host.js", "render.js", "editor.js", "trap.js"] { assert get("${base}/js/${name}", owner).status == 200 }
+                for path in ["js/../js/host.js", "js/../../../../../AGENTS.md", "js/%2e%2e/surface.blood", "js/window_render_test.js", "js/", "package.blood", "../x"] { assert get("${base}/${path}", owner).status == 404 }
+
+                // What the page itself loads has no token, but the address it gets has a ticket.
+                let ticketed = text_or(seen, "blood_ui_url", "")
+                for path in ["", "surface.wasm", "js/host.js"] { assert get("${ticketed}${path}", "").status == 200 }
+                assert post("${ticketed}call", "", "{\"method\":\"count\"}").status == 403
+                for path in ["${base}/", "${base}/app.wasm", "${base}/~nope/", "${base}/~/", "/api/shell/blood-ui?thing=${made}"] { assert get(path, "").status == 401 }
+                for path in ["${base}/", "${base}/app.wasm", "/api/shell/blood-ui?thing=${made}"] { assert get(path, family).status == 404 }
+
+                // The screen's calls need the same as the Thing's tools.
+                assert post("${base}/call", owner, "{\"method\":\"add\",\"input\":{\"by\":4}}").text == "{\"result\":{\"rows\":[{\"n\":4}]}}"
+                assert raw_at(post("${base}/call", sam, "{\"method\":\"count\"}").json, "result", "") == "{\"rows\":[{\"n\":4}]}"
+                assert post("${base}/call", lee, "{\"method\":\"count\"}").status == 403 && post("${base}/call", "", "{\"method\":\"count\"}").status == 401
+
+                // Anyone who may edit the Thing can write a screen for the browser, but not one that runs on people's computers.
+                assert http.call(.Patch, "/api/things/${made}", "Authorization: Bearer ${sam}\r\n", "{\"toml\":${quoted(blood_toml(example("app.blood")?, "pub struct Broken {"))}}").status == 200
+                assert bool_at(get("/api/shell/blood-ui?thing=${made}", owner).json, "owner_trusted") == .Some(false)
+                let broken = http.call(.Get, "${base}/", "Authorization: Bearer ${owner}\r\n", "")
+                assert broken.status == 400 && body_text(broken).contains("src/app.blood")
+
+                let plain = make(owner, ptc, "link", "Site", "url = \"https://example.com\"")
+                assert get("/api/shell/blood-ui?thing=${plain}", owner).status == 404 && get("/things/${plain}/blood-ui/", owner).status == 404
+                assert bool_at(find(snap(owner), "things", "id", plain), "has_blood_ui") is .None
+            }
+        }
+    }
+}
+
+test "a file that an agent just wrote shows its contents in the snapshot" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let ptc = id_of(find(snap(owner), "workspaces", "name", "ptc"))
+                let agent = agent_in(owner, id_of(act(owner, "thread.new", ptc, "").json))
+                assert over_mcp(agent, "thing_create", "{\"workspace\":${quoted(ptc)},\"type\":\"file\",\"name\":\"Notes.md\"}").contains("\"isError\":false")
+                let empty = find(snap(owner), "things", "name", "Notes.md")
+                assert !id_of(empty).is_empty() && text_at(empty, "blob") is .None
+                assert over_mcp(agent, "file_write", "{\"thing_id\":${quoted(id_of(empty))},\"text\":\"Hello there\"}").contains("\"isError\":false")
+                let written = find(snap(owner), "things", "id", id_of(empty))
+                assert text_or(written, "blob", "").len() == 64 && int_at(written, "size") == .Some(11) && text_or(written, "mime", "").starts_with("text/")
+                assert (int_at(written, "revision") ?? 0) > (int_at(empty, "revision") ?? 0)
+            }
+        }
+    }
+}
+
+test "an archived thread can still be read, and only by those who could bring it back" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let ptc = id_of(find(snap(owner), "workspaces", "name", "ptc"))
+                let sam = join(owner, ptc, "editor", "sam@example.com")
+                let mac = start_device(owner, "Mac")?
+                let chat = id_of(act(owner, "thread.new", ptc, "\"title\":\"Fix login\",\"device\":${quoted(mac.id)}").json)
+                let chain = one.core.device_link.TranscriptChain.new(chat, mac.id)
+                add_frames(owner, mac.key, mut chain, [(.User, "{\"text\":\"Why does it fail?\",\"at\":1}"), (.System, "{\"type\":\"done\",\"status\":\"completed\",\"at\":2}")])
+                let before = list_in(thread_in(owner, chat), "messages")
+                assert !before.is_empty()
+                assert act(owner, "thread.archive", chat, "").status == 200
+
+                // Without asking for it there is only its line in the list.
+                assert list_in(find(snap(owner), "archived_threads", "id", chat), "messages").is_empty()
+                let seen = get("/api/shell/snapshot?active=${chat}", owner).json
+                assert id_of(find(seen, "threads", "id", chat)).is_empty()
+                let old = find(seen, "archived_threads", "id", chat)
+                assert list_in(old, "messages").len() == before.len() && list_in(old, "messages")[0].encode() == before[0].encode()
+                assert text_at(old, "title") == .Some("Fix login") && text_at(old, "status") == .Some("idle")
+                assert bool_at(old, "archived") == .Some(true) && bool_at(old, "can_send") == .Some(false) && !text_or(old, "can_send_reason", "").is_empty()
+                assert get("/api/shell/thread/${chat}/message/${text_or(before[0], "id", "1")}", owner).status == 200
+
+                assert !get("/api/shell/snapshot?active=${chat}", sam).text.contains("Why does it fail?")
+                assert get("/api/shell/thread/${chat}/message/1", sam).status == 404
+                assert act(owner, "thread.send", chat, "\"text\":\"Hi\"").status == 404
+            }
+        }
+    }
+}

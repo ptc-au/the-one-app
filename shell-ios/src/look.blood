@@ -166,7 +166,8 @@ pub fn provider_icon(mut v: ui.View<Msg>, key: str, driver: str, size: f32 = ROW
 }
 
 /// The SF Symbol of a type of Thing and its colour, as the desktop has them. `name` says which language a file is in.
-pub fn kind_look(kind: str, name: str) -> (str, u32) {
+pub fn kind_look(kind: str, name: str, runtime: str = "") -> (str, u32) {
+    if runtime == "blood" { return ("bolt.fill", 0xE06C75) }
     match kind {
         "link" => ("globe", 0x60A5FA), "repo" => ("arrow.triangle.branch", 0x4EC9B0), "file" => file_look(name), "folder" => ("folder.fill", 0x8AB4F8)
         "agents-md" => ("doc.plaintext", 0xC084FC), "agent-skill" => ("sparkles", 0x38BDF8), "terminal" => ("terminal", 0x4ADE80)
@@ -186,9 +187,9 @@ fn file_look(name: str) -> (str, u32) {
     }
 }
 /// A link has the icon of its website, once the host has it.
-pub fn thing_icon(mut v: ui.View<Msg>, a: App, key: str, id: str, kind: str, name: str, size: f32 = ROW_ICON) {
+pub fn thing_icon(mut v: ui.View<Msg>, a: App, key: str, id: str, kind: str, name: str, runtime: str = "", size: f32 = ROW_ICON) {
     if kind == "link" && a.favicons.contains(id) { v.system_symbol(key, "one-favicon:$id", size, size, ui.FACE_REGULAR, .Native {}); return }
-    let (symbol, rgb) = kind_look(kind, name)
+    let (symbol, rgb) = kind_look(kind, name, runtime)
     icon(mut v, key, symbol, size, rgb)
 }
 /// How large the icon at the start of a row is, and how far the words after it stand in.

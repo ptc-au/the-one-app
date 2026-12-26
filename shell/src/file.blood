@@ -27,7 +27,7 @@ pub fn size_word(bytes: u64) -> str {
 pub fn editor_of(t: Thing) -> Unit {
     if t.kind != "file" { return Unit { thing: t.id.clone(), name: t.name.clone(), base: t.toml.clone(), rev: t.rev, edit: Edit.of(t.toml, true), note: Edit.of(note_in(t.toml) ?? "", true), raw: !is_note(t.kind) } }
     let info = file_info(t.toml)
-    Unit { thing: t.id.clone(), name: t.name.clone(), base: "", edit: Edit.of("", true), note: Edit.of("", true), file: true, version: info.blob.clone(), ready: info.is_text() && info.blob.is_empty() }
+    Unit { thing: t.id.clone(), name: t.name.clone(), base: "", edit: Edit.of("", true), note: Edit.of("", true), file: true, version: info.blob.clone(), ready: false }
 }
 
 fn App.info_of(a: App, thing: str) -> FileInfo { match a.world.thing_ix(thing) { .Some(i) => file_info(a.world.things[i].toml), .None => FileInfo {} } }
@@ -92,6 +92,7 @@ fn App.read_file(mut a: App, thing: str) {
     let .Some(u) = a.unit_ix(thing) else { return }
     if a.units[u].asked { return }
     a.units[u].asked = true
+    a.units[u].looked = match a.world.thing_ix(thing) { .Some(i) => a.world.things[i].rev, .None => .None }
     a.use_file("file.read", "file_read", thing, "{}")
 }
 
@@ -105,7 +106,9 @@ fn App.follow_files(mut a: App) {
         if !u.ready { u.problem = ""; continue }
         // A new name counts as a change too, and leaves the contents alone.
         if info.blob == u.version && !u.stale && u.rev is .Some(_) { u.rev = a.world.things[i].rev }
-        if info.is_text() && !info.blob.is_empty() && info.blob != u.version && info.blob != u.their_version && !u.stale { old.push(u.thing.clone()) }
+        // Without a word on its contents, only a new revision says that they may be others.
+        let is_new = if info.blob.is_empty() { a.world.things[i].rev != u.looked } else { info.blob != u.version && info.blob != u.their_version }
+        if info.is_text() && is_new && !u.stale { old.push(u.thing.clone()) }
     }
     for id in old { a.read_file(id) }
 }

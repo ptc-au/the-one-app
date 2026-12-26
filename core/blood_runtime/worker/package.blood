@@ -1,0 +1,8 @@
+/// Core copies this folder next to a Thing's code and builds both into one program. The code can't open files or the
+/// network itself, because it only gets `.Stdio`. It asks Core through `ThingCtx`, and Core checks what it may do.
+Package {
+    name: "one.thing"
+    entry: "one.thing.main"
+    src: "src"
+    caps: [.Stdio]
+}

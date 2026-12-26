@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#000000">
+<base href="{{base}}">
+<title>{{title}}</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000000; overflow: hidden; overscroll-behavior: none; }
+  #surface { position: fixed; inset: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); outline: none; touch-action: none; user-select: none; -webkit-user-select: none; }
+  #error { position: fixed; inset: 0; margin: 0; padding: 24px; overflow: auto; background: #000000; color: #efeff1; font: 13px/1.5 ui-monospace, monospace; white-space: pre-wrap; user-select: text; -webkit-user-select: text; }
+</style>
+</head>
+<body>
+<main id="surface" tabindex="-1" data-capture-scroll="true">
+  <canvas id="back" aria-hidden="true"></canvas>
+  <canvas id="labels" aria-hidden="true"></canvas>
+  <div id="access"></div>
+</main>
+<pre id="error" role="alert" hidden></pre>
+<script type="module" nonce="{{nonce}}">
+window.ONE_THING_ID = {{id}}
+
+// Runs one of the Thing's own methods, and gives its JSON or throws with what went wrong.
+window.oneCall = async (method, input = null) => {
+  const res = await fetch('call', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ method, input }),
+  })
+  const said = await res.json().catch(() => null)
+  if (!res.ok) throw Error(said?.error ?? `This call didn't work (${res.status}).`)
+  return said?.result ?? null
+}
+
+// `host.js` keeps the module to itself, so this reads the screen's calls where the module is made. Each frame may leave
+// one call, and the module keeps asking for frames until the answer is in.
+const instantiate = WebAssembly.instantiate
+WebAssembly.instantiate = async (bytes, imports) => {
+  const { module, instance } = await instantiate(bytes, imports)
+  const e = instance.exports
+  const withBytes = (size, use) => {
+    const ptr = e.blood_alloc(size, 16) >>> 0
+    if (!ptr) throw Error('This screen is out of memory.')
+    try { return use(ptr) } finally { e.blood_free(ptr, size) }
+  }
+  const answer = (handle, said) => {
+    const bytes = new TextEncoder().encode(JSON.stringify(said))
+    withBytes(bytes.length, ptr => {
+      new Uint8Array(e.memory.buffer, ptr, bytes.length).set(bytes)
+      e.answer_call(handle, ptr, bytes.length)
+    })
+  }
+  const takeCall = handle => {
+    const read = size => withBytes(size, ptr => {
+      const n = e.take_call(handle, ptr, size) >>> 0
+      return { n, text: n <= size ? new TextDecoder().decode(new Uint8Array(e.memory.buffer, ptr, n)) : null }
+    })
+    let got = read(4096)
+    if (got.text === null) got = read(got.n)
+    if (!got.n) return
+    let method = ''
+    Promise.resolve()
+      .then(() => {
+        const call = JSON.parse(got.text)
+        method = call.method
+        return window.oneCall(method, call.input)
+      })
+      .then(json => answer(handle, { method, json }), err => answer(handle, { method, error: String(err?.message ?? err) }))
+  }
+  const step_surface = (handle, ...rest) => {
+    const ok = e.step_surface(handle, ...rest)
+    takeCall(handle)
+    return ok
+  }
+  return { module, instance: { exports: { ...e, step_surface } } }
+}
+
+import('./js/host.js').catch(err => {
+  const box = document.getElementById('error')
+  box.hidden = false
+  box.textContent = String(err?.message ?? err)
+})
+</script>
+</body>
+</html>

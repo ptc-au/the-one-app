@@ -87,7 +87,10 @@ pub const DEMO: str = r#"{
  {"id": "s4", "workspace": "family", "title": "Sync the grocery list", "driver": "antigravity", "device": "macbook-air", "mode": "auto", "status": "failed", "updated_at": 90000000, "error": "Antigravity is signed out on MacBook Air. Sign in there and try again.", "approvals": [], "subagents": [], "secret": null,"messages":[
   {"id": "m1", "role": "user", "kind": "text", "text": "Keep Groceries and Reminders the same.", "at": 90600000}]}],
 "archived_threads":[
- {"id":"old-1","workspace":"one","title":"Plan the relay move","driver":"antigravity","updated_at":172800000},
+ {"id":"old-1","workspace":"one","title":"Plan the relay move","driver":"antigravity","updated_at":172800000,"messages":[
+  {"id": "m1", "role": "user", "kind": "text", "text": "What has to move with the relay?", "at": 173400000},
+  {"id": "m2", "role": "tool", "kind": "tool", "text": "relay/README.md", "at": 173100000, "tool": {"call_id": "cm2", "name": "read", "kind": "read", "title": "relay/README.md", "status": "ok", "output": "The relay", "ended_at": 173099000}},
+  {"id": "m3", "role": "assistant", "kind": "text", "text": "Three things, in this order:\n\n1. The staging token\n2. The routes in `relay/routes.toml`\n3. The DNS name, once the new one answers", "at": 172800000}]},
  {"id":"old-2","workspace":"one","title":"Tidy the build script","driver":"claude-code","updated_at":432000000}],
 "archived_things":[
  {"id":"old-db","workspace_id":"one","title":"Old builds.db","type_id":"database","archived_at":259200000}],

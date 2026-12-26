@@ -1,0 +1,223 @@
+/// What people ran into in the Shell and must not come back: tabs, files, the Code tab, the message box and the chat.
+namespace one.shell
+
+fn shown_repo(a: App) -> Repo { a.repos[a.repo_ix("/r") ?? 0].clone() }
+fn pages(s: Thread) -> str { lay_thread(s, 600.0, 1, Reading { open: [], full: [], widths: Widths.guess() }).plain }
+fn notice(text: str) -> Turn { Turn { id: "n$text", role: "system", kind: "notice", text: text.clone() } }
+fn step(kind: str, name: str, title: str) -> Tool { Tool { kind: kind.clone(), name: name.clone(), title: title.clone() } }
+fn name_of(a: App) -> Naming { a.naming.clone() ?? Naming { kind: "", parent: "" } }
+
+test "a popup that closed itself takes its tab with it" {
+    let a = with_tabs(2)
+    let shots: Vec<Shot> = []
+    a.web[1].popup = true
+    assert take_answer(mut a, .Shot { key: a.web[1].key }, broke("No open tab called t2"), mut shots)
+    assert a.web.len() == 1
+    // The list says it too, when no picture was asked for. A page that isn't a popup stays.
+    let b = with_tabs(2)
+    let gone = b.web[1].tab.clone()
+    b.web[1].popup = true
+    assert take_answer(mut b, .List, answer("[{\"tab\":${quoted(b.web[0].tab)},\"url\":\"https://example.com/0\"}]"), mut shots)
+    assert b.web.len() == 1 && !b.web.any({ t => t.tab == gone })
+    // An empty list means that the browser went, and Reload brings the pages back.
+    b.web[0].popup = true
+    let _ = take_answer(mut b, .List, answer("[]"), mut shots)
+    assert b.web.len() == 1
+}
+
+test "any other page that lost its tab opens again by itself, but only once in a row" {
+    let a = with_tabs(1)
+    let shots: Vec<Shot> = []
+    let key = a.web[0].key
+    a.now = NOW
+    assert take_answer(mut a, .Shot { key }, broke("The tab closed"), mut shots)
+    assert a.web[0].tab.is_empty() && a.web[0].problem.is_empty() && a.web[0].loading
+    a.web[0].tab = "again"
+    a.now = NOW + 1000
+    assert take_answer(mut a, .Shot { key }, broke("The tab closed"), mut shots)
+    assert a.web[0].problem == "This page closed itself"
+    // Much later it is a new matter.
+    a.web[0].tab = "later"
+    a.web[0].problem = ""
+    a.now = NOW + 60_000
+    assert take_answer(mut a, .Shot { key }, broke("The tab closed"), mut shots) && a.web[0].problem.is_empty()
+}
+
+test "a draft of an archived file says that Restore saves it, and Restore is there" {
+    let a = file_app(NOTES)
+    a.file_read("f", "one", "v1")
+    add_text(mut a, " two")
+    let i = a.world.thing_ix("f") ?? 0
+    let _ = a.world.things.swap_remove(i)?
+    a.world.archived_things.push(Gone { id: "f", workspace: "one", title: "Notes.md", at: NOW, kind: "file" })
+    a.settle()
+    assert file_unit(a).gone && file_unit(a).note.text == "one two" && a.can_restore("f")
+    assert GONE_TEXT == "Archived. Restore to save."
+    a.todo = []
+    send(mut a, .Unarchive { id: "f" })
+    assert sent(a).contains("\"id\":\"f\"") && sent(a).contains("restore")
+    assert file_unit(a).note.text == "one two"
+}
+
+test "one changed file has a box too, so nothing is committed that you left out" {
+    for n in [1u64, 3] {
+        let (a, id) = code_page(700.0, 1, 0)
+        let at = a.repo_ix("/r") ?? 0
+        a.repos[at].files.truncate(n)
+        send(mut a, .TakeIn { repo: "/r", i: 0 })
+        assert a.repos[at].left_out == ["module_1.ts"]
+        // Beside the list, and in the row on top when there is only one or no room for the list.
+        let box = places(a, [id.child("body").child("list").child("rows").child("pick-0").child("take-0"), id.child("files").child("take-0")], draw_main)
+        assert box[0].w > 0.0 || box[1].w > 0.0
+    }
+}
+
+test "long lines of code move aside, never past their end, and a key brings the caret back" {
+    let e = edit_at("a".repeat(200))
+    e.many = true
+    let most = code_most(e, 400.0, 8.0)
+    assert most > 100 && most < 200 && code_most(edit_at("short"), 400.0, 8.0) == 0
+    // The wheel moves by whole letters, and stops at both ends.
+    assert moved_aside(0, most, 80.0, 8.0) == 10 && moved_aside(5, most, -800.0, 8.0) == 0 && moved_aside(0, most, 90_000.0, 8.0) == most && moved_aside(0, most, 1.0, 8.0) == 1
+    e.aside = .Some(9999)
+    assert code_skip(e, 400.0, 8.0) == most
+    e.aside = .Some(3)
+    assert code_skip(e, 400.0, 8.0) == 3
+}
+
+test "a document in Files shows laid out or as text" {
+    let a = code_app()
+    has_file(mut a, "README.md", "# Plan\n\nTake **two** weeks.")
+    let at = a.repo_ix("/r") ?? 0
+    a.repos[at].files_on = true
+    a.repos[at].file = "README.md"
+    a.repos[at].code = Edit.of("# Plan\n\nTake **two** weeks.", true)
+    a.repos[at].find = .Some(Lookup { text: "two weeks" })
+    send(mut a, .CodePreview { repo: "/r", on: false })
+    assert shown_repo(a).is_doc() && !shown_repo(a).shows_page() && a.code_places(shown_repo(a), 900.0).is_empty()
+    send(mut a, .CodePreview { repo: "/r", on: true })
+    assert shown_repo(a).shows_page() && a.code_page(shown_repo(a), 900.0).plain.contains("Take two weeks.")
+    // The search looks in what shows.
+    assert a.code_places(shown_repo(a), 900.0).len() == 1
+    a.repos[at].file = "a.ts"
+    assert !shown_repo(a).is_doc() && !shown_repo(a).shows_page()
+}
+
+test "the device and the model get shorter before any of them goes" {
+    let wants: Vec<f32> = [90.0, 170.0, 130.0, 70.0]
+    let half = chat_names(420.0, wants)
+    assert half.len() == 4 && half.all({ w => w > 0.0 }) && half[1] < 170.0 && half[3] == 70.0
+    // There is always a way to what doesn't fit.
+    let tight = chat_names(120.0, wants)
+    assert tight.any({ w => w <= 0.0 }) && tight[0] > 0.0
+    assert names_w(tight, PICK_PAD) <= 120.0
+    for room in 60..900 { let got = chat_names(room.to_f32(), wants); for i in 0..4 { assert got[i] <= wants[i] } }
+}
+
+test "Stopped is said once, whoever says it" {
+    let s = Thread { turns: [Turn { id: "u", role: "user", text: "Go" }, notice("Stopped"), notice("Stopped by you")], ..unused("x", NOW) }
+    assert pages(s).split("Stopped").len() == 2
+    // Another turn that was stopped says so too.
+    s.turns.push(Turn { id: "u2", role: "user", text: "Again" })
+    s.turns.push(notice("Stopped."))
+    assert pages(s).split("Stopped").len() == 3
+}
+
+test "something that went well shows for a moment and goes by itself" {
+    let a = live_app()
+    a.now = NOW
+    a.say_done("Worktree made")
+    assert a.toast == "Worktree made" && !a.expire() && a.toast == "Worktree made"
+    a.now = a.toast_until
+    assert a.expire() && a.toast.is_empty() && !a.expire()
+}
+
+test "a menu is never taller than its room" {
+    assert menu_tall(300.0, 0.0, false, 900.0) == 300.0
+    assert menu_tall(900.0, 0.0, false, 600.0) == 592.0
+    assert menu_tall(900.0, 400.0, true, 600.0) == 392.0
+    assert menu_tall(900.0, 10.0, true, 600.0) == 60.0
+}
+
+test "what was said in an archived thread is asked for once and stays" {
+    let a = live_app()
+    send(mut a, .OpenArchived { id: "old-2" })
+    assert a.active_thread() == .Some("old-2")
+    // Core sends the words with that thread.
+    let i = a.old_thread("old-2") ?? 0
+    a.world.archived_threads[i].turns = [Turn { id: "m", role: "user", text: "Tidy it" }]
+    assert a.active_thread() != .Some("old-2")
+    // The next picture of the world is without them.
+    let next = a.world.clone()
+    next.archived_threads[i].turns = []
+    next.keep_turns(a.world)
+    assert next.archived_threads[i].turns.len() == 1
+}
+
+test "a new search forgets what the last one picked" {
+    let e = edit_at("one two")
+    e.mark = 0
+    e.unpick()
+    assert e.mark == e.at && e.at == 7
+}
+
+test "a pointer that only passes over text picks nothing" {
+    let a = file_app(NOTES)
+    a.file_read("f", "one two three", "v1")
+    a.units[a.unit_ix("f") ?? 0].preview = false
+    send(mut a, .Note { thing: "f", ev: on_page(.Move, 300.0) })
+    assert file_unit(a).note.mark == file_unit(a).note.at
+    send(mut a, .Note { thing: "f", ev: on_page(.Down { button: .Left, clicks: 1 }, 20.0) })
+    send(mut a, .Note { thing: "f", ev: on_page(.Move, 300.0) })
+    assert file_unit(a).note.mark != file_unit(a).note.at
+    let (at, mark) = (file_unit(a).note.at, file_unit(a).note.mark)
+    send(mut a, .Note { thing: "f", ev: on_page(.Up { button: .Left }, 300.0) })
+    send(mut a, .Note { thing: "f", ev: on_page(.Move, 40.0) })
+    assert file_unit(a).note.at == at && file_unit(a).note.mark == mark
+}
+
+test "small words are right" {
+    assert fold_tip("Pilots", true) == "Expand Pilots" && fold_tip("Pilots", false) == "Collapse Pilots"
+    assert parent_label("a.ts") == "a.ts" && parent_label("src/a.ts") == "src/a.ts" && parent_label("x/src/a.ts") == "src/a.ts"
+    assert SHARE_AS == "editor" && live_app().share_role == "editor"
+    // The title over it says "Read only" already.
+    assert read_only_why(Thread { no_send_why: "Read only: ask its owner", ..unused("x", NOW) }) == "Ask its owner"
+    assert read_only_why(Thread { no_send_why: "Read-only. You can look.", ..unused("x", NOW) }) == "You can look."
+    assert !lower(read_only_why(unused("x", NOW))).starts_with("read only")
+    assert step_verb(step("command", "bash", "ls")) == "Bash" && step_verb(step("read", "read", "a.ts")) == "Read" && step_verb(step("edit", "write", "a.ts")) == "Write" && step_verb(step("edit", "patch", "a.ts")) == "Edit"
+    assert step_verb(step("read", "read", "Read a.ts")).is_empty()
+}
+
+test "a link is called after its website until someone names it" {
+    let a = live_app()
+    send(mut a, .Name { kind: "link" })
+    assert !name_of(a).can_go()
+    send(mut a, .NamePlace { text: "https://status.example.com/a" })
+    assert name_of(a).name == "status.example.com" && name_of(a).auto && name_of(a).can_go()
+    // Typing takes the place of the name, also when it lands behind it.
+    send(mut a, .NameText { text: "status.example.comS" })
+    assert name_of(a).name == "S" && !name_of(a).auto
+    send(mut a, .NamePlace { text: "https://other.example" })
+    assert name_of(a).name == "S"
+    // Create is dim until there is a name.
+    assert !Naming { kind: "workspace", parent: "" }.can_go() && Naming { kind: "workspace", parent: "", name: "Pilots" }.can_go() && !Naming { kind: "workspace", parent: "", name: "Pilots", asked: true }.can_go()
+}
+
+test "the folder that --repo names goes with the first new thread" {
+    assert whole_path("/home/a", "/x") == "/x" && whole_path("/home/a", "b/../c/.") == "/home/a/c" && whole_path("/home/a", "../..") == "/"
+    let a = live_app()
+    a.has_repo = true
+    a.dir = "/work/app"
+    a.world.threads.push(unused("n", NOW))
+    a.fill_folder("n")
+    assert sent(a).contains("\"/work/app\"")
+    // Not over one that has a folder, and not without --repo.
+    a.todo = []
+    a.world.threads[a.world.thread_ix("n") ?? 0].cwd = "/other"
+    a.fill_folder("n")
+    let b = live_app()
+    b.dir = "/work/app"
+    b.world.threads.push(unused("n", NOW))
+    b.fill_folder("n")
+    assert sent(a).is_empty() && sent(b).is_empty()
+}

@@ -158,7 +158,17 @@ fn Sheet.stopped(mut sheet: Sheet, s: Thread, end: u64, r: Reading) {
     let at = end
     while at > 0 && !is_said(s.turns[at - 1]) { at -= 1 }
     if at == 0 || !r.halted.contains(stopped_turn(s.id, s.turns[at - 1].id)) { return }
+    // Core says it as well, and once is enough.
+    for i in at..end { if says_stopped(s.turns[i]) { return } }
     sheet.text(r.widths, "stopped-${s.turns[at - 1].id}", "Stopped", 0.0, sheet.page.w, 12.5, 18.0, T2, 12.0)
+}
+
+fn says_stopped(t: Turn) -> bool { t.kind == "notice" && lower(t.text.trim()).starts_with("stopped") }
+/// Whether the turn that `i` is in already said that it was stopped.
+fn Thread.is_told(s: Thread, i: u64) -> bool {
+    let at = i
+    while at > 0 && !is_said(s.turns[at - 1]) { at -= 1; if says_stopped(s.turns[at]) { return true } }
+    false
 }
 
 fn is_said(t: Turn) -> bool { t.role == "user" && t.kind != "tool" && t.kind != "error" && t.kind != "notice" && t.kind != "approval" }
@@ -198,7 +208,7 @@ fn Sheet.turns(mut sheet: Sheet, s: Thread, a: u64, b: u64, r: Reading, flat: bo
         match t.kind {
             "thinking" => sheet.thought(r, t.id, t.text, false)
             "error" => sheet.alert(r.widths, t.id, t.text, i == s.turns.len() && !s.is_running(), r.can_allow && !s.closed_folder.is_empty())
-            "notice" => sheet.text(r.widths, t.id, t.text, 0.0, sheet.page.w, 12.5, 18.0, T2, 12.0)
+            "notice" => if !(says_stopped(t) && s.is_told(i - 1)) { sheet.text(r.widths, t.id, t.text, 0.0, sheet.page.w, 12.5, 18.0, T2, 12.0) }
             // The answer to one is on the tool it was about.
             "approval" => ()
             _ => sheet.answer(r.widths, t.id, t.text, true)
@@ -253,7 +263,7 @@ fn Sheet.thought(mut s: Sheet, r: Reading, id: str, text: str, live: bool) {
     // Closed unless someone opens it. While it is all there is to see, it is open unless someone closes it.
     let open = r.open.contains(key) != live
     let w = s.page.w
-    s.add(key, .Fold { open, leaf: text.trim().is_empty(), title: if live { "Thinking" } else { "Thought" }, note: "", status: if live { "running" } else { "" }, failed: 0, added: 0, removed: 0, mono: false }, 0.0, w, FOLD_H, [], 8.0)
+    s.add(key, .Fold { open, leaf: text.trim().is_empty(), title: if live { "Thinking" } else { "Thought" }, note: "", status: if live { "running" } else { "" }, failed: 0, added: 0, removed: 0, mono: false, verb: "" }, 0.0, w, FOLD_H, [], 8.0)
     if open { s.markdown(r.widths, id, text, INDENT, w - INDENT, T2, 13.0, 4.0) }
 }
 
@@ -350,7 +360,7 @@ fn Sheet.group(mut s: Sheet, key: str, open: bool, title: str, tools: Vec<Tool>,
         for f in t.files { added += f.added; removed += f.removed }
     }
     let w = s.page.w
-    s.add(key, .Fold { open, leaf: false, title: title.clone(), note: note.clone(), status: work_status(tools), failed, added, removed, mono: false }, 0.0, w, FOLD_H, [], 10.0)
+    s.add(key, .Fold { open, leaf: false, title: title.clone(), note: note.clone(), status: work_status(tools), failed, added, removed, mono: false, verb: "" }, 0.0, w, FOLD_H, [], 10.0)
 }
 
 /// Tools one after the other. More than one makes a group, which opens to its steps.
@@ -374,6 +384,17 @@ pub fn step_title(t: Tool) -> str {
     if t.name.is_empty() { "Used a tool" } else { capital(t.name) }
 }
 
+/// What the agent did with what `step_title` says: `Read`, `Edit` or `Bash`. Empty when the title says it by itself.
+pub fn step_verb(t: Tool) -> str {
+    if t.kind == "agent" { return "" }
+    // A tool of an MCP server is called after its server too.
+    let parts = t.name.trim().split("__")
+    let own = parts[parts.len() - 1].clone()
+    let low = lower(own)
+    let verb = match t.kind { "command" => "Bash", "read" => "Read", "edit" => if low == "write" { "Write" } else { "Edit" }, _ => capital(own.replace("_", " ")) }
+    if verb.is_empty() || lower(step_title(t)).starts_with(lower(verb)) { "" } else { verb }
+}
+
 /// One tool, which opens to exactly what it was given and what came back.
 fn Sheet.step(mut s: Sheet, thread: str, turn: Turn, t: Tool, x: f32, r: Reading, gap: f32) {
     let key = "tool:${turn.id}"
@@ -388,7 +409,7 @@ fn Sheet.step(mut s: Sheet, thread: str, turn: Turn, t: Tool, x: f32, r: Reading
     let leaf = input.is_empty() && t.files.is_empty() && !failed && t.output.trim().is_empty() && !t.omitted
     let open = !leaf && r.open.contains(key)
     let took = if t.status != "denied" && turn.at > 0 && t.ended_at >= turn.at + 2000 { lasted(t.ended_at - turn.at) } else { "" }
-    s.add(key, .Fold { open, leaf, title, note: took, status: t.status.clone(), failed: 0, added, removed, mono: t.kind == "command" }, x, w, FOLD_H, [], gap)
+    s.add(key, .Fold { open, leaf, title, note: took, status: t.status.clone(), failed: 0, added, removed, mono: t.kind == "command", verb: step_verb(t) }, x, w, FOLD_H, [], gap)
     if !open { return }
     let left = x + INDENT
     let room = s.page.w - left

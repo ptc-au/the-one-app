@@ -1,0 +1,178 @@
+/// Blood screens: which ones run here, what goes over the pipe, and what a tab does when its program ends.
+namespace one.shell
+
+/// An app with the Blood screen of Thing `b` open in a tab.
+fn blood_app() -> (App, u64) {
+    let a = live_app()
+    a.world.things.push(Thing { has_blood_ui: true, ..thing_of("b", "one", "server-service", "Counter", "/things/b/blood-ui/~t1/") })
+    a.settle()
+    send(mut a, .OpenThing { id: "b" })
+    a.todo = []
+    let key = a.blood[0].key
+    (move a, key)
+}
+fn code_said(code: str, owner_trusted: bool) -> str { "{\"ok\":true,\"thing_id\":\"b\",\"hash\":\"h\",\"ui_code\":${quoted(code)},\"wasm_url\":\"/things/b/blood-ui/\",\"owner_trusted\":$owner_trusted}" }
+fn shows_blood(a: App, key: u64) -> bool { a.areas[a.at].find(.BloodUi { key }) is .Some(_) }
+/// The Thing's web page that is open, or nothing.
+fn blood_page(a: App) -> str { for t in a.web { if t.thing == "b" { return t.url.clone() } }; "" }
+fn told(a: App) -> str { std.text.join(["$m $p" for (m, p) in [match job { .BloodSend { method, params, .. } => (method.clone(), params.clone()), _ => ("", "") } for job in a.todo]], "\n") }
+
+test "a snapshot says which Things have a Blood screen, and one without a word on it has none" {
+    let w = try { World.parse("{\"workspaces\":[],\"things\":[{\"id\":\"b\",\"type\":\"server-service\",\"url\":\"/things/b/\",\"runtime\":\"blood\",\"has_blood_ui\":true,\"blood_ui_url\":\"/things/b/blood-ui/~t/\"},{\"id\":\"c\",\"type\":\"link\",\"url\":\"https://c.example\"}]}")? } catch { _ => World {} }
+    assert w.things.len() == 2
+    assert w.things[0].has_blood_ui && w.things[0].url == "/things/b/blood-ui/~t/" && w.things[0].has_page()
+    assert !w.things[1].has_blood_ui && w.things[1].url == "https://c.example"
+}
+
+test "only code by an owner runs here, and only where it can be built" {
+    assert runs_here("code", true, true)
+    assert !runs_here("code", false, true) && !runs_here("code", true, false) && !runs_here("", true, true)
+}
+
+test "a Blood screen opens in one tab, asks for its code once, and runs when it may" {
+    let (a, key) = blood_app()
+    assert shows_blood(a, key) && a.web.is_empty()
+    assert a.blood_due() == [(key, "b")] && a.blood_due().is_empty()
+    // Opening it again goes to the same tab.
+    send(mut a, .OpenThing { id: "b" })
+    assert a.blood.len() == 1
+    assert a.blood_said(key, 200, code_said("pub fn open()", true), true)
+    assert a.blood[0].code == "pub fn open()" && shows_blood(a, key)
+}
+
+test "a screen that can't run here opens as a web page in the same tab" {
+    for (status, text, can_build) in [(200u64, code_said("x", false), true), (200, code_said("x", true), false), (404, "{\"error\":\"none\"}", true), (0, "", true), (200, "not json", true)] {
+        let (a, key) = blood_app()
+        let tabs = a.areas[a.at].views().len()
+        assert !a.blood_said(key, status, text, can_build)
+        // Its ticket is in the address that the snapshot has.
+        assert !shows_blood(a, key) && a.blood.is_empty() && blood_page(a) == "${a.server}/things/b/blood-ui/~t1/"
+        assert a.areas[a.at].views().len() == tabs
+        // The person goes back to that page and not to another program.
+        send(mut a, .OpenThing { id: "b" })
+        assert a.blood.is_empty() && a.web.len() == 1
+    }
+}
+
+test "a program that ends before anything was seen becomes a web page, and one that was in use says so" {
+    let (a, key) = blood_app()
+    a.blood[0].stage = .Running
+    a.blood_ended(key)
+    assert !shows_blood(a, key) && !blood_page(a).is_empty()
+    let (b, k) = blood_app()
+    b.blood[0].stage = .Running
+    b.blood[0].frame = ui.ImageId { raw: 7 }
+    b.blood_ended(k)
+    assert shows_blood(b, k) && b.blood[0].stage == .Stopped && blood_page(b).is_empty()
+    // Nothing is asked until the person wants it back.
+    assert b.blood_due().is_empty()
+    send(mut b, .BloodReload { key: k })
+    assert b.blood[0].stage == .Asking && b.blood[0].frame.is_none() && b.blood_due() == [(k, "b")]
+    let freed = false
+    for job in b.todo { if job is .DropImage { image } && image.raw == 7 { freed = true } }
+    assert freed
+}
+
+test "a stopped screen draws why, with a button that brings it back" {
+    let (a, key) = blood_app()
+    a.blood[0].stage = .Stopped
+    let wait = view_of(a).child("page").child("wait")
+    assert place_of(a, wait.child("reload")) is .Some(r) && r.w > 0.0
+    provide { ui.WindowHost } { host_press(mut a, wait.child("reload")) }
+    assert a.blood[a.blood_ix(key) ?? 0].stage == .Asking
+    // While it is built there is nothing to press.
+    a.blood[0].stage = .Building
+    assert place_of(a, wait.child("t")) is .Some(_) && place_of(a, wait.child("reload")) is .None
+}
+
+test "a Thing that changed is asked for again, and what runs stays unless there is something new" {
+    let (a, key) = blood_app()
+    let _ = a.blood_due()
+    assert a.blood_said(key, 200, code_said("one", true), true)
+    a.blood[0].stage = .Running
+    assert a.blood_due().is_empty()
+    a.world.things[a.world.thing_ix("b") ?? 0].rev = .Some(2)
+    assert a.blood_due() == [(key, "b")]
+    // Only its name changed.
+    assert !a.blood_said(key, 200, code_said("one", true), true)
+    // Core that can't answer takes nothing away.
+    assert !a.blood_said(key, 0, "", true) && shows_blood(a, key)
+    assert a.blood_said(key, 200, code_said("two", true), true) && a.blood[0].code == "two"
+}
+
+test "what the person does in the pane goes to the program, and quick moves go as one" {
+    let (a, key) = blood_app()
+    a.blood[0].stage = .Running
+    for x in [10.0f32, 20.0] { send(mut a, .BloodIn { key, ev: on_page(.Move, x) }) }
+    assert a.todo.len() == 1 && told(a).starts_with("mouse_move {\"x\":20")
+    a.todo = []
+    send(mut a, .BloodIn { key, ev: on_page(.Down { button: .Right, clicks: 1 }, 5.0) })
+    assert told(a).starts_with("mouse_down {\"x\":5") && told(a).contains("\"mods\":65536")
+    a.todo = []
+    send(mut a, .BloodIn { key, ev: on_page(.Text { text: "a\"b" }, 0.0) })
+    assert told(a) == "text {\"text\":\"a\\\"b\"}"
+    a.todo = []
+    send(mut a, .BloodIn { key, ev: on_page(.Key { key: .Backspace, repeat: false }, 0.0) })
+    assert told(a) == "key {\"code\":127,\"mods\":0}"
+    // The clipboard is the Shell's.
+    a.todo = []
+    let paste = on_page(.Key { key: .Char { ch: 118 }, repeat: false }, 0.0)
+    paste.mods = ui.Mods { cmd: true }
+    send(mut a, .BloodIn { key, ev: move paste })
+    assert a.todo.len() == 1 && a.todo[0] is .BloodPaste { .. }
+}
+
+test "every key has the number that the window host gives it" {
+    for k in [ui.KeyIn.Tab, .Enter, .Escape, .Backspace, .Space, .Delete, .Home, .End, .PageUp, .PageDown, .Left, .Right, .Up, .Down, .F { n: 1 }, .F { n: 12 }, .Char { ch: 97 }] { assert ui.engine.mac_key(key_code(k)) == k }
+}
+
+test "lines to a program are one line each, whatever is in them" {
+    assert pane_line(3, "shot", "{}") == "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"shot\",\"params\":{}}\n"
+    assert pane_line(0, "resize", "{\"x\":1}") == "{\"jsonrpc\":\"2.0\",\"method\":\"resize\",\"params\":{\"x\":1}}\n"
+    assert answer_line(4, 200, "{\n  \"result\": {\n \"n\": \"a\\nb\"}\n}") == "{\"jsonrpc\":\"2.0\",\"id\":4,\"result\":{  \"n\": \"a\\nb\"}}\n"
+    assert answer_line(4, 200, "{}") == "{\"jsonrpc\":\"2.0\",\"id\":4,\"result\":null}\n"
+    assert answer_line(5, 403, "{\"error\":\"Viewers can't\"}") == "{\"jsonrpc\":\"2.0\",\"id\":5,\"error\":{\"message\":\"Viewers can't\"}}\n"
+    assert answer_line(5, 0, "").contains("The server didn't answer.")
+}
+
+test "what a program says is read, and a picture that makes no sense is left out" {
+    assert read_said_line("{\"id\":1,\"result\":{\"w\":2,\"h\":3,\"y\":1,\"rows\":2,\"bytes\":16}}") is .Picture { w, h, y, rows, bytes } && w == 2 && h == 3 && y == 1 && rows == 2 && bytes == 16
+    // More rows than it has, bytes that don't add up, and a size nobody has.
+    for bad in ["{\"result\":{\"w\":2,\"h\":3,\"y\":2,\"rows\":2,\"bytes\":16}}", "{\"result\":{\"w\":2,\"h\":3,\"y\":0,\"rows\":2,\"bytes\":15}}", "{\"result\":{\"w\":99999,\"h\":1,\"y\":0,\"rows\":0,\"bytes\":0}}", "nothing", "{}"] { assert read_said_line(std.bytes.of_str(bad)) is .Other }
+    assert read_said_line("{\"id\":9,\"method\":\"call\",\"params\":{\"method\":\"add\",\"input\":[1,2]}}") is .Call { id, body } && id == 9 && body == "{\"method\":\"add\",\"input\":[1,2]}"
+    assert read_said_line("{\"method\":\"copied\",\"params\":{\"text\":\"hi\"}}") is .Copied { text } && text == "hi"
+}
+
+test "new rows go in their place, and a picture of another size starts over" {
+    let pic: Vec<u8> = []
+    let one: Vec<u8> = Vec.filled<u8>(16, 1u8)
+    patch(mut pic, 2, 2, 0, one)
+    let two: Vec<u8> = Vec.filled<u8>(8, 2u8)
+    patch(mut pic, 2, 2, 1, two)
+    assert pic.len() == 16 && pic[7] == 1 && pic[8] == 2 && pic[15] == 2
+    patch(mut pic, 1, 2, 1, Vec.filled<u8>(4, 3u8))
+    assert pic == [0u8, 0, 0, 0, 3, 3, 3, 3]
+}
+
+test "code keeps its own namespace, and gets the one around it otherwise" {
+    assert in_namespace("pub enum Msg {}\nx") == "namespace one.thing; pub enum Msg {}\nx"
+    assert in_namespace("// a\nnamespace one.thing\nx") == "// a\nnamespace one.thing\nx"
+}
+
+test "a closed Blood tab is forgotten, and an open one is there again after a restart" {
+    let (a, key) = blood_app()
+    let kept = a.keep()
+    let (group, tab) = a.areas[a.at].find(.BloodUi { key }) ?? (0, 0)
+    send(mut a, .CloseTab { group, tab })
+    assert a.blood.is_empty()
+    let b = live_app()
+    b.world = a.world.clone()
+    b.restore(kept)
+    b.settle()
+    assert b.blood.len() == 1 && b.blood[0].thing == "b" && b.blood[0].stage == .Asking && shows_blood(b, key)
+    // It went with its Thing.
+    let c = live_app()
+    c.restore(kept)
+    c.settle()
+    assert c.blood.is_empty() && !shows_blood(c, key)
+}

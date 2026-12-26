@@ -18,7 +18,7 @@ fn shape(a: Area) -> str {
     std.text.join(panes, " | ")
 }
 fn short(v: ViewRef) -> str {
-    match v { .Chat { thread } => thread.clone(), .Web { key } => "web$key", .Diff { .. } => "diff", .Terminal { id } => id.clone(), .Things { .. } => "things", .Unit { thing } => thing.clone(), .Devices => "devices", .Settings => "settings", .Archived { id } => "archived $id" }
+    match v { .Chat { thread } => thread.clone(), .Web { key } => "web$key", .BloodUi { key } => "blood$key", .Diff { .. } => "diff", .Terminal { id } => id.clone(), .Things { .. } => "things", .Unit { thing } => thing.clone(), .Devices => "devices", .Settings => "settings", .Archived { id } => "archived $id" }
 }
 
 /// Holds after every change: ids are used once, open tabs and the focus exist, shares add up, and the panes and the

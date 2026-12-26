@@ -136,7 +136,7 @@ fn results(a: App, mut v: ui.View<Msg>, w: f32) {
                 let c = a.world.workspaces[at]
                 found_row(mut v, "ws-${c.id}", c.name, a.world.path(c.parent), "Workspace", w, .Go { place: .Workspace, id: c.id.clone() }) { mut v => thing_icon(mut v, a, "i", c.id, "workspace", "") }
             }
-            .Thing { at } => { let t = a.world.things[at]; found_row(mut v, "thing-${t.id}", t.name, a.world.path(t.workspace), if a.says_kind(t) { "" } else { kind_word(t.kind) }, w, .OpenThing { id: t.id.clone() }) { mut v => thing_icon(mut v, a, "i", t.id, t.kind, t.file_name()) } }
+            .Thing { at } => { let t = a.world.things[at]; found_row(mut v, "thing-${t.id}", t.name, a.world.path(t.workspace), if a.says_kind(t) { "" } else { kind_word(t.kind) }, w, .OpenThing { id: t.id.clone() }) { mut v => thing_icon(mut v, a, "i", t.id, t.kind, t.file_name(), t.runtime) } }
             .Thread { at } => thread_row(a, mut v, a.world.threads[at], w, false, a.world.path(a.world.threads[at].workspace))
             .Devices => devices_row(mut v, a.world.pending())
         }
@@ -214,7 +214,7 @@ fn thing_row(a: App, mut v: ui.View<Msg>, t: Thing, w: f32) {
     let kind = std.text.join([x.clone() for x in [if named { "" } else { kind_label(t.kind) }, if t.device.is_empty() { "" } else { a.world.device_name(t.device) }] if !x.is_empty()], ", ")
     list_row(mut v, "thing-${t.id}", t.name, kind, TOUCH, .OpenThing { id: t.id.clone() }) { mut v => 
         let word = if named { "" } else { kind_word(t.kind) }
-        lead(mut v) { mut v => thing_icon(mut v, a, "i", t.id, t.kind, t.file_name()) }
+        lead(mut v) { mut v => thing_icon(mut v, a, "i", t.id, t.kind, t.file_name(), t.runtime) }
         line(mut v, "n", t.name, w - ROW_LEAD - 12.0 - v.measure_text(word, font(v, 12.0)))
         v.space()
         if !word.is_empty() { say(mut v, "k", word, EDGE, 12.0) }

@@ -1,0 +1,11 @@
+/// Core copies this folder next to a Thing's screen and builds both into one WebAssembly module, which has no imports.
+Package {
+    name: "one.thing"
+    src: "src"
+    caps: []
+    ffi: .Some { value: Ffi { symbols: ["open_surface", "close_surface", "step_surface", "edit_surface", "read_surface_*", "take_call", "answer_call"] } }
+    deps: [
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.web", allow_ffi: true }
+    ]
+}

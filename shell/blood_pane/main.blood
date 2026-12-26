@@ -1,0 +1,174 @@
+/// `pane WIDTH HEIGHT SCALE` draws a Thing's screen in a window that nobody sees, and gives the pictures to the Shell.
+///
+/// Both sides write one JSON object per line. The Shell sends `resize`, `mouse_move`, `mouse_down`, `mouse_up`, `scroll`,
+/// `key`, `text` and `shot`. The answer to a `shot` waits until there is something new to see. It says how big the picture
+/// is and which rows changed, and right after its line come those rows as RGBA. When the screen calls its Thing, this side
+/// sends `call`, and the Shell answers it with `result` or `error`. `copied` has the text that was just copied.
+namespace one.pane
+
+/// What the Shell sent, or `None` once it is gone.
+fn read_loop(lines: std.sync.Channel<str>) needs { std.sys.Stdio } {
+    let rx = std.bytes.Bytes.new()
+    loop {
+        let got = try { std.sys.Stdio.read_in(mut rx)? } catch { _ => 0u64 }
+        if got == 0 { break }
+        loop {
+            let end = std.bytes.find_byte(rx.view_of(), 0, rx.len(), '\n')
+            if end >= rx.len() { break }
+            match lines.try_send(std.text.from_utf8_lossy(rx.view_of()[0..end])) { _ => () }
+            rx.consume(end + 1)
+        }
+    }
+    lines.close()
+}
+
+struct Pane {
+    w: ui.Scene<one.thing.Msg>
+    app: one.thing.App
+    /// The calls that have no answer yet, each with the method it is for.
+    calls: Vec<(u64, str)> = []
+    next_id: u64 = 1
+    /// The `shot` that waits for a new picture, and whether there is one.
+    shot: Option<u64> = .None
+    fresh: bool = true
+    /// The picture that the Shell has.
+    sent: Vec<u8> = []
+    sent_w: u64 = 0
+}
+
+fn number(v: std.json.Value, key: str) -> f32 { match v.get_first_view(key) { .Some(n) => (n.as_f64() ?? 0.0).to_f32(), .None => 0.0 } }
+fn text(v: std.json.Value, key: str) -> str { match v.get_first_view(key) { .Some(s) => s.as_str() ?? "", .None => "" } }
+/// The host's own unit for places, 1/16 of a point.
+fn wire(x: f32) -> i32 { (x * 16.0).round().to_i32() }
+
+fn Pane.route(mut p: Pane, kind: u32, mods: u32, a: i32, b: i32) needs { std.sys.Clock } {
+    let _ = ui.engine.dispatch_host_event<one.thing.App, one.thing.Msg>(ui.engine.HostEvent { kind, mods, a, b, t_ns: std.sys.Clock.now() }, mut p.w, mut p.app)
+}
+
+fn say(line: str) needs { std.sys.Stdio } { try { std.sys.Stdio.write_out(std.bytes.of_str("$line\n"))? } catch { _ => () } }
+
+fn Pane.take(mut p: Pane, mut sh: ui.Window, line: str) needs { std.sys.Clock, std.sys.Stdio, ui.WindowHost } {
+    let v = try { std.json.Value.parse(line)? } catch { _ => return }
+    let id = match v.get_first_view("id") { .Some(n) => n.as_u64() ?? 0, .None => 0 }
+    let method = text(v, "method")
+    if method.is_empty() {
+        let .Some(at) = p.calls.find_index({ c => c.0 == id }) else { return }
+        let (_, name) = p.calls.remove(at) ?? return
+        let answer = one.thing.Answer { method: name, json: one.thing.json_at(line, "result"), error: match v.get_first_view("error") { .Some(e) => text(e, "message"), .None => "" } }
+        if one.thing.message_for(answer) is .Some(msg) { ui.dispatch<one.thing.App, one.thing.Msg>(mut p.w, mut p.app, msg) }
+        return
+    }
+    if method == "shot" { p.shot = .Some(id); return }
+    let .Some(q) = v.get_first_view("params") else { return }
+    let mods = number(q, "mods").to_u32()
+    let (x, y) = (number(q, "x"), number(q, "y"))
+    match method {
+        "resize" => {
+            sh.set_logical_size(x.to_u32(), y.to_u32())
+            p.w.input<one.thing.App, one.thing.Msg>(mut p.app, .Resize { width: x, height: y })
+            p.fresh = true
+        }
+        "mouse_move" => p.route(ui.engine.EV_MOVE, mods, wire(x), wire(y))
+        "mouse_down" => p.route(ui.engine.EV_DOWN, mods, wire(x), wire(y))
+        "mouse_up" => p.route(ui.engine.EV_UP, mods, wire(x), wire(y))
+        "scroll" => {
+            p.route(ui.engine.EV_MOVE, mods, wire(x), wire(y))
+            p.route(ui.engine.EV_SCROLL, mods, 0 - wire(number(q, "dx")), 0 - wire(number(q, "dy")))
+        }
+        "text" => p.w.input<one.thing.App, one.thing.Msg>(mut p.app, .Commit { text: text(q, "text") })
+        "key" => {
+            let code = number(q, "code").to_i32()
+            p.route(ui.engine.EV_KEY, mods, code, 0)
+            // The window has no clipboard, so what the screen copied goes to the Shell's.
+            if p.w.clipboard_dirty {
+                p.w.clipboard_dirty = false
+                say("{\"jsonrpc\":\"2.0\",\"method\":\"copied\",\"params\":{\"text\":${std.json.encode<str>(p.w.clipboard)}}}")
+            }
+        }
+        _ => ()
+    }
+}
+
+/// Sends the rows that changed since the last picture.
+fn Pane.show(mut p: Pane, sh: ui.Window, id: u64) needs { std.sys.Stdio, ui.WindowHost } {
+    let size = sh.pixel_size()
+    let (w, h) = (size.w.to_u64(), size.h.to_u64())
+    let row = w * 4
+    let now = std.Vec.filled<u8>(row * h, 0u8)
+    if row == 0 || h == 0 || sh.read_pixels(mut now) != row * h { return }
+    let first: u64 = 0
+    let last = h
+    if p.sent_w == w && p.sent.len() == now.len() {
+        while first < h && now[first * row..(first + 1) * row] == p.sent[first * row..(first + 1) * row] { first += 1 }
+        while last > first && now[(last - 1) * row..last * row] == p.sent[(last - 1) * row..last * row] { last -= 1 }
+    }
+    p.fresh = false
+    // Drawn again and still the same, so the Shell goes on waiting.
+    if first == last { return }
+    p.shot = .None
+    let out = std.Vec.filled<u8>((last - first) * row, 255u8)
+    let i: u64 = 0
+    let from = first * row
+    while i < out.len() {
+        out[i] = now[from + i + 2]
+        out[i + 1] = now[from + i + 1]
+        out[i + 2] = now[from + i]
+        i += 4
+    }
+    p.sent = move now
+    p.sent_w = w
+    say("{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"w\":$w,\"h\":$h,\"y\":$first,\"rows\":${last - first},\"bytes\":${out.len()}}}")
+    try { std.sys.Stdio.write_out(out.view_of())? } catch { _ => () }
+}
+
+/// Works out what the screen looks like now. Only the picture is left to draw.
+fn Pane.step(mut p: Pane, mut sh: ui.Window) needs { ui.WindowHost } {
+    let kind = p.w.step_host<one.thing.App, one.thing.Msg>(p.app, mut sh)
+    if !(kind is .Idle) { let _ = sh.present_offscreen(mut p.w, kind, p.w.wants_frame()); p.fresh = true }
+}
+
+fn draw_loop(width: f32, height: f32, big: bool, lines: std.sync.Channel<str>) -> u8 needs { std.sys.Clock, std.sys.Stdio, ui.WindowHost } {
+    let sh = ui.Window.open(width, height, "", .Dark, .Headless { scale: if big { .Retina2x } else { .Scale1x } })
+    if !sh.is_open() { std.sys.Stdio.eprintln("pane: there is no GPU to draw with"); return 1 }
+    defer sh.close()
+    let p = Pane { w: ui.Scene.new<one.thing.Msg>(width, height), app: one.thing.open() }
+    loop {
+        let now = std.sys.Clock.now()
+        p.route(ui.engine.EV_TICK, 0, 0, 0)
+        while one.thing.next_call(mut p.app) is .Some(call) {
+            p.calls.push((p.next_id, call.method.clone()))
+            say("{\"jsonrpc\":\"2.0\",\"id\":${p.next_id},\"method\":\"call\",\"params\":{\"method\":${std.json.encode<str>(call.method)},\"input\":${call.input}}}")
+            p.next_id += 1
+        }
+        // Nobody sees it while no picture is asked for, so nothing in it has to move.
+        if p.shot is .Some(id) { p.step(mut sh); if p.fresh { p.show(sh, id) } }
+        // Until the Shell says something, or the screen has something to do by itself.
+        let wait: u64 = if p.w.wants_frame_now() { if p.shot is .Some(_) { 16_000_000 } else { 1_000_000_000 } } else if p.w.next_deadline_ns() is .Some(at) { std.num.clamp(std.u64.saturating_sub(at, now), 1_000_000, 1_000_000_000) } else { 1_000_000_000 }
+        let got = lines.recv_timeout(wait)
+        loop {
+            match got {
+                // The next click has to land on what this one changed.
+                .Ok(line) => { p.take(mut sh, line); if p.w.needs_routes_step() { p.step(mut sh) } }
+                .Err(why) => { if why is .Closed { return 0 }; break }
+            }
+            got = lines.recv_timeout(0)
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let args = std.os.args()
+        if args.len() < 3 { std.sys.Stdio.eprintln("usage: pane WIDTH HEIGHT SCALE"); return 2 }
+        let (w, h) = ((std.num.parse_u64(args[0]) ?? 800).to_f32(), (std.num.parse_u64(args[1]) ?? 600).to_f32())
+        let lines = std.sync.Channel.unbounded<str>()
+        let code: u8 = 0
+        scope {
+            let reader = fork { read_loop(lines) }
+            code = draw_loop(w, h, args[2] != "1", lines)
+            std.tasks.Task.join_ok(move reader)
+        }
+        std.sync.Channel.release(move lines)
+        code
+    }
+}

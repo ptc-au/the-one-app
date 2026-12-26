@@ -1,0 +1,461 @@
+/// Shows the screens that Things have written in Blood. Each one is compiled once and runs as its own program, which draws
+/// where nobody sees it and gives its pictures to the Shell. `shell/blood_pane` has the other side of this.
+///
+/// Only code by an owner of the network runs like that. Any other screen, and any screen on a computer that can't build
+/// it, opens as a web page, where the same code is WebAssembly.
+namespace one.shell
+
+@derive(Copy, Eq, Show) pub enum BloodStage {
+    /// Core hasn't given the code yet.
+    Asking
+    Building
+    /// Its program runs. Until there is a `frame`, it is still starting.
+    Running
+    /// Its program ended by itself.
+    Stopped
+}
+
+/// A tab with the Blood screen of a Thing.
+pub struct BloodTab {
+    key: u64, thing: str, stage: BloodStage = .Asking
+    /// Where the same screen is as a web page.
+    url: str = ""
+    code: str = ""
+    /// Core's revision of the Thing when its code was last asked for, and whether the answer is still on its way.
+    rev: Option<i64> = .None, asked: bool = false
+    frame: ui.ImageId = ui.ImageId.none(), w: f32 = 0.0, h: f32 = 0.0
+}
+
+// --- What the tabs do ---
+
+fn App.blood_ix(a: App, key: u64) -> Option<u64> { a.blood.find_index({ t => t.key == key }) }
+
+pub fn App.make_blood(mut a: App, thing: str) -> u64 {
+    let key = a.next_key
+    a.next_key += 1
+    a.blood.push(BloodTab { key, thing: thing.clone() })
+    key
+}
+
+/// Every Blood screen that can be seen, with the size it has there.
+pub fn App.blood_pages(a: App) -> Vec<(u64, f32, f32)> {
+    let out: Vec<(u64, f32, f32)> = []
+    for seen in a.areas[a.at].visible() {
+        if seen.1 is .BloodUi { key } && !out.any({ x => x.0 == key }) { let r = a.rect_of(seen.0); out.push((key, std.num.max(r.w, 50.0), std.num.max(r.h - BAND_H, 50.0))) }
+    }
+    out
+}
+
+/// The screens to ask Core for the code of: those that are looked at and have none yet, or whose Thing changed since.
+pub fn App.blood_due(mut a: App) -> Vec<(u64, str)> {
+    let out: Vec<(u64, str)> = []
+    for page in a.blood_pages() {
+        let .Some(i) = a.blood_ix(page.0) else { continue }
+        let .Some(n) = a.world.thing_ix(a.blood[i].thing) else { continue }
+        let rev = a.world.things[n].rev
+        if a.blood[i].asked || !(a.blood[i].stage == .Asking || (a.blood[i].stage == .Running && a.blood[i].rev != rev)) { continue }
+        a.blood[i].asked = true
+        a.blood[i].rev = rev
+        out.push((page.0, a.blood[i].thing.clone()))
+    }
+    out
+}
+
+/// The question couldn't go out, so it goes again.
+fn App.blood_unasked(mut a: App, key: u64) { if a.blood_ix(key) is .Some(i) { a.blood[i].asked = false; a.blood[i].rev = .None } }
+
+/// Whether a screen runs here and not as a web page.
+pub fn runs_here(code: str, owner_trusted: bool, can_build: bool) -> bool { !code.is_empty() && owner_trusted && can_build }
+
+/// Takes in Core's answer about the code of a screen. Gives whether it has to be built or started now.
+pub fn App.blood_said(mut a: App, key: u64, status: u64, text: str, can_build: bool) -> bool {
+    let .Some(i) = a.blood_ix(key) else { return false }
+    a.blood[i].asked = false
+    let v = try { std.json.Value.parse(text)? } catch { _ => std.json.Value.Null }
+    let code = text_at(v, "ui_code")
+    // One that runs already isn't taken away because Core couldn't be asked again.
+    if status != 200 && a.blood[i].stage == .Running { return false }
+    if !a.blood[i].code.is_empty() && code == a.blood[i].code && a.blood[i].stage == .Running { return false }
+    a.blood[i].url = text_at(v, "wasm_url")
+    if status != 200 || !runs_here(code, flag_at(v, "owner_trusted"), can_build) { a.blood_to_web(key); return false }
+    a.blood[i].code = code
+    true
+}
+
+/// Opens the same screen as a web page, in the tab that it has.
+pub fn App.blood_to_web(mut a: App, key: u64) {
+    let .Some(i) = a.blood_ix(key) else { return }
+    let thing = a.blood[i].thing.clone()
+    let .Some(n) = a.world.thing_ix(thing) else { return }
+    // Core's own address has a ticket in it, which the browser needs to get in.
+    let url = if a.world.things[n].url.is_empty() { a.blood[i].url.clone() } else { a.world.things[n].url.clone() }
+    let to = ViewRef.Web { key: a.make_web(thing, a.world.things[n].name.clone(), address_of(url, a.server)) }
+    for x in mut a.areas { x.swap(.BloodUi { key }, to) }
+    a.tend()
+    a.wants_keys = true
+}
+
+/// The program of a screen ended, or could not be built. A screen that was never seen opens as a web page. One that the
+/// person was using says so.
+pub fn App.blood_ended(mut a: App, key: u64) {
+    let .Some(i) = a.blood_ix(key) else { return }
+    if a.blood[i].frame.is_none() { a.blood_to_web(key) } else { a.blood[i].stage = .Stopped }
+}
+
+/// Starts over with the code that Core has now.
+fn App.blood_reload(mut a: App, key: u64) {
+    let .Some(i) = a.blood_ix(key) else { return }
+    if !a.blood[i].frame.is_none() { a.todo.push(.DropImage { image: a.blood[i].frame }) }
+    a.blood[i] = BloodTab { key, thing: a.blood[i].thing.clone() }
+}
+
+fn App.blood_send(mut a: App, key: u64, method: str, params: str) { a.todo.push(.BloodSend { key, method: method.clone(), params: params.clone() }) }
+
+/// What happens in the pane goes to the program, in points from its top left.
+fn App.blood_input(mut a: App, key: u64, move ev: ui.InputEvent) {
+    let mods = ui.engine.mac_mod_bits(ev.mods)
+    let at = "\"x\":${ev.x},\"y\":${ev.y}"
+    match ev.kind {
+        .Down { button, .. } => a.blood_send(key, "mouse_down", "{$at,\"mods\":${mods | button_bits(button)}}")
+        .Up { button, .. } => a.blood_send(key, "mouse_up", "{$at,\"mods\":${mods | button_bits(button)}}")
+        .Move => {
+            // Moves that follow each other go as one.
+            if a.todo.len() > 0 && a.todo[a.todo.len() - 1] is .BloodSend { key: k, method, .. } && k == key && method == "mouse_move" { let _ = a.todo.pop() ?? Do.SavePrefs }
+            a.blood_send(key, "mouse_move", "{$at,\"mods\":$mods}")
+        }
+        .Leave => a.blood_send(key, "mouse_move", "{\"x\":-1,\"y\":-1,\"mods\":0}")
+        .Wheel { dx, dy, .. } => a.blood_send(key, "scroll", "{$at,\"dx\":$dx,\"dy\":$dy,\"mods\":$mods}")
+        .Text { text } => a.blood_send(key, "text", "{\"text\":${quoted(text)}}")
+        .Key { key: k, .. } => {
+            // The program has no clipboard of its own. What it copies comes back as `copied`.
+            if k is .Char { ch } && ch == 'v' && ev.mods.cmd && !ev.mods.opt && !ev.mods.shift { a.todo.push(.BloodPaste { key }); return }
+            let code = key_code(k)
+            if code > 0 { a.blood_send(key, "key", "{\"code\":$code,\"mods\":$mods}") }
+        }
+        _ => ()
+    }
+}
+
+fn button_bits(b: ui.Button) -> u32 { (match b { .Right => 1u32, .Middle => 2u32, _ => 0u32 }) << ui.engine.BUTTON_SHIFT }
+
+/// The number a key has in an event of the window host, or 0.
+pub fn key_code(k: ui.KeyIn) -> i32 {
+    match k {
+        .Tab => 9, .Enter => 13, .Escape => 27, .Space => 32, .Backspace => 127, .Up => 63232, .Down => 63233, .Left => 63234, .Right => 63235
+        .Delete => 63272, .Home => 63273, .End => 63275, .PageUp => 63276, .PageDown => 63277, .F { n } => 63235 + n.to_i32(), .Char { ch } => ch.to_i32(), .Hotkey { .. } => 0
+    }
+}
+
+fn blood_pane(a: App, mut v: ui.View<Msg>, key: u64) {
+    let .Some(i) = a.blood_ix(key) else { return }
+    let t = a.blood[i]
+    let clip = v.style(ui.Style { clip_children: true })
+    v.stack("page", ui.Box { style: clip, w: .Fill, h: .Fill }) { mut v =>
+        // At its own size, so a pane being resized cuts it off for a moment instead of squashing it.
+        if t.stage != .Stopped && !t.frame.is_none() { v.image("frame", ui.Size { w: t.w, h: t.h }, t.frame) } else {
+            v.col("wait", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 12.0 }) { mut v =>
+                match t.stage {
+                    .Stopped => { icon(mut v, a, "i", "warning", 16.0, BAD); say(mut v, "t", "The Blood UI stopped", T2); button(mut v, "reload", "Reload", .Main, .BloodReload { key }) }
+                    .Building => say(mut v, "t", "Building native UI...", T2)
+                    _ => say(mut v, "t", "Loading", T2)
+                }
+            }
+        }
+    }
+    v.on_input { move ev =>
+        if a.covered() || t.stage != .Running { return ui.Reply.Pass }
+        match ev.kind {
+            .Down { .. } | .Up { .. } | .Move | .Leave | .Text { .. } | .Wheel { .. } => ui.Reply.Send(Msg.BloodIn { key, ev: move ev })
+            .Key { key: k, .. } => if is_typing(k, ev.mods) || is_shell_key(k, ev.mods) { ui.Reply.Pass } else { ui.Reply.Send(Msg.BloodIn { key, ev: move ev }) }
+            _ => ui.Reply.Pass
+        }
+    }
+}
+
+// --- What goes over the pipes ---
+
+/// One line to a program. `id` is 0 when no answer is needed.
+pub fn pane_line(id: u64, method: str, params: str) -> str { "{\"jsonrpc\":\"2.0\",${if id > 0 { "\"id\":$id," } else { "" }}\"method\":${quoted(method)},\"params\":$params}\n" }
+
+/// The answer to a `call`. `text` is what Core said, `{"result": ...}` or `{"error": ...}`.
+pub fn answer_line(id: u64, status: u64, text: str) -> str {
+    if status < 200 || status >= 300 { return "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"message\":${quoted(refusal(status, text))}}}\n" }
+    // JSON only has line breaks between its parts, and here one would end the message.
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":${raw_at(std.bytes.of_str(text), "result").replace("\r", " ").replace("\n", " ")}}\n"
+}
+
+/// What a JSON object has at `key`, as JSON.
+fn raw_at(json: [u8], key: str) -> str {
+    match std.json.Cursor.new(json).get_field(key) ?? Option<std.json.Cursor>.None {
+        .Some(c) => match try c.raw() { .Ok(bytes) => std.text.from_utf8_lossy(bytes), .Err(_) => "null" }, .None => "null"
+    }
+}
+
+pub enum PaneSaid {
+    /// `rows` rows of a picture of `w` by `h`, from row `y` on. They come right after the line, as `bytes` bytes of RGBA.
+    Picture { w: u64, h: u64, y: u64, rows: u64, bytes: u64 }
+    Call { id: u64, body: str }
+    Copied { text: str }
+    Other
+}
+
+/// The most dots a picture may have on a side.
+const SIDE_MAX: u64 = 16384
+
+pub fn read_said_line(line: [u8]) -> PaneSaid {
+    let v = try { std.json.Value.parse_bytes(line)? } catch { _ => return .Other }
+    if v.get_first_view("result") is .Some(r) {
+        let (w, h, y, rows, bytes) = (count_at(r, "w"), count_at(r, "h"), count_at(r, "y"), count_at(r, "rows"), count_at(r, "bytes"))
+        if w == 0 || w > SIDE_MAX || h > SIDE_MAX || y + rows > h || bytes != rows * w * 4 { return .Other }
+        return .Picture { w, h, y, rows, bytes }
+    }
+    let .Some(p) = v.get_first_view("params") else { return .Other }
+    match text_at(v, "method") {
+        "call" => .Call { id: count_at(v, "id"), body: raw_at(line, "params") }
+        "copied" => .Copied { text: text_at(p, "text") }
+        _ => .Other
+    }
+}
+
+/// Puts new rows into a picture. One of another size starts over.
+pub fn patch(mut pixels: Vec<u8>, w: u64, h: u64, y: u64, rows: [u8]) {
+    if pixels.len() != w * h * 4 { pixels = Vec.filled<u8>(w * h * 4, 0u8) }
+    let _ = std.slice.copy_from<u8>(mut pixels[y * w * 4..y * w * 4 + rows.len()], rows)
+}
+
+// --- The programs ---
+
+/// The program of one tab.
+linear struct BloodPane {
+    key: u64
+    /// Which program this is. An answer to a call of the one before it isn't for this one.
+    run: u64
+    child: std.sys.IoChild
+    /// When it was asked for its first picture.
+    since: u64
+    rx: std.bytes.Bytes = std.bytes.Bytes.new()
+    pixels: Vec<u8> = []
+    w: u64 = 0, h: u64 = 0
+    /// How many dots a point has, and the size it was last told to have.
+    scale: u64
+    size: (f32, f32)
+    /// Whether it was asked for its next picture.
+    waits: bool = false
+}
+
+/// One build. `tabs` start when it is done.
+linear struct BloodBuild { hash: str, child: std.sys.IoChild, since: u64, rx: std.bytes.Bytes = std.bytes.Bytes.new() }
+
+pub struct BloodHost {
+    panes: Vec<BloodPane>
+    /// The build that runs now. There is one at a time, because each uses the whole computer.
+    build: Vec<BloodBuild>
+    /// Which build each tab waits for.
+    queue: Vec<(u64, str)> = []
+    /// Where the compiler is, or empty.
+    compiler: str = ""
+    /// The folder with the repo of the One App, which has what goes around the code of a screen, or empty.
+    root: str = ""
+    cache: str = ""
+    runs: u64 = 0
+}
+
+/// How long a build may take, and a program until its first picture.
+const BUILD_NS: u64 = 120_000_000_000
+const FIRST_NS: u64 = 10_000_000_000
+
+/// What goes around the code of a screen, from the root of the repo.
+const AROUND: [str; 5] = ["shell/blood_pane/build.sh", "shell/blood_pane/main.blood", "shell/blood_pane/package.blood", "shell/blood_pane/screen/package.blood", "core/blood_runtime/screen/calls.blood"]
+
+/// `data` is the Shell's own folder.
+pub fn BloodHost.new(data: str) -> BloodHost needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+
+    let own = std.sys.Env.var("ONE_SOURCE_DIR") ?? ""
+    let root = if own.is_empty() { std.path.parent(std.path.parent(std.sys.Process.self_path() ?? "") ?? "") ?? "" } else { own }
+    for name in AROUND { if !root.is_empty() && !is_there("$root/$name") { root = "" } }
+    let asked = std.sys.Env.var("ONE_BLOOD_BIN") ?? ""
+    let places: Vec<str> = if asked.is_empty() { ["${std.sys.Env.var("HOME") ?? ""}/.blood/bin/blood"] } else { [asked.clone()] }
+    if asked.is_empty() { for dir in (std.sys.Env.var("PATH") ?? "").split(":") { if !dir.is_empty() { places.push("$dir/blood") } } }
+    let compiler = ""
+    for path in places { if compiler.is_empty() && is_there(path) { compiler = path.clone() } }
+    // The build runs in another folder.
+    BloodHost { panes: Vec.new_linear<BloodPane>(), build: Vec.new_linear<BloodBuild>(), compiler, root, cache: whole_path(std.sys.Env.var("PWD") ?? "/", "$data/blood-ui-cache") }
+}
+
+pub fn BloodHost.can_build(h: BloodHost) -> bool { !h.compiler.is_empty() && !h.root.is_empty() }
+
+fn BloodHost.pane_ix(h: BloodHost, key: u64) -> Option<u64> { for i in 0..h.panes.len_linear() { if h.panes[i].key == key { return .Some(i) } }; .None }
+
+/// The code as the files around it expect it. It stays on its own lines, so what the compiler says about it fits.
+pub fn in_namespace(code: str) -> str {
+    for line in code.split("\n") { if line.trim().starts_with("namespace ") { return code.clone() } }
+    "namespace one.thing; $code"
+}
+
+/// Runs a program without the tokens that the Shell signs its own requests with.
+fn spawn(words: Vec<str>, talks: bool) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    let args: Vec<str> = ["-u", "ONE_SERVER_TOKEN", "-u", "ONE_TOKEN"]
+    for w in words { args.push(w.clone()) }
+    std.sys.spawn_io(std.sys.Command { program: "/usr/bin/env", args, cwd: "", stdout: .Capture, stderr: .Null, timeout_ns: 0 }, std.sys.SpawnOptions { stdin: if talks { .Pipe } else { .Null }, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true })?
+}
+
+/// Starts the screen of a tab, and builds it first when nobody did yet.
+pub fn BloodHost.open(mut h: BloodHost, mut a: App, key: u64, now: u64) needs { std.sys.Fs, std.sys.Process, one.core.crypto.Sodium } {
+    let .Some(i) = a.blood_ix(key) else { return }
+    let code = in_namespace(a.blood[i].code)
+    let all = ""
+    for name in AROUND { all.push(std.sys.Fs.read_text("${h.root}/$name") ?? "") }
+    let hash = one.core.crypto.sha256_hex(std.bytes.of_str("$all\n$code"))
+    h.queue.retain({ x => x.0 != key })
+    if std.sys.Fs.exists("${h.cache}/$hash/pane") ?? false { h.start(mut a, key, hash, now); return }
+    let saved = try {
+        std.sys.Fs.make_dir_all("${h.cache}/$hash")?
+        std.sys.Fs.write_atomic("${h.cache}/$hash/app.blood", std.bytes.of_str(code))?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if !saved { h.fail(mut a, key); return }
+    if a.blood[i].stage != .Running { a.blood[i].stage = .Building }
+    h.queue.push((key, hash))
+}
+
+/// A new version that can't be built leaves the one before it running.
+fn BloodHost.fail(mut h: BloodHost, mut a: App, key: u64) {
+    if h.pane_ix(key) is .None { a.blood_ended(key); return }
+    if a.blood_ix(key) is .Some(i) { a.notice = "The new version of ${match a.world.thing_ix(a.blood[i].thing) { .Some(n) => a.world.things[n].name.clone(), .None => "this screen" }} can't be built, so you still see the one before it." }
+}
+
+fn BloodHost.start(mut h: BloodHost, mut a: App, key: u64, hash: str, now: u64) needs { std.sys.Process } {
+    let .Some(i) = a.blood_ix(key) else { return }
+    let (w, hh) = blood_size(a, key)
+    let scale: u64 = if a.scale > 1.0 { 2 } else { 1 }
+    try {
+        let child = spawn(["${h.cache}/$hash/pane", "${w.to_u64()}", "${hh.to_u64()}", "$scale"], true)?
+        h.drop_pane(key)
+        h.runs += 1
+        h.panes.push_linear(BloodPane { key, run: h.runs, child: move child, since: now, scale, size: (w, hh) })
+        a.blood[i].stage = .Running
+    } catch { std.sys.IoError { .. } => h.fail(mut a, key) }
+}
+
+fn blood_size(a: App, key: u64) -> (f32, f32) {
+    for p in a.blood_pages() { if p.0 == key { return (p.1.floor(), p.2.floor()) } }
+    let r = a.stage()
+    (std.num.max(r.w, 50.0).floor(), std.num.max(r.h - BAND_H, 50.0).floor())
+}
+
+fn BloodHost.drop_pane(mut h: BloodHost, key: u64) needs { std.sys.Process } {
+    if h.pane_ix(key) is .Some(n) { match try h.panes.swap_remove(n) { .Ok(p) => end_pane(move p), .Err(_) => () } }
+}
+fn end_pane(move p: BloodPane) needs { std.sys.Process } { let BloodPane { child, .. } = move p; std.sys.IoChild.abort(move child) }
+fn end_build(move b: BloodBuild) needs { std.sys.Process } { let BloodBuild { child, .. } = move b; std.sys.IoChild.abort(move child) }
+
+pub fn BloodHost.send(mut h: BloodHost, key: u64, method: str, params: str) {
+    // A program that is gone says so when it is read.
+    if h.pane_ix(key) is .Some(n) { try { h.panes[n].child.write_all(std.bytes.of_str(pane_line(0, method, params)))? } catch { std.sys.IoError { .. } => () } }
+}
+
+/// Core's answer to a call of program `run`.
+pub fn BloodHost.answer(mut h: BloodHost, run: u64, id: u64, status: u64, text: str) {
+    for n in 0..h.panes.len_linear() { if h.panes[n].run == run { try { h.panes[n].child.write_all(std.bytes.of_str(answer_line(id, status, text)))? } catch { std.sys.IoError { .. } => () } } }
+}
+
+/// Reads all there is. Gives whether the program ended.
+fn drain(mut child: std.sys.IoChild, mut rx: std.bytes.Bytes) -> bool {
+    loop {
+        let got = try { child.read_stdout_within(mut rx, 0)? } catch { std.sys.IoError { kind, .. } => if kind is .TimedOut { std.u64.MAX } else { 0u64 } }
+        if got == std.u64.MAX { return false }
+        if got == 0 { return true }
+    }
+}
+
+/// Builds what is waiting. Gives whether anything changed.
+fn BloodHost.pump_build(mut h: BloodHost, mut a: App, now: u64) -> bool needs { std.sys.Fs, std.sys.Process } {
+    if h.build.is_empty_linear() {
+        if h.queue.is_empty() { return false }
+        let (key, hash) = h.queue[0].clone()
+        let .Some(i) = a.blood_ix(key) else { h.queue.retain({ x => x.0 != key }); return true }
+        let calls = if a.blood[i].code.contains("fn App.take_call(") { "with_calls.blood" } else { "no_calls.blood" }
+        try {
+            let child = spawn(["/bin/sh", "${h.root}/shell/blood_pane/build.sh", h.compiler.clone(), h.root.clone(), h.cache.clone(), hash.clone(), calls], false)?
+            h.build.push_linear(BloodBuild { hash, child: move child, since: now })
+        } catch { std.sys.IoError { .. } => { h.queue.retain({ x => x.0 != key }); h.fail(mut a, key) } }
+        return true
+    }
+    let hash = h.build[0].hash.clone()
+    // The person closed every tab that waited for it.
+    let wanted = h.queue.any({ x => x.1 == hash && a.blood_ix(x.0) is .Some(_) })
+    if wanted && !drain(mut h.build[0].child, mut h.build[0].rx) && now - h.build[0].since < BUILD_NS { return false }
+    Vec.drain_with(std.mem.replace(mut h.build, Vec.new_linear<BloodBuild>())) { move b => end_build(move b) }
+    let done = [x.0 for x in h.queue if x.1 == hash]
+    h.queue.retain({ x => x.1 != hash })
+    let built = std.sys.Fs.exists("${h.cache}/$hash/pane") ?? false
+    for key in done { if built { h.start(mut a, key, hash, now) } else { h.fail(mut a, key) } }
+    true
+}
+
+/// Reads what the programs say and asks for their next pictures. Calls to Things go to `jobs`. The tabs whose picture
+/// changed go in `fresh`, and their pixels are in `picture`. Gives whether anything changed.
+pub fn BloodHost.pump(mut h: BloodHost, mut a: App, now: u64, jobs: std.sync.Channel<Job>, mut fresh: Vec<u64>) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let changed = h.pump_build(mut a, now)
+    let n: u64 = 0
+    while n < h.panes.len_linear() {
+        let key = h.panes[n].key
+        let .Some(i) = a.blood_ix(key) else { h.drop_pane(key); continue }
+        // Reload starts over, and the program from before it goes.
+        if a.blood[i].stage != .Running { h.drop_pane(key); continue }
+        let ended = drain(mut h.panes[n].child, mut h.panes[n].rx)
+        if h.read_pane(n, mut a, jobs) { fresh.push(key) }
+        if ended || (h.panes[n].waits && h.panes[n].w == 0 && now - h.panes[n].since > FIRST_NS) { h.drop_pane(key); a.blood_ended(key); changed = true; continue }
+        n += 1
+    }
+    for page in a.blood_pages() {
+        let .Some(p) = h.pane_ix(page.0) else { continue }
+        let size = (page.1.floor(), page.2.floor())
+        if h.panes[p].size != size { h.panes[p].size = size; h.send(page.0, "resize", "{\"x\":${size.0},\"y\":${size.1}}") }
+        // A program only draws when it is asked to, so one that nobody sees does nothing.
+        if !h.panes[p].waits {
+            h.panes[p].waits = true
+            if h.panes[p].w == 0 { h.panes[p].since = now }
+            try { h.panes[p].child.write_all(std.bytes.of_str(pane_line(1, "shot", "{}")))? } catch { std.sys.IoError { .. } => () }
+        }
+        // Its picture was let go while something else was open.
+        if a.blood_ix(page.0) is .Some(i) && a.blood[i].frame.is_none() && h.panes[p].w > 0 && !fresh.contains(page.0) { fresh.push(page.0) }
+    }
+    changed || !fresh.is_empty()
+}
+
+/// Takes in all that a program said. Gives whether there is another picture.
+fn BloodHost.read_pane(mut h: BloodHost, n: u64, mut a: App, jobs: std.sync.Channel<Job>) -> bool {
+    let fresh = false
+    loop {
+        let end = std.bytes.find_byte(h.panes[n].rx.view_of(), 0, h.panes[n].rx.len(), '\n')
+        if end >= h.panes[n].rx.len() { return fresh }
+        match read_said_line(h.panes[n].rx.view_of()[0..end]) {
+            .Picture { w, h: high, y, rows: _, bytes } => {
+                // The rest of it is still on its way.
+                if h.panes[n].rx.len() < end + 1 + bytes { return fresh }
+                patch(mut h.panes[n].pixels, w, high, y, h.panes[n].rx.view_of()[end + 1..end + 1 + bytes])
+                h.panes[n].rx.consume(end + 1 + bytes)
+                h.panes[n].w = w
+                h.panes[n].h = high
+                h.panes[n].waits = false
+                fresh = true
+                continue
+            }
+            .Call { id, body } => {
+                let run = h.panes[n].run
+                if a.blood_ix(h.panes[n].key) is .Some(i) { match jobs.try_send(.BloodCall { run, id, thing: a.blood[i].thing.clone(), body }) { .Ok(_) => (), .Err(_) => h.answer(run, id, 503, "{\"error\":\"The server is busy. Try again.\"}") } }
+            }
+            .Copied { text } => a.todo.push(.CopyText { text })
+            .Other => ()
+        }
+        h.panes[n].rx.consume(end + 1)
+    }
+}
+
+
+pub fn BloodHost.stop(move h: BloodHost) needs { std.sys.Process } {
+    let BloodHost { panes, build, .. } = move h
+    Vec.drain_with(move panes) { move p => end_pane(move p) }
+    Vec.drain_with(move build) { move b => end_build(move b) }
+}

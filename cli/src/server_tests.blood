@@ -32,7 +32,7 @@ export default {
 "
 
 priv fn start_server(root: str) -> one.core.server.AppServer
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, http.Client, one.core.crypto.Sodium } fails { std.sys.IoError, one.core.server.StartError }
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, http.Client, one.core.crypto.Sodium } fails { std.sys.IoError, one.core.server.StartError }
 {
     for dir in ["plugins", "plugins/kit", "things"] { std.sys.Fs.create_dir_mode("${root}/${dir}", 0o700u32)? }
     std.sys.Fs.write("${root}/plugins/manifest.toml", std.bytes.of_str("[[plugin]]\nid = \"kit\"\npath = \"kit\"\nenabled = true\n"))?

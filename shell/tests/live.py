@@ -11,7 +11,7 @@ SHELL, SIDECAR = (os.path.abspath(p) for p in sys.argv[1:3])
 REPO = pathlib.Path(__file__).resolve().parents[2]
 PART = os.environ.get("PART")
 if not PART:
-    parts = [subprocess.Popen([sys.executable, *sys.argv], env={**os.environ, "PART": p}) for p in ("panes", "work", "tabs", "chat", "long", "manage", "care", "back", "home", "fit", "ask", "habits", "finding", "desk", "finish", "signin", "bench", "rescue")]
+    parts = [subprocess.Popen([sys.executable, *sys.argv], env={**os.environ, "PART": p}) for p in ("panes", "work", "tabs", "chat", "long", "manage", "care", "back", "home", "fit", "ask", "habits", "finding", "desk", "finish", "signin", "bench", "rescue", "blood")]
     sys.exit(max([p.wait() for p in parts]))
 SHOTS = sys.argv[3] if len(sys.argv) > 3 else None
 TMP = tempfile.mkdtemp(prefix="one-shell-live-")
@@ -41,6 +41,39 @@ for s in world["threads"]:  # the demo's times say how long ago
     for m in s["messages"]:
         m["at"] = now_ms() - m["at"]
         if m.get("tool", {}).get("ended_at"): m["tool"]["ended_at"] = now_ms() - m["tool"]["ended_at"]
+
+calls = []  # what a Blood screen asked its Thing
+def screen(green):
+    """A Blood screen: a button that counts, and a box that tells its Thing what is in it. Its background is this green."""
+    return """
+pub enum Msg { Add, Type { text: str }, Got { json: str } }
+pub struct App { count: str = "0", text: str = "", calls: Vec<Call> = [] }
+pub fn open() -> App { App {} }
+pub fn App.take_call(mut a: App) -> Option<Call> { .Some(a.calls.remove(0) ?? return .None) }
+pub fn answered(a: Answer) -> Msg { .Got { json: a.json.clone() } }
+impl ui.App<Msg> for App {
+    fn draw(s: App, mut v: ui.View<Msg>) {
+        let page = v.style(ui.Style { bg: .Some(ui.Color.srgb(0, GREEN, 0, 1.0)), color: .Some(ui.Color.srgb(255, 255, 255, 1.0)) })
+        let on = v.style(ui.Style { bg: .Some(ui.Color.srgb(0, 0, 255, 1.0)) })
+        v.col("page", ui.Box { w: .Fill, h: .Fill, gap: 20.0, style: page, pad: ui.Insets.all(100.0) }) { mut v =>
+            v.button_styled("add", "Add one", on, .Add)
+            v.text("n", s.count, ui.StyleId.none())
+            v.field("box", "Box", s.text, ui.FieldSpec { h: .Fixed { pt: 40.0 } }) { move text => Msg.Type { text } }
+        }
+    }
+    fn on(mut s: App, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Add => s.calls.push(Call { method: "add", input: "[1, 2]" })
+            .Type { text } => { s.text = text.clone(); s.calls.push(Call { method: "type", input: std.json.encode<str>(text) }) }
+            .Got { json } => if json.starts_with("7") { s.count = json.clone() }
+        }
+    }
+}
+""".replace("GREEN", str(green))
+screens = {"builds": screen(90), "claims-app": screen(120), "gh": "this is not Blood"}  # the code of each Thing's screen
+if PART == "blood":
+    for t in world["things"]:
+        if t["id"] in screens: t.update(runtime="blood", has_blood_ui=True, blood_ui_url=f"/things/{t['id']}/blood-ui/~ticket/", url=f"/things/{t['id']}/blood-ui/~ticket/")
 
 archived = {}
 whole = {}  # messages in full, by thread and message
@@ -97,6 +130,10 @@ class Core(http.server.BaseHTTPRequestHandler):
         if self.path.startswith("/api/shell/favicon?"):
             icons.append(self.path.partition("thing=")[2])
             return self.reply(200, ICON, "image/png") if icons[-1] == "gh" else self.reply(404, b"{}")
+        if self.path.startswith("/api/shell/blood-ui?"):
+            thing = self.path.partition("thing=")[2]
+            code = screens[thing]
+            return self.reply(200, json.dumps({"ok": True, "thing_id": thing, "hash": hashlib.sha256(code.encode()).hexdigest(), "ui_code": code, "wasm_url": f"/things/{thing}/blood-ui/", "owner_trusted": thing != "claims-app"}).encode())
         if self.path.startswith("/hit?"):
             hits.append(self.path[5:])
             return self.reply(200, b"{}")
@@ -111,15 +148,21 @@ class Core(http.server.BaseHTTPRequestHandler):
         actions.append({"action": body["tool"], "id": thing["id"], **given})
         config = tomllib.loads(thing["toml"])
         no = lambda why: self.reply(502, json.dumps({"ok": False, "error": why}).encode())
-        if not config.get("mime", "").startswith("text/"): return no(f"{thing['name']} isn't text. Use file_download.")
-        if body["tool"] == "file_read": return self.reply(200, json.dumps({"ok": True, "result": {"text": files[thing["id"]], "version": config["blob"], "revision": thing["revision"]}}).encode())
-        if given["version"] != config.get("blob"): return no("This file changed since you read it. Read it again first.")
+        # A file that was only just made is empty text.
+        new = "blob" not in config
+        if not new and not config.get("mime", "").startswith("text/"): return no(f"{thing['name']} isn't text. Use file_download.")
+        if body["tool"] == "file_read": return self.reply(200, json.dumps({"ok": True, "result": {"text": files.get(thing["id"], ""), "version": config.get("blob", ""), "revision": 0 if new else thing["revision"]}}).encode())
+        if given["version"] != config.get("blob", ""): return no("This file changed since you read it. Read it again first.")
         put(thing, given["text"])
         self.reply(200, json.dumps({"ok": True, "result": {"version": tomllib.loads(thing["toml"])["blob"], "size": len(given["text"]), "revision": thing["revision"]}}).encode())
 
     def do_POST(self):
         if self.locked(): return
         if self.path == "/api/rpc": return self.rpc(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+        if self.path.endswith("/blood-ui/call"):
+            asked = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            calls.append((self.path.split("/")[2], self.headers.get("Authorization"), asked["method"], asked["input"]))
+            return self.reply(200, json.dumps({"result": 7 if asked["method"] == "add" else None}, indent=2).encode())
         if self.path == "/api/auth/logout": self.rfile.read(int(self.headers["Content-Length"])); return self.reply(200, b'{"ok":true}')
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if self.path == "/api/auth/invites":
@@ -219,7 +262,7 @@ for _ in range(5):  # two that start at once can pick the same number, and then 
     x11.wait()
     time.sleep(1)
 env = {**os.environ, "DISPLAY": display, "VK_ICD_FILENAMES": LVP, "VK_DRIVER_FILES": LVP, "ONE_DATA_DIR": TMP,
-       "ONE_BROWSER_SIDECAR": SIDECAR, "ONE_SERVER_URL": f"http://127.0.0.1:{core.server_port}", "SHELL": "/bin/bash"}
+       "ONE_BROWSER_SIDECAR": SIDECAR, "ONE_SERVER_URL": f"http://127.0.0.1:{core.server_port}", "SHELL": "/bin/bash", "ONE_SOURCE_DIR": str(REPO)}
 env.pop("WAYLAND_DISPLAY", None)
 env["ONE_SERVER_TOKEN"] = env["ONE_TOKEN"] = "for-core-only"
 if PART == "signin": del env["ONE_SERVER_TOKEN"]
@@ -1154,7 +1197,7 @@ try:
         time.sleep(1.5)
         shot("share-added")
         got = sent("share.add")
-        check("a person can be added", [(a["id"], a["name"], a["role"]) for a in got] == [("one", "Sam", "member")], got)
+        check("a person can be added", [(a["id"], a["name"], a["role"]) for a in got] == [("one", "Sam", "editor")], got)
         click(940, member(4, 5, True))
         shot("share-remove")
         key("Up", "Return")
@@ -1526,7 +1569,7 @@ try:
         away()
         shot("share-invited")
         got = sent("INVITE")
-        check("Share makes an invite", [(a["workspace"], a["role"], a["days"]) for a in got] == [("one", "member", 7)], got)
+        check("Share makes an invite", [(a["workspace"], a["role"], a["days"]) for a in got] == [("one", "editor", 7)], got)
         key("Escape")
 
         # A page follows its link.
@@ -2276,6 +2319,61 @@ try:
         away()
         shot("split-after-crash")
         check("pressing the message boxes of a split right after a start is safe", back == [True] * 3 and line_at(HALF - 1) and shell.poll() is None, (back, shell.returncode))
+
+    if PART == "blood":
+        def programs(): return subprocess.run(["pgrep", "-f", f"^{TMP}/blood-ui-cache/.*/pane "], capture_output=True, text=True).stdout.split()
+        def green(n): return near(pixel(HALF + 30, 700), (0, n, 0))
+        def as_page(id): return f"/things/{id}/blood-ui/~ticket/" in pages
+        go("builds")
+        time.sleep(1.2)
+        shot("blood-building")
+        check("a Blood screen is built and drawn beside the chat", until(lambda: green(90), 60) and line_at(HALF - 1), pixel(HALF + 30, 700))
+        away()
+        shot("blood-native")
+        check("as a program of its own and not as a page", len(programs()) == 1 and not as_page("builds") and not chrome(False), (programs(), pages))
+        blue = find((0, 0, 255), HALF, BAR, 500, 400)
+        blue and click(blue[0] + 10, blue[1] - 5)
+        check("a press in it reaches the Thing, signed in", until(lambda: calls == [("builds", "Bearer for-core-only", "add", [1, 2])], 4), calls)
+        away()
+        shot("blood-pressed")
+        blue and click(blue[0] + 100, blue[1] + 85)
+        type_text("a b")
+        x("key", "BackSpace")
+        time.sleep(.5)
+        x("key", "ctrl+a", "ctrl+c", "End", "ctrl+v")
+        said = lambda: [c[3] for c in calls if c[2] == "type"]
+        check("typing, copy and paste work in it", until(lambda: said()[-1:] == ["a a "], 4) and said()[:4] == ["a", "a ", "a b", "a "], said())
+        shot("blood-typed")
+
+        # Its program ends.
+        for pid in programs(): os.kill(int(pid), signal.SIGKILL)
+        check("a screen whose program ended says so", until(lambda: not green(90), 5) and not programs() and shell.poll() is None)
+        time.sleep(.5)
+        shot("blood-stopped")
+        click((HALF + 1440) // 2, 502)
+        begun = time.time()
+        check("Reload brings it back without another build", until(lambda: green(90), 4) and len(programs()) == 1, time.time() - begun)
+
+        # Someone saves another version of it.
+        screens["builds"] = screen(150)
+        next(t for t in world["things"] if t["id"] == "builds")["revision"] += 1
+        check("a new version takes its place by itself", until(lambda: green(150), 40) and until(lambda: len(programs()) == 1, 3), pixel(HALF + 30, 700))
+        x("key", "ctrl+w")
+        check("closing the tab ends the program", until(lambda: not programs(), 5), programs())
+
+        # What can't run here opens as a page.
+        go("claims-app")
+        check("a screen by someone else opens as a web page", until(lambda: as_page("claims-app"), 15) and until(lambda: white(HALF), 10) and not programs(), pages)
+        shot("blood-page")
+        x("key", "ctrl+w")
+        time.sleep(1)
+        go("gh")
+        check("so does one that can't be built", until(lambda: as_page("gh"), 40) and not programs(), pages)
+        time.sleep(2)
+        away()
+        shot("blood-broken")
+        go("builds")
+        check("and the first one still opens at once", until(lambda: green(150), 5))
 
     core.shutdown()
     core.server_close()

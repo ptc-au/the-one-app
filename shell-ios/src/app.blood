@@ -1256,12 +1256,20 @@ fn App.row_menu(mut a: App, thread: str, at: (f32, f32), on: ui.Rect) {
     a.menu(title, .Some(at), [Item { label: "Rename", symbol: "pencil", msg: .RenameRow { thread: thread.clone() } }, Item { label: "Archive", symbol: "archivebox", msg: .ArchiveRow { thread: thread.clone() } }], .Some((ui.Rect.new(on.x + LIST_PAD, on.y, on.w - LIST_PAD * 2.0, on.h), 10.0)))
 }
 
+fn web_url(url: str, server: str) -> str {
+    if url.starts_with("https://") || url.starts_with("http://") { return url.clone() }
+    if url.starts_with("/") && !url.starts_with("//") && !server.is_empty() { return "$server$url" }
+    ""
+}
+
 /// The web page behind a Thing, or empty when it has none.
 pub fn page_of(t: Thing, server: str) -> str {
     if t.private { return "" }
-    if t.url.starts_with("https://") || t.url.starts_with("http://") { return t.url.clone() }
-    if t.url.starts_with("/") && !t.url.starts_with("//") && !server.is_empty() { return "$server${t.url}" }
-    ""
+    if t.has_blood_ui && !t.blood_ui_url.is_empty() {
+        let page = web_url(t.blood_ui_url, server)
+        if !page.is_empty() { return page }
+    }
+    web_url(t.url, server)
 }
 
 fn App.push_page(mut a: App, i: u64, page: str) { a.urls.push("$PAGE_URL{\"id\":${quoted(a.world.things[i].id)},\"name\":${quoted(a.world.things[i].name)},\"url\":${quoted(page)}}") }

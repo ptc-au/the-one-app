@@ -5,7 +5,10 @@ pub struct Failure { pub message: str }
 
 pub struct Workspace { id: str, name: str, parent: str, private: bool }
 /// `path` is the folder of a checkout. `rev` is which revision of the Thing this `toml` is.
-pub struct Thing { id: str, workspace: str, kind: str, name: str, url: str, path: str = "", toml: str, rev: Option<i64> = .None, device: str, private: bool }
+pub struct Thing { id: str, workspace: str, kind: str, name: str, url: str, path: str = "", toml: str, rev: Option<i64> = .None, device: str, private: bool
+    /// Whether it has a screen written in Blood, which the Shell can run itself. As a web page it is at `url`.
+    has_blood_ui: bool = false
+}
 
 /// The only Things that carry a padlock.
 pub fn Thing.is_encrypted(t: Thing) -> bool { t.kind == "server-encrypted" || t.kind == "e2e-encrypted" }
@@ -295,7 +298,8 @@ pub fn World.parse(text: str) -> World fails { Failure } {
         })
         things: each(v, "things", |r| Thing {
             id: text_at(r, "id"), workspace: text_at(r, "workspace"), kind: text_at(r, "type"), name: text_at(r, "name")
-            url: text_at(r, "url"), path: text_at(r, "path"), toml: text_at(r, "toml"), rev: number_at(r, "revision"), device: text_at(r, "device"), private: flag_at(r, "private")
+            url: if flag_at(r, "has_blood_ui") && !text_at(r, "blood_ui_url").is_empty() { text_at(r, "blood_ui_url") } else { text_at(r, "url") }
+            path: text_at(r, "path"), toml: text_at(r, "toml"), rev: number_at(r, "revision"), device: text_at(r, "device"), private: flag_at(r, "private"), has_blood_ui: flag_at(r, "has_blood_ui")
         })
         members: each(v, "members", |r| Member {
             workspace: text_at(r, "workspace"), name: text_at(r, "name"), kind: text_at(r, "kind"), role: text_at(r, "role")

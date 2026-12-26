@@ -693,3 +693,23 @@ test "a widget shows red where it asks for it, and wraps what is long" {
         assert phone_close(t.h)
     }
 }
+
+test "a Blood UI Thing parses its fields and opens its web page" {
+    let raw = "{\"workspaces\":[{\"id\":\"home\",\"name\":\"Home\",\"parent\":\"\",\"private\":false}],\"things\":[{\"id\":\"b1\",\"workspace\":\"home\",\"type\":\"server-service\",\"name\":\"Habit Tracker\",\"url\":\"\",\"toml\":\"\",\"device\":\"\",\"private\":false,\"runtime\":\"blood\",\"has_blood_ui\":true,\"blood_ui_url\":\"/things/b1/blood-ui/\"},{\"id\":\"b2\",\"workspace\":\"home\",\"type\":\"server-service\",\"name\":\"Plain App\",\"url\":\"\",\"toml\":\"\",\"device\":\"\",\"private\":false}]}"
+    let w = World.read(std.json.Value.parse(raw)?)?
+    assert w.things.len() == 2
+    assert w.things[0].runtime == "blood" && w.things[0].has_blood_ui && w.things[0].blood_ui_url == "/things/b1/blood-ui/"
+    assert w.things[1].runtime.is_empty() && !w.things[1].has_blood_ui && w.things[1].blood_ui_url.is_empty()
+    assert page_of(w.things[0], "https://one.example") == "https://one.example/things/b1/blood-ui/"
+    assert page_of(w.things[0], "").is_empty()
+    assert page_of(w.things[1], "https://one.example").is_empty()
+    provide { ui.WindowHost } {
+        let t = Host.ready()
+        let blood_thing = "{\"id\":\"b1\",\"workspace\":\"home\",\"type\":\"server-service\",\"name\":\"Habit Tracker\",\"url\":\"\",\"toml\":\"\",\"device\":\"\",\"private\":false,\"runtime\":\"blood\",\"has_blood_ui\":true,\"blood_ui_url\":\"/things/b1/blood-ui/\"},"
+        assert t.world(SNAPSHOT.replace("\"things\":[", "\"things\":[$blood_thing"))
+        assert t.shows("Habit Tracker") && t.has_icon("bolt.fill", "${0xE06C75u32}")
+        t.tap("Habit Tracker")
+        assert t.url() == "${PAGE_URL}{\"id\":\"b1\",\"name\":\"Habit Tracker\",\"url\":\"https://100.71.215.84:8780/things/b1/blood-ui/\"}"
+        assert phone_close(t.h)
+    }
+}
