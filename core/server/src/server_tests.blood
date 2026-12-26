@@ -3018,3 +3018,42 @@ test "only the owner of a thread's device sends to it, and a refused message lea
         }
     }
 }
+
+test "a file that was just made is empty, and an agent and its person can write it at once" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let ptc = id_of(find(snap(owner), "workspaces", "name", "ptc"))
+                let agent = agent_in(owner, id_of(act(owner, "thread.new", ptc, "").json))
+                for (token, name, kind, more) in [(agent, "Plan.md", "text/markdown", ",\"expected_revision\":0"), (owner.clone(), "Notes", "text/plain", "")] {
+                    let mime = Option.Some(kind.clone())
+                    let made = mcp_result(token, "thing_create", "{\"workspace\":${quoted(ptc)},\"type\":\"file\",\"name\":${quoted(name)}}")
+                    let file = quoted(id_of(made))
+                    let empty = mcp_result(token, "file_read", "{\"thing_id\":${file}}")
+                    assert text_at(empty, "text") == .Some("") && int_at(empty, "revision") == .Some(0) && text_at(empty, "mime") == mime
+                    let first = "{\"thing_id\":${file},\"text\":\"PINEAPPLE\"${more}}"
+                    let saved = int_at(mcp_result(token, "file_write", first), "revision") ?? 0
+                    let read = mcp_result(token, "file_read", "{\"thing_id\":${file}}")
+                    assert saved > 0 && text_at(read, "text") == .Some("PINEAPPLE") && int_at(read, "revision") == .Some(saved) && text_at(read, "mime") == mime
+                    let shown = find(snap(owner), "things", "name", name)
+                    assert int_at(shown, "revision") == .Some(saved) && text_at(shown, "mime") == mime
+                    // It isn't new any more, so who writes has to say what they read.
+                    assert over_mcp(token, "file_write", first).contains("\"isError\":true")
+                    assert int_at(mcp_result(token, "file_write", "{\"thing_id\":${file},\"text\":\"MANGO\",\"revision\":${saved}}"), "revision") == .Some(saved + 1)
+                }
+            }
+        }
+    }
+}
+
+/// What a tool gave over MCP, or an empty object when it failed.
+priv fn mcp_result(token: str, tool: str, input: str) -> std.json.Value needs { http.App } {
+    let result = object_of(raw_at(object_of(over_mcp(token, tool, input)), "result", "{}"))
+    let said = list_in(result, "content")
+    if said.is_empty() { empty_object() } else { object_of(text_or(said[0], "text", "{}")) }
+}

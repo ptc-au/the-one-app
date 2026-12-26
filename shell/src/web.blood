@@ -259,6 +259,10 @@ fn take_answer(mut a: App, what: Asked, v: std.json.Value, mut shots: Vec<Shot>)
         }
         .List => {
             let changed = false
+            // A popup that isn't there any more closed itself. With no page left at all the browser went, and Reload opens them again.
+            let there = [text_at(r.at_view(n) ?? r, "tab") for n in 0..r.len()]
+            let gone = [t.tab.clone() for t in a.web if t.popup && !t.closing && !t.tab.is_empty() && !there.contains(t.tab)]
+            if !there.is_empty() { for tab in gone { a.page_gone(tab); changed = true } }
             for n in 0..r.len() {
                 let .Some(row) = r.at_view(n) else { continue }
                 let tab = text_at(row, "tab")
@@ -275,6 +279,8 @@ fn take_answer(mut a: App, what: Asked, v: std.json.Value, mut shots: Vec<Shot>)
                         changed = true
                     }
                     if a.web[i].title != title && !title.is_empty() && title != "about:blank" { a.web[i].title = move title; changed = true }
+                    let icon = text_at(row, "favicon")
+                    if a.web[i].icon != icon && (icon.is_empty() || icon.starts_with("https://") || icon.starts_with("http://")) { a.web[i].icon = move icon; changed = true }
                     let loading = flag_at(row, "loading")
                     if a.web[i].loading != loading { a.web[i].loading = loading; changed = true }
                     let (back, forward) = (flag_at(row, "can_back"), flag_at(row, "can_forward"))

@@ -36,6 +36,15 @@ function textMime(name: string, base64: string): string {
   return isText(mime) ? mime : "text/plain";
 }
 
+// A file somebody just made has no contents yet, and counts as empty text.
+function isEmpty(file: Thing): boolean {
+  return !file.config.blob;
+}
+
+function mimeOf(file: Thing): any {
+  return isEmpty(file) ? textMime(file.title, "") : file.config.mime;
+}
+
 function toBase64(text: string): string {
   return new TextEncoder().encode(text).toBase64();
 }
@@ -73,6 +82,7 @@ export default {
     if (!(await ctx.db.query("SELECT id FROM adopted")).length) await ctx.jobs.schedule({ name: "file.adopt", key: "all", at: Date.now(), payload: null });
 
     async function open(file: Thing): Promise<string> {
+      if (isEmpty(file)) return "";
       const [owned] = await ctx.db.query("SELECT 1 FROM contents WHERE thing_id = ? AND blob = ?", [file.id, file.config.blob]);
       if (!owned) throw new Error(`${file.title} can't be opened: its contents weren't saved with file_write or folder_upload.`);
       const base64 = await ctx.blobs.get(file.config.blob);
@@ -80,7 +90,7 @@ export default {
       return base64;
     }
 
-    async function upload(parent_id: string, name: string, base64: string, mimeOf = detectMime) {
+    async function upload(parent_id: string, name: string, base64: string, guess = detectMime) {
       const title = checkName(name);
       if (base64.length % 4 || !/^[A-Za-z0-9+\/]*={0,2}$/.test(base64)) throw new Error(`${title} couldn't be saved: its bytes aren't valid base64.`);
       const blob = await ctx.blobs.put(base64);
@@ -88,7 +98,7 @@ export default {
         type_id: "file",
         parent_id,
         title,
-        config: { blob, size: sizeOf(base64), mime: mimeOf(title, base64) },
+        config: { blob, size: sizeOf(base64), mime: guess(title, base64) },
       });
       await own(file.id, blob);
       return file;
@@ -106,39 +116,41 @@ export default {
       config_schema: {
         type: "object",
         properties: { blob: { type: "string" }, size: { type: "integer" }, mime: { type: "string" } },
-        required: ["blob", "size", "mime"],
       },
       tools: [
         {
           name: "file_read",
-          description: "Read a text file. Returns its text, and a version and a revision to pass to file_write.",
+          description: "Read a text file. Returns its text, and a version and a revision to pass to file_write. A new file is empty, at revision 0.",
           permission: "read",
           input_schema: { type: "object", properties: {} },
           async handler(_input, { call: { thing } }) {
-            if (!isText(thing.config.mime)) throw new Error(`${thing.title} isn't text. Use file_download.`);
+            const mime = mimeOf(thing);
+            if (!isText(mime)) throw new Error(`${thing.title} isn't text. Use file_download.`);
             const bytes = Uint8Array.fromBase64(await open(thing));
-            return { text: new TextDecoder().decode(bytes), version: thing.config.blob, revision: thing.revision };
+            return { text: new TextDecoder().decode(bytes), version: thing.config.blob ?? "", revision: isEmpty(thing) ? 0 : thing.revision, mime };
           },
         },
         {
           name: "file_write",
-          description: "Replace a file's text. Fails if the file changed since the version you read, or since the revision if you pass one.",
+          description: "Replace a file's text. Pass the version or the revision from file_read, and it fails if the file changed since. A new file needs neither.",
           permission: "write",
           input_schema: {
             type: "object",
-            properties: { text: { type: "string" }, version: { type: "string" }, revision: { type: "integer" } },
-            required: ["text", "version"],
+            properties: { text: { type: "string" }, version: { type: "string" }, revision: { type: "integer" }, expected_revision: { type: "integer", description: "The same as revision." } },
+            required: ["text"],
           },
-          async handler({ text, version, revision }, { call: { thing } }) {
-            if (!isText(thing.config.mime)) throw new Error(`${thing.title} isn't text, so its text can't be replaced.`);
-            if (version !== thing.config.blob) throw new Error("This file changed since you read it. Read it again first.");
+          async handler({ text, version, revision, expected_revision }, { call: { thing } }) {
+            if (!isText(mimeOf(thing))) throw new Error(`${thing.title} isn't text, so its text can't be replaced.`);
+            const read = revision ?? expected_revision;
+            if (!isEmpty(thing) && version == null && read == null) throw new Error("Pass the version or the revision from file_read, so you don't undo someone else's change.");
+            if (version != null && version !== (thing.config.blob ?? "")) throw new Error("This file changed since you read it. Read it again first.");
             const base64 = toBase64(text);
             const blob = await ctx.blobs.put(base64);
             await own(thing.id, blob);
             // Between that check and this save another device can save too. Core refuses a revision that isn't the newest.
             const saved = await ctx.thing.update(thing.id, {
               config: { blob, size: sizeOf(base64), mime: textMime(thing.title, base64) },
-              revision: revision ?? thing.revision,
+              revision: isEmpty(thing) ? read || thing.revision : read ?? thing.revision,
             });
             return { version: blob, size: sizeOf(base64), revision: saved.revision };
           },
@@ -152,7 +164,7 @@ export default {
             properties: { offset: { type: "integer", minimum: 0 }, length: { type: "integer", minimum: 1 } },
           },
           async handler({ offset, length }, { call: { thing } }) {
-            const { mime } = thing.config;
+            const mime = mimeOf(thing);
             const base64 = await open(thing);
             // From the contents, because anyone who can edit the file can change the size in its config.
             const size = sizeOf(base64);
@@ -191,8 +203,8 @@ export default {
                 id: item.id,
                 name: item.title,
                 kind: item.type_id,
-                size: item.config.size ?? null,
-                mime: item.config.mime ?? null,
+                size: item.config.size ?? (item.type_id === "file" && isEmpty(item) ? 0 : null),
+                mime: (item.type_id === "file" ? mimeOf(item) : item.config.mime) ?? null,
               }));
           },
         },

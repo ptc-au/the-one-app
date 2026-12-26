@@ -30,11 +30,24 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
             out.push(with_mark(thing_mark("terminal", ""), if far.is_empty() { act("Terminal", .AddTerminal { group }) } else { Choice { label: "Terminal", note: "This thread works on $far" } }))
             out.push(with_mark(WORKSPACE_MARK, act("Things", .Add { group, view: .Things { workspace: a.workspace.clone() } })))
         }
-        .Thread => for o in a.offers(a.first_device()) {
-            let row = driver_choice(o.driver, o.title, if o.ready { "" } else { o.reason() }, false, .NewThread { workspace: m.workspace.clone(), driver: o.driver.clone() })
-            if !o.ready { row.msg = .None }
-            out.push(move row)
+        .Thread => {
+            out.push(Choice { label: "New thread", head: true })
+            for o in a.offers(a.first_device()) {
+                let row = driver_choice(o.driver, o.title, if o.ready { "" } else { o.reason() }, false, .NewThread { workspace: m.workspace.clone(), driver: o.driver.clone() })
+                if !o.ready { row.msg = .None }
+                out.push(move row)
+            }
         }
+        .Workspace => {
+            let id = m.workspace
+            out.push(act("New thread", .NewThread { workspace: id.clone(), driver: "" }))
+            out.push(act("New Thing", .OpenMenu { menu: Menu { kind: .NewThing, ..m.clone() } }))
+            out.push(act("Rename", .RenameWorkspace { id: id.clone() }))
+            out.push(act("Share", .Share { target: id.clone() }))
+            out.push(act("New sub-workspace", .Name { kind: "workspace", workspace: id.clone() }))
+            if !a.world.is_top(id) { out.push(act("Archive", .DeleteWorkspace { id: id.clone() })) }
+        }
+        .Tabs => for t in p.tabs { out.push(Choice { label: view_name(a, t.view), on: t.id == p.active, mark: .Some(mark_of(a, t.view)), msg: .Some(.PickTab { group, tab: t.id }) }) }
         .Row => {
             if a.may_change(m.thread) {
                 out.push(act("Rename", .Rename { thread: m.thread.clone() }))
@@ -55,12 +68,13 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
             out.push(act(if a.may_change(m.about) { "Edit" } else { "View" }, .EditThing { id: m.about.clone() }))
             if a.may_change(m.about) {
                 out.push(act("Rename", .RenameThing { id: m.about.clone() }))
-                out.push(risky("Delete", .DeleteThing { id: m.about.clone() }))
+                out.push(act("Archive", .DeleteThing { id: m.about.clone() }))
             }
         }
         .Role => {
             for x in a.world.members { if x.workspace == a.share_target && x.name == m.about {
                 for r in ROLES { out.push(Choice { label: capital(r), on: x.role == r, msg: if x.role == r { .None } else { .Some(.Role { name: x.name.clone(), role: r.clone() }) } }) }
+                if a.world.is_owner && x.kind == "user" && !x.id.is_empty() && x.name != a.world.user { out.push(act("Copy sign-in link", .CopySignIn { member: x.id.clone() })) }
                 // Someone from above can only be removed up there.
                 if !x.inherited { out.push(risky("Remove", .ShareRemove { name: x.name.clone() })) }
                 break
@@ -103,13 +117,13 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
             if !t.pinned { out.push(act("Close tab", .CloseTab { group, tab })) }
             if p.tabs.len() > 1 { out.push(act("Close other tabs", .CloseOthers { group, tab })) }
             if t.view is .Chat { thread } && a.may_change(thread) { out.push(act("Archive", .Archive { thread: thread.clone() })) }
-            if t.view is .Unit { thing } && a.may_change(thing) { out.push(risky("Delete", .DeleteThing { id: thing.clone() })) }
-            if t.view is .Things { workspace } && !a.world.is_top(workspace) && a.may_change(workspace) { out.push(risky("Delete workspace", .DeleteWorkspace { id: workspace.clone() })) }
+            if t.view is .Unit { thing } && a.may_change(thing) { out.push(act("Archive", .DeleteThing { id: thing.clone() })) }
+            if t.view is .Things { workspace } && !a.world.is_top(workspace) && a.may_change(workspace) { out.push(act("Archive workspace", .DeleteWorkspace { id: workspace.clone() })) }
         }
-        .NewThing => for (kind, label) in NEW_THINGS { out.push(with_mark(thing_mark(kind, ""), act(label, .Name { kind: kind.clone() }))) }
+        .NewThing => for (kind, label) in NEW_THINGS { out.push(with_mark(thing_mark(kind, ""), act(label, .Name { kind: kind.clone(), workspace: m.workspace.clone() }))) }
         .Archived => {
-            out.push(act("Restore", .Unarchive { id: m.about.clone(), open: false }))
-            out.push(act("Restore and open", .Unarchive { id: m.about.clone() }))
+            out.push(act("Open", .OpenArchived { id: m.about.clone() }))
+            if a.gone(m.about) is .Some(x) && a.may_change(x.workspace) { out.push(act("Restore", .Unarchive { id: m.about.clone(), open: false })) }
         }
     }
     out

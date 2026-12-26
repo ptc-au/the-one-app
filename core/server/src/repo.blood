@@ -4,6 +4,7 @@ namespace one.core.server
 // checks the path and does the work.
 
 /// `GET /api/shell/repo?thread=<id>&mode=changes|files|branches|read&path=<path in the repo>`, for whoever can read the thread.
+/// `changes` also says how many commits the branch is `ahead` of its upstream and `behind` it, and whether it `has_upstream`.
 priv fn look_in_repo(app: AppServer, who: Who, req: http.Request) -> http.Response needs { Base } fails { Fault } {
     let id = query_value(req, "thread") ?? fail bad_request("'thread' must be a thread's id")
     let mode = query_value(req, "mode") ?? ""
@@ -17,14 +18,14 @@ priv fn look_in_repo(app: AppServer, who: Who, req: http.Request) -> http.Respon
 
 /// `repo.commit` with `{ message, push, files }`, `repo.write` with `{ path, text }` and `repo.discard` with `{ path }`. A
 /// commit without `files` takes every change. `repo.checkout` with `{ branch, create }` switches to a branch or makes one,
-/// and `worktree.remove` takes away the worktree the thread works in, but not its branch. They all act as the person whose device it is, so only they can.
+/// `repo.push` sends what's committed, and `worktree.remove` takes away the worktree the thread works in, but not its branch. They all act as the person whose device it is, so only they can.
 priv fn change_repo(app: AppServer, who: Who, action: str, id: str, body: std.json.Value) -> http.Response needs { Base } fails { Fault } {
     need_person(who)?
     let more = match action {
         "repo.write" => object_of("{\"path\":${quoted(repo_path(need_text(body, "path")?)?)},\"text\":${quoted(need_text(body, "text")?)}}"),
         "repo.discard" => object_of("{\"path\":${quoted(repo_path(need_text(body, "path")?)?)}}"),
         "repo.checkout" => object_of("{\"branch\":${quoted(branch_name(need_text(body, "branch")?)?)},\"create\":${bool_at(body, "create") ?? false}}"),
-        "worktree.remove" => empty_object(),
+        "repo.push" | "worktree.remove" => empty_object(),
         _ => commit_args(body)?,
     }
     let answer = ask_repo(app, who, id, .Editor, if action == "worktree.remove" { "repo.worktree_remove" } else { action }, more)?

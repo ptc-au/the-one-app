@@ -345,8 +345,12 @@ fn file_mark(name: str) -> Mark {
     let parts = lower(name.trim()).split(".")
     let end = if parts.len() > 1 { parts[parts.len() - 1].clone() } else { "" }
     match end {
-        "md" | "markdown" => Mark { name: "file-text", rgb: 0x68b5f6 }, "ts" | "tsx" => Mark { name: "code", rgb: 0x4da1f5 }, "js" | "jsx" => Mark { name: "code", rgb: 0xe5c07b }
-        "py" => Mark { name: "code", rgb: 0x5aa9e6 }, "rs" | "blood" => Mark { name: "code", rgb: 0xe06c75 }, "json" | "toml" | "yaml" | "yml" => Mark { name: "code", rgb: 0x98c379 }
+        "md" | "markdown" => Mark { name: "file-text", rgb: 0x68b5f6 }
+        "ts" | "tsx" | "mts" | "cts" | "css" | "scss" | "less" | "go" | "c" | "h" | "cpp" | "hpp" | "cc" => Mark { name: "code", rgb: 0x4da1f5 }
+        "js" | "jsx" | "mjs" | "cjs" | "sh" | "bash" | "zsh" | "fish" => Mark { name: "code", rgb: 0xe5c07b }
+        "py" | "sql" | "lua" | "php" => Mark { name: "code", rgb: 0x5aa9e6 }
+        "rs" | "blood" | "html" | "htm" | "xml" | "svg" | "swift" | "java" | "kt" | "rb" | "vue" | "svelte" => Mark { name: "code", rgb: 0xe06c75 }
+        "json" | "jsonc" | "toml" | "yaml" | "yml" | "ini" | "conf" | "cfg" | "env" | "lock" => Mark { name: "code", rgb: 0x98c379 }
         _ => Mark { name: "file-text", rgb: 0xa8b5c8 }
     }
 }
@@ -385,6 +389,7 @@ pub fn icon_pairs() -> Vec<(str, u32)> {
     for name in ["arrow-clockwise", "arrow-down", "arrow-left", "arrow-right", "arrow-up", "caret-down", "check", "copy", "desktop-tower", "dots-three", "gear-six", "laptop", "magnifying-glass", "pencil-simple", "plus", "sidebar-simple", "trash", "x"] { out.push((name.clone(), T2)) }
     for name in ["arrow-down", "check", "caret-right"] { out.push((name.clone(), T1)) }
     for name in ["caret-down", "caret-right"] { out.push((name.clone(), EDGE)) }
+    out.push(("caret-right", T2))
     for name in ["file", "file-text"] { out.push((name.clone(), T2)) }
     for name in ["browser", "square-split-horizontal", "terminal-window"] { out.push((name.clone(), T2)) }
     out.push(("archive", EDGE))

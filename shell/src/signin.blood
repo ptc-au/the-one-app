@@ -8,11 +8,11 @@ pub fn token_field() -> ui.Id { ui.key("root").child("sign-in").child("form").ch
 
 /// Whether text is an address and so no token.
 pub fn is_link(text: str) -> bool { let s = lower(text.trim()); s.starts_with("http://") || s.starts_with("https://") }
-pub const NOT_INVITE: str = "This is a link, not a sign-in token. An invite link has /invite?code= in it."
+pub const NOT_INVITE: str = "This isn't an invite or a sign-in link. Those have /invite?code= or /signin?code= in them."
 
 /// Why this can't be a token to use with this server. Empty when it can.
 pub fn token_problem(token: str, server: str) -> str {
-    if token.is_empty() { return "Paste your sign-in token first." }
+    if token.is_empty() { return "Paste a link or your sign-in token first." }
     if is_link(token) { return NOT_INVITE.clone() }
     // A token is a secret, so it never crosses a network in the clear.
     if !safe_for_secrets(server) { return "A token can only be sent over https. This server's address is $server" }
@@ -26,7 +26,7 @@ fn App.try_token(mut a: App) {
     if a.token_busy { return }
     let typed = a.token.text.clone()
     let where: str = match a.server_text { .Some(x) => x.clone(), .None => "" }
-    if a.take_invite(typed) || a.take_invite(where) { return }
+    if a.take_link(typed) || a.take_link(where) { return }
     let token = a.token.text.trim()
     let server = tidy_server(a.server_text ?? a.server)
     a.token_problem = if server.is_empty() { "That isn't the address of a server." } else { token_problem(token, server) }
@@ -39,10 +39,14 @@ fn App.try_token(mut a: App) {
 pub struct Joining { server: str, code: str, workspace: str = "", role: str = "", name: str = "", email: str = "" }
 
 /// The server and the code in an invite link, such as `https://one.example/invite?code=abc`.
-pub fn invite_in(text: str) -> Option<(str, str)> {
+pub fn invite_in(text: str) -> Option<(str, str)> { code_in(text, "/invite?") }
+/// The same for a link that signs in someone who has an account, such as `https://one.example/signin?code=abc`.
+pub fn signin_in(text: str) -> Option<(str, str)> { code_in(text, "/signin?") }
+
+fn code_in(text: str, page: str) -> Option<(str, str)> {
     let link = text.trim()
-    let at = link.find("/invite?") ?? return .None
-    let rest: str = link[at + "/invite?".len()..link.len()].clone()
+    let at = link.find(page) ?? return .None
+    let rest: str = link[at + page.len()..link.len()].clone()
     let server = tidy_server(link[0..at])
     if server.is_empty() { return .None }
     for part in rest.split("#")[0].split("&") {
@@ -55,8 +59,15 @@ pub fn invite_in(text: str) -> Option<(str, str)> {
     .None
 }
 
-/// Shows the invite that was pasted in a field, if that is one. Neither field keeps it.
-fn App.take_invite(mut a: App, text: str) -> bool {
+/// Shows the invite that was pasted in a field, or signs in with a sign-in link, if it is one. Neither field keeps it.
+fn App.take_link(mut a: App, text: str) -> bool {
+    if signin_in(text) is .Some((server, code)) {
+        a.token = Edit {}
+        a.server_text = .Some(server.clone())
+        a.token_problem = if safe_for_secrets(server) { "" } else { "A sign-in link can only be used over https. This server's address is $server" }
+        if a.token_problem.is_empty() && !a.token_busy { a.token_busy = true; a.todo.push(.Exchange { server, code }) }
+        return true
+    }
     let .Some((server, code)) = invite_in(text) else { return false }
     a.token = Edit {}
     a.server_text = .Some(server.clone())
@@ -67,6 +78,19 @@ fn App.take_invite(mut a: App, text: str) -> bool {
     a.todo.push(.LookInvite { server, code })
     true
 }
+
+/// Core gave a token for the code in a sign-in link, or says why not.
+pub fn App.exchanged(mut a: App, server: str, status: u64, text: str) {
+    a.token_busy = false
+    a.wants_keys = true
+    if status == 401 || status == 404 { a.token_problem = "This sign-in link was used already, or it has ended. Get a new one."; return }
+    if status < 200 || status >= 300 { a.token_problem = refusal(status, text); return }
+    let token = token_in(text)
+    if !token_problem(token, server).is_empty() { a.token_problem = "The server took the link but gave no sign-in token. Get a new link."; return }
+    a.token_busy = true
+    a.todo.push(.UseToken { server: server.clone(), token })
+}
+fn token_in(text: str) -> str { try { text_at(std.json.Value.parse(text)?, "token") } catch { _ => "" } }
 
 /// What Core says an invite is for.
 pub fn App.saw_invite(mut a: App, code: str, status: u64, text: str) {
@@ -99,7 +123,7 @@ pub fn App.joined(mut a: App, status: u64, text: str) {
         a.token_problem = if status == 404 { "This invite was used already, or it has ended. Ask for a new one." } else if status == 409 { "This email already has an account. Sign in with its token instead." } else { refusal(status, text) }
         return
     }
-    let token = match try { Option<std.json.Value>.Some(std.json.Value.parse(text)?) } catch { _ => .None } { .Some(v) => text_at(v, "token"), .None => "" }
+    let token = token_in(text)
     a.token_problem = token_problem(token, j.server)
     if !a.token_problem.is_empty() { a.token_problem = "The server took the invite but gave no sign-in token. Ask for a new invite."; return }
     a.token_busy = true
@@ -161,6 +185,11 @@ pub fn App.sign_off(mut a: App) {
     a.wants_keys = true
 }
 
+/// Whether a server runs on this computer.
+fn is_local(server: str) -> bool { for host in ["localhost", "127.0.0.1", "[::1]"] { for at in ["http://$host", "https://$host"] { if server == at || server.starts_with("$at:") { return true } } }; false }
+/// Where `one serve` leaves the token of its owner.
+const LOCAL_TOKEN: str = "The owner's token for a server on this computer is in ~/.local/share/one-v2/owner.token"
+
 /// The window while Core doesn't know who this is.
 fn sign_in(a: App, mut v: ui.View<Msg>) {
     let w = std.num.min(a.w - 40.0, 360.0)
@@ -168,13 +197,15 @@ fn sign_in(a: App, mut v: ui.View<Msg>) {
         v.col("form", ui.Box { w: px(w), h: .Hug, gap: 10.0 }) { mut v =>
             if a.joining is .Some(j) { join_form(a, mut v, j, w); return }
             say(mut v, "t", if a.signed_out { "Signed out" } else { "Sign in to the One App" }, T1, 15.0, SANS_SEMIBOLD)
+            prose(mut v, "hint", "Paste an invite link, a sign-in link or your sign-in token.", w, 13.0, SANS, T2)
+            secret_box(mut v, "token", "Link or token", "Link or token", a.token, w, a.keys == token_field(), .Token, FILL)
+            if !a.token_problem.is_empty() { prose(mut v, "problem", a.token_problem, w, 13.0, SANS, BAD) }
+            v.row("cap", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0 } }) { mut v => say(mut v, "t", "Server address", T2, 12.0) }
             v.stack("server", ui.Box { w: .Fill, h: px(32.0) }) { mut v =>
                 entry(mut v, "field", "Server address", a.server_text ?? a.server, 32.0, 13.0, FILL, 8.0) { move text => Msg.ServerText { text } }
                 v.on_key(.Enter, ui.Mods {}, .TokenDone)
             }
-            secret_box(mut v, "token", "Sign-in token", "Sign-in token", a.token, w, a.keys == token_field(), .Token, FILL)
-            prose(mut v, "hint", "Paste your sign-in token from the One App or an invite link", w, 12.0, SANS, T2)
-            if !a.token_problem.is_empty() { prose(mut v, "problem", a.token_problem, w, 13.0, SANS, BAD) }
+            if is_local(tidy_server(a.server_text ?? a.server)) { prose(mut v, "local", LOCAL_TOKEN, w, 12.0, SANS, T2) }
             v.row("go", ui.Box { w: .Fill, h: .Hug, justify: .End }) { mut v => button(mut v, "in", if a.token_busy { "Signing in" } else { "Sign in" }, .Main, .TokenDone) }
         }
     }
@@ -194,7 +225,7 @@ fn join_form(a: App, mut v: ui.View<Msg>, j: Joining, w: f32) {
     }
     if !a.token_problem.is_empty() { prose(mut v, "problem", a.token_problem, w, 13.0, SANS, BAD) }
     v.row("go", ui.Box { w: .Fill, h: .Hug, gap: 8.0, justify: .End }) { mut v => {
-        quiet(mut v, "off", "Use a token instead", .JoinOff)
+        quiet(mut v, "off", "Sign in instead", .JoinOff)
         button(mut v, "in", if a.token_busy { "Joining" } else { "Join" }, .Main, .JoinGo)
     } }
 }

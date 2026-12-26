@@ -16,6 +16,19 @@ pub fn App.has_site(a: App, t: Thing) -> bool {
     t.has_page() && (t.url.starts_with("https://") || t.url.starts_with("http://")) && (t.kind == "link" || !is_own(a, t.url))
 }
 
+/// What the icon that a page names itself goes by in `favicons`, where the others have the id of their Thing. Empty without one.
+pub fn tab_icon(url: str) -> str { if url.is_empty() { "" } else { "$TAB_ICON$url" } }
+const TAB_ICON: str = "icon:"
+/// Where the icon of a page is, when this is about one.
+pub fn page_icon(thing: str) -> Option<str> { if thing.starts_with(TAB_ICON) { .Some(thing[TAB_ICON.len()..thing.len()].clone()) } else { .None } }
+
+/// The address an icon is asked for with, while something still has it.
+fn App.icon_source(a: App, id: str) -> Option<str> {
+    if page_icon(id) is .Some(url) { return if a.web.any({ t => t.icon == url }) { .Some(url) } else { .None } }
+    let i = a.world.thing_ix(id)?
+    .Some(display_url(a.world.things[i].url))
+}
+
 pub fn App.favicon_of(a: App, thing: str) -> Option<ui.ImageId> {
     let .Some(i) = a.favicons.find_index({ x => x.thing == thing }) else { return .None }
     if a.favicons[i].image.is_none() { .None } else { .Some(a.favicons[i].image) }
@@ -25,7 +38,10 @@ pub fn App.favicon_of(a: App, thing: str) -> Option<ui.ImageId> {
 /// what the search found, the open workspace, and the rows of the sidebar that are in view.
 pub fn App.sites_shown(a: App) -> Vec<str> {
     let ids: Vec<str> = []
-    for p in a.areas[a.at].panes() { for t in p.tabs { if t.view is .Web { key } && a.web_ix(key) is .Some(i) { ids.push(a.thing_here(a.web[i])) } } }
+    for p in a.areas[a.at].panes() { for t in p.tabs { if t.view is .Web { key } && a.web_ix(key) is .Some(i) {
+        let id = a.thing_here(a.web[i])
+        ids.push(if a.world.thing_ix(id) is .Some(_) { id } else { tab_icon(a.web[i].icon) })
+    } } }
     if a.palette is .Some(p) {
         let all = a.found(p.query)
         let first = p.first(all.len())
@@ -36,7 +52,8 @@ pub fn App.sites_shown(a: App) -> Vec<str> {
     let out: Vec<str> = []
     for id in ids {
         if out.len() == FAVICONS { break }
-        if !out.contains(id) && a.world.thing_ix(id) is .Some(i) && a.has_site(a.world.things[i]) { out.push(id.clone()) }
+        if out.contains(id) { continue }
+        if page_icon(id).is_some() || (a.world.thing_ix(id) is .Some(i) && a.has_site(a.world.things[i])) { out.push(id.clone()) }
     }
     out
 }
@@ -44,8 +61,8 @@ pub fn App.sites_shown(a: App) -> Vec<str> {
 /// Marks the icons that show as used, and returns the next one to ask Core for: the Thing and its address. Only one is on
 /// its way at a time, because a site can be slow and the window doesn't wait for the rest of them when it closes.
 pub fn App.favicon_due(mut a: App) -> Option<(str, str)> {
-    // A Thing that is gone or links somewhere else needs its old icon no longer.
-    let old = [x.thing.clone() for x in a.favicons if !(a.world.thing_ix(x.thing) is .Some(i) && display_url(a.world.things[i].url) == x.url)]
+    // A Thing or page that is gone or links somewhere else needs its old icon no longer.
+    let old = [x.thing.clone() for x in a.favicons if !(a.icon_source(x.thing) is .Some(url) && url == x.url)]
     for x in a.favicons { if old.contains(x.thing) && !x.image.is_none() { a.todo.push(.DropImage { image: x.image }) } }
     a.favicons.retain({ x => !old.contains(x.thing) })
     let due: Option<(str, str)> = .None
@@ -54,7 +71,7 @@ pub fn App.favicon_due(mut a: App) -> Option<(str, str)> {
         if a.favicons.find_index({ x => x.thing == id }) is .Some(i) {
             a.favicons[i].used = a.favicon_turn
             if a.favicons[i].retry_at > 0 && a.now >= a.favicons[i].retry_at && due is .None { due = .Some((id.clone(), a.favicons[i].url.clone())) }
-        } else if due is .None && a.world.thing_ix(id) is .Some(i) { due = .Some((id.clone(), display_url(a.world.things[i].url))) }
+        } else if due is .None && a.icon_source(id) is .Some(url) { due = .Some((id.clone(), url)) }
     }
     if a.awaits_favicon() { .None } else { due }
 }

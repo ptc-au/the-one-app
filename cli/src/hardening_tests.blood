@@ -374,7 +374,7 @@ test "after a 12 MB reply the thread is idle, the queued prompt runs, and a fres
 
                     // Another agent doesn't know the conversation, and says so. It works in the same folder.
                     let _ = w.run(b.d, .ThreadTurn { thread_id: b.thread.clone(), driver: "acp:codex", prompt: "Switched" })?
-                    assert std.json.encode(ThreadLog.open(b.d, b.thread)?).contains("Starting a fresh acp:codex session on Box. The transcript above stays visible")
+                    assert std.json.encode(ThreadLog.open(b.d, b.thread)?).contains("Switched to acp:codex. This is a new acp:codex session, which gets the last messages from above")
                     let _ = w.run(b.d, .ThreadInterrupt { thread_id: b.thread.clone() })?
                     w.turns[0].stop_by_ms = 1
                     w.pump(b.d, 50)?
@@ -394,8 +394,8 @@ test "after a 12 MB reply the thread is idle, the queued prompt runs, and a fres
                         assert flush_now(d, b.thread)?
                     }
                     let now = shown(b.thread)?
-                    assert now.contains("user: On Second|system: Starting a fresh Claude session on Second. The transcript above stays visible, but the agent hasn't seen it.|assistant: quiet")
-                    assert now.contains("user: On Box|system: Going on with the Claude session that Box had. The agent hasn't seen what was said on other devices since.|assistant: quiet")
+                    assert now.contains("system: Starting a fresh Claude session on Second. The transcript above stays visible, but the agent hasn't seen it.|user: On Second|assistant: quiet")
+                    assert now.contains("system: Going on with the Claude session that Box had. The agent hasn't seen what was said on other devices since.|user: On Box|assistant: quiet")
                     let folders = std.sys.Fs.read_text("${b.root}/project/folders")?.trim().split("\n")
                     assert folders.len() == 4 && !folders.any({ f => f != folders[0] }) && folders[0].ends_with("/project")
 

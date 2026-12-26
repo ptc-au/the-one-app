@@ -22,7 +22,8 @@ pub struct ServerConfig {
     /// If it gave a client secret, that goes in `<data_dir>/oidc-client-secret`.
     pub oidc_issuer: str
     pub oidc_client_id: str
-    /// The network owner's email. The first start makes their account.
+    /// The network owner's email. The first start makes their account. With `""` it's the owner the network has already,
+    /// or `LOCAL_OWNER` in a new one.
     pub dev_user_email: str
 }
 

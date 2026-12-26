@@ -14,7 +14,7 @@ pub fn Thing.is_encrypted(t: Thing) -> bool { t.kind == "server-encrypted" || t.
 /// server's is for programs.
 pub fn Thing.has_page(t: Thing) -> bool { !t.url.is_empty() && !t.is_encrypted() && t.kind != "mcp-server" && t.kind != "repo" && t.kind != "terminal" }
 
-pub struct Member { workspace: str, name: str, kind: str, role: str, inherited: bool }
+pub struct Member { workspace: str, name: str, kind: str, role: str, inherited: bool, id: str = "" }
 pub struct Device { id: str, name: str, os: str, online: bool, fingerprint: str }
 pub struct Grant { id: str, device: str, subject: str, scope: str, status: str }
 /// One change a tool made to a file.
@@ -103,6 +103,8 @@ pub struct Thread {
     branch: str = "", active_helpers: u64 = 0
     /// Core says that this person can only read it.
     no_send: bool = false
+    /// Why, in Core's words.
+    no_send_why: str = ""
     /// Not sent yet: whether a new thread gets a git worktree of its own.
     worktree: bool = false
     updated_at: u64 = 0, started_at: u64 = 0, error: str = "", has_earlier: bool = false
@@ -205,7 +207,7 @@ fn read_thread(r: std.json.Value) -> Thread {
         id: text_at(r, "id"), workspace: text_at(r, "workspace"), title: text_at(r, "title"), private: flag_at(r, "private")
         driver: text_at(r, "driver"), device: text_at(r, "device"), status: text_at(r, "status"), cwd: text_at(r, "cwd")
         model: text_at(r, "model"), effort: text_at(r, "effort"), mode: mode_now(text_at(r, "mode")), old_mode: text_at(r, "mode") == OLD_PLAN
-        no_send: r.get_first_view("can_send") is .Some(x) && x.as_bool() == .Some(false)
+        no_send: r.get_first_view("can_send") is .Some(x) && x.as_bool() == .Some(false), no_send_why: text_at(r, "can_send_reason")
         branch: text_at(r, "branch"), active_helpers: count_at(r, "active_helpers")
         updated_at: count_at(r, "updated_at"), started_at: count_at(r, "turn_started_at"), error: text_at(r, "error"), has_earlier: flag_at(r, "has_earlier")
         closed_folder: match r.get_first_view("closed_folder") { .Some(x) => text_at(x, "folder"), .None => "" }
@@ -297,7 +299,7 @@ pub fn World.parse(text: str) -> World fails { Failure } {
         })
         members: each(v, "members", |r| Member {
             workspace: text_at(r, "workspace"), name: text_at(r, "name"), kind: text_at(r, "kind"), role: text_at(r, "role")
-            inherited: flag_at(r, "inherited")
+            inherited: flag_at(r, "inherited"), id: text_at(r, "id")
         })
         devices: each(v, "devices", |r| Device {
             id: text_at(r, "id"), name: text_at(r, "name"), os: text_at(r, "os"), online: flag_at(r, "online"), fingerprint: text_at(r, "fingerprint")

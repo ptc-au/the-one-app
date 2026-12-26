@@ -29,7 +29,7 @@ def _part(name, data): return struct.pack(">I", len(data)) + name + data + struc
 ICON = b"\x89PNG\r\n\x1a\n" + _part(b"IHDR", struct.pack(">IIBBBBB", 32, 32, 8, 2, 0, 0, 0)) + _part(b"IDAT", zlib.compress((b"\0" + bytes(PINK) * 32) * 32)) + _part(b"IEND", b"")
 snapshots = []  # when each was asked for, whether 304 was enough, and which thread it was for
 GOOD = "tok-good-1234"  # the token that Core takes in the part about signing in
-files = {"notes": "# Leave ideas\n\n- Two weeks in Tasmania"}  # the text of files, by Thing
+files = {"notes": "# Leave ideas\n\n- Two weeks in Tasmania", "grant-ts": "// Checks a grant.\nexport const check = (g: Grant) => g.owner !== \"\" && g.n >= 1;\n"}  # the text of files, by Thing
 SLOW_NEW = threading.Event()  # makes thread.new take a second
 now_ms = lambda: int(time.time() * 1000)
 for t in world["things"]: t["revision"] = 1
@@ -70,7 +70,7 @@ class Core(http.server.BaseHTTPRequestHandler):
 
     def locked(self):
         """Core doesn't know who asks."""
-        if self.path.split("?")[0] == "/api/auth/invite": return False
+        if self.path.split("?")[0] in ("/api/auth/invite", "/api/auth/exchange-code"): return False
         if PART != "signin" or not self.path.startswith("/api/") or self.headers.get("Authorization") == f"Bearer {GOOD}": return False
         self.rfile.read(int(self.headers.get("Content-Length") or 0))
         self.reply(401, json.dumps({"ok": False, "error": "sign in first"}).encode())
@@ -128,6 +128,13 @@ class Core(http.server.BaseHTTPRequestHandler):
         if self.path == "/api/auth/invite":
             actions.append({**body, "action": "JOIN"})
             return self.reply(200, json.dumps({"token": GOOD, "user": "u2"}).encode())
+        if self.path == "/api/auth/connect-code":
+            actions.append({"action": "CODE"})
+            at = f"http://127.0.0.1:{core.server_port}"
+            return self.reply(200, json.dumps({"ok": True, "code": "c0de42", "expires_in": 600, "device_command": f"one device --server {at} --code c0de42", "signin_link": f"{at}/signin?code=c0de42"}).encode())
+        if self.path == "/api/auth/exchange-code":
+            actions.append({**body, "action": "EXCHANGE"})
+            return self.reply(200, json.dumps({"ok": True, "token": GOOD, "user": {"id": "u1", "name": "Andre"}}).encode())
         if self.path != "/api/shell/action": return self.reply(404, b"{}")  # not the Shell: a port gets used again
         actions.append(body)
         if deny.is_set(): return self.reply(403, json.dumps({"ok": False, "error": "Viewers can't do that here."}).encode())
@@ -246,6 +253,9 @@ if PART == "bench":  # a checkout with something to commit and somewhere to push
 if PART == "rescue":  # three changed files, one of them new
     FOLDER = pathlib.Path(TMP, "code")
     FOLDER.mkdir()
+    assert FOLDER.resolve() != REPO.resolve(), "refusing to mutate real repo"
+    for th in world.get("threads", []):
+        if th.get("cwd") == str(REPO): th["cwd"] = str(FOLDER)
     git = lambda *a: subprocess.run(["git", *a], cwd=FOLDER, check=True, capture_output=True, text=True).stdout.strip()
     git("init", "-qb", "main"); git("config", "user.name", "t"); git("config", "user.email", "t@localhost")
     for name in ("a.ts", "b.ts"): (FOLDER / name).write_text("one()\n")
@@ -365,7 +375,7 @@ try:
 
     STOP = 1156  # always left of Send
     COPY, UNQUEUE, MORE = (1191, 600), (1189, 757), (565, 195)  # in a chat, once it is scrolled to its end
-    UNDO, AGENT, REVOKE = (1393, 75), (1390, 114), (1248, 232)
+    UNDO, AGENT, REVOKE = (1393, 75), (1390, 114), (1248, 188)
 
     def like(a, b): return len(a) == 3 and all(abs(p - q) <= 3 for p, q in zip(a, b))
     def is_focused(start, top=0): return like(pixel(start + 12, top + 22), SEL)
@@ -377,7 +387,6 @@ try:
     def away(): x("mousemove", 30, 895); time.sleep(.2)
     def white(start): return near(pixel(start + 20, 700), WHITE)
 
-    opened = [""]  # a workspace that is open with nothing in it
     unfolded = []  # the workspaces that show what is archived in them
     def put_away(w):
         """What is archived in a workspace, the last one first."""
@@ -391,12 +400,8 @@ try:
             out[id] = at + ROW // 2
             at += ROW
         shows = lambda t: t["type"] in ("repo", "agents-md", "agent-skill", "file") or t["url"] and t["type"] in ("link", "server-service")
-        def has(w):
-            """An empty workspace only has a row while it is open."""
-            return w["id"] == opened[0] or bool(put_away(w["id"])) or any(s["workspace"] == w["id"] for s in world["threads"]) or any(t["workspace"] == w["id"] and shows(t) for t in world["things"]) or any(c["parent"] == w["id"] and has(c) for c in world["workspaces"])
         def walk(w):
             nonlocal at
-            if not has(w): return
             if out: at += 20
             add(w["id"])
             threads = [s["id"] for s in sorted(world["threads"], key=lambda s: -s["updated_at"]) if s["workspace"] == w["id"]]
@@ -536,7 +541,7 @@ try:
         time.sleep(2)
         shot("crashed")
         check("a crashed page is gone", not white(HALF))
-        click(HALF + 54, 64)
+        click(HALF + 86, 64)
         check("and Reload brings it back", until(lambda: white(HALF)), pixel(HALF + 20, 700))
         before = len(hits)
         time.sleep(1)
@@ -673,6 +678,8 @@ try:
         time.sleep(.3)
         shot("workspace-hover")
         click(240, row("one"))
+        shot("new-thread-menu")
+        key("Down", "Return")
         time.sleep(1.5)
         got = sent("thread.new")
         check("the + in a workspace starts a thread there", [(a["id"], a["driver"], a["title"]) for a in got] == [("one", "claude-code", "New thread")], got)
@@ -803,7 +810,6 @@ try:
         got = sent("workspace.new")
         away()
         shot("made")
-        opened[0] = "made"
         check("a new workspace opens once it is there", [(a["id"], a["name"]) for a in got] == [("one", "Trips")] and is_lit("made"), got)
 
     if PART == "chat":
@@ -1045,6 +1051,14 @@ try:
         type_text("Receipts", enter=True)
         got = sent("thread.rename")
         check("a thread can be renamed in the rail, its old name picked", [(a["id"], a["title"]) for a in got] == [("s3", "Receipts")], got)
+        # A click anywhere else keeps the new name, as Enter does.
+        thread_menu("s3", 1)
+        type_text("All receipts")
+        shot("renaming")
+        click(95, row("builds"))
+        time.sleep(1)
+        got = sent("thread.rename")
+        check("a click elsewhere keeps the new name", [a["title"] for a in got] == ["Receipts", "All receipts"], got)
         thread_menu("s4", 4)
         time.sleep(1.5)
         shot("archived")
@@ -1078,13 +1092,27 @@ try:
         archived["repo"] = ("things", gone)
         world["archived_things"].append({"id": "repo", "title": gone["name"], "type_id": "repo", "workspace_id": "one", "archived_at": now_ms()})
         time.sleep(4)
+        # A click only shows it. Restoring takes the button or the menu.
+        go("repo")
+        time.sleep(1)
+        away()
+        shot("archived-thing")
+        check("a click on something archived doesn't restore it", not sent("thing.restore") and is_lit("repo"), sent("thing.restore"))
         x("mousemove", 95, row("repo"), "click", 3)
         time.sleep(.6)
         shot("archived-menu")
-        key("Down", "Return")
+        key("Down", "Down", "Return")  # Open is above Restore
         time.sleep(2)
         got = sent("thing.restore")
         check("a right click restores a Thing", [a["id"] for a in got] == ["repo"], got)
+
+        # A code file opens as code: its words have colours.
+        go("grant-ts")
+        time.sleep(1.5)
+        away()
+        shot("code-file")
+        check("a code file has colours", bool(find((159, 178, 232), START, BAR, 600, 200, 60)))
+        key("ctrl+w")
 
         # Search.
         key("ctrl+k")
@@ -1228,7 +1256,6 @@ try:
         for of in ("threads", "things", "widgets"): world[of].clear()
         time.sleep(4)
         shot("devices-none")
-        opened[0] = "one"  # the only empty one that is listed is the one that is open
         go("one")
         shot("fresh")
         x("windowsize", window, 1440, 900)
@@ -1360,7 +1387,6 @@ try:
         check("a workspace with only an archive has a row", bool(find((90, 90, 90), 12, row("archived-andre") - 8, 200, 16, 60)), rows())
         key("ctrl+k")
         type_text("Andre", enter=True)
-        opened[0] = "andre"
         time.sleep(.5)
         away()
         shot("archived-closed")
@@ -1872,6 +1898,7 @@ try:
         time.sleep(.6)
         away()
         shot("connect-a-computer")
+        check("a command with a code in it is asked for once", len(sent("CODE")) == 1, sent("CODE"))
         check("and the button goes to the devices", not is_lit("agents"))
 
     if PART == "signin":
@@ -1913,11 +1940,11 @@ try:
         key("Return")
         check("signing out works again", until(lambda: not token(), 6))
         time.sleep(.6)
-        click(720, 410)
+        click(720, 473)
         key("ctrl+a")
         type_text(f"localhost:{core.server_port}")
         shot("sign-in-server")
-        click(720, 452)
+        click(720, 400)
         type_text(GOOD, enter=True)
         saved = pathlib.Path(TMP, "server")
         check("the server can be typed, and is kept with its token", until(lambda: is_lit("s1") and saved.exists(), 6) and saved.read_text() == f"http://localhost:{core.server_port}" and "localhost" in token()[0].name, token())
@@ -1941,6 +1968,18 @@ try:
         subprocess.run(["pkill", "-f", f"xclip .*{TMP}"])
         check("a pasted invite signs in with a name and an email", until(lambda: is_dim(START) and bool(token()), 6) and [(a["code"], a["name"], a["email"]) for a in sent("JOIN")] == [("in-42", "Sam", "sam@example.com")], sent("JOIN"))
         shot("invite-joined")
+
+        # A link to sign in with needs nothing else.
+        key("ctrl+comma")
+        time.sleep(1)
+        click(1385, 268)  # Sign out
+        key("Return")
+        until(lambda: not token(), 6)
+        time.sleep(.6)
+        subprocess.run(["xclip", "-selection", "clipboard"], input=f"http://localhost:{core.server_port}/signin?code=si-42".encode(), **quiet)
+        key("ctrl+v")  # it signs in by itself
+        subprocess.run(["pkill", "-f", f"xclip .*{TMP}"])
+        check("a pasted sign-in link signs in", until(lambda: is_dim(START) and bool(token()), 6) and [a["code"] for a in sent("EXCHANGE")] == ["si-42"], sent("EXCHANGE"))
 
     if PART == "rescue":
         said = {s["id"]: s for s in world["threads"]}
@@ -2006,6 +2045,7 @@ try:
         key("ctrl+j")
 
         # Only the ticked files are committed, and one is put back once the person says yes.
+        assert FOLDER.resolve() != REPO.resolve(), "refusing to commit against real repo"
         go("s3")
         said["s3"].update(cwd=str(FOLDER), device="linux-box")
         time.sleep(3)

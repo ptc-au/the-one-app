@@ -77,11 +77,12 @@ fn Args.given_token(a: Args) -> str needs { std.sys.Env, std.sys.Fs } fails { Fa
     first_var(["ONE_TOKEN", "ONE_SERVER_TOKEN"]) ?? ""
 }
 
-/// The server, with the token given for it, then the one `one login` kept, then the one a server left on this computer.
+/// The server, with the token given for it, then the one kept for this device or by `one login`, then the one a server left
+/// on this computer.
 fn Args.server(a: Args) -> Server needs { std.sys.Env, std.sys.Fs } fails { Failure } {
     let url = a.server_url()?
     let token = a.given_token()?
-    if token.is_empty() { token = kept_token(url)? }
+    for dir in [a.device_dir("data-dir")?, usual_device_dir()] { if token.is_empty() { token = kept_token(dir, url)? } }
     if token.is_empty() {
         let missing = Failure { message: "no sign-in token for ${url}: run `one login --server ${url}` first, or pass --token or --token-file" }
         token = (std.sys.Fs.read_text(std.path.join(data_path(SERVER_DIR), OWNER_TOKEN)) ?? fail missing).trim()
@@ -91,9 +92,9 @@ fn Args.server(a: Args) -> Server needs { std.sys.Env, std.sys.Fs } fails { Fail
 
 /// Stops a device with a folder of its own, as tests have, from joining the live server on this computer by accident.
 fn Args.check_device_server(a: Args) needs { std.sys.Env, std.sys.Fs } fails { Failure } {
-    if !a.has("data-dir") || a.has("server") || a.has("token-file") || first_var(["ONE_SERVER", "ONE_SERVER_URL"]).is_some() { return }
+    if a.has("server") || a.has("token-file") || first_var(["ONE_SERVER", "ONE_SERVER_URL"]).is_some() { return }
     if a.device_dir("data-dir")? == full_path(data_path(DEVICE_DIR))? { return }
-    fail Failure { message: "with --data-dir, also say which server to use, with --server or ONE_SERVER" }
+    fail Failure { message: "with --data-dir or ONE_DATA_DIR, also say which server to use, with --server or ONE_SERVER" }
 }
 
 /// Whether nobody on the way can read what goes to `url`: https, this computer, or a Tailscale address,

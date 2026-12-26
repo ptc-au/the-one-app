@@ -1,0 +1,76 @@
+namespace one.core.server
+
+// Codes that sign someone in once: to connect another computer or phone of their own, or for a person the owner lets
+// back in. Only a code's hash is kept, and the first exchange uses it up.
+
+priv const CONNECT_CODE_MS: i64 = 600_000
+/// How many codes someone can have at once. The oldest makes room.
+priv const MAX_CODES: i64 = 16
+
+/// A new code that signs `user_id` in within `lasts_ms`.
+pub fn Core.new_code(mut c: Core, user_id: str, lasts_ms: i64) -> str needs { Base } fails { Fault } {
+    let code = one.core.crypto.random_hex(16)
+    let _ = c.write("DELETE FROM sign_in_codes WHERE expires_at <= ?", [bsqlite.OwnedVal.Int(now_ms())])?
+    let _ = c.write("INSERT INTO sign_in_codes(code_hash, user_id, expires_at) VALUES(?, ?, ?)", [text(hash_of(code)), text(user_id), bsqlite.OwnedVal.Int(now_ms() + lasts_ms)])?
+    let _ = c.write("DELETE FROM sign_in_codes WHERE user_id = ?1 AND rowid NOT IN (SELECT rowid FROM sign_in_codes WHERE user_id = ?1 ORDER BY rowid DESC LIMIT ?2)", [text(user_id), bsqlite.OwnedVal.Int(MAX_CODES)])?
+    code
+}
+
+/// Whose `code` it is, while it still works.
+pub fn Core.code_owner(mut c: Core, code: str) -> str needs { Base } fails { Fault } {
+    let found = c.rows("SELECT user_id FROM sign_in_codes WHERE code_hash = ? AND expires_at > ?", [text(hash_of(code)), bsqlite.OwnedVal.Int(now_ms())])?
+    if found.is_empty() { fail unauthorized("this code was used, or it has ended") }
+    cell(found[0], 0)
+}
+
+/// The address people reach this server at. `asked_at` is the one a request came in on.
+pub fn Core.address(c: Core, asked_at: str) -> str {
+    let own = c.memory.public_url.trim_matches("/")
+    if own.is_empty() { asked_at.clone() } else { own }
+}
+
+priv fn signin_link(address: str, code: str) -> str { "${address}/signin?code=${code}" }
+
+/// `POST /api/auth/connect-code`: a code for another computer or phone of whoever asks.
+pub fn Core.connect_code(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
+    let who = c.signed_in(req)?
+    need_person(who)?
+    let address = c.address(origin_of(req)?.text)
+    let code = c.new_code(who.user_id, CONNECT_CODE_MS)?
+    c.audit(who.caller, "auth.connect_code", who.user_id)?
+    json_ok("{\"ok\":true,\"code\":${quoted(code)},\"expires_in\":${CONNECT_CODE_MS / 1000},\"device_command\":${quoted("one device --server ${address} --code ${code}")},\"signin_link\":${quoted(signin_link(address, code))}}").with_header("Cache-Control", "no-store")
+}
+
+/// `POST /api/auth/exchange-code`: signs in whoever brings a code, on a sign-in of its own.
+pub fn Core.exchange_code(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
+    let code = need_text(body_object(req)?, "code")?
+    let user_id = c.code_owner(code)?
+    if c.write("DELETE FROM sign_in_codes WHERE code_hash = ?", [text(hash_of(code))])? != 1 { fail unauthorized("this code was used, or it has ended") }
+    let token = c.begin_session(user_id, "code", .None)?
+    json_ok("{\"ok\":true,\"token\":${quoted(token)},\"user\":${c.user_json(user_id)?}}").with_header("Cache-Control", "no-store")
+}
+
+/// `member.signin_link`: a link with which the network's owner lets someone who has an account back in.
+pub fn Core.member_signin_link(mut c: Core, who: Who, user_id: str, asked_at: str) -> http.Response needs { Base } fails { Fault } {
+    need_person(who)?
+    if !c.is_network_owner(who.caller)? { fail forbidden("only the network's owner can make a sign-in link for someone") }
+    let _ = try { c.store.get_user(user_id)? } catch { one.core.store.StoreError.NotFound => fail not_found("there is nobody with this id"), e => fail store_fault(e) }
+    let code = c.new_code(user_id, DAY_MS)?
+    c.audit(who.caller, "auth.signin_link", user_id)?
+    json_ok("{\"ok\":true,\"code\":${quoted(code)},\"signin_link\":${quoted(signin_link(c.address(asked_at), code))}}").with_header("Cache-Control", "no-store")
+}
+
+/// `GET /signin?code=`: says what to do with a sign-in link. Opening it doesn't use the code up, because chat apps open
+/// links to preview them.
+pub fn Core.signin_page(mut c: Core, req: http.Request) -> http.Response needs { Base } {
+    let code = query_value(req, "code") ?? ""
+    try {
+        let _ = c.code_owner(code)?
+        let link = signin_link(c.address(origin_of(req)?.text), code)
+        let (script, csp) = copy_script()
+        invite_html(200, "Sign in to the One App", "<p>Open the One App on this device, choose to sign in, and paste this link there.</p><code id=\"token\">${html_text(link)}</code><button id=\"copy\" type=\"button\" aria-live=\"polite\" hidden>Copy link</button><p class=\"warning\">The link works once. Keep it to yourself: whoever uses it is signed in as you.</p>${script}", csp)
+    } catch { Fault { status, message } => {
+        let more: str = if status == 401 { " Ask for a new link." } else { "" }
+        invite_html(if status == 401 { 404 } else { status }, "This link doesn't work", "<p>${html_text(sentence(message))}${more}</p>")
+    } }
+}

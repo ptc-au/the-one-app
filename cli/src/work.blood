@@ -217,8 +217,12 @@ fn Work.start_next(mut w: Work, d: Device, id: str) needs { Api, Hands } fails {
     while !s.waiting.is_empty() {
         let next = s.waiting[0].clone()
         s.waiting = s.waiting[1..s.waiting.len()].to_vec()
+        let earlier = s.carry_over(next.driver, next.text)
+        // Before the message, so that it stands on its own and not among what the agent does.
+        let news = session_news(d, s, next.driver, !earlier.is_empty(), has_moved)
+        if !news.is_empty() { s.add(d, .System, note_frame(news, now_ms())) }
         let seq = s.chain.next_seq
-        s.add(d, .User, note_frame(next.text, now_ms()))
+        s.add_prompt(d, next.text)
         s.is_running = true
         s.keep(d)?
         let folder: str = ""
@@ -226,10 +230,10 @@ fn Work.start_next(mut w: Work, d: Device, id: str) needs { Api, Hands } fails {
             let request = thread_request(d, id, next)?
             folder = request.cwd.clone()
             w.forget_allowed_unless(id, next.driver, request.mode)
-            let run = start_agent(d, mut s, next, request, has_moved)?
+            let run = start_agent(d, mut s, next, request, earlier)?
             w.places.insert(id.clone(), request.cwd.clone())
             if !w.marks.contains(thread_mark(d, id)) { w.marks.push(thread_mark(d, id)) }
-            w.turns.push_linear(Turn { thread_id: id.clone(), driver: next.driver.clone(), run: move run, said: Said {}, seq, approvals: [], questions: [], live: "", live_at: 0, stop_by_ms: 0, request })
+            w.turns.push_linear(Turn { thread_id: id.clone(), driver: next.driver.clone(), run: move run, said: Said { driver: next.driver.clone() }, seq, approvals: [], questions: [], live: "", live_at: 0, stop_by_ms: 0, request })
             return
         } catch { Failure { message } => message }
         s.add(d, .System, if !folder.is_empty() && d.is_closed(folder) { closed_folder_frame(problem, folder, d.policy_path(), now_ms()) } else { error_frame(problem, now_ms()) })
@@ -260,7 +264,7 @@ priv fn Work.pass_on(mut w: Work, d: Device, id: str, at: u64) -> bool needs { A
         if sent.is_some() {
             s.waiting = s.waiting[1..s.waiting.len()].to_vec()
             let seq = s.chain.next_seq
-            s.add(d, .User, note_frame(next.text, now_ms()))
+            s.add_prompt(d, next.text)
             // The settings can't be used, but the work in the background is fine.
             if asked is .Err(Failure { message }) { s.add(d, .System, error_frame(message, now_ms())) } else {
                 w.turns[at].seq = seq
@@ -279,6 +283,38 @@ priv fn Work.pass_on(mut w: Work, d: Device, id: str, at: u64) -> bool needs { A
     true
 }
 
+/// Puts a prompt in the transcript, and remembers what comes with it.
+fn ThreadLog.add_prompt(mut s: ThreadLog, d: Device, prompt: str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, one.core.crypto.Sodium } {
+    s.remember(s.chain.next_seq, "", prompt)
+    s.add(d, .User, note_frame(prompt, now_ms()))
+    for a in one.core.device_link.attached_to(prompt) {
+        let .File { path } = a else { continue }
+        let real = std.path.resolve(path) ?? continue
+        if is_attachment(real) && !s.attached.contains(real) { s.attached.push(real) }
+    }
+    if s.attached.len() > MAX_ATTACHED { s.attached = s.attached[s.attached.len() - MAX_ATTACHED..s.attached.len()].to_vec() }
+}
+
+/// The real path of the folder where the Shell on this computer keeps what people attach, for all threads together.
+priv fn attachments_dir() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let config = std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? home_path(".config")
+    try std.path.resolve(std.path.join(own_data_dir() ?? std.path.join(config, "one-shell"), "attachments"))
+}
+
+/// Whether `real`, a path without links, is inside that folder.
+priv fn is_attachment(real: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    attachments_dir() is .Some(dir) && std.path.is_under_in(std.path.host_flavor(), real, dir)
+}
+
+/// Whether an agent asks to read a file that somebody attached in its own thread. Whoever attached it wants it read.
+fn ThreadLog.reads_attachment(s: ThreadLog, tool: str, input_json: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    if tool != "Read" { return false }
+    let path = text_at(std.json.Value.parse(input_json) ?? return false, "file_path")
+    if !std.path.is_abs(path) { return false }
+    let real = std.path.resolve(path) ?? return false
+    is_attachment(real) && s.attached.contains(real)
+}
+
 /// What a thread's settings ask for now, in a folder this device has.
 priv fn thread_request(d: Device, id: str, p: Prompt) -> one.core.device_link.DriverRequest needs { Api } fails { Failure } {
     let request = agent_request(d, thing_config(id)?, p)?
@@ -288,7 +324,7 @@ priv fn thread_request(d: Device, id: str, p: Prompt) -> one.core.device_link.Dr
 
 /// A prompt for the agent, with the pictures that are attached to it. A file that is no picture, or that can't be read, is
 /// only named in the text, and the agent opens it itself.
-fn Device.with_pictures(d: Device, prompt: str) -> (str, Vec<one.core.device_link.Picture>) needs { Api, std.os.Libc, std.sys.Fs } {
+fn Device.with_pictures(d: Device, prompt: str) -> (str, Vec<one.core.device_link.Picture>) needs { Api, std.os.Libc, std.sys.Env, std.sys.Fs } {
     let (text, out, size) = (prompt.clone(), Vec.new<one.core.device_link.Picture>(), 0u64)
     for a in one.core.device_link.attached_to(prompt) {
         let found = match a { .File { path } => d.picture_at(path), .Thing { id, .. } => picture_on_server(id) }
@@ -303,9 +339,10 @@ fn Device.with_pictures(d: Device, prompt: str) -> (str, Vec<one.core.device_lin
 
 /// The picture in a file on this device. Whoever sent the prompt picked it, so any folder will do, except those with keys
 /// or sign-ins.
-priv fn Device.picture_at(d: Device, path: str) -> Option<one.core.device_link.Picture> needs { std.os.Libc, std.sys.Fs } {
+priv fn Device.picture_at(d: Device, path: str) -> Option<one.core.device_link.Picture> needs { std.os.Libc, std.sys.Env, std.sys.Fs } {
     let folder = std.path.resolve(std.path.parent(path) ?? return .None) ?? return .None
-    if (try d.check_not_secret(folder)) is .Err(_) { return .None }
+    // With `ONE_DATA_DIR` the Shell's folder for them is beside this device's keys.
+    if !is_attachment(std.path.join(folder, "file")) && (try d.check_not_secret(folder)) is .Err(_) { return .None }
     let there = one.core.device_link.HostPolicy { programs: [], roots: [folder.clone()], worktree_dir: "" }
     one.core.device_link.picture_at(there, std.path.join(folder, std.path.file_name(path) ?? return .None))
 }
@@ -322,14 +359,17 @@ priv fn agent_name(driver: str) -> str {
     match driver { "claude" | "claude-code" => "Claude", "codex" => "Codex", "opencode" => "OpenCode", "antigravity" => "Antigravity", _ => driver.clone() }
 }
 
-/// What the agent of the next turn doesn't know, though people see it above, or `""` when it knows everything.
-fn missing_memory(d: Device, s: ThreadLog, driver: str, has_moved: bool) -> str {
+/// What people should know of the next turn's agent: that it's another one, or doesn't know all that they see above. `""`
+/// when it goes on as before. `gets_earlier` is whether the last messages go along.
+fn session_news(d: Device, s: ThreadLog, driver: str, gets_earlier: bool, has_moved: bool) -> str {
     let (agent, device) = (agent_name(driver), if d.name.is_empty() { "this device" } else { d.name.clone() })
-    if s.native_id.is_empty() || s.native_driver != driver {
+    if s.driver_sessions.lookup(driver) is .None {
         // A thread that is new here and to the server has nothing to miss.
         if s.native_driver.is_empty() && s.began_at == 0 { return "" }
+        if gets_earlier { return "${if s.native_driver == driver { "" } else { "Switched to ${agent}. " }}This is a new ${agent} session, which gets the last messages from above but not the whole transcript." }
         return "Starting a fresh ${agent} session on ${device}. The transcript above stays visible, but the agent hasn't seen it."
     }
+    if s.native_driver != driver && !has_moved { return "Switched back to ${agent}, which goes on with its own session${if gets_earlier { " and gets what was said since" } else { "" }}." }
     if has_moved { "Going on with the ${agent} session that ${device} had. The agent hasn't seen what was said on other devices since." } else { "" }
 }
 
@@ -341,17 +381,15 @@ priv fn thread_mcp(d: Device, id: str) -> Option<one.core.device_link.McpServer>
     .Some(one.core.device_link.McpServer { name: "one", url: "${d.server}/mcp", token })
 }
 
-priv fn start_agent(d: Device, mut s: ThreadLog, p: Prompt, asked: one.core.device_link.DriverRequest, has_moved: bool) -> one.core.device_link.DriverRun needs { Api, Hands } fails { Failure } {
+priv fn start_agent(d: Device, mut s: ThreadLog, p: Prompt, asked: one.core.device_link.DriverRequest, earlier: str) -> one.core.device_link.DriverRun needs { Api, Hands } fails { Failure } {
     let request = asked.clone()
     let here = d.in_folder(request.cwd)?
     request.mark = thread_mark(d, s.chain.thread_id)
     let (text, pictures) = d.with_pictures(p.text)
-    request.prompt = text
+    request.prompt = "${earlier}${text}"
     request.pictures = pictures
-    let is_first = s.native_id.is_empty() || s.native_driver != p.driver
-    if !is_first { request.resume_id = .Some(s.native_id.clone()) }
-    let missing = missing_memory(d, s, p.driver, has_moved)
-    if !missing.is_empty() { s.add(d, .System, note_frame(missing, now_ms())) }
+    request.resume_id = s.driver_sessions.lookup(p.driver)
+    let is_first = request.resume_id.is_none()
     let context = read_context(d, s.chain.thread_id, is_first)
     context.write_files(here, request.cwd, s.chain.thread_id)
     // An agent keeps these with its thread, and takes no others when it goes on with one.
@@ -510,12 +548,13 @@ priv fn Work.settle(mut w: Work, d: Device, mut s: ThreadLog, at: u64) needs { s
 }
 
 /// Keeps track of what the agent waits for. False for an event that nobody needs to see.
-priv fn Work.note_approval(mut w: Work, at: u64, event: one.core.device_link.DriverEvent) -> bool {
+priv fn Work.note_approval(mut w: Work, s: ThreadLog, at: u64, event: one.core.device_link.DriverEvent) -> bool needs { std.sys.Env, std.sys.Fs } {
     match event {
-        .ApprovalRequest { request_id, tool, .. } => {
+        .ApprovalRequest { request_id, tool, input_json, .. } => {
             // The turn is ending, so nobody can answer any more.
             if w.turns[at].stop_by_ms > 0 { return false }
-            if w.allowed.get_view(w.turns[at].thread_id) is .Some(a) && a.tools.contains(tool) {
+            let is_allowed = w.allowed.get_view(w.turns[at].thread_id) is .Some(a) && a.tools.contains(tool)
+            if is_allowed || s.reads_attachment(tool, input_json) {
                 let sent: Option<()> = try w.turns[at].run.answer_approval(request_id, true)
                 if sent.is_some() { return false }
             }
@@ -603,17 +642,17 @@ fn Work.pump(mut w: Work, d: Device, ms: u64) needs { Api, Hands } fails { Failu
         let s = ThreadLog.open(d, w.turns[i].thread_id)?
         for e in got {
             if e is .Catalog { models_json } { w.offer_models(d, w.turns[i].driver.clone(), models_json)? }
-            if !w.note_approval(i, e) { continue }
+            if !w.note_approval(s, i, e) { continue }
             // After its reply an agent may stay for its background work.
             if e is .Error { .. } || (e is .Done { .. } && (was_stopped || w.turns[i].run.is_finished())) { is_over = true }
             if e is .Error { message } {
                 is_clean = false
                 // Going on with it would only fail again.
-                if message.contains("No conversation found") { s.native_id = "" }
+                if message.contains("No conversation found") { s.forget_session(w.turns[i].driver) }
             }
             // Known from the start, so a turn that never ends can still be gone on with.
             let known = match e { .Started { native_id } => native_id.clone(), .Done { resume_id } => resume_id.clone(), _ => "" }
-            if !known.is_empty() { s.native_id = known; s.native_driver = w.turns[i].driver.clone() }
+            if !known.is_empty() { s.keep_session(w.turns[i].driver, known, w.turns[i].seq) }
             s.record(d, mut w.turns[i].said, e, w.turns[i].seq, now_ms(), was_stopped)
             match e {
                 .ApprovalRequest { .. } | .QuestionRequest { .. } => s.is_running = true,

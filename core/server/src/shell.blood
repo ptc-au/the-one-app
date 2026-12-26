@@ -160,8 +160,8 @@ pub fn Core.snapshot_json(mut c: Core, who: Who, active: Option<str>, asked_at: 
     let invites: Vec<str> = []
     let named: Vec<str> = []
     let roles = try { one.core.world.visible_roles(mut c.store, who.caller)? } catch { e => fail store_fault(e) }
-    // Whether a device only takes messages from someone else, by its name or id.
-    let of_others: Map<str, bool> = Map.new()
+    // Why a device doesn't take this person's messages, or `""`, by its name or id.
+    let refusals: Map<str, str> = Map.new()
     for n in all {
         let role = roles.lookup(n.id) ?? .None
         // Someone may see a Thing or thread without the workspace it's in. Then that one gets a name, and nothing else. The
@@ -176,10 +176,12 @@ pub fn Core.snapshot_json(mut c: Core, who: Who, active: Option<str>, asked_at: 
         }
         if n.is_workspace && c.is_thread(n) {
             let device = text_or(n.config(), "device", "")
-            if of_others.lookup(device) is .None { of_others.insert(device.clone(), c.owner_of(who.user_id, device)? == .SomeoneElse) }
+            if refusals.lookup(device) is .None { refusals.insert(device.clone(), c.device_refusal(who.user_id, device)?) }
             // What `send_from_shell` asks for.
-            let can_send = !(who.caller is .Agent { .. }) && role >= .Editor && !(of_others.lookup(device) ?? true)
-            threads.push(c.thread_json(n, all, role, can_send, if active is .Some(id) && id != n.id { PREVIEW_MESSAGES } else { MAX_MESSAGES })?)
+            let no_send = if who.caller is .Agent { .. } { "Only a person can send messages here" }
+                else if role < .Editor { "Read only: you have ${capitalized(role.name())} access" }
+                else { refusals.lookup(device) ?? "" }
+            threads.push(c.thread_json(n, all, role, no_send, if active is .Some(id) && id != n.id { PREVIEW_MESSAGES } else { MAX_MESSAGES })?)
             for m in c.members_json(n.id)? { members.push(m.clone()) }
             continue
         }
@@ -216,8 +218,7 @@ pub fn Core.snapshot_json(mut c: Core, who: Who, active: Option<str>, asked_at: 
     }
     let user = try { c.store.get_user(who.user_id)? } catch { e => fail store_fault(e) }
     let (devices, grants) = c.devices_json(who)?
-    let own_url = c.memory.public_url.trim_matches("/")
-    let server = if own_url.is_empty() { asked_at.clone() } else { own_url }
+    let server = c.address(asked_at)
     // Only this computer can use a loopback address, and there the token of the owner this server started with is in a file
     // that `one` finds. Anyone else, another owner too, and any other computer has to sign in first.
     let is_dev_owner = user.email == std.text.lower(c.cfg.dev_user_email) && !(who.caller is .Agent { .. })
@@ -328,7 +329,8 @@ pub fn Core.members_json(mut c: Core, id: str) -> Vec<str> needs { std.sys.Fs } 
             if seen.contains(r.party) { continue }
             seen.push(r.party.clone())
             let (name, kind) = c.party_name(r.party)?
-            out.push("{\"workspace\":${quoted(id)},\"name\":${quoted(name)},\"kind\":${quoted(kind)},\"role\":${quoted(r.role)},\"inherited\":${here != id}}")
+            let party_id = match r.party { .User { id } | .Group { id } => id.clone() }
+            out.push("{\"id\":${quoted(party_id)},\"workspace\":${quoted(id)},\"name\":${quoted(name)},\"kind\":${quoted(kind)},\"role\":${quoted(r.role)},\"inherited\":${here != id}}")
         }
         at = if w.is_private { .None } else { w.parent_id.clone() }
     }
@@ -375,11 +377,16 @@ pub fn Core.devices_json(mut c: Core, who: Who) -> (Vec<str>, Vec<str>) needs { 
 // --- Actions ---
 
 /// `POST /api/shell/action`.
-priv fn shell_action(app: AppServer, who: Who, body: std.json.Value) -> http.Response needs { Hosted } fails { Fault } {
+priv fn shell_action(app: AppServer, who: Who, req: http.Request) -> http.Response needs { Hosted } fails { Fault } {
+    let body = body_object(req)?
     let action = need_text(body, "action")?
     let id = need_text(body, "id")?
     match action {
-        "repo.commit" | "repo.write" | "repo.discard" | "repo.checkout" | "worktree.remove" => return change_repo(app, who, action, id, body)?,
+        "repo.commit" | "repo.write" | "repo.discard" | "repo.checkout" | "repo.push" | "worktree.remove" => return change_repo(app, who, action, id, body)?,
+        "member.signin_link" => {
+            let asked_at = origin_of(req)?.text
+            return app.with_core(|mut c: Core| -> http.Response { c.member_signin_link(who, id, asked_at)? })?
+        },
         "device.allow_folder" => return allow_folder(app, who, id, body)?,
         "thread.new" | "workspace.new" | "thing.new" => {
             let made = if action == "thread.new" && (bool_at(body, "worktree") ?? false) { new_thread_in_worktree(app, who, id, body)? } else { app.with_core(|mut c: Core| -> str {

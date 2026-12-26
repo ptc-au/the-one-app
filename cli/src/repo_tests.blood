@@ -31,6 +31,7 @@ test "a repo's changes and files are shown, and nothing from outside it or that 
         let diff = text_at(changes, "diff")
         assert bool_at(changes, "ok") && text_at(changes, "branch") == "main"
         assert diff.contains("+two") && diff.contains("b/src/b ü.txt") && diff.contains("+new") && !diff.contains("KEY=1")
+        assert int_at(changes, "ahead") == 0 && int_at(changes, "behind") == 0 && !bool_at(changes, "has_upstream") && changes.get_first_view("has_upstream").is_some()
         // The repo's own index has no new files, and the copy is gone.
         sh(app, "test -z \"$$(git diff --cached --name-only)\" && git status --porcelain | grep -q '^?? src/bin' && ! ls ../../device | grep index-")?
 
@@ -95,6 +96,45 @@ test "the owner saves, commits, pushes and gets worktrees, and hears why when so
         assert text_at(parse_json(w.run_request(d, ask_repo("repo.changes", there, "")?)?, "changes")?, "branch") == "one/fix-1a"
         for name in ["fix-1a", "../x", "", "-x"] { assert !refusal(try w.run_request(d, ask_repo("repo.worktree", app, "\"name\":${quoted(name)},\"branch\":\"one/fix-1a\"")?)).starts_with("it ran") }
     }
+}
+
+test "a push sends what's committed, and the changes say how far the branch is from its upstream" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, one.core.crypto.Sodium } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (d, app) = (repo_device(tmp.path())?, "${tmp.path()}/code/app")
+        let w = Work.new()
+        defer Work.stop(move w)
+        let commit: str = "git -c core.hooksPath=/dev/null commit --allow-empty -qm"
+
+        // Without an upstream it makes one.
+        assert w.run_request(d, ask_repo("repo.push", app, "")?)? == "{\"ok\":true,\"branch\":\"main\"}"
+        sh(app, "test \"$$(git rev-parse origin/main)\" = \"$$(git rev-parse HEAD)\" && test \"$$(git -C ../../hub.git log -1 --format=%s main)\" = first && ! test -e ran")?
+        assert distance(mut w, d, app)? == "0 0 true"
+        // Somebody else pushed two, and there are three here.
+        sh(tmp.path(), "git clone -q hub.git other && cd other && git config user.name Lee && git config user.email lee@example.com && ${commit} a && ${commit} b && git push -q")?
+        sh(app, "for n in 1 2 3; do ${commit} $$n; done; git fetch -q")?
+        assert distance(mut w, d, app)? == "3 2 true"
+        assert refusal(try w.run_request(d, ask_repo("repo.push", app, "")?)).contains("rejected")
+        sh(app, "git -c core.hooksPath=/dev/null rebase -q --autostash origin/main")?
+        assert distance(mut w, d, app)? == "3 0 true"
+        assert w.run_request(d, ask_repo("repo.push", app, "")?)?.contains("\"ok\":true")
+        assert distance(mut w, d, app)? == "0 0 true"
+        // A branch that began at another one's upstream goes to a place of its own.
+        sh(app, "git switch -q -c fix/two --track origin/main && ${commit} two")?
+        assert distance(mut w, d, app)? == "1 0 true" && w.run_request(d, ask_repo("repo.push", app, "")?)?.contains("fix/two")
+        sh(tmp.path(), "test \"$$(git -C hub.git log -1 --format=%s fix/two)\" = two && test \"$$(git -C hub.git log -1 --format=%s main)\" = 3")?
+        sh(app, "git switch -q --detach")?
+        assert refusal(try w.run_request(d, ask_repo("repo.push", app, "")?)).contains("no branch is checked out")
+        assert distance(mut w, d, app)? == "0 0 false"
+    }
+}
+
+/// What `repo.changes` says of the branch: ahead, behind and whether it has an upstream.
+priv fn distance(mut w: Work, d: Device, cwd: str) -> str needs { Hands } fails { Failure } {
+    let said = parse_json(w.run_request(d, ask_repo("repo.changes", cwd, "")?)?, "changes")?
+    "${int_at(said, "ahead")} ${int_at(said, "behind")} ${bool_at(said, "has_upstream")}"
 }
 
 test "branches are listed, switched and made, and a worktree goes away once it's safe" {
@@ -242,8 +282,13 @@ test "what signs on this computer finds a device in another folder, unless there
         // Somebody who sets ONE_DATA_DIR keeps things apart.
         provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", home.clone()), ("ONE_DATA_DIR", elsewhere.clone())])?) } {
             note_device_dir(elsewhere)?
-            assert plain.device_dir("device-dir")? == usual
+            assert plain.device_dir("device-dir")? == elsewhere && plain.device_dir("data-dir")? == elsewhere && usual_device_dir() == elsewhere
+            assert Args.parse(["--data-dir", home.clone()], ["data-dir"], [])?.device_dir("data-dir")? == home
+            // It says nothing to those who don't.
+            assert !std.sys.Fs.exists("${usual}${DEVICE_DIR_NOTE}")?
         }
+        // Empty counts as not set.
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", home.clone()), ("ONE_DATA_DIR", "")])?) } { assert plain.device_dir("data-dir")? == usual }
         provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", home.clone())])?) } {
             note_device_dir(elsewhere)?
             assert plain.device_dir("device-dir")? == elsewhere

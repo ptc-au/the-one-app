@@ -6,9 +6,11 @@ const USAGE: str = "one: the One App
 Run things
   one serve                         Run the server
       --host 127.0.0.1  --port 8780  --data-dir DIR  --plugins ./plugins  --things ./things
-      --dev-email EMAIL  --oidc-issuer URL  --oidc-client-id ID
+      --dev-email EMAIL             The owner's email. Without it, whoever owns the data folder's network already
+      --oidc-issuer URL  --oidc-client-id ID
   one device [run]                  Put this device online and run its commands
       --name NAME  --data-dir DIR  --helpers-dir DIR  --once
+      --code CODE                   Sign in with the code from the One App, once. The device keeps the sign-in
       --allow-shell-prompts         Also take its owner's prompts and plugins' calls from a server elsewhere
 
 Devices
@@ -49,7 +51,8 @@ Moving
 
 Commands that talk to a server take --server URL, --token TOKEN and --token-file FILE, or ONE_SERVER and
 ONE_TOKEN (ONE_SERVER_URL and ONE_SERVER_TOKEN work too). Without them they use http://127.0.0.1:8780, and the token from `one login` or the one its
-server left on this computer."
+server left on this computer.
+A device keeps its files in ~/.local/share/one-v2-device, or in ONE_DATA_DIR when that is set."
 
 /// Everything the commands use, except the way to the server.
 priv bundle System = {
@@ -87,7 +90,7 @@ priv struct Command { name: str, most: u64 = 0, values: str = "", switches: str 
 /// Every command but `serve`, which has no server to talk to. The name of a group alone is what the group does without
 /// a second word.
 priv fn commands() -> Vec<Command> {
-    let run = Command { name: "device", values: "name data-dir helpers-dir", switches: "once allow-shell-prompts" }
+    let run = Command { name: "device", values: "name data-dir helpers-dir code", switches: "once allow-shell-prompts" }
     [
         Command { name: "device run", ..run.clone() },
         run,
@@ -160,7 +163,7 @@ priv fn run_command(name: str, line: Vec<str>) needs { System } fails { Failure 
     // `Args.server_url` makes sure that plain http stays on this computer or inside Tailscale.
     provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
         if a.command == "login" { return login(a)? }
-        let s = a.server()?
+        let s = match a.get("code") { .Some(code) => a.sign_in_with_code(code)?, .None => a.server()? }
         provide { LiveApi(s.url.clone(), s.token) } { run_online(a, s.url)? }
     }
 }
@@ -242,7 +245,7 @@ priv fn serve(line: Vec<str>) needs { System } fails { Failure } {
     let cfg = one.core.server.ServerConfig {
         host: a.get("host") ?? "127.0.0.1", port: number.to_u16(), data_dir
         plugins_dir: full_path(a.get("plugins") ?? "./plugins")?, things_dir: full_path(a.get("things") ?? "./things")?
-        oidc_issuer: a.get("oidc-issuer") ?? "", oidc_client_id: a.get("oidc-client-id") ?? "", dev_user_email: a.get("dev-email") ?? "andre@drevan.dev"
+        oidc_issuer: a.get("oidc-issuer") ?? "", oidc_client_id: a.get("oidc-client-id") ?? "", dev_user_email: a.get("dev-email") ?? ""
     }
     // The icons of websites have a client for public addresses and one for this server's own.
     provide { http.Client.Reactor(one.core.server.OWN_ICONS) } { provide { one.core.server.IconSite.Own } {

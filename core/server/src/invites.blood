@@ -25,8 +25,8 @@ details form{margin-top:12px}
 code{display:block;margin:0 0 12px;padding:12px;border:1px solid #2e2e2e;border-radius:8px;color:#ededed;font:13px/1.5 ui-monospace,monospace;overflow-wrap:anywhere;user-select:all}
 .warning{margin:16px 0 0;color:#ededed}"
 
-/// Copies the token. Without https a browser has no `navigator.clipboard`, so then the text is selected and copied.
-priv const COPY_SCRIPT: str = "const b=document.getElementById('copy'),t=document.getElementById('token');b.hidden=false;b.onclick=async()=>{let ok=true;try{await navigator.clipboard.writeText(t.textContent)}catch{getSelection().selectAllChildren(t);ok=document.execCommand('copy')}b.textContent=ok?'Copied':'Copy the selected token yourself'}"
+/// Copies what's in `#token`. Without https a browser has no `navigator.clipboard`, so then the text is selected and copied.
+priv const COPY_SCRIPT: str = "const b=document.getElementById('copy'),t=document.getElementById('token');b.hidden=false;b.onclick=async()=>{let ok=true;try{await navigator.clipboard.writeText(t.textContent)}catch{getSelection().selectAllChildren(t);ok=document.execCommand('copy')}b.textContent=ok?'Copied':'Copy the selected text yourself'}"
 
 /// `text` for HTML, between tags or in a quoted attribute.
 priv fn html_text(text: str) -> str {
@@ -130,14 +130,20 @@ pub fn Core.accept_on_page(mut c: Core, req: http.Request) -> http.Response need
     } catch { Fault { status, message } => invite_problem(Fault { status, message }) }
 }
 
-/// What someone sees once they're in. The token is theirs, and the only way in for an app that can't open the sign-in
-/// provider. It's folded away, because others may be looking on.
 /// What someone sees who joined where no provider signs people in: the token is their only way in, and it's shown once.
 priv fn joined_with_token_page(workspace: str, token: str) -> http.Response needs { one.core.crypto.Sodium } {
-    let hash = std.enc.base64_str(one.core.crypto.sha256(std.bytes.of_str(COPY_SCRIPT)), .Standard)
-    invite_html(200, "You've joined ${workspace}", "<p>Copy your sign-in token and paste it into the One App's sign-in screen.</p><code id=\"token\">${html_text(token)}</code><button id=\"copy\" type=\"button\" aria-live=\"polite\" hidden>Copy token</button><p class=\"warning\">Don't close this tab before you've copied it. You won't see it again. Keep it to yourself: whoever has it is signed in as you.</p><script>${COPY_SCRIPT}</script>", "; script-src 'sha256-${hash}'")
+    let (script, csp) = copy_script()
+    invite_html(200, "You've joined ${workspace}", "<p>Copy your sign-in token and paste it into the One App's sign-in screen.</p><code id=\"token\">${html_text(token)}</code><button id=\"copy\" type=\"button\" aria-live=\"polite\" hidden>Copy token</button><p class=\"warning\">Don't close this tab before you've copied it. You won't see it again. Keep it to yourself: whoever has it is signed in as you.</p>${script}", csp)
 }
 
+/// `COPY_SCRIPT` as HTML, and what lets a page run it.
+priv fn copy_script() -> (str, str) needs { one.core.crypto.Sodium } {
+    let hash = std.enc.base64_str(one.core.crypto.sha256(std.bytes.of_str(COPY_SCRIPT)), .Standard)
+    ("<script>${COPY_SCRIPT}</script>", "; script-src 'sha256-${hash}'")
+}
+
+/// What someone sees once they're in. The token is theirs, and the only way in for an app that can't open the sign-in
+/// provider. It's folded away, because others may be looking on.
 priv fn joined_page(workspace: str, token: str) -> http.Response {
     invite_html(200, "You've joined ${workspace}", "<p>You can close this tab and open the One App.</p><details><summary>Show my sign-in token</summary><p>The One App may ask for it. Keep it to yourself: whoever has it is signed in as you.</p><code>${html_text(token)}</code></details>")
 }

@@ -618,7 +618,7 @@ test "one login keeps a sign-in for its own server only, and the other commands 
                 std.sys.Stdio.Capture.feed_text("bad\n")
                 assert (try login(a)) is .Err(Failure { message }) && message.contains("doesn't take this sign-in token")
                 assert (try login(a)) is .Err(Failure { message }) && message.contains("no sign-in token was given")
-                assert kept_token("https://one.example.com")?.is_empty()
+                assert kept_token(usual_device_dir(), "https://one.example.com")?.is_empty()
             }
             provide { http.Client.Stub(move taken) } {
                 std.sys.Stdio.Capture.feed_text(" t1 \n")
@@ -632,6 +632,34 @@ test "one login keeps a sign-in for its own server only, and the other commands 
             assert (try parse_command("device", ["--server", "https://other.example.com"])?.server()) is .Err(_)
             assert std.sys.Fs.stat("${tmp.path()}/.local/share/${DEVICE_DIR}/${LOGINS_FILE}")?.mode & 0o777 == 0o600
         }
+    }
+}
+
+test "a device signs in with a code, and starts again with the sign-in it kept" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let own = "${tmp.path()}/own"
+        let at = http.StubMatch.Prefix { prefix: "/api/auth/exchange-code" }
+        let works = http.ClientStubConfig.empty().with_route(http.StubRoute.text(.Post, at.clone(), 200, "{\"ok\":true,\"token\":\"t1\"}"))
+        let used = http.ClientStubConfig.empty().with_route(http.StubRoute.text(.Post, at, 401, "{\"error\":\"this code was used, or it has ended\"}"))
+        let url: str = "https://one.example.com"
+        let line: Vec<str> = ["--server", url.clone(), "--code", "abc"]
+        let set: Vec<(str, str)> = [("HOME", tmp.path().clone()), ("ONE_DATA_DIR", own.clone())]
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from(set)?), std.sys.Stdio.Capture } {
+            let a = parse_command("device", line)?
+            provide { http.Client.Stub(used.clone()) } { assert (try a.sign_in_with_code("abc")) is .Err(Failure { message }) && message.contains("Get a new code") }
+            provide { http.Client.Stub(move works) } { assert a.sign_in_with_code("abc")?.token == "t1" }
+            assert kept_token(own, url)? == "t1" && std.sys.Fs.stat("${own}/${LOGINS_FILE}")?.mode & 0o777 == 0o600
+            assert !(std.sys.Fs.exists("${tmp.path()}/.local")?)
+            // The same line again, as a service has it, and one without the code.
+            provide { http.Client.Stub(move used) } { assert a.sign_in_with_code("abc")?.token == "t1" }
+            assert parse_command("device", ["--server", url.clone()])?.server()?.token == "t1"
+            forget_token(own, url)?
+            assert kept_token(own, url)?.is_empty()
+            assert (try parse_command("device", [])?.check_device_server()) is .Err(_)
+        }
+        assert (try parse_command("login", ["--code", "abc"])) is .Err(_)
     }
 }
 

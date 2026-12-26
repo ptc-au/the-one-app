@@ -1,0 +1,133 @@
+namespace one.cli
+
+// Which session each agent of a thread goes on with, and what it hears of the turns it missed.
+
+/// A fake `claude` that keeps its options and prompts, and goes on with the session it's told to.
+priv const RESUMING_CLAUDE: str = "#!/bin/sh
+session=claude-1
+for word in \"$$@\"; do case \"$$word\" in --resume=*) session=$${word#--resume=};; esac; done
+read -r setup
+read -r tools
+read -r prompt
+printf '%s %s\\n' \"$$session $$*\" \"$$prompt\" >> claude.log
+echo \"{\\\"type\\\":\\\"system\\\",\\\"subtype\\\":\\\"init\\\",\\\"session_id\\\":\\\"$$session\\\"}\"
+echo '{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"MANGO\"}}}'
+echo \"{\\\"type\\\":\\\"result\\\",\\\"subtype\\\":\\\"success\\\",\\\"is_error\\\":false,\\\"session_id\\\":\\\"$$session\\\",\\\"result\\\":\\\"\\\"}\"
+"
+
+/// A fake `codex app-server` that does the same.
+priv const RESUMING_CODEX: str = "#!/bin/sh
+answer() { printf '{\"id\":%s,\"result\":%s}\\n' \"$$(printf '%s' \"$$1\" | sed 's/^[^:]*\"id\":\\([0-9]*\\).*/\\1/')\" \"$$2\"; }
+read -r line; answer \"$$line\" '{}'
+read -r line
+read -r line; printf '%s\\n' \"$$line\" >> codex.log; answer \"$$line\" '{\"thread\":{\"id\":\"codex-1\"}}'
+read -r line; printf '%s\\n' \"$$line\" >> codex.log; answer \"$$line\" '{\"turn\":{\"id\":\"t1\"}}'
+echo '{\"method\":\"item/agentMessage/delta\",\"params\":{\"threadId\":\"codex-1\",\"delta\":\"KIWI\"}}'
+echo '{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"codex-1\",\"turn\":{\"id\":\"t1\",\"status\":\"completed\"}}}'
+read -r line
+"
+
+/// Runs one turn to its end, and gives the last line in the agent's log.
+priv fn Bench.turn_with(b: Bench, mut w: Work, driver: str, prompt: str) -> str needs { Api, Hands, std.test.Asserts } fails { Failure, std.sys.IoError } {
+    let _ = w.run(b.d, .ThreadTurn { thread_id: b.thread.clone(), driver: driver.clone(), prompt: prompt.clone() })?
+    let _ = b.until(mut w, { s => !s.is_running && s.waiting.is_empty() })?
+    let lines = std.text.from_utf8_lossy(std.sys.Fs.read("${b.root}/project/${if driver == "codex" { "codex" } else { "claude" }}.log")?).trim().split("\n")
+    lines[lines.len() - 1].clone()
+}
+
+test "each driver keeps its own session, and hears what was said while another one worked" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.server.IconSite.None, one.core.crypto.Sodium } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_server(tmp.path())?
+        defer one.core.server.AppServer.close(move app)
+        provide { one.core.server.Services(move app.share_core()) } {
+            provide { one.core.server.Routes(move app.share_core()) } {
+                provide { LocalApi(std.sys.Fs.read_text("${tmp.path()}/data/owner.token")?.trim()), std.sys.Stdio.Capture } {
+                    let b = bench(tmp.path(), RESUMING_CLAUDE, "")?
+                    sh(tmp.path(), "cat > codex <<'END'\n${RESUMING_CODEX}END\nchmod 755 codex")?
+                    b.d.policy.programs[1].path = "${tmp.path()}/codex"
+                    let w = Work.new()
+                    defer Work.stop(move w)
+
+                    let first = b.turn_with(mut w, "claude-code", "Say PINEAPPLE")?
+                    assert first.starts_with("claude-1 ") && !first.contains("--resume") && !first.contains("Said in this conversation")
+
+                    // Codex starts its own session with what it missed. People see only what they wrote.
+                    let second = b.turn_with(mut w, "codex", "Say PLUM")?
+                    assert second.contains("User: Say PINEAPPLE") && second.contains("Claude: MANGO") && second.contains("Say PLUM")
+                    let s = ThreadLog.open(b.d, b.thread)?
+                    assert s.driver_sessions.lookup("claude-code") == .Some("claude-1") && s.driver_sessions.lookup("codex") == .Some("codex-1")
+
+                    // Claude goes on with exactly its session, and hears only what's new.
+                    let third = b.turn_with(mut w, "claude-code", "Say FIG")?
+                    assert third.starts_with("claude-1 ") && third.contains("--resume=claude-1") && third.contains("User: Say PLUM") && third.contains("Codex: KIWI") && !third.contains("PINEAPPLE")
+                    // With nobody in between there is nothing to tell, also after a restart.
+                    assert !b.turn_with(mut w, "claude-code", "Say DATE")?.contains("Said in this conversation")
+                    let fourth = b.turn_with(mut w, "codex", "Say LIME")?
+                    assert fourth.contains("Say FIG") && fourth.contains("Say DATE") && !fourth.contains("User: Say PLUM")
+                    assert std.sys.Fs.read_text("${b.root}/project/codex.log")?.contains("thread/resume")
+
+                    assert flush_now(b.d, b.thread)?
+                    assert shown(b.thread)? == "user: Say PINEAPPLE|assistant: MANGO|system: Switched to Codex. This is a new Codex session, which gets the last messages from above but not the whole transcript.|user: Say PLUM|assistant: KIWI|system: Switched back to Claude, which goes on with its own session and gets what was said since.|user: Say FIG|assistant: MANGO|user: Say DATE|assistant: MANGO|system: Switched back to Codex, which goes on with its own session and gets what was said since.|user: Say LIME|assistant: KIWI"
+                }
+            }
+        }
+    }
+}
+
+test "a thread remembers a few short remarks, and never tells a prompt twice" {
+    provide { std.sys.Host, one.core.crypto.Sodium } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let d = Device.open("${tmp.path()}/device", "")?
+        provide { SmallServer(8_388_608) } {
+            // A file from before each driver had a session of its own.
+            let s = ThreadLog.open(d, "t")?
+            s.native_id = "n1"
+            s.native_driver = "codex"
+            s.keep(d)?
+            let s = ThreadLog.open(d, "t")?
+            assert s.driver_sessions.lookup("codex") == .Some("n1") && s.carry_over("codex", "x").is_empty()
+
+            // Codex failed on this, so Claude gets it once.
+            s.remember(9, "", "Do it")
+            assert s.carry_over("claude-code", "Do it").is_empty() && s.carry_over("claude-code", "Go on").contains("User: Do it")
+            s.remember(9, "codex", "One")
+            s.remember(9, "codex", "Two")
+            assert s.recent.len() == 2 && s.carry_over("claude-code", "x").contains("Codex: One\nTwo")
+            for i in 10u64..60u64 { s.remember(i, "", "${i}${"ü".repeat(5_000)}"); s.remember(i, "codex", "${"ü".repeat(5_000)}${i}") }
+            assert s.recent.len() == 20 && s.carry_over("claude-code", "x").len() < 65_000 && s.carry_over("claude-code", "x").contains("ü59\n")
+            s.forget_session("codex")
+            assert s.driver_sessions.len() == 0 && s.native_id.is_empty()
+        }
+    }
+}
+
+test "only a file that was attached in this thread is read without asking" {
+    provide { std.sys.Host, one.core.crypto.Sodium } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (own, set) = ("${tmp.path()}/own", Vec.new<(str, str)>())
+        set.push(("HOME", tmp.path().clone()))
+        set.push(("ONE_DATA_DIR", own.clone()))
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from(set)?), SmallServer(8_388_608) } {
+            let d = Device.open(own, "")?
+            let dir = "${own}/attachments"
+            sh(tmp.path(), "mkdir ${dir} ${dir}/deep && echo x > ${dir}/a.txt && echo x > ${dir}/b.txt && echo x > ${dir}/deep/c.txt && echo x > secret && ln -s ${tmp.path()}/secret ${dir}/link && ln -s ${dir}/a.txt alias")?
+            let s = ThreadLog.open(d, "t")?
+            s.add_prompt(d, "Look\n\nAttached: ${dir}/a.txt\nAttached: ${dir}/deep/c.txt\nAttached: ${dir}/link\nAttached: ${tmp.path()}/secret\nAttached: ${own}/keys.json")
+            for (path, want) in [
+                ("${dir}/a.txt", true), ("${dir}/deep/../a.txt", true), ("${dir}/deep/c.txt", true), ("${tmp.path()}/alias", true),
+                // Somebody attached it in another thread, or it's a folder or not in the Shell's folder at all.
+                ("${dir}/b.txt", false), ("${dir}", false), ("${dir}/deep", false), ("${dir}/link", false), ("${dir}/../keys.json", false), ("${own}/keys.json", false),
+                ("${tmp.path()}/secret", false), ("attachments/a.txt", false), ("", false), ("${dir}/gone.txt", false),
+            ] { assert s.reads_attachment("Read", "{\"file_path\":${quoted(path)}}") == want }
+            for tool in ["Bash", "Write", "read", "mcp__x__Read"] { assert !s.reads_attachment(tool, "{\"file_path\":${quoted("${dir}/a.txt")}}") }
+            assert !s.reads_attachment("Read", "nonsense")
+        }
+    }
+}

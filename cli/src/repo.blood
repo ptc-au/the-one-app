@@ -10,7 +10,9 @@ namespace one.cli
 enum RepoStep {
     /// Adds new files to a copy of the index, so that a diff shows them. The repo's own index stays as it is.
     MarkNew,
-    Diff, List,
+    Diff,
+    /// How far the branch is from its upstream. The diff waits in `diff`.
+    CountAhead, List,
     /// Whether git lists the file at `path`. An ignored one, such as `.env`, stays on this device.
     Find,
     /// Which of the picked files git can add. One that `git rm` took out can't be, and is ready as it is.
@@ -33,7 +35,7 @@ struct RepoJob {
     base: str = "HEAD"
     /// The files to commit, or none for every change, and those of them to add first.
     picked: Vec<str> = [], to_add: Vec<str> = []
-    path: str = "", message: str = "", push: bool = false, has_committed: bool = false, remote: str = "origin"
+    diff: str = "", path: str = "", message: str = "", push: bool = false, has_committed: bool = false, remote: str = "origin"
     /// What to run git with, when that depends on what was asked, and where a thread in a new worktree works.
     cwd: str = "", words: Vec<str> = []
 }
@@ -81,6 +83,7 @@ fn Work.start_repo(mut w: Work, d: Device, r: Request, to: Asker) -> Option<str>
                 job.step = .FindPicked
             }
         },
+        "repo.push" => job.step = job.first_of_push()?,
         "repo.discard" => { job.step = .FindInHead; job.path = inside_repo(text_at(r.args, "path"))? },
         "repo.branches" => job.step = .ListBranches,
         "repo.checkout" => {
@@ -223,6 +226,7 @@ priv fn RepoJob.git_words(j: RepoJob) -> Vec<str> {
     match j.step {
         .MarkNew => ["add", "--intent-to-add", "--", "."],
         .Diff => ["-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", j.base.clone(), "--"],
+        .CountAhead => ["rev-list", "--left-right", "--count", "@{u}...HEAD", "--"],
         .List => ["ls-files", "--cached", "--others", "--exclude-standard", "-z"],
         .Find | .FindNew => on_files(["ls-files", "--cached", "--others", "--exclude-standard", "-z"], [j.path.clone()]),
         .FindPicked => on_files(["ls-files", "--cached", "--others", "--exclude-standard", "-z"], j.picked),
@@ -287,6 +291,8 @@ priv fn RepoJob.after(mut j: RepoJob, d: Device, out: Written) -> Option<str> ne
         // These say no with a 1.
         .HasStaged | .FindRemote => out.code == 0 || out.code == 1,
         .Diff => out.code == 0 || (j.base == "HEAD" && out.stderr.contains("bad revision 'HEAD'")),
+        // It says no when the branch has no upstream.
+        .CountAhead => true,
         // Before the first commit there is no HEAD.
         .FindInHead => out.code == 0 || out.stderr.contains("Not a valid object name HEAD"),
         _ => out.code == 0,
@@ -300,7 +306,13 @@ priv fn RepoJob.after(mut j: RepoJob, d: Device, out: Written) -> Option<str> ne
                 j.base = EMPTY_TREE.clone()
                 return .None
             }
-            let json = "{\"ok\":true,\"branch\":${quoted(j.branch)},\"diff\":${quoted(out.stdout)}}"
+            j.diff = out.stdout.clone()
+            j.step = .CountAhead
+        },
+        .CountAhead => {
+            let counted = one.core.device_link.parse_ahead_behind(if out.code == 0 { out.stdout } else { "" })
+            let (ahead, behind) = counted ?? (0u64, 0u64)
+            let json = "{\"ok\":true,\"branch\":${quoted(j.branch)},\"diff\":${quoted(j.diff)},\"ahead\":${ahead},\"behind\":${behind},\"has_upstream\":${counted.is_some()}}"
             if json.len() > MAX_REPO_ANSWER { fail Failure { message: "these changes are too large to show" } }
             return .Some(json)
         },

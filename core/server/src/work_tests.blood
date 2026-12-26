@@ -122,9 +122,11 @@ test "the snapshot says what role people have, and in which threads they can sen
                 let on_mac = id_of(act(owner, "thread.new", ptc, "\"device\":${quoted(mac.id)}").json)
                 let note = make(owner, ptc, "link", "Site", "url = \"https://example.com\"")
                 let (sam, lee) = (join(owner, ptc, "editor", "sam@example.com"), join(owner, ptc, "viewer", "lee@example.com"))
-                for (token, role, can_send) in [(owner.clone(), "admin", true), (sam.clone(), "editor", false), (lee, "viewer", false), (agent_in(owner, on_mac), "editor", false)] {
+                let kims: str = "Runs on kim's computer: only they can send messages here"
+                for (token, role, reason) in [(owner.clone(), "admin", ""), (sam.clone(), "editor", kims), (lee, "viewer", "Read only: you have Viewer access"), (agent_in(owner, on_mac), "editor", "Only a person can send messages here")] {
+                    let can_send = reason.is_empty()
                     let thread = thread_in(token, on_mac)
-                    assert text_at(thread, "role") == .Some(role.clone()) && bool_at(thread, "can_send") == .Some(can_send)
+                    assert text_at(thread, "role") == .Some(role.clone()) && bool_at(thread, "can_send") == .Some(can_send) && text_at(thread, "can_send_reason") == .Some(reason.clone())
                     let sent = post("/api/shell/action", token, send_action(on_mac, "Hi")).status == 200
                     assert sent == can_send
                     let here: str = if role == "editor" && token != sam { "member" } else { role.clone() }
@@ -136,6 +138,7 @@ test "the snapshot says what role people have, and in which threads they can sen
                 assert act(owner, "grant.approve", laptop, "").status == 200
                 let own = id_of(act(sam, "thread.new", ptc, "\"device\":${quoted(laptop)}").json)
                 assert bool_at(thread_in(sam, own), "can_send") == .Some(true) && bool_at(thread_in(owner, own), "can_send") == .Some(false)
+                assert text_at(thread_in(sam, own), "can_send_reason") == .Some("") && text_at(thread_in(owner, own), "can_send_reason") == .Some("Runs on sam's computer: only they can send messages here")
             }
         }
     }
@@ -352,11 +355,13 @@ priv fn action_body(name: str, id: str, more: str) -> str { "{\"action\":${quote
 priv fn play_repo(port: u16, owner: str, sam: str, d: TestDevice, ptc: str, chat: str) -> Vec<str> needs { std.sys.Net, std.sys.Clock, std.tasks.Tasks, one.core.crypto.Sodium } {
     let out: Vec<str> = []
     // Sam only reads. The device works for its owner, so it's asked in their name.
-    out.push(told(with_device(port, owner, d, sam, "GET", "/api/shell/repo?thread=${chat}&mode=changes", "", "\"ok\":true,\"result\":{\"ok\":true,\"branch\":\"main\",\"diff\":\"+x\"}")))
+    out.push(told(with_device(port, owner, d, sam, "GET", "/api/shell/repo?thread=${chat}&mode=changes", "", "\"ok\":true,\"result\":{\"ok\":true,\"branch\":\"main\",\"diff\":\"+x\",\"ahead\":2,\"behind\":0,\"has_upstream\":true}")))
     out.push(told(with_device(port, owner, d, owner, "GET", "/api/shell/repo?thread=${chat}&mode=read&path=src/a.ts", "", "\"ok\":false,\"error\":\"src/a.ts isn't text\"")))
     out.push(told(with_device(port, owner, d, owner, "POST", "/api/shell/action", action_body("repo.commit", chat, "\"message\":\"Fix\",\"push\":true"), "\"ok\":true,\"result\":{\"ok\":true,\"branch\":\"main\"}")))
     out.push(told(with_device(port, owner, d, owner, "POST", "/api/shell/action", action_body("repo.commit", chat, "\"message\":\"Fix\",\"files\":[\"a.ts\",\"b c.ts\"]"), "\"ok\":true,\"result\":{\"ok\":true,\"branch\":\"main\"}")))
     out.push(told(with_device(port, owner, d, owner, "POST", "/api/shell/action", action_body("repo.discard", chat, "\"path\":\"src/a.ts\""), "\"ok\":true,\"result\":{\"ok\":true,\"branch\":\"main\"}")))
+    out.push(told(with_device(port, owner, d, owner, "POST", "/api/shell/action", action_body("repo.push", chat, "\"x\":1"), "\"ok\":true,\"result\":{\"ok\":true,\"branch\":\"main\"}")))
+    out.push(told(with_device(port, owner, d, owner, "POST", "/api/shell/action", action_body("repo.push", chat, "\"x\":1"), "\"ok\":false,\"error\":\"rejected\"")))
     out.push(told(with_device(port, owner, d, owner, "POST", "/api/shell/action", action_body("device.allow_folder", d.id, "\"path\":\"/w\""), "\"ok\":true,\"result\":{\"ok\":true,\"folder\":\"/w\"}")))
     let (made, asked) = with_device(port, owner, d, owner, "POST", "/api/shell/action", action_body("thread.new", ptc, "\"title\":\"Fix login\",\"cwd\":\"/w\",\"worktree\":true"), "\"ok\":true,\"result\":{\"ok\":true,\"cwd\":\"/trees/x\",\"branch\":\"one/x\"}")
     let args = object_of(raw_at(asked, "args", "{}"))
@@ -414,11 +419,13 @@ test "a thread's repo, a new worktree and an allowed folder go through its devic
             seen
         }
         assert std.text.join(seen, "\n") == std.text.join([
-            "200 {\"ok\":true,\"branch\":\"main\",\"diff\":\"+x\"} < repo.changes {\"cwd\":\"/w\"}",
+            "200 {\"ok\":true,\"branch\":\"main\",\"diff\":\"+x\",\"ahead\":2,\"behind\":0,\"has_upstream\":true} < repo.changes {\"cwd\":\"/w\"}",
             "400 {\"ok\":false,\"error\":\"src/a.ts isn't text\"} < repo.read {\"path\":\"src/a.ts\",\"cwd\":\"/w\"}",
             "200 {\"ok\":true,\"branch\":\"main\"} < repo.commit {\"message\":\"Fix\",\"push\":true,\"cwd\":\"/w\"}",
             "200 {\"ok\":true,\"branch\":\"main\"} < repo.commit {\"message\":\"Fix\",\"push\":false,\"files\":[\"a.ts\",\"b c.ts\"],\"cwd\":\"/w\"}",
             "200 {\"ok\":true,\"branch\":\"main\"} < repo.discard {\"path\":\"src/a.ts\",\"cwd\":\"/w\"}",
+            "200 {\"ok\":true,\"branch\":\"main\"} < repo.push {\"cwd\":\"/w\"}",
+            "400 {\"ok\":false,\"error\":\"rejected\"} < repo.push {\"cwd\":\"/w\"}",
             "200 {\"ok\":true,\"folder\":\"/w\"} < policy.allow_folder {\"path\":\"/w\"}",
             "200 repo.worktree /w true true",
             "/trees/x one/x",

@@ -157,6 +157,7 @@ fn App.show_look(mut a: App, view: ViewRef) {
             a.todo.push(.Scroll { hop: .Show { y: EDIT_PAD + a.units[u].edit.spot(from).0.to_f32() * EDIT_LINE, h: EDIT_LINE } })
         } else {
             a.units[u].note.pick(from, to)
+            if a.is_code(thing) { a.todo.push(.Scroll { hop: .Show { y: EDIT_PAD + a.units[u].note.spot(from).0.to_f32() * EDIT_LINE, h: EDIT_LINE } }); return }
             let rows = wrap(a.widths, a.units[u].note.text, note_w(r.w) - NOTE_PAD * 2.0, PROSE, SANS)
             a.todo.push(.Scroll { hop: .Show { y: NOTE_PAD + row_of(rows, from).to_f32() * PROSE_LINE, h: PROSE_LINE } })
         }

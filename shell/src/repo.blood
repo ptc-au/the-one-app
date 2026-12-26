@@ -11,6 +11,8 @@ pub struct RepoAsk { repo: str, what: RepoWhat }
     Write { path: str, text: str }
     /// Everything that changed goes in, or only the files in `only`. With `push` it is sent off as well.
     Commit { message: str, push: bool, only: Vec<str> }
+    /// Sends off what was committed.
+    Push
     /// Puts files back to how they were at the last commit. One that is new since then goes away.
     Discard { paths: Vec<str> }
     Switch { branch: str }
@@ -20,7 +22,10 @@ pub struct RepoAsk { repo: str, what: RepoWhat }
 }
 /// The answer. `problem` is why it didn't work. `missing` is whether there is no such folder on this computer, and
 /// `committed` whether the commit was made, also when sending it off failed.
-pub struct RepoSaid { repo: str, what: RepoWhat, problem: str = "", branch: str = "", branches: Vec<str> = [], files: Vec<FileDiff> = [], paths: Vec<str> = [], text: str = "", missing: bool = false, committed: bool = false }
+pub struct RepoSaid { repo: str, what: RepoWhat, problem: str = "", branch: str = "", branches: Vec<str> = [], files: Vec<FileDiff> = [], paths: Vec<str> = [], text: str = "", missing: bool = false, committed: bool = false
+    /// Commits that weren't sent off yet, and ones that only the other side has.
+    ahead: u64 = 0, behind: u64 = 0, has_upstream: bool = false
+}
 
 const FAR: str = "thread:"
 pub fn far_repo(thread: str) -> str { "$FAR$thread" }
@@ -69,7 +74,8 @@ pub fn do_repo(move ask: RepoAsk) -> RepoSaid needs { std.sys.Process, std.sys.F
                 seen += 1
                 files.push(new_file(path, try { std.text.from_utf8_lossy(std.sys.Fs.read_regular_bounded_nofollow("$root/$path", FILE_BYTES)?.view_of()) } catch { std.sys.IoError { .. } => "" }))
             }
-            RepoSaid { files: move files, branch: branch_of(root), branches: branches_of(root), ..none }
+            let (ahead, behind, has_upstream) = ahead_of(root)
+            RepoSaid { files: move files, branch: branch_of(root), branches: branches_of(root), ahead, behind, has_upstream, ..none }
         }
         .Files => RepoSaid { paths: [x.clone() for x in git(root, ["ls-files", "--cached", "--others", "--exclude-standard", "-z"]).split("\0") if !x.is_empty()], branch: branch_of(root), ..none }
         .Read { path } => {
@@ -110,6 +116,7 @@ pub fn do_repo(move ask: RepoAsk) -> RepoSaid needs { std.sys.Process, std.sys.F
             let (ok, _, why) = run_git(root, ["worktree", "add", "--quiet", "-b", name, to.clone()], COMMIT_NS)
             RepoSaid { problem: if ok { "" } else { why.trim() }, text: if ok { to } else { "" }, ..none }
         }
+        .Push => { let bad = push_out(root); RepoSaid { problem: if bad.is_empty() { "" } else { "Not pushed. $bad" }, ..none } }
         .Commit { message, push, only } => {
             let what: Vec<str> = ["--literal-pathspecs", "commit", "--message=$message"]
             if only.is_empty() {
@@ -123,14 +130,26 @@ pub fn do_repo(move ask: RepoAsk) -> RepoSaid needs { std.sys.Process, std.sys.F
             let (made, said, no) = run_git(root, what, COMMIT_NS)
             if !made { return RepoSaid { problem: "Not committed. ${if no.trim().is_empty() { said.trim() } else { no.trim() }}", ..none } }
             if push {
-                // A branch that was never sent off goes to the usual place.
-                let known = run_git(root, ["rev-parse", "--abbrev-ref", "@{upstream}"]).0
-                let (sent, _, bad) = run_git(root, if known { ["push"] } else { ["push", "--set-upstream", "origin", "HEAD"] }, COMMIT_NS)
-                if !sent { return RepoSaid { problem: "Committed, but not pushed. ${bad.trim()}", committed: true, ..none } }
+                let bad = push_out(root)
+                if !bad.is_empty() { return RepoSaid { problem: "Committed, but not pushed. $bad", committed: true, ..none } }
             }
             RepoSaid { committed: true, ..none }
         }
     }
+}
+/// Sends off the commits of a branch, and says why when that fails. One that was never sent off goes to the usual place.
+fn push_out(root: str) -> str needs { std.sys.Process } {
+    let known = run_git(root, ["rev-parse", "--abbrev-ref", "@{upstream}"]).0
+    let (sent, _, bad) = run_git(root, if known { ["push"] } else { ["push", "--set-upstream", "origin", "HEAD"] }, COMMIT_NS)
+    if sent { "" } else if bad.trim().is_empty() { "git said no." } else { bad.trim() }
+}
+/// How many commits a branch has that the other side doesn't, how many the other way around, and whether it has another side.
+/// For a branch that was never sent off, the commits count that are on no remote at all.
+fn ahead_of(root: str) -> (u64, u64, bool) needs { std.sys.Process } {
+    let (known, both, _) = run_git(root, ["rev-list", "--left-right", "--count", "@{upstream}...HEAD"])
+    if known { let n = both.split_whitespace(); if n.len() == 2 { return (std.num.parse_u64(n[1]) ?? 0, std.num.parse_u64(n[0]) ?? 0, true) } }
+    if git(root, ["remote"]).trim().is_empty() { return (0, 0, false) }
+    (std.num.parse_u64(git(root, ["rev-list", "--count", "HEAD", "--not", "--remotes"]).trim()) ?? 0, 0, false)
 }
 const BAD_BRANCH: str = "A branch can't have that name. Leave out spaces and marks such as ~ ^ : ?"
 /// The branches of a checkout, the ones used last first.
@@ -143,7 +162,7 @@ pub fn read_said(ask: RepoAsk, status: u64, text: str) -> RepoSaid {
     let none = RepoSaid { repo: ask.repo.clone(), what: ask.what.clone() }
     if status < 200 || status >= 300 { return RepoSaid { problem: refusal(status, text), ..none } }
     let v = try { std.json.Value.parse(text)? } catch { _ => return RepoSaid { problem: refusal(0, ""), ..none } }
-    RepoSaid { branch: text_at(v, "branch"), files: parse_diff(text_at(v, "diff")), paths: words_at(v, "files"), text: text_at(v, "text"), committed: ask.what is .Commit { .. }, ..none }
+    RepoSaid { branch: text_at(v, "branch"), files: parse_diff(text_at(v, "diff")), paths: words_at(v, "files"), text: text_at(v, "text"), committed: ask.what is .Commit { .. }, ahead: count_at(v, "ahead"), behind: count_at(v, "behind"), has_upstream: flag_at(v, "has_upstream"), ..none }
 }
 
 /// A file git doesn't track yet, shown as all added. A binary one has no lines to show.

@@ -120,7 +120,7 @@ test "the search has the last used thread on top, and can rename and delete" {
     let all = a.found("")
     let last = std.u64.MAX
     for x in all { if x.msg is .PickThread { id } { let at = a.world.threads[thread_at(a, id)].updated_at; assert at <= last; last = at } }
-    for want in ["Rename thread", "Archive thread", "Rename workspace", "Delete workspace"] { assert all.find_index({ x => x.title == want }) is .Some(_) }
+    for want in ["Rename thread", "Archive thread", "Rename workspace", "Archive workspace"] { assert all.find_index({ x => x.title == want }) is .Some(_) }
     // A workspace gets its new name from Core.
     send(mut a, .RenameWorkspace { id: "one" })
     assert a.naming is .Some(n) && n.name == "the One App"
@@ -337,7 +337,7 @@ test "an empty tab that Chrome starts with is not a page" {
 test "Undo covers no button" {
     let a = live_app()
     send(mut a, .PickThread { id: "s1" })
-    a.undo = .Some(Undo { id: "s4", title: "A thread with quite a long name", until: a.now + 5000, word: "Archived" })
+    a.undo = .Some(Undo { id: "s4", title: "A thread with quite a long name", until: a.now + 5000 })
     let card = ui.key("root").child("undo").child("card")
     let .Some(high) = place_of(a, card) else { assert false; return }
     assert high.y == 56.0 && high.x + high.w == a.w - 12.0

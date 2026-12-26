@@ -112,7 +112,13 @@ pub fn lay_thread(s: Thread, w: f32, rev: u64, r: Reading) -> Page {
     if s.has_earlier { sheet.text(r.widths, "earlier", "Older messages aren't shown here.", 0.0, w, 12.5, 18.0, T2, 0.0) }
     let i: u64 = 0
     while i < s.turns.len() {
-        if is_said(s.turns[i]) { sheet.bubble(r.widths, s.turns[i].id, s.turns[i].text); i += 1; continue }
+        if is_said(s.turns[i]) {
+            sheet.bubble(r.widths, s.turns[i].id, s.turns[i].text)
+            i += 1
+            // It was stopped before the agent did anything.
+            if i == s.turns.len() || is_said(s.turns[i]) { sheet.stopped(s, i, r) }
+            continue
+        }
         // Everything up to the next message is one turn of the agent.
         let to = i
         while to < s.turns.len() && !is_said(s.turns[to]) { to += 1 }
@@ -132,6 +138,7 @@ pub fn lay_thread(s: Thread, w: f32, rev: u64, r: Reading) -> Page {
         }
         sheet.turns(s, i, to, r)
         i = to
+        sheet.stopped(s, i, r)
     }
     if !s.live_thinking.is_empty() { sheet.thought(r, "live", s.live_thinking, s.live_text.is_empty()) }
     if !s.live_text.is_empty() { sheet.answer(r.widths, "live", s.live_text, false) }
@@ -143,6 +150,15 @@ pub fn lay_thread(s: Thread, w: f32, rev: u64, r: Reading) -> Page {
     if !s.is_running() && s.active_helpers > 0 { sheet.add("background", .Background, 0.0, w, 30.0, [], 14.0) }
     for n in 0..s.queued.len() { sheet.add("queued-${s.queued[n].id}", .Queued { i: n }, 0.0, w, 36.0, [], if n == 0 { 14.0 } else { 6.0 }) }
     sheet.page
+}
+
+/// Says that the person stopped the turn that ends before `end`, once it is over.
+fn Sheet.stopped(mut sheet: Sheet, s: Thread, end: u64, r: Reading) {
+    if end == s.turns.len() && s.is_running() { return }
+    let at = end
+    while at > 0 && !is_said(s.turns[at - 1]) { at -= 1 }
+    if at == 0 || !r.halted.contains(stopped_turn(s.id, s.turns[at - 1].id)) { return }
+    sheet.text(r.widths, "stopped-${s.turns[at - 1].id}", "Stopped", 0.0, sheet.page.w, 12.5, 18.0, T2, 12.0)
 }
 
 fn is_said(t: Turn) -> bool { t.role == "user" && t.kind != "tool" && t.kind != "error" && t.kind != "notice" && t.kind != "approval" }
@@ -280,6 +296,7 @@ fn tool_of(from: Thread, i: u64, r: Reading) -> Tool {
     if t.status == "cancelled" { t.status = "stopped" }
     if t.status == "running" && from.awaits(i) { t.status = "waiting" }
     // What the person ended didn't fail. 130 and 143 are how a command says it was told to stop.
+    if t.status == "running" && r.halted.contains("${from.id}/${from.turns[i].id}") { t.status = "stopped" }
     if t.status == "failed" && (t.code == .Some(130) || t.code == .Some(143) || r.halted.contains("${from.id}/${from.turns[i].id}")) { t.status = "stopped" }
     t
 }

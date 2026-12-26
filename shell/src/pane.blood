@@ -13,6 +13,8 @@ namespace one.shell
     Terminal { id: str }
     Things { workspace: str }
     Unit { thing: str }
+    /// Something in the archive, to look at before it is brought back.
+    Archived { id: str }
     Devices
     Settings
 }
@@ -328,6 +330,16 @@ pub fn Area.close_tab(mut a: Area, group: u64, tab: u64) {
 /// Closes what `keep` says no to, pinned or not.
 pub fn Area.prune(mut a: Area, keep: |ViewRef| -> bool) {
     for p in a.panes() { for t in p.tabs { if !keep(t.view) { a.take(p.id, t.id) } } }
+}
+
+/// Shows `to` in the tab that showed `from`, and goes there. Without such a tab it opens like anything else.
+pub fn Area.turn_into(mut a: Area, from: ViewRef, to: ViewRef) {
+    let .Some((group, tab)) = a.find(from) else { a.show(to); return }
+    a.edit(group, |move n| match move n {
+        .Group { id, tabs, .. } => .Some(.Group { id, active: tab, tabs: [if t.id == tab { Tab { id: t.id, view: to.clone(), pinned: t.pinned } } else { t.clone() } for t in tabs] })
+        other => .Some(move other)
+    })
+    a.focused = group
 }
 
 /// Points everything that showed thread `from` at `to`.

@@ -14,6 +14,8 @@ pub fn needs_you(s: Thread) -> bool { s.ask is .Some(_) || s.status == "waiting"
 
 /// The id of a row in the tree.
 pub fn row_id(key: str) -> ui.Id { rail_tree().child(key) }
+/// Where the new name of a thread is typed.
+pub fn rename_field(thread: str) -> ui.Id { row_id("thread-$thread").child("name").child("in").child("field") }
 fn rail_tree() -> ui.Id { ui.key("root").child("frame").child("rail").child("list").child("tree") }
 
 /// The row for what the focused pane shows: the id of a workspace, thread or Thing. Code and a terminal belong to the thread
@@ -30,6 +32,7 @@ pub fn App.lit(a: App) -> str {
             a.areas[a.at].owner.clone()
         }
         .Terminal { .. } => a.areas[a.at].owner.clone()
+        .Archived { id } => id.clone()
         _ => ""
     }
 }
@@ -41,9 +44,8 @@ fn row_look(on: bool) -> ui.Style { ui.Style { radius: 7.0, bg: if on { .Some(to
 fn App.holds_any(a: App, id: str) -> bool {
     a.world.threads.any({ s => s.workspace == id }) || a.world.things.any({ t => t.workspace == id && a.lists(t) }) || !a.put_away(id).is_empty() || a.world.workspaces.any({ c => c.parent == id && a.rail_has(c) })
 }
-/// Whether a workspace has a row. An empty one only while it is open, because its name alone says nothing. It is still in
-/// the search and on the page of the workspace above it.
-pub fn App.rail_has(a: App, w: Workspace) -> bool { !a.world.is_drawer(w) && (a.holds_any(w.id) || a.workspace == w.id) }
+/// Whether a workspace has a row. An empty one has it too, or a new one would seem to be lost as soon as something else opens.
+pub fn App.rail_has(a: App, w: Workspace) -> bool { !a.world.is_drawer(w) }
 /// The one at the top.
 fn App.rail_first(a: App) -> u64 { for i in 0..a.world.workspaces.len() { if a.world.workspaces[i].parent.is_empty() && a.rail_has(a.world.workspaces[i]) { return i } }; 0 }
 /// The one Thing in a workspace that is there for nothing else and has the same name, so that one row stands for both. What is
@@ -70,8 +72,12 @@ fn workspace_rows(a: App, mut v: ui.View<Msg>, i: u64, depth: u64) {
     let can = a.may_change(w.id)
     if i != a.rail_first() { v.spacer("pad-${w.id}", px(1.0), px(SPACE_GAP)) }
     v.stack("ws-${w.id}", ui.Box { w: .Fill, h: px(ROW_H) }) { mut v =>
-        let over = v.hover_within(row_id("ws-${w.id}"))
-        let menu = Menu { kind: .Thread, group: a.areas[a.at].focused, workspace: w.id.clone() }
+        let group = a.areas[a.at].focused
+        let menu = Menu { kind: .Workspace, group, workspace: w.id.clone() }
+        let agents = Menu { kind: .Thread, group, workspace: w.id.clone() }
+        // Its buttons stay while one of its menus is open.
+        let making = a.menu is .Some(m) && m.kind == .Thread && m.workspace == w.id
+        let over = making || (a.menu is .Some(m) && m.kind == .Workspace && m.workspace == w.id) || v.hover_within(row_id("ws-${w.id}"))
         press(mut v, "open", w.name, row_look(on), ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }, on, .Some(if only is .Some(t) { .OpenThing { id: a.world.things[t].id.clone() } } else { .Pick { id: w.id.clone() } }), { mut v =>
             // The end always keeps its room, so nothing moves under the pointer.
             let room = RAIL_W - 32.0 - std.num.max(FOLD_W * 2.0, if waiting { text_w(mut v, "Needs you", 12.0) + 5.0 + (if folded { FOLD_W } else { 0.0 }) } else { 0.0 })
@@ -90,7 +96,7 @@ fn workspace_rows(a: App, mut v: ui.View<Msg>, i: u64, depth: u64) {
         }, .None, if can { .Some(menu.clone()) } else { .None })
         v.row("end", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
             if holds && (folded || over) { icon_button(mut v, a, "fold", if folded { "caret-right" } else { "caret-down" }, "${if folded { "Expand" } else { "Collapse" }} ${w.name}", false, .Fold { id: w.id.clone() }, FOLD_W, 12.0) }
-            if over && can { icon_button(mut v, a, "new", "plus", "New thread in ${w.name}", false, .NewThread { workspace: w.id.clone(), driver: "" }, FOLD_W, 12.0, .Some(menu.clone())) }
+            if over && can { icon_button(mut v, a, "new", "plus", "New thread in ${w.name}", making, .OpenHere { menu: agents.clone() }, FOLD_W, 12.0) }
         }
     }
     if folded || only is .Some(_) { return }
@@ -141,16 +147,16 @@ fn archived_rows(a: App, mut v: ui.View<Msg>, w: Workspace) {
 /// The mark of something in the archive.
 pub fn Gone.mark(x: Gone) -> Mark { if x.kind == "thread" { driver_mark(x.driver) } else { thing_mark(x.kind, x.title, x.id) } }
 
-/// Something that was put away. A press brings it back and opens it, and its button only brings it back.
+/// Something that was put away. A press only shows it, and its button brings it back.
 fn gone_row(a: App, mut v: ui.View<Msg>, x: Gone, can: bool) {
     let menu = Menu { kind: .Archived, group: a.areas[a.at].focused, about: x.id.clone() }
     v.stack("gone-${x.id}", ui.Box { w: .Fill, h: px(ROW_H) }) { mut v =>
         let over = can && (v.hover_within(row_id("gone-${x.id}")) || (a.menu is .Some(m) && m.kind == .Archived && m.about == x.id))
         let end = if over { text_w(mut v, "Restore", 12.0) + 16.0 } else { 0.0 }
-        press(mut v, "open", "${x.title}, archived", row_look(false), ui.Box { w: .Fill, h: .Fill, align: .Center, gap: MARK_GAP, pad: ui.Insets.xy(ROW_PAD, 0.0) }, false, if can { .Some(.Unarchive { id: x.id.clone() }) } else { .None }, { mut v =>
+        press(mut v, "open", "${x.title}, archived", row_look(a.lit() == x.id), ui.Box { w: .Fill, h: .Fill, align: .Center, gap: MARK_GAP, pad: ui.Insets.xy(ROW_PAD, 0.0) }, a.lit() == x.id, .Some(.OpenArchived { id: x.id.clone() }), { mut v =>
             draw_mark(mut v, a, "mark", x.mark())
             line(mut v, "name", x.title, RAIL_W - 16.0 - ROW_PAD * 2.0 - MARK_W - MARK_GAP - end, if over { T2 } else { EDGE })
-        }, .None, if can { .Some(menu.clone()) } else { .None })
+        }, .None, .Some(menu.clone()))
         if over { v.row("end", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
             press(mut v, "back", "Restore ${x.title}", ui.Style { radius: 6.0, bg: .Some(tone(FILL)), hover_bg: .Some(tone(FILL3)) }, ui.Box { w: px(end), h: px(22.0), align: .Center, justify: .Center }, false, .Some(.Unarchive { id: x.id.clone(), open: false })) { mut v => say(mut v, "t", "Restore", T1, 12.0) }
         } }
@@ -188,10 +194,18 @@ fn thread_row(a: App, mut v: ui.View<Msg>, s: Thread) {
     let open = a.menu is .Some(m) && m.kind == .Row && m.thread == s.id
     v.stack("thread-${s.id}", ui.Box { w: .Fill, h: px(ROW_H) }) { mut v =>
         if a.renaming is .Some((id, text)) && id == s.id {
-            let look = v.style(ui.Style { radius: 7.0, bg: .Some(tone(BAND)), color: .Some(tone(T1)), font: ui.Font.sized(13.0, SANS), border_w: 1.0, border: .Some(tone(FILL3)) })
-            v.field("field", "Thread name", text, ui.FieldSpec { h: px(ROW_H), font: .Some(ui.Font.sized(13.0, SANS)), style: look }) { move text => Msg.Renaming { text } }
-            v.on_key(.Enter, ui.Mods {}, .RenameDone)
-            v.on_key(.Escape, ui.Mods {}, .Rename { thread: "" })
+            let back = v.style(ui.Style { radius: 7.0, bg: .Some(tone(BAND)), border_w: 1.0, border: .Some(tone(FILL3)) })
+            v.rect("back", ui.Box { style: back, w: .Fill, h: .Fill })
+            // The mark stays, so the name is typed right where it was. The field has the gap between them inside it.
+            v.row("name", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: ROW_PAD, top: 0.0, right: 2.0, bottom: 0.0 } }) { mut v =>
+                draw_mark(mut v, a, "mark", driver_mark(s.driver))
+                v.stack("in", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    let look = v.style(ui.Style { bg: .Some(tone(BAND, 0.0)), color: .Some(tone(T1)), font: ui.Font.sized(13.0, SANS) })
+                    v.field("field", "Thread name", text, ui.FieldSpec { h: px(ROW_H), font: .Some(ui.Font.sized(13.0, SANS)), style: look }) { move text => Msg.Renaming { text } }
+                    v.on_key(.Enter, ui.Mods {}, .RenameDone)
+                    v.on_key(.Escape, ui.Mods {}, .Rename { thread: "" })
+                }
+            }
             return
         }
         // The row's own button shows under the pointer.
@@ -215,6 +229,13 @@ fn thread_row(a: App, mut v: ui.View<Msg>, s: Thread) {
             }
         }
     }
+}
+
+/// A press in the sidebar that no row took ends a rename, like a press anywhere else.
+fn ends_rename(mut v: ui.View<Msg>, a: App) {
+    let on_it = a.renaming is .Some((thread, _)) && v.hover_within(row_id("thread-$thread"))
+    let ends = a.renaming is .Some(_) && !on_it
+    v.on_input { move ev => if ends && ev.kind is .Down { .. } { ui.Reply.Send(Msg.RenameDone) } else { ui.Reply.Pass } }
 }
 
 pub fn draw_rail(a: App, mut v: ui.View<Msg>) {
@@ -248,6 +269,7 @@ pub fn draw_rail(a: App, mut v: ui.View<Msg>) {
             bar_of(mut v, a, "tree")
         }
     }
+    ends_rename(mut v, a)
 }
 
 pub fn device_icon(os: str) -> str { if os == "macos" { "laptop" } else { "desktop-tower" } }

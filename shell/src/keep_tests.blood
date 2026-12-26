@@ -278,7 +278,7 @@ test "Home can't be deleted, and a question counts what is really there" {
     a.question = .None
     a.world.workspaces.push(Workspace { id: "bare", name: "Bare", parent: "", private: false })
     send(mut a, .DeleteWorkspace { id: "bare" })
-    assert a.question is .Some(q) && q.body == "It's empty."
+    assert a.question is .Some(q) && q.body == "It's empty. $TO_ARCHIVE" && q.safe
 }
 
 test "deleting a Thing warns about what isn't saved in it" {
@@ -374,7 +374,7 @@ test "the search and the menus have no pictures" {
     assert a.found("").len() > 10 && place_of(a, ui.key("root").child("palette").child("mid").child("card").child("list").child("bar").child("thumb")) is .Some(_)
     send(mut a, .Search { on: false })
     send(mut a, .OpenThing { id: "skill" })
-    assert a.found("delete ship")[0].title == "Delete ship-a-release"
+    assert a.found("archive ship")[0].title == "Archive ship-a-release" && a.found("delete ship")[0].title == "Archive ship-a-release"
 }
 
 test "the model menu has the default, and shows all efforts by scrolling" {

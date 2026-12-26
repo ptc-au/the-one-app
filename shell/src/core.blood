@@ -31,6 +31,7 @@
 ///   device.allow_folder {path}                id is the device; only its owner can
 ///   secret.submit {secret, value}             secret is the request
 ///   secret.decline {secret}
+///   member.signin_link                        id is the member; the answer's `signin_link` signs them in once. Only for the owner
 ///   widget.action {tap}                       id is the widget
 /// `GET /api/shell/favicon?thing=<id>` is the icon of the website a Thing links to, or 404.
 /// `POST /api/rpc` takes `{"tool", "thing_id", "input"}`. The Shell only uses it for the text in a file:
@@ -39,6 +40,9 @@
 /// `GET /api/auth/me` says whose token it is, or 401.
 /// `PATCH /api/things/{id}` takes `{"name"}` and gives a Thing another name.
 /// `POST /api/auth/invites` takes `{"workspace", "role", "days"}`; the answer's `code` lets one new person in.
+/// `POST /api/auth/connect-code` takes `{}`; the answer's `device_command` adds a computer, and its `signin_link` signs in
+/// another device as the same person. Both work once, for `expires_in` seconds.
+/// `POST /api/auth/exchange-code` takes the `{"code"}` of such a link, without a token; the answer has the `token`.
 /// `POST /api/auth/logout` ends the token.
 /// Core checks every one of these against the signed-in person's role; the Shell only asks.
 namespace one.shell
@@ -65,6 +69,8 @@ pub enum Job {
     /// What an invite is for, and taking it. Both go without a token, because whoever has none asks.
     LookInvite { server: str, code: str }
     Join { server: str, body: str }
+    /// Trades the code in a sign-in link for a token, also without one.
+    Exchange { server: str, code: str }
 }
 /// Whether an action is one of the two tools of a file, which have an address of their own.
 fn is_file_tool(action: str) -> bool { action == "file.read" || action == "file.write" }
@@ -89,24 +95,28 @@ pub fn core_loop(first: str, token: str, jobs: std.sync.Channel<Job>, answers: s
                     .Write { path, text } => http.ClientRequest.post("$server/api/shell/action").with_json_body("{\"action\":\"repo.write\",\"id\":${quoted(thread)},\"path\":${quoted(path)},\"text\":${quoted(text)}}")
                     // Core has no word for these, and nothing here asks them of another computer.
                     .Discard { .. } | .Switch { .. } | .NewBranch { .. } | .NewWorktree { .. } => continue
+                    .Push => http.ClientRequest.post("$server/api/shell/action").with_json_body("{\"action\":\"repo.push\",\"id\":${quoted(thread)}}")
                     .Commit { message, push, .. } => http.ClientRequest.post("$server/api/shell/action").with_json_body("{\"action\":\"repo.commit\",\"id\":${quoted(thread)},\"message\":${quoted(message)},\"push\":$push}")
                 }
             }
             .Snapshot { active, .. } => http.ClientRequest.get("$server/api/shell/snapshot${match active { .Some(id) => "?active=${path_part(id)}", .None => "" }}")
-            // The two things that the Shell's own actions have no word for.
+            // The things that the Shell's own actions have no word for.
             .Action { action, id, body } if action == "thing.rename" => http.ClientRequest.patch("$server/api/things/${path_part(id)}").with_json_body("{\"name\":${quoted(new_name(body))}}")
             .Action { action, body, .. } if action == "share.invite" => http.ClientRequest.post("$server/api/auth/invites").with_json_body(body)
+            .Action { action, .. } if action == "auth.connect-code" => http.ClientRequest.post("$server/api/auth/connect-code").with_json_body("{}")
             .Action { action, body, .. } if is_file_tool(action) => http.ClientRequest.post("$server/api/rpc").with_json_body(body)
             .Action { body, .. } => http.ClientRequest.post("$server/api/shell/action").with_json_body(body)
-            .Favicon { thing, .. } => http.ClientRequest.get("$server/api/shell/favicon?thing=${path_part(thing)}")
+            .Favicon { thing, .. } => match page_icon(thing) { .Some(url) => http.ClientRequest.get(url), .None => http.ClientRequest.get("$server/api/shell/favicon?thing=${path_part(thing)}") }
             .Search { query } => http.ClientRequest.get("$server/api/shell/search?q=${path_part(query)}&limit=20")
             .SignIn { server: other, .. } => http.ClientRequest.get("$other/api/auth/me")
             .LookInvite { server: other, code } => http.ClientRequest.get("$other/api/auth/invite?code=${path_part(code)}")
             .Join { server: other, body } => http.ClientRequest.post("$other/api/auth/invite").with_json_body(body)
+            .Exchange { server: other, code } => http.ClientRequest.post("$other/api/auth/exchange-code").with_json_body("{\"code\":${quoted(code)}}")
             .SignOut => http.ClientRequest.post("$server/api/auth/logout").with_json_body("{}")
             .Whole { thread, message } => http.ClientRequest.get("$server/api/shell/thread/${path_part(thread)}/message/${path_part(message)}")
         }
-        let bearer = if job is .SignIn { token: other, .. } { other.clone() } else if job is .LookInvite { .. } || job is .Join { .. } { "" } else { using.clone() }
+        // Core's token goes to nobody else, such as the website that an icon comes from.
+        let bearer = if job is .SignIn { token: other, .. } { other.clone() } else if job is .LookInvite { .. } || job is .Join { .. } || job is .Exchange { .. } || (job is .Favicon { thing, .. } && page_icon(thing).is_some()) { "" } else { using.clone() }
         if !bearer.is_empty() { req = try { http.ClientRequest.with_bearer(move req, bearer)? } catch { _ => return } }
         if job is .Snapshot { offset, .. } { req = try { http.ClientRequest.with_header(move req, "X-UTC-Offset-Minutes", "$offset")? } catch { _ => return } }
         if job is .Snapshot { etag, .. } && !etag.is_empty() { req = try { http.ClientRequest.with_header(move req, "If-None-Match", etag)? } catch { _ => return } }

@@ -18,6 +18,8 @@ priv struct Who {
     caller: one.core.world.Caller
     device_id: Option<str>
     token: str
+    /// How they signed in. Only `who_has` says.
+    method: str = ""
 }
 
 /// Something handed out that must come back once, soon.
@@ -58,10 +60,15 @@ pub fn Core.who_has(mut c: Core, token: str) -> Who needs { Base } fails { Fault
         one.core.store.StoreError.NotFound => fail unauthorized("this sign-in has ended"),
         e => fail store_fault(e),
     }
+    let now = now_ms()
+    // Someone who keeps using it stays signed in. An agent's sign-in ends when it was going to.
+    if s.expires_at < now + SESSION_MS - DAY_MS && !s.method.starts_with(AGENT_METHOD) {
+        try { c.store.extend_auth_session(token, now + SESSION_MS)? } catch { e => fail store_fault(e) }
+    }
     let caller: one.core.world.Caller = if s.method.starts_with(AGENT_METHOD) {
         .Agent { thread_id: s.method[AGENT_METHOD.len()..s.method.len()].clone(), user_id: s.user_id.clone() }
     } else { .User { user_id: s.user_id.clone() } }
-    Who { user_id: s.user_id.clone(), caller, device_id: s.device_id.clone(), token: token.clone() }
+    Who { user_id: s.user_id.clone(), caller, device_id: s.device_id.clone(), token: token.clone(), method: s.method.clone() }
 }
 
 /// Signing in, devices and secrets are for people. An agent may not do these for its person.
@@ -172,9 +179,11 @@ pub fn Core.login(mut c: Core, req: http.Request) -> http.Response needs { Base 
     c.start_session(user_id, "passkey", .None)?
 }
 
+/// `POST /api/auth/logout`: ends this sign-in and no other. The one in `owner.token` stays, because it's how the owner gets
+/// back in on this computer.
 pub fn Core.logout(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
     let who = c.signed_in(req)?
-    try { c.store.delete_auth_session(who.token)? } catch { e => fail store_fault(e) }
+    if who.method != OWNER_METHOD { try { c.store.delete_auth_session(who.token)? } catch { e => fail store_fault(e) } }
     // They ended with it, because `page_caller` looks for the sign-in. This only frees them.
     c.memory.pages.retain({ (_k: str, t: PageTicket) -> bool => t.who.token != who.token })
     done()

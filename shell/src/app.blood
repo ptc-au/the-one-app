@@ -110,11 +110,13 @@ pub enum Msg {
     ShareName { text: str }
     ShareRole { role: str }
     ShareAdd
+    /// Copies a link that signs in as this member, or as whoever asks when it is empty.
+    CopySignIn { member: str }
     ShareRemove { name: str }
     /// Asks Core for a link that lets someone new in, with the role that is picked.
     Invite
-    /// Starts naming a new workspace, or a new Thing of a kind, in the open workspace.
-    Name { kind: str }
+    /// Starts naming a new workspace, or a new Thing of a kind, in `workspace` or else in the open one.
+    Name { kind: str, workspace: str = "" }
     NameText { text: str }
     /// Where the new Thing is: its address, or its folder.
     NamePlace { text: str }
@@ -122,6 +124,8 @@ pub enum Msg {
     NameStop
     /// Saves what a question is about, and then goes ahead.
     SaveFirst
+    /// Sends off the commits of a checkout.
+    Push { repo: str }
     /// Asks first. `Confirm` then does it.
     Ask { ask: Question }
     Confirm
@@ -164,7 +168,7 @@ pub enum Msg {
     AllowFolder { thread: str }
     /// Takes the error off the message box.
     Forgive { thread: str }
-    /// `always` also allows the same tool until the turn ends.
+    /// `always` also allows the same tool for the rest of the thread.
     Approve { thread: str, request: str, allow: bool, always: bool = false }
     /// Alt and a number, wherever the keyboard is in the pane. `i` is which of `ANSWERS`.
     ApproveHere { i: u64 }
@@ -219,9 +223,15 @@ pub enum Msg {
     Archive { thread: str }
     /// Brings back a thread, Thing or workspace. `open` also goes there.
     Unarchive { id: str, open: bool = true }
+    /// Shows what is known of something in the archive, without bringing it back.
+    OpenArchived { id: str }
+    /// Takes back what the toast says: archives what was restored, or restores what was archived.
+    UndoLast
+    /// Gives the message box of a pane the keyboard.
+    FocusBox { group: u64 }
     /// Shows or hides what is archived in a workspace.
     ShowArchived { workspace: str }
-    /// Both ask first, and can be undone for a moment.
+    /// Moves it to the archive. Both ask first, and can be undone for a moment.
     DeleteThing { id: str }
     DeleteWorkspace { id: str }
     RenameWorkspace { id: str }
@@ -244,13 +254,16 @@ pub enum Msg {
 }
 
 /// Which text a paste or an edit is for.
-@derive(Eq) pub enum Field { Toml { thing: str }, Note { thing: str }, Secret { thread: str }, Draft { thread: str }, Token, Code { repo: str } }
+@derive(Eq) pub enum Field { Toml { thing: str }, Note { thing: str }, Secret { thread: str }, Draft { thread: str }, Token, Code { repo: str }, Source { thing: str } }
 
 /// A question with one button that goes ahead. With `keep`, another one saves first.
-pub struct Question { title: str, body: str, yes: str, msg: Msg, keep: Option<Leaving> = .None }
+/// A `safe` one loses nothing that can't be brought back.
+pub struct Question { title: str, body: str, yes: str, msg: Msg, keep: Option<Leaving> = .None, safe: bool = false }
 
-/// Tabs that close once Core has these Things: one tab, or the `others` beside it.
-pub struct Leaving { things: Vec<str>, owner: str, group: u64, tab: u64, others: bool }
+/// Tabs that close once these are saved: one tab, or the `others` beside it. `things` are Things, and `code_key`s of checkouts.
+/// With an `open`, no tab closes, and that file opens in the checkout instead.
+pub struct Leaving { things: Vec<str>, owner: str, group: u64, tab: u64, others: bool, open: Option<str> = .None }
+fn code_key(repo: str) -> str { "code:$repo" }
 
 /// What the person prefers. Kept on this computer.
 @derive(Eq) pub struct Prefs { driver: str = "claude-code", mode: str = "full-access" }
@@ -311,6 +324,8 @@ pub enum Do {
     Thumb { path: str }
     /// Asks what an invite is for, and then takes it.
     LookInvite { server: str, code: str }
+    /// Trades the code in a sign-in link for a token.
+    Exchange { server: str, code: str }
     Join { server: str, body: str }
     Term { id: str, input: ui.terminal.PaneInput }
     /// The answer comes back as an insert into the box that asked.
@@ -343,6 +358,9 @@ pub struct WebTab {
     problem: str = ""
     can_back: bool = false
     can_forward: bool = false
+    /// Where the icon of the page is, and whether a page opened this one and may close it by itself.
+    icon: str = ""
+    popup: bool = false
     /// The address bar is a field right now, and not the name of the page.
     typing: bool = false
     /// The search in the page, and how many places it found.
@@ -437,7 +455,9 @@ pub struct Repo { dir: str, branch: str = "", branches: Vec<str> = [], files: Ve
     /// The file in the editor. `base` is its text as it was last read, and `theirs` what it is by now when both changed.
     file: str = "", code: Edit = Edit { many: true }, base: str = "", loaded: bool = false, saving: bool = false, saved: bool = false, file_problem: str = "", theirs: Option<str> = .None
     /// What goes with a commit, whether one is on its way, and how the last one went.
-    message: str = "", committing: bool = false, note: str = "", problem: str = ""
+    message: str = "", committing: bool = false, pushing: bool = false, note: str = "", problem: str = ""
+    /// Commits that weren't sent off yet, and ones that only the other side has.
+    ahead: u64 = 0, behind: u64 = 0
     /// Changed files that don't go with the next commit.
     left_out: Vec<str> = []
 }
@@ -447,17 +467,19 @@ pub struct FileDiff { path: str, add: u64, del: u64, rows: Vec<DiffRow>, binary:
 pub struct DiffRow { mark: u8, line: u64, text: str }
 
 /// `New` is a pane's + menu, `Tab` the menu of one tab, `Thread` the drivers for a new thread in `workspace`, and
-/// `Row` the menu of a thread in the rail, `Archived` that of something in the archive, `Thing` that of a Thing and `Role` what one person in Share may do, both
-/// for what `about` names. `Files` has the changed files of the checkout `about`, and `Branch` its branches. `Message` is for the part `about` of a chat. The others are the pickers under a message box and in Settings.
-@derive(Copy, Eq, Show) pub enum MenuKind { New, Tab, Thread, Row, Model, Mode, Device, UsualDriver, UsualMode, NewRole, Role, Thing, NewThing, Folder, Files, Branch, Message, Archived }
+/// `Row` the menu of a thread in the rail, `Archived` that of something in the archive, `Workspace` that of a workspace in the rail, `Thing` that of a Thing and `Role` what one person in Share may do, both
+/// for what `about` names. `Files` has the changed files of the checkout `about`, and `Branch` its branches. `Tabs` has the tabs of a pane that don't fit in its bar. `Message` is for the part `about` of a chat. The others are the pickers under a message box and in Settings.
+@derive(Copy, Eq, Show) pub enum MenuKind { New, Tab, Thread, Row, Model, Mode, Device, UsualDriver, UsualMode, NewRole, Role, Thing, NewThing, Folder, Files, Branch, Message, Archived, Workspace, Tabs }
 /// It opens at `x`, right under the pane's tab bar unless it has a `y`. With `up`, it ends at `y` instead.
 @derive(Eq) pub struct Menu { kind: MenuKind, group: u64, tab: u64 = 0, x: f32 = 0.0, y: Option<f32> = .None, up: bool = false, workspace: str = "", thread: str = "", about: str = "" }
 
 /// Something new on its way: `kind` is `workspace` or a kind of Thing.
 pub struct Naming { kind: str, parent: str, name: str = "", place: str = "", problem: str = "", asked: bool = false }
 
-/// A thread that was just archived, or a workspace or Thing that was just deleted. Core keeps them all.
-pub struct Undo { id: str, title: str, until: u64, word: str = "Archived" }
+/// Something that was just archived, or `restored`. `kind` is as in `Gone`.
+pub struct Undo { id: str, title: str, until: u64, kind: str = "thread", restored: bool = false }
+/// What the toast says happened.
+pub fn Undo.word(u: Undo) -> str { if u.restored { "Restored" } else { "Archived" } }
 
 /// Something in the archive.
 /// `kind` is the type of a Thing, `workspace`, or `thread`, which also has a `driver`.
@@ -564,6 +586,11 @@ pub struct App {
     full: Vec<(str, Tool)> = []
     /// The button that just copied something.
     copied: str = ""
+    copied_at: u64 = 0
+    /// What to run on another computer to add it, until when that works and how many devices there were.
+    command: str = ""
+    command_at: u64 = 0
+    command_for: u64 = 0
     /// The block of a chat under the pointer. What it can do shows.
     hot: str = ""
     /// The name of the button under the pointer, where that is, and whether it shows yet.
@@ -575,7 +602,7 @@ pub struct App {
     naming: Option<Naming> = .None
     undo: Option<Undo> = .None
     leaving: Option<Leaving> = .None
-    /// The workspaces that were deleted here. Core lists every other thing in its archive, but not these.
+    /// The workspaces that were archived here. Core lists every other thing in its archive, but not these.
     deleted: Vec<Gone> = []
     /// While the pointer is over the sidebar, its threads stay in this order, so that none moves away under a click.
     rail_held: bool = false
@@ -681,6 +708,7 @@ pub fn App.settle(mut a: App) {
             .Chat { thread } => a.world.thread_ix(thread) is .Some(_)
             .Things { workspace } => a.world.workspace_ix(workspace) is .Some(_)
             .Unit { thing } => a.world.thing_ix(thing) is .Some(_) || a.is_gone(thing)
+            .Archived { id } => a.gone(id) is .Some(_)
             _ => true
         } })
     }
@@ -760,7 +788,7 @@ fn App.rehome(mut a: App, homeless: Vec<(str, ViewRef)>, seen: str) {
             a.at = here
             a.workspace = a.home_of(a.areas[here].owner)
             let name = match view { .Unit { thing } => a.unit_name(thing), .Diff { repo } => match a.repo_ix(repo) { .Some(n) => file_name(a.repos[n].file), .None => "" }, _ => "" }
-            if !name.is_empty() { a.notice = "The place that had $name open was deleted. Your unsaved text is still open in ${view_name(a, .Things { workspace: a.areas[at].owner.clone() })}." }
+            if !name.is_empty() { a.notice = "The place that had $name open was archived. Your unsaved text is still open in ${view_name(a, .Things { workspace: a.areas[at].owner.clone() })}." }
         }
     }
 }
@@ -1212,9 +1240,30 @@ fn App.keys_elsewhere(a: App) -> bool {
     false
 }
 
+/// Whether a message leaves the name that is being typed in the sidebar as it is. Anything else is the person moving on.
+fn keeps_rename(msg: Msg) -> bool {
+    if is_passing(msg) { return true }
+    match msg {
+        .Tick | .Resized { .. } | .ShowTip { .. } | .OverLine { .. } | .Copied { .. } | .Renaming { .. } | .RenameDone | .StopHere => true
+        // Without a thread, it gives the name up.
+        .Rename { thread } => thread.is_empty()
+        _ => false
+    }
+}
+/// Gives the thread the name that was typed for it, if there is one.
+fn App.commit_rename(mut a: App) {
+    let .Some((id, text)) = std.mem.take(mut a.renaming) else { return }
+    let title = text.trim()
+    let .Some(i) = a.world.thread_ix(id) else { return }
+    if title.is_empty() || title == a.world.threads[i].title { return }
+    a.world.threads[i].title = title.clone()
+    a.core("thread.rename", id, ",\"title\":${quoted(title)}")
+}
+
 fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    if a.renaming is .Some(_) && !keeps_rename(msg) { a.commit_rename() }
     match move msg {
-        .Tick => ()
+        .Tick => if a.copied.starts_with("signin-") && a.now > a.copied_at + 4000 { a.copied = "" }
         .Resized { info } => { a.w = info.w; a.h = info.h; a.scale = info.scale }
         // The button under the pointer goes with it, and so does its name.
         .Rail => { a.rail = !a.rail; a.tip = "" }
@@ -1243,7 +1292,7 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .TakeIn { repo, i } => if a.repo_ix(repo) is .Some(n) { a.repos[n].take_in(i) }
         .Discard { repo, path } => a.discard(repo, path)
         .Switch { repo, branch } => { a.menu = .None; if a.repo_ix(repo) is .Some(n) { a.repos[n].problem = ""; a.repos[n].note = ""; if branch != a.repos[n].branch { a.ask_repo(n, .Switch { branch }) } } }
-        .NameBranch { repo, worktree } => { a.menu = .None; a.naming = .Some(Naming { kind: if worktree { WORKTREE } else { BRANCH }, parent: repo }); a.wants_keys = true }
+        .NameBranch { repo, worktree } => { a.menu = .None; a.naming = .Some(Naming { kind: if worktree { WORKTREE } else { BRANCH }, parent: repo }); cmds.focus(a.naming_field()) }
         .NewThread { workspace, driver } => a.new_thread(if workspace.is_empty() { a.workspace.clone() } else { workspace }, driver, mut cmds)
         .In { group, msg: inner } => { a.areas[a.at].focus(group); a.take(move inner, mut cmds) }
         .FocusPane { group } => {
@@ -1430,6 +1479,12 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .CodeTheirs { repo, mine } => a.settle_code(repo, mine)
         .CommitText { repo, text } => if a.repo_ix(repo) is .Some(n) { a.repos[n].message = move text; a.repos[n].note = "" }
         .Commit { repo, push } => a.commit(repo, push)
+        .Push { repo } => if a.repo_ix(repo) is .Some(n) && a.repos[n].ahead > 0 && !a.repos[n].pushing && !a.repos[n].committing {
+            a.repos[n].pushing = true
+            a.repos[n].problem = ""
+            a.repos[n].note = ""
+            a.ask_repo(n, .Push)
+        }
         .Aside { repo, to } => if a.repo_ix(repo) is .Some(n) { a.repos[n].aside = to }
         .DragAside { repo, most, step, ev } => if a.repo_ix(repo) is .Some(n) {
             if ev.kind is .Start { a.grip = [std.num.min(a.repos[n].aside, most)] }
@@ -1480,7 +1535,7 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.unqueue(thread, message, false)
         }
         .EditQueued { thread, message } => { a.unqueue(thread, message, true); a.wants_keys = true }
-        .SendNow { thread } => a.send_now(thread)
+        .SendNow { thread } => { a.send_now(thread); a.focus_box(mut cmds) }
         .Config { thread, driver, model, effort, mode, cwd } => { a.menu = .None; a.untouched.retain({ x => x != thread }); a.configure(thread, driver, model, effort, mode, cwd); a.focus_box(mut cmds) }
         .Unfold { key } => {
             for c in mut a.chats { if c.problem == SHOW_FIRST { c.problem = "" } }
@@ -1511,19 +1566,12 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.rail = true
             a.folded.retain({ x => !a.world.inside(home, x) })
             a.renaming = .Some((thread.clone(), a.world.threads[i].title.clone()))
-            let field = row_id("thread-$thread").child("field")
+            let field = rename_field(thread)
             cmds.focus(field)
             a.todo.push(.SelectAll { id: field })
         }
         .Renaming { text } => if a.renaming is .Some((id, _)) { a.renaming = .Some((id.clone(), move text)) }
-        .RenameDone => {
-            let done = std.mem.take(mut a.renaming)
-            if done is .Some((id, text)) && !text.trim().is_empty() && a.world.thread_ix(id) is .Some(i) {
-                let title = text.trim()
-                if title != a.world.threads[i].title { a.world.threads[i].title = title.clone(); a.core("thread.rename", id, ",\"title\":${quoted(title)}") }
-            }
-            a.focus_box(mut cmds)
-        }
+        .RenameDone => { a.commit_rename(); a.focus_box(mut cmds) }
         .Archive { thread } => {
             a.menu = .None
             if a.world.thread_ix(thread) is .Some(i) { a.undo = .Some(Undo { id: thread.clone(), title: a.world.threads[i].title.clone(), until: a.now + UNDO_MS }) }
@@ -1534,8 +1582,8 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let .Some(i) = a.world.thing_ix(id) else { return }
             let name = a.world.things[i].name.clone()
             let unsaved = a.unit_ix(id) is .Some(u) && a.units[u].is_dirty()
-            if !a.sure { a.question = .Some(Question { title: "Delete $name?", body: if unsaved { "What you changed in it hasn't been saved, and will be lost. Agents and Things that use it can't any more." } else { "Agents and Things that use it can't any more." }, yes: "Delete", msg: .DeleteThing { id } }); return }
-            a.undo = .Some(Undo { id: id.clone(), title: name, until: a.now + UNDO_MS, word: "Deleted" })
+            if !a.sure { a.question = .Some(Question { title: "Archive $name?", body: "${if unsaved { "What you changed in it hasn't been saved, and will be lost. " } else { "" }}$TO_ARCHIVE Until then, agents and Things can't use it.", yes: "Archive", safe: !unsaved, msg: .DeleteThing { id } }); return }
+            a.undo = .Some(Undo { id: id.clone(), title: name, until: a.now + UNDO_MS, kind: a.world.things[i].kind.clone() })
             if a.unit_ix(id) is .Some(u) { a.units[u].let_go = true }
             a.core("thing.delete", id, "")
         }
@@ -1543,42 +1591,63 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.menu = .None
             let .Some(i) = a.world.workspace_ix(id) else { return }
             let name = a.world.workspaces[i].name.clone()
-            if a.world.is_top(id) { a.notice = "$name can't be deleted, because everything else is in it"; return }
+            if a.world.is_top(id) { a.notice = "$name can't be archived, because everything else is in it"; return }
             if !a.sure {
-                a.question = .Some(Question { title: "Delete $name?", body: a.contents(id), yes: "Delete", msg: .DeleteWorkspace { id } })
+                a.question = .Some(Question { title: "Archive $name?", body: "${a.contents(id)} $TO_ARCHIVE", yes: "Archive", safe: true, msg: .DeleteWorkspace { id } })
                 return
             }
             let up = a.world.workspaces[i].parent.clone()
             a.deleted.retain({ x => x.id != id })
             if a.deleted.len() == GONE_MAX { let _ = a.deleted.try_remove(0) }
             a.deleted.push(Gone { id: id.clone(), workspace: if up.is_empty() { a.world.home() } else { up }, title: name.clone(), at: a.now })
-            a.undo = .Some(Undo { id: id.clone(), title: name, until: a.now + UNDO_MS, word: "Deleted" })
+            a.undo = .Some(Undo { id: id.clone(), title: name, until: a.now + UNDO_MS, kind: "workspace" })
             a.core("workspace.delete", id, "")
         }
         .RenameWorkspace { id } => {
             a.menu = .None
             let .Some(i) = a.world.workspace_ix(id) else { return }
             a.naming = .Some(Naming { kind: RENAME, parent: move id, name: a.world.workspaces[i].name.clone() })
-            cmds.focus(naming_field())
-            a.todo.push(.SelectAll { id: naming_field() })
+            cmds.focus(a.naming_field())
+            a.todo.push(.SelectAll { id: a.naming_field() })
         }
         .RenameThing { id } => {
             a.menu = .None
             let .Some(i) = a.world.thing_ix(id) else { return }
             a.naming = .Some(Naming { kind: RENAME_THING, parent: move id, name: a.world.things[i].name.clone() })
-            cmds.focus(naming_field())
-            a.todo.push(.SelectAll { id: naming_field() })
+            cmds.focus(a.naming_field())
+            a.todo.push(.SelectAll { id: a.naming_field() })
         }
         .Unarchive { id, open } => {
             a.menu = .None
-            a.undo = .None
-            if open { a.goal = id.clone() }
             let is_thread = a.world.thread_ix(id) is .Some(_) || a.world.archived_threads.any({ s => s.id == id })
+            a.undo = match a.gone(id) { .Some(x) => .Some(Undo { id: id.clone(), title: x.title.clone(), until: a.now + UNDO_MS, kind: x.kind.clone(), restored: true }), .None => .None }
+            if open { a.goal = id.clone() }
             a.core(if is_thread { "thread.unarchive" } else { "thing.restore" }, id, "")
         }
+        .OpenArchived { id } => {
+            a.menu = .None
+            let .Some(x) = a.gone(id) else { return }
+            // What was archived with its workspace has none to show it in.
+            if a.world.workspace_ix(x.workspace) is .Some(_) { a.reach(x.workspace) }
+            a.areas[a.at].show(.Archived { id })
+        }
+        .UndoLast => {
+            let .Some(u) = std.mem.take(mut a.undo) else { return }
+            if !u.restored { a.take(.Unarchive { id: u.id.clone() }, mut cmds); a.undo = .None; return }
+            // It is only here once Core brought it back.
+            if a.world.thread_ix(u.id) is .None && a.world.thing_ix(u.id) is .None && a.world.workspace_ix(u.id) is .None { a.undo = .Some(u.clone()); return }
+            a.goal = ""
+            // The toast already says what this does, so it doesn't ask.
+            let sure = a.sure
+            a.sure = true
+            a.take(match u.kind { "thread" => .Archive { thread: u.id.clone() }, "workspace" => .DeleteWorkspace { id: u.id.clone() }, _ => .DeleteThing { id: u.id.clone() } }, mut cmds)
+            a.sure = sure
+        }
+        .FocusBox { group } => { a.areas[a.at].focus(group); a.focus_box(mut cmds) }
         .ShowArchived { workspace } => if a.archived_open.contains(workspace) { a.archived_open.retain({ x => x != workspace }) } else { a.archived_open.push(move workspace) }
         .Stop { thread } => { a.stop(thread); a.wants_keys = true }
-        .StopHere => if a.areas[a.at].current() is .Some(view) && view is .Chat { thread } && a.world.thread_ix(thread) is .Some(i) && a.can_stop(a.world.threads[i]) { a.stop(thread) }
+        // Escape gives up a name first, wherever the keyboard is.
+        .StopHere => if a.renaming is .Some(_) { a.renaming = .None; a.focus_box(mut cmds) } else if a.areas[a.at].current() is .Some(view) && view is .Chat { thread } && a.world.thread_ix(thread) is .Some(i) && a.can_stop(a.world.threads[i]) { a.stop(thread) }
         .Handoff { thread, device } => {
             a.menu = .None
             a.untouched.retain({ x => x != thread })
@@ -1628,13 +1697,17 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
             let id = a.share_target.clone(); a.share_problem = ""; a.core("share.remove", id, ",\"name\":${quoted(name)}")
         }
-        .Name { kind } => {
+        .Name { kind, workspace } => {
             a.menu = .None
-            a.naming = .Some(Naming { kind: move kind, parent: a.workspace.clone() })
-            cmds.focus(naming_field())
+            a.naming = .Some(Naming { kind: move kind, parent: if workspace.is_empty() { a.workspace.clone() } else { workspace } })
+            cmds.focus(a.naming_field())
         }
         .NameText { text } => if a.naming is .Some(n) { a.naming = .Some(Naming { name: move text, problem: "", ..n.clone() }) }
-        .NamePlace { text } => if a.naming is .Some(n) { a.naming = .Some(Naming { place: move text, problem: "", ..n.clone() }) }
+        .NamePlace { text } => if a.naming is .Some(n) {
+            // A link is called after its website until someone names it.
+            let name = if n.kind == "link" && (n.name.is_empty() || n.name == host_of(n.place.trim())) { host_of(text.trim()) } else { n.name.clone() }
+            a.naming = .Some(Naming { place: move text, problem: "", name, ..n.clone() })
+        }
         .NameDone => a.name_done()
         .NameStop => { a.naming = .None; a.focus_box(mut cmds) }
         .Ask { ask } => a.question = .Some(move ask)
@@ -1644,7 +1717,7 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let was = std.mem.take(mut a.question)
             if was is .Some(q) && q.keep is .Some(keep) {
                 a.leaving = .Some(keep.clone())
-                for id in keep.things { a.save_thing(id) }
+                for id in keep.things { if id.starts_with("code:") { a.save_code_first(id[5..id.len()].clone()) } else { a.save_thing(id) } }
             }
             a.wants_keys = true
         }
@@ -1716,8 +1789,9 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.token_problem = ""
             // Only a link that is pasted. One that is typed has half a code first, and waits for Enter.
             let pasted = text.len() > (a.server_text ?? a.server).len() + 1
-            if !pasted || !a.take_invite(text) { a.server_text = .Some(move text) }
+            if !pasted || !a.take_link(text) { a.server_text = .Some(move text) }
         }
+        .CopySignIn { member } => { a.menu = .None; if member.is_empty() { a.core("auth.connect-code", "link", "") } else { a.core("member.signin_link", member, "") } }
         .ConnectHere => {
             if !a.opened.contains("add-device") { a.opened.push("add-device") }
             a.take(.Show { view: .Devices }, mut cmds)
@@ -1726,7 +1800,7 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             // What is picked in Settings counts for the next thread everywhere.
             for x in mut a.setups { if prefs.driver != a.prefs.driver { x.driver = ""; x.model = ""; x.effort = "" }; if prefs.mode != a.prefs.mode { x.mode = "" } }
             a.prefs = move prefs; a.todo.push(.SavePrefs) }
-        .Note { thing, ev } => a.edit(.Note { thing }, move ev, mut cmds)
+        .Note { thing, ev } => a.edit(if a.is_code(thing) { .Source { thing } } else { .Note { thing } }, move ev, mut cmds)
         .Preview { thing, on } => { a.preview(thing, on); a.wants_keys = true }
         .Raw { thing, on } => { a.menu = .None; a.show_raw(thing, on); a.wants_keys = true }
     }
@@ -1786,7 +1860,10 @@ fn Unit.take_theirs(mut u: Unit, text: str, rev: Option<i64>) {
 
 const GONE_MAX: u64 = 50
 
-/// What goes with a workspace when it is deleted.
+/// What archiving means, in the question before it.
+pub const TO_ARCHIVE: str = "Moves to Archived. You can restore it anytime."
+
+/// What goes with a workspace when it is archived.
 fn App.contents(a: App, id: str) -> str {
     let spaces: u64 = 0
     let threads: u64 = 0
@@ -1819,7 +1896,7 @@ fn App.loses(mut a: App, group: u64, tab: u64, others: bool, move msg: Msg) -> b
             // There is nowhere left to save it.
             if a.units[u].gone { cant = true } else { things.push(thing.clone()) }
         }
-        if t.view is .Diff { repo } && a.repo_ix(repo) is .Some(n) && a.repos[n].is_dirty() { names.push(file_name(a.repos[n].file)); cant = true }
+        if t.view is .Diff { repo } && a.repo_ix(repo) is .Some(n) && a.repos[n].is_dirty() { names.push(file_name(a.repos[n].file)); things.push(code_key(repo)) }
     }
     if names.is_empty() { return false }
     a.question = .Some(Question { title: "Discard unsaved changes?", body: "What you changed in ${std.text.join(names, " and ")} hasn't been saved.", yes: "Discard", msg: move msg, keep: if cant { .None } else { .Some(Leaving { things: move things, owner: a.areas[a.at].owner.clone(), group, tab, others }) } })
@@ -1832,6 +1909,7 @@ fn App.saved(mut a: App, thing: str, ok: bool) {
     if !ok { return }
     let left = [t.clone() for t in x.things if t != thing]
     if !left.is_empty() { a.leaving = .Some(Leaving { things: move left, ..x.clone() }); return }
+    if x.open is .Some(path) { a.open_file(thing[5..thing.len()].clone(), path); return }
     if a.areas[a.at].owner != x.owner { return }
     let again: Msg = if x.others { .CloseOthers { group: x.group, tab: x.tab } } else { .CloseTab { group: x.group, tab: x.tab } }
     if a.loses(x.group, x.tab, x.others, move again) { return }
@@ -1871,6 +1949,8 @@ pub fn App.page_dialog(a: App) -> Option<u64> {
 pub fn App.keys_moved(mut a: App, id: ui.Id) {
     let was = a.keys
     a.keys = id
+    // A name that lost the keyboard counts as typed.
+    if a.renaming is .Some((thread, _)) && was == rename_field(thread) && id != was { a.commit_rename() }
     for (group, view) in a.areas[a.at].visible() {
         if view is .Web { key } && a.web_ix(key) is .Some(i) && a.web[i].typing && a.address_id(group) is .Some(field) && field == was && !a.web[i].url.is_empty() {
             a.web[i].typing = false
@@ -1883,7 +1963,8 @@ fn App.name_done(mut a: App) {
     let .Some(n) = a.naming.clone() else { return }
     let name = n.name.trim()
     let place = n.place.trim()
-    if name.is_empty() || n.asked { return }
+    if n.kind == "link" && name.is_empty() { name = host_of(place) }
+    if (name.is_empty() && n.kind != "link") || n.asked { return }
     let missing = if n.kind == "link" && place.is_empty() { "Where does it go? Add its address." } else if n.kind == "repo" && !place.starts_with("/") && !place.starts_with("~/") { "Add the folder, from the top: /home/me/project" } else { "" }
     if !missing.is_empty() { a.naming = .Some(Naming { problem: missing, ..n }); return }
     a.naming = .Some(Naming { asked: true, problem: "", ..n.clone() })
@@ -1946,6 +2027,7 @@ fn App.adopt(mut a: App, profile: str, title: str, url: str, tab: str) {
     a.web[i].tab = tab.clone()
     a.web[i].typing = false
     a.web[i].asked = true
+    a.web[i].popup = true
     a.areas[a.at].show(.Web { key })
     a.tend()
 }
@@ -2073,7 +2155,7 @@ pub fn safe_for_secrets(server: str) -> bool {
 /// The box behind a field, when it is open.
 fn App.with_edit(mut a: App, into: Field, f: |mut Edit| -> EditAsk) -> EditAsk {
     match into {
-        .Toml { thing } | .Note { thing } => {
+        .Toml { thing } | .Note { thing } | .Source { thing } => {
             let .Some(u) = a.unit_ix(thing) else { return .Nothing }
             a.units[u].problem = ""
             let is_toml = into is .Toml { .. }
@@ -2099,7 +2181,7 @@ fn App.with_edit(mut a: App, into: Field, f: |mut Edit| -> EditAsk) -> EditAsk {
 pub fn App.insert(mut a: App, into: Field, text: str) {
     if into is .Draft { thread } && a.wants_secret(thread) { return }
     let _ = a.with_edit(into) { mut e => e.insert(text); .Nothing }
-    if into is .Token { let link = a.token.text.clone(); if !a.take_invite(link) { a.token_problem = if is_link(link) { NOT_INVITE.clone() } else { "" } } }
+    if into is .Token { let link = a.token.text.clone(); if !a.take_link(link) { a.token_problem = if is_link(link) { NOT_INVITE.clone() } else { "" } } }
 }
 
 fn App.edit(mut a: App, into: Field, move ev: ui.InputEvent, mut cmds: ui.Cmds<Msg>) {
@@ -2109,7 +2191,7 @@ fn App.edit(mut a: App, into: Field, move ev: ui.InputEvent, mut cmds: ui.Cmds<M
     let typed = ev.kind is .Text { .. } || ev.kind is .Key { .. }
     let ask = match into {
         .Toml { .. } | .Secret { .. } | .Token => a.with_edit(into) { mut e => type_in(mut e, ev, cell) }
-        .Code { .. } => a.with_edit(into) { mut e => type_code(mut e, ev, cell) }
+        .Code { .. } | .Source { .. } => a.with_edit(into) { mut e => type_code(mut e, ev, cell) }
         .Note { .. } => a.with_edit(into) { mut e => type_wrapped(mut e, ev, widths, NOTE_PAD, 0) }
         .Draft { .. } => a.with_edit(into) { mut e => { let first = first_row(e, widths, ev.rect.w); type_wrapped(mut e, ev, widths, DRAFT_PAD, first) } }
     }
@@ -2117,12 +2199,13 @@ fn App.edit(mut a: App, into: Field, move ev: ui.InputEvent, mut cmds: ui.Cmds<M
     if typed { match into {
         .Code { repo } => if a.repo_ix(repo) is .Some(n) { let (row, _) = a.repos[n].code.spot(a.repos[n].code.at); a.todo.push(.Scroll { hop: .Show { y: EDIT_PAD + row.to_f32() * EDIT_LINE, h: EDIT_LINE } }) }
         .Toml { thing } => if a.unit_ix(thing) is .Some(u) { let (row, _) = a.units[u].edit.spot(a.units[u].edit.at); a.todo.push(.Scroll { hop: .Show { y: EDIT_PAD + row.to_f32() * EDIT_LINE, h: EDIT_LINE } }) }
+        .Source { thing } => if a.unit_ix(thing) is .Some(u) { let (row, _) = a.units[u].note.spot(a.units[u].note.at); a.todo.push(.Scroll { hop: .Show { y: EDIT_PAD + row.to_f32() * EDIT_LINE, h: EDIT_LINE } }) }
         .Note { thing } => if a.unit_ix(thing) is .Some(u) { let row = row_of(wrap(a.widths, a.units[u].note.text, wide - NOTE_PAD * 2.0, PROSE, SANS), a.units[u].note.at); a.todo.push(.Scroll { hop: .Show { y: NOTE_PAD + row.to_f32() * PROSE_LINE, h: PROSE_LINE } }) }
         _ => ()
     } }
     match ask {
         .Nothing => ()
-        .Submit => match into { .Toml { thing } | .Note { thing } => a.save_thing(thing), .Secret { thread } => a.save_secret(thread), .Draft { thread } => a.send(thread, mut cmds), .Token => a.try_token(), .Code { repo } => a.save_code(repo) }
+        .Submit => match into { .Toml { thing } | .Note { thing } | .Source { thing } => a.save_thing(thing), .Secret { thread } => a.save_secret(thread), .Draft { thread } => a.send(thread, mut cmds), .Token => a.try_token(), .Code { repo } => a.save_code(repo) }
         .Paste => a.todo.push(.Paste { into: into.clone() })
         // A secret can be typed or pasted in, but never copied back out.
         .Copy | .Cut => {

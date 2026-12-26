@@ -346,6 +346,11 @@ pub fn Store.use_where(mut s: Store, token: str, parent: str) needs { std.sys.Fs
         [txt(token_hash(token)), txt(token_hash(parent))])?
 }
 
+/// Keeps `token` working until `expires_at`.
+pub fn Store.extend_auth_session(mut s: Store, token: str, expires_at: i64) needs { std.sys.Fs, one.core.crypto.Sodium } fails { StoreError } {
+    write_one(mut s, "UPDATE auth_sessions SET expires_at = ? WHERE token_hash = ?", [int(expires_at), txt(token_hash(token))])?
+}
+
 pub fn Store.delete_auth_session(mut s: Store, token: str) needs { std.sys.Fs, one.core.crypto.Sodium } fails { StoreError } {
     write_one(mut s, "DELETE FROM auth_sessions WHERE token_hash = ?", [txt(token_hash(token))])?
 }

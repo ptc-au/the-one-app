@@ -283,7 +283,8 @@ fn Device.connect(mut d: Device, server: str, name: str) -> Link
         return .Unreachable { message: "the server doesn't know this device: enrolling it again" }
     }
     if asked.status == 401 {
-        fail Failure { message: "this device was signed out or revoked: sign in again with `one login` to reconnect" }
+        forget_token(d.dir, server)?
+        fail Failure { message: "this device was signed out or revoked: sign in again with `one login`, or run `one device` with a new code from the One App" }
     }
     if asked.status == 403 {
         if asked.problem().contains("is pending") { return .Pending { message: "${asked.problem()}\nApprove it with: one device approve ${d.trust.device_id}" } }

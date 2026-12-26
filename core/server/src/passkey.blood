@@ -24,7 +24,7 @@ priv fn origin_of(req: http.Request) -> Origin fails { Fault } {
     let host = std.text.ascii_lower_str(req.header("host") ?? "")
     let u = try { std.url.parse("https://${host}/")? } catch { std.Malformed { .. } => fail bad_request("the Host header is missing") }
     if u.host.is_empty() || !u.userinfo.is_empty() || u.path != "/" { fail bad_request("the Host header is malformed") }
-    let scheme = if u.host == "localhost" || u.host.starts_with("127.") { "http" } else { "https" }
+    let scheme = if u.host == "localhost" || (try std.sys.Ipv4Addr.parse(u.host)) is .Ok(_) { "http" } else { "https" }
     Origin { text: "${scheme}://${host}", rp_id: u.host.clone() }
 }
 

@@ -161,7 +161,7 @@ test "files, links and databases work" {
             let host = real_host()?
             let up = ask(mut host, "kim", "folder-1", "folder_upload", "{\"name\":\"a.md\",\"text\":\"hi\"}")
             assert up == "{\"id\":\"file-2\",\"name\":\"a.md\",\"size\":2,\"mime\":\"text/markdown\"}"
-            expect(ask(mut host, "lee", "file-2", "file_read", "{}"), "{\"text\":\"hi\",\"version\":\"blob-1\"}")?
+            expect(ask(mut host, "lee", "file-2", "file_read", "{}"), "{\"text\":\"hi\",\"version\":\"blob-1\",\"mime\":\"text/markdown\"}")?
             expect(ask(mut host, "kim", "file-2", "file_write", "{\"text\":\"hey\",\"version\":\"blob-1\"}"), "{\"version\":\"blob-2\",\"size\":3}")?
             expect_part(ask(mut host, "lee", "file-2", "file_write", "{\"text\":\"x\",\"version\":\"blob-2\"}"), "Denied: ")?
             expect_part(ask(mut host, "kim", "file-2", "file_download", "{\"offset\":1,\"length\":2}"), "\"base64\":\"ZXk=\"")?
@@ -171,7 +171,7 @@ test "files, links and databases work" {
             // Text stays text when its name doesn't say so.
             expect_part(ask(mut host, "kim", "folder-1", "folder_upload", r#"{"name":"LICENSE","text":"hi"}"#), r#""id":"file-3","name":"LICENSE","size":2,"mime":"text/plain""#)?
             expect(ask(mut host, "kim", "file-3", "file_write", r#"{"text":"GIF8 is a format","version":"blob-3"}"#), r#"{"version":"blob-4","size":16}"#)?
-            expect(ask(mut host, "kim", "file-3", "file_read", "{}"), r#"{"text":"GIF8 is a format","version":"blob-4"}"#)?
+            expect(ask(mut host, "kim", "file-3", "file_read", "{}"), r#"{"text":"GIF8 is a format","version":"blob-4","mime":"text/plain"}"#)?
             expect_part(ask(mut host, "kim", "folder-1", "folder_upload", r#"{"name":"a.zip","base64":"UEsDBA=="}"#), r#""id":"file-4""#)?
             expect_part(ask(mut host, "kim", "file-4", "file_write", r#"{"text":"x","version":"blob-5"}"#), "isn't text")?
 

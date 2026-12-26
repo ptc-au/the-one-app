@@ -46,7 +46,7 @@ fn PaneNode.keep(n: PaneNode) -> str {
 fn ViewRef.keep(r: ViewRef) -> str {
     let (kind, at) = match r {
         .Chat { thread } => ("chat", thread.clone()), .Web { key } => ("web", "$key"), .Diff { repo } => ("code", repo.clone()), .Terminal { id } => ("terminal", id.clone())
-        .Things { workspace } => ("things", workspace.clone()), .Unit { thing } => ("unit", thing.clone()), .Devices => ("devices", ""), .Settings => ("settings", "")
+        .Things { workspace } => ("things", workspace.clone()), .Unit { thing } => ("unit", thing.clone()), .Devices => ("devices", ""), .Settings => ("settings", ""), .Archived { id } => ("archived", id.clone())
     }
     "\"view\":${quoted(kind)},\"at\":${quoted(at)}"
 }
@@ -55,7 +55,7 @@ fn read_view(v: std.json.Value) -> Option<ViewRef> {
     let at = text_at(v, "at")
     match text_at(v, "view") {
         "chat" => .Some(.Chat { thread: at }), "web" => .Some(.Web { key: std.num.parse_u64(at) ?? 0 }), "code" => .Some(.Diff { repo: at }), "terminal" => .Some(.Terminal { id: at })
-        "things" => .Some(.Things { workspace: at }), "unit" => .Some(.Unit { thing: at }), "devices" => .Some(.Devices), "settings" => .Some(.Settings), _ => .None
+        "things" => .Some(.Things { workspace: at }), "unit" => .Some(.Unit { thing: at }), "devices" => .Some(.Devices), "settings" => .Some(.Settings), "archived" => .Some(.Archived { id: at }), _ => .None
     }
 }
 

@@ -366,7 +366,7 @@ fn App.post(mut a: App, thread: str) {
     if a.chats[c].draft.text.trim().is_empty() && !a.chats[c].files.is_empty() { a.chats[c].draft = Edit { at: ONLY_FILES.len(), mark: ONLY_FILES.len(), ..Edit.of(ONLY_FILES, true) } }
     let text = a.chats[c].draft.text.trim()
     if text.is_empty() { return }
-    if a.link == .Lost || a.link == .Connecting { a.chats[c].problem = "Not sent: there is no connection to the server. Your message is still here."; return }
+    if a.link == .Lost || a.link == .Connecting { a.chats[c].problem = NOT_SENT.clone(); return }
     let wait = files_wait(a.chats[c].files)
     if !wait.is_empty() { a.chats[c].problem = wait; return }
     a.chats[c].sent_files = [f.key.clone() for f in a.chats[c].files]
@@ -446,11 +446,20 @@ pub fn App.drop_begun(mut a: App) -> bool {
     any
 }
 
+/// What Stop cuts short in a thread: the tools that run, and the turn after the last message.
+fn stop_marks(s: Thread) -> Vec<str> {
+    let out = ["${s.id}/${t.id}" for t in s.turns if t.tool is .Some(tool) && tool.status == "running"]
+    for n in 0..s.turns.len() { let t = s.turns[s.turns.len() - 1 - n]; if is_said(t) { out.push(stopped_turn(s.id, t.id)); break } }
+    out
+}
+/// How `App.halted` names a whole turn, by the message that started it.
+pub fn stopped_turn(thread: str, message: str) -> str { "$thread/turn:$message" }
+
 /// Ends the turn that runs. The tools it cuts short were stopped by the person, and didn't fail.
 fn App.stop(mut a: App, thread: str) {
     if a.fresh is .Some(f) && f.id == thread && a.chat_ix(thread) is .Some(c) { a.chats[c].sending = ""; a.end_turn(c); return }
     if a.world.thread_ix(thread) is .Some(i) {
-        for t in a.world.threads[i].turns { if t.tool is .Some(tool) && tool.status == "running" { a.halted.push("$thread/${t.id}") } }
+        for mark in stop_marks(a.world.threads[i]) { if !a.halted.contains(mark) { a.halted.push(mark.clone()) } }
         a.rev += 1
     }
     if a.chat_ix(thread) is .Some(c) {
@@ -661,6 +670,11 @@ fn App.folder_allowed(mut a: App, device: str, problem: str) {
     if !a.world.threads[i].is_running() { a.retry(thread) }
 }
 
+const NOT_SENT: str = "Not sent: there is no connection to the server. Your message is still here."
+/// The server is there again, so nothing says that it isn't.
+pub fn App.is_back(mut a: App) { for c in mut a.chats { if c.problem == NOT_SENT || c.problem == "Not sent. $NO_SERVER" { c.problem = "" } }; if a.notice == NO_SERVER { a.notice = "" } }
+pub const NO_SERVER: str = "There is no connection to the server."
+
 /// Core answered an action. `problem` is empty when it worked, and `made` is the id of something new.
 pub fn App.answered(mut a: App, action: str, id: str, problem: str, made: str) {
     let ok = problem.is_empty()
@@ -681,7 +695,7 @@ pub fn App.answered(mut a: App, action: str, id: str, problem: str, made: str) {
         if a.naming is .Some(n) { a.naming = .Some(Naming { asked: false, problem: problem.clone(), ..n.clone() }); return }
     }
     if !ok && (action == "thread.archive" || action == "thing.delete" || action == "workspace.delete") { a.undo = .None }
-    if !ok && (action == "thread.unarchive" || action == "thing.restore") { a.goal = "" }
+    if !ok && (action == "thread.unarchive" || action == "thing.restore") { a.goal = ""; a.undo = .None }
     if !ok && action == "thing.delete" && a.unit_ix(id) is .Some(u) { a.units[u].let_go = false }
     if action == "device.allow_folder" { a.folder_allowed(id, problem); return }
     if action == "attach.folder" { a.folder_made(id, problem, made); return }
@@ -694,6 +708,19 @@ pub fn App.answered(mut a: App, action: str, id: str, problem: str, made: str) {
         a.saved(id, ok)
         return
     }
+    if action == "auth.connect-code" && id == TO_CONNECT {
+        // Without a code the page shows what works after signing in there.
+        a.command = made.clone()
+        a.command_at = if ok { a.now + CODE_MS } else { a.now + CODE_RETRY_MS }
+        return
+    }
+    if action == "auth.connect-code" || action == "member.signin_link" {
+        if !ok { if a.share_target.is_empty() { a.notice = problem.clone() } else { a.share_problem = problem.clone() }; return }
+        a.todo.push(.CopyText { text: made.clone() })
+        a.copied = "signin-$id"
+        a.copied_at = a.now
+        return
+    }
     if action == "share.invite" {
         // The sheet may be closed by now, or open for something else.
         if id == a.share_target { a.inviting = false; a.invite = made.clone(); a.share_problem = problem.clone() }
@@ -701,7 +728,12 @@ pub fn App.answered(mut a: App, action: str, id: str, problem: str, made: str) {
     }
     if action.starts_with("share.") && !a.share_target.is_empty() { a.share_problem = problem.clone(); if ok && action == "share.add" { a.share_name = "" }; return }
     let .Some(c) = a.chat_ix(id) else { a.notice = problem.clone(); return }
-    if action == "thread.stop" { if ok { a.chats[c].stopped = !a.chats[c].back.is_empty() || a.chats[c].steer } else { a.chats[c].back = []; a.chats[c].steer = false } }
+    if action == "thread.stop" { if ok { a.chats[c].stopped = !a.chats[c].back.is_empty() || a.chats[c].steer } else {
+        a.chats[c].back = []
+        a.chats[c].steer = false
+        // It goes on, so nothing in it was cut short.
+        if a.world.thread_ix(id) is .Some(i) { let marks = stop_marks(a.world.threads[i]); a.halted.retain({ x => !marks.contains(x) }); a.rev += 1 }
+    } }
     if action == "thread.unqueue" && !a.chats[c].pulls.is_empty() {
         let text = a.chats[c].pulls.remove(0) ?? ""
         if ok && !text.is_empty() { a.give_back(c, [text]) }
@@ -788,6 +820,7 @@ fn App.type_draft(mut a: App, thread: str, move ev: ui.InputEvent, mut cmds: ui.
         // At the end of the message, End goes on to the end of the chat.
         if key is .End && a.chats[c].draft.at == a.chats[c].draft.text.len() { a.todo.push(.Scroll { hop: .End }) }
         if key is .Escape {
+            if a.renaming is .Some(_) { a.take(.StopHere, mut cmds); return }
             if a.world.thread_ix(thread) is .Some(i) && a.can_stop(a.world.threads[i]) { a.stop(thread) }
             return
         }
@@ -1019,6 +1052,8 @@ pub fn App.agent_label(a: App, s: Thread) -> str {
     if model == driver_label(s.driver) && a.offer(s) is .Some(o) {
         if !o.default_model.is_empty() { model = match o.model(o.default_model) { .Some(m) => m.label(), .None => model_words(o.default_model) } } else { for m in o.models { if m.id == "default" && m.is_named() && lower(m.title) != "default" { model = m.title.clone() } } }
     }
+    // Its name already says that it is Claude.
+    if s.driver == "claude-code" && model.starts_with("Claude ") && model != driver_label(s.driver) { model = model["Claude ".len()..model.len()].clone() }
     if model == driver_label(s.driver) { model } else { "${driver_label(s.driver)} · $model" }
 }
 

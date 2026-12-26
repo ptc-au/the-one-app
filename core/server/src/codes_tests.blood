@@ -1,0 +1,129 @@
+namespace one.core.server
+
+priv fn exchange(code: str) -> Reply needs { http.App } { post("/api/auth/exchange-code", "", "{\"code\":${quoted(code)}}") }
+
+test "a connect code signs in once on a sign-in of its own, and a sign-out ends only that one" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_test_server(tmp.path())?
+        defer AppServer.close(move app)
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let owner = owner_token(tmp.path())?
+                assert post("/api/auth/connect-code", "", "{}").status == 401
+                let made = post("/api/auth/connect-code", owner, "{}")
+                let code = text_or(made.json, "code", "")
+                assert made.status == 200 && bool_at(made.json, "ok") == .Some(true) && int_at(made.json, "expires_in") == .Some(600) && code.len() == 32
+                let link = text_or(made.json, "signin_link", "")
+                assert link.ends_with("/signin?code=${code}") && link.starts_with("http")
+                assert text_or(made.json, "device_command", "") == "one device --server ${link.split("/signin")[0]} --code ${code}"
+                // Only its hash is kept.
+                assert app.with_core(|mut c: Core| -> bool { c.rows("SELECT 1 FROM sign_in_codes WHERE code_hash = ?", [text(code)])?.is_empty() })?
+
+                // The page says what to do, uses nothing up and has no token.
+                let page = http.call(.Get, "/signin?code=${code}", "Accept: text/html\r\n")
+                assert page.status == 200 && body_text(page).contains("/signin?code=${code}") && !body_text(page).contains(owner)
+                assert page.header("Cache-Control") == .Some("no-store") && page.header("Referrer-Policy") == .Some("no-referrer")
+                assert http.call(.Get, "/signin?code=%3Cb%3E", "").status == 404 && http.call(.Get, "/signin", "").status == 404
+
+                let first = exchange(code)
+                let token = text_or(first.json, "token", "")
+                let user = first.json.get_first_view("user") ?? empty_object()
+                assert first.status == 200 && !token.is_empty() && token != owner
+                assert text_or(user, "email", "") == TEST_OWNER && text_or(user, "id", "") != "" && text_or(user, "name", "") != ""
+                assert get("/api/auth/me", token).status == 200
+                assert exchange(code).status == 401 && exchange("nonsense").status == 401
+                assert http.call(.Get, "/signin?code=${code}", "").status == 404
+
+                // One that took too long.
+                let late = text_or(post("/api/auth/connect-code", owner, "{}").json, "code", "")
+                app.with_core(|mut c: Core| { let _ = c.write("UPDATE sign_in_codes SET expires_at = ?", [bsqlite.OwnedVal.Int(now_ms() - 1)]) ?? 0 })
+                assert exchange(late).status == 401
+
+                // A sign-out leaves every other sign-in alone, and `owner.token` always gets back in.
+                let other = text_or(exchange(text_or(post("/api/auth/connect-code", token, "{}").json, "code", "")).json, "token", "")
+                assert post("/api/auth/logout", token, "").status == 200
+                assert get("/api/auth/me", token).status == 401 && get("/api/auth/me", other).status == 200 && get("/api/auth/me", owner).status == 200
+                assert post("/api/auth/logout", owner, "").status == 200 && get("/api/auth/me", owner).status == 200
+
+                // Only a person gets a code.
+                let me = id_of(get("/api/auth/me", owner).json)
+                let agent = app.with_core(|mut c: Core| -> str { c.new_token(me, .None, "${AGENT_METHOD}x", DAY_MS)? })?
+                assert !agent.is_empty() && post("/api/auth/connect-code", agent, "{}").status == 403
+            }
+        }
+    }
+}
+
+test "the owner makes a sign-in link for a member, and nobody else does" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_test_server(tmp.path())?
+        defer AppServer.close(move app)
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let owner = owner_token(tmp.path())?
+                let ptc = id_of(find(snap(owner), "workspaces", "name", "ptc"))
+                let sam = join(owner, ptc, "admin", "sam@example.com")
+                // The Shell finds who it is about in the list of members.
+                let sam_id = id_of(find(snap(owner), "members", "name", "sam"))
+                assert sam_id == id_of(get("/api/auth/me", sam).json)
+                let ask = "{\"action\":\"member.signin_link\",\"id\":${quoted(sam_id)}}"
+                assert post("/api/shell/action", sam, ask).status == 403
+                assert post("/api/shell/action", owner, "{\"action\":\"member.signin_link\",\"id\":\"nobody\"}").status == 404
+                let made = post("/api/shell/action", owner, ask)
+                let code = text_or(made.json, "code", "")
+                assert made.status == 200 && bool_at(made.json, "ok") == .Some(true) && text_or(made.json, "signin_link", "").ends_with("/signin?code=${code}")
+                let left = app.with_core(|mut c: Core| -> i64 { int_cell((c.rows("SELECT max(expires_at) FROM sign_in_codes", []) ?? [])[0], 0) - now_ms() })
+                assert left > DAY_MS - 60_000 && left <= DAY_MS
+                let back = exchange(code)
+                assert back.status == 200 && id_of(get("/api/auth/me", text_or(back.json, "token", "")).json) == sam_id
+                assert exchange(code).status == 401
+            }
+        }
+    }
+}
+
+test "a sign-in in use is renewed at most once a day, and an agent's is not" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_test_server(tmp.path())?
+        defer AppServer.close(move app)
+        let ends = app.with_core(|mut c: Core| -> Vec<i64> {
+            let user = try { c.store.get_user_by_email(TEST_OWNER)?.id.clone() } catch { e => fail store_fault(e) }
+            let out: Vec<i64> = []
+            for (method, left) in [("passkey", 2 * DAY_MS), ("passkey", SESSION_MS - DAY_MS / 2), ("agent:x", DAY_MS)] {
+                let token = c.new_token(user, .None, method, left)?
+                let _ = c.who_has(token)?
+                out.push((try { c.store.get_auth_session(token)?.expires_at } catch { e => fail store_fault(e) }) - now_ms())
+            }
+            out
+        })?
+        assert ends[0] > SESSION_MS - 60_000 && ends[0] <= SESSION_MS
+        assert ends[1] <= SESSION_MS - DAY_MS / 2
+        assert ends[2] <= DAY_MS
+    }
+}
+
+priv fn owned_by(root: str, folder: str, email: str) -> ServerConfig {
+    ServerConfig { host: "127.0.0.1", port: 0, data_dir: "${root}/${folder}", plugins_dir: "plugins", things_dir: "", oidc_issuer: "", oidc_client_id: "", dev_user_email: email.clone() }
+}
+
+test "without an email the network keeps the owner it has, and a new one gets a local owner" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        for (folder, first, want) in [("old", TEST_OWNER, TEST_OWNER), ("new", "", LOCAL_OWNER)] {
+            AppServer.close(AppServer.open(owned_by(tmp.path(), folder, first))?)
+            let token = std.sys.Fs.read_text("${tmp.path()}/${folder}/${OWNER_TOKEN_FILE}")?
+            let app = AppServer.open(owned_by(tmp.path(), folder, ""))?
+            defer AppServer.close(move app)
+            assert app.with_core(|mut c: Core| -> str { c.cfg.dev_user_email.clone() }) == want
+            assert app.with_core(|mut c: Core| -> u64 { (c.store.list_users() ?? []).len() }) == 1
+            assert std.sys.Fs.read_text("${tmp.path()}/${folder}/${OWNER_TOKEN_FILE}")? == token
+        }
+    }
+}

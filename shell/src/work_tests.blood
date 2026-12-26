@@ -25,7 +25,8 @@ test "a document shows laid out or as text, and what was typed stays" {
     send(mut a, .Raw { thing: "agents", on: true })
     send(mut a, .Preview { thing: "agents", on: true })
     assert a.shows_preview("agents") && !a.can_preview("checks")
-    let b = file_app("blob = \"v1\"\nsize = 5\nmime = \"application/json\"\n")
+    let b = file_app("blob = \"v1\"\nsize = 5\nmime = \"text/plain\"\n")
+    for t in mut b.world.things { if t.id == "f" { t.name = "config.json" } }
     assert !b.can_preview("f")
 }
 

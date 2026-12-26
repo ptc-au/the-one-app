@@ -1,0 +1,10 @@
+namespace one.core.server
+
+test "a message sent again to another agent shows once, with the lines that say who goes on" {
+    let r = MessageReader {}
+    for (role, content) in [
+        ("user", "{\"text\":\"Go\"}"), ("system", "{\"text\":\"Old note\"}"), ("system", "{\"type\":\"error\",\"error\":\"Usage limit\"}"),
+        ("system", "{\"text\":\"Switched to Codex.\"}"), ("system", "{\"text\":\"It works elsewhere.\"}"), ("user", "{\"text\":\"Go\"}"), ("assistant", "{\"text\":\"Done\"}"),
+    ] { r.feed("m", role, content, 1) }
+    assert std.text.join(["${m.kind}: ${m.text}" for m in r.messages], "|") == "notice: Switched to Codex.|notice: It works elsewhere.|text: Go|text: Done"
+}

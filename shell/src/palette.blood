@@ -19,7 +19,8 @@ pub fn palette_field() -> ui.Id { ui.key("root").child("palette").child("mid").c
 
 /// Where a new workspace or Thing gets its name.
 pub fn attach_field() -> ui.Id { ui.key("root").child("attaching").child("mid").child("card").child("name").child("field") }
-pub fn naming_field() -> ui.Id { ui.key("root").child("naming").child("mid").child("card").child("name").child("field") }
+/// The field that a dialog for a new name starts in. For a link that is its address, which also gives it a name.
+pub fn App.naming_field(a: App) -> ui.Id { ui.key("root").child("naming").child("mid").child("card").child(if a.naming is .Some(n) && n.kind == "link" { "place" } else { "name" }).child("field") }
 
 /// A shortcut the way this computer writes it.
 pub fn App.keys(a: App, key: str) -> str { if key.starts_with("Alt+") { if a.is_mac { "⌥${key[4..key.len()]}" } else { key.clone() } } else if a.is_mac { "⌘${key.replace("Shift+", "⇧")}" } else { "Ctrl+$key" } }
@@ -73,15 +74,17 @@ pub fn App.found(a: App, query: str) -> Vec<Found> {
     if a.world.workspace_ix(a.workspace) is .Some(i) && a.may_change(a.workspace) {
         let w = a.world.workspaces[i]
         all.push(Found { title: "Rename workspace", note: w.name.clone(), msg: .RenameWorkspace { id: w.id.clone() } })
-        if !a.world.is_top(w.id) { all.push(Found { title: "Delete workspace", note: w.name.clone(), last: !(here is .Some(view) && view is .Things { .. }), msg: .DeleteWorkspace { id: w.id.clone() } }) }
+        if !a.world.is_top(w.id) { all.push(Found { title: "Archive workspace", note: w.name.clone(), also: "delete remove", last: !(here is .Some(view) && view is .Things { .. }), msg: .DeleteWorkspace { id: w.id.clone() } }) }
     }
     let open = match here { .Some(view) => match view { .Unit { thing } => thing.clone(), .Terminal { id } => id.clone(), .Web { key } => match a.web_ix(key) { .Some(n) => a.thing_here(a.web[n]), .None => "" }, _ => "" }, .None => "" }
     if a.world.thing_ix(open) is .Some(i) && a.may_change(open) { all.push(Found { title: "Rename ${a.world.things[i].name}", note: kind_label(a.world.things[i].kind), msg: .RenameThing { id: open.clone() } }) }
-    if a.world.thing_ix(open) is .Some(i) && a.may_change(open) { all.push(Found { title: "Delete ${a.world.things[i].name}", note: kind_label(a.world.things[i].kind), msg: .DeleteThing { id: open.clone() } }) }
+    if a.world.thing_ix(open) is .Some(i) && a.may_change(open) { all.push(Found { title: "Archive ${a.world.things[i].name}", note: kind_label(a.world.things[i].kind), also: "delete remove", msg: .DeleteThing { id: open.clone() } }) }
     if a.may_change(a.workspace) { for (kind, label) in NEW_THINGS { all.push(Found { title: "New ${lower(label)}", note: "New Thing in ${a.place(a.workspace)}", msg: .Name { kind: kind.clone() } }) } }
     // What can be used comes before the workspace around it, which often has the same name. Pages come first.
     for pages in [true, false] { for t in a.world.things { if t.has_page() == pages && !a.is_helper(t) { all.push(Found { title: t.name.clone(), note: "${kind_label(t.kind)} · ${a.place(t.workspace)}", msg: .OpenThing { id: t.id.clone() } }) } } }
     for w in a.world.workspaces { all.push(Found { title: w.name.clone(), note: "Workspace", msg: .Pick { id: w.id.clone() } }) }
+    // What was put away is still found by its name, after everything else.
+    if !query.trim().is_empty() { for w in a.world.workspaces { for x in a.put_away(w.id) { all.push(Found { title: x.title.clone(), note: "Archived · ${w.name}", last: true, msg: .OpenArchived { id: x.id.clone() } }) } } }
     let out: Vec<Found> = []
     // Better matches first, and equal ones in the order above.
     let scores = [std.num.min(fit_of(query, x.title, "${x.note} ${x.also}"), if x.last && !query.trim().is_empty() { 1u64 } else { std.u64.MAX }) for x in all]
@@ -95,8 +98,11 @@ pub fn App.found(a: App, query: str) -> Vec<Found> {
     if !query.trim().is_empty() { for m in if query.trim() == a.inside_for { a.inside.clone() } else { a.look_inside(query) } { inside.push(m.clone()) } }
     for m in inside {
         let msg: Msg = if a.world.thread_ix(m.id) is .Some(_) { if m.kind == "message" { .PickMessage { thread: m.id.clone(), message: m.message.clone(), words: m.snippet.clone(), query: query.trim().clone() } } else { .PickThread { id: m.id.clone() } } } else if a.world.thing_ix(m.id) is .Some(_) { .OpenThing { id: m.id.clone() } } else { continue }
-        // A thread that is here by its name still has a row for the message, because that one goes to the words.
-        if out.find_index({ x => if msg is .PickMessage { .. } { x.msg is .PickMessage { thread, .. } && thread == m.id } else { x.msg.opens(m.id) || (x.msg is .PickMessage { thread, .. } && thread == m.id) } }) is .None { out.push(Found { title: m.title.clone(), note: m.snippet.clone(), msg }) }
+        // Every thread and Thing has one row. One that isn't here by its own name goes to the words that were found in it.
+        match out.find_index({ x => x.msg.opens(m.id) || (x.msg is .PickMessage { thread, .. } && thread == m.id) }) {
+            .None => out.push(Found { title: m.title.clone(), note: m.snippet.clone(), msg })
+            .Some(n) => if msg is .PickMessage { .. } && out[n].msg is .PickThread { .. } && !lower(out[n].title).contains(lower(query.trim())) { out[n].note = m.snippet.clone(); out[n].msg = msg }
+        }
     }
     out
 }
@@ -139,7 +145,16 @@ fn waiting_words(s: Thread) -> str {
 }
 /// The words around what is looked for: all of it when it is there as it was typed, else every word of it somewhere.
 /// A piece of a message without the marks around its code, which only mean something laid out.
-pub fn bare(text: str) -> str { std.text.join(text.replace("`", "").split_whitespace(), " ") }
+/// Nor are there marks of headings, lists, tables and bold text.
+pub fn bare(text: str) -> str {
+    let out: Vec<str> = []
+    for word in text.replace("`", "").replace("**", "").split_whitespace() {
+        let w: str = if word.len() > 1 && word != "||" { word.trim_matches("|").clone() } else { word.clone() }
+        if w.is_empty() || w == "|" || w.trim_matches("#").is_empty() || (w.len() > 2 && w.trim_matches("-:|").is_empty()) || (out.is_empty() && (w == "-" || w == "*" || w == "+" || w == ">")) { continue }
+        out.push(w)
+    }
+    std.text.join(out, " ")
+}
 
 fn snippet_of(text: str, want: str) -> Option<str> {
     if text.is_empty() { return .None }
@@ -278,10 +293,11 @@ fn found_mark(mut v: ui.View<Msg>, a: App, msg: Msg) {
     let mark: Mark = match msg {
         .PickThread { id: thread } | .PickMessage { thread, .. } => driver_mark(match a.world.thread_ix(thread) { .Some(i) => a.world.threads[i].driver.clone(), .None => "" })
         .OpenThing { id } => { if a.world.thing_ix(id) is .Some(i) { draw_thing_mark(mut v, a, "mark", a.world.things[i]); return }; thing_mark("", "") }
+        .OpenArchived { id } => match a.gone(id) { .Some(x) => x.mark(), .None => Mark { name: "archive" } }
         .Pick { .. } => WORKSPACE_MARK, .TermHere => Mark { name: "terminal-window" }, .AddBrowser { .. } => Mark { name: "browser" }, .SplitHere => Mark { name: "square-split-horizontal" }
         .CloseHere => Mark { name: "x" }, .Rail => Mark { name: "sidebar-simple" }, .Show { view } => Mark { name: if view is .Settings { "gear-six" } else { "desktop-tower" } }
-        .Archive { .. } => Mark { name: "archive" }, .Rename { .. } | .RenameThing { .. } | .RenameWorkspace { .. } => Mark { name: "pencil-simple" }
-        .DeleteThing { .. } | .DeleteWorkspace { .. } => Mark { name: "trash" }, _ => Mark { name: "plus" }
+        .Archive { .. } | .DeleteThing { .. } | .DeleteWorkspace { .. } => Mark { name: "archive" }, .Rename { .. } | .RenameThing { .. } | .RenameWorkspace { .. } => Mark { name: "pencil-simple" }
+        _ => Mark { name: "plus" }
     }
     draw_mark(mut v, a, "mark", mark)
 }
@@ -384,7 +400,7 @@ pub fn draw_question(a: App, mut v: ui.View<Msg>, q: Question) {
         prose(mut v, "b", q.body, w, 13.0, SANS, T2)
         dialog_end(mut v) { mut v =>
             button(mut v, "no", "Cancel", .Plain, .Unask)
-            button(mut v, "yes", q.yes, .Danger, .Confirm)
+            button(mut v, "yes", q.yes, if q.safe { .Main } else { .Danger }, .Confirm)
             if q.keep is .Some(_) { button(mut v, "save", "Save", .Main, .SaveFirst) }
         }
     }
@@ -401,8 +417,9 @@ pub fn draw_naming(a: App, mut v: ui.View<Msg>, n: Naming) {
     let again = n.kind == RENAME || n.kind == RENAME_THING
     dialog(mut v, a, "naming", 420.0, .NameStop, .NameDone) { mut v, w =>
         prose(mut v, "t", if again { "Rename $above" } else if above.is_empty() { "New $what" } else { "New $what in $above" }, w, 15.0, SANS_SEMIBOLD)
+        if n.kind == "link" { dialog_field(mut v, "place", "Address", n.place, .NameDone, .NameStop) { move text => Msg.NamePlace { text } } }
         dialog_field(mut v, "name", if n.kind == WORKTREE { "Name of its branch" } else { "Name" }, n.name, .NameDone, .NameStop) { move text => Msg.NameText { text } }
-        if n.kind == "link" || n.kind == "repo" { dialog_field(mut v, "place", if n.kind == "link" { "Address" } else { "Folder" }, n.place, .NameDone, .NameStop) { move text => Msg.NamePlace { text } } }
+        if n.kind == "repo" { dialog_field(mut v, "place", "Folder", n.place, .NameDone, .NameStop) { move text => Msg.NamePlace { text } } }
         if !n.problem.is_empty() { prose(mut v, "p", n.problem, w, 13.0, SANS, BAD) }
         dialog_end(mut v) { mut v =>
             button(mut v, "no", "Cancel", .Plain, .NameStop)

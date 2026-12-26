@@ -294,6 +294,11 @@ priv fn first_line(
     line
 }
 
+test "how far a branch is from its upstream is read from what git counts" {
+    assert parse_ahead_behind("0\t0\n") == .Some((0u64, 0u64)) && parse_ahead_behind("3\t12\n") == .Some((12u64, 3u64))
+    for odd in ["", "\n", "3", "a\tb", "1\t-2", "1 2 3", "fatal: no upstream configured"] { assert parse_ahead_behind(odd) is .None }
+}
+
 test "a line process gets its environment changes" {
     provide { std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("one-env")?

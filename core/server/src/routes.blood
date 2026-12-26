@@ -1,13 +1,15 @@
 namespace one.core.server
 
 /// Every address the server answers. A route's number is its place here.
-priv const ROUTES: [str; 57] = [
+priv const ROUTES: [str; 60] = [
     "GET /health",
     "POST /api/auth/login",
     "POST /api/auth/logout",
     "GET /api/auth/me",
     "POST /api/auth/agent",
     "POST /api/auth/page",
+    "POST /api/auth/connect-code",
+    "POST /api/auth/exchange-code",
     "POST /api/auth/invites",
     "GET /api/auth/invite",
     "POST /api/auth/invite",
@@ -50,6 +52,7 @@ priv const ROUTES: [str; 57] = [
     "POST /relay/catalog",
     "POST /relay/places",
     "GET /fonts/{name}",
+    "GET /signin",
     "GET /invite",
     "POST /invite",
     "GET /s/{thing}",
@@ -140,7 +143,7 @@ priv fn answer_route(app: AppServer, req: http.Request, route: str) -> http.Resp
         },
         "POST /api/shell/action" => {
             let who = app.with_core(|mut c: Core| -> Who { c.signed_in(req)? })?
-            shell_action(app, who, body_object(req)?)?
+            shell_action(app, who, req)?
         },
         "GET /api/shell/search" => {
             let who = app.with_core(|mut c: Core| -> Who { c.signed_in(req)? })?
@@ -180,6 +183,9 @@ pub fn Core.answer_route(mut c: Core, req: http.Request, route: str) -> http.Res
         },
         "POST /api/auth/agent" => c.agent_token(req)?,
         "POST /api/auth/page" => c.page_ticket(req)?,
+        "POST /api/auth/connect-code" => c.connect_code(req)?,
+        "POST /api/auth/exchange-code" => c.exchange_code(req)?,
+        "GET /signin" => c.signin_page(req),
         "POST /api/auth/invites" => c.make_invite(req)?,
         "GET /api/auth/invite" => c.show_invite(req)?,
         "POST /api/auth/invite" => c.take_invite(req)?,

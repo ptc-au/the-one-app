@@ -47,13 +47,31 @@ pub fn App.may_change(a: App, id: str) -> bool {
     a.world.workspace_ix(id) is .Some(_)
 }
 
-/// Whether a Thing is a document that can show laid out: instructions, a skill, or a plain text or Markdown file.
+/// Whether a Thing is a document that can show laid out: instructions, a skill or a Markdown file.
 pub fn App.can_preview(a: App, thing: str) -> bool {
     let .Some(i) = a.world.thing_ix(thing) else { return false }
     if is_note(a.world.things[i].kind) { return true }
     if a.world.things[i].kind != "file" { return false }
-    match a.info_of(thing).mime { "" | "text/plain" | "text/markdown" => true, _ => false }
+    let end = lower(lang_of(a.world.things[i].name.trim()))
+    end == "md" || end == "markdown" || (end.is_empty() && a.info_of(thing).mime == "text/markdown")
 }
+
+/// The ends of the names of files that are code or settings.
+const CODE_ENDS: str = " ts tsx mts cts js jsx mjs cjs py pyi rs blood go c h cc cpp cxx hpp m mm java kt kts swift rb php pl lua zig nim dart scala clj ex exs erl hs ml r jl cs fs vue svelte astro html htm xml svg css scss sass less sql graphql gql proto json jsonc json5 toml yaml yml ini conf cfg env properties lock sh bash zsh fish ps1 bat diff patch csv tsv tf nix cmake gradle dockerfile gitignore gitattributes dockerignore editorconfig npmrc "
+
+/// The language of a file with code or settings in it, by its name or else by what Core says it is. Nothing for other text.
+pub fn code_lang(name: str, mime: str) -> str {
+    let plain = lower(file_name(name.trim()))
+    for whole in ["dockerfile", "makefile", "justfile", "procfile", "gemfile"] { if plain == whole { return plain } }
+    let end = lower(lang_of(plain))
+    if CODE_ENDS.contains(" $end ") && !end.is_empty() { return end }
+    if !end.is_empty() { return "" }
+    match mime { "application/json" => "json", "application/toml" => "toml", "application/yaml" => "yaml", "application/xml" | "image/svg+xml" => "xml", "text/html" => "html", "text/css" => "css", "text/javascript" => "js", _ => "" }
+}
+/// Whether a Thing is a file that opens in the editor for code.
+pub fn App.is_code(a: App, thing: str) -> bool { !a.lang_in(thing).is_empty() }
+fn App.lang_in(a: App, thing: str) -> str { match a.world.thing_ix(thing) { .Some(i) => if a.world.things[i].kind == "file" { code_lang(a.world.things[i].name, a.info_of(thing).mime) } else { "" }, .None => "" } }
+
 pub fn App.shows_preview(a: App, thing: str) -> bool { a.unit_ix(thing) is .Some(u) && a.units[u].preview && !a.units[u].raw }
 
 fn App.preview(mut a: App, thing: str, on: bool) {

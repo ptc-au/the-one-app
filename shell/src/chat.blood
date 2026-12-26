@@ -335,9 +335,10 @@ pub fn secret_box(mut v: ui.View<Msg>, key: str, name: str, hint: str, secret: E
     let box = v.style(ui.Style { radius: 8.0, bg: .Some(tone(back)), clip_children: true })
     v.stack(key, ui.Box { style: box, w: .Fill, h: px(32.0) }) { mut v =>
         v.describe(0u8, name)
-        v.row("in", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(EDIT_PAD, 0.0) }) { mut v =>
+        // As far in as `entry`.
+        v.row("in", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(FIELD_PAD, 0.0) }) { mut v =>
             let one = v.measure_text("•", ui.Font.sized(12.0, MONO))
-            let most = std.num.max((w - EDIT_PAD * 2.0) / one - 1.0, 1.0).to_u64()
+            let most = std.num.max((w - FIELD_PAD * 2.0) / one - 1.0, 1.0).to_u64()
             // Whoever pastes the wrong thing has to see that. An address is no secret.
             let open = into is .Token && is_link(secret.text)
             let n: u64 = 0
@@ -514,7 +515,7 @@ fn approval_card(mut v: ui.View<Msg>, a: App, s: Thread, x: Approval, i: u64, n:
     }
 }
 
-/// What the button says that also allows the same tool until the turn ends. It names that tool when Core knows its name.
+/// What the button says that also allows the same tool for the rest of the thread. It names that tool when Core knows its name.
 /// Where it doesn't, it sends a sentence instead.
 pub fn always_label(x: Approval) -> str {
     let parts = x.tool.trim().split("__")
@@ -550,7 +551,7 @@ fn answers(mut v: ui.View<Msg>, a: App, thread: str, x: Approval, room: f32, coo
         let (fill, ink, key_ink) = allow_inks(cooling || locked)
         let look = if main { ui.Style { radius: 8.0, bg: .Some(tone(fill)), hover_bg: .Some(tone(if cooling || locked { fill } else { 0xffffffu32 })) } } else { ui.Style { radius: 8.0, hover_bg: .Some(tone(FILL)) } }
         // How long it counts for is what its name leaves open.
-        let tip = if allow && locked { SHOW_FIRST.clone() } else if always { "Until this turn ends" } else { "" }
+        let tip = if allow && locked { SHOW_FIRST.clone() } else if always { ALWAYS_TIP.clone() } else { "" }
         let face = ui.Box { w: if beside { px(button_w(mut v, label) + hint_w) } else { .Fill }, h: px(30.0), gap: 6.0, align: .Center, justify: .Center }
         press(mut v, key, "$label, $hint", look, face, false, if allow && locked { .None } else { .Some(.Approve { thread: thread.clone(), request: x.id.clone(), allow, always }) }, { mut v =>
             say(mut v, "t", label, if main { ink } else if locked && allow { EDGE } else { T2 }, 13.0, SANS_MEDIUM)
@@ -614,7 +615,7 @@ fn question_card(mut v: ui.View<Msg>, a: App, s: Thread, chat: Chat, q: Quiz, w:
 /// Printable keys come again as text, so they are left alone here. So are the Shell's own shortcuts.
 pub fn edit_reply(move ev: ui.InputEvent, into: Field) -> ui.Reply<Msg> {
     match ev.kind {
-        .Key { key, .. } => if is_typing(key, ev.mods) || is_shell_key(key, ev.mods) || (key is .Tab && !(into is .Code { .. } && !ev.mods.shift && !ev.mods.ctrl)) || key is .PageUp || key is .PageDown || (key is .Escape && !(into is .Draft { .. })) || (into is .Draft { .. } && ev.mods.opt && key is .Char { .. }) { return .Pass }
+        .Key { key, .. } => if is_typing(key, ev.mods) || is_shell_key(key, ev.mods) || (key is .Tab && !((into is .Code { .. } || into is .Source { .. }) && !ev.mods.shift && !ev.mods.ctrl)) || key is .PageUp || key is .PageDown || (key is .Escape && !(into is .Draft { .. })) || (into is .Draft { .. } && ev.mods.opt && key is .Char { .. }) { return .Pass }
         .Text { .. } => ()
         // A right click leaves the caret and what is picked alone.
         .Down { button, .. } => if button != .Left { return .Pass }
@@ -626,7 +627,7 @@ pub fn edit_reply(move ev: ui.InputEvent, into: Field) -> ui.Reply<Msg> {
         .Token => .Send(.Token { ev: move ev })
         .Code { repo } => .Send(.Code { repo: repo.clone(), ev: move ev })
         .Toml { thing } => .Send(.Toml { thing: thing.clone(), ev: move ev })
-        .Note { thing } => .Send(.Note { thing: thing.clone(), ev: move ev })
+        .Note { thing } | .Source { thing } => .Send(.Note { thing: thing.clone(), ev: move ev })
         .Draft { thread } => .Send(.Draft { thread: thread.clone(), ev: move ev })
     }
 }
@@ -667,7 +668,10 @@ pub fn draw_wrapped(mut v: ui.View<Msg>, a: App, e: Edit, w: f32, first: u64, mo
                 let glow = v.style(ui.Style { bg: .Some(tone(BLUE, if hits.is_empty() { 0.3 } else { HIT_NOW })) })
                 if x1 > x0 { v.row("pick", ui.Box { w: .Fill, h: .Fill }) { mut v => { v.spacer("x", px(x0), px(1.0)); v.rect("r", ui.Box { style: glow, w: px(x1 - x0), h: .Fill }) } } }
             }
-            v.row("t", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v => say(mut v, "t", e.text[a0..b0], rgb, PROSE) }
+            // The space that a line wraps at hangs over the edge. Text wider than its box would lose its last letters to dots.
+            let words = e.text[a0..b0].trim_end()
+            let wide = wide_of(mut v, words, PROSE, SANS).ceil() + 1.0
+            v.row("t", ui.Box { w: px(wide), h: .Fill, align: .Center }) { mut v => text_line(mut v, "t", words, px(wide), rgb, PROSE, SANS) }
             if caret && i == at {
                 draw_caret(mut v, wide_of(mut v, e.text[a0..e.at], PROSE, SANS))
             }
@@ -816,16 +820,25 @@ fn composer(a: App, mut v: ui.View<Msg>, s: Thread, chat: Chat, group: u64, wide
             }
         }
     }
+    // A press in the card that no button took is meant for the text in it.
+    let covered = a.covered()
+    v.on_input { move ev => if !covered && ev.kind is .Down { button, .. } && button == .Left { ui.Reply.Send(Msg.FocusBox { group }) } else { ui.Reply.Pass } }
 }
+
+/// How long "Allow all" counts for.
+const ALWAYS_TIP: str = "For this thread"
 
 /// In place of the message box, for someone who can only look.
 fn read_only(mut v: ui.View<Msg>, a: App, s: Thread, w: f32) {
     let st = v.style(ui.Style { radius: 14.0, border_w: 1.0, border: .Some(tone(RIM)), pad: ui.Insets.xy(14.0, 12.0) })
     v.col("read-only", ui.Box { style: st, w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
         say(mut v, "t", "Read only", T1, 13.0, SANS_MEDIUM)
-        prose(mut v, "why", "You can follow this thread. Only its editors can send messages${if needs_you(s) { " and answer what it asks" } else { "" }}.", w - 30.0, 13.0, SANS, T2)
+        prose(mut v, "why", read_only_why(s), w - 30.0, 13.0, SANS, T2)
     }
 }
+
+/// Core knows why someone can't write, and an older one leaves that open.
+fn read_only_why(s: Thread) -> str { if !s.no_send_why.is_empty() { s.no_send_why.clone() } else { "You can follow this thread. Only its editors can send messages${if needs_you(s) { " and answer what it asks" } else { "" }}." } }
 
 /// How wide the message box is before "Send now" shows beside its arrow.
 const NOW_FROM: f32 = 420.0

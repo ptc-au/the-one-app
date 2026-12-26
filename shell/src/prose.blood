@@ -744,6 +744,7 @@ pub fn lang_name(lang: str) -> str {
         "" | "text" | "txt" | "plain" | "plaintext" => "", "bash" => "Bash", "sh" | "shell" | "zsh" | "fish" | "console" | "shellthread" => "Shell", "diff" | "patch" => "Diff"
         "ts" | "typescript" => "TypeScript", "tsx" => "TSX", "js" | "javascript" | "mjs" => "JavaScript", "jsx" => "JSX", "py" | "python" => "Python", "rs" | "rust" => "Rust", "rb" | "ruby" => "Ruby"
         "md" | "markdown" => "Markdown", "yml" | "yaml" => "YAML", "json" | "jsonc" => "JSON", "toml" => "TOML", "html" => "HTML", "css" => "CSS", "sql" => "SQL", "cpp" | "c++" => "C++", "go" | "golang" => "Go"
+        "xml" => "XML", "svg" => "SVG", "scss" => "SCSS", "csv" => "CSV", "tsv" => "TSV", "php" => "PHP", "ini" => "INI", "h" => "C", "cc" | "hpp" => "C++", "mts" | "cts" => "TypeScript", "cjs" => "JavaScript", "htm" => "HTML", "m" | "mm" => "Objective-C", "cs" => "C#", "kt" => "Kotlin"
         _ => capital(lang)
     }
 }

@@ -305,6 +305,7 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
                         if app.took_token(ans.status, ans.text) && !save_token(app.server, token) { app.notice = "You are signed in, but the token could not be saved on this computer. You will need it again next time." }
                     }
                     if ans.job is .LookInvite { code, .. } { app.saw_invite(code, ans.status, ans.text); continue }
+                    if ans.job is .Exchange { server, .. } { app.exchanged(server, ans.status, ans.text); continue }
                     if ans.job is .Join { .. } { app.joined(ans.status, ans.text); continue }
                     if ans.job is .Upload { key, .. } {
                         let got = try { std.json.Value.parse(ans.text)? } catch { _ => std.json.Value.Null }
@@ -342,6 +343,7 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
             match jobs.try_send(.Snapshot { etag: etag.clone(), active: active.clone(), offset: utc_offset() }) { .Ok(_) => (), .Err(_) => core_waiting = false }
         }
 
+        if app.link == .Live || app.link == .Demo { app.fetch_command() }
         if app.search_due() is .Some(query) { match jobs.try_send(.Search { query: query.clone() }) { .Ok(_) => app.searched = query, .Err(_) => () } }
 
         if win == .Main && app.link == .Live && app.favicon_due() is .Some((thing, url)) {
@@ -363,11 +365,12 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
                         try { app.world.pretend(std.json.Value.parse(body)?, app.now) } catch { std.json.Bad { .. } => () }
                         app.answered(action, id, "", match action {
                             "thread.new" => app.world.threads[app.world.threads.len() - 1].id.clone(), "workspace.new" => app.world.workspaces[app.world.workspaces.len() - 1].id.clone()
-                            "thing.new" => app.world.things[app.world.things.len() - 1].id.clone(), "share.invite" => "demo-invite", _ => ""
+                            "thing.new" => app.world.things[app.world.things.len() - 1].id.clone(), "share.invite" => "demo-invite", "member.signin_link" => "${app.server}/signin?code=demo"
+                            "auth.connect-code" => if id == TO_CONNECT { "one device --server ${app.server} --code demo" } else { "${app.server}/signin?code=demo" }, _ => ""
                         })
                         app.settle()
                     }
-                    .Lost | .Connecting => app.answered(action, id, "There is no connection to the server.", "")
+                    .Lost | .Connecting => app.answered(action, id, NO_SERVER, "")
                 }
                 .Sign { thing } => app.sign_thing(thing, device_dir())
                 .Repo { ask } => if far_thread(ask.repo).is_empty() { match repos.try_send(move ask) { _ => () } } else if app.link == .Live { match far_jobs.try_send(.Repo { ask: move ask }) { _ => () } } else { app.repo_said(RepoSaid { repo: ask.repo.clone(), what: ask.what.clone(), problem: if app.link == .Demo { "This thread works on another computer" } else { "There is no connection to the server." } }) }
@@ -392,6 +395,7 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
                 .SignInDone { profile } => web.sign_in_done(profile)
                 .Thumb { path } => match big.try_send((path, ((SENT_PIC - 8.0) * app.scale).round().to_u64())) { _ => () }
                 .LookInvite { server, code } => match jobs.try_send(.LookInvite { server, code }) { _ => () }
+                .Exchange { server, code } => match jobs.try_send(.Exchange { server: server.clone(), code }) { .Ok(_) => (), .Err(_) => app.exchanged(server, 0, "") }
                 .Join { server, body } => match jobs.try_send(.Join { server, body }) { .Ok(_) => (), .Err(_) => app.joined(0, "") }
                 .DropImage { image } => { let _ = r.with_window(win) { mut w => w.release_image(image) } }
                 .Term { id, input } => if app.term_ix(id) is .Some(t) {
@@ -844,6 +848,7 @@ fn take_snapshot(mut a: App, ans: Answer, mut etag: str) -> bool {
     if ans.status == 304 && before != .Connecting {
         a.link = .Live
         a.refused = false
+        if before != .Live { a.is_back() }
         return before != .Live
     }
     if ans.status == 200 {
@@ -859,6 +864,7 @@ fn take_snapshot(mut a: App, ans: Answer, mut etag: str) -> bool {
             a.link = .Live
             a.why = ""
             a.refused = false
+            if before != .Live { a.is_back() }
             a.settle()
             return true
         } catch { Failure { .. } => etag = "" }
@@ -889,7 +895,7 @@ fn take_action(mut a: App, action: str, id: str, status: u64, text: str) {
         a.file_answered(id, action, "", text_at(got, "version"), rev)
         return
     }
-    a.answered(action, id, "", text_at(v, if action == "share.invite" { "code" } else { "id" }))
+    a.answered(action, id, "", text_at(v, match action { "share.invite" => "code", "member.signin_link" => "signin_link", "auth.connect-code" => if id == TO_CONNECT { "device_command" } else { "signin_link" }, _ => "id" }))
 }
 
 /// The whole of a tool that was cut short in the snapshot.

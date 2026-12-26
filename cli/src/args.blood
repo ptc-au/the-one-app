@@ -112,10 +112,17 @@ priv const DEVICE_DIR: str = "one-v2-device"
 priv const SERVER_DIR: str = "one-v2"
 priv const OWNER_TOKEN: str = "owner.token"
 
+/// The folder in `ONE_DATA_DIR`, which keeps a device and its Shell apart from the usual ones.
+fn own_data_dir() -> Option<str> needs { std.sys.Env } { std.sys.Env.var_non_empty("ONE_DATA_DIR") }
+
+/// Where this computer's device is, unless an option names another folder.
+fn usual_device_dir() -> str needs { std.sys.Env } { own_data_dir() ?? data_path(DEVICE_DIR) }
+
 /// The one named folder every device command shares.
 fn Args.device_dir(a: Args, flag: str) -> str needs { std.sys.Env, std.sys.Fs } fails { Failure } {
-    let usual = data_path(DEVICE_DIR)
     if a.get(flag) is .Some(named) { return full_path(named)? }
+    if own_data_dir() is .Some(own) { return full_path(own)? }
+    let usual = data_path(DEVICE_DIR)
     // Signing something takes the keys of the device that runs here, also when that has a folder of its own.
     full_path(if flag == "device-dir" { moved_device_dir(usual) ?? usual } else { usual })?
 }
@@ -135,7 +142,7 @@ priv fn moved_device_dir(usual: str) -> Option<str> needs { std.sys.Fs } {
 /// whoever sets `ONE_DATA_DIR`, because they keep things apart on purpose.
 fn note_device_dir(dir: str) needs { std.sys.Env, std.sys.Fs } fails { Failure } {
     let usual = data_path(DEVICE_DIR)
-    if dir == usual || std.sys.Env.var("ONE_DATA_DIR").is_some() || (std.sys.Fs.exists(std.path.join(usual, KEYS_FILE)) ?? true) { return }
+    if dir == usual || own_data_dir().is_some() || (std.sys.Fs.exists(std.path.join(usual, KEYS_FILE)) ?? true) { return }
     make_private_dir(std.path.parent(usual) ?? "/")?
     std.sys.Fs.write_atomic("${usual}${DEVICE_DIR_NOTE}", std.bytes.of_str("${dir}\n")) ?? fail Failure { message: "can't write ${usual}${DEVICE_DIR_NOTE}" }
 }

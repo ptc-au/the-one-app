@@ -661,14 +661,14 @@ test "drivers have a name of their own" {
 test "a thread starts with the usual driver, or one picked from the menu" {
     let a = live_app()
     send(mut a, .Pick { id: "one" })
-    // The rail's + in the open workspace's row, where a right click has the other drivers.
+    // The rail's + in the open workspace's row asks which one.
     let plus = row_id("ws-one").child("end").child("new")
     provide { ui.WindowHost } { host_press(mut a, plus, 0, .Some(row_id("ws-one"))) }
+    assert a.menu is .Some(m) && m.kind == .Thread && a.todo.is_empty()
+    send(mut a, .NewThread { workspace: "one", driver: "" })
     assert sent(a) == "{\"action\":\"thread.new\",\"id\":\"one\",\"driver\":\"claude-code\",\"title\":\"New thread\",\"mode\":\"full-access\"}\n"
     let b = live_app()
     send(mut b, .Pick { id: "one" })
-    provide { ui.WindowHost } { host_press(mut b, plus, 1 << ui.engine.BUTTON_SHIFT, .Some(row_id("ws-one"))) }
-    assert b.menu is .Some(m) && m.kind == .Thread && b.todo.is_empty()
     send(mut b, .NewThread { workspace: "one", driver: "antigravity" })
     assert sent(b).contains("\"driver\":\"antigravity\"") && b.menu is .None
 }

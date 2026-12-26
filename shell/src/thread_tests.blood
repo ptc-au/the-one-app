@@ -97,10 +97,12 @@ test "Archived opens for each workspace by itself, and restores" {
     let here = a.areas[a.at].owner.clone()
     provide { ui.WindowHost } { host_press(mut a, row_id("gone-old-db").child("end").child("back"), 0, .Some(row_id("gone-old-db"))) }
     assert sent(a) == "{\"action\":\"thing.restore\",\"id\":\"old-db\"}\n" && a.goal == "" && a.areas[a.at].owner == here
-    // A press on the row opens it as well.
+    // A press on the row only shows it. The button in it brings it back, and that can be undone.
     a.todo = []
     provide { ui.WindowHost } { host_press(mut a, row_id("gone-old-1").child("open")) }
-    assert sent(a) == "{\"action\":\"thread.unarchive\",\"id\":\"old-1\"}\n" && a.goal != ""
+    assert sent(a) == "" && a.areas[a.at].current() == .Some(ViewRef.Archived { id: "old-1" }) && a.lit() == "old-1"
+    send(mut a, .Unarchive { id: "old-1" })
+    assert sent(a) == "{\"action\":\"thread.unarchive\",\"id\":\"old-1\"}\n" && a.undo is .Some(u) && u.restored && u.word() == "Restored"
     a.world.pretend(node("{\"action\":\"thread.unarchive\",\"id\":\"old-1\"}"), NOW)
     a.settle()
     assert a.areas[a.at].find(.Chat { thread: "old-1" }) is .Some(_) && place_of(a, row_id("gone-old-1")) is .None
@@ -108,10 +110,12 @@ test "Archived opens for each workspace by itself, and restores" {
     assert a.archived_open.is_empty() && place_of(a, row_id("gone-old-2")) is .None
 }
 
-test "a workspace with only an archive keeps its row" {
+test "an empty workspace keeps its row, also when something else is open" {
     let a = live_app()
     let i = a.world.workspace_ix("global") ?? 0
-    assert !a.rail_has(a.world.workspaces[i])
+    assert a.rail_has(a.world.workspaces[i])
+    send(mut a, .PickThread { id: "s1" })
+    assert place_of(a, row_id("ws-global")) is .Some(_)
     a.world.archived_things.push(Gone { id: "z", workspace: "global", title: "Z", at: NOW, kind: "link" })
     a.settle()
     assert a.rail_has(a.world.workspaces[i])

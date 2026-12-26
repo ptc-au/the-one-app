@@ -1,6 +1,7 @@
 namespace one.cli
 
-// `one login`: keeps a person's sign-in on this computer, so the other commands need no token.
+// `one login`: keeps a person's sign-in on this computer, so the other commands need no token. `one device --code` keeps
+// one for its device.
 
 @derive(std.Json)
 priv struct Login { server: str, token: str }
@@ -9,20 +10,45 @@ priv struct Login { server: str, token: str }
 priv const LOGINS_FILE: str = "logins.json"
 priv const MAX_TOKEN: u64 = 4096
 
-priv fn logins() -> Vec<Login> needs { std.sys.Env, std.sys.Fs } fails { Failure } { load<Vec<Login>>(data_path(DEVICE_DIR), LOGINS_FILE)? ?? [] }
-
-/// The token kept for exactly this server, or `""`.
-fn kept_token(url: str) -> str needs { std.sys.Env, std.sys.Fs } fails { Failure } {
-    for l in logins()? { if l.server == url { return l.token.clone() } }
+/// The token kept in `dir` for exactly this server, or `""`.
+fn kept_token(dir: str, url: str) -> str needs { std.sys.Fs } fails { Failure } {
+    for l in load<Vec<Login>>(dir, LOGINS_FILE)? ?? [] { if l.server == url { return l.token.clone() } }
     ""
 }
 
-priv fn keep_token(url: str, token: str) needs { std.sys.Env, std.sys.Fs } fails { Failure } {
-    let all = logins()?
-    all.retain { l => l.server != url }
+priv fn keep_token(dir: str, url: str, token: str) needs { std.sys.Fs } fails { Failure } {
+    forget_token(dir, url)?
+    let all = load<Vec<Login>>(dir, LOGINS_FILE)? ?? []
     all.push(Login { server: url.clone(), token: token.clone() })
-    make_private_dir(data_path(DEVICE_DIR))?
-    save(data_path(DEVICE_DIR), LOGINS_FILE, all)?
+    make_private_dir(dir)?
+    save(dir, LOGINS_FILE, all)?
+}
+
+/// Drops the token kept in `dir` for a server, so one kept elsewhere counts again.
+fn forget_token(dir: str, url: str) needs { std.sys.Fs } fails { Failure } {
+    let all = load<Vec<Login>>(dir, LOGINS_FILE)? ?? return
+    all.retain { l => l.server != url }
+    save(dir, LOGINS_FILE, all)?
+}
+
+/// The server, signed in to with the code from the Shell's Connect a computer. The token stays in the device's own folder,
+/// so the same command line starts the device again after the code was used.
+fn Args.sign_in_with_code(a: Args, code: str) -> Server needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, http.Client } fails { Failure } {
+    let (url, dir) = (a.server_url()?, a.device_dir("data-dir")?)
+    let traded = try { provide { LiveApi(url.clone(), "") } { text_at(post("/api/auth/exchange-code", "{\"code\":${quoted(code)}}")?, "token") } }
+    match traded {
+        .Ok(token) => {
+            if token.is_empty() { fail Failure { message: "${url} gave no sign-in for this code" } }
+            keep_token(dir, url, token)?
+            say("Signed in to ${url}")
+            Server { url, token: token.clone() }
+        },
+        .Err(Failure { message }) => {
+            let token = kept_token(dir, url)?
+            if token.is_empty() { fail Failure { message: "${message}. Get a new code in the One App and run this again" } }
+            Server { url, token }
+        },
+    }
 }
 
 /// Whose token this is, or `.None` when the server doesn't take it.
@@ -43,7 +69,7 @@ fn login(a: Args) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Tty, h
         token = ask_token(url)?
     }
     let name = owner_of(url, token)? ?? fail Failure { message: "${url} doesn't take this sign-in token: check that you copied all of it" }
-    keep_token(url, token)?
+    keep_token(usual_device_dir(), url, token)?
     say("Signed in to ${url} as ${name}")
 }
 

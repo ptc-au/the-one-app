@@ -22,6 +22,60 @@ struct ThreadLog {
     handled: Vec<str> = []
     /// The folder its agent last worked in.
     cwd: str = ""
+    /// Each driver's own id for the conversation, so that one that comes back goes on with its session.
+    driver_sessions: Map<str, str> = Map.new()
+    /// The number of the last prompt that each driver's session has.
+    driver_seen: Map<str, u64> = Map.new()
+    /// The last things that were said on this device, for a driver that wasn't there.
+    recent: Vec<Remark> = []
+    /// The real paths of the files that people attached here from the Shell's folder for them.
+    attached: Vec<str> = []
+}
+
+/// What a person said in the turn that began at `seq`, or the agent of `driver`, which is `""` for a person.
+@derive(std.Json)
+struct Remark { seq: u64, driver: str, text: str }
+
+/// How many remarks a thread remembers, and how much of each.
+priv const MAX_REMARKS: u64 = 20
+priv const MAX_REMARK: u64 = 3_000
+const MAX_ATTACHED: u64 = 256
+
+/// Remembers what was said. All that an agent says in one turn is one remark, of which the end counts most.
+fn ThreadLog.remember(mut s: ThreadLog, seq: u64, driver: str, text: str) {
+    let said = text.trim()
+    if said.is_empty() { return }
+    if !driver.is_empty() && !s.recent.is_empty() {
+        let last = s.recent[s.recent.len() - 1].clone()
+        if last.seq == seq && last.driver == driver { said = "${last.text}\n${said}"; s.recent.truncate(s.recent.len() - 1) }
+    }
+    if said.len() > MAX_REMARK { said = if driver.is_empty() { "${said[0..said.floor_char_boundary(MAX_REMARK)]}…" } else { "…${said[said.floor_char_boundary(said.len() - MAX_REMARK)..said.len()]}" } }
+    s.recent.push(Remark { seq, driver: driver.clone(), text: said })
+    if s.recent.len() > MAX_REMARKS { s.recent = s.recent[s.recent.len() - MAX_REMARKS..s.recent.len()].to_vec() }
+}
+
+/// Keeps the session of `driver`, which has the prompt with number `seq` now.
+fn ThreadLog.keep_session(mut s: ThreadLog, driver: str, native_id: str, seq: u64) {
+    s.native_id = native_id.clone()
+    s.native_driver = driver.clone()
+    s.driver_sessions.insert(driver.clone(), native_id.clone())
+    s.driver_seen.insert(driver.clone(), seq)
+}
+
+fn ThreadLog.forget_session(mut s: ThreadLog, driver: str) {
+    s.native_id = ""
+    let _ = s.driver_sessions.remove(driver)
+    let _ = s.driver_seen.remove(driver)
+}
+
+/// What was said here that the session of `driver` doesn't have, to put before `prompt`, or `""`. A prompt that comes
+/// again after it failed isn't told twice.
+fn ThreadLog.carry_over(s: ThreadLog, driver: str, prompt: str) -> str {
+    let missed = [r.clone() for r in s.recent if s.driver_sessions.lookup(driver) is .None || r.seq > (s.driver_seen.lookup(driver) ?? 0)]
+    while !missed.is_empty() && missed[missed.len() - 1].driver.is_empty() && missed[missed.len() - 1].text == prompt.trim() { missed.truncate(missed.len() - 1) }
+    if missed.is_empty() { return "" }
+    let lines = ["${if r.driver.is_empty() { "User" } else { agent_name(r.driver) }}: ${r.text}" for r in missed]
+    "[Said in this conversation while you weren't there, for your information:]\n\n${std.text.join(lines, "\n\n")}\n\n[The new message:]\n\n"
 }
 
 /// How many of Core's messages a thread remembers.
@@ -51,7 +105,7 @@ linear struct Turn {
 struct Approval { native_id: str, tool: str }
 
 /// What an agent sent in pieces and isn't in the transcript yet: a thought or a part of the reply, never both.
-struct Said { thinking: str = "", text: str = "", at: i64 = 0 }
+struct Said { thinking: str = "", text: str = "", at: i64 = 0, driver: str = "" }
 
 /// The id people see for an agent's request.
 fn request_name(seq: u64, native_id: str) -> str { "${seq}:${native_id}" }
@@ -102,6 +156,11 @@ fn ThreadLog.open(d: Device, id: str) -> ThreadLog needs { Api, std.sys.Fs, one.
             if server_head(id) is .Some(h) { new.chain.next_seq = h.next_seq; new.chain.head_hash = h.head_hash.clone(); new.began_at = h.next_seq }
             new
         },
+    }
+    // A file from before every driver had a session of its own.
+    if s.driver_sessions.len() == 0 && !s.native_id.is_empty() {
+        let (driver, session, seq) = (s.native_driver.clone(), s.native_id.clone(), s.chain.next_seq)
+        s.keep_session(driver, session, seq)
     }
     // After a device re-enrolls with a new key/id, re-bind the local chain and re-sign any unsent frames.
     if s.chain.device_id != d.trust.device_id {
@@ -216,12 +275,13 @@ priv fn approval_title(kind: str, tool: str) -> str {
     }
 }
 
-/// Puts what waits in `said` in the transcript.
-fn ThreadLog.settle(mut s: ThreadLog, d: Device, mut said: Said) needs { one.core.crypto.Sodium } {
+/// Puts what waits in `said` in the transcript, for the turn that began at `seq`.
+fn ThreadLog.settle(mut s: ThreadLog, d: Device, mut said: Said, seq: u64) needs { one.core.crypto.Sodium } {
     // Signed frames have no role for thinking. The server shows this `type` as one.
     if !said.thinking.trim().is_empty() { s.add(d, .System, "{\"type\":\"thinking\",\"text\":${quoted(shortened(said.thinking))},\"at\":${said.at}}") }
     if !said.text.trim().is_empty() { s.add(d, .Assistant, "{\"text\":${quoted(cut_text(said.text, MAX_TEXT, TOO_LONG))},\"at\":${said.at}}") }
-    said = Said {}
+    if !said.driver.is_empty() { s.remember(seq, said.driver, said.text) }
+    said = Said { driver: said.driver.clone() }
 }
 
 /// Puts one event of the turn that began at `seq` in the transcript. Text and thinking wait until something else
@@ -229,7 +289,7 @@ fn ThreadLog.settle(mut s: ThreadLog, d: Device, mut said: Said) needs { one.cor
 fn ThreadLog.record(mut s: ThreadLog, d: Device, mut said: Said, event: one.core.device_link.DriverEvent, seq: u64, at: i64, was_stopped: bool) needs { one.core.crypto.Sodium } {
     match event {
         .Delta { text } => {
-            if !said.thinking.is_empty() { s.settle(d, mut said) }
+            if !said.thinking.is_empty() { s.settle(d, mut said, seq) }
             if said.text.is_empty() { said.at = at }
             said.text.push(text)
             return
@@ -238,7 +298,7 @@ fn ThreadLog.record(mut s: ThreadLog, d: Device, mut said: Said, event: one.core
             if !said.text.is_empty() {
                 // An empty thought doesn't split a reply.
                 if text.trim().is_empty() { return }
-                s.settle(d, mut said)
+                s.settle(d, mut said, seq)
             }
             if said.thinking.is_empty() { said.at = at }
             said.thinking.push(text)
@@ -247,7 +307,7 @@ fn ThreadLog.record(mut s: ThreadLog, d: Device, mut said: Said, event: one.core
         .Started { .. } | .Catalog { .. } => return,
         _ => (),
     }
-    s.settle(d, mut said)
+    s.settle(d, mut said, seq)
     match event {
         .Delta { .. } | .Thinking { .. } | .Started { .. } | .Catalog { .. } => (),
         .ToolStart { tool_id, name, kind, title, input_json } => s.add(d, .Tool, "{\"type\":\"tool_start\",\"id\":${quoted(tool_id)},\"name\":${quoted(name)},\"kind\":${quoted(kind)},\"title\":${quoted(shortened(title))},\"input\":${json_or_text(shortened(input_json))},\"at\":${at}}"),

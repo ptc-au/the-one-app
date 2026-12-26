@@ -1,0 +1,351 @@
+/// Renaming, archiving, code files, sending commits off, devices, and other things that used to surprise people.
+namespace one.shell
+
+fn in_rail(id: str) -> ui.Id { row_id(id) }
+fn runs_now(mut a: App, id: str) { for s in mut a.world.threads { if s.id == id { s.status = "running" } }; a.settle() }
+fn copied(a: App) -> Vec<str> { let out: Vec<str> = []; for job in a.todo { if job is .CopyText { text } { out.push(text.clone()) } }; out }
+
+test "a rename is kept by a press anywhere else, and Escape only ends the rename" {
+    let a = live_app()
+    send(mut a, .PickThread { id: "s1" })
+    send(mut a, .Rename { thread: "s1" })
+    send(mut a, .Renaming { text: "Better name" })
+    // The mark of its agent stays where it was.
+    let row = in_rail("thread-s1").child("name")
+    assert place_of(a, row) is .Some(_) && a.renaming is .Some(_)
+    a.todo = []
+    // An empty part of the sidebar.
+    provide { ui.WindowHost } { host_click(mut a, 60.0, a.h - 6.0, 0) }
+    assert a.renaming is .None && sent(a).contains("\"action\":\"thread.rename\",\"id\":\"s1\",\"title\":\"Better name\"")
+    // So does going somewhere else, and a field that loses the keyboard.
+    for how in 0..3u64 {
+        let b = live_app()
+        send(mut b, .Rename { thread: "s1" })
+        send(mut b, .Renaming { text: "Better name" })
+        if how == 0 { send(mut b, .PickThread { id: "s2" }) } else if how == 1 { send(mut b, .Search { on: true }) } else { b.keys_moved(rename_field("s1")); b.keys_moved(ui.Id.none()) }
+        assert b.renaming is .None && sent(b).contains("\"title\":\"Better name\"")
+    }
+    // Escape while an agent works: the name goes back, and the agent works on. The next one stops it.
+    let c = live_app()
+    runs_now(mut c, "s1")
+    send(mut c, .PickThread { id: "s1" })
+    send(mut c, .Rename { thread: "s1" })
+    send(mut c, .Renaming { text: "Half a na" })
+    c.todo = []
+    send(mut c, .StopHere)
+    assert c.renaming is .None && sent(c).is_empty()
+    send(mut c, .Rename { thread: "s1" })
+    send(mut c, .Draft { thread: "s1", ev: on_page(.Key { key: .Escape, repeat: false }, 0.0) })
+    assert !sent(c).contains("thread.stop")
+}
+
+test "a turn that was stopped says so, and none of its tools still runs" {
+    let tool = Tool { call_id: "c1", name: "Bash", kind: "command", title: "make", status: "running", input: "make" }
+    let s = Thread { id: "x", workspace: "one", title: "X", driver: "claude-code", device: "", status: "idle", turns: [Turn { id: "u1", role: "user", text: "Go" }, Turn { id: "t1", role: "tool", kind: "tool", text: "make", tool: .Some(tool) }] }
+    assert stop_marks(s) == ["x/t1", stopped_turn("x", "u1")]
+    let r = Reading { open: [], full: [], widths: Widths.guess(), halted: stop_marks(s) }
+    assert drawn(lay_thread(s, 600.0, 1, r)).contains("Stopped") && tool_of(s, 1, r).status == "stopped"
+    // While it still ends, only the tool says it. A turn that nobody stopped says nothing.
+    assert !drawn(lay_thread(Thread { status: "running", ..s.clone() }, 600.0, 1, r)).contains("Stopped")
+    assert !drawn(lay_thread(s, 600.0, 1, Reading { open: [], full: [], widths: Widths.guess() })).contains("Stopped")
+}
+
+test "a press anywhere in the message card gives it the keyboard" {
+    let a = live_app()
+    no_secret(mut a)
+    send(mut a, .PickThread { id: "s2" })
+    let card = in_chat(a, ["foot", "composer"])
+    let .Some(r) = place_of(a, card) else { assert false; return }
+    let win = ui.Window.headless(.Dark)
+    provide { ui.WindowHost } {
+        let scene = ui.Scene.open<Msg>(8192, a.w, a.h)
+        let _ = scene.step_with(a, mut win, ui.OutlineText {}, draw_main)
+        // Its very corner, where there is no button.
+        a.wants_keys = false
+        a.areas[a.at].focused = a.areas[a.at].focused
+        scene.input_with(mut a, .Down { x: r.x + 3.0, y: r.y + r.h - 3.0 }, draw_main, scene_on)
+        let _ = scene.step_with(a, mut win, ui.OutlineText {}, draw_main)
+        scene.input_with(mut a, .Commit { text: "typed" }, draw_main, scene_on)
+    }
+    assert chat_of(a, "s2").draft.text == "typed"
+}
+
+test "source files open in the editor for code, and only documents have a preview" {
+    for (name, mime, lang) in [("a.ts", "text/plain", "ts"), ("a.TSX", "", "tsx"), ("x.blood", "text/plain", "blood"), ("Dockerfile", "", "dockerfile"), ("data", "application/json", "json"), ("a.md", "text/markdown", ""), ("notes.txt", "text/plain", ""), ("notes", "", ""), (".gitignore", "", "gitignore")] { assert code_lang(name, mime) == lang }
+    let a = live_app()
+    send(mut a, .EditThing { id: "grant-ts" })
+    a.file_read("grant-ts", "a -> b\nconst x = 1", "demo")
+    assert a.is_code("grant-ts") && !a.can_preview("grant-ts") && a.can_preview("agents") && a.can_preview("skill") && a.can_preview("notes") && !a.is_code("notes")
+    let page = view_of(a)
+    assert place_of(a, page.child("doc").child("way")) is .None && place_of(a, page.child("doc").child("lang")) is .Some(_) && place_of(a, page.child("edit").child("lines").child("in")) is .Some(_)
+    // Tab is a part of the text here, and typing goes in the file.
+    let ev = on_page(.Key { key: .Tab, repeat: false }, 0.0)
+    assert edit_reply(ev.clone(), .Source { thing: "grant-ts" }) is .Send(_) && edit_reply(ev.clone(), .Note { thing: "notes" }) is .Pass
+    send(mut a, .Note { thing: "grant-ts", ev })
+    assert a.units[a.unit_ix("grant-ts") ?? 0].note.text.contains("    ") && a.units[a.unit_ix("grant-ts") ?? 0].is_dirty()
+}
+
+test "what a line wraps at never costs it its last letters" {
+    let a = live_app()
+    let widths = a.widths
+    let text = "It also has to work in a narrow pane, where every line wraps and none may lose its end"
+    for w in 90..320u64 {
+        for (from, to) in wrap(widths, text, w.to_f32(), PROSE, SANS) {
+            let words = text[from..to].trim_end()
+            assert widths.of(words, PROSE, SANS) <= w.to_f32() + 0.01
+        }
+    }
+}
+
+test "something archived opens to read, and only Restore brings it back" {
+    let a = live_app()
+    a.world.archived_threads.push(Thread { id: "old", workspace: "one", title: "Old talk", driver: "codex", device: "" })
+    a.world.archived_things.push(Gone { id: "old-gh", workspace: "one", title: "Old link", at: NOW, kind: "link" })
+    a.settle()
+    for x in ["old", "old-gh"] {
+        let id: str = x.clone()
+        a.todo = []
+        a.undo = .None
+        send(mut a, .OpenArchived { id: id.clone() })
+        assert a.areas[a.at].current() == .Some(ViewRef.Archived { id: id.clone() }) && sent(a).is_empty() && a.undo is .None
+        assert place_of(a, view_of(a)) is .Some(_)
+        send(mut a, .Unarchive { id: id.clone() })
+        assert !sent(a).is_empty() && a.undo is .Some(u) && u.restored && u.id == id
+        // Undo puts it away again, once Core brought it back.
+        if id == "old" { a.world.pretend(node("{\"action\":\"thread.unarchive\",\"id\":\"old\"}"), NOW) } else {
+            a.world.things.push(Thing { id: "old-gh", workspace: "one", kind: "link", name: "Old link", url: "https://example.com/", toml: "", device: "", private: false })
+            a.world.archived_things = []
+        }
+        a.settle()
+        a.todo = []
+        send(mut a, .UndoLast)
+        assert sent(a).contains(if id == "old" { "thread.archive" } else { "thing.delete" })
+    }
+    // The search has them too, after everything that isn't archived.
+    a.world.things.retain({ t => t.id != "old-gh" })
+    a.world.archived_things.push(Gone { id: "old-gh", workspace: "one", title: "Old link", at: NOW, kind: "link" })
+    assert a.found("old link").any({ x => x.msg is .OpenArchived { id } && id == "old-gh" && x.note.starts_with("Archived") })
+}
+
+test "a right click on a workspace has its own menu, and + the agents" {
+    let a = live_app()
+    provide { ui.WindowHost } { host_press(mut a, in_rail("ws-ptc").child("open"), 1 << ui.engine.BUTTON_SHIFT) }
+    let .Some(m) = a.menu.clone() else { assert false; return }
+    let .Some(p) = a.areas[a.at].pane(m.group) else { assert false; return }
+    assert m.kind == .Workspace && [x.label.clone() for x in menu_rows(a, m, p)] == ["New thread", "New Thing", "Rename", "Share", "New sub-workspace", "Archive"]
+    a.menu = .None
+    provide { ui.WindowHost } { host_press(mut a, in_rail("ws-ptc").child("end").child("new"), 0, .Some(in_rail("ws-ptc"))) }
+    assert a.menu is .Some(x) && x.kind == .Thread
+    let rows = menu_rows(a, a.menu ?? m, p)
+    assert rows[0].head && rows[0].label == "New thread"
+}
+
+test "commits that weren't sent off have a button, also when nothing else changed" {
+    let a = code_app()
+    let push = view_of(a).child("way-row").child("push")
+    a.repo_said(RepoSaid { repo: "/r", what: .Changes, branch: "main", files: [] })
+    assert place_of(a, push) is .None
+    a.repo_said(RepoSaid { repo: "/r", what: .Changes, branch: "main", files: [], ahead: 2, has_upstream: true })
+    assert place_of(a, push) is .Some(_)
+    a.todo = []
+    provide { ui.WindowHost } { host_press(mut a, push) }
+    send(mut a, .Push { repo: "/r" })
+    assert asks(a) == [RepoWhat.Push] && a.repos[0].pushing
+    a.repo_said(RepoSaid { repo: "/r", what: .Push, problem: "Not pushed. No." })
+    assert !a.repos[0].pushing && a.repos[0].problem == "Not pushed. No." && a.repos[0].ahead == 2
+    send(mut a, .Push { repo: "/r" })
+    a.repo_said(RepoSaid { repo: "/r", what: .Push })
+    assert a.repos[0].ahead == 0 && a.repos[0].note == "Pushed" && a.repos[0].problem.is_empty()
+    // What Core says about a checkout on another computer, and an older Core that doesn't.
+    let ask = RepoAsk { repo: far_repo("s1"), what: .Changes }
+    let said = read_said(ask, 200, "{\"branch\":\"main\",\"diff\":\"\",\"ahead\":3,\"behind\":1,\"has_upstream\":true}")
+    assert said.ahead == 3 && said.behind == 1 && said.has_upstream
+    let old = read_said(ask, 200, "{\"branch\":\"main\",\"diff\":\"\"}")
+    assert old.ahead == 0 && old.behind == 0 && !old.has_upstream
+}
+
+test "what was left out of a commit stays out of the next one" {
+    let a = code_app()
+    let files = [FileDiff { path: p.clone(), add: 1, del: 0, rows: [] } for p in ["a.ts", "b.ts"]]
+    a.repo_said(RepoSaid { repo: "/r", what: .Changes, branch: "main", files: files.clone() })
+    send(mut a, .TakeIn { repo: "/r", i: 0 })
+    a.repo_said(RepoSaid { repo: "/r", what: .Commit { message: "x", push: false, only: ["b.ts"] }, committed: true })
+    a.repo_said(RepoSaid { repo: "/r", what: .Changes, branch: "main", files: [files[0].clone()] })
+    assert a.repos[0].left_out == ["a.ts"] && a.repos[0].taken() == 0
+}
+
+test "a new worktree takes the place of the checkout it came from" {
+    let a = code_app()
+    let count = a.areas[a.at].views().len()
+    a.repo_said(RepoSaid { repo: "/r", what: .NewWorktree { name: "fix" }, text: "/worktrees/r/fix" })
+    assert a.areas[a.at].views().len() == count && a.areas[a.at].current() == .Some(ViewRef.Diff { repo: "/worktrees/r/fix" }) && a.areas[a.at].find(.Diff { repo: "/r" }) is .None
+}
+
+test "unsaved code can be saved before another file opens or its tab closes" {
+    for closes_tab in [false, true] {
+        let a = code_app()
+        send(mut a, .OpenFile { repo: "/r", path: "a.ts" })
+        has_file(mut a, "a.ts", "one")
+        a.insert(.Code { repo: "/r" }, "two ")
+        let g = a.areas[a.at].focused
+        let .Some(p) = a.areas[a.at].pane(g) else { assert false; return }
+        send(mut a, if closes_tab { .CloseTab { group: g, tab: p.active } } else { .OpenFile { repo: "/r", path: "b.ts" } })
+        assert a.question is .Some(q) && q.yes == "Discard" && q.keep is .Some(_)
+        send(mut a, .SaveFirst)
+        assert a.repos[0].saving && a.repos[0].file == "a.ts"
+        has_file(mut a, "a.ts", "one")
+        let text = a.repos[0].code.text.clone()
+        a.repo_said(RepoSaid { repo: "/r", what: .Write { path: "a.ts", text } })
+        if closes_tab { assert a.areas[a.at].find(.Diff { repo: "/r" }) is .None } else { assert a.repos[0].file == "b.ts" }
+        assert a.question is .None && a.leaving is .None
+    }
+}
+
+test "a device that waits says so and shows its fingerprint, and the command to add one has a code" {
+    let a = live_app()
+    a.world.devices.push(Device { id: "new", name: "New Box", os: "linux", online: false, fingerprint: "AAAA BBBB" })
+    a.world.grants.push(Grant { id: "g9", device: "new", subject: "New Box", scope: "enroll", status: "pending" })
+    send(mut a, .Show { view: .Devices })
+    send(mut a, .PickDevice { id: "new" })
+    let page = page_in(a, "devices")
+    assert place_of(a, page.child("grants").child("key").child("f")) is .Some(_)
+    assert a.device_word(a.world.devices[2]) == ("Waiting for approval", BLUE) && a.device_word(a.world.devices[0]).0 == "Online"
+    // One code at a time, a new one when it ends, and what always works while there is none.
+    a.todo = []
+    a.now = NOW
+    a.fetch_command()
+    assert a.todo.is_empty()
+    send(mut a, .ConnectHere)
+    a.fetch_command()
+    a.fetch_command()
+    assert sent(a) == "{\"action\":\"auth.connect-code\",\"id\":\"command\"}\n" && a.connect_command() == (if a.world.connect_hint.is_empty() { "one device run" } else { a.world.connect_hint.clone() })
+    a.answered("auth.connect-code", TO_CONNECT, "", "one device --server https://x --code abc")
+    assert a.connect_command() == "one device --server https://x --code abc"
+    a.todo = []
+    a.fetch_command()
+    assert a.todo.is_empty()
+    a.now += CODE_MS + 1
+    a.fetch_command()
+    assert sent(a).contains("auth.connect-code")
+    a.answered("auth.connect-code", TO_CONNECT, "The server can't do that yet.", "")
+    assert a.notice.is_empty() && !a.connect_command().contains("abc")
+}
+
+test "links to sign in with are copied, for another device and for a member" {
+    let a = live_app()
+    send(mut a, .CopySignIn { member: "" })
+    assert sent(a) == "{\"action\":\"auth.connect-code\",\"id\":\"link\"}\n"
+    a.todo = []
+    a.answered("auth.connect-code", "link", "", "https://x/signin?code=1")
+    assert copied(a) == ["https://x/signin?code=1"] && a.copied == ANOTHER
+    a.world.is_owner = true
+    a.share_target = "one"
+    for m in mut a.world.members { if m.name == "Priya" { m.id = "u-priya" } }
+    let menu = Menu { kind: .Role, group: a.areas[a.at].focused, about: "Priya" }
+    let .Some(p) = a.areas[a.at].pane(menu.group) else { assert false; return }
+    assert menu_rows(a, menu, p).any({ x => x.label == "Copy sign-in link" })
+    a.world.is_owner = false
+    assert !menu_rows(a, menu, p).any({ x => x.label == "Copy sign-in link" })
+    a.todo = []
+    send(mut a, .CopySignIn { member: "u-priya" })
+    assert sent(a) == "{\"action\":\"member.signin_link\",\"id\":\"u-priya\"}\n"
+}
+
+test "a sign-in link signs in, only over a connection that is safe" {
+    let a = live_app()
+    a.sign_off()
+    a.todo = []
+    a.insert(.Token, "https://one.example/signin?code=abc")
+    assert a.token_busy && a.token.text.is_empty() && a.todo.len() == 1 && a.todo[0] is .Exchange { server, code } && server == "https://one.example" && code == "abc"
+    a.todo = []
+    a.exchanged("https://one.example", 200, "{\"ok\":true,\"token\":\"tok-1\"}")
+    assert a.todo.len() == 1 && a.todo[0] is .UseToken { server, token } && server == "https://one.example" && token == "tok-1"
+    a.exchanged("https://one.example", 401, "{\"error\":\"used\"}")
+    assert !a.token_busy && a.token_problem.contains("used already")
+    a.todo = []
+    a.insert(.Token, "http://one.example/signin?code=abc")
+    assert a.todo.is_empty() && a.token_problem.contains("https")
+    assert is_local("http://localhost:8780") && is_local("http://127.0.0.1") && !is_local("https://localhost.example.com")
+}
+
+test "a popup that closed itself takes its tab with it, and other tabs stay" {
+    let a = live_app()
+    a.open_web("", "Site", "https://example.com/")
+    a.web[0].tab = "t1"
+    let shots: Vec<Shot> = []
+    let _ = take_answer(mut a, .List, answer("[{\"tab\":\"t1\",\"url\":\"https://example.com/\"},{\"tab\":\"t2\",\"url\":\"https://example.com/login\",\"opener\":\"t1\"}]"), mut shots)
+    assert a.web.len() == 2
+    // A browser without any page is one that went away, and not a popup that closed.
+    let _ = take_answer(mut a, .List, answer("[]"), mut shots)
+    assert a.web.len() == 2
+    assert take_answer(mut a, .List, answer("[{\"tab\":\"t1\",\"url\":\"https://example.com/\"}]"), mut shots)
+    assert a.web.len() == 1 && a.web[0].tab == "t1"
+    let _ = take_answer(mut a, .List, answer("[{\"tab\":\"t3\",\"url\":\"https://example.com/x\",\"opener\":\"t9\"}]"), mut shots)
+    assert a.web.any({ t => t.tab == "t1" })
+}
+
+test "a page that is no Thing shows its own icon, and only websites are asked for one" {
+    let a = live_app()
+    a.open_web("", "Site", "https://example.com/")
+    a.web[0].tab = "t1"
+    let shots: Vec<Shot> = []
+    let _ = take_answer(mut a, .List, answer("[{\"tab\":\"t1\",\"url\":\"https://example.com/\",\"favicon\":\"file:///etc/passwd\"}]"), mut shots)
+    assert a.web[0].icon.is_empty()
+    let _ = take_answer(mut a, .List, answer("[{\"tab\":\"t1\",\"url\":\"https://example.com/\",\"favicon\":\"https://example.com/i.png\"}]"), mut shots)
+    assert a.sites_shown().contains(tab_icon("https://example.com/i.png")) && page_icon(tab_icon("https://example.com/i.png")) == .Some("https://example.com/i.png")
+    assert tab_icon("").is_empty() && page_icon("gh") is .None
+}
+
+test "small words are honest" {
+    assert ALWAYS_TIP == "For this thread"
+    // A folded workspace has its arrow in every colour that it is drawn in.
+    for rgb in [EDGE, T2] { assert icon_pairs().contains(("caret-right", rgb)) }
+    let a = live_app()
+    let i = thread_at(a, "s2")
+    a.world.threads[i].no_send = true
+    a.world.threads[i].no_send_why = "Its computer belongs to Sam."
+    assert read_only_why(a.world.threads[i]) == "Its computer belongs to Sam."
+    // The name of the agent is there once.
+    let s = Thread { id: "x", workspace: "one", title: "", driver: "claude-code", device: "linux-box", model: "claude-opus-5-6" }
+    assert !a.agent_label(s).contains("· Claude") && a.agent_label(s).starts_with("Claude Code · ")
+    assert bare("## Plan **bold** | a | b | --- `x`") == "Plan bold a b x"
+    // What said that there is no connection goes when there is one.
+    let c = a.chat_ix("s2") ?? 0
+    a.chats[c].problem = NOT_SENT.clone()
+    a.is_back()
+    assert a.chats[c].problem.is_empty()
+}
+
+test "a new link asks for its address first, and gets its name from that" {
+    let a = live_app()
+    send(mut a, .Name { kind: "link", workspace: "" })
+    assert a.naming_field() == ui.key("root").child("naming").child("mid").child("card").child("place").child("field") && place_of(a, a.naming_field()) is .Some(_)
+    send(mut a, .NamePlace { text: "https://www.example.com/a/b" })
+    assert a.naming is .Some(n) && n.name == "example.com"
+    send(mut a, .NameText { text: "Docs" })
+    send(mut a, .NamePlace { text: "https://other.example/" })
+    assert a.naming is .Some(n) && n.name == "Docs"
+    send(mut a, .NameDone)
+    assert sent(a).contains("\"name\":\"Docs\"") && sent(a).contains("https://other.example/")
+}
+
+test "a thread is in the search once" {
+    let a = live_app()
+    send(mut a, .Search { on: true })
+    for query in ["fix", "the", "grant", "build"] {
+        send(mut a, .Query { text: query.clone() })
+        let seen: Vec<str> = []
+        for x in a.found(query) {
+            let id = match x.msg { .PickThread { id } => id.clone(), .PickMessage { thread, .. } => thread.clone(), _ => "" }
+            if !id.is_empty() { assert !seen.contains(id); seen.push(id) }
+        }
+    }
+}
+
+test "icons stay in the tabs when there are many" {
+    let a = with_tabs(12)
+    let g = a.areas[a.at].focused
+    let .Some(p) = a.areas[a.at].pane(g) else { assert false; return }
+    let rows = menu_rows(a, Menu { kind: .Tabs, group: g }, p)
+    assert rows.len() == p.tabs.len()
+}
