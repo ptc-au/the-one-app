@@ -65,6 +65,13 @@ priv fn wants_html(req: http.Request) -> bool {
 
 priv fn has_provider(cfg: ServerConfig) -> bool { !cfg.oidc_issuer.is_empty() && !cfg.oidc_client_id.is_empty() }
 
+/// The address that opens an invite on the server at `address`.
+priv fn invite_link(address: str, code: str) -> str {
+    let link: str = "${address}/invite?code="
+    std.url.encode_component(mut link, code)
+    link
+}
+
 /// The name of the workspace an invite is for.
 pub fn Core.invited_to(mut c: Core, invite: one.core.store.Invite) -> str needs { std.sys.Fs } fails { Fault } {
     match c.node(invite.workspace_id)? { .Some(n) => n.title.clone(), .None => fail not_found("that workspace is gone") }
@@ -81,8 +88,7 @@ priv fn Core.offer_invite(mut c: Core, address: str, code: str, filled: std.json
     let title = "Join ${c.invited_to(invite)?}"
     let role = "<p>You're invited as ${if invite.role.starts_with("e") || invite.role.starts_with("a") { "an" } else { "a" }} ${html_text(invite.role)}.</p>"
     let (script, csp) = copy_script()
-    let link: str = "${address}/invite?code="
-    std.url.encode_component(mut link, invite.code)
+    let link = invite_link(address, invite.code)
     let in_app = "<p>Copy this invite link, open the One App on your computer or iPhone, and paste it on the sign-in screen.</p>${copy_box("link", link, "Copy invite link", "")}"
     if has_provider(c.cfg) {
         let start: str = "/api/auth/oidc/start?invite="

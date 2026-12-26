@@ -419,7 +419,9 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
                     app.todo.push(.WebPaste { key })
                 } else { let text = clipboard(mut r, win); if !text.is_empty() { app.web_call(key, "paste", ",\"text\":${quoted(text)}") } }
                 .BloodSend { key, method, params } => blood.send(key, method, params)
-                .BloodPaste { key } => { let text = clipboard(mut r, win); if !text.is_empty() { blood.send(key, "text", "{\"text\":${quoted(text)}}") } }
+                .BloodCopy { key } => blood.copying(key, now)
+                // What was just copied in it isn't in the clipboard yet.
+                .BloodPaste { key } => if blood.is_copying(key, now) { app.todo.push(.BloodPaste { key }) } else { let text = clipboard(mut r, win); if !text.is_empty() { blood.send(key, "text", "{\"text\":${quoted(text)}}") } }
                 .SignIn { profile, url } => web.sign_in(mut app, profile, url)
                 .SignInDone { profile } => web.sign_in_done(profile)
                 .Thumb { path } => match big.try_send((path, ((SENT_PIC - 8.0) * app.scale).round().to_u64())) { _ => () }
@@ -457,6 +459,10 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
                     if got is .Some(paths) { web.upload(app, key, at, paths) }
                 } else { match picks.try_send(.Page { key, at }) { _ => () } }
                 .OpenOutside { url } => if !(if app.is_mac { try { ui.desktop.open_url(url)?; true } catch { _ => false } } else { start_away("/usr/bin/env", ["xdg-open", url]) }) { app.notice = "Your browser could not be opened" }
+                .Notify { title, body } => { let _ = if app.is_mac {
+                    // The words go in beside the script, so nothing in them is ever run.
+                    start_away("/usr/bin/osascript", ["-e", "on run argv", "-e", "display notification (item 2 of argv) with title (item 1 of argv)", "-e", "end run", "--", title, body])
+                } else { start_away("/usr/bin/env", ["notify-send", "--app-name=the One App", "--", title, body.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")]) } }
                 .History { thing } => if app.link == .Demo { app.history_here(thing, 200, demo_history(app.now)) } else { match jobs.try_send(.History { thing: thing.clone() }) { .Ok(_) => (), .Err(_) => app.history_here(thing, 0, "") } }
                 .AttachPath { thread, path } => if is_file(path) {
                     if std.mem.take(mut app.attaching) is .Some(x) && x.page is .Some((key, at)) { web.upload(app, key, at, [path]); app.wants_keys = true } else { app.attach(thread, [path]) }
@@ -566,6 +572,9 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
                 match got { .Ready(_) => (), .Pending => break, .Eof => { ended = true; break } }
             }
             if app.term_ix(id) is .Some(t) {
+                // A shell reads its line letter by letter. While a command runs, the terminal has its usual way back.
+                let idle = ptys[p].shell.line_mode() == pty.LineMode.RawNoEcho && !app.terms[t].pane.term.is_alt_screen()
+                if app.terms[t].idle != idle { app.terms[t].idle = idle; changed = true }
                 if !bytes.is_empty() {
                     let actions: Vec<ui.terminal.PaneAction> = []
                     app.terms[t].pane.feed(bytes.view_of(), now, mut actions)
@@ -784,7 +793,7 @@ fn follow_chats(mut a: App, mut r: ui.app.Runner<Win, Msg>, win: Win, hops: Vec<
             let at_end = is_chat && at >= most - 8.0
             // Only the lines near the view are drawn, so a longer way needs new ones.
             if (at - x.top).abs() > 200.0 || at_end != x.at_end || (most - at > 80.0) != (x.most - x.top > 80.0) || thumb(at, most, g.height) != thumb(x.top, x.most, x.view) { moved = true }
-            x = Scrolled { id: turns, top: if moved || (at - x.top).abs() > 200.0 || !known { at } else { x.top }, most, view: g.height, at_end }
+            x = Scrolled { id: turns, top: if moved || (at - x.top).abs() > 200.0 || !known { at } else { x.top }, most, view: g.height, at_end, y: match drawn { .Some(box) => box.y, .None => 0.0 } }
         }
         seen.push(x)
     }
@@ -1094,14 +1103,14 @@ fn read_prefs() -> Prefs needs { std.sys.Env, std.sys.Fs } {
     let v = try { std.json.Value.parse(std.sys.Fs.read_text(prefs_path().1)?)? } catch { _ => return Prefs {} }
     let driver = text_at(v, "driver")
     let mode = text_at(v, "mode")
-    Prefs { driver: if driver.is_empty() { DRIVERS[0].clone() } else { driver }, mode: if mode.is_empty() { MODES[0].clone() } else { mode_now(mode) } }
+    Prefs { driver: if driver.is_empty() { DRIVERS[0].clone() } else { driver }, mode: if mode.is_empty() { MODES[0].clone() } else { mode_now(mode) }, favorites: words_at(v, "favorites") }
 }
 
 fn save_prefs(p: Prefs) -> bool needs { std.sys.Env, std.sys.Fs } {
     let (dir, path) = prefs_path()
     try {
         std.sys.Fs.make_dir_all(dir)?
-        std.sys.Fs.write(path, std.bytes.of_str("{\"driver\":${quoted(p.driver)},\"mode\":${quoted(p.mode)}}\n"))?
+        std.sys.Fs.write(path, std.bytes.of_str("{\"driver\":${quoted(p.driver)},\"mode\":${quoted(p.mode)},\"favorites\":${list_of([quoted(x) for x in p.favorites])}}\n"))?
         true
     } catch { _ => false }
 }

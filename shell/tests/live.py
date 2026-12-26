@@ -11,7 +11,7 @@ SHELL, SIDECAR = (os.path.abspath(p) for p in sys.argv[1:3])
 REPO = pathlib.Path(__file__).resolve().parents[2]
 PART = os.environ.get("PART")
 if not PART:
-    parts = [subprocess.Popen([sys.executable, *sys.argv], env={**os.environ, "PART": p}) for p in ("panes", "work", "tabs", "chat", "long", "manage", "care", "back", "home", "fit", "ask", "habits", "finding", "desk", "finish", "signin", "bench", "rescue", "daily", "blood", "spaces", "folders")]
+    parts = [subprocess.Popen([sys.executable, *sys.argv], env={**os.environ, "PART": p}) for p in ("panes", "work", "tabs", "chat", "long", "manage", "care", "back", "home", "fit", "ask", "habits", "finding", "desk", "finish", "signin", "bench", "rescue", "daily", "blood", "spaces", "folders", "review")]
     sys.exit(max([p.wait() for p in parts]))
 SHOTS = sys.argv[3] if len(sys.argv) > 3 else None
 TMP = tempfile.mkdtemp(prefix="one-shell-live-")
@@ -31,6 +31,11 @@ PINK = (255, 0, 200)
 def _part(name, data): return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
 # The icon of a website: 32 by 32 of one colour that nothing else has.
 ICON = b"\x89PNG\r\n\x1a\n" + _part(b"IHDR", struct.pack(">IIBBBBB", 32, 32, 8, 2, 0, 0, 0)) + _part(b"IDAT", zlib.compress((b"\0" + bytes(PINK) * 32) * 32)) + _part(b"IEND", b"")
+if PART == "review":  # two folders, one in the other, with the thread that needs an answer in the inner one
+    world["workspaces"] += [{"id": "clients", "name": "Clients", "parent": "one", "private": False}, {"id": "acme", "name": "Acme", "parent": "clients", "private": False}]
+    next(s for s in world["threads"] if s["id"] == "s2")["workspace"] = "acme"
+    next(s for s in world["threads"] if s["id"] == "s1")["secret"] = None
+    next(s for s in world["threads"] if s["id"] == "s1")["status"] = "idle"
 snapshots = []  # when each was asked for, whether 304 was enough, and which thread it was for
 GOOD = "tok-good-1234"  # the token that Core takes in the part about signing in
 OTHER = "tok-other-1234"  # and the one of someone else
@@ -343,6 +348,20 @@ if PART == "daily":  # one commit here and another one on the remote
     (FOLDER / "theirs.txt").write_text("theirs\n"); git("add", "."); git("commit", "-qm", "theirs"); git("push", "-q")
     git("reset", "-q", "--hard", "HEAD~1"); git("update-ref", "refs/remotes/origin/main", "HEAD")
     (FOLDER / "mine.txt").write_text("mine\n"); git("add", "."); git("commit", "-qm", "mine")
+if PART == "review":  # two commits, the newer one not pushed, and a system that writes down what it is told
+    FOLDER = pathlib.Path(TMP, "code")
+    FOLDER.mkdir()
+    git = lambda *a: subprocess.run(["git", *a], cwd=FOLDER, check=True, capture_output=True, text=True).stdout.strip()
+    git("init", "-qb", "main"); git("config", "user.name", "Sam"); git("config", "user.email", "t@localhost")
+    git("init", "-q", "--bare", str(pathlib.Path(TMP, "far.git"))); git("remote", "add", "origin", str(pathlib.Path(TMP, "far.git")))
+    (FOLDER / "plan.ts").write_text("one()\ntwo()\n"); git("add", "."); git("commit", "-qm", "Start the plan"); git("push", "-qu", "origin", "main")
+    (FOLDER / "plan.ts").write_text("one()\nthree()\nfour()\n"); git("commit", "-qam", "Plan two more steps")
+    for th in world["threads"]: th["cwd"] = str(FOLDER)
+    TOLD = pathlib.Path(TMP, "told")
+    (pathlib.Path(TMP) / "path").mkdir()
+    teller = pathlib.Path(TMP, "path/notify-send")
+    teller.write_text(f'#!/bin/sh\nfor a in "$@"; do printf "%s|" "$a"; done >> {TOLD}\necho >> {TOLD}\n'); teller.chmod(0o755)
+    env["PATH"] = f"{teller.parent}:{env['PATH']}"
 if PART == "rescue":  # three changed files, one of them new
     FOLDER = pathlib.Path(TMP, "code")
     FOLDER.mkdir()
@@ -474,8 +493,8 @@ try:
     def like(a, b): return len(a) == 3 and all(abs(p - q) <= 3 for p, q in zip(a, b))
     def is_split(start, top=0): return like(pixel(start + 100, top + STRIP - 1), LINE)
     def is_focused(start, top=0):
-        """In a split, the pane that is used has a bright line along its top."""
-        return is_split(start, top) and like(pixel(start + 12, top), (237, 237, 237))
+        """In a split, the pane that is used has a blue line along its top."""
+        return is_split(start, top) and like(pixel(start + 12, top), BLUE)
     def is_dim(start, top=0): return is_split(start, top) and not is_focused(start, top)
     def alone(): return not is_split(START) and not line_at(HALF - 1)
     def line_at(a, b=22): return like(pixel(a, b), LINE)
@@ -503,6 +522,9 @@ try:
     def home_of(id): return next((x["workspace"] for x in world["threads"] + world["things"] if x["id"] == id), id)
     def waits(s): return bool(s.get("ask") or s.get("secret") or s["approvals"] or s.get("questions") or s["status"] in ("waiting", "needs-approval", "needs-input"))
     def is_pinned(x_): return x_.get("pinned", "name" in x_)  # Things are, unless Core says otherwise
+    def is_shut(id, now):
+        """Folders are closed, but for the ones someone opened and the way to what is on screen."""
+        return id not in now.get("unfolded", []) and (id == now.get("open") or not inside(now.get("workspace") or home_of(now.get("open", "s1")), id))
     def spots():
         """Where each thing in the sidebar is."""
         now = remembered()
@@ -534,7 +556,7 @@ try:
         below = [w for w in world["workspaces"] if w["parent"] == space]
         def folder(w):
             add(w["id"])
-            if w["id"] in now.get("folded", []): return
+            if is_shut(w["id"], now): return
             for x_ in threads(w["id"]) + things(w["id"]): add(x_["id"])
             for c in world["workspaces"]:
                 if c["parent"] == w["id"]: folder(c)
@@ -560,6 +582,10 @@ try:
             for _ in range(2):  # as it was left, and then all of it
                 key(f"ctrl+{spaces().index(space_of(home_of(id))) + 1}")
                 if id in spots(): break
+        way, up = [], home_of(id)
+        while up and up not in spaces(): way, up = [up] + way, next((w["parent"] for w in world["workspaces"] if w["id"] == up), "")
+        for folder in way:  # the arrow at the end of a closed one opens it
+            if id != folder and is_shut(folder, remembered()): click(241, spots()[folder][1])
         return spots()[id]
     def go(id): click(*place(id))
     def is_lit(id):
@@ -859,7 +885,9 @@ try:
         check("the + in a workspace starts a thread there", [(a["id"], a["driver"], a["title"]) for a in got] == [("one", "claude-code", "New thread")], got)
         click(600, TOOLS)
         shot("driver-menu")
-        key("Down", "Down", "Return")
+        type_text("gpt")  # the search goes over the models of every agent
+        shot("model-search")
+        key("Return")
         got = sent("thread.set")
         check("a driver can be picked with the keys", [(a["id"], a.get("driver")) for a in got] == [("new1", "codex")], got)
         world["threads"][-1].update(status="running", turn_started_at=now_ms(), messages=[{"id": "1", "role": "user", "text": "Get it under 100."}, {"id": "2", "role": "thinking", "text": "Most of it is heap that Windows never gets back. " * 9}, {"id": "3", "role": "tool", "text": "Edited build.rs"}, {"id": "4", "role": "assistant", "text": "It settles at 97 MB."}])
@@ -1134,7 +1162,7 @@ try:
         time.sleep(3)
 
         # The pickers under the box.
-        click(626, TOOLS)
+        click(709, TOOLS)
         shot("mode-picker")
         key("Up", "Return")
         got = sent("thread.set")
@@ -1928,7 +1956,7 @@ try:
             time.sleep(.5)
             type_text("s")
             shot("find-beside-terminal-" + name.split()[-1])
-            check(f"after a press on {name} the search gets what is typed", bool(find((237, 237, 237), 1094, 84, 200, 28, 60)))
+            check(f"after a press on {name} the search gets what is typed", bool(find((237, 237, 237), 1094, 130, 200, 28, 60)))
             key("Escape")
             check("and the terminal gets nothing", typed.read_text() == "before\n", typed.read_text())
         click(side + 200, LOW + 200)
@@ -2439,7 +2467,7 @@ try:
         time.sleep(2)
         away()
         shot("code-changes")
-        click(HALF + 107, STRIP + 20)
+        click(HALF + 180, STRIP + 20)
         time.sleep(1)
         shot("code-tree")
         click(HALF + 50, 92 + 28)
@@ -2765,16 +2793,21 @@ try:
         away()
         shot("folders")
         now = spots()
-        check("a Space shows its folders with what is in them", {"one", "claims", "linux-box", "mac-studio", "s1", "s3"} <= set(now) and remembered().get("space", "ptc") == "ptc", now)
+        check("a Space shows its folders, with only the one that is in use open", {"one", "claims", "linux-box", "mac-studio", "s1"} <= set(now) and "s3" not in now and remembered().get("space", "ptc") == "ptc", now)
         check("a computer that waits says so in blue", bool(find(BLUE, 160, row("mac-studio") - 8, 95, 16, 20)))
         check("one that is online has its own colour", bool(find((56, 189, 248), 10, row("linux-box") - 9, 24, 18, 25)))
-        click(241, row("one"))
+        go("linux-box")
         away()
         shot("folder-closed")
-        check("a folder closes, and says that something in it waits", "s1" not in spots() and "one" in spots() and bool(find(BLUE, 160, row("one") - 8, 80, 16, 20)))
+        check("a folder is closed once nothing in it is in use, and says that something in it waits", "s1" not in spots() and "one" in spots() and bool(find(BLUE, 160, row("one") - 8, 80, 16, 20)))
         click(241, row("one"))
         away()
-        check("and opens again", "s1" in spots())
+        shot("folder-open")
+        check("its arrow opens it", "s1" in spots() and remembered()["unfolded"] == ["one"] and bool(find(BLUE, 160, row("s1") - 8, 95, 16, 20)))
+        click(146, HEAD // 2)
+        away()
+        shot("folders-collapsed")
+        check("Collapse all closes it again", remembered()["unfolded"] == [] and bool(find(BLUE, 160, row("one") - 8, 80, 16, 20)), remembered()["unfolded"])
 
         # Letting a computer in, and shutting it out.
         go("mac-studio")
@@ -2833,12 +2866,15 @@ try:
         time.sleep(2)
         half = next((y for y in range(380, 600) if like(pixel(268, y), LINE) and like(pixel(830, y), LINE)), 0)
         check("beside other panes the terminal goes under the chat", bool(half), half)
-        click(420, half - 34)
+        click(350, half - 34)
         time.sleep(.6)
         away()
         shot("split-model-picker")
         card = [y for y in range(0, 900, 2) if near(pixel(576, y), (24, 24, 24))]
         check("the menu of models is whole, inside the window", bool(card) and card[0] >= 8 and card[-1] <= 892 and card[-1] > half - 60, card[:1] + card[-1:])
+        key("Right")  # the arrow goes on to the effort
+        time.sleep(.5)
+        shot("split-effort-picker")
         key("Up", "Return")  # the last row
         time.sleep(1)
         check("and its last row, the highest effort, can be picked", bool(sent("thread.set")) and sent("thread.set")[-1].get("effort") == "max", sent("thread.set")[-1:])
@@ -2879,6 +2915,68 @@ try:
         time.sleep(3)
         away()
         shot("offline")
+
+    if PART == "review":
+        go("s1")
+        away()
+        shot("review-start")
+        check("folders are closed at first, and say that something in them waits", {"clients"} <= set(spots()) and "acme" not in spots() and bool(find(BLUE, 160, row("clients") - 8, 80, 16, 20)))
+        # The menu of /, with the keys.
+        type_text("/")
+        shot("slash")
+        type_text("mod", enter=True)
+        shot("slash-model")
+        check("/model opens the models, and leaves nothing in the box", bool(find((24, 24, 24), 480, 400, 60, 60, 2)) and not sent("thread.send"))
+        key("Escape")
+        # The commits, one of them opened, and a line of it copied by dragging.
+        new_pane(0)
+        time.sleep(2)
+        click(HALF + 118, STRIP + 20)
+        away()
+        until(lambda: find(BLUE, HALF, 70, 500, 60, 20), 6)
+        shot("commits")
+        check("a commit that isn't pushed says so", bool(find(BLUE, HALF, 70, 500, 40, 20)))
+        click(HALF + 60, 88)
+        time.sleep(1.5)
+        away()
+        shot("commit-open")
+        x("mousemove", HALF + 330, 219, "mousedown", 1); time.sleep(.2)
+        x("mousemove", HALF + 330, 228); time.sleep(.2)
+        x("mousemove", HALF + 330, 240); time.sleep(.2)
+        x("mouseup", 1); time.sleep(.3)
+        shot("lines-picked")
+        key("ctrl+c")
+        copied = subprocess.run(["xclip", "-selection", "clipboard", "-o"], env=env, capture_output=True, text=True, timeout=5).stdout
+        check("lines of a commit are picked by dragging and copied as code", copied == "three()\nfour()", copied)
+        # A file with text that isn't saved is kept.
+        click(HALF + 180, STRIP + 20)
+        time.sleep(1)
+        shot("review-files")
+        click(HALF + 50, 92)
+        time.sleep(1)
+        key("ctrl+End")
+        type_text("not saved")
+        shot("review-typed")
+        check("text that isn't saved is kept for the next start", until(lambda: any("not saved" in c["text"] for c in remembered().get("codes", [])), 5), remembered().get("codes"))
+        # The box gets the keyboard of a new thread, from the editor.
+        key("ctrl+n")
+        time.sleep(1)
+        type_text("straight away")
+        shot("new-thread-typed")
+        check("Ctrl+N goes to the message box", (FOLDER / "plan.ts").read_text().startswith("one()") and any("straight away" in json.dumps(c) for c in [remembered()]) and not any("straight" in c["text"] for c in remembered().get("codes", [])))
+        # A row is dropped on a folder.
+        drop((95, row("s7")), (95, row("clients")))
+        got = sent("thing.move")
+        check("a row that is dropped on a folder goes in there", [(a["id"], a["workspace"]) for a in got] == [("s7", "clients")], got)
+        # Someone looks at another window.
+        x("windowfocus", 1)
+        time.sleep(1)
+        thread_of("s6").update(status="needs-approval", updated_at=now_ms(), approvals=[{"id": "z", "title": "Run it", "detail": "ls", "kind": "command"}])
+        thread_of("s5").update(status="idle", updated_at=now_ms(), partial="", live_text="")
+        check("the system says what happened while the window is in the background", until(lambda: TOLD.exists() and "Needs you" in TOLD.read_text() and "Finished" in TOLD.read_text(), 8), TOLD.exists() and TOLD.read_text())
+        x("windowfocus", window)
+        time.sleep(1)
+        shot("review-end")
 
     core.shutdown()
     core.server_close()

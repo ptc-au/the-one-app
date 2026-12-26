@@ -161,6 +161,12 @@ priv fn answer_route(app: AppServer, req: http.Request, route: str) -> http.Resp
         },
         "GET /api/shell/favicon" => favicon(app, req)?,
         "POST /api/rpc" => rpc(app, req)?,
+        "POST /api/things" => {
+            let who = app.with_core(|mut c: Core| -> Who { c.signed_in(req)? })?
+            let made = create_by_tool(app, who.caller, body_object(req)?)?
+            deliver_soon(app)
+            json_ok(made)
+        },
         "POST /mcp" => mcp(app, req)?,
         "GET /api/plugins" => {
             json_ok(app.with_core(|mut c: Core| -> str {
@@ -224,7 +230,6 @@ pub fn Core.answer_route(mut c: Core, req: http.Request, route: str) -> http.Res
             for pair in query_pairs(req) { input.push(pair.0, std.json.Value.Str { value: pair.1.clone() }) }
             c.by_tool(req, "thing_list", input.finish())?
         },
-        "POST /api/things" => c.by_tool(req, "thing_create", body_object(req)?)?,
         "GET /api/things/{id}" => c.by_tool(req, "thing_get", empty_object())?,
         "PATCH /api/things/{id}" => c.by_tool(req, "thing_update", body_object(req)?)?,
         "DELETE /api/things/{id}" => c.by_tool(req, "thing_delete", empty_object())?,

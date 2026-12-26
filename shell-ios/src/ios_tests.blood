@@ -108,7 +108,7 @@ test "a window opens, draws, saves once and closes" {
         let t = Host.open("")
         assert t.h != 0
         assert (t.last & WANTS_SAVE) != 0
-        assert t.saved() == "{\"server\":\"\",\"workspace\":\"\",\"driver\":\"\",\"mode\":\"\",\"trail\":[],\"prompt\":\"\",\"drafts\":[],\"pending\":[],\"replies\":[]}"
+        assert t.saved() == "{\"server\":\"\",\"workspace\":\"\",\"driver\":\"\",\"mode\":\"\",\"trail\":[],\"prompt\":\"\",\"drafts\":[],\"pending\":[],\"replies\":[],\"preferences\":[],\"favorite_models\":[],\"open_folders\":[]}"
         t.frame()
         assert (t.last & WANTS_SAVE) == 0
         assert t.shows("Sign in to the One App")

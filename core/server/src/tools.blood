@@ -21,7 +21,7 @@ priv struct CatalogTool {
 
 priv struct CoreTool { name: str, description: str, properties: str, needed: str }
 
-/// Core's own tools. `answer_core_tool` runs them.
+/// Core's own tools. `answer_core_tool` runs them, and `create_by_tool` runs `thing_create`.
 priv const CORE_TOOLS: [CoreTool; 10] = [
     CoreTool { name: "workspace_list", description: "List the workspaces you can see.", properties: "", needed: "" },
     CoreTool {
@@ -34,8 +34,8 @@ priv const CORE_TOOLS: [CoreTool; 10] = [
     },
     CoreTool { name: "thing_get", description: "Get one Thing with its config.", properties: "\"id\":{\"type\":\"string\"}", needed: "\"id\"" },
     CoreTool {
-        name: "thing_create", description: "Make a Thing in a workspace. Its config is TOML. Pass `pinned` false for one that's only needed for now.",
-        properties: "\"workspace\":{\"type\":\"string\"},\"type\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"toml\":{\"type\":\"string\"},\"pinned\":{\"type\":\"boolean\"},\"favorite\":{\"type\":\"boolean\"}",
+        name: "thing_create", description: "Make a Thing in a workspace. Its config is TOML in `toml`, or an object in `config`. For a Thing that holds text, put the text it starts with in the config as `text`. Pass `pinned` false for one that's only needed for now.",
+        properties: "\"workspace\":{\"type\":\"string\"},\"type\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"toml\":{\"type\":\"string\"},\"config\":{\"type\":\"object\"},\"pinned\":{\"type\":\"boolean\"},\"favorite\":{\"type\":\"boolean\"}",
         needed: "\"workspace\",\"type\",\"name\"",
     },
     CoreTool {
@@ -83,9 +83,18 @@ priv fn catalog(app: AppServer, caller: one.core.world.Caller) -> Vec<CatalogToo
                 // Nor did it check the schema. The tool still works without one.
                 let schema = match try std.json.Value.parse(cell(r, 2)) { .Ok(v) if one.core.plugin_host.schema_problem(v) is .None => cell(r, 2), _ => "{\"type\":\"object\"}" }
                 added.push(CatalogTool {
-                    name: tool_name(slug(n.title).replace("-", "_"), cell(r, 0), ""), description: cell(r, 1), input_schema_json: schema, thing_id: n.id.clone(), own_name: cell(r, 0),
+                    name: tool_name(slug(n.title.strip_suffix(SERVICE_ENDING) ?? n.title).replace("-", "_"), cell(r, 0), ""), description: cell(r, 1), input_schema_json: schema, thing_id: n.id.clone(), own_name: cell(r, 0),
                 })
             }
+        }
+        // What agents work with, such as files, they can make themselves. A client reads this list only once, so the tools
+        // are in it before there is any such Thing.
+        let may_add = best.lookup(PLAIN_WORKSPACE) ?? .None
+        for t in c.memory.loaded.registry.things {
+            let shape = c.shape_of(t.type_id)
+            if shape.is_workspace || !is_for_agents(shape) { continue }
+            if may_add > (best.lookup(t.type_id) ?? .None) { best.insert(t.type_id.clone(), may_add) }
+            for p in c.home_permissions(caller, shape)? { if !let_in.contains("${t.type_id}/${p}") { let_in.push("${t.type_id}/${p}") } }
         }
         c.memory.loaded.registry.clone()
     })?
@@ -149,6 +158,8 @@ pub fn Core.may(c: Core, type_id: str, role: one.core.world.Role, permission: st
 /// `thing_id` is the Thing it acts on. A tool that isn't tied to one takes the workspace it's called
 /// from. An agent can leave it out to mean its own thread.
 priv fn call_tool(app: AppServer, caller: one.core.world.Caller, name: str, thing_id: str, input: std.json.Value) -> str needs { Hosted } fails { Fault } {
+    // This one can need a plugin, and that never runs with Core's lock held.
+    if name == "thing_create" { return create_by_tool(app, caller, input)? }
     for t in CORE_TOOLS {
         if t.name == name { return app.with_core(|mut c: Core| -> str { c.answer_core_tool(caller, name, thing_id, input)? })? }
     }
@@ -239,12 +250,6 @@ pub fn Core.answer_core_tool(mut c: Core, caller: one.core.world.Caller, name: s
             let n = c.need(caller, id_in(input, thing_id)?, .Viewer)?
             c.thing_json(n)?
         },
-        "thing_create" => {
-            let written = StoredConfig { config_toml: text_or(input, "toml", ""), data_json: "{}" }
-            let _ = toml_object(written.config_toml)?
-            let n = c.create_thing(caller, need_text(input, "workspace")?, need_text(input, "type")?, need_text(input, "name")?, written, pins_in(input)?)?
-            c.thing_json(n)?
-        },
         "thing_update" => {
             let id = id_in(input, thing_id)?
             let name = maybe_text_at(input, "name")?
@@ -301,6 +306,57 @@ pub fn Core.knows_type(c: Core, type_id: str) -> bool {
     type_id == one.core.store.SERVER_ENCRYPTED || type_id == one.core.store.E2E_ENCRYPTED || c.memory.types.contains(type_id)
 }
 
+/// `thing_create`: makes a Thing and gives it as JSON.
+priv fn create_by_tool(app: AppServer, caller: one.core.world.Caller, input: std.json.Value) -> str needs { Hosted } fails { Fault } {
+    let settings = raw_at(input, "config", "null")
+    let config = if settings == "null" {
+        let written = StoredConfig { config_toml: text_or(input, "toml", ""), data_json: "{}" }
+        let _ = toml_object(written.config_toml)?
+        written
+    } else {
+        if !settings.starts_with("{") { fail bad_request("'config' must be an object") }
+        if input.get_first_view("toml").is_some() { fail bad_request("pass 'toml' or 'config', not both") }
+        new_config(object_of(settings))?
+    }
+    let n = make_thing(app, caller, need_text(input, "workspace")?, need_text(input, "type")?, need_text(input, "name")?, config, pins_in(input)?)?
+    app.with_core(|mut c: Core| -> str { c.thing_json(n)? })?
+}
+
+/// Makes a Thing. Some types keep their text outside the config, such as in a blob, and have a tool that writes it. A
+/// `text` in the config of a new one goes through that tool, so it can be read back like any other. If that fails, nothing
+/// is left of the Thing.
+priv fn make_thing(
+    app: AppServer, caller: one.core.world.Caller, workspace: str, type_id: str, name: str, config: StoredConfig, pins: Pins,
+) -> Node needs { Hosted } fails { Fault } {
+    let given = config_of(config.config_toml, config.data_json)
+    let writer = if given.get_first_view("text") is .None { "" } else { app.with_core(|mut c: Core| -> str { c.text_writer(type_id) }) }
+    if writer.is_empty() { return app.with_core(|mut c: Core| -> Node { c.create_thing(caller, workspace, type_id, name, config, pins)? })? }
+    let said = need_text(given, "text")?
+    let rest = new_config(without(given, "text"))?
+    let made = app.with_core(|mut c: Core| -> Node { c.create_thing(caller, workspace, type_id, name, rest, pins)? })?
+    let wrote = try call_thing(app, caller, made.id, writer, object_of("{\"text\":${quoted(said)}}"))
+    app.with_core(|mut c: Core| -> Node {
+        if wrote is .Err(f) {
+            c.put_away(caller, made)?
+            c.purge_thing(made.id)?
+            fail f.clone()
+        }
+        c.need(caller, made.id, .Viewer)?
+    })?
+}
+
+/// The tool that saves the text of a Thing whose config has no place for it, `<type>_write` with a `text`, or `""`.
+priv fn Core.text_writer(c: Core, type_id: str) -> str {
+    let registry = c.memory.loaded.registry
+    let .Some(t) = registry.thing(type_id) else { return "" }
+    let fields = object_of(raw_at(object_of(t.config_schema_json), "properties", "{}"))
+    // A type that doesn't name its fields may well keep a `text` there.
+    if c.shape_of(type_id).is_signed || members(fields).is_empty() || fields.get_first_view("text").is_some() { return "" }
+    let name = "${type_id.replace("-", "_")}_write"
+    let .Some(tool) = registry.tool(name) else { return "" }
+    if tool.thing_type == type_id && object_of(raw_at(object_of(tool.input_schema_json), "properties", "{}")).get_first_view("text").is_some() { name } else { "" }
+}
+
 /// Makes a Thing of a type some plugin handles, or an encrypted one that waits for its secret.
 pub fn Core.create_thing(mut c: Core, caller: one.core.world.Caller, workspace: str, type_id: str, name: str, config: StoredConfig, pins: Pins) -> Node needs { Base } fails { Fault } {
     if !c.knows_type(type_id) { fail bad_request("there is no Thing type '${type_id}'") }
@@ -311,9 +367,10 @@ pub fn Core.create_thing(mut c: Core, caller: one.core.world.Caller, workspace: 
     })?
 }
 
-/// A Thing for the API, with the TOML people edit.
+/// A Thing for the API, with the TOML people edit. One that somebody signed says who that was, so a device can tell its own
+/// person's words from another admin's.
 pub fn Core.thing_json(mut c: Core, n: Node) -> str needs { std.sys.Fs } fails { Fault } {
-    "{\"id\":${quoted(n.id)},\"workspace\":${quoted(n.parent_id ?? "")},\"type\":${quoted(n.type_id)},\"name\":${quoted(n.title)},\"toml\":${quoted(n.config_toml)},\"revision\":${n.revision}}"
+    "{\"id\":${quoted(n.id)},\"workspace\":${quoted(n.parent_id ?? "")},\"type\":${quoted(n.type_id)},\"name\":${quoted(n.title)},\"toml\":${quoted(n.config_toml)},\"revision\":${n.revision}${c.signer_json(n)?}}"
 }
 
 pub fn Core.workspaces_json(mut c: Core, caller: one.core.world.Caller) -> str needs { std.sys.Fs } fails { Fault } {

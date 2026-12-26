@@ -1,0 +1,195 @@
+/// The Commits of the Code tab: the last ones of a checkout, and what one of them changed. An open commit is a `Repo` of its
+/// own, so its files show, scroll and search just as the changes that aren't committed do.
+namespace one.shell
+
+/// `when` is in words, such as "2 hours ago". `ahead` says that it wasn't sent off yet.
+@derive(Eq) pub struct Commit { sha: str, full_sha: str, subject: str, author: str, when: str, ahead: bool = false }
+
+const PAST: str = "past:"
+/// How long between two looks at the commits.
+const LOG_NS: u64 = 10_000_000_000
+/// The commits that are listed.
+const LOG_MOST: str = "--max-count=60"
+
+/// Under which name the open commit of a checkout is kept.
+fn past_of(dir: str) -> str { "$PAST$dir" }
+fn Repo.is_past(d: Repo) -> bool { d.dir.starts_with(PAST) }
+/// The checkout that a commit is from, or the checkout itself.
+fn home_of(dir: str) -> str { if dir.starts_with(PAST) { dir[PAST.len()..dir.len()].clone() } else { dir.clone() } }
+
+/// What a Code tab shows the lines of: the checkout, or the commit that is open in it. Nothing while it lists commits.
+pub fn App.shown_ix(a: App, repo: str) -> Option<u64> {
+    let n = a.repo_ix(repo)?
+    if !a.repos[n].log_on { return .Some(n) }
+    if a.repos[n].past is .None { return .None }
+    a.repo_ix(past_of(repo))
+}
+/// The part that scrolls with the lines of the open file.
+pub fn Repo.lines_key(d: Repo) -> str { if d.is_past() { "past-${d.branch}-${d.at}" } else { "diff-${d.at}" } }
+
+/// Lists the commits, or goes back to that list.
+fn App.show_log(mut a: App, repo: str) {
+    let .Some(n) = a.repo_ix(repo) else { return }
+    a.show_files(repo, false)
+    a.repos[n].log_on = true
+    a.repos[n].past = .None
+    a.repos[n].log_at = 0
+    a.repos[n].asked_at = 0
+    let own = past_of(repo)
+    a.repos.retain({ r => r.dir != own })
+}
+
+/// Opens one of the commits.
+fn App.open_commit(mut a: App, repo: str, sha: str) {
+    let .Some(n) = a.repo_ix(repo) else { return }
+    let .Some(c) = a.repos[n].log.find({ x => x.full_sha == sha }) else { return }
+    let own = past_of(repo)
+    a.repos[n].past = .Some(c.clone())
+    a.repos.retain({ r => r.dir != own })
+    a.repos.push(Repo { dir: own, branch: c.sha.clone() })
+    let .Some(at) = a.repo_ix(repo) else { return }
+    a.ask_repo(at, .Show { sha: sha.clone() })
+}
+
+/// The commits are here, or the files of one.
+fn App.log_said(mut a: App, n: u64, problem: str, commits: Vec<Commit>) {
+    a.repos[n].log_ready = true
+    a.repos[n].log_problem = problem.clone()
+    if problem.is_empty() { a.repos[n].log = commits.clone() }
+}
+fn App.commit_said(mut a: App, n: u64, sha: str, problem: str, files: Vec<FileDiff>) {
+    if !(a.repos[n].past is .Some(c) && c.full_sha == sha) { return }
+    let .Some(m) = a.repo_ix(past_of(a.repos[n].dir)) else { return }
+    a.repos[m].ready = true
+    a.repos[m].refused = problem.clone()
+    a.repos[m].files = files.clone()
+}
+
+// --- Asking git ---
+
+const MARK: str = "\u{1f}"
+fn commits_of(root: str) -> Vec<Commit> needs { std.sys.Process } {
+    let fresh = if run_git(root, ["rev-parse", "--abbrev-ref", "@{upstream}"]).0 { git(root, ["rev-list", LOG_MOST.clone(), "@{upstream}..HEAD"]) } else if git(root, ["remote"]).trim().is_empty() { "" } else { git(root, ["rev-list", LOG_MOST.clone(), "HEAD", "--not", "--remotes"]) }
+    read_log(git(root, ["log", LOG_MOST.clone(), "--format=%h%x1f%H%x1f%s%x1f%an%x1f%ar"]), fresh)
+}
+/// Reads what git lists. `fresh` has the ones that weren't sent off.
+pub fn read_log(text: str, fresh: str) -> Vec<Commit> {
+    let new = fresh.trim().split("\n")
+    let out: Vec<Commit> = []
+    for row in text.split("\n") {
+        let x = row.split(MARK)
+        if x.len() == 5 { out.push(Commit { sha: x[0].clone(), full_sha: x[1].clone(), subject: x[2].clone(), author: x[3].clone(), when: x[4].clone(), ahead: new.contains(x[1]) }) }
+    }
+    out
+}
+/// What a commit changed. For a merge that is what it brought in.
+fn show_commit(root: str, sha: str) -> (Vec<FileDiff>, str) needs { std.sys.Process } {
+    if sha.is_empty() || sha.starts_with("-") { return ([], "This commit could not be found") }
+    let (ok, said, _) = run_git(root, ["-c", "core.quotePath=off", "show", "--format=", "--no-color", "--no-ext-diff", "--first-parent", "-m", sha.clone(), "--"], 20_000_000_000)
+    if ok { (parse_diff(said), "") } else { ([], "This commit could not be found, or it is too big to show here") }
+}
+/// The files of a commit as Core gives them. One that is too big comes without its lines.
+fn files_said(v: std.json.Value) -> Vec<FileDiff> {
+    each(v, "files", |f| {
+        let path = text_at(f, "path")
+        let diff = text_at(f, "diff")
+        let all = parse_diff(if diff.is_empty() || diff.starts_with("diff --git ") { diff } else { "diff --git a/$path b/$path\n$diff" })
+        if all.is_empty() { FileDiff { path, add: count_at(f, "added"), del: count_at(f, "removed"), rows: [] } } else { FileDiff { path, add: count_at(f, "added"), del: count_at(f, "removed"), ..all[0].clone() } }
+    })
+}
+
+// --- Picking lines ---
+
+/// A press or a drag over the lines of a change, and the keys that copy what is picked.
+fn App.diff_input(mut a: App, repo: str, ev: ui.InputEvent) {
+    let .Some(n) = a.repo_ix(repo) else { return }
+    if a.repos[n].at >= a.repos[n].files.len() { return }
+    let rows = a.repos[n].files[a.repos[n].at].rows.len()
+    if rows == 0 { return }
+    let row = std.num.min(std.num.max(ev.y / DIFF_LINE, 0.0).to_u64(), rows - 1)
+    match ev.kind {
+        .Down { .. } => {
+            let was = a.repos[n].lines
+            // The same line again lets go of it.
+            if was is .Some(k) && k.from == row && k.to == row { a.repos[n].lines = .None; return }
+            a.repos[n].lines = .Some(Pick { from: if ev.mods.shift && was is .Some(k) { k.from } else { row }, to: row, live: true })
+        }
+        .Move => if a.repos[n].lines is .Some(k) && k.live { a.repos[n].lines = .Some(Pick { to: row, ..k }) }
+        .Up { .. } | .Cancel => if a.repos[n].lines is .Some(k) { a.repos[n].lines = .Some(Pick { live: false, ..k }) }
+        .Key { key, .. } => {
+            if key is .Escape { a.repos[n].lines = .None }
+            if key is .Char { ch } && ch == 'a' { a.repos[n].lines = .Some(Pick { from: 0, to: rows - 1, live: false }) }
+            if key is .Char { ch } && (ch == 'c' || ch == 'C') && a.repos[n].lines is .Some(k) { a.todo.push(.CopyText { text: a.repos[n].picked_lines(k) }) }
+        }
+        _ => ()
+    }
+}
+/// The picked lines as they are in the file, without the marks before them.
+pub fn Repo.picked_lines(d: Repo, k: Pick) -> str {
+    let rows = d.files[d.at].rows
+    std.text.join([rows[i].text.clone() for i in std.num.min(k.from, k.to)..std.num.min(std.num.max(k.from, k.to) + 1, rows.len()) if rows[i].mark != '~'], "\n")
+}
+/// Where the part of a change that has row `i` starts and ends. A `~` stands between two parts.
+pub fn hunk_at(rows: Vec<DiffRow>, i: u64) -> (u64, u64) {
+    let from = i
+    let to = i
+    while from > 0 && rows[from - 1].mark != '~' { from -= 1 }
+    while to < rows.len() && rows[to].mark != '~' { to += 1 }
+    (from, to)
+}
+/// A part of a change as the code is after it. Where lines only went away, those are what it has.
+pub fn hunk_text(rows: Vec<DiffRow>, from: u64, to: u64) -> str {
+    let adds = rows[from..to].any({ x => x.mark == '+' })
+    std.text.join([rows[i].text.clone() for i in from..to if if adds { rows[i].mark != '-' } else { rows[i].mark == '-' }], "\n")
+}
+
+// --- What shows ---
+
+const COMMIT_H: f32 = 48.0
+
+/// The commits, or the one that is open.
+fn commits_pane(a: App, mut v: ui.View<Msg>, d: Repo, group: u64, r: Rect) {
+    if d.past is .Some(c) {
+        v.row("past", ui.Box { w: .Fill, h: px(COMMIT_H), gap: 6.0, align: .Center, pad: ui.Insets { left: 6.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
+            icon_button(mut v, a, "back", "arrow-left", "All commits", false, .CodeLog { repo: d.dir.clone() })
+            commit_words(mut v, c, r.w - 50.0)
+        }
+        rule(mut v, "past-under")
+        if a.repo_ix(past_of(d.dir)) is .Some(m) { changed_files(a, mut v, a.repos[m], group, Rect { h: std.num.max(r.h - COMMIT_H, 0.0), ..r }) }
+        return
+    }
+    v.stack("log", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        if d.log.is_empty() {
+            let word = if !d.log_problem.is_empty() { d.log_problem.clone() } else if d.log_ready { "No commits yet" } else { "Loading" }
+            v.col("none", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => prose(mut v, "t", word, std.num.min(text_w(mut v, word) + 2.0, std.num.max(r.w - 40.0, 60.0)), 13.0, SANS, T2) }
+            return
+        }
+        v.scroll("rows", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(8.0) }) { mut v =>
+            for c in d.log {
+                press(mut v, c.full_sha, "${c.subject}, ${c.author}, ${c.when}${if c.ahead { ", unpushed" } else { "" }}", ui.Style { radius: 8.0, hover_bg: .Some(tone(HOVER)) }, ui.Box { w: .Fill, h: px(COMMIT_H), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }, false, .Some(.OpenCommit { repo: d.dir.clone(), sha: c.full_sha.clone() })) { mut v => commit_words(mut v, c, r.w - 36.0) }
+            }
+        }
+        bar_of(mut v, a, "rows")
+    }
+}
+
+/// What a commit says about itself, and who made it when.
+fn commit_words(mut v: ui.View<Msg>, c: Commit, w: f32) {
+    v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+        let badge = if c.ahead { text_w(mut v, "unpushed", 11.0, SANS_MEDIUM) + 14.0 } else { 0.0 }
+        v.row("top", ui.Box { w: .Fill, h: px(18.0), gap: 8.0, align: .Center }) { mut v =>
+            let room = std.num.max(w - (if c.ahead { badge + 8.0 } else { 0.0 }), 40.0)
+            line(mut v, "s", c.subject, std.num.min(text_w(mut v, c.subject), room), T1)
+            if c.ahead {
+                let st = v.style(ui.Style { radius: 5.0, bg: .Some(mix(BLUE, 0.16)) })
+                v.row("new", ui.Box { style: st, w: px(badge), h: px(17.0), align: .Center, justify: .Center }) { mut v => say(mut v, "t", "unpushed", BLUE, 11.0, SANS_MEDIUM) }
+            }
+        }
+        v.row("by", ui.Box { w: .Fill, h: px(16.0), gap: 8.0, align: .Center }) { mut v =>
+            let sha = text_w(mut v, c.sha, 11.5, MONO)
+            say(mut v, "sha", c.sha, T2, 11.5, MONO)
+            let by = "${c.author}, ${c.when}"
+            line(mut v, "who", by, std.num.min(text_w(mut v, by, 12.0), std.num.max(w - sha - 8.0, 20.0)), T2, 12.0)
+        }
+    }
+}

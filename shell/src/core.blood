@@ -109,6 +109,8 @@ pub fn core_loop(first: str, token: str, jobs: std.sync.Channel<Job>, answers: s
                     .Files => http.ClientRequest.get("$server/api/shell/repo?thread=${path_part(thread)}&mode=files")
                     .Read { path } => http.ClientRequest.get("$server/api/shell/repo?thread=${path_part(thread)}&mode=read&path=${path_part(path)}")
                     .Write { path, text } => http.ClientRequest.post("$server/api/shell/action").with_json_body("{\"action\":\"repo.write\",\"id\":${quoted(thread)},\"path\":${quoted(path)},\"text\":${quoted(text)}}")
+                    .Commits => http.ClientRequest.get("$server/api/shell/repo?thread=${path_part(thread)}&mode=commits")
+                    .Show { sha } => http.ClientRequest.get("$server/api/shell/repo?thread=${path_part(thread)}&mode=commit&sha=${path_part(sha)}")
                     .Branches => http.ClientRequest.get("$server/api/shell/repo?thread=${path_part(thread)}&mode=branches")
                     .Switch { branch } => http.ClientRequest.post("$server/api/shell/action").with_json_body("{\"action\":\"repo.checkout\",\"id\":${quoted(thread)},\"branch\":${quoted(branch)}}")
                     .NewBranch { name } => http.ClientRequest.post("$server/api/shell/action").with_json_body("{\"action\":\"repo.checkout\",\"id\":${quoted(thread)},\"branch\":${quoted(name)},\"create\":true}")

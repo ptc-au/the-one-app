@@ -132,7 +132,7 @@ fn pane_head(a: App, mut v: ui.View<Msg>, p: Pane, r: Rect) {
         if split {
             v.col("under", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v => { rule(mut v, "line"); v.decorative() } }
             // The pane that the keyboard is for.
-            if focused { let st = v.style(ui.Style { bg: .Some(tone(T1)) }); v.rect("focus", ui.Box { style: st, w: .Fill, h: px(2.0) }) }
+            if focused { let st = v.style(ui.Style { bg: .Some(tone(BLUE)) }); v.rect("focus", ui.Box { style: st, w: .Fill, h: px(1.5) }) }
         }
     }
 }
@@ -390,16 +390,18 @@ fn draw_find(a: App, mut v: ui.View<Msg>, p: Pane, r: Rect) {
     if !a.holds_find(p.id) { return }
     let down: f32 = match view {
         .Web { key } => if a.web_ix(key) is .Some(i) && a.has_bar(i) { TOOL_H } else { 0.0 }
-        .Diff { .. } => TOOL_H
-        .Unit { thing } => if a.can_preview(thing) || (a.unit_ix(thing) is .Some(u) && a.units[u].file) { DOC_BAR } else { 0.0 }
+        .Diff { repo } => TOOL_H * 2.0 + (if a.repo_ix(repo) is .Some(n) && a.repos[n].log_on { COMMIT_H } else { 0.0 })
+        .Unit { thing } => if a.can_preview(thing) || (a.unit_ix(thing) is .Some(u) && a.units[u].config) || (a.unit_ix(thing) is .Some(u) && a.units[u].file) { DOC_BAR } else { 0.0 }
         _ => 0.0
     }
+    // Whatever stands over the text, such as a warning, is over the search as well.
+    if (view is .Diff { .. } || view is .Unit { .. }) && a.scroll_id(p.id) is .Some(id) && a.scroll_at(id) is .Some(x) && x.y > 0.0 { down = std.num.max(down, x.y - r.y - a.band()) }
     let w = std.num.min(FIND_W, r.w - FIND_GAP * 2.0)
     v.col("over", ui.Box { w: .Fill, h: .Fill, align: .End, pad: ui.Insets { left: 0.0, top: down + 8.0, right: FIND_GAP, bottom: 0.0 } }) { mut v => match view {
         .Chat { thread } => if a.chat_ix(thread) is .Some(c) && a.chats[c].find is .Some(text) { chat_find(a, mut v, thread, text, a.chats[c].find_at, w) }
         .Web { key } => if a.web_ix(key) is .Some(i) && a.web[i].find is .Some(text) { find_bar(a, mut v, key, text, a.web[i].matches, w) }
         .Unit { thing } => if a.unit_ix(thing) is .Some(u) && a.units[u].find is .Some(x) { look_bar(a, mut v, "Find", view, x, a.places_in(u, r.w).len(), w) }
-        .Diff { repo } => if a.repo_ix(repo) is .Some(n) && a.repos[n].find is .Some(x) { look_bar(a, mut v, if a.repos[n].files_on { "Find in file" } else { "Find in changes" }, view, x, if a.repos[n].files_on { a.code_places(a.repos[n], r.w).len() } else { x.hits.len() }, w) }
+        .Diff { repo } => if a.shown_ix(repo) is .Some(n) && a.repos[n].find is .Some(x) { look_bar(a, mut v, if a.repos[n].files_on { "Find in file" } else { "Find in changes" }, view, x, if a.repos[n].files_on { a.code_places(a.repos[n], r.w).len() } else { x.hits.len() }, w) }
         _ => ()
     } }
 }
@@ -512,23 +514,33 @@ pub fn path_in(mut v: ui.View<Msg>, path: str, room: f32) -> str {
 fn diff(a: App, mut v: ui.View<Msg>, repo: str, group: u64, r: Rect) {
     let .Some(n) = a.repo_ix(repo) else { return }
     let d = a.repos[n]
+    if !d.missing && d.refused.is_empty() {
+        code_head(a, mut v, d, r.w)
+        if d.files_on { code_files(a, mut v, d, group, r); return }
+        if d.log_on { commits_pane(a, mut v, d, group, r); return }
+    }
+    changed_files(a, mut v, d, group, r)
+    if d.at < d.files.len() { commit_bar(mut v, d, r.w) }
+}
+
+/// The changed files of a checkout or of a commit, and the lines of the open one.
+fn changed_files(a: App, mut v: ui.View<Msg>, d: Repo, group: u64, r: Rect) {
+    let repo = d.dir.clone()
     let room = r.w
     let side = d.has_side(room)
-    if !d.missing && d.refused.is_empty() { code_head(a, mut v, d, room) }
-    if d.files_on && !d.missing && d.refused.is_empty() { code_files(a, mut v, d, group, r); return }
     if !side && !d.files.is_empty() {
         v.row("files", ui.Box { w: .Fill, h: px(TOOL_H - 1.0), gap: 2.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
             // The open file, and "more" lists them all. What stands beside it takes its room first.
             let more = if d.files.len() < 2 { "" } else if room < 240.0 { "+${d.files.len() - 1}" } else { "${d.files.len() - 1} more" }
             let more_w = if more.is_empty() { 0.0 } else { button_w(mut v, more) + 2.0 }
             let drop_w = if d.can_pick() { button_w(mut v, "Discard") + 2.0 } else { 0.0 }
-            let edit_w = button_w(mut v, "Edit") + 2.0
+            let edit_w = if d.is_past() { 0.0 } else { button_w(mut v, "Edit") + 2.0 }
             // The path matters more than their words, so in a narrow pane they are only icons.
             // Without its box, a file that was left out could never go in again, so that never gives way.
             let take = d.can_pick() && d.at < d.files.len()
             let take_w = if take { TAKE_W + 2.0 } else { 0.0 }
             let small = room - 16.0 - more_w - drop_w - edit_w - take_w < 150.0
-            if small { edit_w = 30.0; if d.can_pick() { drop_w = 30.0 } }
+            if small && !d.is_past() { edit_w = 30.0; if d.can_pick() { drop_w = 30.0 } }
             // Without room for a name beside both, the box and Files still have what they do.
             if room - 16.0 - more_w - drop_w - edit_w - take_w < 84.0 { edit_w = 0.0 }
             if room - 16.0 - more_w - drop_w - take_w < 64.0 { drop_w = 0.0 }
@@ -545,7 +557,7 @@ fn diff(a: App, mut v: ui.View<Msg>, repo: str, group: u64, r: Rect) {
                     if edit_w > 0.0 { icon_button(mut v, a, "open", "pencil-simple", "Edit file", false, .OpenFile { repo: repo.clone(), path }) }
                 } else {
                     if d.can_pick() { quiet(mut v, "drop", "Discard", .Discard { repo: repo.clone(), path: path.clone() }) }
-                    quiet(mut v, "open", "Edit", .OpenFile { repo: repo.clone(), path })
+                    if !d.is_past() { quiet(mut v, "open", "Edit", .OpenFile { repo: repo.clone(), path }) }
                 }
             }
         }
@@ -577,22 +589,29 @@ fn diff(a: App, mut v: ui.View<Msg>, repo: str, group: u64, r: Rect) {
         let letters_wide = std.num.max(diff_room(view_w) / a.cell_w, 4.0).to_u64() + 1
         let (from, to) = a.near(group, rows.len(), DIFF_LINE, r.h)
         let clip = v.style(ui.Style { clip_children: true })
+        let picked = d.lines
+        let top = match a.scroll_id(group) { .Some(id) => match a.scroll_at(id) { .Some(x) => x.top, .None => 0.0 }, .None => 0.0 }
         let found: Vec<u64> = match d.find { .Some(x) => [h.1 for h in x.hits if h.0 == d.at], .None => [] }
         let shown: Option<u64> = match d.find { .Some(x) => if x.at < x.hits.len() && x.hits[x.at].0 == d.at { .Some(x.hits[x.at].1) } else { .None }, .None => .None }
         v.col("lines", ui.Box { style: clip, w: .Fill, h: .Fill }) { mut v => {
         // The list beside it only has names, and cuts the long ones.
         if side {
-            v.row("path", ui.Box { w: .Fill, h: px(TOOL_H - 1.0), align: .Center, pad: ui.Insets { left: 14.0, top: 0.0, right: 6.0, bottom: 0.0 } }) { mut v => { let wide = view_w - 28.0 - 60.0 - (if d.can_pick() { button_w(mut v, "Discard") } else { 0.0 }); let path = path_in(mut v, d.files[d.at].path, wide); line(mut v, "t", path, wide, T2, 11.5, MONO); v.space(); if d.can_pick() { quiet(mut v, "drop", "Discard", .Discard { repo: repo.clone(), path: d.files[d.at].path.clone() }) }; quiet(mut v, "open", "Edit", .OpenFile { repo: repo.clone(), path: d.files[d.at].path.clone() }) } }
+            v.row("path", ui.Box { w: .Fill, h: px(TOOL_H - 1.0), align: .Center, pad: ui.Insets { left: 14.0, top: 0.0, right: 6.0, bottom: 0.0 } }) { mut v => { let wide = view_w - 28.0 - 60.0 - (if d.can_pick() { button_w(mut v, "Discard") } else { 0.0 }); let path = path_in(mut v, d.files[d.at].path, wide); line(mut v, "t", path, wide, T2, 11.5, MONO); v.space(); if d.can_pick() { quiet(mut v, "drop", "Discard", .Discard { repo: repo.clone(), path: d.files[d.at].path.clone() }) }; if !d.is_past() { quiet(mut v, "open", "Edit", .OpenFile { repo: repo.clone(), path: d.files[d.at].path.clone() }) } } }
             rule(mut v, "path-under")
         }
         v.stack("code", ui.Box { w: .Fill, h: .Fill }) { mut v => {
         // A file of its own starts at its top.
-        v.scroll("diff-${d.at}", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(0.0, 6.0) }) { mut v => {
+        v.scroll(d.lines_key(), ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(0.0, 6.0) }) { mut v => {
             v.col("in", ui.Box { w: .Fill, h: px(rows.len().to_f32() * DIFF_LINE) }) { mut v =>
                 v.spacer("above", px(1.0), px(from.to_f32() * DIFF_LINE))
+                // The part under the pointer has a way to copy it, at its first line that shows.
+                let over: Option<(u64, u64)> = .None
+                for i in from..to { if rows[i].mark != '~' && v.hover_within(v.scope_id().index(i)) { over = .Some(hunk_at(rows, i)) } }
+                let first = (std.num.max(top - 6.0, 0.0) / DIFF_LINE).ceil().to_u64()
                 for i in from..to {
                     let x = rows[i]
-                    let st = v.style(ui.Style { bg: if shown == .Some(i) { .Some(mix(BLUE, 0.4)) } else if found.contains(i) { .Some(mix(BLUE, 0.16)) } else { tint_of(x.mark) } })
+                    let copies = over is .Some((h0, h1)) && i == std.num.min(std.num.max(h0, first), h1 - 1)
+                    let st = v.style(ui.Style { bg: if picked is .Some(k) && x.mark != '~' && i >= std.num.min(k.from, k.to) && i <= std.num.max(k.from, k.to) { .Some(mix(BLUE, 0.3)) } else if shown == .Some(i) { .Some(mix(BLUE, 0.4)) } else if found.contains(i) { .Some(mix(BLUE, 0.16)) } else { tint_of(x.mark) } })
                     v.row_ix(i, ui.Box { style: st, w: .Fill, h: px(DIFF_LINE), align: .Center }) { mut v =>
                         if x.mark == '~' { v.spacer("s", px(36.0), px(1.0)); rule(mut v, "l"); return }
                         let num = v.style(ui.Style { color: .Some(tone(EDGE)), font: ui.Font.aligned(11.0, MONO, .Right) })
@@ -600,23 +619,26 @@ fn diff(a: App, mut v: ui.View<Msg>, repo: str, group: u64, r: Rect) {
                         v.spacer("g", px(8.0), px(1.0))
                         let mark = v.style(ui.Style { color: .Some(tone(if x.mark == '+' { GOOD } else { BAD })), font: ui.Font.sized(12.0, MONO) })
                         v.text_box("m", if x.mark == '+' { "+" } else if x.mark == '-' { "−" } else { " " }, px(14.0), .Hug, mark)
+                        let wide = std.num.max(diff_room(view_w) - (if copies { 26.0 } else { 0.0 }), 10.0)
+                        if copies && over is .Some((h0, h1)) && x.text.is_empty() { v.spacer("w", px(wide), px(1.0)); copy_icon(mut v, a, "hunk-$h0", hunk_text(rows, h0, h1), "Copy these lines") }
                         if x.text.is_empty() { return }
-                        let l = Line { x: 0.0, y: 0.0, w: r.w, h: DIFF_LINE, runs: [Run { text: first_letters(x.text, skip + letters_wide), at: 0, size: 12.0, face: MONO, rgb: T1, link: "", look: .Plain, w: 0.0 }] }
+                        let l = Line { x: 0.0, y: 0.0, w: r.w, h: DIFF_LINE, runs: [Run { text: first_letters(untabbed(x.text), skip + letters_wide), at: 0, size: 12.0, face: MONO, rgb: T1, link: "", look: .Plain, w: 0.0 }] }
                         paint(mut l, a.widths, lang)
                         drop_letters(mut l, skip)
-                        v.stack("cut", ui.Box { style: clip, w: px(diff_room(view_w)), h: .Fill }) { mut v => draw_whole(mut v, l, a.cell_w) }
+                        v.stack("cut", ui.Box { style: clip, w: px(wide), h: .Fill }) { mut v => draw_whole(mut v, l, a.cell_w) }
+                        if copies && over is .Some((h0, h1)) { copy_icon(mut v, a, "hunk-$h0", hunk_text(rows, h0, h1), "Copy these lines") }
                     }
                 }
             }
             // A press only asks what it lands on, so it has to focus the pane from here.
-            v.on_input { move ev => if ev.kind is .Down { .. } { ui.Reply.Send(Msg.FocusPane { group }) } else if ev.kind is .Wheel { dx, dy, .. } && most > 0.0 && (dx != 0.0 || ev.mods.shift) { ui.Reply.Send(Msg.Aside { repo: repo.clone(), to: std.num.clamp(std.num.min(d.aside, most) + (if dx != 0.0 { dx } else { dy }), 0.0, most) }) } else { ui.Reply.Pass } }
+            let live = picked is .Some(k) && k.live
+            v.on_input { move ev => if a.covered() { ui.Reply.Pass } else if (ev.kind is .Down { button, .. } && button == .Left) || (live && (ev.kind is .Move || ev.kind is .Up { .. } || ev.kind is .Cancel)) || (ev.kind is .Key { key, .. } && ((key is .Escape && picked is .Some(_)) || (key is .Char { ch } && (ch == 'c' || ch == 'C' || ch == 'a') && (ev.mods.cmd || ev.mods.ctrl)))) { ui.Reply.Send(Msg.DiffIn { repo: repo.clone(), group, ev: move ev }) } else if ev.kind is .Down { .. } { ui.Reply.Send(Msg.FocusPane { group }) } else if ev.kind is .Wheel { dx, dy, .. } && most > 0.0 && (dx != 0.0 || ev.mods.shift) { ui.Reply.Send(Msg.Aside { repo: repo.clone(), to: std.num.clamp(std.num.min(d.aside, most) + (if dx != 0.0 { dx } else { dy }), 0.0, most) }) } else { ui.Reply.Pass } }
         } }
-        bar_of(mut v, a, "diff-${d.at}")
+        bar_of(mut v, a, d.lines_key())
         } }
         side_bar(mut v, view_w, d.aside, most) { step, ev => Msg.DragAside { repo: repo.clone(), most, step, ev } }
         } }
     }
-    commit_bar(mut v, d, room)
 }
 
 /// Whether a chat shows, and whether one of them has a card that waits for an answer.
@@ -650,7 +672,7 @@ fn side_bar(mut v: ui.View<Msg>, w: f32, now: f32, most: f32, drag: |f32, ui.Dra
 pub fn Repo.most_aside(d: Repo, cell_w: f32, view_w: f32) -> f32 {
     if d.at >= d.files.len() { return 0.0 }
     let long: u64 = 0
-    for x in d.files[d.at].rows { if x.text.len() > long { long = std.num.max(long, letters(x.text)) } }
+    for x in d.files[d.at].rows { if x.text.len() > long || x.text.contains("\t") { long = std.num.max(long, cells(x.text)) } }
     std.num.max(long.to_f32() * cell_w - diff_room(view_w), 0.0)
 }
 
@@ -717,9 +739,9 @@ fn things(a: App, mut v: ui.View<Msg>, group: u64, workspace: str, room: f32) {
                 v.spacer("above-$from", px(1.0), px(if from == 0 { 18.0 } else { CARD_GAP }))
                 v.row("cards-${from / across}", ui.Box { w: .Fill, h: .Hug, gap: CARD_GAP }) { mut v => for n in from..std.num.min(from + across, cards.len()) { card(mut v, a, cards[n], card_w, .Fill) } }
             }
+            let empty = cards.is_empty() && a.threads_in(workspace).is_empty() && a.world.things.find_index({ t => t.workspace == workspace }) is .None
+            if empty || !a.folders_in(workspace).is_empty() { inside_rows(a, mut v, workspace, w) }
             place_list(a, mut v, group, "here", "", workspace, carded, w)
-            // The workspaces in it are in the sidebar, but a page is never empty when there are any.
-            if cards.is_empty() && a.threads_in(workspace).is_empty() && a.world.things.find_index({ t => t.workspace == workspace }) is .None { inside_rows(a, mut v, workspace, w) }
             let up = a.world.workspaces[at].parent.clone()
             if a.world.workspace_ix(up) is .Some(p) { place_list(a, mut v, group, "up", "From ${a.world.workspaces[p].name}", up, [], w) }
             archived(a, mut v, workspace, w)
@@ -741,18 +763,22 @@ fn no_workspaces(a: App, mut v: ui.View<Msg>, w: f32) {
     }
 }
 
-/// The folders of a Space that has nothing else to show.
+/// The folders of a Space, with how much is in each and whether something in there waits.
 fn inside_rows(a: App, mut v: ui.View<Msg>, workspace: str, w: f32) {
-    let rows = [x.clone() for x in a.world.workspaces if x.parent == workspace]
+    let rows = [a.world.workspaces[i].clone() for i in a.folders_in(workspace)]
     v.col("inside", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 0.0 } }) { mut v =>
         if rows.is_empty() { v.row("none", ui.Box { w: .Fill, h: px(48.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => say(mut v, "t", "Nothing here yet", T2) } }
         for x in rows {
             press(mut v, "row-${x.id}", "${x.name}, Folder", ui.Style { radius: 7.0, hover_bg: .Some(tone(HOVER)) }, ui.Box { w: .Fill, h: px(36.0), gap: MARK_GAP, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }, false, .Some(.Pick { id: x.id.clone() })) { mut v =>
-                let end = text_w(mut v, "Folder", 12.0)
+                let n = a.count_in(x.id)
+                let word = if n == 0 { "Empty" } else { counted(n, "item", "items") }
+                let waits = a.waits_in(x.id)
+                let end = text_w(mut v, word, 12.0) + (if waits { 7.0 + MARK_GAP } else { 0.0 })
                 draw_mark(mut v, a, "mark", thing_mark("folder", ""))
                 line(mut v, "n", x.name, w - 26.0 - end - MARK_W - MARK_GAP * 2.0)
                 v.space()
-                line(mut v, "w", "Folder", end, EDGE, 12.0)
+                if waits { dot(mut v, "waits") }
+                say(mut v, "w", word, EDGE, 12.0)
             }
         }
     }
@@ -974,14 +1000,28 @@ fn unit(a: App, mut v: ui.View<Msg>, thing: str, group: u64, r: Rect) {
             rule(mut v, "change-end")
         }
     }
+    let note = match a.world.thing_ix(thing) { .Some(i) => a.world.things[i].signature_note.clone(), .None => "" }
+    if !note.is_empty() {
+        let st = v.style(ui.Style { bg: .Some(tone(BAND)), pad: ui.Insets.xy(14.0, 9.0) })
+        v.row("signature", ui.Box { style: st, w: .Fill, h: .Hug, gap: 9.0, align: .Start }) { mut v =>
+            icon(mut v, a, "i", "warning", 16.0, BAD)
+            v.col("text", ui.Box { w: .Fill, h: .Hug }) { mut v => prose(mut v, "t", note, std.num.max(w - 56.0, 60.0)) }
+        }
+    }
+    if a.shows_detail(thing) && a.world.thing_ix(thing) is .Some(i) {
+        v.stack("page", ui.Box { w: .Fill, h: .Fill }) { mut v => detail_page(a, mut v, a.world.things[i], group, w) }
+        return
+    }
     let is_doc = a.can_preview(thing)
     let locked = a.is_locked(thing)
+    let is_config = u.config && u.raw && !is_doc && !u.file
+    if is_config { config_bar(mut v, a, thing) }
     let lang = if u.file { a.lang_in(thing) } else { "" }
     let has_bar = is_doc || u.file
     if has_bar { doc_bar(mut v, u, locked, is_doc, lang_name(lang)) }
     let found = if a.holds_find(group) { a.places_in(n, w) } else { [] }
     // As tall as what is left under the bars, so that a short text doesn't scroll and a press under it still counts.
-    let under = r.h - a.band() - (if has_bar { DOC_BAR } else { 0.0 })
+    let under = r.h - a.band() - (if has_bar || is_config { DOC_BAR } else { 0.0 })
     if a.scroll_id(group) is .Some(id) && a.scroll_at(id) is .Some(x) && x.view > 0.0 { under = std.num.min(under, x.view) }
     // Without a caret nobody expects to type there.
     let focused = a.has_keys(group) && !locked
@@ -1086,11 +1126,14 @@ fn doc_bar(mut v: ui.View<Msg>, u: Unit, locked: bool, ways: bool, lang: str) {
 }
 
 /// Two ways to look at the same thing, side by side. `first` is whether the first one shows.
-fn two_ways(mut v: ui.View<Msg>, key: str, one: (str, Msg), two: (str, Msg), first: bool) {
+fn two_ways(mut v: ui.View<Msg>, key: str, one: (str, Msg), two: (str, Msg), first: bool) { ways(mut v, key, [(one.0.clone(), one.1.clone(), first), (two.0.clone(), two.1.clone(), !first)]) }
+/// What three of them take besides their words.
+const WAYS_GAPS: f32 = 68.0
+fn ways(mut v: ui.View<Msg>, key: str, all: Vec<(str, Msg, bool)>) {
     let back = v.style(ui.Style { radius: 8.0, bg: .Some(tone(BAND)), pad: ui.Insets.all(2.0) })
     v.row(key, ui.Box { style: back, w: .Hug, h: px(28.0), gap: 2.0 }) { mut v =>
-        for (at, way) in [(true, one.clone()), (false, two.clone())] {
-            let on = at == first
+        for way in all {
+            let on = way.2
             let w = text_w(mut v, way.0, 12.0, SANS_MEDIUM) + 20.0
             press(mut v, way.0, way.0, ui.Style { radius: 6.0, bg: if on { .Some(tone(FILL2)) } else { .None }, hover_bg: .Some(tone(if on { FILL2 } else { SEL })) }, ui.Box { w: px(w), h: .Fill, align: .Center, justify: .Center }, on, .Some(way.1.clone())) { mut v => say(mut v, "t", way.0, if on { T1 } else { T2 }, 12.0, SANS_MEDIUM) }
         }
@@ -1181,7 +1224,7 @@ fn device_page(a: App, mut v: ui.View<Msg>, t: Thing, m: Machine, group: u64, ro
             }
             if can {
                 v.row("ends", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets { left: DEVICE_PAD, top: 24.0, right: DEVICE_PAD, bottom: 0.0 } }) { mut v =>
-                    button(mut v, "move", "Move to…", .Plain, .OpenHere { menu: Menu { kind: .Move, group, about: t.id.clone() } })
+                    button(mut v, "move", "Move to…", .Plain, .MoveOpen { id: t.id.clone() })
                     if m.status == "active" { button(mut v, "revoke", "Revoke", .Danger, .Revoke { id: t.id.clone() }) }
                 }
             }
@@ -1385,7 +1428,7 @@ pub fn draw_share(a: App, mut v: ui.View<Msg>) {
                 }
                 if !a.share_problem.is_empty() { v.col("problem", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 10.0, right: 0.0, bottom: 0.0 } }) { mut v => prose(mut v, "t", a.share_problem, 520.0, 13.0, SANS, BAD) } }
                 // People are invited to a workspace, and never to one thread.
-                if a.world.workspace_ix(a.share_target) is .Some(_) { v.spacer("g3", px(1.0), px(12.0)); invite_row(a, mut v) }
+                if a.world.workspace_ix(a.share_target) is .Some(_) { v.spacer("g3", px(1.0), px(12.0)); invite_row(a, mut v); pending_rows(a, mut v) }
             }
         }
     }
@@ -1411,6 +1454,28 @@ fn invite_row(a: App, mut v: ui.View<Msg>) {
         v.space()
         quiet(mut v, "copy-link", if a.copied == "invite-link" { "Copied" } else { "Copy link" }, .CopyText { key: "invite-link", text: a.invite_link() })
     }
+}
+
+/// The invites that nobody used yet, each with a way to take it back.
+fn pending_rows(a: App, mut v: ui.View<Msg>) {
+    // The one that was just made is right above.
+    let rows = [x.clone() for x in a.world.invites if x.workspace == a.share_target && x.id != a.invite]
+    if rows.is_empty() { return }
+    v.spacer("g4", px(1.0), px(10.0))
+    v.row("pending", ui.Box { w: .Fill, h: px(26.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => caption(mut v, "t", "Pending invites") }
+    v.scroll("invites", ui.Box { w: .Fill, h: px(std.num.min(rows.len().to_f32(), 4.5) * 36.0) }) { mut v => for x in rows {
+        v.row(x.id, ui.Box { w: .Fill, h: px(36.0), gap: 8.0, align: .Center, pad: ui.Insets { left: 8.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            let role = capital(x.role)
+            say(mut v, "r", role)
+            let days = (std.u64.saturating_sub(x.expires_at, a.now) + 86_399_999) / 86_400_000
+            let about = "${if x.by.is_empty() { "" } else { "from ${x.by}, " }}${if days <= 1 { "ends within a day" } else { "$days days left" }}"
+            line(mut v, "a", about, std.num.min(text_w(mut v, about, 12.0), 240.0), T2, 12.0)
+            v.space()
+            let key = "invite-${x.id}"
+            if !x.link.is_empty() { quiet(mut v, "copy", if a.copied == key { "Copied" } else { "Copy link" }, .CopyText { key, text: x.link.clone() }) }
+            quiet(mut v, "revoke", "Revoke", .RevokeInvite { id: x.id.clone() })
+        }
+    } }
 }
 
 /// The shortcuts that work everywhere. A page or terminal lets these through; see `is_shell_key`.
@@ -1451,8 +1516,9 @@ fn shortcuts(a: App, mut v: ui.View<Msg>) {
     if a.areas[a.at].current() is .Some(view) && view is .Chat { thread } && a.world.thread_ix(thread) is .Some(s) && !a.is_asked(thread) && !a.world.threads[s].approvals.is_empty() {
         for i in 0..ANSWERS.len() { v.key(.Char { ch: '1' + i.to_u32() }, ui.Mods { opt: true }, .ApproveHere { i }) }
     }
-    if a.areas[a.at].current() is .Some(view) && view is .Diff { repo } && a.repo_ix(repo) is .Some(n) && !a.repos[n].files_on {
+    if a.areas[a.at].current() is .Some(view) && view is .Diff { repo } && a.shown_ix(repo) is .Some(n) && !a.repos[n].files_on {
         let d = a.repos[n]
+        let repo = d.dir.clone()
         let room = a.rect_of(a.areas[a.at].focused).w
         let most = d.most_aside(a.cell_w, lines_w(d, room))
         for (key, by) in [(ui.KeyIn.Left, -80.0f32), (ui.KeyIn.Right, 80.0f32)] { v.key(key, ui.Mods {}, .Aside { repo: repo.clone(), to: std.num.clamp(std.num.min(d.aside, most) + by, 0.0, most) }) }
@@ -1480,10 +1546,12 @@ pub fn draw_main(a: App, mut v: ui.View<Msg>) {
         if a.drag is .Some(d) && d.moving { draw_drag(a, mut v, d) }
         if !a.share_target.is_empty() { draw_share(a, mut v) }
         draw_mentions(a, mut v)
+        draw_slashes(a, mut v)
         if a.menu is .Some(m) { draw_menu(a, mut v, m) }
         if a.attaching is .Some(x) { draw_attach(a, mut v, x) }
         if a.page_dialog() is .Some(key) { draw_page_dialog(a, mut v, key) }
         if a.naming is .Some(n) { draw_naming(a, mut v, n) }
+        if a.moving_to is .Some(m) { draw_move(a, mut v, m) }
         if a.connecting { draw_connect(a, mut v) }
         if a.palette is .Some(p) { draw_palette(a, mut v, p) }
         if a.history is .Some(h) { draw_history(a, mut v, h) }

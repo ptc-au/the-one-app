@@ -395,35 +395,39 @@ pub fn Store.delete_expired_auth_sessions(mut s: Store) -> i64 needs { std.sys.F
 // Invites
 
 @derive(std.Eq, std.Show, std.Json)
-pub struct Invite { code: str, workspace_id: str, role: str, created_by: str, expires_at: i64, used_by: Option<str> }
+pub struct Invite {
+    code: str, workspace_id: str, role: str, created_by: str, expires_at: i64, used_by: Option<str>
+    /// 0 for one from before Core kept this.
+    created_at: i64
+}
 
 priv fn invites_of(rows: Vec<bsqlite.OutRow>) -> Vec<Invite> {
     let out: Vec<Invite> = []
     for r in rows {
         out.push(Invite {
             code: text_at(r, 0), workspace_id: text_at(r, 1), role: text_at(r, 2), created_by: text_at(r, 3),
-            expires_at: int_at(r, 4), used_by: opt_text_at(r, 5),
+            expires_at: int_at(r, 4), used_by: opt_text_at(r, 5), created_at: int_at(r, 6),
         })
     }
     out
 }
 
 /// A single-use invite with a random code.
-pub fn Store.create_invite(mut s: Store, workspace_id: str, role: str, created_by: str, expires_at: i64) -> Invite needs { std.sys.Fs, one.core.crypto.Sodium } fails { StoreError } {
+pub fn Store.create_invite(mut s: Store, workspace_id: str, role: str, created_by: str, expires_at: i64) -> Invite needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { StoreError } {
     let code = one.core.crypto.random_hex(16)
-    let _ = write(mut s, "INSERT INTO invites(code, workspace_id, role, created_by, expires_at, used_by) VALUES(?,?,?,?,?,NULL)",
-        [txt(code), txt(workspace_id), txt(role), txt(created_by), int(expires_at)])?
+    let _ = write(mut s, "INSERT INTO invites(code, workspace_id, role, created_by, created_at, expires_at, used_by) VALUES(?,?,?,?,?,?,NULL)",
+        [txt(code), txt(workspace_id), txt(role), txt(created_by), int(now_ms()), int(expires_at)])?
     s.get_invite(code)?
 }
 
 pub fn Store.get_invite(mut s: Store, code: str) -> Invite needs { std.sys.Fs } fails { StoreError } {
-    let found = invites_of(select(mut s, "SELECT code, workspace_id, role, created_by, expires_at, used_by FROM invites WHERE code = ?", [txt(code)])?)
+    let found = invites_of(select(mut s, "SELECT code, workspace_id, role, created_by, expires_at, used_by, created_at FROM invites WHERE code = ?", [txt(code)])?)
     if found.is_empty() { fail .NotFound }
     found[0].clone()
 }
 
 pub fn Store.list_invites(mut s: Store, workspace_id: str) -> Vec<Invite> needs { std.sys.Fs } fails { StoreError } {
-    invites_of(select(mut s, "SELECT code, workspace_id, role, created_by, expires_at, used_by FROM invites WHERE workspace_id = ? ORDER BY expires_at DESC, code", [txt(workspace_id)])?)
+    invites_of(select(mut s, "SELECT code, workspace_id, role, created_by, expires_at, used_by, created_at FROM invites WHERE workspace_id = ? ORDER BY expires_at DESC, code", [txt(workspace_id)])?)
 }
 
 pub fn Store.delete_invite(mut s: Store, code: str) needs { std.sys.Fs } fails { StoreError } {

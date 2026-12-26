@@ -25,6 +25,8 @@ pub const BAD: u32 = 0xf2857b
 pub const GOOD: u32 = 0x7cc596
 /// "You are needed", links, and what is picked.
 pub const BLUE: u32 = 0x82b4e6
+/// A model that is kept at the top.
+pub const STAR: u32 = 0xe5c07b
 
 /// Where macOS draws the window's own three buttons: this far in from the left, inside the top band.
 pub const LIGHTS_W: f32 = 78.0
@@ -314,7 +316,7 @@ pub fn kind_label(kind: str) -> str {
     match kind {
         "server-service" => "Service", "server-encrypted" | "e2e-encrypted" => "Encrypted", "agent-skill" => "Skill", "device-service" => "Device tool", "link" => "Link"
         "database" => "Database", "widget" => "Widget", "agents-md" => "Instructions", "repo" => "Repo", "terminal" => "Terminal", "file" => "File", "folder" => "Folder"
-        "mcp-server" => "Tools for agents", "browser-profile" => "Browser", "schedule" => "Schedule", _ => capital(kind.replace("-", " "))
+        "mcp-server" => "MCP server", "browser-profile" => "Browser", "schedule" => "Schedule", _ => capital(kind.replace("-", " "))
     }
 }
 
@@ -406,7 +408,9 @@ pub fn icon_pairs() -> Vec<(str, u32)> {
     out.push(("warning", BAD))
     for name in ["arrow-clockwise", "arrow-down", "arrow-left", "arrow-right", "arrow-up", "caret-down", "check", "copy", "dots-three", "gear-six", "magnifying-glass", "pencil-simple", "plus", "sidebar-simple", "trash", "x"] { out.push((name.clone(), T2)) }
     for name in ["arrow-down", "check", "caret-right", "plus"] { out.push((name.clone(), T1)) }
-    for name in ["code", "key", "push-pin", "star", "users"] { out.push((name.clone(), T2)) }
+    out.push(("star", STAR))
+    out.push(("star", FILL3))
+    for name in ["arrows-in-line-vertical", "code", "funnel-simple", "key", "push-pin", "star", "users"] { out.push((name.clone(), T2)) }
     for name in ["caret-down", "caret-right"] { out.push((name.clone(), EDGE)) }
     out.push(("caret-right", T2))
     for name in ["file", "file-text"] { out.push((name.clone(), T2)) }

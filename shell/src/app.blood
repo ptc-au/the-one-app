@@ -89,11 +89,20 @@ pub enum Msg {
     AttachDone
     AttachStop
     PickMention { thread: str, i: u64 }
+    PickSlash { thread: str, i: u64 }
+    /// The unit file of a Thing that has a page, or that page.
+    EditConfig { thing: str, on: bool }
+    RevokeInvite { id: str }
     /// Starts over in a git worktree of its own, or in the folder itself again.
     Worktree { thread: str, on: bool }
     File { repo: str, i: u64 }
     /// Turns between the changes and the files of a checkout, folds a folder, and opens a file. No path closes it.
     CodeFiles { repo: str, on: bool }
+    /// Lists the commits of a checkout, and opens one.
+    CodeLog { repo: str }
+    OpenCommit { repo: str, sha: str }
+    /// A press, a drag or a key on the lines of a change.
+    DiffIn { repo: str, group: u64, ev: ui.InputEvent }
     FoldDir { repo: str, path: str }
     OpenFile { repo: str, path: str }
     Code { repo: str, ev: ui.InputEvent }
@@ -126,6 +135,21 @@ pub enum Msg {
     Invite
     /// Puts an item in another Space or folder.
     Move { id: str, to: str }
+    /// The window that asks where something goes: opens it, picks a place, and what is typed in it.
+    MoveOpen { id: str }
+    MoveTo { to: str }
+    MoveText { text: str }
+    MoveStep { step: i64 }
+    MoveWheel { dy: f32 }
+    MoveNew { on: bool }
+    MoveGo
+    MoveOff
+    /// Closes every folder of the Space.
+    FoldAll
+    /// The filter over the sidebar, and what is typed in it.
+    Filter { on: bool }
+    FilterText { text: str }
+    FilterGo
     /// Starts naming a new Space, or a folder or a Thing of a kind in `workspace` or else in the open one.
     Name { kind: str, workspace: str = "" }
     NameText { text: str }
@@ -159,6 +183,10 @@ pub enum Msg {
     /// Opens a page in the person's own browser.
     OpenOutside { url: str }
     ModelText { text: str }
+    /// Keeps a model at the top of the picker, or lets go of it. `key` is its agent and its id.
+    Star { key: str }
+    /// Opens the picker of a thread's model or effort above its message box.
+    OpenPicker { thread: str, kind: MenuKind }
     /// The older revisions of a file: showing them, looking at one, and going back to it.
     History { thing: str }
     HistoryPick { i: u64 }
@@ -314,7 +342,10 @@ pub struct Leaving { things: Vec<str>, owner: str, group: u64, tab: u64, open: O
 fn code_key(repo: str) -> str { "code:$repo" }
 
 /// What the person prefers. Kept on this computer.
-@derive(Eq) pub struct Prefs { driver: str = "claude-code", mode: str = "full-access" }
+@derive(Eq) pub struct Prefs { driver: str = "claude-code", mode: str = "full-access"
+    /// The models at the top of the picker, each as `star_key` names it.
+    favorites: Vec<str> = []
+}
 
 /// How the last thread of a workspace was set up. The next one starts the same way. An empty part is the usual one.
 @derive(Eq) pub struct Setup { workspace: str, driver: str = "", model: str = "", effort: str = "", mode: str = "", device: str = "", cwd: str = "" }
@@ -326,7 +357,7 @@ pub struct Palette { query: str = "", at: u64 = 0, top: u64 = 0, rest: f32 = 0.0
 @derive(Copy, Eq) pub struct Pick { from: u64, to: u64, live: bool }
 
 /// How far one chat is scrolled, as it was last drawn.
-@derive(Copy) pub struct Scrolled { id: ui.Id, top: f32, most: f32, view: f32, at_end: bool }
+@derive(Copy) pub struct Scrolled { id: ui.Id, top: f32, most: f32, view: f32, at_end: bool, y: f32 = 0.0 }
 
 /// `Show` moves just far enough to show what is between `y` and `y + h`.
 @derive(Copy) pub enum Hop { Up, Down, End, Show { y: f32, h: f32 } }
@@ -335,6 +366,8 @@ pub struct Palette { query: str = "", at: u64 = 0, top: u64 = 0, rest: f32 = 0.0
 pub enum Do {
     /// Marks all the text of a field, once it has the keyboard.
     SelectAll { id: ui.Id }
+    /// Tells the person something while they look at another window.
+    Notify { title: str, body: str }
     /// `id` is what the action is about, so that an error can show there.
     Core { action: str, id: str, body: str }
     /// Signs what an editor has, and then saves it.
@@ -376,6 +409,8 @@ pub enum Do {
     WebPaste { key: u64 }
     /// Tells the program of a Blood screen something.
     BloodSend { key: u64, method: str, params: str }
+    /// A copy was asked of the program of a tab, whose text comes back a moment later.
+    BloodCopy { key: u64 }
     BloodPaste { key: u64 }
     /// A plain Chrome window on the profile, where 1Password and passkeys work.
     SignIn { profile: str, url: str }
@@ -444,7 +479,10 @@ pub struct WebTab {
 @derive(Eq) pub struct PageDialog { kind: str, message: str, text: str = "" }
 
 /// A shell in a pane. `w` and `h` are the size it was last told to have.
-pub struct Term { id: str, dir: str, pane: ui.terminal.PaneState, started: bool = false, w: f32 = 0.0, h: f32 = 0.0 }
+pub struct Term { id: str, dir: str, pane: ui.terminal.PaneState, started: bool = false, w: f32 = 0.0, h: f32 = 0.0
+    /// Whether its shell only waits for a command. One that runs something, or that nobody can tell of, is not.
+    idle: bool = false
+}
 
 /// A unit file being edited. `base` is what Core had when it was read. `note` is the text inside it, for a unit that is
 /// mostly text, and `raw` shows the file instead.
@@ -465,6 +503,8 @@ pub struct Unit { thing: str, base: str, edit: Edit, note: Edit = Edit {}, raw: 
     /// The Thing was deleted while something typed here wasn't saved. `name` is what it was called. With `let_go`, the person
     /// deleted it here and was told that the text goes too.
     gone: bool = false, let_go: bool = false, name: str = ""
+    /// Shows the unit file instead of the page of the Thing.
+    config: bool = false
 }
 
 /// What a person has half done in a thread.
@@ -503,6 +543,8 @@ pub struct Chat {
     again: Vec<str> = []
     /// Which file is picked while an @ is typed. The list was closed for the @ that starts at `at_off`.
     at_row: u64 = 0, at_off: Option<u64> = .None
+    /// Escape closed the list of a / for the word that is typed now.
+    slash_off: bool = false
 }
 
 /// A file that is attached by typing where it is.
@@ -528,6 +570,8 @@ pub struct Repo { dir: str, branch: str = "", branches: Vec<str> = [], files: Ve
     message: str = "", committing: bool = false, pushing: bool = false, pulling: bool = false, note: str = "", problem: str = ""
     /// Commits that weren't sent off yet, and ones that only the other side has.
     ahead: u64 = 0, behind: u64 = 0
+    /// There is nowhere to send commits to, so there is only `Commit`.
+    is_alone: bool = false
     /// Whether this is a worktree of a repo, and not the repo's own folder.
     is_worktree: bool = false
     /// Changed files that don't go with the next commit.
@@ -538,6 +582,12 @@ pub struct Repo { dir: str, branch: str = "", branches: Vec<str> = [], files: Ve
     seek: Option<Seek> = .None, asked_seek: bool = false
     /// A line of a file to show once the file is here, from 1.
     jump: Option<(str, u64)> = .None
+    /// The branches of the other side, such as `origin/fix`.
+    remotes: Vec<str> = []
+    /// The commits show instead of the changes: the last ones, and the one that is open.
+    log_on: bool = false, log: Vec<Commit> = [], log_at: u64 = 0, log_ready: bool = false, log_problem: str = "", past: Option<Commit> = .None
+    /// The picked lines of the open file.
+    lines: Option<Pick> = .None
 }
 /// A folder that is typed on the page of a computer, and what is wrong with it.
 pub struct NewFolder { device: str = "", path: str = "", problem: str = "" }
@@ -550,9 +600,9 @@ pub struct DiffRow { mark: u8, line: u64, text: str }
 
 /// `New` has what can open beside a pane, `Tab` the menu of one tab, `Thread` the drivers for a new thread in `workspace`, and
 /// `Row` the menu of a thread in the rail, `Archived` that of something in the archive, `Workspace` that of a workspace in the rail, `Thing` that of a Thing and `Role` what one person in Share may do, both
-/// for what `about` names. `Files` has the changed files of the checkout `about`, and `Branch` its branches. `Spaces` has all the Spaces when they don't fit in the switcher, `Loose` is for a row that is no Thing, and `Move` picks where the item `about` goes. `Message` is for the part `about` of a chat. The others are the pickers under a message box and in Settings.
+/// for what `about` names. `Files` has the changed files of the checkout `about`, and `Branch` its branches. `Spaces` has all the Spaces when they don't fit in the switcher, and `Loose` is for a row that is no Thing. `Message` is for the part `about` of a chat. The others are the pickers under a message box and in Settings.
 /// `Picks` has what doesn't fit under the message box, from the button numbered `tab` on.
-@derive(Copy, Eq, Show) pub enum MenuKind { New, Tab, Thread, Row, Model, Mode, Device, UsualDriver, UsualMode, NewRole, Role, Thing, NewThing, Folder, Files, Branch, Message, Archived, Workspace, Picks, Spaces, Loose, Move }
+@derive(Copy, Eq, Show) pub enum MenuKind { New, Tab, Thread, Row, Model, Effort, Mode, Device, UsualDriver, UsualMode, NewRole, Role, Thing, NewThing, Folder, Files, Branch, Message, Archived, Workspace, Picks, Spaces, Loose }
 /// It opens at `x`, right under the pane's tab bar unless it has a `y`. With `up`, it ends at `y` instead.
 @derive(Eq) pub struct Menu { kind: MenuKind, group: u64, tab: u64 = 0, x: f32 = 0.0, y: Option<f32> = .None, up: bool = false, workspace: str = "", thread: str = "", about: str = "" }
 
@@ -561,7 +611,10 @@ pub struct DiffRow { mark: u8, line: u64, text: str }
 pub struct Naming { kind: str, parent: str, name: str = "", place: str = "", problem: str = "", asked: bool = false, auto: bool = false }
 
 /// Something that was just archived, or `restored`. `kind` is as in `Gone`.
-pub struct Undo { id: str, title: str, until: u64, kind: str = "thread", restored: bool = false, ids: Vec<str> = [] }
+pub struct Undo { id: str, title: str, until: u64, kind: str = "thread", restored: bool = false, ids: Vec<str> = []
+    /// The pages and terminals that "Clear" took out of the sidebar. They only end once this is over.
+    areas: Vec<Area> = []
+}
 /// What the toast says happened.
 pub fn Undo.word(u: Undo) -> str { if u.kind == TODAY { "Cleared" } else if u.restored { "Restored" } else { "Archived" } }
 
@@ -604,7 +657,17 @@ pub struct App {
     /// Where this computer's own server keeps the token of its owner.
     token_path: str = "~/.local/share/one-v2/owner.token"
     rail: bool = true
-    folded: Vec<str> = []
+    /// Whether the window is the one that the person uses.
+    front: bool = true
+    /// The threads that waited for the person at the last look. Nothing before the first one.
+    needing: Option<Vec<str>> = .None
+    /// The folders that someone opened, and those that are open because what is on screen is in them.
+    unfolded: Vec<str> = []
+    way: Vec<str> = []
+    /// What is typed in the filter of the sidebar, while it shows.
+    filter: Option<str> = .None
+    /// What is on its way to another place, while the window that asks where is open.
+    moving_to: Option<MoveTo> = .None
     /// The workspaces that show what is archived in them.
     archived_open: Vec<str> = []
     w: f32 = 1440.0
@@ -766,6 +829,8 @@ pub struct App {
     joining: Option<Joining> = .None
     prefs: Prefs = Prefs {}
     setups: Vec<Setup> = []
+    /// The model and effort that each agent was last used with.
+    recalls: Vec<Recall> = []
     /// The folders that were picked last, newest first, each with the device it is on.
     recent: Vec<(str, str)> = []
     /// How tall the window of the widgets is.
@@ -856,10 +921,12 @@ pub fn App.settle(mut a: App) {
     }
     a.follow_links()
     if a.renaming is .Some((id, _)) && a.world.thread_ix(id) is .None { a.renaming = .None }
+    if a.moving_to is .Some(m) && a.world.thread_ix(m.id) is .None && a.world.thing_ix(m.id) is .None && a.world.workspace_ix(m.id) is .None { a.moving_to = .None }
     if a.world.thread_ix(a.share_target) is .None && a.world.workspace_ix(a.share_target) is .None { a.share_target = "" }
+    if !a.share_target.is_empty() && !a.may_share(a.share_target) { a.share_target = "" }
     // One that was moved into another is no Space of its own any more.
     a.space = if a.world.workspace_ix(a.space) is .None { "" } else { a.space_of(a.space) }
-    if a.area_ix(owner) is .Some(i) { a.at = i; a.workspace = a.home_of(owner); if a.space.is_empty() || !a.shows(a.workspace, a.space) { a.space = a.space_of(a.workspace) } } else {
+    if a.area_ix(owner) is .Some(i) { a.at = i; a.workspace = a.home_of(owner); if a.workspace != parent { a.follow_way() }; if a.space.is_empty() || !a.shows(a.workspace, a.space) { a.space = a.space_of(a.workspace) } } else {
         a.at = 0
         if a.areas.is_empty() { a.first_area() } else { a.enter(if a.world.workspace_ix(parent) is .Some(_) { parent } else { a.areas[0].owner.clone() }) }
     }
@@ -970,6 +1037,7 @@ pub fn App.tend(mut a: App) {
     a.note_trail()
     let held: Vec<ViewRef> = []
     for x in a.areas { for r in x.views() { held.push(r.clone()) } }
+    if a.undo is .Some(u) { for x in u.areas { for r in x.views() { held.push(r.clone()) } } }
     let here = a.areas[a.at].views()
     let shown = [r.1.clone() for r in a.areas[a.at].visible()]
     let gone: Vec<u64> = []
@@ -993,7 +1061,7 @@ pub fn App.tend(mut a: App) {
     let tucked = [x.1.clone() for x in a.tucked]
     a.terms.retain({ t => held.contains(ViewRef.Terminal { id: t.id.clone() }) || tucked.contains(t.id) })
     a.units.retain({ u => held.contains(ViewRef.Unit { thing: u.thing.clone() }) })
-    a.repos.retain({ r => held.contains(ViewRef.Diff { repo: r.dir.clone() }) })
+    a.repos.retain({ r => held.contains(ViewRef.Diff { repo: home_of(r.dir) }) })
     // What was written to a thread that was put away comes back with it.
     a.chats.retain({ c => a.world.thread_ix(c.thread) is .Some(_) || !c.draft.text.trim().is_empty() })
     for r in held {
@@ -1205,7 +1273,7 @@ fn App.lose_tab(mut a: App, i: u64) {
 }
 
 /// Something lies over the page or terminal that may still have the keyboard, and Escape is for that.
-pub fn App.covered(a: App) -> bool { a.palette is .Some(_) || a.question is .Some(_) || !a.share_target.is_empty() || a.menu is .Some(_) || a.naming is .Some(_) || a.connecting || a.history is .Some(_) || a.attaching is .Some(_) || a.page_dialog() is .Some(_) || (a.drag is .Some(d) && d.moving) }
+pub fn App.covered(a: App) -> bool { a.palette is .Some(_) || a.question is .Some(_) || !a.share_target.is_empty() || a.menu is .Some(_) || a.naming is .Some(_) || a.connecting || a.history is .Some(_) || a.attaching is .Some(_) || a.moving_to is .Some(_) || a.page_dialog() is .Some(_) || (a.drag is .Some(d) && d.moving) }
 
 /// How tall the header over a pane is.
 pub fn App.band(a: App) -> f32 { if a.areas[a.at].panes().len() > 1 { STRIP_H } else { HEAD_H } }
@@ -1406,15 +1474,41 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     if a.renaming is .Some(_) && !keeps_rename(msg) { a.commit_rename() }
     match move msg {
         .Tick => ()
-        .Resized { info } => { a.w = info.w; a.h = info.h; a.scale = info.scale }
+        .Resized { info } => { a.front = info.focused; a.w = info.w; a.h = info.h; a.scale = info.scale }
         // The button under the pointer goes with it, and so does its name.
         .Rail => { a.rail = !a.rail; a.tip = "" }
         .Fold { id } => {
-            let close = !a.folded.contains(id)
+            let close = !a.is_folded(id)
             // The pointer is still on the button, which does the opposite from now on.
             if a.world.workspace_ix(id) is .Some(w) && a.tip == fold_tip(a.world.workspaces[w].name, !close) { a.tip = fold_tip(a.world.workspaces[w].name, close) }
-            if close { a.folded.push(move id) } else { a.folded.retain({ x => x != id }) }
+            if close { a.unfolded.retain({ x => x != id }); a.way.retain({ x => x != id }) } else { a.unfolded.push(move id) }
         }
+        .FoldAll => a.fold_all()
+        .Filter { on } => { a.tip = ""; if on { a.filter = .Some(""); cmds.focus(filter_field()) } else { a.filter = .None; a.wants_keys = true } }
+        .FilterText { text } => a.filter = .Some(move text)
+        .FilterGo => { let id = a.first_sifted(); if !id.is_empty() { a.filter = .None; a.enter(id); a.focus_box(mut cmds) } }
+        .MoveOpen { id } => {
+            a.menu = .None
+            if a.fresh is .Some(f) && f.id == id { a.notice = "Send the first message, then move it"; return }
+            let at = a.first_place(id, "")
+            a.moving_to = .Some(MoveTo { id: move id, list: Palette { at } })
+            cmds.focus(move_field())
+        }
+        .MoveTo { to } => if a.moving_to.clone() is .Some(m) { a.moving_to = .None; a.move_item(m.id, to); a.wants_keys = true }
+        .MoveText { text } => if a.moving_to.clone() is .Some(m) {
+            if m.make is .Some(_) { a.moving_to = .Some(MoveTo { make: .Some(move text), problem: "", ..m }) } else { let at = a.first_place(m.id, text); a.moving_to = .Some(MoveTo { list: Palette { query: move text, at }, ..m }) }
+        }
+        .MoveStep { step } => a.move_step(step)
+        .MoveWheel { dy } => if a.moving_to.clone() is .Some(m) { let n = a.places_for(m.id, m.list.query).len(); a.moving_to = .Some(MoveTo { list: m.list.turned(dy, n, MOVE_ROWS), ..m }) }
+        .MoveNew { on } => if a.moving_to.clone() is .Some(m) {
+            // What was looked for and isn't there is what the new one is called.
+            let name = if a.places_for(m.id, m.list.query).is_empty() { m.list.query.trim() } else { "" }
+            let parent = a.new_folder_in(m)
+            a.moving_to = .Some(if on { MoveTo { make: .Some(name), parent, problem: "", ..m } } else { MoveTo { make: .None, asked: false, problem: "", ..m } })
+            cmds.focus(move_field())
+        }
+        .MoveGo => a.move_go()
+        .MoveOff => { a.moving_to = .None; a.wants_keys = true }
         .Pick { id } => { a.menu = .None; a.enter(id); if a.world.workspace_ix(id) is .Some(_) { a.space = a.space_of(id) } }
         .PickThread { id } => {
             if a.world.thread_ix(id) is .None { return }
@@ -1481,6 +1575,11 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 a.drag_row = ""
                 // What can be dragged gets no click of its own.
                 if done is .Some(d) && !d.moving { a.take(if a.world.thread_ix(id) is .Some(_) { .PickThread { id } } else if a.world.thing_ix(id) is .Some(_) { .OpenThing { id } } else { .Pick { id } }, mut cmds); return }
+                // Over a folder it goes in there.
+                a.drag_row = id.clone()
+                let folder = match done { .Some(d) => a.drop_folder(d), .None => "" }
+                a.drag_row = ""
+                if !folder.is_empty() { a.move_item(id, folder); return }
                 if done is .Some(d) && d.moving && a.drop_at(d) is .Some(to) { if to.axis is .Some(_) { a.beside(id, .Some(to)) } else { a.enter(id) }; a.focus_box(mut cmds) }
             }
             .Cancel => { a.drag = .None; a.drag_row = "" }
@@ -1500,11 +1599,20 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .OpenMenu { menu } => { a.areas[a.at].focus(menu.group); a.menu_at = .None
             if menu.kind == .Branch && a.repo_ix(menu.about) is .Some(n) && !a.repos[n].can_pick() { a.ask_repo(n, .Branches) }
             if menu.kind == .Folder { a.folder = ""; a.folder_problem = ""; cmds.focus(menu_field()) }
-            if menu.kind == .Model { a.model_query = ""; if a.has_many_models(menu.thread) { cmds.focus(menu_field()) } }
+            if menu.kind == .Model { a.model_query = ""; cmds.focus(menu_field()) }
             a.menu = .Some(move menu)
         }
         // Enter picks the first one that is left.
         .ModelText { text } => { a.model_query = move text; a.menu_at = .None; if !a.model_query.trim().is_empty() { a.menu_at = a.menu_next(1) } }
+        .Star { key } => {
+            let was = a.prefs.favorites.clone()
+            if was.contains(key) { was.retain({ x => x != key }) } else { was.push(move key) }
+            a.prefs = Prefs { favorites: move was, ..a.prefs.clone() }
+            // The rows move, so the arrow keys start over.
+            a.menu_at = .None
+            a.todo.push(.SavePrefs)
+        }
+        .OpenPicker { thread, kind } => if a.picker_menu(thread, kind) is .Some(menu) { a.take(.OpenMenu { menu: menu.clone() }, mut cmds) }
         .FolderText { text } => { a.folder = move text; a.folder_problem = "" }
         .FolderDone { thread } => {
             let path = a.folder.trim()
@@ -1531,7 +1639,9 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let .Some(i) = a.world.thing_ix(id) else { return }
             let t = a.world.things[i].clone()
             // One without a page is its editor. Else that goes beside what is on screen.
-            if !t.has_page() && t.kind != "repo" && t.kind != "terminal" { a.enter(id) } else { a.areas[a.at].show(.Unit { thing: id }) }
+            if !t.has_page() && t.kind != "repo" && t.kind != "terminal" { a.enter(id.clone()) } else { a.areas[a.at].show(.Unit { thing: id.clone() }) }
+            a.tend()
+            a.edit_config(id, true)
             a.focus_box(mut cmds)
         }
         .Toml { thing, ev } => a.edit(.Toml { thing }, move ev, mut cmds)
@@ -1625,15 +1735,25 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .PageIn { key, ev } => a.page_input(key, move ev)
         .BloodIn { key, ev } => a.blood_input(key, move ev)
         .BloodReload { key } => { a.menu = .None; a.blood_reload(key) }
-        .File { repo, i } => { a.menu = .None; if a.repo_ix(repo) is .Some(n) { a.repos[n].at = i; a.repos[n].aside = 0.0 } }
+        .File { repo, i } => { a.menu = .None; if a.repo_ix(repo) is .Some(n) { a.repos[n].at = i; a.repos[n].aside = 0.0; a.repos[n].lines = .None } }
         .Attach { thread } => a.todo.push(.PickFile { thread })
         .Detach { thread, key } => { if a.chat_ix(thread) is .Some(c) { a.chats[c].files.retain({ f => f.key != key }) }; a.uploading.retain({ k => k != key }); a.wants_keys = true }
         .AttachText { text } => if a.attaching is .Some(x) { a.attaching = .Some(Attaching { path: move text, problem: "", ..x.clone() }) }
         .AttachDone => if a.attaching is .Some(x) && !x.path.trim().is_empty() { a.todo.push(.AttachPath { thread: x.thread.clone(), path: full_path(a, x.path.trim()) }) }
         .AttachStop => { a.attaching = .None; a.wants_keys = true }
         .PickMention { thread, i } => a.pick_mention(thread, i)
+        .PickSlash { thread, i } => a.pick_slash(thread, i, mut cmds)
+        .EditConfig { thing, on } => a.edit_config(thing, on)
+        .RevokeInvite { id } => {
+            a.world.invites.retain({ x => x.id != id })
+            if a.invite == id { a.invite = "" }
+            a.core("invite.revoke", id, "")
+        }
         .Worktree { thread, on } => a.set_worktree(thread, on, mut cmds)
         .CodeFiles { repo, on } => a.show_files(repo, on)
+        .CodeLog { repo } => a.show_log(repo)
+        .OpenCommit { repo, sha } => a.open_commit(repo, sha)
+        .DiffIn { repo, group, ev } => { if ev.kind is .Down { .. } { a.areas[a.at].focus(group) }; a.diff_input(repo, ev) }
         .FoldDir { repo, path } => if a.repo_ix(repo) is .Some(n) { if a.repos[n].open.contains(path) { a.repos[n].open.retain({ x => x != path }) } else { a.repos[n].open.push(move path) } }
         .OpenFile { repo, path } => a.open_file(repo, path)
         .Code { repo, ev } => a.edit(.Code { repo }, move ev, mut cmds)
@@ -1744,7 +1864,8 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             // Its row is where the new name is typed, so that has to show.
             let home = a.world.threads[i].workspace.clone()
             a.rail = true
-            a.folded.retain({ x => !a.world.inside(home, x) })
+            a.filter = .None
+            a.open_way(home)
             a.renaming = .Some((thread.clone(), a.world.threads[i].title.clone()))
             let field = rename_field(thread)
             cmds.focus(field)
@@ -1818,6 +1939,7 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let .Some(u) = std.mem.take(mut a.undo) else { return }
             if u.kind == TODAY {
                 for id in u.ids { let is_thread = a.world.thread_ix(id) is .Some(_) || a.world.archived_threads.any({ s => s.id == id }); a.core(if is_thread { "thread.unarchive" } else { "thing.restore" }, id, "") }
+                for x in u.areas { if a.area_ix(x.owner) is .None { a.areas.push(x.clone()) } }
                 return
             }
             if !u.restored { a.take(.Unarchive { id: u.id.clone() }, mut cmds); a.undo = .None; return }
@@ -1919,7 +2041,7 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .NamePlace { text } => if a.naming is .Some(n) {
             // A link is called after its website until someone names it.
-            let auto = n.kind == "link" && (n.auto || n.name.is_empty())
+            let auto = (n.kind == "link" || n.kind == "mcp-server") && (n.auto || n.name.is_empty())
             let name = if auto { host_of(text.trim()) } else { n.name.clone() }
             a.naming = .Some(Naming { place: move text, problem: "", auto: auto && !name.is_empty(), name, ..n.clone() })
         }
@@ -2032,7 +2154,7 @@ pub fn App.say_done(mut a: App, text: str) { a.toast = text.clone(); a.toast_unt
 /// Takes away what only shows for a while. Returns whether anything went.
 pub fn App.expire(mut a: App) -> bool {
     let any = false
-    if a.undo is .Some(u) && a.now >= u.until { a.undo = .None; any = true }
+    if a.undo is .Some(u) && a.now >= u.until { let ends = !u.areas.is_empty(); a.undo = .None; any = true; if ends { a.tend() } }
     if !a.toast.is_empty() && a.now >= a.toast_until { a.toast = ""; any = true }
     if a.copied.starts_with("signin-") && a.now >= a.copied_at + 4000 { a.copied = ""; any = true }
     any
@@ -2196,9 +2318,10 @@ fn App.name_done(mut a: App) {
     let .Some(n) = a.naming.clone() else { return }
     let name = n.name.trim()
     let place = n.place.trim()
-    if n.kind == "link" && name.is_empty() { name = host_of(place) }
-    if (name.is_empty() && n.kind != "link") || n.asked { return }
-    let missing = if n.kind == "link" && place.is_empty() { "Where does it go? Add its address." } else if n.kind == "repo" && !place.starts_with("/") && !place.starts_with("~/") { "Add the folder, from the top: /home/me/project" } else { "" }
+    let by_address = n.kind == "link" || n.kind == "mcp-server"
+    if by_address && name.is_empty() { name = host_of(place) }
+    if (name.is_empty() && !by_address) || n.asked { return }
+    let missing = if by_address && place.is_empty() { "Where does it go? Add its address." } else if n.kind == "repo" && !place.starts_with("/") && !place.starts_with("~/") { "Add the folder, from the top: /home/me/project" } else { "" }
     if !missing.is_empty() { a.naming = .Some(Naming { problem: missing, ..n }); return }
     a.naming = .Some(Naming { asked: true, problem: "", ..n.clone() })
     if n.kind == BRANCH || n.kind == WORKTREE {
@@ -2208,7 +2331,7 @@ fn App.name_done(mut a: App) {
     if n.kind == RENAME_THING { a.core("thing.rename", n.parent, ",\"name\":${quoted(name)}"); return }
     if n.kind == RENAME { a.core("workspace.rename", n.parent, ",\"name\":${quoted(name)}"); return }
     if n.kind == SPACE || n.kind == FOLDER { a.core("workspace.new", n.parent, ",\"name\":${quoted(name)}"); return }
-    let more = match n.kind { "link" => ",\"config\":{\"url\":${quoted(address_of(place, a.server))}}", "repo" => ",\"config\":{\"device\":${quoted(a.first_device())},\"path\":${quoted(place)}}", _ => "" }
+    let more = match n.kind { "link" => ",\"config\":{\"url\":${quoted(address_of(place, a.server))}}", "mcp-server" => ",\"config\":{\"transport\":\"http\",\"url\":${quoted(address_of(place, a.server))}}", "repo" => ",\"config\":{\"device\":${quoted(a.first_device())},\"path\":${quoted(place)}}", _ => "" }
     a.core("thing.new", n.parent, ",\"type\":${quoted(n.kind)},\"name\":${quoted(name)}$more")
 }
 
@@ -2643,7 +2766,7 @@ pub fn parse_diff(text: str) -> Vec<FileDiff> {
     let old: u64 = 0
     let new: u64 = 0
     let body = false
-    for line in text.replace("\t", "    ").split("\n") {
+    for line in text.split("\n") {
         if line.starts_with("diff --git ") {
             let path = match last_of(line, " b/") { .Some(at) => { let tail: view str = line[at + 3..line.len()]; tail.to_owned() }, .None => line.clone() }
             files.push(FileDiff { path, add: 0, del: 0, rows: [] })

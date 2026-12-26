@@ -4,18 +4,21 @@ namespace one.shell_ios
 pub fn draw(a: App, mut v: ui.View<Msg>) {
     // Everything takes the size of its text from this font; see `zoom`.
     let over = a.sheet != .Closed || a.starting
-    let sheet = a.sheet != .Closed && (!a.peek || a.from_new())
+    let sheet = a.sheet != .Closed && (!a.peek || a.below() != .Closed)
     let st = v.style(ui.Style { bg: .Some(tone(if sheet { SHEET } else { BG })), color: .Some(tone(if a.sharp { SHARP } else { T1 })), font: ui.Font.sized(13.0 * a.text_scale, if a.bold { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }) })
     // While a finger slides the open page away, the one before it shows.
     let depth = a.trail.len() - (if a.peek && !over { std.num.min(a.trail.len(), 1) } else { 0 })
     v.stack("root", ui.Box { style: st, w: .Fill, h: .Fill }) { mut v =>
         v.col("frame", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             v.col("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-                if a.peek && a.from_new() { new_sheet(a, mut v); return }
+                if a.peek && a.below() == .New { new_sheet(a, mut v); return }
+                if a.peek && a.below() == .Setup && a.current() is .Some(i) { setup_sheet(a, mut v, a.world.threads[i]); return }
                 if over && !a.peek {
                     if a.sheet == .New { new_sheet(a, mut v); return }
                     if a.sheet == .Space { space_sheet(a, mut v); return }
                     if a.sheet == .Rename { rename_sheet(a, mut v); return }
+                    if a.sheet == .Models { models_sheet(a, mut v); return }
+                    if a.sheet == .Move { move_sheet(a, mut v); return }
                     if a.sheet == .Server { server_sheet(a, mut v); return }
                     if a.starting { starting(a, mut v); return }
                     if a.current() is .Some(i) { setup_sheet(a, mut v, a.world.threads[i]); return }
@@ -218,6 +221,7 @@ fn unit(a: App, mut v: ui.View<Msg>, id: str) {
     nav_bar(a, mut v, t.name, under, false, 1.0) { mut v => icon_button(mut v, "more", "ellipsis", "More", .ThingMenu) }
     v.scroll("unit-${t.id}", page(a)) { mut v =>
         v.spacer("top", px(1.0), px(12.0))
+        if !t.signature_note.is_empty() && (t.kind == "agents-md" || t.kind == "agent-skill") { signature_warning(a, mut v, t.signature_note) }
         // What a skill is for, over the skill itself.
         if about is .Some(p) { sheet_of(a, mut v, "about", "about", p, chat_room(a)); v.spacer("about-gap", px(1.0), px(16.0)) }
         if note is .Some(p) { if p.manner == .Reply { rich(a, mut v, "note", p, chat_room(a)) } else { sheet_of(a, mut v, "text", "note", p, chat_room(a)) }; return }
@@ -244,6 +248,16 @@ fn unit(a: App, mut v: ui.View<Msg>, id: str) {
             for k in 0..rows.len() { if k > 0 || t.kind == "device-service" { rule(mut v, "f$k") }; detail(mut v, rows[k].0, rows[k].1, w) }
         }
     }
+}
+
+/// Says over instructions or a skill what is wrong with their signature.
+fn signature_warning(a: App, mut v: ui.View<Msg>, note: str) {
+    let st = v.style(ui.Style { radius: CARD, bg: .Some(tone(BAND)), pad: ui.Insets.all(CARD) })
+    v.row("signature", ui.Box { style: st, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+        icon(mut v, "i", "exclamationmark.triangle.fill", 18.0, BAD)
+        prose(mut v, "t", note, a.w - (SIDE + CARD) * 2.0 - 34.0, T1, 15.0)
+    }
+    v.spacer("signature-gap", px(1.0), px(16.0))
 }
 
 /// What there is to say about a Thing, with the device it is on first. An app that runs on one has its own row to pick that.

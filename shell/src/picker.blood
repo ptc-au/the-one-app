@@ -1,0 +1,126 @@
+/// The two pickers under the message box: which model does the work, of any agent, and how hard it thinks.
+namespace one.shell
+
+/// The model and effort that an agent was last used with. Empty ones are what it uses by itself.
+@derive(Eq) pub struct Recall { driver: str, model: str = "", effort: str = "" }
+
+const MODELS_W: f32 = 320.0
+const EFFORT_W: f32 = 150.0
+/// How tall the list of models gets before it scrolls.
+const MODELS_H: f32 = 600.0
+/// The star at the end of a row.
+const STAR_W: f32 = 28.0
+
+/// How a favorite is kept: an agent, and the id of one of its models.
+pub fn star_key(driver: str, model: str) -> str { "$driver/$model" }
+
+/// What an agent was last used with, as long as it still has that model on this device.
+pub fn App.recall(a: App, driver: str, device: str) -> Recall {
+    for r in a.recalls {
+        if r.driver != driver { continue }
+        for o in a.offers(device) { if o.driver == driver && !r.model.is_empty() && !o.models.is_empty() && o.model(r.model) is .None { return Recall { driver: driver.clone() } } }
+        return r.clone()
+    }
+    Recall { driver: driver.clone() }
+}
+/// Remembers what the agent of a thread is used with right now.
+fn App.note_recall(mut a: App, i: u64) {
+    let s = a.world.threads[i]
+    if s.driver.is_empty() { return }
+    let now = Recall { driver: s.driver.clone(), model: s.model.clone(), effort: s.effort.clone() }
+    a.recalls.retain({ r => r.driver != now.driver })
+    a.recalls.push(move now)
+}
+
+pub fn App.has_efforts(a: App, thread: str) -> bool { a.world.thread_ix(thread) is .Some(i) && !a.efforts(a.world.threads[i]).is_empty() }
+
+/// The menu with the models or the efforts of a thread, right over its message box.
+fn App.picker_menu(a: App, thread: str, kind: MenuKind) -> Option<Menu> {
+    let group = a.group_of_chat(thread)?
+    let c = a.chat_ix(thread)?
+    let (x, y, _) = over_composer(a, a.chats[c], a.rect_of(group))
+    .Some(Menu { kind, group, x: x + 7.0 + ATTACH_W, y: .Some(y), up: true, thread: thread.clone() })
+}
+/// The pane on screen that has the chat of a thread. The focused one comes first.
+fn App.group_of_chat(a: App, thread: str) -> Option<u64> {
+    let out: Option<u64> = .None
+    for (group, view) in a.areas[a.at].visible() { if view is .Chat { thread: x } && x == thread && (out is .None || group == a.areas[a.at].focused) { out = .Some(group) } }
+    out
+}
+
+/// One model of an agent, as a row that picks both.
+fn model_row(a: App, s: Thread, o: Offer, m: Model) -> Choice {
+    let here = o.driver == s.driver
+    let mine = match o.model(s.model) { .Some(x) => x.id.clone(), .None => s.model.clone() }
+    let usual = m.is_usual()
+    let key = if usual { "" } else { star_key(o.driver, m.id) }
+    Choice {
+        label: if usual && (m.title.is_empty() || !o.default_model.is_empty()) { o.default_label() } else { m.label() }
+        on: here && (m.id == mine || (s.model.is_empty() && usual))
+        msg: .Some(.Config { thread: s.id.clone(), driver: if here { "" } else { o.driver.clone() }, model: if m.id.is_empty() { AS_USUAL.clone() } else { m.id.clone() } })
+        starred: !key.is_empty() && a.prefs.favorites.contains(key), star: key
+    }
+}
+
+/// The models that an agent has for a thread, with what it uses by itself first.
+fn offered(s: Thread, o: Offer) -> Vec<Model> {
+    let mine = if o.driver == s.driver { match o.model(s.model) { .Some(m) => m.id.clone(), .None => s.model.clone() } } else { "" }
+    let out: Vec<Model> = []
+    if o.models.find_index({ m => m.is_usual() }) is .None { out.push(Model { id: "", title: "", efforts: [] }) }
+    for m in o.choices(mine) { out.push(m.clone()) }
+    out
+}
+
+/// The agents in the order that the picker has them.
+fn App.providers(a: App, device: str) -> Vec<Offer> {
+    let all = a.offers(device)
+    let out: Vec<Offer> = []
+    for d in ["claude-code", "codex", "antigravity", "opencode"] { for o in all { if o.driver == d { out.push(o.clone()) } } }
+    for o in all { if !out.any({ x => x.driver == o.driver }) { out.push(o.clone()) } }
+    out
+}
+
+/// Every model of every agent: the favorites, and then each agent with its own. With something typed, only what fits, the
+/// best match first.
+fn model_rows(a: App, s: Thread, mut out: Vec<Choice>) {
+    let offers = a.providers(s.device)
+    let query = a.model_query.trim()
+    if !query.is_empty() {
+        let hits: Vec<(u64, Choice)> = []
+        for o in offers { if o.ready { for m in offered(s, o) {
+            let row = model_row(a, s, o, m)
+            let fit = fit_of(query, row.label, "${m.id} ${driver_label(o.driver)}")
+            if fit > 0 { hits.push((fit, with_mark(driver_mark(o.driver), move row))) }
+        } } }
+        let best: u64 = 0
+        for h in hits { best = std.num.max(best, h.0) }
+        while best > 0 { for h in hits { if h.0 == best { out.push(h.1.clone()) } }; best -= 1 }
+        if out.is_empty() { out.push(Choice { label: "No model found" }) }
+        return
+    }
+    let stars: Vec<Choice> = []
+    for key in a.prefs.favorites { for o in offers { if o.ready { for m in offered(s, o) { if !m.is_usual() && star_key(o.driver, m.id) == key { stars.push(with_mark(driver_mark(o.driver), model_row(a, s, o, m))) } } } } }
+    if !stars.is_empty() { out.push(Choice { label: "Favorites", head: true }); for x in stars { out.push(x.clone()) } }
+    for o in offers {
+        let here = o.driver == s.driver
+        out.push(Choice { label: if o.title.is_empty() { driver_label(o.driver) } else { o.title.clone() }, head: true, on: here, mark: .Some(driver_mark(o.driver)), msg: if here || !o.ready { .None } else { .Some(.Config { thread: s.id.clone(), driver: o.driver.clone() }) } })
+        if !o.ready { out.push(Choice { label: o.reason(), depth: 1 }); continue }
+        for m in offered(s, o) { let row = model_row(a, s, o, m); row.depth = 1; out.push(move row) }
+    }
+}
+
+/// A model with the star at its end. It shows on the row under the pointer or the arrow keys, and on a favorite.
+fn star_choice(a: App, mut v: ui.View<Msg>, c: Choice, w: f32, at: bool) {
+    let inset = c.depth.to_f32() * FOLDER_IN
+    let label = if c.starred { "Remove ${c.label} from favorites" } else { "Add ${c.label} to favorites" }
+    let lit = c.starred || at || a.tip == c.star || a.tip == label
+    v.row("starred", ui.Box { w: .Fill, h: px(MENU_ROW), align: .Center }) { mut v =>
+        press(mut v, "row", c.label, ui.Style { radius: 7.0, bg: if at { .Some(tone(FILL)) } else { .None }, hover_bg: .Some(tone(FILL)) }, ui.Box { w: .Fill, h: .Fill, gap: 9.0, align: .Center, pad: ui.Insets { left: 10.0 + inset, top: 0.0, right: 10.0, bottom: 0.0 } }, c.on, c.msg.clone(), { mut v =>
+            if c.mark is .Some(m) { draw_mark(mut v, a, "mark", m) }
+            line(mut v, "a", c.label, w - 21.0 - inset - STAR_W - (if c.on { 24.0 } else { 0.0 }) - (if c.mark is .Some(_) { MARK_W + 9.0 } else { 0.0 }), T1)
+            v.space()
+            if c.on { icon(mut v, a, "on", "check", 12.0, T1) }
+        }, .None, .None, .Some((c.star.clone(), a.tip == c.star)))
+        press(mut v, "star", label, ui.Style { radius: 7.0, hover_bg: .Some(tone(FILL)) }, ui.Box { w: px(STAR_W), h: px(STAR_W), align: .Center, justify: .Center }, c.starred, .Some(.Star { key: c.star.clone() }), { mut v => icon(mut v, a, "i", "star", 16.0, if c.starred { STAR } else if lit { T2 } else { FILL3 }) }, .None, .None, .Some((label.clone(), a.tip == label)))
+    }
+}

@@ -3,23 +3,35 @@ namespace one.core.server
 // The git repo a thread works in, on its device. Core has no files of its own there: it checks who asks, and the device
 // checks the path and does the work.
 
-/// `GET /api/shell/repo?thread=<id>&mode=changes|files|branches|read&path=<path in the repo>`, for whoever can read the thread.
-/// `branches` also gives the repo's `worktrees` as `{ branch, path, is_main }`, with `""` for one that has no branch.
+/// `GET /api/shell/repo?thread=<id>&mode=changes|files|branches|commits|read&path=<path in the repo>`, for whoever can read
+/// the thread. `branches` also gives the repo's `worktrees` as `{ branch, path, is_main }`, with `""` for one that has no
+/// branch, and in `remote_branches` those that only the remotes have, such as `origin/fix`.
+/// `commits` gives the last ones as `{ sha, full_sha, subject, author, when, ahead }`, where `ahead` says that it isn't pushed yet.
+/// `commit&sha=<full_sha>` gives one of them with its `files` as `{ path, added, removed, diff, is_cut }`. A file that is
+/// too much to show has `is_cut` and no `diff`, and the answer has `is_cut` when some files are left out.
 /// `changes` also says how many commits the branch is `ahead` of its upstream and `behind` it, and whether it `has_upstream`.
 priv fn look_in_repo(app: AppServer, who: Who, req: http.Request) -> http.Response needs { Base } fails { Fault } {
     let id = query_value(req, "thread") ?? fail bad_request("'thread' must be a thread's id")
     let mode = query_value(req, "mode") ?? ""
     let more = match mode {
-        "changes" | "files" | "branches" => empty_object(),
+        "changes" | "files" | "branches" | "commits" => empty_object(),
+        "commit" => object_of("{\"sha\":${quoted(commit_id(query_value(req, "sha") ?? "")?)}}"),
         "read" => object_of("{\"path\":${quoted(repo_path(query_value(req, "path") ?? "")?)}}"),
-        _ => fail bad_request("'mode' must be changes, files, branches or read"),
+        _ => fail bad_request("'mode' must be changes, files, branches, commits, commit or read"),
     }
-    json_ok(ask_repo(app, who, id, .Viewer, "repo.${mode}", more)?)
+    // On a device `repo.commit` makes a commit, so the one that shows it has another name.
+    json_ok(ask_repo(app, who, id, .Viewer, if mode == "commit" { "repo.show" } else { "repo.${mode}" }, more)?)
+}
+
+/// A commit's id. The device checks it again.
+priv fn commit_id(sha: str) -> str fails { Fault } {
+    one.core.device_link.check_commit_id(sha) catch { _ => fail bad_request("'sha' must be the id of a commit") }
+    sha.clone()
 }
 
 /// `repo.commit` with `{ message, push, files }`, `repo.write` with `{ path, text }` and `repo.discard` with `{ path }`. A
-/// commit without `files` takes every change. `repo.checkout` with `{ branch, create }` switches to a branch or makes one. A
-/// branch that another worktree has checked out moves the thread to that worktree, and the answer has `switched_worktree` and its `cwd`.
+/// commit without `files` takes every change. `repo.checkout` with `{ branch, create }` switches to a branch or makes one. One
+/// that only a remote has, with or without the remote's name in front, becomes a branch here that follows it. A branch that another worktree has checked out moves the thread to that worktree, and the answer has `switched_worktree` and its `cwd`.
 /// `repo.push` sends what's committed, `repo.pull` puts this branch's own commits on top of what the remote has, and `worktree.remove` takes away the worktree the thread works in, but not its branch. They all act as the person whose device it is, so only they can.
 priv fn change_repo(app: AppServer, who: Who, action: str, id: str, body: std.json.Value) -> http.Response needs { Base } fails { Fault } {
     need_person(who)?

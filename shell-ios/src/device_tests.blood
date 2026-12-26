@@ -122,7 +122,10 @@ test "a computer, a thread, a Thing and a folder move to another Space or folder
     provide { ui.WindowHost } {
         let t = Host.fleet(FLEET)
         t.tap("Linux Box")
-        assert t.offers("Move to…").0 == ["Home*", "ptc", "Claims", "Old claims"]
+        t.tap("Move to…")
+        assert t.shows("Move 'Linux Box'") && t.value("Home") == "Current" && t.value("Claims") == "ptc" && t.value("Old claims") == "ptc / Claims"
+        for (a, b) in [("Home", "ptc"), ("ptc", "Claims"), ("Claims", "Old claims")] { assert t.top(a) < t.top(b) }
+        t.tap("Cancel")
         t.takes("Move to…", "Claims")
         let body = t.action()
         assert body == "{\"action\":\"thing.move\",\"id\":\"linux\",\"workspace\":\"claims\"}" && t.value("Move to…") == "Claims"
@@ -132,10 +135,8 @@ test "a computer, a thread, a Thing and a folder move to another Space or folder
         assert t.action().is_empty()
         t.tap("Back")
         t.holds("claims.db", "claims.db", ["Unpin", "Add to Favorites", "Move to…"], 2)
-        let url = t.url()
-        let v = std.json.Value.parse(url[MENU_URL.len()..url.len()].clone()) ?? std.json.Value.Null
-        assert each(v, "choices", |x| text_at(x, "label")) == ["Home", "ptc", "Claims", "Old claims"] && number_at(v, "x") is .Some(_)
-        assert t.world("{\"host\":{\"chosen\":${number_at(v, "n") ?? -1},\"choice\":1}}")
+        assert t.url().is_empty() && t.shows("Move 'claims.db'")
+        t.tap("ptc")
         assert t.action() == "{\"action\":\"thing.move\",\"id\":\"db\",\"workspace\":\"ptc\"}" && t.top("ptc") < t.top("claims.db")
         t.update(.Move { id: "t", to: "ptc" })
         assert t.action() == "{\"action\":\"thing.move\",\"id\":\"t\",\"workspace\":\"ptc\"}"
@@ -170,8 +171,8 @@ test "Spaces and folders are called that everywhere" {
         assert t.shows("Nothing in this folder yet")
         t.tap("Folder options")
         let _ = t.picks("", ["New folder", "Move to…", "Rename folder", "Delete folder!"], 1)
-        let url = t.url()
-        assert url.contains("\"title\":\"Move to\"") && !url.contains("\"label\":\"Old claims\"")
+        // It can't go in itself.
+        assert t.shows("Move 'Old claims'") && t.shows("Home") && t.value("Claims") == "Current, ptc" && !t.shows("Old claims")
         assert phone_close(t.h)
     }
 }

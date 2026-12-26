@@ -108,11 +108,11 @@ pub fn Core.seed_set(
     let dir = std.path.join(c.cfg.things_dir, set)
     let spec = toml_object(read_seed_file(dir, "thing.toml")?)?
     if !members(object_of(raw_at(spec, "params", "{}"))).is_empty() { return }
-    let .Some(things) = spec.get_first_view("thing") else { fail bad_request("thing.toml has no [[thing]]") }
+    let things = items(spec, "thing")?
+    if things.is_empty() { fail bad_request("thing.toml has no [[thing]]") }
     let group = text_or(spec, "workspace", "").trim()
     let home = if group.is_empty() { workspace.clone() } else { c.child_workspace(caller, workspace, group)? }
-    for i in 0..things.len() {
-        let .Some(t) = things.at_view(i) else { break }
+    for t in things {
         let key = "${set}#${need_text(t, "id")?}"
         let type_id = need_text(t, "type")?
         if !c.knows_type(type_id) { fail bad_request("no plugin handles '${type_id}'") }
@@ -123,7 +123,7 @@ pub fn Core.seed_set(
         if !code.is_empty() { kept = merge_objects(kept, object_of("{\"code\":${quoted(code)}}")) }
         let shape = c.shape_of(type_id)
         let n = c.create(caller, NewNode {
-            type_id: type_id.clone(), parent_id: .Some(home.clone()), title: need_text(t, "title")?, config: new_config(kept)?,
+            type_id: type_id.clone(), parent_id: .Some(home.clone()), title: c.seed_title(things, t)?, config: new_config(kept)?,
             is_workspace: shape.is_workspace, leaf: shape.leaf,
         })?
         made.insert(key.clone(), n.id.clone())
@@ -145,6 +145,25 @@ pub fn Core.seed_set(
             links.push(SeedLink { from: key.clone(), to: target, label: need_text(l, "as")?, allow: allow_rules_in(l, "allow")? })
         }
     }
+}
+
+/// What the service behind a page of the same name gets after its name. Its tools go without this.
+priv const SERVICE_ENDING: str = " service"
+
+/// The name `t` gets. A folder can give its link, service and widget one title, and three rows that look the same help
+/// nobody. So a widget next to something else of its name says that it's one, and so does the service behind a link.
+priv fn Core.seed_title(c: Core, things: Vec<std.json.Value>, t: std.json.Value) -> str fails { Fault } {
+    let title = need_text(t, "title")?
+    let (own_id, own_shape) = (need_text(t, "id")?, c.shape_of(need_text(t, "type")?))
+    let is_widget = own_shape.calls.contains("render")
+    let own = object_of(raw_at(t, "config", "{}"))
+    let is_service = !is_widget && text_at(own, "url") is .None && (text_at(own, "code_file").is_some() || own_shape.on_device)
+    for other in things {
+        if need_text(other, "id")? == own_id || need_text(other, "title")? != title { continue }
+        if is_widget && !c.shape_of(need_text(other, "type")?).calls.contains("render") { return "${title} widget" }
+        if is_service && text_at(object_of(raw_at(other, "config", "{}")), "url").is_some() { return "${title}${SERVICE_ENDING}" }
+    }
+    title
 }
 
 // --- Newer versions of the code ---
@@ -187,9 +206,10 @@ pub fn Core.refresh_set(mut c: Core, caller: one.core.world.Caller, set: str) ne
     // Those with `params` are never seeded.
     if !members(object_of(raw_at(spec, "params", "{}"))).is_empty() { return }
     let found: Map<str, str> = Map.new()
-    for t in items(spec, "thing")? {
+    let things = items(spec, "thing")?
+    for t in things {
         let .Some(file) = text_at(object_of(raw_at(t, "config", "{}")), "code_file") else { continue }
-        let (own_id, type_id, title) = (need_text(t, "id")?, need_text(t, "type")?, need_text(t, "title")?)
+        let (own_id, type_id, title) = (need_text(t, "id")?, need_text(t, "type")?, c.seed_title(things, t)?)
         let key = "${set}#${own_id}"
         let code = read_seed_file(dir, file)?
         let rows = c.rows("SELECT thing_id, title, code_hash FROM seeded_things WHERE key = ?", [text(key)])?
@@ -208,8 +228,8 @@ pub fn Core.refresh_set(mut c: Core, caller: one.core.world.Caller, set: str) ne
     }
 }
 
-/// The Thing that an older version seeded for `t`, or `""`. It was made at the first start, and has the name `t` has or
-/// is the only one connected to the same Things of its folder, as the widgets whose names changed are.
+/// The Thing that an older version seeded for `t`, or `""`. It was made at the first start, and has the name `t` has now or
+/// had in the folder, or is the only one connected to the same Things of its folder, as the widgets whose names changed are.
 priv fn Core.find_seeded(mut c: Core, t: std.json.Value, type_id: str, title: str, found: Map<str, str>) -> str needs { Base } fails { Fault } {
     let first: i64 = 0
     for w in try { c.store.list_workspaces()? } catch { e => fail store_fault(e) } { if first == 0 || w.created_at < first { first = w.created_at } }
@@ -217,7 +237,7 @@ priv fn Core.find_seeded(mut c: Core, t: std.json.Value, type_id: str, title: st
     let near: Vec<one.core.store.Thing> = []
     for x in try { c.store.list_things_of_type(type_id)? } catch { e => fail store_fault(e) } {
         if x.created_at - first > FIRST_START_MS || taken.contains(x.id) { continue }
-        if x.name == title { return x.id.clone() }
+        if x.name == title || x.name == need_text(t, "title")? { return x.id.clone() }
         near.push(x.clone())
     }
     let links = items(t, "connect")?

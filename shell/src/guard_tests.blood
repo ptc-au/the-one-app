@@ -249,12 +249,12 @@ test "code breaks between words" {
     for i in 0..lines.len() - 1 { let row = lines[i].runs[0].text; assert row.ends_with(" ") || row.ends_with("/") }
 }
 
-test "the agent menu has a heading for each choice, and no icons" {
+test "the model menu has a heading for each agent, and no effort" {
     let a = live_app()
     send(mut a, .PickThread { id: "s1" })
     send(mut a, .OpenMenu { menu: Menu { kind: .Model, group: a.areas[a.at].focused, thread: "s1", y: .Some(800.0), up: true } })
     let rows = a.menu_choices()
-    assert [x.label.clone() for x in rows if x.head] == ["Agent", "Model", "Effort"]
+    assert [x.label.clone() for x in rows if x.head] == ["Claude Code", "Codex", "Antigravity", "OpenCode"] && !rows.any({ x => x.label == "High" })
     let .Some(card) = place_of(a, ui.key("root").child("menu").child("at").child("card")) else { assert false; return }
     assert card.h <= a.h - 8.0
 }

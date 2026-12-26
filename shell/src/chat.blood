@@ -779,7 +779,7 @@ fn composer(a: App, mut v: ui.View<Msg>, s: Thread, chat: Chat, group: u64, wide
                 } } } else { draw_wrapped(mut v, a, chat.draft, box_w - DRAFT_PAD * 2.0, first, DRAFT_ROWS, has_keys, if sending { T2 } else { T1 }) }
             }
         }
-        let naming = !a.mentions(s.id).is_empty()
+        let naming = !a.mentions(s.id).is_empty() || !a.slashes(s.id).is_empty()
         v.on_input { move ev =>
             if a.covered() { return ui.Reply.Pass }
             // Tab takes the file that is picked. Otherwise it goes on to the next button.
@@ -790,9 +790,10 @@ fn composer(a: App, mut v: ui.View<Msg>, s: Thread, chat: Chat, group: u64, wide
             let running = a.can_stop(s)
             let is_fresh = a.fresh is .Some(f) && f.id == s.id
             let (mode_name, _) = mode_mark(s.mode)
-            let effort = if a.efforts(s).is_empty() { "" } else { effort_label(s.effort) }
-            let end = if effort.is_empty() { "" } else { " $effort" }
-            let model = "${a.agent_label(s)}$end"
+            let effort = if a.efforts(s).is_empty() { "" } else if s.effort.is_empty() { "Effort" } else { effort_label(s.effort) }
+            // Its mark says which agent it is.
+            let parts = a.agent_label(s).split(" · ")
+            let model = parts[parts.len() - 1].clone()
             let folder = if s.cwd.is_empty() { "Folder" } else if s.worktree { "${file_name(s.cwd)}, new worktree" } else { file_name(s.cwd) }
             let online: u64 = 0
             for d in a.world.devices { if d.online { online += 1 } }
@@ -805,12 +806,10 @@ fn composer(a: App, mut v: ui.View<Msg>, s: Thread, chat: Chat, group: u64, wide
             // In a narrow pane there is only room to add it to the queue.
             let now_w = if running && go && !carded && w >= NOW_FROM { button_w(mut v, "Send now") + PICK_GAP * 2.0 } else { 0.0 }
             let room = w - 14.0 - ends - now_w - PICK_GAP - ATTACH_W
-            let wants: Vec<f32> = [text_w(mut v, mode_name), text_w(mut v, model), text_w(mut v, folder), if device.is_empty() { 0.0 } else { text_w(mut v, device) }]
+            let wants: Vec<f32> = [text_w(mut v, mode_name), text_w(mut v, model), if effort.is_empty() { 0.0 } else { text_w(mut v, effort) }, text_w(mut v, folder), if device.is_empty() { 0.0 } else { text_w(mut v, device) }]
             // The buttons are wider when that costs no name anything, and the mark of the agent goes before any word does.
             let pad = if w >= ROOMY && names_w(wants, PICK_MORE) <= room { PICK_MORE } else { PICK_PAD }
-            // The model says more than the agent it runs in, so without room for both only the model stays.
-            if names_w(wants, pad) > room { let parts = a.agent_label(s).split(" · "); model = "${parts[parts.len() - 1]}$end"; wants[1] = text_w(mut v, model) }
-            if wants[0] + wants[1] + (pad + PICK_GAP) * 2.0 > room && model.starts_with("Claude Code") { model = "Claude$end"; wants[1] = text_w(mut v, model) }
+            if wants[0] + wants[1] + (pad + PICK_GAP) * 2.0 > room && model == "Claude Code" { model = "Claude"; wants[1] = text_w(mut v, model) }
             let mark: Option<Mark> = if w >= ROOMY && names_w(wants, pad) + PICK_MARK <= room { .Some(driver_mark(s.driver)) } else { .None }
             if mark is .Some(_) { wants[1] += PICK_MARK }
             let names = chat_names(room, wants, pad)
@@ -826,11 +825,12 @@ fn composer(a: App, mut v: ui.View<Msg>, s: Thread, chat: Chat, group: u64, wide
             if left_out.is_empty() { icon_button(mut v, a, "attach", "plus", "Attach a file", false, .Attach { thread: s.id.clone() }) } else {
                 icon_button(mut v, a, "picks", "dots-three", "Attach a file, and more settings", a.menu is .Some(m) && m.kind == .Picks && m.thread == s.id, .OpenMenu { menu: Menu { kind: .Picks, x: x - ATTACH_W, tab: left_out[0], ..menu.clone() } })
             }
-            if names[1] > 0.0 { picker(mut v, a, "model", "Agent and model", model, names[1], T1, menu, true, pad, mark); used += names[1] + pad + PICK_GAP }
+            if names[1] > 0.0 { picker(mut v, a, "model", "Model", model, names[1], T1, menu, true, pad, mark); used += names[1] + pad + PICK_GAP }
+            if names[2] > 0.0 { picker(mut v, a, "effort", "Effort", effort, names[2], T2, Menu { kind: .Effort, x: x + used, ..menu.clone() }, true, pad); used += names[2] + pad + PICK_GAP }
             picker(mut v, a, "mode", "What it may do without asking", mode_name, names[0], T2, Menu { kind: .Mode, x: x + used, ..menu.clone() }, true, pad)
             used += names[0] + pad + PICK_GAP
-            if names[2] > 0.0 { picker(mut v, a, "folder", if running { "Stop the active turn before changing the folder" } else { "Project folder" }, folder, names[2], T2, Menu { kind: .Folder, x: x + used, ..menu.clone() }, !running, pad); used += names[2] + pad + PICK_GAP }
-            if names[3] > 0.0 && !device.is_empty() { picker(mut v, a, "hand", if running { "Stop the active turn before moving" } else { "Run on another device" }, device, names[3], T2, Menu { kind: .Device, x: x + used, ..menu.clone() }, !running, pad) }
+            if names[3] > 0.0 { picker(mut v, a, "folder", if running { "Stop the active turn before changing the folder" } else { "Project folder" }, folder, names[3], T2, Menu { kind: .Folder, x: x + used, ..menu.clone() }, !running, pad); used += names[3] + pad + PICK_GAP }
+            if names[4] > 0.0 && !device.is_empty() { picker(mut v, a, "hand", if running { "Stop the active turn before moving" } else { "Run on another device" }, device, names[4], T2, Menu { kind: .Device, x: x + used, ..menu.clone() }, !running, pad) }
             }
             v.space()
             if now_w > 0.0 {

@@ -1,6 +1,6 @@
 namespace one.core.store
 
-priv const SCHEMA_VERSION: i64 = 4
+priv const SCHEMA_VERSION: i64 = 5
 
 /// `workspaces.path` is `/<root id>/<child id>/.../<own id>/`, so a subtree is one index range.
 priv const SCHEMA: str = r#"
@@ -159,6 +159,7 @@ CREATE TABLE invites(
     workspace_id TEXT NOT NULL REFERENCES workspaces(id),
     role TEXT NOT NULL CHECK(role IN ('viewer', 'member', 'editor', 'admin')),
     created_by TEXT NOT NULL REFERENCES users(id),
+    created_at INTEGER NOT NULL,
     expires_at INTEGER NOT NULL,
     used_by TEXT REFERENCES users(id)
 );
@@ -209,3 +210,6 @@ ALTER TABLE things ADD COLUMN pinned INTEGER NOT NULL DEFAULT 1;
 ALTER TABLE things ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0;
 UPDATE workspaces SET pinned = 0 WHERE kind = 'thread';
 "#
+
+/// Invites say when they were made. Nobody knows that of the older ones, so they have 0.
+priv const FROM_4_TO_5: str = "ALTER TABLE invites ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0;"

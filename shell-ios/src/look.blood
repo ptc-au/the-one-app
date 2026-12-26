@@ -26,6 +26,8 @@ pub const BAD: u32 = 0xf2857b
 pub const GOOD: u32 = 0x7cc596
 /// Links, and the status words that say something waits for a person.
 pub const BLUE: u32 = 0x82b4e6
+/// The star of a favorite model.
+pub const STAR: u32 = 0xe5c07b
 
 /// Space left and right of every screen.
 pub const SIDE: f32 = 16.0

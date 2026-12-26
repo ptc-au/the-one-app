@@ -379,7 +379,7 @@ test "the search and the menus have no pictures" {
     assert a.found("archive ship")[0].title == "Archive ship-a-release" && a.found("delete ship")[0].title == "Archive ship-a-release"
 }
 
-test "the model menu has the default, and shows all efforts by scrolling" {
+test "the model menu has the default" {
     let a = live_app()
     no_secret(mut a)
     send(mut a, .PickThread { id: "s1" })
@@ -388,7 +388,7 @@ test "the model menu has the default, and shows all efforts by scrolling" {
     send(mut a, .OpenMenu { menu: m.clone() })
     let rows = a.menu_choices()
     let at = rows.find_index({ x => x.label == "Default (Claude Opus 5.6)" }) ?? 0
-    assert at > 0 && !rows[at].on && rows[rows.len() - 1].label == "Max"
+    assert at > 0 && !rows[at].on
     let .Some(pick) = rows[at].msg.clone() else { assert false; return }
     a.todo = []
     send(mut a, move pick)

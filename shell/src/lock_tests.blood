@@ -188,6 +188,7 @@ test "a workspace that is only there for one Thing of the same name is there wit
     let a = live_app()
     a.world.workspaces.push(Workspace { id: "board", name: "Agent Board", parent: "ptc", private: false })
     a.world.things.push(Thing { id: "board-app", workspace: "board", kind: "server-service", name: "Agent Board", url: "/things/board/", toml: "", device: "", private: false })
+    a.unfolded.push("board")
     a.settle()
     send(mut a, .PickSpace { id: "ptc" })
     assert place_of(a, row_id("ws-board")) is .Some(_) && place_of(a, row_id("thing-board-app")) is .Some(_)

@@ -1,0 +1,117 @@
+/// What a / at the start of a message offers: the skills of the Space, and a few things to do.
+namespace one.shell
+
+/// A row of the list. A skill has the Thing it is as its `skill`, and anything else does what its `word` says.
+@derive(Eq) pub struct Slash { word: str, note: str = "", skill: str = "" }
+
+/// As many as show at once. Typing on finds the rest.
+const SLASH_MOST: u64 = 12
+
+/// What is typed after a / that starts the message, while the caret is still in that word.
+pub fn slash_at(e: Edit) -> Option<str> {
+    if e.at != e.mark || e.at == 0 || !e.text.starts_with("/") { return .None }
+    let word: str = e.text[1..e.at].clone()
+    if word.contains(" ") || word.contains("\n") || word.contains("\t") || word.contains("/") { return .None }
+    // In the middle of a word it is something else, such as a path.
+    if e.at < e.text.len() && !(e.text.byte(e.at) == ' ' || e.text.byte(e.at) == '\n') { return .None }
+    .Some(word)
+}
+
+/// Everything that a / offers in the message box of a thread. The skills come first.
+pub fn App.slashes(a: App, thread: str) -> Vec<Slash> {
+    let .Some(c) = a.chat_ix(thread) else { return [] }
+    let .Some(typed) = slash_at(a.chats[c].draft) else { return [] }
+    if a.chats[c].slash_off || a.wants_secret(thread) { return [] }
+    let .Some(i) = a.world.thread_ix(thread) else { return [] }
+    let space = a.space_of(a.world.threads[i].workspace)
+    let q = lower(typed)
+    let rows: Vec<(u64, Slash)> = []
+    for t in a.world.things { if t.kind == "agent-skill" && a.shows(a.thing_home(t), space) { rows.push((slash_fit(t.name, q), Slash { word: t.name.clone(), note: a.place(a.thing_home(t)), skill: t.id.clone() })) } }
+    for (word, note) in [("new", "New thread"), ("code", "Open Code"), ("terminal", "Open a terminal"), ("model", "Pick a model"), ("effort", "Pick how hard it thinks"), ("clear", "Start over in a new thread")] {
+        if word == "effort" && !a.has_efforts(thread) { continue }
+        rows.push((slash_fit(word, q), Slash { word: word.clone(), note: note.clone() }))
+    }
+    rows.retain({ x => x.0 > 0 })
+    // Skills stay over the commands, and in both the ones that start with what was typed come first.
+    rows.sort_by({ x, y => x.1.skill.is_empty().cmp(y.1.skill.is_empty()).then(y.0.cmp(x.0)) })
+    let skills = [x.1.clone() for x in rows if !x.1.skill.is_empty()]
+    let words = [x.1.clone() for x in rows if x.1.skill.is_empty()]
+    let room = SLASH_MOST - std.num.min(words.len(), SLASH_MOST)
+    let out = [skills[n].clone() for n in 0..std.num.min(skills.len(), room)]
+    for x in words { out.push(x.clone()) }
+    out
+}
+fn slash_fit(name: str, q: str) -> u64 { let n = lower(name); if q.is_empty() { 1 } else if n == q { 4 } else if n.starts_with(q) { 3 } else if n.contains(q) { 2 } else { 0 } }
+
+/// The keys that belong to the list while it is open. Whether this was one of them.
+fn App.slash_key(mut a: App, thread: str, key: ui.KeyIn, mods: ui.Mods, mut cmds: ui.Cmds<Msg>) -> bool {
+    let n = a.slashes(thread).len()
+    let .Some(c) = a.chat_ix(thread) else { return false }
+    if n == 0 || mods.shift || mods.ctrl || mods.cmd || mods.opt { return false }
+    let row = std.num.min(a.chats[c].at_row, n - 1)
+    match key {
+        .Up => a.chats[c].at_row = (row + n - 1) % n
+        .Down => a.chats[c].at_row = (row + 1) % n
+        .Tab | .Enter => a.pick_slash(thread, row, mut cmds)
+        .Escape => a.chats[c].slash_off = true
+        _ => return false
+    }
+    true
+}
+
+/// Writes that the agent should use a skill, or does what the word says. What was typed after it stays.
+fn App.pick_slash(mut a: App, thread: str, i: u64, mut cmds: ui.Cmds<Msg>) {
+    let all = a.slashes(thread)
+    let .Some(c) = a.chat_ix(thread) else { return }
+    if i >= all.len() { return }
+    let x = all[i]
+    let end = a.chats[c].draft.at
+    a.chats[c].at_row = 0
+    a.chats[c].draft.pick(0, end)
+    a.wants_keys = true
+    // Every agent has the skills of its Space by name, so it is told in words. A / of its own would mean something else.
+    if !x.skill.is_empty() { a.chats[c].draft.insert("Use the ${x.word} skill. "); return }
+    a.chats[c].draft.insert("")
+    a.take(match x.word {
+        "code" => .CodeHere, "terminal" => .TermHere, "model" => .OpenPicker { thread: thread.clone(), kind: .Model }, "effort" => .OpenPicker { thread: thread.clone(), kind: .Effort }
+        _ => .NewThread { workspace: "", driver: "" }
+    }, mut cmds)
+}
+
+const SLASH_ROW: f32 = 30.0
+const SLASH_HEAD: f32 = 24.0
+/// The list, right over the message box.
+pub fn draw_slashes(a: App, mut v: ui.View<Msg>) {
+    let group = a.areas[a.at].focused
+    let .Some(p) = a.areas[a.at].pane(group) else { return }
+    let .Some(view) = p.shown() else { return }
+    let .Chat { thread } = view else { return }
+    if a.covered() || !a.has_keys(group) { return }
+    let all = a.slashes(thread)
+    let .Some(c) = a.chat_ix(thread) else { return }
+    if all.is_empty() { return }
+    let r = a.rect_of(group)
+    let (x, bottom, wide) = over_composer(a, a.chats[c], r)
+    let w = std.num.min(wide, 420.0)
+    let skills: u64 = 0
+    for s in all { if !s.skill.is_empty() { skills += 1 } }
+    let heads = (if skills > 0 { 1.0 } else { 0.0 }) + (if skills < all.len() { 1.0 } else { 0.0 })
+    let h = std.num.min(all.len().to_f32() * SLASH_ROW + heads * SLASH_HEAD + 10.0, std.num.max(bottom - 4.0, 60.0))
+    let at = std.num.min(a.chats[c].at_row, all.len() - 1)
+    let st = v.style(ui.Style { radius: 10.0, border_w: 1.0, border: .Some(tone(RIM)), bg: .Some(tone(POP)), pad: ui.Insets.all(4.0), shadow_blur: 24.0, shadow_dy: 6.0, shadow_alpha: 0.5, clip_children: true })
+    put(mut v, "slashes", Rect { x, y: bottom - h, w, h }, st) { mut v =>
+        for i in 0..all.len() {
+            let s = all[i]
+            let is_skill = !s.skill.is_empty()
+            if i == 0 || i == skills { v.row("head-$i", ui.Box { w: .Fill, h: px(SLASH_HEAD), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v => caption(mut v, "t", if is_skill { "Skills" } else { "Commands" }) } }
+            let name = if is_skill { s.word.clone() } else { "/${s.word}" }
+            press(mut v, "slash-$i", "$name, ${s.note}", ui.Style { radius: 7.0, bg: if i == at { .Some(tone(FILL)) } else { .None }, hover_bg: .Some(tone(FILL)) }, ui.Box { w: .Fill, h: px(SLASH_ROW), gap: 8.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }, i == at, .Some(.PickSlash { thread: thread.clone(), i })) { mut v =>
+                if is_skill { draw_mark(mut v, a, "m", thing_mark("agent-skill", "")) }
+                let room = w - 40.0 - (if is_skill { MARK_W + 8.0 } else { 0.0 })
+                let name_w = std.num.min(text_w(mut v, name), room)
+                line(mut v, "n", name, name_w, T1)
+                if room - name_w > 60.0 { line(mut v, "d", s.note, std.num.min(text_w(mut v, s.note, 12.0), room - name_w - 8.0), T2, 12.0) }
+            }
+        }
+    }
+}

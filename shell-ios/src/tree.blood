@@ -102,10 +102,10 @@ fn App.row_word(a: App, t: Thing) -> str { if t.computer is .Some(d) { a.device_
 /// Something a search found.
 @derive(Copy) enum Hit { Workspace { at: u64 }, Thing { at: u64 }, Thread { at: u64 } }
 
-/// How well `name` answers what was searched for: 0 when it is just that, 1 when it starts with it, 2 when each word starts one of its
+/// How well `name` answers a search: 0 when it is just that, 1 when it starts with it, 2 when each word starts one of its
 /// words, 3 when it only has them somewhere. 4 is for a match in `rest`, such as the workspace something is in, and `.None` for no match.
-fn App.match_of(a: App, name: str, rest: str) -> Option<u64> {
-    let (low, want) = (name.trim().lower(), a.search.trim().lower())
+fn match_of(search: str, name: str, rest: str) -> Option<u64> {
+    let (low, want) = (name.trim().lower(), search.trim().lower())
     if low == want { return .Some(0) }
     if low.starts_with(want) { return .Some(1) }
     let words = [x.clone() for x in want.split(" ") if !x.is_empty()]
@@ -119,13 +119,13 @@ fn App.match_of(a: App, name: str, rest: str) -> Option<u64> {
 /// Everything a search finds, the best first. What is called so goes before what only has the words somewhere else.
 fn App.hits(a: App) -> Vec<Hit> {
     let found: Vec<(u64, Hit)> = []
-    for (i, _) in a.world.tree() { if a.match_of(a.world.workspaces[i].name, a.world.path(a.world.workspaces[i].parent)) is .Some(n) { found.push((n, .Workspace { at: i })) } }
+    for (i, _) in a.world.tree() { if match_of(a.search, a.world.workspaces[i].name, a.world.path(a.world.workspaces[i].parent)) is .Some(n) { found.push((n, .Workspace { at: i })) } }
     for i in 0..a.world.things.len() {
         let t = a.world.things[i]
-        if a.match_of(t.name, "${kind_label(t.kind)} ${a.world.path(t.workspace)}") is .Some(n) { found.push((n, .Thing { at: i })) }
+        if match_of(a.search, t.name, "${kind_label(t.kind)} ${a.world.path(t.workspace)}") is .Some(n) { found.push((n, .Thing { at: i })) }
     }
     let (needs, working, rest) = a.ranked()
-    for group in [needs, working, rest] { for i in group { if a.match_of(a.world.threads[i].title, a.thread_words(a.world.threads[i])) is .Some(n) { found.push((n, .Thread { at: i })) } } }
+    for group in [needs, working, rest] { for i in group { if match_of(a.search, a.world.threads[i].title, a.thread_words(a.world.threads[i])) is .Some(n) { found.push((n, .Thread { at: i })) } } }
     let out: Vec<Hit> = []
     for n in 0..5u64 { for x in found { if x.0 == n { out.push(x.1) } } }
     out
@@ -190,20 +190,123 @@ fn branch(a: App, mut v: ui.View<Msg>, i: u64, w: f32) -> bool {
     if count == 0 { return false }
     v.spacer("gap-${x.id}", px(1.0), px(GROUP_GAP))
     branch_head(a, mut v, x, w)
-    let all = !folds(count) || a.unfolded.contains("rest-${x.id}")
-    contents(a, mut v, threads, things, if all { count } else { SHOWN }, w)
-    if folds(count) {
-        let label = if all { "Show less" } else { "${count - SHOWN} more" }
-        list_row(mut v, "rest-${x.id}", label, x.name, TOUCH, .Fold { key: "rest-${x.id}" }) { mut v => { v.spacer("in", px(ROW_LEAD), px(1.0)); say(mut v, "t", label, EDGE, 14.0) } }
-    }
+    first_of(a, mut v, x, threads, things, w)
     archive(a, mut v, x.id, w)
     true
 }
 
+/// The threads and Things of a workspace, of which the most fold away when there are many.
+fn first_of(a: App, mut v: ui.View<Msg>, x: Workspace, threads: Vec<u64>, things: Vec<u64>, w: f32, inset: f32 = 0.0) {
+    let count = threads.len() + things.len()
+    let all = !folds(count) || a.unfolded.contains("rest-${x.id}")
+    contents(a, mut v, threads, things, if all { count } else { SHOWN }, w, inset)
+    if folds(count) {
+        let label = if all { "Show less" } else { "${count - SHOWN} more" }
+        list_row(mut v, "rest-${x.id}", label, x.name, TOUCH, .Fold { key: "rest-${x.id}" }) { mut v => { v.spacer("in", px(ROW_LEAD + inset), px(1.0)); say(mut v, "t", label, EDGE, 14.0) } }
+    }
+}
+
+/// How much is in a folder and in the folders under it, and whether any of that waits for this person.
+@derive(Copy) struct Tally { count: u64, waits: bool }
+
+/// The same for every workspace, by its place in the world. Going up from each item once stays fast with hundreds of folders.
+fn App.tallies(a: App) -> Vec<Tally> {
+    let out: Vec<Tally> = [Tally { count: 0, waits: false } for _ in a.world.workspaces]
+    let places = Map.with_capacity<str, u64>(a.world.workspaces.len())
+    for i in 0..a.world.workspaces.len() { places.insert(a.world.workspaces[i].id.clone(), i) }
+    let up = [places.get_cloned(x.parent) for x in a.world.workspaces]
+    let (needs, working, rest) = a.ranked()
+    let found: Vec<(Option<u64>, bool)> = [(places.get_cloned(a.world.threads[i].workspace), true) for i in needs]
+    for group in [working, rest] { for i in group { found.push((places.get_cloned(a.world.threads[i].workspace), false)) } }
+    for t in a.world.things { found.push((places.get_cloned(t.workspace), a.world.asks(t))) }
+    for (from, waits) in found {
+        let at = from
+        for _ in 0..DEEPEST {
+            let .Some(i) = at else { break }
+            out[i].count += 1
+            if waits { out[i].waits = true }
+            at = up[i]
+        }
+    }
+    out
+}
+const DEEPEST: u64 = 13
+/// How far what is in a folder stands in, and how many folders deep that goes on.
+const FOLDER_IN: f32 = 16.0
+const MOST_IN: u64 = 4
+
+/// A folder on the page of the Space or folder it is in, with what is in it once that is unfolded. The name opens its page.
+fn folder_row(a: App, mut v: ui.View<Msg>, i: u64, tallies: Vec<Tally>, w: f32, depth: u64 = 0) {
+    if depth >= DEEPEST { return }
+    let x = a.world.workspaces[i]
+    let (count, waits) = (tallies[i].count, tallies[i].waits)
+    let below = [k for k in 0..a.world.workspaces.len() if k != i && a.world.workspaces[k].parent == x.id]
+    let open = a.unfolded.contains(folder_key(x.id))
+    let inset = FOLDER_IN * std.num.min(depth, MOST_IN).to_f32()
+    let holds = std.text.join([s.clone() for s in [if count == 0 { "" } else if count == 1 { "1 item" } else { "$count items" }, if waits { "Needs you" } else { "" }] if !s.is_empty()], ", ")
+    v.row("folder-${x.id}", ui.Box { w: .Fill, h: tall(v, TOUCH), align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
+        list_row(mut v, "ws-${x.id}", x.name, holds, TOUCH, .Go { place: .Workspace, id: x.id.clone() }) { mut v =>
+            let badge = if count == 0 { "" } else { "$count" }
+            if inset > 0.0 { v.spacer("in", px(inset), px(1.0)) }
+            lead(mut v) { mut v => thing_icon(mut v, a, "i", x.id, x.kind, "") }
+            line(mut v, "n", x.name, w - inset - ROW_LEAD - TOUCH - 28.0 - v.measure_text(badge, font(v, 13.0)))
+            v.space()
+            // What it hides may need an answer. Unfolded, the rows say so themselves.
+            if waits && !open {
+                let st = v.style(ui.Style { radius: 4.0, bg: .Some(shade(v, BLUE)) })
+                v.rect("dot", ui.Box { style: st, w: px(8.0), h: px(8.0) })
+                v.spacer("dot-gap", px(8.0), px(1.0))
+            }
+            if count > 0 { say(mut v, "count", badge, EDGE, 13.0) }
+        }
+        if count == 0 && below.is_empty() { v.spacer("none", px(TOUCH), px(1.0)) }
+        else { icon_button(mut v, "fold", if open { "chevron.down" } else { "chevron.right" }, "${if open { "Collapse" } else { "Expand" }} ${x.name}", .Fold { key: folder_key(x.id) }, EDGE, 12.0) }
+    }
+    if !open { return }
+    let (needs, working, rest) = a.ranked()
+    let threads: Vec<u64> = []
+    for group in [needs, working, rest] { for k in group { if a.world.threads[k].workspace == x.id { threads.push(k) } } }
+    first_of(a, mut v, x, threads, [k for k in 0..a.world.things.len() if a.world.things[k].workspace == x.id], w, FOLDER_IN * std.num.min(depth + 1, MOST_IN).to_f32())
+    for k in below { folder_row(a, mut v, k, tallies, w, depth + 1) }
+}
+
+// --- Moving ---
+
+/// The Spaces and folders that something can move to and that answer the search, the best first. "space / fol" finds a folder in it.
+fn App.places_found(a: App) -> Vec<Choice> {
+    let want = a.find.replace("/", " ")
+    let found: Vec<(u64, Choice)> = []
+    for c in a.places_for(a.moving) { if match_of(want, c.name, c.note) is .Some(n) { found.push((n, c.clone())) } }
+    let out: Vec<Choice> = []
+    for n in 0..5u64 { for x in found { if x.0 == n { out.push(x.1.clone()) } } }
+    out
+}
+
+/// Where a Thing, a thread or a folder should go, with a search over every place.
+fn move_sheet(a: App, mut v: ui.View<Msg>) {
+    let w = a.w - SIDE * 2.0
+    let now = a.place_of(a.moving)
+    sheet_head(a, mut v, "Move '${a.name_of(a.moving)}'", "", Act { word: "Cancel", msg: .Back })
+    find_field(a, mut v, "Search Spaces and folders", w)
+    v.scroll("places", list_box(a)) { mut v =>
+        let places = a.places_found()
+        if places.is_empty() { none_yet(mut v, "Nothing matches"); return }
+        for c in places {
+            let kind = if c.note.is_empty() { "workspace" } else { FOLDER.clone() }
+            found_row(mut v, "to-${c.id}", c.name, c.note, if c.id == now { "Current" } else { "" }, w, .Move { id: a.moving.clone(), to: c.id.clone() }) { mut v => thing_icon(mut v, a, "i", c.id, kind, "") }
+        }
+    }
+}
+fn App.name_of(a: App, id: str) -> str {
+    if a.world.thing_ix(id) is .Some(i) { return a.world.things[i].name.clone() }
+    if a.world.thread_ix(id) is .Some(i) { return a.world.threads[i].title.clone() }
+    if a.world.workspace_ix(id) is .Some(i) { a.world.workspaces[i].name.clone() } else { "" }
+}
+
 /// The threads and Things of a workspace as one list, of which the first `most` show.
-fn contents(a: App, mut v: ui.View<Msg>, threads: Vec<u64>, things: Vec<u64>, most: u64, w: f32) {
-    for k in 0..std.num.min(threads.len(), most) { thread_row(a, mut v, a.world.threads[threads[k]], w, false) }
-    for k in 0..std.num.min(things.len(), most - std.num.min(threads.len(), most)) { thing_row(a, mut v, a.world.things[things[k]], w) }
+fn contents(a: App, mut v: ui.View<Msg>, threads: Vec<u64>, things: Vec<u64>, most: u64, w: f32, inset: f32 = 0.0) {
+    for k in 0..std.num.min(threads.len(), most) { thread_row(a, mut v, a.world.threads[threads[k]], w, false, "", inset) }
+    for k in 0..std.num.min(things.len(), most - std.num.min(threads.len(), most)) { thing_row(a, mut v, a.world.things[things[k]], w, inset) }
 }
 
 /// Whether a Thing is called what it is, which then needs no saying.
@@ -215,10 +318,12 @@ fn held_row(mut v: ui.View<Msg>, id: str, h: f32, inside: |mut ui.View<Msg>| -> 
 }
 fn thing_slot(id: str) -> u32 { slide_slot("thing/$id", 0) }
 
-fn thing_row(a: App, mut v: ui.View<Msg>, t: Thing, w: f32) {
+fn thing_row(a: App, mut v: ui.View<Msg>, t: Thing, room: f32, inset: f32 = 0.0) {
+    let w = room - inset
     let kind = std.text.join([x.clone() for x in [if t.computer is .Some(d) { a.device_word(t, d) } else if a.says_kind(t) { "" } else { kind_label(t.kind) }, if t.device.is_empty() { "" } else { a.world.device_name(t.device) }] if !x.is_empty()], ", ")
     held_row(mut v, t.id, TOUCH) { mut v => list_row(mut v, "thing-${t.id}", t.name, kind, TOUCH, .OpenThing { id: t.id.clone() }) { mut v =>
         let word = a.row_word(t)
+        if inset > 0.0 { v.spacer("in", px(inset), px(1.0)) }
         lead(mut v) { mut v => thing_icon(mut v, a, "i", t.id, t.kind, t.file_name(), t.runtime) }
         line(mut v, "n", t.name, w - ROW_LEAD - 12.0 - v.measure_text(word, font(v, 12.0)))
         v.space()
@@ -237,7 +342,7 @@ fn wanted_word(s: Thread) -> str {
     if s.waiting() == 0 { "Failed" } else if s.waiting() > 1 { "${s.waiting()} requests" } else if s.ask is .Some(_) || s.asked_secret { "Secret" } else if !s.inquiries.is_empty() || s.status == "needs-input" { "Question" } else { "Approval" }
 }
 
-fn thread_row(a: App, mut v: ui.View<Msg>, s: Thread, w: f32, told: bool, place: str = "") {
+fn thread_row(a: App, mut v: ui.View<Msg>, s: Thread, w: f32, told: bool, place: str = "", inset: f32 = 0.0) {
     let (word, rgb) = if told { (wanted_word(s), if s.waiting() == 0 { BAD } else { BLUE }) } else { thread_state(a, s) }
     let last = a.previews.get_cloned(s.id) ?? ""
     let under = std.text.join([x.clone() for x in [place.clone(), last] if !x.is_empty()], " · ")
@@ -249,7 +354,7 @@ fn thread_row(a: App, mut v: ui.View<Msg>, s: Thread, w: f32, told: bool, place:
         // Too wide by what shows of the button, so the row moves that far to the left.
         v.row("slides", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
             v.col("row", ui.Box { w: px(a.w), h: .Fill }) { mut v =>
-                list_row(mut v, "thread-${s.id}", s.title, word, 62.0, if open { .Unswipe } else { .Go { place: .Thread, id: s.id.clone() } }) { mut v => { lead(mut v) { mut v => provider_icon(mut v, "i", s.driver) }; thread_words(mut v, s.title, under, word, rgb, w - ROW_LEAD) } }
+                list_row(mut v, "thread-${s.id}", s.title, word, 62.0, if open { .Unswipe } else { .Go { place: .Thread, id: s.id.clone() } }) { mut v => { if inset > 0.0 { v.spacer("in", px(inset), px(1.0)) }; lead(mut v) { mut v => provider_icon(mut v, "i", s.driver) }; thread_words(mut v, s.title, under, word, rgb, w - inset - ROW_LEAD) } }
             }
             if open { archive_button(a, mut v, s) }
         }
@@ -334,10 +439,8 @@ fn workspace(a: App, mut v: ui.View<Msg>, id: str) {
         if !below.is_empty() {
             empty = false
             caption(mut v, "below", "Folders")
-            for i in below {
-                let c = a.world.workspaces[i]
-                list_row(mut v, "ws-${c.id}", c.name, "", TOUCH, .Go { place: .Workspace, id: c.id.clone() }) { mut v => { line(mut v, "n", c.name, w - 24.0); v.space(); icon(mut v, "c", "chevron.right", 12.0, EDGE) } }
-            }
+            let tallies = a.tallies()
+            for i in below { folder_row(a, mut v, i, tallies, w) }
         }
         if empty { none_yet(mut v, "Nothing in this ${space_word(x.is_folder())} yet") }
         v.spacer("more-gap", px(1.0), px(10.0))

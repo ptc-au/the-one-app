@@ -80,7 +80,7 @@ pub fn App.find_field(a: App) -> Option<ui.Id> {
         .Chat { thread } => { a.chats[a.chat_ix(thread)?].find is .Some(_) }
         .Web { key } => a.web[a.web_ix(key)?].find is .Some(_)
         .Unit { thing } => a.units[a.unit_ix(thing)?].find is .Some(_)
-        .Diff { repo } => a.repos[a.repo_ix(repo)?].find is .Some(_)
+        .Diff { repo } => a.repos[a.shown_ix(repo)?].find is .Some(_)
         _ => false
     }
     if open { .Some(id.child("find").child("box").child("text")) } else { .None }
@@ -89,6 +89,7 @@ fn App.view_in(a: App, group: u64) -> Option<ViewRef> { a.areas[a.at].pane(group
 
 /// Ctrl+F in an editor or in changes. A word that is picked in the editor is looked for right away.
 fn App.look_here(mut a: App, view: ViewRef) {
+    if view is .Unit { thing } && a.shows_detail(thing) { return }
     if view is .Unit { thing } && a.unit_ix(thing) is .Some(u) {
         // The preview has nothing picked in it.
         let picked = if a.shows_preview(thing) { "" } else if a.units[u].raw { a.units[u].edit.selection() } else { a.units[u].note.selection() }
@@ -96,7 +97,7 @@ fn App.look_here(mut a: App, view: ViewRef) {
         if a.units[u].find is .None { a.units[u].find = .Some(Lookup {}) }
         if is_word { a.look_for(view, picked) }
     }
-    if view is .Diff { repo } && a.repo_ix(repo) is .Some(n) && a.repos[n].find is .None && (!a.repos[n].files_on || a.repos[n].loaded) { a.repos[n].find = .Some(Lookup {}) }
+    if view is .Diff { repo } && a.shown_ix(repo) is .Some(n) && a.repos[n].find is .None && !a.repos[n].log_on && (!a.repos[n].files_on || a.repos[n].loaded) { a.repos[n].find = .Some(Lookup {}) }
 }
 
 /// Shows the first place from where the person is now.
@@ -107,7 +108,7 @@ fn App.look_for(mut a: App, view: ViewRef, text: str) {
         let at = a.units[u].found().find_index({ x => x.0 >= from }) ?? 0
         a.units[u].find = .Some(Lookup { text: text.clone(), at })
     }
-    if view is .Diff { repo } && a.repo_ix(repo) is .Some(n) {
+    if view is .Diff { repo } && a.shown_ix(repo) is .Some(n) {
         a.repos[n].find = .Some(Lookup { text: text.clone() })
         if a.repos[n].files_on {
             let from = if a.repos[n].shows_page() { 0u64 } else { a.repos[n].code.picked().0 }
@@ -128,7 +129,7 @@ fn App.look_step(mut a: App, view: ViewRef, back: bool) {
         x.at = step_of(x.at, a.places_in(u, a.rect_of(a.areas[a.at].focused).w).len(), back)
         a.units[u].find = .Some(move x)
     }
-    if view is .Diff { repo } && a.repo_ix(repo) is .Some(n) && a.repos[n].find.clone() is .Some(x) {
+    if view is .Diff { repo } && a.shown_ix(repo) is .Some(n) && a.repos[n].find.clone() is .Some(x) {
         x.at = step_of(x.at, if a.repos[n].files_on { a.code_places(a.repos[n], a.rect_of(a.areas[a.at].focused).w).len() } else { x.hits.len() }, back)
         a.repos[n].find = .Some(move x)
     }
@@ -138,7 +139,7 @@ fn step_of(at: u64, n: u64, back: bool) -> u64 { if n == 0 { 0 } else { (std.num
 
 fn App.look_off(mut a: App, view: ViewRef) {
     if view is .Unit { thing } && a.unit_ix(thing) is .Some(u) { a.units[u].find = .None }
-    if view is .Diff { repo } && a.repo_ix(repo) is .Some(n) { a.repos[n].find = .None }
+    if view is .Diff { repo } && a.shown_ix(repo) is .Some(n) { a.repos[n].find = .None }
 }
 
 /// Picks the place that was found and scrolls to it.
@@ -163,7 +164,7 @@ fn App.show_look(mut a: App, view: ViewRef) {
             a.todo.push(.Scroll { hop: .Show { y: NOTE_PAD + row_of(rows, from).to_f32() * PROSE_LINE, h: PROSE_LINE } })
         }
     }
-    if view is .Diff { repo } && a.repo_ix(repo) is .Some(n) && a.repos[n].find.clone() is .Some(x) {
+    if view is .Diff { repo } && a.shown_ix(repo) is .Some(n) && a.repos[n].find.clone() is .Some(x) {
         if a.repos[n].files_on {
             let all = a.code_places(a.repos[n], r.w)
             if a.repos[n].shows_page() {
@@ -185,8 +186,8 @@ fn App.show_look(mut a: App, view: ViewRef) {
         let line = a.repos[n].files[file].rows[row].text
         if places_of(line, x.text).len() > 0 {
             let (from, to) = places_of(line, x.text)[0]
-            let left = letters(line[0..line.floor_char_boundary(from)]).to_f32() * a.cell_w
-            let right = letters(line[0..line.floor_char_boundary(to)]).to_f32() * a.cell_w
+            let left = cells(line[0..line.floor_char_boundary(from)]).to_f32() * a.cell_w
+            let right = cells(line[0..line.floor_char_boundary(to)]).to_f32() * a.cell_w
             let room = diff_room(view_w)
             // Back to the start of the lines whenever it shows from there.
             if right <= room { a.repos[n].aside = 0.0 } else if left < a.repos[n].aside || right > a.repos[n].aside + room { a.repos[n].aside = std.num.clamp(right + 40.0 - room, 0.0, a.repos[n].most_aside(a.cell_w, view_w)) }

@@ -313,12 +313,22 @@ fn App.folder_of(a: App, thread: str) -> str {
     if a.is_folder(dir) { dir } else if a.has_repo { a.dir.clone() } else if a.runs_far(thread) { far_repo(thread) } else { dir }
 }
 
+/// The folder whose files an @ names: that of the thread, or else that of a repo beside it.
+fn App.mention_dir(a: App, thread: str) -> str {
+    let own = a.folder_of(thread)
+    if !own.is_empty() { return own }
+    let .Some(i) = a.world.thread_ix(thread) else { return "" }
+    if a.runs_far(thread) { return "" }
+    for t in a.world.things { if t.kind == "repo" && t.workspace == a.world.threads[i].workspace && !t.path.is_empty() { return repo_of(a, t) } }
+    if a.has_repo { a.dir.clone() } else { "" }
+}
+
 /// The files to choose from while an @ is typed in the message box of a thread.
 pub fn App.mentions(a: App, thread: str) -> Vec<str> {
     let .Some(c) = a.chat_ix(thread) else { return [] }
     let .Some((at, query)) = mention_at(a.chats[c].draft) else { return [] }
     if a.chats[c].at_off == .Some(at) || a.wants_secret(thread) { return [] }
-    let dir = a.folder_of(thread)
+    let dir = a.mention_dir(thread)
     for x in a.listings { if x.repo == dir { return best_paths(x.paths, query, PATHS_MOST) } }
     []
 }
@@ -326,8 +336,8 @@ pub fn App.mentions(a: App, thread: str) -> Vec<str> {
 /// Asks for the files of the folder once an @ needs them, and again when that was a while ago.
 fn App.want_paths(mut a: App, thread: str) {
     let .Some(c) = a.chat_ix(thread) else { return }
-    if mention_at(a.chats[c].draft) is .None { a.chats[c].at_off = .None; a.chats[c].at_row = 0; return }
-    let repo = a.folder_of(thread)
+    if mention_at(a.chats[c].draft) is .None { a.chats[c].at_off = .None; a.chats[c].at_row = 0; if slash_at(a.chats[c].draft) is .None { a.chats[c].slash_off = false }; return }
+    let repo = a.mention_dir(thread)
     if repo.is_empty() { return }
     let i = a.listings.find_index({ x => x.repo == repo }) ?? a.listings.len()
     if i == a.listings.len() { a.listings.push(Listing { repo: repo.clone() }) } else if a.now < a.listings[i].at + 10_000 { return }

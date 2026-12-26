@@ -322,7 +322,7 @@ test "the pickers change how a thread runs" {
     let more: Vec<Choice> = []
     picker_rows(a, mac, .Model, mut more)
     let off = more.find_index({ r => r.label == "Antigravity" }) ?? 99
-    assert more[off].msg is .None && more[off].note == "Signed out on MacBook Air"
+    assert more[off].msg is .None && more[off + 1].msg is .None && more[off + 1].label == "Signed out on MacBook Air"
     // A Core without a catalog still has something to pick.
     a.world.catalog = []
     assert a.offers("linux-box").len() == 4 && a.efforts(Thread { model: "opus", ..s }) == ["low", "medium", "high", "max"]

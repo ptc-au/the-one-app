@@ -383,7 +383,7 @@ test "a model goes by its name, whichever id it was kept under" {
     for n in 0..a.world.catalog.len() { a.world.catalog[n].models.push(Model { id: "h45", title: "Claude Haiku 4.5", efforts: ["low"] }) }
     assert label_of(mut a, "claude-haiku-4-5") == "Claude Haiku 4.5" && a.efforts(a.world.threads[i]) == ["low"]
     let rows = menu_rows(a, Menu { kind: .Model, group: 1, thread: "s3" }, a.areas[a.at].panes()[0])
-    assert [x.label.clone() for x in rows if x.on] == ["Claude Code", "Claude Haiku 4.5", "Default"] && rows.find_index({ x => x.label == "Default (Claude Opus 5.6)" }) is .Some(_)
+    assert [x.label.clone() for x in rows if x.on] == ["Claude Code", "Claude Haiku 4.5"] && rows.find_index({ x => x.label == "Default (Claude Opus 5.6)" }) is .Some(_)
     assert label_of(mut a, "gpt-5.2-codex") == "gpt-5.2-codex" && label_of(mut a, "") == "Claude Code"
 }
 

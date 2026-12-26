@@ -9,7 +9,12 @@ namespace one.cli
 struct Peer { device_id: str, sign_key: str, box_key: str }
 
 @derive(std.Json)
-struct TrustFile { peers: Vec<Peer>, trusted_publishers: Vec<str>, grants: Vec<one.core.device_link.DeviceGrant> }
+struct TrustFile {
+    peers: Vec<Peer>, trusted_publishers: Vec<str>, grants: Vec<one.core.device_link.DeviceGrant>
+    /// Whose instructions and skills agents here follow, on top of this person's own and the network owner's. Unlike a
+    /// publisher, nobody in here gets to run programs.
+    instruction_signers: Vec<str> = []
+}
 
 /// `policy.json`, for people to edit.
 @derive(std.Json)
@@ -44,7 +49,7 @@ priv const MAX_SKEW_MS: i64 = 120_000
 
 struct Device {
     dir: str, helpers_dir: str, keys: Keys
-    peers: Vec<Peer>, trust: one.core.device_link.DeviceTrustConfig
+    peers: Vec<Peer>, trust: one.core.device_link.DeviceTrustConfig, instruction_signers: Vec<str>
     policy: one.core.device_link.HostPolicy
     /// `thread_roots` from policy.json, and the home folder.
     thread_roots: Vec<str>, home: str, data_home: str
@@ -162,7 +167,7 @@ fn Device.open(dir: str, helpers_dir: str) -> Device needs { std.sys.Env, std.sy
     let policy = read_policy(dir)? ?? fail Failure { message: "can't read ${POLICY_FILE}" }
     let owner = owner_key(dir, keys)?
     Device {
-        dir: dir.clone(), helpers_dir: helpers_dir.clone(), thread_roots: policy.thread_roots, home: std.sys.Env.var("HOME") ?? "", data_home: data_home(), name: "", keys, peers: trust.peers
+        dir: dir.clone(), helpers_dir: helpers_dir.clone(), thread_roots: policy.thread_roots, home: std.sys.Env.var("HOME") ?? "", data_home: data_home(), name: "", keys, peers: trust.peers, instruction_signers: trust.instruction_signers
         trust: one.core.device_link.DeviceTrustConfig { device_id: "", owner_pub_key: owner, trusted_publishers: trust.trusted_publishers, grants: trust.grants }
         policy: one.core.device_link.HostPolicy { programs: policy.programs, roots: policy.roots, worktree_dir: work }, shell_user: "", policy_at
         replay: load<one.core.device_link.ReplayGuard>(dir, REPLAY_FILE)? ?? one.core.device_link.ReplayGuard.new(MAX_AGE_MS, MAX_SKEW_MS)
@@ -231,6 +236,15 @@ fn trust_peer(dir: str, peer: Peer) needs { std.sys.Fs } fails { Failure } {
     let trust = open_trust(dir)?
     trust.peers.retain { p => p.device_id != peer.device_id }
     trust.peers.push(peer.clone())
+    save(dir, TRUST_FILE, trust)?
+}
+
+/// Lets agents here follow the instructions and skills that this key signs.
+fn trust_instructions(dir: str, sign_key: str) needs { std.sys.Fs } fails { Failure } {
+    if !is_key(sign_key) { fail Failure { message: "a signing key is 64 hex digits" } }
+    make_private_dir(dir)?
+    let trust = open_trust(dir)?
+    if !trust.instruction_signers.contains(sign_key) { trust.instruction_signers.push(sign_key.clone()) }
     save(dir, TRUST_FILE, trust)?
 }
 

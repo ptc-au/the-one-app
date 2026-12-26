@@ -86,7 +86,7 @@ const COAST_DRAG: f32 = 2.0134
 /// How many sheets are on each other, and how many pages. A thread that starts is a page already, which the thread
 /// itself takes the place of.
 @derive(Copy) struct Depth { sheets: u64, pages: u64 }
-fn App.depth(a: App) -> Depth { Depth { sheets: if a.sheet == .Closed { 0 } else if a.from_new() { 2 } else { 1 }, pages: a.trail.len() + (if a.starting { 1u64 } else { 0u64 }) } }
+fn App.depth(a: App) -> Depth { Depth { sheets: if a.sheet == .Closed { 0 } else if a.below() != .Closed { 2 } else { 1 }, pages: a.trail.len() + (if a.starting { 1u64 } else { 0u64 }) } }
 
 /// Which way the pages move from `was` to what is open now, or 0. A sheet lies over the pages, so it goes first.
 fn App.way_from(a: App, was: Depth) -> u32 {
@@ -206,7 +206,7 @@ fn Phone.let_up(mut p: Phone, host: u64, typing: Field) needs { ui.WindowHost } 
 
 /// Scrolls a page until the field that is typed in shows. A search stands over its list, and so does a composer under its conversation.
 fn Phone.show_field(mut p: Phone) -> bool {
-    if p.app.typing == .Search || (p.app.sheet == .Closed && p.app.here() == .Thread) { return false }
+    if p.app.typing.seeks() || (p.app.sheet == .Closed && p.app.here() == .Thread) { return false }
     let .Some(at) = p.surface.window.surface(FIELD_SLOT) else { return false }
     let .Some(i) = p.talk() else { return false }
     let (top, end) = (at.rect.y, at.rect.y + at.rect.h)
@@ -599,7 +599,7 @@ fn Phone.requests(mut p: Phone) -> u32 {
 fn Phone.place_field(mut p: Phone) {
     if p.app.typing == .Nothing { p.field_open = false; return }
     let text = p.app.typed()
-    let which = match p.app.typing { .Draft => p.app.thread.clone(), .Secret => "?${p.app.secret_for}", .Name => "name", .Prompt => "prompt", .Reply => "${p.app.reply.card}#${p.app.reply.step}", .Person => "person", .Space => "space", .Server => "server", .Token => "token", .JoinName => "join-name", .JoinEmail => "join-email", _ => "search" }
+    let which = match p.app.typing { .Draft => p.app.thread.clone(), .Secret => "?${p.app.secret_for}", .Name => "name", .Prompt => "prompt", .Reply => "${p.app.reply.card}#${p.app.reply.step}", .Person => "person", .Space => "space", .Server => "server", .Token => "token", .JoinName => "join-name", .JoinEmail => "join-email", .Find => "find", _ => "search" }
     if p.field_open && p.field_for == which && p.field_text == text { return }
     p.field_open = true
     p.field_id += 1
@@ -681,7 +681,7 @@ pub fn phone_field(handle: u64, mut out: [u8]) -> u64 {
     let .Some(p) = std.hot.try_box_take<Phone>(handle) else { return 0 }
     let n: u64 = 0
     if p.field_open && p.calm == 0 {
-        let (kind, label) = match p.app.typing { .Secret => ("secret", "Secret value"), .Name => ("line", "Thread name"), .Search => ("search", "Search"), .Reply => ("line", "Your own answer"), .Person => ("name", "Add a person or group"), .Space => ("line", p.app.name_hint()), .Server => ("url", "Server URL"), .Token => ("secret", "Token"), .JoinName => ("person", "Your name"), .JoinEmail => ("email", "Your email address"), .Prompt => ("text", "First message"), _ => ("text", "Message") }
+        let (kind, label) = match p.app.typing { .Secret => ("secret", "Secret value"), .Name => ("line", "Thread name"), .Search => ("search", "Search"), .Find => ("search", if p.app.sheet == .Models { "Search models" } else { "Search Spaces and folders" }), .Reply => ("line", "Your own answer"), .Person => ("name", "Add a person or group"), .Space => ("line", p.app.name_hint()), .Server => ("url", "Server URL"), .Token => ("secret", "Token"), .JoinName => ("person", "Your name"), .JoinEmail => ("email", "Your email address"), .Prompt => ("text", "First message"), _ => ("text", "Message") }
         if p.surface.window.surface(FIELD_SLOT) is .Some(at) { n = give("{\"id\":${p.field_id},\"kind\":\"$kind\",\"label\":\"$label\",\"x\":${at.rect.x},\"y\":${at.rect.y},\"w\":${at.rect.w},\"h\":${at.rect.h}}", mut out) }
     }
     std.hot.box_put<Phone>(handle, move p)

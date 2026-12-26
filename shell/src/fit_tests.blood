@@ -145,10 +145,9 @@ test "an agent that lists its own default gets no second one" {
     for id in ["", "default"] {
         a.world.catalog = [Offer { device: "", driver: driver.clone(), title: "Claude Code", ready: true, problem: "", modes: [], models: [Model { id: id.clone(), title: "Default", efforts: ["low", "high"] }, Model { id: "big", title: "Big", efforts: ["max"] }] }]
         let rows = menu_rows(a, Menu { kind: .Model, group: 1, thread: "s1" }, a.areas[a.at].panes()[0])
-        // The effort has a default of its own, further down.
-        let models = rows.find_index({ x => x.label == "Effort" }) ?? 0
-        let usual = [x.on for x in rows[0..models].to_vec() if lower(x.label) == "default"]
+        let usual = [x.on for x in rows if lower(x.label) == "default"]
         assert usual == [true]
+        rows = menu_rows(a, Menu { kind: .Effort, group: 1, thread: "s1" }, a.areas[a.at].panes()[0])
         assert rows.find_index({ x => x.label == "High" }) is .Some(_) && rows.find_index({ x => x.label == "Max" }) is .None
     }
 }

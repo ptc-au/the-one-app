@@ -82,9 +82,7 @@ fn App.arrive(mut a: App) {
     let id = a.areas[a.at].owner.clone()
     a.workspace = a.home_of(id)
     if !a.shows(a.workspace, a.space) { a.space = a.space_of(a.workspace) }
-    let folded: Vec<str> = []
-    for x in a.folded { if x == id || !a.world.inside(a.workspace, x) { folded.push(x.clone()) } }
-    a.folded = move folded
+    a.follow_way()
 }
 
 /// Shows something without a row in an area of its own, and goes there.
@@ -384,15 +382,41 @@ pub fn App.clearable(a: App) -> Vec<str> {
     out
 }
 
+/// The loose rows that "Clear" closes with it: pages that are done loading and terminals that nothing happens in. One that has
+/// something beside it, or something that isn't saved, stays.
+pub fn App.clearable_loose(a: App) -> Vec<str> {
+    let out: Vec<str> = []
+    for n in 0..a.areas.len() {
+        if !a.is_loose_row(n) || !a.shows(a.areas[n].workspace, a.space) || a.areas[n].panes().len() != 1 { continue }
+        let idle = match a.areas[n].current() {
+            .Some(view) => match view {
+                .Web { key } => a.web_ix(key) is .Some(i) && !a.web[i].loading && !a.web[i].closing && a.web[i].dialog is .None
+                .Terminal { id } => a.term_ix(id) is .Some(i) && a.terms[i].idle
+                .Diff { repo } => !(a.repo_ix(repo) is .Some(i) && (a.repos[i].is_dirty() || a.repos[i].committing || a.repos[i].pushing || a.repos[i].pulling || !a.repos[i].message.trim().is_empty()))
+                _ => false
+            }
+            .None => false
+        }
+        if idle { out.push(a.areas[n].owner.clone()) }
+    }
+    out
+}
 fn App.clear_today(mut a: App) {
     let ids = a.clearable()
-    if ids.is_empty() { return }
+    let loose = a.clearable_loose()
+    if ids.is_empty() && loose.is_empty() { return }
     let here = a.areas[a.at].owner.clone()
-    if ids.contains(here) && a.areas[a.at].panes().len() == 1 {
-        a.trail.retain({ x => !ids.contains(x) })
+    if (ids.contains(here) && a.areas[a.at].panes().len() == 1) || loose.contains(here) {
+        a.trail.retain({ x => !ids.contains(x) && !loose.contains(x) })
         a.step_back()
     }
-    a.undo = .Some(Undo { id: a.space.clone(), title: counted(ids.len(), "item", "items"), until: a.now + UNDO_MS, kind: TODAY, ids: move ids })
+    let back = a.areas[a.at].owner.clone()
+    let areas = [x.clone() for x in a.areas if loose.contains(x.owner) && x.owner != back]
+    a.areas.retain({ x => !loose.contains(x.owner) || x.owner == back })
+    a.at = a.area_ix(back) ?? 0
+    let asks = !ids.is_empty()
+    a.undo = .Some(Undo { id: a.space.clone(), title: counted(ids.len() + areas.len(), "item", "items"), until: a.now + UNDO_MS, kind: TODAY, ids: move ids, areas })
+    if !asks { return }
     let id = a.space.clone()
     a.core("workspace.clear_today", id, "")
 }
@@ -403,7 +427,7 @@ pub const TODAY: str = "today"
 pub fn App.cleared(mut a: App, ids: Vec<str>) {
     let .Some(u) = a.undo else { return }
     if u.kind != TODAY { return }
-    a.undo = if ids.is_empty() { .None } else { .Some(Undo { title: counted(ids.len(), "item", "items"), ids: ids.clone(), ..u.clone() }) }
+    a.undo = if ids.is_empty() && u.areas.is_empty() { .None } else { .Some(Undo { title: counted(ids.len() + u.areas.len(), "item", "items"), ids: ids.clone(), ..u.clone() }) }
 }
 
 // --- Pins ---

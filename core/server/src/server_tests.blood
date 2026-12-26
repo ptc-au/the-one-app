@@ -763,13 +763,19 @@ test "a new network opens on a working board and a conversation, and stays as it
                 let reply = get("/api/shell/snapshot", owner)
                 let snap = reply.json
                 let own = id_of(find(snap, "workspaces", "name", "Kim"))
-                for (group, type_id, name) in [("Agent Board", "server-service", "Agent Board"), ("Google", "server-service", "Gmail"), ("Google", "server-encrypted", "Google account"), ("Apple", "device-service", "iMessage"), ("Apple", "device-service", "Apple Reminders")] {
+                for (group, type_id, name) in [("Agent Board", "server-service", "Agent Board"), ("Google", "server-service", "Gmail service"), ("Google", "link", "Gmail"), ("Google", "widget", "Gmail widget"), ("Agent Board", "widget", "Agent Board widget"), ("Google", "server-encrypted", "Google account"), ("Apple", "device-service", "iMessage"), ("Apple", "device-service", "Apple Reminders")] {
                     let found = [w.clone() for w in list_in(snap, "workspaces") if text_at(w, "name") == .Some(group.clone())]
                     assert found.len() == 1 && text_at(found[0], "parent") == .Some(own.clone()) && bool_at(found[0], "private") == .Some(false)
                     let inside = [t.clone() for t in list_in(snap, "things") if text_at(t, "type") == .Some(type_id.clone()) && text_at(t, "name") == .Some(name.clone()) && text_at(t, "workspace") == .Some(id_of(found[0]))]
                     assert inside.len() == 1
                 }
-                for name in ["Gmail", "Google Calendar", "Google Drive"] {
+                // No two rows of a folder look the same.
+                let rows = ["${text_or(t, "workspace", "")} ${text_or(t, "name", "")}" for t in list_in(snap, "things")]
+                rows.sort()
+                for i in 1..rows.len() { assert rows[i] != rows[i - 1] }
+                // Its new name leaves a service's tools as they were.
+                assert tools_seen(owner).contains("\"agent_board_task_create\"") && tools_seen(owner).contains("\"gmail_search\"") && !tools_seen(owner).contains("gmail_service")
+                for name in ["Gmail service", "Google Calendar service", "Google Drive service"] {
                     let services = [t.clone() for t in list_in(snap, "things") if text_at(t, "type") == .Some("server-service") && text_at(t, "name") == .Some(name.clone())]
                     let to = app.with_core(|mut c: Core| -> str { match c.connection(id_of(services[0]), "account")? { .Some(l) => l.to_thing.clone(), .None => "" } })?
                     assert to == id_of(find(snap, "things", "name", "Google account"))
@@ -802,7 +808,7 @@ test "a new network opens on a working board and a conversation, and stays as it
                 let task = id_of(object_of(raw_at(made.json, "result", "{}")))
                 let claim = object_of(raw_at(post("/api/rpc", owner, "{\"tool\":\"agent_board_task_claim\",\"input\":{}}").json, "result", "{}"))
                 assert post("/api/rpc", owner, "{\"tool\":\"agent_board_task_block\",\"input\":{\"id\":${quoted(task)},\"epoch\":${int_at(claim, "epoch") ?? 0},\"token\":${quoted(text_or(claim, "token", ""))},\"note\":\"Which one?\"}}").status == 200
-                let widget = find(get("/api/shell/snapshot", owner).json, "widgets", "title", "Agent Board")
+                let widget = find(get("/api/shell/snapshot", owner).json, "widgets", "title", "Agent Board widget")
                 assert raw_at(widget, "layout", "").contains("1 waiting for an answer")
                 let tapped = post("/api/shell/action", owner, "{\"action\":\"widget.action\",\"id\":${quoted(id_of(widget))},\"tap\":${quoted("open:${task}")}}")
                 assert tapped.status == 200
@@ -1331,6 +1337,58 @@ test "a device that says nothing is given up on, and answers only count once and
         p.open("r2", "d1")
         assert p.take("r2", true) is .None
         assert (try p.keep("r2", "d1", DeviceAnswer { ok: true, text: "1" })) is .Err(_)
+    }
+}
+
+/// What the snapshot says of a signed Thing for this person.
+priv fn note_of(token: str, id: str) -> str needs { http.App } { text_or(find(snap(token), "things", "id", id), "signature_note", "?") }
+
+test "a signed Thing says why agents don't follow it, and who signed it" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let ptc = id_of(find(snap(owner), "workspaces", "name", "ptc"))
+                let (lee, vi) = (join(owner, ptc, "admin", "lee@example.com"), join(owner, ptc, "viewer", "vi@example.com"))
+                let (own_key, lee_key) = (one.core.crypto.sign_keypair(), one.core.crypto.sign_keypair())
+                let own_mac = enroll_test_device(owner, "Mac", own_key)
+                for mac in [own_mac.clone(), enroll_test_device(lee, "Lee's", lee_key)] { assert approve(owner, mac) == 200 }
+                for (type_id, name, more) in [("agents-md", "AGENTS.md", ""), ("agent-skill", "tidy", ",\"name\":\"tidy\",\"description\":\"Tidies up\",\"files\":[]")] {
+                    let id = make(owner, ptc, type_id, name, "")
+                    assert note_of(owner, id).is_empty() && note_of(lee, id).is_empty()
+                    let payload = object_of("{\"type\":${quoted(type_id)},\"thing_id\":${quoted(id)},\"text\":\"Be kind\"${more}}")
+                    // The network owner's counts for everyone.
+                    assert act(owner, "thing.save", id, "\"toml\":${quoted(new_config(object_of(signed_config(own_key, payload)?))?.config_toml)}").status == 200
+                    for who in [owner.clone(), lee.clone(), vi.clone()] { assert note_of(who, id).is_empty() }
+                    assert bool_at(get("/api/things/${id}", lee).json, "signer_is_owner") == .Some(true)
+
+                    // Another admin's only counts for that admin, until someone trusts the key on their own computer.
+                    test_sleep(2)
+                    assert act(lee, "thing.save", id, "\"toml\":${quoted(new_config(object_of(signed_config(lee_key, payload)?))?.config_toml)}").status == 200
+                    assert note_of(lee, id).is_empty()
+                    for who in [owner.clone(), vi.clone()] { assert note_of(who, id).starts_with("Not active on your computers: signed by lee,") && note_of(who, id).contains("trust-instructions ${lee_key.public_hex()}'") }
+                    let shown = get("/api/things/${id}", owner).json
+                    assert text_at(shown, "signer_name") == .Some("lee") && bool_at(shown, "signer_is_owner") == .Some(false) && !text_or(shown, "signer_id", "").is_empty()
+
+                    assert act(owner, "share.set", ptc, "\"name\":\"lee@example.com\",\"role\":\"editor\"").status == 200
+                    for who in [owner.clone(), lee.clone(), vi.clone()] { assert note_of(who, id) == "Not active: signed by someone who is no longer an admin here. Save again to activate." }
+                    assert text_at(get("/api/things/${id}", owner).json, "signer_id") is .None
+                    assert act(owner, "share.set", ptc, "\"name\":\"lee@example.com\",\"role\":\"admin\"").status == 200
+                    assert note_of(lee, id).is_empty()
+                    test_sleep(2)
+                    assert act(owner, "thing.save", id, "\"toml\":${quoted(new_config(object_of(signed_config(own_key, payload)?))?.config_toml)}").status == 200
+                }
+                // Only these have it.
+                let link = make(owner, ptc, "link", "Docs", "")
+                assert note_of(owner, link) == "?"
+                assert act(owner, "grant.revoke", own_mac, "").status == 200
+                for type_id in ["agents-md", "agent-skill"] { assert text_or(find(snap(owner), "things", "type", type_id), "signature_note", "").starts_with("Not active: signed on a computer that isn't approved here") }
+            }
+        }
     }
 }
 
@@ -2539,7 +2597,7 @@ priv fn second_counter(root: str, things: str, s: Counters) -> (str, str, i64) n
     defer AppServer.close(move app)
     let owner = owner_token(root)?
     assert state_of(app, s.service)? == ("Counter", counter_service("two"), 2)
-    assert state_of(app, s.widget)? == ("Counter", counter_widget("two"), 2)
+    assert state_of(app, s.widget)? == ("Counter widget", counter_widget("two"), 2)
     assert state_of(app, s.mine)? == s.mine_was
     assert state_of(app, s.my_widget)? == s.my_widget_was
     assert secret_in(app, s.secret)? == s.value
@@ -3060,6 +3118,50 @@ test "a file that was just made is empty, and an agent and its person can write 
                     assert over_mcp(token, "file_write", first).contains("\"isError\":true")
                     assert int_at(mcp_result(token, "file_write", "{\"thing_id\":${file},\"text\":\"MANGO\",\"revision\":${saved}}"), "revision") == .Some(saved + 1)
                 }
+            }
+        }
+    }
+}
+
+test "agents get the tools for files before there is one, and a new file can start with a text" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let ptc = id_of(find(snap(owner), "workspaces", "name", "ptc"))
+                assert !list_in(snap(owner), "things").any({ t => text_at(t, "type") == .Some("file") })
+                let agent = agent_in(owner, id_of(act(owner, "thread.new", ptc, "").json))
+                let watcher = agent_in(join(owner, ptc, "viewer", "vi@example.com"), id_of(act(owner, "thread.new", ptc, "").json))
+                for tool in ["file_read", "file_write"] { assert tools_seen(agent).contains("\"${tool}\"") && tools_seen(owner).contains("\"${tool}\"") }
+                assert !tools_seen(watcher).contains("\"file_write\"")
+
+                let start = "{\"workspace\":${quoted(ptc)},\"type\":\"file\",\"name\":"
+                let said = "# Plan\nPINEAPPLE \"ü\"\n"
+                let made = [
+                    mcp_result(agent, "thing_create", "${start}\"a.md\",\"config\":{\"text\":${quoted(said)}}}"),
+                    mcp_result(agent, "thing_create", "${start}\"b.md\",\"toml\":${quoted("text = ${quoted(said)}")}}"),
+                    post("/api/things", owner, "${start}\"c.md\",\"config\":{\"text\":${quoted(said)}}}").json,
+                    act(owner, "thing.new", ptc, "\"type\":\"file\",\"name\":\"d.md\",\"config\":{\"text\":${quoted(said)}}").json,
+                ]
+                for m in made {
+                    let read = mcp_result(agent, "file_read", "{\"thing_id\":${quoted(id_of(m))}}")
+                    assert text_at(read, "text") == .Some(said.clone()) && text_at(read, "mime") == .Some("text/markdown")
+                    // It's only where the file's tools keep it.
+                    assert !toml_of(owner, id_of(m)).contains("PINEAPPLE")
+                    let row = find(snap(owner), "things", "id", id_of(m))
+                    assert int_at(row, "size") == .Some(said.len().to_i64()) && int_at(row, "revision") == int_at(read, "revision")
+                }
+                // What can't be saved leaves nothing behind.
+                let count = list_in(snap(owner), "things").len()
+                for more in ["\"config\":{\"text\":5}", "\"config\":[]", "\"config\":{},\"toml\":\"\""] { assert post("/api/things", owner, "${start}\"x\",${more}}").status == 400 }
+                assert list_in(snap(owner), "things").len() == count
+                // A type with a place for text in its config keeps it there.
+                let note = act(owner, "thing.new", ptc, "\"type\":\"link\",\"name\":\"L\",\"config\":{\"text\":\"hi\"}").json
+                assert toml_of(owner, id_of(note)).contains("hi")
             }
         }
     }

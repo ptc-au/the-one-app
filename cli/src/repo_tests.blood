@@ -177,6 +177,133 @@ priv fn distance(mut w: Work, d: Device, cwd: str) -> str needs { Hands } fails 
     "${int_at(said, "ahead")} ${int_at(said, "behind")} ${bool_at(said, "has_upstream")}"
 }
 
+/// The last commits as `<subject> <ahead>`.
+priv fn commits_of(mut w: Work, d: Device, cwd: str) -> Vec<str> needs { Hands } fails { Failure } {
+    ["${text_at(c, "subject")} ${bool_at(c, "ahead")}" for c in items_at(parse_json(w.run_request(d, ask_repo("repo.commits", cwd, "")?)?, "commits")?, "commits")]
+}
+
+test "the last commits are listed, with those that aren't pushed yet" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, one.core.crypto.Sodium } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (d, app) = (repo_device(tmp.path())?, "${tmp.path()}/code/app")
+        let w = Work.new()
+        defer Work.stop(move w)
+        let commit: str = "git -c core.hooksPath=/dev/null commit -q"
+        // No remote has any of them yet.
+        assert commits_of(mut w, d, app)? == ["first true"]
+        sh(app, "git push -q -u origin main && ${commit} --allow-empty -m 'a \"b\" ü' && ${commit} --allow-empty -m three")?
+        assert commits_of(mut w, d, "${app}/src")? == ["three true", "a \"b\" ü true", "first false"]
+        let last = items_at(parse_json(w.run_request(d, ask_repo("repo.commits", app, "")?)?, "commits")?, "commits")[0].clone()
+        sh(app, "test \"$$(git rev-parse HEAD)\" = ${text_at(last, "full_sha")} && test \"$$(git rev-parse --short HEAD)\" = ${text_at(last, "sha")}")?
+        assert text_at(last, "author") == "Kim" && text_at(last, "when").ends_with("ago")
+        // A branch without an upstream, and none at all, go by what any remote has.
+        sh(app, "git switch -q -c side")?
+        assert commits_of(mut w, d, app)? == ["three true", "a \"b\" ü true", "first false"]
+        sh(app, "git switch -q --detach && for n in $$(seq 40); do ${commit} --allow-empty -m $$n; done")?
+        let many = commits_of(mut w, d, app)?
+        assert many.len() == 30 && many[0] == "40 true"
+        sh("${tmp.path()}/code", "git init -q -b dev empty")?
+        assert w.run_request(d, ask_repo("repo.commits", "${tmp.path()}/code/empty", "")?)? == "{\"ok\":true,\"commits\":[]}"
+    }
+}
+
+priv fn commit_shown(mut w: Work, d: Device, cwd: str, rev: str) -> std.json.Value needs { Hands } fails { Failure, std.sys.IoError, std.Malformed } {
+    sh(cwd, "git rev-parse ${rev} > ../../sha.txt")?
+    parse_json(w.run_request(d, ask_repo("repo.show", cwd, "\"sha\":${quoted(std.sys.Fs.read_text(std.path.join(cwd, "../../sha.txt"))?.trim())}")?)?, "commit")?
+}
+
+/// Each file as `<path> +<added> -<removed>`.
+priv fn files_in(shown: std.json.Value) -> Vec<str> { ["${text_at(f, "path")} +${int_at(f, "added")} -${int_at(f, "removed")}" for f in items_at(shown, "files")] }
+
+test "a commit shows its files, whatever they are called and however many there are" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, one.core.crypto.Sodium } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (d, app) = (repo_device(tmp.path())?, "${tmp.path()}/code/app")
+        let w = Work.new()
+        defer Work.stop(move w)
+        let commit: str = "git -c core.hooksPath=/dev/null commit -q"
+        let first = commit_shown(mut w, d, app, "HEAD")?
+        assert bool_at(first, "ok") && text_at(first, "subject") == "first" && text_at(first, "full_sha").len() == 40 && files_in(first) == [".gitignore +1 -0", "src/a.txt +1 -0"]
+        assert text_at(items_at(first, "files")[1], "diff").contains("@@ -0,0 +1 @@\n+one")
+
+        sh(app, "git mv src/a.txt 'src/z é.txt' && printf 'x\n--- a\ndiff --git a/n b/n\n' > 'b	c' && git add -A && ${commit} -m many && rm src/env && echo now > src/env && git add src/env && ${commit} -m kind")?
+        let many = commit_shown(mut w, d, app, "HEAD~1")?
+        let names = files_in(many)
+        assert names.contains("b\tc +3 -0") && names.contains("src/z é.txt +1 -0") && names.contains("src/bin +0 -0") && names.contains("src/b ü.txt +1 -0")
+        for f in items_at(many, "files") {
+            assert !bool_at(f, "is_cut") && text_at(f, "diff").starts_with("diff --git ")
+            if text_at(f, "path") == "b\tc" { assert text_at(f, "diff").contains("+--- a\n+diff --git a/n b/n") }
+            if text_at(f, "path") == "src/z é.txt" { assert text_at(f, "diff").contains("rename from src/a.txt") && text_at(f, "diff").contains("+two") }
+        }
+        // A link that became a file is one file.
+        let kind = commit_shown(mut w, d, app, "HEAD")?
+        assert files_in(kind) == ["src/env +1 -1"] && text_at(items_at(kind, "files")[0], "diff").split("diff --git ").len() == 3
+
+        // A merge shows what it brought in, and one without changes shows no files.
+        sh(app, "git switch -q -c side HEAD~1 && echo s > side && git add side && ${commit} -m side && git switch -q main && git merge -q --no-edit side && ${commit} --allow-empty -m none")?
+        assert files_in(commit_shown(mut w, d, app, "HEAD~1")?) == ["side +1 -0"] && files_in(commit_shown(mut w, d, app, "HEAD")?).is_empty()
+
+        // Large files keep their numbers and lose their lines, and so does everything once git has far too much to say.
+        sh(app, "seq 100000 > large && echo small > small && git add -A && ${commit} -m large && yes 'a long line of text in a big file' | head -n 700000 > huge && echo more > small && git add -A && ${commit} -m huge")?
+        let large = commit_shown(mut w, d, app, "HEAD~1")?
+        assert files_in(large) == ["large +100000 -0", "small +1 -0"]
+        assert [bool_at(f, "is_cut") for f in items_at(large, "files")] == [true, false] && text_at(items_at(large, "files")[0], "diff").is_empty()
+        let huge = commit_shown(mut w, d, app, "HEAD")?
+        assert files_in(huge) == ["huge +700000 -0", "small +1 -1"] && items_at(huge, "files").all({ f => bool_at(f, "is_cut") })
+        sh(app, "mkdir lots && for n in $$(seq 600); do echo $$n > lots/$$n; done && git add -A && ${commit} -m lots")?
+        let lots = commit_shown(mut w, d, app, "HEAD")?
+        assert items_at(lots, "files").len() == 500 && bool_at(lots, "is_cut") && !bool_at(huge, "is_cut")
+
+        for bad in ["", "HEAD", "main", "--output=x", "abc", "0123456;id", "0123456..1234567", "0123456789abcdef0123456789abcdef01234567"] {
+            assert !refusal(try w.run_request(d, ask_repo("repo.show", app, "\"sha\":${quoted(bad)}")?)).starts_with("it ran")
+        }
+        // The id of a file isn't one of a commit.
+        sh(app, "git rev-parse HEAD:small > ../../sha.txt && ! test -e x && ! test -e ran")?
+        assert !refusal(try w.run_request(d, ask_repo("repo.show", app, "\"sha\":${quoted(std.sys.Fs.read_text("${tmp.path()}/sha.txt")?.trim())}")?)).starts_with("it ran")
+    }
+}
+
+test "a branch that only a remote has is listed, and switching makes one here that follows it" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, one.core.crypto.Sodium } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (d, app) = (repo_device(tmp.path())?, "${tmp.path()}/code/app")
+        let w = Work.new()
+        defer Work.stop(move w)
+        let commit: str = "git -c core.hooksPath=/dev/null commit -q"
+        sh(app, "git push -q -u origin main && git branch fix/a && git branch fix/b && git branch fix/c && git push -q origin fix/a fix/b fix/c && git branch -q -D fix/a fix/b && git remote set-head origin main && git tag fix/b")?
+        let listed = parse_json(w.run_request(d, ask_repo("repo.branches", app, "")?)?, "branches")?
+        let (own, there) = ([v.as_str() ?? "" for v in items_at(listed, "branches")], [v.as_str() ?? "" for v in items_at(listed, "remote_branches")])
+        own.sort()
+        there.sort()
+        assert own == ["fix/c", "main"] && there == ["origin/fix/a", "origin/fix/b"]
+
+        assert w.run_request(d, ask_repo("repo.checkout", app, "\"branch\":\"origin/fix/a\"")?)? == "{\"ok\":true,\"branch\":\"fix/a\"}"
+        sh(app, "test \"$$(git rev-parse --abbrev-ref '@{u}')\" = origin/fix/a && grep -q two src/a.txt")?
+        // The name alone will do, and one that's here already is used as it is.
+        assert w.run_request(d, ask_repo("repo.checkout", app, "\"branch\":\"fix/b\"")?)?.contains("\"fix/b\"")
+        sh(app, "test \"$$(git rev-parse --symbolic-full-name '@{u}')\" = refs/remotes/origin/fix/b")?
+        for name in ["origin/fix/c", "origin/fix/c", "origin/main"] { assert w.run_request(d, ask_repo("repo.checkout", app, "\"branch\":${quoted(name)}")?)? == "{\"ok\":true,\"branch\":${quoted(name.strip_prefix("origin/") ?? "")}}" }
+        sh(app, "! git rev-parse -q --verify 'fix/c@{u}' 2>/dev/null")?
+        for name in ["origin/nope", "origin/HEAD"] { assert !refusal(try w.run_request(d, ask_repo("repo.checkout", app, "\"branch\":${quoted(name)}")?)).starts_with("it ran") }
+        // Two remotes have it, so the name alone doesn't say which.
+        sh(app, "git remote add other ../../hub.git && git push -q other HEAD:refs/heads/both && git fetch -q --all")?
+        assert refusal(try w.run_request(d, ask_repo("repo.checkout", app, "\"branch\":\"both\"")?)).contains("both")
+        assert w.run_request(d, ask_repo("repo.checkout", app, "\"branch\":\"other/both\"")?)?.contains("\"both\"")
+        assert branch_of(app) == "both"
+
+        // One that a worktree has checked out moves the thread there, by either name.
+        let made = text_at(parse_json(w.run_request(d, ask_repo("repo.worktree", app, "\"name\":\"t1\",\"branch\":\"fix/two\"")?)?, "worktree")?, "cwd")
+        sh(app, "git push -q origin fix/two")?
+        assert w.run_request(d, ask_repo("repo.checkout", app, "\"branch\":\"origin/fix/two\"")?)? == "{\"ok\":true,\"branch\":\"fix/two\",\"cwd\":${quoted(std.path.resolve(made)?)},\"switched_worktree\":true}"
+    }
+}
+
 test "branches are listed, switched and made, and a worktree goes away once it's safe" {
     provide { std.sys.Host, std.os.Libc, pty.PtySys, one.core.crypto.Sodium } {
         one.core.crypto.init()?

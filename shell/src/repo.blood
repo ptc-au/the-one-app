@@ -23,6 +23,9 @@ pub struct RepoAsk { repo: str, what: RepoWhat }
     NewWorktree { name: str }
     /// The branches of a checkout on another computer, which its changes don't come with.
     Branches
+    /// The last commits, and what one of them changed.
+    Commits
+    Show { sha: str }
     /// Deletes the folder of a worktree and keeps its branch. The answer has the folder of the repo itself as its `text`.
     RemoveWorktree
 }
@@ -31,8 +34,13 @@ pub struct RepoAsk { repo: str, what: RepoWhat }
 pub struct RepoSaid { repo: str, what: RepoWhat, problem: str = "", branch: str = "", branches: Vec<str> = [], files: Vec<FileDiff> = [], paths: Vec<str> = [], text: str = "", missing: bool = false, committed: bool = false
     /// Commits that weren't sent off yet, and ones that only the other side has.
     ahead: u64 = 0, behind: u64 = 0, has_upstream: bool = false
+    /// There is nowhere to send commits to.
+    is_alone: bool = false
     /// Whether the checkout is a worktree, and not the repo's own folder.
     is_worktree: bool = false
+    /// The branches of the other side that aren't here yet, such as `origin/fix`.
+    remotes: Vec<str> = []
+    commits: Vec<Commit> = []
 }
 
 const FAR: str = "thread:"
@@ -83,7 +91,7 @@ pub fn do_repo(move ask: RepoAsk) -> RepoSaid needs { std.sys.Process, std.sys.F
                 files.push(new_file(path, try { std.text.from_utf8_lossy(std.sys.Fs.read_regular_bounded_nofollow("$root/$path", FILE_BYTES)?.view_of()) } catch { std.sys.IoError { .. } => "" }))
             }
             let (ahead, behind, has_upstream) = ahead_of(root)
-            RepoSaid { files: move files, is_worktree: in_worktree(root), branch: branch_of(root), branches: branches_of(root), ahead, behind, has_upstream, ..none }
+            RepoSaid { files: move files, is_worktree: in_worktree(root), branch: branch_of(root), branches: branches_of(root), remotes: remotes_of(root), ahead, behind, has_upstream, is_alone: git(root, ["remote"]).trim().is_empty(), ..none }
         }
         .Files => RepoSaid { paths: [x.clone() for x in git(root, ["ls-files", "--cached", "--others", "--exclude-standard", "-z"]).split("\0") if !x.is_empty()], branch: branch_of(root), ..none }
         .Read { path } => {
@@ -109,7 +117,9 @@ pub fn do_repo(move ask: RepoAsk) -> RepoSaid needs { std.sys.Process, std.sys.F
         .Switch { branch } => {
             // Git refuses a branch that a worktree has, so the thread goes to that one.
             for t in trees_of(root) { if t.branch == .Some(branch.clone()) && t.path != root && is_there(t.path) { return RepoSaid { branch, text: same_place(t.path, dir), ..none } } }
-            let (ok, _, why) = run_git(root, ["switch", "--no-guess", "--quiet", branch], COMMIT_NS)
+            // One of the other side gets a branch of its own here, that goes on with it.
+            let far = !run_git(root, ["show-ref", "--verify", "--quiet", "refs/heads/$branch"]).0 && run_git(root, ["show-ref", "--verify", "--quiet", "refs/remotes/$branch"]).0
+            let (ok, _, why) = run_git(root, if far { ["switch", "--quiet", "--track", branch] } else { ["switch", "--no-guess", "--quiet", branch] }, COMMIT_NS)
             RepoSaid { problem: if ok { "" } else { "Still on ${branch_of(root)}. ${why.trim()}" }, branch: branch_of(root), ..none }
         }
         .NewBranch { name } => {
@@ -127,7 +137,9 @@ pub fn do_repo(move ask: RepoAsk) -> RepoSaid needs { std.sys.Process, std.sys.F
             RepoSaid { problem: if ok { "" } else { why.trim() }, text: if ok { to } else { "" }, ..none }
         }
         // The changes have them already.
-        .Branches => RepoSaid { branch: branch_of(root), branches: branches_of(root), is_worktree: in_worktree(root), ..none }
+        .Branches => RepoSaid { branch: branch_of(root), branches: branches_of(root), remotes: remotes_of(root), is_worktree: in_worktree(root), ..none }
+        .Commits => RepoSaid { branch: branch_of(root), commits: commits_of(root), ..none }
+        .Show { sha } => { let (files, problem) = show_commit(root, sha); RepoSaid { files, problem, ..none } }
         .RemoveWorktree => {
             let .Some(main) = trees_of(root).find({ t => t.is_main }) else { return RepoSaid { problem: "The repo of this worktree could not be found", ..none } }
             if !in_worktree(root) { return RepoSaid { problem: "This is the repo's own folder, so it stays", ..none } }
@@ -214,6 +226,11 @@ const BAD_BRANCH: str = "A branch can't have that name. Leave out spaces and mar
 /// The branches of a checkout, the ones used last first.
 const BRANCHES_MOST: str = "--count=60"
 fn branches_of(root: str) -> Vec<str> needs { std.sys.Process } { [x.clone() for x in git(root, ["for-each-ref", "--sort=-committerdate", BRANCHES_MOST.clone(), "--format=%(refname:short)", "refs/heads"]).split("\n") if !x.is_empty()] }
+/// The ones of the other side that have no branch of that name here.
+fn remotes_of(root: str) -> Vec<str> needs { std.sys.Process } { only_there([x.clone() for x in git(root, ["for-each-ref", "--sort=-committerdate", BRANCHES_MOST.clone(), "--format=%(refname:lstrip=2)", "refs/remotes"]).split("\n") if !x.is_empty()], branches_of(root)) }
+pub fn only_there(remotes: Vec<str>, branches: Vec<str>) -> Vec<str> {
+    [x.clone() for x in remotes if !x.ends_with("/HEAD") && x.contains("/") && !branches.contains(std.text.join(x.split("/")[1..].to_vec(), "/"))]
+}
 fn branch_of(root: str) -> str needs { std.sys.Process } { git(root, ["branch", "--show-current"]).trim() }
 
 /// What Core said about a checkout on another computer.
@@ -224,8 +241,10 @@ pub fn read_said(ask: RepoAsk, status: u64, text: str) -> RepoSaid {
     if ask.what is .Branches {
         let branch = text_at(v, "branch")
         let trees = each(v, "worktrees", |t| (text_at(t, "branch"), flag_at(t, "is_main")))
-        return RepoSaid { is_worktree: trees.any({ t => t.0 == branch && !t.1 }), branch, branches: words_at(v, "branches"), ..none }
+        return RepoSaid { is_worktree: trees.any({ t => t.0 == branch && !t.1 }), branch, remotes: only_there(words_at(v, "remote_branches"), words_at(v, "branches")), branches: words_at(v, "branches"), ..none }
     }
+    if ask.what is .Commits { return RepoSaid { commits: each(v, "commits", |c| Commit { sha: text_at(c, "sha"), full_sha: text_at(c, "full_sha"), subject: text_at(c, "subject"), author: text_at(c, "author"), when: text_at(c, "when"), ahead: flag_at(c, "ahead") }), ..none } }
+    if ask.what is .Show { .. } { return RepoSaid { files: files_said(v), ..none } }
     RepoSaid { branch: text_at(v, "branch"), files: parse_diff(text_at(v, "diff")), paths: words_at(v, "files"), text: text_at(v, if ask.what is .Read { .. } { "text" } else { "cwd" }), committed: ask.what is .Commit { .. }, ahead: count_at(v, "ahead"), behind: count_at(v, "behind"), has_upstream: flag_at(v, "has_upstream"), ..none }
 }
 
@@ -235,7 +254,7 @@ pub fn new_file(path: str, body: str) -> FileDiff {
     let binary = body.contains("\0")
     if !binary {
         let line: u64 = 0
-        for text in body.replace("\t", "    ").split("\n") { line += 1; rows.push(DiffRow { mark: '+', line, text: text.clone() }) }
+        for text in body.split("\n") { line += 1; rows.push(DiffRow { mark: '+', line, text: text.clone() }) }
         // The end of the last line is not another line.
         if body.is_empty() || body.ends_with("\n") { let _ = rows.pop() ?? DiffRow { mark: '+', line: 0, text: "" } }
     }

@@ -15,6 +15,8 @@ fn live_app() -> App {
     let a = demo_app()
     a.link = .Live
     a.server = "http://127.0.0.1:8780"
+    // Most tests are about what is in a folder, so all of them are open.
+    a.unfolded = [w.id.clone() for w in a.world.workspaces]
     a
 }
 
@@ -220,7 +222,7 @@ test "opening a thread unfolds the way to it" {
     let a = live_app()
     send(mut a, .Fold { id: "ptc" })
     send(mut a, .PickThread { id: "s1" })
-    assert a.workspace == "one" && a.areas[a.at].owner == "s1" && a.folded.is_empty()
+    assert a.workspace == "one" && a.areas[a.at].owner == "s1" && !a.is_folded("one")
 }
 
 fn with_tabs(n: u64) -> App {
@@ -401,10 +403,10 @@ test "the sidebar leaves out no kind of Thing" {
 
 test "opening a workspace unfolds the way to it" {
     let a = live_app()
-    a.folded = ["ptc", "family", "claims"]
+    a.unfolded = []
     send(mut a, .Pick { id: "claims" })
     // Its own rows stay folded: only the arrow opens them.
-    assert a.workspace == "claims" && views_here(a) == "[things]" && a.folded == ["family", "claims"]
+    assert a.workspace == "claims" && views_here(a) == "[things]" && a.is_folded("claims") && a.is_folded("one")
     assert a.world.inside("claims", "ptc") && !a.world.inside("ptc", "claims")
 }
 
@@ -587,13 +589,13 @@ test "a workspace's name opens it and never folds it" {
     for _ in 0..2 {
         send(mut a, .PickSpace { id: "ptc" })
         provide { ui.WindowHost } { host_press(mut a, row_id("ws-one").child("open")) }
-        assert a.folded.is_empty() && a.areas[a.at].owner == "one"
+        assert !a.is_folded("one") && a.areas[a.at].owner == "one"
     }
     let b = live_app()
-    send(mut b, .Pick { id: "ptc" })
-    send(mut b, .Fold { id: "ptc" })
-    send(mut b, .Pick { id: "ptc" })
-    assert b.folded == ["ptc"] && b.workspace == "ptc"
+    send(mut b, .Pick { id: "one" })
+    send(mut b, .Fold { id: "one" })
+    send(mut b, .Pick { id: "one" })
+    assert b.is_folded("one") && b.workspace == "one"
 }
 
 test "the sidebar goes away whole, and its button stays with what matters most" {

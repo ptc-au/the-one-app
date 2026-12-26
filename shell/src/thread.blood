@@ -87,8 +87,8 @@ pub fn App.scroll_id(a: App, group: u64) -> Option<ui.Id> {
         .Some(view) => match view {
             .Chat { .. } => .Some(id.child("chat").child("mid").child("turns"))
             .Archived { id: old } => if a.old_thread(old) is .Some(_) { .Some(id.child("old").child("turns")) } else { .None }
-            .Unit { thing } => if a.is_machine(thing) { .None } else { .Some(id.child("edit").child("lines")) }
-            .Diff { repo } => if a.repo_ix(repo) is .Some(n) { if a.repos[n].files_on { return if a.repos[n].loaded { .Some(id.child("body").child("edit").child("text").child("lines")) } else { .None } }; .Some(id.child("body").child("lines").child("code").child("diff-${a.repos[n].at}")) } else { .None }
+            .Unit { thing } => if a.is_machine(thing) || a.shows_detail(thing) { .None } else { .Some(id.child("edit").child("lines")) }
+            .Diff { repo } => if a.repo_ix(repo) is .Some(m) && a.repos[m].log_on && a.repos[m].past is .None { .Some(id.child("log").child("rows")) } else if a.shown_ix(repo) is .Some(n) { if a.repos[n].files_on { return if a.repos[n].loaded { .Some(id.child("body").child("edit").child("text").child("lines")) } else { .None } }; .Some(id.child("body").child("lines").child("code").child(a.repos[n].lines_key())) } else { .None }
             _ => .None
         }
         .None => .None
@@ -103,7 +103,7 @@ pub fn App.other_scrolls(a: App) -> Vec<ui.Id> {
         let .Some(id) = a.areas[a.at].view_id(group) else { continue }
         match view {
             .Things { .. } => out.push(id.child("page").child("things"))
-            .Unit { thing } => if a.is_machine(thing) { out.push(id.child("page").child("device")) }
+            .Unit { thing } => if a.is_machine(thing) { out.push(id.child("page").child("device")) } else if a.shows_detail(thing) { out.push(id.child("page").child("detail")) }
             .Settings => out.push(id.child("page").child("settings"))
             .Diff { .. } => out.push(id.child("body").child("list").child("rows"))
             _ => ()
@@ -129,7 +129,7 @@ pub fn App.box_of(a: App, group: u64) -> Option<ui.Id> {
         .Some(view) => match view {
             // A secret that is asked for is what the keyboard is for, until the person picks the message box.
             .Chat { thread } => { if a.world.thread_ix(thread) is .Some(i) && !a.can_send(a.world.threads[i]) { return .None }; let foot = id.child("chat").child("foot"); .Some(if a.wants_secret(thread) && a.keys != foot.child("composer").child("say") { foot.child("ask").child("field") } else { foot.child("composer").child("say") }) }
-            .Unit { thing } => if a.shows_preview(thing) || a.is_machine(thing) { .None } else { .Some(id.child("edit").child("lines").child("in")) }
+            .Unit { thing } => if a.shows_preview(thing) || a.is_machine(thing) || a.shows_detail(thing) { .None } else { .Some(id.child("edit").child("lines").child("in")) }
             .Web { key } => if a.web_ix(key) is .Some(i) && !a.web[i].typing { .Some(id.child("page")) } else { a.address_id(group) }
             .BloodUi { .. } => .Some(id.child("page"))
             .Terminal { .. } => .Some(id.child("term"))
@@ -184,21 +184,18 @@ fn App.new_thread(mut a: App, workspace: str, driver: str, mut cmds: ui.Cmds<Msg
         if home != workspace && a.may_change(home) { a.new_thread(home, driver, mut cmds) } else { a.notice = "You can only look at ${a.place(workspace)}" }
         return
     }
-    if a.fresh is .Some(f) { let id = f.id.clone(); a.enter(id); a.tend(); a.focus_box(mut cmds); return }
+    if a.fresh is .Some(f) { let id = f.id.clone(); a.go_write(id, mut cmds); return }
     let unused = a.unused_in(workspace)
     if a.world.thread_ix(unused) is .Some(i) {
         if !driver.is_empty() && driver != a.world.threads[i].driver { a.configure(unused, driver, "", "", "", "") }
         a.fill_folder(unused)
-        a.enter(unused)
-        // Its chat comes to the front, whatever else is open beside it.
-        a.tend()
-        a.focus_box(mut cmds)
+        a.go_write(unused, mut cmds)
         return
     }
     let last = a.setup_of(workspace)
     let usual = if driver.is_empty() { last.driver.clone() } else { driver }
     // A model belongs to its agent.
-    if usual != last.driver { last.model = ""; last.effort = "" }
+    if usual != last.driver { let r = a.recall(usual, a.first_device()); last.model = r.model.clone(); last.effort = r.effort.clone() }
     let id = "fresh-${a.next_key}"
     a.next_key += 1
     let device = a.first_device()
@@ -211,10 +208,17 @@ fn App.new_thread(mut a: App, workspace: str, driver: str, mut cmds: ui.Cmds<Msg
     a.world.threads.push(move s)
     // The person just made it, so it does go to the top.
     if a.rail_held { let rest = std.mem.take(mut a.rail_order); a.rail_order = [id.clone()]; for x in rest { a.rail_order.push(x.clone()) } }
-    a.enter(id)
-    a.tend()
-    a.focus_box(mut cmds)
+    a.go_write(id, mut cmds)
     a.ask_fresh()
+}
+/// Goes to a thread with the keyboard in its message box, whatever was used last in the panes beside it.
+fn App.go_write(mut a: App, thread: str, mut cmds: ui.Cmds<Msg>) {
+    a.enter(thread)
+    if a.group_of_chat(thread) is .None { a.areas[a.at].show(.Chat { thread: thread.clone() }) }
+    if a.group_of_chat(thread) is .Some(g) { a.areas[a.at].focus(g) }
+    a.tend()
+    a.wants_keys = true
+    a.focus_box(mut cmds)
 }
 /// Gives a thread that has no folder yet the one this window was started for, and says whether it did.
 pub fn App.fill_folder(mut a: App, thread: str) -> bool {
@@ -363,7 +367,8 @@ fn App.adopt_fresh(mut a: App) {
     if a.renaming is .Some((r, _)) && r == f.id { a.renaming = .None }
     // What was picked while Core was making it.
     if std.mem.take(mut a.asked) is .Some(old) {
-        a.configure(id, changed(old.driver, f.driver), changed(old.model, f.model), changed(old.effort, f.effort), changed(old.mode, f.mode), changed(old.cwd, f.cwd))
+        // Another agent without a model was meant to have none.
+        a.configure(id, changed(old.driver, f.driver), if old.driver != f.driver && f.model.is_empty() { AS_USUAL.clone() } else { changed(old.model, f.model) }, changed(old.effort, f.effort), changed(old.mode, f.mode), changed(old.cwd, f.cwd))
     }
     if send { a.post(id) }
 }
@@ -664,6 +669,13 @@ fn App.show_found(mut a: App, thread: str) {
 /// Notes which threads finished out of sight, so that the sidebar can say so.
 fn App.note_finished(mut a: App) {
     let now = [s.id.clone() for s in a.world.threads if s.is_running()]
+    let needs = [s.id.clone() for s in a.world.threads if needs_you(s)]
+    // Only what happened since the last look is news, and only while the person looks at something else.
+    if a.needing is .Some(before) && !a.front { for s in a.world.threads {
+        let word = if needs.contains(s.id) && !before.contains(s.id) { "Needs you" } else if a.running.contains(s.id) && !now.contains(s.id) && !needs.contains(s.id) { "Finished" } else { continue }
+        a.todo.push(.Notify { title: s.title.clone(), body: "$word · ${a.place(s.workspace)}" })
+    } }
+    a.needing = .Some(move needs)
     for id in a.running { if !now.contains(id) && !a.finished.contains(id) { a.finished.push(id.clone()) } }
     a.finished.retain({ id => !now.contains(id) && a.world.thread_ix(id) is .Some(_) })
     a.running = move now
@@ -718,12 +730,13 @@ pub fn App.answered(mut a: App, action: str, id: str, problem: str, made: str) {
         return
     }
     if action == "thread.pin" || action == "thing.pin" { a.pin_done(id, ok); if !ok { a.notice = problem.clone() }; return }
-    if action == "workspace.clear_today" { if !ok { if a.undo is .Some(u) && u.kind == TODAY { a.undo = .None }; a.notice = problem.clone() }; return }
+    if action == "workspace.clear_today" { if !ok { if a.undo is .Some(u) && u.kind == TODAY { a.undo = if u.areas.is_empty() { .None } else { .Some(Undo { ids: [], title: counted(u.areas.len(), "item", "items"), ..u.clone() }) } }; a.notice = problem.clone() }; return }
     if action == "thing.new" && a.keeping is .Some(key) {
         a.keeping = .None
         if ok { if a.web_ix(key) is .Some(i) { a.web[i].thing = made.clone(); a.web[i].home = a.web[i].url.clone() } } else { a.notice = problem.clone() }
         return
     }
+    if action == "workspace.new" && a.move_made(id, problem, made) { return }
     if action == "workspace.new" || action == "thing.new" {
         if ok { a.naming = .None; a.goal = made.clone(); return }
         if a.naming is .Some(n) { a.naming = .Some(Naming { asked: false, problem: problem.clone(), ..n.clone() }) } else { a.notice = problem.clone() }
@@ -863,7 +876,7 @@ fn App.press_number(mut a: App, thread: str, text: str, mut cmds: ui.Cmds<Msg>) 
 fn App.type_draft(mut a: App, thread: str, move ev: ui.InputEvent, mut cmds: ui.Cmds<Msg>) {
     let .Some(c) = a.chat_ix(thread) else { return }
     a.chats[c].pick = .None
-    if ev.kind is .Key { key, .. } && a.mention_key(thread, key, ev.mods) { return }
+    if ev.kind is .Key { key, .. } && (a.slash_key(thread, key, ev.mods, mut cmds) || a.mention_key(thread, key, ev.mods)) { return }
     // Alt and a number answers a question. The window sends that as text, not as a key.
     if ev.kind is .Text { text } && ev.mods.opt && a.press_number(thread, text, mut cmds) { return }
     if ev.kind is .Key { key, .. } {
@@ -1055,8 +1068,14 @@ fn App.answer_skip(mut a: App, thread: str, mut cmds: ui.Cmds<Msg>) {
 pub const AS_USUAL: str = "usual"
 
 /// Changes the driver, model, effort, mode or folder. It shows at once, and Core has the last word.
-fn App.configure(mut a: App, thread: str, driver: str, model: str, effort: str, mode: str, cwd: str) {
+fn App.configure(mut a: App, thread: str, driver: str, picked: str, hard: str, mode: str, cwd: str) {
     let .Some(i) = a.world.thread_ix(thread) else { return }
+    let (model, effort) = (picked.clone(), hard.clone())
+    // Another agent goes on with the model it had last.
+    if !driver.is_empty() && driver != a.world.threads[i].driver {
+        a.note_recall(i)
+        if model.is_empty() { let r = a.recall(driver, a.world.threads[i].device); model = r.model.clone(); if effort.is_empty() { effort = r.effort.clone() } }
+    }
     let rest = ""
     for (key, value) in [("driver", driver.clone()), ("model", model.clone()), ("effort", effort.clone()), ("mode", mode.clone()), ("cwd", cwd.clone())] { if !value.is_empty() { rest.push(",\"$key\":${quoted(if value == AS_USUAL { "" } else { value })}") } }
     if rest.is_empty() { return }
@@ -1065,6 +1084,7 @@ fn App.configure(mut a: App, thread: str, driver: str, model: str, effort: str, 
     if !effort.is_empty() { a.world.threads[i].effort = if effort == AS_USUAL { "" } else { effort.clone() } }
     if !mode.is_empty() { a.world.threads[i].mode = mode.clone() }
     if !cwd.is_empty() { a.world.threads[i].cwd = cwd.clone() }
+    if !driver.is_empty() || !model.is_empty() || !effort.is_empty() { a.note_recall(i) }
     if a.chat_ix(thread) is .Some(c) { a.chats[c].problem = "" }
     a.note_setup(thread, !cwd.is_empty())
     if a.fresh is .Some(f) && f.id == thread { a.fresh = .Some(a.world.threads[i].clone()); return }
@@ -1178,7 +1198,7 @@ fn App.rail_threads(a: App) -> Vec<str> {
     out
 }
 fn App.threads_below(a: App, workspace: str, depth: u64, mut out: Vec<str>) {
-    if a.folded.contains(workspace) || depth > DEEPEST { return }
+    if a.is_folded(workspace) || depth > DEEPEST { return }
     for i in a.threads_in(workspace) { out.push(a.world.threads[i].id.clone()) }
     for w in a.folders_in(workspace) { a.threads_below(a.world.workspaces[w].id, depth + 1, mut out) }
 }

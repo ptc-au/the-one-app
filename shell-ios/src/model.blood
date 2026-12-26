@@ -11,8 +11,9 @@ const FOLDER: str = "folder"
 /// What people call it, in the middle of a sentence.
 pub fn space_word(is_folder: bool) -> str { if is_folder { "folder" } else { "Space" } }
 /// `path` is the folder or file it is about, and `revision` says which of its changes this is. A Thing is pinned unless the server
-/// says otherwise, and a thread only when it does. Only one of the kind "device" has a `computer`.
-pub struct Thing { id: str, workspace: str, kind: str, name: str, url: str, toml: str, device: str, private: bool, path: str = "", revision: Option<i64> = Option.None, runtime: str = "", has_blood_ui: bool = false, blood_ui_url: str = "", pinned: bool = true, favorite: bool = false, computer: Option<Device> = Option.None }
+/// says otherwise, and a thread only when it does. Only one of the kind "device" has a `computer`. `signature_note` is what the
+/// server says is wrong with the signature of instructions or a skill, or empty.
+pub struct Thing { id: str, workspace: str, kind: str, name: str, url: str, toml: str, device: str, private: bool, path: str = "", revision: Option<i64> = Option.None, runtime: str = "", has_blood_ui: bool = false, blood_ui_url: str = "", pinned: bool = true, favorite: bool = false, computer: Option<Device> = Option.None, signature_note: str = "" }
 /// The computer behind a device Thing. `status` is "pending" until the network's owner approves it, then "active". `folders` are
 /// where agents may work on it, and only those who have a say over it get to see them. `owner` is a name, when the server gave one.
 pub struct Device { id: str, os: str, arch: str, status: str, online: bool, fingerprint: str, drivers: Vec<str>, folders: Vec<str>, is_owner: bool, owner: str }
@@ -158,7 +159,7 @@ fn read_thing(r: std.json.Value) -> Thing {
         url: text_at(r, "url"), toml: text_at(r, "toml"), device: text_at(r, "device"), private: flag_at(r, "private")
         path: text_at(r, "path"), revision: number_at(r, "revision")
         runtime: text_at(r, "runtime"), has_blood_ui: flag_at(r, "has_blood_ui"), blood_ui_url: text_at(r, "blood_ui_url")
-        pinned: flag_or(r, "pinned", true), favorite: flag_at(r, "favorite")
+        pinned: flag_or(r, "pinned", true), favorite: flag_at(r, "favorite"), signature_note: text_at(r, "signature_note")
         computer: if text_at(r, "type") == DEVICE_KIND { Option.Some(read_device(r)) } else { Option.None }
     }
 }

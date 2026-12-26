@@ -3,7 +3,8 @@ namespace one.shell
 
 pub struct Failure { pub message: str }
 
-pub struct Workspace { id: str, name: str, parent: str, private: bool }
+/// `role` is what the person may do in it, whichever way they got that. An older Core doesn't say.
+pub struct Workspace { id: str, name: str, parent: str, private: bool, role: str = "" }
 /// `path` is the folder of a checkout. `rev` is which revision of the Thing this `toml` is.
 pub struct Thing { id: str, workspace: str, kind: str, name: str, url: str, path: str = "", toml: str, rev: Option<i64> = .None, device: str, private: bool
     /// Whether it has a screen written in Blood, which the Shell can run itself. As a web page it is at `url`.
@@ -12,6 +13,8 @@ pub struct Thing { id: str, workspace: str, kind: str, name: str, url: str, path
     pinned: bool = true, favorite: bool = false
     /// The computer that this is, when it is a device.
     machine: Option<Machine> = .None
+    /// Why agents don't follow these instructions or this skill, when that is so.
+    signature_note: str = ""
 }
 /// A computer that was connected. `status` is `pending` until the network's owner lets it in, then `active`. `drivers` are the
 /// agents that can work on it, and `folders` where they may. Core only sends the folders to who has a say over it, and
@@ -26,6 +29,9 @@ pub fn Thing.is_encrypted(t: Thing) -> bool { t.kind == "server-encrypted" || t.
 /// Whether a click opens a web page. An encrypted Thing's address is only where its value may go, and an MCP
 /// server's is for programs.
 pub fn Thing.has_page(t: Thing) -> bool { !t.url.is_empty() && !t.is_encrypted() && t.kind != "mcp-server" && t.kind != "repo" && t.kind != "terminal" }
+
+/// A way in that nobody used yet. Only admins get to see them.
+pub struct Invite { id: str, workspace: str, role: str, by: str = "", expires_at: u64 = 0, link: str = "" }
 
 pub struct Member { workspace: str, name: str, kind: str, role: str, inherited: bool, id: str = "" }
 pub struct Device { id: str, name: str, os: str, online: bool }
@@ -155,6 +161,7 @@ pub fn World.asking(w: World) -> Option<u64> { w.things.find_index({ t => t.asks
 
 /// Who can't change what is in a workspace, only look at it or use it.
 pub fn World.is_read_only(w: World, workspace: str) -> bool {
+    for x in w.workspaces { if x.id == workspace && !x.role.is_empty() { return !(x.role == "editor" || x.role == "admin") } }
     for m in w.members { if m.workspace == workspace && m.name == w.user { return m.role == "viewer" || m.role == "member" } }
     false
 }
@@ -169,6 +176,7 @@ pub struct World {
     workspaces: Vec<Workspace> = []
     things: Vec<Thing> = []
     members: Vec<Member> = []
+    invites: Vec<Invite> = []
     devices: Vec<Device> = []
     threads: Vec<Thread> = []
     widgets: Vec<Widget> = []
@@ -330,13 +338,14 @@ pub fn World.parse(text: str) -> World fails { Failure } {
         user: match v.get_first_view("user") { .Some(u) => text_at(u, "name"), .None => "" }
         is_owner: World.is_owned(v)
         workspaces: each(v, "workspaces", |r| Workspace {
-            id: text_at(r, "id"), name: text_at(r, "name"), parent: text_at(r, "parent"), private: flag_at(r, "private")
+            id: text_at(r, "id"), name: text_at(r, "name"), parent: text_at(r, "parent"), private: flag_at(r, "private"), role: text_at(r, "role")
         })
+        invites: each(v, "invites", |r| Invite { id: text_at(r, "id"), workspace: text_at(r, "workspace"), role: text_at(r, "role"), by: text_at(r, "by"), expires_at: count_at(r, "expires_at"), link: text_at(r, "link") })
         things: each(v, "things", |r| Thing {
             id: text_at(r, "id"), workspace: text_at(r, "workspace"), kind: text_at(r, "type"), name: text_at(r, "name")
             url: if flag_at(r, "has_blood_ui") && !text_at(r, "blood_ui_url").is_empty() { text_at(r, "blood_ui_url") } else { text_at(r, "url") }
             path: text_at(r, "path"), toml: text_at(r, "toml"), rev: number_at(r, "revision"), device: text_at(r, "device"), private: flag_at(r, "private"), has_blood_ui: flag_at(r, "has_blood_ui")
-            pinned: r.get_first_view("pinned") is .None || flag_at(r, "pinned"), favorite: flag_at(r, "favorite")
+            pinned: r.get_first_view("pinned") is .None || flag_at(r, "pinned"), favorite: flag_at(r, "favorite"), signature_note: text_at(r, "signature_note")
             machine: if text_at(r, "type") == DEVICE { Option.Some(Machine {
                 os: text_at(r, "os"), arch: text_at(r, "arch"), status: text_at(r, "status"), online: flag_at(r, "online"), fingerprint: text_at(r, "fingerprint")
                 drivers: words_at(r, "drivers"), folders: words_at(r, "folders"), is_owner: flag_at(r, "is_owner")
@@ -453,6 +462,7 @@ pub fn World.pretend(mut w: World, action: std.json.Value, now: u64) {
             if m.workspace == id && m.name == text_at(action, "name") { m.role = text_at(action, "role"); m.inherited = false }
         }
         "share.add" => w.members.push(Member { workspace: id, name: text_at(action, "name"), kind: "user", role: text_at(action, "role"), inherited: false })
+        "invite.revoke" => w.invites.retain({ x => x.id != id })
         "share.remove" => { let name = text_at(action, "name"); w.members.retain({ m => m.workspace != id || m.name != name }) }
         "share.private" => {
             for x in mut w.workspaces { if x.id == id { x.private = flag_at(action, "private") } }

@@ -2,7 +2,7 @@ namespace one.core.store
 
 priv const LATER: i64 = 9_000_000_000_000
 /// Takes away what version 4 added.
-priv const NO_PINS: str = "ALTER TABLE things DROP COLUMN pinned; ALTER TABLE things DROP COLUMN favorite; ALTER TABLE workspaces DROP COLUMN pinned; ALTER TABLE workspaces DROP COLUMN favorite;"
+priv const NO_PINS: str = "ALTER TABLE things DROP COLUMN pinned; ALTER TABLE things DROP COLUMN favorite; ALTER TABLE workspaces DROP COLUMN pinned; ALTER TABLE workspaces DROP COLUMN favorite; ALTER TABLE invites DROP COLUMN created_at;"
 
 priv fn root(mut s: Store, name: str) -> Workspace needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { StoreError } {
     s.create_workspace(NewWorkspace { name: name.clone(), kind: "folder" })?
@@ -291,6 +291,7 @@ test "an invite works once, before it expires, and never lowers a role or undoes
         let kim = person(mut s, "kim")?
         let lee = person(mut s, "lee")?
         let inv = s.create_invite(w.id, "member", boss.id, LATER)?
+        assert now_ms() - inv.created_at < 60_000 && s.list_invites(w.id)? == [inv.clone()]
         assert s.redeem_invite(inv.code, kim.id)?.used_by == .Some(kim.id.clone())
         assert s.list_roles_of(Party.user(kim.id))?[0].role == "member"
         assert (try s.redeem_invite(inv.code, lee.id)) is .Err(.NotFound)
@@ -504,7 +505,7 @@ test "a database from version 1 keeps everything, and learns who connected what"
             defer Store.close(move s)
             assert [s.list_connections_from(ids[i])?[0].created_by.clone() for i in 0..4] == ["kim", UNKNOWN_PERSON, UNKNOWN_PERSON, ""]
             assert s.list_workspaces()?.len() == 1
-            assert int_at(select(mut s, "SELECT version FROM schema_version", [])?[0], 0) == 4
+            assert int_at(select(mut s, "SELECT version FROM schema_version", [])?[0], 0) == 5
             assert select(mut s, "SELECT 1 FROM auth_session_devices", [])?.is_empty()
         }
     }
@@ -533,7 +534,7 @@ test "a database from version 2 has its sessions as threads" {
         for _ in 0..2 {
             let s = Store.open(dir)?
             defer Store.close(move s)
-            assert int_at(select(mut s, "SELECT version FROM schema_version", [])?[0], 0) == 4
+            assert int_at(select(mut s, "SELECT version FROM schema_version", [])?[0], 0) == 5
             assert s.get_workspace(ids[0])?.kind == "thread" && !s.get_workspace(ids[0])?.pinned
             assert s.get_thing(ids[2])?.pinned && s.list_workspaces()?.any({ w => w.name == "w" && w.pinned && !w.favorite })
             let t = s.get_thing(ids[1])?

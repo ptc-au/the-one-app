@@ -41,10 +41,19 @@ pub fn App.is_locked(a: App, thing: str) -> bool { a.world.thing_ix(thing) is .S
 
 /// Whether the person's role lets them change a Thing, thread or workspace, or decide who can open it.
 pub fn App.may_change(a: App, id: str) -> bool {
+    // This counts at once: an old entry of the person themselves can say more than they may do by now.
+    if a.world.workspace_ix(id) is .Some(i) && !a.world.workspaces[i].role.is_empty() { return !a.world.is_read_only(id) }
     for m in a.world.members { if m.workspace == id && m.name == a.world.user { return !(m.role == "viewer" || m.role == "member") } }
     if a.world.thing_ix(id) is .Some(i) { return !a.world.is_read_only(a.world.things[i].workspace) }
     if a.world.thread_ix(id) is .Some(i) { return !a.world.is_read_only(a.world.threads[i].workspace) }
     a.world.workspace_ix(id) is .Some(_)
+}
+
+/// Whether the person decides who can open a workspace or a thread.
+pub fn App.may_share(a: App, id: str) -> bool {
+    if a.world.workspace_ix(id) is .Some(i) && !a.world.workspaces[i].role.is_empty() { return a.world.workspaces[i].role == "admin" }
+    for m in a.world.members { if m.workspace == id && m.name == a.world.user { return m.role == "admin" } }
+    a.may_change(id)
 }
 
 /// Whether a Thing is a document that can show laid out: instructions, a skill or a Markdown file.
@@ -158,7 +167,10 @@ fn App.save_file(mut a: App, u: u64) {
     a.core("thing.save", thing, ",\"toml\":${quoted("blob = \"\"\nsize = 0\nmime = \"text/plain\"\n")}${match rev { .Some(n) => ",\"revision\":$n", .None => "" }}")
 }
 fn App.write_file(mut a: App, u: u64) {
-    let input = "{\"text\":${quoted(a.units[u].sent)},\"version\":${quoted(a.units[u].version)}${match a.units[u].rev { .Some(n) => ",\"revision\":$n", .None => "" }}}"
+    // Nothing was ever written in a new file, so there is no change of someone else to lose. Its revision went up when it
+    // got its place for contents, and the one here may be from before that.
+    let rev = if a.units[u].version.is_empty() { Option<i64>.None } else { a.units[u].rev }
+    let input = "{\"text\":${quoted(a.units[u].sent)},\"version\":${quoted(a.units[u].version)}${match rev { .Some(n) => ",\"revision\":$n", .None => "" }}}"
     let thing = a.units[u].thing.clone()
     a.use_file("file.write", "file_write", thing, input)
 }

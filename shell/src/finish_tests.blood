@@ -128,7 +128,7 @@ test "a new file can be written in at once" {
     assert sent(a) == "{\"action\":\"thing.save\",\"id\":\"f\",\"toml\":\"blob = \\\"\\\"\\nsize = 0\\nmime = \\\"text/plain\\\"\\n\",\"revision\":1}\n"
     a.todo = []
     take_action(mut a, "thing.save", "f", 200, "{\"ok\":true}")
-    assert sent(a) == file_rpc("file_write", "{\"text\":\"First words\",\"version\":\"\",\"revision\":0}") && file_unit(a).is_dirty()
+    assert sent(a) == file_rpc("file_write", "{\"text\":\"First words\",\"version\":\"\"}") && file_unit(a).is_dirty()
     take_action(mut a, "file.write", "f", 200, "{\"ok\":true,\"result\":{\"version\":\"v1\",\"size\":11}}")
     assert !file_unit(a).is_dirty() && file_unit(a).problem.is_empty() && file_unit(a).version == "v1"
 }
@@ -525,16 +525,14 @@ test "a notice stays inside the pane that has the focus" {
     }
 }
 
-test "the model menu ticks an effort when none was picked" {
+test "the effort menu ticks an effort when none was picked" {
     let a = live_app()
     no_secret(mut a)
     send(mut a, .PickThread { id: "s1" })
     for (effort, want) in [("", "Default"), ("high", "High")] {
         a.world.threads[thread_at(a, "s1")].effort = effort.clone()
-        send(mut a, .OpenMenu { menu: Menu { kind: .Model, group: a.areas[a.at].focused, thread: "s1" } })
-        let rows = a.menu_choices()
-        let head = rows.find_index({ x => x.label == "Effort" }) ?? 0
-        assert head > 0 && [x.label.clone() for x in rows[head..rows.len()].to_vec() if x.on] == [want.clone()]
+        send(mut a, .OpenMenu { menu: Menu { kind: .Effort, group: a.areas[a.at].focused, thread: "s1" } })
+        assert [x.label.clone() for x in a.menu_choices() if x.on] == [want.clone()]
     }
 }
 

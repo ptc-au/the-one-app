@@ -1,0 +1,98 @@
+namespace one.shell
+
+fn a_commit(n: u64, ahead: bool) -> Commit { Commit { sha: "abc$n", full_sha: "abc${n}000", subject: "Change $n", author: "Sam", when: "$n hours ago", ahead } }
+fn key_at(move key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) -> ui.InputEvent { ui.InputEvent { kind: .Key { key, repeat: false }, x: 0.0, y: 0.0, rect: ui.Rect { x: 0.0, y: 0.0, w: 400.0, h: 400.0 }, time_ns: 0, mods } }
+fn mouse_at(move kind: ui.InputKind, y: f32) -> ui.InputEvent { ui.InputEvent { kind, x: 40.0, y, rect: ui.Rect { x: 0.0, y: 0.0, w: 400.0, h: 400.0 }, time_ns: 0, mods: ui.Mods {} } }
+/// The Code tab with three commits, the newest one not sent off.
+fn log_app() -> App {
+    let a = code_app()
+    send(mut a, .CodeLog { repo: "/r" })
+    a.repo_said(RepoSaid { repo: "/r", what: .Commits, commits: [a_commit(1, true), a_commit(2, false), a_commit(3, false)] })
+    a.todo = []
+    a
+}
+
+test "Commits lists what was committed, and one opens with its files and lines" {
+    let a = log_app()
+    let out = outline_of(a)
+    assert out.contains("Change 1") && out.contains("Change 3") && out.contains("Change 1, Sam, 1 hours ago, unpushed") && !out.contains("2 hours ago, unpushed")
+    assert a.shown_ix("/r") is .None
+    send(mut a, .OpenCommit { repo: "/r", sha: "abc2000" })
+    assert asks(a) == [RepoWhat.Show { sha: "abc2000" }]
+    a.repo_said(RepoSaid { repo: "/r", what: .Show { sha: "abc2000" }, files: [FileDiff { path: "src/old.ts", add: 1, del: 0, rows: [DiffRow { mark: '+', line: 1, text: "was here" }] }] })
+    assert a.shown_ix("/r") is .Some(n) && a.repos[n].files[0].rows[0].text == "was here" && place_of(a, view_of(a).child("body").child("lines")) is .Some(_)
+    assert outline_of(a).contains("Change 2") && outline_of(a).contains("old.ts") && !outline_of(a).contains("Change 3")
+    // The commit that a late answer is about is not the open one.
+    a.repo_said(RepoSaid { repo: "/r", what: .Show { sha: "abc3000" }, files: [] })
+    assert a.shown_ix("/r") is .Some(m) && a.repos[m].files.len() == 1
+    send(mut a, .CodeLog { repo: "/r" })
+    assert outline_of(a).contains("Change 3") && a.repos.len() == 1
+}
+
+test "commits read from git and from Core" {
+    let mark = "\u{1f}"
+    let all = read_log("a1${mark}a1ff${mark}First ${"|"} one${mark}Sam${mark}2 days ago\nb2${mark}b2ff${mark}Second${mark}Kim${mark}3 days ago\n", "a1ff\n")
+    assert all.len() == 2 && all[0].ahead && !all[1].ahead && all[1].author == "Kim" && all[0].when == "2 days ago"
+    let files = files_said(node("{\"files\":[{\"path\":\"a.ts\",\"added\":1,\"removed\":1,\"diff\":\"@@ -1,1 +1,1 @@\\n-a\\n+b\"},{\"path\":\"big.bin\",\"added\":0,\"removed\":0}]}"))
+    assert files.len() == 2 && files[0].path == "a.ts" && files[0].rows.len() >= 2 && files[1].rows.is_empty()
+}
+
+test "lines of a change are picked with the mouse and copied without their marks" {
+    let a = code_app()
+    a.repos[0].files = [FileDiff { path: "a.ts", add: 2, del: 1, rows: [DiffRow { mark: ' ', line: 1, text: "one" }, DiffRow { mark: '-', line: 2, text: "old" }, DiffRow { mark: '+', line: 2, text: "\tnew" }, DiffRow { mark: '~', line: 0, text: "" }, DiffRow { mark: '+', line: 9, text: "last" }] }]
+    send(mut a, .DiffIn { repo: "/r", group: 1, ev: mouse_at(.Down { button: .Left, clicks: 1 }, 2.0) })
+    send(mut a, .DiffIn { repo: "/r", group: 1, ev: mouse_at(.Move, DIFF_LINE * 2.5) })
+    send(mut a, .DiffIn { repo: "/r", group: 1, ev: mouse_at(.Up { button: .Left }, DIFF_LINE * 2.5) })
+    a.todo = []
+    send(mut a, .DiffIn { repo: "/r", group: 1, ev: key_at(.Char { ch: 'c' }, CTRL) })
+    assert copied(a) == ["one\nold\n\tnew"]
+    let rows = a.repos[0].files[0].rows.clone()
+    assert hunk_at(rows, 1) == (0u64, 3u64) && hunk_at(rows, 4) == (4u64, 5u64)
+    assert hunk_text(rows, 0, 3) == "one\n\tnew" && hunk_text([DiffRow { mark: '-', line: 2, text: "gone" }], 0, 1) == "gone"
+}
+
+test "Pull shows as soon as the other side is ahead" {
+    let a = code_app()
+    assert !outline_of(a).contains("Pull")
+    a.repo_said(RepoSaid { repo: "/r", what: .Changes, branch: "main", behind: 3, has_upstream: true })
+    assert outline_of(a).contains("Pull 3 commits")
+}
+
+test "branches that are only on the remote are in the branch menu" {
+    assert only_there(["origin/main", "origin/fix", "origin/HEAD"], ["main"]) == ["origin/fix"]
+    let a = code_app()
+    a.repo_said(RepoSaid { repo: "/r", what: .Changes, branch: "main", branches: ["main"], remotes: ["origin/fix"] })
+    assert labels(a, Menu { kind: .Branch, group: 1, about: "/r" }).contains("origin/fix")
+}
+
+test "text typed into a file of the code is still there after the window closed" {
+    let a = code_app()
+    send(mut a, .CodeFiles { repo: "/r", on: true })
+    a.repos[0].file = "src/z.ts"
+    a.repos[0].loaded = true
+    a.repos[0].base = "one"
+    a.repos[0].code = Edit.of("one two", true)
+    assert a.repos[0].is_dirty()
+    let b = again(a) { mut _w => () }
+    let .Some(n) = b.repo_ix("/r") else { assert false; return }
+    assert b.repos[n].file == "src/z.ts" && b.repos[n].code.text == "one two" && b.repos[n].base == "one" && b.repos[n].is_dirty()
+    // What was saved isn't kept a second time.
+    a.repos[0].base = "one two"
+    let c = again(a) { mut _w => () }
+    assert c.repo_ix("/r") is .None || !c.repos[c.repo_ix("/r") ?? 0].is_dirty()
+}
+
+test "Enter in the commit box does what the bright button does" {
+    let a = code_app()
+    a.repos[0].message = "Say hello"
+    a.todo = []
+    keys_on(mut a, view_of(a).child("commit").child("message").child("field"), .Enter)
+    assert asks(a).any({ x => x is .Commit { push, .. } && push }) && outline_of(a).contains("Commit & push")
+    // With nowhere to push to there is one button, and it only commits.
+    let b = code_app()
+    b.repo_said(RepoSaid { repo: "/r", what: .Changes, branch: "main", is_alone: true, files: b.repos[0].files.clone() })
+    b.repos[0].message = "Say hello"
+    b.todo = []
+    keys_on(mut b, view_of(b).child("commit").child("message").child("field"), .Enter)
+    assert asks(b).any({ x => x is .Commit { push, .. } && !push }) && !outline_of(b).contains("Commit & push")
+}

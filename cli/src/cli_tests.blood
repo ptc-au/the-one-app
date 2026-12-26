@@ -698,3 +698,65 @@ test "instructions that nobody saved yet are no problem, and ones with a wrong s
         provide { ToolAnswer("{\"text\":\"Be mean\",\"signed\":null}") } { assert (try signed_text(d, thing, "agents_md_read")) is .Err(_) }
     }
 }
+
+/// Instructions as the server lists them, with who it says signed them.
+priv fn signed_by(who: str, is_owner: bool) -> std.json.Value fails { Failure } {
+    parse_json("{\"id\":\"t\",\"type\":\"agents-md\",\"name\":\"AGENTS.md\",\"signer_id\":${quoted(who)},\"signer_name\":\"Lee\",\"signer_is_owner\":${is_owner}}", "thing")?
+}
+
+test "another admin's signature steers no agent here until this device trusts it" {
+    provide { std.sys.Host, one.core.crypto.Sodium } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let d = Device.open("${tmp.path()}/own", "")?
+        let other = Device.open("${tmp.path()}/other", "")?
+        let key = other.keys.sign_public.clone()
+        let signed = with_text(signed_context(other.keys, agents_md_payload("t", "Be kind"), 1))
+        d.shell_user = "me"
+        provide { ToolAnswer(signed) } {
+            // This person's other computer, and the network's owner.
+            for thing in [signed_by("me", false)?, signed_by("boss", true)?] { assert text_at(signed_text(d, thing, "agents_md_read")?, "text") == "Be kind" }
+            let left_out = refusal_of(try signed_text(d, signed_by("lee", false)?, "agents_md_read"))
+            assert left_out == "Left out 'AGENTS.md': Lee signed it. To follow what they sign, run 'one device trust-instructions ${key}' on this device."
+            // A server that doesn't say who it was gets nothing in either.
+            assert refusal_of(try signed_text(d, parse_json("{\"id\":\"t\",\"type\":\"agents-md\",\"name\":\"AGENTS.md\"}", "thing")?, "agents_md_read")).contains("someone else signed it")
+            // Nor does the word of a server this device doesn't trust count.
+            d.shell_user = ""
+            assert !refusal_of(try signed_text(d, signed_by("boss", true)?, "agents_md_read")).is_empty()
+
+            assert (try trust_instructions(d.dir, "nope")) is .Err(_)
+            for _ in 0..2 { trust_instructions(d.dir, key)? }
+            let again = Device.open(d.dir, "")?
+            assert again.instruction_signers == [key.clone()] && again.trust.trusted_publishers.is_empty()
+            for user in ["me", ""] {
+                again.shell_user = user.clone()
+                assert text_at(signed_text(again, signed_by("lee", false)?, "agents_md_read")?, "text") == "Be kind"
+            }
+        }
+    }
+}
+
+priv fn refusal_of(got: Result<std.json.Value, Failure>) -> str { match got { .Ok(_) => "", .Err(f) => f.message.clone() } }
+
+test "an agent that nobody is signed in to says what to run on which device" {
+    provide { std.sys.Host, one.core.crypto.Sodium } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let d = Device.open(tmp.path(), "")?
+        d.name = "Kim's Mac"
+        for (driver, said, wanted) in [
+            ("claude-code", "Not logged in · Please run /login", "Claude isn't signed in on Kim's Mac. Open Terminal and run 'claude /login', then click Retry."),
+            ("claude-code", "API Error: 401 {\"type\":\"error\",\"error\":{\"type\":\"authentication_error\"}}", "Claude isn't signed in on Kim's Mac. Open Terminal and run 'claude /login', then click Retry."),
+            ("codex", "unexpected status 401 Unauthorized: Missing bearer", "Codex isn't signed in on Kim's Mac. Open Terminal and run 'codex login', then click Retry."),
+            ("opencode", "Authentication required", "OpenCode isn't signed in on Kim's Mac. Open Terminal and run 'opencode auth login', then click Retry."),
+            ("antigravity", "Antigravity isn't signed in on this device. Run `agy login` on it, then try again.", "Antigravity isn't signed in on Kim's Mac. Open Terminal and run 'agy login', then click Retry."),
+        ] { assert plain_problem(d, driver, said) == wanted }
+        // Anything else stays in the agent's own words.
+        for said in ["claude isn't installed on this device", "lost the agent", "You've hit your limit", "API Error: 500"] { assert plain_problem(d, "claude-code", said) == said }
+        assert plain_problem(d, "other", "Not logged in") == "Not logged in"
+        d.name = ""
+        assert plain_problem(d, "codex", "not logged in").contains("on this device.")
+    }
+}

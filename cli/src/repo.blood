@@ -22,9 +22,14 @@ enum RepoStep {
     FindUpstream, Pull, PullFastForward, AbortPull,
     /// To discard: a file that the last commit has comes back from there. A new one leaves the index and is deleted.
     FindInHead, Restore, FindNew, Unstage,
-    ListBranches, ListWorktrees,
-    /// To switch: git refuses a branch that another worktree has checked out, so look for one first.
-    FindCheckout, Checkout,
+    ListBranches, ListRemoteBranches, ListWorktrees,
+    /// To switch: first what the name stands for, here or on a remote. Git refuses a branch that another worktree has
+    /// checked out, so then look for one.
+    FindBranch, FindCheckout, Checkout,
+    /// The last commits, and which of them the upstream doesn't have. Without an upstream it's those that no remote has.
+    ListCommits, FindUnpushed, FindOnNoRemote,
+    /// One commit: how much changed in each file, and then the lines.
+    CountCommit, ShowCommit,
     /// To take a worktree away: first whether everything in it is committed.
     FindUnsaved, RemoveWorktree,
 }
@@ -42,11 +47,17 @@ struct RepoJob {
     diff: str = "", path: str = "", message: str = "", push: bool = false, has_committed: bool = false, remote: str = "origin"
     /// What to run git with, when that depends on what was asked, and where a thread in a new worktree works.
     cwd: str = "", words: Vec<str> = []
-    /// The branch to switch to, and the names of all of them as JSON texts.
-    wanted: str = "", branches: Vec<str> = []
+    /// The branch to switch to, the names of all of them, and of those that only a remote has.
+    wanted: str = "", branches: Vec<str> = [], remote_branches: Vec<str> = []
+    commits: Vec<RepoCommit> = [], files: Vec<CommitFile> = []
     /// Why the pull failed, to say once it's undone.
     problem: str = ""
 }
+
+struct RepoCommit { sha: str, full_sha: str, subject: str, author: str, when: str }
+
+/// What a commit did to one file. Git counts no lines in one that isn't text.
+struct CommitFile { path: str, added: u64, removed: u64 }
 
 /// A folder with nothing in it, which git knows in every repo.
 priv const EMPTY_TREE: str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
@@ -61,6 +72,13 @@ priv const MAX_REPO_ANSWER: u64 = 7_000_000
 priv const MAX_REPO_FILE: u64 = 1_048_576
 priv const MAX_REPO_FILES: u64 = 20_000
 priv const MAX_BRANCHES: u64 = 1000
+priv const MAX_COMMITS: u64 = 30
+priv const MAX_COMMIT_FILES: u64 = 500
+/// How long the changes to one file may be, and all of a commit's together.
+priv const MAX_FILE_DIFF: u64 = 200_000
+priv const MAX_COMMIT_DIFF: u64 = 3_000_000
+/// A commit's `RepoCommit` with a zero byte after each part.
+priv const COMMIT_FORMAT: str = "--format=%h%x00%H%x00%s%x00%an%x00%ar%x00"
 
 /// Starts one of the server's `repo` requests. Gives the answer when it's there at once.
 fn Work.start_repo(mut w: Work, d: Device, r: Request, to: Asker) -> Option<str> needs { Hands } fails { Failure } {
@@ -99,12 +117,19 @@ fn Work.start_repo(mut w: Work, d: Device, r: Request, to: Asker) -> Option<str>
         },
         "repo.discard" => { job.step = .FindInHead; job.path = inside_repo(text_at(r.args, "path"))? },
         "repo.branches" => job.step = .ListBranches,
+        "repo.commits" => job.step = .ListCommits,
+        "repo.show" => {
+            let sha = text_at(r.args, "sha")
+            one.core.device_link.check_commit_id(sha) catch { e => fail host_failure(e) }
+            job.step = .CountCommit
+            job.wanted = sha
+        },
         "repo.checkout" => {
             let branch = text_at(r.args, "branch")
             one.core.device_link.check_branch(branch) catch { e => fail host_failure(e) }
             w.need_no_agent_in(root, false)?
             let is_new = bool_at(r.args, "create")
-            job.step = if is_new || branch == job.branch { .Checkout } else { .FindCheckout }
+            job.step = if is_new || branch == job.branch { .Checkout } else { .FindBranch }
             job.words = ["switch", if is_new { "--create" } else { "--no-guess" }, branch.clone()]
             job.wanted = branch
             job.path = subfolder(root, cwd)
@@ -270,9 +295,29 @@ priv fn RepoJob.git_words(j: RepoJob) -> Vec<str> {
         .AbortPull => ["rebase", "--abort"],
         .AddWorktree | .Checkout | .RemoveWorktree => j.words.clone(),
         .ListBranches => ["for-each-ref", "--sort=-committerdate", "--count=${MAX_BRANCHES}", "--format=%(refname)", "refs/heads"],
+        // A remote's HEAD only stands for another branch, and that's what `symref` shows.
+        .ListRemoteBranches => ["for-each-ref", "--sort=-committerdate", "--count=${MAX_BRANCHES}", "--format=%(refname) %(symref)", "refs/remotes"],
+        .FindBranch => ["for-each-ref", "--format=%(refname) %(symref)", "refs/heads", "refs/remotes"],
+        .ListCommits => ["log", "--no-color", "--no-show-signature", "--max-count=${MAX_COMMITS}", COMMIT_FORMAT.clone(), "HEAD", "--"],
+        .FindUnpushed => ["rev-list", "--max-count=${MAX_UNPUSHED}", "@{u}..HEAD", "--"],
+        .FindOnNoRemote => ["rev-list", "--max-count=${MAX_UNPUSHED}", "HEAD", "--not", "--remotes", "--"],
+        .CountCommit => show_words(["--numstat", "-z", COMMIT_FORMAT.clone()], j.wanted),
+        .ShowCommit => show_words(["--patch", "--unified=3", "--src-prefix=a/", "--dst-prefix=b/", "--format="], j.wanted),
         .ListWorktrees | .FindCheckout => ["worktree", "list", "--porcelain"],
         .FindUnsaved => ["status", "--porcelain", "-z", "--untracked-files=all"],
     }
+}
+
+/// Far more than the commits shown, since the order of a branch with merges in it can differ.
+priv const MAX_UNPUSHED: u64 = 1000
+
+/// How to show one commit. The repo's own settings change nothing and run nothing, and a merge shows what it brought in.
+priv fn show_words(what: Vec<str>, sha: str) -> Vec<str> {
+    let out: Vec<str> = ["-c", "core.quotePath=false", "-c", "log.showRoot=true", "show", "--no-color", "--no-ext-diff", "--no-textconv", "--no-show-signature", "--diff-merges=first-parent", "--submodule=short", "--find-renames"]
+    for w in what { out.push(w.clone()) }
+    out.push("${sha}^{commit}")
+    out.push("--")
+    out
 }
 
 /// `from` is a remote and its branch, or nothing for the branch's own upstream.
@@ -333,7 +378,12 @@ priv fn RepoJob.after(mut j: RepoJob, d: Device, out: Written) -> Option<str> ne
         .CountAhead => true,
         // These look at what went wrong below.
         .Pull | .PullFastForward | .AbortPull => true,
+        // It says no when the branch has no upstream.
+        .FindUnpushed => true,
+        // Below 0 git didn't finish, because the commit is too large.
+        .ShowCommit => out.code <= 0,
         // Before the first commit there is no HEAD.
+        .ListCommits => out.code == 0 || out.stderr.contains("bad revision 'HEAD'"),
         .FindInHead => out.code == 0 || out.stderr.contains("Not a valid object name HEAD"),
         _ => out.code == 0,
     }
@@ -417,12 +467,50 @@ priv fn RepoJob.after(mut j: RepoJob, d: Device, out: Written) -> Option<str> ne
         },
         .AbortPull => fail Failure { message: if j.is_rebasing() { "The pull stopped halfway and couldn't be undone: ${git_problem(out)}" } else { j.problem.clone() } },
         .ListBranches => {
-            j.branches = [quoted(line.strip_prefix("refs/heads/") ?? continue) for line in out.stdout.lines()]
+            j.branches = [line.strip_prefix("refs/heads/") ?? continue for line in out.stdout.lines()]
+            j.step = .ListRemoteBranches
+        },
+        .ListRemoteBranches => {
+            for (remote, name) in remote_branches_in(out.stdout) { if !j.branches.contains(name) { j.remote_branches.push("${remote}/${name}") } }
             j.step = .ListWorktrees
         },
         .ListWorktrees => {
             let trees = ["{\"branch\":${quoted(t.branch ?? "")},\"path\":${quoted(t.path)},\"is_main\":${t.is_main}}" for t in worktrees_in(out.stdout)]
-            return .Some("{\"ok\":true,\"branch\":${quoted(j.branch)},\"branches\":${json_list(j.branches)},\"worktrees\":${json_list(trees)}}")
+            return .Some("{\"ok\":true,\"branch\":${quoted(j.branch)},\"branches\":${json_list([quoted(b) for b in j.branches])},\"remote_branches\":${json_list([quoted(b) for b in j.remote_branches])},\"worktrees\":${json_list(trees)}}")
+        },
+        .ListCommits => {
+            if out.code != 0 { return .Some("{\"ok\":true,\"commits\":[]}") }
+            let parts = out.stdout.split("\0")
+            // The line break after each one is in front of the next.
+            for i in 0..parts.len() / 5 { j.commits.push(commit_from(parts[i * 5..i * 5 + 5].to_vec())) }
+            j.step = .FindUnpushed
+        },
+        .FindUnpushed | .FindOnNoRemote => {
+            if out.code != 0 { j.step = .FindOnNoRemote; return .None }
+            let unpushed = out.stdout.lines()
+            return .Some("{\"ok\":true,\"commits\":${json_list(["{${c.members()},\"ahead\":${unpushed.contains(c.full_sha)}}" for c in j.commits])}}")
+        },
+        .CountCommit => {
+            let parts = out.stdout.split("\0")
+            if parts.len() < 5 { fail Failure { message: "git didn't show this commit" } }
+            j.commits = [commit_from(parts[0..5].to_vec())]
+            j.files = counted_files(parts[5..parts.len()].to_vec())
+            j.step = .ShowCommit
+        },
+        .ShowCommit => return .Some(j.commit_json(if out.code == 0 { out.stdout } else { "" })),
+        .FindBranch => {
+            if !out.stdout.lines().any({ line => line.trim() == "refs/heads/${j.wanted}" }) {
+                let there = [b.clone() for b in remote_branches_in(out.stdout) if "${b.0}/${b.1}" == j.wanted]
+                // A name without a remote is only clear when one remote has it.
+                if there.is_empty() { there = [b.clone() for b in remote_branches_in(out.stdout) if b.1 == j.wanted] }
+                if there.len() == 1 {
+                    let (remote, name) = there[0].clone()
+                    j.wanted = name.clone()
+                    j.words = if out.stdout.lines().any({ line => line.trim() == "refs/heads/${name}" }) { ["switch", "--no-guess", name] } else { ["switch", "--no-guess", "--create", name, "--track", "refs/remotes/${remote}/${name}"] }
+                }
+            }
+            // It can be the branch that's here already.
+            j.step = if j.wanted == j.branch { .Checkout } else { .FindCheckout }
         },
         .FindCheckout => {
             for t in worktrees_in(out.stdout) {
@@ -465,6 +553,88 @@ priv fn RepoJob.after(mut j: RepoJob, d: Device, out: Written) -> Option<str> ne
         },
     }
     .None
+}
+
+/// The remote and the name of each branch in what git listed of `refs/remotes`, without those that stand for another. It
+/// takes the part before the first slash for the remote, so one with a slash in its own name isn't told apart.
+priv fn remote_branches_in(listed: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for line in listed.lines() {
+        // What a branch stands for comes after a space, and no branch has one in its name.
+        let full = line.trim().strip_prefix("refs/remotes/") ?? continue
+        if full.contains(" ") { continue }
+        let at = full.find("/") ?? continue
+        let name: str = full[at + 1..full.len()].clone()
+        if name != "HEAD" { out.push((full[0..at].clone(), name)) }
+    }
+    out
+}
+
+/// A commit from the five parts of `COMMIT_FORMAT`.
+priv fn commit_from(parts: Vec<str>) -> RepoCommit {
+    RepoCommit { sha: parts[0].trim(), full_sha: parts[1].clone(), subject: parts[2].clone(), author: parts[3].clone(), when: parts[4].clone() }
+}
+
+/// For JSON, without the braces.
+priv fn RepoCommit.members(c: RepoCommit) -> str {
+    "\"sha\":${quoted(c.sha)},\"full_sha\":${quoted(c.full_sha)},\"subject\":${quoted(c.subject)},\"author\":${quoted(c.author)},\"when\":${quoted(c.when)}"
+}
+
+/// The files in what `--numstat -z` printed: `added`, `removed` and the path with tabs between them. For a renamed file
+/// there is no path there, and the old and the new one come after it.
+priv fn counted_files(parts: Vec<str>) -> Vec<CommitFile> {
+    let out: Vec<CommitFile> = []
+    let i: u64 = 0
+    while i < parts.len() {
+        let words = parts[i].split("\t")
+        i += 1
+        if words.len() < 3 { continue }
+        // A tab can be in the name too.
+        let path = std.text.join(words[2..words.len()].to_vec(), "\t")
+        if path.is_empty() {
+            if i + 1 >= parts.len() { break }
+            path = parts[i + 1].clone()
+            i += 2
+        }
+        out.push(CommitFile { path, added: std.text.parse_u64(words[0].trim()) ?? 0, removed: std.text.parse_u64(words[1]) ?? 0 })
+    }
+    out
+}
+
+/// The answer to `repo.show`. `patch` has the files in the order that git counted them in, or it's `""` when git had too
+/// much to say.
+priv fn RepoJob.commit_json(j: RepoJob, patch: str) -> str {
+    let diffs = file_diffs(patch)
+    // Without one for each file there is no telling which belongs to which.
+    if diffs.len() != j.files.len() { diffs = [] }
+    let out: Vec<str> = []
+    let left = MAX_COMMIT_DIFF
+    for i in 0..std.num.min(j.files.len(), MAX_COMMIT_FILES) {
+        let f = j.files[i]
+        let diff = if i < diffs.len() { diffs[i].clone() } else { "" }
+        let is_cut = i >= diffs.len() || diff.len() > MAX_FILE_DIFF || diff.len() > left
+        if is_cut { diff = "" }
+        left -= diff.len()
+        out.push("{\"path\":${quoted(f.path)},\"added\":${f.added},\"removed\":${f.removed},\"diff\":${quoted(diff)},\"is_cut\":${is_cut}}")
+    }
+    "{\"ok\":true,${j.commits[0].members()},\"files\":${json_list(out)},\"is_cut\":${j.files.len() > MAX_COMMIT_FILES}}"
+}
+
+/// A patch as one text for each file. A file that became a link is taken out and put back, so it's there twice in a row.
+priv fn file_diffs(patch: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let (last, start, at) = ("", 0u64, 0u64)
+    for line in patch.split("\n") {
+        // In the changes themselves every line has a mark in front.
+        if line.starts_with("diff --git ") && line != last {
+            if !last.is_empty() { out.push(patch[start..at].clone()) }
+            last = line.clone()
+            start = at
+        }
+        at += line.len() + 1
+    }
+    if !last.is_empty() { out.push(patch[start..patch.len()].clone()) }
+    out
 }
 
 /// Whether git is halfway through a rebase here.

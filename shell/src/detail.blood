@@ -1,0 +1,115 @@
+/// The page of a Thing that has no screen of its own: what it is, how it is set up, and what can be done with it. Its unit file
+/// only shows once someone asks for it.
+namespace one.shell
+
+/// Whether a Thing shows as this page. What isn't saved, or was looked for, shows where it is.
+pub fn App.shows_detail(a: App, thing: str) -> bool {
+    let .Some(i) = a.world.thing_ix(thing) else { return false }
+    let kind = a.world.things[i].kind
+    if is_note(kind) || kind == "file" || a.world.things[i].machine is .Some(_) { return false }
+    a.unit_ix(thing) is .Some(u) && !a.units[u].config && !a.units[u].gone && !a.units[u].is_dirty() && a.units[u].theirs is .None
+}
+
+/// Opens the unit file of a Thing, or goes back to its page.
+fn App.edit_config(mut a: App, thing: str, on: bool) {
+    let .Some(u) = a.unit_ix(thing) else { return }
+    a.units[u].config = on
+    if !on { a.units[u].find = .None }
+    a.wants_keys = true
+}
+
+/// What a unit file says, as names and values. Its kind and name show already, and a secret stays out.
+pub fn facts_of(text: str, hides: bool) -> Vec<(str, str)> {
+    let .Table { entries } = (try { toml.parse(text)? } catch { _ => return [] }) else { return [] }
+    let out: Vec<(str, str)> = []
+    for e in entries {
+        if e.value is .Table { entries: inner } {
+            if e.key == "signed" || (hides && e.key != "allow") { continue }
+            for x in inner { if e.key == "unit" && (x.key == "type" || x.key == "name") { continue }; if fact(x.value) is .Some(s) { out.push((fact_name(x.key), s)) } }
+            continue
+        }
+        if e.key == "name" || e.key == "type" || hides { continue }
+        if fact(e.value) is .Some(s) { out.push((fact_name(e.key), s)) }
+    }
+    out
+}
+/// A value in words. A table inside of a table has none.
+fn fact(v: toml.Value) -> Option<str> {
+    match v {
+        .Str { v: s } => { let flat = std.text.join(s.split_whitespace(), " "); if flat.is_empty() { .None } else { .Some(flat) } }
+        .Int { v: n } => .Some("$n")
+        .Float { v: n } => .Some("$n")
+        .Bool { v: on } => .Some(if on { "Yes" } else { "No" })
+        .DateTime { raw, .. } => .Some(raw.clone())
+        .Array { items } => { let all: Vec<str> = []; for x in items { if fact(x) is .Some(s) { all.push(s) } }; if all.is_empty() { .None } else { .Some(std.text.join(all, ", ")) } }
+        .Table { .. } => .None
+    }
+}
+fn fact_name(key: str) -> str { match key { "url" => "Address", "args" => "Arguments", "auth" => "Sign in", "cwd" => "Folder", _ => capital(key.replace("_", " ").replace("-", " ")) } }
+
+fn with_first(x: (str, str), rest: Vec<(str, str)>) -> Vec<(str, str)> { let out = [x.clone()]; for y in rest { out.push(y.clone()) }; out }
+
+const DETAIL_W: f32 = 640.0
+const FACT_H: f32 = 36.0
+const FACT_NAME: f32 = 132.0
+
+fn detail_page(a: App, mut v: ui.View<Msg>, t: Thing, group: u64, room: f32) {
+    let w = std.num.min(page_w(room), DETAIL_W)
+    let can = a.may_change(t.id)
+    v.scroll("detail", ui.Box { w: .Fill, h: .Fill, pad: middle(room, w, 24.0) }) { mut v =>
+        v.col("in", ui.Box { w: px(w), h: .Hug, gap: 16.0 }) { mut v =>
+            v.col("head", ui.Box { w: .Fill, h: .Hug, gap: 7.0 }) { mut v =>
+                v.row("name", ui.Box { w: .Fill, h: px(28.0), gap: 10.0, align: .Center }) { mut v =>
+                    draw_thing_mark(mut v, a, "mark", t)
+                    let kind = kind_label(t.kind)
+                    let kind_w = text_w(mut v, kind, 11.5, SANS_MEDIUM) + 16.0
+                    line(mut v, "n", t.name, std.num.min(text_w(mut v, t.name, 20.0, DISPLAY), std.num.max(w - kind_w - MARK_W - 20.0, 40.0)), T1, 20.0, DISPLAY)
+                    let st = v.style(ui.Style { radius: 6.0, bg: .Some(tone(FILL)) })
+                    v.row("kind", ui.Box { style: st, w: px(kind_w), h: px(20.0), align: .Center, justify: .Center }) { mut v => say(mut v, "t", kind, T2, 11.5, SANS_MEDIUM) }
+                }
+                let place = "In ${a.path_of(a.thing_home(t))}"
+                line(mut v, "place", place, std.num.min(text_w(mut v, place, 12.5), w), T2, 12.5)
+            }
+            for i in 0..a.world.widgets.len() { if a.world.widgets[i].id == t.id && !a.world.needs_mac(i) { card(mut v, a, i, w); break } }
+            let facts = facts_of(t.toml, t.is_encrypted())
+            if t.is_encrypted() {
+                facts = [("Value", if t.kind == "e2e-encrypted" { "Only its devices can read it" } else { "Hidden. Only the server can use it" })]
+                for x in facts_of(t.toml, true) { facts.push(x.clone()) }
+            }
+            if !t.device.is_empty() {
+                facts.retain({ x => x.0 != "Device" })
+                let online = a.world.devices.any({ d => d.id == t.device && d.online })
+                facts = with_first(("Runs on", "${a.world.device_name(t.device)}${if online { "" } else { ", offline" }}"), facts)
+            }
+            if !facts.is_empty() {
+                let st = v.style(ui.Style { radius: 12.0, bg: .Some(tone(BAND)), pad: ui.Insets.xy(14.0, 4.0) })
+                v.col("facts", ui.Box { style: st, w: .Fill, h: .Hug }) { mut v => for n in 0..facts.len() {
+                    if n > 0 { rule(mut v, "over-$n") }
+                    v.row_ix(n, ui.Box { w: .Fill, h: px(FACT_H), align: .Center }) { mut v =>
+                        let name_w = std.num.min(FACT_NAME, w * 0.4)
+                        line(mut v, "k", facts[n].0, name_w - 10.0, T2, 12.5)
+                        v.spacer("g", px(std.num.max(name_w - std.num.min(text_w(mut v, facts[n].0, 12.5), name_w - 10.0), 1.0)), px(1.0))
+                        line(mut v, "v", facts[n].1, w - 28.0 - name_w)
+                    }
+                } }
+            }
+            v.row("do", ui.Box { w: .Fill, h: px(30.0), gap: 8.0, align: .Center }) { mut v =>
+                button(mut v, "config", if can { "Edit config" } else { "View config" }, .Plain, .EditConfig { thing: t.id.clone(), on: true })
+                if can {
+                    button(mut v, "move", "Move to…", .Plain, .MoveOpen { id: t.id.clone() })
+                    button(mut v, "archive", "Archive", .Plain, .DeleteThing { id: t.id.clone() })
+                }
+            }
+        }
+    }
+    bar_of(mut v, a, "detail")
+}
+
+/// Over the unit file of a Thing that has a page: the way back to that.
+fn config_bar(mut v: ui.View<Msg>, a: App, thing: str) {
+    v.row("config", ui.Box { w: .Fill, h: px(DOC_BAR), gap: 6.0, align: .Center, pad: ui.Insets { left: 6.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v =>
+        icon_button(mut v, a, "back", "arrow-left", "Back to details", false, .EditConfig { thing: thing.clone(), on: false })
+        say(mut v, "t", "Config", T2, 12.0, SANS_MEDIUM)
+    }
+    rule(mut v, "config-under")
+}

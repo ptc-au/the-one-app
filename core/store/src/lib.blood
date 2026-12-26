@@ -77,7 +77,8 @@ priv fn migrate(mut s: Store) needs { std.sys.Fs } fails { StoreError } {
             s.find_connectors()?
         }
         if version < 3 { script(mut s, FROM_2_TO_3)? }
-        script(mut s, FROM_3_TO_4)?
+        if version < 4 { script(mut s, FROM_3_TO_4)? }
+        script(mut s, FROM_4_TO_5)?
         let _ = write(mut s, "UPDATE schema_version SET version = ?", [int(SCHEMA_VERSION)])?
     }
     commit(mut s)?
@@ -162,6 +163,12 @@ pub struct AuditEntry { id: i64, actor: str, action: str, target_id: str, detail
 pub fn Store.audit(mut s: Store, actor: str, action: str, target_id: str, detail_json: str) needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let _ = write(mut s, "INSERT INTO audit_log(actor, action, target_id, detail_json, created_at) VALUES(?,?,?,?,?)",
         [txt(actor), txt(action), txt(target_id), txt(detail_json), int(now_ms())])?
+}
+
+/// Who made a Thing or workspace, by the log, or `""` when it doesn't say.
+pub fn Store.made_by(mut s: Store, id: str) -> str needs { std.sys.Fs } fails { StoreError } {
+    let rows = select(mut s, "SELECT actor FROM audit_log WHERE target_id = ? AND action = 'thing.create' ORDER BY id LIMIT 1", [txt(id)])?
+    if rows.is_empty() { "" } else { text_at(rows[0], 0) }
 }
 
 /// The newest `limit` entries, for one target or for all of them.

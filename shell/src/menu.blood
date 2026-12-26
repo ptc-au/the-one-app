@@ -5,6 +5,8 @@ namespace one.shell
 pub struct Choice { label: str, note: str = "", on: bool = false, head: bool = false, bad: bool = false, mark: Option<Mark> = .None, msg: Option<Msg> = .None
     /// How many folders deep it is.
     depth: u64 = 0
+    /// What a star at its end keeps at the top of the list, and whether it does.
+    star: str = "", starred: bool = false
 }
 
 const MENU_W: f32 = 196.0
@@ -67,16 +69,17 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
         .Workspace => {
             let id = m.workspace
             if id != a.space { out.push(act("Open", .Pick { id: id.clone() })) }
-            out.push(act("New thread", .NewThread { workspace: id.clone(), driver: "" }))
-            out.push(act("New Thing", .OpenMenu { menu: Menu { kind: .NewThing, ..m.clone() } }))
-            out.push(act("Rename", .RenameWorkspace { id: id.clone() }))
-            out.push(act("Share", .Share { target: id.clone() }))
-            if !a.world.is_top(id) { out.push(act("New folder", .Name { kind: FOLDER, workspace: id.clone() })) }
-            if a.place_word(id) == "folder" { out.push(move_choice(m, id)) }
-            if !a.world.is_top(id) { out.push(act("Archive", .DeleteWorkspace { id: id.clone() })) }
+            if a.may_change(id) {
+                out.push(act("New thread", .NewThread { workspace: id.clone(), driver: "" }))
+                // A folder is one of the things in there.
+                out.push(act("New Thing", .OpenMenu { menu: Menu { kind: .NewThing, ..m.clone() } }))
+                out.push(act("Rename", .RenameWorkspace { id: id.clone() }))
+            }
+            if a.may_share(id) { out.push(act("Share", .Share { target: id.clone() })) }
+            if a.may_change(id) && a.place_word(id) == "folder" { out.push(move_choice(id)) }
+            if a.may_change(id) && !a.world.is_top(id) { out.push(act("Archive", .DeleteWorkspace { id: id.clone() })) }
         }
         .Spaces => for id in a.spaces() { out.push(Choice { label: a.place(id), note: if a.space_waits(id) { "Needs you" } else { "" }, on: id == a.space, mark: .Some(WORKSPACE_MARK), msg: .Some(.PickSpace { id: id.clone() }) }) }
-        .Move => for x in a.move_rows(m.about) { out.push(x.clone()) }
         .Loose => {
             out.push(act("Open", .Pick { id: m.about.clone() }))
             if a.can_keep(m.about) {
@@ -92,7 +95,7 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
             if a.may_change(m.thread) {
                 out.push(act("Rename", .Rename { thread: m.thread.clone() }))
                 out.push(act("Share", .Share { target: m.thread.clone() }))
-                out.push(move_choice(m, m.thread))
+                out.push(move_choice(m.thread))
             }
             if a.may_change(m.thread) && a.world.thread_ix(m.thread) is .Some(i) {
                 let s = a.world.threads[i]
@@ -110,7 +113,7 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
             if a.world.thing_ix(m.about) is .Some(i) && a.world.things[i].kind == DEVICE {
                 if a.world.has_say(m.about) {
                     out.push(act("Rename", .RenameThing { id: m.about.clone() }))
-                    out.push(move_choice(m, m.about))
+                    out.push(move_choice(m.about))
                     out.push(risky(if a.world.things[i].asks() { "Decline" } else { "Revoke" }, .Revoke { id: m.about.clone() }))
                 }
                 return out
@@ -119,7 +122,7 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
             out.push(act(if a.may_change(m.about) { "Edit" } else { "View" }, .EditThing { id: m.about.clone() }))
             if a.may_change(m.about) {
                 out.push(act("Rename", .RenameThing { id: m.about.clone() }))
-                out.push(move_choice(m, m.about))
+                out.push(move_choice(m.about))
                 out.push(act("Archive", .DeleteThing { id: m.about.clone() }))
             }
         }
@@ -140,6 +143,8 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
             out.push(Choice { label: "Branches", head: true })
             if !d.branches.contains(d.branch) { out.push(Choice { label: d.branch.clone(), on: true }) }
             for b in d.branches { out.push(Choice { label: b.clone(), on: b == d.branch, msg: if b == d.branch { .None } else { .Some(.Switch { repo: d.dir.clone(), branch: b.clone() }) } }) }
+            if !d.remotes.is_empty() { out.push(Choice { label: "On the remote", head: true }) }
+            for b in d.remotes { out.push(act(b, .Switch { repo: d.dir.clone(), branch: b.clone() })) }
             if d.is_worktree { out.push(risky("Remove worktree", .RemoveWorktree { repo: d.dir.clone() })) }
             out.push(Choice { label: "Make one", head: true })
             out.push(act("New branch…", .NameBranch { repo: d.dir.clone(), worktree: false }))
@@ -150,28 +155,28 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
             let s = a.world.threads[i]
             let running = a.can_stop(s)
             out.push(act("Attach a file", .Attach { thread: s.id.clone() }))
-            if m.tab <= 1 { out.push(Choice { label: "Agent and model", note: a.agent_label(s), msg: .Some(.OpenMenu { menu: Menu { kind: .Model, ..m.clone() } }) }) }
+            if m.tab <= 1 { out.push(Choice { label: "Model", note: a.agent_label(s), msg: .Some(.OpenMenu { menu: Menu { kind: .Model, ..m.clone() } }) }) }
+            if m.tab <= 2 && !a.efforts(s).is_empty() { out.push(Choice { label: "Effort", note: if s.effort.is_empty() { "Default" } else { effort_label(s.effort) }, msg: .Some(.OpenMenu { menu: Menu { kind: .Effort, ..m.clone() } }) }) }
             for (kind, label, now) in [(MenuKind.Folder, "Project folder", if s.cwd.is_empty() { "None yet" } else { file_name(s.cwd) }), (.Device, "Device", a.world.device_name(s.device))] {
                 if kind == .Device && (s.device.is_empty() || a.world.computers().len() < 2) { continue }
                 // Neither can change in the middle of a turn.
                 out.push(Choice { label: label.clone(), note: now.clone(), msg: if running { .None } else { .Some(.OpenMenu { menu: Menu { kind, ..m.clone() } }) } })
             }
         }
-        .Model | .Mode | .Device | .Folder => if a.world.thread_ix(m.thread) is .Some(i) { picker_rows(a, a.world.threads[i], m.kind, mut out) }
+        .Model | .Effort | .Mode | .Device | .Folder => if a.world.thread_ix(m.thread) is .Some(i) { picker_rows(a, a.world.threads[i], m.kind, mut out) }
         .Tab => if p.tab(tab) is .Some(t) {
             let target = share_of(.Some(t.view.clone()))
             if t.view is .Unit { thing } && a.unit_ix(thing) is .Some(u) && a.world.thing_ix(thing) is .Some(i) && is_note(a.world.things[i].kind) {
                 out.push(act(if a.units[u].raw { "Edit as text" } else { "Edit as TOML" }, .Raw { thing: thing.clone(), on: !a.units[u].raw }))
             }
             if t.view is .Things { workspace } && a.may_change(workspace) {
-                if !a.world.is_top(workspace) { out.push(act("New folder", .Name { kind: FOLDER, workspace: workspace.clone() })) }
                 out.push(act("New Thing", .OpenMenu { menu: Menu { kind: .NewThing, ..m.clone() } }))
             }
             if t.view is .Chat { thread } && a.may_change(thread) { out.push(act("Rename", .Rename { thread: thread.clone() })) }
             let machine = t.view is .Unit { thing } && a.world.thing_ix(thing) is .Some(i) && a.world.things[i].kind == DEVICE
             if t.view is .Unit { thing } && (if machine { a.world.has_say(thing) } else { a.may_change(thing) }) { out.push(act("Rename", .RenameThing { id: thing.clone() })) }
             if t.view is .Things { workspace } && a.may_change(workspace) { out.push(act("Rename ${a.place_word(workspace)}", .RenameWorkspace { id: workspace.clone() })) }
-            if !target.is_empty() && a.may_change(target) { out.push(act("Share", .Share { target })) }
+            if !target.is_empty() && a.may_share(target) { out.push(act("Share", .Share { target })) }
             out.push(act("Split right", .Split { group, tab, axis: .Horizontal }))
             out.push(act("Split down", .Split { group, tab, axis: .Vertical }))
             if t.view is .Web { key } && a.web_ix(key) is .Some(i) {
@@ -207,30 +212,16 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
     out
 }
 
-/// Opens the places that something can go to, where the menu is now.
-fn move_choice(m: Menu, id: str) -> Choice { act("Move to…", .OpenMenu { menu: Menu { kind: .Move, about: id.clone(), ..m.clone() } }) }
+/// Opens the window that asks where something goes.
+fn move_choice(id: str) -> Choice { act("Move to…", .MoveOpen { id: id.clone() }) }
 /// The way to add another computer.
 fn App.connect_choice(a: App) -> Choice { with_mark(Mark { name: device_icon(""), rgb: ONLINE }, act("Connect a computer", .Connect { on: true })) }
 
 /// The workspace that a thread, a Thing or a folder is right inside of.
 fn App.inside_of(a: App, id: str) -> str { if a.world.workspace_ix(id) is .Some(i) { a.world.workspaces[i].parent.clone() } else { a.home_of(id) } }
 
-/// Everywhere that an item can go: every Space with the folders in it. A folder can't go into itself, or where Core puts Spaces.
-pub fn App.move_rows(a: App, id: str) -> Vec<Choice> {
-    let out: Vec<Choice> = []
-    for space in a.spaces() { a.move_below(id, space, 0, mut out) }
-    out
-}
-fn App.move_below(a: App, id: str, to: str, depth: u64, mut out: Vec<Choice>) {
-    if to == id || depth > DEEPEST { return }
-    let here = a.inside_of(id) == to
-    let can = !here && a.may_change(to) && !(a.world.workspace_ix(id) is .Some(_) && a.world.is_top(to))
-    out.push(Choice { label: a.place(to), on: here, mark: .Some(if depth == 0 { WORKSPACE_MARK } else { thing_mark("folder", "") }), msg: if can { .Some(.Move { id: id.clone(), to: to.clone() }) } else { .None }, depth })
-    for i in a.folders_in(to) { a.move_below(id, a.world.workspaces[i].id, depth + 1, mut out) }
-}
-
 /// The Things a person can make right here, and what the menu calls them.
-pub const NEW_THINGS: [(str, str); 5] = [("file", "File"), ("link", "Link"), ("repo", "Repo"), ("agents-md", "Instructions"), ("agent-skill", "Skill")]
+pub const NEW_THINGS: [(str, str); 6] = [("file", "File"), ("link", "Link"), ("repo", "Repo"), ("agents-md", "Instructions"), ("agent-skill", "Skill"), ("mcp-server", "MCP server")]
 
 /// The rows of the menu that is open.
 fn App.menu_choices(a: App) -> Vec<Choice> {
@@ -262,7 +253,7 @@ fn App.menu_next(a: App, step: i64) -> Option<u64> {
     let at = match a.menu_at { .Some(i) => i, .None => if step > 0 { n - 1 } else { 0u64 } }
     for _ in 0..n {
         at = ((at + n).to_i64() + step).to_u64() % n
-        if rows[at].msg is .Some(_) { return .Some(at) }
+        if rows[at].msg is .Some(_) && !rows[at].head { return .Some(at) }
     }
     .None
 }
@@ -278,33 +269,10 @@ fn mode_choice(mode: str, on: bool, move msg: Msg) -> Choice {
 
 fn picker_rows(a: App, s: Thread, kind: MenuKind, mut out: Vec<Choice>) {
     match kind {
-        // Who does the work, then with which model, then how hard it thinks.
-        .Model => {
-            let query = a.model_query.trim()
-            if !query.is_empty() {
-                if a.offer(s) is .Some(o) { for m in o.choices("") { if fits_model(m, query) { out.push(Choice { label: m.label(), on: m.id == s.model, msg: .Some(.Config { thread: s.id.clone(), model: if m.id.is_empty() { AS_USUAL.clone() } else { m.id.clone() } }) }) } } }
-                if out.is_empty() { out.push(Choice { label: "No model found" }) }
-                return
-            }
-            out.push(Choice { label: "Agent", head: true })
-            for o in a.offers(s.device) {
-                let here = o.driver == s.driver
-                let row = driver_choice(o.driver, o.title, if o.ready { "" } else { o.reason() }, here, .Config { thread: s.id.clone(), driver: o.driver.clone() })
-                if !o.ready { row.msg = .None }
-                out.push(move row)
-            }
-            if a.offer(s) is .Some(o) && o.ready && !o.models.is_empty() {
-                out.push(Choice { label: "Model", head: true })
-                // What the agent uses by itself. Some list it as a model of its own.
-                if o.models.find_index({ m => m.is_usual() }) is .None { out.push(Choice { label: o.default_label(), on: s.model.is_empty(), msg: .Some(.Config { thread: s.id.clone(), model: AS_USUAL.clone() }) }) }
-                let mine = match o.model(s.model) { .Some(m) => m.id.clone(), .None => s.model.clone() }
-                for m in o.choices(mine) { out.push(Choice { label: if m.is_usual() && (m.title.is_empty() || !o.default_model.is_empty()) { o.default_label() } else { m.label() }, on: m.id == mine || (s.model.is_empty() && m.is_usual()), msg: .Some(.Config { thread: s.id.clone(), model: if m.id.is_empty() { AS_USUAL.clone() } else { m.id.clone() } }) }) }
-            }
+        .Model => model_rows(a, s, mut out)
+        .Effort => {
             let efforts = a.efforts(s)
-            if !efforts.is_empty() {
-                out.push(Choice { label: "Effort", head: true })
-                out.push(Choice { label: "Default", on: s.effort.is_empty(), msg: .Some(.Config { thread: s.id.clone(), effort: AS_USUAL.clone() }) })
-            }
+            if !efforts.is_empty() { out.push(Choice { label: "Default", on: s.effort.is_empty(), msg: .Some(.Config { thread: s.id.clone(), effort: AS_USUAL.clone() }) }) }
             for e in efforts { out.push(Choice { label: effort_label(e), on: e == s.effort, msg: .Some(.Config { thread: s.id.clone(), effort: e.clone() }) }) }
         }
         .Mode => {
@@ -334,21 +302,12 @@ fn picker_rows(a: App, s: Thread, kind: MenuKind, mut out: Vec<Choice>) {
     }
 }
 
-/// With more models than this there is a field to find one.
-const MODELS_FEW: u64 = 10
-pub fn App.has_many_models(a: App, thread: str) -> bool { a.world.thread_ix(thread) is .Some(i) && a.offer(a.world.threads[i]) is .Some(o) && o.ready && o.choices(a.world.threads[i].model).len() > MODELS_FEW }
-/// Whether every word that was typed is somewhere in the name or the id of a model.
-pub fn fits_model(m: Model, query: str) -> bool {
-    let all = lower("${m.label()} ${m.id}")
-    !lower(query).split_whitespace().any({ w => !all.contains(w) })
-}
-
 const RECENT_SHOWN: u64 = 6
 
 /// The line above a row that takes something away.
 const CUT_H: f32 = 9.0
 fn choice_h(x: Choice) -> f32 { (if x.bad { CUT_H } else { 0.0 }) + row_h(x) }
-fn row_h(x: Choice) -> f32 { if x.head { 24.0 } else if x.note.is_empty() { MENU_ROW } else { NOTE_ROW } }
+fn row_h(x: Choice) -> f32 { if x.head { if x.mark is .Some(_) { MENU_ROW } else { 24.0 } } else if x.note.is_empty() { MENU_ROW } else { NOTE_ROW } }
 
 /// What stays free between a menu and the edge of the window.
 const MENU_AWAY: f32 = 8.0
@@ -367,15 +326,15 @@ fn draw_menu(a: App, mut v: ui.View<Msg>, m: Menu) {
     let .Some(p) = a.areas[a.at].pane(m.group) else { return }
     let rows = menu_rows(a, m, p)
     let r = a.rect_of(m.group)
-    let picker = m.kind == .Model || m.kind == .Mode || m.kind == .UsualMode || m.kind == .Folder || m.kind == .Files || m.kind == .Branch || m.kind == .Move
-    let w = std.num.min(if picker { PICKER_W } else { MENU_W }, a.w - 8.0)
+    let picker = m.kind == .Model || m.kind == .Mode || m.kind == .UsualMode || m.kind == .Folder || m.kind == .Files || m.kind == .Branch
+    let finds = m.kind == .Model
+    let w = std.num.min(if finds { MODELS_W } else if picker { PICKER_W } else if m.kind == .Effort { EFFORT_W } else { MENU_W }, a.w - 8.0)
     // The folder menu takes any other folder as well.
-    let finds = m.kind == .Model && a.has_many_models(m.thread)
     let extra = if finds { FOLDER_H } else if m.kind != .Folder { 0.0 } else if a.folder_problem.is_empty() { FOLDER_H } else { FOLDER_H + 20.0 }
     let all: f32 = 10.0 + extra
     for x in rows { all += choice_h(x) }
     let start = m.y ?? r.y + a.band() + 2.0
-    let (y, tall) = menu_place(all, start, m.up, a.h)
+    let (y, tall) = menu_place(if finds { std.num.min(all, MODELS_H) } else { all }, start, m.up, a.h)
     let x = std.num.clamp(m.x, 4.0, std.num.max(a.w - w - 4.0, 4.0))
     let over = v.style(ui.Style { overlay: true })
     v.stack("menu", ui.Box { style: over, w: .Fill, h: .Fill }) { mut v =>
@@ -389,6 +348,8 @@ fn draw_menu(a: App, mut v: ui.View<Msg>, m: Menu) {
                 v.key(.Up, ui.Mods {}, .MenuStep { step: -1 })
                 v.key(.Down, ui.Mods {}, .MenuStep { step: 1 })
                 v.key(.Enter, ui.Mods {}, .MenuRun)
+                if m.kind == .Effort { v.key(.Left, ui.Mods {}, .OpenPicker { thread: m.thread.clone(), kind: .Model }) }
+                if finds { menu_typed(a, mut v, m, extra) }
                 v.stack("list", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                     v.scroll("rows", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                         for i in 0..rows.len() { v.col_ix(i, ui.Box { w: .Fill, h: .Hug }) { mut v => draw_choice(a, mut v, rows[i], w - 10.0, a.menu_at == .Some(i)) } }
@@ -396,21 +357,44 @@ fn draw_menu(a: App, mut v: ui.View<Msg>, m: Menu) {
                     // There is more than shows.
                     if all > tall + 0.5 { draw_scrollbar(mut v, a.scroll_at(menu_list()) ?? Scrolled { id: menu_list(), top: 0.0, most: all - tall, view: tall - 10.0 - extra, at_end: false }) }
                 }
-                if extra > 0.0 { v.col("any", ui.Box { w: .Fill, h: px(extra), pad: ui.Insets { left: 4.0, top: 4.0, right: 4.0, bottom: 4.0 }, gap: 4.0 }) { mut v =>
-                    v.stack("typed", ui.Box { w: .Fill, h: px(34.0) }) { mut v =>
-                        if finds { dialog_field(mut v, "text", "Find a model", a.model_query, .MenuRun, .CloseMenu) { move text => Msg.ModelText { text } }; return }
-                        dialog_field(mut v, "text", "Any folder, such as ~/project", a.folder, .FolderDone { thread: m.thread.clone() }, .CloseMenu) { move text => Msg.FolderText { text } }
-                        // Only once there is something to go to, so that it never lies over the words in the empty field.
-                        if !a.folder.trim().is_empty() { v.row("enter", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets.xy(10.0, 0.0) }) { mut v => { say(mut v, "t", "Enter", EDGE, 12.0); v.decorative() } } }
-                    }
-                    if !a.folder_problem.is_empty() { say(mut v, "p", a.folder_problem, BAD, 12.0) }
-                } }
+                if extra > 0.0 && !finds { menu_typed(a, mut v, m, extra) }
             }
         }
     }
 }
 
+/// The field of a menu: to find a model, or for any folder.
+fn menu_typed(a: App, mut v: ui.View<Msg>, m: Menu, h: f32) {
+    v.col("any", ui.Box { w: .Fill, h: px(h), pad: ui.Insets.all(4.0), gap: 4.0 }) { mut v =>
+        v.stack("typed", ui.Box { w: .Fill, h: px(34.0) }) { mut v =>
+            if m.kind == .Model {
+                v.stack("text", ui.Box { w: .Fill, h: px(34.0) }) { mut v =>
+                    entry(mut v, "field", "Search models…", a.model_query, 34.0, 13.0, BG, 8.0) { move text => Msg.ModelText { text } }
+                    v.on_key(.Enter, ui.Mods {}, .MenuRun)
+                    v.on_key(.Escape, ui.Mods {}, .CloseMenu)
+                    // With something typed, the arrow moves the caret.
+                    if a.model_query.is_empty() && a.has_efforts(m.thread) { v.on_key(.Right, ui.Mods {}, .OpenPicker { thread: m.thread.clone(), kind: .Effort }) }
+                }
+                return
+            }
+            dialog_field(mut v, "text", "Any folder, such as ~/project", a.folder, .FolderDone { thread: m.thread.clone() }, .CloseMenu) { move text => Msg.FolderText { text } }
+            // Only once there is something to go to, so that it never lies over the words in the empty field.
+            if !a.folder.trim().is_empty() { v.row("enter", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets.xy(10.0, 0.0) }) { mut v => { say(mut v, "t", "Enter", EDGE, 12.0); v.decorative() } } }
+        }
+        if m.kind == .Folder && !a.folder_problem.is_empty() { say(mut v, "p", a.folder_problem, BAD, 12.0) }
+    }
+}
+
 fn draw_choice(a: App, mut v: ui.View<Msg>, c: Choice, w: f32, at: bool) {
+    if c.head && c.mark is .Some(m) {
+        // A press on the name of another agent goes to it, with the model it had last.
+        press(mut v, "row", c.label, ui.Style { radius: 7.0, hover_bg: .Some(tone(FILL)) }, ui.Box { w: .Fill, h: px(row_h(c)), gap: 9.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }, false, c.msg.clone()) { mut v =>
+            draw_mark(mut v, a, "mark", m)
+            line(mut v, "t", c.label, w - 45.0, if c.on { T1 } else { T2 }, 12.0, SANS_MEDIUM)
+        }
+        return
+    }
+    if !c.star.is_empty() { star_choice(a, mut v, c, w, at); return }
     if c.head { v.row("head", ui.Box { w: .Fill, h: px(24.0), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v => say(mut v, "t", c.label, T2, 11.5, SANS_MEDIUM) }; return }
     if c.bad { v.col("cut", ui.Box { w: .Fill, h: px(CUT_H), justify: .Center }) { mut v => rule(mut v, "l") } }
     let inset = c.depth.to_f32() * FOLDER_IN

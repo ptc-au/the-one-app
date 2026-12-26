@@ -1,0 +1,200 @@
+namespace one.shell
+
+fn found_names(a: App, text: str) -> Vec<str> { [x.title.clone() for x in a.found(text)] }
+/// A thread with this typed into its box.
+fn slash_app(text: str) -> App {
+    let a = live_app()
+    no_secret(mut a)
+    send(mut a, .PickThread { id: "s1" })
+    a.chats[a.chat_ix("s1") ?? 0].draft = Edit { many: true }
+    a.insert(.Draft { thread: "s1" }, text)
+    a.todo = []
+    a
+}
+fn words(a: App) -> Vec<str> { [x.word.clone() for x in a.slashes("s1")] }
+
+test "a slash lists the skills of the Space and what can be done" {
+    let a = slash_app("/")
+    assert words(a) == ["ship-a-release", "new", "code", "terminal", "model", "effort", "clear"]
+    a.keys_moved(a.box_id() ?? ui.Id.none())
+    assert outline_of(a).contains("ship-a-release") && outline_of(a).contains("Pick a model")
+    assert words(slash_app("/te")) == ["terminal"] && words(slash_app("/zz")).is_empty()
+    // Only at the very start, and not for a path.
+    for text in ["see /new", "/etc/passwd", "/new thing"] { assert words(slash_app(text)).is_empty() }
+}
+
+test "the keys go through the slash menu, and Enter picks" {
+    let a = slash_app("/")
+    key_in(mut a, "s1", .Enter)
+    assert chat_of(a, "s1").draft.text == "Use the ship-a-release skill. " && sent(a).is_empty()
+    let b = slash_app("/")
+    key_in(mut b, "s1", .Down)
+    key_in(mut b, "s1", .Down)
+    key_in(mut b, "s1", .Down)
+    key_in(mut b, "s1", .Up)
+    key_in(mut b, "s1", .Tab)
+    assert chat_of(b, "s1").draft.text.is_empty() && b.areas[b.at].current() is .Some(view) && view is .Diff { .. }
+    let c = slash_app("/mod")
+    key_in(mut c, "s1", .Enter)
+    assert c.menu is .Some(m) && m.kind == .Model
+    let d = slash_app("/eff")
+    key_in(mut d, "s1", .Enter)
+    assert d.menu is .Some(e) && e.kind == .Effort
+    // Escape leaves the text as it is, and Enter sends it then.
+    let e = slash_app("/new")
+    key_in(mut e, "s1", .Escape)
+    assert words(e).is_empty() && chat_of(e, "s1").draft.text == "/new"
+}
+
+test "a new thread always puts the keyboard in its message box" {
+    let a = live_app()
+    send(mut a, .PickThread { id: "s3" })
+    send(mut a, .TermHere)
+    let term = a.areas[a.at].focused
+    provide { ui.WindowHost } { host_press(mut a, a.box_of(term) ?? ui.Id.none()) }
+    type_keys(mut a, [(.Char { ch: 'n' }, CTRL)], "hello there")
+    let id = a.areas[a.at].owner.clone()
+    assert id != "s3" && a.areas[a.at].current() == .Some(ViewRef.Chat { thread: id.clone() }) && chat_of(a, id).draft.text == "hello there"
+}
+
+test "a word with letters missing still finds what it means" {
+    let a = live_app()
+    assert found_names(a, "grnt sign")[0] == "Review grant signing"
+    assert found_names(a, "review grant")[0] == "Review grant signing" && found_names(a, "relaes notes").contains("Write the release notes")
+    assert !found_names(a, "grnt sign").contains("Plan the camping trip") && a.found("qqqqqq").is_empty()
+}
+
+test "what is in the archive is found too, under everything else" {
+    let a = live_app()
+    let all = a.found("relay")
+    let at = all.find_index({ x => x.group() == ARCHIVED }) ?? 0
+    assert at > 0 && all[at].title == "Plan the relay move" && all[at..all.len()].all({ x => x.group() == ARCHIVED }) && all[0..at].any({ x => x.title == "Compare relay hosts" })
+}
+
+test "Clear takes idle pages and terminals along, and Undo brings them back" {
+    let a = flat_app()
+    send(mut a, .Pick { id: "one" })
+    a.open_web("", "Example", "https://example.com/")
+    let page = a.areas[a.at].owner.clone()
+    send(mut a, .Pick { id: "one" })
+    send(mut a, .TermHere)
+    a.web[0].loading = false
+    let there = a.areas.len()
+    let shell = a.terms.len()
+    assert shell == 1
+    a.terms[0].idle = true
+    send(mut a, .PickThread { id: "s1" })
+    let loose = a.clearable_loose()
+    assert loose.contains(page)
+    send(mut a, .ClearToday)
+    assert a.area_ix(page) is .None && a.undo is .Some(u) && !u.areas.is_empty() && a.web.len() == 1
+    send(mut a, .UndoLast)
+    assert a.area_ix(page) is .Some(_) && a.areas.len() >= there - 1
+}
+
+test "a terminal that runs something is not cleared" {
+    let a = flat_app()
+    a.areas.push(Area { workspace: "one", ..Area.new("term-x", false, .Terminal { id: "x" }) })
+    a.terms.push(Term { id: "x", dir: "/r", pane: ui.terminal.PaneState.new(10, 80, .Dark), started: true })
+    assert !a.clearable_loose().contains("term-x")
+    a.terms[0].idle = true
+    assert a.clearable_loose().contains("term-x")
+}
+
+test "the system says when a thread in the background needs you or is finished" {
+    let a = live_app()
+    a.settle()
+    a.front = false
+    a.todo = []
+    a.world.threads[thread_at(a, "s5")].status = "idle"
+    a.world.threads[thread_at(a, "s6")].status = "needs-approval"
+    a.settle()
+    let told: Vec<str> = []
+    for job in a.todo { if job is .Notify { title, body } { told.push("$title|$body") } }
+    assert told.contains("Review grant signing|Finished · the One App") && told.contains("Write the release notes|Needs you · the One App") && told.len() == 2
+    a.todo = []
+    a.settle()
+    assert a.todo.all({ job => !(job is .Notify { .. }) })
+    // Someone who looks at the window sees it there.
+    a.front = true
+    a.world.threads[thread_at(a, "s7")].status = "needs-approval"
+    a.settle()
+    assert a.todo.all({ job => !(job is .Notify { .. }) })
+}
+
+test "a file that was never saved goes to Core without a revision" {
+    let a = file_app(NOTES)
+    a.file_read("f", "", "")
+    add_text(mut a, "First words")
+    a.todo = []
+    send(mut a, .SaveThing { thing: "f" })
+    assert sent(a).contains("\"tool\":\"file_write\"") && sent(a).contains("First words") && !sent(a).contains("\"revision\"")
+    assert file_unit(a).theirs is .None && file_unit(a).problem.is_empty()
+}
+
+test "a Thing without a screen shows what it is, and its config only when asked" {
+    let a = live_app()
+    for (id, kind) in [("builds-db", "database"), ("gh-key", "server-encrypted"), ("signing", "e2e-encrypted"), ("reminders", "device-service"), ("checks", "widget")] {
+        send(mut a, .OpenThing { id: id.clone() })
+        let out = outline_of(a)
+        assert a.shows_detail(id) && out.contains(kind_label(kind)) && out.contains("Edit config") && out.contains("Archive") && !out.contains("[unit]")
+    }
+    for (id, kind) in [("mcp", "mcp-server"), ("sched", "schedule"), ("svc", "server-service")] {
+        a.world.things.push(thing_of(id, "one", kind, "Mine", "", "[unit]\ntype = \"$kind\"\nname = \"Mine\"\n\n[config]\nevery = \"5m\"\n"))
+        a.settle()
+        send(mut a, .OpenThing { id: id.clone() })
+        assert a.shows_detail(id) && outline_of(a).contains("5m")
+    }
+    send(mut a, .EditConfig { thing: "sched", on: true })
+    assert !a.shows_detail("sched")
+    // A secret says where it may go, and nothing else.
+    let facts = facts_of("token = \"abc\"\n[unit]\ntype = \"server-encrypted\"\n[allow]\nhosts = [\"api.github.com\"]\n", true)
+    assert facts.len() == 1 && facts[0].1 == "api.github.com"
+}
+
+test "instructions with a bad signature say so above their text" {
+    let a = live_app()
+    let i = a.world.thing_ix("agents") ?? 0
+    send(mut a, .OpenThing { id: "agents" })
+    assert !outline_of(a).contains("was changed after")
+    a.world.things[i].signature_note = "This was changed after it was signed"
+    assert outline_of(a).contains("This was changed after it was signed")
+    let w = try { World.parse("{\"workspaces\":[],\"threads\":[],\"things\":[{\"id\":\"x\",\"workspace\":\"one\",\"type\":\"agents-md\",\"name\":\"A\",\"signature_note\":\"Not signed\"},{\"id\":\"y\",\"workspace\":\"one\",\"type\":\"agents-md\",\"name\":\"B\"}]}")? } catch { Failure { .. } => World {} }
+    assert w.things[0].signature_note == "Not signed" && w.things[1].signature_note.is_empty()
+}
+
+test "an invite that waits shows in Share and can be revoked" {
+    let a = live_app()
+    a.now = 1000
+    a.world.invites = [Invite { id: "i1", workspace: "one", role: "viewer", by: "Andre", expires_at: 1000 + 3 * 86_400_000 }, Invite { id: "i2", workspace: "family", role: "editor" }]
+    send(mut a, .Share { target: "one" })
+    let out = outline_of(a)
+    assert out.contains("Pending invites") && out.contains("Viewer") && out.contains("3 days left")
+    a.todo = []
+    send(mut a, .RevokeInvite { id: "i1" })
+    assert sent(a) == "{\"action\":\"invite.revoke\",\"id\":\"i1\"}\n" && a.world.invites.len() == 1 && !outline_of(a).contains("Pending invites")
+}
+
+test "someone who may only look has no Share and nothing to add" {
+    let a = live_app()
+    send(mut a, .Pick { id: "one" })
+    send(mut a, .Share { target: "one" })
+    for w in mut a.world.workspaces { w.role = "viewer" }
+    a.settle()
+    assert !a.may_share("one") && !a.may_change("one") && a.share_target.is_empty()
+    let menu = labels(a, Menu { kind: .Workspace, group: 1, about: "one" })
+    assert !menu.contains("Share") && !menu.contains("Rename")
+}
+
+test "an MCP server is made with its address" {
+    let a = live_app()
+    assert NEW_THINGS.to_vec().any({ x => x.0 == "mcp-server" && x.1 == "MCP server" })
+    a.naming = .Some(Naming { kind: "mcp-server", parent: "one" })
+    send(mut a, .NameDone)
+    assert sent(a).is_empty()
+    send(mut a, .NamePlace { text: "https://mcp.example.com/sse" })
+    a.todo = []
+    send(mut a, .NameDone)
+    let out = sent(a)
+    assert out.contains("\"action\":\"thing.new\"") && out.contains("mcp-server") && out.contains("\"config\":{\"transport\":\"http\",\"url\":\"https://mcp.example.com/sse\"}")
+}

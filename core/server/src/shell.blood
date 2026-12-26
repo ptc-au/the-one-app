@@ -158,6 +158,7 @@ pub fn Core.snapshot_json(mut c: Core, who: Who, active: Option<str>, asked_at: 
     let threads: Vec<str> = []
     let widgets: Vec<str> = []
     let invites: Vec<str> = []
+    let server = c.address(asked_at)
     let named: Vec<str> = []
     let roles = try { one.core.world.visible_roles(mut c.store, who.caller)? } catch { e => fail store_fault(e) }
     // Why a device doesn't take this person's messages, or `""`, by its name or id.
@@ -182,13 +183,14 @@ pub fn Core.snapshot_json(mut c: Core, who: Who, active: Option<str>, asked_at: 
                 else if role < .Editor { "You have ${capitalized(role.name())} access" }
                 else { refusals.lookup(device) ?? "" }
             threads.push(c.thread_json(n, all, role, no_send, if active is .Some(id) && id != n.id { PREVIEW_MESSAGES } else { MAX_MESSAGES })?)
+            for i in c.invites_json(who, n.id, server)? { invites.push(i.clone()) }
             for m in c.members_json(n.id)? { members.push(m.clone()) }
             continue
         }
         if n.is_workspace {
             let w = try { c.store.get_workspace(n.id)? } catch { e => fail store_fault(e) }
             workspaces.push(shell_workspace(w.id, w.name, w.parent_id ?? "", w.is_private, role, open, top))
-            for i in c.invites_json(who, n.id)? { invites.push(i.clone()) }
+            for i in c.invites_json(who, n.id, server)? { invites.push(i.clone()) }
             for m in c.members_json(n.id)? { members.push(m.clone()) }
             continue
         }
@@ -211,7 +213,9 @@ pub fn Core.snapshot_json(mut c: Core, who: Who, active: Option<str>, asked_at: 
         let runtime = if runs_blood(config) { ",\"runtime\":\"blood\"" } else { "" }
         let screen = if has_screen { ",\"has_blood_ui\":true,\"blood_ui_url\":${quoted(blood_ui_url)}" } else { "" }
         let device = if n.type_id == one.core.store.DEVICE { c.device_members(who, n.id)? } else { "" }
-        things.push("{\"id\":${quoted(n.id)},\"workspace\":${quoted(n.parent_id ?? "")},\"type\":${quoted(n.type_id)},\"name\":${quoted(n.title)},\"url\":${quoted(url)},\"toml\":${quoted(n.config_toml)},\"device\":${quoted(text_or(config, "device", ""))},\"private\":${is_secret},\"role\":${quoted(role.name())},\"revision\":${n.revision},\"pinned\":${n.pinned},\"favorite\":${n.favorite}${place}${kind}${content}${runtime}${screen}${device}}")
+        // Only for what tells agents what to do, since that counts only while its signature does.
+        let signature = if shape.is_signed { ",\"signature_note\":${quoted(c.signature_note(who, n)?)}" } else { "" }
+        things.push("{\"id\":${quoted(n.id)},\"workspace\":${quoted(n.parent_id ?? "")},\"type\":${quoted(n.type_id)},\"name\":${quoted(n.title)},\"url\":${quoted(url)},\"toml\":${quoted(n.config_toml)},\"device\":${quoted(text_or(config, "device", ""))},\"private\":${is_secret},\"role\":${quoted(role.name())},\"revision\":${n.revision},\"pinned\":${n.pinned},\"favorite\":${n.favorite}${place}${kind}${content}${runtime}${screen}${device}${signature}}")
         if shape.calls.contains("render") {
             let layout = match c.memory.layouts.get_view(layout_key(who, n.id)) { .Some(l) => l.json.clone(), .None => text_layout("Loading") }
             let place = n.parent_id ?? ""
@@ -226,7 +230,6 @@ pub fn Core.snapshot_json(mut c: Core, who: Who, active: Option<str>, asked_at: 
     }
     let user = try { c.store.get_user(who.user_id)? } catch { e => fail store_fault(e) }
     let (devices, grants) = c.devices_json(who, all)?
-    let server = c.address(asked_at)
     // Only this computer can use a loopback address, and there the token of the owner this server started with is in a file
     // that `one` finds. Anyone else, another owner too, and any other computer has to sign in first.
     let is_dev_owner = user.email == std.text.lower(c.cfg.dev_user_email) && !(who.caller is .Agent { .. })
@@ -382,8 +385,8 @@ pub fn Core.members_json(mut c: Core, id: str) -> Vec<str> needs { std.sys.Fs } 
 }
 
 /// The invites to a workspace that still let someone in, for its admins. A used one is gone from here, and so is one whose
-/// sender can't invite people any more.
-pub fn Core.invites_json(mut c: Core, who: Who, id: str) -> Vec<str> needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
+/// sender can't invite people any more. `server` is where the links lead. An invite's id is its code.
+pub fn Core.invites_json(mut c: Core, who: Who, id: str, server: str) -> Vec<str> needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
     // The code lets anybody in with that role, so agents don't get it.
     if who.caller is .Agent { .. } || c.role(who.caller, id)? < .Admin { return [] }
     let out: Vec<str> = []
@@ -392,7 +395,7 @@ pub fn Core.invites_json(mut c: Core, who: Who, id: str) -> Vec<str> needs { std
         let by = one.core.world.Caller.User { user_id: i.created_by.clone() }
         if c.role(by, id)? < .Admin { continue }
         let (name, _) = c.party_name(one.core.store.Party.user(i.created_by))?
-        out.push("{\"workspace\":${quoted(id)},\"code\":${quoted(i.code)},\"role\":${quoted(i.role)},\"expires_at\":${i.expires_at},\"by\":${quoted(name)}}")
+        out.push("{\"id\":${quoted(i.code)},\"workspace\":${quoted(id)},\"code\":${quoted(i.code)},\"role\":${quoted(i.role)},\"created_at\":${i.created_at},\"expires_at\":${i.expires_at},\"by\":${quoted(name)},\"link\":${quoted(invite_link(server, i.code))}}")
     }
     out
 }
@@ -439,9 +442,14 @@ priv fn shell_action(app: AppServer, who: Who, req: http.Request) -> http.Respon
             deliver_soon(app)
             return json_ok("{\"ok\":true,\"revision\":${revision}}")
         },
-        "thread.new" | "workspace.new" | "thing.new" => {
+        "thing.new" => {
+            let made = new_thing(app, who, id, body)?
+            deliver_soon(app)
+            return json_ok("{\"ok\":true,\"id\":${quoted(made)}}")
+        },
+        "thread.new" | "workspace.new" => {
             let made = if action == "thread.new" && (bool_at(body, "worktree") ?? false) { new_thread_in_worktree(app, who, id, body)? } else { app.with_core(|mut c: Core| -> str {
-                match action { "thread.new" => c.new_thread(who, id, body)?, "workspace.new" => c.new_workspace(who, id, body)?, _ => c.new_thing(who, id, body)? }
+                if action == "thread.new" { c.new_thread(who, id, body)? } else { c.new_workspace(who, id, body)? }
             })? }
             deliver_soon(app)
             return json_ok("{\"ok\":true,\"id\":${quoted(made)}}")
@@ -536,10 +544,10 @@ pub fn Core.new_workspace(mut c: Core, who: Who, parent: str, body: std.json.Val
 }
 
 /// Makes a Thing of `type` called `name` in `workspace`, with `config` as its settings if there are any.
-pub fn Core.new_thing(mut c: Core, who: Who, workspace: str, body: std.json.Value) -> str needs { Base } fails { Fault } {
+priv fn new_thing(app: AppServer, who: Who, workspace: str, body: std.json.Value) -> str needs { Hosted } fails { Fault } {
     let settings = raw_at(body, "config", "{}")
     if settings != "null" && !settings.starts_with("{") { fail bad_request("'config' must be an object") }
-    c.create_thing(who.caller, workspace, need_text(body, "type")?, need_text(body, "name")?, new_config(object_of(settings))?, pins_in(body)?)?.id.clone()
+    make_thing(app, who.caller, workspace, need_text(body, "type")?, need_text(body, "name")?, new_config(object_of(settings))?, pins_in(body)?)?.id.clone()
 }
 
 /// The folder on `device` that work in a workspace belongs in: the one checkout this person sees there, or else in the
@@ -668,6 +676,7 @@ pub fn Core.shell_action(mut c: Core, who: Who, action: str, id: str, body: std.
                 c.revoke(who.caller, who.token, d)?
             } else { c.delete(who.caller, id)? }
         },
+        "invite.revoke" => c.revoke_invite(who, id)?,
         "share.private" => c.set_private(who, id, need_bool(body, "private")?)?,
         "grant.approve" => c.decide_device(who, id, true)?,
         "grant.revoke" => c.decide_device(who, id, false)?,
@@ -679,12 +688,26 @@ pub fn Core.shell_action(mut c: Core, who: Who, action: str, id: str, body: std.
     }
 }
 
+/// `invite.revoke`: takes back an invite that nobody used yet, for an admin of the workspace it's to.
+pub fn Core.revoke_invite(mut c: Core, who: Who, id: str) needs { Base } fails { Fault } {
+    need_person(who)?
+    let gone = not_found("this invite was used, or it has ended")
+    let invite = try { c.store.get_invite(id)? } catch { one.core.store.StoreError.NotFound => fail gone, e => fail store_fault(e) }
+    let _ = c.need(who.caller, invite.workspace_id, .Admin)?
+    if invite.used_by.is_some() || invite.expires_at <= now_ms() { fail gone }
+    try { c.store.delete_invite(id)? } catch { e => fail store_fault(e) }
+    c.audit(who.caller, "invite.revoke", invite.workspace_id)?
+}
+
 /// `workspace.clear_today`: archives what is unpinned right in this workspace, and gives the ids. A thread whose agent is at
-/// work or waits for a person stays, and so does what this person couldn't archive themselves.
+/// work or waits for a person stays, and so does what this person couldn't archive themselves. Where other people can get in
+/// too, only this person's own goes.
 pub fn Core.clear_today(mut c: Core, who: Who, id: str) -> Vec<str> needs { Base } fails { Fault } {
     let _ = c.need_folder(who.caller, id, .Editor)?
+    let is_shared = c.is_shared(id)?
     let out: Vec<str> = []
     for n in c.list(who.caller, .Some(id.clone()), .None)? {
+        if is_shared && !c.is_by(who.user_id, n)? { continue }
         // Clearing up never revokes a device.
         if n.pinned || n.type_id == one.core.store.DEVICE || c.role_on_node(who.caller, n.id)? < c.role_to_restore(n.type_id, n.is_workspace) { continue }
         if n.is_workspace {
@@ -695,6 +718,21 @@ pub fn Core.clear_today(mut c: Core, who: Who, id: str) -> Vec<str> needs { Base
         out.push(n.id.clone())
     }
     out
+}
+
+/// Whether more than one person can get into a workspace, through a group or a workspace above it too.
+priv fn Core.is_shared(mut c: Core, id: str) -> bool needs { std.sys.Fs } fails { Fault } {
+    let people: u64 = 0
+    for u in try { c.store.list_users()? } catch { e => fail store_fault(e) } {
+        if c.role_on_node(.User { user_id: u.id.clone() }, id)? > .None { people += 1 }
+    }
+    people > 1
+}
+
+/// Whether this person or their agent made a Thing or thread, or the thread runs on a device of theirs.
+priv fn Core.is_by(mut c: Core, user_id: str, n: Node) -> bool needs { std.sys.Fs } fails { Fault } {
+    if n.is_workspace && c.owner_of(user_id, text_or(n.config(), "device", ""))? == .Them { return true }
+    try { c.store.made_by(n.id)? } catch { e => fail store_fault(e) } == user_id
 }
 
 /// Gives a person or group a role in a workspace, or shuts them out with `none`.

@@ -130,6 +130,7 @@ fn App.blood_input(mut a: App, key: u64, move ev: ui.InputEvent) {
             // The program has no clipboard of its own. What it copies comes back as `copied`.
             if k is .Char { ch } && ch == 'v' && ev.mods.cmd && !ev.mods.opt && !ev.mods.shift { a.todo.push(.BloodPaste { key }); return }
             let code = key_code(k)
+            if k is .Char { ch } && (ch == 'c' || ch == 'x') && ev.mods.cmd { a.todo.push(.BloodCopy { key }) }
             if code > 0 { a.blood_send(key, "key", "{\"code\":$code,\"mods\":$mods}") }
         }
         _ => ()
@@ -239,6 +240,8 @@ linear struct BloodPane {
     /// How many dots a point has, and the size it was last told to have.
     scale: u64
     size: (f32, f32)
+    /// Until when what was copied in it may still be on its way.
+    copies: u64 = 0
     /// Whether it was asked for its next picture.
     waits: bool = false
 }
@@ -349,6 +352,11 @@ fn BloodHost.drop_pane(mut h: BloodHost, key: u64) needs { std.sys.Process } {
 fn end_pane(move p: BloodPane) needs { std.sys.Process } { let BloodPane { child, .. } = move p; std.sys.IoChild.abort(move child) }
 fn end_build(move b: BloodBuild) needs { std.sys.Process } { let BloodBuild { child, .. } = move b; std.sys.IoChild.abort(move child) }
 
+/// How long a program has to say what was copied. With nothing picked it never does.
+const COPY_NS: u64 = 500_000_000
+pub fn BloodHost.copying(mut h: BloodHost, key: u64, now: u64) { if h.pane_ix(key) is .Some(n) { h.panes[n].copies = now + COPY_NS } }
+pub fn BloodHost.is_copying(h: BloodHost, key: u64, now: u64) -> bool { h.pane_ix(key) is .Some(n) && h.panes[n].copies > now }
+
 pub fn BloodHost.send(mut h: BloodHost, key: u64, method: str, params: str) {
     // A program that is gone says so when it is read.
     if h.pane_ix(key) is .Some(n) { try { h.panes[n].child.write_all(std.bytes.of_str(pane_line(0, method, params)))? } catch { std.sys.IoError { .. } => () } }
@@ -446,7 +454,8 @@ fn BloodHost.read_pane(mut h: BloodHost, n: u64, mut a: App, jobs: std.sync.Chan
                 let run = h.panes[n].run
                 if a.blood_ix(h.panes[n].key) is .Some(i) { match jobs.try_send(.BloodCall { run, id, thing: a.blood[i].thing.clone(), body }) { .Ok(_) => (), .Err(_) => h.answer(run, id, 503, "{\"error\":\"The server is busy. Try again.\"}") } }
             }
-            .Copied { text } => a.todo.push(.CopyText { text })
+            // Before a paste that waits for it.
+            .Copied { text } => { h.panes[n].copies = 0; let rest = std.mem.replace(mut a.todo, [Do.CopyText { text }]); for job in move rest { a.todo.push(move job) } }
             .Other => ()
         }
         h.panes[n].rx.consume(end + 1)

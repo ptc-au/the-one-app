@@ -86,7 +86,8 @@ priv fn Work.advance(mut w: Work, d: Device, i: u64, c: Call) -> Option<Result<s
         .Repo { job } => match w.program_result(c.id) {
             .Some(.Ok(out)) => w.go_on_with_repo(d, i, c, job, out),
             // One that git took too long for may have stopped halfway.
-            .Some(.Err(f)) if job.step is .Pull => w.go_on_with_repo(d, i, c, job, Written { code: -1, stdout: "", stderr: f.message.clone() }),
+            // A commit too large to show still has its files.
+            .Some(.Err(f)) if job.step is .Pull || job.step is .ShowCommit => w.go_on_with_repo(d, i, c, job, Written { code: -1, stdout: "", stderr: f.message.clone() }),
             .Some(.Err(f)) => { job.clean_up(); .Some(.Err(f.clone())) },
             .None => .None,
         },

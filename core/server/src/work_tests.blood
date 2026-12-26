@@ -206,10 +206,48 @@ test "someone invited sees their own workspaces, how to sign in, and no invite t
                 let code = invite_to(owner, camps)
                 let open = list_in(snap(owner), "invites")
                 assert open.len() == 1 && text_at(open[0], "code") == .Some(code.clone()) && text_at(open[0], "workspace") == .Some(camps.clone()) && text_at(open[0], "role") == .Some("admin")
+                assert text_at(open[0], "id") == .Some(code.clone()) && now_ms() - (int_at(open[0], "created_at") ?? 0) < 60_000 && (int_at(open[0], "expires_at") ?? 0) > now_ms()
+                assert text_at(open[0], "link") == .Some("http://localhost:8780/invite?code=${code}") || text_or(open[0], "link", "").ends_with("/invite?code=${code}")
                 // It lets anybody in as an admin, so an editor doesn't get it.
                 assert !get("/api/shell/snapshot", sam).text.contains(code)
                 assert post("/api/auth/invite", "", "{\"code\":${quoted(code)},\"email\":\"lee@example.com\",\"name\":\"Lee\"}").status == 200
                 assert list_in(snap(owner), "invites").is_empty()
+            }
+        }
+    }
+}
+
+priv fn invites_of(token: str) -> Vec<str> needs { http.App } { [text_or(i, "id", "") for i in list_in(snap(token), "invites")] }
+
+test "an admin sees the invites that still work, and takes one back" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let ptc = id_of(find(snap(owner), "workspaces", "name", "ptc"))
+                let family = id_of(find(snap(owner), "workspaces", "name", "family"))
+                let (ed, lee) = (join(owner, ptc, "editor", "ed@example.com"), join(owner, ptc, "admin", "lee@example.com"))
+                let (first, second, other) = (invite_to(owner, ptc), invite_to(lee, ptc), invite_to(owner, family))
+                // An admin of one workspace sees what others sent for it, and nothing of the other one.
+                assert invites_of(owner).len() == 3 && invites_of(lee).len() == 2 && invites_of(lee).contains(first) && invites_of(ed).is_empty()
+
+                let agent = agent_in(owner, id_of(act(owner, "thread.new", ptc, "").json))
+                assert act(ed, "invite.revoke", first, "").status == 403 && act(agent, "invite.revoke", first, "").status == 403
+                assert act(lee, "invite.revoke", other, "").status == 404 && act(lee, "invite.revoke", "nope", "").status == 404
+                assert invites_of(owner).len() == 3
+                let done = act(lee, "invite.revoke", first, "")
+                assert done.status == 200 && bool_at(done.json, "ok") == .Some(true)
+                assert invites_of(owner).len() == 2 && !invites_of(owner).contains(first)
+                // The link is dead, and there is nothing to take back twice.
+                assert get("/api/auth/invite?code=${first}", "").status == 404 && act(lee, "invite.revoke", first, "").status == 404
+                // A used one is gone too, and its person stays.
+                let kim = text_or(post("/api/auth/invite", "", "{\"code\":${quoted(second)},\"email\":\"pat@example.com\",\"name\":\"Pat\"}").json, "token", "")
+                assert act(owner, "invite.revoke", second, "").status == 404 && seen_in(kim, "workspaces", ptc)
+                assert invites_of(owner) == [other]
             }
         }
     }
@@ -320,6 +358,9 @@ test "only a thread's readers look in its repo, and only the device's owner chan
                     assert act(owner, "repo.discard", chat, "\"path\":${quoted(path)}").status == 400
                     assert act(owner, "repo.commit", chat, "\"message\":\"m\",\"files\":[\"fine\",${quoted(path)}]").status == 400
                 }
+                let sha = "0123456789abcdef0123456789abcdef01234567"
+                assert get(look(chat, "commits"), lee).status == 404 && get(look(chat, "commit&sha=${sha}"), lee).status == 404
+                for bad in ["", "HEAD", "abc", "--output=x", "0123456;id", "0123456..89abcde", "0123456%20-p", "0123456%0A", "${sha}${sha}", "0123456^"] { assert get(look(chat, "commit&sha=${bad}"), owner).status == 400 }
                 assert get(look(chat, "nope"), owner).status == 400 && get(look(link, "files"), owner).status >= 400
                 for (action, more) in [("repo.commit", "\"message\":\"m\",\"push\":true"), ("repo.write", "\"path\":\"a\",\"text\":\"x\""), ("repo.discard", "\"path\":\"a\""), ("repo.checkout", "\"branch\":\"main\""), ("repo.pull", "\"x\":1"), ("worktree.remove", "\"x\":1")] {
                     assert act(sam, action, chat, more).status == 403
@@ -386,6 +427,9 @@ priv fn play_repo(port: u16, owner: str, sam: str, d: TestDevice, ptc: str, chat
     out.push("${made.status} ${text_or(asked, "op", "")} ${text_or(args, "cwd", "")} ${text_or(args, "name", "").starts_with("fix-login-")} ${text_or(args, "branch", "") == "one/${text_or(args, "name", "")}"}")
     let there = find(call_over_socket(port, "GET", "/api/shell/snapshot", owner, "").json, "threads", "id", id_of(made.json))
     out.push("${text_or(there, "cwd", "")} ${text_or(there, "branch", "")}")
+    let sha = "0123456789abcdef0123456789abcdef01234567"
+    out.push(told(with_device(port, owner, d, sam, "GET", "/api/shell/repo?thread=${chat}&mode=commits", "", "\"ok\":true,\"result\":{\"ok\":true,\"commits\":[]}")))
+    out.push(told(with_device(port, owner, d, sam, "GET", "/api/shell/repo?thread=${chat}&mode=commit&sha=${sha}", "", "\"ok\":true,\"result\":{\"ok\":true,\"files\":[]}")))
     out.push(told(with_device(port, owner, d, sam, "GET", "/api/shell/repo?thread=${chat}&mode=branches", "", "\"ok\":true,\"result\":{\"ok\":true,\"branch\":\"main\",\"branches\":[\"main\",\"fix\"]}")))
     out.push(told(with_device(port, owner, d, owner, "POST", "/api/shell/action", action_body("repo.checkout", id_of(made.json), "\"branch\":\"fix/a\",\"create\":true"), "\"ok\":true,\"result\":{\"ok\":true,\"branch\":\"fix/a\"}")))
     out.push(text_or(find(call_over_socket(port, "GET", "/api/shell/snapshot", owner, "").json, "threads", "id", id_of(made.json)), "branch", ""))
@@ -453,6 +497,8 @@ test "a thread's repo, a new worktree and an allowed folder go through its devic
             "200 {\"ok\":true,\"folder\":\"/w\"} < policy.allow_folder {\"path\":\"/w\"}",
             "200 repo.worktree /w true true",
             "/trees/x one/x",
+            "200 {\"ok\":true,\"commits\":[]} < repo.commits {\"cwd\":\"/w\"}",
+            "200 {\"ok\":true,\"files\":[]} < repo.show {\"sha\":\"0123456789abcdef0123456789abcdef01234567\",\"cwd\":\"/w\"}",
             "200 {\"ok\":true,\"branch\":\"main\",\"branches\":[\"main\",\"fix\"]} < repo.branches {\"cwd\":\"/w\"}",
             "200 {\"ok\":true,\"branch\":\"fix/a\"} < repo.checkout {\"branch\":\"fix/a\",\"create\":true,\"cwd\":\"/trees/x\"}",
             "fix/a",

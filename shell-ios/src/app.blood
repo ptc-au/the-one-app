@@ -7,8 +7,8 @@ namespace one.shell_ios
 /// `id` says which workspace, thread or Thing.
 pub struct Spot { place: Place, id: str = "" }
 @derive(Copy, Eq, Show) pub enum Link { Connecting, Live, Offline, SignIn }
-@derive(Copy, Eq, Show) pub enum Field { Nothing, Draft, Secret, Reply, Name, Prompt, Search, Person, Space, Server, Token, JoinName, JoinEmail }
-@derive(Copy, Eq, Show) pub enum Sheet { Closed, New, Setup, Space, Rename, Server }
+@derive(Copy, Eq, Show) pub enum Field { Nothing, Draft, Secret, Reply, Name, Prompt, Search, Find, Person, Space, Server, Token, JoinName, JoinEmail }
+@derive(Copy, Eq, Show) pub enum Sheet { Closed, New, Setup, Space, Rename, Server, Models, Move }
 /// What a notice is about, which says when it no longer holds.
 @derive(Copy, Eq, Show) pub enum Topic { App, Link, Thread }
 /// Something with a list of choices.
@@ -35,8 +35,8 @@ pub enum Msg {
     RenameRow { thread: str }
     /// What else can be done with the open Space or folder.
     WorkspaceMenu
-    /// Asks where a Thing, a thread or a folder should go, at the finger or under the bar, and takes it there.
-    MoveTo { id: str, at: Option<(f32, f32)> }
+    /// Opens the sheet that asks where a Thing, a thread or a folder should go, and takes it there.
+    MoveTo { id: str }
     Move { id: str, to: str }
     /// Asks before a Thing or a workspace goes, and `DeleteNow` is the yes.
     Delete { id: str }
@@ -84,6 +84,10 @@ pub enum Msg {
     /// Opens the choices of a setting, from where it stands.
     Pick { slot: Slot }
     Choose { slot: Slot, id: str }
+    /// Sets the new or the open thread to a model and the agent it belongs to. An empty model is the agent's default.
+    TakeModel { driver: str, model: str }
+    /// Makes a model a favorite, or takes that back.
+    StarModel { driver: str, model: str }
     Start
     Rename
     /// Archives the open thread.
@@ -219,6 +223,9 @@ pub struct Launch { prompt: str, open: bool }
 pub struct Undo { id: str, title: str, at: i64, sent: bool, busy: bool }
 /// What the New Thread sheet is set to. `cwd` is the folder of the repo it was opened from.
 pub struct Fresh { workspace: str = "", driver: str = "", device: str = "", mode: str = "", model: str = "", effort: str = "", cwd: str = "" }
+/// The model and effort an agent was last set to, for the next time it is picked.
+pub struct Preference { driver: str, model: str, effort: str }
+pub struct ModelRef { driver: str, model: str }
 /// An invite that was pasted to sign in with, what the server said it is for, and who takes it.
 pub struct Joining { server: str, code: str, workspace: str = "", role: str = "", name: str = "", email: str = "" }
 
@@ -253,11 +260,17 @@ pub struct App {
     space: str = ""
     /// The workspace the new one goes in, or empty for the top level.
     above: str = ""
-    /// The sheet for a new workspace was opened from New Thread, and goes back there.
-    for_new: bool = false
+    /// The sheet that the one for a new workspace or for models was opened from, and goes back to.
+    under: Sheet = .Closed
+    /// What is typed to search the models, or the places something can move to.
+    find: str = ""
+    /// What the sheet for moving is about.
+    moving: str = ""
     /// What new threads start with.
     driver: str = ""
     mode: str = ""
+    preferences: Vec<Preference> = []
+    favorite_models: Vec<ModelRef> = []
     /// Unsent text of each thread.
     drafts: Map<str, str> = Map.new<str, str>()
     pending: Vec<Pending> = []
@@ -397,8 +410,11 @@ pub fn App.restore(saved: str) -> App {
         pending: each(v, "pending", |p| Pending {
             client: text_at(p, "client"), thread: text_at(p, "thread"), text: text_at(p, "text"), after: text_at(p, "after"), since: number_at(p, "since") ?? 0, unsure: true
         })
+        preferences: each(v, "preferences", |p| Preference { driver: text_at(p, "driver"), model: text_at(p, "model"), effort: text_at(p, "effort") })
+        favorite_models: each(v, "favorite_models", |p| ModelRef { driver: text_at(p, "driver"), model: text_at(p, "model") })
         parked: each(v, "replies", |r| Reply { card: text_at(r, "card"), step: std.num.max(number_at(r, "step") ?? 0, 0).to_u64(), picks: each(r, "picks", |x| texts_in(x)), own: texts_at(r, "own") })
     }
+    for id in texts_at(v, "open_folders") { let _ = a.unfolded.insert(folder_key(id)) }
     a.trail.retain(|s| s.place != .Root)
     if a.here() == .Thread { a.thread = a.here_id() }
     for d in each(v, "drafts", |d| (text_at(d, "id"), text_at(d, "text"))) { a.drafts.insert(d.0.clone(), d.1.clone()) }
@@ -411,7 +427,18 @@ fn place_named(s: str) -> Place {
     .Root
 }
 
-/// What survives a restart: where the person was, and what they typed. Secrets and the token are never in here.
+/// The key in `unfolded` for a folder on the page of the Space or folder it is in.
+fn folder_key(id: str) -> str { "$FOLDER_KEY$id" }
+const FOLDER_KEY: str = "folder-"
+/// The folders that are unfolded, in a fixed order so that the same ones are always saved the same way.
+fn App.open_folders(a: App) -> Vec<str> {
+    let out: Vec<str> = []
+    a.unfolded.for_each(|key| { if key.starts_with(FOLDER_KEY) { out.push(key[FOLDER_KEY.len()..key.len()].clone()) } })
+    out.sort_by(|x, y| x.cmp(y))
+    out
+}
+
+/// What survives a restart: where the person was, what they typed, the folders they opened and the models they like. Secrets and the token are never in here.
 pub fn App.saved(a: App) -> str {
     let trail = ["{\"place\":\"${place_name(s.place)}\",\"id\":${quoted(s.id)}}" for s in a.trail]
     let drafts: Vec<str> = []
@@ -421,7 +448,9 @@ pub fn App.saved(a: App) -> str {
     let pending = ["{\"client\":${quoted(p.client)},\"thread\":${quoted(p.thread)},\"text\":${quoted(p.text)},\"after\":${quoted(p.after)},\"since\":${p.since}}" for p in a.pending]
     let replies = [r.saved() for r in a.parked]
     if !a.reply.blank() { replies.push(a.reply.saved()) }
-    "{\"server\":${quoted(a.server)},\"workspace\":${quoted(a.workspace)},\"driver\":${quoted(a.driver)},\"mode\":${quoted(a.mode)},\"trail\":[${std.text.join(trail, ",")}],\"prompt\":${quoted(prompt)},\"drafts\":[${std.text.join(drafts, ",")}],\"pending\":[${std.text.join(pending, ",")}],\"replies\":[${std.text.join(replies, ",")}]}"
+    let preferences = ["{\"driver\":${quoted(p.driver)},\"model\":${quoted(p.model)},\"effort\":${quoted(p.effort)}}" for p in a.preferences]
+    let favorites = ["{\"driver\":${quoted(p.driver)},\"model\":${quoted(p.model)}}" for p in a.favorite_models]
+    "{\"server\":${quoted(a.server)},\"workspace\":${quoted(a.workspace)},\"driver\":${quoted(a.driver)},\"mode\":${quoted(a.mode)},\"trail\":[${std.text.join(trail, ",")}],\"prompt\":${quoted(prompt)},\"drafts\":[${std.text.join(drafts, ",")}],\"pending\":[${std.text.join(pending, ",")}],\"replies\":[${std.text.join(replies, ",")}],\"preferences\":[${std.text.join(preferences, ",")}],\"favorite_models\":[${std.text.join(favorites, ",")}],\"open_folders\":${list_of(a.open_folders())}}"
 }
 fn list_of(items: Vec<str>) -> str { "[${std.text.join([quoted(x) for x in items], ",")}]" }
 fn Reply.saved(r: Reply) -> str { "{\"card\":${quoted(r.card)},\"step\":${r.step},\"picks\":[${std.text.join([list_of(x) for x in r.picks], ",")}],\"own\":${list_of(r.own)}}" }
@@ -626,6 +655,8 @@ fn App.did(mut a: App, sent: std.json.Value, made: str) {
 /// Another server's Things, or another person's, must not stay on screen.
 fn App.forget(mut a: App) {
     a.world = World {}
+    for id in a.open_folders() { let _ = a.unfolded.remove(folder_key(id)) }
+    a.find = ""
     a.files = Map.new<str, str>()
     a.reading = Set.new<str>()
     a.favicons = Set.new<str>()
@@ -737,6 +768,9 @@ pub fn App.settle(mut a: App, live: bool) {
         let left = [Spot { place: s.place, id: s.id.clone() } for s in a.trail if a.world.has(s)]
         a.trail = move left
         if a.here() != .Thread && !a.thread.is_empty() { a.open_thread("") }
+        for id in a.open_folders() { if a.world.workspace_ix(id) is .None { let _ = a.unfolded.remove(folder_key(id)) } }
+        // What was about to move is gone.
+        if a.sheet == .Move && a.world.thing_ix(a.moving) is .None && a.world.thread_ix(a.moving) is .None && a.world.workspace_ix(a.moving) is .None { a.sheet = .Closed; a.typing = .Nothing }
     }
     if (a.ask_id() ?? "") != a.secret_for { a.drop_secret() }
     // The question that was being answered is gone.
@@ -973,7 +1007,7 @@ fn App.settle_in(mut a: App) {
 fn App.back(mut a: App) {
     a.typing = .Nothing
     if a.sheet != .Closed {
-        let next: Sheet = if a.from_new() { .New } else { .Closed }
+        let next = a.below()
         if a.sheet == .Space || a.sheet == .Rename { a.space = "" }
         if a.sheet == .Server { a.key = ""; a.trouble = ""; a.signing = false }
         a.sheet = next
@@ -993,8 +1027,13 @@ fn App.back(mut a: App) {
     a.settle_in()
 }
 
+/// The sheet that is under the open one, which goes back to it.
+pub fn App.below(a: App) -> Sheet { if a.sheet == .Space || a.sheet == .Models { a.under } else { .Closed } }
 /// Whether the sheet for a new workspace goes back to New Thread.
-pub fn App.from_new(a: App) -> bool { a.sheet == .Space && a.for_new }
+pub fn App.from_new(a: App) -> bool { a.sheet == .Space && a.under == .New }
+/// The sheet whose settings are on screen. The ones for models and for moving have none of their own, and while a finger slides a
+/// sheet away, what is under it shows.
+fn App.set_on(a: App) -> Sheet { if a.peek || a.sheet == .Models || a.sheet == .Move { a.below() } else { a.sheet } }
 
 /// Whether what a page shows still exists.
 fn World.has(w: World, s: Spot) -> bool {
@@ -1195,7 +1234,7 @@ fn App.workspace_menu(mut a: App) {
     let word = space_word(is_folder)
     let items: Vec<Item> = [Item { label: "New folder", symbol: "folder.badge.plus", msg: .Open { sheet: .Space } }]
     if !is_folder { items.push(Item { label: "New Space", symbol: "plus", msg: .NewSpace }) }
-    if a.can_move(id) { items.push(a.move_item(id, .None)) }
+    if a.can_move(id) { items.push(a.move_item(id)) }
     items.push(Item { label: "Rename $word", symbol: "pencil", msg: .Open { sheet: .Rename } })
     items.push(Item { label: "Delete $word", symbol: "trash", msg: .Delete { id }, danger: true })
     a.menu("", .None, items)
@@ -1214,7 +1253,7 @@ fn App.thing_menu(mut a: App) {
         items.push(Item { label: "Share", symbol: "square.and.arrow.up", msg: .ShareText { text: note } })
     }
     let apart = !items.is_empty()
-    if a.can_move(id) { let one = a.move_item(id, .None); one.apart = apart; items.push(move one) }
+    if a.can_move(id) { let one = a.move_item(id); one.apart = apart; items.push(move one) }
     items.push(Item { label: "Delete", symbol: "trash", msg: .Delete { id }, danger: true, apart })
     a.menu("", .None, items)
 }
@@ -1233,7 +1272,7 @@ fn App.places_for(a: App, id: str) -> Vec<Choice> {
     [c.clone() for c in workspace_choices(a) if !a.world.inside(c.id, id)]
 }
 fn App.can_move(a: App, id: str) -> bool { let now = a.place_of(id); a.places_for(id).any({ c => c.id != now }) }
-fn App.move_item(a: App, id: str, at: Option<(f32, f32)>) -> Item { Item { label: "Move to…", symbol: "arrow.right.square", msg: .MoveTo { id: id.clone(), at } } }
+fn App.move_item(a: App, id: str) -> Item { Item { label: "Move to…", symbol: "arrow.right.square", msg: .MoveTo { id: id.clone() } } }
 
 /// The screen shows it in its new place at once, and the next snapshot says what the server made of it.
 fn App.move_there(mut a: App, id: str, to: str) {
@@ -1254,12 +1293,13 @@ fn App.pick(mut a: App, slot: Slot, at: ui.Rect) {
 
 /// What a setting is now, and what it can be, wherever it is on screen.
 fn App.picks(a: App, slot: Slot) -> (str, Vec<Choice>) {
-    if a.sheet == .Space {
+    let sheet = a.set_on()
+    if sheet == .Space {
         let places: Vec<Choice> = [Choice { id: "", name: "Top level", note: "" }]
         for c in workspace_choices(a) { places.push(c.clone()) }
         return (a.above.clone(), places)
     }
-    if a.sheet == .Setup && a.current() is .Some(i) {
+    if sheet == .Setup && a.current() is .Some(i) {
         let s = a.world.threads[i]
         return match slot {
             .Driver => (s.driver.clone(), driver_choices(a, s.device)), .Device => (s.device.clone(), device_choices(a, ""))
@@ -1267,12 +1307,12 @@ fn App.picks(a: App, slot: Slot) -> (str, Vec<Choice>) {
             _ => (if s.mode.is_empty() { DEFAULT_MODE.clone() } else { s.mode.clone() }, mode_choices(a.modes(s.driver, s.device)))
         }
     }
-    if a.sheet == .Closed && a.here() == .Thing {
+    if sheet == .Closed && a.here() == .Thing {
         let .Some(i) = a.world.thing_ix(a.here_id()) else { return ("", []) }
         if slot == .Workspace { return (a.world.things[i].workspace.clone(), a.places_for(a.world.things[i].id)) }
         return (a.world.things[i].device.clone(), device_choices(a, a.world.things[i].system()))
     }
-    if a.sheet == .Closed {
+    if sheet == .Closed {
         // In Settings, for the threads to come.
         let drivers = driver_choices(a, "")
         return if slot == .Driver { (if a.driver.is_empty() { drivers[0].id.clone() } else { a.driver.clone() }, drivers) } else { (if a.mode.is_empty() { DEFAULT_MODE.clone() } else { a.mode.clone() }, mode_choices(a.modes(a.driver, ""))) }
@@ -1303,10 +1343,10 @@ fn App.row_menu(mut a: App, id: str, at: (f32, f32), on: ui.Rect) {
     ]
     if thread is .Some(_) {
         items.push(Item { label: "Rename", symbol: "pencil", msg: .RenameRow { thread: id.clone() }, apart: true })
-        if a.can_move(id) { items.push(a.move_item(id, .Some(at))) }
+        if a.can_move(id) { items.push(a.move_item(id)) }
         items.push(Item { label: "Archive", symbol: "archivebox", msg: .ArchiveRow { thread: id.clone() } })
     } else if a.can_move(id) {
-        let one = a.move_item(id, .Some(at))
+        let one = a.move_item(id)
         one.apart = true
         items.push(move one)
     }
@@ -1399,12 +1439,8 @@ pub fn App.update(mut a: App, move msg: Msg) {
         }
         .NewSpace => { a.open_sheet(.Space); a.above = "" }
         .WorkspaceMenu => a.workspace_menu()
-        .MoveTo { id, at } => {
-            let now = a.place_of(id)
-            let items = [Item { label: c.name.clone(), symbol: c.symbol.clone(), msg: .Move { id: id.clone(), to: c.id.clone() }, note: c.note.clone(), on: c.id == now } for c in a.places_for(id)]
-            if !items.is_empty() { a.menu("Move to", at, items) }
-        }
-        .Move { id, to } => a.move_there(id, to)
+        .MoveTo { id } => if !a.places_for(id).is_empty() { a.open_sheet(.Move); a.moving = id }
+        .Move { id, to } => { if a.sheet == .Move { a.back() }; a.move_there(id, to) }
         .Delete { id } => a.ask_delete(id)
         .DeleteNow { action, id } => { let _ = a.act(action, id, "") }
         .AddPerson => {
@@ -1501,8 +1537,14 @@ pub fn App.update(mut a: App, move msg: Msg) {
             a.fresh.workspace = workspace
             a.fresh.cwd = cwd
         }
-        .Pick { slot } => a.picking = .Some(slot)
+        // These can have a great many choices, so they are a list to search instead of a menu.
+        .Pick { slot } => if slot == .Model { a.open_sheet(.Models) } else if slot == .Workspace && a.sheet == .Closed { a.update(.MoveTo { id: a.here_id() }) } else { a.picking = .Some(slot) }
         .Choose { slot, id } => a.choose(slot, id)
+        .TakeModel { driver, model } => a.take_model(driver, model)
+        .StarModel { driver, model } => {
+            let starred = a.is_starred(driver, model)
+            if starred { a.favorite_models.retain(|x| x.driver != driver || x.model != model) } else { a.favorite_models.push(ModelRef { driver, model }) }
+        }
         .Start => a.start()
         .Rename => a.rename()
         .Archive => { let id = a.thread.clone(); a.bump(); a.archive_thread(id) }
@@ -1552,7 +1594,7 @@ pub fn App.update(mut a: App, move msg: Msg) {
         .Refresh => { a.refreshing = true; a.urls.push(RECONNECT_URL.clone()) }
         .SignOut => a.urls.push(SIGN_OUT_URL.clone())
         .Hush => a.notice = ""
-        .ClearSearch => { a.search = ""; a.typing = .Nothing }
+        .ClearSearch => { if a.sheet == .Closed { a.search = "" } else { a.find = "" }; a.typing = .Nothing }
     }
 }
 
@@ -1797,7 +1839,8 @@ fn App.open_sheet(mut a: App, sheet: Sheet) {
     a.typing = .Nothing
     a.renaming = ""
     a.unpull()
-    a.for_new = sheet == .Space && a.sheet == .New
+    a.under = if (sheet == .Space && a.sheet == .New) || sheet == .Models { a.sheet } else { .Closed }
+    a.find = ""
     a.sheet = sheet
     if sheet == .Space { a.above = if a.here() == .Workspace { a.here_id() } else { "" }; a.typing = .Space }
     if sheet == .Rename { if a.world.workspace_ix(a.here_id()) is .Some(i) { a.space = a.world.workspaces[i].name.clone(); a.typing = .Space } }
@@ -1821,27 +1864,89 @@ fn App.set_up(mut a: App, device: str) {
     let mode = if a.mode.is_empty() { DEFAULT_MODE.clone() } else { a.mode.clone() }
     let modes = a.modes(driver, device)
     if !modes.contains(mode) { mode = modes[0].clone() }
-    a.fresh = Fresh { workspace: a.workspace.clone(), driver, device: device.clone(), mode }
+    let (model, effort) = a.preferred(driver, device)
+    a.fresh = Fresh { workspace: a.workspace.clone(), driver, device: device.clone(), mode, model, effort }
+}
+
+/// The model and effort that an agent was last set to, as far as it has them on this device. Empty ones are its defaults.
+fn App.preferred(a: App, driver: str, device: str) -> (str, str) {
+    let .Some(k) = a.preferences.find_index({ p => p.driver == driver }) else { return ("", "") }
+    let p = a.preferences[k]
+    let model = if a.models(driver, device).any({ m => m.id == p.model }) { p.model.clone() } else { "" }
+    let effort = if a.efforts(driver, device, model).contains(p.effort) { p.effort.clone() } else { "" }
+    (model, effort)
+}
+fn App.prefer(mut a: App, driver: str, model: str, effort: str) {
+    a.preferences.retain(|p| p.driver != driver)
+    if !model.is_empty() || !effort.is_empty() { a.preferences.push(Preference { driver: driver.clone(), model: model.clone(), effort: effort.clone() }) }
+}
+pub fn App.is_starred(a: App, driver: str, model: str) -> bool { a.favorite_models.any({ x => x.driver == driver && x.model == model }) }
+
+/// Drops what the agent, device or model of the new thread doesn't have.
+fn App.fit_fresh(mut a: App) {
+    if !a.models(a.fresh.driver, a.fresh.device).any({ m => m.id == a.fresh.model }) { a.fresh.model = "" }
+    if !a.efforts(a.fresh.driver, a.fresh.device, a.fresh.model).contains(a.fresh.effort) { a.fresh.effort = "" }
+    let modes = a.modes(a.fresh.driver, a.fresh.device)
+    if !modes.contains(a.fresh.mode) { a.fresh.mode = modes[0].clone() }
+}
+
+/// Takes a model from the sheet for them, with its agent, and goes back to where that was opened.
+fn App.take_model(mut a: App, driver: str, model: str) {
+    if a.sheet != .Models { return }
+    a.back()
+    if a.sheet == .New {
+        if driver != a.fresh.driver { a.fresh.effort = a.preferred(driver, a.fresh.device).1 }
+        a.fresh.driver = driver.clone()
+        a.fresh.model = model.clone()
+        a.fit_fresh()
+        a.prefer(a.fresh.driver.clone(), a.fresh.model.clone(), a.fresh.effort.clone())
+        return
+    }
+    let .Some(i) = a.current() else { return }
+    let s = a.world.threads[i]
+    if driver == s.driver { if model != s.model { a.configure(.Model, model) }; return }
+    let effort = a.preferred(driver, s.device).1
+    if !a.efforts(driver, s.device, model).contains(effort) { effort = "" }
+    if a.switch_agent(driver, model, effort) { a.prefer(driver, model, effort) }
+}
+
+/// Gives the open thread another agent, with its model and effort. False when that can't be done now.
+fn App.switch_agent(mut a: App, driver: str, model: str, effort: str) -> bool {
+    let .Some(i) = a.current() else { return false }
+    if !a.reachable() { return false }
+    if a.world.threads[i].busy() { a.tell("Stop the turn first", .Thread); return false }
+    // So that going back to the agent it has now finds what it was set to, also when that wasn't done on this phone.
+    if !a.world.threads[i].model.is_empty() { a.prefer(a.world.threads[i].driver.clone(), a.world.threads[i].model.clone(), a.world.threads[i].effort.clone()) }
+    let rest = "${if model.is_empty() { "" } else { ",\"model\":${quoted(model)}" }}${if effort.is_empty() { "" } else { ",\"effort\":${quoted(effort)}" }}"
+    a.core("thread.set", a.thread.clone(), ",\"driver\":${quoted(driver)}$rest")
+    a.world.threads[i].driver = driver.clone()
+    a.world.threads[i].model = model.clone()
+    a.world.threads[i].effort = effort.clone()
+    a.seen = ""
+    true
 }
 
 fn App.choose(mut a: App, slot: Slot, id: str) {
     if a.sheet == .Setup { a.configure(slot, id); return }
-    if a.sheet == .Closed && a.here() == .Thing { if slot == .Workspace { a.move_there(a.here_id(), id) } else { a.place_thing(a.here_id(), id) }; return }
+    if a.sheet == .Closed && a.here() == .Thing { a.place_thing(a.here_id(), id); return }
     if a.sheet == .Space { a.above = id.clone(); return }
     if a.sheet == .New {
         match slot {
             .Workspace => a.fresh.workspace = id.clone()
-            .Driver => a.fresh.driver = id.clone()
+            .Driver => {
+                a.fresh.driver = id.clone()
+                let (model, effort) = a.preferred(id, a.fresh.device)
+                a.fresh.model = model
+                a.fresh.effort = effort
+            }
             .Device => { if id != a.fresh.device { a.fresh.cwd = "" }; a.fresh.device = id.clone() }
-            .Model => a.fresh.model = id.clone()
             .Effort => a.fresh.effort = id.clone()
+            // The sheet for models sets this one; see `App.take_model`.
+            .Model => ()
             _ => a.fresh.mode = id.clone()
         }
-        // Another agent, device or model may not have what was chosen before.
-        if !a.models(a.fresh.driver, a.fresh.device).any({ m => m.id == a.fresh.model }) { a.fresh.model = "" }
-        if !a.efforts(a.fresh.driver, a.fresh.device, a.fresh.model).contains(a.fresh.effort) { a.fresh.effort = "" }
-        let modes = a.modes(a.fresh.driver, a.fresh.device)
-        if !modes.contains(a.fresh.mode) { a.fresh.mode = modes[0].clone() }
+        a.fit_fresh()
+        if slot == .Effort { a.prefer(a.fresh.driver.clone(), a.fresh.model.clone(), a.fresh.effort.clone()) }
         return
     }
     // In Settings, for the threads to come.
@@ -1930,22 +2035,21 @@ fn App.configure(mut a: App, slot: Slot, id: str) {
     let .Some(i) = a.current() else { return }
     if !a.reachable() { return }
     let thread = a.thread.clone()
-    if (slot == .Driver || slot == .Device) && a.world.threads[i].busy() { a.tell("Stop the turn first", .Thread); return }
+    if slot == .Device && a.world.threads[i].busy() { a.tell("Stop the turn first", .Thread); return }
     if slot == .Device && a.world.device_ix(id) is .Some(_) && !a.world.is_online(id) { a.tell("${a.world.device_name(id)} is offline", .Thread); return }
     match slot {
         .Device => { a.core("thread.handoff", thread, ",\"device\":${quoted(id)}"); a.world.threads[i].device = id.clone() }
         .Driver => {
-            a.core("thread.set", thread, ",\"driver\":${quoted(id)}")
-            a.world.threads[i].driver = id.clone()
-            // The other driver has its own.
-            a.world.threads[i].model = ""
-            a.world.threads[i].effort = ""
+            if id == a.world.threads[i].driver { return }
+            let (model, effort) = a.preferred(id, a.world.threads[i].device)
+            let _ = a.switch_agent(id, model, effort)
         }
         .Model => { a.core("thread.set", thread, ",\"model\":${quoted(id)}"); a.world.threads[i].model = id.clone() }
         .Effort => { a.core("thread.set", thread, ",\"effort\":${quoted(id)}"); a.world.threads[i].effort = id.clone() }
         .Mode => { a.core("thread.set", thread, ",\"mode\":${quoted(id)}"); a.world.threads[i].mode = id.clone() }
         .Workspace | .Role => ()
     }
+    if slot == .Model || slot == .Effort { a.prefer(a.world.threads[i].driver.clone(), a.world.threads[i].model.clone(), a.world.threads[i].effort.clone()) }
     // The change is only on screen, so the same snapshot again must count as news.
     a.seen = ""
 }
@@ -2014,7 +2118,7 @@ pub fn App.shown_tool(a: App, id: str, t: Tool) -> Tool {
 
 /// The text of the field being typed in.
 pub fn App.typed(a: App) -> str {
-    match a.typing { .Draft => a.draft(), .Secret => a.secret.clone(), .Name => a.name.clone(), .Prompt => a.prompt.clone(), .Search => a.search.clone(), .Person => a.person.clone(), .Space => a.space.clone(), .Server => a.address.clone(), .Token => a.key.clone()
+    match a.typing { .Draft => a.draft(), .Secret => a.secret.clone(), .Name => a.name.clone(), .Prompt => a.prompt.clone(), .Search => a.search.clone(), .Find => a.find.clone(), .Person => a.person.clone(), .Space => a.space.clone(), .Server => a.address.clone(), .Token => a.key.clone()
         .JoinName => if a.joining is .Some(j) { j.name.clone() } else { "" }, .JoinEmail => if a.joining is .Some(j) { j.email.clone() } else { "" }
         .Reply => if a.reply.step < a.reply.own.len() { a.reply.own[a.reply.step].clone() } else { "" }, .Nothing => "" }
 }
@@ -2027,6 +2131,7 @@ pub fn App.type_text(mut a: App, text: str) {
         .Name => a.name = text.clone()
         .Prompt => a.prompt = text.clone()
         .Search => a.search = text.clone()
+        .Find => a.find = text.clone()
         .Person => a.person = text.clone()
         .Space => a.space = text.clone()
         .Server => if !(pasted(a.address, text) && a.take_invite(text)) { a.address = text.clone() }

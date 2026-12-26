@@ -1,0 +1,80 @@
+namespace one.shell
+
+fn models_menu(a: App) -> Vec<Choice> { menu_rows(a, Menu { kind: .Model, group: 1, thread: "s1" }, a.areas[a.at].panes()[0]) }
+fn at_s1() -> App { let a = live_app(); send(mut a, .PickThread { id: "s1" }); a.todo = []; a }
+fn now_s1(a: App) -> Thread { a.world.threads[thread_at(a, "s1")].clone() }
+
+test "the model picker has every agent under its own name and mark, and only one row is on" {
+    let a = at_s1()
+    let rows = models_menu(a)
+    assert [x.label.clone() for x in rows if x.head] == ["Claude Code", "Codex", "Antigravity", "OpenCode"]
+    assert rows.all({ x => !x.head || x.mark is .Some(_) })
+    assert [x.label.clone() for x in rows if x.on && !x.head] == ["Opus 5.6"]
+    assert rows.any({ x => x.label == "Gemini 4 Neon" }) && rows.any({ x => x.label == "Big Pickle" })
+}
+
+test "the search in the model picker looks through every agent" {
+    let a = at_s1()
+    send(mut a, .OpenPicker { thread: "s1", kind: .Model })
+    for (text, want) in [("luna", "GPT-6 Luna"), ("gemni", "Gemini 4 Neon"), ("sonnet", "Sonnet 5.6"), ("antigravity neon", "Gemini 4 Neon")] {
+        a.model_query = text.clone()
+        assert models_menu(a)[0].label == want && models_menu(a)[0].mark is .Some(_)
+    }
+    a.model_query = "zzzz"
+    assert [x.label.clone() for x in models_menu(a)] == ["No model found"] && models_menu(a)[0].msg is .None
+}
+
+test "a star puts a model of any agent on top, is kept, and comes off again" {
+    let a = at_s1()
+    let key = star_key("codex", "gpt-6.3-astra")
+    send(mut a, .Star { key: key.clone() })
+    let rows = models_menu(a)
+    assert rows[0].label == "Favorites" && rows[0].head && rows[1].label == "GPT-6.3 Astra" && rows[1].starred && a.prefs.favorites == [key.clone()]
+    send(mut a, .Star { key: key.clone() })
+    assert models_menu(a)[0].label == "Claude Code" && a.prefs.favorites.is_empty()
+}
+
+test "model and effort have a button each, and an agent without efforts has only one" {
+    let a = at_s1()
+    a.w = 1440.0
+    let row = in_chat(a, ["foot", "composer"])
+    assert a.has_efforts("s1") && a.picker_menu("s1", .Model) is .Some(m) && m.up && a.picker_menu("s1", .Effort) is .Some(_)
+    assert place_of(a, row) is .Some(_)
+    let rows = menu_rows(a, Menu { kind: .Effort, group: 1, thread: "s1" }, a.areas[a.at].panes()[0])
+    assert [x.label.clone() for x in rows] == ["Default", "Low", "Medium", "High", "Max"] && rows[3].on
+    let .Some(msg) = rows[1].msg.clone() else { assert false; return }
+    send(mut a, move msg)
+    assert now_s1(a).effort == "low" && now_s1(a).model == "opus" && sent(a) == "{\"action\":\"thread.set\",\"id\":\"s1\",\"effort\":\"low\"}\n"
+    a.world.threads[thread_at(a, "s1")].model = "haiku"
+    assert !a.has_efforts("s1")
+}
+
+test "each agent comes back with the model and effort it was last used with" {
+    let a = at_s1()
+    send(mut a, .Config { thread: "s1", driver: "codex", model: "gpt-6-luna" })
+    send(mut a, .Config { thread: "s1", effort: "low" })
+    send(mut a, .Config { thread: "s1", driver: "claude-code" })
+    assert now_s1(a).driver == "claude-code" && now_s1(a).model == "opus" && now_s1(a).effort == "high"
+    send(mut a, .Config { thread: "s1", driver: "codex" })
+    assert now_s1(a).model == "gpt-6-luna" && now_s1(a).effort == "low"
+    // It is still so after a restart, and a model that is gone is not asked for.
+    let b = again(a) { mut _w => () }
+    b.world.catalog = a.world.catalog.clone()
+    assert b.recall("codex", "linux-box").model == "gpt-6-luna"
+    for o in mut b.world.catalog { if o.driver == "codex" { o.models.retain({ m => m.id != "gpt-6-luna" }) } }
+    assert b.recall("codex", "linux-box").model.is_empty()
+}
+
+/// Every text that the window draws, one on a line.
+fn outline_of(a: App) -> str {
+    let win = ui.Window.headless(.Dark)
+    let scene = ui.Scene.open<Msg>(8192, a.w, a.h)
+    let _ = scene.step_with(a, mut win, ui.OutlineText {}, draw_main)
+    let d = scene.slab.v.decl.clone()
+    let out = ""
+    for i in 0..d.id.len() {
+        let (from, n) = (d.text_at[i].to_u64(), d.text_len[i].to_u64())
+        if n > 0 && from + n <= d.bytes.len() { out.push(std.text.from_utf8_lossy(d.bytes[from..from + n])); out.push("\n") }
+    }
+    out
+}

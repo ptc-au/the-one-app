@@ -9,6 +9,7 @@ test "only Spaces are in the switcher, and folders fold inside of them as deep a
     let a = live_app()
     a.h = 1600.0
     a.world.workspaces.push(Workspace { id: "deep", name: "Deep", parent: "one", private: false })
+    a.unfolded.push("deep")
     a.world.threads.push(Thread { workspace: "deep", status: "needs-approval", ..unused("asks", NOW) })
     a.settle()
     assert !a.spaces().contains("one") && !a.spaces().contains("deep") && a.space_of("deep") == "ptc"
@@ -35,7 +36,7 @@ test "a new Space only takes a name, and a new folder goes in the place it was m
     send(mut a, .NameDone)
     assert sent(a) == "{\"action\":\"workspace.new\",\"id\":\"\",\"name\":\"Travel\"}\n"
     let b = live_app()
-    assert has_choice(b, Menu { kind: .Workspace, group: 1, workspace: "claims" }, "New folder")
+    assert has_choice(b, Menu { kind: .NewThing, group: 1, workspace: "claims" }, "Folder")
     send(mut b, .Name { kind: FOLDER, workspace: "claims" })
     send(mut b, .NameText { text: "Receipts" })
     send(mut b, .NameDone)
@@ -47,9 +48,11 @@ test "everything can be moved to another Space or folder, but no folder into its
         let a = live_app()
         let m = Menu { kind, group: a.areas[a.at].focused, about: id.clone(), thread: id.clone(), workspace: id.clone() }
         assert has_choice(a, m, "Move to…")
-        let places = [x.msg.clone() for x in choices(a, Menu { kind: .Move, ..m.clone() })]
-        assert places.any({ x => x is .Some(go) && go is .Move { to, .. } && to == "family" }) && !places.any({ x => x is .Some(go) && go is .Move { id: what, to } && what == to })
-        send(mut a, .Move { id: id.clone(), to: "family" })
+        send(mut a, .MoveOpen { id: id.clone() })
+        let places = a.places_for(id, "")
+        assert places.any({ x => x.id == "family" && x.can }) && !places.any({ x => x.id == id })
+        send(mut a, .MoveText { text: "famly" })
+        send(mut a, .MoveGo)
         assert sent(a) == "{\"action\":\"thing.move\",\"id\":\"$id\",\"workspace\":\"family\"}\n"
         a.world.pretend(node("{\"action\":\"thing.move\",\"id\":\"$id\",\"workspace\":\"family\"}"), NOW)
         a.settle()
@@ -226,12 +229,15 @@ test "the menu of models fits in the window over a terminal, with every effort" 
         a.h = h
         a.tend()
         let foot = a.rect_of(chat)
-        send(mut a, .OpenMenu { menu: Menu { kind: .Model, group: chat, thread: "s1", x: 300.0, y: .Some(foot.y + foot.h - 40.0), up: true } })
+        for kind in [MenuKind.Model, .Effort] {
+        send(mut a, .OpenMenu { menu: Menu { kind, group: chat, thread: "s1", x: 300.0, y: .Some(foot.y + foot.h - 40.0), up: true } })
         let card = ui.key("root").child("menu").child("at").child("card")
         assert place_of(a, card) is .Some(r) && r.y >= 8.0 && r.y + r.h <= h - 8.0
+        if kind == .Model { continue }
         for label in ["Low", "Medium", "High", "Max"] { assert has_choice(a, a.menu ?? Menu { kind: .Model, group: chat }, label) }
-        // At the usual size nothing has to scroll.
-        if h == 900.0 { let rows = a.menu_choices(); let all: f32 = 10.0; for x in rows { all += choice_h(x) }; assert place_of(a, card) is .Some(r) && r.h >= all }
+        // The efforts never have to scroll.
+        if h >= 700.0 { let rows = a.menu_choices(); let all: f32 = 10.0; for x in rows { all += choice_h(x) }; assert place_of(a, card) is .Some(r) && r.h >= all }
+        }
     }
 }
 

@@ -104,6 +104,13 @@ pub fn check_branch(name: str) fails { HostError } {
     if !is_ok { fail .InvalidArgument { reason: "'$name' can't be the name of a branch" } }
 }
 
+/// Fails unless `sha` is a commit's id in hex, whole or at least seven digits of it. So it's never an option, a path or a
+/// range of commits.
+pub fn check_commit_id(sha: str) fails { HostError } {
+    let is_hex = std.bytes.of_str(sha).all({ b => (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') })
+    if !is_hex || sha.len() < 7 || sha.len() > 64 { fail .InvalidArgument { reason: "that isn't the id of a commit" } }
+}
+
 priv fn require_worktree(
     policy: HostPolicy,
     repo: str,

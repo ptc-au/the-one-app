@@ -173,7 +173,8 @@ test "a new thread can be told its model and effort" {
         t.tap("New thread")
         t.takes("Model", "Opus")
         t.takes("Agent", "Codex")
-        assert !t.shows("Model") && !t.shows("Effort")
+        // The sheet for models has those of every agent, so there is still a way to it.
+        assert t.value("Model") == "Default" && !t.shows("Effort")
         assert phone_close(t.h)
     }
 }
@@ -246,8 +247,9 @@ fn Host.offers(mut t: Host, setting: str) -> (Vec<str>, i64) needs { ui.WindowHo
     for (key, n) in [("x", x), ("y", y), ("w", w), ("h", h)] { assert std.f32.abs((number_at(from, key) ?? -99).to_f32() - n) < 2.0 }
     (each(v, "choices", |c| "${text_at(c, "label")}${if flag_at(c, "on") { "*" } else { "" }}"), number_at(v, "n") ?? -1)
 }
-/// Sets one, with its menu.
+/// Sets one, with its menu. The model, and where something goes, have a sheet instead.
 fn Host.takes(mut t: Host, setting: str, choice: str) needs { ui.WindowHost } {
+    if setting == "Model" || setting == "Move to…" { t.tap(setting); assert t.url().is_empty(); t.tap(choice); return }
     let (names, n) = t.offers(setting)
     for i in 0..names.len() { if names[i].replace("*", "") == choice { assert t.world("{\"host\":{\"chosen\":$n,\"choice\":$i}}"); return } }
     dbg(names)

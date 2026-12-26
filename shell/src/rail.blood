@@ -94,16 +94,20 @@ fn item_row(a: App, mut v: ui.View<Msg>, x: Item, is_today: bool, inset: f32 = 0
 }
 
 /// A folder of the Space, with what is in it.
-fn folder_rows(a: App, mut v: ui.View<Msg>, i: u64, depth: u64) {
+fn folder_rows(a: App, mut v: ui.View<Msg>, i: u64, depth: u64, s: Sift) {
     if depth > DEEPEST { return }
     let w = a.world.workspaces[i]
-    let folded = a.folded.contains(w.id)
+    let folded = a.is_shut(w.id, s)
     let items = a.folder_items(w.id)
     let below = a.folders_in(w.id)
     let holds = !items.is_empty() || !below.is_empty()
     // What this hides may need an answer.
     let waiting = folded && a.waits_in(w.id)
     let on = a.lit() == w.id
+    // How much a closed folder has in it.
+    let inside = if folded { a.count_in(w.id) } else { 0u64 }
+    let count = if inside > 0 { "$inside" } else { "" }
+    let takes = a.takes_drop(w.id)
     let can = a.may_change(w.id)
     let inset = (depth - 1).to_f32() * FOLDER_IN
     v.stack("ws-${w.id}", ui.Box { w: .Fill, h: px(ROW_H) }) { mut v =>
@@ -113,22 +117,24 @@ fn folder_rows(a: App, mut v: ui.View<Msg>, i: u64, depth: u64) {
         // Its buttons stay while one of its menus is open.
         let making = a.menu is .Some(m) && m.kind == .Thread && m.workspace == w.id
         let over = making || (a.menu is .Some(m) && m.kind == .Workspace && m.workspace == w.id) || v.hover_within(row_id("ws-${w.id}"))
-        press(mut v, "open", w.name, row_look(on, a.is_beside(w.id)), ui.Box { w: .Fill, h: .Fill, align: .Center, gap: MARK_GAP, pad: ui.Insets { left: ROW_PAD + inset, top: 0.0, right: 8.0, bottom: 0.0 } }, on, .Some(.Pick { id: w.id.clone() }), { mut v =>
+        let look = if takes { ui.Style { radius: 7.0, bg: .Some(tone(BLUE, 0.16)), border_w: 1.0, border: .Some(tone(BLUE)) } } else { row_look(on, a.is_beside(w.id)) }
+        press(mut v, "open", "${w.name}${if inside > 0 { ", ${counted(inside, "item", "items")}" } else { "" }}${if waiting { ", needs you" } else { "" }}", look, ui.Box { w: .Fill, h: .Fill, align: .Center, gap: MARK_GAP, pad: ui.Insets { left: ROW_PAD + inset, top: 0.0, right: 8.0, bottom: 0.0 } }, on, .Some(.Pick { id: w.id.clone() }), { mut v =>
             // The end always keeps its room, so nothing moves under the pointer.
-            let room = LIST_W - ROW_PAD * 2.0 - inset - MARK_W - MARK_GAP - std.num.max(FOLD_W * 2.0, if waiting { text_w(mut v, "Needs you", 12.0) + 14.0 + FOLD_W } else { 0.0 })
+            let room = LIST_W - ROW_PAD * 2.0 - inset - MARK_W - MARK_GAP - std.num.max(FOLD_W * 2.0, FOLD_W + MARK_GAP * 2.0 + (if count.is_empty() { 0.0 } else { text_w(mut v, count, 12.0) }) + (if waiting { 15.0 } else { 0.0 }))
             draw_mark(mut v, a, "mark", thing_mark("folder", ""))
             line(mut v, "name", w.name, room, T1, 13.0, SANS_MEDIUM)
             v.space()
-            if waiting && !over { dot(mut v, "dot"); say(mut v, "state", "Needs you", BLUE, 12.0); v.spacer("end", px(FOLD_W), px(1.0)) }
+            if !over { if waiting { dot(mut v, "dot") }; if !count.is_empty() { say(mut v, "count", count, EDGE, 12.0) }; v.spacer("end", px(FOLD_W - MARK_GAP), px(1.0)) }
         }, .None, if can { .Some(menu.clone()) } else { .None }, .None, w.id)
         v.row("end", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
             if over && can { icon_button(mut v, a, "new", "plus", "New thread in ${w.name}", making, .OpenHere { menu: agents.clone() }, FOLD_W, 12.0) }
             if holds { icon_button(mut v, a, "fold", if folded { "caret-right" } else { "caret-down" }, fold_tip(w.name, folded), false, .Fold { id: w.id.clone() }, FOLD_W, 12.0) }
         }
+        guides(mut v, inset)
     }
     if folded { return }
-    for x in items { item_row(a, mut v, x, false, inset + FOLDER_IN) }
-    for c in below { folder_rows(a, mut v, c, depth + 1) }
+    for x in a.sifted(items, s) { item_row(a, mut v, x, false, inset + FOLDER_IN) }
+    for c in below { if s.has(a.world.workspaces[c].id) { folder_rows(a, mut v, c, depth + 1, s) } }
 }
 
 /// What the button that folds a workspace does.
@@ -138,7 +144,7 @@ pub fn fold_tip(name: str, folded: bool) -> str { "${if folded { "Expand" } else
 const TODAY_GAP: f32 = 15.0
 fn today_head(a: App, mut v: ui.View<Msg>, above: bool) {
     if above { v.col("line", ui.Box { w: .Fill, h: px(TODAY_GAP), justify: .Center, pad: ui.Insets.xy(ROW_PAD, 0.0) }) { mut v => rule(mut v, "l") } }
-    let clears = !a.clearable().is_empty()
+    let clears = !a.clearable().is_empty() || !a.clearable_loose().is_empty()
     let end = if clears { text_w(mut v, "Clear", 12.0) + 16.0 } else { 0.0 }
     v.stack("today", ui.Box { w: .Fill, h: px(ROW_H) }) { mut v =>
         let menu = Menu { kind: .Thread, group: a.areas[a.at].focused, workspace: a.space.clone() }
@@ -155,35 +161,17 @@ fn today_head(a: App, mut v: ui.View<Msg>, above: bool) {
 }
 const CLEAR_TIP: str = "Archive everything below that's idle"
 
-/// The Things that the sidebar shows right now, from the top down. It goes over the same rows as `draw_zones`.
+/// The Things that the sidebar shows right now, from the top down.
 pub fn App.rail_in_view(a: App) -> Vec<str> {
     let (top, tall) = match a.scroll_at(rail_tree()) { .Some(x) => (x.top, if x.view > 0.0 { x.view } else { a.h }), .None => (0.0f32, a.h) }
-    let (from, to) = (top - ROW_H, top + tall)
     let out: Vec<str> = []
-    let y: f32 = 0.0
-    let stars = a.favorites()
+    let stars = a.sifted(a.favorites(), a.sift())
     for n in 0..stars.len() {
         let at = (n / tile_columns(stars.len())).to_f32() * (TILE_H + TILE_GAP)
-        if stars[n] is .Thing { .. } && at + TILE_H >= top && at < to { out.push(a.item_id(stars[n])) }
+        if stars[n] is .Thing { .. } && at + TILE_H >= top && at < top + tall { out.push(a.item_id(stars[n])) }
     }
-    if !stars.is_empty() { y += ((stars.len() - 1) / tile_columns(stars.len()) + 1).to_f32() * (TILE_H + TILE_GAP) - TILE_GAP + ZONE_GAP }
-    let pinned = a.pinned()
-    a.rail_walk(pinned, mut y, from, to, mut out)
-    let folders = a.folders_in(a.space)
-    for w in folders { a.folder_walk(w, 1, mut y, from, to, mut out) }
-    if !stars.is_empty() || !pinned.is_empty() || !folders.is_empty() { y += TODAY_GAP }
-    y += ROW_H
-    a.rail_walk(a.today(), mut y, from, to, mut out)
+    for r in a.rail_rows() { if r.is_thing && r.y >= top - ROW_H && r.y < top + tall { out.push(r.id.clone()) } }
     out
-}
-fn App.rail_walk(a: App, items: Vec<Item>, mut y: f32, from: f32, to: f32, mut out: Vec<str>) { for x in items { if x is .Thing { .. } && y >= from && y < to { out.push(a.item_id(x)) }; y += ROW_H } }
-fn App.folder_walk(a: App, i: u64, depth: u64, mut y: f32, from: f32, to: f32, mut out: Vec<str>) {
-    if depth > DEEPEST { return }
-    y += ROW_H
-    let id = a.world.workspaces[i].id.clone()
-    if a.folded.contains(id) { return }
-    a.rail_walk(a.folder_items(id), mut y, from, to, mut out)
-    for c in a.folders_in(id) { a.folder_walk(c, depth + 1, mut y, from, to, mut out) }
 }
 
 /// Everything that was put away in the Space, the folders in it included.
@@ -269,6 +257,7 @@ fn thing_row(a: App, mut v: ui.View<Msg>, t: Thing, is_today: bool, inset: f32) 
             if !over { draw_pairs(a, mut v, pairs); if word > 0.0 { line(mut v, "state", state, word, rgb, 12.0) } }
         }, .None, .Some(menu.clone()), .None, t.id)
         if over && is_today && t.kind != DEVICE { today_buttons(a, mut v, t.id, t.name, true, false) } else if over { v.row("end", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v => icon_button(mut v, a, "more", "dots-three", "Menu", open, .OpenHere { menu: menu.clone() }, FOLD_W, 16.0) } }
+        guides(mut v, inset)
     }
 }
 
@@ -339,6 +328,7 @@ fn thread_row(a: App, mut v: ui.View<Msg>, s: Thread, is_today: bool, inset: f32
                     v.on_key(.Escape, ui.Mods {}, .Rename { thread: "" })
                 }
             }
+            guides(mut v, inset)
             return
         }
         // The row's own button shows under the pointer.
@@ -365,6 +355,7 @@ fn thread_row(a: App, mut v: ui.View<Msg>, s: Thread, is_today: bool, inset: f32
                 icon_button(mut v, a, "more", "dots-three", "Thread menu", open, .OpenHere { menu: menu.clone() }, FOLD_W, 16.0)
             }
         }
+        guides(mut v, inset)
     }
 }
 
@@ -382,15 +373,20 @@ fn rail_top(a: App, mut v: ui.View<Msg>) {
     v.row("top", ui.Box { w: .Fill, h: px(HEAD_H), align: .Center, pad: ui.Insets { left: a.lights_w(8.0), top: 0.0, right: 6.0, bottom: 0.0 } }) { mut v =>
         let i = a.world.workspace_ix(id)
         let can = i is .Some(_) && a.may_change(id)
-        let room = RAIL_W - a.lights_w(8.0) - 6.0 - 26.0 * (if can { 4.0 } else { 1.0 })
+        let opened = a.any_open()
+        // Share is in the menu of the Space too, so it gives its place up where the buttons of the window take room.
+        let shares = i is .Some(_) && a.may_share(id) && !(a.is_mac && opened)
+        let room = RAIL_W - a.lights_w(8.0) - 6.0 - 26.0 * ((if can { 3.0 } else { 1.0 }) + (if shares { 1.0 } else { 0.0 }) + (if opened { 1.0 } else { 0.0 }))
+        let takes = a.takes_drop(id)
         if i is .Some(n) {
             let w = a.world.workspaces[n]
-            press(mut v, "name", w.name, ui.Style { radius: 7.0, bg: if a.lit() == id { .Some(tone(SEL)) } else { .None }, hover_bg: .Some(tone(HOVER)) }, ui.Box { w: px(room), h: px(28.0), align: .Center, gap: 4.0, pad: ui.Insets.xy(8.0, 0.0) }, a.lit() == id, .Some(.Pick { id: id.clone() }), { mut v =>
+            press(mut v, "name", w.name, ui.Style { radius: 7.0, border_w: if takes { 1.0 } else { 0.0 }, border: if takes { .Some(tone(BLUE)) } else { .None }, bg: if takes { .Some(tone(BLUE, 0.16)) } else if a.lit() == id { .Some(tone(SEL)) } else { .None }, hover_bg: .Some(tone(HOVER)) }, ui.Box { w: px(room), h: px(28.0), align: .Center, gap: 4.0, pad: ui.Insets.xy(8.0, 0.0) }, a.lit() == id, .Some(.Pick { id: id.clone() }), { mut v =>
                 line(mut v, "n", w.name, room - 16.0, T1, 13.0, SANS_SEMIBOLD)
             }, .None, if can { .Some(Menu { kind: .Workspace, group, workspace: id.clone() }) } else { .None })
         } else { v.space() }
+        if opened { icon_button(mut v, a, "fold-all", "arrows-in-line-vertical", "Collapse all", false, .FoldAll, 26.0) }
         if can {
-            icon_button(mut v, a, "share", "users", "Share", a.share_target == id, .Share { target: id.clone() }, 26.0)
+            if shares { icon_button(mut v, a, "share", "users", "Share", a.share_target == id, .Share { target: id.clone() }, 26.0) }
             icon_button(mut v, a, "new", "plus", "New Thing", a.menu is .Some(m) && m.kind == .NewThing, .OpenHere { menu: Menu { kind: .NewThing, group, workspace: id.clone() } }, 26.0)
             icon_button(mut v, a, "more", "dots-three", "Space menu", a.menu is .Some(m) && m.kind == .Workspace && m.workspace == id, .OpenHere { menu: Menu { kind: .Workspace, group, workspace: id.clone() } }, 26.0)
         }
@@ -440,15 +436,29 @@ fn rail_foot(a: App, mut v: ui.View<Msg>) {
 
 /// Favorites, what is pinned, Today and the archive, from the top down.
 fn draw_zones(a: App, mut v: ui.View<Msg>) {
-    let stars = a.favorites()
+    let s = a.sift()
+    let stars = a.sifted(a.favorites(), s)
     if !stars.is_empty() { tiles(a, mut v, stars) }
-    let pinned = a.pinned()
+    let pinned = a.sifted(a.pinned(), s)
     for x in pinned { item_row(a, mut v, x, false) }
-    let folders = a.folders_in(a.space)
-    for w in folders { folder_rows(a, mut v, w, 1) }
+    let folders = [i for i in a.folders_in(a.space) if s.has(a.world.workspaces[i].id)]
+    for w in folders { folder_rows(a, mut v, w, 1, s) }
     today_head(a, mut v, !stars.is_empty() || !pinned.is_empty() || !folders.is_empty())
-    for x in a.today() { item_row(a, mut v, x, true) }
-    archived_rows(a, mut v)
+    for x in a.sifted(a.today(), s) { item_row(a, mut v, x, true) }
+    if !s.on { archived_rows(a, mut v) }
+}
+
+/// The other Spaces where something waits, with what that is. One for each, and no more than two.
+pub fn App.told_elsewhere(a: App) -> Vec<(str, str, Msg)> {
+    let out: Vec<(str, str, Msg)> = []
+    for x in a.needed_elsewhere() {
+        let id = a.item_id(x)
+        let (name, msg) = match x { .Thread { i } => (a.world.threads[i].title.clone(), Msg.PickThread { id }), .Thing { i } => (a.world.things[i].name.clone(), Msg.OpenThing { id }), _ => continue }
+        let place = a.space_of(a.home_of(a.item_id(x)))
+        if out.len() == 2 || out.any({ t => t.0 == place }) { continue }
+        out.push((place, name, msg))
+    }
+    out
 }
 
 pub fn draw_rail(a: App, mut v: ui.View<Msg>) {
@@ -458,24 +468,29 @@ pub fn draw_rail(a: App, mut v: ui.View<Msg>) {
         v.col("start", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: ZONE_GAP } }) { mut v =>
             if a.link == .Demo || a.link == .Lost { v.row("link", ui.Box { w: .Fill, h: px(22.0), align: .Center, pad: ui.Insets.xy(ROW_PAD, 0.0) }) { mut v => say(mut v, "t", if a.link == .Demo { "Demo" } else { "Offline" }, if a.link == .Demo { EDGE } else { BAD }, 12.0) } }
             // Something in another Space waits. One row for each Space, and no more than two.
-            let told: Vec<str> = []
-            for x in a.needed_elsewhere() {
-                let id = a.item_id(x)
-                let (name, msg) = match x { .Thread { i } => (a.world.threads[i].title.clone(), Msg.PickThread { id }), .Thing { i } => (a.world.things[i].name.clone(), Msg.OpenThing { id }), _ => continue }
-                let place = a.space_of(a.home_of(a.item_id(x)))
-                if told.contains(place) || told.len() == 2 { continue }
-                told.push(place.clone())
-                press(mut v, "needs-$place", "Needs you in ${a.place(place)}: $name", row_look(false), ui.Box { w: .Fill, h: px(ROW_H), gap: MARK_GAP, align: .Center, pad: ui.Insets.xy(ROW_PAD, 0.0) }, false, .Some(move msg)) { mut v =>
+            for (place, name, msg) in a.told_elsewhere() {
+                press(mut v, "needs-$place", "Needs you in ${a.place(place)}: $name", row_look(false), ui.Box { w: .Fill, h: px(ROW_H), gap: MARK_GAP, align: .Center, pad: ui.Insets.xy(ROW_PAD, 0.0) }, false, .Some(msg.clone())) { mut v =>
                     v.row("d", ui.Box { w: px(MARK_W), h: px(MARK_W), align: .Center, justify: .Center }) { mut v => dot(mut v, "dot") }
                     line(mut v, "t", "Needs you in ${a.place(place)}", LIST_W - ROW_PAD * 2.0 - MARK_W - MARK_GAP, BLUE)
                 }
             }
+            v.stack("find", ui.Box { w: .Fill, h: px(ROW_H) }) { mut v =>
             press(mut v, "search", "Search", row_look(false), ui.Box { w: .Fill, h: px(ROW_H), gap: MARK_GAP, align: .Center, pad: ui.Insets.xy(ROW_PAD, 0.0) }, false, .Some(.Search { on: true })) { mut v =>
                 icon(mut v, a, "i", "magnifying-glass", 16.0)
                 say(mut v, "t", "Search", T2)
                 v.space()
                 say(mut v, "k", a.keys("K"), EDGE, 12.0)
+                v.spacer("end", px(FOLD_W), px(1.0))
             }
+            v.row("end", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 2.0, bottom: 0.0 } }) { mut v => icon_button(mut v, a, "sift", "funnel-simple", "Filter this Space", a.filter is .Some(_), .Filter { on: a.filter is .None }, 26.0) }
+            }
+            if a.filter is .Some(text) { v.row("filter", ui.Box { w: .Fill, h: px(FILTER_H), align: .End }) { mut v =>
+                v.stack("box", ui.Box { w: .Fill, h: px(28.0) }) { mut v =>
+                    entry(mut v, "text", "Filter…", text, 28.0, 13.0, BAND, 7.0) { move text => Msg.FilterText { text } }
+                    v.on_key(.Enter, ui.Mods {}, .FilterGo)
+                    v.on_key(.Escape, ui.Mods {}, .Filter { on: false })
+                }
+            } }
         }
         v.stack("list", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             v.scroll("tree", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 12.0 } }) { mut v => draw_zones(a, mut v) }

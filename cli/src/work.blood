@@ -234,7 +234,7 @@ fn Work.start_next(mut w: Work, d: Device, id: str) needs { Api, Hands } fails {
             if !w.marks.contains(thread_mark(d, id)) { w.marks.push(thread_mark(d, id)) }
             w.turns.push_linear(Turn { thread_id: id.clone(), driver: next.driver.clone(), run: move run, said: Said { driver: next.driver.clone() }, seq, approvals: [], questions: [], live: "", live_at: 0, stop_by_ms: 0, request })
             return
-        } catch { Failure { message } => message }
+        } catch { Failure { message } => plain_problem(d, next.driver, message) }
         s.add(d, .System, if problem == one.core.device_link.FOLDER_NOT_ALLOWED { closed_folder_frame(problem, folder, d.policy_path(), now_ms()) } else { error_frame(problem, now_ms()) })
         s.is_running = false
         s.keep(d)?
@@ -350,6 +350,24 @@ priv fn picture_on_server(id: str) -> Option<one.core.device_link.Picture> needs
 /// What people call the agent that a driver's name stands for.
 priv fn agent_name(driver: str) -> str {
     match driver { "claude" | "claude-code" => "Claude", "codex" => "Codex", "opencode" => "OpenCode", "antigravity" => "Antigravity", _ => driver.clone() }
+}
+
+/// What agents say, in small letters, when nobody is signed in to them or the sign-in doesn't count any more.
+priv const SIGNED_OUT: [str; 14] = [
+    "not logged in", "please run /login", "run `claude login`", "codex login", "opencode auth login", "agy login", "authentication required", "authentication_error",
+    "not authenticated", "invalid api key", "invalid authentication", "oauth token has expired", "401 unauthorized", "refresh token",
+]
+
+/// An agent's own words for what went wrong, unless it's only that nobody is signed in to it. Agents each say that their
+/// own way and name commands that only work inside them, so people get what to do on this device.
+fn plain_problem(d: Device, driver: str, message: str) -> str {
+    let said = std.text.ascii_lower_str(message)
+    let command = match driver {
+        "claude" | "claude-code" => "claude /login", "codex" => "codex login", "opencode" => "opencode auth login", "antigravity" => "agy login",
+        _ => return message.clone(),
+    }
+    if !SIGNED_OUT.any({ words => said.contains(words) }) { return message.clone() }
+    "${agent_name(driver)} isn't signed in on ${if d.name.is_empty() { "this device" } else { d.name.clone() }}. Open Terminal and run '${command}', then click Retry."
 }
 
 /// What people should know of the next turn's agent: that it's another one, or doesn't know all that they see above. `""`
@@ -624,7 +642,7 @@ fn Work.pump(mut w: Work, d: Device, ms: u64) needs { Api, Hands } fails { Failu
             let more: Option<Vec<one.core.device_link.DriverEvent>> = try w.turns[i].run.next_events(patience)
             let .Some(events) = more else { got.push(if w.turns[i].stop_by_ms > 0 { .Done { resume_id: "" } } else { .Error { message: "lost the agent" } }); break }
             if events.is_empty() && patience == 1 { break }
-            for e in events { got.push(e.clone()) }
+            for e in events { got.push(if e is .Error { message } { .Error { message: plain_problem(d, w.turns[i].driver, message) } } else { e.clone() }) }
             if w.turns[i].run.is_finished() { break }
             patience = 1
         }

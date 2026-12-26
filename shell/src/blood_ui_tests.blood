@@ -120,6 +120,11 @@ test "what the person does in the pane goes to the program, and quick moves go a
     paste.mods = ui.Mods { cmd: true }
     send(mut a, .BloodIn { key, ev: move paste })
     assert a.todo.len() == 1 && a.todo[0] is .BloodPaste { .. }
+    // A copy is noted before its key goes out, so that a paste right after it can wait for the text.
+    a.todo = []
+    send(mut a, .BloodIn { key, ev: on_page(.Key { key: .Char { ch: 'c' }, repeat: false }, 5.0, ui.Mods { cmd: true }) })
+    assert a.todo.len() == 2 && a.todo[0] is .BloodCopy { .. } && a.todo[1] is .BloodSend { .. }
+    a.todo = []
 }
 
 test "every key has the number that the window host gives it" {

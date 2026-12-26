@@ -105,12 +105,46 @@ test "clearing today archives what is unpinned there, and nothing an agent still
                 assert use(owner, "secret_request", secret, "{\"thread_id\":${quoted(secret)},\"label\":\"Key\",\"allow\":[{\"host\":\"example.com\"}]}").status == 200
 
                 assert act(vi, "workspace.clear_today", place, "").status == 403 && act(owner, "workspace.clear_today", idle, "").status == 400
-                // An editor may not archive someone else's thread, but may delete a link.
-                assert cleared(ed, place) == [quick.clone()]
-                assert cleared(owner, place) == [idle.clone()] && cleared(owner, place).is_empty()
+                // Other people's things stay, whatever this person could do to them.
+                assert cleared(ed, place).is_empty()
+                let both = [idle.clone(), quick.clone()]
+                both.sort()
+                assert cleared(owner, place) == both && cleared(owner, place).is_empty()
                 assert seen_in(owner, "archived_threads", idle) && seen_in(owner, "archived_things", quick)
                 for id in [busy, asks, pinned, secret, deep] { assert seen_in(owner, "threads", id) }
                 for id in [stays, deep_link] { assert seen_in(owner, "things", id) }
+            }
+        }
+    }
+}
+
+test "clearing today in a shared workspace takes only what is the caller's own" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let ptc = id_of(find(snap(owner), "workspaces", "name", "ptc"))
+                let place = id_of(act(owner, "workspace.new", ptc, "\"name\":\"Trips\"").json)
+                let ed = join(owner, place, "admin", "ed@example.com")
+                let (mine, mine_link) = (new_chat(owner, place), new_named(owner, place, "link", "a", ",\"pinned\":false"))
+                let (theirs, their_link) = (new_chat(ed, place), new_named(ed, place, "link", "b", ",\"pinned\":false"))
+                // Their agent made this one, so it's theirs.
+                let their_note = id_of(mcp_result(agent_in(ed, theirs), "thing_create", "{\"workspace\":${quoted(place)},\"type\":\"file\",\"name\":\"n.md\",\"pinned\":false}"))
+                assert !their_note.is_empty()
+                let own = [mine.clone(), mine_link.clone()]
+                own.sort()
+                assert cleared(owner, place) == own
+                for id in [theirs.clone()] { assert seen_in(owner, "threads", id) }
+                for id in [their_link.clone(), their_note.clone()] { assert seen_in(owner, "things", id) }
+
+                // Alone again, the one person left clears it all.
+                assert act(owner, "share.remove", place, "\"name\":\"ed@example.com\"").status == 200
+                let rest = cleared(owner, place)
+                assert rest.contains(their_link) && rest.contains(their_note)
             }
         }
     }

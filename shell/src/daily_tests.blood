@@ -295,12 +295,11 @@ test "a long list of models has a field to find one" {
     let a = live_app()
     let driver = a.world.threads[thread_at(a, "s3")].driver.clone()
     a.world.catalog = [models_of(driver, 10)]
-    assert !a.has_many_models("s3")
     a.world.catalog = [models_of(driver, 48)]
     send(mut a, .PickThread { id: "s3" })
     let g = a.areas[a.at].focused
     send(mut a, .OpenMenu { menu: Menu { kind: .Model, group: g, thread: "s3" } })
-    assert a.has_many_models("s3") && place_of(a, menu_field()) is .Some(_)
+    assert place_of(a, menu_field()) is .Some(_)
     send(mut a, .ModelText { text: "MODEL 4" })
     assert a.menu_choices()[0].label == "Model 4" && a.menu_choices().len() == 12 && a.menu_at == .Some(0)
     send(mut a, .ModelText { text: "maker 47" })

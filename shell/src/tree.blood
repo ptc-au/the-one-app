@@ -1,0 +1,147 @@
+/// The folders of the sidebar: which are open, how much is in a closed one, what a filter leaves, and where a dragged row lands.
+namespace one.shell
+
+/// Folders are closed until someone opens them. The way to what is on screen is open too, for as long as that is there.
+pub fn App.is_folded(a: App, id: str) -> bool { !a.unfolded.contains(id) && !a.way.contains(id) }
+
+/// Opens the way to what is on screen, and closes the one that was open for the item before. The rows of a folder that is itself on
+/// screen stay as they were.
+fn App.follow_way(mut a: App) {
+    if a.at >= a.areas.len() { return }
+    let here = a.areas[a.at].owner.clone()
+    a.way = [x.id.clone() for x in a.world.workspaces if x.id != here && !a.is_space(x) && a.world.inside(a.workspace, x.id)]
+}
+/// Opens every folder above a workspace, and that one too.
+fn App.open_way(mut a: App, workspace: str) {
+    for x in a.world.workspaces { if !a.is_space(x) && a.world.inside(workspace, x.id) && !a.unfolded.contains(x.id) { a.unfolded.push(x.id.clone()) } }
+}
+/// Whether a folder of the Space on screen is open.
+pub fn App.any_open(a: App) -> bool { a.world.workspaces.any({ x => !a.is_space(x) && a.shows(x.id, a.space) && !a.is_folded(x.id) && a.holds(x.id) }) }
+fn App.holds(a: App, id: str) -> bool { !a.folder_items(id).is_empty() || !a.folders_in(id).is_empty() }
+fn App.fold_all(mut a: App) {
+    a.unfolded = [x.clone() for x in a.unfolded if !a.shows(x, a.space)]
+    a.way = []
+    a.tip = ""
+}
+
+/// How many threads and Things are in a folder, those in the folders in it included.
+pub fn App.count_in(a: App, id: str) -> u64 {
+    let n: u64 = 0
+    for s in a.world.threads { if a.world.inside(s.workspace, id) { n += 1 } }
+    for t in a.world.things { if a.world.inside(a.thing_home(t), id) { n += 1 } }
+    n
+}
+
+// --- The filter ---
+
+/// What the filter of the sidebar leaves: the ids of rows, with every folder on the way to them. Without a filter, everything.
+pub struct Sift { on: bool = false, ids: Vec<str> = [] }
+pub fn Sift.has(s: Sift, id: str) -> bool { !s.on || s.ids.contains(id) }
+
+pub fn App.sift(a: App) -> Sift {
+    let want = match a.filter { .Some(text) => text.trim(), .None => "" }
+    if want.is_empty() { return Sift {} }
+    let ids: Vec<str> = []
+    let homes: Vec<str> = []
+    for s in a.world.threads { if a.shows(s.workspace, a.space) && fit_of(want, s.title, "") > 0 { ids.push(s.id.clone()); homes.push(s.workspace.clone()) } }
+    for t in a.world.things { let home = a.thing_home(t); if a.shows(home, a.space) && fit_of(want, t.name, kind_label(t.kind)) > 0 { ids.push(t.id.clone()); homes.push(home) } }
+    for n in 0..a.areas.len() { if a.is_loose_row(n) && a.areas[n].current() is .Some(view) && fit_of(want, view_name(a, view), "") > 0 { ids.push(a.areas[n].owner.clone()) } }
+    for w in a.world.workspaces { if a.shows(w.id, a.space) && fit_of(want, w.name, "") > 0 { homes.push(w.id.clone()) } }
+    for w in a.world.workspaces { if homes.any({ h => a.world.inside(h, w.id) }) { ids.push(w.id.clone()) } }
+    Sift { on: true, ids: move ids }
+}
+/// Whether a folder shows its rows. A filter opens what has something left in it.
+pub fn App.is_shut(a: App, id: str, s: Sift) -> bool {
+    if !s.on { return a.is_folded(id) }
+    !a.folder_items(id).any({ x => s.ids.contains(a.item_id(x)) }) && !a.folders_in(id).any({ i => s.ids.contains(a.world.workspaces[i].id) })
+}
+pub fn App.sifted(a: App, items: Vec<Item>, s: Sift) -> Vec<Item> { [x for x in items if s.has(a.item_id(x))] }
+
+/// Where the filter is typed.
+pub fn filter_field() -> ui.Id { ui.key("root").child("frame").child("rail").child("start").child("filter").child("box").child("text") }
+
+/// Enter in the filter opens the first row it left.
+fn App.first_sifted(a: App) -> str {
+    let s = a.sift()
+    if !s.on { return "" }
+    for r in a.rail_rows() { if !r.id.is_empty() && !r.is_folder { return r.id.clone() } }
+    for r in a.rail_rows() { if r.is_folder { return r.id.clone() } }
+    ""
+}
+
+// --- The rows ---
+
+/// A row of the sidebar, how far down it is, and the folder it is in. For a folder that is itself.
+pub struct RailRow { id: str = "", y: f32, folder: str = "", is_folder: bool = false, is_thing: bool = false }
+
+/// The rows of the sidebar from the top down, as `draw_zones` draws them. The tiles above them aren't rows.
+pub fn App.rail_rows(a: App) -> Vec<RailRow> {
+    let s = a.sift()
+    let out: Vec<RailRow> = []
+    let y: f32 = 0.0
+    let stars = a.sifted(a.favorites(), s)
+    if !stars.is_empty() { y += ((stars.len() - 1) / tile_columns(stars.len()) + 1).to_f32() * (TILE_H + TILE_GAP) - TILE_GAP + ZONE_GAP }
+    let pinned = a.sifted(a.pinned(), s)
+    for x in pinned { a.push_row(x, "", mut y, mut out) }
+    let folders = [i for i in a.folders_in(a.space) if s.has(a.world.workspaces[i].id)]
+    for i in folders { a.folder_walk(i, 1, s, mut y, mut out) }
+    if !stars.is_empty() || !pinned.is_empty() || !folders.is_empty() { y += TODAY_GAP }
+    // The row to make a new thread.
+    out.push(RailRow { y })
+    y += ROW_H
+    for x in a.sifted(a.today(), s) { a.push_row(x, "", mut y, mut out) }
+    out
+}
+fn App.push_row(a: App, x: Item, folder: str, mut y: f32, mut out: Vec<RailRow>) { out.push(RailRow { id: a.item_id(x), y, folder: folder.clone(), is_thing: x is .Thing { .. } }); y += ROW_H }
+fn App.folder_walk(a: App, i: u64, depth: u64, s: Sift, mut y: f32, mut out: Vec<RailRow>) {
+    if depth > DEEPEST { return }
+    let id = a.world.workspaces[i].id.clone()
+    out.push(RailRow { id: id.clone(), y, folder: id.clone(), is_folder: true })
+    y += ROW_H
+    if a.is_shut(id, s) { return }
+    for x in a.sifted(a.folder_items(id), s) { a.push_row(x, id, mut y, mut out) }
+    for c in a.folders_in(id) { if s.has(a.world.workspaces[c].id) { a.folder_walk(c, depth + 1, s, mut y, mut out) } }
+}
+
+// --- Dropping a row on a folder ---
+
+/// Everything over the list of the sidebar, as tall as `draw_rail` makes it.
+pub fn App.tree_top(a: App) -> f32 {
+    HEAD_H + (if a.link == .Demo || a.link == .Lost { 22.0 } else { 0.0 }) + a.told_elsewhere().len().to_f32() * ROW_H + ROW_H + (if a.filter is .Some(_) { FILTER_H } else { 0.0 }) + ZONE_GAP
+}
+pub const FILTER_H: f32 = 34.0
+/// The foot of the sidebar, with the line over it.
+const RAIL_FOOT: f32 = 45.0
+
+/// Whether an item can go into a workspace. A folder can't go into itself, or where Core puts Spaces.
+pub fn App.can_go_in(a: App, id: str, to: str) -> bool {
+    if a.world.workspace_ix(to) is .None || !a.may_change(to) || a.inside_of(id) == to { return false }
+    if a.world.workspace_ix(id) is .Some(i) { return !a.is_space(a.world.workspaces[i]) && a.may_change(id) && !a.world.inside(to, id) && !a.world.is_top(to) }
+    (a.world.thread_ix(id) is .Some(_) || a.world.thing_ix(id) is .Some(_)) && (a.may_change(id) || a.world.has_say(id))
+}
+
+/// The folder that a dragged row would go into: the one under the pointer, or the one that the row under it is in. The name of the
+/// Space takes it out of every folder. Empty when there is none.
+pub fn App.drop_folder(a: App, d: TabDrag) -> str {
+    if !a.rail || a.drag_row.is_empty() || !d.moving || d.x < 0.0 || d.x > RAIL_W { return "" }
+    let to = ""
+    if d.y >= 0.0 && d.y < HEAD_H { to = a.space.clone() } else {
+        let top = a.tree_top()
+        if d.y < top || d.y > a.h - RAIL_FOOT { return "" }
+        let y = d.y - top + (match a.scroll_at(rail_tree()) { .Some(x) => x.top, .None => 0.0 })
+        for r in a.rail_rows() { if y >= r.y && y < r.y + ROW_H { to = r.folder.clone() } }
+    }
+    if a.can_go_in(a.drag_row, to) { to } else { "" }
+}
+/// Whether a dragged row would go into this workspace if it was let go now.
+fn App.takes_drop(a: App, id: str) -> bool { a.drag is .Some(d) && d.moving && a.drop_folder(d) == id }
+
+/// The thin lines that show which folder a row is in, one for each folder around it.
+fn guides(mut v: ui.View<Msg>, inset: f32) {
+    if inset < FOLDER_IN { return }
+    v.row("guides", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: ROW_PAD + MARK_W / 2.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.decorative()
+        let st = v.style(ui.Style { bg: .Some(tone(LINE)) })
+        for n in 0..(inset / FOLDER_IN + 0.5).to_u64() { v.row_ix(n, ui.Box { w: px(FOLDER_IN), h: .Fill }) { mut v => v.rect("l", ui.Box { style: st, w: px(1.0), h: .Fill }) } }
+    }
+}

@@ -132,7 +132,7 @@ test "a right click on a folder has its own menu, and + the agents" {
     provide { ui.WindowHost } { host_press(mut a, in_rail("ws-one").child("open"), 1 << ui.engine.BUTTON_SHIFT) }
     let .Some(m) = a.menu.clone() else { assert false; return }
     let .Some(p) = a.areas[a.at].pane(m.group) else { assert false; return }
-    assert m.kind == .Workspace && [x.label.clone() for x in menu_rows(a, m, p)] == ["Open", "New thread", "New Thing", "Rename", "Share", "New folder", "Move to…", "Archive"]
+    assert m.kind == .Workspace && [x.label.clone() for x in menu_rows(a, m, p)] == ["Open", "New thread", "New Thing", "Rename", "Share", "Move to…", "Archive"]
     a.menu = .None
     provide { ui.WindowHost } { host_press(mut a, in_rail("ws-one").child("end").child("new"), 0, .Some(in_rail("ws-one"))) }
     assert a.menu is .Some(x) && x.kind == .Thread

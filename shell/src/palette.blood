@@ -23,13 +23,16 @@ const PALETTE_FEW: u64 = 4
 pub fn Found.group(x: Found) -> str {
     match x.msg {
         .PickThread { .. } | .PickMessage { .. } => "Threads", .OpenThing { .. } => "Things"
-        .Pick { .. } => "Spaces and folders", .OpenArchived { .. } => "Archived", _ => "Actions"
+        .Pick { .. } => "Spaces and folders", .OpenArchived { .. } => ARCHIVED.clone(), _ => "Actions"
     }
 }
+const ARCHIVED: str = "Archived"
 /// The rows by group. The group with the best match is first, and inside of a group nothing moves.
 fn grouped(all: Vec<Found>, few: bool) -> Vec<Found> {
     let order: Vec<str> = if few { ["Threads", "Things", "Actions"] } else { [] }
-    for x in all { let g = x.group(); if !order.contains(g) { order.push(g) } }
+    for x in all { let g = x.group(); if g != ARCHIVED && !order.contains(g) { order.push(g) } }
+    // What was put away comes after everything else, however well it fits.
+    order.push(ARCHIVED.clone())
     let out: Vec<Found> = []
     for g in order {
         let n: u64 = 0
@@ -51,7 +54,7 @@ pub fn palette_field() -> ui.Id { ui.key("root").child("palette").child("mid").c
 /// Where a file to attach is typed.
 pub fn attach_field() -> ui.Id { ui.key("root").child("attaching").child("mid").child("card").child("name").child("field") }
 /// The field that a dialog for a new name starts in. For a link that is its address, which also gives it a name.
-pub fn App.naming_field(a: App) -> ui.Id { ui.key("root").child("naming").child("mid").child("card").child(if a.naming is .Some(n) && n.kind == "link" { "place" } else { "name" }).child("field") }
+pub fn App.naming_field(a: App) -> ui.Id { ui.key("root").child("naming").child("mid").child("card").child(if a.naming is .Some(n) && (n.kind == "link" || n.kind == "mcp-server") { "place" } else { "name" }).child("field") }
 
 /// Where something new gets its name.
 pub fn name_field() -> ui.Id { ui.key("root").child("naming").child("mid").child("card").child("name").child("field") }
@@ -72,11 +75,43 @@ pub fn fit_of(query: str, title: str, note: str) -> u64 {
     let name = lower(title)
     let rest = lower(note)
     // The whole name typed out is what was meant, whatever else has those words.
-    let score: u64 = if name == q { 100 } else { 1 }
+    let score: u64 = if name == q { 100 } else { 2 }
+    let near = false
     for word in q.split_whitespace() {
-        if name.starts_with(word) { score += 8 } else if name.contains(" $word") { score += 6 } else if name.contains(word) { score += 4 } else if rest.contains(word) { score += 1 } else { return 0 }
+        if name.starts_with(word) { score += 8 } else if name.contains(" $word") { score += 6 } else if name.contains(word) { score += 4 } else if rest.contains(word) { score += 1 } else if is_near(word, name) || is_near(word, rest) { near = true } else { return 0 }
     }
-    score
+    // Something mistyped or cut short always comes after what has the words as they are.
+    if near { 1 } else { score }
+}
+
+/// Whether a word was meant that is in `text`: its letters are there in this order from the start of a word on, close together, or
+/// it is one letter off.
+fn is_near(word: str, text: str) -> bool {
+    let w = letters_of(word)
+    if w.len() < 3 { return false }
+    for x in text.split_whitespace() {
+        let t = letters_of(x.trim_matches("()[],.:;\"'"))
+        if t.is_empty() || t[0] != w[0] { continue }
+        let at: u64 = 0
+        let last: u64 = 0
+        for i in 0..t.len() { if at < w.len() && t[i] == w[at] { at += 1; last = i } }
+        if at == w.len() && last < w.len() * 2 { return true }
+        // The start of a longer word may be mistyped too.
+        if w.len() >= 4 && (is_typo(w, t) || (t.len() > w.len() && is_typo(w, t[0..w.len()].to_vec()))) { return true }
+    }
+    false
+}
+fn letters_of(s: str) -> Vec<u8> { [s.byte(i) for i in 0..s.len()] }
+/// Whether two words differ by one letter: another one, one more, one less, or two that changed places.
+fn is_typo(a: Vec<u8>, b: Vec<u8>) -> bool {
+    let (n, m) = (a.len(), b.len())
+    if n > m + 1 || m > n + 1 { return false }
+    let i: u64 = 0
+    while i < n && i < m && a[i] == b[i] { i += 1 }
+    let j: u64 = 0
+    while j < n - i && j < m - i && a[n - 1 - j] == b[m - 1 - j] { j += 1 }
+    let (x, y) = (n - i - j, m - i - j)
+    x + y <= 1 || (x == 1 && y == 1) || (x == 2 && y == 2 && a[i] == b[i + 1] && a[i + 1] == b[i])
 }
 
 /// Everything there is to find, best first. Without a query, the threads come first, the last used one on top, and then
@@ -113,7 +148,7 @@ pub fn App.found(a: App, query: str) -> Vec<Found> {
     let open = match here { .Some(view) => match view { .Unit { thing } => thing.clone(), .Terminal { id } => id.clone(), .Web { .. } | .BloodUi { .. } => a.thing_of(view), _ => "" }, .None => "" }
     if a.world.thing_ix(open) is .Some(i) && a.may_change(open) { all.push(Found { title: "Rename ${a.world.things[i].name}", note: kind_label(a.world.things[i].kind), msg: .RenameThing { id: open.clone() } }) }
     if a.world.thing_ix(open) is .Some(i) && a.world.things[i].kind != DEVICE && a.may_change(open) { all.push(Found { title: "Archive ${a.world.things[i].name}", note: kind_label(a.world.things[i].kind), also: "delete remove", msg: .DeleteThing { id: open.clone() } }) }
-    if a.may_change(a.workspace) { for (kind, label) in NEW_THINGS { all.push(Found { title: "New ${lower(label)}", note: "New Thing in ${a.place(a.workspace)}", msg: .Name { kind: kind.clone() } }) } }
+    if a.may_change(a.workspace) { for (kind, label) in NEW_THINGS { all.push(Found { title: "New ${if label == "MCP server" { label.clone() } else { lower(label) }}", note: "New Thing in ${a.place(a.workspace)}", msg: .Name { kind: kind.clone() } }) } }
     // What can be used comes before the workspace around it, which often has the same name. Pages come first.
     for pages in [true, false] { for t in a.world.things { if t.has_page() == pages && !a.is_helper(t) { all.push(Found { title: t.name.clone(), note: "${kind_label(t.kind)} · ${a.place(t.workspace)}", msg: .OpenThing { id: t.id.clone() } }) } } }
     for w in a.world.workspaces { all.push(Found { title: w.name.clone(), note: if a.is_space(w) { "Space" } else { "Folder in ${a.place(w.parent)}" }, msg: .Pick { id: w.id.clone() } }) }
@@ -121,7 +156,7 @@ pub fn App.found(a: App, query: str) -> Vec<Found> {
     if !query.trim().is_empty() { for w in a.world.workspaces { for x in a.put_away(w.id) { all.push(Found { title: x.title.clone(), note: "Archived · ${w.name}", last: true, msg: .OpenArchived { id: x.id.clone() } }) } } }
     let out: Vec<Found> = []
     // Better matches first, and equal ones in the order above.
-    let scores = [std.num.min(fit_of(query, x.title, "${x.note} ${x.also}"), if x.last && !query.trim().is_empty() { 1u64 } else { std.u64.MAX }) for x in all]
+    let scores = [std.num.min(fit_of(query, x.title, "${x.note} ${x.also}"), if x.last && !query.trim().is_empty() { 2u64 } else { std.u64.MAX }) for x in all]
     let best: u64 = 0
     for s in scores { best = std.num.max(best, s) }
     let want = best
@@ -308,19 +343,19 @@ fn App.is_helper(a: App, t: Thing) -> bool {
 fn App.place(a: App, id: str) -> str { match a.world.workspace_ix(id) { .Some(i) => a.world.workspaces[i].name.clone(), .None => "" } }
 
 /// The first of `n` rows that shows. The one that Enter runs is always in view.
-fn Palette.first(p: Palette, n: u64) -> u64 {
+fn Palette.first(p: Palette, n: u64, rows: u64 = PALETTE_ROWS) -> u64 {
     let at = std.num.min(p.at, std.u64.saturating_sub(n, 1))
-    let low = std.u64.saturating_sub(at + 1, PALETTE_ROWS)
-    std.num.clamp(std.num.min(p.top, std.u64.saturating_sub(n, PALETTE_ROWS)), low, at)
+    let low = std.u64.saturating_sub(at + 1, rows)
+    std.num.clamp(std.num.min(p.top, std.u64.saturating_sub(n, rows)), low, at)
 }
 
 /// The wheel moves the rows, and the one that Enter runs comes along when it would go out of view.
-pub fn Palette.turned(p: Palette, dy: f32, n: u64) -> Palette {
+pub fn Palette.turned(p: Palette, dy: f32, n: u64, rows: u64 = PALETTE_ROWS) -> Palette {
     let far = p.rest + dy
     let steps = (far / PALETTE_ROW).trunc()
-    let last = std.u64.saturating_sub(n, PALETTE_ROWS)
-    let top = std.num.clamp(p.first(n).to_f32() + steps, 0.0, last.to_f32()).to_u64()
-    Palette { query: p.query.clone(), at: std.num.clamp(p.at, top, top + PALETTE_ROWS - 1), top, rest: far - steps * PALETTE_ROW }
+    let last = std.u64.saturating_sub(n, rows)
+    let top = std.num.clamp(p.first(n, rows).to_f32() + steps, 0.0, last.to_f32()).to_u64()
+    Palette { query: p.query.clone(), at: std.num.clamp(p.at, top, top + rows - 1), top, rest: far - steps * PALETTE_ROW }
 }
 
 /// The mark of what a row goes to, or a plain icon for something the Shell does.
@@ -455,20 +490,20 @@ pub fn draw_question(a: App, mut v: ui.View<Msg>, q: Question) {
 }
 
 /// Whether there is enough to go ahead with. A link without a name is called after its website.
-pub fn Naming.can_go(n: Naming) -> bool { !n.asked && if n.kind == "link" { !n.place.trim().is_empty() } else { !n.name.trim().is_empty() && (n.kind != "repo" || !n.place.trim().is_empty()) } }
+pub fn Naming.can_go(n: Naming) -> bool { !n.asked && if n.kind == "link" || n.kind == "mcp-server" { !n.place.trim().is_empty() } else { !n.name.trim().is_empty() && (n.kind != "repo" || !n.place.trim().is_empty()) } }
 
 /// Names a new Space, folder or Thing.
 pub fn draw_naming(a: App, mut v: ui.View<Msg>, n: Naming) {
     let what = if n.kind == SPACE { "Space" } else if n.kind == FOLDER || n.kind == BRANCH || n.kind == WORKTREE { n.kind.clone() } else {
         let found = "Thing"
-        for (kind, label) in NEW_THINGS { if kind == n.kind { found = lower(label) } }
+        for (kind, label) in NEW_THINGS { if kind == n.kind { found = if label == "MCP server" { label.clone() } else { lower(label) } } }
         found
     }
     let above = if n.kind == BRANCH || n.kind == WORKTREE { file_name(n.parent) } else { match a.world.thing_ix(n.parent) { .Some(i) => a.world.things[i].name.clone(), .None => a.place(n.parent) } }
     let again = n.kind == RENAME || n.kind == RENAME_THING
     dialog(mut v, a, "naming", 420.0, .NameStop, .NameDone) { mut v, w =>
         prose(mut v, "t", if again { "Rename $above" } else if above.is_empty() { "New $what" } else { "New $what in $above" }, w, 15.0, SANS_SEMIBOLD)
-        if n.kind == "link" { dialog_field(mut v, "place", "Address", n.place, .NameDone, .NameStop) { move text => Msg.NamePlace { text } } }
+        if n.kind == "link" || n.kind == "mcp-server" { dialog_field(mut v, "place", "Address", n.place, .NameDone, .NameStop) { move text => Msg.NamePlace { text } } }
         dialog_field(mut v, "name", if n.kind == WORKTREE { "Name of its branch" } else { "Name" }, n.name, .NameDone, .NameStop) { move text => Msg.NameText { text } }
         if n.kind == "repo" { dialog_field(mut v, "place", "Folder", n.place, .NameDone, .NameStop) { move text => Msg.NamePlace { text } } }
         if !n.problem.is_empty() { prose(mut v, "p", n.problem, w, 13.0, SANS, BAD) }

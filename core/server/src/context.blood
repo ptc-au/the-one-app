@@ -37,7 +37,7 @@ pub fn Core.check_context(mut c: Core, id: str, type_id: str, config: std.json.V
     if !one.core.crypto.verify_detached_hex(sig.author_pub_key, context_command(sig, payload).signing_bytes(), sig.payload_sig) {
         fail bad_request("the signature doesn't match, so this was changed after it was signed")
     }
-    if !c.may_sign(id, sig.author_pub_key)? {
+    if c.signer_of(id, sig.author_pub_key)? is .None {
         if is_saving {
             let found = c.statuses_of(sig.author_pub_key)?
             // One that was revoked and asked to come back has both.
@@ -63,15 +63,48 @@ priv fn signed_at(config: std.json.Value) -> i64 {
     int_at(object_of(raw_at(signed, "signature", "{}")), "issued_at_ms") ?? 0
 }
 
-/// Whether `sign_key` is on an active device of the network's owner, or of an admin of Thing `id`.
-pub fn Core.may_sign(mut c: Core, id: str, sign_key: str) -> bool needs { std.sys.Fs } fails { Fault } {
+/// Whose active device has `sign_key`, if that's the network's owner or an admin of Thing `id`.
+pub fn Core.signer_of(mut c: Core, id: str, sign_key: str) -> Option<one.core.store.User> needs { std.sys.Fs } fails { Fault } {
     for u in try { c.store.list_users()? } catch { e => fail store_fault(e) } {
         for d in try { c.store.list_devices(u.id)? } catch { e => fail store_fault(e) } {
             if d.status != "active" || d.pub_sign_key != sign_key { continue }
-            if u.is_owner || c.role(.User { user_id: u.id.clone() }, id)? >= .Admin { return true }
+            if u.is_owner || c.role(.User { user_id: u.id.clone() }, id)? >= .Admin { return .Some(u.clone()) }
         }
     }
-    false
+    .None
+}
+
+/// The key that a signed config says it was signed with, or `""`.
+priv fn signing_key(config: std.json.Value) -> str {
+    let signed = object_of(raw_at(config, "signed", "{}"))
+    text_or(object_of(raw_at(signed, "signature", "{}")), "author_pub_key", "")
+}
+
+/// Who signed a Thing, as JSON members after a comma, or `""` when nobody in charge did. A device only follows its own
+/// person and the network's owner, unless that person trusts someone else's key there.
+pub fn Core.signer_json(mut c: Core, n: Node) -> str needs { std.sys.Fs } fails { Fault } {
+    if !c.shape_of(n.type_id).is_signed { return "" }
+    match c.signer_of(n.id, signing_key(n.config()))? {
+        .Some(u) => ",\"signer_id\":${quoted(u.id)},\"signer_name\":${quoted(u.name)},\"signer_is_owner\":${u.is_owner}",
+        .None => "",
+    }
+}
+
+/// Why this person's agents don't follow what a signed Thing says, or `""` when they do or nobody saved it yet.
+pub fn Core.signature_note(mut c: Core, who: Who, n: Node) -> str needs { std.sys.Fs, one.core.crypto.Sodium } fails { Fault } {
+    let config = n.config()
+    if members(config).is_empty() { return "" }
+    let key = signing_key(config)
+    let checked = try c.check_context(n.id, n.type_id, config, false)
+    if checked is .Err(f) {
+        if f.status != 403 { return "Not active: ${f.message}. Save again to activate." }
+        let is_known = c.statuses_of(key)?.contains("active")
+        return if is_known { "Not active: signed by someone who is no longer an admin here. Save again to activate." } else { "Not active: signed on a computer that isn't approved here any more. Save again to activate." }
+    }
+    match c.signer_of(n.id, key)? {
+        .Some(u) if !u.is_owner && u.id != who.user_id => "Not active on your computers: signed by ${u.name}, who doesn't own this network. To follow it, run 'one device trust-instructions ${key}' on your computer.",
+        _ => "",
+    }
 }
 
 /// The status of every device with this key.
