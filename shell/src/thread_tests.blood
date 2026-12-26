@@ -4,14 +4,14 @@ namespace one.shell
 fn mark_is(kind: str, name: str, want: str, rgb: u32) -> bool { thing_mark(kind, name) == Mark { name: want.clone(), rgb } }
 
 test "each kind of Thing and file has a mark in its own colour" {
-    assert mark_is("repo", "x", "git-branch", 0x4ec9b0) && mark_is("folder", "x", "folder", 0x8ab4f8) && mark_is("agents-md", "AGENTS.md", "scroll", 0xc084fc)
-    assert mark_is("agent-skill", "x", "book-open", 0x38bdf8) && mark_is("terminal", "x", "terminal-window", 0x4ade80) && mark_is("database", "x", "database", 0x60a5fa)
-    assert mark_is("link", "x", "globe-simple", 0x60a5fa) && mark_is("server-service", "GitHub", "github", 0xe5e7eb) && mark_is("server-service", "Builds", "squares-four", 0x818cf8)
-    for (name, want, rgb) in [("a.md", "file-text", 0x68b5f6u32), ("A.TS", "code", 0x4da1f5), ("x.test.js", "code", 0xe5c07b), ("a.py", "code", 0x5aa9e6), ("seal.blood", "code", 0xe06c75), ("one.toml", "code", 0x98c379), ("Makefile", "file-text", 0xa8b5c8)] { assert mark_is("file", name, want, rgb) }
+    assert mark_is("repo", "x", "git-branch", 0x4ade80) && mark_is("folder", "x", "folder", 0x60a5fa) && mark_is("agents-md", "AGENTS.md", "book-open", 0xa78bfa)
+    assert mark_is("agent-skill", "x", "zap", 0x818cf8) && mark_is("terminal", "x", "terminal-window", 0x4ade80) && mark_is("database", "x", "database", 0x2dd4bf)
+    assert mark_is("link", "x", "globe-simple", 0x60a5fa) && mark_is("server-service", "GitHub", "github", 0xffffff) && mark_is("server-service", "Builds", "squares-four", 0x818cf8)
+    for (name, want, rgb) in [("a.md", "file-text", 0xcbd5e1u32), ("A.TS", "code", 0xcbd5e1), ("x.test.js", "code", 0xcbd5e1), ("a.py", "code", 0xcbd5e1), ("seal.blood", "code", 0xcbd5e1), ("one.toml", "code", 0xcbd5e1), ("Makefile", "file-text", 0xcbd5e1)] { assert mark_is("file", name, want, rgb) }
 }
 
 test "each agent has its own mark" {
-    assert driver_mark("claude-code") == Mark { name: "claude", rgb: 0xd97757 } && driver_mark("codex") == Mark { name: "open-ai-logo", rgb: 0x10a37f }
+    assert driver_mark("claude-code") == Mark { name: "claude", rgb: 0xd97757 } && driver_mark("codex") == Mark { name: "open-ai-logo", rgb: 0xffffff }
     assert driver_mark("acp") == driver_mark("something-new") && driver_mark("acp") == Mark { name: "robot", rgb: 0xa78bfa }
     for (name, png) in MARK_PICTURES {
         assert driver_mark(name).name == name

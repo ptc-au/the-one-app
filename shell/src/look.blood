@@ -365,7 +365,7 @@ pub fn driver_label(driver: str) -> str {
 /// The mark of the agent that does the work in a thread.
 pub fn driver_mark(driver: str) -> Mark {
     match driver {
-        "claude-code" => Mark { name: "claude", rgb: 0xd97757 }, "codex" => Mark { name: "open-ai-logo", rgb: 0x10a37f }
+        "claude-code" => Mark { name: "claude", rgb: 0xd97757 }, "codex" => Mark { name: "open-ai-logo", rgb: 0xffffff }
         "antigravity" | "opencode" => Mark { name: driver.clone(), rgb: 0 }, _ => Mark { name: "robot", rgb: 0xa78bfa }
     }
 }
@@ -376,14 +376,14 @@ pub fn Thing.mark(t: Thing) -> Mark { if t.machine is .Some(m) { Mark { name: de
 pub const ONLINE: u32 = 0x38bdf8
 pub fn device_icon(os: str) -> str { if os == "macos" { "laptop" } else { "desktop-tower" } }
 
-/// The mark of a Thing: its kind, and for a file what is in it.
+/// The mark of a Thing: its kind, and for a file whether it is code or prose.
 pub fn thing_mark(kind: str, name: str, id: str = "") -> Mark {
     let words = lower("$name $id")
     match kind {
-        "repo" => Mark { name: "git-branch", rgb: 0x4ec9b0 }, "file" => file_mark(name), "folder" => Mark { name: "folder", rgb: 0x8ab4f8 }
-        "agents-md" => Mark { name: "scroll", rgb: 0xc084fc }, "agent-skill" => Mark { name: "book-open", rgb: 0x38bdf8 }
-        "terminal" => Mark { name: "terminal-window", rgb: 0x4ade80 }, "database" => Mark { name: "database", rgb: 0x60a5fa }, "link" => if words.contains("github") { Mark { name: "github", rgb: 0xe5e7eb } } else { Mark { name: "globe-simple", rgb: 0x60a5fa } }
-        "server-service" | "device-service" => if words.contains("github") { Mark { name: "github", rgb: 0xe5e7eb } } else if words.contains("browser") { Mark { name: "browser", rgb: 0x38bdf8 } } else { Mark { name: "squares-four", rgb: 0x818cf8 } }
+        "repo" => Mark { name: "git-branch", rgb: 0x4ade80 }, "file" => file_mark(name), "folder" => Mark { name: "folder", rgb: 0x60a5fa }
+        "agents-md" => Mark { name: "book-open", rgb: 0xa78bfa }, "agent-skill" => Mark { name: "zap", rgb: 0x818cf8 }
+        "terminal" => Mark { name: "terminal-window", rgb: 0x4ade80 }, "database" => Mark { name: "database", rgb: 0x2dd4bf }, "link" => if words.contains("github") { Mark { name: "github", rgb: 0xffffff } } else { Mark { name: "globe-simple", rgb: 0x60a5fa } }
+        "server-service" | "device-service" => if words.contains("github") { Mark { name: "github", rgb: 0xffffff } } else if words.contains("browser") { Mark { name: "browser", rgb: 0x38bdf8 } } else { Mark { name: "squares-four", rgb: 0x818cf8 } }
         "widget" => Mark { name: "squares-four", rgb: 0xa78bfa }, "mcp-server" => Mark { name: "plugs-connected", rgb: 0x2dd4bf }
         "server-encrypted" | "e2e-encrypted" => Mark { name: "lock-simple", rgb: 0xf472b6 }, "schedule" => Mark { name: "circle-notch", rgb: 0x818cf8 }, "browser-profile" => Mark { name: "browser", rgb: 0x38bdf8 }
         "workspace" => WORKSPACE_MARK, _ => Mark { name: "cube" }
@@ -395,13 +395,12 @@ fn file_mark(name: str) -> Mark {
     let parts = lower(name.trim()).split(".")
     let end = if parts.len() > 1 { parts[parts.len() - 1].clone() } else { "" }
     match end {
-        "md" | "markdown" => Mark { name: "file-text", rgb: 0x68b5f6 }
-        "ts" | "tsx" | "mts" | "cts" | "css" | "scss" | "less" | "go" | "c" | "h" | "cpp" | "hpp" | "cc" => Mark { name: "code", rgb: 0x4da1f5 }
-        "js" | "jsx" | "mjs" | "cjs" | "sh" | "bash" | "zsh" | "fish" => Mark { name: "code", rgb: 0xe5c07b }
-        "py" | "sql" | "lua" | "php" => Mark { name: "code", rgb: 0x5aa9e6 }
-        "rs" | "blood" | "html" | "htm" | "xml" | "svg" | "swift" | "java" | "kt" | "rb" | "vue" | "svelte" => Mark { name: "code", rgb: 0xe06c75 }
-        "json" | "jsonc" | "toml" | "yaml" | "yml" | "ini" | "conf" | "cfg" | "env" | "lock" => Mark { name: "code", rgb: 0x98c379 }
-        _ => Mark { name: "file-text", rgb: 0xa8b5c8 }
+        "ts" | "tsx" | "mts" | "cts" | "css" | "scss" | "less" | "go" | "c" | "h" | "cpp" | "hpp" | "cc"
+        | "js" | "jsx" | "mjs" | "cjs" | "sh" | "bash" | "zsh" | "fish"
+        | "py" | "sql" | "lua" | "php"
+        | "rs" | "blood" | "html" | "htm" | "xml" | "svg" | "swift" | "java" | "kt" | "rb" | "vue" | "svelte"
+        | "json" | "jsonc" | "toml" | "yaml" | "yml" | "ini" | "conf" | "cfg" | "env" | "lock" => Mark { name: "code", rgb: 0xcbd5e1 }
+        _ => Mark { name: "file-text", rgb: 0xcbd5e1 }
     }
 }
 

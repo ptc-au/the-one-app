@@ -167,14 +167,14 @@ pub fn provider_icon(mut v: ui.View<Msg>, key: str, driver: str, size: f32 = ROW
     if name == "cpu" { icon(mut v, key, name, size, 0xA78BFA) } else { v.system_symbol(key, name, size, size, ui.FACE_REGULAR, .Native {}) }
 }
 
-/// The SF Symbol of a type of Thing and its colour, as the desktop has them. `name` says which language a file is in.
+/// The SF Symbol of a type of Thing and its colour, as the desktop has them. `name` says whether a file is code or prose.
 pub fn kind_look(kind: str, name: str, runtime: str = "") -> (str, u32) {
     if runtime == "blood" { return ("bolt.fill", 0xE06C75) }
     match kind {
-        "link" => ("globe", 0x60A5FA), "repo" => ("arrow.triangle.branch", 0x4EC9B0), "file" => file_look(name), "folder" => ("folder.fill", 0x8AB4F8)
-        "agents-md" => ("doc.plaintext", 0xC084FC), "agent-skill" => ("sparkles", 0x38BDF8), "terminal" => ("terminal", 0x4ADE80)
-        "database" => ("cylinder.split.1x2", 0x60A5FA), "widget" => ("square.grid.2x2", 0xA78BFA), "mcp-server" => ("puzzlepiece.extension", 0x2DD4BF)
-        "server-encrypted" | "e2e-encrypted" => ("lock.fill", 0xF472B6), "schedule" => ("clock", 0x818CF8), "browser-profile" => ("safari", 0x38BDF8)
+        "link" => ("globe", 0x60A5FA), "repo" => ("arrow.triangle.branch", 0x4ADE80), "file" => file_look(name), "folder" => ("folder", 0x60A5FA)
+        "agents-md" => ("book", 0xA78BFA), "agent-skill" => ("bolt", 0x818CF8), "terminal" => ("terminal", 0x4ADE80)
+        "database" => ("cylinder.split.1x2", 0x2DD4BF), "widget" => ("square.grid.2x2", 0xA78BFA), "mcp-server" => ("puzzlepiece.extension", 0x2DD4BF)
+        "server-encrypted" | "e2e-encrypted" => ("lock", 0xF472B6), "schedule" => ("clock", 0x818CF8), "browser-profile" => ("safari", 0x38BDF8)
         "workspace" => ("square.stack", T2)
         // One in the archive. `device_look` knows how a computer that is here does.
         "device" => ("desktopcomputer", EDGE)
@@ -186,8 +186,8 @@ fn file_look(name: str) -> (str, u32) {
     let parts = name.lower().split(".")
     let code = "chevron.left.forwardslash.chevron.right"
     match parts[parts.len() - 1] {
-        "md" | "markdown" => ("doc.richtext", 0x68B5F6), "ts" | "tsx" => (code, 0x4DA1F5), "js" | "jsx" => (code, 0xE5C07B), "py" => (code, 0x5AA9E6)
-        "rs" | "blood" => (code, 0xE06C75), "json" | "toml" | "yaml" | "yml" => (code, 0x98C379), _ => ("doc.text", 0xA8B5C8)
+        "ts" | "tsx" | "js" | "jsx" | "py" | "rs" | "blood" | "json" | "toml" | "yaml" | "yml" | "go" | "c" | "h" | "cpp" | "swift" | "css" | "html" | "sh" => (code, 0xCBD5E1)
+        _ => ("doc.text", 0xCBD5E1)
     }
 }
 /// A link has the icon of its website, once the host has it.
