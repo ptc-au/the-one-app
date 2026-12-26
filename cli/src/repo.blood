@@ -20,6 +20,8 @@ enum RepoStep {
     Stage, HasStaged, Commit, FindRemote, Push, AddWorktree,
     /// To pull: files that aren't committed yet only allow the second. A rebase that stopped halfway is undone.
     FindUpstream, Pull, PullFastForward, AbortPull,
+    /// To learn what's new on the remote. Without one, git would fetch nothing and call it fine.
+    HasRemote, Fetch,
     /// To discard: a file that the last commit has comes back from there. A new one leaves the index and is deleted.
     FindInHead, Restore, FindNew, Unstage,
     ListBranches, ListRemoteBranches, ListWorktrees,
@@ -75,6 +77,8 @@ priv const REPO_GIT_VARS: [str; 13] = [
     "GIT_CONFIG_KEY_2=protocol.ext.allow", "GIT_CONFIG_VALUE_2=never",
 ]
 priv const REPO_STEP_MS: u64 = 60_000
+/// The Shell fetches by itself, so a remote that doesn't answer must not hold anything up for long.
+priv const FETCH_MS: u64 = 20_000
 /// The server takes 8 MB at once.
 priv const MAX_REPO_ANSWER: u64 = 7_000_000
 priv const MAX_REPO_FILE: u64 = 1_048_576
@@ -124,6 +128,7 @@ fn Work.start_repo(mut w: Work, d: Device, r: Request, to: Asker) -> Option<str>
             w.need_no_agent_in(root, false)?
             job.step = .FindUpstream
         },
+        "repo.fetch" => job.step = .HasRemote,
         "repo.discard" => { job.step = .FindInHead; job.path = inside_repo(text_at(r.args, "path"))? },
         "repo.branches" => job.step = .ListBranches,
         "repo.commits" => { job.step = .FindUrl; job.then = .ListCommits },
@@ -326,6 +331,8 @@ priv fn RepoJob.git_words(j: RepoJob) -> Vec<str> {
         .Pull => pull_words(["-c", "rebase.autoStash=false", "pull", "--quiet", "--rebase"], j.words),
         .PullFastForward => pull_words(["pull", "--quiet", "--no-rebase", "--ff-only"], j.words),
         .AbortPull => ["rebase", "--abort"],
+        .HasRemote => ["remote"],
+        .Fetch => ["fetch", "--quiet"],
         .AddWorktree | .Checkout | .RemoveWorktree => j.words.clone(),
         .ListBranches => ["for-each-ref", "--sort=-committerdate", "--count=${MAX_BRANCHES}", "--format=%(refname)", "refs/heads"],
         // A remote's HEAD only stands for another branch, and that's what `symref` shows.
@@ -406,8 +413,9 @@ priv fn on_files(words: Vec<str>, files: Vec<str>) -> Vec<str> {
 fn RepoJob.start(j: RepoJob, d: Device, call_id: u64) -> RunningProgram needs { std.sys.Env, std.sys.Process } fails { Failure } {
     let vars = [v.clone() for v in REPO_GIT_VARS]
     if !j.index.is_empty() { vars.push("GIT_INDEX_FILE=${j.index}") }
+    let ms = if j.step is .Fetch { FETCH_MS } else { REPO_STEP_MS }
     try {
-        RunningProgram { call_id, name: "git", ms: REPO_STEP_MS, run: one.core.device_link.CommandRun.spawn(git_command(d, j.git_words(), j.root, vars)?, GIT_MAX_OUTPUT, REPO_STEP_MS)? }
+        RunningProgram { call_id, name: "git", ms, run: one.core.device_link.CommandRun.spawn(git_command(d, j.git_words(), j.root, vars)?, GIT_MAX_OUTPUT, ms)? }
     } catch {
         std.sys.IoError { .. } => fail Failure { message: "can't run git" },
         e => fail host_failure(e),
@@ -534,6 +542,11 @@ priv fn RepoJob.after(mut j: RepoJob, d: Device, out: Written) -> Option<str> ne
             let is_in_the_way = out.stderr.contains("fast-forward") || out.stderr.contains("would be overwritten")
             fail Failure { message: if is_in_the_way { "Commit or discard your changes first, then pull." } else { pull_problem(out) } }
         },
+        .HasRemote => {
+            if out.stdout.trim().is_empty() { fail Failure { message: "This repo has no remote to fetch from." } }
+            j.step = .Fetch
+        },
+        .Fetch => return .Some(j.done_json()),
         .AbortPull => fail Failure { message: if j.is_rebasing() { "The pull stopped halfway and couldn't be undone: ${git_problem(out)}" } else { j.problem.clone() } },
         .ListBranches => {
             j.branches = [line.strip_prefix("refs/heads/") ?? continue for line in out.stdout.lines()]

@@ -227,6 +227,7 @@ fn ask_core(server: str, using: str, move job: Job) -> Option<Answer> needs { ht
                 .Discard { .. } | .NewWorktree { .. } => return .None
                 .Push => http.ClientRequest.post("$server/api/shell/action").with_json_body("{\"action\":\"repo.push\",\"id\":${quoted(thread)}}")
                 .Pull => http.ClientRequest.post("$server/api/shell/action").with_json_body("{\"action\":\"repo.pull\",\"id\":${quoted(thread)}}")
+                .Fetch { .. } => http.ClientRequest.post("$server/api/shell/action").with_json_body("{\"action\":\"repo.fetch\",\"id\":${quoted(thread)}}")
                 .Commit { message, push, .. } => http.ClientRequest.post("$server/api/shell/action").with_json_body("{\"action\":\"repo.commit\",\"id\":${quoted(thread)},\"message\":${quoted(message)},\"push\":$push}")
             }
         }

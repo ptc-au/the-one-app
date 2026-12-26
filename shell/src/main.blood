@@ -115,6 +115,7 @@ fn run(args: Args) -> u8
     app.dir = std.sys.Env.var("PWD") ?? "."
     if !args.repo.is_empty() { app.dir = whole_path(app.dir, full_path(app, args.repo)) }
     app.has_repo = !args.repo.is_empty()
+    if args.demo && app.has_repo { app.demo_in(app.dir.clone()) }
 
     let jobs = std.sync.Channel.new<Job>(64)
     let answers = std.sync.Channel.new<Answer>(64)
@@ -125,6 +126,8 @@ fn run(args: Args) -> u8
     // What is new at Core, which it may take 20 seconds to say.
     let news = std.sync.Channel.new<Job>(8)
     let repos = std.sync.Channel.new<RepoAsk>(64)
+    // A fetch waits for the network, and nothing else about a checkout waits for that.
+    let fetches = std.sync.Channel.new<RepoAsk>(64)
     let changes = std.sync.Channel.new<RepoSaid>(64)
     let picks = std.sync.Channel.new<PickAsk>(8)
     let picked = std.sync.Channel.new<Picked>(8)
@@ -143,15 +146,17 @@ fn run(args: Args) -> u8
         let icon_worker = fork { core_loop(server, token, icon_jobs, answers, bell) }
         let watcher = fork { watch_loop(server, token, news, answers, bell) }
         let reader = fork { repo_loop(repos, changes, bell) }
+        let fetcher = fork { repo_loop(fetches, changes, bell) }
         let picker = fork { pick_loop(picks, picked, bell) }
         let painter = fork { picture_loop(shots, pictures, bell) }
         let shrinker = fork { thumb_loop(big, small, bell) }
-        code = window_loop(mut app, args, keeps, ear, jobs, far_jobs, icon_jobs, news, answers, repos, changes, picks, picked, shots, pictures, big, small)
+        code = window_loop(mut app, args, keeps, ear, jobs, far_jobs, icon_jobs, news, answers, repos, fetches, changes, picks, picked, shots, pictures, big, small)
         jobs.close()
         far_jobs.close()
         icon_jobs.close()
         news.close()
         repos.close()
+        fetches.close()
         picks.close()
         shots.close()
         big.close()
@@ -160,6 +165,7 @@ fn run(args: Args) -> u8
         std.tasks.Task.join_ok(move icon_worker)
         std.tasks.Task.join_ok(move watcher)
         std.tasks.Task.join_ok(move reader)
+        std.tasks.Task.join_ok(move fetcher)
         std.tasks.Task.join_ok(move painter)
         std.tasks.Task.join_ok(move shrinker)
         std.tasks.Task.join_ok(move picker)
@@ -170,6 +176,7 @@ fn run(args: Args) -> u8
     std.sync.Channel.release(move news)
     std.sync.Channel.release(move answers)
     std.sync.Channel.release(move repos)
+    std.sync.Channel.release(move fetches)
     std.sync.Channel.release(move changes)
     std.sync.Channel.release(move picks)
     std.sync.Channel.release(move picked)
@@ -192,7 +199,7 @@ const HOST_NAP_MS: u64 = 1_900
 const HERE_NS: u64 = 10_000_000_000
 const SHOT_LIMIT_NS: u64 = 20_000_000_000
 
-fn window_loop(mut app: App, args: Args, keeps: bool, ear: i32, jobs: std.sync.Channel<Job>, far_jobs: std.sync.Channel<Job>, icon_jobs: std.sync.Channel<Job>, news: std.sync.Channel<Job>, answers: std.sync.Channel<Answer>, repos: std.sync.Channel<RepoAsk>, changes: std.sync.Channel<RepoSaid>, picks: std.sync.Channel<PickAsk>, picked: std.sync.Channel<Picked>, shots: std.sync.Channel<Shot>, pictures: std.sync.Channel<Picture>, big: std.sync.Channel<(str, u64)>, small: std.sync.Channel<Small>) -> u8
+fn window_loop(mut app: App, args: Args, keeps: bool, ear: i32, jobs: std.sync.Channel<Job>, far_jobs: std.sync.Channel<Job>, icon_jobs: std.sync.Channel<Job>, news: std.sync.Channel<Job>, answers: std.sync.Channel<Answer>, repos: std.sync.Channel<RepoAsk>, fetches: std.sync.Channel<RepoAsk>, changes: std.sync.Channel<RepoSaid>, picks: std.sync.Channel<PickAsk>, picked: std.sync.Channel<Picked>, shots: std.sync.Channel<Shot>, pictures: std.sync.Channel<Picture>, big: std.sync.Channel<(str, u64)>, small: std.sync.Channel<Small>) -> u8
     needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, one.core.crypto.Sodium }
 {
     let shooting = !args.shot.is_empty()
@@ -408,7 +415,7 @@ fn window_loop(mut app: App, args: Args, keeps: bool, ear: i32, jobs: std.sync.C
                     .Lost | .Connecting => app.answered(action, id, NO_SERVER, "")
                 }
                 .Sign { thing } => app.sign_thing(thing, device_dir())
-                .Repo { ask } => if far_thread(ask.repo).is_empty() { match repos.try_send(move ask) { _ => () } } else if app.link == .Live { match far_jobs.try_send(.Repo { ask: move ask }) { _ => () } } else { app.repo_said(RepoSaid { repo: ask.repo.clone(), what: ask.what.clone(), problem: if app.link == .Demo { "This thread works on another computer" } else { "There is no connection to the server." } }) }
+                .Repo { ask } => if far_thread(ask.repo).is_empty() { match (if ask.what is .Fetch { .. } { fetches.try_send(move ask) } else { repos.try_send(move ask) }) { _ => () } } else if app.link == .Live { match far_jobs.try_send(.Repo { ask: move ask }) { _ => () } } else { app.repo_said(RepoSaid { repo: ask.repo.clone(), what: ask.what.clone(), problem: if app.link == .Demo { "This thread works on another computer" } else { "There is no connection to the server." } }) }
                 .Whole { thread, message } => if app.link == .Live { match jobs.try_send(.Whole { thread, message }) { .Ok(_) => (), .Err(_) => app.notice = "The server is busy. Try again." } }
                 .Retry => watch.restart()
                 .CloseFolder { device, path } => {
@@ -1198,14 +1205,14 @@ fn read_prefs() -> Prefs needs { std.sys.Env, std.sys.Fs } {
     let v = try { std.json.Value.parse(std.sys.Fs.read_text(prefs_path().1)?)? } catch { _ => return Prefs {} }
     let driver = text_at(v, "driver")
     let mode = text_at(v, "mode")
-    Prefs { driver: if driver.is_empty() { DRIVERS[0].clone() } else { driver }, mode: if mode.is_empty() { MODES[0].clone() } else { mode_now(mode) }, favorites: words_at(v, "favorites") }
+    Prefs { driver: if driver.is_empty() { DRIVERS[0].clone() } else { driver }, mode: if mode.is_empty() { MODES[0].clone() } else { mode_now(mode) }, favorites: words_at(v, "favorites"), wrap: flag_at(v, "wrap") }
 }
 
 fn save_prefs(p: Prefs) -> bool needs { std.sys.Env, std.sys.Fs } {
     let (dir, path) = prefs_path()
     try {
         std.sys.Fs.make_dir_all(dir)?
-        std.sys.Fs.write(path, std.bytes.of_str("{\"driver\":${quoted(p.driver)},\"mode\":${quoted(p.mode)},\"favorites\":${list_of([quoted(x) for x in p.favorites])}}\n"))?
+        std.sys.Fs.write(path, std.bytes.of_str("{\"driver\":${quoted(p.driver)},\"mode\":${quoted(p.mode)},\"favorites\":${list_of([quoted(x) for x in p.favorites])},\"wrap\":${p.wrap}}\n"))?
         true
     } catch { _ => false }
 }

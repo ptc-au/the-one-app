@@ -53,6 +53,8 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
             for x in all {
                 let id = a.item_id(x)
                 if a.group_in(a.at, id) is .Some(_) { continue }
+                // There is one Terminal in this menu, and that is the row at its top.
+                if (match x { .Thing { i } => a.world.things[i].kind == "terminal" && a.world.things[i].name == "Terminal", .Loose { n } => a.areas[n].current() is .Some(view) && view is .Terminal { .. } && view_name(a, view) == "Terminal", _ => false }) { continue }
                 let (name, mark) = match x {
                     .Thread { i } => (a.world.threads[i].title.clone(), driver_mark(a.world.threads[i].driver))
                     .Thing { i } => { let t = a.world.things[i]; (t.name.clone(), t.mark()) }
@@ -143,6 +145,7 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
         .UsualDriver => for d in DRIVERS { out.push(driver_choice(d, driver_label(d), "", a.prefs.driver == d, .Prefer { prefs: Prefs { driver: d.clone(), ..a.prefs.clone() } })) }
         .UsualMode => for x in MODES { out.push(mode_choice(x, a.prefs.mode == x, .Prefer { prefs: Prefs { mode: x.clone(), ..a.prefs.clone() } })) }
         .Files => if a.repo_ix(m.about) is .Some(n) { for i in 0..a.repos[n].files.len() { out.push(Choice { label: file_label(a.repos[n].files, i), on: i == a.repos[n].at, msg: .Some(.File { repo: m.about.clone(), i }) }) } }
+        .Views => if a.repo_ix(m.about) is .Some(n) { for x in code_ways(a.repos[n]) { out.push(Choice { label: x.0.clone(), on: x.2, msg: .Some(x.1.clone()) }) } }
         .Branch => if a.repo_ix(m.about) is .Some(n) {
             let d = a.repos[n]
             let query = a.menu_query.trim()
@@ -199,13 +202,17 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
             if !target.is_empty() && a.may_share(target) { out.push(act("Share", .Share { target })) }
             out.push(act("Split right", .Split { group, tab, axis: .Horizontal }))
             out.push(act("Split down", .Split { group, tab, axis: .Vertical }))
-            // A pane by itself has these in its header, and in a split there is no room for them.
+            // A narrow pane of a split has no room for these in its header.
             if t.view is .Chat { .. } && a.areas[a.at].panes().len() > 1 {
                 out.push(act("Code", .CodeHere))
                 out.push(act("Terminal", .TermHere))
             }
             if t.view is .Diff { repo } && a.repo_ix(repo) is .Some(n) && !a.repos[n].branch.is_empty() { out.push(Choice { label: "Branch", note: a.repos[n].branch.clone(), msg: .Some(.OpenMenu { menu: Menu { kind: .Branch, about: repo.clone(), ..m.clone() } }) }) }
             if t.view is .Diff { repo } && a.repo_ix(repo) is .Some(n) && !a.repos[n].branch.is_empty() { out.push(act("All changes on the branch", .CodeBranch { repo: repo.clone() })) }
+            if t.view is .Diff { repo } && a.repo_ix(repo) is .Some(n) {
+                if a.repos[n].has_remote() { out.push(act("Fetch", .Fetch { repo: repo.clone() })) }
+                if !a.repos[n].files_on { out.push(Choice { label: "Wrap long lines", on: a.prefs.wrap, msg: .Some(.WrapLines) }) }
+            }
             if t.view is .Web { key } && a.web_ix(key) is .Some(i) {
                 if a.web[i].can_back { out.push(act("Back", .Nav { key, what: "back" })) }
                 if a.web[i].can_forward { out.push(act("Forward", .Nav { key, what: "forward" })) }

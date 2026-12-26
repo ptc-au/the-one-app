@@ -147,6 +147,9 @@ pub fn App.has_keys(a: App, group: u64) -> bool { !a.covered() && a.box_of(group
 /// Whether that is the field of a secret, with the message box right under it.
 pub fn App.in_secret(a: App, group: u64) -> bool { a.has_keys(group) && a.areas[a.at].view_id(group) is .Some(id) && a.keys == id.child("chat").child("foot").child("ask").child("field") }
 
+/// Whether the keyboard is in the secret's field of this thread. What is typed there is no message, so nothing is offered for it.
+fn App.types_secret(a: App, thread: str) -> bool { a.group_of_chat(thread) is .Some(g) && a.in_secret(g) }
+
 /// Gives the box of the focused pane the keyboard.
 fn App.focus_box(mut a: App, mut cmds: ui.Cmds<Msg>) {
     if a.box_id() is .Some(id) { cmds.focus(id) }
@@ -1230,11 +1233,14 @@ fn App.threads_below(a: App, workspace: str, depth: u64, mut out: Vec<str>) {
 }
 
 /// Opens the terminal, or puts it away. What runs in it goes on, and it comes back as it was.
+/// The folder of the thread in the focused pane, when that isn't the one this place belongs to. Empty otherwise.
+fn App.guest_folder(a: App) -> str { if a.areas[a.at].current() is .Some(view) && view is .Chat { thread } && thread != a.here_thread() { a.folder_of(thread) } else { "" } }
 fn App.toggle_code(mut a: App, mut cmds: ui.Cmds<Msg>) {
     a.palette = .None
     for (group, view) in a.areas[a.at].visible() { if view is .Diff { .. } && a.areas[a.at].panes().len() > 1 && a.areas[a.at].find(view) is .Some(at) { a.take(.CloseTab { group, tab: at.1 }, mut cmds); a.focus_box(mut cmds); return } }
     for view in a.areas[a.at].views() { if view is .Diff { .. } { a.areas[a.at].show(view); a.wants_keys = true; return } }
-    a.areas[a.at].show(.Diff { repo: a.code_dir() })
+    let guest = a.guest_folder()
+    a.areas[a.at].show(.Diff { repo: if guest.is_empty() { a.code_dir() } else { guest } })
     a.wants_keys = true
 }
 
@@ -1252,8 +1258,10 @@ fn App.toggle_term(mut a: App, mut cmds: ui.Cmds<Msg>) {
     let back = [x.1.clone() for x in a.tucked if x.0 == owner]
     if !back.is_empty() { for id in back { a.areas[a.at].show(.Terminal { id: id.clone() }) }; a.wants_keys = true; return }
     for view in a.areas[a.at].views() { if view is .Terminal { .. } { a.areas[a.at].show(view); a.wants_keys = true; return } }
-    let far = a.far_device()
+    let guest = a.guest_folder()
+    let far = if guest.is_empty() { a.far_device() } else if far_thread(guest).is_empty() { "" } else { "another computer" }
     if !far.is_empty() { a.notice = "This thread works on $far, so its folder can't be opened here"; return }
     let view = a.fresh_term()
+    if !guest.is_empty() && view is .Terminal { id } { a.make_term(id, guest) }
     a.areas[a.at].show(view)
 }

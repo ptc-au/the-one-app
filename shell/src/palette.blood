@@ -392,7 +392,7 @@ pub fn draw_palette(a: App, mut v: ui.View<Msg>, p: Palette) {
         v.rect("out", ui.Box { w: .Fill, h: .Fill })
         v.on_click(.Search { on: false })
         v.col("mid", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: 0.0, top: std.num.max(a.h * 0.14, 16.0), right: 0.0, bottom: 0.0 } }) { mut v =>
-            let st = v.style(ui.Style { radius: 14.0, border_w: 1.0, border: .Some(tone(RIM)), bg: .Some(tone(POP)), overlay: true, shadow_blur: 40.0, shadow_dy: 12.0, shadow_alpha: 0.5, clip_children: true })
+            let st = v.style(ui.Style { radius: 14.0, border_w: 1.0, border: .Some(tone(MODAL_RIM)), bg: .Some(tone(POP)), overlay: true, shadow_blur: 40.0, shadow_dy: 12.0, shadow_alpha: 0.5, clip_children: true })
             v.col("card", ui.Box { style: st, w: px(w), h: .Hug }) { mut v =>
                 // In here, because an open overlay turns off the keys of what is behind it.
                 v.key(.Escape, ui.Mods {}, .Search { on: false })
@@ -454,7 +454,7 @@ pub fn dialog(mut v: ui.View<Msg>, a: App, key: str, most: f32, move out: Msg, y
         v.rect("out", ui.Box { w: .Fill, h: .Fill })
         v.on_click(out.clone())
         v.col("mid", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-            let st = v.style(ui.Style { radius: 14.0, border_w: 1.0, border: .Some(tone(RIM)), bg: .Some(tone(POP)), pad: ui.Insets.all(18.0), overlay: true, shadow_blur: 40.0, shadow_dy: 12.0, shadow_alpha: 0.5 })
+            let st = v.style(ui.Style { radius: 14.0, border_w: 1.0, border: .Some(tone(MODAL_RIM)), bg: .Some(tone(POP)), pad: ui.Insets.all(18.0), overlay: true, shadow_blur: 40.0, shadow_dy: 12.0, shadow_alpha: 0.5 })
             v.col("card", ui.Box { style: st, w: px(w), h: .Hug, gap: 10.0 }) { mut v =>
                 // In here, because an open overlay turns off the keys of what is behind it.
                 v.key(.Escape, ui.Mods {}, out.clone())

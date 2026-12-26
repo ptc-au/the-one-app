@@ -42,12 +42,15 @@ fn App.delete_group(mut a: App, id: str) {
 fn people_settings(a: App, mut v: ui.View<Msg>, w: f32) {
     if !a.world.is_owner || !a.world.has_groups { return }
     heading(mut v, "h-people", "People")
+    let owners: u64 = 0
+    for p in a.world.people { if !p.removed && p.role == "owner" { owners += 1 } }
     for p in a.world.people {
         if p.removed { continue }
         let name = a.person_name(p.id)
-        let is_me = p.id == a.user_id
+        // Nobody takes out themselves, or the only owner there is.
+        let stays = p.id == a.user_id || (p.role == "owner" && owners < 2)
         v.row("person-${p.id}", ui.Box { w: .Fill, h: px(36.0), gap: 8.0, align: .Center, pad: ui.Insets { left: 8.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-            let end = if is_me { 0.0 } else { button_w(mut v, "Remove") }
+            let end = if stays { 0.0 } else { button_w(mut v, "Remove") }
             let role = if p.role == "owner" { "Owner" } else { "" }
             let room = std.num.max(w - 32.0 - end - text_w(mut v, role, 12.0), 80.0)
             let wide = std.num.min(text_w(mut v, name), room * 0.5)
@@ -55,7 +58,7 @@ fn people_settings(a: App, mut v: ui.View<Msg>, w: f32) {
             if p.email != name { line(mut v, "e", p.email, std.num.min(text_w(mut v, p.email, 12.0), room - wide), T2, 12.0) }
             v.space()
             if !role.is_empty() { say(mut v, "r", role, T2, 12.0); v.spacer("end", px(4.0), px(1.0)) }
-            if !is_me { quiet(mut v, "remove", "Remove", .PersonRemove { id: p.id.clone() }) }
+            if !stays { quiet(mut v, "remove", "Remove", .PersonRemove { id: p.id.clone() }) }
         }
     }
     heading(mut v, "h-groups", "Groups")

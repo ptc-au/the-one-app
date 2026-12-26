@@ -133,3 +133,17 @@ pub fn demo_page(url: str) -> (str, Vec<(str, str)>) {
 }
 /// Whether a tab shows a page of the demo. The Shell draws those itself, without a browser.
 pub fn App.is_demo_page(a: App, i: u64) -> bool { a.link == .Demo && is_own(a, a.web[i].url) }
+
+/// Has all of the demo work in the folder that `--repo` names. The folders it has of its own can be real ones on this computer.
+pub fn App.demo_in(mut a: App, dir: str) {
+    a.dir = dir.clone()
+    a.has_repo = true
+    for s in mut a.world.threads { s.cwd = dir.clone() }
+    for s in mut a.world.archived_threads { s.cwd = dir.clone() }
+    for t in mut a.world.things {
+        if t.kind == "repo" { t.path = dir.clone() }
+        let was = t.machine.clone()
+        if was is .Some(m) && !m.folders.is_empty() { t.machine = .Some(Machine { folders: [dir.clone()], ..m.clone() }) }
+    }
+    for x in mut a.setups { x.cwd = dir.clone() }
+}

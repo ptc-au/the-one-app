@@ -3164,6 +3164,13 @@ test "agents get the tools for files before there is one, and a new file can sta
                 // What can't be saved leaves nothing behind.
                 let count = list_in(snap(owner), "things").len()
                 for more in ["\"config\":{\"text\":5}", "\"config\":[]", "\"config\":{},\"toml\":\"\""] { assert post("/api/things", owner, "${start}\"x\",${more}}").status == 400 }
+                // Nor does a text in the wrong place, which would be lost.
+                for more in ["\"content\":\"x\"", "\"text\":\"x\"", "\"config\":{\"content\":\"x\"}", "\"toml\":\"content = 'x'\""] {
+                    let refused = post("/api/things", owner, "${start}\"x\",${more}}")
+                    assert refused.status == 400 && refused.text.contains("file_write") && refused.text.contains("'config': {'text'")
+                    assert over_mcp(agent, "thing_create", "${start}\"x\",${more}}").contains("file_write")
+                }
+                for more in ["\"content\":\"x\"", "\"config\":{\"content\":\"x\"}"] { assert act(owner, "thing.new", ptc, "\"type\":\"file\",\"name\":\"x\",${more}").status == 400 }
                 assert list_in(snap(owner), "things").len() == count
                 // A type with a place for text in its config keeps it there.
                 let note = act(owner, "thing.new", ptc, "\"type\":\"link\",\"name\":\"L\",\"config\":{\"text\":\"hi\"}").json

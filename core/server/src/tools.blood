@@ -320,7 +320,9 @@ priv fn create_by_tool(app: AppServer, caller: one.core.world.Caller, input: std
         if input.get_first_view("toml").is_some() { fail bad_request("pass 'toml' or 'config', not both") }
         new_config(object_of(settings))?
     }
-    let n = make_thing(app, caller, need_text(input, "workspace")?, need_text(input, "type")?, need_text(input, "name")?, config, pins_in(input)?)?
+    let type_id = need_text(input, "type")?
+    need_text_in_config(app, type_id, input, config)?
+    let n = make_thing(app, caller, need_text(input, "workspace")?, type_id, need_text(input, "name")?, config, pins_in(input)?)?
     app.with_core(|mut c: Core| -> str { c.thing_json(n)? })?
 }
 
@@ -345,6 +347,15 @@ priv fn make_thing(
         }
         c.need(caller, made.id, .Viewer)?
     })?
+}
+
+/// Fails when a new Thing whose text has a tool of its own gets that text under a name that nothing reads. It would be made
+/// empty, and the text would be lost without a word. `input` is the whole request, and `config` the one in it.
+priv fn need_text_in_config(app: AppServer, type_id: str, input: std.json.Value, config: StoredConfig) needs { Hosted } fails { Fault } {
+    let given = config_of(config.config_toml, config.data_json)
+    let wrong = if given.get_first_view("content").is_some() || input.get_first_view("content").is_some() { "content" } else if input.get_first_view("text").is_some() { "text" } else { return }
+    let writer = app.with_core(|mut c: Core| -> str { c.text_writer(type_id) })
+    if !writer.is_empty() { fail bad_request("'${wrong}' isn't read here, so the text would be lost: pass it as 'config': {'text': …}, or save it with ${writer} afterwards") }
 }
 
 /// The tool that saves the text of a Thing whose config has no place for it, `<type>_write` with a `text`, or `""`.

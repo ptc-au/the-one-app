@@ -329,7 +329,7 @@ fn App.mention_dir(a: App, thread: str) -> str {
 pub fn App.mentions(a: App, thread: str) -> Vec<str> {
     let .Some(c) = a.chat_ix(thread) else { return [] }
     let .Some((at, query)) = mention_at(a.chats[c].draft) else { return [] }
-    if a.chats[c].at_off == .Some(at) || a.wants_secret(thread) { return [] }
+    if a.chats[c].at_off == .Some(at) || a.types_secret(thread) { return [] }
     let dir = a.mention_dir(thread)
     for x in a.listings { if x.repo == dir { return best_paths(x.paths, query, PATHS_MOST) } }
     []

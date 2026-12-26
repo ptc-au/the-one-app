@@ -12,11 +12,38 @@ pub fn Repo.is_dirty(d: Repo) -> bool { d.loaded && d.code.text != d.base }
 
 fn App.ask_repo(mut a: App, n: u64, move what: RepoWhat) { a.todo.push(.Repo { ask: RepoAsk { repo: a.repos[n].dir.clone(), what: move what } }) }
 
+/// How long between two fetches of a checkout that nobody asked for.
+const FETCH_MS: u64 = 60_000
+/// Whether there is another side to fetch from. A Core on another computer only says that by its address.
+pub fn Repo.has_remote(d: Repo) -> bool { !d.is_alone && (!d.remote_url.is_empty() || d.has_upstream) }
+/// Asks what the other side has. A `quiet` one says nothing about how it went.
+fn App.fetch(mut a: App, n: u64, quiet: bool) {
+    let d = a.repos[n]
+    if !d.has_remote() || d.committing || d.pushing || d.pulling { return }
+    if !quiet { a.repos[n].fetch_asked = true; a.repos[n].problem = ""; a.repos[n].note = "" }
+    a.repos[n].fetch_due = false
+    if a.repos[n].fetching { return }
+    a.repos[n].fetching = true
+    let dir = a.repos[n].dir.clone()
+    a.fetched.retain({ x => x.0 != dir })
+    a.fetched.push((dir, a.now))
+    a.ask_repo(n, .Fetch { quiet })
+}
+/// Fetches a checkout once its tab opens, so that Pull shows by itself. The demo leaves a checkout alone that it wasn't given.
+fn App.fetch_opened(mut a: App, n: u64) {
+    let d = a.repos[n]
+    if !d.fetch_due || !d.ready || (a.link == .Demo && !a.has_repo) || a.fetched.any({ x => x.0 == d.dir && a.now < x.1 + FETCH_MS }) { return }
+    a.fetch(n, true)
+}
+
 /// Looks again at every checkout on screen, when it is time.
 pub fn App.follow_repos(mut a: App, now: u64) {
-    for (_, view) in a.areas[a.at].visible() {
+    let shown = [x.1.clone() for x in a.areas[a.at].visible()]
+    for d in mut a.repos { if !shown.contains(ViewRef.Diff { repo: d.dir.clone() }) { d.fetch_due = true } }
+    for view in shown {
         let .Diff { repo } = view else { continue }
         let .Some(n) = a.repo_ix(repo) else { continue }
+        a.fetch_opened(n)
         let every = if far_thread(repo).is_empty() { DIFF_NS } else { FAR_NS }
         if a.repos[n].asked_at > 0 && now - a.repos[n].asked_at < (if a.repos[n].asking { LOST_NS } else { every }) { continue }
         a.repos[n].asked_at = now
@@ -54,7 +81,7 @@ pub fn App.repo_said(mut a: App, move said: RepoSaid) {
             a.repos[n].ahead = ahead
             a.repos[n].behind = behind
             // The other side has something new, so this checkout isn't level with it any more.
-            if behind > 0 && (a.repos[n].note == "Committed and pushed" || a.repos[n].note == "Pushed" || a.repos[n].note == "Pulled") { a.repos[n].note = "" }
+            if behind > 0 && (a.repos[n].note == "Committed and pushed" || a.repos[n].note == "Pushed" || a.repos[n].note == "Pulled" || a.repos[n].note == "Fetched") { a.repos[n].note = "" }
             a.repos[n].is_alone = is_alone
             a.repos[n].has_upstream = has_upstream
             a.repos[n].remote_url = move remote_url
@@ -131,6 +158,13 @@ pub fn App.repo_said(mut a: App, move said: RepoSaid) {
             a.say_done("$name is in ${a.short_path(text)}")
             a.go_to_checkout(n, text)
         }
+        .Fetch { .. } => {
+            if a.repos[n].fetch_asked { a.repos[n].problem = problem.clone(); a.repos[n].note = if problem.is_empty() { "Fetched" } else { "" } }
+            a.repos[n].fetching = false
+            a.repos[n].fetch_asked = false
+            if problem.is_empty() { a.repos[n].asked_at = 0; a.repos[n].log_at = 0 }
+            if a.repos[n].pull_next { a.repos[n].pull_next = false; a.ask_repo(n, .Pull) }
+        }
         .Pull => {
             a.repos[n].pulling = false
             a.repos[n].problem = problem.clone()
@@ -206,7 +240,8 @@ fn App.look_anew(mut a: App, n: u64) {
 fn App.file_here(mut a: App, n: u64, path: str, problem: str, text: str) {
     if path != a.repos[n].file { return }
     if !problem.is_empty() {
-        if !a.repos[n].loaded || a.repos[n].saving { a.repos[n].file_problem = problem.clone() }
+        // Without a word about it, the text would look as if it was still on the disk.
+        if !a.repos[n].loaded || a.repos[n].saving || problem == DELETED { a.repos[n].file_problem = problem.clone() }
         if a.repos[n].saving { a.repos[n].saving = false; a.saved(code_key(a.repos[n].dir), false) }
         return
     }
@@ -219,8 +254,11 @@ fn App.file_here(mut a: App, n: u64, path: str, problem: str, text: str) {
         a.jump_now(n)
         return
     }
+    if a.repos[n].file_problem == DELETED { a.repos[n].file_problem = "" }
     let mine = a.repos[n].code.text.clone()
     let same = text == a.repos[n].base
+    // It went back to what this started from, so there is nothing to pick between any more.
+    if same { a.repos[n].theirs = .None }
     if a.repos[n].saving && (same || text == mine) { a.ask_repo(n, .Write { path: path.clone(), text: mine }); return }
     if same { return }
     if mine == a.repos[n].base || mine == text {
@@ -332,6 +370,7 @@ fn App.jump_now(mut a: App, n: u64) {
 /// Turns between the changes and the files of a checkout.
 fn App.show_files(mut a: App, repo: str, on: bool) {
     let .Some(n) = a.repo_ix(repo) else { return }
+    a.menu = .None
     a.repos[n].files_on = on
     a.repos[n].log_on = false
     a.repos[n].branch_on = false
@@ -592,20 +631,37 @@ pub fn App.code_places(a: App, d: Repo, room: f32) -> Vec<(u64, u64)> {
 const BRANCH_W: f32 = 32.0
 /// What the branch, Pull and Push need beside the ways to look at a checkout.
 const BUTTONS_W: f32 = 150.0
+/// The button for the ways to look at a checkout that have no room, with the space before it.
+const MORE_W: f32 = 22.0
+/// What the words have on both sides then.
+const NARROW_PAD: f32 = 12.0
+/// The button that fetches, with the space before it.
+const FETCH_W: f32 = 32.0
+/// The ways to look at a checkout, and whether each is the one that shows.
+fn code_ways(d: Repo) -> Vec<(str, Msg, bool)> { [("Changes", Msg.CodeFiles { repo: d.dir.clone(), on: false }, !d.files_on && !d.log_on), ("Commits", Msg.CodeLog { repo: d.dir.clone() }, d.log_on && !d.branch_on), ("Files", Msg.CodeFiles { repo: d.dir.clone(), on: true }, d.files_on), ("Branch", Msg.CodeBranch { repo: d.dir.clone() }, d.branch_on)] }
 /// Over a checkout: its changes or its files, its branch, and what was last done.
 fn code_head(a: App, mut v: ui.View<Msg>, d: Repo, room: f32) {
     v.row("way-row", ui.Box { w: .Fill, h: px(TOOL_H - 1.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
-        let dir = d.dir.clone()
-        let all: Vec<(str, Msg, bool)> = [("Changes", Msg.CodeFiles { repo: dir.clone(), on: false }, !d.files_on && !d.log_on), ("Commits", Msg.CodeLog { repo: dir.clone() }, d.log_on && !d.branch_on), ("Files", Msg.CodeFiles { repo: dir.clone(), on: true }, d.files_on), ("Branch", Msg.CodeBranch { repo: dir.clone() }, d.branch_on)]
+        let all = code_ways(d)
         let left = room - 16.0 - 8.0 - ways_gaps(all.len())
         for x in all { left -= text_w(mut v, x.0, 12.0, SANS_MEDIUM) }
-        // In a narrow pane the menu of the pane has the last one, so that Pull and Push keep their room.
-        if left < BUTTONS_W {
-            all.truncate(3)
-            all[1].2 = d.log_on
-            left += text_w(mut v, "Branch", 12.0, SANS_MEDIUM) + 22.0
+        // In a narrow pane the last ones go in a menu right beside the others, so that Pull and Push keep their room.
+        let cut = left < BUTTONS_W
+        let hides = false
+        if cut {
+            left += all.len().to_f32() * (WAY_PAD - NARROW_PAD) - MORE_W
+            let need = (if d.branch.is_empty() { 0.0 } else { BRANCH_W }) + (if d.behind > 0 { button_w(mut v, "Pull") + 8.0 } else { 0.0 })
+            while all.len() > 1 && (all.len() > 3 || left <= need) {
+                let (word, _, on) = all.pop() ?? break
+                left += text_w(mut v, word, 12.0, SANS_MEDIUM) + NARROW_PAD + 2.0
+                if on { hides = true }
+            }
         }
-        ways(mut v, "way", all)
+        if cut { v.row("ways", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .Center }) { mut v =>
+            ways(mut v, "way", all, NARROW_PAD)
+            let menu = Menu { kind: .Views, group: a.areas[a.at].focused, about: d.dir.clone() }
+            icon_button(mut v, a, "more", "caret-down", "More views", hides || (a.menu is .Some(m) && m.kind == .Views && m.about == d.dir), .OpenHere { menu }, MORE_W - 2.0, 12.0)
+        } } else { ways(mut v, "way", all) }
         // What waits to be sent off or brought in matters more than the whole name of the branch, but its button always has room.
         if !d.branch.is_empty() { left -= BRANCH_W }
         let busy = d.committing || d.pushing || d.pulling
@@ -620,13 +676,18 @@ fn code_head(a: App, mut v: ui.View<Msg>, d: Repo, room: f32) {
         if !pull.is_empty() && button_w(mut v, push) + 8.0 > left { push = "" }
         let push_w = if push.is_empty() { 0.0 } else { button_w(mut v, push) + 8.0 }
         left -= push_w
+        // It keeps its place while it works, but the name of the branch comes first.
+        let can_fetch = d.has_remote() && !busy
+        let fetches = can_fetch && left - FETCH_W > (if d.branch.is_empty() { 0.0 } else { 60.0 - BRANCH_W })
+        if fetches { left -= FETCH_W }
         if !d.branch.is_empty() { left += BRANCH_W }
         if !d.branch.is_empty() && left > 0.0 && left <= 60.0 {
             let menu = Menu { kind: .Branch, group: a.areas[a.at].focused, about: d.dir.clone() }
             icon_button(mut v, a, "branch", "git-branch", "Branch ${d.branch}", a.menu is .Some(m) && m.kind == .Branch && m.about == d.dir, .OpenHere { menu: menu.clone() }, 24.0, 16.0, .Some(menu.clone()))
             left -= BRANCH_W
-        }
-        if !d.branch.is_empty() && left > 60.0 {
+            // Beside only its icon there can be room after all.
+            if can_fetch && !fetches && left >= FETCH_W { fetches = true; left -= FETCH_W }
+        } else if !d.branch.is_empty() && left > 60.0 {
             let w = std.num.min(text_w(mut v, d.branch, 11.5, MONO), std.num.min(left - 34.0, 240.0))
             let menu = Menu { kind: .Branch, group: a.areas[a.at].focused, about: d.dir.clone() }
             let look = ui.Style { radius: 7.0, border_w: 1.0, border: .Some(tone(RIM)), bg: if a.menu is .Some(m) && m.kind == .Branch && m.about == d.dir { .Some(tone(SEL)) } else { .None }, hover_bg: .Some(tone(HOVER)) }
@@ -637,10 +698,11 @@ fn code_head(a: App, mut v: ui.View<Msg>, d: Repo, room: f32) {
             left -= w + 42.0
         }
         v.space()
-        let word = if d.committing { "Committing" } else if d.pushing { "Pushing" } else if d.pulling { "Pulling" } else { d.note }
+        let word = if d.committing { "Committing" } else if d.pushing { "Pushing" } else if d.pulling { "Pulling" } else if d.fetching && d.fetch_asked { "Fetching" } else { d.note }
         if !word.is_empty() && left > text_w(mut v, word, 12.0) + 8.0 { say(mut v, "note", word, T2, 12.0) }
         let page = if d.branch_on || !d.has_upstream || !word.is_empty() || !pull.is_empty() || !push.is_empty() { "" } else { d.pull_page() }
         if !page.is_empty() && left > button_w(mut v, "Open PR") + 8.0 { button(mut v, "pr", "Open PR", .Plain, .OpenLink { url: page }) }
+        if fetches { icon_button(mut v, a, "fetch", "arrow-clockwise", "Fetch", d.fetching && d.fetch_asked, .Fetch { repo: d.dir.clone() }, 24.0) }
         if !pull.is_empty() { button(mut v, "pull", pull, .Main, .Pull { repo: d.dir.clone() }) }
         if !push.is_empty() { button(mut v, "push", push, if pull.is_empty() { .Main } else { .Plain }, .Push { repo: d.dir.clone() }) }
     }
@@ -752,8 +814,8 @@ fn code_file(a: App, mut v: ui.View<Msg>, d: Repo, group: u64, w: f32, side: boo
         if d.theirs is .Some(_) {
             let st = v.style(ui.Style { bg: .Some(tone(BAND)), pad: ui.Insets.xy(14.0, 8.0) })
             v.row("theirs", ui.Box { style: st, w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-                v.col("t", ui.Box { w: .Fill, h: .Hug }) { mut v => prose(mut v, "t", "This file changed since you opened it.", std.num.max(w - 29.0 - button_w(mut v, "Use theirs") - button_w(mut v, "Save mine") - 16.0, 60.0)) }
-                quiet(mut v, "use", "Use theirs", .CodeTheirs { repo: d.dir.clone(), mine: false })
+                v.col("t", ui.Box { w: .Fill, h: .Hug }) { mut v => prose(mut v, "t", "Changed on disk", std.num.max(w - 29.0 - button_w(mut v, "Reload") - button_w(mut v, "Save mine") - 16.0, 60.0)) }
+                quiet(mut v, "use", "Reload", .CodeTheirs { repo: d.dir.clone(), mine: false })
                 button(mut v, "keep", "Save mine", .Plain, .CodeTheirs { repo: d.dir.clone(), mine: true })
             }
         }

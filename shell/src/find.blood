@@ -197,7 +197,7 @@ fn App.show_look(mut a: App, view: ViewRef) {
         // Far to the right in a long line counts as out of sight too.
         let view_w = lines_w(a.repos[n], r.w)
         let line = a.repos[n].files[file].rows[row].text
-        if places_of(line, x.text).len() > 0 {
+        if !a.prefs.wrap && places_of(line, x.text).len() > 0 {
             let (from, to) = places_of(line, x.text)[0]
             let left = cells(line[0..line.floor_char_boundary(from)]).to_f32() * a.cell_w
             let right = cells(line[0..line.floor_char_boundary(to)]).to_f32() * a.cell_w
@@ -205,6 +205,7 @@ fn App.show_look(mut a: App, view: ViewRef) {
             // Back to the start of the lines whenever it shows from there.
             if right <= room { a.repos[n].aside = 0.0 } else if left < a.repos[n].aside || right > a.repos[n].aside + room { a.repos[n].aside = std.num.clamp(right + 40.0 - room, 0.0, a.repos[n].most_aside(a.cell_w, view_w)) }
         }
-        a.todo.push(.Scroll { hop: .Show { y: 6.0 + row.to_f32() * DIFF_LINE, h: DIFF_LINE } })
+        let all = a.diff_rows(a.repos[n], view_w)
+        a.todo.push(.Scroll { hop: .Show { y: 6.0 + all.start(row).to_f32() * DIFF_LINE, h: all.tall(row).to_f32() * DIFF_LINE } })
     }
 }

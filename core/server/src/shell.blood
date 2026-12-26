@@ -685,7 +685,7 @@ priv fn shell_action(app: AppServer, who: Who, req: http.Request) -> http.Respon
     let action = need_text(body, "action")?
     let id = need_text(body, "id")?
     match action {
-        "repo.commit" | "repo.write" | "repo.discard" | "repo.checkout" | "repo.pull" | "repo.push" | "worktree.remove" => return change_repo(app, who, action, id, body)?,
+        "repo.commit" | "repo.write" | "repo.discard" | "repo.checkout" | "repo.fetch" | "repo.pull" | "repo.push" | "worktree.remove" => return change_repo(app, who, action, id, body)?,
         "member.signin_link" => {
             let asked_at = origin_of(req)?.text
             return app.with_core(|mut c: Core| -> http.Response { c.member_signin_link(who, id, asked_at)? })?
@@ -807,7 +807,9 @@ pub fn Core.private_unless_said(mut c: Core, caller: one.core.world.Caller, pare
 priv fn new_thing(app: AppServer, who: Who, workspace: str, body: std.json.Value) -> str needs { Hosted } fails { Fault } {
     let settings = raw_at(body, "config", "{}")
     if settings != "null" && !settings.starts_with("{") { fail bad_request("'config' must be an object") }
-    make_thing(app, who.caller, workspace, need_text(body, "type")?, need_text(body, "name")?, new_config(object_of(settings))?, pins_in(body)?)?.id.clone()
+    let (type_id, config) = (need_text(body, "type")?, new_config(object_of(settings))?)
+    need_text_in_config(app, type_id, body, config)?
+    make_thing(app, who.caller, workspace, type_id, need_text(body, "name")?, config, pins_in(body)?)?.id.clone()
 }
 
 /// The folder on `device` that work in a workspace belongs in: the one checkout this person sees there, or else in the

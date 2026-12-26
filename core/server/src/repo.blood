@@ -37,6 +37,7 @@ priv fn commit_id(sha: str) -> str fails { Fault } {
 /// `repo.commit` with `{ message, push, files }`, `repo.write` with `{ path, text }` and `repo.discard` with `{ path }`. A
 /// commit without `files` takes every change. `repo.checkout` with `{ branch, create }` switches to a branch or makes one. One
 /// that only a remote has, with or without the remote's name in front, becomes a branch here that follows it. A branch that another worktree has checked out moves the thread to that worktree, and the answer has `switched_worktree` and its `cwd`.
+/// `repo.fetch` learns what the remote has, so that `changes` counts how far `behind` the branch is, and changes no files.
 /// `repo.push` sends what's committed, `repo.pull` puts this branch's own commits on top of what the remote has, and `worktree.remove` takes away the worktree the thread works in, but not its branch. They all act as the person whose device it is, so only they can.
 priv fn change_repo(app: AppServer, who: Who, action: str, id: str, body: std.json.Value) -> http.Response needs { Base } fails { Fault } {
     need_person(who)?
@@ -44,7 +45,7 @@ priv fn change_repo(app: AppServer, who: Who, action: str, id: str, body: std.js
         "repo.write" => object_of("{\"path\":${quoted(repo_path(need_text(body, "path")?)?)},\"text\":${quoted(need_text(body, "text")?)}}"),
         "repo.discard" => object_of("{\"path\":${quoted(repo_path(need_text(body, "path")?)?)}}"),
         "repo.checkout" => object_of("{\"branch\":${quoted(branch_name(need_text(body, "branch")?)?)},\"create\":${bool_at(body, "create") ?? false}}"),
-        "repo.pull" | "repo.push" | "worktree.remove" => empty_object(),
+        "repo.fetch" | "repo.pull" | "repo.push" | "worktree.remove" => empty_object(),
         _ => commit_args(body)?,
     }
     let answer = ask_repo(app, who, id, .Editor, if action == "worktree.remove" { "repo.worktree_remove" } else { action }, more)?

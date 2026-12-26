@@ -177,8 +177,8 @@ test "the server can be changed from Settings, and the way back is Cancel" {
 }
 
 test "every dialog darkens the window the same" {
-    // What is behind it is 28% as bright.
-    assert SCRIM == 0.72
+    // What is behind it is 18% as bright.
+    assert SCRIM == 0.82
     for open in [Msg.Name { kind: SPACE }, Msg.Name { kind: "file" }, Msg.Name { kind: "link" }, Msg.Search { on: true }, Msg.Share { target: "s1" }, Msg.DeleteWorkspace { id: "family" }] {
         let a = live_app()
         send(mut a, open.clone())

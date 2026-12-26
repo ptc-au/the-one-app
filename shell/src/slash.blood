@@ -21,7 +21,7 @@ pub fn slash_at(e: Edit) -> Option<str> {
 pub fn App.slashes(a: App, thread: str) -> Vec<Slash> {
     let .Some(c) = a.chat_ix(thread) else { return [] }
     let .Some(typed) = slash_at(a.chats[c].draft) else { return [] }
-    if a.chats[c].slash_off || a.wants_secret(thread) { return [] }
+    if a.chats[c].slash_off || a.types_secret(thread) { return [] }
     let .Some(i) = a.world.thread_ix(thread) else { return [] }
     let space = a.space_of(a.world.threads[i].workspace)
     let q = lower(typed)

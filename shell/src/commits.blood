@@ -102,12 +102,12 @@ fn files_said(v: std.json.Value) -> Vec<FileDiff> {
 // --- Picking lines ---
 
 /// A press or a drag over the lines of a change, and the keys that copy what is picked.
-fn App.diff_input(mut a: App, repo: str, ev: ui.InputEvent) {
+fn App.diff_input(mut a: App, repo: str, group: u64, ev: ui.InputEvent) {
     let .Some(n) = a.repo_ix(repo) else { return }
     if a.repos[n].at >= a.repos[n].files.len() { return }
     let rows = a.repos[n].files[a.repos[n].at].rows.len()
     if rows == 0 { return }
-    let row = std.num.min(std.num.max(ev.y / DIFF_LINE, 0.0).to_u64(), rows - 1)
+    let row = std.num.min(a.diff_rows(a.repos[n], lines_w(a.repos[n], a.rect_of(group).w)).at(std.num.max(ev.y / DIFF_LINE, 0.0).to_u64()), rows - 1)
     match ev.kind {
         .Down { .. } => {
             let was = a.repos[n].lines

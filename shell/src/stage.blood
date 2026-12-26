@@ -7,6 +7,8 @@ const ALARM_GAP: f32 = 14.0
 const TAB_MAX: f32 = 220.0
 /// Below this width the buttons of a header are only icons.
 const WORDS_W: f32 = 560.0
+/// From this width on, a thread in a split has Code and Terminal in its header too.
+const QUICK_W: f32 = 260.0
 
 /// What a tab is called.
 fn view_name(a: App, view: ViewRef) -> str {
@@ -104,7 +106,8 @@ fn pane_head(a: App, mut v: ui.View<Msg>, p: Pane, r: Rect) {
             let words = r.w >= WORDS_W
             let thread = if t.view is .Chat { thread } { thread.clone() } else { "" }
             // How much the buttons take, so that the title gives way to them.
-            let ends = if split { if focused { 56.0 } else { 28.0 } } else if visit { 0.0 } else if words { 36.0 + text_w(mut v, "Split", 12.0, SANS_MEDIUM) + 20.0 + (if thread.is_empty() { 0.0 } else { text_w(mut v, "Code", 12.0, SANS_MEDIUM) + text_w(mut v, "Terminal", 12.0, SANS_MEDIUM) + 40.0 }) } else { 30.0 * (if thread.is_empty() { 2.0 } else { 4.0 }) }
+            let quick = split && !thread.is_empty() && r.w >= QUICK_W
+            let ends = if split { if quick { 108.0 } else { 56.0 } } else if visit { 0.0 } else if words { 36.0 + text_w(mut v, "Split", 12.0, SANS_MEDIUM) + 20.0 + (if thread.is_empty() { 0.0 } else { text_w(mut v, "Code", 12.0, SANS_MEDIUM) + text_w(mut v, "Terminal", 12.0, SANS_MEDIUM) + 40.0 }) } else { 30.0 * (if thread.is_empty() { 2.0 } else { 4.0 }) }
             let start = lights + (if toggle { 30.0 + (if alarm_w > 0.0 { alarm_w - ALARM_GAP + 2.0 } else { 0.0 }) } else { 0.0 })
             let room = std.num.max(r.w - 12.0 - start - ends - 8.0, 24.0)
             let menu = Menu { kind: .Tab, group: p.id, tab: t.id }
@@ -117,7 +120,14 @@ fn pane_head(a: App, mut v: ui.View<Msg>, p: Pane, r: Rect) {
             v.space()
             let open = a.menu is .Some(m) && m.group == p.id && m.kind == .Tab
             if split {
-                if focused { icon_button(mut v, a, "menu", "dots-three", "Pane menu", open, .OpenHere { menu: menu.clone() }, 24.0) }
+                // They are there in every pane, and dimmed where the keyboard isn't.
+                let ink = if focused { T2 } else { EDGE }
+                if quick {
+                    let shown = [x.1.clone() for x in a.areas[a.at].visible()]
+                    icon_button(mut v, a, "code", "code", "Code", shown.any({ x => x is .Diff { .. } }), .In { group: p.id, msg: .CodeHere }, 24.0, 16.0, .None, "Shift+G", ink)
+                    icon_button(mut v, a, "term", "terminal-window", "Terminal", shown.any({ x => x is .Terminal { .. } }), .In { group: p.id, msg: .TermHere }, 24.0, 16.0, .None, "J", ink)
+                }
+                icon_button(mut v, a, "menu", "dots-three", "Pane menu", open, .OpenHere { menu: menu.clone() }, 24.0, 16.0, .None, "", ink)
                 icon_button(mut v, a, "x", "x", "Close $title", false, .CloseTab { group: p.id, tab: t.id }, 24.0, 12.0)
                 return
             }
@@ -242,7 +252,8 @@ fn draw_drag(a: App, mut v: ui.View<Msg>, d: TabDrag) {
 
 /// What the address bar says about a page: the name of a Thing, or the address without what every address has.
 pub fn page_name(a: App, t: WebTab) -> str {
-    if is_own(a, t.url) { return a.thing_name(t) ?? t.title.clone() }
+    // A page of the One App that belongs to no Thing has only its address to say what it is.
+    if a.thing_name(t) is .Some(name) && is_own(a, t.url) { return name }
     let s = display_url(t.url)
     for start in ["https://", "http://"] { if s.starts_with(start) { s = s[start.len()..s.len()].clone(); break } }
     if s.starts_with("www.") { s = s[4..s.len()].clone() }
@@ -292,6 +303,8 @@ fn browser(a: App, mut v: ui.View<Msg>, key: u64, w: f32) {
     let t = a.web[i]
     let away = a.is_signing_in(i)
     let loading = t.loading && !t.url.is_empty() && t.problem.is_empty() && !away
+    let signs = !away && is_web(t.url) && !is_own(a, t.url)
+    let sign_w = if !signs { 0.0 } else if w >= ROOMY { text_w(mut v, "Sign in", 12.0, SANS_MEDIUM) + 40.0 } else { 28.0 }
     if a.has_bar(i) { v.row("tools", ui.Box { w: .Fill, h: px(TOOL_H - 1.0), gap: 4.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
         // Both always keep their place, so nothing moves under the pointer.
         step_button(mut v, a, "back", "arrow-left", "Back", t.can_back, key)
@@ -305,16 +318,17 @@ fn browser(a: App, mut v: ui.View<Msg>, key: u64, w: f32) {
                     v.on_key(.Enter, ui.Mods {}, .Go { key })
                 } else {
                     let name = page_name(a, t)
-                    let room = w - 28.0 * 3.0 - 130.0
+                    // All that the buttons on both sides leave, so that as much of the path shows as fits.
+                    let room = w - 16.0 - 32.0 * 3.0 - 20.0 - (if signs { sign_w + 4.0 } else { 0.0 }) - (if loading { 20.0 } else { 0.0 })
                     press(mut v, "name", "Address: $name", ui.Style { radius: 8.0, hover_bg: .Some(tone(HOVER)) }, ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }, false, .Some(.AddressOn { key })) { mut v => { line(mut v, "t", name, std.num.max(std.num.min(text_w(mut v, name), room), 20.0)); if loading { pulse(mut v, a, "loading", EDGE) } } }
                 }
             }
         }
         let name = a.place(a.world.top_of(t.workspace))
-        if !away && is_web(t.url) && !is_own(a, t.url) {
+        if signs {
             let tip = "Sign in to $name in a Chrome window"
             let word = w >= ROOMY
-            press(mut v, "sign-in", "Sign in", ui.Style { radius: 7.0, hover_bg: .Some(tone(SEL)) }, ui.Box { w: px(if word { text_w(mut v, "Sign in", 12.0, SANS_MEDIUM) + 40.0 } else { 28.0 }), h: px(28.0), gap: 6.0, align: .Center, justify: .Center }, false, .Some(.SignIn { key }), { mut v => { icon(mut v, a, "i", "key"); if word { say(mut v, "t", "Sign in", T2, 12.0, SANS_MEDIUM) } } }, .None, .None, .Some((tip.clone(), a.tip == tip)))
+            press(mut v, "sign-in", "Sign in", ui.Style { radius: 7.0, hover_bg: .Some(tone(SEL)) }, ui.Box { w: px(sign_w), h: px(28.0), gap: 6.0, align: .Center, justify: .Center }, false, .Some(.SignIn { key }), { mut v => { icon(mut v, a, "i", "key"); if word { say(mut v, "t", "Sign in", T2, 12.0, SANS_MEDIUM) } } }, .None, .None, .Some((tip.clone(), a.tip == tip)))
         }
     }; rule(mut v, "under") }
     if away {
@@ -412,7 +426,7 @@ pub fn page_dialog_field() -> ui.Id { ui.key("root").child("page-dialog").child(
 fn draw_page_dialog(a: App, mut v: ui.View<Msg>, key: u64) {
     let .Some(i) = a.web_ix(key) else { return }
     let .Some(d) = a.web[i].dialog else { return }
-    let host = if is_own(a, a.web[i].url) { page_name(a, a.web[i]) } else { page_name(a, a.web[i]).split("/")[0].clone() }
+    let host = if is_own(a, a.web[i].url) && a.thing_name(a.web[i]) is .Some(_) { page_name(a, a.web[i]) } else { page_name(a, a.web[i]).split("/")[0].clone() }
     let leaving = d.kind == "beforeunload"
     // An alert only has one way out.
     let only = d.kind == "alert"
@@ -465,6 +479,8 @@ const FILE_PAD: f32 = 8.0
 const FILE_GAP: f32 = 6.0
 /// A name shorter than this says too little, so then the counts beside it go.
 const FILE_NAME_MIN: f32 = 80.0
+/// What the folder keeps of the row when only that tells two files apart.
+const FOLDER_MIN: f32 = 44.0
 
 /// A changed file in `room`: `wide` takes all of it, else it is a pill around its name. The name gives way, never a count.
 /// The box before a changed file: whether it goes with the next commit.
@@ -477,18 +493,24 @@ fn take_in(mut v: ui.View<Msg>, a: App, d: Repo, i: u64) {
 fn file_row(mut v: ui.View<Msg>, repo: str, d: Repo, i: u64, room: f32, wide: bool) {
     let f = d.files[i]
     let on = i == d.at
-    // Alone at the top, it says where the file is too.
-    let name = if wide { parent_label(f.path) } else { path_in(mut v, d.files[i].path, std.num.max(room - FILE_PAD * 2.0 - counts_w(mut v, d.files[i].add, d.files[i].del, FILE_GAP), 0.0)) }
+    // In the list its folder stands after it, dimmed. Alone at the top, it says where the file is too.
+    let name = if wide { file_name(f.path) } else { path_in(mut v, d.files[i].path, std.num.max(room - FILE_PAD * 2.0 - counts_w(mut v, d.files[i].add, d.files[i].del, FILE_GAP), 0.0)) }
     let look = ui.Style { radius: 7.0, bg: if on { .Some(tone(SEL)) } else { .None }, hover_bg: .Some(tone(if on { SEL } else { HOVER })) }
     let whole = text_w(mut v, name, 11.5, MONO)
     let inner = std.num.max(room - FILE_PAD * 2.0, 0.0)
     let left = inner - counts_w(mut v, f.add, f.del, FILE_GAP) - (if wide { FILE_GAP } else { 0.0 })
-    // The folder goes first when there is no room for both, unless only that tells it from another file.
-    if wide && whole > left { name = file_label(d.files, i); whole = text_w(mut v, name, 11.5, MONO) }
+    // The folder goes when there is no room for both, unless only that tells it from another file.
+    let apart = if wide { folder_apart(d.files, i) } else { "" }
+    let folder = if !apart.is_empty() || !wide { apart.clone() } else { let near = parent_label(f.path); near[0..std.u64.saturating_sub(near.len(), name.len() + 1)].clone() }
+    let folder_w = text_w(mut v, folder, 11.0, MONO)
+    let kept = if apart.is_empty() { 0.0 } else { std.num.min(folder_w, FOLDER_MIN) + FILE_GAP }
     let counted = wide || left >= std.num.min(whole, FILE_NAME_MIN)
-    let name_w = std.num.min(whole, if counted { left } else { inner })
-    press(mut v, "file-$i", name, look, ui.Box { w: if wide { .Fill } else { .Hug }, h: px(27.0), gap: FILE_GAP, align: .Center, pad: ui.Insets.xy(FILE_PAD, 0.0) }, on, .Some(.File { repo: repo.clone(), i })) { mut v =>
+    let name_w = std.num.min(whole, if counted { std.num.max(left - kept, FOLDER_MIN) } else { inner })
+    let folder_room = left - name_w - FILE_GAP
+    let has_folder = !folder.is_empty() && (folder_w <= folder_room || (!apart.is_empty() && folder_room >= 20.0))
+    press(mut v, "file-$i", if folder.is_empty() { name.clone() } else { "$folder/$name" }, look, ui.Box { w: if wide { .Fill } else { .Hug }, h: px(27.0), gap: FILE_GAP, align: .Center, pad: ui.Insets.xy(FILE_PAD, 0.0) }, on, .Some(.File { repo: repo.clone(), i })) { mut v =>
         line(mut v, "n", name, name_w, if on { T1 } else { T2 }, 11.5, MONO)
+        if has_folder { line(mut v, "in", folder, std.num.min(folder_w, folder_room), EDGE, 11.0, MONO) }
         if wide { v.space() }
         if counted { counts(mut v, f.add, f.del) }
     }
@@ -523,6 +545,11 @@ fn diff(a: App, mut v: ui.View<Msg>, repo: str, group: u64, r: Rect) {
     if d.at < d.files.len() { commit_bar(mut v, d, r.w) }
 }
 
+/// Turns wrapping of long lines on or off. Without room for its word it is an icon.
+fn wrap_button(mut v: ui.View<Msg>, a: App, small: bool) {
+    if small { icon_button(mut v, a, "wrap", "arrow-u-down-left", "Wrap long lines", a.prefs.wrap, .WrapLines) } else { quiet(mut v, "wrap", "Wrap", .WrapLines, a.prefs.wrap) }
+}
+
 /// The changed files of a checkout or of a commit, and the lines of the open one.
 fn changed_files(a: App, mut v: ui.View<Msg>, d: Repo, group: u64, r: Rect) {
     let repo = d.dir.clone()
@@ -539,19 +566,24 @@ fn changed_files(a: App, mut v: ui.View<Msg>, d: Repo, group: u64, r: Rect) {
             // Without its box, a file that was left out could never go in again, so that never gives way.
             let take = d.can_pick() && d.at < d.files.len()
             let take_w = if take { TAKE_W + 2.0 } else { 0.0 }
-            let small = room - 16.0 - more_w - drop_w - edit_w - take_w < 150.0
+            let wrap_w = if d.at < d.files.len() && !d.files[d.at].rows.is_empty() { button_w(mut v, "Wrap") + 2.0 } else { 0.0 }
+            let small = room - 16.0 - more_w - drop_w - edit_w - take_w - wrap_w < 150.0
+            if small && wrap_w > 0.0 { wrap_w = 30.0 }
             if small && !d.is_past() { edit_w = 30.0; if d.can_pick() { drop_w = 30.0 } }
             // Without room for a name beside both, the box and Files still have what they do.
-            if room - 16.0 - more_w - drop_w - edit_w - take_w < 84.0 { edit_w = 0.0 }
+            if room - 16.0 - more_w - drop_w - edit_w - take_w - wrap_w < 84.0 { edit_w = 0.0 }
+            // The menu of the pane has it too.
+            if room - 16.0 - more_w - drop_w - take_w - wrap_w < 84.0 { wrap_w = 0.0 }
             if room - 16.0 - more_w - drop_w - take_w < 64.0 { drop_w = 0.0 }
             let can_drop = drop_w > 0.0
-            drop_w += edit_w
+            drop_w += edit_w + wrap_w
             if take { take_in(mut v, a, d, d.at) }
             if d.at < d.files.len() { file_row(mut v, repo, d, d.at, room - 16.0 - 2.0 - more_w - drop_w - take_w, false) }
             if !more.is_empty() { quiet(mut v, "more", more, .OpenHere { menu: Menu { kind: .Files, group, about: repo.clone() } }) }
             if d.at < d.files.len() {
                 let path = d.files[d.at].path.clone()
                 v.space()
+                if wrap_w > 0.0 { wrap_button(mut v, a, small) }
                 if small {
                     if can_drop { icon_button(mut v, a, "drop", "trash", "Discard changes", false, .Discard { repo: repo.clone(), path: path.clone() }) }
                     if edit_w > 0.0 { icon_button(mut v, a, "open", "pencil-simple", "Edit file", false, .OpenFile { repo: repo.clone(), path }) }
@@ -584,10 +616,13 @@ fn changed_files(a: App, mut v: ui.View<Msg>, d: Repo, group: u64, r: Rect) {
         if rows.is_empty() { v.col("no-lines", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => say(mut v, "t", if d.files[d.at].binary { "Binary file changed" } else { "No lines to show" }, T2) }; return }
         let lang = lang_of(d.files[d.at].path)
         let view_w = lines_w(d, room)
-        let most = d.most_aside(a.cell_w, view_w)
+        let most = a.diff_aside(d, view_w)
         let skip = (std.num.min(d.aside, most) / a.cell_w + 0.5).to_u64()
         let letters_wide = std.num.max(diff_room(view_w) / a.cell_w, 4.0).to_u64() + 1
-        let (from, to) = a.near(group, rows.len(), DIFF_LINE, r.h)
+        let all = a.diff_rows(d, view_w)
+        let (from_row, to_row) = a.near(group, all.start(rows.len()), DIFF_LINE, r.h)
+        let from = std.num.min(all.at(from_row), rows.len())
+        let to = if to_row == 0 { 0u64 } else { std.num.min(all.at(to_row - 1) + 1, rows.len()) }
         let clip = v.style(ui.Style { clip_children: true })
         let picked = d.lines
         let top = match a.scroll_id(group) { .Some(id) => match a.scroll_at(id) { .Some(x) => x.top, .None => 0.0 }, .None => 0.0 }
@@ -596,36 +631,56 @@ fn changed_files(a: App, mut v: ui.View<Msg>, d: Repo, group: u64, r: Rect) {
         v.col("lines", ui.Box { style: clip, w: .Fill, h: .Fill }) { mut v => {
         // The list beside it only has names, and cuts the long ones.
         if side {
-            v.row("path", ui.Box { w: .Fill, h: px(TOOL_H - 1.0), align: .Center, pad: ui.Insets { left: 14.0, top: 0.0, right: 6.0, bottom: 0.0 } }) { mut v => { let wide = view_w - 28.0 - 60.0 - (if d.can_pick() { button_w(mut v, "Discard") } else { 0.0 }); let path = path_in(mut v, d.files[d.at].path, wide); line(mut v, "t", path, wide, T2, 11.5, MONO); v.space(); if d.can_pick() { quiet(mut v, "drop", "Discard", .Discard { repo: repo.clone(), path: d.files[d.at].path.clone() }) }; if !d.is_past() { quiet(mut v, "open", "Edit", .OpenFile { repo: repo.clone(), path: d.files[d.at].path.clone() }) } } }
+            v.row("path", ui.Box { w: .Fill, h: px(TOOL_H - 1.0), align: .Center, pad: ui.Insets { left: 14.0, top: 0.0, right: 6.0, bottom: 0.0 } }) { mut v => { let small = view_w < 440.0; let wide = view_w - 28.0 - 60.0 - (if small { 28.0 } else { button_w(mut v, "Wrap") }) - (if d.can_pick() { button_w(mut v, "Discard") } else { 0.0 }); let path = path_in(mut v, d.files[d.at].path, wide); line(mut v, "t", path, wide, T2, 11.5, MONO); v.space(); wrap_button(mut v, a, small); if d.can_pick() { quiet(mut v, "drop", "Discard", .Discard { repo: repo.clone(), path: d.files[d.at].path.clone() }) }; if !d.is_past() { quiet(mut v, "open", "Edit", .OpenFile { repo: repo.clone(), path: d.files[d.at].path.clone() }) } } }
             rule(mut v, "path-under")
         }
         v.stack("code", ui.Box { w: .Fill, h: .Fill }) { mut v => {
         // A file of its own starts at its top.
         v.scroll(d.lines_key(), ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 0.0, top: 6.0 + a.find_pad(group), right: 0.0, bottom: 6.0 } }) { mut v => {
-            v.col("in", ui.Box { w: .Fill, h: px(rows.len().to_f32() * DIFF_LINE) }) { mut v =>
-                v.spacer("above", px(1.0), px(from.to_f32() * DIFF_LINE))
+            v.col("in", ui.Box { w: .Fill, h: px(all.start(rows.len()).to_f32() * DIFF_LINE) }) { mut v =>
+                v.spacer("above", px(1.0), px(all.start(from).to_f32() * DIFF_LINE))
                 // The part under the pointer has a way to copy it, at its first line that shows.
                 let over: Option<(u64, u64)> = .None
                 for i in from..to { if rows[i].mark != '~' && v.hover_within(v.scope_id().index(i)) { over = .Some(hunk_at(rows, i)) } }
-                let first = (std.num.max(top - 6.0 - a.find_pad(group), 0.0) / DIFF_LINE).ceil().to_u64()
+                let first_row = (std.num.max(top - 6.0 - a.find_pad(group), 0.0) / DIFF_LINE).ceil().to_u64()
+                let first = all.at(first_row)
+                if all.start(first) < first_row { first += 1 }
                 for i in from..to {
                     let x = rows[i]
                     let copies = over is .Some((h0, h1)) && i == std.num.min(std.num.max(h0, first), h1 - 1)
                     let st = v.style(ui.Style { bg: if picked is .Some(k) && x.mark != '~' && i >= std.num.min(k.from, k.to) && i <= std.num.max(k.from, k.to) { .Some(mix(BLUE, 0.3)) } else if shown == .Some(i) { .Some(mix(BLUE, 0.4)) } else if found.contains(i) { .Some(mix(BLUE, 0.16)) } else { tint_of(x.mark) } })
-                    v.row_ix(i, ui.Box { style: st, w: .Fill, h: px(DIFF_LINE), align: .Center }) { mut v =>
+                    let tall = all.tall(i)
+                    v.row_ix(i, ui.Box { style: st, w: .Fill, h: px(tall.to_f32() * DIFF_LINE), align: if tall > 1 { .Start } else { .Center } }) { mut v =>
                         if x.mark == '~' { v.spacer("s", px(36.0), px(1.0)); rule(mut v, "l"); return }
+                        // The number stands beside the first row of its line.
+                        v.row("gutter", ui.Box { w: px(DIFF_NUM), h: px(DIFF_LINE), align: .Center }) { mut v =>
                         let num = v.style(ui.Style { color: .Some(tone(EDGE)), font: ui.Font.aligned(11.0, MONO, .Right) })
                         v.text_box("n", "${x.line}", px(36.0), .Hug, num)
                         v.spacer("g", px(8.0), px(1.0))
                         let mark = v.style(ui.Style { color: .Some(tone(if x.mark == '+' { GOOD } else { BAD })), font: ui.Font.sized(12.0, MONO) })
                         v.text_box("m", if x.mark == '+' { "+" } else if x.mark == '-' { "−" } else { " " }, px(14.0), .Hug, mark)
+                        }
                         let wide = std.num.max(diff_room(view_w) - (if copies { 26.0 } else { 0.0 }), 10.0)
                         if copies && over is .Some((h0, h1)) && x.text.is_empty() { v.spacer("w", px(wide), px(1.0)); copy_icon(mut v, a, "hunk-$h0", hunk_text(rows, h0, h1), "Copy these lines") }
                         if x.text.is_empty() { return }
-                        let l = Line { x: 0.0, y: 0.0, w: r.w, h: DIFF_LINE, runs: [Run { text: first_letters(untabbed(x.text), skip + letters_wide), at: 0, size: 12.0, face: MONO, rgb: T1, link: "", look: .Plain, w: 0.0 }] }
+                        // Of a wrapped line, only the rows near the view are drawn.
+                        let row0 = std.num.min(std.u64.saturating_sub(from_row, all.start(i)), tall)
+                        let row1 = std.num.min(std.u64.saturating_sub(to_row, all.start(i)), tall)
+                        let l = Line { x: 0.0, y: 0.0, w: r.w, h: DIFF_LINE, runs: [Run { text: first_letters(untabbed(x.text), if all.fits > 0 { row1 * all.fits } else { skip + letters_wide }), at: 0, size: 12.0, face: MONO, rgb: T1, link: "", look: .Plain, w: 0.0 }] }
                         paint(mut l, a.widths, lang)
-                        drop_letters(mut l, skip)
-                        v.stack("cut", ui.Box { style: clip, w: px(wide), h: .Fill }) { mut v => draw_whole(mut v, l, a.cell_w) }
+                        if all.fits > 0 { v.col("cut", ui.Box { style: clip, w: px(wide), h: .Fill }) { mut v =>
+                            v.spacer("over", px(1.0), px(row0.to_f32() * DIFF_LINE))
+                            drop_letters(mut l, row0 * all.fits)
+                            for k in row0..row1 {
+                                let part = l.clone()
+                                drop_letters(mut part, (k - row0) * all.fits)
+                                keep_letters(mut part, all.fits)
+                                v.stack_ix(k, ui.Box { w: .Fill, h: px(DIFF_LINE) }) { mut v => draw_whole(mut v, part, a.cell_w) }
+                            }
+                        } } else {
+                            drop_letters(mut l, skip)
+                            v.stack("cut", ui.Box { style: clip, w: px(wide), h: .Fill }) { mut v => draw_whole(mut v, l, a.cell_w) }
+                        }
                         if copies && over is .Some((h0, h1)) { copy_icon(mut v, a, "hunk-$h0", hunk_text(rows, h0, h1), "Copy these lines") }
                     }
                 }
@@ -661,11 +716,52 @@ fn side_bar(mut v: ui.View<Msg>, w: f32, now: f32, most: f32, drag: |f32, ui.Dra
     let at = std.num.min(now, most) / most * (w - long - 4.0) + 2.0
     v.col("aside", ui.Box { w: .Fill, h: px(ASIDE_H), justify: .Center, pad: ui.Insets { left: at, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
         v.col("grab", ui.Box { w: px(long), h: px(7.0), justify: .Center }) { mut v =>
-            let st = v.style(ui.Style { radius: 2.0, bg: .Some(tone(FILL2)), hover_bg: .Some(tone(FILL3)) })
+            let st = v.style(ui.Style { radius: 2.0, bg: .Some(tone(FILL3)), hover_bg: .Some(tone(EDGE)) })
             v.rect("thumb", ui.Box { style: st, w: .Fill, h: px(4.0) })
             v.on_drag { ev => .Some(drag(most / std.num.max(w - long - 4.0, 1.0), ev)) }
         }
     }
+}
+
+/// Which row each line of a change starts at. While long lines wrap, one can take more rows than one, and then `starts` has
+/// the first row of each line and at its end how many rows there are. Else a line is a row, and `starts` is empty.
+pub struct Rows { fits: u64 = 0, starts: Vec<u64> = [] }
+pub fn Rows.start(r: Rows, line: u64) -> u64 { if r.starts.is_empty() { line } else { r.starts[std.num.min(line, r.starts.len() - 1)] } }
+pub fn Rows.tall(r: Rows, line: u64) -> u64 { r.start(line + 1) - r.start(line) }
+/// The line that has a row. A row after the last one belongs to the last line.
+pub fn Rows.at(r: Rows, row: u64) -> u64 {
+    if r.starts.len() < 2 { return row }
+    let low: u64 = 0
+    let high = r.starts.len() - 1
+    while high - low > 1 { let mid = (low + high) / 2; if r.starts[mid] <= row { low = mid } else { high = mid } }
+    low
+}
+/// The rows of the open file, with its lines `view_w` wide. A wrapped line always leaves room for the button that copies it.
+pub fn App.diff_rows(a: App, d: Repo, view_w: f32) -> Rows {
+    if !a.prefs.wrap || d.at >= d.files.len() || d.files[d.at].rows.is_empty() { return Rows {} }
+    let fits = std.num.max((diff_room(view_w) - 26.0) / a.cell_w, 8.0).to_u64()
+    let starts: Vec<u64> = [0]
+    let next: u64 = 0
+    for x in d.files[d.at].rows {
+        next += if x.text.len() <= fits && !x.text.contains("\t") { 1u64 } else { std.num.max((cells(x.text) + fits - 1) / fits, 1) }
+        starts.push(next)
+    }
+    Rows { fits, starts: move starts }
+}
+/// How far the lines of the open file can go to the right. Wrapped ones never do.
+fn App.diff_aside(a: App, d: Repo, view_w: f32) -> f32 { if a.prefs.wrap { 0.0 } else { d.most_aside(a.cell_w, view_w) } }
+/// Wraps long lines, or stops that. The line at the top of the open change stays there.
+fn App.wrap_lines(mut a: App) {
+    a.menu = .None
+    let group = a.areas[a.at].focused
+    let shown: Option<u64> = if a.areas[a.at].current() is .Some(view) && view is .Diff { repo } { a.shown_ix(repo) } else { .None }
+    let place: Option<Scrolled> = match a.scroll_id(group) { .Some(id) => a.scroll_at(id), .None => .None }
+    let view_w: f32 = match shown { .Some(n) => lines_w(a.repos[n], a.rect_of(group).w), .None => 0.0 }
+    let top: u64 = if shown is .Some(n) && place is .Some(x) { a.diff_rows(a.repos[n], view_w).at((std.num.max(x.top - 6.0, 0.0) / DIFF_LINE).to_u64()) } else { 0 }
+    a.prefs = Prefs { wrap: !a.prefs.wrap, ..a.prefs.clone() }
+    for d in mut a.repos { d.aside = 0.0 }
+    a.todo.push(.SavePrefs)
+    if shown is .Some(n) && place is .Some(x) && !a.repos[n].files_on { a.todo.push(.Scroll { hop: .Show { y: 6.0 + a.diff_rows(a.repos[n], view_w).start(top).to_f32() * DIFF_LINE, h: std.num.max(x.view - 24.0, DIFF_LINE) } }) }
 }
 
 /// How far the longest line of the open file goes on past the right edge.
@@ -682,6 +778,20 @@ fn first_letters(s: str, most: u64) -> str {
     let n: u64 = 0
     for i in 0..s.len() { if s.is_char_boundary(i) { if n == most { return s[0..i].clone() }; n += 1 } }
     s.clone()
+}
+
+/// Leaves only the first `n` letters of a line that is already coloured.
+fn keep_letters(mut l: Line, n: u64) {
+    let left = n
+    let runs: Vec<Run> = []
+    for r in l.runs {
+        if left == 0 { break }
+        let all = letters(r.text)
+        if all <= left { left -= all; runs.push(r.clone()); continue }
+        runs.push(Run { text: first_letters(r.text, left), ..r.clone() })
+        left = 0
+    }
+    l.runs = move runs
 }
 
 /// Takes the first `n` letters off a line that is already coloured.
@@ -769,13 +879,14 @@ fn inside_rows(a: App, mut v: ui.View<Msg>, workspace: str, w: f32) {
     v.col("inside", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 0.0 } }) { mut v =>
         if rows.is_empty() { v.row("none", ui.Box { w: .Fill, h: px(48.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => say(mut v, "t", "Nothing here yet", T2) } }
         for x in rows {
-            press(mut v, "row-${x.id}", "${x.name}, Folder", ui.Style { radius: 7.0, hover_bg: .Some(tone(HOVER)) }, ui.Box { w: .Fill, h: px(36.0), gap: MARK_GAP, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }, false, .Some(.Pick { id: x.id.clone() })) { mut v =>
+            press(mut v, "row-${x.id}", "${x.name}, Folder${if x.private { ", private" } else { "" }}", ui.Style { radius: 7.0, hover_bg: .Some(tone(HOVER)) }, ui.Box { w: .Fill, h: px(36.0), gap: MARK_GAP, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }, false, .Some(.Pick { id: x.id.clone() })) { mut v =>
                 let n = a.count_in(x.id)
                 let word = if n == 0 { "Empty" } else { counted(n, "item", "items") }
                 let waits = a.waits_in(x.id)
                 let end = text_w(mut v, word, 12.0) + (if waits { 7.0 + MARK_GAP } else { 0.0 })
                 draw_mark(mut v, a, "mark", thing_mark("folder", ""))
-                line(mut v, "n", x.name, w - 26.0 - end - MARK_W - MARK_GAP * 2.0)
+                line(mut v, "n", x.name, w - 26.0 - end - MARK_W - MARK_GAP * 2.0 - (if x.private { LOCK_W + MARK_GAP } else { 0.0 }))
+                if x.private { icon(mut v, a, "private", "lock-simple", LOCK_W, EDGE) }
                 v.space()
                 if waits { dot(mut v, "waits") }
                 say(mut v, "w", word, EDGE, 12.0)
@@ -1127,14 +1238,15 @@ fn doc_bar(mut v: ui.View<Msg>, u: Unit, locked: bool, ways: bool, lang: str) {
 
 /// Two ways to look at the same thing, side by side. `first` is whether the first one shows.
 fn two_ways(mut v: ui.View<Msg>, key: str, one: (str, Msg), two: (str, Msg), first: bool) { ways(mut v, key, [(one.0.clone(), one.1.clone(), first), (two.0.clone(), two.1.clone(), !first)]) }
-/// What `n` of them take besides their words.
-fn ways_gaps(n: u64) -> f32 { n.to_f32() * 22.0 + 2.0 }
-fn ways(mut v: ui.View<Msg>, key: str, all: Vec<(str, Msg, bool)>) {
+/// The space on both sides of the word of one, and what `n` of them take besides their words.
+const WAY_PAD: f32 = 20.0
+fn ways_gaps(n: u64) -> f32 { n.to_f32() * (WAY_PAD + 2.0) + 2.0 }
+fn ways(mut v: ui.View<Msg>, key: str, all: Vec<(str, Msg, bool)>, pad: f32 = WAY_PAD) {
     let back = v.style(ui.Style { radius: 8.0, bg: .Some(tone(BAND)), pad: ui.Insets.all(2.0) })
     v.row(key, ui.Box { style: back, w: .Hug, h: px(28.0), gap: 2.0 }) { mut v =>
         for way in all {
             let on = way.2
-            let w = text_w(mut v, way.0, 12.0, SANS_MEDIUM) + 20.0
+            let w = text_w(mut v, way.0, 12.0, SANS_MEDIUM) + pad
             press(mut v, way.0, way.0, ui.Style { radius: 6.0, bg: if on { .Some(tone(FILL2)) } else { .None }, hover_bg: .Some(tone(if on { FILL2 } else { SEL })) }, ui.Box { w: px(w), h: .Fill, align: .Center, justify: .Center }, on, .Some(way.1.clone())) { mut v => say(mut v, "t", way.0, if on { T1 } else { T2 }, 12.0, SANS_MEDIUM) }
         }
     }
@@ -1424,7 +1536,7 @@ pub fn draw_share(a: App, mut v: ui.View<Msg>) {
         v.rect("out", ui.Box { w: .Fill, h: .Fill })
         v.on_click(.Share { target: "" })
         v.col("mid", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-            let st = v.style(ui.Style { radius: 14.0, border_w: 1.0, border: .Some(tone(RIM)), bg: .Some(tone(POP)), pad: ui.Insets.all(18.0), overlay: true, shadow_blur: 40.0, shadow_dy: 12.0, shadow_alpha: 0.5 })
+            let st = v.style(ui.Style { radius: 14.0, border_w: 1.0, border: .Some(tone(MODAL_RIM)), bg: .Some(tone(POP)), pad: ui.Insets.all(18.0), overlay: true, shadow_blur: 40.0, shadow_dy: 12.0, shadow_alpha: 0.5 })
             v.col("card", ui.Box { style: st, w: px(560.0), h: .Hug }) { mut v =>
                 // In here, because an open overlay turns off the keys of what is behind it.
                 v.key(.Escape, ui.Mods {}, .Share { target: "" })
@@ -1561,7 +1673,7 @@ fn shortcuts(a: App, mut v: ui.View<Msg>) {
         let d = a.repos[n]
         let repo = d.dir.clone()
         let room = a.rect_of(a.areas[a.at].focused).w
-        let most = d.most_aside(a.cell_w, lines_w(d, room))
+        let most = a.diff_aside(d, lines_w(d, room))
         for (key, by) in [(ui.KeyIn.Left, -80.0f32), (ui.KeyIn.Right, 80.0f32)] { v.key(key, ui.Mods {}, .Aside { repo: repo.clone(), to: std.num.clamp(std.num.min(d.aside, most) + by, 0.0, most) }) }
     }
 }

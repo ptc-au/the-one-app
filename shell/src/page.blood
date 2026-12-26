@@ -457,10 +457,20 @@ fn Sheet.work(mut s: Sheet, from: Thread, a: u64, b: u64, r: Reading) {
     if open { for x in all { s.step(from.id, from.turns[a + x.0], x.1, INDENT, r, 2.0) } }
 }
 
+/// What a command line tool ran and what it said that was for, when it was given those as JSON. Else both are empty.
+pub fn Tool.ran(t: Tool) -> (str, str) {
+    if (t.kind != "command" && lower(t.name) != "bash") || !t.input.trim().starts_with("{") { return ("", "") }
+    let v = try { std.json.Value.parse(t.input)? } catch { _ => return ("", "") }
+    // Some give the words of a command one by one.
+    let words = text_at(v, "command")
+    if words.is_empty() { words = std.text.join(words_at(v, "command"), " ") }
+    (words.trim_end().clone(), text_at(v, "description").trim().clone())
+}
+
 /// What a step did. The start of some JSON says nothing, so then it is the name of the tool.
 pub fn step_title(t: Tool) -> str {
     if t.kind == "agent" { let what = first_line(t.title); return if what.is_empty() { "Helper" } else if lower(what).contains("helper:") { what } else { "Helper: $what" } }
-    for text in [t.title.clone(), t.input.clone()] {
+    for text in [t.title.clone(), t.ran().0, t.input.clone()] {
         let first = first_line(text)
         if !first.is_empty() && !first.starts_with("{") && !first.starts_with("[") { return first }
     }
@@ -484,7 +494,7 @@ fn tool_word(t: Tool) -> str {
     match t.kind { "command" => "Bash", "read" => "Read", "edit" => if low == "write" { "Write" } else { "Edit" }, _ => if own.trim().is_empty() { "a tool" } else { capital(own.replace("_", " ")) } }
 }
 
-/// One tool, which opens to exactly what it was given and what came back.
+/// One tool, which opens to what it was given and what came back.
 fn Sheet.step(mut s: Sheet, thread: str, turn: Turn, t: Tool, x: f32, r: Reading, gap: f32) {
     let key = "tool:${turn.id}"
     let w = s.page.w - x
@@ -494,14 +504,18 @@ fn Sheet.step(mut s: Sheet, thread: str, turn: Turn, t: Tool, x: f32, r: Reading
     let failed = t.status != "stopped" && (match t.code { .Some(c) => c != 0, .None => false })
     let title = step_title(t)
     // The path and the change below say it better than the raw request of an edit.
-    let input = if t.files.is_empty() && t.input.trim() != title { t.input.clone() } else { "" }
-    let leaf = input.is_empty() && t.files.is_empty() && !failed && t.output.trim().is_empty() && !t.omitted
+    let (command, about) = t.ran()
+    let given = if command.is_empty() { t.input.clone() } else { command }
+    let input = if t.files.is_empty() && given.trim() != title { given } else { "" }
+    if about == title { about = "" }
+    let leaf = input.is_empty() && about.is_empty() && t.files.is_empty() && !failed && t.output.trim().is_empty() && !t.omitted
     let open = !leaf && r.open.contains(key)
     let took = if t.status != "denied" && turn.at > 0 && t.ended_at >= turn.at + 2000 { lasted(t.ended_at - turn.at) } else { "" }
     s.add(key, .Fold { open, leaf, title, note: took, status: t.status.clone(), failed: 0, added, removed, mono: t.kind == "command", verb: step_verb(t) }, x, w, FOLD_H, [], gap)
     if !open { return }
     let left = x + INDENT
     let room = s.page.w - left
+    if !about.is_empty() { s.add(key, .Label { text: about, mono: false, added: 0, removed: 0 }, left, room, 22.0, [], 4.0) }
     if !input.is_empty() { s.panel(r.widths, key, plain_output(input), left, room, 4.0) }
     for f in t.files {
         s.add(key, .Label { text: f.path.clone(), mono: true, added: f.added, removed: f.removed }, left, room, 24.0, [], 6.0)

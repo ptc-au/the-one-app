@@ -316,7 +316,8 @@ for _ in range(5):  # two that start at once can pick the same number, and then 
     x11.kill()
     x11.wait()
     time.sleep(1)
-env = {**os.environ, "DISPLAY": display, "VK_ICD_FILENAMES": LVP, "VK_DRIVER_FILES": LVP, "ONE_DATA_DIR": TMP,
+# Opening the Code tab fetches, and that must never reach the real remote of the repo these tests are in.
+env = {**os.environ, "GIT_ALLOW_PROTOCOL": "file", "DISPLAY": display, "VK_ICD_FILENAMES": LVP, "VK_DRIVER_FILES": LVP, "ONE_DATA_DIR": TMP,
        "ONE_BROWSER_SIDECAR": SIDECAR, "ONE_SERVER_URL": f"http://127.0.0.1:{core.server_port}", "SHELL": "/bin/bash", "ONE_SOURCE_DIR": str(REPO)}
 env.pop("WAYLAND_DISPLAY", None)
 env["ONE_SERVER_TOKEN"] = env["ONE_TOKEN"] = "for-core-only"
@@ -625,7 +626,6 @@ try:
 
     def pane_menu(right, n, top=0, split=True):
         """Row `n` of the menu of a pane that ends at `right`."""
-        if split: click(right - 90, top + STRIP // 2)
         click(*((right - 42, top + STRIP // 2) if split else (right - 20, HEAD // 2)))
         shot(f"menu-{right}-{top}-{n}")
         key(*["Down"] * (n + 1), "Return")

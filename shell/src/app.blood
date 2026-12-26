@@ -114,9 +114,13 @@ pub enum Msg {
     Commit { repo: str, push: bool }
     /// Gets what the other side has.
     Pull { repo: str }
+    /// Looks what the other side has.
+    Fetch { repo: str }
     /// How far to the right the lines of a change are scrolled, and the thumb that does it.
     Aside { repo: str, to: f32 }
     DragAside { repo: str, most: f32, step: f32, ev: ui.DragEvent }
+    /// Turns wrapping of the long lines of a change on or off.
+    WrapLines
     /// The open document of a checkout shows laid out, or as its text.
     CodePreview { repo: str, on: bool }
     /// How many letters of every line in a code editor are out of sight, and its thumb being moved. That starts at `now`.
@@ -357,6 +361,8 @@ fn code_key(repo: str) -> str { "code:$repo" }
 @derive(Eq) pub struct Prefs { driver: str = "claude-code", mode: str = "full-access"
     /// The models at the top of the picker, each as `star_key` names it.
     favorites: Vec<str> = []
+    /// Long lines of a change go on below, and not to the right.
+    wrap: bool = false
 }
 
 /// How the last thread of a workspace was set up. The next one starts the same way. An empty part is the usual one.
@@ -618,6 +624,9 @@ pub struct Repo { dir: str, branch: str = "", branches: Vec<str> = [], files: Ve
     remote_url: str = "", default_branch: str = "", has_upstream: bool = false
     /// The picked lines of the open file.
     lines: Option<Pick> = .None
+    /// A fetch is on its way, and `fetch_asked` whether the person asked for it. `fetch_due` is whether the tab was opened and
+    /// didn't fetch yet, and `pull_next` whether a pull waits for the fetch.
+    fetching: bool = false, fetch_asked: bool = false, fetch_due: bool = true, pull_next: bool = false
 }
 /// A folder that is typed on the page of a computer, and what is wrong with it.
 pub struct NewFolder { device: str = "", path: str = "", problem: str = "" }
@@ -630,9 +639,9 @@ pub struct DiffRow { mark: u8, line: u64, text: str }
 
 /// `New` has what can open beside a pane, `Tab` the menu of one tab, `Thread` the drivers for a new thread in `workspace`, and
 /// `Row` the menu of a thread in the rail, `Archived` that of something in the archive, `Workspace` that of a workspace in the rail, `Thing` that of a Thing and `Role` what one person in Share may do, both
-/// for what `about` names. `Files` has the changed files of the checkout `about`, and `Branch` its branches. `Spaces` has all the Spaces when they don't fit in the switcher, and `Loose` is for a row that is no Thing. `Message` is for the part `about` of a chat. The others are the pickers under a message box and in Settings.
+/// for what `about` names. `Files` has the changed files of the checkout `about`, `Views` the ways to look at it, and `Branch` its branches. `Spaces` has all the Spaces when they don't fit in the switcher, and `Loose` is for a row that is no Thing. `Message` is for the part `about` of a chat. The others are the pickers under a message box and in Settings.
 /// `Picks` has what doesn't fit under the message box, from the button numbered `tab` on.
-@derive(Copy, Eq, Show) pub enum MenuKind { New, Tab, Thread, Row, Model, Effort, Mode, Device, UsualDriver, UsualMode, NewRole, Role, Thing, NewThing, Folder, Files, Branch, Message, Archived, Workspace, Picks, Spaces, Loose, GroupPeople }
+@derive(Copy, Eq, Show) pub enum MenuKind { New, Tab, Thread, Row, Model, Effort, Mode, Device, UsualDriver, UsualMode, NewRole, Role, Thing, NewThing, Folder, Files, Views, Branch, Message, Archived, Workspace, Picks, Spaces, Loose, GroupPeople }
 /// It opens at `x`, right under the pane's tab bar unless it has a `y`. With `up`, it ends at `y` instead.
 @derive(Eq) pub struct Menu { kind: MenuKind, group: u64, tab: u64 = 0, x: f32 = 0.0, y: Option<f32> = .None, up: bool = false, workspace: str = "", thread: str = "", about: str = "" }
 
@@ -722,6 +731,8 @@ pub struct App {
     /// Whether that was given by hand, with `--repo`. `folders` says which folders of threads are on this computer.
     has_repo: bool = false
     folders: Vec<(str, bool)> = []
+    /// When each checkout was last fetched, also after its tab closed.
+    fetched: Vec<(str, u64)> = []
     /// The files that an @ can name, by folder.
     listings: Vec<Listing> = []
     attaching: Option<Attaching> = .None
@@ -1818,7 +1829,7 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .CodeFiles { repo, on } => a.show_files(repo, on)
         .CodeLog { repo } => a.show_log(repo)
         .OpenCommit { repo, sha } => a.open_commit(repo, sha)
-        .DiffIn { repo, group, ev } => { if ev.kind is .Down { .. } { a.areas[a.at].focus(group) }; a.diff_input(repo, ev) }
+        .DiffIn { repo, group, ev } => { if ev.kind is .Down { .. } { a.areas[a.at].focus(group) }; a.diff_input(repo, group, ev) }
         .FoldDir { repo, path } => if a.repo_ix(repo) is .Some(n) { if a.repos[n].open.contains(path) { a.repos[n].open.retain({ x => x != path }) } else { a.repos[n].open.push(move path) } }
         .OpenFile { repo, path } => a.open_file(repo, path)
         .Code { repo, ev } => a.edit(.Code { repo }, move ev, mut cmds)
@@ -1843,8 +1854,10 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.repos[n].pulling = true
             a.repos[n].problem = ""
             a.repos[n].note = ""
-            a.ask_repo(n, .Pull)
+            // Two at once would get in each other's way.
+            if a.repos[n].fetching { a.repos[n].pull_next = true } else { a.ask_repo(n, .Pull) }
         }
+        .Fetch { repo } => { a.menu = .None; if a.repo_ix(repo) is .Some(n) { a.fetch(n, false) } }
         .Push { repo } => if a.repo_ix(repo) is .Some(n) && a.repos[n].ahead > 0 && !a.repos[n].pushing && !a.repos[n].pulling && !a.repos[n].committing {
             a.repos[n].pushing = true
             a.repos[n].problem = ""
@@ -1852,6 +1865,7 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.ask_repo(n, .Push)
         }
         .Aside { repo, to } => if a.repo_ix(repo) is .Some(n) { a.repos[n].aside = to }
+        .WrapLines => a.wrap_lines()
         .DragAside { repo, most, step, ev } => if a.repo_ix(repo) is .Some(n) {
             if ev.kind is .Start { a.grip = [std.num.min(a.repos[n].aside, most)] }
             if ev.kind is .Move && !a.grip.is_empty() { a.repos[n].aside = std.num.clamp(a.grip[0] + ev.dx * step, 0.0, most) }
@@ -2934,18 +2948,26 @@ pub fn parent_label(path: str) -> str {
     "${file_name(path[0..path.len() - name.len() - 1].clone())}/$name"
 }
 
+/// As much of the end of a file's folder as tells it from the other changed files of the same name. Empty when none has it.
+pub fn folder_apart(files: Vec<FileDiff>, i: u64) -> str {
+    let name = file_name(files[i].path)
+    let mine = files[i].path.split("/")
+    let need: u64 = 0
+    // Not every one of thousands is looked at, for this is done while drawing.
+    for j in 0..std.num.min(files.len(), 1000) {
+        if j == i || !files[j].path.ends_with(name) || file_name(files[j].path) != name { continue }
+        let other = files[j].path.split("/")
+        let n: u64 = 1
+        while n + 1 < mine.len() && n < other.len() && mine[mine.len() - 1 - n] == other[other.len() - 1 - n] { n += 1 }
+        need = std.num.max(need, n)
+    }
+    let last = mine.len() - 1
+    std.text.join(mine[last - std.num.min(need, last)..last].to_vec(), "/")
+}
 /// The file's name, with its folder when another changed file has the same name.
 pub fn file_label(files: Vec<FileDiff>, i: u64) -> str {
-    let name = file_name(files[i].path)
-    for j in 0..files.len() {
-        if j != i && file_name(files[j].path) == name {
-            let path = files[i].path
-            if path.len() <= name.len() + 1 { return name }
-            let dir: view str = path[0..path.len() - name.len() - 1]
-            return "${file_name(dir.to_owned())}/$name"
-        }
-    }
-    name
+    let folder = folder_apart(files, i)
+    if folder.is_empty() { file_name(files[i].path) } else { "$folder/${file_name(files[i].path)}" }
 }
 
 pub fn file_name(path: str) -> str {

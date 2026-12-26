@@ -53,7 +53,9 @@ pub const CHAT_W: f32 = 752.0
 pub const HEAD_H: f32 = 40.0
 pub const STRIP_H: f32 = 32.0
 /// How dark the window gets behind every dialog.
-pub const SCRIM: f32 = 0.72
+pub const SCRIM: f32 = 0.82
+/// Around a dialog and the palette, so that their edge is clear on a dark window.
+pub const MODAL_RIM: u32 = 0x404040
 pub const TOOL_H: f32 = 40.0
 pub const EDIT_PAD: f32 = 12.0
 pub const EDIT_LINE: f32 = 19.0
@@ -294,11 +296,11 @@ pub fn draw_tip(a: App, mut v: ui.View<Msg>) {
 }
 
 /// `keys` is the letter of its shortcut.
-pub fn icon_button(mut v: ui.View<Msg>, a: App, key: str, name: str, label: str, on: bool, move msg: Msg, side: f32 = 28.0, size: f32 = 16.0, menu: Option<Menu> = .None, keys: str = "") {
+pub fn icon_button(mut v: ui.View<Msg>, a: App, key: str, name: str, label: str, on: bool, move msg: Msg, side: f32 = 28.0, size: f32 = 16.0, menu: Option<Menu> = .None, keys: str = "", rgb: u32 = T2) {
     let tip = if keys.is_empty() { label.clone() } else { "$label  ${a.keys(keys)}" }
     let shown = a.tip == tip
     let look = ui.Style { radius: 7.0, bg: if on { .Some(tone(SEL)) } else { .None }, hover_bg: .Some(tone(SEL)) }
-    press(mut v, key, label, look, ui.Box { w: px(side), h: px(side), align: .Center, justify: .Center }, on, .Some(move msg), { mut v => icon(mut v, a, "i", name, size) }, .None, menu, .Some((tip, shown)))
+    press(mut v, key, label, look, ui.Box { w: px(side), h: px(side), align: .Center, justify: .Center }, on, .Some(move msg), { mut v => icon(mut v, a, "i", name, size, rgb) }, .None, menu, .Some((tip, shown)))
 }
 
 @derive(Copy, Eq) pub enum Weight { Main, Plain, Danger }
@@ -432,7 +434,7 @@ pub fn icon_pairs() -> Vec<(str, u32)> {
     out.push(("arrow-up", BG))
     out.push(("check", BG))
     out.push(("warning", BAD))
-    for name in ["arrow-clockwise", "arrow-down", "arrow-left", "arrow-right", "arrow-up", "caret-down", "check", "copy", "dots-three", "gear-six", "magnifying-glass", "pencil-simple", "plus", "sidebar-simple", "trash", "x"] { out.push((name.clone(), T2)) }
+    for name in ["arrow-clockwise", "arrow-down", "arrow-left", "arrow-right", "arrow-u-down-left", "arrow-up", "caret-down", "check", "copy", "dots-three", "gear-six", "magnifying-glass", "pencil-simple", "plus", "sidebar-simple", "trash", "x"] { out.push((name.clone(), T2)) }
     for name in ["arrow-down", "check", "caret-right", "plus"] { out.push((name.clone(), T1)) }
     out.push(("star", STAR))
     out.push(("star", FILL3))
@@ -441,7 +443,8 @@ pub fn icon_pairs() -> Vec<(str, u32)> {
     out.push(("caret-right", T2))
     for name in ["file", "file-text"] { out.push((name.clone(), T2)) }
     for name in ["browser", "git-branch", "laptop", "desktop-tower", "square-split-horizontal", "terminal-window"] { out.push((name.clone(), T2)) }
-    for name in ["archive", "lock-simple"] { out.push((name.clone(), EDGE)) }
+    // The dimmed ones are in the header of a pane that isn't used.
+    for name in ["archive", "code", "dots-three", "lock-simple", "terminal-window"] { out.push((name.clone(), EDGE)) }
     out.push(("archive", T2))
     out.push(("arrow-left", FILL3))
     out.push(("arrow-right", FILL3))

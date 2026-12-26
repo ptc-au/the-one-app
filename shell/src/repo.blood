@@ -15,6 +15,8 @@ pub struct RepoAsk { repo: str, what: RepoWhat }
     Push
     /// Gets what the other side has, and puts it together with what is here.
     Pull
+    /// Only looks what the other side has. A `quiet` one was asked for by nobody, so it never asks for a password.
+    Fetch { quiet: bool }
     /// Puts files back to how they were at the last commit. One that is new since then goes away.
     Discard { paths: Vec<str> }
     Switch { branch: str }
@@ -52,16 +54,23 @@ pub fn far_repo(thread: str) -> str { "$FAR$thread" }
 /// The thread whose folder this is, when that is on another computer.
 pub fn far_thread(repo: str) -> str { if repo.starts_with(FAR) { repo[FAR.len()..repo.len()].clone() } else { "" } }
 
+/// What a file says that isn't there any more.
+const DELETED: str = "This file was deleted"
 /// New files shown at most, and the biggest one that is read.
 const NEW_MAX: u64 = 200
 const FILE_BYTES: u64 = 400_000
 /// A commit can run checks first, and sending it off takes as long as the network does.
 const COMMIT_NS: u64 = 120_000_000_000
+/// A fetch that nobody asked for gives up sooner.
+const QUIET_NS: u64 = 20_000_000_000
 
 /// Runs git in `dir`: whether it worked, what it said, and what it complained about. What git starts can't read the
 /// tokens of the Shell, and nothing waits for a password nobody sees being asked for.
-fn run_git(dir: str, args: Vec<str>, ns: u64 = 5_000_000_000) -> (bool, str, str) needs { std.sys.Process } {
-    let all: Vec<str> = ["-u", "ONE_SERVER_TOKEN", "-u", "ONE_TOKEN", "GIT_TERMINAL_PROMPT=0", "git", "-C", dir.clone()]
+fn run_git(dir: str, args: Vec<str>, ns: u64 = 5_000_000_000, quiet: bool = false) -> (bool, str, str) needs { std.sys.Process } {
+    let all: Vec<str> = ["-u", "ONE_SERVER_TOKEN", "-u", "ONE_TOKEN", "GIT_TERMINAL_PROMPT=0"]
+    // Neither does a window come up for one.
+    if quiet { for x in ["GIT_ASKPASS=true", "SSH_ASKPASS_REQUIRE=never", "GCM_INTERACTIVE=never"] { all.push(x.clone()) } }
+    for x in ["git", "-C", dir.clone()] { all.push(x.clone()) }
     for x in args { all.push(x.clone()) }
     let cmd = std.sys.Command { program: "/usr/bin/env", args: move all, cwd: "", stdout: .Capture, stderr: .Capture, timeout_ns: ns }
     try {
@@ -101,7 +110,7 @@ pub fn do_repo(move ask: RepoAsk) -> RepoSaid needs { std.sys.Process, std.sys.F
         .Files => RepoSaid { paths: files_of(root), branch: branch_of(root), ..none }
         .Read { path } => {
             let text = try { std.sys.Fs.read_regular_bounded_nofollow("$root/$path", FILE_BYTES)?.to_str()? } catch {
-                std.sys.IoError { .. } => return RepoSaid { problem: if is_there("$root/$path") { "This file is too large to open here" } else { "This file was deleted" }, ..none }
+                std.sys.IoError { .. } => return RepoSaid { problem: if is_there("$root/$path") { "This file is too large to open here" } else { DELETED }, ..none }
                 std.Malformed { .. } => "\0"
             }
             if text.contains("\0") { RepoSaid { problem: "This file isn't text", ..none } } else { RepoSaid { text, ..none } }
@@ -156,6 +165,7 @@ pub fn do_repo(move ask: RepoAsk) -> RepoSaid needs { std.sys.Process, std.sys.F
         }
         .Push => { let bad = push_out(root); RepoSaid { problem: if bad.is_empty() { "" } else { "Not pushed. $bad" }, ..none } }
         .Pull => { let bad = pull_in(root); RepoSaid { problem: if bad.is_empty() { "" } else { "Not pulled. $bad" }, ..none } }
+        .Fetch { quiet } => { let (ok, _, why) = run_git(root, ["fetch", "--quiet"], if quiet { QUIET_NS } else { COMMIT_NS }, quiet); RepoSaid { problem: if ok { "" } else { "Not fetched. ${if why.trim().is_empty() { "The remote didn't answer." } else { why.trim() }}" }, ..none } }
         .Commit { message, push, only } => {
             let what: Vec<str> = ["--literal-pathspecs", "commit", "--message=$message"]
             if only.is_empty() {

@@ -171,6 +171,32 @@ test "a pull puts this branch's commits on top of the remote's, and leaves every
     }
 }
 
+test "a fetch finds what's new on the remote and changes no files" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, one.core.crypto.Sodium } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (d, app) = (repo_device(tmp.path())?, "${tmp.path()}/code/app")
+        let w = Work.new()
+        defer Work.stop(move w)
+        let done: str = "{\"ok\":true,\"branch\":\"main\"}"
+
+        assert w.run_request(d, ask_repo("repo.push", app, "")?)? == done
+        sh(tmp.path(), "git clone -q hub.git other && cd other && git -c user.name=Lee -c user.email=lee@example.com commit -q --allow-empty -m theirs && git push -q")?
+        assert distance(mut w, d, app)? == "0 0 true"
+        sh(app, "git rev-parse HEAD > ../../before && git status --porcelain >> ../../before")?
+        assert w.run_request(d, ask_repo("repo.fetch", app, "")?)? == done
+        assert distance(mut w, d, app)? == "0 1 true"
+        sh(app, "(git rev-parse HEAD; git status --porcelain) | cmp - ../../before && ! test -e ran")?
+
+        sh(tmp.path(), "mv hub.git away.git")?
+        assert !refusal(try w.run_request(d, ask_repo("repo.fetch", app, "")?)).starts_with("it ran")
+        assert distance(mut w, d, app)? == "0 1 true"
+        sh(app, "git remote remove origin")?
+        assert refusal(try w.run_request(d, ask_repo("repo.fetch", app, "")?)) == "This repo has no remote to fetch from."
+    }
+}
+
 /// What `repo.changes` says of the branch: ahead, behind and whether it has an upstream.
 priv fn distance(mut w: Work, d: Device, cwd: str) -> str needs { Hands } fails { Failure } {
     let said = parse_json(w.run_request(d, ask_repo("repo.changes", cwd, "")?)?, "changes")?

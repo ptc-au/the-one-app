@@ -362,7 +362,7 @@ test "only a thread's readers look in its repo, and only the device's owner chan
                 assert get(look(chat, "commits"), lee).status == 404 && get(look(chat, "branch_diff"), lee).status == 404 && get(look(chat, "commit&sha=${sha}"), lee).status == 404
                 for bad in ["", "HEAD", "abc", "--output=x", "0123456;id", "0123456..89abcde", "0123456%20-p", "0123456%0A", "${sha}${sha}", "0123456^"] { assert get(look(chat, "commit&sha=${bad}"), owner).status == 400 }
                 assert get(look(chat, "nope"), owner).status == 400 && get(look(link, "files"), owner).status >= 400
-                for (action, more) in [("repo.commit", "\"message\":\"m\",\"push\":true"), ("repo.write", "\"path\":\"a\",\"text\":\"x\""), ("repo.discard", "\"path\":\"a\""), ("repo.checkout", "\"branch\":\"main\""), ("repo.pull", "\"x\":1"), ("worktree.remove", "\"x\":1")] {
+                for (action, more) in [("repo.commit", "\"message\":\"m\",\"push\":true"), ("repo.write", "\"path\":\"a\",\"text\":\"x\""), ("repo.discard", "\"path\":\"a\""), ("repo.checkout", "\"branch\":\"main\""), ("repo.fetch", "\"x\":1"), ("repo.pull", "\"x\":1"), ("worktree.remove", "\"x\":1")] {
                     assert act(sam, action, chat, more).status == 403
                     assert act(lee, action, chat, more).status == 404
                     assert act(agent_in(owner, chat), action, chat, more).status == 403
@@ -421,6 +421,7 @@ priv fn play_repo(port: u16, owner: str, sam: str, d: TestDevice, ptc: str, chat
     out.push(told(with_device(port, owner, d, owner, "POST", "/api/shell/action", action_body("repo.push", chat, "\"x\":1"), "\"ok\":true,\"result\":{\"ok\":true,\"branch\":\"main\"}")))
     out.push(told(with_device(port, owner, d, owner, "POST", "/api/shell/action", action_body("repo.push", chat, "\"x\":1"), "\"ok\":false,\"error\":\"Remote has newer commits. Pull first.\"")))
     out.push(told(with_device(port, owner, d, owner, "POST", "/api/shell/action", action_body("repo.pull", chat, "\"x\":1"), "\"ok\":true,\"result\":{\"ok\":true,\"branch\":\"main\"}")))
+    out.push(told(with_device(port, owner, d, owner, "POST", "/api/shell/action", action_body("repo.fetch", chat, "\"x\":1"), "\"ok\":true,\"result\":{\"ok\":true,\"branch\":\"main\"}")))
     out.push(told(with_device(port, owner, d, owner, "POST", "/api/shell/action", action_body("device.allow_folder", d.id, "\"path\":\"/w\""), "\"ok\":true,\"result\":{\"ok\":true,\"folder\":\"/w\"}")))
     let (made, asked) = with_device(port, owner, d, owner, "POST", "/api/shell/action", action_body("thread.new", ptc, "\"title\":\"Fix login\",\"cwd\":\"/w\",\"worktree\":true"), "\"ok\":true,\"result\":{\"ok\":true,\"cwd\":\"/trees/x\",\"branch\":\"one/x\"}")
     let args = object_of(raw_at(asked, "args", "{}"))
@@ -495,6 +496,7 @@ test "a thread's repo, a new worktree and an allowed folder go through its devic
             "200 {\"ok\":true,\"branch\":\"main\"} < repo.push {\"cwd\":\"/w\"}",
             "400 {\"ok\":false,\"error\":\"Remote has newer commits. Pull first.\"} < repo.push {\"cwd\":\"/w\"}",
             "200 {\"ok\":true,\"branch\":\"main\"} < repo.pull {\"cwd\":\"/w\"}",
+            "200 {\"ok\":true,\"branch\":\"main\"} < repo.fetch {\"cwd\":\"/w\"}",
             "200 {\"ok\":true,\"folder\":\"/w\"} < policy.allow_folder {\"path\":\"/w\"}",
             "200 repo.worktree /w true true",
             "/trees/x one/x",
