@@ -46,7 +46,7 @@ fn App.lay_pages(mut a: App) {
     for (thread, w, _) in want {
         if a.page(thread, w) is .Some(_) { continue }
         let .Some(i) = a.world.thread_ix(thread) else { continue }
-        let page = lay_thread(a.world.threads[i], w, rev, Reading { open: a.opened.clone(), full: a.full.clone(), widths: a.widths.clone(), halted: a.halted.clone(), alone: a.world.devices.is_empty(), card: a.asked_now(thread), can_allow: a.world.is_owner, me: a.world.user.clone(), told: a.told.clone() })
+        let page = lay_thread(a.world.threads[i], w, rev, Reading { open: a.opened.clone(), full: a.full.clone(), widths: a.widths.clone(), halted: a.halted.clone(), alone: !a.world.has_computer(), card: a.asked_now(thread), can_allow: a.world.is_owner, me: a.world.user.clone(), told: a.told.clone() })
         a.pages.push(move page)
     }
     // What was said in an archived thread is only there to read: nothing in it runs, waits or can be tried again.
@@ -73,6 +73,9 @@ pub fn App.is_live(a: App) -> bool {
     false
 }
 
+/// Whether an agent works in any thread, also in one that isn't on screen.
+pub fn App.is_working(a: App) -> bool { a.world.threads.any({ s => s.is_running() }) }
+
 /// Whether a terminal is on screen.
 pub fn App.has_term(a: App) -> bool { for (_, view) in a.areas[a.at].visible() { if view is .Terminal { .. } { return true } }; false }
 
@@ -84,7 +87,7 @@ pub fn App.scroll_id(a: App, group: u64) -> Option<ui.Id> {
         .Some(view) => match view {
             .Chat { .. } => .Some(id.child("chat").child("mid").child("turns"))
             .Archived { id: old } => if a.old_thread(old) is .Some(_) { .Some(id.child("old").child("turns")) } else { .None }
-            .Unit { .. } => .Some(id.child("edit").child("lines"))
+            .Unit { thing } => if a.is_machine(thing) { .None } else { .Some(id.child("edit").child("lines")) }
             .Diff { repo } => if a.repo_ix(repo) is .Some(n) { if a.repos[n].files_on { return if a.repos[n].loaded { .Some(id.child("body").child("edit").child("text").child("lines")) } else { .None } }; .Some(id.child("body").child("lines").child("code").child("diff-${a.repos[n].at}")) } else { .None }
             _ => .None
         }
@@ -100,7 +103,7 @@ pub fn App.other_scrolls(a: App) -> Vec<ui.Id> {
         let .Some(id) = a.areas[a.at].view_id(group) else { continue }
         match view {
             .Things { .. } => out.push(id.child("page").child("things"))
-            .Devices => out.push(id.child("page").child("devices"))
+            .Unit { thing } => if a.is_machine(thing) { out.push(id.child("page").child("device")) }
             .Settings => out.push(id.child("page").child("settings"))
             .Diff { .. } => out.push(id.child("body").child("list").child("rows"))
             _ => ()
@@ -126,7 +129,7 @@ pub fn App.box_of(a: App, group: u64) -> Option<ui.Id> {
         .Some(view) => match view {
             // A secret that is asked for is what the keyboard is for, until the person picks the message box.
             .Chat { thread } => { if a.world.thread_ix(thread) is .Some(i) && !a.can_send(a.world.threads[i]) { return .None }; let foot = id.child("chat").child("foot"); .Some(if a.wants_secret(thread) && a.keys != foot.child("composer").child("say") { foot.child("ask").child("field") } else { foot.child("composer").child("say") }) }
-            .Unit { thing } => if a.shows_preview(thing) { .None } else { .Some(id.child("edit").child("lines").child("in")) }
+            .Unit { thing } => if a.shows_preview(thing) || a.is_machine(thing) { .None } else { .Some(id.child("edit").child("lines").child("in")) }
             .Web { key } => if a.web_ix(key) is .Some(i) && !a.web[i].typing { .Some(id.child("page")) } else { a.address_id(group) }
             .BloodUi { .. } => .Some(id.child("page"))
             .Terminal { .. } => .Some(id.child("term"))
@@ -213,13 +216,14 @@ fn App.new_thread(mut a: App, workspace: str, driver: str, mut cmds: ui.Cmds<Msg
     a.focus_box(mut cmds)
     a.ask_fresh()
 }
-/// Gives a thread that has no folder yet the one this window was started for.
-pub fn App.fill_folder(mut a: App, thread: str) {
-    let .Some(i) = a.world.thread_ix(thread) else { return }
+/// Gives a thread that has no folder yet the one this window was started for, and says whether it did.
+pub fn App.fill_folder(mut a: App, thread: str) -> bool {
+    let .Some(i) = a.world.thread_ix(thread) else { return false }
     let s = a.world.threads[i]
-    if !a.has_repo || !a.dir.starts_with("/") || !s.cwd.is_empty() || !a.is_unused(s) || !(a.here.is_empty() || s.device == a.here || s.device.is_empty()) { return }
+    if !a.has_repo || !a.dir.starts_with("/") || !s.cwd.is_empty() || !a.is_unused(s) || !(a.here.is_empty() || s.device == a.here || s.device.is_empty()) { return false }
     let dir = a.dir.clone()
     a.configure(thread, "", "", "", "", dir)
+    true
 }
 const NEW_TITLE: str = "New thread"
 
@@ -689,6 +693,8 @@ fn App.allow_folder(mut a: App, thread: str) {
 fn App.folder_allowed(mut a: App, device: str, problem: str) {
     let .Some(n) = a.allowing.find_index({ x => x.0 == device }) else { a.notice = problem.clone(); return }
     let (_, thread) = a.allowing.remove(n) ?? return
+    // It was added on the page of the computer.
+    if thread.is_empty() { a.new_folder = NewFolder { device: device.clone(), path: if problem.is_empty() { "" } else { a.new_folder.path.clone() }, problem: problem.clone() }; return }
     if !problem.is_empty() { if a.chat_ix(thread) is .Some(c) { a.chats[c].problem = problem.clone() } else { a.notice = problem.clone() }; return }
     let .Some(i) = a.world.thread_ix(thread) else { return }
     a.world.threads[i].closed_folder = ""
@@ -730,6 +736,14 @@ pub fn App.answered(mut a: App, action: str, id: str, problem: str, made: str) {
     if !ok && (action == "thread.archive" || action == "thing.delete" || action == "workspace.delete") { a.undo = .None }
     if !ok && (action == "thread.unarchive" || action == "thing.restore") { a.goal = ""; a.undo = .None }
     if !ok && action == "thing.delete" && a.unit_ix(id) is .Some(u) { a.units[u].let_go = false }
+    if action == "thing.move" {
+        let n = a.moving.find_index({ x => x.0 == id })
+        let to = match n { .Some(i) => a.moving[i].1.clone(), .None => "" }
+        a.moving.retain({ x => x.0 != id })
+        if ok { a.say_done("Moved to ${a.place(to)}") } else { a.notice = problem.clone() }
+        return
+    }
+    if action == "grant.approve" || action == "grant.revoke" { if !ok { a.notice = problem.clone() }; return }
     if action == "device.allow_folder" { a.folder_allowed(id, problem); return }
     if action == "attach.folder" { a.folder_made(id, problem, made); return }
     if action == "file.read" { a.file_unread(id, problem); return }
@@ -1058,12 +1072,12 @@ fn App.configure(mut a: App, thread: str, driver: str, model: str, effort: str, 
 }
 
 /// Where a new thread starts: the first device that is online.
-fn App.first_device(a: App) -> str { for d in a.world.devices { if d.online { return d.id.clone() } }; "" }
+fn App.first_device(a: App) -> str { for d in a.world.computers() { if d.online { return d.id.clone() } }; "" }
 
 fn Offer.reason(o: Offer) -> str { if o.problem.is_empty() { "Not ready on this device" } else { o.problem.clone() } }
 
 /// Whether there is a turn to stop. Without a computer nothing runs, and what waits is taken back where it waits.
-pub fn App.can_stop(a: App, s: Thread) -> bool { s.is_running() && !a.world.devices.is_empty() }
+pub fn App.can_stop(a: App, s: Thread) -> bool { s.is_running() && a.world.has_computer() }
 
 /// What each driver offers on a device. Until Core says, the usual models of the ones the Shell knows.
 pub fn App.offers(a: App, device: str) -> Vec<Offer> {

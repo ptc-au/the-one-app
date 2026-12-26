@@ -9,7 +9,7 @@ pub fn alerts(was: str, snapshot: str) -> str {
     let w = try { World.read(std.json.Value.parse(snapshot) ?? std.json.Value.Null)? } catch { Failure { .. } => return "" }
     let before = std.json.Value.parse(was) ?? std.json.Value.Null
     let (seen, news): (Vec<str>, Vec<str>) = ([], [])
-    let badge = w.pending()
+    let badge = w.asking().len()
     for s in w.threads {
         if s.waiting() > 0 || s.status == "failed" { badge += 1 }
         let now = s.standing()

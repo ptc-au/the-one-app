@@ -8,7 +8,7 @@ struct Args {
     demo: bool = false, widgets: bool = false, bad: str = ""
 }
 
-const USAGE: str = "usage: one-shell [--widgets] [--demo] [--repo DIR] [--url URL] [--view home|things|unit|share|thread|web|code|devices|settings] [--size WxH] [--screenshot OUT.png]\n\nONE_SERVER_URL   Core, http://127.0.0.1:8780 by default\nONE_SERVER_TOKEN signs requests to Core\n"
+const USAGE: str = "usage: one-shell [--widgets] [--demo] [--repo DIR] [--url URL] [--view home|things|unit|share|thread|web|code|device|settings] [--size WxH] [--screenshot OUT.png]\n\nONE_SERVER_URL   Core, http://127.0.0.1:8780 by default\nONE_SERVER_TOKEN signs requests to Core\n"
 
 /// `words` has no program name in it.
 fn read_args(words: Vec<str>) -> Args {
@@ -56,7 +56,7 @@ fn App.look_at(mut a: App, args: Args) {
             a.wants_keys = true
         }
         "thread" => { let id = a.liveliest(); a.update(.PickThread { id }, mut cmds) }
-        "devices" => { for d in a.world.devices { if d.os == "macos" { a.device = d.id.clone() } }; a.update(.Show { view: .Devices }, mut cmds) }
+        "device" => { let id = ""; for t in a.world.things { if t.kind == DEVICE && (id.is_empty() || t.asks()) { id = t.id.clone() } }; if !id.is_empty() { a.update(.OpenThing { id }, mut cmds) } }
         "home" => { let id = a.world.front(); a.update(.Pick { id }, mut cmds) }
         "things" => { let workspace = a.workspace.clone(); a.update(.Pick { id: workspace }, mut cmds) }
         "settings" => a.update(.Show { view: .Settings }, mut cmds)
@@ -109,7 +109,6 @@ fn run(args: Args) -> u8
     if !args.demo { app.prefs = read_prefs() }
     // Only a window that is really used remembers what is open in it.
     let keeps = !args.demo && !args.widgets && args.shot.is_empty()
-    if keeps { app.kept = read_state(server) }
     app.home_dir = std.sys.Env.var("HOME") ?? ""
     let data = std.sys.Env.var("ONE_DATA_DIR") ?? ""
     if !data.is_empty() { app.token_path = "$data/owner.token" }
@@ -174,6 +173,8 @@ fn run(args: Args) -> u8
 const POLL_NS: u64 = 2_500_000_000
 /// While an agent on screen is working.
 const POLL_LIVE_NS: u64 = 200_000_000
+/// While one works in a thread that isn't on screen.
+const POLL_WORK_NS: u64 = 500_000_000
 /// How often to look whether this computer became a device.
 const HERE_NS: u64 = 10_000_000_000
 const SHOT_LIMIT_NS: u64 = 20_000_000_000
@@ -201,6 +202,8 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
     let posts: u64 = 0
     let core_said = args.demo
     let looked = false
+    // Whose open tabs and drafts these are has to be known before any of them come back.
+    let known = !keeps
     let ready = false
     let quiet: u64 = 0
     let badge: u64 = std.u64.MAX
@@ -225,7 +228,7 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
             sh.on_change { info => Msg.Resized { info } }
             let fast = shooting || s.busy || !s.pages().is_empty() || !s.blood_pages().is_empty() || !s.todo.is_empty() || s.wants_keys
             // Input and terminal output wake the window by themselves; the slow tick only keeps up with Core and git.
-            let pace: i64 = if fast { 33 } else if s.is_live() { 100 } else if s.has_term() { 500 } else { 1000 }
+            let pace: i64 = if fast { 33 } else if s.is_live() { 100 } else if s.has_term() || s.is_working() { 500 } else { 1000 }
             sh.every("tick-$pace", std.time.millis(pace), Msg.Tick)
             for fd in fds { sh.fd(fd, Msg.Tick) }
         },
@@ -273,6 +276,12 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
                         if take_snapshot(mut app, ans, mut etag) { changed = true }
                         continue
                     }
+                    if ans.job is .Me {
+                        core_waiting = false
+                        if posts > 0 { continue }
+                        if ans.status == 200 { known = true; core_at = 0; app.sign_on(app.server.clone(), person_in(ans.text)); app.kept = read_state(app.server, app.user_id); kept = "" } else if take_snapshot(mut app, ans, mut etag) { changed = true }
+                        continue
+                    }
                     if ans.job is .Favicon { thing, url, side } {
                         if app.favicon_said(thing, url, ans.status, !ans.pixels.is_empty()) {
                             let id = ui.ImageId.none()
@@ -286,7 +295,6 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
                     if ans.job is .SignOut {
                         if (ans.status >= 200 && ans.status < 300) || ans.status == 401 {
                             drop_token(app.server)
-                            if keeps { keep_state(app, mut kept) }
                             app.sign_off()
                             etag = ""
                         } else { app.notice = "Not signed out. ${refusal(ans.status, ans.text)}" }
@@ -299,14 +307,14 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
                         if ans.status == 200 {
                             etag = ""
                             core_at = 0
-                            if server != app.server {
-                                // The window still shows the other server, whose tabs come back when the person does.
-                                if app.link != .Connecting { if keeps { keep_state(app, mut kept) }; app.sign_off(); app.kept = "" }
-                                app.server = server.clone()
-                                // What was open there, because the ids are that server's.
-                                if keeps { app.kept = read_state(server) }
-                                if !save_server(server) { app.notice = "The server's address could not be saved on this computer. You will need it again next time." }
-                            }
+                            let is_other = server != app.server
+                            let was = app.user_id.clone()
+                            // What the one before had open is theirs.
+                            if keeps && app.link != .Connecting { keep_state(app, mut kept) }
+                            app.sign_on(server, person_in(ans.text))
+                            if keeps && (is_other || app.user_id != was) { app.kept = read_state(server, app.user_id); kept = "" }
+                            known = true
+                            if is_other && !save_server(server) { app.notice = "The server's address could not be saved on this computer. You will need it again next time." }
                         }
                         if app.took_token(ans.status, ans.text) && !save_token(app.server, token) { app.notice = "You are signed in, but the token could not be saved on this computer. You will need it again next time." }
                     }
@@ -346,10 +354,10 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
         // A thread that comes on screen needs its messages now.
         if app.here.is_empty() && now - here_at >= HERE_NS { here_at = now; app.here = enrolled_id(device_dir()) }
         if app.active_thread() != active { active = app.active_thread(); etag = ""; core_at = 0 }
-        if !args.demo && !app.signed_out && !core_waiting && posts == 0 && (core_at == 0 || now - core_at >= (if app.is_live() && app.link == .Live { POLL_LIVE_NS } else { POLL_NS })) {
+        if !args.demo && !app.signed_out && !core_waiting && posts == 0 && (core_at == 0 || now - core_at >= (if app.is_live() && app.link == .Live { POLL_LIVE_NS } else if app.is_working() { POLL_WORK_NS } else { POLL_NS })) {
             core_at = now
             core_waiting = true
-            match jobs.try_send(.Snapshot { etag: etag.clone(), active: active.clone(), offset: utc_offset() }) { .Ok(_) => (), .Err(_) => core_waiting = false }
+            match jobs.try_send(if known { .Snapshot { etag: etag.clone(), active: active.clone(), offset: utc_offset() } } else { .Me }) { .Ok(_) => (), .Err(_) => core_waiting = false }
         }
 
         if app.link == .Live || app.link == .Demo { app.fetch_command() }
@@ -375,7 +383,7 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
                         app.answered(action, id, "", match action {
                             "thread.new" => app.world.threads[app.world.threads.len() - 1].id.clone(), "workspace.new" => app.world.workspaces[app.world.workspaces.len() - 1].id.clone()
                             "thing.new" => app.world.things[app.world.things.len() - 1].id.clone(), "share.invite" => "demo-invite", "member.signin_link" => "${app.server}/signin?code=demo"
-                            "auth.connect-code" => if id == TO_CONNECT { "one device --server ${app.server} --code demo" } else { "${app.server}/signin?code=demo" }, _ => ""
+                            "auth.connect-code" => if id == TO_CONNECT { "one device --server ${app.server} --code demo --allow-shell-prompts" } else { "${app.server}/signin?code=demo" }, _ => ""
                         })
                         app.settle()
                     }
@@ -385,7 +393,12 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
                 .Repo { ask } => if far_thread(ask.repo).is_empty() { match repos.try_send(move ask) { _ => () } } else if app.link == .Live { match far_jobs.try_send(.Repo { ask: move ask }) { _ => () } } else { app.repo_said(RepoSaid { repo: ask.repo.clone(), what: ask.what.clone(), problem: if app.link == .Demo { "This thread works on another computer" } else { "There is no connection to the server." } }) }
                 .Whole { thread, message } => if app.link == .Live { match jobs.try_send(.Whole { thread, message }) { .Ok(_) => (), .Err(_) => app.notice = "The server is busy. Try again." } }
                 .Retry => { core_at = 0; etag = "" }
-                .SignOut => match jobs.try_send(.SignOut) { .Ok(_) => (), .Err(_) => app.notice = "The server is busy. Try again." }
+                .CloseFolder { device, path } => {
+                    let ok = app.link == .Demo || close_folder(device_dir(), path)
+                    if ok { app.world.close_folder(device, path) } else { app.new_folder = NewFolder { device, problem: "It could not be removed from the settings of this computer" } }
+                }
+                // What is open is written down now, because nothing of it is left once Core ended the token.
+                .SignOut => { if keeps && app.link != .Connecting { keep_state(app, mut kept) }; match jobs.try_send(.SignOut) { .Ok(_) => (), .Err(_) => app.notice = "The server is busy. Try again." } }
                 .UseToken { server, token } => {
                     if token.is_empty() { token = read_token(server) }
                     if token.is_empty() { let _ = app.took_token(NO_TOKEN, ""); continue }
@@ -570,6 +583,7 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
 
         let waiting: u64 = 0
         for s in app.world.threads { if needs_you(s) { waiting += 1 } }
+        for t in app.world.things { if app.world.waits(t) { waiting += 1 } }
         if waiting != badge && !shooting {
             badge = waiting
             try { ui.desktop.set_dock_badge(if waiting == 0 { .None } else { .Some("$waiting") })? } catch { _ => () }
@@ -974,6 +988,23 @@ fn prefs_path() -> (str, str) needs { std.sys.Env } {
     ("$config/one-shell", "$config/one-shell/settings.json")
 }
 
+/// `policy.json` of `one device`: where agents may work, and more programs that may run.
+@derive(std.Json) struct PolicyFile { roots: Vec<str>, programs: Vec<one.core.device_link.AllowedProgram>, thread_roots: Vec<str> = [] }
+/// The same file without one of its folders.
+pub fn without_folder(text: str, path: str) -> str fails { Failure } {
+    let p = std.json.decode<PolicyFile>(text) catch { _ => fail Failure { message: "policy.json is damaged" } }
+    std.json.encode(PolicyFile { roots: [x.clone() for x in p.roots if x != path], thread_roots: [x.clone() for x in p.thread_roots if x != path], ..p })
+}
+
+/// Closes a folder to agents on this computer, as people do by hand in policy.json. `one device` sees that by itself.
+fn close_folder(dir: str, path: str) -> bool needs { std.sys.Fs, std.os.Libc } {
+    try {
+        let text = without_folder(std.sys.Fs.read_text("$dir/policy.json")?, path)?
+        std.os.replace_file("$dir/policy.json", std.bytes.of_str(text), .Synced)?
+        true
+    } catch { _ => false }
+}
+
 /// Where a picture that was pasted is kept, so that an agent can open it.
 fn attach_dir() -> str needs { std.sys.Env } { "${prefs_path().0}/attachments" }
 
@@ -996,8 +1027,8 @@ fn device_dir() -> str needs { std.sys.Env, std.sys.Fs } {
     "${shares[0]}/one-v2-device"
 }
 
-/// Where this computer keeps what was open. Each server has its own, because the ids are its.
-fn state_path(server: str) -> str needs { std.sys.Env } { "${prefs_path().0}/open-${server_word(server)}.json" }
+/// Where this computer keeps what a person had open. Each has their own, so nobody ever gets the drafts of someone else.
+fn state_path(server: str, user: str) -> str needs { std.sys.Env } { "${prefs_path().0}/open-${server_word(server)}-${server_word(user)}.json" }
 
 /// A server's address as part of a file's name.
 fn server_word(server: str) -> str {
@@ -1006,7 +1037,7 @@ fn server_word(server: str) -> str {
     name.to_str() ?? ""
 }
 
-fn read_state(server: str) -> str needs { std.sys.Env, std.sys.Fs } { try { std.sys.Fs.read_text(state_path(server))? } catch { _ => "" } }
+fn read_state(server: str, user: str) -> str needs { std.sys.Env, std.sys.Fs } { if user.is_empty() { return "" }; try { std.sys.Fs.read_text(state_path(server, user))? } catch { _ => "" } }
 
 /// The server to use: the one the Shell was started for, else the one that was last typed on the sign-in screen.
 fn chosen_server() -> str needs { std.sys.Env, std.sys.Fs } {
@@ -1047,9 +1078,11 @@ fn drop_token(server: str) needs { std.sys.Env, std.os.Libc } { std.os.unlink_qu
 
 /// Writes down what is open and half written, when that changed. A crash in the middle leaves the last one whole.
 fn keep_state(a: App, mut last: str) needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
+    // Without knowing whose it is, it could end up with someone else.
+    if a.user_id.is_empty() { return }
     let text = a.keep()
     if text == last { return }
-    let path = state_path(a.server)
+    let path = state_path(a.server, a.user_id)
     try {
         std.sys.Fs.make_dir_all(prefs_path().0)?
         std.os.replace_file(path, std.bytes.of_str(text), .Synced)?

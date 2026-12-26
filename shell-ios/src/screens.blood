@@ -1,4 +1,4 @@
-/// The frame around every page, and the smaller pages: one Thing, Devices and Settings.
+/// The frame around every page, and the smaller pages: one Thing, one computer, and Settings.
 namespace one.shell_ios
 
 pub fn draw(a: App, mut v: ui.View<Msg>) {
@@ -29,8 +29,7 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
                     .Workspace => workspace(a, mut v, id)
                     .Thread => if a.world.thread_ix(id) is .Some(i) { chat(a, mut v, a.world.threads[i]) }
                     .Thing => unit(a, mut v, id)
-                    .Devices => devices(a, mut v)
-                    .Device => device(a, mut v, id)
+                    .Connect => connect(a, mut v)
                     .Settings => settings(a, mut v)
                 }
             }
@@ -181,7 +180,7 @@ fn nothing_yet(a: App, mut v: ui.View<Msg>) {
     v.col("empty", ui.Box { w: .Fill, h: .Hug, gap: 14.0, align: .Center, pad: ui.Insets.xy(0.0, 60.0) }) { mut v =>
         if a.is_unsafe() { prose(mut v, "t", UNSAFE, a.w - SIDE * 2.0, T2); button(mut v, "set", "Change server", .Main, .Configure); return }
         // The button to sign in says so itself, and the top of every page but the first says "Offline".
-        if a.link != .SignIn && !(a.link == .Offline && a.here() != .Root) { say(mut v, "t", if a.server.is_empty() { "No server yet" } else if a.link == .Live { "No workspaces yet" } else { link_name(a.link) }, T2) }
+        if a.link != .SignIn && !(a.link == .Offline && a.here() != .Root) { say(mut v, "t", if a.server.is_empty() { "No server yet" } else if a.link == .Live { "No Spaces yet" } else { link_name(a.link) }, T2) }
         if a.link == .Live { new_workspace(a, mut v); return }
         if a.server.is_empty() { button(mut v, "set", "Sign in", .Main, .Configure) }
         else if a.link == .SignIn { button(mut v, "in", "Sign in", .Main, .Configure) }
@@ -189,13 +188,13 @@ fn nothing_yet(a: App, mut v: ui.View<Msg>) {
     }
 }
 
-/// What someone without any workspace can do.
+/// What someone without any Space can do.
 fn new_workspace(a: App, mut v: ui.View<Msg>) {
     let w = std.num.min(a.w - SIDE * 2.0, 320.0)
     let making = !a.doing("workspace").is_empty()
-    if a.typing == .Space || !a.space.is_empty() { field(a, mut v, "name", "Workspace name", a.space, w, .Space) }
-    button(mut v, "new", if making { "Creating…" } else if a.space.trim().is_empty() { "New workspace" } else { "Create workspace" }, .Main, .NewWorkspace, !making)
-    if a.here() == .Root { button(mut v, "devices", "Devices", .Plain, .Go { place: .Devices, id: "" }) }
+    if a.typing == .Space || !a.space.is_empty() { field(a, mut v, "name", "Space name", a.space, w, .Space) }
+    button(mut v, "new", if making { "Creating…" } else if a.space.trim().is_empty() { "New Space" } else { "Create Space" }, .Main, .NewWorkspace, !making)
+    if a.here() == .Root { button(mut v, "connect", "Connect a computer", .Plain, .Go { place: .Connect, id: "" }) }
 }
 
 /// A quiet line where a list would be.
@@ -211,6 +210,7 @@ fn section(mut v: ui.View<Msg>, key: str, name: str, room: f32) {
 fn unit(a: App, mut v: ui.View<Msg>, id: str) {
     let .Some(i) = a.world.thing_ix(id) else { return }
     let t = a.world.things[i]
+    if t.computer is .Some(d) { device(a, mut v, t, d); return }
     let note = a.pages.get_view("note")
     let kind = kind_label(t.kind)
     let about = a.pages.get_view("about")
@@ -239,7 +239,7 @@ fn unit(a: App, mut v: ui.View<Msg>, id: str) {
                 // On a Mac it is called one, which also says what to pick.
                 choice(a, mut v, .Device, if system == "macos" { "Mac" } else { "Device" }, w, a.doing("save/$id").is_empty() && !device_choices(a, system).is_empty(), if device_choices(a, system).is_empty() { "None yet" } else { "Choose" })
                 rule(mut v, "r1")
-                detail(mut v, "Status", if t.device.is_empty() { "Not set up" } else if a.world.device_ix(t.device) is .Some(d) && a.world.devices[d].online { "Online" } else { "Offline" }, w)
+                detail(mut v, "Status", if t.device.is_empty() { "Not set up" } else if a.world.is_online(t.device) { "Online" } else { "Offline" }, w)
             }
             for k in 0..rows.len() { if k > 0 || t.kind == "device-service" { rule(mut v, "f$k") }; detail(mut v, rows[k].0, rows[k].1, w) }
         }
@@ -253,7 +253,7 @@ fn App.facts_of(a: App, t: Thing) -> Vec<(str, str)> {
     for x in t.facts() { out.push(x.clone()) }
     if t.private { out.push(("Value", "Hidden")) }
     // One that says nothing about itself still belongs somewhere. What is mostly text is just empty then.
-    if out.is_empty() && !["file", "agents-md", "agent-skill", "device-service"].any({ k => k == t.kind }) { out.push(("Workspace", a.world.path(t.workspace))) }
+    if out.is_empty() && !["file", "agents-md", "agent-skill", "device-service"].any({ k => k == t.kind }) { out.push(("Space", a.world.path(t.workspace))) }
     out
 }
 
@@ -267,82 +267,74 @@ fn detail(mut v: ui.View<Msg>, name: str, value: str, w: f32) {
     v.row("detail-$name", ui.Box { w: .Fill, h: tall(v, 54.0), align: .Center }) { mut v => { say(mut v, "n", name, T1, BODY, ui.FACE_MEDIUM); v.space(); say(mut v, "v", value, T2) } }
 }
 
-// --- Devices ---
-
-/// How many devices wait to be let in.
-pub fn World.pending(w: World) -> u64 {
-    // One device can ask for more than one thing.
-    let who: Vec<str> = []
-    for g in w.grants { if g.status == "pending" && !who.contains(g.device) { who.push(g.device.clone()) } }
-    who.len()
-}
-
-/// The grant that lets a device in, which goes when the device is removed.
-fn way_in(a: App, d: Device) -> Option<str> {
-    for g in a.world.grants { if g.device == d.id && g.status == "active" && g.scope == "enroll" { return .Some(g.id.clone()) } }
-    .None
-}
-
-fn devices(a: App, mut v: ui.View<Msg>) {
-    let w = a.w - SIDE * 2.0
-    let blank = a.world.workspaces.is_empty() && a.link != .Live
-    nav_bar(a, mut v, "Devices", "", blank, 1.0) { mut _v => () }
-    v.scroll("devices", list_box(a)) { mut v =>
-        if blank { nothing_yet(a, mut v); return }
-        for g in a.world.grants { if g.status == "pending" { newcomer(a, mut v, g, w) } }
-        if a.world.devices.is_empty() { none_yet(mut v, "No devices yet") }
-        v.spacer("gap", px(1.0), px(8.0))
-        for d in a.world.devices {
-            // One that isn't in yet is above, with its buttons. One that is in can still ask for more.
-            if way_in(a, d) is .None && a.world.grants.any({ g => g.device == d.id && g.status == "pending" }) { continue }
-            let state = if d.online { "Online" } else { "Offline" }
-            list_row(mut v, "dev-${d.id}", d.name, state, 52.0, .Go { place: .Device, id: d.id.clone() }) { mut v =>
-                line(mut v, "n", d.name, w - 80.0)
-                v.space()
-                say(mut v, "s", state, if d.online { T2 } else { EDGE }, 14.0)
-            }
-        }
-    }
-}
-
-/// A device that asks to be let in. Its fingerprint is here, to compare before saying yes.
-fn newcomer(a: App, mut v: ui.View<Msg>, g: Grant, w: f32) {
-    v.col("grant-${g.id}", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: SIDE, top: 12.0, right: SIDE, bottom: 4.0 } }) { mut v =>
-        let st = ask_look(mut v)
-        v.col("card", ui.Box { style: st, w: .Fill, h: .Hug, gap: 14.0 }) { mut v =>
-            v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
-                line(mut v, "s", a.world.device_name(g.device), w - 34.0, T1, BODY, ui.FACE_SEMIBOLD)
-                line(mut v, "p", "Added by ${g.subject}", w - 34.0, T2, 14.0)
-            }
-            if a.world.device_ix(g.device) is .Some(i) {
-                prose(mut v, "check", FINGERPRINT_HINT, w - 34.0, T2, 14.0)
-                let well = v.style(ui.Style { radius: 10.0, bg: .Some(tone(BG)), pad: ui.Insets.all(12.0) })
-                v.col("well", ui.Box { style: well, w: .Fill, h: .Hug }) { mut v => prose(mut v, "f", a.world.devices[i].fingerprint, w - 58.0, T1, 12.0, ui.FACE_MONO) }
-            }
-            v.row("go", ui.Box { w: .Fill, h: button_h(v, BUTTON_H), gap: 8.0 }) { mut v =>
-                let doing = a.doing("grant/${g.id}")
-                wide_button(mut v, if doing == "grant.revoke" { "Declining…" } else { "Decline" }, .Plain, .Remove { grant: g.id.clone() }, doing.is_empty())
-                wide_button(mut v, if doing == "grant.approve" { "Approving…" } else { "Approve" }, .Main, .Approve { id: g.id.clone() }, doing.is_empty())
-            }
-        }
-    }
-}
+// --- Computers ---
 
 const FINGERPRINT_HINT: str = "Check that this fingerprint matches the device."
 
-fn device(a: App, mut v: ui.View<Msg>, id: str) {
-    let .Some(i) = a.world.device_ix(id) else { return }
-    let d = a.world.devices[i]
-    let w = a.w - SIDE * 2.0
-    nav_bar(a, mut v, d.name, "", false, 1.0) { mut _v => () }
-    v.scroll("device-${d.id}", page(a)) { mut v =>
-        fact(mut v, "Status", if d.online { "Online" } else { "Offline" }, w)
-        fact(mut v, "System", match d.os { "macos" => "macOS", "ios" => "iOS", "linux" => "Linux", "windows" => "Windows", _ => plain_words(d.os) }, w)
-        fact(mut v, "Fingerprint", d.fingerprint, w, ui.FACE_MONO)
-        v.spacer("gap", px(1.0), px(20.0))
-        if way_in(a, d) is .Some(grant) {
-            let on = a.doing("grant/$grant").is_empty()
-            button(mut v, "remove", if on { "Remove device" } else { "Removing…" }, .Danger, .Remove { grant }, on)
+fn system_name(os: str) -> str { match os { "macos" => "macOS", "ios" => "iOS", "linux" => "Linux", "windows" => "Windows", _ => plain_words(os) } }
+
+/// The page of a device Thing: how it does, what it is, and what its owner can do with it.
+fn device(a: App, mut v: ui.View<Msg>, t: Thing, d: Device) {
+    let doing = a.doing("grant/${d.id}")
+    let asks = a.world.asks(t)
+    nav_bar(a, mut v, t.name, a.world.path(t.workspace), false, 1.0) { mut _v => () }
+    v.scroll("device-${t.id}", page(a)) { mut v =>
+        let card = v.style(ui.Style { radius: CARD, bg: .Some(tone(BAND)), pad: ui.Insets.xy(CARD, 0.0) })
+        let w = a.w - (SIDE + CARD) * 2.0
+        v.spacer("top", px(1.0), px(12.0))
+        v.col("about", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v =>
+            detail(mut v, "Status", a.device_word(t, d), w)
+            for (name, value) in [("System", std.text.join([x.clone() for x in [system_name(d.os), d.arch.clone()] if !x.is_empty()], " · ")), ("Added by", if d.is_owner { "" } else { d.owner.clone() }), ("Agents", std.text.join([driver_label(x) for x in d.drivers], ", "))] {
+                if !value.is_empty() { rule(mut v, "r-$name"); detail(mut v, name, value, w) }
+            }
+            if !asks && !d.fingerprint.is_empty() { rule(mut v, "r-print"); fact(mut v, "Fingerprint", d.fingerprint, w, ui.FACE_MONO) }
+        }
+        if asks {
+            v.spacer("ask-gap", px(1.0), px(16.0))
+            let st = ask_look(mut v)
+            v.col("ask", ui.Box { style: st, w: .Fill, h: .Hug, gap: 14.0 }) { mut v =>
+                let room = a.w - (SIDE + ASK_PAD) * 2.0
+                prose(mut v, "check", FINGERPRINT_HINT, room, T2, 14.0)
+                let well = v.style(ui.Style { radius: 10.0, bg: .Some(tone(BG)), pad: ui.Insets.all(12.0) })
+                v.col("well", ui.Box { style: well, w: .Fill, h: .Hug }) { mut v => prose(mut v, "f", d.fingerprint, room - 24.0, T1, 12.0, ui.FACE_MONO) }
+                // Without one there is nothing to compare, so nobody can say yes to it here.
+                v.row("go", ui.Box { w: .Fill, h: button_h(v, BUTTON_H) }) { mut v => wide_button(mut v, if doing == "grant.approve" { "Approving…" } else { "Approve" }, .Main, .Approve { device: d.id.clone() }, doing.is_empty() && !d.fingerprint.is_empty()) }
+            }
+        }
+        if !d.folders.is_empty() {
+            section(mut v, "allowed", "Allowed folders", w)
+            v.col("folders", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v =>
+                for i in 0..d.folders.len() { if i > 0 { rule(mut v, "r$i") }; v.col("folder-$i", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 14.0) }) { mut v => prose(mut v, "p", d.folders[i], w, T1, 15.0) } }
+            }
+        }
+        // A role where it is doesn't give a say over it.
+        if !a.world.has_say(d) { return }
+        v.spacer("end-gap", px(1.0), px(16.0))
+        v.col("end", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v =>
+            if a.can_move(t.id) { choice(a, mut v, .Workspace, "Move to…", w, a.doing("move/${t.id}").is_empty(), "Nowhere yet"); rule(mut v, "r") }
+            if doing == "grant.revoke" { detail(mut v, "Revoking…", "", w) } else { card_row(mut v, "revoke", "Revoke", .Revoke { device: d.id.clone() }, BAD) }
+        }
+    }
+}
+
+/// The command that adds a computer. After that the computer asks to be let in, under "Needs you".
+fn App.connect_command(a: App) -> str { if a.world.connect_hint.is_empty() { "one login --server ${a.server} && one device --server ${a.server}" } else { a.world.connect_hint.clone() } }
+
+fn connect(a: App, mut v: ui.View<Msg>) {
+    let blank = a.world.workspaces.is_empty() && a.link != .Live
+    nav_bar(a, mut v, "Connect a computer", "", blank, 1.0) { mut _v => () }
+    v.scroll("connect", page(a)) { mut v =>
+        if blank { nothing_yet(a, mut v); return }
+        let w = a.w - SIDE * 2.0
+        v.spacer("top", px(1.0), px(12.0))
+        prose(mut v, "how", "Run this in a terminal on that computer.", w, T2)
+        v.spacer("gap", px(1.0), px(12.0))
+        let well = v.style(ui.Style { radius: CARD, bg: .Some(tone(BAND)), pad: ui.Insets.all(CARD) })
+        v.col("well", ui.Box { style: well, w: .Fill, h: .Hug }) { mut v => prose(mut v, "command", a.connect_command(), w - CARD * 2.0, T1, 14.0, ui.FACE_MONO) }
+        v.spacer("go-gap", px(1.0), px(16.0))
+        v.row("go", ui.Box { w: .Fill, h: button_h(v, BUTTON_H), gap: 8.0 }) { mut v =>
+            wide_button(mut v, "Share", .Plain, .ShareText { text: a.connect_command() })
+            wide_button(mut v, "Copy", .Main, .CopyText { text: a.connect_command() })
         }
     }
 }
@@ -371,6 +363,10 @@ fn settings(a: App, mut v: ui.View<Msg>) {
             rule(mut v, "r2")
             card_row(mut v, "set", if away { "Sign in" } else { "Change server" }, .Configure, T1, true)
             if !away && a.link != .Live { rule(mut v, "r3"); card_row(mut v, "again", "Reconnect", .Reconnect) }
+        }
+        if !away {
+            v.spacer("connect-gap", px(1.0), px(24.0))
+            v.col("computers", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v => card_row(mut v, "connect", "Connect a computer", .Go { place: .Connect, id: "" }, T1, true) }
         }
         section(mut v, "defaults", "New threads", w)
         v.col("picks", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v =>

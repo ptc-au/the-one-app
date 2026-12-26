@@ -127,13 +127,12 @@ test "something archived opens to read, and only Restore brings it back" {
     assert a.found("old link").any({ x => x.msg is .OpenArchived { id } && id == "old-gh" && x.note.starts_with("Archived") })
 }
 
-test "a right click on a workspace has its own menu, and + the agents" {
+test "a right click on a folder has its own menu, and + the agents" {
     let a = live_app()
-    send(mut a, .PickSpace { id: "ptc" })
     provide { ui.WindowHost } { host_press(mut a, in_rail("ws-one").child("open"), 1 << ui.engine.BUTTON_SHIFT) }
     let .Some(m) = a.menu.clone() else { assert false; return }
     let .Some(p) = a.areas[a.at].pane(m.group) else { assert false; return }
-    assert m.kind == .Workspace && [x.label.clone() for x in menu_rows(a, m, p)] == ["Open", "New thread", "New Thing", "Rename", "Share", "New sub-workspace", "Archive"]
+    assert m.kind == .Workspace && [x.label.clone() for x in menu_rows(a, m, p)] == ["Open", "New thread", "New Thing", "Rename", "Share", "New folder", "Move to…", "Archive"]
     a.menu = .None
     provide { ui.WindowHost } { host_press(mut a, in_rail("ws-one").child("end").child("new"), 0, .Some(in_rail("ws-one"))) }
     assert a.menu is .Some(x) && x.kind == .Thread
@@ -204,19 +203,14 @@ test "unsaved code can be saved before another file opens or its tab closes" {
 
 test "a device that waits says so and shows its fingerprint, and the command to add one has a code" {
     let a = live_app()
-    a.world.devices.push(Device { id: "new", name: "New Box", os: "linux", online: false, fingerprint: "AAAA BBBB" })
-    a.world.grants.push(Grant { id: "g9", device: "new", subject: "New Box", scope: "enroll", status: "pending" })
-    send(mut a, .Show { view: .Devices })
-    send(mut a, .PickDevice { id: "new" })
-    let page = page_in(a, "devices")
-    assert place_of(a, page.child("grants").child("key").child("f")) is .Some(_)
-    assert a.device_word(a.world.devices[2]) == ("Waiting for approval", BLUE) && a.device_word(a.world.devices[0]).0 == "Online"
+    send(mut a, .OpenThing { id: "mac-studio" })
+    assert place_of(a, device_in(a).child("ask").child("f")) is .Some(_)
     // One code at a time, a new one when it ends, and what always works while there is none.
     a.todo = []
     a.now = NOW
     a.fetch_command()
     assert a.todo.is_empty()
-    send(mut a, .ConnectHere)
+    send(mut a, .Connect { on: true })
     a.fetch_command()
     a.fetch_command()
     assert sent(a) == "{\"action\":\"auth.connect-code\",\"id\":\"command\"}\n" && a.connect_command() == (if a.world.connect_hint.is_empty() { "one device run" } else { a.world.connect_hint.clone() })

@@ -61,7 +61,7 @@ test "Agent Board in the search opens the board and not its workspace" {
     a.settle()
     let all = a.found("Agent Board")
     assert all[0].title == "Agent Board" && all[1].title == "Agent Board"
-    assert all[0].note == "Service · Agent Board" && all[1].note == "Workspace"
+    assert all[0].note == "Service · Agent Board" && all[1].note == "Folder in PTC"
     assert all[0].msg is .OpenThing { id } && id == "ab-app" && all[1].msg is .Pick { id: w } && w == "ab"
     // Its own widget and database aren't in the way, and nobody else's go missing.
     for x in a.found("") { assert !(x.msg is .OpenThing { id } && (id == "ab-widget" || id == "ab-data")) }
@@ -275,21 +275,65 @@ test "a token that can't be right is never sent" {
     }
 }
 
-test "signing out clears the window, and signing in brings the tabs and drafts back" {
+test "signing out clears the window, and only the same person gets their drafts back" {
     let a = live_app()
+    a.user_id = "u-andre"
     send(mut a, .PickThread { id: "s3" })
-    a.insert(.Draft { thread: "s3" }, "half")
+    a.insert(.Draft { thread: "s3" }, "a secret plan")
+    send(mut a, .OpenBeside { id: "skill" })
+    a.insert(.Toml { thing: "skill" }, "a secret line")
+    send(mut a, .PickThread { id: "s5" })
+    send(mut a, .Archive { thread: "s2" })
+    assert a.undo is .Some(_)
     let world = a.world.clone()
+    let own = a.keep()
     a.sign_off()
-    assert a.needs_token() && a.world.threads.is_empty() && a.chats.is_empty() && place_of(a, token_field()) is .Some(_)
-    assert a.took_token(200, "{}")
-    a.world = move world
-    let text = std.mem.take(mut a.kept)
-    a.areas = []
-    a.restore(text)
-    a.link = .Live
-    a.settle()
-    assert a.areas[a.at].owner == "s3" && chat_of(a, "s3").draft.text == "half"
+    assert a.needs_token() && a.world.threads.is_empty() && a.chats.is_empty() && a.units.is_empty() && a.undo is .None && a.cuts.is_empty() && a.kept.is_empty() && a.user_id.is_empty() && !a.keep().contains("secret")
+    assert place_of(a, token_field()) is .Some(_)
+    // Someone else on the same server has none of it, and the next one to sign in there after them does.
+    for (user, theirs, has) in [("u-sam", "", false), ("u-andre", own.clone(), true)] {
+        let b = App { ..a.clone() }
+        assert b.took_token(200, "{\"id\":\"$user\"}")
+        b.sign_on(b.server.clone(), user)
+        b.areas = []
+        b.at = 0
+        b.world = world.clone()
+        if !theirs.is_empty() { b.restore(theirs) }
+        b.link = .Live
+        b.settle()
+        assert b.keep().contains("a secret plan") == has && b.keep().contains("a secret line") == has
+        if has { assert chat_of(b, "s3").draft.text == "a secret plan" }
+    }
+}
+
+test "someone else who signs in while the first one is still there gets none of their work" {
+    let a = live_app()
+    a.sign_on(a.server.clone(), "u-andre")
+    send(mut a, .PickThread { id: "s3" })
+    a.insert(.Draft { thread: "s3" }, "a secret plan")
+    // The same person again keeps what is open.
+    a.sign_on(a.server.clone(), "u-andre")
+    assert a.keep().contains("a secret plan")
+    a.sign_on(a.server.clone(), "u-sam")
+    assert !a.keep().contains("a secret plan") && a.user_id == "u-sam" && a.chats.is_empty()
+}
+
+test "what was open is kept for each person of a server, and never without knowing who" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("one-shell")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("ONE_DATA_DIR", tmp.path())])?) } {
+            let a = live_app()
+            send(mut a, .PickThread { id: "s3" })
+            a.insert(.Draft { thread: "s3" }, "a secret plan")
+            let last = ""
+            keep_state(a, mut last)
+            assert last.is_empty()
+            a.user_id = "u-andre"
+            keep_state(a, mut last)
+            assert read_state(a.server, "u-andre").contains("a secret plan") && read_state(a.server, "u-sam").is_empty() && read_state(a.server, "").is_empty()
+        }
+    }
 }
 
 test "the token file is only for the person whose computer it is" {
@@ -319,7 +363,7 @@ test "saving instructions without a connected computer shows the way to connect 
     let go = id.child("problem").child("connect")
     assert place_of(a, go) is .Some(_)
     provide { ui.WindowHost } { host_press(mut a, go) }
-    assert a.areas[a.at].current() == .Some(.Devices) && a.opened.contains("add-device")
+    assert a.connecting
 }
 
 // --- What stays put ---
@@ -467,7 +511,7 @@ test "the server on the sign-in screen can be another one" {
 test "a notice stays inside the pane that has the focus" {
     let a = live_app()
     send(mut a, .PickThread { id: "s1" })
-    for view in [ViewRef.Settings, ViewRef.Devices] {
+    for view in [ViewRef.Settings, ViewRef.Unit { thing: "linux-box" }] {
         send(mut a, .Show { view: view.clone() })
         send(mut a, .SplitHere)
     }

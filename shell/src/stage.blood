@@ -20,7 +20,6 @@ fn view_name(a: App, view: ViewRef) -> str {
         .Terminal { id } => match a.world.thing_ix(id) { .Some(t) => a.world.things[t].name.clone(), .None => "Terminal" }
         .Things { workspace } => if a.world.workspaces.is_empty() { "Home" } else { a.place(workspace) }
         .Unit { thing } => a.unit_name(thing)
-        .Devices => "Devices"
         .Settings => "Settings"
     }
 }
@@ -53,11 +52,11 @@ fn view_mark(mut v: ui.View<Msg>, a: App, view: ViewRef) {
 /// The Thing that a tab shows, if it shows one.
 fn App.thing_of(a: App, view: ViewRef) -> str { match view { .Web { key } => match a.web_ix(key) { .Some(i) => a.thing_here(a.web[i]), .None => "" }, .BloodUi { key } => match a.blood_ix(key) { .Some(i) => a.blood[i].thing.clone(), .None => "" }, .Unit { thing } => thing.clone(), _ => "" } }
 fn mark_of(a: App, view: ViewRef) -> Mark {
-    if a.world.thing_ix(a.thing_of(view)) is .Some(i) { return thing_mark(a.world.things[i].kind, a.world.things[i].name, a.world.things[i].id) }
+    if a.world.thing_ix(a.thing_of(view)) is .Some(i) { return a.world.things[i].mark() }
     match view {
         .Chat { thread } => driver_mark(match a.world.thread_ix(thread) { .Some(i) => a.world.threads[i].driver.clone(), .None => "" })
-        .Web { .. } | .BloodUi { .. } => thing_mark("browser-profile", ""), .Diff { .. } => thing_mark("repo", ""), .Terminal { .. } => thing_mark("terminal", ""), .Things { .. } => WORKSPACE_MARK
-        .Unit { .. } => thing_mark("", ""), .Devices => Mark { name: "desktop-tower" }, .Settings => Mark { name: "gear-six" }
+        .Web { .. } | .BloodUi { .. } => thing_mark("browser-profile", ""), .Diff { .. } => thing_mark("repo", ""), .Terminal { .. } => thing_mark("terminal", ""), .Things { workspace } => if a.place_word(workspace) == "folder" { thing_mark("folder", "") } else { WORKSPACE_MARK }
+        .Unit { .. } => thing_mark("", ""), .Settings => Mark { name: "gear-six" }
         .Archived { id } => match a.gone(id) { .Some(x) => x.mark(), .None => Mark { name: "archive" } }
     }
 }
@@ -99,7 +98,7 @@ fn pane_head(a: App, mut v: ui.View<Msg>, p: Pane, r: Rect) {
             if toggle {
                 icon_button(mut v, a, "wide", "sidebar-simple", "Show sidebar", false, .Rail, 28.0, 16.0, .None, "B")
                 if alarm is .Some((word, rgb, thread)) {
-                    press(mut v, "alarm", word, ui.Style { radius: 7.0, hover_bg: .Some(tone(HOVER)) }, ui.Box { w: px(alarm_w - ALARM_GAP), h: px(26.0), align: .Center, justify: .Center }, false, if thread.is_empty() { .None } else { .Some(.PickThread { id: thread.clone() }) }) { mut v => say(mut v, "t", word, rgb, 12.0) }
+                    press(mut v, "alarm", word, ui.Style { radius: 7.0, hover_bg: .Some(tone(HOVER)) }, ui.Box { w: px(alarm_w - ALARM_GAP), h: px(26.0), align: .Center, justify: .Center }, false, if thread.is_empty() { .None } else { .Some(if a.world.thing_ix(thread) is .Some(_) { .OpenThing { id: thread.clone() } } else { .PickThread { id: thread.clone() } }) }) { mut v => say(mut v, "t", word, rgb, 12.0) }
                 }
             }
             let words = r.w >= WORDS_W
@@ -216,7 +215,6 @@ fn draw_view(a: App, mut v: ui.View<Msg>, p: Pane, r: Rect) {
         .Things { workspace } => v.stack("page", ui.Box { w: .Fill, h: .Fill }) { mut v => { things(a, mut v, p.id, workspace, w); bar_of(mut v, a, "things") } }
         .Unit { thing } => unit(a, mut v, thing, p.id, r)
         .Archived { id } => archived_page(a, mut v, id, p.id, r)
-        .Devices => v.stack("page", ui.Box { w: .Fill, h: .Fill }) { mut v => { devices(a, mut v, w); bar_of(mut v, a, "devices") } }
         .Settings => v.stack("page", ui.Box { w: .Fill, h: .Fill }) { mut v => { settings(a, mut v, w); bar_of(mut v, a, "settings") } }
     }
 }
@@ -701,12 +699,11 @@ fn things(a: App, mut v: ui.View<Msg>, group: u64, workspace: str, room: f32) {
                 if beside { make_buttons(mut v, a, group, workspace) }
             }
             if !beside { v.row("make", ui.Box { w: .Fill, h: px(38.0), align: .Center }) { mut v => make_buttons(mut v, a, group, workspace) } }
-            // Once, on Home, and not again on every page under it.
-            if a.world.devices.is_empty() && workspace == a.world.front() {
+            // Once, on Home, and not again on every page.
+            if workspace == a.world.front() && a.to_connect() is .Some((label, msg)) {
                 v.col("connect", ui.Box { w: .Fill, h: .Hug, gap: 10.0, pad: ui.Insets { left: 8.0, top: 18.0, right: 8.0, bottom: 6.0 } }) { mut v =>
                     say(mut v, "t", CONNECT, T1, 15.0, SANS_SEMIBOLD)
-                    command_row(mut v, a, "connect", a.connect_command(), w - 16.0)
-                    v.row("go", ui.Box { w: .Fill, h: .Hug }) { mut v => button(mut v, "devices", "Open Devices", .Plain, .Show { view: .Devices }) }
+                    v.row("go", ui.Box { w: .Fill, h: .Hug }) { mut v => button(mut v, "connect", label, .Main, msg.clone()) }
                 }
             }
             // What has a card needs no row as well.
@@ -730,32 +727,32 @@ fn things(a: App, mut v: ui.View<Msg>, group: u64, workspace: str, room: f32) {
     }
 }
 
-/// What shows once the last workspace is gone: a way to make one, and what can be brought back.
+/// What shows once the last Space is gone: a way to make one, and what can be brought back.
 fn no_workspaces(a: App, mut v: ui.View<Msg>, w: f32) {
     let n = a.put_away("").len()
     let open = a.archived_open.contains("")
     v.col("things", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 14.0 }) { mut v =>
-        say(mut v, "t", "No workspaces yet", T1, 20.0, DISPLAY)
+        say(mut v, "t", "No Spaces yet", T1, 20.0, DISPLAY)
         v.row("go", ui.Box { w: .Hug, h: .Hug, gap: 8.0 }) { mut v =>
-            button(mut v, "new", "+ New workspace", .Plain, .Name { kind: "workspace" })
+            button(mut v, "new", "+ New Space", .Plain, .Name { kind: SPACE })
             if n > 0 { quiet(mut v, "old", "Archived", .ShowArchived { workspace: "" }, open) }
         }
         if open && n > 0 { let wide = std.num.min(w, 460.0); v.stack("old", ui.Box { w: px(wide), h: px(std.num.min(n.to_f32() * 36.0, 288.0)) }) { mut v => { v.scroll("rows", ui.Box { w: .Fill, h: .Fill }) { mut v => put_away_rows(a, mut v, "", wide) }; bar_of(mut v, a, "rows") } } }
     }
 }
 
-/// The workspaces of a workspace that has nothing else to show.
+/// The folders of a Space that has nothing else to show.
 fn inside_rows(a: App, mut v: ui.View<Msg>, workspace: str, w: f32) {
     let rows = [x.clone() for x in a.world.workspaces if x.parent == workspace]
     v.col("inside", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 0.0 } }) { mut v =>
         if rows.is_empty() { v.row("none", ui.Box { w: .Fill, h: px(48.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => say(mut v, "t", "Nothing here yet", T2) } }
         for x in rows {
-            press(mut v, "row-${x.id}", "${x.name}, Workspace", ui.Style { radius: 7.0, hover_bg: .Some(tone(HOVER)) }, ui.Box { w: .Fill, h: px(36.0), gap: MARK_GAP, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }, false, .Some(.Pick { id: x.id.clone() })) { mut v =>
-                let end = text_w(mut v, "Workspace", 12.0)
-                draw_mark(mut v, a, "mark", WORKSPACE_MARK)
+            press(mut v, "row-${x.id}", "${x.name}, Folder", ui.Style { radius: 7.0, hover_bg: .Some(tone(HOVER)) }, ui.Box { w: .Fill, h: px(36.0), gap: MARK_GAP, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }, false, .Some(.Pick { id: x.id.clone() })) { mut v =>
+                let end = text_w(mut v, "Folder", 12.0)
+                draw_mark(mut v, a, "mark", thing_mark("folder", ""))
                 line(mut v, "n", x.name, w - 26.0 - end - MARK_W - MARK_GAP * 2.0)
                 v.space()
-                line(mut v, "w", "Workspace", end, EDGE, 12.0)
+                line(mut v, "w", "Folder", end, EDGE, 12.0)
             }
         }
     }
@@ -765,7 +762,8 @@ fn inside_rows(a: App, mut v: ui.View<Msg>, workspace: str, w: f32) {
 const CARD_MIN: f32 = 200.0
 const CARD_GAP: f32 = 12.0
 
-/// Something in the archive, by its id.
+/// What an archived workspace was: a folder in something else than Home, or else a Space.
+fn App.gone_word(a: App, x: Gone) -> str { if a.world.workspace_ix(x.workspace) is .Some(_) && x.workspace != a.world.home() && !a.world.is_top(x.workspace) { "Folder" } else { "Space" } }
 /// Whether something that was archived can be brought back from here.
 pub fn App.can_restore(a: App, id: str) -> bool { a.gone(id) is .Some(x) && (a.may_change(x.workspace) || a.world.workspace_ix(x.workspace) is .None) }
 pub fn App.gone(a: App, id: str) -> Option<Gone> { for x in a.put_away("") { if x.id == id { return .Some(x.clone()) } }; .None }
@@ -815,7 +813,7 @@ fn archived_page(a: App, mut v: ui.View<Msg>, id: str, group: u64, r: Rect) {
     let .Some(x) = a.gone(id) else { return }
     let w = r.w
     let can = a.may_change(x.workspace) || a.world.workspace_ix(x.workspace) is .None
-    let (kind, what) = match x.kind { "thread" => ("Thread with ${driver_label(x.driver)}", "This thread is archived"), "workspace" => ("Workspace", "This workspace is archived"), _ => (kind_label(x.kind), "This item is archived") }
+    let (kind, what) = match x.kind { "thread" => ("Thread with ${driver_label(x.driver)}", "This thread is archived"), "workspace" => (a.gone_word(x), "This ${lower(a.gone_word(x))} is archived".replace("space", "Space")), _ => (kind_label(x.kind), "This item is archived") }
     let st = v.style(ui.Style { bg: .Some(tone(BAND)), pad: ui.Insets.xy(14.0, 8.0) })
     v.row("banner", ui.Box { style: st, w: .Fill, h: .Hug, gap: 9.0, align: .Center }) { mut v =>
         icon(mut v, a, "i", "archive")
@@ -868,6 +866,11 @@ fn place_list(a: App, mut v: ui.View<Msg>, group: u64, key: str, title: str, wor
         for t in a.world.things {
             if t.workspace != workspace || skip.contains(t.id) { continue }
             // What it is always shows, because two can have the same name.
+            if t.machine is .Some(_) {
+                let (word, rgb) = t.state() ?? ("Online", EDGE)
+                place_row(mut v, a, t.id, t.name, word, rgb, .Some(t.clone()), WORKSPACE_MARK, .OpenThing { id: t.id.clone() }, Menu { kind: .Thing, group, about: t.id.clone() }, w)
+                continue
+            }
             let note = if t.device.is_empty() { kind_label(t.kind) } else { "${kind_label(t.kind)} on ${a.world.device_name(t.device)}" }
             place_row(mut v, a, t.id, t.name, note, EDGE, .Some(t.clone()), WORKSPACE_MARK, .OpenThing { id: t.id.clone() }, Menu { kind: .Thing, group, about: t.id.clone() }, w)
         }
@@ -918,6 +921,10 @@ pub const GONE_TEXT: str = "Archived. Restore to save."
 fn unit(a: App, mut v: ui.View<Msg>, thing: str, group: u64, r: Rect) {
     let .Some(n) = a.unit_ix(thing) else { return }
     let w = r.w
+    if a.world.thing_ix(thing) is .Some(i) && a.world.things[i].machine is .Some(m) {
+        v.stack("page", ui.Box { w: .Fill, h: .Fill }) { mut v => { device_page(a, mut v, a.world.things[i], m, group, w); bar_of(mut v, a, "device") } }
+        return
+    }
     let u = a.units[n]
     if u.gone {
         let st = v.style(ui.Style { bg: .Some(tone(BAND)), pad: ui.Insets.xy(14.0, 8.0) })
@@ -936,8 +943,9 @@ fn unit(a: App, mut v: ui.View<Msg>, thing: str, group: u64, r: Rect) {
             icon(mut v, a, "i", "warning", 16.0, BAD)
             let go = "Connect a computer"
             let end = if wants_device(u.problem) { button_w(mut v, go) + 9.0 } else { 0.0 }
-            v.col("text", ui.Box { w: .Fill, h: .Hug }) { mut v => prose(mut v, "t", u.problem, std.num.max(w - 56.0 - end, 60.0)) }
-            if end > 0.0 { button(mut v, "connect", go, .Plain, .ConnectHere) }
+            v.col("text", ui.Box { w: .Fill, h: .Hug }) { mut v => prose(mut v, "t", u.problem, std.num.max(w - 90.0 - end, 60.0)) }
+            if end > 0.0 { button(mut v, "connect", go, .Plain, .Connect { on: true }) }
+            icon_button(mut v, a, "x", "x", "Dismiss", false, .HideProblem { thing: thing.clone() }, 24.0, 12.0)
         }
     }
     if u.file && !u.ready {
@@ -1072,7 +1080,7 @@ fn doc_bar(mut v: ui.View<Msg>, u: Unit, locked: bool, ways: bool, lang: str) {
         let word = doc_word(u, locked)
         if !word.is_empty() { say(mut v, "state", word, T2, 12.0) }
         if u.is_dirty() && !locked && !u.gone && u.theirs is .None { button(mut v, "go", "Save", .Main, .SaveThing { thing: u.thing.clone() }) }
-        if u.file && !u.gone { quiet(mut v, "history", "History", .History { thing: u.thing.clone() }) }
+        if !u.gone { quiet(mut v, "history", "History", .History { thing: u.thing.clone() }) }
         if ways { two_ways(mut v, "way", ("Preview", .Preview { thing: u.thing.clone(), on: true }), (if locked { "Text" } else { "Edit" }, .Preview { thing: u.thing.clone(), on: false }), u.preview && !u.raw) }
     }
 }
@@ -1116,60 +1124,106 @@ fn toml_line(mut v: ui.View<Msg>, s: str) {
     code(mut v, "b", s[eq + 1..s.len()], T1, 12.0)
 }
 
-/// How a device is doing. One that nobody let in yet can't be online, so that isn't what is wrong with it.
-fn App.device_word(a: App, d: Device) -> (str, u32) { if d.online { ("Online", T2) } else if a.world.is_asked_for(d.id) { ("Waiting for approval", BLUE) } else { ("Offline", T2) } }
+/// A system the way people write it.
+pub fn system_name(os: str) -> str { match os { "macos" | "darwin" => "macOS", "linux" => "Linux", "windows" => "Windows", _ => os.clone() } }
 
-fn devices(a: App, mut v: ui.View<Msg>, room: f32) {
+/// The way to a computer for agents, while there is none: letting in the one that asks, or else connecting one.
+pub fn App.to_connect(a: App) -> Option<(str, Msg)> {
+    if a.world.has_computer() { return .None }
+    if a.world.asking() is .Some(i) { return .Some((if a.world.is_owner { "Approve device" } else { "Waiting for approval" }, .OpenThing { id: a.world.things[i].id.clone() })) }
+    .Some(("Connect a computer", .Connect { on: true }))
+}
+
+/// How far in everything on the page of a computer starts.
+const DEVICE_PAD: f32 = 8.0
+
+/// One computer: how it is doing, whether it gets in, what can work on it and where, and the way out.
+fn device_page(a: App, mut v: ui.View<Msg>, t: Thing, m: Machine, group: u64, room: f32) {
     let w = page_w(room)
-    v.scroll("devices", ui.Box { w: .Fill, h: .Fill, pad: middle(room, w, 18.0) }) { mut v =>
-        v.col("in", ui.Box { w: px(w), h: .Hug, gap: 12.0 }) { mut v =>
-            // Nothing above it, so that it starts where every other page does.
-            if a.world.devices.is_empty() { add_device(a, mut v, w); return }
-            // Side by side while their names fit, else one below the other.
-            let n = std.num.max(a.world.devices.len(), 1).to_f32()
-            let each = (w - 8.0 * (n - 1.0)) / n
-            let beside = each >= 170.0
-            let text = (if beside { each } else { w }) - 64.0 - 19.0 - 24.0
-            let box = ui.Box { w: .Fill, h: .Hug, gap: 8.0 }
-            let pick = if beside { v.open_row("pick", box) } else { v.open_col("pick", box) }
-            {
-                for d in a.world.devices {
-                    let on = d.id == a.device
-                    let (word, rgb) = a.device_word(d)
-                    let look = ui.Style { radius: 10.0, border_w: 1.0, border: .Some(tone(if on { T2 } else { RIM })), bg: .Some(tone(if on { SEL } else { RAIL })), hover_bg: .Some(tone(if on { SEL } else { HOVER })) }
-                    press(mut v, d.id, d.name, look, ui.Box { w: .Fill, h: px(57.0), gap: 12.0, align: .Center, pad: ui.Insets.xy(DEVICE_PAD, 0.0) }, on, .Some(.PickDevice { id: d.id.clone() })) { mut v =>
-                        icon(mut v, a, "i", device_icon(d.os))
-                        v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v => { line(mut v, "n", d.name, text, T1, 13.0, SANS_SEMIBOLD); line(mut v, "s", "$word${if a.is_here(d) { " · This device" } else { "" }}", text, rgb, 12.0) } }
-                        // Someone waits for an answer about this one.
-                        if a.world.is_asked_for(d.id) { dot(mut v, "ask") }
-                        if on { icon(mut v, a, "on", "check", 12.0, T1) }
-                    }
+    let inner = w - DEVICE_PAD * 2.0
+    let can = a.world.has_say(t.id)
+    let asks = t.asks()
+    v.scroll("device", ui.Box { w: .Fill, h: .Fill, pad: middle(room, w, 18.0) }) { mut v =>
+        v.col("in", ui.Box { w: px(w), h: .Hug }) { mut v =>
+            v.row("head", ui.Box { w: .Fill, h: px(30.0), gap: MARK_GAP + 2.0, align: .Center, pad: ui.Insets.xy(DEVICE_PAD, 0.0) }) { mut v => { draw_mark(mut v, a, "mark", t.mark()); line(mut v, "name", t.name, inner - MARK_W - MARK_GAP - 2.0, T1, 20.0, DISPLAY) } }
+            let (word, rgb) = match m.status { "pending" => ("Waiting for approval", BLUE), "revoked" => ("Revoked", EDGE), _ => if m.online { ("Online", ONLINE) } else { ("Offline", EDGE) } }
+            v.row("status", ui.Box { w: .Fill, h: px(26.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(DEVICE_PAD, 0.0) }) { mut v =>
+                say(mut v, "word", word, rgb, 13.0, SANS_MEDIUM)
+                let about = std.text.join([x.clone() for x in [system_name(m.os), m.arch.clone(), if a.here == t.id { "This computer" } else { "" }] if !x.is_empty()], " · ")
+                if !about.is_empty() { line(mut v, "about", "· $about", inner - 150.0, T2) }
+            }
+            // The key only matters while someone decides, so it is right above what they decide.
+            if asks {
+                let card = v.style(ui.Style { radius: 10.0, bg: .Some(tone(BAND)), pad: ui.Insets.all(14.0) })
+                v.spacer("above-ask", px(1.0), px(10.0))
+                v.col("ask", ui.Box { style: card, w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                    prose(mut v, "t", "Only approve it if that computer shows the same fingerprint:", w - 28.0, 13.0, SANS, T2)
+                    prose(mut v, "f", m.fingerprint, w - 28.0, 13.0, MONO)
+                    if a.world.is_owner { dialog_end(mut v) { mut v =>
+                        button(mut v, "no", "Decline", .Plain, .Revoke { id: t.id.clone() })
+                        button(mut v, "yes", "Approve", .Main, .Grant { id: t.id.clone(), allow: true })
+                    } } else { say(mut v, "wait", FOR_OWNER, EDGE, 12.0) }
                 }
             }
-            v.end(move pick)
-            if !a.device.is_empty() {
-                v.col("grants", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-                    v.row("cap", ui.Box { w: .Fill, h: px(26.0), align: .Center, pad: ui.Insets.xy(DEVICE_PAD, 0.0) }) { mut v => caption(mut v, "t", "Who can use ${a.world.device_name(a.device)}") }
-                    let any = false
-                    for g in a.world.grants { if g.device == a.device && g.status != "pending" { any = true; grant(mut v, a, g, w) } }
-                    // The key only matters while someone decides about the device, so it is right above what they decide.
-                    if a.world.is_asked_for(a.device) && a.world.devices.find({ d => d.id == a.device }) is .Some(d) && !d.fingerprint.is_empty() {
-                        v.col("key", ui.Box { w: .Fill, h: .Hug, gap: 2.0, pad: ui.Insets.xy(DEVICE_PAD, 6.0) }) { mut v => {
-                            prose(mut v, "t", "Only approve it if that computer shows the same fingerprint:", w - DEVICE_PAD * 2.0, 12.0, SANS, T2)
-                            prose(mut v, "f", d.fingerprint, w - DEVICE_PAD * 2.0, 12.5, MONO)
-                        } }
-                    }
-                    for g in a.world.grants { if g.device == a.device && g.status == "pending" { any = true; grant(mut v, a, g, w) } }
-                    if !any { v.row("none", ui.Box { w: .Fill, h: px(36.0), align: .Center, pad: ui.Insets.xy(DEVICE_PAD, 0.0) }) { mut v => say(mut v, "t", "Only you", T2) } }
+            if m.status == "active" {
+                heading(mut v, "agents", "Agents")
+                let offers = [o.clone() for o in a.world.catalog if o.device == t.id]
+                for d in m.drivers { if !offers.any({ o => o.driver == d }) { offers.push(Offer { device: t.id.clone(), driver: d.clone(), title: "", ready: true, problem: "", modes: [], models: [] }) } }
+                if offers.is_empty() { v.row("no-agents", ui.Box { w: .Fill, h: px(36.0), align: .Center, pad: ui.Insets.xy(DEVICE_PAD, 0.0) }) { mut v => say(mut v, "t", "None found on it", T2) } }
+                for o in offers { v.row("agent-${o.driver}", ui.Box { w: .Fill, h: px(32.0), gap: MARK_GAP, align: .Center, pad: ui.Insets.xy(DEVICE_PAD, 0.0) }) { mut v =>
+                    draw_mark(mut v, a, "mark", driver_mark(o.driver))
+                    say(mut v, "n", if o.title.is_empty() { driver_label(o.driver) } else { o.title }, if o.ready { T1 } else { T2 })
+                    v.space()
+                    if !o.ready { let why = o.reason(); line(mut v, "why", why, std.num.min(text_w(mut v, why, 12.0), inner * 0.6), EDGE, 12.0) }
+                } }
+                // Core only tells them to who has a say over the computer.
+                if can { device_folders(a, mut v, t, m, w) }
+            }
+            if can {
+                v.row("ends", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets { left: DEVICE_PAD, top: 24.0, right: DEVICE_PAD, bottom: 0.0 } }) { mut v =>
+                    button(mut v, "move", "Move to…", .Plain, .OpenHere { menu: Menu { kind: .Move, group, about: t.id.clone() } })
+                    if m.status == "active" { button(mut v, "revoke", "Revoke", .Danger, .Revoke { id: t.id.clone() }) }
                 }
             }
-            add_device(a, mut v, w)
         }
     }
 }
 
-/// How far in everything on the Devices page starts.
-const DEVICE_PAD: f32 = 14.0
+/// Where agents may work on a computer.
+fn device_folders(a: App, mut v: ui.View<Msg>, t: Thing, m: Machine, w: f32) {
+    // Only that computer itself can close a folder again.
+    let here = a.here == t.id || a.link == .Demo
+    heading(mut v, "folders", "Allowed folders")
+    for path in m.folders { v.row("folder-$path", ui.Box { w: .Fill, h: px(32.0), gap: MARK_GAP, align: .Center, pad: ui.Insets { left: DEVICE_PAD, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
+        draw_mark(mut v, a, "mark", thing_mark("folder", ""))
+        line(mut v, "p", if path == "~" { "~ (home folder)" } else { a.short_path(path) }, w - DEVICE_PAD - MARK_W - MARK_GAP * 2.0 - 34.0, T1, 12.5, MONO)
+        v.space()
+        if here { icon_button(mut v, a, "x", "x", "Remove $path", false, .FolderRemove { id: t.id.clone(), path: path.clone() }, 26.0, 12.0) }
+    } }
+    if m.folders.is_empty() { v.row("none", ui.Box { w: .Fill, h: px(32.0), align: .Center, pad: ui.Insets.xy(DEVICE_PAD, 0.0) }) { mut v => say(mut v, "t", "None yet", T2) } }
+    let typed = if a.new_folder.device == t.id { a.new_folder.path.clone() } else { "" }
+    let adding = a.allowing.contains((t.id.clone(), ""))
+    if m.online { v.row("add", ui.Box { w: .Fill, h: px(40.0), gap: 8.0, align: .Center, pad: ui.Insets { left: DEVICE_PAD, top: 6.0, right: DEVICE_PAD, bottom: 0.0 } }) { mut v =>
+        let id = t.id.clone()
+        v.stack("which", ui.Box { w: .Fill, h: px(32.0) }) { mut v =>
+            entry(mut v, "field", "Folder, such as ~/project", typed, 32.0, 13.0, FILL, 8.0) { move text => Msg.FolderType { id: id.clone(), text } }
+            v.on_key(.Enter, ui.Mods {}, .FolderAdd { id: t.id.clone() })
+        }
+        if adding || typed.trim().is_empty() { dim_button(mut v, "go", if adding { "Adding" } else { "Add" }) } else { button(mut v, "go", "Add", .Plain, .FolderAdd { id: t.id.clone() }) }
+    } }
+    if !a.new_folder.problem.is_empty() && a.new_folder.device == t.id { v.col("problem", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: DEVICE_PAD, top: 6.0, right: DEVICE_PAD, bottom: 0.0 } }) { mut v => prose(mut v, "t", a.new_folder.problem, w - DEVICE_PAD * 2.0, 12.5, SANS, BAD) } }
+    if !here && !m.folders.is_empty() { v.col("how", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: DEVICE_PAD, top: 6.0, right: DEVICE_PAD, bottom: 0.0 } }) { mut v => prose(mut v, "t", "To remove one, open this page on ${t.name}.", w - DEVICE_PAD * 2.0, 12.0, SANS, EDGE) } }
+}
+
+/// How to connect a computer: the command to run on it, with a code that works once.
+fn draw_connect(a: App, mut v: ui.View<Msg>) {
+    dialog(mut v, a, "connect", 480.0, .Connect { on: false }, .Connect { on: false }) { mut v, w =>
+        prose(mut v, "t", "Connect a computer", w, 15.0, SANS_SEMIBOLD)
+        prose(mut v, "what", if a.world.is_owner { "Run this on it and leave it running. Then approve it here." } else { "Run this on it and leave it running. Then the owner of this network has to approve it." }, w, 13.0, SANS, T2)
+        command_row(mut v, a, "run", a.connect_command(), w)
+        dialog_end(mut v) { mut v => button(mut v, "done", "Done", .Main, .Connect { on: false }) }
+    }
+}
 
 /// What `auth.connect-code` is asked for with when it is about a computer. Any other id is a link to sign in with.
 pub const TO_CONNECT: str = "command"
@@ -1177,18 +1231,9 @@ pub const TO_CONNECT: str = "command"
 const CODE_MS: u64 = 540_000
 const CODE_RETRY_MS: u64 = 60_000
 
-/// Whether the command that adds a computer is on screen.
-fn App.shows_command(a: App) -> bool {
-    a.areas[a.at].visible().any({ x => match x.1 {
-        .Devices => a.opened.contains("add-device") || !a.world.devices.any({ d => d.online })
-        .Things { workspace } => a.world.devices.is_empty() && workspace == a.world.front()
-        _ => false
-    } })
-}
-
 /// Asks Core for a command with a code in it while it shows. A code works once, so another device needs another one.
 pub fn App.fetch_command(mut a: App) {
-    if a.areas.is_empty() || !a.shows_command() { return }
+    if a.areas.is_empty() || !a.connecting { return }
     if a.command_at > a.now && a.command_for == a.world.devices.len() { return }
     a.command_at = a.now + CODE_RETRY_MS
     a.command_for = a.world.devices.len()
@@ -1199,9 +1244,6 @@ pub fn App.fetch_command(mut a: App) {
 /// What to run on a computer to add it.
 fn App.connect_command(a: App) -> str { if !a.command.is_empty() { a.command.clone() } else if a.world.connect_hint.is_empty() { "one device run" } else { a.world.connect_hint.clone() } }
 
-/// Whether someone asks to use this device, or any of them when `device` is empty.
-pub fn World.is_asked_for(w: World, device: str) -> bool { for g in w.grants { if g.status == "pending" && (device.is_empty() || g.device == device) { return true } }; false }
-
 /// A command, with a button that copies it.
 fn command_row(mut v: ui.View<Msg>, a: App, key: str, command: str, w: f32) {
     let st = v.style(ui.Style { radius: 10.0, bg: .Some(tone(BAND)), pad: ui.Insets { left: 12.0, top: 4.0, right: 6.0, bottom: 4.0 } })
@@ -1210,22 +1252,6 @@ fn command_row(mut v: ui.View<Msg>, a: App, key: str, command: str, w: f32) {
     v.row("c-$key", ui.Box { style: st, w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
         v.col("t", ui.Box { w: .Fill, h: .Hug }) { mut v => prose(mut v, "t", command, w - 30.0 - end, 12.5, MONO) }
         quiet(mut v, "copy", if a.copied == name { "Copied" } else { "Copy" }, .CopyText { key: name.clone(), text: command.clone() })
-    }
-}
-
-/// How to add a device. Once there is one online it is only a button, until someone wants another.
-fn add_device(a: App, mut v: ui.View<Msg>, w: f32) {
-    let run = a.connect_command()
-    let inner = w - DEVICE_PAD * 2.0
-    let any = a.world.devices.find_index({ d => d.online }) is .Some(_)
-    let open = !any || a.opened.contains("add-device")
-    v.col("add", ui.Box { w: .Fill, h: .Hug, gap: 10.0, pad: ui.Insets { left: DEVICE_PAD, top: if any { 12.0 } else { 0.0 }, right: DEVICE_PAD, bottom: 0.0 } }) { mut v =>
-        if any {
-            press(mut v, "show", "Add a device", ui.Style {}, ui.Box { w: .Fill, h: px(30.0), gap: 6.0, align: .Center }, open, .Some(.Unfold { key: "add-device" })) { mut v => { say(mut v, "t", "Add a device", T2); icon(mut v, a, "c", if open { "caret-down" } else { "caret-right" }, 12.0, EDGE); v.space() } }
-        } else { v.row("head", ui.Box { w: .Fill, h: px(30.0), align: .Center }) { mut v => say(mut v, "t", "Add a device", T1, 15.0, SANS_SEMIBOLD) } }
-        if !open { return }
-        prose(mut v, "what", if a.world.is_owner { "Run this on the computer you want to add, and leave it running. Then approve it here." } else { "Run this on the computer you want to add, and leave it running. Then the owner of this network has to approve it." }, inner, 13.0, SANS, T2)
-        command_row(mut v, a, "run", run, inner)
     }
 }
 
@@ -1242,54 +1268,12 @@ fn App.may_be_here(a: App, d: Device) -> bool {
 }
 fn plain_host(s: str) -> str { lower(s).replace(".local", "").replace("-", " ").replace("_", " ") }
 
-/// What a permission lets someone do, in words. One there are no words for shows as it is, so nothing is hidden.
-pub fn scope_label(scope: str) -> str {
-    let parts = scope.split(":")
-    let tool = parts[0].clone()
-    let how = if parts.len() > 1 { parts[1].clone() } else { "" }
-    let what = match tool {
-        "imessage" => "iMessages", "whatsapp" => "WhatsApp messages", "gmail" | "mail" => "email", "calendar" | "apple-calendar" => "calendar", "reminders" | "apple-reminders" => "reminders"
-        "contacts" | "apple-contacts" => "contacts", "files" => "files", "photos" => "photos", _ => ""
-    }
-    if scope == "enroll" { return "Use the One App on this device" }
-    if parts.len() > 2 { return scope.clone() }
-    match tool {
-        "terminal" | "shell" => return if how.is_empty() || how == "run" || how == "*" { "Run any command" } else { "Run commands in $how" }
-        "screen" | "computer-use" => return if how == "view" || how == "read" { "See your screen" } else if how.is_empty() || how == "control" { "See and control your screen" } else { scope.clone() }
-        "thread" | "threads" | "agent" => return if how.is_empty() || how == "run" || how == "*" { "Run agent threads" } else { scope.clone() }
-        _ => ()
-    }
-    if what.is_empty() { return scope.clone() }
-    match how { "read" => "Read your $what", "send" => "Send $what as you", "write" => "Read and change your $what", "" | "*" => "Read and change your $what", _ => "Use your $what: $how" }
-}
-
 const FOR_OWNER: str = "Waiting for the owner"
-
-fn grant(mut v: ui.View<Msg>, a: App, g: Grant, w: f32) {
-    let mine = a.world.is_owner
-    let end = match g.status { "pending" => if !mine { text_w(mut v, FOR_OWNER, 12.0) } else { button_w(mut v, "Decline") + 10.0 + button_w(mut v, "Approve") }, "active" => button_w(mut v, "Revoke"), _ => text_w(mut v, "Revoked", 12.0) }
-    let room = w - DEVICE_PAD * 2.0 - 10.0 - end
-    // All of it shows, over as many lines as it takes: nobody approves half a sentence.
-    v.row(g.id, ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, pad: ui.Insets { left: DEVICE_PAD, top: 8.0, right: if g.status == "active" { DEVICE_PAD - QUIET_PAD } else { DEVICE_PAD }, bottom: 8.0 } }) { mut v =>
-        v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
-            prose(mut v, "s", shown_text(g.subject), room, 13.0, SANS_MEDIUM, if g.status == "revoked" { T2 } else { T1 })
-            prose(mut v, "p", shown_text(scope_label(g.scope)), room, 12.0, SANS, T2)
-        }
-        match g.status {
-            "pending" => if !mine { say(mut v, "wait", FOR_OWNER, EDGE, 12.0) } else {
-                button(mut v, "no", "Decline", .Plain, .Grant { id: g.id.clone(), allow: false })
-                button(mut v, "yes", "Approve", .Main, .Grant { id: g.id.clone(), allow: true })
-            }
-            "active" => quiet(mut v, "no", "Revoke", .Ask { ask: Question { title: "Revoke access for ${g.subject}?", body: "It will no longer be able to do this on ${a.world.device_name(g.device)}: ${scope_label(g.scope)}. It has to ask again to get it back.", yes: "Revoke", msg: .Grant { id: g.id.clone(), allow: false } } })
-            _ => say(mut v, "gone", "Revoked", EDGE, 12.0)
-        }
-    }
-}
 
 /// What the shortcuts do, in the order Settings lists them, with the letter that goes with Ctrl or Cmd.
 pub const SHORTCUTS: [(str, str); 21] = [
     ("K", "Search"), ("N", "New thread"), ("T", "New browser tab"), ("L", "Address bar"), ("F", "Find"), ("S", "Save"), ("Z", "Undo"), ("Shift+Z", "Redo"), ("J", "Terminal"), ("Shift+G", "Code"), ("W", "Close the pane, or archive what's in Today"), ("\\", "Split right"), (".", "Stop the agent (or Esc twice)")
-    ("Alt+Up or Down", "Thread above or below"), ("Alt+1", "Deny"), ("Alt+2", "Allow all for this tool"), ("Alt+3", "Allow"), ("Tab", "Next pane, or the last item"), ("1 to 9", "Go to a workspace"), ("B", "Show or hide the sidebar"), (",", "Settings")
+    ("Alt+Up or Down", "Thread above or below"), ("Alt+1", "Deny"), ("Alt+2", "Allow all for this tool"), ("Alt+3", "Allow"), ("Tab", "Next pane, or the last item"), ("1 to 9", "Go to a Space"), ("B", "Show or hide the sidebar"), (",", "Settings")
 ]
 
 /// Its words end where the others in Settings do.
@@ -1496,13 +1480,11 @@ pub fn draw_main(a: App, mut v: ui.View<Msg>) {
         if a.drag is .Some(d) && d.moving { draw_drag(a, mut v, d) }
         if !a.share_target.is_empty() { draw_share(a, mut v) }
         draw_mentions(a, mut v)
-        if a.menu is .Some(m) && m.kind != .Parent { draw_menu(a, mut v, m) }
+        if a.menu is .Some(m) { draw_menu(a, mut v, m) }
         if a.attaching is .Some(x) { draw_attach(a, mut v, x) }
         if a.page_dialog() is .Some(key) { draw_page_dialog(a, mut v, key) }
-        if a.naming is .Some(n) {
-            draw_naming(a, mut v, n)
-            if a.menu is .Some(m) && m.kind == .Parent { draw_menu(a, mut v, m) }
-        }
+        if a.naming is .Some(n) { draw_naming(a, mut v, n) }
+        if a.connecting { draw_connect(a, mut v) }
         if a.palette is .Some(p) { draw_palette(a, mut v, p) }
         if a.history is .Some(h) { draw_history(a, mut v, h) }
         if a.question is .Some(q) { draw_question(a, mut v, q) }

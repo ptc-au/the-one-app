@@ -1,0 +1,350 @@
+/// Spaces with folders in them, computers as Things, and what depends on both.
+namespace one.shell
+
+fn choices(a: App, m: Menu) -> Vec<Choice> { menu_rows(a, m, a.areas[a.at].panes()[0]) }
+fn has_choice(a: App, m: Menu, label: str) -> bool { choices(a, m).any({ x => x.label == label }) }
+fn at_y(a: App, id: ui.Id) -> f32 { (place_of(a, id) ?? ui.Rect { x: 0.0, y: -1.0, w: 0.0, h: 0.0 }).y }
+
+test "only Spaces are in the switcher, and folders fold inside of them as deep as they go" {
+    let a = live_app()
+    a.h = 1600.0
+    a.world.workspaces.push(Workspace { id: "deep", name: "Deep", parent: "one", private: false })
+    a.world.threads.push(Thread { workspace: "deep", status: "needs-approval", ..unused("asks", NOW) })
+    a.settle()
+    assert !a.spaces().contains("one") && !a.spaces().contains("deep") && a.space_of("deep") == "ptc"
+    let foot = ui.key("root").child("frame").child("rail").child("foot")
+    assert place_of(a, foot.child("space-ptc")) is .Some(_) && place_of(a, foot.child("space-one")) is .None && place_of(a, foot.child("devices")) is .None
+    // Each level is a step further in.
+    let marks = places(a, [row_id("ws-one").child("open").child("face").child("mark"), row_id("ws-deep").child("open").child("face").child("mark")], draw_main)
+    assert marks[0].x > 0.0 && marks[1].x > marks[0].x
+    // Closed it says that something in it waits, also for a folder in a folder.
+    send(mut a, .Fold { id: "deep" })
+    assert place_of(a, row_id("thread-asks")) is .None && place_of(a, row_id("ws-deep").child("open").child("face").child("dot")) is .Some(_)
+    send(mut a, .Fold { id: "one" })
+    assert place_of(a, row_id("ws-deep")) is .None && place_of(a, row_id("thread-s6")) is .None && place_of(a, row_id("ws-one").child("open").child("face").child("dot")) is .Some(_)
+    send(mut a, .Fold { id: "one" })
+    assert place_of(a, row_id("ws-deep")) is .Some(_) && place_of(a, row_id("ws-one").child("open").child("face").child("dot")) is .None
+}
+
+test "a new Space only takes a name, and a new folder goes in the place it was made from" {
+    let a = live_app()
+    let foot = ui.key("root").child("frame").child("rail").child("foot")
+    provide { ui.WindowHost } { host_press(mut a, foot.child("add")) }
+    assert a.naming is .Some(n) && n.kind == SPACE
+    send(mut a, .NameText { text: "Travel" })
+    send(mut a, .NameDone)
+    assert sent(a) == "{\"action\":\"workspace.new\",\"id\":\"\",\"name\":\"Travel\"}\n"
+    let b = live_app()
+    assert has_choice(b, Menu { kind: .Workspace, group: 1, workspace: "claims" }, "New folder")
+    send(mut b, .Name { kind: FOLDER, workspace: "claims" })
+    send(mut b, .NameText { text: "Receipts" })
+    send(mut b, .NameDone)
+    assert sent(b) == "{\"action\":\"workspace.new\",\"id\":\"claims\",\"name\":\"Receipts\"}\n"
+}
+
+test "everything can be moved to another Space or folder, but no folder into itself" {
+    for (kind, id) in [(MenuKind.Row, "s1"), (.Thing, "gh"), (.Thing, "linux-box"), (.Workspace, "claims")] {
+        let a = live_app()
+        let m = Menu { kind, group: a.areas[a.at].focused, about: id.clone(), thread: id.clone(), workspace: id.clone() }
+        assert has_choice(a, m, "Move to…")
+        let places = [x.msg.clone() for x in choices(a, Menu { kind: .Move, ..m.clone() })]
+        assert places.any({ x => x is .Some(go) && go is .Move { to, .. } && to == "family" }) && !places.any({ x => x is .Some(go) && go is .Move { id: what, to } && what == to })
+        send(mut a, .Move { id: id.clone(), to: "family" })
+        assert sent(a) == "{\"action\":\"thing.move\",\"id\":\"$id\",\"workspace\":\"family\"}\n"
+        a.world.pretend(node("{\"action\":\"thing.move\",\"id\":\"$id\",\"workspace\":\"family\"}"), NOW)
+        a.settle()
+        a.answered("thing.move", id, "", "")
+        assert a.toast == "Moved to Family" && a.space_of(match a.world.thing_ix(id) { .Some(i) => a.world.things[i].workspace.clone(), .None => match a.world.thread_ix(id) { .Some(i) => a.world.threads[i].workspace.clone(), .None => id.clone() } }) == "family"
+    }
+    let a = live_app()
+    assert !has_choice(a, Menu { kind: .Workspace, group: 1, workspace: "ptc" }, "Move to…")
+    send(mut a, .Move { id: "gh", to: "claims" })
+    a.answered("thing.move", "gh", "You can't do that here.", "")
+    assert a.notice == "You can't do that here." && a.toast.is_empty()
+}
+
+test "a computer is a Thing in its Space, and one that waits says so everywhere" {
+    let a = live_app()
+    let (word, look) = a.world.things[a.world.thing_ix("mac-studio") ?? 0].state() ?? ("", 0)
+    assert word == "Needs approval" && look == BLUE && a.world.things[a.world.thing_ix("linux-box") ?? 0].state() is .None
+    assert a.world.things[a.world.thing_ix("linux-box") ?? 0].mark().rgb == ONLINE && a.world.things[a.world.thing_ix("mac-studio") ?? 0].mark().rgb == BLUE
+    assert at_y(a, row_id("thing-linux-box")) > 0.0 && at_y(a, row_id("thing-mac-studio").child("open").child("face").child("state")) > 0.0
+    // Its Space has the dot, and there is a way to it from any other.
+    send(mut a, .PickSpace { id: "andre" })
+    for s in mut a.world.threads { if s.workspace == "one" { s.status = "idle"; s.approvals = []; s.quizzes = []; s.ask = .None } }
+    a.settle()
+    let go = ui.key("root").child("frame").child("rail").child("start").child("needs-ptc")
+    assert a.space_waits("ptc") && place_of(a, go) is .Some(_)
+    provide { ui.WindowHost } { host_press(mut a, go) }
+    assert a.areas[a.at].owner == "mac-studio" && a.space == "ptc"
+    // Only the owner can let it in, so nobody else is asked.
+    a.world.is_owner = false
+    assert !a.space_waits("ptc")
+    a.world.is_owner = true
+    for t in mut a.world.things { let was = t.machine.clone(); if t.id == "linux-box" && was is .Some(m) { t.machine = .Some(Machine { online: false, ..m.clone() }) } }
+    assert a.world.things[a.world.thing_ix("linux-box") ?? 0].state() == .Some(("Offline", EDGE)) && a.world.things[a.world.thing_ix("linux-box") ?? 0].mark().rgb == EDGE
+}
+
+test "the page of a computer lets it in, right under its fingerprint" {
+    let a = live_app()
+    send(mut a, .OpenThing { id: "mac-studio" })
+    let ask = device_in(a).child("ask")
+    let r = places(a, [ask.child("f"), ask.child("go").child("yes"), device_in(a).child("ends").child("revoke")], draw_main)
+    assert r[0].y > 0.0 && r[1].y > r[0].y && r[1].y - r[0].y < 60.0 && r[2].h < 0.0
+    provide { ui.WindowHost } { host_press(mut a, ask.child("go").child("yes")) }
+    assert sent(a) == "{\"action\":\"grant.approve\",\"id\":\"mac-studio\"}\n"
+    a.world.pretend(node("{\"action\":\"grant.approve\",\"id\":\"mac-studio\"}"), NOW)
+    a.settle()
+    assert !a.world.waits(a.world.things[a.world.thing_ix("mac-studio") ?? 0]) && place_of(a, ask) is .None && place_of(a, device_in(a).child("ends").child("revoke")) is .Some(_)
+}
+
+test "revoking a computer asks first, says that it is for good, and has no undo" {
+    for (id, button) in [("mac-studio", "Decline"), ("linux-box", "Revoke")] {
+        let a = live_app()
+        send(mut a, .OpenThing { id: id.clone() })
+        provide { ui.WindowHost } { host_press(mut a, if button == "Decline" { device_in(a).child("ask").child("go").child("no") } else { device_in(a).child("ends").child("revoke") }) }
+        assert sent(a).is_empty() && a.question is .Some(q) && q.yes == button && q.body.contains("can't be undone")
+        send(mut a, .Confirm)
+        assert sent(a) == "{\"action\":\"grant.revoke\",\"id\":\"$id\"}\n" && a.undo is .None
+        a.world.pretend(node("{\"action\":\"grant.revoke\",\"id\":\"$id\"}"), NOW)
+        a.settle()
+        assert a.world.thing_ix(id) is .None && a.areas[a.at].owner != id
+    }
+    // Archiving is another word for it here.
+    let a = live_app()
+    send(mut a, .DeleteThing { id: "linux-box" })
+    assert sent(a).is_empty() && a.question is .Some(q) && q.yes == "Revoke"
+    let menu = Menu { kind: .Thing, group: 1, about: "linux-box" }
+    assert has_choice(a, menu, "Revoke") && !has_choice(a, menu, "Archive")
+}
+
+test "a folder of a computer is added on its page, and only taken away on that computer itself" {
+    let a = live_app()
+    a.here = "linux-box"
+    send(mut a, .OpenThing { id: "linux-box" })
+    send(mut a, .FolderType { id: "linux-box", text: " ~/work " })
+    send(mut a, .FolderAdd { id: "linux-box" })
+    send(mut a, .FolderAdd { id: "linux-box" })
+    assert sent(a) == "{\"action\":\"device.allow_folder\",\"id\":\"linux-box\",\"path\":\"~/work\"}\n"
+    a.answered("device.allow_folder", "linux-box", "There is no such folder.", "")
+    assert a.new_folder.path == " ~/work " && place_of(a, device_in(a).child("problem").child("t")) is .Some(_) && a.notice.is_empty()
+    send(mut a, .FolderAdd { id: "linux-box" })
+    a.answered("device.allow_folder", "linux-box", "", "")
+    assert a.new_folder.path.is_empty() && a.new_folder.problem.is_empty()
+    let first = (a.world.things[a.world.thing_ix("linux-box") ?? 0].machine ?? machine()).folders[0].clone()
+    let x = device_in(a).child("folder-$first").child("x")
+    assert place_of(a, x) is .Some(_)
+    a.todo = []
+    provide { ui.WindowHost } { host_press(mut a, x) }
+    assert a.todo.any({ j => j is .CloseFolder { device, path } && device == "linux-box" && path == first })
+    a.here = "elsewhere"
+    assert place_of(a, x) is .None && place_of(a, device_in(a).child("how")) is .Some(_)
+    let left = without_folder("{\"roots\":[\"/a\",\"/b\"],\"programs\":[],\"thread_roots\":[\"~\",\"/a\"]}", "/a")?
+    assert left.contains("\"roots\":[\"/b\"]") && left.contains("\"thread_roots\":[\"~\"]")
+}
+
+test "a computer is connected with a command, and its page opens once it asks" {
+    let a = live_app()
+    for m in [Menu { kind: .NewThing, group: a.areas[a.at].focused, workspace: "ptc" }] { assert has_choice(a, m, "Connect a computer") && !has_choice(a, m, "Device") }
+    assert a.found("connect a computer")[0].msg is .Connect { on } && on
+    send(mut a, .Connect { on: true })
+    assert a.connecting && a.covered()
+    a.fetch_command()
+    a.answered("auth.connect-code", TO_CONNECT, "", "one device --server https://x --code abc --allow-shell-prompts")
+    let run = ui.key("root").child("connect").child("mid").child("card")
+    assert a.connect_command() == "one device --server https://x --code abc --allow-shell-prompts" && place_of(a, run) is .Some(_)
+    a.settle()
+    assert a.connecting
+    a.world.things.push(Thing { machine: .Some(Machine { status: "pending", ..machine() }), ..computer("new-box", "New Box") })
+    a.settle()
+    assert !a.connecting && a.areas[a.at].owner == "new-box"
+}
+
+test "while the only computer waits, an empty chat goes to it" {
+    let a = live_app()
+    a.world.devices.retain({ d => d.id == "mac-studio" })
+    a.world.things.retain({ t => t.kind != DEVICE || t.id == "mac-studio" })
+    let i = thread_at(a, "s3")
+    a.world.threads[i].turns = []
+    send(mut a, .PickThread { id: "s3" })
+    a.settle()
+    assert !a.world.has_computer() && a.to_connect() is .Some((label, _)) && label == "Approve device"
+    provide { ui.WindowHost } { host_press(mut a, in_chat(a, ["mid", "welcome", "connect"])) }
+    assert a.areas[a.at].owner == "mac-studio"
+    no_computers(mut a)
+    assert a.to_connect() is .Some((label, _)) && label == "Connect a computer"
+}
+
+test "a thread whose computer is offline waits, and doesn't work" {
+    let a = live_app()
+    runs_now(mut a, "s5")
+    let s = a.world.threads[thread_at(a, "s5")].clone()
+    assert a.thread_state(s) is .Some((word, _)) && word == "Working"
+    for d in mut a.world.devices { if d.id == s.device { d.online = false } }
+    assert a.thread_state(s) == .Some(("Waiting", EDGE)) && a.is_working()
+}
+
+test "why instructions weren't saved stays until something is done about it" {
+    let a = live_app()
+    send(mut a, .EditThing { id: "agents" })
+    let n = a.unit_ix("agents") ?? 0
+    a.units[n].problem = "Core refused it."
+    a.settle()
+    a.settle()
+    assert a.units[n].problem == "Core refused it."
+    // Looking around in the text changes nothing.
+    let id = a.areas[a.at].view_id(a.areas[a.at].focused) ?? ui.Id.none()
+    provide { ui.WindowHost } { host_press(mut a, id.child("problem").child("x")) }
+    assert a.units[n].problem.is_empty()
+    a.units[n].problem = "Core refused it."
+    a.insert(.Note { thing: "agents" }, "more")
+    assert a.units[n].problem.is_empty()
+}
+
+test "instructions and skills have a history" {
+    for id in ["agents", "skill"] {
+        let a = live_app()
+        send(mut a, .EditThing { id: id.clone() })
+        let bar = (a.areas[a.at].view_id(a.areas[a.at].focused) ?? ui.Id.none()).child("doc").child("history")
+        provide { ui.WindowHost } { host_press(mut a, bar) }
+        assert a.todo.any({ x => x is .History { thing } && thing == id })
+        a.history_here(id, 200, "{\"revisions\":[{\"id\":\"r1\",\"created_at\":1,\"actor\":\"Andre\",\"size\":4,\"text\":\"name = \\\"x\\\"\\ntext = \\\"\\\"\\\"\\nHello\\n\\\"\\\"\\\"\\n\"}]}")
+        assert a.history is .Some(_)
+    }
+}
+
+test "the menu of models fits in the window over a terminal, with every effort" {
+    let a = live_app()
+    no_secret(mut a)
+    send(mut a, .PickThread { id: "s1" })
+    let efforts = ["low", "medium", "high", "xhigh", "max"]
+    a.world.catalog = [Offer { device: "linux-box", driver: "claude-code", title: "Claude Code", ready: true, problem: "", modes: [], models: [Model { id: "m$i", title: "Model $i", efforts: efforts.to_vec() } for i in 0..7] }]
+    a.world.threads[thread_at(a, "s1")].model = "m0"
+    send(mut a, .TermHere)
+    let chat = pane_of(a) { v => v is .Chat { .. } }
+    for h in [900.0f32, 700.0, 480.0] {
+        a.h = h
+        a.tend()
+        let foot = a.rect_of(chat)
+        send(mut a, .OpenMenu { menu: Menu { kind: .Model, group: chat, thread: "s1", x: 300.0, y: .Some(foot.y + foot.h - 40.0), up: true } })
+        let card = ui.key("root").child("menu").child("at").child("card")
+        assert place_of(a, card) is .Some(r) && r.y >= 8.0 && r.y + r.h <= h - 8.0
+        for label in ["Low", "Medium", "High", "Max"] { assert has_choice(a, a.menu ?? Menu { kind: .Model, group: chat }, label) }
+        // At the usual size nothing has to scroll.
+        if h == 900.0 { let rows = a.menu_choices(); let all: f32 = 10.0; for x in rows { all += choice_h(x) }; assert place_of(a, card) is .Some(r) && r.h >= all }
+    }
+}
+
+test "a commit is old news once something else changes" {
+    let a = code_app()
+    let files = [FileDiff { path: p.clone(), add: 1, del: 0, rows: [] } for p in ["a.ts", "b.ts"]]
+    a.repo_said(RepoSaid { repo: "/r", what: .Changes, branch: "main", files: files.clone() })
+    send(mut a, .TakeIn { repo: "/r", i: 0 })
+    a.repo_said(RepoSaid { repo: "/r", what: .Commit { message: "x", push: true, only: ["b.ts"] }, committed: true })
+    // What was left out isn't new.
+    a.repo_said(RepoSaid { repo: "/r", what: .Changes, branch: "main", files: [files[0].clone()] })
+    assert a.repos[0].note == "Committed and pushed"
+    a.repo_said(RepoSaid { repo: "/r", what: .Changes, branch: "main", files: files.clone() })
+    assert a.repos[0].note.is_empty()
+}
+
+fn git_in(dir: str, args: Vec<str>) needs { std.sys.Process } { assert run_git(dir, words_and(["-c", "user.name=T", "-c", "user.email=t@example.com"], args)).0 }
+
+test "a branch that a worktree has opens that worktree, and removing it goes back" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("one-shell")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let top = std.path.resolve(tmp.path()) ?? tmp.path().clone()
+        let main = "$top/app"
+        std.sys.Fs.make_dir_all("$main/sub")?
+        git_in(main, ["init", "--quiet", "--initial-branch=main"])
+        std.sys.Fs.write("$main/sub/a.txt", std.bytes.of_str("a\n"))?
+        git_in(main, ["add", "-A"])
+        git_in(main, ["commit", "--quiet", "--message=one"])
+        let made = do_repo(RepoAsk { repo: main.clone(), what: .NewWorktree { name: "feature" } })
+        assert made.problem.is_empty() && made.text.ends_with("/worktrees/app/feature")
+        assert !do_repo(RepoAsk { repo: main.clone(), what: .Changes }).is_worktree && do_repo(RepoAsk { repo: made.text.clone(), what: .Changes }).is_worktree
+        // Also from a folder further down, which the other one has too.
+        assert do_repo(RepoAsk { repo: "$main/sub", what: .Switch { branch: "feature" } }).text == "${made.text}/sub"
+        let there = do_repo(RepoAsk { repo: main.clone(), what: .Switch { branch: "feature" } })
+        assert there.problem.is_empty() && there.text == made.text && there.branch == "feature"
+        assert do_repo(RepoAsk { repo: made.text.clone(), what: .Switch { branch: "main" } }).text == main
+        // Nothing that isn't committed gets lost, and the repo itself always stays.
+        std.sys.Fs.write("${made.text}/new.txt", std.bytes.of_str("n\n"))?
+        assert do_repo(RepoAsk { repo: made.text.clone(), what: .RemoveWorktree }).problem.contains("Commit or discard") && is_there(made.text)
+        std.sys.Fs.remove("${made.text}/new.txt")?
+        assert !do_repo(RepoAsk { repo: main.clone(), what: .RemoveWorktree }).problem.is_empty() && is_there(main)
+        let gone = do_repo(RepoAsk { repo: made.text.clone(), what: .RemoveWorktree })
+        assert gone.problem.is_empty() && gone.text == main && !is_there(made.text) && branches_of(main).contains("feature")
+    }
+}
+
+test "a thread goes along to another worktree, and back when it is removed" {
+    let a = live_app()
+    let i = thread_at(a, "s3")
+    a.world.threads[i].cwd = "/r"
+    a.world.threads[i].device = ""
+    send(mut a, .PickThread { id: "s3" })
+    send(mut a, .Show { view: .Diff { repo: "/r" } })
+    a.repo_said(RepoSaid { repo: "/r", what: .Changes, branch: "main", branches: ["main", "feature"] })
+    let menu = Menu { kind: .Branch, group: a.areas[a.at].focused, about: "/r" }
+    assert !has_choice(a, menu, "Remove worktree")
+    a.todo = []
+    a.repo_said(RepoSaid { repo: "/r", what: .Switch { branch: "feature" }, branch: "feature", text: "/w" })
+    assert a.world.threads[thread_at(a, "s3")].cwd == "/w" && sent(a).contains("\"cwd\":\"/w\"") && a.areas[a.at].find(.Diff { repo: "/w" }) is .Some(_) && a.areas[a.at].find(.Diff { repo: "/r" }) is .None
+    a.repo_said(RepoSaid { repo: "/w", what: .Changes, branch: "feature", branches: ["main", "feature"], is_worktree: true })
+    assert has_choice(a, Menu { about: "/w", ..menu }, "Remove worktree")
+    a.todo = []
+    send(mut a, .RemoveWorktree { repo: "/w" })
+    assert a.todo.is_empty() && a.question is .Some(q) && q.body.contains("feature")
+    send(mut a, .Confirm)
+    assert asks(a) == [RepoWhat.RemoveWorktree]
+    a.repo_said(RepoSaid { repo: "/w", what: .RemoveWorktree, text: "/r" })
+    assert a.world.threads[thread_at(a, "s3")].cwd == "/r" && a.areas[a.at].find(.Diff { repo: "/r" }) is .Some(_)
+}
+
+test "a checkout on another computer changes branches through Core" {
+    let ask = RepoAsk { repo: far_repo("s1"), what: .Switch { branch: "feature" } }
+    let said = read_said(ask, 200, "{\"ok\":true,\"branch\":\"feature\",\"cwd\":\"~/w\",\"switched_worktree\":true}")
+    assert said.text == "~/w" && said.branch == "feature"
+    let list = read_said(RepoAsk { what: .Branches, ..ask }, 200, "{\"ok\":true,\"branch\":\"feature\",\"branches\":[\"main\",\"feature\"],\"worktrees\":[{\"branch\":\"main\",\"path\":\"/a\",\"is_main\":true},{\"branch\":\"feature\",\"path\":\"/w\",\"is_main\":false}]}")
+    assert list.branches == ["main", "feature"] && list.is_worktree
+    let a = live_app()
+    send(mut a, .PickThread { id: "s1" })
+    send(mut a, .Show { view: .Diff { repo: far_repo("s1") } })
+    let menu = Menu { kind: .Branch, group: a.areas[a.at].focused, about: far_repo("s1") }
+    a.todo = []
+    send(mut a, .OpenMenu { menu: menu.clone() })
+    assert asks(a) == [RepoWhat.Branches]
+    a.repo_said(list)
+    assert has_choice(a, menu, "main") && has_choice(a, menu, "Remove worktree") && !has_choice(a, menu, "New worktree…")
+    a.repo_said(said)
+    assert a.world.threads[thread_at(a, "s1")].cwd == "~/w" && a.areas[a.at].find(.Diff { repo: far_repo("s1") }) is .Some(_)
+}
+
+test "the first thread of a window gets the folder of --repo by itself" {
+    let a = live_app()
+    a.has_repo = true
+    a.dir = "/work/app"
+    a.world.threads = [Thread { workspace: "one", ..unused("starter", NOW) }]
+    a.areas = []
+    a.at = 0
+    a.todo = []
+    a.settle()
+    send(mut a, .PickThread { id: "starter" })
+    a.settle()
+    assert sent(a).contains("\"id\":\"starter\"") && sent(a).contains("\"cwd\":\"/work/app\"")
+    // Once is enough.
+    a.todo = []
+    a.settle()
+    assert !sent(a).contains("cwd")
+}
+
+test "no words of the old kinds are left" {
+    let a = live_app()
+    for x in a.found("") { assert !lower(x.title).contains("workspace") && x.title != "Devices" }
+    for id in ["ptc", "one"] { for x in choices(a, Menu { kind: .Workspace, group: 1, workspace: id.clone() }) { assert !lower(x.label).contains("workspace") } }
+    a.world.workspaces.retain({ w => w.id != "claims" })
+    a.deleted = [Gone { id: "claims", workspace: "ptc", title: "Claims", at: NOW }, Gone { id: "old-space", workspace: a.world.home(), title: "Old", at: NOW }]
+    assert a.gone_word(a.deleted[0]) == "Folder" && a.gone_word(a.deleted[1]) == "Space"
+}

@@ -18,6 +18,14 @@ fn live_app() -> App {
     a
 }
 
+/// The same, where "the One App" is a Space of its own instead of a folder in PTC.
+fn flat_app() -> App {
+    let a = live_app()
+    for w in mut a.world.workspaces { if w.id == "one" { w.parent = "" } }
+    a.settle()
+    a
+}
+
 fn send(mut a: App, move msg: Msg) {
     let cmds = ui.Cmds.new<Msg>()
     a.update(move msg, mut cmds)
@@ -34,9 +42,17 @@ fn sent(a: App) -> str {
     out
 }
 
+/// A computer that was let in, and one as a Thing.
+fn machine() -> Machine { Machine { os: "linux", arch: "x86_64", status: "active", online: true, fingerprint: "", drivers: [], folders: [], is_owner: true } }
+fn computer(id: str, name: str) -> Thing { Thing { id: id.clone(), kind: DEVICE, name: name.clone(), workspace: "one", url: "", toml: "", device: "", private: false, machine: .Some(machine()) } }
+/// Takes every computer away, also those that wait.
+fn no_computers(mut a: App) { a.world.devices = []; a.world.things.retain({ t => t.kind != DEVICE }); a.settle() }
+/// The page of the computer that shows.
+fn device_in(a: App) -> ui.Id { page_in(a, "device") }
+
 test "the demo reads as a full snapshot" {
     let a = demo_app()
-    assert a.world.workspaces.len() >= 6 && a.world.devices.len() == 2 && !a.world.grants.is_empty()
+    assert a.world.workspaces.len() >= 6 && a.world.devices.len() == 3 && a.world.computers().len() == 2
     for t in a.world.things { assert a.world.workspace_ix(t.workspace) is .Some(_) }
 }
 
@@ -107,7 +123,7 @@ test "a half typed secret goes when its thread is out of sight" {
     b.chats[b.chat_ix("s1") ?? 0].draft = Edit.of("later", true)
     send(mut b, .OpenBeside { id: "skill" })
     assert typed(b) == "hunter2"
-    send(mut b, .Show { view: .Devices })
+    send(mut b, .Show { view: .Settings })
     // What was written to the thread is still there.
     assert typed(b).is_empty() && b.chats[b.chat_ix("s1") ?? 0].draft.text == "later"
 }

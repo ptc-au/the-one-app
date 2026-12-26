@@ -1,5 +1,5 @@
-/// The first screen: every workspace with its threads and Things under it, the same tree as the desktop's sidebar.
-/// And the page of one workspace.
+/// The first screen: every Space and folder with its threads and Things under it, the same tree as the desktop's sidebar.
+/// And the page of one Space or folder.
 namespace one.shell_ios
 
 /// Left and right of what a list holds, whose rows add their own `ROW_PAD`. So a pressed row stands out a little past
@@ -59,26 +59,17 @@ fn root(a: App, mut v: ui.View<Msg>) {
         if !a.search.trim().is_empty() { results(a, mut v, w); return }
         let (needs, _, _) = a.ranked()
         let waiting = needs
-        // Devices stand here instead of at the end while one of them waits to be let in.
-        let asking = a.world.pending()
-        if !waiting.is_empty() || asking > 0 {
+        let asking = a.world.asking()
+        if !waiting.is_empty() || !asking.is_empty() {
             caption(mut v, "needs", "Needs you", T1)
-            if asking > 0 { devices_row(mut v, asking) }
+            for i in asking { asking_row(a, mut v, a.world.things[i], w) }
             for i in waiting { thread_row(a, mut v, a.world.threads[i], w, true) }
         }
         let empty = [i for (i, _) in a.world.tree() if !branch(a, mut v, i, w)]
         // Nothing in these shows above, but someone may still want to open one.
         if !empty.is_empty() {
             v.spacer("others-gap", px(1.0), px(GROUP_GAP))
-            if folder(a, mut v, "others", "Other workspaces (${empty.len()})") { for i in empty { branch_head(a, mut v, a.world.workspaces[i], w) } }
-        }
-        if asking == 0 {
-            v.spacer("devices-gap", px(1.0), px(GROUP_GAP))
-            list_row(mut v, "devices", "Devices", "", TOUCH, .Go { place: .Devices, id: "" }) { mut v =>
-                say(mut v, "n", "Devices", T2, HEADING, ui.FACE_SEMIBOLD)
-                v.space()
-                icon(mut v, "c", "chevron.right", 12.0, EDGE)
-            }
+            if folder(a, mut v, "others", "Other ${others_word(a, empty)} (${empty.len()})") { for i in empty { branch_head(a, mut v, a.world.workspaces[i], w) } }
         }
     }
 }
@@ -86,14 +77,30 @@ fn root(a: App, mut v: ui.View<Msg>) {
 /// The icon at the start of a row, in a box that keeps the words of all rows in one line.
 fn lead(mut v: ui.View<Msg>, inside: |mut ui.View<Msg>| -> ()) { v.row("lead", ui.Box { w: px(ROW_LEAD), h: .Hug }) { mut v => inside(mut v) } }
 
-/// Devices while some of them wait to be let in.
-fn devices_row(mut v: ui.View<Msg>, asking: u64) {
-    let word = if asking == 0 { "" } else if asking == 1 { "Needs approval" } else { "$asking need approval" }
-    list_row(mut v, "devices", "Devices", word, 52.0, .Go { place: .Devices, id: "" }) { mut v => { lead(mut v) { mut v => icon(mut v, "i", "laptopcomputer", ROW_ICON) }; say(mut v, "n", "Devices", T1, BODY, ui.FACE_SEMIBOLD); v.space(); say(mut v, "s", word, BLUE, 13.0) } }
+/// What the Spaces and folders at `which` are called together.
+fn others_word(a: App, which: Vec<u64>) -> str {
+    let folders = [i for i in which if a.world.workspaces[i].is_folder()].len()
+    if folders == 0 { "Spaces" } else if folders == which.len() { "folders" } else { "Spaces and folders" }
 }
 
+/// A computer that waits to be let in, under "Needs you".
+fn asking_row(a: App, mut v: ui.View<Msg>, t: Thing, w: f32) {
+    held_row(mut v, t.id, 52.0) { mut v => list_row(mut v, "thing-${t.id}", t.name, NEEDS_APPROVAL, 52.0, .OpenThing { id: t.id.clone() }) { mut v =>
+        lead(mut v) { mut v => thing_icon(mut v, a, "i", t.id, t.kind, t.name) }
+        let word = " · $NEEDS_APPROVAL"
+        line(mut v, "n", t.name, w - ROW_LEAD - v.measure_text(word, font(v, 14.0)) - 2.0, T1, BODY, ui.FACE_SEMIBOLD)
+        say(mut v, "s", word, BLUE, 14.0)
+    } }
+}
+const NEEDS_APPROVAL: str = "Needs approval"
+
+/// How a computer does, in a word or two.
+fn App.device_word(a: App, t: Thing, d: Device) -> str { if a.world.asks(t) { NEEDS_APPROVAL.clone() } else if d.waits() { "Waiting for approval" } else if d.online { "Online" } else { "Offline" } }
+/// What the end of the row of a Thing says: what it is, unless its name says so, and how a computer does.
+fn App.row_word(a: App, t: Thing) -> str { if t.computer is .Some(d) { a.device_word(t, d) } else if a.says_kind(t) { "" } else { kind_word(t.kind) } }
+
 /// Something a search found.
-@derive(Copy) enum Hit { Workspace { at: u64 }, Thing { at: u64 }, Thread { at: u64 }, Devices }
+@derive(Copy) enum Hit { Workspace { at: u64 }, Thing { at: u64 }, Thread { at: u64 } }
 
 /// How well `name` answers what was searched for: 0 when it is just that, 1 when it starts with it, 2 when each word starts one of its
 /// words, 3 when it only has them somewhere. 4 is for a match in `rest`, such as the workspace something is in, and `.None` for no match.
@@ -119,7 +126,6 @@ fn App.hits(a: App) -> Vec<Hit> {
     }
     let (needs, working, rest) = a.ranked()
     for group in [needs, working, rest] { for i in group { if a.match_of(a.world.threads[i].title, a.thread_words(a.world.threads[i])) is .Some(n) { found.push((n, .Thread { at: i })) } } }
-    if a.match_of("Devices", std.text.join([d.name.clone() for d in a.world.devices], " ")) is .Some(n) { found.push((n, .Devices)) }
     let out: Vec<Hit> = []
     for n in 0..5u64 { for x in found { if x.0 == n { out.push(x.1) } } }
     out
@@ -134,16 +140,15 @@ fn results(a: App, mut v: ui.View<Msg>, w: f32) {
         match x {
             .Workspace { at } => {
                 let c = a.world.workspaces[at]
-                found_row(mut v, "ws-${c.id}", c.name, a.world.path(c.parent), "Workspace", w, .Go { place: .Workspace, id: c.id.clone() }) { mut v => thing_icon(mut v, a, "i", c.id, "workspace", "") }
+                found_row(mut v, "ws-${c.id}", c.name, a.world.path(c.parent), if c.is_folder() { "Folder" } else { "Space" }, w, .Go { place: .Workspace, id: c.id.clone() }) { mut v => thing_icon(mut v, a, "i", c.id, c.kind, "") }
             }
-            .Thing { at } => { let t = a.world.things[at]; held_row(mut v, t.id, if a.world.path(t.workspace).is_empty() { 52.0 } else { 62.0 }) { mut v => found_row(mut v, "thing-${t.id}", t.name, a.world.path(t.workspace), if a.says_kind(t) { "" } else { kind_word(t.kind) }, w, .OpenThing { id: t.id.clone() }) { mut v => thing_icon(mut v, a, "i", t.id, t.kind, t.file_name(), t.runtime) } } }
+            .Thing { at } => { let t = a.world.things[at]; held_row(mut v, t.id, if a.world.path(t.workspace).is_empty() { 52.0 } else { 62.0 }) { mut v => found_row(mut v, "thing-${t.id}", t.name, a.world.path(t.workspace), a.row_word(t), w, .OpenThing { id: t.id.clone() }) { mut v => thing_icon(mut v, a, "i", t.id, t.kind, t.file_name(), t.runtime) } } }
             .Thread { at } => thread_row(a, mut v, a.world.threads[at], w, false, a.world.path(a.world.threads[at].workspace))
-            .Devices => devices_row(mut v, a.world.pending())
         }
     }
 }
 
-/// A workspace or a Thing that a search found, and where it is.
+/// A Space, a folder or a Thing that a search found, and where it is.
 fn found_row(mut v: ui.View<Msg>, key: str, name: str, place: str, kind: str, w: f32, move msg: Msg, mark: |mut ui.View<Msg>| -> ()) {
     list_row(mut v, key, name, std.text.join([x.clone() for x in [kind.clone(), place.clone()] if !x.is_empty()], ", "), if place.is_empty() { 52.0 } else { 62.0 }, move msg) { mut v => { lead(mut v, mark); found_words(mut v, name, place, kind, w - ROW_LEAD) } }
 }
@@ -163,7 +168,7 @@ fn App.thread_words(a: App, s: Thread) -> str { "${s.title} ${a.previews.get_clo
 /// The name of a workspace over what is in it.
 fn branch_head(a: App, mut v: ui.View<Msg>, x: Workspace, w: f32) {
     list_row(mut v, "ws-${x.id}", x.name, if x.parent.is_empty() { "" } else { a.world.path(x.id) }, TOUCH, .Go { place: .Workspace, id: x.id.clone() }) { mut v =>
-        // A nested one says where it belongs, instead of moving in.
+        // A folder says where it belongs, instead of moving in.
         let up = a.world.path(x.parent)
         let before = if up.is_empty() { 0.0 } else { std.num.min(v.measure_text("$up / ", font(v, HEADING)) + 1.0, w * 0.5) }
         if !up.is_empty() { line(mut v, "up", "$up / ", before, EDGE, HEADING) }
@@ -176,11 +181,11 @@ fn branch_head(a: App, mut v: ui.View<Msg>, x: Workspace, w: f32) {
 /// One workspace and what is in it. False, and nothing on screen, when there is nothing in it to show here.
 fn branch(a: App, mut v: ui.View<Msg>, i: u64, w: f32) -> bool {
     let x = a.world.workspaces[i]
-    // The threads that need someone are at the top of the page.
+    // The threads and computers that need someone are at the top of the page.
     let (_, working, rest) = a.ranked()
     let threads = [n for n in working if a.world.threads[n].workspace == x.id]
     for n in rest { if a.world.threads[n].workspace == x.id { threads.push(n) } }
-    let things = [n for n in 0..a.world.things.len() if a.world.things[n].workspace == x.id]
+    let things = [n for n in 0..a.world.things.len() if a.world.things[n].workspace == x.id && !a.world.asks(a.world.things[n])]
     let count = threads.len() + things.len()
     if count == 0 { return false }
     v.spacer("gap-${x.id}", px(1.0), px(GROUP_GAP))
@@ -211,14 +216,13 @@ fn held_row(mut v: ui.View<Msg>, id: str, h: f32, inside: |mut ui.View<Msg>| -> 
 fn thing_slot(id: str) -> u32 { slide_slot("thing/$id", 0) }
 
 fn thing_row(a: App, mut v: ui.View<Msg>, t: Thing, w: f32) {
-    let named = a.says_kind(t)
-    let kind = std.text.join([x.clone() for x in [if named { "" } else { kind_label(t.kind) }, if t.device.is_empty() { "" } else { a.world.device_name(t.device) }] if !x.is_empty()], ", ")
+    let kind = std.text.join([x.clone() for x in [if t.computer is .Some(d) { a.device_word(t, d) } else if a.says_kind(t) { "" } else { kind_label(t.kind) }, if t.device.is_empty() { "" } else { a.world.device_name(t.device) }] if !x.is_empty()], ", ")
     held_row(mut v, t.id, TOUCH) { mut v => list_row(mut v, "thing-${t.id}", t.name, kind, TOUCH, .OpenThing { id: t.id.clone() }) { mut v =>
-        let word = if named { "" } else { kind_word(t.kind) }
+        let word = a.row_word(t)
         lead(mut v) { mut v => thing_icon(mut v, a, "i", t.id, t.kind, t.file_name(), t.runtime) }
         line(mut v, "n", t.name, w - ROW_LEAD - 12.0 - v.measure_text(word, font(v, 12.0)))
         v.space()
-        if !word.is_empty() { say(mut v, "k", word, EDGE, 12.0) }
+        if !word.is_empty() { say(mut v, "k", word, if a.world.asks(t) { BLUE } else { EDGE }, 12.0) }
     } }
 }
 
@@ -289,7 +293,7 @@ fn search_field(a: App, mut v: ui.View<Msg>, w: f32) {
     v.row("search", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(SIDE, 0.0) }) { mut v => field(a, mut v, "f", "Search", a.search, w, .Search) }
 }
 
-// --- One workspace ---
+// --- One Space or folder ---
 
 fn workspace(a: App, mut v: ui.View<Msg>, id: str) {
     let .Some(at) = a.world.workspace_ix(id) else { return }
@@ -297,7 +301,7 @@ fn workspace(a: App, mut v: ui.View<Msg>, id: str) {
     let up = a.world.path(x.parent)
     nav_bar(a, mut v, x.name, if a.doing("gone/$id").is_empty() { up.clone() } else { "Deleting…" }, false, 2.0) { mut v =>
         icon_button(mut v, "new", "plus", "New thread", .Open { sheet: .New })
-        icon_button(mut v, "more", "ellipsis", "Workspace options", .WorkspaceMenu)
+        icon_button(mut v, "more", "ellipsis", if x.is_folder() { "Folder options" } else { "Space options" }, .WorkspaceMenu)
     }
     refresh_row(a, mut v)
     let w = a.w - SIDE * 2.0
@@ -329,13 +333,13 @@ fn workspace(a: App, mut v: ui.View<Msg>, id: str) {
         let below = [i for i in 0..a.world.workspaces.len() if i != at && a.world.workspaces[i].parent == id]
         if !below.is_empty() {
             empty = false
-            caption(mut v, "below", "Workspaces")
+            caption(mut v, "below", "Folders")
             for i in below {
                 let c = a.world.workspaces[i]
                 list_row(mut v, "ws-${c.id}", c.name, "", TOUCH, .Go { place: .Workspace, id: c.id.clone() }) { mut v => { line(mut v, "n", c.name, w - 24.0); v.space(); icon(mut v, "c", "chevron.right", 12.0, EDGE) } }
             }
         }
-        if empty { none_yet(mut v, "Nothing in this workspace yet") }
+        if empty { none_yet(mut v, "Nothing in this ${space_word(x.is_folder())} yet") }
         v.spacer("more-gap", px(1.0), px(10.0))
         archive(a, mut v, id, w)
         sharing(a, mut v, x, up, w)
@@ -417,5 +421,5 @@ fn sharing(a: App, mut v: ui.View<Msg>, x: Workspace, up: str, w: f32) {
     // Private means not taking access from the workspace above, so one at the top has nothing to switch.
     if up.is_empty() { return }
     let on = a.doing("private/${x.id}").is_empty()
-    switch_row(mut v, "Private", "Private workspace", if on { "Not shared with $up" } else { "Saving…" }, x.private, on, w, SIDE, .Private { on: !x.private })
+    switch_row(mut v, "Private", "Private ${space_word(x.is_folder())}", if on { "Not shared with $up" } else { "Saving…" }, x.private, on, w, SIDE, .Private { on: !x.private })
 }

@@ -1,4 +1,4 @@
-/// The search box over everything: threads, workspaces, Things and what the Shell can do.
+/// The search box over everything: threads, Spaces, Things and what the Shell can do.
 namespace one.shell
 
 /// `also` are other words for it, which don't show. A `last` one comes after everything else that fits.
@@ -23,7 +23,7 @@ const PALETTE_FEW: u64 = 4
 pub fn Found.group(x: Found) -> str {
     match x.msg {
         .PickThread { .. } | .PickMessage { .. } => "Threads", .OpenThing { .. } => "Things"
-        .Pick { .. } => "Workspaces", .OpenArchived { .. } => "Archived", _ => "Actions"
+        .Pick { .. } => "Spaces and folders", .OpenArchived { .. } => "Archived", _ => "Actions"
     }
 }
 /// The rows by group. The group with the best match is first, and inside of a group nothing moves.
@@ -48,12 +48,12 @@ fn rows_h(all: Vec<Found>, from: u64) -> f32 {
 
 pub fn palette_field() -> ui.Id { ui.key("root").child("palette").child("mid").child("card").child("top").child("box").child("query") }
 
-/// Where a new workspace or Thing gets its name.
+/// Where a file to attach is typed.
 pub fn attach_field() -> ui.Id { ui.key("root").child("attaching").child("mid").child("card").child("name").child("field") }
 /// The field that a dialog for a new name starts in. For a link that is its address, which also gives it a name.
 pub fn App.naming_field(a: App) -> ui.Id { ui.key("root").child("naming").child("mid").child("card").child(if a.naming is .Some(n) && n.kind == "link" { "place" } else { "name" }).child("field") }
 
-/// Where a new Thing or workspace gets its name.
+/// Where something new gets its name.
 pub fn name_field() -> ui.Id { ui.key("root").child("naming").child("mid").child("card").child("name").child("field") }
 
 /// A shortcut the way this computer writes it.
@@ -91,12 +91,12 @@ pub fn App.found(a: App, query: str) -> Vec<Found> {
     }
     let g = a.areas[a.at].focused
     for (title, keys, msg) in [
-        ("New thread", "N", Msg.NewThread { workspace: "", driver: "" }), ("New workspace", "", Msg.Name { kind: "workspace" }), ("Open terminal", "J", Msg.TermHere), ("Open Code", "Shift+G", Msg.CodeHere), ("Open browser tab", "T", Msg.AddBrowser { group: g })
+        ("New thread", "N", Msg.NewThread { workspace: "", driver: "" }), ("New Space", "", Msg.Name { kind: SPACE }), ("New folder", "", Msg.Name { kind: FOLDER }), ("Open terminal", "J", Msg.TermHere), ("Open Code", "Shift+G", Msg.CodeHere), ("Open browser tab", "T", Msg.AddBrowser { group: g })
         ("Split right", "\\", Msg.SplitHere), ("Close tab", "W", Msg.CloseHere), ("Toggle sidebar", "B", Msg.Rail)
-        ("Devices", "", Msg.Show { view: .Devices }), ("Settings", ",", Msg.Show { view: .Settings })
+        ("Connect a computer", "", Msg.Connect { on: true }), ("Settings", ",", Msg.Show { view: .Settings })
     ] {
-        if msg is .Name { .. } && !a.workspace.is_empty() && !a.may_change(a.workspace) { continue }
-        all.push(Found { title: title.clone(), keys: if keys.is_empty() { "" } else { a.keys(keys) }, also: if msg is .CodeHere { "toggle changes files diff git commit" } else { "" }, msg: msg.clone() })
+        if msg is .Name { kind, .. } && kind == FOLDER && (!a.may_change(a.workspace) || a.world.is_top(a.workspace)) { continue }
+        all.push(Found { title: title.clone(), note: if title == "New folder" { "In ${a.place(a.workspace)}" } else { "" }, keys: if keys.is_empty() { "" } else { a.keys(keys) }, also: if msg is .CodeHere { "toggle changes files diff git commit" } else if msg is .Connect { .. } { "add device laptop desktop server" } else { "" }, msg: msg.clone() })
     }
     // What is open can be renamed and put away from here too.
     let here = a.areas[a.at].current()
@@ -107,16 +107,16 @@ pub fn App.found(a: App, query: str) -> Vec<Found> {
     }
     if a.world.workspace_ix(a.workspace) is .Some(i) && a.may_change(a.workspace) {
         let w = a.world.workspaces[i]
-        all.push(Found { title: "Rename workspace", note: w.name.clone(), msg: .RenameWorkspace { id: w.id.clone() } })
-        if !a.world.is_top(w.id) { all.push(Found { title: "Archive workspace", note: w.name.clone(), also: "delete remove", last: !(here is .Some(view) && view is .Things { .. }), msg: .DeleteWorkspace { id: w.id.clone() } }) }
+        all.push(Found { title: "Rename ${a.place_word(w.id)}", note: w.name.clone(), msg: .RenameWorkspace { id: w.id.clone() } })
+        if !a.world.is_top(w.id) { all.push(Found { title: "Archive ${a.place_word(w.id)}", note: w.name.clone(), also: "delete remove", last: !(here is .Some(view) && view is .Things { .. }), msg: .DeleteWorkspace { id: w.id.clone() } }) }
     }
     let open = match here { .Some(view) => match view { .Unit { thing } => thing.clone(), .Terminal { id } => id.clone(), .Web { .. } | .BloodUi { .. } => a.thing_of(view), _ => "" }, .None => "" }
     if a.world.thing_ix(open) is .Some(i) && a.may_change(open) { all.push(Found { title: "Rename ${a.world.things[i].name}", note: kind_label(a.world.things[i].kind), msg: .RenameThing { id: open.clone() } }) }
-    if a.world.thing_ix(open) is .Some(i) && a.may_change(open) { all.push(Found { title: "Archive ${a.world.things[i].name}", note: kind_label(a.world.things[i].kind), also: "delete remove", msg: .DeleteThing { id: open.clone() } }) }
+    if a.world.thing_ix(open) is .Some(i) && a.world.things[i].kind != DEVICE && a.may_change(open) { all.push(Found { title: "Archive ${a.world.things[i].name}", note: kind_label(a.world.things[i].kind), also: "delete remove", msg: .DeleteThing { id: open.clone() } }) }
     if a.may_change(a.workspace) { for (kind, label) in NEW_THINGS { all.push(Found { title: "New ${lower(label)}", note: "New Thing in ${a.place(a.workspace)}", msg: .Name { kind: kind.clone() } }) } }
     // What can be used comes before the workspace around it, which often has the same name. Pages come first.
     for pages in [true, false] { for t in a.world.things { if t.has_page() == pages && !a.is_helper(t) { all.push(Found { title: t.name.clone(), note: "${kind_label(t.kind)} · ${a.place(t.workspace)}", msg: .OpenThing { id: t.id.clone() } }) } } }
-    for w in a.world.workspaces { all.push(Found { title: w.name.clone(), note: "Workspace", msg: .Pick { id: w.id.clone() } }) }
+    for w in a.world.workspaces { all.push(Found { title: w.name.clone(), note: if a.is_space(w) { "Space" } else { "Folder in ${a.place(w.parent)}" }, msg: .Pick { id: w.id.clone() } }) }
     // What was put away is still found by its name, after everything else.
     if !query.trim().is_empty() { for w in a.world.workspaces { for x in a.put_away(w.id) { all.push(Found { title: x.title.clone(), note: "Archived · ${w.name}", last: true, msg: .OpenArchived { id: x.id.clone() } }) } } }
     let out: Vec<Found> = []
@@ -329,8 +329,8 @@ fn found_mark(mut v: ui.View<Msg>, a: App, msg: Msg) {
         .PickThread { id: thread } | .PickMessage { thread, .. } => driver_mark(match a.world.thread_ix(thread) { .Some(i) => a.world.threads[i].driver.clone(), .None => "" })
         .OpenThing { id } => { if a.world.thing_ix(id) is .Some(i) { draw_thing_mark(mut v, a, "mark", a.world.things[i]); return }; thing_mark("", "") }
         .OpenArchived { id } => match a.gone(id) { .Some(x) => x.mark(), .None => Mark { name: "archive" } }
-        .Pick { .. } => WORKSPACE_MARK, .TermHere => Mark { name: "terminal-window" }, .CodeHere => thing_mark("repo", ""), .AddBrowser { .. } => Mark { name: "browser" }, .SplitHere => Mark { name: "square-split-horizontal" }
-        .CloseHere => Mark { name: "x" }, .Rail => Mark { name: "sidebar-simple" }, .Show { view } => Mark { name: if view is .Settings { "gear-six" } else { "desktop-tower" } }
+        .Pick { id } => if a.place_word(id) == "folder" { thing_mark("folder", "") } else { WORKSPACE_MARK }, .Connect { .. } => Mark { name: device_icon("") }, .TermHere => Mark { name: "terminal-window" }, .CodeHere => thing_mark("repo", ""), .AddBrowser { .. } => Mark { name: "browser" }, .SplitHere => Mark { name: "square-split-horizontal" }
+        .CloseHere => Mark { name: "x" }, .Rail => Mark { name: "sidebar-simple" }, .Show { view } => Mark { name: if view is .Settings { "gear-six" } else { "plus" } }
         .Archive { .. } | .DeleteThing { .. } | .DeleteWorkspace { .. } => Mark { name: "archive" }, .Rename { .. } | .RenameThing { .. } | .RenameWorkspace { .. } => Mark { name: "pencil-simple" }
         _ => Mark { name: "plus" }
     }
@@ -457,9 +457,9 @@ pub fn draw_question(a: App, mut v: ui.View<Msg>, q: Question) {
 /// Whether there is enough to go ahead with. A link without a name is called after its website.
 pub fn Naming.can_go(n: Naming) -> bool { !n.asked && if n.kind == "link" { !n.place.trim().is_empty() } else { !n.name.trim().is_empty() && (n.kind != "repo" || !n.place.trim().is_empty()) } }
 
-/// Names a new workspace or Thing.
+/// Names a new Space, folder or Thing.
 pub fn draw_naming(a: App, mut v: ui.View<Msg>, n: Naming) {
-    let what = if n.kind == "workspace" || n.kind == BRANCH || n.kind == WORKTREE { n.kind.clone() } else {
+    let what = if n.kind == SPACE { "Space" } else if n.kind == FOLDER || n.kind == BRANCH || n.kind == WORKTREE { n.kind.clone() } else {
         let found = "Thing"
         for (kind, label) in NEW_THINGS { if kind == n.kind { found = lower(label) } }
         found
@@ -467,19 +467,10 @@ pub fn draw_naming(a: App, mut v: ui.View<Msg>, n: Naming) {
     let above = if n.kind == BRANCH || n.kind == WORKTREE { file_name(n.parent) } else { match a.world.thing_ix(n.parent) { .Some(i) => a.world.things[i].name.clone(), .None => a.place(n.parent) } }
     let again = n.kind == RENAME || n.kind == RENAME_THING
     dialog(mut v, a, "naming", 420.0, .NameStop, .NameDone) { mut v, w =>
-        prose(mut v, "t", if again { "Rename $above" } else if above.is_empty() { "New $what" } else if n.kind == "workspace" { "New workspace" } else { "New $what in $above" }, w, 15.0, SANS_SEMIBOLD)
+        prose(mut v, "t", if again { "Rename $above" } else if above.is_empty() { "New $what" } else { "New $what in $above" }, w, 15.0, SANS_SEMIBOLD)
         if n.kind == "link" { dialog_field(mut v, "place", "Address", n.place, .NameDone, .NameStop) { move text => Msg.NamePlace { text } } }
         dialog_field(mut v, "name", if n.kind == WORKTREE { "Name of its branch" } else { "Name" }, n.name, .NameDone, .NameStop) { move text => Msg.NameText { text } }
         if n.kind == "repo" { dialog_field(mut v, "place", "Folder", n.place, .NameDone, .NameStop) { move text => Msg.NamePlace { text } } }
-        // Any workspace can hold the new one, or none.
-        if n.kind == "workspace" {
-            let menu = Menu { kind: .Parent, group: a.areas[a.at].focused, x: (a.w - w) / 2.0, y: .Some(a.h / 2.0 + 38.0) }
-            v.row("parent", ui.Box { w: .Fill, h: px(34.0), align: .Center }) { mut v => {
-                say(mut v, "t", "Inside", T2, 13.0)
-                v.space()
-                choose(mut v, a, "pick", "Parent workspace", if above.is_empty() { "None" } else { above }, T1, menu, w - 80.0)
-            } }
-        }
         if !n.problem.is_empty() { prose(mut v, "p", n.problem, w, 13.0, SANS, BAD) }
         dialog_end(mut v) { mut v =>
             button(mut v, "no", "Cancel", .Plain, .NameStop)

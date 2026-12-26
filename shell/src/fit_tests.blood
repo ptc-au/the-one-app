@@ -179,21 +179,9 @@ test "a search in a chat finds steps, messages that wait, and what is asked" {
     assert finds(mut a, "used every day") == [CARD] && finds(mut a, "which pc") == [CARD]
 }
 
-test "Devices opens on the one that asks for something" {
-    let a = live_app()
-    a.device = "linux-box"
-    send(mut a, .Show { view: .Devices })
-    assert a.device == "macbook-air"
-    for g in mut a.world.grants { g.status = "active" }
-    a.device = "linux-box"
-    send(mut a, .Show { view: .Devices })
-    assert a.device == "linux-box"
-}
-
 test "without a computer, a thread says what it waits for and where to connect one" {
     let a = live_app()
-    a.world.devices = []
-    a.world.grants = []
+    no_computers(mut a)
     let i = thread_at(a, "s5")
     a.world.threads[i].status = "queued"
     a.world.threads[i].queued = [Waiting { id: "q", text: "Then this" }]
@@ -224,11 +212,8 @@ test "every page starts at the same height, also before there is a computer" {
     assert top.y > 0.0
     send(mut a, .Show { view: .Settings })
     assert place_of(a, page_in(a, "settings").child("h1")) is .Some(r) && r.y == top.y && r.h == top.h
-    send(mut a, .Show { view: .Devices })
-    assert place_of(a, page_in(a, "devices").child("pick")) is .Some(r) && r.y == top.y
-    a.world.devices = []
-    a.world.grants = []
-    assert place_of(a, page_in(a, "devices").child("add").child("head")) is .Some(r) && r.y == top.y && r.h == top.h
+    send(mut a, .OpenThing { id: "linux-box" })
+    assert place_of(a, page_in(a, "device").child("head")) is .Some(r) && r.y == top.y && r.h == top.h
 }
 
 test "without a computer there is nothing to stop, and an empty chat says what to do first" {
@@ -241,8 +226,7 @@ test "without a computer there is nothing to stop, and an empty chat says what t
     let stop = in_chat(a, ["foot", "composer", "tools", "stop"])
     let up = in_chat(a, ["foot", "composer", "tools", "up"])
     assert place_of(a, stop) is .Some(_) && place_of(a, up) is .Some(_)
-    a.world.devices = []
-    a.world.grants = []
+    no_computers(mut a)
     assert place_of(a, stop) is .None && place_of(a, up) is .Some(_)
     // Escape doesn't throw away what waits either.
     a.todo = []
@@ -255,7 +239,7 @@ test "without a computer there is nothing to stop, and an empty chat says what t
     assert place_of(a, hint) is .Some(r) && r.w > 100.0
     a.now += 1
     provide { ui.WindowHost } { host_press(mut a, hint) }
-    assert a.areas[a.at].current() == .Some(ViewRef.Devices)
+    assert a.connecting
     let b = live_app()
     b.world.threads[i] = a.world.threads[i].clone()
     send(mut b, .PickThread { id: "s5" })
@@ -667,7 +651,7 @@ test "each model is listed once, by the name people know" {
 }
 
 test "threads are in the order they were last used, also for Alt and the arrows" {
-    let a = live_app()
+    let a = flat_app()
     for s in mut a.world.threads { s.updated_at = match s.id { "s1" => 10, "s2" => 30, "s5" => 20, _ => 1 } }
     assert [a.world.threads[i].id.clone() for i in a.threads_in("one")][0..3] == ["s2", "s5", "s1"]
     assert [x.clone() for x in a.rail_threads() if a.world.threads[thread_at(a, x)].workspace == "one"][0..3] == ["s5", "s2", "s1"]
@@ -734,7 +718,7 @@ test "what scrolls has a thumb, and the open change says its whole path" {
     let edit = b.scroll_id(b.areas[b.at].focused) ?? ui.Id.none()
     b.scrolls.push(Scrolled { id: edit, top: 0.0, most: 900.0, view: 400.0, at_end: false })
     assert place_of(b, (b.areas[b.at].view_id(b.areas[b.at].focused) ?? ui.Id.none()).child("edit").child("bar").child("thumb")) is .Some(_)
-    for (view, key) in [(ViewRef.Things { workspace: "one" }, "things"), (ViewRef.Devices, "devices"), (ViewRef.Settings, "settings")] {
+    for (view, key) in [(ViewRef.Things { workspace: "one" }, "things"), (ViewRef.Unit { thing: "linux-box" }, "device"), (ViewRef.Settings, "settings")] {
         let c = live_app()
         send(mut c, .Show { view: view.clone() })
         let page = (c.areas[c.at].view_id(c.areas[c.at].focused) ?? ui.Id.none()).child("page")
@@ -743,13 +727,7 @@ test "what scrolls has a thumb, and the open change says its whole path" {
     }
 }
 
-test "the words Revoke and Skip end where the text above them does" {
-    let a = live_app()
-    send(mut a, .Show { view: .Devices })
-    let page = page_in(a, "devices")
-    let g = a.world.grants[a.world.grants.find_index({ x => x.device == a.device && x.status == "active" }) ?? 0]
-    let r = places(a, [page.child("grants"), page.child("grants").child(g.id).child("no")], draw_main)
-    assert r[1].w > 0.0 && (r[1].x + r[1].w - QUIET_PAD - (r[0].x + r[0].w - DEVICE_PAD)).abs() < 1.0
+test "the word Skip ends where the text above it does" {
     let q = quiz_app()
     let card = in_chat(q, ["foot", "question-q1-0"])
     let s = places(q, [card.child("head"), card.child("go").child("skip")], draw_main)

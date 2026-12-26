@@ -18,7 +18,7 @@ fn shape(a: Area) -> str {
     std.text.join(panes, " | ")
 }
 fn short(v: ViewRef) -> str {
-    match v { .Chat { thread } => thread.clone(), .Web { key } => "web$key", .BloodUi { key } => "blood$key", .Diff { .. } => "diff", .Terminal { id } => id.clone(), .Things { .. } => "things", .Unit { thing } => thing.clone(), .Devices => "devices", .Settings => "settings", .Archived { id } => "archived $id" }
+    match v { .Chat { thread } => thread.clone(), .Web { key } => "web$key", .BloodUi { key } => "blood$key", .Diff { .. } => "diff", .Terminal { id } => id.clone(), .Things { .. } => "things", .Unit { thing } => thing.clone(), .Settings => "settings", .Archived { id } => "archived $id" }
 }
 
 /// Holds after every change: ids are used once, open tabs and the focus exist, shares add up, and the panes and the
@@ -275,7 +275,7 @@ test "a Thing opens by itself, in its own Space" {
 
 test "Share is for the thread or the workspace it was pressed in" {
     let a = live_app()
-    assert share_of(.Some(chat("s1"))) == "s1" && share_of(.Some(ViewRef.Things { workspace: "one" })) == "one" && share_of(.Some(ViewRef.Devices)) == ""
+    assert share_of(.Some(chat("s1"))) == "s1" && share_of(.Some(ViewRef.Things { workspace: "one" })) == "one"
     send(mut a, .Share { target: "s1" })
     assert a.covered()
     send(mut a, .Role { name: "Priya", role: "editor" })

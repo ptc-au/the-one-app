@@ -27,6 +27,8 @@ pub fn App.history_here(mut a: App, thing: str, status: u64, text: str) {
     let .Some(h) = a.history.clone() else { return }
     if h.thing != thing { return }
     let rows = if status >= 200 && status < 300 { read_history(text) } else { Option<Vec<Revision>>.None }
+    // Instructions show as they are read, without what Core keeps around them.
+    if a.world.thing_ix(thing) is .Some(i) && is_note(a.world.things[i].kind) && rows is .Some(all) { rows = .Some([Revision { text: note_in(r.text) ?? r.text, ..r.clone() } for r in all]) }
     a.history = .Some(match rows { .Some(all) => History { rows: all.clone(), ready: true, ..h }, .None => History { ready: true, problem: refusal(status, text), ..h } })
 }
 
@@ -48,8 +50,9 @@ fn App.reverted(mut a: App, thing: str, problem: str) {
         return
     }
     if h.thing == thing && h.at < h.rows.len() { a.say_done("Restored revision ${h.rows[h.at].n}"); a.history = .None; a.wants_keys = true } else { a.say_done("Restored") }
-    if a.unit_ix(thing) is .Some(u) { a.units[u].asked = false }
-    a.read_file(thing)
+    let .Some(u) = a.unit_ix(thing) else { return }
+    // The text of any other Thing comes with the next snapshot.
+    if a.units[u].file { a.units[u].asked = false; a.read_file(thing) }
 }
 
 const HISTORY_W: f32 = 840.0

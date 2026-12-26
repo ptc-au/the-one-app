@@ -84,7 +84,8 @@ fn tile(a: App, mut v: ui.View<Msg>, x: Item, w: f32) {
             .Thing { i } => draw_thing_mark(mut v, a, "mark", a.world.things[i])
             _ => ()
         } }, .None, .Some(move menu), .Some((name.clone(), a.tip == name)), id)
-        if x is .Thread { i } && a.thread_state(a.world.threads[i]) is .Some((_, rgb)) { v.row("state", ui.Box { w: .Fill, h: .Fill, justify: .End, pad: ui.Insets { left: 0.0, top: 6.0, right: 6.0, bottom: 0.0 } }) { mut v => { dot(mut v, "d", rgb); v.decorative() } } }
+        let state = match x { .Thread { i } => a.thread_state(a.world.threads[i]), .Thing { i } => a.world.things[i].state(), _ => Option<(str, u32)>.None }
+        if state is .Some((_, rgb)) { v.row("state", ui.Box { w: .Fill, h: .Fill, justify: .End, pad: ui.Insets { left: 0.0, top: 6.0, right: 6.0, bottom: 0.0 } }) { mut v => { dot(mut v, "d", rgb); v.decorative() } } }
     }
 }
 
@@ -92,7 +93,7 @@ fn item_row(a: App, mut v: ui.View<Msg>, x: Item, is_today: bool, inset: f32 = 0
     match x { .Thread { i } => thread_row(a, mut v, a.world.threads[i], is_today, inset), .Thing { i } => thing_row(a, mut v, a.world.things[i], is_today, inset), .Loose { n } => loose_row(a, mut v, n) }
 }
 
-/// A workspace below the one that the sidebar shows, with what is in it.
+/// A folder of the Space, with what is in it.
 fn folder_rows(a: App, mut v: ui.View<Msg>, i: u64, depth: u64) {
     if depth > DEEPEST { return }
     let w = a.world.workspaces[i]
@@ -100,8 +101,8 @@ fn folder_rows(a: App, mut v: ui.View<Msg>, i: u64, depth: u64) {
     let items = a.folder_items(w.id)
     let below = a.folders_in(w.id)
     let holds = !items.is_empty() || !below.is_empty()
-    // A thread that this hides may need an answer.
-    let waiting = folded && a.world.threads.any({ s => needs_you(s) && a.world.inside(s.workspace, w.id) })
+    // What this hides may need an answer.
+    let waiting = folded && a.waits_in(w.id)
     let on = a.lit() == w.id
     let can = a.may_change(w.id)
     let inset = (depth - 1).to_f32() * FOLDER_IN
@@ -114,11 +115,11 @@ fn folder_rows(a: App, mut v: ui.View<Msg>, i: u64, depth: u64) {
         let over = making || (a.menu is .Some(m) && m.kind == .Workspace && m.workspace == w.id) || v.hover_within(row_id("ws-${w.id}"))
         press(mut v, "open", w.name, row_look(on, a.is_beside(w.id)), ui.Box { w: .Fill, h: .Fill, align: .Center, gap: MARK_GAP, pad: ui.Insets { left: ROW_PAD + inset, top: 0.0, right: 8.0, bottom: 0.0 } }, on, .Some(.Pick { id: w.id.clone() }), { mut v =>
             // The end always keeps its room, so nothing moves under the pointer.
-            let room = LIST_W - ROW_PAD * 2.0 - inset - MARK_W - MARK_GAP - std.num.max(FOLD_W * 2.0, if waiting { text_w(mut v, "Needs you", 12.0) + 5.0 + FOLD_W } else { 0.0 })
+            let room = LIST_W - ROW_PAD * 2.0 - inset - MARK_W - MARK_GAP - std.num.max(FOLD_W * 2.0, if waiting { text_w(mut v, "Needs you", 12.0) + 14.0 + FOLD_W } else { 0.0 })
             draw_mark(mut v, a, "mark", thing_mark("folder", ""))
             line(mut v, "name", w.name, room, T1, 13.0, SANS_MEDIUM)
             v.space()
-            if waiting && !over { say(mut v, "state", "Needs you", BLUE, 12.0); v.spacer("end", px(FOLD_W), px(1.0)) }
+            if waiting && !over { dot(mut v, "dot"); say(mut v, "state", "Needs you", BLUE, 12.0); v.spacer("end", px(FOLD_W), px(1.0)) }
         }, .None, if can { .Some(menu.clone()) } else { .None }, .None, w.id)
         v.row("end", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
             if over && can { icon_button(mut v, a, "new", "plus", "New thread in ${w.name}", making, .OpenHere { menu: agents.clone() }, FOLD_W, 12.0) }
@@ -244,6 +245,12 @@ fn today_buttons(a: App, mut v: ui.View<Msg>, id: str, name: str, can_pin: bool,
     }
 }
 
+/// How a computer is doing, in words, when that matters.
+pub fn Thing.state(t: Thing) -> Option<(str, u32)> {
+    let .Some(m) = t.machine else { return .None }
+    match m.status { "pending" => .Some(("Needs approval", BLUE)), "revoked" => .Some(("Revoked", EDGE)), _ => if m.online { .None } else { .Some(("Offline", EDGE)) } }
+}
+
 fn thing_row(a: App, mut v: ui.View<Msg>, t: Thing, is_today: bool, inset: f32) {
     let on = a.lit() == t.id
     let menu = Menu { kind: .Thing, group: a.areas[a.at].focused, about: t.id.clone() }
@@ -252,14 +259,16 @@ fn thing_row(a: App, mut v: ui.View<Msg>, t: Thing, is_today: bool, inset: f32) 
         let open = a.menu is .Some(m) && m.kind == .Thing && m.about == t.id
         let over = can && (open || v.hover_within(row_id("thing-${t.id}")))
         let pairs = a.partners(t.id)
-        press(mut v, "open", "${t.name}, ${kind_label(t.kind)}", row_look(on, a.is_beside(t.id)), ui.Box { w: .Fill, h: .Fill, align: .Center, gap: MARK_GAP, pad: ui.Insets { left: ROW_PAD + inset, top: 0.0, right: ROW_PAD, bottom: 0.0 } }, on, .Some(.OpenThing { id: t.id.clone() }), { mut v =>
+        let (state, rgb) = t.state() ?? ("", EDGE)
+        press(mut v, "open", "${t.name}, ${if state.is_empty() { kind_label(t.kind) } else { state }}", row_look(on, a.is_beside(t.id)), ui.Box { w: .Fill, h: .Fill, align: .Center, gap: MARK_GAP, pad: ui.Insets { left: ROW_PAD + inset, top: 0.0, right: ROW_PAD, bottom: 0.0 } }, on, .Some(.OpenThing { id: t.id.clone() }), { mut v =>
             draw_thing_mark(mut v, a, "mark", t)
-            let end = if over { FOLD_W * (if is_today { 2.0 } else { 1.0 }) } else { pairs_w(pairs) }
-            line(mut v, "name", t.name, LIST_W - ROW_PAD * 2.0 - inset - MARK_W - MARK_GAP - (if end > 0.0 { end + MARK_GAP } else { 0.0 }), if on { T1 } else { T2 }, 13.0, if on { SANS_MEDIUM } else { SANS })
+            let word = if state.is_empty() { 0.0 } else { text_w(mut v, state, 12.0) }
+            let end = if over { FOLD_W * (if is_today { 2.0 } else { 1.0 }) } else { pairs_w(pairs) + word + (if word > 0.0 && !pairs.is_empty() { MARK_GAP } else { 0.0 }) }
+            line(mut v, "name", t.name, LIST_W - ROW_PAD * 2.0 - inset - MARK_W - MARK_GAP - (if end > 0.0 { end + MARK_GAP * 2.0 } else { 0.0 }), if on { T1 } else { T2 }, 13.0, if on { SANS_MEDIUM } else { SANS })
             v.space()
-            if !over { draw_pairs(a, mut v, pairs) }
+            if !over { draw_pairs(a, mut v, pairs); if word > 0.0 { line(mut v, "state", state, word, rgb, 12.0) } }
         }, .None, .Some(menu.clone()), .None, t.id)
-        if over && is_today { today_buttons(a, mut v, t.id, t.name, true, false) } else if over { v.row("end", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v => icon_button(mut v, a, "more", "dots-three", "Menu", open, .OpenHere { menu: menu.clone() }, FOLD_W, 16.0) } }
+        if over && is_today && t.kind != DEVICE { today_buttons(a, mut v, t.id, t.name, true, false) } else if over { v.row("end", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v => icon_button(mut v, a, "more", "dots-three", "Menu", open, .OpenHere { menu: menu.clone() }, FOLD_W, 16.0) } }
     }
 }
 
@@ -279,7 +288,7 @@ fn loose_row(a: App, mut v: ui.View<Msg>, n: u64) {
         press(mut v, "open", name, row_look(on, n == a.at && !on), ui.Box { w: .Fill, h: .Fill, align: .Center, gap: MARK_GAP, pad: ui.Insets.xy(ROW_PAD, 0.0) }, on, .Some(.Pick { id: x.owner.clone() }), { mut v =>
             view_mark(mut v, a, view)
             let end = if over { FOLD_W * (if can_pin { 2.0 } else { 1.0 }) } else { pairs_w(pairs) }
-            line(mut v, "name", name, LIST_W - ROW_PAD * 2.0 - MARK_W - MARK_GAP - (if end > 0.0 { end + MARK_GAP } else { 0.0 }), if on { T1 } else { T2 }, 13.0, if on { SANS_MEDIUM } else { SANS })
+            line(mut v, "name", name, LIST_W - ROW_PAD * 2.0 - MARK_W - MARK_GAP - (if end > 0.0 { end + MARK_GAP * 2.0 } else { 0.0 }), if on { T1 } else { T2 }, 13.0, if on { SANS_MEDIUM } else { SANS })
             v.space()
             if !over { draw_pairs(a, mut v, pairs) }
         }, .None, .Some(menu.clone()), .None, x.owner)
@@ -294,7 +303,7 @@ pub fn App.can_keep(a: App, id: str) -> bool {
 
 /// Whether nothing can run this thread: there is no computer at all, or its own was taken away.
 pub fn App.has_no_computer(a: App, s: Thread) -> bool {
-    a.world.devices.is_empty() || (!s.device.is_empty() && a.world.devices.find_index({ d => d.id == s.device }) is .None)
+    !a.world.has_computer() || (!s.device.is_empty() && a.world.devices.find_index({ d => d.id == s.device }) is .None)
 }
 
 /// How a thread is doing, in words, when that matters.
@@ -302,8 +311,11 @@ pub fn thread_word(s: Thread) -> Option<(str, u32)> {
     if needs_you(s) { .Some(("Needs you", BLUE)) } else if s.status == "failed" { .Some(("Failed", BAD)) } else if s.is_running() { .Some(("Working", EDGE)) } else { .None }
 }
 
-/// The same, also when there is no computer that could do its work.
-pub fn App.thread_state(a: App, s: Thread) -> Option<(str, u32)> { if a.has_no_computer(s) && s.is_working() && !needs_you(s) { .Some(("Waiting", EDGE)) } else { thread_word(s) } }
+/// Whether the computer of a thread is there but can't be reached, so nothing it was told goes on.
+pub fn App.is_offline(a: App, s: Thread) -> bool { a.world.devices.any({ d => d.id == s.device && !d.online }) }
+
+/// The same, also when no computer does its work: there is none, or it is offline.
+pub fn App.thread_state(a: App, s: Thread) -> Option<(str, u32)> { if (a.has_no_computer(s) || a.is_offline(s)) && s.is_running() && !needs_you(s) { .Some(("Waiting", EDGE)) } else { thread_word(s) } }
 
 /// How much of a branch shows beside the name of a thread.
 const BRANCH_MOST: f32 = 84.0
@@ -374,21 +386,13 @@ fn rail_top(a: App, mut v: ui.View<Msg>) {
         if i is .Some(n) {
             let w = a.world.workspaces[n]
             press(mut v, "name", w.name, ui.Style { radius: 7.0, bg: if a.lit() == id { .Some(tone(SEL)) } else { .None }, hover_bg: .Some(tone(HOVER)) }, ui.Box { w: px(room), h: px(28.0), align: .Center, gap: 4.0, pad: ui.Insets.xy(8.0, 0.0) }, a.lit() == id, .Some(.Pick { id: id.clone() }), { mut v =>
-                let left = room - 16.0
-                let name = text_w(mut v, w.name, 13.0, SANS_SEMIBOLD)
-                // A nested one says where it belongs, when there is room for both.
-                if a.world.workspace_ix(w.parent) is .Some(up) && !a.world.is_top(w.parent) {
-                    let above = "${a.world.workspaces[up].name} /"
-                    let wide = text_w(mut v, above, 13.0)
-                    if wide + 4.0 + name <= left { say(mut v, "up", above, EDGE); left -= wide + 4.0 }
-                }
-                line(mut v, "n", w.name, left, T1, 13.0, SANS_SEMIBOLD)
+                line(mut v, "n", w.name, room - 16.0, T1, 13.0, SANS_SEMIBOLD)
             }, .None, if can { .Some(Menu { kind: .Workspace, group, workspace: id.clone() }) } else { .None })
         } else { v.space() }
         if can {
             icon_button(mut v, a, "share", "users", "Share", a.share_target == id, .Share { target: id.clone() }, 26.0)
             icon_button(mut v, a, "new", "plus", "New Thing", a.menu is .Some(m) && m.kind == .NewThing, .OpenHere { menu: Menu { kind: .NewThing, group, workspace: id.clone() } }, 26.0)
-            icon_button(mut v, a, "more", "dots-three", "Workspace menu", a.menu is .Some(m) && m.kind == .Workspace && m.workspace == id, .OpenHere { menu: Menu { kind: .Workspace, group, workspace: id.clone() } }, 26.0)
+            icon_button(mut v, a, "more", "dots-three", "Space menu", a.menu is .Some(m) && m.kind == .Workspace && m.workspace == id, .OpenHere { menu: Menu { kind: .Workspace, group, workspace: id.clone() } }, 26.0)
         }
         icon_button(mut v, a, "thin", "sidebar-simple", "Hide sidebar", false, .Rail, 26.0, 16.0, .None, "B")
     }
@@ -417,24 +421,19 @@ fn rail_foot(a: App, mut v: ui.View<Msg>) {
     rule(mut v, "foot-line")
     v.row("foot", ui.Box { w: .Fill, h: px(44.0), align: .Center, gap: 2.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
         let (shown, more) = a.pills()
-        let here = a.space_of(a.space)
+        let here = a.space.clone()
         for n in 0..shown.len() {
             let id = shown[n].clone()
             let name = a.place(id)
-            space_pill(a, mut v, "space-$id", name, if n < 9 { "$name  ${a.keys("${n + 1}")}" } else { name.clone() }, id == here, id != here && a.space_waits(id), .PickSpace { id: id.clone() }, if a.may_change(id) { .Some(Menu { kind: .Workspace, group: a.areas[a.at].focused, workspace: id.clone() }) } else { .None })
+            space_pill(a, mut v, "space-$id", name, if n < 9 { "$name  ${a.keys("${n + 1}")}" } else { name.clone() }, id == here, a.space_waits(id), .PickSpace { id: id.clone() }, if a.may_change(id) { .Some(Menu { kind: .Workspace, group: a.areas[a.at].focused, workspace: id.clone() }) } else { .None })
         }
         if more {
             let rest = [x.clone() for x in a.spaces() if !shown.contains(x)]
             let listed = a.menu is .Some(m) && m.kind == .Spaces
-            space_pill(a, mut v, "all", "All workspaces", "All workspaces", listed || rest.contains(here), rest.any({ x => x != here && a.space_waits(x) }), .OpenHere { menu: Menu { kind: .Spaces, group: a.areas[a.at].focused } }, .None)
+            space_pill(a, mut v, "all", "All Spaces", "All Spaces", listed || rest.contains(here), rest.any({ x => a.space_waits(x) }), .OpenHere { menu: Menu { kind: .Spaces, group: a.areas[a.at].focused } }, .None)
         }
-        icon_button(mut v, a, "add", "plus", "New workspace", false, .Name { kind: "workspace" }, PILL)
+        icon_button(mut v, a, "add", "plus", "New Space", false, .Name { kind: SPACE }, PILL)
         v.space()
-        v.stack("devices", ui.Box { w: px(PILL), h: px(PILL) }) { mut v =>
-            icon_button(mut v, a, "b", "desktop-tower", "Devices", a.shows_view(.Devices), .Show { view: .Devices })
-            // Something asks to use one of them.
-            if a.world.is_asked_for("") { v.row("ask", ui.Box { w: .Fill, h: .Fill, justify: .End, pad: ui.Insets { left: 0.0, top: 2.0, right: 2.0, bottom: 0.0 } }) { mut v => { dot(mut v, "d"); v.decorative() } } }
-        }
         icon_button(mut v, a, "settings", "gear-six", "Settings", a.shows_view(.Settings), .Show { view: .Settings }, 28.0, 16.0, .None, ",")
     }
 }
@@ -458,14 +457,15 @@ pub fn draw_rail(a: App, mut v: ui.View<Msg>) {
         rail_top(a, mut v)
         v.col("start", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: ZONE_GAP } }) { mut v =>
             if a.link == .Demo || a.link == .Lost { v.row("link", ui.Box { w: .Fill, h: px(22.0), align: .Center, pad: ui.Insets.xy(ROW_PAD, 0.0) }) { mut v => say(mut v, "t", if a.link == .Demo { "Demo" } else { "Offline" }, if a.link == .Demo { EDGE } else { BAD }, 12.0) } }
-            // An agent in another Space waits. One row for each Space, and no more than two.
+            // Something in another Space waits. One row for each Space, and no more than two.
             let told: Vec<str> = []
-            for i in a.needed_elsewhere() {
-                let s = a.world.threads[i]
-                let place = a.space_of(s.workspace)
+            for x in a.needed_elsewhere() {
+                let id = a.item_id(x)
+                let (name, msg) = match x { .Thread { i } => (a.world.threads[i].title.clone(), Msg.PickThread { id }), .Thing { i } => (a.world.things[i].name.clone(), Msg.OpenThing { id }), _ => continue }
+                let place = a.space_of(a.home_of(a.item_id(x)))
                 if told.contains(place) || told.len() == 2 { continue }
                 told.push(place.clone())
-                press(mut v, "needs-$place", "Needs you in ${a.place(place)}: ${s.title}", row_look(false), ui.Box { w: .Fill, h: px(ROW_H), gap: MARK_GAP, align: .Center, pad: ui.Insets.xy(ROW_PAD, 0.0) }, false, .Some(.PickThread { id: s.id.clone() })) { mut v =>
+                press(mut v, "needs-$place", "Needs you in ${a.place(place)}: $name", row_look(false), ui.Box { w: .Fill, h: px(ROW_H), gap: MARK_GAP, align: .Center, pad: ui.Insets.xy(ROW_PAD, 0.0) }, false, .Some(move msg)) { mut v =>
                     v.row("d", ui.Box { w: px(MARK_W), h: px(MARK_W), align: .Center, justify: .Center }) { mut v => dot(mut v, "dot") }
                     line(mut v, "t", "Needs you in ${a.place(place)}", LIST_W - ROW_PAD * 2.0 - MARK_W - MARK_GAP, BLUE)
                 }
@@ -486,17 +486,16 @@ pub fn draw_rail(a: App, mut v: ui.View<Msg>) {
     ends_rename(mut v, a)
 }
 
-pub fn device_icon(os: str) -> str { if os == "macos" { "laptop" } else { "desktop-tower" } }
-
 /// How far in from the left the top band starts: clear of the window's own buttons on a Mac.
 fn App.lights_w(a: App, usual: f32) -> f32 { if a.is_mac { LIGHTS_W } else { usual } }
 
-/// What the sidebar would say loudest while it is away: a word, its colour, and the thread to open. What is open already
+/// What the sidebar would say loudest while it is away: a word, its colour, and the thread or computer to open. What is open already
 /// says it itself.
 pub fn App.alarm(a: App) -> Option<(str, u32, str)> {
     if a.link == .Lost { return .Some(("Offline", BAD, "")) }
-    let here = match a.areas[a.at].current() { .Some(view) => match view { .Chat { thread } => thread.clone(), _ => "" }, .None => "" }
+    let here = match a.areas[a.at].current() { .Some(view) => match view { .Chat { thread } => thread.clone(), .Unit { thing } => thing.clone(), _ => "" }, .None => "" }
     for s in a.world.threads { if s.id != here && needs_you(s) { return .Some(("Needs you", BLUE, s.id.clone())) } }
+    for t in a.world.things { if t.id != here && a.world.waits(t) { return .Some(("Needs you", BLUE, t.id.clone())) } }
     for s in a.world.threads { if s.id != here && s.status == "failed" { return .Some(("Failed", BAD, s.id.clone())) } }
     .None
 }

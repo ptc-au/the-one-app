@@ -6,7 +6,7 @@ namespace one.shell
 /// These names can't be ids that Core gives.
 fn is_loose(owner: str) -> bool { for x in ["web-", "term-", "code:", "old:"] { if owner.starts_with(x) { return true } }; is_visit(owner) }
 /// What is only looked at. It has no row, and is gone once the person goes elsewhere.
-fn is_visit(owner: str) -> bool { owner == "settings" || owner == "devices" || owner.starts_with("old:") }
+fn is_visit(owner: str) -> bool { owner == "settings" || owner.starts_with("old:") }
 
 /// Which item of the sidebar a view belongs to.
 pub fn App.item_of(a: App, view: ViewRef) -> str {
@@ -19,7 +19,6 @@ pub fn App.item_of(a: App, view: ViewRef) -> str {
         .BloodUi { key } => if a.blood_ix(key) is .Some(i) { a.blood[i].thing.clone() } else { "web-$key" }
         .Diff { repo } => { for t in a.world.things { if t.kind == "repo" && repo_of(a, t) == repo { return t.id.clone() } }; code_key(repo) }
         .Archived { id } => "old:$id"
-        .Devices => "devices"
         .Settings => "settings"
     }
 }
@@ -82,7 +81,7 @@ fn App.enter(mut a: App, owner: str) {
 fn App.arrive(mut a: App) {
     let id = a.areas[a.at].owner.clone()
     a.workspace = a.home_of(id)
-    if !a.shows(a.workspace, a.space) { a.space = a.workspace.clone() }
+    if !a.shows(a.workspace, a.space) { a.space = a.space_of(a.workspace) }
     let folded: Vec<str> = []
     for x in a.folded { if x == id || !a.world.inside(a.workspace, x) { folded.push(x.clone()) } }
     a.folded = move folded
@@ -243,7 +242,7 @@ fn App.close_here(mut a: App, mut cmds: ui.Cmds<Msg>) {
     if a.world.workspace_ix(id) is .Some(_) { return }
     if a.world.thread_ix(id) is .Some(i) {
         if a.world.threads[i].pinned || a.is_unused(a.world.threads[i]) { a.step_back() } else { a.take(.CloseItem { id }, mut cmds) }
-    } else if a.world.thing_ix(id) is .Some(i) && !a.world.things[i].pinned { a.take(.CloseItem { id }, mut cmds) } else { a.take(.CloseTab { group: g, tab: p.active }, mut cmds) }
+    } else if a.world.thing_ix(id) is .Some(i) && !a.world.things[i].pinned && a.world.things[i].kind != DEVICE { a.take(.CloseItem { id }, mut cmds) } else { a.take(.CloseTab { group: g, tab: p.active }, mut cmds) }
     a.tend()
     a.focus_box(mut cmds)
 }
@@ -258,7 +257,9 @@ fn App.close_item(mut a: App, id: str, mut cmds: ui.Cmds<Msg>) {
         a.take(.Archive { thread: id.clone() }, mut cmds)
         return
     }
-    if a.world.thing_ix(id) is .Some(_) {
+    if a.world.thing_ix(id) is .Some(i) {
+        // A computer is only put away. It goes when someone revokes it.
+        if a.world.things[i].kind == DEVICE { a.leave(id); return }
         let unsaved = a.unit_ix(id) is .Some(u) && a.units[u].is_dirty()
         if !unsaved { a.leave(id) }
         let sure = a.sure
@@ -282,11 +283,13 @@ fn App.leave(mut a: App, id: str) { if a.areas[a.at].owner == id && a.areas[a.at
 
 // --- Spaces ---
 
-/// The workspaces of the switcher: the ones at the top, and the ones right inside the workspace that everything is in.
-pub fn App.spaces(a: App) -> Vec<str> { [x.id.clone() for x in a.world.workspaces if !a.world.is_drawer(x) && a.is_space(x)] }
-fn App.is_space(a: App, x: Workspace) -> bool { x.parent.is_empty() || a.world.is_top(x.parent) || a.world.workspace_ix(x.parent) is .None }
+/// The Spaces of the switcher: only what is at the top. Everything inside of one is a folder.
+pub fn App.spaces(a: App) -> Vec<str> { [x.id.clone() for x in a.world.workspaces if a.is_space(x)] }
+fn App.is_space(a: App, x: Workspace) -> bool { x.parent.is_empty() || a.world.workspace_ix(x.parent) is .None }
+/// What people call a workspace: a Space, or a folder inside of one.
+pub fn App.place_word(a: App, id: str) -> str { if a.world.workspace_ix(id) is .Some(i) && !a.is_space(a.world.workspaces[i]) { "folder" } else { "Space" } }
 
-/// The one of the switcher that a workspace is in.
+/// The Space that a workspace is in.
 pub fn App.space_of(a: App, workspace: str) -> str {
     let at = workspace.clone()
     for _ in 0..a.world.workspaces.len() {
@@ -298,21 +301,19 @@ pub fn App.space_of(a: App, workspace: str) -> str {
 }
 
 /// Whether the sidebar has what is in `workspace` while it shows `space`.
-pub fn App.shows(a: App, workspace: str, space: str) -> bool { if space.is_empty() { false } else if a.world.is_top(space) { workspace == space } else { a.world.inside(workspace, space) } }
+pub fn App.shows(a: App, workspace: str, space: str) -> bool { !space.is_empty() && a.world.inside(workspace, space) }
 
 /// The folders in the sidebar right below a workspace.
 pub fn App.folders_in(a: App, workspace: str) -> Vec<u64> {
-    if a.world.is_top(workspace) { return [] }
     [i for i in 0..a.world.workspaces.len() if a.world.workspaces[i].parent == workspace && !a.world.is_drawer(a.world.workspaces[i])]
 }
 
-/// Goes to a Space, to what was used there last and the workspace that it is in. Pressed again, it shows the whole Space.
+/// Goes to a Space, to what was used there last.
 fn App.go_to_space(mut a: App, id: str) {
     if a.world.workspace_ix(id) is .None { return }
     let was = a.areas[a.at].owner.clone()
-    // From elsewhere it is as it was left. One that isn't at the top was picked by its own name.
-    let here = a.space_of(a.space) == id
-    a.space = if here || a.space_of(id) != id { id.clone() } else { "" }
+    let here = a.space == id
+    a.space = id.clone()
     if here && !is_visit(was) { return }
     for n in 0..a.trail.len() {
         let x = a.trail[a.trail.len() - 1 - n].clone()
@@ -322,14 +323,20 @@ fn App.go_to_space(mut a: App, id: str) {
     a.enter(id)
 }
 
-/// The threads that wait for the person and aren't in the Space on screen, the one that waits longest first.
-pub fn App.needed_elsewhere(a: App) -> Vec<u64> {
-    let out = [i for i in 0..a.world.threads.len() if needs_you(a.world.threads[i]) && !a.shows(a.world.threads[i].workspace, a.space)]
-    out.sort_by({ x, y => a.world.threads[x].updated_at.cmp(a.world.threads[y].updated_at).then(x.cmp(y)) })
+/// What waits for the person and isn't in the Space on screen: threads, the one that waits longest first, and then computers.
+pub fn App.needed_elsewhere(a: App) -> Vec<Item> {
+    let threads = [i for i in 0..a.world.threads.len() if needs_you(a.world.threads[i]) && !a.shows(a.world.threads[i].workspace, a.space)]
+    threads.sort_by({ x, y => a.world.threads[x].updated_at.cmp(a.world.threads[y].updated_at).then(x.cmp(y)) })
+    let out: Vec<Item> = [.Thread { i } for i in threads]
+    for i in 0..a.world.things.len() { if a.world.waits(a.world.things[i]) && !a.shows(a.thing_home(a.world.things[i]), a.space) { out.push(.Thing { i }) } }
     out
 }
+/// Whether a thread or a computer in this workspace, or somewhere below it, waits for the person.
+pub fn App.waits_in(a: App, id: str) -> bool {
+    a.world.threads.any({ s => needs_you(s) && a.world.inside(s.workspace, id) }) || a.world.things.any({ t => a.world.waits(t) && a.world.inside(a.thing_home(t), id) })
+}
 /// Whether something in another Space waits.
-pub fn App.space_waits(a: App, id: str) -> bool { a.needed_elsewhere().any({ i => a.space_of(a.world.threads[i].workspace) == id }) }
+pub fn App.space_waits(a: App, id: str) -> bool { id != a.space && a.waits_in(id) }
 
 // --- The three zones ---
 
@@ -373,7 +380,7 @@ pub fn App.folder_items(a: App, workspace: str) -> Vec<Item> {
 pub fn App.clearable(a: App) -> Vec<str> {
     if !a.may_change(a.space) { return [] }
     let out = [s.id.clone() for s in a.world.threads if s.workspace == a.space && s.is_idle_today() && !(a.fresh is .Some(f) && f.id == s.id)]
-    for t in a.world.things { if t.workspace == a.space && !t.pinned && !(a.unit_ix(t.id) is .Some(u) && a.units[u].is_dirty()) { out.push(t.id.clone()) } }
+    for t in a.world.things { if t.workspace == a.space && !t.pinned && t.kind != DEVICE && !(a.unit_ix(t.id) is .Some(u) && a.units[u].is_dirty()) { out.push(t.id.clone()) } }
     out
 }
 

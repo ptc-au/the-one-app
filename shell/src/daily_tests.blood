@@ -270,8 +270,8 @@ test "a Thing stays marked while its page is on another website" {
     assert a.lit() == "builds"
     a.web[0].url = "https://accounts.google.com/signin"
     assert a.lit() == "builds"
-    send(mut a, .Show { view: .Devices })
-    assert a.shows_view(.Devices) && !a.shows_view(.Settings) && a.lit() == "devices"
+    send(mut a, .OpenThing { id: "linux-box" })
+    assert a.lit() == "linux-box" && !a.shows_view(.Settings)
 }
 
 test "roles, links and devices are said and offered right" {
@@ -280,13 +280,13 @@ test "roles, links and devices are said and offered right" {
     for bad in ["http://100.63.0.1", "http://100.128.0.1", "http://ts.net.evil.com", "http://me@100.64.0.1"] { assert !safe_for_secrets(bad) }
     let a = live_app()
     let i = thread_at(a, "s3")
-    a.world.devices = [Device { id: "mine", name: "Mine", os: "linux", online: true, fingerprint: "" }, Device { id: "also", name: "Also mine", os: "linux", online: true, fingerprint: "" }, Device { id: "sams", name: "Sam's", os: "linux", online: true, fingerprint: "" }]
-    a.world.grants = [Grant { id: x.0.clone(), device: x.0.clone(), subject: x.1.clone(), scope: "enroll", status: "active" } for x in [("mine", a.world.user.clone()), ("also", a.world.user.clone()), ("sams", "Sam")]]
+    a.world.things = [computer("mine", "Mine"), computer("also", "Also mine"), Thing { machine: .Some(Machine { is_owner: false, ..machine() }), ..computer("sams", "Sam's") }]
+    a.world.devices = [Device { id: t.id.clone(), name: t.name.clone(), os: "linux", online: true } for t in a.world.things]
     a.world.threads[i].device = "mine"
     a.world.threads[i].private = true
     let p = a.areas[a.at].panes()[0]
     let rows = [x.label.clone() for x in menu_rows(a, Menu { kind: .Row, group: p.id, thread: "s3" }, p)]
-    assert rows.contains("Move to Also mine") && !rows.contains("Move to Sam's")
+    assert rows.contains("Run on Also mine") && !rows.contains("Run on Sam's") && rows.contains("Move to…")
     assert [x.label.clone() for x in menu_rows(a, Menu { kind: .Device, group: p.id, thread: "s3" }, p)] == ["Mine", "Also mine"]
 }
 

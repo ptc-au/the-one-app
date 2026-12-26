@@ -1,0 +1,119 @@
+namespace one.core.server
+
+// `thing.move`, and what tells a Space from a Folder.
+
+priv fn move_in_shell(token: str, id: str, to: str) -> u16 needs { http.App } { act(token, "thing.move", id, "\"workspace\":${quoted(to)}").status }
+
+/// The kind of a workspace and the parent it has, as the snapshot of `token` has them.
+priv fn kind_and_parent(token: str, id: str) -> (str, str) needs { http.App } {
+    let w = find(snap(token), "workspaces", "id", id)
+    (text_or(w, "kind", "?"), text_or(w, "parent", "?"))
+}
+
+priv fn place_of(token: str, list: str, id: str) -> str needs { http.App } { text_or(find(snap(token), list, "id", id), "workspace", "?") }
+
+test "a new workspace is a Space at the top and a Folder inside another" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let space = new_space(owner, "", "Trips", false)
+                let folder = new_space(owner, space, "Japan", false)
+                let deep = new_space(owner, folder, "Kyoto", false)
+                assert kind_and_parent(owner, space) == ("workspace", "")
+                assert kind_and_parent(owner, folder) == ("folder", space.clone())
+                assert kind_and_parent(owner, deep) == ("folder", folder.clone())
+
+                // The shared Spaces are in the network's top workspace, and are Spaces all the same.
+                let (home, ptc) = (workspace_named(owner, "Home"), workspace_named(owner, "ptc"))
+                assert kind_and_parent(owner, home) == ("workspace", "") && kind_and_parent(owner, ptc) == ("workspace", "")
+                assert kind_and_parent(owner, new_space(owner, ptc, "Camps", false)) == ("folder", ptc.clone())
+                for w in list_in(snap(owner), "workspaces") { assert text_or(w, "kind", "") == "workspace" || text_or(w, "kind", "") == "folder" }
+
+                // Someone who only gets into a Folder has nothing around it.
+                let sam = join(owner, deep, "editor", "sam@example.com")
+                assert kind_and_parent(sam, deep) == ("workspace", "")
+            }
+        }
+    }
+}
+
+test "Things, threads and Folders move to another Space or Folder, and Spaces stay at the top" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let (home, ptc, family) = (workspace_named(owner, "Home"), workspace_named(owner, "ptc"), workspace_named(owner, "family"))
+                let trips = new_space(owner, "", "Trips", false)
+                let folder = new_space(owner, ptc, "Camps", false)
+                let (inner, deep) = (new_space(owner, folder, "Inner", false), new_space(owner, folder, "Deep", false))
+                assert move_in_shell(owner, deep, inner) == 200
+                let (link, chat) = (new_named(owner, folder, "link", "Page", ""), new_chat(owner, folder))
+
+                for to in [family.clone(), inner.clone(), trips.clone()] {
+                    assert move_in_shell(owner, link, to) == 200 && place_of(owner, "things", link) == to
+                    assert move_in_shell(owner, chat, to) == 200 && place_of(owner, "threads", chat) == to
+                }
+                let answer = act(owner, "thing.move", link, "\"workspace\":${quoted(folder)}")
+                assert answer.status == 200 && answer.text == "{\"ok\":true}"
+                assert move_in_shell(owner, chat, folder) == 200
+
+                // Not into itself, not into what's below it, and not into what isn't a Space or Folder.
+                for to in [folder.clone(), inner.clone(), deep.clone(), chat.clone(), link.clone()] { assert move_in_shell(owner, folder, to) == 400 }
+                assert move_in_shell(owner, link, chat) == 400 && move_in_shell(owner, link, "nowhere") == 404 && move_in_shell(owner, "nowhere", ptc) == 404
+                assert act(owner, "thing.move", link, "").status == 400
+                // A Space stays one, also in the network's top workspace, and a Folder doesn't become one.
+                for space in [home.clone(), ptc.clone(), trips.clone()] { assert move_in_shell(owner, space, family) == 400 }
+                assert move_in_shell(owner, folder, home) == 400
+                assert kind_and_parent(owner, folder) == ("folder", ptc.clone()) && kind_and_parent(owner, ptc) == ("workspace", "") && kind_and_parent(owner, trips) == ("workspace", "")
+
+                // What's inside a Folder goes with it.
+                assert move_in_shell(owner, folder, trips) == 200
+                assert kind_and_parent(owner, folder) == ("folder", trips.clone()) && kind_and_parent(owner, deep) == ("folder", inner.clone())
+                assert place_of(owner, "things", link) == folder && place_of(owner, "threads", chat) == folder
+                assert move_in_shell(owner, inner, family) == 200 && kind_and_parent(owner, inner) == ("folder", family.clone())
+
+                // It takes the editor role where it goes, and the admin role on a Folder.
+                let sam = join(owner, trips, "editor", "sam@example.com")
+                assert act(owner, "share.set", family, "\"name\":\"sam@example.com\",\"role\":\"viewer\"").status == 200
+                assert move_in_shell(sam, link, family) == 403 && move_in_shell(sam, link, ptc) == 404 && move_in_shell(sam, folder, trips) == 403
+                assert move_in_shell(sam, link, trips) == 200 && place_of(owner, "things", link) == trips
+            }
+        }
+    }
+}
+
+test "only a device's person or the network's owner moves it in the Shell" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let ptc = workspace_named(owner, "ptc")
+                let (a, b) = (new_space(owner, ptc, "A", false), new_space(owner, ptc, "B", false))
+                let sam = join(owner, ptc, "admin", "sam@example.com")
+                let lee = join(owner, ptc, "admin", "lee@example.com")
+                let (mac, laptop) = (start_device(owner, "Mac")?.id.clone(), enroll_test_device(sam, "Laptop", one.core.crypto.sign_keypair()))
+                assert move_in_shell(owner, mac, a) == 200 && place_of(owner, "things", mac) == a && devices_at(owner, a).contains(mac)
+                // An admin there has no say over someone else's device, and neither has an agent.
+                assert move_in_shell(sam, mac, b) == 403 && move_in_shell(agent_in(owner, new_chat(owner, a)), mac, b) == 403
+                assert place_of(owner, "things", mac) == a
+
+                assert move_in_shell(sam, laptop, b) == 200 && place_of(sam, "things", laptop) == b
+                assert move_in_shell(lee, laptop, a) == 403 && move_in_shell(owner, laptop, a) == 200 && place_of(sam, "things", laptop) == a
+                assert move_in_shell(owner, mac, new_chat(owner, b)) == 400
+            }
+        }
+    }
+}

@@ -681,7 +681,7 @@ pub fn phone_field(handle: u64, mut out: [u8]) -> u64 {
     let .Some(p) = std.hot.try_box_take<Phone>(handle) else { return 0 }
     let n: u64 = 0
     if p.field_open && p.calm == 0 {
-        let (kind, label) = match p.app.typing { .Secret => ("secret", "Secret value"), .Name => ("line", "Thread name"), .Search => ("search", "Search"), .Reply => ("line", "Your own answer"), .Person => ("name", "Add a person or group"), .Space => ("line", "Workspace name"), .Server => ("url", "Server URL"), .Token => ("secret", "Token"), .JoinName => ("person", "Your name"), .JoinEmail => ("email", "Your email address"), .Prompt => ("text", "First message"), _ => ("text", "Message") }
+        let (kind, label) = match p.app.typing { .Secret => ("secret", "Secret value"), .Name => ("line", "Thread name"), .Search => ("search", "Search"), .Reply => ("line", "Your own answer"), .Person => ("name", "Add a person or group"), .Space => ("line", p.app.name_hint()), .Server => ("url", "Server URL"), .Token => ("secret", "Token"), .JoinName => ("person", "Your name"), .JoinEmail => ("email", "Your email address"), .Prompt => ("text", "First message"), _ => ("text", "Message") }
         if p.surface.window.surface(FIELD_SLOT) is .Some(at) { n = give("{\"id\":${p.field_id},\"kind\":\"$kind\",\"label\":\"$label\",\"x\":${at.rect.x},\"y\":${at.rect.y},\"w\":${at.rect.w},\"h\":${at.rect.h}}", mut out) }
     }
     std.hot.box_put<Phone>(handle, move p)

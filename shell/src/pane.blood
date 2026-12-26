@@ -17,7 +17,6 @@ namespace one.shell
     Unit { thing: str }
     /// Something in the archive, to look at before it is brought back.
     Archived { id: str }
-    Devices
     Settings
 }
 

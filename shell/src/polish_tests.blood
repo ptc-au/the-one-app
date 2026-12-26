@@ -22,7 +22,7 @@ fn thing_name(page: ui.Id, id: str) -> ui.Id { page.child("here").child("row-$id
 fn thing_mark_of(page: ui.Id, id: str) -> ui.Id { page.child("here").child("row-$id").child("open").child("face").child("mark") }
 
 test "the names of workspaces and the marks of threads and Things share one left edge" {
-    let a = live_app()
+    let a = flat_app()
     send(mut a, .Pick { id: "one" })
     let ids: Vec<ui.Id> = [row_id("thing-claims-app").child("open").child("face").child("mark"), row_id("thing-repo").child("open").child("face").child("mark"), row_id("thread-s1").child("open").child("face").child("mark")]
     for r in places(a, ids, draw_main) { assert r.x == 8.0 + ROW_PAD }

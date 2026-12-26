@@ -22,8 +22,8 @@ test "sheets rise and sink, and a thread that starts takes their place" {
         t.frame()
         assert t.shows("the One App")
         t.tap("New thread")
-        let (names, n) = t.offers("Workspace")
-        assert names[names.len() - 1] == "New workspace" && phone_sheets(t.h) == 1
+        let (names, n) = t.offers("Space")
+        assert names[names.len() - 1] == "New Space" && phone_sheets(t.h) == 1
         assert phone_set_world(t.h, std.bytes.of_str("{\"host\":{\"chosen\":$n,\"choice\":${names.len() - 1}}}"))
         assert phone_turn(t.h) == TURN_UP && phone_sheets(t.h) == 2
         t.frame()
@@ -110,8 +110,8 @@ test "going back from a new workspace goes on typing the first message" {
         let t = Host.team()
         t.tap("New thread")
         t.write("Book the flights")
-        t.takes("Workspace", "New workspace")
-        assert t.shows("Create workspace") && t.draft().is_empty()
+        t.takes("Space", "New Space")
+        assert t.shows("Create Space") && t.draft().is_empty()
         t.tap("Cancel")
         assert t.field().contains("First message") && t.draft() == "Book the flights"
         assert phone_close(t.h)
@@ -326,7 +326,7 @@ test "a secret has one line about where it goes" {
 test "a device that waits says so in one line" {
     provide { ui.WindowHost } {
         let t = Host.ready()
-        assert t.value("Devices") == "Needs approval" && !t.shows("1 device waiting") && t.place("Devices").3 == 52.0
+        assert t.value("MacBook Air") == "Needs approval" && t.place("MacBook Air").3 == 52.0
         assert phone_close(t.h)
     }
 }

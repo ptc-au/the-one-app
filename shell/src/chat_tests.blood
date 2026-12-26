@@ -246,7 +246,7 @@ test "a new thread has the keyboard at once, and Space goes into its message" {
 }
 
 test "the shortcuts" {
-    let a = live_app()
+    let a = flat_app()
     type_keys(mut a, [(.Char { ch: 'b' }, CTRL)], "")
     assert !a.rail
     type_keys(mut a, [(.Char { ch: 'b' }, CTRL)], "")
@@ -258,7 +258,7 @@ test "the shortcuts" {
     assert views_here(a) == "[s1]"
     type_keys(mut a, [(.Char { ch: '3' }, CTRL)], "")
     assert a.space == "family"
-    type_keys(mut a, [(.Char { ch: '4' }, CTRL)], "")
+    type_keys(mut a, [(.Char { ch: '5' }, CTRL)], "")
     assert a.space == "one" && views_here(a) == "[s1]"
     type_keys(mut a, [(.Char { ch: ',' }, CTRL)], "")
     type_keys(mut a, [(.Char { ch: 'w' }, CTRL)], "")
@@ -267,7 +267,7 @@ test "the shortcuts" {
     assert a.areas[a.at].panes().len() == 2
     type_keys(mut a, [(.Char { ch: 'j' }, CTRL)], "")
     assert a.terms.len() == 1
-    let b = live_app()
+    let b = flat_app()
     send(mut b, .PickThread { id: "s2" })
     b.todo = []
     type_keys(mut b, [(.PageUp, ui.Mods {}), (.PageDown, ui.Mods {}), (.End, CTRL)], "")

@@ -21,12 +21,18 @@ pub struct RepoAsk { repo: str, what: RepoWhat }
     NewBranch { name: str }
     /// A branch of its own in a folder of its own. The answer has that folder as its `text`.
     NewWorktree { name: str }
+    /// The branches of a checkout on another computer, which its changes don't come with.
+    Branches
+    /// Deletes the folder of a worktree and keeps its branch. The answer has the folder of the repo itself as its `text`.
+    RemoveWorktree
 }
 /// The answer. `problem` is why it didn't work. `missing` is whether there is no such folder on this computer, and
 /// `committed` whether the commit was made, also when sending it off failed.
 pub struct RepoSaid { repo: str, what: RepoWhat, problem: str = "", branch: str = "", branches: Vec<str> = [], files: Vec<FileDiff> = [], paths: Vec<str> = [], text: str = "", missing: bool = false, committed: bool = false
     /// Commits that weren't sent off yet, and ones that only the other side has.
     ahead: u64 = 0, behind: u64 = 0, has_upstream: bool = false
+    /// Whether the checkout is a worktree, and not the repo's own folder.
+    is_worktree: bool = false
 }
 
 const FAR: str = "thread:"
@@ -77,7 +83,7 @@ pub fn do_repo(move ask: RepoAsk) -> RepoSaid needs { std.sys.Process, std.sys.F
                 files.push(new_file(path, try { std.text.from_utf8_lossy(std.sys.Fs.read_regular_bounded_nofollow("$root/$path", FILE_BYTES)?.view_of()) } catch { std.sys.IoError { .. } => "" }))
             }
             let (ahead, behind, has_upstream) = ahead_of(root)
-            RepoSaid { files: move files, branch: branch_of(root), branches: branches_of(root), ahead, behind, has_upstream, ..none }
+            RepoSaid { files: move files, is_worktree: in_worktree(root), branch: branch_of(root), branches: branches_of(root), ahead, behind, has_upstream, ..none }
         }
         .Files => RepoSaid { paths: [x.clone() for x in git(root, ["ls-files", "--cached", "--others", "--exclude-standard", "-z"]).split("\0") if !x.is_empty()], branch: branch_of(root), ..none }
         .Read { path } => {
@@ -101,6 +107,8 @@ pub fn do_repo(move ask: RepoAsk) -> RepoSaid needs { std.sys.Process, std.sys.F
             RepoSaid { problem, ..none }
         }
         .Switch { branch } => {
+            // Git refuses a branch that a worktree has, so the thread goes to that one.
+            for t in trees_of(root) { if t.branch == .Some(branch.clone()) && t.path != root && is_there(t.path) { return RepoSaid { branch, text: same_place(t.path, dir), ..none } } }
             let (ok, _, why) = run_git(root, ["switch", "--no-guess", "--quiet", branch], COMMIT_NS)
             RepoSaid { problem: if ok { "" } else { "Still on ${branch_of(root)}. ${why.trim()}" }, branch: branch_of(root), ..none }
         }
@@ -117,6 +125,16 @@ pub fn do_repo(move ask: RepoAsk) -> RepoSaid needs { std.sys.Process, std.sys.F
             let to = "${main[0..last_of(main, "/") ?? 0]}/worktrees/${file_name(main)}/${name.replace("/", "-")}"
             let (ok, _, why) = run_git(root, ["worktree", "add", "--quiet", "-b", name, to.clone()], COMMIT_NS)
             RepoSaid { problem: if ok { "" } else { why.trim() }, text: if ok { to } else { "" }, ..none }
+        }
+        // The changes have them already.
+        .Branches => RepoSaid { branch: branch_of(root), branches: branches_of(root), is_worktree: in_worktree(root), ..none }
+        .RemoveWorktree => {
+            let .Some(main) = trees_of(root).find({ t => t.is_main }) else { return RepoSaid { problem: "The repo of this worktree could not be found", ..none } }
+            if !in_worktree(root) { return RepoSaid { problem: "This is the repo's own folder, so it stays", ..none } }
+            let home = same_place(main.path, dir)
+            let (ok, _, why) = run_git(main.path, ["worktree", "remove", "--", root.clone()], COMMIT_NS)
+            if !ok { return RepoSaid { problem: if why.contains("modified or untracked") { "Not removed. Commit or discard the changes in it first." } else { "Not removed. ${why.trim()}" }, ..none } }
+            RepoSaid { text: home, ..none }
         }
         .Push => { let bad = push_out(root); RepoSaid { problem: if bad.is_empty() { "" } else { "Not pushed. $bad" }, ..none } }
         .Pull => { let bad = pull_in(root); RepoSaid { problem: if bad.is_empty() { "" } else { "Not pulled. $bad" }, ..none } }
@@ -139,6 +157,19 @@ pub fn do_repo(move ask: RepoAsk) -> RepoSaid needs { std.sys.Process, std.sys.F
             RepoSaid { committed: true, ..none }
         }
     }
+}
+/// Every checkout of a repo: its own folder and its worktrees.
+fn trees_of(root: str) -> Vec<one.core.device_link.Worktree> needs { std.sys.Process } { one.core.device_link.parse_worktrees(git(root, ["worktree", "list", "--porcelain"])) }
+/// Whether a checkout is a worktree of a repo that has its own folder somewhere else.
+fn in_worktree(root: str) -> bool needs { std.sys.Process } {
+    let dirs = git(root, ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"]).trim().split("\n")
+    dirs.len() == 2 && dirs[0] != dirs[1]
+}
+/// The folder in the checkout at `top` that is where `dir` is in its own, if it has that one.
+fn same_place(top: str, dir: str) -> str needs { std.sys.Process, std.sys.Fs } {
+    let below = git(dir, ["rev-parse", "--show-prefix"]).trim()
+    let there = if below.is_empty() { top.clone() } else { "$top/${below[0..below.len() - 1]}" }
+    if is_there(there) { there } else { top.clone() }
 }
 /// Sends off the commits of a branch, and says why when that fails. One that was never sent off goes to the usual place.
 fn push_out(root: str) -> str needs { std.sys.Process } {
@@ -190,7 +221,12 @@ pub fn read_said(ask: RepoAsk, status: u64, text: str) -> RepoSaid {
     let none = RepoSaid { repo: ask.repo.clone(), what: ask.what.clone() }
     if status < 200 || status >= 300 { return RepoSaid { problem: refusal(status, text), ..none } }
     let v = try { std.json.Value.parse(text)? } catch { _ => return RepoSaid { problem: refusal(0, ""), ..none } }
-    RepoSaid { branch: text_at(v, "branch"), files: parse_diff(text_at(v, "diff")), paths: words_at(v, "files"), text: text_at(v, "text"), committed: ask.what is .Commit { .. }, ahead: count_at(v, "ahead"), behind: count_at(v, "behind"), has_upstream: flag_at(v, "has_upstream"), ..none }
+    if ask.what is .Branches {
+        let branch = text_at(v, "branch")
+        let trees = each(v, "worktrees", |t| (text_at(t, "branch"), flag_at(t, "is_main")))
+        return RepoSaid { is_worktree: trees.any({ t => t.0 == branch && !t.1 }), branch, branches: words_at(v, "branches"), ..none }
+    }
+    RepoSaid { branch: text_at(v, "branch"), files: parse_diff(text_at(v, "diff")), paths: words_at(v, "files"), text: text_at(v, if ask.what is .Read { .. } { "text" } else { "cwd" }), committed: ask.what is .Commit { .. }, ahead: count_at(v, "ahead"), behind: count_at(v, "behind"), has_upstream: flag_at(v, "has_upstream"), ..none }
 }
 
 /// A file git doesn't track yet, shown as all added. A binary one has no lines to show.

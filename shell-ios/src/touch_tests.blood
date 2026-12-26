@@ -97,24 +97,24 @@ test "Undo comes although a snapshot dropped the Thing before the answer" {
     }
 }
 
-test "a workspace keeps New, Rename and Delete in the menu of its bar" {
+test "a folder keeps New, Move, Rename and Delete in the menu of its bar" {
     provide { ui.WindowHost } {
         let t = Host.open("")
         t.send(ui.engine.EV_RESIZE, 390 * 16, 1600 * 16, "")
         assert t.world("{\"host\":{\"favicons\":[\"gh\"]}}") && t.world(SNAPSHOT)
         t.tap("Claims")
-        assert !t.shows("Rename workspace") && !t.shows("Delete workspace") && !t.shows("New workspace") && t.shows("Shared with (2)")
-        let (x, y, w, _) = t.place("Workspace options")
+        assert !t.shows("Rename folder") && !t.shows("Delete folder") && !t.shows("New folder") && t.shows("Shared with (2)")
+        let (x, y, w, _) = t.place("Folder options")
         assert x + w == 386.0 && t.place("New thread").0 + TOUCH == x && y < 52.0
-        t.choose(1)
+        t.choose(2)
         assert t.shows("Save") && t.draft() == "Claims"
         t.tap("Cancel")
         // An answer to an older menu, or one that isn't in it, does nothing.
         for stale in ["\"chosen\":0,\"choice\":1", "\"chosen\":1,\"choice\":1", "\"chosen\":1,\"choice\":7"] { assert t.world("{\"host\":{$stale}}") && t.url().is_empty() }
-        t.choose(2)
+        t.choose(3)
         t.yes("Delete 'Claims'?", "Delete")
         assert t.action().contains("workspace.delete") && t.shows("Deleting…")
-        t.tap("Workspace options")
+        t.tap("Folder options")
         assert t.url().is_empty()
         assert phone_close(t.h)
     }
@@ -429,16 +429,16 @@ test "a finger that stays on a thread's row can rename or archive it" {
         for page in ["", "Home"] {
             let t = Host.team()
             if !page.is_empty() { t.tap(page) }
-            t.holds("Read me", "Read me", ["Pin", "Add to Favorites", "Rename", "Archive"], 2)
+            t.holds("Read me", "Read me", ["Pin", "Add to Favorites", "Rename", "Move to…", "Archive"], 2)
             assert t.shows("Rename thread") && t.draft() == "Read me" && t.field().contains("Thread name")
             t.write("Read us")
             t.send(ui.engine.EV_KEY, KEY_ENTER, 0, "")
             assert t.action() == "{\"action\":\"thread.rename\",\"id\":\"doc\",\"title\":\"Read us\"}" && t.shows("Read us") && !t.shows("Rename thread") && t.field().is_empty()
             // Cancel leaves it, and the sheet for a workspace is not mixed up with it.
-            t.holds("Read us", "Read us", ["Pin", "Add to Favorites", "Rename", "Archive"], 2)
+            t.holds("Read us", "Read us", ["Pin", "Add to Favorites", "Rename", "Move to…", "Archive"], 2)
             t.tap("Cancel")
             assert t.action().is_empty() && t.shows("Read us")
-            t.holds("Read us", "Read us", ["Pin", "Add to Favorites", "Rename", "Archive"], 3)
+            t.holds("Read us", "Read us", ["Pin", "Add to Favorites", "Rename", "Move to…", "Archive"], 4)
             assert t.shows("Archived 'Read us'") && t.shows("Undo") && t.action().is_empty() && t.url() == BUMP_URL
             t.tap("Undo")
             assert t.shows("Read us")

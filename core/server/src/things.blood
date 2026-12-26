@@ -291,7 +291,16 @@ pub fn Core.create(mut c: Core, caller: one.core.world.Caller, new: NewNode) -> 
     }
 }
 
-/// A workspace that is only a folder.
+/// The network's top workspace, which holds the shared Spaces: the first one made at the top. `""` before there is any.
+pub fn Core.top_workspace(mut c: Core) -> str needs { std.sys.Fs } fails { Fault } {
+    let first: Option<one.core.store.Workspace> = .None
+    for w in try { c.store.list_workspaces()? } catch { e => fail store_fault(e) } {
+        if w.parent_id is .None && (first is .None || (first is .Some(f) && w.created_at < f.created_at)) { first = .Some(w.clone()) }
+    }
+    match first { .Some(w) => w.id.clone(), .None => "" }
+}
+
+/// A Space or a Folder. Which of the two it is follows from where it is.
 priv const PLAIN_WORKSPACE: str = "workspace"
 
 /// Renames a Thing, merges `config` into its config, or both. With a `revision` it fails when the Thing isn't at that one
@@ -375,16 +384,20 @@ pub fn Core.rename(mut c: Core, caller: one.core.world.Caller, n: Node, title: s
 
 /// Fails unless the caller may move `id` into the workspace `to`. It takes the editor role on it, where it is and
 /// where it goes. A workspace takes the admin role on itself, because moving it changes who gets in. A Thing that has to
-/// be signed takes the admin role on all three. Whoever has a say over a device takes it wherever they may add Things.
+/// be signed takes the admin role on all three. A Space stays at the top, and a Folder stays inside one. Whoever has a say over a device takes it wherever they may add Things.
 pub fn Core.check_move(mut c: Core, caller: one.core.world.Caller, id: str, to: str) needs { std.sys.Fs } fails { Fault } {
     let n = c.need_to_change(caller, id)?
     if n.type_id == one.core.store.DEVICE { let _ = c.need_folder(caller, to, c.role_to_add(n.type_id, to)?)?; return }
     if n.is_workspace { let _ = c.need(caller, id, .Admin)? }
+    let is_plain = n.is_workspace && n.type_id == PLAIN_WORKSPACE
+    let top = c.top_workspace()?
+    if is_plain && (n.parent_id is .None || n.parent_id == .Some(top.clone())) { fail bad_request("'${n.title}' is a Space, and a Space can't go inside another one") }
     let around: one.core.world.Role = if c.shape_of(n.type_id).is_signed { .Admin } else { .Editor }
     let .Some(from) = n.parent_id else { fail bad_request("the top workspace can't be moved") }
     let _ = c.need(caller, from, around)?
     let into = c.need(caller, to, around)?
     if !into.is_workspace { fail bad_request("'${into.title}' is not a workspace") }
+    if is_plain && to == top { fail bad_request("'${n.title}' is a Folder, so it goes in a Space or another Folder") }
     try {
         if n.is_workspace {
             let w = c.store.get_workspace(to)?

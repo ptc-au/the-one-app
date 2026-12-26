@@ -176,20 +176,20 @@ test "a thread row slides to its Archive button, or all the way out" {
     }
 }
 
-test "a workspace can be made at the top level and in another one" {
+test "a folder is made in the Space that was picked" {
     provide { ui.WindowHost } {
         let t = Host.team()
         t.tap("Claims")
-        assert !t.shows("New workspace")
+        assert !t.shows("New Space")
         t.choose(0)
         assert t.value("Inside") == "ptc / Claims" || t.value("Inside") == "Claims"
         t.write("Receipts")
         t.takes("Inside", "Home")
-        t.tap("Create workspace")
+        t.tap("Create folder")
         let body = t.action()
         assert body == "{\"action\":\"workspace.new\",\"id\":\"home\",\"name\":\"Receipts\"}" && t.shows("Shared with") && t.field().is_empty()
         // Refused, so the name is still there to try again.
-        assert t.world("{\"host\":{\"notice\":\"You can't do that here\",\"failed\":$body}}") && t.typed("Workspace name") == "Receipts" && t.shows("You can't do that here")
+        assert t.world("{\"host\":{\"notice\":\"You can't do that here\",\"failed\":$body}}") && t.typed("Folder name") == "Receipts" && t.shows("You can't do that here")
         t.tap("Cancel")
         assert t.shows("Shared with")
         assert phone_close(t.h)

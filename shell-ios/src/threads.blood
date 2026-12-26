@@ -1107,7 +1107,9 @@ fn driver_choices(a: App, device: str) -> Vec<Choice> {
 }
 /// The devices with that `system`, or all of them when it is empty.
 fn device_choices(a: App, system: str) -> Vec<Choice> {
-    [Choice { id: d.id.clone(), name: d.name.clone(), note: if d.online { "" } else { "Offline" } } for d in a.world.devices if system.is_empty() || d.os == system]
+    let out: Vec<Choice> = []
+    for i in a.world.computers() { if a.world.things[i].computer is .Some(d) && (system.is_empty() || d.os == system) { out.push(Choice { id: d.id.clone(), name: a.world.things[i].name.clone(), note: if d.online { "" } else { "Offline" } }) } }
+    out
 }
 fn mode_choices(modes: Vec<str>) -> Vec<Choice> { [Choice { id: m.clone(), name: mode_label(m), note: mode_note(m) } for m in modes] }
 
@@ -1228,10 +1230,10 @@ fn new_sheet(a: App, mut v: ui.View<Msg>) {
             field(a, mut v, "prompt", "What should it do?", a.prompt, w, .Prompt, if a.h < TIGHT { TOUCH } else { PROMPT_H })
             if !a.fresh.cwd.is_empty() { line(mut v, "folder", "In ${a.fresh.cwd}", w, T2, 14.0) }
             if !problem.is_empty() { prose(mut v, "problem", problem, w, BAD, 14.0) }
-            let all: Vec<(Slot, str)> = [(.Driver, "Agent"), (.Workspace, "Workspace")]
+            let all: Vec<(Slot, str)> = [(.Driver, "Agent"), (.Workspace, "Space")]
             if a.picks(.Model).1.len() > 1 { all.push((.Model, "Model")) }
             if a.picks(.Effort).1.len() > 1 { all.push((.Effort, "Effort")) }
-            if !a.world.devices.is_empty() { all.push((.Device, "Device")) }
+            if !a.world.computers().is_empty() { all.push((.Device, "Device")) }
             chips(a, mut v, w, all)
             access(a, mut v, w)
         }
@@ -1276,26 +1278,34 @@ fn access(a: App, mut v: ui.View<Msg>, w: f32) {
     }
 }
 
-/// A new workspace, at the top level or in another one.
+/// Whether the sheet for a name is about a folder.
+fn App.names_folder(a: App) -> bool {
+    if a.sheet == .Space { return !a.above.is_empty() }
+    a.sheet == .Rename && a.world.workspace_ix(a.here_id()) is .Some(i) && a.world.workspaces[i].is_folder()
+}
+pub fn App.name_hint(a: App) -> str { if a.names_folder() { "Folder name" } else { "Space name" } }
+
+/// A new Space, or a folder in one.
 fn space_sheet(a: App, mut v: ui.View<Msg>) {
     let w = a.w - SIDE * 2.0
     let making = !a.doing("workspace").is_empty()
-    sheet_head(a, mut v, "New workspace", "Cancel", Act { word: if making { "Creating…" } else { "Create" }, spoken: if making { "Creating…" } else { "Create workspace" }, msg: .NewWorkspace, on: !making && !a.space.trim().is_empty() })
+    let word = space_word(a.names_folder())
+    sheet_head(a, mut v, "New $word", "Cancel", Act { word: if making { "Creating…" } else { "Create" }, spoken: if making { "Creating…" } else { "Create $word" }, msg: .NewWorkspace, on: !making && !a.space.trim().is_empty() })
     v.scroll("space", page(a)) { mut v =>
         v.col("in", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
-            field(a, mut v, "name", "Workspace name", a.space, w, .Space)
+            field(a, mut v, "name", a.name_hint(), a.space, w, .Space)
             chip(a, mut v, .Workspace, "Inside", w)
         }
     }
 }
 
-/// Another name for the open workspace, or for a thread from its row in a list.
+/// Another name for the open Space or folder, or for a thread from its row in a list.
 fn rename_sheet(a: App, mut v: ui.View<Msg>) {
     let w = a.w - SIDE * 2.0
     let space = a.renaming.is_empty()
     let name = if space { a.space.clone() } else { a.name.clone() }
-    sheet_head(a, mut v, if space { "Rename workspace" } else { "Rename thread" }, "Cancel", Act { word: "Save", msg: if space { .RenameSpace } else { .Rename }, on: !name.trim().is_empty() })
-    v.scroll("rename", page(a)) { mut v => if space { field(a, mut v, "name", "Workspace name", name, w, .Space) } else { field(a, mut v, "name", "Thread name", name, w, .Name) } }
+    sheet_head(a, mut v, if space { "Rename ${space_word(a.names_folder())}" } else { "Rename thread" }, "Cancel", Act { word: "Save", msg: if space { .RenameSpace } else { .Rename }, on: !name.trim().is_empty() })
+    v.scroll("rename", page(a)) { mut v => if space { field(a, mut v, "name", a.name_hint(), name, w, .Space) } else { field(a, mut v, "name", "Thread name", name, w, .Name) } }
 }
 
 /// The server and the token, from Settings or when the server doesn't take the token any more.
@@ -1377,13 +1387,13 @@ fn setup_sheet(a: App, mut v: ui.View<Msg>, s: Thread) {
             if a.picks(.Effort).1.len() > 1 { rows.push((.Effort, "Effort")) }
             rows.push((.Mode, "Access"))
             rows.push((.Driver, "Agent"))
-            if !a.world.devices.is_empty() { rows.push((.Device, "Device")) }
+            if !a.world.computers().is_empty() { rows.push((.Device, "Device")) }
             for i in 0..rows.len() { if i > 0 { rule(mut v, "r$i", FILL3) }; choice(a, mut v, rows[i].0, rows[i].1, w) }
         }
         v.spacer("gap1", px(1.0), px(16.0))
         v.col("where", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v =>
-            detail(mut v, "Workspace", a.world.path(s.workspace), w - CARD * 2.0)
-            if !s.cwd.is_empty() { rule(mut v, "r", FILL3); detail(mut v, "Folder", s.cwd, w - CARD * 2.0) }
+            detail(mut v, "Space", a.world.path(s.workspace), w - CARD * 2.0)
+            if !s.cwd.is_empty() { rule(mut v, "r", FILL3); detail(mut v, "Runs in", s.cwd, w - CARD * 2.0) }
         }
         v.spacer("gap2", px(1.0), px(16.0))
         v.col("end", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v => card_row(mut v, "archive", "Archive thread", .Archive, BAD) }

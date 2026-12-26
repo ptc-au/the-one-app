@@ -133,10 +133,13 @@ test "something that went well shows for a moment and goes by itself" {
 }
 
 test "a menu is never taller than its room" {
-    assert menu_tall(300.0, 0.0, false, 900.0) == 300.0
-    assert menu_tall(900.0, 0.0, false, 600.0) == 592.0
-    assert menu_tall(900.0, 400.0, true, 600.0) == 392.0
-    assert menu_tall(900.0, 10.0, true, 600.0) == 60.0
+    // Every one stays 8 away from both edges of the window, also over a box that a terminal pushed up.
+    assert menu_place(300.0, 40.0, false, 900.0) == (40.0, 300.0)
+    assert menu_place(900.0, 0.0, false, 600.0) == (8.0, 584.0)
+    for (all, start, up) in [(900.0f32, 400.0f32, true), (900.0, 10.0, true), (420.0, 300.0, true), (420.0, 500.0, false), (900.0, 590.0, false)] {
+        let (y, tall) = menu_place(all, start, up, 600.0)
+        assert y >= 8.0 && y + tall <= 592.0 && tall == std.num.min(all, 584.0)
+    }
 }
 
 test "what was said in an archived thread is asked for once and stays" {

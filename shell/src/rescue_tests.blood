@@ -349,12 +349,12 @@ test "a new thread starts like the last one in its workspace" {
 
 test "a role without the right to change things isn't offered it" {
     let a = live_app()
-    assert a.may_change("one") && a.found("new workspace").any({ x => x.msg is .Name { .. } })
+    assert a.may_change("one") && a.found("new space").any({ x => x.msg is .Name { .. } })
     for role in ["viewer", "member"] {
         let b = live_app()
         for w in b.world.workspaces.clone() { as_role(mut b, w.id, role) }
         assert !b.may_change("one")
-        for word in ["new", "delete", "rename"] { for x in b.found(word) { assert !(x.msg is .Name { .. } || x.msg is .DeleteThing { .. } || x.msg is .DeleteWorkspace { .. } || x.msg is .RenameThing { .. } || x.msg is .RenameWorkspace { .. }) } }
+        for word in ["new", "delete", "rename"] { for x in b.found(word) { assert !((x.msg is .Name { kind, .. } && kind != SPACE) || x.msg is .DeleteThing { .. } || x.msg is .DeleteWorkspace { .. } || x.msg is .RenameThing { .. } || x.msg is .RenameWorkspace { .. }) } }
     }
 }
 

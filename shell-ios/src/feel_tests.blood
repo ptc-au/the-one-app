@@ -19,7 +19,7 @@ test "every page says when the server is away, and a turn's seconds stand still"
         t.wait(1000)
         assert t.shows("Working · 13s")
         assert t.world("{\"host\":{\"link\":\"live\"}}") && t.shows("Working · 44s") && !t.shows("Offline")
-        for page in ["Home", "Devices", "Settings"] {
+        for page in ["Home", "Settings"] {
             t.update(.Go { place: .Root, id: "" })
             t.frame()
             t.tap(page)
@@ -280,13 +280,13 @@ test "earlier frames read as the messages the server makes of them" {
 test "a second tap never asks the server twice" {
     provide { ui.WindowHost } {
         let t = Host.ready()
-        t.tap("Devices")
+        t.tap("MacBook Air")
         let (x, y) = t.find("Approve") ?? (0.0, 0.0)
         t.press(x, y)
         t.press(x, y)
         let body = t.action()
-        assert body == "{\"action\":\"grant.approve\",\"id\":\"g1\"}" && t.action().is_empty()
-        assert t.disabled("Approving…") && t.disabled("Decline")
+        assert body == "{\"action\":\"grant.approve\",\"id\":\"mac\"}" && t.action().is_empty()
+        assert t.disabled("Approving…")
         // A snapshot from before the server took it changes nothing.
         assert t.world(SNAPSHOT.replace("Fix grants", "Fix them")) && t.shows("Approving…")
         // Refused, so it can be tried again.
@@ -306,7 +306,7 @@ test "a second tap never asks the server twice" {
         assert t.action().contains("share.private") && t.action().is_empty()
         for _ in 0..2 { t.update(.Role { name: "Priya", role: "editor" }) }
         t.frame()
-        assert t.action().contains("share.set") && t.action().is_empty() && t.value("Priya") == "Saving…" && t.disabled("Private workspace")
+        assert t.action().contains("share.set") && t.action().is_empty() && t.value("Priya") == "Saving…" && t.disabled("Private folder")
         assert phone_close(t.h)
     }
 }
@@ -360,20 +360,20 @@ test "a refused archive brings the thread back, with its draft" {
     }
 }
 
-test "someone without a workspace can make one, and can get to their devices" {
+test "someone without a workspace can make one, and can connect a computer" {
     provide { ui.WindowHost } {
         let t = Host.open("")
         let none = r#"{"user":{"name":"Sam"},"workspaces":[],"things":[],"members":[],"devices":[{"id":"mac","name":"MacBook Air","os":"macos","online":true,"fingerprint":"A"}],"grants":[],"threads":[],"widgets":[]}"#
-        assert t.world("{\"host\":{\"server\":\"https://one.example.com\"}}") && t.world(none) && t.shows("No workspaces yet")
-        t.tap("Devices")
-        assert t.shows("MacBook Air")
+        assert t.world("{\"host\":{\"server\":\"https://one.example.com\"}}") && t.world(none) && t.shows("No Spaces yet")
+        t.tap("Connect a computer")
+        assert t.shows("one login --server https://one.example.com && one device --server https://one.example.com")
         t.tap("Back")
-        t.tap("New workspace")
+        t.tap("New Space")
         t.write("Trips")
-        t.tap("Create workspace")
+        t.tap("Create Space")
         let body = t.action()
         assert body == "{\"action\":\"workspace.new\",\"id\":\"\",\"name\":\"Trips\"}" && t.disabled("Creating…") && t.field().is_empty()
-        assert t.world("{\"host\":{\"notice\":\"You can't do that here\",\"failed\":$body}}") && t.typed("Workspace name") == "Trips" && t.shows("Create workspace")
+        assert t.world("{\"host\":{\"notice\":\"You can't do that here\",\"failed\":$body}}") && t.typed("Space name") == "Trips" && t.shows("Create Space")
         assert phone_close(t.h)
     }
 }

@@ -2,7 +2,10 @@
 namespace one.shell
 
 /// One row of a menu. A `bad` one takes something away: it is red, under a line of its own. A row without a `msg` is a heading, or can't be used, and then `note` says why.
-pub struct Choice { label: str, note: str = "", on: bool = false, head: bool = false, bad: bool = false, mark: Option<Mark> = .None, msg: Option<Msg> = .None }
+pub struct Choice { label: str, note: str = "", on: bool = false, head: bool = false, bad: bool = false, mark: Option<Mark> = .None, msg: Option<Msg> = .None
+    /// How many folders deep it is.
+    depth: u64 = 0
+}
 
 const MENU_W: f32 = 196.0
 const PICKER_W: f32 = 270.0
@@ -45,7 +48,7 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
                 if a.group_in(a.at, id) is .Some(_) { continue }
                 let (name, mark) = match x {
                     .Thread { i } => (a.world.threads[i].title.clone(), driver_mark(a.world.threads[i].driver))
-                    .Thing { i } => { let t = a.world.things[i]; (t.name.clone(), thing_mark(t.kind, t.name, t.id)) }
+                    .Thing { i } => { let t = a.world.things[i]; (t.name.clone(), t.mark()) }
                     .Loose { n } => match a.areas[n].current() { .Some(view) => (view_name(a, view), mark_of(a, view)), .None => continue }
                 }
                 rows.push(with_mark(mark, act(name, .OpenBeside { id })))
@@ -54,6 +57,7 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
         }
         .Thread => {
             out.push(Choice { label: "New thread", head: true })
+            if !a.world.has_computer() { out.push(a.connect_choice()); return out }
             for o in a.offers(a.first_device()) {
                 let row = driver_choice(o.driver, o.title, if o.ready { "" } else { o.reason() }, false, .NewThread { workspace: m.workspace.clone(), driver: o.driver.clone() })
                 if !o.ready { row.msg = .None }
@@ -67,18 +71,12 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
             out.push(act("New Thing", .OpenMenu { menu: Menu { kind: .NewThing, ..m.clone() } }))
             out.push(act("Rename", .RenameWorkspace { id: id.clone() }))
             out.push(act("Share", .Share { target: id.clone() }))
-            out.push(act("New sub-workspace", .Name { kind: "workspace", workspace: id.clone() }))
+            if !a.world.is_top(id) { out.push(act("New folder", .Name { kind: FOLDER, workspace: id.clone() })) }
+            if a.place_word(id) == "folder" { out.push(move_choice(m, id)) }
             if !a.world.is_top(id) { out.push(act("Archive", .DeleteWorkspace { id: id.clone() })) }
         }
-        .Spaces => for x in a.world.workspaces { if a.world.is_drawer(x) { continue }
-            let above = if a.is_space(x) { "" } else { a.place(x.parent) }
-            let waits = a.world.threads.any({ s => s.workspace == x.id && needs_you(s) })
-            out.push(Choice { label: x.name.clone(), note: std.text.join([s.clone() for s in [if waits { "Needs you" } else { "" }, if above.is_empty() { "" } else { "In $above" }] if !s.is_empty()], " · "), on: x.id == a.space, mark: .Some(WORKSPACE_MARK), msg: .Some(.PickSpace { id: x.id.clone() }) })
-        }
-        .Parent => if a.naming is .Some(n) {
-            out.push(Choice { label: "None", on: n.parent.is_empty(), msg: .Some(.NameParent { id: "" }) })
-            for x in a.world.workspaces { if !a.world.is_drawer(x) && a.may_change(x.id) { out.push(Choice { label: x.name.clone(), on: x.id == n.parent, mark: .Some(WORKSPACE_MARK), msg: .Some(.NameParent { id: x.id.clone() }) }) } }
-        }
+        .Spaces => for id in a.spaces() { out.push(Choice { label: a.place(id), note: if a.space_waits(id) { "Needs you" } else { "" }, on: id == a.space, mark: .Some(WORKSPACE_MARK), msg: .Some(.PickSpace { id: id.clone() }) }) }
+        .Move => for x in a.move_rows(m.about) { out.push(x.clone()) }
         .Loose => {
             out.push(act("Open", .Pick { id: m.about.clone() }))
             if a.can_keep(m.about) {
@@ -94,11 +92,12 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
             if a.may_change(m.thread) {
                 out.push(act("Rename", .Rename { thread: m.thread.clone() }))
                 out.push(act("Share", .Share { target: m.thread.clone() }))
+                out.push(move_choice(m, m.thread))
             }
             if a.may_change(m.thread) && a.world.thread_ix(m.thread) is .Some(i) {
                 let s = a.world.threads[i]
-                if a.world.is_own_device(s.device) { for d in a.world.devices { if d.online && d.id != s.device && !s.device.is_empty() && a.world.is_own_device(d.id) {
-                    out.push(Choice { label: "Move to ${d.name}", note: if s.is_running() { "Stop the active turn first" } else { "" }, msg: if s.is_running() { .None } else { .Some(.Handoff { thread: s.id.clone(), device: d.id.clone() }) } })
+                if a.world.is_own_device(s.device) { for d in a.world.computers() { if d.online && d.id != s.device && !s.device.is_empty() && a.world.is_own_device(d.id) {
+                    out.push(Choice { label: "Run on ${d.name}", note: if s.is_running() { "Stop the active turn first" } else { "" }, msg: if s.is_running() { .None } else { .Some(.Handoff { thread: s.id.clone(), device: d.id.clone() }) } })
                 } } }
             }
             out.push(if a.may_change(m.thread) { act("Archive", .Archive { thread: m.thread.clone() }) } else { Choice { label: "Read only" } })
@@ -108,10 +107,19 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
             if a.may_change(m.about) && a.world.thing_ix(m.about) is .Some(i) { pin_rows(m.about, a.world.things[i].pinned, a.world.things[i].favorite, mut out) }
             out.push(act("Open", .OpenThing { id: m.about.clone() }))
             out.push(act("Open in split", .OpenBeside { id: m.about.clone() }))
+            if a.world.thing_ix(m.about) is .Some(i) && a.world.things[i].kind == DEVICE {
+                if a.world.has_say(m.about) {
+                    out.push(act("Rename", .RenameThing { id: m.about.clone() }))
+                    out.push(move_choice(m, m.about))
+                    out.push(risky(if a.world.things[i].asks() { "Decline" } else { "Revoke" }, .Revoke { id: m.about.clone() }))
+                }
+                return out
+            }
             // Someone who can't change it still gets to read what it is.
             out.push(act(if a.may_change(m.about) { "Edit" } else { "View" }, .EditThing { id: m.about.clone() }))
             if a.may_change(m.about) {
                 out.push(act("Rename", .RenameThing { id: m.about.clone() }))
+                out.push(move_choice(m, m.about))
                 out.push(act("Archive", .DeleteThing { id: m.about.clone() }))
             }
         }
@@ -132,9 +140,10 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
             out.push(Choice { label: "Branches", head: true })
             if !d.branches.contains(d.branch) { out.push(Choice { label: d.branch.clone(), on: true }) }
             for b in d.branches { out.push(Choice { label: b.clone(), on: b == d.branch, msg: if b == d.branch { .None } else { .Some(.Switch { repo: d.dir.clone(), branch: b.clone() }) } }) }
+            if d.is_worktree { out.push(risky("Remove worktree", .RemoveWorktree { repo: d.dir.clone() })) }
             out.push(Choice { label: "Make one", head: true })
             out.push(act("New branch…", .NameBranch { repo: d.dir.clone(), worktree: false }))
-            out.push(act("New worktree…", .NameBranch { repo: d.dir.clone(), worktree: true }))
+            if d.can_pick() { out.push(act("New worktree…", .NameBranch { repo: d.dir.clone(), worktree: true })) }
         }
         .NewRole => for r in ROLES { out.push(Choice { label: capital(r), on: a.share_role == r, msg: .Some(.ShareRole { role: r.clone() }) }) }
         .Picks => if a.world.thread_ix(m.thread) is .Some(i) {
@@ -143,7 +152,7 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
             out.push(act("Attach a file", .Attach { thread: s.id.clone() }))
             if m.tab <= 1 { out.push(Choice { label: "Agent and model", note: a.agent_label(s), msg: .Some(.OpenMenu { menu: Menu { kind: .Model, ..m.clone() } }) }) }
             for (kind, label, now) in [(MenuKind.Folder, "Project folder", if s.cwd.is_empty() { "None yet" } else { file_name(s.cwd) }), (.Device, "Device", a.world.device_name(s.device))] {
-                if kind == .Device && (s.device.is_empty() || a.world.devices.len() < 2) { continue }
+                if kind == .Device && (s.device.is_empty() || a.world.computers().len() < 2) { continue }
                 // Neither can change in the middle of a turn.
                 out.push(Choice { label: label.clone(), note: now.clone(), msg: if running { .None } else { .Some(.OpenMenu { menu: Menu { kind, ..m.clone() } }) } })
             }
@@ -155,12 +164,13 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
                 out.push(act(if a.units[u].raw { "Edit as text" } else { "Edit as TOML" }, .Raw { thing: thing.clone(), on: !a.units[u].raw }))
             }
             if t.view is .Things { workspace } && a.may_change(workspace) {
-                out.push(act("New workspace", .Name { kind: "workspace" }))
+                if !a.world.is_top(workspace) { out.push(act("New folder", .Name { kind: FOLDER, workspace: workspace.clone() })) }
                 out.push(act("New Thing", .OpenMenu { menu: Menu { kind: .NewThing, ..m.clone() } }))
             }
             if t.view is .Chat { thread } && a.may_change(thread) { out.push(act("Rename", .Rename { thread: thread.clone() })) }
-            if t.view is .Unit { thing } && a.may_change(thing) { out.push(act("Rename", .RenameThing { id: thing.clone() })) }
-            if t.view is .Things { workspace } && a.may_change(workspace) { out.push(act("Rename workspace", .RenameWorkspace { id: workspace.clone() })) }
+            let machine = t.view is .Unit { thing } && a.world.thing_ix(thing) is .Some(i) && a.world.things[i].kind == DEVICE
+            if t.view is .Unit { thing } && (if machine { a.world.has_say(thing) } else { a.may_change(thing) }) { out.push(act("Rename", .RenameThing { id: thing.clone() })) }
+            if t.view is .Things { workspace } && a.may_change(workspace) { out.push(act("Rename ${a.place_word(workspace)}", .RenameWorkspace { id: workspace.clone() })) }
             if !target.is_empty() && a.may_change(target) { out.push(act("Share", .Share { target })) }
             out.push(act("Split right", .Split { group, tab, axis: .Horizontal }))
             out.push(act("Split down", .Split { group, tab, axis: .Vertical }))
@@ -178,13 +188,16 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
             if t.view is .BloodUi { key } { out.push(act("Reload", .BloodReload { key })) }
             if a.areas[a.at].panes().len() > 1 { out.push(act("Close pane", .CloseTab { group, tab })) } else if is_loose(a.areas[a.at].owner) { out.push(act("Close", .CloseHere)) }
             if t.view is .Chat { thread } && a.may_change(thread) { out.push(act("Archive", .Archive { thread: thread.clone() })) }
-            if t.view is .Unit { thing } && a.may_change(thing) { out.push(act("Archive", .DeleteThing { id: thing.clone() })) }
-            if t.view is .Things { workspace } && !a.world.is_top(workspace) && a.may_change(workspace) { out.push(act("Archive workspace", .DeleteWorkspace { id: workspace.clone() })) }
+            if t.view is .Unit { thing } && !machine && a.may_change(thing) { out.push(act("Archive", .DeleteThing { id: thing.clone() })) }
+            if t.view is .Things { workspace } && !a.world.is_top(workspace) && a.may_change(workspace) { out.push(act("Archive ${a.place_word(workspace)}", .DeleteWorkspace { id: workspace.clone() })) }
         }
         .NewThing => {
             out.push(with_mark(thing_mark("browser-profile", ""), act("Browser tab", .BrowserHere)))
             out.push(with_mark(thing_mark("terminal", ""), act("Terminal", .NewTerminal)))
             for (kind, label) in NEW_THINGS { out.push(with_mark(thing_mark(kind, ""), act(label, .Name { kind: kind.clone(), workspace: m.workspace.clone() }))) }
+            let home = if m.workspace.is_empty() { a.workspace } else { m.workspace }
+            if !a.world.is_top(home) { out.push(with_mark(thing_mark("folder", ""), act("Folder", .Name { kind: FOLDER, workspace: home.clone() }))) }
+            out.push(a.connect_choice())
         }
         .Archived => {
             out.push(act("Open", .OpenArchived { id: m.about.clone() }))
@@ -192,6 +205,28 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
         }
     }
     out
+}
+
+/// Opens the places that something can go to, where the menu is now.
+fn move_choice(m: Menu, id: str) -> Choice { act("Move to…", .OpenMenu { menu: Menu { kind: .Move, about: id.clone(), ..m.clone() } }) }
+/// The way to add another computer.
+fn App.connect_choice(a: App) -> Choice { with_mark(Mark { name: device_icon(""), rgb: ONLINE }, act("Connect a computer", .Connect { on: true })) }
+
+/// The workspace that a thread, a Thing or a folder is right inside of.
+fn App.inside_of(a: App, id: str) -> str { if a.world.workspace_ix(id) is .Some(i) { a.world.workspaces[i].parent.clone() } else { a.home_of(id) } }
+
+/// Everywhere that an item can go: every Space with the folders in it. A folder can't go into itself, or where Core puts Spaces.
+pub fn App.move_rows(a: App, id: str) -> Vec<Choice> {
+    let out: Vec<Choice> = []
+    for space in a.spaces() { a.move_below(id, space, 0, mut out) }
+    out
+}
+fn App.move_below(a: App, id: str, to: str, depth: u64, mut out: Vec<Choice>) {
+    if to == id || depth > DEEPEST { return }
+    let here = a.inside_of(id) == to
+    let can = !here && a.may_change(to) && !(a.world.workspace_ix(id) is .Some(_) && a.world.is_top(to))
+    out.push(Choice { label: a.place(to), on: here, mark: .Some(if depth == 0 { WORKSPACE_MARK } else { thing_mark("folder", "") }), msg: if can { .Some(.Move { id: id.clone(), to: to.clone() }) } else { .None }, depth })
+    for i in a.folders_in(to) { a.move_below(id, a.world.workspaces[i].id, depth + 1, mut out) }
 }
 
 /// The Things a person can make right here, and what the menu calls them.
@@ -291,7 +326,7 @@ fn picker_rows(a: App, s: Thread, kind: MenuKind, mut out: Vec<Choice>) {
             // Only before anything was said, because a thread can't move into one later.
             if a.is_new(s) && !s.cwd.is_empty() { out.push(Choice { label: "New worktree", note: "Its own branch and folder", on: s.worktree, msg: .Some(.Worktree { thread: s.id.clone(), on: !s.worktree }) }) }
         }
-        _ => for d in a.world.devices {
+        _ => for d in a.world.computers() {
             let on = d.id == s.device
             if !on && !(a.world.is_own_device(d.id) && a.world.is_own_device(s.device)) { continue }
             out.push(Choice { label: d.name.clone(), note: if d.online { "" } else { "Offline" }, on, msg: if on || !d.online { .None } else { .Some(.Handoff { thread: s.id.clone(), device: d.id.clone() }) } })
@@ -315,11 +350,13 @@ const CUT_H: f32 = 9.0
 fn choice_h(x: Choice) -> f32 { (if x.bad { CUT_H } else { 0.0 }) + row_h(x) }
 fn row_h(x: Choice) -> f32 { if x.head { 24.0 } else if x.note.is_empty() { MENU_ROW } else { NOTE_ROW } }
 
-/// How tall a menu gets that opens at `start` in a window of `h`: all of it when there is room, and else as much as fits on
-/// its side, so that the rest scrolls.
-pub fn menu_tall(all: f32, start: f32, up: bool, h: f32) -> f32 {
-    let room = if up { std.num.min(start, h) - 8.0 } else { h - 8.0 }
-    std.num.min(all, std.num.max(room, 60.0))
+/// What stays free between a menu and the edge of the window.
+const MENU_AWAY: f32 = 8.0
+/// The top of a menu that is `all` tall, and how much of it shows. It opens down from `start`, or with `up` ends there, but is
+/// always whole in a window of `h`: it moves over what it came from before it gets shorter, and then the rest scrolls.
+pub fn menu_place(all: f32, start: f32, up: bool, h: f32) -> (f32, f32) {
+    let tall = std.num.min(all, std.num.max(h - MENU_AWAY * 2.0, 60.0))
+    (std.num.clamp(if up { start - tall } else { start }, MENU_AWAY, std.num.max(h - MENU_AWAY - tall, MENU_AWAY)), tall)
 }
 const FOLDER_H: f32 = 42.0
 /// Where something is typed in a menu: any folder, or a part of the name of a model.
@@ -330,7 +367,7 @@ fn draw_menu(a: App, mut v: ui.View<Msg>, m: Menu) {
     let .Some(p) = a.areas[a.at].pane(m.group) else { return }
     let rows = menu_rows(a, m, p)
     let r = a.rect_of(m.group)
-    let picker = m.kind == .Model || m.kind == .Mode || m.kind == .UsualMode || m.kind == .Folder || m.kind == .Files || m.kind == .Branch
+    let picker = m.kind == .Model || m.kind == .Mode || m.kind == .UsualMode || m.kind == .Folder || m.kind == .Files || m.kind == .Branch || m.kind == .Move
     let w = std.num.min(if picker { PICKER_W } else { MENU_W }, a.w - 8.0)
     // The folder menu takes any other folder as well.
     let finds = m.kind == .Model && a.has_many_models(m.thread)
@@ -338,9 +375,8 @@ fn draw_menu(a: App, mut v: ui.View<Msg>, m: Menu) {
     let all: f32 = 10.0 + extra
     for x in rows { all += choice_h(x) }
     let start = m.y ?? r.y + a.band() + 2.0
-    let tall = menu_tall(all, start, m.up, a.h)
+    let (y, tall) = menu_place(all, start, m.up, a.h)
     let x = std.num.clamp(m.x, 4.0, std.num.max(a.w - w - 4.0, 4.0))
-    let y = std.num.max(std.num.min(if m.up { start - tall } else { start }, a.h - tall - 4.0), 4.0)
     let over = v.style(ui.Style { overlay: true })
     v.stack("menu", ui.Box { style: over, w: .Fill, h: .Fill }) { mut v =>
         v.rect("out", ui.Box { w: .Fill, h: .Fill })
@@ -377,10 +413,11 @@ fn draw_menu(a: App, mut v: ui.View<Msg>, m: Menu) {
 fn draw_choice(a: App, mut v: ui.View<Msg>, c: Choice, w: f32, at: bool) {
     if c.head { v.row("head", ui.Box { w: .Fill, h: px(24.0), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v => say(mut v, "t", c.label, T2, 11.5, SANS_MEDIUM) }; return }
     if c.bad { v.col("cut", ui.Box { w: .Fill, h: px(CUT_H), justify: .Center }) { mut v => rule(mut v, "l") } }
+    let inset = c.depth.to_f32() * FOLDER_IN
     let ink = if c.msg is .None && !c.on { EDGE } else if c.bad { BAD } else { T1 }
-    press(mut v, "row", c.label, ui.Style { radius: 7.0, bg: if at { .Some(tone(FILL)) } else { .None }, hover_bg: .Some(tone(FILL)) }, ui.Box { w: .Fill, h: px(row_h(c)), gap: 9.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }, c.on, c.msg.clone()) { mut v =>
+    press(mut v, "row", c.label, ui.Style { radius: 7.0, bg: if at { .Some(tone(FILL)) } else { .None }, hover_bg: .Some(tone(FILL)) }, ui.Box { w: .Fill, h: px(row_h(c)), gap: 9.0, align: .Center, pad: ui.Insets { left: 10.0 + inset, top: 0.0, right: 10.0, bottom: 0.0 } }, c.on, c.msg.clone()) { mut v =>
         if c.mark is .Some(m) { draw_mark(mut v, a, "mark", m) }
-        let room = w - 21.0 - (if c.on { 24.0 } else { 0.0 }) - (if c.mark is .Some(_) { MARK_W + 9.0 } else { 0.0 })
+        let room = w - 21.0 - inset - (if c.on { 24.0 } else { 0.0 }) - (if c.mark is .Some(_) { MARK_W + 9.0 } else { 0.0 })
         v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
             line(mut v, "a", c.label, room, ink)
             if !c.note.is_empty() { line(mut v, "b", c.note, room, T2, 11.5) }

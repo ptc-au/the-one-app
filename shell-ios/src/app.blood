@@ -3,8 +3,8 @@
 namespace one.shell_ios
 
 /// What can fill the screen. The tree is `Root`, and everything else opens over it.
-@derive(Copy, Eq, Show) pub enum Place { Root, Workspace, Thread, Thing, Devices, Device, Settings }
-/// `id` says which workspace, thread, Thing or device.
+@derive(Copy, Eq, Show) pub enum Place { Root, Workspace, Thread, Thing, Connect, Settings }
+/// `id` says which workspace, thread or Thing.
 pub struct Spot { place: Place, id: str = "" }
 @derive(Copy, Eq, Show) pub enum Link { Connecting, Live, Offline, SignIn }
 @derive(Copy, Eq, Show) pub enum Field { Nothing, Draft, Secret, Reply, Name, Prompt, Search, Person, Space, Server, Token, JoinName, JoinEmail }
@@ -25,14 +25,19 @@ pub enum Msg {
     /// Gives someone a role in the open workspace.
     Role { name: str, role: str }
     AddPerson
-    /// Asks for the name of a new workspace, or makes it once there is one.
+    /// Opens the sheet for a new Space, at the top level.
+    NewSpace
+    /// Asks for the name of a new Space or folder, or makes it once there is one.
     NewWorkspace
     /// Gives the open workspace the name that was typed.
     RenameSpace
     /// Asks for another name for a thread from its row in a list.
     RenameRow { thread: str }
-    /// What else can be done with the open workspace.
+    /// What else can be done with the open Space or folder.
     WorkspaceMenu
+    /// Asks where a Thing, a thread or a folder should go, at the finger or under the bar, and takes it there.
+    MoveTo { id: str, at: Option<(f32, f32)> }
+    Move { id: str, to: str }
     /// Asks before a Thing or a workspace goes, and `DeleteNow` is the yes.
     Delete { id: str }
     DeleteNow { action: str, id: str }
@@ -97,9 +102,10 @@ pub enum Msg {
     Restore { id: str }
     SecretSave
     SecretDecline
-    Approve { id: str }
-    Remove { grant: str }
-    RemoveNow { grant: str }
+    /// Lets a computer in, or shuts it out after a yes.
+    Approve { device: str }
+    Revoke { device: str }
+    RevokeNow { device: str }
     Act { widget: str, action: str }
     /// Asks for the server and the token, or takes what was typed for them.
     Configure
@@ -399,9 +405,9 @@ pub fn App.restore(saved: str) -> App {
     a
 }
 
-fn place_name(p: Place) -> str { match p { .Root => "root", .Workspace => "workspace", .Thread => "thread", .Thing => "thing", .Devices => "devices", .Device => "device", .Settings => "settings" } }
+fn place_name(p: Place) -> str { match p { .Root => "root", .Workspace => "workspace", .Thread => "thread", .Thing => "thing", .Connect => "connect", .Settings => "settings" } }
 fn place_named(s: str) -> Place {
-    for p in [Place.Workspace, .Thread, .Thing, .Devices, .Device, .Settings] { if place_name(p) == s { return p } }
+    for p in [Place.Workspace, .Thread, .Thing, .Connect, .Settings] { if place_name(p) == s { return p } }
     .Root
 }
 
@@ -610,7 +616,7 @@ fn App.did(mut a: App, sent: std.json.Value, made: str) {
             a.typing = .Nothing
             a.sheet = .New
             if made.is_empty() { return }
-            if a.world.workspace_ix(made) is .None { a.world.workspaces.push(Workspace { id: made.clone(), name: text_at(sent, "name"), parent: id, private: false }) }
+            if a.world.workspace_ix(made) is .None { a.world.workspaces.push(Workspace { id: made.clone(), name: text_at(sent, "name"), parent: id, private: false, kind: if id.is_empty() { "workspace" } else { FOLDER.clone() } }) }
             a.fresh.workspace = made.clone()
         }
         _ => ()
@@ -705,8 +711,8 @@ fn App.take_back(mut a: App, failed: std.json.Value, unknown: bool) {
             if a.sheet == .Closed && !a.world.workspaces.is_empty() { a.above = id; a.sheet = .Space }
         }
         "secret.submit" => a.saving = false
-        // The next snapshot says which device it is on, or where it is pinned.
-        "thing.save" | "thing.pin" | "thread.pin" => a.seen = ""
+        // The next snapshot says which device it is on, or where it is.
+        "thing.save" | "thing.pin" | "thread.pin" | "thing.move" => a.seen = ""
         "share.add" => if a.person.is_empty() { a.person = text_at(failed, "name") }
         _ => ()
     }
@@ -992,7 +998,7 @@ pub fn App.from_new(a: App) -> bool { a.sheet == .Space && a.for_new }
 
 /// Whether what a page shows still exists.
 fn World.has(w: World, s: Spot) -> bool {
-    match s.place { .Workspace => w.workspace_ix(s.id) is .Some(_), .Thread => w.thread_ix(s.id) is .Some(_), .Thing => w.thing_ix(s.id) is .Some(_), .Device => w.device_ix(s.id) is .Some(_), _ => true }
+    match s.place { .Workspace => w.workspace_ix(s.id) is .Some(_), .Thread => w.thread_ix(s.id) is .Some(_), .Thing => w.thing_ix(s.id) is .Some(_), _ => true }
 }
 
 pub fn App.current(a: App) -> Option<u64> { if a.thread.is_empty() { .None } else { a.world.thread_ix(a.thread) } }
@@ -1111,6 +1117,7 @@ fn act_key(v: std.json.Value) -> str {
         "thing.delete" | "workspace.delete" | "thing.restore" | "thread.unarchive" => "gone/$id"
         "thing.save" => "save/$id"
         "thing.pin" | "thread.pin" => "pin/$id"
+        "thing.move" => "move/$id"
         "workspace.clear_today" => "clear/$id"
         _ => ""
     }
@@ -1181,13 +1188,17 @@ fn App.menu(mut a: App, title: str, at: Option<(f32, f32)>, items: Vec<Item>, li
 fn App.workspace_menu(mut a: App) {
     let id = a.here_id()
     // It is on its way out.
-    if a.world.workspace_ix(id) is .None || !a.doing("gone/$id").is_empty() { return }
+    let .Some(i) = a.world.workspace_ix(id) else { return }
+    if !a.doing("gone/$id").is_empty() { return }
     a.typing = .Nothing
-    a.menu("", .None, [
-        Item { label: "New workspace", symbol: "plus", msg: .Open { sheet: .Space } }
-        Item { label: "Rename workspace", symbol: "pencil", msg: .Open { sheet: .Rename } }
-        Item { label: "Delete workspace", symbol: "trash", msg: .Delete { id }, danger: true }
-    ])
+    let is_folder = a.world.workspaces[i].is_folder()
+    let word = space_word(is_folder)
+    let items: Vec<Item> = [Item { label: "New folder", symbol: "folder.badge.plus", msg: .Open { sheet: .Space } }]
+    if !is_folder { items.push(Item { label: "New Space", symbol: "plus", msg: .NewSpace }) }
+    if a.can_move(id) { items.push(a.move_item(id, .None)) }
+    items.push(Item { label: "Rename $word", symbol: "pencil", msg: .Open { sheet: .Rename } })
+    items.push(Item { label: "Delete $word", symbol: "trash", msg: .Delete { id }, danger: true })
+    a.menu("", .None, items)
 }
 
 /// What can be done with the open Thing.
@@ -1202,15 +1213,42 @@ fn App.thing_menu(mut a: App) {
         items.push(Item { label: "Select text", symbol: "character.cursor.ibeam", msg: .SelectText { text: note.clone(), manner: if a.world.things[i].is_code() { .Mono } else { .Reply } } })
         items.push(Item { label: "Share", symbol: "square.and.arrow.up", msg: .ShareText { text: note } })
     }
-    items.push(Item { label: "Delete", symbol: "trash", msg: .Delete { id }, danger: true, apart: !items.is_empty() })
+    let apart = !items.is_empty()
+    if a.can_move(id) { let one = a.move_item(id, .None); one.apart = apart; items.push(move one) }
+    items.push(Item { label: "Delete", symbol: "trash", msg: .Delete { id }, danger: true, apart })
     a.menu("", .None, items)
+}
+
+/// The Space or folder that a Thing, a thread or a folder is in.
+fn App.place_of(a: App, id: str) -> str {
+    if a.world.thing_ix(id) is .Some(i) { return a.world.things[i].workspace.clone() }
+    if a.world.thread_ix(id) is .Some(i) { return a.world.threads[i].workspace.clone() }
+    if a.world.workspace_ix(id) is .Some(i) { return a.world.workspaces[i].parent.clone() }
+    ""
+}
+
+/// Where it can go, with where it is now. A Space stays at the top, and a folder can't go in itself or in one of its own.
+fn App.places_for(a: App, id: str) -> Vec<Choice> {
+    if a.world.workspace_ix(id) is .Some(i) && !a.world.workspaces[i].is_folder() { return [] }
+    [c.clone() for c in workspace_choices(a) if !a.world.inside(c.id, id)]
+}
+fn App.can_move(a: App, id: str) -> bool { let now = a.place_of(id); a.places_for(id).any({ c => c.id != now }) }
+fn App.move_item(a: App, id: str, at: Option<(f32, f32)>) -> Item { Item { label: "Move to…", symbol: "arrow.right.square", msg: .MoveTo { id: id.clone(), at } } }
+
+/// The screen shows it in its new place at once, and the next snapshot says what the server made of it.
+fn App.move_there(mut a: App, id: str, to: str) {
+    if to == a.place_of(id) || !a.places_for(id).any({ c => c.id == to }) || !a.act("thing.move", id, ",\"workspace\":${quoted(to)}") { return }
+    if a.world.thing_ix(id) is .Some(i) { a.world.things[i].workspace = to.clone() }
+    else if a.world.thread_ix(id) is .Some(i) { a.world.threads[i].workspace = to.clone() }
+    else if a.world.workspace_ix(id) is .Some(i) { a.world.workspaces[i].parent = to.clone() }
+    a.seen = ""
 }
 
 /// Opens the choices of a setting where it stands.
 fn App.pick(mut a: App, slot: Slot, at: ui.Rect) {
     let (now, choices) = a.picks(slot)
     let items = [Item { label: c.name.clone(), symbol: c.symbol.clone(), msg: .Choose { slot, id: c.id.clone() }, note: c.note.clone(), on: c.id == now } for c in choices]
-    if slot == .Workspace && a.sheet == .New { items.push(Item { label: "New workspace", symbol: "plus", msg: .Open { sheet: .Space }, apart: true }) }
+    if slot == .Workspace && a.sheet == .New { items.push(Item { label: "New Space", symbol: "plus", msg: .NewSpace, apart: true }) }
     a.menu("", .None, items, .None, .Some(at))
 }
 
@@ -1231,6 +1269,7 @@ fn App.picks(a: App, slot: Slot) -> (str, Vec<Choice>) {
     }
     if a.sheet == .Closed && a.here() == .Thing {
         let .Some(i) = a.world.thing_ix(a.here_id()) else { return ("", []) }
+        if slot == .Workspace { return (a.world.things[i].workspace.clone(), a.places_for(a.world.things[i].id)) }
         return (a.world.things[i].device.clone(), device_choices(a, a.world.things[i].system()))
     }
     if a.sheet == .Closed {
@@ -1264,7 +1303,12 @@ fn App.row_menu(mut a: App, id: str, at: (f32, f32), on: ui.Rect) {
     ]
     if thread is .Some(_) {
         items.push(Item { label: "Rename", symbol: "pencil", msg: .RenameRow { thread: id.clone() }, apart: true })
+        if a.can_move(id) { items.push(a.move_item(id, .Some(at))) }
         items.push(Item { label: "Archive", symbol: "archivebox", msg: .ArchiveRow { thread: id.clone() } })
+    } else if a.can_move(id) {
+        let one = a.move_item(id, .Some(at))
+        one.apart = true
+        items.push(move one)
     }
     a.bump()
     a.menu(title, .Some(at), items, .Some((ui.Rect.new(on.x + LIST_PAD, on.y, on.w - LIST_PAD * 2.0, on.h), 10.0)))
@@ -1353,7 +1397,14 @@ pub fn App.update(mut a: App, move msg: Msg) {
             a.name = a.world.threads[i].title.clone()
             a.typing = .Name
         }
+        .NewSpace => { a.open_sheet(.Space); a.above = "" }
         .WorkspaceMenu => a.workspace_menu()
+        .MoveTo { id, at } => {
+            let now = a.place_of(id)
+            let items = [Item { label: c.name.clone(), symbol: c.symbol.clone(), msg: .Move { id: id.clone(), to: c.id.clone() }, note: c.note.clone(), on: c.id == now } for c in a.places_for(id)]
+            if !items.is_empty() { a.menu("Move to", at, items) }
+        }
+        .Move { id, to } => a.move_there(id, to)
         .Delete { id } => a.ask_delete(id)
         .DeleteNow { action, id } => { let _ = a.act(action, id, "") }
         .AddPerson => {
@@ -1485,17 +1536,12 @@ pub fn App.update(mut a: App, move msg: Msg) {
             a.drop_secret()
             if a.reachable() { let id = a.thread.clone(); a.core("secret.decline", id, ",\"secret\":${quoted(ask)}") }
         }
-        .Approve { id } => { let _ = a.act("grant.approve", id, "") }
-        .Remove { grant } => {
-            for g in a.world.grants {
-                if g.id != grant { continue }
-                let name = a.world.device_name(g.device)
-                if g.status == "pending" { a.ask("Decline '$name'?", "It will need to be set up again to connect.", "Decline", .RemoveNow { grant }) }
-                else { a.ask("Remove '$name'?", "It will need to be set up again to reconnect.", "Remove", .RemoveNow { grant }) }
-                return
-            }
+        .Approve { device } => { let _ = a.act("grant.approve", device, "") }
+        .Revoke { device } => {
+            if a.world.device_ix(device) is .None { return }
+            a.ask("Revoke '${a.world.device_name(device)}'?", "It will need to be set up again to connect.", "Revoke", .RevokeNow { device })
         }
-        .RemoveNow { grant } => { let _ = a.act("grant.revoke", grant, "") }
+        .RevokeNow { device } => { let _ = a.act("grant.revoke", device, "") }
         .Act { widget, action } => { let _ = a.act("widget.action", widget, ",\"tap\":${quoted(action)}") }
         .Configure => { if a.outside() { a.typing = .Server } else { a.open_sheet(.Server) } }
         .SignIn => a.sign_in()
@@ -1761,10 +1807,9 @@ fn App.open_sheet(mut a: App, sheet: Sheet) {
     a.typing = .Prompt
     let device = ""
     // One that is online and has the usual driver ready, or else any that is online.
-    for d in a.world.devices { if d.online && device.is_empty() { device = d.id.clone() } }
-    for d in a.world.devices {
-        if d.online && a.world.agent(a.driver, d.id) is .Some(i) { if a.world.catalog[i].device == d.id && a.world.catalog[i].ready { device = d.id.clone(); break } }
-    }
+    let online = [c.id.clone() for c in device_choices(a, "") if a.world.is_online(c.id)]
+    if !online.is_empty() { device = online[0].clone() }
+    for id in online { if a.world.agent(a.driver, id) is .Some(i) && a.world.catalog[i].device == id && a.world.catalog[i].ready { device = id.clone(); break } }
     a.set_up(device)
 }
 
@@ -1781,7 +1826,7 @@ fn App.set_up(mut a: App, device: str) {
 
 fn App.choose(mut a: App, slot: Slot, id: str) {
     if a.sheet == .Setup { a.configure(slot, id); return }
-    if a.sheet == .Closed && a.here() == .Thing { a.place_thing(a.here_id(), id); return }
+    if a.sheet == .Closed && a.here() == .Thing { if slot == .Workspace { a.move_there(a.here_id(), id) } else { a.place_thing(a.here_id(), id) }; return }
     if a.sheet == .Space { a.above = id.clone(); return }
     if a.sheet == .New {
         match slot {
@@ -1886,9 +1931,7 @@ fn App.configure(mut a: App, slot: Slot, id: str) {
     if !a.reachable() { return }
     let thread = a.thread.clone()
     if (slot == .Driver || slot == .Device) && a.world.threads[i].busy() { a.tell("Stop the turn first", .Thread); return }
-    if slot == .Device {
-        for d in a.world.devices { if d.id == id && !d.online { a.tell("${d.name} is offline", .Thread); return } }
-    }
+    if slot == .Device && a.world.device_ix(id) is .Some(_) && !a.world.is_online(id) { a.tell("${a.world.device_name(id)} is offline", .Thread); return }
     match slot {
         .Device => { a.core("thread.handoff", thread, ",\"device\":${quoted(id)}"); a.world.threads[i].device = id.clone() }
         .Driver => {
@@ -1924,7 +1967,7 @@ fn App.rename(mut a: App) {
 fn App.start(mut a: App) {
     if a.starting || !a.reachable() { return }
     let f = a.fresh.clone()
-    if f.workspace.is_empty() { a.tell("There is no workspace to start in", .App); return }
+    if f.workspace.is_empty() { a.tell("There is no Space to start in", .App); return }
     if !a.problem(f.driver, f.device).is_empty() { return }
     // Nothing to do yet, so this asks for it.
     if a.prompt.trim().is_empty() { a.typing = .Prompt; return }

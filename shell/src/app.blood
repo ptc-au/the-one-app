@@ -43,7 +43,6 @@ pub enum Msg {
     MenuRun
     /// Escape, while a tab is on its way.
     DropTab
-    PickDevice { id: str }
     OpenThing { id: str }
     EditThing { id: str }
     Toml { thing: str, ev: ui.InputEvent }
@@ -125,7 +124,9 @@ pub enum Msg {
     ShareRemove { name: str }
     /// Asks Core for a link that lets someone new in, with the role that is picked.
     Invite
-    /// Starts naming a new workspace, or a new Thing of a kind, in `workspace` or else in the open one.
+    /// Puts an item in another Space or folder.
+    Move { id: str, to: str }
+    /// Starts naming a new Space, or a folder or a Thing of a kind in `workspace` or else in the open one.
     Name { kind: str, workspace: str = "" }
     NameText { text: str }
     /// Where the new Thing is: its address, or its folder.
@@ -175,8 +176,6 @@ pub enum Msg {
     ClearToday
     OpenBeside { id: str }
     DragRow { id: str, ev: ui.DragEvent }
-    /// The parent of the new workspace that is being named.
-    NameParent { id: str }
     /// On the screen that says there is no server.
     TryAgain
     ChangeServer
@@ -188,8 +187,8 @@ pub enum Msg {
     Token { ev: ui.InputEvent }
     TokenDone
     ServerText { text: str }
-    /// To where this computer can be connected.
-    ConnectHere
+    /// Shows how to connect a computer.
+    Connect { on: bool }
     Prefer { prefs: Prefs }
     Note { thing: str, ev: ui.InputEvent }
     Raw { thing: str, on: bool }
@@ -284,7 +283,18 @@ pub enum Msg {
     Secret { thread: str, ev: ui.InputEvent }
     SecretSave { thread: str }
     SecretDecline { thread: str }
+    /// Lets a computer in, or shuts it out for good.
     Grant { id: str, allow: bool }
+    /// Asks before a computer is shut out.
+    Revoke { id: str }
+    /// Another folder that agents may work in on a computer: typing it, adding it, and taking one away on this computer.
+    FolderType { id: str, text: str }
+    FolderAdd { id: str }
+    FolderRemove { id: str, path: str }
+    /// Takes away what an editor says went wrong.
+    HideProblem { thing: str }
+    /// Deletes the folder of a worktree. Its branch stays.
+    RemoveWorktree { repo: str }
     Act { widget: str, action: str }
     /// From the window with only the widgets.
     OpenApp
@@ -345,6 +355,8 @@ pub enum Do {
     Repo { ask: RepoAsk }
     /// One whole message, for output that was cut short.
     Whole { thread: str, message: str }
+    /// Closes a folder to agents again, on this computer.
+    CloseFolder { device: str, path: str }
     SignOut
     /// Signs in at `server`, which becomes the Shell's own once it takes the token.
     UseToken { server: str, token: str }
@@ -516,6 +528,8 @@ pub struct Repo { dir: str, branch: str = "", branches: Vec<str> = [], files: Ve
     message: str = "", committing: bool = false, pushing: bool = false, pulling: bool = false, note: str = "", problem: str = ""
     /// Commits that weren't sent off yet, and ones that only the other side has.
     ahead: u64 = 0, behind: u64 = 0
+    /// Whether this is a worktree of a repo, and not the repo's own folder.
+    is_worktree: bool = false
     /// Changed files that don't go with the next commit.
     left_out: Vec<str> = []
     /// Shows a document laid out, and not as the text to type in.
@@ -525,6 +539,8 @@ pub struct Repo { dir: str, branch: str = "", branches: Vec<str> = [], files: Ve
     /// A line of a file to show once the file is here, from 1.
     jump: Option<(str, u64)> = .None
 }
+/// A folder that is typed on the page of a computer, and what is wrong with it.
+pub struct NewFolder { device: str = "", path: str = "", problem: str = "" }
 /// `path` is from the top of the disk, and `home` the folder the agent works in.
 pub struct Seek { path: str, home: str, line: u64 }
 
@@ -534,13 +550,13 @@ pub struct DiffRow { mark: u8, line: u64, text: str }
 
 /// `New` has what can open beside a pane, `Tab` the menu of one tab, `Thread` the drivers for a new thread in `workspace`, and
 /// `Row` the menu of a thread in the rail, `Archived` that of something in the archive, `Workspace` that of a workspace in the rail, `Thing` that of a Thing and `Role` what one person in Share may do, both
-/// for what `about` names. `Files` has the changed files of the checkout `about`, and `Branch` its branches. `Spaces` has the workspaces that don't fit in the switcher, `Loose` is for a row that is no Thing, and `Parent` picks where a new workspace goes. `Message` is for the part `about` of a chat. The others are the pickers under a message box and in Settings.
+/// for what `about` names. `Files` has the changed files of the checkout `about`, and `Branch` its branches. `Spaces` has all the Spaces when they don't fit in the switcher, `Loose` is for a row that is no Thing, and `Move` picks where the item `about` goes. `Message` is for the part `about` of a chat. The others are the pickers under a message box and in Settings.
 /// `Picks` has what doesn't fit under the message box, from the button numbered `tab` on.
-@derive(Copy, Eq, Show) pub enum MenuKind { New, Tab, Thread, Row, Model, Mode, Device, UsualDriver, UsualMode, NewRole, Role, Thing, NewThing, Folder, Files, Branch, Message, Archived, Workspace, Picks, Spaces, Loose, Parent }
+@derive(Copy, Eq, Show) pub enum MenuKind { New, Tab, Thread, Row, Model, Mode, Device, UsualDriver, UsualMode, NewRole, Role, Thing, NewThing, Folder, Files, Branch, Message, Archived, Workspace, Picks, Spaces, Loose, Move }
 /// It opens at `x`, right under the pane's tab bar unless it has a `y`. With `up`, it ends at `y` instead.
 @derive(Eq) pub struct Menu { kind: MenuKind, group: u64, tab: u64 = 0, x: f32 = 0.0, y: Option<f32> = .None, up: bool = false, workspace: str = "", thread: str = "", about: str = "" }
 
-/// Something new on its way: `kind` is `workspace` or a kind of Thing.
+/// Something new on its way: `kind` is `SPACE`, `FOLDER` or a kind of Thing.
 /// With `auto`, its name was filled in from the address, and the first thing typed there takes its place.
 pub struct Naming { kind: str, parent: str, name: str = "", place: str = "", problem: str = "", asked: bool = false, auto: bool = false }
 
@@ -587,7 +603,6 @@ pub struct App {
     picking_server: bool = false
     /// Where this computer's own server keeps the token of its owner.
     token_path: str = "~/.local/share/one-v2/owner.token"
-    device: str = ""
     rail: bool = true
     folded: Vec<str> = []
     /// The workspaces that show what is archived in them.
@@ -623,6 +638,13 @@ pub struct App {
     folders_asked: Vec<str> = []
     /// The threads whose closed folder is being opened, each with its device, in the order they were asked.
     allowing: Vec<(str, str)> = []
+    new_folder: NewFolder = NewFolder {}
+    /// The items on their way to another place, each with that place.
+    moving: Vec<(str, str)> = []
+    /// The threads that got the folder of `--repo`, so that each is only asked once.
+    filled: Vec<str> = []
+    /// The id of the person who is signed in, which their open tabs and drafts are kept under.
+    user_id: str = ""
     home_dir: str = ""
     menu: Option<Menu> = .None
     /// The row of the menu the arrow keys are on.
@@ -677,6 +699,9 @@ pub struct App {
     /// Something that went well, said at the foot of the window until `toast_until`.
     toast: str = ""
     toast_until: u64 = 0
+    /// The window that says how to connect a computer is open. `computers` are the ones there were then, so that a new one shows.
+    connecting: bool = false
+    computers: Vec<str> = []
     /// What to run on another computer to add it, until when that works and how many devices there were.
     command: str = ""
     command_at: u64 = 0
@@ -827,17 +852,14 @@ pub fn App.settle(mut a: App) {
         if u.base == now { u.rev = rev; u.stale = false; u.theirs = .None; continue }
         u.theirs = .Some((move now, rev))
         u.waits = false
-        u.problem = ""
         a.leaving = .None
     }
     a.follow_links()
-    let device = false
-    for d in a.world.devices { if d.id == a.device { device = true } }
-    if !device { a.device = if a.world.devices.is_empty() { "" } else { a.world.devices[0].id.clone() } }
     if a.renaming is .Some((id, _)) && a.world.thread_ix(id) is .None { a.renaming = .None }
     if a.world.thread_ix(a.share_target) is .None && a.world.workspace_ix(a.share_target) is .None { a.share_target = "" }
-    if a.world.workspace_ix(a.space) is .None { a.space = "" }
-    if a.area_ix(owner) is .Some(i) { a.at = i; a.workspace = a.home_of(owner); if a.space.is_empty() || !a.shows(a.workspace, a.space) { a.space = a.workspace.clone() } } else {
+    // One that was moved into another is no Space of its own any more.
+    a.space = if a.world.workspace_ix(a.space) is .None { "" } else { a.space_of(a.space) }
+    if a.area_ix(owner) is .Some(i) { a.at = i; a.workspace = a.home_of(owner); if a.space.is_empty() || !a.shows(a.workspace, a.space) { a.space = a.space_of(a.workspace) } } else {
         a.at = 0
         if a.areas.is_empty() { a.first_area() } else { a.enter(if a.world.workspace_ix(parent) is .Some(_) { parent } else { a.areas[0].owner.clone() }) }
     }
@@ -847,6 +869,8 @@ pub fn App.settle(mut a: App) {
     if a.world.thread_ix(a.goal) is .Some(_) || a.world.workspace_ix(a.goal) is .Some(_) { let id = std.mem.take(mut a.goal); a.enter(id) }
     // Something new is there to be written in.
     if a.world.thing_ix(a.goal) is .Some(_) { let id = std.mem.take(mut a.goal); a.enter(id); a.wants_keys = true }
+    a.follow_computers()
+    if a.link == .Live && a.has_repo { let id = a.here_thread(); if !a.filled.contains(id) && a.fill_folder(id) { a.filled.push(id) } }
     // What was to be saved while the one before it was on its way.
     for id in [u.thing.clone() for u in a.units if u.waits && !u.stale] { a.save_thing(id) }
     a.tend()
@@ -854,6 +878,25 @@ pub fn App.settle(mut a: App) {
 
 /// Whether a Thing was deleted while its editor here has text that isn't saved.
 pub fn App.is_gone(a: App, thing: str) -> bool { a.unit_ix(thing) is .Some(u) && a.units[u].gone }
+
+/// Whether a Thing is a computer. It has a page of its own and no text to edit.
+pub fn App.is_machine(a: App, thing: str) -> bool { a.world.thing_ix(thing) is .Some(i) && a.world.things[i].kind == DEVICE }
+
+/// Shows the computer that was just connected, in place of how to connect one.
+fn App.follow_computers(mut a: App) {
+    if !a.connecting { return }
+    for t in a.world.things { if t.machine is .Some(m) && m.is_owner && !a.computers.contains(t.id) { let id = t.id.clone(); a.connecting = false; a.enter(id); return } }
+}
+
+/// Puts an item in another Space or folder. Core has the last word, and the next snapshot shows it there.
+fn App.move_item(mut a: App, id: str, to: str) {
+    a.menu = .None
+    if a.fresh is .Some(f) && f.id == id { a.notice = "Send the first message, then move it"; return }
+    a.untouched.retain({ x => x != id })
+    a.moving.retain({ x => x.0 != id })
+    a.moving.push((id.clone(), to.clone()))
+    a.core("thing.move", id, ",\"workspace\":${quoted(to)}")
+}
 
 /// Notes which open editors lost their Thing. Only those with something unsaved stay.
 fn App.note_gone(mut a: App) {
@@ -1162,7 +1205,7 @@ fn App.lose_tab(mut a: App, i: u64) {
 }
 
 /// Something lies over the page or terminal that may still have the keyboard, and Escape is for that.
-pub fn App.covered(a: App) -> bool { a.palette is .Some(_) || a.question is .Some(_) || !a.share_target.is_empty() || a.menu is .Some(_) || a.naming is .Some(_) || a.history is .Some(_) || a.attaching is .Some(_) || a.page_dialog() is .Some(_) || (a.drag is .Some(d) && d.moving) }
+pub fn App.covered(a: App) -> bool { a.palette is .Some(_) || a.question is .Some(_) || !a.share_target.is_empty() || a.menu is .Some(_) || a.naming is .Some(_) || a.connecting || a.history is .Some(_) || a.attaching is .Some(_) || a.page_dialog() is .Some(_) || (a.drag is .Some(d) && d.moving) }
 
 /// How tall the header over a pane is.
 pub fn App.band(a: App) -> f32 { if a.areas[a.at].panes().len() > 1 { STRIP_H } else { HEAD_H } }
@@ -1372,7 +1415,7 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if a.world.workspace_ix(id) is .Some(w) && a.tip == fold_tip(a.world.workspaces[w].name, !close) { a.tip = fold_tip(a.world.workspaces[w].name, close) }
             if close { a.folded.push(move id) } else { a.folded.retain({ x => x != id }) }
         }
-        .Pick { id } => { a.menu = .None; a.enter(id); if a.world.workspace_ix(id) is .Some(_) { a.space = id } }
+        .Pick { id } => { a.menu = .None; a.enter(id); if a.world.workspace_ix(id) is .Some(_) { a.space = a.space_of(id) } }
         .PickThread { id } => {
             if a.world.thread_ix(id) is .None { return }
             a.enter(id)
@@ -1398,9 +1441,7 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.areas[a.at].focus(group)
         }
         .Show { view } => {
-            // What waits for an answer is why someone comes here.
-            if view is .Devices && !a.world.is_asked_for(a.device) { for g in a.world.grants { if g.status == "pending" && a.world.devices.find_index({ d => d.id == g.device }) is .Some(_) { a.device = g.device.clone(); break } } }
-            if view is .Devices || view is .Settings { a.picking_server = false; a.own(view) } else { a.areas[a.at].show(view) }
+            if view is .Settings { a.picking_server = false; a.own(view) } else { a.areas[a.at].show(view) }
         }
         .Add { group, view } => { a.menu = .None; a.areas[a.at].focus(group); a.areas[a.at].show(view, true) }
         .AddBrowser { group } => {
@@ -1457,6 +1498,7 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .OverLine { axis } => a.over = axis
         .OpenMenu { menu } => { a.areas[a.at].focus(menu.group); a.menu_at = .None
+            if menu.kind == .Branch && a.repo_ix(menu.about) is .Some(n) && !a.repos[n].can_pick() { a.ask_repo(n, .Branches) }
             if menu.kind == .Folder { a.folder = ""; a.folder_problem = ""; cmds.focus(menu_field()) }
             if menu.kind == .Model { a.model_query = ""; if a.has_many_models(menu.thread) { cmds.focus(menu_field()) } }
             a.menu = .Some(move menu)
@@ -1482,7 +1524,6 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if i < rows.len() && rows[i].msg is .Some(chosen) { a.menu = .None; a.take(chosen.clone(), mut cmds) }
         }
         .DropTab => { a.drag = .None; a.drag_row = "" }
-        .PickDevice { id } => a.device = move id
         // Its row took the keyboard when it was pressed. What it opened is there to be typed in, also when it was open before.
         .OpenThing { id } => { if a.world.thing_ix(id) is .Some(_) { a.enter(id) }; a.focus_box(mut cmds) }
         .EditThing { id } => {
@@ -1645,7 +1686,7 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Private { on } => {
             if !on && !a.sure {
                 let above = a.above(a.share_target)
-                a.question = .Some(Question { title: "Stop keeping this private?", body: "Everyone who can open ${if above.is_empty() { "the workspace above it" } else { above }} will be able to open this too.", yes: "Share", msg: .Private { on } })
+                a.question = .Some(Question { title: "Stop keeping this private?", body: "Everyone who can open ${if above.is_empty() { "the Space above it" } else { above }} will be able to open this too.", yes: "Share", msg: .Private { on } })
                 return
             }
             let id = a.share_target.clone()
@@ -1719,6 +1760,8 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .DeleteThing { id } => {
             a.menu = .None
             let .Some(i) = a.world.thing_ix(id) else { return }
+            // Core never brings a computer back, so it isn't archived like the rest.
+            if a.world.things[i].kind == DEVICE { a.take(.Revoke { id }, mut cmds); return }
             let name = a.world.things[i].name.clone()
             let unsaved = a.unit_ix(id) is .Some(u) && a.units[u].is_dirty()
             if !a.sure { a.question = .Some(Question { title: "Archive $name?", body: "${if unsaved { "What you changed in it hasn't been saved, and will be lost. " } else { "" }}$TO_ARCHIVE Until then, agents and Things can't use it.", yes: "Archive", safe: !unsaved, msg: .DeleteThing { id } }); return }
@@ -1767,7 +1810,7 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.menu = .None
             let .Some(x) = a.gone(id) else { return }
             // What was archived with its workspace has none to show it in.
-            if a.world.workspace_ix(x.workspace) is .Some(_) && !a.shows(x.workspace, a.space) { a.space = x.workspace.clone() }
+            if a.world.workspace_ix(x.workspace) is .Some(_) && !a.shows(x.workspace, a.space) { a.space = a.space_of(x.workspace) }
             if a.world.workspace_ix(x.workspace) is .Some(_) { a.workspace = x.workspace.clone() }
             a.own(.Archived { id })
         }
@@ -1808,7 +1851,25 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if a.chat_ix(thread) is .Some(c) { a.chats[c].secret = Edit {} }
             if a.ask_id(thread) is .Some(ask) { a.core("secret.decline", thread, ",\"secret\":${quoted(ask)}") }
         }
-        .Grant { id, allow } => a.core(if allow { "grant.approve" } else { "grant.revoke" }, id, "")
+        .Grant { id, allow } => { a.menu = .None; a.core(if allow { "grant.approve" } else { "grant.revoke" }, id, "") }
+        .Revoke { id } => {
+            a.menu = .None
+            let .Some(i) = a.world.thing_ix(id) else { return }
+            let t = a.world.things[i]
+            a.question = .Some(if t.asks() { Question { title: "Decline ${t.name}?", body: "It won't get in, and this can't be undone. That computer can only ask again as a new one.", yes: "Decline", msg: .Grant { id, allow: false } } } else { Question { title: "Revoke ${t.name}?", body: "Agents stop on it and it is signed out for good. This can't be undone: to use it again, you connect it again as a new computer.", yes: "Revoke", msg: .Grant { id, allow: false } } })
+        }
+        .FolderType { id, text } => a.new_folder = NewFolder { device: id, path: move text }
+        .FolderAdd { id } => {
+            let path = if a.new_folder.device == id { a.new_folder.path.trim() } else { "" }
+            if path.is_empty() || a.allowing.contains((id.clone(), "")) { return }
+            a.new_folder.problem = ""
+            a.allowing.push((id.clone(), ""))
+            a.core("device.allow_folder", id, ",\"path\":${quoted(path)}")
+        }
+        .FolderRemove { id, path } => a.todo.push(.CloseFolder { device: id, path })
+        .HideProblem { thing } => if a.unit_ix(thing) is .Some(u) { a.units[u].problem = "" }
+        .RemoveWorktree { repo } => a.remove_worktree(repo)
+        .Move { id, to } => a.move_item(id, to)
         .Act { widget, action } => a.core("widget.action", widget, ",\"tap\":${quoted(action)}")
         .Hush => a.notice = ""
         .ShareName { text } => { a.share_name = move text; a.share_problem = "" }
@@ -1847,8 +1908,7 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Name { kind, workspace } => {
             a.menu = .None
-            // A new workspace is one of its own, unless it was asked for in another.
-            let parent = if workspace.is_empty() && kind != "workspace" { a.workspace.clone() } else { workspace }
+            let parent = if kind == SPACE { "" } else if workspace.is_empty() { a.workspace.clone() } else { workspace }
             a.naming = .Some(Naming { kind: move kind, parent })
             cmds.focus(a.naming_field())
         }
@@ -1912,7 +1972,6 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .CloseItem { id } => a.close_item(id, mut cmds)
         .ClearToday => a.clear_today()
         .Pin { id, on, star } => a.pin(id, on, star, mut cmds)
-        .NameParent { id } => { a.menu = .None; if a.naming is .Some(n) { a.naming = .Some(Naming { parent: move id, problem: "", ..n.clone() }) }; a.wants_keys = true; cmds.focus(name_field()) }
         .TryAgain => { a.why = ""; a.todo.push(.Retry) }
         .ChangeServer => { a.menu = .None; a.picking_server = true; a.token_problem = ""; a.server_text = .None; a.wants_keys = true }
         .KeepServer => { a.picking_server = false; a.token_problem = ""; a.server_text = .None; a.token = Edit {}; a.wants_keys = true }
@@ -1954,10 +2013,7 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if !pasted || !a.take_link(text) { a.server_text = .Some(move text) }
         }
         .CopySignIn { member } => { a.menu = .None; if member.is_empty() { a.core("auth.connect-code", "link", "") } else { a.core("member.signin_link", member, "") } }
-        .ConnectHere => {
-            if !a.opened.contains("add-device") { a.opened.push("add-device") }
-            a.take(.Show { view: .Devices }, mut cmds)
-        }
+        .Connect { on } => { a.menu = .None; a.connecting = on; a.computers = [t.id.clone() for t in a.world.things if t.kind == DEVICE]; if !on { a.wants_keys = true } }
         .Prefer { prefs } => { a.menu = .None
             // What is picked in Settings counts for the next thread everywhere.
             for x in mut a.setups { if prefs.driver != a.prefs.driver { x.driver = ""; x.model = ""; x.effort = "" }; if prefs.mode != a.prefs.mode { x.mode = "" } }
@@ -2039,7 +2095,7 @@ fn App.contents(a: App, id: str) -> str {
     for t in a.world.things { if a.world.inside(t.workspace, id) { things.push(t.id.clone()) } }
     for x in a.world.widgets { if a.world.inside(x.workspace, id) && !things.contains(x.id) { things.push(x.id.clone()) } }
     let parts: Vec<str> = []
-    if spaces > 0 { parts.push(counted(spaces, "workspace", "workspaces")) }
+    if spaces > 0 { parts.push(counted(spaces, "folder", "folders")) }
     if threads > 0 { parts.push(counted(threads, "thread", "threads")) }
     if !things.is_empty() { parts.push(counted(things.len(), "Thing", "Things")) }
     if parts.is_empty() { return "It's empty." }
@@ -2151,11 +2207,14 @@ fn App.name_done(mut a: App) {
     }
     if n.kind == RENAME_THING { a.core("thing.rename", n.parent, ",\"name\":${quoted(name)}"); return }
     if n.kind == RENAME { a.core("workspace.rename", n.parent, ",\"name\":${quoted(name)}"); return }
-    if n.kind == "workspace" { a.core("workspace.new", n.parent, ",\"name\":${quoted(name)}"); return }
+    if n.kind == SPACE || n.kind == FOLDER { a.core("workspace.new", n.parent, ",\"name\":${quoted(name)}"); return }
     let more = match n.kind { "link" => ",\"config\":{\"url\":${quoted(address_of(place, a.server))}}", "repo" => ",\"config\":{\"device\":${quoted(a.first_device())},\"path\":${quoted(place)}}", _ => "" }
     a.core("thing.new", n.parent, ",\"type\":${quoted(n.kind)},\"name\":${quoted(name)}$more")
 }
 
+/// The kind of a `Naming` for a new Space, and for a folder inside of one.
+pub const SPACE: str = "space"
+pub const FOLDER: str = "folder"
 /// The kind of a `Naming` that gives a workspace another name.
 pub const RENAME: str = "rename"
 /// And a Thing.
@@ -2337,7 +2396,6 @@ fn App.with_edit(mut a: App, into: Field, f: |mut Edit| -> EditAsk) -> EditAsk {
     match into {
         .Toml { thing } | .Note { thing } | .Source { thing } => {
             let .Some(u) = a.unit_ix(thing) else { return .Nothing }
-            a.units[u].problem = ""
             let is_toml = into is .Toml { .. }
             if a.is_locked(thing) {
                 // Picking and copying still work, on a copy that can't change the text.
@@ -2348,7 +2406,11 @@ fn App.with_edit(mut a: App, into: Field, f: |mut Edit| -> EditAsk) -> EditAsk {
                 if is_toml { a.units[u].edit = move e } else { a.units[u].note = move e }
                 return ask
             }
-            if is_toml { f(mut a.units[u].edit) } else { f(mut a.units[u].note) }
+            let was = if is_toml { a.units[u].edit.text.clone() } else { a.units[u].note.text.clone() }
+            let ask = if is_toml { f(mut a.units[u].edit) } else { f(mut a.units[u].note) }
+            // Why it couldn't be saved stays until the text is another one.
+            if (if is_toml { a.units[u].edit.text } else { a.units[u].note.text }) != was { a.units[u].problem = "" }
+            ask
         }
         .Secret { thread } => if a.chat_ix(thread) is .Some(c) { f(mut a.chats[c].secret) } else { .Nothing }
         .Draft { thread } => if a.chat_ix(thread) is .Some(c) { f(mut a.chats[c].draft) } else { .Nothing }

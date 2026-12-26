@@ -100,7 +100,7 @@ test "pressing anything but the terminal takes the keyboard away from it" {
 }
 
 test "a press on any kind of page focuses its pane" {
-    for view in [ViewRef.Diff { repo: "/r" }, .Things { workspace: "one" }, .Devices, .Settings, .Unit { thing: "skill" }, .Unit { thing: "repo" }] {
+    for view in [ViewRef.Diff { repo: "/r" }, .Things { workspace: "one" }, .Settings, .Unit { thing: "linux-box" }, .Unit { thing: "skill" }, .Unit { thing: "repo" }] {
         let a = split_desk()
         let term = pane_of(a) { v => v is .Terminal { .. } }
         let code = pane_of(a) { v => v is .Diff { .. } }
@@ -127,7 +127,7 @@ test "Ctrl and a number goes to a Space from inside an editor too, and back to t
         keys_on(mut a, field, .Char { ch: '3' }, CTRL)
         assert a.space == "family" && views_here(a) != before
         keys_on(mut a, a.box_id() ?? ui.Id.none(), .Char { ch: '4' }, CTRL)
-        assert a.space == "one" && views_here(a) == before && a.units[a.unit_ix(thing) ?? 0].edit.text == text
+        assert a.space == "ptc" && views_here(a) == before && a.units[a.unit_ix(thing) ?? 0].edit.text == text
     }
 }
 
@@ -202,14 +202,13 @@ test "a new thread is on top of its workspace, in the demo too" {
 
 test "an empty chat has a button to connect a computer" {
     let a = live_app()
-    a.world.devices = []
-    a.world.grants = []
+    no_computers(mut a)
     let i = thread_at(a, "s3")
     a.world.threads[i].turns = []
     send(mut a, .PickThread { id: "s3" })
     a.settle()
     provide { ui.WindowHost } { host_press(mut a, in_chat(a, ["mid", "welcome", "connect"])) }
-    assert a.areas[a.at].current() == .Some(ViewRef.Devices)
+    assert a.connecting
 }
 
 fn agent(id: str, call: str, title: str, input: str, output: str, at: u64 = 1000) -> Turn { Turn { id: id.clone(), role: "tool", kind: "tool", text: title.clone(), at, tool: .Some(Tool { call_id: call.clone(), name: "Agent", kind: "agent", title: title.clone(), status: "ok", ended_at: at, input: input.clone(), output: output.clone() }) } }
@@ -466,15 +465,15 @@ test "a Thing someone else renamed has its new name in the tab and the sidebar" 
 test "the name of a button goes away with the button" {
     let a = live_app()
     send(mut a, .PickThread { id: "s3" })
-    send(mut a, .Show { view: .Devices })
+    send(mut a, .Show { view: .Settings })
     let g = a.areas[a.at].focused
-    let tab = (a.areas[a.at].find(.Devices) ?? (0, 0)).1
-    send(mut a, .Hover { text: "Close Devices", rect: ui.Rect { x: 0.0, y: 0.0, w: 20.0, h: 20.0 } })
-    send(mut a, .ShowTip { text: "Close Devices" })
+    let tab = (a.areas[a.at].find(.Settings) ?? (0, 0)).1
+    send(mut a, .Hover { text: "Close Settings", rect: ui.Rect { x: 0.0, y: 0.0, w: 20.0, h: 20.0 } })
+    send(mut a, .ShowTip { text: "Close Settings" })
     assert a.tip_on
     send(mut a, .CloseTab { group: g, tab })
     // Its timer may still be on its way.
-    send(mut a, .ShowTip { text: "Close Devices" })
+    send(mut a, .ShowTip { text: "Close Settings" })
     assert a.tip.is_empty() && !(a.tip_on && !a.tip.is_empty())
 }
 
@@ -494,12 +493,10 @@ test "a widget that needs a Mac stays away while there is none" {
 test "only the owner is told to approve a device" {
     assert World.is_owned(node("{}")) && World.is_owned(node("{\"user\":{\"name\":\"Sam\"}}")) && !World.is_owned(node("{\"user\":{\"is_owner\":false}}"))
     let a = live_app()
-    a.world.grants = [Grant { id: "g1", device: a.world.devices[0].id.clone(), subject: "Sam", scope: "enroll", status: "pending" }]
-    send(mut a, .Show { view: .Devices })
-    a.device = a.world.devices[0].id.clone()
-    let row = page_in(a, "devices").child("grants").child("g1")
+    send(mut a, .OpenThing { id: "mac-studio" })
+    let row = device_in(a).child("ask").child("go")
     assert places(a, [row.child("yes")], draw_main)[0].w > 0.0
     a.world.is_owner = false
-    let r = places(a, [row.child("yes"), row.child("no"), row.child("wait")], draw_main)
+    let r = places(a, [row.child("yes"), row.child("no"), device_in(a).child("ask").child("wait")], draw_main)
     assert r[0].w < 0.0 && r[1].w < 0.0 && r[2].w > 0.0
 }

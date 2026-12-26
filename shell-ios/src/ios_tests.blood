@@ -12,8 +12,8 @@ const SNAPSHOT: str = r#"{"user":{"name":"Andre"},
 "members":[{"workspace":"claims","name":"Andre","role":"admin","inherited":true},{"workspace":"claims","name":"Priya","role":"member","inherited":false}],
 "devices":[{"id":"linux","name":"Linux Box","os":"linux","online":true,"fingerprint":"C41D 08EF 7A62 B935 1E0C F4D7 296B 83A1"},
  {"id":"mac","name":"MacBook Air","os":"macos","online":true,"fingerprint":"7F3A 91C2 0B5E D4A8 63F1 2C9D E807 5AB4"}],
-"grants":[{"id":"g1","device":"mac","subject":"Claude Code","scope":"imessage:read","status":"pending"},
- {"id":"g2","device":"linux","subject":"Andre","scope":"enroll","status":"active"}],
+"grants":[{"id":"mac","device":"mac","subject":"Priya","scope":"enroll","status":"pending"},
+ {"id":"linux","device":"linux","subject":"Andre","scope":"enroll","status":"active"}],
 "threads":[{"id":"s1","workspace":"home","title":"Fix grants","driver":"claude-code","device":"linux","status":"waiting",
   "messages":[{"role":"system","text":"Started"},{"role":"user","text":"Check the grants"},{"role":"assistant","text":"Each device now checks the owner's signature."}],
   "subagents":[{"name":"Review","driver":"codex","status":"running"}],"secret":{"id":"k1","label":"Relay token","allow":"relay.example.com"}},
@@ -121,15 +121,16 @@ test "a window opens, draws, saves once and closes" {
 test "the server and the open page come back after a restart" {
     provide { ui.WindowHost } {
         let t = Host.ready()
-        t.tap("Devices")
-        t.tap("Linux Box")
+        t.tap("Home")
+        t.update(.OpenThing { id: "linux" })
+        t.frame()
         let saved = t.saved()
-        assert saved.contains("\"server\":\"https://100.71.215.84:8780\"") && saved.contains("\"trail\":[{\"place\":\"devices\",\"id\":\"\"},{\"place\":\"device\",\"id\":\"linux\"}]")
+        assert saved.contains("\"server\":\"https://100.71.215.84:8780\"") && saved.contains("\"trail\":[{\"place\":\"workspace\",\"id\":\"home\"},{\"place\":\"thing\",\"id\":\"linux\"}]")
         let again = Host.open(saved)
-        assert again.world(SNAPSHOT) && again.shows("Remove device")
+        assert again.world(SNAPSHOT) && again.shows("Revoke")
         assert again.saved() == saved
         // A page that no longer exists falls back to the one before it.
-        assert again.world(SNAPSHOT.replace("\"id\":\"linux\"", "\"id\":\"box\"")) && !again.shows("Remove device") && again.shows("MacBook Air")
+        assert again.world(SNAPSHOT.replace("\"id\":\"linux\"", "\"id\":\"box\"")) && !again.shows("Revoke") && again.shows("Checks")
         assert Host.open("not json").h != 0
         assert phone_close(t.h) && phone_close(again.h)
     }
@@ -163,34 +164,14 @@ test "the first screen is the tree: what needs you, then each workspace with its
         assert t.shows("the One App") && t.shows("New thread") && t.shows("Settings") && t.shows("Search")
         assert t.top("Needs you") < t.top("Fix grants") && t.top("Fix grants") < t.top("Home")
         assert t.top("Home") < t.top("Agent Board") && t.top("Agent Board") < t.top("ptc") && t.top("ptc") < t.top("Match receipts")
-        assert t.top("Match receipts") < t.top("Other workspaces (1)") && t.top("Needs you") < t.top("Devices") && t.top("Devices") < t.top("Fix grants")
+        assert t.top("Match receipts") < t.top("Other Spaces (1)") && t.top("Needs you") < t.top("MacBook Air") && t.top("MacBook Air") < t.top("Fix grants")
         // Every Thing is here, whatever it is.
         assert t.top("Home") < t.top("Relay token") && t.top("Relay token") < t.top("ptc") && t.top("Claims") < t.top("claims.db")
-        for gone in ["Things", "Threads", "Back"] { assert !t.shows(gone) }
+        for gone in ["Things", "Threads", "Devices", "Back"] { assert !t.shows(gone) }
         // A workspace with nothing in it takes no heading. It is one tap away.
-        assert !t.shows("andre") && t.value("Other workspaces (1)") == "Collapsed"
-        t.tap("Other workspaces (1)")
-        assert t.shows("andre") && t.value("Claims") == "ptc / Claims" && t.value("Devices") == "Needs approval"
-        assert phone_close(t.h)
-    }
-}
-
-test "a device that waits to be let in needs you, also when nothing else does" {
-    // Two requests of one device are one device.
-    let more = SNAPSHOT.replace("\"grants\":[", "\"grants\":[{\"id\":\"g3\",\"device\":\"mac\",\"subject\":\"Andre\",\"scope\":\"enroll\",\"status\":\"pending\"},")
-    assert World.read(std.json.Value.parse(more)?)?.pending() == 1
-    provide { ui.WindowHost } {
-        let t = Host.ready()
-        assert t.count("Devices") == 1 && t.value("Devices") == "Needs approval"
-        t.tap("Devices")
-        assert t.shows("Approve")
-        t.tap("Back")
-        // Without a thread that waits.
-        assert t.world(SNAPSHOT.replace("\"secret\":{", "\"later\":{"))
-        assert t.top("Needs you") < t.top("Devices") && t.top("Devices") < t.top("Home")
-        // Once nothing waits it goes back to its place at the end.
-        assert t.world(SNAPSHOT.replace("\"status\":\"pending\"", "\"status\":\"active\""))
-        assert t.count("Devices") == 1 && t.value("Devices").is_empty() && t.top("Other workspaces (1)") < t.top("Devices")
+        assert !t.shows("andre") && t.value("Other Spaces (1)") == "Collapsed"
+        t.tap("Other Spaces (1)")
+        assert t.shows("andre") && t.value("Claims") == "ptc / Claims" && t.value("MacBook Air") == "Needs approval"
         assert phone_close(t.h)
     }
 }
@@ -263,7 +244,7 @@ test "a long workspace folds, and a search looks past the fold" {
         t.tap("Show less")
         t.tap("Search")
         t.write("skill 9")
-        assert t.shows("skill 9") && !t.shows("skill 1") && !t.shows("Home") && !t.shows("Devices")
+        assert t.shows("skill 9") && !t.shows("skill 1") && !t.shows("Home") && !t.shows("Linux Box")
         assert phone_close(t.h)
     }
 }
@@ -283,12 +264,12 @@ test "widgets act at once, and sharing asks first" {
         t.tap("Run again")
         assert t.action() == "{\"action\":\"widget.action\",\"id\":\"w1\",\"tap\":\"rerun\"}"
         // One at the top has nothing above it to share with.
-        assert !t.shows("Private workspace")
+        assert !t.shows("Private folder")
         t.tap("Back")
         t.tap("Claims")
-        assert !t.shows("Private workspace")
+        assert !t.shows("Private folder")
         t.tap("Shared with (2)")
-        t.tap("Private workspace")
+        t.tap("Private folder")
         t.yes("Make 'Claims' private?", "Make private")
         assert t.action() == "{\"action\":\"share.private\",\"id\":\"claims\",\"private\":true}"
         // The same yes counts once.
@@ -389,54 +370,15 @@ test "the token and secrets only travel over https, or to this phone itself" {
     for bad in ["http://one.example.com", "http://100.71.215.84:8780", "http://192.168.1.2", "http://127.0.0.1.evil.com", "http://localhost@evil.com", "http://127.0.0.1:x@evil.com", ""] { assert !safe_for_secrets(bad) }
 }
 
-test "Devices: approving takes one tap and removing asks first" {
+test "an empty Space says so" {
     provide { ui.WindowHost } {
         let t = Host.ready()
-        assert t.world(SNAPSHOT.replace("{\"id\":\"g1\",\"device\":\"mac\"", "{\"id\":\"mac\",\"device\":\"mac\""))
-        t.tap("Devices")
-        assert t.shows("Added by Claude Code") && t.shows("7F3A 91C2 0B5E D4A8 63F1 2C9D E807 5AB4") && t.value("Linux Box") == "Online"
-        for word in ["enroll", "Grants", "Revoke", "Remove device", "C41D 08EF 7A62 B935 1E0C F4D7 296B 83A1"] { assert !t.shows(word) }
-        t.tap("Approve")
-        let body = t.action()
-        assert body == "{\"action\":\"grant.approve\",\"id\":\"mac\"}" && t.done(body)
-        assert t.world(SNAPSHOT.replace("{\"id\":\"g1\",\"device\":\"mac\"", "{\"id\":\"mac\",\"device\":\"mac\""))
-        t.tap("Linux Box")
-        t.tap("Remove device")
-        t.yes("Remove 'Linux Box'?", "Remove")
-        assert t.action() == "{\"action\":\"grant.revoke\",\"id\":\"g2\"}"
-        t.tap("Back")
-        t.tap("Decline")
-        t.yes("Decline 'MacBook Air'?", "Decline")
-        assert t.action() == "{\"action\":\"grant.revoke\",\"id\":\"mac\"}"
-        assert phone_close(t.h)
-    }
-}
-
-test "a device opens to its fingerprint" {
-    provide { ui.WindowHost } {
-        let t = Host.ready()
-        t.tap("Devices")
-        t.tap("Linux Box")
-        assert t.shows("C41D 08EF 7A62 B935 1E0C F4D7 296B 83A1") && t.shows("Remove device") && !t.shows("MacBook Air")
-        assert t.world("{\"host\":{\"back\":true}}") && t.shows("MacBook Air")
-        assert phone_close(t.h)
-    }
-}
-
-test "an empty workspace and no devices say so" {
-    provide { ui.WindowHost } {
-        let t = Host.ready()
-        t.tap("Other workspaces (1)")
+        t.tap("Other Spaces (1)")
         t.tap("andre")
-        assert t.shows("Nothing in this workspace yet")
+        assert t.shows("Nothing in this Space yet")
         t.tap("Back")
         t.tap("Home")
-        assert !t.shows("Nothing in this workspace yet")
-        t.tap("Back")
-        t.tap("Devices")
-        assert t.find("No devices yet") is .None
-        assert t.world(r#"{"user":{"name":"Andre"},"workspaces":[{"id":"home","name":"Home","parent":"","private":false}],"things":[],"members":[],"devices":[],"grants":[],"threads":[],"widgets":[]}"#)
-        assert t.find("No devices yet") is .Some(_)
+        assert !t.shows("Nothing in this Space yet")
         assert phone_close(t.h)
     }
 }
@@ -523,7 +465,7 @@ test "instructions open as text to read" {
         assert t.shows("Be kind")
         assert t.shows("Agent instructions")
         t.tap("More")
-        let _ = t.picks("", ["Copy", "Select text", "Share", "Delete!"], 0)
+        let _ = t.picks("", ["Copy", "Select text", "Share", "Move to…", "Delete!"], 0)
         assert t.url() == "${COPY_URL}Be **kind**" && t.shows("Copied")
         assert phone_close(t.h)
     }
@@ -597,20 +539,6 @@ fn Host.count(t: Host, label: str) -> u64 {
     let n = [x.x for x in p.surface.shell.a11y_nodes if std.text.from_utf8_lossy(bytes[x.label_at.to_u64()..x.label_at.to_u64() + x.label_len.to_u64()]) == label].len()
     std.hot.box_put<Phone>(t.h, move p)
     n
-}
-
-test "a device that waits to be let in is only in its card" {
-    provide { ui.WindowHost } {
-        let t = Host.ready()
-        // The grant's id is its own, not the device's.
-        assert t.world(SNAPSHOT.replace("\"scope\":\"imessage:read\"", "\"scope\":\"enroll\"").replace("\"os\":\"macos\",\"online\":true", "\"os\":\"macos\",\"online\":false"))
-        t.tap("Devices")
-        assert t.count("MacBook Air") == 1 && t.shows("Approve") && t.shows("Linux Box") && !t.shows("Offline")
-        // One that is already in and asks for more keeps its row.
-        assert t.world(SNAPSHOT.replace("\"grants\":[", "\"grants\":[{\"id\":\"g3\",\"device\":\"mac\",\"subject\":\"Andre\",\"scope\":\"enroll\",\"status\":\"active\"},"))
-        assert t.count("MacBook Air") == 2 && t.value("MacBook Air") == "Online"
-        assert phone_close(t.h)
-    }
 }
 
 test "a secret that is asked for still shows while a message is typed" {

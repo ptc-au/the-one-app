@@ -4,12 +4,20 @@ namespace one.shell_ios
 
 pub struct Failure { pub message: str }
 
-pub struct Workspace { id: str, name: str, parent: str, private: bool }
+/// `kind` is "workspace" for a Space, which is at the top, and "folder" for a folder in one.
+pub struct Workspace { id: str, name: str, parent: str, private: bool, kind: str = "workspace" }
+pub fn Workspace.is_folder(w: Workspace) -> bool { w.kind == FOLDER }
+const FOLDER: str = "folder"
+/// What people call it, in the middle of a sentence.
+pub fn space_word(is_folder: bool) -> str { if is_folder { "folder" } else { "Space" } }
 /// `path` is the folder or file it is about, and `revision` says which of its changes this is. A Thing is pinned unless the server
-/// says otherwise, and a thread only when it does.
-pub struct Thing { id: str, workspace: str, kind: str, name: str, url: str, toml: str, device: str, private: bool, path: str = "", revision: Option<i64> = Option.None, runtime: str = "", has_blood_ui: bool = false, blood_ui_url: str = "", pinned: bool = true, favorite: bool = false }
-pub struct Device { id: str, name: str, os: str, online: bool, fingerprint: str }
-pub struct Grant { id: str, device: str, subject: str, scope: str, status: str }
+/// says otherwise, and a thread only when it does. Only one of the kind "device" has a `computer`.
+pub struct Thing { id: str, workspace: str, kind: str, name: str, url: str, toml: str, device: str, private: bool, path: str = "", revision: Option<i64> = Option.None, runtime: str = "", has_blood_ui: bool = false, blood_ui_url: str = "", pinned: bool = true, favorite: bool = false, computer: Option<Device> = Option.None }
+/// The computer behind a device Thing. `status` is "pending" until the network's owner approves it, then "active". `folders` are
+/// where agents may work on it, and only those who have a say over it get to see them. `owner` is a name, when the server gave one.
+pub struct Device { id: str, os: str, arch: str, status: str, online: bool, fingerprint: str, drivers: Vec<str>, folders: Vec<str>, is_owner: bool, owner: str }
+pub const DEVICE_KIND: str = "device"
+pub fn Device.waits(d: Device) -> bool { d.status == "pending" }
 pub struct Helper { name: str, driver: str, status: str }
 /// A secret a thread asked for. The value never comes back here.
 pub struct Ask { id: str, label: str, allow: str }
@@ -49,11 +57,13 @@ pub struct Widget { id: str, workspace: str, title: str, layout: std.json.Value 
 
 pub struct World {
     user: str = ""
+    /// Whether this person owns the network, and so approves its devices. A server that doesn't say so decides itself.
+    is_owner: bool = true
+    /// The command that connects a computer, for its terminal.
+    connect_hint: str = ""
     workspaces: Vec<Workspace> = []
     things: Vec<Thing> = []
     members: Vec<Member> = []
-    devices: Vec<Device> = []
-    grants: Vec<Grant> = []
     threads: Vec<Thread> = []
     archived: Vec<Archived> = []
     widgets: Vec<Widget> = []
@@ -112,25 +122,16 @@ pub fn World.read(v: std.json.Value) -> World fails { Failure } {
     }) { archived.push(x.clone()) }
     // The last archived first, whichever it is.
     archived.sort_by(|a, b| b.at.cmp(a.at))
+    let user = match v.get_first_view("user") { .Some(u) => text_at(u, "name"), .None => "" }
+    let things = each(v, "things", |r| read_thing(r))
+    place_computers(v, user, mut things)
     World {
-        user: match v.get_first_view("user") { .Some(u) => text_at(u, "name"), .None => "" }
+        user, things, connect_hint: text_at(v, "connect_hint")
+        is_owner: match v.get_first_view("user") { .Some(u) => flag_or(u, "is_owner", true), .None => true }
         workspaces: each(v, "workspaces", |r| Workspace {
-            id: text_at(r, "id"), name: text_at(r, "name"), parent: text_at(r, "parent"), private: flag_at(r, "private")
-        })
-        things: each(v, "things", |r| Thing {
-            id: text_at(r, "id"), workspace: text_at(r, "workspace"), kind: text_at(r, "type"), name: text_at(r, "name")
-            url: text_at(r, "url"), toml: text_at(r, "toml"), device: text_at(r, "device"), private: flag_at(r, "private")
-            path: text_at(r, "path"), revision: number_at(r, "revision")
-            runtime: text_at(r, "runtime"), has_blood_ui: flag_at(r, "has_blood_ui"), blood_ui_url: text_at(r, "blood_ui_url")
-            pinned: flag_or(r, "pinned", true), favorite: flag_at(r, "favorite")
+            id: text_at(r, "id"), name: text_at(r, "name"), parent: text_at(r, "parent"), private: flag_at(r, "private"), kind: kind_of(r)
         })
         members: each(v, "members", |r| Member { workspace: text_at(r, "workspace"), name: text_at(r, "name"), role: text_at(r, "role"), inherited: flag_at(r, "inherited") })
-        devices: each(v, "devices", |r| Device {
-            id: text_at(r, "id"), name: text_at(r, "name"), os: text_at(r, "os"), online: flag_at(r, "online"), fingerprint: text_at(r, "fingerprint")
-        })
-        grants: each(v, "grants", |r| Grant {
-            id: text_at(r, "id"), device: text_at(r, "device"), subject: text_at(r, "subject"), scope: text_at(r, "scope"), status: text_at(r, "status")
-        })
         threads: each(v, "threads", |r| read_thread(r))
         archived
         widgets: each(v, "widgets", |r| Widget {
@@ -144,6 +145,47 @@ pub fn World.read(v: std.json.Value) -> World fails { Failure } {
             modes: [m.clone() for m in texts_at(r, "modes") if m != OLD_PLAN], usual: text_at(r, "default_model")
             models: each(r, "models", |m| Model { id: text_at(m, "id"), title: text_at(m, "title"), efforts: texts_at(m, "efforts") })
         })
+    }
+}
+
+fn kind_of(r: std.json.Value) -> str {
+    match text_at(r, "kind") { "folder" => FOLDER.clone(), "workspace" => "workspace", _ => if text_at(r, "parent").is_empty() { "workspace" } else { FOLDER.clone() } }
+}
+
+fn read_thing(r: std.json.Value) -> Thing {
+    Thing {
+        id: text_at(r, "id"), workspace: text_at(r, "workspace"), kind: text_at(r, "type"), name: text_at(r, "name")
+        url: text_at(r, "url"), toml: text_at(r, "toml"), device: text_at(r, "device"), private: flag_at(r, "private")
+        path: text_at(r, "path"), revision: number_at(r, "revision")
+        runtime: text_at(r, "runtime"), has_blood_ui: flag_at(r, "has_blood_ui"), blood_ui_url: text_at(r, "blood_ui_url")
+        pinned: flag_or(r, "pinned", true), favorite: flag_at(r, "favorite")
+        computer: if text_at(r, "type") == DEVICE_KIND { Option.Some(read_device(r)) } else { Option.None }
+    }
+}
+
+/// What a row says of a computer. Only "active" lets it be online, and one without a status is in already.
+fn read_device(r: std.json.Value) -> Device {
+    let (id, status) = (text_at(r, "device_id"), text_at(r, "status"))
+    if status.is_empty() { status = "active" }
+    let online = status == "active" && flag_at(r, "online")
+    Device {
+        id: if id.is_empty() { text_at(r, "id") } else { id }, os: text_at(r, "os"), arch: text_at(r, "arch"), status
+        online, fingerprint: text_at(r, "fingerprint")
+        drivers: texts_at(r, "drivers"), folders: texts_at(r, "folders"), is_owner: flag_at(r, "is_owner"), owner: ""
+    }
+}
+
+/// Says whose each computer is. One that this person has a say over, but whose Thing is in a Space they can't open, becomes a Thing
+/// without a place, so they can still approve or revoke it.
+fn place_computers(v: std.json.Value, user: str, mut things: Vec<Thing>) {
+    let grants = each(v, "grants", |g| (text_at(g, "device"), text_at(g, "subject"), text_at(g, "status")))
+    for (name, found) in each(v, "devices", |r| (text_at(r, "name"), read_device(r))) {
+        let d = found.clone()
+        d.is_owner = true
+        for g in grants { if g.0 == d.id { d.owner = g.1.clone(); d.is_owner = g.1 == user; if !g.2.is_empty() { d.status = g.2.clone() }; d.online = d.online && d.status == "active" } }
+        let known = false
+        for t in mut things { if t.computer is .Some(c) && c.id == d.id { known = true; let own = c.clone(); own.owner = d.owner.clone(); t.computer = .Some(own); break } }
+        if !known { things.push(Thing { id: d.id.clone(), workspace: "", kind: DEVICE_KIND.clone(), name: name.clone(), url: "", toml: "", device: "", private: false, computer: .Some(d) }) }
     }
 }
 
@@ -602,7 +644,7 @@ pub fn Thing.facts(t: Thing) -> Vec<(str, str)> {
     // The address of a page of the server itself lets anyone in who has it.
     let url = if t.url.starts_with("https://") || t.url.starts_with("http://") { t.url.clone() } else { t.setting("url") }
     if url.starts_with("https://") || url.starts_with("http://") { out.push(("Address", url)) }
-    for (key, name) in [("engine", "Engine"), ("remote", "Remote"), ("branch", "Branch"), ("host", "Host"), ("command", "Command"), ("cwd", "Folder"), ("cron", "Repeats"), ("timezone", "Time zone"), ("prompt", "Prompt"), ("driver", "Agent")] {
+    for (key, name) in [("engine", "Engine"), ("remote", "Remote"), ("branch", "Branch"), ("host", "Host"), ("command", "Command"), ("cwd", "Runs in"), ("cron", "Repeats"), ("timezone", "Time zone"), ("prompt", "Prompt"), ("driver", "Agent")] {
         let s = t.setting(key)
         if !s.is_empty() { out.push((name.clone(), match key { "driver" => driver_label(s), "engine" => engine_name(s), _ => s })) }
     }
@@ -703,11 +745,21 @@ pub fn World.thread_ix(w: World, id: str) -> Option<u64> {
     for i in 0..w.threads.len() { if w.threads[i].id == id { return .Some(i) } }
     .None
 }
+/// The Thing of a computer, by the computer's id.
 pub fn World.device_ix(w: World, id: str) -> Option<u64> {
-    for i in 0..w.devices.len() { if w.devices[i].id == id { return .Some(i) } }
+    for i in 0..w.things.len() { if w.things[i].computer is .Some(d) && d.id == id { return .Some(i) } }
     .None
 }
-pub fn World.device_name(w: World, id: str) -> str {
-    for d in w.devices { if d.id == id { return d.name.clone() } }
-    id.clone()
-}
+pub fn World.device_name(w: World, id: str) -> str { match w.device_ix(id) { .Some(i) => w.things[i].name.clone(), .None => id.clone() } }
+
+/// Whether this person may shut a computer out: it is their own, or they own the network. A role where it is doesn't give that.
+pub fn World.has_say(w: World, d: Device) -> bool { d.is_owner || w.is_owner }
+/// Whether a computer waits for this very person to approve it, which only the network's owner can.
+pub fn World.asks(w: World, t: Thing) -> bool { w.is_owner && t.computer is .Some(d) && d.waits() }
+/// The computers that do.
+pub fn World.asking(w: World) -> Vec<u64> { [i for i in 0..w.things.len() if w.asks(w.things[i])] }
+
+/// The computers that threads and apps can be set to run on, as indexes of their Things.
+pub fn World.computers(w: World) -> Vec<u64> { [i for i in 0..w.things.len() if w.things[i].computer is .Some(d) && d.status == "active" && w.has_say(d)] }
+/// Whether the computer with this id is there now.
+pub fn World.is_online(w: World, id: str) -> bool { w.device_ix(id) is .Some(i) && w.things[i].computer is .Some(d) && d.online }

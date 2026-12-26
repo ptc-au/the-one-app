@@ -166,39 +166,38 @@ pub fn App.took_token(mut a: App, status: u64, text: str) -> bool {
     true
 }
 
-/// Forgets everything of the person who signed out, except which tabs and drafts to bring back when they sign in again.
+/// Forgets everything of the person who was signed in: what was open, every draft and all that could be undone. Only what
+/// belongs to this computer stays, so nothing that is added to the window later can be left behind by mistake.
 pub fn App.sign_off(mut a: App) {
-    let kept = a.keep()
-    // Pages and shells end with the tabs they are in.
+    // Pages and shells end with the tabs they are in, and pictures with what they were of.
     a.areas = []
-    a.chats = []
     a.at = 0
     a.world = World {}
-    a.space = ""
-    a.trail = []
-    a.cuts = []
-    a.keeping = .None
-    a.unpins = []
-    a.picking_server = false
-    a.fresh = .None
-    a.want = ""
-    a.goal = ""
-    a.seen = ""
-    a.notice = ""
-    a.menu = .None
-    a.naming = .None
-    a.palette = .None
-    a.question = .None
-    a.undo = .None
-    a.copied = ""
-    a.toast = ""
     a.settle()
-    a.kept = move kept
-    a.has_token = false
-    a.signed_out = true
-    a.link = .Connecting
-    a.wants_keys = true
+    for x in a.favicons { if !x.image.is_none() { a.todo.push(.DropImage { image: x.image }) } }
+    for x in a.thumbs { if !x.image.is_none() { a.todo.push(.DropImage { image: x.image }) } }
+    let left: Vec<Do> = []
+    for x in a.todo { if x is .WebClose { .. } || x is .DropImage { .. } { left.push(x.clone()) } }
+    a = App {
+        world: World {}, link: .Connecting, signed_out: true, wants_keys: true, todo: move left
+        server: a.server.clone(), token_path: a.token_path.clone(), home_dir: a.home_dir.clone(), host: a.host.clone(), here: a.here.clone()
+        dir: a.dir.clone(), has_repo: a.has_repo, is_mac: a.is_mac, prefs: a.prefs.clone(), now: a.now
+        w: a.w, h: a.h, scale: a.scale, rail: a.rail, widgets_h: a.widgets_h, keys: a.keys
+        widths: a.widths.clone(), cell: a.cell, cell_w: a.cell_w, icons: a.icons.clone(), rev: a.rev
+        // A key is never used twice, and the browser still has to say that these are gone.
+        next_key: a.next_key, closed: a.closed.clone()
+    }
+    a.settle()
 }
+
+/// Someone is signed in now. What the one before had open goes away first, also when that was on the same server.
+pub fn App.sign_on(mut a: App, server: str, user: str) {
+    if server != a.server || (!a.user_id.is_empty() && user != a.user_id) { a.sign_off() }
+    a.server = server.clone()
+    a.user_id = user.clone()
+}
+/// Who a token belongs to, as `/api/auth/me` says it.
+pub fn person_in(text: str) -> str { try { text_at(std.json.Value.parse(text)?, "id") } catch { _ => "" } }
 
 /// Whether a server runs on this computer.
 fn is_local(server: str) -> bool { for host in ["localhost", "127.0.0.1", "[::1]"] { for at in ["http://$host", "https://$host"] { if server == at || server.starts_with("$at:") { return true } } }; false }

@@ -4,7 +4,7 @@ namespace one.shell
 fn ids_of(a: App, all: Vec<Item>) -> str { std.text.join([a.item_id(x) for x in all], " ") }
 
 test "favorites are tiles, pinned rows are above the line, and the rest is under Today" {
-    let a = live_app()
+    let a = flat_app()
     assert a.space == "one" && ids_of(a, a.favorites()) == "gh builds builds-db"
     assert ids_of(a, a.pinned()).starts_with("s5 claims-app repo term ") && ids_of(a, a.today()) == "s1 s2 s6 s7"
     for id in ["gh", "builds", "builds-db"] { assert place_of(a, tile_of(a, id)) is .Some(r) && r.h == TILE_H }
@@ -21,7 +21,7 @@ test "tiles are two to four in a row" {
 }
 
 test "pinning shows at once, and goes back when Core says no" {
-    let a = live_app()
+    let a = flat_app()
     send(mut a, .Pin { id: "s1", on: true })
     assert sent(a) == "{\"action\":\"thread.pin\",\"id\":\"s1\",\"pinned\":true}\n" && ids_of(a, a.pinned()).contains("s1")
     a.answered("thread.pin", "s1", "You can't do that here.", "")
@@ -47,7 +47,7 @@ test "every row can be pinned, split, renamed and archived from its menu" {
 }
 
 test "Clear archives what is idle under Today, and can be undone" {
-    let a = live_app()
+    let a = flat_app()
     // s1 and s2 wait for the person, so they stay.
     assert std.text.join(a.clearable(), " ") == "s6 s7"
     provide { ui.WindowHost } { host_press(mut a, row_id("today").child("end").child("clear")) }
@@ -58,7 +58,7 @@ test "Clear archives what is idle under Today, and can be undone" {
     send(mut a, .UndoLast)
     assert sent(a).contains("\"thread.unarchive\",\"id\":\"s6\"") && !sent(a).contains("s7")
     // With nothing idle there is nothing to clear.
-    let b = live_app()
+    let b = flat_app()
     for s in mut b.world.threads { s.pinned = true }
     assert b.clearable().is_empty() && place_of(b, row_id("today").child("end").child("clear")) is .None
 }
@@ -72,10 +72,7 @@ test "the switcher has every Space, and going to one brings back what was open t
     provide { ui.WindowHost } { host_press(mut a, foot.child("space-family")) }
     assert a.space == "family" && place_of(a, row_id("thread-s1")) is .None
     provide { ui.WindowHost } { host_press(mut a, foot.child("space-ptc")) }
-    assert a.areas[a.at].owner == "s1" && a.space == "one"
-    // Once more shows the whole Space, with its folders.
-    provide { ui.WindowHost } { host_press(mut a, foot.child("space-ptc")) }
-    assert a.folders_in("ptc").len() == 2 && place_of(a, row_id("ws-one")) is .Some(_)
+    assert a.areas[a.at].owner == "s1" && a.space == "ptc" && a.folders_in("ptc").len() == 2 && place_of(a, row_id("ws-one")) is .Some(_)
 }
 
 test "a thread that waits in another Space is one press away" {
@@ -182,7 +179,7 @@ test "the server can be changed from Settings, and the way back is Cancel" {
 test "every dialog darkens the window the same" {
     // What is behind it is 28% as bright.
     assert SCRIM == 0.72
-    for open in [Msg.Name { kind: "workspace" }, Msg.Name { kind: "file" }, Msg.Name { kind: "link" }, Msg.Search { on: true }, Msg.Share { target: "s1" }, Msg.DeleteWorkspace { id: "family" }] {
+    for open in [Msg.Name { kind: SPACE }, Msg.Name { kind: "file" }, Msg.Name { kind: "link" }, Msg.Search { on: true }, Msg.Share { target: "s1" }, Msg.DeleteWorkspace { id: "family" }] {
         let a = live_app()
         send(mut a, open.clone())
         assert a.covered()
@@ -196,7 +193,7 @@ test "the search has a name over each group, and Enter still runs the best match
     let all = a.found("")
     let groups: Vec<str> = []
     for x in all { if groups.is_empty() || groups[groups.len() - 1] != x.group() { groups.push(x.group()) } }
-    assert groups == ["Threads", "Things", "Actions", "Workspaces"]
+    assert groups == ["Threads", "Things", "Actions", "Spaces and folders"]
     for query in ["gr", "claims", "new", "build"] {
         let seen: Vec<str> = []
         let was = ""
@@ -213,20 +210,18 @@ test "a loose page can be pinned, and then it is a link" {
 }
 
 test "the Space, its splits and loose pages are there after a restart" {
-    let a = live_app()
+    let a = flat_app()
     send(mut a, .PickThread { id: "s2" })
     send(mut a, .OpenBeside { id: "skill" })
     let b = again(a, { mut w => () })
     assert b.space == "one" && views_here(b) == "[s2] | [skill]" && b.areas[b.at].workspace == a.areas[a.at].workspace
 }
 
-test "a Space comes back as it was left, and pressed again shows all of it" {
+test "a Space comes back as it was left" {
     let a = live_app()
-    assert a.space == "one"
+    assert a.space == "ptc"
     send(mut a, .PickSpace { id: "family" })
     assert a.space == "family"
-    send(mut a, .PickSpace { id: "ptc" })
-    assert a.space == "one" && a.areas[a.at].owner == "s1"
     send(mut a, .PickSpace { id: "ptc" })
     assert a.space == "ptc" && a.areas[a.at].owner == "s1"
     // From Settings it goes back to work.

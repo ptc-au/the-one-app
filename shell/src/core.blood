@@ -11,8 +11,11 @@
 ///   share.set, share.add {name, role}         id is the workspace or thread
 ///   share.remove {name}                       id is the workspace or thread
 ///   share.private {private}                   id is the workspace or thread
-///   grant.approve, grant.revoke               id is the grant
-///   workspace.new {name}                      id is the workspace it goes in; the answer's `id` is the new one
+///   grant.approve, grant.revoke               id is the device
+///   workspace.new {name}                      id is the workspace that the new folder goes in, or empty for a new Space; the answer's `id` is the new one
+///   thing.move {workspace}                    id is a Thing, thread or folder, and `workspace` the Space or folder it goes in
+///   repo.checkout {branch, create?}           id is the thread. When a worktree has the branch, the thread moves there
+///   worktree.remove                           id is the thread, which goes back to the repo's own folder
 ///   workspace.rename {name}, workspace.delete   id is the workspace
 ///   thing.delete                              id is the Thing
 ///   thing.new {type, name, url, path}         id is the workspace; the answer's `id` is the new Thing
@@ -72,6 +75,8 @@ pub enum Job {
     Repo { ask: RepoAsk }
     /// Another server and token to use from now on, that Core already took.
     Token { server: str, token: str }
+    /// Whose token it is.
+    Me
     SignOut
     /// Tries another token, maybe at another server, and uses both from then on when Core takes it.
     SignIn { server: str, token: str }
@@ -104,8 +109,12 @@ pub fn core_loop(first: str, token: str, jobs: std.sync.Channel<Job>, answers: s
                     .Files => http.ClientRequest.get("$server/api/shell/repo?thread=${path_part(thread)}&mode=files")
                     .Read { path } => http.ClientRequest.get("$server/api/shell/repo?thread=${path_part(thread)}&mode=read&path=${path_part(path)}")
                     .Write { path, text } => http.ClientRequest.post("$server/api/shell/action").with_json_body("{\"action\":\"repo.write\",\"id\":${quoted(thread)},\"path\":${quoted(path)},\"text\":${quoted(text)}}")
-                    // Core has no word for these, and nothing here asks them of another computer.
-                    .Discard { .. } | .Switch { .. } | .NewBranch { .. } | .NewWorktree { .. } => continue
+                    .Branches => http.ClientRequest.get("$server/api/shell/repo?thread=${path_part(thread)}&mode=branches")
+                    .Switch { branch } => http.ClientRequest.post("$server/api/shell/action").with_json_body("{\"action\":\"repo.checkout\",\"id\":${quoted(thread)},\"branch\":${quoted(branch)}}")
+                    .NewBranch { name } => http.ClientRequest.post("$server/api/shell/action").with_json_body("{\"action\":\"repo.checkout\",\"id\":${quoted(thread)},\"branch\":${quoted(name)},\"create\":true}")
+                    .RemoveWorktree => http.ClientRequest.post("$server/api/shell/action").with_json_body("{\"action\":\"worktree.remove\",\"id\":${quoted(thread)}}")
+                    // Nothing here asks these of another computer.
+                    .Discard { .. } | .NewWorktree { .. } => continue
                     .Push => http.ClientRequest.post("$server/api/shell/action").with_json_body("{\"action\":\"repo.push\",\"id\":${quoted(thread)}}")
                     .Pull => http.ClientRequest.post("$server/api/shell/action").with_json_body("{\"action\":\"repo.pull\",\"id\":${quoted(thread)}}")
                     .Commit { message, push, .. } => http.ClientRequest.post("$server/api/shell/action").with_json_body("{\"action\":\"repo.commit\",\"id\":${quoted(thread)},\"message\":${quoted(message)},\"push\":$push}")
@@ -120,6 +129,7 @@ pub fn core_loop(first: str, token: str, jobs: std.sync.Channel<Job>, answers: s
             .Action { body, .. } => http.ClientRequest.post("$server/api/shell/action").with_json_body(body)
             .Favicon { thing, .. } => match page_icon(thing) { .Some(url) => http.ClientRequest.get(url), .None => http.ClientRequest.get("$server/api/shell/favicon?thing=${path_part(thing)}") }
             .Search { query } => http.ClientRequest.get("$server/api/shell/search?q=${path_part(query)}&limit=20")
+            .Me => http.ClientRequest.get("$server/api/auth/me")
             .SignIn { server: other, .. } => http.ClientRequest.get("$other/api/auth/me")
             .LookInvite { server: other, code } => http.ClientRequest.get("$other/api/auth/invite?code=${path_part(code)}")
             .Join { server: other, body } => http.ClientRequest.post("$other/api/auth/invite").with_json_body(body)

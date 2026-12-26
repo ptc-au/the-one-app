@@ -140,12 +140,12 @@ test "New thread: the prompt comes first, and Start makes the thread and sends i
     provide { ui.WindowHost } {
         let t = Host.team()
         t.tap("New thread")
-        for name in ["Workspace", "Agent", "Device", "Access", "Start thread"] { assert t.shows(name) }
+        for name in ["Space", "Agent", "Device", "Access", "Start thread"] { assert t.shows(name) }
         // The keyboard is up at once, for the prompt.
         assert t.field().contains("First message") && t.top("What should it do?") < t.top("Agent") && t.value("Access") == "Full access, Never asks"
         assert t.field().contains("\"kind\":\"text\"")
         t.write("Find the receipts")
-        t.takes("Workspace", "Claims")
+        t.takes("Space", "Claims")
         assert t.typed("What should it do?") == "Find the receipts"
         t.tap("Start thread")
         assert t.action() == "{\"action\":\"thread.new\",\"id\":\"claims\",\"driver\":\"claude-code\",\"device\":\"linux\",\"mode\":\"full-access\"}"
@@ -417,7 +417,7 @@ test "a new thread starts in the workspace of the thread that was open" {
         t.tap("Match receipts")
         t.tap("Back")
         t.tap("New thread")
-        assert t.value("Workspace").contains("Claims")
+        assert t.value("Space").contains("Claims")
         t.tap("Cancel")
         // Back on the page of a workspace, that one counts again.
         t.update(.Go { place: .Workspace, id: "home" })
@@ -425,7 +425,7 @@ test "a new thread starts in the workspace of the thread that was open" {
         t.update(.Back)
         t.update(.Open { sheet: .New })
         t.frame()
-        assert t.value("Workspace").contains("Home")
+        assert t.value("Space").contains("Home")
         assert phone_close(t.h)
     }
 }
@@ -1059,7 +1059,7 @@ test "Access shows the two that people switch between, and the rest behind the a
         t.takes("Access", "Auto-accept edits")
         assert t.shows("Auto-accept edits") && !t.shows("Ask first") && t.value("Access") == "Auto-accept edits, Asks before commands"
         // Every setting is as high as the next.
-        for name in ["Agent", "Model", "Effort", "Workspace", "Device"] { assert t.place(name).3 == 52.0 }
+        for name in ["Agent", "Model", "Effort", "Space", "Device"] { assert t.place(name).3 == 52.0 }
         let from = TEAM.find("\"devices\":[") ?? 0
         let rest: view str = TEAM[from..TEAM.len()]
         assert t.world("${TEAM[0..from]}\"devices\":[${TEAM[from + (rest.find("]") ?? 0)..TEAM.len()]}")

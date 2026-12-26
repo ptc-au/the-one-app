@@ -344,23 +344,24 @@ test "an archived thread can be brought back" {
     assert a.undo is .None && sent(a) == "{\"action\":\"thread.unarchive\",\"id\":\"s4\"}\n"
 }
 
-test "a new workspace or Thing asks for a name, and where it is" {
+test "a new Space, folder or Thing asks for a name" {
     let a = live_app()
     send(mut a, .Pick { id: "one" })
-    assert a.found("new workspace")[0].msg is .Name { kind } && kind == "workspace"
-    send(mut a, .Name { kind: "workspace" })
+    assert a.found("new space")[0].msg is .Name { kind } && kind == SPACE
+    send(mut a, .Name { kind: SPACE })
     send(mut a, .NameDone)
     assert a.todo.is_empty()
     send(mut a, .NameText { text: " Trips " })
     send(mut a, .NameDone)
     send(mut a, .NameDone)
-    // It is a Space of its own, until a workspace is picked for it to be in.
     assert sent(a) == "{\"action\":\"workspace.new\",\"id\":\"\",\"name\":\"Trips\"}\n"
     a.answered("workspace.new", "", "Not now", "")
     a.todo = []
-    let choices = menu_rows(a, Menu { kind: .Parent, group: a.areas[a.at].focused }, a.areas[a.at].panes()[0])
-    assert choices[0].label == "None" && choices[0].on && choices.any({ x => x.msg is .Some(m) && m is .NameParent { id } && id == "one" })
-    send(mut a, .NameParent { id: "one" })
+    // A folder goes in the one that is open.
+    send(mut a, .NameStop)
+    assert a.found("new folder")[0].msg is .Name { kind } && kind == FOLDER
+    send(mut a, .Name { kind: FOLDER })
+    send(mut a, .NameText { text: " Trips " })
     send(mut a, .NameDone)
     assert sent(a) == "{\"action\":\"workspace.new\",\"id\":\"one\",\"name\":\"Trips\"}\n"
     // What Core says about it shows in the same place, and nothing typed is lost.
@@ -395,8 +396,4 @@ test "the fonts are looked for beside the program first" {
     let places = font_places("", "/opt/one/bin/one-shell")
     assert places[0] == "/opt/one/bin/fonts" && places.contains("/opt/one/bin/../Resources/fonts") && places.contains("/opt/one/bin/../shell/fonts") && places.contains("./shell/fonts") && places.contains("./fonts")
     assert font_places("/my/fonts", "/bin/one-shell")[0] == "/my/fonts"
-}
-
-test "permissions are said in plain English" {
-    for (scope, said) in [("enroll", "Use the One App on this device"), ("imessage:read", "Read your iMessages"), ("gmail:send", "Send email as you"), ("terminal:run", "Run any command"), ("screen:view", "See your screen"), ("something:odd", "something:odd")] { assert scope_label(scope) == said }
 }

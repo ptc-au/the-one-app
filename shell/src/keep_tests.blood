@@ -2,7 +2,7 @@ namespace one.shell
 
 /// The same server, started again with what the last window kept.
 fn again(a: App, change: |mut World| -> ()) -> App {
-    let world = World { user: a.world.user.clone(), workspaces: a.world.workspaces.clone(), things: a.world.things.clone(), members: [], devices: a.world.devices.clone(), grants: [], threads: [s.clone() for s in a.world.threads if !s.id.starts_with("fresh-")], widgets: a.world.widgets.clone(), catalog: a.world.catalog.clone() }
+    let world = World { user: a.world.user.clone(), workspaces: a.world.workspaces.clone(), things: a.world.things.clone(), members: [], devices: a.world.devices.clone(), threads: [s.clone() for s in a.world.threads if !s.id.starts_with("fresh-")], widgets: a.world.widgets.clone(), catalog: a.world.catalog.clone() }
     change(mut world)
     let b = App.start(World {})
     b.server = a.server.clone()
@@ -274,7 +274,7 @@ test "Home can't be deleted, and a question counts what is really there" {
     send(mut a, .Pick { id: "root" })
     for x in a.found("delete") { assert !(x.msg is .DeleteWorkspace { .. }) }
     send(mut a, .DeleteWorkspace { id: "ptc" })
-    assert a.question is .Some(q) && q.body.contains("2 workspaces, 6 threads and ")
+    assert a.question is .Some(q) && q.body.contains("2 folders, 6 threads and ")
     a.question = .None
     a.world.workspaces.push(Workspace { id: "bare", name: "Bare", parent: "", private: false })
     send(mut a, .DeleteWorkspace { id: "bare" })
@@ -433,7 +433,7 @@ test "words are found in a chat, from the newest up" {
 }
 
 test "Alt and the arrows go through the threads of the sidebar" {
-    let a = live_app()
+    let a = flat_app()
     let all = a.rail_threads()
     assert all.len() == a.threads_in("one").len()
     send(mut a, .PickThread { id: all[0].clone() })
@@ -488,16 +488,4 @@ test "signing out asks first, and only shows with a token" {
     assert a.todo.is_empty() && a.question is .Some(_)
     send(mut a, .Confirm)
     assert a.todo.len() == 1 && a.todo[0] is .SignOut
-}
-
-test "adding a device is out of the way once there is one" {
-    let a = live_app()
-    send(mut a, .Show { view: .Devices })
-    let add = (a.areas[a.at].view_id(a.areas[a.at].focused) ?? ui.Id.none()).child("page").child("devices").child("in").child("add")
-    assert place_of(a, add.child("show")) is .Some(_) && place_of(a, add.child("c-run")) is .None
-    send(mut a, .Unfold { key: "add-device" })
-    assert place_of(a, add.child("c-run")) is .Some(_) && place_of(a, add.child("c-ls")) is .None && place_of(a, add.child("c-ok")) is .None
-    for d in mut a.world.devices { d.online = false }
-    a.opened = []
-    assert place_of(a, add.child("c-run")) is .Some(_)
 }

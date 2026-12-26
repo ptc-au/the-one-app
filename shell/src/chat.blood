@@ -224,13 +224,13 @@ fn draw_block(mut v: ui.View<Msg>, a: App, s: Thread, b: Block, top: f32, bottom
             quiet(mut v, "stop", "Stop", .Stop { thread: s.id.clone() })
         }
         .Working => v.row("working", ui.Box { w: .Fill, h: .Fill, gap: 9.0, align: .Center }) { mut v =>
-            if a.world.devices.is_empty() {
+            if a.to_connect() is .Some((label, msg)) {
                 say(mut v, "t", "Waiting for a computer", T2, 12.5)
-                let label = "Connect a computer"
                 let wide = text_w(mut v, label, 12.5)
-                press(mut v, "connect", label, ui.Style {}, ui.Box { w: px(wide), h: .Fill, align: .Center }, false, .Some(.Show { view: .Devices })) { mut v => say(mut v, "t", label, BLUE, 12.5) }
+                press(mut v, "connect", label, ui.Style {}, ui.Box { w: px(wide), h: .Fill, align: .Center }, false, .Some(msg.clone())) { mut v => say(mut v, "t", label, BLUE, 12.5) }
                 return
             }
+            if a.is_offline(s) { say(mut v, "t", "Waiting for ${a.world.device_name(s.device)}, which is offline", T2, 12.5); return }
             pulse(mut v, a, "live")
             let took = if s.started_at > 0 && a.now > s.started_at { " · ${brief(a.now - s.started_at)}" } else { "" }
             say(mut v, "t", if s.status == "queued" { "Waiting to start" } else { "Working$took" }, T2, 12.5)
@@ -254,7 +254,7 @@ fn draw_queued(mut v: ui.View<Msg>, a: App, s: Thread, i: u64, w: f32, found: bo
     if i >= s.queued.len() { return }
     let q = s.queued[i]
     // Without a computer, the line above it already says what it waits for.
-    let label = if q.note.is_empty() || a.world.devices.is_empty() { QUEUED.clone() } else { q.note.clone() }
+    let label = if q.note.is_empty() || !a.world.has_computer() { QUEUED.clone() } else { q.note.clone() }
     let label_w = std.num.min(text_w(mut v, label, 12.0), w * 0.4)
     let (said, files) = take_apart(q.text)
     let text = if said == ONLY_FILES && !files.is_empty() { std.text.join([f.name.clone() for f in files], ", ") } else { first_line(said) }
@@ -830,7 +830,7 @@ fn composer(a: App, mut v: ui.View<Msg>, s: Thread, chat: Chat, group: u64, wide
             picker(mut v, a, "mode", "What it may do without asking", mode_name, names[0], T2, Menu { kind: .Mode, x: x + used, ..menu.clone() }, true, pad)
             used += names[0] + pad + PICK_GAP
             if names[2] > 0.0 { picker(mut v, a, "folder", if running { "Stop the active turn before changing the folder" } else { "Project folder" }, folder, names[2], T2, Menu { kind: .Folder, x: x + used, ..menu.clone() }, !running, pad); used += names[2] + pad + PICK_GAP }
-            if names[3] > 0.0 && !device.is_empty() { picker(mut v, a, "hand", if running { "Stop the active turn before moving" } else { "Move to another device" }, device, names[3], T2, Menu { kind: .Device, x: x + used, ..menu.clone() }, !running, pad) }
+            if names[3] > 0.0 && !device.is_empty() { picker(mut v, a, "hand", if running { "Stop the active turn before moving" } else { "Run on another device" }, device, names[3], T2, Menu { kind: .Device, x: x + used, ..menu.clone() }, !running, pad) }
             }
             v.space()
             if now_w > 0.0 {
@@ -898,10 +898,9 @@ pub const CONNECT: str = "Connect a computer to run agents"
 fn welcome(mut v: ui.View<Msg>, a: App, w: f32) {
     v.col("welcome", ui.Box { w: .Fill, h: .Fill, gap: 12.0, align: .Center, justify: .Center }) { mut v =>
         say(mut v, "t", "What are we working on?", T1, if w >= 300.0 { 20.0 } else { 15.0 }, if w >= 300.0 { DISPLAY } else { SANS_SEMIBOLD })
-        if a.world.devices.is_empty() {
-            let label = "Connect a computer"
+        if a.to_connect() is .Some((label, msg)) {
             let wide = std.num.min(text_w(mut v, label, 13.0, SANS_MEDIUM), w - 24.0)
-            press(mut v, "connect", label, ui.Style { radius: 8.0, bg: .Some(tone(FILL)), hover_bg: .Some(tone(FILL2)) }, ui.Box { w: px(wide + 24.0), h: px(30.0), align: .Center, justify: .Center }, false, .Some(.Show { view: .Devices })) { mut v => line(mut v, "t", label, wide, BLUE, 13.0, SANS_MEDIUM) }
+            press(mut v, "connect", label, ui.Style { radius: 8.0, bg: .Some(tone(FILL)), hover_bg: .Some(tone(FILL2)) }, ui.Box { w: px(wide + 24.0), h: px(30.0), align: .Center, justify: .Center }, false, .Some(msg.clone())) { mut v => line(mut v, "t", label, wide, BLUE, 13.0, SANS_MEDIUM) }
         }
     }
 }

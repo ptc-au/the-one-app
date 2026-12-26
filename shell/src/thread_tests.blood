@@ -75,7 +75,7 @@ test "the sidebar knows which Things are in view" {
 }
 
 test "Archived opens for each workspace by itself, and restores" {
-    let a = live_app()
+    let a = flat_app()
     a.h = 2000.0
     a.world.archived_threads.push(Thread { id: "old-9", workspace: "claims", title: "Another", driver: "codex", device: "", updated_at: NOW })
     a.settle()

@@ -32,7 +32,7 @@ pub fn App.follow_repos(mut a: App, now: u64) {
 pub fn App.repo_said(mut a: App, move said: RepoSaid) {
     if said.what is .Files && said.problem.is_empty() { for x in mut a.listings { if x.repo == said.repo { x.paths = said.paths.clone() } } }
     let .Some(n) = a.repo_ix(said.repo) else { return }
-    let RepoSaid { what, problem, branch, branches, files, paths, text, missing, committed, ahead, behind, .. } = move said
+    let RepoSaid { what, problem, branch, branches, files, paths, text, missing, committed, ahead, behind, is_worktree, .. } = move said
     // What went wrong was about the branch it was on.
     if !branch.is_empty() && !a.repos[n].branch.is_empty() && branch != a.repos[n].branch { a.repos[n].problem = "" }
     if !branch.is_empty() { a.repos[n].branch = move branch }
@@ -46,12 +46,14 @@ pub fn App.repo_said(mut a: App, move said: RepoSaid) {
             // The same file stays open when others come before it.
             let open = if a.repos[n].at < a.repos[n].files.len() { a.repos[n].files[a.repos[n].at].path.clone() } else { "" }
             a.repos[n].files = move files
-            a.repos[n].branches = move branches
+            if a.repos[n].can_pick() { a.repos[n].branches = move branches; a.repos[n].is_worktree = is_worktree }
             a.repos[n].ahead = ahead
             a.repos[n].behind = behind
             a.repos[n].at = a.repos[n].files.find_index({ f => f.path == open }) ?? 0
             let names = [f.path.clone() for f in a.repos[n].files]
             a.repos[n].left_out.retain({ x => names.contains(x) })
+            // Something else changed since, so it isn't all in that commit any more.
+            if a.repos[n].note.starts_with("Committed") && a.repos[n].taken() > 0 { a.repos[n].note = "" }
             a.repos[n].look()
         }
         .Files => {
@@ -81,6 +83,21 @@ pub fn App.repo_said(mut a: App, move said: RepoSaid) {
             a.repos[n].problem = problem.clone()
             a.repos[n].note = if problem.is_empty() { "On $to" } else { "" }
             a.look_anew(n)
+            if problem.is_empty() && !text.is_empty() { a.go_to_checkout(n, text); a.say_done("$to is in ${a.short_path(text)}") }
+        }
+        .Branches => if problem.is_empty() { a.repos[n].branches = move branches; a.repos[n].is_worktree = is_worktree }
+        .RemoveWorktree => {
+            a.repos[n].problem = problem.clone()
+            a.look_anew(n)
+            if !problem.is_empty() { return }
+            a.repos[n].is_worktree = false
+            a.say_done("Worktree removed")
+            // On another computer Core moved the thread.
+            if text.is_empty() { a.repos[n].branch = ""; a.repos[n].branches = []; a.todo.push(.Retry); return }
+            let old = a.repos[n].dir.clone()
+            a.go_to_checkout(n, text)
+            // So do the other threads that worked in it.
+            for id in [s.id.clone() for s in a.world.threads if full_path(a, s.cwd) == old] { a.move_thread(id, text) }
         }
         .NewBranch { name } | .NewWorktree { name } => {
             let mine = a.naming is .Some(x) && x.parent == a.repos[n].dir && (x.kind == BRANCH || x.kind == WORKTREE)
@@ -93,15 +110,7 @@ pub fn App.repo_said(mut a: App, move said: RepoSaid) {
             a.look_anew(n)
             if text.is_empty() { a.repos[n].note = "On $name"; return }
             a.say_done("$name is in ${a.short_path(text)}")
-            a.folders.retain({ f => f.0 != text })
-            a.folders.push((text.clone(), true))
-            // The person may have gone to another thread while it was made.
-            let from: ViewRef = .Diff { repo: a.repos[n].dir.clone() }
-            let at = if a.areas[a.at].find(from) is .Some(_) { a.at } else { a.areas.find_index({ x => x.find(from) is .Some(_) }) ?? a.at }
-            // It takes the place of the checkout it came from, unless that has something typed in it.
-            if a.repos[n].is_dirty() || a.areas[at].find(.Diff { repo: text.clone() }) is .Some(_) { a.areas[at].show(.Diff { repo: text.clone() }) } else { a.areas[at].turn_into(from, .Diff { repo: text.clone() }) }
-            if a.areas[at].is_thread { a.move_thread(a.areas[at].owner.clone(), text) }
-            a.tend()
+            a.go_to_checkout(n, text)
         }
         .Pull => {
             a.repos[n].pulling = false
@@ -125,6 +134,37 @@ pub fn App.repo_said(mut a: App, move said: RepoSaid) {
             a.repos[n].asked_at = 0
         }
     }
+}
+
+/// Has the Code tab and the thread it belongs to go on in another checkout of the same repo.
+fn App.go_to_checkout(mut a: App, n: u64, to: str) {
+    let repo = a.repos[n].dir.clone()
+    // Core moved a thread on another computer itself, and its Code tab follows the thread.
+    let far = far_thread(repo)
+    if !far.is_empty() { if a.world.thread_ix(far) is .Some(i) { a.world.threads[i].cwd = to.clone() }; return }
+    a.folders.retain({ f => f.0 != to })
+    a.folders.push((to.clone(), true))
+    // The person may have gone to another thread in the meantime.
+    let from: ViewRef = .Diff { repo: repo.clone() }
+    let at = if a.areas[a.at].find(from) is .Some(_) { a.at } else { a.areas.find_index({ x => x.find(from) is .Some(_) }) ?? a.at }
+    // It takes the place of the checkout it came from, unless that has something typed in it.
+    if a.repos[n].is_dirty() || a.areas[at].find(.Diff { repo: to.clone() }) is .Some(_) { a.areas[at].show(.Diff { repo: to.clone() }) } else { a.areas[at].turn_into(from, .Diff { repo: to.clone() }) }
+    if a.areas[at].is_thread { a.move_thread(a.areas[at].owner.clone(), to) }
+    a.tend()
+}
+
+/// Deletes the folder of a worktree, once the person says yes.
+fn App.remove_worktree(mut a: App, repo: str) {
+    a.menu = .None
+    let .Some(n) = a.repo_ix(repo) else { return }
+    if a.repos[n].is_dirty() { a.notice = "Save or undo what you changed in ${file_name(a.repos[n].file)} first"; return }
+    if a.world.threads.any({ s => s.is_running() && a.folder_of(s.id) == repo }) { a.notice = "An agent is still working in this worktree"; return }
+    if !a.sure {
+        a.question = .Some(Question { title: "Remove this worktree?", body: "Its folder is deleted. The branch ${a.repos[n].branch} and its commits stay.", yes: "Remove", msg: .RemoveWorktree { repo: repo.clone() } })
+        return
+    }
+    a.repos[n].problem = ""
+    a.ask_repo(n, .RemoveWorktree)
 }
 
 /// Has a thread work in another folder from now on. New threads still start where they did.
@@ -537,16 +577,14 @@ fn code_head(a: App, mut v: ui.View<Msg>, d: Repo, room: f32) {
         let push_w = if push.is_empty() { 0.0 } else { button_w(mut v, push) + 8.0 }
         left -= push_w
         if !d.branch.is_empty() && left > 60.0 {
-            // One on another computer only says where it is.
-            let can = d.can_pick()
-            let w = std.num.min(text_w(mut v, d.branch, 11.5, MONO), std.num.min(left - 18.0 - (if can { 16.0 } else { 0.0 }), 240.0))
+            let w = std.num.min(text_w(mut v, d.branch, 11.5, MONO), std.num.min(left - 34.0, 240.0))
             let menu = Menu { kind: .Branch, group: a.areas[a.at].focused, about: d.dir.clone() }
-            let look = ui.Style { radius: 7.0, border_w: 1.0, border: .Some(tone(RIM)), bg: if a.menu is .Some(m) && m.kind == .Branch && m.about == d.dir { .Some(tone(SEL)) } else { .None }, hover_bg: if can { .Some(tone(HOVER)) } else { .None } }
-            press(mut v, "branch", "Branch ${d.branch}", look, ui.Box { w: .Hug, h: px(24.0), gap: 4.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }, false, if can { .Some(.OpenHere { menu: menu.clone() }) } else { .None }, { mut v =>
+            let look = ui.Style { radius: 7.0, border_w: 1.0, border: .Some(tone(RIM)), bg: if a.menu is .Some(m) && m.kind == .Branch && m.about == d.dir { .Some(tone(SEL)) } else { .None }, hover_bg: .Some(tone(HOVER)) }
+            press(mut v, "branch", "Branch ${d.branch}", look, ui.Box { w: .Hug, h: px(24.0), gap: 4.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }, false, .Some(.OpenHere { menu: menu.clone() }), { mut v =>
                 line(mut v, "t", d.branch, w, T2, 11.5, MONO)
-                if can { icon(mut v, a, "more", "caret-down", 12.0, EDGE) }
-            }, .None, if can { .Some(menu.clone()) } else { .None }, if can { .Some(("Branch", a.tip == "Branch")) } else { .None })
-            left -= w + 26.0 + (if can { 16.0 } else { 0.0 })
+                icon(mut v, a, "more", "caret-down", 12.0, EDGE)
+            }, .None, .Some(menu.clone()), .Some(("Branch", a.tip == "Branch")))
+            left -= w + 42.0
         }
         v.space()
         let word = if d.committing { "Committing" } else if d.pushing { "Pushing" } else if d.pulling { "Pulling" } else if d.note.is_empty() && d.behind > 0 { "${counted(d.behind, "commit", "commits")} behind" } else { d.note }

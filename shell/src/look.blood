@@ -337,6 +337,12 @@ pub fn driver_mark(driver: str) -> Mark {
     }
 }
 
+/// The mark of any Thing. That of a computer says how it is doing.
+pub fn Thing.mark(t: Thing) -> Mark { if t.machine is .Some(m) { Mark { name: device_icon(m.os), rgb: if m.status == "pending" { BLUE } else if m.status == "active" && m.online { ONLINE } else { EDGE } } } else { thing_mark(t.kind, t.name, t.id) } }
+/// A computer that is on.
+pub const ONLINE: u32 = 0x38bdf8
+pub fn device_icon(os: str) -> str { if os == "macos" { "laptop" } else { "desktop-tower" } }
+
 /// The mark of a Thing: its kind, and for a file what is in it.
 pub fn thing_mark(kind: str, name: str, id: str = "") -> Mark {
     let words = lower("$name $id")
@@ -372,7 +378,7 @@ pub const MARK_GAP: f32 = 8.0
 pub fn draw_mark(mut v: ui.View<Msg>, a: App, key: str, m: Mark) { icon(mut v, a, key, m.name, MARK_W, m.rgb) }
 /// The mark of a Thing, or the icon of the website it links to once that is here.
 pub fn draw_thing_mark(mut v: ui.View<Msg>, a: App, key: str, t: Thing) {
-    match a.favicon_of(t.id) { .Some(id) => v.image(key, ui.Size { w: MARK_W, h: MARK_W }, id), .None => draw_mark(mut v, a, key, thing_mark(t.kind, t.name, t.id)) }
+    match a.favicon_of(t.id) { .Some(id) => v.image(key, ui.Size { w: MARK_W, h: MARK_W }, id), .None => draw_mark(mut v, a, key, t.mark()) }
 }
 
 /// Every mark in colour, each of which takes one picture. The two at the end of the drivers come as pictures of their own.
@@ -381,6 +387,7 @@ pub fn mark_pairs() -> Vec<(str, u32)> {
     for kind in ["repo", "folder", "agents-md", "agent-skill", "terminal", "database", "link", "server-service", "widget", "mcp-server", "e2e-encrypted", "schedule", "browser-profile", "workspace", "other"] { all.push(thing_mark(kind, "")) }
     all.push(thing_mark("server-service", "GitHub"))
     for end in ["", ".md", ".ts", ".js", ".py", ".rs", ".json"] { all.push(thing_mark("file", "x$end")) }
+    for name in ["laptop", "desktop-tower"] { for rgb in [ONLINE, BLUE, EDGE] { all.push(Mark { name: name.clone(), rgb }) } }
     let out: Vec<(str, u32)> = []
     for m in all { if !out.contains((m.name.clone(), m.rgb)) { out.push((m.name.clone(), m.rgb)) } }
     out
@@ -397,7 +404,7 @@ pub fn icon_pairs() -> Vec<(str, u32)> {
     out.push(("arrow-up", BG))
     out.push(("check", BG))
     out.push(("warning", BAD))
-    for name in ["arrow-clockwise", "arrow-down", "arrow-left", "arrow-right", "arrow-up", "caret-down", "check", "copy", "desktop-tower", "dots-three", "gear-six", "laptop", "magnifying-glass", "pencil-simple", "plus", "sidebar-simple", "trash", "x"] { out.push((name.clone(), T2)) }
+    for name in ["arrow-clockwise", "arrow-down", "arrow-left", "arrow-right", "arrow-up", "caret-down", "check", "copy", "dots-three", "gear-six", "magnifying-glass", "pencil-simple", "plus", "sidebar-simple", "trash", "x"] { out.push((name.clone(), T2)) }
     for name in ["arrow-down", "check", "caret-right", "plus"] { out.push((name.clone(), T1)) }
     for name in ["code", "key", "push-pin", "star", "users"] { out.push((name.clone(), T2)) }
     for name in ["caret-down", "caret-right"] { out.push((name.clone(), EDGE)) }

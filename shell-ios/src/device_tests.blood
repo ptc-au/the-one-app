@@ -1,0 +1,206 @@
+/// Computers as Things in a Space or folder, the words for Spaces and folders, and moving what is in them.
+namespace one.shell_ios
+
+const MAC_PRINT: str = "7F3A 91C2 0B5E D4A8 63F1 2C9D E807 5AB4"
+/// Two computers that are in, one that waits, and the rows that the server sends about each of them besides.
+const FLEET: str = r#"{"user":{"name":"Andre","is_owner":true},"connect_hint":"one device --server http://127.0.0.1:8780",
+"workspaces":[{"id":"home","name":"Home","kind":"workspace","parent":"","private":false},{"id":"ptc","name":"ptc","kind":"workspace","parent":"","private":false},
+ {"id":"claims","name":"Claims","kind":"folder","parent":"ptc","private":false},{"id":"old","name":"Old claims","kind":"folder","parent":"claims","private":false}],
+"things":[
+ {"id":"linux","workspace":"home","type":"device","name":"Linux Box","url":"","toml":"","device":"","private":false,"device_id":"linux","os":"linux","arch":"x86_64","status":"active","online":true,"fingerprint":"C41D 08EF","drivers":["claude-code","codex"],"folders":["/srv/app","/home/andre/src"],"is_owner":true},
+ {"id":"mini","workspace":"claims","type":"device","name":"Mac mini","url":"","toml":"","device":"","private":false,"device_id":"mini","os":"macos","arch":"arm64","status":"active","online":false,"fingerprint":"AAAA BBBB","drivers":[],"folders":[],"is_owner":false},
+ {"id":"mac","workspace":"home","type":"device","name":"MacBook Air","url":"","toml":"","device":"","private":false,"device_id":"mac","os":"macos","arch":"arm64","status":"pending","online":true,"fingerprint":"7F3A 91C2 0B5E D4A8 63F1 2C9D E807 5AB4","drivers":[],"folders":[],"is_owner":false},
+ {"id":"db","workspace":"home","type":"database","name":"claims.db","url":"","toml":"","device":"","private":false}],
+"members":[],"widgets":[],
+"devices":[{"id":"linux","workspace":"home","name":"Linux Box","os":"linux","online":true,"fingerprint":"C41D 08EF"},{"id":"mac","workspace":"home","name":"MacBook Air","os":"macos","online":true,"fingerprint":"7F3A 91C2 0B5E D4A8 63F1 2C9D E807 5AB4"}],
+"grants":[{"id":"linux","device":"linux","subject":"Andre","scope":"enroll","status":"active"},{"id":"mac","device":"mac","subject":"Priya","scope":"enroll","status":"pending"}],
+"threads":[{"id":"t","workspace":"home","title":"Plan","driver":"codex","device":"linux","status":"idle","messages":[]}]}"#
+
+fn Host.fleet(json: str) -> Host needs { ui.WindowHost } {
+    let t = Host.open("")
+    t.send(ui.engine.EV_RESIZE, 390 * 16, 1400 * 16, "")
+    assert t.world("{\"host\":{\"server\":\"https://one.example.com\"}}") && t.world(json)
+    t
+}
+
+test "a device Thing says what its computer is, and what is missing is safe" {
+    let w = World.read(std.json.Value.parse(FLEET)?)?
+    // The rows about the same computers add no more Things.
+    assert w.things.len() == 4 && w.things[3].computer is .None && w.is_owner && w.connect_hint == "one device --server http://127.0.0.1:8780"
+    let .Some(d) = w.things[0].computer else { assert false; return }
+    assert d.id == "linux" && d.os == "linux" && d.arch == "x86_64" && d.status == "active" && d.online && d.fingerprint == "C41D 08EF"
+    assert d.drivers == ["claude-code", "codex"] && d.folders == ["/srv/app", "/home/andre/src"] && d.is_owner && d.owner == "Andre"
+    // One that waits isn't online, whatever the server says, and nothing can be set to run on it.
+    assert w.things[2].computer is .Some(m) && m.waits() && !m.online && m.owner == "Priya" && !m.is_owner
+    assert w.asking() == [2u64] && w.computers() == [0u64, 1]
+    let bare = World.read(std.json.Value.parse(r#"{"workspaces":[],"things":[{"id":"x","type":"device","name":"X"},{"id":"y","type":"device","name":"Y","drivers":null,"folders":"no","online":"yes"}]}"#)?)?
+    for t in bare.things {
+        let .Some(d) = t.computer else { assert false; return }
+        assert d.id == t.id && d.os.is_empty() && d.arch.is_empty() && !d.waits() && !d.online && d.fingerprint.is_empty() && d.drivers.is_empty() && d.folders.is_empty() && !d.is_owner
+    }
+}
+
+test "a workspace is a Space or a folder, also when the server doesn't say which" {
+    let w = World.read(std.json.Value.parse(FLEET)?)?
+    assert [x.kind.clone() for x in w.workspaces] == ["workspace", "workspace", "folder", "folder"]
+    let old = World.read(std.json.Value.parse(FLEET.replace("\"kind\":\"workspace\",", "").replace("\"kind\":\"folder\",", ""))?)?
+    assert [x.is_folder() for x in old.workspaces] == [false, false, true, true]
+}
+
+test "computers are in their Space, and one that waits needs you" {
+    provide { ui.WindowHost } {
+        let t = Host.fleet(FLEET)
+        assert !t.shows("Devices") && t.count("MacBook Air") == 1 && t.value("MacBook Air") == "Needs approval"
+        assert t.top("Needs you") < t.top("MacBook Air") && t.top("MacBook Air") < t.top("Home") && t.top("Home") < t.top("Linux Box") && t.top("Claims") < t.top("Mac mini")
+        assert t.value("Linux Box") == "Online" && t.value("Mac mini") == "Offline"
+        assert t.has_icon("laptopcomputer", "$BLUE") && t.has_icon("desktopcomputer", "${0x38BDF8u32}") && t.has_icon("desktopcomputer", "$EDGE")
+        // The badge counts it.
+        assert told("", FLEET).0 == 1
+        // Once it is in, it is with the others.
+        assert t.world(FLEET.replace("\"status\":\"pending\"", "\"status\":\"active\"")) && !t.shows("Needs you") && t.top("Home") < t.top("MacBook Air") && !t.shows("Devices")
+        assert phone_close(t.h)
+    }
+}
+
+test "a computer is approved from its page, with the fingerprint right over the button" {
+    provide { ui.WindowHost } {
+        let t = Host.fleet(FLEET)
+        t.tap("MacBook Air")
+        assert t.shows("Needs approval") && t.shows("macOS · arm64") && t.shows("Priya") && t.shows("Move to…") && t.shows("Revoke")
+        let (_, y, _, h) = t.place(MAC_PRINT)
+        assert t.count(MAC_PRINT) == 1 && y + h < t.place("Approve").1 && t.place("Approve").1 - y - h < 40.0
+        t.tap("Approve")
+        let body = t.action()
+        assert body == "{\"action\":\"grant.approve\",\"id\":\"mac\"}" && t.disabled("Approving…") && t.done(body)
+        assert t.world(FLEET.replace("\"status\":\"pending\"", "\"status\":\"active\"")) && !t.shows("Approve") && t.shows("Online") && t.shows(MAC_PRINT)
+        t.tap("Revoke")
+        t.yes("Revoke 'MacBook Air'?", "Revoke")
+        assert t.action() == "{\"action\":\"grant.revoke\",\"id\":\"mac\"}" && t.shows("Revoking…")
+        assert phone_close(t.h)
+        // Without a fingerprint there is nothing to compare.
+        let t = Host.fleet(FLEET.replace(MAC_PRINT, ""))
+        t.tap("MacBook Air")
+        assert t.disabled("Approve")
+        assert phone_close(t.h)
+    }
+}
+
+test "the page of a computer has its agents and folders, and only its owner can change it" {
+    provide { ui.WindowHost } {
+        let t = Host.fleet(FLEET)
+        t.tap("Linux Box")
+        for s in ["Online", "Linux · x86_64", "Claude Code, Codex", "C41D 08EF", "Allowed folders", "/srv/app", "/home/andre/src", "Move to…", "Revoke"] { assert t.shows(s) }
+        assert !t.shows("Approve") && !t.shows("Added by")
+        assert phone_close(t.h)
+        // Someone who doesn't own the network can't approve one, so it doesn't need them.
+        let t = Host.fleet(FLEET.replace("\"is_owner\":true},\"connect_hint\"", "\"is_owner\":false},\"connect_hint\""))
+        assert !t.shows("Needs you") && t.top("Home") < t.top("MacBook Air") && t.value("MacBook Air") == "Waiting for approval"
+        t.tap("MacBook Air")
+        for s in ["Approve", "Revoke", "Move to…"] { assert !t.shows(s) }
+        t.tap("Back")
+        t.tap("Linux Box")
+        assert t.shows("Revoke") && t.shows("Move to…")
+        assert phone_close(t.h)
+    }
+}
+
+test "a computer whose Space can't be opened still asks its network's owner" {
+    provide { ui.WindowHost } {
+        let t = Host.ready()
+        assert t.value("MacBook Air") == "Needs approval" && !t.shows("Linux Box")
+        t.tap("MacBook Air")
+        assert t.shows("Approve") && t.shows("Priya") && t.value("Move to…") == "Nowhere yet"
+        t.tap("Back")
+        t.tap("Search")
+        t.write("linux")
+        assert t.value("Linux Box") == "Online"
+        assert phone_close(t.h)
+    }
+}
+
+test "a computer, a thread, a Thing and a folder move to another Space or folder" {
+    provide { ui.WindowHost } {
+        let t = Host.fleet(FLEET)
+        t.tap("Linux Box")
+        assert t.offers("Move to…").0 == ["Home*", "ptc", "Claims", "Old claims"]
+        t.takes("Move to…", "Claims")
+        let body = t.action()
+        assert body == "{\"action\":\"thing.move\",\"id\":\"linux\",\"workspace\":\"claims\"}" && t.value("Move to…") == "Claims"
+        // Refused, so it is back where it was.
+        assert t.world("{\"host\":{\"notice\":\"No\",\"failed\":$body}}") && t.world(FLEET) && t.value("Move to…") == "Home"
+        t.takes("Move to…", "Home")
+        assert t.action().is_empty()
+        t.tap("Back")
+        t.holds("claims.db", "claims.db", ["Unpin", "Add to Favorites", "Move to…"], 2)
+        let url = t.url()
+        let v = std.json.Value.parse(url[MENU_URL.len()..url.len()].clone()) ?? std.json.Value.Null
+        assert each(v, "choices", |x| text_at(x, "label")) == ["Home", "ptc", "Claims", "Old claims"] && number_at(v, "x") is .Some(_)
+        assert t.world("{\"host\":{\"chosen\":${number_at(v, "n") ?? -1},\"choice\":1}}")
+        assert t.action() == "{\"action\":\"thing.move\",\"id\":\"db\",\"workspace\":\"ptc\"}" && t.top("ptc") < t.top("claims.db")
+        t.update(.Move { id: "t", to: "ptc" })
+        assert t.action() == "{\"action\":\"thing.move\",\"id\":\"t\",\"workspace\":\"ptc\"}"
+        // A folder never goes in itself or in what is in it, and a Space stays at the top.
+        for (id, to) in [("claims", "claims"), ("claims", "old"), ("home", "ptc"), ("claims", "nowhere")] { t.update(.Move { id: id.clone(), to: to.clone() }); assert t.action().is_empty() }
+        t.update(.Move { id: "old", to: "home" })
+        assert t.action() == "{\"action\":\"thing.move\",\"id\":\"old\",\"workspace\":\"home\"}"
+        assert phone_close(t.h)
+    }
+}
+
+test "Spaces and folders are called that everywhere" {
+    provide { ui.WindowHost } {
+        let t = Host.fleet(FLEET)
+        assert t.shows("Other Spaces and folders (2)")
+        t.tap("Home")
+        t.tap("Space options")
+        let _ = t.picks("", ["New folder", "New Space", "Rename Space", "Delete Space!"], 1)
+        assert t.shows("Create Space") && t.value("Inside") == "Top level" && t.field().contains("Space name")
+        // Inside another one it is a folder.
+        t.takes("Inside", "ptc")
+        assert t.shows("New folder") && t.shows("Create folder") && t.field().contains("Folder name")
+        t.tap("Cancel")
+        t.tap("Space options")
+        let _ = t.picks("", ["New folder", "New Space", "Rename Space", "Delete Space!"], 0)
+        assert t.shows("Create folder") && t.value("Inside") == "Home"
+        t.tap("Cancel")
+        t.tap("Back")
+        t.tap("Claims")
+        assert t.shows("Folders") && t.shows("Old claims")
+        t.tap("Old claims")
+        assert t.shows("Nothing in this folder yet")
+        t.tap("Folder options")
+        let _ = t.picks("", ["New folder", "Move to…", "Rename folder", "Delete folder!"], 1)
+        let url = t.url()
+        assert url.contains("\"title\":\"Move to\"") && !url.contains("\"label\":\"Old claims\"")
+        assert phone_close(t.h)
+    }
+}
+
+test "a computer is connected from Settings" {
+    provide { ui.WindowHost } {
+        let t = Host.fleet(FLEET)
+        t.tap("Settings")
+        t.tap("Connect a computer")
+        assert t.shows("one device --server http://127.0.0.1:8780") && t.saved().contains("{\"place\":\"connect\",\"id\":\"\"}")
+        t.tap("Copy")
+        assert t.url() == "${COPY_URL}one device --server http://127.0.0.1:8780"
+        t.tap("Back")
+        assert t.shows("Connect a computer") && t.shows("Sign out")
+        assert phone_close(t.h)
+    }
+}
+
+test "a computer fits on its page and under Needs you at every text size" {
+    provide { ui.WindowHost } {
+        let long = "The MacBook Air on the desk by the window upstairs"
+        for scale in [1u64, 2] {
+            let t = Host.fleet(FLEET.replace("\"name\":\"MacBook Air\"", "\"name\":\"$long\""))
+            assert t.world("{\"host\":{\"text_scale\":$scale}}")
+            let (x, _, w, h) = t.place(long)
+            assert x >= 0.0 && x + w <= 390.0 && h == 52.0 * scale.to_f32()
+            t.tap(long)
+            for name in ["macOS · arm64", MAC_PRINT.clone(), "Approve", "Move to…", "Revoke"] { let (x, _, w, _) = t.place(name); assert w > 0.0 && x >= SIDE && x + w <= 390.0 - SIDE + 0.5 }
+            assert phone_close(t.h)
+        }
+    }
+}

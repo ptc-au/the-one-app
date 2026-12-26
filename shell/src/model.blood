@@ -10,7 +10,15 @@ pub struct Thing { id: str, workspace: str, kind: str, name: str, url: str, path
     has_blood_ui: bool = false
     /// Above the line in the sidebar, and as a tile at the top of it.
     pinned: bool = true, favorite: bool = false
+    /// The computer that this is, when it is a device.
+    machine: Option<Machine> = .None
 }
+/// A computer that was connected. `status` is `pending` until the network's owner lets it in, then `active`. `drivers` are the
+/// agents that can work on it, and `folders` where they may. Core only sends the folders to who has a say over it, and
+/// `is_owner` says whether it is the person's own.
+pub struct Machine { os: str, arch: str = "", status: str = "active", online: bool = false, fingerprint: str = "", drivers: Vec<str> = [], folders: Vec<str> = [], is_owner: bool = true }
+/// Whether this is a computer that nobody let in yet.
+pub fn Thing.asks(t: Thing) -> bool { t.machine is .Some(m) && m.status == "pending" }
 
 /// The only Things that carry a padlock.
 pub fn Thing.is_encrypted(t: Thing) -> bool { t.kind == "server-encrypted" || t.kind == "e2e-encrypted" }
@@ -20,8 +28,7 @@ pub fn Thing.is_encrypted(t: Thing) -> bool { t.kind == "server-encrypted" || t.
 pub fn Thing.has_page(t: Thing) -> bool { !t.url.is_empty() && !t.is_encrypted() && t.kind != "mcp-server" && t.kind != "repo" && t.kind != "terminal" }
 
 pub struct Member { workspace: str, name: str, kind: str, role: str, inherited: bool, id: str = "" }
-pub struct Device { id: str, name: str, os: str, online: bool, fingerprint: str }
-pub struct Grant { id: str, device: str, subject: str, scope: str, status: str }
+pub struct Device { id: str, name: str, os: str, online: bool }
 /// One change a tool made to a file.
 pub struct FileEdit { path: str, added: u64, removed: u64, diff: str }
 /// `status` is `running`, `ok`, `failed`, `denied` or `stopped`, and empty when Core didn't say.
@@ -128,15 +135,32 @@ pub struct Widget { id: str, workspace: str, title: str, layout: std.json.Value 
 /// Whether a device is the person's own. The owner of a network sees everyone's, but Core only lets people move work
 /// between devices of their own.
 pub fn World.is_own_device(w: World, id: str) -> bool {
-    for g in w.grants { if g.device == id && g.scope == "enroll" { return g.subject == w.user } }
+    for t in w.things { if t.id == id && t.machine is .Some(m) { return m.is_owner } }
     true
 }
+/// Whether the person has a say over a device: it is theirs, or the network is.
+pub fn World.has_say(w: World, id: str) -> bool { w.is_owner || w.is_own_device(id) }
+/// Whether a Thing waits for the person: a computer that only they can let in.
+pub fn World.waits(w: World, t: Thing) -> bool { w.is_owner && t.asks() }
+/// Takes a folder off the list of a computer, which Core does too once that computer tells it.
+pub fn World.close_folder(mut w: World, device: str, path: str) {
+    for t in mut w.things { let was = t.machine.clone(); if t.id == device && was is .Some(m) { t.machine = .Some(Machine { folders: [x.clone() for x in m.folders if x != path], ..m.clone() }) } }
+}
+/// The computers that were let in.
+pub fn World.computers(w: World) -> Vec<Device> { [d.clone() for d in w.devices if !w.things.any({ t => t.id == d.id && t.asks() })] }
+/// Whether there is a computer that agents can work on, online or not.
+pub fn World.has_computer(w: World) -> bool { !w.computers().is_empty() }
+/// The first computer that still has to be let in, as a Thing.
+pub fn World.asking(w: World) -> Option<u64> { w.things.find_index({ t => t.asks() }) }
 
 /// Who can't change what is in a workspace, only look at it or use it.
 pub fn World.is_read_only(w: World, workspace: str) -> bool {
     for m in w.members { if m.workspace == workspace && m.name == w.user { return m.role == "viewer" || m.role == "member" } }
     false
 }
+
+/// The kind of a Thing that is a computer.
+pub const DEVICE: str = "device"
 
 pub struct World {
     user: str = ""
@@ -146,7 +170,6 @@ pub struct World {
     things: Vec<Thing> = []
     members: Vec<Member> = []
     devices: Vec<Device> = []
-    grants: Vec<Grant> = []
     threads: Vec<Thread> = []
     widgets: Vec<Widget> = []
     catalog: Vec<Offer> = []
@@ -314,16 +337,17 @@ pub fn World.parse(text: str) -> World fails { Failure } {
             url: if flag_at(r, "has_blood_ui") && !text_at(r, "blood_ui_url").is_empty() { text_at(r, "blood_ui_url") } else { text_at(r, "url") }
             path: text_at(r, "path"), toml: text_at(r, "toml"), rev: number_at(r, "revision"), device: text_at(r, "device"), private: flag_at(r, "private"), has_blood_ui: flag_at(r, "has_blood_ui")
             pinned: r.get_first_view("pinned") is .None || flag_at(r, "pinned"), favorite: flag_at(r, "favorite")
+            machine: if text_at(r, "type") == DEVICE { Option.Some(Machine {
+                os: text_at(r, "os"), arch: text_at(r, "arch"), status: text_at(r, "status"), online: flag_at(r, "online"), fingerprint: text_at(r, "fingerprint")
+                drivers: words_at(r, "drivers"), folders: words_at(r, "folders"), is_owner: flag_at(r, "is_owner")
+            }) } else { Option.None }
         })
         members: each(v, "members", |r| Member {
             workspace: text_at(r, "workspace"), name: text_at(r, "name"), kind: text_at(r, "kind"), role: text_at(r, "role")
             inherited: flag_at(r, "inherited"), id: text_at(r, "id")
         })
         devices: each(v, "devices", |r| Device {
-            id: text_at(r, "id"), name: text_at(r, "name"), os: text_at(r, "os"), online: flag_at(r, "online"), fingerprint: text_at(r, "fingerprint")
-        })
-        grants: each(v, "grants", |r| Grant {
-            id: text_at(r, "id"), device: text_at(r, "device"), subject: text_at(r, "subject"), scope: text_at(r, "scope"), status: text_at(r, "status")
+            id: text_at(r, "id"), name: text_at(r, "name"), os: text_at(r, "os"), online: flag_at(r, "online")
         })
         threads: each(v, "threads", read_thread)
         archived_threads: each(v, "archived_threads", read_thread)
@@ -448,8 +472,8 @@ pub fn World.pretend(mut w: World, action: std.json.Value, now: u64) {
         "workspace.clear_today" => {
             for s in w.threads { if s.workspace == id && s.is_idle_today() { w.archived_threads.push(Thread { updated_at: now, ..s.clone() }) } }
             w.threads.retain({ s => s.workspace != id || !s.is_idle_today() })
-            for t in w.things { if t.workspace == id && !t.pinned { w.bin.push(t.clone()); w.archived_things.push(Gone { id: t.id.clone(), workspace: id.clone(), title: t.name.clone(), at: now, kind: t.kind.clone() }) } }
-            w.things.retain({ t => t.workspace != id || t.pinned })
+            for t in w.things { if t.workspace == id && !t.pinned && t.kind != DEVICE { w.bin.push(t.clone()); w.archived_things.push(Gone { id: t.id.clone(), workspace: id.clone(), title: t.name.clone(), at: now, kind: t.kind.clone() }) } }
+            w.things.retain({ t => t.workspace != id || t.pinned || t.kind == DEVICE })
         }
         "thread.archive" => {
             for s in w.threads { if s.id == id { w.archived_threads.push(Thread { updated_at: now, ..s.clone() }) } }
@@ -495,11 +519,23 @@ pub fn World.pretend(mut w: World, action: std.json.Value, now: u64) {
             let kind = text_at(action, "type")
             w.things.push(Thing { id: "made-${w.things.len()}", workspace: id, kind, name, url: text_at(action, "url"), path: text_at(action, "path"), toml: "[unit]\ntype = ${quoted(kind)}\nname = ${quoted(name)}\n", device: "", private: false, pinned: action.get_first_view("pinned") is .None || flag_at(action, "pinned"), favorite: flag_at(action, "favorite") })
         }
-        "grant.approve" => for g in mut w.grants { if g.id == id { g.status = "active" } }
-        "grant.revoke" => for g in mut w.grants { if g.id == id { g.status = "revoked" } }
+        "thing.move" => {
+            let to = text_at(action, "workspace")
+            for x in mut w.workspaces { if x.id == id { x.parent = to.clone() } }
+            for t in mut w.things { if t.id == id { t.workspace = to.clone() } }
+            for s in mut w.threads { if s.id == id { s.workspace = to.clone() } }
+        }
+        "grant.approve" => {
+            for t in mut w.things { if t.id == id && t.machine is .Some(m) { t.machine = .Some(Machine { status: "active", online: true, ..m.clone() }) } }
+            for d in mut w.devices { if d.id == id { d.online = true } }
+        }
+        "grant.revoke" => { w.things.retain({ t => t.id != id }); w.devices.retain({ d => d.id != id }) }
+        "device.allow_folder" => for t in mut w.things { let was = t.machine.clone(); if t.id == id && was is .Some(m) { t.machine = .Some(Machine { folders: with_folder(m.folders, text_at(action, "path")), ..m.clone() }) } }
         _ => for s in mut w.threads { if s.id == id { s.pretend(action, now) } }
     }
 }
+
+fn with_folder(all: Vec<str>, path: str) -> Vec<str> { let out = all.clone(); if !out.contains(path) { out.push(path.clone()) }; out }
 
 /// Whether "Clear" takes this thread out of Today: it isn't pinned, and nothing in it goes on or waits for the person.
 pub fn Thread.is_idle_today(s: Thread) -> bool { !s.pinned && !s.is_running() && !needs_you(s) }
