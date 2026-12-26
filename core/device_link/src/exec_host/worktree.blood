@@ -63,6 +63,12 @@ pub fn worktree_add(policy: HostPolicy, name: str, branch: str, base: str) -> (s
     (path.clone(), ["worktree", "add", "-b", branch.clone(), "--", path, base.clone()])
 }
 
+/// Whether `git push` failed because the remote has commits that aren't here, from what it wrote to stderr. A remote that
+/// says no for a reason of its own, such as a protected branch, writes `[remote rejected]`.
+pub fn is_behind_remote(printed: str) -> bool {
+    printed.contains("[rejected]") && (printed.contains("(fetch first)") || printed.contains("(non-fast-forward)"))
+}
+
 /// How many commits a branch is ahead of its upstream and behind it, from what
 /// `git rev-list --left-right --count @{u}...HEAD` prints: the upstream's own commits first, then the branch's.
 pub fn parse_ahead_behind(printed: str) -> Option<(u64, u64)> {

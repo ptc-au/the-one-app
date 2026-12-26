@@ -44,7 +44,7 @@ test "a repo's changes and files are shown, and nothing from outside it or that 
             assert refusal(try w.run_request(d, ask_repo("repo.read", app, "\"path\":${quoted(path)}")?)).contains(why)
         }
         assert refusal(try w.run_request(d, ask_repo("repo.files", "${tmp.path()}/code/plain", "")?)).contains("isn't in a git repo")
-        assert refusal(try w.run_request(d, ask_repo("repo.files", "${tmp.path()}/outside", "")?)).contains("policy.json")
+        assert refusal(try w.run_request(d, ask_repo("repo.files", "${tmp.path()}/outside", "")?)) == NOT_ALLOWED_YET
         d.shell_user = "lee"
         assert refusal(try w.run_request(d, ask_repo("repo.files", app, "")?)).contains("for its owner")
         d.shell_user = "kim"
@@ -116,8 +116,9 @@ test "a push sends what's committed, and the changes say how far the branch is f
         sh(tmp.path(), "git clone -q hub.git other && cd other && git config user.name Lee && git config user.email lee@example.com && ${commit} a && ${commit} b && git push -q")?
         sh(app, "for n in 1 2 3; do ${commit} $$n; done; git fetch -q")?
         assert distance(mut w, d, app)? == "3 2 true"
-        assert refusal(try w.run_request(d, ask_repo("repo.push", app, "")?)).contains("rejected")
-        sh(app, "git -c core.hooksPath=/dev/null rebase -q --autostash origin/main")?
+        assert refusal(try w.run_request(d, ask_repo("repo.push", app, "")?)) == "Remote has newer commits. Pull first."
+        assert refusal(try w.run_request(d, ask_repo("repo.commit", app, "\"message\":\"four\",\"push\":true,\"files\":[\"src/b ü.txt\"]")?)) == "Committed, but not pushed: Remote has newer commits. Pull first."
+        sh(app, "git reset -q --mixed HEAD~1 && git -c core.hooksPath=/dev/null rebase -q --autostash origin/main")?
         assert distance(mut w, d, app)? == "3 0 true"
         assert w.run_request(d, ask_repo("repo.push", app, "")?)?.contains("\"ok\":true")
         assert distance(mut w, d, app)? == "0 0 true"
@@ -128,6 +129,45 @@ test "a push sends what's committed, and the changes say how far the branch is f
         sh(app, "git switch -q --detach")?
         assert refusal(try w.run_request(d, ask_repo("repo.push", app, "")?)).contains("no branch is checked out")
         assert distance(mut w, d, app)? == "0 0 false"
+    }
+}
+
+test "a pull puts this branch's commits on top of the remote's, and leaves everything as it was when it can't" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, one.core.crypto.Sodium } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (d, app) = (repo_device(tmp.path())?, "${tmp.path()}/code/app")
+        let w = Work.new()
+        defer Work.stop(move w)
+        let commit: str = "git -c core.hooksPath=/dev/null commit -qam"
+        let done: str = "{\"ok\":true,\"branch\":\"main\"}"
+
+        assert refusal(try w.run_request(d, ask_repo("repo.pull", app, "")?)).contains("isn't on the remote yet")
+        sh(app, "git push -q origin main")?
+        sh(tmp.path(), "git clone -q hub.git other && cd other && git config user.name Lee && git config user.email lee@example.com && echo a > a && git add a && ${commit} a && git push -q")?
+        // No upstream yet, and files that aren't committed: they stay, and the branch moves on.
+        assert w.run_request(d, ask_repo("repo.pull", app, "")?)? == done
+        sh(app, "test \"$$(git log -1 --format=%s)\" = a && test \"$$(tail -n1 src/a.txt)\" = two && git branch -q --set-upstream-to=origin/main")?
+        // Both sides have commits now, so a rebase needs the files out of the way.
+        sh(tmp.path(), "cd other && echo b > b && git add b && ${commit} b && git push -q")?
+        sh(app, "echo c > c && git add c && git -c core.hooksPath=/dev/null commit -qm c c")?
+        assert refusal(try w.run_request(d, ask_repo("repo.pull", app, "")?)) == "Commit or discard your changes first, then pull."
+        sh(app, "${commit} mine")?
+        assert w.run_request(d, ask_repo("repo.pull", app, "")?)? == done
+        sh(app, "test \"$$(git log --format=%s | tr '\n' ' ')\" = \"mine c b a first \" && ! test -e ran")?
+        assert w.run_request(d, ask_repo("repo.push", app, "")?)? == done
+
+        // The same line changed on both sides.
+        sh(tmp.path(), "cd other && git pull -q && echo theirs > c && ${commit} theirs && git push -q")?
+        sh(app, "echo ours > c && ${commit} ours")?
+        assert refusal(try w.run_request(d, ask_repo("repo.pull", app, "")?)).starts_with("Your commits clash with newer ones")
+        sh(app, "test \"$$(git log -1 --format=%s)\" = ours && test \"$$(git branch --show-current)\" = main && test \"$$(cat c)\" = ours && ! test -e .git/rebase-merge")?
+
+        sh(app, "git remote remove origin")?
+        assert refusal(try w.run_request(d, ask_repo("repo.pull", app, "")?)) == "This repo has no remote to pull from."
+        sh(app, "git switch -q --detach")?
+        assert refusal(try w.run_request(d, ask_repo("repo.pull", app, "")?)).contains("no branch is checked out")
     }
 }
 
@@ -195,7 +235,7 @@ test "policy.json counts as soon as it changes, and the owner can add a folder t
         d.shell_user = "kim"
         let w = Work.new()
         defer Work.stop(move w)
-        assert d.is_closed(code) && (try d.in_folder(code)) is .Err(Failure { message }) && message.contains(code) && message.contains("${dir}/policy.json")
+        assert d.is_closed(code) && (try d.in_folder(code)) is .Err(Failure { message }) && message == "This folder isn't allowed on this computer yet."
         assert !d.is_closed("${tmp.path()}/nope") && !d.is_closed("${tmp.path()}/home/.ssh")
 
         for path in [dir.clone(), "${tmp.path()}/home", tmp.path(), "/", "${tmp.path()}/home/.ssh", "${code}/link", "${tmp.path()}/way", "${tmp.path()}/way/.device", "${tmp.path()}/nope", "code", ""] {

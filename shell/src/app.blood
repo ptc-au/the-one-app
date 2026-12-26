@@ -101,6 +101,8 @@ pub enum Msg {
     CodeTheirs { repo: str, mine: bool }
     CommitText { repo: str, text: str }
     Commit { repo: str, push: bool }
+    /// Gets what the other side has.
+    Pull { repo: str }
     /// How far to the right the lines of a change are scrolled, and the thumb that does it.
     Aside { repo: str, to: f32 }
     DragAside { repo: str, most: f32, step: f32, ev: ui.DragEvent }
@@ -150,6 +152,16 @@ pub enum Msg {
     CloseHere
     SplitHere
     TermHere
+    /// Shows the Code tab of the open thread, or closes it again.
+    CodeHere
+    /// Opens a page in the person's own browser.
+    OpenOutside { url: str }
+    ModelText { text: str }
+    /// The older revisions of a file: showing them, looking at one, and going back to it.
+    History { thing: str }
+    HistoryPick { i: u64 }
+    HistoryRestore
+    HistoryOff
     NextTab { step: i64 }
     NthTab { n: u64 }
     /// To the thread above or below the open one in the sidebar.
@@ -301,6 +313,12 @@ pub enum Do {
     /// Asks the person for files to attach, or takes one from the place they typed.
     PickFile { thread: str }
     AttachPath { thread: str, path: str }
+    /// Asks the person for the files that a page wants in the field `at`.
+    PickUpload { key: u64, at: str }
+    /// Reads the revisions of a file.
+    History { thing: str }
+    /// Opens a page in the person's own browser.
+    OpenOutside { url: str }
     Upload { key: str, path: str, name: str, folder: str }
     /// Something about a checkout, here or on another computer.
     Repo { ask: RepoAsk }
@@ -344,6 +362,8 @@ pub enum Do {
     OpenApp
 }
 
+/// A place in a page.
+@derive(Copy) pub struct Spot { x: f32 = 0.0, y: f32 = 0.0 }
 pub struct WebTab {
     key: u64
     /// Whose browser profile it uses.
@@ -364,6 +384,8 @@ pub struct WebTab {
     seen: str = ""
     shot_at: u64 = 0
     asked: bool = false
+    /// What the browser last said about the page, where the last press in the page was, and where it was when it said so.
+    said: str = "", pressed: Spot = Spot {}, said_at: Spot = Spot {}
     loading: bool = true
     problem: str = ""
     can_back: bool = false
@@ -451,7 +473,8 @@ pub struct Chat {
 }
 
 /// A file that is attached by typing where it is.
-pub struct Attaching { thread: str, path: str = "", problem: str = "" }
+/// With a `page`, it is for the web tab and the field in it that asked, and not for a message.
+pub struct Attaching { thread: str, path: str = "", problem: str = "", page: Option<(u64, str)> = .None }
 
 /// A turn that shows as running because its message just went off: since when, after which message of the person, and
 /// what Core says about the thread meanwhile.
@@ -469,14 +492,20 @@ pub struct Repo { dir: str, branch: str = "", branches: Vec<str> = [], files: Ve
     /// The file in the editor. `base` is its text as it was last read, and `theirs` what it is by now when both changed.
     file: str = "", code: Edit = Edit { many: true }, base: str = "", loaded: bool = false, saving: bool = false, saved: bool = false, file_problem: str = "", theirs: Option<str> = .None
     /// What goes with a commit, whether one is on its way, and how the last one went.
-    message: str = "", committing: bool = false, pushing: bool = false, note: str = "", problem: str = ""
+    message: str = "", committing: bool = false, pushing: bool = false, pulling: bool = false, note: str = "", problem: str = ""
     /// Commits that weren't sent off yet, and ones that only the other side has.
     ahead: u64 = 0, behind: u64 = 0
     /// Changed files that don't go with the next commit.
     left_out: Vec<str> = []
     /// Shows a document laid out, and not as the text to type in.
     preview: bool = false
+    /// A file that a link in a chat named, until the list of files says which one it is.
+    seek: Option<Seek> = .None, asked_seek: bool = false
+    /// A line of a file to show once the file is here, from 1.
+    jump: Option<(str, u64)> = .None
 }
+/// `path` is from the top of the disk, and `home` the folder the agent works in.
+pub struct Seek { path: str, home: str, line: u64 }
 
 /// `was` is where a file that moved came from. A `fresh` one isn't in the last commit.
 pub struct FileDiff { path: str, add: u64, del: u64, rows: Vec<DiffRow>, binary: bool = false, was: str = "", fresh: bool = false }
@@ -634,6 +663,14 @@ pub struct App {
     finished: Vec<str> = []
     /// Tools that ran when the person pressed Stop, as thread/message.
     halted: Vec<str> = []
+    /// The last icon of each website that was open.
+    site_icons: Vec<(str, str)> = []
+    /// What is typed in the field over the models.
+    model_query: str = ""
+    /// The older revisions of a file, while they show.
+    history: Option<History> = .None
+    /// The questions of agents that were answered in this window.
+    told: Vec<Told> = []
     /// Whether the Shell signs its requests, and whether the person signed out.
     has_token: bool = false
     signed_out: bool = false
@@ -1107,7 +1144,7 @@ fn App.lose_tab(mut a: App, i: u64) {
 }
 
 /// Something lies over the page or terminal that may still have the keyboard, and Escape is for that.
-pub fn App.covered(a: App) -> bool { a.palette is .Some(_) || a.question is .Some(_) || !a.share_target.is_empty() || a.menu is .Some(_) || a.naming is .Some(_) || a.attaching is .Some(_) || a.page_dialog() is .Some(_) || (a.drag is .Some(d) && d.moving) }
+pub fn App.covered(a: App) -> bool { a.palette is .Some(_) || a.question is .Some(_) || !a.share_target.is_empty() || a.menu is .Some(_) || a.naming is .Some(_) || a.history is .Some(_) || a.attaching is .Some(_) || a.page_dialog() is .Some(_) || (a.drag is .Some(d) && d.moving) }
 
 /// Everything right of the rail.
 pub fn App.stage(a: App) -> Rect {
@@ -1385,9 +1422,12 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .OverLine { axis } => a.over = axis
         .OpenMenu { menu } => { a.areas[a.at].focus(menu.group); a.menu_at = .None
-            if menu.kind == .Folder { a.folder = ""; a.folder_problem = ""; cmds.focus(folder_field()) }
+            if menu.kind == .Folder { a.folder = ""; a.folder_problem = ""; cmds.focus(menu_field()) }
+            if menu.kind == .Model { a.model_query = ""; if a.has_many_models(menu.thread) { cmds.focus(menu_field()) } }
             a.menu = .Some(move menu)
         }
+        // Enter picks the first one that is left.
+        .ModelText { text } => { a.model_query = move text; a.menu_at = .None; if !a.model_query.trim().is_empty() { a.menu_at = a.menu_next(1) } }
         .FolderText { text } => { a.folder = move text; a.folder_problem = "" }
         .FolderDone { thread } => {
             let path = a.folder.trim()
@@ -1535,7 +1575,13 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .CodeTheirs { repo, mine } => a.settle_code(repo, mine)
         .CommitText { repo, text } => if a.repo_ix(repo) is .Some(n) { a.repos[n].message = move text; a.repos[n].note = "" }
         .Commit { repo, push } => a.commit(repo, push)
-        .Push { repo } => if a.repo_ix(repo) is .Some(n) && a.repos[n].ahead > 0 && !a.repos[n].pushing && !a.repos[n].committing {
+        .Pull { repo } => if a.repo_ix(repo) is .Some(n) && !a.repos[n].pulling && !a.repos[n].pushing && !a.repos[n].committing {
+            a.repos[n].pulling = true
+            a.repos[n].problem = ""
+            a.repos[n].note = ""
+            a.ask_repo(n, .Pull)
+        }
+        .Push { repo } => if a.repo_ix(repo) is .Some(n) && a.repos[n].ahead > 0 && !a.repos[n].pushing && !a.repos[n].pulling && !a.repos[n].committing {
             a.repos[n].pushing = true
             a.repos[n].problem = ""
             a.repos[n].note = ""
@@ -1603,7 +1649,7 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Whole { thread, message } => a.todo.push(.Whole { thread, message })
         .OpenApp => a.todo.push(.OpenApp)
         .Read { thread, ev } => a.read_input(thread, move ev, mut cmds)
-        .OpenLink { url } => a.open_web("", url.clone(), url)
+        .OpenLink { url } => a.open_link(url)
         .CopyText { key, text } => {
             a.menu = .None
             a.todo.push(.CopyText { text })
@@ -1817,6 +1863,12 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .CloseHere => { let g = a.areas[a.at].focused; if a.areas[a.at].pane(g) is .Some(p) { a.take(.CloseTab { group: g, tab: p.active }, mut cmds); a.focus_box(mut cmds) } }
         .SplitHere => { let g = a.areas[a.at].focused; if a.areas[a.at].pane(g) is .Some(p) { a.split(g, p.active, .Horizontal) } }
         .TermHere => a.toggle_term(mut cmds)
+        .CodeHere => a.toggle_code(mut cmds)
+        .OpenOutside { url } => { a.menu = .None; if is_web(url) { a.todo.push(.OpenOutside { url }) } }
+        .History { thing } => a.show_history(thing)
+        .HistoryPick { i } => if a.history is .Some(h) && i < h.rows.len() { a.history = .Some(History { at: i, problem: "", ..h.clone() }) }
+        .HistoryRestore => a.restore_revision()
+        .HistoryOff => { a.history = .None; a.wants_keys = true }
         .NextTab { step } => {
             let g = a.areas[a.at].focused
             let .Some(p) = a.areas[a.at].pane(g) else { return }
@@ -2059,7 +2111,7 @@ fn App.name_done(mut a: App) {
     if !missing.is_empty() { a.naming = .Some(Naming { problem: missing, ..n }); return }
     a.naming = .Some(Naming { asked: true, problem: "", ..n.clone() })
     if n.kind == BRANCH || n.kind == WORKTREE {
-        if a.repo_ix(n.parent) is .Some(i) { a.ask_repo(i, if n.kind == BRANCH { .NewBranch { name } } else { .NewWorktree { name } }) } else { a.naming = .None }
+        if a.repo_ix(n.parent) is .Some(i) { a.repos[i].problem = ""; a.repos[i].note = ""; a.ask_repo(i, if n.kind == BRANCH { .NewBranch { name } } else { .NewWorktree { name } }) } else { a.naming = .None }
         return
     }
     if n.kind == RENAME_THING { a.core("thing.rename", n.parent, ",\"name\":${quoted(name)}"); return }
@@ -2232,16 +2284,17 @@ fn App.save_secret(mut a: App, thread: str) {
     a.core("secret.submit", thread, ",\"secret\":${quoted(ask)},\"value\":$value")
 }
 
-/// Plain http is only fine when it never leaves this computer.
+/// Whether nobody on the way can read what goes to `server`: https, this computer, or a Tailscale address, which Tailscale
+/// encrypts itself. `one` on the command line goes by the same.
 pub fn safe_for_secrets(server: str) -> bool {
-    if server.starts_with("https://") { return true }
-    for host in ["http://127.0.0.1", "http://localhost", "http://[::1]"] {
-        if server.starts_with(host) {
-            let rest: view str = server[host.len()..server.len()]
-            if rest.is_empty() || rest.starts_with(":") || rest.starts_with("/") { return !rest.contains("@") }
-        }
-    }
-    false
+    let u = std.url.parse(server) ?? return false
+    if u.host.is_empty() || !u.userinfo.is_empty() { return false }
+    if u.scheme == "https" { return true }
+    if u.scheme != "http" { return false }
+    if u.host == "localhost" || u.host == "[::1]" || u.host.ends_with(".ts.net") { return true }
+    let ip = (std.sys.Ipv4Addr.parse(u.host) ?? return false).bits()
+    // 127.0.0.0/8 and 100.64.0.0/10
+    ip >> 24 == 127 || ip >> 22 == 401
 }
 
 /// The box behind a field, when it is open.
@@ -2276,6 +2329,18 @@ pub fn App.insert(mut a: App, into: Field, text: str) {
     if into is .Token { let link = a.token.text.clone(); if !a.take_link(link) { a.token_problem = if is_link(link) { NOT_INVITE.clone() } else { "" } } }
 }
 
+/// Scrolls to the line with the caret, in an editor `wide` across. `room` is how much around it has to show too.
+fn App.show_place(mut a: App, into: Field, wide: f32, room: f32 = 0.0) {
+    match into {
+        .Code { repo } if a.types_doc(repo) => { let n = a.repo_ix(repo) ?? 0; let row = row_of(wrap(a.widths, a.repos[n].code.text, wide - NOTE_PAD * 2.0, PROSE, SANS), a.repos[n].code.at); a.todo.push(.Scroll { hop: .Show { y: NOTE_PAD + row.to_f32() * PROSE_LINE - room, h: PROSE_LINE + room * 2.0 } }) }
+        .Code { repo } => if a.repo_ix(repo) is .Some(n) { let (row, _) = a.repos[n].code.spot(a.repos[n].code.at); a.todo.push(.Scroll { hop: .Show { y: EDIT_PAD + row.to_f32() * EDIT_LINE - room, h: EDIT_LINE + room * 2.0 } }) }
+        .Toml { thing } => if a.unit_ix(thing) is .Some(u) { let (row, _) = a.units[u].edit.spot(a.units[u].edit.at); a.todo.push(.Scroll { hop: .Show { y: EDIT_PAD + row.to_f32() * EDIT_LINE, h: EDIT_LINE } }) }
+        .Source { thing } => if a.unit_ix(thing) is .Some(u) { let (row, _) = a.units[u].note.spot(a.units[u].note.at); a.todo.push(.Scroll { hop: .Show { y: EDIT_PAD + row.to_f32() * EDIT_LINE, h: EDIT_LINE } }) }
+        .Note { thing } => if a.unit_ix(thing) is .Some(u) { let row = row_of(wrap(a.widths, a.units[u].note.text, wide - NOTE_PAD * 2.0, PROSE, SANS), a.units[u].note.at); a.todo.push(.Scroll { hop: .Show { y: NOTE_PAD + row.to_f32() * PROSE_LINE, h: PROSE_LINE } }) }
+        _ => ()
+    }
+}
+
 fn App.edit(mut a: App, into: Field, move ev: ui.InputEvent, mut cmds: ui.Cmds<Msg>) {
     // A pointer that only passes over the text picks nothing.
     if ev.kind is .Down { .. } || ev.kind is .Up { .. } || ev.kind is .Cancel { let on = ev.kind is .Down { .. }; let _ = a.with_edit(into) { mut e => e.held = on; .Nothing } }
@@ -2292,15 +2357,7 @@ fn App.edit(mut a: App, into: Field, move ev: ui.InputEvent, mut cmds: ui.Cmds<M
         .Note { .. } => a.with_edit(into) { mut e => type_wrapped(mut e, ev, widths, NOTE_PAD, 0) }
         .Draft { .. } => a.with_edit(into) { mut e => { let first = first_row(e, widths, ev.rect.w); type_wrapped(mut e, ev, widths, DRAFT_PAD, first) } }
     }
-    // The line with the caret stays in view.
-    if typed { match into {
-        .Code { repo } if a.types_doc(repo) => { let n = a.repo_ix(repo) ?? 0; let row = row_of(wrap(a.widths, a.repos[n].code.text, wide - NOTE_PAD * 2.0, PROSE, SANS), a.repos[n].code.at); a.todo.push(.Scroll { hop: .Show { y: NOTE_PAD + row.to_f32() * PROSE_LINE, h: PROSE_LINE } }) }
-        .Code { repo } => if a.repo_ix(repo) is .Some(n) { let (row, _) = a.repos[n].code.spot(a.repos[n].code.at); a.todo.push(.Scroll { hop: .Show { y: EDIT_PAD + row.to_f32() * EDIT_LINE, h: EDIT_LINE } }) }
-        .Toml { thing } => if a.unit_ix(thing) is .Some(u) { let (row, _) = a.units[u].edit.spot(a.units[u].edit.at); a.todo.push(.Scroll { hop: .Show { y: EDIT_PAD + row.to_f32() * EDIT_LINE, h: EDIT_LINE } }) }
-        .Source { thing } => if a.unit_ix(thing) is .Some(u) { let (row, _) = a.units[u].note.spot(a.units[u].note.at); a.todo.push(.Scroll { hop: .Show { y: EDIT_PAD + row.to_f32() * EDIT_LINE, h: EDIT_LINE } }) }
-        .Note { thing } => if a.unit_ix(thing) is .Some(u) { let row = row_of(wrap(a.widths, a.units[u].note.text, wide - NOTE_PAD * 2.0, PROSE, SANS), a.units[u].note.at); a.todo.push(.Scroll { hop: .Show { y: NOTE_PAD + row.to_f32() * PROSE_LINE, h: PROSE_LINE } }) }
-        _ => ()
-    } }
+    if typed { a.show_place(into, wide) }
     match ask {
         .Nothing => ()
         .Submit => match into { .Toml { thing } | .Note { thing } | .Source { thing } => a.save_thing(thing), .Secret { thread } => a.save_secret(thread), .Draft { thread } => a.send(thread, mut cmds), .Token => a.try_token(), .Code { repo } => a.save_code(repo) }
@@ -2376,7 +2433,15 @@ fn App.page_input(mut a: App, web: u64, move ev: ui.InputEvent) {
     let x = std.num.max(ev.x, 0.0)
     let y = std.num.max(ev.y, 0.0)
     match ev.kind {
-        .Down { button, clicks, .. } => a.mouse(web, "down", x, y, ",\"button\":\"${mouse_button(button)}\",\"clicks\":$clicks", ev.mods)
+        .Down { button, clicks, .. } => {
+            if a.web_ix(web) is .Some(i) {
+                let t = a.web[i]
+                // The same button again means the same question again, for example after the person closed the window to pick a file.
+                if !t.said.is_empty() && (t.said_at.x - x).abs() < SAME_SPOT && (t.said_at.y - y).abs() < SAME_SPOT { a.web[i].said = "" }
+                a.web[i].pressed = Spot { x, y }
+            }
+            a.mouse(web, "down", x, y, ",\"button\":\"${mouse_button(button)}\",\"clicks\":$clicks", ev.mods)
+        }
         .Up { button, .. } => a.mouse(web, "up", x, y, ",\"button\":\"${mouse_button(button)}\"", ev.mods)
         .Move => a.mouse(web, "move", x, y, "", ev.mods)
         .Wheel { dx, dy, .. } => a.web_call(web, "scroll", ",\"wait\":false,\"x\":$x,\"y\":$y,\"dx\":$dx,\"dy\":$dy")
@@ -2387,11 +2452,18 @@ fn App.page_input(mut a: App, web: u64, move ev: ui.InputEvent) {
                 if ch == 'c' || ch == 'x' { a.todo.push(.WebCopy { key: web, cut: ch == 'x' }); return }
                 if ch == 'v' { a.todo.push(.WebPaste { key: web }); return }
             }
+            if a.page_step(key, ev.mods) is .Some(what) { a.web_call(web, what, ",\"wait\":false"); return }
             let c = combo(key, ev.mods)
             if !c.is_empty() { a.web_call(web, "press", ",\"wait\":false,\"key\":${quoted(c)}") }
         }
         _ => ()
     }
+}
+/// The keys that go back and forward in every browser: Alt and an arrow, or Cmd and a bracket on a Mac.
+pub fn App.page_step(a: App, key: ui.KeyIn, mods: ui.Mods) -> Option<str> {
+    if mods.shift || mods.ctrl || mods.cmd != a.is_mac || mods.opt == a.is_mac { return .None }
+    if a.is_mac { return if key is .Char { ch } { if ch == '[' { .Some("back") } else if ch == ']' { .Some("forward") } else { .None } } else { .None } }
+    if key is .Left { .Some("back") } else if key is .Right { .Some("forward") } else { .None }
 }
 fn mouse_button(b: ui.Button) -> str { match b { .Right => "right", .Middle => "middle", _ => "left" } }
 
@@ -2414,6 +2486,7 @@ pub fn is_shell_key(key: ui.KeyIn, mods: ui.Mods, terminal: bool = false) -> boo
     if key is .Tab { return mods.cmd || mods.ctrl }
     if key is .Up || key is .Down { return mods.opt && !mods.cmd && !mods.shift && !terminal }
     if !mods.cmd || mods.opt { return false }
+    if mods.shift && key is .Char { ch } && (ch == 'g' || ch == 'G') { return true }
     match key {
         .Char { ch } => (ch >= '1' && ch <= '9') || ch == ',' || ch == 'j' || ch == 'k' || (!terminal && (ch == 'n' || ch == 'b' || ch == 'w' || ch == 't' || ch == 'l' || ch == 'f' || ch == 's' || ch == '\\'))
         _ => false

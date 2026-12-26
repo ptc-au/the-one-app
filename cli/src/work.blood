@@ -13,26 +13,24 @@ linear struct Work {
     marks: Vec<str>
     /// What helpers and programs do for plugins and signers, oldest first.
     calls: Vec<Call>, programs: Vec<RunningProgram>, last_call: u64
+    /// `opencode models` while it runs.
+    listing: Vec<one.core.device_link.CommandRun>
     /// The threads whose transcript the server didn't take, and when to try them again.
     retries: Map<str, Retry>
-    /// What people always allow in each thread. A restart of this device forgets it.
-    allowed: Map<str, Allowed>
     /// The folder of each thread that had an agent here, and what the server was last told about it.
     places: Map<str, str>, told_places: Map<str, str>
 }
-/// The tools that need no more answers in a thread, for as long as it keeps this agent and mode.
-struct Allowed { driver: str, mode: Option<str>, tools: Vec<str> }
 struct Retry { at_ms: i64, tries: u64 }
 linear struct Leaving { run: one.core.device_link.DriverRun, by_ms: i64 }
 linear struct Helper { name: str, native: one.core.device_link.NativeHelper }
 
 priv bundle Hands = { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, pty.PtySys, one.core.crypto.Sodium }
 
-fn Work.new() -> Work { Work { turns: Vec.new_linear(), terminals: one.core.device_link.PtyManager.new(), open_terminals: [], helpers: Vec.new_linear(), models: [], is_catalog_sent: false, leaving: Vec.new_linear(), marks: [], calls: [], programs: Vec.new_linear(), last_call: 0, retries: Map.new(), allowed: Map.new(), places: Map.new(), told_places: Map.new() } }
+fn Work.new() -> Work { Work { turns: Vec.new_linear(), terminals: one.core.device_link.PtyManager.new(), open_terminals: [], helpers: Vec.new_linear(), models: [], is_catalog_sent: false, leaving: Vec.new_linear(), marks: [], calls: [], programs: Vec.new_linear(), last_call: 0, listing: Vec.new_linear(), retries: Map.new(), places: Map.new(), told_places: Map.new() } }
 
 /// Stops everything this device started.
 fn Work.stop(move w: Work) needs { Hands } {
-    let Work { turns, terminals, helpers, leaving, marks, programs, .. } = move w
+    let Work { turns, terminals, helpers, leaving, marks, programs, listing, .. } = move w
     one.core.device_link.stop_marked(marks)
     Vec.drain_with(move turns) { move t =>
         let Turn { run, .. } = move t
@@ -50,6 +48,7 @@ fn Work.stop(move w: Work) needs { Hands } {
         let RunningProgram { run, .. } = move p
         one.core.device_link.CommandRun.stop(move run)
     }
+    Vec.drain_with(move listing) { move run => one.core.device_link.CommandRun.stop(move run) }
     one.core.device_link.PtyManager.close_all(move terminals)
 }
 
@@ -58,7 +57,7 @@ priv const MAX_FILE: u64 = 4_194_304
 fn host_failure(e: one.core.device_link.HostError) -> Failure {
     Failure { message: match e {
         .ProgramNotAllowed { program } => "this device may not run '${program}'",
-        .OutsideRoots { path } => "'${path}' is outside the folders in this device's policy.json",
+        .OutsideRoots { path } => "'${path}' isn't in a folder that this computer allows",
         .InvalidArgument { reason } => reason.clone(),
         .TooLarge { path } => "${path} is too large",
         .UntrustedHelper { name } => "'${name}' isn't signed by anyone this device trusts",
@@ -206,7 +205,7 @@ priv fn Work.run_terminal(mut w: Work, d: Device, method: str, args: std.json.Va
 fn Work.turn_of(w: Work, id: str) -> Option<u64> { w.turns.find_index({ t => t.thread_id == id }) }
 
 /// What an agent's processes are known by. The device's key keeps two devices on one computer apart.
-priv fn thread_mark(d: Device, id: str) -> str { "${d.keys.sign_public[0..16]}.${id}" }
+fn thread_mark(d: Device, id: str) -> str { "${d.keys.sign_public[0..16]}.${id}" }
 
 /// Starts the thread's next prompt, unless its agent is still at work on the last one.
 fn Work.start_next(mut w: Work, d: Device, id: str) needs { Api, Hands } fails { Failure } {
@@ -229,7 +228,7 @@ fn Work.start_next(mut w: Work, d: Device, id: str) needs { Api, Hands } fails {
         let problem = try {
             let request = thread_request(d, id, next)?
             folder = request.cwd.clone()
-            w.forget_allowed_unless(id, next.driver, request.mode)
+            s.forget_allowed_unless(next.driver, request.mode)
             let run = start_agent(d, mut s, next, request, earlier)?
             w.places.insert(id.clone(), request.cwd.clone())
             if !w.marks.contains(thread_mark(d, id)) { w.marks.push(thread_mark(d, id)) }
@@ -240,12 +239,6 @@ fn Work.start_next(mut w: Work, d: Device, id: str) needs { Api, Hands } fails {
         s.is_running = false
         s.keep(d)?
     }
-}
-
-/// Forgets what is always allowed in a thread, unless it was allowed to this agent in this mode.
-priv fn Work.forget_allowed_unless(mut w: Work, id: str, driver: str, mode: Option<str>) {
-    if w.allowed.get_view(id) is .Some(a) && a.driver == driver && a.mode == mode { return }
-    let _ = w.allowed.remove(id)
 }
 
 /// Gives the next prompt to an agent that stayed for its background work. Gives true when the thread has no agent any
@@ -407,7 +400,7 @@ priv fn start_agent(d: Device, mut s: ThreadLog, p: Prompt, asked: one.core.devi
     try { one.core.device_link.DriverRun.start(here.policy, request)? } catch {
         std.sys.IoError { .. } => fail Failure { message: "can't start ${p.driver} in ${request.cwd}" },
         one.core.device_link.HostError.ProgramNotAllowed { program } => fail Failure { message: "${program} isn't installed on this device" },
-        one.core.device_link.HostError.OutsideRoots { path } => fail Failure { message: "this device doesn't let agents work in ${path}. To allow it, add it to thread_roots in ${d.policy_path()}" },
+        one.core.device_link.HostError.OutsideRoots { .. } => fail Failure { message: NOT_ALLOWED_YET.clone() },
         e => fail host_failure(e),
     }
 }
@@ -449,10 +442,13 @@ priv const QUIET_MS: i64 = 5_000
 /// Without an agent here the thread can still show as running, so then the stop itself is signed. Either way, tools that
 /// were always allowed have to ask again.
 priv fn Work.interrupt(mut w: Work, d: Device, id: str) needs { Api, Hands } fails { Failure } {
-    let _ = w.allowed.remove(id)
+    let s = ThreadLog.open(d, id)?
+    if s.allowed.is_some() {
+        s.allowed = .None
+        s.keep(d)?
+    }
     let .Some(at) = w.turn_of(id) else {
         one.core.device_link.stop_marked([thread_mark(d, id)])
-        let s = ThreadLog.open(d, id)?
         // What the server doesn't have yet may be the end it waits for.
         let _ = try s.flush(d)
         if !s.is_running && s.waiting.is_empty() && !is_open_there(id) { return }
@@ -463,7 +459,6 @@ priv fn Work.interrupt(mut w: Work, d: Device, id: str) needs { Api, Hands } fai
         s.keep(d)?
         return
     }
-    let s = ThreadLog.open(d, id)?
     if !s.waiting.is_empty() {
         s.waiting = []
         s.keep(d)?
@@ -481,23 +476,23 @@ priv fn Work.interrupt(mut w: Work, d: Device, id: str) needs { Api, Hands } fai
 }
 
 /// Answers what the agent asked. `name` is the id people saw, which only fits the turn that runs now. With `always` the
-/// same tool needs no more answers in this thread, until a stop, another mode or agent, or a restart of this device.
+/// same tool needs no more answers in this thread, until a stop, or another mode or agent.
 fn Work.approve(mut w: Work, d: Device, id: str, name: str, approved: bool, always: bool) -> str needs { Api, Hands } fails { Failure } {
     let at = w.turn_of(id) ?? fail Failure { message: "no agent is at work in ${id}" }
     let seq = w.turns[at].seq
     let asked = w.turns[at].approvals.find_index({ a => request_name(seq, a.native_id) == name }) ?? fail Failure { message: "the agent isn't waiting for '${name}'" }
     let answered: Vec<Approval> = [w.turns[at].approvals[asked].clone()]
+    let s = ThreadLog.open(d, id)?
     if approved && always {
         let tool = answered[0].tool.clone()
         // Someone may have pressed Stop just before this.
         if w.turns[at].stop_by_ms == 0 {
-            let known = w.allowed.lookup(id) ?? Allowed { driver: w.turns[at].driver.clone(), mode: w.turns[at].request.mode.clone(), tools: [] }
+            let known = s.allowed.clone() ?? Allowed { driver: w.turns[at].driver.clone(), mode: w.turns[at].request.mode.clone(), tools: [] }
             if !known.tools.contains(tool) { known.tools.push(tool.clone()) }
-            w.allowed.insert(id.clone(), known)
+            s.allowed = .Some(known)
         }
         for a in w.turns[at].approvals { if a.tool == tool && a.native_id != answered[0].native_id { answered.push(a.clone()) } }
     }
-    let s = ThreadLog.open(d, id)?
     let problem: str = ""
     for a in answered {
         w.turns[at].approvals.retain { other => other.native_id != a.native_id }
@@ -553,7 +548,7 @@ priv fn Work.note_approval(mut w: Work, s: ThreadLog, at: u64, event: one.core.d
         .ApprovalRequest { request_id, tool, input_json, .. } => {
             // The turn is ending, so nobody can answer any more.
             if w.turns[at].stop_by_ms > 0 { return false }
-            let is_allowed = w.allowed.get_view(w.turns[at].thread_id) is .Some(a) && a.tools.contains(tool)
+            let is_allowed = s.allowed is .Some(a) && a.tools.contains(tool)
             if is_allowed || s.reads_attachment(tool, input_json) {
                 let sent: Option<()> = try w.turns[at].run.answer_approval(request_id, true)
                 if sent.is_some() { return false }

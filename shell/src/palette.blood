@@ -60,12 +60,12 @@ pub fn App.found(a: App, query: str) -> Vec<Found> {
     }
     let g = a.areas[a.at].focused
     for (title, keys, msg) in [
-        ("New thread", "N", Msg.NewThread { workspace: "", driver: "" }), ("New workspace", "", Msg.Name { kind: "workspace" }), ("Open terminal", "J", Msg.TermHere), ("Open browser tab", "T", Msg.AddBrowser { group: g })
+        ("New thread", "N", Msg.NewThread { workspace: "", driver: "" }), ("New workspace", "", Msg.Name { kind: "workspace" }), ("Open terminal", "J", Msg.TermHere), ("Open Code", "Shift+G", Msg.CodeHere), ("Open browser tab", "T", Msg.AddBrowser { group: g })
         ("Split right", "\\", Msg.SplitHere), ("Close tab", "W", Msg.CloseHere), ("Toggle sidebar", "B", Msg.Rail)
         ("Devices", "", Msg.Show { view: .Devices }), ("Settings", ",", Msg.Show { view: .Settings })
     ] {
         if msg is .Name { .. } && !a.workspace.is_empty() && !a.may_change(a.workspace) { continue }
-        all.push(Found { title: title.clone(), keys: if keys.is_empty() { "" } else { a.keys(keys) }, msg: msg.clone() })
+        all.push(Found { title: title.clone(), keys: if keys.is_empty() { "" } else { a.keys(keys) }, also: if msg is .CodeHere { "toggle changes files diff git commit" } else { "" }, msg: msg.clone() })
     }
     // What is open can be renamed and put away from here too.
     let here = a.areas[a.at].current()
@@ -297,7 +297,7 @@ fn found_mark(mut v: ui.View<Msg>, a: App, msg: Msg) {
         .PickThread { id: thread } | .PickMessage { thread, .. } => driver_mark(match a.world.thread_ix(thread) { .Some(i) => a.world.threads[i].driver.clone(), .None => "" })
         .OpenThing { id } => { if a.world.thing_ix(id) is .Some(i) { draw_thing_mark(mut v, a, "mark", a.world.things[i]); return }; thing_mark("", "") }
         .OpenArchived { id } => match a.gone(id) { .Some(x) => x.mark(), .None => Mark { name: "archive" } }
-        .Pick { .. } => WORKSPACE_MARK, .TermHere => Mark { name: "terminal-window" }, .AddBrowser { .. } => Mark { name: "browser" }, .SplitHere => Mark { name: "square-split-horizontal" }
+        .Pick { .. } => WORKSPACE_MARK, .TermHere => Mark { name: "terminal-window" }, .CodeHere => thing_mark("repo", ""), .AddBrowser { .. } => Mark { name: "browser" }, .SplitHere => Mark { name: "square-split-horizontal" }
         .CloseHere => Mark { name: "x" }, .Rail => Mark { name: "sidebar-simple" }, .Show { view } => Mark { name: if view is .Settings { "gear-six" } else { "desktop-tower" } }
         .Archive { .. } | .DeleteThing { .. } | .DeleteWorkspace { .. } => Mark { name: "archive" }, .Rename { .. } | .RenameThing { .. } | .RenameWorkspace { .. } => Mark { name: "pencil-simple" }
         _ => Mark { name: "plus" }

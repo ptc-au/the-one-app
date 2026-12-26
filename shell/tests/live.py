@@ -11,7 +11,7 @@ SHELL, SIDECAR = (os.path.abspath(p) for p in sys.argv[1:3])
 REPO = pathlib.Path(__file__).resolve().parents[2]
 PART = os.environ.get("PART")
 if not PART:
-    parts = [subprocess.Popen([sys.executable, *sys.argv], env={**os.environ, "PART": p}) for p in ("panes", "work", "tabs", "chat", "long", "manage", "care", "back", "home", "fit", "ask", "habits", "finding", "desk", "finish", "signin", "bench", "rescue", "blood")]
+    parts = [subprocess.Popen([sys.executable, *sys.argv], env={**os.environ, "PART": p}) for p in ("panes", "work", "tabs", "chat", "long", "manage", "care", "back", "home", "fit", "ask", "habits", "finding", "desk", "finish", "signin", "bench", "rescue", "daily", "blood")]
     sys.exit(max([p.wait() for p in parts]))
 SHOTS = sys.argv[3] if len(sys.argv) > 3 else None
 TMP = tempfile.mkdtemp(prefix="one-shell-live-")
@@ -42,6 +42,12 @@ for s in world["threads"]:  # the demo's times say how long ago
         m["at"] = now_ms() - m["at"]
         if m.get("tool", {}).get("ended_at"): m["tool"]["ended_at"] = now_ms() - m["tool"]["ended_at"]
 
+# What the part "daily" adds to a page: a field for a file, a download, and a link to another page.
+DAILY = """<input type=file style="position:absolute;left:100px;top:540px;width:300px;height:40px" onchange="hit('file-'+this.files[0].name)">
+<a href="/plan.zip" style="position:absolute;left:100px;top:600px;width:200px;height:40px;background:#ddd">Get it</a>
+<a href="/t/other" style="position:absolute;left:400px;top:600px;width:200px;height:40px;background:#ddd">Go on</a>
+<script>onpageshow=()=>hit('shown')</script>"""
+revisions = []  # what Core kept of a file, the newest one first
 calls = []  # what a Blood screen asked its Thing
 def screen(green):
     """A Blood screen: a button that counts, and a box that tells its Thing what is in it. Its background is this green."""
@@ -134,13 +140,20 @@ class Core(http.server.BaseHTTPRequestHandler):
             thing = self.path.partition("thing=")[2]
             code = screens[thing]
             return self.reply(200, json.dumps({"ok": True, "thing_id": thing, "hash": hashlib.sha256(code.encode()).hexdigest(), "ui_code": code, "wasm_url": f"/things/{thing}/blood-ui/", "owner_trusted": thing != "claims-app"}).encode())
+        if self.path.startswith("/api/shell/thing/") and self.path.endswith("/history"):
+            return self.reply(200, json.dumps({"ok": True, "revisions": revisions}).encode())
+        if self.path == "/plan.zip":
+            self.send_response(200)
+            for k, v in (("Content-Type", "application/zip"), ("Content-Disposition", "attachment; filename=plan.zip"), ("Content-Length", "2")): self.send_header(k, v)
+            self.end_headers()
+            return self.wfile.write(b"PK")
         if self.path.startswith("/hit?"):
             hits.append(self.path[5:])
             return self.reply(200, b"{}")
         pages.append(self.path.split("?")[0])
         name = self.path.strip("/").split("/")[-1].replace("-", " ").capitalize()
         asks = "<script>onbeforeunload=e=>e.preventDefault()</script>" if name == "Unsaved" else ""
-        self.reply(200, (PAGE % name + asks).encode(), "text/html")
+        self.reply(200, (PAGE % name + asks + (DAILY if name == "Daily" else "")).encode(), "text/html")
 
     def rpc(self, body):
         """What plugins/file does, with the version of a file as its blob."""
@@ -208,6 +221,7 @@ class Core(http.server.BaseHTTPRequestHandler):
             if thing["type"] in ("agents-md", "agent-skill") and list(tomllib.loads(body["toml"])) != ["signed"]: return self.reply(400, json.dumps({"ok": False, "error": "a device of the owner has to sign this"}).encode())
             if body.get("revision", thing["revision"]) != thing["revision"]: return self.reply(409, json.dumps({"ok": False, "error": "Someone else changed this."}).encode())
             thing.update(toml=body["toml"], revision=thing["revision"] + 1)
+        if what == "thing.revert": put(next(t for t in world["things"] if t["id"] == body["id"]), next(r for r in revisions if r["revision"] == body["revision"])["text"])
         if what == "share.set": next(m for m in world["members"] if (m["workspace"], m["name"]) == (body["id"], body["name"]))["role"] = body["role"]
         if what == "share.add": world["members"].append({"workspace": body["id"], "name": body["name"], "kind": "user", "role": body["role"], "inherited": False})
         if what == "share.remove": world["members"][:] = [m for m in world["members"] if (m["workspace"], m["name"]) != (body["id"], body["name"])]
@@ -293,6 +307,17 @@ if PART == "bench":  # a checkout with something to commit and somewhere to push
     (FOLDER / "README.md").write_text("# Demo\n"); (FOLDER / "src/main.ts").write_text("one()\n"); (FOLDER / "src/other.ts").write_text("two()\n")
     git("add", "."); git("commit", "-qm", "one")
     (FOLDER / "src/main.ts").write_text("one()\nmore()\n")
+if PART == "daily":  # one commit here and another one on the remote
+    FOLDER = pathlib.Path(TMP, "code")
+    (FOLDER / "src").mkdir(parents=True)
+    git = lambda *a: subprocess.run(["git", *a], cwd=FOLDER, check=True, capture_output=True, text=True).stdout.strip()
+    git("init", "-qb", "main"); git("config", "user.name", "t"); git("config", "user.email", "t@localhost")
+    git("init", "-q", "--bare", str(pathlib.Path(TMP, "far.git"))); git("remote", "add", "origin", str(pathlib.Path(TMP, "far.git")))
+    (FOLDER / "src/main.ts").write_text("".join(f"line({n})\n" for n in range(1, 301)))
+    git("add", "."); git("commit", "-qm", "one"); git("push", "-qu", "origin", "main")
+    (FOLDER / "theirs.txt").write_text("theirs\n"); git("add", "."); git("commit", "-qm", "theirs"); git("push", "-q")
+    git("reset", "-q", "--hard", "HEAD~1"); git("update-ref", "refs/remotes/origin/main", "HEAD")
+    (FOLDER / "mine.txt").write_text("mine\n"); git("add", "."); git("commit", "-qm", "mine")
 if PART == "rescue":  # three changed files, one of them new
     FOLDER = pathlib.Path(TMP, "code")
     FOLDER.mkdir()
@@ -574,7 +599,7 @@ try:
         time.sleep(2)
         away()
         check("and so does the thread", is_dim(HALF) and is_focused(third) and until(lambda: white(third)))
-        menu_row(1440, 3)  # Close tab, after Reload
+        menu_row(1440, 5)  # Close tab, after Reload, Copy link and Open in external browser
         time.sleep(.5)
         away()
         check("closing a pane's last tab closes the pane", is_focused(HALF) and not line_at(third - 1))
@@ -772,7 +797,7 @@ try:
             x("windowsize", window, w, 900)
             time.sleep(1)
             shot(f"tabs-{w}")
-        menu_row(820, 3)  # Close other tabs
+        menu_row(820, 6)  # Close other tabs
         time.sleep(1)
         away()
         shot("one-tab")
@@ -2319,6 +2344,119 @@ try:
         away()
         shot("split-after-crash")
         check("pressing the message boxes of a split right after a start is safe", back == [True] * 3 and line_at(HALF - 1) and shell.poll() is None, (back, shell.returncode))
+
+    if PART == "daily":
+        said = {s["id"]: s for s in world["threads"]}
+        said["s3"].update(cwd=str(FOLDER), device="linux-box", status="needs-approval", approvals=[{"id": "r1", "tool": "Bash", "input": {"command": "ls"}, "at": now_ms()}],
+                          messages=[{"id": "d1", "role": "user", "kind": "text", "at": now_ms(), "text": "Where is it?", "author_name": "Priya"},
+                                    {"id": "d2", "role": "assistant", "kind": "text", "at": now_ms(), "text": "[It starts here](src/main.ts:250), and nowhere else."},
+                                    {"id": "d3", "role": "assistant", "kind": "tool", "at": now_ms(), "text": "", "tool": {"call_id": "c1", "name": "Bash", "kind": "command", "title": "ls", "status": "running", "ended_at": None, "exit_code": None, "approval": None, "input": {"command": "ls"}, "output": "", "files": []}}])
+        go("s3")
+        time.sleep(3)
+        away()
+        shot("author-and-link")
+
+        # A link to a file opens the code at that line.
+        at = find(BLUE, 300, 60, 1100, 600, 12)
+        check("a link to a file is blue like others", bool(at))
+        if at: click(at[0] + 4, at[1] - 3)
+        time.sleep(2.5)
+        away()
+        shot("file-link")
+        check("and opens the code beside the chat", line_at(HALF - 1) and is_focused(HALF))
+
+        # A push that the remote refuses, a pull, and the push again.
+        click(HALF + 45, 64)
+        time.sleep(1.5)
+        away()
+        PUSH = (1375, 64)
+        click(*PUSH)
+        time.sleep(3)
+        away()
+        shot("push-refused")
+        check("a push that comes too late is refused", git("ls-remote", "origin", "main").split()[0] != git("rev-parse", "HEAD"))
+        check("and there is a button to pull", bool(find(BAD, HALF + 10, 90, 40, 40, 20)))
+        click(1400, 109)
+        check("which gets the other commits", until(lambda: (FOLDER / "theirs.txt").exists() and (FOLDER / "mine.txt").exists(), 8), git("log", "--oneline"))
+        time.sleep(2)
+        away()
+        shot("pulled")
+        click(*PUSH)
+        check("and then the push goes through", until(lambda: git("ls-remote", "origin", "main").split()[0] == git("rev-parse", "HEAD"), 8), git("log", "--oneline"))
+        key("ctrl+w")
+
+        # What was decided stays in the chat.
+        click(1154, 763)
+        check("Allow answers the request", until(lambda: len(sent("thread.approve")) == 1, 4), sent("thread.approve"))
+        said["s3"]["messages"][2]["tool"].update(status="ok", ended_at=now_ms(), exit_code=0, approval="allowed")  # as Core tells it
+        time.sleep(3)
+        away()
+        shot("allowed")
+
+        # A long list of models has a search.
+        for agent in next(v for v in world.values() if isinstance(v, list) and v and "driver" in v[0] and "models" in v[0]):
+            if agent["driver"] == "opencode": agent["models"] = [{"id": f"m{n}", "title": f"Model {n}", "efforts": []} for n in range(1, 15)]
+        time.sleep(3)
+        click(570, TOOLS)
+        time.sleep(.5)
+        shot("models")
+        type_text("model 13")
+        time.sleep(.3)
+        shot("models-found")
+        key("Return")
+        check("the search in the models finds one", until(lambda: [a.get("model") for a in sent("thread.set")] == ["m13"], 4), sent("thread.set"))
+
+        # A page asks for a file, offers a download, and goes back with a key.
+        outside = tempfile.TemporaryDirectory(prefix="one-receipt-")  # the browser gives no page what is in the app's own folder
+        pathlib.Path(outside.name, "receipt.txt").write_text("4.50")
+        key("ctrl+t")
+        type_text("/t/daily", enter=True)
+        check("the page is there", until(lambda: "shown" in hits, 15), hits)
+        time.sleep(1.5)
+        click(HALF + 150, SITE_Y + 560)
+        time.sleep(2.5)
+        shot("page-asks-for-file")
+        type_text(f"{outside.name}/receipt.txt", enter=True)
+        time.sleep(.5)
+        shot("page-file-typed")
+        check("a page gets the file it asked for", until(lambda: "file-receipt.txt" in hits, 8), hits)
+        click(HALF + 200, SITE_Y + 620)
+        time.sleep(1.5)
+        away()
+        shot("download")
+        click(HALF + 500, SITE_Y + 620)
+        check("a link goes on", until(lambda: "/t/other" in pages, 6), pages)
+        time.sleep(1.5)
+        before = hits.count("shown")
+        key("alt+Left")
+        check("Alt+Left goes back", until(lambda: hits.count("shown") > before, 6), hits)
+        time.sleep(1)
+        click(1440 - 23, 22)
+        time.sleep(.5)
+        shot("page-menu")
+        key("Escape")
+
+        # An older revision of a file comes back.
+        revisions[:] = [{"revision": 3, "updated_at": now_ms() - 60000, "actor": "Andre", "size": 39, "text": files["notes"]}, {"revision": 2, "updated_at": now_ms() - 7200000, "actor": "Claude", "size": 24, "text": "# Leave ideas\n\n- Byron Bay"}]
+        put(next(t for t in world["things"] if t["id"] == "notes"), files["notes"])
+        go("notes")
+        time.sleep(3)
+        away()
+        click(1251, 63)
+        time.sleep(1.5)
+        shot("history")
+        click(362, 276)
+        time.sleep(.5)
+        shot("history-older")
+        click(1085, 702)
+        check("Restore asks Core for the older revision", until(lambda: [a["revision"] for a in sent("thing.revert")] == [2], 4), sent("thing.revert"))
+        time.sleep(1.5)
+        away()
+        shot("restored")
+        key("ctrl+End")
+        type_text(" in May")
+        key("ctrl+s")
+        check("and the file has its text again", until(lambda: files["notes"] == "# Leave ideas\n\n- Byron Bay in May", 5), files["notes"])
 
     if PART == "blood":
         def programs(): return subprocess.run(["pgrep", "-f", f"^{TMP}/blood-ui-cache/.*/pane "], capture_output=True, text=True).stdout.split()

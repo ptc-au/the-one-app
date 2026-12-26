@@ -215,24 +215,16 @@ fn hex_of(c: u8) -> Option<u8> { if c >= '0' && c <= '9' { .Some(c - '0') } else
 
 /// Asks for a file, or for the picture that was copied. A window to pick one in can stay open for long, so this has a task
 /// of its own.
-pub enum PickAsk { File { thread: str }, Picture { thread: str, to: str } }
-/// `none` is when this computer has no window to pick a file in.
-pub struct Picked { thread: str, paths: Vec<str> = [], none: bool = false }
+pub enum PickAsk { File { thread: str }, Picture { thread: str, to: str }, Page { key: u64, at: str } }
+/// `none` is when this computer has no window to pick a file in. `page` is the web tab that asked, and the field it did that with.
+pub struct Picked { thread: str, page: Option<(u64, str)> = .None, paths: Vec<str> = [], none: bool = false }
 
 pub fn pick_loop(asks: std.sync.Channel<PickAsk>, answers: std.sync.Channel<Picked>) needs { std.sys.Process, std.sys.Fs } {
     loop {
         let ask = try { asks.recv()? } catch { _ => return }
         let got = match move ask {
-            .File { thread } => {
-                let out = Picked { thread: thread.clone(), none: true }
-                let ways: Vec<Vec<str>> = [["zenity", "--file-selection", "--multiple", "--separator=\n", "--title=Attach a file"], ["kdialog", "--getopenfilename", "--multiple", "--separate-output"]]
-                for args in ways {
-                    let (code, bytes) = said_by(args, 600_000_000_000)
-                    // 127 is when there is no such program. Anything else but 0 is a person who changed their mind.
-                    if code != 127 { out = Picked { thread: thread.clone(), paths: if code == 0 { [p.clone() for p in std.text.from_utf8_lossy(bytes.view_of()).trim().split("\n")] } else { [] } }; break }
-                }
-                out
-            }
+            .File { thread } => { let got = pick_files("Attach a file"); Picked { thread, ..got } }
+            .Page { key, at } => { let got = pick_files("Choose a file"); Picked { page: .Some((key, at)), ..got } }
             .Picture { thread, to } => {
                 let out = Picked { thread: thread.clone() }
                 let ways: Vec<Vec<str>> = [["wl-paste", "--type", "image/png"], ["xclip", "-selection", "clipboard", "-target", "image/png", "-out"]]
@@ -245,6 +237,16 @@ pub fn pick_loop(asks: std.sync.Channel<PickAsk>, answers: std.sync.Channel<Pick
         }
         match answers.try_send(move got) { _ => () }
     }
+}
+/// Opens the window of this desktop to pick files in.
+fn pick_files(title: str) -> Picked needs { std.sys.Process } {
+    let ways: Vec<Vec<str>> = [["zenity", "--file-selection", "--multiple", "--separator=\n", "--title=$title"], ["kdialog", "--title", title.clone(), "--getopenfilename", "--multiple", "--separate-output"]]
+    for args in ways {
+        let (code, bytes) = said_by(args, 600_000_000_000)
+        // 127 is when there is no such program. Anything else but 0 is a person who changed their mind.
+        if code != 127 { return Picked { thread: "", paths: if code == 0 { [p.clone() for p in std.text.from_utf8_lossy(bytes.view_of()).trim().split("\n")] } else { [] } } }
+    }
+    Picked { thread: "", none: true }
 }
 /// What a program ended with, and what it said.
 fn said_by(args: Vec<str>, ns: u64) -> (u8, Vec<u8>) needs { std.sys.Process } {
@@ -445,12 +447,12 @@ pub fn draw_mentions(a: App, mut v: ui.View<Msg>) {
 /// Where a file is, typed in by hand, on a computer without a window to pick one in.
 pub fn draw_attach(a: App, mut v: ui.View<Msg>, x: Attaching) {
     dialog(mut v, a, "attaching", 420.0, .AttachStop, .AttachDone) { mut v, w =>
-        prose(mut v, "t", "Attach a file", w, 15.0, SANS_SEMIBOLD)
+        prose(mut v, "t", if x.page is .Some(_) { "Choose a file for this page" } else { "Attach a file" }, w, 15.0, SANS_SEMIBOLD)
         dialog_field(mut v, "name", "Where it is, such as ~/Pictures/plan.png", x.path, .AttachDone, .AttachStop) { move text => Msg.AttachText { text } }
         if !x.problem.is_empty() { prose(mut v, "p", x.problem, w, 13.0, SANS, BAD) }
         dialog_end(mut v) { mut v => {
             button(mut v, "no", "Cancel", .Plain, .AttachStop)
-            button(mut v, "yes", "Attach", .Main, .AttachDone)
+            button(mut v, "yes", if x.page is .Some(_) { "Choose" } else { "Attach" }, .Main, .AttachDone)
         } }
     }
 }

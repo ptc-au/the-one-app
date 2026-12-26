@@ -1,0 +1,64 @@
+namespace one.core.server
+
+// A document's versions, and who may see them and go back to one.
+
+priv fn versions(token: str, id: str) -> Vec<std.json.Value> needs { http.App } { list_in(get("/api/shell/thing/${id}/history", token).json, "revisions") }
+
+/// Saves `said` in a text file the way its editor does.
+priv fn write_text(token: str, id: str, said: str) -> bool needs { http.App } {
+    let revision = int_at(find(snap(token), "things", "id", id), "revision") ?? 0
+    post("/api/rpc", token, "{\"tool\":\"file_write\",\"thing_id\":${quoted(id)},\"input\":{\"text\":${quoted(said)},\"revision\":${revision}}}").status == 200
+}
+
+test "a document's versions are listed, and an editor can go back to one without losing the rest" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let ptc = id_of(find(snap(owner), "workspaces", "name", "ptc"))
+                let family = id_of(find(snap(owner), "workspaces", "name", "family"))
+                let (ed, vi, out) = (join(owner, ptc, "editor", "ed@example.com"), join(owner, ptc, "viewer", "vi@example.com"), join(owner, family, "admin", "out@example.com"))
+                let doc = make(owner, ptc, "file", "Plan.md", "blob = \"\"\nsize = 0\nmime = \"text/markdown\"\n")
+                assert write_text(owner, doc, "one") && write_text(ed, doc, "two ü") && write_text(owner, doc, "three")
+
+                let all = versions(vi, doc)
+                assert [text_or(r, "text", "?") for r in all] == ["three", "two ü", "one", ""]
+                assert [text_or(r, "actor", "") for r in all][1] == "ed" && int_at(all[1], "size") == .Some(6) && (int_at(all[1], "updated_at") ?? 0) > 0
+                let two = int_at(all[1], "revision") ?? 0
+                assert two > (int_at(all[2], "revision") ?? 0) && two < (int_at(all[0], "revision") ?? 0)
+
+                // Who can only read sees them and changes nothing. Nobody else learns that it exists.
+                assert act(vi, "thing.revert", doc, "\"revision\":${two}").status == 403
+                assert get("/api/shell/thing/${doc}/history", out).status == 404 && act(out, "thing.revert", doc, "\"revision\":${two}").status == 404
+                assert get("/api/shell/thing/${doc}/history", "").status == 401
+                for bad in ["\"revision\":999", "\"revision\":-1"] { assert act(ed, "thing.revert", doc, bad).status == 404 }
+                for bad in ["", "\"revision\":\"two\""] { assert act(ed, "thing.revert", doc, bad).status == 400 }
+                assert versions(owner, doc).len() == 4
+
+                let back = act(ed, "thing.revert", doc, "\"revision\":${two}")
+                let now = versions(vi, doc)
+                assert back.status == 200 && bool_at(back.json, "ok") == .Some(true) && int_at(back.json, "revision") == int_at(now[0], "revision")
+                assert [text_or(r, "text", "?") for r in now] == ["two ü", "three", "two ü", "one", ""] && text_at(now[0], "actor") == .Some("ed")
+                // The file's own plugin reads it too, and goes on from there.
+                assert use(vi, "file_read", doc, "{}").text.contains("two ü") && write_text(ed, doc, "four")
+                assert text_at(versions(vi, doc)[0], "text") == .Some("four")
+
+                // A hash that someone only wrote in the settings shows nothing of the file it's from.
+                let hash = text_or(find(snap(owner), "things", "id", doc), "blob", "")
+                assert hash.len() == 64
+                let bait = make(out, family, "file", "mine.txt", "blob = \"${hash}\"\nsize = 4\nmime = \"text/plain\"\n")
+                assert text_at(versions(out, bait)[0], "text") == .Some("")
+
+                // A long text only has its size, and only the last ones come.
+                assert write_text(owner, doc, std.text.join(["0123456789abcdef" for _ in 0u64..16_385u64], ""))
+                assert int_at(versions(vi, doc)[0], "size") == .Some(262_160) && text_at(versions(vi, doc)[0], "text") == .Some("")
+                for i in 0u64..30u64 { assert write_text(owner, doc, "v${i}") }
+                assert versions(vi, doc).len() == 30 && text_at(versions(vi, doc)[0], "text") == .Some("v29")
+            }
+        }
+    }
+}

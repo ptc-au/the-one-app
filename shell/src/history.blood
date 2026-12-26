@@ -1,0 +1,136 @@
+/// The older revisions of a file: a list of them, the text of one, and a way back to it.
+namespace one.shell
+
+/// `at` is when it was saved, and `actor` who did that. Empty when Core doesn't say.
+pub struct Revision { n: u64, at: u64, actor: str, size: u64, text: str }
+/// The newest one is first. `at` is the one that shows, and `asked` whether going back to it is on its way.
+pub struct History { thing: str, rows: Vec<Revision> = [], at: u64 = 0, ready: bool = false, asked: bool = false, problem: str = "" }
+
+/// Reads what Core says about the revisions of a file. Nothing when it makes no sense.
+pub fn read_history(text: str) -> Option<Vec<Revision>> {
+    let v = try { std.json.Value.parse(text)? } catch { _ => return .None }
+    if v.get_first_view("revisions") is .None { return .None }
+    let rows = each(v, "revisions", |r| Revision { n: count_at(r, "revision"), at: count_at(r, "updated_at"), actor: text_at(r, "actor"), size: count_at(r, "size"), text: text_at(r, "text") })
+    // Some times are in seconds.
+    for r in mut rows { if r.at < 100_000_000_000 { r.at *= 1000 } }
+    rows.sort_by({ x, y => y.n.cmp(x.n) })
+    .Some(move rows)
+}
+
+fn App.show_history(mut a: App, thing: str) {
+    a.menu = .None
+    a.history = .Some(History { thing: thing.clone() })
+    a.todo.push(.History { thing: thing.clone() })
+}
+
+pub fn App.history_here(mut a: App, thing: str, status: u64, text: str) {
+    let .Some(h) = a.history.clone() else { return }
+    if h.thing != thing { return }
+    let rows = if status >= 200 && status < 300 { read_history(text) } else { Option<Vec<Revision>>.None }
+    a.history = .Some(match rows { .Some(all) => History { rows: all.clone(), ready: true, ..h }, .None => History { ready: true, problem: refusal(status, text), ..h } })
+}
+
+/// Whether the person can go back to the revision that shows. The first one is what the file is now.
+fn App.can_go_back(a: App, h: History) -> bool { h.at > 0 && h.at < h.rows.len() && !h.asked && a.may_change(h.thing) }
+
+fn App.restore_revision(mut a: App) {
+    let .Some(h) = a.history.clone() else { return }
+    if !a.can_go_back(h) { return }
+    a.history = .Some(History { asked: true, problem: "", ..h.clone() })
+    a.core("thing.revert", h.thing, ",\"revision\":${h.rows[h.at].n}")
+}
+
+/// Core went back to an older revision, or says why not. What was typed since then isn't lost: the person gets both texts.
+fn App.reverted(mut a: App, thing: str, problem: str) {
+    let h = a.history.clone() ?? History { thing: "" }
+    if !problem.is_empty() {
+        if h.thing == thing { a.history = .Some(History { asked: false, problem: problem.clone(), ..h }) } else { a.notice = problem.clone() }
+        return
+    }
+    if h.thing == thing && h.at < h.rows.len() { a.say_done("Restored revision ${h.rows[h.at].n}"); a.history = .None; a.wants_keys = true } else { a.say_done("Restored") }
+    if a.unit_ix(thing) is .Some(u) { a.units[u].asked = false }
+    a.read_file(thing)
+}
+
+const HISTORY_W: f32 = 840.0
+const HISTORY_LIST: f32 = 220.0
+const REVISION_H: f32 = 46.0
+const HISTORY_LINE: f32 = 18.0
+fn history_card() -> ui.Id { ui.key("root").child("history").child("mid").child("card").child("both") }
+pub fn history_rows() -> ui.Id { history_card().child("list").child("rows") }
+pub fn history_text(at: u64) -> ui.Id { history_card().child("shown").child("text-$at") }
+
+/// Who saved it, and how big it was.
+fn Revision.about(r: Revision) -> str { std.text.join([x.clone() for x in [r.actor.clone(), size_word(r.size)] if !x.is_empty()], " · ") }
+fn Revision.when(r: Revision, now: u64) -> str { let s = ago(now, r.at); if s.is_empty() || s == "now" { s } else { "$s ago" } }
+
+fn draw_history(a: App, mut v: ui.View<Msg>, h: History) {
+    dialog(mut v, a, "history", HISTORY_W, .HistoryOff, .HistoryOff) { mut v, w =>
+        let name = match a.world.thing_ix(h.thing) { .Some(i) => a.world.things[i].name.clone(), .None => "" }
+        line(mut v, "t", if name.is_empty() { "History" } else { "History of $name" }, w, T1, 15.0, SANS_SEMIBOLD)
+        let tall = std.num.clamp(a.h - 220.0, 120.0, 460.0)
+        // In a narrow window the list goes over the text.
+        let beside = w >= 480.0
+        let box = ui.Box { w: .Fill, h: px(tall), gap: 12.0 }
+        if h.rows.is_empty() { v.col("none", ui.Box { w: .Fill, h: px(tall), align: .Center, justify: .Center }) { mut v => say(mut v, "t", if !h.ready { "Loading" } else if h.problem.is_empty() { "No revisions yet" } else { "" }, T2) } } else {
+            let both = if beside { v.open_row("both", box) } else { v.open_col("both", box) }
+            v.stack("list", ui.Box { w: if beside { px(HISTORY_LIST) } else { .Fill }, h: if beside { .Fill } else { px(std.num.min(tall * 0.4, REVISION_H * h.rows.len().to_f32())) } }) { mut v =>
+                v.scroll("rows", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    for i in 0..h.rows.len() { revision_row(a, mut v, h, i, if beside { HISTORY_LIST } else { w }) }
+                }
+                bar_of(mut v, a, "rows")
+            }
+            let back = v.style(ui.Style { radius: 10.0, bg: .Some(tone(DEEP)) })
+            v.stack("shown", ui.Box { style: back, w: .Fill, h: .Fill }) { mut v => revision_text(a, mut v, h, if beside { w - HISTORY_LIST - 12.0 } else { w }, tall) }
+            v.end(move both)
+        }
+        if !h.problem.is_empty() { prose(mut v, "p", h.problem, w, 13.0, SANS, BAD) }
+        dialog_end(mut v) { mut v =>
+            button(mut v, "no", "Close", .Plain, .HistoryOff)
+            if h.at < h.rows.len() && h.at > 0 && a.may_change(h.thing) { button(mut v, "yes", if h.asked { "Restoring" } else { "Restore" }, .Main, .HistoryRestore) }
+        }
+    }
+}
+
+fn revision_row(a: App, mut v: ui.View<Msg>, h: History, i: u64, w: f32) {
+    let r = h.rows[i]
+    let on = i == h.at
+    press(mut v, "r-${r.n}", "Revision ${r.n}", ui.Style { radius: 8.0, bg: if on { .Some(tone(SEL)) } else { .None }, hover_bg: .Some(tone(if on { SEL } else { HOVER })) }, ui.Box { w: .Fill, h: px(REVISION_H), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }, on, .Some(.HistoryPick { i })) { mut v =>
+        v.col("c", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+            v.row("a", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                say(mut v, "n", "Revision ${r.n}")
+                v.space()
+                say(mut v, "at", if i == 0 { "Current" } else { r.when(a.now) }, T2, 12.0)
+            }
+            line(mut v, "b", r.about(), w - 24.0, T2, 11.5)
+        }
+    }
+}
+
+/// The text of the revision that shows. Only the lines near the view are drawn.
+fn revision_text(a: App, mut v: ui.View<Msg>, h: History, w: f32, tall: f32) {
+    let text = h.rows[h.at].text.replace("\t", "    ").replace("\r", "")
+    if text.trim().is_empty() { v.col("none", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => say(mut v, "t", if h.rows[h.at].size == 0 { "Empty" } else { "This revision can't be shown here" }, T2) }; return }
+    let rows = wrap(a.widths, text, std.num.max(w - 28.0, 40.0), 13.0, SANS)
+    let top = match a.scroll_at(history_text(h.at)) { .Some(x) => x.top, .None => 0.0 }
+    let from = std.num.min((std.num.max(top - 200.0, 0.0) / HISTORY_LINE).to_u64(), rows.len())
+    let to = std.num.min(((top + tall + 400.0) / HISTORY_LINE).to_u64() + 1, rows.len())
+    v.scroll("text-${h.at}", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(14.0, 10.0) }) { mut v =>
+        v.col("in", ui.Box { w: .Fill, h: px(rows.len().to_f32() * HISTORY_LINE) }) { mut v =>
+            v.describe(0u8, "Text of revision ${h.rows[h.at].n}")
+            v.spacer("above", px(1.0), px(from.to_f32() * HISTORY_LINE))
+            for n in from..to { v.row_ix(n, ui.Box { w: .Fill, h: px(HISTORY_LINE), align: .Center }) { mut v => say(mut v, "t", text[rows[n].0..rows[n].1].trim_end(), T1, 13.0) } }
+        }
+    }
+    bar_of(mut v, a, "text-${h.at}")
+}
+
+/// The revisions that the demo makes up.
+pub fn demo_history(now: u64) -> str {
+    let rows: Vec<str> = []
+    let texts = ["# Leave ideas\n\n- Byron Bay in March\n- Tasmania, with the ferry\n- A week at home", "# Leave ideas\n\n- Byron Bay in March\n- Tasmania", "- Byron Bay?"]
+    let whens: Vec<u64> = [2 * 60_000, 3 * 3_600_000, 4 * 86_400_000]
+    let actors = ["Andre", "Claude", "Andre"]
+    for i in 0..texts.len() { rows.push("{\"revision\":${texts.len() - i},\"updated_at\":${std.u64.saturating_sub(now, whens[i])},\"actor\":${quoted(actors[i])},\"size\":${texts[i].len()},\"text\":${quoted(texts[i])}}") }
+    "{\"ok\":true,\"revisions\":${list_of(rows)}}"
+}

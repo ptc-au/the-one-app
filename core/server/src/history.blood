@@ -1,0 +1,62 @@
+namespace one.core.server
+
+// What a Thing was before. The store keeps every revision, so going back to one never loses the others.
+
+/// The most revisions people get at once, and the longest text of one.
+priv const MAX_REVISIONS: u64 = 30
+priv const MAX_REVISION_TEXT: u64 = 262_144
+
+/// `GET /api/shell/thing/<id>/history`: a Thing's last revisions, newest first, for whoever can read it. `text` is what a
+/// text file said then, and `""` for anything else and for a long one.
+pub fn Core.thing_history(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
+    let who = c.signed_in(req)?
+    let n = c.need(who.caller, req.param(0) ?? "", .Viewer)?
+    if n.config_thing.is_empty() { return json_ok("{\"ok\":true,\"revisions\":[]}") }
+    let past = try { c.store.list_history(n.config_thing)? } catch { e => fail store_fault(e) }
+    past.truncate(MAX_REVISIONS)
+    let out: Vec<str> = []
+    for r in past {
+        let (size, said) = c.revision_text(n, config_of(r.config_toml, r.data_json))?
+        out.push("{\"revision\":${r.revision},\"updated_at\":${r.created_at},\"actor\":${quoted(c.actor_name(r.changed_by))},\"size\":${size},\"text\":${quoted(said)}}")
+    }
+    json_ok("{\"ok\":true,\"revisions\":${json_list(out)}}").with_header("Cache-Control", "no-store")
+}
+
+/// How many bytes a Thing with this config holds, and what they say if that's a text to show.
+priv fn Core.revision_text(mut c: Core, n: Node, config: std.json.Value) -> (u64, str) needs { Base } fails { Fault } {
+    // What these hold is for nobody to read here.
+    if n.type_id == one.core.store.SERVER_ENCRYPTED || n.type_id == one.core.store.E2E_ENCRYPTED { return (0, "") }
+    for m in members(config) {
+        let .Some(hash) = m.value.as_str() else { continue }
+        // Anyone who can edit the Thing can put any hash in its settings, so only what it was really given counts.
+        if c.rows("SELECT 1 FROM thing_blobs WHERE thing_id = ? AND hash = ? LIMIT 1", [text(n.id), text(hash)])?.is_empty() { continue }
+        let size = try { c.store.blob_size(hash)? } catch { _ => continue }
+        if size > MAX_REVISION_TEXT || !is_text_type(text_or(config, "mime", "")) { return (size, "") }
+        let bytes = try { c.store.get_blob(hash)? } catch { _ => return (size, "") }
+        return (size, std.bytes.to_str(bytes) catch { _ => "" })
+    }
+    let said = text_or(config, "text", "")
+    (said.len(), if said.len() > MAX_REVISION_TEXT { "" } else { said })
+}
+
+/// What people call whoever made a change.
+priv fn Core.actor_name(mut c: Core, user_id: str) -> str needs { std.sys.Fs } {
+    if user_id.is_empty() { return "the One App" }
+    try { c.store.get_user(user_id)?.name.clone() } catch { _ => user_id.clone() }
+}
+
+/// `thing.revert` with `{ revision }`: saves what a Thing was in that revision once more, as its newest one, and gives its
+/// number. It takes the same rights as any other change, and passes the same checks.
+pub fn Core.revert_thing(mut c: Core, caller: one.core.world.Caller, id: str, body: std.json.Value) -> i64 needs { Base } fails { Fault } {
+    let wanted = int_at(body, "revision") ?? fail bad_request("'revision' must be a number")
+    let n = c.need_to_change(caller, id)?
+    if n.config_thing.is_empty() { fail bad_request("'${n.title}' has no versions") }
+    let past = try { c.store.list_history(n.config_thing)? } catch { e => fail store_fault(e) }
+    let at = past.find_index({ r => r.revision == wanted }) ?? fail not_found("'${n.title}' has no revision ${wanted}")
+    let (now, then) = (n.config(), config_of(past[at].config_toml, past[at].data_json))
+    let changed = [m.key.clone() for m in members(then) if raw_at(now, m.key, "") != m.value.encode()]
+    for m in members(now) { if then.get_first_view(m.key) is .None { changed.push(m.key.clone()) } }
+    c.save_config(caller, n, past[at].config_toml, past[at].data_json, .None, changed)?
+    c.audit(caller, "thing.revert", id)?
+    try { c.store.get_thing(n.config_thing)?.revision } catch { e => fail store_fault(e) }
+}

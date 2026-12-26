@@ -17,7 +17,7 @@ test "a connect code signs in once on a sign-in of its own, and a sign-out ends 
                 assert made.status == 200 && bool_at(made.json, "ok") == .Some(true) && int_at(made.json, "expires_in") == .Some(600) && code.len() == 32
                 let link = text_or(made.json, "signin_link", "")
                 assert link.ends_with("/signin?code=${code}") && link.starts_with("http")
-                assert text_or(made.json, "device_command", "") == "one device --server ${link.split("/signin")[0]} --code ${code}"
+                assert text_or(made.json, "device_command", "") == "one device --server ${link.split("/signin")[0]} --code ${code} --allow-shell-prompts"
                 // Only its hash is kept.
                 assert app.with_core(|mut c: Core| -> bool { c.rows("SELECT 1 FROM sign_in_codes WHERE code_hash = ?", [text(code)])?.is_empty() })?
 

@@ -183,6 +183,55 @@ test "a prompt and a Stop run at once while a helper takes three seconds" {
     }
 }
 
+test "a device of a server elsewhere runs prompts from the Shell once it's started with --allow-shell-prompts" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, one.core.crypto.Sodium, FileModes } {
+        one.core.crypto.init()?
+        for allows in [true, false] {
+            let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let root = tmp.path()
+            let (dir, helpers) = ("${root}/device", "${root}/helpers")
+            sh(root, "mkdir project helpers; cat > claude <<'END'\n${SLOW_CLAUDE.replace("read -r setup\n", "read -r setup\ntouch started\n")}END\ncat > helpers/slow <<'END'\n${SLOW_HELPER.replace("sleep 3", "sleep 1")}END\nchmod 755 claude helpers/slow")?
+            let d = Device.open(dir, helpers)?
+            save(dir, POLICY_FILE, PolicyFile { roots: [d.policy.worktree_dir.clone(), "${root}/project"], programs: [one.core.device_link.AllowedProgram { name: "claude", path: "${root}/claude" }] })?
+            let _ = sign_helpers(helpers, d.keys, d.trust.owner_pub_key)?
+            let call = from_core(d, "{\"type\":\"request\",\"request_id\":\"r1\",\"op\":\"device.native.call\",\"args\":{\"helper\":\"slow\",\"method\":\"list\"},\"user_id\":\"kim\"}")?
+            let prompt = core_prompt(d, "s", 1, 1, "Count")?.encode()
+            // The answer to the helper's call ends the run, so it goes last.
+            std.sys.Fs.write("${root}/helper", std.bytes.of_str(prompt))?
+            std.sys.Fs.write("${root}/prompt", std.bytes.of_str(std.json.encode(call)))?
+            let ended = provide { Script(root), std.sys.Stdio.Capture } {
+                try run_device(DaemonConfig { dir: dir.clone(), helpers_dir: helpers.clone(), server: "https://one.example.com", name: "Box", once: false, allow_shell_prompts: allows })
+            }
+            assert ended is .Err(Failure { message }) && message == "over"
+            assert std.sys.Fs.exists("${root}/project/started")? == allows
+            assert std.sys.Fs.read_text("${root}/events")?.contains("--allow-shell-prompts") == !allows
+        }
+    }
+}
+
+test "OpenCode's models are there before it ever ran" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, one.core.crypto.Sodium } { provide { std.sys.Stdio.Capture } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        sh(tmp.path(), "printf '#!/bin/sh\ntest \"$$1\" = models && printf \"go/m-1\\nzen/pickle\\n\"\n' > opencode; chmod 755 opencode")?
+        let d = Device.open("${tmp.path()}/device", "")?
+        d.policy.programs = [one.core.device_link.AllowedProgram { name: "opencode", path: "${tmp.path()}/opencode" }]
+        let w = Work.new()
+        defer Work.stop(move w)
+        w.is_catalog_sent = true
+        w.ask_opencode(d)
+        for _ in 0u64..500u64 { if w.listing.is_empty() { break }; w.take_opencode_models(d); std.sys.Clock.sleep(std.time.millis(10)) }
+        assert !w.is_catalog_sent
+        let row = items_at(parse_json("{\"rows\":${w.catalog_json(d)}}", "catalog")?, "rows")[3].clone()
+        assert text_at(row, "driver") == "opencode" && [text_at(m, "id") for m in items_at(row, "models")] == ["", "go/m-1", "zen/pickle"]
+        // What it said of a model in a conversation is worth more than its bare id.
+        assert listed_models("go/m-1\nzen/new\n\nsome words / here\n", "[{\"id\":\"go/m-1\",\"title\":\"M One\",\"efforts\":[\"high\"]},{\"id\":\"old/m\",\"title\":\"Old\",\"efforts\":[]}]") == "[{\"id\":\"go/m-1\",\"title\":\"M One\",\"efforts\":[\"high\"]},{\"id\":\"zen/new\",\"title\":\"zen/new\",\"efforts\":[]}]"
+        assert known_models(d)?.len() == 1
+    } }
+}
+
 /// Takes only an answer to a signer.
 layer SignerReply: Api {
     fn send(method: http.Method, path: str, body: str) -> Reply fails { Failure } {

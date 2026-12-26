@@ -138,7 +138,7 @@ test "a new device lets threads work in the home folder, but not where keys are"
             let got = try d.in_folder(path)
             assert got is .Err(Failure { message }) && message.contains("keys or sign-ins")
         }
-        for (path, why) in [("${home}/nope", "there is no folder"), ("${home}/file", "isn't a folder"), ("project", "isn't a full path"), ("", "isn't a full path"), ("${home}/project/out", "policy.json"), ("${tmp.path()}/outside", "policy.json")] {
+        for (path, why) in [("${home}/nope", "there is no folder"), ("${home}/file", "isn't a folder"), ("project", "isn't a full path"), ("", "isn't a full path"), ("${home}/project/out", "isn't allowed on this computer yet"), ("${tmp.path()}/outside", "isn't allowed on this computer yet")] {
             assert (try d.in_folder(path)) is .Err(Failure { message }) && message.contains(why)
         }
         assert d.full_folder("~/project") == "${home}/project" && d.full_folder("~") == home && d.full_folder("/w~/a") == "/w~/a"
@@ -155,7 +155,7 @@ test "a new device lets threads work in the home folder, but not where keys are"
             own.home = home.clone()
             let _ = own.in_folder("${tmp.path()}/outside")?
             let _ = own.in_folder("${home}/.ssh")?
-            assert (try own.in_folder("${home}/project")) is .Err(Failure { message }) && message.contains("policy.json")
+            assert (try own.in_folder("${home}/project")) is .Err(Failure { message }) && message == NOT_ALLOWED_YET
         }
     }
 }
@@ -487,6 +487,36 @@ test "a helper's approval that wakes nobody leaves the thread idle" {
     }
 }
 
+test "a device that was killed ends its agents before it says that they're gone" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.server.IconSite.None, one.core.crypto.Sodium } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_server(tmp.path())?
+        defer one.core.server.AppServer.close(move app)
+        provide { one.core.server.Services(move app.share_core()) } {
+            provide { one.core.server.Routes(move app.share_core()) } {
+                provide { LocalApi(std.sys.Fs.read_text("${tmp.path()}/data/owner.token")?.trim()), std.sys.Stdio.Capture } {
+                    let b = bench(tmp.path(), COUNTING_CLAUDE, "")?
+                    // What a killed device leaves: a thread that's at work, and processes that no device holds any more. One
+                    // of another device's stays.
+                    let s = ThreadLog.open(b.d, b.thread)?
+                    s.is_running = true
+                    s.keep(b.d)?
+                    sh(b.root, "ONE_AGENT_THREAD=${thread_mark(b.d, b.thread)} setsid sleep 300 > /dev/null 2>&1 & echo $$! > project/child
+                        ONE_AGENT_THREAD=other.${b.thread} setsid sleep 300 > /dev/null 2>&1 & echo $$! > project/other")?
+                    sh(b.root, "kill -0 $$(cat project/child) && kill -0 $$(cat project/other)")?
+                    recover_threads(b.d)?
+                    assert !child_runs(b)?
+                    sh(b.root, "kill $$(cat project/other)")?
+                    let after = ThreadLog.open(b.d, b.thread)?
+                    assert !after.is_running && last_frame(after).contains("stopped before")
+                }
+            }
+        }
+    }
+}
+
 /// Leaves the thread open on the server, as a helper's approval once did, though this device thinks it's over.
 priv fn Bench.leave_open(b: Bench) needs { Api, Hands, std.test.Asserts } fails { Failure } {
     let s = ThreadLog.open(b.d, b.thread)?
@@ -574,7 +604,7 @@ priv fn Bench.asks(b: Bench, mut w: Work, approved: bool, always: bool) needs { 
     assert w.turn_of(b.thread) is .None
 }
 
-test "a tool that is always allowed stays so in its thread, until Stop, another mode or a restart" {
+test "a tool that is always allowed stays so in its thread, also after a restart, until Stop or another mode" {
     provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.server.IconSite.None, one.core.crypto.Sodium } {
         one.core.crypto.init()?
         let tmp = std.r#test.TempDir.with_prefix("one-cli")?
@@ -606,10 +636,24 @@ test "a tool that is always allowed stays so in its thread, until Stop, another 
                     b.asks(mut w, true, true)?
                     assert Api.send(.Patch, "/api/things/${b.thread}", "{\"toml\":${quoted("${settings}options = { mode = \"default\" }\n")}}")?.is_ok()
                     b.asks(mut w, true, true)?
-                    // A restart starts with a new `Work`.
+
+                    // A restart starts with a new `Work`, and only has the file.
                     let next = Work.new()
                     defer Work.stop(move next)
-                    b.asks(mut next, true, false)?
+                    recover_threads(b.d)?
+                    let asked_before = std.json.encode(ThreadLog.open(b.d, b.thread)?).split("approval_request").len()
+                    b.ask(mut next, "Once more")?
+                    let after = b.until(mut next, { s => !s.is_running })?
+                    assert std.json.encode(after).split("approval_request").len() == asked_before
+                    // Stop counts right after a restart too, and so does another agent.
+                    let _ = next.run(b.d, .ThreadInterrupt { thread_id: b.thread.clone() })?
+                    assert ThreadLog.open(b.d, b.thread)?.allowed is .None
+                    b.asks(mut next, true, true)?
+                    let s = ThreadLog.open(b.d, b.thread)?
+                    s.forget_allowed_unless("claude-code", .Some("default"))
+                    assert s.allowed is .Some(_)
+                    s.forget_allowed_unless("codex", .Some("default"))
+                    assert s.allowed is .None
                 }
             }
         }

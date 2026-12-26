@@ -30,6 +30,7 @@ fn run_device(cfg: DaemonConfig) needs { Daemon } fails { Failure } {
             w.models = known_models(d)?
             recover_threads(d)?
             w.places = known_places(d)?
+            if !cfg.once { w.ask_opencode(d) }
             run_loop(cfg, mut d, mut w, signals)?
         }?
     } catch {
@@ -43,9 +44,13 @@ fn log(line: str) needs { std.sys.Clock, std.sys.Stdio } {
     say("${std.time.format_rfc3339(std.time.Timestamp { ns: now_ms() * 1_000_000 })} ${line}")
 }
 
-/// Says in each thread that was at work when this device stopped that its agent is gone.
-fn recover_threads(d: Device) needs { Api, std.sys.Fs, std.sys.Clock, std.sys.Stdio, one.core.crypto.Sodium } fails { Failure } {
-    for id in thread_ids(d)? {
+/// Says in each thread that was at work when this device stopped that its agent is gone, once it is.
+fn recover_threads(d: Device) needs { Api, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, one.core.crypto.Sodium } fails { Failure } {
+    let ids = thread_ids(d)?
+    // When this device was killed, its agents may still run. Two of them must never work on the same thread. This looks
+    // for all of them at once, also in idle threads, whose agents may have stayed for something in the background.
+    one.core.device_link.stop_marked([thread_mark(d, id) for id in ids])
+    for id in ids {
         // One thread that can't be read must not keep the others from running.
         let recovered = try recover_thread(d, id)
         if recovered is .Err(Failure { message }) { log("Left out the thread ${id}: ${message}") }
@@ -92,6 +97,7 @@ priv fn run_loop(cfg: DaemonConfig, mut d: Device, mut w: Work, signals: std.sys
     let tend_at: i64 = 0
     loop {
         d.refresh_policy()
+        w.take_opencode_models(d)
         if !has_polled || !cfg.once {
             if connection is .None {
                 let said = match d.connect(cfg.server, cfg.name)? {

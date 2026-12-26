@@ -72,6 +72,10 @@ pub enum Kind {
     Fold { open: bool, leaf: bool, title: str, note: str, status: str, failed: u64, added: u64, removed: u64, mono: bool, verb: str }
     /// A small label over what follows.
     Label { text: str, mono: bool, added: u64, removed: u64 }
+    /// What the person said to something an agent asked, and whether that was yes.
+    Settled { ok: bool, text: str }
+    /// The name of the person who wrote the message under it.
+    Author { name: str }
     /// Copies the answer above it, as the Markdown it was written in.
     Tail { text: str }
     /// Asks Core for the rest of a tool's output.
@@ -312,7 +316,8 @@ pub fn plain_output(s: str) -> str {
 }
 
 /// Builds a page from top to bottom.
-pub struct Sheet { page: Page, gap: f32 = 0.0 }
+/// `near` is while a name was just put over the message that comes next.
+pub struct Sheet { page: Page, gap: f32 = 0.0, near: bool = false }
 
 /// Adds a block `gap` below the one before it.
 fn Sheet.add(mut s: Sheet, key: str, kind: Kind, x: f32, w: f32, h: f32, lines: Vec<Line>, gap: f32, bars: u64 = 0) {
@@ -388,8 +393,43 @@ pub fn Sheet.diff(mut s: Sheet, widths: Widths, key: str, text: str, x: f32, w: 
 
 fn heading_size(level: u64) -> f32 { match level { 1 => 20.0, 2 => 18.0, 3 => 16.0, _ => PROSE } }
 
-/// Whether a click on a link should open it: only web pages do.
+/// Whether a link is a web page. A click on one opens it, and so does a click on a file (see `file_link`).
 pub fn is_web(url: str) -> bool { url.starts_with("https://") || url.starts_with("http://") }
+
+/// The file and the line that a link to a file names, as agents write them: `src/a.ts`, `src/a.ts:3`, `./a.ts#L3-L9` or
+/// `file:///home/me/a.ts`. The line is 0 when it names none. Nothing for every other link, such as `mailto:`.
+pub fn file_link(url: str) -> Option<(str, u64)> {
+    let path = url.trim()
+    if path.starts_with("file://") {
+        path = path[7..path.len()].clone()
+        let at = path.find("/") ?? return .None
+        path = path[at..path.len()].clone()
+    } else if path.starts_with("//") || path.starts_with("#") || path.starts_with("?") || path.starts_with("tel:") || path.starts_with("sms:") { return .None }
+    let line: u64 = 0
+    if last_of(path, "#") is .Some(at) {
+        let mark: str = path[at + 1..path.len()].clone()
+        if mark.starts_with("L") { line = leading_number(mark[1..mark.len()].clone()) }
+        path = path[0..at].clone()
+    }
+    // `:3` and `:3:14`, where the last one is how far into the line it is.
+    for _ in 0..2u64 {
+        let .Some(at) = last_of(path, ":") else { break }
+        let n = leading_number(path[at + 1..path.len()].clone())
+        if n == 0 { break }
+        line = n
+        path = path[0..at].clone()
+    }
+    path = unescaped(path)
+    if path.is_empty() || path.contains(":") || path.contains("\0") || path.contains("\\") || path.ends_with("/") { return .None }
+    if line == 0 && !path.contains("/") && !path.contains(".") { return .None }
+    .Some((path, line))
+}
+/// The number that a text starts with, else 0.
+fn leading_number(s: str) -> u64 {
+    let to: u64 = 0
+    while to < s.len() && s.byte(to) >= '0' && s.byte(to) <= '9' { to += 1 }
+    std.num.parse_u64(s[0..to].clone()) ?? 0
+}
 
 /// Collects inline Markdown as pieces of text.
 struct Ink { out: Vec<Piece> = [], size: f32, face: u8, rgb: u32, strong: u64 = 0, soft: u64 = 0, struck: u64 = 0, link: str = "" }
@@ -414,7 +454,7 @@ fn Ink.take(mut k: Ink, ev: md.Inline) {
         }
         .Open { tag } => match tag { .Strong => k.strong += 1, .Em => k.soft += 1, .Del => k.struck += 1 }
         .Close { tag } => match tag { .Strong => k.strong -= 1, .Em => k.soft -= 1, .Del => k.struck -= 1 }
-        .Link { dest, .. } => { let url = std.text.from_utf8_lossy(dest); k.link = if is_web(url) { url } else { "" } }
+        .Link { dest, .. } => { let url = std.text.from_utf8_lossy(dest); k.link = if is_web(url) || file_link(url) is .Some(_) { url } else { "" } }
         .EndLink => k.link = ""
         .Image { .. } => k.push("Image: ")
         .EndImage => ()

@@ -1,0 +1,324 @@
+/// What people run into every day: files for a page, links to files, what was decided, older revisions and pulling.
+namespace one.shell
+
+fn page_row(more: str) -> str { "[{\"tab\":\"t0\",\"url\":\"https://example.com/0\",\"title\":\"One\"$more}]" }
+fn list_says(mut a: App, more: str) { let shots: Vec<Shot> = []; let _ = take_answer(mut a, .List, answer(page_row(more)), mut shots) }
+fn wants_files(a: App) -> Vec<str> { let out: Vec<str> = []; for job in a.todo { if job is .PickUpload { key, at } { out.push("$key $at") } }; out }
+/// A web tab that is open, with the sidecar's id t0.
+fn page_app() -> App { let a = with_tabs(1); a.web[0].tab = "t0"; a.web[0].url = "https://example.com/0"; a.todo = []; a }
+const ASKS_FILE: str = ",\"notice\":\"This page asks for a file. Choose it with upload and ref e12g3.\""
+
+test "a page that asks for a file opens the window to pick one, once for each time it is pressed" {
+    assert wanted_ref("This page asks for a file. Choose it with upload and ref e12g3.") == .Some("e12g3")
+    assert wanted_ref("This page asks for a file in a way that doesn't work here") is .None && wanted_ref("") is .None
+    let a = page_app()
+    let key = a.web[0].key
+    send(mut a, .PageIn { key, ev: on_page(.Down { button: .Left, clicks: 1 }, 100.0) })
+    a.todo = []
+    list_says(mut a, ASKS_FILE)
+    assert wants_files(a) == ["$key e12g3"]
+    list_says(mut a, ASKS_FILE)
+    assert wants_files(a).len() == 1
+    // Somewhere else on the page is no reason to ask again. The same button is.
+    send(mut a, .PageIn { key, ev: on_page(.Down { button: .Left, clicks: 1 }, 400.0) })
+    list_says(mut a, ASKS_FILE)
+    assert wants_files(a).len() == 1
+    send(mut a, .PageIn { key, ev: on_page(.Down { button: .Left, clicks: 1 }, 104.0) })
+    list_says(mut a, ASKS_FILE)
+    assert wants_files(a).len() == 2 && a.notice.is_empty()
+    // It can say no, and says why.
+    let shots: Vec<Shot> = []
+    assert take_answer(mut a, .Upload { key }, broke("Only one file fits"), mut shots) && a.notice.contains("Only one file fits")
+}
+
+test "a download that the browser turns away is said once" {
+    let a = page_app()
+    let more = ",\"notice\":\"Downloads are turned off here, so report.pdf was not saved\""
+    list_says(mut a, more)
+    assert a.toast == "report.pdf wasn't downloaded. Downloads are off in this browser." && a.notice.is_empty()
+    a.toast = ""
+    list_says(mut a, more)
+    assert a.toast.is_empty()
+}
+
+test "the icon of a page is there again after Back" {
+    let a = page_app()
+    list_says(mut a, ",\"favicon\":\"https://example.com/i.png\"")
+    assert a.web[0].icon == "https://example.com/i.png"
+    let shots: Vec<Shot> = []
+    let _ = take_answer(mut a, .List, answer("[{\"tab\":\"t0\",\"url\":\"https://other.org/\",\"loading\":true}]"), mut shots)
+    assert a.web[0].icon == "https://example.com/i.png"
+    let _ = take_answer(mut a, .List, answer("[{\"tab\":\"t0\",\"url\":\"https://other.org/\"}]"), mut shots)
+    assert a.web[0].icon.is_empty()
+    list_says(mut a, "")
+    assert a.web[0].icon == "https://example.com/i.png"
+}
+
+test "a page goes back with the keys of every browser, and its tab has a menu" {
+    let a = page_app()
+    let key = a.web[0].key
+    for (mac, back, mods) in [(false, ui.KeyIn.Left, ui.Mods { opt: true }), (true, ui.KeyIn.Char { ch: '[' }, ui.Mods { cmd: true })] {
+        a.is_mac = mac
+        a.todo = []
+        send(mut a, .PageIn { key, ev: on_page(.Key { key: back, repeat: false }, 0.0, mods) })
+        assert calls(a).len() == 1 && calls(a)[0].0 == "back"
+        assert a.page_step(back, ui.Mods {}) is .None
+    }
+    a.is_mac = false
+    assert a.page_step(.Right, ui.Mods { opt: true }) == .Some("forward") && a.page_step(.Left, ui.Mods { opt: true, shift: true }) is .None
+    a.web[0].can_back = true
+    a.web[0].can_forward = true
+    let (g, _) = at_web(a, key)
+    let .Some(p) = a.areas[a.at].pane(g) else { assert false; return }
+    let rows = [x.label.clone() for x in menu_rows(a, Menu { kind: .Tab, group: g, tab: at_web(a, key).1 }, p)]
+    for want in ["Back", "Forward", "Reload", "Copy link", "Open in external browser"] { assert rows.contains(want) }
+    a.todo = []
+    send(mut a, .OpenOutside { url: "https://example.com/0" })
+    send(mut a, .OpenOutside { url: "file:///etc/passwd" })
+    assert a.todo.len() == 1 && a.todo[0] is .OpenOutside { url } && url == "https://example.com/0"
+}
+
+// --- What was decided ---
+
+fn decided(id: str, name: str, kind: str, approval: str, input: str = "", output: str = "") -> Turn { Turn { id: id.clone(), role: "tool", kind: "tool", text: name.clone(), at: 1000, tool: .Some(Tool { name: name.clone(), kind: kind.clone(), title: "ls -la", status: if approval == "denied" { "denied" } else { "ok" }, approval: approval.clone(), input: input.clone(), output: output.clone() }) } }
+fn settled_in(s: Thread, told: Vec<Told> = []) -> Vec<str> {
+    let out: Vec<str> = []
+    for b in lay_thread(s, 600.0, 1, Reading { open: [], full: [], widths: Widths.guess(), told: told.clone() }).blocks { if b.kind is .Settled { ok, text } { out.push("${if ok { "+" } else { "-" }} $text") } }
+    out
+}
+const PICKED: str = "{\"questions\":[{\"question\":\"Which database?\",\"options\":[{\"label\":\"Postgres\"}]}]}"
+
+test "what the person decided stays in the chat, also when the steps are folded away" {
+    let go = Turn { id: "u", role: "user", text: "Go" }
+    let s = turns_of([go.clone(), decided("1", "Bash", "command", "allowed"), decided("2", "Bash", "command", "allowed"), decided("3", "Write", "edit", "denied"), decided("4", "Read", "read", ""), said("5", "Halfway"), decided("6", "WebFetch", "fetch", "allowed"), said("7", "Done")])
+    assert settled_in(s) == ["+ Allowed Bash 2 times", "- Denied Write", "+ Allowed WebFetch"]
+    // Read as Core sends it.
+    assert read_tool(answer("{\"name\":\"Bash\",\"approval\":\"denied\"}").get_first_view("result") ?? std.json.Value.Null).approval == "denied"
+    assert read_tool(answer("{\"name\":\"Bash\",\"approval\":null}").get_first_view("result") ?? std.json.Value.Null).approval.is_empty()
+}
+
+test "an answered question stays in the chat, once" {
+    let asked = decided("1", "AskUserQuestion", "other", "", PICKED, "Your questions have been answered: \"Which database?\"=\"Postgres\". You can now continue.")
+    let s = turns_of([Turn { id: "u", role: "user", text: "Go" }, asked, said("2", "Good")])
+    assert settled_in(s) == ["+ Answered: Which database? Postgres"]
+    let mine = Told { thread: "x", after: "1", asked: "Which database?", text: "Answered: Which database? Postgres" }
+    assert settled_in(s, [mine.clone()]).len() == 1
+    // An agent that leaves nothing in the transcript about it.
+    let t = turns_of([Turn { id: "u", role: "user", text: "Go" }, said("1", "Let me ask"), said("2", "Good")])
+    assert settled_in(t, [mine]) == ["+ Answered: Which database? Postgres"]
+    // Answered here, it is remembered, also after a restart. When Core says no it wasn't.
+    let a = quiz_app()
+    send(mut a, .Answer { thread: "s2", i: 1 })
+    a.now += CARD_WAIT
+    a.insert(.Draft { thread: "s2" }, "Here")
+    provide { ui.WindowHost } { host_press(mut a, in_chat(a, ["foot", "question-q1-1", "go", "next"])) }
+    assert a.told.len() == 1 && a.told[0].text == "Answered: Which one? Blue; Where? Here"
+    assert again(a) { mut _w => () }.told.len() == 1
+    a.answered("thread.answer", "s2", "Too late", "")
+    assert a.told.is_empty()
+}
+
+test "a message of someone else has their name over it" {
+    let s = turns_of([Turn { id: "1", role: "user", text: "Hello", author: "Sam" }, Turn { id: "2", role: "user", text: "Hi", author: "Andre" }, Turn { id: "3", role: "user", text: "Old" }])
+    let names: Vec<str> = []
+    for b in lay_thread(s, 600.0, 1, Reading { open: [], full: [], widths: Widths.guess(), me: "Andre" }).blocks { if b.kind is .Author { name } { names.push(name.clone()) } }
+    assert names == ["Sam"]
+}
+
+// --- Links to files ---
+
+fn link_word(url: str) -> str { match file_link(url) { .Some((path, line)) => "$path $line", .None => "" } }
+
+test "a link to a file is one that people can click" {
+    for (url, want) in [
+        ("src/plan.ts", "src/plan.ts 0"), ("src/plan.ts:3", "src/plan.ts 3"), ("src/plan.ts:3:14", "src/plan.ts 3"), ("src/plan.ts#L3", "src/plan.ts 3"), ("src/plan.ts#L3-L9", "src/plan.ts 3"), ("./foo/bar.blood:42", "./foo/bar.blood 42")
+        ("file:///home/me/my%20plan.ts:7", "/home/me/my plan.ts 7"), ("file://box/home/me/a.ts", "/home/me/a.ts 0"), ("/work/x/a.ts", "/work/x/a.ts 0"), ("README.md#setup", "README.md 0"), ("Makefile:12", "Makefile 12")
+        ("mailto:me@example.com", ""), ("javascript:alert(1)", ""), ("tel:5551234", ""), ("data:text/html,x", ""), ("#setup", ""), ("//evil.com/x", ""), ("", ""), ("src/", ""), ("here", "")
+    ] { assert link_word(url) == want }
+    let page = lay(turns_of([said("1", "See [plan.ts](src/plan.ts:3), [mail](mailto:a@b.c) and [web](https://example.com).")]), 600.0, [])
+    let links: Vec<(str, u32)> = []
+    for b in page.blocks { for l in b.lines { for r in l.runs { if !r.link.is_empty() { links.push((r.link.clone(), r.rgb)) } } } }
+    assert links == [("src/plan.ts:3", BLUE), ("https://example.com", BLUE)]
+}
+
+test "a file is found in the checkout, also when the agent works in a folder of it" {
+    let paths: Vec<str> = ["src/plan.ts", "web/src/plan.ts", "passwd"]
+    assert inside_repo(paths, "/r/src/plan.ts", "/r") == .Some("src/plan.ts")
+    assert inside_repo(paths, "/r/web/src/plan.ts", "/r/web") == .Some("web/src/plan.ts")
+    assert inside_repo(paths, "/etc/passwd", "/r") is .None
+    assert tidy_path("/r/a/../b/./c.ts") == .Some("/r/b/c.ts") && tidy_path("/../x") is .None
+}
+
+test "a click on a file in a chat opens it in the Code tab at its line" {
+    let a = live_app()
+    a.world.threads[thread_at(a, "s3")].cwd = "/r"
+    a.folders.push(("/r", true))
+    send(mut a, .PickThread { id: "s3" })
+    a.todo = []
+    send(mut a, .OpenLink { url: "src/z.ts:2" })
+    assert a.areas[a.at].current() == .Some(ViewRef.Diff { repo: "/r" })
+    // Which file that is, is only known once the list is here.
+    assert asks(a).contains(.Files)
+    a.repo_said(RepoSaid { repo: "/r", what: .Files, paths: TREE.to_vec() })
+    assert asks(a).contains(.Read { path: "src/z.ts" }) && a.repos[0].file == "src/z.ts" && a.repos[0].files_on
+    has_file(mut a, "src/z.ts", "one\ntwo\nthree")
+    assert a.repos[0].code.selection() == "two"
+    // The same file at another line, by its whole path.
+    send(mut a, .PickThread { id: "s3" })
+    send(mut a, .OpenLink { url: "file:///r/src/z.ts#L3" })
+    assert a.repos[0].code.selection() == "three" && a.notice.is_empty()
+    // Nothing outside of the folder opens, and a web page still opens as one.
+    send(mut a, .PickThread { id: "s3" })
+    send(mut a, .OpenLink { url: "/etc/passwd" })
+    a.repo_said(RepoSaid { repo: "/r", what: .Files, paths: TREE.to_vec() })
+    assert a.repos[0].file == "src/z.ts" && !a.notice.is_empty()
+    send(mut a, .OpenLink { url: "https://example.com" })
+    assert a.areas[a.at].current() is .Some(view) && view is .Web { .. }
+}
+
+// --- Code ---
+
+test "a new worktree takes the thread with it" {
+    let a = live_app()
+    a.world.threads[thread_at(a, "s3")].cwd = "/r"
+    a.folders.push(("/r", true))
+    send(mut a, .PickThread { id: "s3" })
+    send(mut a, .CodeHere)
+    assert a.areas[a.at].current() == .Some(ViewRef.Diff { repo: "/r" })
+    a.todo = []
+    a.repo_said(RepoSaid { repo: "/r", what: .NewWorktree { name: "fix" }, text: "/worktrees/r/fix" })
+    assert sent(a) == "{\"action\":\"thread.set\",\"id\":\"s3\",\"cwd\":\"/worktrees/r/fix\"}\n"
+    assert a.world.threads[thread_at(a, "s3")].cwd == "/worktrees/r/fix" && a.code_dir() == "/worktrees/r/fix" && a.areas[a.at].current() == .Some(ViewRef.Diff { repo: "/worktrees/r/fix" })
+    // The same key closes it again.
+    send(mut a, .CodeHere)
+    assert a.areas[a.at].find(.Diff { repo: "/worktrees/r/fix" }) is .None && a.areas[a.at].current() == .Some(ViewRef.Chat { thread: "s3" })
+}
+
+test "a push that came too late has a button to pull" {
+    let why = "Not pushed. To /x.git\n ! [rejected]        main -> main (fetch first)\nerror: failed to push some refs"
+    assert is_behind(why) && is_behind("! [rejected] main -> main (non-fast-forward)") && is_behind("Remote has newer commits. Pull first.") && !is_behind("Not pushed. Permission denied")
+    let a = code_app()
+    let pull = view_of(a).child("problem").child("pull")
+    a.repo_said(RepoSaid { repo: "/r", what: .Push, problem: "Not pushed. Permission denied" })
+    assert place_of(a, pull) is .None
+    a.repo_said(RepoSaid { repo: "/r", what: .Push, problem: why.clone() })
+    assert a.repos[0].problem == "Not pushed. $BEHIND" && place_of(a, pull) is .Some(_)
+    a.todo = []
+    provide { ui.WindowHost } { host_press(mut a, pull) }
+    assert asks(a) == [RepoWhat.Pull] && a.repos[0].problem.is_empty() && a.repos[0].pulling
+    a.repo_said(RepoSaid { repo: "/r", what: .Pull })
+    assert a.repos[0].note == "Pulled" && !a.repos[0].pulling
+    // On another branch it is old news, whoever changed it.
+    for said in [RepoSaid { repo: "/r", what: .Switch { branch: "b1" }, branch: "b1" }, RepoSaid { repo: "/r", what: .NewBranch { name: "b2" }, branch: "b2" }, RepoSaid { repo: "/r", what: .Changes, branch: "b3" }] {
+        a.repo_said(RepoSaid { repo: "/r", what: .Commit { message: "x", push: true, only: [] }, problem: "Committed, but not pushed. $why", committed: true })
+        assert a.repos[0].problem == "Committed, but not pushed. $BEHIND"
+        a.repo_said(RepoSaid { repo: said.repo.clone(), what: said.what.clone(), branch: said.branch.clone() })
+        assert a.repos[0].problem.is_empty()
+    }
+    a.repos[0].problem = "Old"
+    send(mut a, .Switch { repo: "/r", branch: "main" })
+    assert a.repos[0].problem.is_empty()
+}
+
+// --- Older revisions ---
+
+const REVISIONS: str = "{\"ok\":true,\"revisions\":[{\"revision\":1,\"updated_at\":1799999000,\"actor\":\"Sam\",\"size\":3,\"text\":\"one\"},{\"revision\":3,\"updated_at\":1799999990000,\"size\":5,\"text\":\"three\"},{\"revision\":2,\"actor\":\"Claude\",\"text\":\"two\"}]}"
+
+test "a file goes back to an older revision" {
+    assert read_history("no") is .None && read_history("{\"ok\":true}") is .None && read_history("{\"revisions\":[]}") is .Some(_)
+    let a = file_app(NOTES)
+    a.file_read("f", "three", "v3")
+    a.todo = []
+    provide { ui.WindowHost } { host_press(mut a, view_of(a).child("doc").child("history")) }
+    assert a.history is .Some(_) && a.todo.len() == 1 && a.todo[0] is .History { .. } && a.covered()
+    a.history_here("f", 200, REVISIONS)
+    let .Some(h) = a.history else { assert false; return }
+    assert [r.n for r in h.rows] == [3u64, 2, 1] && h.rows[2].at == 1_799_999_000_000 && h.rows[2].actor == "Sam" && h.rows[0].actor.is_empty()
+    // What it is now can't be restored.
+    a.todo = []
+    send(mut a, .HistoryRestore)
+    assert a.todo.is_empty()
+    send(mut a, .HistoryPick { i: 2 })
+    assert place_of(a, history_text(2)) is .Some(_)
+    send(mut a, .HistoryRestore)
+    assert sent(a) == "{\"action\":\"thing.revert\",\"id\":\"f\",\"revision\":1}\n"
+    a.answered("thing.revert", "f", "That revision is gone", "")
+    assert a.history is .Some(bad) && bad.problem == "That revision is gone" && !bad.asked
+    a.todo = []
+    send(mut a, .HistoryRestore)
+    a.todo = []
+    a.answered("thing.revert", "f", "", "")
+    assert a.history is .None && a.toast == "Restored revision 1" && sent(a) == file_rpc("file_read", "{}")
+    // An older Core can't do it yet, and says so.
+    send(mut a, .History { thing: "f" })
+    a.history_here("f", 404, "")
+    assert a.history is .Some(old) && old.rows.is_empty() && !old.problem.is_empty()
+    // Who can only read it can look, and not go back.
+    as_role(mut a, "one", "viewer")
+    a.history_here("f", 200, REVISIONS)
+    send(mut a, .HistoryPick { i: 1 })
+    a.todo = []
+    send(mut a, .HistoryRestore)
+    assert sent(a).is_empty()
+}
+
+// --- Menus and the sidebar ---
+
+test "a Thing stays marked while its page is on another website" {
+    let a = live_app()
+    send(mut a, .OpenThing { id: "builds" })
+    assert a.lit() == "builds"
+    a.web[0].url = "https://accounts.google.com/signin"
+    assert a.lit() == "builds"
+    send(mut a, .Show { view: .Devices })
+    assert a.shows_view(.Devices) && !a.shows_view(.Settings) && a.lit().is_empty()
+}
+
+test "roles, links and devices are said and offered right" {
+    assert [a_role(r) for r in ROLES] == ["a viewer", "a member", "an editor", "an admin"]
+    for ok in ["http://100.64.0.1:8780", "http://100.127.255.254", "http://box.tail1234.ts.net:8780"] { assert safe_for_secrets(ok) }
+    for bad in ["http://100.63.0.1", "http://100.128.0.1", "http://ts.net.evil.com", "http://me@100.64.0.1"] { assert !safe_for_secrets(bad) }
+    let a = live_app()
+    let i = thread_at(a, "s3")
+    a.world.devices = [Device { id: "mine", name: "Mine", os: "linux", online: true, fingerprint: "" }, Device { id: "also", name: "Also mine", os: "linux", online: true, fingerprint: "" }, Device { id: "sams", name: "Sam's", os: "linux", online: true, fingerprint: "" }]
+    a.world.grants = [Grant { id: x.0.clone(), device: x.0.clone(), subject: x.1.clone(), scope: "enroll", status: "active" } for x in [("mine", a.world.user.clone()), ("also", a.world.user.clone()), ("sams", "Sam")]]
+    a.world.threads[i].device = "mine"
+    a.world.threads[i].private = true
+    let p = a.areas[a.at].panes()[0]
+    let rows = [x.label.clone() for x in menu_rows(a, Menu { kind: .Row, group: p.id, thread: "s3" }, p)]
+    assert rows.contains("Move to Also mine") && !rows.contains("Move to Sam's")
+    assert [x.label.clone() for x in menu_rows(a, Menu { kind: .Device, group: p.id, thread: "s3" }, p)] == ["Mine", "Also mine"]
+}
+
+fn models_of(driver: str, n: u64) -> Offer { Offer { device: "", driver: driver.clone(), title: "", ready: true, problem: "", modes: [], models: [Model { id: "maker/model-$k", title: "Model $k", efforts: [] } for k in 0..n] } }
+test "a long list of models has a field to find one" {
+    let a = live_app()
+    let driver = a.world.threads[thread_at(a, "s3")].driver.clone()
+    a.world.catalog = [models_of(driver, 10)]
+    assert !a.has_many_models("s3")
+    a.world.catalog = [models_of(driver, 48)]
+    send(mut a, .PickThread { id: "s3" })
+    let g = a.areas[a.at].focused
+    send(mut a, .OpenMenu { menu: Menu { kind: .Model, group: g, thread: "s3" } })
+    assert a.has_many_models("s3") && place_of(a, menu_field()) is .Some(_)
+    send(mut a, .ModelText { text: "MODEL 4" })
+    assert a.menu_choices()[0].label == "Model 4" && a.menu_choices().len() == 12 && a.menu_at == .Some(0)
+    send(mut a, .ModelText { text: "maker 47" })
+    assert [x.label.clone() for x in a.menu_choices()] == ["Model 47"]
+    a.todo = []
+    keys_on(mut a, menu_field(), .Enter)
+    assert sent(a).contains("\"model\":\"maker/model-47\"") && a.menu is .None
+    send(mut a, .OpenMenu { menu: Menu { kind: .Model, group: g, thread: "s3" } })
+    assert a.menu_choices().len() > 40
+    send(mut a, .ModelText { text: "zzz" })
+    assert a.menu_choices().len() == 1 && a.menu_choices()[0].msg is .None
+}
+
+test "the Code tab is one key away, and Ctrl+K finds it" {
+    assert is_shell_key(.Char { ch: 'G' }, ui.Mods { cmd: true, shift: true }, true) && !is_shell_key(.Char { ch: 'g' }, ui.Mods { cmd: true })
+    let a = live_app()
+    for query in ["open code", "toggle", "diff"] { assert a.found(query).any({ x => x.msg is .CodeHere }) }
+    send(mut a, .PickThread { id: "s3" })
+    keys_on(mut a, a.box_id() ?? ui.Id.none(), .Char { ch: 'g' }, ui.Mods { cmd: true, shift: true })
+    assert a.areas[a.at].current() is .Some(view) && view is .Diff { .. }
+}

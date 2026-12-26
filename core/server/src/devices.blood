@@ -26,6 +26,8 @@ pub fn Core.enroll_device(mut c: Core, req: http.Request) -> http.Response needs
     }
     c.sign_in_on(who, d.id)?
     c.audit(who.caller, "device.enroll", d.id)?
+    // Messages that waited for it say what they wait for now.
+    c.send_waiting()?
     json_ok("{\"id\":${quoted(d.id)},\"status\":${quoted(d.status)},\"fingerprint\":${quoted(fingerprint(d))}}")
 }
 
@@ -105,6 +107,7 @@ pub fn Core.decide_device(mut c: Core, who: Who, id: str, approve: bool) needs {
     c.audit(who.caller, if approve { "grant.approve" } else { "grant.revoke" }, id)?
     // The device is in by now, so a thread that can't move must not make this look refused.
     if approve { c.adopt_starters(d) }
+    let _ = try c.send_waiting()
 }
 
 /// Moves a person's threads that still wait for `STARTER_DEVICE` to `d`, their approved device, and sends what waits in
@@ -239,8 +242,8 @@ priv fn connection_number(body: std.json.Value) -> u64 fails { Fault } {
     n.to_u64()
 }
 
-/// How long after its last request a device counts as offline.
-priv const OFFLINE_AFTER_MS: i64 = 90_000
+/// How long after its last request a device counts as offline. One that's on asks for its envelopes many times a second.
+const OFFLINE_AFTER_MS: i64 = 25_000
 
 pub fn Core.is_online(c: Core, device_id: str) -> bool needs { std.sys.Clock } {
     match c.hub.status(device_id) {

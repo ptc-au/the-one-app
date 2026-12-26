@@ -18,14 +18,14 @@ priv fn look_in_repo(app: AppServer, who: Who, req: http.Request) -> http.Respon
 
 /// `repo.commit` with `{ message, push, files }`, `repo.write` with `{ path, text }` and `repo.discard` with `{ path }`. A
 /// commit without `files` takes every change. `repo.checkout` with `{ branch, create }` switches to a branch or makes one,
-/// `repo.push` sends what's committed, and `worktree.remove` takes away the worktree the thread works in, but not its branch. They all act as the person whose device it is, so only they can.
+/// `repo.push` sends what's committed, `repo.pull` puts this branch's own commits on top of what the remote has, and `worktree.remove` takes away the worktree the thread works in, but not its branch. They all act as the person whose device it is, so only they can.
 priv fn change_repo(app: AppServer, who: Who, action: str, id: str, body: std.json.Value) -> http.Response needs { Base } fails { Fault } {
     need_person(who)?
     let more = match action {
         "repo.write" => object_of("{\"path\":${quoted(repo_path(need_text(body, "path")?)?)},\"text\":${quoted(need_text(body, "text")?)}}"),
         "repo.discard" => object_of("{\"path\":${quoted(repo_path(need_text(body, "path")?)?)}}"),
         "repo.checkout" => object_of("{\"branch\":${quoted(branch_name(need_text(body, "branch")?)?)},\"create\":${bool_at(body, "create") ?? false}}"),
-        "repo.push" | "worktree.remove" => empty_object(),
+        "repo.pull" | "repo.push" | "worktree.remove" => empty_object(),
         _ => commit_args(body)?,
     }
     let answer = ask_repo(app, who, id, .Editor, if action == "worktree.remove" { "repo.worktree_remove" } else { action }, more)?
@@ -72,8 +72,8 @@ priv fn ask_repo(app: AppServer, who: Who, id: str, needed: one.core.world.Role,
         if !n.is_workspace || !c.runs_agents(n.type_id) { fail bad_request("'${n.title}' isn't a thread") }
         let config = n.config()
         let device = text_or(config, "device", "")
-        if needed > .Viewer && c.find_device(who.user_id, device)? is .None { fail forbidden("only the person whose device runs '${n.title}' can change its files") }
-        let d = c.device_with_id(device)? ?? fail offline(c.device_name(device)?)
+        if needed > .Viewer && c.find_device(who.user_id, device)? is .None && !c.is_pending(who.user_id, device)? { fail forbidden("only the person whose device runs '${n.title}' can change its files") }
+        let d = c.device_with_id(device)? ?? fail c.unreachable(who.user_id, device)?
         if !c.is_online(d.id) { fail offline(d.name) }
         let args = merge_objects(more, object_of("{\"cwd\":${quoted(text_or(config, "cwd", ""))}}"))
         // The device only works for its owner. They picked the thread's folder and who can read the thread.
@@ -119,7 +119,7 @@ priv fn new_thread_in_worktree(app: AppServer, who: Who, workspace: str, body: s
         let settings = config_of(new.config.config_toml, new.config.data_json)
         let _ = c.need(who.caller, workspace, c.role_to_add(new.type_id, workspace)?)?
         let device = text_or(settings, "device", "")
-        let d = c.find_device(who.user_id, device)? ?? fail forbidden("a worktree can only be made on a device of your own")
+        let d = c.find_device(who.user_id, device)? ?? fail if c.is_pending(who.user_id, device)? { c.unreachable(who.user_id, device)? } else { forbidden("a worktree can only be made on a device of your own") }
         if !c.is_online(d.id) { fail offline(d.name) }
         let cwd = text_or(settings, "cwd", "")
         if cwd.is_empty() { fail bad_request("pick the folder of a git repo to make a worktree from") }

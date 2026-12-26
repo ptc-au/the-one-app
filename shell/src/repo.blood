@@ -13,6 +13,8 @@ pub struct RepoAsk { repo: str, what: RepoWhat }
     Commit { message: str, push: bool, only: Vec<str> }
     /// Sends off what was committed.
     Push
+    /// Gets what the other side has, and puts it together with what is here.
+    Pull
     /// Puts files back to how they were at the last commit. One that is new since then goes away.
     Discard { paths: Vec<str> }
     Switch { branch: str }
@@ -117,6 +119,7 @@ pub fn do_repo(move ask: RepoAsk) -> RepoSaid needs { std.sys.Process, std.sys.F
             RepoSaid { problem: if ok { "" } else { why.trim() }, text: if ok { to } else { "" }, ..none }
         }
         .Push => { let bad = push_out(root); RepoSaid { problem: if bad.is_empty() { "" } else { "Not pushed. $bad" }, ..none } }
+        .Pull => { let bad = pull_in(root); RepoSaid { problem: if bad.is_empty() { "" } else { "Not pulled. $bad" }, ..none } }
         .Commit { message, push, only } => {
             let what: Vec<str> = ["--literal-pathspecs", "commit", "--message=$message"]
             if only.is_empty() {
@@ -143,6 +146,31 @@ fn push_out(root: str) -> str needs { std.sys.Process } {
     let (sent, _, bad) = run_git(root, if known { ["push"] } else { ["push", "--set-upstream", "origin", "HEAD"] }, COMMIT_NS)
     if sent { "" } else if bad.trim().is_empty() { "git said no." } else { bad.trim() }
 }
+/// Whether a push was refused because the other side has commits that aren't here, in git's words or those of another computer.
+pub fn is_behind(why: str) -> bool { let low = lower(why); ["newer commits", "fetch first", "non-fast-forward", "remote contains work", "tip of your current branch is behind"].any({ x => low.contains(x) }) }
+/// What a push that was refused for that says.
+pub const BEHIND: str = "The remote has newer commits. Pull them first, then push again."
+
+/// Puts this branch's own commits on top of those of the other side, as `one device` does on another computer. When that
+/// fails halfway, everything goes back to how it was.
+fn pull_in(root: str) -> str needs { std.sys.Process } {
+    let from: Vec<str> = if run_git(root, ["rev-parse", "--abbrev-ref", "@{upstream}"]).0 { [] } else { ["origin", branch_of(root)] }
+    let (ok, _, bad) = run_git(root, words_and(["-c", "rebase.autoStash=false", "pull", "--quiet", "--rebase"], from), COMMIT_NS)
+    if ok { return "" }
+    // Git doesn't rebase while there are changes that aren't committed, but it can still take in commits that don't touch them.
+    if bad.contains("cannot pull with rebase") {
+        let (fits, _, why) = run_git(root, words_and(["pull", "--quiet", "--no-rebase", "--ff-only"], from), COMMIT_NS)
+        if fits { return "" }
+        if why.contains("fast-forward") || why.contains("would be overwritten") { return "Commit or discard your changes first, then pull." }
+        bad = why
+    }
+    if run_git(root, ["rev-parse", "--verify", "--quiet", "REBASE_HEAD"]).0 && run_git(root, ["rebase", "--abort"], COMMIT_NS).0 {
+        return "Your commits clash with newer ones on the remote, so nothing changed here. Ask the agent to pull and sort out the conflicts."
+    }
+    if bad.trim().is_empty() { "git said no." } else { bad.trim() }
+}
+fn words_and(words: Vec<str>, more: Vec<str>) -> Vec<str> { let all = words.clone(); for w in more { all.push(w.clone()) }; all }
+
 /// How many commits a branch has that the other side doesn't, how many the other way around, and whether it has another side.
 /// For a branch that was never sent off, the commits count that are on no remote at all.
 fn ahead_of(root: str) -> (u64, u64, bool) needs { std.sys.Process } {

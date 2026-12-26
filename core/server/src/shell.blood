@@ -422,12 +422,17 @@ priv fn shell_action(app: AppServer, who: Who, req: http.Request) -> http.Respon
     let action = need_text(body, "action")?
     let id = need_text(body, "id")?
     match action {
-        "repo.commit" | "repo.write" | "repo.discard" | "repo.checkout" | "repo.push" | "worktree.remove" => return change_repo(app, who, action, id, body)?,
+        "repo.commit" | "repo.write" | "repo.discard" | "repo.checkout" | "repo.pull" | "repo.push" | "worktree.remove" => return change_repo(app, who, action, id, body)?,
         "member.signin_link" => {
             let asked_at = origin_of(req)?.text
             return app.with_core(|mut c: Core| -> http.Response { c.member_signin_link(who, id, asked_at)? })?
         },
         "device.allow_folder" => return allow_folder(app, who, id, body)?,
+        "thing.revert" => {
+            let revision = app.with_core(|mut c: Core| -> i64 { c.revert_thing(who.caller, id, body)? })?
+            deliver_soon(app)
+            return json_ok("{\"ok\":true,\"revision\":${revision}}")
+        },
         "thread.new" | "workspace.new" | "thing.new" => {
             let made = if action == "thread.new" && (bool_at(body, "worktree") ?? false) { new_thread_in_worktree(app, who, id, body)? } else { app.with_core(|mut c: Core| -> str {
                 match action { "thread.new" => c.new_thread(who, id, body)?, "workspace.new" => c.new_workspace(who, id, body)?, _ => c.new_thing(who, id, body)? }

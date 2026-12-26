@@ -46,7 +46,7 @@ fn App.lay_pages(mut a: App) {
     for (thread, w, _) in want {
         if a.page(thread, w) is .Some(_) { continue }
         let .Some(i) = a.world.thread_ix(thread) else { continue }
-        let page = lay_thread(a.world.threads[i], w, rev, Reading { open: a.opened.clone(), full: a.full.clone(), widths: a.widths.clone(), halted: a.halted.clone(), alone: a.world.devices.is_empty(), card: a.asked_now(thread), can_allow: a.world.is_owner })
+        let page = lay_thread(a.world.threads[i], w, rev, Reading { open: a.opened.clone(), full: a.full.clone(), widths: a.widths.clone(), halted: a.halted.clone(), alone: a.world.devices.is_empty(), card: a.asked_now(thread), can_allow: a.world.is_owner, me: a.world.user.clone(), told: a.told.clone() })
         a.pages.push(move page)
     }
     // What was said in an archived thread is only there to read: nothing in it runs, waits or can be tried again.
@@ -56,7 +56,7 @@ fn App.lay_pages(mut a: App) {
         let .Some(i) = a.old_thread(id) else { continue }
         if a.world.archived_threads[i].turns.is_empty() || a.page(id, w) is .Some(_) { continue }
         let s = Thread { status: "idle", queued: [], approvals: [], quizzes: [], live_text: "", live_thinking: "", active_helpers: 0, ..a.world.archived_threads[i].clone() }
-        let page = lay_thread(s, w, rev, Reading { open: a.opened.clone(), full: a.full.clone(), widths: a.widths.clone(), halted: a.halted.clone() })
+        let page = lay_thread(s, w, rev, Reading { open: a.opened.clone(), full: a.full.clone(), widths: a.widths.clone(), halted: a.halted.clone(), me: a.world.user.clone(), told: a.told.clone() })
         for b in mut page.blocks { if b.kind is .Alert { raw, .. } { b.kind = .Alert { retry: false, allow: false, raw: raw.clone() } } }
         a.pages.push(move page)
     }
@@ -95,6 +95,7 @@ pub fn App.scroll_id(a: App, group: u64) -> Option<ui.Id> {
 /// What else scrolls and has a thumb: the sidebar, the pages, and the list of changed files.
 pub fn App.other_scrolls(a: App) -> Vec<ui.Id> {
     let out: Vec<ui.Id> = if a.rail { [ui.key("root").child("frame").child("rail").child("list").child("tree")] } else { [] }
+    if a.history is .Some(h) { out.push(history_rows()); out.push(history_text(h.at)) }
     for (group, view) in a.areas[a.at].visible() {
         let .Some(id) = a.areas[a.at].view_id(group) else { continue }
         match view {
@@ -616,7 +617,7 @@ pub fn App.found_in(a: App, thread: str) -> Vec<Hit> {
 fn row_text(s: Thread, b: Block) -> str {
     match b.kind {
         .Fold { title, note, .. } => "$title\n$note"
-        .Label { text, .. } => text.clone()
+        .Label { text, .. } | .Settled { text, .. } => text.clone()
         .Bubble { files, .. } => std.text.join([f.name.clone() for f in files], "\n")
         .Queued { i } => if i < s.queued.len() { "${s.queued[i].text}\n${s.queued[i].note}" } else { "" }
         .Helper { i } => if i < s.helpers.len() { s.helpers[i].name.clone() } else { "" }
@@ -723,6 +724,7 @@ pub fn App.answered(mut a: App, action: str, id: str, problem: str, made: str) {
     if action == "device.allow_folder" { a.folder_allowed(id, problem); return }
     if action == "attach.folder" { a.folder_made(id, problem, made); return }
     if action == "file.read" { a.file_unread(id, problem); return }
+    if action == "thing.revert" { a.reverted(id, problem); return }
     if a.unit_ix(id) is .Some(u) && a.units[u].file && (action == "thing.save" || action == "file.write") { a.file_answered(id, action, problem, made); return }
     if action == "thing.save" && a.unit_ix(id) is .Some(u) {
         a.units[u].problem = problem.clone()
@@ -782,7 +784,12 @@ pub fn App.answered(mut a: App, action: str, id: str, problem: str, made: str) {
     if ok { return }
     // The card comes back, so it can be answered again, with what was written in the message box as before.
     a.chats[c].answered = []
-    if action == "thread.answer" { a.own_back(c) }
+    if action == "thread.answer" {
+        a.own_back(c)
+        // It wasn't answered after all.
+        a.told.retain({ x => x.thread != id || x.quiz != a.chats[c].quiz.id })
+        a.rev += 1
+    }
     a.tend()
     let visible = false
     for (_, view) in a.areas[a.at].visible() { if view is .Chat { thread } && thread == id { visible = true } }
@@ -989,6 +996,7 @@ fn App.own_back(mut a: App, c: u64) {
 fn App.answer_on(mut a: App, thread: str, c: u64, q: Quiz, mut cmds: ui.Cmds<Msg>) {
     if a.chats[c].quiz.at + 1 < q.parts.len() { a.go_to_question(c, a.chats[c].quiz.at + 1); a.focus_box(mut cmds); return }
     let rows: Vec<str> = []
+    a.tell(thread, q, told_line([(q.parts[n].text.clone(), std.text.join(a.chats[c].quiz.picks[n], ", ")) for n in 0..q.parts.len()]))
     for n in 0..q.parts.len() {
         let picks = [quoted(x) for x in a.chats[c].quiz.picks[n]]
         rows.push("${quoted(q.parts[n].text)}:${if q.parts[n].many { "[${std.text.join(picks, ",")}]" } else { picks[0] }}")
@@ -999,10 +1007,23 @@ fn App.answer_on(mut a: App, thread: str, c: u64, q: Quiz, mut cmds: ui.Cmds<Msg
     a.focus_box(mut cmds)
 }
 
+/// How many answers are remembered.
+const TOLD_MAX: u64 = 200
+/// Remembers what the person answered. Core keeps no record of it, and only Claude writes it in the transcript.
+fn App.tell(mut a: App, thread: str, q: Quiz, text: str) {
+    let .Some(i) = a.world.thread_ix(thread) else { return }
+    let turns = a.world.threads[i].turns.len()
+    if turns == 0 || q.parts.is_empty() { return }
+    a.told.push(Told { thread: thread.clone(), quiz: q.id.clone(), after: a.world.threads[i].turns[turns - 1].id.clone(), asked: q.parts[0].text.clone(), text: text.clone() })
+    if a.told.len() > TOLD_MAX { a.told = a.told[a.told.len() - TOLD_MAX..a.told.len()].to_vec() }
+    a.rev += 1
+}
+
 fn App.answer_skip(mut a: App, thread: str, mut cmds: ui.Cmds<Msg>) {
     let .Some((c, q)) = a.quiz_in(thread) else { return }
     a.chats[c].problem = ""
     a.chats[c].answered.push(q.id.clone())
+    if !q.parts.is_empty() { a.tell(thread, q, "Skipped: ${first_line(q.parts[0].text)}") }
     a.core("thread.answer", thread, ",\"request\":${quoted(q.id)},\"answers\":null")
     a.focus_box(mut cmds)
 }
@@ -1140,6 +1161,14 @@ fn App.threads_below(a: App, workspace: str, depth: u64, mut out: Vec<str>) {
 }
 
 /// Opens the terminal, or puts it away. What runs in it goes on, and it comes back as it was.
+fn App.toggle_code(mut a: App, mut cmds: ui.Cmds<Msg>) {
+    a.palette = .None
+    for (group, view) in a.areas[a.at].visible() { if view is .Diff { .. } && a.areas[a.at].find(view) is .Some(at) { a.take(.CloseTab { group, tab: at.1 }, mut cmds); a.focus_box(mut cmds); return } }
+    for view in a.areas[a.at].views() { if view is .Diff { .. } { a.areas[a.at].show(view); a.wants_keys = true; return } }
+    a.areas[a.at].show(.Diff { repo: a.code_dir() })
+    a.wants_keys = true
+}
+
 fn App.toggle_term(mut a: App, mut cmds: ui.Cmds<Msg>) {
     let owner = a.areas[a.at].owner.clone()
     let shown: Vec<str> = []

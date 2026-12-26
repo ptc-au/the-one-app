@@ -1059,6 +1059,7 @@ fn doc_bar(mut v: ui.View<Msg>, u: Unit, locked: bool, ways: bool, lang: str) {
         let word = doc_word(u, locked)
         if !word.is_empty() { say(mut v, "state", word, T2, 12.0) }
         if u.is_dirty() && !locked && !u.gone && u.theirs is .None { button(mut v, "go", "Save", .Main, .SaveThing { thing: u.thing.clone() }) }
+        if u.file && !u.gone { quiet(mut v, "history", "History", .History { thing: u.thing.clone() }) }
         if ways { two_ways(mut v, "way", ("Preview", .Preview { thing: u.thing.clone(), on: true }), (if locked { "Text" } else { "Edit" }, .Preview { thing: u.thing.clone(), on: false }), u.preview && !u.raw) }
     }
 }
@@ -1273,8 +1274,8 @@ fn grant(mut v: ui.View<Msg>, a: App, g: Grant, w: f32) {
 }
 
 /// What the shortcuts do, in the order Settings lists them, with the letter that goes with Ctrl or Cmd.
-pub const SHORTCUTS: [(str, str); 19] = [
-    ("K", "Search"), ("N", "New thread"), ("T", "New browser tab"), ("L", "Address bar"), ("F", "Find"), ("S", "Save"), ("Z", "Undo"), ("Shift+Z", "Redo"), ("J", "Terminal"), ("W", "Close the tab"), ("\\", "Split right")
+pub const SHORTCUTS: [(str, str); 20] = [
+    ("K", "Search"), ("N", "New thread"), ("T", "New browser tab"), ("L", "Address bar"), ("F", "Find"), ("S", "Save"), ("Z", "Undo"), ("Shift+Z", "Redo"), ("J", "Terminal"), ("Shift+G", "Code"), ("W", "Close the tab"), ("\\", "Split right")
     ("Alt+Up or Down", "Thread above or below"), ("Alt+1", "Deny"), ("Alt+2", "Allow all for this tool"), ("Alt+3", "Allow"), ("Tab", "Next tab"), ("1 to 9", "Go to a tab"), ("B", "Show or hide the sidebar"), (",", "Settings")
 ]
 
@@ -1421,6 +1422,13 @@ fn shortcuts(a: App, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'w' }, cmd, .CloseHere)
     v.key(.Char { ch: '\\' }, cmd, .SplitHere)
     v.key(.Char { ch: 'j' }, cmd, .TermHere)
+    // With Shift it can come in as a G or as a g.
+    for ch in [71u32, 103] { v.key(.Char { ch }, ui.Mods { cmd: true, shift: true }, .CodeHere) }
+    // In the page itself these get here through `page_input`.
+    if a.areas[a.at].current() is .Some(view) && view is .Web { key } {
+        let mods = if a.is_mac { cmd } else { ui.Mods { opt: true } }
+        for (k, what) in [(if a.is_mac { ui.KeyIn.Char { ch: '[' } } else { ui.KeyIn.Left }, "back"), (if a.is_mac { ui.KeyIn.Char { ch: ']' } } else { ui.KeyIn.Right }, "forward")] { v.key(k, mods, .Nav { key, what: what.clone() }) }
+    }
     v.key(.Char { ch: 't' }, cmd, .BrowserHere)
     v.key(.Char { ch: 'l' }, cmd, .AddressHere)
     v.key(.Char { ch: 'f' }, cmd, .FindHere)
@@ -1471,6 +1479,7 @@ pub fn draw_main(a: App, mut v: ui.View<Msg>) {
         if a.page_dialog() is .Some(key) { draw_page_dialog(a, mut v, key) }
         if a.naming is .Some(n) { draw_naming(a, mut v, n) }
         if a.palette is .Some(p) { draw_palette(a, mut v, p) }
+        if a.history is .Some(h) { draw_history(a, mut v, h) }
         if a.question is .Some(q) { draw_question(a, mut v, q) }
         // At the top, where it covers no button of a chat, and inside the pane that has the focus.
         let pane = a.rect_of(a.areas[a.at].focused)

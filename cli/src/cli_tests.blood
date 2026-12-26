@@ -563,7 +563,7 @@ test "an empty prompt isn't sent, and problems read as sentences" {
         }
     }
     let said = host_failure(.OutsideRoots { path: "/etc" }).message
-    assert said.contains("'/etc' is outside") && !said.contains("OutsideRoots")
+    assert said == "'/etc' isn't in a folder that this computer allows" && !said.contains("OutsideRoots")
 }
 
 // --- Connecting ---

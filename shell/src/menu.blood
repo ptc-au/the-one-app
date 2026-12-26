@@ -55,9 +55,9 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
             }
             if a.may_change(m.thread) && a.world.thread_ix(m.thread) is .Some(i) {
                 let s = a.world.threads[i]
-                for d in a.world.devices { if d.online && d.id != s.device && !s.device.is_empty() {
+                if a.world.is_own_device(s.device) { for d in a.world.devices { if d.online && d.id != s.device && !s.device.is_empty() && a.world.is_own_device(d.id) {
                     out.push(Choice { label: "Move to ${d.name}", note: if s.is_running() { "Stop the active turn first" } else { "" }, msg: if s.is_running() { .None } else { .Some(.Handoff { thread: s.id.clone(), device: d.id.clone() }) } })
-                } }
+                } } }
             }
             out.push(if a.may_change(m.thread) { act("Archive", .Archive { thread: m.thread.clone() }) } else { Choice { label: "Read only" } })
         }
@@ -120,10 +120,16 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
             if !target.is_empty() && a.may_change(target) { out.push(act("Share", .Share { target })) }
             out.push(act("Split right", .Split { group, tab, axis: .Horizontal }))
             out.push(act("Split down", .Split { group, tab, axis: .Vertical }))
-            // The One App's own pages have no bar with these.
-            if t.view is .Web { key } && a.web_ix(key) is .Some(i) && !a.has_bar(i) {
+            if t.view is .Web { key } && a.web_ix(key) is .Some(i) {
                 if a.web[i].can_back { out.push(act("Back", .Nav { key, what: "back" })) }
+                if a.web[i].can_forward { out.push(act("Forward", .Nav { key, what: "forward" })) }
                 out.push(act("Reload", .Nav { key, what: "reload" }))
+                // Without the ticket of a page of the One App, which is secret.
+                let url = display_url(a.web[i].url)
+                if is_web(url) {
+                    out.push(act("Copy link", .CopyText { key: "link", text: url.clone() }))
+                    out.push(act("Open in external browser", .OpenOutside { url }))
+                }
             }
             if t.view is .BloodUi { key } { out.push(act("Reload", .BloodReload { key })) }
             if !t.pinned { out.push(act("Close tab", .CloseTab { group, tab })) }
@@ -192,6 +198,12 @@ fn picker_rows(a: App, s: Thread, kind: MenuKind, mut out: Vec<Choice>) {
     match kind {
         // Who does the work, then with which model, then how hard it thinks.
         .Model => {
+            let query = a.model_query.trim()
+            if !query.is_empty() {
+                if a.offer(s) is .Some(o) { for m in o.choices("") { if fits_model(m, query) { out.push(Choice { label: m.label(), on: m.id == s.model, msg: .Some(.Config { thread: s.id.clone(), model: if m.id.is_empty() { AS_USUAL.clone() } else { m.id.clone() } }) }) } } }
+                if out.is_empty() { out.push(Choice { label: "No model found" }) }
+                return
+            }
             out.push(Choice { label: "Agent", head: true })
             for o in a.offers(s.device) {
                 let here = o.driver == s.driver
@@ -234,9 +246,19 @@ fn picker_rows(a: App, s: Thread, kind: MenuKind, mut out: Vec<Choice>) {
         }
         _ => for d in a.world.devices {
             let on = d.id == s.device
+            if !on && !(a.world.is_own_device(d.id) && a.world.is_own_device(s.device)) { continue }
             out.push(Choice { label: d.name.clone(), note: if d.online { "" } else { "Offline" }, on, msg: if on || !d.online { .None } else { .Some(.Handoff { thread: s.id.clone(), device: d.id.clone() }) } })
         }
     }
+}
+
+/// With more models than this there is a field to find one.
+const MODELS_FEW: u64 = 10
+pub fn App.has_many_models(a: App, thread: str) -> bool { a.world.thread_ix(thread) is .Some(i) && a.offer(a.world.threads[i]) is .Some(o) && o.ready && o.choices(a.world.threads[i].model).len() > MODELS_FEW }
+/// Whether every word that was typed is somewhere in the name or the id of a model.
+pub fn fits_model(m: Model, query: str) -> bool {
+    let all = lower("${m.label()} ${m.id}")
+    !lower(query).split_whitespace().any({ w => !all.contains(w) })
 }
 
 const RECENT_SHOWN: u64 = 6
@@ -253,7 +275,8 @@ pub fn menu_tall(all: f32, start: f32, up: bool, h: f32) -> f32 {
     std.num.min(all, std.num.max(room, 60.0))
 }
 const FOLDER_H: f32 = 42.0
-pub fn folder_field() -> ui.Id { ui.key("root").child("menu").child("at").child("card").child("any").child("typed").child("folder").child("field") }
+/// Where something is typed in a menu: any folder, or a part of the name of a model.
+pub fn menu_field() -> ui.Id { ui.key("root").child("menu").child("at").child("card").child("any").child("typed").child("text").child("field") }
 pub fn menu_list() -> ui.Id { ui.key("root").child("menu").child("at").child("card").child("list").child("rows") }
 
 fn draw_menu(a: App, mut v: ui.View<Msg>, m: Menu) {
@@ -263,7 +286,8 @@ fn draw_menu(a: App, mut v: ui.View<Msg>, m: Menu) {
     let picker = m.kind == .Model || m.kind == .Mode || m.kind == .UsualMode || m.kind == .Folder || m.kind == .Files || m.kind == .Branch
     let w = std.num.min(if picker { PICKER_W } else { MENU_W }, a.w - 8.0)
     // The folder menu takes any other folder as well.
-    let extra = if m.kind != .Folder { 0.0 } else if a.folder_problem.is_empty() { FOLDER_H } else { FOLDER_H + 20.0 }
+    let finds = m.kind == .Model && a.has_many_models(m.thread)
+    let extra = if finds { FOLDER_H } else if m.kind != .Folder { 0.0 } else if a.folder_problem.is_empty() { FOLDER_H } else { FOLDER_H + 20.0 }
     let all: f32 = 10.0 + extra
     for x in rows { all += choice_h(x) }
     let start = m.y ?? r.y + BAND_H + 2.0
@@ -291,7 +315,8 @@ fn draw_menu(a: App, mut v: ui.View<Msg>, m: Menu) {
                 }
                 if extra > 0.0 { v.col("any", ui.Box { w: .Fill, h: px(extra), pad: ui.Insets { left: 4.0, top: 4.0, right: 4.0, bottom: 4.0 }, gap: 4.0 }) { mut v =>
                     v.stack("typed", ui.Box { w: .Fill, h: px(34.0) }) { mut v =>
-                        dialog_field(mut v, "folder", "Any folder, such as ~/project", a.folder, .FolderDone { thread: m.thread.clone() }, .CloseMenu) { move text => Msg.FolderText { text } }
+                        if finds { dialog_field(mut v, "text", "Find a model", a.model_query, .MenuRun, .CloseMenu) { move text => Msg.ModelText { text } }; return }
+                        dialog_field(mut v, "text", "Any folder, such as ~/project", a.folder, .FolderDone { thread: m.thread.clone() }, .CloseMenu) { move text => Msg.FolderText { text } }
                         // Only once there is something to go to, so that it never lies over the words in the empty field.
                         if !a.folder.trim().is_empty() { v.row("enter", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets.xy(10.0, 0.0) }) { mut v => { say(mut v, "t", "Enter", EDGE, 12.0); v.decorative() } } }
                     }

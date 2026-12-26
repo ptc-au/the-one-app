@@ -257,12 +257,12 @@ test "a thread can work in any folder" {
     let a = live_app()
     send(mut a, .PickThread { id: "s3" })
     send(mut a, .OpenMenu { menu: Menu { kind: .Folder, group: a.areas[a.at].focused, thread: "s3", y: .Some(800.0), up: true } })
-    assert place_of(a, folder_field()) is .Some(_)
+    assert place_of(a, menu_field()) is .Some(_)
     send(mut a, .FolderText { text: "code" })
-    keys_on(mut a, folder_field(), .Enter)
+    keys_on(mut a, menu_field(), .Enter)
     assert a.todo.is_empty() && !a.folder_problem.is_empty()
     send(mut a, .FolderText { text: " ~/code/site " })
-    keys_on(mut a, folder_field(), .Enter)
+    keys_on(mut a, menu_field(), .Enter)
     assert sent(a) == "{\"action\":\"thread.set\",\"id\":\"s3\",\"cwd\":\"~/code/site\"}\n" && a.menu is .None
 }
 

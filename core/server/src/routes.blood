@@ -1,7 +1,7 @@
 namespace one.core.server
 
 /// Every address the server answers. A route's number is its place here.
-priv const ROUTES: [str; 64] = [
+priv const ROUTES: [str; 65] = [
     "GET /health",
     "POST /api/auth/login",
     "POST /api/auth/logout",
@@ -30,6 +30,7 @@ priv const ROUTES: [str; 64] = [
     "GET /api/shell/repo",
     "GET /api/shell/favicon",
     "GET /api/shell/thread/{id}/message/{seq}",
+    "GET /api/shell/thing/{id}/history",
     "GET /api/shell/blood-ui",
     "GET /api/workspaces",
     "POST /api/workspaces",
@@ -182,6 +183,7 @@ pub fn Core.answer_route(mut c: Core, req: http.Request, route: str) -> http.Res
     match route {
         "POST /api/auth/login" => c.login(req)?,
         "POST /api/auth/logout" => c.logout(req)?,
+        "GET /api/shell/thing/{id}/history" => c.thing_history(req)?,
         "GET /api/auth/me" => {
             let who = c.signed_in(req)?
             json_ok(c.user_json(who.user_id)?)

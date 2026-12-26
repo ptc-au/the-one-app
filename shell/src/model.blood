@@ -27,9 +27,11 @@ pub struct FileEdit { path: str, added: u64, removed: u64, diff: str }
 pub struct Tool {
     call_id: str = "", name: str = "", kind: str = "other", title: str = "", status: str = "", ended_at: u64 = 0, code: Option<i64> = .None
     input: str = "", output: str = "", omitted: bool = false, files: Vec<FileEdit> = []
+    /// What the person said when it asked: `allowed` or `denied`. Empty when nobody was asked.
+    approval: str = ""
 }
-/// `kind` is `text`, `thinking`, `tool`, `approval`, `notice` or `error`.
-pub struct Turn { id: str = "", role: str, kind: str = "text", text: str, at: u64 = 0, tool: Option<Tool> = .None }
+/// `kind` is `text`, `thinking`, `tool`, `approval`, `notice` or `error`. `author` is who wrote it, when Core says.
+pub struct Turn { id: str = "", role: str, kind: str = "text", text: str, at: u64 = 0, tool: Option<Tool> = .None, author: str = "" }
 /// `files` are the changes it asks to make, when it is an edit. `call_id` is the tool call it is about, when Core says, and
 /// `tool` what the agent calls that tool.
 pub struct Approval { id: str, kind: str, title: str, command: str, detail: str, files: Vec<FileEdit> = [], call_id: str = "", tool: str = "" }
@@ -120,6 +122,13 @@ pub struct Thread {
 }
 pub struct Widget { id: str, workspace: str, title: str, layout: std.json.Value }
 
+/// Whether a device is the person's own. The owner of a network sees everyone's, but Core only lets people move work
+/// between devices of their own.
+pub fn World.is_own_device(w: World, id: str) -> bool {
+    for g in w.grants { if g.device == id && g.scope == "enroll" { return g.subject == w.user } }
+    true
+}
+
 /// Who can't change what is in a workspace, only look at it or use it.
 pub fn World.is_read_only(w: World, workspace: str) -> bool {
     for m in w.members { if m.workspace == workspace && m.name == w.user { return m.role == "viewer" || m.role == "member" } }
@@ -187,7 +196,7 @@ pub fn read_tool(v: std.json.Value) -> Tool {
     Tool {
         call_id: text_at(v, "call_id"), name: text_at(v, "name"), kind: if kind.is_empty() { "other" } else { kind }, title: text_at(v, "title"), status: text_at(v, "status")
         ended_at: count_at(v, "ended_at"), code: number_at(v, "exit_code"), input: loose_at(v, "input"), output: loose_at(v, "output")
-        omitted: flag_at(v, "omitted") || count_at(v, "omitted") > 0
+        omitted: flag_at(v, "omitted") || count_at(v, "omitted") > 0, approval: text_at(v, "approval")
         files: each(v, "files", |f| FileEdit { path: text_at(f, "path"), added: count_at(f, "added"), removed: count_at(f, "removed"), diff: text_at(f, "diff") })
     }
 }
@@ -198,7 +207,7 @@ fn read_turn(m: std.json.Value) -> Turn {
     if kind.is_empty() { kind = if role == "tool" || role == "thinking" || role == "error" || role == "notice" { role.clone() } else { "text" } }
     let id = text_at(m, "id")
     if id.is_empty() && number_at(m, "id") is .Some(n) { id = "$n" }
-    Turn { id, role, kind, text: text_at(m, "text"), at: count_at(m, "at"), tool: match m.get_first_view("tool") { .Some(x) => if x.is_object() { Option.Some(read_tool(x)) } else { Option.None }, .None => Option.None } }
+    Turn { id, role, kind, text: text_at(m, "text"), at: count_at(m, "at"), author: text_at(m, "author_name"), tool: match m.get_first_view("tool") { .Some(x) => if x.is_object() { Option.Some(read_tool(x)) } else { Option.None }, .None => Option.None } }
 }
 
 fn read_thread(r: std.json.Value) -> Thread {
@@ -481,6 +490,7 @@ fn Thread.pretend(mut s: Thread, action: std.json.Value, now: u64) {
         "thread.send" => if s.is_running() { s.queued.push(Waiting { id: "q${s.turns.len()}-${s.queued.len()}-$now", text: text_at(action, "text") }) } else { let n = s.turns.len(); s.turns.push(Turn { id: "m$n", role: "user", text: text_at(action, "text"), at: now }) }
         "thread.approve" => {
             let request = text_at(action, "request")
+            for x in s.approvals.clone() { if x.id == request && s.turn_of(x) is .Some(i) && s.turns[i].tool is .Some(t) { s.turns[i].tool = .Some(Tool { approval: if flag_at(action, "allow") { "allowed" } else { "denied" }, ..t.clone() }) } }
             s.approvals.retain({ x => x.id != request })
             if s.approvals.is_empty() { s.status = "idle" }
         }

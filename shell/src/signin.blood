@@ -213,10 +213,13 @@ fn sign_in(a: App, mut v: ui.View<Msg>) {
     }
 }
 
+/// A role with the right word before it: "an editor", "a viewer".
+pub fn a_role(role: str) -> str { "${if role.starts_with("a") || role.starts_with("e") { "an" } else { "a" }} $role" }
+
 /// The same, for someone who pasted an invite: who they are is all that is missing.
 fn join_form(a: App, mut v: ui.View<Msg>, j: Joining, w: f32) {
     prose(mut v, "t", if j.workspace.is_empty() { "Join the One App" } else { "Join ${j.workspace}" }, w, 15.0, SANS_SEMIBOLD)
-    prose(mut v, "where", if j.role.is_empty() { j.server } else { "As ${if j.role == "admin" { "an admin" } else { "a ${j.role}" }}, on ${j.server}" }, w, 12.0, SANS, T2)
+    prose(mut v, "where", if j.role.is_empty() { j.server } else { "As ${a_role(j.role)}, on ${j.server}" }, w, 12.0, SANS, T2)
     v.stack("name", ui.Box { w: .Fill, h: px(32.0) }) { mut v =>
         entry(mut v, "field", "Your name", j.name, 32.0, 13.0, FILL, 8.0) { move text => Msg.JoinName { text } }
         v.on_key(.Enter, ui.Mods {}, .JoinGo)

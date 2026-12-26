@@ -169,6 +169,9 @@ fn Device.full_folder(d: Device, path: str) -> str {
     if path.len() <= 2 { d.home.clone() } else { std.path.join(d.home, path[2..path.len()].clone()) }
 }
 
+/// What a thread says of a closed folder. The Shell shows a button beside it that opens the folder.
+const NOT_ALLOWED_YET: str = "This folder isn't allowed on this computer yet."
+
 /// This device while it starts a thread in `cwd`: that folder is open too, when policy.json lets threads work there.
 fn Device.in_folder(d: Device, cwd: str) -> Device needs { std.sys.Fs } fails { Failure } {
     let _ = check_folder(cwd)?
@@ -180,7 +183,7 @@ fn Device.in_folder(d: Device, cwd: str) -> Device needs { std.sys.Fs } fails { 
         here.policy.roots.push(cwd.clone())
         return here
     }
-    fail Failure { message: "this device doesn't let agents work in ${cwd}. To allow it, add it to thread_roots in ${d.policy_path()}" }
+    fail Failure { message: NOT_ALLOWED_YET.clone() }
 }
 
 /// Fails for a folder with keys or sign-ins in it, and for one that has such a folder inside. The home folder itself is
@@ -190,7 +193,7 @@ fn Device.check_not_secret(d: Device, cwd: str) needs { std.sys.Fs } fails { Fai
     let closed = [std.path.join(d.home, name) for name in SECRET_FOLDERS]
     for share in [std.path.join(d.home, ".local/share"), d.data_home.clone()] { for name in SECRET_DATA { closed.push(std.path.join(share, name)) } }
     closed.push(d.dir.clone())
-    for secret in closed { if touches(secret, cwd) { fail Failure { message: "agents don't work in ${cwd}, since keys or sign-ins are kept there. To allow it anyway, add it to roots in ${d.policy_path()}" } } }
+    for secret in closed { if touches(secret, cwd) { fail Failure { message: "Agents don't work in ${cwd}, because keys or sign-ins are kept there." } } }
 }
 
 /// Whether one of two folders holds the other. `secret` may be missing. macOS takes a name in any case.

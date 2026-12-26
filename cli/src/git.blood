@@ -95,7 +95,7 @@ priv fn check_git_word(d: Device, base: str, command: str, word: str) needs { st
 /// Fails when `word`, read as a path, leads out of the policy's folders or to this device's keys. Branch names and
 /// messages pass, as they lead to nothing.
 priv fn check_git_path(d: Device, base: str, word: str) needs { std.sys.Fs } fails { Failure } {
-    let outside = Failure { message: "git may only use paths inside the folders in this device's policy.json, not '${word}'" }
+    let outside = Failure { message: "git may only use paths inside the folders that this computer allows, not '${word}'" }
     if word.starts_with("~") || word.starts_with("file:") { fail outside }
     for part in word.split("/") { if part == ".." { fail outside } }
     let at = if std.path.is_abs(word) { word.clone() } else { std.path.join(base, word) }

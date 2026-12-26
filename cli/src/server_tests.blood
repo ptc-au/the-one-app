@@ -404,7 +404,7 @@ test "a question waits for its person even with full access, and their answer re
                     assert poll(mut d, mut w, c) is .Ok(_)
                     for _ in 0u64..100u64 { if w.turns.is_empty() { break }; w.pump(d, 100)? }
                     assert flush_now(d, thread)? && status_of(thread)? == "idle" && items_at(thread_row(thread)?, "questions").is_empty()
-                    assert shown(thread)? == "user: Go|assistant: picked dismissed"
+                    assert shown(thread)? == "user: Go|system: Which one? B|system: Dismissed the question|assistant: picked dismissed"
                 }
             }
         }

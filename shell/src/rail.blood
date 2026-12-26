@@ -26,7 +26,12 @@ pub fn App.lit(a: App) -> str {
         .Things { workspace } => workspace.clone()
         .Chat { thread } => thread.clone()
         .Unit { thing } => thing.clone()
-        .Web { .. } | .BloodUi { .. } => a.thing_of(view)
+        .BloodUi { .. } => a.thing_of(view)
+        // A page can send its Thing's tab on to another website, for example to sign in, and that is still the same tab.
+        .Web { key } => {
+            let here = a.thing_of(view)
+            if here.is_empty() && a.web_ix(key) is .Some(i) && a.world.thing_ix(a.web[i].thing) is .Some(_) { a.web[i].thing.clone() } else { here }
+        }
         .Diff { repo } => {
             if !a.areas[a.at].is_thread { for t in a.world.things { if t.kind == "repo" && repo_of(a, t) == repo { return t.id.clone() } } }
             a.areas[a.at].owner.clone()
@@ -36,6 +41,9 @@ pub fn App.lit(a: App) -> str {
         _ => ""
     }
 }
+
+/// Whether something is on screen in any pane.
+fn App.shows_view(a: App, view: ViewRef) -> bool { a.areas[a.at].visible().any({ x => x.1 == view }) }
 
 /// How a row looks. Only one is ever `on`: what the focused pane shows.
 fn row_look(on: bool) -> ui.Style { ui.Style { radius: 7.0, bg: if on { .Some(tone(SEL)) } else { .None }, hover_bg: .Some(tone(if on { SEL } else { HOVER })) } }
@@ -248,11 +256,11 @@ pub fn draw_rail(a: App, mut v: ui.View<Msg>) {
             if a.link == .Demo || a.link == .Lost { say(mut v, "link", if a.link == .Demo { "Demo" } else { "Offline" }, if a.link == .Demo { EDGE } else { BAD }, 12.0) }
             v.space()
             v.stack("devices", ui.Box { w: px(28.0), h: px(28.0) }) { mut v =>
-                icon_button(mut v, a, "b", "desktop-tower", "Devices", a.areas[a.at].current() == .Some(ViewRef.Devices), .Show { view: .Devices })
+                icon_button(mut v, a, "b", "desktop-tower", "Devices", a.shows_view(.Devices), .Show { view: .Devices })
                 // Something asks to use one of them.
                 if a.world.is_asked_for("") { v.row("ask", ui.Box { w: .Fill, h: .Fill, justify: .End, pad: ui.Insets { left: 0.0, top: 2.0, right: 2.0, bottom: 0.0 } }) { mut v => dot(mut v, "d") } }
             }
-            icon_button(mut v, a, "settings", "gear-six", "Settings", a.areas[a.at].current() == .Some(ViewRef.Settings), .Show { view: .Settings }, 28.0, 16.0, .None, ",")
+            icon_button(mut v, a, "settings", "gear-six", "Settings", a.shows_view(.Settings), .Show { view: .Settings }, 28.0, 16.0, .None, ",")
             icon_button(mut v, a, "thin", "sidebar-simple", "Hide sidebar", false, .Rail, 28.0, 16.0, .None, "B")
         }
         v.col("start", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 14.0 } }) { mut v =>

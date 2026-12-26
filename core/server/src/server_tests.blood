@@ -886,6 +886,9 @@ test "a first message sent before there is any device goes to the first one that
                 let (key, box_key) = (one.core.crypto.sign_keypair(), one.core.crypto.box_keypair())
                 let laptop = id_of(post("/api/devices/enroll", owner, "{\"name\":\"My Laptop\",\"os\":\"macos\",\"arch\":\"arm64\",\"sign_key\":${quoted(key.public_hex())},\"box_key\":${quoted(box_key.public_hex())}}").json)
                 assert text_at(thread_in(owner, chat), "device") == .Some(STARTER_DEVICE.clone())
+                // Nothing the person does on that device helps now, so it doesn't tell them to run anything.
+                assert shown_queue(owner, chat) == "hello (Waiting for approval in Devices)"
+                assert act(owner, "repo.push", chat, "").text.contains("Waiting for approval in Devices")
                 assert act(owner, "grant.approve", laptop, "").status == 200
                 assert text_at(thread_in(owner, chat), "device") == .Some(laptop.clone())
                 assert shown_queue(owner, chat) == "hello (Queued: waiting for My Laptop to connect via `one device`)"
@@ -897,6 +900,12 @@ test "a first message sent before there is any device goes to the first one that
                 assert got.len() == 1 && text_at(got[0], "type") == .Some("sign_and_run") && text_at(got[0], "thread_id") == .Some(chat.clone())
                 assert raw_at(got[0], "command", "") == std.json.encode(one.core.device_link.DeviceCommand.ThreadTurn { thread_id: chat.clone(), driver: "claude-code", prompt: "hello" })
                 assert shown_messages(owner, chat) == "user: hello|system: Running on My Laptop…" && shown_queue(owner, chat) == ""
+                // Everyone sees who said it, before and after the device signs it.
+                let me = text_or(get("/api/auth/me", owner).json, "name", "?")
+                assert author_of(owner, chat, 0) == .Some(me.clone()) && author_of(owner, chat, 1) is .None
+                let chain = one.core.device_link.TranscriptChain.new(chat, laptop)
+                add_frames(owner, key, mut chain, [(.User, "{\"text\":\"hello\",\"at\":1}")])
+                assert author_of(owner, chat, 0) == .Some(me) && list_in(thread_in(owner, chat), "messages").len() == 1
             }
         }
     }
@@ -1210,6 +1219,9 @@ priv fn open_all(polled: std.json.Value, key: one.core.crypto.KeyPair) -> Vec<st
     }
     out
 }
+
+/// Who a thread's message is from, as people read it.
+priv fn author_of(token: str, thread: str, message: u64) -> Option<str> needs { http.App } { text_at(list_in(thread_in(token, thread), "messages")[message], "author_name") }
 
 /// A thread's messages in the snapshot as `role: text`, joined by `|`.
 priv fn shown_messages(token: str, thread: str) -> str needs { http.App } {
@@ -1920,7 +1932,7 @@ priv fn question_frame(id: str) -> (one.core.device_link.TranscriptRole, str) {
     (.System, "{\"type\":\"question_request\",\"id\":${quoted(id)},\"questions\":[{\"question\":\"Which one?\",\"header\":\"Pick\",\"options\":[{\"label\":\"A\",\"description\":\"\"}],\"multi_select\":false}],\"at\":5}")
 }
 
-test "only the person at the device answers its agent's questions, once, and they never show as messages" {
+test "only the person at the device answers its agent's questions, once, and only the answers show as messages" {
     provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
@@ -1963,7 +1975,9 @@ test "only the person at the device answers its agent's questions, once, and the
                 assert [id_of(q) for q in list_in(thread_in(owner, chat), "questions")] == ["0:q2"]
                 for request in ["0:q1", "0:q3"] { assert act(owner, "thread.answer", chat, "\"request\":${quoted(request)},${picked}").status == 409 }
                 add_frames(owner, mac.key, mut chain, [(.System, "{\"type\":\"question_answer\",\"id\":\"0:q2\",\"answers\":null,\"at\":8}")])
-                assert text_at(thread_in(owner, chat), "status") == .Some("needs-approval") && shown_messages(owner, chat) == "user: Go"
+                assert text_at(thread_in(owner, chat), "status") == .Some("needs-approval") && shown_messages(owner, chat) == "user: Go|system: Which one? A|system: Dismissed the question"
+                let whole = get("/api/shell/thread/${chat}/message/${text_or(list_in(thread_in(owner, chat), "messages")[1], "id", "")}", owner).json
+                assert text_at(whole, "text") == .Some("Which one? A") && text_at(whole, "kind") == .Some("notice")
                 app.with_core(|mut c: Core| { c.hub.remove(mac.id) })
                 add_frames(owner, mac.key, mut chain, [question_frame("0:q4")])
                 assert act(owner, "thread.answer", chat, "\"request\":\"0:q4\",${picked}").status == 503

@@ -29,6 +29,21 @@ priv fn offline(name: str) -> Fault {
     Fault { status: 503, message: "${name} isn't connected. Run `one device` on it, then try again." }
 }
 
+/// What people see while a device of theirs waits for the network's owner to let it in.
+priv const WAITS_FOR_APPROVAL: str = "Waiting for approval in Devices"
+
+/// Whether `wanted` is a device of this person that nobody approved yet, by its id or name. `STARTER_DEVICE` stands for
+/// whichever comes first.
+pub fn Core.is_pending(mut c: Core, user_id: str, wanted: str) -> bool needs { std.sys.Fs } fails { Fault } {
+    let theirs = try { c.store.list_devices(user_id)? } catch { e => fail store_fault(e) }
+    theirs.any({ d => d.status == "pending" && (d.id == wanted || d.name == wanted || wanted == STARTER_DEVICE) })
+}
+
+/// Why this person can't reach the device `wanted`, which isn't one of their approved ones.
+pub fn Core.unreachable(mut c: Core, user_id: str, wanted: str) -> Fault needs { std.sys.Fs } fails { Fault } {
+    if c.is_pending(user_id, wanted)? { Fault { status: 503, message: WAITS_FOR_APPROVAL.clone() } } else { offline(c.device_name(wanted)?) }
+}
+
 /// What people call the device that a thread's settings name, or those words themselves when no device has that id.
 pub fn Core.device_name(mut c: Core, device: str) -> str needs { std.sys.Fs } fails { Fault } {
     try { c.store.get_device(device)?.name.clone() } catch { one.core.store.StoreError.NotFound => device.clone(), e => fail store_fault(e) }
@@ -201,7 +216,7 @@ pub fn Core.request_device(mut c: Core, scope: one.core.plugin_host.Scope, op: s
     let sent = if op == "device.native.call" { c.helper_args(scope, args)? } else { args.clone() }
     let wanted = need_text(sent, "device")?
     c.check_chain(scope)?
-    let .Some(d) = c.find_device(scope.actor, wanted)? else { fail offline(c.device_name(wanted)?) }
+    let .Some(d) = c.find_device(scope.actor, wanted)? else { fail c.unreachable(scope.actor, wanted)? }
     if !c.is_online(d.id) { fail offline(d.name) }
     let wait_ms = std.num.clamp(int_at(args, "timeout_ms") ?? DEVICE_WAIT_MS, DEVICE_WAIT_MS, MOST_DEVICE_WAIT_MS)
     c.post_request(d, scope, op, sent, wait_ms)?
@@ -259,6 +274,7 @@ pub fn Core.check_signed(mut c: Core, user_id: str, signed_json: str) -> Checked
         e => fail store_fault(e),
     }
     if device.user_id != user_id { fail not_found("there is no device '${command.device_id}'") }
+    if device.status == "pending" { fail c.unreachable(user_id, device.id)? }
     if device.status != "active" { fail forbidden("'${device.name}' is ${device.status}") }
     let signers = try { c.store.list_devices(user_id)? } catch { e => fail store_fault(e) }
     if !signers.any({ s => s.status == "active" && s.pub_sign_key == command.author_pub_key }) { fail forbidden("none of your active devices signed this") }
@@ -401,7 +417,7 @@ pub fn Core.send_message(mut c: Core, id: i64) needs { Base } fails { Fault } {
         return
     }
     let .Some(d) = target else {
-        c.tell_about(n.id, id, if is_theirs { "This thread runs on someone else's device, so only they can send to it." } else { queued(c.device_name(wanted)?) })?
+        c.tell_about(n.id, id, if is_theirs { "This thread runs on someone else's device, so only they can send to it." } else if c.is_pending(user_id, wanted)? { WAITS_FOR_APPROVAL } else { queued(c.device_name(wanted)?) })?
         return
     }
     if !c.is_online(d.id) {
@@ -688,7 +704,7 @@ pub fn Core.after_handoff(mut c: Core, who: Who, id: str, wanted: str, problem: 
     let _ = c.memory.handed.remove(id)
     let _ = c.memory.live.remove(id)
     let is_there = found is .Some(d) && c.is_online(d.id)
-    c.tell(id, if is_there { "Moved to ${name}" } else { "Moved to ${name}, which isn't connected yet. Run `one device` on it." })?
+    c.tell(id, if is_there { "Moved to ${name}" } else if found is .None && c.is_pending(who.user_id, wanted)? { "Moved to ${name}. ${WAITS_FOR_APPROVAL}." } else { "Moved to ${name}, which isn't connected yet. Run `one device` on it." })?
     c.send_waiting()?
 }
 

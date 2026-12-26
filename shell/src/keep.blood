@@ -25,6 +25,7 @@ pub fn App.keep(a: App) -> str {
     let gone = ["{\"id\":${quoted(x.id)},\"workspace\":${quoted(x.workspace)},\"title\":${quoted(x.title)},\"at\":${x.at}}" for x in a.deleted]
     let setups = ["{\"workspace\":${quoted(x.workspace)},\"driver\":${quoted(x.driver)},\"model\":${quoted(x.model)},\"effort\":${quoted(x.effort)},\"mode\":${quoted(x.mode)},\"device\":${quoted(x.device)},\"cwd\":${quoted(x.cwd)}}" for x in a.setups]
     let recent = ["{\"device\":${quoted(x.0)},\"path\":${quoted(x.1)}}" for x in a.recent]
+    let told = ["{\"thread\":${quoted(x.thread)},\"after\":${quoted(x.after)},\"asked\":${quoted(x.asked)},\"text\":${quoted(x.text)}}" for x in a.told]
     // A new thread that Core doesn't have yet only counts once something is written in it.
     let fresh = "null"
     let empty = ""
@@ -34,7 +35,7 @@ pub fn App.keep(a: App) -> str {
         } else { empty = f.id.clone() }
     }
     let areas = ["{\"owner\":${quoted(x.owner)},\"thread\":${x.is_thread},\"focused\":${x.focused},\"root\":${x.root.keep()}}" for x in a.areas if x.owner != empty]
-    "{\"open\":${quoted(a.areas[a.at].owner)},\"workspace\":${quoted(a.workspace)},\"next\":${a.next_key},\"rail\":${a.rail},\"folded\":${list_of([quoted(x) for x in a.folded])},\"archived\":${list_of([quoted(x) for x in a.archived_open])},\"finished\":${list_of([quoted(x) for x in a.finished])},\"halted\":${list_of([quoted(x) for x in a.halted[std.u64.saturating_sub(a.halted.len(), HALTED_MAX)..a.halted.len()]])},\"fresh\":$fresh,\"areas\":${list_of(areas)},\"web\":${list_of(web)},\"blood\":${list_of(blood)},\"terms\":${list_of(terms)},\"chats\":${list_of(chats)},\"units\":${list_of(units)},\"deleted\":${list_of(gone)},\"setups\":${list_of(setups)},\"recent\":${list_of(recent)}}\n"
+    "{\"open\":${quoted(a.areas[a.at].owner)},\"workspace\":${quoted(a.workspace)},\"next\":${a.next_key},\"rail\":${a.rail},\"folded\":${list_of([quoted(x) for x in a.folded])},\"archived\":${list_of([quoted(x) for x in a.archived_open])},\"finished\":${list_of([quoted(x) for x in a.finished])},\"halted\":${list_of([quoted(x) for x in a.halted[std.u64.saturating_sub(a.halted.len(), HALTED_MAX)..a.halted.len()]])},\"told\":${list_of(told)},\"fresh\":$fresh,\"areas\":${list_of(areas)},\"web\":${list_of(web)},\"blood\":${list_of(blood)},\"terms\":${list_of(terms)},\"chats\":${list_of(chats)},\"units\":${list_of(units)},\"deleted\":${list_of(gone)},\"setups\":${list_of(setups)},\"recent\":${list_of(recent)}}\n"
 }
 
 fn PaneNode.keep(n: PaneNode) -> str {
@@ -115,6 +116,7 @@ pub fn App.restore(mut a: App, text: str) {
     a.halted = words_at(v, "halted")
     a.deleted = each(v, "deleted", |x| Gone { id: text_at(x, "id"), workspace: text_at(x, "workspace"), title: text_at(x, "title"), at: count_at(x, "at") })
     a.setups = each(v, "setups", |x| Setup { workspace: text_at(x, "workspace"), driver: text_at(x, "driver"), model: text_at(x, "model"), effort: text_at(x, "effort"), mode: mode_now(text_at(x, "mode")), device: text_at(x, "device"), cwd: text_at(x, "cwd") })
+    a.told = each(v, "told", |x| Told { thread: text_at(x, "thread"), after: text_at(x, "after"), asked: text_at(x, "asked"), text: text_at(x, "text") })
     a.recent = each(v, "recent", |x| (text_at(x, "device"), text_at(x, "path")))
     for c in each(v, "chats", |x| (text_at(x, "thread"), text_at(x, "text"))) { a.chats.push(Chat { thread: c.0.clone(), draft: Edit { text: c.1.clone(), at: c.1.len(), mark: c.1.len(), many: true } }) }
     if v.get_first_view("fresh") is .Some(f) && f.is_object() && a.world.workspace_ix(text_at(f, "workspace")) is .Some(_) {

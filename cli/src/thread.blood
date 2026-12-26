@@ -30,7 +30,13 @@ struct ThreadLog {
     recent: Vec<Remark> = []
     /// The real paths of the files that people attached here from the Shell's folder for them.
     attached: Vec<str> = []
+    /// What people always allow here.
+    allowed: Option<Allowed> = .None
 }
+
+/// The tools that need no more answers in a thread, for as long as it keeps this agent and mode.
+@derive(std.Json)
+struct Allowed { driver: str, mode: Option<str>, tools: Vec<str> }
 
 /// What a person said in the turn that began at `seq`, or the agent of `driver`, which is `""` for a person.
 @derive(std.Json)
@@ -60,6 +66,12 @@ fn ThreadLog.keep_session(mut s: ThreadLog, driver: str, native_id: str, seq: u6
     s.native_driver = driver.clone()
     s.driver_sessions.insert(driver.clone(), native_id.clone())
     s.driver_seen.insert(driver.clone(), seq)
+}
+
+/// Forgets what is always allowed here, unless it was allowed to this agent in this mode.
+fn ThreadLog.forget_allowed_unless(mut s: ThreadLog, driver: str, mode: Option<str>) {
+    if s.allowed is .Some(a) && a.driver == driver && a.mode == mode { return }
+    s.allowed = .None
 }
 
 fn ThreadLog.forget_session(mut s: ThreadLog, driver: str) {

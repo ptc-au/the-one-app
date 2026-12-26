@@ -23,9 +23,11 @@ test "an invite link opens a page that lets someone new in" {
                 let page = http.call(.Get, "/invite?code=${code}", BROWSER)
                 assert page.status == 200 && is_page(page)
                 let html = body_text(page)
-                assert html.contains("<h1>Join &lt;script&gt;alert(1)&lt;/script&gt; &amp; &quot;Co&quot;</h1>") && !html.contains("<script")
+                assert html.contains("<h1>Join &lt;script&gt;alert(1)&lt;/script&gt; &amp; &quot;Co&quot;</h1>") && html.split("<script").len() == 2
                 assert html.contains("invited as an admin") && html.contains("action=\"/invite\"") && html.contains("value=\"${code}\"") && !html.contains("oidc")
                 assert !html.contains("curl") && html.contains("name=\"token\"") && html.contains("<details><summary>I already have an account here")
+                // The link goes in the app as it is.
+                assert html.contains("Copy invite link</button>") && html.contains("open the One App on your computer or iPhone") && html.contains("/invite?code=${code}</code>") && html.contains("<code id=\"link\">http")
                 // Looking doesn't use it up, and nor does a mistake.
                 assert http.call(.Get, "/invite?code=${code}").status == 200
                 let wrong = http.call(.Post, "/invite", BROWSER, "code=${code}&email=%22%3E%3Cb%3E&name=Sam")
@@ -39,7 +41,10 @@ test "an invite link opens a page that lets someone new in" {
                 assert text_at(get("/api/auth/me", token).json, "name") == .Some("Sam Lee") && seen_in(token, "workspaces", ptc)
 
                 let page = body_text(joined)
-                assert page.contains("Copy token</button>") && page.contains("Don't close this tab before you've copied it") && !page.contains("<details")
+                assert page.contains("Copy token</button>") && page.contains("Don't close this tab before you're signed in") && page.contains("Copy sign-in link</button>")
+                // The invite is used up, so the link that goes in the app now signs them in.
+                let signin = page.split("<code id=\"link\">")[1].split("</code>")[0].clone()
+                assert text_at(object_of(raw_at(post("/api/auth/exchange-code", "", "{\"code\":${quoted(signin.split("/signin?code=")[1])}}").json, "user", "{}")), "name") == .Some("Sam Lee")
                 // Only that one script may run there.
                 let hash = std.enc.base64_str(one.core.crypto.sha256(std.bytes.of_str(page.split("<script>")[1].split("</script>")[0])), .Standard)
                 assert (joined.header("content-security-policy") ?? "").ends_with("; script-src 'sha256-${hash}'")

@@ -198,6 +198,11 @@ fn draw_block(mut v: ui.View<Msg>, a: App, s: Thread, b: Block, top: f32, bottom
             line(mut v, "t", text, std.num.min(text_w(mut v, text, 12.0, face), b.w - 100.0), T2, 12.0, face)
             counts(mut v, added, removed)
         }
+        .Settled { ok, text } => v.row("settled", ui.Box { w: .Fill, h: .Fill, gap: 6.0, align: .Center }) { mut v =>
+            icon(mut v, a, "i", if ok { "check" } else { "x" }, 12.0)
+            line(mut v, "t", text, std.num.min(text_w(mut v, text, 12.5), b.w - 18.0), T2, 12.5)
+        }
+        .Author { name } => line(mut v, "author", name, b.w, EDGE, 11.0)
         .Tail { text } => if fold_key(a.hot) == fold_key(b.key) || a.copied == b.key || v.hover_within(v.scope_id().child("tail")) { v.row("tail", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v => copy_icon(mut v, a, b.key, text, "Copy message") } }
         .More { message } => v.row("more", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v => button(mut v, "show", "Show full output", .Plain, .Whole { thread: s.id.clone(), message: message.clone() }) }
         .Alert { retry, allow, raw } => {

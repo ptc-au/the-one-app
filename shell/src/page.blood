@@ -96,7 +96,13 @@ pub struct Reading { open: Vec<str>, full: Vec<(str, Tool)>, widths: Widths, hal
     card: Option<Approval> = .None
     /// Whether the person can open a folder that a computer keeps closed.
     can_allow: bool = false
+    /// The person who reads it, whose own messages carry no name.
+    me: str = ""
+    /// The questions that were answered in this window.
+    told: Vec<Told> = []
 }
+/// A question of an agent that the person answered. It shows after the turn `after`. `asked` is the first question.
+pub struct Told { thread: str, quiz: str = "", after: str, asked: str, text: str }
 
 fn Reading.whole(r: Reading, thread: str, id: str, t: Tool) -> Tool {
     for x in r.full { if x.0 == "$thread/$id" { return Tool { status: t.status.clone(), ..x.1.clone() } } }
@@ -113,7 +119,10 @@ pub fn lay_thread(s: Thread, w: f32, rev: u64, r: Reading) -> Page {
     let i: u64 = 0
     while i < s.turns.len() {
         if is_said(s.turns[i]) {
+            let by = s.turns[i].author.trim()
+            if !by.is_empty() && by != r.me { sheet.author(r.widths, s.turns[i].id, by) }
             sheet.bubble(r.widths, s.turns[i].id, s.turns[i].text)
+            sheet.settled(s, i, i + 1, r)
             i += 1
             // It was stopped before the agent did anything.
             if i == s.turns.len() || is_said(s.turns[i]) { sheet.stopped(s, i, r) }
@@ -132,6 +141,7 @@ pub fn lay_thread(s: Thread, w: f32, rev: u64, r: Reading) -> Page {
                 let open = r.open.contains(key)
                 sheet.fold(s, i, end, key, open, r)
                 if open { sheet.turns(s, i, end, r, true) }
+                sheet.settled(s, i, end, r)
             } else { sheet.turns(s, i, end, r) }
             if end < last { sheet.turns(s, end, end + 1, r); end += 1 }
             i = end
@@ -201,6 +211,7 @@ fn Sheet.turns(mut sheet: Sheet, s: Thread, a: u64, b: u64, r: Reading, flat: bo
             while to < b && s.turns[to].kind == "tool" { to += 1 }
             if flat { for x in once([tool_of(s, k, r) for k in i..to]) { sheet.step(s.id, s.turns[i + x.0], x.1, INDENT, r, 2.0) }; i = to; continue }
             sheet.work(s, i, to, r)
+            sheet.settled(s, i, to, r)
             i = to
             continue
         }
@@ -213,12 +224,70 @@ fn Sheet.turns(mut sheet: Sheet, s: Thread, a: u64, b: u64, r: Reading, flat: bo
             "approval" => ()
             _ => sheet.answer(r.widths, t.id, t.text, true)
         }
+        if !flat { sheet.settled(s, i - 1, i, r) }
     }
 }
 
 /// How tall a file on a bubble is, and one that is a picture.
 const SENT_FILE: f32 = 28.0
 pub const SENT_PIC: f32 = 56.0
+
+const SETTLED_H: f32 = 22.0
+/// What the person decided in the turns from `a` to `b`, a line for each. It stays in sight when the tools are folded away.
+fn Sheet.settled(mut sheet: Sheet, s: Thread, a: u64, b: u64, r: Reading) {
+    let rows: Vec<(str, bool, str, u64)> = []
+    for i in a..b {
+        if s.turns[i].tool is .Some(t) {
+            if t.approval == "allowed" || t.approval == "denied" {
+                let ok = t.approval == "allowed"
+                let text = "${if ok { "Allowed" } else { "Denied" }} ${tool_word(t)}"
+                if !rows.is_empty() && rows[rows.len() - 1].2 == text { rows[rows.len() - 1].3 += 1 } else { rows.push((s.turns[i].id.clone(), ok, text, 1)) }
+            }
+            let said = said_line(t)
+            if !said.is_empty() { rows.push((s.turns[i].id.clone(), true, said, 1)) }
+        }
+        for x in r.told { if x.thread == s.id && x.after == s.turns[i].id && !s.tells(x.asked) { rows.push((s.turns[i].id.clone(), !x.text.starts_with("Skipped"), x.text.clone(), 1)) } }
+    }
+    for n in 0..rows.len() {
+        let (id, ok, text, times) = rows[n].clone()
+        sheet.add("settled:$id", .Settled { ok, text: if times > 1 { "$text $times times" } else { text } }, 0.0, sheet.page.w, SETTLED_H, [], if n == 0 { 4.0 } else { 0.0 })
+    }
+}
+
+/// The tool Claude asks its questions with.
+const ASK_TOOL: str = "AskUserQuestion"
+/// Whether the transcript itself has the answer to a question.
+fn Thread.tells(s: Thread, asked: str) -> bool { s.turns.any({ x => x.tool is .Some(t) && t.input.contains(quoted(asked)) && !said_line(t).is_empty() }) }
+/// "Answered: Which one? This one", from what Claude was told. Empty for every other tool, and while nobody answered.
+pub fn said_line(t: Tool) -> str {
+    if t.name != ASK_TOOL || (t.status != "ok" && !t.status.is_empty()) { return "" }
+    let v = try { std.json.Value.parse(t.input)? } catch { _ => return if t.title.trim().is_empty() { "" } else { told_line([(first_line(t.title), "")]) } }
+    let parts: Vec<(str, str)> = []
+    for q in each(v, "questions", |x| text_at(x, "question")) {
+        let mark = "${"\""}$q${"\"=\""}"
+        let answer = ""
+        if t.output.contains(mark) { let rest = t.output.split(mark)[1].clone(); answer = rest.split("\"")[0].clone() }
+        parts.push((q.clone(), answer))
+    }
+    if parts.is_empty() { "" } else { told_line(parts) }
+}
+/// Questions with their answers, on one line.
+pub fn told_line(parts: Vec<(str, str)>) -> str {
+    let out: Vec<str> = []
+    for (q, answer) in parts {
+        let one = first_line(q)
+        out.push(if answer.trim().is_empty() { one } else { "$one${if one.ends_with("?") { "" } else { ":" }} ${first_line(answer)}" })
+    }
+    "Answered: ${std.text.join(out, "; ")}"
+}
+
+/// Who wrote the message under it, in a thread that people share.
+fn Sheet.author(mut s: Sheet, widths: Widths, id: str, name: str) {
+    let w = std.num.min(widths.of(name, 11.0, SANS).ceil() + 6.0, s.page.w)
+    s.add("author:$id", .Author { name: name.clone() }, s.page.w - w, w, 16.0, [], 24.0)
+    s.page.plain.push("$name\n")
+    s.near = true
+}
 
 fn Sheet.bubble(mut s: Sheet, widths: Widths, id: str, text: str) {
     let most = std.num.min(s.page.w * 0.86, 560.0)
@@ -248,7 +317,8 @@ fn Sheet.bubble(mut s: Sheet, widths: Widths, id: str, text: str) {
     let w = std.num.min(wide.ceil() + 30.0, most)
     for l in mut f.lines { l.x = 14.0; l.y += 8.0; l.w = w - 28.0 }
     let x = (s.page.w - w).floor()
-    s.add(id, .Bubble { x, files }, x, w, under, f.lines, 24.0)
+    s.add(id, .Bubble { x, files }, x, w, under, f.lines, if s.near { 3.0 } else { 24.0 })
+    s.near = false
     s.gap = 18.0
 }
 
@@ -387,12 +457,18 @@ pub fn step_title(t: Tool) -> str {
 /// What the agent did with what `step_title` says: `Read`, `Edit` or `Bash`. Empty when the title says it by itself.
 pub fn step_verb(t: Tool) -> str {
     if t.kind == "agent" { return "" }
+    let verb = tool_word(t)
+    if t.name.trim().is_empty() && t.kind != "command" && t.kind != "read" && t.kind != "edit" { return "" }
+    if lower(step_title(t)).starts_with(lower(verb)) { "" } else { verb }
+}
+
+/// A tool in a word or two.
+fn tool_word(t: Tool) -> str {
     // A tool of an MCP server is called after its server too.
     let parts = t.name.trim().split("__")
     let own = parts[parts.len() - 1].clone()
     let low = lower(own)
-    let verb = match t.kind { "command" => "Bash", "read" => "Read", "edit" => if low == "write" { "Write" } else { "Edit" }, _ => capital(own.replace("_", " ")) }
-    if verb.is_empty() || lower(step_title(t)).starts_with(lower(verb)) { "" } else { verb }
+    match t.kind { "command" => "Bash", "read" => "Read", "edit" => if low == "write" { "Write" } else { "Edit" }, _ => if own.trim().is_empty() { "a tool" } else { capital(own.replace("_", " ")) } }
 }
 
 /// One tool, which opens to exactly what it was given and what came back.

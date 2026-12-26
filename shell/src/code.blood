@@ -33,6 +33,8 @@ pub fn App.repo_said(mut a: App, move said: RepoSaid) {
     if said.what is .Files && said.problem.is_empty() { for x in mut a.listings { if x.repo == said.repo { x.paths = said.paths.clone() } } }
     let .Some(n) = a.repo_ix(said.repo) else { return }
     let RepoSaid { what, problem, branch, branches, files, paths, text, missing, committed, ahead, behind, .. } = move said
+    // What went wrong was about the branch it was on.
+    if !branch.is_empty() && !a.repos[n].branch.is_empty() && branch != a.repos[n].branch { a.repos[n].problem = "" }
     if !branch.is_empty() { a.repos[n].branch = move branch }
     match what {
         .Changes => {
@@ -52,7 +54,10 @@ pub fn App.repo_said(mut a: App, move said: RepoSaid) {
             a.repos[n].left_out.retain({ x => names.contains(x) })
             a.repos[n].look()
         }
-        .Files => if problem.is_empty() { a.repos[n].paths = tree_order(paths) }
+        .Files => {
+            if problem.is_empty() { a.repos[n].paths = tree_order(paths) }
+            if std.mem.take(mut a.repos[n].seek) is .Some(x) { let dir = a.repos[n].dir.clone(); a.found_file(dir, x) }
+        }
         .Read { path } => a.file_here(n, path, problem, text)
         .Write { path, text: sent } => {
             if path != a.repos[n].file { return }
@@ -84,29 +89,50 @@ pub fn App.repo_said(mut a: App, move said: RepoSaid) {
                 return
             }
             if mine { a.naming = .None }
+            a.repos[n].problem = ""
             a.look_anew(n)
             if text.is_empty() { a.repos[n].note = "On $name"; return }
             a.say_done("$name is in ${a.short_path(text)}")
+            a.folders.retain({ f => f.0 != text })
+            a.folders.push((text.clone(), true))
+            // The person may have gone to another thread while it was made.
+            let from: ViewRef = .Diff { repo: a.repos[n].dir.clone() }
+            let at = if a.areas[a.at].find(from) is .Some(_) { a.at } else { a.areas.find_index({ x => x.find(from) is .Some(_) }) ?? a.at }
             // It takes the place of the checkout it came from, unless that has something typed in it.
-            if a.repos[n].is_dirty() || a.areas[a.at].find(.Diff { repo: text.clone() }) is .Some(_) { a.areas[a.at].show(.Diff { repo: text.clone() }) } else { a.areas[a.at].turn_into(.Diff { repo: a.repos[n].dir.clone() }, .Diff { repo: text.clone() }) }
+            if a.repos[n].is_dirty() || a.areas[at].find(.Diff { repo: text.clone() }) is .Some(_) { a.areas[at].show(.Diff { repo: text.clone() }) } else { a.areas[at].turn_into(from, .Diff { repo: text.clone() }) }
+            a.move_thread(a.areas[at].owner.clone(), text)
             a.tend()
+        }
+        .Pull => {
+            a.repos[n].pulling = false
+            a.repos[n].problem = problem.clone()
+            a.repos[n].note = if problem.is_empty() { "Pulled" } else { "" }
+            a.look_anew(n)
         }
         .Push => {
             a.repos[n].pushing = false
-            a.repos[n].problem = problem.clone()
+            a.repos[n].problem = if is_behind(problem) { "Not pushed. $BEHIND" } else { problem.clone() }
             a.repos[n].note = if problem.is_empty() { "Pushed" } else { "" }
             if problem.is_empty() { a.repos[n].ahead = 0 }
             a.repos[n].asked_at = 0
         }
         .Commit { push, .. } => {
             a.repos[n].committing = false
-            a.repos[n].problem = problem.clone()
+            a.repos[n].problem = if is_behind(problem) { "Committed, but not pushed. $BEHIND" } else { problem.clone() }
             a.repos[n].note = if problem.is_empty() { if push { "Committed and pushed" } else { "Committed" } } else { "" }
             // What was left out stays out of the next commit too.
             if committed { a.repos[n].message = "" }
             a.repos[n].asked_at = 0
         }
     }
+}
+
+/// Has a thread work in another folder from now on. New threads still start where they did.
+fn App.move_thread(mut a: App, thread: str, dir: str) {
+    let .Some(i) = a.world.thread_ix(thread) else { return }
+    a.world.threads[i].cwd = dir.clone()
+    if a.fresh is .Some(f) && f.id == thread { a.fresh = .Some(a.world.threads[i].clone()); return }
+    a.core("thread.set", thread, ",\"cwd\":${quoted(dir)}")
 }
 
 /// Looks at a checkout again right away: everything in it can be different now.
@@ -130,6 +156,7 @@ fn App.file_here(mut a: App, n: u64, path: str, problem: str, text: str) {
         a.repos[n].loaded = true
         a.repos[n].file_problem = ""
         a.wants_keys = true
+        a.jump_now(n)
         return
     }
     let mine = a.repos[n].code.text.clone()
@@ -146,6 +173,100 @@ fn App.file_here(mut a: App, n: u64, path: str, problem: str, text: str) {
     }
     a.repos[n].theirs = .Some(text.clone())
     if a.repos[n].saving { a.repos[n].saving = false; a.saved(code_key(a.repos[n].dir), false) }
+}
+
+// --- Links to files ---
+
+/// A click on a link: a web page opens in a tab, and a file in the Code tab of the thread that names it.
+fn App.open_link(mut a: App, url: str) {
+    if is_web(url) { a.open_web("", url.clone(), url); return }
+    let .Some((path, line)) = file_link(url) else { return }
+    match a.areas[a.at].current() {
+        // One in a document of a checkout starts at that document.
+        .Some(.Diff { repo }) => if a.repo_ix(repo) is .Some(n) {
+            let own = a.repos[n].file.clone()
+            let dir: str = own[0..last_of(own, "/") ?? 0].clone()
+            if tidy_path("/$dir/$path") is .Some(to) { a.open_at(repo, to[1..to.len()].clone(), line) }
+        }
+        .Some(.Chat { thread }) => a.open_file_link(thread, path, line)
+        _ => a.open_file_link(a.areas[a.at].owner.clone(), path, line)
+    }
+}
+
+/// Opens a file that a thread names, in the Code tab of that thread. Agents name files from the folder they work in, and
+/// that can be a folder inside of the checkout.
+fn App.open_file_link(mut a: App, thread: str, path: str, line: u64) {
+    let repo = a.folder_of(thread)
+    let .Some(i) = a.world.thread_ix(thread) else { a.notice = "That file isn't in this thread's folder"; return }
+    if repo.is_empty() { a.notice = "This thread has no folder yet"; return }
+    let home = if far_thread(repo).is_empty() { repo.clone() } else { a.world.threads[i].cwd.clone() }
+    // The home folder of another computer isn't known here, but the rest of the path is.
+    if home.starts_with("~/") {
+        let rest: str = "${home[1..home.len()]}/"
+        home = if path.starts_with("/") && path.contains(rest) { "${path.split(rest)[0]}${home[1..home.len()]}" } else { home[1..home.len()].clone() }
+    }
+    let .Some(full) = tidy_path(if path.starts_with("/") { path.clone() } else { "$home/$path" }) else { a.notice = "That file isn't in this thread's folder"; return }
+    a.areas[a.at].show(.Diff { repo: repo.clone() })
+    a.tend()
+    a.found_file(repo, Seek { path: full, home, line })
+}
+
+/// Opens the file that a link named, once it is known which one of the checkout that is.
+fn App.found_file(mut a: App, repo: str, x: Seek) {
+    let .Some(n) = a.repo_ix(repo) else { return }
+    if inside_repo(a.repos[n].paths, x.path, x.home) is .Some(path) { a.open_at(repo, path, x.line); return }
+    // It can be newer than the list is.
+    if a.repos[n].seek is .None && !a.repos[n].asked_seek { a.repos[n].asked_seek = true; a.repos[n].seek = .Some(x.clone()); a.show_files(repo, true); a.ask_repo(n, .Files); return }
+    a.repos[n].asked_seek = false
+    // git leaves out the files that it ignores, but they still open.
+    if x.path.starts_with("${x.home}/") { a.open_at(repo, x.path[x.home.len() + 1..x.path.len()].clone(), x.line) } else { a.notice = "That file isn't in this thread's folder" }
+}
+
+/// The path in a checkout of the file at `full`, when that is one of `paths`. `home` is a folder in the checkout, or its top.
+pub fn inside_repo(paths: Vec<str>, full: str, home: str) -> Option<str> {
+    for i in 0..full.len() {
+        if full.byte(i) != '/' { continue }
+        let top: str = full[0..i].clone()
+        let rest: str = full[i + 1..full.len()].clone()
+        if (home == top || home.starts_with("$top/")) && paths.contains(rest) { return .Some(rest) }
+    }
+    .None
+}
+
+/// A path without `.` and `..` in it. Nothing when it goes above the top.
+pub fn tidy_path(path: str) -> Option<str> {
+    let out: Vec<str> = []
+    for part in path.split("/") {
+        if part.is_empty() || part == "." { continue }
+        if part == ".." { let _ = out.pop() ?? return .None; continue }
+        out.push(part.clone())
+    }
+    .Some("/${std.text.join(out, "/")}")
+}
+
+/// Opens a file of a checkout at a line. Without a line it just opens.
+fn App.open_at(mut a: App, repo: str, path: str, line: u64) {
+    a.open_file(repo, path)
+    let .Some(n) = a.repo_ix(repo) else { return }
+    a.repos[n].asked_seek = false
+    a.repos[n].jump = if line == 0 { .None } else { .Some((path.clone(), line)) }
+    if a.repos[n].loaded && a.repos[n].file == path { a.jump_now(n) }
+}
+
+/// Picks the line that a link named, and scrolls to it.
+fn App.jump_now(mut a: App, n: u64) {
+    let .Some((path, line)) = std.mem.take(mut a.repos[n].jump) else { return }
+    if path != a.repos[n].file { return }
+    // Lines only count in the text itself.
+    a.repos[n].preview = false
+    let text = a.repos[n].code.text.clone()
+    let start = a.repos[n].code.offset(line - 1, 0)
+    let end = start
+    while end < text.len() && text.byte(end) != '\n' { end += 1 }
+    a.repos[n].code.mark = start
+    a.repos[n].code.at = end
+    a.repos[n].code.aside = .Some(0)
+    a.show_place(.Code { repo: a.repos[n].dir.clone() }, code_w(a.rect_of(a.areas[a.at].focused).w), 160.0)
 }
 
 /// Turns between the changes and the files of a checkout.
@@ -411,7 +532,7 @@ fn code_head(a: App, mut v: ui.View<Msg>, d: Repo, room: f32) {
         two_ways(mut v, "way", ("Changes", .CodeFiles { repo: d.dir.clone(), on: false }), ("Files", .CodeFiles { repo: d.dir.clone(), on: true }), !d.files_on)
         let left = room - 16.0 - text_w(mut v, "Changes", 12.0, SANS_MEDIUM) - text_w(mut v, "Files", 12.0, SANS_MEDIUM) - 46.0 - 8.0
         // What waits to be sent off matters more than the whole name of the branch.
-        let push = if d.ahead == 0 || d.committing || d.pushing { "" } else { "Push ${counted(d.ahead, "commit", "commits")}" }
+        let push = if d.ahead == 0 || d.committing || d.pushing || d.pulling { "" } else { "Push ${counted(d.ahead, "commit", "commits")}" }
         if !push.is_empty() && button_w(mut v, push) + 8.0 + 60.0 > left { push = "Push" }
         let push_w = if push.is_empty() { 0.0 } else { button_w(mut v, push) + 8.0 }
         left -= push_w
@@ -428,16 +549,22 @@ fn code_head(a: App, mut v: ui.View<Msg>, d: Repo, room: f32) {
             left -= w + 26.0 + (if can { 16.0 } else { 0.0 })
         }
         v.space()
-        let word = if d.committing { "Committing" } else if d.pushing { "Pushing" } else if d.note.is_empty() && d.behind > 0 { "${counted(d.behind, "commit", "commits")} behind" } else { d.note }
+        let word = if d.committing { "Committing" } else if d.pushing { "Pushing" } else if d.pulling { "Pulling" } else if d.note.is_empty() && d.behind > 0 { "${counted(d.behind, "commit", "commits")} behind" } else { d.note }
         if !word.is_empty() && left > text_w(mut v, word, 12.0) + 8.0 { say(mut v, "note", word, T2, 12.0) }
         if !push.is_empty() { button(mut v, "push", push, .Main, .Push { repo: d.dir.clone() }) }
     }
     rule(mut v, "way-under")
-    if !d.problem.is_empty() { code_problem(mut v, a, d.problem, room) }
+    if !d.problem.is_empty() { code_problem(mut v, a, d.problem, room, if d.problem.ends_with(BEHIND) { .Some(.Pull { repo: d.dir.clone() }) } else { .None }) }
 }
-fn code_problem(mut v: ui.View<Msg>, a: App, problem: str, room: f32) {
+/// Why something went wrong. With `pull`, a button beside it gets what the other side has.
+fn code_problem(mut v: ui.View<Msg>, a: App, problem: str, room: f32, move pull: Option<Msg> = .None) {
+    let ends = if pull is .Some(_) { button_w(mut v, "Pull") + 9.0 } else { 0.0 }
     let st = v.style(ui.Style { bg: .Some(tone(BAND)), pad: ui.Insets.xy(14.0, 9.0) })
-    v.row("problem", ui.Box { style: st, w: .Fill, h: .Hug, gap: 9.0 }) { mut v => { icon(mut v, a, "i", "warning", 16.0, BAD); v.col("text", ui.Box { w: .Fill, h: .Hug }) { mut v => prose(mut v, "t", problem, std.num.max(room - 56.0, 60.0)) } } }
+    v.row("problem", ui.Box { style: st, w: .Fill, h: .Hug, gap: 9.0, align: if ends > 0.0 { .Center } else { .Start } }) { mut v =>
+        icon(mut v, a, "i", "warning", 16.0, BAD)
+        v.col("text", ui.Box { w: .Fill, h: .Hug }) { mut v => prose(mut v, "t", problem, std.num.max(room - 56.0 - ends, 60.0)) }
+        if pull is .Some(msg) { button(mut v, "pull", "Pull", .Main, msg.clone()) }
+    }
 }
 
 /// The message and the two ways to commit everything that changed.

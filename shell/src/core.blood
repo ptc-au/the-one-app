@@ -55,6 +55,8 @@ pub enum Job {
     Snapshot { etag: str, active: Option<str>, offset: i64 }
     Action { action: str, id: str, body: str }
     Whole { thread: str, message: str }
+    /// The revisions of a file.
+    History { thing: str }
     /// Looks inside every thread and Thing.
     Search { query: str }
     /// A file that goes with a message.
@@ -103,6 +105,7 @@ pub fn core_loop(first: str, token: str, jobs: std.sync.Channel<Job>, answers: s
                     // Core has no word for these, and nothing here asks them of another computer.
                     .Discard { .. } | .Switch { .. } | .NewBranch { .. } | .NewWorktree { .. } => continue
                     .Push => http.ClientRequest.post("$server/api/shell/action").with_json_body("{\"action\":\"repo.push\",\"id\":${quoted(thread)}}")
+                    .Pull => http.ClientRequest.post("$server/api/shell/action").with_json_body("{\"action\":\"repo.pull\",\"id\":${quoted(thread)}}")
                     .Commit { message, push, .. } => http.ClientRequest.post("$server/api/shell/action").with_json_body("{\"action\":\"repo.commit\",\"id\":${quoted(thread)},\"message\":${quoted(message)},\"push\":$push}")
                 }
             }
@@ -120,6 +123,7 @@ pub fn core_loop(first: str, token: str, jobs: std.sync.Channel<Job>, answers: s
             .Join { server: other, body } => http.ClientRequest.post("$other/api/auth/invite").with_json_body(body)
             .Exchange { server: other, code } => http.ClientRequest.post("$other/api/auth/exchange-code").with_json_body("{\"code\":${quoted(code)}}")
             .SignOut => http.ClientRequest.post("$server/api/auth/logout").with_json_body("{}")
+            .History { thing } => http.ClientRequest.get("$server/api/shell/thing/${path_part(thing)}/history")
             .Whole { thread, message } => http.ClientRequest.get("$server/api/shell/thread/${path_part(thread)}/message/${path_part(message)}")
         }
         // Core's token goes to nobody else, such as the website that an icon comes from.

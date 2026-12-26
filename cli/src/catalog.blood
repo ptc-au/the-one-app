@@ -43,6 +43,46 @@ fn Work.offer_models(mut w: Work, d: Device, driver: str, models_json: str) need
     save(d.dir, MODELS_FILE, w.models)?
 }
 
+priv const LIST_MODELS_MS: u64 = 60_000
+
+/// Has OpenCode list its models, beside everything else. The other agents' models are known without that.
+fn Work.ask_opencode(mut w: Work, d: Device) needs { Hands } {
+    if !d.policy.programs.any({ p => p.name == "opencode" }) { return }
+    // Without the list there still is its default.
+    try { w.listing.push_linear(one.core.device_link.start_command(d.policy, "opencode", ["models"], d.policy.worktree_dir, LIST_MODELS_MS)?) } catch { _ => () }
+}
+
+/// Keeps the models that OpenCode listed, once it's done.
+fn Work.take_opencode_models(mut w: Work, d: Device) needs { Hands, std.sys.Stdio } {
+    if w.listing.is_empty() { return }
+    let printed: Option<str> = try {
+        let out = w.listing[0].poll()? ?? return
+        if out.status is .Code { code } && code == 0 { .Some(std.text.from_utf8_lossy(out.stdout)) } else { .None }
+    } catch { std.sys.IoError { .. } => .None }
+    let run = w.listing.remove(0) ?? return
+    one.core.device_link.CommandRun.stop(move run)
+    let .Some(text) = printed else { log("Couldn't get OpenCode's list of models"); return }
+    let known: str = "[]"
+    for m in w.models { if m.driver == "opencode" { known = m.models_json.clone() } }
+    let kept = try w.offer_models(d, "opencode", listed_models(text, known))
+    if kept is .Err(Failure { message }) { log("Couldn't keep OpenCode's models: ${message}") }
+}
+
+/// The models in what `opencode models` prints, one `provider/model` a line. One that OpenCode offered in a conversation
+/// before keeps the name and efforts it had there.
+fn listed_models(printed: str, known_json: str) -> str {
+    let known = std.json.Value.parse(known_json) ?? std.json.Value.Null
+    let rows: Vec<str> = []
+    for line in printed.lines() {
+        let id = line.trim()
+        if !id.contains("/") || id.contains(" ") { continue }
+        let row = "{\"id\":${quoted(id)},\"title\":${quoted(id)},\"efforts\":[]}"
+        for i in 0..known.len() { if known.at_view(i) is .Some(m) && text_at(m, "id") == id { row = m.encode() } }
+        rows.push(row)
+    }
+    json_list(rows)
+}
+
 /// The agents as `POST /relay/catalog` takes them. A device that doesn't trust the server leaves out the modes it refuses.
 fn Work.catalog_json(w: Work, d: Device) -> str {
     let modes: str = if d.shell_user.is_empty() { "[\"approval-required\"]" } else { "[\"approval-required\",\"auto-accept-edits\",\"auto\",\"full-access\"]" }

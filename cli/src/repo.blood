@@ -18,6 +18,8 @@ enum RepoStep {
     /// Which of the picked files git can add. One that `git rm` took out can't be, and is ready as it is.
     FindPicked,
     Stage, HasStaged, Commit, FindRemote, Push, AddWorktree,
+    /// To pull: files that aren't committed yet only allow the second. A rebase that stopped halfway is undone.
+    FindUpstream, Pull, PullFastForward, AbortPull,
     /// To discard: a file that the last commit has comes back from there. A new one leaves the index and is deleted.
     FindInHead, Restore, FindNew, Unstage,
     ListBranches, Checkout,
@@ -38,6 +40,8 @@ struct RepoJob {
     diff: str = "", path: str = "", message: str = "", push: bool = false, has_committed: bool = false, remote: str = "origin"
     /// What to run git with, when that depends on what was asked, and where a thread in a new worktree works.
     cwd: str = "", words: Vec<str> = []
+    /// Why the pull failed, to say once it's undone.
+    problem: str = ""
 }
 
 /// A folder with nothing in it, which git knows in every repo.
@@ -84,6 +88,11 @@ fn Work.start_repo(mut w: Work, d: Device, r: Request, to: Asker) -> Option<str>
             }
         },
         "repo.push" => job.step = job.first_of_push()?,
+        "repo.pull" => {
+            if job.branch.is_empty() { fail Failure { message: "no branch is checked out, so there is nothing to pull into" } }
+            w.need_no_agent_in(root, false)?
+            job.step = .FindUpstream
+        },
         "repo.discard" => { job.step = .FindInHead; job.path = inside_repo(text_at(r.args, "path"))? },
         "repo.branches" => job.step = .ListBranches,
         "repo.checkout" => {
@@ -237,12 +246,23 @@ priv fn RepoJob.git_words(j: RepoJob) -> Vec<str> {
         .FindInHead => on_files(["ls-tree", "-z", "HEAD"], [j.path.clone()]),
         .Restore => on_files(["restore", "--source=HEAD", "--staged", "--worktree"], [j.path.clone()]),
         .Unstage => on_files(["rm", "--cached", "--force", "--quiet", "--ignore-unmatch"], [j.path.clone()]),
-        .FindRemote => ["config", "--get", "branch.${j.branch}.remote"],
+        .FindRemote | .FindUpstream => ["config", "--get", "branch.${j.branch}.remote"],
         .Push => ["push", "--set-upstream", "--", j.remote.clone(), "HEAD"],
+        .Pull => pull_words(["-c", "rebase.autoStash=false", "pull", "--quiet", "--rebase"], j.words),
+        .PullFastForward => pull_words(["pull", "--quiet", "--no-rebase", "--ff-only"], j.words),
+        .AbortPull => ["rebase", "--abort"],
         .AddWorktree | .Checkout | .RemoveWorktree => j.words.clone(),
         .ListBranches => ["for-each-ref", "--sort=-committerdate", "--count=${MAX_BRANCHES}", "--format=%(refname)", "refs/heads"],
         .FindUnsaved => ["status", "--porcelain", "-z", "--untracked-files=all"],
     }
+}
+
+/// `from` is a remote and its branch, or nothing for the branch's own upstream.
+priv fn pull_words(words: Vec<str>, from: Vec<str>) -> Vec<str> {
+    let out = words.clone()
+    if !from.is_empty() { out.push("--") }
+    for w in from { out.push(w.clone()) }
+    out
 }
 
 /// Git words for these files and no others, whatever is in their names. Without files, git takes them all.
@@ -274,7 +294,7 @@ fn Work.go_on_with_repo(mut w: Work, d: Device, i: u64, c: Call, job: RepoJob, o
             .Some(json) => { job.clean_up(); return .Some(.Ok(json.clone())) },
             .None => (),
         }
-        if is_too_late(c.expires_at_ms) { fail Failure { message: next.told("this took too long, so it stopped") } }
+        if !(next.step is .AbortPull) && is_too_late(c.expires_at_ms) { fail Failure { message: next.told("this took too long, so it stopped") } }
         w.programs.push_linear(next.start(d, c.id)?)
         w.calls[i].work = .Repo { job: next }
     }
@@ -289,15 +309,17 @@ fn Work.go_on_with_repo(mut w: Work, d: Device, i: u64, c: Call, job: RepoJob, o
 priv fn RepoJob.after(mut j: RepoJob, d: Device, out: Written) -> Option<str> needs { std.os.Libc, std.sys.Fs } fails { Failure } {
     let is_fine = match j.step {
         // These say no with a 1.
-        .HasStaged | .FindRemote => out.code == 0 || out.code == 1,
+        .HasStaged | .FindRemote | .FindUpstream => out.code == 0 || out.code == 1,
         .Diff => out.code == 0 || (j.base == "HEAD" && out.stderr.contains("bad revision 'HEAD'")),
         // It says no when the branch has no upstream.
         .CountAhead => true,
+        // These look at what went wrong below.
+        .Pull | .PullFastForward | .AbortPull => true,
         // Before the first commit there is no HEAD.
         .FindInHead => out.code == 0 || out.stderr.contains("Not a valid object name HEAD"),
         _ => out.code == 0,
     }
-    if !is_fine { fail Failure { message: j.told(git_problem(out)) } }
+    if !is_fine { fail Failure { message: j.told(if j.step is .Push && one.core.device_link.is_behind_remote(out.stderr) { "Remote has newer commits. Pull first." } else { git_problem(out) }) } }
     match j.step {
         .MarkNew => j.step = .Diff,
         .Diff => {
@@ -359,6 +381,23 @@ priv fn RepoJob.after(mut j: RepoJob, d: Device, out: Written) -> Option<str> ne
             j.step = .Push
         },
         .Push => return .Some(j.done_json()),
+        .FindUpstream => {
+            if out.stdout.trim().is_empty() { j.words = [j.remote.clone(), j.branch.clone()] }
+            j.step = .Pull
+        },
+        .Pull => {
+            if out.code == 0 { return .Some(j.done_json()) }
+            if j.is_rebasing() {
+                j.problem = if out.code < 0 { git_problem(out) } else { "Your commits clash with newer ones on the remote, so nothing changed here. Ask the agent to pull and sort out the conflicts." }
+                j.step = .AbortPull
+            } else if out.stderr.contains("cannot pull with rebase") { j.step = .PullFastForward } else { fail Failure { message: pull_problem(out) } }
+        },
+        .PullFastForward => {
+            if out.code == 0 { return .Some(j.done_json()) }
+            let is_in_the_way = out.stderr.contains("fast-forward") || out.stderr.contains("would be overwritten")
+            fail Failure { message: if is_in_the_way { "Commit or discard your changes first, then pull." } else { pull_problem(out) } }
+        },
+        .AbortPull => fail Failure { message: if j.is_rebasing() { "The pull stopped halfway and couldn't be undone: ${git_problem(out)}" } else { j.problem.clone() } },
         .ListBranches => {
             let names = [quoted(line.strip_prefix("refs/heads/") ?? continue) for line in out.stdout.lines()]
             return .Some("{\"ok\":true,\"branch\":${quoted(j.branch)},\"branches\":${json_list(names)}}")
@@ -393,6 +432,18 @@ priv fn RepoJob.after(mut j: RepoJob, d: Device, out: Written) -> Option<str> ne
         },
     }
     .None
+}
+
+/// Whether git is halfway through a rebase here.
+priv fn RepoJob.is_rebasing(j: RepoJob) -> bool needs { std.sys.Fs } {
+    ["rebase-merge", "rebase-apply"].any({ name => std.sys.Fs.exists(std.path.join(git_dir(j.root), name)) ?? false })
+}
+
+/// Why a pull failed, in plain words for what people can do something about.
+priv fn pull_problem(out: Written) -> str {
+    if out.stderr.contains("does not appear to be a git repository") { return "This repo has no remote to pull from." }
+    if out.stderr.contains("couldn't find remote ref") || out.stderr.contains("no such ref was fetched") { return "This branch isn't on the remote yet, so there is nothing to pull." }
+    git_problem(out)
 }
 
 priv fn RepoJob.first_of_push(j: RepoJob) -> RepoStep fails { Failure } {

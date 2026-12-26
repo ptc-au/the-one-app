@@ -451,11 +451,14 @@ pub fn Core.answer_from_shell(mut c: Core, who: Who, id: str, body: std.json.Val
 /// its agent asked first: `allowed`, `denied` or `""`.
 priv struct ToolCallView { call_id: str, name: str, kind: str, title: str, status: str, ended_at: i64 = 0, exit_code: str = "null", approval: str = "", input: str, output: str = "", files: Vec<std.json.Value> = [] }
 
-priv struct ShownMessage { id: str, role: str, kind: str, text: str, at: i64, tool: Option<ToolCallView> = .None }
+priv struct ShownMessage { id: str, role: str, kind: str, text: str, at: i64, tool: Option<ToolCallView> = .None, author: str = "" }
 
 /// Makes messages out of a transcript's frames, fed in order. `open` has the places of the tools that still run. What an
 /// agent asked isn't a message: `asked` has the call each request is about, and `decided` what a person said of a call.
-struct MessageReader { messages: Vec<ShownMessage> = [], open: Vec<u64> = [], asked: Vec<(str, str)> = [], decided: Vec<(str, str)> = [] }
+struct MessageReader { messages: Vec<ShownMessage> = [], open: Vec<u64> = [], asked: Vec<(str, str)> = [], decided: Vec<(str, str)> = []
+    /// Who sent the user's message that is fed next.
+    author: str = ""
+}
 
 /// Whether the frame was about a request, which is kept here instead of as a message.
 priv fn MessageReader.note_request(mut r: MessageReader, type_name: str, content: std.json.Value) -> bool {
@@ -496,6 +499,10 @@ fn MessageReader.feed(mut r: MessageReader, id: str, role: str, content_json: st
     let type_name = text_or(content, "type", "")
     let time = int_at(content, "at") ?? at
     if role == "tool" { return r.feed_tool(id, type_name, content, time) }
+    if type_name == "question_answer" {
+        r.messages.push(ShownMessage { id: id.clone(), role: role.clone(), kind: "notice", text: answers_said(content), at: time })
+        return
+    }
     if r.note_request(type_name, content) { return }
     if role == "user" || ends_turn(content_json) { r.end_tools("stopped", time) }
     let (kind, said): (str, str) = match text_at(content, "error") {
@@ -503,7 +510,17 @@ fn MessageReader.feed(mut r: MessageReader, id: str, role: str, content_json: st
         .None => (match role { "user" | "assistant" => "text", "thinking" => "thinking", _ => "notice" }, text_at(content, "text") ?? text_or(content, "name", "")),
     }
     if role == "user" { r.drop_failed_try(said) }
-    if !said.is_empty() { r.messages.push(ShownMessage { id: id.clone(), role: role.clone(), kind, text: said, at: time }) }
+    if !said.is_empty() { r.messages.push(ShownMessage { id: id.clone(), role: role.clone(), kind, text: said, at: time, author: if role == "user" { r.author.clone() } else { "" } }) }
+}
+
+/// What a person answered to an agent's questions, a line for each.
+priv fn answers_said(content: std.json.Value) -> str {
+    let lines: Vec<str> = []
+    for m in members(content.get_first_view("answers") ?? std.json.Value.Null) {
+        let said = m.value.as_str() ?? std.text.join([v.as_str() ?? "" for v in items(content.get_first_view("answers") ?? empty_object(), m.key) ?? []], ", ")
+        lines.push("${m.key} ${said}")
+    }
+    if lines.is_empty() { "Dismissed the question" } else { std.text.join(lines, "\n") }
 }
 
 /// Takes away the last message and its error when the same message comes again and no agent did anything with the first
@@ -583,8 +600,9 @@ priv fn ShownMessage.json(m: ShownMessage, whole: bool) -> str {
         .Some(t) => ",\"tool\":${t.json(mut cut)}",
         .None => "",
     }
+    let author = if m.role == "user" { ",\"author_name\":${quoted(m.author)}" } else { "" }
     let said = if m.kind == "tool" { cut.text(m.text) } else { m.text.clone() }
-    "{\"id\":${quoted(m.id)},\"role\":${quoted(m.role)},\"kind\":${quoted(m.kind)},\"text\":${quoted(said)},\"at\":${m.at}${tool}}"
+    "{\"id\":${quoted(m.id)},\"role\":${quoted(m.role)},\"kind\":${quoted(m.kind)},\"text\":${quoted(said)},\"at\":${m.at}${author}${tool}}"
 }
 
 /// Shortens text to `most` bytes, and remembers whether it had to.
@@ -640,9 +658,9 @@ pub fn Core.thread_json(mut c: Core, n: Node, all: Vec<Node>, role: one.core.wor
     let is_private = try { c.store.get_workspace(n.id)?.is_private } catch { e => fail store_fault(e) }
     // One row more than is read, to know whether there are others. A tool's end always comes after its start, so what is cut
     // off here is never the end of a tool that shows.
-    let rows = c.rows("SELECT role, content_json, at, id, created_at, about FROM (
-            SELECT seq AS at, 0 AS id, role, content_json, 0 AS created_at, 0 AS about FROM transcript WHERE thread_id = ?1
-            UNION ALL SELECT after_seq, id, role, content_json, created_at, about FROM thread_messages WHERE thread_id = ?1
+    let rows = c.rows("SELECT role, content_json, at, id, created_at, about, device_id, user_id FROM (
+            SELECT seq AS at, 0 AS id, role, content_json, 0 AS created_at, 0 AS about, device_id, '' AS user_id FROM transcript WHERE thread_id = ?1
+            UNION ALL SELECT after_seq, id, role, content_json, created_at, about, '', user_id FROM thread_messages WHERE thread_id = ?1
         ) ORDER BY at DESC, id DESC LIMIT ?2", [text(n.id), bsqlite.OwnedVal.Int(MAX_ROWS + 1)])?
     let has_earlier = rows.len() > MAX_ROWS.to_u64()
     if has_earlier { rows.truncate(MAX_ROWS.to_u64()) }
@@ -651,9 +669,15 @@ pub fn Core.thread_json(mut c: Core, n: Node, all: Vec<Node>, role: one.core.wor
     let waiting = c.queued_messages(n.id)?
     let waiting_ids = [int_cell(q, 0) for q in waiting]
     let reader = MessageReader {}
+    let names: Map<str, str> = Map.new()
     for r in rows {
         let own = int_cell(r, 3)
         if waiting_ids.contains(own) || waiting_ids.contains(int_cell(r, 5)) { continue }
+        if cell(r, 0) == "user" {
+            let from = "${cell(r, 6)}/${cell(r, 7)}"
+            if !names.contains(from) { names.insert(from.clone(), c.author_name(cell(r, 6), cell(r, 7))) }
+            reader.author = names.lookup(from) ?? ""
+        }
         reader.feed(if own > 0 { "m${own}" } else { cell(r, 2) }, cell(r, 0), cell(r, 1), int_cell(r, 4))
     }
     let first: u64 = 0
@@ -693,6 +717,12 @@ pub fn Core.thread_json(mut c: Core, n: Node, all: Vec<Node>, role: one.core.wor
     "{${head},${state},\"messages\":${json_list(messages)},\"approvals\":${json_list([a.json.clone() for a in turn.approvals])},\"questions\":${json_list([q.json.clone() for q in turn.questions])},\"queued\":${json_list(queue)},\"subagents\":${json_list(helpers)},\"secret\":${secret}}"
 }
 
+/// Who sent a message, or `""` when nobody knows. A signed one is from its device's owner, the only one whose prompts a
+/// device takes.
+priv fn Core.author_name(mut c: Core, device_id: str, user_id: str) -> str needs { std.sys.Fs } {
+    try { c.store.get_user(if device_id.is_empty() { user_id } else { c.store.get_device(device_id)?.user_id.clone() })?.name.clone() } catch { _ => "" }
+}
+
 /// `GET /api/shell/thread/<id>/message/<seq>`: one message of the transcript with nothing cut.
 pub fn Core.thread_message(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
     let who = c.signed_in(req)?
@@ -708,9 +738,10 @@ pub fn Core.thread_message(mut c: Core, req: http.Request) -> http.Response need
     }
     let from = seq
     loop {
-        let rows = c.rows("SELECT seq, role, content_json FROM transcript WHERE thread_id = ? AND seq >= ? ORDER BY seq LIMIT 50", [text(n.id), bsqlite.OwnedVal.Int(from)])?
+        let rows = c.rows("SELECT seq, role, content_json, device_id FROM transcript WHERE thread_id = ? AND seq >= ? ORDER BY seq LIMIT 50", [text(n.id), bsqlite.OwnedVal.Int(from)])?
         for r in rows {
             if reader.messages.is_empty() && int_cell(r, 0) != seq { break }
+            if cell(r, 1) == "user" { reader.author = c.author_name(cell(r, 3), "") }
             reader.feed(cell(r, 0), cell(r, 1), cell(r, 2), 0)
             from = int_cell(r, 0) + 1
             // Only the first message counts, and it's whole once its tool has ended.

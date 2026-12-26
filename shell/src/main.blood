@@ -319,6 +319,7 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
                     if ans.job is .BloodCall { run, id, .. } { blood.answer(run, id, ans.status, ans.text); continue }
                     if ans.job is .Repo { ask } { app.repo_said(read_said(ask, ans.status, ans.text)); continue }
                     if ans.job is .Search { query } { app.took_search(query, ans.status, ans.text) }
+                    if ans.job is .History { thing } { app.history_here(thing, ans.status, ans.text) }
                     if ans.job is .Whole { thread, message } { take_whole(mut app, thread, message, ans.status, ans.text) }
                     if ans.job is .Action { action, id, .. } {
                         if posts > 0 { posts -= 1 }
@@ -429,7 +430,15 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
                     let got = try { ui.desktop.open_files(ui.desktop.OpenFileOptions { title: .Some("Attach a file"), prompt: .Some("Attach"), allows_multiple: true })? } catch { _ => .None }
                     if got is .Some(paths) { app.attach(thread, paths) }
                 } else { match picks.try_send(.File { thread }) { _ => () } }
-                .AttachPath { thread, path } => if is_file(path) { app.attaching = .None; app.attach(thread, [path]) } else if app.attaching is .Some(x) { app.attaching = .Some(Attaching { problem: "There is no such file", ..x.clone() }) }
+                .PickUpload { key, at } => if app.is_mac {
+                    let got = try { ui.desktop.open_files(ui.desktop.OpenFileOptions { title: .Some("Choose a file"), prompt: .Some("Choose"), allows_multiple: true })? } catch { _ => .None }
+                    if got is .Some(paths) { web.upload(app, key, at, paths) }
+                } else { match picks.try_send(.Page { key, at }) { _ => () } }
+                .OpenOutside { url } => if !(if app.is_mac { try { ui.desktop.open_url(url)?; true } catch { _ => false } } else { start_away("/usr/bin/env", ["xdg-open", url]) }) { app.notice = "Your browser could not be opened" }
+                .History { thing } => if app.link == .Demo { app.history_here(thing, 200, demo_history(app.now)) } else { match jobs.try_send(.History { thing: thing.clone() }) { .Ok(_) => (), .Err(_) => app.history_here(thing, 0, "") } }
+                .AttachPath { thread, path } => if is_file(path) {
+                    if std.mem.take(mut app.attaching) is .Some(x) && x.page is .Some((key, at)) { web.upload(app, key, at, [path]); app.wants_keys = true } else { app.attach(thread, [path]) }
+                } else if app.attaching is .Some(x) { app.attaching = .Some(Attaching { problem: "There is no such file", ..x.clone() }) }
                 .Upload { key, path, name, folder } => {
                     let bytes = try { Option<std.bytes.Bytes>.Some(std.sys.Fs.read_regular_bounded(path, ATTACH_MAX)?) } catch { std.sys.IoError { .. } => Option<std.bytes.Bytes>.None }
                     let .Some(b) = bytes else { app.uploaded(key, "It is gone, or bigger than 5 MB.", ""); continue }
@@ -519,7 +528,7 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
         loop {
             match picked.try_recv() {
                 .Ok(got) => {
-                    if got.none { app.attaching = .Some(Attaching { thread: got.thread.clone() }); app.wants_keys = true } else { app.attach(got.thread, got.paths) }
+                    if got.page is .Some((key, at)) && !got.none { web.upload(app, key, at, got.paths) } else if got.none { app.attaching = .Some(Attaching { thread: got.thread.clone(), page: got.page.clone() }); app.wants_keys = true } else { app.attach(got.thread, got.paths) }
                     changed = true
                 }
                 .Err(_) => break
@@ -782,7 +791,11 @@ fn follow_chats(mut a: App, mut r: ui.app.Runner<Win, Msg>, win: Win, hops: Vec<
 /// Opens the app itself on Home, from the window with only the widgets. It stays open when this one closes.
 fn open_app(demo: bool) -> bool needs { std.sys.Process } {
     let own = std.sys.Process.self_path() ?? return false
-    let cmd = std.sys.Command { program: own, args: if demo { ["--view", "home", "--demo"] } else { ["--view", "home"] }, cwd: "", stdout: .Null, stderr: .Null, timeout_ns: 0 }
+    start_away(own, if demo { ["--view", "home", "--demo"] } else { ["--view", "home"] })
+}
+/// Starts a program that goes on without the Shell.
+fn start_away(program: str, args: Vec<str>) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.Command { program: program.clone(), args: args.clone(), cwd: "", stdout: .Null, stderr: .Null, timeout_ns: 0 }
     try {
         let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true })?
         match std.sys.IoChild.detach(move child) {

@@ -1,7 +1,7 @@
 namespace one.core.server
 
 // The page an invite link opens, `/invite?code=`. It's for people who have nothing of the One App yet, so it needs no
-// sign-in, and works without JavaScript. Opening it never uses the invite up, because chat apps open links to preview them.
+// sign-in. The app takes the link itself, and without the app the page's form does. That works without JavaScript. Opening it never uses the invite up, because chat apps open links to preview them.
 
 /// Nothing but our own style and font, forms only to this server, and no other site may put the page in a frame.
 priv const INVITE_CSP: str = "default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
@@ -23,10 +23,13 @@ details{margin-top:24px;font-size:14px;color:#a1a1a1}
 summary{cursor:pointer}
 details form{margin-top:12px}
 code{display:block;margin:0 0 12px;padding:12px;border:1px solid #2e2e2e;border-radius:8px;color:#ededed;font:13px/1.5 ui-monospace,monospace;overflow-wrap:anywhere;user-select:all}
-.warning{margin:16px 0 0;color:#ededed}"
+.warning{margin:16px 0 0;color:#ededed}
+h2{margin:32px 0 16px;padding-top:24px;border-top:1px solid #2e2e2e;font-size:16px;font-weight:600}
+.second{border:1px solid #2e2e2e;background:#0a0a0a;color:#ededed;line-height:42px}"
 
-/// Copies what's in `#token`. Without https a browser has no `navigator.clipboard`, so then the text is selected and copied.
-priv const COPY_SCRIPT: str = "const b=document.getElementById('copy'),t=document.getElementById('token');b.hidden=false;b.onclick=async()=>{let ok=true;try{await navigator.clipboard.writeText(t.textContent)}catch{getSelection().selectAllChildren(t);ok=document.execCommand('copy')}b.textContent=ok?'Copied':'Copy the selected text yourself'}"
+/// Each button with `data-copy` copies the element with that id. Without https a browser has no `navigator.clipboard`, so
+/// then the text is selected and copied.
+priv const COPY_SCRIPT: str = "for(const b of document.querySelectorAll('[data-copy]')){const t=document.getElementById(b.dataset.copy);b.hidden=false;b.onclick=async()=>{let ok=true;try{await navigator.clipboard.writeText(t.textContent)}catch{getSelection().selectAllChildren(t);ok=document.execCommand('copy')}b.textContent=ok?'Copied':'Copy the selected text yourself'}}"
 
 /// `text` for HTML, between tags or in a quoted attribute.
 priv fn html_text(text: str) -> str {
@@ -69,27 +72,31 @@ pub fn Core.invited_to(mut c: Core, invite: one.core.store.Invite) -> str needs 
 
 /// `GET /invite?code=`: what the invite is for, and a way to accept it.
 pub fn Core.invite_page(mut c: Core, req: http.Request) -> http.Response needs { Base } {
-    try { c.offer_invite(query_value(req, "code") ?? "", empty_object(), .None)? } catch { Fault { status, message } => invite_problem(Fault { status, message }) }
+    try { c.offer_invite(c.address(origin_of(req)?.text), query_value(req, "code") ?? "", empty_object(), .None)? } catch { Fault { status, message } => invite_problem(Fault { status, message }) }
 }
 
-/// The page for an invite that still works. `filled` is what someone typed in already, and `problem` why that didn't do.
-priv fn Core.offer_invite(mut c: Core, code: str, filled: std.json.Value, problem: Option<Fault>) -> http.Response needs { Base } fails { Fault } {
+/// The page for an invite that still works, which people reach at `address`. `filled` is what someone typed in already, and `problem` why that didn't do.
+priv fn Core.offer_invite(mut c: Core, address: str, code: str, filled: std.json.Value, problem: Option<Fault>) -> http.Response needs { Base } fails { Fault } {
     let invite = c.open_invite(code)?
     let title = "Join ${c.invited_to(invite)?}"
     let role = "<p>You're invited as ${if invite.role.starts_with("e") || invite.role.starts_with("a") { "an" } else { "a" }} ${html_text(invite.role)}.</p>"
+    let (script, csp) = copy_script()
+    let link: str = "${address}/invite?code="
+    std.url.encode_component(mut link, invite.code)
+    let in_app = "<p>Copy this invite link, open the One App on your computer or iPhone, and paste it on the sign-in screen.</p>${copy_box("link", link, "Copy invite link", "")}"
     if has_provider(c.cfg) {
         let start: str = "/api/auth/oidc/start?invite="
         std.url.encode_component(mut start, invite.code)
-        return invite_html(200, title, "${role}<a class=\"button\" href=\"${html_text(start)}\">Sign in to accept</a>")
+        return invite_html(200, title, "${role}${in_app}<h2>Or accept it in this browser</h2><a class=\"button second\" href=\"${html_text(start)}\">Sign in to accept</a>${script}", csp)
     }
     let why = match problem { .Some(f) => "<p class=\"problem\" role=\"alert\">${html_text(sentence(if f.status == 409 { "there is an account with this email: accept with its sign-in token below" } else { f.message }))}</p>", .None => "" }
     let email = html_text(text_or(filled, "email", ""))
     let name = html_text(text_or(filled, "name", ""))
-    let form = "<form method=\"post\" action=\"/invite\"><input type=\"hidden\" name=\"code\" value=\"${html_text(invite.code)}\"><label>Email<input type=\"email\" name=\"email\" value=\"${email}\" autocomplete=\"email\" required></label><label>Name<input name=\"name\" value=\"${name}\" autocomplete=\"name\"></label><button>Accept invite</button></form>"
+    let form = "<form method=\"post\" action=\"/invite\"><input type=\"hidden\" name=\"code\" value=\"${html_text(invite.code)}\"><label>Email<input type=\"email\" name=\"email\" value=\"${email}\" autocomplete=\"email\" required></label><label>Name<input name=\"name\" value=\"${name}\" autocomplete=\"name\"></label><button class=\"second\">Accept invite</button></form>"
     // This server has nowhere to sign in from a browser, so an account that exists takes the invite with its token.
     let is_known = filled.get_first_view("token").is_some() || (problem is .Some(f) && f.status == 409)
-    let known = "<details${if is_known { " open" } else { "" }}><summary>I already have an account here</summary><form method=\"post\" action=\"/invite\"><input type=\"hidden\" name=\"code\" value=\"${html_text(invite.code)}\"><label>Your sign-in token<input type=\"password\" name=\"token\" autocomplete=\"off\" required></label><button>Accept with my account</button></form></details>"
-    invite_html(match problem { .Some(f) => f.status, .None => 200 }, title, "${role}${why}${form}${known}")
+    let known = "<details${if is_known { " open" } else { "" }}><summary>I already have an account here</summary><form method=\"post\" action=\"/invite\"><input type=\"hidden\" name=\"code\" value=\"${html_text(invite.code)}\"><label>Your sign-in token<input type=\"password\" name=\"token\" autocomplete=\"off\" required></label><button class=\"second\">Accept with my account</button></form></details>"
+    invite_html(match problem { .Some(f) => f.status, .None => 200 }, title, if problem.is_some() { "${why}${form}${known}" } else { "${role}${in_app}<h2>Or accept it in this browser</h2>${form}${known}${script}" }, if problem.is_some() { "" } else { csp })
 }
 
 /// Takes an invite for the person whose sign-in token this is.
@@ -110,8 +117,9 @@ pub fn Core.accept_on_page(mut c: Core, req: http.Request) -> http.Response need
     let filled = form.finish()
     let code = text_or(filled, "code", "")
     try {
+        let address = c.address(origin_of(req)?.text)
         // Where a provider says who people are, nobody just types in an email.
-        if has_provider(c.cfg) { return c.offer_invite(code, filled, .None)? }
+        if has_provider(c.cfg) { return c.offer_invite(address, code, filled, .None)? }
         let invite = c.open_invite(code)?
         let workspace = c.invited_to(invite)?
         let token = text_or(filled, "token", "").trim()
@@ -119,21 +127,27 @@ pub fn Core.accept_on_page(mut c: Core, req: http.Request) -> http.Response need
             let accepted = try c.accept_with_token(invite, token)
             return match accepted {
                 .Ok(_) => invite_html(200, "You've joined ${workspace}", "<p>Open the One App to see it.</p>"),
-                .Err(f) => c.offer_invite(code, filled, .Some(f.clone()))?,
+                .Err(f) => c.offer_invite(address, code, filled, .Some(f.clone()))?,
             }
         }
         let joined = try c.join_as_new(invite, filled)
         match joined {
-            .Ok(user_id) => joined_with_token_page(workspace, c.begin_session(user_id, "invite", .None)?),
-            .Err(f) => c.offer_invite(code, filled, .Some(f.clone()))?,
+            .Ok(user_id) => joined_with_token_page(workspace, signin_link(address, c.new_code(user_id, CONNECT_CODE_MS)?), c.begin_session(user_id, "invite", .None)?),
+            .Err(f) => c.offer_invite(address, code, filled, .Some(f.clone()))?,
         }
     } catch { Fault { status, message } => invite_problem(Fault { status, message }) }
 }
 
-/// What someone sees who joined where no provider signs people in: the token is their only way in, and it's shown once.
-priv fn joined_with_token_page(workspace: str, token: str) -> http.Response needs { one.core.crypto.Sodium } {
+/// What someone sees who joined where no provider signs people in. The invite is used up now, so a sign-in link brings
+/// them into the app. The token is their only other way in, and it's shown once.
+priv fn joined_with_token_page(workspace: str, link: str, token: str) -> http.Response needs { one.core.crypto.Sodium } {
     let (script, csp) = copy_script()
-    invite_html(200, "You've joined ${workspace}", "<p>Copy your sign-in token and paste it into the One App's sign-in screen.</p><code id=\"token\">${html_text(token)}</code><button id=\"copy\" type=\"button\" aria-live=\"polite\" hidden>Copy token</button><p class=\"warning\">Don't close this tab before you've copied it. You won't see it again. Keep it to yourself: whoever has it is signed in as you.</p>${script}", csp)
+    invite_html(200, "You've joined ${workspace}", "<p>Copy your sign-in link, open the One App on your computer or iPhone, and paste it on the sign-in screen. The link works once, for ${CONNECT_CODE_MS / 60_000} minutes.</p>${copy_box("link", link, "Copy sign-in link", "")}<p class=\"warning\">Don't close this tab before you're signed in. You won't see it again. Keep it to yourself: whoever has the link or the token is signed in as you.</p><details><summary>Use a sign-in token instead</summary><p>It goes in the same place in the app, and keeps working.</p>${copy_box("token", token, "Copy token", " class=\"second\"")}</details>${script}", csp)
+}
+
+/// Text to copy, with a button for it that shows once the script runs.
+priv fn copy_box(id: str, said: str, label: str, more: str) -> str {
+    "<code id=\"${id}\">${html_text(said)}</code><button type=\"button\" data-copy=\"${id}\"${more} aria-live=\"polite\" hidden>${label}</button>"
 }
 
 /// `COPY_SCRIPT` as HTML, and what lets a page run it.
