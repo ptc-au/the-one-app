@@ -17,8 +17,8 @@ pub struct PermissionRule {
     pub permission: str
     pub role: str
     pub title: str = ""
-    /// Whether an agent has it on the Things of its session's workspace when its person does. Usually agents get no more
-    /// than a member's permissions outside their own session.
+    /// Whether an agent has it on the Things of its thread's workspace when its person does. Usually agents get no more
+    /// than a member's permissions outside their own thread.
     pub agents: bool = false
 }
 
@@ -86,7 +86,7 @@ pub struct EventSub {
     pub handler_entry: str
 }
 
-/// A named set of methods that other plugins can answer, such as a session driver.
+/// A named set of methods that other plugins can answer, such as a thread driver.
 @derive(std.Eq, std.Show)
 pub struct ContractSpec {
     pub name: str

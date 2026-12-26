@@ -25,12 +25,16 @@ Every day
   one call TOOL [JSON]              Call a tool, with thing_id in the JSON to say on what
   one plugins [ls]                  List plugins
   one plugins reload [ID]           Load them again, or one of them
-  one session ls                    List sessions
-  one session new --device NAME     Start one, with --driver, --workspace, --title, --cwd, --model, --effort, --mode
-  one session send ID PROMPT        Sign a prompt with this device's key and send it
-  one session tail ID [--follow]    Show what was said
-  one session approve ID REQUEST    Let its agent do what it asked, or --deny it
-  one session answer ID REQUEST JSON
+  one thread list                   List threads
+  one thread new --device NAME      Start one, with --driver, --workspace, --title, --cwd, --model, --effort, --mode
+  one thread send ID PROMPT         Sign a prompt with this device's key and send it
+  one thread read ID [--follow]     Show what was said
+  one thread stop ID                Stop its agent, and drop the messages that wait
+  one thread handoff ID DEVICE      Move it to another device
+  one thread archive ID             Put it in the archive
+  one thread unarchive ID           Take it out again
+  one thread approve ID REQUEST     Let its agent do what it asked, or --deny it
+  one thread answer ID REQUEST JSON
                                     Answer what its agent asks: each question's text and its answer, or null
   one mcp                           Connect an agent's MCP on stdin and stdout to the server
 
@@ -99,13 +103,17 @@ priv fn commands() -> Vec<Command> {
         Command { name: "plugins" },
         Command { name: "plugins ls" },
         Command { name: "plugins reload", most: 1 },
-        Command { name: "session" },
-        Command { name: "session ls" },
-        Command { name: "session new", values: "device driver workspace title cwd model effort mode" },
-        Command { name: "session send", most: 2, values: "device-dir" },
-        Command { name: "session tail", most: 1, switches: "follow" },
-        Command { name: "session approve", most: 2, values: "device-dir", switches: "deny" },
-        Command { name: "session answer", most: 3, values: "device-dir" },
+        Command { name: "thread" },
+        Command { name: "thread list" },
+        Command { name: "thread new", values: "device driver workspace title cwd model effort mode" },
+        Command { name: "thread send", most: 2, values: "device-dir" },
+        Command { name: "thread read", most: 1, switches: "follow" },
+        Command { name: "thread stop", most: 1, values: "device-dir" },
+        Command { name: "thread handoff", most: 2 },
+        Command { name: "thread archive", most: 1 },
+        Command { name: "thread unarchive", most: 1 },
+        Command { name: "thread approve", most: 2, values: "device-dir", switches: "deny" },
+        Command { name: "thread answer", most: 3, values: "device-dir" },
         Command { name: "mcp" },
         Command { name: "login" },
         Command { name: "connect google", values: "client-id client-secret", switches: "open" },
@@ -114,7 +122,7 @@ priv fn commands() -> Vec<Command> {
 }
 
 /// Finds the command a line is for, reads its options, and refuses what it wouldn't use. The answer's `command` has the
-/// full name, such as `session send`, and `words` only what comes after that.
+/// full name, such as `thread send`, and `words` only what comes after that.
 priv fn parse_command(name: str, line: Vec<str>) -> Args fails { Failure } {
     let group = [c.clone() for c in commands() if c.name == name || c.name.starts_with("${name} ")]
     if group.is_empty() { fail Failure { message: "there is no command '${name}'. See: one --help" } }
@@ -180,19 +188,23 @@ priv fn run_online(a: Args, url: str) needs { System, http.Client, Api } fails {
         "call" => run_tool(a.need(0, "a tool's name")?, a.word(1))?,
         "plugins" | "plugins ls" => list_plugins()?,
         "plugins reload" => reload_plugins(a.word(0))?,
-        "session" | "session ls" => list_sessions()?,
-        "session new" => new_session(a)?,
-        "session tail" => tail_session(a.need(0, "the session's id")?, a.has("follow"))?,
-        "session send" => {
-            let (id, prompt) = (a.need(0, "the session's id")?, a.need(1, "the prompt, in quotes")?)
+        "thread" | "thread list" => list_threads()?,
+        "thread new" => new_thread(a)?,
+        "thread read" => read_thread(a.need(0, "the thread's id")?, a.has("follow"))?,
+        "thread stop" => stop_thread(Keys.open(a.device_dir("device-dir")?)?, a.need(0, "the thread's id")?)?,
+        "thread handoff" => move_thread(a.need(0, "the thread's id")?, a.need(1, "the device to move it to")?)?,
+        "thread archive" => archive_thread(a.need(0, "the thread's id")?, true)?,
+        "thread unarchive" => archive_thread(a.need(0, "the thread's id")?, false)?,
+        "thread send" => {
+            let (id, prompt) = (a.need(0, "the thread's id")?, a.need(1, "the prompt, in quotes")?)
             send_prompt(Keys.open(a.device_dir("device-dir")?)?, id, prompt)?
         },
-        "session approve" => {
-            let (id, request) = (a.need(0, "the session's id")?, a.need(1, "the request's id")?)
+        "thread approve" => {
+            let (id, request) = (a.need(0, "the thread's id")?, a.need(1, "the request's id")?)
             answer_request(Keys.open(a.device_dir("device-dir")?)?, id, request, !a.has("deny"))?
         },
-        "session answer" => {
-            let (id, request) = (a.need(0, "the session's id")?, a.need(1, "the request's id")?)
+        "thread answer" => {
+            let (id, request) = (a.need(0, "the thread's id")?, a.need(1, "the request's id")?)
             answer_question(Keys.open(a.device_dir("device-dir")?)?, id, request, a.need(2, "the answers, as JSON")?)?
         },
         _ => mcp_bridge()?,
@@ -232,8 +244,13 @@ priv fn serve(line: Vec<str>) needs { System } fails { Failure } {
         plugins_dir: full_path(a.get("plugins") ?? "./plugins")?, things_dir: full_path(a.get("things") ?? "./things")?
         oidc_issuer: a.get("oidc-issuer") ?? "", oidc_client_id: a.get("oidc-client-id") ?? "", dev_user_email: a.get("dev-email") ?? "andre@drevan.dev"
     }
-    // Plugins' own requests go out through this one, which only takes https to public addresses.
-    provide { http.ClientFetch(http.ClientFetchConfig {}) } {
-        try { one.core.server.serve(cfg)? } catch { one.core.server.StartError { message } => fail Failure { message } }
-    }
+    // The icons of websites have a client for public addresses and one for this server's own.
+    provide { http.Client.Reactor(one.core.server.OWN_ICONS) } { provide { one.core.server.IconSite.Own } {
+        provide { http.Client.Reactor(one.core.server.PUBLIC_ICONS) } { provide { one.core.server.IconSite.Live } {
+            // Plugins' own requests go out through this one, which only takes https to public addresses.
+            provide { http.ClientFetch(http.ClientFetchConfig {}) } {
+                try { one.core.server.serve(cfg)? } catch { one.core.server.StartError { message } => fail Failure { message } }
+            }
+        } }
+    } }
 }

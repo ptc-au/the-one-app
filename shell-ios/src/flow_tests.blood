@@ -17,7 +17,7 @@ fn Host.swipe(mut t: Host, label: str, by: i32) needs { ui.WindowHost } {
 /// It lets go, still going at `speed`.
 fn Host.let_go(mut t: Host, speed: i32) needs { ui.WindowHost } { t.send(EV_SLIDE, speed, 1, ""); t.send(ui.engine.EV_BLUR, 0, 0, ""); t.frame() }
 fn Host.thumb(t: Host) -> str { let out = Vec.filled(256, 0u8); let n = phone_thumb(t.h, mut out); took(n, out) }
-const ARCHIVE_DOC: str = "{\"action\":\"session.archive\",\"id\":\"doc\"}"
+const ARCHIVE_DOC: str = "{\"action\":\"thread.archive\",\"id\":\"doc\"}"
 /// A finger that stays down on `label`.
 fn Host.hold(mut t: Host, label: str) needs { ui.WindowHost } {
     let (x, y) = t.find(label) ?? (0.0, 0.0)
@@ -32,7 +32,7 @@ test "a card that asks something takes the place of the composer, and Stop stays
             t.tap("Deploy")
             assert !t.shows("Message") && !t.shows("Send") && t.count("Stop") == 1
             t.tap("Stop")
-            assert t.action() == "{\"action\":\"session.stop\",\"id\":\"ask\"}"
+            assert t.action() == "{\"action\":\"thread.stop\",\"id\":\"ask\"}"
             assert phone_close(t.h)
         }
         let t = Host.ready()
@@ -60,7 +60,7 @@ test "a question and its buttons fit on every phone at every text size" {
                         let t = Host.open("")
                         t.send(ui.engine.EV_RESIZE, (w * 16.0).to_i32(), (h * 16.0).to_i32(), "")
                         assert t.world("{\"host\":{\"server\":\"https://one.example.com\",\"text_scale\":$scale}}") && t.world(long_asking(n, words))
-                        t.update(.Go { place: .Session, id: "ask" })
+                        t.update(.Go { place: .Thread, id: "ask" })
                         assert t.world("{\"host\":{$more\"now\":1766665000000}}")
                         t.wait(500)
                         let nav = bar_h(z)
@@ -90,7 +90,7 @@ test "how many questions there are stays on one line" {
             for json in [TEAM.clone(), asking()] {
                 let t = Host.team()
                 assert t.world("{\"host\":{\"text_scale\":$scale}}") && t.world(json)
-                t.update(.Go { place: .Session, id: "ask" })
+                t.update(.Go { place: .Thread, id: "ask" })
                 t.frame()
                 let (x, _, w, h) = t.place("1 of 2")
                 assert h > 0.0 && h < 13.0 * 2.0 * 1.6 && x + w <= 390.0 - FOOT_SIDE - ASK_PAD + 0.5
@@ -127,7 +127,7 @@ test "a reply can be copied while its turn goes on, and so can an error" {
 /// The right end of what shows of `label`.
 fn Host.edge(t: Host, label: str) -> f32 { let (x, _, w, _) = t.place(label); x + w }
 
-test "a session row slides to its Archive button, or all the way out" {
+test "a thread row slides to its Archive button, or all the way out" {
     provide { ui.WindowHost } {
         for page in ["", "Home"] {
             let t = Host.team()

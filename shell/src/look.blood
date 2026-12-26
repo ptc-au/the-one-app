@@ -307,7 +307,7 @@ pub fn kind_label(kind: str) -> str {
     }
 }
 
-/// The drivers a new session can start with. The first is what one click gives.
+/// The drivers a new thread can start with. The first is what one click gives.
 pub const DRIVERS: [str; 4] = ["claude-code", "antigravity", "codex", "opencode"]
 
 /// What people call a driver. Core only sends its id. One it doesn't know keeps its own name.
@@ -315,7 +315,65 @@ pub fn driver_label(driver: str) -> str {
     match driver { "claude-code" => "Claude Code", "antigravity" => "Antigravity", "codex" => "Codex", "opencode" => "OpenCode", "acp" => "ACP", _ => driver.clone() }
 }
 
-/// Every icon and colour the views ask for. Blood holds 256 pictures, and pages and widgets need some.
+/// An icon and its colour. The ones of agents that have several colours of their own have 0.
+@derive(Eq) pub struct Mark { name: str, rgb: u32 = T2 }
+
+/// The mark of the agent that does the work in a thread.
+pub fn driver_mark(driver: str) -> Mark {
+    match driver {
+        "claude-code" => Mark { name: "claude", rgb: 0xd97757 }, "codex" => Mark { name: "open-ai-logo", rgb: 0x10a37f }
+        "antigravity" | "opencode" => Mark { name: driver.clone(), rgb: 0 }, _ => Mark { name: "robot", rgb: 0xa78bfa }
+    }
+}
+
+/// The mark of a Thing: its kind, and for a file what is in it.
+pub fn thing_mark(kind: str, name: str, id: str = "") -> Mark {
+    let words = lower("$name $id")
+    match kind {
+        "repo" => Mark { name: "git-branch", rgb: 0x4ec9b0 }, "file" => file_mark(name), "folder" => Mark { name: "folder", rgb: 0x8ab4f8 }
+        "agents-md" => Mark { name: "scroll", rgb: 0xc084fc }, "agent-skill" => Mark { name: "book-open", rgb: 0x38bdf8 }
+        "terminal" => Mark { name: "terminal-window", rgb: 0x4ade80 }, "database" => Mark { name: "database", rgb: 0x60a5fa }, "link" => Mark { name: "globe-simple", rgb: 0x60a5fa }
+        "server-service" | "device-service" => if words.contains("github") { Mark { name: "github", rgb: 0xe5e7eb } } else if words.contains("browser") { Mark { name: "browser", rgb: 0x38bdf8 } } else { Mark { name: "squares-four", rgb: 0x818cf8 } }
+        "widget" => Mark { name: "squares-four", rgb: 0xa78bfa }, "mcp-server" => Mark { name: "plugs-connected", rgb: 0x2dd4bf }
+        "server-encrypted" | "e2e-encrypted" => Mark { name: "lock-simple", rgb: 0xf472b6 }, "schedule" => Mark { name: "circle-notch", rgb: 0x818cf8 }, "browser-profile" => Mark { name: "browser", rgb: 0x38bdf8 }
+        "workspace" => WORKSPACE_MARK, _ => Mark { name: "cube" }
+    }
+}
+const WORKSPACE_MARK: Mark = Mark { name: "stack", rgb: T2 }
+
+fn file_mark(name: str) -> Mark {
+    let parts = lower(name.trim()).split(".")
+    let end = if parts.len() > 1 { parts[parts.len() - 1].clone() } else { "" }
+    match end {
+        "md" | "markdown" => Mark { name: "file-text", rgb: 0x68b5f6 }, "ts" | "tsx" => Mark { name: "code", rgb: 0x4da1f5 }, "js" | "jsx" => Mark { name: "code", rgb: 0xe5c07b }
+        "py" => Mark { name: "code", rgb: 0x5aa9e6 }, "rs" | "blood" => Mark { name: "code", rgb: 0xe06c75 }, "json" | "toml" | "yaml" | "yml" => Mark { name: "code", rgb: 0x98c379 }
+        _ => Mark { name: "file-text", rgb: 0xa8b5c8 }
+    }
+}
+
+/// How wide a mark is, and what is between it and the name after it.
+pub const MARK_W: f32 = 16.0
+pub const MARK_GAP: f32 = 8.0
+pub fn draw_mark(mut v: ui.View<Msg>, a: App, key: str, m: Mark) { icon(mut v, a, key, m.name, MARK_W, m.rgb) }
+/// The mark of a Thing, or the icon of the website it links to once that is here.
+pub fn draw_thing_mark(mut v: ui.View<Msg>, a: App, key: str, t: Thing) {
+    match a.favicon_of(t.id) { .Some(id) => v.image(key, ui.Size { w: MARK_W, h: MARK_W }, id), .None => draw_mark(mut v, a, key, thing_mark(t.kind, t.name, t.id)) }
+}
+
+/// Every mark in colour, each of which takes one picture. The two at the end of the drivers come as pictures of their own.
+pub fn mark_pairs() -> Vec<(str, u32)> {
+    let all: Vec<Mark> = [driver_mark("claude-code"), driver_mark("codex"), driver_mark("acp")]
+    for kind in ["repo", "folder", "agents-md", "agent-skill", "terminal", "database", "link", "server-service", "widget", "mcp-server", "e2e-encrypted", "schedule", "browser-profile", "workspace", "other"] { all.push(thing_mark(kind, "")) }
+    all.push(thing_mark("server-service", "GitHub"))
+    for end in ["", ".md", ".ts", ".js", ".py", ".rs", ".json"] { all.push(thing_mark("file", "x$end")) }
+    let out: Vec<(str, u32)> = []
+    for m in all { if !out.contains((m.name.clone(), m.rgb)) { out.push((m.name.clone(), m.rgb)) } }
+    out
+}
+/// The marks that are pictures.
+pub const MARK_PICTURES: [(str, str); 2] = [("antigravity", ANTIGRAVITY_PNG), ("opencode", OPENCODE_PNG)]
+
+/// Every other icon and colour the views ask for. Blood holds 256 pictures, and pages and widgets need some.
 pub fn icon_pairs() -> Vec<(str, u32)> {
     let out: Vec<(str, u32)> = []
     out.push(("1password", BLUE))
@@ -328,6 +386,9 @@ pub fn icon_pairs() -> Vec<(str, u32)> {
     for name in ["arrow-down", "check", "caret-right"] { out.push((name.clone(), T1)) }
     for name in ["caret-down", "caret-right"] { out.push((name.clone(), EDGE)) }
     for name in ["file", "file-text"] { out.push((name.clone(), T2)) }
+    for name in ["browser", "square-split-horizontal", "terminal-window"] { out.push((name.clone(), T2)) }
+    out.push(("archive", EDGE))
+    out.push(("archive", T2))
     out.push(("arrow-left", FILL3))
     out.push(("arrow-right", FILL3))
     out

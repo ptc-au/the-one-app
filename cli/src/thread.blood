@@ -1,13 +1,13 @@
 namespace one.cli
 
-// Sessions that run on this device. Each has a file with its place in the signed transcript, so neither a
+// Threads that run on this device. Each has a file with its place in the signed transcript, so neither a
 // restart nor a lost connection breaks the chain or drops a frame.
 
 @derive(std.Json)
 struct Prompt { driver: str, text: str }
 
 @derive(std.Json)
-struct SessionLog {
+struct ThreadLog {
     chain: one.core.device_link.TranscriptChain
     /// The agent's own id for the conversation, to go on with it.
     native_id: str
@@ -16,7 +16,7 @@ struct SessionLog {
     waiting: Vec<Prompt>
     unsent: Vec<one.core.device_link.SignedTranscriptFrame>
     is_running: bool
-    /// How many frames the session already had when this device first took it.
+    /// How many frames the thread already had when this device first took it.
     began_at: u64 = 0
     /// Core's messages that this device took, oldest first. Core sends one again when it doesn't hear about it in time.
     handled: Vec<str> = []
@@ -24,12 +24,12 @@ struct SessionLog {
     cwd: str = ""
 }
 
-/// How many of Core's messages a session remembers.
+/// How many of Core's messages a thread remembers.
 const MAX_HANDLED: u64 = 256
 
 /// An agent at work.
 linear struct Turn {
-    session_id: str, driver: str, run: one.core.device_link.DriverRun
+    thread_id: str, driver: str, run: one.core.device_link.DriverRun
     said: Said
     /// The number of its prompt in the transcript. Agents use the ids of their requests again, so ours start with it.
     seq: u64
@@ -56,16 +56,16 @@ struct Said { thinking: str = "", text: str = "", at: i64 = 0 }
 /// The id people see for an agent's request.
 fn request_name(seq: u64, native_id: str) -> str { "${seq}:${native_id}" }
 
-/// The names a session may have, since it becomes a file name.
-priv fn check_session_id(id: str) fails { Failure } {
+/// The names a thread may have, since it becomes a file name.
+priv fn check_thread_id(id: str) fails { Failure } {
     let is_ok = !id.is_empty() && id.len() <= 128
     for b in std.bytes.of_str(id) {
         if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_') { is_ok = false }
     }
-    if !is_ok { fail Failure { message: "'${id}' isn't a session id" } }
+    if !is_ok { fail Failure { message: "'${id}' isn't a thread id" } }
 }
 
-fn sessions_dir(d: Device) -> str { std.path.join(d.dir, "sessions") }
+fn threads_dir(dir: str) -> str { std.path.join(dir, "threads") }
 
 /// Where the server's copy of a transcript ends: the number and `prev_hash` its next frame needs.
 @derive(std.Eq, std.Show)
@@ -85,20 +85,20 @@ fn is_open_there(id: str) -> bool needs { Api } {
     bool_at(answer, "is_open")
 }
 
-/// Reads this device's file for a session. The first time, the transcript goes on from where the server's copy ends,
-/// since another device may have run the session before.
-fn SessionLog.open(d: Device, id: str) -> SessionLog needs { Api, std.sys.Fs, one.core.crypto.Sodium } fails { Failure } {
-    check_session_id(id)?
-    make_private_dir(sessions_dir(d))?
-    let found = load_or_set_aside<SessionLog>(sessions_dir(d), "${id}.json")?
-    if found is .Some(other) && other.chain.session_id != id {
-        set_aside(std.path.join(sessions_dir(d), "${id}.json"))?
+/// Reads this device's file for a thread. The first time, the transcript goes on from where the server's copy ends,
+/// since another device may have run the thread before.
+fn ThreadLog.open(d: Device, id: str) -> ThreadLog needs { Api, std.sys.Fs, one.core.crypto.Sodium } fails { Failure } {
+    check_thread_id(id)?
+    make_private_dir(threads_dir(d.dir))?
+    let found = load_or_set_aside<ThreadLog>(threads_dir(d.dir), "${id}.json")?
+    if found is .Some(other) && other.chain.thread_id != id {
+        set_aside(std.path.join(threads_dir(d.dir), "${id}.json"))?
         found = .None
     }
     let s = match found {
         .Some(kept) => kept.clone(),
         .None => {
-            let new = SessionLog { chain: one.core.device_link.TranscriptChain.new(id, d.trust.device_id), native_id: "", native_driver: "", waiting: [], unsent: [], is_running: false }
+            let new = ThreadLog { chain: one.core.device_link.TranscriptChain.new(id, d.trust.device_id), native_id: "", native_driver: "", waiting: [], unsent: [], is_running: false }
             if server_head(id) is .Some(h) { new.chain.next_seq = h.next_seq; new.chain.head_hash = h.head_hash.clone(); new.began_at = h.next_seq }
             new
         },
@@ -117,9 +117,9 @@ fn SessionLog.open(d: Device, id: str) -> SessionLog needs { Api, std.sys.Fs, on
 
 /// Goes on from the server's copy when another device added to it since. Gives whether one did. Frames that still have to
 /// go are signed again when they're sent.
-fn SessionLog.catch_up(mut s: SessionLog) -> bool needs { Api } {
+fn ThreadLog.catch_up(mut s: ThreadLog) -> bool needs { Api } {
     if !s.unsent.is_empty() { return false }
-    let head = server_head(s.chain.session_id) ?? return false
+    let head = server_head(s.chain.thread_id) ?? return false
     if head.next_seq <= s.chain.next_seq { return false }
     s.chain.next_seq = head.next_seq
     s.chain.head_hash = head.head_hash
@@ -127,7 +127,7 @@ fn SessionLog.catch_up(mut s: SessionLog) -> bool needs { Api } {
 }
 
 /// Signs the unsent frames again, to follow `from`.
-fn SessionLog.sign_again(mut s: SessionLog, d: Device, from: TranscriptHead) needs { one.core.crypto.Sodium } {
+fn ThreadLog.sign_again(mut s: ThreadLog, d: Device, from: TranscriptHead) needs { one.core.crypto.Sodium } {
     let old = s.unsent.clone()
     s.unsent = []
     s.chain.next_seq = from.next_seq
@@ -136,7 +136,7 @@ fn SessionLog.sign_again(mut s: SessionLog, d: Device, from: TranscriptHead) nee
 }
 
 /// How many unsent frames the server already has, when its copy ends right after one of them.
-priv fn SessionLog.sent_already(s: SessionLog, head: TranscriptHead) -> Option<u64> {
+priv fn ThreadLog.sent_already(s: ThreadLog, head: TranscriptHead) -> Option<u64> {
     for i in 0..s.unsent.len() {
         let hash = if i + 1 < s.unsent.len() { s.unsent[i + 1].prev_hash.clone() } else { s.chain.head_hash.clone() }
         if s.unsent[i].seq + 1 == head.next_seq && hash == head.head_hash { return .Some(i + 1) }
@@ -144,17 +144,17 @@ priv fn SessionLog.sent_already(s: SessionLog, head: TranscriptHead) -> Option<u
     .None
 }
 
-fn SessionLog.keep(s: SessionLog, d: Device) needs { std.sys.Fs } fails { Failure } { save(sessions_dir(d), "${s.chain.session_id}.json", s)? }
+fn ThreadLog.keep(s: ThreadLog, d: Device) needs { std.sys.Fs } fails { Failure } { save(threads_dir(d.dir), "${s.chain.thread_id}.json", s)? }
 
-fn SessionLog.add(mut s: SessionLog, d: Device, role: one.core.device_link.TranscriptRole, content_json: str) needs { one.core.crypto.Sodium } {
+fn ThreadLog.add(mut s: ThreadLog, d: Device, role: one.core.device_link.TranscriptRole, content_json: str) needs { one.core.crypto.Sodium } {
     s.unsent.push(s.chain.append(role, fitted(content_json, MAX_CONTENT),
         |bytes: [u8]| -> str { one.core.crypto.sha256_or_blake2b_hex(bytes) },
         |bytes: [u8]| -> str { d.keys.sign(bytes) }))
 }
 
-/// The ids of every session this device has a file for.
-fn session_ids(d: Device) -> Vec<str> needs { std.sys.Fs } fails { Failure } {
-    let dir = sessions_dir(d)
+/// The ids of every thread this device has a file for.
+fn thread_ids(d: Device) -> Vec<str> needs { std.sys.Fs } fails { Failure } {
+    let dir = threads_dir(d.dir)
     make_private_dir(dir)?
     let out: Vec<str> = []
     let entries = std.sys.Fs.list(dir) ?? fail Failure { message: "can't read ${dir}" }
@@ -164,7 +164,7 @@ fn session_ids(d: Device) -> Vec<str> needs { std.sys.Fs } fails { Failure } {
     out
 }
 
-/// What a driver's name in a session means here. `options` are the session's, where `acp` keeps its `command` and `args`.
+/// What a driver's name in a thread means here. `options` are the thread's, where `acp` keeps its `command` and `args`.
 fn driver_kind(name: str, options: std.json.Value) -> one.core.device_link.DriverKind fails { Failure } {
     if name.starts_with("acp:") {
         let line: str = name[4..name.len()].clone()
@@ -180,8 +180,8 @@ fn driver_kind(name: str, options: std.json.Value) -> one.core.device_link.Drive
         "antigravity" => one.core.device_link.DriverKind.antigravity(),
         "acp" => {
             let program = text_at(options, "command")
-            if program.is_empty() { fail Failure { message: "say which ACP agent to run, in the session's command option" } }
-            let args = [v.as_str() ?? fail Failure { message: "the session's args must be text" } for v in items_at(options, "args")]
+            if program.is_empty() { fail Failure { message: "say which ACP agent to run, in the thread's command option" } }
+            let args = [v.as_str() ?? fail Failure { message: "the thread's args must be text" } for v in items_at(options, "args")]
             one.core.device_link.DriverKind.acp(program, args)
         },
         _ => fail Failure { message: "this device has no driver '${name}'" },
@@ -217,7 +217,7 @@ priv fn approval_title(kind: str, tool: str) -> str {
 }
 
 /// Puts what waits in `said` in the transcript.
-fn SessionLog.settle(mut s: SessionLog, d: Device, mut said: Said) needs { one.core.crypto.Sodium } {
+fn ThreadLog.settle(mut s: ThreadLog, d: Device, mut said: Said) needs { one.core.crypto.Sodium } {
     // Signed frames have no role for thinking. The server shows this `type` as one.
     if !said.thinking.trim().is_empty() { s.add(d, .System, "{\"type\":\"thinking\",\"text\":${quoted(shortened(said.thinking))},\"at\":${said.at}}") }
     if !said.text.trim().is_empty() { s.add(d, .Assistant, "{\"text\":${quoted(cut_text(said.text, MAX_TEXT, TOO_LONG))},\"at\":${said.at}}") }
@@ -226,7 +226,7 @@ fn SessionLog.settle(mut s: SessionLog, d: Device, mut said: Said) needs { one.c
 
 /// Puts one event of the turn that began at `seq` in the transcript. Text and thinking wait until something else
 /// happens, since some agents send them a few letters at a time.
-fn SessionLog.record(mut s: SessionLog, d: Device, mut said: Said, event: one.core.device_link.DriverEvent, seq: u64, at: i64, was_stopped: bool) needs { one.core.crypto.Sodium } {
+fn ThreadLog.record(mut s: ThreadLog, d: Device, mut said: Said, event: one.core.device_link.DriverEvent, seq: u64, at: i64, was_stopped: bool) needs { one.core.crypto.Sodium } {
     match event {
         .Delta { text } => {
             if !said.thinking.is_empty() { s.settle(d, mut said) }
@@ -283,7 +283,7 @@ priv const FRAMES_BYTES: u64 = 3_500_000
 priv const SMALL_FRAME: u64 = 1024
 
 /// Cuts the `i`th unsent frame down to `most` and signs it and those after it again. Gives whether it got smaller.
-priv fn SessionLog.cut_frame(mut s: SessionLog, d: Device, i: u64, most: u64) -> bool needs { one.core.crypto.Sodium } {
+priv fn ThreadLog.cut_frame(mut s: ThreadLog, d: Device, i: u64, most: u64) -> bool needs { one.core.crypto.Sodium } {
     let shorter = fitted(s.unsent[i].content_json, most)
     if shorter.len() >= s.unsent[i].content_json.len() { return false }
     let later = s.unsent[i..s.unsent.len()].to_vec()
@@ -296,7 +296,7 @@ priv fn SessionLog.cut_frame(mut s: SessionLog, d: Device, i: u64, most: u64) ->
 }
 
 /// Sends what the server doesn't have yet. `.None` means it has everything. The frames stay on disk until then.
-fn SessionLog.flush(mut s: SessionLog, d: Device) -> Option<str> needs { Api, std.sys.Fs, one.core.crypto.Sodium } fails { Failure } {
+fn ThreadLog.flush(mut s: ThreadLog, d: Device) -> Option<str> needs { Api, std.sys.Fs, one.core.crypto.Sodium } fails { Failure } {
     let is_signed_again = false
     let most = FRAMES_BYTES
     // An older version kept frames of any size.
@@ -324,10 +324,10 @@ fn SessionLog.flush(mut s: SessionLog, d: Device) -> Option<str> needs { Api, st
                 continue
             }
             if answer.status != 409 { return .Some(answer.problem()) }
-            let .Some(head) = server_head(s.chain.session_id) else { return .Some(answer.problem()) }
+            let .Some(head) = server_head(s.chain.thread_id) else { return .Some(answer.problem()) }
             // An answer that got lost leaves frames here that the server already has.
             let .Some(n) = s.sent_already(head) else {
-                // Another device ran the session in between. A second refusal has some other cause.
+                // Another device ran the thread in between. A second refusal has some other cause.
                 if is_signed_again { return .Some(answer.problem()) }
                 is_signed_again = true
                 s.sign_again(d, head)

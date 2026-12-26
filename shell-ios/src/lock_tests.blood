@@ -24,7 +24,7 @@ fn Host.fades(t: Host) -> (u64, u64, u64) {
 
 fn Host.over_coast(t: Host, label: str) -> bool { let (x, y) = t.find(label) ?? (-1.0, -1.0); assert x >= 0.0; phone_coasts(t.h, (x * 16.0).to_i32(), (y * 16.0).to_i32()) }
 
-/// `TEAM` with a command of `n` lines to approve, in a session that still works.
+/// `TEAM` with a command of `n` lines to approve, in a thread that still works.
 fn long_command(n: u64) -> str { TEAM.replace("rm -rf build", std.text.join(["line $i" for i in 0..n], "\\n")) }
 
 test "on an iPhone SE on its side, an open command has most of the screen, and Stop is in the settings" {
@@ -49,9 +49,9 @@ test "on an iPhone SE on its side, an open command has most of the screen, and S
         std.hot.box_put<Phone>(t.h, move p)
         t.tap("Show less")
         assert !t.shows("Show less") && t.value("Allow") == READ_FIRST
-        t.tap("Session settings")
+        t.tap("Thread settings")
         t.tap("Stop")
-        assert t.action() == "{\"action\":\"session.stop\",\"id\":\"ask\"}" && t.shows("Stopping…")
+        assert t.action() == "{\"action\":\"thread.stop\",\"id\":\"ask\"}" && t.shows("Stopping…")
         assert phone_close(t.h)
     }
 }
@@ -84,7 +84,7 @@ test "a tap on a button that stands still goes through while a page coasts" {
         // The finger scrolled the command.
         t.send(ui.engine.EV_DOWN, 200 * 16, ((well.y + 60.0) * 16.0).to_i32(), "")
         t.coast(-10 * 16)
-        for label in ["Allow", "Deny", "Stop", "Show less", "Back", "Session settings"] { assert !t.over_coast(label) }
+        for label in ["Allow", "Deny", "Stop", "Show less", "Back", "Thread settings"] { assert !t.over_coast(label) }
         assert phone_coasts(t.h, 200 * 16, ((well.y + 100.0) * 16.0).to_i32()) && !phone_coasts(t.h, 200 * 16, 70 * 16)
         t.tap("Allow")
         assert t.action().contains("\"allow\":true")
@@ -93,7 +93,7 @@ test "a tap on a button that stands still goes through while a page coasts" {
         let t = Host.team()
         t.send(ui.engine.EV_DOWN, 200 * 16, 400 * 16, "")
         t.coast(-2 * 16)
-        assert t.over_coast("Broken") && !t.over_coast("Settings") && !t.over_coast("New session") && !t.over_coast("Search")
+        assert t.over_coast("Broken") && !t.over_coast("Settings") && !t.over_coast("New thread") && !t.over_coast("Search")
         assert phone_close(t.h) && !phone_coasts(0, 0, 0)
         // Nor does what floats over a conversation.
         let t = Host.team()
@@ -111,14 +111,14 @@ test "nothing offers a Plan mode, and what was saved with one asks first" {
         let old = TEAM.replace("\"approval-required\",\"full-access\",\"auto-accept-edits\"", "\"approval-required\",\"full-access\",\"auto-accept-edits\",\"plan\"").replace("\"mode\":\"full-access\"", "\"mode\":\"plan\"")
         let t = Host.open("{\"server\":\"https://one.example.com\",\"mode\":\"plan\"}")
         assert t.world(old) && t.saved().contains("\"mode\":\"approval-required\"")
-        t.tap("New session")
+        t.tap("New thread")
         assert t.value("Access") == "Ask first, Asks before acting"
         let (names, _) = t.offers("Access")
         assert names == ["Ask first*", "Full access", "Auto-accept edits"]
         t.update(.Back)
-        t.update(.Go { place: .Session, id: "run" })
+        t.update(.Go { place: .Thread, id: "run" })
         t.frame()
-        t.tap("Session settings")
+        t.tap("Thread settings")
         assert t.value("Access") == "Ask first"
         assert phone_close(t.h)
     }
@@ -159,7 +159,7 @@ test "answers that go on under the edge of a card run out until its end" {
         for keyboard in [-1.0f32, 0.0, 210.0] {
             let t = Host.team()
             assert t.world(long_asking(14, 0))
-            t.update(.Go { place: .Session, id: "ask" })
+            t.update(.Go { place: .Thread, id: "ask" })
             if keyboard >= 0.0 { t.on_side(0.0) }
             if keyboard > 0.0 { t.tap("Your own answer"); t.on_side(keyboard) }
             t.wait(500)

@@ -1,7 +1,7 @@
 id = "acp"
 name = "ACP"
 version = "0.1.0"
-description = "Runs sessions with any agent that speaks the Agent Client Protocol."
+description = "Runs threads with any agent that speaks the Agent Client Protocol."
 entry = "index.ts"
-requires = ["session"]
+requires = ["thread"]
 caps = []

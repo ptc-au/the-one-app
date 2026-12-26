@@ -18,7 +18,7 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
                     if a.sheet == .Rename { rename_sheet(a, mut v); return }
                     if a.sheet == .Server { server_sheet(a, mut v); return }
                     if a.starting { starting(a, mut v); return }
-                    if a.current() is .Some(i) { setup_sheet(a, mut v, a.world.sessions[i]); return }
+                    if a.current() is .Some(i) { setup_sheet(a, mut v, a.world.threads[i]); return }
                 }
                 if depth == 0 { root(a, mut v); return }
                 let id = a.trail[depth - 1].id.clone()
@@ -27,7 +27,7 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
                 match a.trail[depth - 1].place {
                     .Root => root(a, mut v)
                     .Workspace => workspace(a, mut v, id)
-                    .Session => if a.world.session_ix(id) is .Some(i) { chat(a, mut v, a.world.sessions[i]) }
+                    .Thread => if a.world.thread_ix(id) is .Some(i) { chat(a, mut v, a.world.threads[i]) }
                     .Thing => unit(a, mut v, id)
                     .Devices => devices(a, mut v)
                     .Device => device(a, mut v, id)
@@ -36,7 +36,7 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
             }
         }
         // A conversation has it over its composer.
-        if !over && (depth == 0 || a.trail[depth - 1].place != .Session) { floats(a, mut v, a.home_room()) }
+        if !over && (depth == 0 || a.trail[depth - 1].place != .Thread) { floats(a, mut v, a.home_room()) }
     }
 }
 
@@ -48,7 +48,7 @@ fn floats(a: App, mut v: ui.View<Msg>, under: f32) {
     v.col("floats", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: FLOAT_UP, right: 0.0, bottom: FLOAT_UP + under } }) { mut v =>
         if said { toast(mut v, "Copied", a.toast_shade()) }
         // The way to the end of a conversation stands between these.
-        if said && a.away && a.here() == .Session { v.spacer("round", px(1.0), px(TOUCH)) }
+        if said && a.away && a.here() == .Thread { v.spacer("round", px(1.0), px(TOUCH)) }
         if a.undo is .Some(u) { undo_pill(a, mut v, u) }
     }
 }
@@ -224,7 +224,7 @@ fn unit(a: App, mut v: ui.View<Msg>, id: str) {
         if about is .Some(_) { return }
         if a.reading.contains("$id/${t.contents()}") { none_yet(mut v, "Loading…"); return }
         if !t.folder().is_empty() {
-            v.row("new", ui.Box { w: .Fill, h: button_h(v, BUTTON_H) }) { mut v => wide_button(mut v, "New session in this repo", .Main, .NewIn { thing: id.clone() }) }
+            v.row("new", ui.Box { w: .Fill, h: button_h(v, BUTTON_H) }) { mut v => wide_button(mut v, "New thread in this repo", .Main, .NewIn { thing: id.clone() }) }
             v.spacer("new-gap", px(1.0), px(16.0))
         }
         let rows = a.facts_of(t)
@@ -367,7 +367,7 @@ fn settings(a: App, mut v: ui.View<Msg>) {
             card_row(mut v, "set", if away { "Sign in" } else { "Change server" }, .Configure, T1, true)
             if !away && a.link != .Live { rule(mut v, "r3"); card_row(mut v, "again", "Reconnect", .Reconnect) }
         }
-        section(mut v, "defaults", "New sessions", w)
+        section(mut v, "defaults", "New threads", w)
         v.col("picks", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v =>
             choice(a, mut v, .Driver, "Agent", w - CARD * 2.0)
             rule(mut v, "between")

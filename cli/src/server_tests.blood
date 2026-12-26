@@ -18,16 +18,16 @@ requires = []
 caps = []
 "
 
-/// The types the import and sessions need, without what the real plugins do with them.
+/// The types the import and threads need, without what the real plugins do with them.
 priv const KIT: str = "
 const type = (type_id, leaf) => ({
-  type_id, title: type_id, is_workspace: type_id === 'session', leaf,
+  type_id, title: type_id, is_workspace: type_id === 'thread', leaf,
   permissions: [{ permission: 'read', title: 'Read', role: 'viewer' }],
   config_schema: { type: 'object', properties: {} }, tools: [], methods: {},
 });
 export default {
   id: 'kit',
-  setup(ctx) { for (const t of ['agents-md', 'agent-skill', 'server-service', 'session']) ctx.thing.register(type(t, true)); },
+  setup(ctx) { for (const t of ['agents-md', 'agent-skill', 'server-service', 'thread']) ctx.thing.register(type(t, true)); },
 };
 "
 
@@ -73,14 +73,14 @@ echo '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_
 "
 
 test "a device enrolls, waits to be approved, proves its key and runs only what its owner signed" {
-    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.server.IconSite.None, one.core.crypto.Sodium } {
         one.core.crypto.init()?
         let tmp = std.r#test.TempDir.with_prefix("one-cli")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_server(tmp.path())?
         defer one.core.server.AppServer.close(move app)
         provide { one.core.server.Services(move app.share_core()) } {
-            provide { one.core.server.Routes(move app.share_core(), move app.share_plugins()) } {
+            provide { one.core.server.Routes(move app.share_core()) } {
                 provide { LocalApi(std.sys.Fs.read_text("${tmp.path()}/data/owner.token")?.trim()) } {
                     let server = "http://127.0.0.1:8780"
                     let d = Device.open("${tmp.path()}/device", "${tmp.path()}/helpers")?
@@ -104,19 +104,19 @@ test "a device enrolls, waits to be approved, proves its key and runs only what 
 
                     // A prompt signed by the owner runs, and what the agent says comes back signed.
                     let workspace = own_workspace(get("/api/shell/snapshot")?)?
-                    let session = text_at(post("/api/things", "{\"workspace\":${quoted(workspace)},\"type\":\"session\",\"name\":\"Chat\",\"toml\":${quoted("driver = \"claude-code\"\ndevice = \"${id}\"\n")}}")?, "id")
-                    send_prompt(d.keys, session, "Hello")?
+                    let thread = text_at(post("/api/things", "{\"workspace\":${quoted(workspace)},\"type\":\"thread\",\"name\":\"Chat\",\"toml\":${quoted("driver = \"claude-code\"\ndevice = \"${id}\"\n")}}")?, "id")
+                    send_prompt(d.keys, thread, "Hello")?
                     assert poll(mut d, mut w, c) is .Ok(_)
                     for _ in 0u64..100u64 { if !w.is_busy() { break }; w.pump(d, 100)? }
-                    let s = SessionLog.open(d, session)?
+                    let s = ThreadLog.open(d, thread)?
                     assert s.native_id == "native-1" && !s.is_running && s.waiting.is_empty()
                     assert s.unsent.len() == 6
                     assert s.flush(d)? is .None
-                    assert SessionLog.open(d, session)?.unsent.is_empty()
-                    assert shown(session)? == "user: Hello|thinking: Let me |assistant: Hello |thinking: see|assistant: back"
+                    assert ThreadLog.open(d, thread)?.unsent.is_empty()
+                    assert shown(thread)? == "user: Hello|thinking: Let me |assistant: Hello |thinking: see|assistant: back"
 
                     // Frames the server already has are dropped, not sent forever.
-                    let old = SessionLog.open(d, session)?
+                    let old = ThreadLog.open(d, thread)?
                     old.add(d, .System, "{\"text\":\"kept\"}")
                     let twin = old.clone()
                     assert old.flush(d)? is .None
@@ -147,16 +147,16 @@ test "a device enrolls, waits to be approved, proves its key and runs only what 
     }
 }
 
-/// A session's messages in the snapshot as `role: text`, joined by `|`.
-priv fn shown(session: str) -> str needs { Api } fails { Failure } {
-    for s in items_at(get("/api/shell/snapshot")?, "sessions") {
-        if text_at(s, "id") == session { return std.text.join(["${text_at(m, "role")}: ${text_at(m, "text")}" for m in items_at(s, "messages")], "|") }
+/// A thread's messages in the snapshot as `role: text`, joined by `|`.
+priv fn shown(thread: str) -> str needs { Api } fails { Failure } {
+    for s in items_at(get("/api/shell/snapshot")?, "threads") {
+        if text_at(s, "id") == thread { return std.text.join(["${text_at(m, "role")}: ${text_at(m, "text")}" for m in items_at(s, "messages")], "|") }
     }
     ""
 }
 
-priv fn status_of(session: str) -> str needs { Api } fails { Failure } {
-    for s in items_at(get("/api/shell/snapshot")?, "sessions") { if text_at(s, "id") == session { return text_at(s, "status") } }
+priv fn status_of(thread: str) -> str needs { Api } fails { Failure } {
+    for s in items_at(get("/api/shell/snapshot")?, "threads") { if text_at(s, "id") == thread { return text_at(s, "status") } }
     ""
 }
 
@@ -174,15 +174,15 @@ echo '{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"d
 echo '{\"type\":\"result\",\"subtype\":\"error_during_execution\",\"is_error\":true,\"session_id\":\"native-2\"}'
 "
 
-test "Stop in the Shell ends the turn at work, keeps what was said, and leaves the session usable" {
-    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+test "Stop in the Shell ends the turn at work, keeps what was said, and leaves the thread usable" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.server.IconSite.None, one.core.crypto.Sodium } {
         one.core.crypto.init()?
         let tmp = std.r#test.TempDir.with_prefix("one-cli")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_server(tmp.path())?
         defer one.core.server.AppServer.close(move app)
         provide { one.core.server.Services(move app.share_core()) } {
-            provide { one.core.server.Routes(move app.share_core(), move app.share_plugins()) } {
+            provide { one.core.server.Routes(move app.share_core()) } {
                 provide { LocalApi(std.sys.Fs.read_text("${tmp.path()}/data/owner.token")?.trim()), std.sys.Stdio.Capture } {
                     let d = Device.open("${tmp.path()}/device", "")?
                     sh(tmp.path(), "cat > claude <<'END'\n${SLOW_CLAUDE}END\nchmod 755 claude")?
@@ -192,47 +192,47 @@ test "Stop in the Shell ends the turn at work, keeps what was said, and leaves t
                     decide_device(id, true)?
                     let c = match d.connect("http://127.0.0.1:8780", "Box")? { .Online { connection, .. } => connection, _ => fail Failure { message: "not online" } }
                     d.shell_user = text_at(get("/api/auth/me")?, "id")
-                    let session = text_at(post("/api/things", "{\"workspace\":${quoted(own_workspace(get("/api/shell/snapshot")?)?)},\"type\":\"session\",\"name\":\"Chat\",\"toml\":${quoted("driver = \"claude-code\"\ndevice = \"${id}\"\n")}}")?, "id")
+                    let thread = text_at(post("/api/things", "{\"workspace\":${quoted(own_workspace(get("/api/shell/snapshot")?)?)},\"type\":\"thread\",\"name\":\"Chat\",\"toml\":${quoted("driver = \"claude-code\"\ndevice = \"${id}\"\n")}}")?, "id")
                     let w = Work.new()
                     defer Work.stop(move w)
 
-                    let stop = "{\"action\":\"session.stop\",\"id\":${quoted(session)}}"
+                    let stop = "{\"action\":\"thread.stop\",\"id\":${quoted(thread)}}"
                     // Nothing runs yet, here or on the device.
                     let _ = post("/api/shell/action", stop)?
                     assert poll(mut d, mut w, c) is .Ok(_)
-                    assert shown(session)? == "" && status_of(session)? == "idle"
+                    assert shown(thread)? == "" && status_of(thread)? == "idle"
 
-                    let _ = post("/api/shell/action", "{\"action\":\"session.send\",\"id\":${quoted(session)},\"text\":\"Count\"}")?
+                    let _ = post("/api/shell/action", "{\"action\":\"thread.send\",\"id\":${quoted(thread)},\"text\":\"Count\"}")?
                     assert poll(mut d, mut w, c) is .Ok(_)
-                    for _ in 0u64..100u64 { if SessionLog.open(d, session)?.native_id == "native-2" { break }; w.pump(d, 100)? }
+                    for _ in 0u64..100u64 { if ThreadLog.open(d, thread)?.native_id == "native-2" { break }; w.pump(d, 100)? }
                     // Known while the turn still runs, so a crash now loses nothing.
-                    let during = SessionLog.open(d, session)?
+                    let during = ThreadLog.open(d, thread)?
                     assert during.native_id == "native-2" && during.is_running && w.is_busy()
-                    assert during.flush(d)? is .None && status_of(session)? == "running"
+                    assert during.flush(d)? is .None && status_of(thread)? == "running"
                     // A signed message goes to the device right away and waits there, until the stop drops it.
-                    let _ = w.run(d, .SessionTurn { session_id: session.clone(), driver: "claude-code", prompt: "Later" })?
-                    assert SessionLog.open(d, session)?.waiting.len() == 1
+                    let _ = w.run(d, .ThreadTurn { thread_id: thread.clone(), driver: "claude-code", prompt: "Later" })?
+                    assert ThreadLog.open(d, thread)?.waiting.len() == 1
 
                     for _ in 0..2 { let _ = post("/api/shell/action", stop)? }
-                    assert shown(session)? == "user: Count|system: Stopping…"
+                    assert shown(thread)? == "user: Count|system: Stopping…"
                     assert poll(mut d, mut w, c) is .Ok(_)
                     for _ in 0u64..100u64 { if !w.is_busy() { break }; w.pump(d, 50)? }
-                    let ended = SessionLog.open(d, session)?
+                    let ended = ThreadLog.open(d, thread)?
                     assert !ended.is_running && w.turns.is_empty() && ended.waiting.is_empty()
                     assert ended.flush(d)? is .None
-                    assert shown(session)? == "user: Count|assistant: One, two|system: Stopped" && status_of(session)? == "idle"
+                    assert shown(thread)? == "user: Count|assistant: One, two|system: Stopped" && status_of(thread)? == "idle"
 
                     // One that doesn't listen is ended once its time is up.
-                    let _ = w.run(d, .SessionTurn { session_id: session.clone(), driver: "claude-code", prompt: "deaf" })?
+                    let _ = w.run(d, .ThreadTurn { thread_id: thread.clone(), driver: "claude-code", prompt: "deaf" })?
                     for _ in 0u64..100u64 { if !w.turns[0].said.text.is_empty() { break }; w.pump(d, 100)? }
-                    let _ = w.run(d, .SessionInterrupt { session_id: session.clone() })?
+                    let _ = w.run(d, .ThreadInterrupt { thread_id: thread.clone() })?
                     w.pump(d, 50)?
                     assert w.is_busy() && w.turns[0].stop_by_ms > now_ms()
                     w.turns[0].stop_by_ms = now_ms()
                     w.pump(d, 50)?
                     assert w.turns.is_empty()
-                    let last = SessionLog.open(d, session)?
-                    assert last.native_id == "native-2" && last.flush(d)? is .None && shown(session)?.ends_with("user: deaf|assistant: One, |system: Stopped")
+                    let last = ThreadLog.open(d, thread)?
+                    assert last.native_id == "native-2" && last.flush(d)? is .None && shown(thread)?.ends_with("user: deaf|assistant: One, |system: Stopped")
                 }
             }
         }
@@ -258,30 +258,30 @@ sleep 1
 echo '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_id\":\"native-3\",\"result\":\"\"}'
 "
 
-priv fn session_row(session: str) -> std.json.Value needs { Api } fails { Failure } {
-    for s in items_at(get("/api/shell/snapshot")?, "sessions") { if text_at(s, "id") == session { return s.clone() } }
+priv fn thread_row(thread: str) -> std.json.Value needs { Api } fails { Failure } {
+    for s in items_at(get("/api/shell/snapshot")?, "threads") { if text_at(s, "id") == thread { return s.clone() } }
     std.json.object().finish()
 }
 
-priv fn answer_action(session: str, request: str, more: str) -> str { "{\"action\":\"session.approve\",\"id\":${quoted(session)},\"request\":${quoted(request)},${more}}" }
+priv fn answer_action(thread: str, request: str, more: str) -> str { "{\"action\":\"thread.approve\",\"id\":${quoted(thread)},\"request\":${quoted(request)},${more}}" }
 
-/// Whether the server took everything this device has of a session.
-priv fn flush_now(d: Device, session: str) -> bool needs { Api, std.sys.Fs, one.core.crypto.Sodium } fails { Failure } {
-    let s = SessionLog.open(d, session)?
+/// Whether the server took everything this device has of a thread.
+priv fn flush_now(d: Device, thread: str) -> bool needs { Api, std.sys.Fs, one.core.crypto.Sodium } fails { Failure } {
+    let s = ThreadLog.open(d, thread)?
     s.flush(d)? is .None
 }
 
-priv fn asked_ids(session: str) -> Vec<str> needs { Api } fails { Failure } { [text_at(a, "id") for a in items_at(session_row(session)?, "approvals")] }
+priv fn asked_ids(thread: str) -> Vec<str> needs { Api } fails { Failure } { [text_at(a, "id") for a in items_at(thread_row(thread)?, "approvals")] }
 
 test "a person allows, denies and always allows from the Shell, and sees what the agent writes" {
-    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.server.IconSite.None, one.core.crypto.Sodium } {
         one.core.crypto.init()?
         let tmp = std.r#test.TempDir.with_prefix("one-cli")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_server(tmp.path())?
         defer one.core.server.AppServer.close(move app)
         provide { one.core.server.Services(move app.share_core()) } {
-            provide { one.core.server.Routes(move app.share_core(), move app.share_plugins()) } {
+            provide { one.core.server.Routes(move app.share_core()) } {
                 provide { LocalApi(std.sys.Fs.read_text("${tmp.path()}/data/owner.token")?.trim()), std.sys.Stdio.Capture } {
                     let d = Device.open("${tmp.path()}/device", "")?
                     sh(tmp.path(), "cat > claude <<'END'\n${ASKING_CLAUDE}END\nchmod 755 claude")?
@@ -309,36 +309,36 @@ test "a person allows, denies and always allows from the Shell, and sees what th
                     let open = items_at(get("/api/shell/snapshot")?, "catalog")[0].clone()
                     assert w.is_catalog_sent && items_at(open, "modes").len() == 4 && text_at(items_at(open, "models")[0], "id") == "new"
 
-                    let session = text_at(post("/api/things", "{\"workspace\":${quoted(own_workspace(get("/api/shell/snapshot")?)?)},\"type\":\"session\",\"name\":\"Chat\",\"toml\":${quoted("driver = \"claude-code\"\ndevice = \"${id}\"\noptions = { mode = \"approval-required\" }\n")}}")?, "id")
-                    let _ = post("/api/shell/action", "{\"action\":\"session.send\",\"id\":${quoted(session)},\"text\":\"Go\"}")?
+                    let thread = text_at(post("/api/things", "{\"workspace\":${quoted(own_workspace(get("/api/shell/snapshot")?)?)},\"type\":\"thread\",\"name\":\"Chat\",\"toml\":${quoted("driver = \"claude-code\"\ndevice = \"${id}\"\noptions = { mode = \"approval-required\" }\n")}}")?, "id")
+                    let _ = post("/api/shell/action", "{\"action\":\"thread.send\",\"id\":${quoted(thread)},\"text\":\"Go\"}")?
                     assert poll(mut d, mut w, c) is .Ok(_)
                     for _ in 0u64..100u64 { if !w.turns.is_empty() && w.turns[0].approvals.len() == 4 { break }; w.pump(d, 100)? }
-                    assert !w.is_busy() && flush_now(d, session)?
-                    assert asked_ids(session)? == ["0:r1", "0:r2", "0:r3", "0:r4"] && status_of(session)? == "needs-approval"
-                    assert !shown(session)?.contains("one session approve") && text_at(items_at(session_row(session)?, "approvals")[0], "command") == "ls"
+                    assert !w.is_busy() && flush_now(d, thread)?
+                    assert asked_ids(thread)? == ["0:r1", "0:r2", "0:r3", "0:r4"] && status_of(thread)? == "needs-approval"
+                    assert !shown(thread)?.contains("one thread approve") && text_at(items_at(thread_row(thread)?, "approvals")[0], "command") == "ls"
 
                     // One from another turn, or without its turn, counts for nothing.
-                    for name in ["1:r1", "r1"] { assert (try w.approve(d, session, name, true, false)) is .Err(_) }
+                    for name in ["1:r1", "r1"] { assert (try w.approve(d, thread, name, true, false)) is .Err(_) }
                     assert w.turns[0].approvals.len() == 4
 
                     // Allowing Bash for good answers both that wait and the one that comes later.
-                    let _ = post("/api/shell/action", answer_action(session, "0:r1", "\"allow\":true,\"always\":true"))?
-                    let _ = post("/api/shell/action", answer_action(session, "0:r3", "\"allow\":false"))?
+                    let _ = post("/api/shell/action", answer_action(thread, "0:r1", "\"allow\":true,\"always\":true"))?
+                    let _ = post("/api/shell/action", answer_action(thread, "0:r3", "\"allow\":false"))?
                     assert poll(mut d, mut w, c) is .Ok(_)
-                    assert flush_now(d, session)? && asked_ids(session)? == ["0:r4"]
-                    assert (try post("/api/shell/action", answer_action(session, "0:r1", "\"allow\":true"))) is .Err(_)
+                    assert flush_now(d, thread)? && asked_ids(thread)? == ["0:r4"]
+                    assert (try post("/api/shell/action", answer_action(thread, "0:r1", "\"allow\":true"))) is .Err(_)
                     for _ in 0u64..100u64 { if w.turns[0].approvals.is_empty() && !w.turns[0].said.text.is_empty() { break }; w.pump(d, 100)? }
-                    assert w.turns[0].said.text == " yes yes no yes" && flush_now(d, session)?
-                    assert asked_ids(session)?.is_empty() && status_of(session)? == "running"
+                    assert w.turns[0].said.text == " yes yes no yes" && flush_now(d, thread)?
+                    assert asked_ids(thread)?.is_empty() && status_of(thread)? == "running"
 
                     // What it writes shows before any of it is signed, and goes when the signed text comes.
                     assert w.patience(1000) == 200
                     w.send_live()
-                    assert text_at(session_row(session)?.get("live") ?? std.json.object().finish(), "text") == " yes yes no yes" && w.patience(1000) == 1000
+                    assert text_at(thread_row(thread)?.get("live") ?? std.json.object().finish(), "text") == " yes yes no yes" && w.patience(1000) == 1000
                     for _ in 0u64..100u64 { if w.turns.is_empty() { break }; w.pump(d, 100)? }
-                    assert flush_now(d, session)? && status_of(session)? == "idle"
-                    assert text_at(session_row(session)?.get("live") ?? std.json.object().finish(), "text").is_empty()
-                    let all = shown(session)?
+                    assert flush_now(d, thread)? && status_of(thread)? == "idle"
+                    assert text_at(thread_row(thread)?.get("live") ?? std.json.object().finish(), "text").is_empty()
+                    let all = shown(thread)?
                     assert all == "user: Go|assistant: Look|assistant:  yes yes no yes"
                 }
             }
@@ -363,17 +363,17 @@ echo '{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"d
 echo '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_id\":\"native-4\",\"result\":\"\"}'
 "
 
-priv fn reply_action(session: str, request: str, answers: str) -> str { "{\"action\":\"session.answer\",\"id\":${quoted(session)},\"request\":${quoted(request)},\"answers\":${answers}}" }
+priv fn reply_action(thread: str, request: str, answers: str) -> str { "{\"action\":\"thread.answer\",\"id\":${quoted(thread)},\"request\":${quoted(request)},\"answers\":${answers}}" }
 
 test "a question waits for its person even with full access, and their answer reaches the agent" {
-    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.server.IconSite.None, one.core.crypto.Sodium } {
         one.core.crypto.init()?
         let tmp = std.r#test.TempDir.with_prefix("one-cli")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_server(tmp.path())?
         defer one.core.server.AppServer.close(move app)
         provide { one.core.server.Services(move app.share_core()) } {
-            provide { one.core.server.Routes(move app.share_core(), move app.share_plugins()) } {
+            provide { one.core.server.Routes(move app.share_core()) } {
                 provide { LocalApi(std.sys.Fs.read_text("${tmp.path()}/data/owner.token")?.trim()), std.sys.Stdio.Capture } {
                     let d = Device.open("${tmp.path()}/device", "")?
                     sh(tmp.path(), "cat > claude <<'END'\n${CURIOUS_CLAUDE}END\nchmod 755 claude")?
@@ -385,26 +385,26 @@ test "a question waits for its person even with full access, and their answer re
                     d.shell_user = text_at(get("/api/auth/me")?, "id")
                     let w = Work.new()
                     defer Work.stop(move w)
-                    let session = text_at(post("/api/things", "{\"workspace\":${quoted(own_workspace(get("/api/shell/snapshot")?)?)},\"type\":\"session\",\"name\":\"Chat\",\"toml\":${quoted("driver = \"claude-code\"\ndevice = \"${id}\"\noptions = { mode = \"full-access\" }\n")}}")?, "id")
-                    let _ = post("/api/shell/action", "{\"action\":\"session.send\",\"id\":${quoted(session)},\"text\":\"Go\"}")?
+                    let thread = text_at(post("/api/things", "{\"workspace\":${quoted(own_workspace(get("/api/shell/snapshot")?)?)},\"type\":\"thread\",\"name\":\"Chat\",\"toml\":${quoted("driver = \"claude-code\"\ndevice = \"${id}\"\noptions = { mode = \"full-access\" }\n")}}")?, "id")
+                    let _ = post("/api/shell/action", "{\"action\":\"thread.send\",\"id\":${quoted(thread)},\"text\":\"Go\"}")?
                     assert poll(mut d, mut w, c) is .Ok(_)
                     for _ in 0u64..100u64 { if !w.turns.is_empty() && w.turns[0].questions.len() == 1 { break }; w.pump(d, 100)? }
                     w.pump(d, 300)?
-                    assert w.turns[0].questions.len() == 1 && !w.is_busy() && flush_now(d, session)?
-                    assert status_of(session)? == "needs-input" && [text_at(q, "id") for q in items_at(session_row(session)?, "questions")] == ["0:q1"]
+                    assert w.turns[0].questions.len() == 1 && !w.is_busy() && flush_now(d, thread)?
+                    assert status_of(thread)? == "needs-input" && [text_at(q, "id") for q in items_at(thread_row(thread)?, "questions")] == ["0:q1"]
 
                     // One from another turn, or without its turn, counts for nothing.
-                    for name in ["1:q1", "q1"] { assert (try w.answer(d, session, name, "{\"Which one?\":\"B\"}")) is .Err(_) }
-                    let _ = post("/api/shell/action", reply_action(session, "0:q1", "{\"Which one?\":\"B\"}"))?
+                    for name in ["1:q1", "q1"] { assert (try w.answer(d, thread, name, "{\"Which one?\":\"B\"}")) is .Err(_) }
+                    let _ = post("/api/shell/action", reply_action(thread, "0:q1", "{\"Which one?\":\"B\"}"))?
                     assert poll(mut d, mut w, c) is .Ok(_)
-                    assert flush_now(d, session)? && (try post("/api/shell/action", reply_action(session, "0:q1", "{\"Which one?\":\"B\"}"))) is .Err(_)
+                    assert flush_now(d, thread)? && (try post("/api/shell/action", reply_action(thread, "0:q1", "{\"Which one?\":\"B\"}"))) is .Err(_)
                     for _ in 0u64..100u64 { if w.turns[0].questions.len() == 1 { break }; w.pump(d, 100)? }
-                    assert flush_now(d, session)? && status_of(session)? == "needs-input"
-                    let _ = post("/api/shell/action", reply_action(session, "0:q2", "null"))?
+                    assert flush_now(d, thread)? && status_of(thread)? == "needs-input"
+                    let _ = post("/api/shell/action", reply_action(thread, "0:q2", "null"))?
                     assert poll(mut d, mut w, c) is .Ok(_)
                     for _ in 0u64..100u64 { if w.turns.is_empty() { break }; w.pump(d, 100)? }
-                    assert flush_now(d, session)? && status_of(session)? == "idle" && items_at(session_row(session)?, "questions").is_empty()
-                    assert shown(session)? == "user: Go|assistant: picked dismissed"
+                    assert flush_now(d, thread)? && status_of(thread)? == "idle" && items_at(thread_row(thread)?, "questions").is_empty()
+                    assert shown(thread)? == "user: Go|assistant: picked dismissed"
                 }
             }
         }
@@ -424,7 +424,7 @@ test "a Shell prompt only runs for the owner who allowed it" {
         defer std.r#test.TempDir.close_quiet(move tmp)
         let d = Device.open("${tmp.path()}/device", "")?
         d.trust.device_id = "box"
-        let turn = std.json.encode(one.core.device_link.DeviceCommand.SessionTurn { session_id: "s", driver: "codex", prompt: "Hi" })
+        let turn = std.json.encode(one.core.device_link.DeviceCommand.ThreadTurn { thread_id: "s", driver: "codex", prompt: "Hi" })
         let typed = from_core(d, "{\"type\":\"sign_and_run\",\"user_id\":\"kim\",\"command\":${turn}}")?
         assert !d.read_envelope(typed, now_ms())?.refusal.is_empty()
         d.shell_user = "someone else"
@@ -434,19 +434,19 @@ test "a Shell prompt only runs for the owner who allowed it" {
         assert allowed.refusal.is_empty()
         d.accept(allowed.command, now_ms())?
         // So does a stop, on the same terms.
-        let stop = from_core(d, "{\"type\":\"sign_and_run\",\"user_id\":\"kim\",\"command\":${std.json.encode(one.core.device_link.DeviceCommand.SessionInterrupt { session_id: "s" })}}")?
+        let stop = from_core(d, "{\"type\":\"sign_and_run\",\"user_id\":\"kim\",\"command\":${std.json.encode(one.core.device_link.DeviceCommand.ThreadInterrupt { thread_id: "s" })}}")?
         assert d.read_envelope(stop, now_ms())?.refusal.is_empty()
         d.shell_user = "someone else"
         assert d.read_envelope(stop, now_ms())?.refusal.contains("this Stop")
         d.shell_user = "kim"
         // And an answer to an agent, which may count for the rest of the turn.
-        let allow = std.json.encode(one.core.device_link.DeviceCommand.SessionApproval { session_id: "s", request_id: "0:r", approved: true })
+        let allow = std.json.encode(one.core.device_link.DeviceCommand.ThreadApproval { thread_id: "s", request_id: "0:r", approved: true })
         let answer = from_core(d, "{\"type\":\"sign_and_run\",\"user_id\":\"kim\",\"command\":${allow},\"always\":true}")?
         assert d.read_envelope(answer, now_ms())?.refusal.is_empty() && d.read_envelope(answer, now_ms())?.always
         d.shell_user = ""
         assert d.read_envelope(answer, now_ms())?.refusal.contains("this answer")
         d.shell_user = "kim"
-        let said = std.json.encode(one.core.device_link.DeviceCommand.SessionAnswer { session_id: "s", request_id: "0:q", answers_json: "null" })
+        let said = std.json.encode(one.core.device_link.DeviceCommand.ThreadAnswer { thread_id: "s", request_id: "0:q", answers_json: "null" })
         let reply = from_core(d, "{\"type\":\"sign_and_run\",\"user_id\":\"kim\",\"command\":${said}}")?
         assert d.read_envelope(reply, now_ms())?.refusal.is_empty()
         d.shell_user = "someone else"
@@ -460,14 +460,14 @@ test "a Shell prompt only runs for the owner who allowed it" {
 }
 
 test "the import can run twice and adds nothing the second time" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium, FakeOld } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.server.IconSite.None, one.core.crypto.Sodium, FakeOld } {
         one.core.crypto.init()?
         let tmp = std.r#test.TempDir.with_prefix("one-cli")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_server(tmp.path())?
         defer one.core.server.AppServer.close(move app)
         provide { one.core.server.Services(move app.share_core()) } {
-            provide { one.core.server.Routes(move app.share_core(), move app.share_plugins()) } {
+            provide { one.core.server.Routes(move app.share_core()) } {
                 provide { LocalApi(std.sys.Fs.read_text("${tmp.path()}/data/owner.token")?.trim()) } {
                     let workspace = own_workspace(get("/api/shell/snapshot")?)?
                     let group = text_at(post("/api/workspaces", "{\"parent\":${quoted(workspace)},\"name\":\"Agent Board\"}")?, "id")
@@ -505,7 +505,7 @@ echo '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_
 "
 
 test "an agent gets the signed AGENTS.md and skills of its workspaces, from the real plugins" {
-    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.server.IconSite.None, one.core.crypto.Sodium } {
         one.core.crypto.init()?
         let tmp = std.r#test.TempDir.with_prefix("one-cli")?
         defer std.r#test.TempDir.close_quiet(move tmp)
@@ -515,7 +515,7 @@ test "an agent gets the signed AGENTS.md and skills of its workspaces, from the 
         defer one.core.server.AppServer.close(move app)
         app.start()?
         provide { one.core.server.Services(move app.share_core()) } {
-            provide { one.core.server.Routes(move app.share_core(), move app.share_plugins()) } {
+            provide { one.core.server.Routes(move app.share_core()) } {
                 provide { LocalApi(std.sys.Fs.read_text("${tmp.path()}/data/owner.token")?.trim()) } {
                     provide { std.sys.Stdio.Capture } {
                         let d = Device.open("${tmp.path()}/device", "")?
@@ -528,7 +528,7 @@ test "an agent gets the signed AGENTS.md and skills of its workspaces, from the 
                         let top = own_workspace(get("/api/shell/snapshot")?)?
                         let inner = text_at(post("/api/workspaces", "{\"parent\":${quoted(top)},\"name\":\"Inner\"}")?, "id")
                         let skills = skills_workspace(top)?
-                        let session = text_at(post("/api/things", "{\"workspace\":${quoted(inner)},\"type\":\"session\",\"name\":\"Chat\",\"toml\":${quoted("driver = \"claude-code\"\ndevice = \"${id}\"\n")}}")?, "id")
+                        let thread = text_at(post("/api/things", "{\"workspace\":${quoted(inner)},\"type\":\"thread\",\"name\":\"Chat\",\"toml\":${quoted("driver = \"claude-code\"\ndevice = \"${id}\"\n")}}")?, "id")
                         for (place, text) in [(top, "Be kind."), (inner.clone(), "Be brief.")] {
                             let made = text_at(post("/api/things", "{\"workspace\":${quoted(place)},\"type\":\"agents-md\",\"name\":\"AGENTS.md\",\"toml\":\"\"}")?, "id")
                             let _ = post("/api/import/v1", "{\"things\":[${import_thing(place, "agents-md", "AGENTS.md", signed_context(d.keys, agents_md_payload(made, text), now_ms()))}]}")?
@@ -541,23 +541,23 @@ test "an agent gets the signed AGENTS.md and skills of its workspaces, from the 
                         let _ = post("/api/things", "{\"workspace\":${quoted(inner)},\"type\":\"agents-md\",\"name\":\"New\",\"toml\":\"\"}")?
 
                         // Even without trusting the server, both AGENTS.md and skills carry the owner's signature and pass strict verification.
-                        let strict = read_context(d, session, true)
+                        let strict = read_context(d, thread, true)
                         assert strict.skills.len() == 1 && strict.agents_md == "Be kind.\n\nBe brief." && strict.problems.is_empty()
 
                         // It learns which files its workspace has. Only a server this device trusts gets to say their names.
                         assert strict.files.is_empty()
                         let notes = text_at(post("/api/things", "{\"workspace\":${quoted(inner)},\"type\":\"folder\",\"name\":\"Notes\",\"toml\":\"\"}")?, "id")
                         let plan = text_at(call_tool("folder_upload", notes, "{\"name\":\"Plan.md\",\"text\":\"x\"}")?, "id")
-                        let by_id = read_context(d, session, true).files
+                        let by_id = read_context(d, thread, true).files
                         assert by_id.contains(plan) && !by_id.contains("Plan.md") && !by_id.contains("Inner")
-                        assert read_context(d, session, false).files.is_empty()
+                        assert read_context(d, thread, false).files.is_empty()
 
                         d.shell_user = "me"
                         let w = Work.new()
                         defer Work.stop(move w)
                         let work = d.policy.worktree_dir.clone()
                         for prompt in ["First", "Second"] {
-                            let _ = w.run(d, .SessionTurn { session_id: session.clone(), driver: "claude-code", prompt: prompt.clone() })?
+                            let _ = w.run(d, .ThreadTurn { thread_id: thread.clone(), driver: "claude-code", prompt: prompt.clone() })?
                             for _ in 0u64..100u64 { if !w.is_busy() { break }; w.pump(d, 100)? }
                         }
                         let told = std.sys.Fs.read_text("${work}/prompt.txt")?.trim().split("\n")
@@ -570,11 +570,11 @@ test "an agent gets the signed AGENTS.md and skills of its workspaces, from the 
                             let added = text_at(setup.get("request") ?? setup, "appendSystemPrompt")
                             assert if i == 0 { added.contains("Be kind.\n\nBe brief.") && added.contains("- show-me: Shows it") && added.contains("Files in the workspace Inner, by thing_id for the tools file_read and file_write: Plan.md (${plan})\n") } else { added.is_empty() }
                         }
-                        // The session shows only what was typed.
-                        assert !std.json.encode(SessionLog.open(d, session)?).contains("Workspace Context")
+                        // The thread shows only what was typed.
+                        assert !std.json.encode(ThreadLog.open(d, thread)?).contains("Workspace Context")
                         assert std.sys.Fs.read_text("${work}/.agents/AGENTS.md")?.contains("Be kind.\n\nBe brief.")
                         assert std.sys.Fs.read_text("${work}/CLAUDE.md")?.contains("@.agents/AGENTS.md")
-                        let folder = "${work}/${skills_folder(session)}/show-me"
+                        let folder = "${work}/${skills_folder(thread)}/show-me"
                         assert std.sys.Fs.read_text("${folder}/SKILL.md")? == "Do it." && std.sys.Fs.read_text("${folder}/more/a.md")? == "More."
 
                         // A picture goes along with the prompt, from this device or from the server.
@@ -590,7 +590,7 @@ test "an agent gets the signed AGENTS.md and skills of its workspaces, from the 
                         // Not one next to this device's keys, nor a file that is gone. Those stay as they were written.
                         let closed = "Look\n\nAttached: ${d.dir}/dot.png\nAttached: gone.png (a File in the One App, read it with file_download, thing id nope)"
                         assert d.with_pictures(closed) == (closed.clone(), [])
-                        let _ = w.run(d, .SessionTurn { session_id: session.clone(), driver: "claude-code", prompt: here.clone() })?
+                        let _ = w.run(d, .ThreadTurn { thread_id: thread.clone(), driver: "claude-code", prompt: here.clone() })?
                         for _ in 0u64..100u64 { if !w.is_busy() { break }; w.pump(d, 100)? }
                         let last = std.sys.Fs.read_text("${work}/prompt.txt")?.trim().split("\n")[2].clone()
                         assert last.contains("\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"${dot}\"}")
@@ -599,20 +599,20 @@ test "an agent gets the signed AGENTS.md and skills of its workspaces, from the 
                         let repo = "${tmp.path()}/repo"
                         sh(tmp.path(), "mkdir -p repo/.agents ${work}/mine && echo theirs > repo/.agents/AGENTS.md && echo theirs > ${work}/mine/CLAUDE.md")?
                         d.policy.roots.push(repo.clone())
-                        let c = read_context(d, session, true)
+                        let c = read_context(d, thread, true)
                         assert c.problems.is_empty()
-                        c.write_files(d, repo, session)
-                        c.write_files(d, "${work}/mine", session)
+                        c.write_files(d, repo, thread)
+                        c.write_files(d, "${work}/mine", thread)
                         assert c.problems.is_empty()
                         assert std.sys.Fs.read_text("${repo}/.agents/AGENTS.md")? == "theirs\n" && !std.sys.Fs.exists("${repo}/CLAUDE.md")?
                         assert std.sys.Fs.read_text("${work}/mine/CLAUDE.md")? == "theirs\n"
                         c.skills[0].files[0].path = "../../../../out.md"
-                        c.write_files(d, repo, session)
+                        c.write_files(d, repo, thread)
                         assert c.problems.len() == 1
 
                         // Once the signer's device is out, Core refuses the text and so the agent never sees it.
                         decide_device(id, false)?
-                        let after = read_context(d, session, true)
+                        let after = read_context(d, thread, true)
                         assert after.agents_md.is_empty() && after.skills.is_empty() && after.problems.len() == 3
                     }
                 }
@@ -621,15 +621,15 @@ test "an agent gets the signed AGENTS.md and skills of its workspaces, from the 
     }
 }
 
-test "a session moves to a second device and back, and the server takes every frame" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+test "a thread moves to a second device and back, and the server takes every frame" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.server.IconSite.None, one.core.crypto.Sodium } {
         one.core.crypto.init()?
         let tmp = std.r#test.TempDir.with_prefix("one-cli")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_server(tmp.path())?
         defer one.core.server.AppServer.close(move app)
         provide { one.core.server.Services(move app.share_core()) } {
-            provide { one.core.server.Routes(move app.share_core(), move app.share_plugins()) } {
+            provide { one.core.server.Routes(move app.share_core()) } {
                 provide { LocalApi(std.sys.Fs.read_text("${tmp.path()}/data/owner.token")?.trim()), std.sys.Stdio.Capture } {
                     let devices: Vec<Device> = []
                     for name in ["linux", "mac"] {
@@ -639,16 +639,16 @@ test "a session moves to a second device and back, and the server takes every fr
                         devices.push(d)
                     }
                     let workspace = own_workspace(get("/api/shell/snapshot")?)?
-                    let session = text_at(post("/api/things", "{\"workspace\":${quoted(workspace)},\"type\":\"session\",\"name\":\"Chat\",\"toml\":\"\"}")?, "id")
+                    let thread = text_at(post("/api/things", "{\"workspace\":${quoted(workspace)},\"type\":\"thread\",\"name\":\"Chat\",\"toml\":\"\"}")?, "id")
                     let total: u64 = 0
                     for turn in [0u64, 1u64, 0u64, 1u64] {
                         let d = devices[turn].clone()
-                        assert Api.send(.Patch, "/api/things/${session}", "{\"toml\":${quoted("device = \"${d.trust.device_id}\"\n")}}")?.is_ok()
-                        let s = SessionLog.open(d, session)?
+                        assert Api.send(.Patch, "/api/things/${thread}", "{\"toml\":${quoted("device = \"${d.trust.device_id}\"\n")}}")?.is_ok()
+                        let s = ThreadLog.open(d, thread)?
                         for text in ["Hi", "Hello"] { s.add(d, .System, "{\"text\":${quoted(text)}}") }
                         assert s.flush(d)? is .None && s.unsent.is_empty()
                         total += 2
-                        assert int_at(get("/relay/transcript/head/${session}")?, "next_seq") == total.to_i64()
+                        assert int_at(get("/relay/transcript/head/${thread}")?, "next_seq") == total.to_i64()
                     }
                 }
             }
@@ -668,15 +668,15 @@ echo '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"native-9\"}'
 echo '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_id\":\"native-9\",\"result\":\"\"}'
 "
 
-test "a session's agent gets the server's tools, and its commands get no token" {
-    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+test "a thread's agent gets the server's tools, and its commands get no token" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.server.IconSite.None, one.core.crypto.Sodium } {
         one.core.crypto.init()?
         let tmp = std.r#test.TempDir.with_prefix("one-cli")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_server(tmp.path())?
         defer one.core.server.AppServer.close(move app)
         provide { one.core.server.Services(move app.share_core()) } {
-            provide { one.core.server.Routes(move app.share_core(), move app.share_plugins()) } {
+            provide { one.core.server.Routes(move app.share_core()) } {
                 let owner = std.sys.Fs.read_text("${tmp.path()}/data/owner.token")?.trim()
                 provide { LocalApi(owner.clone()), std.sys.Stdio.Capture } {
                     let b = bench(tmp.path(), MCP_CLAUDE, "")?
@@ -691,7 +691,7 @@ test "a session's agent gets the server's tools, and its commands get no token" 
                     assert text_at(request, "subtype") == "mcp_set_servers" && text_at(server, "url") == "http://127.0.0.1:8780/mcp"
                     let bearer = text_at(server.get("headers") ?? std.json.object().finish(), "Authorization")
                     let token = bearer.replace("Bearer ", "")
-                    // The session's own token, and never the device's.
+                    // The thread's own token, and never the device's.
                     assert bearer.starts_with("Bearer ") && token.len() > 20 && token != owner
                     for name in ["args", "env"] {
                         let seen = std.sys.Fs.read_text("${b.root}/project/${name}")?

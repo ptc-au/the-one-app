@@ -1,10 +1,10 @@
 # ACP
 
-Runs sessions with any agent that speaks the Agent Client Protocol.
+Runs threads with any agent that speaks the Agent Client Protocol.
 
-**Adds:** the `acp` session driver
+**Adds:** the `acp` thread driver
 
-**Needs:** `session`
+**Needs:** `thread`
 
-- The device a session is on runs the agent, in `core/device_link/src/drivers.blood`. This plugin gives its name and settings.
-- Set `command` and `args` in the session's options, like `opencode` and `["acp"]`.
+- The device a thread is on runs the agent, in `core/device_link/src/drivers.blood`. This plugin gives its name and settings.
+- Set `command` and `args` in the thread's options, like `opencode` and `["acp"]`.

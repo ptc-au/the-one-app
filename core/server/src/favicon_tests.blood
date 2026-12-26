@@ -1,0 +1,203 @@
+namespace one.core.server
+
+/// What the made-up websites were asked for, with `own ` before what may go to a private address.
+priv service Visits { fn seen() -> Vec<str>; }
+
+priv fn forget(move asked: std.sync.Mutex<Vec<str>>) { let _ = std.sync.Mutex.into_inner<Vec<str>>(move asked) }
+
+/// Websites by the address of each page. All others say 404.
+priv layer FakeSites(sites: Vec<(str, SiteAnswer)>): IconSite, Visits {
+    let asked: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new<Vec<str>>([])
+    defer forget(move asked)
+
+    fn get(url: str, is_own: bool, most: u64) -> SiteAnswer fails { NoSite } {
+        std.sync.Mutex.with<Vec<str>, ()>(asked, |mut a: Vec<str>| { a.push(if is_own { "own ${url}" } else { url.clone() }) })
+        for (at, answer) in sites {
+            if at == url { return SiteAnswer { status: answer.status, location: answer.location.clone(), body: answer.body.view_of()[0..std.num.min<u64>(most, answer.body.len())].to_vec() } }
+        }
+        SiteAnswer { status: 404, location: "", body: [] }
+    }
+    fn seen() -> Vec<str> { std.sync.Mutex.with<Vec<str>, Vec<str>>(asked, |mut a: Vec<str>| -> Vec<str> { a.clone() }) }
+}
+
+priv fn site(url: str, body: [u8]) -> (str, SiteAnswer) { (url.clone(), SiteAnswer { status: 200, location: "", body: body.to_vec() }) }
+priv fn moved(url: str, to: str) -> (str, SiteAnswer) { (url.clone(), SiteAnswer { status: 302, location: to.clone(), body: [] }) }
+
+/// The first bytes of a PNG, and one more to tell it from others.
+priv fn small_png(mark: u8) -> Vec<u8> { [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, mark] }
+
+/// An ICO file with these images, each with its width.
+priv fn small_ico(images: Vec<(u8, Vec<u8>)>) -> Vec<u8> {
+    let out: Vec<u8> = [0, 0, 1, 0, images.len().to_u8(), 0]
+    let from = 6 + images.len() * 16
+    for (width, image) in images {
+        out.push_bytes([width, width, 0, 0, 1, 0, 32, 0, image.len().to_u8(), 0, 0, 0, from.to_u8(), 0, 0, 0])
+        from += image.len()
+    }
+    for (_, image) in images { out.push_bytes(image.view_of()) }
+    out
+}
+
+priv fn icon_of(token: str, id: str) -> http.Response needs { http.App } { http.call(.Get, "/api/shell/favicon?thing=${id}", "Authorization: Bearer ${token}\r\n", "") }
+
+test "a Thing's website icon is for whoever can read the Thing, and is asked for once" {
+    provide {
+        std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium
+        FakeSites([
+            site("https://news.example/a", std.bytes.of_str("<html><LINK href='/x.svg' rel=icon><link rel=\"shortcut icon\" href=\"img/i.png?a=1&amp;b=2\"></html>")),
+            site("https://news.example/img/i.png?a=1&b=2", small_png(7)),
+            site("https://old.example/favicon.ico", small_ico([(16, small_png(1)), (0, small_png(2))])),
+            site("https://fake.example/favicon.ico", std.bytes.of_str("<svg onload='x'/>")),
+        ])
+    } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_test_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let snap = get("/api/shell/snapshot", owner).json
+                let (family, ptc) = (id_of(find(snap, "workspaces", "name", "family")), id_of(find(snap, "workspaces", "name", "ptc")))
+                let news = make(owner, family, "note", "News", "url = \"https://news.example/a?key=s3cret\"")
+                let sam = join(owner, ptc, "admin", "sam@example.com")
+
+                assert get("/api/shell/favicon?thing=${news}", "").status == 401
+                assert icon_of(sam, news).status == 404
+                assert Visits.seen().is_empty()
+                assert get("/api/shell/favicon", owner).status == 400
+                assert get("/api/shell/favicon?url=https://news.example/a", owner).status == 400
+                assert icon_of(owner, "nothing").status == 404
+
+                for _ in 0..2 {
+                    let res = icon_of(owner, news)
+                    assert res.status == 200 && res.body.as_bytes() == small_png(7).view_of()
+                    assert res.header("Content-Type") == .Some("image/png") && res.header("Cache-Control") == .Some("private, max-age=86400")
+                }
+                // The key in the address went nowhere, and the second time nothing was asked.
+                assert Visits.seen() == ["https://news.example/a", "https://news.example/img/i.png?a=1&b=2"]
+                assert icon_of(sam, news).status == 404
+
+                // Without a link there's /favicon.ico, here with its widest PNG.
+                assert icon_of(owner, make(owner, family, "note", "Old", "url = \"https://old.example\"")).body.as_bytes() == small_png(2).view_of()
+                // What isn't an image isn't passed on, and a miss is remembered for ten minutes.
+                let fake = make(owner, family, "note", "Fake", "url = \"https://fake.example/\"")
+                for _ in 0..2 { assert icon_of(owner, fake).status == 404 }
+                assert Visits.seen().len() == 6
+                app.with_core(|mut c: Core| {
+                    let missed = c.memory.icons.lookup("https://fake.example/") ?? CachedIcon { image: .None, until_ms: 0 }
+                    assert missed.until_ms > now_ms() && missed.until_ms <= now_ms() + ICON_MISSED_MS
+                    c.memory.icons.insert("https://fake.example/", CachedIcon { image: .None, until_ms: 1 })
+                })
+                assert icon_of(owner, fake).status == 404 && Visits.seen().len() == 8
+                assert icon_of(owner, make(owner, family, "note", "None", "text = \"hi\"")).status == 404
+                assert Visits.seen().len() == 8
+            }
+        }
+    }
+}
+
+test "looking for an icon never leads to a private address, except to this server from its own address" {
+    provide {
+        std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium
+        FakeSites([
+            moved("https://trick.example/", "http://169.254.169.254/latest"), moved("https://trick.example/favicon.ico", "http://127.0.0.1:8080/"),
+            moved("https://loop.example/", "/"), moved("https://loop.example/favicon.ico", "/favicon.ico"),
+            site("https://page.example/", std.bytes.of_str("<link rel=icon href=//10.0.0.1/i.png><link rel=apple-touch-icon href=file:///etc/passwd>")),
+            moved("http://127.0.0.1:8780/s/x", "http://127.0.0.1:9999/"), site("http://127.0.0.1:8780/favicon.ico", small_png(3)),
+        ])
+    } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_test_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        app.with_core(|mut c: Core| { c.cfg.port = 8780 })
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let place = id_of(find(get("/api/shell/snapshot", owner).json, "workspaces", "name", "Kim"))
+                for url in [
+                    "http://localhost/", "http://a.localhost/", "http://LOCALHOST./", "http://127.0.0.1/", "http://127.0.0.1:8781/", "http://10.1.2.3/", "http://192.168.0.1/", "http://172.16.0.1/",
+                    "http://169.254.169.254/", "http://100.64.0.1/", "http://0.0.0.0/", "http://[::1]/", "http://[fd00::1]/", "http://[::ffff:127.0.0.1]/", "http://kim:pw@news.example/", "file:///etc/passwd", "ftp://news.example/",
+                ] {
+                    assert icon_of(owner, make(owner, place, "note", "Bad", "url = ${quoted(url)}")).status == 404
+                }
+                assert Visits.seen().is_empty()
+                for url in ["https://trick.example/", "https://page.example/"] { assert icon_of(owner, make(owner, place, "note", "Bad", "url = ${quoted(url)}")).status == 404 }
+                assert Visits.seen() == ["https://trick.example/", "https://trick.example/favicon.ico", "https://page.example/", "https://page.example/favicon.ico"]
+                // Three redirects at most.
+                assert icon_of(owner, make(owner, place, "note", "Loop", "url = \"https://loop.example/\"")).status == 404
+                assert Visits.seen().len() == 4 + 2 * 4
+                // This server's own page may be asked, but it can't send the request on to another port.
+                assert icon_of(owner, make(owner, place, "note", "Own", "url = \"http://127.0.0.1:8780/s/x\"")).status == 200
+                assert Visits.seen()[12..14] == ["own http://127.0.0.1:8780/s/x", "own http://127.0.0.1:8780/favicon.ico"]
+            }
+        }
+    }
+}
+
+/// A resolver that says every name is this computer.
+priv layer AllHere: http.HostLookup { fn resolve(_host: str) -> Vec<str> fails { http.FetchError } { ["127.0.0.1"] } }
+
+test "a public name that leads to a private address is refused when it connects, and big answers are cut short" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, AllHere } {
+        provide { http.Client.Reactor(OWN_ICONS) } { provide { IconSite.Own } { provide { http.Client.Reactor(PUBLIC_ICONS) } { provide { IconSite.Live } {
+            let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 2 })?
+            defer std.sys.Net.close_quiet(move listener)
+            let port = std.sys.Net.local_port(listener)?
+            assert (try IconSite.get("http://site.example:${port}/", false, 100)) is .Err(_)
+            let answer = scope {
+                let served = fork {
+                    let answered = try {
+                        let fd = std.sys.Net.accept(listener)?
+                        defer std.sys.Net.close_quiet(move fd)
+                        let got = std.bytes.Bytes.new()
+                        let _ = std.sys.Net.recv_upto(fd, mut got, 4096)?
+                        std.sys.Net.send(fd, "HTTP/1.1 200 OK\r\nContent-Length: 5000000\r\n\r\n${"x".repeat(200)}")?
+                        // The rest never comes, so only a client that stops early gets an answer.
+                        test_sleep(300)
+                    }
+                    answered is .Ok
+                }
+                let answer = try IconSite.get("http://site.example:${port}/", true, 100)
+                let _ = std.tasks.Task.join_ok(move served)
+                answer
+            }
+            assert answer is .Ok(a) && a.status == 200 && a.body.len() == 100
+        } } } }
+    }
+}
+
+test "the widest PNG comes out of an ICO file, and a broken file can't make it read too far" {
+    let bmp: [u8; 4] = [40, 0, 0, 0]
+    assert icon_image(small_ico([(16, small_png(1)), (48, small_png(2)), (32, small_png(3))])) is .Some(i) && i.mime == "image/png" && i.bytes == small_png(2)
+    assert icon_image(small_ico([(64, bmp.to_vec()), (16, small_png(1))])) is .Some(i) && i.bytes == small_png(1)
+    assert icon_image(small_ico([(16, bmp.to_vec())])) is .Some(i) && i.mime == "image/x-icon" && i.bytes == small_ico([(16, bmp.to_vec())])
+    let whole = small_ico([(16, small_png(1)), (32, small_png(2))])
+    for n in 0..whole.len() { let _ = icon_image(whole.view_of()[0..n].to_vec()) }
+    for i in [14u64, 17, 21] { whole[i] = 0xff }
+    assert icon_image(whole) is .Some(i) && i.bytes == small_png(2)
+    for (bytes, mime) in [("GIF89a..", "image/gif"), ("RIFF1234WEBPVP8 ", "image/webp")] { assert icon_image(std.bytes.of_str(bytes)) is .Some(i) && i.mime == mime }
+    assert icon_image([0xff, 0xd8, 0xff, 0xe0]) is .Some(i) && i.mime == "image/jpeg"
+    for other in ["", "<html>", "RIFF1234WAVE", "%PDF"] { assert icon_image(std.bytes.of_str(other)) is .None }
+}
+
+test "icons are found in messy pages" {
+    assert icon_links("<link rel=stylesheet href=a.css><LiNk\n\tREL = 'Apple-Touch-Icon' href= t.png ><link rel=\"mask-icon\" href=m.png><link href=i.ico rel='SHORTCUT ICON'/>") == ["i.ico", "t.png"]
+    for cut in ["<link", "<link rel", "<link rel=", "<link rel='icon", "<link rel=icon href=\"", "<link =>", "<linkrel=icon href=é"] { let _ = icon_links(cut) }
+    assert icon_links("<link rel=icon type=image/svg+xml href=a><link rel=icon href='b.SVG?v=1'>").is_empty()
+}
+
+test "the server keeps 256 icons, and lets go of the one that ends first" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_test_server(tmp.path())?
+        defer AppServer.close(move app)
+        let kept = app.with_core(|mut c: Core| -> (u64, bool, bool) {
+            for i in 0..257 { c.keep_icon("https://s${i}.example/", .None, 1000 + i.to_i64()) }
+            (c.memory.icons.len(), c.memory.icons.contains("https://s0.example/"), c.memory.icons.contains("https://s1.example/"))
+        })
+        assert kept == (256, false, true)
+    }
+}

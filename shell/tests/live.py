@@ -5,7 +5,7 @@ usage: live.py SHELL_BINARY SIDECAR_BINARY [FOLDER_FOR_PICTURES]
 Without PART in the environment, all the parts run at once.
 needs: Xvfb, xdotool, openbox, wmctrl, ImageMagick, Google Chrome, and Mesa's software Vulkan driver (lvp)
 """
-import hashlib, http.server, json, os, pathlib, re, signal, subprocess, sys, tempfile, threading, time, tomllib, urllib.parse
+import hashlib, http.server, json, os, pathlib, re, signal, struct, subprocess, sys, tempfile, threading, time, tomllib, urllib.parse, zlib
 
 SHELL, SIDECAR = (os.path.abspath(p) for p in sys.argv[1:3])
 REPO = pathlib.Path(__file__).resolve().parents[2]
@@ -22,15 +22,20 @@ world = json.JSONDecoder().raw_decode(demo[demo.index("{"):])[0]
 actions, hits, deny = [], [], threading.Event()
 searches = []  # what was looked for inside messages and documents
 pages = []  # the pages that were asked for
-snapshots = []  # when each was asked for, whether 304 was enough, and which session it was for
+icons = []  # the Things whose icon was asked for
+PINK = (255, 0, 200)
+def _part(name, data): return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
+# The icon of a website: 32 by 32 of one colour that nothing else has.
+ICON = b"\x89PNG\r\n\x1a\n" + _part(b"IHDR", struct.pack(">IIBBBBB", 32, 32, 8, 2, 0, 0, 0)) + _part(b"IDAT", zlib.compress((b"\0" + bytes(PINK) * 32) * 32)) + _part(b"IEND", b"")
+snapshots = []  # when each was asked for, whether 304 was enough, and which thread it was for
 GOOD = "tok-good-1234"  # the token that Core takes in the part about signing in
 files = {"notes": "# Leave ideas\n\n- Two weeks in Tasmania"}  # the text of files, by Thing
-SLOW_NEW = threading.Event()  # makes session.new take a second
+SLOW_NEW = threading.Event()  # makes thread.new take a second
 now_ms = lambda: int(time.time() * 1000)
 for t in world["things"]: t["revision"] = 1
-world["archived_sessions"] = []
+world["archived_threads"] = []
 world["archived_things"] = []
-for s in world["sessions"]:  # the demo's times say how long ago
+for s in world["threads"]:  # the demo's times say how long ago
     s["updated_at"] = now_ms() - s["updated_at"]
     if s.get("turn_started_at"): s["turn_started_at"] = now_ms() - s["turn_started_at"]
     for m in s["messages"]:
@@ -38,7 +43,7 @@ for s in world["sessions"]:  # the demo's times say how long ago
         if m.get("tool", {}).get("ended_at"): m["tool"]["ended_at"] = now_ms() - m["tool"]["ended_at"]
 
 archived = {}
-whole = {}  # messages in full, by session and message
+whole = {}  # messages in full, by thread and message
 PAGE = """<title>%s</title><body style="margin:0">
 <button style="position:absolute;left:100px;top:100px;width:200px;height:60px" onclick="hit('click')">Run</button>
 <input style="position:absolute;left:100px;top:200px;width:300px;height:40px" oninput="hit(encodeURIComponent(this.value))">
@@ -81,14 +86,17 @@ class Core(http.server.BaseHTTPRequestHandler):
             same = self.headers.get("If-None-Match") == etag
             snapshots.append((time.time(), same, self.path.partition("active=")[2], self.headers.get("X-UTC-Offset-Minutes")))
             return self.reply(304, b"", etag=etag) if same else self.reply(200, body, etag=etag)
-        if self.path.startswith("/api/shell/session/"):
+        if self.path.startswith("/api/shell/thread/"):
             _, _, _, _, sid, _, mid = self.path.split("/")
             return self.reply(200, json.dumps({"ok": True, "message": whole[(sid, mid)]}).encode())
         if self.path.startswith("/api/shell/search?"):
             asked = urllib.parse.parse_qs(self.path.partition("?")[2])
             searches.append(asked["q"][0])
-            found = [{"kind": "message", "id": s["id"], "workspace": s["workspace"], "title": s["title"], "snippet": m["text"], "message_id": m["id"]} for s in world["sessions"] for m in s["messages"] if asked["q"][0].lower() in m.get("text", "").lower()]
+            found = [{"kind": "message", "id": s["id"], "workspace": s["workspace"], "title": s["title"], "snippet": m["text"], "message_id": m["id"]} for s in world["threads"] for m in s["messages"] if asked["q"][0].lower() in m.get("text", "").lower()]
             return self.reply(200, json.dumps({"results": found}).encode())
+        if self.path.startswith("/api/shell/favicon?"):
+            icons.append(self.path.partition("thing=")[2])
+            return self.reply(200, ICON, "image/png") if icons[-1] == "gh" else self.reply(404, b"{}")
         if self.path.startswith("/hit?"):
             hits.append(self.path[5:])
             return self.reply(200, b"{}")
@@ -123,20 +131,20 @@ class Core(http.server.BaseHTTPRequestHandler):
         if self.path != "/api/shell/action": return self.reply(404, b"{}")  # not the Shell: a port gets used again
         actions.append(body)
         if deny.is_set(): return self.reply(403, json.dumps({"ok": False, "error": "Viewers can't do that here."}).encode())
-        what, session = body["action"], next((s for s in world["sessions"] if s["id"] == body["id"]), None)
-        if what == "session.new":
+        what, thread = body["action"], next((s for s in world["threads"] if s["id"] == body["id"]), None)
+        if what == "thread.new":
             if SLOW_NEW.is_set(): time.sleep(1)
-            made = f"new{len(sent('session.new'))}"
-            world["sessions"].append({"id": made, "workspace": body["id"], "title": body["title"], "private": False, "driver": body["driver"], "device": "linux-box", "model": "", "effort": "",
+            made = f"new{len(sent('thread.new'))}"
+            world["threads"].append({"id": made, "workspace": body["id"], "title": body["title"], "private": False, "driver": body["driver"], "device": "linux-box", "model": "", "effort": "",
                                       "mode": body.get("mode", "full-access"), "status": "idle", "updated_at": now_ms(), "messages": [], "approvals": [], "subagents": [], "secret": None})
             return self.reply(200, json.dumps({"ok": True, "id": made}).encode())
         if what == "workspace.new":
             world["workspaces"].append({"id": "made", "name": body["name"], "parent": body["id"], "private": False})
             return self.reply(200, b'{"ok":true,"id":"made"}')
-        if what == "session.unarchive":
+        if what in ("thread.unarchive", "thing.restore"):
             of, back = archived[body["id"]]
             world[of].append(back)
-            for key_ in ("archived_sessions", "archived_things"): world[key_] = [s for s in world[key_] if s["id"] != body["id"]]
+            for key_ in ("archived_threads", "archived_things"): world[key_] = [s for s in world[key_] if s["id"] != body["id"]]
             return self.reply(200, b'{"ok":true}')
         if what == "workspace.rename": next(w for w in world["workspaces"] if w["id"] == body["id"])["name"] = body["name"]
         if what in ("thing.delete", "workspace.delete"):
@@ -153,20 +161,20 @@ class Core(http.server.BaseHTTPRequestHandler):
         if what == "share.set": next(m for m in world["members"] if (m["workspace"], m["name"]) == (body["id"], body["name"]))["role"] = body["role"]
         if what == "share.add": world["members"].append({"workspace": body["id"], "name": body["name"], "kind": "user", "role": body["role"], "inherited": False})
         if what == "share.remove": world["members"][:] = [m for m in world["members"] if (m["workspace"], m["name"]) != (body["id"], body["name"])]
-        if session:
-            if what.startswith("secret."): session["secret"] = None
-            if what == "share.private": session["private"] = body["private"]
-            if what == "session.stop":
-                dropped = [q["text"] for q in session.get("queued", [])]
-                session.update(status="idle", queued=[])
+        if thread:
+            if what.startswith("secret."): thread["secret"] = None
+            if what == "share.private": thread["private"] = body["private"]
+            if what == "thread.stop":
+                dropped = [q["text"] for q in thread.get("queued", [])]
+                thread.update(status="idle", queued=[])
                 return self.reply(200, json.dumps({"ok": True, "returned_queue": dropped}).encode())
-            if what == "session.rename": session["title"] = body["title"]
-            if what == "session.archive": world["sessions"].remove(session); archived[session["id"]] = ("sessions", session); world["archived_sessions"].append(session)
-            if what == "session.answer": session.update(questions=[], status="idle")
-            if what == "session.unqueue": session["queued"] = [q for q in session["queued"] if q["id"] != body["message_id"]]
-            if what == "session.config": session.update({k: v for k, v in body.items() if k not in ("action", "id")})
-            if what == "session.approve": session.update(approvals=[a for a in session["approvals"] if a["id"] != body["request"]], status="idle")
-            if what == "session.send": session["messages"].append({"id": f"u{now_ms()}", "role": "user", "kind": "text", "text": body["text"], "at": now_ms()})
+            if what == "thread.rename": thread["title"] = body["title"]
+            if what == "thread.archive": world["threads"].remove(thread); archived[thread["id"]] = ("threads", thread); world["archived_threads"].append(thread)
+            if what == "thread.answer": thread.update(questions=[], status="idle")
+            if what == "thread.unqueue": thread["queued"] = [q for q in thread["queued"] if q["id"] != body["message_id"]]
+            if what == "thread.set": thread.update({k: v for k, v in body.items() if k not in ("action", "id")})
+            if what == "thread.approve": thread.update(approvals=[a for a in thread["approvals"] if a["id"] != body["request"]], status="idle")
+            if what == "thread.send": thread["messages"].append({"id": f"u{now_ms()}", "role": "user", "kind": "text", "text": body["text"], "at": now_ms()})
         self.reply(200, b'{"ok":true}')
 
     def do_PATCH(self):
@@ -346,7 +354,7 @@ try:
     window = find_window()
     check("the window opens", bool(window))
 
-    # Where things are at 1440 by 900. The Shell starts with one pane, on the session that needs an answer.
+    # Where things are at 1440 by 900. The Shell starts with one pane, on the thread that needs an answer.
     START, BAR = 265, 44  # where the panes start, and how high a tab bar is
     HALF = 853  # where the right pane starts when two share the room evenly
     SEL, HOVER, LINE = (31, 31, 31), (21, 21, 21), (28, 28, 28)
@@ -370,6 +378,11 @@ try:
     def white(start): return near(pixel(start + 20, 700), WHITE)
 
     opened = [""]  # a workspace that is open with nothing in it
+    unfolded = []  # the workspaces that show what is archived in them
+    def put_away(w):
+        """What is archived in a workspace, the last one first."""
+        old = [(s["updated_at"], s["id"]) for s in world["archived_threads"] if s["workspace"] == w and s["title"] != "New thread"] + [(t["archived_at"], t["id"]) for t in world["archived_things"] if t["workspace_id"] == w]
+        return [id for _, id in sorted(old, reverse=True)]
     def rows():
         """The rail's rows with how far down each one is."""
         out, at = {}, TREE
@@ -380,17 +393,20 @@ try:
         shows = lambda t: t["type"] in ("repo", "agents-md", "agent-skill", "file") or t["url"] and t["type"] in ("link", "server-service")
         def has(w):
             """An empty workspace only has a row while it is open."""
-            return w["id"] == opened[0] or any(s["workspace"] == w["id"] for s in world["sessions"]) or any(t["workspace"] == w["id"] and shows(t) for t in world["things"]) or any(c["parent"] == w["id"] and has(c) for c in world["workspaces"])
+            return w["id"] == opened[0] or bool(put_away(w["id"])) or any(s["workspace"] == w["id"] for s in world["threads"]) or any(t["workspace"] == w["id"] and shows(t) for t in world["things"]) or any(c["parent"] == w["id"] and has(c) for c in world["workspaces"])
         def walk(w):
             nonlocal at
             if not has(w): return
             if out: at += 20
             add(w["id"])
-            sessions = [s["id"] for s in sorted(world["sessions"], key=lambda s: -s["updated_at"]) if s["workspace"] == w["id"]]
+            threads = [s["id"] for s in sorted(world["threads"], key=lambda s: -s["updated_at"]) if s["workspace"] == w["id"]]
             things = [t["id"] for t in world["things"] if t["workspace"] == w["id"] and shows(t)]
-            for id in sessions: add(id)
-            if sessions and things: at += 8
+            for id in threads: add(id)
             for id in things: add(id)
+            old = put_away(w["id"])
+            if old: add("archived-" + w["id"])
+            if w["id"] in unfolded:
+                for id in old: add(id)
             for c in world["workspaces"]:
                 if c["parent"] == w["id"]: walk(c)
         for w in world["workspaces"]:
@@ -412,7 +428,7 @@ try:
         go("builds")
         time.sleep(3)
         away()
-        shot("session-and-page")
+        shot("thread-and-page")
         check("a page opens beside the chat", line_at(HALF - 1) and is_dim(START) and is_focused(HALF))
         check("and is drawn", until(lambda: white(HALF)))
 
@@ -422,20 +438,20 @@ try:
 
     if PART == "panes":
         shot("start")
-        check("it starts with one full pane, on the session that needs an answer", is_focused(START) and not line_at(HALF - 1) and is_lit("s1"))
+        check("it starts with one full pane, on the thread that needs an answer", is_focused(START) and not line_at(HALF - 1) and is_lit("s1"))
         # No click first: the field has the keyboard. A press on the message box doesn't move it there.
         click(700, BOX)
         shot("secret")
         type_text("s3 cret!", enter=True)
         got = sent("secret.submit")
-        check("a secret typed at once reaches Core once, and never the agent", [a["value"] for a in got] == ["s3 cret!"] and not sent("session.send"), got)
+        check("a secret typed at once reaches Core once, and never the agent", [a["value"] for a in got] == ["s3 cret!"] and not sent("thread.send"), got)
         time.sleep(1)
         click(700, BOX)
         type_text("hello there", enter=True)
-        got = sent("session.send")
+        got = sent("thread.send")
         check("a message reaches Core", [(a["id"], a["text"]) for a in got] == [("s1", "hello there")], got)
 
-        # The session's own panes: a page goes beside the chat, and gets the mouse as it is.
+        # The thread's own panes: a page goes beside the chat, and gets the mouse as it is.
         open_page()
         click(HALF + 200, PAGE_Y + 130)
         click(HALF + 200, PAGE_Y + 220)
@@ -462,17 +478,17 @@ try:
         shot("find")
         key("Escape")
 
-        # Sharing the session, from its own menu.
+        # Sharing the thread, from its own menu.
         menu_row(HALF - 1, 1)
-        shot("share-session")
+        shot("share-thread")
         click(940, member(2, 3))
         shot("share-role")
         key("Down", "Return")  # past Viewer, which it already is
         got = sent("share.set")
-        check("Share in a chat is for that session, with one menu a person", [(a["id"], a["name"], a["role"]) for a in got] == [("s1", "Priya", "member")], got)
+        check("Share in a chat is for that thread, with one menu a person", [(a["id"], a["name"], a["role"]) for a in got] == [("s1", "Priya", "member")], got)
         click(957, 380)
         got = sent("share.private")
-        check("a session can be made private", [(a["id"], a["private"]) for a in got] == [("s1", True)], got)
+        check("a thread can be made private", [(a["id"], a["private"]) for a in got] == [("s1", True)], got)
         time.sleep(1)
         click(957, 380)
         shot("share-asks")
@@ -509,7 +525,7 @@ try:
         go("s1")
         time.sleep(2)
         away()
-        check("and so does the session", is_dim(HALF) and is_focused(third) and until(lambda: white(third)))
+        check("and so does the thread", is_dim(HALF) and is_focused(third) and until(lambda: white(third)))
         menu_row(1440, 3)  # Close tab, after Reload
         time.sleep(.5)
         away()
@@ -628,7 +644,7 @@ try:
         check("typing goes to the new terminal at once", out.exists() and out.read_text() == "Aa_1 Aa_2\n")
         out = pathlib.Path(TMP, "where.txt")
         type_text(f"pwd > {out}", enter=True)
-        check("it is in the session's own folder", out.exists() and out.read_text().strip() == os.path.expanduser("~/the-one-app-v2"), out.exists() and out.read_text())
+        check("it is in the thread's own folder", out.exists() and out.read_text().strip() == os.path.expanduser("~/the-one-app-v2"), out.exists() and out.read_text())
         out = pathlib.Path(TMP, "tokens.txt")
         type_text(f"echo ${{ONE_TOKEN-none}} ${{ONE_SERVER_TOKEN-none}} > {out}", enter=True)
         check("its shell doesn't have the Shell's tokens", out.exists() and out.read_text() == "none none\n", out.exists() and out.read_text())
@@ -652,29 +668,29 @@ try:
         deny.clear()
         key("Escape")
 
-        # A new session from the + in a workspace's row, then another driver for it.
+        # A new thread from the + in a workspace's row, then another driver for it.
         x("mousemove", 95, row("one"))
         time.sleep(.3)
         shot("workspace-hover")
         click(240, row("one"))
         time.sleep(1.5)
-        got = sent("session.new")
-        check("the + in a workspace starts a session there", [(a["id"], a["driver"], a["title"]) for a in got] == [("one", "claude-code", "New session")], got)
+        got = sent("thread.new")
+        check("the + in a workspace starts a thread there", [(a["id"], a["driver"], a["title"]) for a in got] == [("one", "claude-code", "New thread")], got)
         click(600, TOOLS)
         shot("driver-menu")
         key("Down", "Down", "Return")
-        got = sent("session.config")
+        got = sent("thread.set")
         check("a driver can be picked with the keys", [(a["id"], a.get("driver")) for a in got] == [("new1", "codex")], got)
-        world["sessions"][-1].update(status="running", turn_started_at=now_ms(), messages=[{"id": "1", "role": "user", "text": "Get it under 100."}, {"id": "2", "role": "thinking", "text": "Most of it is heap that Windows never gets back. " * 9}, {"id": "3", "role": "tool", "text": "Edited build.rs"}, {"id": "4", "role": "assistant", "text": "It settles at 97 MB."}])
+        world["threads"][-1].update(status="running", turn_started_at=now_ms(), messages=[{"id": "1", "role": "user", "text": "Get it under 100."}, {"id": "2", "role": "thinking", "text": "Most of it is heap that Windows never gets back. " * 9}, {"id": "3", "role": "tool", "text": "Edited build.rs"}, {"id": "4", "role": "assistant", "text": "It settles at 97 MB."}])
         time.sleep(3)
         shot("running")
         click(STOP, TOOLS)
-        got = sent("session.stop")
+        got = sent("thread.stop")
         check("Stop reaches Core", [a["id"] for a in got] == ["new1"], got)
-        world["sessions"][-1].update(status="needs-input")
+        world["threads"][-1].update(status="needs-input")
         time.sleep(3)
         key("Escape")
-        check("and Escape stops one that waits for an answer", [a["id"] for a in sent("session.stop")] == ["new1", "new1"], sent("session.stop"))
+        check("and Escape stops one that waits for an answer", [a["id"] for a in sent("thread.stop")] == ["new1", "new1"], sent("thread.stop"))
         time.sleep(1)
         shot("stopped")
 
@@ -767,10 +783,10 @@ try:
         world["things"][:] = [t for t in world["things"] if t["id"] in ("gh", "skill")]
         world["widgets"].clear()
         time.sleep(4)
-        x("mousemove", 640, 158)
+        x("mousemove", 640, 266)
         time.sleep(.4)
         shot("thing-hover")
-        click(640, 158)  # ship-a-release, the second row, away from its name
+        click(640, 266)  # ship-a-release, the fifth row after three threads and a link, away from its name
         key("ctrl+End")
         type_text("One more line.")
         key("ctrl+s")
@@ -796,35 +812,35 @@ try:
 
         # An approval.
         def says(id, rgb): return bool(find(rgb, 180, row(id) - 8, 70, 16, 30))
-        check("a session that needs an answer says so in blue", says("s2", BLUE))
-        world["sessions"][1]["approvals"].append({"id": "a2", "tool": "shell", "kind": "command", "title": "Restart it", "command": "\n".join(f"echo step {n}" for n in range(40)), "detail": "", "at": now_ms()})
+        check("a thread that needs an answer says so in blue", says("s2", BLUE))
+        world["threads"][1]["approvals"].append({"id": "a2", "tool": "shell", "kind": "command", "title": "Restart it", "command": "\n".join(f"echo step {n}" for n in range(40)), "detail": "", "at": now_ms()})
         time.sleep(3)
         go("s2")
         time.sleep(1.2)
         shot("approval")
         x("mousemove", ALLOW, CARD, "click", "--repeat", 2, "--delay", 60, 1)
         time.sleep(.8)
-        got = sent("session.approve")
+        got = sent("thread.approve")
         check("a double click answers one approval, not two", [(a["id"], a["request"], a["allow"]) for a in got] == [("s2", "a1", True)], got)
         time.sleep(1)
         shot("approval-long")
         click(DENY, CARD)
-        got = sent("session.approve")
+        got = sent("thread.approve")
         check("and the next one takes a press of its own", [(a["request"], a["allow"]) for a in got][1:] == [("a2", False)], got)
         time.sleep(1.5)
         check("a press on Allow or Deny is for that one time", not any(a.get("always") for a in got), got)
         check("then nothing is asked of you", not says("s2", BLUE))
         check("a failed step shows in red", bool(find(BAD, START, 45, 1170, 700)))
         shot("approved")
-        world["sessions"][1].update(status="needs-input", approvals=[{"id": "a3", "tool": "shell", "kind": "command", "title": "Run the tests", "command": "make test", "detail": "", "at": now_ms()}])
+        world["threads"][1].update(status="needs-input", approvals=[{"id": "a3", "tool": "shell", "kind": "command", "title": "Run the tests", "command": "make test", "detail": "", "at": now_ms()}])
         time.sleep(3)
         click(ALWAYS, CARD)
-        got = sent("session.approve")[-1]
+        got = sent("thread.approve")[-1]
         check("Always allow says so to Core", (got["request"], got["allow"], got.get("always")) == ("a3", True, True), got)
         time.sleep(1)
 
         # Questions, by key and by hand.
-        world["sessions"][1].update(status="needs-input", questions=[{"id": "q1", "questions": [
+        world["threads"][1].update(status="needs-input", questions=[{"id": "q1", "questions": [
             {"question": "Which test PC should get it first?", "header": "PC", "options": [{"label": "Office", "description": "Used every day"}, {"label": "Spare", "description": "Nobody will notice"}]},
             {"question": "What else should I check?", "header": "Checks", "multiSelect": True, "options": [{"label": "Start time"}, {"label": "Memory after an hour"}, {"label": "Battery"}]}]}])
         time.sleep(3.5)
@@ -834,18 +850,18 @@ try:
         key("alt+1", "alt+2")
         shot("question-many")
         click(ALLOW - 5, CARD)
-        got = sent("session.answer")
+        got = sent("thread.answer")
         check("questions are answered in one go", [(a["request"], a["answers"]) for a in got] == [("q1", {"Which test PC should get it first?": "Spare", "What else should I check?": ["Start time", "Memory after an hour"]})], got)
         time.sleep(1)
 
         # An answer in your own words, typed at once, with a way back.
-        world["sessions"][1].update(status="needs-input", questions=[{"id": "q2", "questions": [{"question": "Which one?", "options": [{"label": "A"}, {"label": "B"}]}, {"question": "And when?", "options": [{"label": "Now"}]}]}])
+        world["threads"][1].update(status="needs-input", questions=[{"id": "q2", "questions": [{"question": "Which one?", "options": [{"label": "A"}, {"label": "B"}]}, {"question": "And when?", "options": [{"label": "Now"}]}]}])
         time.sleep(3.5)
         type_text("Neither", enter=True)
         shot("question-back")
         type_text("Tomorrow", enter=True)
-        got = sent("session.answer")
-        check("an answer is typed in the message box, and never goes as a message", got[-1]["answers"] == {"Which one?": "Neither", "And when?": "Tomorrow"} and not sent("session.send"), got[-1:])
+        got = sent("thread.answer")
+        check("an answer is typed in the message box, and never goes as a message", got[-1]["answers"] == {"Which one?": "Neither", "And when?": "Tomorrow"} and not sent("thread.send"), got[-1:])
         time.sleep(1)
 
         # A refused message.
@@ -856,12 +872,12 @@ try:
         deny.clear()
         key("Return")
         time.sleep(1)
-        got = sent("session.send")
+        got = sent("thread.send")
         check("and is still there to send again", [a["text"] for a in got] == ["keep this text"] * 2, got)
 
         # Code, copied from a reply and pasted in the box.
-        session = world["sessions"][1]
-        session["messages"].append({"id": "py", "role": "assistant", "kind": "text", "at": now_ms(), "text": f"Run this:\n\n```python\n{PY}\n```"})
+        thread = world["threads"][1]
+        thread["messages"].append({"id": "py", "role": "assistant", "kind": "text", "at": now_ms(), "text": f"Run this:\n\n```python\n{PY}\n```"})
         time.sleep(3)
         shot("code")
         x("mousemove", 850, 690)
@@ -873,91 +889,91 @@ try:
         key("ctrl+v")
         shot("pasted")
         type_text("", enter=True)
-        got = sent("session.send")
+        got = sent("thread.send")
         check("copied code keeps every space, and a paste its lines", got[-1]["text"] == PY, got[-1])
         time.sleep(.6)
         type_text("one")
         x("key", "shift+Return")
         type_text("two", enter=True)
-        check("Shift+Enter starts a new line", sent("session.send")[-1]["text"] == "one\ntwo", sent("session.send")[-1])
+        check("Shift+Enter starts a new line", sent("thread.send")[-1]["text"] == "one\ntwo", sent("thread.send")[-1])
 
         # A message that waits can be taken back.
-        session.update(status="running", turn_started_at=now_ms(), queued=[{"id": "m9", "text": "Then clean up"}, {"id": "m10", "text": "And tell Priya"}])
+        thread.update(status="running", turn_started_at=now_ms(), queued=[{"id": "m9", "text": "Then clean up"}, {"id": "m10", "text": "And tell Priya"}])
         time.sleep(3)
         shot("queued")
         CHIP = (17, 17, 17)
         working = find((160, 160, 160), 508, 560, 80, 230, 30)
         check("what waits is below what the agent is doing", bool(working) and bool(find(CHIP, 1020, working[1] + 12, 120, 780 - working[1], 1)) and not find(CHIP, 1020, 560, 120, working[1] - 570, 1), working)
         click(*UNQUEUE)
-        got = sent("session.unqueue")
+        got = sent("thread.unqueue")
         check("a queued message can be taken back", [(a["id"], a["message_id"]) for a in got] == [("s2", "m10")], got)
         x("mousemove", 838, BOX, "click", 1)
         type_text("One more thing")
         shot("stop-and-send")
         click(STOP, TOOLS)
-        check("Stop stays next to Send while something is written", [a["id"] for a in sent("session.stop")] == ["s2"], sent("session.stop"))
+        check("Stop stays next to Send while something is written", [a["id"] for a in sent("thread.stop")] == ["s2"], sent("thread.stop"))
         key("ctrl+a", "BackSpace")
         # Its pencil takes one back into the box, to go again changed.
-        session.update(status="running", turn_started_at=now_ms(), queued=[{"id": "m11", "text": "Tell Sam"}])
+        thread.update(status="running", turn_started_at=now_ms(), queued=[{"id": "m11", "text": "Tell Sam"}])
         time.sleep(3)
         click(UNQUEUE[0] - 24, UNQUEUE[1])
         time.sleep(1)
         shot("queued-edit")
         x("key", "End")
         type_text(" too", enter=True)
-        check("a queued message can be changed", sent("session.unqueue")[-1]["message_id"] == "m11" and sent("session.send")[-1]["text"] == "Tell Sam too", sent("session.send")[-1])
-        session.update(status="idle", queued=[])
+        check("a queued message can be changed", sent("thread.unqueue")[-1]["message_id"] == "m11" and sent("thread.send")[-1]["text"] == "Tell Sam too", sent("thread.send")[-1])
+        thread.update(status="idle", queued=[])
         time.sleep(3)
 
         # The pickers under the box.
         click(626, TOOLS)
         shot("mode-picker")
         key("Up", "Return")
-        got = sent("session.config")
+        got = sent("thread.set")
         check("a mode can be picked with the keys", [(a["id"], a.get("mode")) for a in got] == [("s2", "approval-required")], got)
         click(560, TOOLS)
         shot("model-picker")
         key("Escape")
         shot("picker-closed")
-        check("Escape closes a picker", len(sent("session.config")) == 1 and len(sent("session.stop")) == 1)
+        check("Escape closes a picker", len(sent("thread.set")) == 1 and len(sent("thread.stop")) == 1)
         click(690, TOOLS)
         shot("folder-picker")
         key("Escape")
 
-        # A new session, typed into at once while Core is slow.
+        # A new thread, typed into at once while Core is slow.
         SLOW_NEW.set()
-        before = len(sent("session.send"))
+        before = len(sent("thread.send"))
         x("mousemove", 95, NEW, "click", 1)
         type_text("fix the build now", enter=True)
-        check("typing works before Core has the session", bool(until(lambda: len(sent("session.send")) == before + 1, 6)), sent("session.send"))
-        got = sent("session.new")
-        last = sent("session.send")[-1]
-        check("New session makes one session and keeps every letter", len(got) == 1 and (last["id"], last["text"]) == ("new1", "fix the build now"), (got, last))
+        check("typing works before Core has the thread", bool(until(lambda: len(sent("thread.send")) == before + 1, 6)), sent("thread.send"))
+        got = sent("thread.new")
+        last = sent("thread.send")[-1]
+        check("New thread makes one thread and keeps every letter", len(got) == 1 and (last["id"], last["text"]) == ("new1", "fix the build now"), (got, last))
         time.sleep(1)
-        shot("new-session")
-        check("and it is named after its first message", [a["title"] for a in sent("session.rename")] == ["fix the build now"], sent("session.rename"))
+        shot("new-thread")
+        check("and it is named after its first message", [a["title"] for a in sent("thread.rename")] == ["fix the build now"], sent("thread.rename"))
 
         # While an agent works, the window asks five times a second. An idle one is asked for less, and mostly gets a 304.
         time.sleep(1)
         snapshots.clear()
         time.sleep(6)
         check("an idle chat is asked about now and then, for free", 1 <= len(snapshots) <= 4 and all(s[1] for s in snapshots), snapshots)
-        check("only the open session comes in full, with the time zone", all(s[2] == "new1" and s[3] is not None for s in snapshots), snapshots)
-        world["sessions"][-1].update(status="running", turn_started_at=now_ms(), live={"text": "Looking at the build", "thinking": ""})
+        check("only the open thread comes in full, with the time zone", all(s[2] == "new1" and s[3] is not None for s in snapshots), snapshots)
+        world["threads"][-1].update(status="running", turn_started_at=now_ms(), live={"text": "Looking at the build", "thinking": ""})
         time.sleep(3)
         snapshots.clear()
         time.sleep(4)
         shot("streaming")
         check("a running one several times a second", 11 <= len(snapshots) <= 22, len(snapshots))
-        world["sessions"][-1].update(status="failed", live=None, error="The build machine is offline.")
+        world["threads"][-1].update(status="failed", live=None, error="The build machine is offline.")
         time.sleep(2)
         shot("failed")
-        check("a failed session says so in red, and why", says("new1", BAD) and bool(find(BAD, 480, 60, 740, 740, 40)))
+        check("a failed thread says so in red, and why", says("new1", BAD) and bool(find(BAD, 480, 60, 740, 740, 40)))
 
     if PART == "long":
         def link(n): return f"[line {n}](http://127.0.0.1:{core.server_port}/hit?line{n})"
         text = "\n".join(f"This is line {n} of a long reply." for n in range(1, 500)) + "\n" + link(500)
-        world["sessions"][3]["messages"] = [{"id": "1", "role": "user", "kind": "text", "text": "Count to 500.", "at": now_ms()}, {"id": "2", "role": "assistant", "kind": "text", "text": text, "at": now_ms()}]
+        world["threads"][3]["messages"] = [{"id": "1", "role": "user", "kind": "text", "text": "Count to 500.", "at": now_ms()}, {"id": "2", "role": "assistant", "kind": "text", "text": text, "at": now_ms()}]
         time.sleep(3)
         go("s3")
         time.sleep(1)
@@ -988,7 +1004,7 @@ try:
         time.sleep(1)
         shot("scrolled-up")
         check("scrolled up, the end is out of sight", not last())
-        world["sessions"][3]["messages"].append({"id": "3", "role": "assistant", "kind": "text", "text": "One more " + link(501), "at": now_ms()})
+        world["threads"][3]["messages"].append({"id": "3", "role": "assistant", "kind": "text", "text": "One more " + link(501), "at": now_ms()})
         time.sleep(3)
         check("and new text doesn't move it", not last(top=50, h=720))
         click(852, 772)  # in the middle, above the message box
@@ -1004,7 +1020,7 @@ try:
         long_out = "\n".join(f"row {n}" for n in range(1, 101))
         tool = {"call_id": "c", "name": "Bash", "kind": "command", "title": "make all", "status": "failed", "ended_at": now_ms(), "exit_code": 2, "input": "make all", "output": "row 1\n(cut)", "omitted": True, "files": []}
         whole[("s3", "t1")] = {"id": "t1", "role": "tool", "kind": "tool", "text": "make all", "tool": {**tool, "output": long_out + "\n", "omitted": False}}
-        world["sessions"][3]["messages"] = [{"id": "t1", "role": "tool", "kind": "tool", "text": "make all", "at": now_ms() - 4000, "tool": tool}]
+        world["threads"][3]["messages"] = [{"id": "t1", "role": "tool", "kind": "tool", "text": "make all", "at": now_ms() - 4000, "tool": tool}]
         time.sleep(3)
         shot("step-closed")
         red = find(BAD, 480, 50, 740, 60, 30)
@@ -1018,27 +1034,57 @@ try:
         check("the rest of the output can be shown, and the step still stays", near(pixel(840, 700), (17, 17, 17)) and bool(find(BAD, 480, 50, 740, 60, 30)), pixel(840, 700))
 
     if PART == "manage":
-        # Rename and archive, from a session's own menu.
-        def session_menu(id, steps):
+        # Rename and archive, from a thread's own menu.
+        def thread_menu(id, steps):
             x("mousemove", 95, row(id))
             time.sleep(.3)
             click(240, row(id))
-            shot(f"session-menu-{steps}")
+            shot(f"thread-menu-{steps}")
             key(*["Down"] * steps, "Return")
-        session_menu("s3", 1)
+        thread_menu("s3", 1)
         type_text("Receipts", enter=True)
-        got = sent("session.rename")
-        check("a session can be renamed in the rail, its old name picked", [(a["id"], a["title"]) for a in got] == [("s3", "Receipts")], got)
-        session_menu("s4", 4)
+        got = sent("thread.rename")
+        check("a thread can be renamed in the rail, its old name picked", [(a["id"], a["title"]) for a in got] == [("s3", "Receipts")], got)
+        thread_menu("s4", 4)
         time.sleep(1.5)
         shot("archived")
-        got = sent("session.archive")
+        got = sent("thread.archive")
         check("and archived", [a["id"] for a in got] == ["s4"], got)
         click(*UNDO)
         time.sleep(2)
-        got = sent("session.unarchive")
+        got = sent("thread.unarchive")
         shot("undone")
-        check("and Undo brings it back", [a["id"] for a in got] == ["s4"] and any(s["id"] == "s4" for s in world["sessions"]), got)
+        check("and Undo brings it back", [a["id"] for a in got] == ["s4"] and any(s["id"] == "s4" for s in world["threads"]), got)
+
+        # A website's own icon, in front of its Thing. One that has none isn't asked for again.
+        check("a link has the icon of its website", until(lambda: like(pixel(24, row("gh")), PINK), 6), (pixel(24, row("gh")), icons))
+        check("and each site is asked for once", sorted(icons) == sorted(set(icons)) and {"gh", "claims-app"} <= set(icons), icons)
+
+        # Archived, at the end of a workspace in the sidebar.
+        thread_menu("s2", 3)  # one that is busy can't move, so the keys go past that row
+        time.sleep(1.5)
+        check("Archived is closed until it is pressed", "s2" not in rows() and "archived-one" in rows())
+        go("archived-one")
+        unfolded.append("one")
+        x("mousemove", 95, row("s2"))
+        time.sleep(.4)
+        shot("rail-archived")
+        click(225, row("s2"))
+        time.sleep(2)
+        got = sent("thread.unarchive")
+        check("and its Restore button brings a thread back", [a["id"] for a in got] == ["s4", "s2"] and not is_lit("s2"), got)
+        gone = next(t for t in world["things"] if t["id"] == "repo")
+        world["things"].remove(gone)
+        archived["repo"] = ("things", gone)
+        world["archived_things"].append({"id": "repo", "title": gone["name"], "type_id": "repo", "workspace_id": "one", "archived_at": now_ms()})
+        time.sleep(4)
+        x("mousemove", 95, row("repo"), "click", 3)
+        time.sleep(.6)
+        shot("archived-menu")
+        key("Down", "Return")
+        time.sleep(2)
+        got = sent("thing.restore")
+        check("a right click restores a Thing", [a["id"] for a in got] == ["repo"], got)
 
         # Search.
         key("ctrl+k")
@@ -1047,7 +1093,7 @@ try:
         key("Return")
         time.sleep(.8)
         away()
-        check("Ctrl+K finds a session and Enter opens it", is_lit("s3"), pixel(12, row("s3")))
+        check("Ctrl+K finds a thread and Enter opens it", is_lit("s3"), pixel(12, row("s3")))
         check("and only its row is lit", [r for r in rows() if is_lit(r)] == ["s3"], [r for r in rows() if is_lit(r)])
         click(95, SEARCH)
         shot("search-empty")
@@ -1122,7 +1168,7 @@ try:
 
     if PART == "care":
         # What an approval would run can't hide a thing, and breaks between words.
-        world["sessions"][1]["approvals"] = [{"id": "z", "tool": "shell", "kind": "command", "title": "Clean up", "command": "rm -rf ./build\u200b/../\u202eexe.txt && kubectl rollout restart deployment/payments-service --namespace production --context staging-cluster && echo finished\n" * 9, "detail": "", "at": now_ms()}]
+        world["threads"][1]["approvals"] = [{"id": "z", "tool": "shell", "kind": "command", "title": "Clean up", "command": "rm -rf ./build\u200b/../\u202eexe.txt && kubectl rollout restart deployment/payments-service --namespace production --context staging-cluster && echo finished\n" * 9, "detail": "", "at": now_ms()}]
         time.sleep(3)
         go("s2")
         time.sleep(1)
@@ -1179,7 +1225,7 @@ try:
         shot("devices-small")
         world["devices"].clear()
         world["grants"] = []
-        for of in ("sessions", "things", "widgets"): world[of].clear()
+        for of in ("threads", "things", "widgets"): world[of].clear()
         time.sleep(4)
         shot("devices-none")
         opened[0] = "one"  # the only empty one that is listed is the one that is open
@@ -1190,7 +1236,7 @@ try:
 
     if PART == "back":
         # What is open and half written is there after a restart.
-        world["sessions"][0]["secret"] = None
+        world["threads"][0]["secret"] = None
         time.sleep(3)
         go("s1")
         type_text("half a message")
@@ -1221,8 +1267,8 @@ try:
         type_text("!", enter=True)
         go("s2")
         type_text("!", enter=True)
-        got = [(a["id"], a["text"]) for a in sent("session.send")]
-        check("and so is each draft, in its own session", got == [("s1", "half a message!"), ("s2", "another one!")], got)
+        got = [(a["id"], a["text"]) for a in sent("thread.send")]
+        check("and so is each draft, in its own thread", got == [("s1", "half a message!"), ("s2", "another one!")], got)
 
         # Someone else saves the same text first.
         time.sleep(1)
@@ -1238,7 +1284,7 @@ try:
         shot("save-conflict")
         check("saving never covers what someone else wrote", "Theirs." in skill["toml"], sent("thing.save")[1:])
 
-        # Find in a chat, and going from session to session by key.
+        # Find in a chat, and going from thread to thread by key.
         go("s2")
         key("ctrl+f")
         type_text("segment heap")
@@ -1246,10 +1292,10 @@ try:
         key("Escape")
         key("alt+Down")
         away()
-        check("Alt and Down goes to the next session", is_lit("s3"))  # the last used one is on top, so s2 is the last in its workspace
+        check("Alt and Down goes to the next thread", is_lit("s3"))  # the last used one is on top, so s2 is the last in its workspace
         key("alt+Up", "alt+Up")
         away()
-        shot("previous-session")
+        shot("previous-thread")
         check("and Alt and Up goes back", is_lit("s1"))
 
     if PART == "home":
@@ -1303,14 +1349,15 @@ try:
         # What was archived can be found long after, at the bottom of its workspace.
         world["widgets"].clear()
         world["things"][:] = [t for t in world["things"] if t["workspace"] != "andre"]
-        gone = next(s for s in world["sessions"] if s["id"] == "s4")
-        world["sessions"].remove(gone)
+        gone = next(s for s in world["threads"] if s["id"] == "s4")
+        world["threads"].remove(gone)
         gone["workspace"] = "andre"
-        archived["s4"] = ("sessions", gone)
-        world["archived_sessions"].append(gone)
+        archived["s4"] = ("threads", gone)
+        world["archived_threads"].append(gone)
         time.sleep(4)
-        # Nothing is left in it, so the sidebar doesn't list it. The search does.
-        check("an empty workspace has no row", "andre" not in rows())
+        # Only the archive is left in it, and that keeps its row in the sidebar.
+        away()
+        check("a workspace with only an archive has a row", bool(find((90, 90, 90), 12, row("archived-andre") - 8, 200, 16, 60)), rows())
         key("ctrl+k")
         type_text("Andre", enter=True)
         opened[0] = "andre"
@@ -1328,8 +1375,8 @@ try:
             click(left + 830, at[1] - 4 + 36)
             time.sleep(2)
             shot("archived-restored")
-        got = sent("session.unarchive")
-        check("and Restore brings it back", [a["id"] for a in got] == ["s4"] and any(s["id"] == "s4" for s in world["sessions"]), got)
+        got = sent("thread.unarchive")
+        check("and Restore brings it back", [a["id"] for a in got] == ["s4"] and any(s["id"] == "s4" for s in world["threads"]), got)
 
     if PART == "fit":
         # A terminal has the rows and columns of its pane: at once, and after each change.
@@ -1421,15 +1468,15 @@ try:
         key("ctrl+z", "ctrl+z")
         key("ctrl+y")
         type_text("four", enter=True)
-        got = sent("session.send")
+        got = sent("thread.send")
         check("typing goes on after Escape, with undo by the word and redo", [a["text"] for a in got] == ["one two four"], got)
         # Core only says where it will run. Stop stays.
-        s3 = next(s for s in world["sessions"] if s["id"] == "s3")
+        s3 = next(s for s in world["threads"] if s["id"] == "s3")
         s3["messages"].append({"id": "where", "role": "system", "kind": "notice", "text": "Running on MacBook Air\u2026", "at": now_ms()})
         time.sleep(1.2)
         shot("stop-with-notice")
         click(STOP, TOOLS)
-        check("Stop stays while only a notice has come", [a["id"] for a in sent("session.stop")] == ["s3"], actions)
+        check("Stop stays while only a notice has come", [a["id"] for a in sent("thread.stop")] == ["s3"], actions)
 
         # Inline code near the end of a line.
         s3["messages"].append({"id": "code", "role": "assistant", "kind": "text", "at": now_ms(), "text": "\n\n".join("I ran it " * n + "to create `r5_b.txt` and `src/other_file.txt` next to it." for n in range(1, 12))})
@@ -1441,7 +1488,7 @@ try:
         time.sleep(1.2)
         click(840, 22)
         key("alt+3")
-        got = sent("session.approve")
+        got = sent("thread.approve")
         check("Alt+3 allows with the keyboard anywhere", [(a["id"], a["request"], a["allow"]) for a in got] == [("s2", "a1", True)], got)
 
         # An invite, from Share.
@@ -1515,19 +1562,19 @@ try:
         check("and goes on to the next file", bool(blue(1300, 90, 60, 808)) and blue(1300, 90, 60, 808) != first)
 
     if PART == "ask":
-        # Stop is there from the moment a message goes, while Core still says the session is idle.
+        # Stop is there from the moment a message goes, while Core still says the thread is idle.
         go("s3")
         type_text("Look again", enter=True)
         time.sleep(1.6)
         shot("stop-early")
         click(STOP, TOOLS)
-        check("Stop works before Core says that the turn runs", [a["id"] for a in sent("session.stop")] == ["s3"], actions)
+        check("Stop works before Core says that the turn runs", [a["id"] for a in sent("thread.stop")] == ["s3"], actions)
         time.sleep(.5)
         shot("stop-early-done")
         type_text("And again", enter=True)
         time.sleep(4.5)
         click(STOP, TOOLS)
-        check("and goes away when no turn comes", len(sent("session.stop")) == 1 and len(sent("session.send")) == 2, actions)
+        check("and goes away when no turn comes", len(sent("thread.stop")) == 1 and len(sent("thread.send")) == 2, actions)
 
         # A search in a chat finds what was done, and what is asked.
         go("s2")
@@ -1542,29 +1589,29 @@ try:
         key("Escape")
 
         # Whoever may only look sees that at once, in place of the message box.
-        said = next(s for s in world["sessions"] if s["id"] == "s3")
+        said = next(s for s in world["threads"] if s["id"] == "s3")
         said["can_send"] = False
         time.sleep(3)
         go("s3")
         away()
         shot("read-only")
-        before = len(sent("session.send"))
+        before = len(sent("thread.send"))
         type_text("Hello", enter=True)
-        check("nothing can be sent to a session that is read only", len(sent("session.send")) == before and not find((237, 237, 237), 1170, TOOLS - 16, 40, 32, 20))
+        check("nothing can be sent to a thread that is read only", len(sent("thread.send")) == before and not find((237, 237, 237), 1170, TOOLS - 16, 40, 32, 20))
         del said["can_send"]
         time.sleep(3)
         go("s2")
 
         # Another computer with the same system is still another computer.
         world["devices"].append({**next(d for d in world["devices"] if d["id"] == "linux-box"), "id": "other-box", "name": "Other Box"})
-        next(s for s in world["sessions"] if s["id"] == "s3")["device"] = "other-box"
+        next(s for s in world["threads"] if s["id"] == "s3")["device"] = "other-box"
         time.sleep(4)
         go("s3")
         key("ctrl+j")
         time.sleep(1)
         away()
         shot("same-system")
-        check("no terminal opens here for a session on another Linux computer", not line_at(HALF - 1))
+        check("no terminal opens here for a thread on another Linux computer", not line_at(HALF - 1))
 
         # A Thing gets another name.
         key("ctrl+k")
@@ -1597,7 +1644,7 @@ try:
         # No computer at all.
         world["devices"].clear()
         world["grants"] = []
-        next(s for s in world["sessions"] if s["id"] == "s5").update(status="queued", queued=[{"id": "q", "text": "Then the relay"}])
+        next(s for s in world["threads"] if s["id"] == "s5").update(status="queued", queued=[{"id": "q", "text": "Then the relay"}])
         time.sleep(4)
         go("s5")
         away()
@@ -1613,7 +1660,7 @@ try:
         check("and not the empty space beside it", at and not find(chip, 480, at[1] - 20, 450, 24, 3), at)
         key("Escape")
         at = find(BLUE, 480, 45, 700, 700, 20)
-        check("a session that waits for a computer says how to connect one", bool(at))
+        check("a thread that waits for a computer says how to connect one", bool(at))
         if at: click(at[0] + 3, at[1] - 3)
         time.sleep(.8)
         away()
@@ -1694,15 +1741,15 @@ try:
         check("the search shows in one of two panes on the same chat", line_at(HALF - 1) and field == [False, True], field)
         key("Escape")
 
-        # A new session is the first of its workspace, there and in the sidebar.
+        # A new thread is the first of its workspace, there and in the sidebar.
         go("one")
         key("ctrl+n")
-        until(lambda: sent("session.new"), 4)
+        until(lambda: sent("thread.new"), 4)
         time.sleep(3)
         away()
         shot("new-on-top")
-        first = [id for id in rows() if id in {s["id"] for s in world["sessions"] if s["workspace"] == "one"}][0]
-        check("a new session is the first of its workspace", first == "new1" and is_lit("new1"), first)
+        first = [id for id in rows() if id in {s["id"] for s in world["threads"] if s["workspace"] == "one"}][0]
+        check("a new thread is the first of its workspace", first == "new1" and is_lit("new1"), first)
 
     if PART == "finish":
         thing = lambda id, kind, name, **more: {"id": id, "workspace": "one", "type": kind, "name": name, "url": "", "toml": "", "revision": 1, **more}
@@ -1763,7 +1810,7 @@ try:
         # Two commands at once: the row names the one that the card asks for.
         run = lambda n: {"id": f"t{n}", "role": "tool", "kind": "tool", "text": f"make {n}", "at": now_ms(), "tool": {"call_id": f"toolu_{n}", "name": "Bash", "kind": "command", "title": f"make {n}", "status": "running", "input": {"command": f"make {n}"}}}
         ask = lambda n: {"id": f"7:r{n}", "tool": "Bash", "tool_id": f"toolu_{n}", "kind": "command", "title": "Run a command", "command": f"make {n}", "detail": {"command": f"make {n}"}, "at": now_ms()}
-        s2 = next(s for s in world["sessions"] if s["id"] == "s2")
+        s2 = next(s for s in world["threads"] if s["id"] == "s2")
         s2.update(status="needs-approval", messages=[{"id": "u", "role": "user", "kind": "text", "text": "Build all three.", "at": now_ms()}, run("one"), run("two"), run("three")], approvals=[ask("one"), ask("two")])
         time.sleep(3)
         x("mousemove", 95, row("s2"), "click", 1)
@@ -1773,31 +1820,31 @@ try:
         away()
         shot("approval-ready")
         click(1174, CARD)
-        check("Allow answers the first", [a["request"] for a in sent("session.approve")] == ["7:rone"], sent("session.approve"))
+        check("Allow answers the first", [a["request"] for a in sent("thread.approve")] == ["7:rone"], sent("thread.approve"))
         time.sleep(1.2)
         away()
         shot("approval-second")
         s2.update(status="idle", approvals=[], messages=s2["messages"][:1])
 
-        # The same new session, however often it is asked for.
+        # The same new thread, however often it is asked for.
         go("one")
         for _ in range(2):
             key("ctrl+n")
             time.sleep(3)
         away()
         shot("new-once")
-        check("Ctrl+N goes back to the unused session", len(sent("session.new")) == 1 and is_lit("new1"), sent("session.new"))
+        check("Ctrl+N goes back to the unused thread", len(sent("thread.new")) == 1 and is_lit("new1"), sent("thread.new"))
         go("s1")
         time.sleep(3)
         shot("new-gone")
-        check("leaving it untouched takes it away", [a["id"] for a in sent("session.archive")] == ["new1"] and "new1" not in rows(), sent("session.archive"))
+        check("leaving it untouched takes it away", [a["id"] for a in sent("thread.archive")] == ["new1"] and "new1" not in rows(), sent("thread.archive"))
         go("one")
         key("ctrl+n")
         until(lambda: "new2" in rows(), 5)
         time.sleep(2)
 
-        # A session whose folder is gone, and its row while its code or terminal is in front.
-        next(s for s in world["sessions"] if s["id"] == "new2")["cwd"] = "/no/such/folder"
+        # A thread whose folder is gone, and its row while its code or terminal is in front.
+        next(s for s in world["threads"] if s["id"] == "new2")["cwd"] = "/no/such/folder"
         time.sleep(3)
         click(START + 8 + 220 + 4 + 14, 22)  # +
         shot("new-menu-finish")
@@ -1805,7 +1852,7 @@ try:
         time.sleep(3)
         away()
         shot("folder-not-found")
-        check("the session stays lit with its code in front", is_lit("new2"))
+        check("the thread stays lit with its code in front", is_lit("new2"))
 
         # Instructions, on a computer that isn't connected.
         pathlib.Path(TMP, "keys.json").unlink()
@@ -1896,8 +1943,8 @@ try:
         shot("invite-joined")
 
     if PART == "rescue":
-        said = {s["id"]: s for s in world["sessions"]}
-        for s in world["sessions"]: s["secret"] = None
+        said = {s["id"]: s for s in world["threads"]}
+        for s in world["threads"]: s["secret"] = None
         LOW = 450
         # Ctrl+F in a preview types in the search bar, never in the document.
         key("ctrl+k")
@@ -1920,7 +1967,7 @@ try:
 
         # A right click opens the menu of what is under the pointer.
         POP = (24, 24, 24)
-        for what, at in (("session", (95, row("s3"))), ("Thing", (95, row("builds"))), ("tab", (START + 60, 22))):
+        for what, at in (("thread", (95, row("s3"))), ("Thing", (95, row("builds"))), ("tab", (START + 60, 22))):
             before = subprocess.run(["import", "-window", "root", "-depth", "8", "rgb:-"], env=env, capture_output=True).stdout
             x("mousemove", *at)
             time.sleep(.3)
@@ -2000,7 +2047,7 @@ try:
         shot("stopped-queue")
         key("End")
         type_text("!", enter=True)
-        got = [a["text"] for a in sent("session.send")]
+        got = [a["text"] for a in sent("thread.send")]
         check("Stop puts what waited back in the message box", got == ["Then book the hotel\nAnd tell Priya\nLook here first!"], got)
 
         # A message that the search found, right where it is.
@@ -2048,8 +2095,8 @@ try:
         check("a deleted Thing goes once its text is discarded", not find(BAD, 280, 50, 30, 36, 20))
 
         # The last workspace is gone.
-        keep = {k: world[k] for k in ("workspaces", "things", "sessions", "members")}
-        world.update(workspaces=[], things=[], sessions=[], members=[])
+        keep = {k: world[k] for k in ("workspaces", "things", "threads", "members")}
+        world.update(workspaces=[], things=[], threads=[], members=[])
         time.sleep(4)
         away()
         shot("no-workspaces")
@@ -2059,7 +2106,7 @@ try:
 
     if PART == "bench":
         # Words that are in no name are found in what was said.
-        said = {s["id"]: s for s in world["sessions"]}
+        said = {s["id"]: s for s in world["threads"]}
         key("ctrl+k")
         type_text("taxi")
         check("the search looks inside messages, once the typing stops", until(lambda: searches[-1:] == ["taxi"], 4) and len(searches) <= 2, searches)
@@ -2067,7 +2114,7 @@ try:
         shot("search-inside")
         key("Return")
         away()
-        check("and Enter goes to the session that says it", until(lambda: is_lit("s3"), 3))
+        check("and Enter goes to the thread that says it", until(lambda: is_lit("s3"), 3))
 
         # A message with a file, and the name of one that starts with an @.
         said["s3"].update(cwd=str(FOLDER), device="linux-box")
@@ -2082,7 +2129,7 @@ try:
         key("Tab")
         shot("mentioned")
         type_text("now", enter=True)
-        got = sent("session.send")
+        got = sent("thread.send")
         check("a pasted file and an @ file go with the message", [a["text"] for a in got] == [f"Look at @src/main.ts now\n\nAttached: {TMP}/a plan.txt"], got)
         time.sleep(1)
         shot("attached-sent")
@@ -2093,7 +2140,7 @@ try:
         time.sleep(.5)
         shot("attach-chip")
         type_text("", enter=True)
-        got = sent("session.send")[1:]
+        got = sent("thread.send")[1:]
         check("a file goes without a word too", len(got) == 1 and got[0]["text"].endswith(f"Attached: {FOLDER}/README.md"), got)
         subprocess.run(["convert", "-size", "8x8", "xc:red", f"{TMP}/red.png"], **quiet)
         subprocess.run(["xclip", "-selection", "clipboard", "-target", "image/png", "-i", f"{TMP}/red.png"], **quiet)
@@ -2101,7 +2148,7 @@ try:
         time.sleep(1.5)
         shot("attach-picture")
         type_text("And this", enter=True)
-        got = sent("session.send")[-1]["text"]
+        got = sent("thread.send")[-1]["text"]
         picture = pathlib.Path(got.partition("Attached: ")[2])
         check("a copied picture goes along as a file", "Attached:" in got and picture.is_file() and picture.read_bytes()[1:4] == b"PNG", got)
 
@@ -2136,14 +2183,14 @@ try:
         shot("code-committed")
         key("ctrl+w")
 
-        # A new session in a worktree of its own, asked for with its first message.
+        # A new thread in a worktree of its own, asked for with its first message.
         go("one")
         key("ctrl+n")
         until(lambda: "new1" in rows(), 5)
-        next(s for s in world["sessions"] if s["id"] == "new1")["cwd"] = str(FOLDER)
+        next(s for s in world["threads"] if s["id"] == "new1")["cwd"] = str(FOLDER)
         time.sleep(3)
         shot("worktree-before")
-        at = find((160, 160, 160), 780, TOOLS - 8, 120, 16, 40)
+        at = find((160, 160, 160), 826, TOOLS - 8, 90, 16, 40)
         click(at[0] if at else 850, TOOLS)
         shot("worktree-menu")
         key("Up", "Return")
@@ -2152,7 +2199,7 @@ try:
         shot("worktree-on")
         click(838, BOX)
         type_text("Try it", enter=True)
-        check("a new worktree is asked for with the first message", until(lambda: [a.get("worktree") for a in sent("session.new")] == [None, True] and sent("session.send")[-1]["text"] == "Try it", 6), sent("session.new"))
+        check("a new worktree is asked for with the first message", until(lambda: [a.get("worktree") for a in sent("thread.new")] == [None, True] and sent("thread.send")[-1]["text"] == "Try it", 6), sent("thread.new"))
 
         # Something renamed by someone else.
         go("builds")
@@ -2163,7 +2210,7 @@ try:
         shot("renamed-by-someone")
 
         # Two chats side by side, pressed again and again right after a start that followed a crash.
-        for s in world["sessions"]: s["secret"] = None
+        for s in world["threads"]: s["secret"] = None
         time.sleep(3)
         go("s3")
         key("ctrl+backslash")

@@ -10,7 +10,7 @@ export type Json = any;
 
 export interface Context {
   /** Who is calling. `user` is the id of the person, also when their agent calls, and `name` is what they are called. `role` is theirs on this Thing. */
-  actor: { id: string; kind: "user" | "agent" | "service"; user: string; name?: string; role: "viewer" | "member" | "editor" | "admin" | null; session_id: string | null };
+  actor: { id: string; kind: "user" | "agent" | "service"; user: string; name?: string; role: "viewer" | "member" | "editor" | "admin" | null; thread_id: string | null };
   /** The caller's local time with its offset, such as 2026-12-24T01:30:00+10:00. */
   now: string;
   /** This Thing's config. */

@@ -1,4 +1,4 @@
-/// How one session or workspace is laid out: panes that split, each with its own tabs. Nothing here draws or
+/// How one thread or workspace is laid out: panes that split, each with its own tabs. Nothing here draws or
 /// knows what a view holds.
 namespace one.shell
 
@@ -6,7 +6,7 @@ namespace one.shell
 @derive(Copy, Eq, Show) pub enum Axis { Horizontal, Vertical }
 
 @derive(Eq) pub enum ViewRef {
-    Chat { session: str }
+    Chat { thread: str }
     Web { key: u64 }
     /// `repo` is the folder of the checkout.
     Diff { repo: str }
@@ -29,9 +29,9 @@ pub enum PaneNode {
 /// A `Group` on its own, for reading.
 pub struct Pane { id: u64, tabs: Vec<Tab>, active: u64 }
 
-/// The panes of one session or workspace. `next` is the next free id for a tab, group or split in it. `key` names it
-/// among the drawn things, and stays the same when a new session gets its real id.
-pub struct Area { owner: str, key: str, is_session: bool, root: PaneNode, focused: u64, next: u64 }
+/// The panes of one thread or workspace. `next` is the next free id for a tab, group or split in it. `key` names it
+/// among the drawn things, and stays the same when a new thread gets its real id.
+pub struct Area { owner: str, key: str, is_thread: bool, root: PaneNode, focused: u64, next: u64 }
 
 @derive(Copy, Eq, Show) pub struct Rect { x: f32, y: f32, w: f32, h: f32 }
 
@@ -150,8 +150,8 @@ fn lay_out(n: PaneNode, b: Rect, mut out: Vec<(u64, Rect)>, mut lines: Vec<Divid
 
 // --- Reading an area ---
 
-pub fn Area.new(owner: str, is_session: bool, move view: ViewRef) -> Area {
-    Area { owner: owner.clone(), key: owner.clone(), is_session, root: .Group { id: 1, tabs: [Tab { id: 2, view: move view, pinned: is_session }], active: 2 }, focused: 1, next: 3 }
+pub fn Area.new(owner: str, is_thread: bool, move view: ViewRef) -> Area {
+    Area { owner: owner.clone(), key: owner.clone(), is_thread, root: .Group { id: 1, tabs: [Tab { id: 2, view: move view, pinned: is_thread }], active: 2 }, focused: 1, next: 3 }
 }
 
 /// Every pane, from left to right and top to bottom.
@@ -251,10 +251,10 @@ pub fn Area.open(mut a: Area, view: ViewRef, split: Option<Axis> = .None) {
     match split { .Some(axis) => { let _ = a.split_group(group, axis, tab) }, .None => a.add(group, tab) }
 }
 
-/// Opens a view where it belongs. A session keeps its own chat in sight: a terminal goes below it and everything
+/// Opens a view where it belongs. A thread keeps its own chat in sight: a terminal goes below it and everything
 /// else beside it. `here` means the person chose the focused pane.
 pub fn Area.show(mut a: Area, view: ViewRef, here: bool = false) {
-    let chat = if a.is_session { a.find(.Chat { session: a.owner.clone() }) } else { Option<(u64, u64)>.None }
+    let chat = if a.is_thread { a.find(.Chat { thread: a.owner.clone() }) } else { Option<(u64, u64)>.None }
     let .Some((home, _)) = chat else { a.open(view); return }
     if a.find(view) is .Some(_) || (here && a.focused != home) { a.open(view); return }
     let is_term = view is .Terminal { .. }
@@ -330,7 +330,7 @@ pub fn Area.prune(mut a: Area, keep: |ViewRef| -> bool) {
     for p in a.panes() { for t in p.tabs { if !keep(t.view) { a.take(p.id, t.id) } } }
 }
 
-/// Points everything that showed session `from` at `to`.
+/// Points everything that showed thread `from` at `to`.
 pub fn Area.rename(mut a: Area, from: str, to: str) {
     if a.owner == from { a.owner = to.clone() }
     for p in a.panes() {
@@ -342,7 +342,7 @@ pub fn Area.rename(mut a: Area, from: str, to: str) {
 }
 
 fn renamed(t: Tab, from: str, to: str) -> Tab {
-    if t.view is .Chat { session } && session == from { return Tab { id: t.id, view: .Chat { session: to.clone() }, pinned: t.pinned } }
+    if t.view is .Chat { thread } && thread == from { return Tab { id: t.id, view: .Chat { thread: to.clone() }, pinned: t.pinned } }
     t.clone()
 }
 

@@ -8,20 +8,20 @@ fn Host.nudge(mut t: Host, label: str) needs { ui.WindowHost } {
     t.moving(ui.engine.EV_UP, (x * 16.0).to_i32(), (y * 16.0).to_i32())
 }
 
-test "sheets rise and sink, and a session that starts takes their place" {
+test "sheets rise and sink, and a thread that starts takes their place" {
     provide { ui.WindowHost } {
         let t = Host.team()
-        t.nudge("New session")
+        t.nudge("New thread")
         // The page before it is still there for its picture, which waits until the button doesn't look pressed any more.
         assert t.shows("the One App") && phone_turn(t.h) == 0 && phone_sheets(t.h) == 0
         for _ in 0..2 { t.moving(ui.engine.EV_TICK, 390 * 16, 760 * 16) }
         assert t.shows("the One App") && phone_sheets(t.h) == 1 && phone_turn(t.h) == TURN_UP && phone_turn(t.h) == 0
         t.frame()
         t.nudge("Cancel")
-        assert t.shows("Start session") && phone_turn(t.h) == TURN_DOWN
+        assert t.shows("Start thread") && phone_turn(t.h) == TURN_DOWN
         t.frame()
         assert t.shows("the One App")
-        t.tap("New session")
+        t.tap("New thread")
         let (names, n) = t.offers("Workspace")
         assert names[names.len() - 1] == "New workspace" && phone_sheets(t.h) == 1
         assert phone_set_world(t.h, std.bytes.of_str("{\"host\":{\"chosen\":$n,\"choice\":${names.len() - 1}}}"))
@@ -31,7 +31,7 @@ test "sheets rise and sink, and a session that starts takes their place" {
         assert phone_turn(t.h) == TURN_DOWN
         t.frame()
         t.write("Find the receipts")
-        t.nudge("Start session")
+        t.nudge("Start thread")
         assert phone_turn(t.h) == TURN_DOWN
         t.frame()
         assert t.shows("Starting…")
@@ -49,9 +49,9 @@ test "a menu opens the sheet to rename in, and less motion opens it at once" {
         let v = std.json.Value.parse(t.url().replace(MENU_URL, "")) ?? std.json.Value.Null
         assert phone_set_world(t.h, std.bytes.of_str("{\"host\":{\"chosen\":${number_at(v, "n") ?? -1},\"choice\":0}}")) && phone_turn(t.h) == TURN_UP
         t.frame()
-        assert t.shows("Rename session")
+        assert t.shows("Rename thread")
         t.tap("Cancel")
-        assert phone_turn(t.h) == 0 && !t.shows("Rename session")
+        assert phone_turn(t.h) == 0 && !t.shows("Rename thread")
         assert phone_close(t.h)
     }
 }
@@ -64,7 +64,7 @@ test "a finger that moves down takes a sheet with it, and only a sheet" {
         let t = Host.team()
         assert !t.lowers(20.0) && !t.lowers(300.0)
         t.tap("Read me")
-        t.tap("Session settings")
+        t.tap("Thread settings")
         assert t.lowers(20.0) && t.lowers(300.0)
         // What is in it stays where it is in the sheet meanwhile.
         let was = t.top("Access")
@@ -78,29 +78,29 @@ test "a finger that moves down takes a sheet with it, and only a sheet" {
         t.send(ui.engine.EV_SCROLL, 0, -120 * 16, "")
         assert !t.lowers(200.0) && t.lowers(20.0)
         // While the finger is down the page under it shows, and letting go of it there closes the sheet without a turn.
-        assert t.world("{\"host\":{\"peek\":true}}") && t.shows("Back") && !t.shows("Archive session")
+        assert t.world("{\"host\":{\"peek\":true}}") && t.shows("Back") && !t.shows("Archive thread")
         assert phone_set_world(t.h, std.bytes.of_str("{\"host\":{\"back\":true}}")) && phone_turn(t.h) == 0
         t.frame()
-        assert t.shows("Session settings") && !t.shows("Archive session")
+        assert t.shows("Thread settings") && !t.shows("Archive thread")
         assert phone_close(t.h)
     }
 }
 
-test "a new session needs something to do" {
+test "a new thread needs something to do" {
     provide { ui.WindowHost } {
         let t = Host.team()
-        t.tap("New session")
-        assert t.disabled("Start session")
+        t.tap("New thread")
+        assert t.disabled("Start thread")
         for blank in ["", "  \n "] {
             t.write(blank)
-            assert t.disabled("Start session")
-            t.tap("Start session")
+            assert t.disabled("Start thread")
+            t.tap("Start thread")
             t.update(.Start)
             t.frame()
-            assert t.action().is_empty() && t.shows("Start session") && t.field().contains("First message")
+            assert t.action().is_empty() && t.shows("Start thread") && t.field().contains("First message")
         }
         t.write("Find the receipts")
-        assert !t.disabled("Start session")
+        assert !t.disabled("Start thread")
         assert phone_close(t.h)
     }
 }
@@ -108,7 +108,7 @@ test "a new session needs something to do" {
 test "going back from a new workspace goes on typing the first message" {
     provide { ui.WindowHost } {
         let t = Host.team()
-        t.tap("New session")
+        t.tap("New thread")
         t.write("Book the flights")
         t.takes("Workspace", "New workspace")
         assert t.shows("Create workspace") && t.draft().is_empty()
@@ -307,7 +307,7 @@ test "an agent that a device lost keeps its name" {
         let t = Host.team()
         assert t.world(TEAM.replace("\"title\":\"Read me\",\"driver\":\"claude-code\"", "\"title\":\"Read me\",\"driver\":\"opencode\""))
         t.tap("Read me")
-        t.tap("Session settings")
+        t.tap("Thread settings")
         assert t.value("Agent") == "OpenCode"
         assert phone_close(t.h)
     }

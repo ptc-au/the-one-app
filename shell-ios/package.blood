@@ -14,7 +14,7 @@ Package {
     ffi: .Some { value: Ffi { symbols: [
         "blood_ios_open", "blood_ios_close", "blood_ios_event", "blood_ios_snapshot"
         "blood_ios_set_world", "blood_ios_take_action", "blood_ios_take_url"
-        "blood_ios_field", "blood_ios_draft", "blood_ios_busy", "blood_ios_deep", "blood_ios_session"
+        "blood_ios_field", "blood_ios_draft", "blood_ios_busy", "blood_ios_deep", "blood_ios_thread"
         "blood_ios_slides", "blood_ios_lowers", "blood_ios_holds", "blood_ios_coasts", "blood_ios_turn", "blood_ios_thumb", "blood_ios_safe"
         "blood_ios_sheets", "blood_ios_alerts"
     ] } }

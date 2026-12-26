@@ -145,24 +145,24 @@ static NSUserDefaults *kept(void) { return NSUserDefaults.standardUserDefaults; 
     if (UIApplication.sharedApplication.applicationState == UIApplicationStateActive) return;
     id news = [self last][@"news"];
     if ([news isKindOfClass:NSArray.class]) for (id each in news) {
-        NSString *session = textIn(each, @"session");
-        if (!session) continue;
+        NSString *thread = textIn(each, @"thread");
+        if (!thread) continue;
         UNMutableNotificationContent *said = [[UNMutableNotificationContent alloc] init];
         said.title = textIn(each, @"title") ?: @"";
         said.body = textIn(each, @"body") ?: @"";
         said.sound = UNNotificationSound.defaultSound;
-        said.threadIdentifier = session;
-        said.userInfo = @{@"session": session};
-        // The newest word about a session takes the place of the one before.
-        UNNotificationRequest *request = [UNNotificationRequest requestWithIdentifier:session content:said trigger:nil];
+        said.threadIdentifier = thread;
+        said.userInfo = @{@"thread": thread};
+        // The newest word about a thread takes the place of the one before.
+        UNNotificationRequest *request = [UNNotificationRequest requestWithIdentifier:thread content:said trigger:nil];
         [UNUserNotificationCenter.currentNotificationCenter addNotificationRequest:request withCompletionHandler:nil];
     }
 }
 
 - (void)userNotificationCenter:(UNUserNotificationCenter *)center didReceiveNotificationResponse:(UNNotificationResponse *)response withCompletionHandler:(void (^)(void))done {
     (void)center;
-    NSString *session = textIn(response.notification.request.content.userInfo, @"session");
-    if (session && self.opened) self.opened(session); else _waiting = session;
+    NSString *thread = textIn(response.notification.request.content.userInfo, @"thread");
+    if (thread && self.opened) self.opened(thread); else _waiting = thread;
     done();
 }
 
@@ -185,7 +185,7 @@ static NSUserDefaults *kept(void) { return NSUserDefaults.standardUserDefaults; 
     [self linger];
 }
 
-/// Looks again until iOS wants the app to stop, or until no session works any more.
+/// Looks again until iOS wants the app to stop, or until no thread works any more.
 - (void)linger {
     if (_more == UIBackgroundTaskInvalid) return;
     [self fetch:_token then:^(BOOL found) {

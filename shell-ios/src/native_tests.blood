@@ -14,7 +14,7 @@ const KINDS: str = r#"{"user":{"name":"Andre"},"workspaces":[{"id":"home","name"
  {"id":"skill","workspace":"home","type":"agent-skill","name":"Deploying","url":"","toml":"[signed.payload]\ntext = \"Push first\"\n","device":"","private":false},
  {"id":"notes","workspace":"home","type":"file","name":"notes.md","url":"","toml":"blob = \"v1\"\nsize = 9\nmime = \"text/markdown\"\n","device":"","private":false},
  {"id":"photo","workspace":"home","type":"file","name":"photo.png","url":"","toml":"blob = \"v1\"\nsize = 9\nmime = \"image/png\"\n","device":"","private":false}],
-"members":[],"grants":[],"sessions":[],"widgets":[],
+"members":[],"grants":[],"threads":[],"widgets":[],
 "devices":[{"id":"linux","name":"Linux Box","os":"linux","online":true,"fingerprint":"A"},{"id":"mac","name":"MacBook Air","os":"macos","online":true,"fingerprint":"B"},{"id":"mini","name":"Mac mini","os":"macos","online":false,"fingerprint":"C"}]}"#
 
 fn Host.kinds() -> Host needs { ui.WindowHost } {
@@ -78,7 +78,7 @@ test "other Things say what matters about them in rows" {
         let t = Host.kinds()
         t.update(.Go { place: .Thing, id: "repo" })
         t.frame()
-        for s in ["Path", "/srv/app", "Remote", "git@example.com:app.git", "Branch", "main", "Device", "Linux Box", "Code repository", "New session in this repo"] { assert t.shows(s) }
+        for s in ["Path", "/srv/app", "Remote", "git@example.com:app.git", "Branch", "main", "Device", "Linux Box", "Code repository", "New thread in this repo"] { assert t.shows(s) }
         // What everything has says nothing about this one.
         for s in ["Type", "Workspace"] { assert !t.shows(s) }
         t.update(.Go { place: .Thing, id: "db" })
@@ -161,39 +161,39 @@ test "notifications are asked for with the switch and with nothing else" {
         assert t.world("{\"host\":{\"notify\":\"denied\"}}") && t.words().contains("Notifications") && !t.lit("Notifications")
         t.tap("Notifications")
         assert t.url() == "${NOTIFY_URL}on" && t.action().is_empty()
-        // A tap on one opens its session, over whatever is open.
+        // A tap on one opens its thread, over whatever is open.
         t.tap("Back")
-        t.tap("New session")
-        assert t.world("{\"host\":{\"open\":\"doc\"}}") && !t.shows("Start session") && t.shows("Session settings") && t.shows("Read me")
+        t.tap("New thread")
+        assert t.world("{\"host\":{\"open\":\"doc\"}}") && !t.shows("Start thread") && t.shows("Thread settings") && t.shows("Read me")
         assert phone_close(t.h)
     }
 }
 
-/// `alerts` read back: the badge, and each session with what is said about it.
+/// `alerts` read back: the badge, and each thread with what is said about it.
 fn told(was: str, snapshot: str) -> (i64, Vec<str>, str) {
     let out = alerts(was, snapshot)
     let v = std.json.Value.parse(out) ?? std.json.Value.Null
-    (number_at(v, "badge") ?? -1, each(v, "news", |x| "${text_at(x, "session")}: ${text_at(x, "title")}: ${text_at(x, "body")}"), out)
+    (number_at(v, "badge") ?? -1, each(v, "news", |x| "${text_at(x, "thread")}: ${text_at(x, "title")}: ${text_at(x, "body")}"), out)
 }
-fn one_session(status: str, more: str) -> str { "{\"user\":{\"name\":\"A\"},\"workspaces\":[],\"things\":[],\"members\":[],\"devices\":[],\"grants\":[],\"widgets\":[],\"sessions\":[{\"id\":\"s\",\"workspace\":\"w\",\"title\":\"Fix\",\"driver\":\"codex\",\"device\":\"d\",\"status\":\"$status\",\"messages\":[],\"subagents\":[]$more}]}" }
+fn one_thread(status: str, more: str) -> str { "{\"user\":{\"name\":\"A\"},\"workspaces\":[],\"things\":[],\"members\":[],\"devices\":[],\"grants\":[],\"widgets\":[],\"threads\":[{\"id\":\"s\",\"workspace\":\"w\",\"title\":\"Fix\",\"driver\":\"codex\",\"device\":\"d\",\"status\":\"$status\",\"messages\":[],\"subagents\":[]$more}]}" }
 fn approval(id: str) -> str { ",\"approvals\":[{\"id\":\"$id\",\"tool\":\"Bash\",\"input\":{\"command\":\"ls\"}}]" }
 
 test "a notification says what is new, once" {
     // The first look only counts.
-    let (n, news, first) = told("", one_session("needs-approval", approval("1")))
+    let (n, news, first) = told("", one_thread("needs-approval", approval("1")))
     assert n == 1 && news.is_empty()
-    let (_, news, same) = told(first, one_session("needs-approval", approval("1")))
+    let (_, news, same) = told(first, one_thread("needs-approval", approval("1")))
     assert news.is_empty() && same == first
-    // Another request of the same session is news too.
-    let (_, news, _) = told(first, one_session("needs-approval", approval("2")))
+    // Another request of the same thread is news too.
+    let (_, news, _) = told(first, one_thread("needs-approval", approval("2")))
     assert news == ["s: Fix: Needs your approval"]
-    let (n, news, busy) = told(first, one_session("running", ""))
+    let (n, news, busy) = told(first, one_thread("running", ""))
     assert n == 0 && news.is_empty()
-    assert told(busy, one_session("idle", "")).1 == ["s: Fix: Finished"]
-    assert told(busy, one_session("failed", "")).1 == ["s: Fix: Stopped with an error"]
-    assert told(busy, one_session("running", ",\"secret\":{\"id\":\"k\",\"label\":\"Key\",\"allow\":\"\"}")).1 == ["s: Fix: Needs a secret"]
-    let (_, _, rest) = told(busy, one_session("idle", ""))
-    assert told(rest, one_session("idle", "")).1.is_empty()
+    assert told(busy, one_thread("idle", "")).1 == ["s: Fix: Finished"]
+    assert told(busy, one_thread("failed", "")).1 == ["s: Fix: Stopped with an error"]
+    assert told(busy, one_thread("running", ",\"secret\":{\"id\":\"k\",\"label\":\"Key\",\"allow\":\"\"}")).1 == ["s: Fix: Needs a secret"]
+    let (_, _, rest) = told(busy, one_thread("idle", ""))
+    assert told(rest, one_thread("idle", "")).1.is_empty()
     // What can't be read changes nothing.
     assert alerts(first, "<html>").is_empty() && alerts(first, "").is_empty()
     // The number is the one of "Needs you", with the devices that wait to be let in.
@@ -234,7 +234,7 @@ test "nothing leaves the screen at the largest text" {
             let t = Host.team()
             t.send(ui.engine.EV_RESIZE, w * 16, 667 * 16, "")
             assert t.world("{\"host\":{\"text_scale\":2,\"bold\":true}}")
-            for page in ["", "Settings", "New session"] {
+            for page in ["", "Settings", "New thread"] {
                 if !page.is_empty() { t.tap(page) }
                 t.send(ui.engine.EV_RESIZE, w * 16, 667 * 16, "")
                 let p = std.hot.box_take<Phone>(t.h)
@@ -273,7 +273,7 @@ test "bold text and more contrast change what is drawn" {
 test "the first page is a form to sign in" {
     provide { ui.WindowHost } {
         let t = Host.open("")
-        for gone in ["Settings", "New session", "Devices"] { assert !t.shows(gone) }
+        for gone in ["Settings", "New thread", "Devices"] { assert !t.shows(gone) }
         // In the middle.
         for name in ["Server URL", "Sign in"] { let (x, _, w, _) = t.place(name); assert x == (390.0 - w) / 2.0 && w == 340.0 }
         assert t.disabled("Sign in")
@@ -291,7 +291,7 @@ test "the first page is a form to sign in" {
         assert t.world("{\"host\":{\"refused\":\"The server didn't take this token\"}}") && t.shows("The server didn't take this token") && !t.disabled("Sign in")
         t.tap("Sign in")
         assert t.world("{\"host\":{\"server\":\"https://100.71.215.84:8780\",\"signed_in\":true,\"link\":\"connecting\"}}") && t.world(TEAM)
-        assert t.shows("Settings") && t.shows("New session") && !t.shows("Sign in") && !t.saved().contains("tok-123")
+        assert t.shows("Settings") && t.shows("New thread") && !t.shows("Sign in") && !t.saved().contains("tok-123")
         assert phone_close(t.h)
     }
 }
@@ -317,7 +317,7 @@ test "the host knows how many sheets are open" {
         assert phone_sheets(t.h) == 0
         t.tap("Read me")
         assert phone_sheets(t.h) == 0
-        t.tap("Session settings")
+        t.tap("Thread settings")
         assert phone_sheets(t.h) == 1
         t.tap("Done")
         assert phone_sheets(t.h) == 0 && phone_sheets(0) == 0
@@ -325,10 +325,10 @@ test "the host knows how many sheets are open" {
     }
 }
 
-test "a new session shows every setting over the keyboard of the smallest iPhone" {
+test "a new thread shows every setting over the keyboard of the smallest iPhone" {
     provide { ui.WindowHost } {
         let t = Host.team()
-        t.tap("New session")
+        t.tap("New thread")
         // 667 points, less the time, what a sheet leaves of the page behind it, and the keyboard with its row of words.
         t.send(ui.engine.EV_RESIZE, 375 * 16, 387 * 16, "")
         for name in ["Agent", "Workspace", "Model", "Effort", "Access", "Device"] {

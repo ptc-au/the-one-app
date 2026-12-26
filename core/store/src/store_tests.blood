@@ -476,8 +476,45 @@ test "a database from version 1 keeps everything, and learns who connected what"
             defer Store.close(move s)
             assert [s.list_connections_from(ids[i])?[0].created_by.clone() for i in 0..4] == ["kim", UNKNOWN_PERSON, UNKNOWN_PERSON, ""]
             assert s.list_workspaces()?.len() == 1
-            assert int_at(select(mut s, "SELECT version FROM schema_version", [])?[0], 0) == 2
+            assert int_at(select(mut s, "SELECT version FROM schema_version", [])?[0], 0) == 3
             assert select(mut s, "SELECT 1 FROM auth_session_devices", [])?.is_empty()
+        }
+    }
+}
+
+test "a database from version 2 has its sessions as threads" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-store")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.path.join(tmp.path(), "data")
+        let ids: Vec<str> = []
+        let old = Store.open(dir)?
+        let made = try {
+            let w = root(mut old, "w")?.id.clone()
+            let chat = old.create_workspace(NewWorkspace { parent_id: .Some(w.clone()), name: "Chat", kind: "session", leaf: true, is_private: false })?.id.clone()
+            let config = "driver = \"codex\"\nparent_session = \"p1\"\n"
+            let written = old.create_thing(NewThing { workspace_id: chat.clone(), thing_type: "session", name: "Chat", config_toml: config.clone(), data_json: "{\"status\":\"idle\"}" }, "")?
+            let _ = old.update_thing(written.id, written.revision, config, "{\"status\":\"idle\",\"parent_session\":\"p2\"}", "")?
+            // Someone's own words and another type's settings stay as they are.
+            let note = old.create_thing(NewThing { workspace_id: w, thing_type: "note", name: "n", config_toml: "parent_session = \"mine\"\n", data_json: "{\"parent_session\":\"mine\"}" }, "")?
+            for id in [chat, written.id.clone(), note.id.clone()] { ids.push(id.clone()) }
+            script(mut old, "UPDATE schema_version SET version = 2;")?
+        }
+        Store.close(move old)
+        assert made is .Ok
+        for _ in 0..2 {
+            let s = Store.open(dir)?
+            defer Store.close(move s)
+            assert int_at(select(mut s, "SELECT version FROM schema_version", [])?[0], 0) == 3
+            assert s.get_workspace(ids[0])?.kind == "thread"
+            let t = s.get_thing(ids[1])?
+            assert t.thing_type == "thread" && t.config_toml == "driver = \"codex\"\nparent_thread = \"p1\"\n"
+            assert t.data_json == "{\"status\":\"idle\",\"parent_thread\":\"p2\"}"
+            let past = s.list_history(ids[1])?
+            assert past.len() == 2 && past.all({ h => h.config_toml == t.config_toml && !h.data_json.contains("parent_session") })
+            assert past.any({ h => h.data_json.contains("\"parent_thread\":\"p2\"") })
+            let note = s.get_thing(ids[2])?
+            assert note.config_toml == "parent_session = \"mine\"\n" && note.data_json == "{\"parent_session\":\"mine\"}"
         }
     }
 }

@@ -115,7 +115,7 @@ export default {
     // The worktree that `cwd` is in, and the folder in it, or null when `cwd` isn't in any of this repo's folders.
     async function placeOf(repo: Thing, cwd: string): Promise<{ root: string; folder: string } | null> {
       const path = trimPath(cwd);
-      if (path.split("/").includes("..")) throw new Error(`${path} has ".." in it, so its repo can't be found. Give the session the full path of its folder.`);
+      if (path.split("/").includes("..")) throw new Error(`${path} has ".." in it, so its repo can't be found. Give the thread the full path of its folder.`);
       // One worktree can be inside another, so the longest path that fits is the right one.
       const [root] = (await worktrees(repo)).map((worktree) => trimPath(worktree.path))
         .filter((root) => path === root || path.startsWith(root === "/" ? root : `${root}/`)).sort((a, b) => b.length - a.length);
@@ -137,7 +137,7 @@ export default {
       return { path, branch };
     }
 
-    // Opens a branch at `commit`. A session that comes back to a device finds the branch it left there, which only moves
+    // Opens a branch at `commit`. A thread that comes back to a device finds the branch it left there, which only moves
     // forward: if it has commits of its own, git refuses and nothing is lost.
     async function resumeWorktree(repo: Thing, branch: string, commit: string): Promise<string> {
       if (!(await git(repo, ["for-each-ref", `refs/heads/${branch}`])).trim()) return (await createWorktree(repo, branch, commit)).path;
@@ -150,11 +150,11 @@ export default {
       return path;
     }
 
-    // The repos a session can work in on a device: those it's connected to, then the others in its workspace.
-    async function reposFor(session_id: string, device: string): Promise<Thing[]> {
-      const session = await ctx.thing.get(session_id);
-      const connected = await ctx.thing.connections(session_id);
-      const nearby = await ctx.thing.list({ type_id: "repo", parent_id: session!.parent_id! });
+    // The repos a thread can work in on a device: those it's connected to, then the others in its workspace.
+    async function reposFor(thread_id: string, device: string): Promise<Thing[]> {
+      const thread = await ctx.thing.get(thread_id);
+      const connected = await ctx.thing.connections(thread_id);
+      const nearby = await ctx.thing.list({ type_id: "repo", parent_id: thread!.parent_id! });
       const repos = [...connected, ...nearby].filter((thing) => thing.type_id === "repo" && thing.config.device === device);
       return [...new Map(repos.map((repo) => [repo.id, repo])).values()];
     }
@@ -177,13 +177,13 @@ export default {
 
     const originOf = async (repo: Thing) => (await git(repo, ["remote", "get-url", "origin"])).trim();
 
-    const branchFor = (session_id: string) => `one/${session_id.replaceAll(/[^A-Za-z0-9]/g, "").slice(-12)}`;
+    const branchFor = (thread_id: string) => `one/${thread_id.replaceAll(/[^A-Za-z0-9]/g, "").slice(-12)}`;
 
-    // Moves a session's work to a checkout of the same repo on another device. Devices only share what's on the remote,
+    // Moves a thread's work to a checkout of the same repo on another device. Devices only share what's on the remote,
     // so the work has to be there first. This never commits or pushes by itself.
-    ctx.transform("session.carry", async (value) => {
+    ctx.transform("thread.carry", async (value) => {
       if (!value.cwd) return value;
-      const source = await search(await reposFor(value.session_id, value.from_device), async (repo) => {
+      const source = await search(await reposFor(value.thread_id, value.from_device), async (repo) => {
         const place = await placeOf(repo, value.cwd);
         return place && { from: repo, place };
       });
@@ -192,18 +192,18 @@ export default {
       const cwd = place.root;
 
       const origin = await originOf(from);
-      const to = await search(await reposFor(value.session_id, value.to_device), async (repo) => ((await originOf(repo)) === origin ? repo : null));
-      if (!to) throw new Error(`${from.title} isn't checked out on that device. Add a repo there with the same origin, then move this session.`);
+      const to = await search(await reposFor(value.thread_id, value.to_device), async (repo) => ((await originOf(repo)) === origin ? repo : null));
+      if (!to) throw new Error(`${from.title} isn't checked out on that device. Add a repo there with the same origin, then move this thread.`);
 
       const { files } = parseStatus(await git(from, ["status", "--porcelain=v2", "--branch", "-z"], { cwd }));
-      if (files.length) throw new Error(`This session has ${files.length} uncommitted file${files.length === 1 ? "" : "s"}. Commit and push first, then move it.`);
+      if (files.length) throw new Error(`This thread has ${files.length} uncommitted file${files.length === 1 ? "" : "s"}. Commit and push first, then move it.`);
       const unpushed = Number(await git(from, ["rev-list", "--count", "HEAD", "--not", "--remotes=origin"], { cwd }));
-      if (unpushed) throw new Error(`This session has ${unpushed} commit${unpushed === 1 ? "" : "s"} that ${unpushed === 1 ? "isn't" : "aren't"} pushed. Push first, then move it.`);
+      if (unpushed) throw new Error(`This thread has ${unpushed} commit${unpushed === 1 ? "" : "s"} that ${unpushed === 1 ? "isn't" : "aren't"} pushed. Push first, then move it.`);
       const head = (await git(from, ["rev-parse", "HEAD"], { cwd })).trim();
       await git(to, ["fetch", "origin"]);
-      // An empty or ignored folder isn't in git, so it won't be there. Then the session starts at the top.
+      // An empty or ignored folder isn't in git, so it won't be there. Then the thread starts at the top.
       const is_there = place.folder && (await git(from, ["ls-tree", "-d", head, "--", place.folder], { cwd })).includes(" tree ");
-      const root = await resumeWorktree(to, branchFor(value.session_id), head);
+      const root = await resumeWorktree(to, branchFor(value.thread_id), head);
       return { ...value, cwd: is_there ? `${trimPath(root)}/${place.folder}` : root, carried: true };
     });
 

@@ -310,7 +310,7 @@ pub fn LineProcess.let_go(move p: LineProcess) needs { std.sys.Process } {
 
 /// The environment variable that tells whose a process is. Children inherit it, also those that left their
 /// process group or lost their parent, which a signal to the group doesn't reach.
-const MARK_VAR: str = "ONE_AGENT_SESSION"
+const MARK_VAR: str = "ONE_AGENT_THREAD"
 
 /// Kills every process with one of these marks, and all they started. Call this before the agent itself is ended: macOS
 /// doesn't show the environment of its own programs, such as `sleep`, so there only their parents lead to them.

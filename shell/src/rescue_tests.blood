@@ -64,7 +64,7 @@ test "unsaved text outlives the workspace it was open in" {
     send(mut a, .Raw { thing: "skill", on: true })
     a.insert(.Toml { thing: "skill" }, "my words ")
     a.world.things.retain({ t => t.workspace != home })
-    a.world.sessions.retain({ s => s.workspace != home })
+    a.world.threads.retain({ s => s.workspace != home })
     a.world.workspaces.retain({ w => w.id != home })
     a.settle()
     let open = false
@@ -72,14 +72,14 @@ test "unsaved text outlives the workspace it was open in" {
     assert open && a.unit_ix("skill") is .Some(n) && a.units[n].typed().contains("my words")
 }
 
-/// Session s3 at work, with two messages that wait.
+/// Thread s3 at work, with two messages that wait.
 fn waiting_app() -> App {
     let a = live_app()
-    let i = session_at(a, "s3")
-    a.world.sessions[i].status = "running"
-    a.world.sessions[i].turns = [turn_of("m1")]
-    a.world.sessions[i].queued = [Waiting { id: "q1", text: "First\n\nAttached: /tmp/plan.png" }, Waiting { id: "q2", text: "Second" }]
-    send(mut a, .PickSession { id: "s3" })
+    let i = thread_at(a, "s3")
+    a.world.threads[i].status = "running"
+    a.world.threads[i].turns = [turn_of("m1")]
+    a.world.threads[i].queued = [Waiting { id: "q1", text: "First\n\nAttached: /tmp/plan.png" }, Waiting { id: "q2", text: "Second" }]
+    send(mut a, .PickThread { id: "s3" })
     a.settle()
     a.todo = []
     a
@@ -87,27 +87,27 @@ fn waiting_app() -> App {
 
 test "Stop puts what waited back in the message box" {
     let a = waiting_app()
-    a.insert(.Draft { session: "s3" }, "half written")
-    send(mut a, .Stop { session: "s3" })
-    assert sent(a).contains("session.stop")
+    a.insert(.Draft { thread: "s3" }, "half written")
+    send(mut a, .Stop { thread: "s3" })
+    assert sent(a).contains("thread.stop")
     a.returned("s3", node("{\"ok\":true,\"returned_queue\":[\"First\\n\\nAttached: /tmp/plan.png\",\"Second\"]}"))
     let c = chat_of(a, "s3")
     assert c.draft.text == "First\nSecond\nhalf written" && [f.name.clone() for f in c.files] == ["plan.png"]
-    assert a.world.sessions[session_at(a, "s3")].queued.is_empty()
+    assert a.world.threads[thread_at(a, "s3")].queued.is_empty()
     // A Core that says nothing about it: the next snapshot shows what it dropped.
     let b = waiting_app()
-    send(mut b, .Stop { session: "s3" })
-    b.answered("session.stop", "s3", "", "")
+    send(mut b, .Stop { thread: "s3" })
+    b.answered("thread.stop", "s3", "", "")
     assert chat_of(b, "s3").draft.text.is_empty()
-    let i = session_at(b, "s3")
-    b.world.sessions[i].queued = []
-    b.world.sessions[i].status = "idle"
+    let i = thread_at(b, "s3")
+    b.world.threads[i].queued = []
+    b.world.threads[i].status = "idle"
     b.settle()
     assert chat_of(b, "s3").draft.text == "First\nSecond"
     // One that didn't stop drops nothing.
     let d = waiting_app()
-    send(mut d, .Stop { session: "s3" })
-    d.answered("session.stop", "s3", "No.", "")
+    send(mut d, .Stop { thread: "s3" })
+    d.answered("thread.stop", "s3", "No.", "")
     d.settle()
     assert chat_of(d, "s3").draft.text.is_empty()
 }
@@ -116,21 +116,21 @@ test "a message that waits comes back into the box with a press" {
     let a = waiting_app()
     let block = (a.scroll_id(a.areas[a.at].focused) ?? ui.Id.none()).child("in").child("queued-q2/3").child("block")
     provide { ui.WindowHost } { host_press(mut a, block.child("queued").child("chip").child("edit")) }
-    assert sent(a).contains("session.unqueue") && sent(a).contains("q2") && chat_of(a, "s3").draft.text.is_empty()
-    a.answered("session.unqueue", "s3", "", "")
-    assert chat_of(a, "s3").draft.text == "Second" && a.world.sessions[session_at(a, "s3")].queued.len() == 1
+    assert sent(a).contains("thread.unqueue") && sent(a).contains("q2") && chat_of(a, "s3").draft.text.is_empty()
+    a.answered("thread.unqueue", "s3", "", "")
+    assert chat_of(a, "s3").draft.text == "Second" && a.world.threads[thread_at(a, "s3")].queued.len() == 1
     // Core started on it already, so it isn't sent twice.
     let b = waiting_app()
-    send(mut b, .EditQueued { session: "s3", message: "q2" })
-    b.answered("session.unqueue", "s3", "It started already.", "")
+    send(mut b, .EditQueued { thread: "s3", message: "q2" })
+    b.answered("thread.unqueue", "s3", "It started already.", "")
     assert chat_of(b, "s3").draft.text.is_empty()
 }
 
 test "Send now ends the turn, and what waited goes after it" {
     let a = waiting_app()
-    a.insert(.Draft { session: "s3" }, "Do this instead")
-    send(mut a, .SendNow { session: "s3" })
-    assert sent(a).contains("session.stop") && !sent(a).contains("session.send")
+    a.insert(.Draft { thread: "s3" }, "Do this instead")
+    send(mut a, .SendNow { thread: "s3" })
+    assert sent(a).contains("thread.stop") && !sent(a).contains("thread.send")
     a.returned("s3", node("{\"ok\":true,\"returned_queue\":[\"Second\"]}"))
     let all = sent(a)
     let first = all.find("Do this instead") ?? all.len()
@@ -138,36 +138,36 @@ test "Send now ends the turn, and what waited goes after it" {
     assert first < then && chat_of(a, "s3").files.is_empty()
 }
 
-test "sessions keep their places while the pointer is on the sidebar" {
+test "threads keep their places while the pointer is on the sidebar" {
     let a = live_app()
-    let was = [a.world.sessions[i].id.clone() for i in a.sessions_in("one")]
+    let was = [a.world.threads[i].id.clone() for i in a.threads_in("one")]
     assert was.len() > 1
     let last = was[was.len() - 1].clone()
     let _ = a.hold_rail(true)
-    let n = session_at(a, last)
-    a.world.sessions[n].updated_at = NOW + 5000
+    let n = thread_at(a, last)
+    a.world.threads[n].updated_at = NOW + 5000
     a.settle()
-    assert [a.world.sessions[i].id.clone() for i in a.sessions_in("one")] == was
+    assert [a.world.threads[i].id.clone() for i in a.threads_in("one")] == was
     // Away from it, the newest is on top again.
-    assert a.hold_rail(false) && a.world.sessions[a.sessions_in("one")[0]].id == last
+    assert a.hold_rail(false) && a.world.threads[a.threads_in("one")[0]].id == last
 }
 
 test "there is no plan mode any more, and nobody gets to do more than they could" {
     assert !MODES.to_vec().contains("plan") && mode_now("plan") == "approval-required" && mode_now("auto") == "auto"
-    let w = World.parse("{\"workspaces\":[],\"sessions\":[{\"id\":\"p\",\"mode\":\"plan\"}],\"catalog\":[{\"driver\":\"codex\",\"modes\":[\"auto\",\"plan\"]}]}")?
-    assert w.sessions[0].mode == "approval-required" && w.catalog[0].modes == ["auto"]
+    let w = World.parse("{\"workspaces\":[],\"threads\":[{\"id\":\"p\",\"mode\":\"plan\"}],\"catalog\":[{\"driver\":\"codex\",\"modes\":[\"auto\",\"plan\"]}]}")?
+    assert w.threads[0].mode == "approval-required" && w.catalog[0].modes == ["auto"]
     let a = live_app()
     for m in a.world.catalog { assert !m.modes.contains("plan") }
-    let i = session_at(a, "s3")
-    a.world.sessions[i].mode = mode_now("plan")
-    a.world.sessions[i].old_mode = true
+    let i = thread_at(a, "s3")
+    a.world.threads[i].mode = mode_now("plan")
+    a.world.threads[i].old_mode = true
     // Core only hears about it with the next message, and before that one.
-    send(mut a, .PickSession { id: "s3" })
-    assert !sent(a).contains("session.config")
-    a.insert(.Draft { session: "s3" }, "Go on")
-    send(mut a, .Send { session: "s3" })
+    send(mut a, .PickThread { id: "s3" })
+    assert !sent(a).contains("thread.set")
+    a.insert(.Draft { thread: "s3" }, "Go on")
+    send(mut a, .Send { thread: "s3" })
     let said = sent(a)
-    assert (said.find("session.config") ?? 9999) < (said.find("session.send") ?? 0) && said.contains("\"mode\":\"approval-required\"")
+    assert (said.find("thread.set") ?? 9999) < (said.find("thread.send") ?? 0) && said.contains("\"mode\":\"approval-required\"")
     // What was kept with the old mode comes back with the new one.
     a.setups = [Setup { workspace: "one", mode: "plan" }]
     let kept = a.keep()
@@ -179,21 +179,21 @@ test "there is no plan mode any more, and nobody gets to do more than they could
 
 test "what waits is under the turn that runs, and says that it is queued" {
     let a = App.start(World.parse(DEMO)?)
-    let i = session_at(a, "s5")
-    a.world.sessions[i].status = "running"
-    a.world.sessions[i].live_text = "Still at it"
-    a.world.pretend(node("{\"action\":\"session.send\",\"id\":\"s5\",\"text\":\"And then this\"}"), 5)
-    let s = a.world.sessions[i]
+    let i = thread_at(a, "s5")
+    a.world.threads[i].status = "running"
+    a.world.threads[i].live_text = "Still at it"
+    a.world.pretend(node("{\"action\":\"thread.send\",\"id\":\"s5\",\"text\":\"And then this\"}"), 5)
+    let s = a.world.threads[i]
     assert s.queued.len() == 1 && s.queued[0].text == "And then this" && !s.turns.any({ t => t.text == "And then this" })
-    let p = lay_session(s, 700.0, 1, Reading { open: [], full: [], widths: a.widths.clone() })
+    let p = lay_thread(s, 700.0, 1, Reading { open: [], full: [], widths: a.widths.clone() })
     let kinds = [b.key.clone() for b in p.blocks]
     let live = kinds.find_index({ k => k.starts_with("live") }) ?? 999
     let working = kinds.find_index({ k => k.starts_with("working") }) ?? 999
     let waits = kinds.find_index({ k => k.starts_with("queued-") }) ?? 0
     assert live < working && working < waits && waits == kinds.len() - 1
-    a.world.sessions[i].status = "idle"
-    a.world.pretend(node("{\"action\":\"session.send\",\"id\":\"s5\",\"text\":\"Now\"}"), 5)
-    assert a.world.sessions[i].turns.any({ t => t.text == "Now" })
+    a.world.threads[i].status = "idle"
+    a.world.pretend(node("{\"action\":\"thread.send\",\"id\":\"s5\",\"text\":\"Now\"}"), 5)
+    assert a.world.threads[i].turns.any({ t => t.text == "Now" })
 }
 
 test "an invite link says where it goes and with what code" {
@@ -233,7 +233,7 @@ test "a pasted invite asks for a name and an email, and signs in" {
 
 test "Ctrl+J opens the terminal, puts it away, and brings the same one back" {
     let a = live_app()
-    send(mut a, .PickSession { id: "s5" })
+    send(mut a, .PickThread { id: "s5" })
     send(mut a, .TermHere)
     assert a.terms.len() == 1 && a.areas[a.at].current() is .Some(view) && view is .Terminal { .. }
     let id = a.terms[0].id.clone()
@@ -252,20 +252,20 @@ test "files that went with a message are chips, not paths" {
     assert said == "Look at these" && [(f.name.clone(), f.path.clone(), f.id.clone()) for f in files] == [("Pasted.png", "/tmp/x/Pasted.png", ""), ("far.txt", "", "f1")]
     // Only the lines at the end count, and only ones that name a file.
     for text in ["Attached: something else", "Attached: /a.txt\nand more", "plain"] { assert take_apart(text).1.is_empty() && take_apart(text).0 == text }
-    let p = lay(Session { id: "x", workspace: "one", title: "", driver: "codex", device: "", turns: [Turn { id: "m1", role: "user", text: whole }] }, 600.0, [])
+    let p = lay(Thread { id: "x", workspace: "one", title: "", driver: "codex", device: "", turns: [Turn { id: "m1", role: "user", text: whole }] }, 600.0, [])
     assert !p.plain.contains("/tmp") && p.plain.contains("Look at these") && p.blocks[0].kind is .Bubble { files: chips, .. } && [c.name.clone() for c in chips] == ["Pasted.png", "far.txt"]
     assert p.blocks[0].kind is .Bubble { files: again, .. } && again.all({ c => c.x + c.w <= p.blocks[0].w && c.y + c.h <= p.blocks[0].h })
     // A picture on this computer is asked for once, and let go of with its chat.
     let a = live_app()
-    let i = session_at(a, "s3")
-    a.world.sessions[i].turns.push(Turn { id: "pic", role: "user", text: "Attached: /tmp/x/Pasted.png" })
-    send(mut a, .PickSession { id: "s3" })
+    let i = thread_at(a, "s3")
+    a.world.threads[i].turns.push(Turn { id: "pic", role: "user", text: "Attached: /tmp/x/Pasted.png" })
+    send(mut a, .PickThread { id: "s3" })
     a.settle()
     a.settle()
     let asked: u64 = 0
     for job in a.todo { if job is .Thumb { path } && path == "/tmp/x/Pasted.png" { asked += 1 } }
     assert asked == 1 && a.thumbs.len() == 1
-    send(mut a, .PickSession { id: "s5" })
+    send(mut a, .PickThread { id: "s5" })
     a.settle()
     assert a.thumbs.is_empty()
 }
@@ -283,12 +283,12 @@ test "a picture becomes a small square of its middle" {
 
 test "every place that was found in a chat glows, and one of them more" {
     let a = live_app()
-    send(mut a, .PickSession { id: "s3" })
-    send(mut a, .ChatFind { session: "s3", text: "trip" })
+    send(mut a, .PickThread { id: "s3" })
+    send(mut a, .ChatFind { thread: "s3", text: "trip" })
     let hits = a.found_in("s3")
     assert hits.len() == 2
     let glows: Vec<ui.Color> = []
-    for p in a.pages { if p.session == "s3" { for b in p.blocks { for n in 0..b.lines.len() { for h in 0..hits.len() {
+    for p in a.pages { if p.thread == "s3" { for b in p.blocks { for n in 0..b.lines.len() { for h in 0..hits.len() {
         if b.lines[n].picked(a.widths, hits[h].from, hits[h].to) is .None { continue }
         let first = n
         while first > 0 && b.lines[first - 1].y == b.lines[n].y { first -= 1 }
@@ -300,9 +300,9 @@ test "every place that was found in a chat glows, and one of them more" {
 
 test "a message from the search opens its chat right there" {
     let a = live_app()
-    let i = session_at(a, "s3")
-    a.world.sessions[i].turns = [Turn { id: "m$n", role: if n % 2 == 0 { "user" } else { "assistant" }, text: "The zebra number $n" } for n in 0..12u64]
-    a.world.sessions[i].status = "idle"
+    let i = thread_at(a, "s3")
+    a.world.threads[i].turns = [Turn { id: "m$n", role: if n % 2 == 0 { "user" } else { "assistant" }, text: "The zebra number $n" } for n in 0..12u64]
+    a.world.threads[i].status = "idle"
     send(mut a, .Pick { id: "one" })
     a.settle()
     send(mut a, .Search { on: true })
@@ -318,27 +318,27 @@ test "a message from the search opens its chat right there" {
     assert chat_of(a, "s3").pick is .Some(_) && a.todo.any({ x => x is .Scroll { .. } })
     // One in a row that is closed opens that row.
     let c = live_app()
-    c.world.sessions[i].turns = [Turn { id: "u", role: "user", text: "Go" }, said("early", "A hidden zebra here."), ran("t1", "ls"), ran("t2", "pwd"), said("end", "All done.")]
-    c.world.sessions[i].status = "idle"
+    c.world.threads[i].turns = [Turn { id: "u", role: "user", text: "Go" }, said("early", "A hidden zebra here."), ran("t1", "ls"), ran("t2", "pwd"), said("end", "All done.")]
+    c.world.threads[i].status = "idle"
     c.settle()
-    send(mut c, .PickMessage { session: "s3", message: "t1", words: "", query: "ls" })
+    send(mut c, .PickMessage { thread: "s3", message: "t1", words: "", query: "ls" })
     c.settle()
     assert c.jump is .None && (c.opened.len() > 0 || c.pages[0].blocks.any({ b => b.of_turn("t1") }))
     // Without the id of the message, its words say which one it is.
     let b = live_app()
-    b.world.sessions[i].turns = a.world.sessions[i].turns.clone()
-    b.world.sessions[i].status = "idle"
-    send(mut b, .PickMessage { session: "s3", message: "", words: "…zebra number 7", query: "zebra" })
+    b.world.threads[i].turns = a.world.threads[i].turns.clone()
+    b.world.threads[i].status = "idle"
+    send(mut b, .PickMessage { thread: "s3", message: "", words: "…zebra number 7", query: "zebra" })
     b.settle()
     assert chat_of(b, "s3").find_at == 7
 }
 
-test "a new session starts like the last one in its workspace" {
+test "a new thread starts like the last one in its workspace" {
     let a = live_app()
-    let i = session_at(a, "s3")
-    let s = a.world.sessions[i].clone()
-    a.world.sessions[i].cwd = "/work/x"
-    a.world.sessions[i].mode = "ask"
+    let i = thread_at(a, "s3")
+    let s = a.world.threads[i].clone()
+    a.world.threads[i].cwd = "/work/x"
+    a.world.threads[i].mode = "ask"
     a.note_setup("s3", true)
     let at = a.setup_of(s.workspace)
     assert at.driver == s.driver && at.mode == "ask" && at.cwd == "/work/x"
@@ -361,7 +361,7 @@ test "a role without the right to change things isn't offered it" {
 test "without a workspace the window says what to do" {
     let a = live_app()
     a.world.workspaces = []
-    a.world.sessions = []
+    a.world.threads = []
     a.world.things = []
     a.settle()
     let page = view_of(a).child("page").child("things")
@@ -398,25 +398,25 @@ test "letters that the Shell's fonts lack get a font of the computer" {
     assert some.len() == 1 && some[0].0 == FAR_EAST && some[0].1.contains("NotoSansCJK")
 }
 
-test "Ctrl+K finds the words inside sessions without a Core, and with one that found nothing" {
+test "Ctrl+K finds the words inside threads without a Core, and with one that found nothing" {
     let a = demo_app()
     send(mut a, .Search { on: true })
     for q in ["relay-staging", "RELAY-Staging", "token needs"] {
         send(mut a, .Query { text: q.clone() })
-        assert a.found(q)[0].title == "Fix DeviceLink grants" && a.found(q)[0].msg is .PickMessage { session, .. } && session == "s1"
+        assert a.found(q)[0].title == "Fix DeviceLink grants" && a.found(q)[0].msg is .PickMessage { thread, .. } && thread == "s1"
     }
     assert a.found("relay-staging")[0].note.contains("relay-staging")
     // A secret that is asked for, a question, a command that waits, a queued message, and what a tool did.
-    let i = session_at(a, "s3")
-    a.world.sessions[i].ask = .Some(Ask { id: "k", label: "Zebra key", allow: "api.zebra.example" })
-    a.world.sessions[i].quizzes = [Quiz { id: "q", parts: [Query { text: "Which giraffe?", options: [("Tall one", "")] }] }]
-    a.world.sessions[i].approvals = [Approval { id: "x", kind: "command", title: "Feed the lion", command: "feed --lion", detail: "" }]
-    a.world.sessions[i].queued = [Waiting { id: "w", text: "Then the walrus" }]
-    a.world.sessions[i].turns.push(Turn { id: "t9", role: "tool", kind: "tool", text: "", tool: .Some(Tool { title: "Run badger", output: "one ferret" }) })
+    let i = thread_at(a, "s3")
+    a.world.threads[i].ask = .Some(Ask { id: "k", label: "Zebra key", allow: "api.zebra.example" })
+    a.world.threads[i].quizzes = [Quiz { id: "q", parts: [Query { text: "Which giraffe?", options: [("Tall one", "")] }] }]
+    a.world.threads[i].approvals = [Approval { id: "x", kind: "command", title: "Feed the lion", command: "feed --lion", detail: "" }]
+    a.world.threads[i].queued = [Waiting { id: "w", text: "Then the walrus" }]
+    a.world.threads[i].turns.push(Turn { id: "t9", role: "tool", kind: "tool", text: "", tool: .Some(Tool { title: "Run badger", output: "one ferret" }) })
     a.settle()
     for q in ["zebra key", "api.zebra.example", "giraffe", "tall one", "feed the lion", "--lion", "walrus", "badger", "ferret"] {
         send(mut a, .Query { text: q.clone() })
-        assert a.found(q).any({ x => x.title == a.world.sessions[i].title })
+        assert a.found(q).any({ x => x.title == a.world.threads[i].title })
     }
     assert a.found("no such words here").is_empty()
     // Core's own results come first, and what only shows here is added to them.
@@ -428,7 +428,7 @@ test "Ctrl+K finds the words inside sessions without a Core, and with one that f
     b.took_search("relay-staging", 200, "{\"results\":[]}")
     assert !b.found("relay-staging").is_empty()
     b.took_search("relay-staging", 200, "{\"results\":[{\"kind\":\"message\",\"id\":\"s1\",\"title\":\"Fix DeviceLink grants\",\"snippet\":\"from Core\",\"message_id\":\"m1\"}]}")
-    assert [x.note.clone() for x in b.found("relay-staging") if x.msg is .PickMessage { session, .. } && session == "s1"] == ["from Core"]
+    assert [x.note.clone() for x in b.found("relay-staging") if x.msg is .PickMessage { thread, .. } && thread == "s1"] == ["from Core"]
 }
 
 test "a whole workspace that goes takes nothing with it that isn't saved" {
@@ -437,11 +437,11 @@ test "a whole workspace that goes takes nothing with it that isn't saved" {
         send(mut a, .EditThing { id: "agents" })
         a.insert(.Note { thing: "agents" }, "Mine. ")
         send(mut a, .EditThing { id: "builds" })
-        send(mut a, .PickSession { id: "s3" })
+        send(mut a, .PickThread { id: "s3" })
         let was = a.areas[a.at].owner.clone()
         // From an older place of the same workspace, and from the one on screen.
         send(mut a, .Pick { id: "one" })
-        if live { a.world.workspaces.retain({ w => w.id != "ptc" && w.parent != "ptc" }); let left = [w.id.clone() for w in a.world.workspaces]; a.world.things.retain({ t => left.contains(t.workspace) }); a.world.sessions.retain({ s => left.contains(s.workspace) }) } else { a.world.pretend(node("{\"action\":\"workspace.delete\",\"id\":\"ptc\"}"), NOW) }
+        if live { a.world.workspaces.retain({ w => w.id != "ptc" && w.parent != "ptc" }); let left = [w.id.clone() for w in a.world.workspaces]; a.world.things.retain({ t => left.contains(t.workspace) }); a.world.threads.retain({ s => left.contains(s.workspace) }) } else { a.world.pretend(node("{\"action\":\"workspace.delete\",\"id\":\"ptc\"}"), NOW) }
         a.settle()
         assert !was.is_empty() && a.world.workspace_ix("one") is .None
         let u = a.unit_ix("agents") ?? 99
@@ -456,7 +456,7 @@ test "a whole workspace that goes takes nothing with it that isn't saved" {
         let at = places(a, [id.child("gone"), id.child("edit")], draw_main)
         assert at[0].h > 20.0 && at[0].y + at[0].h <= at[1].y
         assert a.keep().contains("Mine. ")
-        if !live { a.world.pretend(node("{\"action\":\"session.unarchive\",\"id\":\"ptc\"}"), NOW); a.settle(); assert a.world.workspace_ix("one") is .Some(_) && !a.is_gone("agents") && a.units[a.unit_ix("agents") ?? 0].is_dirty() }
+        if !live { a.world.pretend(node("{\"action\":\"thing.restore\",\"id\":\"ptc\"}"), NOW); a.settle(); assert a.world.workspace_ix("one") is .Some(_) && !a.is_gone("agents") && a.units[a.unit_ix("agents") ?? 0].is_dirty() }
     }
 }
 
@@ -468,6 +468,6 @@ test "what is typed goes to the disk within a third of a second" {
     send(mut a, .Over { key: "x" })
     assert !a.touched
     a.wants_keys = false
-    send(mut a, .Draft { session: "s3", ev: ui.InputEvent { kind: .Text { text: "x" }, x: 0.0, y: 0.0, rect: ui.Rect { x: 0.0, y: 0.0, w: 500.0, h: 40.0 }, time_ns: 0, mods: ui.Mods {} } })
+    send(mut a, .Draft { thread: "s3", ev: ui.InputEvent { kind: .Text { text: "x" }, x: 0.0, y: 0.0, rect: ui.Rect { x: 0.0, y: 0.0, w: 500.0, h: 40.0 }, time_ns: 0, mods: ui.Mods {} } })
     assert a.touched
 }

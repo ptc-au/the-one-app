@@ -119,14 +119,14 @@ pub fn Core.need_to_change(mut c: Core, caller: one.core.world.Caller, id: str) 
 }
 
 /// The permissions an agent has on a Thing beyond its own role, because the Thing's type gives them to agents too. Only in
-/// the workspace that its session is in or below that, only what its person could do as an editor, and never on what holds
+/// the workspace that its thread is in or below that, only what its person could do as an editor, and never on what holds
 /// a secret or tells agents what to do.
 pub fn Core.agent_permissions(mut c: Core, caller: one.core.world.Caller, n: Node) -> Vec<str> needs { std.sys.Fs } fails { Fault } {
-    let .Agent { session_id, user_id } = caller else { return [] }
+    let .Agent { thread_id, user_id } = caller else { return [] }
     let shape = c.shape_of(n.type_id)
     if n.is_workspace || shape.is_signed || shape.on_device || !shape.permissions.any({ p => p.agents }) { return [] }
-    let .Some(session) = c.node(session_id)? else { return [] }
-    let .Some(home) = session.parent_id.clone() else { return [] }
+    let .Some(thread) = c.node(thread_id)? else { return [] }
+    let .Some(home) = thread.parent_id.clone() else { return [] }
     let at = try { c.store.get_workspace(n.parent_id ?? "")? } catch { _ => return [] }
     if !at.path_ids().contains(home) || c.role_on_node(caller, n.id)? == .None { return [] }
     let role = std.num.min(c.role_on_node(.User { user_id: user_id.clone() }, n.id)?, one.core.world.Role.Editor)
@@ -374,7 +374,7 @@ pub fn Core.move_to(mut c: Core, caller: one.core.world.Caller, id: str, to: str
 }
 
 /// Moves a Thing or workspace to the archive, where it can be restored from. A workspace stays while an agent is at
-/// work in it, and so does a session while its own is: nobody could stop that one any more.
+/// work in it, and so does a thread while its own is: nobody could stop that one any more.
 pub fn Core.delete(mut c: Core, caller: one.core.world.Caller, id: str) needs { Base } fails { Fault } {
     let n = c.need_to_change(caller, id)?
     if n.is_workspace { let _ = c.need(caller, id, .Admin)? }
@@ -435,7 +435,7 @@ pub fn Core.restore(mut c: Core, caller: one.core.world.Caller, id: str) needs {
     }
 }
 
-/// A workspace that holds other things, for a caller with at least `needed`. A session is a workspace too, but it has
+/// A workspace that holds other things, for a caller with at least `needed`. A thread is a workspace too, but it has
 /// actions of its own.
 pub fn Core.need_folder(mut c: Core, caller: one.core.world.Caller, id: str, needed: one.core.world.Role) -> Node needs { std.sys.Fs } fails { Fault } {
     let n = c.need(caller, id, needed)?
@@ -521,7 +521,7 @@ pub fn Core.announce(mut c: Core, caller: one.core.world.Caller, name: str, id: 
 
 /// Writes down who did what. Secrets never go in here.
 pub fn Core.audit(mut c: Core, caller: one.core.world.Caller, action: str, target: str) needs { Base } fails { Fault } {
-    let detail = if caller is .Agent { session_id, .. } { "{\"agent_session\":${quoted(session_id)}}" } else { "{}" }
+    let detail = if caller is .Agent { thread_id, .. } { "{\"agent_thread\":${quoted(thread_id)}}" } else { "{}" }
     try { c.store.audit(person_of(caller), action, target, detail)? } catch { e => fail store_fault(e) }
 }
 
@@ -547,7 +547,7 @@ priv fn caller_info(caller: one.core.world.Caller) -> one.core.plugin_host.Calle
     match caller {
         .Server => one.core.plugin_host.CallerInfo { kind: .Service },
         .User { user_id } => one.core.plugin_host.CallerInfo { kind: .User, user_id: user_id.clone() },
-        .Agent { session_id, user_id } => one.core.plugin_host.CallerInfo { kind: .Agent, user_id: user_id.clone(), session_id: session_id.clone() },
+        .Agent { thread_id, user_id } => one.core.plugin_host.CallerInfo { kind: .Agent, user_id: user_id.clone(), thread_id: thread_id.clone() },
     }
 }
 
@@ -556,6 +556,6 @@ priv fn caller_in(scope: one.core.plugin_host.Scope) -> one.core.world.Caller {
     if scope.actor == "" { return .Server }
     match scope.caller.kind {
         .User | .Service => .User { user_id: scope.actor.clone() },
-        .Agent => .Agent { session_id: scope.caller.session_id.clone(), user_id: scope.actor.clone() },
+        .Agent => .Agent { thread_id: scope.caller.thread_id.clone(), user_id: scope.actor.clone() },
     }
 }

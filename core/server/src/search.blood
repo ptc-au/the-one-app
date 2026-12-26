@@ -10,16 +10,16 @@ priv const MAX_QUERY: u64 = 200
 priv const SEARCH_MS: i64 = 1500
 /// A file larger than this is only found by its name.
 priv const MAX_SEARCHED_FILE: u64 = 1_048_576
-/// How many of a session's newest frames it looks through, and how many at once.
+/// How many of a thread's newest frames it looks through, and how many at once.
 priv const MAX_SEARCHED_FRAMES: i64 = 8000
 priv const FRAME_PAGE: i64 = 200
 /// So that one long conversation doesn't take every place.
-priv const MAX_IN_SESSION: u64 = 3
+priv const MAX_IN_THREAD: u64 = 3
 /// How much text a snippet has before and after the match.
 priv const SNIPPET_BEFORE: u64 = 40
 priv const SNIPPET_AFTER: u64 = 100
 
-/// Names come first, then what's in Things, then what was said in sessions, the newest first.
+/// Names come first, then what's in Things, then what was said in threads, the newest first.
 priv fn search(app: AppServer, who: Who, query: str, limit: str) -> http.Response needs { Base } fails { Fault } {
     let wanted = std.text.lower(query.trim())
     if wanted.is_empty() { return json_ok("{\"results\":[]}") }
@@ -32,13 +32,13 @@ priv fn search(app: AppServer, who: Who, query: str, limit: str) -> http.Respons
         let names: Map<str, str> = Map.new()
         for n in all { if n.is_workspace { names.insert(n.id.clone(), n.title.clone()) } }
         // A plain workspace isn't one of the kinds this finds.
-        [(n.clone(), names.lookup(n.parent_id ?? "") ?? "") for n in all if !n.is_workspace || c.is_session(n)]
+        [(n.clone(), names.lookup(n.parent_id ?? "") ?? "") for n in all if !n.is_workspace || c.is_thread(n)]
     })?
     let out: Vec<str> = []
     let rest: Vec<(Node, str)> = []
     for (n, workspace) in seen {
         if out.len() == most { break }
-        if snippet(n.title, wanted) is .Some(said) { out.push(found(if n.is_workspace { "session" } else { "thing" }, n, workspace, said, "")) } else if !n.is_workspace { rest.push((n.clone(), workspace.clone())) }
+        if snippet(n.title, wanted) is .Some(said) { out.push(found(if n.is_workspace { "thread" } else { "thing" }, n, workspace, said, "")) } else if !n.is_workspace { rest.push((n.clone(), workspace.clone())) }
     }
     for (n, workspace) in rest {
         if out.len() == most || now_ms() >= until { break }
@@ -49,23 +49,23 @@ priv fn search(app: AppServer, who: Who, query: str, limit: str) -> http.Respons
         if out.len() == most || now_ms() >= until { break }
         if !n.is_workspace { continue }
         let (hits, left, before, before_own) = (0u64, MAX_SEARCHED_FRAMES, i64.MAX, i64.MAX)
-        for asked in app.with_core(|mut c: Core| -> Vec<bsqlite.OutRow> { c.rows("SELECT label, allow_json FROM secret_requests WHERE session_id = ? ORDER BY created_at", [text(n.id)])? })? {
-            if hits == MAX_IN_SESSION || out.len() == most { break }
+        for asked in app.with_core(|mut c: Core| -> Vec<bsqlite.OutRow> { c.rows("SELECT label, allow_json FROM secret_requests WHERE thread_id = ? ORDER BY created_at", [text(n.id)])? })? {
+            if hits == MAX_IN_THREAD || out.len() == most { break }
             for said in [cell(asked, 0), allowed_places(cell(asked, 1))] {
                 if snippet(said, wanted) is .Some(cut) { out.push(found("message", n, workspace, cut, "")); hits += 1; break }
             }
         }
-        while hits < MAX_IN_SESSION && left > 0 && out.len() < most && now_ms() < until {
+        while hits < MAX_IN_THREAD && left > 0 && out.len() < most && now_ms() < until {
             let page = app.with_core(|mut c: Core| -> Vec<bsqlite.OutRow> {
                 // How a tool ended can be long, and its title came with its start.
                 c.rows("SELECT at, id, role, content_json FROM (
-                        SELECT seq AS at, 0 AS id, role, content_json FROM transcript WHERE session_id = ?1 AND content_json NOT LIKE '{\"type\":\"tool_end\"%'
-                        UNION ALL SELECT after_seq, id, role, content_json FROM session_messages WHERE session_id = ?1
+                        SELECT seq AS at, 0 AS id, role, content_json FROM transcript WHERE thread_id = ?1 AND content_json NOT LIKE '{\"type\":\"tool_end\"%'
+                        UNION ALL SELECT after_seq, id, role, content_json FROM thread_messages WHERE thread_id = ?1
                     ) WHERE at < ?2 OR (at = ?2 AND id < ?3) ORDER BY at DESC, id DESC LIMIT ?4",
                     [text(n.id), bsqlite.OwnedVal.Int(before), bsqlite.OwnedVal.Int(before_own), bsqlite.OwnedVal.Int(FRAME_PAGE)])?
             })?
             for r in page {
-                if hits == MAX_IN_SESSION || out.len() == most { break }
+                if hits == MAX_IN_THREAD || out.len() == most { break }
                 let content = object_of(cell(r, 3))
                 let message_id: str = if is_request(content) { "" } else if int_cell(r, 1) > 0 { "m${int_cell(r, 1)}" } else { cell(r, 0) }
                 for said in shown_texts(cell(r, 2), content) {
@@ -81,16 +81,16 @@ priv fn search(app: AppServer, who: Who, query: str, limit: str) -> http.Respons
     json_ok("{\"results\":${json_list(out)}}")
 }
 
-/// `message_id` is as in the session's `messages`, or `""` when a message isn't what was found.
+/// `message_id` is as in the thread's `messages`, or `""` when a message isn't what was found.
 priv fn found(kind: str, n: Node, workspace: str, said: str, message_id: str) -> str {
     let message = if message_id.is_empty() { "" } else { ",\"message_id\":${quoted(message_id)}" }
     "{\"kind\":${quoted(kind)},\"id\":${quoted(n.id)},\"title\":${quoted(n.title)},\"workspace\":${quoted(workspace)},\"snippet\":${quoted(said)}${message}}"
 }
 
-/// Whether an agent asked something here. That isn't one of the session's `messages`.
+/// Whether an agent asked something here. That isn't one of the thread's `messages`.
 priv fn is_request(content: std.json.Value) -> bool { ["approval_request", "question_request"].any({ t => t == text_or(content, "type", "") }) }
 
-/// The texts of a frame that people see in the session: what was said, what a tool did in a few words, and what the agent
+/// The texts of a frame that people see in the thread: what was said, what a tool did in a few words, and what the agent
 /// asked. What went in and out of a tool is left out, because that's mostly code.
 priv fn shown_texts(role: str, content: std.json.Value) -> Vec<str> {
     match text_or(content, "type", "") {

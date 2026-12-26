@@ -98,12 +98,12 @@ test "one answer moves on by itself, several wait, and the last one waits for An
     }
 }
 
-/// Starts a session with a prompt and goes back before the server made it.
+/// Starts a thread with a prompt and goes back before the server made it.
 fn Host.hurried(mut t: Host) -> str needs { ui.WindowHost } {
-    t.tap("New session")
+    t.tap("New thread")
     t.tap("What should it do?")
     t.write("Find the receipts")
-    t.tap("Start session")
+    t.tap("Start thread")
     let body = t.action()
     assert t.shows("Starting…") && t.shows("Find the receipts")
     t.tap("Back")
@@ -111,23 +111,23 @@ fn Host.hurried(mut t: Host) -> str needs { ui.WindowHost } {
     body
 }
 
-test "going back while a session starts still sends its first message" {
+test "going back while a thread starts still sends its first message" {
     provide { ui.WindowHost } {
         let t = Host.team()
         let _ = t.hurried()
         assert t.saved().contains("\"prompt\":\"Find the receipts\"")
         // Another one can be typed meanwhile, and stays.
-        t.tap("New session")
+        t.tap("New thread")
         assert t.typed("What should it do?") == ""
         t.tap("What should it do?")
         t.write("Something else")
         assert t.world("{\"host\":{\"created\":\"fresh\"}}")
         let body = t.action()
-        assert body.contains("\"action\":\"session.send\",\"id\":\"fresh\",\"text\":\"Find the receipts\"") && t.typed("What should it do?") == "Something else"
-        let made = TEAM.replace("\"sessions\":[", "\"sessions\":[{\"id\":\"fresh\",\"workspace\":\"claims\",\"title\":\"Fresh one\",\"driver\":\"claude-code\",\"device\":\"linux\",\"status\":\"idle\",\"messages\":[]},")
+        assert body.contains("\"action\":\"thread.send\",\"id\":\"fresh\",\"text\":\"Find the receipts\"") && t.typed("What should it do?") == "Something else"
+        let made = TEAM.replace("\"threads\":[", "\"threads\":[{\"id\":\"fresh\",\"workspace\":\"claims\",\"title\":\"Fresh one\",\"driver\":\"claude-code\",\"device\":\"linux\",\"status\":\"idle\",\"messages\":[]},")
         // It doesn't open by itself, because the person left.
-        assert t.world(TEAM) && t.world(made) && t.shows("Start session") && t.action().is_empty()
-        // The server never took the message, so it is in the box of that session.
+        assert t.world(TEAM) && t.world(made) && t.shows("Start thread") && t.action().is_empty()
+        // The server never took the message, so it is in the box of that thread.
         assert t.world("{\"host\":{\"notice\":\"Couldn't reach the server\",\"unknown\":true,\"failed\":$body}}")
         t.tap("Cancel")
         t.tap("Fresh one")
@@ -136,12 +136,12 @@ test "going back while a session starts still sends its first message" {
     }
 }
 
-test "a session that couldn't be made gives its prompt back, also after going back" {
+test "a thread that couldn't be made gives its prompt back, also after going back" {
     provide { ui.WindowHost } {
         let t = Host.team()
         let body = t.hurried()
-        assert t.world("{\"host\":{\"notice\":\"No\",\"failed\":$body}}") && t.shows("No") && !t.shows("Start session")
-        t.tap("New session")
+        assert t.world("{\"host\":{\"notice\":\"No\",\"failed\":$body}}") && t.shows("No") && !t.shows("Start thread")
+        t.tap("New thread")
         assert t.typed("What should it do?") == "Find the receipts"
         // Nothing waits any more, so a late answer sends nothing.
         assert t.world("{\"host\":{\"created\":\"fresh\"}}") && t.action().is_empty()
@@ -203,25 +203,25 @@ test "earlier messages come when asked for, and stay" {
         assert t.world(talk_of(104, 4, true))
         t.tap("Read me")
         t.tap("Load earlier messages")
-        assert t.url() == "${EARLIER_URL}{\"session\":\"doc\",\"before\":104,\"after\":3,\"limit\":150}"
+        assert t.url() == "${EARLIER_URL}{\"thread\":\"doc\",\"before\":104,\"after\":3,\"limit\":150}"
         assert t.shows("Loading…") && !t.shows("Load earlier messages")
         // It couldn't be had, so it can be asked for again.
-        assert t.world("{\"host\":{\"earlier\":{\"session\":\"doc\",\"before\":104,\"after\":3}}}")
+        assert t.world("{\"host\":{\"earlier\":{\"thread\":\"doc\",\"before\":104,\"after\":3}}}")
         assert t.shows("Couldn't load earlier messages") && t.shows("Load earlier messages")
         t.tap("Load earlier messages")
         t.url()
-        assert t.world("{\"host\":{\"earlier\":{\"session\":\"doc\",\"before\":104,\"after\":3,\"frames\":${frames_of(100, 6)}}}}")
+        assert t.world("{\"host\":{\"earlier\":{\"thread\":\"doc\",\"before\":104,\"after\":3,\"frames\":${frames_of(100, 6)}}}}")
         for i in 100..108 { assert t.count("Message $i") == 1 }
         // The next snapshot has only the end again. What came stays, with what is new after it.
         assert t.world(talk_of(105, 4, true))
         for i in 100..109 { assert t.count("Message $i") == 1 }
         // The rest is the start of the conversation.
         t.tap("Load earlier messages")
-        assert t.url() == "${EARLIER_URL}{\"session\":\"doc\",\"before\":4,\"after\":0,\"limit\":53}"
-        assert t.world("{\"host\":{\"earlier\":{\"session\":\"doc\",\"before\":4,\"after\":0,\"frames\":${frames_of(1, 5)}}}}")
+        assert t.url() == "${EARLIER_URL}{\"thread\":\"doc\",\"before\":4,\"after\":0,\"limit\":53}"
+        assert t.world("{\"host\":{\"earlier\":{\"thread\":\"doc\",\"before\":4,\"after\":0,\"frames\":${frames_of(1, 5)}}}}")
         assert t.shows("Message 1") && t.shows("Message 3") && !t.shows("Message 4") && !t.shows("Load earlier messages") && !t.shows("Loading…")
         // An answer nobody waits for changes nothing.
-        assert t.world("{\"host\":{\"earlier\":{\"session\":\"doc\",\"before\":4,\"after\":0,\"frames\":${frames_of(1, 3)}}}}") && t.count("Message 1") == 1
+        assert t.world("{\"host\":{\"earlier\":{\"thread\":\"doc\",\"before\":4,\"after\":0,\"frames\":${frames_of(1, 3)}}}}") && t.count("Message 1") == 1
         assert phone_close(t.h)
     }
 }
@@ -238,14 +238,14 @@ test "earlier messages leave what is being read where it is" {
         let was = t.top("Message 104")
         // Nobody had to tap for them.
         assert t.shows("Loading…") && t.url().starts_with(EARLIER_URL)
-        assert t.world("{\"host\":{\"earlier\":{\"session\":\"doc\",\"before\":104,\"after\":3,\"frames\":${frames_of(4, 100)}}}}")
+        assert t.world("{\"host\":{\"earlier\":{\"thread\":\"doc\",\"before\":104,\"after\":3,\"frames\":${frames_of(4, 100)}}}}")
         assert std.f32.abs(t.top("Message 104") - was) < 2.0
         // When they can't be had it takes a tap to ask again, so a page that is scrolled doesn't keep trying.
         for _ in 0..40 { t.send(ui.engine.EV_SCROLL, 0, 400 * 16, "") }
         t.send(EV_LIFT, 0, 0, "")
         for _ in 0..4 { t.wait(300) }
         assert t.shows("Loading…")
-        assert t.world("{\"host\":{\"earlier\":{\"session\":\"doc\",\"before\":4,\"after\":0}}}")
+        assert t.world("{\"host\":{\"earlier\":{\"thread\":\"doc\",\"before\":4,\"after\":0}}}")
         while !t.url().is_empty() { }
         t.send(ui.engine.EV_SCROLL, 0, 40 * 16, "")
         t.send(EV_LIFT, 0, 0, "")
@@ -311,7 +311,7 @@ test "a second tap never asks the server twice" {
     }
 }
 
-test "an archived session can be brought back, at once or later" {
+test "an archived thread can be brought back, at once or later" {
     provide { ui.WindowHost } {
         let t = Host.team()
         t.tap("Read me")
@@ -324,13 +324,13 @@ test "an archived session can be brought back, at once or later" {
         t.tap("Undo")
         assert t.action().is_empty() && !t.shows("Undo") && t.shows("Read me")
         // The bar goes by itself, and then the workspace still has it.
-        t.update(.Go { place: .Session, id: "doc" })
+        t.update(.Go { place: .Thread, id: "doc" })
         t.update(.Archive)
         t.frame()
         assert t.shows("Undo")
         t.wait(8100)
         assert !t.shows("Undo") && t.action() == ARCHIVE_DOC && !t.shows("Read me")
-        let gone = TEAM.replace("\"id\":\"doc\",\"workspace\":\"home\"", "\"id\":\"other\",\"workspace\":\"ptc\"").replace("\"things\":[]", "\"things\":[],\"archived_sessions\":[{\"id\":\"doc\",\"workspace\":\"home\",\"title\":\"Read me\",\"driver\":\"codex\",\"updated_at\":1}]")
+        let gone = TEAM.replace("\"id\":\"doc\",\"workspace\":\"home\"", "\"id\":\"other\",\"workspace\":\"ptc\"").replace("\"things\":[]", "\"things\":[],\"archived_threads\":[{\"id\":\"doc\",\"workspace\":\"home\",\"title\":\"Read me\",\"driver\":\"codex\",\"updated_at\":1}]")
         assert t.world(gone)
         t.tap("ptc")
         assert !t.shows("Archived (1)")
@@ -339,12 +339,12 @@ test "an archived session can be brought back, at once or later" {
         assert !t.shows("Restore 'Read me'")
         t.tap("Archived (1)")
         t.tap("Restore 'Read me'")
-        assert t.action() == "{\"action\":\"session.unarchive\",\"id\":\"doc\"}" && t.disabled("Restoring… 'Read me'")
+        assert t.action() == "{\"action\":\"thread.unarchive\",\"id\":\"doc\"}" && t.disabled("Restoring… 'Read me'")
         assert phone_close(t.h)
     }
 }
 
-test "a refused archive brings the session back, with its draft" {
+test "a refused archive brings the thread back, with its draft" {
     provide { ui.WindowHost } {
         let t = Host.team()
         t.tap("Read me")
@@ -363,7 +363,7 @@ test "a refused archive brings the session back, with its draft" {
 test "someone without a workspace can make one, and can get to their devices" {
     provide { ui.WindowHost } {
         let t = Host.open("")
-        let none = r#"{"user":{"name":"Sam"},"workspaces":[],"things":[],"members":[],"devices":[{"id":"mac","name":"MacBook Air","os":"macos","online":true,"fingerprint":"A"}],"grants":[],"sessions":[],"widgets":[]}"#
+        let none = r#"{"user":{"name":"Sam"},"workspaces":[],"things":[],"members":[],"devices":[{"id":"mac","name":"MacBook Air","os":"macos","online":true,"fingerprint":"A"}],"grants":[],"threads":[],"widgets":[]}"#
         assert t.world("{\"host\":{\"server\":\"https://one.example.com\"}}") && t.world(none) && t.shows("No workspaces yet")
         t.tap("Devices")
         assert t.shows("MacBook Air")
@@ -497,7 +497,7 @@ test "the round button is a circle in the middle of its line at every text size"
         for scale in ["0.85", "1.0", "1.2", "1.45", "2.0"] {
             let t = Host.team()
             assert t.world("{\"host\":{\"text_scale\":$scale}}")
-            t.update(.Go { place: .Session, id: "run" })
+            t.update(.Go { place: .Thread, id: "run" })
             t.frame()
             let (x, y, w, h) = t.place("Stop")
             let (_, top, _, high) = t.place("Message")

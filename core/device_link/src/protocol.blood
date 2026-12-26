@@ -82,14 +82,14 @@ pub enum WorktreeAction {
 @derive(std.Eq, std.Show, std.Json)
 pub enum DeviceCommand {
     DeviceToolCall { service: str, method: str, args_json: str },
-    SessionTurn { session_id: str, driver: str, prompt: str },
-    SessionApproval { session_id: str, request_id: str, approved: bool },
+    ThreadTurn { thread_id: str, driver: str, prompt: str },
+    ThreadApproval { thread_id: str, request_id: str, approved: bool },
     /// Answers a question an agent asked. `answers_json` maps each question's text to the label that was picked, a list
     /// of labels, or the person's own words. Empty or `null` dismisses the question.
-    SessionAnswer { session_id: str, request_id: str, answers_json: str },
-    /// Stops the turn that is running now. The session itself stays.
-    SessionInterrupt { session_id: str },
-    ScheduledPrompt { schedule_id: str, session_id: str, run_at_ms: i64, prompt: str },
+    ThreadAnswer { thread_id: str, request_id: str, answers_json: str },
+    /// Stops the turn that is running now. The thread itself stays.
+    ThreadInterrupt { thread_id: str },
+    ScheduledPrompt { schedule_id: str, thread_id: str, run_at_ms: i64, prompt: str },
     /// Installs code. `package_hash` pins exactly which code was signed for.
     InstallDeviceService { service_id: str, version: str, package_hash: str, source: str },
     /// Replaces instructions or a skill that agents on this device read. `thing_type` names which.
@@ -113,9 +113,9 @@ pub fn DeviceCommand.scope(c: DeviceCommand) -> CommandScope {
     match c {
         .DeviceToolCall { service, method, .. } => CommandScope { service: service.clone(), method: method.clone() },
         // Whoever may start a turn may also stop one, and say what its agent asks. An answer allows nothing.
-        .SessionTurn { .. } | .SessionInterrupt { .. } | .SessionAnswer { .. } => CommandScope { service: "session", method: "turn" },
-        .SessionApproval { .. } => CommandScope { service: "session", method: "approve" },
-        .ScheduledPrompt { .. } => CommandScope { service: "session", method: "schedule" },
+        .ThreadTurn { .. } | .ThreadInterrupt { .. } | .ThreadAnswer { .. } => CommandScope { service: "thread", method: "turn" },
+        .ThreadApproval { .. } => CommandScope { service: "thread", method: "approve" },
+        .ScheduledPrompt { .. } => CommandScope { service: "thread", method: "schedule" },
         .InstallDeviceService { .. } => CommandScope { service: DEVICE_ADMIN_SERVICE.clone(), method: "install_service" },
         .SyncAgentContext { .. } => CommandScope { service: DEVICE_ADMIN_SERVICE.clone(), method: "sync_agent_context" },
         .WorktreeOp { action, .. } => CommandScope {
@@ -175,10 +175,10 @@ pub enum TranscriptRole {
     System,
 }
 
-/// One entry of a session's transcript, ordered and signed by the device running the session.
+/// One entry of a thread's transcript, ordered and signed by the device running the thread.
 @derive(std.Eq, std.Show, std.Json)
 pub struct SignedTranscriptFrame {
-    pub session_id: str,
+    pub thread_id: str,
     pub seq: u64,
     pub prev_hash: str,
     pub role: TranscriptRole,
@@ -190,7 +190,7 @@ pub struct SignedTranscriptFrame {
 /// The bytes `device_sig` signs: every other field.
 pub fn SignedTranscriptFrame.signing_bytes(f: SignedTranscriptFrame) -> std.bytes.Bytes {
     signing_message(FRAME_DOMAIN, [
-        f.session_id.clone(),
+        f.thread_id.clone(),
         "${f.seq}",
         f.prev_hash.clone(),
         std.json.encode(f.role),
@@ -201,27 +201,27 @@ pub fn SignedTranscriptFrame.signing_bytes(f: SignedTranscriptFrame) -> std.byte
 
 @derive(Copy, std.Eq, std.Show)
 pub enum TranscriptError {
-    WrongSession,
+    WrongThread,
     WrongDevice,
     OutOfOrder { expected_seq: u64 },
     BrokenChain,
     BadSignature,
 }
 
-/// The end of one session's transcript. The device appends to it, and a reader follows along with
+/// The end of one thread's transcript. The device appends to it, and a reader follows along with
 /// `accept`. Store it to continue later.
 ///
 /// A server can still hold back the newest frames. Compare `next_seq` with the device to notice.
 @derive(std.Eq, std.Show, std.Json)
 pub struct TranscriptChain {
-    pub session_id: str,
+    pub thread_id: str,
     pub device_id: str,
     pub next_seq: u64,
     pub head_hash: str,
 }
 
-pub fn TranscriptChain.new(session_id: str, device_id: str) -> TranscriptChain {
-    TranscriptChain { session_id: session_id.clone(), device_id: device_id.clone(), next_seq: 0, head_hash: "" }
+pub fn TranscriptChain.new(thread_id: str, device_id: str) -> TranscriptChain {
+    TranscriptChain { thread_id: thread_id.clone(), device_id: device_id.clone(), next_seq: 0, head_hash: "" }
 }
 
 /// Signs `content_json` as the next frame.
@@ -233,7 +233,7 @@ pub fn TranscriptChain.append(
     sign: [u8] -> str,
 ) -> SignedTranscriptFrame {
     let frame = SignedTranscriptFrame {
-        session_id: t.session_id.clone(),
+        thread_id: t.thread_id.clone(),
         seq: t.next_seq,
         prev_hash: t.head_hash.clone(),
         role,
@@ -257,7 +257,7 @@ pub fn TranscriptChain.accept(
     hash: [u8] -> str,
     verify_sig: (str, [u8], str) -> bool,
 ) -> Result<(), TranscriptError> {
-    if frame.session_id != t.session_id { return .Err(.WrongSession) }
+    if frame.thread_id != t.thread_id { return .Err(.WrongThread) }
     if frame.device_id != t.device_id { return .Err(.WrongDevice) }
     if frame.seq != t.next_seq { return .Err(.OutOfOrder { expected_seq: t.next_seq }) }
     if frame.prev_hash != t.head_hash { return .Err(.BrokenChain) }

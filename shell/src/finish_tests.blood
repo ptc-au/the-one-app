@@ -1,52 +1,52 @@
-/// New sessions, the search, files, approvals, signing in, and what stays put when something else is pressed.
+/// New threads, the search, files, approvals, signing in, and what stays put when something else is pressed.
 namespace one.shell
 
-fn unused(id: str, at: u64) -> Session { Session { id: id.clone(), workspace: "one", title: "New session", driver: "claude-code", device: "linux-box", status: "idle", updated_at: at } }
+fn unused(id: str, at: u64) -> Thread { Thread { id: id.clone(), workspace: "one", title: "New thread", driver: "claude-code", device: "linux-box", status: "idle", updated_at: at } }
 
-test "Ctrl+N goes back to a session nobody used yet" {
+test "Ctrl+N goes back to a thread nobody used yet" {
     let a = live_app()
-    a.world.sessions.push(unused("n1", 5))
-    a.world.sessions.push(unused("n2", 9))
+    a.world.threads.push(unused("n1", 5))
+    a.world.threads.push(unused("n2", 9))
     a.settle()
-    for _ in 0..3 { send(mut a, .NewSession { workspace: "one", driver: "" }) }
+    for _ in 0..3 { send(mut a, .NewThread { workspace: "one", driver: "" }) }
     // The newest one, and Core isn't asked for another.
     assert a.areas[a.at].owner == "n2" && sent(a).is_empty() && a.fresh is .None
-    send(mut a, .PickSession { id: "n1" })
-    send(mut a, .NewSession { workspace: "one", driver: "" })
+    send(mut a, .PickThread { id: "n1" })
+    send(mut a, .NewThread { workspace: "one", driver: "" })
     assert a.areas[a.at].owner == "n1" && sent(a).is_empty()
     // With something else in front, its chat comes back.
     send(mut a, .Show { view: .Settings })
-    send(mut a, .NewSession { workspace: "one", driver: "" })
-    assert a.areas[a.at].current() == .Some(.Chat { session: "n1" })
+    send(mut a, .NewThread { workspace: "one", driver: "" })
+    assert a.areas[a.at].current() == .Some(.Chat { thread: "n1" })
     // Another agent that was asked for by name counts.
-    send(mut a, .NewSession { workspace: "one", driver: "codex" })
-    assert a.areas[a.at].owner == "n1" && sent(a) == "{\"action\":\"session.config\",\"id\":\"n1\",\"driver\":\"codex\"}\n"
+    send(mut a, .NewThread { workspace: "one", driver: "codex" })
+    assert a.areas[a.at].owner == "n1" && sent(a) == "{\"action\":\"thread.set\",\"id\":\"n1\",\"driver\":\"codex\"}\n"
     // One in another workspace is no use here.
     a.todo = []
-    send(mut a, .NewSession { workspace: "claims", driver: "" })
-    assert sent(a).contains("session.new") && sent(a).contains("\"id\":\"claims\"")
+    send(mut a, .NewThread { workspace: "claims", driver: "" })
+    assert sent(a).contains("thread.new") && sent(a).contains("\"id\":\"claims\"")
 }
 
-test "Ctrl+N makes a new session when every other one was used" {
-    let used: Vec<Session> = [
-        Session { title: "Plan", ..unused("x", 9) }, Session { status: "running", ..unused("x", 9) }, Session { has_earlier: true, ..unused("x", 9) }, Session { error: "no", ..unused("x", 9) }
-        Session { turns: [Turn { id: "1", role: "user", text: "hi" }], ..unused("x", 9) }, Session { queued: [Waiting { id: "q", text: "hi" }], ..unused("x", 9) }, Session { live_text: "h", ..unused("x", 9) }
+test "Ctrl+N makes a new thread when every other one was used" {
+    let used: Vec<Thread> = [
+        Thread { title: "Plan", ..unused("x", 9) }, Thread { status: "running", ..unused("x", 9) }, Thread { has_earlier: true, ..unused("x", 9) }, Thread { error: "no", ..unused("x", 9) }
+        Thread { turns: [Turn { id: "1", role: "user", text: "hi" }], ..unused("x", 9) }, Thread { queued: [Waiting { id: "q", text: "hi" }], ..unused("x", 9) }, Thread { live_text: "h", ..unused("x", 9) }
     ]
     for s in used {
         let a = live_app()
-        a.world.sessions.push(s.clone())
+        a.world.threads.push(s.clone())
         a.settle()
-        send(mut a, .NewSession { workspace: "one", driver: "" })
-        assert a.areas[a.at].owner != "x" && sent(a).contains("session.new")
+        send(mut a, .NewThread { workspace: "one", driver: "" })
+        assert a.areas[a.at].owner != "x" && sent(a).contains("thread.new")
     }
     // What is half written counts too.
     let a = live_app()
-    a.world.sessions.push(unused("x", 9))
+    a.world.threads.push(unused("x", 9))
     a.settle()
-    send(mut a, .PickSession { id: "x" })
-    a.insert(.Draft { session: "x" }, "half")
-    send(mut a, .NewSession { workspace: "one", driver: "" })
-    assert a.areas[a.at].owner != "x" && sent(a).contains("session.new")
+    send(mut a, .PickThread { id: "x" })
+    a.insert(.Draft { thread: "x" }, "half")
+    send(mut a, .NewThread { workspace: "one", driver: "" })
+    assert a.areas[a.at].owner != "x" && sent(a).contains("thread.new")
 }
 
 fn thing_of(id: str, workspace: str, kind: str, name: str, url: str = "", toml: str = "") -> Thing { Thing { id: id.clone(), workspace: workspace.clone(), kind: kind.clone(), name: name.clone(), url: url.clone(), toml: toml.clone(), rev: .Some(1), device: "", private: false } }
@@ -57,7 +57,7 @@ test "Agent Board in the search opens the board and not its workspace" {
     a.world.things.push(thing_of("ab-widget", "ab", "widget", "Agent Board"))
     a.world.things.push(thing_of("ab-data", "ab", "database", "Agent Board data"))
     a.world.things.push(thing_of("ab-app", "ab", "server-service", "Agent Board", "/s/ab-app/"))
-    a.world.sessions.push(Session { title: "Agent Board colours", ..unused("talk", 9) })
+    a.world.threads.push(Thread { title: "Agent Board colours", ..unused("talk", 9) })
     a.settle()
     let all = a.found("Agent Board")
     assert all[0].title == "Agent Board" && all[1].title == "Agent Board"
@@ -173,14 +173,14 @@ fn open_tool(id: str, command: str) -> Turn {
     Turn { id: id.clone(), role: "tool", kind: "tool", text: command.clone(), at: 1000, tool: .Some(Tool { call_id: "toolu_$id", name: "Bash", kind: "command", title: command.clone(), status: "running", input: "{\"command\":\"$command\"}" }) }
 }
 fn ask_of(id: str) -> Approval { Approval { id: id.clone(), kind: "command", title: "Run a command", command: "", detail: "", tool: "Bash" } }
-fn note_of(s: Session, card: Approval) -> str {
-    let page = lay_session(s, 600.0, 1, Reading { open: [], full: [], widths: Widths.guess(), card: .Some(card.clone()) })
+fn note_of(s: Thread, card: Approval) -> str {
+    let page = lay_thread(s, 600.0, 1, Reading { open: [], full: [], widths: Widths.guess(), card: .Some(card.clone()) })
     for b in page.blocks { if b.kind is .Fold { note, .. } { return note.clone() } }
     "no row"
 }
 
 test "the activity row names the command that the card asks for" {
-    let s = Session { id: "x", workspace: "one", title: "X", driver: "claude-code", device: "", status: "needs-approval", turns: [Turn { id: "0", role: "user", text: "Go" }, open_tool("1", "make a"), open_tool("2", "make b"), open_tool("3", "make c")] }
+    let s = Thread { id: "x", workspace: "one", title: "X", driver: "claude-code", device: "", status: "needs-approval", turns: [Turn { id: "0", role: "user", text: "Go" }, open_tool("1", "make a"), open_tool("2", "make b"), open_tool("3", "make c")] }
     for (n, want) in [("1", "make a"), ("2", "make b"), ("3", "make c")] {
         // By the call it names, by its own id, by the same input, and by the command.
         for x in [Approval { call_id: "toolu_$n", ..ask_of("a") }, ask_of("4:toolu_$n"), Approval { detail: "{\"command\":\"$want\"}", ..ask_of("a") }, Approval { command: want.clone(), ..ask_of("a") }] {
@@ -195,13 +195,13 @@ test "the activity row names the command that the card asks for" {
 
 test "the activity row moves on with the card" {
     let a = live_app()
-    let i = session_at(a, "s2")
-    a.world.sessions[i].turns = [Turn { id: "0", role: "user", text: "Go" }, open_tool("1", "make a"), open_tool("2", "make b")]
-    a.world.sessions[i].approvals = [Approval { call_id: "toolu_1", ..ask_of("a1") }, Approval { call_id: "toolu_2", ..ask_of("a2") }]
-    send(mut a, .PickSession { id: "s2" })
+    let i = thread_at(a, "s2")
+    a.world.threads[i].turns = [Turn { id: "0", role: "user", text: "Go" }, open_tool("1", "make a"), open_tool("2", "make b")]
+    a.world.threads[i].approvals = [Approval { call_id: "toolu_1", ..ask_of("a1") }, Approval { call_id: "toolu_2", ..ask_of("a2") }]
+    send(mut a, .PickThread { id: "s2" })
     assert a.pages[0].card == "a1"
     a.now += CARD_WAIT
-    send(mut a, .Approve { session: "s2", request: "a1", allow: true })
+    send(mut a, .Approve { thread: "s2", request: "a1", allow: true })
     assert a.pages.len() == 1 && a.pages[0].card == "a2"
     let note = ""
     for b in a.pages[0].blocks { if b.kind is .Fold { note: n, .. } { note = n.clone() } }
@@ -212,20 +212,20 @@ test "the button that keeps allowing says what it allows" {
     for (tool, want) in [("Bash", "Allow all Bash"), ("Edit", "Allow all Edit"), ("shell", "Allow all Shell"), ("mcp__one__gmail_send", "Allow all gmail_send"), ("", "Always allow"), ("Install the new build", "Always allow")] {
         assert always_label(Approval { tool: tool.clone(), ..ask_of("a") }) == want
     }
-    let w = try { World.parse("{\"workspaces\":[],\"sessions\":[{\"id\":\"s\",\"approvals\":[{\"id\":\"4:r\",\"tool\":\"Bash\",\"tool_id\":\"toolu_1\",\"title\":\"Run a command\"}]}]}")? } catch { Failure { .. } => World {} }
-    assert w.sessions[0].approvals[0].tool == "Bash" && w.sessions[0].approvals[0].call_id == "toolu_1"
+    let w = try { World.parse("{\"workspaces\":[],\"threads\":[{\"id\":\"s\",\"approvals\":[{\"id\":\"4:r\",\"tool\":\"Bash\",\"tool_id\":\"toolu_1\",\"title\":\"Run a command\"}]}]}")? } catch { Failure { .. } => World {} }
+    assert w.threads[0].approvals[0].tool == "Bash" && w.threads[0].approvals[0].call_id == "toolu_1"
 }
 
 test "Allow looks different until it can be pressed" {
     let a = live_app()
-    send(mut a, .PickSession { id: "s2" })
+    send(mut a, .PickThread { id: "s2" })
     assert a.is_cooling() && allow_inks(a.is_cooling()) == (FILL3, T2, EDGE)
     send(mut a, .ApproveHere { i: 2 })
     assert sent(a).is_empty()
     a.now += CARD_WAIT
     assert !a.is_cooling() && allow_inks(a.is_cooling()) == (T1, BG, FILL3)
     send(mut a, .ApproveHere { i: 2 })
-    assert sent(a).contains("session.approve")
+    assert sent(a).contains("thread.approve")
 }
 
 // --- Signing in ---
@@ -273,11 +273,11 @@ test "a token that can't be right is never sent" {
 
 test "signing out clears the window, and signing in brings the tabs and drafts back" {
     let a = live_app()
-    send(mut a, .PickSession { id: "s3" })
-    a.insert(.Draft { session: "s3" }, "half")
+    send(mut a, .PickThread { id: "s3" })
+    a.insert(.Draft { thread: "s3" }, "half")
     let world = a.world.clone()
     a.sign_off()
-    assert a.needs_token() && a.world.sessions.is_empty() && a.chats.is_empty() && place_of(a, token_field()) is .Some(_)
+    assert a.needs_token() && a.world.threads.is_empty() && a.chats.is_empty() && place_of(a, token_field()) is .Some(_)
     assert a.took_token(200, "{}")
     a.world = move world
     let text = std.mem.take(mut a.kept)
@@ -332,9 +332,9 @@ test "pressing the row of what is already open keeps the keyboard in it" {
     assert to == box
 }
 
-test "code and a terminal light up the session or workspace they are in" {
+test "code and a terminal light up the thread or workspace they are in" {
     let a = live_app()
-    send(mut a, .PickSession { id: "s1" })
+    send(mut a, .PickThread { id: "s1" })
     assert a.lit() == "s1"
     send(mut a, .TermHere)
     assert a.areas[a.at].current() is .Some(t) && t is .Terminal { .. } && a.lit() == "s1"
@@ -400,7 +400,7 @@ test "only a tab of a Thing goes without its address" {
     assert a.has_bar(0)
     // A second look at a Thing is still that Thing's.
     let b = live_app()
-    send(mut b, .PickSession { id: "s1" })
+    send(mut b, .PickThread { id: "s1" })
     send(mut b, .OpenThing { id: "builds" })
     send(mut b, .SplitHere)
     assert b.web.len() == 2 && b.web[1].thing == "builds" && b.web[1].home == b.web[0].home && !b.has_bar(1)
@@ -467,7 +467,7 @@ test "the server on the sign-in screen can be another one" {
 
 test "a notice stays inside the pane that has the focus" {
     let a = live_app()
-    send(mut a, .PickSession { id: "s1" })
+    send(mut a, .PickThread { id: "s1" })
     for view in [ViewRef.Settings, ViewRef.Devices] {
         send(mut a, .Show { view: view.clone() })
         send(mut a, .SplitHere)
@@ -485,10 +485,10 @@ test "a notice stays inside the pane that has the focus" {
 test "the model menu ticks an effort when none was picked" {
     let a = live_app()
     no_secret(mut a)
-    send(mut a, .PickSession { id: "s1" })
+    send(mut a, .PickThread { id: "s1" })
     for (effort, want) in [("", "Default"), ("high", "High")] {
-        a.world.sessions[session_at(a, "s1")].effort = effort.clone()
-        send(mut a, .OpenMenu { menu: Menu { kind: .Model, group: a.areas[a.at].focused, session: "s1" } })
+        a.world.threads[thread_at(a, "s1")].effort = effort.clone()
+        send(mut a, .OpenMenu { menu: Menu { kind: .Model, group: a.areas[a.at].focused, thread: "s1" } })
         let rows = a.menu_choices()
         let head = rows.find_index({ x => x.label == "Effort" }) ?? 0
         assert head > 0 && [x.label.clone() for x in rows[head..rows.len()].to_vec() if x.on] == [want.clone()]
@@ -506,8 +506,8 @@ fn far_edit(more: u64) -> Approval {
 
 fn far_app() -> App {
     let a = live_app()
-    a.world.sessions[session_at(a, "s2")].approvals = [far_edit(20)]
-    send(mut a, .PickSession { id: "s2" })
+    a.world.threads[thread_at(a, "s2")].approvals = [far_edit(20)]
+    send(mut a, .PickThread { id: "s2" })
     a.now += CARD_WAIT
     a
 }
@@ -531,7 +531,7 @@ test "a long change opens at what changes, and is only allowed once all of it sh
 }
 
 test "every call that waits for an answer counts as waiting" {
-    let s = Session { id: "x", workspace: "one", title: "X", driver: "claude-code", device: "", status: "needs-approval", turns: [Turn { id: "0", role: "user", text: "Go" }, open_tool("1", "make a"), open_tool("2", "make a")] }
+    let s = Thread { id: "x", workspace: "one", title: "X", driver: "claude-code", device: "", status: "needs-approval", turns: [Turn { id: "0", role: "user", text: "Go" }, open_tool("1", "make a"), open_tool("2", "make a")] }
     let same = Approval { command: "make a", ..ask_of("a") }
     let gone = Approval { call_id: "gone", ..ask_of("b") }
     let pairs: Vec<Vec<Approval>> = [[Approval { call_id: "toolu_1", ..ask_of("a") }, Approval { call_id: "toolu_2", ..ask_of("b") }], [same.clone(), Approval { id: "b", ..same.clone() }], [same.clone(), gone.clone()]]
@@ -542,8 +542,8 @@ test "every call that waits for an answer counts as waiting" {
     s.approvals = [Approval { call_id: "toolu_1", ..ask_of("a") }]
     assert title_of(s) == "Running 1 command, waiting to run 1 command"
 }
-fn title_of(s: Session) -> str {
-    for b in lay_session(s, 600.0, 1, Reading { open: [], full: [], widths: Widths.guess() }).blocks { if b.kind is .Fold { title, .. } { return title.clone() } }
+fn title_of(s: Thread) -> str {
+    for b in lay_thread(s, 600.0, 1, Reading { open: [], full: [], widths: Widths.guess() }).blocks { if b.kind is .Fold { title, .. } { return title.clone() } }
     ""
 }
 

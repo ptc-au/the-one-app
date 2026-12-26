@@ -23,16 +23,16 @@ fn keys_on(mut a: App, id: ui.Id, key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) {
 
 test "a secret can only be typed in its own field" {
     let a = live_app()
-    send(mut a, .PickSession { id: "s1" })
+    send(mut a, .PickThread { id: "s1" })
     assert a.box_id() == .Some(field_of(a)) && a.wants_keys
     // Neither typing, a paste, nor Send gets anything to the agent.
-    a.insert(.Draft { session: "s1" }, "hunter2")
+    a.insert(.Draft { thread: "s1" }, "hunter2")
     key_in(mut a, "s1", .Enter)
-    send(mut a, .Draft { session: "s1", ev: on_page(.Text { text: "hunter2" }, 0.0, ui.Mods {}) })
+    send(mut a, .Draft { thread: "s1", ev: on_page(.Text { text: "hunter2" }, 0.0, ui.Mods {}) })
     let c = a.chat_ix("s1") ?? 0
     assert a.chats[c].draft.text.is_empty()
     a.chats[c].draft = Edit.of("written before", true)
-    send(mut a, .Send { session: "s1" })
+    send(mut a, .Send { thread: "s1" })
     assert a.todo.is_empty() && a.chats[c].draft.text == "written before"
     // There is no message box to mistake for the field. Once it is over, it is back.
     assert place_of(a, in_chat(a, ["foot", "ask"])) is .Some(_) && place_of(a, in_chat(a, ["foot", "composer"])) is .None
@@ -42,9 +42,9 @@ test "a secret can only be typed in its own field" {
 
 test "a secret that is asked for later takes the keyboard" {
     let a = live_app()
-    send(mut a, .PickSession { id: "s3" })
+    send(mut a, .PickThread { id: "s3" })
     a.wants_keys = false
-    for s in mut a.world.sessions { if s.id == "s3" { s.ask = .Some(Ask { id: "k9", label: "A token", allow: "" }) } }
+    for s in mut a.world.threads { if s.id == "s3" { s.ask = .Some(Ask { id: "k9", label: "A token", allow: "" }) } }
     a.settle()
     assert a.wants_keys && a.box_id() == .Some(field_of(a))
 }
@@ -52,26 +52,26 @@ test "a secret that is asked for later takes the keyboard" {
 test "the message box answers a question, and Back changes an answer" {
     let a = quiz_app()
     let c = a.chat_ix("s2") ?? 0
-    let s = session_at(a, "s2")
+    let s = thread_at(a, "s2")
     assert a.box_id() == .Some(in_chat(a, ["foot", "composer", "say"])) && a.wants_keys
-    assert composer_hint(a.world.sessions[s], a.chats[c]) == "Or answer in your own words"
+    assert composer_hint(a.world.threads[s], a.chats[c]) == "Or answer in your own words"
     // The card has no field of its own, and the first question no way back.
     assert place_of(a, in_chat(a, ["foot", "question-q1-0", "own"])) is .None && place_of(a, in_chat(a, ["foot", "question-q1-0", "go", "back"])) is .None
-    a.insert(.Draft { session: "s2" }, "Purple")
+    a.insert(.Draft { thread: "s2" }, "Purple")
     key_in(mut a, "s2", .Enter)
     assert a.todo.is_empty() && a.chats[c].quiz.at == 1 && a.chats[c].quiz.picks[0] == ["Purple"] && a.chats[c].draft.text.is_empty()
     a.now += CARD_WAIT
     provide { ui.WindowHost } { host_press(mut a, in_chat(a, ["foot", "question-q1-1", "go", "back"])) }
     assert a.chats[c].quiz.at == 0 && a.chats[c].draft.text == "Purple"
     a.now += CARD_WAIT
-    send(mut a, .Answer { session: "s2", i: 0 })
+    send(mut a, .Answer { thread: "s2", i: 0 })
     a.now += CARD_WAIT
     // What was written stays until it is sent. More than one may be picked here, and each has a box.
     a.chats[c].draft = Edit { many: true }
     assert place_of(a, in_chat(a, ["foot", "question-q1-1", "options", "option-0", "face", "tick"])) is .Some(_)
-    send(mut a, .Answer { session: "s2", i: 1 })
+    send(mut a, .Answer { thread: "s2", i: 1 })
     key_in(mut a, "s2", .Enter)
-    assert sent(a).contains("session.answer") && !sent(a).contains("session.send")
+    assert sent(a).contains("thread.answer") && !sent(a).contains("thread.send")
 }
 
 test "instructions open with their text, whatever holds it" {
@@ -95,7 +95,7 @@ test "shortcuts in the search are never cut" {
     let a = live_app()
     send(mut a, .Search { on: true })
     let seen: u64 = 0
-    for query in ["new session", "open terminal", "open browser", "split right", "close tab", "toggle sidebar"] {
+    for query in ["new thread", "open terminal", "open browser", "split right", "close tab", "toggle sidebar"] {
         send(mut a, .Query { text: query.clone() })
         let first = a.found(query)[0]
         assert !first.keys.is_empty()
@@ -114,13 +114,13 @@ test "shortcuts in the search are never cut" {
     assert seen == 6
 }
 
-test "the search has the last used session on top, and can rename and delete" {
+test "the search has the last used thread on top, and can rename and delete" {
     let a = live_app()
-    send(mut a, .PickSession { id: "s1" })
+    send(mut a, .PickThread { id: "s1" })
     let all = a.found("")
     let last = std.u64.MAX
-    for x in all { if x.msg is .PickSession { id } { let at = a.world.sessions[session_at(a, id)].updated_at; assert at <= last; last = at } }
-    for want in ["Rename session", "Archive session", "Rename workspace", "Delete workspace"] { assert all.find_index({ x => x.title == want }) is .Some(_) }
+    for x in all { if x.msg is .PickThread { id } { let at = a.world.threads[thread_at(a, id)].updated_at; assert at <= last; last = at } }
+    for want in ["Rename thread", "Archive thread", "Rename workspace", "Delete workspace"] { assert all.find_index({ x => x.title == want }) is .Some(_) }
     // A workspace gets its new name from Core.
     send(mut a, .RenameWorkspace { id: "one" })
     assert a.naming is .Some(n) && n.name == "the One App"
@@ -149,27 +149,27 @@ test "the search has the last used session on top, and can rename and delete" {
 fn ran(id: str, title: str, status: str = "ok") -> Turn { Turn { id: id.clone(), role: "tool", kind: "tool", text: title.clone(), at: 1000, tool: .Some(Tool { name: "Bash", kind: "command", title: title.clone(), status: status.clone(), ended_at: 9000, input: title.clone(), output: "ok" }) } }
 
 test "an open turn shows its tools once" {
-    let s = Session { id: "x", workspace: "one", title: "X", driver: "codex", device: "", turns: [
+    let s = Thread { id: "x", workspace: "one", title: "X", driver: "codex", device: "", turns: [
         Turn { id: "1", role: "user", text: "Go" }, Turn { id: "2", role: "assistant", kind: "thinking", text: "Hm" }, ran("3", "ls"), ran("4", "pwd", "denied"), Turn { id: "5", role: "assistant", text: "Done" }
     ] }
     let titles: Vec<str> = []
-    let page = lay_session(s, 600.0, 1, Reading { open: ["turn:2"], full: [], widths: Widths.guess() })
+    let page = lay_thread(s, 600.0, 1, Reading { open: ["turn:2"], full: [], widths: Widths.guess() })
     for b in page.blocks { if b.kind is .Fold { title, note, .. } { titles.push(title.clone()); if title == "pwd" { assert note.is_empty() }; if title == "ls" { assert note == "8.0 s" } } }
     assert titles == ["Ran 1 command, 1 denied", "Thought", "ls", "pwd"]
 }
 
 test "Stop stays in reach while something is written" {
     let a = live_app()
-    send(mut a, .PickSession { id: "s5" })
-    a.insert(.Draft { session: "s5" }, "And then this")
+    send(mut a, .PickThread { id: "s5" })
+    a.insert(.Draft { thread: "s5" }, "And then this")
     assert place_of(a, in_chat(a, ["foot", "composer", "tools", "up"])) is .Some(_)
     send(mut a, .Hover { text: STOP_TIP, rect: ui.Rect { x: 0.0, y: 0.0, w: 32.0, h: 32.0 } })
     provide { ui.WindowHost } { host_press(mut a, in_chat(a, ["foot", "composer", "tools", "stop"])) }
-    assert a.wants_keys && sent(a) == "{\"action\":\"session.stop\",\"id\":\"s5\"}\n"
+    assert a.wants_keys && sent(a) == "{\"action\":\"thread.stop\",\"id\":\"s5\"}\n"
     // Its name goes with it.
     a.tip = STOP_TIP
     a.tip_on = true
-    for s in mut a.world.sessions { if s.id == "s5" { s.status = "idle" } }
+    for s in mut a.world.threads { if s.id == "s5" { s.status = "idle" } }
     a.settle()
     assert !a.tip_on && a.tip.is_empty() && place_of(a, in_chat(a, ["foot", "composer", "tools", "stop"])) is .None
 }
@@ -245,25 +245,25 @@ test "code breaks between words" {
 
 test "the agent menu has a heading for each choice, and no icons" {
     let a = live_app()
-    send(mut a, .PickSession { id: "s1" })
-    send(mut a, .OpenMenu { menu: Menu { kind: .Model, group: a.areas[a.at].focused, session: "s1", y: .Some(800.0), up: true } })
+    send(mut a, .PickThread { id: "s1" })
+    send(mut a, .OpenMenu { menu: Menu { kind: .Model, group: a.areas[a.at].focused, thread: "s1", y: .Some(800.0), up: true } })
     let rows = a.menu_choices()
     assert [x.label.clone() for x in rows if x.head] == ["Agent", "Model", "Effort"]
     let .Some(card) = place_of(a, ui.key("root").child("menu").child("at").child("card")) else { assert false; return }
     assert card.h <= MENU_MOST
 }
 
-test "a session can work in any folder" {
+test "a thread can work in any folder" {
     let a = live_app()
-    send(mut a, .PickSession { id: "s3" })
-    send(mut a, .OpenMenu { menu: Menu { kind: .Folder, group: a.areas[a.at].focused, session: "s3", y: .Some(800.0), up: true } })
+    send(mut a, .PickThread { id: "s3" })
+    send(mut a, .OpenMenu { menu: Menu { kind: .Folder, group: a.areas[a.at].focused, thread: "s3", y: .Some(800.0), up: true } })
     assert place_of(a, folder_field()) is .Some(_)
     send(mut a, .FolderText { text: "code" })
     keys_on(mut a, folder_field(), .Enter)
     assert a.todo.is_empty() && !a.folder_problem.is_empty()
     send(mut a, .FolderText { text: " ~/code/site " })
     keys_on(mut a, folder_field(), .Enter)
-    assert sent(a) == "{\"action\":\"session.config\",\"id\":\"s3\",\"cwd\":\"~/code/site\"}\n" && a.menu is .None
+    assert sent(a) == "{\"action\":\"thread.set\",\"id\":\"s3\",\"cwd\":\"~/code/site\"}\n" && a.menu is .None
 }
 
 test "a terminal leaves the search to the Shell, and keeps what programs use" {
@@ -336,8 +336,8 @@ test "an empty tab that Chrome starts with is not a page" {
 
 test "Undo covers no button" {
     let a = live_app()
-    send(mut a, .PickSession { id: "s1" })
-    a.undo = .Some(Undo { id: "s4", title: "A session with quite a long name", until: a.now + 5000, word: "Archived" })
+    send(mut a, .PickThread { id: "s1" })
+    a.undo = .Some(Undo { id: "s4", title: "A thread with quite a long name", until: a.now + 5000, word: "Archived" })
     let card = ui.key("root").child("undo").child("card")
     let .Some(high) = place_of(a, card) else { assert false; return }
     assert high.y == 56.0 && high.x + high.w == a.w - 12.0

@@ -39,11 +39,11 @@ fn App.use_file(mut a: App, action: str, tool: str, thing: str, input: str) {
 /// Whether the person can only read this Thing.
 pub fn App.is_locked(a: App, thing: str) -> bool { a.world.thing_ix(thing) is .Some(i) && a.world.is_read_only(a.world.things[i].workspace) }
 
-/// Whether the person's role lets them change a Thing, session or workspace, or decide who can open it.
+/// Whether the person's role lets them change a Thing, thread or workspace, or decide who can open it.
 pub fn App.may_change(a: App, id: str) -> bool {
     for m in a.world.members { if m.workspace == id && m.name == a.world.user { return !(m.role == "viewer" || m.role == "member") } }
     if a.world.thing_ix(id) is .Some(i) { return !a.world.is_read_only(a.world.things[i].workspace) }
-    if a.world.session_ix(id) is .Some(i) { return !a.world.is_read_only(a.world.sessions[i].workspace) }
+    if a.world.thread_ix(id) is .Some(i) { return !a.world.is_read_only(a.world.threads[i].workspace) }
     a.world.workspace_ix(id) is .Some(_)
 }
 

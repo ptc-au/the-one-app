@@ -119,7 +119,7 @@ pub struct DriverLaunch {
     pub env: Vec<(str, Option<str>)> = [],
 }
 
-/// What one line of output led to: events for the session, and lines to send back to the agent.
+/// What one line of output led to: events for the thread, and lines to send back to the agent.
 @derive(std.Eq, std.Show)
 pub struct DriverStep {
     pub events: Vec<DriverEvent>,
@@ -425,7 +425,7 @@ pub fn DriverParser.answer(mut d: DriverParser, request_id: str, approved: bool)
     }
 }
 
-/// The line that answers a question. `answers_json` is as in `DeviceCommand.SessionAnswer`. When it fails, the
+/// The line that answers a question. `answers_json` is as in `DeviceCommand.ThreadAnswer`. When it fails, the
 /// agent still waits.
 pub fn DriverParser.answer_question(mut d: DriverParser, request_id: str, answers_json: str) -> str fails { HostError } {
     let .Some(saved) = d.questions.lookup(request_id) else { fail .InvalidArgument { reason: "no question is waiting under that ID" } }
@@ -1654,7 +1654,7 @@ pub fn DriverRun.let_go(move r: DriverRun) needs { std.sys.Process } {
     LineProcess.let_go(move process)
 }
 
-/// Answers an `ApprovalRequest`. Only pass on an answer that came in a verified `SessionApproval`.
+/// Answers an `ApprovalRequest`. Only pass on an answer that came in a verified `ThreadApproval`.
 pub fn DriverRun.answer_approval(
     mut r: DriverRun,
     request_id: str,
@@ -1666,7 +1666,7 @@ pub fn DriverRun.answer_approval(
     r.process.send_line(reply)?
 }
 
-/// Answers a `QuestionRequest`. Only pass on an answer that came in a verified `SessionAnswer`. After an
+/// Answers a `QuestionRequest`. Only pass on an answer that came in a verified `ThreadAnswer`. After an
 /// `InvalidArgument` the agent still waits.
 pub fn DriverRun.answer_question(
     mut r: DriverRun,

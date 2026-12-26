@@ -17,8 +17,8 @@ const profileOf = (input: any, ctx: Context): string | null => input.profile ?? 
 // For people to read. Who owns a task or a post goes by `user`, which never changes.
 const nameOf = (ctx: Context) => ctx.actor.name || ctx.actor.user;
 /** Which agent is calling, or null for a person. The host says so, unlike `profile`, which a caller can make up. All
- *  agents of a person have that person's id, so it's the session that tells them apart. */
-const agentOf = (ctx: Context): string | null => ctx.actor.kind === "user" ? null : ctx.actor.session_id ?? ctx.actor.id;
+ *  agents of a person have that person's id, so it's the thread that tells them apart. */
+const agentOf = (ctx: Context): string | null => ctx.actor.kind === "user" ? null : ctx.actor.thread_id ?? ctx.actor.id;
 // PsychoScript can free a text that isn't ASCII while a function still uses it, and then shows some other text in its
 // place. A constant out here keeps it, so no function below has such a letter in its own code.
 const DOT = " \u00b7 ";

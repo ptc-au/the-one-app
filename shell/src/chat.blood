@@ -1,4 +1,4 @@
-/// One session with any provider, on any device.
+/// One thread with any provider, on any device.
 namespace one.shell
 
 /// How a tool ended, when that is worth a word: nothing for one that worked.
@@ -134,7 +134,7 @@ fn counts(mut v: ui.View<Msg>, added: u64, removed: u64) {
     if removed > 0 { code(mut v, "removed", "−$removed", BAD, 11.5) }
 }
 
-fn draw_block(mut v: ui.View<Msg>, a: App, s: Session, b: Block, top: f32, bottom: f32, pick: Option<Pick>, found: bool, hits: Vec<Hit>) {
+fn draw_block(mut v: ui.View<Msg>, a: App, s: Thread, b: Block, top: f32, bottom: f32, pick: Option<Pick>, found: bool, hits: Vec<Hit>) {
     match b.kind {
         .Words => draw_lines(mut v, a, b, top, bottom, pick, hits)
         .Bubble { files, .. } => {
@@ -198,7 +198,7 @@ fn draw_block(mut v: ui.View<Msg>, a: App, s: Session, b: Block, top: f32, botto
             counts(mut v, added, removed)
         }
         .Tail { text } => if fold_key(a.hot) == fold_key(b.key) || a.copied == b.key || v.hover_within(v.scope_id().child("tail")) { v.row("tail", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v => copy_icon(mut v, a, b.key, text, "Copy message") } }
-        .More { message } => v.row("more", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v => button(mut v, "show", "Show full output", .Plain, .Whole { session: s.id.clone(), message: message.clone() }) }
+        .More { message } => v.row("more", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v => button(mut v, "show", "Show full output", .Plain, .Whole { thread: s.id.clone(), message: message.clone() }) }
         .Alert { retry, allow, raw } => {
             let below = allow && b.w < ALLOW_BELOW
             let st = v.style(ui.Style { radius: 10.0, bg: .Some(tone(BAND)) })
@@ -207,7 +207,7 @@ fn draw_block(mut v: ui.View<Msg>, a: App, s: Session, b: Block, top: f32, botto
             draw_lines(mut v, a, b, top, bottom, pick, hits)
             v.row("end", ui.Box { w: .Fill, h: .Fill, gap: 4.0, align: if below { .End } else { .Center }, justify: .End, pad: ui.Insets.xy(8.0, if below { 8.0 } else { 0.0 }) }) { mut v =>
                 if !raw.is_empty() { copy_icon(mut v, a, b.key, raw, "Copy the whole error") }
-                if allow { button(mut v, "allow", "Allow folder", .Plain, .AllowFolder { session: s.id.clone() }) } else if retry { button(mut v, "retry", "Retry", .Plain, .Retry { session: s.id.clone() }) }
+                if allow { button(mut v, "allow", "Allow folder", .Plain, .AllowFolder { thread: s.id.clone() }) } else if retry { button(mut v, "retry", "Retry", .Plain, .Retry { thread: s.id.clone() }) }
             }
         }
         .Queued { i } => draw_queued(mut v, a, s, i, b.w, found)
@@ -215,7 +215,7 @@ fn draw_block(mut v: ui.View<Msg>, a: App, s: Session, b: Block, top: f32, botto
         .Background => v.row("background", ui.Box { w: .Fill, h: .Fill, gap: 9.0, align: .Center }) { mut v =>
             pulse(mut v, a, "live")
             say(mut v, "t", if s.active_helpers == 1 { "Background task running" } else { "${s.active_helpers} background tasks running" }, T2, 12.5)
-            quiet(mut v, "stop", "Stop", .Stop { session: s.id.clone() })
+            quiet(mut v, "stop", "Stop", .Stop { thread: s.id.clone() })
         }
         .Working => v.row("working", ui.Box { w: .Fill, h: .Fill, gap: 9.0, align: .Center }) { mut v =>
             if a.world.devices.is_empty() {
@@ -244,7 +244,7 @@ pub const QUEUED: str = "Queued"
 /// A message that waits, always under the turn that runs. It says so, or why it waits when Core knows. Pressed, or with the
 /// pencil, it goes back in the message box to be changed, and the cross forgets it.
 /// The chip is narrower than its block, so it shows by itself that a search found it.
-fn draw_queued(mut v: ui.View<Msg>, a: App, s: Session, i: u64, w: f32, found: bool) {
+fn draw_queued(mut v: ui.View<Msg>, a: App, s: Thread, i: u64, w: f32, found: bool) {
     if i >= s.queued.len() { return }
     let q = s.queued[i]
     // Without a computer, the line above it already says what it waits for.
@@ -253,7 +253,7 @@ fn draw_queued(mut v: ui.View<Msg>, a: App, s: Session, i: u64, w: f32, found: b
     let (said, files) = take_apart(q.text)
     let text = if said == ONLY_FILES && !files.is_empty() { std.text.join([f.name.clone() for f in files], ", ") } else { first_line(said) }
     let text_wide = std.num.max(std.num.min(text_w(mut v, text), std.num.min(w, 560.0) - label_w - 14.0 - 10.0 - QUEUED_END), 20.0)
-    let edit = Msg.EditQueued { session: s.id.clone(), message: q.id.clone() }
+    let edit = Msg.EditQueued { thread: s.id.clone(), message: q.id.clone() }
     v.row("queued", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
         v.stack("chip", ui.Box { w: px(14.0 + label_w + 10.0 + text_wide + QUEUED_END), h: .Fill }) { mut v =>
             let look = ui.Style { radius: 14.0, bg: .Some(chip_back(found)), hover_bg: .Some(tone(POP)) }
@@ -263,7 +263,7 @@ fn draw_queued(mut v: ui.View<Msg>, a: App, s: Session, i: u64, w: f32, found: b
             } }
             v.row("end", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 6.0, bottom: 0.0 } }) { mut v => {
                 icon_button(mut v, a, "pen", "pencil-simple", "Edit message", false, edit.clone(), 24.0)
-                icon_button(mut v, a, "x", "x", "Don't send", false, .Unqueue { session: s.id.clone(), message: q.id.clone() }, 24.0, 12.0)
+                icon_button(mut v, a, "x", "x", "Don't send", false, .Unqueue { thread: s.id.clone(), message: q.id.clone() }, 24.0, 12.0)
             } }
         }
     }
@@ -273,13 +273,13 @@ const QUEUED_END: f32 = 64.0
 
 fn chip_back(found: bool) -> ui.Color { if found { mix(BLUE, 0.2, BAND) } else { tone(BAND) } }
 
-/// A session this one started. It opens when it is one the person can see.
-fn draw_helper(mut v: ui.View<Msg>, a: App, s: Session, i: u64, w: f32) {
+/// A thread this one started. It opens when it is one the person can see.
+fn draw_helper(mut v: ui.View<Msg>, a: App, s: Thread, i: u64, w: f32) {
     let x = s.helpers[i]
     let to = ""
-    for o in a.world.sessions { if o.id == x.id || (x.id.is_empty() && o.title == x.name && o.workspace == s.workspace) { to = o.id.clone() } }
+    for o in a.world.threads { if o.id == x.id || (x.id.is_empty() && o.title == x.name && o.workspace == s.workspace) { to = o.id.clone() } }
     let look = ui.Style { radius: 10.0, bg: .Some(tone(BAND)), hover_bg: .Some(tone(POP)) }
-    press(mut v, "helper", x.name, look, ui.Box { w: .Fill, h: .Fill, gap: 9.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }, false, if to.is_empty() { .None } else { .Some(.PickSession { id: to.clone() }) }) { mut v =>
+    press(mut v, "helper", x.name, look, ui.Box { w: .Fill, h: .Fill, gap: 9.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }, false, if to.is_empty() { .None } else { .Some(.PickThread { id: to.clone() }) }) { mut v =>
         // Its name matters more than how it is doing.
         let state = if w < 190.0 { "" } else if x.status == "needs-approval" { "Needs approval" } else { capital(x.status) }
         let state_w = if state.is_empty() { 0.0 } else { text_w(mut v, state, 12.0) }
@@ -292,18 +292,18 @@ fn draw_helper(mut v: ui.View<Msg>, a: App, s: Session, i: u64, w: f32) {
     }
 }
 
-/// Core draws this, not a plugin: the value goes straight to Core and the session only learns that it exists.
-fn ask_card(mut v: ui.View<Msg>, a: App, s: Session, ask: Ask, secret: Edit, w: f32, has_keys: bool, want: str, found: bool) {
+/// Core draws this, not a plugin: the value goes straight to Core and the thread only learns that it exists.
+fn ask_card(mut v: ui.View<Msg>, a: App, s: Thread, ask: Ask, secret: Edit, w: f32, has_keys: bool, want: str, found: bool) {
     let st = v.style(ui.Style { radius: 14.0, border_w: 1.0, border: .Some(tone(RIM)), bg: .Some(tone(BAND)), pad: ui.Insets.all(14.0) })
     v.col("ask", ui.Box { style: st, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
         marked(mut v, "a", ask.label, w - 30.0, want, found, 14.0, SANS_SEMIBOLD)
         marked(mut v, "b", "${if ask.allow.is_empty() { "" } else { "Only sent to ${ask.allow}. " }}${driver_label(s.driver)} never sees it.", w - 30.0, want, found && !lower(ask.label).contains(lower(want)), 13.0, SANS, T2)
-        secret_box(mut v, "field", "Secret value", "Type or paste it here", secret, w - 30.0, has_keys, .Secret { session: s.id.clone() })
+        secret_box(mut v, "field", "Secret value", "Type or paste it here", secret, w - 30.0, has_keys, .Secret { thread: s.id.clone() })
         let both = button_w(mut v, "Save") + 8.0 + button_w(mut v, "Decline")
         let box = ui.Box { w: .Fill, h: .Hug, gap: 8.0, justify: .End }
         let go = if both <= w - 18.0 { v.open_row("go", box) } else { v.open_col("go", box) }
-        quiet(mut v, "no", "Decline", .SecretDecline { session: s.id.clone() })
-        button(mut v, "save", "Save", .Main, .SecretSave { session: s.id.clone() })
+        quiet(mut v, "no", "Decline", .SecretDecline { thread: s.id.clone() })
+        button(mut v, "save", "Save", .Main, .SecretSave { thread: s.id.clone() })
         v.end(move go)
     }
 }
@@ -363,8 +363,8 @@ pub fn App.well_id(a: App, group: u64) -> Option<ui.Id> {
     let p = a.areas[a.at].pane(group)?
     let .Some(view) = p.shown() else { return .None }
     if view is .Unit { thing } && a.opened.contains("theirs:$thing") { return .Some(id.child("change").child("what").child("in")) }
-    if view is .Chat { session } && a.world.session_ix(session) is .Some(i) && a.chat_ix(session) is .Some(c) {
-        for x in a.world.sessions[i].approvals { if !a.chats[c].answered.contains(x.id) { return .Some(id.child("chat").child("foot").child("approval-${x.id}").child("what").child("in")) } }
+    if view is .Chat { thread } && a.world.thread_ix(thread) is .Some(i) && a.chat_ix(thread) is .Some(c) {
+        for x in a.world.threads[i].approvals { if !a.chats[c].answered.contains(x.id) { return .Some(id.child("chat").child("foot").child("approval-${x.id}").child("what").child("in")) } }
     }
     .None
 }
@@ -458,14 +458,14 @@ fn card_inner(room: f32) -> f32 { std.num.min(std.num.max(room, 124.0), CHAT_W) 
 fn closed_rows(n: u64, most: f32) -> u64 { well_rows(n, std.num.clamp(most * 0.5, 100.0, 200.0)) }
 
 /// Whether an approval has lines that no pane has shown in full, so nobody can know yet what they allow.
-pub fn App.hides(a: App, session: str, request: str) -> bool {
-    let .Some(s) = a.world.session_ix(session) else { return false }
-    let .Some(n) = a.world.sessions[s].approvals.find_index({ x => x.id == request }) else { return false }
-    let x = a.world.sessions[s].approvals[n]
+pub fn App.hides(a: App, thread: str, request: str) -> bool {
+    let .Some(s) = a.world.thread_ix(thread) else { return false }
+    let .Some(n) = a.world.threads[s].approvals.find_index({ x => x.id == request }) else { return false }
+    let x = a.world.threads[s].approvals[n]
     if a.opened.contains(card_key(x)) { return false }
     let hidden = false
     for (group, view) in a.areas[a.at].visible() {
-        if !(view is .Chat { session: shown } && shown == session) { continue }
+        if !(view is .Chat { thread: shown } && shown == thread) { continue }
         let r = a.rect_of(group)
         let lines = asked_lines(a, x, card_inner(r.w)).len()
         if closed_rows(lines, card_most(r.h)) == lines { return false }
@@ -486,7 +486,7 @@ pub fn glimpse(lines: Vec<Line>, shown: u64) -> Vec<Line> {
 }
 
 /// What the agent wants to do, with everything it would run, and the two answers.
-fn approval_card(mut v: ui.View<Msg>, a: App, s: Session, x: Approval, i: u64, n: u64, w: f32, most: f32, cooling: bool, found: bool) {
+fn approval_card(mut v: ui.View<Msg>, a: App, s: Thread, x: Approval, i: u64, n: u64, w: f32, most: f32, cooling: bool, found: bool) {
     let want = if a.chat_ix(s.id) is .Some(c) { a.chats[c].find ?? "" } else { "" }
     let inner = w - 30.0
     let lines = asked_lines(a, x, inner)
@@ -529,7 +529,7 @@ pub fn allow_inks(cooling: bool) -> (u32, u32, u32) { if cooling { (FILL3, T2, E
 /// The answers to an approval, each with its key beside it. The keys give way when there is little room, and after that
 /// the buttons go below each other, in the same order. While the card is `cooling`, Allow doesn't look ready, because it isn't.
 /// While it is `locked`, some of its lines don't show, and then it can only be denied.
-fn answers(mut v: ui.View<Msg>, a: App, session: str, x: Approval, room: f32, cooling: bool, locked: bool) {
+fn answers(mut v: ui.View<Msg>, a: App, thread: str, x: Approval, room: f32, cooling: bool, locked: bool) {
     let labels = [if row.3 { always_label(x) } else { row.1.clone() } for row in ANSWERS]
     let plain: f32 = 0.0
     let full: f32 = 0.0
@@ -552,7 +552,7 @@ fn answers(mut v: ui.View<Msg>, a: App, session: str, x: Approval, room: f32, co
         // How long it counts for is what its name leaves open.
         let tip = if allow && locked { SHOW_FIRST.clone() } else if always { "Until this turn ends" } else { "" }
         let face = ui.Box { w: if beside { px(button_w(mut v, label) + hint_w) } else { .Fill }, h: px(30.0), gap: 6.0, align: .Center, justify: .Center }
-        press(mut v, key, "$label, $hint", look, face, false, if allow && locked { .None } else { .Some(.Approve { session: session.clone(), request: x.id.clone(), allow, always }) }, { mut v =>
+        press(mut v, key, "$label, $hint", look, face, false, if allow && locked { .None } else { .Some(.Approve { thread: thread.clone(), request: x.id.clone(), allow, always }) }, { mut v =>
             say(mut v, "t", label, if main { ink } else if locked && allow { EDGE } else { T2 }, 13.0, SANS_MEDIUM)
             if hints { say(mut v, "k", hint, if main { key_ink } else { EDGE }, 11.5) }
         }, .None, .None, if tip.is_empty() { .None } else { .Some((tip.clone(), a.tip == tip)) })
@@ -567,7 +567,7 @@ fn tick(mut v: ui.View<Msg>, a: App, on: bool) {
 }
 
 /// One question of an agent, with answers to pick. The message box under it takes any other answer.
-fn question_card(mut v: ui.View<Msg>, a: App, s: Session, chat: Chat, q: Quiz, w: f32, most: f32, cooling: bool) {
+fn question_card(mut v: ui.View<Msg>, a: App, s: Thread, chat: Chat, q: Quiz, w: f32, most: f32, cooling: bool) {
     let mine = chat.quiz.id == q.id
     let at = if mine { chat.quiz.at } else { 0u64 }
     let part = q.parts[at]
@@ -588,7 +588,7 @@ fn question_card(mut v: ui.View<Msg>, a: App, s: Session, chat: Chat, q: Quiz, w
                 let hint = if i < 9 && inner >= 260.0 { a.keys("Alt+${i + 1}") } else { "" }
                 let end = if hint.is_empty() { 0.0 } else { text_w(mut v, hint, 11.5) + 10.0 }
                 let look = ui.Style { radius: 8.0, bg: .Some(tone(if on { FILL2 } else { SEL })), hover_bg: .Some(tone(FILL2)) }
-                press(mut v, "option-$i", label, look, ui.Box { w: .Fill, h: px(if about.is_empty() { 34.0 } else { 50.0 }), gap: 10.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }, on, .Some(.Answer { session: s.id.clone(), i })) { mut v =>
+                press(mut v, "option-$i", label, look, ui.Box { w: .Fill, h: px(if about.is_empty() { 34.0 } else { 50.0 }), gap: 10.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }, on, .Some(.Answer { thread: s.id.clone(), i })) { mut v =>
                     if part.many { tick(mut v, a, on) }
                     v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
                         line(mut v, "a", label, inner - 70.0 - end, T1, 13.0, SANS_MEDIUM)
@@ -601,13 +601,13 @@ fn question_card(mut v: ui.View<Msg>, a: App, s: Session, chat: Chat, q: Quiz, w
         } }
         // The word Skip ends where the text above it does, so its button goes a little further.
         v.row("go", ui.Box { w: if part.many { .Fill } else { px(w - 28.0 + QUIET_PAD) }, h: .Hug, gap: 8.0 }) { mut v =>
-            if at > 0 { quiet(mut v, "back", "Back", .AnswerBack { session: s.id.clone() }) }
+            if at > 0 { quiet(mut v, "back", "Back", .AnswerBack { thread: s.id.clone() }) }
             v.space()
-            quiet(mut v, "skip", "Skip", .AnswerSkip { session: s.id.clone() })
+            quiet(mut v, "skip", "Skip", .AnswerSkip { thread: s.id.clone() })
             // One press on an answer is enough when only one can be picked.
-            if part.many { button(mut v, "next", if at + 1 < q.parts.len() { "Next" } else { "Answer" }, .Main, .AnswerNext { session: s.id.clone() }) }
+            if part.many { button(mut v, "next", if at + 1 < q.parts.len() { "Next" } else { "Answer" }, .Main, .AnswerNext { thread: s.id.clone() }) }
         }
-        for i in 0..std.num.min(part.options.len(), 9) { v.key(.Char { ch: '1' + i.to_u32() }, ui.Mods { opt: true }, .Answer { session: s.id.clone(), i }) }
+        for i in 0..std.num.min(part.options.len(), 9) { v.key(.Char { ch: '1' + i.to_u32() }, ui.Mods { opt: true }, .Answer { thread: s.id.clone(), i }) }
     }
 }
 
@@ -622,12 +622,12 @@ pub fn edit_reply(move ev: ui.InputEvent, into: Field) -> ui.Reply<Msg> {
         _ => return .Pass
     }
     match into {
-        .Secret { session } => .Send(.Secret { session: session.clone(), ev: move ev })
+        .Secret { thread } => .Send(.Secret { thread: thread.clone(), ev: move ev })
         .Token => .Send(.Token { ev: move ev })
         .Code { repo } => .Send(.Code { repo: repo.clone(), ev: move ev })
         .Toml { thing } => .Send(.Toml { thing: thing.clone(), ev: move ev })
         .Note { thing } => .Send(.Note { thing: thing.clone(), ev: move ev })
-        .Draft { session } => .Send(.Draft { session: session.clone(), ev: move ev })
+        .Draft { thread } => .Send(.Draft { thread: thread.clone(), ev: move ev })
     }
 }
 
@@ -692,26 +692,29 @@ pub fn chat_names(room: f32, wants: Vec<f32>, pad: f32 = PICK_PAD) -> Vec<f32> {
 const NAME_MIN: f32 = 40.0
 
 /// What stands above the message box when something went wrong. It has its own place, so it never covers a button.
-fn problem_bar(mut v: ui.View<Msg>, a: App, session: str, problem: str, w: f32) {
+fn problem_bar(mut v: ui.View<Msg>, a: App, thread: str, problem: str, w: f32) {
     let st = v.style(ui.Style { radius: 10.0, bg: .Some(tone(BAND)), pad: ui.Insets { left: 12.0, top: 6.0, right: 6.0, bottom: 6.0 } })
     v.row("problem", ui.Box { style: st, w: .Fill, h: .Hug, gap: 9.0, align: .Center }) { mut v =>
         icon(mut v, a, "i", "warning", 16.0, BAD)
         v.col("t", ui.Box { w: .Fill, h: .Hug }) { mut v => prose(mut v, "t", problem, w - 90.0) }
-        icon_button(mut v, a, "x", "x", "Dismiss", false, .Forgive { session: session.clone() }, 24.0, 12.0)
+        icon_button(mut v, a, "x", "x", "Dismiss", false, .Forgive { thread: thread.clone() }, 24.0, 12.0)
     }
 }
 
 /// One of the pickers under the message box. Its menu opens above it.
-fn picker(mut v: ui.View<Msg>, a: App, key: str, label: str, shown: str, name_w: f32, rgb: u32, menu: Menu, live: bool, pad: f32) {
+fn picker(mut v: ui.View<Msg>, a: App, key: str, label: str, shown: str, name_w: f32, rgb: u32, menu: Menu, live: bool, pad: f32, mark: Option<Mark> = .None) {
     let open = a.menu is .Some(m) && m.kind == menu.kind && m.group == menu.group
     let look = ui.Style { radius: 7.0, bg: if open { .Some(tone(SEL)) } else { .None }, hover_bg: .Some(tone(SEL)) }
     press(mut v, key, "$label: $shown", look, ui.Box { w: px(name_w + pad), h: px(28.0), align: .Center, pad: ui.Insets.xy(PICK_PAD / 2.0, 0.0) }, open, if live { .Some(.OpenMenu { menu: menu.clone() }) } else { .None }, { mut v =>
-        line(mut v, "t", shown, name_w, rgb)
+        if mark is .Some(m) { draw_mark(mut v, a, "mark", m); v.spacer("mark-gap", px(PICK_MARK - MARK_W), px(1.0)) }
+        line(mut v, "t", shown, name_w - (if mark is .Some(_) { PICK_MARK } else { 0.0 }), rgb)
         // There is more to choose from.
         if live && pad > PICK_PAD { v.spacer("gap", px(4.0), px(1.0)); icon(mut v, a, "more", "caret-down", 12.0, EDGE) }
     }, .None, .None, .Some((label.clone(), a.tip == label)))
 }
 const PICK_PAD: f32 = 16.0
+/// What the mark of the agent takes before its name, where there is room for one.
+const PICK_MARK: f32 = 22.0
 /// The same with an arrow after the name, where there is room for one.
 const PICK_MORE: f32 = 32.0
 /// What is between two of them.
@@ -721,15 +724,15 @@ const PICK_GAP: f32 = 2.0
 pub const STOP_TIP: str = "Stop  Esc"
 
 /// Ends the turn. It always looks the same and is always in the same place, right before Send.
-fn stop_button(mut v: ui.View<Msg>, a: App, session: str) {
+fn stop_button(mut v: ui.View<Msg>, a: App, thread: str) {
     let look = ui.Style { radius: 16.0, bg: .Some(tone(FILL2)), hover_bg: .Some(tone(FILL3)) }
-    press(mut v, "stop", "Stop", look, ui.Box { w: px(32.0), h: px(32.0), align: .Center, justify: .Center }, false, .Some(.Stop { session: session.clone() }), { mut v =>
+    press(mut v, "stop", "Stop", look, ui.Box { w: px(32.0), h: px(32.0), align: .Center, justify: .Center }, false, .Some(.Stop { thread: thread.clone() }), { mut v =>
         let square = v.style(ui.Style { radius: 2.0, bg: .Some(tone(T1)) })
         v.rect("i", ui.Box { style: square, w: px(10.0), h: px(10.0) })
     }, .None, .None, .Some((STOP_TIP.clone(), a.tip == STOP_TIP)))
 }
 
-fn composer(a: App, mut v: ui.View<Msg>, s: Session, chat: Chat, group: u64, wide: f32, r: Rect) {
+fn composer(a: App, mut v: ui.View<Msg>, s: Thread, chat: Chat, group: u64, wide: f32, r: Rect) {
     let w = wide - 24.0
     let sending = !chat.sending.is_empty()
     let asked = quiz_shows(s, chat)
@@ -756,8 +759,8 @@ fn composer(a: App, mut v: ui.View<Msg>, s: Session, chat: Chat, group: u64, wid
         v.on_input { move ev =>
             if a.covered() { return ui.Reply.Pass }
             // Tab takes the file that is picked. Otherwise it goes on to the next button.
-            if naming && ev.kind is .Key { key, .. } && key is .Tab && !ev.mods.shift { return ui.Reply.Send(Msg.Draft { session: s.id.clone(), ev: move ev }) }
-            edit_reply(move ev, .Draft { session: s.id.clone() })
+            if naming && ev.kind is .Key { key, .. } && key is .Tab && !ev.mods.shift { return ui.Reply.Send(Msg.Draft { thread: s.id.clone(), ev: move ev }) }
+            edit_reply(move ev, .Draft { thread: s.id.clone() })
         }
         v.row("tools", ui.Box { w: .Fill, h: px(32.0), gap: PICK_GAP, align: .Center }) { mut v =>
             let running = a.can_stop(s)
@@ -783,16 +786,18 @@ fn composer(a: App, mut v: ui.View<Msg>, s: Session, chat: Chat, group: u64, wid
             // The model says more than the agent it runs in, so without room for both only the model stays.
             if wants[0] + wants[1] + (pad + PICK_GAP) * 2.0 > room { let parts = a.agent_label(s).split(" · "); model = "${parts[parts.len() - 1]}$end"; wants[1] = text_w(mut v, model) }
             if wants[0] + wants[1] + (pad + PICK_GAP) * 2.0 > room && model.starts_with("Claude Code") { model = "Claude$end"; wants[1] = text_w(mut v, model) }
+            let mark: Option<Mark> = if w >= ROOMY && wants[0] + wants[1] + PICK_MARK + (pad + PICK_GAP) * 2.0 <= room { .Some(driver_mark(s.driver)) } else { .None }
+            if mark is .Some(_) { wants[1] += PICK_MARK }
             let names = chat_names(room, wants, pad)
             let x = r.x + std.num.max((r.w - wide) / 2.0, 0.0) + 19.0 + ATTACH_W
             // Above the whole box, so that a menu never covers what is written in it.
             let y = over_composer(a, chat, r).1
-            let menu = Menu { kind: .Model, group, x, y: .Some(y), up: true, session: s.id.clone() }
+            let menu = Menu { kind: .Model, group, x, y: .Some(y), up: true, thread: s.id.clone() }
             let used: f32 = 0.0
             // While a card waits, what matters is the answer.
             if !carded {
-            icon_button(mut v, a, "attach", "plus", "Attach a file", false, .Attach { session: s.id.clone() })
-            if names[1] > 0.0 { picker(mut v, a, "model", "Agent and model", model, names[1], T1, menu, true, pad); used += names[1] + pad + PICK_GAP }
+            icon_button(mut v, a, "attach", "plus", "Attach a file", false, .Attach { thread: s.id.clone() })
+            if names[1] > 0.0 { picker(mut v, a, "model", "Agent and model", model, names[1], T1, menu, true, pad, mark); used += names[1] + pad + PICK_GAP }
             picker(mut v, a, "mode", "What it may do without asking", mode_name, names[0], T2, Menu { kind: .Mode, x: x + used, ..menu.clone() }, true, pad)
             used += names[0] + pad + PICK_GAP
             if names[2] > 0.0 { picker(mut v, a, "folder", if running { "Stop the active turn before changing the folder" } else { "Project folder" }, folder, names[2], T2, Menu { kind: .Folder, x: x + used, ..menu.clone() }, !running, pad); used += names[2] + pad + PICK_GAP }
@@ -801,24 +806,24 @@ fn composer(a: App, mut v: ui.View<Msg>, s: Session, chat: Chat, group: u64, wid
             v.space()
             if now_w > 0.0 {
                 let tip = "Stop the active turn and send this"
-                press(mut v, "now", "Send now", ui.Style { radius: 16.0, bg: .Some(tone(FILL)), hover_bg: .Some(tone(FILL2)) }, ui.Box { w: px(now_w - PICK_GAP * 2.0), h: px(32.0), align: .Center, justify: .Center }, false, .Some(.SendNow { session: s.id.clone() }), { mut v => say(mut v, "t", "Send now", T1, 13.0, SANS_MEDIUM) }, .None, .None, .Some((tip.clone(), a.tip == tip)))
+                press(mut v, "now", "Send now", ui.Style { radius: 16.0, bg: .Some(tone(FILL)), hover_bg: .Some(tone(FILL2)) }, ui.Box { w: px(now_w - PICK_GAP * 2.0), h: px(32.0), align: .Center, justify: .Center }, false, .Some(.SendNow { thread: s.id.clone() }), { mut v => say(mut v, "t", "Send now", T1, 13.0, SANS_MEDIUM) }, .None, .None, .Some((tip.clone(), a.tip == tip)))
                 v.spacer("after-now", px(PICK_GAP), px(1.0))
             }
             if running { stop_button(mut v, a, s.id); v.spacer("after-stop", px(PICK_GAP), px(1.0)) }
             {
                 let up = ui.Style { radius: 16.0, bg: .Some(tone(if go { T1 } else { FILL })), hover_bg: .Some(tone(if go { 0xffffffu32 } else { FILL })) }
-                press(mut v, "up", if sending { "Sending" } else if asked { "Answer" } else { "Send" }, up, ui.Box { w: px(32.0), h: px(32.0), align: .Center, justify: .Center }, false, .Some(.Send { session: s.id.clone() })) { mut v => if sending { pulse(mut v, a, "wait", T2) } else { icon(mut v, a, "i", "arrow-up", 16.0, if go { BG } else { T2 }) } }
+                press(mut v, "up", if sending { "Sending" } else if asked { "Answer" } else { "Send" }, up, ui.Box { w: px(32.0), h: px(32.0), align: .Center, justify: .Center }, false, .Some(.Send { thread: s.id.clone() })) { mut v => if sending { pulse(mut v, a, "wait", T2) } else { icon(mut v, a, "i", "arrow-up", 16.0, if go { BG } else { T2 }) } }
             }
         }
     }
 }
 
 /// In place of the message box, for someone who can only look.
-fn read_only(mut v: ui.View<Msg>, a: App, s: Session, w: f32) {
+fn read_only(mut v: ui.View<Msg>, a: App, s: Thread, w: f32) {
     let st = v.style(ui.Style { radius: 14.0, border_w: 1.0, border: .Some(tone(RIM)), pad: ui.Insets.xy(14.0, 12.0) })
     v.col("read-only", ui.Box { style: st, w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
         say(mut v, "t", "Read only", T1, 13.0, SANS_MEDIUM)
-        prose(mut v, "why", "You can follow this session. Only its editors can send messages${if needs_you(s) { " and answer what it asks" } else { "" }}.", w - 30.0, 13.0, SANS, T2)
+        prose(mut v, "why", "You can follow this thread. Only its editors can send messages${if needs_you(s) { " and answer what it asks" } else { "" }}.", w - 30.0, 13.0, SANS, T2)
     }
 }
 
@@ -836,7 +841,7 @@ pub fn over_composer(a: App, chat: Chat, r: Rect) -> (f32, f32, f32) {
 }
 
 /// What the message box is for right now.
-pub fn composer_hint(s: Session, chat: Chat) -> str {
+pub fn composer_hint(s: Thread, chat: Chat) -> str {
     if open_quiz(s, chat) is .Some(q) && quiz_shows(s, chat) { return if q.parts[if chat.quiz.id == q.id { chat.quiz.at } else { 0u64 }].options.is_empty() { "Type your answer" } else { "Or answer in your own words" } }
     if s.is_running() { "Add to the queue" } else { "Message ${driver_label(s.driver)}" }
 }
@@ -844,7 +849,7 @@ pub fn composer_hint(s: Session, chat: Chat) -> str {
 /// What to do first when there is no computer.
 pub const CONNECT: str = "Connect a computer to run agents"
 
-/// What an empty session shows.
+/// What an empty thread shows.
 fn welcome(mut v: ui.View<Msg>, a: App, w: f32) {
     v.col("welcome", ui.Box { w: .Fill, h: .Fill, gap: 12.0, align: .Center, justify: .Center }) { mut v =>
         say(mut v, "t", "What are we working on?", T1, if w >= 300.0 { 20.0 } else { 15.0 }, if w >= 300.0 { DISPLAY } else { SANS_SEMIBOLD })
@@ -880,10 +885,10 @@ pub fn App.scroll_at(a: App, id: ui.Id) -> Option<Scrolled> { for x in a.scrolls
 const SPARE: f32 = 700.0
 const CHAT_PAD: f32 = 18.0
 
-pub fn draw_chat(a: App, mut v: ui.View<Msg>, session: str, group: u64, r: Rect) {
-    let .Some(i) = a.world.session_ix(session) else { return }
-    let .Some(c) = a.chat_ix(session) else { return }
-    let s = a.world.sessions[i]
+pub fn draw_chat(a: App, mut v: ui.View<Msg>, thread: str, group: u64, r: Rect) {
+    let .Some(i) = a.world.thread_ix(thread) else { return }
+    let .Some(c) = a.chat_ix(thread) else { return }
+    let s = a.world.threads[i]
     let chat = a.chats[c]
     let wide = std.num.min(std.num.max(r.w, 124.0), CHAT_W)
     // What is left inside the padding: never so little that words can't be read.
@@ -893,7 +898,7 @@ pub fn draw_chat(a: App, mut v: ui.View<Msg>, session: str, group: u64, r: Rect)
     v.col("chat", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
         if chat.find is .Some(text) && a.holds_find(group) { chat_find(a, mut v, s.id, text, chat.find_at) }
         v.stack("mid", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            let .Some(n) = a.page(session, w) else { return }
+            let .Some(n) = a.page(thread, w) else { return }
             let page = a.pages[n]
             if page.blocks.is_empty() && s.ask is .None { welcome(mut v, a, w); return }
             // It opens at its end, before the window has said how far it is scrolled.
@@ -906,12 +911,12 @@ pub fn draw_chat(a: App, mut v: ui.View<Msg>, session: str, group: u64, r: Rect)
                 v.on_input { move ev => match ev.kind {
                     .Move if !picking => { let on = block_under(page, ev.y); if on == a.hot { ui.Reply.Pass } else { ui.Reply.Send(Msg.Over { key: on }) } }
                     .Leave => if a.hot.is_empty() { ui.Reply.Pass } else { ui.Reply.Send(Msg.Over { key: "" }) }
-                    .Down { button, .. } => if button == .Left { ui.Reply.Send(Msg.Read { session: s.id.clone(), ev: move ev }) } else if button == .Right && !a.message_rows(s.id, block_under(page, ev.y)).is_empty() {
-                        ui.Reply.Send(Msg.OpenMenu { menu: Menu { kind: .Message, group, x: ev.rect.x + ev.x, y: .Some(ev.rect.y + ev.y), session: s.id.clone(), about: block_under(page, ev.y) } })
+                    .Down { button, .. } => if button == .Left { ui.Reply.Send(Msg.Read { thread: s.id.clone(), ev: move ev }) } else if button == .Right && !a.message_rows(s.id, block_under(page, ev.y)).is_empty() {
+                        ui.Reply.Send(Msg.OpenMenu { menu: Menu { kind: .Message, group, x: ev.rect.x + ev.x, y: .Some(ev.rect.y + ev.y), thread: s.id.clone(), about: block_under(page, ev.y) } })
                     } else { ui.Reply.Pass }
-                    .Move | .Up { .. } | .Cancel => if picking { ui.Reply.Send(Msg.Read { session: s.id.clone(), ev: move ev }) } else { ui.Reply.Pass }
-                    .Text { .. } => ui.Reply.Send(Msg.Read { session: s.id.clone(), ev: move ev })
-                    .Key { key, .. } => if key is .End || (key is .Char { ch } && (ch == 'c' || ch == 'C' || ch == 'a') && (ev.mods.cmd || ev.mods.ctrl)) { ui.Reply.Send(Msg.Read { session: s.id.clone(), ev: move ev }) } else { ui.Reply.Pass }
+                    .Move | .Up { .. } | .Cancel => if picking { ui.Reply.Send(Msg.Read { thread: s.id.clone(), ev: move ev }) } else { ui.Reply.Pass }
+                    .Text { .. } => ui.Reply.Send(Msg.Read { thread: s.id.clone(), ev: move ev })
+                    .Key { key, .. } => if key is .End || (key is .Char { ch } && (ch == 'c' || ch == 'C' || ch == 'a') && (ev.mods.cmd || ev.mods.ctrl)) { ui.Reply.Send(Msg.Read { thread: s.id.clone(), ev: move ev }) } else { ui.Reply.Pass }
                     _ => ui.Reply.Pass
                 } }
             } }
@@ -941,7 +946,7 @@ pub fn draw_chat(a: App, mut v: ui.View<Msg>, session: str, group: u64, r: Rect)
 }
 
 /// The blocks of a page between two heights.
-pub fn draw_page(mut v: ui.View<Msg>, a: App, s: Session, page: Page, w: f32, from: f32, to: f32, pick: Option<Pick>, spot: str, hits: Vec<Hit> = []) {
+pub fn draw_page(mut v: ui.View<Msg>, a: App, s: Thread, page: Page, w: f32, from: f32, to: f32, pick: Option<Pick>, spot: str, hits: Vec<Hit> = []) {
     v.col("in", ui.Box { w: px(w), h: px(page.h) }) { mut v =>
         let cursor: f32 = 0.0
         for b in page.blocks {
@@ -968,11 +973,11 @@ pub fn draw_page(mut v: ui.View<Msg>, a: App, s: Session, page: Page, w: f32, fr
 }
 
 /// Searches in a chat. It starts at the newest place, and goes up from there.
-fn chat_find(a: App, mut v: ui.View<Msg>, session: str, text: str, at: u64) {
-    let n = a.found_in(session).len()
+fn chat_find(a: App, mut v: ui.View<Msg>, thread: str, text: str, at: u64) {
+    let n = a.found_in(thread).len()
     let count = if text.trim().is_empty() { "" } else if n == 0 { "Not found" } else { "${std.num.min(at, n - 1) + 1} of $n" }
-    let id = session.clone()
-    find_row(mut v, a, "Find in chat", text, count, .ChatFindStep { session: id.clone(), older: true }, .ChatFindStep { session: id.clone(), older: false }, true, .ChatFindOff { session: id.clone() }) { move text => Msg.ChatFind { session: id.clone(), text } }
+    let id = thread.clone()
+    find_row(mut v, a, "Find in chat", text, count, .ChatFindStep { thread: id.clone(), older: true }, .ChatFindStep { thread: id.clone(), older: false }, true, .ChatFindOff { thread: id.clone() }) { move text => Msg.ChatFind { thread: id.clone(), text } }
 }
 
 /// The block of a page at a height.

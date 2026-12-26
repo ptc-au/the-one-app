@@ -77,7 +77,7 @@ pub fn App.find_field(a: App) -> Option<ui.Id> {
     let group = a.areas[a.at].focused
     let id = a.areas[a.at].view_id(group)?
     let open = match a.view_in(group)? {
-        .Chat { session } => { id = id.child("chat"); a.chats[a.chat_ix(session)?].find is .Some(_) }
+        .Chat { thread } => { id = id.child("chat"); a.chats[a.chat_ix(thread)?].find is .Some(_) }
         .Web { key } => a.web[a.web_ix(key)?].find is .Some(_)
         .Unit { thing } => a.units[a.unit_ix(thing)?].find is .Some(_)
         .Diff { repo } => a.repos[a.repo_ix(repo)?].find is .Some(_)

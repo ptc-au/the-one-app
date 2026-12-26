@@ -1,7 +1,7 @@
 /// Conversations, driven through the same functions as `ios_tests.blood`.
 namespace one.shell_ios
 
-/// Five sessions. "Old idea" is the newest of the quiet ones and "Deploy" waits for a person.
+/// Five threads. "Old idea" is the newest of the quiet ones and "Deploy" waits for a person.
 const TEAM: str = r#"{"user":{"name":"Andre"},
 "workspaces":[{"id":"home","name":"Home","parent":"","private":false},{"id":"ptc","name":"ptc","parent":"","private":false},{"id":"claims","name":"Claims","parent":"ptc","private":false}],
 "things":[],"members":[],"grants":[],"widgets":[],
@@ -10,7 +10,7 @@ const TEAM: str = r#"{"user":{"name":"Andre"},
  {"device":"linux","driver":"claude-code","title":"Claude Code","ready":true,"problem":"","default_model":"opus","modes":["approval-required","full-access","auto-accept-edits"],
   "models":[{"id":"opus","title":"Opus","efforts":["low","high"]},{"id":"sonnet","title":"Sonnet","efforts":[]}]},
  {"device":"linux","driver":"codex","title":"Codex","ready":false,"problem":"Codex isn't signed in","modes":["full-access"],"models":[]}],
-"sessions":[
+"threads":[
  {"id":"old","workspace":"home","title":"Old idea","driver":"claude-code","device":"linux","status":"idle","updated_at":1766660000000,"messages":[{"id":"1","role":"user","kind":"text","text":"Any **news**?"}]},
  {"id":"run","workspace":"claims","title":"Match receipts","driver":"claude-code","device":"linux","model":"opus","effort":"high","mode":"full-access","cwd":"/src","status":"running","updated_at":1766664990000,"turn_started_at":1766664988000,"has_earlier":true,
   "live":{"text":"I found the","thinking":"Let me look"},
@@ -98,19 +98,19 @@ test "ranking puts secrets and approvals first and keeps the server's order with
     let w = World.read(std.json.Value.parse(TEAM)?)?
     let (needs, working, rest) = w.ranked()
     assert needs == [2, 3] && working == [1] && rest == [0, 4]
-    for i in 0..w.sessions.len() { w.sessions[i].updated_at = 0 }
-    w.sessions[3].ask = .Some(Ask { id: "k", label: "Key", allow: "" })
+    for i in 0..w.threads.len() { w.threads[i].updated_at = 0 }
+    w.threads[3].ask = .Some(Ask { id: "k", label: "Key", allow: "" })
     let (needs, _, rest) = w.ranked()
     assert needs == [2, 3] && rest == [0, 4]
 }
 
 test "a row says what happened last, and when" {
     let w = World.read(std.json.Value.parse(TEAM)?)?
-    assert preview(w.sessions[0]) == "You: Any news?" && preview(w.sessions[1]) == "I found the"
-    assert preview(w.sessions[2]) == "Wants to run rm -rf build" && preview(w.sessions[3]) == "The model is overloaded"
+    assert preview(w.threads[0]) == "You: Any news?" && preview(w.threads[1]) == "I found the"
+    assert preview(w.threads[2]) == "Wants to run rm -rf build" && preview(w.threads[3]) == "The model is overloaded"
     // What went wrong comes before the last thing that was said.
-    w.sessions[3].error = "Out of **credit**"
-    assert preview(w.sessions[3]) == "Out of credit"
+    w.threads[3].error = "Out of **credit**"
+    assert preview(w.threads[3]) == "Out of credit"
     assert unmarked("## Results\n\n| Name | Total |\n|---|:--:|\n| `a` | **3** |") == "Results Name Total a 3"
     assert ago(1_766_665_000_000, 1_766_664_990_000) == "now" && ago(1_766_665_000_000, 1_766_660_000_000) == "1h"
     assert ago(1_766_665_000_000, 1_766_664_700_000) == "5m" && ago(1_766_665_000_000, 1_766_400_000_000) == "3d"
@@ -119,7 +119,7 @@ test "a row says what happened last, and when" {
     assert lasted(12_900) == "12s" && lasted(125_000) == "2m 5s" && lasted(3_720_000) == "1h 2m"
 }
 
-test "a session opens over the list and Back returns to it" {
+test "a thread opens over the list and Back returns to it" {
     provide { ui.WindowHost } {
         let t = Host.team()
         t.tap("Old idea")
@@ -129,81 +129,81 @@ test "a session opens over the list and Back returns to it" {
         // The swipe from the left edge does the same.
         t.tap("Old idea")
         assert t.world("{\"host\":{\"back\":true}}") && t.shows("Broken")
-        // A session that is gone leaves the list.
+        // A thread that is gone leaves the list.
         t.tap("Old idea")
         assert t.world(SNAPSHOT) && t.shows("Fix grants")
         assert phone_close(t.h)
     }
 }
 
-test "New session: the prompt comes first, and Start makes the session and sends it" {
+test "New thread: the prompt comes first, and Start makes the thread and sends it" {
     provide { ui.WindowHost } {
         let t = Host.team()
-        t.tap("New session")
-        for name in ["Workspace", "Agent", "Device", "Access", "Start session"] { assert t.shows(name) }
+        t.tap("New thread")
+        for name in ["Workspace", "Agent", "Device", "Access", "Start thread"] { assert t.shows(name) }
         // The keyboard is up at once, for the prompt.
         assert t.field().contains("First message") && t.top("What should it do?") < t.top("Agent") && t.value("Access") == "Full access, Never asks"
         assert t.field().contains("\"kind\":\"text\"")
         t.write("Find the receipts")
         t.takes("Workspace", "Claims")
         assert t.typed("What should it do?") == "Find the receipts"
-        t.tap("Start session")
-        assert t.action() == "{\"action\":\"session.new\",\"id\":\"claims\",\"driver\":\"claude-code\",\"device\":\"linux\",\"mode\":\"full-access\"}"
+        t.tap("Start thread")
+        assert t.action() == "{\"action\":\"thread.new\",\"id\":\"claims\",\"driver\":\"claude-code\",\"device\":\"linux\",\"mode\":\"full-access\"}"
         assert t.shows("Starting…") && phone_busy(t.h) && t.action().is_empty()
         // The server names it before a snapshot has it.
         assert t.world("{\"host\":{\"created\":\"fresh\"}}") && t.shows("Starting…")
         assert sent(t) == ("fresh", "Find the receipts")
-        assert t.world(TEAM.replace("\"sessions\":[", "\"sessions\":[{\"id\":\"fresh\",\"workspace\":\"claims\",\"title\":\"Fresh one\",\"driver\":\"claude-code\",\"device\":\"linux\",\"status\":\"idle\",\"messages\":[]},"))
+        assert t.world(TEAM.replace("\"threads\":[", "\"threads\":[{\"id\":\"fresh\",\"workspace\":\"claims\",\"title\":\"Fresh one\",\"driver\":\"claude-code\",\"device\":\"linux\",\"status\":\"idle\",\"messages\":[]},"))
         assert t.shows("Fresh one") && t.shows("Message") && t.shows("Back") && t.shows("Sending…") && t.action().is_empty()
         assert phone_close(t.h)
     }
 }
 
-/// The session and text of the next message on its way out. Each has a `client_id`.
+/// The thread and text of the next message on its way out. Each has a `client_id`.
 fn sent(t: Host) -> (str, str) {
     let v = std.json.Value.parse(t.action()) ?? std.json.Value.Null
-    assert text_at(v, "action") == "session.send" && text_at(v, "client_id").starts_with("ios-")
+    assert text_at(v, "action") == "thread.send" && text_at(v, "client_id").starts_with("ios-")
     (text_at(v, "id"), text_at(v, "text"))
 }
 
-test "New session: an agent that isn't ready says why, and a refusal comes back to the sheet" {
+test "New thread: an agent that isn't ready says why, and a refusal comes back to the sheet" {
     provide { ui.WindowHost } {
         let t = Host.team()
-        t.tap("New session")
+        t.tap("New thread")
         t.write("Find the receipts")
         t.takes("Agent", "Codex")
-        t.tap("Start session")
-        assert t.disabled("Start session") && t.action().is_empty() && t.shows("Codex isn't signed in")
+        t.tap("Start thread")
+        assert t.disabled("Start thread") && t.action().is_empty() && t.shows("Codex isn't signed in")
         t.takes("Agent", "Claude Code")
         t.takes("Access", "Ask first")
-        t.tap("Start session")
+        t.tap("Start thread")
         let body = t.action()
         assert body.contains("\"mode\":\"approval-required\"")
-        assert t.world("{\"host\":{\"notice\":\"No\",\"failed\":$body}}") && t.shows("Start session")
+        assert t.world("{\"host\":{\"notice\":\"No\",\"failed\":$body}}") && t.shows("Start thread")
         t.tap("Cancel")
         assert t.shows("Broken")
         assert phone_close(t.h)
     }
 }
 
-test "session settings: model, effort, access, agent, name and archive" {
+test "thread settings: model, effort, access, agent, name and archive" {
     provide { ui.WindowHost } {
         let t = Host.team()
         t.tap("Read me")
-        t.tap("Session settings")
+        t.tap("Thread settings")
         t.takes("Model", "Opus")
-        assert t.action() == "{\"action\":\"session.config\",\"id\":\"doc\",\"model\":\"opus\"}"
+        assert t.action() == "{\"action\":\"thread.set\",\"id\":\"doc\",\"model\":\"opus\"}"
         t.takes("Effort", "High")
-        assert t.action() == "{\"action\":\"session.config\",\"id\":\"doc\",\"effort\":\"high\"}"
+        assert t.action() == "{\"action\":\"thread.set\",\"id\":\"doc\",\"effort\":\"high\"}"
         t.takes("Access", "Ask first")
-        assert t.action() == "{\"action\":\"session.config\",\"id\":\"doc\",\"mode\":\"approval-required\"}"
+        assert t.action() == "{\"action\":\"thread.set\",\"id\":\"doc\",\"mode\":\"approval-required\"}"
         t.update(.Choose { slot: .Driver, id: "codex" })
-        assert t.action() == "{\"action\":\"session.config\",\"id\":\"doc\",\"driver\":\"codex\"}"
-        t.tap("Session name")
+        assert t.action() == "{\"action\":\"thread.set\",\"id\":\"doc\",\"driver\":\"codex\"}"
+        t.tap("Thread name")
         assert t.field().contains("\"kind\":\"line\"") && t.draft() == "Read me"
         t.write("Guide")
         t.tap("Save")
-        assert t.action() == "{\"action\":\"session.rename\",\"id\":\"doc\",\"title\":\"Guide\"}" && t.field().is_empty()
+        assert t.action() == "{\"action\":\"thread.rename\",\"id\":\"doc\",\"title\":\"Guide\"}" && t.field().is_empty()
         t.update(.Archive)
         t.frame()
         assert t.shows("Broken")
@@ -215,7 +215,7 @@ test "handoff goes to a device that is online, and never in the middle of a turn
     provide { ui.WindowHost } {
         let t = Host.team()
         t.tap("Match receipts")
-        t.tap("Session settings")
+        t.tap("Thread settings")
         t.update(.Choose { slot: .Device, id: "linux" })
         assert t.action().is_empty()
         t.frame()
@@ -223,13 +223,13 @@ test "handoff goes to a device that is online, and never in the middle of a turn
         t.tap("Done")
         t.tap("Back")
         t.tap("Read me")
-        t.tap("Session settings")
+        t.tap("Thread settings")
         t.update(.Choose { slot: .Device, id: "mac" })
         t.frame()
         assert t.action().is_empty() && t.shows("MacBook Air is offline")
         assert t.world(TEAM.replace("\"online\":false", "\"online\":true"))
         t.update(.Choose { slot: .Device, id: "mac" })
-        assert t.action() == "{\"action\":\"session.handoff\",\"id\":\"doc\",\"device\":\"mac\"}"
+        assert t.action() == "{\"action\":\"thread.handoff\",\"id\":\"doc\",\"device\":\"mac\"}"
         assert phone_close(t.h)
     }
 }
@@ -243,7 +243,7 @@ test "an approval shows its command, counts, and answers with Allow or Deny" {
             t.wait(500)
             t.tap(label)
             let body = t.action()
-            assert body == "{\"action\":\"session.approve\",\"id\":\"ask\",\"request\":\"41:7\",\"allow\":$allow,\"always\":false}"
+            assert body == "{\"action\":\"thread.approve\",\"id\":\"ask\",\"request\":\"41:7\",\"allow\":$allow,\"always\":false}"
             t.wait(800)
             assert t.shows("make ship") && t.shows("2 of 2") && !t.shows("rm -rf build")
             // The server didn't take it, so it is asked again.
@@ -282,17 +282,17 @@ test "a second tap on Allow never answers the next request" {
     }
 }
 
-test "a session that waits for approval is still at work" {
+test "a thread that waits for approval is still at work" {
     provide { ui.WindowHost } {
         let w = World.read(std.json.Value.parse(TEAM)?)?
-        assert w.sessions[2].status == "needs-approval" && w.sessions[2].busy() && !w.sessions[0].busy()
+        assert w.threads[2].status == "needs-approval" && w.threads[2].busy() && !w.threads[0].busy()
         let t = Host.team()
         assert t.world(TEAM.replace("\"text\":\"Ship it\"}", "\"text\":\"Ship it\"},{\"id\":\"21\",\"role\":\"assistant\",\"kind\":\"text\",\"text\":\"On it\"}"))
         t.tap("Deploy")
         // The card says what it waits for.
         assert !t.shows("Waiting for approval") && t.shows("Allow") && t.shows("On it") && phone_busy(t.h)
         t.tap("Stop")
-        assert t.action() == "{\"action\":\"session.stop\",\"id\":\"ask\"}"
+        assert t.action() == "{\"action\":\"thread.stop\",\"id\":\"ask\"}"
         assert phone_close(t.h)
     }
 }
@@ -305,7 +305,7 @@ test "an edit to approve shows as a diff" {
     assert [r.rgb for r in p.pieces[0].runs if r.text == "-two" || r.text == "+three"] == [BAD, GOOD]
 }
 
-test "an edit to approve is called an edit where its session is listed, not a command" {
+test "an edit to approve is called an edit where its thread is listed, not a command" {
     let edit = Approval { id: "1", tool: "Edit", title: "/src/deploy.toml", command: "/src/deploy.toml", detail: "", change: "@@ /src/deploy.toml\n-a\n+b" }
     assert edit.edit() == "Edit deploy.toml"
     // What it would really change says it, not the agent's own words.
@@ -411,17 +411,17 @@ test "a long change can't be allowed while part of it is hidden, only denied" {
     }
 }
 
-test "a new session starts in the workspace of the session that was open" {
+test "a new thread starts in the workspace of the thread that was open" {
     provide { ui.WindowHost } {
         let t = Host.team()
         t.tap("Match receipts")
         t.tap("Back")
-        t.tap("New session")
+        t.tap("New thread")
         assert t.value("Workspace").contains("Claims")
         t.tap("Cancel")
         // Back on the page of a workspace, that one counts again.
         t.update(.Go { place: .Workspace, id: "home" })
-        t.update(.Go { place: .Session, id: "run" })
+        t.update(.Go { place: .Thread, id: "run" })
         t.update(.Back)
         t.update(.Open { sheet: .New })
         t.frame()
@@ -469,13 +469,13 @@ test "a tool that worked says nothing, and no other state passes for it" {
     for state in [ToolState.Running, .Failed, .Denied, .Stopped] { assert tool_word(state).1 }
     assert tool_word(.Ok) == ("Done", false) && tool_word(.Unknown) == ("Tool", false)
     let w = World.read(std.json.Value.parse(TEAM)?)?
-    let states = [t.state for m in w.sessions[1].messages if m.tool is .Some(t)]
+    let states = [t.state for m in w.threads[1].messages if m.tool is .Some(t)]
     assert states == [ToolState.Ok, .Failed, .Denied, .Running, .Stopped]
     // A status from a newer server, or none at all, is not success either.
     let odd = World.read(std.json.Value.parse(TEAM.replace("\"status\":\"ok\"", "\"status\":\"finished\""))?)?
-    assert odd.sessions[1].messages[2].tool is .Some(t) && t.state == .Unknown
+    assert odd.threads[1].messages[2].tool is .Some(t) && t.state == .Unknown
     let old = World.read(std.json.Value.parse(SNAPSHOT.replace("\"role\":\"system\",\"text\":\"Started\"", "\"role\":\"tool\",\"text\":\"run_command\""))?)?
-    assert old.sessions[0].messages[0].tool is .Some(t) && t.state == .Unknown && t.title == "run_command"
+    assert old.threads[0].messages[0].tool is .Some(t) && t.state == .Unknown && t.title == "run_command"
 }
 
 test "a tool opens to its command, output and exit code" {
@@ -488,8 +488,8 @@ test "a tool opens to its command, output and exit code" {
         t.tap("Failed: bun test")
         assert t.shows("1 fail") && t.shows("Exit code 2") && t.shows("Show all")
         t.tap("Show all")
-        assert t.url() == "${MESSAGE_URL}{\"session\":\"run\",\"id\":\"13\"}" && t.shows("Loading…")
-        assert t.world("{\"host\":{\"message\":{\"session\":\"run\",\"id\":\"13\",\"message\":{\"id\":\"13\",\"role\":\"tool\",\"kind\":\"tool\",\"tool\":{\"title\":\"bun test\",\"status\":\"failed\",\"ended_at\":1766664991600,\"exit_code\":2,\"output\":\"all of it\"}}}}}")
+        assert t.url() == "${MESSAGE_URL}{\"thread\":\"run\",\"id\":\"13\"}" && t.shows("Loading…")
+        assert t.world("{\"host\":{\"message\":{\"thread\":\"run\",\"id\":\"13\",\"message\":{\"id\":\"13\",\"role\":\"tool\",\"kind\":\"tool\",\"tool\":{\"title\":\"bun test\",\"status\":\"failed\",\"ended_at\":1766664991600,\"exit_code\":2,\"output\":\"all of it\"}}}}}")
         assert t.shows("all of it") && !t.shows("Show all") && !t.shows("Loading…")
         t.tap("Failed: bun test")
         assert !t.shows("all of it")
@@ -544,7 +544,7 @@ test "thinking shows three lines until it is tapped" {
     }
 }
 
-test "a running session streams its text and counts the seconds" {
+test "a running thread streams its text and counts the seconds" {
     provide { ui.WindowHost } {
         let t = Host.team()
         t.tap("Match receipts")
@@ -554,7 +554,7 @@ test "a running session streams its text and counts the seconds" {
         assert t.world(TEAM.replace("I found the", "I found the **cause**"))
         assert t.shows("I found the cause")
         t.tap("Stop")
-        assert t.action() == "{\"action\":\"session.stop\",\"id\":\"run\"}"
+        assert t.action() == "{\"action\":\"thread.stop\",\"id\":\"run\"}"
         // Nothing runs any more.
         assert t.world(TEAM.replace("\"status\":\"running\",\"updated_at\"", "\"status\":\"idle\",\"updated_at\"").replace("needs-approval", "idle"))
         assert !t.shows("Stop") && !phone_busy(t.h)
@@ -599,16 +599,16 @@ test "a message is typed over many lines, shows at once, and settles when the se
 
 test "the same words sent twice are two messages" {
     let a = App.restore("")
-    let v = "{\"workspaces\":[],\"sessions\":[{\"id\":\"s\",\"status\":\"idle\",\"messages\":[{\"id\":\"1\",\"role\":\"user\",\"text\":\"go\"}ROWS]}]}"
+    let v = "{\"workspaces\":[],\"threads\":[{\"id\":\"s\",\"status\":\"idle\",\"messages\":[{\"id\":\"1\",\"role\":\"user\",\"text\":\"go\"}ROWS]}]}"
     assert a.receive(v.replace("ROWS", ""))
-    a.session = "s"
+    a.thread = "s"
     for _ in 0..2 { a.drafts.insert("s", "go"); a.update(.Send) }
     assert a.pending.len() == 2 && a.receive(v.replace("ROWS", " ")) && a.pending.len() == 2
     assert a.receive(v.replace("ROWS", ",{\"id\":\"2\",\"role\":\"user\",\"text\":\"go\"}")) && a.pending.len() == 1
     assert a.receive(v.replace("ROWS", ",{\"id\":\"2\",\"role\":\"user\",\"text\":\"go\"},{\"id\":\"3\",\"role\":\"user\",\"text\":\"go\"}")) && a.pending.is_empty()
 }
 
-test "each session keeps its own draft, and a refused message comes back" {
+test "each thread keeps its own draft, and a refused message comes back" {
     provide { ui.WindowHost } {
         let t = Host.team()
         t.tap("Read me")
@@ -740,7 +740,7 @@ test "last time's snapshot fills a cold start but can't be acted on" {
         assert t.action().is_empty() && t.shows("Still connecting")
         assert t.world(TEAM)
         t.tap("Allow")
-        assert t.action().contains("session.approve")
+        assert t.action().contains("thread.approve")
         assert phone_close(t.h)
     }
 }
@@ -755,12 +755,12 @@ test "workspaces keep their tree, and a loop doesn't hang" {
 
 test "a snapshot with only the old fields still reads" {
     let w = World.read(std.json.Value.parse(SNAPSHOT)?)?
-    let s = w.sessions[0]
+    let s = w.threads[0]
     assert s.mode == "" && s.approvals.is_empty() && !s.has_earlier && s.live_text == "" && s.updated_at == 0
     assert [m.kind for m in s.messages] == [Kind.Notice, .Text, .Text] && s.messages[0].id == "at-0" && w.catalog.is_empty()
 }
 
-test "the open session and what was typed come back after a restart" {
+test "the open thread and what was typed come back after a restart" {
     provide { ui.WindowHost } {
         let t = Host.team()
         t.tap("Read me")
@@ -769,7 +769,7 @@ test "the open session and what was typed come back after a restart" {
         let saved = t.saved()
         let again = Host.open(saved)
         assert again.saved() == saved
-        // An old copy without the session doesn't close it, only the server's word does.
+        // An old copy without the thread doesn't close it, only the server's word does.
         assert again.world("{\"host\":{\"cached\":$SNAPSHOT}}") && again.world(TEAM)
         assert again.shows("Back") && again.typed("Message") == "half a \"thought\"" && again.action().is_empty()
         assert phone_close(t.h) && phone_close(again.h)
@@ -816,7 +816,7 @@ test "wide code and tables slide sideways and never break a word" {
     }
 }
 
-test "searching the list keeps the sessions with every word" {
+test "searching the list keeps the threads with every word" {
     provide { ui.WindowHost } {
         let t = Host.team()
         t.tap("Search")
@@ -898,7 +898,7 @@ test "a question is answered one step at a time, with a suggestion or the person
         t.tap("Backups")
         t.tap("Answer")
         let body = t.action()
-        assert body == "{\"action\":\"session.answer\",\"id\":\"ask\",\"request\":\"0:q1\",\"answers\":{\"Which \\\"db\\\"?\":\"DuckDB\",\"Extras?\":[\"Logs\",\"Backups\"]}}"
+        assert body == "{\"action\":\"thread.answer\",\"id\":\"ask\",\"request\":\"0:q1\",\"answers\":{\"Which \\\"db\\\"?\":\"DuckDB\",\"Extras?\":[\"Logs\",\"Backups\"]}}"
         assert t.shows("Answered")
         t.wait(800)
         assert !t.shows("Extras?")
@@ -927,7 +927,7 @@ test "a question only takes a tap once it has been read, and can be skipped" {
         t.wait(500)
         // Only this one is skipped, and the answer to the first still counts.
         t.tap("Skip")
-        assert t.action() == "{\"action\":\"session.answer\",\"id\":\"ask\",\"request\":\"0:q1\",\"answers\":{\"Which \\\"db\\\"?\":\"SQLite\"}}"
+        assert t.action() == "{\"action\":\"thread.answer\",\"id\":\"ask\",\"request\":\"0:q1\",\"answers\":{\"Which \\\"db\\\"?\":\"SQLite\"}}"
         assert phone_close(t.h)
     }
 }
@@ -959,9 +959,9 @@ test "a message that waits for its turn can be taken back" {
         // The server has it, and it waits.
         assert t.world(queued) && !t.shows("Sending…") && t.shows("And the tests") && t.shows("Queued")
         t.tap("Don't send 'And the tests'")
-        assert t.action() == "{\"action\":\"session.unqueue\",\"id\":\"run\",\"message_id\":\"m9\"}" && !t.shows("Queued")
+        assert t.action() == "{\"action\":\"thread.unqueue\",\"id\":\"run\",\"message_id\":\"m9\"}" && !t.shows("Queued")
         // Too late: the agent already has it.
-        assert t.world("{\"host\":{\"notice\":\"Too late\",\"failed\":{\"action\":\"session.unqueue\",\"id\":\"run\"}}}") && t.world(queued) && t.shows("Queued") && t.shows("Too late")
+        assert t.world("{\"host\":{\"notice\":\"Too late\",\"failed\":{\"action\":\"thread.unqueue\",\"id\":\"run\"}}}") && t.world(queued) && t.shows("Queued") && t.shows("Too late")
         assert phone_close(t.h)
     }
 }
@@ -1017,10 +1017,10 @@ test "skipping every question tells the agent so, and a single one is dismissed"
 test "what waits counts secrets, and leaves out what was answered here" {
     let a = App.restore("")
     assert a.receive(asking())
-    a.world.sessions[2].ask = .Some(Ask { id: "k", label: "Key", allow: "" })
-    assert a.asks(a.world.sessions[2]) == 2
+    a.world.threads[2].ask = .Some(Ask { id: "k", label: "Key", allow: "" })
+    assert a.asks(a.world.threads[2]) == 2
     a.answered.push(Answered { key: "ask/0:q1", at: 1 })
-    assert a.asks(a.world.sessions[2]) == 1 && a.open_inquiry(a.world.sessions[2]) is .None
+    assert a.asks(a.world.threads[2]) == 1 && a.open_inquiry(a.world.threads[2]) is .None
 }
 
 test "a command over many lines has a name on one" {
@@ -1049,7 +1049,7 @@ test "code that slides ends before the edge of its box" {
 test "Access shows the two that people switch between, and the rest behind the arrows" {
     provide { ui.WindowHost } {
         let t = Host.team()
-        t.tap("New session")
+        t.tap("New thread")
         assert t.shows("Full access") && t.shows("Ask first") && !t.shows("Auto-accept edits") && t.value("Access") == "Full access, Never asks"
         t.tap("Ask first")
         assert t.value("Access") == "Ask first, Asks before acting" && t.url().is_empty() && t.field().contains("First message")

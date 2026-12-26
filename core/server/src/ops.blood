@@ -85,8 +85,8 @@ pub fn Core.answer(mut c: Core, scope: one.core.plugin_host.Scope, op: str, args
             "{\"hash\":${quoted(hash)},\"size\":${bytes.len()}}"
         },
         // The host checked that the caller may read this transcript.
-        "device.transcript.read" => c.read_transcript(need_text(args, "session_id")?, int_at(args, "after") ?? 0, int_at(args, "limit") ?? 200)?,
-        // The host checked that the caller may send in this session.
+        "device.transcript.read" => c.read_transcript(need_text(args, "thread_id")?, int_at(args, "after") ?? 0, int_at(args, "limit") ?? 200)?,
+        // The host checked that the caller may send in this thread.
         "device.transcript.append" => c.append_frame(scope, args)?,
         "notify.check" => {
             c.check_recipient(scope, need_text(args, "user_id")?)?
@@ -256,20 +256,20 @@ pub fn Core.take_due_jobs(mut c: Core) -> Vec<DueJob> needs { Base } fails { Fau
 }
 
 @derive(std.Json)
-priv struct SavedScope { thing_id: str, actor: str, is_agent: bool, session_id: str, chain: Vec<str> = [] }
+priv struct SavedScope { thing_id: str, actor: str, is_agent: bool, thread_id: str, chain: Vec<str> = [] }
 
 priv fn scope_text(s: one.core.plugin_host.Scope) -> str {
     std.json.encode<SavedScope>(SavedScope {
-        thing_id: s.thing_id.clone(), actor: s.actor.clone(), is_agent: s.caller.kind == .Agent, session_id: s.caller.session_id.clone(),
+        thing_id: s.thing_id.clone(), actor: s.actor.clone(), is_agent: s.caller.kind == .Agent, thread_id: s.caller.thread_id.clone(),
         chain: s.caller.chain.clone(),
     })
 }
 
 /// A saved scope. One that can't be read becomes an agent of nobody, which may do nothing.
 priv fn scope_in(json: str, plugin_id: str) -> one.core.plugin_host.Scope {
-    let s = std.json.decode<SavedScope>(json) ?? SavedScope { thing_id: "", actor: "nobody", is_agent: true, session_id: "" }
+    let s = std.json.decode<SavedScope>(json) ?? SavedScope { thing_id: "", actor: "nobody", is_agent: true, thread_id: "" }
     let caller: one.core.world.Caller = if s.actor == "" { .Server } else if s.is_agent {
-        .Agent { session_id: s.session_id.clone(), user_id: s.actor.clone() }
+        .Agent { thread_id: s.thread_id.clone(), user_id: s.actor.clone() }
     } else { .User { user_id: s.actor.clone() } }
     let scope = scope_of(caller, plugin_id, s.thing_id)
     scope.caller.chain = s.chain.clone()
@@ -279,9 +279,9 @@ priv fn scope_in(json: str, plugin_id: str) -> one.core.plugin_host.Scope {
 // --- Transcripts ---
 
 /// Copies of the frames after `after`, oldest first.
-pub fn Core.read_transcript(mut c: Core, session_id: str, after: i64, limit: i64) -> str needs { std.sys.Fs } fails { Fault } {
-    let rows = c.rows("SELECT seq, role, content_json, device_id FROM transcript WHERE session_id = ? AND seq > ? ORDER BY seq LIMIT ?", [
-        text(session_id), bsqlite.OwnedVal.Int(after), bsqlite.OwnedVal.Int(std.num.clamp(limit, 1, 500)),
+pub fn Core.read_transcript(mut c: Core, thread_id: str, after: i64, limit: i64) -> str needs { std.sys.Fs } fails { Fault } {
+    let rows = c.rows("SELECT seq, role, content_json, device_id FROM transcript WHERE thread_id = ? AND seq > ? ORDER BY seq LIMIT ?", [
+        text(thread_id), bsqlite.OwnedVal.Int(after), bsqlite.OwnedVal.Int(std.num.clamp(limit, 1, 500)),
     ])?
     json_list(["{\"seq\":${int_cell(r, 0)},\"role\":${quoted(cell(r, 1))},\"content\":${cell(r, 2)},\"device\":${quoted(cell(r, 3))}}" for r in rows])
 }

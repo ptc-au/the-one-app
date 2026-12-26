@@ -2,7 +2,7 @@
 /// asked on a task of its own, so a big one never holds up a frame. One on another computer is asked through Core.
 namespace one.shell
 
-/// `repo` is a folder on this computer, or `far_repo` of a session on another one.
+/// `repo` is a folder on this computer, or `far_repo` of a thread on another one.
 pub struct RepoAsk { repo: str, what: RepoWhat }
 @derive(Eq) pub enum RepoWhat {
     Changes
@@ -22,10 +22,10 @@ pub struct RepoAsk { repo: str, what: RepoWhat }
 /// `committed` whether the commit was made, also when sending it off failed.
 pub struct RepoSaid { repo: str, what: RepoWhat, problem: str = "", branch: str = "", branches: Vec<str> = [], files: Vec<FileDiff> = [], paths: Vec<str> = [], text: str = "", missing: bool = false, committed: bool = false }
 
-const FAR: str = "session:"
-pub fn far_repo(session: str) -> str { "$FAR$session" }
-/// The session whose folder this is, when that is on another computer.
-pub fn far_session(repo: str) -> str { if repo.starts_with(FAR) { repo[FAR.len()..repo.len()].clone() } else { "" } }
+const FAR: str = "thread:"
+pub fn far_repo(thread: str) -> str { "$FAR$thread" }
+/// The thread whose folder this is, when that is on another computer.
+pub fn far_thread(repo: str) -> str { if repo.starts_with(FAR) { repo[FAR.len()..repo.len()].clone() } else { "" } }
 
 /// New files shown at most, and the biggest one that is read.
 const NEW_MAX: u64 = 200

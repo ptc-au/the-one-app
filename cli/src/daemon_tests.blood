@@ -21,21 +21,21 @@ layer Unsteady(dir: str): Api needs { Api, std.sys.Fs } {
     }
 }
 
-priv fn core_prompt(d: Device, session: str, message_id: i64, sent_at_ms: i64, text: str) -> std.json.Value needs { one.core.crypto.Sodium } fails { Failure, one.core.crypto.CryptoError } {
-    let turn = std.json.encode(one.core.device_link.DeviceCommand.SessionTurn { session_id: session.clone(), driver: "claude-code", prompt: text.clone() })
+priv fn core_prompt(d: Device, thread: str, message_id: i64, sent_at_ms: i64, text: str) -> std.json.Value needs { one.core.crypto.Sodium } fails { Failure, one.core.crypto.CryptoError } {
+    let turn = std.json.encode(one.core.device_link.DeviceCommand.ThreadTurn { thread_id: thread.clone(), driver: "claude-code", prompt: text.clone() })
     let e = from_core(d, "{\"type\":\"sign_and_run\",\"message_id\":${message_id},\"sent_at_ms\":${sent_at_ms},\"user_id\":\"kim\",\"command\":${turn}}")?
     parse_json(std.json.encode(e), "envelope")?
 }
 
 test "a prompt that Core sends again runs once, also after a 503 and a restart" {
-    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.server.IconSite.None, one.core.crypto.Sodium } {
         one.core.crypto.init()?
         let tmp = std.r#test.TempDir.with_prefix("one-cli")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_server(tmp.path())?
         defer one.core.server.AppServer.close(move app)
         provide { one.core.server.Services(move app.share_core()) } {
-            provide { one.core.server.Routes(move app.share_core(), move app.share_plugins()) } {
+            provide { one.core.server.Routes(move app.share_core()) } {
                 provide { LocalApi(std.sys.Fs.read_text("${tmp.path()}/data/owner.token")?.trim()), Unsteady(tmp.path()), std.sys.Stdio.Capture } {
                     let b = bench(tmp.path(), COUNTING_CLAUDE, "")?
                     let (down, runs) = ("${tmp.path()}/down", "${tmp.path()}/project/runs")
@@ -43,27 +43,27 @@ test "a prompt that Core sends again runs once, also after a 503 and a restart" 
                     let first = Work.new()
                     defer Work.stop(move first)
                     std.sys.Fs.write(down, std.bytes.of_str(""))?
-                    let pay = core_prompt(b.d, b.session, 7, 1000, "pay-invoice")?
+                    let pay = core_prompt(b.d, b.thread, 7, 1000, "pay-invoice")?
                     handle(mut b.d, mut first, 1, pay)?
                     // It's on disk as handled before the agent said anything.
-                    assert SessionLog.open(b.d, b.session)?.handled == ["7@1000"]
+                    assert ThreadLog.open(b.d, b.thread)?.handled == ["7@1000"]
                     let _ = b.until(mut first, { s => !s.is_running && !s.native_id.is_empty() })?
 
                     // The first refusal is tried again after 2 seconds, then 5, then every 10: three tries before Core's 30 seconds.
                     for wait in RETRY_MS {
-                        first.tend_in_time(b.d, b.session, true)
-                        let r = first.retries.lookup(b.session) ?? Retry { at_ms: 0, tries: 0 }
+                        first.tend_in_time(b.d, b.thread, true)
+                        let r = first.retries.lookup(b.thread) ?? Retry { at_ms: 0, tries: 0 }
                         assert r.at_ms > now_ms() + wait - 1_000 && r.at_ms <= now_ms() + wait
                         // Not before its time.
-                        first.tend_in_time(b.d, b.session, true)
-                        assert (first.retries.lookup(b.session) ?? Retry { at_ms: 0, tries: 0 }).tries == r.tries
-                        first.retries.insert(b.session.clone(), Retry { at_ms: 0, tries: r.tries })
+                        first.tend_in_time(b.d, b.thread, true)
+                        assert (first.retries.lookup(b.thread) ?? Retry { at_ms: 0, tries: 0 }).tries == r.tries
+                        first.retries.insert(b.thread.clone(), Retry { at_ms: 0, tries: r.tries })
                     }
-                    first.tend_in_time(b.d, b.session, true)
+                    first.tend_in_time(b.d, b.thread, true)
 
                     // Core sends it again, to this process and to one that started since.
                     handle(mut b.d, mut first, 1, pay)?
-                    assert first.turns.is_empty() && first.retries.lookup(b.session) is .None
+                    assert first.turns.is_empty() && first.retries.lookup(b.thread) is .None
                     let restarted = Device.open(b.d.dir, "")?
                     restarted.trust.device_id = b.d.trust.device_id.clone()
                     restarted.policy = b.d.policy.clone()
@@ -71,24 +71,24 @@ test "a prompt that Core sends again runs once, also after a 503 and a restart" 
                     let second = Work.new()
                     defer Work.stop(move second)
                     handle(mut restarted, mut second, 1, pay)?
-                    assert second.turns.is_empty() && SessionLog.open(restarted, b.session)?.waiting.is_empty()
+                    assert second.turns.is_empty() && ThreadLog.open(restarted, b.thread)?.waiting.is_empty()
                     assert std.sys.Fs.read_text(runs)? == "run\n"
                     // The server is back, so what it missed goes out at once.
                     std.sys.Fs.remove(down)?
-                    second.tend_in_time(restarted, b.session, true)
-                    assert SessionLog.open(restarted, b.session)?.unsent.is_empty() && shown(b.session)? == "user: pay-invoice|assistant: Paid"
+                    second.tend_in_time(restarted, b.thread, true)
+                    assert ThreadLog.open(restarted, b.thread)?.unsent.is_empty() && shown(b.thread)? == "user: pay-invoice|assistant: Paid"
 
                     // Core gives the id of a message that's gone to a new one, which is another prompt.
-                    handle(mut restarted, mut second, 1, core_prompt(b.d, b.session, 7, 2000, "pay the next")?)?
+                    handle(mut restarted, mut second, 1, core_prompt(b.d, b.thread, 7, 2000, "pay the next")?)?
                     let _ = b.until(mut second, { s => !s.is_running && std.json.encode(s).contains("pay the next") })?
                     assert std.sys.Fs.read_text(runs)? == "run\nrun\n"
 
                     // Only the newest are kept.
-                    let s = SessionLog.open(restarted, b.session)?
+                    let s = ThreadLog.open(restarted, b.thread)?
                     s.handled = ["${n}@1" for n in 0u64..MAX_HANDLED]
                     s.keep(restarted)?
-                    handle(mut restarted, mut second, 1, core_prompt(b.d, b.session, 900, 3000, "third")?)?
-                    let kept = SessionLog.open(restarted, b.session)?.handled
+                    handle(mut restarted, mut second, 1, core_prompt(b.d, b.thread, 900, 3000, "third")?)?
+                    let kept = ThreadLog.open(restarted, b.thread)?.handled
                     assert kept.len() == MAX_HANDLED && kept[0] == "1@1" && kept[MAX_HANDLED - 1] == "900@3000"
                 }
             }
@@ -164,7 +164,7 @@ test "a prompt and a Stop run at once while a helper takes three seconds" {
         let call = from_core(d, "{\"type\":\"request\",\"request_id\":\"r1\",\"op\":\"device.native.call\",\"args\":{\"helper\":\"slow\",\"method\":\"list\"},\"user_id\":\"kim\"}")?
         std.sys.Fs.write("${root}/helper", std.bytes.of_str(std.json.encode(call)))?
         std.sys.Fs.write("${root}/prompt", std.bytes.of_str(core_prompt(d, "s", 1, 1, "Count")?.encode()))?
-        let stop = from_core(d, "{\"type\":\"sign_and_run\",\"user_id\":\"kim\",\"command\":${std.json.encode(one.core.device_link.DeviceCommand.SessionInterrupt { session_id: "s" })}}")?
+        let stop = from_core(d, "{\"type\":\"sign_and_run\",\"user_id\":\"kim\",\"command\":${std.json.encode(one.core.device_link.DeviceCommand.ThreadInterrupt { thread_id: "s" })}}")?
         std.sys.Fs.write("${root}/stop", std.bytes.of_str(std.json.encode(stop)))?
 
         let ended = provide { Script(root), std.sys.Stdio.Capture } {

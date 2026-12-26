@@ -1,10 +1,10 @@
 /// <reference path="../plugin-api.d.ts" />
 
-// This only offers the agent. The device a session is on runs it, in `core/device_link/src/drivers.blood`.
+// This only offers the agent. The device a thread is on runs it, in `core/device_link/src/drivers.blood`.
 export default {
   id: "acp",
   setup(ctx) {
-    ctx.contract.provide("SessionDriver", "acp", {
+    ctx.contract.provide("ThreadDriver", "acp", {
       describe: async () => ({
         title: "ACP Agent",
         options_schema: {

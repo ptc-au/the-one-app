@@ -156,6 +156,45 @@ pub fn icon(mut v: ui.View<Msg>, key: str, name: str, size: f32 = 20.0, rgb: u32
     v.system_symbol(key, name, size, size * 0.85, if is_bold(v) { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, .Color { color: shade(v, rgb) })
 }
 
+/// The name of a driver's own mark in the app's assets, or the SF Symbol of any other agent.
+pub fn provider_symbol(driver: str) -> str {
+    match driver { "claude-code" => "one-provider-claude", "antigravity" => "one-provider-antigravity", "codex" => "one-provider-codex", "opencode" => "one-provider-opencode", _ => "cpu" }
+}
+pub fn provider_icon(mut v: ui.View<Msg>, key: str, driver: str, size: f32 = ROW_ICON) {
+    let name = provider_symbol(driver)
+    if name == "cpu" { icon(mut v, key, name, size, 0xA78BFA) } else { v.system_symbol(key, name, size, size, ui.FACE_REGULAR, .Native {}) }
+}
+
+/// The SF Symbol of a type of Thing and its colour, as the desktop has them. `name` says which language a file is in.
+pub fn kind_look(kind: str, name: str) -> (str, u32) {
+    match kind {
+        "link" => ("globe", 0x60A5FA), "repo" => ("arrow.triangle.branch", 0x4EC9B0), "file" => file_look(name), "folder" => ("folder.fill", 0x8AB4F8)
+        "agents-md" => ("doc.plaintext", 0xC084FC), "agent-skill" => ("sparkles", 0x38BDF8), "terminal" => ("terminal", 0x4ADE80)
+        "database" => ("cylinder.split.1x2", 0x60A5FA), "widget" => ("square.grid.2x2", 0xA78BFA), "mcp-server" => ("puzzlepiece.extension", 0x2DD4BF)
+        "server-encrypted" | "e2e-encrypted" => ("lock.fill", 0xF472B6), "schedule" => ("clock", 0x818CF8), "browser-profile" => ("safari", 0x38BDF8)
+        "workspace" => ("square.stack", T2)
+        // An app, also one of a type that a plugin brought.
+        _ => ("app.badge", 0x818CF8)
+    }
+}
+fn file_look(name: str) -> (str, u32) {
+    let parts = name.lower().split(".")
+    let code = "chevron.left.forwardslash.chevron.right"
+    match parts[parts.len() - 1] {
+        "md" | "markdown" => ("doc.richtext", 0x68B5F6), "ts" | "tsx" => (code, 0x4DA1F5), "js" | "jsx" => (code, 0xE5C07B), "py" => (code, 0x5AA9E6)
+        "rs" | "blood" => (code, 0xE06C75), "json" | "toml" | "yaml" | "yml" => (code, 0x98C379), _ => ("doc.text", 0xA8B5C8)
+    }
+}
+/// A link has the icon of its website, once the host has it.
+pub fn thing_icon(mut v: ui.View<Msg>, a: App, key: str, id: str, kind: str, name: str, size: f32 = ROW_ICON) {
+    if kind == "link" && a.favicons.contains(id) { v.system_symbol(key, "one-favicon:$id", size, size, ui.FACE_REGULAR, .Native {}); return }
+    let (symbol, rgb) = kind_look(kind, name)
+    icon(mut v, key, symbol, size, rgb)
+}
+/// How large the icon at the start of a row is, and how far the words after it stand in.
+pub const ROW_ICON: f32 = 20.0
+pub const ROW_LEAD: f32 = 30.0
+
 /// A thin line. The one between the rows of a card that is lighter than usual is `FILL3`.
 pub fn rule(mut v: ui.View<Msg>, key: str, rgb: u32 = LINE) {
     let st = v.style(ui.Style { bg: .Some(shade(v, rgb)) })

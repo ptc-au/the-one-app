@@ -23,7 +23,7 @@ pub struct Phone {
     /// The page is on its way to its top, after a tap on the status bar.
     rising: bool = false
     rise_ns: u64 = 0
-    /// The session whose row the finger slides, how far the row still goes by itself, and since when.
+    /// The thread whose row the finger slides, how far the row still goes by itself, and since when.
     row: str = ""
     row_to: Option<f32> = Option.None
     row_ns: u64 = 0
@@ -83,7 +83,7 @@ const KNOCK_MOST: f32 = 180.0
 /// What a page that coasts loses of its speed for each point it moves, which is what `kCoastKeeps` in the host comes to.
 const COAST_DRAG: f32 = 2.0134
 
-/// How many sheets are on each other, and how many pages. A session that starts is a page already, which the session
+/// How many sheets are on each other, and how many pages. A thread that starts is a page already, which the thread
 /// itself takes the place of.
 @derive(Copy) struct Depth { sheets: u64, pages: u64 }
 fn App.depth(a: App) -> Depth { Depth { sheets: if a.sheet == .Closed { 0 } else if a.from_new() { 2 } else { 1 }, pages: a.trail.len() + (if a.starting { 1u64 } else { 0u64 }) } }
@@ -206,7 +206,7 @@ fn Phone.let_up(mut p: Phone, host: u64, typing: Field) needs { ui.WindowHost } 
 
 /// Scrolls a page until the field that is typed in shows. A search stands over its list, and so does a composer under its conversation.
 fn Phone.show_field(mut p: Phone) -> bool {
-    if p.app.typing == .Search || (p.app.sheet == .Closed && p.app.here() == .Session) { return false }
+    if p.app.typing == .Search || (p.app.sheet == .Closed && p.app.here() == .Thread) { return false }
     let .Some(at) = p.surface.window.surface(FIELD_SLOT) else { return false }
     let .Some(i) = p.talk() else { return false }
     let (top, end) = (at.rect.y, at.rect.y + at.rect.h)
@@ -289,8 +289,8 @@ fn seconds(from: u64, to: u64) -> f32 { std.num.min((to - std.num.min(from, to))
 /// How much of the way something goes in `s` seconds that slows down as it gets there. Two half steps come to one whole.
 fn eased(rate: f32, s: f32) -> f32 { 1.0 - std.f32.exp(-rate * s) }
 
-/// What a finger that stays down has a menu for: a message, by its text, or the row of a session. `at` is where it is.
-enum Held { Message { text: str, manner: Manner, at: ui.Rect }, Row { session: str, at: ui.Rect } }
+/// What a finger that stays down has a menu for: a message, by its text, or the row of a thread. `at` is where it is.
+enum Held { Message { text: str, manner: Manner, at: ui.Rect }, Row { thread: str, at: ui.Rect } }
 
 /// The part of `r` that is on the page.
 fn seen_of(r: ui.Rect, page: ui.Rect) -> ui.Rect {
@@ -304,11 +304,11 @@ fn Phone.held(p: Phone, x: f32, y: f32) -> Option<Held> {
     let page = p.surface.window.slab.laid.target[p.surface.window.slab.out.hits[i].node.to_u64()]
     if y < page.y || y >= page.y + page.h || !p.app.swiped.is_empty() || p.on_undo(x, y) { return .None }
     let keys: Vec<str> = []
-    if p.app.current() is .Some(at) { for m in p.app.world.sessions[at].messages { keys.push(m.id.clone()) }; for k in 0..p.app.pending.len() { keys.push("pending-$k") } }
+    if p.app.current() is .Some(at) { for m in p.app.world.threads[at].messages { keys.push(m.id.clone()) }; for k in 0..p.app.pending.len() { keys.push("pending-$k") } }
     for s in p.surface.window.slab.shown.surfaces {
         if !inside(s.rect, x, y) { continue }
         for key in keys { if hold_slot(key) == s.slot_id && p.app.pages.get_view(key) is .Some(found) { return .Some(.Message { text: found.source.clone(), manner: found.manner, at: seen_of(s.rect, ui.Rect.new(page.x, page.y + 8.0, page.w, page.h - 16.0)) }) } }
-        for row in p.app.world.sessions { if swipe_slot(row.id) == s.slot_id { return .Some(.Row { session: row.id.clone(), at: seen_of(s.rect, page) }) } }
+        for row in p.app.world.threads { if swipe_slot(row.id) == s.slot_id { return .Some(.Row { thread: row.id.clone(), at: seen_of(s.rect, page) }) } }
     }
     .None
 }
@@ -316,7 +316,7 @@ fn Phone.held(p: Phone, x: f32, y: f32) -> Option<Held> {
 /// Opens the menu of what is under a finger that stays down, and says whether there was anything.
 fn Phone.hold(mut p: Phone, x: f32, y: f32) -> bool {
     let .Some(found) = p.held(x, y) else { return false }
-    match move found { .Message { text, manner, at } => p.app.message_menu(text, manner, (x, y), at), .Row { session, at } => p.app.row_menu(session, (x, y), at) }
+    match move found { .Message { text, manner, at } => p.app.message_menu(text, manner, (x, y), at), .Row { thread, at } => p.app.row_menu(thread, (x, y), at) }
     p.surface.window.invalidate()
     true
 }
@@ -328,14 +328,14 @@ fn Phone.on_undo(p: Phone, x: f32, y: f32) -> bool { p.app.undo is .Some(_) && p
 
 // --- Rows that slide ---
 
-/// The session whose row the finger went down on, or empty. Rows also exist where they were scrolled out of sight.
+/// The thread whose row the finger went down on, or empty. Rows also exist where they were scrolled out of sight.
 fn Phone.row_under(p: Phone) -> str {
     let .Some(i) = p.talk() else { return "" }
     let page = p.surface.window.slab.laid.target[p.surface.window.slab.out.hits[i].node.to_u64()]
     if p.down_y < page.y || p.down_y >= page.y + page.h || p.on_undo(p.down_x, p.down_y) { return "" }
     for at in p.surface.window.slab.shown.surfaces {
         if !inside(at.rect, p.down_x, p.down_y) { continue }
-        for s in p.app.world.sessions { if swipe_slot(s.id) == at.slot_id { return s.id.clone() } }
+        for s in p.app.world.threads { if swipe_slot(s.id) == at.slot_id { return s.id.clone() } }
     }
     ""
 }
@@ -354,7 +354,7 @@ fn Phone.slide_row(mut p: Phone, ev: ui.engine.HostEvent, still: bool) {
     // Points per second to the left.
     let speed = -ev.a.to_f32()
     let open = p.app.swipe_open()
-    if speed > -300.0 && (p.app.swipes_away() || (speed > 1200.0 && p.app.swipe > open)) { p.app.update(.ArchiveRow { session: p.row.clone() }); return }
+    if speed > -300.0 && (p.app.swipes_away() || (speed > 1200.0 && p.app.swipe > open)) { p.app.update(.ArchiveRow { thread: p.row.clone() }); return }
     p.settle(if speed > 300.0 || (speed > -300.0 && p.app.swipe > open * 0.5) { open } else { 0.0 }, ev.t_ns, still)
 }
 
@@ -598,7 +598,7 @@ fn Phone.requests(mut p: Phone) -> u32 {
 fn Phone.place_field(mut p: Phone) {
     if p.app.typing == .Nothing { p.field_open = false; return }
     let text = p.app.typed()
-    let which = match p.app.typing { .Draft => p.app.session.clone(), .Secret => "?${p.app.secret_for}", .Name => "name", .Prompt => "prompt", .Reply => "${p.app.reply.card}#${p.app.reply.step}", .Person => "person", .Space => "space", .Server => "server", .Token => "token", .JoinName => "join-name", .JoinEmail => "join-email", _ => "search" }
+    let which = match p.app.typing { .Draft => p.app.thread.clone(), .Secret => "?${p.app.secret_for}", .Name => "name", .Prompt => "prompt", .Reply => "${p.app.reply.card}#${p.app.reply.step}", .Person => "person", .Space => "space", .Server => "server", .Token => "token", .JoinName => "join-name", .JoinEmail => "join-email", _ => "search" }
     if p.field_open && p.field_for == which && p.field_text == text { return }
     p.field_open = true
     p.field_id += 1
@@ -680,7 +680,7 @@ pub fn phone_field(handle: u64, mut out: [u8]) -> u64 {
     let .Some(p) = std.hot.try_box_take<Phone>(handle) else { return 0 }
     let n: u64 = 0
     if p.field_open && p.calm == 0 {
-        let (kind, label) = match p.app.typing { .Secret => ("secret", "Secret value"), .Name => ("line", "Session name"), .Search => ("search", "Search"), .Reply => ("line", "Your own answer"), .Person => ("name", "Add a person or group"), .Space => ("line", "Workspace name"), .Server => ("url", "Server URL"), .Token => ("secret", "Token"), .JoinName => ("person", "Your name"), .JoinEmail => ("email", "Your email address"), .Prompt => ("text", "First message"), _ => ("text", "Message") }
+        let (kind, label) = match p.app.typing { .Secret => ("secret", "Secret value"), .Name => ("line", "Thread name"), .Search => ("search", "Search"), .Reply => ("line", "Your own answer"), .Person => ("name", "Add a person or group"), .Space => ("line", "Workspace name"), .Server => ("url", "Server URL"), .Token => ("secret", "Token"), .JoinName => ("person", "Your name"), .JoinEmail => ("email", "Your email address"), .Prompt => ("text", "First message"), _ => ("text", "Message") }
         if p.surface.window.surface(FIELD_SLOT) is .Some(at) { n = give("{\"id\":${p.field_id},\"kind\":\"$kind\",\"label\":\"$label\",\"x\":${at.rect.x},\"y\":${at.rect.y},\"w\":${at.rect.w},\"h\":${at.rect.h}}", mut out) }
     }
     std.hot.box_put<Phone>(handle, move p)
@@ -694,7 +694,7 @@ pub fn phone_draft(handle: u64, mut out: [u8]) -> u64 {
     n
 }
 
-/// True while a session works, so the host asks the server more often.
+/// True while a thread works, so the host asks the server more often.
 pub fn phone_busy(handle: u64) -> bool {
     let .Some(p) = std.hot.try_box_take<Phone>(handle) else { return false }
     let busy = p.app.busy()
@@ -750,7 +750,7 @@ pub fn phone_thumb(handle: u64, mut out: [u8]) -> u64 {
 }
 const THUMB: f32 = 36.0
 
-/// Whether the finger went down on something that slides sideways: code, a table, or the row of a session.
+/// Whether the finger went down on something that slides sideways: code, a table, or the row of a thread.
 pub fn phone_slides(handle: u64) -> bool {
     let .Some(p) = std.hot.try_box_take<Phone>(handle) else { return false }
     let slides = p.under_finger() is .Some(_) || !p.row_under().is_empty()
@@ -790,9 +790,9 @@ pub fn phone_coasts(handle: u64, x: i32, y: i32) -> bool {
 }
 
 /// The conversation on screen, which is the only one the server needs to send in full. Empty for none.
-pub fn phone_session(handle: u64, mut out: [u8]) -> u64 {
+pub fn phone_thread(handle: u64, mut out: [u8]) -> u64 {
     let .Some(p) = std.hot.try_box_take<Phone>(handle) else { return 0 }
-    let n = give(p.app.session, mut out)
+    let n = give(p.app.thread, mut out)
     std.hot.box_put<Phone>(handle, move p)
     n
 }

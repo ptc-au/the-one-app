@@ -33,11 +33,11 @@ fn term_text(a: App) -> str {
     out
 }
 
-/// A session with its chat, the changes in its folder and a terminal, all in sight.
+/// A thread with its chat, the changes in its folder and a terminal, all in sight.
 fn split_desk() -> App {
     let a = live_app()
     no_secret(mut a)
-    send(mut a, .PickSession { id: "s1" })
+    send(mut a, .PickThread { id: "s1" })
     send(mut a, .Show { view: .Diff { repo: "/r" } })
     let n = a.repo_ix("/r") ?? 0
     a.repos[n].files = [FileDiff { path: "a.ts", add: 1, del: 0, rows: [DiffRow { mark: '+', line: k, text: if k == 7 { "a needle" } else { "hay" } } for k in 0..40u64] }]
@@ -56,7 +56,7 @@ fn pane_of(a: App, is_it: |ViewRef| -> bool) -> u64 {
 }
 
 test "pressing anything but the terminal takes the keyboard away from it" {
-    for where in ["body", "tab", "chat", "session", "workspace"] {
+    for where in ["body", "tab", "chat", "thread", "workspace"] {
         let a = split_desk()
         let term = pane_of(a) { v => v is .Terminal { .. } }
         let code = pane_of(a) { v => v is .Diff { .. } }
@@ -73,7 +73,7 @@ test "pressing anything but the terminal takes the keyboard away from it" {
             let c = a.rect_of(if where == "chat" { pane_of(a) { v => v is .Chat { .. } } } else { code })
             let (x, y) = match where {
                 "tab" => (c.x + 40.0, c.y + 20.0), "chat" => (c.x + c.w / 2.0, c.y + 200.0)
-                "session" | "workspace" => { let r = scene.rect_of(row_id(if where == "session" { "session-s3" } else { "ws-ptc" }).child("open")) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }; (r.x + 60.0, r.y + r.h / 2.0) }
+                "thread" | "workspace" => { let r = scene.rect_of(row_id(if where == "thread" { "thread-s3" } else { "ws-ptc" }).child("open")) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }; (r.x + 60.0, r.y + r.h / 2.0) }
                 _ => (c.x + c.w / 2.0, c.y + c.h * 0.6)
             }
             desk_press(mut a, mut scene, mut win, x, y)
@@ -134,7 +134,7 @@ test "Ctrl and a number goes to a tab from inside an editor too" {
 
 test "Ctrl and a number goes from an editor in its own pane to the chat, and back" {
     let a = live_app()
-    send(mut a, .PickSession { id: "s1" })
+    send(mut a, .PickThread { id: "s1" })
     let chat = a.areas[a.at].focused
     send(mut a, .EditThing { id: "skill" })
     let editor = a.areas[a.at].focused
@@ -151,7 +151,7 @@ test "Ctrl and a number goes from an editor in its own pane to the chat, and bac
 test "the answers to an approval stay in order in a narrow pane" {
     let a = live_app()
     a.rail = false
-    send(mut a, .PickSession { id: "s2" })
+    send(mut a, .PickThread { id: "s2" })
     for w in [900.0f32, 320.0, 293.0, 220.0, 160.0] {
         a.w = w
         a.tend()
@@ -200,29 +200,29 @@ test "widgets that nobody set up yet are one line in the small window" {
     assert places(a, [list.child("setup")], draw_widgets)[0].w < 0.0
 }
 
-test "a new session is on top of its workspace, in the demo too" {
+test "a new thread is on top of its workspace, in the demo too" {
     let a = demo_app()
-    send(mut a, .PickSession { id: "s2" })
-    let body = "{\"action\":\"session.new\",\"id\":\"one\",\"title\":\"New session\",\"driver\":\"claude-code\"}"
+    send(mut a, .PickThread { id: "s2" })
+    let body = "{\"action\":\"thread.new\",\"id\":\"one\",\"title\":\"New thread\",\"driver\":\"claude-code\"}"
     a.now += 5000
     a.world.pretend(node(body), a.now)
-    let made = a.world.sessions[a.world.sessions.len() - 1].id.clone()
+    let made = a.world.threads[a.world.threads.len() - 1].id.clone()
     a.settle()
-    assert a.world.sessions[a.sessions_in("one")[0]].id == made
+    assert a.world.threads[a.threads_in("one")[0]].id == made
     // And before Core has it.
     let b = live_app()
     b.now += 5000
-    send(mut b, .NewSession { workspace: "one", driver: "" })
-    assert b.fresh is .Some(f) && b.world.sessions[b.sessions_in("one")[0]].id == f.id
+    send(mut b, .NewThread { workspace: "one", driver: "" })
+    assert b.fresh is .Some(f) && b.world.threads[b.threads_in("one")[0]].id == f.id
 }
 
 test "an empty chat has a button to connect a computer" {
     let a = live_app()
     a.world.devices = []
     a.world.grants = []
-    let i = session_at(a, "s3")
-    a.world.sessions[i].turns = []
-    send(mut a, .PickSession { id: "s3" })
+    let i = thread_at(a, "s3")
+    a.world.threads[i].turns = []
+    send(mut a, .PickThread { id: "s3" })
     a.settle()
     provide { ui.WindowHost } { host_press(mut a, in_chat(a, ["mid", "welcome", "connect"])) }
     assert a.areas[a.at].current() == .Some(ViewRef.Devices)
@@ -230,7 +230,7 @@ test "an empty chat has a button to connect a computer" {
 
 fn agent(id: str, call: str, title: str, input: str, output: str, at: u64 = 1000) -> Turn { Turn { id: id.clone(), role: "tool", kind: "tool", text: title.clone(), at, tool: .Some(Tool { call_id: call.clone(), name: "Agent", kind: "agent", title: title.clone(), status: "ok", ended_at: at, input: input.clone(), output: output.clone() }) } }
 fn said(id: str, text: str, at: u64 = 1000) -> Turn { Turn { id: id.clone(), role: "assistant", text: text.clone(), at } }
-fn turns_of(turns: Vec<Turn>) -> Session { Session { id: "x", workspace: "one", title: "X", driver: "claude-code", device: "", turns: turns.clone() } }
+fn turns_of(turns: Vec<Turn>) -> Thread { Thread { id: "x", workspace: "one", title: "X", driver: "claude-code", device: "", turns: turns.clone() } }
 const ASKS: str = "{\"prompt\":\"Look at the relay\"}"
 
 test "a helper and its report are one helper" {
@@ -256,7 +256,7 @@ test "a helper and its report are one helper" {
 }
 
 /// The words of a page that aren't folded away, and its rows, in order.
-fn outline(s: Session) -> Vec<str> {
+fn outline(s: Thread) -> Vec<str> {
     let p = lay(s, WIDE, [])
     let out: Vec<str> = []
     for b in p.blocks { match b.kind { .Fold { title, .. } => out.push("> $title"), .Tail { text } => out.push(text.clone()), _ => () } }
@@ -278,24 +278,24 @@ test "what an agent says before a tool or a helper stays in sight when its turn 
     assert folds(lay(s, WIDE, ["turn:t"])).len() > 2
 }
 
-fn says_background(a: App) -> bool { for p in a.pages { for b in p.blocks { if p.session == "s3" && b.kind is .Background { return true } } }; false }
+fn says_background(a: App) -> bool { for p in a.pages { for b in p.blocks { if p.thread == "s3" && b.kind is .Background { return true } } }; false }
 
 test "a helper that still works after the turn shows, and can be stopped" {
     let a = live_app()
-    let i = session_at(a, "s3")
-    a.world.sessions[i].approvals = []
-    a.world.sessions[i].status = "idle"
-    a.world.sessions[i].active_helpers = 1
-    send(mut a, .PickSession { id: "s3" })
+    let i = thread_at(a, "s3")
+    a.world.threads[i].approvals = []
+    a.world.threads[i].status = "idle"
+    a.world.threads[i].active_helpers = 1
+    send(mut a, .PickThread { id: "s3" })
     a.settle()
     assert says_background(a)
-    send(mut a, .Stop { session: "s3" })
-    assert sent(a).contains("session.stop")
+    send(mut a, .Stop { thread: "s3" })
+    assert sent(a).contains("thread.stop")
     // While the agent itself works, that is what shows.
-    a.world.sessions[i].status = "running"
+    a.world.threads[i].status = "running"
     a.settle()
     assert !says_background(a)
-    let s = read_session(node("{\"id\":\"x\",\"active_helpers\":2,\"branch\":\"main\"}"))
+    let s = read_thread(node("{\"id\":\"x\",\"active_helpers\":2,\"branch\":\"main\"}"))
     assert s.active_helpers == 2 && s.branch == "main"
 }
 
@@ -342,7 +342,7 @@ fn has_bar(a: App, g: u64) -> bool { place_of(a, (a.areas[a.at].view_id(g) ?? ui
 
 test "the search bar stays in the pane where the search was started" {
     let a = live_app()
-    send(mut a, .PickSession { id: "s3" })
+    send(mut a, .PickThread { id: "s3" })
     let left = a.areas[a.at].focused
     send(mut a, .SplitHere)
     let right = a.areas[a.at].other_group(left) ?? 0
@@ -387,19 +387,19 @@ test "a page of the One App goes by the name of its Thing" {
     assert view_name(a, .Web { key }) == a.web[0].title
 }
 
-fn label_of(mut a: App, id: str) -> str { let i = session_at(a, "s3"); a.world.sessions[i].model = id.clone(); a.model_label(a.world.sessions[i]) }
+fn label_of(mut a: App, id: str) -> str { let i = thread_at(a, "s3"); a.world.threads[i].model = id.clone(); a.model_label(a.world.threads[i]) }
 
 test "a model goes by its name, whichever id it was kept under" {
     let a = live_app()
-    let i = session_at(a, "s3")
-    a.world.sessions[i].driver = "claude-code"
-    a.world.sessions[i].device = "linux-box"
+    let i = thread_at(a, "s3")
+    a.world.threads[i].driver = "claude-code"
+    a.world.threads[i].device = "linux-box"
     assert label_of(mut a, "haiku") == "Haiku 5.5" && label_of(mut a, "claude-haiku-5-5-20261001") == "Haiku 5.5"
     assert label_of(mut a, "claude-haiku-4-5") == "Claude Haiku 4.5" && label_of(mut a, "claude-haiku-4-5-20251001") == "Claude Haiku 4.5"
     // The name in the catalog comes first, and it is the one that is ticked.
     for n in 0..a.world.catalog.len() { a.world.catalog[n].models.push(Model { id: "h45", title: "Claude Haiku 4.5", efforts: ["low"] }) }
-    assert label_of(mut a, "claude-haiku-4-5") == "Claude Haiku 4.5" && a.efforts(a.world.sessions[i]) == ["low"]
-    let rows = menu_rows(a, Menu { kind: .Model, group: 1, session: "s3" }, a.areas[a.at].panes()[0])
+    assert label_of(mut a, "claude-haiku-4-5") == "Claude Haiku 4.5" && a.efforts(a.world.threads[i]) == ["low"]
+    let rows = menu_rows(a, Menu { kind: .Model, group: 1, thread: "s3" }, a.areas[a.at].panes()[0])
     assert [x.label.clone() for x in rows if x.on] == ["Claude Code", "Claude Haiku 4.5", "Default"] && rows.find_index({ x => x.label == "Default (Claude Opus 5.6)" }) is .Some(_)
     assert label_of(mut a, "gpt-5.2-codex") == "gpt-5.2-codex" && label_of(mut a, "") == "Claude Code"
 }
@@ -414,56 +414,56 @@ test "a workspace's page always has a way to make more, and doesn't repeat the s
         a.settle()
         let page = page_in(a, "things")
         let at = if w > 1000.0 { "head" } else { "make" }
-        let r = places(a, [page.child(at).child("session"), page.child(at).child("thing"), page.child("sessions")], draw_main)
+        let r = places(a, [page.child(at).child("thread"), page.child(at).child("thing"), page.child("threads")], draw_main)
         assert r[0].w > 0.0 && r[1].w > 0.0 && r[0].y == r[1].y && r[2].w < 0.0
     } }
 }
 
-/// Core made the session that was asked for, and the next snapshot has it.
+/// Core made the thread that was asked for, and the next snapshot has it.
 fn core_makes(mut a: App, id: str) {
-    a.answered("session.new", "one", "", id)
+    a.answered("thread.new", "one", "", id)
     a.todo = []
-    a.world.sessions.retain({ s => a.fresh is .None || !(a.fresh is .Some(f) && f.id == s.id) })
-    a.world.sessions.push(unused(id, a.now))
+    a.world.threads.retain({ s => a.fresh is .None || !(a.fresh is .Some(f) && f.id == s.id) })
+    a.world.threads.push(unused(id, a.now))
     a.settle()
 }
 
-fn has_new(a: App) -> bool { a.world.sessions.find_index({ s => s.title == NEW_TITLE }) is .Some(_) }
+fn has_new(a: App) -> bool { a.world.threads.find_index({ s => s.title == NEW_TITLE }) is .Some(_) }
 
-test "a new session nobody touched goes away when the person leaves it" {
+test "a new thread nobody touched goes away when the person leaves it" {
     // Core has it.
     let a = live_app()
-    send(mut a, .NewSession { workspace: "one", driver: "" })
+    send(mut a, .NewThread { workspace: "one", driver: "" })
     core_makes(mut a, "n1")
     assert a.areas[a.at].owner == "n1" && has_new(a)
-    send(mut a, .PickSession { id: "s3" })
+    send(mut a, .PickThread { id: "s3" })
     assert !has_new(a) && a.areas[a.at].owner == "s3" && a.undo is .None
-    assert sent(a).contains("{\"action\":\"session.archive\",\"id\":\"n1\"}")
+    assert sent(a).contains("{\"action\":\"thread.archive\",\"id\":\"n1\"}")
     // Core is still making it.
     let b = live_app()
-    send(mut b, .NewSession { workspace: "one", driver: "" })
+    send(mut b, .NewThread { workspace: "one", driver: "" })
     b.todo = []
-    send(mut b, .PickSession { id: "s3" })
-    assert !has_new(b) && !sent(b).contains("session.archive")
-    b.answered("session.new", "one", "", "n1")
+    send(mut b, .PickThread { id: "s3" })
+    assert !has_new(b) && !sent(b).contains("thread.archive")
+    b.answered("thread.new", "one", "", "n1")
     assert sent(b).contains("\"id\":\"n1\"") && b.want.is_empty()
     // Something typed in it, set up, or open beside it keeps it.
     for n in 0..3u64 {
         let c = live_app()
-        send(mut c, .NewSession { workspace: "one", driver: "" })
+        send(mut c, .NewThread { workspace: "one", driver: "" })
         core_makes(mut c, "n1")
-        if n == 0 { c.insert(.Draft { session: "n1" }, "Hello") }
-        if n == 1 { send(mut c, .Config { session: "n1", mode: "auto" }) }
+        if n == 0 { c.insert(.Draft { thread: "n1" }, "Hello") }
+        if n == 1 { send(mut c, .Config { thread: "n1", mode: "auto" }) }
         if n == 2 { send(mut c, .Show { view: .Devices }) }
-        send(mut c, .PickSession { id: "s3" })
+        send(mut c, .PickThread { id: "s3" })
         assert has_new(c)
     }
     // One that Core made for someone else is not this window's to throw away.
     let d = live_app()
-    d.world.sessions.push(unused("n9", 5))
+    d.world.threads.push(unused("n9", 5))
     d.settle()
-    send(mut d, .PickSession { id: "n9" })
-    send(mut d, .PickSession { id: "s3" })
+    send(mut d, .PickThread { id: "n9" })
+    send(mut d, .PickThread { id: "s3" })
     assert has_new(d)
 }
 
@@ -481,7 +481,7 @@ test "a Thing someone else renamed has its new name in the tab and the sidebar" 
 
 test "the name of a button goes away with the button" {
     let a = live_app()
-    send(mut a, .PickSession { id: "s3" })
+    send(mut a, .PickThread { id: "s3" })
     send(mut a, .Show { view: .Devices })
     let g = a.areas[a.at].focused
     let tab = (a.areas[a.at].find(.Devices) ?? (0, 0)).1

@@ -1,4 +1,4 @@
-/// The first screen: every workspace with its sessions and Things under it, the same tree as the desktop's sidebar.
+/// The first screen: every workspace with its threads and Things under it, the same tree as the desktop's sidebar.
 /// And the page of one workspace.
 namespace one.shell_ios
 
@@ -6,11 +6,9 @@ namespace one.shell_ios
 /// its words. The list itself goes from edge to edge, so a swiped row leaves at the edge of the screen.
 const LIST_PAD: f32 = 8.0
 const ROW_PAD: f32 = 8.0
-/// How far the sessions and Things of a workspace stand in from its name.
-const INSET: f32 = 16.0
-/// How many sessions and how many Things a workspace shows here before the rest fold away. A single one more shows as well,
+/// How many threads and Things a workspace shows here before the rest fold away. A single one more shows as well,
 /// because the row that hides it would be as high.
-const SHOWN: u64 = 5
+const SHOWN: u64 = 8
 fn folds(n: u64) -> bool { n > SHOWN + 1 }
 /// A workspace's name is smaller and quieter than the titles under it, with room over it, so it reads as their heading.
 const HEADING: f32 = 14.0
@@ -48,7 +46,7 @@ fn root(a: App, mut v: ui.View<Msg>) {
             line(mut v, "t", "the One App", room, T1, up_to(v, 28.0, BAR_MOST), ui.FACE_SEMIBOLD)
             v.space()
             if beside && !mark.is_empty() { say(mut v, "s", mark, link_tone(a.link), 14.0) }
-            if !blank { icon_button(mut v, "new", "plus", "New session", .Open { sheet: .New }) }
+            if !blank { icon_button(mut v, "new", "plus", "New thread", .Open { sheet: .New }) }
             icon_button(mut v, "settings", "gearshape", "Settings", .Go { place: .Settings, id: "" })
         }
         if !beside && !mark.is_empty() { v.row("away", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(SIDE, 0.0) }) { mut v => say(mut v, "s", mark, link_tone(a.link), 14.0) } }
@@ -66,7 +64,7 @@ fn root(a: App, mut v: ui.View<Msg>) {
         if !waiting.is_empty() || asking > 0 {
             caption(mut v, "needs", "Needs you", T1)
             if asking > 0 { devices_row(mut v, asking) }
-            for i in waiting { session_row(a, mut v, a.world.sessions[i], w, 0.0, true) }
+            for i in waiting { thread_row(a, mut v, a.world.threads[i], w, true) }
         }
         let empty = [i for (i, _) in a.world.tree() if !branch(a, mut v, i, w)]
         // Nothing in these shows above, but someone may still want to open one.
@@ -85,14 +83,17 @@ fn root(a: App, mut v: ui.View<Msg>) {
     }
 }
 
+/// The icon at the start of a row, in a box that keeps the words of all rows in one line.
+fn lead(mut v: ui.View<Msg>, inside: |mut ui.View<Msg>| -> ()) { v.row("lead", ui.Box { w: px(ROW_LEAD), h: .Hug }) { mut v => inside(mut v) } }
+
 /// Devices while some of them wait to be let in.
 fn devices_row(mut v: ui.View<Msg>, asking: u64) {
     let word = if asking == 0 { "" } else if asking == 1 { "Needs approval" } else { "$asking need approval" }
-    list_row(mut v, "devices", "Devices", word, 52.0, .Go { place: .Devices, id: "" }) { mut v => { say(mut v, "n", "Devices", T1, BODY, ui.FACE_SEMIBOLD); v.space(); say(mut v, "s", word, BLUE, 13.0) } }
+    list_row(mut v, "devices", "Devices", word, 52.0, .Go { place: .Devices, id: "" }) { mut v => { lead(mut v) { mut v => icon(mut v, "i", "laptopcomputer", ROW_ICON) }; say(mut v, "n", "Devices", T1, BODY, ui.FACE_SEMIBOLD); v.space(); say(mut v, "s", word, BLUE, 13.0) } }
 }
 
 /// Something a search found.
-@derive(Copy) enum Hit { Workspace { at: u64 }, Thing { at: u64 }, Session { at: u64 }, Devices }
+@derive(Copy) enum Hit { Workspace { at: u64 }, Thing { at: u64 }, Thread { at: u64 }, Devices }
 
 /// How well `name` answers what was searched for: 0 when it is just that, 1 when it starts with it, 2 when each word starts one of its
 /// words, 3 when it only has them somewhere. 4 is for a match in `rest`, such as the workspace something is in, and `.None` for no match.
@@ -117,7 +118,7 @@ fn App.hits(a: App) -> Vec<Hit> {
         if a.lists(t) && a.match_of(t.name, "${kind_label(t.kind)} ${a.world.path(t.workspace)}") is .Some(n) { found.push((n, .Thing { at: i })) }
     }
     let (needs, working, rest) = a.ranked()
-    for group in [needs, working, rest] { for i in group { if a.match_of(a.world.sessions[i].title, a.session_words(a.world.sessions[i])) is .Some(n) { found.push((n, .Session { at: i })) } } }
+    for group in [needs, working, rest] { for i in group { if a.match_of(a.world.threads[i].title, a.thread_words(a.world.threads[i])) is .Some(n) { found.push((n, .Thread { at: i })) } } }
     if a.match_of("Devices", std.text.join([d.name.clone() for d in a.world.devices], " ")) is .Some(n) { found.push((n, .Devices)) }
     let out: Vec<Hit> = []
     for n in 0..5u64 { for x in found { if x.0 == n { out.push(x.1) } } }
@@ -133,18 +134,18 @@ fn results(a: App, mut v: ui.View<Msg>, w: f32) {
         match x {
             .Workspace { at } => {
                 let c = a.world.workspaces[at]
-                found_row(mut v, "ws-${c.id}", c.name, a.world.path(c.parent), "Workspace", w, .Go { place: .Workspace, id: c.id.clone() })
+                found_row(mut v, "ws-${c.id}", c.name, a.world.path(c.parent), "Workspace", w, .Go { place: .Workspace, id: c.id.clone() }) { mut v => thing_icon(mut v, a, "i", c.id, "workspace", "") }
             }
-            .Thing { at } => { let t = a.world.things[at]; found_row(mut v, "thing-${t.id}", t.name, a.world.path(t.workspace), if a.says_kind(t) { "" } else { kind_word(t.kind) }, w, .OpenThing { id: t.id.clone() }) }
-            .Session { at } => session_row(a, mut v, a.world.sessions[at], w, 0.0, false, a.world.path(a.world.sessions[at].workspace))
+            .Thing { at } => { let t = a.world.things[at]; found_row(mut v, "thing-${t.id}", t.name, a.world.path(t.workspace), if a.says_kind(t) { "" } else { kind_word(t.kind) }, w, .OpenThing { id: t.id.clone() }) { mut v => thing_icon(mut v, a, "i", t.id, t.kind, t.file_name()) } }
+            .Thread { at } => thread_row(a, mut v, a.world.threads[at], w, false, a.world.path(a.world.threads[at].workspace))
             .Devices => devices_row(mut v, a.world.pending())
         }
     }
 }
 
 /// A workspace or a Thing that a search found, and where it is.
-fn found_row(mut v: ui.View<Msg>, key: str, name: str, place: str, kind: str, w: f32, move msg: Msg) {
-    list_row(mut v, key, name, std.text.join([x.clone() for x in [kind.clone(), place.clone()] if !x.is_empty()], ", "), if place.is_empty() { 52.0 } else { 62.0 }, move msg) { mut v => found_words(mut v, name, place, kind, w) }
+fn found_row(mut v: ui.View<Msg>, key: str, name: str, place: str, kind: str, w: f32, move msg: Msg, mark: |mut ui.View<Msg>| -> ()) {
+    list_row(mut v, key, name, std.text.join([x.clone() for x in [kind.clone(), place.clone()] if !x.is_empty()], ", "), if place.is_empty() { 52.0 } else { 62.0 }, move msg) { mut v => { lead(mut v, mark); found_words(mut v, name, place, kind, w - ROW_LEAD) } }
 }
 fn found_words(mut v: ui.View<Msg>, name: str, place: str, kind: str, w: f32) {
     v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
@@ -157,7 +158,7 @@ fn found_words(mut v: ui.View<Msg>, name: str, place: str, kind: str, w: f32) {
     }
 }
 
-fn App.session_words(a: App, s: Session) -> str { "${s.title} ${a.previews.get_cloned(s.id) ?? ""} ${driver_label(s.driver)} ${a.world.device_name(s.device)} ${a.world.path(s.workspace)}" }
+fn App.thread_words(a: App, s: Thread) -> str { "${s.title} ${a.previews.get_cloned(s.id) ?? ""} ${driver_label(s.driver)} ${a.world.device_name(s.device)} ${a.world.path(s.workspace)}" }
 
 /// Whether a Thing is something to open, and not only part of how another one works.
 fn App.lists(a: App, t: Thing) -> bool {
@@ -180,55 +181,59 @@ fn branch_head(a: App, mut v: ui.View<Msg>, x: Workspace, w: f32) {
 /// One workspace and what is in it. False, and nothing on screen, when there is nothing in it to show here.
 fn branch(a: App, mut v: ui.View<Msg>, i: u64, w: f32) -> bool {
     let x = a.world.workspaces[i]
+    // The threads that need someone are at the top of the page.
     let (_, working, rest) = a.ranked()
-    let mine = [n for n in working if a.world.sessions[n].workspace == x.id]
-    for n in rest { if a.world.sessions[n].workspace == x.id { mine.push(n) } }
+    let threads = [n for n in working if a.world.threads[n].workspace == x.id]
+    for n in rest { if a.world.threads[n].workspace == x.id { threads.push(n) } }
     let things = [n for n in 0..a.world.things.len() if a.world.things[n].workspace == x.id && a.lists(a.world.things[n])]
-    if mine.is_empty() && things.is_empty() { return false }
+    let count = threads.len() + things.len()
+    if count == 0 { return false }
     v.spacer("gap-${x.id}", px(1.0), px(GROUP_GAP))
     branch_head(a, mut v, x, w)
-    let all = !folds(mine.len()) || a.unfolded.contains("sessions-${x.id}")
-    for k in 0..mine.len() { if all || k < SHOWN { session_row(a, mut v, a.world.sessions[mine[k]], w, INSET, false) } }
-    if folds(mine.len()) { more_row(mut v, "sessions-${x.id}", x.name, "session", mine.len() - SHOWN, all) }
-    let all = !folds(things.len()) || a.unfolded.contains("things-${x.id}")
-    for k in 0..things.len() { if all || k < SHOWN { thing_row(a, mut v, a.world.things[things[k]], w, INSET) } }
-    if folds(things.len()) { more_row(mut v, "things-${x.id}", x.name, "thing", things.len() - SHOWN, all) }
+    let all = !folds(count) || a.unfolded.contains("rest-${x.id}")
+    contents(a, mut v, threads, things, if all { count } else { SHOWN }, w)
+    if folds(count) {
+        let label = if all { "Show less" } else { "${count - SHOWN} more" }
+        list_row(mut v, "rest-${x.id}", label, x.name, TOUCH, .Fold { key: "rest-${x.id}" }) { mut v => { v.spacer("in", px(ROW_LEAD), px(1.0)); say(mut v, "t", label, EDGE, 14.0) } }
+    }
+    archive(a, mut v, x.id, w)
     true
 }
 
-fn more_row(mut v: ui.View<Msg>, key: str, workspace: str, what: str, n: u64, open: bool) {
-    let label = if open { "Show less" } else { "$n more ${what}s" }
-    list_row(mut v, key, label, workspace, TOUCH, .Fold { key: key.clone() }) { mut v => { v.spacer("in", px(INSET), px(1.0)); say(mut v, "t", label, EDGE, 14.0) } }
+/// The threads and Things of a workspace as one list, of which the first `most` show.
+fn contents(a: App, mut v: ui.View<Msg>, threads: Vec<u64>, things: Vec<u64>, most: u64, w: f32) {
+    for k in 0..std.num.min(threads.len(), most) { thread_row(a, mut v, a.world.threads[threads[k]], w, false) }
+    for k in 0..std.num.min(things.len(), most - std.num.min(threads.len(), most)) { thing_row(a, mut v, a.world.things[things[k]], w) }
 }
 
 /// Whether a Thing is called what it is, which then needs no saying.
 fn App.says_kind(a: App, t: Thing) -> bool { plain_words(t.kind).lower() == t.name.trim().lower() || kind_label(t.kind).lower() == t.name.trim().lower() }
 
-fn thing_row(a: App, mut v: ui.View<Msg>, t: Thing, w: f32, left: f32) {
+fn thing_row(a: App, mut v: ui.View<Msg>, t: Thing, w: f32) {
     let named = a.says_kind(t)
     let kind = std.text.join([x.clone() for x in [if named { "" } else { kind_label(t.kind) }, if t.device.is_empty() { "" } else { a.world.device_name(t.device) }] if !x.is_empty()], ", ")
     list_row(mut v, "thing-${t.id}", t.name, kind, TOUCH, .OpenThing { id: t.id.clone() }) { mut v => 
         let word = if named { "" } else { kind_word(t.kind) }
-        v.spacer("in", px(left), px(1.0))
-        line(mut v, "n", t.name, w - left - 12.0 - v.measure_text(word, font(v, 12.0)))
+        lead(mut v) { mut v => thing_icon(mut v, a, "i", t.id, t.kind, t.file_name()) }
+        line(mut v, "n", t.name, w - ROW_LEAD - 12.0 - v.measure_text(word, font(v, 12.0)))
         v.space()
         if !word.is_empty() { say(mut v, "k", word, EDGE, 12.0) }
     }
 }
 
-/// How a session is doing, in one word.
-fn session_state(a: App, s: Session) -> (str, u32) {
+/// How a thread is doing, in one word.
+fn thread_state(a: App, s: Thread) -> (str, u32) {
     if s.waiting() > 0 { return ("Needs you", BLUE) }
     match s.status { "running" => ("Working", T2), "queued" => ("Waiting", T2), "failed" => ("Failed", BAD), _ => (ago(a.now, s.updated_at), EDGE) }
 }
 
-/// What a session waits for, where the words over it already say that it does.
-fn wanted_word(s: Session) -> str {
+/// What a thread waits for, where the words over it already say that it does.
+fn wanted_word(s: Thread) -> str {
     if s.waiting() == 0 { "Failed" } else if s.waiting() > 1 { "${s.waiting()} requests" } else if s.ask is .Some(_) || s.asked_secret { "Secret" } else if !s.inquiries.is_empty() || s.status == "needs-input" { "Question" } else { "Approval" }
 }
 
-fn session_row(a: App, mut v: ui.View<Msg>, s: Session, w: f32, left: f32, told: bool, place: str = "") {
-    let (word, rgb) = if told { (wanted_word(s), if s.waiting() == 0 { BAD } else { BLUE }) } else { session_state(a, s) }
+fn thread_row(a: App, mut v: ui.View<Msg>, s: Thread, w: f32, told: bool, place: str = "") {
+    let (word, rgb) = if told { (wanted_word(s), if s.waiting() == 0 { BAD } else { BLUE }) } else { thread_state(a, s) }
     let last = a.previews.get_cloned(s.id) ?? ""
     let under = std.text.join([x.clone() for x in [place.clone(), last] if !x.is_empty()], " · ")
     let open = a.swiped == s.id && a.swipe > 0.0
@@ -239,32 +244,32 @@ fn session_row(a: App, mut v: ui.View<Msg>, s: Session, w: f32, left: f32, told:
         // Too wide by what shows of the button, so the row moves that far to the left.
         v.row("slides", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
             v.col("row", ui.Box { w: px(a.w), h: .Fill }) { mut v =>
-                list_row(mut v, "session-${s.id}", s.title, word, 62.0, if open { .Unswipe } else { .Go { place: .Session, id: s.id.clone() } }) { mut v => session_words(mut v, s.title, under, word, rgb, w - left, left) }
+                list_row(mut v, "thread-${s.id}", s.title, word, 62.0, if open { .Unswipe } else { .Go { place: .Thread, id: s.id.clone() } }) { mut v => { lead(mut v) { mut v => provider_icon(mut v, "i", s.driver) }; thread_words(mut v, s.title, under, word, rgb, w - ROW_LEAD) } }
             }
             if open { archive_button(a, mut v, s) }
         }
     }
 }
 
-/// What a swipe to the left uncovers. It lights up once letting go archives the session.
-fn archive_button(a: App, mut v: ui.View<Msg>, s: Session) {
+/// What a swipe to the left uncovers. It lights up once letting go archives the thread.
+fn archive_button(a: App, mut v: ui.View<Msg>, s: Thread) {
     let st = v.style(ui.Style { clip_children: true })
     v.stack("archive", ui.Box { style: st, w: px(a.swipe), h: .Fill }) { mut v =>
-        press(mut v, "Archive '${s.title}'", ui.Style { bg: .Some(if a.swipes_away() { tone(BAD) } else { mix(BAD, 0.88) }), pressed_bg: .Some(mix(BAD, 0.75)) }, 0, .ArchiveRow { session: s.id.clone() })
+        press(mut v, "Archive '${s.title}'", ui.Style { bg: .Some(if a.swipes_away() { tone(BAD) } else { mix(BAD, 0.88) }), pressed_bg: .Some(mix(BAD, 0.75)) }, 0, .ArchiveRow { thread: s.id.clone() })
         v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => { v.decorative(); say(mut v, "t", "Archive", BG, 15.0, ui.FACE_SEMIBOLD) } }
     }
 }
 
-fn swipe_slot(session: str) -> u32 { slide_slot("swipe/$session", 0) }
+fn swipe_slot(thread: str) -> u32 { slide_slot("swipe/$thread", 0) }
 /// How far a row stays open, and whether it is so far that letting go archives it.
 fn App.swipe_open(a: App) -> f32 { 88.0 * std.num.max(a.text_scale, 1.0) }
 fn App.swipes_away(a: App) -> bool { a.swipe > a.w * 0.5 }
 
-/// From this size of text on, how a session is doing has a line of its own under the title, which then has all of the width.
+/// From this size of text on, how a thread is doing has a line of its own under the title, which then has all of the width.
 const STACKED: f32 = 1.6
 
-fn session_words(mut v: ui.View<Msg>, title: str, last: str, word: str, rgb: u32, room: f32, left: f32) {
-    v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 2.0, pad: ui.Insets { left, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+fn thread_words(mut v: ui.View<Msg>, title: str, last: str, word: str, rgb: u32, room: f32) {
+    v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
         if zoom(v) >= STACKED {
             line(mut v, "n", title, room, T1, BODY, ui.FACE_SEMIBOLD)
             if !word.is_empty() { say(mut v, "s", word, rgb, 13.0) }
@@ -290,7 +295,7 @@ fn workspace(a: App, mut v: ui.View<Msg>, id: str) {
     let x = a.world.workspaces[at]
     let up = a.world.path(x.parent)
     nav_bar(a, mut v, x.name, if a.doing("gone/$id").is_empty() { up.clone() } else { "Deleting…" }, false, 2.0) { mut v =>
-        icon_button(mut v, "new", "plus", "New session", .Open { sheet: .New })
+        icon_button(mut v, "new", "plus", "New thread", .Open { sheet: .New })
         icon_button(mut v, "more", "ellipsis", "Workspace options", .WorkspaceMenu)
     }
     refresh_row(a, mut v)
@@ -303,18 +308,13 @@ fn workspace(a: App, mut v: ui.View<Msg>, id: str) {
             v.row_at("widget-row", i, ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: SIDE, top: 12.0, right: SIDE, bottom: 0.0 } }) { mut v => card(mut v, a, i, w) }
         }
         let (needs, working, rest) = a.ranked()
-        let mine: Vec<u64> = []
-        for group in [needs, working, rest] { for i in group { if a.world.sessions[i].workspace == id { mine.push(i) } } }
-        if !mine.is_empty() {
-            empty = false
-            caption(mut v, "sessions", "Sessions")
-            for i in mine { session_row(a, mut v, a.world.sessions[i], w, 0.0, false) }
-        }
+        let threads: Vec<u64> = []
+        for group in [needs, working, rest] { for i in group { if a.world.threads[i].workspace == id { threads.push(i) } } }
         let things = [i for i in 0..a.world.things.len() if a.world.things[i].workspace == id && a.world.things[i].kind != "widget"]
-        if !things.is_empty() {
+        if !threads.is_empty() || !things.is_empty() {
             empty = false
-            caption(mut v, "things", "Things")
-            for i in things { thing_row(a, mut v, a.world.things[i], w, 0.0) }
+            v.spacer("top", px(1.0), px(8.0))
+            contents(a, mut v, threads, things, threads.len() + things.len(), w)
         }
         let below = [i for i in 0..a.world.workspaces.len() if i != at && a.world.workspaces[i].parent == id]
         if !below.is_empty() {
@@ -333,9 +333,10 @@ fn workspace(a: App, mut v: ui.View<Msg>, id: str) {
 }
 
 /// A quiet row that shows what is under it after a tap. Answers whether it does now.
-fn folder(a: App, mut v: ui.View<Msg>, key: str, name: str) -> bool {
+fn folder(a: App, mut v: ui.View<Msg>, key: str, name: str, symbol: str = "") -> bool {
     let open = a.unfolded.contains(key)
     list_row(mut v, key, name, if open { "Expanded" } else { "Collapsed" }, TOUCH, .Fold { key: key.clone() }) { mut v =>
+        if !symbol.is_empty() { lead(mut v) { mut v => icon(mut v, "i", symbol, ROW_ICON, EDGE) } }
         say(mut v, "n", name, T2, 13.0, ui.FACE_MEDIUM)
         v.space()
         icon(mut v, "c", if open { "chevron.down" } else { "chevron.right" }, 11.0, EDGE)
@@ -343,19 +344,20 @@ fn folder(a: App, mut v: ui.View<Msg>, key: str, name: str) -> bool {
     open
 }
 
-/// The archived sessions of a workspace, folded away until they are asked for.
+/// The archived threads and Things of a workspace, folded away until they are asked for.
 fn archive(a: App, mut v: ui.View<Msg>, id: str, w: f32) {
     let old = [i for i in 0..a.world.archived.len() if a.world.archived[i].workspace == id]
     if old.is_empty() { return }
-    if !folder(a, mut v, "archived-$id", "Archived (${old.len()})") { return }
+    if !folder(a, mut v, "archived-$id", "Archived (${old.len()})", "archivebox") { return }
     for i in old {
         let x = a.world.archived[i]
-        let on = a.doing("archive/${x.id}").is_empty()
+        let on = a.doing("gone/${x.id}").is_empty()
         let word = if on { "Restore" } else { "Restoring…" }
         v.row("old-${x.id}", ui.Box { w: .Fill, h: .Hug, align: .Center, pad: ui.Insets.xy(SIDE, 0.0) }) { mut v =>
-            line(mut v, "n", x.title, w - 20.0 - v.measure_text(word, font(v, 14.0, ui.FACE_MEDIUM)), T2)
+            lead(mut v) { mut v => if x.kind == THREAD_KIND { provider_icon(mut v, "i", x.driver) } else { thing_icon(mut v, a, "i", x.id, x.kind, x.title) } }
+            line(mut v, "n", x.title, w - ROW_LEAD - 20.0 - v.measure_text(word, font(v, 14.0, ui.FACE_MEDIUM)), T2)
             v.space()
-            text_button(mut v, "go", word, .Unarchive { session: x.id.clone() }, if on { T1 } else { T2 }, "$word '${x.title}'", on)
+            text_button(mut v, "go", word, .Restore { id: x.id.clone() }, if on { T1 } else { T2 }, "$word '${x.title}'", on)
         }
     }
 }

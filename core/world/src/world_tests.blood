@@ -17,7 +17,7 @@ priv fn give(mut s: one.core.store.Store, workspace: str, user_id: str, role: st
 }
 
 priv fn as_user(id: str) -> Caller { Caller.User { user_id: id.clone() } }
-priv fn as_agent(session: str, id: str) -> Caller { Caller.Agent { session_id: session.clone(), user_id: id.clone() } }
+priv fn as_agent(thread: str, id: str) -> Caller { Caller.Agent { thread_id: thread.clone(), user_id: id.clone() } }
 
 test "roles are ordered and round-trip through their names" {
     assert Role.None < Role.Viewer && Role.Viewer < Role.Member && Role.Member < Role.Editor && Role.Editor < Role.Admin
@@ -179,36 +179,36 @@ test "a Thing's own roles add to its workspace's, and none on it wins" {
     }
 }
 
-test "agents get Editor in their session, Member elsewhere, and never more than their user" {
+test "agents get Editor in their thread, Member elsewhere, and never more than their user" {
     provide { std.sys.MemFs, std.sys.Clock.Live, one.core.crypto.Sodium } {
         let s = one.core.store.Store.open("/data")?
         defer one.core.store.Store.close(move s)
         let top = space(mut s, .None, "top", false)?
-        let session = space(mut s, .Some(top.clone()), "session", false)?
+        let thread = space(mut s, .Some(top.clone()), "thread", false)?
         let sibling = space(mut s, .Some(top.clone()), "sibling", false)?
         let kim = user(mut s, "kim")?
         let lee = user(mut s, "lee")?
         give(mut s, top, kim, "admin")?
         give(mut s, top, lee, "viewer")?
-        let agent = as_agent(session, kim)
-        assert effective_role_at_workspace(mut s, agent, session)? == Role.Editor
+        let agent = as_agent(thread, kim)
+        assert effective_role_at_workspace(mut s, agent, thread)? == Role.Editor
         assert effective_role_at_workspace(mut s, agent, top)? == Role.Member
         assert effective_role_at_workspace(mut s, agent, sibling)? == Role.Member
-        assert effective_role_on_thing(mut s, agent, item(mut s, session, "note", "n")?)? == Role.Editor
+        assert effective_role_on_thing(mut s, agent, item(mut s, thread, "note", "n")?)? == Role.Editor
         assert effective_role_on_thing(mut s, agent, item(mut s, top, "note", "n")?)? == Role.Member
-        assert !can(mut s, agent, Target.Workspace { id: session.clone() }, Role.Admin)?
+        assert !can(mut s, agent, Target.Workspace { id: thread.clone() }, Role.Admin)?
         assert !can(mut s, agent, Target.Workspace { id: top.clone() }, Role.Editor)?
 
-        // A direct Editor role on a Thing outside the session is held to Member too.
+        // A direct Editor role on a Thing outside the thread is held to Member too.
         let note = item(mut s, sibling, "note", "x")?
         s.set_role(.Thing, note, one.core.store.Party.user(kim), "editor")?
         assert effective_role_on_thing(mut s, agent, note)? == Role.Member
 
-        assert effective_role_at_workspace(mut s, as_agent(session, lee), session)? == Role.Viewer
-        assert effective_role_at_workspace(mut s, as_agent("", kim), session)? == Role.Member
-        assert effective_role_at_workspace(mut s, as_agent(session, "ghost"), session)? == Role.None
-        give(mut s, session, kim, "none")?
-        assert effective_role_at_workspace(mut s, agent, session)? == Role.None
+        assert effective_role_at_workspace(mut s, as_agent(thread, lee), thread)? == Role.Viewer
+        assert effective_role_at_workspace(mut s, as_agent("", kim), thread)? == Role.Member
+        assert effective_role_at_workspace(mut s, as_agent(thread, "ghost"), thread)? == Role.None
+        give(mut s, thread, kim, "none")?
+        assert effective_role_at_workspace(mut s, agent, thread)? == Role.None
     }
 }
 
@@ -216,7 +216,7 @@ test "encrypted Things: agents can use but not edit or reveal, and people never 
     provide { std.sys.MemFs, std.sys.Clock.Live, one.core.crypto.Sodium } {
         let s = one.core.store.Store.open("/data")?
         defer one.core.store.Store.close(move s)
-        let w = space(mut s, .None, "session", false)?
+        let w = space(mut s, .None, "thread", false)?
         let kim = user(mut s, "kim")?
         let lee = user(mut s, "lee")?
         give(mut s, w, kim, "admin")?
@@ -297,7 +297,7 @@ test "all visible roles at once are the same as one at a time" {
         s.set_role(.Thing, ids[4], one.core.store.Party.user(lee), "viewer")?
         s.set_role(.Thing, ids[8], one.core.store.Party.user(lee), "editor")?
         s.archive_workspace(old)?
-        for caller in [as_user(kim), as_user(lee), as_user(max), Caller.Agent { session_id: own.clone(), user_id: kim.clone() }] {
+        for caller in [as_user(kim), as_user(lee), as_user(max), Caller.Agent { thread_id: own.clone(), user_id: kim.clone() }] {
             let all = visible_roles(mut s, caller)?
             for id in ids {
                 let is_old = id == old || id == ids[10] || id == ids[11]

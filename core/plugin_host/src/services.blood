@@ -12,8 +12,8 @@ pub struct CallerInfo {
     pub user_id: str = ""
     /// The caller's role on the call's Thing, or `""`.
     pub role: str = ""
-    /// The session an agent calls from, or `""`.
-    pub session_id: str = ""
+    /// The thread an agent calls from, or `""`.
+    pub thread_id: str = ""
     /// How far the clocks of whoever calls are ahead of UTC, for `ctx.now`.
     pub utc_offset_minutes: i64 = 0
     /// What this call came through: each Thing whose code ran for it, and each connection that code used, as

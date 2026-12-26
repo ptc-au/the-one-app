@@ -12,7 +12,7 @@ struct Request { id: str, op: str, args: std.json.Value, user_id: str, expires_a
 const CORE_SENDER: str = "core"
 /// Shells would turn a request into any command at all.
 priv const SHELLS: [str; 3] = ["bash", "zsh", "sh"]
-/// Agents run anything they like, so they only start from a session's turn.
+/// Agents run anything they like, so they only start from a thread's turn.
 priv const AGENTS: [str; 4] = ["claude", "codex", "opencode", "agy"]
 /// The longest a program may take.
 priv const REQUEST_TIMEOUT_MS: i64 = 60_000
@@ -91,7 +91,7 @@ priv fn list_files(d: Device, path: str) -> str needs { std.os.Libc, std.sys.Fs 
 fn start_program(d: Device, call_id: u64, args: std.json.Value, cwd: str) -> RunningProgram needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Failure } {
     let program = text_at(args, "command")
     if has_word(SHELLS, program) { fail Failure { message: "a plugin can't run a shell here" } }
-    if has_word(AGENTS, program) { fail Failure { message: "a plugin can't run ${program} here: agents only start from a session" } }
+    if has_word(AGENTS, program) { fail Failure { message: "a plugin can't run ${program} here: agents only start from a thread" } }
     if !text_at(args, "stdin").is_empty() { fail Failure { message: "this device can't pass stdin to ${program} yet" } }
     let words = [v.as_str() ?? fail Failure { message: "args must be text" } for v in items_at(args, "args")]
     let asked = int_at(args, "timeout_ms")

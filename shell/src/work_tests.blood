@@ -201,7 +201,7 @@ test "a commit needs a message, and says how it went" {
 
 test "a checkout on another computer goes through Core" {
     let ask = RepoAsk { repo: far_repo("s3"), what: .Files }
-    assert far_session(ask.repo) == "s3" && far_session("/r").is_empty()
+    assert far_thread(ask.repo) == "s3" && far_thread("/r").is_empty()
     let files = read_said(ask, 200, "{\"ok\":true,\"branch\":\"main\",\"files\":[\"a.ts\",\"b/c.ts\"]}")
     assert files.branch == "main" && files.paths == ["a.ts", "b/c.ts"]
     let changes = read_said(RepoAsk { what: .Changes, ..ask.clone() }, 200, "{\"ok\":true,\"branch\":\"x\",\"diff\":\"diff --git a/a.ts b/a.ts\\n@@ -1,1 +1,1 @@\\n+new\\n\"}")
@@ -209,11 +209,11 @@ test "a checkout on another computer goes through Core" {
     // An older Core says so.
     assert !read_said(ask, 404, "").problem.is_empty()
     let a = live_app()
-    send(mut a, .PickSession { id: "s3" })
-    assert a.code_dir() == "session:s3"
+    send(mut a, .PickThread { id: "s3" })
+    assert a.code_dir() == "thread:s3"
     // Its folder is here after all, or another one was asked for.
-    let i = session_at(a, "s3")
-    a.world.sessions[i].cwd = "/work/x"
+    let i = thread_at(a, "s3")
+    a.world.threads[i].cwd = "/work/x"
     assert a.unknown_folder() == .Some("/work/x")
     a.folders = [("/work/x", true)]
     assert a.code_dir() == "/work/x" && a.far_device().is_empty()
@@ -234,19 +234,19 @@ test "tabs in code are as wide as they look" {
 // --- What goes with a message ---
 
 fn edit_at(text: str) -> Edit { Edit { at: text.len(), mark: text.len(), ..Edit.of(text, true) } }
-/// A session on this computer, in a folder with a few files.
+/// A thread on this computer, in a folder with a few files.
 fn mention_app() -> App {
     let a = live_app()
-    let i = session_at(a, "s3")
-    a.world.sessions[i].cwd = "/work/x"
+    let i = thread_at(a, "s3")
+    a.world.threads[i].cwd = "/work/x"
     a.folders = [("/work/x", true)]
-    a.here = a.world.sessions[i].device.clone()
-    send(mut a, .PickSession { id: "s3" })
+    a.here = a.world.threads[i].device.clone()
+    send(mut a, .PickThread { id: "s3" })
     a.todo = []
     a
 }
 
-fn write(mut a: App, text: str) { send(mut a, .Draft { session: "s3", ev: on_page(.Text { text: text.clone() }, 0.0) }) }
+fn write(mut a: App, text: str) { send(mut a, .Draft { thread: "s3", ev: on_page(.Text { text: text.clone() }, 0.0) }) }
 
 test "an @ starts a file name, but not inside a word" {
     assert mention_at(edit_at("see @ma")) == .Some((4u64, "ma")) && mention_at(edit_at("@")) == .Some((0u64, ""))
@@ -293,24 +293,24 @@ test "attached files go with the message, and leave the box once Core has it" {
     let a = mention_app()
     a.attach("s3", ["/tmp/plan.png", "/tmp/a.txt", "/tmp/plan.png"])
     assert chat_of(a, "s3").files.len() == 2
-    send(mut a, .Detach { session: "s3", key: chat_of(a, "s3").files[1].key.clone() })
+    send(mut a, .Detach { thread: "s3", key: chat_of(a, "s3").files[1].key.clone() })
     let files = in_chat(a, ["foot", "composer", "files"])
     assert chat_of(a, "s3").files.len() == 1 && place_of(a, files) is .Some(_)
     // Without a word, the message says to look at them.
-    send(mut a, .Send { session: "s3" })
+    send(mut a, .Send { thread: "s3" })
     assert sent(a).contains("See what I attached.\\n\\nAttached: /tmp/plan.png")
     // One that is attached while the message is on its way waits for the next.
     a.attach("s3", ["/tmp/b.txt"])
-    a.answered("session.send", "s3", "", "")
+    a.answered("thread.send", "s3", "", "")
     assert [f.name.clone() for f in chat_of(a, "s3").files] == ["b.txt"] && chat_of(a, "s3").draft.text.is_empty()
 }
 
 test "a message that was refused keeps its files" {
     let a = mention_app()
     a.attach("s3", ["/tmp/plan.png"])
-    a.insert(.Draft { session: "s3" }, "Look")
-    send(mut a, .Send { session: "s3" })
-    a.answered("session.send", "s3", "No.", "")
+    a.insert(.Draft { thread: "s3" }, "Look")
+    send(mut a, .Send { thread: "s3" })
+    a.answered("thread.send", "s3", "No.", "")
     assert chat_of(a, "s3").files.len() == 1 && chat_of(a, "s3").draft.text == "Look"
 }
 
@@ -318,14 +318,14 @@ test "a file for an agent on another computer goes to Core first" {
     let a = mention_app()
     a.here = a.world.devices[a.world.devices.find_index({ d => d.id != a.here }) ?? 0].id.clone()
     assert a.runs_far("s3")
-    let workspace = a.world.sessions[session_at(a, "s3")].workspace.clone()
+    let workspace = a.world.threads[thread_at(a, "s3")].workspace.clone()
     a.attach("s3", ["/tmp/plan.png"])
     a.attach("s3", ["/tmp/b.png"])
     // One folder for both.
     assert sent(a).split("thing.new").len() == 2
-    a.insert(.Draft { session: "s3" }, "Look")
+    a.insert(.Draft { thread: "s3" }, "Look")
     a.todo = []
-    send(mut a, .Send { session: "s3" })
+    send(mut a, .Send { thread: "s3" })
     assert sent(a).is_empty() && chat_of(a, "s3").problem.contains("still on its way")
     a.answered("attach.folder", workspace, "", "folder1")
     let keys: Vec<str> = []
@@ -333,11 +333,11 @@ test "a file for an agent on another computer goes to Core first" {
     assert keys.len() == 2
     a.uploaded(keys[0], "", "f1")
     a.uploaded(keys[1], "It is gone, or bigger than 5 MB.", "")
-    send(mut a, .Send { session: "s3" })
+    send(mut a, .Send { thread: "s3" })
     assert sent(a).is_empty() && chat_of(a, "s3").problem.contains("b.png can't be sent")
-    send(mut a, .Detach { session: "s3", key: keys[1].clone() })
+    send(mut a, .Detach { thread: "s3", key: keys[1].clone() })
     a.todo = []
-    send(mut a, .Send { session: "s3" })
+    send(mut a, .Send { thread: "s3" })
     assert sent(a).contains("thing id f1)") && !sent(a).contains("/tmp/")
 }
 
@@ -351,47 +351,47 @@ test "a pasted address of a file is a file, other text is text" {
 test "the message box says which model the agent runs" {
     let a = live_app()
     a.world.catalog = [Offer { device: "", driver: "claude-code", title: "Claude Code", ready: true, problem: "", modes: [], default_model: "opus", models: [Model { id: "opus", title: "Opus 5.6", efforts: [] }, Model { id: "sonnet", title: "Sonnet 5.6", efforts: [] }] }]
-    let s = Session { driver: "claude-code", model: "", ..a.world.sessions[session_at(a, "s3")].clone() }
-    assert a.agent_label(s) == "Claude Code · Opus 5.6" && a.agent_label(Session { model: "sonnet", ..s.clone() }) == "Claude Code · Sonnet 5.6"
+    let s = Thread { driver: "claude-code", model: "", ..a.world.threads[thread_at(a, "s3")].clone() }
+    assert a.agent_label(s) == "Claude Code · Opus 5.6" && a.agent_label(Thread { model: "sonnet", ..s.clone() }) == "Claude Code · Sonnet 5.6"
     a.world.catalog = []
     assert a.agent_label(s) == "Claude Code"
 }
 
-test "a new session can work in a new worktree, which is made with its first message" {
+test "a new thread can work in a new worktree, which is made with its first message" {
     let a = live_app()
-    send(mut a, .NewSession { workspace: "one", driver: "" })
+    send(mut a, .NewThread { workspace: "one", driver: "" })
     core_makes(mut a, "n1")
-    send(mut a, .Config { session: "n1", cwd: "/work/x" })
-    a.world.sessions[session_at(a, "n1")].cwd = "/work/x"
-    a.insert(.Draft { session: "n1" }, "Fix it")
+    send(mut a, .Config { thread: "n1", cwd: "/work/x" })
+    a.world.threads[thread_at(a, "n1")].cwd = "/work/x"
+    a.insert(.Draft { thread: "n1" }, "Fix it")
     a.todo = []
-    send(mut a, .Worktree { session: "n1", on: true })
+    send(mut a, .Worktree { thread: "n1", on: true })
     let id = a.areas[a.at].owner.clone()
-    assert id != "n1" && a.world.session_ix("n1") is .None && a.world.sessions[session_at(a, id)].worktree
-    assert chat_of(a, id).draft.text == "Fix it" && !sent(a).contains("session.new")
-    send(mut a, .Send { session: id.clone() })
-    assert sent(a).contains("\"action\":\"session.new\"") && sent(a).contains("\"worktree\":true") && sent(a).contains("\"cwd\":\"/work/x\"")
+    assert id != "n1" && a.world.thread_ix("n1") is .None && a.world.threads[thread_at(a, id)].worktree
+    assert chat_of(a, id).draft.text == "Fix it" && !sent(a).contains("thread.new")
+    send(mut a, .Send { thread: id.clone() })
+    assert sent(a).contains("\"action\":\"thread.new\"") && sent(a).contains("\"worktree\":true") && sent(a).contains("\"cwd\":\"/work/x\"")
     core_makes(mut a, "n2")
     assert a.areas[a.at].owner == "n2" && sent(a).contains("Fix it")
     // It can be turned off again before that.
     let b = live_app()
-    send(mut b, .NewSession { workspace: "one", driver: "" })
+    send(mut b, .NewThread { workspace: "one", driver: "" })
     core_makes(mut b, "n1")
-    b.world.sessions[session_at(b, "n1")].cwd = "/work/x"
-    send(mut b, .Worktree { session: "n1", on: true })
+    b.world.threads[thread_at(b, "n1")].cwd = "/work/x"
+    send(mut b, .Worktree { thread: "n1", on: true })
     let id = b.areas[b.at].owner.clone()
-    send(mut b, .Worktree { session: id.clone(), on: false })
-    b.insert(.Draft { session: id.clone() }, "Hi")
+    send(mut b, .Worktree { thread: id.clone(), on: false })
+    b.insert(.Draft { thread: id.clone() }, "Hi")
     b.todo = []
-    send(mut b, .Send { session: id.clone() })
-    assert sent(b).contains("session.new") && !sent(b).contains("worktree")
+    send(mut b, .Send { thread: id.clone() })
+    assert sent(b).contains("thread.new") && !sent(b).contains("worktree")
 }
 
 test "a split from last time can be clicked and typed in on both sides" {
     let a = live_app()
     no_secret(mut a)
-    send(mut a, .PickSession { id: "s3" })
-    send(mut a, .Show { view: .Chat { session: "s1" } })
+    send(mut a, .PickThread { id: "s3" })
+    send(mut a, .Show { view: .Chat { thread: "s1" } })
     assert a.areas[a.at].panes().len() == 2
     let b = again(a) { mut _w => () }
     for n in 0..b.areas[b.at].panes().len() {
@@ -426,12 +426,12 @@ test "a page of a Thing opens without its own header" {
 fn offers_folder(a: App) -> bool { for p in a.pages { for b in p.blocks { if b.kind is .Alert { allow, .. } && allow { return true } } }; false }
 
 test "the owner opens a closed folder from the error, and the message goes again" {
-    assert read_session(node("{\"id\":\"x\",\"closed_folder\":null}")).closed_folder.is_empty()
-    assert read_session(node("{\"id\":\"x\",\"closed_folder\":{\"folder\":\"/w\",\"policy_file\":\"/d/policy.json\"}}")).closed_folder == "/w"
+    assert read_thread(node("{\"id\":\"x\",\"closed_folder\":null}")).closed_folder.is_empty()
+    assert read_thread(node("{\"id\":\"x\",\"closed_folder\":{\"folder\":\"/w\",\"policy_file\":\"/d/policy.json\"}}")).closed_folder == "/w"
     let a = live_app()
-    send(mut a, .PickSession { id: "s4" })
-    let i = session_at(a, "s4")
-    a.world.sessions[i].closed_folder = "/home/me/work"
+    send(mut a, .PickThread { id: "s4" })
+    let i = thread_at(a, "s4")
+    a.world.threads[i].closed_folder = "/home/me/work"
     a.rev += 1
     a.settle()
     assert offers_folder(a)
@@ -442,7 +442,7 @@ test "the owner opens a closed folder from the error, and the message goes again
     a.world.is_owner = true
     a.rev += 1
     a.settle()
-    let device = a.world.sessions[i].device.clone()
+    let device = a.world.threads[i].device.clone()
     let ask = "{\"action\":\"device.allow_folder\",\"id\":${quoted(device)},\"path\":\"/home/me/work\"}\n"
     a.todo = []
     let key = ""
@@ -452,19 +452,19 @@ test "the owner opens a closed folder from the error, and the message goes again
     assert place_of(a, end.child("retry")) is .None
     provide { ui.WindowHost } { host_press(mut a, end.child("allow")) }
     // A second press while it is asked does nothing.
-    send(mut a, .AllowFolder { session: "s4" })
+    send(mut a, .AllowFolder { thread: "s4" })
     assert sent(a) == ask
     a.todo = []
     a.answered("device.allow_folder", device, "There is no folder there", "")
     assert a.chats[a.chat_ix("s4") ?? 0].problem == "There is no folder there" && sent(a).is_empty() && offers_folder(a)
-    send(mut a, .AllowFolder { session: "s4" })
+    send(mut a, .AllowFolder { thread: "s4" })
     assert a.chats[a.chat_ix("s4") ?? 0].problem.is_empty()
     a.todo = []
     a.answered("device.allow_folder", device, "", "")
-    assert sent(a).contains("\"action\":\"session.send\",\"id\":\"s4\"") && a.world.sessions[session_at(a, "s4")].closed_folder.is_empty() && a.world.sessions[session_at(a, "s4")].is_running()
+    assert sent(a).contains("\"action\":\"thread.send\",\"id\":\"s4\"") && a.world.threads[thread_at(a, "s4")].closed_folder.is_empty() && a.world.threads[thread_at(a, "s4")].is_running()
     // In a narrow pane the button goes under the words, so they keep their room.
-    let s = Session { id: "x", workspace: "one", title: "", driver: "codex", device: "", status: "failed", error: "Not in a folder this computer lets agents into.", closed_folder: "/w" }
+    let s = Thread { id: "x", workspace: "one", title: "", driver: "codex", device: "", status: "failed", error: "Not in a folder this computer lets agents into.", closed_folder: "/w" }
     let read = Reading { open: [], full: [], widths: Widths.guess() }
     let owner = Reading { can_allow: true, ..read.clone() }
-    for w in [130.0f32, 300.0] { let p = lay_session(s, w, 1, owner); for l in p.blocks[0].lines { assert l.y + 19.0 + 34.0 <= p.blocks[0].h } }
+    for w in [130.0f32, 300.0] { let p = lay_thread(s, w, 1, owner); for l in p.blocks[0].lines { assert l.y + 19.0 + 34.0 <= p.blocks[0].h } }
 }

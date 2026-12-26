@@ -12,14 +12,14 @@ priv fn make(token: str, workspace: str, type_id: str, name: str, toml: str) -> 
 }
 
 test "knowing the hash of a private file doesn't open it" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
         defer AppServer.close(move app)
         let owner = owner_token(tmp.path())?
         provide { Services(move app.core.share()) } {
-            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+            provide { Routes(move app.core.share()) } {
                 let snap = get("/api/shell/snapshot", owner).json
                 let (hidden, shared) = (id_of(find(snap, "workspaces", "name", "Kim")), id_of(find(snap, "workspaces", "name", "family")))
                 let folder = make(owner, hidden, "folder", "Papers", "")
@@ -67,7 +67,7 @@ test "knowing the hash of a private file doesn't open it" {
 }
 
 test "a new database can be read, and one query can't take all memory" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let path = "${tmp.path()}/new.sqlite"
@@ -86,7 +86,7 @@ test "a new database can be read, and one query can't take all memory" {
         defer AppServer.close(move app)
         let owner = owner_token(tmp.path())?
         provide { Services(move app.core.share()) } {
-            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+            provide { Routes(move app.core.share()) } {
                 let home = id_of(find(get("/api/shell/snapshot", owner).json, "workspaces", "name", "Kim"))
                 let db = make(owner, home, "database", "Fresh", "")
                 let got = use(owner, "database_query", db, "{\"sql\":\"SELECT 1 AS one\"}")
@@ -140,7 +140,7 @@ priv fn rpc_body(tool: str, id: str, input: str) -> str { "{\"tool\":${quoted(to
 test "a slow website holds up neither the plugin that asked it nor any other" {
     provide {
         std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks
-        http.Client.Stub(http.ClientStubConfig.empty().with_route(http.StubRoute.text(.Get, http.StubMatch.Prefix { prefix: "/v1" }, 200, "fine"))), SlowSites, one.core.crypto.Sodium
+        http.Client.Stub(http.ClientStubConfig.empty().with_route(http.StubRoute.text(.Get, http.StubMatch.Prefix { prefix: "/v1" }, 200, "fine"))), SlowSites, IconSite.None, one.core.crypto.Sodium
     } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
@@ -148,7 +148,7 @@ test "a slow website holds up neither the plugin that asked it nor any other" {
         defer AppServer.close(move app)
         let owner = owner_token(tmp.path())?
         let (note, home) = provide { Services(move app.core.share()) } {
-            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+            provide { Routes(move app.core.share()) } {
                 let snap = get("/api/shell/snapshot", owner).json
                 (id_of(find(snap, "things", "name", "Welcome")), id_of(find(snap, "workspaces", "name", "Home")))
             }
@@ -184,7 +184,7 @@ test "slow SQL holds up neither Core nor any plugin, whether it reads or writes"
     ] {
         provide {
             std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks
-            http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium
+            http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium
         } {
             let tmp = std.r#test.TempDir.with_prefix("one-server")?
             defer std.r#test.TempDir.close_quiet(move tmp)
@@ -192,7 +192,7 @@ test "slow SQL holds up neither Core nor any plugin, whether it reads or writes"
             defer AppServer.close(move app)
             let owner = owner_token(tmp.path())?
             let (db, other) = provide { Services(move app.core.share()) } {
-                provide { Routes(move app.core.share(), move app.plugins.share()) } {
+                provide { Routes(move app.core.share()) } {
                     let home = id_of(find(get("/api/shell/snapshot", owner).json, "workspaces", "name", "Kim"))
                     (make(owner, home, "database", "Big", ""), make(owner, home, "database", "Small", ""))
                 }
@@ -227,14 +227,14 @@ test "slow SQL holds up neither Core nor any plugin, whether it reads or writes"
 test "a server that gets its secret shows its tools, whichever comes first" {
     let answer = "{\"jsonrpc\":\"2.0\",\"result\":{\"protocolVersion\":\"2025-06-18\",\"tools\":[{\"name\":\"ping\",\"inputSchema\":{\"type\":\"object\"}}]}}"
     let site = http.ClientStubConfig.empty().with_route(http.StubRoute.text(.Post, http.StubMatch.Prefix { prefix: "/mcp" }, 200, answer))
-    provide { std.sys.Host, http.Client.Stub(move site), one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(move site), IconSite.None, one.core.crypto.Sodium } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
         defer AppServer.close(move app)
         let owner = owner_token(tmp.path())?
         provide { Services(move app.core.share()) } {
-            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+            provide { Routes(move app.core.share()) } {
                 let home = id_of(find(get("/api/shell/snapshot", owner).json, "workspaces", "name", "Kim"))
                 for (name, is_filled_first) in [("Early", true), ("Later", false)] {
                     let server = make(owner, home, "mcp-server", name, "transport = \"http\"\nurl = \"https://mcp.example.com/mcp\"\nauth = { connection = \"key\" }\n")
@@ -261,14 +261,14 @@ test "a server that gets its secret shows its tools, whichever comes first" {
 }
 
 test "no tool's schema can make Claude refuse the list" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_test_server(tmp.path())?
         defer AppServer.close(move app)
         let owner = owner_token(tmp.path())?
         provide { Services(move app.core.share()) } {
-            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+            provide { Routes(move app.core.share()) } {
                 let note = id_of(find(get("/api/shell/snapshot", owner).json, "things", "name", "Welcome"))
                 let choices = "\"oneOf\":[{\"required\":[\"a\"]}],\"anyOf\":[{\"required\":[\"b\"]}],\"allOf\":[{}]"
                 let nested = "{\"a\":{\"anyOf\":[{\"type\":\"string\"},{\"type\":\"null\"}]}}"

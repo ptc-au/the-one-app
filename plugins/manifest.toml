@@ -57,8 +57,8 @@ path = "mcp-server"
 enabled = true
 
 [[plugin]]
-id = "session"
-path = "session"
+id = "thread"
+path = "thread"
 enabled = true
 
 [[plugin]]

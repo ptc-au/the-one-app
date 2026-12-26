@@ -50,11 +50,11 @@ test "a message on its way copies too, and a copied command says so only on its 
     }
 }
 
-/// Where the row of a session is on screen, from its left to its right end.
-fn Host.row(t: Host, session: str) -> (f32, f32) {
+/// Where the row of a thread is on screen, from its left to its right end.
+fn Host.row(t: Host, thread: str) -> (f32, f32) {
     let p = std.hot.box_take<Phone>(t.h)
     let found = (-1.0f32, -1.0f32)
-    for s in p.surface.window.slab.shown.surfaces { if s.slot_id == swipe_slot(session) { found = (s.rect.x, s.rect.x + s.rect.w) } }
+    for s in p.surface.window.slab.shown.surfaces { if s.slot_id == swipe_slot(thread) { found = (s.rect.x, s.rect.x + s.rect.w) } }
     std.hot.box_put<Phone>(t.h, move p)
     found
 }
@@ -101,12 +101,12 @@ test "a workspace keeps New, Rename and Delete in the menu of its bar" {
     provide { ui.WindowHost } {
         let t = Host.open("")
         t.send(ui.engine.EV_RESIZE, 390 * 16, 1600 * 16, "")
-        assert t.world(SNAPSHOT)
+        assert t.world("{\"host\":{\"favicons\":[\"gh\"]}}") && t.world(SNAPSHOT)
         t.tap("Other workspaces (2)")
         t.tap("Claims")
         assert !t.shows("Rename workspace") && !t.shows("Delete workspace") && !t.shows("New workspace") && t.shows("Shared with (2)")
         let (x, y, w, _) = t.place("Workspace options")
-        assert x + w == 386.0 && t.place("New session").0 + TOUCH == x && y < 52.0
+        assert x + w == 386.0 && t.place("New thread").0 + TOUCH == x && y < 52.0
         t.choose(1)
         assert t.shows("Save") && t.draft() == "Claims"
         t.tap("Cancel")
@@ -129,7 +129,7 @@ test "Stop says that it stops until the turn is over, and works again when it ta
             t.wait(500)
             t.tap("Stop")
             let body = t.action()
-            assert body == "{\"action\":\"session.stop\",\"id\":\"$id\"}" && !t.shows("Stop") && t.disabled("Stopping…")
+            assert body == "{\"action\":\"thread.stop\",\"id\":\"$id\"}" && !t.shows("Stop") && t.disabled("Stopping…")
             t.update(.Stop)
             // The server took it, but the turn still runs.
             assert t.action().is_empty() && t.done(body) && t.world(TEAM) && t.shows("Stopping…")
@@ -361,7 +361,7 @@ test "Stopping stays on a turn that waits, until it is over or takes too long" {
             t.tap("Match receipts")
             t.tap("Stop")
             let body = t.action()
-            assert body == "{\"action\":\"session.stop\",\"id\":\"run\"}" && t.disabled("Stopping…")
+            assert body == "{\"action\":\"thread.stop\",\"id\":\"run\"}" && t.disabled("Stopping…")
             assert t.world(then) && t.shows("Stopping…") && !t.shows("Stop") && t.done(body) && t.shows("Stopping…")
             for _ in 0..3 { t.wait(1000); assert t.world(then) && t.shows("Stopping…") && !t.shows("Stop") }
             assert t.world(over) && !t.shows("Stopping…") && !t.shows("Stop") && t.action().is_empty()
@@ -412,7 +412,7 @@ test "Undo floats over every page, and a chat at its end makes room for it" {
         t.tap("Read me")
         assert t.world(talk_of(100, 60, false))
         let was = t.top("Message 159")
-        t.update(.ArchiveRow { session: "bad" })
+        t.update(.ArchiveRow { thread: "bad" })
         t.frame()
         assert t.shows("Undo") && std.f32.abs(was - t.top("Message 159") - UNDO_H - FLOAT_UP) < 1.0 && t.top("Message 159") < t.place("Undo").1
         t.drag(300)
@@ -420,21 +420,21 @@ test "Undo floats over every page, and a chat at its end makes room for it" {
         // In the middle and over the pill, away from the Copy buttons at the right edge.
         assert x + w / 2.0 == 195.0 && y + h <= t.place("Undo").1
         t.wait(8100)
-        assert !t.shows("Undo") && t.action().contains("session.archive")
+        assert !t.shows("Undo") && t.action().contains("thread.archive")
         assert phone_close(t.h)
     }
 }
 
-test "a finger that stays on a session's row can rename or archive it" {
+test "a finger that stays on a thread's row can rename or archive it" {
     provide { ui.WindowHost } {
         for page in ["", "Home"] {
             let t = Host.team()
             if !page.is_empty() { t.tap(page) }
             t.holds("Read me", "Read me", ["Rename", "Archive"], 0)
-            assert t.shows("Rename session") && t.draft() == "Read me" && t.field().contains("Session name")
+            assert t.shows("Rename thread") && t.draft() == "Read me" && t.field().contains("Thread name")
             t.write("Read us")
             t.send(ui.engine.EV_KEY, KEY_ENTER, 0, "")
-            assert t.action() == "{\"action\":\"session.rename\",\"id\":\"doc\",\"title\":\"Read us\"}" && t.shows("Read us") && !t.shows("Rename session") && t.field().is_empty()
+            assert t.action() == "{\"action\":\"thread.rename\",\"id\":\"doc\",\"title\":\"Read us\"}" && t.shows("Read us") && !t.shows("Rename thread") && t.field().is_empty()
             // Cancel leaves it, and the sheet for a workspace is not mixed up with it.
             t.holds("Read us", "Read us", ["Rename", "Archive"], 0)
             t.tap("Cancel")
@@ -454,7 +454,7 @@ test "a finger that stays on a session's row can rename or archive it" {
         let t = Host.team()
         t.hold("Read me")
         assert t.url() == BUMP_URL && t.world(TEAM.replace("\"id\":\"doc\"", "\"id\":\"doc2\"")) && t.world("{\"host\":{\"chosen\":1,\"choice\":0}}")
-        assert !t.shows("Rename session") && t.action().is_empty()
+        assert !t.shows("Rename thread") && t.action().is_empty()
         assert phone_close(t.h)
     }
 }

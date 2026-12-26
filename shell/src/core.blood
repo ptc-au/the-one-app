@@ -1,36 +1,38 @@
 /// The Shell's side of Core's HTTP API. It runs on its own task so a slow server never holds up a frame.
 ///
-/// `GET /api/shell/snapshot` returns the whole picture (see `World`). With `?active=<session>` only that session has all its
-/// messages. With the `ETag` of the last one it answers 304 when nothing changed. `GET /api/shell/session/{id}/message/{message}` returns one message in full.
+/// `GET /api/shell/snapshot` returns the whole picture (see `World`). With `?active=<thread>` only that thread has all its
+/// messages. With the `ETag` of the last one it answers 304 when nothing changed. `GET /api/shell/thread/{id}/message/{message}` returns one message in full.
 /// `GET /api/shell/search?q=<words>&limit=20` returns `{"results": [{"kind", "id", "title", "workspace", "snippet"}]}`, where `id`
-/// is a session or a Thing.
+/// is a thread or a Thing.
 /// `POST /api/shell/action` takes `{"action", "id", ...}`; any 2xx means done, anything else has the reason in `error`, and
 /// the Shell reads a new snapshot after it:
 ///   thing.save {toml, revision}               id is the Thing. Refused when it has another revision by now,
 ///                                             and for instructions and skills when a device of someone in charge didn't sign it
-///   share.set, share.add {name, role}         id is the workspace or session
-///   share.remove {name}                       id is the workspace or session
-///   share.private {private}                   id is the workspace or session
+///   share.set, share.add {name, role}         id is the workspace or thread
+///   share.remove {name}                       id is the workspace or thread
+///   share.private {private}                   id is the workspace or thread
 ///   grant.approve, grant.revoke               id is the grant
 ///   workspace.new {name}                      id is the workspace it goes in; the answer's `id` is the new one
 ///   workspace.rename {name}, workspace.delete   id is the workspace
 ///   thing.delete                              id is the Thing
 ///   thing.new {type, name, url, path}         id is the workspace; the answer's `id` is the new Thing
-///   session.new {driver, title, model, effort, mode, cwd}
-///                                             id is the workspace; the answer's `id` is the new session
-///   session.send {text}                       id is the session, as in all of these
-///   session.approve {request, allow}
-///   session.answer {request, answers}         answers has each question's text and what was picked, or is null
-///   session.unqueue {message_id}
-///   session.config {driver, model, effort, mode, cwd}
-///   session.rename {title}
-///   session.archive, session.unarchive         session.unarchive brings back Things and workspaces too
-///   session.stop
-///   session.handoff {device}
+///   thread.new {driver, title, model, effort, mode, cwd}
+///                                             id is the workspace; the answer's `id` is the new thread
+///   thread.send {text}                       id is the thread, as in all of these
+///   thread.approve {request, allow}
+///   thread.answer {request, answers}         answers has each question's text and what was picked, or is null
+///   thread.unqueue {message_id}
+///   thread.set {driver, model, effort, mode, cwd}
+///   thread.rename {title}
+///   thread.archive, thread.unarchive
+///   thing.restore                             brings back an archived Thing or workspace
+///   thread.stop
+///   thread.handoff {device}
 ///   device.allow_folder {path}                id is the device; only its owner can
 ///   secret.submit {secret, value}             secret is the request
 ///   secret.decline {secret}
 ///   widget.action {tap}                       id is the widget
+/// `GET /api/shell/favicon?thing=<id>` is the icon of the website a Thing links to, or 404.
 /// `POST /api/rpc` takes `{"tool", "thing_id", "input"}`. The Shell only uses it for the text in a file:
 ///   file_read {}                              the answer's `result` has `text`, `version` and `revision`
 ///   file_write {text, version, revision?}     refused when the file has another version or revision by now; `result` has the new ones
@@ -42,16 +44,18 @@
 namespace one.shell
 
 pub enum Job {
-    /// `etag` is that of the last snapshot, or empty. `active` is the one session on screen, or nothing when all of them
+    /// `etag` is that of the last snapshot, or empty. `active` is the one thread on screen, or nothing when all of them
     /// need their messages. `offset` is how many minutes this computer's clock is ahead of UTC.
     Snapshot { etag: str, active: Option<str>, offset: i64 }
     Action { action: str, id: str, body: str }
-    Whole { session: str, message: str }
-    /// Looks inside every session and Thing.
+    Whole { thread: str, message: str }
+    /// Looks inside every thread and Thing.
     Search { query: str }
     /// A file that goes with a message.
     Upload { key: str, body: str }
-    /// About the folder of a session on another computer.
+    /// The icon of the website that a Thing links to, `side` dots wide.
+    Favicon { thing: str, url: str, side: u64 }
+    /// About the folder of a thread on another computer.
     Repo { ask: RepoAsk }
     /// Another server and token to use from now on, that Core already took.
     Token { server: str, token: str }
@@ -64,7 +68,8 @@ pub enum Job {
 }
 /// Whether an action is one of the two tools of a file, which have an address of their own.
 fn is_file_tool(action: str) -> bool { action == "file.read" || action == "file.write" }
-pub struct Answer { job: Job, status: u64, text: str, etag: str }
+/// `pixels` is the icon of a website, ready to draw. Every other answer is `text`.
+pub struct Answer { job: Job, status: u64, text: str, etag: str, pixels: Vec<u8> = [] }
 
 pub fn core_loop(first: str, token: str, jobs: std.sync.Channel<Job>, answers: std.sync.Channel<Answer>) needs { http.Client, std.tasks.Tasks } {
     let using = token.clone()
@@ -76,15 +81,15 @@ pub fn core_loop(first: str, token: str, jobs: std.sync.Channel<Job>, answers: s
             .Token { .. } => continue
             .Upload { body, .. } => http.ClientRequest.post("$server/api/rpc").with_json_body(body)
             .Repo { ask } => {
-                let session = far_session(ask.repo)
+                let thread = far_thread(ask.repo)
                 match ask.what {
-                    .Changes => http.ClientRequest.get("$server/api/shell/repo?session=${path_part(session)}&mode=changes")
-                    .Files => http.ClientRequest.get("$server/api/shell/repo?session=${path_part(session)}&mode=files")
-                    .Read { path } => http.ClientRequest.get("$server/api/shell/repo?session=${path_part(session)}&mode=read&path=${path_part(path)}")
-                    .Write { path, text } => http.ClientRequest.post("$server/api/shell/action").with_json_body("{\"action\":\"repo.write\",\"id\":${quoted(session)},\"path\":${quoted(path)},\"text\":${quoted(text)}}")
+                    .Changes => http.ClientRequest.get("$server/api/shell/repo?thread=${path_part(thread)}&mode=changes")
+                    .Files => http.ClientRequest.get("$server/api/shell/repo?thread=${path_part(thread)}&mode=files")
+                    .Read { path } => http.ClientRequest.get("$server/api/shell/repo?thread=${path_part(thread)}&mode=read&path=${path_part(path)}")
+                    .Write { path, text } => http.ClientRequest.post("$server/api/shell/action").with_json_body("{\"action\":\"repo.write\",\"id\":${quoted(thread)},\"path\":${quoted(path)},\"text\":${quoted(text)}}")
                     // Core has no word for these, and nothing here asks them of another computer.
                     .Discard { .. } | .Switch { .. } | .NewBranch { .. } | .NewWorktree { .. } => continue
-                    .Commit { message, push, .. } => http.ClientRequest.post("$server/api/shell/action").with_json_body("{\"action\":\"repo.commit\",\"id\":${quoted(session)},\"message\":${quoted(message)},\"push\":$push}")
+                    .Commit { message, push, .. } => http.ClientRequest.post("$server/api/shell/action").with_json_body("{\"action\":\"repo.commit\",\"id\":${quoted(thread)},\"message\":${quoted(message)},\"push\":$push}")
                 }
             }
             .Snapshot { active, .. } => http.ClientRequest.get("$server/api/shell/snapshot${match active { .Some(id) => "?active=${path_part(id)}", .None => "" }}")
@@ -93,21 +98,23 @@ pub fn core_loop(first: str, token: str, jobs: std.sync.Channel<Job>, answers: s
             .Action { action, body, .. } if action == "share.invite" => http.ClientRequest.post("$server/api/auth/invites").with_json_body(body)
             .Action { action, body, .. } if is_file_tool(action) => http.ClientRequest.post("$server/api/rpc").with_json_body(body)
             .Action { body, .. } => http.ClientRequest.post("$server/api/shell/action").with_json_body(body)
+            .Favicon { thing, .. } => http.ClientRequest.get("$server/api/shell/favicon?thing=${path_part(thing)}")
             .Search { query } => http.ClientRequest.get("$server/api/shell/search?q=${path_part(query)}&limit=20")
             .SignIn { server: other, .. } => http.ClientRequest.get("$other/api/auth/me")
             .LookInvite { server: other, code } => http.ClientRequest.get("$other/api/auth/invite?code=${path_part(code)}")
             .Join { server: other, body } => http.ClientRequest.post("$other/api/auth/invite").with_json_body(body)
             .SignOut => http.ClientRequest.post("$server/api/auth/logout").with_json_body("{}")
-            .Whole { session, message } => http.ClientRequest.get("$server/api/shell/session/${path_part(session)}/message/${path_part(message)}")
+            .Whole { thread, message } => http.ClientRequest.get("$server/api/shell/thread/${path_part(thread)}/message/${path_part(message)}")
         }
         let bearer = if job is .SignIn { token: other, .. } { other.clone() } else if job is .LookInvite { .. } || job is .Join { .. } { "" } else { using.clone() }
         if !bearer.is_empty() { req = try { http.ClientRequest.with_bearer(move req, bearer)? } catch { _ => return } }
         if job is .Snapshot { offset, .. } { req = try { http.ClientRequest.with_header(move req, "X-UTC-Offset-Minutes", "$offset")? } catch { _ => return } }
         if job is .Snapshot { etag, .. } && !etag.is_empty() { req = try { http.ClientRequest.with_header(move req, "If-None-Match", etag)? } catch { _ => return } }
-        req = req.with_timeout(http.ClientTimeout { connect_ms: 2000, headers_ms: 15000, total_ms: 20000, idle_ms: 10000 })
+        // Core looks for an icon for a few seconds, and nothing is lost when that takes longer.
+        req = req.with_timeout(if job is .Favicon { .. } { http.ClientTimeout { connect_ms: 2000, headers_ms: 9000, total_ms: 10000, idle_ms: 9000 } } else { http.ClientTimeout { connect_ms: 2000, headers_ms: 15000, total_ms: 20000, idle_ms: 10000 } })
         let got = http.Client.execute_all([move req], 1)
         let answer = match try { Option.Some(got.pop()?) } catch { std.NotFound { .. } => Option<Result<http.ClientResponse, http.ClientError>>.None } {
-            .Some(.Ok(resp)) => Answer { job: move job, status: resp.status.to_u64(), text: std.text.from_utf8_lossy(resp.body.view_of()), etag: resp.headers.get("ETag") ?? "" }
+            .Some(.Ok(resp)) => if job is .Favicon { side, .. } { let pixels: Vec<u8> = if resp.status == 200 { icon_of(resp.body.view_of(), side) } else { [] }; Answer { job: move job, status: resp.status.to_u64(), text: "", etag: "", pixels } } else { Answer { job: move job, status: resp.status.to_u64(), text: std.text.from_utf8_lossy(resp.body.view_of()), etag: resp.headers.get("ETag") ?? "" } }
             _ => Answer { job: move job, status: 0, text: "", etag: "" }
         }
         if answer.job is .SignIn { server: there, token: other } && answer.status == 200 { using = other.clone(); server = there.clone() }

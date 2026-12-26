@@ -1,16 +1,16 @@
 /// <reference path="../plugin-api.d.ts" />
 
-// Core takes a signed message before this plugin sees it, and the session's device runs the agent. So this has no
+// Core takes a signed message before this plugin sees it, and the thread's device runs the agent. So this has no
 // turns of its own: it defines the Thing, reads its transcript and moves it between devices.
 
 export default {
-  id: "session",
+  id: "thread",
   setup(ctx) {
-    ctx.contract.define({ name: "SessionDriver", methods: ["describe"] });
+    ctx.contract.define({ name: "ThreadDriver", methods: ["describe"] });
 
     ctx.thing.register({
-      type_id: "session",
-      title: "Session",
+      type_id: "thread",
+      title: "Thread",
       is_workspace: true,
       leaf: true,
       permissions: [
@@ -27,14 +27,14 @@ export default {
           device: { type: "string" },
           cwd: { type: "string" },
           status: { enum: ["idle", "running", "needs-approval", "failed"] },
-          parent_session: { type: "string" },
+          parent_thread: { type: "string" },
         },
         required: ["driver", "device"],
       },
       tools: [
         {
-          name: "session_send",
-          description: "Send a message to the agent. If it's busy, the message waits its turn. Doesn't work yet without `signed`: Core can't ask your devices to sign. A person can use `one session send` or the One App.",
+          name: "thread_send",
+          description: "Send a message to the agent. If it's busy, the message waits its turn. Doesn't work yet without `signed`: Core can't ask your devices to sign. A person can use `one thread send` or the One App.",
           permission: "send",
           input_schema: {
             type: "object",
@@ -43,11 +43,11 @@ export default {
           },
           // Core delivers a signed message itself. One that gets here has nobody to vouch for it.
           handler() {
-            throw new Error("A message to an agent has to be signed on one of your devices. Send it from the One App, or with `one session send`.");
+            throw new Error("A message to an agent has to be signed on one of your devices. Send it from the One App, or with `one thread send`.");
           },
         },
         {
-          name: "session_read",
+          name: "thread_read",
           description: "Read the conversation from its signed transcript. Pass the last seq as after to get what's new.",
           permission: "read",
           input_schema: {
@@ -60,19 +60,19 @@ export default {
           }),
         },
         {
-          name: "handoff",
-          description: "Move this session to another device, with its work and its conversation.",
+          name: "thread_handoff",
+          description: "Move this thread to another device, with its work and its conversation.",
           permission: "send",
           input_schema: { type: "object", properties: { device: { type: "string" } }, required: ["device"] },
           async handler({ device }, { call: { thing, actor } }) {
-            // All of this comes before session.carry, because that already changes repos on both devices.
-            if (actor.kind === "agent") throw new Error("Only a person can move a session to another device.");
-            if (typeof device !== "string" || !device.trim()) throw new Error("Pick a device to move this session to.");
+            // All of this comes before thread.carry, because that already changes repos on both devices.
+            if (actor.kind === "agent") throw new Error("Only a person can move a thread to another device.");
+            if (typeof device !== "string" || !device.trim()) throw new Error("Pick a device to move this thread to.");
             if (device === thing.config.device) return { device, cwd: thing.config.cwd ?? null };
-            if (thing.config.status === "running") throw new Error("Stop the session before moving it to another device.");
+            if (thing.config.status === "running") throw new Error("Stop the thread before moving it to another device.");
             const old_cwd: string | null = thing.config.cwd ?? null;
-            const moved = await ctx.hook.apply("session.carry", {
-              session_id: thing.id, from_device: thing.config.device, to_device: device, cwd: old_cwd, carried: false,
+            const moved = await ctx.hook.apply("thread.carry", {
+              thread_id: thing.id, from_device: thing.config.device, to_device: device, cwd: old_cwd, carried: false,
             });
             // Keeps the folder a plugin gave for the new device: `carried` is set, or the path changed. An untouched path
             // is a folder on the old device. The agent can't start in one that's missing, so it gets the device's default.

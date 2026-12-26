@@ -1,18 +1,18 @@
 /// Answering an agent, closing what isn't saved, driving a page, sharing, and the menus by key.
 namespace one.shell
 
-fn chat_of(a: App, session: str) -> Chat { a.chats[a.chat_ix(session) ?? 0].clone() }
-fn session_at(a: App, session: str) -> u64 { a.world.session_ix(session) ?? 0 }
+fn chat_of(a: App, thread: str) -> Chat { a.chats[a.chat_ix(thread) ?? 0].clone() }
+fn thread_at(a: App, thread: str) -> u64 { a.world.thread_ix(thread) ?? 0 }
 /// Every call to a page that is waiting to go out.
 fn calls(a: App) -> Vec<(str, str)> { let out: Vec<(str, str)> = []; for job in a.todo { if job is .WebCall { method, params } { out.push((method.clone(), params.clone())) } }; out }
 fn on_page(move kind: ui.InputKind, x: f32, mods: ui.Mods = ui.Mods {}) -> ui.InputEvent { ui.InputEvent { kind, x, y: 20.0, rect: ui.Rect { x: 0.0, y: 0.0, w: 800.0, h: 600.0 }, time_ns: 0, mods } }
 
 test "a double click never answers two approvals" {
     let a = live_app()
-    let s = session_at(a, "s2")
+    let s = thread_at(a, "s2")
     let more = Approval { id: "a2", kind: "command", title: "Then this", command: "rm -rf build", detail: "" }
-    a.world.sessions[s].approvals.push(more)
-    send(mut a, .PickSession { id: "s2" })
+    a.world.threads[s].approvals.push(more)
+    send(mut a, .PickThread { id: "s2" })
     // A card that only just came up can't be pressed, by the first press or by a second one.
     for _ in 0..2 { provide { ui.WindowHost } { host_press(mut a, in_chat(a, ["foot", "approval-a1", "go", "allow"])) } }
     assert sent(a).is_empty() && a.is_cooling()
@@ -24,13 +24,13 @@ test "a double click never answers two approvals" {
     provide { ui.WindowHost } { host_press(mut a, in_chat(a, ["foot", "approval-a2", "go", "allow"])) }
     assert !sent(a).contains("a2")
     a.now += CARD_WAIT - 1
-    send(mut a, .Approve { session: "s2", request: "a2", allow: true })
+    send(mut a, .Approve { thread: "s2", request: "a2", allow: true })
     assert !sent(a).contains("a2")
     a.now += 1
     // A press meant for the first card says so, and never counts for the second one.
-    send(mut a, .Approve { session: "s2", request: "a1", allow: true })
+    send(mut a, .Approve { thread: "s2", request: "a1", allow: true })
     assert !sent(a).contains("a2")
-    send(mut a, .Approve { session: "s2", request: "a2", allow: false })
+    send(mut a, .Approve { thread: "s2", request: "a2", allow: false })
     assert sent(a).contains("\"request\":\"a2\",\"allow\":false")
 }
 
@@ -49,42 +49,42 @@ test "an approval shows its detail only without a command, and its changes in fu
 
 fn said_in(a: App, x: Approval) -> str { std.text.join([whole_line(l) for l in asked_lines(a, x, 600.0)], "\n") }
 
-/// Session s2 with two questions: pick one, then pick several.
+/// Thread s2 with two questions: pick one, then pick several.
 fn quiz_app() -> App {
     let a = live_app()
-    let s = session_at(a, "s2")
-    a.world.sessions[s].approvals = []
-    a.world.sessions[s].status = "needs-input"
-    a.world.sessions[s].quizzes = [Quiz { id: "q1", parts: [Query { text: "Which one?", options: [("Red", "warm"), ("Blue", "")] }, Query { text: "Where?", options: [("Here", ""), ("There", ""), ("Everywhere", "")], many: true }] }]
-    send(mut a, .PickSession { id: "s2" })
+    let s = thread_at(a, "s2")
+    a.world.threads[s].approvals = []
+    a.world.threads[s].status = "needs-input"
+    a.world.threads[s].quizzes = [Quiz { id: "q1", parts: [Query { text: "Which one?", options: [("Red", "warm"), ("Blue", "")] }, Query { text: "Where?", options: [("Here", ""), ("There", ""), ("Everywhere", "")], many: true }] }]
+    send(mut a, .PickThread { id: "s2" })
     a.now += CARD_WAIT
     a
 }
 
 test "questions are answered with a press, a key or your own words" {
     let a = quiz_app()
-    assert needs_you(a.world.sessions[session_at(a, "s2")]) && chat_of(a, "s2").card == "q1#0"
+    assert needs_you(a.world.threads[thread_at(a, "s2")]) && chat_of(a, "s2").card == "q1#0"
     // One press is enough for the first, and the next one waits a moment.
     provide { ui.WindowHost } { host_press(mut a, in_chat(a, ["foot", "question-q1-0", "options", "option-1"])) }
     assert chat_of(a, "s2").card == "q1#1" && a.todo.is_empty()
-    send(mut a, .Answer { session: "s2", i: 0 })
+    send(mut a, .Answer { thread: "s2", i: 0 })
     assert chat_of(a, "s2").quiz.picks[1].is_empty()
     a.now += CARD_WAIT
     // Several, by key. Pressed again it is taken back.
     let alt = ui.Mods { opt: true }
     type_keys(mut a, [(.Char { ch: '1' }, alt), (.Char { ch: '3' }, alt), (.Char { ch: '1' }, alt), (.Char { ch: '2' }, alt), (.Char { ch: '9' }, alt)], "")
     assert chat_of(a, "s2").quiz.picks[1] == ["Everywhere", "There"] && chat_of(a, "s2").draft.text.is_empty()
-    a.insert(.Draft { session: "s2" }, " At \"home\" ")
+    a.insert(.Draft { thread: "s2" }, " At \"home\" ")
     provide { ui.WindowHost } { host_press(mut a, in_chat(a, ["foot", "question-q1-1", "go", "next"])) }
-    assert sent(a) == "{\"action\":\"session.answer\",\"id\":\"s2\",\"request\":\"q1\",\"answers\":{\"Which one?\":\"Blue\",\"Where?\":[\"Everywhere\",\"There\",\"At \\\"home\\\"\"]}}\n"
+    assert sent(a) == "{\"action\":\"thread.answer\",\"id\":\"s2\",\"request\":\"q1\",\"answers\":{\"Which one?\":\"Blue\",\"Where?\":[\"Everywhere\",\"There\",\"At \\\"home\\\"\"]}}\n"
     assert chat_of(a, "s2").card.is_empty()
-    a.answered("session.answer", "s2", "Too late", "")
+    a.answered("thread.answer", "s2", "Too late", "")
     assert chat_of(a, "s2").card == "q1#1" && chat_of(a, "s2").problem == "Too late"
 
     // Linux and a Mac send Alt and a number as text.
     for text in ["2", "™"] {
         let d = quiz_app()
-        send(mut d, .Draft { session: "s2", ev: on_page(move .Text { text: text.clone() }, 0.0, alt) })
+        send(mut d, .Draft { thread: "s2", ev: on_page(move .Text { text: text.clone() }, 0.0, alt) })
         assert chat_of(d, "s2").quiz.picks[0] == ["Blue"] && chat_of(d, "s2").draft.text.is_empty()
     }
     let b = quiz_app()
@@ -92,23 +92,23 @@ test "questions are answered with a press, a key or your own words" {
     assert sent(b).contains("\"request\":\"q1\",\"answers\":null")
     // Your own words take the place of a pick when only one counts.
     let c = quiz_app()
-    send(mut c, .AnswerNext { session: "s2" })
+    send(mut c, .AnswerNext { thread: "s2" })
     assert chat_of(c, "s2").card == "q1#0"
-    c.insert(.Draft { session: "s2" }, "Green")
-    send(mut c, .Send { session: "s2" })
+    c.insert(.Draft { thread: "s2" }, "Green")
+    send(mut c, .Send { thread: "s2" })
     assert chat_of(c, "s2").quiz.picks[0] == ["Green"] && chat_of(c, "s2").draft.text.is_empty()
 }
 
 test "questions read from a snapshot" {
-    let w = try { World.parse("{\"workspaces\":[],\"sessions\":[{\"id\":\"a\",\"status\":\"needs-input\",\"questions\":[{\"id\":\"q\",\"questions\":[{\"question\":\"Which?\",\"header\":\"Pick\",\"multiSelect\":true,\"options\":[{\"label\":\"A\",\"description\":\"first\"},{\"label\":\"B\"}]}]}],\"queued\":[{\"id\":\"m1\",\"text\":\"later\"}]}]}")? } catch { Failure { .. } => World {} }
-    let q = w.sessions[0].quizzes[0]
+    let w = try { World.parse("{\"workspaces\":[],\"threads\":[{\"id\":\"a\",\"status\":\"needs-input\",\"questions\":[{\"id\":\"q\",\"questions\":[{\"question\":\"Which?\",\"header\":\"Pick\",\"multiSelect\":true,\"options\":[{\"label\":\"A\",\"description\":\"first\"},{\"label\":\"B\"}]}]}],\"queued\":[{\"id\":\"m1\",\"text\":\"later\"}]}]}")? } catch { Failure { .. } => World {} }
+    let q = w.threads[0].quizzes[0]
     assert q.id == "q" && q.parts[0].text == "Which?" && q.parts[0].many && q.parts[0].options == [("A", "first"), ("B", "")]
-    assert w.sessions[0].queued.len() == 1 && w.sessions[0].queued[0].text == "later"
+    assert w.threads[0].queued.len() == 1 && w.threads[0].queued[0].text == "later"
 }
 
 test "only the box that has the keyboard shows a caret" {
     let a = live_app()
-    send(mut a, .PickSession { id: "s3" })
+    send(mut a, .PickThread { id: "s3" })
     let left = a.areas[a.at].focused
     send(mut a, .Show { view: .Settings })
     send(mut a, .FocusPane { group: left })
@@ -126,13 +126,13 @@ test "only the box that has the keyboard shows a caret" {
 
 test "Stop works while the agent waits for an answer, by button and by Escape" {
     let a = live_app()
-    send(mut a, .PickSession { id: "s2" })
-    assert a.world.sessions[session_at(a, "s2")].status == "needs-approval"
+    send(mut a, .PickThread { id: "s2" })
+    assert a.world.threads[thread_at(a, "s2")].status == "needs-approval"
     provide { ui.WindowHost } { host_press(mut a, in_chat(a, ["foot", "composer", "tools", "stop"])) }
-    assert sent(a) == "{\"action\":\"session.stop\",\"id\":\"s2\"}\n"
+    assert sent(a) == "{\"action\":\"thread.stop\",\"id\":\"s2\"}\n"
     let b = quiz_app()
     type_keys(mut b, [(.Escape, ui.Mods {})], "")
-    assert sent(b) == "{\"action\":\"session.stop\",\"id\":\"s2\"}\n"
+    assert sent(b) == "{\"action\":\"thread.stop\",\"id\":\"s2\"}\n"
 }
 
 test "a wrapped bullet stays inside its room and loses no word" {
@@ -146,12 +146,12 @@ test "a wrapped bullet stays inside its room and loses no word" {
 
 test "a waiting message can be taken back" {
     let a = live_app()
-    let s = session_at(a, "s1")
-    a.world.sessions[s].queued = [Waiting { id: "m1", text: "first" }, Waiting { id: "m2", text: "second" }]
-    send(mut a, .PickSession { id: "s1" })
-    send(mut a, .Unqueue { session: "s1", message: "m1" })
-    assert sent(a) == "{\"action\":\"session.unqueue\",\"id\":\"s1\",\"message_id\":\"m1\"}\n"
-    assert a.world.sessions[s].queued.len() == 1 && a.world.sessions[s].queued[0].id == "m2"
+    let s = thread_at(a, "s1")
+    a.world.threads[s].queued = [Waiting { id: "m1", text: "first" }, Waiting { id: "m2", text: "second" }]
+    send(mut a, .PickThread { id: "s1" })
+    send(mut a, .Unqueue { thread: "s1", message: "m1" })
+    assert sent(a) == "{\"action\":\"thread.unqueue\",\"id\":\"s1\",\"message_id\":\"m1\"}\n"
+    assert a.world.threads[s].queued.len() == 1 && a.world.threads[s].queued[0].id == "m2"
 }
 
 test "closing a file that isn't saved asks first" {
@@ -188,7 +188,7 @@ test "instructions of several lines stay several lines in the file" {
     }
 }
 
-test "Code and terminals open in the folder of the Thing or the session" {
+test "Code and terminals open in the folder of the Thing or the thread" {
     let a = live_app()
     a.dir = "/checkout"
     a.home_dir = "/home/me"
@@ -198,13 +198,13 @@ test "Code and terminals open in the folder of the Thing or the session" {
     let b = live_app()
     b.dir = "/checkout"
     b.home_dir = "/home/me"
-    let s = session_at(b, "s1")
-    b.world.sessions[s].cwd = "/srv/site"
-    send(mut b, .PickSession { id: "s1" })
+    let s = thread_at(b, "s1")
+    b.world.threads[s].cwd = "/srv/site"
+    send(mut b, .PickThread { id: "s1" })
     assert b.work_dir() == "/srv/site"
     send(mut b, .TermHere)
     assert b.terms.len() == 1 && b.terms[0].dir == "/srv/site"
-    b.world.sessions[s].cwd = ""
+    b.world.threads[s].cwd = ""
     assert b.work_dir() == "/checkout"
 }
 
@@ -324,23 +324,23 @@ test "the arrow keys and Enter work in a menu" {
     type_keys(mut a, [(.Down, none), (.Down, none), (.Enter, none)], "")
     assert a.menu is .None && views_here(a) == "things [diff]"
     // Rows that can't be used are passed over, and Escape closes it.
-    let s = session_at(a, "s1")
+    let s = thread_at(a, "s1")
     a.world.devices[1].online = false
-    send(mut a, .OpenMenu { menu: Menu { kind: .Device, group: a.areas[a.at].focused, session: "s1" } })
+    send(mut a, .OpenMenu { menu: Menu { kind: .Device, group: a.areas[a.at].focused, thread: "s1" } })
     assert a.menu_next(1) is .None
     a.world.devices[1].online = true
-    assert a.menu_next(1) is .Some(_) && a.menu_next(1) == a.menu_next(-1) && a.world.sessions[s].device == "linux-box"
+    assert a.menu_next(1) is .Some(_) && a.menu_next(1) == a.menu_next(-1) && a.world.threads[s].device == "linux-box"
     type_keys(mut a, [(.Escape, none)], "")
     assert a.menu is .None
 }
 
-test "an archived session can be brought back" {
+test "an archived thread can be brought back" {
     let a = live_app()
-    send(mut a, .Archive { session: "s4" })
-    assert a.undo is .Some(u) && u.id == "s4" && sent(a) == "{\"action\":\"session.archive\",\"id\":\"s4\"}\n"
+    send(mut a, .Archive { thread: "s4" })
+    assert a.undo is .Some(u) && u.id == "s4" && sent(a) == "{\"action\":\"thread.archive\",\"id\":\"s4\"}\n"
     a.todo = []
     provide { ui.WindowHost } { host_press(mut a, ui.key("root").child("undo").child("card").child("go")) }
-    assert a.undo is .None && sent(a) == "{\"action\":\"session.unarchive\",\"id\":\"s4\"}\n"
+    assert a.undo is .None && sent(a) == "{\"action\":\"thread.unarchive\",\"id\":\"s4\"}\n"
 }
 
 test "a new workspace or Thing asks for a name, and where it is" {
@@ -370,16 +370,16 @@ test "a new workspace or Thing asks for a name, and where it is" {
 fn turn_of(id: str) -> Turn { Turn { id: id.clone(), role: "user", text: id.clone() } }
 
 test "a short snapshot keeps the messages from before" {
-    let old = World { sessions: [Session { id: "a", workspace: "", title: "", driver: "", device: "", turns: [turn_of("1"), turn_of("2"), turn_of("3")] }] }
-    let new = World { sessions: [Session { id: "a", workspace: "", title: "", driver: "", device: "", has_earlier: true, turns: [turn_of("3"), turn_of("4")] }] }
+    let old = World { threads: [Thread { id: "a", workspace: "", title: "", driver: "", device: "", turns: [turn_of("1"), turn_of("2"), turn_of("3")] }] }
+    let new = World { threads: [Thread { id: "a", workspace: "", title: "", driver: "", device: "", has_earlier: true, turns: [turn_of("3"), turn_of("4")] }] }
     new.keep_turns(old)
-    assert std.text.join([t.id.clone() for t in new.sessions[0].turns], " ") == "1 2 3 4" && !new.sessions[0].has_earlier
-    // Only the session on screen comes with all of its messages, unless there are two.
+    assert std.text.join([t.id.clone() for t in new.threads[0].turns], " ") == "1 2 3 4" && !new.threads[0].has_earlier
+    // Only the thread on screen comes with all of its messages, unless there are two.
     let a = live_app()
-    send(mut a, .PickSession { id: "s1" })
-    assert a.active_session() == .Some("s1")
+    send(mut a, .PickThread { id: "s1" })
+    assert a.active_thread() == .Some("s1")
     send(mut a, .Pick { id: "one" })
-    assert a.active_session() == .Some("")
+    assert a.active_thread() == .Some("")
 }
 
 test "the fonts are looked for beside the program first" {

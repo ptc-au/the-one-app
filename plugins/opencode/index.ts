@@ -1,10 +1,10 @@
 /// <reference path="../plugin-api.d.ts" />
 
-// This only offers the agent. The device a session is on runs it, in `core/device_link/src/drivers.blood`.
+// This only offers the agent. The device a thread is on runs it, in `core/device_link/src/drivers.blood`.
 export default {
   id: "opencode",
   setup(ctx) {
-    ctx.contract.provide("SessionDriver", "opencode", {
+    ctx.contract.provide("ThreadDriver", "opencode", {
       describe: async () => ({
         title: "OpenCode",
         options_schema: {

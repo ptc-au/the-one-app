@@ -1,8 +1,8 @@
-/// The menus: of a pane, a tab, a session and a Thing, and the pickers for a session's agent.
+/// The menus: of a pane, a tab, a thread and a Thing, and the pickers for a thread's agent.
 namespace one.shell
 
 /// One row of a menu. A `bad` one takes something away: it is red, under a line of its own. A row without a `msg` is a heading, or can't be used, and then `note` says why.
-pub struct Choice { label: str, note: str = "", on: bool = false, head: bool = false, bad: bool = false, msg: Option<Msg> = .None }
+pub struct Choice { label: str, note: str = "", on: bool = false, head: bool = false, bad: bool = false, mark: Option<Mark> = .None, msg: Option<Msg> = .None }
 
 const MENU_W: f32 = 196.0
 const PICKER_W: f32 = 270.0
@@ -10,6 +10,9 @@ const MENU_ROW: f32 = 30.0
 const NOTE_ROW: f32 = 44.0
 
 fn act(label: str, move msg: Msg) -> Choice { Choice { label: label.clone(), msg: .Some(move msg) } }
+
+/// A row with a mark before its name.
+fn with_mark(mark: Mark, move c: Choice) -> Choice { Choice { mark: .Some(mark.clone()), ..c } }
 
 fn risky(label: str, move msg: Msg) -> Choice { Choice { label: label.clone(), bad: true, msg: .Some(move msg) } }
 
@@ -20,32 +23,32 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
     let out: Vec<Choice> = []
     match m.kind {
         .New => {
-            out.push(act("Browser", .AddBrowser { group }))
+            out.push(with_mark(thing_mark("browser-profile", ""), act("Browser", .AddBrowser { group })))
             // Core can look at a folder on another computer, but a terminal only runs here.
             let far = a.far_device()
-            out.push(act("Code", .Add { group, view: .Diff { repo: a.code_dir() } }))
-            out.push(if far.is_empty() { act("Terminal", .AddTerminal { group }) } else { Choice { label: "Terminal", note: "This session works on $far" } })
-            out.push(act("Things", .Add { group, view: .Things { workspace: a.workspace.clone() } }))
+            out.push(with_mark(thing_mark("repo", ""), act("Code", .Add { group, view: .Diff { repo: a.code_dir() } })))
+            out.push(with_mark(thing_mark("terminal", ""), if far.is_empty() { act("Terminal", .AddTerminal { group }) } else { Choice { label: "Terminal", note: "This thread works on $far" } }))
+            out.push(with_mark(WORKSPACE_MARK, act("Things", .Add { group, view: .Things { workspace: a.workspace.clone() } })))
         }
-        .Session => for o in a.offers(a.first_device()) {
-            let row = driver_choice(o.driver, o.title, if o.ready { "" } else { o.reason() }, false, .NewSession { workspace: m.workspace.clone(), driver: o.driver.clone() })
+        .Thread => for o in a.offers(a.first_device()) {
+            let row = driver_choice(o.driver, o.title, if o.ready { "" } else { o.reason() }, false, .NewThread { workspace: m.workspace.clone(), driver: o.driver.clone() })
             if !o.ready { row.msg = .None }
             out.push(move row)
         }
         .Row => {
-            if a.may_change(m.session) {
-                out.push(act("Rename", .Rename { session: m.session.clone() }))
-                out.push(act("Share", .Share { target: m.session.clone() }))
+            if a.may_change(m.thread) {
+                out.push(act("Rename", .Rename { thread: m.thread.clone() }))
+                out.push(act("Share", .Share { target: m.thread.clone() }))
             }
-            if a.may_change(m.session) && a.world.session_ix(m.session) is .Some(i) {
-                let s = a.world.sessions[i]
+            if a.may_change(m.thread) && a.world.thread_ix(m.thread) is .Some(i) {
+                let s = a.world.threads[i]
                 for d in a.world.devices { if d.online && d.id != s.device && !s.device.is_empty() {
-                    out.push(Choice { label: "Move to ${d.name}", note: if s.is_running() { "Stop the active turn first" } else { "" }, msg: if s.is_running() { .None } else { .Some(.Handoff { session: s.id.clone(), device: d.id.clone() }) } })
+                    out.push(Choice { label: "Move to ${d.name}", note: if s.is_running() { "Stop the active turn first" } else { "" }, msg: if s.is_running() { .None } else { .Some(.Handoff { thread: s.id.clone(), device: d.id.clone() }) } })
                 } }
             }
-            out.push(if a.may_change(m.session) { act("Archive", .Archive { session: m.session.clone() }) } else { Choice { label: "Read only" } })
+            out.push(if a.may_change(m.thread) { act("Archive", .Archive { thread: m.thread.clone() }) } else { Choice { label: "Read only" } })
         }
-        .Message => for x in a.message_rows(m.session, m.about) { out.push(x.clone()) }
+        .Message => for x in a.message_rows(m.thread, m.about) { out.push(x.clone()) }
         .Thing => {
             out.push(act("Open", .OpenThing { id: m.about.clone() }))
             // Someone who can't change it still gets to read what it is.
@@ -76,7 +79,7 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
             out.push(act("New worktree…", .NameBranch { repo: d.dir.clone(), worktree: true }))
         }
         .NewRole => for r in ROLES { out.push(Choice { label: capital(r), on: a.share_role == r, msg: .Some(.ShareRole { role: r.clone() }) }) }
-        .Model | .Mode | .Device | .Folder => if a.world.session_ix(m.session) is .Some(i) { picker_rows(a, a.world.sessions[i], m.kind, mut out) }
+        .Model | .Mode | .Device | .Folder => if a.world.thread_ix(m.thread) is .Some(i) { picker_rows(a, a.world.threads[i], m.kind, mut out) }
         .Tab => if p.tab(tab) is .Some(t) {
             let target = share_of(.Some(t.view.clone()))
             if t.view is .Unit { thing } && a.unit_ix(thing) is .Some(u) && a.world.thing_ix(thing) is .Some(i) && is_note(a.world.things[i].kind) {
@@ -86,7 +89,7 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
                 out.push(act("New workspace", .Name { kind: "workspace" }))
                 out.push(act("New Thing", .OpenMenu { menu: Menu { kind: .NewThing, ..m.clone() } }))
             }
-            if t.view is .Chat { session } && a.may_change(session) { out.push(act("Rename", .Rename { session: session.clone() })) }
+            if t.view is .Chat { thread } && a.may_change(thread) { out.push(act("Rename", .Rename { thread: thread.clone() })) }
             if t.view is .Unit { thing } && a.may_change(thing) { out.push(act("Rename", .RenameThing { id: thing.clone() })) }
             if t.view is .Things { workspace } && a.may_change(workspace) { out.push(act("Rename workspace", .RenameWorkspace { id: workspace.clone() })) }
             if !target.is_empty() && a.may_change(target) { out.push(act("Share", .Share { target })) }
@@ -99,11 +102,15 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
             }
             if !t.pinned { out.push(act("Close tab", .CloseTab { group, tab })) }
             if p.tabs.len() > 1 { out.push(act("Close other tabs", .CloseOthers { group, tab })) }
-            if t.view is .Chat { session } && a.may_change(session) { out.push(act("Archive", .Archive { session: session.clone() })) }
+            if t.view is .Chat { thread } && a.may_change(thread) { out.push(act("Archive", .Archive { thread: thread.clone() })) }
             if t.view is .Unit { thing } && a.may_change(thing) { out.push(risky("Delete", .DeleteThing { id: thing.clone() })) }
             if t.view is .Things { workspace } && !a.world.is_top(workspace) && a.may_change(workspace) { out.push(risky("Delete workspace", .DeleteWorkspace { id: workspace.clone() })) }
         }
-        .NewThing => for (kind, label) in NEW_THINGS { out.push(act(label, .Name { kind: kind.clone() })) }
+        .NewThing => for (kind, label) in NEW_THINGS { out.push(with_mark(thing_mark(kind, ""), act(label, .Name { kind: kind.clone() }))) }
+        .Archived => {
+            out.push(act("Restore", .Unarchive { id: m.about.clone(), open: false }))
+            out.push(act("Restore and open", .Unarchive { id: m.about.clone() }))
+        }
     }
     out
 }
@@ -119,17 +126,17 @@ fn App.menu_choices(a: App) -> Vec<Choice> {
 }
 
 /// What a right click on a part of a chat can copy: what is picked, the code under the pointer, and the whole message.
-pub fn App.message_rows(a: App, session: str, key: str) -> Vec<Choice> {
+pub fn App.message_rows(a: App, thread: str, key: str) -> Vec<Choice> {
     let out: Vec<Choice> = []
-    let .Some(c) = a.chat_ix(session) else { return out }
-    let .Some(i) = a.world.session_ix(session) else { return out }
-    let .Some(n) = a.pages.find_index({ p => p.session == session }) else { return out }
+    let .Some(c) = a.chat_ix(thread) else { return out }
+    let .Some(i) = a.world.thread_ix(thread) else { return out }
+    let .Some(n) = a.pages.find_index({ p => p.thread == thread }) else { return out }
     if a.chats[c].pick is .Some(k) && k.from != k.to {
         out.push(act("Copy selection", .CopyText { key: "picked", text: a.pages[n].between(k) }))
     }
     let .Some(b) = a.pages[n].blocks.find_index({ x => x.key == key }) else { return out }
     if a.pages[n].blocks[b].kind is .Code { code: src, .. } { out.push(act("Copy code", .CopyText { key: "code", text: src.clone() })) }
-    for t in a.world.sessions[i].turns { if !t.text.trim().is_empty() && t.tool is .None && a.pages[n].blocks[b].of_turn(t.id) { out.push(act("Copy", .CopyText { key: t.id.clone(), text: take_apart(t.text).0 })); break } }
+    for t in a.world.threads[i].turns { if !t.text.trim().is_empty() && t.tool is .None && a.pages[n].blocks[b].of_turn(t.id) { out.push(act("Copy", .CopyText { key: t.id.clone(), text: take_apart(t.text).0 })); break } }
     out
 }
 
@@ -147,7 +154,7 @@ fn App.menu_next(a: App, step: i64) -> Option<u64> {
 }
 
 fn driver_choice(driver: str, title: str, note: str, on: bool, move msg: Msg) -> Choice {
-    Choice { label: if title.is_empty() { driver_label(driver) } else { title.clone() }, note: note.clone(), on, msg: .Some(move msg) }
+    Choice { label: if title.is_empty() { driver_label(driver) } else { title.clone() }, note: note.clone(), on, mark: .Some(driver_mark(driver)), msg: .Some(move msg) }
 }
 
 fn mode_choice(mode: str, on: bool, move msg: Msg) -> Choice {
@@ -155,34 +162,34 @@ fn mode_choice(mode: str, on: bool, move msg: Msg) -> Choice {
     Choice { label, note, on, msg: .Some(move msg) }
 }
 
-fn picker_rows(a: App, s: Session, kind: MenuKind, mut out: Vec<Choice>) {
+fn picker_rows(a: App, s: Thread, kind: MenuKind, mut out: Vec<Choice>) {
     match kind {
         // Who does the work, then with which model, then how hard it thinks.
         .Model => {
             out.push(Choice { label: "Agent", head: true })
             for o in a.offers(s.device) {
                 let here = o.driver == s.driver
-                let row = driver_choice(o.driver, o.title, if o.ready { "" } else { o.reason() }, here, .Config { session: s.id.clone(), driver: o.driver.clone() })
+                let row = driver_choice(o.driver, o.title, if o.ready { "" } else { o.reason() }, here, .Config { thread: s.id.clone(), driver: o.driver.clone() })
                 if !o.ready { row.msg = .None }
                 out.push(move row)
             }
             if a.offer(s) is .Some(o) && o.ready && !o.models.is_empty() {
                 out.push(Choice { label: "Model", head: true })
                 // What the agent uses by itself. Some list it as a model of its own.
-                if o.models.find_index({ m => m.is_usual() }) is .None { out.push(Choice { label: o.default_label(), on: s.model.is_empty(), msg: .Some(.Config { session: s.id.clone(), model: AS_USUAL.clone() }) }) }
+                if o.models.find_index({ m => m.is_usual() }) is .None { out.push(Choice { label: o.default_label(), on: s.model.is_empty(), msg: .Some(.Config { thread: s.id.clone(), model: AS_USUAL.clone() }) }) }
                 let mine = match o.model(s.model) { .Some(m) => m.id.clone(), .None => s.model.clone() }
-                for m in o.choices(mine) { out.push(Choice { label: if m.is_usual() && (m.title.is_empty() || !o.default_model.is_empty()) { o.default_label() } else { m.label() }, on: m.id == mine || (s.model.is_empty() && m.is_usual()), msg: .Some(.Config { session: s.id.clone(), model: if m.id.is_empty() { AS_USUAL.clone() } else { m.id.clone() } }) }) }
+                for m in o.choices(mine) { out.push(Choice { label: if m.is_usual() && (m.title.is_empty() || !o.default_model.is_empty()) { o.default_label() } else { m.label() }, on: m.id == mine || (s.model.is_empty() && m.is_usual()), msg: .Some(.Config { thread: s.id.clone(), model: if m.id.is_empty() { AS_USUAL.clone() } else { m.id.clone() } }) }) }
             }
             let efforts = a.efforts(s)
             if !efforts.is_empty() {
                 out.push(Choice { label: "Effort", head: true })
-                out.push(Choice { label: "Default", on: s.effort.is_empty(), msg: .Some(.Config { session: s.id.clone(), effort: AS_USUAL.clone() }) })
+                out.push(Choice { label: "Default", on: s.effort.is_empty(), msg: .Some(.Config { thread: s.id.clone(), effort: AS_USUAL.clone() }) })
             }
-            for e in efforts { out.push(Choice { label: effort_label(e), on: e == s.effort, msg: .Some(.Config { session: s.id.clone(), effort: e.clone() }) }) }
+            for e in efforts { out.push(Choice { label: effort_label(e), on: e == s.effort, msg: .Some(.Config { thread: s.id.clone(), effort: e.clone() }) }) }
         }
         .Mode => {
             let modes = match a.offer(s) { .Some(o) => if o.modes.is_empty() { MODES.to_vec() } else { o.modes.clone() }, .None => MODES.to_vec() }
-            for m in modes { out.push(mode_choice(m, m == s.mode, .Config { session: s.id.clone(), mode: m.clone() })) }
+            for m in modes { out.push(mode_choice(m, m == s.mode, .Config { thread: s.id.clone(), mode: m.clone() })) }
         }
         .Folder => {
             let known = false
@@ -190,18 +197,18 @@ fn picker_rows(a: App, s: Session, kind: MenuKind, mut out: Vec<Choice>) {
             if !known && !s.cwd.is_empty() { out.push(Choice { label: file_name(s.cwd), note: s.cwd.clone(), on: true }) }
             for t in a.world.things {
                 if t.kind != "repo" || t.path.is_empty() || !a.world.inside(s.workspace, t.workspace) { continue }
-                out.push(Choice { label: t.name.clone(), note: t.path.clone(), on: t.path == s.cwd, msg: .Some(.Config { session: s.id.clone(), cwd: t.path.clone() }) })
+                out.push(Choice { label: t.name.clone(), note: t.path.clone(), on: t.path == s.cwd, msg: .Some(.Config { thread: s.id.clone(), cwd: t.path.clone() }) })
             }
             // The ones used last, so that nobody has to type the way to one again.
             let recent = [x.clone() for x in a.recent_folders(s.device) if x != s.cwd && !out.any({ y => y.note == x })]
             if !recent.is_empty() { out.push(Choice { label: "Recent folders", head: true }) }
-            for n in 0..std.num.min(recent.len(), RECENT_SHOWN) { out.push(Choice { label: file_name(recent[n]), note: recent[n].clone(), msg: .Some(.Config { session: s.id.clone(), cwd: recent[n].clone() }) }) }
-            // Only before anything was said, because a session can't move into one later.
-            if a.is_new(s) && !s.cwd.is_empty() { out.push(Choice { label: "New worktree", note: "Its own branch and folder", on: s.worktree, msg: .Some(.Worktree { session: s.id.clone(), on: !s.worktree }) }) }
+            for n in 0..std.num.min(recent.len(), RECENT_SHOWN) { out.push(Choice { label: file_name(recent[n]), note: recent[n].clone(), msg: .Some(.Config { thread: s.id.clone(), cwd: recent[n].clone() }) }) }
+            // Only before anything was said, because a thread can't move into one later.
+            if a.is_new(s) && !s.cwd.is_empty() { out.push(Choice { label: "New worktree", note: "Its own branch and folder", on: s.worktree, msg: .Some(.Worktree { thread: s.id.clone(), on: !s.worktree }) }) }
         }
         _ => for d in a.world.devices {
             let on = d.id == s.device
-            out.push(Choice { label: d.name.clone(), note: if d.online { "" } else { "Offline" }, on, msg: if on || !d.online { .None } else { .Some(.Handoff { session: s.id.clone(), device: d.id.clone() }) } })
+            out.push(Choice { label: d.name.clone(), note: if d.online { "" } else { "Offline" }, on, msg: if on || !d.online { .None } else { .Some(.Handoff { thread: s.id.clone(), device: d.id.clone() }) } })
         }
     }
 }
@@ -254,7 +261,7 @@ fn draw_menu(a: App, mut v: ui.View<Msg>, m: Menu) {
                 }
                 if extra > 0.0 { v.col("any", ui.Box { w: .Fill, h: px(extra), pad: ui.Insets { left: 4.0, top: 4.0, right: 4.0, bottom: 4.0 }, gap: 4.0 }) { mut v =>
                     v.stack("typed", ui.Box { w: .Fill, h: px(34.0) }) { mut v =>
-                        dialog_field(mut v, "folder", "Any folder, such as ~/project", a.folder, .FolderDone { session: m.session.clone() }, .CloseMenu) { move text => Msg.FolderText { text } }
+                        dialog_field(mut v, "folder", "Any folder, such as ~/project", a.folder, .FolderDone { thread: m.thread.clone() }, .CloseMenu) { move text => Msg.FolderText { text } }
                         // Only once there is something to go to, so that it never lies over the words in the empty field.
                         if !a.folder.trim().is_empty() { v.row("enter", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets.xy(10.0, 0.0) }) { mut v => { say(mut v, "t", "Enter", EDGE, 12.0); v.decorative() } } }
                     }
@@ -270,7 +277,8 @@ fn draw_choice(a: App, mut v: ui.View<Msg>, c: Choice, w: f32, at: bool) {
     if c.bad { v.col("cut", ui.Box { w: .Fill, h: px(CUT_H), justify: .Center }) { mut v => rule(mut v, "l") } }
     let ink = if c.msg is .None && !c.on { EDGE } else if c.bad { BAD } else { T1 }
     press(mut v, "row", c.label, ui.Style { radius: 7.0, bg: if at { .Some(tone(FILL)) } else { .None }, hover_bg: .Some(tone(FILL)) }, ui.Box { w: .Fill, h: px(row_h(c)), gap: 9.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }, c.on, c.msg.clone()) { mut v =>
-        let room = w - 21.0 - (if c.on { 24.0 } else { 0.0 })
+        if c.mark is .Some(m) { draw_mark(mut v, a, "mark", m) }
+        let room = w - 21.0 - (if c.on { 24.0 } else { 0.0 }) - (if c.mark is .Some(_) { MARK_W + 9.0 } else { 0.0 })
         v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
             line(mut v, "a", c.label, room, ink)
             if !c.note.is_empty() { line(mut v, "b", c.note, room, T2, 11.5) }

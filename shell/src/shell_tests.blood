@@ -63,18 +63,18 @@ test "secrets only travel over https or inside this computer" {
     for bad in ["http://one.example.com", "http://127.0.0.1.evil.com", "http://localhost@evil.com", "http://127.0.0.1:x@evil.com", ""] { assert !safe_for_secrets(bad) }
 }
 
-/// The Shell with session s1 open, which asks for a secret, and `text` typed in the field.
+/// The Shell with thread s1 open, which asks for a secret, and `text` typed in the field.
 fn asked_app(text: str) -> App {
     let a = live_app()
-    send(mut a, .PickSession { id: "s1" })
-    a.insert(.Secret { session: "s1" }, text)
+    send(mut a, .PickThread { id: "s1" })
+    a.insert(.Secret { thread: "s1" }, text)
     a
 }
 fn typed(a: App) -> str { match a.chat_ix("s1") { .Some(i) => a.chats[i].secret.text.clone(), .None => "gone" } }
 
 test "a saved secret goes to Core once and is gone from the field" {
     let a = asked_app("hunter2")
-    send(mut a, .SecretSave { session: "s1" })
+    send(mut a, .SecretSave { thread: "s1" })
     assert sent(a).contains("\"action\":\"secret.submit\"") && sent(a).contains("hunter2")
     assert typed(a).is_empty() && !a.notice.contains("hunter2")
 }
@@ -82,11 +82,11 @@ test "a saved secret goes to Core once and is gone from the field" {
 test "a secret stays put without a safe Core" {
     let a = asked_app("hunter2")
     a.link = .Demo
-    send(mut a, .SecretSave { session: "s1" })
+    send(mut a, .SecretSave { thread: "s1" })
     assert a.todo.is_empty() && typed(a).is_empty()
     let b = asked_app("hunter2")
     b.server = "http://one.example.com"
-    send(mut b, .SecretSave { session: "s1" })
+    send(mut b, .SecretSave { thread: "s1" })
     assert b.todo.is_empty()
 }
 
@@ -94,14 +94,14 @@ test "a secret can't be copied out" {
     let a = asked_app("hunter2")
     a.chats[a.chat_ix("s1") ?? 0].secret.mark = 0
     for ch in [99u32, 120u32] {
-        send(mut a, .Secret { session: "s1", ev: ui.InputEvent { kind: .Key { key: .Char { ch }, repeat: false }, x: 0.0, y: 0.0, rect: ui.Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }, time_ns: 0, mods: ui.Mods { ctrl: true } } })
+        send(mut a, .Secret { thread: "s1", ev: ui.InputEvent { kind: .Key { key: .Char { ch }, repeat: false }, x: 0.0, y: 0.0, rect: ui.Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }, time_ns: 0, mods: ui.Mods { ctrl: true } } })
     }
     assert a.todo.is_empty() && typed(a) == "hunter2"
 }
 
-test "a half typed secret goes when its session is out of sight" {
+test "a half typed secret goes when its thread is out of sight" {
     let a = asked_app("hunter2")
-    send(mut a, .PickSession { id: "s2" })
+    send(mut a, .PickThread { id: "s2" })
     assert typed(a).is_empty()
     let b = asked_app("hunter2")
     b.chats[b.chat_ix("s1") ?? 0].draft = Edit.of("later", true)
@@ -110,23 +110,23 @@ test "a half typed secret goes when its session is out of sight" {
     assert typed(b) == "hunter2"
     b.areas[b.at].move_tab(b.areas[b.at].focused, match b.areas[b.at].find(.Devices) { .Some(at) => at.1, .None => 0 }, g)
     b.tend()
-    // What was written to the session is still there.
+    // What was written to the thread is still there.
     assert typed(b).is_empty() && b.chats[b.chat_ix("s1") ?? 0].draft.text == "later"
 }
 
 /// s1 without the secret it asks for, so that its message box is on.
-fn no_secret(mut a: App) { for s in mut a.world.sessions { if s.id == "s1" { s.ask = .None } }; a.tend() }
+fn no_secret(mut a: App) { for s in mut a.world.threads { if s.id == "s1" { s.ask = .None } }; a.tend() }
 
 test "a message is kept while Core is away" {
     let a = live_app()
     no_secret(mut a)
     let c = a.chat_ix("s1") ?? 99
     a.link = .Lost
-    a.insert(.Draft { session: "s1" }, "hello")
-    send(mut a, .Send { session: "s1" })
+    a.insert(.Draft { thread: "s1" }, "hello")
+    send(mut a, .Send { thread: "s1" })
     assert a.chats[c].draft.text == "hello" && a.todo.is_empty() && !a.chats[c].problem.is_empty()
     a.link = .Live
-    send(mut a, .Send { session: "s1" })
+    send(mut a, .Send { thread: "s1" })
     assert a.chats[c].draft.text == "hello" && sent(a).contains("\"id\":\"s1\",\"text\":\"hello\"")
 }
 
@@ -174,7 +174,10 @@ test "a new file shows as added" {
 }
 
 test "every icon the Shell draws is in the atlas" {
-    for (name, _) in icon_pairs() {
+    let all = icon_pairs()
+    for x in mark_pairs() { all.push(x.clone()) }
+    for (name, _) in all {
+        if MARK_PICTURES.any({ p => p.0 == name }) { continue }
         let found = false
         for known in ICON_NAMES { if known == name { found = true } }
         assert found
@@ -199,10 +202,10 @@ test "a click lands where it was made" {
     assert right
 }
 
-test "opening a session unfolds the way to it" {
+test "opening a thread unfolds the way to it" {
     let a = live_app()
     send(mut a, .Fold { id: "ptc" })
-    send(mut a, .PickSession { id: "s1" })
+    send(mut a, .PickThread { id: "s1" })
     assert a.workspace == "one" && a.areas[a.at].owner == "s1" && a.folded.is_empty()
 }
 
@@ -316,7 +319,7 @@ test "a right click or Ctrl and a click opens a tab's menu" {
 
 test "a press anywhere in a pane focuses it" {
     let a = demo_app()
-    send(mut a, .PickSession { id: "s3" })
+    send(mut a, .PickThread { id: "s3" })
     let left = a.areas[a.at].focused
     send(mut a, .SplitHere)
     let right = a.areas[a.at].other_group(left) ?? 0
@@ -429,10 +432,10 @@ test "a screenshot shows once it is unpacked, unless its page is gone" {
     assert shots.len() == 1 && shots[0].tab == "t1" && a.web[0].seen.is_empty()
     h.unpacking = [1, 2]
     assert h.unpacked(mut a, pic) == .Some(0u64) && a.web[0].seen == "f1" && a.web[0].w == 100.0 && h.unpacking == [2]
-    // A picture still on its way when its session went out of sight isn't put up, and one that was up comes down.
+    // A picture still on its way when its thread went out of sight isn't put up, and one that was up comes down.
     a.web[0].frame = ui.ImageId { raw: 7 }
     a.todo = []
-    send(mut a, .PickSession { id: "s1" })
+    send(mut a, .PickThread { id: "s1" })
     assert a.web[0].frame.is_none() && a.web[0].seen.is_empty() && a.todo.len() == 1 && a.todo[0] is .DropImage { .. }
     assert h.unpacked(mut a, pic) is .None
     send(mut a, .Pick { id: "andre" })
@@ -649,24 +652,24 @@ test "drivers have a name of their own" {
     for (id, name) in [("claude-code", "Claude Code"), ("antigravity", "Antigravity"), ("codex", "Codex"), ("opencode", "OpenCode"), ("acp", "ACP"), ("someone-elses", "someone-elses")] { assert driver_label(id) == name }
     // The demo holds ids like Core does, or it would hide a mix-up.
     let a = demo_app()
-    for s in a.world.sessions {
+    for s in a.world.threads {
         assert driver_label(s.driver) != s.driver
         for h in s.helpers { assert driver_label(h.driver) != h.driver }
     }
 }
 
-test "a session starts with the usual driver, or one picked from the menu" {
+test "a thread starts with the usual driver, or one picked from the menu" {
     let a = live_app()
     send(mut a, .Pick { id: "one" })
     // The rail's + in the open workspace's row, where a right click has the other drivers.
     let plus = row_id("ws-one").child("end").child("new")
     provide { ui.WindowHost } { host_press(mut a, plus, 0, .Some(row_id("ws-one"))) }
-    assert sent(a) == "{\"action\":\"session.new\",\"id\":\"one\",\"driver\":\"claude-code\",\"title\":\"New session\",\"mode\":\"full-access\"}\n"
+    assert sent(a) == "{\"action\":\"thread.new\",\"id\":\"one\",\"driver\":\"claude-code\",\"title\":\"New thread\",\"mode\":\"full-access\"}\n"
     let b = live_app()
     send(mut b, .Pick { id: "one" })
     provide { ui.WindowHost } { host_press(mut b, plus, 1 << ui.engine.BUTTON_SHIFT, .Some(row_id("ws-one"))) }
-    assert b.menu is .Some(m) && m.kind == .Session && b.todo.is_empty()
-    send(mut b, .NewSession { workspace: "one", driver: "antigravity" })
+    assert b.menu is .Some(m) && m.kind == .Thread && b.todo.is_empty()
+    send(mut b, .NewThread { workspace: "one", driver: "antigravity" })
     assert sent(b).contains("\"driver\":\"antigravity\"") && b.menu is .None
 }
 
@@ -677,14 +680,14 @@ fn in_chat(a: App, path: Vec<str>) -> ui.Id {
     id
 }
 
-test "Stop shows while a session runs, and asks Core to stop it" {
+test "Stop shows while a thread runs, and asks Core to stop it" {
     let a = live_app()
-    send(mut a, .PickSession { id: "s5" })
+    send(mut a, .PickThread { id: "s5" })
     for w in [1440.0f32, RAIL_W + 1.0 + 240.0] {
         a.todo = []
         a.w = w
         a.tend()
         provide { ui.WindowHost } { host_press(mut a, in_chat(a, ["foot", "composer", "tools", "stop"])) }
-        assert sent(a) == "{\"action\":\"session.stop\",\"id\":\"s5\"}\n"
+        assert sent(a) == "{\"action\":\"thread.stop\",\"id\":\"s5\"}\n"
     }
 }

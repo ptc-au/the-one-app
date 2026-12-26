@@ -3,7 +3,7 @@ name = "Schedule"
 version = "0.1.0"
 description = "Sends a signed prompt to an agent at a set time."
 entry = "index.ts"
-requires = ["session"]
+requires = ["thread"]
 caps = [
   { kind = "jobs" },
 ]

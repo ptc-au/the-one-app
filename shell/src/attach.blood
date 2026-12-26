@@ -13,24 +13,24 @@ pub struct Listing { repo: str, paths: Vec<str> = [], at: u64 = 0 }
 const ATTACHED: str = "Attachments"
 /// Whether a workspace is nothing but that folder, which nobody made or needs to see.
 pub fn World.is_drawer(w: World, x: Workspace) -> bool {
-    x.name == ATTACHED && !x.parent.is_empty() && !w.workspaces.any({ y => y.parent == x.id }) && !w.sessions.any({ s => s.workspace == x.id }) && !w.things.any({ t => t.workspace == x.id && t.kind != "file" })
+    x.name == ATTACHED && !x.parent.is_empty() && !w.workspaces.any({ y => y.parent == x.id }) && !w.threads.any({ s => s.workspace == x.id }) && !w.things.any({ t => t.workspace == x.id && t.kind != "file" })
 }
 /// Core takes no request bigger than 8 MB, and in one a file is a third bigger than it is on the disk.
 pub const ATTACH_MAX: u64 = 5_000_000
 /// What a message without any words says, so that it isn't empty.
 const ONLY_FILES: str = "See what I attached."
 
-/// Whether the agent of a session runs on another computer.
-fn App.runs_far(a: App, session: str) -> bool {
-    let .Some(i) = a.world.session_ix(session) else { return false }
-    for d in a.world.devices { if d.id == a.world.sessions[i].device { return !a.may_be_here(d) } }
+/// Whether the agent of a thread runs on another computer.
+fn App.runs_far(a: App, thread: str) -> bool {
+    let .Some(i) = a.world.thread_ix(thread) else { return false }
+    for d in a.world.devices { if d.id == a.world.threads[i].device { return !a.may_be_here(d) } }
     false
 }
 
-/// Puts files with the next message of a session. One that is there already stays there once.
-pub fn App.attach(mut a: App, session: str, paths: Vec<str>) {
-    let .Some(c) = a.chat_ix(session) else { return }
-    let far = a.link == .Live && a.runs_far(session)
+/// Puts files with the next message of a thread. One that is there already stays there once.
+pub fn App.attach(mut a: App, thread: str, paths: Vec<str>) {
+    let .Some(c) = a.chat_ix(thread) else { return }
+    let far = a.link == .Live && a.runs_far(thread)
     for path in paths {
         if path.is_empty() || a.chats[c].files.find_index({ f => f.path == path }) is .Some(_) { continue }
         a.chats[c].files.push(Attachment { key: "attach-${a.next_key}", name: file_name(path), path: path.clone(), busy: far })
@@ -45,8 +45,8 @@ fn App.send_files(mut a: App) {
     let jobs: Vec<Do> = []
     let need: Vec<str> = []
     for c in a.chats {
-        let .Some(i) = a.world.session_ix(c.session) else { continue }
-        let workspace = a.world.sessions[i].workspace.clone()
+        let .Some(i) = a.world.thread_ix(c.thread) else { continue }
+        let workspace = a.world.threads[i].workspace.clone()
         for f in c.files {
             if !f.busy || !f.id.is_empty() || a.uploading.contains(f.key) { continue }
             let folder = ""
@@ -67,8 +67,8 @@ fn App.send_files(mut a: App) {
 fn App.folder_made(mut a: App, workspace: str, problem: str, made: str) {
     a.folders_asked.retain({ w => w != workspace })
     if problem.is_empty() { a.folders_made.push((workspace.clone(), made.clone())); a.send_files(); return }
-    let sessions = [s.id.clone() for s in a.world.sessions if s.workspace == workspace]
-    for c in mut a.chats { if sessions.contains(c.session) { for f in mut c.files { if f.busy { f.busy = false; f.problem = problem.clone() } } } }
+    let threads = [s.id.clone() for s in a.world.threads if s.workspace == workspace]
+    for c in mut a.chats { if threads.contains(c.thread) { for f in mut c.files { if f.busy { f.busy = false; f.problem = problem.clone() } } } }
 }
 /// A file is in Core, or not.
 pub fn App.uploaded(mut a: App, key: str, problem: str, id: str) {
@@ -144,7 +144,7 @@ fn App.tend_thumbs(mut a: App) {
         }
     }
     // And those that wait to go along.
-    for (_, view) in a.areas[a.at].visible() { if view is .Chat { session } && a.chat_ix(session) is .Some(c) { for f in a.chats[c].files { if is_picture(f.path) && want.len() < THUMBS && !want.contains(f.path) { want.push(f.path.clone()) } } } }
+    for (_, view) in a.areas[a.at].visible() { if view is .Chat { thread } && a.chat_ix(thread) is .Some(c) { for f in a.chats[c].files { if is_picture(f.path) && want.len() < THUMBS && !want.contains(f.path) { want.push(f.path.clone()) } } } }
     for t in a.thumbs { if !want.contains(t.path) && !t.image.is_none() { a.todo.push(.DropImage { image: t.image }) } }
     a.thumbs.retain({ t => want.contains(t.path) })
     for path in want { if a.thumbs.find_index({ t => t.path == path }) is .None { a.thumbs.push(Thumb { path: path.clone() }); a.todo.push(.Thumb { path: path.clone() }) } }
@@ -159,7 +159,8 @@ pub fn thumb_loop(asks: std.sync.Channel<(str, u64)>, answers: std.sync.Channel<
     }
 }
 
-/// The middle of a picture as a square, `side` dots wide. Every dot is the middle colour of what it stands for.
+/// The middle of a picture as a square, `side` dots wide. Every dot is the middle colour of what it stands for. What can be
+/// seen through counts for less, or a mark would get a dark rim.
 pub fn square_of(pic: image.Image, side: u64) -> Vec<u8> {
     let w = pic.w.to_u64()
     let h = pic.h.to_u64()
@@ -174,9 +175,13 @@ pub fn square_of(pic: image.Image, side: u64) -> Vec<u8> {
         for j in 0..4u64 { for i in 0..4u64 {
             let sx = left + (x * 4 + i) * whole / (side * 4)
             let sy = top + (y * 4 + j) * whole / (side * 4)
-            for c in 0..4u64 { sum[c] += pic.pixels[(sy * w + sx) * 4 + c].to_u64() }
+            let at = (sy * w + sx) * 4
+            let cover = pic.pixels[at + 3].to_u64()
+            for c in 0..3u64 { sum[c] += pic.pixels[at + c].to_u64() * cover }
+            sum[3] += cover
         } }
-        for c in 0..4u64 { out.push((sum[c] / 16).to_u8()) }
+        for c in 0..3u64 { out.push(if sum[3] == 0 { 0u8 } else { (sum[c] / sum[3]).to_u8() }) }
+        out.push((sum[3] / 16).to_u8())
     } }
     out
 }
@@ -210,26 +215,26 @@ fn hex_of(c: u8) -> Option<u8> { if c >= '0' && c <= '9' { .Some(c - '0') } else
 
 /// Asks for a file, or for the picture that was copied. A window to pick one in can stay open for long, so this has a task
 /// of its own.
-pub enum PickAsk { File { session: str }, Picture { session: str, to: str } }
+pub enum PickAsk { File { thread: str }, Picture { thread: str, to: str } }
 /// `none` is when this computer has no window to pick a file in.
-pub struct Picked { session: str, paths: Vec<str> = [], none: bool = false }
+pub struct Picked { thread: str, paths: Vec<str> = [], none: bool = false }
 
 pub fn pick_loop(asks: std.sync.Channel<PickAsk>, answers: std.sync.Channel<Picked>) needs { std.sys.Process, std.sys.Fs } {
     loop {
         let ask = try { asks.recv()? } catch { _ => return }
         let got = match move ask {
-            .File { session } => {
-                let out = Picked { session: session.clone(), none: true }
+            .File { thread } => {
+                let out = Picked { thread: thread.clone(), none: true }
                 let ways: Vec<Vec<str>> = [["zenity", "--file-selection", "--multiple", "--separator=\n", "--title=Attach a file"], ["kdialog", "--getopenfilename", "--multiple", "--separate-output"]]
                 for args in ways {
                     let (code, bytes) = said_by(args, 600_000_000_000)
                     // 127 is when there is no such program. Anything else but 0 is a person who changed their mind.
-                    if code != 127 { out = Picked { session: session.clone(), paths: if code == 0 { [p.clone() for p in std.text.from_utf8_lossy(bytes.view_of()).trim().split("\n")] } else { [] } }; break }
+                    if code != 127 { out = Picked { thread: thread.clone(), paths: if code == 0 { [p.clone() for p in std.text.from_utf8_lossy(bytes.view_of()).trim().split("\n")] } else { [] } }; break }
                 }
                 out
             }
-            .Picture { session, to } => {
-                let out = Picked { session: session.clone() }
+            .Picture { thread, to } => {
+                let out = Picked { thread: thread.clone() }
                 let ways: Vec<Vec<str>> = [["wl-paste", "--type", "image/png"], ["xclip", "-selection", "clipboard", "-target", "image/png", "-out"]]
                 for args in ways {
                     let (code, bytes) = said_by(args, 3_000_000_000)
@@ -298,29 +303,29 @@ pub fn best_paths(paths: Vec<str>, query: str, most: u64) -> Vec<str> {
 }
 const PATHS_MOST: u64 = 8
 
-/// The folder that a session works in, as the Code tab would ask for it.
-fn App.folder_of(a: App, session: str) -> str {
-    let .Some(i) = a.world.session_ix(session) else { return "" }
-    if a.world.sessions[i].cwd.is_empty() { return "" }
-    let dir = full_path(a, a.world.sessions[i].cwd)
-    if a.is_folder(dir) { dir } else if a.has_repo { a.dir.clone() } else if a.runs_far(session) { far_repo(session) } else { dir }
+/// The folder that a thread works in, as the Code tab would ask for it.
+fn App.folder_of(a: App, thread: str) -> str {
+    let .Some(i) = a.world.thread_ix(thread) else { return "" }
+    if a.world.threads[i].cwd.is_empty() { return "" }
+    let dir = full_path(a, a.world.threads[i].cwd)
+    if a.is_folder(dir) { dir } else if a.has_repo { a.dir.clone() } else if a.runs_far(thread) { far_repo(thread) } else { dir }
 }
 
-/// The files to choose from while an @ is typed in the message box of a session.
-pub fn App.mentions(a: App, session: str) -> Vec<str> {
-    let .Some(c) = a.chat_ix(session) else { return [] }
+/// The files to choose from while an @ is typed in the message box of a thread.
+pub fn App.mentions(a: App, thread: str) -> Vec<str> {
+    let .Some(c) = a.chat_ix(thread) else { return [] }
     let .Some((at, query)) = mention_at(a.chats[c].draft) else { return [] }
-    if a.chats[c].at_off == .Some(at) || a.wants_secret(session) { return [] }
-    let dir = a.folder_of(session)
+    if a.chats[c].at_off == .Some(at) || a.wants_secret(thread) { return [] }
+    let dir = a.folder_of(thread)
     for x in a.listings { if x.repo == dir { return best_paths(x.paths, query, PATHS_MOST) } }
     []
 }
 
 /// Asks for the files of the folder once an @ needs them, and again when that was a while ago.
-fn App.want_paths(mut a: App, session: str) {
-    let .Some(c) = a.chat_ix(session) else { return }
+fn App.want_paths(mut a: App, thread: str) {
+    let .Some(c) = a.chat_ix(thread) else { return }
     if mention_at(a.chats[c].draft) is .None { a.chats[c].at_off = .None; a.chats[c].at_row = 0; return }
-    let repo = a.folder_of(session)
+    let repo = a.folder_of(thread)
     if repo.is_empty() { return }
     let i = a.listings.find_index({ x => x.repo == repo }) ?? a.listings.len()
     if i == a.listings.len() { a.listings.push(Listing { repo: repo.clone() }) } else if a.now < a.listings[i].at + 10_000 { return }
@@ -329,15 +334,15 @@ fn App.want_paths(mut a: App, session: str) {
 }
 
 /// The keys that belong to the list of files while it is open. Whether this was one of them.
-fn App.mention_key(mut a: App, session: str, key: ui.KeyIn, mods: ui.Mods) -> bool {
-    let n = a.mentions(session).len()
-    let .Some(c) = a.chat_ix(session) else { return false }
+fn App.mention_key(mut a: App, thread: str, key: ui.KeyIn, mods: ui.Mods) -> bool {
+    let n = a.mentions(thread).len()
+    let .Some(c) = a.chat_ix(thread) else { return false }
     if n == 0 || mods.shift || mods.ctrl || mods.cmd || mods.opt { return false }
     let row = std.num.min(a.chats[c].at_row, n - 1)
     match key {
         .Up => a.chats[c].at_row = (row + n - 1) % n
         .Down => a.chats[c].at_row = (row + 1) % n
-        .Tab | .Enter => a.pick_mention(session, row)
+        .Tab | .Enter => a.pick_mention(thread, row)
         .Escape => a.chats[c].at_off = match mention_at(a.chats[c].draft) { .Some((at, _)) => .Some(at), .None => .None }
         _ => return false
     }
@@ -345,9 +350,9 @@ fn App.mention_key(mut a: App, session: str, key: ui.KeyIn, mods: ui.Mods) -> bo
 }
 
 /// Puts a file in place of the @ and what was typed after it.
-fn App.pick_mention(mut a: App, session: str, i: u64) {
-    let all = a.mentions(session)
-    let .Some(c) = a.chat_ix(session) else { return }
+fn App.pick_mention(mut a: App, thread: str, i: u64) {
+    let all = a.mentions(thread)
+    let .Some(c) = a.chat_ix(thread) else { return }
     let .Some((at, _)) = mention_at(a.chats[c].draft) else { return }
     if i >= all.len() { return }
     let end = a.chats[c].draft.at
@@ -384,7 +389,7 @@ const CHIP_PIC: f32 = 20.0
 /// How much room they take over the message box.
 pub fn chips_h(widths: Widths, files: Vec<Attachment>, w: f32) -> f32 { chip_rows(widths, files, w).len().to_f32() * (CHIP_H + CHIP_GAP) }
 
-fn draw_chips(mut v: ui.View<Msg>, a: App, session: str, files: Vec<Attachment>, w: f32) {
+fn draw_chips(mut v: ui.View<Msg>, a: App, thread: str, files: Vec<Attachment>, w: f32) {
     if files.is_empty() { return }
     let rows = chip_rows(a.widths, files, w)
     v.col("files", ui.Box { w: .Fill, h: px(rows.len().to_f32() * (CHIP_H + CHIP_GAP) - CHIP_GAP), gap: CHIP_GAP }) { mut v =>
@@ -402,7 +407,7 @@ fn draw_chips(mut v: ui.View<Msg>, a: App, session: str, files: Vec<Attachment>,
                 line(mut v, "n", f.name, wide - CHIP_ENDS - (if pic { CHIP_PIC } else { 0.0 }), if f.problem.is_empty() { T1 } else { BAD }, 12.5)
                 v.space()
                 if f.busy { pulse(mut v, a, "wait", T2) }
-                icon_button(mut v, a, "x", "x", "Remove ${f.name}", false, .Detach { session: session.clone(), key: f.key.clone() }, 22.0, 12.0)
+                icon_button(mut v, a, "x", "x", "Remove ${f.name}", false, .Detach { thread: thread.clone(), key: f.key.clone() }, 22.0, 12.0)
             }
         } } }
     }
@@ -414,9 +419,9 @@ pub fn draw_mentions(a: App, mut v: ui.View<Msg>) {
     let group = a.areas[a.at].focused
     let .Some(p) = a.areas[a.at].pane(group) else { return }
     if a.covered() || !(p.shown() is .Some(_)) { return }
-    let session = match p.shown() { .Some(view) => match view { .Chat { session } => session.clone(), _ => return }, .None => return }
-    let all = a.mentions(session)
-    let .Some(c) = a.chat_ix(session) else { return }
+    let thread = match p.shown() { .Some(view) => match view { .Chat { thread } => thread.clone(), _ => return }, .None => return }
+    let all = a.mentions(thread)
+    let .Some(c) = a.chat_ix(thread) else { return }
     if all.is_empty() || !a.has_keys(group) { return }
     let r = a.rect_of(group)
     let (x, bottom, wide) = over_composer(a, a.chats[c], r)
@@ -428,7 +433,7 @@ pub fn draw_mentions(a: App, mut v: ui.View<Msg>) {
         for i in 0..all.len() {
             let name = file_name(all[i])
             let dir: str = all[i][0..all[i].len() - name.len()].clone()
-            press(mut v, "file-$i", all[i], ui.Style { radius: 7.0, bg: if i == at { .Some(tone(FILL)) } else { .None }, hover_bg: .Some(tone(FILL)) }, ui.Box { w: .Fill, h: px(PATH_ROW), gap: 8.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }, i == at, .Some(.PickMention { session: session.clone(), i })) { mut v =>
+            press(mut v, "file-$i", all[i], ui.Style { radius: 7.0, bg: if i == at { .Some(tone(FILL)) } else { .None }, hover_bg: .Some(tone(FILL)) }, ui.Box { w: .Fill, h: px(PATH_ROW), gap: 8.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }, i == at, .Some(.PickMention { thread: thread.clone(), i })) { mut v =>
                 let name_w = std.num.min(text_w(mut v, name), w - 40.0)
                 line(mut v, "n", name, name_w, T1)
                 if !dir.is_empty() && w - 40.0 - name_w > 40.0 { line(mut v, "d", dir, w - 40.0 - name_w - 8.0, T2, 12.0) }

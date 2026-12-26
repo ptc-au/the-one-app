@@ -2,7 +2,7 @@
 namespace one.shell_ios
 
 /// Compares a snapshot with what `alerts` answered about the one before it, or "" for the first:
-/// `{"badge":2,"seen":{"<session>":"approval/7"},"news":[{"session":"..","title":"..","body":".."}]}`. `badge` is how much
+/// `{"badge":2,"seen":{"<thread>":"approval/7"},"news":[{"thread":"..","title":"..","body":".."}]}`. `badge` is how much
 /// there is under "Needs you", and `news` is what to tell them now. The first snapshot has no news, and one
 /// that can't be read has no answer.
 pub fn alerts(was: str, snapshot: str) -> str {
@@ -10,27 +10,27 @@ pub fn alerts(was: str, snapshot: str) -> str {
     let before = std.json.Value.parse(was) ?? std.json.Value.Null
     let (seen, news): (Vec<str>, Vec<str>) = ([], [])
     let badge = w.pending()
-    for s in w.sessions {
+    for s in w.threads {
         if s.waiting() > 0 || s.status == "failed" { badge += 1 }
         let now = s.standing()
         seen.push("${quoted(s.id)}:${quoted(now)}")
         let .Some(old) = before.get_first_view("seen") else { continue }
         let last = text_at(old, s.id)
         let body = if now == last { "" } else { said_of(last, now) }
-        if !body.is_empty() { news.push("{\"session\":${quoted(s.id)},\"title\":${quoted(s.title)},\"body\":${quoted(body)}}") }
+        if !body.is_empty() { news.push("{\"thread\":${quoted(s.id)},\"title\":${quoted(s.title)},\"body\":${quoted(body)}}") }
     }
     "{\"badge\":$badge,\"seen\":{${std.text.join(seen, ",")}},\"news\":[${std.text.join(news, ",")}]}"
 }
 
-/// Where a session is, with the request it waits on, so the next request counts as news too.
-fn Session.standing(s: Session) -> str {
+/// Where a thread is, with the request it waits on, so the next request counts as news too.
+fn Thread.standing(s: Thread) -> str {
     if !s.approvals.is_empty() { return "approval/${s.approvals[0].id}" }
     if !s.inquiries.is_empty() { return "question/${s.inquiries[0].id}" }
     if s.ask is .Some(ask) { return "secret/${ask.id}" }
     match s.status { "needs-approval" => "approval/", "needs-input" => "question/", "running" | "queued" => "working", "failed" => "failed", _ => "rest" }
 }
 
-/// What to say about a session that went from `last` to `now`, or empty.
+/// What to say about a thread that went from `last` to `now`, or empty.
 fn said_of(last: str, now: str) -> str {
     if now.starts_with("approval/") { return "Needs your approval" }
     if now.starts_with("question/") { return "Has a question for you" }

@@ -381,12 +381,12 @@ priv fn call_info(scope: Scope) -> str needs { PluginStore } fails { HostError }
         name: if user == "" { "" } else { PluginStore.person_name(scope) },
         user,
         role: some_text(scope.caller.role),
-        session_id: some_text(scope.caller.session_id),
+        thread_id: some_text(scope.caller.thread_id),
     })
     "{\"thing\":${thing},\"thing_id\":${std.json.encode<str>(scope.thing_id)},\"actor\":${actor},\"utc_offset_minutes\":${scope.caller.utc_offset_minutes}}"
 }
 
 @derive(std.Json)
-priv struct ActorInfo { id: str, kind: str, user: str, name: str, role: Option<str>, session_id: Option<str> }
+priv struct ActorInfo { id: str, kind: str, user: str, name: str, role: Option<str>, thread_id: Option<str> }
 
 priv fn some_text(s: str) -> Option<str> { if s == "" { .None } else { .Some(s.clone()) } }

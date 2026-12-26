@@ -7,7 +7,7 @@ priv const SESSION_MS: i64 = 30 * DAY_MS
 priv const CHALLENGE_MS: i64 = 300_000
 /// How many things one person or device can have started at once. The oldest makes room.
 priv const MAX_CHALLENGES: u64 = 16
-/// An auth session with this method belongs to an agent, and the rest is its session's id.
+/// An auth session with this method belongs to an agent, and the rest is its thread's id.
 priv const AGENT_METHOD: str = "agent:"
 /// The method of the token in `owner.token`.
 priv const OWNER_METHOD: str = "owner-token"
@@ -59,7 +59,7 @@ pub fn Core.who_has(mut c: Core, token: str) -> Who needs { Base } fails { Fault
         e => fail store_fault(e),
     }
     let caller: one.core.world.Caller = if s.method.starts_with(AGENT_METHOD) {
-        .Agent { session_id: s.method[AGENT_METHOD.len()..s.method.len()].clone(), user_id: s.user_id.clone() }
+        .Agent { thread_id: s.method[AGENT_METHOD.len()..s.method.len()].clone(), user_id: s.user_id.clone() }
     } else { .User { user_id: s.user_id.clone() } }
     Who { user_id: s.user_id.clone(), caller, device_id: s.device_id.clone(), token: token.clone() }
 }
@@ -180,12 +180,12 @@ pub fn Core.logout(mut c: Core, req: http.Request) -> http.Response needs { Base
     done()
 }
 
-/// `POST /api/auth/agent`: a token for an agent working in one session. It can do no more than the person,
+/// `POST /api/auth/agent`: a token for an agent working in one thread. It can do no more than the person,
 /// and `one.core.world` caps it further.
 pub fn Core.agent_token(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
     let who = c.signed_in(req)?
     need_person(who)?
-    let id = need_text(body_object(req)?, "session_id")?
+    let id = need_text(body_object(req)?, "thread_id")?
     if !c.need(who.caller, id, .Editor)?.is_workspace { fail bad_request("an agent works in a workspace") }
     let token = c.new_token(who.user_id, .None, "${AGENT_METHOD}${id}", DAY_MS)?
     try { c.store.use_where(token, who.token)? } catch { e => fail store_fault(e) }

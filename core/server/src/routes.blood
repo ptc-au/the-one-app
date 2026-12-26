@@ -1,7 +1,7 @@
 namespace one.core.server
 
 /// Every address the server answers. A route's number is its place here.
-priv const ROUTES: [str; 56] = [
+priv const ROUTES: [str; 57] = [
     "GET /health",
     "POST /api/auth/login",
     "POST /api/auth/logout",
@@ -26,7 +26,8 @@ priv const ROUTES: [str; 56] = [
     "POST /api/shell/action",
     "GET /api/shell/search",
     "GET /api/shell/repo",
-    "GET /api/shell/session/{id}/message/{seq}",
+    "GET /api/shell/favicon",
+    "GET /api/shell/thread/{id}/message/{seq}",
     "GET /api/workspaces",
     "POST /api/workspaces",
     "GET /api/things",
@@ -44,7 +45,7 @@ priv const ROUTES: [str; 56] = [
     "GET /relay/poll/{device}",
     "POST /relay/reply",
     "POST /relay/transcript",
-    "GET /relay/transcript/head/{session}",
+    "GET /relay/transcript/head/{thread}",
     "POST /relay/live",
     "POST /relay/catalog",
     "POST /relay/places",
@@ -60,18 +61,14 @@ priv const ROUTES: [str; 56] = [
     "OPTIONS /s/{thing}/*rest",
 ]
 
-/// The server's HTTP side, with its own handles to the two halves of an `AppServer`. Provide `Services`
+/// The server's HTTP side, with its own handle to an `AppServer`'s `Core`. Provide `Services`
 /// for the same server around this.
 ///
 /// `http` answers on one thread, so a request that waits would hold up all others. `serve` therefore runs every
 /// route on a pool of workers, except those that `is_quick`. Without a pool, as in tests, they all run in line.
-pub layer Routes(
-    move core_handle: std.sync.Shared<std.sync.Mutex<Core>>, move plugins_handle: Plugins,
-): http.App needs { Hosted } {
+pub layer Routes(move core_handle: std.sync.Shared<std.sync.Mutex<Core>>): http.App needs { Hosted, IconSite } {
     let core: std.sync.Shared<std.sync.Mutex<Core>> = move core_handle
     defer release_core(move core)
-    let plugins: Plugins = move plugins_handle
-    defer Plugins.release(move plugins)
 
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         for i in 0..ROUTES.len() {
@@ -82,14 +79,14 @@ pub layer Routes(
     }
 
     fn handle(mut req: http.Request) -> http.Response {
-        let app = AppServer { core: core.share(), plugins: plugins.share(), replies: replies_of(core), is_fresh: false, asked_offset: offset_in(req) }
+        let app = AppServer { core: core.share(), plugins: plugins_of(core), replies: replies_of(core), is_fresh: false, asked_offset: offset_in(req) }
         defer AppServer.close(move app)
         answer(app, req)
     }
 }
 
 /// Answers the requests that `Routes` leaves to the pool, many at a time.
-priv layer Workers(move core_handle: std.sync.Shared<std.sync.Mutex<Core>>): http.WorkerHandler needs { Base, http.Client } {
+priv layer Workers(move core_handle: std.sync.Shared<std.sync.Mutex<Core>>): http.WorkerHandler needs { Base, http.Client, IconSite } {
     let core: std.sync.Shared<std.sync.Mutex<Core>> = move core_handle
     defer release_core(move core)
 
@@ -114,7 +111,7 @@ priv fn method_named(name: str) -> http.Method {
     match name { "POST" => .Post, "PUT" => .Put, "PATCH" => .Patch, "DELETE" => .Delete, "OPTIONS" => .Options, _ => .Get }
 }
 
-priv fn answer(app: AppServer, req: http.Request) -> http.Response needs { Hosted } {
+priv fn answer(app: AppServer, req: http.Request) -> http.Response needs { Hosted, IconSite } {
     if http.unmatched_response(req) is .Some(res) {
         return if res.status == 404 { fault_response(not_found("there is nothing at this address")) } else { res }
     }
@@ -127,7 +124,7 @@ priv fn answer(app: AppServer, req: http.Request) -> http.Response needs { Hoste
     }
 }
 
-priv fn answer_route(app: AppServer, req: http.Request, route: str) -> http.Response needs { Hosted } fails { Fault } {
+priv fn answer_route(app: AppServer, req: http.Request, route: str) -> http.Response needs { Hosted, IconSite } fails { Fault } {
     if route.split(" ")[1].starts_with("/s/") { return page(app, req)? }
     match route {
         "GET /health" => json_ok("{\"ok\":true,\"version\":${quoted(VERSION)}}"),
@@ -153,6 +150,7 @@ priv fn answer_route(app: AppServer, req: http.Request, route: str) -> http.Resp
             let who = app.with_core(|mut c: Core| -> Who { c.signed_in(req)? })?
             look_in_repo(app, who, req)?
         },
+        "GET /api/shell/favicon" => favicon(app, req)?,
         "POST /api/rpc" => rpc(app, req)?,
         "POST /mcp" => mcp(app, req)?,
         "GET /api/plugins" => {
@@ -199,11 +197,11 @@ pub fn Core.answer_route(mut c: Core, req: http.Request, route: str) -> http.Res
         "POST /relay/send" => c.relay_send(req)?,
         "GET /relay/poll/{device}" => c.relay_poll(req)?,
         "POST /relay/transcript" => c.relay_transcript(req)?,
-        "GET /relay/transcript/head/{session}" => c.relay_transcript_head(req)?,
+        "GET /relay/transcript/head/{thread}" => c.relay_transcript_head(req)?,
         "POST /relay/live" => c.relay_live(req)?,
         "POST /relay/catalog" => c.relay_catalog(req)?,
         "POST /relay/places" => c.relay_places(req)?,
-        "GET /api/shell/session/{id}/message/{seq}" => c.session_message(req)?,
+        "GET /api/shell/thread/{id}/message/{seq}" => c.thread_message(req)?,
         // The REST routes are Core's own tools under other names.
         "GET /api/workspaces" => c.by_tool(req, "workspace_list", empty_object())?,
         "POST /api/workspaces" => c.by_tool(req, "workspace_create", body_object(req)?)?,

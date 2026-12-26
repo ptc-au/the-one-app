@@ -17,7 +17,7 @@ pub fn App.follow_repos(mut a: App, now: u64) {
     for (_, view) in a.areas[a.at].visible() {
         let .Diff { repo } = view else { continue }
         let .Some(n) = a.repo_ix(repo) else { continue }
-        let every = if far_session(repo).is_empty() { DIFF_NS } else { FAR_NS }
+        let every = if far_thread(repo).is_empty() { DIFF_NS } else { FAR_NS }
         if a.repos[n].asked_at > 0 && now - a.repos[n].asked_at < (if a.repos[n].asking { LOST_NS } else { every }) { continue }
         a.repos[n].asked_at = now
         a.repos[n].asking = true
@@ -206,7 +206,7 @@ fn App.commit(mut a: App, repo: str, push: bool) {
 }
 
 /// Whether files can be left out and discarded. Core can't do that yet in a checkout on another computer.
-pub fn Repo.can_pick(d: Repo) -> bool { far_session(d.dir).is_empty() }
+pub fn Repo.can_pick(d: Repo) -> bool { far_thread(d.dir).is_empty() }
 /// How many of the changed files go with the next commit.
 pub fn Repo.taken(d: Repo) -> u64 { let n: u64 = 0; for f in d.files { if !d.left_out.contains(f.path) { n += 1 } }; n }
 fn Repo.take_in(mut d: Repo, i: u64) {

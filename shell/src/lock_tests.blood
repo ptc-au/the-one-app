@@ -80,7 +80,7 @@ test "an @ never offers what a program made" {
 test "the folder that keeps attached files has no row, and is used again" {
     let a = mention_app()
     a.here = a.world.devices[a.world.devices.find_index({ d => d.id != a.here }) ?? 0].id.clone()
-    let home = a.world.sessions[session_at(a, "s3")].workspace.clone()
+    let home = a.world.threads[thread_at(a, "s3")].workspace.clone()
     a.world.workspaces.push(Workspace { id: "drawer", name: "Attachments", parent: home.clone(), private: false })
     a.settle()
     assert place_of(a, row_id("ws-drawer")) is .None
@@ -88,39 +88,39 @@ test "the folder that keeps attached files has no row, and is used again" {
     a.attach("s3", ["/tmp/plan.png"])
     assert !sent(a).contains("thing.new") && a.todo.any({ x => x is .Upload { folder, .. } && folder == "drawer" })
     // One that a person uses is a workspace like any other.
-    a.world.sessions[session_at(a, "s5")].workspace = "drawer"
+    a.world.threads[thread_at(a, "s5")].workspace = "drawer"
     a.settle()
     assert place_of(a, row_id("ws-drawer")) is .Some(_)
 }
 
-test "a new session works in the folder the window was started for" {
+test "a new thread works in the folder the window was started for" {
     let a = live_app()
     a.has_repo = true
     a.dir = "/given"
     a.here = a.first_device()
-    send(mut a, .NewSession { workspace: "family", driver: "" })
+    send(mut a, .NewThread { workspace: "family", driver: "" })
     assert a.fresh is .Some(f) && f.cwd == "/given"
 }
 
 test "whoever can only look sees that before writing anything" {
     let a = live_app()
-    a.world.sessions[session_at(a, "s3")].no_send = true
-    send(mut a, .PickSession { id: "s3" })
+    a.world.threads[thread_at(a, "s3")].no_send = true
+    send(mut a, .PickThread { id: "s3" })
     assert place_of(a, in_chat(a, ["foot", "read-only"])) is .Some(_) && place_of(a, in_chat(a, ["foot", "composer"])) is .None && a.box_id() is .None
-    a.insert(.Draft { session: "s3" }, "Hi")
+    a.insert(.Draft { thread: "s3" }, "Hi")
     a.todo = []
-    send(mut a, .Send { session: "s3" })
+    send(mut a, .Send { thread: "s3" })
     assert sent(a).is_empty()
-    // A role that can't change the workspace is the same, and makes no session in it.
+    // A role that can't change the workspace is the same, and makes no thread in it.
     let b = live_app()
-    // One of a session itself would count first.
+    // One of a thread itself would count first.
     b.world.members.retain({ m => m.workspace != "s1" })
     as_role(mut b, "one", "viewer")
-    send(mut b, .PickSession { id: "s1" })
+    send(mut b, .PickThread { id: "s1" })
     assert place_of(b, in_chat(b, ["foot", "read-only"])) is .Some(_)
-    send(mut b, .NewSession { workspace: "one", driver: "" })
+    send(mut b, .NewThread { workspace: "one", driver: "" })
     assert b.fresh is .None || (b.fresh is .Some(f) && f.workspace != "one")
-    assert World.parse("{\"workspaces\":[],\"sessions\":[{\"id\":\"x\",\"can_send\":false},{\"id\":\"y\"}]}")?.sessions[0].no_send && !World.parse("{\"workspaces\":[],\"sessions\":[{\"id\":\"y\"}]}")?.sessions[0].no_send
+    assert World.parse("{\"workspaces\":[],\"threads\":[{\"id\":\"x\",\"can_send\":false},{\"id\":\"y\"}]}")?.threads[0].no_send && !World.parse("{\"workspaces\":[],\"threads\":[{\"id\":\"y\"}]}")?.threads[0].no_send
 }
 
 test "words found in a command are marked where they are" {
@@ -151,10 +151,10 @@ test "the file of the demo has text to ask for, and a search result shows no mar
 
 test "a right click on a message copies it" {
     let a = live_app()
-    send(mut a, .PickSession { id: "s1" })
+    send(mut a, .PickThread { id: "s1" })
     a.lay_pages()
-    let p = a.pages.find_index({ x => x.session == "s1" }) ?? 0
-    let first = a.world.sessions[session_at(a, "s1")].turns[0].clone()
+    let p = a.pages.find_index({ x => x.thread == "s1" }) ?? 0
+    let first = a.world.threads[thread_at(a, "s1")].turns[0].clone()
     let key = ""
     for b in a.pages[p].blocks { if key.is_empty() && b.of_turn(first.id) { key = b.key.clone() } }
     let rows = a.message_rows("s1", key)
@@ -180,7 +180,7 @@ test "a link in the token field shows as it is and says what is wrong" {
 test "three calls that all wait are three that wait" {
     let turns: Vec<Turn> = [Turn { id: "0", role: "user", text: "Go" }]
     for n in 1..4u64 { turns.push(Turn { id: "$n", role: "tool", kind: "tool", text: "make $n", tool: .Some(Tool { call_id: "c$n", name: "Bash", kind: "command", title: "make $n", status: "running", input: "make $n" }) }) }
-    let s = Session { id: "x", workspace: "one", title: "X", driver: "claude-code", device: "", status: "needs-approval", turns: move turns, approvals: [Approval { id: "a$n", kind: "command", title: "Run", command: "make $n", detail: "" } for n in 1..4u64] }
+    let s = Thread { id: "x", workspace: "one", title: "X", driver: "claude-code", device: "", status: "needs-approval", turns: move turns, approvals: [Approval { id: "a$n", kind: "command", title: "Run", command: "make $n", detail: "" } for n in 1..4u64] }
     assert title_of(s) == "Waiting to run 3 commands"
 }
 

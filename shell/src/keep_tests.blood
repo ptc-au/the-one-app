@@ -2,7 +2,7 @@ namespace one.shell
 
 /// The same server, started again with what the last window kept.
 fn again(a: App, change: |mut World| -> ()) -> App {
-    let world = World { user: a.world.user.clone(), workspaces: a.world.workspaces.clone(), things: a.world.things.clone(), members: [], devices: a.world.devices.clone(), grants: [], sessions: [s.clone() for s in a.world.sessions if !s.id.starts_with("fresh-")], widgets: a.world.widgets.clone(), catalog: a.world.catalog.clone() }
+    let world = World { user: a.world.user.clone(), workspaces: a.world.workspaces.clone(), things: a.world.things.clone(), members: [], devices: a.world.devices.clone(), grants: [], threads: [s.clone() for s in a.world.threads if !s.id.starts_with("fresh-")], widgets: a.world.widgets.clone(), catalog: a.world.catalog.clone() }
     change(mut world)
     let b = App.start(World {})
     b.server = a.server.clone()
@@ -19,13 +19,13 @@ fn again(a: App, change: |mut World| -> ()) -> App {
 test "tabs, panes and drafts are back after a restart" {
     let a = live_app()
     a.w = 1440.0
-    send(mut a, .PickSession { id: "s3" })
+    send(mut a, .PickThread { id: "s3" })
     send(mut a, .Show { view: .Things { workspace: "claims" } })
     a.open_web("", "Example", "https://example.com/a?b=1")
-    a.insert(.Draft { session: "s3" }, "half \"written\"\nmessage")
-    send(mut a, .PickSession { id: "s5" })
+    a.insert(.Draft { thread: "s3" }, "half \"written\"\nmessage")
+    send(mut a, .PickThread { id: "s5" })
     send(mut a, .TermHere)
-    a.insert(.Draft { session: "s5" }, "another one")
+    a.insert(.Draft { thread: "s5" }, "another one")
     send(mut a, .Rail)
     let b = again(a) { mut _w => () }
     assert b.areas.len() == a.areas.len() && b.areas[b.at].owner == "s5" && !b.rail && b.workspace == a.workspace
@@ -44,11 +44,11 @@ test "tabs, panes and drafts are back after a restart" {
 
 test "what is gone from the server doesn't come back" {
     let a = live_app()
-    send(mut a, .PickSession { id: "s3" })
-    a.insert(.Draft { session: "s3" }, "for nobody")
+    send(mut a, .PickThread { id: "s3" })
+    a.insert(.Draft { thread: "s3" }, "for nobody")
     send(mut a, .OpenThing { id: "agents" })
-    send(mut a, .PickSession { id: "s5" })
-    let b = again(a) { mut w => { w.sessions.retain({ s => s.id != "s3" && s.id != "s5" }); w.things.retain({ t => t.id != "agents" }) } }
+    send(mut a, .PickThread { id: "s5" })
+    let b = again(a) { mut w => { w.threads.retain({ s => s.id != "s3" && s.id != "s5" }); w.things.retain({ t => t.id != "agents" }) } }
     assert b.area_ix("s3") is .None && b.area_ix("s5") is .None && b.chat_ix("s3") is .None && !b.areas.is_empty()
     for x in b.areas { for r in x.views() { assert !(r is .Unit { .. }) } }
     // Nor does anything that can't be read, and the window opens as it always did.
@@ -75,22 +75,22 @@ test "unsaved edits come back, and nobody's work is lost" {
     assert c.units[0].note.text == mine && c.units[0].theirs is .Some(t) && t.1 == .Some(8)
 }
 
-test "a new session with something written in it comes back, and a secret never does" {
+test "a new thread with something written in it comes back, and a secret never does" {
     let a = live_app()
-    send(mut a, .PickSession { id: "s1" })
+    send(mut a, .PickThread { id: "s1" })
     let i = a.chat_ix("s1") ?? 0
     a.chats[i].secret = Edit.of("hunter2", false)
     assert !a.keep().contains("hunter2")
-    send(mut a, .NewSession { workspace: "one", driver: "" })
+    send(mut a, .NewThread { workspace: "one", driver: "" })
     let .Some(f) = a.fresh.clone() else { assert false; return }
     assert again(a) { mut _w => () }.fresh is .None
-    a.insert(.Draft { session: f.id.clone() }, "start here")
+    a.insert(.Draft { thread: f.id.clone() }, "start here")
     let b = again(a) { mut _w => () }
     assert b.fresh is .Some(g) && g.id == f.id && chat_of(b, f.id).draft.text == "start here" && b.areas[b.at].owner == f.id
-    // Sending it asks Core for the session.
+    // Sending it asks Core for the thread.
     b.todo = []
-    send(mut b, .Send { session: f.id })
-    assert sent(b).contains("session.new")
+    send(mut b, .Send { thread: f.id })
+    assert sent(b).contains("thread.new")
 }
 
 test "a page of a Thing is kept without its ticket" {
@@ -214,24 +214,25 @@ test "the menu bar has each widget once" {
 
 test "what was archived or deleted can be brought back from its workspace" {
     let a = live_app()
-    a.world.archived = [Session { id: "old", workspace: "one", title: "Old one", driver: "codex", device: "", updated_at: NOW - 90_000_000 }]
+    a.world.archived_threads = [Thread { id: "old", workspace: "one", title: "Old one", driver: "codex", device: "", updated_at: NOW - 90_000_000 }]
     // Core says what was deleted, on whichever computer that was.
     a.world.archived_things = World.parse("{\"workspaces\":[],\"archived_things\":[{\"id\":\"gh\",\"title\":\"GitHub\",\"type_id\":\"link\",\"workspace_id\":\"one\",\"archived_at\":$NOW}]}")?.archived_things
     a.world.things.retain({ t => t.id != "gh" })
     a.settle()
+    a.h = 2000.0
     assert [x.id.clone() for x in a.put_away("one")] == ["gh", "old"] && a.put_away("ptc").is_empty()
     assert a.put_away("one")[0].title == "GitHub" && a.put_away("one")[0].at == NOW
     send(mut a, .Pick { id: "one" })
     let part = (a.areas[a.at].view_id(a.areas[a.at].focused) ?? ui.Id.none()).child("page").child("things").child("in").child("archived")
     assert place_of(a, part) is .Some(_) && place_of(a, part.child("gone-old")) is .None
-    send(mut a, .Unfold { key: "archived:one" })
-    assert place_of(a, part.child("gone-old").child("back")) is .Some(_) && place_of(a, part.child("gone-gh").child("back")) is .Some(_)
+    send(mut a, .ShowArchived { workspace: "one" })
+    assert place_of(a, part.child("gone-old").child("end").child("back")) is .Some(_) && place_of(a, part.child("gone-gh").child("end").child("back")) is .Some(_)
     a.todo = []
-    send(mut a, .Unarchive { session: "old" })
-    assert sent(a) == "{\"action\":\"session.unarchive\",\"id\":\"old\"}\n"
+    send(mut a, .Unarchive { id: "old" })
+    assert sent(a) == "{\"action\":\"thread.unarchive\",\"id\":\"old\"}\n"
     a.todo = []
-    send(mut a, .Unarchive { session: "gh" })
-    assert sent(a) == "{\"action\":\"session.unarchive\",\"id\":\"gh\"}\n"
+    send(mut a, .Unarchive { id: "gh" })
+    assert sent(a) == "{\"action\":\"thing.restore\",\"id\":\"gh\"}\n"
 }
 
 test "a deleted Thing is Core's to remember, and a deleted workspace is still kept here" {
@@ -255,14 +256,15 @@ test "a deleted Thing is Core's to remember, and a deleted workspace is still ke
 
 test "the demo brings back what was deleted in it" {
     let w = World.parse(DEMO)?
+    w.archived_things = []
     let things = w.things.len()
     let spaces = w.workspaces.len()
     let inside: u64 = 0
     for t in w.things { if t.workspace == "claims" { inside += 1 } }
     for (action, id) in [("thing.delete", "gh"), ("workspace.delete", "claims")] { w.pretend(std.json.Value.parse("{\"action\":\"$action\",\"id\":\"$id\"}")?, NOW) }
-    assert w.things.len() == things - 1 - inside && !w.sessions.any({ s => s.workspace == "claims" }) && w.workspaces.len() == spaces - 1 && w.archived_things.len() == 1 && w.archived_things[0].workspace == "one"
-    for id in ["gh", "claims"] { w.pretend(std.json.Value.parse("{\"action\":\"session.unarchive\",\"id\":\"$id\"}")?, NOW) }
-    assert w.things.len() == things && w.workspaces.len() == spaces && w.archived_things.is_empty() && w.thing_ix("gh") is .Some(_) && w.workspace_ix("claims") is .Some(_) && w.sessions.any({ s => s.workspace == "claims" })
+    assert w.things.len() == things - 1 - inside && !w.threads.any({ s => s.workspace == "claims" }) && w.workspaces.len() == spaces - 1 && w.archived_things.len() == 1 && w.archived_things[0].workspace == "one"
+    for id in ["gh", "claims"] { w.pretend(std.json.Value.parse("{\"action\":\"thing.restore\",\"id\":\"$id\"}")?, NOW) }
+    assert w.things.len() == things && w.workspaces.len() == spaces && w.archived_things.is_empty() && w.thing_ix("gh") is .Some(_) && w.workspace_ix("claims") is .Some(_) && w.threads.any({ s => s.workspace == "claims" })
 }
 
 test "Home can't be deleted, and a question counts what is really there" {
@@ -272,7 +274,7 @@ test "Home can't be deleted, and a question counts what is really there" {
     send(mut a, .Pick { id: "root" })
     for x in a.found("delete") { assert !(x.msg is .DeleteWorkspace { .. }) }
     send(mut a, .DeleteWorkspace { id: "ptc" })
-    assert a.question is .Some(q) && q.body.contains("2 workspaces, 4 sessions and ")
+    assert a.question is .Some(q) && q.body.contains("2 workspaces, 4 threads and ")
     a.question = .None
     a.world.workspaces.push(Workspace { id: "bare", name: "Bare", parent: "", private: false })
     send(mut a, .DeleteWorkspace { id: "bare" })
@@ -291,40 +293,40 @@ test "deleting a Thing warns about what isn't saved in it" {
 
 test "a message can be stopped as soon as it is sent" {
     let a = live_app()
-    send(mut a, .PickSession { id: "s3" })
-    a.insert(.Draft { session: "s3" }, "Go")
-    send(mut a, .Send { session: "s3" })
-    let i = session_at(a, "s3")
-    assert a.world.sessions[i].is_running() && a.is_live()
+    send(mut a, .PickThread { id: "s3" })
+    a.insert(.Draft { thread: "s3" }, "Go")
+    send(mut a, .Send { thread: "s3" })
+    let i = thread_at(a, "s3")
+    assert a.world.threads[i].is_running() && a.is_live()
     assert place_of(a, in_chat(a, ["foot", "composer", "tools", "stop"])) is .Some(_)
     a.todo = []
     keys_on(mut a, ui.Id.none(), .Escape)
-    assert sent(a) == "{\"action\":\"session.stop\",\"id\":\"s3\"}\n"
+    assert sent(a) == "{\"action\":\"thread.stop\",\"id\":\"s3\"}\n"
     // One that didn't get there runs nothing.
-    a.answered("session.send", "s3", "No", "")
-    assert !a.world.sessions[i].is_running() && chat_of(a, "s3").draft.text == "Go"
+    a.answered("thread.send", "s3", "No", "")
+    assert !a.world.threads[i].is_running() && chat_of(a, "s3").draft.text == "Go"
     assert POLL_LIVE_NS == 200_000_000
 }
 
 test "Stop looks the same and stays where it is, whatever else there is" {
     let a = live_app()
-    send(mut a, .PickSession { id: "s5" })
+    send(mut a, .PickThread { id: "s5" })
     let ids = [in_chat(a, ["foot", "composer", "tools", x.clone()]) for x in ["stop", "up"]]
     let empty = places(a, ids, draw_main)
-    a.insert(.Draft { session: "s5" }, "And this")
+    a.insert(.Draft { thread: "s5" }, "And this")
     let typed = places(a, ids, draw_main)
     assert empty[0].w == 32.0 && empty[0].h == 32.0 && empty[1].w == 32.0 && empty[0].x + empty[0].w <= empty[1].x
     assert typed[0].x == empty[0].x && typed[0].w == 32.0 && typed[1].x == empty[1].x
     // Also while a card waits for an answer.
     for (b, id) in [(live_app(), "s2"), (quiz_app(), "")] {
         let c = b.clone()
-        if !id.is_empty() { send(mut c, .PickSession { id: id.clone() }) }
+        if !id.is_empty() { send(mut c, .PickThread { id: id.clone() }) }
         assert place_of(c, in_chat(c, ["foot", "composer", "tools", "stop"])) is .Some(r) && r.w == 32.0
     }
 }
 
 test "a command that waits hasn't run, and one that was stopped didn't fail" {
-    let s = Session { id: "x", workspace: "one", title: "X", driver: "codex", device: "", status: "needs-approval", approvals: [Approval { id: "a", kind: "command", title: "Run", command: "rm b", detail: "" }], turns: [Turn { id: "1", role: "user", text: "Go" }, ran("2", "rm b", "running")] }
+    let s = Thread { id: "x", workspace: "one", title: "X", driver: "codex", device: "", status: "needs-approval", approvals: [Approval { id: "a", kind: "command", title: "Run", command: "rm b", detail: "" }], turns: [Turn { id: "1", role: "user", text: "Go" }, ran("2", "rm b", "running")] }
     assert folds(lay(s, 600.0, [])) == [("rm b", "waiting", 0)] && status_word("waiting") == .Some(("Waiting", T2))
     s.turns.push(ran("3", "ls"))
     let p = folds(lay(s, 600.0, []))
@@ -334,30 +336,30 @@ test "a command that waits hasn't run, and one that was stopped didn't fail" {
     s.turns = [Turn { id: "1", role: "user", text: "Go" }, ran("2", "sleep 9", "failed")]
     assert folds(lay(s, 600.0, []))[0].1 == "failed"
     let r = Reading { open: [], full: [], widths: Widths.guess(), halted: ["x/2"] }
-    assert folds(lay_session(s, 600.0, 1, r))[0].1 == "stopped"
+    assert folds(lay_thread(s, 600.0, 1, r))[0].1 == "stopped"
 }
 
-test "a session that finished out of sight has a dot until it is opened" {
+test "a thread that finished out of sight has a dot until it is opened" {
     let a = live_app()
-    send(mut a, .PickSession { id: "s3" })
-    for s in mut a.world.sessions { if s.id == "s5" { s.status = "idle" } }
+    send(mut a, .PickThread { id: "s3" })
+    for s in mut a.world.threads { if s.id == "s5" { s.status = "idle" } }
     a.settle()
-    let news = row_id("session-s5").child("open").child("face").child("news")
+    let news = row_id("thread-s5").child("open").child("face").child("news")
     assert a.finished == ["s5"] && place_of(a, news) is .Some(_)
-    send(mut a, .PickSession { id: "s5" })
+    send(mut a, .PickThread { id: "s5" })
     assert a.finished.is_empty() && place_of(a, news) is .None
 }
 
 test "Back keeps what is written for a question with that question" {
     let a = quiz_app()
     let c = a.chat_ix("s2") ?? 0
-    send(mut a, .Answer { session: "s2", i: 0 })
+    send(mut a, .Answer { thread: "s2", i: 0 })
     a.now += CARD_WAIT
-    a.insert(.Draft { session: "s2" }, "for step two")
-    send(mut a, .AnswerBack { session: "s2" })
+    a.insert(.Draft { thread: "s2" }, "for step two")
+    send(mut a, .AnswerBack { thread: "s2" })
     assert a.chats[c].draft.text.is_empty() && a.chats[c].quiz.at == 0
     a.now += CARD_WAIT
-    send(mut a, .Answer { session: "s2", i: 1 })
+    send(mut a, .Answer { thread: "s2", i: 1 })
     assert a.chats[c].quiz.at == 1 && a.chats[c].draft.text == "for step two"
 }
 
@@ -378,9 +380,9 @@ test "the search and the menus have no pictures" {
 test "the model menu has the default, and shows all efforts by scrolling" {
     let a = live_app()
     no_secret(mut a)
-    send(mut a, .PickSession { id: "s1" })
+    send(mut a, .PickThread { id: "s1" })
     a.h = 640.0
-    let m = Menu { kind: .Model, group: a.areas[a.at].focused, session: "s1" }
+    let m = Menu { kind: .Model, group: a.areas[a.at].focused, thread: "s1" }
     send(mut a, .OpenMenu { menu: m.clone() })
     let rows = a.menu_choices()
     let at = rows.find_index({ x => x.label == "Default (Claude Opus 5.6)" }) ?? 0
@@ -388,13 +390,13 @@ test "the model menu has the default, and shows all efforts by scrolling" {
     let .Some(pick) = rows[at].msg.clone() else { assert false; return }
     a.todo = []
     send(mut a, move pick)
-    assert sent(a) == "{\"action\":\"session.config\",\"id\":\"s1\",\"model\":\"\"}\n" && a.world.sessions[session_at(a, "s1")].model.is_empty()
+    assert sent(a) == "{\"action\":\"thread.set\",\"id\":\"s1\",\"model\":\"\"}\n" && a.world.threads[thread_at(a, "s1")].model.is_empty()
 }
 
 test "a picker opens above what is written" {
     let a = live_app()
     no_secret(mut a)
-    a.insert(.Draft { session: "s1" }, "one\ntwo\nthree\nfour")
+    a.insert(.Draft { thread: "s1" }, "one\ntwo\nthree\nfour")
     provide { ui.WindowHost } { host_press(mut a, in_chat(a, ["foot", "composer", "tools", "model"])) }
     let .Some(card) = place_of(a, ui.key("root").child("menu").child("at").child("card")) else { assert false; return }
     let .Some(box) = place_of(a, in_chat(a, ["foot", "composer"])) else { assert false; return }
@@ -413,26 +415,26 @@ test "a row's menu opens under its own button" {
 
 test "words are found in a chat, from the newest up" {
     let a = live_app()
-    send(mut a, .PickSession { id: "s3" })
+    send(mut a, .PickThread { id: "s3" })
     send(mut a, .FindHere)
     assert chat_of(a, "s3").find == .Some("")
-    send(mut a, .ChatFind { session: "s3", text: "TRIP" })
+    send(mut a, .ChatFind { thread: "s3", text: "TRIP" })
     let all = a.found_in("s3")
     assert all.len() == 2 && chat_of(a, "s3").pick == .Some(Pick { from: all[1].from, to: all[1].to, live: false })
     a.todo = []
-    send(mut a, .ChatFindStep { session: "s3", older: true })
+    send(mut a, .ChatFindStep { thread: "s3", older: true })
     assert chat_of(a, "s3").pick == .Some(Pick { from: all[0].from, to: all[0].to, live: false }) && a.todo.len() == 1 && a.todo[0] is .Scroll { .. }
-    send(mut a, .ChatFind { session: "s3", text: "zebra" })
+    send(mut a, .ChatFind { thread: "s3", text: "zebra" })
     assert a.found_in("s3").is_empty() && chat_of(a, "s3").pick is .None
-    send(mut a, .ChatFindOff { session: "s3" })
+    send(mut a, .ChatFindOff { thread: "s3" })
     assert chat_of(a, "s3").find is .None
 }
 
-test "Alt and the arrows go through the sessions of the sidebar" {
+test "Alt and the arrows go through the threads of the sidebar" {
     let a = live_app()
-    let all = a.rail_sessions()
-    assert all.len() == a.world.sessions.len()
-    send(mut a, .PickSession { id: all[0].clone() })
+    let all = a.rail_threads()
+    assert all.len() == a.world.threads.len()
+    send(mut a, .PickThread { id: all[0].clone() })
     keys_on(mut a, a.box_id() ?? ui.Id.none(), .Down, ui.Mods { opt: true })
     assert a.areas[a.at].owner == all[1]
     keys_on(mut a, a.box_id() ?? ui.Id.none(), .Up, ui.Mods { opt: true })
@@ -440,10 +442,10 @@ test "Alt and the arrows go through the sessions of the sidebar" {
     assert a.areas[a.at].owner == all[all.len() - 1]
 }
 
-test "Code is the folder of the session, with a list of files in half a window" {
+test "Code is the folder of the thread, with a list of files in half a window" {
     let a = live_app()
     no_secret(mut a)
-    for s in mut a.world.sessions { if s.id == "s1" { s.cwd = "/work/tree" } }
+    for s in mut a.world.threads { if s.id == "s1" { s.cwd = "/work/tree" } }
     let rows = menu_rows(a, Menu { kind: .New, group: 1 }, a.areas[a.at].panes()[0])
     assert rows[1].msg is .Some(m) && m is .Add { view, .. } && view == ViewRef.Diff { repo: "/work/tree" }
     send(mut a, .Show { view: .Diff { repo: "/work/tree" } })
@@ -466,9 +468,9 @@ test "Code is the folder of the session, with a list of files in half a window" 
 
 test "a folder on another computer shows through Core, and gets no terminal here" {
     let a = live_app()
-    send(mut a, .PickSession { id: "s3" })
+    send(mut a, .PickThread { id: "s3" })
     assert a.far_device() == "MacBook Air"
-    for x in menu_rows(a, Menu { kind: .New, group: 1 }, a.areas[a.at].panes()[0]) { if x.label == "Terminal" { assert x.msg is .None && !x.note.is_empty() }; if x.label == "Code" { assert x.msg is .Some(m) && m is .Add { view, .. } && view == ViewRef.Diff { repo: "session:s3" } } }
+    for x in menu_rows(a, Menu { kind: .New, group: 1 }, a.areas[a.at].panes()[0]) { if x.label == "Terminal" { assert x.msg is .None && !x.note.is_empty() }; if x.label == "Code" { assert x.msg is .Some(m) && m is .Add { view, .. } && view == ViewRef.Diff { repo: "thread:s3" } } }
     send(mut a, .TermHere)
     assert a.terms.is_empty() && !a.notice.is_empty()
 }

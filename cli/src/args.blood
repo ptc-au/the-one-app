@@ -47,7 +47,7 @@ fn Args.need(a: Args, i: u64, what: str) -> str fails { Failure } {
 /// The `i`th word, or `""`.
 fn Args.word(a: Args, i: u64) -> str { if i < a.words.len() { a.words[i].clone() } else { "" } }
 
-/// The lines of `usage` about what `line` asks help for: a command, or a whole group such as `session`. `.None` when
+/// The lines of `usage` about what `line` asks help for: a command, or a whole group such as `thread`. `.None` when
 /// `line` doesn't ask, and all of `usage` when it's about nothing in particular.
 fn help_for(usage: str, line: [str]) -> Option<str> {
     if line.is_empty() { return .None }

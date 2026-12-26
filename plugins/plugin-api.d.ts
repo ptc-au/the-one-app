@@ -75,8 +75,8 @@ interface Call {
     name: string;
     /** The caller's role on `thing`, when Core knows it. */
     role: string | null;
-    /** The session an agent calls from. */
-    session_id: string | null;
+    /** The thread an agent calls from. */
+    thread_id: string | null;
   };
   /** How far the caller's clocks are ahead of UTC. */
   utc_offset_minutes: number;
@@ -109,8 +109,8 @@ interface ThingType {
   /** Can't hold a workspace. */
   leaf: boolean;
   /**
-   * Each named permission and the lowest role that has it. With `agents`, an agent has it too on the Things of its session's
-   * workspace when its person does. Without it, agents are at most a member outside their own session.
+   * Each named permission and the lowest role that has it. With `agents`, an agent has it too on the Things of its thread's
+   * workspace when its person does. Without it, agents are at most a member outside their own thread.
    */
   permissions: { permission: string; title: string; role: Role; agents?: boolean }[];
   config_schema: JsonSchema;
@@ -151,7 +151,7 @@ interface HttpResponse {
 
 /** A command with its signature. The device checks it. Neither a plugin nor the server can make one. */
 interface SignedCommand {
-  kind: "SessionTurn" | "SessionApproval" | "SessionAnswer" | "SessionInterrupt" | "ScheduledPrompt" | "InstallDeviceService" | "SyncAgentContext";
+  kind: "ThreadTurn" | "ThreadApproval" | "ThreadAnswer" | "ThreadInterrupt" | "ScheduledPrompt" | "InstallDeviceService" | "SyncAgentContext";
   payload: Json;
   signature: Json;
 }
@@ -217,7 +217,7 @@ interface Ctx {
   contract: {
     define(contract: { name: string; methods: string[] }): void;
     /** The plugin that defines the contract must be in `requires`. */
-    provide(contract: "SessionDriver", id: string, driver: SessionDriver): void;
+    provide(contract: "ThreadDriver", id: string, driver: ThreadDriver): void;
     /** The ids of everything that provides it. */
     list(contract: string): Promise<string[]>;
     call(contract: string, id: string, method: string, input: Json): Promise<Json>;
@@ -296,11 +296,11 @@ interface Ctx {
       /** A helper's answer as it is, or `{ value, logs }` from a service's code. */
       call(device: string, input: { thing_id: string; method: string; input: Json }): Promise<Json>;
     };
-    /** The device orders and signs each frame. The server only keeps a copy. Needs `send` on the session, not a cap. */
+    /** The device orders and signs each frame. The server only keeps a copy. Needs `send` on the thread, not a cap. */
     transcript: {
-      append(device: string, session_id: string, frame: { role: "user" | "assistant" | "tool" | "system"; content: Json }): Promise<{ seq: number }>;
+      append(device: string, thread_id: string, frame: { role: "user" | "assistant" | "tool" | "system"; content: Json }): Promise<{ seq: number }>;
       /** Core drops nothing: a frame that fails its signature check makes this fail. */
-      read(session_id: string, options: { after: number; limit: number }): Promise<{ seq: number; role: string; content: Json; device: string }[]>;
+      read(thread_id: string, options: { after: number; limit: number }): Promise<{ seq: number; role: string; content: Json; device: string }[]>;
     };
   };
   browser: {
@@ -325,9 +325,9 @@ interface Ctx {
   };
 }
 
-// --- The SessionDriver contract, which the `session` plugin defines ---
+// --- The ThreadDriver contract, which the `thread` plugin defines ---
 
-interface SessionDriver {
+interface ThreadDriver {
   /** `options_schema` is the settings a person can pick, besides the model. */
   describe(): Promise<{ title: string; options_schema: JsonSchema }>;
 }

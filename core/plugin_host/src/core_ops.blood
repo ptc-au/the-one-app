@@ -3,7 +3,7 @@ namespace one.core.plugin_host
 // The `ctx` calls that reach other plugins, Things, devices and the rest of Core. The caps are checked
 // here. What the caller may do is checked by `PluginStore.core_call`, or here through `role_on`.
 
-priv const SIGN_KINDS: [str; 7] = ["SessionTurn", "SessionApproval", "SessionAnswer", "SessionInterrupt", "ScheduledPrompt", "InstallDeviceService", "SyncAgentContext"]
+priv const SIGN_KINDS: [str; 7] = ["ThreadTurn", "ThreadApproval", "ThreadAnswer", "ThreadInterrupt", "ScheduledPrompt", "InstallDeviceService", "SyncAgentContext"]
 
 /// Calls that go straight to Core once the cap is there. `""` needs no cap.
 priv fn passed_on(op: str) -> Option<str> {
@@ -154,11 +154,11 @@ priv fn answer_core(call: PendingCall, grant: Grant, scope: Scope, mut fx: Effec
             to_core(call, scope, mut host)?
         },
         "device.transcript.append" => {
-            need_permission(host, scope, text_arg(call, "session_id")?, "send")?
+            need_permission(host, scope, text_arg(call, "thread_id")?, "send")?
             to_core(call, scope, mut host)?
         },
         "device.transcript.read" => {
-            need_permission(host, scope, text_arg(call, "session_id")?, "read")?
+            need_permission(host, scope, text_arg(call, "thread_id")?, "read")?
             to_core(call, scope, mut host)?
         },
         _ => fail HostError.not_found("there is no host call '${call.op}'"),

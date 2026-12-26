@@ -14,7 +14,7 @@ const SNAPSHOT: str = r#"{"user":{"name":"Andre"},
  {"id":"mac","name":"MacBook Air","os":"macos","online":true,"fingerprint":"7F3A 91C2 0B5E D4A8 63F1 2C9D E807 5AB4"}],
 "grants":[{"id":"g1","device":"mac","subject":"Claude Code","scope":"imessage:read","status":"pending"},
  {"id":"g2","device":"linux","subject":"Andre","scope":"enroll","status":"active"}],
-"sessions":[{"id":"s1","workspace":"home","title":"Fix grants","driver":"claude-code","device":"linux","status":"waiting",
+"threads":[{"id":"s1","workspace":"home","title":"Fix grants","driver":"claude-code","device":"linux","status":"waiting",
   "messages":[{"role":"system","text":"Started"},{"role":"user","text":"Check the grants"},{"role":"assistant","text":"Each device now checks the owner's signature."}],
   "subagents":[{"name":"Review","driver":"codex","status":"running"}],"secret":{"id":"k1","label":"Relay token","allow":"relay.example.com"}},
  {"id":"s2","workspace":"ptc","title":"Match receipts","driver":"codex","device":"mac","status":"done","messages":[],"subagents":[],"secret":null}],
@@ -35,10 +35,10 @@ fn Host.open(saved: str) -> Host needs { ui.WindowHost } {
     t
 }
 
-/// Connected, with the snapshot on screen.
+/// Connected, with the snapshot on screen. The icon of GitHub's website is here from last time.
 fn Host.ready() -> Host needs { ui.WindowHost } {
     let t = Host.open("")
-    assert t.world("{\"host\":{\"server\":\"https://100.71.215.84:8780\"}}")
+    assert t.world("{\"host\":{\"server\":\"https://100.71.215.84:8780\",\"favicons\":[\"gh\"]}}")
     assert t.world(SNAPSHOT)
     t
 }
@@ -157,15 +157,15 @@ test "only a snapshot or host news is taken" {
     }
 }
 
-test "the first screen is the tree: what needs you, then each workspace with its sessions and Things" {
+test "the first screen is the tree: what needs you, then each workspace with its threads and Things" {
     provide { ui.WindowHost } {
         let t = Host.ready()
-        assert t.shows("the One App") && t.shows("New session") && t.shows("Settings") && t.shows("Search")
+        assert t.shows("the One App") && t.shows("New thread") && t.shows("Settings") && t.shows("Search")
         assert t.top("Needs you") < t.top("Fix grants") && t.top("Fix grants") < t.top("Home")
         assert t.top("Home") < t.top("Agent Board") && t.top("Agent Board") < t.top("ptc") && t.top("ptc") < t.top("Match receipts")
         assert t.top("Match receipts") < t.top("Other workspaces (2)") && t.top("Needs you") < t.top("Devices") && t.top("Devices") < t.top("Fix grants")
         // Saved keys and databases are parts of something, not something to open from here.
-        for gone in ["Things", "Sessions", "Back", "Relay token", "claims.db"] { assert !t.shows(gone) }
+        for gone in ["Things", "Threads", "Back", "Relay token", "claims.db"] { assert !t.shows(gone) }
         // Nor does a workspace with nothing to open take a heading. It is one tap away.
         assert !t.shows("Claims") && !t.shows("andre") && t.value("Other workspaces (2)") == "Collapsed"
         t.tap("Other workspaces (2)")
@@ -184,7 +184,7 @@ test "a device that waits to be let in needs you, also when nothing else does" {
         t.tap("Devices")
         assert t.shows("Approve")
         t.tap("Back")
-        // Without a session that waits.
+        // Without a thread that waits.
         assert t.world(SNAPSHOT.replace("\"secret\":{", "\"later\":{"))
         assert t.top("Needs you") < t.top("Devices") && t.top("Devices") < t.top("Home")
         // Once nothing waits it goes back to its place at the end.
@@ -229,8 +229,8 @@ test "a swipe back shows the page before while the finger is down, and changes n
         assert t.world("{\"host\":{\"peek\":false}}") && t.shows("Secret value")
         assert t.world("{\"host\":{\"peek\":true}}") && t.world("{\"host\":{\"back\":true}}") && t.shows("Checks")
         // A sheet goes away on its own first.
-        t.tap("New session")
-        assert t.world("{\"host\":{\"peek\":true}}") && t.shows("Checks") && !t.shows("Start session")
+        t.tap("New thread")
+        assert t.world("{\"host\":{\"peek\":true}}") && t.shows("Checks") && !t.shows("Start thread")
         assert t.world("{\"host\":{\"back\":true}}") && t.shows("Checks")
         assert phone_close(t.h)
     }
@@ -240,11 +240,11 @@ test "the host hears which conversation is open" {
     provide { ui.WindowHost } {
         let t = Host.ready()
         let out = Vec.filled(64, 0u8)
-        assert phone_session(t.h, mut out) == 0
+        assert phone_thread(t.h, mut out) == 0
         t.tap("Fix grants")
-        assert phone_session(t.h, mut out) == 2 && took(2, out) == "s1"
+        assert phone_thread(t.h, mut out) == 2 && took(2, out) == "s1"
         t.tap("Back")
-        assert phone_session(t.h, mut out) == 0
+        assert phone_thread(t.h, mut out) == 0
         assert phone_close(t.h)
     }
 }
@@ -253,16 +253,16 @@ test "a long workspace folds, and a search looks past the fold" {
     provide { ui.WindowHost } {
         let t = Host.ready()
         let skills = ""
-        for i in 0..7 { skills.push("{\"id\":\"k$i\",\"workspace\":\"andre\",\"type\":\"agent-skill\",\"name\":\"skill $i\",\"url\":\"\",\"toml\":\"\",\"device\":\"\",\"private\":false},") }
-        // Without a device that waits, whose row would push the last ones off the screen.
-        assert t.world(SNAPSHOT.replace("\"things\":[", "\"things\":[$skills").replace("\"status\":\"pending\"", "\"status\":\"active\""))
-        assert t.shows("skill 4") && !t.shows("skill 5")
-        t.tap("2 more things")
-        assert t.shows("skill 6") && t.shows("Show less")
+        for i in 0..10 { skills.push("{\"id\":\"k$i\",\"workspace\":\"andre\",\"type\":\"agent-skill\",\"name\":\"skill $i\",\"url\":\"\",\"toml\":\"\",\"device\":\"\",\"private\":false},") }
+        // Without a device that waits and without what is in Home, whose rows would push the last ones off the screen.
+        assert t.world(SNAPSHOT.replace("\"workspace\":\"home\"", "\"workspace\":\"away\"").replace("\"things\":[", "\"things\":[$skills").replace("\"status\":\"pending\"", "\"status\":\"active\""))
+        assert t.shows("skill 7") && !t.shows("skill 8")
+        t.tap("2 more")
+        assert t.shows("skill 9") && t.shows("Show less")
         t.tap("Show less")
         t.tap("Search")
-        t.write("skill 6")
-        assert t.shows("skill 6") && !t.shows("skill 1") && !t.shows("Home") && !t.shows("Devices")
+        t.write("skill 9")
+        assert t.shows("skill 9") && !t.shows("skill 1") && !t.shows("Home") && !t.shows("Devices")
         assert phone_close(t.h)
     }
 }
@@ -436,7 +436,7 @@ test "an empty workspace and no devices say so" {
         t.tap("Back")
         t.tap("Devices")
         assert t.find("No devices yet") is .None
-        assert t.world(r#"{"user":{"name":"Andre"},"workspaces":[{"id":"home","name":"Home","parent":"","private":false}],"things":[],"members":[],"devices":[],"grants":[],"sessions":[],"widgets":[]}"#)
+        assert t.world(r#"{"user":{"name":"Andre"},"workspaces":[{"id":"home","name":"Home","parent":"","private":false}],"things":[],"members":[],"devices":[],"grants":[],"threads":[],"widgets":[]}"#)
         assert t.find("No devices yet") is .Some(_)
         assert phone_close(t.h)
     }
@@ -485,9 +485,9 @@ test "news from the server clears what was said about the connection, and nothin
         assert t.world(SNAPSHOT) && !t.shows("Couldn't reach the server") && !t.shows("Offline")
         assert t.world("{\"host\":{\"link\":\"offline\",\"notice\":\"Couldn't reach the server\"}}")
         assert t.world("{\"host\":{\"link\":\"live\"}}") && !t.shows("Couldn't reach the server")
-        // One about a session goes when that session is left.
+        // One about a thread goes when that thread is left.
         t.tap("Fix grants")
-        assert t.world("{\"host\":{\"notice\":\"No\",\"failed\":{\"action\":\"session.stop\",\"id\":\"s1\"}}}")
+        assert t.world("{\"host\":{\"notice\":\"No\",\"failed\":{\"action\":\"thread.stop\",\"id\":\"s1\"}}}")
         assert t.world(SNAPSHOT) && t.shows("No")
         t.tap("Back")
         assert !t.shows("No")
@@ -540,16 +540,16 @@ test "a new server clears the old one's Things" {
     }
 }
 
-test "the defaults for new sessions are kept" {
+test "the defaults for new threads are kept" {
     provide { ui.WindowHost } {
         let t = Host.ready()
         t.update(.Choose { slot: .Driver, id: "codex" })
         t.update(.Choose { slot: .Mode, id: "auto" })
         assert t.saved().contains("\"driver\":\"codex\",\"mode\":\"auto\"")
-        t.tap("New session")
+        t.tap("New thread")
         t.write("Check the grants")
-        t.tap("Start session")
-        assert t.action() == "{\"action\":\"session.new\",\"id\":\"home\",\"driver\":\"codex\",\"device\":\"linux\",\"mode\":\"auto\"}"
+        t.tap("Start thread")
+        assert t.action() == "{\"action\":\"thread.new\",\"id\":\"home\",\"driver\":\"codex\",\"device\":\"linux\",\"mode\":\"auto\"}"
         assert phone_close(t.h)
     }
 }
@@ -647,7 +647,7 @@ test "a banner is under the name of the page, not over it" {
         assert t.world("{\"host\":{\"link\":\"sign_in\"}}") && t.top("the One App") < t.top("Sign in required") && t.top("Sign in required") < t.top("Needs you")
         t.tap("Home")
         assert t.top("Back") < t.top("Sign in required") && t.top("Sign in required") < t.top("Checks")
-        t.tap("New session")
+        t.tap("New thread")
         assert t.world("{\"host\":{\"notice\":\"No\"}}") && t.top("Cancel") < t.top("No") && t.top("No") < t.top("What should it do?")
         assert phone_close(t.h)
     }
@@ -668,7 +668,7 @@ test "the first header fits at the largest text" {
         assert t.world("{\"host\":{\"link\":\"connecting\"}}") && t.shows("Connecting")
         assert t.world("{\"host\":{\"text_scale\":2}}")
         let (x, _, w, _) = t.place("the One App")
-        let (new, _, _, _) = t.place("New session")
+        let (new, _, _, _) = t.place("New thread")
         let (gear, _, gear_w, _) = t.place("Settings")
         assert x == SIDE && x + w <= new && new + TOUCH <= gear && gear + gear_w <= 390.0
         assert phone_close(t.h)

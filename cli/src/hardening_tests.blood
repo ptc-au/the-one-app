@@ -1,6 +1,6 @@
 namespace one.cli
 
-// What once stopped a session or the whole device: replies too large to send, damaged files, helpers that ended with
+// What once stopped a thread or the whole device: replies too large to send, damaged files, helpers that ended with
 // the turn, and folders nobody could use.
 
 /// A server that takes requests of up to `limit` bytes, and has no transcript yet.
@@ -12,7 +12,7 @@ layer SmallServer(limit: u64): Api {
     }
 }
 
-test "a reply over 10 MB is cut, sent, and never holds up the session" {
+test "a reply over 10 MB is cut, sent, and never holds up the thread" {
     provide { std.sys.Host, one.core.crypto.Sodium } {
         one.core.crypto.init()?
         let tmp = std.r#test.TempDir.with_prefix("one-cli")?
@@ -21,7 +21,7 @@ test "a reply over 10 MB is cut, sent, and never holds up the session" {
         provide { SmallServer(8_388_608) } {
             // Quotes take four times their size, as JSON inside JSON.
             for piece in ["abcdefghij", "\"\"\"\"\"\"\"\"\"\"", "\n\\\"ü€\t"] {
-                let s = SessionLog.open(d, "big")?
+                let s = ThreadLog.open(d, "big")?
                 let said = Said {}
                 s.record(d, mut said, .Delta { text: piece.repeat(12_000_000 / piece.len()) }, 0, 9, false)
                 s.record(d, mut said, .Done { resume_id: "n" }, 0, 9, false)
@@ -33,13 +33,13 @@ test "a reply over 10 MB is cut, sent, and never holds up the session" {
             }
 
             // A frame that an older version kept whole goes too, with what waits behind it.
-            let old = SessionLog.open(d, "old")?
+            let old = ThreadLog.open(d, "old")?
             for text in ["before", "x".repeat(20_000_000), "after"] {
                 old.unsent.push(old.chain.append(.Assistant, "{\"text\":${quoted(text)}}", |b: [u8]| -> str { one.core.crypto.sha256_or_blake2b_hex(b) }, |b: [u8]| -> str { d.keys.sign(b) }))
             }
             old.keep(d)?
-            let again = SessionLog.open(d, "old")?
-            assert again.flush(d)? is .None && SessionLog.open(d, "old")?.unsent.is_empty()
+            let again = ThreadLog.open(d, "old")?
+            assert again.flush(d)? is .None && ThreadLog.open(d, "old")?.unsent.is_empty()
         }
     }
 }
@@ -50,7 +50,7 @@ test "a refusal for size makes a request smaller, and one that never fits is giv
         let tmp = std.r#test.TempDir.with_prefix("one-cli")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let d = Device.open("${tmp.path()}/device", "")?
-        let s = provide { SmallServer(0) } { SessionLog.open(d, "s")? }
+        let s = provide { SmallServer(0) } { ThreadLog.open(d, "s")? }
         for i in 0u64..6u64 { s.add(d, .Assistant, "{\"text\":${quoted("${i}${"y".repeat(40_000)}")}}") }
         let whole = s.clone()
         provide { SmallServer(100_000) } { assert s.flush(d)? is .None && s.unsent.is_empty() }
@@ -75,43 +75,43 @@ test "a frame keeps its shape when it's cut" {
     assert fitted("{\"text\":\"Hi\"}", 4_000) == "{\"text\":\"Hi\"}"
 }
 
-test "one damaged session file is set aside, and the device starts with the others" {
+test "one damaged thread file is set aside, and the device starts with the others" {
     provide { std.sys.Host, one.core.crypto.Sodium } { provide { std.sys.Stdio.Capture } {
         one.core.crypto.init()?
         let tmp = std.r#test.TempDir.with_prefix("one-cli")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let d = Device.open("${tmp.path()}/device", "")?
-        let dir = "${tmp.path()}/device/sessions"
+        let dir = "${tmp.path()}/device/threads"
         provide { SmallServer(8_388_608) } {
-            let good = SessionLog.open(d, "good")?
+            let good = ThreadLog.open(d, "good")?
             good.native_id = "n1"
             good.is_running = true
             good.keep(d)?
-            // Files from before `began_at` and with another session's name.
+            // Files from before `began_at` and with another thread's name.
             let text = std.sys.Fs.read_text("${dir}/good.json")?
             assert text.contains(",\"began_at\":0")
             std.sys.Fs.write("${dir}/older.json", std.bytes.of_str(text.replace(",\"began_at\":0", "").replace("\"good\"", "\"older\"")))?
             std.sys.Fs.write("${dir}/copied.json", std.bytes.of_str(text))?
-            for (name, bad) in [("cut", "{\"chain\":{\"sess"), ("empty", ""), ("other", "[1]"), ("not a session", text)] { std.sys.Fs.write("${dir}/${name}.json", std.bytes.of_str(bad))? }
-            recover_sessions(d)?
+            for (name, bad) in [("cut", "{\"chain\":{\"sess"), ("empty", ""), ("other", "[1]"), ("not a thread", text)] { std.sys.Fs.write("${dir}/${name}.json", std.bytes.of_str(bad))? }
+            recover_threads(d)?
 
             for name in ["good", "older"] {
-                let s = SessionLog.open(d, name)?
+                let s = ThreadLog.open(d, name)?
                 assert s.native_id == "n1" && !s.is_running && s.unsent.len() == 1 && s.unsent[0].content_json.contains("stopped before")
             }
             for name in ["cut", "empty", "other", "copied"] {
                 assert std.sys.Fs.exists("${dir}/${name}.json.corrupt")?
-                let s = SessionLog.open(d, name)?
-                assert s.chain.session_id == name && s.native_id.is_empty() && s.unsent[0].content_json.contains("was damaged")
+                let s = ThreadLog.open(d, name)?
+                assert s.chain.thread_id == name && s.native_id.is_empty() && s.unsent[0].content_json.contains("was damaged")
             }
             assert std.sys.Fs.read_text("${dir}/cut.json.corrupt")? == "{\"chain\":{\"sess"
             // A second one doesn't take the first one's place, and starting again changes nothing more.
             std.sys.Fs.write("${dir}/cut.json", std.bytes.of_str("{"))?
-            assert SessionLog.open(d, "cut")?.unsent.is_empty() && std.sys.Fs.exists("${dir}/cut.json.2.corrupt")?
-            recover_sessions(d)?
-            assert SessionLog.open(d, "good")?.unsent.len() == 1
+            assert ThreadLog.open(d, "cut")?.unsent.is_empty() && std.sys.Fs.exists("${dir}/cut.json.2.corrupt")?
+            recover_threads(d)?
+            assert ThreadLog.open(d, "good")?.unsent.len() == 1
             let said = std.sys.Stdio.Capture.stdout_text()?
-            assert said.contains("session cut was damaged") && said.contains("Left out the session not a session")
+            assert said.contains("thread cut was damaged") && said.contains("Left out the thread not a thread")
         }
         // The list of models is only a copy.
         std.sys.Fs.write("${tmp.path()}/device/models.json", std.bytes.of_str("["))?
@@ -119,7 +119,7 @@ test "one damaged session file is set aside, and the device starts with the othe
     } }
 }
 
-test "a new device lets sessions work in the home folder, but not where keys are" {
+test "a new device lets threads work in the home folder, but not where keys are" {
     provide { std.sys.Host, std.os.Libc, one.core.crypto.Sodium } {
         one.core.crypto.init()?
         let tmp = std.r#test.TempDir.with_prefix("one-cli")?
@@ -133,8 +133,8 @@ test "a new device lets sessions work in the home folder, but not where keys are
             let here = d.in_folder(path)?
             assert here.policy.approved_dir(path)? == std.path.resolve(path)?
         }
-        for path in ["${home}/.ssh", "${home}/.ssh/keys", "${home}/project/link", "${home}/project/../.ssh", "${home}/.config", "${home}/.config/gh", "${home}/.local/share/one-v2", "${home}/.local", dir.clone(), "${dir}/sessions"] {
-            if path.ends_with("sessions") { make_private_dir(path)? }
+        for path in ["${home}/.ssh", "${home}/.ssh/keys", "${home}/project/link", "${home}/project/../.ssh", "${home}/.config", "${home}/.config/gh", "${home}/.local/share/one-v2", "${home}/.local", dir.clone(), "${dir}/threads"] {
+            if path.ends_with("threads") { make_private_dir(path)? }
             let got = try d.in_folder(path)
             assert got is .Err(Failure { message }) && message.contains("keys or sign-ins")
         }
@@ -161,12 +161,12 @@ test "a new device lets sessions work in the home folder, but not where keys are
 }
 
 test "help is about the command it's asked for" {
-    let session = help_for(USAGE, ["session", "--help"]) ?? ""
-    for line in ["  one session ls ", "  one session new --device NAME", "  one session send ID PROMPT", "question's text and its answer", "take --server URL"] { assert session.contains(line) }
-    for other in ["one device", "one serve ", "one mcp", "Every day", "one import-v1"] { assert !session.contains(other) }
-    let send = help_for(USAGE, ["session", "send", "--help"]) ?? ""
-    assert send.contains("one session send") && !send.contains("one session ls")
-    for line in ["session -h", "help session", "session help", "session --server x --help", "session nonsense --help"] { assert help_for(USAGE, line.split(" ")) == .Some(session.clone()) }
+    let thread = help_for(USAGE, ["thread", "--help"]) ?? ""
+    for line in ["  one thread list ", "  one thread new --device NAME", "  one thread send ID PROMPT", "question's text and its answer", "take --server URL"] { assert thread.contains(line) }
+    for other in ["one device", "one serve ", "one mcp", "Every day", "one import-v1"] { assert !thread.contains(other) }
+    let send = help_for(USAGE, ["thread", "send", "--help"]) ?? ""
+    assert send.contains("one thread send") && !send.contains("one thread list")
+    for line in ["thread -h", "help thread", "thread help", "thread --server x --help", "thread nonsense --help"] { assert help_for(USAGE, line.split(" ")) == .Some(thread.clone()) }
     let serve = help_for(USAGE, ["serve", "--help"]) ?? ""
     assert serve.contains("--dev-email") && !serve.contains("one device")
     assert (help_for(USAGE, ["device", "--help"]) ?? "").contains("--allow-shell-prompts")
@@ -178,7 +178,7 @@ test "help is about the command it's asked for" {
     }
     for line in ["--help", "help", "-h", "nonsense --help"] { assert help_for(USAGE, line.split(" ")) == .Some(USAGE.clone()) }
     // A prompt may be about help.
-    assert help_for(USAGE, ["session", "send", "id", "--", "--help"]) is .None && help_for(USAGE, ["session", "send", "id", "help"]) is .None && help_for(USAGE, ["status"]) is .None
+    assert help_for(USAGE, ["thread", "send", "id", "--", "--help"]) is .None && help_for(USAGE, ["thread", "send", "id", "help"]) is .None && help_for(USAGE, ["status"]) is .None
 }
 
 // --- What runs in the background ---
@@ -210,8 +210,8 @@ while read -r prompt; do say 'Same agent'; over; done
 echo left > left
 "
 
-/// A server with one approved device whose `claude` is `script`, and a session on it.
-struct Bench { d: Device, session: str, root: str }
+/// A server with one approved device whose `claude` is `script`, and a thread on it.
+struct Bench { d: Device, thread: str, root: str }
 
 fn bench(root: str, script: str, options: str) -> Bench needs { Api, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, one.core.crypto.Sodium } fails { Failure, std.sys.IoError } {
     let d = Device.open("${root}/device", "")?
@@ -221,27 +221,27 @@ fn bench(root: str, script: str, options: str) -> Bench needs { Api, std.sys.Env
     let _ = d.connect("http://127.0.0.1:8780", "Box")?
     decide_device(d.trust.device_id, true)?
     let toml_text = "driver = \"claude-code\"\ndevice = \"${d.trust.device_id}\"\ncwd = \"${root}/project\"\n${options}"
-    let session = text_at(post("/api/things", "{\"workspace\":${quoted(own_workspace(get("/api/shell/snapshot")?)?)},\"type\":\"session\",\"name\":\"Chat\",\"toml\":${quoted(toml_text)}}")?, "id")
-    Bench { d, session, root: root.clone() }
+    let thread = text_at(post("/api/things", "{\"workspace\":${quoted(own_workspace(get("/api/shell/snapshot")?)?)},\"type\":\"thread\",\"name\":\"Chat\",\"toml\":${quoted(toml_text)}}")?, "id")
+    Bench { d, thread, root: root.clone() }
 }
 
 fn Bench.ask(b: Bench, mut w: Work, prompt: str) needs { Api, Hands } fails { Failure } {
-    let _ = w.run(b.d, .SessionTurn { session_id: b.session.clone(), driver: "claude-code", prompt: prompt.clone() })?
+    let _ = w.run(b.d, .ThreadTurn { thread_id: b.thread.clone(), driver: "claude-code", prompt: prompt.clone() })?
 }
 
 /// Reads what the agent says until `is_done`, for up to ten seconds.
-fn Bench.until(b: Bench, mut w: Work, is_done: (SessionLog) -> bool) -> SessionLog needs { Api, Hands, std.test.Asserts } fails { Failure } {
+fn Bench.until(b: Bench, mut w: Work, is_done: (ThreadLog) -> bool) -> ThreadLog needs { Api, Hands, std.test.Asserts } fails { Failure } {
     for _ in 0u64..200u64 {
         w.pump(b.d, 50)?
-        let s = SessionLog.open(b.d, b.session)?
+        let s = ThreadLog.open(b.d, b.thread)?
         if is_done(s) { return s }
         std.sys.Clock.sleep(std.time.millis(10))
     }
     assert false
-    SessionLog.open(b.d, b.session)?
+    ThreadLog.open(b.d, b.thread)?
 }
 
-priv fn last_frame(s: SessionLog) -> str { if s.unsent.is_empty() { "" } else { s.unsent[s.unsent.len() - 1].content_json.clone() } }
+priv fn last_frame(s: ThreadLog) -> str { if s.unsent.is_empty() { "" } else { s.unsent[s.unsent.len() - 1].content_json.clone() } }
 
 /// Whether the process in the file `child` still runs, once it had a moment to go.
 priv fn child_runs(b: Bench) -> bool needs { std.sys.Process } fails { std.sys.IoError } {
@@ -252,14 +252,14 @@ priv fn child_runs(b: Bench) -> bool needs { std.sys.Process } fails { std.sys.I
 }
 
 test "a helper in the background outlives the turn, wakes its agent, and the next prompt goes to the same agent" {
-    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.server.IconSite.None, one.core.crypto.Sodium } {
         one.core.crypto.init()?
         let tmp = std.r#test.TempDir.with_prefix("one-cli")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_server(tmp.path())?
         defer one.core.server.AppServer.close(move app)
         provide { one.core.server.Services(move app.share_core()) } {
-            provide { one.core.server.Routes(move app.share_core(), move app.share_plugins()) } {
+            provide { one.core.server.Routes(move app.share_core()) } {
                 provide { LocalApi(std.sys.Fs.read_text("${tmp.path()}/data/owner.token")?.trim()), std.sys.Stdio.Capture } {
                     let b = bench(tmp.path(), HELPED_CLAUDE, "")?
                     let w = Work.new()
@@ -267,17 +267,17 @@ test "a helper in the background outlives the turn, wakes its agent, and the nex
                     b.ask(mut w, "Go")?
                     let rested = b.until(mut w, { s => !s.is_running && !s.native_id.is_empty() })?
                     assert w.turns.len() == 1 && w.turns[0].run.is_resting() && child_runs(b)?
-                    assert flush_now(b.d, b.session)? && status_of(b.session)? == "idle" && shown(b.session)?.ends_with("assistant: It is still running")
+                    assert flush_now(b.d, b.thread)? && status_of(b.thread)? == "idle" && shown(b.thread)?.ends_with("assistant: It is still running")
                     assert std.json.encode(rested).contains("Helper: Look around") && std.json.encode(rested).contains("Working in the background.") && !std.json.encode(rested).contains("Never quote")
 
                     std.sys.Fs.write("${b.root}/project/go", std.bytes.of_str(""))?
                     let _ = b.until(mut w, { s => std.json.encode(s).contains("It found 3 files") && !s.is_running })?
-                    assert flush_now(b.d, b.session)? && status_of(b.session)? == "idle"
-                    let all = shown(b.session)?
+                    assert flush_now(b.d, b.thread)? && status_of(b.thread)? == "idle"
+                    let all = shown(b.thread)?
                     assert all.contains("Helper: Look around") && all.ends_with("assistant: It found 3 files")
 
                     b.ask(mut w, "More")?
-                    assert SessionLog.open(b.d, b.session)?.is_running
+                    assert ThreadLog.open(b.d, b.thread)?.is_running
                     let _ = b.until(mut w, { s => std.json.encode(s).contains("Same agent") && !s.is_running })?
                     assert std.sys.Fs.read_text("${b.root}/project/runs")? == "run\n"
 
@@ -288,7 +288,7 @@ test "a helper in the background outlives the turn, wakes its agent, and the nex
                     assert w.turns.is_empty()
                     for _ in 0u64..100u64 { if w.leaving.is_empty() { break }; w.pump(b.d, 0)?; std.sys.Clock.sleep(std.time.millis(20)) }
                     assert w.leaving.is_empty() && std.sys.Fs.read_text("${b.root}/project/left")? == "left\n" && child_runs(b)?
-                    let _ = w.run(b.d, .SessionInterrupt { session_id: b.session.clone() })?
+                    let _ = w.run(b.d, .ThreadInterrupt { thread_id: b.thread.clone() })?
                     assert !child_runs(b)?
                 }
             }
@@ -297,14 +297,14 @@ test "a helper in the background outlives the turn, wakes its agent, and the nex
 }
 
 test "Stop, other settings and the end of the device each end all that an agent left in the background" {
-    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.server.IconSite.None, one.core.crypto.Sodium } {
         one.core.crypto.init()?
         let tmp = std.r#test.TempDir.with_prefix("one-cli")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_server(tmp.path())?
         defer one.core.server.AppServer.close(move app)
         provide { one.core.server.Services(move app.share_core()) } {
-            provide { one.core.server.Routes(move app.share_core(), move app.share_plugins()) } {
+            provide { one.core.server.Routes(move app.share_core()) } {
                 provide { LocalApi(std.sys.Fs.read_text("${tmp.path()}/data/owner.token")?.trim()) } {
                     let b = bench(tmp.path(), HELPED_CLAUDE, "")?
                     provide { std.sys.Stdio.Capture } {
@@ -313,16 +313,16 @@ test "Stop, other settings and the end of the device each end all that an agent 
                         b.ask(mut w, "Go")?
                         let _ = b.until(mut w, { s => !s.is_running && !s.native_id.is_empty() })?
                         assert child_runs(b)?
-                        let _ = w.run(b.d, .SessionInterrupt { session_id: b.session.clone() })?
+                        let _ = w.run(b.d, .ThreadInterrupt { thread_id: b.thread.clone() })?
                         w.pump(b.d, 50)?
                         assert w.turns.is_empty() && !child_runs(b)?
-                        assert last_frame(SessionLog.open(b.d, b.session)?).contains("Stopped")
+                        assert last_frame(ThreadLog.open(b.d, b.thread)?).contains("Stopped")
 
                         b.ask(mut w, "Go")?
                         let _ = b.until(mut w, { s => !s.is_running })?
                         assert child_runs(b)?
                         let first = std.sys.Fs.read_text("${b.root}/project/child")?
-                        assert Api.send(.Patch, "/api/things/${b.session}", "{\"toml\":${quoted("driver = \"claude-code\"\ndevice = \"${b.d.trust.device_id}\"\ncwd = \"${b.root}/project\"\nmodel = \"other\"\n")}}")?.is_ok()
+                        assert Api.send(.Patch, "/api/things/${b.thread}", "{\"toml\":${quoted("driver = \"claude-code\"\ndevice = \"${b.d.trust.device_id}\"\ncwd = \"${b.root}/project\"\nmodel = \"other\"\n")}}")?.is_ok()
                         b.ask(mut w, "Go")?
                         let s = b.until(mut w, { s => !s.is_running })?
                         assert std.json.encode(s).contains("uses other settings") && std.sys.Fs.read_text("${b.root}/project/runs")? == "run\nrun\nrun\n"
@@ -352,15 +352,15 @@ echo '\"}}}'
 echo '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_id\":\"native-6\",\"result\":\"\"}'
 "
 
-test "after a 12 MB reply the session is idle, the queued prompt runs, and a fresh agent says so" {
-    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+test "after a 12 MB reply the thread is idle, the queued prompt runs, and a fresh agent says so" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.server.IconSite.None, one.core.crypto.Sodium } {
         one.core.crypto.init()?
         let tmp = std.r#test.TempDir.with_prefix("one-cli")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_server(tmp.path())?
         defer one.core.server.AppServer.close(move app)
         provide { one.core.server.Services(move app.share_core()) } {
-            provide { one.core.server.Routes(move app.share_core(), move app.share_plugins()) } {
+            provide { one.core.server.Routes(move app.share_core()) } {
                 provide { LocalApi(std.sys.Fs.read_text("${tmp.path()}/data/owner.token")?.trim()), std.sys.Stdio.Capture } {
                     let b = bench(tmp.path(), LOUD_CLAUDE, "")?
                     let w = Work.new()
@@ -368,49 +368,49 @@ test "after a 12 MB reply the session is idle, the queued prompt runs, and a fre
                     b.ask(mut w, "Shout")?
                     b.ask(mut w, "Next")?
                     let s = b.until(mut w, { s => !s.is_running && s.waiting.is_empty() })?
-                    assert std.json.encode(s).len() < 5_000_000 && flush_now(b.d, b.session)? && status_of(b.session)? == "idle"
-                    let all = shown(b.session)?
+                    assert std.json.encode(s).len() < 5_000_000 && flush_now(b.d, b.thread)? && status_of(b.thread)? == "idle"
+                    let all = shown(b.thread)?
                     assert all.contains("[truncated: output exceeded 2 MiB]") && all.ends_with("user: Next|assistant: quiet") && !all.contains("Starting a fresh")
 
                     // Another agent doesn't know the conversation, and says so. It works in the same folder.
-                    let _ = w.run(b.d, .SessionTurn { session_id: b.session.clone(), driver: "acp:codex", prompt: "Switched" })?
-                    assert std.json.encode(SessionLog.open(b.d, b.session)?).contains("Starting a fresh acp:codex thread on Box. The transcript above stays visible")
-                    let _ = w.run(b.d, .SessionInterrupt { session_id: b.session.clone() })?
+                    let _ = w.run(b.d, .ThreadTurn { thread_id: b.thread.clone(), driver: "acp:codex", prompt: "Switched" })?
+                    assert std.json.encode(ThreadLog.open(b.d, b.thread)?).contains("Starting a fresh acp:codex session on Box. The transcript above stays visible")
+                    let _ = w.run(b.d, .ThreadInterrupt { thread_id: b.thread.clone() })?
                     w.turns[0].stop_by_ms = 1
                     w.pump(b.d, 50)?
-                    assert flush_now(b.d, b.session)?
+                    assert flush_now(b.d, b.thread)?
 
-                    // So does the same agent on another device, and the first device when the session comes back.
+                    // So does the same agent on another device, and the first device when the thread comes back.
                     let other = Device.open("${tmp.path()}/second", "")?
                     other.policy = one.core.device_link.HostPolicy { worktree_dir: other.policy.worktree_dir.clone(), ..b.d.policy.clone() }
                     let _ = other.connect("http://127.0.0.1:8780", "Second")?
                     decide_device(other.trust.device_id, true)?
                     for (d, name) in [(other, "Second"), (b.d.clone(), "Box")] {
-                        assert Api.send(.Patch, "/api/things/${b.session}", "{\"toml\":${quoted("driver = \"claude-code\"\ndevice = \"${d.trust.device_id}\"\ncwd = \"${b.root}/project\"\n")}}")?.is_ok()
-                        let there = Bench { d: d.clone(), session: b.session.clone(), root: b.root.clone() }
-                        if name == "Box" { let s = SessionLog.open(d, b.session)?; s.native_id = "native-6"; s.native_driver = "claude-code"; s.keep(d)? }
+                        assert Api.send(.Patch, "/api/things/${b.thread}", "{\"toml\":${quoted("driver = \"claude-code\"\ndevice = \"${d.trust.device_id}\"\ncwd = \"${b.root}/project\"\n")}}")?.is_ok()
+                        let there = Bench { d: d.clone(), thread: b.thread.clone(), root: b.root.clone() }
+                        if name == "Box" { let s = ThreadLog.open(d, b.thread)?; s.native_id = "native-6"; s.native_driver = "claude-code"; s.keep(d)? }
                         there.ask(mut w, "On ${name}")?
                         let _ = there.until(mut w, { s => !s.is_running })?
-                        assert flush_now(d, b.session)?
+                        assert flush_now(d, b.thread)?
                     }
-                    let now = shown(b.session)?
-                    assert now.contains("user: On Second|system: Starting a fresh Claude thread on Second. The transcript above stays visible, but the agent hasn't seen it.|assistant: quiet")
-                    assert now.contains("user: On Box|system: Going on with the Claude thread that Box had. The agent hasn't seen what was said on other devices since.|assistant: quiet")
+                    let now = shown(b.thread)?
+                    assert now.contains("user: On Second|system: Starting a fresh Claude session on Second. The transcript above stays visible, but the agent hasn't seen it.|assistant: quiet")
+                    assert now.contains("user: On Box|system: Going on with the Claude session that Box had. The agent hasn't seen what was said on other devices since.|assistant: quiet")
                     let folders = std.sys.Fs.read_text("${b.root}/project/folders")?.trim().split("\n")
                     assert folders.len() == 4 && !folders.any({ f => f != folders[0] }) && folders[0].ends_with("/project")
 
                     // A folder that isn't there ends the turn with the reason, and the setting stays.
-                    assert Api.send(.Patch, "/api/things/${b.session}", "{\"toml\":${quoted("driver = \"claude-code\"\ndevice = \"${b.d.trust.device_id}\"\ncwd = \"${b.root}/gone\"\n")}}")?.is_ok()
+                    assert Api.send(.Patch, "/api/things/${b.thread}", "{\"toml\":${quoted("driver = \"claude-code\"\ndevice = \"${b.d.trust.device_id}\"\ncwd = \"${b.root}/gone\"\n")}}")?.is_ok()
                     b.ask(mut w, "Where")?
-                    let failed = SessionLog.open(b.d, b.session)?
-                    assert !failed.is_running && last_frame(failed).contains("there is no folder ${b.root}/gone on this device") && text_at(thing_config(b.session)?, "cwd") == "${b.root}/gone"
+                    let failed = ThreadLog.open(b.d, b.thread)?
+                    assert !failed.is_running && last_frame(failed).contains("there is no folder ${b.root}/gone on this device") && text_at(thing_config(b.thread)?, "cwd") == "${b.root}/gone"
                 }
             }
         }
     }
 }
 
-// --- Sessions that would stay at work forever ---
+// --- Threads that would stay at work forever ---
 
 /// A fake `claude` whose helper asks to run something once there is a file `ask`, after the turn is over. The helper then ends
 /// and doesn't wake it. On the prompt `die` it's gone before anyone answers.
@@ -436,114 +436,114 @@ priv fn Bench.helper_asks(b: Bench, mut w: Work, prompt: str) -> str needs { Api
     std.sys.Fs.remove("${b.root}/project/ask") ?? ()
     b.ask(mut w, prompt)?
     let _ = b.until(mut w, { s => !s.is_running && s.waiting.is_empty() })?
-    assert flush_now(b.d, b.session)? && status_of(b.session)? == "idle"
+    assert flush_now(b.d, b.thread)? && status_of(b.thread)? == "idle"
     std.sys.Fs.write("${b.root}/project/ask", std.bytes.of_str(""))?
     let asked = b.until(mut w, { s => last_frame(s).contains("approval_request") || last_frame(s).contains("\"done\"") })?
-    assert flush_now(b.d, b.session)?
+    assert flush_now(b.d, b.thread)?
     text_at(parse_json(asked.unsent[0].content_json, "frame")?, "id")
 }
 
-test "a helper's approval that wakes nobody leaves the session idle" {
-    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+test "a helper's approval that wakes nobody leaves the thread idle" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.server.IconSite.None, one.core.crypto.Sodium } {
         one.core.crypto.init()?
         let tmp = std.r#test.TempDir.with_prefix("one-cli")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_server(tmp.path())?
         defer one.core.server.AppServer.close(move app)
         provide { one.core.server.Services(move app.share_core()) } {
-            provide { one.core.server.Routes(move app.share_core(), move app.share_plugins()) } {
+            provide { one.core.server.Routes(move app.share_core()) } {
                 provide { LocalApi(std.sys.Fs.read_text("${tmp.path()}/data/owner.token")?.trim()), std.sys.Stdio.Capture } {
                     let b = bench(tmp.path(), HELPER_ASKS_CLAUDE, "mode = \"default\"\n")?
                     let w = Work.new()
                     defer Work.stop(move w)
                     let request = b.helper_asks(mut w, "Go")?
                     // A restart now has to end it, so the device knows that it's open.
-                    assert SessionLog.open(b.d, b.session)?.is_running && w.turns[0].run.is_resting()
-                    assert status_of(b.session)? == "needs-approval"
-                    let _ = w.approve(b.d, b.session, request, true, false)?
-                    assert flush_now(b.d, b.session)? && status_of(b.session)? == "idle" && !SessionLog.open(b.d, b.session)?.is_running
+                    assert ThreadLog.open(b.d, b.thread)?.is_running && w.turns[0].run.is_resting()
+                    assert status_of(b.thread)? == "needs-approval"
+                    let _ = w.approve(b.d, b.thread, request, true, false)?
+                    assert flush_now(b.d, b.thread)? && status_of(b.thread)? == "idle" && !ThreadLog.open(b.d, b.thread)?.is_running
 
                     // The helper's end and the agent's own don't open it again.
                     let _ = b.until(mut w, { s => std.json.encode(s).contains("Made it") })?
-                    assert flush_now(b.d, b.session)? && status_of(b.session)? == "idle"
+                    assert flush_now(b.d, b.thread)? && status_of(b.thread)? == "idle"
                     w.pump(b.d, 50)?
                     w.turns[0].quiet_since = 1
                     w.pump(b.d, 50)?
-                    assert w.turns.is_empty() && SessionLog.open(b.d, b.session)?.unsent.is_empty() && status_of(b.session)? == "idle"
+                    assert w.turns.is_empty() && ThreadLog.open(b.d, b.thread)?.unsent.is_empty() && status_of(b.thread)? == "idle"
 
                     // One that's gone before anyone answers.
                     let _ = b.helper_asks(mut w, "die")?
                     let _ = b.until(mut w, { s => !s.is_running })?
-                    assert flush_now(b.d, b.session)? && status_of(b.session)? == "idle" && w.turns.is_empty()
+                    assert flush_now(b.d, b.thread)? && status_of(b.thread)? == "idle" && w.turns.is_empty()
 
                     // The device stops while the helper waits.
                     let _ = b.helper_asks(mut w, "Go")?
-                    assert status_of(b.session)? == "needs-approval"
-                    recover_sessions(b.d)?
-                    assert flush_now(b.d, b.session)? && status_of(b.session)? != "needs-approval" && !is_open_there(b.session)
+                    assert status_of(b.thread)? == "needs-approval"
+                    recover_threads(b.d)?
+                    assert flush_now(b.d, b.thread)? && status_of(b.thread)? != "needs-approval" && !is_open_there(b.thread)
                 }
             }
         }
     }
 }
 
-/// Leaves the session open on the server, as a helper's approval once did, though this device thinks it's over.
+/// Leaves the thread open on the server, as a helper's approval once did, though this device thinks it's over.
 priv fn Bench.leave_open(b: Bench) needs { Api, Hands, std.test.Asserts } fails { Failure } {
-    let s = SessionLog.open(b.d, b.session)?
+    let s = ThreadLog.open(b.d, b.thread)?
     s.add(b.d, .User, note_frame("Go", 1))
     s.add(b.d, .System, "{\"type\":\"done\",\"status\":\"completed\",\"at\":2}")
     s.add(b.d, .System, "{\"type\":\"approval_request\",\"id\":\"0:p1\",\"tool\":\"Bash\",\"kind\":\"command\",\"title\":\"Run a command\",\"command\":\"make\",\"detail\":{},\"at\":3}")
     s.add(b.d, .System, "{\"type\":\"approval_answer\",\"id\":\"0:p1\",\"allow\":true,\"text\":\"Allowed\",\"at\":4}")
     s.keep(b.d)?
-    assert flush_now(b.d, b.session)? && status_of(b.session)? == "running" && !SessionLog.open(b.d, b.session)?.is_running
+    assert flush_now(b.d, b.thread)? && status_of(b.thread)? == "running" && !ThreadLog.open(b.d, b.thread)?.is_running
 }
 
-test "Stop and a new start each free a session that runs nowhere" {
-    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+test "Stop and a new start each free a thread that runs nowhere" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.server.IconSite.None, one.core.crypto.Sodium } {
         one.core.crypto.init()?
         let tmp = std.r#test.TempDir.with_prefix("one-cli")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_server(tmp.path())?
         defer one.core.server.AppServer.close(move app)
         provide { one.core.server.Services(move app.share_core()) } {
-            provide { one.core.server.Routes(move app.share_core(), move app.share_plugins()) } {
+            provide { one.core.server.Routes(move app.share_core()) } {
                 provide { LocalApi(std.sys.Fs.read_text("${tmp.path()}/data/owner.token")?.trim()), std.sys.Stdio.Capture } {
                     let b = bench(tmp.path(), HELPER_ASKS_CLAUDE, "")?
-                    let c = match b.d.connect("http://127.0.0.1:8780", "Box")? { .Online { connection, open_sessions } => { assert open_sessions.is_empty(); connection }, _ => fail Failure { message: "not online" } }
+                    let c = match b.d.connect("http://127.0.0.1:8780", "Box")? { .Online { connection, open_threads } => { assert open_threads.is_empty(); connection }, _ => fail Failure { message: "not online" } }
                     b.d.shell_user = text_at(get("/api/auth/me")?, "id")
                     let w = Work.new()
                     defer Work.stop(move w)
-                    let stop = "{\"action\":\"session.stop\",\"id\":${quoted(b.session)}}"
+                    let stop = "{\"action\":\"thread.stop\",\"id\":${quoted(b.thread)}}"
                     b.leave_open()?
                     let _ = post("/api/shell/action", stop)?
                     assert poll(mut b.d, mut w, c) is .Ok(_)
-                    assert flush_now(b.d, b.session)? && status_of(b.session)? == "idle" && shown(b.session)?.ends_with("system: Stopped")
+                    assert flush_now(b.d, b.thread)? && status_of(b.thread)? == "idle" && shown(b.thread)?.ends_with("system: Stopped")
 
                     // An idle one stays as it is.
-                    let before = SessionLog.open(b.d, b.session)?.chain.next_seq
+                    let before = ThreadLog.open(b.d, b.thread)?.chain.next_seq
                     let _ = post("/api/shell/action", stop)?
                     assert poll(mut b.d, mut w, c) is .Ok(_)
-                    assert SessionLog.open(b.d, b.session)?.chain.next_seq == before
+                    assert ThreadLog.open(b.d, b.thread)?.chain.next_seq == before
 
                     // A prompt that hasn't started doesn't run any more.
-                    let s = SessionLog.open(b.d, b.session)?
+                    let s = ThreadLog.open(b.d, b.thread)?
                     s.waiting = [Prompt { driver: "claude-code", text: "Later" }]
                     s.keep(b.d)?
-                    let _ = w.run(b.d, .SessionInterrupt { session_id: b.session.clone() })?
-                    let dropped = SessionLog.open(b.d, b.session)?
-                    assert dropped.waiting.is_empty() && last_frame(dropped).contains("Stopped") && flush_now(b.d, b.session)?
+                    let _ = w.run(b.d, .ThreadInterrupt { thread_id: b.thread.clone() })?
+                    let dropped = ThreadLog.open(b.d, b.thread)?
+                    assert dropped.waiting.is_empty() && last_frame(dropped).contains("Stopped") && flush_now(b.d, b.thread)?
 
                     // The next start hears about it from the server, also without this device's own file.
                     for has_file in [true, false] {
                         b.leave_open()?
-                        if !has_file { std.sys.Fs.remove("${b.d.dir}/sessions/${b.session}.json")? }
-                        recover_sessions(b.d)?
-                        let left = match b.d.connect("http://127.0.0.1:8780", "Box")? { .Online { open_sessions, .. } => open_sessions.clone(), _ => [] }
-                        assert left == [b.session.clone()]
+                        if !has_file { std.sys.Fs.remove("${b.d.dir}/threads/${b.thread}.json")? }
+                        recover_threads(b.d)?
+                        let left = match b.d.connect("http://127.0.0.1:8780", "Box")? { .Online { open_threads, .. } => open_threads.clone(), _ => [] }
+                        assert left == [b.thread.clone()]
                         w.close_left_open(b.d, left)
                         // Doing it twice adds nothing.
                         w.close_left_open(b.d, left)
-                        assert SessionLog.open(b.d, b.session)?.unsent.len() == 1 && flush_now(b.d, b.session)? && !is_open_there(b.session)
+                        assert ThreadLog.open(b.d, b.thread)?.unsent.len() == 1 && flush_now(b.d, b.thread)? && !is_open_there(b.thread)
                     }
                 }
             }
@@ -569,25 +569,25 @@ echo '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_
 priv fn Bench.asks(b: Bench, mut w: Work, approved: bool, always: bool) needs { Api, Hands, std.test.Asserts } fails { Failure } {
     b.ask(mut w, "Go")?
     let asked = b.until(mut w, { s => last_frame(s).contains("approval_request") })?
-    let _ = w.approve(b.d, b.session, text_at(parse_json(last_frame(asked), "frame")?, "id"), approved, always)?
+    let _ = w.approve(b.d, b.thread, text_at(parse_json(last_frame(asked), "frame")?, "id"), approved, always)?
     let _ = b.until(mut w, { s => !s.is_running })?
-    assert w.turn_of(b.session) is .None
+    assert w.turn_of(b.thread) is .None
 }
 
-test "a tool that is always allowed stays so in its session, until Stop, another mode or a restart" {
-    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+test "a tool that is always allowed stays so in its thread, until Stop, another mode or a restart" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.server.IconSite.None, one.core.crypto.Sodium } {
         one.core.crypto.init()?
         let tmp = std.r#test.TempDir.with_prefix("one-cli")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_server(tmp.path())?
         defer one.core.server.AppServer.close(move app)
         provide { one.core.server.Services(move app.share_core()) } {
-            provide { one.core.server.Routes(move app.share_core(), move app.share_plugins()) } {
+            provide { one.core.server.Routes(move app.share_core()) } {
                 provide { LocalApi(std.sys.Fs.read_text("${tmp.path()}/data/owner.token")?.trim()), std.sys.Stdio.Capture } {
                     let b = bench(tmp.path(), CAREFUL_CLAUDE, "options = { mode = \"approval-required\" }\n")?
                     let settings = "driver = \"claude-code\"\ndevice = \"${b.d.trust.device_id}\"\ncwd = \"${b.root}/project\"\n"
-                    let made = post("/api/things", "{\"workspace\":${quoted(own_workspace(get("/api/shell/snapshot")?)?)},\"type\":\"session\",\"name\":\"Other\",\"toml\":${quoted(settings)}}")?
-                    let other = Bench { d: b.d.clone(), session: text_at(made, "id"), root: b.root.clone() }
+                    let made = post("/api/things", "{\"workspace\":${quoted(own_workspace(get("/api/shell/snapshot")?)?)},\"type\":\"thread\",\"name\":\"Other\",\"toml\":${quoted(settings)}}")?
+                    let other = Bench { d: b.d.clone(), thread: text_at(made, "id"), root: b.root.clone() }
                     let w = Work.new()
                     defer Work.stop(move w)
 
@@ -597,14 +597,14 @@ test "a tool that is always allowed stays so in its session, until Stop, another
                     let second = b.until(mut w, { s => !s.is_running })?
                     assert std.json.encode(second).split("approval_request").len() == 2
                     assert std.sys.Fs.read_text("${b.root}/project/runs")? == "ran\nran\n"
-                    // Another session still asks, and a plain yes there is for once.
+                    // Another thread still asks, and a plain yes there is for once.
                     other.asks(mut w, true, false)?
                     other.asks(mut w, false, false)?
 
                     // Stop counts between turns too.
-                    let _ = w.run(b.d, .SessionInterrupt { session_id: b.session.clone() })?
+                    let _ = w.run(b.d, .ThreadInterrupt { thread_id: b.thread.clone() })?
                     b.asks(mut w, true, true)?
-                    assert Api.send(.Patch, "/api/things/${b.session}", "{\"toml\":${quoted("${settings}options = { mode = \"default\" }\n")}}")?.is_ok()
+                    assert Api.send(.Patch, "/api/things/${b.thread}", "{\"toml\":${quoted("${settings}options = { mode = \"default\" }\n")}}")?.is_ok()
                     b.asks(mut w, true, true)?
                     // A restart starts with a new `Work`.
                     let next = Work.new()

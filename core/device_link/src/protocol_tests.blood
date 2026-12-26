@@ -86,7 +86,7 @@ test "a server can't forge, change, reorder or drop transcript frames" {
     assert read_transcript([edited.clone()]) == .Some(.BadSignature)
     assert read_transcript([SignedTranscriptFrame { role: .User, ..good[0].clone() }]) == .Some(.BadSignature)
 
-    assert read_transcript([SignedTranscriptFrame { session_id: "s2", ..good[0].clone() }]) == .Some(.WrongSession)
+    assert read_transcript([SignedTranscriptFrame { thread_id: "s2", ..good[0].clone() }]) == .Some(.WrongThread)
     assert read_transcript([SignedTranscriptFrame { device_id: "phone", ..good[0].clone() }]) == .Some(.WrongDevice)
 }
 
@@ -139,11 +139,11 @@ test "a late close of an old connection doesn't take a device offline" {
 }
 
 test "whoever may start a turn may stop one and answer its questions" {
-    let stop: DeviceCommand = .SessionInterrupt { session_id: "s1" }
-    let start: DeviceCommand = .SessionTurn { session_id: "s1", driver: "codex", prompt: "hi" }
-    assert stop.scope() == CommandScope { service: "session", method: "turn" }
+    let stop: DeviceCommand = .ThreadInterrupt { thread_id: "s1" }
+    let start: DeviceCommand = .ThreadTurn { thread_id: "s1", driver: "codex", prompt: "hi" }
+    assert stop.scope() == CommandScope { service: "thread", method: "turn" }
     assert stop.scope() == start.scope()
-    let answer: DeviceCommand = .SessionAnswer { session_id: "s1", request_id: "0:r", answers_json: "{\"Which?\":\"A\"}" }
+    let answer: DeviceCommand = .ThreadAnswer { thread_id: "s1", request_id: "0:r", answers_json: "{\"Which?\":\"A\"}" }
     assert answer.scope() == start.scope()
-    assert std.json.encode(answer) == r#"{"SessionAnswer":{"session_id":"s1","request_id":"0:r","answers_json":"{\"Which?\":\"A\"}"}}"#
+    assert std.json.encode(answer) == r#"{"ThreadAnswer":{"thread_id":"s1","request_id":"0:r","answers_json":"{\"Which?\":\"A\"}"}}"#
 }

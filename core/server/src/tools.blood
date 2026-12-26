@@ -56,7 +56,7 @@ priv const CORE_TOOLS: [CoreTool; 10] = [
     CoreTool {
         name: "secret_request",
         description: "Ask the person to type in a key or password. You never see it. `allow` lists the only places it may be sent. Connect the new Thing to whatever will use it.",
-        properties: "\"session_id\":{\"type\":\"string\"},\"label\":{\"type\":\"string\"},\"allow\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"host\":{\"type\":\"string\"},\"path\":{\"type\":\"string\"}},\"required\":[\"host\"]}}",
+        properties: "\"thread_id\":{\"type\":\"string\"},\"label\":{\"type\":\"string\"},\"allow\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"host\":{\"type\":\"string\"},\"path\":{\"type\":\"string\"}},\"required\":[\"host\"]}}",
         needed: "\"label\",\"allow\"",
     },
 ]
@@ -147,12 +147,12 @@ pub fn Core.may(c: Core, type_id: str, role: one.core.world.Role, permission: st
 /// Runs one tool for `caller` and answers with its JSON.
 ///
 /// `thing_id` is the Thing it acts on. A tool that isn't tied to one takes the workspace it's called
-/// from. An agent can leave it out to mean its own session.
+/// from. An agent can leave it out to mean its own thread.
 priv fn call_tool(app: AppServer, caller: one.core.world.Caller, name: str, thing_id: str, input: std.json.Value) -> str needs { Hosted } fails { Fault } {
     for t in CORE_TOOLS {
         if t.name == name { return app.with_core(|mut c: Core| -> str { c.answer_core_tool(caller, name, thing_id, input)? })? }
     }
-    let on = if thing_id == "" && caller is .Agent { session_id, .. } { session_id.clone() } else { thing_id.clone() }
+    let on = if thing_id == "" && caller is .Agent { thread_id, .. } { thread_id.clone() } else { thing_id.clone() }
     let spec = app.with_core(|mut c: Core| -> Option<one.core.plugin_host.ToolSpec> { c.memory.loaded.registry.tool(name) })
     let .Some(tool) = spec else {
         for t in catalog(app, caller)? {
@@ -189,7 +189,7 @@ priv fn call_thing(app: AppServer, caller: one.core.world.Caller, id: str, name:
         deliver_soon(app)
         return "{\"sent\":true}"
     }
-    let call_input = if name == "handoff" {
+    let call_input = if name == "thread_handoff" {
         let wanted = text_or(input, "device", "")
         if !wanted.is_empty() && caller is .User { user_id } {
             let resolved = app.with_core(|mut c: Core| -> str {
@@ -274,8 +274,8 @@ pub fn Core.answer_core_tool(mut c: Core, caller: one.core.world.Caller, name: s
             "{\"ok\":true}"
         },
         "secret_request" => {
-            let session = if caller is .Agent { session_id, .. } { session_id.clone() } else { text_or(input, "session_id", thing_id) }
-            c.request_secret(caller, session, need_text(input, "label")?, allow_rules_in(input, "allow")?)?
+            let thread = if caller is .Agent { thread_id, .. } { thread_id.clone() } else { text_or(input, "thread_id", thing_id) }
+            c.request_secret(caller, thread, need_text(input, "label")?, allow_rules_in(input, "allow")?)?
         },
         _ => fail not_found("there is no tool '${name}'"),
     }

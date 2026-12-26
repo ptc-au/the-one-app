@@ -10,7 +10,7 @@ pub struct Thing { id: str, workspace: str, kind: str, name: str, url: str, toml
 pub struct Device { id: str, name: str, os: str, online: bool, fingerprint: str }
 pub struct Grant { id: str, device: str, subject: str, scope: str, status: str }
 pub struct Helper { name: str, driver: str, status: str }
-/// A secret a session asked for. The value never comes back here.
+/// A secret a thread asked for. The value never comes back here.
 pub struct Ask { id: str, label: str, allow: str }
 pub struct FileChange { path: str, added: u64, removed: u64, diff: str }
 @derive(Copy, Eq, Show) pub enum ToolState { Unknown, Running, Ok, Failed, Denied, Stopped }
@@ -26,7 +26,7 @@ pub struct Question { text: str, header: str, options: Vec<Suggestion>, many: bo
 pub struct Inquiry { id: str, questions: Vec<Question> }
 /// A message that waits for its turn. `note` says why, when it isn't only for the turn before it.
 pub struct Queued { id: str, text: str, at: i64, note: str }
-pub struct Session {
+pub struct Thread {
     id: str, workspace: str, title: str, driver: str, device: str, cwd: str, model: str, effort: str, mode: str
     status: str, updated_at: i64, turn_started_at: i64, error: str, has_earlier: bool
     live_text: str, live_thinking: str
@@ -40,8 +40,9 @@ pub struct Model { id: str, title: str, efforts: Vec<str> }
 pub struct Agent { device: str, driver: str, title: str, ready: bool, problem: str, modes: Vec<str>, models: Vec<Model>, usual: str }
 /// Someone with a role in a workspace. An `inherited` role comes from a workspace above it.
 pub struct Member { workspace: str, name: str, role: str, inherited: bool }
-/// A session that can be brought back.
-pub struct Archived { id: str, workspace: str, title: str }
+/// A thread or a Thing that can be brought back. `kind` is "thread" for the first, which has a `driver`.
+pub struct Archived { id: str, workspace: str, title: str, kind: str, driver: str = "", at: i64 = 0 }
+pub const THREAD_KIND: str = "thread"
 pub struct Widget { id: str, workspace: str, title: str, layout: std.json.Value }
 
 pub struct World {
@@ -51,7 +52,7 @@ pub struct World {
     members: Vec<Member> = []
     devices: Vec<Device> = []
     grants: Vec<Grant> = []
-    sessions: Vec<Session> = []
+    threads: Vec<Thread> = []
     archived: Vec<Archived> = []
     widgets: Vec<Widget> = []
     catalog: Vec<Agent> = []
@@ -95,6 +96,14 @@ pub fn each<T>(v: std.json.Value, key: str, read: |std.json.Value| -> T) -> Vec<
 
 pub fn World.read(v: std.json.Value) -> World fails { Failure } {
     if v.get_first_view("workspaces") is .None { fail Failure { message: "The server sent no workspaces" } }
+    let archived = each(v, "archived_threads", |r| Archived {
+        id: text_at(r, "id"), workspace: text_at(r, "workspace"), title: text_at(r, "title"), kind: THREAD_KIND.clone(), driver: text_at(r, "driver"), at: number_at(r, "updated_at") ?? 0
+    })
+    for x in each(v, "archived_things", |r| Archived {
+        id: text_at(r, "id"), workspace: text_at(r, "workspace_id"), title: text_at(r, "title"), kind: text_at(r, "type_id"), at: number_at(r, "archived_at") ?? 0
+    }) { archived.push(x.clone()) }
+    // The last archived first, whichever it is.
+    archived.sort_by(|a, b| b.at.cmp(a.at))
     World {
         user: match v.get_first_view("user") { .Some(u) => text_at(u, "name"), .None => "" }
         workspaces: each(v, "workspaces", |r| Workspace {
@@ -112,8 +121,8 @@ pub fn World.read(v: std.json.Value) -> World fails { Failure } {
         grants: each(v, "grants", |r| Grant {
             id: text_at(r, "id"), device: text_at(r, "device"), subject: text_at(r, "subject"), scope: text_at(r, "scope"), status: text_at(r, "status")
         })
-        sessions: each(v, "sessions", |r| read_session(r))
-        archived: each(v, "archived_sessions", |r| Archived { id: text_at(r, "id"), workspace: text_at(r, "workspace"), title: text_at(r, "title") })
+        threads: each(v, "threads", |r| read_thread(r))
+        archived
         widgets: each(v, "widgets", |r| Widget {
             id: text_at(r, "id"), workspace: text_at(r, "workspace"), title: text_at(r, "title")
             layout: match r.get_first_view("layout") { .Some(l) => l.to_owned(), .None => std.json.Value.Null }
@@ -139,13 +148,13 @@ fn texts_in(v: std.json.Value) -> Vec<str> {
 const OLD_PLAN: str = "plan"
 pub fn mode_of(mode: str) -> str { if mode == OLD_PLAN { "approval-required" } else { mode.clone() } }
 
-fn read_session(r: std.json.Value) -> Session {
+fn read_thread(r: std.json.Value) -> Thread {
     let live = r.get_first_view("live")
     let messages: Vec<Message> = []
     if r.get_first_view("messages") is .Some(rows) {
         for i in 0..rows.len() { if rows.at_view(i) is .Some(m) { messages.push(read_message(m, i)) } }
     }
-    Session {
+    Thread {
         id: text_at(r, "id"), workspace: text_at(r, "workspace"), title: text_at(r, "title"), driver: text_at(r, "driver")
         device: text_at(r, "device"), cwd: text_at(r, "cwd"), model: text_at(r, "model"), effort: text_at(r, "effort"), mode: mode_of(text_at(r, "mode"))
         status: text_at(r, "status"), updated_at: number_at(r, "updated_at") ?? 0, turn_started_at: number_at(r, "turn_started_at") ?? 0
@@ -414,7 +423,7 @@ pub fn Approval.about(x: Approval) -> str { if x.edits() { x.edit() } else { x.n
 /// The end of a path.
 fn last_part(path: str) -> str { let parts = path.replace("\\", "/").split("/"); let last = parts[parts.len() - 1].clone(); if last.is_empty() { path.clone() } else { last } }
 
-/// Where the one file is that it would change, when its name alone doesn't say that: from the session's folder, or its whole path
+/// Where the one file is that it would change, when its name alone doesn't say that: from the thread's folder, or its whole path
 /// when it isn't in there, which is worth knowing before a yes.
 pub fn Approval.place(x: Approval, cwd: str) -> str {
     let files = x.files()
@@ -548,13 +557,16 @@ pub fn Thing.is_code(t: Thing) -> bool {
     if t.kind != "file" { return false }
     let mime = t.setting("mime")
     if !mime.is_empty() && mime != "text/plain" { return mime != "text/markdown" }
-    let name = (if t.path.is_empty() { t.name } else { t.path }).lower()
+    let name = t.file_name().lower()
     let steps = name.split("/")
     let parts = steps[steps.len() - 1].split(".")
     if parts.len() < 2 { return false }
     let last = parts[parts.len() - 1].clone()
     !(last == "md" || last == "markdown" || last == "txt" || last == "text")
 }
+
+/// What a file is called where it lies, which has its ending.
+pub fn Thing.file_name(t: Thing) -> str { if t.path.is_empty() { t.name.clone() } else { t.path.clone() } }
 
 /// One of the words in a Thing's settings, or empty. They can also stand in a table that is called what the Thing is.
 fn Thing.setting(t: Thing, key: str) -> str {
@@ -592,23 +604,23 @@ fn engine_name(engine: str) -> str { match engine.lower() { "sqlite" => "SQLite"
 /// The folder that a repo is in on its device, or empty.
 pub fn Thing.folder(t: Thing) -> str { if t.kind != "repo" { "" } else if t.path.is_empty() { t.setting("path") } else { t.path.clone() } }
 
-/// How many things in a session wait for a person.
-pub fn Session.waiting(s: Session) -> u64 {
+/// How many things in a thread wait for a person.
+pub fn Thread.waiting(s: Thread) -> u64 {
     let n = s.approvals.len() + s.inquiries.len() + (if s.ask is .Some(_) || s.asked_secret { 1u64 } else { 0u64 })
     if n == 0 && (s.status == "needs-approval" || s.status == "needs-input") { 1 } else { n }
 }
 /// Whether its turn is still open. One that waits for a person is: it can be stopped, and it goes on by itself.
-pub fn Session.busy(s: Session) -> bool { s.status == "running" || s.status == "queued" || s.status == "needs-approval" || s.status == "needs-input" }
+pub fn Thread.busy(s: Thread) -> bool { s.status == "running" || s.status == "queued" || s.status == "needs-approval" || s.status == "needs-input" }
 
-/// Session indexes for the list: those that need a person, those at work, then the rest. The ones that failed come after the ones
-/// that wait for an answer. The newest is first in each, and sessions without a time keep the server's order.
+/// Thread indexes for the list: those that need a person, those at work, then the rest. The ones that failed come after the ones
+/// that wait for an answer. The newest is first in each, and threads without a time keep the server's order.
 pub fn World.ranked(w: World) -> (Vec<u64>, Vec<u64>, Vec<u64>) {
     let (needs, working, rest): (Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [])
     let failed: Vec<u64> = []
-    let order = [i for i in 0..w.sessions.len()]
-    order.sort_by(|a, b| w.sessions[b].updated_at.cmp(w.sessions[a].updated_at))
+    let order = [i for i in 0..w.threads.len()]
+    order.sort_by(|a, b| w.threads[b].updated_at.cmp(w.threads[a].updated_at))
     for i in order {
-        if w.sessions[i].waiting() > 0 { needs.push(i) } else if w.sessions[i].status == "failed" { failed.push(i) } else if w.sessions[i].busy() { working.push(i) } else { rest.push(i) }
+        if w.threads[i].waiting() > 0 { needs.push(i) } else if w.threads[i].status == "failed" { failed.push(i) } else if w.threads[i].busy() { working.push(i) } else { rest.push(i) }
     }
     for i in failed { needs.push(i) }
     (needs, working, rest)
@@ -671,8 +683,8 @@ pub fn World.thing_ix(w: World, id: str) -> Option<u64> {
     for i in 0..w.things.len() { if w.things[i].id == id { return .Some(i) } }
     .None
 }
-pub fn World.session_ix(w: World, id: str) -> Option<u64> {
-    for i in 0..w.sessions.len() { if w.sessions[i].id == id { return .Some(i) } }
+pub fn World.thread_ix(w: World, id: str) -> Option<u64> {
+    for i in 0..w.threads.len() { if w.threads[i].id == id { return .Some(i) } }
     .None
 }
 pub fn World.device_ix(w: World, id: str) -> Option<u64> {

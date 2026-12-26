@@ -1,20 +1,20 @@
 namespace one.core.server
 
-// Making, renaming, deleting and restoring workspaces, Things and sessions from the Shell, and what a new user sees.
+// Making, renaming, deleting and restoring workspaces, Things and threads from the Shell, and what a new user sees.
 
 priv fn snap(token: str) -> std.json.Value needs { http.App } { get("/api/shell/snapshot", token).json }
 
 priv fn seen_in(token: str, list: str, id: str) -> bool needs { http.App } { id_of(find(snap(token), list, "id", id)) == id }
 
 test "the Shell makes, renames, deletes and restores workspaces" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
         defer AppServer.close(move app)
         let owner = owner_token(tmp.path())?
         provide { Services(move app.core.share()) } {
-            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+            provide { Routes(move app.core.share()) } {
                 let before = snap(owner)
                 let ptc = id_of(find(before, "workspaces", "name", "ptc"))
                 let root = app.with_core(|mut c: Core| -> str { c.store.list_workspaces()?[0].id.clone() })?
@@ -47,8 +47,8 @@ test "the Shell makes, renames, deletes and restores workspaces" {
                     assert act(lee, action, secret, "\"name\":\"x\"").status == 404
                 }
 
-                // A session and a Thing aren't workspaces, and the top one stays.
-                let chat = id_of(act(owner, "session.new", events, "").json)
+                // A thread and a Thing aren't workspaces, and the top one stays.
+                let chat = id_of(act(owner, "thread.new", events, "").json)
                 let link = id_of(act(owner, "thing.new", events, "\"type\":\"link\",\"name\":\"Site\",\"config\":{\"url\":\"https://example.com\"}").json)
                 for id in [chat.clone(), link.clone()] {
                     for action in ["workspace.new", "workspace.rename", "workspace.delete"] { assert act(owner, action, id, "\"name\":\"x\"").status == 400 }
@@ -58,35 +58,35 @@ test "the Shell makes, renames, deletes and restores workspaces" {
 
                 // Nothing goes away under an agent at work.
                 let mac = start_device(owner, "Mac")?
-                let busy = id_of(act(owner, "session.new", events, "\"device\":${quoted(mac.id)}").json)
+                let busy = id_of(act(owner, "thread.new", events, "\"device\":${quoted(mac.id)}").json)
                 let chain = one.core.device_link.TranscriptChain.new(busy, mac.id)
                 add_frames(owner, mac.key, mut chain, [(.User, "{\"text\":\"Go\",\"at\":1}")])
                 assert act(owner, "workspace.delete", events, "").status == 409
                 add_frames(owner, mac.key, mut chain, [(.System, "{\"type\":\"done\",\"status\":\"completed\",\"at\":2}")])
 
                 assert act(owner, "workspace.delete", events, "").status == 200
-                for (list, id) in [("workspaces", events.clone()), ("workspaces", secret.clone()), ("sessions", chat.clone()), ("things", link.clone())] { assert !seen_in(owner, list, id) }
+                for (list, id) in [("workspaces", events.clone()), ("workspaces", secret.clone()), ("threads", chat.clone()), ("things", link.clone())] { assert !seen_in(owner, list, id) }
                 assert act(owner, "workspace.delete", events, "").status == 404
                 // What went with it comes back with it, and not alone.
-                assert !seen_in(owner, "archived_sessions", chat)
+                assert !seen_in(owner, "archived_threads", chat)
                 assert act(owner, "thing.restore", link, "").status == 409
                 assert act(lee, "thing.restore", events, "").status == 403
                 assert act(owner, "thing.restore", events, "").status == 200
-                for (list, id) in [("workspaces", events.clone()), ("workspaces", secret.clone()), ("sessions", chat.clone()), ("things", link.clone())] { assert seen_in(owner, list, id) }
+                for (list, id) in [("workspaces", events.clone()), ("workspaces", secret.clone()), ("threads", chat.clone()), ("things", link.clone())] { assert seen_in(owner, list, id) }
             }
         }
     }
 }
 
 test "the Shell makes, deletes and restores Things of every kind" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
         defer AppServer.close(move app)
         let owner = owner_token(tmp.path())?
         provide { Services(move app.core.share()) } {
-            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+            provide { Routes(move app.core.share()) } {
                 let ptc = id_of(find(snap(owner), "workspaces", "name", "ptc"))
                 let lee = join(owner, ptc, "editor", "lee@example.com")
                 let vera = join(owner, ptc, "viewer", "vera@example.com")
@@ -135,40 +135,40 @@ test "the Shell makes, deletes and restores Things of every kind" {
     }
 }
 
-test "an archived session can be found and brought back" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+test "an archived thread can be found and brought back" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
         defer AppServer.close(move app)
         let owner = owner_token(tmp.path())?
         provide { Services(move app.core.share()) } {
-            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+            provide { Routes(move app.core.share()) } {
                 let ptc = id_of(find(snap(owner), "workspaces", "name", "ptc"))
                 let sam = join(owner, ptc, "editor", "sam@example.com")
-                assert list_in(snap(owner), "archived_sessions").is_empty()
-                let chat = id_of(act(owner, "session.new", ptc, "\"title\":\"Fix login\"").json)
-                let driver = text_or(session_in(owner, chat), "driver", "")
+                assert list_in(snap(owner), "archived_threads").is_empty()
+                let chat = id_of(act(owner, "thread.new", ptc, "\"title\":\"Fix login\"").json)
+                let driver = text_or(thread_in(owner, chat), "driver", "")
                 assert !driver.is_empty()
                 // Its settings are in a Thing inside it, which can't go on its own.
                 let settings = app.with_core(|mut c: Core| -> str { c.store.get_workspace(chat)?.opens_with ?? "" })?
                 assert act(owner, "thing.delete", settings, "").status == 400
                 assert act(owner, "thing.delete", chat, "").status == 400
 
-                assert act(owner, "session.archive", chat, "").status == 200
-                assert !seen_in(owner, "sessions", chat)
-                let old = find(snap(owner), "archived_sessions", "id", chat)
+                assert act(owner, "thread.archive", chat, "").status == 200
+                assert !seen_in(owner, "threads", chat)
+                let old = find(snap(owner), "archived_threads", "id", chat)
                 assert text_at(old, "title") == .Some("Fix login") && text_at(old, "workspace") == .Some(ptc.clone()) && text_at(old, "driver") == .Some(driver)
                 assert (int_at(old, "updated_at") ?? 0) > now_ms() - 60_000
                 // Only those who may bring it back see it.
-                assert !seen_in(sam, "archived_sessions", chat)
-                assert act(sam, "session.unarchive", chat, "").status == 403
+                assert !seen_in(sam, "archived_threads", chat)
+                assert act(sam, "thread.unarchive", chat, "").status == 403
 
-                assert act(owner, "session.unarchive", chat, "").status == 200
-                assert text_at(session_in(owner, chat), "title") == .Some("Fix login")
-                assert list_in(snap(owner), "archived_sessions").is_empty()
-                assert act(owner, "session.unarchive", chat, "").status == 200
-                assert act(owner, "session.send", chat, "\"text\":\"Hi again\"").status == 200
+                assert act(owner, "thread.unarchive", chat, "").status == 200
+                assert text_at(thread_in(owner, chat), "title") == .Some("Fix login")
+                assert list_in(snap(owner), "archived_threads").is_empty()
+                assert act(owner, "thread.unarchive", chat, "").status == 200
+                assert act(owner, "thread.send", chat, "\"text\":\"Hi again\"").status == 200
             }
         }
     }
@@ -180,14 +180,14 @@ priv fn hint_at(token: str, host: str) -> str needs { http.App } {
 }
 
 test "the snapshot says how to connect the first device" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_test_server(tmp.path())?
         defer AppServer.close(move app)
         let owner = owner_token(tmp.path())?
         provide { Services(move app.core.share()) } {
-            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+            provide { Routes(move app.core.share()) } {
                 assert hint_at(owner, "localhost:8780") == "one device --server http://localhost:8780"
                 assert hint_at(owner, "127.0.0.1:8780") == "one device --server http://127.0.0.1:8780"
                 // Only the owner this server started with has a token on its computer.
@@ -214,14 +214,14 @@ priv fn expired_token(app: AppServer, user_id: str) -> str needs { Base } fails 
 }
 
 test "signing in clears out the sign-ins that ran out" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_test_server(tmp.path())?
         defer AppServer.close(move app)
         let owner = owner_token(tmp.path())?
         provide { Services(move app.core.share()) } {
-            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+            provide { Routes(move app.core.share()) } {
                 let before = snap(owner)
                 let family = id_of(find(before, "workspaces", "name", "family"))
                 let chat = id_of(post("/api/things", owner, "{\"workspace\":${quoted(family)},\"type\":\"chat\",\"name\":\"x\"}").json)
@@ -231,7 +231,7 @@ test "signing in clears out the sign-ins that ran out" {
                 let sam = join(owner, family, "member", "sam@example.com")
                 assert app.with_core(|mut c: Core| -> i64 { c.store.delete_expired_auth_sessions()? })? == 0
                 let _ = expired_token(app, me)?
-                let agent = text_or(post("/api/auth/agent", owner, "{\"session_id\":${quoted(chat)}}").json, "token", "")
+                let agent = text_or(post("/api/auth/agent", owner, "{\"thread_id\":${quoted(chat)}}").json, "token", "")
                 assert app.with_core(|mut c: Core| -> i64 { c.store.delete_expired_auth_sessions()? })? == 0
                 for token in [owner.clone(), sam, agent] { assert get("/api/auth/me", token).status == 200 }
             }
@@ -240,14 +240,14 @@ test "signing in clears out the sign-ins that ran out" {
 }
 
 test "a device whose connection is over is told so" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_test_server(tmp.path())?
         defer AppServer.close(move app)
         let owner = owner_token(tmp.path())?
         provide { Services(move app.core.share()) } {
-            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+            provide { Routes(move app.core.share()) } {
                 let mac = start_device(owner, "Mac")?
                 let polled = "/relay/poll/${mac.id}?connection="
                 assert get("${polled}${mac.line}", owner).status == 200
@@ -313,29 +313,29 @@ test "the host sends a secret exactly where url_allowed says it may go" {
 }
 
 test "an archived Thing shows to whoever could bring it back" {
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_real_server(tmp.path())?
         defer AppServer.close(move app)
         let owner = owner_token(tmp.path())?
         provide { Services(move app.core.share()) } {
-            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+            provide { Routes(move app.core.share()) } {
                 let ptc = id_of(find(snap(owner), "workspaces", "name", "ptc"))
                 let place = id_of(act(owner, "workspace.new", ptc, "\"name\":\"Trips\"").json)
                 let (sam, lee) = (join(owner, ptc, "editor", "sam@example.com"), join(owner, ptc, "viewer", "lee@example.com"))
                 assert list_in(snap(owner), "archived_things").is_empty()
                 let link = make(owner, place, "link", "Flights", "url = \"https://example.com/a\"\n")
                 let skill = make(owner, place, "agent-skill", "tidy", "")
-                let chat = id_of(act(owner, "session.new", place, "").json)
+                let chat = id_of(act(owner, "thread.new", place, "").json)
                 for id in [link.clone(), skill.clone()] { assert act(owner, "thing.delete", id, "").status == 200 }
-                assert act(owner, "session.archive", chat, "").status == 200
+                assert act(owner, "thread.archive", chat, "").status == 200
 
                 let old = find(snap(owner), "archived_things", "id", link)
                 assert text_at(old, "title") == .Some("Flights") && text_at(old, "type_id") == .Some("link") && text_at(old, "workspace_id") == .Some(place.clone())
                 assert (int_at(old, "archived_at") ?? 0) > now_ms() - 60_000 && members(old).len() == 5
-                // Its settings, and the session itself, are in the other list.
-                assert list_in(snap(owner), "archived_things").len() == 2 && seen_in(owner, "archived_sessions", chat)
+                // Its settings, and the thread itself, are in the other list.
+                assert list_in(snap(owner), "archived_things").len() == 2 && seen_in(owner, "archived_threads", chat)
 
                 // Each sees what `thing.restore` would take from them.
                 assert seen_in(sam, "archived_things", link) && !seen_in(sam, "archived_things", skill) && act(sam, "thing.restore", skill, "").status == 403
@@ -362,7 +362,7 @@ test "a new network starts with a workspace named after its owner, and nobody el
     for (name, own) in [
         ("sam", "Sam"), ("andre", "Andre"), ("sam.smith", "Sam"), ("Lee Ann Park", "Lee"), ("jo+one", "Jo"), ("7up", "7up"), ("Émile", "Émile"), ("", "Personal"), (" . ", "Personal"),
     ] { assert own_workspace_name(name) == own }
-    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = AppServer.open(ServerConfig {
@@ -372,17 +372,17 @@ test "a new network starts with a workspace named after its owner, and nobody el
         app.start()?
         let owner = owner_token(tmp.path())?
         provide { Services(move app.core.share()) } {
-            provide { Routes(move app.core.share(), move app.plugins.share()) } {
+            provide { Routes(move app.core.share()) } {
                 let first = snap(owner)
                 let names = [text_or(w, "name", "") for w in list_in(first, "workspaces")]
                 assert names == ["Home", "Sam"]
                 assert bool_at(find(first, "workspaces", "name", "Sam"), "private") == .Some(true)
-                let chat = list_in(first, "sessions")[0].clone()
+                let chat = list_in(first, "threads")[0].clone()
                 assert text_at(chat, "device") == .Some(STARTER_DEVICE.clone())
                 // It moves to the first real computer.
                 let laptop = enroll_test_device(owner, "Laptop", one.core.crypto.sign_keypair())
                 assert act(owner, "grant.approve", laptop, "").status == 200
-                assert text_at(session_in(owner, id_of(chat)), "device") == .Some(laptop.clone())
+                assert text_at(thread_in(owner, id_of(chat)), "device") == .Some(laptop.clone())
             }
         }
     }

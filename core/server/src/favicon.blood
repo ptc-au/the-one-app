@@ -1,0 +1,239 @@
+namespace one.core.server
+
+// The icon of the website a Thing points to. Only a Thing's own `url` can be asked for, by whoever can read the Thing,
+// so nobody can use the server to look around its network.
+
+priv const MAX_ICON: u64 = 65_536
+priv const MAX_ICON_PAGE: u64 = 32_768
+priv const MAX_ICON_HOPS: u64 = 3
+priv const MAX_ICONS: u64 = 256
+priv const ICON_WAIT_MS: u64 = 2000
+/// How long all requests for one icon may take together.
+priv const ICON_TOTAL_MS: i64 = 6000
+priv const ICON_FOUND_MS: i64 = 86_400_000
+priv const ICON_MISSED_MS: i64 = 600_000
+
+/// A website said no, or it may not be asked.
+priv struct NoSite {}
+
+priv struct SiteAnswer { status: u16, location: str, body: Vec<u8> }
+
+priv struct IconImage { mime: str, bytes: Vec<u8> }
+
+/// An icon, or `.None` for a website that has none, and until when to believe that.
+priv struct CachedIcon { image: Option<IconImage>, until_ms: i64 }
+
+/// How the server asks websites for their icons.
+pub shareable service IconSite {
+    /// One request, without following redirects. It gives the first `most` bytes of the answer. Only with `is_own` can it
+    /// go to a private address.
+    fn get(url: str, is_own: bool, most: u64) -> SiteAnswer fails { NoSite };
+}
+
+pub layer IconSite.None: IconSite {
+    fn get(_url: str, _is_own: bool, _most: u64) -> SiteAnswer fails { NoSite } { fail NoSite {} }
+}
+
+/// The policies of the clients under `IconSite.Live` and `IconSite.Own`. Both check the addresses they connect to, so
+/// with the first a name that leads to a private address is refused as well.
+pub const PUBLIC_ICONS: http.ClientReactorConfig = http.ClientReactorConfig { allow_http: true, max_idle_per_host: 0 }
+pub const OWN_ICONS: http.ClientReactorConfig = http.ClientReactorConfig { allow_http: true, allow_private_ips: true, max_idle_per_host: 0 }
+
+/// For this server's own pages. Its client has `OWN_ICONS`.
+pub layer IconSite.Own: IconSite needs { http.Client } {
+    fn get(url: str, is_own: bool, most: u64) -> SiteAnswer fails { NoSite } {
+        if !is_own { fail NoSite {} }
+        first_bytes(url, most)?
+    }
+}
+
+/// For all other websites. Its client has `PUBLIC_ICONS`, and `IconSite.Own` goes around it.
+pub layer IconSite.Live: IconSite needs { http.Client, IconSite } {
+    fn get(url: str, is_own: bool, most: u64) -> SiteAnswer fails { NoSite } {
+        if is_own { IconSite.get(url, is_own, most)? } else { first_bytes(url, most)? }
+    }
+}
+
+priv fn first_bytes(url: str, most: u64) -> SiteAnswer needs { http.Client } fails { NoSite } {
+    let limits = http.ClientTimeout { connect_ms: ICON_WAIT_MS, headers_ms: ICON_WAIT_MS, total_ms: ICON_WAIT_MS, idle_ms: ICON_WAIT_MS }
+    try {
+        let (status, headers, handle) = http.Client.open(http.ClientRequest.get(url).with_timeout(limits))?.into_parts()
+        defer http.Client.close_body_quiet(move handle)
+        let body: Vec<u8> = []
+        while body.len() < most {
+            let chunk = http.Client.read_body(mut handle, most - body.len())?
+            body.push_bytes(chunk.data.view_of())
+            if chunk.done { break }
+        }
+        SiteAnswer { status, location: headers.get("Location") ?? "", body }
+    } catch { _ => fail NoSite {} }
+}
+
+/// `GET /api/shell/favicon?thing=<id>`: the icon of the website in the Thing's `url`, or a 404.
+priv fn favicon(app: AppServer, req: http.Request) -> http.Response needs { Base, IconSite } fails { Fault } {
+    let (page, is_own, cached) = app.with_core(|mut c: Core| -> (http.Url, bool, Option<CachedIcon>) {
+        let who = c.signed_in(req)?
+        let n = c.need(who.caller, query_value(req, "thing") ?? fail bad_request("'thing' must be a Thing's id"), .Viewer)?
+        let page = try { http.parse_url(text_or(n.config(), "url", ""))? } catch { http.BadUrl { .. } => fail no_icon() }
+        // What comes after the path can be somebody's key, and the icon is the same without it.
+        page.target = page.target.split("?")[0].clone()
+        (page, c.is_own_site(page), c.memory.icons.lookup(http.url_text(page)))
+    })?
+    let now = now_ms()
+    let image = if cached is .Some(there) && there.until_ms > now { there.image } else {
+        let found = find_icon(page, is_own, now + ICON_TOTAL_MS)
+        app.with_core(|mut c: Core| { c.keep_icon(http.url_text(page), found, now_ms()) })
+        found
+    }
+    let .Some(icon) = image else { fail no_icon() }
+    http.Response.bytes(200, icon.bytes).with_content_type(icon.mime)
+        .with_header("Cache-Control", "private, max-age=86400")
+        .with_header("X-Content-Type-Options", "nosniff")
+}
+
+priv fn no_icon() -> Fault { not_found("this has no website icon") }
+
+/// Whether `site` is this server. It goes by the server's own settings, because anyone can write a Host header.
+pub fn Core.is_own_site(c: Core, site: http.Url) -> bool {
+    ["http://127.0.0.1:${c.cfg.port}", "http://localhost:${c.cfg.port}", "http://${c.cfg.host}:${c.cfg.port}", c.memory.public_url.trim_matches("/")].any({ own =>
+        (try http.parse_url(own)) is .Ok(u) && http.same_origin(u, site)
+    })
+}
+
+/// Keeps what was found. When it's full, the one that would end first goes.
+pub fn Core.keep_icon(mut c: Core, url: str, image: Option<IconImage>, now: i64) {
+    c.memory.icons.retain({ (_u: str, i: CachedIcon) -> bool => i.until_ms > now })
+    if c.memory.icons.len() >= MAX_ICONS && !c.memory.icons.contains(url) {
+        let (first, until) = ("", i64.MAX)
+        for u in c.memory.icons.keys_view() {
+            if c.memory.icons.get_view(u) is .Some(i) && i.until_ms < until { first = u.clone(); until = i.until_ms }
+        }
+        let _ = c.memory.icons.remove(first)
+    }
+    c.memory.icons.insert(url.clone(), CachedIcon { image: image.clone(), until_ms: now + if image.is_some() { ICON_FOUND_MS } else { ICON_MISSED_MS } })
+}
+
+/// Looks for the icon that the page names, and then for `/favicon.ico`.
+priv fn find_icon(page: http.Url, is_own: bool, end_ms: i64) -> Option<IconImage> needs { IconSite, std.sys.Clock } {
+    let own: Option<http.Url> = if is_own { .Some(page.clone()) } else { .None }
+    let (at, places): (http.Url, Vec<http.Url>) = (page.clone(), [])
+    if (try visit(page, own, MAX_ICON_PAGE, end_ms)) is .Ok((there, body)) {
+        at = there.clone()
+        for href in icon_links(std.text.from_utf8_lossy(body)) {
+            if (try http.resolve_location(there, href)) is .Ok(u) { places.push(u) }
+        }
+    }
+    places.push(http.Url { target: "/favicon.ico", ..at.clone() })
+    for place in places {
+        // One byte more than an icon may have shows which are too big.
+        if (try visit(place, own, MAX_ICON + 1, end_ms)) is .Ok((_, body)) && body.len() <= MAX_ICON && icon_image(body) is .Some(image) { return .Some(image) }
+    }
+    .None
+}
+
+/// Gets a page or an image, and says where the redirects ended. Every step has to pass `may_visit`.
+priv fn visit(from: http.Url, own: Option<http.Url>, most: u64, end_ms: i64) -> (http.Url, Vec<u8>) needs { IconSite, std.sys.Clock } fails { NoSite } {
+    let at = from.clone()
+    for _ in 0..=MAX_ICON_HOPS {
+        let is_own = own is .Some(o) && http.same_origin(o, at)
+        if now_ms() >= end_ms || !(is_own || may_visit(at.host)) { fail NoSite {} }
+        let answer = IconSite.get(http.url_text(at), is_own, most)?
+        if answer.status == 200 { return (at, answer.body) }
+        if !http.is_redirect(answer.status) { fail NoSite {} }
+        at = http.resolve_location(at, answer.location) catch { _ => fail NoSite {} }
+    }
+    fail NoSite {}
+}
+
+/// Whether a host isn't plainly a private one. What a name leads to is checked when `IconSite` connects.
+priv fn may_visit(host: str) -> bool {
+    let name = std.text.ascii_lower_str(host.trim_matches("[").trim_matches("]").trim_matches("."))
+    !name.is_empty() && name != "localhost" && !name.ends_with(".localhost") && !http.is_private(name)
+}
+
+/// The addresses of the first icon and the first touch icon in a page's `<link>` tags. SVGs are left out, because nothing
+/// here can check or draw them.
+priv fn icon_links(html: str) -> Vec<str> {
+    let (icon, touch) = ("", "")
+    let low = std.text.ascii_lower_str(html)
+    let at: u64 = 0
+    while (try low[at..low.len()].find("<link")) is .Ok(skip) {
+        let start = at + skip + "<link".len()
+        let (attrs, end) = tag_attrs(html, start)
+        at = end
+        let (rel, href, kind) = ("", "", "")
+        for (name, value) in attrs {
+            match name { "rel" => { rel = std.text.ascii_lower_str(value) }, "href" => { href = value.trim().replace("&amp;", "&") }, "type" => { kind = std.text.ascii_lower_str(value) }, _ => {} }
+        }
+        let plain = std.text.ascii_lower_str(href.split("#")[0].split("?")[0])
+        if href.is_empty() || kind.contains("svg") || plain.ends_with(".svg") { continue }
+        let words = rel.replace("\n", " ").replace("\t", " ").split(" ")
+        if icon.is_empty() && words.any({ w => w == "icon" }) { icon = href.clone() }
+        if touch.is_empty() && words.any({ w => w == "apple-touch-icon" || w == "apple-touch-icon-precomposed" }) { touch = href.clone() }
+    }
+    [link.clone() for link in [icon, touch] if !link.is_empty()]
+}
+
+/// The attributes of the tag whose name ends at `start`, with their names in lower case, and where the tag ends.
+priv fn tag_attrs(html: str, start: u64) -> (Vec<(str, str)>, u64) {
+    let bytes = std.bytes.of_str(html)
+    let out: Vec<(str, str)> = []
+    let i = start
+    while i < bytes.len() && bytes[i] != '>' {
+        if is_blank(bytes[i]) || bytes[i] == '/' { i += 1; continue }
+        let from = i
+        while i < bytes.len() && bytes[i] != '=' && bytes[i] != '>' && !is_blank(bytes[i]) { i += 1 }
+        let name = std.text.ascii_lower_str(html[from..i].clone())
+        while i < bytes.len() && is_blank(bytes[i]) { i += 1 }
+        if i >= bytes.len() || bytes[i] != '=' { out.push((name, "")); continue }
+        i += 1
+        while i < bytes.len() && is_blank(bytes[i]) { i += 1 }
+        if i >= bytes.len() { break }
+        let quote = bytes[i]
+        let is_quoted = quote == '"' || quote == '\''
+        if is_quoted { i += 1 }
+        let value = i
+        while i < bytes.len() && (if is_quoted { bytes[i] != quote } else { bytes[i] != '>' && !is_blank(bytes[i]) }) { i += 1 }
+        out.push((name, html[value..i].clone()))
+        if is_quoted && i < bytes.len() { i += 1 }
+    }
+    (out, i)
+}
+
+priv fn is_blank(b: u8) -> bool { b == ' ' || (b >= 9 && b <= 13) }
+
+/// An image by its first bytes, whatever the website calls it. An ICO with a PNG inside becomes that PNG.
+priv fn icon_image(body: Vec<u8>) -> Option<IconImage> {
+    let mime = image_mime(body) ?? if starts_with_bytes(body, 0, [0, 0, 1, 0]) { "image/x-icon" } else { return .None }
+    if mime == "image/x-icon" && png_in_ico(body) is .Some(png) { return .Some(IconImage { mime: "image/png", bytes: png }) }
+    .Some(IconImage { mime, bytes: body.clone() })
+}
+
+priv fn image_mime(b: [u8]) -> Option<str> {
+    if is_png(b) { return .Some("image/png") }
+    if starts_with_bytes(b, 0, [0xff, 0xd8, 0xff]) { return .Some("image/jpeg") }
+    if starts_with_bytes(b, 0, std.bytes.of_str("GIF87a")) || starts_with_bytes(b, 0, std.bytes.of_str("GIF89a")) { return .Some("image/gif") }
+    if starts_with_bytes(b, 0, std.bytes.of_str("RIFF")) && starts_with_bytes(b, 8, std.bytes.of_str("WEBP")) { return .Some("image/webp") }
+    .None
+}
+
+priv fn is_png(b: [u8]) -> bool { starts_with_bytes(b, 0, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]) }
+
+priv fn starts_with_bytes(b: [u8], at: u64, want: [u8]) -> bool { b.len >= at + want.len && b[at..at + want.len] == want }
+
+/// The widest PNG in an ICO file: a 6 byte header with a count, then 16 bytes for each image with its size and place.
+priv fn png_in_ico(ico: [u8]) -> Option<Vec<u8>> {
+    if ico.len < 6 { return .None }
+    let (best, widest): (Option<Vec<u8>>, u64) = (.None, 0)
+    for i in 0..std.bytes.load_u16_le(ico, 4).to_u64() {
+        let entry = 6 + i * 16
+        if entry + 16 > ico.len { break }
+        // A width of 0 means 256.
+        let width: u64 = if ico[entry] == 0 { 256 } else { ico[entry].to_u64() }
+        let (size, from) = (std.bytes.load_u32_le(ico, entry + 8).to_u64(), std.bytes.load_u32_le(ico, entry + 12).to_u64())
+        if width <= widest || from + size > ico.len || !is_png(ico[from..from + size]) { continue }
+        widest = width
+        best = .Some(ico[from..from + size].to_vec())
+    }
+    best
+}

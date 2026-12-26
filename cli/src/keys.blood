@@ -157,11 +157,13 @@ fn set_aside(path: str) needs { std.sys.Fs } fails { Failure } {
 }
 
 /// Replaces a file in one step, with mode 0600 from the start.
-fn save<T: std.Json>(dir: str, name: str, value: T) needs { std.sys.Fs } fails { Failure } {
+fn save<T: std.Json>(dir: str, name: str, value: T) needs { std.sys.Fs } fails { Failure } { save_text(dir, name, std.json.encode<T>(value))? }
+
+fn save_text(dir: str, name: str, text: str) needs { std.sys.Fs } fails { Failure } {
     let path = std.path.join(dir, name)
     try {
         let file = std.sys.AtomicFile.create(path, 0o600u32)?
-        let wrote = try file.write_all(std.bytes.of_str(std.json.encode<T>(value)))
+        let wrote = try file.write_all(std.bytes.of_str(text))
         if wrote is .Err(e) {
             std.sys.AtomicFile.abort(move file)
             fail e.clone()

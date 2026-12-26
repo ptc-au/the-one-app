@@ -1,7 +1,7 @@
 namespace one.cli
 
-// The git repo a session works in: what changed, its files, commits, pushes and new worktrees. The server checks who asks.
-// This device checks that the repo is in a folder where sessions may work, and that a path stays inside the repo.
+// The git repo a thread works in: what changed, its files, commits, pushes and new worktrees. The server checks who asks.
+// This device checks that the repo is in a folder where threads may work, and that a path stays inside the repo.
 //
 // Git runs as this device's owner here, with their own name, sign-ins and settings. Only hooks stay off, as they do for
 // plugins. A job is one git command after the other, beside the daemon's loop like any other program.
@@ -34,7 +34,7 @@ struct RepoJob {
     /// The files to commit, or none for every change, and those of them to add first.
     picked: Vec<str> = [], to_add: Vec<str> = []
     path: str = "", message: str = "", push: bool = false, has_committed: bool = false, remote: str = "origin"
-    /// What to run git with, when that depends on what was asked, and where a session in a new worktree works.
+    /// What to run git with, when that depends on what was asked, and where a thread in a new worktree works.
     cwd: str = "", words: Vec<str> = []
 }
 
@@ -105,7 +105,7 @@ fn Work.start_repo(mut w: Work, d: Device, r: Request, to: Asker) -> Option<str>
                 std.sys.IoError { .. } => fail Failure { message: "can't use ${d.policy.worktree_dir}" },
                 e => fail host_failure(e),
             }
-            // The session works in the same folder of the repo as before.
+            // The thread works in the same folder of the repo as before.
             let real = std.path.resolve(cwd) ?? cwd.clone()
             job.step = .AddWorktree
             job.branch = branch
@@ -123,7 +123,7 @@ fn Work.start_repo(mut w: Work, d: Device, r: Request, to: Asker) -> Option<str>
 /// that only stays for what it left running.
 priv fn Work.need_no_agent_in(w: Work, root: str, even_resting: bool) needs { std.sys.Fs } fails { Failure } {
     for t in w.turns {
-        let .Some(cwd) = w.places.lookup(t.session_id) else { continue }
+        let .Some(cwd) = w.places.lookup(t.thread_id) else { continue }
         if holds(root, cwd) && (even_resting || !t.run.is_resting()) { fail Failure { message: "an agent is at work in ${root}: wait for it to finish, or stop it first" } }
     }
 }
@@ -412,22 +412,22 @@ priv fn git_problem(out: Written) -> str {
     if said.is_empty() { "git failed" } else { cut_text(said, 2000, "git said more") }
 }
 
-// --- What the Shell shows beside a session ---
+// --- What the Shell shows beside a thread ---
 
-/// Where each session that this device has a file for last worked.
+/// Where each thread that this device has a file for last worked.
 fn known_places(d: Device) -> Map<str, str> needs { std.sys.Fs } fails { Failure } {
     let out: Map<str, str> = Map.new()
-    for id in session_ids(d)? {
-        // `recover_sessions` said what's wrong with a damaged one.
-        if (try load<SessionLog>(sessions_dir(d), "${id}.json")) is .Ok(.Some(s)) && !s.cwd.is_empty() { out.insert(id.clone(), s.cwd.clone()) }
+    for id in thread_ids(d)? {
+        // `recover_threads` said what's wrong with a damaged one.
+        if (try load<ThreadLog>(threads_dir(d.dir), "${id}.json")) is .Ok(.Some(s)) && !s.cwd.is_empty() { out.insert(id.clone(), s.cwd.clone()) }
     }
     out
 }
 
-/// The most sessions the server takes at once.
+/// The most threads the server takes at once.
 priv const MAX_PLACES: u64 = 1000
 
-/// Tells the server the branch of each session, and how much its agent left running in the background, where that changed.
+/// Tells the server the branch of each thread, and how much its agent left running in the background, where that changed.
 fn Work.send_places(mut w: Work, d: Device) needs { Api, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     let news: Vec<str> = []
     for id in w.places.keys() {
@@ -435,12 +435,12 @@ fn Work.send_places(mut w: Work, d: Device) needs { Api, std.sys.Clock, std.sys.
         if news.len() >= MAX_PLACES { break }
         let branch = match repo_root(cwd) { .Some(root) => branch_of(root), .None => "" }
         let helpers = match w.turn_of(id) { .Some(at) => w.turns[at].run.background_tasks(), .None => 0 }
-        let line = "{\"session_id\":${quoted(id)},\"branch\":${quoted(branch)},\"active_helpers\":${helpers}}"
+        let line = "{\"thread_id\":${quoted(id)},\"branch\":${quoted(branch)},\"active_helpers\":${helpers}}"
         if w.told_places.lookup(id) is .Some(told) && told == line { continue }
         w.told_places.insert(id.clone(), line.clone())
         news.push(line)
     }
     if news.is_empty() { return }
-    let sent = try post("/relay/places", "{\"device_id\":${quoted(d.trust.device_id)},\"sessions\":${json_list(news)}}")
-    if sent is .Err(Failure { message }) { log("The server didn't take the sessions' branches: ${message}") }
+    let sent = try post("/relay/places", "{\"device_id\":${quoted(d.trust.device_id)},\"threads\":${json_list(news)}}")
+    if sent is .Err(Failure { message }) { log("The server didn't take the threads' branches: ${message}") }
 }

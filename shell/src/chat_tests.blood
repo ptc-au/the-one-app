@@ -1,11 +1,11 @@
-/// Reading and writing in a session.
+/// Reading and writing in a thread.
 namespace one.shell
 
 const WIDE: f32 = 728.0
 
-/// A session that says `text`, laid out `w` wide.
-fn paged(text: str, w: f32) -> Page { lay(Session { id: "x", workspace: "one", title: "", driver: "codex", device: "", turns: [Turn { id: "m1", role: "assistant", text: text.clone() }] }, w, []) }
-fn lay(s: Session, w: f32, open: Vec<str>) -> Page { lay_session(s, w, 1, Reading { open: open.clone(), full: [], widths: Widths.guess() }) }
+/// A thread that says `text`, laid out `w` wide.
+fn paged(text: str, w: f32) -> Page { lay(Thread { id: "x", workspace: "one", title: "", driver: "codex", device: "", turns: [Turn { id: "m1", role: "assistant", text: text.clone() }] }, w, []) }
+fn lay(s: Thread, w: f32, open: Vec<str>) -> Page { lay_thread(s, w, 1, Reading { open: open.clone(), full: [], widths: Widths.guess() }) }
 
 /// Everything a page draws, one row for each line.
 fn drawn(p: Page) -> str {
@@ -13,8 +13,8 @@ fn drawn(p: Page) -> str {
     for b in p.blocks { for l in b.lines { for r in l.runs { out.push(r.text) }; out.push("\n") } }
     out
 }
-fn steps(tools: Vec<Tool>) -> Session {
-    Session { id: "x", workspace: "one", title: "", driver: "codex", device: "", turns: [Turn { id: "t$i", role: "tool", kind: "tool", text: "", at: 1000, tool: .Some(tools[i].clone()) } for i in 0..tools.len()] }
+fn steps(tools: Vec<Tool>) -> Thread {
+    Thread { id: "x", workspace: "one", title: "", driver: "codex", device: "", turns: [Turn { id: "t$i", role: "tool", kind: "tool", text: "", at: 1000, tool: .Some(tools[i].clone()) } for i in 0..tools.len()] }
 }
 fn folds(p: Page) -> Vec<(str, str, u64)> { let out: Vec<(str, str, u64)> = []; for b in p.blocks { if b.kind is .Fold { title, status, failed, .. } { out.push((title.clone(), status.clone(), failed)) } }; out }
 
@@ -44,9 +44,9 @@ test "a reply of 500 lines is there to its last line, in every pane" {
 fn shows_end(w: f32, split: bool) -> bool {
     let a = live_app()
     a.w = w
-    let s = a.world.session_ix("s3") ?? 0
-    a.world.sessions[s].turns = [Turn { id: "m1", role: "assistant", text: std.text.join(["line $i of the reply\n" for i in 1..501], "\n") }]
-    send(mut a, .PickSession { id: "s3" })
+    let s = a.world.thread_ix("s3") ?? 0
+    a.world.threads[s].turns = [Turn { id: "m1", role: "assistant", text: std.text.join(["line $i of the reply\n" for i in 1..501], "\n") }]
+    send(mut a, .PickThread { id: "s3" })
     if split { send(mut a, .SplitHere) }
     a.settle()
     let win = ui.Window.headless(.Dark)
@@ -105,7 +105,7 @@ test "code keeps every space, and copies exactly as it was written" {
 
 test "a sent message shows the spaces and lines it was typed with" {
     let said = "def f(x):\n    if x:\n\t\treturn  1\n\ndone"
-    let s = Session { id: "x", workspace: "one", title: "", driver: "codex", device: "", turns: [Turn { id: "m1", role: "user", text: said.clone() }] }
+    let s = Thread { id: "x", workspace: "one", title: "", driver: "codex", device: "", turns: [Turn { id: "m1", role: "user", text: said.clone() }] }
     assert drawn(lay(s, WIDE, [])).trim_end() == "def f(x):\n    if x:\n        return  1\n\ndone"
     // Markdown still counts several spaces as one.
     assert drawn(paged("a   b", WIDE)).contains("a b")
@@ -135,7 +135,7 @@ test "steps in a row become one, and a failure never looks fine" {
 }
 
 test "thinking is one row until it is opened" {
-    let s = Session { id: "x", workspace: "", title: "", driver: "", device: "", turns: [Turn { id: "m1", role: "assistant", kind: "thinking", text: "first thought\nand the rest of it" }] }
+    let s = Thread { id: "x", workspace: "", title: "", driver: "", device: "", turns: [Turn { id: "m1", role: "assistant", kind: "thinking", text: "first thought\nand the rest of it" }] }
     assert !drawn(lay(s, WIDE, [])).contains("rest") && drawn(lay(s, WIDE, ["think:m1"])).contains("and the rest of it")
     s.status = "running"
     s.live_text = "so far"
@@ -150,15 +150,15 @@ test "thinking is one row until it is opened" {
 test "one press answers an approval" {
     for (name, want) in [("deny", "\"allow\":false"), ("always", "\"allow\":true,\"always\":true"), ("allow", "\"allow\":true")] {
         let a = live_app()
-        send(mut a, .PickSession { id: "s2" })
-        assert needs_you(a.world.sessions[a.world.session_ix("s2") ?? 0])
+        send(mut a, .PickThread { id: "s2" })
+        assert needs_you(a.world.threads[a.world.thread_ix("s2") ?? 0])
         a.now += CARD_WAIT
         provide { ui.WindowHost } { host_press(mut a, in_chat(a, ["foot", "approval-a1", "go", name.clone()])) }
-        assert sent(a) == "{\"action\":\"session.approve\",\"id\":\"s2\",\"request\":\"a1\",$want}\n"
+        assert sent(a) == "{\"action\":\"thread.approve\",\"id\":\"s2\",\"request\":\"a1\",$want}\n"
         // The card goes at once, and comes back when Core says no.
         let c = a.chat_ix("s2") ?? 0
         assert a.chats[c].answered == ["a1"]
-        a.answered("session.approve", "s2", "Too late", "")
+        a.answered("thread.approve", "s2", "Too late", "")
         assert a.chats[c].answered.is_empty() && a.chats[c].problem == "Too late"
     }
 }
@@ -166,13 +166,13 @@ test "one press answers an approval" {
 test "a refused message stays in the box with the reason above it" {
     let a = live_app()
     no_secret(mut a)
-    send(mut a, .PickSession { id: "s1" })
+    send(mut a, .PickThread { id: "s1" })
     let c = a.chat_ix("s1") ?? 0
-    a.insert(.Draft { session: "s1" }, "hello\nthere")
-    send(mut a, .Send { session: "s1" })
-    send(mut a, .Send { session: "s1" })
-    assert sent(a) == "{\"action\":\"session.send\",\"id\":\"s1\",\"text\":\"hello\\nthere\"}\n"
-    take_action(mut a, "session.send", "s1", 403, "{\"ok\":false,\"error\":\"Viewers can't write here\"}")
+    a.insert(.Draft { thread: "s1" }, "hello\nthere")
+    send(mut a, .Send { thread: "s1" })
+    send(mut a, .Send { thread: "s1" })
+    assert sent(a) == "{\"action\":\"thread.send\",\"id\":\"s1\",\"text\":\"hello\\nthere\"}\n"
+    take_action(mut a, "thread.send", "s1", 403, "{\"ok\":false,\"error\":\"Viewers can't write here\"}")
     assert a.chats[c].draft.text == "hello\nthere" && a.chats[c].problem == "Not sent. Viewers can't write here" && a.notice.is_empty()
     // The reason sits above the box and covers nothing.
     let win = ui.Window.headless(.Dark)
@@ -183,25 +183,25 @@ test "a refused message stays in the box with the reason above it" {
     let box = scene.rect_of(in_chat(a, ["foot", "composer"])) ?? none
     assert bar.h > 20.0 && bar.y + bar.h <= box.y
     a.todo = []
-    send(mut a, .Send { session: "s1" })
+    send(mut a, .Send { thread: "s1" })
     // What is typed while it is on its way stays.
-    a.insert(.Draft { session: "s1" }, " more")
-    a.answered("session.send", "s1", "", "")
+    a.insert(.Draft { thread: "s1" }, " more")
+    a.answered("thread.send", "s1", "", "")
     assert a.chats[c].draft.text == "more" && a.chats[c].problem.is_empty()
 }
 
-fn key_in(mut a: App, session: str, key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) {
-    send(mut a, .Draft { session: session.clone(), ev: ui.InputEvent { kind: .Key { key, repeat: false }, x: 0.0, y: 0.0, rect: ui.Rect { x: 0.0, y: 0.0, w: 400.0, h: 60.0 }, time_ns: 0, mods } })
+fn key_in(mut a: App, thread: str, key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) {
+    send(mut a, .Draft { thread: thread.clone(), ev: ui.InputEvent { kind: .Key { key, repeat: false }, x: 0.0, y: 0.0, rect: ui.Rect { x: 0.0, y: 0.0, w: 400.0, h: 60.0 }, time_ns: 0, mods } })
 }
 
 test "Enter sends, Shift and Enter makes a line, and a paste keeps its lines" {
     let a = live_app()
     no_secret(mut a)
-    send(mut a, .PickSession { id: "s1" })
+    send(mut a, .PickThread { id: "s1" })
     let c = a.chat_ix("s1") ?? 0
-    a.insert(.Draft { session: "s1" }, "one")
+    a.insert(.Draft { thread: "s1" }, "one")
     key_in(mut a, "s1", .Enter, ui.Mods { shift: true })
-    a.insert(.Draft { session: "s1" }, "two\nthree")
+    a.insert(.Draft { thread: "s1" }, "two\nthree")
     assert a.chats[c].draft.text == "one\ntwo\nthree" && a.todo.is_empty()
     key_in(mut a, "s1", .Enter)
     assert sent(a).contains("one\\ntwo\\nthree")
@@ -209,7 +209,7 @@ test "Enter sends, Shift and Enter makes a line, and a paste keeps its lines" {
     let heights: Vec<f32> = []
     for n in [1u64, 3, 20] {
         a.chats[c].draft = Edit { many: true }
-        a.insert(.Draft { session: "s1" }, std.text.join(["x" for _ in 0..n], "\n"))
+        a.insert(.Draft { thread: "s1" }, std.text.join(["x" for _ in 0..n], "\n"))
         let win = ui.Window.headless(.Dark)
         let scene = ui.Scene.open<Msg>(8192, a.w, a.h)
         let _ = scene.step_with(a, mut win, ui.OutlineText {}, draw_main)
@@ -231,7 +231,7 @@ fn type_keys(mut a: App, keys: Vec<(ui.KeyIn, ui.Mods)>, text: str) {
 }
 const CTRL: ui.Mods = ui.Mods { cmd: true }
 
-test "a new session has the keyboard at once, and Space goes into its message" {
+test "a new thread has the keyboard at once, and Space goes into its message" {
     let a = live_app()
     type_keys(mut a, [(.Char { ch: 'n' }, CTRL)], "a")
     let fresh = a.areas[a.at].owner.clone()
@@ -241,7 +241,7 @@ test "a new session has the keyboard at once, and Space goes into its message" {
     let made = b.areas[b.at].owner.clone()
     assert b.chats[b.chat_ix(made) ?? 0].draft.text == "  b"
     let asked: u64 = 0
-    for job in b.todo { if job is .Core { action, .. } && action == "session.new" { asked += 1 } }
+    for job in b.todo { if job is .Core { action, .. } && action == "thread.new" { asked += 1 } }
     assert asked == 1
 }
 
@@ -264,7 +264,7 @@ test "the shortcuts" {
     type_keys(mut a, [(.Char { ch: 'j' }, CTRL)], "")
     assert a.terms.len() == 1
     let b = live_app()
-    send(mut b, .PickSession { id: "s2" })
+    send(mut b, .PickThread { id: "s2" })
     b.todo = []
     type_keys(mut b, [(.PageUp, ui.Mods {}), (.PageDown, ui.Mods {}), (.End, CTRL)], "")
     let hops: u64 = 0
@@ -284,13 +284,13 @@ test "Escape closes what is on top first" {
     assert a.share_target.is_empty()
 }
 
-test "Search finds sessions, workspaces, Things and actions" {
+test "Search finds threads, workspaces, Things and actions" {
     let a = live_app()
     for (query, want) in [("windows mem", "Cut memory on Windows"), ("sett", "Settings"), ("claims", "Claims"), ("signing key", "Signing key"), ("split", "Split right")] {
         let found = a.found(query)
         assert !found.is_empty() && found[0].title == want
     }
-    assert a.found("nothing like this").is_empty() && a.found("")[0].msg is .PickSession { .. }
+    assert a.found("nothing like this").is_empty() && a.found("")[0].msg is .PickThread { .. }
     // Ctrl+K, a few letters, Enter.
     let win = ui.Window.headless(.Dark)
     let scene = ui.Scene.open<Msg>(8192, a.w, a.h)
@@ -302,31 +302,31 @@ test "Search finds sessions, workspaces, Things and actions" {
     assert a.palette is .None && a.areas[a.at].owner == "s2"
 }
 
-test "the pickers change how a session runs" {
+test "the pickers change how a thread runs" {
     let a = live_app()
-    send(mut a, .PickSession { id: "s1" })
-    let s = a.world.sessions[a.world.session_ix("s1") ?? 0].clone()
+    send(mut a, .PickThread { id: "s1" })
+    let s = a.world.threads[a.world.thread_ix("s1") ?? 0].clone()
     assert a.model_label(s) == "Opus 5.6" && a.efforts(s) == ["low", "medium", "high", "max"]
     let rows: Vec<Choice> = []
     picker_rows(a, s, .Model, mut rows)
     let sonnet = rows.find_index({ r => r.label == "Sonnet 5.6" }) ?? 99
     let .Some(msg) = rows[sonnet].msg.clone() else { assert false; return }
     send(mut a, move msg)
-    assert sent(a) == "{\"action\":\"session.config\",\"id\":\"s1\",\"model\":\"sonnet\"}\n"
+    assert sent(a) == "{\"action\":\"thread.set\",\"id\":\"s1\",\"model\":\"sonnet\"}\n"
     // One that isn't ready says why and can't be picked.
-    let mac = Session { device: "macbook-air", ..s.clone() }
+    let mac = Thread { device: "macbook-air", ..s.clone() }
     let more: Vec<Choice> = []
     picker_rows(a, mac, .Model, mut more)
     let off = more.find_index({ r => r.label == "Antigravity" }) ?? 99
     assert more[off].msg is .None && more[off].note == "Signed out on MacBook Air"
     // A Core without a catalog still has something to pick.
     a.world.catalog = []
-    assert a.offers("linux-box").len() == 4 && a.efforts(Session { model: "opus", ..s }) == ["low", "medium", "high", "max"]
+    assert a.offers("linux-box").len() == 4 && a.efforts(Thread { model: "opus", ..s }) == ["low", "medium", "high", "max"]
 }
 
 test "an older Core's snapshot still reads" {
-    let w = try { World.parse("{\"workspaces\":[],\"sessions\":[{\"id\":\"a\",\"messages\":[{\"role\":\"user\",\"text\":\"hi\"},{\"role\":\"tool\",\"text\":\"Edited a\"},{\"role\":\"thinking\",\"text\":\"hm\"}]}]}")? } catch { Failure { .. } => World {} }
-    let s = w.sessions[0]
+    let w = try { World.parse("{\"workspaces\":[],\"threads\":[{\"id\":\"a\",\"messages\":[{\"role\":\"user\",\"text\":\"hi\"},{\"role\":\"tool\",\"text\":\"Edited a\"},{\"role\":\"thinking\",\"text\":\"hm\"}]}]}")? } catch { Failure { .. } => World {} }
+    let s = w.threads[0]
     assert s.turns.len() == 3 && s.turns[1].kind == "tool" && s.turns[1].tool is .None && s.turns[2].kind == "thinking" && s.turns[1].id != s.turns[2].id
     assert folds(lay(s, WIDE, []))[0] == ("Edited a", "", 0u64)
 }

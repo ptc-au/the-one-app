@@ -7,18 +7,18 @@ priv const SERVER_SCHEMA: [str; 12] = [
     "CREATE TABLE IF NOT EXISTS passkeys (credential_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, public_key TEXT NOT NULL,
         sign_count INTEGER NOT NULL, rp_id TEXT NOT NULL, created_at INTEGER NOT NULL)",
     // What an agent asked a person to type in. The Thing is a `server-encrypted` one with nothing in it yet.
-    "CREATE TABLE IF NOT EXISTS secret_requests (thing_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, label TEXT NOT NULL,
+    "CREATE TABLE IF NOT EXISTS secret_requests (thing_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, label TEXT NOT NULL,
         allow_json TEXT NOT NULL, created_at INTEGER NOT NULL)",
-    "CREATE INDEX IF NOT EXISTS secret_requests_by_session ON secret_requests(session_id, created_at)",
+    "CREATE INDEX IF NOT EXISTS secret_requests_by_thread ON secret_requests(thread_id, created_at)",
     // Copies of what devices signed. The device decides the order.
-    "CREATE TABLE IF NOT EXISTS transcript (session_id TEXT NOT NULL, seq INTEGER NOT NULL, role TEXT NOT NULL,
-        content_json TEXT NOT NULL, device_id TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (session_id, seq))",
-    // What a session shows that no device has signed. `after_seq` is the transcript frame it comes after. A line
+    "CREATE TABLE IF NOT EXISTS transcript (thread_id TEXT NOT NULL, seq INTEGER NOT NULL, role TEXT NOT NULL,
+        content_json TEXT NOT NULL, device_id TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (thread_id, seq))",
+    // What a thread shows that no device has signed. `after_seq` is the transcript frame it comes after. A line
     // from Core that is `about` a message goes when that message does.
-    "CREATE TABLE IF NOT EXISTS session_messages (id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, after_seq INTEGER NOT NULL,
+    "CREATE TABLE IF NOT EXISTS thread_messages (id INTEGER PRIMARY KEY, thread_id TEXT NOT NULL, after_seq INTEGER NOT NULL,
         role TEXT NOT NULL, content_json TEXT NOT NULL, user_id TEXT NOT NULL, signed_json TEXT NOT NULL, about INTEGER NOT NULL,
         waiting INTEGER NOT NULL, created_at INTEGER NOT NULL, handed_at INTEGER NOT NULL DEFAULT 0, tries INTEGER NOT NULL DEFAULT 0)",
-    "CREATE INDEX IF NOT EXISTS session_messages_by_session ON session_messages(session_id, after_seq, id)",
+    "CREATE INDEX IF NOT EXISTS thread_messages_by_thread ON thread_messages(thread_id, after_seq, id)",
     "CREATE TABLE IF NOT EXISTS plugin_kv (owner TEXT NOT NULL, key TEXT NOT NULL, value_json TEXT NOT NULL, PRIMARY KEY (owner, key))",
     // Which blobs each Thing holds, by the plugin that put them there. `thing_id` is `""` for a call that's about no Thing.
     "CREATE TABLE IF NOT EXISTS thing_blobs (owner TEXT NOT NULL, thing_id TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (owner, thing_id, hash))",
@@ -44,16 +44,35 @@ priv fn open_db(path: str) -> bsqlite.Database needs { std.sys.Fs, std.sys.Clock
 priv fn open_server_db(data_dir: str) -> bsqlite.Database needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
     let db = open_db(std.path.join(data_dir, SERVER_DB_FILE))?
     errdefer bsqlite.Database.close(move db)
+    name_threads(mut db)?
     for sql in SERVER_SCHEMA { let _ = db.exec(sql)? }
     // A database from before a device had to say it got a message. What is stuck in there may be days old, so it's given
     // up on instead of run now.
-    if !db.query("SELECT * FROM session_messages LIMIT 0")?.columns.any({ col => col.name == "handed_at" }) {
-        let _ = db.exec("ALTER TABLE session_messages ADD COLUMN handed_at INTEGER NOT NULL DEFAULT 0")?
-        let _ = db.exec("ALTER TABLE session_messages ADD COLUMN tries INTEGER NOT NULL DEFAULT 0")?
-        let _ = db.exec("UPDATE session_messages SET tries = ${MAX_TRIES} WHERE waiting = 2")?
+    if !db.query("SELECT * FROM thread_messages LIMIT 0")?.columns.any({ col => col.name == "handed_at" }) {
+        let _ = db.exec("ALTER TABLE thread_messages ADD COLUMN handed_at INTEGER NOT NULL DEFAULT 0")?
+        let _ = db.exec("ALTER TABLE thread_messages ADD COLUMN tries INTEGER NOT NULL DEFAULT 0")?
+        let _ = db.exec("UPDATE thread_messages SET tries = ${MAX_TRIES} WHERE waiting = 2")?
     }
-    let _ = db.exec("CREATE INDEX IF NOT EXISTS session_messages_with_device ON session_messages(waiting, handed_at)")?
+    let _ = db.exec("CREATE INDEX IF NOT EXISTS thread_messages_with_device ON thread_messages(waiting, handed_at)")?
     db
+}
+
+/// Renames what a database from before threads calls sessions, once.
+priv fn name_threads(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let old = [cell(r, 0) for r in db.query("SELECT name FROM sqlite_schema WHERE type = 'table'")?.rows]
+    if !old.contains("session_messages") { return }
+    let _ = db.exec("BEGIN IMMEDIATE")?
+    errdefer { let _ = try db.exec("ROLLBACK") }
+    for index in ["session_messages_by_session", "session_messages_with_device", "secret_requests_by_session"] { let _ = db.exec("DROP INDEX IF EXISTS ${index}")? }
+    for table in ["session_messages", "transcript", "secret_requests"] {
+        if old.contains(table) { let _ = db.exec("ALTER TABLE ${table} RENAME COLUMN session_id TO thread_id")? }
+    }
+    let _ = db.exec("ALTER TABLE session_messages RENAME TO thread_messages")?
+    if old.contains("plugin_jobs") {
+        let _ = db.exec("UPDATE plugin_jobs SET scope_json = json_remove(json_set(scope_json, '$.thread_id', json_extract(scope_json, '$.session_id')), '$.session_id')
+            WHERE json_extract(scope_json, '$.session_id') IS NOT NULL")?
+    }
+    let _ = db.exec("COMMIT")?
 }
 
 pub fn Core.rows(mut c: Core, sql: str, params: [bsqlite.OwnedVal]) -> Vec<bsqlite.OutRow> needs { std.sys.Fs } fails { Fault } {

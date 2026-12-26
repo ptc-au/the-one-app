@@ -94,7 +94,7 @@ pub fn model_words(id: str) -> str {
     out
 }
 pub struct Ask { id: str, label: str, allow: str }
-pub struct Session {
+pub struct Thread {
     id: str, workspace: str, title: str, private: bool = false, driver: str, device: str, status: str = "idle"
     model: str = "", effort: str = "", mode: str = "", cwd: str = ""
     /// Core has it in a mode that there is none of any more. `mode` is the one it gets with the next message.
@@ -103,7 +103,7 @@ pub struct Session {
     branch: str = "", active_helpers: u64 = 0
     /// Core says that this person can only read it.
     no_send: bool = false
-    /// Not sent yet: whether a new session gets a git worktree of its own.
+    /// Not sent yet: whether a new thread gets a git worktree of its own.
     worktree: bool = false
     updated_at: u64 = 0, started_at: u64 = 0, error: str = "", has_earlier: bool = false
     /// The folder its computer keeps agents out of, when that is why its last turn failed.
@@ -130,19 +130,19 @@ pub struct World {
     members: Vec<Member> = []
     devices: Vec<Device> = []
     grants: Vec<Grant> = []
-    sessions: Vec<Session> = []
+    threads: Vec<Thread> = []
     widgets: Vec<Widget> = []
     catalog: Vec<Offer> = []
     /// What to run on a device to add it.
     connect_hint: str = ""
-    /// The archived sessions the person can bring back, with only their names. `updated_at` is when each was archived.
-    archived: Vec<Session> = []
+    /// The archived threads the person can bring back, with only their names. `updated_at` is when each was archived.
+    archived_threads: Vec<Thread> = []
     /// The archived Things the person can bring back, the last archived first.
     archived_things: Vec<Gone> = []
     /// Demo only: what was deleted, whole.
     bin: Vec<Thing> = []
     bin_spaces: Vec<Workspace> = []
-    bin_sessions: Vec<Session> = []
+    bin_threads: Vec<Thread> = []
 }
 
 pub const ROLES: [str; 4] = ["viewer", "member", "editor", "admin"]
@@ -196,12 +196,12 @@ fn read_turn(m: std.json.Value) -> Turn {
     Turn { id, role, kind, text: text_at(m, "text"), at: count_at(m, "at"), tool: match m.get_first_view("tool") { .Some(x) => if x.is_object() { Option.Some(read_tool(x)) } else { Option.None }, .None => Option.None } }
 }
 
-fn read_session(r: std.json.Value) -> Session {
+fn read_thread(r: std.json.Value) -> Thread {
     let turns = each(r, "messages", read_turn)
     // An older Core sends no ids. Each message then goes by its place.
     for i in 0..turns.len() { if turns[i].id.is_empty() { turns[i].id = "#$i" } }
     let live = match r.get_first_view("live") { .Some(l) => l.to_owned(), .None => std.json.Value.Null }
-    Session {
+    Thread {
         id: text_at(r, "id"), workspace: text_at(r, "workspace"), title: text_at(r, "title"), private: flag_at(r, "private")
         driver: text_at(r, "driver"), device: text_at(r, "device"), status: text_at(r, "status"), cwd: text_at(r, "cwd")
         model: text_at(r, "model"), effort: text_at(r, "effort"), mode: mode_now(text_at(r, "mode")), old_mode: text_at(r, "mode") == OLD_PLAN
@@ -305,9 +305,9 @@ pub fn World.parse(text: str) -> World fails { Failure } {
         grants: each(v, "grants", |r| Grant {
             id: text_at(r, "id"), device: text_at(r, "device"), subject: text_at(r, "subject"), scope: text_at(r, "scope"), status: text_at(r, "status")
         })
-        sessions: each(v, "sessions", read_session)
-        archived: each(v, "archived_sessions", read_session)
-        archived_things: each(v, "archived_things", |r| Gone { id: text_at(r, "id"), workspace: text_at(r, "workspace_id"), title: text_at(r, "title"), at: count_at(r, "archived_at") })
+        threads: each(v, "threads", read_thread)
+        archived_threads: each(v, "archived_threads", read_thread)
+        archived_things: each(v, "archived_things", |r| Gone { id: text_at(r, "id"), workspace: text_at(r, "workspace_id"), title: text_at(r, "title"), at: count_at(r, "archived_at"), kind: text_at(r, "type_id") })
         catalog: each(v, "catalog", |r| Offer {
             device: text_at(r, "device"), driver: text_at(r, "driver"), title: text_at(r, "title"), ready: flag_at(r, "ready"), problem: text_at(r, "problem")
             modes: [m.clone() for m in words_at(r, "modes") if m != OLD_PLAN], default_model: text_at(r, "default_model")
@@ -328,8 +328,8 @@ pub fn World.thing_ix(w: World, id: str) -> Option<u64> {
     for i in 0..w.things.len() { if w.things[i].id == id { return .Some(i) } }
     .None
 }
-pub fn World.session_ix(w: World, id: str) -> Option<u64> {
-    for i in 0..w.sessions.len() { if w.sessions[i].id == id { return .Some(i) } }
+pub fn World.thread_ix(w: World, id: str) -> Option<u64> {
+    for i in 0..w.threads.len() { if w.threads[i].id == id { return .Some(i) } }
     .None
 }
 pub fn World.device_name(w: World, id: str) -> str {
@@ -388,7 +388,9 @@ pub fn World.top_of(w: World, id: str) -> str {
 
 /// Demo only: its times say how long ago. This turns them into real ones.
 pub fn World.since(mut w: World, now: u64) {
-    for s in mut w.sessions {
+    for s in mut w.archived_threads { s.updated_at = now - s.updated_at }
+    for x in mut w.archived_things { x.at = now - x.at }
+    for s in mut w.threads {
         s.updated_at = now - s.updated_at
         if s.started_at > 0 { s.started_at = now - s.started_at }
         for t in mut s.turns {
@@ -410,20 +412,22 @@ pub fn World.pretend(mut w: World, action: std.json.Value, now: u64) {
         "share.remove" => { let name = text_at(action, "name"); w.members.retain({ m => m.workspace != id || m.name != name }) }
         "share.private" => {
             for x in mut w.workspaces { if x.id == id { x.private = flag_at(action, "private") } }
-            for s in mut w.sessions { if s.id == id { s.private = flag_at(action, "private") } }
+            for s in mut w.threads { if s.id == id { s.private = flag_at(action, "private") } }
         }
-        "session.new" => {
+        "thread.new" => {
             let device = text_at(action, "device")
             if device.is_empty() && !w.devices.is_empty() { device = w.devices[0].id.clone() }
-            w.sessions.push(Session { id: "new-${w.sessions.len()}", workspace: id, title: text_at(action, "title"), driver: text_at(action, "driver"), device, model: text_at(action, "model"), effort: text_at(action, "effort"), cwd: text_at(action, "cwd"), mode: text_at(action, "mode"), updated_at: now })
+            w.threads.push(Thread { id: "new-${w.threads.len()}", workspace: id, title: text_at(action, "title"), driver: text_at(action, "driver"), device, model: text_at(action, "model"), effort: text_at(action, "effort"), cwd: text_at(action, "cwd"), mode: text_at(action, "mode"), updated_at: now })
         }
-        "session.archive" => {
-            for s in w.sessions { if s.id == id { w.archived.push(s.clone()) } }
-            w.sessions.retain({ s => s.id != id })
+        "thread.archive" => {
+            for s in w.threads { if s.id == id { w.archived_threads.push(Thread { updated_at: now, ..s.clone() }) } }
+            w.threads.retain({ s => s.id != id })
         }
-        "session.unarchive" => {
-            for s in w.archived { if s.id == id { w.sessions.push(s.clone()) } }
-            w.archived.retain({ s => s.id != id })
+        "thread.unarchive" => {
+            for s in w.archived_threads { if s.id == id { w.threads.push(Thread { updated_at: now, ..s.clone() }) } }
+            w.archived_threads.retain({ s => s.id != id })
+        }
+        "thing.restore" => {
             for t in w.bin { if t.id == id { w.things.push(t.clone()) } }
             w.bin.retain({ t => t.id != id })
             w.archived_things.retain({ t => t.id != id })
@@ -435,8 +439,8 @@ pub fn World.pretend(mut w: World, action: std.json.Value, now: u64) {
             let alone = [x.id.clone() for x in w.archived_things]
             for t in w.bin { if back.contains(t.workspace) && !alone.contains(t.id) { w.things.push(t.clone()) } }
             w.bin.retain({ t => !back.contains(t.workspace) || alone.contains(t.id) })
-            for s in w.bin_sessions { if back.contains(s.workspace) { w.sessions.push(s.clone()) } }
-            w.bin_sessions.retain({ s => !back.contains(s.workspace) })
+            for s in w.bin_threads { if back.contains(s.workspace) { w.threads.push(s.clone()) } }
+            w.bin_threads.retain({ s => !back.contains(s.workspace) })
         }
         "workspace.rename" => for x in mut w.workspaces { if x.id == id { x.name = text_at(action, "name") } }
         "thing.rename" => for t in mut w.things { if t.id == id { t.name = text_at(action, "name") } }
@@ -445,12 +449,12 @@ pub fn World.pretend(mut w: World, action: std.json.Value, now: u64) {
             for x in w.workspaces { if gone.contains(x.id) { w.bin_spaces.push(x.clone()) } }
             w.workspaces.retain({ x => !gone.contains(x.id) })
             for t in w.things { if gone.contains(t.workspace) { w.bin.push(t.clone()) } }
-            for s in w.sessions { if gone.contains(s.workspace) { w.bin_sessions.push(s.clone()) } }
+            for s in w.threads { if gone.contains(s.workspace) { w.bin_threads.push(s.clone()) } }
             w.things.retain({ t => !gone.contains(t.workspace) })
-            w.sessions.retain({ s => !gone.contains(s.workspace) })
+            w.threads.retain({ s => !gone.contains(s.workspace) })
         }
         "thing.delete" => {
-            for t in w.things { if t.id == id { w.bin.push(t.clone()); w.archived_things.push(Gone { id: id.clone(), workspace: t.workspace.clone(), title: t.name.clone(), at: now }) } }
+            for t in w.things { if t.id == id { w.bin.push(t.clone()); w.archived_things.push(Gone { id: id.clone(), workspace: t.workspace.clone(), title: t.name.clone(), at: now, kind: t.kind.clone() }) } }
             w.things.retain({ t => t.id != id })
         }
         "workspace.new" => w.workspaces.push(Workspace { id: "made-${w.workspaces.len()}", name: text_at(action, "name"), parent: id, private: false })
@@ -461,34 +465,34 @@ pub fn World.pretend(mut w: World, action: std.json.Value, now: u64) {
         }
         "grant.approve" => for g in mut w.grants { if g.id == id { g.status = "active" } }
         "grant.revoke" => for g in mut w.grants { if g.id == id { g.status = "revoked" } }
-        _ => for s in mut w.sessions { if s.id == id { s.pretend(action, now) } }
+        _ => for s in mut w.threads { if s.id == id { s.pretend(action, now) } }
     }
 }
 
-fn Session.pretend(mut s: Session, action: std.json.Value, now: u64) {
+fn Thread.pretend(mut s: Thread, action: std.json.Value, now: u64) {
     match text_at(action, "action") {
         // While a turn runs, a message waits for it to end.
-        "session.send" => if s.is_running() { s.queued.push(Waiting { id: "q${s.turns.len()}-${s.queued.len()}-$now", text: text_at(action, "text") }) } else { let n = s.turns.len(); s.turns.push(Turn { id: "m$n", role: "user", text: text_at(action, "text"), at: now }) }
-        "session.approve" => {
+        "thread.send" => if s.is_running() { s.queued.push(Waiting { id: "q${s.turns.len()}-${s.queued.len()}-$now", text: text_at(action, "text") }) } else { let n = s.turns.len(); s.turns.push(Turn { id: "m$n", role: "user", text: text_at(action, "text"), at: now }) }
+        "thread.approve" => {
             let request = text_at(action, "request")
             s.approvals.retain({ x => x.id != request })
             if s.approvals.is_empty() { s.status = "idle" }
         }
-        "session.answer" => {
+        "thread.answer" => {
             let request = text_at(action, "request")
             s.quizzes.retain({ x => x.id != request })
             if s.quizzes.is_empty() { s.status = "idle" }
         }
-        "session.unqueue" => { let id = text_at(action, "message_id"); s.queued.retain({ x => x.id != id }) }
-        "session.rename" => s.title = text_at(action, "title")
-        "session.config" => {
+        "thread.unqueue" => { let id = text_at(action, "message_id"); s.queued.retain({ x => x.id != id }) }
+        "thread.rename" => s.title = text_at(action, "title")
+        "thread.set" => {
             for (key, value) in [("driver", text_at(action, "driver")), ("model", text_at(action, "model")), ("effort", text_at(action, "effort")), ("mode", text_at(action, "mode")), ("cwd", text_at(action, "cwd"))] {
                 if value.is_empty() { continue }
                 match key { "driver" => s.driver = value.clone(), "model" => s.model = value.clone(), "effort" => s.effort = value.clone(), "cwd" => s.cwd = value.clone(), _ => s.mode = value.clone() }
             }
         }
-        "session.stop" => { s.status = "idle"; s.queued = []; s.active_helpers = 0; s.live_text = ""; s.live_thinking = "" }
-        "session.handoff" => s.device = text_at(action, "device")
+        "thread.stop" => { s.status = "idle"; s.queued = []; s.active_helpers = 0; s.live_text = ""; s.live_thinking = "" }
+        "thread.handoff" => s.device = text_at(action, "device")
         "secret.submit" | "secret.decline" => s.ask = .None
         _ => ()
     }

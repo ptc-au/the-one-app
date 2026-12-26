@@ -1,10 +1,10 @@
 # Antigravity
 
-Runs sessions with the Antigravity CLI.
+Runs threads with the Antigravity CLI.
 
-**Adds:** the `antigravity` session driver
+**Adds:** the `antigravity` thread driver
 
-**Needs:** `session`
+**Needs:** `thread`
 
-- The device a session is on runs the agent, in `core/device_link/src/drivers.blood`. This plugin gives its name and settings.
+- The device a thread is on runs the agent, in `core/device_link/src/drivers.blood`. This plugin gives its name and settings.
 - Sign in first with `agy login`.

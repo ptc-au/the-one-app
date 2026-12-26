@@ -447,15 +447,15 @@ test "turning a plugin off stops what needs it" {
 }
 
 priv fn box_call(method: str, input_json: str) -> ContractCall {
-    ContractCall { contract: "SessionDriver", provider_id: "box", method: method.clone(), input_json: input_json.clone(), thing_id: "", actor: "" }
+    ContractCall { contract: "ThreadDriver", provider_id: "box", method: method.clone(), input_json: input_json.clone(), thing_id: "", actor: "" }
 }
 
 test "one plugin defines a contract and another provides it" {
     provide { std.sys.MemFs, std.sys.Clock.Live, TestSecrets, TestStore(), http.Client.Stub(no_routes()), one.core.crypto.Sodium } {
-        write_plugin("runner", "", "export function setup(ctx) { ctx.contract.define({ name: 'SessionDriver', methods: ['start', 'stop'] }); ctx.event.on('box.ready', async (p, ctx) => { await ctx.event.emit('runner.heard', p) }) }")
-        write_plugin("box", "requires = [\"runner\"]", "export function setup(ctx) { ctx.contract.provide('SessionDriver', 'box', { async start(i, ctx) { await ctx.event.emit('box.ready', i); return i.n + 1 }, stop() {} }) }")
-        write_plugin("half", "requires = [\"runner\"]", "export function setup(ctx) { ctx.contract.provide('SessionDriver', 'half', { start() {} }) }")
-        write_plugin("zed", "", "export function setup(ctx) { ctx.contract.provide('SessionDriver', 'zed', { start() {}, stop() {} }) }")
+        write_plugin("runner", "", "export function setup(ctx) { ctx.contract.define({ name: 'ThreadDriver', methods: ['start', 'stop'] }); ctx.event.on('box.ready', async (p, ctx) => { await ctx.event.emit('runner.heard', p) }) }")
+        write_plugin("box", "requires = [\"runner\"]", "export function setup(ctx) { ctx.contract.provide('ThreadDriver', 'box', { async start(i, ctx) { await ctx.event.emit('box.ready', i); return i.n + 1 }, stop() {} }) }")
+        write_plugin("half", "requires = [\"runner\"]", "export function setup(ctx) { ctx.contract.provide('ThreadDriver', 'half', { start() {} }) }")
+        write_plugin("zed", "", "export function setup(ctx) { ctx.contract.provide('ThreadDriver', 'zed', { start() {}, stop() {} }) }")
         let host = load_all()?
         assert host.call_contract(box_call("start", "{\"n\":4}"))?.value_json == "5"
         let bad = try host.call_contract(box_call("explode", "{}"))
@@ -463,7 +463,7 @@ test "one plugin defines a contract and another provides it" {
         let sent = host.deliver_events()
         assert sent.len() == 2 && sent[0].name == "box.ready" && sent[1].name == "runner.heard" && sent[1].payload_json == "{\"n\":4}"
         let .Failed { reason } = host.state("half")? else { fail HostError.failed("half runs") }
-        assert reason.contains("doesn't answer SessionDriver.stop")
+        assert reason.contains("doesn't answer ThreadDriver.stop")
         let .Failed { reason: why } = host.state("zed")? else { fail HostError.failed("zed runs") }
         assert why.contains("add that to requires")
     }

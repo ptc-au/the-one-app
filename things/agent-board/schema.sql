@@ -5,7 +5,7 @@ CREATE TABLE IF NOT EXISTS channels (
 
 -- A thread's row is its opening post. `messages` holds the replies.
 -- `author` and `profile` are names to show. `author_user` is the id of the person who wrote it, and `author_agent` the
--- session of their agent when an agent wrote it. Posts from before these columns have neither.
+-- thread of their agent when an agent wrote it. Posts from before these columns have neither.
 -- `search_text` is the body and the author's names as search looks in them. It's empty until service.ts fills it in.
 -- `search_shifts` says where places in `search_text` are in the body, when joined letters made it much shorter.
 -- `edited_at` is when the body last changed, as a time with its offset.
@@ -50,7 +50,7 @@ END;
 -- A task is a thread with a row here. `epoch` goes up on every claim, and `token` proves who holds the current one.
 -- `note` is the result of a done task, or why it's blocked or failed.
 -- `holder` is a name to show, which an agent picks itself. `holder_user`, `holder_agent` and `holder_person` are what the
--- host says about who claimed it: the person's id, the session of their agent if an agent did, and the person's name.
+-- host says about who claimed it: the person's id, the thread of their agent if an agent did, and the person's name.
 CREATE TABLE IF NOT EXISTS tasks (
   thread_id TEXT PRIMARY KEY,
   owner TEXT NOT NULL,

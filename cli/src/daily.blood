@@ -1,6 +1,6 @@
 namespace one.cli
 
-// Everyday commands: looking around, calling tools, and talking to sessions.
+// Everyday commands: looking around, calling tools, and talking to threads.
 
 fn status(server: str) needs { Api, std.sys.Stdio } fails { Failure } {
     let health = get("/health")?
@@ -16,7 +16,7 @@ fn status(server: str) needs { Api, std.sys.Stdio } fails { Failure } {
     let online: u64 = 0
     for d in items_at(now, "devices") { if bool_at(d, "online") { online += 1 } }
     say("Devices     ${online} of ${items_at(now, "devices").len()} online")
-    say("Workspaces  ${items_at(now, "workspaces").len()}, with ${items_at(now, "things").len()} Things and ${items_at(now, "sessions").len()} sessions")
+    say("Workspaces  ${items_at(now, "workspaces").len()}, with ${items_at(now, "things").len()} Things and ${items_at(now, "threads").len()} threads")
     for p in items_at(plugins, "plugins") { if !text_at(p, "reason").is_empty() { say("${text_at(p, "id")} is ${text_at(p, "state")}: ${text_at(p, "reason")}") } }
 }
 
@@ -41,7 +41,7 @@ fn table(rows: Vec<Vec<str>>) -> str {
     std.text.join(lines, "\n")
 }
 
-/// Every workspace with its Things and sessions, or one of them by id or name.
+/// Every workspace with its Things and threads, or one of them by id or name.
 fn list_things(only: str) needs { Api, std.sys.Stdio } fails { Failure } {
     let now = get("/api/shell/snapshot")?
     let wanted = if only.is_empty() { "" } else { find_workspace(now, only)? }
@@ -51,7 +51,7 @@ fn list_things(only: str) needs { Api, std.sys.Stdio } fails { Failure } {
         say("${text_at(w, "name")}${if bool_at(w, "private") { " (private)" } else { "" }}  ${id}")
         let rows: Vec<Vec<str>> = []
         for t in items_at(now, "things") { if text_at(t, "workspace") == id { rows.push(["  ${text_at(t, "name")}", text_at(t, "type"), text_at(t, "id")]) } }
-        for s in items_at(now, "sessions") { if text_at(s, "workspace") == id { rows.push(["  ${text_at(s, "title")}", "session, ${text_at(s, "status")}", text_at(s, "id")]) } }
+        for s in items_at(now, "threads") { if text_at(s, "workspace") == id { rows.push(["  ${text_at(s, "title")}", "thread, ${text_at(s, "status")}", text_at(s, "id")]) } }
         if !rows.is_empty() { say(table(rows)) }
     }
 }
@@ -92,24 +92,24 @@ fn reload_plugins(id: str) needs { Api, std.sys.Stdio } fails { Failure } {
     list_plugins()?
 }
 
-// --- Sessions ---
+// --- Threads ---
 
-fn list_sessions() needs { Api, std.sys.Stdio } fails { Failure } {
+fn list_threads() needs { Api, std.sys.Stdio } fails { Failure } {
     let rows: Vec<Vec<str>> = [["ID", "TITLE", "DRIVER", "DEVICE", "STATUS"]]
-    for s in items_at(get("/api/shell/snapshot")?, "sessions") { rows.push([text_at(s, "id"), text_at(s, "title"), text_at(s, "driver"), text_at(s, "device"), text_at(s, "status")]) }
+    for s in items_at(get("/api/shell/snapshot")?, "threads") { rows.push([text_at(s, "id"), text_at(s, "title"), text_at(s, "driver"), text_at(s, "device"), text_at(s, "status")]) }
     say(table(rows))
 }
 
-struct SessionInfo { driver: str, device: str }
+struct ThreadInfo { driver: str, device: str }
 
-/// What runs a session and where, with the device's own id.
-priv fn session_info(id: str) -> SessionInfo needs { Api } fails { Failure } {
+/// What runs a thread and where, with the device's own id.
+priv fn thread_info(id: str) -> ThreadInfo needs { Api } fails { Failure } {
     let config = thing_config(id)?
     let wanted = text_at(config, "device")
     for d in items_at(get("/api/devices")?, "devices") {
-        if text_at(d, "status") == "active" && (text_at(d, "id") == wanted || text_at(d, "name") == wanted) { return SessionInfo { driver: text_at(config, "driver"), device: text_at(d, "id") } }
+        if text_at(d, "status") == "active" && (text_at(d, "id") == wanted || text_at(d, "name") == wanted) { return ThreadInfo { driver: text_at(config, "driver"), device: text_at(d, "id") } }
     }
-    fail Failure { message: "this session runs on '${wanted}', which isn't one of your approved devices" }
+    fail Failure { message: "this thread runs on '${wanted}', which isn't one of your approved devices" }
 }
 
 /// A Thing's settings.
@@ -118,7 +118,7 @@ fn thing_config(id: str) -> std.json.Value needs { Api } fails { Failure } {
     parse_json(toml.encode_json(settings, false), "the settings of ${id}")?
 }
 
-fn new_session(a: Args) needs { Api, std.sys.Stdio } fails { Failure } {
+fn new_thread(a: Args) needs { Api, std.sys.Stdio } fails { Failure } {
     let now = get("/api/shell/snapshot")?
     let workspace = if a.get("workspace") is .Some(w) { find_workspace(now, w)? } else { own_workspace(now)? }
     let device = a.get("device") ?? fail Failure { message: "say which device it runs on, with --device" }
@@ -127,11 +127,11 @@ fn new_session(a: Args) needs { Api, std.sys.Stdio } fails { Failure } {
     if a.get("model") is .Some(model) { config.push("model = ${toml.format_toml_string(model)}\n") }
     let options = ["${key} = ${toml.format_toml_string(a.get(key) ?? "")}" for key in ["effort", "mode"] if a.get(key).is_some()]
     if !options.is_empty() { config.push("options = { ${std.text.join(options, ", ")} }\n") }
-    let made = post("/api/things", "{\"workspace\":${quoted(workspace)},\"type\":\"session\",\"name\":${quoted(a.get("title") ?? "New session")},\"toml\":${quoted(config)}}")?
+    let made = post("/api/things", "{\"workspace\":${quoted(workspace)},\"type\":\"thread\",\"name\":${quoted(a.get("title") ?? "New thread")},\"toml\":${quoted(config)}}")?
     say(text_at(made, "id"))
 }
 
-/// Signs `command` for the session's device and has the server pass it on.
+/// Signs `command` for the thread's device and has the server pass it on.
 priv fn dispatch(keys: Keys, device: str, command: one.core.device_link.DeviceCommand) needs { Api, std.sys.Clock, one.core.crypto.Sodium } fails { Failure } {
     let signed = keys.command(device, command, now_ms())
     let _ = post("/api/devices/dispatch", "{\"signed\":${std.json.encode(signed)}}")?
@@ -139,27 +139,49 @@ priv fn dispatch(keys: Keys, device: str, command: one.core.device_link.DeviceCo
 
 fn send_prompt(keys: Keys, id: str, prompt: str) needs { Api, std.sys.Clock, std.sys.Stdio, one.core.crypto.Sodium } fails { Failure } {
     if prompt.trim().is_empty() { fail Failure { message: "write a prompt first" } }
-    let info = session_info(id)?
-    dispatch(keys, info.device, .SessionTurn { session_id: id.clone(), driver: info.driver, prompt: prompt.clone() })?
-    say("Sent. Watch it with: one session tail ${id}")
+    let info = thread_info(id)?
+    dispatch(keys, info.device, .ThreadTurn { thread_id: id.clone(), driver: info.driver, prompt: prompt.clone() })?
+    say("Sent. Watch it with: one thread read ${id}")
 }
 
 fn answer_request(keys: Keys, id: str, request_id: str, approved: bool) needs { Api, std.sys.Clock, std.sys.Stdio, one.core.crypto.Sodium } fails { Failure } {
-    dispatch(keys, session_info(id)?.device, .SessionApproval { session_id: id.clone(), request_id: request_id.clone(), approved })?
+    dispatch(keys, thread_info(id)?.device, .ThreadApproval { thread_id: id.clone(), request_id: request_id.clone(), approved })?
     say(if approved { "Allowed" } else { "Denied" })
 }
 
 /// `answers` is a JSON object of each question's text and its answer, or `null` to dismiss them.
 fn answer_question(keys: Keys, id: str, request_id: str, answers: str) needs { Api, std.sys.Clock, std.sys.Stdio, one.core.crypto.Sodium } fails { Failure } {
-    dispatch(keys, session_info(id)?.device, .SessionAnswer { session_id: id.clone(), request_id: request_id.clone(), answers_json: parse_json(answers, "the answer")?.encode() })?
+    dispatch(keys, thread_info(id)?.device, .ThreadAnswer { thread_id: id.clone(), request_id: request_id.clone(), answers_json: parse_json(answers, "the answer")?.encode() })?
     say("Answered")
 }
 
-/// Shows a session's transcript, and goes on showing it with `follow`.
-fn tail_session(id: str, follow: bool) needs { Api, std.sys.Clock, std.sys.Stdio } fails { Failure } {
+/// Signs a stop, so that any device takes it.
+fn stop_thread(keys: Keys, id: str) needs { Api, std.sys.Clock, std.sys.Stdio, one.core.crypto.Sodium } fails { Failure } {
+    let signed = keys.command(thread_info(id)?.device, .ThreadInterrupt { thread_id: id.clone() }, now_ms())
+    let _ = post("/api/shell/action", "{\"action\":\"thread.stop\",\"id\":${quoted(id)},\"signed\":${std.json.encode(signed)}}")?
+    say("Stopping")
+}
+
+fn move_thread(id: str, device: str) needs { Api, std.sys.Stdio } fails { Failure } {
+    let _ = post("/api/shell/action", "{\"action\":\"thread.handoff\",\"id\":${quoted(id)},\"device\":${quoted(device)}}")?
+    // The server says in the thread how the move went, and nothing when it was there already.
+    for t in items_at(get("/api/shell/snapshot?active=${id}")?, "threads") {
+        let said = items_at(t, "messages")
+        if text_at(t, "id") == id && !said.is_empty() && text_at(said[said.len() - 1], "role") == "system" { return say(text_at(said[said.len() - 1], "text")) }
+    }
+    say("It's already on ${device}")
+}
+
+fn archive_thread(id: str, away: bool) needs { Api, std.sys.Stdio } fails { Failure } {
+    let _ = post("/api/shell/action", "{\"action\":${quoted(if away { "thread.archive" } else { "thread.unarchive" })},\"id\":${quoted(id)}}")?
+    say(if away { "Archived" } else { "Back from the archive" })
+}
+
+/// Shows a thread's transcript, and goes on showing it with `follow`.
+fn read_thread(id: str, follow: bool) needs { Api, std.sys.Clock, std.sys.Stdio } fails { Failure } {
     let after: i64 = 0
     loop {
-        let read = call_tool("session_read", id, "{\"thing_id\":${quoted(id)},\"after\":${after},\"limit\":200}")?
+        let read = call_tool("thread_read", id, "{\"thing_id\":${quoted(id)},\"after\":${after},\"limit\":200}")?
         let frames = items_at(read, "frames")
         for f in frames {
             after = std.num.max(after, int_at(f, "seq"))

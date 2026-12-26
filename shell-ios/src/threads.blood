@@ -56,8 +56,8 @@ fn mode_note(mode: str) -> str {
 
 fn effort_label(effort: str) -> str { match effort { "" => "Default", "xhigh" => "Extra high", _ => plain_words(effort) } }
 
-/// The last line of a session, without Markdown's marks.
-pub fn preview(s: Session) -> str {
+/// The last line of a thread, without Markdown's marks.
+pub fn preview(s: Thread) -> str {
     if !s.approvals.is_empty() && s.approvals[0].edits() { return s.approvals[0].edit() }
     if !s.approvals.is_empty() { return if s.approvals[0].command.is_empty() { "Approve: ${s.approvals[0].name()}" } else { "Wants to run ${s.approvals[0].name()}" } }
     if !s.inquiries.is_empty() && !s.inquiries[0].questions.is_empty() { return unmarked(s.inquiries[0].questions[0].text) }
@@ -116,7 +116,7 @@ fn App.wants(a: App) -> Vec<Want> {
         return out
     }
     let .Some(at) = a.current() else { return out }
-    let s = a.world.sessions[at]
+    let s = a.world.threads[at]
     let w = chat_room(a)
     let inner = w - CARD * 2.0
     for m in s.messages {
@@ -145,7 +145,7 @@ fn App.wants(a: App) -> Vec<Want> {
     if !s.live_text.is_empty() { out.push(Want { key: "live-text", source: s.live_text.clone(), manner: .Reply, room: w }) }
     if !s.error.is_empty() { out.push(Want { key: "error", source: s.error.clone(), manner: .Alert, room: inner }) }
     for i in 0..a.pending.len() {
-        if a.pending[i].session == s.id { out.push(Want { key: "pending-$i", source: a.pending[i].text.clone(), manner: .Said, room: w - BUBBLE_PAD * 2.0 - BESIDE }) }
+        if a.pending[i].thread == s.id { out.push(Want { key: "pending-$i", source: a.pending[i].text.clone(), manner: .Said, room: w - BUBBLE_PAD * 2.0 - BESIDE }) }
     }
     for x in s.approvals { out.push(Want { key: "ask-${x.id}", source: wanted(x, s.cwd), manner: if x.change.is_empty() { .Command } else { .Change }, room: ask_room(a) - 24.0 }) }
     out
@@ -197,7 +197,7 @@ pub fn App.lay_pages(mut a: App, host: u64) -> bool needs { ui.WindowHost } {
 // --- The conversation ---
 
 fn starting(a: App, mut v: ui.View<Msg>) {
-    nav_bar(a, mut v, "New session", "${driver_label(a.fresh.driver)}${on_device(a, a.fresh.device)}", false, 1.0) { mut _v => () }
+    nav_bar(a, mut v, "New thread", "${driver_label(a.fresh.driver)}${on_device(a, a.fresh.device)}", false, 1.0) { mut _v => () }
     v.col("wait", ui.Box { w: .Fill, h: .Fill, gap: 14.0, align: .Center, justify: .Center, pad: ui.Insets.all(SIDE) }) { mut v =>
         if !a.launches.is_empty() {
             let said = a.launches[a.launches.len() - 1].prompt.trim()
@@ -213,15 +213,15 @@ fn on_device(a: App, device: str) -> str { if device.is_empty() { "" } else { " 
 fn App.tight(a: App) -> bool {
     if a.h >= TIGHT || a.peek || a.sheet != .Closed || a.starting { return false }
     let .Some(i) = a.current() else { return false }
-    (a.typing == .Reply && a.inquiry() is .Some(_)) || (a.typing == .Secret && a.world.sessions[i].ask is .Some(_))
+    (a.typing == .Reply && a.inquiry() is .Some(_)) || (a.typing == .Secret && a.world.threads[i].ask is .Some(_))
 }
 const TIGHT: f32 = 300.0
 /// Under this a phone lies on its side.
 const LOW: f32 = 420.0
 
-fn chat(a: App, mut v: ui.View<Msg>, s: Session) {
+fn chat(a: App, mut v: ui.View<Msg>, s: Thread) {
     if a.tight() { tight_card(a, mut v, s); return }
-    nav_bar(a, mut v, s.title, "${driver_label(s.driver)}${on_device(a, s.device)}", false, 1.0) { mut v => icon_button(mut v, "set", "ellipsis", "Session settings", .Open { sheet: .Setup }) }
+    nav_bar(a, mut v, s.title, "${driver_label(s.driver)}${on_device(a, s.device)}", false, 1.0) { mut v => icon_button(mut v, "set", "ellipsis", "Thread settings", .Open { sheet: .Setup }) }
     let w = chat_room(a)
     // Part of a line is worse than none, so a card on a low screen can have all of the room.
     let bare = a.h < LOW && a.card_leaves(mut v, s) < SIDE + BODY * 1.25 * zoom(v)
@@ -247,7 +247,7 @@ fn chat(a: App, mut v: ui.View<Msg>, s: Session) {
     v.col("foot", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: FOOT_SIDE, top: 8.0, right: FOOT_SIDE, bottom: std.num.max(a.home_room(), 8.0) } }) { mut v =>
         let open = a.open_approvals(s)
         let asks = a.asks(s)
-        if a.answering is .Some(x) && x.session == s.id { answering_card(mut v, x, ask_room(a)) }
+        if a.answering is .Some(x) && x.thread == s.id { answering_card(mut v, x, ask_room(a)) }
         else if a.typing == .Draft { if asks > 0 && a.h >= TIGHT { ask_note(mut v, asks) } }
         else if !open.is_empty() { approval_card(a, mut v, s, open) }
         else if a.inquiry() is .Some((_, k)) { question_card(a, mut v, s, s.inquiries[k]) }
@@ -256,7 +256,7 @@ fn chat(a: App, mut v: ui.View<Msg>, s: Session) {
         if a.typing != .Draft || a.h >= TIGHT { queue(a, mut v, s) }
         if !a.has_card(s) { composer(a, mut v, s); return }
         // The card takes the place of the composer, and with it of its button that stops the turn. On a low screen that is only in
-        // the settings of the session.
+        // the settings of the thread.
         if s.busy() && a.h >= LOW { v.row("halt", ui.Box { w: .Fill, h: px(TOUCH), justify: .Center }) { mut v => let on = !a.stops(s.id); text_button(mut v, "stop", if on { "Stop" } else { "Stopping…" }, .Stop, T2, "", on) } }
     }
 }
@@ -268,9 +268,9 @@ fn toast(mut v: ui.View<Msg>, word: str, shade: f32) {
 }
 
 /// Whether a card that asks something is open under the conversation. While a message is typed it folds into a line.
-fn App.has_card(a: App, s: Session) -> bool { a.typing != .Draft && (a.asks(s) > 0 || (a.answering is .Some(x) && x.session == s.id)) }
+fn App.has_card(a: App, s: Thread) -> bool { a.typing != .Draft && (a.asks(s) > 0 || (a.answering is .Some(x) && x.thread == s.id)) }
 
-fn transcript(a: App, mut v: ui.View<Msg>, s: Session, w: f32) {
+fn transcript(a: App, mut v: ui.View<Msg>, s: Thread, w: f32) {
     if s.has_earlier {
         v.row("earlier", ui.Box { w: .Fill, h: .Hug, justify: .Center }) { mut v =>
             if a.link == .Live && !a.loaded.contains(s.id) { say(mut v, "t", "Loading…", EDGE, 13.0); return }
@@ -307,7 +307,7 @@ fn transcript(a: App, mut v: ui.View<Msg>, s: Session, w: f32) {
     if a.pages.get_view("live-text") is .Some(p) { rich(a, mut v, "live-text", p, w) }
     if !s.error.is_empty() && !failed && !s.busy() { alert(a, mut v, "error", s.error, true) }
     for k in 0..a.pending.len() {
-        if a.pending[k].session != s.id { continue }
+        if a.pending[k].thread != s.id { continue }
         bubble(a, mut v, "pending-$k")
         v.row_at("sending", k, ui.Box { w: .Fill, h: .Hug, justify: .End }) { mut v => say(mut v, "t", "Sending…", EDGE, 12.0) }
     }
@@ -580,7 +580,7 @@ fn App.command_lines(a: App) -> (u64, u64) {
 /// What to do before a folded request can be allowed.
 const READ_FIRST: str = "Expand to review all lines"
 
-fn approval_card(a: App, mut v: ui.View<Msg>, s: Session, open: Vec<u64>) {
+fn approval_card(a: App, mut v: ui.View<Msg>, s: Thread, open: Vec<u64>) {
     let x = s.approvals[open[0]]
     let w = ask_room(a)
     let st = ask_look(mut v)
@@ -642,18 +642,18 @@ const COMMAND_LEAST: f32 = 72.0
 const COMMAND_END: f32 = 24.0
 
 /// The room for a command in the card of an approval, when that takes all it can get.
-fn approval_room(a: App, mut v: ui.View<Msg>, s: Session, x: Approval) -> f32 {
+fn approval_room(a: App, mut v: ui.View<Msg>, s: Thread, x: Approval) -> f32 {
     let place = if x.edits() { x.place(s.cwd) } else { "" }
     let words = head_h(v) + (if place.is_empty() { 0.0 } else { 3.0 + words_h(mut v, place, ask_room(a), 13.0, ui.FACE_REGULAR) })
     a.h - around_h(a, mut v, s) - ASK_PAD * 2.0 - words - 28.0 - BUTTON_H * std.num.clamp(zoom(v), 1.0, BUTTON_MOST)
 }
-fn command_most(a: App, mut v: ui.View<Msg>, s: Session, x: Approval) -> f32 { std.num.clamp(approval_room(a, mut v, s, x), COMMAND_LEAST, COMMAND_H) }
+fn command_most(a: App, mut v: ui.View<Msg>, s: Thread, x: Approval) -> f32 { std.num.clamp(approval_room(a, mut v, s, x), COMMAND_LEAST, COMMAND_H) }
 
 /// How high an open command is with all of its lines, in a box that gets `most`.
 fn open_h(p: Page, most: f32) -> f32 { p.pieces[0].h + 12.0 + (if p.pieces[0].h + 24.0 > most { COMMAND_END } else { 12.0 }) }
 
 /// How high the command in the card of an approval is now, with what stands right under it.
-fn well_h(a: App, mut v: ui.View<Msg>, s: Session, x: Approval) -> f32 {
+fn well_h(a: App, mut v: ui.View<Msg>, s: Thread, x: Approval) -> f32 {
     let key = "ask-${x.id}"
     let .Some(p) = a.pages.get_view(key) else { return 0.0 }
     if p.source.is_empty() { return 0.0 }
@@ -678,7 +678,7 @@ fn where_in(mut v: ui.View<Msg>, w: f32, high: f32, all: f32, at: f32) {
 /// One question at a time, with the answers its agent suggests and room for the person's own. The field and the
 /// buttons always stay on screen. What doesn't fit over them scrolls: the answers, or the question with them when it
 /// leaves no room to read one.
-fn question_card(a: App, mut v: ui.View<Msg>, s: Session, x: Inquiry) {
+fn question_card(a: App, mut v: ui.View<Msg>, s: Thread, x: Inquiry) {
     let w = ask_room(a)
     let st = ask_look(mut v)
     let at = a.reply.step
@@ -722,7 +722,7 @@ fn question_count(a: App, x: Inquiry) -> str { if x.questions.len() > 1 { "${a.r
 /// How a question is laid out: the room for it with its answers, about how high each of them is, whether both scroll together
 /// (`whole`), and otherwise the most that the answers get.
 struct QuestionFit { room: f32, head: f32, high: f32, whole: bool, most: f32 }
-fn question_fit(a: App, mut v: ui.View<Msg>, s: Session, x: Inquiry) -> QuestionFit {
+fn question_fit(a: App, mut v: ui.View<Msg>, s: Thread, x: Inquiry) -> QuestionFit {
     let w = ask_room(a)
     let q = x.questions[a.reply.step]
     let z = std.num.max(zoom(v), 1.0)
@@ -749,7 +749,7 @@ const UNDER: f32 = 28.0
 
 /// A question or a request for a secret where the keyboard leaves little room: only the card, with its field and its buttons in one
 /// row at the end, and over that what it asks, which scrolls.
-fn tight_card(a: App, mut v: ui.View<Msg>, s: Session) {
+fn tight_card(a: App, mut v: ui.View<Msg>, s: Thread) {
     banners(a, mut v, false)
     v.col("tight", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(FOOT_SIDE, 6.0) }) { mut v =>
         let st = v.style(ui.Style { radius: 18.0, border_w: 1.0, border: .Some(tone(RIM)), bg: .Some(tone(BAND)), pad: ui.Insets.all(TIGHT_PAD) })
@@ -820,7 +820,7 @@ const TALK_LEAST: f32 = 24.0
 fn App.talk_least(a: App) -> f32 { if a.h < LOW { 0.0 } else { TALK_LEAST } }
 
 /// What the open card leaves of the conversation over it.
-fn App.card_leaves(a: App, mut v: ui.View<Msg>, s: Session) -> f32 {
+fn App.card_leaves(a: App, mut v: ui.View<Msg>, s: Thread) -> f32 {
     if a.typing == .Draft || a.answering is .Some(_) { return a.h }
     let open = a.open_approvals(s)
     if !open.is_empty() { let x = s.approvals[open[0]]; return approval_room(a, mut v, s, x) - well_h(a, mut v, s, x) }
@@ -831,7 +831,7 @@ fn App.card_leaves(a: App, mut v: ui.View<Msg>, s: Session) -> f32 {
 
 /// How high everything in a conversation is but its card, with as little as can be of the conversation itself: the top of the page and what is
 /// wrong under it, the messages that wait, Stop, and the space around them.
-fn around_h(a: App, mut v: ui.View<Msg>, s: Session) -> f32 {
+fn around_h(a: App, mut v: ui.View<Msg>, s: Thread) -> f32 {
     let z = std.num.max(zoom(v), 1.0)
     let out = bar_h(z) + 1.0 + banners_h(a, mut v) + 8.0 + std.num.max(a.home_room(), 8.0) + a.talk_least()
     if a.typing == .Reply || a.typing == .Secret { return out }
@@ -902,7 +902,7 @@ const QUEUE_SHOWN: u64 = 3
 fn queue_shown(n: u64) -> u64 { if n > QUEUE_SHOWN + 1 { QUEUE_SHOWN } else { n } }
 
 /// The messages that wait for their turn, each with a way to take it back.
-fn queue(a: App, mut v: ui.View<Msg>, s: Session) {
+fn queue(a: App, mut v: ui.View<Msg>, s: Thread) {
     let w = a.w - FOOT_SIDE * 2.0
     for i in 0..queue_shown(s.queued.len()) {
         let q = s.queued[i]
@@ -918,8 +918,8 @@ fn queue(a: App, mut v: ui.View<Msg>, s: Session) {
     if s.queued.len() > queue_shown(s.queued.len()) { v.row("queued-more", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(ASK_PAD, 0.0) }) { mut v => say(mut v, "t", "${s.queued.len() - QUEUE_SHOWN} more queued", EDGE, 13.0) } }
 }
 
-/// The value goes straight to the server. The session only learns that it exists.
-fn ask_card(mut v: ui.View<Msg>, a: App, s: Session, ask: Ask) {
+/// The value goes straight to the server. The thread only learns that it exists.
+fn ask_card(mut v: ui.View<Msg>, a: App, s: Thread, ask: Ask) {
     let st = ask_look(mut v)
     let w = ask_room(a)
     v.col("ask", ui.Box { style: st, w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
@@ -933,7 +933,7 @@ fn ask_card(mut v: ui.View<Msg>, a: App, s: Session, ask: Ask) {
 }
 
 /// Which secret is asked for, and who gets it.
-fn ask_words(mut v: ui.View<Msg>, s: Session, ask: Ask, w: f32) {
+fn ask_words(mut v: ui.View<Msg>, s: Thread, ask: Ask, w: f32) {
     line(mut v, "a", ask.label, w, T1, BODY, ui.FACE_SEMIBOLD)
     prose(mut v, "b", if ask.allow.is_empty() { "${driver_label(s.driver)} never sees it" } else { "Only goes to ${ask.allow}" }, w, T2, 14.0)
 }
@@ -1019,7 +1019,7 @@ pub fn first_lines(s: str, most: u64) -> str {
 }
 
 /// One pill with a round button in it. The button stops the turn, until there is something to send.
-fn composer(a: App, mut v: ui.View<Msg>, s: Session) {
+fn composer(a: App, mut v: ui.View<Msg>, s: Thread) {
     let go = !a.draft().trim().is_empty()
     let running = s.busy()
     let buttons: f32 = if running && go { 2.0 } else { 1.0 }
@@ -1047,7 +1047,7 @@ fn round_button(mut v: ui.View<Msg>, key: str, name: str, label: str, lit: bool,
 // --- Sheets ---
 
 /// `brief` is what a small chip calls it, where that isn't its name.
-struct Choice { id: str, name: str, note: str, brief: str = "" }
+struct Choice { id: str, name: str, note: str, brief: str = "", symbol: str = "" }
 fn Choice.called(c: Choice, small: bool) -> str { if small && !c.brief.is_empty() { c.brief.clone() } else { c.name.clone() } }
 
 /// What people call a choice that is not in the list any more, such as an agent that its device lost.
@@ -1073,7 +1073,8 @@ fn choice(a: App, mut v: ui.View<Msg>, slot: Slot, name: str, w: f32, on: bool =
             v.decorative()
             say(mut v, "n", name, T1, BODY, ui.FACE_MEDIUM)
             v.space()
-            line(mut v, "v", shown, w - 40.0 - v.measure_text(name, font(v, BODY, ui.FACE_MEDIUM)), T2, BODY)
+            if slot == .Driver { provider_icon(mut v, "p", now) }
+            line(mut v, "v", shown, w - 40.0 - (if slot == .Driver { ROW_ICON + 8.0 } else { 0.0 }) - v.measure_text(name, font(v, BODY, ui.FACE_MEDIUM)), T2, BODY)
             arrows(mut v)
         }
     }
@@ -1102,7 +1103,7 @@ fn workspace_choices(a: App) -> Vec<Choice> {
     [Choice { id: a.world.workspaces[i].id.clone(), name: a.world.workspaces[i].name.clone(), note: a.world.path(a.world.workspaces[i].parent) } for (i, _) in a.world.tree()]
 }
 fn driver_choices(a: App, device: str) -> Vec<Choice> {
-    [Choice { id: d.clone(), name: driver_label(d), note: a.problem(d, device) } for d in a.drivers(device)]
+    [Choice { id: d.clone(), name: driver_label(d), note: a.problem(d, device), symbol: provider_symbol(d) } for d in a.drivers(device)]
 }
 /// The devices with that `system`, or all of them when it is empty.
 fn device_choices(a: App, system: str) -> Vec<Choice> {
@@ -1176,7 +1177,7 @@ fn sheet_head(a: App, mut v: ui.View<Msg>, name: str, leave: str, act: Act) {
 const GRAB_H: f32 = 11.0
 const GRABBER: u32 = 0x5a5a5a
 
-/// One setting of a new session, small enough for two in a row. What a choice means is with the choices.
+/// One setting of a new thread, small enough for two in a row. What a choice means is with the choices.
 fn chip(a: App, mut v: ui.View<Msg>, slot: Slot, name: str, w: f32) {
     let (now, choices) = a.picks(slot)
     let (shown, note) = (a.word_for(slot, now), "")
@@ -1190,9 +1191,11 @@ fn chip(a: App, mut v: ui.View<Msg>, slot: Slot, name: str, w: f32) {
         v.describe(0, if note.is_empty() { shown.clone() } else { "$shown, $note" })
         v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 6.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
             v.decorative()
+            let lead = if slot == .Driver { ROW_ICON + 6.0 } else { 0.0 }
+            if slot == .Driver { provider_icon(mut v, "p", now) }
             v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
-                line(mut v, "n", name, w - 46.0, T2, 12.0)
-                line(mut v, "v", seen, w - 42.0, T1, 15.0, ui.FACE_MEDIUM)
+                line(mut v, "n", name, w - 46.0 - lead, T2, 12.0)
+                line(mut v, "v", seen, w - 42.0 - lead, T1, 15.0, ui.FACE_MEDIUM)
             }
             arrows(mut v)
         }
@@ -1218,7 +1221,7 @@ const CHIP_H: f32 = 52.0
 fn new_sheet(a: App, mut v: ui.View<Msg>) {
     let w = a.w - SIDE * 2.0
     let problem = a.problem(a.fresh.driver, a.fresh.device)
-    sheet_head(a, mut v, "New session", "Cancel", Act { word: "Start", spoken: "Start session", msg: .Start, on: problem.is_empty() && !a.prompt.trim().is_empty() })
+    sheet_head(a, mut v, "New thread", "Cancel", Act { word: "Start", spoken: "Start thread", msg: .Start, on: problem.is_empty() && !a.prompt.trim().is_empty() })
     v.scroll("new", page(a)) { mut v =>
         v.col("in", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
             // On a phone that lies on its side the first settings show under it too.
@@ -1286,13 +1289,13 @@ fn space_sheet(a: App, mut v: ui.View<Msg>) {
     }
 }
 
-/// Another name for the open workspace, or for a session from its row in a list.
+/// Another name for the open workspace, or for a thread from its row in a list.
 fn rename_sheet(a: App, mut v: ui.View<Msg>) {
     let w = a.w - SIDE * 2.0
     let space = a.renaming.is_empty()
     let name = if space { a.space.clone() } else { a.name.clone() }
-    sheet_head(a, mut v, if space { "Rename workspace" } else { "Rename session" }, "Cancel", Act { word: "Save", msg: if space { .RenameSpace } else { .Rename }, on: !name.trim().is_empty() })
-    v.scroll("rename", page(a)) { mut v => if space { field(a, mut v, "name", "Workspace name", name, w, .Space) } else { field(a, mut v, "name", "Session name", name, w, .Name) } }
+    sheet_head(a, mut v, if space { "Rename workspace" } else { "Rename thread" }, "Cancel", Act { word: "Save", msg: if space { .RenameSpace } else { .Rename }, on: !name.trim().is_empty() })
+    v.scroll("rename", page(a)) { mut v => if space { field(a, mut v, "name", "Workspace name", name, w, .Space) } else { field(a, mut v, "name", "Thread name", name, w, .Name) } }
 }
 
 /// The server and the token, from Settings or when the server doesn't take the token any more.
@@ -1347,9 +1350,9 @@ fn no_invite(a: App, mut v: ui.View<Msg>) {
     if a.joining is .Some(_) && !a.signing { v.row("off", ui.Box { w: .Fill, h: .Hug, justify: .Center }) { mut v => text_button(mut v, "go", "Use a token instead", .JoinOff, T2) } }
 }
 
-fn setup_sheet(a: App, mut v: ui.View<Msg>, s: Session) {
+fn setup_sheet(a: App, mut v: ui.View<Msg>, s: Thread) {
     let w = a.w - SIDE * 2.0
-    sheet_head(a, mut v, "Session settings", "", Act { word: "Done", msg: .Back })
+    sheet_head(a, mut v, "Thread settings", "", Act { word: "Done", msg: .Back })
     v.scroll("setup", page(a)) { mut v =>
         // The card of a request takes the place of the composer, and on a low screen there is no other way to stop.
         if s.busy() && a.has_card(s) {
@@ -1362,7 +1365,7 @@ fn setup_sheet(a: App, mut v: ui.View<Msg>, s: Session) {
         v.row("name", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .End }) { mut v =>
             let changed = a.name.trim() != s.title && !a.name.trim().is_empty()
             let room = if changed { w - 40.0 - v.measure_text("Save", font(v, up_to(v, 15.0, BUTTON_MOST), ui.FACE_MEDIUM)) } else { w }
-            field(a, mut v, "f", "Session name", a.name, room, .Name)
+            field(a, mut v, "f", "Thread name", a.name, room, .Name)
             if changed { button(mut v, "save", "Save", .Main, .Rename) }
         }
         v.spacer("gap", px(1.0), px(16.0))
@@ -1383,6 +1386,6 @@ fn setup_sheet(a: App, mut v: ui.View<Msg>, s: Session) {
             if !s.cwd.is_empty() { rule(mut v, "r", FILL3); detail(mut v, "Folder", s.cwd, w - CARD * 2.0) }
         }
         v.spacer("gap2", px(1.0), px(16.0))
-        v.col("end", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v => card_row(mut v, "archive", "Archive session", .Archive, BAD) }
+        v.col("end", ui.Box { style: card, w: .Fill, h: .Hug }) { mut v => card_row(mut v, "archive", "Archive thread", .Archive, BAD) }
     }
 }

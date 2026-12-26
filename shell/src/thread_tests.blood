@@ -1,0 +1,196 @@
+/// Threads and Things in one list with their marks, what is archived, and the icons of websites.
+namespace one.shell
+
+fn mark_is(kind: str, name: str, want: str, rgb: u32) -> bool { thing_mark(kind, name) == Mark { name: want.clone(), rgb } }
+
+test "each kind of Thing and file has a mark in its own colour" {
+    assert mark_is("repo", "x", "git-branch", 0x4ec9b0) && mark_is("folder", "x", "folder", 0x8ab4f8) && mark_is("agents-md", "AGENTS.md", "scroll", 0xc084fc)
+    assert mark_is("agent-skill", "x", "book-open", 0x38bdf8) && mark_is("terminal", "x", "terminal-window", 0x4ade80) && mark_is("database", "x", "database", 0x60a5fa)
+    assert mark_is("link", "x", "globe-simple", 0x60a5fa) && mark_is("server-service", "GitHub", "github", 0xe5e7eb) && mark_is("server-service", "Builds", "squares-four", 0x818cf8)
+    for (name, want, rgb) in [("a.md", "file-text", 0x68b5f6u32), ("A.TS", "code", 0x4da1f5), ("x.test.js", "code", 0xe5c07b), ("a.py", "code", 0x5aa9e6), ("seal.blood", "code", 0xe06c75), ("one.toml", "code", 0x98c379), ("Makefile", "file-text", 0xa8b5c8)] { assert mark_is("file", name, want, rgb) }
+}
+
+test "each agent has its own mark" {
+    assert driver_mark("claude-code") == Mark { name: "claude", rgb: 0xd97757 } && driver_mark("codex") == Mark { name: "open-ai-logo", rgb: 0x10a37f }
+    assert driver_mark("acp") == driver_mark("something-new") && driver_mark("acp") == Mark { name: "robot", rgb: 0xa78bfa }
+    for (name, png) in MARK_PICTURES {
+        assert driver_mark(name).name == name
+        let px = icon_of(std.enc.base64_decode_vec(std.bytes.of_str(png).view_of(), .Standard)?.view_of(), 16)
+        assert px.len() == 16 * 16 * 4 && px.any({ x => x > 0 })
+    }
+    // Every agent of the demo shows in it.
+    let a = demo_app()
+    for driver in ["claude-code", "codex", "opencode", "antigravity"] { assert a.world.threads.any({ s => s.driver == driver }) }
+}
+
+test "every mark that is drawn is loaded, and the window has slots to spare" {
+    let has = mark_pairs()
+    for kind in ["repo", "file", "folder", "agents-md", "agent-skill", "terminal", "database", "link", "server-service", "device-service", "widget", "mcp-server", "server-encrypted", "e2e-encrypted", "schedule", "browser-profile", "workspace", "new"] {
+        for name in ["x", "GitHub", "Browser", "x.md", "x.tsx", "x.jsx", "x.py", "x.blood", "x.yml"] { let m = thing_mark(kind, name); assert has.contains((m.name.clone(), m.rgb)) }
+    }
+    // Twice for the icons that are also drawn small, and room for thumbnails and pages.
+    assert icon_pairs().len() * 2 + has.len() + MARK_PICTURES.len() + FAVICONS < 150
+}
+
+test "threads act on Core by their own names" {
+    let a = live_app()
+    send(mut a, .Archive { thread: "s4" })
+    send(mut a, .Unarchive { id: "s4" })
+    send(mut a, .Stop { thread: "s5" })
+    for action in ["thread.archive", "thread.unarchive", "thread.stop"] { assert sent(a).contains("\"action\":\"$action\"") }
+    assert !sent(a).contains("session")
+}
+
+test "a workspace is one list, threads first and then Things, each with a mark" {
+    let a = live_app()
+    a.h = 2000.0
+    send(mut a, .Pick { id: "one" })
+    let page = page_in(a, "things")
+    let ids = [a.world.threads[i].id.clone() for i in a.threads_in("one")]
+    let count = ids.len()
+    assert count >= 3
+    for t in a.world.things { if t.workspace == "one" && t.kind != "widget" { ids.push(t.id.clone()) } }
+    let rows = places(a, [page.child("here").child("row-$id") for id in ids], draw_main)
+    let marks = places(a, [thing_mark_of(page, id) for id in ids], draw_main)
+    for i in 0..ids.len() { assert rows[i].h == 36.0 && marks[i].w == MARK_W && marks[i].h == MARK_W && (i == 0 || rows[i].y == rows[i - 1].y + 36.0) }
+    for name in ["thread", "thing"] { assert place_of(a, page.child("head").child(name)) is .Some(_) }
+    // The sidebar has no gap between the two either.
+    let side = [row_id("thread-$x") for x in ids[0..count]]
+    for t in a.world.things { if t.workspace == "one" && a.lists(t) { side.push(row_id("thing-${t.id}")) } }
+    let at = places(a, side, draw_main)
+    for i in 1..at.len() { assert at[i].y == at[i - 1].y + ROW_H }
+}
+
+test "the sidebar knows which Things are in view" {
+    let a = live_app()
+    a.h = 3000.0
+    for open in [false, true] {
+        if open { send(mut a, .ShowArchived { workspace: "one" }) }
+        let all = a.rail_in_view()
+        assert all.len() > 8
+        // Each is drawn, from the top down.
+        let last: f32 = 0.0
+        for id in all {
+            let at = place_of(a, row_id("thing-$id")) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+            assert at.y > last
+            last = at.y
+        }
+    }
+}
+
+test "Archived opens for each workspace by itself, and restores" {
+    let a = live_app()
+    a.h = 2000.0
+    a.world.archived_threads.push(Thread { id: "old-9", workspace: "claims", title: "Another", driver: "codex", device: "", updated_at: NOW })
+    a.settle()
+    let show = row_id("archived-one")
+    assert place_of(a, show) is .Some(_) && place_of(a, row_id("archived-claims")) is .Some(_) && place_of(a, row_id("archived-family")) is .None && place_of(a, row_id("gone-old-1")) is .None
+    provide { ui.WindowHost } { host_press(mut a, show) }
+    assert a.archived_open == ["one"] && place_of(a, row_id("gone-old-9")) is .None
+    for id in ["old-1", "old-2", "old-db"] { assert place_of(a, row_id("gone-$id").child("open").child("face").child("mark")) is .Some(_) && place_of(a, row_id("gone-$id").child("end")) is .None }
+    // It is open on the page of the workspace too, and after a restart.
+    send(mut a, .Pick { id: "one" })
+    assert place_of(a, page_in(a, "things").child("archived").child("gone-old-db")) is .Some(_)
+    assert again(a, { mut _w => () }).archived_open == ["one"]
+    // The button only shows under the pointer, and only restores.
+    a.todo = []
+    let here = a.areas[a.at].owner.clone()
+    provide { ui.WindowHost } { host_press(mut a, row_id("gone-old-db").child("end").child("back"), 0, .Some(row_id("gone-old-db"))) }
+    assert sent(a) == "{\"action\":\"thing.restore\",\"id\":\"old-db\"}\n" && a.goal == "" && a.areas[a.at].owner == here
+    // A press on the row opens it as well.
+    a.todo = []
+    provide { ui.WindowHost } { host_press(mut a, row_id("gone-old-1").child("open")) }
+    assert sent(a) == "{\"action\":\"thread.unarchive\",\"id\":\"old-1\"}\n" && a.goal != ""
+    a.world.pretend(node("{\"action\":\"thread.unarchive\",\"id\":\"old-1\"}"), NOW)
+    a.settle()
+    assert a.areas[a.at].find(.Chat { thread: "old-1" }) is .Some(_) && place_of(a, row_id("gone-old-1")) is .None
+    provide { ui.WindowHost } { host_press(mut a, show) }
+    assert a.archived_open.is_empty() && place_of(a, row_id("gone-old-2")) is .None
+}
+
+test "a workspace with only an archive keeps its row" {
+    let a = live_app()
+    let i = a.world.workspace_ix("global") ?? 0
+    assert !a.rail_has(a.world.workspaces[i])
+    a.world.archived_things.push(Gone { id: "z", workspace: "global", title: "Z", at: NOW, kind: "link" })
+    a.settle()
+    assert a.rail_has(a.world.workspaces[i])
+}
+
+/// A window with this many websites on one page, each with an icon that is due.
+fn sites_app(n: u64) -> App {
+    let a = live_app()
+    a.world.things = [thing_of("w$i", "one", "link", "Site $i", "https://site-$i.example/") for i in 0..n]
+    a.settle()
+    a.rail = false
+    send(mut a, .Pick { id: "one" })
+    a.todo = []
+    a
+}
+/// Asks for the next icon and answers with a picture.
+fn fetch_icon(mut a: App) -> str {
+    let .Some((thing, url)) = a.favicon_due() else { return "" }
+    a.favicon_asked(thing, url)
+    if a.favicon_said(thing, url, 200, true) { a.favicon_kept(thing, ui.ImageId { raw: 1000 }) }
+    thing
+}
+
+test "the window never holds more than 32 icons of websites" {
+    let a = sites_app(40)
+    let asked: u64 = 0
+    while fetch_icon(mut a) != "" { asked += 1; assert asked < 60 }
+    let kept = [x.thing.clone() for x in a.favicons if !x.image.is_none()]
+    assert asked == FAVICONS && kept.len() == FAVICONS && a.favicon_of("w0") is .Some(_)
+    // Others show now, so the ones that weren't used for the longest go, and their pictures with them.
+    let old = a.world.things.clone()
+    a.world.things = [old[i].clone() for i in 35..40u64]
+    for i in 0..35u64 { a.world.things.push(old[i].clone()) }
+    a.settle()
+    a.todo = []
+    let more: u64 = 0
+    while fetch_icon(mut a) != "" { more += 1; assert more < 60 }
+    let dropped: u64 = 0
+    for job in a.todo { if job is .DropImage { .. } { dropped += 1 } }
+    assert more == 5 && dropped == 5 && a.favicon_of("w39") is .Some(_) && a.favicon_of("w0") is .Some(_) && a.favicon_of("w31") is .None
+    let now = [x.thing.clone() for x in a.favicons if !x.image.is_none()]
+    assert now.len() == FAVICONS
+}
+
+test "a website without an icon is asked for once, and a server that is away again later" {
+    let a = sites_app(1)
+    let .Some((thing, url)) = a.favicon_due() else { assert false; return }
+    a.favicon_asked(thing, url)
+    // One at a time, and not twice.
+    assert a.favicon_due() is .None && a.awaits_favicon()
+    assert !a.favicon_said(thing, url, 0, false) && a.favicon_due() is .None
+    a.now += 61_000
+    assert a.favicon_due() is .Some(_)
+    a.favicon_asked(thing, url)
+    assert !a.favicon_said(thing, url, 404, false)
+    a.now += 86_400_000
+    assert a.favicon_due() is .None && a.favicon_of(thing) is .None
+    // It links somewhere else now.
+    a.world.things[0].url = "https://other.example/"
+    a.settle()
+    assert a.favicon_due() == .Some(("w0", "https://other.example/"))
+}
+
+fn unpacked(text: str) -> Vec<u8> { try { std.enc.base64_decode_vec(std.bytes.of_str(text).view_of(), .Standard)? } catch { _ => [] } }
+
+/// Four dots: green and blue over red and a bare one. With 24 bits, with 32, and the first again behind a smaller picture.
+const ICO_24: str = "AAABAAEAAgIAAAEAGABAAAAAFgAAACgAAAACAAAABAAAAAEAGAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP8JCQkAAAD/AP8AAAAAQAAAAAAAAAA="
+const ICO_32: str = "AAABAAEAAgIAAAEAIABAAAAAFgAAACgAAAACAAAABAAAAAEAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP//CQkJAAD/AID/AAD/AAAAAAAAAAA="
+const ICO_TWO: str = "AAABAAIAAQEAAAEAGAAwAAAAJgAAAAICAAABABgAQAAAAFYAAAAoAAAAAQAAAAIAAAABABgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQIDAAAAAAAoAAAAAgAAAAQAAAABABgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD/CQkJAAAA/wD/AAAAAEAAAAAAAAAA"
+/// Two colours, one bit each: red and green over green and red.
+const ICO_1: str = "AAABAAEAAgIAAAEAAQBAAAAAFgAAACgAAAACAAAABAAAAAEAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP8AAP8AAIAAAABAAAAAAAAAAAAAAAA="
+
+test "the old kind of website icon can be read" {
+    for text in [ICO_24, ICO_TWO] { assert decode_ico(unpacked(text).view_of(), 2)?.pixels == [0, 255, 0, 255, 0, 0, 255, 255, 255, 0, 0, 255, 9, 9, 9, 0] }
+    assert decode_ico(unpacked(ICO_32).view_of(), 2)?.pixels == [0, 255, 0, 128, 0, 0, 255, 255, 255, 0, 0, 255, 9, 9, 9, 0]
+    assert decode_ico(unpacked(ICO_1).view_of(), 2)?.pixels == [255, 0, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255, 255, 0, 0, 255]
+    assert icon_of(unpacked(ICO_24).view_of(), 16).len() == 1024
+    // One that is cut off, or says things that can't be, is no icon.
+    let whole = unpacked(ICO_TWO)
+    for n in 0..whole.len() - 8 { assert icon_of(whole.view_of()[0..n], 16).is_empty() }
+    for i in 0..whole.len() { for x in [0u8, 1, 127, 255] { let odd = whole.clone(); odd[i] = x; let _ = icon_of(odd.view_of(), 16) } }
+}

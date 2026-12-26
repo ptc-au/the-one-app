@@ -5,7 +5,7 @@ namespace one.cli
 /// How often to ask for commands and read open terminals. The server answers a poll at once, so this is how long a
 /// prompt can wait.
 priv const POLL_MS: u64 = 100
-/// How often to look through every session's file when nothing happened.
+/// How often to look through every thread's file when nothing happened.
 priv const TEND_MS: i64 = 1000
 /// How long to wait before each new try to send a transcript, the last one for all after it. Core sends a prompt again
 /// when it hears nothing for 30 seconds.
@@ -28,7 +28,7 @@ fn run_device(cfg: DaemonConfig) needs { Daemon } fails { Failure } {
             let w = Work.new()
             defer Work.stop(move w)
             w.models = known_models(d)?
-            recover_sessions(d)?
+            recover_threads(d)?
             w.places = known_places(d)?
             run_loop(cfg, mut d, mut w, signals)?
         }?
@@ -43,12 +43,12 @@ fn log(line: str) needs { std.sys.Clock, std.sys.Stdio } {
     say("${std.time.format_rfc3339(std.time.Timestamp { ns: now_ms() * 1_000_000 })} ${line}")
 }
 
-/// Says in each session that was at work when this device stopped that its agent is gone.
-fn recover_sessions(d: Device) needs { Api, std.sys.Fs, std.sys.Clock, std.sys.Stdio, one.core.crypto.Sodium } fails { Failure } {
-    for id in session_ids(d)? {
-        // One session that can't be read must not keep the others from running.
-        let recovered = try recover_session(d, id)
-        if recovered is .Err(Failure { message }) { log("Left out the session ${id}: ${message}") }
+/// Says in each thread that was at work when this device stopped that its agent is gone.
+fn recover_threads(d: Device) needs { Api, std.sys.Fs, std.sys.Clock, std.sys.Stdio, one.core.crypto.Sodium } fails { Failure } {
+    for id in thread_ids(d)? {
+        // One thread that can't be read must not keep the others from running.
+        let recovered = try recover_thread(d, id)
+        if recovered is .Err(Failure { message }) { log("Left out the thread ${id}: ${message}") }
     }
 }
 
@@ -60,7 +60,7 @@ fn Work.close_left_open(w: Work, d: Device, open: Vec<str>) needs { Api, std.sys
     for id in open {
         if w.turn_of(id) is .Some(_) { continue }
         let closed = try {
-            let s = SessionLog.open(d, id)?
+            let s = ThreadLog.open(d, id)?
             // What still has to go there ends the turn, or goes on with it.
             if s.waiting.is_empty() && s.unsent.is_empty() {
                 s.add(d, .System, error_frame(STOPPED_BEFORE, now_ms()))
@@ -68,17 +68,17 @@ fn Work.close_left_open(w: Work, d: Device, open: Vec<str>) needs { Api, std.sys
                 s.keep(d)?
             }
         }
-        if closed is .Err(Failure { message }) { log("Left the session ${id} open: ${message}") }
+        if closed is .Err(Failure { message }) { log("Left the thread ${id} open: ${message}") }
     }
 }
 
-priv fn recover_session(d: Device, id: str) needs { Api, std.sys.Fs, std.sys.Clock, std.sys.Stdio, one.core.crypto.Sodium } fails { Failure } {
-    let is_there = session_ids(d)?.contains(id)
-    let s = SessionLog.open(d, id)?
+priv fn recover_thread(d: Device, id: str) needs { Api, std.sys.Fs, std.sys.Clock, std.sys.Stdio, one.core.crypto.Sodium } fails { Failure } {
+    let is_there = thread_ids(d)?.contains(id)
+    let s = ThreadLog.open(d, id)?
     let why: str = STOPPED_BEFORE.clone()
-    if is_there && !session_ids(d)?.contains(id) {
-        log("The file of the session ${id} was damaged, so it was set aside as ${id}.json.corrupt")
-        why = "This device's file for this session was damaged, so it was set aside. The next message starts a new conversation with the agent."
+    if is_there && !thread_ids(d)?.contains(id) {
+        log("The file of the thread ${id} was damaged, so it was set aside as ${id}.json.corrupt")
+        why = "This device's file for this thread was damaged, so it was set aside. The next message starts a new conversation with the agent."
     } else if !s.is_running { return }
     s.add(d, .System, error_frame(why, now_ms()))
     s.is_running = false
@@ -95,8 +95,8 @@ priv fn run_loop(cfg: DaemonConfig, mut d: Device, mut w: Work, signals: std.sys
         if !has_polled || !cfg.once {
             if connection is .None {
                 let said = match d.connect(cfg.server, cfg.name)? {
-                    .Online { connection: made, open_sessions } => {
-                        w.close_left_open(d, open_sessions)
+                    .Online { connection: made, open_threads } => {
+                        w.close_left_open(d, open_threads)
                         let allowed = try d.allow_shell(cfg)
                         match allowed {
                             .Ok(_) => { connection = .Some(made); w.is_catalog_sent = false; w.told_places = Map.new(); "${cfg.name} is online as ${d.trust.device_id}" },
@@ -122,7 +122,7 @@ priv fn run_loop(cfg: DaemonConfig, mut d: Device, mut w: Work, signals: std.sys
         }
         let is_due = now_ms() >= tend_at
         if is_due { tend_at = now_ms() + TEND_MS; if connection.is_some() { w.send_places(d) } }
-        for id in if is_due { session_ids(d)? } else { [] } {
+        for id in if is_due { thread_ids(d)? } else { [] } {
             w.tend_in_time(d, id, connection.is_some())
         }
         if connection.is_some() {
@@ -153,7 +153,7 @@ priv fn run_loop(cfg: DaemonConfig, mut d: Device, mut w: Work, signals: std.sys
     }
 }
 
-/// Tends a session, unless it failed a moment ago.
+/// Tends a thread, unless it failed a moment ago.
 fn Work.tend_in_time(mut w: Work, d: Device, id: str, is_online: bool) needs { Api, Hands, std.sys.Stdio } {
     let last = w.retries.lookup(id) ?? Retry { at_ms: 0, tries: 0 }
     if last.at_ms > now_ms() { return }
@@ -164,10 +164,10 @@ fn Work.tend_in_time(mut w: Work, d: Device, id: str, is_online: bool) needs { A
     } else if is_online { let _ = w.retries.remove(id) }
 }
 
-/// Starts what a session waits for, and sends what it has.
+/// Starts what a thread waits for, and sends what it has.
 priv fn Work.tend(mut w: Work, d: Device, id: str, is_online: bool) needs { Api, Hands } fails { Failure } {
     w.start_next(d, id)?
-    let s = SessionLog.open(d, id)?
+    let s = ThreadLog.open(d, id)?
     if s.unsent.is_empty() || !is_online { return }
     w.forget_live(id)
     if s.flush(d)? is .Some(problem) { fail Failure { message: "the server didn't take the transcript: ${problem}" } }
@@ -207,17 +207,17 @@ fn handle(mut d: Device, mut w: Work, connection: i64, envelope: std.json.Value)
     let now = now_ms()
     let Incoming { command, reply_to, refusal, always, message } = d.read_envelope(e, now)?
     if !refusal.is_empty() {
-        // Whoever typed it is looking at the session, not at this log. Only a prompt that didn't run ends with an error:
+        // Whoever typed it is looking at the thread, not at this log. Only a prompt that didn't run ends with an error:
         // the others are about a turn that goes on.
         let told: Option<(str, str)> = match command.command {
-            .SessionTurn { session_id, .. } => .Some((session_id.clone(), error_frame(refusal, now))),
-            .SessionInterrupt { session_id } => .Some((session_id.clone(), note_frame(refusal, now))),
-            .SessionApproval { session_id, .. } => .Some((session_id.clone(), note_frame(refusal, now))),
-            .SessionAnswer { session_id, .. } => .Some((session_id.clone(), note_frame(refusal, now))),
+            .ThreadTurn { thread_id, .. } => .Some((thread_id.clone(), error_frame(refusal, now))),
+            .ThreadInterrupt { thread_id } => .Some((thread_id.clone(), note_frame(refusal, now))),
+            .ThreadApproval { thread_id, .. } => .Some((thread_id.clone(), note_frame(refusal, now))),
+            .ThreadAnswer { thread_id, .. } => .Some((thread_id.clone(), note_frame(refusal, now))),
             _ => .None,
         }
-        if told is .Some((session_id, frame)) {
-            let s = SessionLog.open(d, session_id)?
+        if told is .Some((thread_id, frame)) {
+            let s = ThreadLog.open(d, thread_id)?
             s.add(d, .System, frame)
             s.keep(d)?
         }
@@ -227,9 +227,9 @@ fn handle(mut d: Device, mut w: Work, connection: i64, envelope: std.json.Value)
     let scope = command.command.scope()
     let to = Asker.Signer { envelope_id: e.envelope_id.clone(), name: "${scope.service}.${scope.method}", peer: reply_to }
     let result = match command.command {
-        .SessionApproval { session_id, request_id, approved } => try w.approve(d, session_id, request_id, approved, always),
-        .SessionTurn { session_id, driver, prompt } => try {
-            if !w.take_prompt(d, session_id, driver, prompt, message)? { log("Got the message ${message} for ${session_id} again, so it didn't run") }
+        .ThreadApproval { thread_id, request_id, approved } => try w.approve(d, thread_id, request_id, approved, always),
+        .ThreadTurn { thread_id, driver, prompt } => try {
+            if !w.take_prompt(d, thread_id, driver, prompt, message)? { log("Got the message ${message} for ${thread_id} again, so it didn't run") }
             "{}"
         },
         .DeviceToolCall { service, method, args_json } => if has_word(OWN_SERVICES, service) { try w.run(d, command.command) } else {

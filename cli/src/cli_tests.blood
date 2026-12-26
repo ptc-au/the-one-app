@@ -13,20 +13,20 @@ test "wrong options say what is wrong" {
     assert unknown is .Err(Failure { message }) && message.contains("--sever")
     let empty = try Args.parse(["--server"], ["server"], [])
     assert empty is .Err(Failure { message }) && message.contains("needs a value")
-    let extra = try parse_command("session", ["send", "id", "two", "words"])
+    let extra = try parse_command("thread", ["send", "id", "two", "words"])
     assert extra is .Err(Failure { message }) && message.contains("quotes")
     assert (try parse_command("nonsense", [])) is .Err(_)
-    let other = try parse_command("session", ["sned", "id"])
-    assert other is .Err(Failure { message }) && message.contains("no 'one session sned'") && message.contains("session send")
-    let foreign = try parse_command("session", ["send", "id", "Hi", "--follow"])
-    assert foreign is .Err(Failure { message }) && message.contains("--follow") && message.contains("session send")
+    let other = try parse_command("thread", ["sned", "id"])
+    assert other is .Err(Failure { message }) && message.contains("no 'one thread sned'") && message.contains("thread send")
+    let foreign = try parse_command("thread", ["send", "id", "Hi", "--follow"])
+    assert foreign is .Err(Failure { message }) && message.contains("--follow") && message.contains("thread send")
     assert (try parse_command("device", ["ls", "--once"])) is .Err(_)
 }
 
 test "a command is its full name, whatever order the line has" {
     for (name, line, command, words) in [
         ("device", "", "device", ""), ("device", "--once --name Box", "device", ""), ("device", "run --once", "device run", ""), ("device", "trust a b c", "device trust", "a b c"),
-        ("session", "", "session", ""), ("session", "--device-dir /d send id Hi", "session send", "id Hi"), ("session", "tail id --follow", "session tail", "id"),
+        ("thread", "", "thread", ""), ("thread", "--device-dir /d send id Hi", "thread send", "id Hi"), ("thread", "read id --follow", "thread read", "id"), ("thread", "handoff id Mac", "thread handoff", "id Mac"),
         ("ls", "ptc", "ls", "ptc"), ("call", "thing_list {}", "call", "thing_list {}"), ("plugins", "reload", "plugins reload", ""), ("mcp", "--server=http://localhost", "mcp", ""),
     ] {
         let a = parse_command(name, [w.clone() for w in line.split(" ") if !w.is_empty()])?
@@ -176,7 +176,31 @@ test "driver names" {
     assert has_word(KNOWN_PROGRAMS, "agy") && has_word(AGENTS, "agy")
 }
 
-test "a session's settings reach its agent, and a server nobody trusts can't loosen them" {
+test "a device folder from before threads keeps its threads and allowed folders" {
+    provide { std.sys.Host, one.core.crypto.Sodium } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = "${tmp.path()}/device"
+        let _ = Device.open(dir, "")?
+        let threads = threads_dir(dir)
+        // Make it look as it did before.
+        let was = load<PolicyFile>(dir, POLICY_FILE)? ?? fail Failure { message: "no policy.json" }
+        was.thread_roots.push("/code/session_roots")
+        save_text(dir, POLICY_FILE, std.json.encode<PolicyFile>(was).replace("\"thread_roots\"", "\"session_roots\""))?
+        assert !std.sys.Fs.exists(threads)?
+        std.sys.Fs.create_dir_mode("${dir}/sessions", 0o700u32)?
+        std.sys.Fs.write("${dir}/sessions/t1.json", std.bytes.of_str("{\"session_id\":\"t1\",\"said\":\"\\\"session_id\\\": x\"}"))?
+        for _ in 0..2 {
+            let d = Device.open(dir, "")?
+            assert load<PolicyFile>(d.dir, POLICY_FILE)? is .Some(p) && p.thread_roots == ["~", "/code/session_roots"]
+            assert std.sys.Fs.read_text(std.path.join(threads, "t1.json"))? == "{\"thread_id\":\"t1\",\"said\":\"\\\"session_id\\\": x\"}"
+            assert !std.sys.Fs.exists("${dir}/sessions")?
+        }
+    }
+}
+
+test "a thread's settings reach its agent, and a server nobody trusts can't loosen them" {
     provide { std.sys.Host, one.core.crypto.Sodium } {
         one.core.crypto.init()?
         let tmp = std.r#test.TempDir.with_prefix("one-cli")?
@@ -204,7 +228,7 @@ test "thinking and the reply stay in the order they came, and tools keep everyth
         let tmp = std.r#test.TempDir.with_prefix("one-cli")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let d = Device.open("${tmp.path()}/device", "")?
-        let s = provide { Mirror(0, "", false) } { SessionLog.open(d, "s")? }
+        let s = provide { Mirror(0, "", false) } { ThreadLog.open(d, "s")? }
         let said = Said {}
         for e in [
             one.core.device_link.DriverEvent.Started { native_id: "n" }, .Thinking { text: "Hm" }, .Delta { text: "It's " }, .Thinking { text: "m" }, .Delta { text: "fine" },
@@ -239,7 +263,7 @@ layer OneReply(want: str): Api {
 }
 
 priv fn request(op: str, args: str) -> Request fails { Failure } {
-    read_request("core", "{\"type\":\"request\",\"request_id\":\"ab12\",\"op\":${quoted(op)},\"args\":${args},\"thing_id\":\"t\",\"user_id\":\"kim\",\"agent_session\":\"\"}")?
+    read_request("core", "{\"type\":\"request\",\"request_id\":\"ab12\",\"op\":${quoted(op)},\"args\":${args},\"thing_id\":\"t\",\"user_id\":\"kim\",\"agent_thread\":\"\"}")?
         ?? fail Failure { message: "it wasn't read as a request" }
 }
 
@@ -348,7 +372,7 @@ test "an opened request is answered at the server, even when it's refused" {
             // Another device can't pass as the server, with a request or a prompt.
             empty.from_device = "some-device"
             provide { OneReply("") } { assert (try handle(mut d, mut w, 1, parse_json(std.json.encode(empty), "envelope")?)) is .Err(Failure { message }) && message.contains("must come from the server") }
-            let turn = std.json.encode(one.core.device_link.DeviceCommand.SessionTurn { session_id: "s", driver: "codex", prompt: "Hi" })
+            let turn = std.json.encode(one.core.device_link.DeviceCommand.ThreadTurn { thread_id: "s", driver: "codex", prompt: "Hi" })
             let typed = from_core(d, "{\"type\":\"sign_and_run\",\"user_id\":\"kim\",\"command\":${turn}}")?
             typed.from_device = "some-device"
             assert (try d.read_envelope(typed, now_ms())) is .Err(Failure { message }) && message.contains("must come from the server")
@@ -423,7 +447,7 @@ test "git can't run programs, read outside the policy or reach this device's key
         for args in refused {
             assert !refusal(try w.run_request(d, run_args("git", args)?)).starts_with("it ran")
         }
-        for agent in ["claude", "codex", "opencode", "agy"] { assert refusal(try w.run_request(d, run_args(agent, ["-c", "x"])?)).contains("only start from a session") }
+        for agent in ["claude", "codex", "opencode", "agy"] { assert refusal(try w.run_request(d, run_args(agent, ["-c", "x"])?)).contains("only start from a thread") }
 
         let allowed: Vec<(Vec<str>, str)> = [
             (["diff", "--no-ext-diff", "HEAD"], "+two"), (["status", "--porcelain=v2", "--branch", "-z"], "branch.head main"), (["--no-pager", "log", "--format=%s", "main"], "first"),
@@ -455,7 +479,7 @@ test "a plugin's call that waited too long doesn't run" {
     }
 }
 
-// --- Moving a session here ---
+// --- Moving a thread here ---
 
 /// A server whose copy of every transcript ends at `(next, hash)`. It takes only frames that follow, and
 /// `has_head: false` is one from before it could say where that is.
@@ -468,7 +492,7 @@ layer Mirror(next: u64, hash: str, has_head: bool): Api {
     }
 }
 
-test "a session goes on from the server's transcript when it moves between devices" {
+test "a thread goes on from the server's transcript when it moves between devices" {
     provide { std.sys.Host, one.core.crypto.Sodium } {
         one.core.crypto.init()?
         let tmp = std.r#test.TempDir.with_prefix("one-cli")?
@@ -477,7 +501,7 @@ test "a session goes on from the server's transcript when it moves between devic
         d.trust.device_id = "mac"
         // It arrives here with five frames.
         provide { Mirror(5, "aa", true) } {
-            let s = SessionLog.open(d, "moved")?
+            let s = ThreadLog.open(d, "moved")?
             assert s.chain.next_seq == 5 && s.chain.head_hash == "aa"
             s.add(d, .User, "{\"text\":\"one\"}")
             s.add(d, .Assistant, "{\"text\":\"two\"}")
@@ -485,7 +509,7 @@ test "a session goes on from the server's transcript when it moves between devic
         }
         // Meanwhile another device added three more. These two are signed again after those, and none is lost.
         provide { Mirror(8, "bb", true) } {
-            let s = SessionLog.open(d, "moved")?
+            let s = ThreadLog.open(d, "moved")?
             assert s.unsent[0].seq == 5
             let again = s.clone()
             assert s.flush(d)? is .None && s.unsent.is_empty() && s.chain.next_seq == 10
@@ -494,7 +518,7 @@ test "a session goes on from the server's transcript when it moves between devic
             assert again.unsent[0].content_json.contains("one") && again.chain.head_hash == s.chain.head_hash
         }
         // The server has the first of two, as its answer got lost. Only the second goes again.
-        let s = provide { Mirror(0, "", false) } { SessionLog.open(d, "lost")? }
+        let s = provide { Mirror(0, "", false) } { ThreadLog.open(d, "lost")? }
         assert s.chain.next_seq == 0 && s.chain.head_hash.is_empty()
         for text in ["one", "two"] { s.add(d, .System, "{\"text\":${quoted(text)}}") }
         let after_first = s.unsent[1].prev_hash.clone()

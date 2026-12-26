@@ -1,15 +1,15 @@
-/// The search box over everything: sessions, workspaces, Things and what the Shell can do.
+/// The search box over everything: threads, workspaces, Things and what the Shell can do.
 namespace one.shell
 
 /// `also` are other words for it, which don't show. A `last` one comes after everything else that fits.
 pub struct Found { title: str, note: str = "", keys: str = "", also: str = "", last: bool = false, msg: Msg }
 
-/// Something Core found by the words in it. `id` is the session or Thing they are in.
+/// Something Core found by the words in it. `id` is the thread or Thing they are in.
 /// `message` is the message with the words, when that is what was found.
 pub struct Match { id: str, title: str, snippet: str, kind: str = "", message: str = "" }
 
 /// A message to show once its chat is laid out. `words` is some of its text, and `query` what was looked for.
-pub struct Jump { session: str, message: str, words: str, query: str }
+pub struct Jump { thread: str, message: str, words: str, query: str }
 
 const PALETTE_W: f32 = 600.0
 const PALETTE_ROW: f32 = 38.0
@@ -44,19 +44,19 @@ pub fn fit_of(query: str, title: str, note: str) -> u64 {
     score
 }
 
-/// Everything there is to find, best first. Without a query, the sessions come first, the last used one on top, and then
+/// Everything there is to find, best first. Without a query, the threads come first, the last used one on top, and then
 /// the actions.
 pub fn App.found(a: App, query: str) -> Vec<Found> {
     let all: Vec<Found> = []
-    let order = [i for i in 0..a.world.sessions.len()]
-    order.sort_by({ x, y => a.world.sessions[y].updated_at.cmp(a.world.sessions[x].updated_at) })
+    let order = [i for i in 0..a.world.threads.len()]
+    order.sort_by({ x, y => a.world.threads[y].updated_at.cmp(a.world.threads[x].updated_at) })
     for i in order {
-        let s = a.world.sessions[i]
-        all.push(Found { title: s.title.clone(), note: a.place(s.workspace), msg: .PickSession { id: s.id.clone() } })
+        let s = a.world.threads[i]
+        all.push(Found { title: s.title.clone(), note: a.place(s.workspace), msg: .PickThread { id: s.id.clone() } })
     }
     let g = a.areas[a.at].focused
     for (title, keys, msg) in [
-        ("New session", "N", Msg.NewSession { workspace: "", driver: "" }), ("New workspace", "", Msg.Name { kind: "workspace" }), ("Open terminal", "J", Msg.TermHere), ("Open browser tab", "T", Msg.AddBrowser { group: g })
+        ("New thread", "N", Msg.NewThread { workspace: "", driver: "" }), ("New workspace", "", Msg.Name { kind: "workspace" }), ("Open terminal", "J", Msg.TermHere), ("Open browser tab", "T", Msg.AddBrowser { group: g })
         ("Split right", "\\", Msg.SplitHere), ("Close tab", "W", Msg.CloseHere), ("Toggle sidebar", "B", Msg.Rail)
         ("Devices", "", Msg.Show { view: .Devices }), ("Settings", ",", Msg.Show { view: .Settings })
     ] {
@@ -65,10 +65,10 @@ pub fn App.found(a: App, query: str) -> Vec<Found> {
     }
     // What is open can be renamed and put away from here too.
     let here = a.areas[a.at].current()
-    if a.world.session_ix(a.areas[a.at].owner) is .Some(i) {
-        let s = a.world.sessions[i]
-        if a.may_change(s.id) { all.push(Found { title: "Rename session", note: s.title.clone(), msg: .Rename { session: s.id.clone() } }) }
-        all.push(Found { title: "Archive session", note: s.title.clone(), also: "delete remove", msg: .Archive { session: s.id.clone() } })
+    if a.world.thread_ix(a.areas[a.at].owner) is .Some(i) {
+        let s = a.world.threads[i]
+        if a.may_change(s.id) { all.push(Found { title: "Rename thread", note: s.title.clone(), msg: .Rename { thread: s.id.clone() } }) }
+        all.push(Found { title: "Archive thread", note: s.title.clone(), also: "delete remove", msg: .Archive { thread: s.id.clone() } })
     }
     if a.world.workspace_ix(a.workspace) is .Some(i) && a.may_change(a.workspace) {
         let w = a.world.workspaces[i]
@@ -94,29 +94,29 @@ pub fn App.found(a: App, query: str) -> Vec<Found> {
     let inside: Vec<Match> = if !query.trim().is_empty() && query.trim() == a.matched { a.matches.clone() } else { [] }
     if !query.trim().is_empty() { for m in if query.trim() == a.inside_for { a.inside.clone() } else { a.look_inside(query) } { inside.push(m.clone()) } }
     for m in inside {
-        let msg: Msg = if a.world.session_ix(m.id) is .Some(_) { if m.kind == "message" { .PickMessage { session: m.id.clone(), message: m.message.clone(), words: m.snippet.clone(), query: query.trim().clone() } } else { .PickSession { id: m.id.clone() } } } else if a.world.thing_ix(m.id) is .Some(_) { .OpenThing { id: m.id.clone() } } else { continue }
-        // A session that is here by its name still has a row for the message, because that one goes to the words.
-        if out.find_index({ x => if msg is .PickMessage { .. } { x.msg is .PickMessage { session, .. } && session == m.id } else { x.msg.opens(m.id) || (x.msg is .PickMessage { session, .. } && session == m.id) } }) is .None { out.push(Found { title: m.title.clone(), note: m.snippet.clone(), msg }) }
+        let msg: Msg = if a.world.thread_ix(m.id) is .Some(_) { if m.kind == "message" { .PickMessage { thread: m.id.clone(), message: m.message.clone(), words: m.snippet.clone(), query: query.trim().clone() } } else { .PickThread { id: m.id.clone() } } } else if a.world.thing_ix(m.id) is .Some(_) { .OpenThing { id: m.id.clone() } } else { continue }
+        // A thread that is here by its name still has a row for the message, because that one goes to the words.
+        if out.find_index({ x => if msg is .PickMessage { .. } { x.msg is .PickMessage { thread, .. } && thread == m.id } else { x.msg.opens(m.id) || (x.msg is .PickMessage { thread, .. } && thread == m.id) } }) is .None { out.push(Found { title: m.title.clone(), note: m.snippet.clone(), msg }) }
     }
     out
 }
 
-/// Where the words of a search are in the sessions as they are here: what was said, what was done, what waits, and what is asked
-/// for. One place for every session, the last one that was said, and then the text of instructions and skills.
+/// Where the words of a search are in the threads as they are here: what was said, what was done, what waits, and what is asked
+/// for. One place for every thread, the last one that was said, and then the text of instructions and skills.
 pub fn App.look_inside(a: App, query: str) -> Vec<Match> {
     let out: Vec<Match> = []
     let want = lower(query.trim())
     if want.len() < 2 { return out }
-    let order = [i for i in 0..a.world.sessions.len()]
-    order.sort_by({ x, y => a.world.sessions[y].updated_at.cmp(a.world.sessions[x].updated_at) })
+    let order = [i for i in 0..a.world.threads.len()]
+    order.sort_by({ x, y => a.world.threads[y].updated_at.cmp(a.world.threads[x].updated_at) })
     for i in order {
-        let s = a.world.sessions[i]
+        let s = a.world.threads[i]
         let hit: Option<Match> = .None
         for n in 0..s.turns.len() {
             let t = s.turns[s.turns.len() - 1 - n]
             if snippet_of(turn_words(t), want) is .Some(x) { hit = .Some(Match { id: s.id.clone(), title: s.title.clone(), snippet: x, kind: "message", message: t.id.clone() }); break }
         }
-        if hit is .None && snippet_of(waiting_words(s), want) is .Some(x) { hit = .Some(Match { id: s.id.clone(), title: s.title.clone(), snippet: x, kind: "session" }) }
+        if hit is .None && snippet_of(waiting_words(s), want) is .Some(x) { hit = .Some(Match { id: s.id.clone(), title: s.title.clone(), snippet: x, kind: "thread" }) }
         if hit is .Some(m) { out.push(m.clone()) }
     }
     for t in a.world.things { if is_note(t.kind) && snippet_of(note_in(t.toml) ?? "", want) is .Some(x) { out.push(Match { id: t.id.clone(), title: t.name.clone(), snippet: x, kind: "thing" }) } }
@@ -128,8 +128,8 @@ fn turn_words(t: Turn) -> str {
     if t.tool is .Some(x) { parts.push(x.title.clone()); parts.push(x.input.clone()); parts.push(x.output.clone()); for f in x.files { parts.push(f.path.clone()) } }
     std.text.join([p.clone() for p in parts if !p.is_empty()], "\n")
 }
-/// What a session says at its foot: what it says right now, what is queued, and what it asks.
-fn waiting_words(s: Session) -> str {
+/// What a thread says at its foot: what it says right now, what is queued, and what it asks.
+fn waiting_words(s: Thread) -> str {
     let parts: Vec<str> = [s.live_text.clone(), s.live_thinking.clone()]
     for q in s.queued { parts.push(q.text.clone()) }
     if s.ask is .Some(ask) { parts.push(ask.label.clone()); parts.push(ask.allow.clone()) }
@@ -158,8 +158,8 @@ fn App.look_again(mut a: App) {
     a.inside_for = query
 }
 
-/// Whether this goes to the session or Thing `id`.
-fn Msg.opens(m: Msg, id: str) -> bool { match m { .PickSession { id: x } | .OpenThing { id: x } => x == id, _ => false } }
+/// Whether this goes to the thread or Thing `id`.
+fn Msg.opens(m: Msg, id: str) -> bool { match m { .PickThread { id: x } | .OpenThing { id: x } => x == id, _ => false } }
 
 /// How long the person stops typing before Core looks inside everything, in milliseconds.
 const SEARCH_WAIT: u64 = 160
@@ -186,11 +186,11 @@ pub fn App.took_search(mut a: App, query: str, status: u64, text: str) {
 /// Once the chat of a message that was found shows its messages: finds the words in that message and scrolls there.
 fn App.follow_jump(mut a: App) {
     let .Some(j) = a.jump.clone() else { return }
-    let .Some(i) = a.world.session_ix(j.session) else { a.jump = .None; return }
-    if !a.areas[a.at].visible().any({ x => x.1 is .Chat { session } && session == j.session }) { a.jump = .None; return }
-    let .Some(c) = a.chat_ix(j.session) else { return }
-    let .Some(p) = a.pages.find_index({ x => x.session == j.session }) else { return }
-    let s = a.world.sessions[i]
+    let .Some(i) = a.world.thread_ix(j.thread) else { a.jump = .None; return }
+    if !a.areas[a.at].visible().any({ x => x.1 is .Chat { thread } && thread == j.thread }) { a.jump = .None; return }
+    let .Some(c) = a.chat_ix(j.thread) else { return }
+    let .Some(p) = a.pages.find_index({ x => x.thread == j.thread }) else { return }
+    let s = a.world.threads[i]
     if s.turns.is_empty() { return }
     let words = std.text.join(j.words.replace("…", " ").split_whitespace(), " ")
     let at = s.turns.find_index({ t => !j.message.is_empty() && t.id == j.message })
@@ -216,10 +216,10 @@ fn App.follow_jump(mut a: App) {
     a.jump = .None
     a.chats[c].find = .Some(j.query.clone())
     a.hold_find()
-    let hits = a.found_in(j.session)
+    let hits = a.found_in(j.thread)
     let best: Option<u64> = .None
     for h in 0..hits.len() { if a.pages[p].block_of(hits[h]) is .Some(b) && a.pages[p].blocks[b].of_turn(id) { if best is .None { best = .Some(h) } } }
-    if best is .Some(h) { a.chats[c].find_at = h; a.hold = 4; a.show_found(j.session); return }
+    if best is .Some(h) { a.chats[c].find_at = h; a.hold = 4; a.show_found(j.thread); return }
     // The words aren't in it as they were typed, so the message itself is all there is to show.
     a.chats[c].find = .None
     let blocks = a.pages[p].blocks.find_index({ b => b.of_turn(id) })
@@ -273,6 +273,19 @@ pub fn Palette.turned(p: Palette, dy: f32, n: u64) -> Palette {
     Palette { query: p.query.clone(), at: std.num.clamp(p.at, top, top + PALETTE_ROWS - 1), top, rest: far - steps * PALETTE_ROW }
 }
 
+/// The mark of what a row goes to, or a plain icon for something the Shell does.
+fn found_mark(mut v: ui.View<Msg>, a: App, msg: Msg) {
+    let mark: Mark = match msg {
+        .PickThread { id: thread } | .PickMessage { thread, .. } => driver_mark(match a.world.thread_ix(thread) { .Some(i) => a.world.threads[i].driver.clone(), .None => "" })
+        .OpenThing { id } => { if a.world.thing_ix(id) is .Some(i) { draw_thing_mark(mut v, a, "mark", a.world.things[i]); return }; thing_mark("", "") }
+        .Pick { .. } => WORKSPACE_MARK, .TermHere => Mark { name: "terminal-window" }, .AddBrowser { .. } => Mark { name: "browser" }, .SplitHere => Mark { name: "square-split-horizontal" }
+        .CloseHere => Mark { name: "x" }, .Rail => Mark { name: "sidebar-simple" }, .Show { view } => Mark { name: if view is .Settings { "gear-six" } else { "desktop-tower" } }
+        .Archive { .. } => Mark { name: "archive" }, .Rename { .. } | .RenameThing { .. } | .RenameWorkspace { .. } => Mark { name: "pencil-simple" }
+        .DeleteThing { .. } | .DeleteWorkspace { .. } => Mark { name: "trash" }, _ => Mark { name: "plus" }
+    }
+    draw_mark(mut v, a, "mark", mark)
+}
+
 pub fn draw_palette(a: App, mut v: ui.View<Msg>, p: Palette) {
     let all = a.found(p.query)
     let at = std.num.min(p.at, std.u64.saturating_sub(all.len(), 1))
@@ -308,9 +321,10 @@ pub fn draw_palette(a: App, mut v: ui.View<Msg>, p: Palette) {
                         let x = all[i]
                         let on = i == at
                         press(mut v, "row-$i", x.title, ui.Style { radius: 7.0, bg: if on { .Some(tone(FILL2)) } else { .None }, hover_bg: .Some(tone(if on { FILL2 } else { FILL })) }, ui.Box { w: .Fill, h: px(PALETTE_ROW), gap: 11.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }, on, .Some(.Run { i })) { mut v =>
-                            // The shortcut takes its room first, so it is never cut: name, note, space and shortcut, 11 apart.
+                            found_mark(mut v, a, x.msg)
+                            // The shortcut takes its room first, so it is never cut: mark, name, note, space and shortcut, 11 apart.
                             let end = if x.keys.is_empty() { 0.0 } else { text_w(mut v, x.keys, 11.5) + 11.0 }
-                            let room = w - 6.0 - right - 20.0 - 11.0 - end - (if x.note.is_empty() { 0.0 } else { 11.0 }) - 2.0
+                            let room = w - 6.0 - right - 20.0 - 11.0 * 2.0 - MARK_W - end - (if x.note.is_empty() { 0.0 } else { 11.0 }) - 2.0
                             let name = std.num.min(text_w(mut v, x.title), if x.note.is_empty() { room } else { room * 0.7 })
                             line(mut v, "t", x.title, name)
                             if !x.note.is_empty() { line(mut v, "n", bare(x.note), room - name, T2, 12.0) }

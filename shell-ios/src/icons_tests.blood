@@ -1,0 +1,133 @@
+/// The coloured icons of rows, the one list of a workspace, and its archive.
+namespace one.shell_ios
+
+/// Every icon on screen: its name, and its colour, or "native" for one that keeps its own.
+fn Host.icons(t: Host) -> Vec<(str, str)> {
+    let p = std.hot.box_take<Phone>(t.h)
+    let fb = p.surface.shell.core.fb
+    let text: [u8] = if fb.text.len() > 0 { fb.text.view_of() } else { p.surface.window.slab.v.decl.bytes.view_of() }
+    let found: Vec<(str, str)> = []
+    for x in fb.icons {
+        let name = std.text.from_utf8_lossy(text[x.byte_off.to_u64()..(x.byte_off + x.byte_len).to_u64()])
+        let native = (x.weight & ui.engine.ICON_MULTICOLOR) != 0u8
+        let rgb = x.rgba[0].to_u32() * 65536 + x.rgba[1].to_u32() * 256 + x.rgba[2].to_u32()
+        found.push((name, if native { "native" } else { "$rgb" }))
+    }
+    std.hot.box_put<Phone>(t.h, move p)
+    found
+}
+fn Host.has_icon(t: Host, name: str, look: str) -> bool { t.icons().any({ x => x.0 == name && x.1 == look }) }
+
+test "each agent has its own mark, and one nobody knows has a chip" {
+    assert [provider_symbol(d) for d in ["claude-code", "antigravity", "codex", "opencode", "acp", "other"]] == ["one-provider-claude", "one-provider-antigravity", "one-provider-codex", "one-provider-opencode", "cpu", "cpu"]
+}
+
+test "each type of Thing has its icon and colour" {
+    for (kind, name, symbol, rgb) in [
+        ("link", "", "globe", 0x60A5FAu32), ("repo", "", "arrow.triangle.branch", 0x4EC9B0), ("folder", "", "folder.fill", 0x8AB4F8), ("agents-md", "", "doc.plaintext", 0xC084FC)
+        ("agent-skill", "", "sparkles", 0x38BDF8), ("terminal", "", "terminal", 0x4ADE80), ("database", "", "cylinder.split.1x2", 0x60A5FA), ("server-service", "", "app.badge", 0x818CF8)
+        ("device-service", "", "app.badge", 0x818CF8), ("widget", "", "square.grid.2x2", 0xA78BFA), ("mcp-server", "", "puzzlepiece.extension", 0x2DD4BF), ("server-encrypted", "", "lock.fill", 0xF472B6)
+        ("e2e-encrypted", "", "lock.fill", 0xF472B6), ("schedule", "", "clock", 0x818CF8), ("browser-profile", "", "safari", 0x38BDF8), ("agent-board", "", "app.badge", 0x818CF8)
+        ("file", "docs/README.MD", "doc.richtext", 0x68B5F6), ("file", "a.tsx", "chevron.left.forwardslash.chevron.right", 0x4DA1F5), ("file", "a.js", "chevron.left.forwardslash.chevron.right", 0xE5C07B)
+        ("file", "a.py", "chevron.left.forwardslash.chevron.right", 0x5AA9E6), ("file", "a.blood", "chevron.left.forwardslash.chevron.right", 0xE06C75), ("file", "a.yml", "chevron.left.forwardslash.chevron.right", 0x98C379)
+        ("file", "LICENSE", "doc.text", 0xA8B5C8)
+    ] { assert kind_look(kind, name) == (symbol.clone(), rgb) }
+}
+
+test "threads and Things show their icons in every list" {
+    provide { ui.WindowHost } {
+        let t = Host.ready()
+        for page in ["", "Home"] {
+            if !page.is_empty() { t.tap(page) }
+            assert t.has_icon("one-provider-claude", "native") && t.has_icon("one-favicon:gh", "native") && t.has_icon("app.badge", "${0x818CF8u32}")
+        }
+        assert t.has_icon("lock.fill", "${0xF472B6u32}")
+        t.tap("Back")
+        assert t.has_icon("one-provider-codex", "native")
+        t.tap("Search")
+        t.write("g")
+        assert t.has_icon("one-favicon:gh", "native") && t.has_icon("one-provider-claude", "native")
+        assert phone_close(t.h)
+    }
+}
+
+test "the agent of a new thread shows its mark, and so does the menu of agents" {
+    provide { ui.WindowHost } {
+        let t = Host.team()
+        t.tap("New thread")
+        assert t.has_icon("one-provider-claude", "native")
+        t.tap("Agent")
+        let url = t.url()
+        assert url.starts_with(MENU_URL) && url.contains("\"symbol\":\"one-provider-claude\"") && url.contains("\"symbol\":\"one-provider-codex\"")
+        assert phone_close(t.h)
+    }
+}
+
+test "the icon of a website is asked for once, and shows when it is here" {
+    provide { ui.WindowHost } {
+        let t = Host.open("")
+        assert t.world("{\"host\":{\"server\":\"https://100.71.215.84:8780\"}}") && t.world(SNAPSHOT)
+        // Only for a link: a saved key has an address too.
+        assert t.url() == "${FAVICON_URL}gh" && t.url().is_empty() && t.has_icon("globe", "${0x60A5FAu32}")
+        // A site without one is not asked again, but one that nobody could ask is.
+        let next = SNAPSHOT.replace("Match receipts", "Match them")
+        assert t.world(next) && t.url().is_empty()
+        assert t.world("{\"host\":{\"no_answer\":\"gh\"}}") && t.world(SNAPSHOT) && t.url() == "${FAVICON_URL}gh"
+        assert t.world("{\"host\":{\"favicons\":[\"gh\"]}}") && t.has_icon("one-favicon:gh", "native") && !t.has_icon("globe", "${0x60A5FAu32}")
+        assert t.world(next) && t.url().is_empty()
+        // Someone else signed in, so the host has none left.
+        assert t.world("{\"host\":{\"favicons\":[]}}") && t.has_icon("globe", "${0x60A5FAu32}") && t.world(SNAPSHOT) && t.url() == "${FAVICON_URL}gh"
+        assert phone_close(t.h)
+    }
+}
+
+test "no more icons of websites are asked for than the host keeps" {
+    let a = App {}
+    a.world.things = [Thing { id: "l$i", workspace: "", kind: "link", name: "", url: "https://a.b", toml: "", device: "", private: false } for i in 0..80u64]
+    a.get_favicons()
+    assert a.urls.len() == MAX_FAVICONS
+}
+
+/// A workspace with an archive, where the Thing went last.
+fn archived_world() -> str {
+    SNAPSHOT.replace("\"widgets\":[", "\"archived_threads\":[{\"id\":\"t9\",\"workspace\":\"home\",\"title\":\"Old plan\",\"driver\":\"opencode\",\"updated_at\":10}],\"archived_things\":[{\"id\":\"r9\",\"title\":\"old-repo\",\"type_id\":\"repo\",\"workspace_id\":\"home\",\"archived_at\":20},{\"id\":\"c9\",\"title\":\"Drafts\",\"type_id\":\"folder\",\"workspace_id\":\"claims\",\"archived_at\":5}],\"widgets\":[")
+}
+
+test "a snapshot says what is in the archive, the last first" {
+    let w = World.read(std.json.Value.parse(archived_world())?)?
+    assert ["${x.workspace}/${x.id}/${x.kind}/${x.driver}" for x in w.archived] == ["home/r9/repo/", "home/t9/thread/opencode", "claims/c9/folder/"]
+}
+
+test "a workspace is one list of threads and Things, with its archive under it" {
+    provide { ui.WindowHost } {
+        for page in ["", "Home"] {
+            let t = Host.ready()
+            assert !t.shows("Archived (2)") && t.world(archived_world())
+            if !page.is_empty() { t.tap(page); assert t.top("Fix grants") < t.top("Agent Board") }
+            for gone in ["Threads", "Things", "Sessions"] { assert !t.shows(gone) }
+            assert t.top("GitHub") < t.top("Archived (2)") && t.value("Archived (2)") == "Collapsed" && !t.shows("Restore 'Old plan'") && t.has_icon("archivebox", "${EDGE}")
+            t.tap("Archived (2)")
+            assert t.top("Restore 'old-repo'") < t.top("Restore 'Old plan'") && !t.shows("Restore 'Drafts'")
+            assert t.has_icon("one-provider-opencode", "native") && t.has_icon("arrow.triangle.branch", "${0x4EC9B0u32}")
+            // Each goes back its own way, and only once.
+            t.tap("Restore 'Old plan'")
+            assert t.action() == "{\"action\":\"thread.unarchive\",\"id\":\"t9\"}" && t.disabled("Restoring… 'Old plan'")
+            t.tap("Restore 'old-repo'")
+            assert t.action() == "{\"action\":\"thing.restore\",\"id\":\"r9\"}" && t.disabled("Restoring… 'old-repo'") && t.action().is_empty()
+            t.tap("Archived (2)")
+            assert !t.shows("Restoring… 'Old plan'")
+            assert phone_close(t.h)
+        }
+    }
+}
+
+test "the settings of a thread go out as thread.set" {
+    provide { ui.WindowHost } {
+        let t = Host.team()
+        t.tap("Read me")
+        t.tap("Thread settings")
+        t.takes("Model", "Sonnet")
+        assert t.action() == "{\"action\":\"thread.set\",\"id\":\"doc\",\"model\":\"sonnet\"}"
+        assert phone_close(t.h)
+    }
+}

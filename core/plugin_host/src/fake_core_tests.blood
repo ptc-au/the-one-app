@@ -49,8 +49,8 @@ priv fn new_state() -> std.sync.Shared<std.sync.Mutex<FakeState>> {
 @derive(std.Json) priv struct FakeSyncArgs { thing_id: str, method: str, tools: Vec<FakeTool> }
 @derive(std.Json) priv struct FakeTool { name: str, permission: str, input_schema: Option<std.json.Value> }
 @derive(std.Json) priv struct SqlOn { thing_id: str, sql: str, params: Option<std.json.Value> }
-@derive(std.Json) priv struct FrameArgs { session_id: str, role: str, content: std.json.Value }
-@derive(std.Json) priv struct FramesArgs { session_id: str, after: u64 }
+@derive(std.Json) priv struct FrameArgs { thread_id: str, role: str, content: std.json.Value }
+@derive(std.Json) priv struct FramesArgs { thread_id: str, after: u64 }
 
 priv fn args_of<T: std.Json>(json: str) -> T fails { HostError } {
     try { std.json.decode<T>(json)? } catch { std.json.Bad { .. } => fail HostError.invalid("fake Core can't read $json") }
@@ -236,14 +236,14 @@ priv fn fake_answer(mut st: FakeState, scope: Scope, op: str, args: str) -> Opti
         "device.transcript.append" => {
             let f = args_of<FrameArgs>(args)?
             let seq = st.frames.len() + 1
-            st.frames.push("{\"seq\":$seq,\"session_id\":${std.json.encode<str>(f.session_id)},\"role\":${std.json.encode<str>(f.role)},\"content\":${f.content.encode()},\"device\":\"mac\"}")
+            st.frames.push("{\"seq\":$seq,\"thread_id\":${std.json.encode<str>(f.thread_id)},\"role\":${std.json.encode<str>(f.role)},\"content\":${f.content.encode()},\"device\":\"mac\"}")
             .Some("{\"seq\":$seq}")
         },
         "device.transcript.read" => {
             let a = args_of<FramesArgs>(args)?
             let hits: Vec<str> = []
             for i in 0..st.frames.len() {
-                if i >= a.after && st.frames[i].contains("\"session_id\":${std.json.encode<str>(a.session_id)}") { hits.push(st.frames[i].clone()) }
+                if i >= a.after && st.frames[i].contains("\"thread_id\":${std.json.encode<str>(a.thread_id)}") { hits.push(st.frames[i].clone()) }
             }
             .Some("[${std.text.join(hits, ",")}]")
         },

@@ -1,4 +1,4 @@
-/// Turns a session into a page: what was said, what was done, and what is going on now.
+/// Turns a thread into a page: what was said, what was done, and what is going on now.
 namespace one.shell
 
 /// The first line of a text, for a row that stands for all of it.
@@ -88,7 +88,7 @@ pub fn ago(now: u64, at: u64) -> str {
     if s < 60 { "now" } else if s < 3600 { "${s / 60}m" } else if s < 86_400 { "${s / 3600}h" } else { "${s / 86_400}d" }
 }
 
-/// What the page needs beside the session itself. `halted` are the tools that ran when the person pressed Stop.
+/// What the page needs beside the thread itself. `halted` are the tools that ran when the person pressed Stop.
 pub struct Reading { open: Vec<str>, full: Vec<(str, Tool)>, widths: Widths, halted: Vec<str> = []
     /// There is no computer that could do the work.
     alone: bool = false
@@ -98,8 +98,8 @@ pub struct Reading { open: Vec<str>, full: Vec<(str, Tool)>, widths: Widths, hal
     can_allow: bool = false
 }
 
-fn Reading.whole(r: Reading, session: str, id: str, t: Tool) -> Tool {
-    for x in r.full { if x.0 == "$session/$id" { return Tool { status: t.status.clone(), ..x.1.clone() } } }
+fn Reading.whole(r: Reading, thread: str, id: str, t: Tool) -> Tool {
+    for x in r.full { if x.0 == "$thread/$id" { return Tool { status: t.status.clone(), ..x.1.clone() } } }
     t.clone()
 }
 
@@ -107,8 +107,8 @@ fn Reading.whole(r: Reading, session: str, id: str, t: Tool) -> Tool {
 const INDENT: f32 = 16.0
 pub const FOLD_H: f32 = 30.0
 
-pub fn lay_session(s: Session, w: f32, rev: u64, r: Reading) -> Page {
-    let sheet = Sheet { page: Page { session: s.id.clone(), rev, w, card: match r.card { .Some(x) => x.id.clone(), .None => "" } } }
+pub fn lay_thread(s: Thread, w: f32, rev: u64, r: Reading) -> Page {
+    let sheet = Sheet { page: Page { thread: s.id.clone(), rev, w, card: match r.card { .Some(x) => x.id.clone(), .None => "" } } }
     if s.has_earlier { sheet.text(r.widths, "earlier", "Older messages aren't shown here.", 0.0, w, 12.5, 18.0, T2, 0.0) }
     let i: u64 = 0
     while i < s.turns.len() {
@@ -148,7 +148,7 @@ pub fn lay_session(s: Session, w: f32, rev: u64, r: Reading) -> Page {
 fn is_said(t: Turn) -> bool { t.role == "user" && t.kind != "tool" && t.kind != "error" && t.kind != "notice" && t.kind != "approval" }
 
 /// Where the final answer of a turn starts, which is its last text. `a` when it has none.
-fn answer_at(s: Session, a: u64, b: u64) -> u64 {
+fn answer_at(s: Thread, a: u64, b: u64) -> u64 {
     let at = a
     for i in a..b {
         if s.turns[i].kind == "text" { at = i }
@@ -159,14 +159,14 @@ fn answer_at(s: Session, a: u64, b: u64) -> u64 {
 }
 
 /// How many rows a stretch of messages takes: runs of tools, thoughts and texts.
-fn pieces_in(s: Session, a: u64, b: u64) -> u64 {
+fn pieces_in(s: Thread, a: u64, b: u64) -> u64 {
     let n: u64 = 0
     for i in a..b { if s.turns[i].kind != "approval" && !(s.turns[i].kind == "tool" && i > a && s.turns[i - 1].kind == "tool") { n += 1 } }
     n
 }
 
 /// `flat` is inside a row that was opened, where the tools show one by one and not in a row of their own again.
-fn Sheet.turns(mut sheet: Sheet, s: Session, a: u64, b: u64, r: Reading, flat: bool = false) {
+fn Sheet.turns(mut sheet: Sheet, s: Thread, a: u64, b: u64, r: Reading, flat: bool = false) {
     let i = a
     while i < b {
         let t = s.turns[i]
@@ -267,14 +267,14 @@ fn Sheet.alert(mut s: Sheet, widths: Widths, id: str, text: str, retry: bool, ca
     s.add(id, .Alert { retry, allow, raw }, 0.0, w, std.num.max(f.y + 24.0, 44.0) + (if below { 34.0 } else { 0.0 }), f.lines, 14.0)
 }
 
-fn Sheet.fold(mut s: Sheet, from: Session, a: u64, b: u64, key: str, open: bool, r: Reading) {
+fn Sheet.fold(mut s: Sheet, from: Thread, a: u64, b: u64, key: str, open: bool, r: Reading) {
     let tools: Vec<Tool> = []
     for i in a..b { if from.turns[i].kind == "tool" { tools.push(tool_of(from, i, r)) } }
     tools = [x.1.clone() for x in once(tools)]
     s.group(key, open, if tools.is_empty() { "Thought" } else { work_title(tools) }, tools, doing_now(from, a, b, r, tools))
 }
 
-fn tool_of(from: Session, i: u64, r: Reading) -> Tool {
+fn tool_of(from: Thread, i: u64, r: Reading) -> Tool {
     let .Some(x) = from.turns[i].tool else { return Tool { title: from.turns[i].text.clone() } }
     let t = r.whole(from.id, from.turns[i].id, x)
     if t.status == "cancelled" { t.status = "stopped" }
@@ -285,7 +285,7 @@ fn tool_of(from: Session, i: u64, r: Reading) -> Tool {
 }
 
 /// Whether the tool in turn `i` is what an open approval is about.
-fn Session.awaits(s: Session, i: u64) -> bool {
+fn Thread.awaits(s: Thread, i: u64) -> bool {
     // With an answer to give for every call that is open, none of them runs yet.
     if s.turns[i].tool is .Some(t) && t.status == "running" && s.approvals.len() >= [n for n in 0..s.turns.len() if s.turns[n].tool is .Some(x) && x.status == "running"].len() { return true }
     let named: Vec<u64> = []
@@ -301,7 +301,7 @@ fn Session.awaits(s: Session, i: u64) -> bool {
 /// The turn with the tool that an approval is about. Several can be open at once, so this goes by the id of the call. A
 /// Core that doesn't send it still has it in the approval's own id, or else sends the same input. Nothing when that says
 /// too little, because the name of another command is worse than none.
-pub fn Session.turn_of(s: Session, x: Approval) -> Option<u64> {
+pub fn Thread.turn_of(s: Thread, x: Approval) -> Option<u64> {
     let open: Vec<(u64, Tool)> = []
     for i in 0..s.turns.len() { if s.turns[i].tool is .Some(t) && t.status == "running" { open.push((i, t.clone())) } }
     if !x.call_id.is_empty() { for (i, t) in open { if t.call_id == x.call_id { return .Some(i) } }; return .None }
@@ -316,7 +316,7 @@ pub fn Session.turn_of(s: Session, x: Approval) -> Option<u64> {
 }
 
 /// What a group of tools says it is doing: what the card asks for while there is one, else the last tool that runs.
-fn doing_now(from: Session, a: u64, b: u64, r: Reading, tools: Vec<Tool>) -> str {
+fn doing_now(from: Thread, a: u64, b: u64, r: Reading, tools: Vec<Tool>) -> str {
     if r.card is .Some(x) { return match from.turn_of(x) { .Some(i) => if i >= a && i < b { step_title(tool_of(from, i, r)) } else { "" }, .None => "" } }
     let note = ""
     for t in tools { if t.status == "running" { note = step_title(t) } }
@@ -337,7 +337,7 @@ fn Sheet.group(mut s: Sheet, key: str, open: bool, title: str, tools: Vec<Tool>,
 }
 
 /// Tools one after the other. More than one makes a group, which opens to its steps.
-fn Sheet.work(mut s: Sheet, from: Session, a: u64, b: u64, r: Reading) {
+fn Sheet.work(mut s: Sheet, from: Thread, a: u64, b: u64, r: Reading) {
     let all = once([tool_of(from, i, r) for i in a..b])
     let tools: Vec<Tool> = [x.1.clone() for x in all]
     if tools.len() == 1 { s.step(from.id, from.turns[a + all[0].0], tools[0], 0.0, r, 10.0); return }
@@ -358,7 +358,7 @@ pub fn step_title(t: Tool) -> str {
 }
 
 /// One tool, which opens to exactly what it was given and what came back.
-fn Sheet.step(mut s: Sheet, session: str, turn: Turn, t: Tool, x: f32, r: Reading, gap: f32) {
+fn Sheet.step(mut s: Sheet, thread: str, turn: Turn, t: Tool, x: f32, r: Reading, gap: f32) {
     let key = "tool:${turn.id}"
     let w = s.page.w - x
     let added: u64 = 0

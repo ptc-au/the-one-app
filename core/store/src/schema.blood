@@ -1,6 +1,6 @@
 namespace one.core.store
 
-priv const SCHEMA_VERSION: i64 = 2
+priv const SCHEMA_VERSION: i64 = 3
 
 /// `workspaces.path` is `/<root id>/<child id>/.../<own id>/`, so a subtree is one index range.
 priv const SCHEMA: str = r#"
@@ -180,4 +180,19 @@ CREATE TABLE auth_session_devices(
     PRIMARY KEY(token_hash, device_id)
 );
 CREATE INDEX auth_session_devices_device ON auth_session_devices(device_id);
+"#
+
+/// From version 2 to 3: what was called a session is a thread. New settings go in `config_toml`, one key on each line, and
+/// what code keeps goes in `data_json`, so a key can be in either.
+priv const FROM_2_TO_3: str = r#"
+UPDATE workspaces SET kind = 'thread' WHERE kind = 'session';
+UPDATE things SET thing_type = 'thread' WHERE thing_type = 'session';
+UPDATE things SET data_json = json_remove(json_set(data_json, '$.parent_thread', json_extract(data_json, '$.parent_session')), '$.parent_session')
+    WHERE thing_type = 'thread' AND json_extract(data_json, '$.parent_session') IS NOT NULL;
+UPDATE things SET config_toml = substr(replace(char(10) || config_toml, char(10) || 'parent_session', char(10) || 'parent_thread'), 2)
+    WHERE thing_type = 'thread';
+UPDATE thing_history SET data_json = json_remove(json_set(data_json, '$.parent_thread', json_extract(data_json, '$.parent_session')), '$.parent_session')
+    WHERE thing_id IN (SELECT id FROM things WHERE thing_type = 'thread') AND json_extract(data_json, '$.parent_session') IS NOT NULL;
+UPDATE thing_history SET config_toml = substr(replace(char(10) || config_toml, char(10) || 'parent_session', char(10) || 'parent_thread'), 2)
+    WHERE thing_id IN (SELECT id FROM things WHERE thing_type = 'thread');
 "#

@@ -55,10 +55,10 @@ export default {
       permissions: [{ permission: 'use', title: 'Use', role: 'editor' }],
       config_schema: { type: 'object', properties: {} },
       tools: [
-        { name: 'session_send', description: 'Say something.', permission: 'use',
+        { name: 'thread_send', description: 'Say something.', permission: 'use',
           input_schema: { type: 'object', properties: { prompt: { type: 'string' } }, required: ['prompt'] },
           handler: async ({ prompt }, { call: { thing } }) => { await ctx.thing.update(thing.id, { config: { status: prompt } }); return {}; } },
-        { name: 'session_handoff', description: 'Move it.', permission: 'use',
+        { name: 'thread_handoff', description: 'Move it.', permission: 'use',
           input_schema: { type: 'object', properties: { device: { type: 'string' } }, required: ['device'] },
           handler: async ({ device }, { call: { thing } }) => { await ctx.thing.update(thing.id, { config: { device } }); return {}; } },
       ],

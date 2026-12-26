@@ -2,11 +2,11 @@ namespace one.core.server
 
 // Conversations that an agent runs on a device: what people see of one, who may set it up, and answering its agent.
 
-/// The modes a session can have, from the one that lets its agent do the least to the most.
+/// The modes a thread can have, from the one that lets its agent do the least to the most.
 priv const MODES: [str; 4] = ["approval-required", "auto-accept-edits", "auto", "full-access"]
-/// The mode of a session nobody picked one for, on a device that trusts this server.
+/// The mode of a thread nobody picked one for, on a device that trusts this server.
 priv const DEFAULT_MODE: str = "full-access"
-/// The most a snapshot has of a tool's input, its output and its diffs. The rest comes with `session_message`.
+/// The most a snapshot has of a tool's input, its output and its diffs. The rest comes with `thread_message`.
 priv const MAX_SHOWN: u64 = 2048
 /// The most of a file list a snapshot has.
 priv const MAX_FILES: u64 = 50
@@ -15,7 +15,7 @@ priv const MAX_LIVE: u64 = 65_536
 priv const MAX_CATALOG: u64 = 524_288
 priv const MAX_AGENTS: u64 = 32
 priv const TITLE_CHARS: u64 = 48
-priv const UNTITLED: str = "New session"
+priv const UNTITLED: str = "New thread"
 
 /// What an agent is writing now, on which device and since when. Nobody signed it, so it never goes in the database.
 priv struct LiveText { text: str, thinking: str, device: str = "", began_at: i64 = 0 }
@@ -30,10 +30,10 @@ pub fn Core.runs_agents(c: Core, type_id: str) -> bool {
 
 priv fn options_in(config: std.json.Value) -> std.json.Value { object_of(raw_at(config, "options", "{}")) }
 
-/// The mode in a session's settings under the name we use for it, or `""`.
+/// The mode in a thread's settings under the name we use for it, or `""`.
 priv fn mode_in(config: std.json.Value) -> str { mode_name(text_or(options_in(config), "mode", "")) }
 
-/// The name we use for a mode. Old sessions can still have `plan`, a mode that is gone: their agents ask first now.
+/// The name we use for a mode. Old threads can still have `plan`, a mode that is gone: their agents ask first now.
 priv fn mode_name(mode: str) -> str { if mode == "default" || mode == "manual" || mode == "plan" { "approval-required" } else { mode.clone() } }
 
 /// How much a mode lets an agent do. No mode can mean full access, and an unknown one could mean anything.
@@ -46,7 +46,7 @@ priv fn check_mode(mode: str) fails { Fault } {
     if mode_rank(mode) >= MODES.len() { fail bad_request("there is no mode '${mode}': use ${std.text.join([m.clone() for m in MODES], ", ")}") }
 }
 
-/// What a device does with a session that has no mode. One that doesn't trust this server says so by leaving out full access.
+/// What a device does with a thread that has no mode. One that doesn't trust this server says so by leaving out full access.
 pub fn Core.default_mode(c: Core, device: str) -> str {
     if c.memory.catalogs.get_view(device) is .Some(agents) {
         for a in agents.view_of() { if !text_list(object_of(a), "modes").contains(DEFAULT_MODE) { return "approval-required" } }
@@ -70,7 +70,7 @@ priv fn guarded_change(now: std.json.Value, next: std.json.Value) -> str {
     ""
 }
 
-/// Fails when `caller` may not turn a session's settings into `next`. Every way to save a config comes through here.
+/// Fails when `caller` may not turn a thread's settings into `next`. Every way to save a config comes through here.
 pub fn Core.check_run_settings(mut c: Core, caller: one.core.world.Caller, n: Node, next: std.json.Value) needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
     if !c.runs_agents(n.type_id) { return }
     let now = n.config()
@@ -80,7 +80,7 @@ pub fn Core.check_run_settings(mut c: Core, caller: one.core.world.Caller, n: No
     if !c.decides_for(caller, n.id, from)? || (from != to && !c.decides_for(caller, n.id, to)?) {
         fail forbidden("only the person whose device runs '${n.title}' can change its ${what}")
     }
-    if from != to || text_or(now, "driver", "") != text_or(next, "driver", "") || text_or(now, "cwd", "") != text_or(next, "cwd", "") { c.need_not_running(c.session_of(n)?)? }
+    if from != to || text_or(now, "driver", "") != text_or(next, "driver", "") || text_or(now, "cwd", "") != text_or(next, "cwd", "") { c.need_not_running(c.thread_of(n)?)? }
 }
 
 /// The settings of a Thing on a device that say what it runs and touches there.
@@ -104,7 +104,7 @@ priv fn device_setting(config: std.json.Value, key: str) -> str {
 /// opening a widget is enough to ask. So whoever sets this for someone else's device gets to act as them there.
 ///
 /// Only the device's owner sets it. Before there is a device, that's an admin of `id`. A device that isn't here yet could
-/// become anyone's, so naming one takes the network's owner. A session is only checked when it's made: `check_run_settings`
+/// become anyone's, so naming one takes the network's owner. A thread is only checked when it's made: `check_run_settings`
 /// does the rest.
 pub fn Core.check_device_settings(
     mut c: Core, caller: one.core.world.Caller, id: str, type_id: str, title: str, now: std.json.Value, next: std.json.Value,
@@ -178,16 +178,16 @@ pub fn Core.decides_for(mut c: Core, caller: one.core.world.Caller, id: str, dev
     match c.owner_of(user_id, device)? { .Them => true, .SomeoneElse => false, .Nobody => c.role(caller, id)? >= .Admin }
 }
 
-/// The id a session's transcript is under. Its settings are a Thing inside it, which can be changed by its own id too.
-priv fn Core.session_of(mut c: Core, n: Node) -> str needs { std.sys.Fs } fails { Fault } { if n.is_workspace { n.id.clone() } else { n.parent_id.clone() ?? "" } }
+/// The id a thread's transcript is under. Its settings are a Thing inside it, which can be changed by its own id too.
+priv fn Core.thread_of(mut c: Core, n: Node) -> str needs { std.sys.Fs } fails { Fault } { if n.is_workspace { n.id.clone() } else { n.parent_id.clone() ?? "" } }
 
-/// Settings for a session that `caller` makes. One that an agent makes never lets its agent do more than itself may.
+/// Settings for a thread that `caller` makes. One that an agent makes never lets its agent do more than itself may.
 pub fn Core.settings_for_new(mut c: Core, caller: one.core.world.Caller, type_id: str, asked: StoredConfig) -> StoredConfig needs { std.sys.Fs } fails { Fault } {
-    let .Agent { session_id, .. } = caller else { return asked.clone() }
+    let .Agent { thread_id, .. } = caller else { return asked.clone() }
     if !c.runs_agents(type_id) { return asked.clone() }
     let most: str = "approval-required"
     let own = empty_object()
-    if c.node(session_id)? is .Some(n) {
+    if c.node(thread_id)? is .Some(n) {
         own = n.config()
         most = mode_in(own)
         if most.is_empty() { most = c.default_mode(text_or(own, "device", "")) }
@@ -209,7 +209,7 @@ pub fn Core.settings_for_new(mut c: Core, caller: one.core.world.Caller, type_id
     asked.clone()
 }
 
-/// The config of `n` with `change` in it. A device only reads a session's TOML, so what it goes by has to be there.
+/// The config of `n` with `change` in it. A device only reads a thread's TOML, so what it goes by has to be there.
 pub fn Core.changed_config(c: Core, n: Node, change: std.json.Value) -> StoredConfig fails { Fault } {
     if !c.runs_agents(n.type_id) { return change_config(n.config_toml, n.data_json, change)? }
     let (settings, rest) = (std.json.object(), std.json.object())
@@ -221,17 +221,17 @@ pub fn Core.changed_config(c: Core, n: Node, change: std.json.Value) -> StoredCo
     change_config(first.config_toml, first.data_json, rest.finish())?
 }
 
-/// The session `id`, for a caller who may change it.
-pub fn Core.need_session(mut c: Core, caller: one.core.world.Caller, id: str) -> Node needs { std.sys.Fs } fails { Fault } {
+/// The thread `id`, for a caller who may change it.
+pub fn Core.need_thread(mut c: Core, caller: one.core.world.Caller, id: str) -> Node needs { std.sys.Fs } fails { Fault } {
     let n = c.need_to_change(caller, id)?
-    if !n.is_workspace || !c.runs_agents(n.type_id) { fail bad_request("'${n.title}' isn't a session") }
+    if !n.is_workspace || !c.runs_agents(n.type_id) { fail bad_request("'${n.title}' isn't a thread") }
     n
 }
 
-/// `session.config` with any of `driver`, `model`, `effort`, `mode`, `cwd` and `title`. What is left out stays, and `""` goes back
+/// `thread.set` with any of `driver`, `model`, `effort`, `mode`, `cwd` and `title`. What is left out stays, and `""` goes back
 /// to the default. It counts from the next turn on.
-pub fn Core.configure_session(mut c: Core, who: Who, id: str, body: std.json.Value) needs { Base } fails { Fault } {
-    let n = c.need_session(who.caller, id)?
+pub fn Core.configure_thread(mut c: Core, who: Who, id: str, body: std.json.Value) needs { Base } fails { Fault } {
+    let n = c.need_thread(who.caller, id)?
     let config = n.config()
     let driver = maybe_text_at(body, "driver")?
     let is_other = driver is .Some(name) && name != text_or(config, "driver", "")
@@ -260,7 +260,7 @@ pub fn Core.configure_session(mut c: Core, who: Who, id: str, body: std.json.Val
     }
     if options.encode() != options_in(config).encode() { change = with_key(change, "options", options.encode()) }
     let _ = c.update(who.caller, id, maybe_text_at(body, "title")?, if members(change).is_empty() { .None } else { .Some(change) }, .None)?
-    c.audit(who.caller, "session.config", id)?
+    c.audit(who.caller, "thread.set", id)?
 }
 
 /// `v` with `json` at `key`, also when that's null.
@@ -270,7 +270,7 @@ priv fn with_key(v: std.json.Value, key: str, json: str) -> std.json.Value {
     object_of("{${std.text.join(parts, ",")}}")
 }
 
-/// Fails while the session's agent is at work, because nobody would hear from it any more.
+/// Fails while the thread's agent is at work, because nobody would hear from it any more.
 pub fn Core.need_not_running(mut c: Core, id: str) needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
     if c.is_running(id)? { fail conflict("wait for the agent to finish, or stop it first") }
 }
@@ -288,10 +288,10 @@ pub fn Core.is_at_work(mut c: Core, id: str) -> bool needs { std.sys.Fs, std.sys
     c.is_online(device) && (c.has_open_turn(id)? || c.is_taken(id, device)?)
 }
 
-/// Puts a session in the archive. An agent at work there is told to stop first. Only the person whose device it is can do
-/// that, so for anyone else the session stays.
-pub fn Core.archive_session(mut c: Core, who: Who, id: str) needs { Base } fails { Fault } {
-    let n = c.need_session(who.caller, id)?
+/// Puts a thread in the archive. An agent at work there is told to stop first. Only the person whose device it is can do
+/// that, so for anyone else the thread stays.
+pub fn Core.archive_thread(mut c: Core, who: Who, id: str) needs { Base } fails { Fault } {
+    let n = c.need_thread(who.caller, id)?
     let _ = c.need(who.caller, id, .Admin)?
     if c.is_at_work(id)? {
         if !c.decides_for(who.caller, id, text_or(n.config(), "device", ""))? { fail conflict("an agent is still working in '${n.title}', and only the person whose device it is can stop it") }
@@ -301,9 +301,9 @@ pub fn Core.archive_session(mut c: Core, who: Who, id: str) needs { Base } fails
     c.put_away(who.caller, n)?
 }
 
-/// Names a session after the first thing said in it, unless somebody already gave it a name.
+/// Names a thread after the first thing said in it, unless somebody already gave it a name.
 pub fn Core.name_after(mut c: Core, caller: one.core.world.Caller, n: Node, said: str) needs { Base } fails { Fault } {
-    let first = c.rows("SELECT 1 FROM transcript WHERE session_id = ?1 AND role = 'user' UNION ALL SELECT 1 FROM session_messages WHERE session_id = ?1 AND role = 'user' LIMIT 1", [text(n.id)])?
+    let first = c.rows("SELECT 1 FROM transcript WHERE thread_id = ?1 AND role = 'user' UNION ALL SELECT 1 FROM thread_messages WHERE thread_id = ?1 AND role = 'user' LIMIT 1", [text(n.id)])?
     if !first.is_empty() || !c.is_untitled(n.title) { return }
     let line = std.text.join([w.clone() for w in said.trim().split("\n")[0].replace("\t", " ").replace("\0", "").split(" ") if !w.is_empty()], " ")
     if line.is_empty() { return }
@@ -324,7 +324,7 @@ priv fn first_chars(line: str, most: u64) -> str {
     line[0..end].clone()
 }
 
-/// Whether a session still has the name it started with: its driver's, under any of the names that has.
+/// Whether a thread still has the name it started with: its driver's, under any of the names that has.
 pub fn Core.is_untitled(c: Core, title: str) -> bool {
     if title.trim().is_empty() || title == UNTITLED { return true }
     for p in c.memory.loaded.registry.providers {
@@ -338,20 +338,20 @@ pub fn Core.is_untitled(c: Core, title: str) -> bool {
 /// Something an agent waits for a person to allow or answer. `json` is what people see of it.
 priv struct WaitingRequest { id: str, json: str }
 
-/// A session's last turn, from what its device signed. `closed_folder` is JSON: the folder its device doesn't let agents
+/// A thread's last turn, from what its device signed. `closed_folder` is JSON: the folder its device doesn't let agents
 /// into and the file that says so, when that's why the turn failed. An agent that woke up after its turn has it open again.
 priv struct TurnState { is_open: bool = false, started_at: i64 = 0, failed: bool = false, error: str = "", closed_folder: str = "null", approvals: Vec<WaitingRequest> = [], questions: Vec<WaitingRequest> = [] }
 
 pub fn Core.turn_state(mut c: Core, id: str) -> TurnState needs { std.sys.Fs } fails { Fault } {
     let out = TurnState {}
-    let start = c.rows("SELECT seq, content_json FROM transcript WHERE session_id = ? AND role = 'user' ORDER BY seq DESC LIMIT 1", [text(id)])?
+    let start = c.rows("SELECT seq, content_json FROM transcript WHERE thread_id = ? AND role = 'user' ORDER BY seq DESC LIMIT 1", [text(id)])?
     let from: i64 = 0
     if !start.is_empty() {
         from = int_cell(start[0], 0)
         out.is_open = true
         out.started_at = int_at(object_of(cell(start[0], 1)), "at") ?? 0
     }
-    for r in c.rows("SELECT content_json FROM transcript WHERE session_id = ? AND role = 'system' AND seq > ? ORDER BY seq", [text(id), bsqlite.OwnedVal.Int(from)])? {
+    for r in c.rows("SELECT content_json FROM transcript WHERE thread_id = ? AND role = 'system' AND seq > ? ORDER BY seq", [text(id), bsqlite.OwnedVal.Int(from)])? {
         let content = object_of(cell(r, 0))
         let about = text_or(content, "id", "")
         match text_or(content, "type", "") {
@@ -383,19 +383,19 @@ priv fn approval_json(content: std.json.Value) -> str {
 priv const ANSWER_WAIT_MS: i64 = 30_000
 
 /// Fails when nobody waits for an answer to `request`, or it was just given.
-pub fn Core.need_waiting(mut c: Core, session_id: str, waiting: Vec<WaitingRequest>, request: str) needs { std.sys.Clock } fails { Fault } {
+pub fn Core.need_waiting(mut c: Core, thread_id: str, waiting: Vec<WaitingRequest>, request: str) needs { std.sys.Clock } fails { Fault } {
     if !waiting.any({ r => r.id == request }) { fail conflict("the agent isn't waiting for this any more") }
-    if now_ms() - (c.memory.answered.lookup("${session_id}/${request}") ?? 0) < ANSWER_WAIT_MS { fail conflict("this was answered already") }
+    if now_ms() - (c.memory.answered.lookup("${thread_id}/${request}") ?? 0) < ANSWER_WAIT_MS { fail conflict("this was answered already") }
 }
 
-pub fn Core.note_answer(mut c: Core, session_id: str, request: str) needs { std.sys.Clock } {
+pub fn Core.note_answer(mut c: Core, thread_id: str, request: str) needs { std.sys.Clock } {
     let now = now_ms()
     c.memory.answered.retain({ (_k: str, at: i64) -> bool => now - at < ANSWER_WAIT_MS })
-    c.memory.answered.insert("${session_id}/${request}", now)
+    c.memory.answered.insert("${thread_id}/${request}", now)
 }
 
-/// `session.approve` with `{ request, allow, always }`: a person's answer to an agent on their own device. `always` also
-/// allows the same tool for the rest of the session.
+/// `thread.approve` with `{ request, allow, always }`: a person's answer to an agent on their own device. `always` also
+/// allows the same tool for the rest of the thread.
 pub fn Core.approve_from_shell(mut c: Core, who: Who, id: str, body: std.json.Value) needs { Base } fails { Fault } {
     need_person(who)?
     let n = c.need(who.caller, id, .Editor)?
@@ -404,14 +404,14 @@ pub fn Core.approve_from_shell(mut c: Core, who: Who, id: str, body: std.json.Va
     let .Some(d) = c.find_device(who.user_id, text_or(n.config(), "device", ""))? else { fail forbidden("only the person whose device runs '${n.title}' can answer its agent") }
     c.need_waiting(n.id, c.turn_state(n.id)?.approvals, request)?
     if !c.is_online(d.id) { fail offline(d.name) }
-    let command = std.json.encode(one.core.device_link.DeviceCommand.SessionApproval { session_id: n.id.clone(), request_id: request.clone(), approved: allow })
+    let command = std.json.encode(one.core.device_link.DeviceCommand.ThreadApproval { thread_id: n.id.clone(), request_id: request.clone(), approved: allow })
     let always = allow && (bool_at(body, "always") ?? false)
-    let _ = c.post_to(d, "{\"type\":\"sign_and_run\",\"session_id\":${quoted(n.id)},\"user_id\":${quoted(who.user_id)},\"sent_at_ms\":${now_ms()},\"command\":${command},\"always\":${always}}")?
+    let _ = c.post_to(d, "{\"type\":\"sign_and_run\",\"thread_id\":${quoted(n.id)},\"user_id\":${quoted(who.user_id)},\"sent_at_ms\":${now_ms()},\"command\":${command},\"always\":${always}}")?
     c.note_answer(n.id, request)
-    c.audit(who.caller, if allow { "session.allow" } else { "session.deny" }, n.id)?
+    c.audit(who.caller, if allow { "thread.allow" } else { "thread.deny" }, n.id)?
 }
 
-/// `session.answer` with `{ request, answers }`: what a person says to a question of an agent on their own device. `answers`
+/// `thread.answer` with `{ request, answers }`: what a person says to a question of an agent on their own device. `answers`
 /// has each question's text with the label they picked, a list of labels, or their own words. `null` or `{}` dismisses it.
 pub fn Core.answer_from_shell(mut c: Core, who: Who, id: str, body: std.json.Value) needs { Base } fails { Fault } {
     need_person(who)?
@@ -426,13 +426,13 @@ pub fn Core.answer_from_shell(mut c: Core, who: Who, id: str, body: std.json.Val
     let .Some(d) = c.find_device(who.user_id, text_or(n.config(), "device", ""))? else { fail forbidden("only the person whose device runs '${n.title}' can answer its agent") }
     c.need_waiting(n.id, c.turn_state(n.id)?.questions, request)?
     if !c.is_online(d.id) { fail offline(d.name) }
-    let command = std.json.encode(one.core.device_link.DeviceCommand.SessionAnswer { session_id: n.id.clone(), request_id: request.clone(), answers_json: answers.encode() })
-    let _ = c.post_to(d, "{\"type\":\"sign_and_run\",\"session_id\":${quoted(n.id)},\"user_id\":${quoted(who.user_id)},\"sent_at_ms\":${now_ms()},\"command\":${command}}")?
+    let command = std.json.encode(one.core.device_link.DeviceCommand.ThreadAnswer { thread_id: n.id.clone(), request_id: request.clone(), answers_json: answers.encode() })
+    let _ = c.post_to(d, "{\"type\":\"sign_and_run\",\"thread_id\":${quoted(n.id)},\"user_id\":${quoted(who.user_id)},\"sent_at_ms\":${now_ms()},\"command\":${command}}")?
     c.note_answer(n.id, request)
-    c.audit(who.caller, "session.answer", n.id)?
+    c.audit(who.caller, "thread.answer", n.id)?
 }
 
-// --- What a session shows ---
+// --- What a thread shows ---
 
 /// A tool call, with its result once there is one. `exit_code` and `input` are JSON. `approval` is what a person said when
 /// its agent asked first: `allowed`, `denied` or `""`.
@@ -613,15 +613,15 @@ priv fn allowed_places(allow_json: str) -> str {
 }
 
 /// With the last `most` of its messages. `role` and `can_send` are what the one who asks has and may do here.
-pub fn Core.session_json(mut c: Core, n: Node, all: Vec<Node>, role: one.core.world.Role, can_send: bool, most: u64) -> str needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
+pub fn Core.thread_json(mut c: Core, n: Node, all: Vec<Node>, role: one.core.world.Role, can_send: bool, most: u64) -> str needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
     let config = n.config()
     let device = text_or(config, "device", "")
     let is_private = try { c.store.get_workspace(n.id)?.is_private } catch { e => fail store_fault(e) }
     // One row more than is read, to know whether there are others. A tool's end always comes after its start, so what is cut
     // off here is never the end of a tool that shows.
     let rows = c.rows("SELECT role, content_json, at, id, created_at, about FROM (
-            SELECT seq AS at, 0 AS id, role, content_json, 0 AS created_at, 0 AS about FROM transcript WHERE session_id = ?1
-            UNION ALL SELECT after_seq, id, role, content_json, created_at, about FROM session_messages WHERE session_id = ?1
+            SELECT seq AS at, 0 AS id, role, content_json, 0 AS created_at, 0 AS about FROM transcript WHERE thread_id = ?1
+            UNION ALL SELECT after_seq, id, role, content_json, created_at, about FROM thread_messages WHERE thread_id = ?1
         ) ORDER BY at DESC, id DESC LIMIT ?2", [text(n.id), bsqlite.OwnedVal.Int(MAX_ROWS + 1)])?
     let has_earlier = rows.len() > MAX_ROWS.to_u64()
     if has_earlier { rows.truncate(MAX_ROWS.to_u64()) }
@@ -661,9 +661,9 @@ pub fn Core.session_json(mut c: Core, n: Node, all: Vec<Node>, role: one.core.wo
     let live = match c.memory.live.get_view(n.id) { .Some(l) => if status == "running" { LiveText { text: l.text.clone(), thinking: l.thinking.clone() } } else { LiveText { text: "", thinking: "" } }, .None => LiveText { text: "", thinking: "" } }
 
     let helpers = ["{\"id\":${quoted(h.id)},\"name\":${quoted(h.title)},\"driver\":${quoted(text_or(h.config(), "driver", ""))},\"status\":${quoted(text_or(h.config(), "status", "idle"))}}"
-        for h in all if h.is_workspace && text_at(h.config(), "parent_session") == .Some(n.id.clone())]
+        for h in all if h.is_workspace && text_at(h.config(), "parent_thread") == .Some(n.id.clone())]
     let secret: str = "null"
-    let asked = c.rows("SELECT thing_id, label, allow_json FROM secret_requests WHERE session_id = ? ORDER BY created_at LIMIT 1", [text(n.id)])?
+    let asked = c.rows("SELECT thing_id, label, allow_json FROM secret_requests WHERE thread_id = ? ORDER BY created_at LIMIT 1", [text(n.id)])?
     if !asked.is_empty() {
         secret = "{\"id\":${quoted(cell(asked[0], 0))},\"label\":${quoted(cell(asked[0], 1))},\"allow\":${quoted(allowed_places(cell(asked[0], 2)))}}"
     }
@@ -672,21 +672,21 @@ pub fn Core.session_json(mut c: Core, n: Node, all: Vec<Node>, role: one.core.wo
     "{${head},${state},\"messages\":${json_list(messages)},\"approvals\":${json_list([a.json.clone() for a in turn.approvals])},\"questions\":${json_list([q.json.clone() for q in turn.questions])},\"queued\":${json_list(queue)},\"subagents\":${json_list(helpers)},\"secret\":${secret}}"
 }
 
-/// `GET /api/shell/session/<id>/message/<seq>`: one message of the transcript with nothing cut.
-pub fn Core.session_message(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
+/// `GET /api/shell/thread/<id>/message/<seq>`: one message of the transcript with nothing cut.
+pub fn Core.thread_message(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
     let who = c.signed_in(req)?
     let n = c.need(who.caller, req.param(0) ?? "", .Viewer)?
     let seq = std.text.parse_i64(req.param(1) ?? "") ?? fail not_found("there is no such message")
     let reader = MessageReader {}
     // An agent may ask before it says that the tool started.
-    for r in c.rows("SELECT content_json FROM transcript WHERE session_id = ?1 AND role = 'system' AND seq < ?2
-            AND seq > coalesce((SELECT max(seq) FROM transcript WHERE session_id = ?1 AND role = 'user' AND seq < ?2), 0) ORDER BY seq", [text(n.id), bsqlite.OwnedVal.Int(seq)])? {
+    for r in c.rows("SELECT content_json FROM transcript WHERE thread_id = ?1 AND role = 'system' AND seq < ?2
+            AND seq > coalesce((SELECT max(seq) FROM transcript WHERE thread_id = ?1 AND role = 'user' AND seq < ?2), 0) ORDER BY seq", [text(n.id), bsqlite.OwnedVal.Int(seq)])? {
         let content = object_of(cell(r, 0))
         let _ = reader.note_request(text_or(content, "type", ""), content)
     }
     let from = seq
     loop {
-        let rows = c.rows("SELECT seq, role, content_json FROM transcript WHERE session_id = ? AND seq >= ? ORDER BY seq LIMIT 50", [text(n.id), bsqlite.OwnedVal.Int(from)])?
+        let rows = c.rows("SELECT seq, role, content_json FROM transcript WHERE thread_id = ? AND seq >= ? ORDER BY seq LIMIT 50", [text(n.id), bsqlite.OwnedVal.Int(from)])?
         for r in rows {
             if reader.messages.is_empty() && int_cell(r, 0) != seq { break }
             reader.feed(cell(r, 0), cell(r, 1), cell(r, 2), 0)
@@ -702,14 +702,14 @@ pub fn Core.session_message(mut c: Core, req: http.Request) -> http.Response nee
 
 // --- What devices say besides the transcript ---
 
-/// `POST /relay/live` with `{ session_id, text, thinking }`: what the agent is writing, in place of what was sent before.
+/// `POST /relay/live` with `{ thread_id, text, thinking }`: what the agent is writing, in place of what was sent before.
 /// The next signed frame takes it away.
 pub fn Core.relay_live(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
     let who = c.signed_in(req)?
     need_person(who)?
     let body = body_object(req)?
-    let n = c.need(who.caller, need_text(body, "session_id")?, .Editor)?
-    if !c.runs_agents(n.type_id) { fail bad_request("'${n.title}' isn't a session") }
+    let n = c.need(who.caller, need_text(body, "thread_id")?, .Editor)?
+    if !c.runs_agents(n.type_id) { fail bad_request("'${n.title}' isn't a thread") }
     let d = c.own_device(who.user_id, text_or(n.config(), "device", ""))?
     let began_at = match c.memory.live.get_view(n.id) { .Some(l) => l.began_at, .None => now_ms() }
     let live = LiveText { text: last_part(text_or(body, "text", "")), thinking: last_part(text_or(body, "thinking", "")), device: d.id.clone(), began_at }
@@ -743,34 +743,34 @@ pub fn Core.relay_catalog(mut c: Core, req: http.Request) -> http.Response needs
     done()
 }
 
-/// Where a session's agent works, as its device says: the git branch there or `""`, and how many of its helpers still run in
+/// Where a thread's agent works, as its device says: the git branch there or `""`, and how many of its helpers still run in
 /// the background.
-priv struct SessionPlace { device: str = "", branch: str = "", helpers: i64 = 0 }
+priv struct ThreadPlace { device: str = "", branch: str = "", helpers: i64 = 0 }
 
-/// The most sessions that one `relay_places` may name.
+/// The most threads that one `relay_places` may name.
 priv const MAX_PLACES: u64 = 1000
 
-/// `POST /relay/places` with `{ device_id, sessions: [{ session_id, branch, active_helpers }] }`. Sessions it leaves out stay
+/// `POST /relay/places` with `{ device_id, threads: [{ thread_id, branch, active_helpers }] }`. Threads it leaves out stay
 /// as they were, and those that aren't on this device are skipped.
 pub fn Core.relay_places(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
     let who = c.signed_in(req)?
     need_person(who)?
     let body = body_object(req)?
     let d = c.own_device(who.user_id, need_text(body, "device_id")?)?
-    let sessions = items(body, "sessions")?
-    if sessions.len() > MAX_PLACES { fail bad_request("send at most ${MAX_PLACES} sessions at once") }
-    for s in sessions {
-        let .Some(n) = c.node(need_text(s, "session_id")?)? else { continue }
+    let threads = items(body, "threads")?
+    if threads.len() > MAX_PLACES { fail bad_request("send at most ${MAX_PLACES} threads at once") }
+    for s in threads {
+        let .Some(n) = c.node(need_text(s, "thread_id")?)? else { continue }
         if !c.runs_agents(n.type_id) || !c.runs_on(n, who.user_id, d.id)? { continue }
-        c.memory.places.insert(n.id, SessionPlace { device: d.id.clone(), branch: first_chars(text_or(s, "branch", ""), MAX_NAME), helpers: std.num.max(int_at(s, "active_helpers") ?? 0, 0) })
+        c.memory.places.insert(n.id, ThreadPlace { device: d.id.clone(), branch: first_chars(text_or(s, "branch", ""), MAX_NAME), helpers: std.num.max(int_at(s, "active_helpers") ?? 0, 0) })
     }
     done()
 }
 
-/// What `relay_places` last said of a session that's on `device` now. Helpers count only while that's online.
-pub fn Core.place_of(c: Core, id: str, device: str) -> SessionPlace needs { std.sys.Clock } {
-    let known = c.memory.places.lookup(id) ?? return SessionPlace {}
-    if known.device != device { return SessionPlace {} }
+/// What `relay_places` last said of a thread that's on `device` now. Helpers count only while that's online.
+pub fn Core.place_of(c: Core, id: str, device: str) -> ThreadPlace needs { std.sys.Clock } {
+    let known = c.memory.places.lookup(id) ?? return ThreadPlace {}
+    if known.device != device { return ThreadPlace {} }
     if !c.is_online(device) { known.helpers = 0 }
     known
 }

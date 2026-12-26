@@ -1,7 +1,7 @@
 id = "claude-code"
 name = "Claude Code"
 version = "0.1.0"
-description = "Runs sessions with the Claude Code CLI."
+description = "Runs threads with the Claude Code CLI."
 entry = "index.ts"
-requires = ["session"]
+requires = ["thread"]
 caps = []

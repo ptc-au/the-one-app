@@ -1,4 +1,4 @@
-/// Git worktrees, so each coding session gets its own checkout.
+/// Git worktrees, so each coding thread gets its own checkout.
 namespace one.core.device_link
 
 const GIT_TIMEOUT_MS: u64 = 120_000

@@ -1,4 +1,4 @@
-/// `one-shell`: the One App's window. It draws the tree, sessions and devices natively and shows web pages
+/// `one-shell`: the One App's window. It draws the tree, threads and devices natively and shows web pages
 /// from the browser sidecar in the same frame.
 namespace one.shell
 
@@ -8,7 +8,7 @@ struct Args {
     demo: bool = false, widgets: bool = false, bad: str = ""
 }
 
-const USAGE: str = "usage: one-shell [--widgets] [--demo] [--repo DIR] [--url URL] [--view home|things|unit|share|session|web|code|devices|settings] [--size WxH] [--screenshot OUT.png]\n\nONE_SERVER_URL   Core, http://127.0.0.1:8780 by default\nONE_SERVER_TOKEN signs requests to Core\n"
+const USAGE: str = "usage: one-shell [--widgets] [--demo] [--repo DIR] [--url URL] [--view home|things|unit|share|thread|web|code|devices|settings] [--size WxH] [--screenshot OUT.png]\n\nONE_SERVER_URL   Core, http://127.0.0.1:8780 by default\nONE_SERVER_TOKEN signs requests to Core\n"
 
 /// `words` has no program name in it.
 fn read_args(words: Vec<str>) -> Args {
@@ -55,7 +55,7 @@ fn App.look_at(mut a: App, args: Args) {
             a.areas[a.at].open(term, .Some(.Vertical))
             a.wants_keys = true
         }
-        "session" => { let id = a.liveliest(); a.update(.PickSession { id }, mut cmds) }
+        "thread" => { let id = a.liveliest(); a.update(.PickThread { id }, mut cmds) }
         "devices" => { for d in a.world.devices { if d.os == "macos" { a.device = d.id.clone() } }; a.update(.Show { view: .Devices }, mut cmds) }
         "home" => { let id = a.world.front(); a.update(.Pick { id }, mut cmds) }
         "things" => { let workspace = a.workspace.clone(); a.update(.Pick { id: workspace }, mut cmds) }
@@ -74,7 +74,7 @@ fn App.look_at(mut a: App, args: Args) {
 pub fn shell_args(shell: str) -> Vec<str> { ["-u", "ONE_SERVER_TOKEN", "-u", "ONE_TOKEN", shell.clone()] }
 
 /// A shell and the terminal it belongs to.
-linear struct Pty { id: str, fd: i32, session: ui.terminal.LocalSession }
+linear struct Pty { id: str, fd: i32, shell: ui.terminal.LocalSession }
 
 fn pty_ix(ptys: Vec<Pty>, id: str) -> Option<u64> {
     for i in 0..ptys.len_linear() { if ptys[i].id == id { return .Some(i) } }
@@ -82,8 +82,8 @@ fn pty_ix(ptys: Vec<Pty>, id: str) -> Option<u64> {
 }
 
 fn end_pty(move p: Pty) needs { pty.PtySys, std.os.Libc } {
-    let Pty { session, .. } = move p
-    let _ = ui.terminal.LocalSession.kill_and_close(move session)
+    let Pty { shell, .. } = move p
+    let _ = ui.terminal.LocalSession.kill_and_close(move shell)
 }
 
 fn run(args: Args) -> u8
@@ -118,6 +118,8 @@ fn run(args: Args) -> u8
     let answers = std.sync.Channel.new<Answer>(64)
     // Another computer can take long to answer, and the chats don't wait for that.
     let far_jobs = std.sync.Channel.new<Job>(64)
+    // And neither does anything wait for a website that is slow to give its icon.
+    let icon_jobs = std.sync.Channel.new<Job>(8)
     let repos = std.sync.Channel.new<RepoAsk>(64)
     let changes = std.sync.Channel.new<RepoSaid>(64)
     let picks = std.sync.Channel.new<PickAsk>(8)
@@ -130,19 +132,22 @@ fn run(args: Args) -> u8
     scope {
         let worker = fork { core_loop(server, token, jobs, answers) }
         let far_worker = fork { core_loop(server, token, far_jobs, answers) }
+        let icon_worker = fork { core_loop(server, token, icon_jobs, answers) }
         let reader = fork { repo_loop(repos, changes) }
         let picker = fork { pick_loop(picks, picked) }
         let painter = fork { picture_loop(shots, pictures) }
         let shrinker = fork { thumb_loop(big, small) }
-        code = window_loop(mut app, args, keeps, jobs, far_jobs, answers, repos, changes, picks, picked, shots, pictures, big, small)
+        code = window_loop(mut app, args, keeps, jobs, far_jobs, icon_jobs, answers, repos, changes, picks, picked, shots, pictures, big, small)
         jobs.close()
         far_jobs.close()
+        icon_jobs.close()
         repos.close()
         picks.close()
         shots.close()
         big.close()
         std.tasks.Task.join_ok(move worker)
         std.tasks.Task.join_ok(move far_worker)
+        std.tasks.Task.join_ok(move icon_worker)
         std.tasks.Task.join_ok(move reader)
         std.tasks.Task.join_ok(move painter)
         std.tasks.Task.join_ok(move shrinker)
@@ -150,6 +155,7 @@ fn run(args: Args) -> u8
     }
     std.sync.Channel.release(move jobs)
     std.sync.Channel.release(move far_jobs)
+    std.sync.Channel.release(move icon_jobs)
     std.sync.Channel.release(move answers)
     std.sync.Channel.release(move repos)
     std.sync.Channel.release(move changes)
@@ -169,7 +175,7 @@ const POLL_LIVE_NS: u64 = 200_000_000
 const HERE_NS: u64 = 10_000_000_000
 const SHOT_LIMIT_NS: u64 = 20_000_000_000
 
-fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job>, far_jobs: std.sync.Channel<Job>, answers: std.sync.Channel<Answer>, repos: std.sync.Channel<RepoAsk>, changes: std.sync.Channel<RepoSaid>, picks: std.sync.Channel<PickAsk>, picked: std.sync.Channel<Picked>, shots: std.sync.Channel<Shot>, pictures: std.sync.Channel<Picture>, big: std.sync.Channel<(str, u64)>, small: std.sync.Channel<Small>) -> u8
+fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job>, far_jobs: std.sync.Channel<Job>, icon_jobs: std.sync.Channel<Job>, answers: std.sync.Channel<Answer>, repos: std.sync.Channel<RepoAsk>, changes: std.sync.Channel<RepoSaid>, picks: std.sync.Channel<PickAsk>, picked: std.sync.Channel<Picked>, shots: std.sync.Channel<Shot>, pictures: std.sync.Channel<Picture>, big: std.sync.Channel<(str, u64)>, small: std.sync.Channel<Small>) -> u8
     needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, one.core.crypto.Sodium }
 {
     let shooting = !args.shot.is_empty()
@@ -179,7 +185,7 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
     let web = WebHost.new()
     let ptys = Vec.new_linear<Pty>()
     let etag = ""
-    // The session the last snapshot had in full, and the fields to mark all the text of.
+    // The thread the last snapshot had in full, and the fields to mark all the text of.
     let active: Option<str> = .Some("")
     let marks: Vec<ui.Id> = []
     let cooling = false
@@ -263,6 +269,15 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
                         if take_snapshot(mut app, ans, mut etag) { changed = true }
                         continue
                     }
+                    if ans.job is .Favicon { thing, url, side } {
+                        if app.favicon_said(thing, url, ans.status, !ans.pixels.is_empty()) {
+                            let id = ui.ImageId.none()
+                            let _ = r.with_window(win) { mut w => id = w.upload_image(ans.pixels.view_of(), side, side) }
+                            app.favicon_kept(thing, id)
+                            changed = true
+                        }
+                        continue
+                    }
                     changed = true
                     if ans.job is .SignOut {
                         if (ans.status >= 200 && ans.status < 300) || ans.status == 401 {
@@ -273,7 +288,10 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
                         } else { app.notice = "Not signed out. ${refusal(ans.status, ans.text)}" }
                     }
                     if ans.job is .SignIn { server, token } {
-                        if ans.status == 200 { match far_jobs.try_send(.Token { server: server.clone(), token: token.clone() }) { _ => () } }
+                        if ans.status == 200 {
+                            match far_jobs.try_send(.Token { server: server.clone(), token: token.clone() }) { _ => () }
+                            match icon_jobs.try_send(.Token { server: server.clone(), token: token.clone() }) { _ => () }
+                        }
                         if ans.status == 200 {
                             etag = ""
                             core_at = 0
@@ -296,7 +314,7 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
                     }
                     if ans.job is .Repo { ask } { app.repo_said(read_said(ask, ans.status, ans.text)); continue }
                     if ans.job is .Search { query } { app.took_search(query, ans.status, ans.text) }
-                    if ans.job is .Whole { session, message } { take_whole(mut app, session, message, ans.status, ans.text) }
+                    if ans.job is .Whole { thread, message } { take_whole(mut app, thread, message, ans.status, ans.text) }
                     if ans.job is .Action { action, id, .. } {
                         if posts > 0 { posts -= 1 }
                         core_at = 0
@@ -315,9 +333,9 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
             let token = read_token(server)
             if !token.is_empty() && (server != tried.0 || token != tried.1) { tried = (server.clone(), token.clone()); app.token_busy = true; app.todo.push(.UseToken { server, token }) }
         }
-        // A session that comes on screen needs its messages now.
+        // A thread that comes on screen needs its messages now.
         if app.here.is_empty() && now - here_at >= HERE_NS { here_at = now; app.here = enrolled_id(device_dir()) }
-        if app.active_session() != active { active = app.active_session(); etag = ""; core_at = 0 }
+        if app.active_thread() != active { active = app.active_thread(); etag = ""; core_at = 0 }
         if !args.demo && !app.signed_out && !core_waiting && posts == 0 && (core_at == 0 || now - core_at >= (if app.is_live() && app.link == .Live { POLL_LIVE_NS } else { POLL_NS })) {
             core_at = now
             core_waiting = true
@@ -325,6 +343,11 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
         }
 
         if app.search_due() is .Some(query) { match jobs.try_send(.Search { query: query.clone() }) { .Ok(_) => app.searched = query, .Err(_) => () } }
+
+        if win == .Main && app.link == .Live && app.favicon_due() is .Some((thing, url)) {
+            let side = (MARK_W * app.scale).round().to_u64()
+            match icon_jobs.try_send(.Favicon { thing: thing.clone(), url: url.clone(), side }) { .Ok(_) => app.favicon_asked(thing, url), .Err(_) => () }
+        }
 
         let hops: Vec<Hop> = []
         let row: Option<(f32, f32)> = .None
@@ -336,10 +359,10 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
                 .Core { action, id, body } => match app.link {
                     .Live => match jobs.try_send(.Action { action: action.clone(), id: id.clone(), body: move body }) { .Ok(_) => posts += 1, .Err(_) => app.answered(action, id, "The server is busy. Try again.", "") }
                     .Demo => {
-                        if action == "file.read" { app.file_read(id, DEMO_NOTES, "demo"); continue }
+                        if action == "file.read" { app.file_read(id, demo_file(id), "demo"); continue }
                         try { app.world.pretend(std.json.Value.parse(body)?, app.now) } catch { std.json.Bad { .. } => () }
                         app.answered(action, id, "", match action {
-                            "session.new" => app.world.sessions[app.world.sessions.len() - 1].id.clone(), "workspace.new" => app.world.workspaces[app.world.workspaces.len() - 1].id.clone()
+                            "thread.new" => app.world.threads[app.world.threads.len() - 1].id.clone(), "workspace.new" => app.world.workspaces[app.world.workspaces.len() - 1].id.clone()
                             "thing.new" => app.world.things[app.world.things.len() - 1].id.clone(), "share.invite" => "demo-invite", _ => ""
                         })
                         app.settle()
@@ -347,8 +370,8 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
                     .Lost | .Connecting => app.answered(action, id, "There is no connection to the server.", "")
                 }
                 .Sign { thing } => app.sign_thing(thing, device_dir())
-                .Repo { ask } => if far_session(ask.repo).is_empty() { match repos.try_send(move ask) { _ => () } } else if app.link == .Live { match far_jobs.try_send(.Repo { ask: move ask }) { _ => () } } else { app.repo_said(RepoSaid { repo: ask.repo.clone(), what: ask.what.clone(), problem: if app.link == .Demo { "This session works on another computer" } else { "There is no connection to the server." } }) }
-                .Whole { session, message } => if app.link == .Live { match jobs.try_send(.Whole { session, message }) { .Ok(_) => (), .Err(_) => app.notice = "The server is busy. Try again." } }
+                .Repo { ask } => if far_thread(ask.repo).is_empty() { match repos.try_send(move ask) { _ => () } } else if app.link == .Live { match far_jobs.try_send(.Repo { ask: move ask }) { _ => () } } else { app.repo_said(RepoSaid { repo: ask.repo.clone(), what: ask.what.clone(), problem: if app.link == .Demo { "This thread works on another computer" } else { "There is no connection to the server." } }) }
+                .Whole { thread, message } => if app.link == .Live { match jobs.try_send(.Whole { thread, message }) { .Ok(_) => (), .Err(_) => app.notice = "The server is busy. Try again." } }
                 .SignOut => match jobs.try_send(.SignOut) { .Ok(_) => (), .Err(_) => app.notice = "The server is busy. Try again." }
                 .UseToken { server, token } => match jobs.try_send(.SignIn { server, token }) { .Ok(_) => (), .Err(_) => { let _ = app.took_token(0, "") } }
                 .Scroll { hop } => hops.push(hop)
@@ -378,25 +401,25 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
                 }
                 .Paste { into } => {
                     let text = clipboard(mut r, win)
-                    if into is .Draft { session } {
+                    if into is .Draft { thread } {
                         // A Mac says itself which files or picture were copied.
                         let files: Vec<str> = try { ui.desktop.clipboard_read_files()? } catch { _ => [] }
                         if files.is_empty() { files = pasted_paths(text) }
-                        if !files.is_empty() && files.all({ f => is_file(f) }) { app.attach(session, files); continue }
+                        if !files.is_empty() && files.all({ f => is_file(f) }) { app.attach(thread, files); continue }
                         if text.is_empty() || is_png(text) {
                             let to = "${attach_dir()}/Pasted ${wall_ms()}.png"
                             let png = try { ui.desktop.clipboard_read_png()? } catch { _ => .None }
-                            if png is .Some(bytes) { if save_picture(to, bytes.view_of()) { app.attach(session.clone(), [to]) } else { app.notice = "The picture could not be saved on this computer" } } else { match picks.try_send(.Picture { session: session.clone(), to }) { _ => () } }
+                            if png is .Some(bytes) { if save_picture(to, bytes.view_of()) { app.attach(thread.clone(), [to]) } else { app.notice = "The picture could not be saved on this computer" } } else { match picks.try_send(.Picture { thread: thread.clone(), to }) { _ => () } }
                             continue
                         }
                     }
                     app.insert(into, text)
                 }
-                .PickFile { session } => if app.is_mac {
+                .PickFile { thread } => if app.is_mac {
                     let got = try { ui.desktop.open_files(ui.desktop.OpenFileOptions { title: .Some("Attach a file"), prompt: .Some("Attach"), allows_multiple: true })? } catch { _ => .None }
-                    if got is .Some(paths) { app.attach(session, paths) }
-                } else { match picks.try_send(.File { session }) { _ => () } }
-                .AttachPath { session, path } => if is_file(path) { app.attaching = .None; app.attach(session, [path]) } else if app.attaching is .Some(x) { app.attaching = .Some(Attaching { problem: "There is no such file", ..x.clone() }) }
+                    if got is .Some(paths) { app.attach(thread, paths) }
+                } else { match picks.try_send(.File { thread }) { _ => () } }
+                .AttachPath { thread, path } => if is_file(path) { app.attaching = .None; app.attach(thread, [path]) } else if app.attaching is .Some(x) { app.attaching = .Some(Attaching { problem: "There is no such file", ..x.clone() }) }
                 .Upload { key, path, name, folder } => {
                     let bytes = try { Option<std.bytes.Bytes>.Some(std.sys.Fs.read_regular_bounded(path, ATTACH_MAX)?) } catch { std.sys.IoError { .. } => Option<std.bytes.Bytes>.None }
                     let .Some(b) = bytes else { app.uploaded(key, "It is gone, or bigger than 5 MB.", ""); continue }
@@ -448,9 +471,9 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
                     app.terms[i].fit(size.0, size.1, now, mut early)
                     let grid = app.terms[i].pane.term.size()
                     try {
-                        let session = ui.terminal.LocalSession.spawn("/usr/bin/env", shell_args(shell), app.terms[i].dir, grid)?
-                        let fd = match session.wait_handle().as_raw_fd() { .Some(fd) => fd, .None => -1 }
-                        ptys.push_linear(Pty { id: id.clone(), fd, session: move session })
+                        let local = ui.terminal.LocalSession.spawn("/usr/bin/env", shell_args(shell), app.terms[i].dir, grid)?
+                        let fd = match local.wait_handle().as_raw_fd() { .Some(fd) => fd, .None => -1 }
+                        ptys.push_linear(Pty { id: id.clone(), fd, shell: move local })
                     } catch { std.sys.IoError { .. } => app.notice = "Could not start a shell" }
                     changed = true
                 }
@@ -473,7 +496,7 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
         loop {
             match picked.try_recv() {
                 .Ok(got) => {
-                    if got.none { app.attaching = .Some(Attaching { session: got.session.clone() }); app.wants_keys = true } else { app.attach(got.session, got.paths) }
+                    if got.none { app.attaching = .Some(Attaching { thread: got.thread.clone() }); app.wants_keys = true } else { app.attach(got.thread, got.paths) }
                     changed = true
                 }
                 .Err(_) => break
@@ -485,7 +508,7 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
             let bytes = std.bytes.Bytes.new()
             let ended = false
             for _ in 0..64 {
-                let got = try { ptys[p].session.poll_read(mut bytes)? } catch { std.sys.IoError { .. } => ui.terminal.PollRead.Eof }
+                let got = try { ptys[p].shell.poll_read(mut bytes)? } catch { std.sys.IoError { .. } => ui.terminal.PollRead.Eof }
                 match got { .Ready(_) => (), .Pending => break, .Eof => { ended = true; break } }
             }
             if app.term_ix(id) is .Some(t) {
@@ -505,7 +528,7 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
         for i in 0..ptys.len_linear() { if ptys[i].fd >= 0 { fds.push(ptys[i].fd) } }
 
         let waiting: u64 = 0
-        for s in app.world.sessions { if needs_you(s) { waiting += 1 } }
+        for s in app.world.threads { if needs_you(s) { waiting += 1 } }
         if waiting != badge && !shooting {
             badge = waiting
             try { ui.desktop.set_dock_badge(if waiting == 0 { .None } else { .Some("$waiting") })? } catch { _ => () }
@@ -517,7 +540,7 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
 
         let reading = false
         for x in app.repos { if !x.ready && x.asked_at > 0 { reading = true } }
-        app.busy = core_waiting || app.is_searching() || cooling || !marks.is_empty() || posts > 0 || reading || app.opening() || app.is_closing() || due || changed || (keeps && app.touched)
+        app.busy = core_waiting || app.awaits_favicon() || app.is_searching() || cooling || !marks.is_empty() || posts > 0 || reading || app.opening() || app.is_closing() || due || changed || (keeps && app.touched)
         if changed { r.invalidate(win); quiet = 0 } else { quiet += 1 }
 
         if shooting {
@@ -527,7 +550,7 @@ fn window_loop(mut app: App, args: Args, keeps: bool, jobs: std.sync.Channel<Job
                 if app.web_ix(page.0) is .Some(i) && !app.web[i].url.is_empty() && app.web[i].problem.is_empty() && (app.web[i].loading || app.web[i].frame.is_none()) { page_ready = false }
             }
             let term_ready = !reading && (app.terms.is_empty() || old > 1_500_000_000)
-            if (looked && page_ready && term_ready && quiet >= 12) || old > SHOT_LIMIT_NS {
+            if (looked && page_ready && term_ready && !app.awaits_favicon() && quiet >= 12) || old > SHOT_LIMIT_NS {
                 let ok = false
                 let _ = r.with_window(win) { mut w => ok = w.screenshot(args.shot) }
                 if !ok || !page_ready { std.sys.Stdio.eprintln("one-shell: the picture could not be finished"); result = 1 }
@@ -545,7 +568,17 @@ fn load_icons(mut a: App, mut r: ui.app.Runner<Win, Msg>, win: Win) needs { ui.W
     let atlas = try { image.decode(std.enc.base64_decode_vec(std.bytes.of_str(ICON_ATLAS).view_of(), .Standard)?.view_of(), image.Caps {})? } catch {
         _ => { std.sys.Stdio.eprintln("one-shell: the icons could not be read"); return }
     }
-    for (name, rgb) in icon_pairs() {
+    let side = (MARK_W * a.scale).round().to_u64()
+    for (name, png) in MARK_PICTURES {
+        let px = try { icon_of(std.enc.base64_decode_vec(std.bytes.of_str(png).view_of(), .Standard)?.view_of(), side) } catch { _ => [] }
+        if px.is_empty() { std.sys.Stdio.eprintln("one-shell: the icon of $name could not be read"); continue }
+        let id = ui.ImageId.none()
+        let _ = r.with_window(win) { mut w => id = w.upload_image(px.view_of(), side, side) }
+        a.icons.insert("$name:0:16", id)
+    }
+    let all = icon_pairs()
+    for x in mark_pairs() { all.push(x.clone()) }
+    for (name, rgb) in all {
         let at: u64 = 0
         while at < ICON_NAMES.len() && ICON_NAMES[at] != name { at += 1 }
         if at == ICON_NAMES.len() { continue }
@@ -664,7 +697,7 @@ fn follow_chats(mut a: App, mut r: ui.app.Runner<Win, Msg>, win: Win, hops: Vec<
         let drawn = w.session.scene.rect_of(turns)
         // Another file of a change was only just opened, so what is to show in it waits until it is drawn.
         if drawn is .None && shown.1 is .Diff { .. } && shown.0 == a.areas[a.at].focused { for hop in hops { a.todo.push(.Scroll { hop }) } }
-        let range: Option<ui.engine.ScrollRange> = if is_chat { w.session.scene.scroll_range(place.x + place.w / 2.0, place.y + BAND_H + 4.0 + (if shown.1 is .Chat { session } && a.chat_ix(session) is .Some(c) && a.chats[c].find is .Some(_) && a.holds_find(shown.0) { FIND_H } else { 0.0 })) } else { match drawn { .Some(box) => w.session.scene.scroll_range(box.x + box.w / 2.0, box.y + box.h / 2.0), .None => .None } }
+        let range: Option<ui.engine.ScrollRange> = if is_chat { w.session.scene.scroll_range(place.x + place.w / 2.0, place.y + BAND_H + 4.0 + (if shown.1 is .Chat { thread } && a.chat_ix(thread) is .Some(c) && a.chats[c].find is .Some(_) && a.holds_find(shown.0) { FIND_H } else { 0.0 })) } else { match drawn { .Some(box) => w.session.scene.scroll_range(box.x + box.w / 2.0, box.y + box.h / 2.0), .None => .None } }
         // A chat that was only just opened goes to its end first, and what is to show in it comes after that.
         let ready = known && range is .Some(g0) && g0.key == turns.bits
         if is_chat && !ready && shown.0 == a.areas[a.at].focused { if a.hop_tries < 60 { for hop in hops { if hop is .Show { .. } { a.hop_tries += 1; a.todo.push(.Scroll { hop }) } } } } else if !hops.is_empty() { a.hop_tries = 0 }
@@ -791,13 +824,13 @@ fn term_actions(mut t: Term, mut ptys: Vec<Pty>, mut r: ui.app.Runner<Win, Msg>,
     let at = pty_ix(ptys, t.id)
     for act in move actions {
         match move act {
-            .SendBytes(bytes) => if at is .Some(p) { try { let _ = ptys[p].session.send(bytes.view_of())? } catch { std.sys.IoError { .. } => () } }
-            .ResizePty { size, pixels } => if at is .Some(p) { try { ptys[p].session.resize(size, pixels)? } catch { std.sys.IoError { .. } => () } }
+            .SendBytes(bytes) => if at is .Some(p) { try { let _ = ptys[p].shell.send(bytes.view_of())? } catch { std.sys.IoError { .. } => () } }
+            .ResizePty { size, pixels } => if at is .Some(p) { try { ptys[p].shell.resize(size, pixels)? } catch { std.sys.IoError { .. } => () } }
             .CopyText(text) => copy(mut r, win, text)
             .RequestPaste => {
                 let more: Vec<ui.terminal.PaneAction> = []
                 t.pane.handle_input(.Paste(clipboard(mut r, win)), now, mut more)
-                for m in move more { match move m { .SendBytes(bytes) => if at is .Some(p) { try { let _ = ptys[p].session.send(bytes.view_of())? } catch { std.sys.IoError { .. } => () } }, _ => () } }
+                for m in move more { match move m { .SendBytes(bytes) => if at is .Some(p) { try { let _ = ptys[p].shell.send(bytes.view_of())? } catch { std.sys.IoError { .. } => () } }, _ => () } }
             }
             _ => ()
         }
@@ -846,7 +879,7 @@ fn take_action(mut a: App, action: str, id: str, status: u64, text: str) {
     if status < 200 || status >= 300 { a.answered(action, id, refusal(status, text), ""); return }
     a.notice = ""
     let v = try { std.json.Value.parse(text)? } catch { _ => std.json.Value.Null }
-    if action == "session.stop" { a.returned(id, v) }
+    if action == "thread.stop" { a.returned(id, v) }
     let target = address_of(text_at(v, "open"), a.server)
     if !target.is_empty() { a.open_web("", text_at(v, "open"), target); a.tend() }
     if is_file_tool(action) {
@@ -860,13 +893,13 @@ fn take_action(mut a: App, action: str, id: str, status: u64, text: str) {
 }
 
 /// The whole of a tool that was cut short in the snapshot.
-fn take_whole(mut a: App, session: str, message: str, status: u64, text: str) {
+fn take_whole(mut a: App, thread: str, message: str, status: u64, text: str) {
     if status != 200 { a.notice = refusal(status, text); return }
     try {
         let v = std.json.Value.parse(text)?
         let at = match v.get_first_view("message") { .Some(m) => m.to_owned(), .None => v.clone() }
         if at.get_first_view("tool") is .Some(tool) {
-            a.full.push(("$session/$message", read_tool(tool)))
+            a.full.push(("$thread/$message", read_tool(tool)))
             a.rev += 1
             // It grows where it is, and the chat stays where it was.
             a.hold = 3

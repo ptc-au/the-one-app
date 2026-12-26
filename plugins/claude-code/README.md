@@ -1,9 +1,9 @@
 # Claude Code
 
-Runs sessions with the Claude Code CLI.
+Runs threads with the Claude Code CLI.
 
-**Adds:** the `claude-code` session driver
+**Adds:** the `claude-code` thread driver
 
-**Needs:** `session`
+**Needs:** `thread`
 
-- The device a session is on runs the agent, in `core/device_link/src/drivers.blood`. This plugin gives its name and settings.
+- The device a thread is on runs the agent, in `core/device_link/src/drivers.blood`. This plugin gives its name and settings.

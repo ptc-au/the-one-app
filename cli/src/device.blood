@@ -18,9 +18,9 @@ struct PolicyFile {
     roots: Vec<str>,
     /// More programs that may run, on top of the known ones found on PATH.
     programs: Vec<one.core.device_link.AllowedProgram>,
-    /// More folders that a session may work in. Plugins and commands get nothing from these. `~` is the home folder, where
+    /// More folders that a thread may work in. Plugins and commands get nothing from these. `~` is the home folder, where
     /// the folders in `SECRET_FOLDERS` still stay closed.
-    session_roots: Vec<str> = [],
+    thread_roots: Vec<str> = [],
 }
 
 /// Which device this is on the server.
@@ -46,8 +46,8 @@ struct Device {
     dir: str, helpers_dir: str, keys: Keys
     peers: Vec<Peer>, trust: one.core.device_link.DeviceTrustConfig
     policy: one.core.device_link.HostPolicy
-    /// `session_roots` from policy.json, and the home folder.
-    session_roots: Vec<str>, home: str, data_home: str
+    /// `thread_roots` from policy.json, and the home folder.
+    thread_roots: Vec<str>, home: str, data_home: str
     /// What people call this device, and its server's address, or `""` before it went online.
     name: str, server: str = ""
     /// Whose prompts and plugins' calls run without a signature, or `""` for nobody's. The server says who asked, so
@@ -82,7 +82,7 @@ fn Device.refresh_policy(mut d: Device) needs { std.sys.Clock, std.sys.Env, std.
         .Ok(.Some(p)) => {
             d.policy.programs = p.programs.clone()
             d.policy.roots = p.roots.clone()
-            d.session_roots = p.session_roots.clone()
+            d.thread_roots = p.thread_roots.clone()
             log("Read policy.json again")
         },
         .Ok(.None) => (),
@@ -90,7 +90,7 @@ fn Device.refresh_policy(mut d: Device) needs { std.sys.Clock, std.sys.Env, std.
     }
 }
 
-/// Lets sessions work in one more folder, which goes in `session_roots` of policy.json, so plugins and commands get nothing
+/// Lets threads work in one more folder, which goes in `thread_roots` of policy.json, so plugins and commands get nothing
 /// from it. Never one with keys or sign-ins: only someone at this computer can open those. Gives the folder's real path.
 fn Device.allow_folder(d: Device, asked: str) -> str needs { std.sys.Fs } fails { Failure } {
     let path = d.full_folder(asked.trim())
@@ -99,9 +99,9 @@ fn Device.allow_folder(d: Device, asked: str) -> str needs { std.sys.Fs } fails 
     if !d.home.is_empty() && holds(real, d.home) { fail Failure { message: "${real} is too wide: name a folder for the project" } }
     d.check_not_secret(real)?
     let policy = load<PolicyFile>(d.dir, POLICY_FILE)? ?? fail Failure { message: "this device has no policy.json" }
-    let is_open = policy.roots.any({ root => holds(root, real) }) || policy.session_roots.any({ root => holds(d.full_folder(root), real) })
+    let is_open = policy.roots.any({ root => holds(root, real) }) || policy.thread_roots.any({ root => holds(d.full_folder(root), real) })
     if !is_open {
-        policy.session_roots.push(real.clone())
+        policy.thread_roots.push(real.clone())
         save(d.dir, POLICY_FILE, policy)?
     }
     real
@@ -123,18 +123,40 @@ fn Device.is_closed(d: Device, path: str) -> bool needs { std.sys.Fs } {
 
 fn Device.policy_path(d: Device) -> str { std.path.join(d.dir, POLICY_FILE) }
 
+/// Renames what a data folder from before threads calls sessions, once. In JSON, a quote inside a text has a backslash in
+/// front, so only keys match.
+priv fn name_threads(dir: str) needs { std.sys.Fs } fails { Failure } {
+    let (old, new) = (std.path.join(dir, "sessions"), threads_dir(dir))
+    try {
+        let policy = std.path.join(dir, POLICY_FILE)
+        if std.sys.Fs.exists(policy)? {
+            let text = std.sys.Fs.read_text(policy)?
+            if text.contains("\"session_roots\"") { save_text(dir, POLICY_FILE, text.replace("\"session_roots\"", "\"thread_roots\""))? }
+        }
+        if !std.sys.Fs.exists(old)? || std.sys.Fs.exists(new)? { return }
+        for e in std.sys.Fs.list(old)? {
+            if e.name.ends_with(".json") { save_text(old, e.name, std.sys.Fs.read_text(std.path.join(old, e.name))?.replace("\"session_id\":", "\"thread_id\":"))? }
+        }
+        std.sys.Fs.rename(old, new)?
+    } catch {
+        Failure { message } => fail Failure { message },
+        _ => fail Failure { message: "can't move ${old} to ${new}" },
+    }
+}
+
 fn Device.open(dir: str, helpers_dir: str) -> Device needs { std.sys.Env, std.sys.Fs, one.core.crypto.Sodium } fails { Failure } {
+    name_threads(dir)?
     let keys = Keys.open(dir)?
     let trust = open_trust(dir)?
     let work = std.path.join(dir, "work")
     make_private_dir(work)?
     // Written out in full, so people see what they can set.
-    save(dir, POLICY_FILE, load<PolicyFile>(dir, POLICY_FILE)? ?? PolicyFile { roots: [work.clone()], programs: [], session_roots: ["~"] })?
+    save(dir, POLICY_FILE, load<PolicyFile>(dir, POLICY_FILE)? ?? PolicyFile { roots: [work.clone()], programs: [], thread_roots: ["~"] })?
     let policy_at = policy_time(dir)
     let policy = read_policy(dir)? ?? fail Failure { message: "can't read ${POLICY_FILE}" }
     let owner = owner_key(dir, keys)?
     Device {
-        dir: dir.clone(), helpers_dir: helpers_dir.clone(), session_roots: policy.session_roots, home: std.sys.Env.var("HOME") ?? "", data_home: data_home(), name: "", keys, peers: trust.peers
+        dir: dir.clone(), helpers_dir: helpers_dir.clone(), thread_roots: policy.thread_roots, home: std.sys.Env.var("HOME") ?? "", data_home: data_home(), name: "", keys, peers: trust.peers
         trust: one.core.device_link.DeviceTrustConfig { device_id: "", owner_pub_key: owner, trusted_publishers: trust.trusted_publishers, grants: trust.grants }
         policy: one.core.device_link.HostPolicy { programs: policy.programs, roots: policy.roots, worktree_dir: work }, shell_user: "", policy_at
         replay: load<one.core.device_link.ReplayGuard>(dir, REPLAY_FILE)? ?? one.core.device_link.ReplayGuard.new(MAX_AGE_MS, MAX_SKEW_MS)
@@ -147,18 +169,18 @@ fn Device.full_folder(d: Device, path: str) -> str {
     if path.len() <= 2 { d.home.clone() } else { std.path.join(d.home, path[2..path.len()].clone()) }
 }
 
-/// This device while it starts a session in `cwd`: that folder is open too, when policy.json lets sessions work there.
+/// This device while it starts a thread in `cwd`: that folder is open too, when policy.json lets threads work there.
 fn Device.in_folder(d: Device, cwd: str) -> Device needs { std.sys.Fs } fails { Failure } {
     let _ = check_folder(cwd)?
     for root in d.policy.roots { if holds(root, cwd) { return d.clone() } }
-    for root in d.session_roots {
+    for root in d.thread_roots {
         if !holds(d.full_folder(root), cwd) { continue }
         d.check_not_secret(cwd)?
         let here = d.clone()
         here.policy.roots.push(cwd.clone())
         return here
     }
-    fail Failure { message: "this device doesn't let agents work in ${cwd}. To allow it, add it to session_roots in ${d.policy_path()}" }
+    fail Failure { message: "this device doesn't let agents work in ${cwd}. To allow it, add it to thread_roots in ${d.policy_path()}" }
 }
 
 /// Fails for a folder with keys or sign-ins in it, and for one that has such a folder inside. The home folder itself is
@@ -223,7 +245,7 @@ fn Keys.command(k: Keys, device_id: str, command: one.core.device_link.DeviceCom
 // --- Getting in ---
 
 /// How a try to get online went.
-enum Link { Online { connection: i64, open_sessions: Vec<str> }, Pending { message: str }, Unreachable { message: str } }
+enum Link { Online { connection: i64, open_threads: Vec<str> }, Pending { message: str }, Unreachable { message: str } }
 
 /// Asks to join, unless this device already did on this server.
 fn Device.enroll(mut d: Device, server: str, name: str) needs { Api, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, one.core.crypto.Sodium } fails { Failure } {
@@ -271,7 +293,7 @@ fn Device.connect(mut d: Device, server: str, name: str) -> Link
     let challenge = text_at(asked_json, "challenge")
     let signature = d.keys.sign(std.bytes.of_str("one-relay-connect:${challenge}"))
     let answer = post("/relay/connect", "{\"device_id\":${id},\"challenge\":${quoted(challenge)},\"signature\":${quoted(signature)}}") catch { Failure { message } => return .Unreachable { message } }
-    .Online { connection: int_at(answer, "connection"), open_sessions: [v.as_str() ?? "" for v in items_at(answer, "open_sessions")] }
+    .Online { connection: int_at(answer, "connection"), open_threads: [v.as_str() ?? "" for v in items_at(answer, "open_threads")] }
 }
 
 // --- Envelopes ---
@@ -279,7 +301,7 @@ fn Device.connect(mut d: Device, server: str, name: str) -> Link
 /// What a device does with an envelope: run a command, and perhaps answer whoever sent it.
 struct Incoming {
     command: one.core.device_link.SignedCommand, reply_to: Option<Peer>
-    /// Whether the answer to an agent's request also counts for the same tool later in the session.
+    /// Whether the answer to an agent's request also counts for the same tool later in the thread.
     always: bool
     /// Which of Core's messages a prompt is, or `""` for a signed one. Core gives an id again once the message that had it
     /// is gone, so this has the time it was sent too.
@@ -314,16 +336,16 @@ fn Device.read_envelope(d: Device, e: one.core.device_link.RelayEnvelope, now: i
             if e.from_device != CORE_SENDER { fail Failure { message: "an unsigned prompt must come from the server" } }
             if d.shell_user.is_empty() || text_at(v, "user_id") != d.shell_user {
                 let asked = v.get("command") ?? std.json.object().finish()
-                refusal = if asked.get_first_view("SessionApproval").is_some() || asked.get_first_view("SessionAnswer").is_some() {
+                refusal = if asked.get_first_view("ThreadApproval").is_some() || asked.get_first_view("ThreadAnswer").is_some() {
                     "Nobody signed this answer, so this device didn't take it. Start the device with --allow-shell-prompts to answer its agents from the Shell."
-                } else if asked.get_first_view("SessionInterrupt").is_some() {
-                    "Nobody signed this Stop, so this device didn't take it. Start the device with --allow-shell-prompts to stop its owner's sessions from the Shell."
-                } else { "Nobody signed this message, so this device didn't run it. Send it with `one session send`, or start the device with --allow-shell-prompts to take its owner's messages from the Shell." }
+                } else if asked.get_first_view("ThreadInterrupt").is_some() {
+                    "Nobody signed this Stop, so this device didn't take it. Start the device with --allow-shell-prompts to stop its owner's threads from the Shell."
+                } else { "Nobody signed this message, so this device didn't run it. Send it with `one thread send`, or start the device with --allow-shell-prompts to take its owner's messages from the Shell." }
             }
             let raw = match v.get_first_view("command") { .Some(c) => c.encode(), .None => "" }
             let command = std.json.decode<one.core.device_link.DeviceCommand>(raw) ?? fail Failure { message: "its command is malformed" }
             // The Shell only sends prompts, stops them and answers what their agents ask. Anything more needs a real signature.
-            if !(command is .SessionTurn { .. } | .SessionInterrupt { .. } | .SessionApproval { .. } | .SessionAnswer { .. }) { fail Failure { message: "only a prompt, a stop or an answer can come without a signature" } }
+            if !(command is .ThreadTurn { .. } | .ThreadInterrupt { .. } | .ThreadApproval { .. } | .ThreadAnswer { .. }) { fail Failure { message: "only a prompt, a stop or an answer can come without a signature" } }
             always = bool_at(v, "always")
             if int_at(v, "message_id") > 0 { message = "${int_at(v, "message_id")}@${int_at(v, "sent_at_ms")}" }
             std.json.encode(d.keys.command(d.trust.device_id, command, now))

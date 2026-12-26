@@ -1,9 +1,9 @@
 # OpenCode
 
-Runs sessions with the OpenCode CLI.
+Runs threads with the OpenCode CLI.
 
-**Adds:** the `opencode` session driver
+**Adds:** the `opencode` thread driver
 
-**Needs:** `session`
+**Needs:** `thread`
 
-- The device a session is on runs the agent, in `core/device_link/src/drivers.blood`. This plugin gives its name and settings.
+- The device a thread is on runs the agent, in `core/device_link/src/drivers.blood`. This plugin gives its name and settings.

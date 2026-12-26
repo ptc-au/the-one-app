@@ -1,10 +1,10 @@
 /// <reference path="../plugin-api.d.ts" />
 
-// This only offers the agent. The device a session is on runs it, in `core/device_link/src/drivers.blood`.
+// This only offers the agent. The device a thread is on runs it, in `core/device_link/src/drivers.blood`.
 export default {
   id: "claude-code",
   setup(ctx) {
-    ctx.contract.provide("SessionDriver", "claude-code", {
+    ctx.contract.provide("ThreadDriver", "claude-code", {
       describe: async () => ({
         title: "Claude Code",
         options_schema: {

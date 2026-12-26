@@ -29,7 +29,7 @@ priv struct Memory {
     challenge_key: Vec<u8>,
     /// Those that somebody signed in with, and until when they would still be good.
     used_challenges: Map<str, i64>,
-    /// When each request of an agent was last answered, by `<session>/<request>`.
+    /// When each request of an agent was last answered, by `<thread>/<request>`.
     answered: Map<str, i64>,
     pages: Map<str, PageTicket>,
     layouts: Map<str, Layout>,
@@ -47,16 +47,18 @@ priv struct Memory {
     /// Waiting for the plugins that listen.
     events: Vec<one.core.plugin_host.Event>,
     loaded: Loaded,
-    /// What agents are writing, by session.
+    /// What agents are writing, by thread.
     live: Map<str, LiveText>,
-    /// When each session's device last got a message that it hasn't signed yet.
+    /// When each thread's device last got a message that it hasn't signed yet.
     handed: Map<str, i64>,
     /// The connection each device has now. The hub knows it too, but doesn't tell.
     connections: Map<str, u64>,
     /// The agents each device has, as JSON objects.
     catalogs: Map<str, Vec<str>>,
-    /// Where each session's agent works, by session, as its device last said.
-    places: Map<str, SessionPlace>,
+    /// Where each thread's agent works, by thread, as its device last said.
+    places: Map<str, ThreadPlace>,
+    /// The icons of websites that Things point to, by the address of the page.
+    icons: Map<str, CachedIcon>,
 }
 
 /// What the plugins registered when they were loaded. A plugin can keep the others waiting while it calls a website, so
@@ -141,9 +143,8 @@ pub fn Plugins.try_with<R>(p: Plugins, f: |mut one.core.plugin_host.PsHost| -> R
     .Some(f(mut host)?)
 }
 
-/// Handles for `Services` and `Routes`, for running the server's routes without `serve`.
+/// A handle for `Services` and `Routes`, for running the server's routes without `serve`.
 pub fn AppServer.share_core(app: AppServer) -> std.sync.Shared<std.sync.Mutex<Core>> { app.core.share() }
-pub fn AppServer.share_plugins(app: AppServer) -> Plugins { app.plugins.share() }
 
 priv const KEY_FILE: str = "server.key"
 priv const OWNER_TOKEN_FILE: str = "owner.token"
@@ -166,7 +167,7 @@ pub fn AppServer.open(cfg: ServerConfig) -> AppServer needs { Base } fails { Sta
             }
         }
         open_owner(mut store, cfg)?
-        let memory = Memory { challenges: Map.new(), challenge_key: one.core.crypto.random_bytes(one.core.crypto.AEAD_KEY_LEN), used_challenges: Map.new(), answered: Map.new(), pages: Map.new(), layouts: Map.new(), drawing: Map.new(), types: Map.new(), seen_nonces: Map.new(), google_client: .None, public_url: "", fonts_dir: "", events: [], loaded: Loaded { registry: one.core.plugin_host.Registry.new(), names: Map.new(), plugins_json: "{\"plugins\":[],\"problems\":[]}" }, live: Map.new(), handed: Map.new(), connections: Map.new(), catalogs: Map.new(), places: Map.new() }
+        let memory = Memory { challenges: Map.new(), challenge_key: one.core.crypto.random_bytes(one.core.crypto.AEAD_KEY_LEN), used_challenges: Map.new(), answered: Map.new(), pages: Map.new(), layouts: Map.new(), drawing: Map.new(), types: Map.new(), seen_nonces: Map.new(), google_client: .None, public_url: "", fonts_dir: "", events: [], loaded: Loaded { registry: one.core.plugin_host.Registry.new(), names: Map.new(), plugins_json: "{\"plugins\":[],\"problems\":[]}" }, live: Map.new(), handed: Map.new(), connections: Map.new(), catalogs: Map.new(), places: Map.new(), icons: Map.new() }
         let replies = std.sync.Shared.new_mutex(PendingReplies { waits: Map.new() })
         let plugins = Plugins.new()
         AppServer {

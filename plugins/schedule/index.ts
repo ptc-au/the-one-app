@@ -13,7 +13,7 @@ const PLAN = {
   device: { type: "string" },
   model: { type: "string" },
   options: { type: "object" },
-  session_id: { type: "string", description: "Send to this session every time. Leave out to start a new one each time." },
+  thread_id: { type: "string", description: "Send to this thread every time. Leave out to start a new one each time." },
 };
 
 // A field that's null counts as left out.
@@ -53,29 +53,29 @@ export default {
 
     async function run(thing: Thing) {
       const signed = planOf(thing);
-      const { prompt, session_id, driver, device, model, options } = signed.payload;
-      const send = (id: string) => ctx.thing.call(id, "session_send", { prompt, signed }).catch((error: any) => {
-        throw new Error(`${thing.title} wasn't sent: its session didn't take the scheduled prompt. ${error.message}`);
+      const { prompt, thread_id, driver, device, model, options } = signed.payload;
+      const send = (id: string) => ctx.thing.call(id, "thread_send", { prompt, signed }).catch((error: any) => {
+        throw new Error(`${thing.title} wasn't sent: its thread didn't take the scheduled prompt. ${error.message}`);
       });
-      if (session_id) {
-        await send(session_id);
-        return session_id;
+      if (thread_id) {
+        await send(thread_id);
+        return thread_id;
       }
-      const session = await ctx.thing.create({
-        type_id: "session",
+      const thread = await ctx.thing.create({
+        type_id: "thread",
         parent_id: thing.parent_id!,
         title: thing.title,
         config: { driver, device, ...(model ? { model } : {}), ...(options ? { options } : {}) },
         connections: (await ctx.thing.connections(thing.id)).map((connected) => connected.id),
       });
       try {
-        await send(session.id);
+        await send(thread.id);
       } catch (error) {
-        // A session that never got its prompt is only clutter. Failing to remove it mustn't hide the real error.
-        await ctx.thing.delete(session.id).catch(() => {});
+        // A thread that never got its prompt is only clutter. Failing to remove it mustn't hide the real error.
+        await ctx.thing.delete(thread.id).catch(() => {});
         throw error;
       }
-      return session.id;
+      return thread.id;
     }
 
     // Scheduling the same cron again replaces the waiting job with the same one, and says when that runs.
@@ -93,7 +93,7 @@ export default {
       await ctx.thing.update(thing_id, { config: { next_at } }).catch(() => {});
       const result: Json = { last_run_at: Date.now(), last_error: null };
       try {
-        result.last_session = await run(thing);
+        result.last_thread = await run(thing);
       } catch (error: any) {
         result.last_error = error.message;
       }
@@ -155,7 +155,7 @@ export default {
           paused: { type: "boolean" },
           next_at: { type: "integer" },
           last_run_at: { type: "integer" },
-          last_session: { type: "string" },
+          last_thread: { type: "string" },
           last_error: { type: "string" },
         },
       },
@@ -213,7 +213,7 @@ export default {
           description: `Send the prompt now. The next planned run doesn't change. ${NOT_YET}`,
           permission: "manage",
           input_schema: { type: "object", properties: {} },
-          handler: async (_input, { call: { thing } }) => ({ session_id: await run(thing) }),
+          handler: async (_input, { call: { thing } }) => ({ thread_id: await run(thing) }),
         },
       ],
       methods: {},

@@ -1,9 +1,9 @@
 # Codex
 
-Runs sessions with the Codex CLI.
+Runs threads with the Codex CLI.
 
-**Adds:** the `codex` session driver
+**Adds:** the `codex` thread driver
 
-**Needs:** `session`
+**Needs:** `thread`
 
-- The device a session is on runs the agent, in `core/device_link/src/drivers.blood`. This plugin gives its name and settings.
+- The device a thread is on runs the agent, in `core/device_link/src/drivers.blood`. This plugin gives its name and settings.

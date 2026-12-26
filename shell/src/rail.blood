@@ -1,32 +1,32 @@
-/// The left rail: the workspaces with the Things and sessions in them.
+/// The left rail: the workspaces with the Things and threads in them.
 namespace one.shell
 
 const ROW_H: f32 = 30.0
 const FOLD_W: f32 = 22.0
-/// How far in the names start. Workspaces, Things and sessions share this one edge.
+/// How far in a row starts. The names of workspaces and the marks of Things and threads share this one edge.
 const ROW_PAD: f32 = 8.0
-/// Between two workspaces, and between the sessions and the Things of one.
+/// Between two workspaces.
 pub const SPACE_GAP: f32 = 20.0
-pub const PART_GAP: f32 = 8.0
 /// Workspaces further down than this don't show, so a tree that goes round in circles can't hang the window.
 const DEEPEST: u64 = 32
 
-pub fn needs_you(s: Session) -> bool { s.ask is .Some(_) || s.status == "waiting" || s.status == "needs-approval" || s.status == "needs-input" || !s.approvals.is_empty() || !s.quizzes.is_empty() }
+pub fn needs_you(s: Thread) -> bool { s.ask is .Some(_) || s.status == "waiting" || s.status == "needs-approval" || s.status == "needs-input" || !s.approvals.is_empty() || !s.quizzes.is_empty() }
 
 /// The id of a row in the tree.
-pub fn row_id(key: str) -> ui.Id { ui.key("root").child("frame").child("rail").child("list").child("tree").child(key) }
+pub fn row_id(key: str) -> ui.Id { rail_tree().child(key) }
+fn rail_tree() -> ui.Id { ui.key("root").child("frame").child("rail").child("list").child("tree") }
 
-/// The row for what the focused pane shows: the id of a workspace, session or Thing. Code and a terminal belong to the session
+/// The row for what the focused pane shows: the id of a workspace, thread or Thing. Code and a terminal belong to the thread
 /// or workspace they are open in.
 pub fn App.lit(a: App) -> str {
     let .Some(view) = a.areas[a.at].current() else { return "" }
     match view {
         .Things { workspace } => workspace.clone()
-        .Chat { session } => session.clone()
+        .Chat { thread } => thread.clone()
         .Unit { thing } => thing.clone()
         .Web { key } => match a.web_ix(key) { .Some(n) => a.thing_here(a.web[n]), .None => "" }
         .Diff { repo } => {
-            if !a.areas[a.at].is_session { for t in a.world.things { if t.kind == "repo" && repo_of(a, t) == repo { return t.id.clone() } } }
+            if !a.areas[a.at].is_thread { for t in a.world.things { if t.kind == "repo" && repo_of(a, t) == repo { return t.id.clone() } } }
             a.areas[a.at].owner.clone()
         }
         .Terminal { .. } => a.areas[a.at].owner.clone()
@@ -39,16 +39,17 @@ fn row_look(on: bool) -> ui.Style { ui.Style { radius: 7.0, bg: if on { .Some(to
 
 /// Whether a workspace has anything to show under its name.
 fn App.holds_any(a: App, id: str) -> bool {
-    a.world.sessions.any({ s => s.workspace == id }) || a.world.things.any({ t => t.workspace == id && a.lists(t) }) || a.world.workspaces.any({ c => c.parent == id && a.rail_has(c) })
+    a.world.threads.any({ s => s.workspace == id }) || a.world.things.any({ t => t.workspace == id && a.lists(t) }) || !a.put_away(id).is_empty() || a.world.workspaces.any({ c => c.parent == id && a.rail_has(c) })
 }
 /// Whether a workspace has a row. An empty one only while it is open, because its name alone says nothing. It is still in
 /// the search and on the page of the workspace above it.
 pub fn App.rail_has(a: App, w: Workspace) -> bool { !a.world.is_drawer(w) && (a.holds_any(w.id) || a.workspace == w.id) }
 /// The one at the top.
 fn App.rail_first(a: App) -> u64 { for i in 0..a.world.workspaces.len() { if a.world.workspaces[i].parent.is_empty() && a.rail_has(a.world.workspaces[i]) { return i } }; 0 }
-/// The one Thing in a workspace that is there for nothing else and has the same name, so that one row stands for both.
+/// The one Thing in a workspace that is there for nothing else and has the same name, so that one row stands for both. What is
+/// archived there needs a row under it.
 pub fn App.only_thing(a: App, w: Workspace) -> Option<u64> {
-    if a.world.sessions.any({ s => s.workspace == w.id }) || a.world.workspaces.any({ c => c.parent == w.id && a.rail_has(c) }) { return .None }
+    if a.world.threads.any({ s => s.workspace == w.id }) || !a.put_away(w.id).is_empty() || a.world.workspaces.any({ c => c.parent == w.id && a.rail_has(c) }) { return .None }
     let all = [i for i in 0..a.world.things.len() if a.world.things[i].workspace == w.id && a.lists(a.world.things[i])]
     if all.len() == 1 && lower(a.world.things[all[0]].name.trim()) == lower(w.name.trim()) { .Some(all[0]) } else { .None }
 }
@@ -59,10 +60,10 @@ fn workspace_rows(a: App, mut v: ui.View<Msg>, i: u64, depth: u64) {
     if !a.rail_has(w) { return }
     let only = a.only_thing(w)
     let folded = a.folded.contains(w.id) && only is .None
-    // Whether there is anything to fold, and whether a session that this hides needs an answer.
+    // Whether there is anything to fold, and whether a thread that this hides needs an answer.
     let holds = only is .None && a.holds_any(w.id)
     let waiting = false
-    for s in a.world.sessions {
+    for s in a.world.threads {
         if folded && needs_you(s) && a.world.inside(s.workspace, w.id) { waiting = true }
     }
     let on = a.lit() == w.id || (only is .Some(t) && a.lit() == a.world.things[t].id)
@@ -70,10 +71,11 @@ fn workspace_rows(a: App, mut v: ui.View<Msg>, i: u64, depth: u64) {
     if i != a.rail_first() { v.spacer("pad-${w.id}", px(1.0), px(SPACE_GAP)) }
     v.stack("ws-${w.id}", ui.Box { w: .Fill, h: px(ROW_H) }) { mut v =>
         let over = v.hover_within(row_id("ws-${w.id}"))
-        let menu = Menu { kind: .Session, group: a.areas[a.at].focused, workspace: w.id.clone() }
+        let menu = Menu { kind: .Thread, group: a.areas[a.at].focused, workspace: w.id.clone() }
         press(mut v, "open", w.name, row_look(on), ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }, on, .Some(if only is .Some(t) { .OpenThing { id: a.world.things[t].id.clone() } } else { .Pick { id: w.id.clone() } }), { mut v =>
             // The end always keeps its room, so nothing moves under the pointer.
             let room = RAIL_W - 32.0 - std.num.max(FOLD_W * 2.0, if waiting { text_w(mut v, "Needs you", 12.0) + 5.0 + (if folded { FOLD_W } else { 0.0 }) } else { 0.0 })
+            if only is .Some(t) { draw_thing_mark(mut v, a, "mark", a.world.things[t]); v.spacer("mark-gap", px(MARK_GAP), px(1.0)); room -= MARK_W + MARK_GAP }
             // A nested one says where it belongs, instead of moving in.
             if a.world.workspace_ix(w.parent) is .Some(up) {
                 let above = "${a.world.workspaces[up].name} /"
@@ -88,73 +90,128 @@ fn workspace_rows(a: App, mut v: ui.View<Msg>, i: u64, depth: u64) {
         }, .None, if can { .Some(menu.clone()) } else { .None })
         v.row("end", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
             if holds && (folded || over) { icon_button(mut v, a, "fold", if folded { "caret-right" } else { "caret-down" }, "${if folded { "Expand" } else { "Collapse" }} ${w.name}", false, .Fold { id: w.id.clone() }, FOLD_W, 12.0) }
-            if over && can { icon_button(mut v, a, "new", "plus", "New session in ${w.name}", false, .NewSession { workspace: w.id.clone(), driver: "" }, FOLD_W, 12.0, .Some(menu.clone())) }
+            if over && can { icon_button(mut v, a, "new", "plus", "New thread in ${w.name}", false, .NewThread { workspace: w.id.clone(), driver: "" }, FOLD_W, 12.0, .Some(menu.clone())) }
         }
     }
     if folded || only is .Some(_) { return }
-    // The conversations first, because they change. A little space, and then what is there to use.
-    let talks = false
-    for i in a.sessions_in(w.id) { talks = true; session_row(a, mut v, a.world.sessions[i]) }
-    for t in a.world.things { if t.workspace == w.id && a.lists(t) {
-        if talks { talks = false; v.spacer("things-${w.id}", px(1.0), px(PART_GAP)) }
-        thing_row(a, mut v, t)
-    } }
+    // The conversations first, because they change, and then the rest. What was put away is at the end.
+    for i in a.threads_in(w.id) { thread_row(a, mut v, a.world.threads[i]) }
+    for t in a.world.things { if t.workspace == w.id && a.lists(t) { thing_row(a, mut v, t) } }
+    archived_rows(a, mut v, w)
     for c in 0..a.world.workspaces.len() { if a.world.workspaces[c].parent == w.id && depth < DEEPEST { workspace_rows(a, mut v, c, depth + 1) } }
+}
+
+/// The Things that the sidebar shows right now, from the top down. It goes over the same rows as `workspace_rows`.
+pub fn App.rail_in_view(a: App) -> Vec<str> {
+    let (from, tall) = match a.scroll_at(rail_tree()) { .Some(x) => (x.top, if x.view > 0.0 { x.view } else { a.h }), .None => (0.0f32, a.h) }
+    let out: Vec<str> = []
+    let y: f32 = 0.0
+    for i in 0..a.world.workspaces.len() { if a.world.workspaces[i].parent.is_empty() { a.rail_walk(i, 0, mut y, from - ROW_H, from + tall, mut out) } }
+    out
+}
+fn App.rail_walk(a: App, i: u64, depth: u64, mut y: f32, from: f32, to: f32, mut out: Vec<str>) {
+    let w = a.world.workspaces[i]
+    if !a.rail_has(w) { return }
+    if y > 0.0 { y += SPACE_GAP }
+    if a.only_thing(w) is .Some(t) { if y >= from && y < to { out.push(a.world.things[t].id.clone()) }; y += ROW_H; return }
+    y += ROW_H
+    if a.folded.contains(w.id) { return }
+    y += a.threads_in(w.id).len().to_f32() * ROW_H
+    for t in a.world.things { if t.workspace == w.id && a.lists(t) { if y >= from && y < to { out.push(t.id.clone()) }; y += ROW_H } }
+    let old = a.put_away(w.id).len()
+    if old > 0 { y += ROW_H * (1 + (if a.archived_open.contains(w.id) { old } else { 0u64 })).to_f32() }
+    for c in 0..a.world.workspaces.len() { if a.world.workspaces[c].parent == w.id && depth < DEEPEST { a.rail_walk(c, depth + 1, mut y, from, to, mut out) } }
+}
+
+/// A closed row at the end of a workspace that opens to what was put away in it.
+fn archived_rows(a: App, mut v: ui.View<Msg>, w: Workspace) {
+    let all = a.put_away(w.id)
+    if all.is_empty() { return }
+    let open = a.archived_open.contains(w.id)
+    press(mut v, "archived-${w.id}", "Archived, ${all.len()}, ${if open { "open" } else { "closed" }}", row_look(false), ui.Box { w: .Fill, h: px(ROW_H), align: .Center, gap: MARK_GAP, pad: ui.Insets.xy(ROW_PAD, 0.0) }, false, .Some(.ShowArchived { workspace: w.id.clone() })) { mut v =>
+        icon(mut v, a, "mark", "archive", MARK_W, EDGE)
+        say(mut v, "name", "Archived", EDGE)
+        say(mut v, "n", "${all.len()}", EDGE, 12.0)
+        v.space()
+        icon(mut v, a, "c", if open { "caret-down" } else { "caret-right" }, 12.0, EDGE)
+    }
+    if open { for x in all { gone_row(a, mut v, x, a.may_change(w.id)) } }
+}
+
+/// The mark of something in the archive.
+pub fn Gone.mark(x: Gone) -> Mark { if x.kind == "thread" { driver_mark(x.driver) } else { thing_mark(x.kind, x.title, x.id) } }
+
+/// Something that was put away. A press brings it back and opens it, and its button only brings it back.
+fn gone_row(a: App, mut v: ui.View<Msg>, x: Gone, can: bool) {
+    let menu = Menu { kind: .Archived, group: a.areas[a.at].focused, about: x.id.clone() }
+    v.stack("gone-${x.id}", ui.Box { w: .Fill, h: px(ROW_H) }) { mut v =>
+        let over = can && (v.hover_within(row_id("gone-${x.id}")) || (a.menu is .Some(m) && m.kind == .Archived && m.about == x.id))
+        let end = if over { text_w(mut v, "Restore", 12.0) + 16.0 } else { 0.0 }
+        press(mut v, "open", "${x.title}, archived", row_look(false), ui.Box { w: .Fill, h: .Fill, align: .Center, gap: MARK_GAP, pad: ui.Insets.xy(ROW_PAD, 0.0) }, false, if can { .Some(.Unarchive { id: x.id.clone() }) } else { .None }, { mut v =>
+            draw_mark(mut v, a, "mark", x.mark())
+            line(mut v, "name", x.title, RAIL_W - 16.0 - ROW_PAD * 2.0 - MARK_W - MARK_GAP - end, if over { T2 } else { EDGE })
+        }, .None, if can { .Some(menu.clone()) } else { .None })
+        if over { v.row("end", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
+            press(mut v, "back", "Restore ${x.title}", ui.Style { radius: 6.0, bg: .Some(tone(FILL)), hover_bg: .Some(tone(FILL3)) }, ui.Box { w: px(end), h: px(22.0), align: .Center, justify: .Center }, false, .Some(.Unarchive { id: x.id.clone(), open: false })) { mut v => say(mut v, "t", "Restore", T1, 12.0) }
+        } }
+    }
 }
 
 fn thing_row(a: App, mut v: ui.View<Msg>, t: Thing) {
     let on = a.lit() == t.id
-    press(mut v, "thing-${t.id}", "${t.name}, ${kind_label(t.kind)}", row_look(on), ui.Box { w: .Fill, h: px(ROW_H), align: .Center, pad: ui.Insets.xy(ROW_PAD, 0.0) }, on, .Some(.OpenThing { id: t.id.clone() }), { mut v =>
-        line(mut v, "name", t.name, RAIL_W - 16.0 - ROW_PAD * 2.0, if on { T1 } else { T2 }, 13.0, if on { SANS_MEDIUM } else { SANS })
+    press(mut v, "thing-${t.id}", "${t.name}, ${kind_label(t.kind)}", row_look(on), ui.Box { w: .Fill, h: px(ROW_H), align: .Center, gap: MARK_GAP, pad: ui.Insets.xy(ROW_PAD, 0.0) }, on, .Some(.OpenThing { id: t.id.clone() }), { mut v =>
+        draw_thing_mark(mut v, a, "mark", t)
+        line(mut v, "name", t.name, RAIL_W - 16.0 - ROW_PAD * 2.0 - MARK_W - MARK_GAP, if on { T1 } else { T2 }, 13.0, if on { SANS_MEDIUM } else { SANS })
     }, .None, .Some(Menu { kind: .Thing, group: a.areas[a.at].focused, about: t.id.clone() }))
 }
 
-/// Whether nothing can run this session: there is no computer at all, or its own was taken away.
-pub fn App.has_no_computer(a: App, s: Session) -> bool {
+/// Whether nothing can run this thread: there is no computer at all, or its own was taken away.
+pub fn App.has_no_computer(a: App, s: Thread) -> bool {
     a.world.devices.is_empty() || (!s.device.is_empty() && a.world.devices.find_index({ d => d.id == s.device }) is .None)
 }
 
-/// How a session is doing, in words, when that matters.
-pub fn session_word(s: Session) -> Option<(str, u32)> {
+/// How a thread is doing, in words, when that matters.
+pub fn thread_word(s: Thread) -> Option<(str, u32)> {
     if needs_you(s) { .Some(("Needs you", BLUE)) } else if s.status == "failed" { .Some(("Failed", BAD)) } else if s.is_running() { .Some(("Working", EDGE)) } else { .None }
 }
 
 /// The same, also when there is no computer that could do its work.
-pub fn App.session_state(a: App, s: Session) -> Option<(str, u32)> { if a.has_no_computer(s) && s.is_working() && !needs_you(s) { .Some(("Waiting", EDGE)) } else { session_word(s) } }
+pub fn App.thread_state(a: App, s: Thread) -> Option<(str, u32)> { if a.has_no_computer(s) && s.is_working() && !needs_you(s) { .Some(("Waiting", EDGE)) } else { thread_word(s) } }
 
-/// How much of a branch shows beside the name of a session.
+/// How much of a branch shows beside the name of a thread.
 const BRANCH_MOST: f32 = 84.0
 pub fn is_usual_branch(name: str) -> bool { name.is_empty() || name == "main" || name == "master" }
 
-fn session_row(a: App, mut v: ui.View<Msg>, s: Session) {
+fn thread_row(a: App, mut v: ui.View<Msg>, s: Thread) {
     let on = a.lit() == s.id
-    let menu = Menu { kind: .Row, group: a.areas[a.at].focused, session: s.id.clone() }
-    let open = a.menu is .Some(m) && m.kind == .Row && m.session == s.id
-    v.stack("session-${s.id}", ui.Box { w: .Fill, h: px(ROW_H) }) { mut v =>
+    let menu = Menu { kind: .Row, group: a.areas[a.at].focused, thread: s.id.clone() }
+    let open = a.menu is .Some(m) && m.kind == .Row && m.thread == s.id
+    v.stack("thread-${s.id}", ui.Box { w: .Fill, h: px(ROW_H) }) { mut v =>
         if a.renaming is .Some((id, text)) && id == s.id {
             let look = v.style(ui.Style { radius: 7.0, bg: .Some(tone(BAND)), color: .Some(tone(T1)), font: ui.Font.sized(13.0, SANS), border_w: 1.0, border: .Some(tone(FILL3)) })
-            v.field("field", "Session name", text, ui.FieldSpec { h: px(ROW_H), font: .Some(ui.Font.sized(13.0, SANS)), style: look }) { move text => Msg.Renaming { text } }
+            v.field("field", "Thread name", text, ui.FieldSpec { h: px(ROW_H), font: .Some(ui.Font.sized(13.0, SANS)), style: look }) { move text => Msg.Renaming { text } }
             v.on_key(.Enter, ui.Mods {}, .RenameDone)
-            v.on_key(.Escape, ui.Mods {}, .Rename { session: "" })
+            v.on_key(.Escape, ui.Mods {}, .Rename { thread: "" })
             return
         }
         // The row's own button shows under the pointer.
-        let over = open || v.hover_within(row_id("session-${s.id}"))
+        let over = open || v.hover_within(row_id("thread-${s.id}"))
         // It finished while nobody looked.
-        let news = a.finished.contains(s.id) && session_word(s) is .None
-        press(mut v, "open", if news { "${s.title}, finished" } else { s.title.clone() }, row_look(on), ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 8.0, pad: ui.Insets { left: ROW_PAD, top: 0.0, right: 8.0, bottom: 0.0 } }, on, .Some(.PickSession { id: s.id.clone() }), { mut v =>
+        let news = a.finished.contains(s.id) && thread_word(s) is .None
+        press(mut v, "open", if news { "${s.title}, finished" } else { s.title.clone() }, row_look(on), ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 8.0, pad: ui.Insets { left: ROW_PAD, top: 0.0, right: 8.0, bottom: 0.0 } }, on, .Some(.PickThread { id: s.id.clone() }), { mut v =>
             // How it is doing, else the branch it is on when that isn't the usual one. Its button takes the place of that word, so
             // the name keeps its room.
-            let (state, rgb) = a.session_state(s) ?? (if is_usual_branch(s.branch) || news { "" } else { s.branch.clone() }, EDGE)
+            let (state, rgb) = a.thread_state(s) ?? (if is_usual_branch(s.branch) || news { "" } else { s.branch.clone() }, EDGE)
             let end = if state.is_empty() { 0.0 } else { std.num.min(text_w(mut v, state, 12.0), BRANCH_MOST) }
-            line(mut v, "name", s.title, RAIL_W - 16.0 - ROW_PAD * 2.0 - std.num.max(FOLD_W, if state.is_empty() { 0.0 } else { end + 16.0 }), if on || news { T1 } else { T2 }, 13.0, if on { SANS_MEDIUM } else { SANS })
+            draw_mark(mut v, a, "mark", driver_mark(s.driver))
+            line(mut v, "name", s.title, RAIL_W - 16.0 - ROW_PAD * 2.0 - MARK_W - MARK_GAP - std.num.max(FOLD_W, if state.is_empty() { 0.0 } else { end + 16.0 }), if on || news { T1 } else { T2 }, 13.0, if on { SANS_MEDIUM } else { SANS })
             v.space()
             if !state.is_empty() && !over { line(mut v, "when", state, end, rgb, 12.0) }
             if news && !over { dot(mut v, "news") }
         }, .None, .Some(menu.clone()))
         if over {
             v.row("end", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
-                icon_button(mut v, a, "more", "dots-three", "Session menu", open, .OpenHere { menu: menu.clone() }, FOLD_W, 16.0)
+                icon_button(mut v, a, "more", "dots-three", "Thread menu", open, .OpenHere { menu: menu.clone() }, FOLD_W, 16.0)
             }
         }
     }
@@ -175,7 +232,7 @@ pub fn draw_rail(a: App, mut v: ui.View<Msg>) {
             icon_button(mut v, a, "thin", "sidebar-simple", "Hide sidebar", false, .Rail, 28.0, 16.0, .None, "B")
         }
         v.col("start", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 14.0 } }) { mut v =>
-            for (key, mark, label, keys, msg) in [("search", "magnifying-glass", "Search", "K", Msg.Search { on: true }), ("make", "plus", "New session", "N", Msg.NewSession { workspace: "", driver: "" })] {
+            for (key, mark, label, keys, msg) in [("search", "magnifying-glass", "Search", "K", Msg.Search { on: true }), ("make", "plus", "New thread", "N", Msg.NewThread { workspace: "", driver: "" })] {
                 press(mut v, key, label, row_look(false), ui.Box { w: .Fill, h: px(ROW_H), gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }, false, .Some(msg.clone())) { mut v =>
                     icon(mut v, a, "i", mark, 16.0)
                     say(mut v, "t", label, T2)
@@ -198,12 +255,12 @@ pub fn device_icon(os: str) -> str { if os == "macos" { "laptop" } else { "deskt
 /// How far in from the left the top band starts: clear of the window's own buttons on a Mac.
 fn App.lights_w(a: App, usual: f32) -> f32 { if a.is_mac { LIGHTS_W } else { usual } }
 
-/// What the sidebar would say loudest while it is away: a word, its colour, and the session to open. What is open already
+/// What the sidebar would say loudest while it is away: a word, its colour, and the thread to open. What is open already
 /// says it itself.
 pub fn App.alarm(a: App) -> Option<(str, u32, str)> {
     if a.link == .Lost { return .Some(("Offline", BAD, "")) }
-    let here = match a.areas[a.at].current() { .Some(view) => match view { .Chat { session } => session.clone(), _ => "" }, .None => "" }
-    for s in a.world.sessions { if s.id != here && needs_you(s) { return .Some(("Needs you", BLUE, s.id.clone())) } }
-    for s in a.world.sessions { if s.id != here && s.status == "failed" { return .Some(("Failed", BAD, s.id.clone())) } }
+    let here = match a.areas[a.at].current() { .Some(view) => match view { .Chat { thread } => thread.clone(), _ => "" }, .None => "" }
+    for s in a.world.threads { if s.id != here && needs_you(s) { return .Some(("Needs you", BLUE, s.id.clone())) } }
+    for s in a.world.threads { if s.id != here && s.status == "failed" { return .Some(("Failed", BAD, s.id.clone())) } }
     .None
 }

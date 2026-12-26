@@ -60,23 +60,23 @@ test "a long line of a change keeps every letter, however narrow the pane" {
 /// s3 is idle, and a message was just sent to it.
 fn just_sent() -> App {
     let a = live_app()
-    send(mut a, .PickSession { id: "s3" })
-    a.insert(.Draft { session: "s3" }, "Look again")
-    send(mut a, .Send { session: "s3" })
-    a.answered("session.send", "s3", "", "")
+    send(mut a, .PickThread { id: "s3" })
+    a.insert(.Draft { thread: "s3" }, "Look again")
+    send(mut a, .Send { thread: "s3" })
+    a.answered("thread.send", "s3", "", "")
     a
 }
 /// Core sends its list again, with `change` made to s3.
-fn next_look(mut a: App, change: |mut Session| -> ()) {
+fn next_look(mut a: App, change: |mut Thread| -> ()) {
     let w = try { World.parse(DEMO)? } catch { Failure { .. } => World {} }
     w.since(NOW)
-    let i = w.session_ix("s3") ?? 0
-    w.sessions[i].turns.push(Turn { id: "new", role: "user", text: "Look again", at: a.now })
-    change(mut w.sessions[i])
+    let i = w.thread_ix("s3") ?? 0
+    w.threads[i].turns.push(Turn { id: "new", role: "user", text: "Look again", at: a.now })
+    change(mut w.threads[i])
     a.world = move w
     a.settle()
 }
-fn is_on(a: App) -> bool { a.world.sessions[session_at(a, "s3")].is_running() }
+fn is_on(a: App) -> bool { a.world.threads[thread_at(a, "s3")].is_running() }
 
 test "Stop stays from the moment a message goes until Core knows better" {
     let a = just_sent()
@@ -96,7 +96,7 @@ test "Stop stays from the moment a message goes until Core knows better" {
     assert !is_on(b)
     let c = just_sent()
     next_look(mut c) { mut s => { s.status = "failed"; s.error = "It is offline." } }
-    assert !is_on(c) && c.world.sessions[session_at(c, "s3")].error == "It is offline."
+    assert !is_on(c) && c.world.threads[thread_at(c, "s3")].error == "It is offline."
 }
 
 test "a turn that never comes stops showing after four seconds, and at once with Stop" {
@@ -110,41 +110,41 @@ test "a turn that never comes stops showing after four seconds, and at once with
     assert !a.finished.contains("s3")
     let b = just_sent()
     b.todo = []
-    send(mut b, .Stop { session: "s3" })
-    assert !is_on(b) && sent(b).contains("session.stop")
+    send(mut b, .Stop { thread: "s3" })
+    assert !is_on(b) && sent(b).contains("thread.stop")
     next_look(mut b) { mut s => s.status = "idle" }
     assert !is_on(b)
 }
 
-test "a session on another computer with the same system isn't opened here" {
+test "a thread on another computer with the same system isn't opened here" {
     let a = live_app()
     a.is_mac = false
     a.here = "linux-box"
-    send(mut a, .PickSession { id: "s3" })
-    let i = session_at(a, "s3")
-    a.world.sessions[i].device = "linux-box"
+    send(mut a, .PickThread { id: "s3" })
+    let i = thread_at(a, "s3")
+    a.world.threads[i].device = "linux-box"
     assert a.far_device().is_empty()
     a.world.devices.push(Device { id: "other-box", name: "Other Box", ..a.world.devices[a.world.devices.find_index({ d => d.id == "linux-box" }) ?? 0].clone() })
-    a.world.sessions[i].device = "other-box"
+    a.world.threads[i].device = "other-box"
     assert a.far_device() == "Other Box"
     // By its name, before this computer is a device.
     a.here = ""
     a.host = "linux-box.local"
     assert a.far_device() == "Other Box"
-    a.world.sessions[i].device = "linux-box"
+    a.world.threads[i].device = "linux-box"
     assert a.far_device().is_empty()
 }
 
 test "an agent that lists its own default gets no second one" {
     let a = live_app()
     no_secret(mut a)
-    send(mut a, .PickSession { id: "s1" })
-    let i = session_at(a, "s1")
-    a.world.sessions[i].model = ""
-    let driver = a.world.sessions[i].driver.clone()
+    send(mut a, .PickThread { id: "s1" })
+    let i = thread_at(a, "s1")
+    a.world.threads[i].model = ""
+    let driver = a.world.threads[i].driver.clone()
     for id in ["", "default"] {
         a.world.catalog = [Offer { device: "", driver: driver.clone(), title: "Claude Code", ready: true, problem: "", modes: [], models: [Model { id: id.clone(), title: "Default", efforts: ["low", "high"] }, Model { id: "big", title: "Big", efforts: ["max"] }] }]
-        let rows = menu_rows(a, Menu { kind: .Model, group: 1, session: "s1" }, a.areas[a.at].panes()[0])
+        let rows = menu_rows(a, Menu { kind: .Model, group: 1, thread: "s1" }, a.areas[a.at].panes()[0])
         // The effort has a default of its own, further down.
         let models = rows.find_index({ x => x.label == "Effort" }) ?? 0
         let usual = [x.on for x in rows[0..models].to_vec() if lower(x.label) == "default"]
@@ -155,15 +155,15 @@ test "an agent that lists its own default gets no second one" {
 
 /// The keys of what a search in s2 finds, "text" for the text of the page.
 fn finds(mut a: App, text: str) -> Vec<str> {
-    send(mut a, .ChatFind { session: "s2", text: text.clone() })
+    send(mut a, .ChatFind { thread: "s2", text: text.clone() })
     [if h.key.is_empty() { "text" } else { h.key.clone() } for h in a.found_in("s2")]
 }
 
 test "a search in a chat finds steps, messages that wait, and what is asked" {
     let a = live_app()
-    let i = session_at(a, "s2")
-    a.world.sessions[i].queued = [Waiting { id: "q", text: "Then tell Priya" }]
-    send(mut a, .PickSession { id: "s2" })
+    let i = thread_at(a, "s2")
+    a.world.threads[i].queued = [Waiting { id: "q", text: "Then tell Priya" }]
+    send(mut a, .PickThread { id: "s2" })
     send(mut a, .FindHere)
     a.settle()
     let step = finds(mut a, "ran 2 commands")
@@ -174,8 +174,8 @@ test "a search in a chat finds steps, messages that wait, and what is asked" {
     assert finds(mut a, "install the new build").contains(CARD)
     assert finds(mut a, "zebra").is_empty() && chat_of(a, "s2").spot.is_empty()
     // A question counts with its answers.
-    a.world.sessions[i].approvals = []
-    a.world.sessions[i].quizzes = [Quiz { id: "z", parts: [Query { text: "Which PC first?", options: [("Office", "Used every day")] }] }]
+    a.world.threads[i].approvals = []
+    a.world.threads[i].quizzes = [Quiz { id: "z", parts: [Query { text: "Which PC first?", options: [("Office", "Used every day")] }] }]
     assert finds(mut a, "used every day") == [CARD] && finds(mut a, "which pc") == [CARD]
 }
 
@@ -190,20 +190,20 @@ test "Devices opens on the one that asks for something" {
     assert a.device == "linux-box"
 }
 
-test "without a computer, a session says what it waits for and where to connect one" {
+test "without a computer, a thread says what it waits for and where to connect one" {
     let a = live_app()
     a.world.devices = []
     a.world.grants = []
-    let i = session_at(a, "s5")
-    a.world.sessions[i].status = "queued"
-    a.world.sessions[i].queued = [Waiting { id: "q", text: "Then this" }]
-    send(mut a, .PickSession { id: "s5" })
+    let i = thread_at(a, "s5")
+    a.world.threads[i].status = "queued"
+    a.world.threads[i].queued = [Waiting { id: "q", text: "Then this" }]
+    send(mut a, .PickThread { id: "s5" })
     a.settle()
     let key = ""
-    for p in a.pages { if p.session == "s5" { for b in p.blocks { if b.kind is .Working { key = b.key.clone() } } } }
+    for p in a.pages { if p.thread == "s5" { for b in p.blocks { if b.kind is .Working { key = b.key.clone() } } } }
     let .Some(link) = place_of(a, (a.scroll_id(a.areas[a.at].focused) ?? ui.Id.none()).child("in").child(key).child("block").child("working").child("connect")) else { assert false; return }
     assert link.w > 100.0
-    // Home says so too, also with sessions, and the pages of other workspaces don't repeat it.
+    // Home says so too, also with threads, and the pages of other workspaces don't repeat it.
     for (id, name) in [("andre", ""), ("global", "Home")] {
         if !name.is_empty() { let n = a.world.workspace_ix(id) ?? 0; a.world.workspaces[n].name = name.clone() }
         assert a.world.front() == id
@@ -233,10 +233,10 @@ test "every page starts at the same height, also before there is a computer" {
 
 test "without a computer there is nothing to stop, and an empty chat says what to do first" {
     let a = live_app()
-    let i = session_at(a, "s5")
-    a.world.sessions[i].status = "queued"
-    a.world.sessions[i].queued = [Waiting { id: "q", text: "Then this" }]
-    send(mut a, .PickSession { id: "s5" })
+    let i = thread_at(a, "s5")
+    a.world.threads[i].status = "queued"
+    a.world.threads[i].queued = [Waiting { id: "q", text: "Then this" }]
+    send(mut a, .PickThread { id: "s5" })
     a.settle()
     let stop = in_chat(a, ["foot", "composer", "tools", "stop"])
     let up = in_chat(a, ["foot", "composer", "tools", "up"])
@@ -248,7 +248,7 @@ test "without a computer there is nothing to stop, and an empty chat says what t
     a.todo = []
     send(mut a, .StopHere)
     assert sent(a).is_empty()
-    a.world.sessions[i] = Session { turns: [], queued: [], helpers: [], live_text: "", live_thinking: "", error: "", status: "idle", ..a.world.sessions[i].clone() }
+    a.world.threads[i] = Thread { turns: [], queued: [], helpers: [], live_text: "", live_thinking: "", error: "", status: "idle", ..a.world.threads[i].clone() }
     a.rev += 1
     a.settle()
     let hint = in_chat(a, ["mid", "welcome", "connect"])
@@ -257,26 +257,26 @@ test "without a computer there is nothing to stop, and an empty chat says what t
     provide { ui.WindowHost } { host_press(mut a, hint) }
     assert a.areas[a.at].current() == .Some(ViewRef.Devices)
     let b = live_app()
-    b.world.sessions[i] = a.world.sessions[i].clone()
-    send(mut b, .PickSession { id: "s5" })
+    b.world.threads[i] = a.world.threads[i].clone()
+    send(mut b, .PickThread { id: "s5" })
     b.settle()
     assert place_of(b, in_chat(b, ["mid", "welcome", "t"])) is .Some(_) && place_of(b, in_chat(b, ["mid", "welcome", "connect"])) is .None
 }
 
 test "a search marks the chip of a message that waits, and nothing beside it" {
     let a = live_app()
-    let i = session_at(a, "s5")
-    a.world.sessions[i].queued = [Waiting { id: "q", text: "Tell Priya" }]
-    send(mut a, .PickSession { id: "s5" })
+    let i = thread_at(a, "s5")
+    a.world.threads[i].queued = [Waiting { id: "q", text: "Tell Priya" }]
+    send(mut a, .PickThread { id: "s5" })
     a.settle()
-    send(mut a, .ChatFind { session: "s5", text: "tell priya" })
+    send(mut a, .ChatFind { thread: "s5", text: "tell priya" })
     let key = chat_of(a, "s5").spot
     assert !key.is_empty()
     let block = (a.scroll_id(a.areas[a.at].focused) ?? ui.Id.none()).child("in").child(key).child("block")
     let at = places(a, [block, block.child("queued").child("chip"), block.child("spot")], draw_main)
     assert at[1].w > 0.0 && at[1].w < at[0].w / 2.0 && (at[1].x + at[1].w - at[0].x - at[0].w).abs() < 1.0
     assert at[2].w < 0.0 && look_of(a, block.child("queued").child("chip").child("edit").child("press"), draw_main).bg == .Some(mix(BLUE, 0.2, BAND))
-    send(mut a, .ChatFindOff { session: "s5" })
+    send(mut a, .ChatFindOff { thread: "s5" })
     assert look_of(a, block.child("queued").child("chip").child("edit").child("press"), draw_main).bg == .Some(tone(BAND))
 }
 
@@ -353,12 +353,12 @@ test "names under the message box are only cut when there is no room for them" {
     assert chat_names(160.0, [70.0, 80.0, 45.0, 0.0]) == [70.0, 54.0, 0.0, 0.0]
     // As drawn in a quarter of a window: the agent's name is whole, as in a window with room to spare.
     let a = live_app()
-    let i = session_at(a, "s3")
-    a.world.sessions[i] = Session { driver: "claude-code", model: "", effort: "", mode: "full-access", cwd: "", ..a.world.sessions[i].clone() }
+    let i = thread_at(a, "s3")
+    a.world.threads[i] = Thread { driver: "claude-code", model: "", effort: "", mode: "full-access", cwd: "", ..a.world.threads[i].clone() }
     // Nobody says which model it is, so there is only the agent to name.
     a.world.catalog = []
     a.rail = false
-    send(mut a, .PickSession { id: "s3" })
+    send(mut a, .PickThread { id: "s3" })
     let wide: f32 = 0.0
     for w in [1440.0f32, 293.0] {
         a.w = w
@@ -383,11 +383,11 @@ test "the default model is named when the agent says which one it is" {
     // In the menu, whether or not the agent lists its default as a model.
     let a = live_app()
     no_secret(mut a)
-    send(mut a, .PickSession { id: "s1" })
-    a.world.sessions[session_at(a, "s1")].driver = "claude-code"
+    send(mut a, .PickThread { id: "s1" })
+    a.world.threads[thread_at(a, "s1")].driver = "claude-code"
     for more in [models.clone(), [Model { id: "default", title: "Default (recommended)", efforts: [] }, models[0].clone()]] {
         a.world.catalog = [Offer { default_model: "opus", models: more.clone(), ..o.clone() }]
-        let names = [x.label.clone() for x in menu_rows(a, Menu { kind: .Model, group: 1, session: "s1" }, a.areas[a.at].panes()[0]) if x.label.contains("Default")]
+        let names = [x.label.clone() for x in menu_rows(a, Menu { kind: .Model, group: 1, thread: "s1" }, a.areas[a.at].panes()[0]) if x.label.contains("Default")]
         assert names == ["Default (Opus 5.6)"]
     }
 }
@@ -446,7 +446,7 @@ test "a line with inline code in it never gets wider than its page" {
 
 test "Escape in a message box with nothing to stop leaves the keyboard there" {
     let a = live_app()
-    send(mut a, .PickSession { id: "s3" })
+    send(mut a, .PickThread { id: "s3" })
     let win = ui.Window.headless(.Dark)
     let scene = ui.Scene.open<Msg>(8192, a.w, a.h)
     let _ = scene.step_with(a, mut win, ui.OutlineText {}, draw_main)
@@ -611,7 +611,7 @@ test "Share makes an invite for a workspace, with a link to copy" {
     send(mut a, .ShareRole { role: "admin" })
     send(mut a, .Invite)
     assert a.todo.is_empty() && a.question is .Some(_)
-    // One session has no invites of its own.
+    // One thread has no invites of its own.
     send(mut a, .Unask)
     send(mut a, .Share { target: "s1" })
     assert place_of(a, card.child("invite")) is .None && place_of(a, card.child("add")) is .Some(_)
@@ -621,23 +621,23 @@ test "Alt and a number presses the button in that place, wherever the keyboard i
     let wants = ["\"allow\":false}", "\"allow\":true,\"always\":true}", "\"allow\":true}"]
     for i in 0..3u64 {
         let a = live_app()
-        send(mut a, .PickSession { id: "s2" })
+        send(mut a, .PickThread { id: "s2" })
         a.now += CARD_WAIT
         // What the button in that place, from the left, does when it is pressed.
         let go = in_chat(a, ["foot", "approval-a1", "go"])
         let at = places(a, [go.child(x.0) for x in ANSWERS], draw_main)
         assert at[0].w > 0.0 && at[0].x + at[0].w <= at[1].x && at[1].x + at[1].w <= at[2].x
         let c = live_app()
-        send(mut c, .PickSession { id: "s2" })
+        send(mut c, .PickThread { id: "s2" })
         c.now += CARD_WAIT
         provide { ui.WindowHost } { host_click(mut c, at[i].x + at[i].w / 2.0, at[i].y + at[i].h / 2.0, 0) }
         keys_on(mut a, ui.Id.none(), .Char { ch: '1' + i.to_u32() }, ui.Mods { opt: true })
         assert sent(a) == sent(c) && sent(a).contains("\"request\":\"a1\",${wants[i]}")
         // As text over the chat itself, once.
         let b = live_app()
-        send(mut b, .PickSession { id: "s2" })
+        send(mut b, .PickThread { id: "s2" })
         b.now += CARD_WAIT
-        for _ in 0..2 { send(mut b, .Read { session: "s2", ev: ui.InputEvent { rect: ui.Rect { x: 0.0, y: 0.0, w: b.pages[0].w, h: 600.0 }, ..on_page(.Text { text: "${i + 1}" }, 0.0, ui.Mods { opt: true }) } }) }
+        for _ in 0..2 { send(mut b, .Read { thread: "s2", ev: ui.InputEvent { rect: ui.Rect { x: 0.0, y: 0.0, w: b.pages[0].w, h: 600.0 }, ..on_page(.Text { text: "${i + 1}" }, 0.0, ui.Mods { opt: true }) } }) }
         assert sent(b) == sent(a) && chat_of(b, "s2").draft.text.is_empty()
         // Settings says the same.
         assert SHORTCUTS.to_vec().find_index({ x => x.0 == "Alt+${i + 1}" && x.1 == ANSWERS[i].1 }) is .Some(_)
@@ -661,23 +661,23 @@ test "each model is listed once, by the name people know" {
     ] }
     assert [m.title.clone() for m in o.choices("")] == ["Haiku 4.5", "Opus 5.6", "Opus 5.5"]
     assert [m.id.clone() for m in o.choices("")] == ["haiku", "opus", "opus-old"]
-    // The one a session has stays the one that is ticked.
+    // The one a thread has stays the one that is ticked.
     let mine = o.choices("claude-haiku-4-5-20251001")
     assert mine.len() == 3 && mine[0].id == "claude-haiku-4-5-20251001" && mine[0].title == "Haiku 4.5"
 }
 
-test "sessions are in the order they were last used, also for Alt and the arrows" {
+test "threads are in the order they were last used, also for Alt and the arrows" {
     let a = live_app()
-    for s in mut a.world.sessions { s.updated_at = match s.id { "s1" => 10, "s2" => 30, "s5" => 20, _ => 1 } }
-    assert [a.world.sessions[i].id.clone() for i in a.sessions_in("one")] == ["s2", "s5", "s1"]
-    assert [x.clone() for x in a.rail_sessions() if a.world.sessions[session_at(a, x)].workspace == "one"] == ["s2", "s5", "s1"]
-    let r = places(a, [row_id("session-s2"), row_id("session-s5"), row_id("session-s1")], draw_main)
+    for s in mut a.world.threads { s.updated_at = match s.id { "s1" => 10, "s2" => 30, "s5" => 20, _ => 1 } }
+    assert [a.world.threads[i].id.clone() for i in a.threads_in("one")] == ["s2", "s5", "s1"]
+    assert [x.clone() for x in a.rail_threads() if a.world.threads[thread_at(a, x)].workspace == "one"] == ["s2", "s5", "s1"]
+    let r = places(a, [row_id("thread-s2"), row_id("thread-s5"), row_id("thread-s1")], draw_main)
     assert r[0].h > 0.0 && r[0].y < r[1].y && r[1].y < r[2].y
 }
 
-test "a session whose computer is gone waits, and doesn't work" {
+test "a thread whose computer is gone waits, and doesn't work" {
     let a = live_app()
-    let s = a.world.sessions[session_at(a, "s5")].clone()
+    let s = a.world.threads[thread_at(a, "s5")].clone()
     assert !a.has_no_computer(s)
     a.world.devices.retain({ d => d.id != s.device })
     assert !a.world.devices.is_empty() && a.has_no_computer(s)
@@ -762,18 +762,18 @@ test "only an empty workspace says that nothing is in it" {
     let a = live_app()
     a.world.widgets = []
     a.world.things = []
-    // Its sessions are on the page, so that is never a blank one.
-    assert !says_none(mut a, "one") && place_of(a, page_in(a, "things").child("inside").child("row-0")) is .Some(_)
+    // Its threads are on the page, so that is never a blank one.
+    assert !says_none(mut a, "one") && place_of(a, page_in(a, "things").child("here").child("row-s1")) is .Some(_)
     // Workspaces in it count too.
     let top = a.world.workspaces.find_index({ w => a.world.workspaces.find_index({ x => x.parent == w.id }) is .Some(_) })
     if top is .Some(i) { assert !says_none(mut a, a.world.workspaces[i].id.clone()) }
-    a.world.sessions = []
+    a.world.threads = []
     a.world.workspaces.retain({ w => w.id == "one" })
     a.settle()
     assert says_none(mut a, "one")
 }
 
-test "the search finds words inside sessions and Things" {
+test "the search finds words inside threads and Things" {
     let a = live_app()
     send(mut a, .Search { on: true })
     send(mut a, .Query { text: "concise" })

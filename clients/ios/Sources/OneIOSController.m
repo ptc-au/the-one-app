@@ -15,7 +15,7 @@
 #import "DevConfig.h"
 #endif
 
-/// While a session works, its words should seem to be typed. Otherwise there is little to hear.
+/// While a thread works, its words should seem to be typed. Otherwise there is little to hear.
 static const NSTimeInterval kBusySeconds = 0.6, kQuietSeconds = 2.5;
 /// The slot `rich.blood` draws italics with, and the system's own italic. This is the one name CoreText finds it by:
 /// asked for by its PostScript name it answers with Times New Roman.
@@ -69,7 +69,10 @@ static NSString *const kMenu = @"one-ios:menu:", *const kShare = @"one-ios:share
 /// The same for a web page to open, with the name and id of its Thing.
 static NSString *const kPage = @"one-ios:page:";
 /// The same for what to sign in with, for notifications to go on or off, for text to pick some words from, and for a file to read.
-static NSString *const kSignIn = @"one-ios:sign-in:", *const kNotify = @"one-ios:notify:", *const kSelect = @"one-ios:select:", *const kFile = @"one-ios:file:";
+/// How many icons of websites stay on disk, and how wide or high the picture of one may be.
+static const NSUInteger kIconsMost = 64;
+static const CGFloat kIconSide = 1024;
+static NSString *const kSignIn = @"one-ios:sign-in:", *const kNotify = @"one-ios:notify:", *const kSelect = @"one-ios:select:", *const kFile = @"one-ios:file:", *const kFavicon = @"one-ios:favicon:";
 /// The same for messages from before the ones in a snapshot.
 static NSString *const kEarlier = @"one-ios:earlier:";
 /// The same for what an invite is for, and for who takes it.
@@ -238,6 +241,49 @@ static NSString *serverFrom(NSString *typed) {
     return [NSString stringWithFormat:@"%@://%@%@", scheme, host, port];
 }
 
+/// Where `metal_mac.m` looks for the icons of websites, each under the id of its link.
+static NSURL *iconFolder(void) {
+    return [[NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject URLByAppendingPathComponent:@"one-favicons" isDirectory:YES];
+}
+
+/// The files are only written and removed on this.
+static dispatch_queue_t iconQueue(void) {
+    static dispatch_queue_t queue;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ queue = dispatch_queue_create("one.icons", DISPATCH_QUEUE_SERIAL); });
+    return queue;
+}
+
+/// The ids of the links whose icon is here, the oldest first.
+static NSArray<NSString *> *keptIcons(void) {
+    NSArray<NSURL *> *files = [NSFileManager.defaultManager contentsOfDirectoryAtURL:iconFolder() includingPropertiesForKeys:@[NSURLContentModificationDateKey] options:NSDirectoryEnumerationSkipsHiddenFiles error:nil] ?: @[];
+    files = [files sortedArrayUsingComparator:^NSComparisonResult(NSURL *a, NSURL *b) {
+        NSDate *first = nil, *second = nil;
+        [a getResourceValue:&first forKey:NSURLContentModificationDateKey error:nil];
+        [b getResourceValue:&second forKey:NSURLContentModificationDateKey error:nil];
+        return [first ?: NSDate.distantPast compare:second ?: NSDate.distantPast];
+    }];
+    NSMutableArray *ids = [NSMutableArray array];
+    for (NSURL *file in files) if ([file.pathExtension isEqual:@"png"]) [ids addObject:file.lastPathComponent.stringByDeletingPathExtension];
+    return ids;
+}
+
+/// Writes one as a PNG, and lets the oldest go when there are too many. NO when it is no picture.
+static BOOL keepIcon(NSData *data, NSString *thing) {
+    UIImage *image = [UIImage imageWithData:data];
+    // A small file can still be a picture that takes all of the memory.
+    if (!image || image.size.width > kIconSide || image.size.height > kIconSide) return NO;
+    NSData *png = UIImagePNGRepresentation(image);
+    NSFileManager *disk = NSFileManager.defaultManager;
+    NSURL *folder = iconFolder();
+    [disk createDirectoryAtURL:folder withIntermediateDirectories:YES attributes:nil error:nil];
+    NSURL *(^file)(NSString *) = ^(NSString *name) { return [folder URLByAppendingPathComponent:[name stringByAppendingPathExtension:@"png"]]; };
+    if (![png writeToURL:file(thing) options:NSDataWritingAtomic error:nil]) return NO;
+    NSArray<NSString *> *kept = keptIcons();
+    for (NSUInteger i = 0; i + kIconsMost < kept.count; i++) [disk removeItemAtURL:file(kept[i]) error:nil];
+    return YES;
+}
+
 @interface OneIOSController () <NSURLSessionTaskDelegate, UITextViewDelegate, UITextFieldDelegate, UIGestureRecognizerDelegate, UIScrollViewDelegate>
 @end
 
@@ -246,6 +292,8 @@ static NSString *serverFrom(NSString *typed) {
     UIView<OneBloodSurface> *_surface;
     NSString *_server;
     NSURLSession *_session;
+    /// Gets the icons of websites. A site that is slow to answer must not hold up `_session`.
+    NSURLSession *_iconSession;
     NSTimer *_timer;
     CFRunLoopObserverRef _observer;
     NSMutableArray<NSData *> *_outbox;
@@ -255,6 +303,8 @@ static NSString *serverFrom(NSString *typed) {
     /// Stops on their way, which never wait for `_posting`.
     NSMutableSet<NSURLSessionTask *> *_stops;
     BOOL _introduced, _readAgain, _live;
+    /// Goes up when what the icons were asked for is forgotten.
+    NSUInteger _iconsFor;
     NSString *_problem;
     /// What the server called the snapshot on screen, so it can answer that nothing changed.
     NSString *_etag;
@@ -265,7 +315,7 @@ static NSString *serverFrom(NSString *typed) {
     UIPanGestureRecognizer *_edge, *_lower, *_slide, *_drag;
     /// Takes the tap that stops a page, so it presses nothing.
     UITapGestureRecognizer *_halt;
-    /// Opens the menu of a message or of a session's row.
+    /// Opens the menu of a message or of a thread's row.
     UILongPressGestureRecognizer *_hold;
     AnchorButton *_anchor;
     /// What the open menu is about, a little larger and lighter than the page.
@@ -398,6 +448,9 @@ static NSString *serverFrom(NSString *typed) {
     config.HTTPShouldSetCookies = NO;
     config.requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
     _session = [NSURLSession sessionWithConfiguration:config delegate:self delegateQueue:NSOperationQueue.mainQueue];
+    config.HTTPMaximumConnectionsPerHost = 2;
+    // Its answers are read and written off the main thread, one at a time.
+    _iconSession = [NSURLSession sessionWithConfiguration:config delegate:self delegateQueue:nil];
 
     NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
     for (NSString *name in @[UIContentSizeCategoryDidChangeNotification, UIAccessibilityBoldTextStatusDidChangeNotification, UIAccessibilityDarkerSystemColorsStatusDidChangeNotification])
@@ -423,7 +476,7 @@ static NSString *serverFrom(NSString *typed) {
         me->_etag = nil;
         [me news:@{@"notify": state}];
     };
-    Alerts.shared.opened = ^(NSString *session) { [weak openSession:session]; };
+    Alerts.shared.opened = ^(NSString *thread) { [weak openThread:thread]; };
     [Alerts.shared follow:_server];
     [self start];
 }
@@ -556,7 +609,7 @@ static NSString *serverFrom(NSString *typed) {
     }];
 }
 
-/// Asks more often while a session works.
+/// Asks more often while a thread works.
 - (void)pace {
     if (!_timer || !_surface.handle) return;
     NSTimeInterval seconds = blood_ios_busy(_surface.handle) ? kBusySeconds : kQuietSeconds;
@@ -605,6 +658,7 @@ static NSString *serverFrom(NSString *typed) {
         [host addEntriesFromDictionary:[self textLook]];
         [host addEntriesFromDictionary:[self heights]];
         host[@"cached"] = [self savedSnapshot];
+        host[@"favicons"] = keptIcons();
         [self news:host];
         [self read];
     }
@@ -613,7 +667,7 @@ static NSString *serverFrom(NSString *typed) {
         [self feel:body];
         asked = YES;
         // A stop is of no use behind something slow.
-        if ([textIn(jsonOf(body), @"action") isEqual:@"session.stop"]) [self postStop:body]; else [_outbox addObject:body];
+        if ([textIn(jsonOf(body), @"action") isEqual:@"thread.stop"]) [self postStop:body]; else [_outbox addObject:body];
     }
     if (asked) { [self post]; [self pace]; }
     uint32_t way = blood_ios_turn(handle);
@@ -624,7 +678,7 @@ static NSString *serverFrom(NSString *typed) {
     [self placeDraft];
     // Only the open conversation comes in full, so another one has to be asked for. Its first read can't wait for a poll.
     // Nor can it wait for an answer about the one before, which may be long.
-    if (_active && ![_active isEqual:[self activeSession]]) {
+    if (_active && ![_active isEqual:[self activeThread]]) {
         [_reading cancel];
         _reading = nil;
         _readAgain = NO;
@@ -642,6 +696,7 @@ static NSString *serverFrom(NSString *typed) {
             else if ([url hasPrefix:kNotify]) [Alerts.shared turn:[url hasSuffix:@"on"]];
             else if ([url hasPrefix:kSelect]) [self select:jsonAfter(url, kSelect)];
             else if ([url hasPrefix:kFile]) [self readFile:jsonAfter(url, kFile)];
+            else if ([url hasPrefix:kFavicon]) [self getIcon:[url substringFromIndex:kFavicon.length]];
             else if ([url hasPrefix:kConfirm]) [self confirm:jsonAfter(url, kConfirm)];
             else if ([url hasPrefix:kMenu]) [self choose:jsonAfter(url, kMenu)];
             else if ([url hasPrefix:kShare]) [self share:[url substringFromIndex:kShare.length]];
@@ -658,7 +713,7 @@ static NSString *serverFrom(NSString *typed) {
 
 /// A light tap under the finger for what a person sends, stops or allows.
 - (void)feel:(NSData *)body {
-    NSArray *felt = @[@"session.new", @"session.send", @"session.answer", @"session.approve", @"session.stop", @"grant.approve", @"secret.submit"];
+    NSArray *felt = @[@"thread.new", @"thread.send", @"thread.answer", @"thread.approve", @"thread.stop", @"grant.approve", @"secret.submit"];
     if ([felt containsObject:textIn(jsonOf(body), @"action") ?: @""]) [_bump impactOccurred];
 }
 
@@ -1143,10 +1198,10 @@ static NSString *serverFrom(NSString *typed) {
     NSMutableDictionary *snapshot = [NSJSONSerialization JSONObjectWithData:_unsaved options:NSJSONReadingMutableContainers error:nil];
     _unsaved = nil;
     if (![snapshot isKindOfClass:NSMutableDictionary.class]) return;
-    for (NSMutableDictionary *session in [self rows:@"sessions" of:snapshot]) {
+    for (NSMutableDictionary *thread in [self rows:@"threads" of:snapshot]) {
         // Only that there was one, so its row still says what it waits for.
-        if ([session[@"secret"] isKindOfClass:NSDictionary.class]) session[@"asked_secret"] = @YES;
-        [session removeObjectForKey:@"secret"];
+        if ([thread[@"secret"] isKindOfClass:NSDictionary.class]) thread[@"asked_secret"] = @YES;
+        [thread removeObjectForKey:@"secret"];
     }
     for (NSMutableDictionary *thing in [self rows:@"things" of:snapshot]) {
         if ([textIn(thing, @"type") hasSuffix:@"-encrypted"]) [thing removeObjectForKey:@"toml"];
@@ -1168,6 +1223,10 @@ static NSString *serverFrom(NSString *typed) {
     _etag = nil;
     _unsaved = nil;
     [NSFileManager.defaultManager removeItemAtURL:[self snapshotURL] error:nil];
+    // One on its way is for whoever was signed in before.
+    _iconsFor++;
+    dispatch_sync(iconQueue(), ^{ [NSFileManager.defaultManager removeItemAtURL:iconFolder() error:nil]; });
+    [self news:@{@"favicons": @[]}];
 }
 
 #pragma mark The server
@@ -1180,8 +1239,8 @@ static NSString *serverFrom(NSString *typed) {
 }
 
 /// The conversation on screen, or "".
-- (NSString *)activeSession {
-    NSData *found = _surface.handle ? take(_surface.handle, blood_ios_session) : nil;
+- (NSString *)activeThread {
+    NSData *found = _surface.handle ? take(_surface.handle, blood_ios_thread) : nil;
     return found ? [[NSString alloc] initWithData:found encoding:NSUTF8StringEncoding] : @"";
 }
 
@@ -1202,8 +1261,8 @@ static NSString *serverFrom(NSString *typed) {
     if (!_introduced || !_timer) return;
     if (_reading) { _readAgain = YES; return; }
     if (_server.length && !isSafe(_server)) { [self offline:kUnsafe]; return; }
-    NSString *active = [self activeSession];
-    // Without a session the parameter is still there, so that none comes in full.
+    NSString *active = [self activeThread];
+    // Without a thread the parameter is still there, so that none comes in full.
     NSMutableURLRequest *request = [self request:[@"/api/shell/snapshot?active=" stringByAppendingString:[self escaped:active]]];
     if (!request) return;
     _active = active;
@@ -1323,7 +1382,7 @@ static void (^moreTime(void))(void) {
         NSString *page = textIn(answer, @"open"), *action = textIn(jsonOf(body), @"action"), *made = textIn(answer, @"id");
         // Blood knows which Thing the page is of, and so what to call it.
         if (page.length) [self news:@{@"page": page}];
-        if (made.length && [action isEqual:@"session.new"]) [self news:@{@"created": made}];
+        if (made.length && [action isEqual:@"thread.new"]) [self news:@{@"created": made}];
         NSMutableDictionary *news = [@{@"done": [self sent:body]} mutableCopy];
         if ([action isEqual:@"workspace.new"]) news[@"made"] = made;
         [self news:news];
@@ -1355,14 +1414,14 @@ static void (^moreTime(void))(void) {
 
 /// Gets one message with nothing cut, such as the output of a long build.
 - (void)getMessage:(NSDictionary *)which {
-    NSString *session = textIn(which, @"session"), *message = textIn(which, @"id");
-    if (!session || !message) return;
-    NSString *path = [NSString stringWithFormat:@"/api/shell/session/%@/message/%@", [self escaped:session], [self escaped:message]];
+    NSString *thread = textIn(which, @"thread"), *message = textIn(which, @"id");
+    if (!thread || !message) return;
+    NSString *path = [NSString stringWithFormat:@"/api/shell/thread/%@/message/%@", [self escaped:thread], [self escaped:message]];
     NSMutableURLRequest *request = [self request:path];
     NSString *server = _server;
     __weak OneIOSController *weak = self;
     void (^say)(NSDictionary *) = ^(NSDictionary *found) {
-        NSMutableDictionary *got = [@{@"session": session, @"id": message} mutableCopy];
+        NSMutableDictionary *got = [@{@"thread": thread, @"id": message} mutableCopy];
         got[@"message"] = found;
         [weak news:@{@"message": got}];
     };
@@ -1378,8 +1437,8 @@ static void (^moreTime(void))(void) {
 
 /// Gets a part of a transcript, for someone who goes back in a conversation.
 - (void)getEarlier:(NSDictionary *)which {
-    NSString *session = textIn(which, @"session"), *server = _server;
-    if (!session) return;
+    NSString *thread = textIn(which, @"thread"), *server = _server;
+    if (!thread) return;
     NSMutableURLRequest *request = [self request:@"/api/rpc"];
     __weak OneIOSController *weak = self;
     void (^say)(NSArray *) = ^(NSArray *frames) {
@@ -1389,7 +1448,7 @@ static void (^moreTime(void))(void) {
     };
     if (!request) { say(nil); return; }
     request.HTTPMethod = @"POST";
-    request.HTTPBody = [NSJSONSerialization dataWithJSONObject:@{@"tool": @"session_read", @"thing_id": session, @"input": @{@"after": which[@"after"] ?: @0, @"limit": which[@"limit"] ?: @100}} options:0 error:nil];
+    request.HTTPBody = [NSJSONSerialization dataWithJSONObject:@{@"tool": @"thread_read", @"thing_id": thread, @"input": @{@"after": which[@"after"] ?: @0, @"limit": which[@"limit"] ?: @100}} options:0 error:nil];
     request.timeoutInterval = 30;
     [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
     [[_session dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
@@ -1426,15 +1485,46 @@ static void (^moreTime(void))(void) {
     }] resume];
 }
 
+#pragma mark The icons of websites
+
+/// Gets the icon of a link's website. A site without one is never asked again until the app starts anew.
+- (void)getIcon:(NSString *)thing {
+    // The id is the name of a file here.
+    NSCharacterSet *odd = [NSCharacterSet characterSetWithCharactersInString:@"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-"].invertedSet;
+    if (!thing.length || [thing rangeOfCharacterFromSet:odd].location != NSNotFound) return;
+    NSMutableURLRequest *request = [self request:[@"/api/shell/favicon?thing=" stringByAppendingString:thing]];
+    if (!request) return;
+    request.timeoutInterval = 30;
+    NSUInteger asked = _iconsFor;
+    __weak OneIOSController *weak = self;
+    [[_iconSession dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        NSInteger status = error ? 0 : ((NSHTTPURLResponse *)response).statusCode;
+        if (status == 404) return;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            OneIOSController *me = weak;
+            if (!me || me->_iconsFor != asked) return;
+            if (status != 200) { [me news:@{@"no_answer": thing}]; return; }
+            dispatch_async(iconQueue(), ^{
+                if (!keepIcon(data, thing)) return;
+                NSArray *kept = keptIcons();
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    OneIOSController *still = weak;
+                    if (still && still->_iconsFor == asked) [still news:@{@"favicons": kept}];
+                });
+            });
+        });
+    }] resume];
+}
+
 #pragma mark Pages and settings
 
-/// A notification about this session was tapped.
-- (void)openSession:(NSString *)session {
+/// A notification about this thread was tapped.
+- (void)openThread:(NSString *)thread {
     [self dismissViewControllerAnimated:NO completion:nil];
     [self.navigationController popToViewController:self animated:NO];
     // Blood is there once the first page is.
-    if (!_introduced) { dispatch_async(dispatch_get_main_queue(), ^{ [self openSession:session]; }); return; }
-    [self news:@{@"open": session}];
+    if (!_introduced) { dispatch_async(dispatch_get_main_queue(), ^{ [self openThread:thread]; }); return; }
+    [self news:@{@"open": thread}];
     [self read];
 }
 
@@ -1468,7 +1558,7 @@ static CGRect rectOf(NSDictionary *at) { return CGRectMake([at[@"x"] doubleValue
         (void)stop;
         if (![choice isKindOfClass:NSDictionary.class]) return;
         NSString *symbol = textIn(choice, @"symbol"), *note = textIn(choice, @"note");
-        UIAction *line = [UIAction actionWithTitle:textIn(choice, @"label") ?: @"" image:symbol.length ? [UIImage systemImageNamed:symbol] : nil identifier:nil handler:^(UIAction *action) {
+        UIAction *line = [UIAction actionWithTitle:textIn(choice, @"label") ?: @"" image:symbol.length ? [UIImage systemImageNamed:symbol] ?: [UIImage imageNamed:symbol] : nil identifier:nil handler:^(UIAction *action) {
             (void)action;
             [weak news:@{@"chosen": menu[@"n"], @"choice": @(i)}];
         }];

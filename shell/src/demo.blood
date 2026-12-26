@@ -23,6 +23,8 @@ pub const DEMO: str = r#"{
  {"id":"signing","workspace":"one","type":"e2e-encrypted","name":"Signing key","url":"","toml":"[unit]\ntype = \"e2e-encrypted\"\nname = \"Signing key\"\n","private":true},
  {"id":"agents","workspace":"one","type":"agents-md","name":"AGENTS.md","url":"","toml":"name = \"AGENTS.md\"\ntext = \"\"\"\n# the One App\n\nWork in your own git worktree, never in the main checkout.\n\n- Run `blood check` and `blood test` before you finish.\n- Say what you could not test.\n\"\"\"\n\n[unit]\ntype = \"agents-md\"\n"},
  {"id":"skill","workspace":"one","type":"agent-skill","name":"ship-a-release","url":"","toml":"name = \"ship-a-release\"\ntext = \"\"\"\nBuild, sign and upload. Then check the update on one device before the rest.\n\"\"\"\n\n[unit]\ntype = \"agent-skill\"\n"},
+ {"id":"grant-ts","workspace":"one","type":"file","name":"grant.ts","url":"","toml":"blob = \"demo\"\nsize = 150\nmime = \"text/plain\"\n\n[unit]\ntype = \"file\"\nname = \"grant.ts\"\n"},
+ {"id":"seal-blood","workspace":"one","type":"file","name":"seal.blood","url":"","toml":"blob = \"demo\"\nsize = 120\nmime = \"text/plain\"\n\n[unit]\ntype = \"file\"\nname = \"seal.blood\"\n"},
  {"id":"mail","workspace":"ptc","type":"link","name":"Gmail","url":"https://mail.google.com/","toml":"[unit]\ntype = \"link\"\nname = \"Gmail\"\n\n[link]\nurl = \"https://mail.google.com/\"\n"},
  {"id":"notes","workspace":"andre","type":"file","name":"Leave ideas.md","url":"","toml":"blob = \"demo\"\nsize = 175\nmime = \"text/markdown\"\n\n[unit]\ntype = \"file\"\nname = \"Leave ideas.md\"\n","private":true},
  {"id":"groceries","workspace":"family","type":"server-service","name":"Groceries","url":"/things/groceries/","toml":"[unit]\ntype = \"server-service\"\nname = \"Groceries\"\n"},
@@ -60,7 +62,7 @@ pub const DEMO: str = r#"{
  {"device": "macbook-air", "driver": "codex", "title": "Codex", "ready": true, "problem": "", "modes": ["full-access", "auto", "approval-required"], "models": []},
  {"device": "macbook-air", "driver": "opencode", "title": "OpenCode", "ready": true, "problem": "", "modes": ["full-access", "approval-required"], "models": []},
  {"device": "macbook-air", "driver": "antigravity", "title": "Antigravity", "ready": false, "problem": "Signed out on MacBook Air", "modes": ["full-access", "approval-required"], "models": []}],
-"sessions":[
+"threads":[
  {"id": "s1", "workspace": "one", "title": "Fix DeviceLink grants", "driver": "claude-code", "device": "linux-box", "cwd": "~/the-one-app-v2", "model": "opus", "effort": "high", "mode": "full-access", "status": "waiting", "updated_at": 120000, "approvals": [], "subagents": [{"id": "s5", "name": "Review grant signing", "driver": "codex", "status": "running"}], "secret": {"id": "k1", "label": "Relay staging token", "allow": "relay-staging.example.com"},"messages":[
   {"id": "m1", "role": "user", "kind": "text", "text": "Devices should check grants themselves, not trust the relay. Get Codex to review it.", "at": 840000},
   {"id": "m2", "role": "assistant", "kind": "thinking", "text": "The relay checks grants today, so a relay that lies could let anyone in.\nMove the check to the device and leave the relay with sealed frames it can't read.", "at": 780000},
@@ -84,6 +86,11 @@ pub const DEMO: str = r#"{
   {"id": "m2", "role": "assistant", "kind": "text", "text": "41 of 43 receipts match a trip by date and place. Two have no date:\n\n- `IMG_2041.jpg`, a taxi\n- `scan-7.pdf`, a hotel in Suva", "at": 11400000}]},
  {"id": "s4", "workspace": "family", "title": "Sync the grocery list", "driver": "antigravity", "device": "macbook-air", "mode": "auto", "status": "failed", "updated_at": 90000000, "error": "Antigravity is signed out on MacBook Air. Sign in there and try again.", "approvals": [], "subagents": [], "secret": null,"messages":[
   {"id": "m1", "role": "user", "kind": "text", "text": "Keep Groceries and Reminders the same.", "at": 90600000}]}],
+"archived_threads":[
+ {"id":"old-1","workspace":"one","title":"Plan the relay move","driver":"antigravity","updated_at":172800000},
+ {"id":"old-2","workspace":"one","title":"Tidy the build script","driver":"claude-code","updated_at":432000000}],
+"archived_things":[
+ {"id":"old-db","workspace_id":"one","title":"Old builds.db","type_id":"database","archived_at":259200000}],
 "widgets":[
  {"id":"checks","workspace":"one","title":"Checks","layout":{"type":"col","gap":8,"children":[
    {"type":"row","children":[{"type":"text","text":"v2","style":"title"},{"type":"spacer"},{"type":"badge","text":"3 runs"}]},
@@ -95,7 +102,14 @@ pub const DEMO: str = r#"{
    {"type":"row_item","title":"December claim","subtitle":"Claims","action":"open:2"}]}}]
 }"#
 
-/// What the files of the demo say.
+/// What a file of the demo says.
+pub fn demo_file(id: str) -> str {
+    match id {
+        "grant-ts" => "export function allows(grant: Grant, ask: Ask) {\n  if (!verify(grant.owner, grant.signature)) return false;\n  return grant.scope === ask.scope;\n}"
+        "seal-blood" => "pub fn seal(frame: [u8], key: Key) -> Vec<u8> {\n    key.lock(frame)\n}"
+        _ => DEMO_NOTES
+    }
+}
 pub const DEMO_NOTES: str = "# Leave ideas\n\n- Two weeks in Tasmania, by campervan\n- A long weekend in the Blue Mountains\n- One week at home, with no plans at all\n\nAsk Sam which dates suit before `15 January`."
 
 /// A page of the demo, which has no server to get one from: its name and its rows.

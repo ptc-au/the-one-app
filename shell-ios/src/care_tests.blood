@@ -3,7 +3,7 @@ namespace one.shell_ios
 
 const RUNNING: str = "Match receipts"
 
-test "a full swipe archives any session, also one at work, and Undo has it back" {
+test "a full swipe archives any thread, also one at work, and Undo has it back" {
     provide { ui.WindowHost } {
         for (name, id) in [("Read me", "doc"), (RUNNING, "run"), ("Deploy", "ask")] {
             let t = Host.team()
@@ -26,7 +26,7 @@ test "a full swipe archives any session, also one at work, and Undo has it back"
             t.swipe(name, -370)
             t.let_go(0)
             t.wait(8100)
-            assert t.action() == "{\"action\":\"session.archive\",\"id\":\"$id\"}" && t.action().is_empty()
+            assert t.action() == "{\"action\":\"thread.archive\",\"id\":\"$id\"}" && t.action().is_empty()
             assert phone_close(t.h)
         }
     }
@@ -35,7 +35,7 @@ test "a full swipe archives any session, also one at work, and Undo has it back"
 test "an archive waits for Undo, goes out when the app does, and is dropped when it closes" {
     provide { ui.WindowHost } {
         let t = Host.team()
-        t.update(.ArchiveRow { session: "doc" })
+        t.update(.ArchiveRow { thread: "doc" })
         t.wait(1000)
         assert t.action().is_empty() && phone_busy(t.h) && !t.saved().contains("doc")
         assert t.world("{\"host\":{\"background\":true}}") && t.action() == ARCHIVE_DOC && !t.shows("Undo") && !t.shows("Read me")
@@ -43,17 +43,17 @@ test "an archive waits for Undo, goes out when the app does, and is dropped when
         assert t.world("{\"host\":{\"background\":true}}") && t.action().is_empty()
         // Still hidden by a snapshot from before, and gone once the server says so.
         assert t.world(TEAM) && !t.shows("Read me") && t.done(ARCHIVE_DOC) && !t.shows("Read me")
-        t.update(.ArchiveRow { session: "bad" })
+        t.update(.ArchiveRow { thread: "bad" })
         let again = Host.open(t.saved())
         assert again.world(TEAM) && again.shows("Broken") && again.action().is_empty()
         assert phone_close(t.h) && phone_close(again.h)
     }
 }
 
-test "a session that got work after it was archived is not ended" {
+test "a thread that got work after it was archived is not ended" {
     provide { ui.WindowHost } {
         let t = Host.team()
-        t.update(.ArchiveRow { session: "doc" })
+        t.update(.ArchiveRow { thread: "doc" })
         t.frame()
         assert t.world(TEAM.replace("\"title\":\"Read me\",\"driver\":\"claude-code\",\"device\":\"linux\",\"status\":\"idle\"", "\"title\":\"Read me\",\"driver\":\"claude-code\",\"device\":\"linux\",\"status\":\"running\""))
         t.wait(8100)
@@ -62,10 +62,10 @@ test "a session that got work after it was archived is not ended" {
     }
 }
 
-test "an archive nobody heard about shows the session until a snapshot says it's gone" {
+test "an archive nobody heard about shows the thread until a snapshot says it's gone" {
     provide { ui.WindowHost } {
         let t = Host.team()
-        t.update(.ArchiveRow { session: "doc" })
+        t.update(.ArchiveRow { thread: "doc" })
         t.wait(8100)
         assert t.world("{\"host\":{\"notice\":\"Couldn't reach the server\",\"unknown\":true,\"failed\":${t.action()}}}") && t.shows("Read me")
         assert t.world(TEAM.replace("{\"id\":\"doc\",\"workspace\":\"home\"", "{\"id\":\"doc2\",\"workspace\":\"nowhere\"")) && !t.shows("Read me")
@@ -102,7 +102,7 @@ fn both_asking() -> str {
     asking().replace("\"title\":\"Broken\",", "\"title\":\"Broken\",\"questions\":[{\"id\":\"0:q9\",\"questions\":[{\"question\":\"Which bank?\",\"header\":\"\",\"options\":[{\"label\":\"ANZ\",\"description\":\"\"}],\"multi_select\":false}]}],")
 }
 
-test "half given answers stay with their session, also after a restart" {
+test "half given answers stay with their thread, also after a restart" {
     provide { ui.WindowHost } {
         let t = Host.team()
         assert t.world(both_asking())
@@ -124,15 +124,15 @@ test "half given answers stay with their session, also after a restart" {
         assert again.world("{\"host\":{\"server\":\"https://100.71.215.84:8780\"}}") && again.world(both_asking())
         let phones = [t, again]
         for x in mut phones {
-            x.update(.Go { place: .Session, id: "ask" })
+            x.update(.Go { place: .Thread, id: "ask" })
             x.wait(20)
             x.wait(500)
             assert x.shows("Extras?") && x.shows("2 of 2") && x.typed("Your own answer") == "Metrics"
-            x.update(.Go { place: .Session, id: "bad" })
+            x.update(.Go { place: .Thread, id: "bad" })
             x.wait(20)
             x.wait(500)
             assert x.typed("Your own answer") == "Westpac"
-            x.update(.Go { place: .Session, id: "ask" })
+            x.update(.Go { place: .Thread, id: "ask" })
             x.wait(20)
             x.wait(500)
             x.tap("Answer")
@@ -144,10 +144,10 @@ test "half given answers stay with their session, also after a restart" {
     }
 }
 
-test "a new session can be told its model and effort" {
+test "a new thread can be told its model and effort" {
     provide { ui.WindowHost } {
         let t = Host.team()
-        t.tap("New session")
+        t.tap("New thread")
         t.write("Book the flights")
         // The agent's usual model has efforts too.
         assert t.value("Model") == "Default (Opus)" && t.value("Effort") == "Default"
@@ -165,12 +165,12 @@ test "a new session can be told its model and effort" {
         t.takes("Model", "Opus")
         assert t.value("Effort") == "Default"
         t.takes("Effort", "Low")
-        t.tap("Start session")
-        assert t.action() == "{\"action\":\"session.new\",\"id\":\"home\",\"driver\":\"claude-code\",\"device\":\"linux\",\"mode\":\"full-access\",\"model\":\"opus\",\"effort\":\"low\"}"
+        t.tap("Start thread")
+        assert t.action() == "{\"action\":\"thread.new\",\"id\":\"home\",\"driver\":\"claude-code\",\"device\":\"linux\",\"mode\":\"full-access\",\"model\":\"opus\",\"effort\":\"low\"}"
         assert phone_close(t.h)
         // Another agent has other models.
         let t = Host.team()
-        t.tap("New session")
+        t.tap("New thread")
         t.takes("Model", "Opus")
         t.takes("Agent", "Codex")
         assert !t.shows("Model") && !t.shows("Effort")
@@ -178,19 +178,19 @@ test "a new session can be told its model and effort" {
     }
 }
 
-test "a workspace made for a new session comes back to it, chosen" {
+test "a workspace made for a new thread comes back to it, chosen" {
     provide { ui.WindowHost } {
         let t = Host.team()
-        t.tap("New session")
+        t.tap("New thread")
         t.tap("What should it do?")
         t.write("Book the flights")
         assert !t.shows("New workspace")
         t.takes("Workspace", "New workspace")
         assert t.field().contains("Workspace name") && t.value("Inside") == "Top level" && t.disabled("Create workspace")
-        // While a finger slides it away, New Session shows under it.
-        assert t.world("{\"host\":{\"peek\":true}}") && t.shows("Start session") && t.world("{\"host\":{\"peek\":false}}") && t.shows("Create workspace")
+        // While a finger slides it away, New Thread shows under it.
+        assert t.world("{\"host\":{\"peek\":true}}") && t.shows("Start thread") && t.world("{\"host\":{\"peek\":false}}") && t.shows("Create workspace")
         t.tap("Cancel")
-        assert t.shows("Start session") && t.typed("What should it do?") == "Book the flights" && t.value("Workspace") == "Home"
+        assert t.shows("Start thread") && t.typed("What should it do?") == "Book the flights" && t.value("Workspace") == "Home"
         assert !t.shows("New workspace")
         t.takes("Workspace", "New workspace")
         t.write("Trips")
@@ -204,8 +204,8 @@ test "a workspace made for a new session comes back to it, chosen" {
         // Its name is there before a snapshot has it, and so is what was typed.
         assert t.value("Workspace") == "Trips" && t.typed("What should it do?") == "Book the flights"
         assert t.world(TEAM.replace("\"workspaces\":[", "\"workspaces\":[{\"id\":\"trips\",\"name\":\"Trips\",\"parent\":\"\",\"private\":false},")) && t.value("Workspace") == "Trips"
-        t.tap("Start session")
-        assert t.action().starts_with("{\"action\":\"session.new\",\"id\":\"trips\"")
+        t.tap("Start thread")
+        assert t.action().starts_with("{\"action\":\"thread.new\",\"id\":\"trips\"")
         assert phone_close(t.h)
     }
 }
@@ -213,13 +213,13 @@ test "a workspace made for a new session comes back to it, chosen" {
 test "leaving before the workspace is made keeps the one that was chosen" {
     provide { ui.WindowHost } {
         let t = Host.team()
-        t.tap("New session")
+        t.tap("New thread")
         assert !t.shows("New workspace")
         t.takes("Workspace", "New workspace")
         t.write("Trips")
         t.tap("Create workspace")
         t.tap("Cancel")
-        assert t.world("{\"host\":{\"done\":${t.action()},\"made\":\"trips\"}}") && t.shows("Start session") && t.value("Workspace") == "Home"
+        assert t.world("{\"host\":{\"done\":${t.action()},\"made\":\"trips\"}}") && t.shows("Start thread") && t.value("Workspace") == "Home"
         assert phone_close(t.h)
     }
 }
@@ -276,7 +276,7 @@ test "a workspace can be renamed and deleted from its page, and brought back" {
         let t = Host.open("")
         // Tall enough for the end of the page.
         t.send(ui.engine.EV_RESIZE, 390 * 16, 1600 * 16, "")
-        assert t.world("{\"host\":{\"server\":\"https://100.71.215.84:8780\"}}") && t.world(SNAPSHOT)
+        assert t.world("{\"host\":{\"server\":\"https://100.71.215.84:8780\",\"favicons\":[\"gh\"]}}") && t.world(SNAPSHOT)
         t.tap("Other workspaces (2)")
         t.tap("Claims")
         t.choose(1)
@@ -458,7 +458,7 @@ test "a search puts what is called so before what only is somewhere that is" {
         // The workspace itself, a Thing with the word in its name, and only then what is in the workspace or says the word.
         assert t.top("Claims") < t.top("My claims") && t.top("My claims") < t.top("Rules") && !t.shows("Needs you") && t.count("Claims") == 1
         assert t.value("Rules").ends_with("ptc / Claims")
-        // A session that waits is no better match for that.
+        // A thread that waits is no better match for that.
         t.write("agent board")
         assert t.shows("Agent Board") && !t.shows("Fix grants") && !t.shows("Needs you")
         t.write("g")
@@ -471,11 +471,11 @@ test "a search puts what is called so before what only is somewhere that is" {
 
 test "a row never hides just one" {
     provide { ui.WindowHost } {
-        for (n, more) in [(5u64, ""), (6, ""), (7, "2 more things"), (8, "3 more things")] {
+        for (n, more) in [(8u64, ""), (9, ""), (10, "2 more"), (11, "3 more")] {
             let t = Host.ready()
             let skills = std.text.join(["{\"id\":\"k$i\",\"workspace\":\"andre\",\"type\":\"agent-skill\",\"name\":\"skill $i\",\"url\":\"\",\"toml\":\"\",\"device\":\"\",\"private\":false}," for i in 0..n], "")
-            assert t.world(SNAPSHOT.replace("\"things\":[", "\"things\":[$skills")) && !t.shows("1 more thing") && !t.shows("Show less")
-            if more.is_empty() { assert t.shows("skill ${n - 1}") } else { assert t.shows(more) && t.shows("skill 4") && !t.shows("skill 5") }
+            assert t.world(SNAPSHOT.replace("\"workspace\":\"home\"", "\"workspace\":\"away\"").replace("\"things\":[", "\"things\":[$skills")) && !t.shows("1 more") && !t.shows("Show less")
+            if more.is_empty() { assert t.shows("skill ${n - 1}") } else { assert t.shows(more) && t.shows("skill 7") && !t.shows("skill 8") }
             assert phone_close(t.h)
         }
     }
@@ -507,7 +507,7 @@ test "a question on a small iPhone on its side keeps its field and buttons over 
             let h = 375.0 - keyboard
             let t = Host.open("")
             assert t.world("{\"host\":{\"server\":\"https://one.example.com\"}}") && t.world(long_asking(4, 12))
-            t.update(.Go { place: .Session, id: "ask" })
+            t.update(.Go { place: .Thread, id: "ask" })
             t.on_side(0.0)
             for label in ["Your own answer", "Skip", "Next"] { t.in_sight(label, 375.0) }
             assert t.place("Your own answer").1 == t.place("Next").1
@@ -550,14 +550,14 @@ test "a secret on a small iPhone on its side keeps its field and buttons over th
     }
 }
 
-test "a new session on a small iPhone on its side keeps what is typed in sight, and every setting in reach" {
+test "a new thread on a small iPhone on its side keeps what is typed in sight, and every setting in reach" {
     provide { ui.WindowHost } {
         for keyboard in [169.0f32, 210.0] {
             let h = 375.0 - keyboard
             let t = Host.team()
-            t.tap("New session")
+            t.tap("New thread")
             t.on_side(keyboard)
-            for label in ["What should it do?", "Start session", "Cancel"] { t.in_sight(label, h) }
+            for label in ["What should it do?", "Start thread", "Cancel"] { t.in_sight(label, h) }
             // A long text scrolls in its field, which never gets higher than its place.
             let v = std.json.Value.parse(t.field())?
             t.send(ui.engine.EV_COMMIT, (number_at(v, "id") ?? -1).to_i32(), 400 * 16, "A long one")
@@ -584,21 +584,21 @@ test "the page to sign in scrolls to the field that is typed in" {
     }
 }
 
-test "a session can start in the folder of a repo" {
+test "a thread can start in the folder of a repo" {
     provide { ui.WindowHost } {
         let t = Host.kinds()
         let catalog = "\"catalog\":[{\"device\":\"linux\",\"driver\":\"codex\",\"title\":\"Codex\",\"ready\":true,\"modes\":[\"full-access\"],\"models\":[]}],\"grants\""
         assert t.world(KINDS.replace("\"grants\"", catalog))
         t.update(.Go { place: .Thing, id: "repo" })
         t.frame()
-        t.tap("New session in this repo")
+        t.tap("New thread in this repo")
         assert t.shows("In /srv/app") && t.value("Device") == "Linux Box" && t.value("Workspace") == "Home" && t.value("Agent") == "Codex"
         t.write("Fix the tests")
-        t.tap("Start session")
+        t.tap("Start thread")
         let body = t.action()
-        assert body.contains("\"action\":\"session.new\",\"id\":\"home\"") && body.contains("\"device\":\"linux\"") && body.ends_with(",\"cwd\":\"/srv/app\"}")
+        assert body.contains("\"action\":\"thread.new\",\"id\":\"home\"") && body.contains("\"device\":\"linux\"") && body.ends_with(",\"cwd\":\"/srv/app\"}")
         assert phone_close(t.h)
-        // The folder is on that device, so it goes when another one is picked. A plain new session has none.
+        // The folder is on that device, so it goes when another one is picked. A plain new thread has none.
         let t = Host.kinds()
         t.update(.NewIn { thing: "repo" })
         t.frame()
@@ -691,7 +691,7 @@ test "the words in an empty field stay where they are when it is typed in" {
         for (page, name) in [("", "Paste your token or invite link"), ("", "Server URL"), ("ask", "Your own answer"), ("s1", "Secret value"), ("home", "Search"), ("new", "What should it do?")] {
             let t = if page.is_empty() { Host.open("") } else { Host.ready() }
             if page == "ask" { assert t.world(long_asking(2, 2)) }
-            if page == "ask" || page == "s1" { t.update(.Go { place: .Session, id: page.clone() }) }
+            if page == "ask" || page == "s1" { t.update(.Go { place: .Thread, id: page.clone() }) }
             if page == "new" { t.update(.Open { sheet: .New }); t.update(.Type { field: .Nothing }) }
             t.wait(500)
             let was = t.hint_at(name)

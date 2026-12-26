@@ -255,12 +255,12 @@ test "worktrees are made, listed, compared and removed" {
         let setup = "git init -qb main && git config user.email t@example.com && git config user.name T && echo one > a && git add a && git commit -qm one"
         assert run_command(policy, "sh", ["-c", setup], repo, 20_000)?.status == std.sys.Exit.Code { code: 0 }
 
-        let made = run_worktree(policy, repo, .Create { name: "s1", branch: "session/s1", base: "main" })?
+        let made = run_worktree(policy, repo, .Create { name: "s1", branch: "thread/s1", base: "main" })?
         let path = std.path.join(std.path.resolve(policy.worktree_dir)?, "s1")
         assert made == .Created { path: path.clone() }
         let .Listed { worktrees } = run_worktree(policy, repo, .List)? else { return }
         assert worktrees.len() == 2
-        assert worktrees[1].path == path && worktrees[1].branch == .Some("session/s1") && worktrees[1].head.len() == 40
+        assert worktrees[1].path == path && worktrees[1].branch == .Some("thread/s1") && worktrees[1].head.len() == 40
 
         std.sys.write_text(std.path.join(path, "a"), "two\n")?
         std.sys.write_text(std.path.join(path, "new file"), "x")?
@@ -322,7 +322,7 @@ test "nothing this device starts sees the server's tokens" {
             assert first_line(policy, show, [("ONE_SESSION_TOKEN", .Some("own"))])? == "$clean own"
             assert text_of(run_command(policy, "sh", ["-c", show.clone()], root, 5_000)?.stdout).trim() == "$clean none"
 
-            // Each agent, started the way a session starts it.
+            // Each agent, started the way a thread starts it.
             let agent = std.path.join(root, "agent")
             std.sys.write_text(agent, "#!/bin/sh\n$show > seen.tmp; mv seen.tmp seen\nsleep 5\n")?
             let _ = run_command(policy, "sh", ["-c", "chmod 755 agent"], root, 5_000)?

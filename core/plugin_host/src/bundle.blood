@@ -407,8 +407,8 @@ function __one_ctx(call) {
         call: (device, input) => __one_op("device.native.call", { ...input, device }),
       },
       transcript: {
-        append: (device, session_id, frame) => __one_op("device.transcript.append", { ...frame, device, session_id }),
-        read: (session_id, options) => __one_op("device.transcript.read", { ...options, session_id }),
+        append: (device, thread_id, frame) => __one_op("device.transcript.append", { ...frame, device, thread_id }),
+        read: (thread_id, options) => __one_op("device.transcript.read", { ...options, thread_id }),
       },
     },
     browser: {

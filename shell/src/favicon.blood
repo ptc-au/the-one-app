@@ -1,0 +1,172 @@
+/// The icons of websites that Things link to. They are only asked for while their Things show, and the window never holds
+/// more than `FAVICONS` of them.
+namespace one.shell
+
+/// The window has 256 slots for pictures, and the Shell's own icons, pages and thumbnails share them.
+pub const FAVICONS: u64 = 32
+/// How long to wait before asking again after the server didn't answer.
+const FAVICON_RETRY_MS: u64 = 60_000
+
+/// `url` is the address it was asked for. `asked` is while it is on its way. After that, no `image` means that
+/// the site has none that can be shown. It is only asked for again after `retry_at`, or never when that is 0. `used` grows each time it is wanted.
+pub struct Favicon { thing: str, url: str, image: ui.ImageId = ui.ImageId.none(), used: u64 = 0, asked: bool = false, retry_at: u64 = 0 }
+
+/// Whether this Thing is about a website. The One App's own pages have no icon of their own.
+pub fn App.has_site(a: App, t: Thing) -> bool {
+    t.has_page() && (t.url.starts_with("https://") || t.url.starts_with("http://")) && (t.kind == "link" || !is_own(a, t.url))
+}
+
+pub fn App.favicon_of(a: App, thing: str) -> Option<ui.ImageId> {
+    let .Some(i) = a.favicons.find_index({ x => x.thing == thing }) else { return .None }
+    if a.favicons[i].image.is_none() { .None } else { .Some(a.favicons[i].image) }
+}
+
+/// The websites whose icons show right now, the most important first and never more than there is room for: open tabs,
+/// what the search found, the open workspace, and the rows of the sidebar that are in view.
+pub fn App.sites_shown(a: App) -> Vec<str> {
+    let ids: Vec<str> = []
+    for p in a.areas[a.at].panes() { for t in p.tabs { if t.view is .Web { key } && a.web_ix(key) is .Some(i) { ids.push(a.thing_here(a.web[i])) } } }
+    if a.palette is .Some(p) {
+        let all = a.found(p.query)
+        let first = p.first(all.len())
+        for i in first..std.num.min(first + PALETTE_ROWS, all.len()) { if all[i].msg is .OpenThing { id } { ids.push(id.clone()) } }
+    }
+    for (_, view) in a.areas[a.at].visible() { if view is .Things { workspace } { for t in a.world.things { if t.workspace == workspace { ids.push(t.id.clone()) } } } }
+    if a.rail { for id in a.rail_in_view() { ids.push(id.clone()) } }
+    let out: Vec<str> = []
+    for id in ids {
+        if out.len() == FAVICONS { break }
+        if !out.contains(id) && a.world.thing_ix(id) is .Some(i) && a.has_site(a.world.things[i]) { out.push(id.clone()) }
+    }
+    out
+}
+
+/// Marks the icons that show as used, and returns the next one to ask Core for: the Thing and its address. Only one is on
+/// its way at a time, because a site can be slow and the window doesn't wait for the rest of them when it closes.
+pub fn App.favicon_due(mut a: App) -> Option<(str, str)> {
+    // A Thing that is gone or links somewhere else needs its old icon no longer.
+    let old = [x.thing.clone() for x in a.favicons if !(a.world.thing_ix(x.thing) is .Some(i) && display_url(a.world.things[i].url) == x.url)]
+    for x in a.favicons { if old.contains(x.thing) && !x.image.is_none() { a.todo.push(.DropImage { image: x.image }) } }
+    a.favicons.retain({ x => !old.contains(x.thing) })
+    let due: Option<(str, str)> = .None
+    a.favicon_turn += 1
+    for id in a.sites_shown() {
+        if a.favicons.find_index({ x => x.thing == id }) is .Some(i) {
+            a.favicons[i].used = a.favicon_turn
+            if a.favicons[i].retry_at > 0 && a.now >= a.favicons[i].retry_at && due is .None { due = .Some((id.clone(), a.favicons[i].url.clone())) }
+        } else if due is .None && a.world.thing_ix(id) is .Some(i) { due = .Some((id.clone(), display_url(a.world.things[i].url))) }
+    }
+    if a.awaits_favicon() { .None } else { due }
+}
+
+pub fn App.awaits_favicon(a: App) -> bool { a.favicons.any({ x => x.asked }) }
+
+/// Core was asked for this icon, so nobody asks again until it answers.
+pub fn App.favicon_asked(mut a: App, thing: str, url: str) {
+    if a.favicons.find_index({ x => x.thing == thing }) is .Some(i) { a.favicons[i].retry_at = 0; a.favicons[i].asked = true; return }
+    a.favicons.push(Favicon { thing: thing.clone(), url: url.clone(), asked: true, used: a.favicon_turn })
+}
+
+/// Core answered. Returns whether the picture should be kept: then `favicon_kept` takes it once the window has it.
+pub fn App.favicon_said(mut a: App, thing: str, url: str, status: u64, has_picture: bool) -> bool {
+    let .Some(i) = a.favicons.find_index({ x => x.thing == thing && x.url == url }) else { return false }
+    a.favicons[i].asked = false
+    // A site without an icon stays without one. A server that is away, busy or wants a sign-in may still have it.
+    if !has_picture && status != 200 && status != 404 { a.favicons[i].retry_at = a.now + FAVICON_RETRY_MS }
+    has_picture && a.favicons[i].image.is_none()
+}
+
+/// Keeps a picture that is in the window now, and lets go of the one that wasn't used for the longest when there are too many.
+pub fn App.favicon_kept(mut a: App, thing: str, image: ui.ImageId) {
+    let .Some(i) = a.favicons.find_index({ x => x.thing == thing }) else { a.todo.push(.DropImage { image }); return }
+    a.favicons[i].image = image
+    while a.favicons.count({ x => !x.image.is_none() }) > FAVICONS {
+        let last: Option<u64> = .None
+        for n in 0..a.favicons.len() { if !a.favicons[n].image.is_none() && a.favicons[n].thing != thing && (last is .None || a.favicons[n].used < a.favicons[last ?? 0].used) { last = .Some(n) } }
+        let .Some(n) = last else { break }
+        a.todo.push(.DropImage { image: a.favicons[n].image })
+        // Forgotten altogether, so it is asked for again when it next shows.
+        let _ = a.favicons.try_remove(n)
+    }
+}
+
+/// The picture in `bytes` as a square to draw, `side` dots wide. Empty when it can't be read.
+pub fn icon_of(bytes: [u8], side: u64) -> Vec<u8> {
+    let pic = try { if le(bytes, 0, 4) == ICO { decode_ico(bytes, side)? } else { image.decode(bytes, image.Caps {})? } } catch { _ => return [] }
+    let out = square_of(pic, side)
+    on_tile(mut out, side)
+    out
+}
+
+/// How an `.ico` file starts.
+const ICO: u64 = 0x10000
+
+/// A number of `n` bytes at `at`, the lowest byte first, or 0 past the end.
+fn le(bytes: [u8], at: u64, n: u64) -> u64 {
+    if at + n > bytes.len() { return 0 }
+    let out: u64 = 0
+    for i in 0..n { out = out * 256 + bytes[at + n - 1 - i].to_u64() }
+    out
+}
+
+/// One picture of an `.ico` file: the smallest that is at least `side` wide, or else the widest. Each is a whole PNG, or a
+/// BMP without its file header that says it is twice as tall, because one bit for each dot follows that says what is bare.
+fn decode_ico(bytes: [u8], side: u64) -> image.Image fails { image.Error } {
+    let (best, best_w, best_bits): (u64, u64, u64) = (0, 0, 0)
+    for i in 0..std.num.min(le(bytes, 4, 2), 64) {
+        let at = 6 + i * 16
+        // 0 stands for 256, which doesn't fit in a byte.
+        let w = if le(bytes, at, 1) == 0 { 256 } else { le(bytes, at, 1) }
+        let bits = le(bytes, at + 6, 2)
+        let is_better = if w == best_w { bits > best_bits } else if best_w >= side { w >= side && w < best_w } else { w > best_w }
+        if is_better { best = at; best_w = w; best_bits = bits }
+    }
+    let (size, from) = (le(bytes, best + 8, 4), le(bytes, best + 12, 4))
+    if best == 0 || size < 40 || from + size > bytes.len() { return image.decode([], image.Caps {})? }
+    let part = bytes[from..from + size]
+    if le(part, 0, 4) != 40 { return image.decode(part, image.Caps {})? }
+    let (w, h, bits) = (le(part, 4, 4), le(part, 8, 4) / 2, le(part, 14, 2))
+    if w == 0 || h == 0 || w > 256 || h > 256 || bits > 32 { return image.decode([], image.Caps {})? }
+    let colours = if le(part, 32, 4) > 0 { std.num.min(le(part, 32, 4), 256) } else if bits <= 8 { 1u64 << bits } else { 0 }
+    let dots = 40 + colours * 4 + (if le(part, 16, 4) == 3 { 12 } else { 0 })
+    let bmp: Vec<u8> = [66, 77]
+    for n in [size + 14, 0, dots + 14] { for i in 0..4u64 { bmp.push((n >> (i * 8) & 255).to_u8()) } }
+    bmp.push_bytes(part[0..8])
+    for i in 0..4u64 { bmp.push((h >> (i * 8) & 255).to_u8()) }
+    bmp.push_bytes(part[12..part.len()])
+    let pic = image.decode(bmp.view_of(), image.Caps {})?
+    let mask = dots + (w * bits + 31) / 32 * 4 * h
+    // With 32 bits each dot says itself how much it covers, unless none of them does.
+    let has_cover = false
+    if bits == 32 { for i in 0..w * h { if le(part, dots + i * 4 + 3, 1) > 0 { has_cover = true; break } } }
+    for y in 0..h { for x in 0..w {
+        let up = h - 1 - y
+        let cover = if has_cover { le(part, dots + (up * w + x) * 4 + 3, 1) } else if le(part, mask + (w + 31) / 32 * 4 * up + x / 8, 1) >> (7 - x % 8) & 1 == 1 { 0 } else { 255 }
+        pic.pixels[(y * w + x) * 4 + 3] = cover.to_u8()
+    } }
+    pic
+}
+
+/// Puts a dark mark that has nothing behind it, such as GitHub's, on a light tile. It can't be seen on black otherwise.
+fn on_tile(mut dots: Vec<u8>, side: u64) {
+    let light: u64 = 0
+    let cover: u64 = 0
+    for i in 0..dots.len() / 4 {
+        let a = dots[i * 4 + 3].to_u64()
+        cover += a
+        light += a * (dots[i * 4].to_u64() * 2 + dots[i * 4 + 1].to_u64() * 5 + dots[i * 4 + 2].to_u64()) / 8
+    }
+    if cover == 0 || cover * 20 > side * side * 255 * 19 || light / cover >= 64 { return }
+    let half = side.to_f32() / 2.0
+    let r = side.to_f32() * 0.22
+    for y in 0..side { for x in 0..side {
+        // How far a dot is outside the rounded corner.
+        let dx = std.num.max((x.to_f32() + 0.5 - half).abs() - (half - r), 0.0)
+        let dy = std.num.max((y.to_f32() + 0.5 - half).abs() - (half - r), 0.0)
+        let tile = std.num.clamp(r - (dx * dx + dy * dy).sqrt() + 0.5, 0.0, 1.0)
+        let at = (y * side + x) * 4
+        let a = dots[at + 3].to_f32() / 255.0
+        for c in 0..3u64 { dots[at + c] = (dots[at + c].to_f32() * a + 237.0 * (1.0 - a) + 0.5).to_u8() }
+        dots[at + 3] = (tile * 255.0 + 0.5).to_u8()
+    } }
+}

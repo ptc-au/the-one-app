@@ -13,10 +13,10 @@ pub enum Msg {
     Fold { id: str }
     /// Opens a workspace.
     Pick { id: str }
-    /// Opens a session.
-    PickSession { id: str }
+    /// Opens a thread.
+    PickThread { id: str }
     /// An empty driver means the usual one.
-    NewSession { workspace: str, driver: str }
+    NewThread { workspace: str, driver: str }
     /// Something pressed inside a pane, which also focuses it.
     In { group: u64, msg: Msg }
     FocusPane { group: u64 }
@@ -63,9 +63,9 @@ pub enum Msg {
     FindStep { key: u64, back: bool }
     FindOff { key: u64 }
     /// Searches in a chat. The step goes to an older or a newer place.
-    ChatFind { session: str, text: str }
-    ChatFindStep { session: str, older: bool }
-    ChatFindOff { session: str }
+    ChatFind { thread: str, text: str }
+    ChatFindStep { thread: str, older: bool }
+    ChatFindOff { thread: str }
     /// Searches in an editor, or in the changes of a checkout.
     LookFor { view: ViewRef, text: str }
     LookStep { view: ViewRef, back: bool }
@@ -81,14 +81,14 @@ pub enum Msg {
     SignInDone { key: u64 }
     PageIn { key: u64, ev: ui.InputEvent }
     /// Picks a file to go with the next message, takes one away again, and puts one in that an @ names.
-    Attach { session: str }
-    Detach { session: str, key: str }
+    Attach { thread: str }
+    Detach { thread: str, key: str }
     AttachText { text: str }
     AttachDone
     AttachStop
-    PickMention { session: str, i: u64 }
+    PickMention { thread: str, i: u64 }
     /// Starts over in a git worktree of its own, or in the folder itself again.
-    Worktree { session: str, on: bool }
+    Worktree { thread: str, on: bool }
     File { repo: str, i: u64 }
     /// Turns between the changes and the files of a checkout, folds a folder, and opens a file. No path closes it.
     CodeFiles { repo: str, on: bool }
@@ -103,7 +103,7 @@ pub enum Msg {
     Aside { repo: str, to: f32 }
     DragAside { repo: str, most: f32, step: f32, ev: ui.DragEvent }
     TermIn { id: str, ev: ui.InputEvent }
-    /// Opens the Share sheet of a session or workspace. Empty closes it.
+    /// Opens the Share sheet of a thread or workspace. Empty closes it.
     Share { target: str }
     Role { name: str, role: str }
     Private { on: bool }
@@ -141,8 +141,8 @@ pub enum Msg {
     TermHere
     NextTab { step: i64 }
     NthTab { n: u64 }
-    /// To the session above or below the open one in the sidebar.
-    NearSession { step: i64 }
+    /// To the thread above or below the open one in the sidebar.
+    NearThread { step: i64 }
     SignOut
     /// Typing in the field for a token, and signing in with it.
     Token { ev: ui.InputEvent }
@@ -156,45 +156,45 @@ pub enum Msg {
     /// Shows a document laid out, or its text to type in.
     Preview { thing: str, on: bool }
     /// Typing in the message box.
-    Draft { session: str, ev: ui.InputEvent }
-    Send { session: str }
+    Draft { thread: str, ev: ui.InputEvent }
+    Send { thread: str }
     /// Sends the last message again.
-    Retry { session: str }
-    /// Lets agents work in the folder that a session's computer kept closed, and sends the message again.
-    AllowFolder { session: str }
+    Retry { thread: str }
+    /// Lets agents work in the folder that a thread's computer kept closed, and sends the message again.
+    AllowFolder { thread: str }
     /// Takes the error off the message box.
-    Forgive { session: str }
+    Forgive { thread: str }
     /// `always` also allows the same tool until the turn ends.
-    Approve { session: str, request: str, allow: bool, always: bool = false }
+    Approve { thread: str, request: str, allow: bool, always: bool = false }
     /// Alt and a number, wherever the keyboard is in the pane. `i` is which of `ANSWERS`.
     ApproveHere { i: u64 }
     /// Picks an answer to the question that shows. Picked again it is taken back, when more than one may be picked.
-    Answer { session: str, i: u64 }
+    Answer { thread: str, i: u64 }
     /// On to the next question, or off with all the answers.
-    AnswerNext { session: str }
+    AnswerNext { thread: str }
     /// Back to the question before.
-    AnswerBack { session: str }
+    AnswerBack { thread: str }
     /// Leaves everything it asks unanswered.
-    AnswerSkip { session: str }
+    AnswerSkip { thread: str }
     /// Takes back a message that is still waiting.
-    Unqueue { session: str, message: str }
+    Unqueue { thread: str, message: str }
     /// Takes one back to change it in the message box.
-    EditQueued { session: str, message: str }
+    EditQueued { thread: str, message: str }
     /// Ends the turn that is running, and sends what is written right away.
-    SendNow { session: str }
+    SendNow { thread: str }
     /// One of `driver`, `model`, `effort`, `mode` and `cwd`. Empty ones stay as they are.
-    Config { session: str, driver: str = "", model: str = "", effort: str = "", mode: str = "", cwd: str = "" }
+    Config { thread: str, driver: str = "", model: str = "", effort: str = "", mode: str = "", cwd: str = "" }
     /// Opens or closes a row in the chat.
     Unfold { key: str }
     /// The rest of a tool's output.
-    Whole { session: str, message: str }
+    Whole { thread: str, message: str }
     /// The pointer and keys on the text of a chat.
-    Read { session: str, ev: ui.InputEvent }
+    Read { thread: str, ev: ui.InputEvent }
     OpenLink { url: str }
     /// `key` is the button, so that it can say it worked.
     CopyText { key: str, text: str }
-    /// Opens a session at a message that the search found.
-    PickMessage { session: str, message: str, words: str, query: str }
+    /// Opens a thread at a message that the search found.
+    PickMessage { thread: str, message: str, words: str, query: str }
     /// Taking an invite on the sign-in screen, or going back to a token.
     JoinName { text: str }
     JoinEmail { text: str }
@@ -212,27 +212,30 @@ pub enum Msg {
     Over { key: str }
     ToEnd
     Page { down: bool }
-    /// Starts renaming a session. Empty gives it up.
-    Rename { session: str }
+    /// Starts renaming a thread. Empty gives it up.
+    Rename { thread: str }
     Renaming { text: str }
     RenameDone
-    Archive { session: str }
-    Unarchive { session: str }
+    Archive { thread: str }
+    /// Brings back a thread, Thing or workspace. `open` also goes there.
+    Unarchive { id: str, open: bool = true }
+    /// Shows or hides what is archived in a workspace.
+    ShowArchived { workspace: str }
     /// Both ask first, and can be undone for a moment.
     DeleteThing { id: str }
     DeleteWorkspace { id: str }
     RenameWorkspace { id: str }
     /// Any folder on the device, typed into the folder menu.
     FolderText { text: str }
-    FolderDone { session: str }
+    FolderDone { thread: str }
     /// Ends the turn that is running.
-    Stop { session: str }
+    Stop { thread: str }
     /// Escape, with nothing else open.
     StopHere
-    Handoff { session: str, device: str }
-    Secret { session: str, ev: ui.InputEvent }
-    SecretSave { session: str }
-    SecretDecline { session: str }
+    Handoff { thread: str, device: str }
+    Secret { thread: str, ev: ui.InputEvent }
+    SecretSave { thread: str }
+    SecretDecline { thread: str }
     Grant { id: str, allow: bool }
     Act { widget: str, action: str }
     /// From the window with only the widgets.
@@ -241,7 +244,7 @@ pub enum Msg {
 }
 
 /// Which text a paste or an edit is for.
-@derive(Eq) pub enum Field { Toml { thing: str }, Note { thing: str }, Secret { session: str }, Draft { session: str }, Token, Code { repo: str } }
+@derive(Eq) pub enum Field { Toml { thing: str }, Note { thing: str }, Secret { thread: str }, Draft { thread: str }, Token, Code { repo: str } }
 
 /// A question with one button that goes ahead. With `keep`, another one saves first.
 pub struct Question { title: str, body: str, yes: str, msg: Msg, keep: Option<Leaving> = .None }
@@ -252,7 +255,7 @@ pub struct Leaving { things: Vec<str>, owner: str, group: u64, tab: u64, others:
 /// What the person prefers. Kept on this computer.
 @derive(Eq) pub struct Prefs { driver: str = "claude-code", mode: str = "full-access" }
 
-/// How the last session of a workspace was set up. The next one starts the same way. An empty part is the usual one.
+/// How the last thread of a workspace was set up. The next one starts the same way. An empty part is the usual one.
 @derive(Eq) pub struct Setup { workspace: str, driver: str = "", model: str = "", effort: str = "", mode: str = "", device: str = "", cwd: str = "" }
 
 /// `top` is the first row that shows, and `rest` is how far the wheel turned since the last whole row.
@@ -276,13 +279,13 @@ pub enum Do {
     /// Signs what an editor has, and then saves it.
     Sign { thing: str }
     /// Asks the person for files to attach, or takes one from the place they typed.
-    PickFile { session: str }
-    AttachPath { session: str, path: str }
+    PickFile { thread: str }
+    AttachPath { thread: str, path: str }
     Upload { key: str, path: str, name: str, folder: str }
     /// Something about a checkout, here or on another computer.
     Repo { ask: RepoAsk }
     /// One whole message, for output that was cut short.
-    Whole { session: str, message: str }
+    Whole { thread: str, message: str }
     SignOut
     /// Signs in at `server`, which becomes the Shell's own once it takes the token.
     UseToken { server: str, token: str }
@@ -377,9 +380,9 @@ pub struct Unit { thing: str, base: str, edit: Edit, note: Edit = Edit {}, raw: 
     gone: bool = false, let_go: bool = false, name: str = ""
 }
 
-/// What a person has half done in a session.
+/// What a person has half done in a thread.
 pub struct Chat {
-    session: str
+    thread: str
     draft: Edit = Edit { many: true }
     secret: Edit = Edit {}
     /// The text on its way to Core. The box keeps it until Core has it.
@@ -416,10 +419,10 @@ pub struct Chat {
 }
 
 /// A file that is attached by typing where it is.
-pub struct Attaching { session: str, path: str = "", problem: str = "" }
+pub struct Attaching { thread: str, path: str = "", problem: str = "" }
 
 /// A turn that shows as running because its message just went off: since when, after which message of the person, and
-/// what Core says about the session meanwhile.
+/// what Core says about the thread meanwhile.
 pub struct Begun { at: u64, after: str, status: str, error: str }
 
 /// Half given answers to a `Quiz`: the question that shows, and what is picked for each one so far.
@@ -443,21 +446,22 @@ pub struct Repo { dir: str, branch: str = "", branches: Vec<str> = [], files: Ve
 pub struct FileDiff { path: str, add: u64, del: u64, rows: Vec<DiffRow>, binary: bool = false, was: str = "", fresh: bool = false }
 pub struct DiffRow { mark: u8, line: u64, text: str }
 
-/// `New` is a pane's + menu, `Tab` the menu of one tab, `Session` the drivers for a new session in `workspace`, and
-/// `Row` the menu of a session in the rail, `Thing` that of a Thing and `Role` what one person in Share may do, both
+/// `New` is a pane's + menu, `Tab` the menu of one tab, `Thread` the drivers for a new thread in `workspace`, and
+/// `Row` the menu of a thread in the rail, `Archived` that of something in the archive, `Thing` that of a Thing and `Role` what one person in Share may do, both
 /// for what `about` names. `Files` has the changed files of the checkout `about`, and `Branch` its branches. `Message` is for the part `about` of a chat. The others are the pickers under a message box and in Settings.
-@derive(Copy, Eq, Show) pub enum MenuKind { New, Tab, Session, Row, Model, Mode, Device, UsualDriver, UsualMode, NewRole, Role, Thing, NewThing, Folder, Files, Branch, Message }
+@derive(Copy, Eq, Show) pub enum MenuKind { New, Tab, Thread, Row, Model, Mode, Device, UsualDriver, UsualMode, NewRole, Role, Thing, NewThing, Folder, Files, Branch, Message, Archived }
 /// It opens at `x`, right under the pane's tab bar unless it has a `y`. With `up`, it ends at `y` instead.
-@derive(Eq) pub struct Menu { kind: MenuKind, group: u64, tab: u64 = 0, x: f32 = 0.0, y: Option<f32> = .None, up: bool = false, workspace: str = "", session: str = "", about: str = "" }
+@derive(Eq) pub struct Menu { kind: MenuKind, group: u64, tab: u64 = 0, x: f32 = 0.0, y: Option<f32> = .None, up: bool = false, workspace: str = "", thread: str = "", about: str = "" }
 
 /// Something new on its way: `kind` is `workspace` or a kind of Thing.
 pub struct Naming { kind: str, parent: str, name: str = "", place: str = "", problem: str = "", asked: bool = false }
 
-/// A session that was just archived, or a workspace or Thing that was just deleted. Core keeps them all.
+/// A thread that was just archived, or a workspace or Thing that was just deleted. Core keeps them all.
 pub struct Undo { id: str, title: str, until: u64, word: str = "Archived" }
 
 /// Something in the archive.
-pub struct Gone { id: str, workspace: str, title: str, at: u64 }
+/// `kind` is the type of a Thing, `workspace`, or `thread`, which also has a `driver`.
+pub struct Gone { id: str, workspace: str, title: str, at: u64, kind: str = "workspace", driver: str = "" }
 
 /// A tab on its way to another pane.
 @derive(Copy) pub struct TabDrag { group: u64, tab: u64, x: f32, y: f32, moving: bool }
@@ -470,14 +474,16 @@ pub struct App {
     /// Why the server doesn't answer, while it never has.
     why: str = ""
     server: str = ""
-    /// The panes of every session and workspace opened so far, and which one is on screen.
+    /// The panes of every thread and workspace opened so far, and which one is on screen.
     areas: Vec<Area> = []
     at: u64 = 0
-    /// The open workspace, or the one the open session is in.
+    /// The open workspace, or the one the open thread is in.
     workspace: str = ""
     device: str = ""
     rail: bool = true
     folded: Vec<str> = []
+    /// The workspaces that show what is archived in them.
+    archived_open: Vec<str> = []
     w: f32 = 1440.0
     h: f32 = 900.0
     scale: f32 = 2.0
@@ -489,14 +495,14 @@ pub struct App {
     /// Profiles with a sign-in window open. Their pages are closed until it is done.
     signing_in: Vec<str> = []
     terms: Vec<Term> = []
-    /// Terminals that Ctrl+J put away, each with the session or workspace it was in. Their shells go on.
+    /// Terminals that Ctrl+J put away, each with the thread or workspace it was in. Their shells go on.
     tucked: Vec<(str, str)> = []
     units: Vec<Unit> = []
     chats: Vec<Chat> = []
     repos: Vec<Repo> = []
     /// The checkout for a workspace that names none.
     dir: str = "."
-    /// Whether that was given by hand, with `--repo`. `folders` says which folders of sessions are on this computer.
+    /// Whether that was given by hand, with `--repo`. `folders` says which folders of threads are on this computer.
     has_repo: bool = false
     folders: Vec<(str, bool)> = []
     /// The files that an @ can name, by folder.
@@ -506,7 +512,7 @@ pub struct App {
     uploading: Vec<str> = []
     folders_made: Vec<(str, str)> = []
     folders_asked: Vec<str> = []
-    /// The sessions whose closed folder is being opened, each with its device, in the order they were asked.
+    /// The threads whose closed folder is being opened, each with its device, in the order they were asked.
     allowing: Vec<(str, str)> = []
     home_dir: str = ""
     menu: Option<Menu> = .None
@@ -530,20 +536,20 @@ pub struct App {
     grip: Vec<f32> = []
     over: Option<Axis> = .None
     share_target: str = ""
-    /// A session Core just made, to open as soon as a snapshot has it.
+    /// A thread Core just made, to open as soon as a snapshot has it.
     want: str = ""
     /// Something else that was just made or brought back, to open the same way.
     goal: str = ""
-    /// A new session that Core doesn't have yet. It is already on screen, so that typing can start at once.
-    fresh: Option<Session> = .None
-    /// The new sessions that this window made and nobody touched yet. Each goes away when the person leaves it.
+    /// A new thread that Core doesn't have yet. It is already on screen, so that typing can start at once.
+    fresh: Option<Thread> = .None
+    /// The new threads that this window made and nobody touched yet. Each goes away when the person leaves it.
     untouched: Vec<str> = []
-    /// How many new sessions Core is still making that nobody wants any more. It answers in the order it was asked.
+    /// How many new threads Core is still making that nobody wants any more. It answers in the order it was asked.
     unwanted: u64 = 0
     /// Core refused to make it, so the next message asks again.
     fresh_failed: bool = false
-    /// What Core was asked for. Anything set since goes to it once the session is there.
-    asked: Option<Session> = .None
+    /// What Core was asked for. Anything set since goes to it once the thread is there.
+    asked: Option<Thread> = .None
     /// The time as milliseconds since 1970.
     now: u64 = 0
     is_mac: bool = false
@@ -571,13 +577,13 @@ pub struct App {
     leaving: Option<Leaving> = .None
     /// The workspaces that were deleted here. Core lists every other thing in its archive, but not these.
     deleted: Vec<Gone> = []
-    /// While the pointer is over the sidebar, its sessions stay in this order, so that none moves away under a click.
+    /// While the pointer is over the sidebar, its threads stay in this order, so that none moves away under a click.
     rail_held: bool = false
     rail_order: Vec<str> = []
-    /// The sessions that ran when Core was last heard, and those that finished since without being looked at.
+    /// The threads that ran when Core was last heard, and those that finished since without being looked at.
     running: Vec<str> = []
     finished: Vec<str> = []
-    /// Tools that ran when the person pressed Stop, as session/message.
+    /// Tools that ran when the person pressed Stop, as thread/message.
     halted: Vec<str> = []
     /// Whether the Shell signs its requests, and whether the person signed out.
     has_token: bool = false
@@ -594,12 +600,12 @@ pub struct App {
     /// The person just said yes to a question.
     sure: bool = false
     palette: Option<Palette> = .None
-    /// What Core was last asked to find inside sessions and Things, when it may be asked next, and what it found for `matched`.
+    /// What Core was last asked to find inside threads and Things, when it may be asked next, and what it found for `matched`.
     searched: str = ""
     search_at: u64 = 0
     matched: str = ""
     matches: Vec<Match> = []
-    /// What the sessions here have of the words `inside_for`.
+    /// What the threads here have of the words `inside_for`.
     inside_for: str = ""
     inside: Vec<Match> = []
     /// The message to go to that was picked in the search.
@@ -630,6 +636,9 @@ pub struct App {
     /// Which pane has the search bar of something that shows in more than one: the owner of the panes, the pane, and what it shows.
     finds: Vec<(str, u64, ViewRef)> = []
     icons: Map<str, ui.ImageId> = Map.new<str, ui.ImageId>()
+    /// The icons of websites, and a count that says which was used last.
+    favicons: Vec<Favicon> = []
+    favicon_turn: u64 = 0
     cell_w: f32 = 7.0
     cell: ui.terminal.CellMetrics = ui.terminal.CellMetrics.default_mono()
     todo: Vec<Do> = []
@@ -653,8 +662,8 @@ pub fn App.settle(mut a: App) {
     a.note_finished()
     a.deleted.retain({ x => a.world.workspace_ix(x.id) is .None && a.world.archived_things.find_index({ y => y.id == x.id }) is .None })
     for i in 0..a.chats.len() {
-        let .Some(s) = a.world.session_ix(a.chats[i].session) else { continue }
-        a.chats[i].answered = [x.clone() for x in a.chats[i].answered if a.world.sessions[s].has_approval(x)]
+        let .Some(s) = a.world.thread_ix(a.chats[i].thread) else { continue }
+        a.chats[i].answered = [x.clone() for x in a.chats[i].answered if a.world.threads[s].has_approval(x)]
     }
     let owner = if a.areas.is_empty() { "" } else { a.areas[a.at].owner.clone() }
     let parent = a.workspace.clone()
@@ -663,13 +672,13 @@ pub fn App.settle(mut a: App) {
     // What isn't saved stays, whatever happened to the place it was open in.
     let homeless: Vec<(str, ViewRef)> = []
     for x in areas {
-        if a.world.session_ix(x.owner) is .Some(_) || a.world.workspace_ix(x.owner) is .Some(_) { continue }
+        if a.world.thread_ix(x.owner) is .Some(_) || a.world.workspace_ix(x.owner) is .Some(_) { continue }
         for r in x.views() { if (r is .Unit { thing } && a.is_gone(thing)) || (r is .Diff { repo } && a.repo_ix(repo) is .Some(n) && a.repos[n].is_dirty()) { homeless.push((x.owner.clone(), r.clone())) } }
     }
-    areas.retain({ x => if x.is_session { a.world.session_ix(x.owner) is .Some(_) } else { a.world.workspace_ix(x.owner) is .Some(_) } })
+    areas.retain({ x => if x.is_thread { a.world.thread_ix(x.owner) is .Some(_) } else { a.world.workspace_ix(x.owner) is .Some(_) } })
     for x in mut areas {
         x.prune({ r => match r {
-            .Chat { session } => a.world.session_ix(session) is .Some(_)
+            .Chat { thread } => a.world.thread_ix(thread) is .Some(_)
             .Things { workspace } => a.world.workspace_ix(workspace) is .Some(_)
             .Unit { thing } => a.world.thing_ix(thing) is .Some(_) || a.is_gone(thing)
             _ => true
@@ -696,16 +705,16 @@ pub fn App.settle(mut a: App) {
     let device = false
     for d in a.world.devices { if d.id == a.device { device = true } }
     if !device { a.device = if a.world.devices.is_empty() { "" } else { a.world.devices[0].id.clone() } }
-    if a.renaming is .Some((id, _)) && a.world.session_ix(id) is .None { a.renaming = .None }
-    if a.world.session_ix(a.share_target) is .None && a.world.workspace_ix(a.share_target) is .None { a.share_target = "" }
+    if a.renaming is .Some((id, _)) && a.world.thread_ix(id) is .None { a.renaming = .None }
+    if a.world.thread_ix(a.share_target) is .None && a.world.workspace_ix(a.share_target) is .None { a.share_target = "" }
     if a.area_ix(owner) is .Some(i) { a.at = i; a.workspace = a.home_of(owner) } else {
         a.at = 0
         if a.areas.is_empty() { a.first_area() } else { a.enter(if a.world.workspace_ix(parent) is .Some(_) { parent } else { a.areas[0].owner.clone() }) }
     }
     a.rehome(homeless, owner)
     if a.palette is .Some(_) { a.look_again() }
-    if a.world.session_ix(a.want) is .Some(_) { let id = std.mem.take(mut a.want); a.enter(id) }
-    if a.world.session_ix(a.goal) is .Some(_) || a.world.workspace_ix(a.goal) is .Some(_) { let id = std.mem.take(mut a.goal); a.enter(id) }
+    if a.world.thread_ix(a.want) is .Some(_) { let id = std.mem.take(mut a.want); a.enter(id) }
+    if a.world.thread_ix(a.goal) is .Some(_) || a.world.workspace_ix(a.goal) is .Some(_) { let id = std.mem.take(mut a.goal); a.enter(id) }
     // Something new is there to be written in.
     if a.world.thing_ix(a.goal) is .Some(_) { let id = std.mem.take(mut a.goal); a.open_thing(id); a.wants_keys = true }
     // What was to be saved while the one before it was on its way.
@@ -721,9 +730,9 @@ fn App.note_gone(mut a: App) {
     for u in mut a.units {
         if a.world.thing_ix(u.thing) is .Some(i) {
             u.name = a.world.things[i].name.clone()
-            // It goes with the workspace or session it is in, also while Core still lists it.
+            // It goes with the workspace or thread it is in, also while Core still lists it.
             let home = a.world.things[i].workspace
-            if a.world.workspace_ix(home) is .Some(_) || a.world.session_ix(home) is .Some(_) { u.gone = false; continue }
+            if a.world.workspace_ix(home) is .Some(_) || a.world.thread_ix(home) is .Some(_) { u.gone = false; continue }
         }
         if u.gone || u.let_go || !u.is_dirty() { continue }
         u.gone = true
@@ -736,7 +745,7 @@ fn App.note_gone(mut a: App) {
     }
 }
 
-/// Finds a place for the editors of a workspace or session that was deleted. The ones that were on screen stay there.
+/// Finds a place for the editors of a workspace or thread that was deleted. The ones that were on screen stay there.
 fn App.rehome(mut a: App, homeless: Vec<(str, ViewRef)>, seen: str) {
     for (from, view) in homeless {
         let here = a.at
@@ -761,19 +770,19 @@ fn App.unit_name(a: App, thing: str) -> str {
 /// What is typed in an editor, the way the person sees it.
 pub fn Unit.typed(u: Unit) -> str { if u.raw && !u.file { u.edit.text.clone() } else { u.note.text.clone() } }
 
-/// The Shell starts with the session that matters most, else in the person's own workspace.
+/// The Shell starts with the thread that matters most, else in the person's own workspace.
 fn App.first_area(mut a: App) {
-    let session = a.liveliest()
-    a.enter(if session.is_empty() { a.world.home() } else { session })
+    let thread = a.liveliest()
+    a.enter(if thread.is_empty() { a.world.home() } else { thread })
     a.wants_keys = true
 }
 
-/// The session to start with: one that needs an answer, else one that runs, else the one used last.
+/// The thread to start with: one that needs an answer, else one that runs, else the one used last.
 fn App.liveliest(a: App) -> str {
     let best = ""
     let most: u64 = 0
     let last: u64 = 0
-    for s in a.world.sessions {
+    for s in a.world.threads {
         let score: u64 = if needs_you(s) { 3 } else if s.is_running() { 2 } else { 1 }
         if (score > most || (score == most && s.updated_at > last)) && a.world.workspace_ix(s.workspace) is .Some(_) { most = score; last = s.updated_at; best = s.id.clone() }
     }
@@ -782,9 +791,9 @@ fn App.liveliest(a: App) -> str {
 
 fn App.area_ix(a: App, owner: str) -> Option<u64> { a.areas.find_index({ x => x.owner == owner }) }
 
-/// The workspace a session is in, or the workspace itself.
+/// The workspace a thread is in, or the workspace itself.
 fn App.home_of(a: App, owner: str) -> str {
-    match a.world.session_ix(owner) { .Some(i) => a.world.sessions[i].workspace.clone(), .None => owner.clone() }
+    match a.world.thread_ix(owner) { .Some(i) => a.world.threads[i].workspace.clone(), .None => owner.clone() }
 }
 
 /// Whether the rail has a row for this Thing while its workspace is open.
@@ -792,7 +801,7 @@ pub fn App.lists(a: App, t: Thing) -> bool {
     t.has_page() || t.kind == "repo" || t.kind == "file" || is_note(t.kind)
 }
 
-/// Goes to a session or workspace, with the way to it unfolded and its panes as they were left. A folded workspace
+/// Goes to a thread or workspace, with the way to it unfolded and its panes as they were left. A folded workspace
 /// stays folded: only its own arrow opens it.
 fn App.enter(mut a: App, owner: str) {
     let id = owner.clone()
@@ -803,8 +812,8 @@ fn App.enter(mut a: App, owner: str) {
     match a.area_ix(id) {
         .Some(i) => a.at = i
         .None => {
-            let is_session = a.world.session_ix(id) is .Some(_)
-            a.areas.push(Area.new(id, is_session, if is_session { ViewRef.Chat { session: id.clone() } } else { ViewRef.Things { workspace: id.clone() } }))
+            let is_thread = a.world.thread_ix(id) is .Some(_)
+            a.areas.push(Area.new(id, is_thread, if is_thread { ViewRef.Chat { thread: id.clone() } } else { ViewRef.Things { workspace: id.clone() } }))
             a.at = a.areas.len() - 1
         }
     }
@@ -830,7 +839,7 @@ pub fn App.tend(mut a: App) {
             gone.push(t.key)
             if !t.tab.is_empty() { let tab = t.tab.clone(); a.closed.push(tab.clone()); a.todo.push(.WebClose { tab, force: false }) }
         }
-        // Pictures are big, so only the open session or workspace has them.
+        // Pictures are big, so only the open thread or workspace has them.
         if !here.contains(r) && !t.frame.is_none() { a.todo.push(.DropImage { image: t.frame }); t.frame = ui.ImageId.none(); t.seen = "" }
     }
     a.web.retain({ t => !gone.contains(t.key) })
@@ -841,33 +850,33 @@ pub fn App.tend(mut a: App) {
     a.terms.retain({ t => held.contains(ViewRef.Terminal { id: t.id.clone() }) || tucked.contains(t.id) })
     a.units.retain({ u => held.contains(ViewRef.Unit { thing: u.thing.clone() }) })
     a.repos.retain({ r => held.contains(ViewRef.Diff { repo: r.dir.clone() }) })
-    // What was written to a session that was put away comes back with it.
-    a.chats.retain({ c => a.world.session_ix(c.session) is .Some(_) || !c.draft.text.trim().is_empty() })
+    // What was written to a thread that was put away comes back with it.
+    a.chats.retain({ c => a.world.thread_ix(c.thread) is .Some(_) || !c.draft.text.trim().is_empty() })
     for r in held {
         match r {
             .Terminal { id } => if a.term_ix(id) is .None { let dir = a.work_dir(); a.make_term(id, dir) }
             .Unit { thing } => if a.unit_ix(thing) is .None && a.world.thing_ix(thing) is .Some(i) { let u = editor_of(a.world.things[i]); u.preview = a.is_locked(thing) && a.can_preview(thing); a.units.push(move u) }
             .Diff { repo } => if a.repo_ix(repo) is .None { a.repos.push(Repo { dir: repo.clone() }) }
-            .Chat { session } => if a.chat_ix(session) is .None { a.chats.push(Chat { session: session.clone() }) }
+            .Chat { thread } => if a.chat_ix(thread) is .None { a.chats.push(Chat { thread: thread.clone() }) }
             _ => ()
         }
     }
     a.read_files()
-    a.finished.retain({ id => !shown.contains(ViewRef.Chat { session: id.clone() }) })
+    a.finished.retain({ id => !shown.contains(ViewRef.Chat { thread: id.clone() }) })
     // A half typed secret doesn't wait around out of sight.
-    for c in mut a.chats { if !c.secret.text.is_empty() && !shown.contains(ViewRef.Chat { session: c.session.clone() }) { c.secret = Edit {} } }
+    for c in mut a.chats { if !c.secret.text.is_empty() && !shown.contains(ViewRef.Chat { thread: c.thread.clone() }) { c.secret = Edit {} } }
     if a.menu is .Some(m) && a.areas[a.at].pane(m.group) is .None { a.menu = .None }
     // Since when each card is there to be read. One that comes up under a click that was meant for another is not pressed.
     for c in mut a.chats {
-        let card = if shown.contains(ViewRef.Chat { session: c.session.clone() }) && a.world.session_ix(c.session) is .Some(i) { card_of(a.world.sessions[i], c) } else { "" }
-        let asking = if a.world.session_ix(c.session) is .Some(i) && a.world.sessions[i].ask is .Some(ask) { ask.id.clone() } else { "" }
+        let card = if shown.contains(ViewRef.Chat { thread: c.thread.clone() }) && a.world.thread_ix(c.thread) is .Some(i) { card_of(a.world.threads[i], c) } else { "" }
+        let asking = if a.world.thread_ix(c.thread) is .Some(i) && a.world.threads[i].ask is .Some(ask) { ask.id.clone() } else { "" }
         // A question and a secret are there to be typed in, so the keyboard goes there.
         if (card != c.card && card.contains("#")) || (asking != c.asking && !asking.is_empty()) { a.wants_keys = true }
         c.asking = asking
         if card != c.card { c.card = card; c.card_at = a.now }
     }
     // The button it names went away with the turn.
-    if a.tip == STOP_TIP && !(a.areas[a.at].current() is .Some(view) && view is .Chat { session } && a.world.session_ix(session) is .Some(i) && a.can_stop(a.world.sessions[i])) { a.tip = ""; a.tip_on = false }
+    if a.tip == STOP_TIP && !(a.areas[a.at].current() is .Some(view) && view is .Chat { thread } && a.world.thread_ix(thread) is .Some(i) && a.can_stop(a.world.threads[i])) { a.tip = ""; a.tip_on = false }
     a.lay_pages()
     a.follow_jump()
     a.tend_thumbs()
@@ -876,7 +885,7 @@ pub fn App.tend(mut a: App) {
 pub fn App.web_ix(a: App, key: u64) -> Option<u64> { a.web.find_index({ t => t.key == key }) }
 pub fn App.term_ix(a: App, id: str) -> Option<u64> { a.terms.find_index({ t => t.id == id }) }
 pub fn App.unit_ix(a: App, thing: str) -> Option<u64> { a.units.find_index({ u => u.thing == thing }) }
-pub fn App.chat_ix(a: App, session: str) -> Option<u64> { a.chats.find_index({ c => c.session == session }) }
+pub fn App.chat_ix(a: App, thread: str) -> Option<u64> { a.chats.find_index({ c => c.thread == thread }) }
 pub fn App.repo_ix(a: App, dir: str) -> Option<u64> { a.repos.find_index({ r => r.dir == dir }) }
 
 /// Gives a terminal the size of its pane. The first size counts at once, because its shell starts with it.
@@ -926,30 +935,30 @@ fn App.repo_dir(a: App) -> str {
     for t in a.world.things { if t.workspace == a.workspace && t.kind == "repo" && !t.path.is_empty() { return full_path(a, t.path) } }
     a.dir.clone()
 }
-/// The folder the open session works in, else the checkout of its workspace.
-/// With `--repo`, that one unless the session's own is on this computer.
+/// The folder the open thread works in, else the checkout of its workspace.
+/// With `--repo`, that one unless the thread's own is on this computer.
 fn App.work_dir(a: App) -> str {
-    if a.world.session_ix(a.areas[a.at].owner) is .Some(i) && !a.world.sessions[i].cwd.is_empty() {
-        let dir = full_path(a, a.world.sessions[i].cwd)
+    if a.world.thread_ix(a.areas[a.at].owner) is .Some(i) && !a.world.threads[i].cwd.is_empty() {
+        let dir = full_path(a, a.world.threads[i].cwd)
         if !a.has_repo || a.is_folder(dir) { return dir }
     }
     if a.has_repo { a.dir.clone() } else { a.repo_dir() }
 }
-/// What the Code tab of the open session shows: a folder here, or the session's own on another computer.
+/// What the Code tab of the open thread shows: a folder here, or the thread's own on another computer.
 fn App.code_dir(a: App) -> str { if a.far_device().is_empty() { a.work_dir() } else { far_repo(a.areas[a.at].owner) } }
-/// Whether this folder is known to be on this computer. The window looks for the one that a session names.
+/// Whether this folder is known to be on this computer. The window looks for the one that a thread names.
 pub fn App.is_folder(a: App, dir: str) -> bool { a.folders.contains((dir.clone(), true)) }
-/// The folder of the open session, when nobody looked yet whether it is here.
+/// The folder of the open thread, when nobody looked yet whether it is here.
 pub fn App.unknown_folder(a: App) -> Option<str> {
-    let s = a.world.sessions[a.world.session_ix(a.areas[a.at].owner)?]
+    let s = a.world.threads[a.world.thread_ix(a.areas[a.at].owner)?]
     let dir = full_path(a, s.cwd)
     if dir.is_empty() || a.folders.find_index({ f => f.0 == dir }) is .Some(_) { .None } else { .Some(dir) }
 }
-/// The name of the computer the open session runs on, when that can't be this one. Its folder isn't here then.
+/// The name of the computer the open thread runs on, when that can't be this one. Its folder isn't here then.
 pub fn App.far_device(a: App) -> str {
-    let .Some(i) = a.world.session_ix(a.areas[a.at].owner) else { return "" }
-    if a.has_repo || a.is_folder(full_path(a, a.world.sessions[i].cwd)) { return "" }
-    for d in a.world.devices { if d.id == a.world.sessions[i].device && !a.may_be_here(d) { return d.name.clone() } }
+    let .Some(i) = a.world.thread_ix(a.areas[a.at].owner) else { return "" }
+    if a.has_repo || a.is_folder(full_path(a, a.world.threads[i].cwd)) { return "" }
+    for d in a.world.devices { if d.id == a.world.threads[i].device && !a.may_be_here(d) { return d.name.clone() } }
     ""
 }
 fn repo_of(a: App, t: Thing) -> str { if t.path.is_empty() { a.dir.clone() } else { full_path(a, t.path) } }
@@ -1002,7 +1011,7 @@ fn App.page_gone(mut a: App, tab: str) {
 }
 
 /// A page that was told to close is still there, to ask about unsaved changes. It comes to the front to do so, and gets
-/// a new tab when the one it had is gone, such as after its session was archived.
+/// a new tab when the one it had is gone, such as after its thread was archived.
 fn App.page_stays(mut a: App, row: std.json.Value) {
     let tab = text_at(row, "tab")
     if a.web.find_index({ t => t.tab == tab }) is .None {
@@ -1216,16 +1225,16 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.enter(id)
             if here { a.areas[a.at].show(.Things { workspace: id }) }
         }
-        .PickSession { id } => {
-            if a.world.session_ix(id) is .None { return }
+        .PickThread { id } => {
+            if a.world.thread_ix(id) is .None { return }
             let here = a.areas[a.at].owner == id
             a.enter(id)
-            if here { a.areas[a.at].show(.Chat { session: id }) }
+            if here { a.areas[a.at].show(.Chat { thread: id }) }
             a.focus_box(mut cmds)
         }
-        .PickMessage { session, message, words, query } => {
-            a.take(.PickSession { id: session.clone() }, mut cmds)
-            a.jump = .Some(Jump { session, message, words, query })
+        .PickMessage { thread, message, words, query } => {
+            a.take(.PickThread { id: thread.clone() }, mut cmds)
+            a.jump = .Some(Jump { thread, message, words, query })
         }
         .JoinName { text } => if a.joining.clone() is .Some(j) { a.token_problem = ""; a.joining = .Some(Joining { name: move text, ..j }) }
         .JoinEmail { text } => if a.joining.clone() is .Some(j) { a.token_problem = ""; a.joining = .Some(Joining { email: move text, ..j }) }
@@ -1235,7 +1244,7 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Discard { repo, path } => a.discard(repo, path)
         .Switch { repo, branch } => { a.menu = .None; if a.repo_ix(repo) is .Some(n) { a.repos[n].problem = ""; a.repos[n].note = ""; if branch != a.repos[n].branch { a.ask_repo(n, .Switch { branch }) } } }
         .NameBranch { repo, worktree } => { a.menu = .None; a.naming = .Some(Naming { kind: if worktree { WORKTREE } else { BRANCH }, parent: repo }); a.wants_keys = true }
-        .NewSession { workspace, driver } => a.new_session(if workspace.is_empty() { a.workspace.clone() } else { workspace }, driver, mut cmds)
+        .NewThread { workspace, driver } => a.new_thread(if workspace.is_empty() { a.workspace.clone() } else { workspace }, driver, mut cmds)
         .In { group, msg: inner } => { a.areas[a.at].focus(group); a.take(move inner, mut cmds) }
         .FocusPane { group } => {
             // Pressed in the pane that is already used, it gives the keyboard back to what is typed in there.
@@ -1289,11 +1298,11 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.menu = .Some(move menu)
         }
         .FolderText { text } => { a.folder = move text; a.folder_problem = "" }
-        .FolderDone { session } => {
+        .FolderDone { thread } => {
             let path = a.folder.trim()
             if path.is_empty() { a.take(.MenuRun, mut cmds); return }
             if !(path.starts_with("/") || path == "~" || path.starts_with("~/")) { a.folder_problem = "Start with / or ~/"; return }
-            a.take(.Config { session, cwd: path }, mut cmds)
+            a.take(.Config { thread, cwd: path }, mut cmds)
         }
         // Pressed with a key. The pointer opens it under the button, see `press_reply`.
         .OpenHere { menu } => { let r = a.rect_of(menu.group); a.take(.OpenMenu { menu: if a.tip.is_empty() { Menu { x: r.x + r.w - PICKER_W - 4.0, ..menu } } else { Menu { x: a.tip_at.x, y: .Some(a.tip_at.y + a.tip_at.h + 4.0), ..menu } } }, mut cmds) }
@@ -1370,7 +1379,7 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .FindHere => {
             a.hold_find()
             let .Some(view) = a.areas[a.at].current() else { return }
-            if view is .Chat { session } && a.chat_ix(session) is .Some(c) && a.chats[c].find is .None { a.chats[c].find = .Some("") }
+            if view is .Chat { thread } && a.chat_ix(thread) is .Some(c) && a.chats[c].find is .None { a.chats[c].find = .Some("") }
             if view is .Web { key } && a.web_ix(key) is .Some(i) && a.web[i].find is .None { a.web[i].find = .Some(""); a.web[i].matches = .None }
             if view is .Unit { .. } || view is .Diff { .. } { a.look_here(view) }
             // The bar may only be drawn with the next frame, so its field is asked for again then.
@@ -1379,15 +1388,15 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .LookFor { view, text } => a.look_for(view, text)
         .LookStep { view, back } => a.look_step(view, back)
         .LookOff { view } => { a.look_off(view); if a.box_id() is .Some(id) { cmds.focus(id) } else { cmds.focus(ui.Id.none()) } }
-        .ChatFind { session, text } => if a.chat_ix(session) is .Some(c) { a.chats[c].find = .Some(move text); a.chats[c].find_at = std.u64.MAX; a.show_found(session) }
-        .ChatFindStep { session, older } => if a.chat_ix(session) is .Some(c) {
-            let n = a.found_in(session).len()
+        .ChatFind { thread, text } => if a.chat_ix(thread) is .Some(c) { a.chats[c].find = .Some(move text); a.chats[c].find_at = std.u64.MAX; a.show_found(thread) }
+        .ChatFindStep { thread, older } => if a.chat_ix(thread) is .Some(c) {
+            let n = a.found_in(thread).len()
             if n == 0 { return }
             let at = std.num.min(a.chats[c].find_at, n - 1)
             a.chats[c].find_at = if older { (at + n - 1) % n } else { (at + 1) % n }
-            a.show_found(session)
+            a.show_found(thread)
         }
-        .ChatFindOff { session } => if a.chat_ix(session) is .Some(c) { a.chats[c].find = .None; a.chats[c].pick = .None; a.chats[c].spot = ""; a.focus_box(mut cmds) }
+        .ChatFindOff { thread } => if a.chat_ix(thread) is .Some(c) { a.chats[c].find = .None; a.chats[c].pick = .None; a.chats[c].spot = ""; a.focus_box(mut cmds) }
         .SignIn { key } => {
             let .Some(i) = a.web_ix(key) else { return }
             if a.is_signing_in(i) { return }
@@ -1406,13 +1415,13 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .PageIn { key, ev } => a.page_input(key, move ev)
         .File { repo, i } => { a.menu = .None; if a.repo_ix(repo) is .Some(n) { a.repos[n].at = i; a.repos[n].aside = 0.0 } }
-        .Attach { session } => a.todo.push(.PickFile { session })
-        .Detach { session, key } => { if a.chat_ix(session) is .Some(c) { a.chats[c].files.retain({ f => f.key != key }) }; a.uploading.retain({ k => k != key }); a.wants_keys = true }
+        .Attach { thread } => a.todo.push(.PickFile { thread })
+        .Detach { thread, key } => { if a.chat_ix(thread) is .Some(c) { a.chats[c].files.retain({ f => f.key != key }) }; a.uploading.retain({ k => k != key }); a.wants_keys = true }
         .AttachText { text } => if a.attaching is .Some(x) { a.attaching = .Some(Attaching { path: move text, problem: "", ..x.clone() }) }
-        .AttachDone => if a.attaching is .Some(x) && !x.path.trim().is_empty() { a.todo.push(.AttachPath { session: x.session.clone(), path: full_path(a, x.path.trim()) }) }
+        .AttachDone => if a.attaching is .Some(x) && !x.path.trim().is_empty() { a.todo.push(.AttachPath { thread: x.thread.clone(), path: full_path(a, x.path.trim()) }) }
         .AttachStop => { a.attaching = .None; a.wants_keys = true }
-        .PickMention { session, i } => a.pick_mention(session, i)
-        .Worktree { session, on } => a.set_worktree(session, on, mut cmds)
+        .PickMention { thread, i } => a.pick_mention(thread, i)
+        .Worktree { thread, on } => a.set_worktree(thread, on, mut cmds)
         .CodeFiles { repo, on } => a.show_files(repo, on)
         .FoldDir { repo, path } => if a.repo_ix(repo) is .Some(n) { if a.repos[n].open.contains(path) { a.repos[n].open.retain({ x => x != path }) } else { a.repos[n].open.push(move path) } }
         .OpenFile { repo, path } => a.open_file(repo, path)
@@ -1448,31 +1457,31 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let id = a.share_target.clone()
             a.core("share.private", id, ",\"private\":$on")
         }
-        .Draft { session, ev } => a.type_draft(session, move ev, mut cmds)
-        .Send { session } => a.send(session, mut cmds)
-        .Retry { session } => a.retry(session)
-        .AllowFolder { session } => a.allow_folder(session)
-        .Forgive { session } => if a.chat_ix(session) is .Some(c) { a.chats[c].problem = "" }
-        .Approve { session, request, allow, always } => {
-            let .Some(c) = a.chat_ix(session) else { return }
+        .Draft { thread, ev } => a.type_draft(thread, move ev, mut cmds)
+        .Send { thread } => a.send(thread, mut cmds)
+        .Retry { thread } => a.retry(thread)
+        .AllowFolder { thread } => a.allow_folder(thread)
+        .Forgive { thread } => if a.chat_ix(thread) is .Some(c) { a.chats[c].problem = "" }
+        .Approve { thread, request, allow, always } => {
+            let .Some(c) = a.chat_ix(thread) else { return }
             if !a.can_answer(c, request) { return }
-            if allow && a.hides(session, request) { a.chats[c].problem = SHOW_FIRST.clone(); return }
+            if allow && a.hides(thread, request) { a.chats[c].problem = SHOW_FIRST.clone(); return }
             a.chats[c].problem = ""
             a.chats[c].answered.push(request.clone())
-            a.core("session.approve", session, ",\"request\":${quoted(request)},\"allow\":$allow${if always { ",\"always\":true" } else { "" }}")
+            a.core("thread.approve", thread, ",\"request\":${quoted(request)},\"allow\":$allow${if always { ",\"always\":true" } else { "" }}")
             a.focus_box(mut cmds)
         }
-        .ApproveHere { i } => if a.areas[a.at].current() is .Some(view) && view is .Chat { session } { let _ = a.approve_open(session, i, mut cmds) }
-        .Answer { session, i } => a.answer(session, i, mut cmds)
-        .AnswerNext { session } => a.answer_next(session, mut cmds)
-        .AnswerBack { session } => a.answer_back(session, mut cmds)
-        .AnswerSkip { session } => a.answer_skip(session, mut cmds)
-        .Unqueue { session, message } => {
-            a.unqueue(session, message, false)
+        .ApproveHere { i } => if a.areas[a.at].current() is .Some(view) && view is .Chat { thread } { let _ = a.approve_open(thread, i, mut cmds) }
+        .Answer { thread, i } => a.answer(thread, i, mut cmds)
+        .AnswerNext { thread } => a.answer_next(thread, mut cmds)
+        .AnswerBack { thread } => a.answer_back(thread, mut cmds)
+        .AnswerSkip { thread } => a.answer_skip(thread, mut cmds)
+        .Unqueue { thread, message } => {
+            a.unqueue(thread, message, false)
         }
-        .EditQueued { session, message } => { a.unqueue(session, message, true); a.wants_keys = true }
-        .SendNow { session } => a.send_now(session)
-        .Config { session, driver, model, effort, mode, cwd } => { a.menu = .None; a.untouched.retain({ x => x != session }); a.configure(session, driver, model, effort, mode, cwd); a.focus_box(mut cmds) }
+        .EditQueued { thread, message } => { a.unqueue(thread, message, true); a.wants_keys = true }
+        .SendNow { thread } => a.send_now(thread)
+        .Config { thread, driver, model, effort, mode, cwd } => { a.menu = .None; a.untouched.retain({ x => x != thread }); a.configure(thread, driver, model, effort, mode, cwd); a.focus_box(mut cmds) }
         .Unfold { key } => {
             for c in mut a.chats { if c.problem == SHOW_FIRST { c.problem = "" } }
             if a.opened.contains(key) { a.opened.retain({ x => x != key }) } else { a.opened.push(move key) }
@@ -1480,9 +1489,9 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.hold = 3
             for c in mut a.chats { c.pick = .None }
         }
-        .Whole { session, message } => a.todo.push(.Whole { session, message })
+        .Whole { thread, message } => a.todo.push(.Whole { thread, message })
         .OpenApp => a.todo.push(.OpenApp)
-        .Read { session, ev } => a.read_input(session, move ev, mut cmds)
+        .Read { thread, ev } => a.read_input(thread, move ev, mut cmds)
         .OpenLink { url } => a.open_web("", url.clone(), url)
         .CopyText { key, text } => {
             a.menu = .None
@@ -1494,31 +1503,31 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Over { key } => a.hot = move key
         .ToEnd => a.todo.push(.Scroll { hop: .End })
         .Page { down } => a.todo.push(.Scroll { hop: if down { .Down } else { .Up } })
-        .Rename { session } => {
+        .Rename { thread } => {
             a.menu = .None
-            let .Some(i) = a.world.session_ix(session) else { a.renaming = .None; a.focus_box(mut cmds); return }
+            let .Some(i) = a.world.thread_ix(thread) else { a.renaming = .None; a.focus_box(mut cmds); return }
             // Its row is where the new name is typed, so that has to show.
-            let home = a.world.sessions[i].workspace.clone()
+            let home = a.world.threads[i].workspace.clone()
             a.rail = true
             a.folded.retain({ x => !a.world.inside(home, x) })
-            a.renaming = .Some((session.clone(), a.world.sessions[i].title.clone()))
-            let field = row_id("session-$session").child("field")
+            a.renaming = .Some((thread.clone(), a.world.threads[i].title.clone()))
+            let field = row_id("thread-$thread").child("field")
             cmds.focus(field)
             a.todo.push(.SelectAll { id: field })
         }
         .Renaming { text } => if a.renaming is .Some((id, _)) { a.renaming = .Some((id.clone(), move text)) }
         .RenameDone => {
             let done = std.mem.take(mut a.renaming)
-            if done is .Some((id, text)) && !text.trim().is_empty() && a.world.session_ix(id) is .Some(i) {
+            if done is .Some((id, text)) && !text.trim().is_empty() && a.world.thread_ix(id) is .Some(i) {
                 let title = text.trim()
-                if title != a.world.sessions[i].title { a.world.sessions[i].title = title.clone(); a.core("session.rename", id, ",\"title\":${quoted(title)}") }
+                if title != a.world.threads[i].title { a.world.threads[i].title = title.clone(); a.core("thread.rename", id, ",\"title\":${quoted(title)}") }
             }
             a.focus_box(mut cmds)
         }
-        .Archive { session } => {
+        .Archive { thread } => {
             a.menu = .None
-            if a.world.session_ix(session) is .Some(i) { a.undo = .Some(Undo { id: session.clone(), title: a.world.sessions[i].title.clone(), until: a.now + UNDO_MS }) }
-            a.core("session.archive", session, "")
+            if a.world.thread_ix(thread) is .Some(i) { a.undo = .Some(Undo { id: thread.clone(), title: a.world.threads[i].title.clone(), until: a.now + UNDO_MS }) }
+            a.core("thread.archive", thread, "")
         }
         .DeleteThing { id } => {
             a.menu = .None
@@ -1560,20 +1569,27 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             cmds.focus(naming_field())
             a.todo.push(.SelectAll { id: naming_field() })
         }
-        .Unarchive { session } => { a.undo = .None; a.goal = session.clone(); a.core("session.unarchive", session, "") }
-        .Stop { session } => { a.stop(session); a.wants_keys = true }
-        .StopHere => if a.areas[a.at].current() is .Some(view) && view is .Chat { session } && a.world.session_ix(session) is .Some(i) && a.can_stop(a.world.sessions[i]) { a.stop(session) }
-        .Handoff { session, device } => {
+        .Unarchive { id, open } => {
             a.menu = .None
-            a.untouched.retain({ x => x != session })
-            if a.chat_ix(session) is .Some(c) { a.chats[c].problem = "" }
-            a.core("session.handoff", session, ",\"device\":${quoted(device)}")
+            a.undo = .None
+            if open { a.goal = id.clone() }
+            let is_thread = a.world.thread_ix(id) is .Some(_) || a.world.archived_threads.any({ s => s.id == id })
+            a.core(if is_thread { "thread.unarchive" } else { "thing.restore" }, id, "")
         }
-        .Secret { session, ev } => a.edit(.Secret { session }, move ev, mut cmds)
-        .SecretSave { session } => a.save_secret(session)
-        .SecretDecline { session } => {
-            if a.chat_ix(session) is .Some(c) { a.chats[c].secret = Edit {} }
-            if a.ask_id(session) is .Some(ask) { a.core("secret.decline", session, ",\"secret\":${quoted(ask)}") }
+        .ShowArchived { workspace } => if a.archived_open.contains(workspace) { a.archived_open.retain({ x => x != workspace }) } else { a.archived_open.push(move workspace) }
+        .Stop { thread } => { a.stop(thread); a.wants_keys = true }
+        .StopHere => if a.areas[a.at].current() is .Some(view) && view is .Chat { thread } && a.world.thread_ix(thread) is .Some(i) && a.can_stop(a.world.threads[i]) { a.stop(thread) }
+        .Handoff { thread, device } => {
+            a.menu = .None
+            a.untouched.retain({ x => x != thread })
+            if a.chat_ix(thread) is .Some(c) { a.chats[c].problem = "" }
+            a.core("thread.handoff", thread, ",\"device\":${quoted(device)}")
+        }
+        .Secret { thread, ev } => a.edit(.Secret { thread }, move ev, mut cmds)
+        .SecretSave { thread } => a.save_secret(thread)
+        .SecretDecline { thread } => {
+            if a.chat_ix(thread) is .Some(c) { a.chats[c].secret = Edit {} }
+            if a.ask_id(thread) is .Some(ask) { a.core("secret.decline", thread, ",\"secret\":${quoted(ask)}") }
         }
         .Grant { id, allow } => a.core(if allow { "grant.approve" } else { "grant.revoke" }, id, "")
         .Act { widget, action } => a.core("widget.action", widget, ",\"tap\":${quoted(action)}")
@@ -1682,13 +1698,13 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             for p in a.areas[a.at].panes() { for t in p.tabs { tabs.push((p.id, t.id)) } }
             if n < tabs.len() { a.areas[a.at].activate(tabs[n].0, tabs[n].1); a.focus_box(mut cmds) }
         }
-        .NearSession { step } => {
-            let all = a.rail_sessions()
+        .NearThread { step } => {
+            let all = a.rail_threads()
             if all.is_empty() { return }
             let here = a.areas[a.at].owner.clone()
             let at = all.find_index({ x => x == here })
             let to = match at { .Some(i) => ((i + all.len()).to_i64() + step).to_u64() % all.len(), .None => if step > 0 { 0u64 } else { all.len() - 1 } }
-            a.take(.PickSession { id: all[to].clone() }, mut cmds)
+            a.take(.PickThread { id: all[to].clone() }, mut cmds)
         }
         .SignOut => {
             if !a.sure { a.question = .Some(Question { title: "Sign out on this computer?", body: "Your tabs and drafts stay here for when you sign in again.", yes: "Sign out", msg: .SignOut }); return }
@@ -1707,7 +1723,7 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.take(.Show { view: .Devices }, mut cmds)
         }
         .Prefer { prefs } => { a.menu = .None
-            // What is picked in Settings counts for the next session everywhere.
+            // What is picked in Settings counts for the next thread everywhere.
             for x in mut a.setups { if prefs.driver != a.prefs.driver { x.driver = ""; x.model = ""; x.effort = "" }; if prefs.mode != a.prefs.mode { x.mode = "" } }
             a.prefs = move prefs; a.todo.push(.SavePrefs) }
         .Note { thing, ev } => a.edit(.Note { thing }, move ev, mut cmds)
@@ -1720,7 +1736,7 @@ pub const INVITE_DAYS: u64 = 7
 /// Where someone opens an invite: it signs them in and lets them into the workspace.
 pub fn App.invite_link(a: App) -> str { "${a.server}/invite?code=${a.invite}" }
 
-/// How long Undo stays after a session was archived.
+/// How long Undo stays after a thread was archived.
 const UNDO_MS: u64 = 8000
 
 fn App.open_thing(mut a: App, id: str) {
@@ -1773,15 +1789,15 @@ const GONE_MAX: u64 = 50
 /// What goes with a workspace when it is deleted.
 fn App.contents(a: App, id: str) -> str {
     let spaces: u64 = 0
-    let sessions: u64 = 0
+    let threads: u64 = 0
     let things: Vec<str> = []
     for w in a.world.workspaces { if w.id != id && a.world.inside(w.id, id) { spaces += 1 } }
-    for s in a.world.sessions { if a.world.inside(s.workspace, id) { sessions += 1 } }
+    for s in a.world.threads { if a.world.inside(s.workspace, id) { threads += 1 } }
     for t in a.world.things { if a.world.inside(t.workspace, id) { things.push(t.id.clone()) } }
     for x in a.world.widgets { if a.world.inside(x.workspace, id) && !things.contains(x.id) { things.push(x.id.clone()) } }
     let parts: Vec<str> = []
     if spaces > 0 { parts.push(counted(spaces, "workspace", "workspaces")) }
-    if sessions > 0 { parts.push(counted(sessions, "session", "sessions")) }
+    if threads > 0 { parts.push(counted(threads, "thread", "threads")) }
     if !things.is_empty() { parts.push(counted(things.len(), "Thing", "Things")) }
     if parts.is_empty() { return "It's empty." }
     let last = parts.pop() ?? ""
@@ -1824,24 +1840,24 @@ fn App.saved(mut a: App, thing: str, ok: bool) {
     a.wants_keys = true
 }
 
-/// The one session on screen that needs all its messages. Nothing when there are more, so that each has them.
-pub fn App.active_session(a: App) -> Option<str> {
+/// The one thread on screen that needs all its messages. Nothing when there are more, so that each has them.
+pub fn App.active_thread(a: App) -> Option<str> {
     let found: Vec<str> = []
-    for (_, view) in a.areas[a.at].visible() { if view is .Chat { session } && !found.contains(session) { found.push(session.clone()) } }
+    for (_, view) in a.areas[a.at].visible() { if view is .Chat { thread } && !found.contains(thread) { found.push(thread.clone()) } }
     if found.len() > 1 { .None } else if found.len() == 1 && !(a.fresh is .Some(f) && f.id == found[0]) { .Some(found[0].clone()) } else { .Some("") }
 }
 
-/// Keeps the messages a session had before those of a shorter picture of it.
+/// Keeps the messages a thread had before those of a shorter picture of it.
 pub fn World.keep_turns(mut w: World, old: World) {
-    for s in mut w.sessions {
+    for s in mut w.threads {
         if !s.has_earlier || s.turns.is_empty() { continue }
-        let .Some(i) = old.session_ix(s.id) else { continue }
+        let .Some(i) = old.thread_ix(s.id) else { continue }
         let first = s.turns[0].id.clone()
-        let .Some(at) = old.sessions[i].turns.find_index({ t => t.id == first }) else { continue }
-        let all = [old.sessions[i].turns[n].clone() for n in 0..at]
+        let .Some(at) = old.threads[i].turns.find_index({ t => t.id == first }) else { continue }
+        let all = [old.threads[i].turns[n].clone() for n in 0..at]
         for t in std.mem.take(mut s.turns) { all.push(t.clone()) }
         s.turns = move all
-        s.has_earlier = old.sessions[i].has_earlier
+        s.has_earlier = old.threads[i].has_earlier
     }
 }
 
@@ -1934,14 +1950,14 @@ fn App.adopt(mut a: App, profile: str, title: str, url: str, tab: str) {
     a.tend()
 }
 
-/// The name of the workspace that a session or workspace is in.
+/// The name of the workspace that a thread or workspace is in.
 pub fn App.above(a: App, id: str) -> str {
-    match a.world.session_ix(id) { .Some(i) => a.place(a.world.sessions[i].workspace), .None => match a.world.workspace_ix(id) { .Some(i) => a.place(a.world.workspaces[i].parent), .None => "" } }
+    match a.world.thread_ix(id) { .Some(i) => a.place(a.world.threads[i].workspace), .None => match a.world.workspace_ix(id) { .Some(i) => a.place(a.world.workspaces[i].parent), .None => "" } }
 }
 
-fn App.ask_id(a: App, session: str) -> Option<str> {
-    let i = a.world.session_ix(session)?
-    match a.world.sessions[i].ask { .Some(ask) => .Some(ask.id.clone()), .None => .None }
+fn App.ask_id(a: App, thread: str) -> Option<str> {
+    let i = a.world.thread_ix(thread)?
+    match a.world.threads[i].ask { .Some(ask) => .Some(ask.id.clone()), .None => .None }
 }
 
 fn App.save_thing(mut a: App, thing: str) {
@@ -2030,16 +2046,16 @@ pub fn toml_problem(text: str) -> str {
     try { let _ = toml.parse(text)?; "" } catch { toml.Error { line, msg, .. } => "Line $line isn't valid TOML: $msg" }
 }
 
-/// The value goes to Core and nowhere else: it is not kept, shown, or given to the session.
-fn App.save_secret(mut a: App, session: str) {
-    let .Some(c) = a.chat_ix(session) else { return }
+/// The value goes to Core and nowhere else: it is not kept, shown, or given to the thread.
+fn App.save_secret(mut a: App, thread: str) {
+    let .Some(c) = a.chat_ix(thread) else { return }
     if a.chats[c].secret.text.is_empty() { return }
-    let .Some(ask) = a.ask_id(session) else { return }
+    let .Some(ask) = a.ask_id(thread) else { return }
     let value = quoted(a.chats[c].secret.text)
     a.chats[c].secret = Edit {}
     if a.link != .Live { a.notice = "Not saved: there is no connection to the server"; return }
     if !safe_for_secrets(a.server) { a.notice = "Not sent: secrets need an https connection"; return }
-    a.core("secret.submit", session, ",\"secret\":${quoted(ask)},\"value\":$value")
+    a.core("secret.submit", thread, ",\"secret\":${quoted(ask)},\"value\":$value")
 }
 
 /// Plain http is only fine when it never leaves this computer.
@@ -2072,8 +2088,8 @@ fn App.with_edit(mut a: App, into: Field, f: |mut Edit| -> EditAsk) -> EditAsk {
             }
             if is_toml { f(mut a.units[u].edit) } else { f(mut a.units[u].note) }
         }
-        .Secret { session } => if a.chat_ix(session) is .Some(c) { f(mut a.chats[c].secret) } else { .Nothing }
-        .Draft { session } => if a.chat_ix(session) is .Some(c) { f(mut a.chats[c].draft) } else { .Nothing }
+        .Secret { thread } => if a.chat_ix(thread) is .Some(c) { f(mut a.chats[c].secret) } else { .Nothing }
+        .Draft { thread } => if a.chat_ix(thread) is .Some(c) { f(mut a.chats[c].draft) } else { .Nothing }
         .Code { repo } => if a.repo_ix(repo) is .Some(n) { a.repos[n].file_problem = ""; f(mut a.repos[n].code) } else { .Nothing }
         .Token => { a.token_problem = ""; f(mut a.token) }
     }
@@ -2081,7 +2097,7 @@ fn App.with_edit(mut a: App, into: Field, f: |mut Edit| -> EditAsk) -> EditAsk {
 
 /// Types text into the box it is for, if that is still open.
 pub fn App.insert(mut a: App, into: Field, text: str) {
-    if into is .Draft { session } && a.wants_secret(session) { return }
+    if into is .Draft { thread } && a.wants_secret(thread) { return }
     let _ = a.with_edit(into) { mut e => e.insert(text); .Nothing }
     if into is .Token { let link = a.token.text.clone(); if !a.take_invite(link) { a.token_problem = if is_link(link) { NOT_INVITE.clone() } else { "" } } }
 }
@@ -2106,7 +2122,7 @@ fn App.edit(mut a: App, into: Field, move ev: ui.InputEvent, mut cmds: ui.Cmds<M
     } }
     match ask {
         .Nothing => ()
-        .Submit => match into { .Toml { thing } | .Note { thing } => a.save_thing(thing), .Secret { session } => a.save_secret(session), .Draft { session } => a.send(session, mut cmds), .Token => a.try_token(), .Code { repo } => a.save_code(repo) }
+        .Submit => match into { .Toml { thing } | .Note { thing } => a.save_thing(thing), .Secret { thread } => a.save_secret(thread), .Draft { thread } => a.send(thread, mut cmds), .Token => a.try_token(), .Code { repo } => a.save_code(repo) }
         .Paste => a.todo.push(.Paste { into: into.clone() })
         // A secret can be typed or pasted in, but never copied back out.
         .Copy | .Cut => {

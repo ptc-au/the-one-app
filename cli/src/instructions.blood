@@ -1,6 +1,6 @@
 namespace one.cli
 
-// What a session's workspaces tell its agent: every AGENTS.md from the top workspace down, and their skills.
+// What a thread's workspaces tell its agent: every AGENTS.md from the top workspace down, and their skills.
 //
 // Core refuses to hand out text whose signature doesn't hold. That is enough on a server this device trusts (see
 // `Device.allow_shell`). From any other server, only text that this device's owner or a trusted publisher signed counts.
@@ -9,7 +9,7 @@ struct Skill { name: str, description: str, text: str, files: Vec<SkillFile> }
 
 struct WorkspaceContext {
     agents_md: str, skills: Vec<Skill>
-    /// One line with the files in the session's workspace, or `""`.
+    /// One line with the files in the thread's workspace, or `""`.
     files: str = ""
     /// What was left out, and why.
     problems: Vec<str>
@@ -21,17 +21,17 @@ priv const MAX_DEPTH: u64 = 64
 
 /// The closest instructions come last, and the closest skill of a name wins. `with_skills` leaves them out on later
 /// turns, when the agent already has them.
-fn read_context(d: Device, session_id: str, with_skills: bool) -> WorkspaceContext needs { Api, one.core.crypto.Sodium } {
+fn read_context(d: Device, thread_id: str, with_skills: bool) -> WorkspaceContext needs { Api, one.core.crypto.Sodium } {
     let c = WorkspaceContext { agents_md: "", skills: [], problems: [] }
-    let read = try c.read(d, session_id, with_skills)
+    let read = try c.read(d, thread_id, with_skills)
     if read is .Err(Failure { message }) { c.problems.push("Couldn't read this workspace's instructions: ${message}") }
     c
 }
 
-priv fn WorkspaceContext.read(mut c: WorkspaceContext, d: Device, session_id: str, with_skills: bool) needs { Api, one.core.crypto.Sodium } fails { Failure } {
+priv fn WorkspaceContext.read(mut c: WorkspaceContext, d: Device, thread_id: str, with_skills: bool) needs { Api, one.core.crypto.Sodium } fails { Failure } {
     let workspaces = items_of(get("/api/workspaces")?)
     let places: Vec<str> = []
-    let at = session_id.clone()
+    let at = thread_id.clone()
     while !at.is_empty() && places.len() < MAX_DEPTH {
         places.push(at.clone())
         let parent = ""
@@ -120,30 +120,30 @@ priv fn read_skill(d: Device, thing: std.json.Value) -> Skill needs { Api, one.c
     Skill { name, description: text_at(v, "description").replace("\n", " "), text: text_at(v, "text"), files }
 }
 
-priv fn skills_folder(session_id: str) -> str { ".agents/one/${session_id}" }
+priv fn skills_folder(thread_id: str) -> str { ".agents/one/${thread_id}" }
 
 /// The instructions and the list of skills, to add to an agent's own.
-fn WorkspaceContext.instructions(c: WorkspaceContext, session_id: str) -> Option<str> {
+fn WorkspaceContext.instructions(c: WorkspaceContext, thread_id: str) -> Option<str> {
     if c.agents_md.is_empty() && c.skills.is_empty() && c.files.is_empty() { return .None }
     let out = "[Workspace Context]\n"
     if !c.agents_md.is_empty() { out.push("Instructions from AGENTS.md:\n\n${shortened(c.agents_md)}\n") }
     if !c.skills.is_empty() {
         out.push("\nSkills. Before you use one, read its file:\n")
-        for s in c.skills { out.push("- ${s.name}: ${s.description} (${skills_folder(session_id)}/${s.name}/SKILL.md)\n") }
+        for s in c.skills { out.push("- ${s.name}: ${s.description} (${skills_folder(thread_id)}/${s.name}/SKILL.md)\n") }
     }
     if !c.files.is_empty() { out.push("\n${c.files}\n") }
     out.push("[End of Workspace Context]")
     .Some(out)
 }
 
-/// Puts the instructions and skills in the session's folder, where git ignores them. `CLAUDE.md` only points to them,
+/// Puts the instructions and skills in the thread's folder, where git ignores them. `CLAUDE.md` only points to them,
 /// so committing it gives nothing away.
-fn WorkspaceContext.write_files(mut c: WorkspaceContext, d: Device, cwd: str, session_id: str) needs { std.os.Libc, std.sys.Fs } {
-    let wrote = try c.write_all(d, cwd, session_id)
+fn WorkspaceContext.write_files(mut c: WorkspaceContext, d: Device, cwd: str, thread_id: str) needs { std.os.Libc, std.sys.Fs } {
+    let wrote = try c.write_all(d, cwd, thread_id)
     if wrote is .Err(Failure { message }) { c.problems.push("Couldn't write this workspace's instructions to ${cwd}: ${message}") }
 }
 
-priv fn WorkspaceContext.write_all(c: WorkspaceContext, d: Device, cwd: str, session_id: str) needs { std.os.Libc, std.sys.Fs } fails { Failure } {
+priv fn WorkspaceContext.write_all(c: WorkspaceContext, d: Device, cwd: str, thread_id: str) needs { std.os.Libc, std.sys.Fs } fails { Failure } {
     // The agent's own start says what's wrong with a folder it can't use.
     let _ = d.policy.approved_dir(cwd) catch { _ => return }
     let agents = std.path.join(cwd, ".agents/AGENTS.md")
@@ -157,7 +157,7 @@ priv fn WorkspaceContext.write_all(c: WorkspaceContext, d: Device, cwd: str, ses
     if c.skills.is_empty() { return }
     let _ = put_file(d, cwd, ".agents/one/.gitignore", "# ${WRITTEN_BY_ONE}\n*\n")?
     for s in c.skills {
-        let folder = "${skills_folder(session_id)}/${s.name}"
+        let folder = "${skills_folder(thread_id)}/${s.name}"
         write_in(d, cwd, "${folder}/SKILL.md", s.text)?
         for f in s.files { write_in(d, cwd, "${folder}/${f.path}", f.text)? }
     }

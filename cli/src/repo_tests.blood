@@ -1,6 +1,6 @@
 namespace one.cli
 
-// The repo a session works in, and the folders this device opens, with real git and files.
+// The repo a thread works in, and the folders this device opens, with real git and files.
 
 priv fn ask_repo(op: str, cwd: str, more: str) -> Request fails { Failure } { request(op, "{\"cwd\":${quoted(cwd)}${if more.is_empty() { "" } else { ",${more}" }}}")? }
 
@@ -26,7 +26,7 @@ test "a repo's changes and files are shown, and nothing from outside it or that 
         let w = Work.new()
         defer Work.stop(move w)
 
-        // A session may work below the top of its repo.
+        // A thread may work below the top of its repo.
         let changes = parse_json(w.run_request(d, ask_repo("repo.changes", "${app}/src", "")?)?, "changes")?
         let diff = text_at(changes, "diff")
         assert bool_at(changes, "ok") && text_at(changes, "branch") == "main"
@@ -55,7 +55,7 @@ test "a repo's changes and files are shown, and nothing from outside it or that 
 
         // A repo that is the whole home folder has keys in it.
         sh("${tmp.path()}/home", "git init -q .")?
-        d.session_roots = ["~"]
+        d.thread_roots = ["~"]
         assert refusal(try w.run_request(d, ask_repo("repo.files", "${tmp.path()}/home", "")?)).contains("home folder")
     }
 }
@@ -164,8 +164,8 @@ test "policy.json counts as soon as it changes, and the owner can add a folder t
         for _ in 0..2 { assert text_at(parse_json(w.run_request(d, request("policy.allow_folder", "{\"path\":${quoted(code)}}")?)?, "answer")?, "folder") == std.path.resolve(code)? }
         d.refresh_policy()
         let _ = d.in_folder("${code}/app")?
-        assert d.session_roots == [std.path.resolve(code)?]
-        // Sessions may work there. Plugins and commands got nothing.
+        assert d.thread_roots == [std.path.resolve(code)?]
+        // Threads may work there. Plugins and commands got nothing.
         assert d.policy.roots.is_empty()
 
         // One that's damaged, or that opens the keys, changes nothing.
@@ -185,43 +185,43 @@ test "policy.json counts as soon as it changes, and the owner can add a folder t
     } }
 }
 
-test "a closed folder is named in the session, which goes on once it's allowed, and the server hears the branch" {
-    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.crypto.Sodium } {
+test "a closed folder is named in the thread, which goes on once it's allowed, and the server hears the branch" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.server.IconSite.None, one.core.crypto.Sodium } {
         one.core.crypto.init()?
         let tmp = std.r#test.TempDir.with_prefix("one-cli")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let app = start_server(tmp.path())?
         defer one.core.server.AppServer.close(move app)
         provide { one.core.server.Services(move app.share_core()) } {
-            provide { one.core.server.Routes(move app.share_core(), move app.share_plugins()) } {
+            provide { one.core.server.Routes(move app.share_core()) } {
                 provide { LocalApi(std.sys.Fs.read_text("${tmp.path()}/data/owner.token")?.trim()), std.sys.Stdio.Capture } {
                     let b = bench(tmp.path(), COUNTING_CLAUDE, "")?
                     let project = "${tmp.path()}/project"
                     sh(project, "git init -q -b fix/login .")?
                     b.d.policy.roots = [b.d.policy.worktree_dir.clone()]
-                    b.d.session_roots = []
+                    b.d.thread_roots = []
                     let w = Work.new()
                     defer Work.stop(move w)
                     b.ask(mut w, "pay")?
-                    let error = parse_json(last_frame(SessionLog.open(b.d, b.session)?), "frame")?.get("closed_folder") ?? fail Failure { message: "no closed_folder" }
+                    let error = parse_json(last_frame(ThreadLog.open(b.d, b.thread)?), "frame")?.get("closed_folder") ?? fail Failure { message: "no closed_folder" }
                     assert text_at(error, "folder") == project && text_at(error, "policy_file") == "${b.d.dir}/policy.json"
-                    assert flush_now(b.d, b.session)?
-                    assert (session_row(b.session)?.get("closed_folder") ?? fail Failure { message: "not in the snapshot" }) == error
+                    assert flush_now(b.d, b.thread)?
+                    assert (thread_row(b.thread)?.get("closed_folder") ?? fail Failure { message: "not in the snapshot" }) == error
 
                     let _ = b.d.allow_folder(project)?
-                    b.d.session_roots = [project.clone()]
+                    b.d.thread_roots = [project.clone()]
                     b.ask(mut w, "pay")?
                     let _ = b.until(mut w, { s => !s.is_running && !s.native_id.is_empty() })?
-                    assert flush_now(b.d, b.session)?
-                    assert shown(b.session)? == "user: pay|assistant: Paid"
+                    assert flush_now(b.d, b.thread)?
+                    assert shown(b.thread)? == "user: pay|assistant: Paid"
 
                     w.send_places(b.d)
-                    assert text_at(session_row(b.session)?, "branch") == "fix/login"
+                    assert text_at(thread_row(b.thread)?, "branch") == "fix/login"
                     // It's still known after a restart.
-                    assert known_places(b.d)?.lookup(b.session) == .Some(project.clone())
+                    assert known_places(b.d)?.lookup(b.thread) == .Some(project.clone())
                     sh(project, "git checkout -q -b next")?
                     w.send_places(b.d)
-                    assert text_at(session_row(b.session)?, "branch") == "next"
+                    assert text_at(thread_row(b.thread)?, "branch") == "next"
                 }
             }
         }
@@ -278,7 +278,7 @@ test "XDG_DATA_HOME moves everything this computer keeps, and stays closed to ag
             assert Args.parse([], SERVER_FLAGS, [])?.server()?.token == "t1"
 
             let d = Device.open("${share}/one-v2-device", "")?
-            d.session_roots = [tmp.path().clone()]
+            d.thread_roots = [tmp.path().clone()]
             make_private_dir("${home}/.local/share/one-v2")?
             for closed in ["${share}/one-v2", "${share}/one-v2-device", share.clone(), "${home}/.local/share/one-v2"] { assert (try d.in_folder(closed)) is .Err(Failure { message }) && message.contains("keys or sign-ins") }
             let _ = d.in_folder(elsewhere)?

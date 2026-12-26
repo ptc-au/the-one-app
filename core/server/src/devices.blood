@@ -103,14 +103,14 @@ pub fn Core.decide_device(mut c: Core, who: Who, id: str, approve: bool) needs {
     try { if approve { c.store.set_device_status(id, "active")? } else { c.store.revoke_device(id, who.token)? } } catch { e => fail store_fault(e) }
     if approve { c.hub.enroll(id) } else { c.hub.remove(id); let _ = c.memory.connections.remove(id) }
     c.audit(who.caller, if approve { "grant.approve" } else { "grant.revoke" }, id)?
-    // The device is in by now, so a session that can't move must not make this look refused.
+    // The device is in by now, so a thread that can't move must not make this look refused.
     if approve { c.adopt_starters(d) }
 }
 
-/// Moves a person's sessions that still wait for `STARTER_DEVICE` to `d`, their approved device, and sends what waits in
+/// Moves a person's threads that still wait for `STARTER_DEVICE` to `d`, their approved device, and sends what waits in
 /// them. Does nothing when they have a device with that name.
 ///
-/// Only sessions whose settings are all their own. Someone else's settings could run anything on their device.
+/// Only threads whose settings are all their own. Someone else's settings could run anything on their device.
 ///
 /// One that can't move stays as it was and doesn't hold up the others. It gets another try each time the device connects.
 priv fn Core.adopt_starters(mut c: Core, d: one.core.store.Device) needs { Base } {
@@ -129,8 +129,8 @@ priv fn Core.adopt_starter(mut c: Core, n: Node, d: one.core.store.Device) needs
     c.send_next(n.id)?
 }
 
-/// The sessions on `d` whose transcript says that an agent is at work. The device closes those it has no agent for.
-priv fn Core.open_sessions(mut c: Core, d: one.core.store.Device) -> Vec<str> needs { std.sys.Fs } fails { Fault } {
+/// The threads on `d` whose transcript says that an agent is at work. The device closes those it has no agent for.
+priv fn Core.open_threads(mut c: Core, d: one.core.store.Device) -> Vec<str> needs { std.sys.Fs } fails { Fault } {
     let caller = one.core.world.Caller.User { user_id: d.user_id.clone() }
     let out: Vec<str> = []
     for n in c.visible(caller)? {
@@ -155,7 +155,7 @@ pub fn Core.own_device(mut c: Core, user_id: str, id: str) -> one.core.store.Dev
 ///
 /// `{ device_id }` answers with a `challenge`. `{ device_id, challenge, signature }` answers with a
 /// `connection`, where `signature` is the device's Ed25519 signature over `one-relay-connect:<challenge>`, and the
-/// device's `open_sessions`.
+/// device's `open_threads`.
 pub fn Core.relay_connect(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
     let who = c.signed_in(req)?
     need_person(who)?
@@ -176,8 +176,8 @@ pub fn Core.relay_connect(mut c: Core, req: http.Request) -> http.Response needs
     try { c.store.touch_device(d.id)? } catch { e => fail store_fault(e) }
     c.adopt_starters(d)
     c.send_waiting()?
-    let open = c.open_sessions(d)?
-    json_ok("{\"connection\":${connection},\"open_sessions\":${json_list([quoted(id) for id in open])}}")
+    let open = c.open_threads(d)?
+    json_ok("{\"connection\":${connection},\"open_threads\":${json_list([quoted(id) for id in open])}}")
 }
 
 /// A number nobody can guess. The top bit stays 0, because JSON readers take it as a signed number, and `CORE_CONNECTION`
@@ -249,7 +249,7 @@ pub fn Core.is_online(c: Core, device_id: str) -> bool needs { std.sys.Clock } {
     }
 }
 
-/// `POST /relay/transcript`: keeps the frames a device added to a session's transcript, in the order it
+/// `POST /relay/transcript`: keeps the frames a device added to a thread's transcript, in the order it
 /// signed them. A frame that doesn't follow the last one, or whose signature is wrong, is refused.
 pub fn Core.relay_transcript(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
     let who = c.signed_in(req)?
@@ -259,31 +259,31 @@ pub fn Core.relay_transcript(mut c: Core, req: http.Request) -> http.Response ne
         Fault { status, message } => fail Fault { status, message },
     }
     let problem: Option<Fault> = .None
-    let sessions: Vec<str> = []
+    let threads: Vec<str> = []
     for f in frames {
-        if !sessions.contains(f.session_id) { sessions.push(f.session_id.clone()) }
+        if !threads.contains(f.thread_id) { threads.push(f.thread_id.clone()) }
         if (try c.keep_frame(who.caller, f)) is .Err(why) { problem = .Some(why.clone()); break }
     }
     // The end of a turn lets the next message go, also when a later frame was refused.
-    for id in sessions { c.send_next(id)? }
+    for id in threads { c.send_next(id)? }
     if problem is .Some(why) { fail why }
     done()
 }
 
-/// `GET /relay/transcript/head/<session-id>`: where a session's transcript ends, so that the device it moves to can
+/// `GET /relay/transcript/head/<thread-id>`: where a thread's transcript ends, so that the device it moves to can
 /// carry it on. `is_open` says whether an agent is at work there, as far as the transcript goes.
 pub fn Core.relay_transcript_head(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
     let who = c.signed_in(req)?
     need_person(who)?
-    let session = c.need(who.caller, req.param(0) ?? "", .Editor)?
-    let (next_seq, head_hash) = c.transcript_head(session.id)?
-    json_ok("{\"next_seq\":${next_seq},\"head_hash\":${quoted(head_hash)},\"is_open\":${c.has_open_turn(session.id)?}}")
+    let thread = c.need(who.caller, req.param(0) ?? "", .Editor)?
+    let (next_seq, head_hash) = c.transcript_head(thread.id)?
+    json_ok("{\"next_seq\":${next_seq},\"head_hash\":${quoted(head_hash)},\"is_open\":${c.has_open_turn(thread.id)?}}")
 }
 
-/// The `next_seq` and `head_hash` of a session's `TranscriptChain`.
-pub fn Core.transcript_head(mut c: Core, session_id: str) -> (u64, str) needs { std.sys.Fs } fails { Fault } {
+/// The `next_seq` and `head_hash` of a thread's `TranscriptChain`.
+pub fn Core.transcript_head(mut c: Core, thread_id: str) -> (u64, str) needs { std.sys.Fs } fails { Fault } {
     // Stored numbers start at 1, so that `after: 0` reads from the start. A chain's start at 0.
-    let last = c.rows("SELECT seq, hash FROM transcript WHERE session_id = ? ORDER BY seq DESC LIMIT 1", [text(session_id)])?
+    let last = c.rows("SELECT seq, hash FROM transcript WHERE thread_id = ? ORDER BY seq DESC LIMIT 1", [text(thread_id)])?
     if last.is_empty() { (0, "") } else { (int_cell(last[0], 0).to_u64(), cell(last[0], 1)) }
 }
 

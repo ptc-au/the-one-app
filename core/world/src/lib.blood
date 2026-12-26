@@ -9,7 +9,7 @@ namespace one.core.world
 // - **`none`:** shuts out a user or group there and below, whatever else they hold. Below that
 //   point, only a role given to the user directly, or to the same group, lets them back in. On one
 //   workspace or Thing, `none` beats every other role.
-// - **Agents:** never do more than their user. They get at most `Editor` inside their own session
+// - **Agents:** never do more than their user. They get at most `Editor` inside their own thread
 //   and `Member` everywhere else, and at most `Member` on an encrypted Thing.
 //
 // Anything unknown, such as a missing user, workspace or Thing, gives `None`.
@@ -38,8 +38,8 @@ pub enum Caller {
     /// One Core itself. Never use this for a request from outside.
     Server,
     User { user_id: str },
-    /// An agent working for `user_id`. `session_id` is the id of its session workspace.
-    Agent { session_id: str, user_id: str },
+    /// An agent working for `user_id`. `thread_id` is the id of its thread workspace.
+    Agent { thread_id: str, user_id: str },
 }
 
 @derive(std.Eq, std.Show)
@@ -259,8 +259,8 @@ priv fn Who.cap(who: Who, role: Role, w: one.core.store.Workspace, encrypted: bo
     match who.caller {
         .Server => Role.Admin,
         .User { .. } => role,
-        .Agent { session_id, .. } => {
-            let inside = !session_id.is_empty() && w.path_ids().contains(session_id)
+        .Agent { thread_id, .. } => {
+            let inside = !thread_id.is_empty() && w.path_ids().contains(thread_id)
             // An editor could change a secret's allow rules and send it anywhere.
             std.num.min(role, if inside && !encrypted { Role.Editor } else { Role.Member })
         }

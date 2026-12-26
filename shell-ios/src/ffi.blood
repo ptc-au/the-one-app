@@ -35,8 +35,8 @@ pub fn blood_ios_busy(handle: u64) -> bool { phone_busy(handle) }
 @export("blood_ios_deep")
 pub fn blood_ios_deep(handle: u64) -> bool { phone_deep(handle) }
 
-@export("blood_ios_session")
-pub fn blood_ios_session(handle: u64, mut out: [u8]) -> u64 { phone_session(handle, mut out) }
+@export("blood_ios_thread")
+pub fn blood_ios_thread(handle: u64, mut out: [u8]) -> u64 { phone_thread(handle, mut out) }
 
 @export("blood_ios_slides")
 pub fn blood_ios_slides(handle: u64) -> bool { phone_slides(handle) }
