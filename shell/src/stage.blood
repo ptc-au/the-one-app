@@ -449,7 +449,7 @@ fn draw_page_dialog(a: App, mut v: ui.View<Msg>, key: u64) {
 
 fn terminal(a: App, mut v: ui.View<Msg>, id: str) {
     let .Some(i) = a.term_ix(id) else { return }
-    v.stack("term", ui.Box { w: .Fill, h: .Fill }) { mut v => if a.terms[i].started { ui.terminal.view_pane(a.terms[i].pane, mut v) } }
+    v.stack("term", ui.Box { w: .Fill, h: .Fill }) { mut v => if a.terms[i].started { ui.terminal.view_pane(a.terms[i].pane, mut v); draw_spare_cells(mut v, a.terms[i].pane, a.widths) } }
     v.on_input { move ev =>
         if a.covered() { return ui.Reply.Pass }
         match ev.kind {
@@ -666,15 +666,18 @@ fn changed_files(a: App, mut v: ui.View<Msg>, d: Repo, group: u64, r: Rect) {
                         // Of a wrapped line, only the rows near the view are drawn.
                         let row0 = std.num.min(std.u64.saturating_sub(from_row, all.start(i)), tall)
                         let row1 = std.num.min(std.u64.saturating_sub(to_row, all.start(i)), tall)
-                        let l = Line { x: 0.0, y: 0.0, w: r.w, h: DIFF_LINE, runs: [Run { text: first_letters(untabbed(x.text), if all.fits > 0 { row1 * all.fits } else { skip + letters_wide }), at: 0, size: 12.0, face: MONO, rgb: T1, link: "", look: .Plain, w: 0.0 }] }
+                        let ends = if all.fits > 0 { wrap_ends(untabbed(x.text), all.fits) } else { [] }
+                        let cut = if row0 == 0 || ends.is_empty() { 0u64 } else { ends[row0 - 1] }
+                        let l = Line { x: 0.0, y: 0.0, w: r.w, h: DIFF_LINE, runs: [Run { text: first_letters(untabbed(x.text), if all.fits > 0 { if row1 == 0 { 0u64 } else { ends[row1 - 1] } } else { skip + letters_wide }), at: 0, size: 12.0, face: MONO, rgb: T1, link: "", look: .Plain, w: 0.0 }] }
                         paint(mut l, a.widths, lang)
                         if all.fits > 0 { v.col("cut", ui.Box { style: clip, w: px(wide), h: .Fill }) { mut v =>
                             v.spacer("over", px(1.0), px(row0.to_f32() * DIFF_LINE))
-                            drop_letters(mut l, row0 * all.fits)
+                            drop_letters(mut l, cut)
                             for k in row0..row1 {
                                 let part = l.clone()
-                                drop_letters(mut part, (k - row0) * all.fits)
-                                keep_letters(mut part, all.fits)
+                                let start = if k == 0 { 0u64 } else { ends[k - 1] }
+                                drop_letters(mut part, start - cut)
+                                keep_letters(mut part, ends[k] - start)
                                 v.stack_ix(k, ui.Box { w: .Fill, h: px(DIFF_LINE) }) { mut v => draw_whole(mut v, part, a.cell_w) }
                             }
                         } } else {
@@ -736,6 +739,36 @@ pub fn Rows.at(r: Rows, row: u64) -> u64 {
     while high - low > 1 { let mid = (low + high) / 2; if r.starts[mid] <= row { low = mid } else { high = mid } }
     low
 }
+/// Where each row of a line ends, in letters, when `fits` of them go beside each other. A row ends after a space or a sign, and only
+/// inside a word that has no room in a row of its own. The spaces at the end of a row hang over its edge, where they don't show.
+pub fn wrap_ends(s: str, fits: u64) -> Vec<u64> {
+    let all: Vec<std.text.Char> = []
+    let at: u64 = 0
+    while at < s.len() { let d = std.text.decode_char(s, at); all.push(d.c); at += d.len }
+    let out: Vec<u64> = []
+    let from: u64 = 0
+    while all.len() - from > fits {
+        let end = from + fits
+        while end > from && !breaks_after(all, end - 1) { end -= 1 }
+        if end == from { end = from + fits }
+        while end < all.len() && all[end] == 32 && !(end + 1 == all.len()) { end += 1 }
+        if end + 1 == all.len() && all[end] == 32 { end += 1 }
+        out.push(end)
+        from = end
+    }
+    if from < all.len() || out.is_empty() { out.push(all.len()) }
+    out
+}
+/// Whether a row may end after this letter. The last one of a few signs in a row counts, but never a quote or an open bracket.
+fn breaks_after(all: Vec<std.text.Char>, i: u64) -> bool {
+    let c = all[i]
+    // Chinese and the like has no spaces.
+    if c == 32 || c >= 0x2e80 { return true }
+    if i + 1 < all.len() && all[i + 1] == 32 { return true }
+    if is_word_letter(c) || c == 34 || c == 39 || c == 96 || c == 40 || c == 91 || c == 123 { return false }
+    i + 1 >= all.len() || is_word_letter(all[i + 1]) || all[i + 1] == 34 || all[i + 1] == 39 || all[i + 1] == 40
+}
+fn is_word_letter(c: u32) -> bool { (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || (c >= 0x80 && c < 0x2e80) }
 /// The rows of the open file, with its lines `view_w` wide. A wrapped line always leaves room for the button that copies it.
 pub fn App.diff_rows(a: App, d: Repo, view_w: f32) -> Rows {
     if !a.prefs.wrap || d.at >= d.files.len() || d.files[d.at].rows.is_empty() { return Rows {} }
@@ -743,7 +776,7 @@ pub fn App.diff_rows(a: App, d: Repo, view_w: f32) -> Rows {
     let starts: Vec<u64> = [0]
     let next: u64 = 0
     for x in d.files[d.at].rows {
-        next += if x.text.len() <= fits && !x.text.contains("\t") { 1u64 } else { std.num.max((cells(x.text) + fits - 1) / fits, 1) }
+        next += if x.text.len() <= fits && !x.text.contains("\t") { 1u64 } else { wrap_ends(untabbed(x.text), fits).len() }
         starts.push(next)
     }
     Rows { fits, starts: move starts }
@@ -1291,6 +1324,8 @@ pub fn App.to_connect(a: App) -> Option<(str, Msg)> {
 
 /// How far in everything on the page of a computer starts.
 const DEVICE_PAD: f32 = 8.0
+/// What the page of a computer says in place of its fingerprint, when its key is the one that is kept on this computer.
+pub const OWN_KEY: str = "Started on this computer. Fingerprint verified locally."
 
 /// One computer: how it is doing, whether it gets in, what can work on it and where, and the way out.
 fn device_page(a: App, mut v: ui.View<Msg>, t: Thing, m: Machine, group: u64, room: f32) {
@@ -1312,11 +1347,14 @@ fn device_page(a: App, mut v: ui.View<Msg>, t: Thing, m: Machine, group: u64, ro
                 let card = v.style(ui.Style { radius: 10.0, bg: .Some(tone(BAND)), pad: ui.Insets.all(14.0) })
                 v.spacer("above-ask", px(1.0), px(10.0))
                 v.col("ask", ui.Box { style: card, w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
-                    prose(mut v, "t", "Only approve it if that computer shows the same fingerprint:", w - 28.0, 13.0, SANS, T2)
-                    prose(mut v, "f", m.fingerprint, w - 28.0, 13.0, MONO)
+                    let own = a.has_this_key(m)
+                    if own { prose(mut v, "t", OWN_KEY, w - 28.0, 13.0, SANS_MEDIUM) } else {
+                        prose(mut v, "t", "Only approve it if that computer shows the same fingerprint:", w - 28.0, 13.0, SANS, T2)
+                        prose(mut v, "f", m.fingerprint, w - 28.0, 13.0, MONO)
+                    }
                     if a.world.is_owner { dialog_end(mut v) { mut v =>
                         button(mut v, "no", "Decline", .Plain, .Revoke { id: t.id.clone() })
-                        button(mut v, "yes", "Approve", .Main, .Grant { id: t.id.clone(), allow: true })
+                        button(mut v, "yes", if own { "Approve this computer" } else { "Approve" }, .Main, .Grant { id: t.id.clone(), allow: true })
                     } } else { say(mut v, "wait", FOR_OWNER, EDGE, 12.0) }
                 }
             }
@@ -1420,6 +1458,7 @@ fn App.use_this_computer(mut a: App) {
     if a.starting_at > 0 { return }
     a.start_problem = ""
     a.starting_at = a.now
+    a.back_to = a.areas[a.at].owner.clone()
     a.start_waits = a.command.is_empty()
     if a.start_waits { a.command_at = 0; a.fetch_command() } else { a.start_device() }
 }

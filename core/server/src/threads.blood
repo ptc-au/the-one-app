@@ -305,7 +305,11 @@ pub fn Core.is_at_work(mut c: Core, id: str) -> bool needs { std.sys.Fs, std.sys
 /// that, so for anyone else the thread stays.
 pub fn Core.archive_thread(mut c: Core, who: Who, id: str) needs { Base } fails { Fault } {
     let n = c.need_thread(who.caller, id)?
-    let _ = c.need(who.caller, id, .Admin)?
+    let is_own_thread = match who.caller {
+        .User { user_id } => try { c.store.made_by(id)? == user_id } catch { e => fail store_fault(e) },
+        _ => false,
+    }
+    let _ = c.need(who.caller, id, if is_own_thread { .Member } else { .Admin })?
     if c.is_at_work(id)? {
         if !c.decides_for(who.caller, id, text_or(n.config(), "device", ""))? { fail conflict("an agent is still working in '${n.title}', and only the person whose device it is can stop it") }
         let _ = c.stop_from_shell(who, n, empty_object())?
@@ -318,18 +322,39 @@ pub fn Core.archive_thread(mut c: Core, who: Who, id: str) needs { Base } fails 
 pub fn Core.name_after(mut c: Core, caller: one.core.world.Caller, n: Node, said: str) needs { Base } fails { Fault } {
     let first = c.rows("SELECT 1 FROM transcript WHERE thread_id = ?1 AND role = 'user' UNION ALL SELECT 1 FROM thread_messages WHERE thread_id = ?1 AND role = 'user' LIMIT 1", [text(n.id)])?
     if !first.is_empty() || !c.is_untitled(n.title) { return }
-    let line = std.text.join([w.clone() for w in said.trim().split("\n")[0].replace("\t", " ").replace("\0", "").split(" ") if !w.is_empty()], " ")
-    if line.is_empty() { return }
-    if line.char_count() > TITLE_CHARS {
+    let title = title_from(said)
+    if !title.is_empty() { c.rename(caller, n, title)? }
+}
+
+/// A short title from the first line of `said` that has words in it, without its Markdown. It ends after a whole word.
+priv fn title_from(said: str) -> str {
+    for raw in said.replace("\r", "\n").replace("\t", " ").replace("\0", "").split("\n") {
+        let line = plain_line(raw)
+        if line.is_empty() { continue }
+        if line.char_count() <= TITLE_CHARS { return line }
         let cut: str = ""
         for word in line.split(" ") {
             // One more for the space, and one for the dots.
             if cut.char_count() + word.char_count() + 2 > TITLE_CHARS { break }
             cut = if cut.is_empty() { word.clone() } else { "${cut} ${word}" }
         }
-        line = "${if cut.is_empty() { first_chars(line, TITLE_CHARS - 1) } else { cut }}…"
+        return "${if cut.is_empty() { first_chars(line, TITLE_CHARS - 1) } else { cut.strip_suffix(",") ?? cut.strip_suffix(":") ?? cut }}…"
     }
-    c.rename(caller, n, line)?
+    ""
+}
+
+/// One line without the marks of a heading, quote, list, code block or bold text, and with single spaces. `""` when there's
+/// nothing else on it.
+priv fn plain_line(raw: str) -> str {
+    let line = raw.trim()
+    // The fence of a code block only says which language it is.
+    if line.starts_with("```") || line.starts_with("~~~") { return "" }
+    let all = [w.clone() for w in line.replace("**", "").replace("`", "").split(" ") if !w.is_empty()]
+    let marks: Vec<str> = ["-", "*", "+", ">", "[", "]", "[x]"]
+    let from = all.find_index({ w => !marks.contains(w) && !w.trim_matches("#").is_empty() }) ?? all.len()
+    let words = [all[i].clone() for i in from..all.len()]
+    let out = std.text.join(words, " ")
+    if out.trim_matches("-").is_empty() || out.trim_matches("=").is_empty() { "" } else { out }
 }
 
 priv fn first_chars(line: str, most: u64) -> str {
@@ -514,6 +539,11 @@ fn MessageReader.feed(mut r: MessageReader, id: str, role: str, content_json: st
         return
     }
     if r.note_request(type_name, content) { return }
+    if role == "user" && type_name == NOTICE {
+        r.end_tools("stopped", time)
+        r.messages.push(ShownMessage { id: id.clone(), role: "system", kind: "notice", text: text_or(content, "text", ""), at: time })
+        return
+    }
     if role == "user" || ends_turn(content_json) { r.end_tools("stopped", time) }
     let (kind, said): (str, str) = match text_at(content, "error") {
         .Some(why) => ("error", why),
@@ -667,6 +697,7 @@ pub fn Core.thread_status(mut c: Core, n: Node, turn: TurnState) -> str needs { 
     if !turn.questions.is_empty() { "needs-input" }
         else if !turn.approvals.is_empty() { "needs-approval" }
         else if turn.is_open && c.is_online(text_or(config, "device", "")) { "running" }
+        else if c.wants_secret(n.id)? { "waiting" }
         else if c.has_waiting_message(n.id)? { "queued" }
         else if turn.failed { "failed" }
         // One that needs no device is up to its plugin, which keeps its status here.

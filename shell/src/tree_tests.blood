@@ -20,12 +20,12 @@ test "folders are closed at first, and only the way to what is open unfolds" {
     assert a.count_in("f0") == 40 && a.count_in("f3") == 10
     send(mut a, .OpenThing { id: "t2-3" })
     assert !a.is_folded("f0") && !a.is_folded("f1") && !a.is_folded("f2") && a.is_folded("f3") && a.is_folded("f4")
-    // Leaving closes that way again. What someone opened by hand stays.
+    // Leaving keeps that way open, and what someone opened by hand too.
     send(mut a, .Fold { id: "f4" })
     send(mut a, .OpenThing { id: "gh" })
-    assert a.is_folded("f0") && !a.is_folded("f4") && a.any_open()
+    assert !a.is_folded("f0") && !a.is_folded("f2") && !a.is_folded("f4") && a.any_open()
     let b = again(a) { mut _w => () }
-    assert !b.is_folded("f4") && b.is_folded("f0")
+    assert !b.is_folded("f4") && !b.is_folded("f0") && b.is_folded("f3")
     send(mut a, .FoldAll)
     assert !a.any_open() && a.is_folded("f4")
 }

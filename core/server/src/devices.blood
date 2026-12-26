@@ -7,17 +7,13 @@ namespace one.core.server
 priv const MAX_PENDING: u64 = 10
 
 /// `POST /api/devices/enroll`: asks for a device to be let in. It stays `pending`, and can do nothing,
-/// until the network's owner approves it. Its Thing goes in `workspace`, or without one in the person's `home_of`.
+/// until the network's owner approves it. Its Thing goes in the person's `home_of`, and
+/// they can move it from there.
 pub fn Core.enroll_device(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
     let who = c.signed_in(req)?
     need_person(who)?
     let body = body_object(req)?
-    let asked = maybe_text_at(body, "workspace")? ?? ""
-    let into: Option<str> = if asked.is_empty() { try { home_of(mut c.store, who.user_id)? } catch { e => fail store_fault(e) } } else {
-        .Some(c.need_folder(who.caller, asked, c.role_to_add(one.core.store.DEVICE, asked)?)?.id.clone())
-    }
     let new = one.core.store.NewDevice {
-        workspace_id: into.clone(),
         user_id: who.user_id.clone(), name: need_text(body, "name")?.trim(), os: need_text(body, "os")?, arch: text_or(body, "arch", ""),
         pub_sign_key: need_text(body, "sign_key")?, pub_box_key: need_text(body, "box_key")?,
     }
@@ -25,13 +21,16 @@ pub fn Core.enroll_device(mut c: Core, req: http.Request) -> http.Response needs
     c.need_free_name(new.name, "")?
     let waiting = [d.id.clone() for d in try { c.store.list_devices(who.user_id)? } catch { e => fail store_fault(e) } if d.status == "pending"].len()
     if waiting >= MAX_PENDING { fail Fault { status: 429, message: "you already have ${MAX_PENDING} devices waiting for approval: approve or remove some first" } }
-    let d = try { c.store.create_device(new)? } catch {
+    let d = try {
+        new.workspace_id = .Some(home_of(mut c.store, who.user_id)?)
+        c.store.create_device(new)?
+    } catch {
         one.core.store.StoreError.Invalid => fail bad_request("sign_key must be 32 bytes and box_key 1216 bytes (X-Wing) as hex"),
         e => fail store_fault(e),
     }
     c.sign_in_on(who, d.id)?
     c.audit(who.caller, "device.enroll", d.id)?
-    if into.is_some() { c.announce(who.caller, "thing.created", d.id, one.core.store.DEVICE, []) }
+    c.announce(who.caller, "thing.created", d.id, one.core.store.DEVICE, [])
     // Messages that waited for it say what they wait for now.
     c.send_waiting()?
     json_ok("{\"id\":${quoted(d.id)},\"status\":${quoted(d.status)},\"fingerprint\":${quoted(fingerprint(d))}}")
@@ -93,36 +92,31 @@ pub fn Core.known_device(mut c: Core, id: str) -> Option<one.core.store.Device> 
     }
 }
 
-/// The workspace that a person's new devices go in: the highest one that they see and may add Things
-/// to, and the oldest of those. So the devices of someone who was invited go where they were invited to, not in their own
-/// "Home", where the threads they share couldn't use them.
-priv fn home_of(mut store: one.core.store.Store, user_id: str) -> Option<str> needs { std.sys.Fs } fails { one.core.store.StoreError } {
-    let caller = one.core.world.Caller.User { user_id: user_id.clone() }
-    let roles = one.core.world.visible_roles(mut store, caller)?
-    let seen = one.core.world.visible_workspaces(mut store, caller)?
+/// The workspace that a person's new devices go in: the oldest private Space that nobody else has a role in, or a new "Home".
+/// Others would see what their computer is called and what it runs.
+priv fn home_of(mut store: one.core.store.Store, user_id: str) -> str needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { one.core.store.StoreError } {
+    let me = one.core.store.Party.user(user_id)
+    let all = store.list_workspaces()?
+    let top = one.core.world.top_workspace(all)
     let best: Option<one.core.store.Workspace> = .None
-    for w in seen {
-        if w.kind != PLAIN_WORKSPACE || w.leaf || (roles.lookup(w.id) ?? .None) < .Member { continue }
-        let is_better = match best { .None => true, .Some(b) => {
-            let (here, there) = (seen_depth(seen, w), seen_depth(seen, b))
-            here < there || (here == there && w.created_at < b.created_at)
-        } }
-        if is_better { best = .Some(w.clone()) }
+    for w in all {
+        let is_space = w.parent_id is .None || w.parent_id == top
+        if !is_space || !w.is_private || w.kind != PLAIN_WORKSPACE || w.leaf || w.archived_at.is_some() { continue }
+        let roles = [r.clone() for r in store.list_roles_on(.Workspace, w.id)? if r.role != "none"]
+        if roles.len() != 1 || roles[0].party != me || roles[0].role != "admin" { continue }
+        if best is .None || (best is .Some(b) && w.created_at < b.created_at) { best = .Some(w.clone()) }
     }
-    match best { .Some(w) => .Some(w.id.clone()), .None => .None }
+    if best is .Some(w) { return w.id.clone() }
+    let made = store.create_workspace(one.core.store.NewWorkspace { parent_id: .None, name: "Home", kind: PLAIN_WORKSPACE.clone(), is_private: true })?
+    store.set_role(.Workspace, made.id, me, "admin")?
+    made.id.clone()
 }
 
-/// How deep `w` is for someone who sees only the workspaces in `seen`.
-priv fn seen_depth(seen: Vec<one.core.store.Workspace>, w: one.core.store.Workspace) -> u64 {
-    [id.clone() for id in w.path_ids() if seen.any({ s => s.id == id })].len()
-}
-
-/// Makes the Things that this person's devices don't have yet, if there is a workspace for them.
-priv fn place_devices(mut store: one.core.store.Store, user_id: str) needs { std.sys.Fs, std.sys.Clock } fails { one.core.store.StoreError } {
+/// Makes the Things that this person's devices don't have yet.
+priv fn place_devices(mut store: one.core.store.Store, user_id: str) needs { std.sys.Fs, std.sys.Clock, one.core.crypto.Sodium } fails { one.core.store.StoreError } {
     for d in store.list_devices(user_id)? {
         if d.status == "revoked" || (try store.get_thing(d.id)) is .Ok(_) { continue }
-        let .Some(home) = home_of(mut store, user_id)? else { return }
-        store.place_device(d.id, home)?
+        store.place_device(d.id, home_of(mut store, user_id)?)?
     }
 }
 
@@ -144,26 +138,17 @@ pub fn Core.need_device_say(mut c: Core, caller: one.core.world.Caller, n: Node)
     if !may { fail forbidden("only the person whose device '${n.title}' is, or the network's owner, can change it") }
 }
 
-/// The devices for work in `workspace`: those in it and in the workspaces above, as far as this person sees them. A private
-/// workspace gets nothing of other people from above. Their own devices they also have when these are in their
-/// `home_of`, or in no workspace.
+/// The devices for work in `workspace`: all of this person's own, wherever those are, and other people's that are in it or in
+/// a workspace above, as far as this person sees them. A private workspace gets nothing of other people from above.
 pub fn Core.devices_for(mut c: Core, user_id: str, workspace: str) -> Vec<one.core.store.Device> needs { std.sys.Fs } fails { Fault } {
-    let (open, closed): (Vec<str>, Vec<str>) = ([], [])
-    let is_cut = false
+    let open: Vec<str> = []
     let at: Option<str> = .Some(workspace.clone())
     while at is .Some(here) {
         let w = try { c.store.get_workspace(here)? } catch { e => fail store_fault(e) }
-        if is_cut { closed.push(w.id.clone()) } else { open.push(w.id.clone()) }
-        is_cut = is_cut || w.is_private
-        at = w.parent_id.clone()
+        open.push(w.id.clone())
+        at = if w.is_private { .None } else { w.parent_id.clone() }
     }
-    let out: Vec<one.core.store.Device> = []
-    for d in try { c.store.list_devices(user_id)? } catch { e => fail store_fault(e) } {
-        if d.status == "revoked" { continue }
-        let place = match c.node(d.id)? { .Some(n) => n.parent_id.clone() ?? "", .None => "" }
-        let is_home = place.is_empty() || try { home_of(mut c.store, user_id)? } catch { e => fail store_fault(e) } == .Some(place.clone())
-        if is_home || open.contains(place) || closed.contains(place) { out.push(d.clone()) }
-    }
+    let out = [d.clone() for d in try { c.store.list_devices(user_id)? } catch { e => fail store_fault(e) } if d.status != "revoked"]
     for n in c.list(.User { user_id: user_id.clone() }, .None, .Some(one.core.store.DEVICE.clone()))? {
         if open.contains(n.parent_id ?? "") && c.known_device(n.id)? is .Some(d) && d.user_id != user_id && d.status != "revoked" { out.push(d) }
     }
@@ -271,7 +256,7 @@ pub fn Core.end_turn(mut c: Core, thread_id: str, content_json: str) needs { std
 /// Only threads whose settings are all their own. Someone else's settings could run anything on their device.
 ///
 /// One that can't move stays as it was and doesn't hold up the others. It gets another try each time the device connects.
-priv fn Core.adopt_starters(mut c: Core, d: one.core.store.Device) needs { Base } {
+pub fn Core.adopt_starters(mut c: Core, d: one.core.store.Device) needs { Base } {
     if !((try c.find_device(d.user_id, STARTER_DEVICE)) is .Ok(.None)) { return }
     let seen = try c.visible(one.core.world.Caller.User { user_id: d.user_id.clone() })
     let .Ok(nodes) = seen else { return }
@@ -282,7 +267,6 @@ priv fn Core.adopt_starter(mut c: Core, n: Node, d: one.core.store.Device) needs
     if !n.is_workspace || !c.runs_agents(n.type_id) || text_or(n.config(), "device", "") != STARTER_DEVICE { return }
     let caller = one.core.world.Caller.User { user_id: d.user_id.clone() }
     if c.role(caller, n.id)? < .Editor || !c.is_only_from(n, d.user_id)? { return }
-    if !c.devices_for(d.user_id, n.id)?.any({ near => near.id == d.id }) { return }
     let next = c.changed_config(n, object_of("{\"device\":${quoted(d.id)}}"))?
     c.store_config(caller, n, next.config_toml, next.data_json, .None, ["device"])?
     c.send_next(n.id)?

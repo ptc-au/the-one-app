@@ -561,7 +561,7 @@ fn answers(mut v: ui.View<Msg>, a: App, thread: str, x: Approval, room: f32, coo
         let hint = a.keys("Alt+${i + 1}")
         let hint_w = if hints { text_w(mut v, hint, 11.5) + 7.0 } else { 0.0 }
         let (fill, ink, key_ink) = allow_inks(cooling || locked)
-        let look = if main { ui.Style { radius: 8.0, bg: .Some(tone(fill)), hover_bg: .Some(tone(if cooling || locked { fill } else { 0xffffffu32 })) } } else { ui.Style { radius: 8.0, hover_bg: .Some(tone(FILL)) } }
+        let look = if main { ui.Style { radius: 8.0, bg: .Some(tone(fill)), hover_bg: .Some(tone(if cooling || locked { fill } else { 0xffffffu32 })) } } else { ui.Style { radius: 8.0, hover_bg: if allow && locked { .None } else { .Some(tone(FILL)) } } }
         // How long it counts for is what its name leaves open.
         let tip = if allow && locked { SHOW_FIRST.clone() } else if always { ALWAYS_TIP.clone() } else { "" }
         let face = ui.Box { w: if beside { px(button_w(mut v, label) + hint_w) } else { .Fill }, h: px(30.0), gap: 6.0, align: .Center, justify: .Center }
@@ -801,7 +801,7 @@ fn composer(a: App, mut v: ui.View<Msg>, s: Thread, chat: Chat, group: u64, wide
             let running = a.can_stop(s)
             let is_fresh = a.fresh is .Some(f) && f.id == s.id
             let (mode_name, _) = mode_mark(s.mode)
-            let effort = if a.efforts(s).is_empty() { "" } else if s.effort.is_empty() { "Default" } else { effort_label(s.effort) }
+            let effort = if a.efforts(s).is_empty() { "" } else if s.effort.is_empty() { "Effort" } else { effort_label(s.effort) }
             // Its mark says which agent it is.
             let parts = a.agent_label(s).split(" · ")
             let model = parts[parts.len() - 1].clone()

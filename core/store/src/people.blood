@@ -212,6 +212,20 @@ pub fn Store.clear_role(mut s: Store, target_type: TargetType, target_id: str, p
         [txt(target_text(target_type)), txt(target_id), txt(party_type(party)), txt(party_id(party))])?
 }
 
+/// Lowers what `party` was given on the workspaces below this one, archived ones too, to at most `most`. With `none` those
+/// roles go. A `none` they have there stays, because without it a group of theirs could let them in. Gives how many changed.
+pub fn Store.cap_roles_below(mut s: Store, workspace_id: str, party: Party, most: str) -> u64 needs { std.sys.Fs } fails { StoreError } {
+    let .Some(limit) = role_rank(most) else { fail .Invalid }
+    let below: Map<str, bool> = Map.new()
+    for w in s.list_workspaces()? { if w.id != workspace_id && w.path_ids().contains(workspace_id) { below.insert(w.id.clone(), true) } }
+    let higher = [r.clone() for r in s.list_roles_of(party)? if r.target_type == .Workspace && below.contains(r.target_id) && (role_rank(r.role) ?? 0) > limit]
+    begin(mut s)?
+    errdefer rollback(mut s)
+    for r in higher { if limit == 0 { s.clear_role(.Workspace, r.target_id, party)? } else { s.set_role(.Workspace, r.target_id, party, most)? } }
+    commit(mut s)?
+    higher.len()
+}
+
 pub fn Store.list_roles_on(mut s: Store, target_type: TargetType, target_id: str) -> Vec<RoleRow> needs { std.sys.Fs } fails { StoreError } {
     roles_of(select(mut s, "SELECT target_type, target_id, party_type, party_id, role FROM roles WHERE target_type = ? AND target_id = ? ORDER BY party_type, party_id",
         [txt(target_text(target_type)), txt(target_id)])?)

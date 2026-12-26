@@ -1,0 +1,351 @@
+/// What someone who used the Shell for the first time ran into: the address bar, the demo, fast answers, connecting this computer,
+/// the commands of a folder, and what a narrow pane or a revoked account shows.
+namespace one.shell
+
+fn marks_all(a: App, id: ui.Id) -> bool { a.todo.any({ x => x is .SelectAll { id: at } && at == id }) }
+
+test "the address is marked whole when it gets the keyboard, by a press and by Ctrl+L" {
+    let a = live_app()
+    let key = a.make_web("", "Example", "https://example.com/docs")
+    a.own(.Web { key })
+    a.tend()
+    let g = a.areas[a.at].focused
+    let .Some(field) = a.address_id(g) else { assert false; return }
+    let i = a.web_ix(key) ?? 0
+    // A press on the address. The field is only there after it.
+    a.keys = a.box_id() ?? ui.Id.none()
+    a.todo = []
+    send(mut a, .AddressOn { key })
+    assert a.web[i].typing && a.web[i].address == display_url("https://example.com/docs") && a.wants_keys
+    a.todo = []
+    a.keys_moved(field)
+    assert marks_all(a, field)
+    // Ctrl+L while it has the keyboard, with something half typed in it.
+    a.web[i].address = "wikip"
+    a.todo = []
+    send(mut a, .AddressHere)
+    assert marks_all(a, field) && a.web[i].address == "wikip" && a.web[i].typing
+    // Nothing is marked again while someone types.
+    a.todo = []
+    a.keys_moved(field)
+    send(mut a, .Address { key, text: "wikipedia.org" })
+    assert !marks_all(a, field)
+    // Elsewhere it shows the page's own address again, and Ctrl+L marks that.
+    a.keys_moved(ui.Id.none())
+    assert !a.web[i].typing && a.web[i].address == display_url("https://example.com/docs")
+    send(mut a, .AddressHere)
+    a.todo = []
+    a.keys_moved(field)
+    assert marks_all(a, field)
+}
+
+test "the demo without a folder never points at a real one, and changes nothing" {
+    let a = demo_app()
+    a.home_dir = "/home/someone"
+    a.dir = "/home/someone/the-one-app-v2"
+    a.demo_apart()
+    assert a.is_sample()
+    for s in a.world.threads { if !s.cwd.is_empty() { assert !full_path(a, s.cwd).starts_with("/home/") } }
+    for t in a.world.things { if t.kind == "repo" { assert !repo_of(a, t).starts_with("/home/") } }
+    assert !a.work_dir().starts_with("/home/")
+    let dir = a.work_dir()
+    for what in [RepoWhat.Push, .Pull, .Fetch { quiet: false }, .Commit { message: "x", push: true, only: [] }, .Discard { paths: ["README.md"] }, .Write { path: "README.md", text: "x" }, .Switch { branch: "main" }, .NewBranch { name: "x" }, .NewWorktree { name: "x" }, .RemoveWorktree] {
+        let said = demo_repo(RepoAsk { repo: dir.clone(), what: what.clone() })
+        assert said.problem == SAMPLE_ONLY && !said.committed
+    }
+    // There is something to look at, and nothing to push.
+    send(mut a, .PickThread { id: "s1" })
+    send(mut a, .CodeHere)
+    let n = a.repo_ix(dir) ?? 99
+    assert n < a.repos.len()
+    a.repo_said(demo_repo(RepoAsk { repo: dir.clone(), what: .Changes }))
+    assert a.repos[n].files.len() == 2 && a.repos[n].files[0].rows.len() > 2 && a.repos[n].ahead == 0 && !a.repos[n].has_remote() && a.repos[n].problem.is_empty()
+    assert !outline_of(a).contains("Push")
+    let files = demo_repo(RepoAsk { repo: dir.clone(), what: .Files }).paths
+    assert files.len() == 3
+    for path in files { assert !demo_repo(RepoAsk { repo: dir.clone(), what: .Read { path: path.clone() } }).text.is_empty() }
+    // With a folder it works in that one.
+    let b = demo_app()
+    b.demo_in("/work/repo")
+    assert !b.is_sample() && b.work_dir() == "/work/repo"
+}
+
+test "keys pressed fast answer each question of a card" {
+    let a = quiz_app()
+    let s = thread_at(a, "s2")
+    a.world.threads[s].quizzes = [Quiz { id: "q1", parts: [Query { text: "One?", options: [("A", ""), ("B", "")] }, Query { text: "Two?", options: [("C", ""), ("D", "")] }, Query { text: "Three?", options: [("E", ""), ("F", "")] }] }]
+    a.settle()
+    a.tend()
+    let alt = ui.Mods { opt: true }
+    type_keys(mut a, [(.Char { ch: '2' }, alt), (.Char { ch: '1' }, alt), (.Char { ch: '2' }, alt)], "")
+    assert sent(a).contains("\"answers\":{\"One?\":\"B\",\"Two?\":\"C\",\"Three?\":\"F\"}")
+    // Another card that comes up by itself still waits.
+    a.todo = []
+    a.world.threads[s].quizzes = [Quiz { id: "q2", parts: [Query { text: "Sure?", options: [("Yes", ""), ("No", "")] }] }]
+    a.tend()
+    assert a.is_cooling()
+    send(mut a, .Answer { thread: "s2", i: 0 })
+    assert sent(a).is_empty()
+    a.now += CARD_WAIT
+    send(mut a, .Answer { thread: "s2", i: 0 })
+    assert sent(a).contains("\"Sure?\":\"Yes\"")
+}
+
+/// The window after "Use this computer" was pressed in thread s2 and the new computer asked to be let in.
+fn own_computer(print: str) -> App {
+    let a = live_app()
+    a.computers = [t.id.clone() for t in a.world.things if t.kind == DEVICE]
+    send(mut a, .PickThread { id: "s2" })
+    send(mut a, .Connect { on: true })
+    a.command = "one-v2 device --server x --code y"
+    send(mut a, .UseThisComputer)
+    a.here_print = "c41d 08ef 7a62 0000 1111 2222 3333 4444"
+    let new = a.world.things[a.world.thing_ix("mac-studio") ?? 0].clone()
+    let .Some(m) = new.machine else { return a }
+    a.world.things.push(Thing { id: "own-box", name: "Own Box", machine: .Some(Machine { status: "pending", online: false, is_owner: true, fingerprint: print.clone(), ..m.clone() }), ..new.clone() })
+    a.settle()
+    a
+}
+
+test "this computer needs no fingerprint compared, and approving it goes back to the thread that waits" {
+    let a = own_computer("C41D 08EF 7A62 0000 1111 2222 3333 4444")
+    assert a.areas[a.at].owner == "own-box" && !a.connecting && a.starting_at == 0
+    let words = outline_of(a)
+    assert words.contains(OWN_KEY) && words.contains("Approve this computer") && !words.contains("shows the same fingerprint")
+    a.todo = []
+    provide { ui.WindowHost } { host_press(mut a, device_in(a).child("ask").child("go").child("yes")) }
+    assert sent(a) == "{\"action\":\"grant.approve\",\"id\":\"own-box\"}\n"
+    a.settle()
+    assert a.areas[a.at].owner == "own-box"
+    a.world.pretend(node("{\"action\":\"grant.approve\",\"id\":\"own-box\"}"), NOW)
+    a.settle()
+    assert a.areas[a.at].owner == "s2" && a.back_to.is_empty() && a.toast == "This computer is connected"
+    // Going to its page later stays there.
+    send(mut a, .OpenThing { id: "own-box" })
+    a.settle()
+    assert a.areas[a.at].owner == "own-box"
+    // Any other computer still has to show the same fingerprint.
+    let b = own_computer("0000 08EF 7A62 0000 1111 2222 3333 4444")
+    assert outline_of(b).contains("shows the same fingerprint") && !outline_of(b).contains(OWN_KEY)
+}
+
+test "the fingerprint of this computer is that of both its keys" {
+    provide { std.sys.Host, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-shell")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path().clone()
+        assert key_print(dir).is_empty()
+        std.sys.Fs.write("$dir/keys.json", std.bytes.of_str("{\"sign_public\":\"ab\",\"box_public\":\"cd\"}"))?
+        one.core.crypto.init()?
+        let hash = one.core.crypto.sha256_or_blake2b_hex(std.bytes.of_str("abcd"))
+        let print = key_print(dir)
+        assert print.len() == 39 && print.starts_with("${hash[0..4]} ${hash[4..8]} ") && print.replace(" ", "") == hash[0..32]
+    }
+}
+
+test "a slash offers the commands and skills of the thread's own folder" {
+    provide { std.sys.Host, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-shell")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path().clone()
+        for at in [".claude/commands", ".claude/skills/tidy", ".claude/skills/empty", ".agents/skills/tidy", ".agents/skills/look"] { std.sys.Fs.make_dir_all("$dir/$at")? }
+        std.sys.Fs.write("$dir/.claude/commands/deploy.md", std.bytes.of_str("---\ndescription: \"Ship it\"\n---\nDo it."))?
+        std.sys.Fs.write("$dir/.claude/commands/notes.txt", std.bytes.of_str("no"))?
+        std.sys.Fs.write("$dir/.claude/skills/tidy/SKILL.md", std.bytes.of_str("---\nname: tidy\ndescription: >\n  Cleans up\n---\n"))?
+        std.sys.Fs.write("$dir/.agents/skills/tidy/SKILL.md", std.bytes.of_str("---\ndescription: Twice\n---\n"))?
+        std.sys.Fs.write("$dir/.agents/skills/look/SKILL.md", std.bytes.of_str("# Looks around\n"))?
+        let said = do_repo(RepoAsk { repo: dir.clone(), what: .Skills })
+        assert said.problem.is_empty() && [(x.word.clone(), x.note.clone(), x.is_skill()) for x in said.slashes] == [("tidy", "Cleans up", true), ("look", "Looks around", true), ("deploy", "Ship it", false)]
+        assert slashes_in("$dir/none").is_empty()
+        // Typing a / asks for them once, away from the window.
+        let a = slash_app("")
+        a.now = NOW
+        let i = thread_at(a, "s1")
+        a.world.threads[i].cwd = dir.clone()
+        a.folders.push((dir.clone(), true))
+        a.insert(.Draft { thread: "s1" }, "/")
+        a.want_paths("s1")
+        assert asks(a) == [RepoWhat.Skills]
+        a.repo_said(said.clone())
+        assert words(a) == ["ship-a-release", "tidy", "look", "deploy", "new", "code", "terminal", "model", "effort", "clear"]
+        a.keys_moved(a.box_id() ?? ui.Id.none())
+        assert outline_of(a).contains("/deploy") && outline_of(a).contains("Cleans up")
+        a.insert(.Draft { thread: "s1" }, "dep")
+        a.want_paths("s1")
+        assert words(a) == ["deploy"] && asks(a).len() == 1
+        key_in(mut a, "s1", .Enter)
+        assert chat_of(a, "s1").draft.text == "Run the command in .claude/commands/deploy.md. "
+        // Many of them leave the Shell's own words where they are.
+        for x in mut a.listings { x.slashes = [Slash { word: "s$n", path: if n < 30 { ".claude/skills/s$n/SKILL.md" } else { ".claude/commands/s$n.md" } } for n in 0..60] }
+        a.chats[a.chat_ix("s1") ?? 0].draft = Edit { many: true }
+        a.insert(.Draft { thread: "s1" }, "/")
+        let all = words(a)
+        assert all.len() == 12 && all.contains("clear") && all.contains("s1") && all.contains("s30")
+    }
+}
+
+test "rewinding says what it does and doesn't do" {
+    let a = live_app()
+    send(mut a, .Rewind { thread: "s3", message: "m1" })
+    assert a.question is .Some(q) && q.body == "Later messages will be removed. Files on disk won't change, and the next reply starts a fresh agent session with recent messages from above."
+}
+
+test "Chinese and emoji in a terminal get a font that has them" {
+    let pane = ui.terminal.PaneState.new(4, 40, .Dark)
+    let out: Vec<ui.terminal.PaneAction> = []
+    pane.feed(std.bytes.of_str("ab 日本語 🚀 ok\r\n\x1b[31;44m中\x1b[0m plain"), 1, mut out)
+    pane.flush_snapshot()
+    let all = spare_cells(pane, false)
+    assert ["${c.row},${c.col},${c.cols} ${c.text} ${c.face}" for c in all] == ["0,3,2 日 $FAR_EAST", "0,5,2 本 $FAR_EAST", "0,7,2 語 $FAR_EAST", "0,10,2 🚀 $EMOJI", "1,0,2 中 $FAR_EAST"]
+    // In the colours of its own cells.
+    assert all[4].back != all[0].back && all[4].ink != all[0].ink
+    // A Mac does this by itself.
+    assert spare_cells(pane, true).is_empty()
+}
+
+fn rows_of(s: str, fits: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for end in wrap_ends(s, fits) { let l = Line { x: 0.0, y: 0.0, w: 0.0, h: 0.0, runs: [Run { text: s.clone(), at: 0, size: 12.0, face: MONO, rgb: T1, link: "", look: .Plain, w: 0.0 }] }; drop_letters(mut l, from); keep_letters(mut l, end - from); out.push(whole_line(l)); from = end }
+    out
+}
+
+test "a long line of a change goes on below after a whole word" {
+    assert rows_of("the quick brown fox", 10) == ["the quick ", "brown fox"]
+    assert rows_of("call(first, second)", 12) == ["call(first, ", "second)"]
+    assert rows_of("let total = price * amount;", 12) == ["let total = ", "price * ", "amount;"]
+    // Only a word that has no room in a row is cut.
+    assert rows_of("abcdefghijklmnop qr", 10) == ["abcdefghij", "klmnop qr"]
+    assert rows_of("short", 10) == ["short"] && rows_of("", 10) == [""]
+    assert rows_of("日本語日本語", 4) == ["日本語日", "本語"]
+    for s in ["a  b    c   ddddddddddddd  e", "x.y.z(1,2,3)||foo&&\"bar baz\"", "   ", "é è ê ë ü ö ä"] {
+        for fits in 4..12u64 { assert std.text.join(rows_of(s, fits), "") == s }
+    }
+}
+
+test "the arrow after the ways to look at a checkout keeps off the last word" {
+    let a = code_app()
+    let found = false
+    for w in [560.0f32, 600.0, 660.0] {
+        a.w = w
+        let ways = view_of(a).child("way-row").child("ways")
+        let .Some(more) = place_of(a, ways.child("more")) else { continue }
+        let .Some(words) = place_of(a, ways.child("way")) else { continue }
+        found = true
+        assert more.x - words.x - words.w >= 8.0
+    }
+    assert found
+}
+
+test "a private folder has a lock in the sidebar and on the page of its Space" {
+    let text = "{\"workspaces\":[{\"id\":\"home\",\"name\":\"Home\",\"parent\":\"\",\"private\":false},{\"id\":\"mine\",\"name\":\"Mine\",\"parent\":\"home\",\"private\":true},{\"id\":\"ours\",\"name\":\"Ours\",\"parent\":\"home\",\"private\":false}],\"things\":[],\"threads\":[]}"
+    let a = App.start(World.parse(text)?)
+    a.link = .Live
+    a.now = NOW
+    assert [w.private for w in a.world.workspaces] == [false, true, false]
+    send(mut a, .Pick { id: "home" })
+    for (id, has) in [("mine", true), ("ours", false)] {
+        for row in [row_id("ws-$id").child("open"), page_in(a, "things").child("inside").child("row-$id")] { assert place_of(a, row) is .Some(_); assert is_shown(a, row.child("face").child("private")) == has }
+    }
+    assert outline_of(a).contains("Mine, private") && outline_of(a).contains("Mine, Folder, private")
+}
+
+test "a model says which one it is, and an effort says that it is one" {
+    for (name, want) in [("Default (Opus 5.6)", "Opus 5.6"), ("Default (Claude Opus 5.6)", "Claude Opus 5.6"), ("Default (recommended)", "Claude Code"), ("Default", "Claude Code"), ("Opus 5.6", "Opus 5.6"), ("Defaulter 2", "Defaulter 2")] { assert picked_name(name, "Claude Code") == want }
+    let a = live_app()
+    no_secret(mut a)
+    send(mut a, .PickThread { id: "s1" })
+    let i = thread_at(a, "s1")
+    a.world.threads[i].model = ""
+    a.world.threads[i].effort = ""
+    for o in mut a.world.catalog { if o.driver == "claude-code" { o.default_model = ""; o.models.push(Model { id: "default", title: "Default (Opus 5.6)", efforts: ["low", "high"] }) } }
+    a.settle()
+    assert a.agent_label(a.world.threads[i]) == "Claude Code · Opus 5.6"
+    let words = outline_of(a)
+    assert words.contains("Opus 5.6") && words.contains("Effort") && !words.contains("Default")
+}
+
+test "nothing allows a command while some of its lines don't show" {
+    let a = far_app()
+    let i = thread_at(a, "s2")
+    assert a.hides("s2", "far")
+    let go = in_chat(a, ["foot", "approval-far", "go"])
+    for always in [false, true] {
+        send(mut a, .Approve { thread: "s2", request: "far", allow: true, always })
+        assert sent(a).is_empty() && chat_of(a, "s2").problem == SHOW_FIRST
+    }
+    provide { ui.WindowHost } { for (key, _, allow, _) in ANSWERS { if allow { host_press(mut a, go.child(key)) } } }
+    assert sent(a).is_empty() && a.world.threads[i].approvals.len() == 1
+}
+
+test "an account that was removed leaves nothing on screen" {
+    let a = live_app()
+    a.user_id = "u-andre"
+    send(mut a, .PickThread { id: "s3" })
+    let etag = "x"
+    let no = Answer { job: .Snapshot { since: "", active: .None, offset: 0, wait: 0, turn: 1 }, status: 401, text: "{\"ok\":false}", etag: "" }
+    // A server that is only away changes nothing.
+    assert take_snapshot(mut a, Answer { status: 502, ..no.clone() }, mut etag) && a.link == .Lost && !a.world.threads.is_empty()
+    assert take_snapshot(mut a, no, mut etag)
+    assert a.needs_token() && a.world.threads.is_empty() && a.world.things.is_empty() && a.chats.is_empty() && a.user_id.is_empty() && etag.is_empty()
+    let words = outline_of(a)
+    assert words.contains("You were signed out") && !words.contains("Offline")
+    // Signing in again is as after any other sign out.
+    assert a.took_token(200, "{}") && !a.needs_token() && !a.ended
+}
+
+test "a folder that was open stays open when something else in the Space is opened" {
+    let a = full_app()
+    send(mut a, .OpenThing { id: "t2-3" })
+    let rows = a.rail_rows().len()
+    send(mut a, .OpenThing { id: "t0-1" })
+    assert !a.is_folded("f1") && !a.is_folded("f2") && a.rail_rows().len() == rows
+    // Its arrow still closes it.
+    send(mut a, .Fold { id: "f1" })
+    assert a.is_folded("f1")
+    send(mut a, .OpenThing { id: "t0-2" })
+    assert a.is_folded("f1")
+}
+
+test "Ctrl+K and Enter go back to the item before this one" {
+    let a = live_app()
+    no_secret(mut a)
+    for id in ["s1", "s3", "s5"] { send(mut a, .PickThread { id: id.clone() }) }
+    let all = a.found("")
+    assert all[0].msg.opens("s3") && !all[1].msg.opens("s5")
+    send(mut a, .Search { on: true })
+    send(mut a, .Run { i: 0 })
+    assert a.areas[a.at].owner == "s3" && a.found("")[0].msg.opens("s5")
+    // It may be a Thing.
+    send(mut a, .OpenThing { id: "skill" })
+    send(mut a, .PickThread { id: "s1" })
+    assert a.found("")[0].msg.opens("skill")
+    // What is open is still found by its name.
+    assert a.found(a.world.threads[thread_at(a, "s1")].title)[0].msg.opens("s1")
+}
+
+test "a long match shows the words that were looked for" {
+    let w = Widths.guess()
+    let long = "one two three four five six seven eight nine ten eleven NEEDLE twelve thirteen fourteen fifteen sixteen seventeen"
+    let s = around(w, long, "needle", 200.0, 12.0)
+    let at = w.of(s[0..s.find("NEEDLE") ?? 0], 12.0, SANS)
+    assert s.starts_with("…") && at > 40.0 && at < 120.0
+    // At the end of a text all the room is used, and a short one stays whole.
+    let end = around(w, "$long needle-two", "needle-two", 200.0, 12.0)
+    assert w.of(end, 12.0, SANS) <= 200.0 && w.of(end, 12.0, SANS) > 120.0 && end.ends_with("needle-two")
+    assert around(w, "a needle", "needle", 200.0, 12.0) == "a needle" && around(w, long, "absent", 200.0, 12.0) == long
+}
+
+test "a new worktree is asked for with the first message, which names its branch" {
+    let a = live_app()
+    send(mut a, .NewThread { workspace: "one", driver: "" })
+    assert !sent(a).contains("\"prompt\"")
+    let cmds = ui.Cmds.new<Msg>()
+    a.set_worktree(a.areas[a.at].owner.clone(), true, mut cmds)
+    a.todo = []
+    let id = a.areas[a.at].owner.clone()
+    a.insert(.Draft { thread: id.clone() }, "Fix the login")
+    assert !sent(a).contains("Fix the login")
+    send(mut a, .Send { thread: id.clone() })
+    assert sent(a).contains("\"worktree\":true,\"prompt\":\"Fix the login\"")
+}

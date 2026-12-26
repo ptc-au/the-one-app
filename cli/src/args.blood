@@ -111,6 +111,8 @@ priv const DEVICE_DIR: str = "one-v2-device"
 /// The server's own folder, with the token of its owner.
 priv const SERVER_DIR: str = "one-v2"
 priv const OWNER_TOKEN: str = "owner.token"
+/// The files that only a server's data folder has, whatever that's called. Either opens everything on the server.
+priv const SERVER_FILES: [str; 2] = [OWNER_TOKEN, "server.key"]
 
 /// The folder in `ONE_DATA_DIR`, which keeps a device and its Shell apart from the usual ones.
 fn own_data_dir() -> Option<str> needs { std.sys.Env } { std.sys.Env.var_non_empty("ONE_DATA_DIR") }

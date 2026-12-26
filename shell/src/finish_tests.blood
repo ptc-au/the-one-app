@@ -484,10 +484,11 @@ test "the widgets' window says when it is offline or signed out" {
     for r in places(b, ids, draw_widgets) { assert r.w > 0.0 }
     // The same after it had worked.
     let c = live_app()
-    assert c.widgets_state() is .None && take_snapshot(mut c, answer, mut etag) && c.widgets_state() == .Some("Sign in to the One App") && !c.needs_token()
-    assert take_snapshot(mut c, Answer { status: 0, ..answer.clone() }, mut etag) && c.widgets_state() == .Some("Offline")
-    let _ = take_snapshot(mut c, Answer { status: 304, ..answer.clone() }, mut etag)
-    assert c.widgets_state() is .None && places(c, ids, draw_widgets)[0].w < 0.0
+    assert c.widgets_state() is .None && take_snapshot(mut c, answer, mut etag) && c.widgets_state() == .Some("Sign in to the One App") && c.world.widgets.is_empty()
+    let d = live_app()
+    assert take_snapshot(mut d, Answer { status: 0, ..answer.clone() }, mut etag) && d.widgets_state() == .Some("Offline")
+    let _ = take_snapshot(mut d, Answer { status: 304, ..answer.clone() }, mut etag)
+    assert d.widgets_state() is .None && places(d, ids, draw_widgets)[0].w < 0.0
 }
 
 test "the server on the sign-in screen can be another one" {

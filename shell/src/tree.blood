@@ -1,14 +1,15 @@
 /// The folders of the sidebar: which are open, how much is in a closed one, what a filter leaves, and where a dragged row lands.
 namespace one.shell
 
-/// Folders are closed until someone opens them. The way to what is on screen is open too, for as long as that is there.
+/// Folders are closed until someone opens them, or what is on screen is in them.
 pub fn App.is_folded(a: App, id: str) -> bool { !a.unfolded.contains(id) && !a.way.contains(id) }
 
-/// Opens the way to what is on screen, and closes the one that was open for the item before. The rows of a folder that is itself on
-/// screen stay as they were.
+/// Opens the way to what is on screen. The one to the item before stays open in the same Space, so that no row moves under the
+/// pointer. The rows of a folder that is itself on screen stay as they were.
 fn App.follow_way(mut a: App) {
     if a.at >= a.areas.len() { return }
     let here = a.areas[a.at].owner.clone()
+    for id in a.way.clone() { if a.shows(id, a.space) && !a.unfolded.contains(id) { a.unfolded.push(id.clone()) } }
     a.way = [x.id.clone() for x in a.world.workspaces if x.id != here && !a.is_space(x) && a.world.inside(a.workspace, x.id)]
 }
 /// Opens every folder above a workspace, and that one too.

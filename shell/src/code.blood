@@ -60,6 +60,7 @@ pub fn App.follow_repos(mut a: App, now: u64) {
 /// Something came back about a checkout.
 pub fn App.repo_said(mut a: App, move said: RepoSaid) {
     if said.what is .Files && said.problem.is_empty() { for x in mut a.listings { if x.repo == said.repo { x.paths = said.paths.clone() } } }
+    if said.what is .Skills { for x in mut a.listings { if x.repo == said.repo { x.slashes = said.slashes.clone() } }; return }
     let .Some(n) = a.repo_ix(said.repo) else { return }
     let RepoSaid { what, problem, branch, branches, files, paths, text, missing, committed, ahead, behind, is_worktree, remotes, commits, is_alone, has_upstream, remote_url, default_branch, base, .. } = move said
     // What went wrong was about the branch it was on.
@@ -186,6 +187,7 @@ pub fn App.repo_said(mut a: App, move said: RepoSaid) {
             if committed { a.repos[n].message = "" }
             a.repos[n].asked_at = 0
         }
+        .Skills => ()
     }
 }
 
@@ -631,8 +633,9 @@ pub fn App.code_places(a: App, d: Repo, room: f32) -> Vec<(u64, u64)> {
 const BRANCH_W: f32 = 32.0
 /// What the branch, Pull and Push need beside the ways to look at a checkout.
 const BUTTONS_W: f32 = 150.0
-/// The button for the ways to look at a checkout that have no room, with the space before it.
-const MORE_W: f32 = 22.0
+/// The button for the ways to look at a checkout that have no room, and the space that keeps the last word off it.
+const MORE_W: f32 = 20.0
+const MORE_GAP: f32 = 8.0
 /// What the words have on both sides then.
 const NARROW_PAD: f32 = 12.0
 /// The button that fetches, with the space before it.
@@ -649,7 +652,7 @@ fn code_head(a: App, mut v: ui.View<Msg>, d: Repo, room: f32) {
         let cut = left < BUTTONS_W
         let hides = false
         if cut {
-            left += all.len().to_f32() * (WAY_PAD - NARROW_PAD) - MORE_W
+            left += all.len().to_f32() * (WAY_PAD - NARROW_PAD) - MORE_W - MORE_GAP - 2.0
             let need = (if d.branch.is_empty() { 0.0 } else { BRANCH_W }) + (if d.behind > 0 { button_w(mut v, "Pull") + 8.0 } else { 0.0 })
             while all.len() > 1 && (all.len() > 3 || left <= need) {
                 let (word, _, on) = all.pop() ?? break
@@ -659,8 +662,9 @@ fn code_head(a: App, mut v: ui.View<Msg>, d: Repo, room: f32) {
         }
         if cut { v.row("ways", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .Center }) { mut v =>
             ways(mut v, "way", all, NARROW_PAD)
+            v.spacer("more-gap", px(MORE_GAP - 2.0), px(1.0))
             let menu = Menu { kind: .Views, group: a.areas[a.at].focused, about: d.dir.clone() }
-            icon_button(mut v, a, "more", "caret-down", "More views", hides || (a.menu is .Some(m) && m.kind == .Views && m.about == d.dir), .OpenHere { menu }, MORE_W - 2.0, 12.0)
+            icon_button(mut v, a, "more", "caret-down", "More views", hides || (a.menu is .Some(m) && m.kind == .Views && m.about == d.dir), .OpenHere { menu }, MORE_W, 12.0)
         } } else { ways(mut v, "way", all) }
         // What waits to be sent off or brought in matters more than the whole name of the branch, but its button always has room.
         if !d.branch.is_empty() { left -= BRANCH_W }

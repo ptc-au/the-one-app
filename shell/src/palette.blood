@@ -29,7 +29,7 @@ pub fn Found.group(x: Found) -> str {
 const ARCHIVED: str = "Archived"
 /// The rows by group. The group with the best match is first, and inside of a group nothing moves.
 fn grouped(all: Vec<Found>, few: bool) -> Vec<Found> {
-    let order: Vec<str> = if few { ["Threads", "Things", "Actions"] } else { [] }
+    let order: Vec<str> = if !few { [] } else if !all.is_empty() && all[0].group() == "Things" { ["Things", "Threads", "Actions"] } else { ["Threads", "Things", "Actions"] }
     for x in all { let g = x.group(); if g != ARCHIVED && !order.contains(g) { order.push(g) } }
     // What was put away comes after everything else, however well it fits.
     order.push(ARCHIVED.clone())
@@ -167,7 +167,7 @@ pub fn App.found(a: App, query: str) -> Vec<Found> {
     while want > 0 { for i in 0..all.len() { if scores[i] == want { out.push(all[i].clone()) } }; want -= 1 }
     // Then what has the words inside it, once each and only when it isn't there by its name.
     // Core knows every message, and what is here may be newer or, without a Core, all there is.
-    if query.trim().is_empty() { return grouped(out, true) }
+    if query.trim().is_empty() { return grouped(a.last_first(move out), true) }
     let inside: Vec<Match> = if !query.trim().is_empty() && query.trim() == a.matched { a.matches.clone() } else { [] }
     if !query.trim().is_empty() { for m in if query.trim() == a.inside_for { a.inside.clone() } else { a.look_inside(query) } { inside.push(m.clone()) } }
     for m in inside {
@@ -179,6 +179,50 @@ pub fn App.found(a: App, query: str) -> Vec<Found> {
         }
     }
     grouped(out, false)
+}
+
+/// Before anything is typed, Enter goes to the item that was used before the one on screen, which itself comes last.
+fn App.last_first(a: App, move all: Vec<Found>) -> Vec<Found> {
+    let here = a.areas[a.at].owner.clone()
+    let out = [x.clone() for x in all if !x.msg.opens(here)]
+    for x in all { if x.msg.opens(here) { out.push(x.clone()) } }
+    for n in 0..a.trail.len() {
+        let id = a.trail[a.trail.len() - 1 - n].clone()
+        if id == here { continue }
+        let .Some(i) = out.find_index({ x => x.msg.opens(id) }) else { continue }
+        let sorted: Vec<Found> = [out[i].clone()]
+        for x in out { if !x.msg.opens(id) { sorted.push(x.clone()) } }
+        return sorted
+    }
+    out
+}
+
+/// The part of a found text with what was looked for in the middle, when all of it has no room.
+pub fn around(widths: Widths, s: str, query: str, room: f32, size: f32) -> str {
+    if widths.of(s, size, SANS) <= room { return s.clone() }
+    let (low, want) = (lower(s), lower(query.trim()))
+    if want.is_empty() { return s.clone() }
+    let words = want.split_whitespace()
+    let len = want.len()
+    let at = low.find(want) ?? s.len()
+    if at == s.len() { for w in words { if low.contains(w) { at = low.find(w) ?? 0; len = w.len(); break } } }
+    if at == s.len() { return s.clone() }
+    let rest = widths.of(s[at..s.len()], size, SANS)
+    let half = (room - widths.of(s[at..std.num.min(at + len, s.len())], size, SANS)) / 2.0
+    // Near the end of the text, what it leaves free goes to what is before.
+    let lead = std.num.max(half, room - rest) - widths.of("…", size, SANS) - 2.0
+    let from = at
+    while from > 0 {
+        let to = s.floor_char_boundary(from - 1)
+        lead -= widths.of(s[to..from], size, SANS)
+        if lead < 0.0 { break }
+        from = to
+    }
+    if from == 0 { return s.clone() }
+    // It starts with a whole word when there is one before the match.
+    let gap = s[from..at].find(" ") ?? at
+    if gap < at - from { from += gap + 1 }
+    "…${s[from..s.len()]}"
 }
 
 /// Where the words of a search are in the threads as they are here: what was said, what was done, what waits, and what is asked
@@ -430,7 +474,7 @@ pub fn draw_palette(a: App, mut v: ui.View<Msg>, p: Palette) {
                             let room = w - 6.0 - right - 20.0 - 11.0 * 2.0 - MARK_W - end - (if x.note.is_empty() { 0.0 } else { 11.0 }) - 2.0
                             let name = std.num.min(text_w(mut v, x.title), if x.note.is_empty() { room } else { room * 0.7 })
                             line(mut v, "t", x.title, name)
-                            if !x.note.is_empty() { line(mut v, "n", bare(x.note), room - name, T2, 12.0) }
+                            if !x.note.is_empty() { line(mut v, "n", around(a.widths, bare(x.note), p.query, room - name, 12.0), room - name, T2, 12.0) }
                             v.space()
                             if !x.keys.is_empty() { line(mut v, "k", x.keys, end - 11.0, T2, 11.5) }
                         }

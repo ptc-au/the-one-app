@@ -333,7 +333,8 @@ pub fn Core.role_to_add(mut c: Core, type_id: str, into: str) -> one.core.world.
 }
 
 /// Makes a Thing or workspace, for a caller with the `role_to_add` in the workspace it goes in. Any person can make a
-/// plain workspace at the top. Whoever makes a workspace is its admin.
+/// plain workspace at the top. Whoever makes a Space, a thread or a private Folder is its admin. In any other Folder they have
+/// the role that they have around it, so they lose that together with the rest.
 pub fn Core.create(mut c: Core, caller: one.core.world.Caller, new: NewNode) -> Node needs { Base } fails { Fault } {
     let title = clean_name(new.title)?
     if new.type_id == one.core.store.DEVICE { fail bad_request("run `one device` on a computer to add it") }
@@ -365,7 +366,8 @@ pub fn Core.create(mut c: Core, caller: one.core.world.Caller, new: NewNode) -> 
             let w = c.store.create_workspace(one.core.store.NewWorkspace {
                 parent_id: new.parent_id.clone(), name: title.clone(), kind: new.type_id.clone(), leaf: new.leaf, is_private: new.is_private, pinned, favorite,
             })?
-            if by != "" { c.store.set_role(.Workspace, w.id, one.core.store.Party.user(by), "admin")? }
+            let inherits = new.parent_id.is_some() && new.type_id == PLAIN_WORKSPACE && !new.is_private
+            if by != "" && !inherits { c.store.set_role(.Workspace, w.id, one.core.store.Party.user(by), "admin")? }
             if new.type_id != PLAIN_WORKSPACE {
                 let t = c.store.create_thing(one.core.store.NewThing {
                     workspace_id: w.id.clone(), thing_type: new.type_id.clone(), name: title.clone(),
@@ -533,6 +535,10 @@ pub fn Core.move_to(mut c: Core, caller: one.core.world.Caller, id: str, to: str
     } catch { e => fail store_fault(e) }
     c.audit(caller, "thing.move", id)?
     c.announce(caller, "thing.updated", id, n.type_id, ["parent"])
+    if n.type_id == one.core.store.DEVICE && c.known_device(id)? is .Some(d) && d.status == "active" {
+        c.adopt_starters(d)
+        c.send_waiting()?
+    }
 }
 
 /// Moves a Thing or workspace to the archive, where it can be restored from. A workspace stays while an agent is at
@@ -583,7 +589,11 @@ pub fn Core.restore(mut c: Core, caller: one.core.world.Caller, id: str) needs {
             .Ok(t) => (t.thing_type.clone(), Option.Some(t.workspace_id.clone()), t.archived_at, false),
             .Err(_) => { let w = c.store.get_workspace(id)?; (w.kind.clone(), w.parent_id.clone(), w.archived_at, true) },
         }
-        let needed = c.role_to_restore(type_id, is_workspace)
+        let is_own_thread = is_workspace && c.runs_agents(type_id) && match caller {
+            .User { user_id } => c.store.made_by(id)? == user_id,
+            _ => false,
+        }
+        let needed = if is_own_thread { one.core.world.Role.Member } else { c.role_to_restore(type_id, is_workspace) }
         if role < needed { fail forbidden("this needs the ${needed.name()} role on it") }
         if parent is .Some(p) && c.role_on_node(caller, p)? < c.role_to_add(type_id, p)? { fail forbidden("you can't add things any more to the workspace it was in") }
         if parent is .Some(p) && c.store.is_archived(p)? { fail conflict("the workspace it was in is in the archive too: restore that first") }

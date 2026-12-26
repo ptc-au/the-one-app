@@ -59,6 +59,45 @@ test "search finds names, settings, files and messages, and only what the caller
     }
 }
 
+test "search finds words that are apart, and what an agent only thought comes last" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let ptc = workspace_named(owner, "ptc")
+                let mac = start_device(owner, "Mac")?
+                let folder = make(owner, ptc, "folder", "Papers", "")
+                for (name, said) in [("handbook.md", "All about the zebracode"), ("both.md", "The handbook\nof zebracode"), ("one.md", "Only zebracode")] { assert !upload(owner, folder, name, said).is_empty() }
+                for (title, frames) in [
+                    ("Thinker", [(one.core.device_link.TranscriptRole.User, "Go"), (.System, "?zebracode handbook")]),
+                    ("Apart", [(one.core.device_link.TranscriptRole.User, "Where is the zebracode?"), (.Assistant, "In the handbook")]),
+                    ("Zebracode talk", [(one.core.device_link.TranscriptRole.User, "Hi"), (.Assistant, "Read the handbook")]),
+                    ("Half", [(one.core.device_link.TranscriptRole.User, "zebracode"), (.Assistant, "zebracode")]),
+                ] {
+                    let chat = id_of(act(owner, "thread.new", ptc, "\"title\":${quoted(title)}").json)
+                    let chain = one.core.device_link.TranscriptChain.new(chat, mac.id)
+                    add_frames(owner, mac.key, mut chain, [(role, if said.starts_with("?") { "{\"type\":\"thinking\",\"text\":${quoted(after(said, "?"))},\"at\":1}" } else { "{\"text\":${quoted(said)},\"at\":1}" }) for (role, said) in frames])
+                }
+                let hits = found_in(owner, "zebracode%20%20Handbook")
+                assert hits.len() == 5 && hits[4] == "message Thinker in ptc"
+                for hit in ["thing handbook.md in Papers", "thing both.md in Papers", "message Apart in ptc", "message Zebracode talk in ptc"] { assert hits.contains(hit) }
+                assert found_in(owner, "zebracode%20giraffe").is_empty() && found_in(owner, "talk%20zebracode") == ["thread Zebracode talk in ptc"]
+            }
+        }
+    }
+}
+
+test "a thread is named after the first line that says something, up to a whole word" {
+    assert title_from("\n\n  ## **Fix** the `login`  page\nmore") == "Fix the login page"
+    assert title_from("```blood\nlet x = 1\n```") == "let x = 1" && title_from("---\n> - [ ] Buy milk") == "Buy milk"
+    assert title_from("Please look at the signup flow, the settings, and the billing page") == "Please look at the signup flow, the settings…"
+    assert title_from("a".repeat(60)) == "${"a".repeat(47)}…" && title_from(" \n# \n") == "" && title_from("#42 is broken") == "#42 is broken"
+}
+
 test "search finds all that people see in a thread: what agents asked, what tools did, and the secrets they want" {
     provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
@@ -527,6 +566,8 @@ test "a worktree is named after what the thread is about" {
             let unnamed = "New thread"
             assert c.worktree_name("Fix login", "Something else", "/code/app") == "fix-login"
             assert c.worktree_name(unnamed, "Why does the sign-in page flash white on Safari?", "/code/app") == "why-does-the-sign-in-page-flash"
+            assert c.worktree_name("", "\n## **Fix** the `login` page/now..", "/code/demo") == "fix-the-login-page-now"
+            assert c.worktree_name("修复", "Fix it", "/code/demo") == "fix-it"
             assert c.worktree_name(unnamed, "", "/code/The One App/") == "the-one-app" && c.worktree_name("", "修复登录", "C:\\code\\shop") == "shop"
             assert c.worktree_name("", "a".repeat(50), "/x") == "a".repeat(32) && c.worktree_name("", "", "/") == "thread"
         })

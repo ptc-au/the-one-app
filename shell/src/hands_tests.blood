@@ -425,7 +425,7 @@ test "a thread goes back to a message once the person is sure" {
     assert !a.message_rows("s1", said).any({ c => c.label == "Rewind to here" })
     a.todo = []
     send(mut a, .Rewind { thread: "s1", message: "m3" })
-    assert a.question is .Some(q) && q.title == "Rewind thread here?" && q.body == "Later messages will be removed." && sent(a).is_empty()
+    assert a.question is .Some(q) && q.title == "Rewind thread here?" && q.body.starts_with("Later messages will be removed.") && sent(a).is_empty()
     send(mut a, .Confirm)
     assert core_jobs(a) == [("thread.rewind", "s1")] && sent(a).contains("\"keep_count\":3")
     a.answered("thread.rewind", "s1", "The device is offline", "")

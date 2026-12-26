@@ -1335,15 +1335,15 @@ test "a shared window only minimizes once every tab in it is asleep" {
         a.active_ms = 1000
         let b = a_tab("B")
         b.window_id = 303
-        b.active_ms = 6000
+        b.active_ms = 1000 + BG_SLEEP_MS
         e.tabs = [a, b]
         let none: Vec<str> = []
-        // At 6000, A sleeps (focus off) but window 303 stays un-minimized because B is awake.
-        e.now_ms = 6000
+        // At 1000 + BG_SLEEP_MS, A sleeps (focus off) but window 303 stays un-minimized because B is awake.
+        e.now_ms = 1000 + BG_SLEEP_MS
         e.sleep_idle(none)?
         assert e.tabs[0].asleep && !e.tabs[0].minimized && !e.tabs[1].asleep && !e.tabs[1].minimized
-        // At 6000 + UNSEEN_MS, B also sleeps, and now window 303 minimizes for both.
-        e.now_ms = 6000 + UNSEEN_MS
+        // At 1000 + BG_SLEEP_MS + UNSEEN_MS, B also sleeps, and now window 303 minimizes for both.
+        e.now_ms = 1000 + BG_SLEEP_MS + UNSEEN_MS
         e.sleep_idle(none)?
         assert e.tabs[0].asleep && e.tabs[0].minimized && e.tabs[1].asleep && e.tabs[1].minimized
         // Waking B un-minimizes window 303 for both, while A stays focus-asleep until touched.

@@ -353,7 +353,11 @@ fn App.discard_thread(mut a: App, id: str) {
 fn App.ask_fresh(mut a: App) {
     let .Some(f) = a.fresh.clone() else { return }
     let more = ""
-    if f.worktree { more.push(",\"worktree\":true") }
+    if f.worktree {
+        more.push(",\"worktree\":true")
+        // Core names the branch after what the first message says.
+        if a.chat_ix(f.id) is .Some(c) && !a.chats[c].sending.is_empty() { more.push(",\"prompt\":${quoted(a.chats[c].sending)}") }
+    }
     for (key, value) in [("model", f.model.clone()), ("effort", f.effort.clone()), ("mode", f.mode.clone()), ("cwd", f.cwd.clone())] { if !value.is_empty() { more.push(",\"$key\":${quoted(value)}") } }
     a.core("thread.new", f.workspace, ",\"driver\":${quoted(f.driver)},\"title\":${quoted(f.title)}$more")
     a.asked = .Some(move f)
@@ -1166,9 +1170,18 @@ pub fn App.agent_label(a: App, s: Thread) -> str {
     if model == driver_label(s.driver) && a.offer(s) is .Some(o) {
         if !o.default_model.is_empty() { model = match o.model(o.default_model) { .Some(m) => m.label(), .None => model_words(o.default_model) } } else { for m in o.models { if m.id == "default" && m.is_named() && lower(m.title) != "default" { model = m.title.clone() } } }
     }
+    model = picked_name(model, driver_label(s.driver))
     // Its name already says that it is Claude.
     if s.driver == "claude-code" && model.starts_with("Claude ") && model != driver_label(s.driver) { model = model["Claude ".len()..model.len()].clone() }
     if model == driver_label(s.driver) { model } else { "${driver_label(s.driver)} · $model" }
+}
+
+/// The model that a name such as "Default (Opus 5.6)" stands for, or `else_` when it doesn't say which one that is.
+pub fn picked_name(name: str, else_: str) -> str {
+    if !lower(name).starts_with("default") { return name.clone() }
+    let from = name.find("(") ?? return if lower(name.trim()) == "default" { else_.clone() } else { name.clone() }
+    let inner = name[from + 1..name.len()].trim().trim_matches(")").trim()
+    if inner.is_empty() || lower(inner) == "recommended" { else_.clone() } else { inner }
 }
 
 /// The efforts the thread's model has.

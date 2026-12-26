@@ -9,7 +9,7 @@ const RECHECK_MS: u64 = 5_000
 /// Nobody looks at a tab that wasn't asked for a picture for this long.
 const UNSEEN_MS: u64 = 10_000
 /// A background tab unviewed while another tab is active sleeps after this long.
-const BG_SLEEP_MS: u64 = 5_000
+const BG_SLEEP_MS: u64 = 8_000
 /// The smallest that Chrome draws at next to no cost.
 const CAST: str = "{\"format\":\"jpeg\",\"quality\":1,\"maxWidth\":16,\"maxHeight\":16}"
 

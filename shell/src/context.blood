@@ -32,6 +32,17 @@ fn enrolled_id(dir: str) -> str needs { std.sys.Fs } {
     try { text_at(std.json.Value.parse(std.sys.Fs.read_text("$dir/device.json")?)?, "device_id") } catch { _ => "" }
 }
 
+/// What Core and `one device` show of the keys of this computer, to tell it from others. Nothing without keys.
+fn key_print(dir: str) -> str needs { std.sys.Fs, one.core.crypto.Sodium } {
+    try {
+        let v = std.json.Value.parse(std.sys.Fs.read_text("$dir/keys.json")?)?
+        if text_at(v, "sign_public").is_empty() { return "" }
+        one.core.crypto.init()?
+        let hash = one.core.crypto.sha256_or_blake2b_hex(std.bytes.of_str("${text_at(v, "sign_public")}${text_at(v, "box_public")}"))
+        std.text.join([hash[i * 4..i * 4 + 4].clone() for i in 0..8u64], " ")
+    } catch { _ => "" }
+}
+
 /// Signs what a unit holds and sends it to Core. The unit then has the signed file, with the same text in it.
 pub fn App.sign_thing(mut a: App, thing: str, dir: str) needs { std.sys.Fs, one.core.crypto.Sodium } {
     let .Some(u) = a.unit_ix(thing) else { return }

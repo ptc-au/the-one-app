@@ -161,6 +161,7 @@ pub fn App.took_token(mut a: App, status: u64, text: str) -> bool {
     a.has_token = true
     a.picking_server = false
     a.signed_out = false
+    a.ended = false
     a.refused = false
     a.why = ""
     true
@@ -207,7 +208,7 @@ fn sign_in(a: App, mut v: ui.View<Msg>) {
     v.col("sign-in", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
         v.col("form", ui.Box { w: px(w), h: .Hug, gap: 10.0 }) { mut v =>
             if a.joining is .Some(j) { join_form(a, mut v, j, w); return }
-            say(mut v, "t", if a.picking_server { "Change server" } else if a.signed_out { "Signed out" } else { "Sign in to the One App" }, T1, 15.0, SANS_SEMIBOLD)
+            say(mut v, "t", if a.picking_server { "Change server" } else if a.ended { "You were signed out" } else if a.signed_out { "Signed out" } else { "Sign in to the One App" }, T1, 15.0, SANS_SEMIBOLD)
             prose(mut v, "hint", "Paste an invite link, a sign-in link or your sign-in token.", w, 13.0, SANS, T2)
             secret_box(mut v, "token", "Link or token", "Link or token", a.token, w, a.keys == token_field(), .Token, FILL)
             if !a.token_problem.is_empty() { prose(mut v, "problem", a.token_problem, w, 13.0, SANS, BAD) }

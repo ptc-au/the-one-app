@@ -849,6 +849,8 @@ pub struct App {
     /// Whether the Shell signs its requests, and whether the person signed out.
     has_token: bool = false
     signed_out: bool = false
+    /// Core ended the session, and not the person.
+    ended: bool = false
     /// Core wants to know who this is. `token` is what is typed for that, and `token_busy` is while Core looks at it.
     refused: bool = false
     token: Edit = Edit {}
@@ -886,6 +888,8 @@ pub struct App {
     /// What this computer is called, and the id it has as a device, when it is one.
     host: str = ""
     here: str = ""
+    /// The fingerprint of the key that `one device` keeps on this computer, and the item that was open when it was started from here.
+    here_print: str = "", back_to: str = ""
     share_name: str = ""
     share_role: str = SHARE_AS
     share_problem: str = ""
@@ -999,10 +1003,28 @@ pub fn App.is_machine(a: App, thing: str) -> bool { a.world.thing_ix(thing) is .
 
 /// Shows the computer that was just connected, in place of how to connect one.
 fn App.follow_computers(mut a: App) {
+    a.follow_own()
     if !a.connecting { return }
     // One that was here before is only back online.
-    if a.starting_at > 0 && !a.start_waits && a.world.devices.any({ d => d.online && a.is_here(d) }) { a.starting_at = 0; a.connecting = false; a.say_done("This computer is connected") }
-    for t in a.world.things { if t.machine is .Some(m) && m.is_owner && !a.computers.contains(t.id) { let id = t.id.clone(); a.connecting = false; a.enter(id); return } }
+    if a.starting_at > 0 && !a.start_waits && a.world.devices.any({ d => d.online && a.is_here(d) }) { a.starting_at = 0; a.connecting = false; a.back_to = ""; a.say_done("This computer is connected") }
+    for t in a.world.things { if t.machine is .Some(m) && m.is_owner && !a.computers.contains(t.id) { let id = t.id.clone(); if a.has_this_key(m) { a.starting_at = 0 }; a.connecting = false; a.enter(id); return } }
+}
+/// Whether a computer has the key that is kept on this one, so that nobody has to compare its fingerprint.
+pub fn App.has_this_key(a: App, m: Machine) -> bool { !a.here_print.is_empty() && lower(m.fingerprint) == lower(a.here_print) }
+/// Goes back to what was open before this computer was started from here, once it was let in.
+fn App.follow_own(mut a: App) {
+    if a.back_to.is_empty() { return }
+    for t in a.world.things {
+        let .Some(m) = t.machine else { continue }
+        // One that is let in but not there yet only counts on its own page, where it was just approved.
+        if !a.has_this_key(m) || m.status != "active" || !(m.online || a.areas[a.at].owner == t.id) { continue }
+        let back = std.mem.take(mut a.back_to)
+        a.starting_at = 0
+        a.connecting = false
+        if a.areas[a.at].owner == t.id && a.is_item(back) { a.enter(back) }
+        a.say_done("This computer is connected")
+        return
+    }
 }
 
 /// Puts an item in another Space or folder. Core has the last word, and the next snapshot shows it there.
@@ -1137,7 +1159,9 @@ pub fn App.tend(mut a: App) {
         if asking != c.asking { c.to_secret = !asking.is_empty() && c.draft.text.trim().is_empty() && c.files.is_empty() }
         if asking.is_empty() && c.problem == SECRET_FIRST { c.problem = "" }
         c.asking = asking
-        if card != c.card { c.card = card; c.card_at = a.now }
+        // The next question of the same card only comes up because the person answered the one before it, so it doesn't wait.
+        let goes_on = card.contains("#") && c.card.contains("#") && card.split("#")[0] == c.card.split("#")[0]
+        if card != c.card { c.card = card; if !goes_on { c.card_at = a.now } }
     }
     // The button it names went away with the turn.
     if a.tip == STOP_TIP && !(a.areas[a.at].current() is .Some(view) && view is .Chat { thread } && a.world.thread_ix(thread) is .Some(i) && a.can_stop(a.world.threads[i])) { a.tip = ""; a.tip_on = false }
@@ -1753,7 +1777,8 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.web[i].loading = true
             a.todo.push(.WebOpen { key })
         }
-        .AddressOn { key } => if a.web_ix(key) is .Some(i) { a.web[i].address = display_url(a.web[i].url); a.web[i].typing = true; if a.box_id() is .Some(id) { a.todo.push(.SelectAll { id }) } }
+        // The field may only be drawn with the next frame. `keys_moved` marks its text once it has the keyboard.
+        .AddressOn { key } => if a.web_ix(key) is .Some(i) { if !a.web[i].typing { a.web[i].address = display_url(a.web[i].url); a.web[i].typing = true }; a.wants_keys = true; if a.box_id() is .Some(id) { a.todo.push(.SelectAll { id }) } }
         .FindText { key, text } => if a.web_ix(key) is .Some(i) { a.web[i].find = .Some(move text); a.web[i].matches = .None; a.todo.push(.WebFind { key, back: false, next: false }) }
         .FindStep { key, back } => a.todo.push(.WebFind { key, back, next: !back })
         .FindOff { key } => if a.web_ix(key) is .Some(i) { a.web[i].find = .Some(""); a.todo.push(.WebFind { key, back: false, next: false }); a.web[i].find = .None; a.focus_box(mut cmds) }
@@ -1768,7 +1793,7 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .DialogText { key, text } => if a.web_ix(key) is .Some(i) && a.web[i].dialog is .Some(d) { a.web[i].dialog = .Some(PageDialog { text: move text, ..d.clone() }) }
         .BrowserHere => { a.menu = .None; let key = a.make_web("", "New Tab", ""); a.own(.Web { key }); a.wants_keys = true }
-        .AddressHere => if a.areas[a.at].current() is .Some(view) && view is .Web { key } { a.take(.AddressOn { key }, mut cmds); a.wants_keys = true }
+        .AddressHere => if a.areas[a.at].current() is .Some(view) && view is .Web { key } { a.take(.AddressOn { key }, mut cmds) }
         .FindHere => {
             a.hold_find()
             let .Some(view) = a.areas[a.at].current() else { return }
@@ -2403,7 +2428,9 @@ pub fn App.keys_moved(mut a: App, id: ui.Id) {
             let foot = shown.child("chat").child("foot")
             if id == foot.child("ask").child("field") || id == foot.child("composer").child("say") { a.chats[c].to_secret = false }
         }
-        if view is .Web { key } && a.web_ix(key) is .Some(i) && a.web[i].typing && a.address_id(group) is .Some(field) && field == was && !a.web[i].url.is_empty() {
+        // An address that gets the keyboard is there to be typed over, as in any browser.
+        if view is .Web { key } && a.web_ix(key) is .Some(i) && a.web[i].typing && id != was && a.address_id(group) == .Some(id) && !a.web[i].address.is_empty() { a.todo.push(.SelectAll { id }) }
+        if view is .Web { key } && a.web_ix(key) is .Some(i) && a.web[i].typing && a.address_id(group) is .Some(field) && field == was && id != was && !a.web[i].url.is_empty() {
             a.web[i].typing = false
             a.web[i].address = display_url(a.web[i].url)
         }

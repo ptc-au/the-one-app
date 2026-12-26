@@ -14,11 +14,6 @@ priv fn new_space(token: str, parent: str, name: str, is_private: bool) -> str n
     id_of(act(token, "workspace.new", parent, "\"name\":${quoted(name)},\"private\":${is_private}").json)
 }
 
-priv fn enroll_in(token: str, name: str, workspace: str) -> Reply needs { http.App, one.core.crypto.Sodium } {
-    let (key, box_key) = (one.core.crypto.sign_keypair(), one.core.crypto.box_keypair())
-    post("/api/devices/enroll", token, "{\"name\":${quoted(name)},\"workspace\":${quoted(workspace)},\"os\":\"linux\",\"sign_key\":${quoted(key.public_hex())},\"box_key\":${quoted(box_key.public_hex())}}")
-}
-
 priv fn status_seen(token: str, id: str) -> str needs { http.App } { text_or(device_thing(token, id), "status", "") }
 
 /// Its status in the list of devices, which has the revoked ones too.
@@ -33,7 +28,7 @@ priv fn link_to(token: str, from: str, to: str) -> u16 needs { http.App } {
     post("/api/rpc", token, "{\"tool\":\"thing_connect\",\"input\":{\"from\":${quoted(from)},\"to\":${quoted(to)},\"as\":\"runs on\"}}").status
 }
 
-test "a device that enrolls gets a pending Thing in its person's root workspace" {
+test "a device that enrolls gets a pending Thing in its person's own private workspace" {
     provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
         let tmp = std.r#test.TempDir.with_prefix("one-server")?
         defer std.r#test.TempDir.close_quiet(move tmp)
@@ -42,7 +37,7 @@ test "a device that enrolls gets a pending Thing in its person's root workspace"
         let owner = owner_token(tmp.path())?
         provide { Services(move app.core.share()) } {
             provide { Routes(move app.core.share()) } {
-                let (home, ptc) = (workspace_named(owner, "Home"), workspace_named(owner, "ptc"))
+                let (home, ptc) = (workspace_named(owner, "Kim"), workspace_named(owner, "ptc"))
                 let mac = enroll_test_device(owner, "Mac", one.core.crypto.sign_keypair())
                 let t = device_thing(owner, mac)
                 assert ["${key}=${text_or(t, key, "")}" for key in ["type", "name", "workspace", "device_id", "os", "status", "role"]] == ["type=device", "name=Mac", "workspace=${home}", "device_id=${mac}", "os=linux", "status=pending", "role=admin"]
@@ -51,23 +46,13 @@ test "a device that enrolls gets a pending Thing in its person's root workspace"
                 let listed = find(snap(owner), "devices", "id", mac)
                 assert text_at(listed, "workspace") == .Some(home.clone()) && text_at(listed, "fingerprint") == text_at(t, "fingerprint") && text_or(t, "fingerprint", "").len() > 30
 
-                // It can ask for another workspace, where its person may add Things.
-                let sam = join(owner, ptc, "member", "sam@example.com")
-                let viewer = join(owner, ptc, "viewer", "lee@example.com")
-                let box = id_of(enroll_in(owner, "Box", ptc).json)
-                assert text_at(device_thing(owner, box), "workspace") == .Some(ptc.clone())
-                assert enroll_in(sam, "X", home).status == 404
-                assert enroll_in(viewer, "X", ptc).status == 403
-                assert !app.with_core(|mut c: Core| -> bool { c.store.list_things_of_type("device")?.any({ x => x.name == "X" }) })?
-
-                // The one of someone else goes in the workspace they are in. Whoever is there sees it, but not whose folders it opens.
-                let sams = enroll_test_device(sam, "Sam's", one.core.crypto.sign_keypair())
-                assert text_at(device_thing(sam, sams), "workspace") == .Some(ptc.clone()) && bool_at(device_thing(owner, sams), "is_owner") == .Some(false)
-                // Someone who may only look around there has theirs in their own workspace.
-                let lees = enroll_test_device(viewer, "Lee's", one.core.crypto.sign_keypair())
-                let own = workspace_named(viewer, "Home")
-                assert own != home && text_at(device_thing(viewer, lees), "workspace") == .Some(own.clone())
-                assert act(owner, "grant.approve", lees, "").status == 200 && status_kept(viewer, lees) == "active"
+                // Everyone's goes in their own, whatever they may do in the workspaces they share. The owner approves it without seeing its Thing.
+                for (role, name) in [("member", "sam"), ("admin", "ada"), ("viewer", "lee")] {
+                    let token = join(owner, ptc, role, "${name}@example.com")
+                    let id = enroll_test_device(token, "${name}'s", one.core.crypto.sign_keypair())
+                    assert text_at(device_thing(token, id), "workspace") == .Some(workspace_named(token, "Home")) && id_of(device_thing(owner, id)) == ""
+                    assert act(owner, "grant.approve", id, "").status == 200 && status_kept(token, id) == "active"
+                }
             }
         }
     }
@@ -87,6 +72,7 @@ test "only the network's owner makes a device active, and nothing saved in its T
                 let lee = join(owner, ptc, "admin", "lee@example.com")
                 let key = one.core.crypto.sign_keypair()
                 let laptop = enroll_test_device(sam, "Laptop", key)
+                assert move_to(sam, laptop, ptc) == 200
                 let forged = "status = \"active\"\npub_sign_key = \"00\"\n"
                 for token in [owner.clone(), sam.clone(), lee.clone()] {
                     assert act(token, "thing.save", laptop, "\"toml\":${quoted(forged)}").status == 403
@@ -140,14 +126,14 @@ test "a device that's moved is there for its workspace and the ones below, and o
                 assert act(owner, "share.set", closed, "\"name\":\"sam@example.com\",\"role\":\"admin\"").status == 200
                 assert move_to(owner, mac.id, b) == 200
                 assert text_at(device_thing(owner, mac.id), "workspace") == .Some(b.clone()) && text_at(find(snap(owner), "devices", "id", mac.id), "workspace") == .Some(b.clone())
-                assert devices_at(owner, a).is_empty() && devices_at(owner, home).is_empty()
-                for place in [b.clone(), sub.clone(), closed.clone()] { assert devices_at(owner, place) == [mac.id.clone()] }
+                // Its person has it everywhere.
+                for place in [home.clone(), a.clone(), b.clone(), sub.clone(), closed.clone()] { assert devices_at(owner, place) == [mac.id.clone()] }
                 // Others get it as far as they see it, and a private workspace gets nothing of someone else from above.
                 assert devices_at(sam, b) == [mac.id.clone()] && devices_at(sam, sub) == [mac.id.clone()] && devices_at(sam, closed).is_empty()
                 assert devices_at(lee, sub).is_empty() && get("/api/devices?workspace=${b}", lee).status == 404
 
-                // A new thread takes a device from its own workspace or above, and otherwise waits for one.
-                assert picked_in(owner, sub) == mac.id && picked_in(owner, closed) == mac.id && picked_in(owner, a) == STARTER_DEVICE
+                // A new thread takes a device of whoever starts it, and otherwise waits for one.
+                assert picked_in(owner, sub) == mac.id && picked_in(owner, closed) == mac.id && picked_in(owner, a) == mac.id && picked_in(sam, b) == STARTER_DEVICE
 
                 // Being an admin there isn't enough to change someone else's device, and an agent never does.
                 assert move_to(sam, mac.id, sub) == 403 && act(sam, "thing.delete", mac.id, "").status == 403 && act(sam, "thing.pin", mac.id, "\"pinned\":false").status == 403
@@ -160,7 +146,7 @@ test "a device that's moved is there for its workspace and the ones below, and o
                 // Its person takes it along from where they may only add Things.
                 let sams = enroll_test_device(sam, "Laptop", one.core.crypto.sign_keypair())
                 assert act(owner, "grant.approve", sams, "").status == 200
-                assert text_at(device_thing(sam, sams), "workspace") == .Some(b.clone())
+                assert move_to(sam, sams, b) == 200 && text_at(device_thing(sam, sams), "workspace") == .Some(b.clone())
                 assert act(owner, "share.set", b, "\"name\":\"sam@example.com\",\"role\":\"member\"").status == 200
                 assert send(.Patch, "/api/things/${sams}", sam, "{\"parent\":${quoted(sub)}}").status == 200 && devices_at(lee, sub) == [sams.clone()]
 
@@ -217,7 +203,7 @@ test "devices from before they had Things get them at the next start, once" {
             let owner = owner_token(tmp.path())?
             provide { Services(move app.core.share()) } {
                 provide { Routes(move app.core.share()) } {
-                    let (home, ptc) = (workspace_named(owner, "Home"), workspace_named(owner, "ptc"))
+                    let (home, ptc) = (workspace_named(owner, "Kim"), workspace_named(owner, "ptc"))
                     if round == 0 {
                         let sam = join(owner, ptc, "member", "sam@example.com")
                         ids = [start_device(owner, "Mac")?.id.clone(), enroll_test_device(sam, "Laptop", one.core.crypto.sign_keypair()), start_device(owner, "Old")?.id.clone()]
@@ -227,9 +213,9 @@ test "devices from before they had Things get them at the next start, once" {
                         assert id_of(device_thing(owner, ids[0])) == ""
                         continue
                     }
-                    let (mac, laptop) = (device_thing(owner, ids[0]), device_thing(owner, ids[1]))
+                    let mac = device_thing(owner, ids[0])
                     assert text_at(mac, "status") == .Some("active") && text_at(mac, "workspace") == .Some(home) && text_at(mac, "name") == .Some("Mac")
-                    assert text_at(laptop, "status") == .Some("pending") && text_at(laptop, "workspace") == .Some(ptc)
+                    assert status_kept(owner, ids[1]) == "pending" && id_of(device_thing(owner, ids[1])) == "" && !ptc.is_empty()
                     assert app.with_core(|mut c: Core| -> u64 { c.store.list_things_of_type("device")?.len() })? == 2
                 }
             }

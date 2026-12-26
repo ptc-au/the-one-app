@@ -224,7 +224,7 @@ fn ask_core(server: str, using: str, move job: Job) -> Option<Answer> needs { ht
                 .NewBranch { name } => http.ClientRequest.post("$server/api/shell/action").with_json_body("{\"action\":\"repo.checkout\",\"id\":${quoted(thread)},\"branch\":${quoted(name)},\"create\":true}")
                 .RemoveWorktree => http.ClientRequest.post("$server/api/shell/action").with_json_body("{\"action\":\"worktree.remove\",\"id\":${quoted(thread)}}")
                 // Nothing here asks these of another computer.
-                .Discard { .. } | .NewWorktree { .. } => return .None
+                .Discard { .. } | .NewWorktree { .. } | .Skills => return .None
                 .Push => http.ClientRequest.post("$server/api/shell/action").with_json_body("{\"action\":\"repo.push\",\"id\":${quoted(thread)}}")
                 .Pull => http.ClientRequest.post("$server/api/shell/action").with_json_body("{\"action\":\"repo.pull\",\"id\":${quoted(thread)}}")
                 .Fetch { .. } => http.ClientRequest.post("$server/api/shell/action").with_json_body("{\"action\":\"repo.fetch\",\"id\":${quoted(thread)}}")

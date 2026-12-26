@@ -59,7 +59,9 @@ pub fn Core.make_group(mut c: Core, req: http.Request) -> http.Response needs { 
 pub fn Core.delete_group(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
     let who = c.need_owner(req)?
     let group = c.known_group(req.param(0) ?? "")?
+    let before = c.standing_of_group(group.id)?
     try { c.store.delete_group(group.id)? } catch { e => fail store_fault(e) }
+    c.cap_below(before)?
     c.audit(who.caller, "group.delete", group.id)?
     done()
 }
@@ -78,10 +80,12 @@ pub fn Core.add_to_group(mut c: Core, req: http.Request) -> http.Response needs 
 pub fn Core.take_from_group(mut c: Core, req: http.Request) -> http.Response needs { Base } fails { Fault } {
     let who = c.need_owner(req)?
     let group = c.known_group(req.param(0) ?? "")?
+    let before = c.standing_of_group(group.id)?
     try { c.store.remove_group_member(group.id, one.core.store.Party.user(req.param(1) ?? ""))? } catch {
         one.core.store.StoreError.NotFound => fail not_found("they aren't in '${group.name}'"),
         e => fail store_fault(e),
     }
+    c.cap_below(before)?
     c.audit(who.caller, "group.remove", group.id)?
     done()
 }

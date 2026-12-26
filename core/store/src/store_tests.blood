@@ -206,6 +206,29 @@ test "roles replace, clear and refuse unknown names" {
     }
 }
 
+priv fn roles_held(mut s: Store, ids: Vec<str>) -> str needs { std.sys.Fs } fails { StoreError } {
+    let out: Vec<str> = []
+    for id in ids { for r in s.list_roles_on(.Workspace, id)? { out.push(r.role.clone()) } }
+    std.text.join(out, " ")
+}
+
+test "a role is capped below a workspace, in the archive too, and nowhere else" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, one.core.crypto.Sodium } {
+        let s = Store.open("/data")?
+        defer Store.close(move s)
+        let bea = Party.user(person(mut s, "bea")?.id)
+        let top = root(mut s, "Team")?
+        let (plans, shut) = (child(mut s, top, "Plans")?, child(mut s, top, "Shut")?)
+        let (deep, other) = (child(mut s, plans, "Deep")?, root(mut s, "Other")?)
+        for (w, role) in [(top.clone(), "editor"), (plans.clone(), "admin"), (shut.clone(), "none"), (deep.clone(), "member"), (other.clone(), "admin")] { s.set_role(.Workspace, w.id, bea, role)? }
+        s.archive_workspace(deep.id)?
+        let ids: Vec<str> = [top.id.clone(), plans.id.clone(), shut.id.clone(), deep.id.clone(), other.id.clone()]
+        assert s.cap_roles_below(top.id, bea, "member")? == 1 && roles_held(mut s, ids)? == "editor member none member admin"
+        assert s.cap_roles_below(top.id, bea, "none")? == 2 && roles_held(mut s, ids)? == "editor none admin"
+        assert s.cap_roles_below(top.id, bea, "none")? == 0 && (try s.cap_roles_below(top.id, bea, "boss")) is .Err(_)
+    }
+}
+
 test "devices start pending, and revoking one signs it out" {
     provide { std.sys.MemFs, std.sys.Clock.Live, one.core.crypto.Sodium } {
         let s = Store.open("/data")?

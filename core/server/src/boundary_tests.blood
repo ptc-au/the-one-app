@@ -314,16 +314,20 @@ test "a saved secret sends the agent on, and its value goes nowhere" {
                 let mac = start_device(owner, "Mac")?
                 let chat = new_chat(owner, team)
                 let agent = agent_in(owner, chat)
+                assert text_or(thread_in(owner, chat), "status", "") == "idle"
                 let secret = secret_asked(agent, "API key")
+                assert text_or(thread_in(owner, chat), "status", "") == "waiting"
                 assert act(owner, "secret.submit", chat, "\"secret\":${quoted(secret)},\"value\":\"sk-hush\"").status == 200
                 let said = "The requested secret 'API key' has been saved and is now available for api.example.com. Continue."
                 let got = opened_envelopes(owner, mac.id, mac.line, mac.box_key)?
                 assert got.len() == 1 && raw_at(got[0], "command", "").contains(said) && !got[0].encode().contains("sk-hush")
-                assert shown_messages(owner, chat).starts_with("user: ${said}") && !snap(owner).encode().contains("sk-hush")
+                assert shown_messages(owner, chat).starts_with("system: ${said}") && !snap(owner).encode().contains("sk-hush")
 
                 // While the agent is at work it waits in line, like anything else that people write.
                 let chain = one.core.device_link.TranscriptChain.new(chat, mac.id)
                 add_frames(owner, mac.key, mut chain, [(.User, "{\"text\":${quoted(said)},\"at\":1}")])
+                // Nobody typed it, also once the device has signed it.
+                assert shown_messages(owner, chat) == "system: ${said}" && text_or(thread_in(owner, chat), "status", "") == "running"
                 let other = secret_asked(agent, "Other key")
                 assert act(owner, "secret.submit", chat, "\"secret\":${quoted(other)},\"value\":\"sk-hush\"").status == 200
                 assert opened_envelopes(owner, mac.id, mac.line, mac.box_key)?.is_empty() && shown_queue(owner, chat).contains("'Other key'")
@@ -411,6 +415,225 @@ test "a thread goes back to a message, and its devices hear from where they go o
                 // Not while a message is on its way or waits for its device.
                 assert act(owner, "thread.send", chat, "\"text\":\"Hi\"").status == 200
                 assert rewind(owner, chat, "{\"keep_count\":0}").status == 409
+            }
+        }
+    }
+}
+
+/// Gives a role the way older versions left it behind, without any of the checks.
+priv fn grant_directly(app: AppServer, workspace: str, user_id: str, role: str) needs { Base } fails { Fault } {
+    app.with_core(|mut c: Core| { try { c.store.set_role(.Workspace, workspace, one.core.store.Party.user(user_id), role)? } catch { e => fail store_fault(e) } })?
+}
+
+/// The role that somebody was given right on a workspace, or `""`.
+priv fn given_on(app: AppServer, workspace: str, user_id: str) -> str needs { Base } fails { Fault } {
+    app.with_core(|mut c: Core| -> str {
+        for r in try { c.store.list_roles_on(.Workspace, workspace)? } catch { e => fail store_fault(e) } { if r.party == one.core.store.Party.user(user_id) { return r.role.clone() } }
+        ""
+    })?
+}
+
+/// Like `start_device`, for someone who needs the network's owner to let it in.
+priv fn start_device_of(owner: str, token: str, name: str) -> TestDevice needs { http.App, one.core.crypto.Sodium } fails { one.core.crypto.CryptoError } {
+    let (key, box_key) = (one.core.crypto.sign_keypair(), one.core.crypto.box_keypair())
+    let id = id_of(post("/api/devices/enroll", token, "{\"name\":${quoted(name)},\"os\":\"linux\",\"sign_key\":${quoted(key.public_hex())},\"box_key\":${quoted(box_key.public_hex())}}").json)
+    assert act(owner, "grant.approve", id, "").status == 200
+    let line = connect_test_device(token, id, key)?
+    TestDevice { id, key, box_key, line }
+}
+
+priv fn may_invite(token: str, workspace: str) -> u16 needs { http.App } { post("/api/auth/invites", token, "{\"workspace\":${quoted(workspace)},\"role\":\"admin\"}").status }
+
+/// Whether nothing of a folder and the file in it is there for someone.
+priv fn is_shut_out(token: str, folder: str, file: str) -> bool needs { http.App } {
+    let seen = snap(token).encode()
+    get("/api/things/${file}", token).status == 404 && use(token, "file_read", file, "{}").status == 404 && get("/api/things/${folder}", token).status == 404
+        && !seen.contains(folder) && !seen.contains(file) && !get("/api/things", token).text.contains(file) && !get("/api/workspaces", token).text.contains(folder)
+        && !use(token, "thing_list", "", "{\"workspace\":${quoted(folder)}}").text.contains(file)
+        && may_invite(token, folder) == 404 && act(token, "share.private", folder, "\"private\":true").status == 404
+        && act(token, "thing.new", folder, "\"type\":\"folder\",\"name\":\"x\"").status == 404 && act(token, "thread.new", folder, "").status == 404
+}
+
+test "whoever is taken out of a Space is out of the folders they made in it too" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let team = new_space(owner, "", "Acme Team", false)
+                let bea = join(owner, team, "editor", "bea@example.com")
+                let beas = id_of(person_at(owner, "bea@example.com"))
+                let plans = id_of(act(bea, "workspace.new", team, "\"name\":\"Launch plans\"").json)
+                let deeper = id_of(act(bea, "workspace.new", plans, "\"name\":\"Drafts\"").json)
+                // She is what she is around it, and no more.
+                assert given_on(app, plans, beas)? == "" && role_of(owner, plans, "bea") == "editor"
+                assert may_invite(bea, plans) == 403 && act(bea, "share.private", plans, "\"private\":true").status == 403
+                // A thread and a private Folder are hers.
+                let chat = new_chat(bea, plans)
+                let own = new_space(bea, plans, "Bea only", true)
+                assert given_on(app, chat, beas)? == "admin" && given_on(app, own, beas)? == "admin"
+
+                let papers = new_named(owner, plans, "folder", "Papers", "")
+                let pricing = upload(owner, papers, "Pricing.md", "Ten dollars")
+                assert use(bea, "file_read", pricing, "{}").text.contains("Ten dollars")
+                assert act(owner, "share.remove", team, "\"name\":\"bea@example.com\"").status == 200
+                let later = upload(owner, papers, "Later.md", "Twenty dollars")
+                for file in [pricing.clone(), later] { assert is_shut_out(bea, plans, file) }
+                for place in [deeper, chat.clone(), own.clone(), team.clone()] { assert get("/api/things/${place}", bea).status == 404 && act(bea, "share.private", place, "\"private\":true").status == 404 }
+                assert given_on(app, chat, beas)? == "" && given_on(app, own, beas)? == ""
+                assert use(owner, "file_read", pricing, "{}").text.contains("Ten dollars") && role_of(owner, plans, "bea").is_empty()
+                assert act(owner, "share.remove", team, "\"name\":\"bea@example.com\"").status == 404
+            }
+        }
+    }
+}
+
+test "whoever gets a lower role in a Space has no higher one below it" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let team = new_space(owner, "", "Acme Team", false)
+                let bea = join(owner, team, "editor", "bea@example.com")
+                let beas = id_of(person_at(owner, "bea@example.com"))
+                let plans = id_of(act(bea, "workspace.new", team, "\"name\":\"Launch plans\"").json)
+                let chat = new_chat(bea, plans)
+                // As older versions left it.
+                grant_directly(app, plans, beas, "admin")?
+                let papers = new_named(owner, plans, "folder", "Papers", "")
+                let pricing = upload(owner, papers, "Pricing.md", "Ten dollars")
+                assert may_invite(bea, plans) == 200
+
+                assert act(owner, "share.set", team, "\"name\":\"bea@example.com\",\"role\":\"viewer\"").status == 200
+                assert given_on(app, plans, beas)? == "viewer" && given_on(app, chat, beas)? == "viewer"
+                assert use(bea, "file_read", pricing, "{}").text.contains("Ten dollars")
+                assert use(bea, "file_write", pricing, "{\"text\":\"x\"}").status == 403 && act(bea, "thing.new", plans, "\"type\":\"folder\",\"name\":\"x\"").status == 403
+                assert act(bea, "workspace.new", plans, "\"name\":\"x\"").status == 403 && act(bea, "workspace.rename", plans, "\"name\":\"x\"").status == 403
+                assert may_invite(bea, plans) == 403 && act(bea, "share.private", plans, "\"private\":true").status == 403 && act(bea, "share.private", chat, "\"private\":true").status == 403
+                assert use(owner, "file_read", pricing, "{}").text.contains("Ten dollars")
+
+                // Shut out and let in again, she has the new role below it as well.
+                assert act(owner, "share.set", team, "\"name\":\"bea@example.com\",\"role\":\"none\"").status == 200 && is_shut_out(bea, plans, pricing)
+                assert act(owner, "share.set", team, "\"name\":\"bea@example.com\",\"role\":\"editor\"").status == 200
+                assert act(bea, "thing.new", plans, "\"type\":\"folder\",\"name\":\"x\"").status == 200 && may_invite(bea, plans) == 403
+            }
+        }
+    }
+}
+
+test "roles that older versions left below a Space go with the person or group that had them" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let team = new_space(owner, "", "Acme Team", false)
+                let bea = join(owner, team, "editor", "bea@example.com")
+                let cal = join(owner, team, "viewer", "cal@example.com")
+                let (beas, cals) = (id_of(person_at(owner, "bea@example.com")), id_of(person_at(owner, "cal@example.com")))
+                let (plans, away) = (new_space(owner, team, "Launch plans", false), new_space(owner, team, "Old plans", false))
+                let elsewhere = new_space(owner, "", "Elsewhere", false)
+                for place in [plans.clone(), away.clone(), elsewhere.clone()] { grant_directly(app, place, beas, "admin")? }
+                let pricing = upload(owner, new_named(owner, plans, "folder", "Papers", ""), "Pricing.md", "Ten dollars")
+                // One in the archive could come back.
+                assert act(owner, "workspace.delete", away, "").status == 200
+                assert act(owner, "share.remove", team, "\"name\":\"bea@example.com\"").status == 200
+                assert is_shut_out(bea, plans, pricing) && given_on(app, away, beas)? == ""
+                assert given_on(app, elsewhere, beas)? == "admin"
+
+                // Someone who was taken out before this was fixed can be taken out again.
+                grant_directly(app, plans, beas, "admin")?
+                assert !is_shut_out(bea, plans, pricing)
+                assert act(owner, "share.remove", team, "\"name\":\"bea@example.com\"").status == 200 && is_shut_out(bea, plans, pricing)
+
+                // With a group it's what its people made, not what the group was given.
+                let group = id_of(post("/api/groups", owner, "{\"name\":\"Launchers\"}").json)
+                for how in ["share", "member", "group"] {
+                    assert post("/api/groups/${group}/members", owner, user_id_of(beas)).status == 200
+                    assert act(owner, "share.set", team, "\"name\":\"Launchers\",\"role\":\"editor\"").status == 200
+                    grant_directly(app, plans, beas, "admin")?
+                    assert act(owner, "share.set", plans, "\"name\":\"Launchers\",\"role\":\"admin\"").status == 200
+                    if how == "share" { assert act(owner, "share.remove", team, "\"name\":\"Launchers\"").status == 200 }
+                        else if how == "member" { assert send(.Delete, "/api/groups/${group}/members/${beas}", owner, "").status == 200 }
+                        else { assert send(.Delete, "/api/groups/${group}", owner, "").status == 200 }
+                    assert is_shut_out(bea, plans, pricing) && given_on(app, plans, beas)? == ""
+                }
+                // Someone who still gets in through a group keeps what that gives, and a `none` below stays one.
+                grant_directly(app, plans, cals, "none")?
+                let readers = id_of(post("/api/groups", owner, "{\"name\":\"Readers\"}").json)
+                assert post("/api/groups/${readers}/members", owner, user_id_of(cals)).status == 200
+                assert act(owner, "share.set", team, "\"name\":\"Readers\",\"role\":\"editor\"").status == 200
+                assert act(owner, "share.remove", team, "\"name\":\"cal@example.com\"").status == 200
+                assert seen_in(cal, "workspaces", team) && given_on(app, plans, cals)? == "none" && is_shut_out(cal, plans, pricing)
+            }
+        }
+    }
+}
+
+test "a new computer is only its person's to see, and runs their threads in every Space" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let team = new_space(owner, "", "Acme Team", false)
+                let (bea, cal) = (join(owner, team, "editor", "bea@example.com"), join(owner, team, "viewer", "cal@example.com"))
+                let home = workspace_named(bea, "Home")
+                // It starts before there is a computer, and goes on by itself.
+                let early = new_chat(bea, team)
+                assert act(bea, "thread.send", early, "\"text\":\"Early\"").status == 200 && text_or(thread_in(bea, early), "status", "") == "queued"
+                let laptop = start_device_of(owner, bea, "Bea's laptop")?
+                assert text_or(device_thing(bea, laptop.id), "status", "") == "active" && id_of(device_thing(owner, laptop.id)) == ""
+                assert text_at(device_thing(bea, laptop.id), "workspace") == .Some(home.clone()) && bool_at(find(snap(bea), "workspaces", "id", home), "private") == .Some(true)
+                let shown = text_or(device_thing(bea, laptop.id), "fingerprint", "")
+                for hidden in [laptop.id.clone(), "Bea's laptop", shown] { assert !hidden.is_empty() && !raw_at(snap(cal), "things", "").contains(hidden) && !raw_at(snap(cal), "devices", "").contains(hidden) && !get("/api/devices?workspace=${team}", cal).text.contains(hidden) }
+                let first = opened_envelopes(bea, laptop.id, laptop.line, laptop.box_key)?
+                assert first.len() == 1 && raw_at(first[0], "command", "").contains("Early") && shown_queue(bea, early) == ""
+
+                let chat = new_chat(bea, team)
+                assert text_or(thread_in(bea, chat), "device", "") == laptop.id
+                assert act(bea, "thread.send", chat, "\"text\":\"Hello\"").status == 200
+                let got = opened_envelopes(bea, laptop.id, laptop.line, laptop.box_key)?
+                assert got.len() == 1 && raw_at(got[0], "command", "").contains("Hello") && shown_queue(bea, chat) == "" && shown_messages(bea, chat).contains("Running on Bea's laptop")
+
+                // Someone whose only Space is shared gets one of their own for it.
+                assert act(bea, "share.set", home, "\"name\":\"cal@example.com\",\"role\":\"viewer\"").status == 200
+                let second = enroll_test_device(bea, "Bea's desktop", one.core.crypto.sign_keypair())
+                let place = text_or(device_thing(bea, second), "workspace", "")
+                assert place != home && place != team && !place.is_empty() && bool_at(find(snap(bea), "workspaces", "id", place), "private") == .Some(true) && !seen_in(cal, "things", second)
+            }
+        }
+    }
+}
+
+test "a snapshot says of every workspace whether it's private" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let team = new_space(owner, "", "Acme Team", false)
+                let (open, closed) = (new_space(owner, team, "Open", false), new_space(owner, team, "Closed", false))
+                assert act(owner, "share.private", closed, "\"private\":true").status == 200
+                let all = list_in(snap(owner), "workspaces")
+                assert all.len() > 3 && all.all({ w => bool_at(w, "private").is_some() })
+                assert bool_at(find(snap(owner), "workspaces", "id", closed), "private") == .Some(true) && bool_at(find(snap(owner), "workspaces", "id", open), "private") == .Some(false)
             }
         }
     }

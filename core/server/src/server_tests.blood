@@ -2670,7 +2670,8 @@ test "someone who lost their role can't see or bring back what they archived" {
                 for role in ["none", "viewer"] {
                     assert post("/api/shell/action", owner, share_action(ptc, "sam", role)).status == 200
                     assert !seen_in(sam, "archived_threads", chat)
-                    for action in ["thread.unarchive", "thing.restore"] { assert act(sam, action, chat, "").status == 403 }
+                    let want = if role == "none" { 404 } else { 403 }
+                    for action in ["thread.unarchive", "thing.restore"] { assert act(sam, action, chat, "").status == want }
                 }
                 assert seen_in(owner, "archived_threads", chat) && !seen_in(owner, "threads", chat)
 

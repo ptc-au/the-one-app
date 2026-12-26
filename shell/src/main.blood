@@ -105,6 +105,7 @@ fn run(args: Args) -> u8
     app.now = wall_ms()
     app.host = std.sys.Env.hostname() ?? ""
     app.here = if args.demo { "linux-box" } else { enrolled_id(device_dir()) }
+    if !args.demo { app.here_print = key_print(device_dir()) }
     app.has_token = !token.is_empty()
     if !args.demo { app.prefs = read_prefs() }
     // Only a window that is really used remembers what is open in it.
@@ -115,7 +116,7 @@ fn run(args: Args) -> u8
     app.dir = std.sys.Env.var("PWD") ?? "."
     if !args.repo.is_empty() { app.dir = whole_path(app.dir, full_path(app, args.repo)) }
     app.has_repo = !args.repo.is_empty()
-    if args.demo && app.has_repo { app.demo_in(app.dir.clone()) }
+    if args.demo { if app.has_repo { app.demo_in(app.dir.clone()) } else { app.demo_apart() } }
 
     let jobs = std.sync.Channel.new<Job>(64)
     let answers = std.sync.Channel.new<Answer>(64)
@@ -298,6 +299,8 @@ fn window_loop(mut app: App, args: Args, keeps: bool, ear: i32, jobs: std.sync.C
                         core_said = true
                         // Asked before something was done, so it may not have it yet. Another one follows.
                         if posts > 0 { continue }
+                        // What is open is written down first, for when the same person signs in again.
+                        if ans.status == 401 && keeps && app.link != .Connecting { keep_state(app, mut kept) }
                         if take_snapshot(mut app, ans, mut watch.since) { changed = true }
                         watch.plan(now, ans.etag, had, app.link == .Live, if app.is_live() { LIVE_NS } else if app.is_working() { WORK_NS } else { REST_NS })
                         continue
@@ -378,7 +381,12 @@ fn window_loop(mut app: App, args: Args, keeps: bool, ear: i32, jobs: std.sync.C
             if !token.is_empty() && (server != tried.0 || token != tried.1) { tried = (server.clone(), token.clone()); app.token_busy = true; app.todo.push(.UseToken { server, token }) }
         }
         // A thread that comes on screen needs its messages now.
-        if app.here.is_empty() && now - here_at >= HERE_NS { here_at = now; app.here = enrolled_id(device_dir()) }
+        // One that was started from here gets its key and its id any moment now.
+        if !args.demo && (app.here.is_empty() || app.here_print.is_empty() || !app.back_to.is_empty()) && now - here_at >= (if app.back_to.is_empty() { HERE_NS } else { RETRY_NS }) {
+            here_at = now
+            let (id, print) = (enrolled_id(device_dir()), key_print(device_dir()))
+            if id != app.here || print != app.here_print { app.here = id; app.here_print = print; app.settle(); changed = true }
+        }
         if app.active_thread() != watch.active { watch.hurry() }
         if !args.demo && !app.signed_out && posts == 0 && watch.is_due(now) {
             let ask = watch.ask(now, app.active_thread(), utc_offset(), app.link == .Live)
@@ -415,7 +423,7 @@ fn window_loop(mut app: App, args: Args, keeps: bool, ear: i32, jobs: std.sync.C
                     .Lost | .Connecting => app.answered(action, id, NO_SERVER, "")
                 }
                 .Sign { thing } => app.sign_thing(thing, device_dir())
-                .Repo { ask } => if far_thread(ask.repo).is_empty() { match (if ask.what is .Fetch { .. } { fetches.try_send(move ask) } else { repos.try_send(move ask) }) { _ => () } } else if app.link == .Live { match far_jobs.try_send(.Repo { ask: move ask }) { _ => () } } else { app.repo_said(RepoSaid { repo: ask.repo.clone(), what: ask.what.clone(), problem: if app.link == .Demo { "This thread works on another computer" } else { "There is no connection to the server." } }) }
+                .Repo { ask } => if app.is_sample() { app.repo_said(demo_repo(ask)) } else if far_thread(ask.repo).is_empty() { match (if ask.what is .Fetch { .. } { fetches.try_send(move ask) } else { repos.try_send(move ask) }) { _ => () } } else if app.link == .Live { match far_jobs.try_send(.Repo { ask: move ask }) { _ => () } } else { app.repo_said(RepoSaid { repo: ask.repo.clone(), what: ask.what.clone(), problem: if app.link == .Demo { "This thread works on another computer" } else { "There is no connection to the server." } }) }
                 .Whole { thread, message } => if app.link == .Live { match jobs.try_send(.Whole { thread, message }) { .Ok(_) => (), .Err(_) => app.notice = "The server is busy. Try again." } }
                 .Retry => watch.restart()
                 .CloseFolder { device, path } => {
@@ -504,7 +512,8 @@ fn window_loop(mut app: App, args: Args, keeps: bool, ear: i32, jobs: std.sync.C
                 .OpenApp => if !open_app(args.demo) { std.sys.Stdio.eprintln("one-shell: the app could not be opened") }
             }
         }
-        if !marks.is_empty() && mark_all(mut r, win, mut marks) { changed = true }
+        // Getting the keyboard puts the caret at the end, so the text is only marked after that.
+        if !marks.is_empty() && !app.wants_keys && mark_all(mut r, win, mut marks) { changed = true }
         if (changed || app.stirred || ui_woke || nap < 10_000 || !hops.is_empty() || row is .Some(_) || app.hold > 0) && follow_chats(mut app, mut r, win, hops, row, now) { changed = true }
 
         // Browser.
@@ -551,7 +560,7 @@ fn window_loop(mut app: App, args: Args, keeps: bool, ear: i32, jobs: std.sync.C
                 if here != app.folders[i].1 { app.folders[i].1 = here; changed = true }
             }
         }
-        if app.unknown_folder() is .Some(dir) { let here = is_there(dir); app.folders.push((dir, here)); changed = true }
+        if app.unknown_folder() is .Some(dir) { let here = app.is_sample() || is_there(dir); app.folders.push((dir, here)); changed = true }
         let due = false
         for seen in app.areas[app.at].visible() {
             if seen.1 is .Terminal { id } && app.term_ix(id) is .Some(i) {
@@ -564,7 +573,7 @@ fn window_loop(mut app: App, args: Args, keeps: bool, ear: i32, jobs: std.sync.C
                     app.terms[i].fit(size.0, size.1, now, mut early)
                     let grid = app.terms[i].pane.term.size()
                     try {
-                        let local = ui.terminal.LocalSession.spawn("/usr/bin/env", shell_args(shell), app.terms[i].dir, grid)?
+                        let local = ui.terminal.LocalSession.spawn("/usr/bin/env", shell_args(shell), if app.is_sample() { "/" } else { app.terms[i].dir.clone() }, grid)?
                         let fd = match local.wait_handle().as_raw_fd() { .Some(fd) => fd, .None => -1 }
                         ptys.push_linear(Pty { id: id.clone(), fd, shell: move local })
                     } catch { std.sys.IoError { .. } => app.notice = "Could not start a shell" }
@@ -1033,7 +1042,8 @@ fn take_snapshot(mut a: App, ans: Answer, mut since: str) -> bool {
             return true
         } catch { Failure { .. } => since = "" }
     }
-    if before != .Connecting && a.refused != (ans.status == 401) { a.refused = !a.refused; a.link = .Lost; return true }
+    // The account is gone or its session was ended, so nothing of it stays on screen.
+    if ans.status == 401 && before != .Connecting { a.sign_off(); a.ended = true; a.refused = true; since = ""; return true }
     if a.link == .Live { a.link = .Lost }
     if before == .Connecting {
         // The field for a token comes up, ready to be typed in.

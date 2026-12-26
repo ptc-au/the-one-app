@@ -68,6 +68,8 @@ priv fn read_policy(dir: str) -> Option<PolicyFile> needs { std.sys.Env, std.sys
     let policy = load<PolicyFile>(dir, POLICY_FILE)? ?? return .None
     for root in policy.roots {
         if holds(root, dir) { fail Failure { message: "policy.json lets agents into ${root}, which holds this device's keys: name narrower folders" } }
+        // The folder that the device made for itself is fine wherever its data is.
+        if root != std.path.join(dir, "work") && is_server_data(root) { fail Failure { message: "policy.json lets agents into ${root}, which has the keys of a server: take it out" } }
     }
     for name in KNOWN_PROGRAMS {
         if std.sys.which(name, .BinaryOnly) is .Some(path) { policy.programs.push(one.core.device_link.AllowedProgram { name: name.clone(), path }) }
@@ -183,7 +185,11 @@ fn Device.full_folder(d: Device, path: str) -> str {
 /// This device while it starts a thread in `cwd`: that folder is open too, when policy.json lets threads work there.
 fn Device.in_folder(d: Device, cwd: str) -> Device needs { std.sys.Fs } fails { Failure } {
     let _ = check_folder(cwd)?
-    for root in d.policy.roots { if holds(root, cwd) { return d.clone() } }
+    for root in d.policy.roots {
+        if !holds(root, cwd) { continue }
+        if root != d.policy.worktree_dir { check_not_server(cwd)? }
+        return d.clone()
+    }
     for root in d.thread_roots {
         if !holds(d.full_folder(root), cwd) { continue }
         d.check_not_secret(cwd)?
@@ -212,11 +218,28 @@ priv fn Device.is_open(d: Device, dir: str) -> bool needs { std.sys.Fs } {
 /// Fails for a folder with keys or sign-ins in it, and for one that has such a folder inside. The home folder itself is
 /// the exception, since people do start there.
 fn Device.check_not_secret(d: Device, cwd: str) needs { std.sys.Fs } fails { Failure } {
+    check_not_server(cwd)?
     if d.home.is_empty() || (holds(d.home, cwd) && holds(cwd, d.home)) { return }
     let closed = [std.path.join(d.home, name) for name in SECRET_FOLDERS]
     for share in [std.path.join(d.home, ".local/share"), d.data_home.clone()] { for name in SECRET_DATA { closed.push(std.path.join(share, name)) } }
     closed.push(d.dir.clone())
     for secret in closed { if touches(secret, cwd) { fail Failure { message: "Agents don't work in ${cwd}, because keys or sign-ins are kept there." } } }
+}
+
+priv fn check_not_server(cwd: str) needs { std.sys.Fs } fails { Failure } {
+    if is_server_data(cwd) { fail Failure { message: "Agents don't work in ${cwd}, because the keys or sign-ins of a server are kept there." } }
+}
+
+/// Whether `dir` is a server's data folder or inside one. A server can keep its data anywhere, so this goes by the files that
+/// only it has. What can't be looked at counts as one.
+priv fn is_server_data(dir: str) -> bool needs { std.sys.Fs } {
+    let at = std.path.resolve(dir) ?? return false
+    loop {
+        for name in SERVER_FILES { if std.sys.Fs.exists(std.path.join(at, name)) ?? true { return true } }
+        let above = std.path.parent(at) ?? return false
+        if above == at { return false }
+        at = above
+    }
 }
 
 /// Whether one of two folders holds the other. `secret` may be missing. macOS takes a name in any case.

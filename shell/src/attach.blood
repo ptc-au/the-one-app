@@ -6,7 +6,10 @@ namespace one.shell
 pub struct Attachment { key: str, name: str, path: str, id: str = "", busy: bool = false, problem: str = "" }
 
 /// The files of a folder that an @ can name, and when they were last asked for.
-pub struct Listing { repo: str, paths: Vec<str> = [], at: u64 = 0 }
+pub struct Listing { repo: str, paths: Vec<str> = [], at: u64 = 0
+    /// The same for the commands and skills that a / offers.
+    slashes: Vec<Slash> = [], slashes_at: u64 = 0
+}
 
 /// The folder in a workspace that files for an agent on another computer are kept in. Core has no other place for them, and
 /// says that it is a workspace.
@@ -337,6 +340,7 @@ pub fn App.mentions(a: App, thread: str) -> Vec<str> {
 
 /// Asks for the files of the folder once an @ needs them, and again when that was a while ago.
 fn App.want_paths(mut a: App, thread: str) {
+    a.want_slashes(thread)
     let .Some(c) = a.chat_ix(thread) else { return }
     if mention_at(a.chats[c].draft) is .None { a.chats[c].at_off = .None; a.chats[c].at_row = 0; if slash_at(a.chats[c].draft) is .None { a.chats[c].slash_off = false }; return }
     let repo = a.mention_dir(thread)

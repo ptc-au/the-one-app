@@ -1,0 +1,80 @@
+/// The letters in a terminal that its own font lacks: Chinese and the like, and emoji. The terminal draws an empty box for each, so
+/// they are drawn over that in the fonts that have them.
+namespace one.shell
+
+/// One such letter: where it is, how many columns it takes, and its colours.
+pub struct SpareCell { row: u64, col: u64, cols: u64, text: str, face: u8, ink: ui.Color, back: ui.Color }
+
+/// Every letter on screen that needs another font. A Mac finds the font by itself.
+pub fn spare_cells(p: ui.terminal.PaneState, is_mac: bool = on_mac()) -> Vec<SpareCell> {
+    let out: Vec<SpareCell> = []
+    if is_mac || !(p.overlay is .None) { return out }
+    let fore = term_rgb(p.snap_palette.get(if p.snap_reverse_video { .Background } else { .Foreground }))
+    let back = term_rgb(p.snap_palette.get(if p.snap_reverse_video { .Foreground } else { .Background }))
+    for r in 0..p.snap.rows.len() {
+        let row = p.snap.rows[r]
+        if !(row.line_size is .Single) || !row.runs.any({ x => x.pinned && has_wide_letter(x.text) }) { continue }
+        let text = ""
+        let rows: Vec<u64> = []
+        let from: Vec<u64> = []
+        let to: Vec<u64> = []
+        ui.terminal.snap_row_text_and_cols(row, r, p.snap.size.cols, p.snap_width_method, p.snap_unmerged_ri.view_of(), p.snap_wide_pua.view_of(), mut text, mut rows, mut from, mut to)
+        let at: u64 = 0
+        while at < text.len() {
+            // Everything in one cell, such as an emoji with its skin tone.
+            let end = at + 1
+            while end < text.len() && from[end] == from[at] { end += 1 }
+            let part: str = text[at..end].clone()
+            let (col, cols) = (from[at], to[at] - from[at])
+            at = end
+            let face = face_of(std.text.decode_char(part, 0).c, MONO)
+            // Of the signs only the wide ones are emoji. The font of the terminal has the others.
+            if face == MONO || (face == SIGNS && cols < 2) { continue }
+            let .Some(run) = row.runs.find({ x => col >= x.start_col && col < x.end_col }) else { continue }
+            if run.style.has_attr(vt.ATTR_HIDDEN) { continue }
+            let ink = term_color(p, run.style.fg(), fore)
+            let under = term_color(p, run.style.bg(), back)
+            if run.style.has_attr(vt.ATTR_REVERSE) { let was = ink; ink = under; under = was }
+            if run.style.has_attr(vt.ATTR_DIM) { ink = ui.terminal.srgb_dim_toward(ink, under) }
+            let fill = ui.terminal.srgb_to_ui(under, 1.0)
+            if p.selection is .Some(sel) && is_marked(p, sel, r, col) { fill = ui.Color.over_srgb(fill, ui.terminal.srgb_to_ui(p.snap_theme.selection_bg, 1.0), p.snap_theme.selection_alpha) }
+            if p.focused && p.cursor_blink_on && p.snap.cursor is .Visible { row: y, col: x, shape, .. } && shape is .Block && y == r && x >= col && x < col + cols {
+                fill = ui.terminal.srgb_to_ui(term_rgb(p.snap_palette.get(.Cursor)), 1.0)
+                ink = p.snap_theme.cursor_text
+            }
+            out.push(SpareCell { row: r, col, cols, text: part, face, ink: ui.terminal.srgb_to_ui(ink, 1.0), back: fill })
+        }
+    }
+    out
+}
+fn has_wide_letter(s: str) -> bool { for i in 0..s.len() { if s.byte(i) >= 0xe1 { return true } }; false }
+fn term_rgb(c: vt.Rgb) -> ui.terminal.Srgb { ui.terminal.Srgb { r: c.r, g: c.g, b: c.b } }
+fn term_color(p: ui.terminal.PaneState, c: vt.Color, usual: ui.terminal.Srgb) -> ui.terminal.Srgb {
+    match c { .Default => usual, .Indexed(i) => term_rgb(p.snap_palette.get(.Palette(i))), .Rgb { r, g, b } => ui.terminal.Srgb { r, g, b } }
+}
+/// Whether a cell is in the text that was marked.
+fn is_marked(p: ui.terminal.PaneState, sel: vt.Selection, row: u64, col: u64) -> bool {
+    let abs = ui.terminal.rn_viewport_abs_row(p.snap, row)
+    let (first, last) = sel.ordered()
+    let (top, low) = p.sel_line_range ?? (first.abs_row, last.abs_row)
+    ui.terminal.rn_selection_span(p, sel, row, abs, p.snap.size.cols, top, low) is .Some((a, b)) && col >= a && col < b
+}
+
+/// Draws those letters over the terminal. One that is wider than its cells gets smaller.
+fn draw_spare_cells(mut v: ui.View<Msg>, p: ui.terminal.PaneState, widths: Widths) {
+    let all = spare_cells(p)
+    if all.is_empty() { return }
+    let m = p.metrics
+    let clip = v.style(ui.Style { clip_children: true })
+    v.stack("spare", ui.Box { style: clip, w: .Fill, h: .Fill }) { mut v =>
+        v.decorative()
+        for c in all { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(m.pad_x + c.col.to_f32() * m.cell_w, m.pad_y + c.row.to_f32() * m.cell_h, c.cols.to_f32() * m.cell_w, m.cell_h), fill: c.back }) }
+        for c in all {
+            let room = c.cols.to_f32() * m.cell_w
+            let em = widths.of(c.text, 1.0, c.face)
+            let size = if em > 0.0 { std.num.min(p.font_size_pt, room / em) } else { p.font_size_pt }
+            let aside = std.num.max((room - em * size) / 2.0, 0.0)
+            let _ = v.paint_text(c.text, ui.PaintText { at: ui.Rect.new(m.pad_x + c.col.to_f32() * m.cell_w + aside, m.pad_y + c.row.to_f32() * m.cell_h, room + m.cell_w, m.cell_h), color: c.ink, font: ui.Font { scale: 1.0, face: c.face, size_pt: size, explicit_face: true } })
+        }
+    }
+}

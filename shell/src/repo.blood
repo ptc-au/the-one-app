@@ -7,6 +7,8 @@ pub struct RepoAsk { repo: str, what: RepoWhat }
 @derive(Eq) pub enum RepoWhat {
     Changes
     Files
+    /// The commands and skills that the folder has for agents. It doesn't have to be a git repo.
+    Skills
     Read { path: str }
     Write { path: str, text: str }
     /// Everything that changed goes in, or only the files in `only`. With `push` it is sent off as well.
@@ -35,7 +37,7 @@ pub struct RepoAsk { repo: str, what: RepoWhat }
 }
 /// The answer. `problem` is why it didn't work. `missing` is whether there is no such folder on this computer, and
 /// `committed` whether the commit was made, also when sending it off failed.
-pub struct RepoSaid { repo: str, what: RepoWhat, problem: str = "", branch: str = "", branches: Vec<str> = [], files: Vec<FileDiff> = [], paths: Vec<str> = [], text: str = "", missing: bool = false, committed: bool = false
+pub struct RepoSaid { repo: str, what: RepoWhat, problem: str = "", branch: str = "", branches: Vec<str> = [], files: Vec<FileDiff> = [], paths: Vec<str> = [], slashes: Vec<Slash> = [], text: str = "", missing: bool = false, committed: bool = false
     /// Commits that weren't sent off yet, and ones that only the other side has.
     ahead: u64 = 0, behind: u64 = 0, has_upstream: bool = false
     /// There is nowhere to send commits to.
@@ -91,6 +93,7 @@ pub fn repo_loop(asks: std.sync.Channel<RepoAsk>, answers: std.sync.Channel<Repo
 /// Does what is asked in a folder on this computer.
 pub fn do_repo(move ask: RepoAsk) -> RepoSaid needs { std.sys.Process, std.sys.Fs } {
     let RepoAsk { repo: dir, what } = move ask
+    if what is .Skills { return RepoSaid { repo: dir.clone(), what, slashes: slashes_in(dir) } }
     let root = git(dir, ["rev-parse", "--show-toplevel"]).trim()
     let none = RepoSaid { repo: dir.clone(), what: what.clone(), missing: !is_there(dir) }
     if root.is_empty() { return RepoSaid { problem: if none.missing { "" } else { "This folder isn't a git repo" }, ..none } }
@@ -107,6 +110,7 @@ pub fn do_repo(move ask: RepoAsk) -> RepoSaid needs { std.sys.Process, std.sys.F
             let (ahead, behind, has_upstream) = ahead_of(root)
             RepoSaid { files: move files, is_worktree: in_worktree(root), branch: branch_of(root), branches: branches_of(root), remotes: remotes_of(root), ahead, behind, has_upstream, is_alone: git(root, ["remote"]).trim().is_empty(), remote_url: git(root, ["remote", "get-url", "origin"]).trim(), default_branch: default_branch(root), ..none }
         }
+        .Skills => none
         .Files => RepoSaid { paths: files_of(root), branch: branch_of(root), ..none }
         .Read { path } => {
             let text = try { std.sys.Fs.read_regular_bounded_nofollow("$root/$path", FILE_BYTES)?.to_str()? } catch {

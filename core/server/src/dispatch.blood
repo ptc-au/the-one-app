@@ -545,7 +545,9 @@ pub fn Core.clear_queue(mut c: Core, thread_id: str, told_device: bool) -> Vec<s
             if is_starting { is_starting = false; continue }
         }
         let _ = c.write("DELETE FROM thread_messages WHERE id = ?1 OR about = ?1", [bsqlite.OwnedVal.Int(int_cell(r, 0))])?
-        dropped.push(text_or(object_of(cell(r, 2)), "text", ""))
+        // Nobody wrote a notice, so nobody gets it back to send again.
+        let said = object_of(cell(r, 2))
+        if text_at(said, "type") != .Some(NOTICE.clone()) { dropped.push(text_or(said, "text", "")) }
     }
     dropped
 }
@@ -747,7 +749,7 @@ pub fn Core.keep_frame(mut c: Core, caller: one.core.world.Caller, f: one.core.d
     if ends_turn(f.content_json) && !c.has_open_turn(thread.id)? { c.settle_first(thread.id)? }
     c.heard_from(thread.id)?
     let _ = c.write("INSERT INTO transcript(thread_id, seq, role, content_json, device_id, hash) VALUES(?, ?, ?, ?, ?, ?)", [
-        text(thread.id), bsqlite.OwnedVal.Int(seq), text(role_text(f)), text(f.content_json), text(d.id), text(chain.head_hash),
+        text(thread.id), bsqlite.OwnedVal.Int(seq), text(role_text(f)), text(c.marked(f)?), text(d.id), text(chain.head_hash),
     ])?
     c.make_room(thread.id, f, seq)?
     // Whatever was still being written is in this frame, or comes again.
@@ -765,6 +767,23 @@ priv fn Core.settle_first(mut c: Core, thread_id: str) needs { std.sys.Fs } fail
     if found.is_empty() { return }
     c.mark_message(int_cell(found[0], 0), SHOWN)?
     let _ = c.write("DELETE FROM thread_messages WHERE about = ?", [bsqlite.OwnedVal.Int(int_cell(found[0], 0))])?
+}
+
+/// The `type` of a message that Core sends an agent by itself. It goes to the device like a person's, and people see it as a
+/// notice.
+priv const NOTICE: str = "notice"
+
+/// What the server keeps of a signed frame. A device signs all it's sent as said by a person, so one that Core sent gets its
+/// mark back.
+priv fn Core.marked(mut c: Core, f: one.core.device_link.SignedTranscriptFrame) -> str needs { std.sys.Fs } fails { Fault } {
+    if !(f.role is .User) { return f.content_json.clone() }
+    let content = object_of(f.content_json)
+    for r in c.rows("SELECT content_json FROM thread_messages WHERE thread_id = ? AND role = 'user' AND waiting != 1 ORDER BY id", [text(f.thread_id)])? {
+        let sent = object_of(cell(r, 0))
+        if text_at(sent, "text") != text_at(content, "text") { continue }
+        return if text_at(sent, "type") == .Some(NOTICE.clone()) { merge_objects(content, object_of("{\"type\":${quoted(NOTICE)}}")).encode() } else { f.content_json.clone() }
+    }
+    f.content_json.clone()
 }
 
 /// The signed frame of a message takes the place of the unsigned one. Messages the device hasn't got to yet stay

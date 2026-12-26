@@ -64,12 +64,10 @@ fn quiz_app() -> App {
 test "questions are answered with a press, a key or your own words" {
     let a = quiz_app()
     assert needs_you(a.world.threads[thread_at(a, "s2")]) && chat_of(a, "s2").card == "q1#0"
-    // One press is enough for the first, and the next one waits a moment.
+    // One press is enough for the first, and the next one can be answered at once.
     provide { ui.WindowHost } { host_press(mut a, in_chat(a, ["foot", "question-q1-0", "options", "option-1"])) }
     assert chat_of(a, "s2").card == "q1#1" && a.todo.is_empty()
-    send(mut a, .Answer { thread: "s2", i: 0 })
-    assert chat_of(a, "s2").quiz.picks[1].is_empty()
-    a.now += CARD_WAIT
+    assert !a.is_cooling()
     // Several, by key. Pressed again it is taken back.
     let alt = ui.Mods { opt: true }
     type_keys(mut a, [(.Char { ch: '1' }, alt), (.Char { ch: '3' }, alt), (.Char { ch: '1' }, alt), (.Char { ch: '2' }, alt), (.Char { ch: '9' }, alt)], "")

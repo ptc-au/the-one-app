@@ -500,6 +500,37 @@ test "policy.json counts as soon as it changes, and the owner can add a folder t
     } }
 }
 
+test "no thread works in the data folder of a server, wherever that is" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, one.core.crypto.Sodium } { provide { std.sys.Stdio.Capture } {
+        one.core.crypto.init()?
+        let tmp = std.r#test.TempDir.with_prefix("one-cli")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        sh(root, "mkdir -p home/.device srv/token/blobs srv/key srv/plain && touch srv/token/owner.token srv/key/server.key && ln -s srv/token way")?
+        let d = Device.open("${root}/home/.device", "")?
+        for home in ["${root}/home", ""] {
+            d.home = home.clone()
+            for path in ["srv/token", "srv/token/blobs", "srv/key", "way", "way/blobs"] {
+                assert (try d.allow_folder("${root}/${path}")) is .Err(Failure { message }) && message.contains("of a server")
+                // Nor when somebody put it in policy.json by hand.
+                for (open, is_root) in [(root.clone(), true), (root.clone(), false), ("${root}/${path}", true)] {
+                    d.policy.roots = if is_root { [open.clone()] } else { [] }
+                    d.thread_roots = if is_root { [] } else { [open.clone()] }
+                    assert (try d.in_folder("${root}/${path}")) is .Err(Failure { message }) && message.contains("of a server")
+                }
+            }
+            let _ = d.allow_folder("${root}/srv/plain")?
+        }
+        std.sys.Fs.write("${root}/home/.device/policy.json", std.bytes.of_str("{\"roots\":[${quoted("${root}/srv/key")}],\"programs\":[]}"))?
+        assert (try read_policy("${root}/home/.device")) is .Err(Failure { message }) && message.contains("keys of a server")
+        // A device whose data is in the same folder as a server's still has its own work folder.
+        sh(root, "touch home/.device/owner.token && rm home/.device/policy.json")?
+        let same = Device.open("${root}/home/.device", "")?
+        let _ = same.in_folder(same.policy.worktree_dir)?
+        assert (try same.in_folder(same.dir)) is .Err(_)
+    } }
+}
+
 test "a closed folder is named in the thread, which goes on once it's allowed, and the server hears the branch" {
     provide { std.sys.Host, std.os.Libc, pty.PtySys, http.Client.Stub(http.ClientStubConfig.empty()), one.core.server.IconSite.None, one.core.crypto.Sodium } {
         one.core.crypto.init()?

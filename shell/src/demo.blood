@@ -134,6 +134,32 @@ pub fn demo_page(url: str) -> (str, Vec<(str, str)>) {
 /// Whether a tab shows a page of the demo. The Shell draws those itself, without a browser.
 pub fn App.is_demo_page(a: App, i: u64) -> bool { a.link == .Demo && is_own(a, a.web[i].url) }
 
+/// Whether the demo wasn't given a folder. It then shows samples, and nothing in it reads or changes a real checkout.
+pub fn App.is_sample(a: App) -> bool { a.link == .Demo && !a.has_repo }
+/// The home of the demo. Its folders are in there, so none of them is ever a real one of the person who looks at it.
+const DEMO_HOME: str = "/one-demo"
+pub fn App.demo_apart(mut a: App) { a.home_dir = DEMO_HOME.clone(); a.dir = "$DEMO_HOME/the-one-app-v2" }
+/// What the demo says to everything that would change a checkout.
+pub const SAMPLE_ONLY: str = "This is a sample. Start the demo with --repo to work in a folder."
+const DEMO_FILES: [(str, str); 3] = [
+    ("README.md", "# the One App\n\nOne place for your agents, files and apps.\n")
+    ("core/device_link/grant.ts", "export function allows(grant: Grant, ask: Ask) {\n  if (!verify(grant.owner, grant.signature)) return false;\n  return grant.scope === ask.scope;\n}\n")
+    ("core/device_link/relay.ts", "export function pass(frame: Sealed, to: Socket) {\n  // The relay can't read what it passes on.\n  to.send(frame.bytes);\n}\n")
+]
+const DEMO_DIFF: str = "diff --git a/core/device_link/grant.ts b/core/device_link/grant.ts\n--- a/core/device_link/grant.ts\n+++ b/core/device_link/grant.ts\n@@ -1,3 +1,4 @@\n export function allows(grant: Grant, ask: Ask) {\n-  return grant.scope === ask.scope;\n+  if (!verify(grant.owner, grant.signature)) return false;\n+  return grant.scope === ask.scope;\n }\ndiff --git a/core/device_link/relay.ts b/core/device_link/relay.ts\n--- a/core/device_link/relay.ts\n+++ b/core/device_link/relay.ts\n@@ -1,3 +1,4 @@\n export function pass(frame: Sealed, to: Socket) {\n-  if (allows(frame.grant, frame.ask)) to.send(frame.bytes);\n+  // The relay can't read what it passes on.\n+  to.send(frame.bytes);\n }\n"
+/// What a checkout of the demo answers: a few files and changes that are nowhere on the disk.
+pub fn demo_repo(ask: RepoAsk) -> RepoSaid {
+    let said = RepoSaid { repo: ask.repo.clone(), what: ask.what.clone(), branch: "fix-grants", branches: ["fix-grants", "main"], default_branch: "main", is_alone: true }
+    match ask.what {
+        .Changes => RepoSaid { files: parse_diff(DEMO_DIFF), ..said }
+        .Branch => RepoSaid { files: parse_diff(DEMO_DIFF), base: "main", ..said }
+        .Files => RepoSaid { paths: [x.0.clone() for x in DEMO_FILES], ..said }
+        .Read { path } => { for x in DEMO_FILES { if x.0 == path { return RepoSaid { text: x.1.clone(), ..said } } }; RepoSaid { problem: SAMPLE_ONLY.clone(), ..said } }
+        .Branches | .Commits | .Skills => said
+        _ => RepoSaid { problem: SAMPLE_ONLY.clone(), ..said }
+    }
+}
+
 /// Has all of the demo work in the folder that `--repo` names. The folders it has of its own can be real ones on this computer.
 pub fn App.demo_in(mut a: App, dir: str) {
     a.dir = dir.clone()

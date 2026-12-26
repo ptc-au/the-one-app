@@ -1,8 +1,67 @@
 /// What a / at the start of a message offers: the skills of the Space, and a few things to do.
 namespace one.shell
 
-/// A row of the list. A skill has the Thing it is as its `skill`, and anything else does what its `word` says.
-@derive(Eq) pub struct Slash { word: str, note: str = "", skill: str = "" }
+/// A row of the list. A skill of the Space has the Thing it is as its `skill`. What comes from the thread's own folder has its file
+/// as its `path`. Anything else does what its `word` says.
+@derive(Eq) pub struct Slash { word: str, note: str = "", skill: str = "", path: str = "" }
+pub fn Slash.is_skill(s: Slash) -> bool { !s.skill.is_empty() || s.path.ends_with("/SKILL.md") }
+/// The skills come first, then the commands of the folder, and then what the Shell does itself.
+fn Slash.place(s: Slash) -> u64 { if s.is_skill() { 0 } else if !s.path.is_empty() { 1 } else { 2 } }
+
+/// How many files are looked at in each place where a folder can have some, and how big one may be.
+const SLASH_FILES: u64 = 60
+const SLASH_BYTES: u64 = 100_000
+/// How long what was found in a folder counts, in milliseconds.
+const SLASH_MS: u64 = 10_000
+/// The commands and skills that a folder has for agents. It reads files, so it is never called while a frame waits.
+pub fn slashes_in(dir: str) -> Vec<Slash> needs { std.sys.Fs } {
+    let out: Vec<Slash> = []
+    for (home, end) in [(".claude/skills", "/SKILL.md"), (".agents/skills", "/SKILL.md"), (".claude/commands", ".md")] {
+        let names = [e.name.clone() for e in std.sys.Fs.list("$dir/$home") ?? continue if !e.name.starts_with(".") && (end != ".md" || (e.name.len() > 3 && e.name.ends_with(".md")))]
+        names.sort_by({ x, y => x.cmp(y) })
+        for n in 0..std.num.min(names.len(), SLASH_FILES) {
+            let word = if end == ".md" { names[n][0..names[n].len() - 3].clone() } else { names[n].clone() }
+            let path = "$home/$word$end"
+            let bytes = std.sys.Fs.read_regular_bounded("$dir/$path", SLASH_BYTES) ?? continue
+            let row = Slash { word: word.clone(), note: about_in(std.text.from_utf8_lossy(bytes.view_of())), path }
+            // The same skill is often in both places.
+            if !out.any({ x => x.word == word && x.is_skill() == row.is_skill() }) { out.push(move row) }
+        }
+    }
+    out
+}
+/// What a command or skill says it is for: its description, else its first line.
+pub fn about_in(text: str) -> str {
+    let lines = text.replace("\r", "").split("\n")
+    let from: u64 = 0
+    if lines[0].trim() == "---" {
+        from = 1
+        while from < lines.len() && lines[from].trim() != "---" {
+            if lines[from].starts_with("description:") {
+                let said = lines[from]["description:".len()..lines[from].len()].trim()
+                // One that is written over more lines starts on the next one.
+                if (said.is_empty() || said.starts_with(">") || said.starts_with("|")) && from + 1 < lines.len() { said = lines[from + 1].trim() }
+                return said.trim_matches("\"'").clone()
+            }
+            from += 1
+        }
+        from += 1
+    }
+    for n in from..lines.len() { let said = lines[n].trim().trim_matches("#").trim(); if !said.is_empty() { return said.clone() } }
+    ""
+}
+
+/// Asks what the thread's folder has once a / needs it, and again when that was a while ago.
+fn App.want_slashes(mut a: App, thread: str) {
+    let .Some(c) = a.chat_ix(thread) else { return }
+    if slash_at(a.chats[c].draft) is .None { return }
+    let repo = a.folder_of(thread)
+    if repo.is_empty() || !far_thread(repo).is_empty() { return }
+    let i = a.listings.find_index({ x => x.repo == repo }) ?? a.listings.len()
+    if i == a.listings.len() { a.listings.push(Listing { repo: repo.clone() }) } else if a.listings[i].slashes_at > 0 && a.now < a.listings[i].slashes_at + SLASH_MS { return }
+    a.listings[i].slashes_at = a.now
+    a.todo.push(.Repo { ask: RepoAsk { repo, what: .Skills } })
+}
 
 /// As many as show at once. Typing on finds the rest.
 const SLASH_MOST: u64 = 12
@@ -27,17 +86,27 @@ pub fn App.slashes(a: App, thread: str) -> Vec<Slash> {
     let q = lower(typed)
     let rows: Vec<(u64, Slash)> = []
     for t in a.world.things { if t.kind == "agent-skill" && a.shows(a.thing_home(t), space) { rows.push((slash_fit(t.name, q), Slash { word: t.name.clone(), note: a.place(a.thing_home(t)), skill: t.id.clone() })) } }
+    let folder = a.folder_of(thread)
+    for x in a.listings { if x.repo == folder { for s in x.slashes {
+        // A skill of the Space with that name is the same one, synced to this folder.
+        if s.is_skill() && a.world.things.any({ t => t.kind == "agent-skill" && t.name == s.word && a.shows(a.thing_home(t), space) }) { continue }
+        rows.push((slash_fit(s.word, q), s.clone()))
+    } } }
     for (word, note) in [("new", "New thread"), ("code", "Open Code"), ("terminal", "Open a terminal"), ("model", "Pick a model"), ("effort", "Pick how hard it thinks"), ("clear", "Start over in a new thread")] {
         if word == "effort" && !a.has_efforts(thread) { continue }
         rows.push((slash_fit(word, q), Slash { word: word.clone(), note: note.clone() }))
     }
     rows.retain({ x => x.0 > 0 })
     // Skills stay over the commands, and in both the ones that start with what was typed come first.
-    rows.sort_by({ x, y => x.1.skill.is_empty().cmp(y.1.skill.is_empty()).then(y.0.cmp(x.0)) })
-    let skills = [x.1.clone() for x in rows if !x.1.skill.is_empty()]
-    let words = [x.1.clone() for x in rows if x.1.skill.is_empty()]
+    rows.sort_by({ x, y => x.1.place().cmp(y.1.place()).then(y.0.cmp(x.0)) })
+    let skills = [x.1.clone() for x in rows if x.1.place() == 0]
+    let own = [x.1.clone() for x in rows if x.1.place() == 1]
+    let words = [x.1.clone() for x in rows if x.1.place() == 2]
     let room = SLASH_MOST - std.num.min(words.len(), SLASH_MOST)
-    let out = [skills[n].clone() for n in 0..std.num.min(skills.len(), room)]
+    // Many skills leave room for a few commands of the folder.
+    let few = std.num.min(own.len(), std.num.max(room / 2, room - std.num.min(skills.len(), room)))
+    let out = [skills[n].clone() for n in 0..std.num.min(skills.len(), room - few)]
+    for n in 0..few { out.push(own[n].clone()) }
     for x in words { out.push(x.clone()) }
     out
 }
@@ -70,7 +139,8 @@ fn App.pick_slash(mut a: App, thread: str, i: u64, mut cmds: ui.Cmds<Msg>) {
     a.chats[c].draft.pick(0, end)
     a.wants_keys = true
     // Every agent has the skills of its Space by name, so it is told in words. A / of its own would mean something else.
-    if !x.skill.is_empty() { a.chats[c].draft.insert("Use the ${x.word} skill. "); return }
+    if x.is_skill() { a.chats[c].draft.insert("Use the ${x.word} skill. "); return }
+    if !x.path.is_empty() { a.chats[c].draft.insert("Run the command in ${x.path}. "); return }
     a.chats[c].draft.insert("")
     a.take(match x.word {
         "code" => .CodeHere, "terminal" => .TermHere, "model" => .OpenPicker { thread: thread.clone(), kind: .Model }, "effort" => .OpenPicker { thread: thread.clone(), kind: .Effort }
@@ -94,7 +164,7 @@ pub fn draw_slashes(a: App, mut v: ui.View<Msg>) {
     let (x, bottom, wide) = over_composer(a, a.chats[c], r)
     let w = std.num.min(wide, 420.0)
     let skills: u64 = 0
-    for s in all { if !s.skill.is_empty() { skills += 1 } }
+    for s in all { if s.is_skill() { skills += 1 } }
     let heads = (if skills > 0 { 1.0 } else { 0.0 }) + (if skills < all.len() { 1.0 } else { 0.0 })
     let h = std.num.min(all.len().to_f32() * SLASH_ROW + heads * SLASH_HEAD + 10.0, std.num.max(bottom - 4.0, 60.0))
     let at = std.num.min(a.chats[c].at_row, all.len() - 1)
@@ -102,7 +172,7 @@ pub fn draw_slashes(a: App, mut v: ui.View<Msg>) {
     put(mut v, "slashes", Rect { x, y: bottom - h, w, h }, st) { mut v =>
         for i in 0..all.len() {
             let s = all[i]
-            let is_skill = !s.skill.is_empty()
+            let is_skill = s.is_skill()
             if i == 0 || i == skills { v.row("head-$i", ui.Box { w: .Fill, h: px(SLASH_HEAD), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v => caption(mut v, "t", if is_skill { "Skills" } else { "Commands" }) } }
             let name = if is_skill { s.word.clone() } else { "/${s.word}" }
             press(mut v, "slash-$i", "$name, ${s.note}", ui.Style { radius: 7.0, bg: if i == at { .Some(tone(FILL)) } else { .None }, hover_bg: .Some(tone(FILL)) }, ui.Box { w: .Fill, h: px(SLASH_ROW), gap: 8.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }, i == at, .Some(.PickSlash { thread: thread.clone(), i })) { mut v =>

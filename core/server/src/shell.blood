@@ -770,7 +770,7 @@ pub fn Core.thread_to_make(mut c: Core, who: Who, workspace: str, body: std.json
         fail bad_request(if driver.is_empty() { "no plugin here can run a thread" } else { "there is no driver '${driver}'" })
     }
     let device = text_or(body, "device", "")
-    if device.is_empty() { device = c.usual_device(who.user_id, workspace)? }
+    if device.is_empty() { device = c.usual_device(who.user_id)? }
     let mode = mode_name(text_or(body, "mode", ""))
     if mode.is_empty() { mode = c.default_mode(device) }
     check_mode(mode)?
@@ -843,10 +843,10 @@ pub fn Core.is_checkout(c: Core, type_id: str) -> bool {
     false
 }
 
-/// The id of an active device of this person for work in `workspace`, one that's online if there is one. Without any, the
+/// The id of an active device of this person, wherever its Thing is, and one that's online if there is one. Without any, the
 /// thread waits for `STARTER_DEVICE`, as the first one does.
-pub fn Core.usual_device(mut c: Core, user_id: str, workspace: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
-    let active = [d.id.clone() for d in c.devices_for(user_id, workspace)? if d.status == "active" && d.user_id == user_id]
+pub fn Core.usual_device(mut c: Core, user_id: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { Fault } {
+    let active = [d.id.clone() for d in try { c.store.list_devices(user_id)? } catch { e => fail store_fault(e) } if d.status == "active"]
     for id in active { if c.is_online(id) { return id.clone() } }
     if active.is_empty() { STARTER_DEVICE.clone() } else { active[0].clone() }
 }
@@ -997,21 +997,67 @@ priv fn Core.is_by(mut c: Core, user_id: str, n: Node) -> bool needs { std.sys.F
     try { c.store.made_by(n.id)? } catch { e => fail store_fault(e) } == user_id
 }
 
-/// Gives a person or group a role in a workspace, or shuts them out with `none`.
+/// What someone may do in a workspace that a group of theirs gets into.
+priv struct Standing { user_id: str, workspace_id: str, role: one.core.world.Role }
+
+/// Where the people in a group stand in every workspace that they or a group of theirs have a role in. Take it before
+/// something changes for the group, and give it to `cap_below` after that.
+pub fn Core.standing_of_group(mut c: Core, group_id: str) -> Vec<Standing> needs { std.sys.Fs } fails { Fault } {
+    let out: Vec<Standing> = []
+    try {
+        for u in c.store.list_users()? {
+            let parties = c.store.parties_of_user(u.id)?
+            if !parties.contains(one.core.store.Party.group(group_id)) { continue }
+            for p in parties {
+                for r in c.store.list_roles_of(p)? {
+                    if r.target_type != .Workspace { continue }
+                    out.push(Standing { user_id: u.id.clone(), workspace_id: r.target_id.clone(), role: one.core.world.effective_role_at_workspace(mut c.store, .User { user_id: u.id.clone() }, r.target_id)? })
+                }
+            }
+        }
+    } catch { e => fail store_fault(e) }
+    out
+}
+
+/// Whoever may do less in a workspace than `before` keeps no higher role below it, such as on a thread they made there.
+pub fn Core.cap_below(mut c: Core, before: Vec<Standing>) needs { std.sys.Fs } fails { Fault } {
+    try {
+        for s in before {
+            let now = one.core.world.effective_role_at_workspace(mut c.store, .User { user_id: s.user_id.clone() }, s.workspace_id)?
+            if now < s.role { let _ = c.store.cap_roles_below(s.workspace_id, one.core.store.Party.user(s.user_id), now.name())? }
+        }
+    } catch { e => fail store_fault(e) }
+}
+
+/// After `party` got `role` in the workspace `id`, or lost theirs with `.None`: what they were given below it is at most
+/// that. A person keeps what they still have here through a group or from above. Gives how many roles changed.
+priv fn Core.cap_party_below(mut c: Core, id: str, party: one.core.store.Party, role: one.core.world.Role) -> u64 needs { std.sys.Fs } fails { Fault } {
+    let most = match party { .User { id: user_id } => c.role(.User { user_id: user_id.clone() }, id)?, .Group { .. } => role }
+    try { c.store.cap_roles_below(id, party, most.name())? } catch { e => fail store_fault(e) }
+}
+
+priv fn Core.standing_of(mut c: Core, party: one.core.store.Party) -> Vec<Standing> needs { std.sys.Fs } fails { Fault } {
+    match party { .Group { id } => c.standing_of_group(id)?, .User { .. } => [] }
+}
+
+/// Gives a person or group a role in a workspace, or shuts them out with `none`. Roles they have below it come down to it.
 pub fn Core.share(mut c: Core, who: Who, id: str, party: one.core.store.Party, role: one.core.world.Role) needs { Base } fails { Fault } {
     need_person(who)?
     let w = c.need(who.caller, id, .Admin)?
     if !w.is_workspace { fail bad_request("a role is given on a workspace") }
+    let before = c.standing_of(party)?
     try { c.store.set_role(.Workspace, id, party, role.name())? } catch { e => fail store_fault(e) }
     // Nobody could undo it if the last admin left.
     if c.role(who.caller, id)? < .Admin {
         try { c.store.set_role(.Workspace, id, party, "admin")? } catch { e => fail store_fault(e) }
         fail conflict("that would leave you without the admin role on '${w.title}'")
     }
+    let _ = c.cap_party_below(id, party, role)?
+    c.cap_below(before)?
     c.audit(who.caller, "share.${role.name()}", id)?
 }
 
-/// Takes away the role someone was given right here. They keep what they have from above.
+/// Takes away the role someone was given right here, and all they were given below it. They keep what they have from above.
 pub fn Core.unshare(mut c: Core, who: Who, id: str, name: str) needs { Base } fails { Fault } {
     need_person(who)?
     let w = c.need(who.caller, id, .Admin)?
@@ -1019,13 +1065,21 @@ pub fn Core.unshare(mut c: Core, who: Who, id: str, name: str) needs { Base } fa
     let party = c.find_party(name)?
     let had: str = ""
     for r in try { c.store.list_roles_on(.Workspace, id)? } catch { e => fail store_fault(e) } { if r.party == party { had = r.role.clone() } }
-    if had.is_empty() { fail not_found("'${name}' has no role of their own on '${w.title}'") }
+    if had.is_empty() {
+        // Before roles below went too, someone who was taken out could still have those.
+        let is_out = match party { .User { id: user_id } => c.role(.User { user_id: user_id.clone() }, id)? == .None, .Group { .. } => false }
+        if !is_out || c.cap_party_below(id, party, .None)? == 0 { fail not_found("'${name}' has no role of their own on '${w.title}'") }
+        return c.audit(who.caller, "share.remove", id)?
+    }
+    let before = c.standing_of(party)?
     try { c.store.clear_role(.Workspace, id, party)? } catch { e => fail store_fault(e) }
     // Nobody could undo it if the last admin left.
     if c.role(who.caller, id)? < .Admin {
         try { c.store.set_role(.Workspace, id, party, had)? } catch { e => fail store_fault(e) }
         fail conflict("that would leave you without the admin role on '${w.title}'")
     }
+    let _ = c.cap_party_below(id, party, .None)?
+    c.cap_below(before)?
     c.audit(who.caller, "share.remove", id)?
 }
 
@@ -1111,7 +1165,7 @@ priv fn Core.go_on_with_secret(mut c: Core, who: Who, thread_id: str, label: str
     let said = "The requested secret '${label}' has been saved and is now available for ${places}."
     let device = text_or(n.config(), "device", "")
     if device.is_empty() || c.role(who.caller, n.id)? < .Editor || c.owner_of(who.user_id, device)? == .SomeoneElse { return c.tell(n.id, said)? }
-    let id = c.keep_message(n.id, "user", "{\"text\":${quoted("${said} Continue.")}}", who.user_id, "", true)?
+    let id = c.keep_message(n.id, "user", "{\"type\":${quoted(NOTICE)},\"text\":${quoted("${said} Continue.")}}", who.user_id, "", true)?
     // The secret is saved whatever happens to the message, which waits here for its next try.
     if (try c.send_message(id)) is .Err(f) { c.tell_about(n.id, id, "The agent doesn't know yet: ${f.message}")? }
 }

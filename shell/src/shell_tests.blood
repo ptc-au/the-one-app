@@ -406,7 +406,9 @@ test "opening a workspace unfolds the way to it" {
     a.unfolded = []
     send(mut a, .Pick { id: "claims" })
     // Its own rows stay folded: only the arrow opens them.
-    assert a.workspace == "claims" && views_here(a) == "[things]" && a.is_folded("claims") && a.is_folded("one")
+    assert a.workspace == "claims" && views_here(a) == "[things]" && a.is_folded("claims")
+    // The folder of the thread that was open before stays as it was.
+    assert !a.is_folded("one")
     assert a.world.inside("claims", "ptc") && !a.world.inside("ptc", "claims")
 }
 

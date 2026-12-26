@@ -116,7 +116,7 @@ fn App.rewind(mut a: App, thread: str, message: str) {
     let .Some(i) = a.world.thread_ix(thread) else { return }
     let .Some(n) = a.world.threads[i].turns.find_index({ t => t.id == message }) else { return }
     if !a.sure {
-        a.question = .Some(Question { title: "Rewind thread here?", body: "Later messages will be removed.", yes: "Rewind", msg: .Rewind { thread: thread.clone(), message: message.clone() } })
+        a.question = .Some(Question { title: "Rewind thread here?", body: "Later messages will be removed. Files on disk won't change, and the next reply starts a fresh agent session with recent messages from above.", yes: "Rewind", msg: .Rewind { thread: thread.clone(), message: message.clone() } })
         return
     }
     a.core("thread.rewind", thread, ",\"keep_count\":${n + 1}")

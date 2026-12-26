@@ -39,6 +39,7 @@ if PART == "review":  # two folders, one in the other, with the thread that need
     next(s for s in world["threads"] if s["id"] == "s1")["status"] = "idle"
 snapshots = []  # when each was asked for, the mark it had, the thread it was for, the time zone, and how long Core could wait
 GOOD = "tok-good-1234"  # the token that Core takes in the part about signing in
+REVOKED = set()  # tokens that Core took once and doesn't any more
 OTHER = "tok-other-1234"  # and the one of someone else
 files = {"notes": "# Leave ideas\n\n- Two weeks in Tasmania", "grant-ts": "// Checks a grant.\nexport const check = (g: Grant) => g.owner !== \"\" && g.n >= 1;\n"}  # the text of files, by Thing
 SLOW_NEW = threading.Event()  # makes thread.new take a second
@@ -124,7 +125,7 @@ class Core(http.server.BaseHTTPRequestHandler):
     def locked(self):
         """Core doesn't know who asks."""
         if self.path.split("?")[0] in ("/api/auth/invite", "/api/auth/exchange-code"): return False
-        if PART != "signin" or not self.path.startswith("/api/") or self.headers.get("Authorization") in (f"Bearer {GOOD}", f"Bearer {OTHER}"): return False
+        if PART != "signin" or not self.path.startswith("/api/") or self.headers.get("Authorization") in [f"Bearer {t}" for t in (GOOD, OTHER) if t not in REVOKED]: return False
         self.rfile.read(int(self.headers.get("Content-Length") or 0))
         self.reply(401, json.dumps({"ok": False, "error": "sign in first"}).encode())
         return True
@@ -845,6 +846,17 @@ try:
         time.sleep(1)
         click(START + 200, SITE_Y + 130)
         check("and works", until(lambda: len(hits) > before, 5), hits)
+
+        # What is typed takes the place of the address, after a press on it and after Ctrl+L, also when it has the keyboard already.
+        address = lambda: click(START + 300, HEAD + 20)
+        for n, (name, how) in enumerate((("a press on the address", address), ("Ctrl+L", lambda: key("ctrl+l")), ("Ctrl+L in the address", lambda: (address(), key("End"), key("ctrl+l"))))):
+            how()
+            time.sleep(.3)
+            shot(f"address-{n}")
+            type_text(f"http://localhost:{core.server_port}/t/over-{n}", enter=True)
+            check(f"{name} marks all of it, so typing replaces it", until(lambda: f"/t/over-{n}" in pages, 8), pages[-2:])
+            until(lambda: white(START))
+            time.sleep(.5)
 
         # A terminal goes beside the chat.
         key("ctrl+w")
@@ -2238,6 +2250,16 @@ try:
         saved = pathlib.Path(TMP, "server")
         check("the server can be typed, and is kept with its token", until(lambda: is_lit("s1") and saved.exists(), 6) and saved.read_text() == f"http://localhost:{core.server_port}" and "localhost" in token()[0].name, token())
 
+        # Someone ends this session from elsewhere: nothing of the Space stays on screen.
+        REVOKED.add(GOOD)
+        world["workspaces"][0]["name"] += " 2"  # ends the question that is still waiting
+        check("a session that was ended elsewhere goes back to signing in", until(lambda: near(pixel(12, 700), pixel(700, 700)) and not is_lit("s1"), 10))
+        time.sleep(1)
+        shot("signed-out-elsewhere")
+        REVOKED.clear()
+        type_text(GOOD, enter=True)
+        check("and signing in again brings it back", until(lambda: is_lit("s1"), 8))
+
         # An invite instead of a token: the link is pasted, and a name and an email are all that is missing.
         key("ctrl+comma")
         time.sleep(1)
@@ -2525,7 +2547,7 @@ try:
         shot("worktree-on")
         click(838, BOX)
         type_text("Try it", enter=True)
-        check("a new worktree is asked for with the first message", until(lambda: [a.get("worktree") for a in sent("thread.new")] == [None, True] and sent("thread.send")[-1]["text"] == "Try it", 6), sent("thread.new"))
+        check("a new worktree is asked for with the first message", until(lambda: [a.get("worktree") for a in sent("thread.new")] == [None, True] and sent("thread.new")[-1].get("prompt") == "Try it" and sent("thread.send")[-1]["text"] == "Try it", 6), sent("thread.new"))
 
         # Something renamed by someone else.
         go("builds")
@@ -2842,11 +2864,14 @@ try:
         go("linux-box")
         away()
         shot("folder-closed")
-        check("a folder is closed once nothing in it is in use, and says that something in it waits", "s1" not in spots() and "one" in spots() and bool(find(BLUE, 160, row("one") - 8, 80, 16, 20)))
+        check("a folder that was in use stays open", "s1" in spots() and remembered()["unfolded"] == ["one"] and bool(find(BLUE, 160, row("s1") - 8, 95, 16, 20)))
+        click(241, row("one"))
+        away()
+        check("its arrow closes it, and it says that something in it waits", "s1" not in spots() and "one" in spots() and bool(find(BLUE, 160, row("one") - 8, 80, 16, 20)))
         click(241, row("one"))
         away()
         shot("folder-open")
-        check("its arrow opens it", "s1" in spots() and remembered()["unfolded"] == ["one"] and bool(find(BLUE, 160, row("s1") - 8, 95, 16, 20)))
+        check("and opens it again", "s1" in spots() and remembered()["unfolded"] == ["one"] and bool(find(BLUE, 160, row("s1") - 8, 95, 16, 20)))
         click(146, HEAD // 2)
         away()
         shot("folders-collapsed")
@@ -2963,8 +2988,12 @@ try:
         go("s1")
         away()
         shot("review-start")
-        check("folders are closed at first, and say that something in them waits", {"clients"} <= set(spots()) and "acme" not in spots() and bool(find(BLUE, 160, row("clients") - 8, 80, 16, 20)))
+        check("the folders of the thread that was open before stay open", "acme" in spots())
+        click(241, row("clients"))  # its arrow
+        away()
+        check("a closed folder says that something in it waits", {"clients"} <= set(spots()) and "acme" not in spots() and bool(find(BLUE, 160, row("clients") - 8, 80, 16, 20)))
         # The menu of /, with the keys.
+        click(700, BOX)
         type_text("/")
         shot("slash")
         type_text("mod", enter=True)
