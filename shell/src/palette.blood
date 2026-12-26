@@ -530,7 +530,7 @@ pub fn draw_question(a: App, mut v: ui.View<Msg>, q: Question) {
         prose(mut v, "t", q.title, w, 15.0, SANS_SEMIBOLD)
         prose(mut v, "b", q.body, w, 13.0, SANS, T2)
         dialog_end(mut v) { mut v =>
-            button(mut v, "no", "Cancel", .Plain, .Unask)
+            button(mut v, "no", if q.keep is .Some(_) { "Keep editing" } else { "Cancel" }, .Plain, .Unask)
             button(mut v, "yes", q.yes, if q.safe { .Main } else { .Danger }, .Confirm)
             if q.keep is .Some(_) { button(mut v, "save", "Save", .Main, .SaveFirst) }
         }

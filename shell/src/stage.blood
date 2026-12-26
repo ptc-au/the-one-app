@@ -142,10 +142,13 @@ fn pane_head(a: App, mut v: ui.View<Msg>, p: Pane, r: Rect) {
         if split {
             v.col("under", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v => { rule(mut v, "line"); v.decorative() } }
             // The pane that the keyboard is for.
-            if focused { let st = v.style(ui.Style { bg: .Some(tone(BLUE)) }); v.rect("focus", ui.Box { style: st, w: .Fill, h: px(1.5) }) }
+            if focused { let st = v.style(ui.Style { bg: .Some(tone(BLUE)) }); v.rect("focus", ui.Box { style: st, w: .Fill, h: px(focus_line(a.scale)) }) }
         }
     }
 }
+
+/// How high the line of the focus is: whole pixels of the screen, because half of one leaves a seam in it.
+fn focus_line(scale: f32) -> f32 { let s = std.num.max(scale, 0.5); std.num.max((1.5 * s).round(), 1.0) / s }
 
 /// Puts something at an exact place in the window.
 @inline
@@ -225,7 +228,7 @@ fn draw_view(a: App, mut v: ui.View<Msg>, p: Pane, r: Rect) {
         .Things { workspace } => v.stack("page", ui.Box { w: .Fill, h: .Fill }) { mut v => { things(a, mut v, p.id, workspace, w); bar_of(mut v, a, "things") } }
         .Unit { thing } => unit(a, mut v, thing, p.id, r)
         .Archived { id } => archived_page(a, mut v, id, p.id, r)
-        .Settings => v.stack("page", ui.Box { w: .Fill, h: .Fill }) { mut v => { settings(a, mut v, w); bar_of(mut v, a, "settings") } }
+        .Settings => v.stack("page", ui.Box { w: .Fill, h: .Fill }) { mut v => { settings(a, mut v, w); fade_of(mut v, a, "settings", BG); bar_of(mut v, a, "settings") } }
     }
 }
 
@@ -699,17 +702,20 @@ fn changed_files(a: App, mut v: ui.View<Msg>, d: Repo, group: u64, r: Rect) {
     }
 }
 
-/// Whether a chat shows, and whether one of them has a card that waits for an answer.
-fn App.at_foot(a: App) -> (bool, bool) {
-    let has_chat = false
-    for (_, view) in a.areas[a.at].visible() {
-        if view is .Chat { thread } {
-            has_chat = true
-            if a.world.thread_ix(thread) is .Some(i) && (a.world.threads[i].ask is .Some(_) || !a.world.threads[i].approvals.is_empty() || a.is_asked(thread)) { return (true, true) }
-        }
+/// How far a toast stays above the bottom of the window: clear of the message box, and the card over it, of a chat in that corner.
+fn App.toast_lift(a: App) -> f32 {
+    let lift: f32 = 12.0
+    for (group, view) in a.areas[a.at].visible() {
+        let r = a.rect_of(group)
+        if !(view is .Chat { .. }) || r.x + r.w <= a.w - TOAST_ROOM || r.y + r.h < a.h - 1.0 { continue }
+        // Where the messages end is where the box and its card begin.
+        let foot = if a.scroll_id(group) is .Some(id) && a.scroll_at(id) is .Some(x) && x.view > 0.0 { a.h - x.y - x.view } else { 104.0 }
+        lift = std.num.max(lift, foot + 8.0)
     }
-    (has_chat, false)
+    std.num.min(lift, std.num.max(a.h - 100.0, 12.0))
 }
+/// How far from the right edge of the window a toast can reach.
+const TOAST_ROOM: f32 = 460.0
 
 /// Long lines go on to the right, and this is how far: `most`, of which `now` is out of sight. It has room of its own, so it
 /// never covers a line. `drag` gets how far the lines go for every point that the thumb moves.
@@ -1759,10 +1765,8 @@ pub fn draw_main(a: App, mut v: ui.View<Msg>) {
                 icon_button(mut v, a, "x", "x", "Dismiss", false, .Hush)
             }
         } }
-        // At the foot of the panes, and over the message box when there is one. While a card waits there for an answer it is at
-        // the top, so it covers no button.
-        let (has_chat, has_card) = a.at_foot()
-        if a.undo is .Some(_) || !a.toast.is_empty() { v.col("undo", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .End, justify: if has_card { .Start } else { .End }, pad: ui.Insets { left: 12.0, top: 56.0, right: 12.0, bottom: if has_chat { 112.0 } else { 12.0 } } }) { mut v =>
+        // Always at the bottom right, over the message box and the card there, so it covers no button.
+        if a.undo is .Some(_) || !a.toast.is_empty() { v.col("undo", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .End, justify: .End, pad: ui.Insets { left: 12.0, top: 56.0, right: 12.0, bottom: a.toast_lift() } }) { mut v =>
             let look = ui.Style { radius: 10.0, border_w: 1.0, border: .Some(tone(RIM)), bg: .Some(tone(POP)), pad: ui.Insets { left: 14.0, top: 5.0, right: 6.0, bottom: 5.0 }, overlay: true, shadow_blur: 24.0, shadow_dy: 6.0, shadow_alpha: 0.5 }
             if !a.toast.is_empty() { v.row("done", ui.Box { style: v.style(ui.Style { pad: ui.Insets.xy(14.0, 9.0), ..look }), w: .Hug, h: .Hug }) { mut v => prose(mut v, "t", a.toast, std.num.min(text_w(mut v, a.toast) + 2.0, std.num.min(a.w - 60.0, 420.0))) } }
             if a.undo is .Some(u) { v.row("card", ui.Box { style: v.style(look), w: .Hug, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
@@ -1799,7 +1803,7 @@ fn connecting(a: App, mut v: ui.View<Msg>) {
 fn alone_settings(a: App, mut v: ui.View<Msg>) {
     v.col("alone", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         v.row("top", ui.Box { w: .Fill, h: px(HEAD_H), align: .Center, pad: ui.Insets { left: a.lights_w(8.0), top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v => icon_button(mut v, a, "back", "arrow-left", "Back", false, .CloseHere) }
-        v.stack("page", ui.Box { w: .Fill, h: .Fill }) { mut v => { settings(a, mut v, a.w); bar_of(mut v, a, "settings") } }
+        v.stack("page", ui.Box { w: .Fill, h: .Fill }) { mut v => { settings(a, mut v, a.w); fade_of(mut v, a, "settings", BG); bar_of(mut v, a, "settings") } }
     }
 }
 

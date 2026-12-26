@@ -281,6 +281,7 @@ fn window_loop(mut app: App, args: Args, keeps: bool, ear: i32, jobs: std.sync.C
         if beat != pulsed { pulsed = beat; changed = true }
 
         if app.drop_begun() { changed = true }
+        if app.drop_cut() { changed = true }
         if win == .Widgets && fit_widgets(mut app, mut r) { changed = true }
         // What just came up can't be answered for a moment. It shows when it can.
         if app.is_cooling() != cooling { cooling = !cooling; changed = true }
@@ -662,7 +663,7 @@ fn window_loop(mut app: App, args: Args, keeps: bool, ear: i32, jobs: std.sync.C
             // Nothing says when another program wrote something, so for as long as one has to, it is looked at often.
             if web.is_asked() { nap = std.num.min(nap, 8) } else if blood.is_asked(app) { nap = std.num.min(nap, 16) } else if !app.pages().is_empty() || !app.signing_in.is_empty() { nap = std.num.min(nap, 33) } else if blood.is_building() { nap = std.num.min(nap, 200) }
             if shooting || !app.todo.is_empty() || !marks.is_empty() { nap = std.num.min(nap, 33) }
-            if cooling || app.opening() || app.is_closing() || app.is_searching() || app.undo is .Some(_) || !app.toast.is_empty() || !app.copied.is_empty() || app.chats.any({ c => c.begun is .Some(_) }) { nap = std.num.min(nap, 60) }
+            if cooling || app.opening() || app.is_closing() || app.is_searching() || app.undo is .Some(_) || !app.toast.is_empty() || !app.copied.is_empty() || app.chats.any({ c => c.begun is .Some(_) || c.cut is .Some(_) }) { nap = std.num.min(nap, 60) }
             if keeps && app.touched { nap = std.num.min(nap, 300) }
             if app.is_live() { nap = std.num.min(nap, 501 - app.now % 500) } else { nap = std.num.min(nap, 60_001 - app.now % 60_000) }
             if due { nap = std.num.min(nap, 16) } else if app.has_term() { nap = std.num.min(nap, 500) }

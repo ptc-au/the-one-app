@@ -408,9 +408,14 @@ pub fn Core.update(mut c: Core, caller: one.core.world.Caller, id: str, title: O
     c.update_node(caller, n, title, config, revision)?
 }
 
+/// Fails when the caller read another revision than this one. Without one, anything goes.
+pub fn Node.need_revision(n: Node, revision: Option<i64>) fails { Fault } {
+    if revision is .Some(read) && read != n.revision { fail conflict("'${n.title}' changed since you read it: read it again first") }
+}
+
 /// The same for one that the caller may change. Whoever calls this checked that.
 pub fn Core.update_node(mut c: Core, caller: one.core.world.Caller, n: Node, title: Option<str>, config: Option<std.json.Value>, revision: Option<i64>) -> Node needs { Base } fails { Fault } {
-    if revision is .Some(read) && read != n.revision { fail conflict("'${n.title}' changed since you read it: read it again first") }
+    n.need_revision(revision)?
     // Before the config is saved, so a bad name changes nothing.
     if title is .Some(name) { let _ = clean_name(name)? }
     if config is .Some(change) {
@@ -546,8 +551,9 @@ pub fn Core.move_to(mut c: Core, caller: one.core.world.Caller, id: str, to: str
 pub fn Core.delete(mut c: Core, caller: one.core.world.Caller, id: str) needs { Base } fails { Fault } {
     let n = c.need_to_change(caller, id)?
     if n.type_id == one.core.store.DEVICE && c.known_device(id)? is .Some(d) { return c.revoke(caller, "", d)? }
-    if n.is_workspace { let _ = c.need(caller, id, .Admin)? }
     if n.is_workspace {
+        let _ = c.need(caller, id, .Admin)?
+        c.check_delete_workspace(caller, n)?
         for w in try { c.store.list_workspaces()? } catch { e => fail store_fault(e) } {
             if w.path_ids().contains(id) && c.is_at_work(w.id)? { fail conflict("an agent is still working in '${n.title}': stop it first") }
         }
@@ -555,12 +561,38 @@ pub fn Core.delete(mut c: Core, caller: one.core.world.Caller, id: str) needs { 
     c.put_away(caller, n)?
 }
 
+/// Fails when deleting a workspace would take away something inside it that the caller isn't an admin of, such as someone
+/// else's private folder, or would leave the caller without a Space at the top. The network's top workspace stays as long
+/// as it holds other Spaces, because people see those as separate from it.
+priv fn Core.check_delete_workspace(mut c: Core, caller: one.core.world.Caller, n: Node) needs { std.sys.Fs } fails { Fault } {
+    let world = try { one.core.world.visible_world(mut c.store, caller)? } catch { e => fail store_fault(e) }
+    let inside: Map<str, bool> = Map.new()
+    inside.insert(n.id.clone(), true)
+    let (holds_spaces, has_other) = (false, false)
+    let is_top = one.core.world.top_workspace(world.all_workspaces) == .Some(n.id.clone())
+    // Parents come first. What is in an archived workspace is gone already, so it doesn't count.
+    for w in world.all_workspaces {
+        if w.archived_at.is_some() || w.id == n.id { continue }
+        let role = world.roles.lookup(w.id) ?? .None
+        let .Some(parent) = w.parent_id else {
+            if role > .None { has_other = true }
+            continue
+        }
+        if !inside.contains(parent) { continue }
+        // This says nothing about whose it is or what it's called.
+        if role < .Admin { fail conflict("this folder contains a private folder you can't remove") }
+        inside.insert(w.id.clone(), true)
+        if is_top && parent == n.id && w.kind == PLAIN_WORKSPACE { holds_spaces = true }
+    }
+    if n.parent_id is .None && !has_other { fail bad_request("you can't delete your last Space") }
+    if holds_spaces { fail conflict("'${n.title}' still holds other Spaces: delete those first") }
+}
+
 /// Archives what `caller` was found to be allowed to.
 pub fn Core.put_away(mut c: Core, caller: one.core.world.Caller, n: Node) needs { Base } fails { Fault } {
     let id = n.id
-    let .Some(parent) = n.parent_id else { fail bad_request("the top workspace can't be deleted") }
     try {
-        if !n.is_workspace && c.store.get_workspace(parent)?.opens_with == .Some(id.clone()) {
+        if !n.is_workspace && n.parent_id is .Some(parent) && c.store.get_workspace(parent)?.opens_with == .Some(id.clone()) {
             fail bad_request("this holds the settings of the workspace it's in, so delete that instead")
         }
         if n.is_workspace { c.store.archive_workspace(id)? } else { c.store.archive_thing(id)? }

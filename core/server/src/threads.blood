@@ -399,12 +399,15 @@ pub fn Core.turn_state(mut c: Core, id: str) -> TurnState needs { std.sys.Fs } f
         out.is_open = true
         out.started_at = int_at(object_of(cell(start[0], 1)), "at") ?? 0
     }
-    for r in c.rows("SELECT content_json FROM transcript WHERE thread_id = ? AND role = 'system' AND seq > ? ORDER BY seq", [text(id), bsqlite.OwnedVal.Int(from)])? {
+    let stopped_at = c.stopped_at(id)?
+    for r in c.rows("SELECT content_json, seq FROM transcript WHERE thread_id = ? AND role = 'system' AND seq > ? ORDER BY seq", [text(id), bsqlite.OwnedVal.Int(from)])? {
         let content = object_of(cell(r, 0))
+        let is_settled = int_cell(r, 1) <= stopped_at
         let about = text_or(content, "id", "")
         match text_or(content, "type", "") {
             "done" => out = TurnState {},
             "error" => out = TurnState { failed: true, error: text_or(content, "error", ""), closed_folder: raw_at(content, "closed_folder", "null") },
+            "approval_request" | "question_request" if is_settled => (),
             "approval_request" => out.approvals.push(WaitingRequest { id: about, json: approval_json(content) }),
             "question_request" => out.questions.push(WaitingRequest { id: about, json: "{\"id\":${quoted(about)},\"questions\":${raw_at(content, "questions", "[]")},\"at\":${int_at(content, "at") ?? 0}}" }),
             "approval_answer" | "question_answer" | "approval_closed" => {

@@ -385,7 +385,7 @@ fn App.open_file(mut a: App, repo: str, path: str) {
     let .Some(n) = a.repo_ix(repo) else { return }
     if path == a.repos[n].file && a.repos[n].files_on { return }
     if a.repos[n].is_dirty() && path != a.repos[n].file && !a.sure {
-        a.question = .Some(Question { title: "Discard unsaved changes?", body: "What you changed in ${file_name(a.repos[n].file)} hasn't been saved.", yes: "Discard", msg: .OpenFile { repo: repo.clone(), path: path.clone() }, keep: .Some(Leaving { things: [code_key(repo)], owner: "", group: 0, tab: 0, open: .Some(path.clone()) }) })
+        a.question = .Some(unsaved([file_name(a.repos[n].file)], .OpenFile { repo: repo.clone(), path: path.clone() }, .Some(Leaving { things: [code_key(repo)], owner: "", group: 0, tab: 0, open: .Some(path.clone()) })))
         return
     }
     a.show_files(repo, true)

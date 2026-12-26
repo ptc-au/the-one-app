@@ -1,0 +1,180 @@
+/// What Stop takes with it, what asks before it hides unsaved text, and what shows around a card.
+namespace one.shell
+
+/// Presses Escape twice in the thread that waits for an approval.
+fn stopped_app() -> App {
+    let a = live_app()
+    send(mut a, .PickThread { id: "s2" })
+    a.todo = []
+    send(mut a, .StopHere)
+    send(mut a, .StopHere)
+    a
+}
+fn is_asking(a: App) -> bool { place_of(a, in_chat(a, ["foot", "approval-a1"])) is .Some(_) }
+
+test "Stop takes the card of an approval along, also while an old snapshot still has it" {
+    let before = live_app()
+    send(mut before, .PickThread { id: "s2" })
+    assert is_asking(before) && needs_you(before.world.threads[thread_at(before, "s2")])
+    let a = stopped_app()
+    let i = thread_at(a, "s2")
+    assert sent(a).contains("thread.stop") && !is_asking(a) && !needs_you(a.world.threads[i]) && !a.world.threads[i].is_running()
+    assert chat_of(a, "s2").card.is_empty() && composer_hint(a.world.threads[i], chat_of(a, "s2")) == "Message Codex"
+    assert place_of(a, in_chat(a, ["foot", "composer", "tools", "stop"])) is .None && place_of(a, in_chat(a, ["foot", "composer", "tools", "model"])) is .Some(_)
+    // Core didn't get to it yet.
+    a.world = before.world.clone()
+    a.settle()
+    assert !is_asking(a) && !needs_you(a.world.threads[i])
+    a.answered("thread.stop", "s2", "", "")
+    a.world = before.world.clone()
+    // Something new that it asks still shows.
+    a.world.threads[i].approvals.push(Approval { id: "new", kind: "command", title: "Look", command: "ls", detail: "" })
+    a.settle()
+    assert chat_of(a, "s2").card == "new" && a.world.threads[i].approvals.len() == 1 && needs_you(a.world.threads[i])
+    // Then it is over, and nothing is held back any more.
+    a.world.threads[i].clear_asks()
+    a.settle()
+    assert chat_of(a, "s2").cut is .None && !needs_you(a.world.threads[i])
+}
+
+test "what a turn asked comes back when Stop didn't end it" {
+    let a = stopped_app()
+    a.answered("thread.stop", "s2", "You can't do that here.", "")
+    assert is_asking(a) && a.world.threads[thread_at(a, "s2")].status == "needs-approval"
+    // Core took it, but the computer never did.
+    let b = stopped_app()
+    b.answered("thread.stop", "s2", "", "")
+    b.world = live_app().world.clone()
+    b.settle()
+    assert !is_asking(b) && !b.drop_cut()
+    b.now += CUT_MS
+    assert b.drop_cut() && is_asking(b) && !b.drop_cut()
+}
+
+test "Stop takes questions along, and does the same in the demo" {
+    let q = quiz_app()
+    send(mut q, .Stop { thread: "s2" })
+    assert chat_of(q, "s2").card.is_empty() && !needs_you(q.world.threads[thread_at(q, "s2")])
+    let a = stopped_app()
+    a.link = .Demo
+    a.world = live_app().world.clone()
+    a.world.pretend(node("{\"action\":\"thread.stop\",\"id\":\"s2\"}"), NOW)
+    a.answered("thread.stop", "s2", "", "")
+    a.settle()
+    let s = a.world.threads[thread_at(a, "s2")]
+    assert s.status == "idle" && s.approvals.is_empty() && !needs_you(s) && !is_asking(a) && chat_of(a, "s2").cut is .None
+}
+
+/// A file of a checkout with something typed in it.
+fn typed_app() -> App {
+    let a = code_app()
+    send(mut a, .OpenFile { repo: "/r", path: "README.md" })
+    has_file(mut a, "README.md", "hi")
+    a.insert(.Code { repo: "/r" }, "x")
+    a.todo = []
+    a
+}
+
+test "Settings and another Space ask first while a file in Code isn't saved" {
+    for msg in [Msg.Show { view: .Settings }, .PickSpace { id: "family" }, .NthSpace { n: 2 }] {
+        let a = typed_app()
+        let here = a.areas[a.at].owner.clone()
+        send(mut a, msg.clone())
+        assert a.areas[a.at].owner == here && a.question is .Some(q) && q.title == "Unsaved changes" && q.body.contains("README.md") && q.yes == "Discard" && q.keep is .Some(_)
+        let said = outline_of(a)
+        for word in ["Save", "Discard", "Keep editing"] { assert said.contains(word) }
+        // Keep editing.
+        send(mut a, .Unask)
+        assert a.areas[a.at].owner == here && a.repos[0].is_dirty() && a.question is .None
+        // Discard.
+        let b = typed_app()
+        send(mut b, msg.clone())
+        send(mut b, .Confirm)
+        assert b.areas[b.at].owner != here && b.question is .None && !b.repos.any({ r => r.is_dirty() })
+        // Save, and go once it is saved.
+        let c = typed_app()
+        send(mut c, msg.clone())
+        send(mut c, .SaveFirst)
+        assert c.areas[c.at].owner == here && c.repos[0].saving
+        has_file(mut c, "README.md", "hi")
+        let text = c.repos[0].code.text.clone()
+        c.repo_said(RepoSaid { repo: "/r", what: .Write { path: "README.md", text } })
+        assert c.areas[c.at].owner != here && c.question is .None && c.leaving is .None
+    }
+    // Nothing typed, nothing asked.
+    let d = code_app()
+    send(mut d, .Show { view: .Settings })
+    assert d.question is .None && d.areas[d.at].owner == "settings"
+}
+
+test "an editor of a Thing asks too, and a row of the sidebar keeps what was typed" {
+    let a = live_app()
+    send(mut a, .OpenThing { id: "agents" })
+    a.units[0].note = Edit.of("changed", true)
+    send(mut a, .Show { view: .Settings })
+    assert a.question is .Some(_) && a.areas[a.at].owner == "agents"
+    send(mut a, .Confirm)
+    assert a.areas[a.at].owner == "settings"
+    let b = typed_app()
+    let code = b.areas[b.at].owner.clone()
+    send(mut b, .PickThread { id: "s3" })
+    assert b.question is .None && b.repos[0].is_dirty() && b.area_ix(code) is .Some(_)
+}
+
+test "the pickers stay under the message box for every card" {
+    let a = live_app()
+    let rows: Vec<Vec<bool>> = []
+    for id in ["s1", "s2"] {
+        send(mut a, .PickThread { id: id.clone() })
+        rows.push([place_of(a, in_chat(a, ["foot", "composer", "tools", key.clone()])) is .Some(_) for key in ["attach", "model", "mode", "folder", "up"]])
+        assert place_of(a, in_chat(a, ["foot", "composer", "tools", "attach"])) is .Some(r) && place_of(a, in_chat(a, ["foot", "composer", "tools"])) is .Some(row) && r.x == row.x
+    }
+    assert rows[0] == rows[1] && rows[0].all({ x => x })
+}
+
+test "the menu of the Space on screen leaves out what has a button beside it" {
+    let a = live_app()
+    let here = Menu { kind: .Workspace, group: a.areas[a.at].focused, workspace: a.space.clone() }
+    assert a.rail && !has_choice(a, here, "New Thing") && !has_choice(a, here, "Share") && has_choice(a, here, "Rename") && has_choice(a, here, "New thread")
+    // Another one has no buttons on screen.
+    let other = Menu { kind: .Workspace, group: a.areas[a.at].focused, workspace: "claims" }
+    assert has_choice(a, other, "New Thing") && has_choice(a, other, "Share")
+    // On a Mac there is no room for Share while folders are open.
+    a.is_mac = true
+    assert a.any_open() && has_choice(a, here, "Share") && !has_choice(a, here, "New Thing")
+}
+
+test "the line of the focus is whole pixels high" {
+    for scale in [1.0f32, 1.25, 1.5, 2.0] {
+        let dots = focus_line(scale) * scale
+        assert (dots - dots.round()).abs() < 0.001 && dots >= 1.0
+    }
+}
+
+test "what goes on below fades out at its foot until the end" {
+    let a = live_app()
+    a.rail = true
+    let list = ui.key("root").child("frame").child("rail").child("list")
+    let shade = list.child("fade").child("shade")
+    assert place_of(a, shade) is .None
+    a.scrolls.push(Scrolled { id: list.child("tree"), top: 0.0, most: 300.0, view: 400.0, at_end: false })
+    assert place_of(a, shade) is .Some(_) && place_of(a, list.child("bar").child("thumb")) is .Some(_)
+    // The row of what is open stays bright where the fade would be.
+    let y: f32 = 0.0
+    for r in a.rail_rows() { if r.id == a.lit() { y = r.y } }
+    a.scrolls = [Scrolled { id: list.child("tree"), top: 0.0, most: 300.0, view: y + 20.0, at_end: false }]
+    assert y > 0.0 && place_of(a, shade) is .None
+    a.scrolls = [Scrolled { id: list.child("tree"), top: 300.0, most: 300.0, view: 400.0, at_end: false }]
+    assert place_of(a, shade) is .None && place_of(a, list.child("bar").child("thumb")) is .Some(_)
+}
+
+test "the keyboard stays where someone types while they join" {
+    let a = live_app()
+    a.sign_off()
+    a.joining = .Some(Joining { server: "https://one.test", code: "in-42" })
+    a.wants_keys = false
+    // This computer's key is read a moment after the last person signed out.
+    a.here_print = "ab12"
+    a.settle()
+    assert !a.wants_keys
+}

@@ -162,7 +162,7 @@ test "closing a file that isn't saved asks first" {
     a.units[0].note = Edit.of("changed", true)
     assert a.units[0].is_dirty()
     send(mut a, .CloseTab { group: g, tab })
-    assert a.question is .Some(q) && q.title == "Discard unsaved changes?" && a.areas[a.at].find(unit_of("agents")) is .Some(_)
+    assert a.question is .Some(q) && q.title == "Unsaved changes" && a.areas[a.at].find(unit_of("agents")) is .Some(_)
     send(mut a, .Unask)
     // By key it asks too.
     send(mut a, .CloseHere)

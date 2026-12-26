@@ -281,6 +281,8 @@ pub fn DriverRequest.launch(r: DriverRequest) -> DriverLaunch fails { HostError 
                 .Full => "bypassPermissions",
             }
             args.push("--permission-mode=$mode")
+            // On its own, `acceptEdits` also runs commands that only touch files, such as `echo hi > file` or `rm`.
+            if access == .AcceptEdits { args.push(r#"--settings={"permissions":{"ask":["Bash","PowerShell"]}}"#) }
             if access == .Full { args.push("--allow-dangerously-skip-permissions") }
             if r.resume_id is .Some(id) { args.push("--resume=$id") }
             DriverLaunch {

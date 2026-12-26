@@ -16,9 +16,11 @@ fn status(server: str) needs { Api, std.sys.Stdio } fails { Failure } {
     let online: u64 = 0
     for d in items_at(now, "devices") { if bool_at(d, "online") { online += 1 } }
     say("Devices     ${online} of ${items_at(now, "devices").len()} online")
-    say("Workspaces  ${items_at(now, "workspaces").len()}, with ${items_at(now, "things").len()} Things and ${items_at(now, "threads").len()} threads")
+    say("Workspaces  ${items_at(now, "workspaces").len()}, with ${items_at(now, "things").len()} Things and ${thread_count(items_at(now, "threads").len())}")
     for p in items_at(plugins, "plugins") { if !text_at(p, "reason").is_empty() { say("${text_at(p, "id")} is ${text_at(p, "state")}: ${text_at(p, "reason")}") } }
 }
+
+fn thread_count(n: u64) -> str { if n == 1 { "1 thread" } else { "$n threads" } }
 
 /// Lines of cells, with each column as wide as it needs.
 fn table(rows: Vec<Vec<str>>) -> str {

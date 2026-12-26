@@ -259,10 +259,11 @@ pub fn Core.answer_core_tool(mut c: Core, caller: one.core.world.Caller, name: s
             let revision = revision_in(input)?
             let to = if maybe_text_at(input, "parent")? is .Some(p) { Option.Some(p) } else { maybe_text_at(input, "parent_id")? }
             // All checked before the first change, so a request that's refused changes nothing. `save_toml` checks the TOML.
-            let _ = c.need_to_change(caller, id)?
+            c.need_to_change(caller, id)?.need_revision(revision)?
             if name is .Some(new) { let _ = clean_name(new)? }
             if to is .Some(p) { c.check_move(caller, id, p)? }
             if config_toml is .Some(config_toml) { c.save_toml(caller, id, config_toml, revision)? }
+            // Saving the TOML made a new revision, so the one that was read is checked above and not here.
             let _ = c.update(caller, id, name, .None, .None)?
             if to is .Some(p) { c.move_to(caller, id, p)? }
             let n = c.need(caller, id, .Viewer)?

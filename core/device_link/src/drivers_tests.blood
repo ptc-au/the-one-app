@@ -125,6 +125,8 @@ test "claude's options" {
     for (mode, flag) in [("approval-required", "default"), ("manual", "default"), ("default", "default"), ("auto-accept-edits", "acceptEdits"), ("auto", "auto")] {
         let args = DriverRequest { mode: .Some(mode.clone()), ..ask(.Claude) }.launch()?.args
         assert args.contains("--permission-mode=$flag") && !args.contains("--allow-dangerously-skip-permissions")
+        // It edits files by itself there, and still asks before every command.
+        assert args.contains(r#"--settings={"permissions":{"ask":["Bash","PowerShell"]}}"#) == (mode == "auto-accept-edits")
     }
     assert (try DriverRequest { effort: .Some("huge"), ..ask(.Claude) }.launch()) is .Err(.InvalidArgument { .. })
     for kind in [DriverKind.Claude, .Codex, DriverKind.opencode(), DriverKind.antigravity()] { assert (try DriverRequest { mode: .Some("plan"), ..ask(kind.clone()) }.launch()) is .Err(.InvalidArgument { .. }) }

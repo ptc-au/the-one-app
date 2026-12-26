@@ -190,6 +190,13 @@ pub fn App.rail_in_view(a: App) -> Vec<str> {
     out
 }
 
+/// Whether the row of what is open is at the foot of the list, where a fade would hide which one it is.
+fn App.lit_at_foot(a: App) -> bool {
+    let .Some(x) = a.scroll_at(rail_tree()) else { return false }
+    let foot = x.top + x.view
+    a.rail_rows().any({ r => r.id == a.lit() && r.y + ROW_H > foot - FADE_H && r.y < foot })
+}
+
 /// Everything that was put away in the Space, the folders in it included.
 pub fn App.put_away_here(a: App) -> Vec<Gone> {
     let out: Vec<Gone> = []
@@ -382,6 +389,10 @@ fn ends_rename(mut v: ui.View<Msg>, a: App) {
     hear(mut v) { move ev => if ends && ev.kind is .Down { .. } { ui.Reply.Send(Msg.RenameDone) } else { ui.Reply.Pass } }
 }
 
+/// Whether Share of a workspace is a button at the top of the sidebar. It gives its place up where the buttons of the window
+/// take room, and is in the menu of the Space then.
+fn App.has_share_button(a: App, id: str) -> bool { a.rail && id == a.space && a.may_change(id) && a.may_share(id) && !(a.is_mac && a.any_open()) }
+
 /// The name of the Space, and what can be done with it.
 fn rail_top(a: App, mut v: ui.View<Msg>) {
     let id = a.space.clone()
@@ -390,8 +401,7 @@ fn rail_top(a: App, mut v: ui.View<Msg>) {
         let i = a.world.workspace_ix(id)
         let can = i is .Some(_) && a.may_change(id)
         let opened = a.any_open()
-        // Share is in the menu of the Space too, so it gives its place up where the buttons of the window take room.
-        let shares = i is .Some(_) && a.may_share(id) && !(a.is_mac && opened)
+        let shares = i is .Some(_) && a.has_share_button(id)
         let room = RAIL_W - a.lights_w(8.0) - 6.0 - 26.0 * ((if can { 3.0 } else { 1.0 }) + (if shares { 1.0 } else { 0.0 }) + (if opened { 1.0 } else { 0.0 }))
         let takes = a.takes_drop(id)
         if i is .Some(n) {
@@ -512,6 +522,7 @@ pub fn draw_rail(a: App, mut v: ui.View<Msg>) {
         }
         v.stack("list", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             v.scroll("tree", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 12.0 } }) { mut v => draw_zones(a, mut v) }
+            if !a.lit_at_foot() { fade_of(mut v, a, "tree", RAIL) }
             bar_of(mut v, a, "tree")
         }
         rail_foot(a, mut v)

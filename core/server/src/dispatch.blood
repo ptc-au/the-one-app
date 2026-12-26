@@ -674,6 +674,13 @@ priv fn ends_turn(content_json: str) -> bool {
     kind == "done" || kind == "error"
 }
 
+/// The last frame the thread had when someone stopped the turn that is still open, or 0 when nobody did. What its agent
+/// asked up to there needs no answer any more, also when the device wasn't there to hear of the stop.
+pub fn Core.stopped_at(mut c: Core, thread_id: str) -> i64 needs { std.sys.Fs } fails { Fault } {
+    let found = c.rows("SELECT after_seq FROM thread_messages WHERE thread_id = ? AND role = 'system' AND content_json LIKE '{\"type\":\"stop\",%'", [text(thread_id)])?
+    if found.is_empty() { 0 } else { int_cell(found[0], 0) }
+}
+
 /// Says how stopping goes, in place of what was said before. It goes when the turn ends.
 pub fn Core.tell_stop(mut c: Core, thread_id: str, said: str) needs { Base } fails { Fault } {
     c.forget_stop(thread_id)?

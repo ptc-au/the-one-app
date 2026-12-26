@@ -353,8 +353,14 @@ pub enum Msg {
 pub struct Question { title: str, body: str, yes: str, msg: Msg, keep: Option<Leaving> = .None, safe: bool = false }
 
 /// What closes once these are saved. `things` are Things, and `code_key`s of checkouts.
-/// With an `open`, no tab closes, and that file opens in the checkout instead.
-pub struct Leaving { things: Vec<str>, owner: str, group: u64, tab: u64, open: Option<str> = .None }
+/// With an `open`, no tab closes, and that file opens in the checkout instead. With a `go`, nothing closes and the person goes there.
+pub struct Leaving { things: Vec<str>, owner: str, group: u64, tab: u64, open: Option<str> = .None, go: Option<Way> = .None }
+/// Somewhere that hides everything in the panes on screen.
+pub enum Way { Settings, Space { id: str } }
+/// Asks about something typed that isn't saved. With a `keep` it can be saved first.
+fn unsaved(names: Vec<str>, move msg: Msg, move keep: Option<Leaving>) -> Question {
+    Question { title: "Unsaved changes", body: "What you changed in ${std.text.join(names, " and ")} hasn't been saved.", yes: "Discard", msg: move msg, keep: move keep }
+}
 fn code_key(repo: str) -> str { "code:$repo" }
 
 /// What the person prefers. Kept on this computer.
@@ -557,6 +563,8 @@ pub struct Chat {
     asking: str = ""
     /// A message went off, and its turn already shows as running before Core says so.
     begun: Option<Begun> = .None
+    /// What it asked when Stop was pressed, until Core lets go of it too.
+    cut: Option<CutCard> = .None
     /// The search in the chat, and which of the places it found is picked.
     find: Option<str> = .None
     find_at: u64 = 0
@@ -584,6 +592,10 @@ pub struct Attaching { thread: str, path: str = "", problem: str = "", page: Opt
 /// A turn that shows as running because its message just went off: since when, after which message of the person, and
 /// what Core says about the thread meanwhile.
 pub struct Begun { at: u64, after: str, status: str, error: str }
+
+/// The approvals and questions that Stop took away, and what the thread said then. They come back when it goes on after all.
+/// `ok` is once Core took the stop, and `lingers` while its snapshots still have what was asked.
+pub struct CutCard { at: u64, status: str, approvals: Vec<Approval> = [], quizzes: Vec<Quiz> = [], ok: bool = false, lingers: bool = false }
 
 /// Half given answers to a `Quiz`: the question that shows, and what is picked for each one so far.
 /// `drafts` is what was in the message box when each question was left.
@@ -926,6 +938,7 @@ pub fn App.settle(mut a: App) {
     a.rev += 1
     a.adopt_fresh()
     if a.link == .Live { a.keep_begun() }
+    a.hold_cut()
     a.note_finished()
     a.deleted.retain({ x => a.world.workspace_ix(x.id) is .None && a.world.archived_things.find_index({ y => y.id == x.id }) is .None })
     for i in 0..a.chats.len() {
@@ -1085,7 +1098,8 @@ pub fn Unit.typed(u: Unit) -> str { if u.raw && !u.file { u.edit.text.clone() } 
 fn App.first_area(mut a: App) {
     let thread = a.liveliest()
     a.enter(if thread.is_empty() { a.world.home() } else { thread })
-    a.wants_keys = true
+    // Someone may be typing in the fields to sign in, which are all that shows then.
+    if !a.needs_token() { a.wants_keys = true }
 }
 
 /// The thread to start with: one that needs an answer, else one that runs, else the one used last.
@@ -1633,7 +1647,7 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.areas[a.at].focus(group)
         }
         .Show { view } => {
-            if view is .Settings { a.picking_server = false; a.own(view) } else { a.areas[a.at].show(view) }
+            if view is .Settings { a.go_way(.Settings) } else { a.areas[a.at].show(view) }
         }
         .Add { group, view } => { a.menu = .None; a.areas[a.at].focus(group); a.areas[a.at].show(view, true) }
         .AddBrowser { group } => {
@@ -2227,8 +2241,8 @@ fn App.take(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.areas[a.at].focus(all[((at + all.len()).to_i64() + step).to_u64() % all.len()].id)
             a.focus_box(mut cmds)
         }
-        .NthSpace { n } => { let all = a.spaces(); if n < all.len() { let id = all[n].clone(); a.go_to_space(id); a.focus_box(mut cmds) } }
-        .PickSpace { id } => { a.menu = .None; a.go_to_space(id); a.focus_box(mut cmds) }
+        .NthSpace { n } => { let all = a.spaces(); if n < all.len() { let id = all[n].clone(); a.go_way(.Space { id }); a.focus_box(mut cmds) } }
+        .PickSpace { id } => { a.menu = .None; a.go_way(.Space { id }); a.focus_box(mut cmds) }
         .NearThread { step } => {
             let all = a.rail_threads()
             if all.is_empty() { return }
@@ -2360,7 +2374,36 @@ fn App.loses(mut a: App, group: u64, tab: u64, move msg: Msg) -> bool {
         if t.view is .Diff { repo } && a.repo_ix(repo) is .Some(n) && a.repos[n].is_dirty() { names.push(file_name(a.repos[n].file)); things.push(code_key(repo)) }
     }
     if names.is_empty() { return false }
-    a.question = .Some(Question { title: "Discard unsaved changes?", body: "What you changed in ${std.text.join(names, " and ")} hasn't been saved.", yes: "Discard", msg: move msg, keep: if cant { .None } else { .Some(Leaving { things: move things, owner: a.areas[a.at].owner.clone(), group, tab }) } })
+    a.question = .Some(unsaved(names, move msg, if cant { .None } else { .Some(Leaving { things: move things, owner: a.areas[a.at].owner.clone(), group, tab }) }))
+    true
+}
+
+/// Goes to Settings or to another Space. Both hide what is open, so it asks first when something in there isn't saved.
+fn App.go_way(mut a: App, way: Way) {
+    let stays = match way { .Settings => a.areas[a.at].owner == "settings", .Space { id } => a.space == id }
+    if !stays && a.hides_unsaved(way) { return }
+    match way { .Settings => { a.picking_server = false; a.own(.Settings) }, .Space { id } => a.go_to_space(id) }
+}
+fn App.hides_unsaved(mut a: App, way: Way) -> bool {
+    let names: Vec<str> = []
+    let things: Vec<str> = []
+    for view in a.areas[a.at].views() {
+        if !a.is_dirty(view) { continue }
+        if view is .Diff { repo } && a.repo_ix(repo) is .Some(n) {
+            if a.sure { a.repos[n].code = Edit.of(a.repos[n].base, true); a.repos[n].theirs = .None; continue }
+            names.push(file_name(a.repos[n].file))
+            things.push(code_key(repo))
+        }
+        // The text of a deleted Thing can't be saved, and stays open where it is.
+        if view is .Unit { thing } && a.unit_ix(thing) is .Some(u) && !a.units[u].gone {
+            if a.sure { let base = a.units[u].base.clone(); a.units[u].show(base); continue }
+            names.push(a.unit_name(thing))
+            things.push(thing.clone())
+        }
+    }
+    if names.is_empty() { return false }
+    let msg: Msg = match way { .Settings => .Show { view: .Settings }, .Space { id } => .PickSpace { id: id.clone() } }
+    a.question = .Some(unsaved(names, move msg, .Some(Leaving { things: move things, owner: "", group: 0, tab: 0, go: .Some(way.clone()) })))
     true
 }
 
@@ -2371,6 +2414,7 @@ fn App.saved(mut a: App, thing: str, ok: bool) {
     let left = [t.clone() for t in x.things if t != thing]
     if !left.is_empty() { a.leaving = .Some(Leaving { things: move left, ..x.clone() }); return }
     if x.open is .Some(path) { a.open_file(thing[5..thing.len()].clone(), path); return }
+    if x.go is .Some(way) { a.go_way(way); a.tend(); a.wants_keys = true; return }
     if a.areas[a.at].owner != x.owner { return }
     if a.areas[a.at].pane(x.group) is .None { return }
     if a.loses(x.group, x.tab, .CloseTab { group: x.group, tab: x.tab }) { return }

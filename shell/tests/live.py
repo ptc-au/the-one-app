@@ -265,6 +265,9 @@ class Core(http.server.BaseHTTPRequestHandler):
             if what == "thread.stop":
                 dropped = [q["text"] for q in thread.get("queued", [])]
                 thread.update(status="idle", queued=[])
+                clear = lambda: thread.update(approvals=[], questions=[])
+                if PART == "ask": threading.Timer(3, clear).start()  # a Core that still sends what it asked, for a moment
+                else: clear()
                 return self.reply(200, json.dumps({"ok": True, "returned_queue": dropped}).encode())
             if what == "thread.rename": thread["title"] = body["title"]
             if what == "thread.archive": put_by("threads", thread)
@@ -1919,6 +1922,26 @@ try:
         check("what someone else wrote can be seen first", bool(find((143, 209, 158), START, 80, 1170, 300, 40)) and "Theirs." in skill["toml"])
         key("ctrl+z")
 
+        # Stop takes back what the agent asked, at once.
+        asks = lambda: bool(find(BLUE, 180, row("s2") - 8, 70, 16, 30))
+        allow = lambda: near(pixel(1190, CARD - 10), (237, 237, 237))
+        s2 = next(s for s in world["threads"] if s["id"] == "s2")
+        go("s2")
+        time.sleep(1.2)
+        away()
+        check("a thread that waits for a yes has its card and says so", asks() and allow(), pixel(1190, CARD - 10))
+        click(838, BOX)
+        key("Escape", "Escape")
+        check("Stop reaches Core", until(lambda: sent("thread.stop")[-1]["id"] == "s2", 1), sent("thread.stop"))
+        shot("stop-asked")
+        gone = until(lambda: not asks() and not allow(), 1)
+        check("the card and Needs you go at once, while Core still sends them", gone and bool(s2["approvals"]), (asks(), allow(), s2["approvals"]))
+        check("they stay away while Core catches up, and after", not until(lambda: asks() or allow(), 6) and not s2["approvals"], (asks(), allow(), s2["approvals"]))
+        shot("stop-asked-done")
+        before = len(sent("thread.send"))
+        type_text("Go on", enter=True)
+        check("and the message box is ready for the next message", until(lambda: [a["id"] for a in sent("thread.send")[before:]] == ["s2"], 3), sent("thread.send")[before:])
+
         # No computer at all.
         no_computers()
         next(s for s in world["threads"] if s["id"] == "s5").update(status="queued", queued=[{"id": "q", "text": "Then the relay"}])
@@ -2513,6 +2536,11 @@ try:
         key("ctrl+End")
         type_text("Hello")
         shot("code-typed")
+        click(247, 883)
+        time.sleep(.5)
+        shot("code-unsaved")
+        check("Settings asks before it hides a file that isn't saved", bool(find((237, 237, 237), 860, 468, 50, 24)) and (FOLDER / "README.md").read_text() == "# Demo\n", pixel(866, 480))
+        key("Escape")
         key("ctrl+s")
         check("a file of the checkout is edited and saved", until(lambda: (FOLDER / "README.md").read_text() == "# Demo\nHello", 4), (FOLDER / "README.md").read_text())
         click(HALF + 45, STRIP + 20)

@@ -771,7 +771,7 @@ fn composer(a: App, mut v: ui.View<Msg>, s: Thread, chat: Chat, group: u64, wide
     let w = wide - 24.0
     let sending = !chat.sending.is_empty()
     let asked = quiz_shows(s, chat)
-    let carded = !card_of(s, chat).is_empty()
+    let carded = !card_of(s, chat).is_empty() || s.ask is .Some(_)
     let has_keys = a.has_keys(group) && !a.in_secret(group)
     let st = v.style(ui.Style { radius: 14.0, border_w: 1.0, border: .Some(tone(if has_keys { FILL3 } else { RIM })), bg: .Some(tone(BAND)), pad: ui.Insets.all(6.0) })
     v.col("composer", ui.Box { style: st, w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
@@ -833,8 +833,6 @@ fn composer(a: App, mut v: ui.View<Msg>, s: Thread, chat: Chat, group: u64, wide
             let y = over_composer(a, chat, r).1
             let menu = Menu { kind: .Model, group, x, y: .Some(y), up: true, thread: s.id.clone() }
             let used: f32 = 0.0
-            // While a card waits, what matters is the answer.
-            if !carded {
             if left_out.is_empty() { icon_button(mut v, a, "attach", "plus", "Attach a file", false, .Attach { thread: s.id.clone() }) } else {
                 icon_button(mut v, a, "picks", "dots-three", "Attach a file, and more settings", a.menu is .Some(m) && m.kind == .Picks && m.thread == s.id, .OpenMenu { menu: Menu { kind: .Picks, x: x - ATTACH_W, tab: left_out[0], ..menu.clone() } })
             }
@@ -844,7 +842,6 @@ fn composer(a: App, mut v: ui.View<Msg>, s: Thread, chat: Chat, group: u64, wide
             used += names[0] + pad + PICK_GAP
             if names[3] > 0.0 { picker(mut v, a, "folder", if running { "Stop the active turn before changing the folder" } else { "Project folder" }, folder, names[3], T2, Menu { kind: .Folder, x: x + used, ..menu.clone() }, !running, pad); used += names[3] + pad + PICK_GAP }
             if names[4] > 0.0 && !device.is_empty() { picker(mut v, a, "hand", if running { "Stop the active turn before moving" } else { "Run on another device" }, device, names[4], T2, Menu { kind: .Device, x: x + used, ..menu.clone() }, !running, pad) }
-            }
             v.space()
             if now_w > 0.0 {
                 let tip = "Stop the active turn and send this"
@@ -932,6 +929,15 @@ fn draw_scrollbar(mut v: ui.View<Msg>, x: Scrolled, right: f32 = 3.0) {
     let st = v.style(ui.Style { radius: 2.0, bg: .Some(tone(FILL2)) })
     v.row("bar", ui.Box { w: .Fill, h: .Fill, justify: .End, pad: ui.Insets { left: 0.0, top: y, right, bottom: 0.0 } }) { mut v => v.rect("thumb", ui.Box { style: st, w: px(4.0), h: px(tall) }) }
 }
+
+/// Fades out the row at the foot of what scrolls in this stack while there is more below it, so that none is just cut off.
+pub fn fade_of(mut v: ui.View<Msg>, a: App, key: str, back: u32) {
+    let .Some(x) = a.scroll_at(v.scope_id().child(key)) else { return }
+    if x.most - x.top < 1.0 { return }
+    let st = v.style(ui.Style { gradient: .Some(ui.Gradient { from: tone(back, 0.0), to: tone(back), vertical: true }) })
+    v.col("fade", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v => { v.decorative(); v.rect("shade", ui.Box { style: st, w: .Fill, h: px(FADE_H) }) } }
+}
+pub const FADE_H: f32 = 36.0
 
 /// The thumb of what scrolls in this stack under the name `key`.
 pub fn bar_of(mut v: ui.View<Msg>, a: App, key: str) { if a.scroll_at(v.scope_id().child(key)) is .Some(x) { draw_scrollbar(mut v, x) } }

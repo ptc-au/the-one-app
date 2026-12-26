@@ -344,9 +344,14 @@ test "Undo covers no button" {
     send(mut a, .PickThread { id: "s1" })
     a.undo = .Some(Undo { id: "s4", title: "A thread with quite a long name", until: a.now + 5000 })
     let card = ui.key("root").child("undo").child("card")
-    let .Some(high) = place_of(a, card) else { assert false; return }
-    assert high.y == 56.0 && high.x + high.w == a.w - 12.0
+    // A card waits over the message box, so it is over that one.
+    let turns = a.scroll_id(a.areas[a.at].focused) ?? ui.Id.none()
+    let .Some(page) = place_of(a, turns) else { assert false; return }
+    a.scrolls.push(Scrolled { id: turns, top: 0.0, most: 0.0, view: page.h, at_end: true, y: page.y })
+    let ask = in_chat(a, ["foot", "ask"])
+    assert place_of(a, card) is .Some(high) && place_of(a, ask) is .Some(under) && high.y + high.h <= under.y && high.y > a.h / 2.0 && high.x + high.w == a.w - 12.0
     no_secret(mut a)
+    a.scrolls = []
     let .Some(low) = place_of(a, card) else { assert false; return }
     assert low.y + low.h == a.h - 112.0
 }

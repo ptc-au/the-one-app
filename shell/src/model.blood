@@ -587,7 +587,7 @@ fn Thread.pretend(mut s: Thread, action: std.json.Value, now: u64) {
                 match key { "driver" => s.driver = value.clone(), "model" => s.model = value.clone(), "effort" => s.effort = value.clone(), "cwd" => s.cwd = value.clone(), _ => s.mode = value.clone() }
             }
         }
-        "thread.stop" => { if !s.live_text.trim().is_empty() { let n = s.turns.len(); s.turns.push(Turn { id: "m$n", role: "assistant", text: s.live_text.clone(), at: now }) }; s.status = "idle"; s.queued = []; s.active_helpers = 0; s.live_text = ""; s.live_thinking = "" }
+        "thread.stop" => { if !s.live_text.trim().is_empty() { let n = s.turns.len(); s.turns.push(Turn { id: "m$n", role: "assistant", text: s.live_text.clone(), at: now }) }; s.clear_asks(); s.queued = []; s.active_helpers = 0; s.live_text = ""; s.live_thinking = "" }
         "thread.handoff" => s.device = text_at(action, "device")
         "secret.submit" | "secret.decline" => s.ask = .None
         _ => ()

@@ -524,6 +524,7 @@ fn App.stop(mut a: App, thread: str) {
     if a.fresh is .Some(f) && f.id == thread && a.chat_ix(thread) is .Some(c) { a.chats[c].sending = ""; a.end_turn(c); return }
     if a.world.thread_ix(thread) is .Some(i) {
         for mark in stop_marks(a.world.threads[i]) { if !a.halted.contains(mark) { a.halted.push(mark.clone()) } }
+        a.cut_card(i)
         a.rev += 1
     }
     if a.chat_ix(thread) is .Some(c) {
@@ -533,6 +534,53 @@ fn App.stop(mut a: App, thread: str) {
     }
     a.keep_cut(thread)
     a.core("thread.stop", thread, "")
+}
+
+/// Nothing waits for an answer in a turn that was stopped, so its card goes right away.
+fn App.cut_card(mut a: App, i: u64) {
+    let s = a.world.threads[i].clone()
+    if s.is_working() || !s.is_running() { return }
+    let .Some(c) = a.chat_ix(s.id) else { return }
+    a.chats[c].cut = .Some(CutCard { at: a.now, status: s.status, approvals: s.approvals, quizzes: s.quizzes })
+    a.world.threads[i].clear_asks()
+    // The person ended it, so it isn't news that it is over.
+    a.running.retain({ x => x != s.id })
+}
+fn Thread.clear_asks(mut s: Thread) { s.approvals = []; s.quizzes = []; s.status = "idle" }
+
+/// How long Core gets to end a turn before what it asked shows again.
+const CUT_MS: u64 = 10_000
+/// A snapshot from before the turn ended still has what it asked. Anything new that is asked shows as always.
+fn App.hold_cut(mut a: App) {
+    for c in mut a.chats {
+        let .Some(x) = c.cut.clone() else { continue }
+        let .Some(i) = a.world.thread_ix(c.thread) else { c.cut = .None; continue }
+        let old = [q.id.clone() for q in x.approvals]
+        for q in x.quizzes { old.push(q.id.clone()) }
+        let lingers = old.any({ id => a.world.threads[i].has_approval(id) })
+        if (x.ok && !lingers) || a.now >= x.at + CUT_MS { c.cut = .None; continue }
+        if !lingers { continue }
+        c.cut = .Some(CutCard { lingers, ..x.clone() })
+        a.world.threads[i].approvals.retain({ q => !old.contains(q.id) })
+        a.world.threads[i].quizzes.retain({ q => !old.contains(q.id) })
+        if a.world.threads[i].approvals.is_empty() && a.world.threads[i].quizzes.is_empty() { a.world.threads[i].clear_asks() }
+    }
+}
+/// The turn goes on after all, so what it asked is back.
+fn App.uncut(mut a: App, c: u64) {
+    let .Some(x) = std.mem.take(mut a.chats[c].cut) else { return }
+    let .Some(i) = a.world.thread_ix(a.chats[c].thread) else { return }
+    a.world.threads[i].approvals = x.approvals.clone()
+    a.world.threads[i].quizzes = x.quizzes.clone()
+    a.world.threads[i].status = x.status.clone()
+    a.rev += 1
+}
+/// Shows what is still asked long after Stop, because the turn didn't end. Returns whether there was any.
+pub fn App.drop_cut(mut a: App) -> bool {
+    let any = false
+    for c in 0..a.chats.len() { if a.chats[c].cut is .Some(x) && x.lingers && a.now >= x.at + CUT_MS { a.uncut(c); any = true } }
+    if any { a.tend() }
+    any
 }
 
 /// Core can't slip a message into a turn, so this ends the turn first and the message is what comes next.
@@ -822,9 +870,10 @@ pub fn App.answered(mut a: App, action: str, id: str, problem: str, made: str) {
     }
     if action.starts_with("share.") && !a.share_target.is_empty() { a.share_problem = problem.clone(); if ok && (action == "share.add" || action == "share.group") { a.share_name = "" }; return }
     let .Some(c) = a.chat_ix(id) else { a.notice = problem.clone(); return }
-    if action == "thread.stop" { if ok { a.chats[c].stopped = !a.chats[c].back.is_empty() || a.chats[c].steer } else {
+    if action == "thread.stop" { if ok { if a.chats[c].cut is .Some(x) { a.chats[c].cut = .Some(CutCard { ok: true, ..x.clone() }) }; a.chats[c].stopped = !a.chats[c].back.is_empty() || a.chats[c].steer } else {
         a.chats[c].back = []
         a.chats[c].steer = false
+        a.uncut(c)
         // It goes on, so nothing in it was cut short.
         if a.world.thread_ix(id) is .Some(i) { let marks = stop_marks(a.world.threads[i]); a.halted.retain({ x => !marks.contains(x) }); a.rev += 1 }
     } }

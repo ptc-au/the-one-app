@@ -773,3 +773,7 @@ test "one thread new knows the modes, and says them before it asks the server an
     }
     for mode in MODES { assert USAGE.contains(mode) }
 }
+
+test "one thread is counted as one" {
+    assert [thread_count(n) for n in [0u64, 1, 2]] == ["0 threads", "1 thread", "2 threads"]
+}

@@ -573,3 +573,38 @@ test "a worktree is named after what the thread is about" {
         })
     }
 }
+
+test "stopping a thread settles what its agent was asking" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let mac = start_device(owner, "Mac")?
+                let chat = id_of(act(owner, "thread.new", workspace_named(owner, "ptc"), "\"device\":${quoted(mac.id)}").json)
+                let chain = one.core.device_link.TranscriptChain.new(chat, mac.id)
+                add_frames(owner, mac.key, mut chain, [(.User, "{\"text\":\"Go\",\"at\":1}"), approval_frame("0:r1"), question_frame("0:q1")])
+                assert text_at(thread_in(owner, chat), "status") == .Some("needs-input")
+
+                assert act(owner, "thread.stop", chat, "").status == 200
+                let stopped = thread_in(owner, chat)
+                assert list_in(stopped, "approvals").is_empty() && list_in(stopped, "questions").is_empty() && text_at(stopped, "status") == .Some("running")
+                assert act(owner, "thread.approve", chat, "\"request\":\"0:r1\",\"allow\":true").status == 409
+                assert act(owner, "thread.answer", chat, "\"request\":\"0:q1\",\"answers\":{}").status == 409
+
+                // What the agent asks after that is new.
+                add_frames(owner, mac.key, mut chain, [approval_frame("0:r2")])
+                assert [id_of(a) for a in list_in(thread_in(owner, chat), "approvals")] == ["0:r2"]
+
+                // A device that's away can't be told, but its card doesn't stay either, and the older ones don't come back.
+                app.with_core(|mut c: Core| { c.hub.remove(mac.id) })
+                assert act(owner, "thread.stop", chat, "").status == 200
+                let away = thread_in(owner, chat)
+                assert shown_messages(owner, chat).contains("Couldn't stop: Mac isn't connected") && list_in(away, "approvals").is_empty() && list_in(away, "questions").is_empty()
+            }
+        }
+    }
+}

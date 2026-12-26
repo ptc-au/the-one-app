@@ -387,3 +387,112 @@ test "a new network starts with a workspace named after its owner, and nobody el
         }
     }
 }
+
+test "a folder stays while someone else's private one is inside" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let ptc = workspace_named(owner, "ptc")
+                let team = new_space(owner, ptc, "Team", false)
+                let middle = new_space(owner, team, "Middle", false)
+                let bob = join(owner, team, "editor", "bob@example.com")
+                let hidden = new_space(bob, middle, "Bob Private", true)
+                let secret = new_named(bob, hidden, "link", "secret.md", "")
+                assert !hidden.is_empty() && !secret.is_empty() && !seen_in(owner, "workspaces", hidden)
+
+                for place in [team.clone(), middle.clone()] {
+                    for refused in [act(owner, "workspace.delete", place, ""), send(.Delete, "/api/things/${place}", owner, ""), post("/api/rpc", owner, "{\"tool\":\"thing_delete\",\"input\":{\"id\":${quoted(place)}}}")] {
+                        assert refused.status == 409 && refused.text.contains("this folder contains a private folder you can't remove")
+                        for told in ["Bob", hidden.clone(), "secret.md", secret.clone()] { assert !refused.text.contains(told) }
+                    }
+                }
+                assert seen_in(owner, "workspaces", team) && seen_in(bob, "workspaces", hidden) && seen_in(bob, "things", secret)
+                assert get("/api/things/${secret}", bob).status == 200
+
+                // A private one inside his own goes with his, and no longer counts once that is in the archive.
+                let deeper = new_space(bob, hidden, "Deeper", true)
+                assert act(bob, "workspace.delete", hidden, "").status == 200 && !seen_in(bob, "workspaces", deeper)
+                assert act(owner, "workspace.delete", team, "").status == 200 && !seen_in(owner, "workspaces", middle)
+            }
+        }
+    }
+}
+
+test "a Space at the top can be deleted, but not the last one" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let root = app.with_core(|mut c: Core| -> str { c.top_workspace()? })?
+                let last = act(owner, "workspace.delete", root, "")
+                assert last.status == 400 && last.text.contains("you can't delete your last Space")
+
+                let trips = new_space(owner, "", "Trips", false)
+                let japan = new_space(owner, trips, "Japan", false)
+                // The shared Spaces are in the network's top workspace, and don't go with it unseen.
+                let full = act(owner, "workspace.delete", root, "")
+                assert full.status == 409 && full.text.contains("still holds other Spaces") && seen_in(owner, "workspaces", workspace_named(owner, "ptc"))
+
+                let sam = join(owner, trips, "editor", "sam@example.com")
+                assert act(sam, "workspace.delete", trips, "").status == 403
+                let hidden = new_space(sam, japan, "Sam's", true)
+                assert act(owner, "workspace.delete", trips, "").status == 409 && seen_in(sam, "workspaces", hidden)
+                assert act(sam, "workspace.delete", hidden, "").status == 200
+
+                let mac = start_device(owner, "Mac")?
+                let chat = id_of(act(owner, "thread.new", japan, "\"device\":${quoted(mac.id)}").json)
+                let chain = one.core.device_link.TranscriptChain.new(chat, mac.id)
+                add_frames(owner, mac.key, mut chain, [(.User, "{\"text\":\"Go\",\"at\":1}")])
+                assert act(owner, "workspace.delete", trips, "").status == 409
+                add_frames(owner, mac.key, mut chain, [(.System, "{\"type\":\"done\",\"status\":\"completed\",\"at\":2}")])
+
+                assert act(owner, "workspace.delete", trips, "").status == 200 && !seen_in(owner, "workspaces", trips) && !seen_in(owner, "workspaces", japan)
+                assert seen_in(owner, "archived_things", trips) && act(owner, "thing.restore", trips, "").status == 200 && seen_in(owner, "workspaces", japan)
+
+                // Being an admin of the only Space they have isn't enough.
+                assert act(owner, "share.set", trips, "\"name\":\"sam@example.com\",\"role\":\"admin\"").status == 200
+                for w in list_in(snap(sam), "workspaces") { if id_of(w) != trips && text_or(w, "parent", "") == "" { assert act(sam, "workspace.delete", id_of(w), "").status == 200 } }
+                assert act(sam, "workspace.delete", trips, "").status == 400
+                assert !new_space(sam, "", "Mine", true).is_empty() && act(sam, "workspace.delete", trips, "").status == 200
+            }
+        }
+    }
+}
+
+test "renaming or moving a Thing fails when it changed since it was read" {
+    provide { std.sys.Host, http.Client.Stub(http.ClientStubConfig.empty()), IconSite.None, one.core.crypto.Sodium } {
+        let tmp = std.r#test.TempDir.with_prefix("one-server")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let app = start_real_server(tmp.path())?
+        defer AppServer.close(move app)
+        let owner = owner_token(tmp.path())?
+        provide { Services(move app.core.share()) } {
+            provide { Routes(move app.core.share()) } {
+                let (ptc, family) = (workspace_named(owner, "ptc"), workspace_named(owner, "family"))
+                let link = new_named(owner, ptc, "link", "Site", "")
+                let read = int_at(get("/api/things/${link}", owner).json, "revision") ?? 0
+                assert send(.Patch, "/api/things/${link}", owner, "{\"toml\":\"url = \\\"https://example.com\\\"\",\"revision\":${read}}").status == 200
+                for change in ["\"name\":\"Late\"", "\"parent\":${quoted(family)}", "\"name\":\"Late\",\"parent\":${quoted(family)}"] {
+                    let late = send(.Patch, "/api/things/${link}", owner, "{${change},\"revision\":${read}}")
+                    assert late.status == 409 && late.text.contains("changed since you read it")
+                }
+                let now = get("/api/things/${link}", owner).json
+                assert text_at(now, "name") == .Some("Site") && text_at(now, "workspace") == .Some(ptc.clone())
+                assert send(.Patch, "/api/things/${link}", owner, "{\"name\":\"Page\",\"parent\":${quoted(family)},\"revision\":${int_at(now, "revision") ?? 0}}").status == 200
+                let after_all = get("/api/things/${link}", owner).json
+                assert text_at(after_all, "name") == .Some("Page") && text_at(after_all, "workspace") == .Some(family.clone())
+                // The TOML and the name go together at the revision that was read.
+                assert send(.Patch, "/api/things/${link}", owner, "{\"name\":\"Both\",\"toml\":\"\",\"revision\":${int_at(after_all, "revision") ?? 0}}").status == 200
+            }
+        }
+    }
+}

@@ -78,11 +78,11 @@ fn menu_rows(a: App, m: Menu, p: Pane) -> Vec<Choice> {
             if id != a.space { out.push(act("Open", .Pick { id: id.clone() })) }
             if a.may_change(id) {
                 out.push(act("New thread", .NewThread { workspace: id.clone(), driver: "" }))
-                // A folder is one of the things in there.
-                out.push(act("New Thing", .OpenMenu { menu: Menu { kind: .NewThing, ..m.clone() } }))
+                // A folder is one of the things in there. The Space on screen has a button for it beside this menu.
+                if id != a.space || !a.rail { out.push(act("New Thing", .OpenMenu { menu: Menu { kind: .NewThing, ..m.clone() } })) }
                 out.push(act("Rename", .RenameWorkspace { id: id.clone() }))
             }
-            if a.may_share(id) { out.push(act("Share", .Share { target: id.clone() })) }
+            if a.may_share(id) && !a.has_share_button(id) { out.push(act("Share", .Share { target: id.clone() })) }
             if a.may_change(id) && a.place_word(id) == "folder" { out.push(move_choice(id)) }
             if a.may_change(id) && !a.world.is_top(id) { out.push(act("Archive", .DeleteWorkspace { id: id.clone() })) }
         }
